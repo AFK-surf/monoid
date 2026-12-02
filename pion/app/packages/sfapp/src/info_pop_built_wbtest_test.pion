@@ -2,7 +2,7 @@
 // source: info_pop_built_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -50,11 +50,11 @@ test "大屏: the chat's info popover opens and closes without building the chat
   t.run_for(ui::move_most_ms)
   let opened = info_pop_island_builds(t, fn() { t.click(.Button, label="对话信息") })
   // (none at the frames of its way in)
-  { let __mbt_aa_14704 = opened.length() <= 1; let __mbt_aa_14705 : String = opened.join("\n"); if !(__mbt_aa_14704) { panic("assertion failed at info_pop_built_wbtest.mbt:38: " + __mbt_aa_14705) } }
-  { let __mbt_aa_14706 = t.query(.Dialog) is Some(_); if !(__mbt_aa_14706) { panic("assertion failed at info_pop_built_wbtest.mbt:39: expected true") } }
+  { let __mbt_aa_14723 = opened.length() <= 1; let __mbt_aa_14724 : String = opened.join("\n"); if !(__mbt_aa_14723) { panic("assertion failed at info_pop_built_wbtest.mbt:38: " + __mbt_aa_14724) } }
+  { let __mbt_aa_14725 = t.query(.Dialog) is Some(_); if !(__mbt_aa_14725) { panic("assertion failed at info_pop_built_wbtest.mbt:39: expected true") } }
   t.run_for(ui::move_most_ms)
   let closed = info_pop_island_builds(t, fn() { t.back() })
   // (once as it has gone, none at the frames of its way out)
-  { let __mbt_aa_14707 = closed.length() <= 1; let __mbt_aa_14708 : String = closed.join("\n"); if !(__mbt_aa_14707) { panic("assertion failed at info_pop_built_wbtest.mbt:43: " + __mbt_aa_14708) } }
-  { let __mbt_aa_14709 = t.query(.Dialog) is Option::None; if !(__mbt_aa_14709) { panic("assertion failed at info_pop_built_wbtest.mbt:44: expected true") } }
+  { let __mbt_aa_14726 = closed.length() <= 1; let __mbt_aa_14727 : String = closed.join("\n"); if !(__mbt_aa_14726) { panic("assertion failed at info_pop_built_wbtest.mbt:43: " + __mbt_aa_14727) } }
+  { let __mbt_aa_14728 = t.query(.Dialog) is Option::None; if !(__mbt_aa_14728) { panic("assertion failed at info_pop_built_wbtest.mbt:44: expected true") } }
 }

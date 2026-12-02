@@ -2,7 +2,7 @@
 // source: updates_test.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -47,21 +47,21 @@ test "a newer build: handed to the host at once to be made ready, nothing over H
   let asked = []
   let t = updates_tester(release(["列表滑得更顺"]), asked)
   t.frame()
-  { let __mbt_aa_5507 = asked; let __mbt_aa_5508 = ["1 false"]; if !(__mbt_aa_5507 == __mbt_aa_5508) { panic("assert_eq failed at updates_test.mbt:39") } }
-  { let __mbt_aa_5509 = sfbase::update.available.get() is Some(_); if !(__mbt_aa_5509) { panic("assertion failed at updates_test.mbt:40: expected true") } }
+  { let __mbt_aa_5556 = asked; let __mbt_aa_5557 = ["1 false"]; if !(__mbt_aa_5556 == __mbt_aa_5557) { panic("assert_eq failed at updates_test.mbt:39") } }
+  { let __mbt_aa_5558 = sfbase::update.available.get() is Some(_); if !(__mbt_aa_5558) { panic("assertion failed at updates_test.mbt:40: expected true") } }
   // (as asked at the start: it may wait for a network that is not metered)
-  { let __mbt_aa_5510 = t.update_asked(); let __mbt_aa_5511 = ["fetch stillfail-2.apk false"]; if !(__mbt_aa_5510 == __mbt_aa_5511) { panic("assert_eq failed at updates_test.mbt:42") } }
-  { let __mbt_aa_5512 = sfbase::update_stands().label; let __mbt_aa_5513 = "有新版本 0.1.1"; if !(__mbt_aa_5512 == __mbt_aa_5513) { panic("assert_eq failed at updates_test.mbt:43") } }
+  { let __mbt_aa_5559 = t.update_asked(); let __mbt_aa_5560 = ["fetch stillfail-2.apk false"]; if !(__mbt_aa_5559 == __mbt_aa_5560) { panic("assert_eq failed at updates_test.mbt:42") } }
+  { let __mbt_aa_5561 = sfbase::update_stands().label; let __mbt_aa_5562 = "有新版本 0.1.1"; if !(__mbt_aa_5561 == __mbt_aa_5562) { panic("assert_eq failed at updates_test.mbt:43") } }
   t.tells_update("{\"phase\":\"downloading\",\"percent\":40,\"error\":\"\",\"file\":\"stillfail-2.apk\"}")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5514 = update_button_at(t, "传输") is Option::None; let __mbt_aa_5515 : String = "the build coming shown over Home"; if !(__mbt_aa_5514) { panic("assertion failed at updates_test.mbt:46: " + __mbt_aa_5515) } }
-  { let __mbt_aa_5516 = t.find("40%") is Option::None; if !(__mbt_aa_5516) { panic("assertion failed at updates_test.mbt:47: expected true") } }
-  { let __mbt_aa_5517 = (sfbase::update_stands().label, sfbase::update_stands().note); let __mbt_aa_5518 = ("正在下载 0.1.1", "40% · 1000 B"); if !(__mbt_aa_5517 == __mbt_aa_5518) { panic("assert_eq failed at updates_test.mbt:48") } }
+  { let __mbt_aa_5563 = update_button_at(t, "传输") is Option::None; let __mbt_aa_5564 : String = "the build coming shown over Home"; if !(__mbt_aa_5563) { panic("assertion failed at updates_test.mbt:46: " + __mbt_aa_5564) } }
+  { let __mbt_aa_5565 = t.find("40%") is Option::None; if !(__mbt_aa_5565) { panic("assertion failed at updates_test.mbt:47: expected true") } }
+  { let __mbt_aa_5566 = (sfbase::update_stands().label, sfbase::update_stands().note); let __mbt_aa_5567 = ("正在下载 0.1.1", "40% · 1000 B"); if !(__mbt_aa_5566 == __mbt_aa_5567) { panic("assert_eq failed at updates_test.mbt:48") } }
   // ready, put in place by itself while away: still nothing over Home
   t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\",\"away\":true}")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5519 = t.find("允许安装更新") is Option::None; if !(__mbt_aa_5519) { panic("assertion failed at updates_test.mbt:52: expected true") } }
-  { let __mbt_aa_5520 = sfbase::update_stands().ready; let __mbt_aa_5521 = "0.1.1"; if !(__mbt_aa_5520 == __mbt_aa_5521) { panic("assert_eq failed at updates_test.mbt:53") } }
+  { let __mbt_aa_5568 = t.find("允许安装更新") is Option::None; if !(__mbt_aa_5568) { panic("assertion failed at updates_test.mbt:52: expected true") } }
+  { let __mbt_aa_5569 = sfbase::update_stands().ready; let __mbt_aa_5570 = "0.1.1"; if !(__mbt_aa_5569 == __mbt_aa_5570) { panic("assert_eq failed at updates_test.mbt:53") } }
 }
 
 ///|
@@ -74,9 +74,9 @@ test "the combined updates list says each downloaded version once and keeps the 
   t.frame()
   sfbase::update_version.v = 11005
   t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\",\"away\":false}")
-  { let __mbt_aa_5522 = sfbase::update_as_row(); if !(__mbt_aa_5522 == Some(("0.1.11005 → 0.1.11013 已下载", Option::None, "重启更新"))) { panic("assert_eq failed at updates_test.mbt:66") } }
+  { let __mbt_aa_5571 = sfbase::update_as_row(); if !(__mbt_aa_5571 == Some(("0.1.11005 → 0.1.11013 已下载", Option::None, "重启更新"))) { panic("assert_eq failed at updates_test.mbt:66") } }
   t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\",\"away\":true}")
-  { let __mbt_aa_5523 = sfbase::update_as_row(); if !(__mbt_aa_5523 == Some(("0.1.11005 → 0.1.11013 已下载，将自动安装", Option::None, ""))) { panic("assert_eq failed at updates_test.mbt:68") } }
+  { let __mbt_aa_5572 = sfbase::update_as_row(); if !(__mbt_aa_5572 == Some(("0.1.11005 → 0.1.11013 已下载，将自动安装", Option::None, ""))) { panic("assert_eq failed at updates_test.mbt:68") } }
 }
 
 ///|
@@ -85,14 +85,14 @@ test "a newer build with a delta from this build: the delta handed to the host b
   let with_delta : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("versionCode", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", mbt_compat::MbtJson::String("0.1.1")), ("file", mbt_compat::MbtJson::String("android/stillfail-2.apk")), ("sha256", mbt_compat::MbtJson::String("ab")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x412E848000000000UL.reinterpret_as_int64()), Option::None)), ("news", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("列表滑得更顺")])), ("delta", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("file", mbt_compat::MbtJson::String("android/stillfail-2.apk.from-1.delta")), ("sha256", mbt_compat::MbtJson::String(sha)), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x40A0000000000000UL.reinterpret_as_int64()), Option::None)), ("makesSha256", mbt_compat::MbtJson::String("ab")), ("makesSize", mbt_compat::MbtJson::Number(Double::from_bits(0x412E848000000000UL.reinterpret_as_int64()), Option::None))])))]))
   let t = updates_tester(with_delta, [])
   t.frame()
-  { let __mbt_aa_5524 = t.update_asked(); let __mbt_aa_5525 = [
+  { let __mbt_aa_5573 = t.update_asked(); let __mbt_aa_5574 = [
     "fetch stillfail-2.apk false delta {\"url\":\"https://example.test/releases/android/stillfail-2.apk.from-1.delta\",\"sha256\":\"\{sha}\",\"size\":2048,\"makes_sha256\":\"ab\",\"makes_size\":1000000}",
-  ]; if !(__mbt_aa_5524 == __mbt_aa_5525) { panic("assert_eq failed at updates_test.mbt:91") } }
-  { let __mbt_aa_5526 = sfbase::update_stands().note; let __mbt_aa_5527 = "2 KB"; if !(__mbt_aa_5526 == __mbt_aa_5527) { panic("assert_eq failed at updates_test.mbt:94") } }
+  ]; if !(__mbt_aa_5573 == __mbt_aa_5574) { panic("assert_eq failed at updates_test.mbt:91") } }
+  { let __mbt_aa_5575 = sfbase::update_stands().note; let __mbt_aa_5576 = "2 KB"; if !(__mbt_aa_5575 == __mbt_aa_5576) { panic("assert_eq failed at updates_test.mbt:94") } }
   t.tells_update("{\"phase\":\"waiting\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\"}")
-  { let __mbt_aa_5528 = sfbase::update_stands().note; let __mbt_aa_5529 = sf::t("android-misc.updates.waitWifi", args=[("size", "2 KB")]); if !(__mbt_aa_5528 == __mbt_aa_5529) { panic("assert_eq failed at updates_test.mbt:96") } }
+  { let __mbt_aa_5577 = sfbase::update_stands().note; let __mbt_aa_5578 = sf::t("android-misc.updates.waitWifi", args=[("size", "2 KB")]); if !(__mbt_aa_5577 == __mbt_aa_5578) { panic("assert_eq failed at updates_test.mbt:96") } }
   t.tells_update("{\"phase\":\"downloading\",\"percent\":40,\"error\":\"\",\"file\":\"stillfail-2.apk\"}")
-  { let __mbt_aa_5530 = sfbase::update_stands().note; let __mbt_aa_5531 = "40% · 2 KB"; if !(__mbt_aa_5530 == __mbt_aa_5531) { panic("assert_eq failed at updates_test.mbt:98") } }
+  { let __mbt_aa_5579 = sfbase::update_stands().note; let __mbt_aa_5580 = "40% · 2 KB"; if !(__mbt_aa_5579 == __mbt_aa_5580) { panic("assert_eq failed at updates_test.mbt:98") } }
   // (the core's answer with no delta: null, as it sends it)
   let without = release([])
   if without is mbt_compat::MbtJson::Object(o) {
@@ -100,8 +100,8 @@ test "a newer build with a delta from this build: the delta handed to the host b
   }
   let t = updates_tester(without, [])
   t.frame()
-  { let __mbt_aa_5532 = t.update_asked(); let __mbt_aa_5533 = ["fetch stillfail-2.apk false"]; if !(__mbt_aa_5532 == __mbt_aa_5533) { panic("assert_eq failed at updates_test.mbt:106") } }
-  { let __mbt_aa_5534 = sfbase::update_stands().note; let __mbt_aa_5535 = "1000 B"; if !(__mbt_aa_5534 == __mbt_aa_5535) { panic("assert_eq failed at updates_test.mbt:107") } }
+  { let __mbt_aa_5581 = t.update_asked(); let __mbt_aa_5582 = ["fetch stillfail-2.apk false"]; if !(__mbt_aa_5581 == __mbt_aa_5582) { panic("assert_eq failed at updates_test.mbt:106") } }
+  { let __mbt_aa_5583 = sfbase::update_stands().note; let __mbt_aa_5584 = "1000 B"; if !(__mbt_aa_5583 == __mbt_aa_5584) { panic("assert_eq failed at updates_test.mbt:107") } }
 }
 
 ///|
@@ -121,14 +121,14 @@ test "the leave to install apps wanted: a card over Home says so; pressed, the h
   t.frame()
   t.tells_update("{\"phase\":\"allow\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\",\"away\":true}")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5536 = t.find("still.fail 需要你允许它安装应用，之后会自动更新") is Some(_); let __mbt_aa_5537 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_5536) { panic("assertion failed at updates_test.mbt:127: " + __mbt_aa_5537) } }
+  { let __mbt_aa_5585 = t.find("still.fail 需要你允许它安装应用，之后会自动更新") is Some(_); let __mbt_aa_5586 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_5585) { panic("assertion failed at updates_test.mbt:127: " + __mbt_aa_5586) } }
   t.tap_text("允许安装更新")
   // (still.fail cloud asked now first: the same build, handed again, taken by the host as asked already)
-  { let __mbt_aa_5538 = t.update_asked(); let __mbt_aa_5539 = ["fetch stillfail-2.apk false", "fetch stillfail-2.apk false", "apply"]; if !(__mbt_aa_5538 == __mbt_aa_5539) { panic("assert_eq failed at updates_test.mbt:130") } }
+  { let __mbt_aa_5587 = t.update_asked(); let __mbt_aa_5588 = ["fetch stillfail-2.apk false", "fetch stillfail-2.apk false", "apply"]; if !(__mbt_aa_5587 == __mbt_aa_5588) { panic("assert_eq failed at updates_test.mbt:130") } }
   // given: gone
   t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\",\"away\":true}")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5540 = t.find("允许安装更新") is Option::None; if !(__mbt_aa_5540) { panic("assertion failed at updates_test.mbt:134: expected true") } }
+  { let __mbt_aa_5589 = t.find("允许安装更新") is Option::None; if !(__mbt_aa_5589) { panic("assertion failed at updates_test.mbt:134: expected true") } }
 }
 
 ///|
@@ -140,11 +140,11 @@ test "a newer build found during a download is fetched when the host finishes th
   sfbase::set_update_source(Some(sfbase::UpdateSource::{ check: fn(_, _, done) { done(Ok(newer)) }, url: fn(file) { file } }))
   sfbase::update_check(sffixture::fixture("home"), false)
   // The host is still busy: the old download stays visible until the newer one can start.
-  { let __mbt_aa_5541 = sfbase::update_stands().label; let __mbt_aa_5542 = "正在下载 0.1.1"; if !(__mbt_aa_5541 == __mbt_aa_5542) { panic("assert_eq failed at updates_test.mbt:153") } }
-  { let __mbt_aa_5543 = t.update_asked(); let __mbt_aa_5544 = ["fetch stillfail-2.apk false"]; if !(__mbt_aa_5543 == __mbt_aa_5544) { panic("assert_eq failed at updates_test.mbt:154") } }
+  { let __mbt_aa_5590 = sfbase::update_stands().label; let __mbt_aa_5591 = "正在下载 0.1.1"; if !(__mbt_aa_5590 == __mbt_aa_5591) { panic("assert_eq failed at updates_test.mbt:153") } }
+  { let __mbt_aa_5592 = t.update_asked(); let __mbt_aa_5593 = ["fetch stillfail-2.apk false"]; if !(__mbt_aa_5592 == __mbt_aa_5593) { panic("assert_eq failed at updates_test.mbt:154") } }
   t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\"}")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5545 = t.update_asked(); let __mbt_aa_5546 = ["fetch stillfail-2.apk false", "fetch stillfail-3.apk false"]; if !(__mbt_aa_5545 == __mbt_aa_5546) { panic("assert_eq failed at updates_test.mbt:157") } }
+  { let __mbt_aa_5594 = t.update_asked(); let __mbt_aa_5595 = ["fetch stillfail-2.apk false", "fetch stillfail-3.apk false"]; if !(__mbt_aa_5594 == __mbt_aa_5595) { panic("assert_eq failed at updates_test.mbt:157") } }
 }
 
 ///|
@@ -163,8 +163,8 @@ test "several releases found during one download: fetch the newest even if an ol
   sfbase::update_check(sffixture::fixture("home"), false)
   t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"incomplete\",\"file\":\"stillfail-2.apk\"}")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5547 = t.update_asked(); let __mbt_aa_5548 = ["fetch stillfail-2.apk false", "fetch stillfail-4.apk false"]; if !(__mbt_aa_5547 == __mbt_aa_5548) { panic("assert_eq failed at updates_test.mbt:176") } }
-  { let __mbt_aa_5549 = sfbase::update_stands().label; let __mbt_aa_5550 = "有新版本 0.1.3"; if !(__mbt_aa_5549 == __mbt_aa_5550) { panic("assert_eq failed at updates_test.mbt:177") } }
+  { let __mbt_aa_5596 = t.update_asked(); let __mbt_aa_5597 = ["fetch stillfail-2.apk false", "fetch stillfail-4.apk false"]; if !(__mbt_aa_5596 == __mbt_aa_5597) { panic("assert_eq failed at updates_test.mbt:176") } }
+  { let __mbt_aa_5598 = sfbase::update_stands().label; let __mbt_aa_5599 = "有新版本 0.1.3"; if !(__mbt_aa_5598 == __mbt_aa_5599) { panic("assert_eq failed at updates_test.mbt:177") } }
 }
 
 ///|
@@ -173,22 +173,22 @@ test "a build that failed is handed to the host again as the app is shown again 
   let t = updates_tester(release(["列表滑得更顺"]), asked)
   t.frame()
   t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"status 404\",\"file\":\"stillfail-2.apk\"}")
-  { let __mbt_aa_5551 = (sfbase::update_stands().label, sfbase::update_stands().note); let __mbt_aa_5552 = ("重试更新到 0.1.1", "下载返回 404"); if !(__mbt_aa_5551 == __mbt_aa_5552) { panic("assert_eq failed at updates_test.mbt:186") } }
+  { let __mbt_aa_5600 = (sfbase::update_stands().label, sfbase::update_stands().note); let __mbt_aa_5601 = ("重试更新到 0.1.1", "下载返回 404"); if !(__mbt_aa_5600 == __mbt_aa_5601) { panic("assert_eq failed at updates_test.mbt:186") } }
   sfbase::update_check(sffixture::fixture("home"), false)
   sfbase::update_go(sffixture::fixture("home"))
-  { let __mbt_aa_5553 = t.update_asked(); let __mbt_aa_5554 = [
+  { let __mbt_aa_5602 = t.update_asked(); let __mbt_aa_5603 = [
     "fetch stillfail-2.apk false", "fetch stillfail-2.apk false", "fetch stillfail-2.apk false", "fetch stillfail-2.apk true",
-  ]; if !(__mbt_aa_5553 == __mbt_aa_5554) { panic("assert_eq failed at updates_test.mbt:189") } }
+  ]; if !(__mbt_aa_5602 == __mbt_aa_5603) { panic("assert_eq failed at updates_test.mbt:189") } }
 }
 
 ///|
 test "none newer: the row offers to check, and asked now says 已是最新" {
   let asked = []
   let _ = updates_tester(mbt_compat::MbtJson::Null, asked)
-  { let __mbt_aa_5555 = (sfbase::update_stands().label, sfbase::update_stands().ready); let __mbt_aa_5556 = ("检查更新", ""); if !(__mbt_aa_5555 == __mbt_aa_5556) { panic("assert_eq failed at updates_test.mbt:198") } }
+  { let __mbt_aa_5604 = (sfbase::update_stands().label, sfbase::update_stands().ready); let __mbt_aa_5605 = ("检查更新", ""); if !(__mbt_aa_5604 == __mbt_aa_5605) { panic("assert_eq failed at updates_test.mbt:198") } }
   let said = []
   sfbase::update_check(sffixture::fixture("home"), true, done=fn(w) { said.push(w) })
-  { let __mbt_aa_5557 = said; let __mbt_aa_5558 = ["已是最新"]; if !(__mbt_aa_5557 == __mbt_aa_5558) { panic("assert_eq failed at updates_test.mbt:201") } }
+  { let __mbt_aa_5606 = said; let __mbt_aa_5607 = ["已是最新"]; if !(__mbt_aa_5606 == __mbt_aa_5607) { panic("assert_eq failed at updates_test.mbt:201") } }
 }
 
 ///|
@@ -198,11 +198,11 @@ test "no source: nothing is asked; asked now, it says why" {
   sfbase::update_version.v = 1
   let said = []
   sfbase::update_check(sffixture::fixture("home"), false, done=fn(w) { said.push(w) })
-  { let __mbt_aa_5559 = said.length(); let __mbt_aa_5560 = 0; if !(__mbt_aa_5559 == __mbt_aa_5560) { panic("assert_eq failed at updates_test.mbt:211") } }
+  { let __mbt_aa_5608 = said.length(); let __mbt_aa_5609 = 0; if !(__mbt_aa_5608 == __mbt_aa_5609) { panic("assert_eq failed at updates_test.mbt:211") } }
   sfbase::update_check(sffixture::fixture("home"), true, done=fn(w) { said.push(w) })
-  { let __mbt_aa_5561 = said; let __mbt_aa_5562 = ["检查更新失败：开发版不检查更新"]; if !(__mbt_aa_5561 == __mbt_aa_5562) { panic("assert_eq failed at updates_test.mbt:213") } }
-  { let __mbt_aa_5563 = sfbase::update.said.get(); let __mbt_aa_5564 = sfbase::UpdateSaid::CouldNot("开发版不检查更新"); if !(__mbt_aa_5563 == __mbt_aa_5564) { panic("assert_eq failed at updates_test.mbt:214") } }
-  { let __mbt_aa_5565 = sfbase::update_asks(); if __mbt_aa_5565 { panic("assertion failed at updates_test.mbt:215: expected false") } }
+  { let __mbt_aa_5610 = said; let __mbt_aa_5611 = ["检查更新失败：开发版不检查更新"]; if !(__mbt_aa_5610 == __mbt_aa_5611) { panic("assert_eq failed at updates_test.mbt:213") } }
+  { let __mbt_aa_5612 = sfbase::update.said.get(); let __mbt_aa_5613 = sfbase::UpdateSaid::CouldNot("开发版不检查更新"); if !(__mbt_aa_5612 == __mbt_aa_5613) { panic("assert_eq failed at updates_test.mbt:214") } }
+  { let __mbt_aa_5614 = sfbase::update_asks(); if __mbt_aa_5614 { panic("assertion failed at updates_test.mbt:215: expected false") } }
 }
 
 ///|
@@ -210,30 +210,30 @@ test "still.fail cloud's feed asked with the release keys the app's environment 
   sfapp::new_run()
   let base = sffixture::fixture("home")
   let asked : Array[String] = []
-  let src : sfbase::Source = { let __mbt_su_b_5566 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_5566.topic_read, topic_key: __mbt_su_b_5566.topic_key, topic_keyed: __mbt_su_b_5566.topic_keyed, topic_scope: __mbt_su_b_5566.topic_scope, topic_alive: __mbt_su_b_5566.topic_alive, topic_lease_own: __mbt_su_b_5566.topic_lease_own, waits: __mbt_su_b_5566.waits, generation: __mbt_su_b_5566.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_5615 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_5615.topic_read, topic_key: __mbt_su_b_5615.topic_key, topic_keyed: __mbt_su_b_5615.topic_keyed, topic_scope: __mbt_su_b_5615.topic_scope, topic_alive: __mbt_su_b_5615.topic_alive, topic_lease_own: __mbt_su_b_5615.topic_lease_own, waits: __mbt_su_b_5615.waits, generation: __mbt_su_b_5615.generation, call: fn(name, params, done) {
     if name == "app.update" {
       asked.push(params.stringify())
       done(Ok(mbt_compat::MbtJson::Null))
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_5566.call_bytes, read_bytes: __mbt_su_b_5566.read_bytes, read_going: __mbt_su_b_5566.read_going, stream: __mbt_su_b_5566.stream, cancel: __mbt_su_b_5566.cancel, sign_in: __mbt_su_b_5566.sign_in, signing_in: __mbt_su_b_5566.signing_in, sign_in_step: __mbt_su_b_5566.sign_in_step, picture: __mbt_su_b_5566.picture, picture_waits: __mbt_su_b_5566.picture_waits, fatal: __mbt_su_b_5566.fatal, file: __mbt_su_b_5566.file, poster: __mbt_su_b_5566.poster, draft_picture: __mbt_su_b_5566.draft_picture, images: __mbt_su_b_5566.images, now: __mbt_su_b_5566.now, leave: __mbt_su_b_5566.leave, release: __mbt_su_b_5566.release, refresh: __mbt_su_b_5566.refresh, read_only: __mbt_su_b_5566.read_only, reads_ahead: __mbt_su_b_5566.reads_ahead, asks_devices: __mbt_su_b_5566.asks_devices, asks_outline: __mbt_su_b_5566.asks_outline, switches_ahead: __mbt_su_b_5566.switches_ahead, asks_station_updates: __mbt_su_b_5566.asks_station_updates, asks_station_move: __mbt_su_b_5566.asks_station_move, asks_station_workspaces: __mbt_su_b_5566.asks_station_workspaces, asks_terminals: __mbt_su_b_5566.asks_terminals, asks_agent_rates: __mbt_su_b_5566.asks_agent_rates, swr_views: __mbt_su_b_5566.swr_views, gates_opens: __mbt_su_b_5566.gates_opens } }
+  }, call_bytes: __mbt_su_b_5615.call_bytes, read_bytes: __mbt_su_b_5615.read_bytes, read_going: __mbt_su_b_5615.read_going, stream: __mbt_su_b_5615.stream, cancel: __mbt_su_b_5615.cancel, sign_in: __mbt_su_b_5615.sign_in, signing_in: __mbt_su_b_5615.signing_in, sign_in_step: __mbt_su_b_5615.sign_in_step, picture: __mbt_su_b_5615.picture, picture_waits: __mbt_su_b_5615.picture_waits, fatal: __mbt_su_b_5615.fatal, file: __mbt_su_b_5615.file, poster: __mbt_su_b_5615.poster, draft_picture: __mbt_su_b_5615.draft_picture, images: __mbt_su_b_5615.images, now: __mbt_su_b_5615.now, leave: __mbt_su_b_5615.leave, release: __mbt_su_b_5615.release, refresh: __mbt_su_b_5615.refresh, read_only: __mbt_su_b_5615.read_only, reads_ahead: __mbt_su_b_5615.reads_ahead, asks_devices: __mbt_su_b_5615.asks_devices, asks_outline: __mbt_su_b_5615.asks_outline, switches_ahead: __mbt_su_b_5615.switches_ahead, asks_station_updates: __mbt_su_b_5615.asks_station_updates, asks_station_move: __mbt_su_b_5615.asks_station_move, asks_station_workspaces: __mbt_su_b_5615.asks_station_workspaces, asks_terminals: __mbt_su_b_5615.asks_terminals, asks_agent_rates: __mbt_su_b_5615.asks_agent_rates, swr_views: __mbt_su_b_5615.swr_views, gates_opens: __mbt_su_b_5615.gates_opens } }
   let updates = sfbase::cloud_updates(src, "win/mbui", "https://example.test")
   let _ = ui::Tester::new(fn(_) { }, env=[("STILLFAIL_RELEASE_KEYS", " k1=, k2= ,")], loc="src/sfapp_pages_test/updates_test.mbt:235:11-235:87@stillfail")
   (updates.check)(5, false, fn(_) { })
   let _ = ui::Tester::new(fn(_) { }, loc="src/sfapp_pages_test/updates_test.mbt:237:11-237:38@stillfail")
   (updates.check)(5, true, fn(_) { })
-  { let __mbt_aa_5567 = asked; let __mbt_aa_5568 = [
+  { let __mbt_aa_5616 = asked; let __mbt_aa_5617 = [
     "{\"platform\":\"win/mbui\",\"versionCode\":5,\"now\":false,\"keys\":[\"k1=\",\"k2=\"]}",
     "{\"platform\":\"win/mbui\",\"versionCode\":5,\"now\":true}",
-  ]; if !(__mbt_aa_5567 == __mbt_aa_5568) { panic("assert_eq failed at updates_test.mbt:239") } }
+  ]; if !(__mbt_aa_5616 == __mbt_aa_5617) { panic("assert_eq failed at updates_test.mbt:239") } }
 }
 
 ///|
 test "an update's download answered otherwise: its status in Updates.kt's words" {
-  { let __mbt_aa_5569 = sfbase::update_error("status 404"); let __mbt_aa_5570 = "下载返回 404"; if !(__mbt_aa_5569 == __mbt_aa_5570) { panic("assert_eq failed at updates_test.mbt:247") } }
-  { let __mbt_aa_5571 = sfbase::update_error("incomplete"); let __mbt_aa_5572 = "下载的文件不完整，请重试"; if !(__mbt_aa_5571 == __mbt_aa_5572) { panic("assert_eq failed at updates_test.mbt:248") } }
-  { let __mbt_aa_5573 = sfbase::update_error("no space"); let __mbt_aa_5574 = "no space"; if !(__mbt_aa_5573 == __mbt_aa_5574) { panic("assert_eq failed at updates_test.mbt:249") } }
+  { let __mbt_aa_5618 = sfbase::update_error("status 404"); let __mbt_aa_5619 = "下载返回 404"; if !(__mbt_aa_5618 == __mbt_aa_5619) { panic("assert_eq failed at updates_test.mbt:247") } }
+  { let __mbt_aa_5620 = sfbase::update_error("incomplete"); let __mbt_aa_5621 = "下载的文件不完整，请重试"; if !(__mbt_aa_5620 == __mbt_aa_5621) { panic("assert_eq failed at updates_test.mbt:248") } }
+  { let __mbt_aa_5622 = sfbase::update_error("no space"); let __mbt_aa_5623 = "no space"; if !(__mbt_aa_5622 == __mbt_aa_5623) { panic("assert_eq failed at updates_test.mbt:249") } }
 }
 
 ///|
@@ -257,16 +257,16 @@ fn update_key_marks(busy : Bool) -> (ui::Tester, Array[String]) {
 ///|
 test "the update key, a build here already waiting on its press: the update's mark (an arrow up in a ring), not download's" {
   let (_, marks) = update_key_marks(false)
-  { let __mbt_aa_5575 = mbt_compat::arr_iter(marks).any(fn(m) { m.contains("icon/update") }); let __mbt_aa_5576 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = marks; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5575) { panic("assertion failed at updates_test.mbt:278: " + __mbt_aa_5576) } }
-  { let __mbt_aa_5577 = !mbt_compat::arr_iter(marks).any(fn(m) { m.contains("icon/download") }); let __mbt_aa_5578 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = marks; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5577) { panic("assertion failed at updates_test.mbt:279: " + __mbt_aa_5578) } }
+  { let __mbt_aa_5624 = mbt_compat::arr_iter(marks).any(fn(m) { m.contains("icon/update") }); let __mbt_aa_5625 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = marks; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5624) { panic("assertion failed at updates_test.mbt:278: " + __mbt_aa_5625) } }
+  { let __mbt_aa_5626 = !mbt_compat::arr_iter(marks).any(fn(m) { m.contains("icon/download") }); let __mbt_aa_5627 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = marks; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5626) { panic("assertion failed at updates_test.mbt:279: " + __mbt_aa_5627) } }
 }
 
 ///|
 test "the update key while the build goes in: its arrow going up as a station's does (no download's mark), no words, no press" {
   let (t, marks) = update_key_marks(true)
-  { let __mbt_aa_5579 = !mbt_compat::arr_iter(marks).any(fn(m) { m.contains("icon/download") }); let __mbt_aa_5580 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = marks; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5579) { panic("assertion failed at updates_test.mbt:285: " + __mbt_aa_5580) } }
-  { let __mbt_aa_5581 = t.find("重启更新") is Option::None; if !(__mbt_aa_5581) { panic("assertion failed at updates_test.mbt:286: expected true") } }
-  { let __mbt_aa_5582 = mbt_compat::opt_unwrap(t.query(.Button, label="重启更新")).disabled; let __mbt_aa_5583 : String = "takes no press while it goes in"; if !(__mbt_aa_5582) { panic("assertion failed at updates_test.mbt:287: " + __mbt_aa_5583) } }
+  { let __mbt_aa_5628 = !mbt_compat::arr_iter(marks).any(fn(m) { m.contains("icon/download") }); let __mbt_aa_5629 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = marks; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5628) { panic("assertion failed at updates_test.mbt:285: " + __mbt_aa_5629) } }
+  { let __mbt_aa_5630 = t.find("重启更新") is Option::None; if !(__mbt_aa_5630) { panic("assertion failed at updates_test.mbt:286: expected true") } }
+  { let __mbt_aa_5631 = mbt_compat::opt_unwrap(t.query(.Button, label="重启更新")).disabled; let __mbt_aa_5632 : String = "takes no press while it goes in"; if !(__mbt_aa_5631) { panic("assertion failed at updates_test.mbt:287: " + __mbt_aa_5632) } }
 }
 
 ///|
@@ -274,15 +274,15 @@ test "left open, a newer build asked for again each hour: a window never shown a
   let asked = []
   let t = updates_tester(mbt_compat::MbtJson::Null, asked)
   t.frame()
-  { let __mbt_aa_5584 = asked; let __mbt_aa_5585 = ["1 false"]; if !(__mbt_aa_5584 == __mbt_aa_5585) { panic("assert_eq failed at updates_test.mbt:295") } }
+  { let __mbt_aa_5633 = asked; let __mbt_aa_5634 = ["1 false"]; if !(__mbt_aa_5633 == __mbt_aa_5634) { panic("assert_eq failed at updates_test.mbt:295") } }
   // (each hour in one jump, a frame at its end: run_for drew Home's spokes at every 100 ms step on the way, 90 000
   // frames and 100-146 s of CI for two and a half hours (2026-11-09); the ask is a function of the moment)
   t.frame(ms=sfbase::update_again_ms / 2.0)
-  { let __mbt_aa_5586 = asked; let __mbt_aa_5587 = ["1 false"]; if !(__mbt_aa_5586 == __mbt_aa_5587) { panic("assert_eq failed at updates_test.mbt:299") } }
+  { let __mbt_aa_5635 = asked; let __mbt_aa_5636 = ["1 false"]; if !(__mbt_aa_5635 == __mbt_aa_5636) { panic("assert_eq failed at updates_test.mbt:299") } }
   t.frame(ms=sfbase::update_again_ms / 2.0 + 1000.0)
-  { let __mbt_aa_5588 = asked; let __mbt_aa_5589 = ["1 false", "1 false"]; if !(__mbt_aa_5588 == __mbt_aa_5589) { panic("assert_eq failed at updates_test.mbt:301") } }
+  { let __mbt_aa_5637 = asked; let __mbt_aa_5638 = ["1 false", "1 false"]; if !(__mbt_aa_5637 == __mbt_aa_5638) { panic("assert_eq failed at updates_test.mbt:301") } }
   t.frame(ms=sfbase::update_again_ms)
-  { let __mbt_aa_5590 = asked; let __mbt_aa_5591 = ["1 false", "1 false", "1 false"]; if !(__mbt_aa_5590 == __mbt_aa_5591) { panic("assert_eq failed at updates_test.mbt:303") } }
+  { let __mbt_aa_5639 = asked; let __mbt_aa_5640 = ["1 false", "1 false", "1 false"]; if !(__mbt_aa_5639 == __mbt_aa_5640) { panic("assert_eq failed at updates_test.mbt:303") } }
 }
 
 ///|
@@ -291,13 +291,13 @@ test "told a release may be out: a newer build asked for again at once, not as t
   sfapp::new_run()
   let told = signals::signal(3)
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_5592 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_5641 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "releases" {
       sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("told", mbt_compat::MbtJson::Number(told.get().to_double(), Option::None))]))), error: Option::None, version: 1 }
     } else {
       (base.topic_read)(name, params)
     }
-  }, topic_key: __mbt_su_b_5592.topic_key, topic_keyed: __mbt_su_b_5592.topic_keyed, topic_scope: __mbt_su_b_5592.topic_scope, topic_alive: __mbt_su_b_5592.topic_alive, topic_lease_own: __mbt_su_b_5592.topic_lease_own, waits: __mbt_su_b_5592.waits, generation: __mbt_su_b_5592.generation, call: __mbt_su_b_5592.call, call_bytes: __mbt_su_b_5592.call_bytes, read_bytes: __mbt_su_b_5592.read_bytes, read_going: __mbt_su_b_5592.read_going, stream: __mbt_su_b_5592.stream, cancel: __mbt_su_b_5592.cancel, sign_in: __mbt_su_b_5592.sign_in, signing_in: __mbt_su_b_5592.signing_in, sign_in_step: __mbt_su_b_5592.sign_in_step, picture: __mbt_su_b_5592.picture, picture_waits: __mbt_su_b_5592.picture_waits, fatal: __mbt_su_b_5592.fatal, file: __mbt_su_b_5592.file, poster: __mbt_su_b_5592.poster, draft_picture: __mbt_su_b_5592.draft_picture, images: __mbt_su_b_5592.images, now: __mbt_su_b_5592.now, leave: __mbt_su_b_5592.leave, release: __mbt_su_b_5592.release, refresh: __mbt_su_b_5592.refresh, read_only: __mbt_su_b_5592.read_only, reads_ahead: __mbt_su_b_5592.reads_ahead, asks_devices: __mbt_su_b_5592.asks_devices, asks_outline: __mbt_su_b_5592.asks_outline, switches_ahead: __mbt_su_b_5592.switches_ahead, asks_station_updates: __mbt_su_b_5592.asks_station_updates, asks_station_move: __mbt_su_b_5592.asks_station_move, asks_station_workspaces: __mbt_su_b_5592.asks_station_workspaces, asks_terminals: __mbt_su_b_5592.asks_terminals, asks_agent_rates: __mbt_su_b_5592.asks_agent_rates, swr_views: __mbt_su_b_5592.swr_views, gates_opens: __mbt_su_b_5592.gates_opens } }
+  }, topic_key: __mbt_su_b_5641.topic_key, topic_keyed: __mbt_su_b_5641.topic_keyed, topic_scope: __mbt_su_b_5641.topic_scope, topic_alive: __mbt_su_b_5641.topic_alive, topic_lease_own: __mbt_su_b_5641.topic_lease_own, waits: __mbt_su_b_5641.waits, generation: __mbt_su_b_5641.generation, call: __mbt_su_b_5641.call, call_bytes: __mbt_su_b_5641.call_bytes, read_bytes: __mbt_su_b_5641.read_bytes, read_going: __mbt_su_b_5641.read_going, stream: __mbt_su_b_5641.stream, cancel: __mbt_su_b_5641.cancel, sign_in: __mbt_su_b_5641.sign_in, signing_in: __mbt_su_b_5641.signing_in, sign_in_step: __mbt_su_b_5641.sign_in_step, picture: __mbt_su_b_5641.picture, picture_waits: __mbt_su_b_5641.picture_waits, fatal: __mbt_su_b_5641.fatal, file: __mbt_su_b_5641.file, poster: __mbt_su_b_5641.poster, draft_picture: __mbt_su_b_5641.draft_picture, images: __mbt_su_b_5641.images, now: __mbt_su_b_5641.now, leave: __mbt_su_b_5641.leave, release: __mbt_su_b_5641.release, refresh: __mbt_su_b_5641.refresh, read_only: __mbt_su_b_5641.read_only, reads_ahead: __mbt_su_b_5641.reads_ahead, asks_devices: __mbt_su_b_5641.asks_devices, asks_outline: __mbt_su_b_5641.asks_outline, switches_ahead: __mbt_su_b_5641.switches_ahead, asks_station_updates: __mbt_su_b_5641.asks_station_updates, asks_station_move: __mbt_su_b_5641.asks_station_move, asks_station_workspaces: __mbt_su_b_5641.asks_station_workspaces, asks_terminals: __mbt_su_b_5641.asks_terminals, asks_agent_rates: __mbt_su_b_5641.asks_agent_rates, swr_views: __mbt_su_b_5641.swr_views, gates_opens: __mbt_su_b_5641.gates_opens } }
   sfbase::update_version.v = 1
   sfbase::set_update_source(Some(sfbase::UpdateSource::{
     check: fn(version, now, done) {
@@ -309,14 +309,14 @@ test "told a release may be out: a newer build asked for again at once, not as t
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/updates_test.mbt:332:11-332:100@stillfail")
   t.frame()
   // (what the core had said before the app heard it: nothing more than the start's check)
-  { let __mbt_aa_5593 = asked; let __mbt_aa_5594 = ["1 false"]; if !(__mbt_aa_5593 == __mbt_aa_5594) { panic("assert_eq failed at updates_test.mbt:335") } }
+  { let __mbt_aa_5642 = asked; let __mbt_aa_5643 = ["1 false"]; if !(__mbt_aa_5642 == __mbt_aa_5643) { panic("assert_eq failed at updates_test.mbt:335") } }
   told.set(4)
   t.frame()
-  { let __mbt_aa_5595 = asked; let __mbt_aa_5596 = ["1 false", "1 false"]; if !(__mbt_aa_5595 == __mbt_aa_5596) { panic("assert_eq failed at updates_test.mbt:338") } }
+  { let __mbt_aa_5644 = asked; let __mbt_aa_5645 = ["1 false", "1 false"]; if !(__mbt_aa_5644 == __mbt_aa_5645) { panic("assert_eq failed at updates_test.mbt:338") } }
   told.set(5)
   t.frame()
   t.frame()
-  { let __mbt_aa_5597 = asked; let __mbt_aa_5598 = ["1 false", "1 false", "1 false"]; if !(__mbt_aa_5597 == __mbt_aa_5598) { panic("assert_eq failed at updates_test.mbt:342") } }
+  { let __mbt_aa_5646 = asked; let __mbt_aa_5647 = ["1 false", "1 false", "1 false"]; if !(__mbt_aa_5646 == __mbt_aa_5647) { panic("assert_eq failed at updates_test.mbt:342") } }
 }
 
 ///|
@@ -326,13 +326,13 @@ test "perf57: hourly update_again and releases told trigger update_check with 0 
   sfapp::new_run()
   let told = signals::signal(3)
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_5599 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_5648 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "releases" {
       sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("told", mbt_compat::MbtJson::Number(told.get().to_double(), Option::None))]))), error: Option::None, version: 1 }
     } else {
       (base.topic_read)(name, params)
     }
-  }, topic_key: __mbt_su_b_5599.topic_key, topic_keyed: __mbt_su_b_5599.topic_keyed, topic_scope: __mbt_su_b_5599.topic_scope, topic_alive: __mbt_su_b_5599.topic_alive, topic_lease_own: __mbt_su_b_5599.topic_lease_own, waits: __mbt_su_b_5599.waits, generation: __mbt_su_b_5599.generation, call: __mbt_su_b_5599.call, call_bytes: __mbt_su_b_5599.call_bytes, read_bytes: __mbt_su_b_5599.read_bytes, read_going: __mbt_su_b_5599.read_going, stream: __mbt_su_b_5599.stream, cancel: __mbt_su_b_5599.cancel, sign_in: __mbt_su_b_5599.sign_in, signing_in: __mbt_su_b_5599.signing_in, sign_in_step: __mbt_su_b_5599.sign_in_step, picture: __mbt_su_b_5599.picture, picture_waits: __mbt_su_b_5599.picture_waits, fatal: __mbt_su_b_5599.fatal, file: __mbt_su_b_5599.file, poster: __mbt_su_b_5599.poster, draft_picture: __mbt_su_b_5599.draft_picture, images: __mbt_su_b_5599.images, now: __mbt_su_b_5599.now, leave: __mbt_su_b_5599.leave, release: __mbt_su_b_5599.release, refresh: __mbt_su_b_5599.refresh, read_only: __mbt_su_b_5599.read_only, reads_ahead: __mbt_su_b_5599.reads_ahead, asks_devices: __mbt_su_b_5599.asks_devices, asks_outline: __mbt_su_b_5599.asks_outline, switches_ahead: __mbt_su_b_5599.switches_ahead, asks_station_updates: __mbt_su_b_5599.asks_station_updates, asks_station_move: __mbt_su_b_5599.asks_station_move, asks_station_workspaces: __mbt_su_b_5599.asks_station_workspaces, asks_terminals: __mbt_su_b_5599.asks_terminals, asks_agent_rates: __mbt_su_b_5599.asks_agent_rates, swr_views: __mbt_su_b_5599.swr_views, gates_opens: __mbt_su_b_5599.gates_opens } }
+  }, topic_key: __mbt_su_b_5648.topic_key, topic_keyed: __mbt_su_b_5648.topic_keyed, topic_scope: __mbt_su_b_5648.topic_scope, topic_alive: __mbt_su_b_5648.topic_alive, topic_lease_own: __mbt_su_b_5648.topic_lease_own, waits: __mbt_su_b_5648.waits, generation: __mbt_su_b_5648.generation, call: __mbt_su_b_5648.call, call_bytes: __mbt_su_b_5648.call_bytes, read_bytes: __mbt_su_b_5648.read_bytes, read_going: __mbt_su_b_5648.read_going, stream: __mbt_su_b_5648.stream, cancel: __mbt_su_b_5648.cancel, sign_in: __mbt_su_b_5648.sign_in, signing_in: __mbt_su_b_5648.signing_in, sign_in_step: __mbt_su_b_5648.sign_in_step, picture: __mbt_su_b_5648.picture, picture_waits: __mbt_su_b_5648.picture_waits, fatal: __mbt_su_b_5648.fatal, file: __mbt_su_b_5648.file, poster: __mbt_su_b_5648.poster, draft_picture: __mbt_su_b_5648.draft_picture, images: __mbt_su_b_5648.images, now: __mbt_su_b_5648.now, leave: __mbt_su_b_5648.leave, release: __mbt_su_b_5648.release, refresh: __mbt_su_b_5648.refresh, read_only: __mbt_su_b_5648.read_only, reads_ahead: __mbt_su_b_5648.reads_ahead, asks_devices: __mbt_su_b_5648.asks_devices, asks_outline: __mbt_su_b_5648.asks_outline, switches_ahead: __mbt_su_b_5648.switches_ahead, asks_station_updates: __mbt_su_b_5648.asks_station_updates, asks_station_move: __mbt_su_b_5648.asks_station_move, asks_station_workspaces: __mbt_su_b_5648.asks_station_workspaces, asks_terminals: __mbt_su_b_5648.asks_terminals, asks_agent_rates: __mbt_su_b_5648.asks_agent_rates, swr_views: __mbt_su_b_5648.swr_views, gates_opens: __mbt_su_b_5648.gates_opens } }
   sfbase::update_version.v = 1
   sfbase::set_update_source(Some(sfbase::UpdateSource::{
     check: fn(version, now, done) {
@@ -348,21 +348,21 @@ test "perf57: hourly update_again and releases told trigger update_check with 0 
   t.frame()
   t.run_for(ui::move_most_ms)
   t.frame()
-  { let __mbt_aa_5600 = asked; let __mbt_aa_5601 = ["1 false"]; if !(__mbt_aa_5600 == __mbt_aa_5601) { panic("assert_eq failed at updates_test.mbt:385") } }
+  { let __mbt_aa_5649 = asked; let __mbt_aa_5650 = ["1 false"]; if !(__mbt_aa_5649 == __mbt_aa_5650) { panic("assert_eq failed at updates_test.mbt:385") } }
   // Disable Tester's second verification-only full-build pass so `builds` measures real host Ctx builds.
   t.check_looks(false)
   let builds_settled = builds.v
   // 1. Hourly timer firing causes 0 Ctx rebuilds
   t.frame(ms=sfbase::update_again_ms + 1000.0)
-  { let __mbt_aa_5602 = asked; let __mbt_aa_5603 = ["1 false", "1 false"]; if !(__mbt_aa_5602 == __mbt_aa_5603) { panic("assert_eq failed at updates_test.mbt:391") } }
-  { let __mbt_aa_5604 = t.built_why(); let __mbt_aa_5605 = ""; if !(__mbt_aa_5604 == __mbt_aa_5605) { panic("assert_eq failed at updates_test.mbt:392") } }
-  { let __mbt_aa_5606 = builds.v; let __mbt_aa_5607 = builds_settled; let __mbt_aa_5608 : String = "hourly update_again must not rebuild Ctx: \{t.built_why()}"; if !(__mbt_aa_5606 == __mbt_aa_5607) { panic("assert_eq failed at updates_test.mbt:393" + ": " + __mbt_aa_5608) } }
+  { let __mbt_aa_5651 = asked; let __mbt_aa_5652 = ["1 false", "1 false"]; if !(__mbt_aa_5651 == __mbt_aa_5652) { panic("assert_eq failed at updates_test.mbt:391") } }
+  { let __mbt_aa_5653 = t.built_why(); let __mbt_aa_5654 = ""; if !(__mbt_aa_5653 == __mbt_aa_5654) { panic("assert_eq failed at updates_test.mbt:392") } }
+  { let __mbt_aa_5655 = builds.v; let __mbt_aa_5656 = builds_settled; let __mbt_aa_5657 : String = "hourly update_again must not rebuild Ctx: \{t.built_why()}"; if !(__mbt_aa_5655 == __mbt_aa_5656) { panic("assert_eq failed at updates_test.mbt:393" + ": " + __mbt_aa_5657) } }
   // 2. releases topic `told` increment causes 0 Ctx rebuilds
   told.set(4)
   t.frame()
-  { let __mbt_aa_5609 = asked; let __mbt_aa_5610 = ["1 false", "1 false", "1 false"]; if !(__mbt_aa_5609 == __mbt_aa_5610) { panic("assert_eq failed at updates_test.mbt:397") } }
-  { let __mbt_aa_5611 = t.built_why(); let __mbt_aa_5612 = ""; if !(__mbt_aa_5611 == __mbt_aa_5612) { panic("assert_eq failed at updates_test.mbt:398") } }
-  { let __mbt_aa_5613 = builds.v; let __mbt_aa_5614 = builds_settled; let __mbt_aa_5615 : String = "releases told update must not rebuild Ctx: \{t.built_why()}"; if !(__mbt_aa_5613 == __mbt_aa_5614) { panic("assert_eq failed at updates_test.mbt:399" + ": " + __mbt_aa_5615) } }
+  { let __mbt_aa_5658 = asked; let __mbt_aa_5659 = ["1 false", "1 false", "1 false"]; if !(__mbt_aa_5658 == __mbt_aa_5659) { panic("assert_eq failed at updates_test.mbt:397") } }
+  { let __mbt_aa_5660 = t.built_why(); let __mbt_aa_5661 = ""; if !(__mbt_aa_5660 == __mbt_aa_5661) { panic("assert_eq failed at updates_test.mbt:398") } }
+  { let __mbt_aa_5662 = builds.v; let __mbt_aa_5663 = builds_settled; let __mbt_aa_5664 : String = "releases told update must not rebuild Ctx: \{t.built_why()}"; if !(__mbt_aa_5662 == __mbt_aa_5663) { panic("assert_eq failed at updates_test.mbt:399" + ": " + __mbt_aa_5664) } }
 }
 
 ///|
@@ -370,26 +370,26 @@ test "perf57: 8-hour sleep wakeup fires update_again once and reschedules +1h; s
   let asked : Array[String] = []
   let t = updates_tester(mbt_compat::MbtJson::Null, asked)
   t.frame()
-  { let __mbt_aa_5616 = asked; let __mbt_aa_5617 = ["1 false"]; if !(__mbt_aa_5616 == __mbt_aa_5617) { panic("assert_eq failed at updates_test.mbt:407") } }
+  { let __mbt_aa_5665 = asked; let __mbt_aa_5666 = ["1 false"]; if !(__mbt_aa_5665 == __mbt_aa_5666) { panic("assert_eq failed at updates_test.mbt:407") } }
   // 1. Single frame spanning 8 hours (Mac sleep wakeup) fires only once, then +1h fires next
   t.frame(ms=8.0 * sfbase::update_again_ms)
-  { let __mbt_aa_5618 = asked; let __mbt_aa_5619 = ["1 false", "1 false"]; if !(__mbt_aa_5618 == __mbt_aa_5619) { panic("assert_eq failed at updates_test.mbt:410") } }
+  { let __mbt_aa_5667 = asked; let __mbt_aa_5668 = ["1 false", "1 false"]; if !(__mbt_aa_5667 == __mbt_aa_5668) { panic("assert_eq failed at updates_test.mbt:410") } }
   t.frame(ms=sfbase::update_again_ms / 2.0)
-  { let __mbt_aa_5620 = asked; let __mbt_aa_5621 = ["1 false", "1 false"]; if !(__mbt_aa_5620 == __mbt_aa_5621) { panic("assert_eq failed at updates_test.mbt:412") } }
+  { let __mbt_aa_5669 = asked; let __mbt_aa_5670 = ["1 false", "1 false"]; if !(__mbt_aa_5669 == __mbt_aa_5670) { panic("assert_eq failed at updates_test.mbt:412") } }
   t.frame(ms=sfbase::update_again_ms / 2.0 + 1000.0)
-  { let __mbt_aa_5622 = asked; let __mbt_aa_5623 = ["1 false", "1 false", "1 false"]; if !(__mbt_aa_5622 == __mbt_aa_5623) { panic("assert_eq failed at updates_test.mbt:414") } }
+  { let __mbt_aa_5671 = asked; let __mbt_aa_5672 = ["1 false", "1 false", "1 false"]; if !(__mbt_aa_5671 == __mbt_aa_5672) { panic("assert_eq failed at updates_test.mbt:414") } }
   // 2. Narrow <-> wide shell switch mid-hour preserves remaining schedule without resetting or double-firing
   t.frame(ms=sfbase::update_again_ms / 2.0)
-  { let __mbt_aa_5624 = asked; let __mbt_aa_5625 = ["1 false", "1 false", "1 false"]; if !(__mbt_aa_5624 == __mbt_aa_5625) { panic("assert_eq failed at updates_test.mbt:417") } }
+  { let __mbt_aa_5673 = asked; let __mbt_aa_5674 = ["1 false", "1 false", "1 false"]; if !(__mbt_aa_5673 == __mbt_aa_5674) { panic("assert_eq failed at updates_test.mbt:417") } }
   t.resize(1200.0, 844.0)
   t.frame()
-  { let __mbt_aa_5626 = asked; let __mbt_aa_5627 = ["1 false", "1 false", "1 false"]; if !(__mbt_aa_5626 == __mbt_aa_5627) { panic("assert_eq failed at updates_test.mbt:420") } }
+  { let __mbt_aa_5675 = asked; let __mbt_aa_5676 = ["1 false", "1 false", "1 false"]; if !(__mbt_aa_5675 == __mbt_aa_5676) { panic("assert_eq failed at updates_test.mbt:420") } }
   t.resize(390.0, 844.0)
   t.frame()
-  { let __mbt_aa_5628 = asked; let __mbt_aa_5629 = ["1 false", "1 false", "1 false"]; if !(__mbt_aa_5628 == __mbt_aa_5629) { panic("assert_eq failed at updates_test.mbt:423") } }
+  { let __mbt_aa_5677 = asked; let __mbt_aa_5678 = ["1 false", "1 false", "1 false"]; if !(__mbt_aa_5677 == __mbt_aa_5678) { panic("assert_eq failed at updates_test.mbt:423") } }
   // Remaining ~0.5h elapses -> fires on original schedule
   t.frame(ms=sfbase::update_again_ms / 2.0 + 1000.0)
-  { let __mbt_aa_5630 = asked; let __mbt_aa_5631 = ["1 false", "1 false", "1 false", "1 false"]; if !(__mbt_aa_5630 == __mbt_aa_5631) { panic("assert_eq failed at updates_test.mbt:426") } }
+  { let __mbt_aa_5679 = asked; let __mbt_aa_5680 = ["1 false", "1 false", "1 false", "1 false"]; if !(__mbt_aa_5679 == __mbt_aa_5680) { panic("assert_eq failed at updates_test.mbt:426") } }
 }
 
 ///|
@@ -398,18 +398,18 @@ test "perf57: update_on_release_node activates reactively when set_update_source
   sfapp::new_run()
   let told = signals::signal(10)
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_5632 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_5681 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "releases" {
       sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("told", mbt_compat::MbtJson::Number(told.get().to_double(), Option::None))]))), error: Option::None, version: 1 }
     } else {
       (base.topic_read)(name, params)
     }
-  }, topic_key: __mbt_su_b_5632.topic_key, topic_keyed: __mbt_su_b_5632.topic_keyed, topic_scope: __mbt_su_b_5632.topic_scope, topic_alive: __mbt_su_b_5632.topic_alive, topic_lease_own: __mbt_su_b_5632.topic_lease_own, waits: __mbt_su_b_5632.waits, generation: __mbt_su_b_5632.generation, call: __mbt_su_b_5632.call, call_bytes: __mbt_su_b_5632.call_bytes, read_bytes: __mbt_su_b_5632.read_bytes, read_going: __mbt_su_b_5632.read_going, stream: __mbt_su_b_5632.stream, cancel: __mbt_su_b_5632.cancel, sign_in: __mbt_su_b_5632.sign_in, signing_in: __mbt_su_b_5632.signing_in, sign_in_step: __mbt_su_b_5632.sign_in_step, picture: __mbt_su_b_5632.picture, picture_waits: __mbt_su_b_5632.picture_waits, fatal: __mbt_su_b_5632.fatal, file: __mbt_su_b_5632.file, poster: __mbt_su_b_5632.poster, draft_picture: __mbt_su_b_5632.draft_picture, images: __mbt_su_b_5632.images, now: __mbt_su_b_5632.now, leave: __mbt_su_b_5632.leave, release: __mbt_su_b_5632.release, refresh: __mbt_su_b_5632.refresh, read_only: __mbt_su_b_5632.read_only, reads_ahead: __mbt_su_b_5632.reads_ahead, asks_devices: __mbt_su_b_5632.asks_devices, asks_outline: __mbt_su_b_5632.asks_outline, switches_ahead: __mbt_su_b_5632.switches_ahead, asks_station_updates: __mbt_su_b_5632.asks_station_updates, asks_station_move: __mbt_su_b_5632.asks_station_move, asks_station_workspaces: __mbt_su_b_5632.asks_station_workspaces, asks_terminals: __mbt_su_b_5632.asks_terminals, asks_agent_rates: __mbt_su_b_5632.asks_agent_rates, swr_views: __mbt_su_b_5632.swr_views, gates_opens: __mbt_su_b_5632.gates_opens } }
+  }, topic_key: __mbt_su_b_5681.topic_key, topic_keyed: __mbt_su_b_5681.topic_keyed, topic_scope: __mbt_su_b_5681.topic_scope, topic_alive: __mbt_su_b_5681.topic_alive, topic_lease_own: __mbt_su_b_5681.topic_lease_own, waits: __mbt_su_b_5681.waits, generation: __mbt_su_b_5681.generation, call: __mbt_su_b_5681.call, call_bytes: __mbt_su_b_5681.call_bytes, read_bytes: __mbt_su_b_5681.read_bytes, read_going: __mbt_su_b_5681.read_going, stream: __mbt_su_b_5681.stream, cancel: __mbt_su_b_5681.cancel, sign_in: __mbt_su_b_5681.sign_in, signing_in: __mbt_su_b_5681.signing_in, sign_in_step: __mbt_su_b_5681.sign_in_step, picture: __mbt_su_b_5681.picture, picture_waits: __mbt_su_b_5681.picture_waits, fatal: __mbt_su_b_5681.fatal, file: __mbt_su_b_5681.file, poster: __mbt_su_b_5681.poster, draft_picture: __mbt_su_b_5681.draft_picture, images: __mbt_su_b_5681.images, now: __mbt_su_b_5681.now, leave: __mbt_su_b_5681.leave, release: __mbt_su_b_5681.release, refresh: __mbt_su_b_5681.refresh, read_only: __mbt_su_b_5681.read_only, reads_ahead: __mbt_su_b_5681.reads_ahead, asks_devices: __mbt_su_b_5681.asks_devices, asks_outline: __mbt_su_b_5681.asks_outline, switches_ahead: __mbt_su_b_5681.switches_ahead, asks_station_updates: __mbt_su_b_5681.asks_station_updates, asks_station_move: __mbt_su_b_5681.asks_station_move, asks_station_workspaces: __mbt_su_b_5681.asks_station_workspaces, asks_terminals: __mbt_su_b_5681.asks_terminals, asks_agent_rates: __mbt_su_b_5681.asks_agent_rates, swr_views: __mbt_su_b_5681.swr_views, gates_opens: __mbt_su_b_5681.gates_opens } }
   sfbase::update_version.v = 1
   // Mount shell before registering update source: update_asks() is initially false
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/updates_test.mbt:447:11-447:100@stillfail")
   t.frame()
-  { let __mbt_aa_5633 = asked; if !(__mbt_aa_5633 == []) { panic("assert_eq failed at updates_test.mbt:449") } }
+  { let __mbt_aa_5682 = asked; if !(__mbt_aa_5682 == []) { panic("assert_eq failed at updates_test.mbt:449") } }
   // Register update source after mount -> update_on_release_node must subscribe reactively
   sfbase::set_update_source(Some(sfbase::UpdateSource::{
     check: fn(version, now, done) {
@@ -420,8 +420,8 @@ test "perf57: update_on_release_node activates reactively when set_update_source
   }))
   t.frame()
   // First seen `told` (10) records baseline without firing an extra check
-  { let __mbt_aa_5634 = asked; if !(__mbt_aa_5634 == []) { panic("assert_eq failed at updates_test.mbt:462") } }
+  { let __mbt_aa_5683 = asked; if !(__mbt_aa_5683 == []) { panic("assert_eq failed at updates_test.mbt:462") } }
   told.set(11)
   t.frame()
-  { let __mbt_aa_5635 = asked; let __mbt_aa_5636 = ["1 false"]; if !(__mbt_aa_5635 == __mbt_aa_5636) { panic("assert_eq failed at updates_test.mbt:465") } }
+  { let __mbt_aa_5684 = asked; let __mbt_aa_5685 = ["1 false"]; if !(__mbt_aa_5684 == __mbt_aa_5685) { panic("assert_eq failed at updates_test.mbt:465") } }
 }

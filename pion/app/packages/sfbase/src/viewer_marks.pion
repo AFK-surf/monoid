@@ -2,11 +2,11 @@
 // source: viewer_marks.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "mbt_compat"
 import "motion"
@@ -103,7 +103,7 @@ pub fn Mark::bounds(self : Mark) -> (Double, Double, Double, Double) {
 
 ///|
 pub fn Mark::moved(self : Mark, dx : Double, dy : Double) -> Mark {
-  { let __mbt_su_b_1480 : Mark = self; Mark::{ id: __mbt_su_b_1480.id, kind: __mbt_su_b_1480.kind, color: __mbt_su_b_1480.color, w: __mbt_su_b_1480.w, pts: mbt_compat::arr_mapi(self.pts, fn(i, v) { if i % 2 == 0 { v + dx } else { v + dy } }), text: __mbt_su_b_1480.text } }
+  { let __mbt_su_b_1481 : Mark = self; Mark::{ id: __mbt_su_b_1481.id, kind: __mbt_su_b_1481.kind, color: __mbt_su_b_1481.color, w: __mbt_su_b_1481.w, pts: mbt_compat::arr_mapi(self.pts, fn(i, v) { if i % 2 == 0 { v + dx } else { v + dy } }), text: __mbt_su_b_1481.text } }
 }
 
 ///|
@@ -112,9 +112,9 @@ pub fn Mark::moved(self : Mark, dx : Double, dy : Double) -> Mark {
 pub fn Mark::scaled(self : Mark, ax : Double, ay : Double, sx : Double, sy : Double) -> Mark {
   if self.kind == "words" {
     let k = sf::dmax(0.2, sx.abs())
-    { let __mbt_su_b_1481 : Mark = self; Mark::{ id: __mbt_su_b_1481.id, kind: __mbt_su_b_1481.kind, color: __mbt_su_b_1481.color, w: self.w * k, pts: [ax + (self.pts[0] - ax) * k, ay + (self.pts[1] - ay) * k], text: __mbt_su_b_1481.text } }
+    { let __mbt_su_b_1482 : Mark = self; Mark::{ id: __mbt_su_b_1482.id, kind: __mbt_su_b_1482.kind, color: __mbt_su_b_1482.color, w: self.w * k, pts: [ax + (self.pts[0] - ax) * k, ay + (self.pts[1] - ay) * k], text: __mbt_su_b_1482.text } }
   } else {
-    { let __mbt_su_b_1482 : Mark = self; Mark::{ id: __mbt_su_b_1482.id, kind: __mbt_su_b_1482.kind, color: __mbt_su_b_1482.color, w: __mbt_su_b_1482.w, pts: mbt_compat::arr_mapi(self.pts, fn(i, v) { if i % 2 == 0 { ax + (v - ax) * sx } else { ay + (v - ay) * sy } }), text: __mbt_su_b_1482.text } }
+    { let __mbt_su_b_1483 : Mark = self; Mark::{ id: __mbt_su_b_1483.id, kind: __mbt_su_b_1483.kind, color: __mbt_su_b_1483.color, w: __mbt_su_b_1483.w, pts: mbt_compat::arr_mapi(self.pts, fn(i, v) { if i % 2 == 0 { ax + (v - ax) * sx } else { ay + (v - ay) * sy } }), text: __mbt_su_b_1483.text } }
   }
 }
 
@@ -487,9 +487,9 @@ pub fn marks_finger(phase : Int, px : Double, py : Double, r : (Double, Double, 
     match marking.drag {
       Some(.Drawing(m)) => {
         marking.drag = Some(.Drawing(if m.kind == "pen" {
-          { let __mbt_su_b_1483 : Mark = m; Mark::{ id: __mbt_su_b_1483.id, kind: __mbt_su_b_1483.kind, color: __mbt_su_b_1483.color, w: __mbt_su_b_1483.w, pts: mbt_compat::arr_concat(m.pts, [x, y]), text: __mbt_su_b_1483.text } }
+          { let __mbt_su_b_1484 : Mark = m; Mark::{ id: __mbt_su_b_1484.id, kind: __mbt_su_b_1484.kind, color: __mbt_su_b_1484.color, w: __mbt_su_b_1484.w, pts: mbt_compat::arr_concat(m.pts, [x, y]), text: __mbt_su_b_1484.text } }
         } else {
-          { let __mbt_su_b_1484 : Mark = m; Mark::{ id: __mbt_su_b_1484.id, kind: __mbt_su_b_1484.kind, color: __mbt_su_b_1484.color, w: __mbt_su_b_1484.w, pts: [m.pts[0], m.pts[1], x, y], text: __mbt_su_b_1484.text } }
+          { let __mbt_su_b_1485 : Mark = m; Mark::{ id: __mbt_su_b_1485.id, kind: __mbt_su_b_1485.kind, color: __mbt_su_b_1485.color, w: __mbt_su_b_1485.w, pts: [m.pts[0], m.pts[1], x, y], text: __mbt_su_b_1485.text } }
         }),)
         marks_changed()
       }

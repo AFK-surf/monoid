@@ -2,11 +2,11 @@
 // source: viewer_tab.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "hostapi"
 import "mbt_compat"
@@ -105,7 +105,7 @@ pub struct ViewTab {
 pub fn view_tab_file(tab : String) -> Option[ViewTab] {
   if tab.starts_with("file:") {
     match (match mbt_compat::mbt_json_parse(mbt_compat::str_exact_view(tab, start=mbt_compat::utf16_len("file:"))) { Ok(__mbt_ok_17) => Some(__mbt_ok_17), Err(_) => None }) {
-      __mbt_mc_1491 => match __mbt_mc_1491 { Some(mbt_compat::MbtJson::Array(__mbt_ap_1490)) => if __mbt_ap_1490.length() == 3 { let __mbt_el_1492 = __mbt_ap_1490[0]; let __mbt_el_1493 = __mbt_ap_1490[1]; let __mbt_el_1494 = __mbt_ap_1490[2]; match (__mbt_el_1492, __mbt_el_1493, __mbt_el_1494) { (mbt_compat::MbtJson::String(__mbt_pb_session_1487), mbt_compat::MbtJson::String(__mbt_pb_path_1488), mbt_compat::MbtJson::String(__mbt_pb_name_1489)) => if ({ let session = __mbt_pb_session_1487; let path = __mbt_pb_path_1488; let name = __mbt_pb_name_1489; (is_mbui_viz(name) || is_mbui_viz(path)) && path != "" }) { { let session = __mbt_pb_session_1487; let path = __mbt_pb_path_1488; let name = __mbt_pb_name_1489; {
+      __mbt_mc_1492 => match __mbt_mc_1492 { Some(mbt_compat::MbtJson::Array(__mbt_ap_1491)) => if __mbt_ap_1491.length() == 3 { let __mbt_el_1493 = __mbt_ap_1491[0]; let __mbt_el_1494 = __mbt_ap_1491[1]; let __mbt_el_1495 = __mbt_ap_1491[2]; match (__mbt_el_1493, __mbt_el_1494, __mbt_el_1495) { (mbt_compat::MbtJson::String(__mbt_pb_session_1488), mbt_compat::MbtJson::String(__mbt_pb_path_1489), mbt_compat::MbtJson::String(__mbt_pb_name_1490)) => if ({ let session = __mbt_pb_session_1488; let path = __mbt_pb_path_1489; let name = __mbt_pb_name_1490; (is_mbui_viz(name) || is_mbui_viz(path)) && path != "" }) { { let session = __mbt_pb_session_1488; let path = __mbt_pb_path_1489; let name = __mbt_pb_name_1490; {
         let file : Attachment = Attachment::{
           name: if name != "" { name } else { base_name(path) },
           path: path,
@@ -120,7 +120,7 @@ pub fn view_tab_file(tab : String) -> Option[ViewTab] {
           held: false,
         }
         return Some(ViewTab::{ station: "", key: session, file: file, drive: Option::None, named: false })
-      } } } else { match __mbt_mc_1491 { _ => return Option::None } }, _ => match __mbt_mc_1491 { _ => return Option::None } } } else { match __mbt_mc_1491 { _ => return Option::None } }, _ => match __mbt_mc_1491 { _ => return Option::None } }
+      } } } else { match __mbt_mc_1492 { _ => return Option::None } }, _ => match __mbt_mc_1492 { _ => return Option::None } } } else { match __mbt_mc_1492 { _ => return Option::None } }, _ => match __mbt_mc_1492 { _ => return Option::None } }
     }
   }
   guard tab.starts_with("view:") else { return Option::None }

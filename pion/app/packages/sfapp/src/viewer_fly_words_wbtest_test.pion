@@ -2,7 +2,7 @@
 // source: viewer_fly_words_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -62,14 +62,14 @@ test "a picture too big to show, in its chat with its picture there and words un
   t.draw()
   t.run_for(ui::image_fade_ms)
   let pics = drawn_of(t, "sent-key")
-  match ({ let __mbt_ap_30574 = pics; if __mbt_ap_30574.length() >= 1 { let p = __mbt_ap_30574[0]; Option::Some({
+  match ({ let __mbt_ap_30604 = pics; if __mbt_ap_30604.length() >= 1 { let p = __mbt_ap_30604[0]; Option::Some({
 
     t.tap(p.0 + p.2 / 2.0, p.1 + p.3 / 2.0)
     let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
-    { let __mbt_aa_30575 = v.told_of(); let __mbt_aa_30576 : String = "told of"; if !(__mbt_aa_30575) { panic("assertion failed at viewer_fly_words_wbtest.mbt:57: " + __mbt_aa_30576) } }
+    { let __mbt_aa_30605 = v.told_of(); let __mbt_aa_30606 : String = "told of"; if !(__mbt_aa_30605) { panic("assertion failed at viewer_fly_words_wbtest.mbt:57: " + __mbt_aa_30606) } }
     t.draw()
-    { let __mbt_aa_30577 = t.find("文件过大，无法在此显示，下载后可打开") is Some(_); let __mbt_aa_30578 : String = "its stage told of from its first frame"; if !(__mbt_aa_30577) { panic("assertion failed at viewer_fly_words_wbtest.mbt:59: " + __mbt_aa_30578) } }
+    { let __mbt_aa_30607 = t.find("文件过大，无法在此显示，下载后可打开") is Some(_); let __mbt_aa_30608 : String = "its stage told of from its first frame"; if !(__mbt_aa_30607) { panic("assertion failed at viewer_fly_words_wbtest.mbt:59: " + __mbt_aa_30608) } }
     t.run_for(sfbase::pv_fade_ms + ui::frame_period_default)
-    { let __mbt_aa_30579 = t.find("文件过大，无法在此显示，下载后可打开") is Some(_); let __mbt_aa_30580 : String = "its stage told of at rest"; if !(__mbt_aa_30579) { panic("assertion failed at viewer_fly_words_wbtest.mbt:61: " + __mbt_aa_30580) } }
-  }) } else { Option::None } }) { Option::Some(__mbt_gv_30581) => __mbt_gv_30581, Option::None => { { let __mbt_aa_30573 = "no thumbnail"; panic("abort: fail at viewer_fly_words_wbtest.mbt:54: " + __mbt_aa_30573) } } }
+    { let __mbt_aa_30609 = t.find("文件过大，无法在此显示，下载后可打开") is Some(_); let __mbt_aa_30610 : String = "its stage told of at rest"; if !(__mbt_aa_30609) { panic("assertion failed at viewer_fly_words_wbtest.mbt:61: " + __mbt_aa_30610) } }
+  }) } else { Option::None } }) { Option::Some(__mbt_gv_30611) => __mbt_gv_30611, Option::None => { { let __mbt_aa_30603 = "no thumbnail"; panic("abort: fail at viewer_fly_words_wbtest.mbt:54: " + __mbt_aa_30603) } } }
 }

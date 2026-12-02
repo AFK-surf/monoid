@@ -2,7 +2,7 @@
 // source: splash_tree_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -25,13 +25,13 @@ import "ui"
 /// The home fixture, failed as `fatal` says (None: not failed), its accounts never read.
 fn splash_case(fatal : Option[String]) -> sfbase::Source {
   let base = sffixture::fixture("home")
-  { let __mbt_su_b_26797 = base; let __mbt_su_f_26798 : () -> Option[String] = fn() { fatal }; let __mbt_su_f_26799 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  { let __mbt_su_b_26827 = base; let __mbt_su_f_26828 : () -> Option[String] = fn() { fatal }; let __mbt_su_f_26829 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     if name == "accounts" {
       sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     } else {
       base.topic(name, params).get().snapshot()
     }
-  }; sfbase::Source::{ ..__mbt_su_b_26797, fatal: __mbt_su_f_26798, topic_read: __mbt_su_f_26799 } }
+  }; sfbase::Source::{ ..__mbt_su_b_26827, fatal: __mbt_su_f_26828, topic_read: __mbt_su_f_26829 } }
 }
 
 ///|
@@ -62,14 +62,14 @@ test "failed: the splash's words the window's tree's own, on more than two lines
   let lines = mbt_compat::arr_fold(mbt_compat::arr_map(glyphs, fn(g) { g.1 }), [], fn(ys : Array[Double], y) { if ys.contains(y) { ys } else { mbt_compat::arr_concat(ys, [y]) } })
   // (each glyph of the words, none of their spaces or line breaks)
   let letters = mbt_compat::str_iter(failed_words).filter(fn(ch) { ch != ' ' && ch != '\n' }).count()
-  { let __mbt_aa_26800 = (own, glyphs.length() == letters, shapes.length() > 0, lines.length() > 2); let __mbt_aa_26801 = (true, true, true, true); let __mbt_aa_26802 : String = "the tree's \{glyphs.length()} glyphs of \{letters}, \{shapes.length()} shapes; lines \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = lines; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_26800 == __mbt_aa_26801) { panic("assert_eq failed at splash_tree_wbtest.mbt:55" + ": " + __mbt_aa_26802) } }
+  { let __mbt_aa_26830 = (own, glyphs.length() == letters, shapes.length() > 0, lines.length() > 2); let __mbt_aa_26831 = (true, true, true, true); let __mbt_aa_26832 : String = "the tree's \{glyphs.length()} glyphs of \{letters}, \{shapes.length()} shapes; lines \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = lines; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_26830 == __mbt_aa_26831) { panic("assert_eq failed at splash_tree_wbtest.mbt:55" + ": " + __mbt_aa_26832) } }
 }
 
 ///|
 test "starting: desktop stays ground-only before the splash's second while Android shows the mark immediately" {
   let desk_before = splash_drawn(Option::None, splash_label_ms - 50.0, platform=0)
   let desk_after = splash_drawn(Option::None, splash_label_ms + 50.0, platform=0)
-  { let __mbt_aa_26803 = (desk_before.0.length(), desk_before.1.length(), desk_after.0.length(), desk_after.1.length() > 0); let __mbt_aa_26804 = (0, 0, 0, true); let __mbt_aa_26805 : String = "desktop before \{desk_before.1.length()} shapes, after \{desk_after.1.length()} shapes"; if !(__mbt_aa_26803 == __mbt_aa_26804) { panic("assert_eq failed at splash_tree_wbtest.mbt:66" + ": " + __mbt_aa_26805) } }
+  { let __mbt_aa_26833 = (desk_before.0.length(), desk_before.1.length(), desk_after.0.length(), desk_after.1.length() > 0); let __mbt_aa_26834 = (0, 0, 0, true); let __mbt_aa_26835 : String = "desktop before \{desk_before.1.length()} shapes, after \{desk_after.1.length()} shapes"; if !(__mbt_aa_26833 == __mbt_aa_26834) { panic("assert_eq failed at splash_tree_wbtest.mbt:66" + ": " + __mbt_aa_26835) } }
   let has_mark = fn() {
 
     mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree())
@@ -81,7 +81,7 @@ test "starting: desktop stays ground-only before the splash's second while Andro
   let and_after = splash_drawn(Option::None, splash_label_ms + 50.0, platform=2)
   let and_after_mark = and_after.1.length() > 0 || has_mark()
   let has_bar = mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).any(fn(d) { d.w == 120.0 })
-  { let __mbt_aa_26806 = (and_before.0.length(), and_before_mark, and_after.0.length(), and_after_mark, has_bar); let __mbt_aa_26807 = (0, true, 0, true, false); let __mbt_aa_26808 : String = "android before mark=\{and_before_mark}, after mark=\{and_after_mark} (bar=\{has_bar})"; if !(__mbt_aa_26806 == __mbt_aa_26807) { panic("assert_eq failed at splash_tree_wbtest.mbt:83" + ": " + __mbt_aa_26808) } }
+  { let __mbt_aa_26836 = (and_before.0.length(), and_before_mark, and_after.0.length(), and_after_mark, has_bar); let __mbt_aa_26837 = (0, true, 0, true, false); let __mbt_aa_26838 : String = "android before mark=\{and_before_mark}, after mark=\{and_after_mark} (bar=\{has_bar})"; if !(__mbt_aa_26836 == __mbt_aa_26837) { panic("assert_eq failed at splash_tree_wbtest.mbt:83" + ": " + __mbt_aa_26838) } }
 }
 
 ///|
@@ -104,7 +104,7 @@ test "failed, the window's buttons come into the app's top row and go again: fro
   t.set_window_inset(false)
   t.frame()
   let gone = pressed()
-  { let __mbt_aa_26809 = (none, there, gone); let __mbt_aa_26810 = ((false, 0), (true, 1), (false, 0)); if !(__mbt_aa_26809 == __mbt_aa_26810) { panic("assert_eq failed at splash_tree_wbtest.mbt:110") } }
+  { let __mbt_aa_26839 = (none, there, gone); let __mbt_aa_26840 = ((false, 0), (true, 1), (false, 0)); if !(__mbt_aa_26839 == __mbt_aa_26840) { panic("assert_eq failed at splash_tree_wbtest.mbt:110") } }
 }
 
 ///|
@@ -127,7 +127,7 @@ test "failed, the window drawn at half its points (its content zoomed out), then
   ui::set_window_zoom(1.0)
   t.frame()
   let again = pressed()
-  { let __mbt_aa_26811 = (whole, half, again); let __mbt_aa_26812 = ((false, 0), (true, 1), (false, 0)); if !(__mbt_aa_26811 == __mbt_aa_26812) { panic("assert_eq failed at splash_tree_wbtest.mbt:133") } }
+  { let __mbt_aa_26841 = (whole, half, again); let __mbt_aa_26842 = ((false, 0), (true, 1), (false, 0)); if !(__mbt_aa_26841 == __mbt_aa_26842) { panic("assert_eq failed at splash_tree_wbtest.mbt:133") } }
 }
 
 ///|
@@ -141,5 +141,5 @@ test "failed and starting past the second: nothing of the splash an old view hos
   let _ = splash_drawn(Some(failed_words), 0.0)
   let failed = hosts()
   let _ = splash_drawn(Option::None, splash_label_ms + 50.0)
-  { let __mbt_aa_26813 = (failed, hosts()); let __mbt_aa_26814 = (0, 0); if !(__mbt_aa_26813 == __mbt_aa_26814) { panic("assert_eq failed at splash_tree_wbtest.mbt:147") } }
+  { let __mbt_aa_26843 = (failed, hosts()); let __mbt_aa_26844 = (0, 0); if !(__mbt_aa_26843 == __mbt_aa_26844) { panic("assert_eq failed at splash_tree_wbtest.mbt:147") } }
 }

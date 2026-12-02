@@ -2,7 +2,7 @@
 // source: composer_node_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -356,7 +356,7 @@ test "made as nodes, keyboard and mouse: right click on composer while a message
 }
 
 ///|
-test "made as nodes, offline chat: pasting a file or image into composer is refused with offline toast and adds no attachment" {
+test "made as nodes, offline chat: pasting an image into composer adds it with no offline toast" {
   new_run()
   let src = sffixture::fixture("chat-cold-offline")
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
@@ -369,8 +369,46 @@ test "made as nodes, offline chat: pasting a file or image into composer is refu
   t.run_for(ui::move_most_ms)
   t.tap_text("粘贴")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8563 = mbt_compat::opt_map(mbt_compat::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.files.get().length() }); if !(__mbt_aa_8563 == Some(0)) { panic("assert_eq failed at composer_node_wbtest.mbt:348") } }
-  { let __mbt_aa_8564 = t.find(sf::t("web-main.composer.filesOffline")) is Some(_); let __mbt_aa_8565 : String = "offline paste toast shown"; if !(__mbt_aa_8564) { panic("assertion failed at composer_node_wbtest.mbt:349: " + __mbt_aa_8565) } }
+  let files = mbt_compat::opt_map(mbt_compat::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.files.get() }).unwrap_or([])
+  { let __mbt_aa_8563 = files.length(); let __mbt_aa_8564 = 1; if !(__mbt_aa_8563 == __mbt_aa_8564) { panic("assert_eq failed at composer_node_wbtest.mbt:349") } }
+  { let __mbt_aa_8565 = t.find(sf::t("web-main.composer.filesOffline")) is Option::None; let __mbt_aa_8566 : String = "no offline paste toast shown"; if !(__mbt_aa_8565) { panic("assertion failed at composer_node_wbtest.mbt:350: " + __mbt_aa_8566) } }
+}
+
+///|
+test "made as nodes, updating chat: pasting an image into composer stages it as waiting with no offline toast" {
+  new_run()
+  let calls : Array[Made] = []
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = { let __mbt_su_b_8567 = base; let __mbt_su_f_8568 : (String, mbt_compat::MbtJson, Bytes, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, bytes, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Some(bytes), done: done })
+    // Hold `composer.add` unanswered to verify the optimistic `waits: true` state before core replies.
+    if name != "composer.add" {
+      (base.call_bytes)(name, params, bytes, done)
+    }
+  }; let __mbt_su_f_8569 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+    let tp = base.topic(name, params).get().snapshot()
+    guard name == "chat" && tp.value is Some(mbt_compat::MbtJson::Object(m)) else { return tp }
+    let o = m.copy()
+    o.set("offline", mbt_compat::MbtJson::True)
+    o.set("updating", mbt_compat::MbtJson::True)
+    { let __mbt_su_b_8570 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_8570.error, version: __mbt_su_b_8570.version } }
+  }; sfbase::Source::{ ..__mbt_su_b_8567, call_bytes: __mbt_su_f_8568, topic_read: __mbt_su_f_8569 } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/composer_node_wbtest.mbt:378:11-378:117@stillfail")
+  t.run_for(ui::move_most_ms)
+  { let __mbt_aa_8571 = t.find(sf::t("web-main.composer.placeholderUpdating")) is Some(_); let __mbt_aa_8572 : String = "updating placeholder shown"; if !(__mbt_aa_8571) { panic("assertion failed at composer_node_wbtest.mbt:380: " + __mbt_aa_8572) } }
+  t.clipboard_gives_png(pixels::png(2, 2, FixedArray::make(16, 255.to_byte())))
+  let (fx, fy, _, fh) = t.ime_rect()
+  t.right_click(fx + 1.0, fy + fh / 2.0)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("粘贴")
+  t.run_for(ui::move_most_ms)
+  let files = mbt_compat::opt_map(mbt_compat::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.files.get() }).unwrap_or([])
+  { let __mbt_aa_8573 = files.length(); let __mbt_aa_8574 = 1; if !(__mbt_aa_8573 == __mbt_aa_8574) { panic("assert_eq failed at composer_node_wbtest.mbt:388") } }
+  { let __mbt_aa_8575 = settings::flag(Some(files[0]), "waits"); let __mbt_aa_8576 = true; if !(__mbt_aa_8575 == __mbt_aa_8576) { panic("assert_eq failed at composer_node_wbtest.mbt:389") } }
+  { let __mbt_aa_8577 = named(calls, "composer.add").length(); let __mbt_aa_8578 = 1; if !(__mbt_aa_8577 == __mbt_aa_8578) { panic("assert_eq failed at composer_node_wbtest.mbt:390") } }
+  { let __mbt_aa_8579 = t.find(sf::t("web-main.composer.filesOffline")) is Option::None; let __mbt_aa_8580 : String = "no offline paste toast shown while updating"; if !(__mbt_aa_8579) { panic("assertion failed at composer_node_wbtest.mbt:391: " + __mbt_aa_8580) } }
 }
 
 ///|
@@ -379,7 +417,7 @@ test "made as nodes: composer.take failing with auth_stale restores draft, shows
   let calls : Array[Made] = []
   let fail_take = mbt_compat::ref_new(true)
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_8566 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8566.topic_read, topic_key: __mbt_su_b_8566.topic_key, topic_keyed: __mbt_su_b_8566.topic_keyed, topic_scope: __mbt_su_b_8566.topic_scope, topic_alive: __mbt_su_b_8566.topic_alive, topic_lease_own: __mbt_su_b_8566.topic_lease_own, waits: __mbt_su_b_8566.waits, generation: __mbt_su_b_8566.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_8581 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8581.topic_read, topic_key: __mbt_su_b_8581.topic_key, topic_keyed: __mbt_su_b_8581.topic_keyed, topic_scope: __mbt_su_b_8581.topic_scope, topic_alive: __mbt_su_b_8581.topic_alive, topic_lease_own: __mbt_su_b_8581.topic_lease_own, waits: __mbt_su_b_8581.waits, generation: __mbt_su_b_8581.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     if name == "composer.take" && fail_take.v {
       done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))]))))
@@ -389,28 +427,28 @@ test "made as nodes: composer.take failing with auth_stale restores draft, shows
       return
     }
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_8566.call_bytes, read_bytes: __mbt_su_b_8566.read_bytes, read_going: __mbt_su_b_8566.read_going, stream: __mbt_su_b_8566.stream, cancel: __mbt_su_b_8566.cancel, sign_in: __mbt_su_b_8566.sign_in, signing_in: __mbt_su_b_8566.signing_in, sign_in_step: __mbt_su_b_8566.sign_in_step, picture: __mbt_su_b_8566.picture, picture_waits: __mbt_su_b_8566.picture_waits, fatal: __mbt_su_b_8566.fatal, file: __mbt_su_b_8566.file, poster: __mbt_su_b_8566.poster, draft_picture: __mbt_su_b_8566.draft_picture, images: __mbt_su_b_8566.images, now: __mbt_su_b_8566.now, leave: __mbt_su_b_8566.leave, release: __mbt_su_b_8566.release, refresh: __mbt_su_b_8566.refresh, read_only: __mbt_su_b_8566.read_only, reads_ahead: __mbt_su_b_8566.reads_ahead, asks_devices: __mbt_su_b_8566.asks_devices, asks_outline: __mbt_su_b_8566.asks_outline, switches_ahead: __mbt_su_b_8566.switches_ahead, asks_station_updates: __mbt_su_b_8566.asks_station_updates, asks_station_move: __mbt_su_b_8566.asks_station_move, asks_station_workspaces: __mbt_su_b_8566.asks_station_workspaces, asks_terminals: __mbt_su_b_8566.asks_terminals, asks_agent_rates: __mbt_su_b_8566.asks_agent_rates, swr_views: __mbt_su_b_8566.swr_views, gates_opens: __mbt_su_b_8566.gates_opens } }
+  }, call_bytes: __mbt_su_b_8581.call_bytes, read_bytes: __mbt_su_b_8581.read_bytes, read_going: __mbt_su_b_8581.read_going, stream: __mbt_su_b_8581.stream, cancel: __mbt_su_b_8581.cancel, sign_in: __mbt_su_b_8581.sign_in, signing_in: __mbt_su_b_8581.signing_in, sign_in_step: __mbt_su_b_8581.sign_in_step, picture: __mbt_su_b_8581.picture, picture_waits: __mbt_su_b_8581.picture_waits, fatal: __mbt_su_b_8581.fatal, file: __mbt_su_b_8581.file, poster: __mbt_su_b_8581.poster, draft_picture: __mbt_su_b_8581.draft_picture, images: __mbt_su_b_8581.images, now: __mbt_su_b_8581.now, leave: __mbt_su_b_8581.leave, release: __mbt_su_b_8581.release, refresh: __mbt_su_b_8581.refresh, read_only: __mbt_su_b_8581.read_only, reads_ahead: __mbt_su_b_8581.reads_ahead, asks_devices: __mbt_su_b_8581.asks_devices, asks_outline: __mbt_su_b_8581.asks_outline, switches_ahead: __mbt_su_b_8581.switches_ahead, asks_station_updates: __mbt_su_b_8581.asks_station_updates, asks_station_move: __mbt_su_b_8581.asks_station_move, asks_station_workspaces: __mbt_su_b_8581.asks_station_workspaces, asks_terminals: __mbt_su_b_8581.asks_terminals, asks_agent_rates: __mbt_su_b_8581.asks_agent_rates, swr_views: __mbt_su_b_8581.swr_views, gates_opens: __mbt_su_b_8581.gates_opens } }
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   sfbase::open_chat(r)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/composer_node_wbtest.mbt:374:11-374:100@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/composer_node_wbtest.mbt:416:11-416:100@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8567 = composed_field_made(t); if !(__mbt_aa_8567) { panic("assertion failed at composer_node_wbtest.mbt:376: expected true") } }
+  { let __mbt_aa_8582 = composed_field_made(t); if !(__mbt_aa_8582) { panic("assertion failed at composer_node_wbtest.mbt:418: expected true") } }
   t.tap_text("发消息")
   t.type_text("第一行")
   tap_send(t)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8568 = named(calls, "chat.send").length(); let __mbt_aa_8569 = 0; if !(__mbt_aa_8568 == __mbt_aa_8569) { panic("assert_eq failed at composer_node_wbtest.mbt:381") } }
-  { let __mbt_aa_8570 = mbt_compat::opt_map(mbt_compat::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.text.get() }); if !(__mbt_aa_8570 == Some("第一行")) { panic("assert_eq failed at composer_node_wbtest.mbt:382") } }
+  { let __mbt_aa_8583 = named(calls, "chat.send").length(); let __mbt_aa_8584 = 0; if !(__mbt_aa_8583 == __mbt_aa_8584) { panic("assert_eq failed at composer_node_wbtest.mbt:423") } }
+  { let __mbt_aa_8585 = mbt_compat::opt_map(mbt_compat::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.text.get() }); if !(__mbt_aa_8585 == Some("第一行")) { panic("assert_eq failed at composer_node_wbtest.mbt:424") } }
   let (_, kept_after_fail, _, _) = t.ime()
-  { let __mbt_aa_8571 = kept_after_fail; let __mbt_aa_8572 = "第一行"; if !(__mbt_aa_8571 == __mbt_aa_8572) { panic("assert_eq failed at composer_node_wbtest.mbt:384") } }
-  { let __mbt_aa_8573 = t.haptics().contains(ui::Reject); if !(__mbt_aa_8573) { panic("assertion failed at composer_node_wbtest.mbt:385: expected true") } }
-  { let __mbt_aa_8574 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.0.contains("授权或锁定状态已变化") }); let __mbt_aa_8575 : String = "error toast must be visible when composer.take fails: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8574) { panic("assertion failed at composer_node_wbtest.mbt:386: " + __mbt_aa_8575) } }
+  { let __mbt_aa_8586 = kept_after_fail; let __mbt_aa_8587 = "第一行"; if !(__mbt_aa_8586 == __mbt_aa_8587) { panic("assert_eq failed at composer_node_wbtest.mbt:426") } }
+  { let __mbt_aa_8588 = t.haptics().contains(ui::Reject); if !(__mbt_aa_8588) { panic("assertion failed at composer_node_wbtest.mbt:427: expected true") } }
+  { let __mbt_aa_8589 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.0.contains("授权或锁定状态已变化") }); let __mbt_aa_8590 : String = "error toast must be visible when composer.take fails: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8589) { panic("assertion failed at composer_node_wbtest.mbt:428: " + __mbt_aa_8590) } }
   // Once auth resyncs, retrying Send actually sends the preserved draft
   fail_take.v = false
   tap_send(t)
   let sent = named(calls, "chat.send")
-  { let __mbt_aa_8576 = sent.length(); let __mbt_aa_8577 = 1; if !(__mbt_aa_8576 == __mbt_aa_8577) { panic("assert_eq failed at composer_node_wbtest.mbt:394") } }
-  { let __mbt_aa_8578 = settings::text(Some(sent[0].params), "text"); let __mbt_aa_8579 = "第一行"; if !(__mbt_aa_8578 == __mbt_aa_8579) { panic("assert_eq failed at composer_node_wbtest.mbt:395") } }
+  { let __mbt_aa_8591 = sent.length(); let __mbt_aa_8592 = 1; if !(__mbt_aa_8591 == __mbt_aa_8592) { panic("assert_eq failed at composer_node_wbtest.mbt:436") } }
+  { let __mbt_aa_8593 = settings::text(Some(sent[0].params), "text"); let __mbt_aa_8594 = "第一行"; if !(__mbt_aa_8593 == __mbt_aa_8594) { panic("assert_eq failed at composer_node_wbtest.mbt:437") } }
 }
 
 ///|
@@ -420,7 +458,7 @@ test "made as nodes: chat.send failing with auth_stale restores draft (even when
   let fail_send = mbt_compat::ref_new(true)
   let fail_restore = mbt_compat::ref_new(false)
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_8580 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8580.topic_read, topic_key: __mbt_su_b_8580.topic_key, topic_keyed: __mbt_su_b_8580.topic_keyed, topic_scope: __mbt_su_b_8580.topic_scope, topic_alive: __mbt_su_b_8580.topic_alive, topic_lease_own: __mbt_su_b_8580.topic_lease_own, waits: __mbt_su_b_8580.waits, generation: __mbt_su_b_8580.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_8595 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8595.topic_read, topic_key: __mbt_su_b_8595.topic_key, topic_keyed: __mbt_su_b_8595.topic_keyed, topic_scope: __mbt_su_b_8595.topic_scope, topic_alive: __mbt_su_b_8595.topic_alive, topic_lease_own: __mbt_su_b_8595.topic_lease_own, waits: __mbt_su_b_8595.waits, generation: __mbt_su_b_8595.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     if name == "chat.send" {
       if fail_send.v {
@@ -433,36 +471,36 @@ test "made as nodes: chat.send failing with auth_stale restores draft (even when
       return
     }
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_8580.call_bytes, read_bytes: __mbt_su_b_8580.read_bytes, read_going: __mbt_su_b_8580.read_going, stream: __mbt_su_b_8580.stream, cancel: __mbt_su_b_8580.cancel, sign_in: __mbt_su_b_8580.sign_in, signing_in: __mbt_su_b_8580.signing_in, sign_in_step: __mbt_su_b_8580.sign_in_step, picture: __mbt_su_b_8580.picture, picture_waits: __mbt_su_b_8580.picture_waits, fatal: __mbt_su_b_8580.fatal, file: __mbt_su_b_8580.file, poster: __mbt_su_b_8580.poster, draft_picture: __mbt_su_b_8580.draft_picture, images: __mbt_su_b_8580.images, now: __mbt_su_b_8580.now, leave: __mbt_su_b_8580.leave, release: __mbt_su_b_8580.release, refresh: __mbt_su_b_8580.refresh, read_only: __mbt_su_b_8580.read_only, reads_ahead: __mbt_su_b_8580.reads_ahead, asks_devices: __mbt_su_b_8580.asks_devices, asks_outline: __mbt_su_b_8580.asks_outline, switches_ahead: __mbt_su_b_8580.switches_ahead, asks_station_updates: __mbt_su_b_8580.asks_station_updates, asks_station_move: __mbt_su_b_8580.asks_station_move, asks_station_workspaces: __mbt_su_b_8580.asks_station_workspaces, asks_terminals: __mbt_su_b_8580.asks_terminals, asks_agent_rates: __mbt_su_b_8580.asks_agent_rates, swr_views: __mbt_su_b_8580.swr_views, gates_opens: __mbt_su_b_8580.gates_opens } }
+  }, call_bytes: __mbt_su_b_8595.call_bytes, read_bytes: __mbt_su_b_8595.read_bytes, read_going: __mbt_su_b_8595.read_going, stream: __mbt_su_b_8595.stream, cancel: __mbt_su_b_8595.cancel, sign_in: __mbt_su_b_8595.sign_in, signing_in: __mbt_su_b_8595.signing_in, sign_in_step: __mbt_su_b_8595.sign_in_step, picture: __mbt_su_b_8595.picture, picture_waits: __mbt_su_b_8595.picture_waits, fatal: __mbt_su_b_8595.fatal, file: __mbt_su_b_8595.file, poster: __mbt_su_b_8595.poster, draft_picture: __mbt_su_b_8595.draft_picture, images: __mbt_su_b_8595.images, now: __mbt_su_b_8595.now, leave: __mbt_su_b_8595.leave, release: __mbt_su_b_8595.release, refresh: __mbt_su_b_8595.refresh, read_only: __mbt_su_b_8595.read_only, reads_ahead: __mbt_su_b_8595.reads_ahead, asks_devices: __mbt_su_b_8595.asks_devices, asks_outline: __mbt_su_b_8595.asks_outline, switches_ahead: __mbt_su_b_8595.switches_ahead, asks_station_updates: __mbt_su_b_8595.asks_station_updates, asks_station_move: __mbt_su_b_8595.asks_station_move, asks_station_workspaces: __mbt_su_b_8595.asks_station_workspaces, asks_terminals: __mbt_su_b_8595.asks_terminals, asks_agent_rates: __mbt_su_b_8595.asks_agent_rates, swr_views: __mbt_su_b_8595.swr_views, gates_opens: __mbt_su_b_8595.gates_opens } }
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   sfbase::open_chat(r)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/composer_node_wbtest.mbt:424:11-424:100@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/composer_node_wbtest.mbt:466:11-466:100@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8581 = composed_field_made(t); if !(__mbt_aa_8581) { panic("assertion failed at composer_node_wbtest.mbt:426: expected true") } }
+  { let __mbt_aa_8596 = composed_field_made(t); if !(__mbt_aa_8596) { panic("assertion failed at composer_node_wbtest.mbt:468: expected true") } }
   t.tap_text("发消息")
   t.type_text("第一行")
   // 1. chat.send fails with auth_stale, composer.restore succeeds -> draft restored via SentRefused
   tap_send(t)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8582 = named(calls, "composer.restore").length(); let __mbt_aa_8583 = 1; if !(__mbt_aa_8582 == __mbt_aa_8583) { panic("assert_eq failed at composer_node_wbtest.mbt:432") } }
-  { let __mbt_aa_8584 = mbt_compat::opt_map(mbt_compat::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.text.get() }); if !(__mbt_aa_8584 == Some("第一行")) { panic("assert_eq failed at composer_node_wbtest.mbt:433") } }
+  { let __mbt_aa_8597 = named(calls, "composer.restore").length(); let __mbt_aa_8598 = 1; if !(__mbt_aa_8597 == __mbt_aa_8598) { panic("assert_eq failed at composer_node_wbtest.mbt:474") } }
+  { let __mbt_aa_8599 = mbt_compat::opt_map(mbt_compat::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.text.get() }); if !(__mbt_aa_8599 == Some("第一行")) { panic("assert_eq failed at composer_node_wbtest.mbt:475") } }
   let (_, kept1, _, _) = t.ime()
-  { let __mbt_aa_8585 = kept1; let __mbt_aa_8586 = "第一行"; if !(__mbt_aa_8585 == __mbt_aa_8586) { panic("assert_eq failed at composer_node_wbtest.mbt:435") } }
-  { let __mbt_aa_8587 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.0.contains("授权或锁定状态已变化") }); if !(__mbt_aa_8587) { panic("assertion failed at composer_node_wbtest.mbt:436: expected true") } }
+  { let __mbt_aa_8600 = kept1; let __mbt_aa_8601 = "第一行"; if !(__mbt_aa_8600 == __mbt_aa_8601) { panic("assert_eq failed at composer_node_wbtest.mbt:477") } }
+  { let __mbt_aa_8602 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.0.contains("授权或锁定状态已变化") }); if !(__mbt_aa_8602) { panic("assertion failed at composer_node_wbtest.mbt:478: expected true") } }
   // 2. chat.send AND composer.restore both fail with auth_stale -> local fallback preserves draft across frames
   fail_restore.v = true
   tap_send(t)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8588 = named(calls, "composer.restore").length(); let __mbt_aa_8589 = 2; if !(__mbt_aa_8588 == __mbt_aa_8589) { panic("assert_eq failed at composer_node_wbtest.mbt:441") } }
-  { let __mbt_aa_8590 = mbt_compat::opt_map(mbt_compat::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.text.get() }); if !(__mbt_aa_8590 == Some("第一行")) { panic("assert_eq failed at composer_node_wbtest.mbt:442") } }
+  { let __mbt_aa_8603 = named(calls, "composer.restore").length(); let __mbt_aa_8604 = 2; if !(__mbt_aa_8603 == __mbt_aa_8604) { panic("assert_eq failed at composer_node_wbtest.mbt:483") } }
+  { let __mbt_aa_8605 = mbt_compat::opt_map(mbt_compat::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.text.get() }); if !(__mbt_aa_8605 == Some("第一行")) { panic("assert_eq failed at composer_node_wbtest.mbt:484") } }
   let (_, kept2, _, _) = t.ime()
-  { let __mbt_aa_8591 = kept2; let __mbt_aa_8592 = "第一行"; if !(__mbt_aa_8591 == __mbt_aa_8592) { panic("assert_eq failed at composer_node_wbtest.mbt:444") } }
+  { let __mbt_aa_8606 = kept2; let __mbt_aa_8607 = "第一行"; if !(__mbt_aa_8606 == __mbt_aa_8607) { panic("assert_eq failed at composer_node_wbtest.mbt:486") } }
   // 3. Auth recovers; tapping Send WITHOUT editing resyncs core and sends the original text (not empty!)
   fail_send.v = false
   fail_restore.v = false
   tap_send(t)
   t.run_for(ui::move_most_ms)
   let sends = named(calls, "chat.send")
-  { let __mbt_aa_8593 = sends.length(); let __mbt_aa_8594 = 3; if !(__mbt_aa_8593 == __mbt_aa_8594) { panic("assert_eq failed at composer_node_wbtest.mbt:451") } }
-  { let __mbt_aa_8595 = settings::text(Some(sends[2].params), "text"); let __mbt_aa_8596 = "第一行"; if !(__mbt_aa_8595 == __mbt_aa_8596) { panic("assert_eq failed at composer_node_wbtest.mbt:452") } }
+  { let __mbt_aa_8608 = sends.length(); let __mbt_aa_8609 = 3; if !(__mbt_aa_8608 == __mbt_aa_8609) { panic("assert_eq failed at composer_node_wbtest.mbt:493") } }
+  { let __mbt_aa_8610 = settings::text(Some(sends[2].params), "text"); let __mbt_aa_8611 = "第一行"; if !(__mbt_aa_8610 == __mbt_aa_8611) { panic("assert_eq failed at composer_node_wbtest.mbt:494") } }
 }

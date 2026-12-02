@@ -2,7 +2,7 @@
 // source: tape_swipe_made_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -36,7 +36,7 @@ fn tape_memories_made() -> (ui::Tester, ui::Laid, Int) {
 
       (t, p, sfbase::app.nav.depth())
     }
-    _ => { { let __mbt_aa_28395 = "no page"; panic("abort: fail at tape_swipe_made_wbtest.mbt:17: " + __mbt_aa_28395) } }
+    _ => { { let __mbt_aa_28425 = "no page"; panic("abort: fail at tape_swipe_made_wbtest.mbt:17: " + __mbt_aa_28425) } }
   }
 }
 
@@ -70,7 +70,7 @@ test "on the tape 记忆 made once over settings, a swipe from its edge: across 
   t.drag(p.x + 6.0, y, p.x + 400.0, y, steps=10)
   t.run_for(ui::move_most_ms)
   let made = (moved, stayed, sfbase::app.nav.depth() - depth, sfdesk::wide.tape_at.get())
-  { let __mbt_aa_28396 = made; let __mbt_aa_28397 = (true, (0, sfdesk::TapePane::Page, true), 0, sfdesk::TapePane::Side); if !(__mbt_aa_28396 == __mbt_aa_28397) { panic("assert_eq failed at tape_swipe_made_wbtest.mbt:51") } }
+  { let __mbt_aa_28426 = made; let __mbt_aa_28427 = (true, (0, sfdesk::TapePane::Page, true), 0, sfdesk::TapePane::Side); if !(__mbt_aa_28426 == __mbt_aa_28427) { panic("assert_eq failed at tape_swipe_made_wbtest.mbt:51") } }
 }
 
 ///|
@@ -87,7 +87,7 @@ test "on the tape 记忆 made once, the window made wider between a finger going
   let drag = signals::untracked(fn() { sfdesk::wide.tape_drag.get() })
   t.touch(2, x + 80.0, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28398 = drag > 0.0; let __mbt_aa_28399 : String = "\{mbt_compat::double_to_string(drag)}"; if !(__mbt_aa_28398) { panic("assertion failed at tape_swipe_made_wbtest.mbt:68: " + __mbt_aa_28399) } }
+  { let __mbt_aa_28428 = drag > 0.0; let __mbt_aa_28429 : String = "\{mbt_compat::double_to_string(drag)}"; if !(__mbt_aa_28428) { panic("assertion failed at tape_swipe_made_wbtest.mbt:68: " + __mbt_aa_28429) } }
 }
 
 ///|
@@ -120,10 +120,10 @@ fn tape_changelog_made() -> (ui::Tester, ui::Laid, Int) {
 
           (t, p, sfbase::app.nav.depth())
         }
-        _ => { { let __mbt_aa_28402 = "no page"; panic("abort: fail at tape_swipe_made_wbtest.mbt:94: " + __mbt_aa_28402) } }
+        _ => { { let __mbt_aa_28432 = "no page"; panic("abort: fail at tape_swipe_made_wbtest.mbt:94: " + __mbt_aa_28432) } }
       }
-    } else { { let __mbt_aa_28401 = "更新日志 not reached: \{sfbase::page_kind(sfbase::app.nav.top())}"; panic("abort: fail at tape_swipe_made_wbtest.mbt:92: " + __mbt_aa_28401) } }
-  } else { { let __mbt_aa_28400 = "关于 not reached: \{sfbase::page_kind(sfbase::app.nav.top())}"; panic("abort: fail at tape_swipe_made_wbtest.mbt:87: " + __mbt_aa_28400) } }
+    } else { { let __mbt_aa_28431 = "更新日志 not reached: \{sfbase::page_kind(sfbase::app.nav.top())}"; panic("abort: fail at tape_swipe_made_wbtest.mbt:92: " + __mbt_aa_28431) } }
+  } else { { let __mbt_aa_28430 = "关于 not reached: \{sfbase::page_kind(sfbase::app.nav.top())}"; panic("abort: fail at tape_swipe_made_wbtest.mbt:87: " + __mbt_aa_28430) } }
 }
 
 ///|
@@ -164,8 +164,8 @@ test "on the tape 更新日志 made once over 关于, a swipe from its edge: acr
   // (across and back where it began, let go there: taken by the stack's own back over 关于 (the tape not pulled), called
   // off, 更新日志 still on top)
   let made_back = back()
-  { let __mbt_aa_28403 = made_back; let __mbt_aa_28404 = (false, 0, false, sfdesk::TapePane::Page); let __mbt_aa_28405 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = made_back; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), ((__mbt_dbg_t_0.3).__mbt_debug_repr())]) })}"; if !(__mbt_aa_28403 == __mbt_aa_28404) { panic("assert_eq failed at tape_swipe_made_wbtest.mbt:136" + ": " + __mbt_aa_28405) } }
+  { let __mbt_aa_28433 = made_back; let __mbt_aa_28434 = (false, 0, false, sfdesk::TapePane::Page); let __mbt_aa_28435 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = made_back; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), ((__mbt_dbg_t_0.3).__mbt_debug_repr())]) })}"; if !(__mbt_aa_28433 == __mbt_aa_28434) { panic("assert_eq failed at tape_swipe_made_wbtest.mbt:136" + ": " + __mbt_aa_28435) } }
   // (across: 关于 again)
   let made = across()
-  { let __mbt_aa_28406 = made; let __mbt_aa_28407 = (-1, true, sfdesk::TapePane::Page); let __mbt_aa_28408 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = made; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), ((__mbt_dbg_t_0.2).__mbt_debug_repr())]) })}"; if !(__mbt_aa_28406 == __mbt_aa_28407) { panic("assert_eq failed at tape_swipe_made_wbtest.mbt:139" + ": " + __mbt_aa_28408) } }
+  { let __mbt_aa_28436 = made; let __mbt_aa_28437 = (-1, true, sfdesk::TapePane::Page); let __mbt_aa_28438 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = made; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), ((__mbt_dbg_t_0.2).__mbt_debug_repr())]) })}"; if !(__mbt_aa_28436 == __mbt_aa_28437) { panic("assert_eq failed at tape_swipe_made_wbtest.mbt:139" + ": " + __mbt_aa_28438) } }
 }

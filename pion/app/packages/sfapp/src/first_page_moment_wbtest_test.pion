@@ -2,7 +2,7 @@
 // source: first_page_moment_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -26,17 +26,17 @@ import "ui"
 /// the moment it was (`let_go`).
 fn first_slow_src(slow : signals::Signal[Bool], let_go : Array[(String, Double)], now : () -> Double) -> sfbase::Source {
   let base = sffixture::fixture("home")
-  { let __mbt_su_b_13318 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_13337 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     // (the switch read only by what reads those: one read by every topic's reader tells each of them as it is set,
     // as nothing on a device does)
     if (name == "chats" || name == "workspaceMarks") && slow.get() {
       return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
     base.topic(name, params).get().snapshot()
-  }, topic_key: __mbt_su_b_13318.topic_key, topic_keyed: __mbt_su_b_13318.topic_keyed, topic_scope: __mbt_su_b_13318.topic_scope, topic_alive: __mbt_su_b_13318.topic_alive, topic_lease_own: __mbt_su_b_13318.topic_lease_own, waits: __mbt_su_b_13318.waits, generation: __mbt_su_b_13318.generation, call: __mbt_su_b_13318.call, call_bytes: __mbt_su_b_13318.call_bytes, read_bytes: __mbt_su_b_13318.read_bytes, read_going: __mbt_su_b_13318.read_going, stream: __mbt_su_b_13318.stream, cancel: __mbt_su_b_13318.cancel, sign_in: __mbt_su_b_13318.sign_in, signing_in: __mbt_su_b_13318.signing_in, sign_in_step: __mbt_su_b_13318.sign_in_step, picture: __mbt_su_b_13318.picture, picture_waits: __mbt_su_b_13318.picture_waits, fatal: __mbt_su_b_13318.fatal, file: __mbt_su_b_13318.file, poster: __mbt_su_b_13318.poster, draft_picture: __mbt_su_b_13318.draft_picture, images: __mbt_su_b_13318.images, now: __mbt_su_b_13318.now, leave: __mbt_su_b_13318.leave, release: fn(name, params) {
+  }, topic_key: __mbt_su_b_13337.topic_key, topic_keyed: __mbt_su_b_13337.topic_keyed, topic_scope: __mbt_su_b_13337.topic_scope, topic_alive: __mbt_su_b_13337.topic_alive, topic_lease_own: __mbt_su_b_13337.topic_lease_own, waits: __mbt_su_b_13337.waits, generation: __mbt_su_b_13337.generation, call: __mbt_su_b_13337.call, call_bytes: __mbt_su_b_13337.call_bytes, read_bytes: __mbt_su_b_13337.read_bytes, read_going: __mbt_su_b_13337.read_going, stream: __mbt_su_b_13337.stream, cancel: __mbt_su_b_13337.cancel, sign_in: __mbt_su_b_13337.sign_in, signing_in: __mbt_su_b_13337.signing_in, sign_in_step: __mbt_su_b_13337.sign_in_step, picture: __mbt_su_b_13337.picture, picture_waits: __mbt_su_b_13337.picture_waits, fatal: __mbt_su_b_13337.fatal, file: __mbt_su_b_13337.file, poster: __mbt_su_b_13337.poster, draft_picture: __mbt_su_b_13337.draft_picture, images: __mbt_su_b_13337.images, now: __mbt_su_b_13337.now, leave: __mbt_su_b_13337.leave, release: fn(name, params) {
     let_go.push((name + " " + mbt_compat::MbtJson::Object(params).stringify(), now()))
     (base.release)(name, params)
-  }, refresh: __mbt_su_b_13318.refresh, read_only: __mbt_su_b_13318.read_only, reads_ahead: __mbt_su_b_13318.reads_ahead, asks_devices: __mbt_su_b_13318.asks_devices, asks_outline: __mbt_su_b_13318.asks_outline, switches_ahead: __mbt_su_b_13318.switches_ahead, asks_station_updates: __mbt_su_b_13318.asks_station_updates, asks_station_move: __mbt_su_b_13318.asks_station_move, asks_station_workspaces: __mbt_su_b_13318.asks_station_workspaces, asks_terminals: __mbt_su_b_13318.asks_terminals, asks_agent_rates: __mbt_su_b_13318.asks_agent_rates, swr_views: __mbt_su_b_13318.swr_views, gates_opens: __mbt_su_b_13318.gates_opens } }
+  }, refresh: __mbt_su_b_13337.refresh, read_only: __mbt_su_b_13337.read_only, reads_ahead: __mbt_su_b_13337.reads_ahead, asks_devices: __mbt_su_b_13337.asks_devices, asks_outline: __mbt_su_b_13337.asks_outline, switches_ahead: __mbt_su_b_13337.switches_ahead, asks_station_updates: __mbt_su_b_13337.asks_station_updates, asks_station_move: __mbt_su_b_13337.asks_station_move, asks_station_workspaces: __mbt_su_b_13337.asks_station_workspaces, asks_terminals: __mbt_su_b_13337.asks_terminals, asks_agent_rates: __mbt_su_b_13337.asks_agent_rates, swr_views: __mbt_su_b_13337.swr_views, gates_opens: __mbt_su_b_13337.gates_opens } }
 }
 
 ///|
@@ -53,12 +53,12 @@ test "what the first page shows never come: shown first_page_ms after the worksp
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=800.0, platform=0, loc="src/sfapp/first_page_moment_wbtest.mbt:38:13-38:97@stillfail")
     t_ref.v = Some(t)
     let from = first_from.v
-    { let __mbt_aa_13319 = from >= 0.0; let __mbt_aa_13320 : String = "the wait begun at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13319) { panic("assertion failed at first_page_moment_wbtest.mbt:41: " + __mbt_aa_13320) } }
+    { let __mbt_aa_13338 = from >= 0.0; let __mbt_aa_13339 : String = "the wait begun at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13338) { panic("assertion failed at first_page_moment_wbtest.mbt:41: " + __mbt_aa_13339) } }
     t.run_for(from + first_page_ms - first_short_ms - t.time())
-    { let __mbt_aa_13321 = !first_shown.get(); let __mbt_aa_13322 : String = "not shown just before at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13321) { panic("assertion failed at first_page_moment_wbtest.mbt:43: " + __mbt_aa_13322) } }
+    { let __mbt_aa_13340 = !first_shown.get(); let __mbt_aa_13341 : String = "not shown just before at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13340) { panic("assertion failed at first_page_moment_wbtest.mbt:43: " + __mbt_aa_13341) } }
     t.run_for(first_short_ms)
-    { let __mbt_aa_13323 = first_shown.get(); let __mbt_aa_13324 : String = "shown at its moment at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13323) { panic("assertion failed at first_page_moment_wbtest.mbt:45: " + __mbt_aa_13324) } }
-    { let __mbt_aa_13325 = !sfbase::first_page_waits.get(); let __mbt_aa_13326 : String = "its splash gone then at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13325) { panic("assertion failed at first_page_moment_wbtest.mbt:46: " + __mbt_aa_13326) } }
+    { let __mbt_aa_13342 = first_shown.get(); let __mbt_aa_13343 : String = "shown at its moment at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13342) { panic("assertion failed at first_page_moment_wbtest.mbt:45: " + __mbt_aa_13343) } }
+    { let __mbt_aa_13344 = !sfbase::first_page_waits.get(); let __mbt_aa_13345 : String = "its splash gone then at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13344) { panic("assertion failed at first_page_moment_wbtest.mbt:46: " + __mbt_aa_13345) } }
   }
 }
 
@@ -72,14 +72,14 @@ test "the core's status, read for the splash's words over the first page, let go
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:57:11-57:100@stillfail")
   t_ref.v = Some(t)
   t.run_for(first_slow_ms)
-  { let __mbt_aa_13327 = sfbase::first_page_waits.get(); let __mbt_aa_13328 : String = "waiting"; if !(__mbt_aa_13327) { panic("assertion failed at first_page_moment_wbtest.mbt:60: " + __mbt_aa_13328) } }
-  { let __mbt_aa_13329 = !mbt_compat::arr_iter(let_go).any(fn(g) { g.0 == "status {}" }); let __mbt_aa_13330 : String = "status still read"; if !(__mbt_aa_13329) { panic("assertion failed at first_page_moment_wbtest.mbt:61: " + __mbt_aa_13330) } }
+  { let __mbt_aa_13346 = sfbase::first_page_waits.get(); let __mbt_aa_13347 : String = "waiting"; if !(__mbt_aa_13346) { panic("assertion failed at first_page_moment_wbtest.mbt:60: " + __mbt_aa_13347) } }
+  { let __mbt_aa_13348 = !mbt_compat::arr_iter(let_go).any(fn(g) { g.0 == "status {}" }); let __mbt_aa_13349 : String = "status still read"; if !(__mbt_aa_13348) { panic("assertion failed at first_page_moment_wbtest.mbt:61: " + __mbt_aa_13349) } }
   // answered between frames: status let go of then, before any frame after it
   let at = t.time()
   slow.set(false)
   let status = mbt_compat::arr_filter(let_go, fn(g) { g.0 == "status {}" })
-  { let __mbt_aa_13331 = status.length(); let __mbt_aa_13332 = 1; if !(__mbt_aa_13331 == __mbt_aa_13332) { panic("assert_eq failed at first_page_moment_wbtest.mbt:66") } }
-  { let __mbt_aa_13333 = status[0].1; let __mbt_aa_13334 = at; if !(__mbt_aa_13333 == __mbt_aa_13334) { panic("assert_eq failed at first_page_moment_wbtest.mbt:67") } }
+  { let __mbt_aa_13350 = status.length(); let __mbt_aa_13351 = 1; if !(__mbt_aa_13350 == __mbt_aa_13351) { panic("assert_eq failed at first_page_moment_wbtest.mbt:66") } }
+  { let __mbt_aa_13352 = status[0].1; let __mbt_aa_13353 = at; if !(__mbt_aa_13352 == __mbt_aa_13353) { panic("assert_eq failed at first_page_moment_wbtest.mbt:67") } }
 }
 
 ///|
@@ -94,24 +94,24 @@ test "a chat opened over the first page before what it shows is answered: status
   let t_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
   let home = first_slow_src(slow, let_go, fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
   // (the chat answered later than what the first page shows: never, here)
-  let src = { let __mbt_su_b_13335 : sfbase::Source = home; sfbase::Source::{ topic_read: fn(name, params) {
+  let src = { let __mbt_su_b_13354 : sfbase::Source = home; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "chat" {
       return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
     (home.topic_read)(name, params)
-  }, topic_key: __mbt_su_b_13335.topic_key, topic_keyed: __mbt_su_b_13335.topic_keyed, topic_scope: __mbt_su_b_13335.topic_scope, topic_alive: __mbt_su_b_13335.topic_alive, topic_lease_own: __mbt_su_b_13335.topic_lease_own, waits: __mbt_su_b_13335.waits, generation: __mbt_su_b_13335.generation, call: __mbt_su_b_13335.call, call_bytes: __mbt_su_b_13335.call_bytes, read_bytes: __mbt_su_b_13335.read_bytes, read_going: __mbt_su_b_13335.read_going, stream: __mbt_su_b_13335.stream, cancel: __mbt_su_b_13335.cancel, sign_in: __mbt_su_b_13335.sign_in, signing_in: __mbt_su_b_13335.signing_in, sign_in_step: __mbt_su_b_13335.sign_in_step, picture: __mbt_su_b_13335.picture, picture_waits: __mbt_su_b_13335.picture_waits, fatal: __mbt_su_b_13335.fatal, file: __mbt_su_b_13335.file, poster: __mbt_su_b_13335.poster, draft_picture: __mbt_su_b_13335.draft_picture, images: __mbt_su_b_13335.images, now: __mbt_su_b_13335.now, leave: __mbt_su_b_13335.leave, release: __mbt_su_b_13335.release, refresh: __mbt_su_b_13335.refresh, read_only: __mbt_su_b_13335.read_only, reads_ahead: __mbt_su_b_13335.reads_ahead, asks_devices: __mbt_su_b_13335.asks_devices, asks_outline: __mbt_su_b_13335.asks_outline, switches_ahead: __mbt_su_b_13335.switches_ahead, asks_station_updates: __mbt_su_b_13335.asks_station_updates, asks_station_move: __mbt_su_b_13335.asks_station_move, asks_station_workspaces: __mbt_su_b_13335.asks_station_workspaces, asks_terminals: __mbt_su_b_13335.asks_terminals, asks_agent_rates: __mbt_su_b_13335.asks_agent_rates, swr_views: __mbt_su_b_13335.swr_views, gates_opens: __mbt_su_b_13335.gates_opens } }
+  }, topic_key: __mbt_su_b_13354.topic_key, topic_keyed: __mbt_su_b_13354.topic_keyed, topic_scope: __mbt_su_b_13354.topic_scope, topic_alive: __mbt_su_b_13354.topic_alive, topic_lease_own: __mbt_su_b_13354.topic_lease_own, waits: __mbt_su_b_13354.waits, generation: __mbt_su_b_13354.generation, call: __mbt_su_b_13354.call, call_bytes: __mbt_su_b_13354.call_bytes, read_bytes: __mbt_su_b_13354.read_bytes, read_going: __mbt_su_b_13354.read_going, stream: __mbt_su_b_13354.stream, cancel: __mbt_su_b_13354.cancel, sign_in: __mbt_su_b_13354.sign_in, signing_in: __mbt_su_b_13354.signing_in, sign_in_step: __mbt_su_b_13354.sign_in_step, picture: __mbt_su_b_13354.picture, picture_waits: __mbt_su_b_13354.picture_waits, fatal: __mbt_su_b_13354.fatal, file: __mbt_su_b_13354.file, poster: __mbt_su_b_13354.poster, draft_picture: __mbt_su_b_13354.draft_picture, images: __mbt_su_b_13354.images, now: __mbt_su_b_13354.now, leave: __mbt_su_b_13354.leave, release: __mbt_su_b_13354.release, refresh: __mbt_su_b_13354.refresh, read_only: __mbt_su_b_13354.read_only, reads_ahead: __mbt_su_b_13354.reads_ahead, asks_devices: __mbt_su_b_13354.asks_devices, asks_outline: __mbt_su_b_13354.asks_outline, switches_ahead: __mbt_su_b_13354.switches_ahead, asks_station_updates: __mbt_su_b_13354.asks_station_updates, asks_station_move: __mbt_su_b_13354.asks_station_move, asks_station_workspaces: __mbt_su_b_13354.asks_station_workspaces, asks_terminals: __mbt_su_b_13354.asks_terminals, asks_agent_rates: __mbt_su_b_13354.asks_agent_rates, swr_views: __mbt_su_b_13354.swr_views, gates_opens: __mbt_su_b_13354.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:91:11-91:100@stillfail")
   t_ref.v = Some(t)
   t.run_for(first_slow_ms)
   // (a chat tapped on what shows of it: its own page waits for the chat too)
   sfbase::open_page(.Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
   t.run_for(first_short_ms)
-  { let __mbt_aa_13336 = !mbt_compat::arr_iter(let_go).any(fn(g) { g.0 == "status {}" }); let __mbt_aa_13337 : String = "status still read"; if !(__mbt_aa_13336) { panic("assertion failed at first_page_moment_wbtest.mbt:97: " + __mbt_aa_13337) } }
+  { let __mbt_aa_13355 = !mbt_compat::arr_iter(let_go).any(fn(g) { g.0 == "status {}" }); let __mbt_aa_13356 : String = "status still read"; if !(__mbt_aa_13355) { panic("assertion failed at first_page_moment_wbtest.mbt:97: " + __mbt_aa_13356) } }
   let at = t.time()
   slow.set(false)
   let status = mbt_compat::arr_filter(let_go, fn(g) { g.0 == "status {}" })
-  { let __mbt_aa_13338 = status.length(); let __mbt_aa_13339 = 1; if !(__mbt_aa_13338 == __mbt_aa_13339) { panic("assert_eq failed at first_page_moment_wbtest.mbt:101") } }
-  { let __mbt_aa_13340 = status[0].1; let __mbt_aa_13341 = at; if !(__mbt_aa_13340 == __mbt_aa_13341) { panic("assert_eq failed at first_page_moment_wbtest.mbt:102") } }
+  { let __mbt_aa_13357 = status.length(); let __mbt_aa_13358 = 1; if !(__mbt_aa_13357 == __mbt_aa_13358) { panic("assert_eq failed at first_page_moment_wbtest.mbt:101") } }
+  { let __mbt_aa_13359 = status[0].1; let __mbt_aa_13360 = at; if !(__mbt_aa_13359 == __mbt_aa_13360) { panic("assert_eq failed at first_page_moment_wbtest.mbt:102") } }
 }
 
 ///|
@@ -120,12 +120,12 @@ test "a chat opened over the first page before what it shows is answered: status
 /// workspaces' marks while `slow`, what is let go of kept with the moment it was (`let_go`).
 fn first_unseen_src(gate : String, unseen : signals::Signal[Bool], slow : signals::Signal[Bool], let_go : Array[(String, Double)], now : () -> Double) -> sfbase::Source {
   let base = first_slow_src(slow, let_go, now)
-  { let __mbt_su_b_13342 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_13361 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == gate && unseen.get() {
       return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
     (base.topic_read)(name, params)
-  }, topic_key: __mbt_su_b_13342.topic_key, topic_keyed: __mbt_su_b_13342.topic_keyed, topic_scope: __mbt_su_b_13342.topic_scope, topic_alive: __mbt_su_b_13342.topic_alive, topic_lease_own: __mbt_su_b_13342.topic_lease_own, waits: __mbt_su_b_13342.waits, generation: __mbt_su_b_13342.generation, call: __mbt_su_b_13342.call, call_bytes: __mbt_su_b_13342.call_bytes, read_bytes: __mbt_su_b_13342.read_bytes, read_going: __mbt_su_b_13342.read_going, stream: __mbt_su_b_13342.stream, cancel: __mbt_su_b_13342.cancel, sign_in: __mbt_su_b_13342.sign_in, signing_in: __mbt_su_b_13342.signing_in, sign_in_step: __mbt_su_b_13342.sign_in_step, picture: __mbt_su_b_13342.picture, picture_waits: __mbt_su_b_13342.picture_waits, fatal: __mbt_su_b_13342.fatal, file: __mbt_su_b_13342.file, poster: __mbt_su_b_13342.poster, draft_picture: __mbt_su_b_13342.draft_picture, images: __mbt_su_b_13342.images, now: __mbt_su_b_13342.now, leave: __mbt_su_b_13342.leave, release: __mbt_su_b_13342.release, refresh: __mbt_su_b_13342.refresh, read_only: __mbt_su_b_13342.read_only, reads_ahead: __mbt_su_b_13342.reads_ahead, asks_devices: __mbt_su_b_13342.asks_devices, asks_outline: __mbt_su_b_13342.asks_outline, switches_ahead: __mbt_su_b_13342.switches_ahead, asks_station_updates: __mbt_su_b_13342.asks_station_updates, asks_station_move: __mbt_su_b_13342.asks_station_move, asks_station_workspaces: __mbt_su_b_13342.asks_station_workspaces, asks_terminals: __mbt_su_b_13342.asks_terminals, asks_agent_rates: __mbt_su_b_13342.asks_agent_rates, swr_views: __mbt_su_b_13342.swr_views, gates_opens: __mbt_su_b_13342.gates_opens } }
+  }, topic_key: __mbt_su_b_13361.topic_key, topic_keyed: __mbt_su_b_13361.topic_keyed, topic_scope: __mbt_su_b_13361.topic_scope, topic_alive: __mbt_su_b_13361.topic_alive, topic_lease_own: __mbt_su_b_13361.topic_lease_own, waits: __mbt_su_b_13361.waits, generation: __mbt_su_b_13361.generation, call: __mbt_su_b_13361.call, call_bytes: __mbt_su_b_13361.call_bytes, read_bytes: __mbt_su_b_13361.read_bytes, read_going: __mbt_su_b_13361.read_going, stream: __mbt_su_b_13361.stream, cancel: __mbt_su_b_13361.cancel, sign_in: __mbt_su_b_13361.sign_in, signing_in: __mbt_su_b_13361.signing_in, sign_in_step: __mbt_su_b_13361.sign_in_step, picture: __mbt_su_b_13361.picture, picture_waits: __mbt_su_b_13361.picture_waits, fatal: __mbt_su_b_13361.fatal, file: __mbt_su_b_13361.file, poster: __mbt_su_b_13361.poster, draft_picture: __mbt_su_b_13361.draft_picture, images: __mbt_su_b_13361.images, now: __mbt_su_b_13361.now, leave: __mbt_su_b_13361.leave, release: __mbt_su_b_13361.release, refresh: __mbt_su_b_13361.refresh, read_only: __mbt_su_b_13361.read_only, reads_ahead: __mbt_su_b_13361.reads_ahead, asks_devices: __mbt_su_b_13361.asks_devices, asks_outline: __mbt_su_b_13361.asks_outline, switches_ahead: __mbt_su_b_13361.switches_ahead, asks_station_updates: __mbt_su_b_13361.asks_station_updates, asks_station_move: __mbt_su_b_13361.asks_station_move, asks_station_workspaces: __mbt_su_b_13361.asks_station_workspaces, asks_terminals: __mbt_su_b_13361.asks_terminals, asks_agent_rates: __mbt_su_b_13361.asks_agent_rates, swr_views: __mbt_su_b_13361.swr_views, gates_opens: __mbt_su_b_13361.gates_opens } }
 }
 
 ///|
@@ -152,7 +152,7 @@ test "what the first page shows answered in the moment the workspace comes into 
       let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:149:15-149:99@stillfail")
       t_ref.v = Some(t)
       t.run_for(first_slow_ms)
-      { let __mbt_aa_13343 = first_from.v < 0.0; let __mbt_aa_13344 : String = "no workspace in view yet at \{mbt_compat::double_to_string(w)} (\{gate}, a frame each \{mbt_compat::double_to_string(period)} ms)"; if !(__mbt_aa_13343) { panic("assertion failed at first_page_moment_wbtest.mbt:152: " + __mbt_aa_13344) } }
+      { let __mbt_aa_13362 = first_from.v < 0.0; let __mbt_aa_13363 : String = "no workspace in view yet at \{mbt_compat::double_to_string(w)} (\{gate}, a frame each \{mbt_compat::double_to_string(period)} ms)"; if !(__mbt_aa_13362) { panic("assertion failed at first_page_moment_wbtest.mbt:152: " + __mbt_aa_13363) } }
       t.set_frame_period(period)
       // between two frames, at every rate: `gate` answered (the workspace in view, what its first page shows asked),
       // then, later and before the next frame, the rest of what it shows: the chats' list and the workspace's marks
@@ -166,15 +166,15 @@ test "what the first page shows answered in the moment the workspace comes into 
         slow.set(false)
       })
       t.run_for(first_page_ms)
-      { let __mbt_aa_13345 = first_from.v; let __mbt_aa_13346 = at; let __mbt_aa_13347 : String = "in view at its moment at \{mbt_compat::double_to_string(w)} (\{gate}, a frame each \{mbt_compat::double_to_string(period)} ms)"; if !(__mbt_aa_13345 == __mbt_aa_13346) { panic("assert_eq failed at first_page_moment_wbtest.mbt:166" + ": " + __mbt_aa_13347) } }
-      { let __mbt_aa_13348 = read_before.v; let __mbt_aa_13349 : String = "status read while the chats are not at \{mbt_compat::double_to_string(w)} (\{gate}, a frame each \{mbt_compat::double_to_string(period)} ms)"; if !(__mbt_aa_13348) { panic("assertion failed at first_page_moment_wbtest.mbt:167: " + __mbt_aa_13349) } }
+      { let __mbt_aa_13364 = first_from.v; let __mbt_aa_13365 = at; let __mbt_aa_13366 : String = "in view at its moment at \{mbt_compat::double_to_string(w)} (\{gate}, a frame each \{mbt_compat::double_to_string(period)} ms)"; if !(__mbt_aa_13364 == __mbt_aa_13365) { panic("assert_eq failed at first_page_moment_wbtest.mbt:166" + ": " + __mbt_aa_13366) } }
+      { let __mbt_aa_13367 = read_before.v; let __mbt_aa_13368 : String = "status read while the chats are not at \{mbt_compat::double_to_string(w)} (\{gate}, a frame each \{mbt_compat::double_to_string(period)} ms)"; if !(__mbt_aa_13367) { panic("assertion failed at first_page_moment_wbtest.mbt:167: " + __mbt_aa_13368) } }
       let status = mbt_compat::arr_filter(let_go, fn(g) { g.0 == "status {}" })
-      { let __mbt_aa_13350 = status.length(); let __mbt_aa_13351 = 1; let __mbt_aa_13352 : String = "status let go of once at \{mbt_compat::double_to_string(w)} (\{gate}, a frame each \{mbt_compat::double_to_string(period)} ms)"; if !(__mbt_aa_13350 == __mbt_aa_13351) { panic("assert_eq failed at first_page_moment_wbtest.mbt:169" + ": " + __mbt_aa_13352) } }
-      { let __mbt_aa_13353 = status[0].1; let __mbt_aa_13354 = last; let __mbt_aa_13355 : String = "at the moment what the first page shows was answered (\{mbt_compat::double_to_string(last)}), not \{mbt_compat::double_to_string(status[0].1)}, at \{mbt_compat::double_to_string(w)} (\{gate}, a frame each \{mbt_compat::double_to_string(period)} ms)"; if !(__mbt_aa_13353 == __mbt_aa_13354) { panic("assert_eq failed at first_page_moment_wbtest.mbt:170" + ": " + __mbt_aa_13355) } }
-      { let __mbt_aa_13356 = first_shown.get(); let __mbt_aa_13357 : String = "shown at \{mbt_compat::double_to_string(w)} (\{gate}, a frame each \{mbt_compat::double_to_string(period)} ms)"; if !(__mbt_aa_13356) { panic("assertion failed at first_page_moment_wbtest.mbt:171: " + __mbt_aa_13357) } }
+      { let __mbt_aa_13369 = status.length(); let __mbt_aa_13370 = 1; let __mbt_aa_13371 : String = "status let go of once at \{mbt_compat::double_to_string(w)} (\{gate}, a frame each \{mbt_compat::double_to_string(period)} ms)"; if !(__mbt_aa_13369 == __mbt_aa_13370) { panic("assert_eq failed at first_page_moment_wbtest.mbt:169" + ": " + __mbt_aa_13371) } }
+      { let __mbt_aa_13372 = status[0].1; let __mbt_aa_13373 = last; let __mbt_aa_13374 : String = "at the moment what the first page shows was answered (\{mbt_compat::double_to_string(last)}), not \{mbt_compat::double_to_string(status[0].1)}, at \{mbt_compat::double_to_string(w)} (\{gate}, a frame each \{mbt_compat::double_to_string(period)} ms)"; if !(__mbt_aa_13372 == __mbt_aa_13373) { panic("assert_eq failed at first_page_moment_wbtest.mbt:170" + ": " + __mbt_aa_13374) } }
+      { let __mbt_aa_13375 = first_shown.get(); let __mbt_aa_13376 : String = "shown at \{mbt_compat::double_to_string(w)} (\{gate}, a frame each \{mbt_compat::double_to_string(period)} ms)"; if !(__mbt_aa_13375) { panic("assertion failed at first_page_moment_wbtest.mbt:171: " + __mbt_aa_13376) } }
       // (and no fault said: a read of what the shell's function does not say stops the run, faults_stop)
       // (what the first page read held till its readers took it: none of it let go of and asked again)
-      { let __mbt_aa_13358 = mbt_compat::arr_filter(let_go, fn(g) { g.0 != "status {}" }).length(); let __mbt_aa_13359 = 0; let __mbt_aa_13360 : String = "nothing else let go of at \{mbt_compat::double_to_string(w)} (\{gate}, a frame each \{mbt_compat::double_to_string(period)} ms): \{ui::list_text(mbt_compat::arr_map(let_go, fn(g) { g.0 }))}"; if !(__mbt_aa_13358 == __mbt_aa_13359) { panic("assert_eq failed at first_page_moment_wbtest.mbt:174" + ": " + __mbt_aa_13360) } }
+      { let __mbt_aa_13377 = mbt_compat::arr_filter(let_go, fn(g) { g.0 != "status {}" }).length(); let __mbt_aa_13378 = 0; let __mbt_aa_13379 : String = "nothing else let go of at \{mbt_compat::double_to_string(w)} (\{gate}, a frame each \{mbt_compat::double_to_string(period)} ms): \{ui::list_text(mbt_compat::arr_map(let_go, fn(g) { g.0 }))}"; if !(__mbt_aa_13377 == __mbt_aa_13378) { panic("assert_eq failed at first_page_moment_wbtest.mbt:174" + ": " + __mbt_aa_13379) } }
     }
   }
 }
@@ -196,12 +196,12 @@ test "wide: a chat landed on over Home before what the first page shows is answe
     let let_go : Array[(String, Double)] = []
     let t_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
     let home = first_slow_src(slow, let_go, fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
-    let src = { let __mbt_su_b_13361 : sfbase::Source = home; sfbase::Source::{ topic_read: fn(name, params) {
+    let src = { let __mbt_su_b_13380 : sfbase::Source = home; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "chat" {
         return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
       }
       (home.topic_read)(name, params)
-    }, topic_key: __mbt_su_b_13361.topic_key, topic_keyed: __mbt_su_b_13361.topic_keyed, topic_scope: __mbt_su_b_13361.topic_scope, topic_alive: __mbt_su_b_13361.topic_alive, topic_lease_own: __mbt_su_b_13361.topic_lease_own, waits: __mbt_su_b_13361.waits, generation: __mbt_su_b_13361.generation, call: __mbt_su_b_13361.call, call_bytes: __mbt_su_b_13361.call_bytes, read_bytes: __mbt_su_b_13361.read_bytes, read_going: __mbt_su_b_13361.read_going, stream: __mbt_su_b_13361.stream, cancel: __mbt_su_b_13361.cancel, sign_in: __mbt_su_b_13361.sign_in, signing_in: __mbt_su_b_13361.signing_in, sign_in_step: __mbt_su_b_13361.sign_in_step, picture: __mbt_su_b_13361.picture, picture_waits: __mbt_su_b_13361.picture_waits, fatal: __mbt_su_b_13361.fatal, file: __mbt_su_b_13361.file, poster: __mbt_su_b_13361.poster, draft_picture: __mbt_su_b_13361.draft_picture, images: __mbt_su_b_13361.images, now: __mbt_su_b_13361.now, leave: __mbt_su_b_13361.leave, release: __mbt_su_b_13361.release, refresh: __mbt_su_b_13361.refresh, read_only: __mbt_su_b_13361.read_only, reads_ahead: __mbt_su_b_13361.reads_ahead, asks_devices: __mbt_su_b_13361.asks_devices, asks_outline: __mbt_su_b_13361.asks_outline, switches_ahead: __mbt_su_b_13361.switches_ahead, asks_station_updates: __mbt_su_b_13361.asks_station_updates, asks_station_move: __mbt_su_b_13361.asks_station_move, asks_station_workspaces: __mbt_su_b_13361.asks_station_workspaces, asks_terminals: __mbt_su_b_13361.asks_terminals, asks_agent_rates: __mbt_su_b_13361.asks_agent_rates, swr_views: __mbt_su_b_13361.swr_views, gates_opens: __mbt_su_b_13361.gates_opens } }
+    }, topic_key: __mbt_su_b_13380.topic_key, topic_keyed: __mbt_su_b_13380.topic_keyed, topic_scope: __mbt_su_b_13380.topic_scope, topic_alive: __mbt_su_b_13380.topic_alive, topic_lease_own: __mbt_su_b_13380.topic_lease_own, waits: __mbt_su_b_13380.waits, generation: __mbt_su_b_13380.generation, call: __mbt_su_b_13380.call, call_bytes: __mbt_su_b_13380.call_bytes, read_bytes: __mbt_su_b_13380.read_bytes, read_going: __mbt_su_b_13380.read_going, stream: __mbt_su_b_13380.stream, cancel: __mbt_su_b_13380.cancel, sign_in: __mbt_su_b_13380.sign_in, signing_in: __mbt_su_b_13380.signing_in, sign_in_step: __mbt_su_b_13380.sign_in_step, picture: __mbt_su_b_13380.picture, picture_waits: __mbt_su_b_13380.picture_waits, fatal: __mbt_su_b_13380.fatal, file: __mbt_su_b_13380.file, poster: __mbt_su_b_13380.poster, draft_picture: __mbt_su_b_13380.draft_picture, images: __mbt_su_b_13380.images, now: __mbt_su_b_13380.now, leave: __mbt_su_b_13380.leave, release: __mbt_su_b_13380.release, refresh: __mbt_su_b_13380.refresh, read_only: __mbt_su_b_13380.read_only, reads_ahead: __mbt_su_b_13380.reads_ahead, asks_devices: __mbt_su_b_13380.asks_devices, asks_outline: __mbt_su_b_13380.asks_outline, switches_ahead: __mbt_su_b_13380.switches_ahead, asks_station_updates: __mbt_su_b_13380.asks_station_updates, asks_station_move: __mbt_su_b_13380.asks_station_move, asks_station_workspaces: __mbt_su_b_13380.asks_station_workspaces, asks_terminals: __mbt_su_b_13380.asks_terminals, asks_agent_rates: __mbt_su_b_13380.asks_agent_rates, swr_views: __mbt_su_b_13380.swr_views, gates_opens: __mbt_su_b_13380.gates_opens } }
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/first_page_moment_wbtest.mbt:205:13-205:103@stillfail")
     t_ref.v = Some(t)
     t.run_for(first_slow_ms)
@@ -209,15 +209,15 @@ test "wide: a chat landed on over Home before what the first page shows is answe
       // (as sfdesk's land puts the chat it lands on over Home)
       sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
       t.run_for(first_short_ms)
-      { let __mbt_aa_13362 = !mbt_compat::arr_iter(let_go).any(fn(g) { g.0 == "status {}" }); let __mbt_aa_13363 : String = "landed: status still read"; if !(__mbt_aa_13362) { panic("assertion failed at first_page_moment_wbtest.mbt:212: " + __mbt_aa_13363) } }
-      { let __mbt_aa_13364 = !first_shown.get(); let __mbt_aa_13365 : String = "landed: not shown"; if !(__mbt_aa_13364) { panic("assertion failed at first_page_moment_wbtest.mbt:213: " + __mbt_aa_13365) } }
+      { let __mbt_aa_13381 = !mbt_compat::arr_iter(let_go).any(fn(g) { g.0 == "status {}" }); let __mbt_aa_13382 : String = "landed: status still read"; if !(__mbt_aa_13381) { panic("assertion failed at first_page_moment_wbtest.mbt:212: " + __mbt_aa_13382) } }
+      { let __mbt_aa_13383 = !first_shown.get(); let __mbt_aa_13384 : String = "landed: not shown"; if !(__mbt_aa_13383) { panic("assertion failed at first_page_moment_wbtest.mbt:213: " + __mbt_aa_13384) } }
     } else {
       // (the rail's 文件 pressed: the first page never shows)
       sfbase::go_place("files") |> ignore
       t.run_for(first_short_ms)
-      { let __mbt_aa_13366 = mbt_compat::arr_iter(let_go).any(fn(g) { g.0 == "status {}" }); let __mbt_aa_13367 : String = "a place gone to: status let go of"; if !(__mbt_aa_13366) { panic("assertion failed at first_page_moment_wbtest.mbt:218: " + __mbt_aa_13367) } }
+      { let __mbt_aa_13385 = mbt_compat::arr_iter(let_go).any(fn(g) { g.0 == "status {}" }); let __mbt_aa_13386 : String = "a place gone to: status let go of"; if !(__mbt_aa_13385) { panic("assertion failed at first_page_moment_wbtest.mbt:218: " + __mbt_aa_13386) } }
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_13368 = first_shown.get(); let __mbt_aa_13369 : String = "a place gone to: shown"; if !(__mbt_aa_13368) { panic("assertion failed at first_page_moment_wbtest.mbt:220: " + __mbt_aa_13369) } }
+      { let __mbt_aa_13387 = first_shown.get(); let __mbt_aa_13388 : String = "a place gone to: shown"; if !(__mbt_aa_13387) { panic("assertion failed at first_page_moment_wbtest.mbt:220: " + __mbt_aa_13388) } }
     }
   }
 }
@@ -233,31 +233,31 @@ test "a chat opens at the first page's deadline and waits for its data on the ne
   let base = fixture_app("chat")
   let workspace_pending = signals::signal(true)
   let chat_pending = signals::signal(true)
-  let src = { let __mbt_su_b_13370 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src = { let __mbt_su_b_13389 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if (name == "workspaces" && workspace_pending.get()) || (name == "chat" && chat_pending.get()) {
       return sfbase::Topic::{ value: Option::None, error: Option::None, version: -1 }
     }
     (base.topic_read)(name, params)
-  }, topic_key: __mbt_su_b_13370.topic_key, topic_keyed: __mbt_su_b_13370.topic_keyed, topic_scope: __mbt_su_b_13370.topic_scope, topic_alive: __mbt_su_b_13370.topic_alive, topic_lease_own: __mbt_su_b_13370.topic_lease_own, waits: __mbt_su_b_13370.waits, generation: __mbt_su_b_13370.generation, call: __mbt_su_b_13370.call, call_bytes: __mbt_su_b_13370.call_bytes, read_bytes: __mbt_su_b_13370.read_bytes, read_going: __mbt_su_b_13370.read_going, stream: __mbt_su_b_13370.stream, cancel: __mbt_su_b_13370.cancel, sign_in: __mbt_su_b_13370.sign_in, signing_in: __mbt_su_b_13370.signing_in, sign_in_step: __mbt_su_b_13370.sign_in_step, picture: __mbt_su_b_13370.picture, picture_waits: __mbt_su_b_13370.picture_waits, fatal: __mbt_su_b_13370.fatal, file: __mbt_su_b_13370.file, poster: __mbt_su_b_13370.poster, draft_picture: __mbt_su_b_13370.draft_picture, images: __mbt_su_b_13370.images, now: __mbt_su_b_13370.now, leave: __mbt_su_b_13370.leave, release: __mbt_su_b_13370.release, refresh: __mbt_su_b_13370.refresh, read_only: __mbt_su_b_13370.read_only, reads_ahead: __mbt_su_b_13370.reads_ahead, asks_devices: __mbt_su_b_13370.asks_devices, asks_outline: __mbt_su_b_13370.asks_outline, switches_ahead: __mbt_su_b_13370.switches_ahead, asks_station_updates: __mbt_su_b_13370.asks_station_updates, asks_station_move: __mbt_su_b_13370.asks_station_move, asks_station_workspaces: __mbt_su_b_13370.asks_station_workspaces, asks_terminals: __mbt_su_b_13370.asks_terminals, asks_agent_rates: __mbt_su_b_13370.asks_agent_rates, swr_views: __mbt_su_b_13370.swr_views, gates_opens: __mbt_su_b_13370.gates_opens } }
+  }, topic_key: __mbt_su_b_13389.topic_key, topic_keyed: __mbt_su_b_13389.topic_keyed, topic_scope: __mbt_su_b_13389.topic_scope, topic_alive: __mbt_su_b_13389.topic_alive, topic_lease_own: __mbt_su_b_13389.topic_lease_own, waits: __mbt_su_b_13389.waits, generation: __mbt_su_b_13389.generation, call: __mbt_su_b_13389.call, call_bytes: __mbt_su_b_13389.call_bytes, read_bytes: __mbt_su_b_13389.read_bytes, read_going: __mbt_su_b_13389.read_going, stream: __mbt_su_b_13389.stream, cancel: __mbt_su_b_13389.cancel, sign_in: __mbt_su_b_13389.sign_in, signing_in: __mbt_su_b_13389.signing_in, sign_in_step: __mbt_su_b_13389.sign_in_step, picture: __mbt_su_b_13389.picture, picture_waits: __mbt_su_b_13389.picture_waits, fatal: __mbt_su_b_13389.fatal, file: __mbt_su_b_13389.file, poster: __mbt_su_b_13389.poster, draft_picture: __mbt_su_b_13389.draft_picture, images: __mbt_su_b_13389.images, now: __mbt_su_b_13389.now, leave: __mbt_su_b_13389.leave, release: __mbt_su_b_13389.release, refresh: __mbt_su_b_13389.refresh, read_only: __mbt_su_b_13389.read_only, reads_ahead: __mbt_su_b_13389.reads_ahead, asks_devices: __mbt_su_b_13389.asks_devices, asks_outline: __mbt_su_b_13389.asks_outline, switches_ahead: __mbt_su_b_13389.switches_ahead, asks_station_updates: __mbt_su_b_13389.asks_station_updates, asks_station_move: __mbt_su_b_13389.asks_station_move, asks_station_workspaces: __mbt_su_b_13389.asks_station_workspaces, asks_terminals: __mbt_su_b_13389.asks_terminals, asks_agent_rates: __mbt_su_b_13389.asks_agent_rates, swr_views: __mbt_su_b_13389.swr_views, gates_opens: __mbt_su_b_13389.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:245:11-245:100@stillfail")
   let chat = sfbase::app.nav.top()
   t.run_for(splash_label_ms - sf::local_ms)
   workspace_pending.set(false)
   t.draw()
-  { let __mbt_aa_13371 = sfbase::app.nav.top_waits(); let __mbt_aa_13372 : String = "the chat must first wait for its local content"; if !(__mbt_aa_13371) { panic("assertion failed at first_page_moment_wbtest.mbt:250: " + __mbt_aa_13372) } }
+  { let __mbt_aa_13390 = sfbase::app.nav.top_waits(); let __mbt_aa_13391 : String = "the chat must first wait for its local content"; if !(__mbt_aa_13390) { panic("assertion failed at first_page_moment_wbtest.mbt:250: " + __mbt_aa_13391) } }
   t.run_for(first_page_ms / 2.0)
-  { let __mbt_aa_13373 = first_shown.get(); if !(__mbt_aa_13373) { panic("assertion failed at first_page_moment_wbtest.mbt:252: expected true") } }
-  { let __mbt_aa_13374 = !sfbase::app.nav.top_waits(); let __mbt_aa_13375 : String = "startup ended but the chat is still waiting over Home"; if !(__mbt_aa_13374) { panic("assertion failed at first_page_moment_wbtest.mbt:253: " + __mbt_aa_13375) } }
+  { let __mbt_aa_13392 = first_shown.get(); if !(__mbt_aa_13392) { panic("assertion failed at first_page_moment_wbtest.mbt:252: expected true") } }
+  { let __mbt_aa_13393 = !sfbase::app.nav.top_waits(); let __mbt_aa_13394 : String = "startup ended but the chat is still waiting over Home"; if !(__mbt_aa_13393) { panic("assertion failed at first_page_moment_wbtest.mbt:253: " + __mbt_aa_13394) } }
   t.run_for(ui::move_ms(390.0))
-  { let __mbt_aa_13376 = !sfbase::app.nav.root_shows(); let __mbt_aa_13377 : String = "Home is still on screen"; if !(__mbt_aa_13376) { panic("assertion failed at first_page_moment_wbtest.mbt:255: " + __mbt_aa_13377) } }
+  { let __mbt_aa_13395 = !sfbase::app.nav.root_shows(); let __mbt_aa_13396 : String = "Home is still on screen"; if !(__mbt_aa_13395) { panic("assertion failed at first_page_moment_wbtest.mbt:255: " + __mbt_aa_13396) } }
   t.back()
   t.run_for(ui::move_ms(390.0))
   sfbase::open_page(chat)
   t.draw()
-  { let __mbt_aa_13378 = sfbase::app.nav.top_waits(); let __mbt_aa_13379 : String = "a second open of this chat needs its own wait"; if !(__mbt_aa_13378) { panic("assertion failed at first_page_moment_wbtest.mbt:260: " + __mbt_aa_13379) } }
+  { let __mbt_aa_13397 = sfbase::app.nav.top_waits(); let __mbt_aa_13398 : String = "a second open of this chat needs its own wait"; if !(__mbt_aa_13397) { panic("assertion failed at first_page_moment_wbtest.mbt:260: " + __mbt_aa_13398) } }
   chat_pending.set(false)
   t.draw()
-  { let __mbt_aa_13380 = !sfbase::app.nav.top_waits(); let __mbt_aa_13381 : String = "the local chat has arrived"; if !(__mbt_aa_13380) { panic("assertion failed at first_page_moment_wbtest.mbt:263: " + __mbt_aa_13381) } }
+  { let __mbt_aa_13399 = !sfbase::app.nav.top_waits(); let __mbt_aa_13400 : String = "the local chat has arrived"; if !(__mbt_aa_13399) { panic("assertion failed at first_page_moment_wbtest.mbt:263: " + __mbt_aa_13400) } }
 }
 
 ///|
@@ -271,18 +271,18 @@ test "workspaces arrive after 300ms in Reading while a non-critical first-page t
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=800.0, platform=0, loc="src/sfapp/first_page_moment_wbtest.mbt:274:13-274:97@stillfail")
     t_ref.v = Some(t)
     let t0 = t.time()
-    { let __mbt_aa_13382 = splash_from.v; let __mbt_aa_13383 = t0; let __mbt_aa_13384 : String = "splash_from at first frame at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13382 == __mbt_aa_13383) { panic("assert_eq failed at first_page_moment_wbtest.mbt:277" + ": " + __mbt_aa_13384) } }
+    { let __mbt_aa_13401 = splash_from.v; let __mbt_aa_13402 = t0; let __mbt_aa_13403 : String = "splash_from at first frame at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13401 == __mbt_aa_13402) { panic("assert_eq failed at first_page_moment_wbtest.mbt:277" + ": " + __mbt_aa_13403) } }
     t.run_for(first_reading_wait_ms)
     unseen.set(false)
     t.frame()
-    { let __mbt_aa_13385 = first_from.v >= t0 + first_reading_wait_ms; let __mbt_aa_13386 : String = "workspace entered view at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13385) { panic("assertion failed at first_page_moment_wbtest.mbt:281: " + __mbt_aa_13386) } }
+    { let __mbt_aa_13404 = first_from.v >= t0 + first_reading_wait_ms; let __mbt_aa_13405 : String = "workspace entered view at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13404) { panic("assertion failed at first_page_moment_wbtest.mbt:281: " + __mbt_aa_13405) } }
     // Advance across splash_label_ms: first_page_node must release just before splash_label_ms so first_splash_node never shows.
     t.run_for(t0 + splash_label_ms - t.time())
-    { let __mbt_aa_13387 = first_shown.get(); let __mbt_aa_13388 : String = "first_shown must be true by splash_label_ms at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13387) { panic("assertion failed at first_page_moment_wbtest.mbt:284: " + __mbt_aa_13388) } }
-    { let __mbt_aa_13389 = !sfbase::first_page_waits.get(); let __mbt_aa_13390 : String = "first_page_waits must be false at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13389) { panic("assertion failed at first_page_moment_wbtest.mbt:285: " + __mbt_aa_13390) } }
-    { let __mbt_aa_13391 = t.find(sfbase::tr("android-misc.workspaces.loading")) is Option::None; let __mbt_aa_13392 : String = "no loading bar shown at splash_label_ms at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13391) { panic("assertion failed at first_page_moment_wbtest.mbt:286: " + __mbt_aa_13392) } }
+    { let __mbt_aa_13406 = first_shown.get(); let __mbt_aa_13407 : String = "first_shown must be true by splash_label_ms at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13406) { panic("assertion failed at first_page_moment_wbtest.mbt:284: " + __mbt_aa_13407) } }
+    { let __mbt_aa_13408 = !sfbase::first_page_waits.get(); let __mbt_aa_13409 : String = "first_page_waits must be false at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13408) { panic("assertion failed at first_page_moment_wbtest.mbt:285: " + __mbt_aa_13409) } }
+    { let __mbt_aa_13410 = t.find(sfbase::tr("android-misc.workspaces.loading")) is Option::None; let __mbt_aa_13411 : String = "no loading bar shown at splash_label_ms at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13410) { panic("assertion failed at first_page_moment_wbtest.mbt:286: " + __mbt_aa_13411) } }
     t.run_for(first_after_splash_ms)
-    { let __mbt_aa_13393 = t.find(sfbase::tr("android-misc.workspaces.loading")) is Option::None; let __mbt_aa_13394 : String = "no loading bar shown after splash_label_ms at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13393) { panic("assertion failed at first_page_moment_wbtest.mbt:288: " + __mbt_aa_13394) } }
+    { let __mbt_aa_13412 = t.find(sfbase::tr("android-misc.workspaces.loading")) is Option::None; let __mbt_aa_13413 : String = "no loading bar shown after splash_label_ms at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_13412) { panic("assertion failed at first_page_moment_wbtest.mbt:288: " + __mbt_aa_13413) } }
   }
 }
 
@@ -299,7 +299,7 @@ test "A1: bottom bar is hidden and non-interactive while first_page_waits, then 
     let s = t.sources_at(tap_x, tap_y)
     s.contains("bar_node.mbt") || s.contains("bar.mbt")
   }
-  { let __mbt_aa_13395 = bar_drawn_at(ref_t); let __mbt_aa_13396 : String = "reference bottom bar drawn at tap point: \{ref_t.sources_at(tap_x, tap_y)}"; if !(__mbt_aa_13395) { panic("assertion failed at first_page_moment_wbtest.mbt:305: " + __mbt_aa_13396) } }
+  { let __mbt_aa_13414 = bar_drawn_at(ref_t); let __mbt_aa_13415 : String = "reference bottom bar drawn at tap point: \{ref_t.sources_at(tap_x, tap_y)}"; if !(__mbt_aa_13414) { panic("assertion failed at first_page_moment_wbtest.mbt:305: " + __mbt_aa_13415) } }
 
   // Now cold-start with chats unanswered so first_page_waits stays true.
   new_run()
@@ -309,31 +309,31 @@ test "A1: bottom bar is hidden and non-interactive while first_page_waits, then 
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:312:11-312:100@stillfail")
   t_ref.v = Some(t)
   t.run_for(first_slow_ms)
-  { let __mbt_aa_13397 = sfbase::first_page_waits.get(); let __mbt_aa_13398 : String = "still waiting for first page"; if !(__mbt_aa_13397) { panic("assertion failed at first_page_moment_wbtest.mbt:315: " + __mbt_aa_13398) } }
-  { let __mbt_aa_13399 = !first_shown.get(); let __mbt_aa_13400 : String = "first_shown still false"; if !(__mbt_aa_13399) { panic("assertion failed at first_page_moment_wbtest.mbt:316: " + __mbt_aa_13400) } }
+  { let __mbt_aa_13416 = sfbase::first_page_waits.get(); let __mbt_aa_13417 : String = "still waiting for first page"; if !(__mbt_aa_13416) { panic("assertion failed at first_page_moment_wbtest.mbt:315: " + __mbt_aa_13417) } }
+  { let __mbt_aa_13418 = !first_shown.get(); let __mbt_aa_13419 : String = "first_shown still false"; if !(__mbt_aa_13418) { panic("assertion failed at first_page_moment_wbtest.mbt:316: " + __mbt_aa_13419) } }
   // Bottom bar must not be visible in semantics or drawn output while waiting.
   let bar_visible_while_waiting = mbt_compat::arr_iter(t.semantics()).any(fn(s) { !s.hidden && s.label.starts_with("Profile") })
-  { let __mbt_aa_13401 = bar_visible_while_waiting; let __mbt_aa_13402 : String = "bottom bar must be hidden from semantics while first_page_waits"; if __mbt_aa_13401 { panic("assertion failed at first_page_moment_wbtest.mbt:319: " + __mbt_aa_13402) } }
-  { let __mbt_aa_13403 = bar_drawn_at(t); let __mbt_aa_13404 : String = "bottom bar must not be drawn while first_page_waits: \{t.sources_at(tap_x, tap_y)}"; if __mbt_aa_13403 { panic("assertion failed at first_page_moment_wbtest.mbt:320: " + __mbt_aa_13404) } }
-  { let __mbt_aa_13405 = t.find("整理发布清单") is Option::None; let __mbt_aa_13406 : String = "Home must be hidden while first_page_waits"; if !(__mbt_aa_13405) { panic("assertion failed at first_page_moment_wbtest.mbt:321: " + __mbt_aa_13406) } }
+  { let __mbt_aa_13420 = bar_visible_while_waiting; let __mbt_aa_13421 : String = "bottom bar must be hidden from semantics while first_page_waits"; if __mbt_aa_13420 { panic("assertion failed at first_page_moment_wbtest.mbt:319: " + __mbt_aa_13421) } }
+  { let __mbt_aa_13422 = bar_drawn_at(t); let __mbt_aa_13423 : String = "bottom bar must not be drawn while first_page_waits: \{t.sources_at(tap_x, tap_y)}"; if __mbt_aa_13422 { panic("assertion failed at first_page_moment_wbtest.mbt:320: " + __mbt_aa_13423) } }
+  { let __mbt_aa_13424 = t.find("整理发布清单") is Option::None; let __mbt_aa_13425 : String = "Home must be hidden while first_page_waits"; if !(__mbt_aa_13424) { panic("assertion failed at first_page_moment_wbtest.mbt:321: " + __mbt_aa_13425) } }
   // Tapping the bottom bar coordinates while waiting must not switch tabs.
   t.tap(tap_x, tap_y)
   t.frame()
-  { let __mbt_aa_13407 = sfbase::app.nav.top() == .Home; let __mbt_aa_13408 : String = "tapping hidden bottom bar must not navigate"; if !(__mbt_aa_13407) { panic("assertion failed at first_page_moment_wbtest.mbt:325: " + __mbt_aa_13408) } }
+  { let __mbt_aa_13426 = sfbase::app.nav.top() == .Home; let __mbt_aa_13427 : String = "tapping hidden bottom bar must not navigate"; if !(__mbt_aa_13426) { panic("assertion failed at first_page_moment_wbtest.mbt:325: " + __mbt_aa_13427) } }
 
   // Answer chats: Home and bottom bar must appear on the very same frame.
   slow.set(false)
   t.frame()
-  { let __mbt_aa_13409 = first_shown.get(); let __mbt_aa_13410 : String = "first_shown true once answered"; if !(__mbt_aa_13409) { panic("assertion failed at first_page_moment_wbtest.mbt:330: " + __mbt_aa_13410) } }
-  { let __mbt_aa_13411 = sfbase::first_page_waits.get(); let __mbt_aa_13412 : String = "first_page_waits false once answered"; if __mbt_aa_13411 { panic("assertion failed at first_page_moment_wbtest.mbt:331: " + __mbt_aa_13412) } }
-  { let __mbt_aa_13413 = t.find("整理发布清单") is Some(_); let __mbt_aa_13414 : String = "Home visible on release frame"; if !(__mbt_aa_13413) { panic("assertion failed at first_page_moment_wbtest.mbt:332: " + __mbt_aa_13414) } }
-  { let __mbt_aa_13415 = bar_drawn_at(t); let __mbt_aa_13416 : String = "bottom bar drawn on the same frame as Home: \{t.sources_at(tap_x, tap_y)}"; if !(__mbt_aa_13415) { panic("assertion failed at first_page_moment_wbtest.mbt:333: " + __mbt_aa_13416) } }
+  { let __mbt_aa_13428 = first_shown.get(); let __mbt_aa_13429 : String = "first_shown true once answered"; if !(__mbt_aa_13428) { panic("assertion failed at first_page_moment_wbtest.mbt:330: " + __mbt_aa_13429) } }
+  { let __mbt_aa_13430 = sfbase::first_page_waits.get(); let __mbt_aa_13431 : String = "first_page_waits false once answered"; if __mbt_aa_13430 { panic("assertion failed at first_page_moment_wbtest.mbt:331: " + __mbt_aa_13431) } }
+  { let __mbt_aa_13432 = t.find("整理发布清单") is Some(_); let __mbt_aa_13433 : String = "Home visible on release frame"; if !(__mbt_aa_13432) { panic("assertion failed at first_page_moment_wbtest.mbt:332: " + __mbt_aa_13433) } }
+  { let __mbt_aa_13434 = bar_drawn_at(t); let __mbt_aa_13435 : String = "bottom bar drawn on the same frame as Home: \{t.sources_at(tap_x, tap_y)}"; if !(__mbt_aa_13434) { panic("assertion failed at first_page_moment_wbtest.mbt:333: " + __mbt_aa_13435) } }
   let bar_visible_now = mbt_compat::arr_iter(t.semantics()).any(fn(s) { !s.hidden && s.label.starts_with("Profile") })
-  { let __mbt_aa_13417 = bar_visible_now; let __mbt_aa_13418 : String = "bottom bar visible on the same frame as Home"; if !(__mbt_aa_13417) { panic("assertion failed at first_page_moment_wbtest.mbt:335: " + __mbt_aa_13418) } }
+  { let __mbt_aa_13436 = bar_visible_now; let __mbt_aa_13437 : String = "bottom bar visible on the same frame as Home"; if !(__mbt_aa_13436) { panic("assertion failed at first_page_moment_wbtest.mbt:335: " + __mbt_aa_13437) } }
   // And now tapping Profile switches to the profiles' place.
   t.tap(tap_x, tap_y)
   t.frame()
-  { let __mbt_aa_13419 = sfbase::app.nav.top() == sfbase::place_page("profiles"); let __mbt_aa_13420 : String = "bottom bar interactive once shown"; if !(__mbt_aa_13419) { panic("assertion failed at first_page_moment_wbtest.mbt:339: " + __mbt_aa_13420) } }
+  { let __mbt_aa_13438 = sfbase::app.nav.top() == sfbase::place_page("profiles"); let __mbt_aa_13439 : String = "bottom bar interactive once shown"; if !(__mbt_aa_13438) { panic("assertion failed at first_page_moment_wbtest.mbt:339: " + __mbt_aa_13439) } }
 }
 
 ///|
@@ -349,30 +349,30 @@ test "A2: workspaces arrive at 800ms (due=1100ms <= 1200ms) with chats unanswere
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:352:13-352:102@stillfail")
     t_ref.v = Some(t)
     let t0 = t.time()
-    { let __mbt_aa_13421 = splash_from.v; let __mbt_aa_13422 = t0; let __mbt_aa_13423 : String = "splash_from at first frame (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13421 == __mbt_aa_13422) { panic("assert_eq failed at first_page_moment_wbtest.mbt:355" + ": " + __mbt_aa_13423) } }
+    { let __mbt_aa_13440 = splash_from.v; let __mbt_aa_13441 = t0; let __mbt_aa_13442 : String = "splash_from at first frame (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13440 == __mbt_aa_13441) { panic("assert_eq failed at first_page_moment_wbtest.mbt:355" + ": " + __mbt_aa_13442) } }
     t.set_frame_period(period)
     t.fake.due(t0 + 800.0, "workspaces arrive at 800ms", fn() { unseen.set(false) })
     // Step frame-by-frame up to just before 1100ms expiry: loading bar must never appear on any frame.
     while t.time() + period < t0 + 1100.0 {
       t.frame_at(t.time() + period)
-      { let __mbt_aa_13424 = first_shown.get(); let __mbt_aa_13425 : String = "not yet shown at \{mbt_compat::double_to_string(t.time() - t0)}ms (period=\{mbt_compat::double_to_string(period)})"; if __mbt_aa_13424 { panic("assertion failed at first_page_moment_wbtest.mbt:361: " + __mbt_aa_13425) } }
-      { let __mbt_aa_13426 = t.find(sfbase::tr("android-misc.workspaces.loading")) is Option::None; let __mbt_aa_13427 : String = "loading bar suppressed at \{mbt_compat::double_to_string(t.time() - t0)}ms (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13426) { panic("assertion failed at first_page_moment_wbtest.mbt:362: " + __mbt_aa_13427) } }
+      { let __mbt_aa_13443 = first_shown.get(); let __mbt_aa_13444 : String = "not yet shown at \{mbt_compat::double_to_string(t.time() - t0)}ms (period=\{mbt_compat::double_to_string(period)})"; if __mbt_aa_13443 { panic("assertion failed at first_page_moment_wbtest.mbt:361: " + __mbt_aa_13444) } }
+      { let __mbt_aa_13445 = t.find(sfbase::tr("android-misc.workspaces.loading")) is Option::None; let __mbt_aa_13446 : String = "loading bar suppressed at \{mbt_compat::double_to_string(t.time() - t0)}ms (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13445) { panic("assertion failed at first_page_moment_wbtest.mbt:362: " + __mbt_aa_13446) } }
     }
     // Also explicitly sample at 1050ms (past splash_label_ms=1000ms, before due=1100ms).
     if t.time() < t0 + 1050.0 {
       t.frame_at(t0 + 1050.0)
     }
-    { let __mbt_aa_13428 = first_shown.get(); let __mbt_aa_13429 : String = "not yet shown at 1050ms (period=\{mbt_compat::double_to_string(period)})"; if __mbt_aa_13428 { panic("assertion failed at first_page_moment_wbtest.mbt:368: " + __mbt_aa_13429) } }
-    { let __mbt_aa_13430 = splash_waited.get(); let __mbt_aa_13431 : String = "splash_waited is true at 1050ms (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13430) { panic("assertion failed at first_page_moment_wbtest.mbt:369: " + __mbt_aa_13431) } }
-    { let __mbt_aa_13432 = t.find(sfbase::tr("android-misc.workspaces.loading")) is Option::None; let __mbt_aa_13433 : String = "loading bar suppressed at 1050ms (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13432) { panic("assertion failed at first_page_moment_wbtest.mbt:370: " + __mbt_aa_13433) } }
-    { let __mbt_aa_13434 = frame_bare.v; let __mbt_aa_13435 : String = "frame stays bare while splash suppressed (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13434) { panic("assertion failed at first_page_moment_wbtest.mbt:371: " + __mbt_aa_13435) } }
+    { let __mbt_aa_13447 = first_shown.get(); let __mbt_aa_13448 : String = "not yet shown at 1050ms (period=\{mbt_compat::double_to_string(period)})"; if __mbt_aa_13447 { panic("assertion failed at first_page_moment_wbtest.mbt:368: " + __mbt_aa_13448) } }
+    { let __mbt_aa_13449 = splash_waited.get(); let __mbt_aa_13450 : String = "splash_waited is true at 1050ms (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13449) { panic("assertion failed at first_page_moment_wbtest.mbt:369: " + __mbt_aa_13450) } }
+    { let __mbt_aa_13451 = t.find(sfbase::tr("android-misc.workspaces.loading")) is Option::None; let __mbt_aa_13452 : String = "loading bar suppressed at 1050ms (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13451) { panic("assertion failed at first_page_moment_wbtest.mbt:370: " + __mbt_aa_13452) } }
+    { let __mbt_aa_13453 = frame_bare.v; let __mbt_aa_13454 : String = "frame stays bare while splash suppressed (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13453) { panic("assertion failed at first_page_moment_wbtest.mbt:371: " + __mbt_aa_13454) } }
     // Advance past 1100ms expiry: Home releases cleanly with no loading bar ever shown.
     t.frame_at(t0 + 1100.0)
-    { let __mbt_aa_13436 = first_shown.get(); let __mbt_aa_13437 : String = "first_shown true at 1100ms (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13436) { panic("assertion failed at first_page_moment_wbtest.mbt:374: " + __mbt_aa_13437) } }
-    { let __mbt_aa_13438 = sfbase::first_page_waits.get(); let __mbt_aa_13439 : String = "first_page_waits false at 1100ms (period=\{mbt_compat::double_to_string(period)})"; if __mbt_aa_13438 { panic("assertion failed at first_page_moment_wbtest.mbt:375: " + __mbt_aa_13439) } }
-    { let __mbt_aa_13440 = t.find(sfbase::tr("android-misc.workspaces.loading")) is Option::None; let __mbt_aa_13441 : String = "no loading bar at 1100ms (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13440) { panic("assertion failed at first_page_moment_wbtest.mbt:376: " + __mbt_aa_13441) } }
-    { let __mbt_aa_13442 = told.length(); let __mbt_aa_13443 = 1; let __mbt_aa_13444 : String = "timing reported once (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13442 == __mbt_aa_13443) { panic("assert_eq failed at first_page_moment_wbtest.mbt:377" + ": " + __mbt_aa_13444) } }
-    { let __mbt_aa_13445 = told[0].3; let __mbt_aa_13446 : String = "expired reported as true (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13445) { panic("assertion failed at first_page_moment_wbtest.mbt:378: " + __mbt_aa_13446) } }
+    { let __mbt_aa_13455 = first_shown.get(); let __mbt_aa_13456 : String = "first_shown true at 1100ms (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13455) { panic("assertion failed at first_page_moment_wbtest.mbt:374: " + __mbt_aa_13456) } }
+    { let __mbt_aa_13457 = sfbase::first_page_waits.get(); let __mbt_aa_13458 : String = "first_page_waits false at 1100ms (period=\{mbt_compat::double_to_string(period)})"; if __mbt_aa_13457 { panic("assertion failed at first_page_moment_wbtest.mbt:375: " + __mbt_aa_13458) } }
+    { let __mbt_aa_13459 = t.find(sfbase::tr("android-misc.workspaces.loading")) is Option::None; let __mbt_aa_13460 : String = "no loading bar at 1100ms (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13459) { panic("assertion failed at first_page_moment_wbtest.mbt:376: " + __mbt_aa_13460) } }
+    { let __mbt_aa_13461 = told.length(); let __mbt_aa_13462 = 1; let __mbt_aa_13463 : String = "timing reported once (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13461 == __mbt_aa_13462) { panic("assert_eq failed at first_page_moment_wbtest.mbt:377" + ": " + __mbt_aa_13463) } }
+    { let __mbt_aa_13464 = told[0].3; let __mbt_aa_13465 : String = "expired reported as true (period=\{mbt_compat::double_to_string(period)})"; if !(__mbt_aa_13464) { panic("assertion failed at first_page_moment_wbtest.mbt:378: " + __mbt_aa_13465) } }
   }
 }
 
@@ -388,10 +388,10 @@ test "A2: workspaces arrive at 950ms (due=1250ms > 1200ms) with chats unanswered
   let t0 = t.time()
   t.fake.due(t0 + 950.0, "workspaces arrive at 950ms", fn() { unseen.set(false) })
   t.run_for(t0 + 1050.0 - t.time())
-  { let __mbt_aa_13447 = first_shown.get(); let __mbt_aa_13448 : String = "not yet shown at 1050ms"; if __mbt_aa_13447 { panic("assertion failed at first_page_moment_wbtest.mbt:394: " + __mbt_aa_13448) } }
-  { let __mbt_aa_13449 = splash_waited.get(); let __mbt_aa_13450 : String = "splash_waited is true at 1050ms"; if !(__mbt_aa_13449) { panic("assertion failed at first_page_moment_wbtest.mbt:395: " + __mbt_aa_13450) } }
-  { let __mbt_aa_13451 = t.find(sfbase::tr("android-misc.workspaces.loading")) is Some(_); let __mbt_aa_13452 : String = "loading bar shows when due > 1200ms"; if !(__mbt_aa_13451) { panic("assertion failed at first_page_moment_wbtest.mbt:396: " + __mbt_aa_13452) } }
-  { let __mbt_aa_13453 = frame_bare.v; let __mbt_aa_13454 : String = "frame is not bare once loading bar shows"; if __mbt_aa_13453 { panic("assertion failed at first_page_moment_wbtest.mbt:397: " + __mbt_aa_13454) } }
+  { let __mbt_aa_13466 = first_shown.get(); let __mbt_aa_13467 : String = "not yet shown at 1050ms"; if __mbt_aa_13466 { panic("assertion failed at first_page_moment_wbtest.mbt:394: " + __mbt_aa_13467) } }
+  { let __mbt_aa_13468 = splash_waited.get(); let __mbt_aa_13469 : String = "splash_waited is true at 1050ms"; if !(__mbt_aa_13468) { panic("assertion failed at first_page_moment_wbtest.mbt:395: " + __mbt_aa_13469) } }
+  { let __mbt_aa_13470 = t.find(sfbase::tr("android-misc.workspaces.loading")) is Some(_); let __mbt_aa_13471 : String = "loading bar shows when due > 1200ms"; if !(__mbt_aa_13470) { panic("assertion failed at first_page_moment_wbtest.mbt:396: " + __mbt_aa_13471) } }
+  { let __mbt_aa_13472 = frame_bare.v; let __mbt_aa_13473 : String = "frame is not bare once loading bar shows"; if __mbt_aa_13472 { panic("assertion failed at first_page_moment_wbtest.mbt:397: " + __mbt_aa_13473) } }
 }
 
 ///|
@@ -402,16 +402,16 @@ test "cached host theme pref applies before prefs arrive and persists changes on
   sfbase::on_theme_pref.v = Some(fn(mode) { saved.push(mode) })
   // Before prefs arrive on a light system, cached "dark" must keep frame 0 dark without notifying host again.
   let before = sfbase::appearance_from_prefs(Option::None, false)
-  { let __mbt_aa_13455 = before; let __mbt_aa_13456 : String = "cached dark pref should apply before prefs arrive"; if !(__mbt_aa_13455) { panic("assertion failed at first_page_moment_wbtest.mbt:408: " + __mbt_aa_13456) } }
-  { let __mbt_aa_13457 = saved; if !(__mbt_aa_13457 == []) { panic("assert_eq failed at first_page_moment_wbtest.mbt:409") } }
+  { let __mbt_aa_13474 = before; let __mbt_aa_13475 : String = "cached dark pref should apply before prefs arrive"; if !(__mbt_aa_13474) { panic("assertion failed at first_page_moment_wbtest.mbt:408: " + __mbt_aa_13475) } }
+  { let __mbt_aa_13476 = saved; if !(__mbt_aa_13476 == []) { panic("assert_eq failed at first_page_moment_wbtest.mbt:409") } }
   // Once prefs arrive with explicit "light", it applies and notifies the host once.
   let after = sfbase::appearance_from_prefs(Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_411_63 : Array[(String, mbt_compat::MbtJson)] = [("appearance", mbt_compat::MbtJson::String("light"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_411_63) }))), false)
-  { let __mbt_aa_13458 = after; let __mbt_aa_13459 : String = "explicit light pref should apply once prefs arrive"; if __mbt_aa_13458 { panic("assertion failed at first_page_moment_wbtest.mbt:412: " + __mbt_aa_13459) } }
-  { let __mbt_aa_13460 = saved; let __mbt_aa_13461 = ["light"]; if !(__mbt_aa_13460 == __mbt_aa_13461) { panic("assert_eq failed at first_page_moment_wbtest.mbt:413") } }
+  { let __mbt_aa_13477 = after; let __mbt_aa_13478 : String = "explicit light pref should apply once prefs arrive"; if __mbt_aa_13477 { panic("assertion failed at first_page_moment_wbtest.mbt:412: " + __mbt_aa_13478) } }
+  { let __mbt_aa_13479 = saved; let __mbt_aa_13480 = ["light"]; if !(__mbt_aa_13479 == __mbt_aa_13480) { panic("assert_eq failed at first_page_moment_wbtest.mbt:413") } }
   // Repeated call with same theme does not redundantly persist.
   let again = sfbase::appearance_from_prefs(Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_415_63 : Array[(String, mbt_compat::MbtJson)] = [("appearance", mbt_compat::MbtJson::String("light"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_415_63) }))), false)
-  { let __mbt_aa_13462 = again; if __mbt_aa_13462 { panic("assertion failed at first_page_moment_wbtest.mbt:416: expected false") } }
-  { let __mbt_aa_13463 = saved; let __mbt_aa_13464 = ["light"]; if !(__mbt_aa_13463 == __mbt_aa_13464) { panic("assert_eq failed at first_page_moment_wbtest.mbt:417") } }
+  { let __mbt_aa_13481 = again; if __mbt_aa_13481 { panic("assertion failed at first_page_moment_wbtest.mbt:416: expected false") } }
+  { let __mbt_aa_13482 = saved; let __mbt_aa_13483 = ["light"]; if !(__mbt_aa_13482 == __mbt_aa_13483) { panic("assert_eq failed at first_page_moment_wbtest.mbt:417") } }
 }
 
 ///|
@@ -421,28 +421,28 @@ test "P0-6: remounting first_page_node after transient Failed/Starting re-arms e
   let slow = signals::signal(true)
   let t_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
   let base = first_slow_src(slow, [], fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
-  let src : sfbase::Source = { let __mbt_su_b_13465 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_13465.topic_read, topic_key: __mbt_su_b_13465.topic_key, topic_keyed: __mbt_su_b_13465.topic_keyed, topic_scope: __mbt_su_b_13465.topic_scope, topic_alive: __mbt_su_b_13465.topic_alive, topic_lease_own: __mbt_su_b_13465.topic_lease_own, waits: __mbt_su_b_13465.waits, generation: __mbt_su_b_13465.generation, call: __mbt_su_b_13465.call, call_bytes: __mbt_su_b_13465.call_bytes, read_bytes: __mbt_su_b_13465.read_bytes, read_going: __mbt_su_b_13465.read_going, stream: __mbt_su_b_13465.stream, cancel: __mbt_su_b_13465.cancel, sign_in: __mbt_su_b_13465.sign_in, signing_in: __mbt_su_b_13465.signing_in, sign_in_step: __mbt_su_b_13465.sign_in_step, picture: __mbt_su_b_13465.picture, picture_waits: __mbt_su_b_13465.picture_waits, fatal: fn() { fatal_msg.get() }, file: __mbt_su_b_13465.file, poster: __mbt_su_b_13465.poster, draft_picture: __mbt_su_b_13465.draft_picture, images: __mbt_su_b_13465.images, now: __mbt_su_b_13465.now, leave: __mbt_su_b_13465.leave, release: __mbt_su_b_13465.release, refresh: __mbt_su_b_13465.refresh, read_only: __mbt_su_b_13465.read_only, reads_ahead: __mbt_su_b_13465.reads_ahead, asks_devices: __mbt_su_b_13465.asks_devices, asks_outline: __mbt_su_b_13465.asks_outline, switches_ahead: __mbt_su_b_13465.switches_ahead, asks_station_updates: __mbt_su_b_13465.asks_station_updates, asks_station_move: __mbt_su_b_13465.asks_station_move, asks_station_workspaces: __mbt_su_b_13465.asks_station_workspaces, asks_terminals: __mbt_su_b_13465.asks_terminals, asks_agent_rates: __mbt_su_b_13465.asks_agent_rates, swr_views: __mbt_su_b_13465.swr_views, gates_opens: __mbt_su_b_13465.gates_opens } }
+  let src : sfbase::Source = { let __mbt_su_b_13484 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_13484.topic_read, topic_key: __mbt_su_b_13484.topic_key, topic_keyed: __mbt_su_b_13484.topic_keyed, topic_scope: __mbt_su_b_13484.topic_scope, topic_alive: __mbt_su_b_13484.topic_alive, topic_lease_own: __mbt_su_b_13484.topic_lease_own, waits: __mbt_su_b_13484.waits, generation: __mbt_su_b_13484.generation, call: __mbt_su_b_13484.call, call_bytes: __mbt_su_b_13484.call_bytes, read_bytes: __mbt_su_b_13484.read_bytes, read_going: __mbt_su_b_13484.read_going, stream: __mbt_su_b_13484.stream, cancel: __mbt_su_b_13484.cancel, sign_in: __mbt_su_b_13484.sign_in, signing_in: __mbt_su_b_13484.signing_in, sign_in_step: __mbt_su_b_13484.sign_in_step, picture: __mbt_su_b_13484.picture, picture_waits: __mbt_su_b_13484.picture_waits, fatal: fn() { fatal_msg.get() }, file: __mbt_su_b_13484.file, poster: __mbt_su_b_13484.poster, draft_picture: __mbt_su_b_13484.draft_picture, images: __mbt_su_b_13484.images, now: __mbt_su_b_13484.now, leave: __mbt_su_b_13484.leave, release: __mbt_su_b_13484.release, refresh: __mbt_su_b_13484.refresh, read_only: __mbt_su_b_13484.read_only, reads_ahead: __mbt_su_b_13484.reads_ahead, asks_devices: __mbt_su_b_13484.asks_devices, asks_outline: __mbt_su_b_13484.asks_outline, switches_ahead: __mbt_su_b_13484.switches_ahead, asks_station_updates: __mbt_su_b_13484.asks_station_updates, asks_station_move: __mbt_su_b_13484.asks_station_move, asks_station_workspaces: __mbt_su_b_13484.asks_station_workspaces, asks_terminals: __mbt_su_b_13484.asks_terminals, asks_agent_rates: __mbt_su_b_13484.asks_agent_rates, swr_views: __mbt_su_b_13484.swr_views, gates_opens: __mbt_su_b_13484.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:428:11-428:100@stillfail")
   t_ref.v = Some(t)
-  { let __mbt_aa_13466 = first_from.v >= 0.0; let __mbt_aa_13467 : String = "first_from recorded on initial SignedIn"; if !(__mbt_aa_13466) { panic("assertion failed at first_page_moment_wbtest.mbt:430: " + __mbt_aa_13467) } }
+  { let __mbt_aa_13485 = first_from.v >= 0.0; let __mbt_aa_13486 : String = "first_from recorded on initial SignedIn"; if !(__mbt_aa_13485) { panic("assertion failed at first_page_moment_wbtest.mbt:430: " + __mbt_aa_13486) } }
   let due = first_due.v
-  { let __mbt_aa_13468 = due > t.time(); let __mbt_aa_13469 : String = "first_due scheduled in the future"; if !(__mbt_aa_13468) { panic("assertion failed at first_page_moment_wbtest.mbt:432: " + __mbt_aa_13469) } }
+  { let __mbt_aa_13487 = due > t.time(); let __mbt_aa_13488 : String = "first_due scheduled in the future"; if !(__mbt_aa_13487) { panic("assertion failed at first_page_moment_wbtest.mbt:432: " + __mbt_aa_13488) } }
   // Briefly leave SignedIn (unmounts first_page_node and cancels its original at_moment timer), then return before due.
   let brief_pause_ms = sf::local_ms
   t.run_for(brief_pause_ms)
   fatal_msg.set(Some("core restarted"))
   t.frame()
-  { let __mbt_aa_13470 = app_is(src) == Failed; let __mbt_aa_13471 : String = "entered Failed state"; if !(__mbt_aa_13470) { panic("assertion failed at first_page_moment_wbtest.mbt:438: " + __mbt_aa_13471) } }
+  { let __mbt_aa_13489 = app_is(src) == Failed; let __mbt_aa_13490 : String = "entered Failed state"; if !(__mbt_aa_13489) { panic("assertion failed at first_page_moment_wbtest.mbt:438: " + __mbt_aa_13490) } }
   t.run_for(brief_pause_ms)
   fatal_msg.set(Option::None)
   t.frame()
-  { let __mbt_aa_13472 = app_is(src) == SignedIn; let __mbt_aa_13473 : String = "returned to SignedIn before due"; if !(__mbt_aa_13472) { panic("assertion failed at first_page_moment_wbtest.mbt:442: " + __mbt_aa_13473) } }
-  { let __mbt_aa_13474 = first_shown.get(); let __mbt_aa_13475 : String = "still waiting before due"; if __mbt_aa_13474 { panic("assertion failed at first_page_moment_wbtest.mbt:443: " + __mbt_aa_13475) } }
+  { let __mbt_aa_13491 = app_is(src) == SignedIn; let __mbt_aa_13492 : String = "returned to SignedIn before due"; if !(__mbt_aa_13491) { panic("assertion failed at first_page_moment_wbtest.mbt:442: " + __mbt_aa_13492) } }
+  { let __mbt_aa_13493 = first_shown.get(); let __mbt_aa_13494 : String = "still waiting before due"; if __mbt_aa_13493 { panic("assertion failed at first_page_moment_wbtest.mbt:443: " + __mbt_aa_13494) } }
   // Advance past original first_due: restored expiry timer must fire and release Home.
   t.run_for(due - t.time() + 10.0)
-  { let __mbt_aa_13476 = first_expired.get(); let __mbt_aa_13477 : String = "first_expired must fire after remount"; if !(__mbt_aa_13476) { panic("assertion failed at first_page_moment_wbtest.mbt:446: " + __mbt_aa_13477) } }
-  { let __mbt_aa_13478 = first_shown.get(); let __mbt_aa_13479 : String = "first_shown must become true after remount expiry"; if !(__mbt_aa_13478) { panic("assertion failed at first_page_moment_wbtest.mbt:447: " + __mbt_aa_13479) } }
-  { let __mbt_aa_13480 = sfbase::first_page_waits.get(); let __mbt_aa_13481 : String = "must not remain stuck blank"; if __mbt_aa_13480 { panic("assertion failed at first_page_moment_wbtest.mbt:448: " + __mbt_aa_13481) } }
+  { let __mbt_aa_13495 = first_expired.get(); let __mbt_aa_13496 : String = "first_expired must fire after remount"; if !(__mbt_aa_13495) { panic("assertion failed at first_page_moment_wbtest.mbt:446: " + __mbt_aa_13496) } }
+  { let __mbt_aa_13497 = first_shown.get(); let __mbt_aa_13498 : String = "first_shown must become true after remount expiry"; if !(__mbt_aa_13497) { panic("assertion failed at first_page_moment_wbtest.mbt:447: " + __mbt_aa_13498) } }
+  { let __mbt_aa_13499 = sfbase::first_page_waits.get(); let __mbt_aa_13500 : String = "must not remain stuck blank"; if __mbt_aa_13499 { panic("assertion failed at first_page_moment_wbtest.mbt:448: " + __mbt_aa_13500) } }
 }
 
 ///|
@@ -457,9 +457,9 @@ test "frame-0 cached_workspace collapses 2-round-trip cold start to 1 round-trip
   let t_base = ui::Tester::new(fn(c) { view(c, base_src) }, tree=app_tree(base_src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:460:16-460:115@stillfail")
   let base_t0 = t_base.time()
   t_base.run_for(after_one_rt_ms)
-  { let __mbt_aa_13482 = first_shown.get(); let __mbt_aa_13483 : String = "without cached_workspace, 1 round-trip is not enough"; if __mbt_aa_13482 { panic("assertion failed at first_page_moment_wbtest.mbt:463: " + __mbt_aa_13483) } }
+  { let __mbt_aa_13501 = first_shown.get(); let __mbt_aa_13502 : String = "without cached_workspace, 1 round-trip is not enough"; if __mbt_aa_13501 { panic("assertion failed at first_page_moment_wbtest.mbt:463: " + __mbt_aa_13502) } }
   t_base.run_for(after_one_rt_ms)
-  { let __mbt_aa_13484 = first_shown.get(); let __mbt_aa_13485 : String = "without cached_workspace, shown after 2 round-trips (from \{mbt_compat::double_to_string(base_t0)})"; if !(__mbt_aa_13484) { panic("assertion failed at first_page_moment_wbtest.mbt:465: " + __mbt_aa_13485) } }
+  { let __mbt_aa_13503 = first_shown.get(); let __mbt_aa_13504 : String = "without cached_workspace, shown after 2 round-trips (from \{mbt_compat::double_to_string(base_t0)})"; if !(__mbt_aa_13503) { panic("assertion failed at first_page_moment_wbtest.mbt:465: " + __mbt_aa_13504) } }
 
   // 2) Hit with cached_workspace="ws1": completes in 1 round-trip (~200ms) with zero unsub/resub!
   new_run()
@@ -470,9 +470,9 @@ test "frame-0 cached_workspace collapses 2-round-trip cold start to 1 round-trip
   let hit_src = sffixture::round_trip_again(sffixture::fixture("home"), rt_ms, heard=fn(h) { hit_heard.push(h) })
   let t_hit = ui::Tester::new(fn(c) { view(c, hit_src) }, tree=app_tree(hit_src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:474:15-474:112@stillfail")
   t_hit.run_for(after_one_rt_ms)
-  { let __mbt_aa_13486 = first_shown.get(); let __mbt_aa_13487 : String = "with cached_workspace hit, Home shows in 1 round-trip (~200ms)"; if !(__mbt_aa_13486) { panic("assertion failed at first_page_moment_wbtest.mbt:476: " + __mbt_aa_13487) } }
-  { let __mbt_aa_13488 = hit_saved; let __mbt_aa_13489 : String = "matching cached_workspace does not redundantly persist"; if !(__mbt_aa_13488 == []) { panic("assert_eq failed at first_page_moment_wbtest.mbt:477" + ": " + __mbt_aa_13489) } }
-  { let __mbt_aa_13490 = asked_again(hit_heard); let __mbt_aa_13491 : String = "frame-0 pre-subscribe hands off with zero unsub/resub"; if !(__mbt_aa_13490 == []) { panic("assert_eq failed at first_page_moment_wbtest.mbt:478" + ": " + __mbt_aa_13491) } }
+  { let __mbt_aa_13505 = first_shown.get(); let __mbt_aa_13506 : String = "with cached_workspace hit, Home shows in 1 round-trip (~200ms)"; if !(__mbt_aa_13505) { panic("assertion failed at first_page_moment_wbtest.mbt:476: " + __mbt_aa_13506) } }
+  { let __mbt_aa_13507 = hit_saved; let __mbt_aa_13508 : String = "matching cached_workspace does not redundantly persist"; if !(__mbt_aa_13507 == []) { panic("assert_eq failed at first_page_moment_wbtest.mbt:477" + ": " + __mbt_aa_13508) } }
+  { let __mbt_aa_13509 = asked_again(hit_heard); let __mbt_aa_13510 : String = "frame-0 pre-subscribe hands off with zero unsub/resub"; if !(__mbt_aa_13509 == []) { panic("assert_eq failed at first_page_moment_wbtest.mbt:478" + ": " + __mbt_aa_13510) } }
 
   // 3) Stale cached_workspace="ws-stale": unsubscribes stale workspace once ws1 resolves and persists "ws1".
   new_run()
@@ -483,9 +483,9 @@ test "frame-0 cached_workspace collapses 2-round-trip cold start to 1 round-trip
   let stale_src = sffixture::round_trip_again(sffixture::fixture("home"), rt_ms, heard=fn(h) { stale_heard.push(h) })
   let t_stale = ui::Tester::new(fn(c) { view(c, stale_src) }, tree=app_tree(stale_src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:487:17-487:118@stillfail")
   t_stale.run_for(after_two_rts_ms)
-  { let __mbt_aa_13492 = first_shown.get(); let __mbt_aa_13493 : String = "stale cached_workspace still settles cleanly on real ws1"; if !(__mbt_aa_13492) { panic("assertion failed at first_page_moment_wbtest.mbt:489: " + __mbt_aa_13493) } }
-  { let __mbt_aa_13494 = stale_saved; let __mbt_aa_13495 = ["ws1"]; let __mbt_aa_13496 : String = "stale cached_workspace updates host cache to ws1"; if !(__mbt_aa_13494 == __mbt_aa_13495) { panic("assert_eq failed at first_page_moment_wbtest.mbt:490" + ": " + __mbt_aa_13496) } }
-  { let __mbt_aa_13497 = mbt_compat::arr_iter(stale_heard).any(fn(h) { h.contains("\"unsubscribe\":true") }); let __mbt_aa_13498 : String = "stale cached_workspace subscriptions must be unsubscribed"; if !(__mbt_aa_13497) { panic("assertion failed at first_page_moment_wbtest.mbt:491: " + __mbt_aa_13498) } }
+  { let __mbt_aa_13511 = first_shown.get(); let __mbt_aa_13512 : String = "stale cached_workspace still settles cleanly on real ws1"; if !(__mbt_aa_13511) { panic("assertion failed at first_page_moment_wbtest.mbt:489: " + __mbt_aa_13512) } }
+  { let __mbt_aa_13513 = stale_saved; let __mbt_aa_13514 = ["ws1"]; let __mbt_aa_13515 : String = "stale cached_workspace updates host cache to ws1"; if !(__mbt_aa_13513 == __mbt_aa_13514) { panic("assert_eq failed at first_page_moment_wbtest.mbt:490" + ": " + __mbt_aa_13515) } }
+  { let __mbt_aa_13516 = mbt_compat::arr_iter(stale_heard).any(fn(h) { h.contains("\"unsubscribe\":true") }); let __mbt_aa_13517 : String = "stale cached_workspace subscriptions must be unsubscribed"; if !(__mbt_aa_13516) { panic("assertion failed at first_page_moment_wbtest.mbt:491: " + __mbt_aa_13517) } }
 
   // 4) Signed in with 0 workspaces (Landing): permanently consumes cached_workspace, unsubscribes stale topics, clears host cache.
   new_run()
@@ -494,7 +494,7 @@ test "frame-0 cached_workspace collapses 2-round-trip cold start to 1 round-trip
   sfbase::on_workspace_pref.v = Some(fn(ws) { landing_saved.push(ws) })
   let landing_heard : Array[String] = []
   let empty_ws_base = sffixture::fixture("home")
-  let empty_ws_src : sfbase::Source = { let __mbt_su_b_13499 : sfbase::Source = empty_ws_base; sfbase::Source::{ topic_read: fn(name, params) {
+  let empty_ws_src : sfbase::Source = { let __mbt_su_b_13518 : sfbase::Source = empty_ws_base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "workspaces" {
       return sfbase::Topic::{
         value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("u1"))]))), ("workspaces", mbt_compat::MbtJson::Array([])), ("loaded", mbt_compat::MbtJson::True)]))])),
@@ -503,14 +503,14 @@ test "frame-0 cached_workspace collapses 2-round-trip cold start to 1 round-trip
       }
     }
     empty_ws_base.topic(name, params).get().snapshot()
-  }, topic_key: __mbt_su_b_13499.topic_key, topic_keyed: __mbt_su_b_13499.topic_keyed, topic_scope: __mbt_su_b_13499.topic_scope, topic_alive: __mbt_su_b_13499.topic_alive, topic_lease_own: __mbt_su_b_13499.topic_lease_own, waits: __mbt_su_b_13499.waits, generation: __mbt_su_b_13499.generation, call: __mbt_su_b_13499.call, call_bytes: __mbt_su_b_13499.call_bytes, read_bytes: __mbt_su_b_13499.read_bytes, read_going: __mbt_su_b_13499.read_going, stream: __mbt_su_b_13499.stream, cancel: __mbt_su_b_13499.cancel, sign_in: __mbt_su_b_13499.sign_in, signing_in: __mbt_su_b_13499.signing_in, sign_in_step: __mbt_su_b_13499.sign_in_step, picture: __mbt_su_b_13499.picture, picture_waits: __mbt_su_b_13499.picture_waits, fatal: __mbt_su_b_13499.fatal, file: __mbt_su_b_13499.file, poster: __mbt_su_b_13499.poster, draft_picture: __mbt_su_b_13499.draft_picture, images: __mbt_su_b_13499.images, now: __mbt_su_b_13499.now, leave: __mbt_su_b_13499.leave, release: __mbt_su_b_13499.release, refresh: __mbt_su_b_13499.refresh, read_only: __mbt_su_b_13499.read_only, reads_ahead: __mbt_su_b_13499.reads_ahead, asks_devices: __mbt_su_b_13499.asks_devices, asks_outline: __mbt_su_b_13499.asks_outline, switches_ahead: __mbt_su_b_13499.switches_ahead, asks_station_updates: __mbt_su_b_13499.asks_station_updates, asks_station_move: __mbt_su_b_13499.asks_station_move, asks_station_workspaces: __mbt_su_b_13499.asks_station_workspaces, asks_terminals: __mbt_su_b_13499.asks_terminals, asks_agent_rates: __mbt_su_b_13499.asks_agent_rates, swr_views: __mbt_su_b_13499.swr_views, gates_opens: __mbt_su_b_13499.gates_opens } }
+  }, topic_key: __mbt_su_b_13518.topic_key, topic_keyed: __mbt_su_b_13518.topic_keyed, topic_scope: __mbt_su_b_13518.topic_scope, topic_alive: __mbt_su_b_13518.topic_alive, topic_lease_own: __mbt_su_b_13518.topic_lease_own, waits: __mbt_su_b_13518.waits, generation: __mbt_su_b_13518.generation, call: __mbt_su_b_13518.call, call_bytes: __mbt_su_b_13518.call_bytes, read_bytes: __mbt_su_b_13518.read_bytes, read_going: __mbt_su_b_13518.read_going, stream: __mbt_su_b_13518.stream, cancel: __mbt_su_b_13518.cancel, sign_in: __mbt_su_b_13518.sign_in, signing_in: __mbt_su_b_13518.signing_in, sign_in_step: __mbt_su_b_13518.sign_in_step, picture: __mbt_su_b_13518.picture, picture_waits: __mbt_su_b_13518.picture_waits, fatal: __mbt_su_b_13518.fatal, file: __mbt_su_b_13518.file, poster: __mbt_su_b_13518.poster, draft_picture: __mbt_su_b_13518.draft_picture, images: __mbt_su_b_13518.images, now: __mbt_su_b_13518.now, leave: __mbt_su_b_13518.leave, release: __mbt_su_b_13518.release, refresh: __mbt_su_b_13518.refresh, read_only: __mbt_su_b_13518.read_only, reads_ahead: __mbt_su_b_13518.reads_ahead, asks_devices: __mbt_su_b_13518.asks_devices, asks_outline: __mbt_su_b_13518.asks_outline, switches_ahead: __mbt_su_b_13518.switches_ahead, asks_station_updates: __mbt_su_b_13518.asks_station_updates, asks_station_move: __mbt_su_b_13518.asks_station_move, asks_station_workspaces: __mbt_su_b_13518.asks_station_workspaces, asks_terminals: __mbt_su_b_13518.asks_terminals, asks_agent_rates: __mbt_su_b_13518.asks_agent_rates, swr_views: __mbt_su_b_13518.swr_views, gates_opens: __mbt_su_b_13518.gates_opens } }
   let landing_src = sffixture::round_trip_again(empty_ws_src, rt_ms, heard=fn(h) { landing_heard.push(h) })
   let t_landing = ui::Tester::new(fn(c) { view(c, landing_src) }, tree=app_tree(landing_src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:517:19-517:124@stillfail")
   t_landing.run_for(after_one_rt_ms)
-  { let __mbt_aa_13500 = landing_now(landing_src); let __mbt_aa_13501 : String = "entered Landing with 0 workspaces"; if !(__mbt_aa_13500) { panic("assertion failed at first_page_moment_wbtest.mbt:519: " + __mbt_aa_13501) } }
-  { let __mbt_aa_13502 = landing_saved; let __mbt_aa_13503 = [""]; let __mbt_aa_13504 : String = "Landing clears stale cached_workspace in host"; if !(__mbt_aa_13502 == __mbt_aa_13503) { panic("assert_eq failed at first_page_moment_wbtest.mbt:520" + ": " + __mbt_aa_13504) } }
-  { let __mbt_aa_13505 = mbt_compat::arr_iter(landing_heard).any(fn(h) { h.contains("ws-gone") }) &&
-    mbt_compat::arr_iter(landing_heard).any(fn(h) { h.contains("\"unsubscribe\":true") }); let __mbt_aa_13506 : String = "Landing must unsubscribe stale pre-subscribed workspace topics"; if !(__mbt_aa_13505) { panic("assertion failed at first_page_moment_wbtest.mbt:521: " + __mbt_aa_13506) } }
+  { let __mbt_aa_13519 = landing_now(landing_src); let __mbt_aa_13520 : String = "entered Landing with 0 workspaces"; if !(__mbt_aa_13519) { panic("assertion failed at first_page_moment_wbtest.mbt:519: " + __mbt_aa_13520) } }
+  { let __mbt_aa_13521 = landing_saved; let __mbt_aa_13522 = [""]; let __mbt_aa_13523 : String = "Landing clears stale cached_workspace in host"; if !(__mbt_aa_13521 == __mbt_aa_13522) { panic("assert_eq failed at first_page_moment_wbtest.mbt:520" + ": " + __mbt_aa_13523) } }
+  { let __mbt_aa_13524 = mbt_compat::arr_iter(landing_heard).any(fn(h) { h.contains("ws-gone") }) &&
+    mbt_compat::arr_iter(landing_heard).any(fn(h) { h.contains("\"unsubscribe\":true") }); let __mbt_aa_13525 : String = "Landing must unsubscribe stale pre-subscribed workspace topics"; if !(__mbt_aa_13524) { panic("assertion failed at first_page_moment_wbtest.mbt:521: " + __mbt_aa_13525) } }
 
   // 5) Starting -> SignedOut -> Starting does NOT remount already-consumed cached_workspace.
   new_run()
@@ -519,7 +519,7 @@ test "frame-0 cached_workspace collapses 2-round-trip cold start to 1 round-trip
   let accounts_pending = signals::signal(true)
   let so_reads : Array[String] = []
   let so_base = sffixture::fixture("home")
-  let so_src : sfbase::Source = { let __mbt_su_b_13507 : sfbase::Source = so_base; sfbase::Source::{ topic_read: fn(name, params) {
+  let so_src : sfbase::Source = { let __mbt_su_b_13526 : sfbase::Source = so_base; sfbase::Source::{ topic_read: fn(name, params) {
     so_reads.push(name + ":" + mbt_compat::MbtJson::Object(params).stringify())
     if name == "accounts" {
       if accounts_pending.get() {
@@ -532,21 +532,21 @@ test "frame-0 cached_workspace collapses 2-round-trip cold start to 1 round-trip
       return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
     so_base.topic(name, params).get().snapshot()
-  }, topic_key: __mbt_su_b_13507.topic_key, topic_keyed: __mbt_su_b_13507.topic_keyed, topic_scope: __mbt_su_b_13507.topic_scope, topic_alive: __mbt_su_b_13507.topic_alive, topic_lease_own: __mbt_su_b_13507.topic_lease_own, waits: __mbt_su_b_13507.waits, generation: __mbt_su_b_13507.generation, call: __mbt_su_b_13507.call, call_bytes: __mbt_su_b_13507.call_bytes, read_bytes: __mbt_su_b_13507.read_bytes, read_going: __mbt_su_b_13507.read_going, stream: __mbt_su_b_13507.stream, cancel: __mbt_su_b_13507.cancel, sign_in: __mbt_su_b_13507.sign_in, signing_in: __mbt_su_b_13507.signing_in, sign_in_step: __mbt_su_b_13507.sign_in_step, picture: __mbt_su_b_13507.picture, picture_waits: __mbt_su_b_13507.picture_waits, fatal: __mbt_su_b_13507.fatal, file: __mbt_su_b_13507.file, poster: __mbt_su_b_13507.poster, draft_picture: __mbt_su_b_13507.draft_picture, images: __mbt_su_b_13507.images, now: __mbt_su_b_13507.now, leave: __mbt_su_b_13507.leave, release: __mbt_su_b_13507.release, refresh: __mbt_su_b_13507.refresh, read_only: __mbt_su_b_13507.read_only, reads_ahead: __mbt_su_b_13507.reads_ahead, asks_devices: __mbt_su_b_13507.asks_devices, asks_outline: __mbt_su_b_13507.asks_outline, switches_ahead: __mbt_su_b_13507.switches_ahead, asks_station_updates: __mbt_su_b_13507.asks_station_updates, asks_station_move: __mbt_su_b_13507.asks_station_move, asks_station_workspaces: __mbt_su_b_13507.asks_station_workspaces, asks_terminals: __mbt_su_b_13507.asks_terminals, asks_agent_rates: __mbt_su_b_13507.asks_agent_rates, swr_views: __mbt_su_b_13507.swr_views, gates_opens: __mbt_su_b_13507.gates_opens } }
+  }, topic_key: __mbt_su_b_13526.topic_key, topic_keyed: __mbt_su_b_13526.topic_keyed, topic_scope: __mbt_su_b_13526.topic_scope, topic_alive: __mbt_su_b_13526.topic_alive, topic_lease_own: __mbt_su_b_13526.topic_lease_own, waits: __mbt_su_b_13526.waits, generation: __mbt_su_b_13526.generation, call: __mbt_su_b_13526.call, call_bytes: __mbt_su_b_13526.call_bytes, read_bytes: __mbt_su_b_13526.read_bytes, read_going: __mbt_su_b_13526.read_going, stream: __mbt_su_b_13526.stream, cancel: __mbt_su_b_13526.cancel, sign_in: __mbt_su_b_13526.sign_in, signing_in: __mbt_su_b_13526.signing_in, sign_in_step: __mbt_su_b_13526.sign_in_step, picture: __mbt_su_b_13526.picture, picture_waits: __mbt_su_b_13526.picture_waits, fatal: __mbt_su_b_13526.fatal, file: __mbt_su_b_13526.file, poster: __mbt_su_b_13526.poster, draft_picture: __mbt_su_b_13526.draft_picture, images: __mbt_su_b_13526.images, now: __mbt_su_b_13526.now, leave: __mbt_su_b_13526.leave, release: __mbt_su_b_13526.release, refresh: __mbt_su_b_13526.refresh, read_only: __mbt_su_b_13526.read_only, reads_ahead: __mbt_su_b_13526.reads_ahead, asks_devices: __mbt_su_b_13526.asks_devices, asks_outline: __mbt_su_b_13526.asks_outline, switches_ahead: __mbt_su_b_13526.switches_ahead, asks_station_updates: __mbt_su_b_13526.asks_station_updates, asks_station_move: __mbt_su_b_13526.asks_station_move, asks_station_workspaces: __mbt_su_b_13526.asks_station_workspaces, asks_terminals: __mbt_su_b_13526.asks_terminals, asks_agent_rates: __mbt_su_b_13526.asks_agent_rates, swr_views: __mbt_su_b_13526.swr_views, gates_opens: __mbt_su_b_13526.gates_opens } }
   let t_so = ui::Tester::new(fn(c) { view(c, so_src) }, tree=app_tree(so_src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:551:14-551:109@stillfail")
-  { let __mbt_aa_13508 = app_is(so_src) == Starting; let __mbt_aa_13509 : String = "started in Starting"; if !(__mbt_aa_13508) { panic("assertion failed at first_page_moment_wbtest.mbt:552: " + __mbt_aa_13509) } }
-  { let __mbt_aa_13510 = mbt_compat::arr_iter(so_reads).any(fn(h) { h.contains("ws-old") }); let __mbt_aa_13511 : String = "frame-0 pre-sub reads ws-old during initial Starting"; if !(__mbt_aa_13510) { panic("assertion failed at first_page_moment_wbtest.mbt:553: " + __mbt_aa_13511) } }
+  { let __mbt_aa_13527 = app_is(so_src) == Starting; let __mbt_aa_13528 : String = "started in Starting"; if !(__mbt_aa_13527) { panic("assertion failed at first_page_moment_wbtest.mbt:552: " + __mbt_aa_13528) } }
+  { let __mbt_aa_13529 = mbt_compat::arr_iter(so_reads).any(fn(h) { h.contains("ws-old") }); let __mbt_aa_13530 : String = "frame-0 pre-sub reads ws-old during initial Starting"; if !(__mbt_aa_13529) { panic("assertion failed at first_page_moment_wbtest.mbt:553: " + __mbt_aa_13530) } }
   accounts_pending.set(false)
   signed_out.set(true)
   t_so.frame()
-  { let __mbt_aa_13512 = app_is(so_src) == SignedOut; let __mbt_aa_13513 : String = "transitioned to SignedOut"; if !(__mbt_aa_13512) { panic("assertion failed at first_page_moment_wbtest.mbt:560: " + __mbt_aa_13513) } }
+  { let __mbt_aa_13531 = app_is(so_src) == SignedOut; let __mbt_aa_13532 : String = "transitioned to SignedOut"; if !(__mbt_aa_13531) { panic("assertion failed at first_page_moment_wbtest.mbt:560: " + __mbt_aa_13532) } }
   let count_after_out = so_reads.length()
   accounts_pending.set(true)
   signed_out.set(false)
   t_so.frame()
-  { let __mbt_aa_13514 = app_is(so_src) == Starting; let __mbt_aa_13515 : String = "re-entered Starting after SignedOut"; if !(__mbt_aa_13514) { panic("assertion failed at first_page_moment_wbtest.mbt:565: " + __mbt_aa_13515) } }
-  let remounted_old = ({ let __mbt_sl_13516 = so_reads; mbt_compat::arr_iter(mbt_compat::array_slice_clamp(__mbt_sl_13516, count_after_out, __mbt_sl_13516.length())) }).any(fn(h) { h.contains("ws-old") })
-  { let __mbt_aa_13517 = remounted_old; let __mbt_aa_13518 : String = "consumed cached_workspace must never remount on SignedOut -> Starting"; if __mbt_aa_13517 { panic("assertion failed at first_page_moment_wbtest.mbt:567: " + __mbt_aa_13518) } }
+  { let __mbt_aa_13533 = app_is(so_src) == Starting; let __mbt_aa_13534 : String = "re-entered Starting after SignedOut"; if !(__mbt_aa_13533) { panic("assertion failed at first_page_moment_wbtest.mbt:565: " + __mbt_aa_13534) } }
+  let remounted_old = ({ let __mbt_sl_13535 = so_reads; mbt_compat::arr_iter(mbt_compat::array_slice_clamp(__mbt_sl_13535, count_after_out, __mbt_sl_13535.length())) }).any(fn(h) { h.contains("ws-old") })
+  { let __mbt_aa_13536 = remounted_old; let __mbt_aa_13537 : String = "consumed cached_workspace must never remount on SignedOut -> Starting"; if __mbt_aa_13536 { panic("assertion failed at first_page_moment_wbtest.mbt:567: " + __mbt_aa_13537) } }
 }
 
 ///|
@@ -554,12 +554,12 @@ test "list_opens asks active filtered query in parallel once prefs answer withou
   fresh_app()
   let base = sffixture::fixture("home")
   let prefs_json : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("listFilter", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("ws1", mbt_compat::MbtJson::String("mine"))])))]))
-  let src : sfbase::Source = { let __mbt_su_b_13519 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_13538 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "prefs" {
       return sfbase::Topic::{ value: Some(prefs_json), error: Option::None, version: 1 }
     }
     base.topic(name, params).get().snapshot()
-  }, topic_key: __mbt_su_b_13519.topic_key, topic_keyed: __mbt_su_b_13519.topic_keyed, topic_scope: __mbt_su_b_13519.topic_scope, topic_alive: __mbt_su_b_13519.topic_alive, topic_lease_own: __mbt_su_b_13519.topic_lease_own, waits: __mbt_su_b_13519.waits, generation: __mbt_su_b_13519.generation, call: __mbt_su_b_13519.call, call_bytes: __mbt_su_b_13519.call_bytes, read_bytes: __mbt_su_b_13519.read_bytes, read_going: __mbt_su_b_13519.read_going, stream: __mbt_su_b_13519.stream, cancel: __mbt_su_b_13519.cancel, sign_in: __mbt_su_b_13519.sign_in, signing_in: __mbt_su_b_13519.signing_in, sign_in_step: __mbt_su_b_13519.sign_in_step, picture: __mbt_su_b_13519.picture, picture_waits: __mbt_su_b_13519.picture_waits, fatal: __mbt_su_b_13519.fatal, file: __mbt_su_b_13519.file, poster: __mbt_su_b_13519.poster, draft_picture: __mbt_su_b_13519.draft_picture, images: __mbt_su_b_13519.images, now: __mbt_su_b_13519.now, leave: __mbt_su_b_13519.leave, release: __mbt_su_b_13519.release, refresh: __mbt_su_b_13519.refresh, read_only: __mbt_su_b_13519.read_only, reads_ahead: __mbt_su_b_13519.reads_ahead, asks_devices: __mbt_su_b_13519.asks_devices, asks_outline: __mbt_su_b_13519.asks_outline, switches_ahead: __mbt_su_b_13519.switches_ahead, asks_station_updates: __mbt_su_b_13519.asks_station_updates, asks_station_move: __mbt_su_b_13519.asks_station_move, asks_station_workspaces: __mbt_su_b_13519.asks_station_workspaces, asks_terminals: __mbt_su_b_13519.asks_terminals, asks_agent_rates: __mbt_su_b_13519.asks_agent_rates, swr_views: __mbt_su_b_13519.swr_views, gates_opens: __mbt_su_b_13519.gates_opens } }
+  }, topic_key: __mbt_su_b_13538.topic_key, topic_keyed: __mbt_su_b_13538.topic_keyed, topic_scope: __mbt_su_b_13538.topic_scope, topic_alive: __mbt_su_b_13538.topic_alive, topic_lease_own: __mbt_su_b_13538.topic_lease_own, waits: __mbt_su_b_13538.waits, generation: __mbt_su_b_13538.generation, call: __mbt_su_b_13538.call, call_bytes: __mbt_su_b_13538.call_bytes, read_bytes: __mbt_su_b_13538.read_bytes, read_going: __mbt_su_b_13538.read_going, stream: __mbt_su_b_13538.stream, cancel: __mbt_su_b_13538.cancel, sign_in: __mbt_su_b_13538.sign_in, signing_in: __mbt_su_b_13538.signing_in, sign_in_step: __mbt_su_b_13538.sign_in_step, picture: __mbt_su_b_13538.picture, picture_waits: __mbt_su_b_13538.picture_waits, fatal: __mbt_su_b_13538.fatal, file: __mbt_su_b_13538.file, poster: __mbt_su_b_13538.poster, draft_picture: __mbt_su_b_13538.draft_picture, images: __mbt_su_b_13538.images, now: __mbt_su_b_13538.now, leave: __mbt_su_b_13538.leave, release: __mbt_su_b_13538.release, refresh: __mbt_su_b_13538.refresh, read_only: __mbt_su_b_13538.read_only, reads_ahead: __mbt_su_b_13538.reads_ahead, asks_devices: __mbt_su_b_13538.asks_devices, asks_outline: __mbt_su_b_13538.asks_outline, switches_ahead: __mbt_su_b_13538.switches_ahead, asks_station_updates: __mbt_su_b_13538.asks_station_updates, asks_station_move: __mbt_su_b_13538.asks_station_move, asks_station_workspaces: __mbt_su_b_13538.asks_station_workspaces, asks_terminals: __mbt_su_b_13538.asks_terminals, asks_agent_rates: __mbt_su_b_13538.asks_agent_rates, swr_views: __mbt_su_b_13538.swr_views, gates_opens: __mbt_su_b_13538.gates_opens } }
   let asked : Array[String] = []
   let ok = sfbase::list_opens(src, "ws1", fn(name, params) {
     asked.push(name + ":" + mbt_compat::MbtJson::Object(params).stringify())
@@ -570,9 +570,9 @@ test "list_opens asks active filtered query in parallel once prefs answer withou
       sfbase::TopicState::{ value: Option::None, error: Option::None, version: 0, waiting: false }
     }
   })
-  { let __mbt_aa_13520 = ok; let __mbt_aa_13521 : String = "list_opens stays false while chats unanswered"; if __mbt_aa_13520 { panic("assertion failed at first_page_moment_wbtest.mbt:594: " + __mbt_aa_13521) } }
-  { let __mbt_aa_13522 = mbt_compat::arr_iter(asked).any(fn(s) { s.contains("\"mine\":false") }); let __mbt_aa_13523 : String = "asked base all list: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13522) { panic("assertion failed at first_page_moment_wbtest.mbt:595: " + __mbt_aa_13523) } }
-  { let __mbt_aa_13524 = mbt_compat::arr_iter(asked).any(fn(s) { s.contains("\"mine\":true") }); let __mbt_aa_13525 : String = "must ask active filtered query in parallel without waiting for base all list: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13524) { panic("assertion failed at first_page_moment_wbtest.mbt:599: " + __mbt_aa_13525) } }
+  { let __mbt_aa_13539 = ok; let __mbt_aa_13540 : String = "list_opens stays false while chats unanswered"; if __mbt_aa_13539 { panic("assertion failed at first_page_moment_wbtest.mbt:594: " + __mbt_aa_13540) } }
+  { let __mbt_aa_13541 = mbt_compat::arr_iter(asked).any(fn(s) { s.contains("\"mine\":false") }); let __mbt_aa_13542 : String = "asked base all list: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13541) { panic("assertion failed at first_page_moment_wbtest.mbt:595: " + __mbt_aa_13542) } }
+  { let __mbt_aa_13543 = mbt_compat::arr_iter(asked).any(fn(s) { s.contains("\"mine\":true") }); let __mbt_aa_13544 : String = "must ask active filtered query in parallel without waiting for base all list: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13543) { panic("assertion failed at first_page_moment_wbtest.mbt:599: " + __mbt_aa_13544) } }
 }
 
 ///|
@@ -580,14 +580,14 @@ test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and pr
   // 1) Parsing & allowlist validation
   fresh_app()
   sfbase::cached_list_query.v = "ws1|mine|"
-  { let __mbt_aa_13526 = sfbase::cached_list_query_for("ws1") == Some({ filter: "mine", group_by: "", project: sfbase::ProjectFilter::All, tag: None }); if !(__mbt_aa_13526) { panic("assertion failed at first_page_moment_wbtest.mbt:610: expected true") } }
-  { let __mbt_aa_13527 = sfbase::cached_list_query_for("ws2") is Option::None; if !(__mbt_aa_13527) { panic("assertion failed at first_page_moment_wbtest.mbt:611: expected true") } }
+  { let __mbt_aa_13545 = sfbase::cached_list_query_for("ws1") == Some({ filter: "mine", group_by: "", project: sfbase::ProjectFilter::All, tag: None }); if !(__mbt_aa_13545) { panic("assertion failed at first_page_moment_wbtest.mbt:610: expected true") } }
+  { let __mbt_aa_13546 = sfbase::cached_list_query_for("ws2") is Option::None; if !(__mbt_aa_13546) { panic("assertion failed at first_page_moment_wbtest.mbt:611: expected true") } }
   sfbase::cached_list_query.v = "ws1|all|project"
-  { let __mbt_aa_13528 = sfbase::cached_list_query_for("ws1") == Some({ filter: "all", group_by: "project", project: sfbase::ProjectFilter::All, tag: None }); if !(__mbt_aa_13528) { panic("assertion failed at first_page_moment_wbtest.mbt:613: expected true") } }
+  { let __mbt_aa_13547 = sfbase::cached_list_query_for("ws1") == Some({ filter: "all", group_by: "project", project: sfbase::ProjectFilter::All, tag: None }); if !(__mbt_aa_13547) { panic("assertion failed at first_page_moment_wbtest.mbt:613: expected true") } }
   sfbase::cached_list_query.v = "ws1|all|"
-  { let __mbt_aa_13529 = sfbase::cached_list_query_for("ws1") is Option::None; if !(__mbt_aa_13529) { panic("assertion failed at first_page_moment_wbtest.mbt:615: expected true") } }
+  { let __mbt_aa_13548 = sfbase::cached_list_query_for("ws1") is Option::None; if !(__mbt_aa_13548) { panic("assertion failed at first_page_moment_wbtest.mbt:615: expected true") } }
   sfbase::cached_list_query.v = "ws1|invalid|project"
-  { let __mbt_aa_13530 = sfbase::cached_list_query_for("ws1") is Option::None; if !(__mbt_aa_13530) { panic("assertion failed at first_page_moment_wbtest.mbt:617: expected true") } }
+  { let __mbt_aa_13549 = sfbase::cached_list_query_for("ws1") is Option::None; if !(__mbt_aa_13549) { panic("assertion failed at first_page_moment_wbtest.mbt:617: expected true") } }
 
   // 2) Frame-0 parallel pre-subscription matches `chats_params_query(ws, active_list_query)` and prefs=None never overwrites cache
   new_run()
@@ -598,23 +598,23 @@ test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and pr
   let prefs_ready = signals::signal(false)
   let reads : Array[String] = []
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_13531 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_13550 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     reads.push(name + ":" + mbt_compat::MbtJson::Object(params).stringify())
     if name == "prefs" && !prefs_ready.get() {
       return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
     base.topic(name, params).get().snapshot()
-  }, topic_key: __mbt_su_b_13531.topic_key, topic_keyed: __mbt_su_b_13531.topic_keyed, topic_scope: __mbt_su_b_13531.topic_scope, topic_alive: __mbt_su_b_13531.topic_alive, topic_lease_own: __mbt_su_b_13531.topic_lease_own, waits: __mbt_su_b_13531.waits, generation: __mbt_su_b_13531.generation, call: __mbt_su_b_13531.call, call_bytes: __mbt_su_b_13531.call_bytes, read_bytes: __mbt_su_b_13531.read_bytes, read_going: __mbt_su_b_13531.read_going, stream: __mbt_su_b_13531.stream, cancel: __mbt_su_b_13531.cancel, sign_in: __mbt_su_b_13531.sign_in, signing_in: __mbt_su_b_13531.signing_in, sign_in_step: __mbt_su_b_13531.sign_in_step, picture: __mbt_su_b_13531.picture, picture_waits: __mbt_su_b_13531.picture_waits, fatal: __mbt_su_b_13531.fatal, file: __mbt_su_b_13531.file, poster: __mbt_su_b_13531.poster, draft_picture: __mbt_su_b_13531.draft_picture, images: __mbt_su_b_13531.images, now: __mbt_su_b_13531.now, leave: __mbt_su_b_13531.leave, release: __mbt_su_b_13531.release, refresh: __mbt_su_b_13531.refresh, read_only: __mbt_su_b_13531.read_only, reads_ahead: __mbt_su_b_13531.reads_ahead, asks_devices: __mbt_su_b_13531.asks_devices, asks_outline: __mbt_su_b_13531.asks_outline, switches_ahead: __mbt_su_b_13531.switches_ahead, asks_station_updates: __mbt_su_b_13531.asks_station_updates, asks_station_move: __mbt_su_b_13531.asks_station_move, asks_station_workspaces: __mbt_su_b_13531.asks_station_workspaces, asks_terminals: __mbt_su_b_13531.asks_terminals, asks_agent_rates: __mbt_su_b_13531.asks_agent_rates, swr_views: __mbt_su_b_13531.swr_views, gates_opens: __mbt_su_b_13531.gates_opens } }
+  }, topic_key: __mbt_su_b_13550.topic_key, topic_keyed: __mbt_su_b_13550.topic_keyed, topic_scope: __mbt_su_b_13550.topic_scope, topic_alive: __mbt_su_b_13550.topic_alive, topic_lease_own: __mbt_su_b_13550.topic_lease_own, waits: __mbt_su_b_13550.waits, generation: __mbt_su_b_13550.generation, call: __mbt_su_b_13550.call, call_bytes: __mbt_su_b_13550.call_bytes, read_bytes: __mbt_su_b_13550.read_bytes, read_going: __mbt_su_b_13550.read_going, stream: __mbt_su_b_13550.stream, cancel: __mbt_su_b_13550.cancel, sign_in: __mbt_su_b_13550.sign_in, signing_in: __mbt_su_b_13550.signing_in, sign_in_step: __mbt_su_b_13550.sign_in_step, picture: __mbt_su_b_13550.picture, picture_waits: __mbt_su_b_13550.picture_waits, fatal: __mbt_su_b_13550.fatal, file: __mbt_su_b_13550.file, poster: __mbt_su_b_13550.poster, draft_picture: __mbt_su_b_13550.draft_picture, images: __mbt_su_b_13550.images, now: __mbt_su_b_13550.now, leave: __mbt_su_b_13550.leave, release: __mbt_su_b_13550.release, refresh: __mbt_su_b_13550.refresh, read_only: __mbt_su_b_13550.read_only, reads_ahead: __mbt_su_b_13550.reads_ahead, asks_devices: __mbt_su_b_13550.asks_devices, asks_outline: __mbt_su_b_13550.asks_outline, switches_ahead: __mbt_su_b_13550.switches_ahead, asks_station_updates: __mbt_su_b_13550.asks_station_updates, asks_station_move: __mbt_su_b_13550.asks_station_move, asks_station_workspaces: __mbt_su_b_13550.asks_station_workspaces, asks_terminals: __mbt_su_b_13550.asks_terminals, asks_agent_rates: __mbt_su_b_13550.asks_agent_rates, swr_views: __mbt_su_b_13550.swr_views, gates_opens: __mbt_su_b_13550.gates_opens } }
   let expected_params = mbt_compat::MbtJson::Object(sfbase::chats_params_query("ws1", sfbase::ListQuery::{ filter: "mine", group_by: "project", project: sfbase::ProjectFilter::All, tag: Option::None })).stringify()
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:641:11-641:100@stillfail")
-  { let __mbt_aa_13532 = reads.contains("chats:" + expected_params); let __mbt_aa_13533 : String = "frame-0 pre-sub params must match chats_params_query exactly: want \{expected_params}, got \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = reads; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13532) { panic("assertion failed at first_page_moment_wbtest.mbt:642: " + __mbt_aa_13533) } }
-  { let __mbt_aa_13534 = mbt_compat::arr_iter(reads).any(fn(s) { s.starts_with("longJobs:") }); let __mbt_aa_13535 : String = "D2: frame-0 pre-sub must not subscribe longJobs"; if __mbt_aa_13534 { panic("assertion failed at first_page_moment_wbtest.mbt:646: " + __mbt_aa_13535) } }
-  { let __mbt_aa_13536 = saved_lq; let __mbt_aa_13537 : String = "prefs=None must never overwrite persisted list query"; if !(__mbt_aa_13536 == []) { panic("assert_eq failed at first_page_moment_wbtest.mbt:650" + ": " + __mbt_aa_13537) } }
-  { let __mbt_aa_13538 = sfbase::cached_list_query.v; let __mbt_aa_13539 = "ws1|mine|project"; let __mbt_aa_13540 : String = "cached_list_query stays intact while prefs=None"; if !(__mbt_aa_13538 == __mbt_aa_13539) { panic("assert_eq failed at first_page_moment_wbtest.mbt:651" + ": " + __mbt_aa_13540) } }
+  { let __mbt_aa_13551 = reads.contains("chats:" + expected_params); let __mbt_aa_13552 : String = "frame-0 pre-sub params must match chats_params_query exactly: want \{expected_params}, got \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = reads; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13551) { panic("assertion failed at first_page_moment_wbtest.mbt:642: " + __mbt_aa_13552) } }
+  { let __mbt_aa_13553 = mbt_compat::arr_iter(reads).any(fn(s) { s.starts_with("longJobs:") }); let __mbt_aa_13554 : String = "D2: frame-0 pre-sub must not subscribe longJobs"; if __mbt_aa_13553 { panic("assertion failed at first_page_moment_wbtest.mbt:646: " + __mbt_aa_13554) } }
+  { let __mbt_aa_13555 = saved_lq; let __mbt_aa_13556 : String = "prefs=None must never overwrite persisted list query"; if !(__mbt_aa_13555 == []) { panic("assert_eq failed at first_page_moment_wbtest.mbt:650" + ": " + __mbt_aa_13556) } }
+  { let __mbt_aa_13557 = sfbase::cached_list_query.v; let __mbt_aa_13558 = "ws1|mine|project"; let __mbt_aa_13559 : String = "cached_list_query stays intact while prefs=None"; if !(__mbt_aa_13557 == __mbt_aa_13558) { panic("assert_eq failed at first_page_moment_wbtest.mbt:651" + ": " + __mbt_aa_13559) } }
   // Once prefs answers with default "all" + "", host is told "" to clear
   prefs_ready.set(true)
   t.frame()
-  { let __mbt_aa_13541 = saved_lq; let __mbt_aa_13542 = [""]; let __mbt_aa_13543 : String = "default prefs clears persisted list query"; if !(__mbt_aa_13541 == __mbt_aa_13542) { panic("assert_eq failed at first_page_moment_wbtest.mbt:655" + ": " + __mbt_aa_13543) } }
+  { let __mbt_aa_13560 = saved_lq; let __mbt_aa_13561 = [""]; let __mbt_aa_13562 : String = "default prefs clears persisted list query"; if !(__mbt_aa_13560 == __mbt_aa_13561) { panic("assert_eq failed at first_page_moment_wbtest.mbt:655" + ": " + __mbt_aa_13562) } }
 
   // 3) When projects_cap != On, listGroupBy="project" is NOT persisted; sign-out clears cache
   new_run()
@@ -622,7 +622,7 @@ test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and pr
   sfbase::on_list_query_pref.v = Some(fn(q) { saved_cap.push(q) })
   let signed_out = signals::signal(false)
   let base2 = sffixture::fixture("home")
-  let src2 : sfbase::Source = { let __mbt_su_b_13544 : sfbase::Source = base2; sfbase::Source::{ topic_read: fn(name, params) {
+  let src2 : sfbase::Source = { let __mbt_su_b_13563 : sfbase::Source = base2; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "accounts" && signed_out.get() {
       return sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array([])), error: Option::None, version: 2 }
     }
@@ -630,16 +630,16 @@ test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and pr
       return sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("listFilter", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("ws1", mbt_compat::MbtJson::String("mine"))]))), ("listGroupBy", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("ws1", mbt_compat::MbtJson::String("project"))])))]))), error: Option::None, version: 1 }
     }
     base2.topic(name, params).get().snapshot()
-  }, topic_key: __mbt_su_b_13544.topic_key, topic_keyed: __mbt_su_b_13544.topic_keyed, topic_scope: __mbt_su_b_13544.topic_scope, topic_alive: __mbt_su_b_13544.topic_alive, topic_lease_own: __mbt_su_b_13544.topic_lease_own, waits: __mbt_su_b_13544.waits, generation: __mbt_su_b_13544.generation, call: __mbt_su_b_13544.call, call_bytes: __mbt_su_b_13544.call_bytes, read_bytes: __mbt_su_b_13544.read_bytes, read_going: __mbt_su_b_13544.read_going, stream: __mbt_su_b_13544.stream, cancel: __mbt_su_b_13544.cancel, sign_in: __mbt_su_b_13544.sign_in, signing_in: __mbt_su_b_13544.signing_in, sign_in_step: __mbt_su_b_13544.sign_in_step, picture: __mbt_su_b_13544.picture, picture_waits: __mbt_su_b_13544.picture_waits, fatal: __mbt_su_b_13544.fatal, file: __mbt_su_b_13544.file, poster: __mbt_su_b_13544.poster, draft_picture: __mbt_su_b_13544.draft_picture, images: __mbt_su_b_13544.images, now: __mbt_su_b_13544.now, leave: __mbt_su_b_13544.leave, release: __mbt_su_b_13544.release, refresh: __mbt_su_b_13544.refresh, read_only: __mbt_su_b_13544.read_only, reads_ahead: __mbt_su_b_13544.reads_ahead, asks_devices: __mbt_su_b_13544.asks_devices, asks_outline: __mbt_su_b_13544.asks_outline, switches_ahead: __mbt_su_b_13544.switches_ahead, asks_station_updates: __mbt_su_b_13544.asks_station_updates, asks_station_move: __mbt_su_b_13544.asks_station_move, asks_station_workspaces: __mbt_su_b_13544.asks_station_workspaces, asks_terminals: __mbt_su_b_13544.asks_terminals, asks_agent_rates: __mbt_su_b_13544.asks_agent_rates, swr_views: __mbt_su_b_13544.swr_views, gates_opens: __mbt_su_b_13544.gates_opens } }
+  }, topic_key: __mbt_su_b_13563.topic_key, topic_keyed: __mbt_su_b_13563.topic_keyed, topic_scope: __mbt_su_b_13563.topic_scope, topic_alive: __mbt_su_b_13563.topic_alive, topic_lease_own: __mbt_su_b_13563.topic_lease_own, waits: __mbt_su_b_13563.waits, generation: __mbt_su_b_13563.generation, call: __mbt_su_b_13563.call, call_bytes: __mbt_su_b_13563.call_bytes, read_bytes: __mbt_su_b_13563.read_bytes, read_going: __mbt_su_b_13563.read_going, stream: __mbt_su_b_13563.stream, cancel: __mbt_su_b_13563.cancel, sign_in: __mbt_su_b_13563.sign_in, signing_in: __mbt_su_b_13563.signing_in, sign_in_step: __mbt_su_b_13563.sign_in_step, picture: __mbt_su_b_13563.picture, picture_waits: __mbt_su_b_13563.picture_waits, fatal: __mbt_su_b_13563.fatal, file: __mbt_su_b_13563.file, poster: __mbt_su_b_13563.poster, draft_picture: __mbt_su_b_13563.draft_picture, images: __mbt_su_b_13563.images, now: __mbt_su_b_13563.now, leave: __mbt_su_b_13563.leave, release: __mbt_su_b_13563.release, refresh: __mbt_su_b_13563.refresh, read_only: __mbt_su_b_13563.read_only, reads_ahead: __mbt_su_b_13563.reads_ahead, asks_devices: __mbt_su_b_13563.asks_devices, asks_outline: __mbt_su_b_13563.asks_outline, switches_ahead: __mbt_su_b_13563.switches_ahead, asks_station_updates: __mbt_su_b_13563.asks_station_updates, asks_station_move: __mbt_su_b_13563.asks_station_move, asks_station_workspaces: __mbt_su_b_13563.asks_station_workspaces, asks_terminals: __mbt_su_b_13563.asks_terminals, asks_agent_rates: __mbt_su_b_13563.asks_agent_rates, swr_views: __mbt_su_b_13563.swr_views, gates_opens: __mbt_su_b_13563.gates_opens } }
   let t2 = ui::Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:675:12-675:103@stillfail")
   t2.frame()
-  { let __mbt_aa_13545 = sfbase::projects_cap(src2, "ws1") == .Off; let __mbt_aa_13546 : String = "home fixture has projects_cap Off"; if !(__mbt_aa_13545) { panic("assertion failed at first_page_moment_wbtest.mbt:677: " + __mbt_aa_13546) } }
-  { let __mbt_aa_13547 = sfbase::cached_list_query.v; let __mbt_aa_13548 = "ws1|mine|"; let __mbt_aa_13549 : String = "projects_cap != On must not persist group_by=project"; if !(__mbt_aa_13547 == __mbt_aa_13548) { panic("assert_eq failed at first_page_moment_wbtest.mbt:678" + ": " + __mbt_aa_13549) } }
-  { let __mbt_aa_13550 = saved_cap; let __mbt_aa_13551 = ["ws1|mine|"]; let __mbt_aa_13552 : String = "host persisted mine without project grouping"; if !(__mbt_aa_13550 == __mbt_aa_13551) { panic("assert_eq failed at first_page_moment_wbtest.mbt:679" + ": " + __mbt_aa_13552) } }
+  { let __mbt_aa_13564 = sfbase::projects_cap(src2, "ws1") == .Off; let __mbt_aa_13565 : String = "home fixture has projects_cap Off"; if !(__mbt_aa_13564) { panic("assertion failed at first_page_moment_wbtest.mbt:677: " + __mbt_aa_13565) } }
+  { let __mbt_aa_13566 = sfbase::cached_list_query.v; let __mbt_aa_13567 = "ws1|mine|"; let __mbt_aa_13568 : String = "projects_cap != On must not persist group_by=project"; if !(__mbt_aa_13566 == __mbt_aa_13567) { panic("assert_eq failed at first_page_moment_wbtest.mbt:678" + ": " + __mbt_aa_13568) } }
+  { let __mbt_aa_13569 = saved_cap; let __mbt_aa_13570 = ["ws1|mine|"]; let __mbt_aa_13571 : String = "host persisted mine without project grouping"; if !(__mbt_aa_13569 == __mbt_aa_13570) { panic("assert_eq failed at first_page_moment_wbtest.mbt:679" + ": " + __mbt_aa_13571) } }
   signed_out.set(true)
   t2.frame()
-  { let __mbt_aa_13553 = sfbase::cached_list_query.v; let __mbt_aa_13554 = ""; let __mbt_aa_13555 : String = "sign-out clears cached_list_query"; if !(__mbt_aa_13553 == __mbt_aa_13554) { panic("assert_eq failed at first_page_moment_wbtest.mbt:682" + ": " + __mbt_aa_13555) } }
-  { let __mbt_aa_13556 = saved_cap; let __mbt_aa_13557 = ["ws1|mine|", ""]; let __mbt_aa_13558 : String = "host notified to clear cached_list_query on sign-out"; if !(__mbt_aa_13556 == __mbt_aa_13557) { panic("assert_eq failed at first_page_moment_wbtest.mbt:683" + ": " + __mbt_aa_13558) } }
+  { let __mbt_aa_13572 = sfbase::cached_list_query.v; let __mbt_aa_13573 = ""; let __mbt_aa_13574 : String = "sign-out clears cached_list_query"; if !(__mbt_aa_13572 == __mbt_aa_13573) { panic("assert_eq failed at first_page_moment_wbtest.mbt:682" + ": " + __mbt_aa_13574) } }
+  { let __mbt_aa_13575 = saved_cap; let __mbt_aa_13576 = ["ws1|mine|", ""]; let __mbt_aa_13577 : String = "host notified to clear cached_list_query on sign-out"; if !(__mbt_aa_13575 == __mbt_aa_13576) { panic("assert_eq failed at first_page_moment_wbtest.mbt:683" + ": " + __mbt_aa_13577) } }
 }
 
 ///|
@@ -656,8 +656,8 @@ test "D2: home_cold_opens releases without longJobs while workspace-switch home_
       sfbase::TopicState::{ value: s.value, error: s.error, version: s.version, waiting: false }
     }
   })
-  { let __mbt_aa_13559 = ok_cold; let __mbt_aa_13560 : String = "home_cold_opens must not block on longJobs"; if !(__mbt_aa_13559) { panic("assertion failed at first_page_moment_wbtest.mbt:700: " + __mbt_aa_13560) } }
-  { let __mbt_aa_13561 = asked_cold.contains("longJobs"); let __mbt_aa_13562 : String = "home_cold_opens must still declare longJobs: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked_cold; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13561) { panic("assertion failed at first_page_moment_wbtest.mbt:701: " + __mbt_aa_13562) } }
+  { let __mbt_aa_13578 = ok_cold; let __mbt_aa_13579 : String = "home_cold_opens must not block on longJobs"; if !(__mbt_aa_13578) { panic("assertion failed at first_page_moment_wbtest.mbt:700: " + __mbt_aa_13579) } }
+  { let __mbt_aa_13580 = asked_cold.contains("longJobs"); let __mbt_aa_13581 : String = "home_cold_opens must still declare longJobs: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked_cold; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13580) { panic("assertion failed at first_page_moment_wbtest.mbt:701: " + __mbt_aa_13581) } }
 
   // Workspace switch uses `home_opens`, which MUST wait for longJobs so the previous workspace holds until ready.
   let ok_switch = home_opens(base, "ws1", fn(name, params) {
@@ -668,7 +668,7 @@ test "D2: home_cold_opens releases without longJobs while workspace-switch home_
       sfbase::TopicState::{ value: s.value, error: s.error, version: s.version, waiting: false }
     }
   })
-  { let __mbt_aa_13563 = ok_switch; let __mbt_aa_13564 : String = "home_opens for workspace switch must still gate on longJobs"; if __mbt_aa_13563 { panic("assertion failed at first_page_moment_wbtest.mbt:712: " + __mbt_aa_13564) } }
+  { let __mbt_aa_13582 = ok_switch; let __mbt_aa_13583 : String = "home_opens for workspace switch must still gate on longJobs"; if __mbt_aa_13582 { panic("assertion failed at first_page_moment_wbtest.mbt:712: " + __mbt_aa_13583) } }
 }
 
 ///|
@@ -678,7 +678,7 @@ test "D5: whole-icon t=0 gather + geometric scale-up (never loops) into seamless
   let sync_src = sffixture::fixture("home")
   let _ = ui::Tester::new(fn(c) { view(c, sync_src) }, tree=app_tree(sync_src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:720:11-720:110@stillfail")
   let sync_row = mbt_compat::opt_unwrap(mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "整理发布清单" }))
-  { let __mbt_aa_13565 = sync_row.alpha; let __mbt_aa_13566 = 1.0; let __mbt_aa_13567 : String = "sync first frame must not animate alpha"; if !(__mbt_aa_13565 == __mbt_aa_13566) { panic("assert_eq failed at first_page_moment_wbtest.mbt:722" + ": " + __mbt_aa_13567) } }
+  { let __mbt_aa_13584 = sync_row.alpha; let __mbt_aa_13585 = 1.0; let __mbt_aa_13586 : String = "sync first frame must not animate alpha"; if !(__mbt_aa_13584 == __mbt_aa_13585) { panic("assert_eq failed at first_page_moment_wbtest.mbt:722" + ": " + __mbt_aa_13586) } }
 
   // 2) Cold start waiting on splash -> brand mark starts at exact 56pt on frame 0 (Android splash handoff),
   //    gathers cleanly (<50pt), scales up smoothly to 56 * launch_rest_scale (134.4pt) in parallel with loading
@@ -690,7 +690,7 @@ test "D5: whole-icon t=0 gather + geometric scale-up (never loops) into seamless
   let src = first_slow_src(slow, [], fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:732:11-732:100@stillfail")
   t_ref.v = Some(t)
-  { let __mbt_aa_13568 = sfbase::first_page_waits.get(); if !(__mbt_aa_13568) { panic("assertion failed at first_page_moment_wbtest.mbt:734: expected true") } }
+  { let __mbt_aa_13587 = sfbase::first_page_waits.get(); if !(__mbt_aa_13587) { panic("assertion failed at first_page_moment_wbtest.mbt:734: expected true") } }
 
   let mark0 = mbt_compat::opt_unwrap(mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree())
     .drawn())
@@ -701,43 +701,43 @@ test "D5: whole-icon t=0 gather + geometric scale-up (never loops) into seamless
   // Gather peak (~10% of launch_intro_ms): crisp tactile pull-in (<50pt)
   t.run_for(launch_intro_ms * 0.10)
   let mark_gather = mbt_compat::opt_unwrap(mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.id == mark_id }))
-  { let __mbt_aa_13569 = mark_gather.w < 50.0; let __mbt_aa_13570 : String = "brand mark must gather cleanly before scaling up (<50pt): w=\{mbt_compat::double_to_string(mark_gather.w)}"; if !(__mbt_aa_13569) { panic("assertion failed at first_page_moment_wbtest.mbt:746: " + __mbt_aa_13570) } }
+  { let __mbt_aa_13588 = mark_gather.w < 50.0; let __mbt_aa_13589 : String = "brand mark must gather cleanly before scaling up (<50pt): w=\{mbt_compat::double_to_string(mark_gather.w)}"; if !(__mbt_aa_13588) { panic("assertion failed at first_page_moment_wbtest.mbt:746: " + __mbt_aa_13589) } }
   // Mid scale-up (~40% total): whole icon has grown continuously (>160pt)
   t.run_for(launch_intro_ms * 0.30)
   let mark_mid = mbt_compat::opt_unwrap(mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.id == mark_id }))
-  { let __mbt_aa_13571 = mark_mid.w > 160.0; let __mbt_aa_13572 : String = "entire icon must keep scaling up continuously during loading (>160pt): w=\{mbt_compat::double_to_string(mark_mid.w)}"; if !(__mbt_aa_13571) { panic("assertion failed at first_page_moment_wbtest.mbt:750: " + __mbt_aa_13572) } }
+  { let __mbt_aa_13590 = mark_mid.w > 160.0; let __mbt_aa_13591 : String = "entire icon must keep scaling up continuously during loading (>160pt): w=\{mbt_compat::double_to_string(mark_mid.w)}"; if !(__mbt_aa_13590) { panic("assertion failed at first_page_moment_wbtest.mbt:750: " + __mbt_aa_13591) } }
   // Later in load (~75% total): still growing (never freezes early at 400ms)
   t.run_for(launch_intro_ms * 0.35)
   let mark_late = mbt_compat::opt_unwrap(mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.id == mark_id }))
-  { let __mbt_aa_13573 = mark_late.w > mark_mid.w + 40.0; let __mbt_aa_13574 : String = "entire icon must keep expanding through slow loads: late=\{mbt_compat::double_to_string(mark_late.w)} vs mid=\{mbt_compat::double_to_string(mark_mid.w)}"; if !(__mbt_aa_13573) { panic("assertion failed at first_page_moment_wbtest.mbt:754: " + __mbt_aa_13574) } }
+  { let __mbt_aa_13592 = mark_late.w > mark_mid.w + 40.0; let __mbt_aa_13593 : String = "entire icon must keep expanding through slow loads: late=\{mbt_compat::double_to_string(mark_late.w)} vs mid=\{mbt_compat::double_to_string(mark_mid.w)}"; if !(__mbt_aa_13592) { panic("assertion failed at first_page_moment_wbtest.mbt:754: " + __mbt_aa_13593) } }
   // Rest (>launch_intro_ms): settles cleanly dead-center at 56 * launch_rest_scale (100% symmetric, zero jump)
   t.run_for(launch_intro_ms * 0.30)
   let mark_rest = mbt_compat::opt_unwrap(mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.id == mark_id }))
   let rest_side = 56.0 * launch_rest_scale
   let rest_cx = (390.0 - rest_side) / 2.0
   let rest_cy = (844.0 - rest_side) / 2.0
-  { let __mbt_aa_13575 = (mark_rest.w - rest_side).abs() < 0.01 &&
+  { let __mbt_aa_13594 = (mark_rest.w - rest_side).abs() < 0.01 &&
     (mark_rest.x - rest_cx).abs() < 0.01 &&
-    (mark_rest.y - rest_cy).abs() < 0.01; let __mbt_aa_13576 : String = "brand mark must settle dead-center at \{mbt_compat::double_to_string(rest_side)}: w=\{mbt_compat::double_to_string(mark_rest.w)}, x=\{mbt_compat::double_to_string(mark_rest.x)} vs \{mbt_compat::double_to_string(rest_cx)}, y=\{mbt_compat::double_to_string(mark_rest.y)} vs \{mbt_compat::double_to_string(rest_cy)}"; if !(__mbt_aa_13575) { panic("assertion failed at first_page_moment_wbtest.mbt:761: " + __mbt_aa_13576) } }
+    (mark_rest.y - rest_cy).abs() < 0.01; let __mbt_aa_13595 : String = "brand mark must settle dead-center at \{mbt_compat::double_to_string(rest_side)}: w=\{mbt_compat::double_to_string(mark_rest.w)}, x=\{mbt_compat::double_to_string(mark_rest.x)} vs \{mbt_compat::double_to_string(rest_cx)}, y=\{mbt_compat::double_to_string(mark_rest.y)} vs \{mbt_compat::double_to_string(rest_cy)}"; if !(__mbt_aa_13594) { panic("assertion failed at first_page_moment_wbtest.mbt:761: " + __mbt_aa_13595) } }
   let (_, exit0_x, exit0_y, _, _, _, _, _) = splash_hollow_eye_geom(390.0, 844.0, launch_rest_scale, 0.0)
-  { let __mbt_aa_13577 = (exit0_x - mark_rest.x).abs() < 0.01 && (exit0_y - mark_rest.y).abs() < 0.01; let __mbt_aa_13578 : String = "exit frame 0 must match centered loading mark to 0.01pt: exit=(\{mbt_compat::double_to_string(exit0_x)}, \{mbt_compat::double_to_string(exit0_y)}) vs mark=(\{mbt_compat::double_to_string(mark_rest.x)}, \{mbt_compat::double_to_string(mark_rest.y)})"; if !(__mbt_aa_13577) { panic("assertion failed at first_page_moment_wbtest.mbt:768: " + __mbt_aa_13578) } }
+  { let __mbt_aa_13596 = (exit0_x - mark_rest.x).abs() < 0.01 && (exit0_y - mark_rest.y).abs() < 0.01; let __mbt_aa_13597 : String = "exit frame 0 must match centered loading mark to 0.01pt: exit=(\{mbt_compat::double_to_string(exit0_x)}, \{mbt_compat::double_to_string(exit0_y)}) vs mark=(\{mbt_compat::double_to_string(mark_rest.x)}, \{mbt_compat::double_to_string(mark_rest.y)})"; if !(__mbt_aa_13596) { panic("assertion failed at first_page_moment_wbtest.mbt:768: " + __mbt_aa_13597) } }
   // Data arrives -> Home renders at full alpha=1.0 immediately (0 black flash, 0 fade-out, 0 ring/border) while the
   // solid brand mark unmounts cleanly and the opaque borderless brand-silhouette mask sweeps past all 4 corners.
   slow.set(false)
   t.frame()
   let mid_row = mbt_compat::opt_unwrap(mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "整理发布清单" }))
   let mid_ws = mbt_compat::opt_unwrap(mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "星火工作室" }))
-  { let __mbt_aa_13579 = mid_row.alpha; let __mbt_aa_13580 = 1.0; let __mbt_aa_13581 : String = "Home must render at full alpha=1.0 immediately (zero black flash)"; if !(__mbt_aa_13579 == __mbt_aa_13580) { panic("assert_eq failed at first_page_moment_wbtest.mbt:778" + ": " + __mbt_aa_13581) } }
-  { let __mbt_aa_13582 = mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.id == mark_id }) is None; let __mbt_aa_13583 : String = "solid brand mark must unmount on leave frame 0 (no semi-transparent wash over Home text)"; if !(__mbt_aa_13582) { panic("assertion failed at first_page_moment_wbtest.mbt:779: " + __mbt_aa_13583) } }
+  { let __mbt_aa_13598 = mid_row.alpha; let __mbt_aa_13599 = 1.0; let __mbt_aa_13600 : String = "Home must render at full alpha=1.0 immediately (zero black flash)"; if !(__mbt_aa_13598 == __mbt_aa_13599) { panic("assert_eq failed at first_page_moment_wbtest.mbt:778" + ": " + __mbt_aa_13600) } }
+  { let __mbt_aa_13601 = mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.id == mark_id }) is None; let __mbt_aa_13602 : String = "solid brand mark must unmount on leave frame 0 (no semi-transparent wash over Home text)"; if !(__mbt_aa_13601) { panic("assertion failed at first_page_moment_wbtest.mbt:779: " + __mbt_aa_13602) } }
   t.run_for(splash_leave_ms * 0.45)
-  { let __mbt_aa_13584 = mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.id == mark_id }) is None; let __mbt_aa_13585 : String = "no translucent mark over Home mid-leave (opaque borderless silhouette mask only)"; if !(__mbt_aa_13584) { panic("assertion failed at first_page_moment_wbtest.mbt:784: " + __mbt_aa_13585) } }
+  { let __mbt_aa_13603 = mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.id == mark_id }) is None; let __mbt_aa_13604 : String = "no translucent mark over Home mid-leave (opaque borderless silhouette mask only)"; if !(__mbt_aa_13603) { panic("assertion failed at first_page_moment_wbtest.mbt:784: " + __mbt_aa_13604) } }
   t.run_for(sf::dmax(splash_leave_ms, first_reveal_fade_ms) + 20.0)
-  { let __mbt_aa_13586 = mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.id == mark_id }) is None; let __mbt_aa_13587 : String = "splash silhouette mask must unmount cleanly after splash_leave_ms"; if !(__mbt_aa_13586) { panic("assertion failed at first_page_moment_wbtest.mbt:789: " + __mbt_aa_13587) } }
+  { let __mbt_aa_13605 = mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.id == mark_id }) is None; let __mbt_aa_13606 : String = "splash silhouette mask must unmount cleanly after splash_leave_ms"; if !(__mbt_aa_13605) { panic("assertion failed at first_page_moment_wbtest.mbt:789: " + __mbt_aa_13606) } }
   let end_row = mbt_compat::opt_unwrap(mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "整理发布清单" }))
   let end_ws = mbt_compat::opt_unwrap(mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "星火工作室" }))
-  { let __mbt_aa_13588 = end_row.alpha; let __mbt_aa_13589 = 1.0; let __mbt_aa_13590 : String = "Home alpha stays 1.0 after settle"; if !(__mbt_aa_13588 == __mbt_aa_13589) { panic("assert_eq failed at first_page_moment_wbtest.mbt:795" + ": " + __mbt_aa_13590) } }
-  { let __mbt_aa_13591 = mid_row.y; let __mbt_aa_13592 = end_row.y; let __mbt_aa_13593 : String = "Home list rows must have exact 0pt displacement on handoff"; if !(__mbt_aa_13591 == __mbt_aa_13592) { panic("assert_eq failed at first_page_moment_wbtest.mbt:796" + ": " + __mbt_aa_13593) } }
-  { let __mbt_aa_13594 = mid_ws.y < end_ws.y; let __mbt_aa_13595 : String = "top bar must glide cleanly downward into resting position"; if !(__mbt_aa_13594) { panic("assertion failed at first_page_moment_wbtest.mbt:797: " + __mbt_aa_13595) } }
+  { let __mbt_aa_13607 = end_row.alpha; let __mbt_aa_13608 = 1.0; let __mbt_aa_13609 : String = "Home alpha stays 1.0 after settle"; if !(__mbt_aa_13607 == __mbt_aa_13608) { panic("assert_eq failed at first_page_moment_wbtest.mbt:795" + ": " + __mbt_aa_13609) } }
+  { let __mbt_aa_13610 = mid_row.y; let __mbt_aa_13611 = end_row.y; let __mbt_aa_13612 : String = "Home list rows must have exact 0pt displacement on handoff"; if !(__mbt_aa_13610 == __mbt_aa_13611) { panic("assert_eq failed at first_page_moment_wbtest.mbt:796" + ": " + __mbt_aa_13612) } }
+  { let __mbt_aa_13613 = mid_ws.y < end_ws.y; let __mbt_aa_13614 : String = "top bar must glide cleanly downward into resting position"; if !(__mbt_aa_13613) { panic("assertion failed at first_page_moment_wbtest.mbt:797: " + __mbt_aa_13614) } }
 
   // 3) Skeleton wait (past first_page_ms) -> real days arrive -> pure alpha fade with zero vertical displacement
   new_run()
@@ -747,15 +747,15 @@ test "D5: whole-icon t=0 gather + geometric scale-up (never loops) into seamless
   let t2 = ui::Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:804:12-804:103@stillfail")
   t2_ref.v = Some(t2)
   t2.run_for(first_page_ms + first_reveal_fade_ms + 50.0)
-  { let __mbt_aa_13596 = sfbase::first_page_waits.get(); let __mbt_aa_13597 : String = "past first_page_ms, showing skeleton"; if __mbt_aa_13596 { panic("assertion failed at first_page_moment_wbtest.mbt:807: " + __mbt_aa_13597) } }
+  { let __mbt_aa_13615 = sfbase::first_page_waits.get(); let __mbt_aa_13616 : String = "past first_page_ms, showing skeleton"; if __mbt_aa_13615 { panic("assertion failed at first_page_moment_wbtest.mbt:807: " + __mbt_aa_13616) } }
   skel.set(false)
   t2.frame()
   let skel_mid = mbt_compat::opt_unwrap(mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "整理发布清单" }))
-  { let __mbt_aa_13598 = skel_mid.alpha > 0.0 && skel_mid.alpha < 1.0; let __mbt_aa_13599 : String = "skeleton->days must show mid-fade alpha: \{mbt_compat::double_to_string(skel_mid.alpha)}"; if !(__mbt_aa_13598) { panic("assertion failed at first_page_moment_wbtest.mbt:811: " + __mbt_aa_13599) } }
+  { let __mbt_aa_13617 = skel_mid.alpha > 0.0 && skel_mid.alpha < 1.0; let __mbt_aa_13618 : String = "skeleton->days must show mid-fade alpha: \{mbt_compat::double_to_string(skel_mid.alpha)}"; if !(__mbt_aa_13617) { panic("assertion failed at first_page_moment_wbtest.mbt:811: " + __mbt_aa_13618) } }
   t2.run_for(motion::presence_in_ms + 20.0)
   let skel_end = mbt_compat::opt_unwrap(mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "整理发布清单" }))
-  { let __mbt_aa_13600 = skel_end.alpha; let __mbt_aa_13601 = 1.0; let __mbt_aa_13602 : String = "skeleton->days must reach 1.0 after presence_in_ms"; if !(__mbt_aa_13600 == __mbt_aa_13601) { panic("assert_eq failed at first_page_moment_wbtest.mbt:814" + ": " + __mbt_aa_13602) } }
-  { let __mbt_aa_13603 = skel_mid.y; let __mbt_aa_13604 = skel_end.y; let __mbt_aa_13605 : String = "skeleton->days must have zero vertical displacement"; if !(__mbt_aa_13603 == __mbt_aa_13604) { panic("assert_eq failed at first_page_moment_wbtest.mbt:815" + ": " + __mbt_aa_13605) } }
+  { let __mbt_aa_13619 = skel_end.alpha; let __mbt_aa_13620 = 1.0; let __mbt_aa_13621 : String = "skeleton->days must reach 1.0 after presence_in_ms"; if !(__mbt_aa_13619 == __mbt_aa_13620) { panic("assert_eq failed at first_page_moment_wbtest.mbt:814" + ": " + __mbt_aa_13621) } }
+  { let __mbt_aa_13622 = skel_mid.y; let __mbt_aa_13623 = skel_end.y; let __mbt_aa_13624 : String = "skeleton->days must have zero vertical displacement"; if !(__mbt_aa_13622 == __mbt_aa_13623) { panic("assert_eq failed at first_page_moment_wbtest.mbt:815" + ": " + __mbt_aa_13624) } }
 
   // 4) Symmetric twin-eye exit invariant: body stays dead-center horizontally (0 veer), body ink > 50% of viewport
   // must be <= 2 frames at 60fps (no inverse-color flash), eye contours & cheeks stay strictly inside the body and
@@ -770,9 +770,9 @@ test "D5: whole-icon t=0 gather + geometric scale-up (never loops) into seamless
       let lp = sf::dclamp(f.to_double() / frames.to_double(), 0.0, 1.0)
       let (side, bx, by, lx, rx, ly, er, ccy) = splash_hollow_eye_geom(vw, vh, start_scale, lp)
       let s = side / 32.0
-      { let __mbt_aa_13606 = (bx + side * 0.5 - vw * 0.5).abs() < 0.01; let __mbt_aa_13607 : String = "mascot must stay dead-center horizontally at lp=\{mbt_compat::double_to_string(lp)}"; if !(__mbt_aa_13606) { panic("assertion failed at first_page_moment_wbtest.mbt:830: " + __mbt_aa_13607) } }
-      { let __mbt_aa_13608 = lx - er > bx && rx + er < bx + side && ly - er > by && ly + er < by + side; let __mbt_aa_13609 : String = "twin-eye contour must stay strictly inside body at lp=\{mbt_compat::double_to_string(lp)}"; if !(__mbt_aa_13608) { panic("assertion failed at first_page_moment_wbtest.mbt:831: " + __mbt_aa_13609) } }
-      { let __mbt_aa_13610 = ly + er < ccy - 1.245 * s && ccy + 1.245 * s < by + side; let __mbt_aa_13611 : String = "cheeks must stay strictly below eyes & inside body at lp=\{mbt_compat::double_to_string(lp)}"; if !(__mbt_aa_13610) { panic("assertion failed at first_page_moment_wbtest.mbt:835: " + __mbt_aa_13611) } }
+      { let __mbt_aa_13625 = (bx + side * 0.5 - vw * 0.5).abs() < 0.01; let __mbt_aa_13626 : String = "mascot must stay dead-center horizontally at lp=\{mbt_compat::double_to_string(lp)}"; if !(__mbt_aa_13625) { panic("assertion failed at first_page_moment_wbtest.mbt:830: " + __mbt_aa_13626) } }
+      { let __mbt_aa_13627 = lx - er > bx && rx + er < bx + side && ly - er > by && ly + er < by + side; let __mbt_aa_13628 : String = "twin-eye contour must stay strictly inside body at lp=\{mbt_compat::double_to_string(lp)}"; if !(__mbt_aa_13627) { panic("assertion failed at first_page_moment_wbtest.mbt:831: " + __mbt_aa_13628) } }
+      { let __mbt_aa_13629 = ly + er < ccy - 1.245 * s && ccy + 1.245 * s < by + side; let __mbt_aa_13630 : String = "cheeks must stay strictly below eyes & inside body at lp=\{mbt_compat::double_to_string(lp)}"; if !(__mbt_aa_13629) { panic("assertion failed at first_page_moment_wbtest.mbt:835: " + __mbt_aa_13630) } }
       let vis_w = sf::dmax(0.0, sf::dmin(vw, bx + side) - sf::dmax(0.0, bx))
       let vis_h = sf::dmax(0.0, sf::dmin(vh, by + side) - sf::dmax(0.0, by))
       let body_vis = vis_w * vis_h
@@ -788,10 +788,10 @@ test "D5: whole-icon t=0 gather + geometric scale-up (never loops) into seamless
         heavy_frames += 1
       }
     }
-    { let __mbt_aa_13612 = heavy_frames <= 2; let __mbt_aa_13613 : String = "body ink coverage >50% must be <=2 frames at 60fps (start_scale=\{mbt_compat::double_to_string(start_scale)}, got \{heavy_frames})"; if !(__mbt_aa_13612) { panic("assertion failed at first_page_moment_wbtest.mbt:854: " + __mbt_aa_13613) } }
-    { let __mbt_aa_13614 = splash_hollow_eye_shapes(vw, vh, start_scale, 1.0, 0x141517FFL, "stillfail_mark_dark", true).length(); let __mbt_aa_13615 = 0; let __mbt_aa_13616 : String = "hollow-eye exit must return 0 shapes at lp=1.0"; if !(__mbt_aa_13614 == __mbt_aa_13615) { panic("assert_eq failed at first_page_moment_wbtest.mbt:858" + ": " + __mbt_aa_13616) } }
-    { let __mbt_aa_13617 = splash_hollow_eye_bg_rects(vw, vh, start_scale, 1.0, 0x141517FFL).length(); let __mbt_aa_13618 = 0; let __mbt_aa_13619 : String = "hollow-eye exit must return 0 bg rects at lp=1.0"; if !(__mbt_aa_13617 == __mbt_aa_13618) { panic("assert_eq failed at first_page_moment_wbtest.mbt:863" + ": " + __mbt_aa_13619) } }
-    { let __mbt_aa_13620 = splash_hollow_eye_cheek_rects(vw, vh, start_scale, 1.0, "stillfail_mark_dark", true).length(); let __mbt_aa_13621 = 0; let __mbt_aa_13622 : String = "hollow-eye exit must return 0 cheek rects at lp=1.0"; if !(__mbt_aa_13620 == __mbt_aa_13621) { panic("assert_eq failed at first_page_moment_wbtest.mbt:868" + ": " + __mbt_aa_13622) } }
+    { let __mbt_aa_13631 = heavy_frames <= 2; let __mbt_aa_13632 : String = "body ink coverage >50% must be <=2 frames at 60fps (start_scale=\{mbt_compat::double_to_string(start_scale)}, got \{heavy_frames})"; if !(__mbt_aa_13631) { panic("assertion failed at first_page_moment_wbtest.mbt:854: " + __mbt_aa_13632) } }
+    { let __mbt_aa_13633 = splash_hollow_eye_shapes(vw, vh, start_scale, 1.0, 0x141517FFL, "stillfail_mark_dark", true).length(); let __mbt_aa_13634 = 0; let __mbt_aa_13635 : String = "hollow-eye exit must return 0 shapes at lp=1.0"; if !(__mbt_aa_13633 == __mbt_aa_13634) { panic("assert_eq failed at first_page_moment_wbtest.mbt:858" + ": " + __mbt_aa_13635) } }
+    { let __mbt_aa_13636 = splash_hollow_eye_bg_rects(vw, vh, start_scale, 1.0, 0x141517FFL).length(); let __mbt_aa_13637 = 0; let __mbt_aa_13638 : String = "hollow-eye exit must return 0 bg rects at lp=1.0"; if !(__mbt_aa_13636 == __mbt_aa_13637) { panic("assert_eq failed at first_page_moment_wbtest.mbt:863" + ": " + __mbt_aa_13638) } }
+    { let __mbt_aa_13639 = splash_hollow_eye_cheek_rects(vw, vh, start_scale, 1.0, "stillfail_mark_dark", true).length(); let __mbt_aa_13640 = 0; let __mbt_aa_13641 : String = "hollow-eye exit must return 0 cheek rects at lp=1.0"; if !(__mbt_aa_13639 == __mbt_aa_13640) { panic("assert_eq failed at first_page_moment_wbtest.mbt:868" + ": " + __mbt_aa_13641) } }
   }
 }
 
@@ -806,7 +806,7 @@ test "D5: Android cold-start loading and exit stay locked at full display refres
   let workspaces_ready = signals::signal(false, same=fn(a, b) { a == b })
   let chats_ready = signals::signal(false, same=fn(a, b) { a == b })
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_13623 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_13642 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "accounts" && !accounts.get() {
       return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
@@ -818,20 +818,20 @@ test "D5: Android cold-start loading and exit stay locked at full display refres
       return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
     base.topic(name, params).get().snapshot()
-  }, topic_key: __mbt_su_b_13623.topic_key, topic_keyed: __mbt_su_b_13623.topic_keyed, topic_scope: __mbt_su_b_13623.topic_scope, topic_alive: __mbt_su_b_13623.topic_alive, topic_lease_own: __mbt_su_b_13623.topic_lease_own, waits: __mbt_su_b_13623.waits, generation: __mbt_su_b_13623.generation, call: __mbt_su_b_13623.call, call_bytes: __mbt_su_b_13623.call_bytes, read_bytes: __mbt_su_b_13623.read_bytes, read_going: __mbt_su_b_13623.read_going, stream: __mbt_su_b_13623.stream, cancel: __mbt_su_b_13623.cancel, sign_in: __mbt_su_b_13623.sign_in, signing_in: __mbt_su_b_13623.signing_in, sign_in_step: __mbt_su_b_13623.sign_in_step, picture: __mbt_su_b_13623.picture, picture_waits: __mbt_su_b_13623.picture_waits, fatal: __mbt_su_b_13623.fatal, file: __mbt_su_b_13623.file, poster: __mbt_su_b_13623.poster, draft_picture: __mbt_su_b_13623.draft_picture, images: __mbt_su_b_13623.images, now: __mbt_su_b_13623.now, leave: __mbt_su_b_13623.leave, release: __mbt_su_b_13623.release, refresh: __mbt_su_b_13623.refresh, read_only: __mbt_su_b_13623.read_only, reads_ahead: __mbt_su_b_13623.reads_ahead, asks_devices: __mbt_su_b_13623.asks_devices, asks_outline: __mbt_su_b_13623.asks_outline, switches_ahead: __mbt_su_b_13623.switches_ahead, asks_station_updates: __mbt_su_b_13623.asks_station_updates, asks_station_move: __mbt_su_b_13623.asks_station_move, asks_station_workspaces: __mbt_su_b_13623.asks_station_workspaces, asks_terminals: __mbt_su_b_13623.asks_terminals, asks_agent_rates: __mbt_su_b_13623.asks_agent_rates, swr_views: __mbt_su_b_13623.swr_views, gates_opens: __mbt_su_b_13623.gates_opens } }
+  }, topic_key: __mbt_su_b_13642.topic_key, topic_keyed: __mbt_su_b_13642.topic_keyed, topic_scope: __mbt_su_b_13642.topic_scope, topic_alive: __mbt_su_b_13642.topic_alive, topic_lease_own: __mbt_su_b_13642.topic_lease_own, waits: __mbt_su_b_13642.waits, generation: __mbt_su_b_13642.generation, call: __mbt_su_b_13642.call, call_bytes: __mbt_su_b_13642.call_bytes, read_bytes: __mbt_su_b_13642.read_bytes, read_going: __mbt_su_b_13642.read_going, stream: __mbt_su_b_13642.stream, cancel: __mbt_su_b_13642.cancel, sign_in: __mbt_su_b_13642.sign_in, signing_in: __mbt_su_b_13642.signing_in, sign_in_step: __mbt_su_b_13642.sign_in_step, picture: __mbt_su_b_13642.picture, picture_waits: __mbt_su_b_13642.picture_waits, fatal: __mbt_su_b_13642.fatal, file: __mbt_su_b_13642.file, poster: __mbt_su_b_13642.poster, draft_picture: __mbt_su_b_13642.draft_picture, images: __mbt_su_b_13642.images, now: __mbt_su_b_13642.now, leave: __mbt_su_b_13642.leave, release: __mbt_su_b_13642.release, refresh: __mbt_su_b_13642.refresh, read_only: __mbt_su_b_13642.read_only, reads_ahead: __mbt_su_b_13642.reads_ahead, asks_devices: __mbt_su_b_13642.asks_devices, asks_outline: __mbt_su_b_13642.asks_outline, switches_ahead: __mbt_su_b_13642.switches_ahead, asks_station_updates: __mbt_su_b_13642.asks_station_updates, asks_station_move: __mbt_su_b_13642.asks_station_move, asks_station_workspaces: __mbt_su_b_13642.asks_station_workspaces, asks_terminals: __mbt_su_b_13642.asks_terminals, asks_agent_rates: __mbt_su_b_13642.asks_agent_rates, swr_views: __mbt_su_b_13642.swr_views, gates_opens: __mbt_su_b_13642.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:903:11-903:100@stillfail")
   let t0 = t.time()
   let dt = 1000.0 / 120.0
   // Frame 0 uses pure SDF rects (zero path shapes, zero synchronous MB_PROG_PATH compile stall).
-  { let __mbt_aa_13624 = t.drawn_shapes().length(); let __mbt_aa_13625 = 0; let __mbt_aa_13626 : String = "Android frame-0 mark must use SDF rects, not path shapes"; if !(__mbt_aa_13624 == __mbt_aa_13625) { panic("assert_eq failed at first_page_moment_wbtest.mbt:907" + ": " + __mbt_aa_13626) } }
-  { let __mbt_aa_13627 = t.frame_perf().insts <= 10; let __mbt_aa_13628 : String = "Android frame-0 insts must stay tiny: \{t.frame_perf().insts}"; if !(__mbt_aa_13627) { panic("assertion failed at first_page_moment_wbtest.mbt:908: " + __mbt_aa_13628) } }
+  { let __mbt_aa_13643 = t.drawn_shapes().length(); let __mbt_aa_13644 = 0; let __mbt_aa_13645 : String = "Android frame-0 mark must use SDF rects, not path shapes"; if !(__mbt_aa_13643 == __mbt_aa_13644) { panic("assert_eq failed at first_page_moment_wbtest.mbt:907" + ": " + __mbt_aa_13645) } }
+  { let __mbt_aa_13646 = t.frame_perf().insts <= 10; let __mbt_aa_13647 : String = "Android frame-0 insts must stay tiny: \{t.frame_perf().insts}"; if !(__mbt_aa_13646) { panic("assertion failed at first_page_moment_wbtest.mbt:908: " + __mbt_aa_13647) } }
   let made0 = ui::view_painted().made
   // Starting phase (0..200ms): 0 paced frames, 0 paint rebuilds on pure Place-only scale.
   for i in 1..=24 {
     t.frame_at(t0 + i.to_double() * dt)
-    { let __mbt_aa_13629 = t.frames_paced(); let __mbt_aa_13630 = 0.0; let __mbt_aa_13631 : String = "launch_intro Starting frame \{i} must not be throttled"; if !(__mbt_aa_13629 == __mbt_aa_13630) { panic("assert_eq failed at first_page_moment_wbtest.mbt:913" + ": " + __mbt_aa_13631) } }
+    { let __mbt_aa_13648 = t.frames_paced(); let __mbt_aa_13649 = 0.0; let __mbt_aa_13650 : String = "launch_intro Starting frame \{i} must not be throttled"; if !(__mbt_aa_13648 == __mbt_aa_13649) { panic("assert_eq failed at first_page_moment_wbtest.mbt:913" + ": " + __mbt_aa_13650) } }
   }
-  { let __mbt_aa_13632 = ui::view_painted().made; let __mbt_aa_13633 = made0; let __mbt_aa_13634 : String = "launch_intro scale must not dirty Paint during Starting"; if !(__mbt_aa_13632 == __mbt_aa_13633) { panic("assert_eq failed at first_page_moment_wbtest.mbt:915" + ": " + __mbt_aa_13634) } }
+  { let __mbt_aa_13651 = ui::view_painted().made; let __mbt_aa_13652 = made0; let __mbt_aa_13653 : String = "launch_intro scale must not dirty Paint during Starting"; if !(__mbt_aa_13651 == __mbt_aa_13652) { panic("assert_eq failed at first_page_moment_wbtest.mbt:915" + ": " + __mbt_aa_13653) } }
   // Reading -> Stacked wait phase: 0 paced frames while loading animation runs.
   accounts.set(true)
   t.frame_at(t0 + 25.0 * dt)
@@ -839,7 +839,7 @@ test "D5: Android cold-start loading and exit stay locked at full display refres
   t.frame_at(t0 + 26.0 * dt)
   for i in 27..=110 {
     t.frame_at(t0 + i.to_double() * dt)
-    { let __mbt_aa_13635 = t.frames_paced(); let __mbt_aa_13636 = 0.0; let __mbt_aa_13637 : String = "launch_intro Stacked frame \{i} must not be throttled"; if !(__mbt_aa_13635 == __mbt_aa_13636) { panic("assert_eq failed at first_page_moment_wbtest.mbt:923" + ": " + __mbt_aa_13637) } }
+    { let __mbt_aa_13654 = t.frames_paced(); let __mbt_aa_13655 = 0.0; let __mbt_aa_13656 : String = "launch_intro Stacked frame \{i} must not be throttled"; if !(__mbt_aa_13654 == __mbt_aa_13655) { panic("assert_eq failed at first_page_moment_wbtest.mbt:923" + ": " + __mbt_aa_13656) } }
   }
   // Exit phase: 0 paced frames and bounded instance overhead over resting Home.
   chats_ready.set(true)
@@ -847,12 +847,12 @@ test "D5: Android cold-start loading and exit stay locked at full display refres
   let mut max_exit_insts = t.frame_perf().insts
   for i in 112..=145 {
     t.frame_at(t0 + i.to_double() * dt)
-    { let __mbt_aa_13638 = t.frames_paced(); let __mbt_aa_13639 = 0.0; let __mbt_aa_13640 : String = "splash exit frame \{i} must not be throttled"; if !(__mbt_aa_13638 == __mbt_aa_13639) { panic("assert_eq failed at first_page_moment_wbtest.mbt:931" + ": " + __mbt_aa_13640) } }
+    { let __mbt_aa_13657 = t.frames_paced(); let __mbt_aa_13658 = 0.0; let __mbt_aa_13659 : String = "splash exit frame \{i} must not be throttled"; if !(__mbt_aa_13657 == __mbt_aa_13658) { panic("assert_eq failed at first_page_moment_wbtest.mbt:931" + ": " + __mbt_aa_13659) } }
     let insts = t.frame_perf().insts
     if insts > max_exit_insts {
       max_exit_insts = insts
     }
   }
   let rest_insts = t.frame_perf().insts
-  { let __mbt_aa_13641 = max_exit_insts - rest_insts <= 250; let __mbt_aa_13642 : String = "hollow-eye exit overhead must stay <=250 insts over resting Home: max=\{max_exit_insts}, rest=\{rest_insts}"; if !(__mbt_aa_13641) { panic("assertion failed at first_page_moment_wbtest.mbt:938: " + __mbt_aa_13642) } }
+  { let __mbt_aa_13660 = max_exit_insts - rest_insts <= 250; let __mbt_aa_13661 : String = "hollow-eye exit overhead must stay <=250 insts over resting Home: max=\{max_exit_insts}, rest=\{rest_insts}"; if !(__mbt_aa_13660) { panic("assertion failed at first_page_moment_wbtest.mbt:938: " + __mbt_aa_13661) } }
 }
