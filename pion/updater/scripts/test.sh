@@ -158,7 +158,7 @@ if command -v node >/dev/null 2>&1 && [ -f "$ROOT/scripts/release-sign.ts" ]; th
   [ -f "$T3/releases/301/.updater-slot-verified" ]
 else
   cp -a "$T3/src-301" "$T3/releases/301"
-  printf '{"schemaVersion":1,"phase":"staged","currentBuild":300,"previousBuild":298,"pendingBuild":301,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' > "$T3/state/state.json"
+  printf '{"schemaVersion":1,"phase":"staged","currentBuild":300,"previousBuild":298,"pendingBuild":301,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","stagedSha256":"test","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' > "$T3/state/state.json"
 fi
 "$BIN" launch-slot --root "$T3" --state-dir "$T3/state" --exe app --health-timeout-ms 4000
 touch "$T3/done"
@@ -189,7 +189,7 @@ EOF
 chmod +x "$T4/releases/400/app" "$T4/releases/401/app" "$T4/releases/402/app"
 printf 'build=401\nsha256=test\n' > "$T4/releases/401/.updater-slot-verified"
 printf 'build=402\nsha256=test\n' > "$T4/releases/402/.updater-slot-verified"
-printf '{"schemaVersion":1,"phase":"staged","currentBuild":400,"previousBuild":0,"pendingBuild":401,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+printf '{"schemaVersion":1,"phase":"staged","currentBuild":400,"previousBuild":0,"pendingBuild":401,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","stagedSha256":"test","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' \
   "$T4/releases/401" > "$T4/state/state.json"
 t0=$(date +%s)
 "$BIN" launch-slot --root "$T4" --state-dir "$T4/state" --exe app --health-timeout-ms 6000
@@ -201,7 +201,7 @@ grep -q '"currentBuild":400' "$T4/state/state.json"
 grep -q '"badBuilds":\[401\]' "$T4/state/state.json"
 
 # Now stage hung build 402 and verify launch-slot terminates hung process BEFORE rolling back!
-printf '{"schemaVersion":1,"phase":"staged","currentBuild":400,"previousBuild":0,"pendingBuild":402,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","backupPath":"","targetPath":"","badBuilds":[401],"lastError":"","updatedAt":2}\n' \
+printf '{"schemaVersion":1,"phase":"staged","currentBuild":400,"previousBuild":0,"pendingBuild":402,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","stagedSha256":"test","backupPath":"","targetPath":"","badBuilds":[401],"lastError":"","updatedAt":2}\n' \
   "$T4/releases/402" > "$T4/state/state.json"
 "$BIN" launch-slot --root "$T4" --state-dir "$T4/state" --exe app --health-timeout-ms 400
 HUNG_PID="$(cat "$T4/hung.pid")"
@@ -311,7 +311,7 @@ sleep 0.5
 EOF
 chmod +x "$T10/releases/851/app"
 printf 'build=851\nsha256=test\n' > "$T10/releases/851/.updater-slot-verified"
-printf '{"schemaVersion":1,"phase":"staged","currentBuild":850,"previousBuild":0,"pendingBuild":851,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+printf '{"schemaVersion":1,"phase":"staged","currentBuild":850,"previousBuild":0,"pendingBuild":851,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","stagedSha256":"test","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' \
   "$T10/releases/851" > "$T10/state/state.json"
 "$BIN" launch-slot --root "$T10" --state-dir "$T10/state" --exe app --health-timeout-ms 4000 &
 P1=$!

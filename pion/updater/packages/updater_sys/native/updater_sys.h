@@ -155,7 +155,9 @@ int64_t up_mac_open_app(
 
 // Terminate any running macOS process belonging to `app_path` (both checked-in NSRunningApplication
 // instances matching bundleURL/bundleId and pre-check-in processes whose executable resides inside
-// `app_path/`). Returns number of processes terminated (0 on non-macOS).
+// `app_path/`). Returns >= 0 (number terminated) when enumeration succeeded without truncation and
+// every matched process is confirmed dead; returns -1 on enumeration/allocation failure or if any
+// matched process failed to exit (returns 0 on non-macOS).
 int32_t up_mac_terminate_bundle(const char *app_path, int64_t grace_ms);
 
 // Read integer CFBundleVersion from a macOS .app bundle's Contents/Info.plist (returns > 0 on success, -1 otherwise).

@@ -401,6 +401,7 @@ int32_t up_mac_terminate_bundle(const char *app_path, int64_t grace_ms) {
   if (!app_path || !*app_path) return 0;
   @autoreleasepool {
     int32_t killed = 0;
+    int32_t failed = 0;
     pid_t self_pid = getpid();
     char resolved[PATH_MAX];
     const char *base = realpath(app_path, resolved) ? resolved : app_path;
@@ -410,19 +411,25 @@ int32_t up_mac_terminate_bundle(const char *app_path, int64_t grace_ms) {
     // 1. Terminate any process (including pre-check-in / non-AppKit processes) whose executable
     // resides inside `<app_path>/`. Note: proc_listallpids(NULL, 0) returns PID count (not bytes).
     int npids = proc_listallpids(NULL, 0);
-    if (npids > 0) {
+    if (npids <= 0) {
+      failed = 1;
+    } else {
       int cap = npids + 128;
       pid_t *pids = NULL;
-      int count = 0;
-      for (int attempt = 0; attempt < 3; attempt++) {
+      int count = -1;
+      int complete = 0;
+      for (int attempt = 0; attempt < 4; attempt++) {
         pid_t *next = (pid_t *)realloc(pids, (size_t)cap * sizeof(pid_t));
-        if (!next) { free(pids); pids = NULL; count = 0; break; }
+        if (!next) { free(pids); pids = NULL; count = -1; break; }
         pids = next;
         count = proc_listallpids(pids, cap * (int)sizeof(pid_t));
-        if (count < cap) break;
+        if (count < 0) break;
+        if (count < cap) { complete = 1; break; }
         cap *= 2;
       }
-      if (pids && count > 0) {
+      if (!pids || count < 0 || !complete) {
+        failed = 1;
+      } else {
         for (int i = 0; i < count; i++) {
           pid_t p = pids[i];
           if (p <= 1 || p == self_pid) continue;
@@ -430,6 +437,7 @@ int32_t up_mac_terminate_bundle(const char *app_path, int64_t grace_ms) {
           int rlen = proc_pidpath(p, pbuf, sizeof pbuf);
           if (rlen > (int)blen && strncmp(pbuf, base, blen) == 0 && pbuf[blen] == '/') {
             if (up_terminate_pid((int64_t)p, grace_ms) == 1) killed++;
+            else failed = 1;
           }
         }
       }
@@ -448,10 +456,11 @@ int32_t up_mac_terminate_bundle(const char *app_path, int64_t grace_ms) {
         NSString *bpath = app.bundleURL.path.stringByStandardizingPath;
         if (!bpath || [bpath isEqualToString:targetStd]) {
           if (up_terminate_pid((int64_t)p, grace_ms) == 1) killed++;
+          else failed = 1;
         }
       }
     }
-    return killed;
+    return failed ? -1 : killed;
   }
 }
 

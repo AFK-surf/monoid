@@ -485,6 +485,10 @@ fn cmd_stage(args : Array[String]) -> Int {
     updater_sys::write_stderr("stage: requires --artifact <file> or --url <url>\n")
     return 2
   }
+  if url_opt != None && artifact_opt != None {
+    updater_sys::write_stderr("stage: --url and --artifact are mutually exclusive\n")
+    return 2
+  }
   let current_os = parse_flag(args, "--os-ver").unwrap_or(updater_sys::os_version())
   let now_unix = parse_i64_flag(args, "--now", updater_sys::wall_unix())
   let extra_keys = parse_flag(args, "--keys").unwrap_or(updater_sys::getenv("STILLFAIL_RELEASE_KEYS").unwrap_or(""))
@@ -993,6 +997,12 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
       return 1
     }
   }
+  // Persist trial_pid=-1L BEFORE launching when reopen=true so trial_pid==0L on disk
+  // exclusively denotes an unlaunched quit-time update (`reopen=false`), even if this
+  // observer crashes mid-launch before NSWorkspace returns a PID.
+  if reopen {
+    st = updater_core::set_trial_pid(st, -1L)
+  }
   if !save_state(state_dir, st) {
     log_msg(state_dir, "apply-mac: failed to persist trial WAL")
     let _ = updater_sys::lock_release(lock_handle)
@@ -1031,15 +1041,8 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
           launch_err = "failed to persist trial_pid"
         }
       } else {
-        // Mark trial_pid = -1L to distinguish a watched pending NSWorkspace launch from
-        // a quit-time unlaunched update (`trial_pid == 0L`).
-        st = updater_core::set_trial_pid(st, -1L)
-        if !save_state(state_dir, st) {
-          log_msg(state_dir, "apply-mac: failed to persist pending trial_pid=-1")
-          launch_err = "failed to persist pending trial state"
-        } else {
-          log_msg(state_dir, "apply-mac: NSWorkspace launch pending check-in; continuing health wait by nonce")
-        }
+        // trial_pid is already persisted as -1L before launch_target_app.
+        log_msg(state_dir, "apply-mac: NSWorkspace launch pending check-in; continuing health wait by nonce")
       }
     }
     Err(e) => {
@@ -1053,7 +1056,7 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
     while true {
       match read_matching_health(state_dir, build, nonce, launched_pid) {
         Some(receipt) => {
-          let check_st = if st.trial_pid <= 0L && receipt.pid > 0L {
+          let check_st = if st.trial_pid < 0L && receipt.pid > 0L && updater_sys::pid_alive(receipt.pid) {
             updater_core::set_trial_pid(st, receipt.pid)
           } else {
             st
@@ -1103,10 +1106,21 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
   log_msg(state_dir, "apply-mac: ROLLBACK triggered for build=" + build.to_string() + " reason=" + fail_reason)
 
   if launched_pid > 0L && updater_sys::pid_alive(launched_pid) {
-    let _ = updater_sys::terminate_pid(launched_pid, 1500L)
+    if !updater_sys::terminate_pid(launched_pid, 1500L) {
+      log_msg(state_dir, "apply-mac: CRITICAL failed to terminate hung trial pid=" + launched_pid.to_string() + "; refusing rollback while candidate is alive")
+      let _ = updater_sys::lock_release(lock_handle)
+      updater_sys::write_stderr("apply-mac: candidate process failed to terminate; refusing rollback\n")
+      return 1
+    }
     log_msg(state_dir, "apply-mac: terminated hung trial pid=" + launched_pid.to_string())
   }
   let killed_bundle = updater_sys::mac_terminate_bundle(target, 1500L)
+  if killed_bundle < 0 {
+    log_msg(state_dir, "apply-mac: CRITICAL could not confirm all bundle processes exited; refusing rollback")
+    let _ = updater_sys::lock_release(lock_handle)
+    updater_sys::write_stderr("apply-mac: candidate bundle processes failed to terminate; refusing rollback\n")
+    return 1
+  }
   if killed_bundle > 0 {
     log_msg(state_dir, "apply-mac: terminated " + killed_bundle.to_string() + " running/pre-check-in bundle process(es)")
   }
@@ -1362,13 +1376,9 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
   } else if updater_core::phase_eq(st.phase, updater_core::Phase::Staged) && st.pending_build > 0L {
     let cand_dir = join_path(releases_dir, st.pending_build.to_string())
     let cand_exe = slot_exe_path(root, st.pending_build, rel_exe)
-    let want_marker = if st.staged_sha256.length() > 0 {
-      "build=" + st.pending_build.to_string() + "\nsha256=" + st.staged_sha256 + "\n"
-    } else {
-      "build=" + st.pending_build.to_string() + "\n"
-    }
-    let slot_verified = match updater_sys::read_file_text(join_path(cand_dir, ".updater-slot-verified")) {
-      Some(txt) => if st.staged_sha256.length() > 0 { txt == want_marker } else { txt.starts_with(want_marker) }
+    let want_marker = "build=" + st.pending_build.to_string() + "\nsha256=" + st.staged_sha256 + "\n"
+    let slot_verified = st.staged_sha256.length() > 0 && match updater_sys::read_file_text(join_path(cand_dir, ".updater-slot-verified")) {
+      Some(txt) => txt == want_marker
       None => false
     }
     let path_bound = st.staged_path == cand_dir && slot_verified
@@ -1837,28 +1847,36 @@ fn cmd_recover(args : Array[String]) -> Int {
             log_msg(state_dir, "recover: quit-time trial build=" + st.trial_build.to_string() + " awaiting cold launch (pass --force-rollback-trial to roll back)")
             rc = 0
           } else {
+            let mut bundle_stopped = true
             if st.trial_pid < 0L && st.target_path.length() > 0 {
-              let _ = updater_sys::mac_terminate_bundle(st.target_path, 1500L)
+              if updater_sys::mac_terminate_bundle(st.target_path, 1500L) < 0 {
+                log_msg(state_dir, "recover: failed to confirm candidate bundle processes stopped; refusing rollback")
+                updater_sys::write_stderr("recover: failed to stop candidate bundle processes\n")
+                bundle_stopped = false
+                rc = 1
+              }
             }
-            let rb_start = updater_core::begin_rollback(st, "recovered uncommitted trial", updater_sys::wall_unix())
-            if !save_state(state_dir, rb_start) {
-              log_msg(state_dir, "recover: failed to persist begin_rollback")
-              rc = 1
-            } else {
-              match restore_bundle_idempotent(state_dir, rb_start, want_good, st.trial_build) {
-                Ok(_) => {
-                  let rb_done = updater_core::finish_rollback(rb_start, "recovered uncommitted trial", updater_sys::wall_unix())
-                  if !save_state(state_dir, rb_done) {
-                    log_msg(state_dir, "recover: failed to persist finish_rollback")
-                    rc = 1
-                  } else {
-                    log_msg(state_dir, "recover: rolled back uncommitted trial to build=" + rb_done.current_build.to_string())
+            if bundle_stopped {
+              let rb_start = updater_core::begin_rollback(st, "recovered uncommitted trial", updater_sys::wall_unix())
+              if !save_state(state_dir, rb_start) {
+                log_msg(state_dir, "recover: failed to persist begin_rollback")
+                rc = 1
+              } else {
+                match restore_bundle_idempotent(state_dir, rb_start, want_good, st.trial_build) {
+                  Ok(_) => {
+                    let rb_done = updater_core::finish_rollback(rb_start, "recovered uncommitted trial", updater_sys::wall_unix())
+                    if !save_state(state_dir, rb_done) {
+                      log_msg(state_dir, "recover: failed to persist finish_rollback")
+                      rc = 1
+                    } else {
+                      log_msg(state_dir, "recover: rolled back uncommitted trial to build=" + rb_done.current_build.to_string())
+                    }
                   }
-                }
-                Err(e) => {
-                  log_msg(state_dir, "recover: trial rollback restore failed (backup & state preserved): " + e)
-                  updater_sys::write_stderr("recover: " + e + "\n")
-                  rc = 1
+                  Err(e) => {
+                    log_msg(state_dir, "recover: trial rollback restore failed (backup & state preserved): " + e)
+                    updater_sys::write_stderr("recover: " + e + "\n")
+                    rc = 1
+                  }
                 }
               }
             }
