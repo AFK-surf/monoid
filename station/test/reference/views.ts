@@ -541,7 +541,7 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
   const named = (o: { station: string | null; session: string; title: string | null; led?: true; active?: true }) => ({ ...(o.station !== null ? { station: o.station } : {}), session: o.session, ...(o.title !== null ? { title: o.title } : {}), ...(o.led === true ? { led: true } : {}), ...(o.active === true ? { active: true } : {}) });
   const openers = Object.fromEntries([...store.openers(s, keys)].map(([k, o]) => [k, named(o)]));
   const opened = Object.fromEntries([...store.openedChats(s, keys)].map(([k, list]) => [k, list.map(named)]));
-  const shares = Object.fromEntries([...store.chatShares(s, keys)].map(([k, v]) => [k, { to: v.to.map((t) => t.workspace), write: v.write }]));
+  const shares = Object.fromEntries([...store.rowChatShares(s, keys)].map(([k, v]) => [k, { to: v.to.map((t) => t.workspace), write: v.write }]));
   const clientKeys = Object.fromEntries(keys.flatMap((k) => (s.clientKeys.has(k) ? [[k, s.clientKeys.get(k)!]] : [])));
   const teams = Object.fromEntries(api.connects.flatMap((c) => {
     const name = teamName(s, c.id);
@@ -975,7 +975,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     if (children.length > 0) row.opened = children;
   }
   // Which other workspaces each is shared with, only those that are.
-  const shares = store.chatShares(s, ids);
+  const shares = store.rowChatShares(s, ids);
   for (const row of rows) {
     if (typeof row.id !== "string") continue;
     // (its own key's share alone, never one of another chat an agent of it takes part in)

@@ -1699,8 +1699,19 @@ pub fn chat_shares_ordered(
     let r = rows[i]
     // (a share kept with no chat, from before the chat was kept with it, gives none: no row shows it, so adding a
     // workspace from a row never carries its workspaces into a share of another chat)
-    match readops_core::field(r, "thread") {
+    let kept = readops_core::field(r, "thread")
+    match kept {
       base_codec::Json::Num(_, _) => ()
+      _ => continue
+    }
+    // (a row is its key's own chat: a share kept with another chat that goes by the key, a conversation the agent is
+    // first in while it has a chat of its own, shows on that chat's page alone, never on the row)
+    let key = readops_core::field(r, "session")
+    match db.first(
+      "SELECT 1 AS x FROM threads t WHERE t.id = ?1 AND (t.home = ?2 OR (t.home IS NULL AND NOT EXISTS (SELECT 1 FROM threads h WHERE h.home = ?2)))",
+      [kept, key],
+    ) {
+      Ok(Some(_)) => ()
       _ => continue
     }
     let to = match readops_core::parsed(readops_core::field(r, "shared")) {

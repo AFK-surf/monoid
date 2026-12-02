@@ -1218,6 +1218,13 @@ export function chatShares(s: Store, sessions: string[] | null = null): Map<stri
   );
 }
 
+/// chatShares as a chat's row shows them: only where the share is kept with the key's own chat (its chat on the pages,
+/// else, with none, the conversation it was shared from), never another chat that goes by the key.
+export function rowChatShares(s: Store, sessions: string[] | null = null): ReturnType<typeof chatShares> {
+  const own = (thread: number | null, key: string) => thread !== null && one(s, "SELECT 1 AS x FROM threads t WHERE t.id = ?1 AND (t.home = ?2 OR (t.home IS NULL AND NOT EXISTS (SELECT 1 FROM threads h WHERE h.home = ?2)))", thread, key) !== undefined;
+  return new Map([...chatShares(s, sessions)].filter(([key, share]) => own(share.thread, key)));
+}
+
 // ── chats an agent opened (opened_chats) ──
 
 /// The chats of this station another agent opened (chat_create), by their session's key: the session that opened each,
