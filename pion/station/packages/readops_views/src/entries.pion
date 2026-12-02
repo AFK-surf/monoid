@@ -352,6 +352,10 @@ fn entry_json(r : Map[String, base_codec::Json], letter_log : Bool) -> Array[(St
       Some(c) => v.push(("change", c))
       None => ()
     }
+    match readops_core::field(r, "prompt_suggestion") {
+      base_codec::Json::Str(s) => v.push(("suggestion", base_codec::json_str(s)))
+      _ => ()
+    }
     match readops_core::parsed_proposal(readops_core::field(r, "proposal")) {
       Some(p) => v.push(("proposal", p))
       None => ()

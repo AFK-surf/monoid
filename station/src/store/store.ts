@@ -3569,6 +3569,7 @@ export class Store {
           at: m.at ?? this.now(),
           ...(m.letter !== undefined ? { letter: m.letter } : {}),
           ...(m.change !== undefined ? { change: m.change } : {}),
+          ...(m.suggestion !== undefined ? { suggestion: m.suggestion } : {}),
           ...(m.proposal !== undefined ? { proposal: m.proposal } : {}),
         },
         changes,
@@ -6150,9 +6151,9 @@ export class Store {
   #insertEntry(e: EntryRow): void {
     const c = entryColumns(e);
     this.#run(
-      "INSERT INTO entries (thread, n, kind, target, ts, author_kind, author, text, attachments, quotes, declared, client, profile, runtime, options, card, at, agent_identity, letter, change, proposal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO entries (thread, n, kind, target, ts, author_kind, author, text, attachments, quotes, declared, client, profile, runtime, options, card, at, agent_identity, letter, change, proposal, prompt_suggestion) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       c.thread, c.n, c.kind, c.target, c.ts, c.author_kind, c.author, c.text, c.attachments, c.quotes, c.declared, c.client, c.profile, c.runtime,
-      c.options, c.card, c.at, c.agent_identity, c.letter, c.change, c.proposal,
+      c.options, c.card, c.at, c.agent_identity, c.letter, c.change, c.proposal, c.prompt_suggestion,
     );
   }
 

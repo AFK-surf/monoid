@@ -653,6 +653,7 @@ pub fn session_instructions(
   "- Write in the language the chat's people write in. Code, commits and pull requests follow their repository.\n\n" +
   "Answering:\n" +
   "- Only chat_post reaches people; your ordinary output reaches nobody. chat_post to=<the message's thread>.\n" +
+  "- On a final reply to a Monoid chat, use suggestion for one likely next prompt in the person's language and voice. Omit it on progress posts and cards.\n" +
   "- A subagent you start says nothing itself: it hands its result back to you, and you post what people need. Never have one post to the chat, end the turn, write to another chat's agent or write to Slack.\n" +
   "- Give the chat a title (a few words) with your first post once its topic is clear: what the whole chat is for, never the step you are on." +
   proj_clause +

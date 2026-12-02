@@ -119,7 +119,7 @@ pub fn core_schema_ddl() -> String {
   "  thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT," +
   "  author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, quotes TEXT," +
   "  declared TEXT, at INTEGER NOT NULL, client TEXT, profile TEXT, runtime TEXT, options TEXT," +
-  "  card TEXT, proposal TEXT, agent_identity TEXT, change TEXT, letter TEXT, PRIMARY KEY (thread, n)" +
+  "  card TEXT, proposal TEXT, prompt_suggestion TEXT, agent_identity TEXT, change TEXT, letter TEXT, PRIMARY KEY (thread, n)" +
   ");" +
   "CREATE TABLE IF NOT EXISTS proposal_outcomes (" +
   "  thread INTEGER NOT NULL, n INTEGER NOT NULL, status TEXT NOT NULL, project TEXT," +
@@ -644,6 +644,7 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
     ("options", "TEXT"),
     ("card", "TEXT"),
     ("change", "TEXT"),
+    ("prompt_suggestion", "TEXT"),
     ("proposal", "TEXT"),
   ]
   for i in 0..<cols.length() {

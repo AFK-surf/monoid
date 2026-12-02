@@ -267,6 +267,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["elsewhere", opt(vec("ChatSentElsewhere")), { doc: "In a chat's page: what its agents sent to Slack or were given there after this message, before the next. Absent\nwhen nothing." }],
     ["placed", opt(vec("String")), { doc: "In a chat's page: the names of the files its text places (`![](shot.png)`, `[the report](report.pdf)`), in the\norder it names them, drawn where it names them; the rest go below it. Absent when it places none (a person's\nwords never do)." }],
     ["way", opt("String"), { doc: "On a chat's letters page (`chatLetters`): in, another chat's agent wrote it to this chat's; out, this chat's\nagent wrote it to the other. Absent in a chat's page, which has no letters." }],
+    ["suggestion", opt("String"), { doc: "A next prompt suggested by the agent for this reply." }],
     ["proposal", opt("MessageProposal"), { doc: "Silent inline project-creation proposal carried on this message. Absent otherwise." }],
   ], { doc: "A message of a chat, with what the core decides of it: the viewer's (their bubble), still.fail's own notice, who said\nit, and whether its agents have yet to take it." }),
   ChatThread: struct([

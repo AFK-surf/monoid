@@ -2924,6 +2924,8 @@ export interface ChatMessage {
 	 * agent wrote it to the other. Absent in a chat's page, which has no letters.
 	 */
 	way?: string;
+	/** A next prompt suggested by the agent for this reply. */
+	suggestion?: string;
 	/** Silent inline project-creation proposal carried on this message. Absent otherwise. */
 	proposal?: MessageProposal;
 }

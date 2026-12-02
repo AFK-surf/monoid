@@ -22,7 +22,7 @@ import { slackTools } from "./slack.ts";
 export const CHAT_POST = {
   name: "chat_post",
   description:
-    "Post a message to one of your conversations, in Markdown (Formatting in your instructions says what differs by platform). kind ends your turn with it; card carries what people answer by choosing or typing (skill stillfail-chats: cards, held posts). With only to and title it names the conversation, nothing posted or ended.",
+    "Post Markdown to a conversation. See Formatting for platform differences. kind ends the turn. A card takes a choice or text (skill stillfail-chats: cards, held posts). With to and title alone, rename the chat.",
   inputSchema: {
     "type": "object",
     "properties": {
@@ -32,19 +32,20 @@ export const CHAT_POST = {
       },
       "send": {
         "type": "string",
-        "description": "A held post's id (its chat_post answered it): sends it as written. Give only to, send and the turn's state."
+        "description": "Send the held post with this id as written. Give only to, send and the turn's state."
       },
+      "suggestion": { "type": "string", "maxLength": 160, "description": "Monoid: one likely next prompt." },
       "reply_to": {
         "type": "string",
         "description": "Feishu: a message ts to answer in its thread."
       },
       "withdraw": {
         "type": "string",
-        "description": "The message ts of your own answer card to withdraw, once resolved or obsolete. With to alone: nothing sent, no turn ended."
+        "description": "The ts of your own card to withdraw. With to alone, withdraw without a post or state change."
       },
       "text": {
         "type": "string",
-        "description": "The message, formatted for where it goes (posted as written). With a card: what it asks and the facts it turns on, answerable from this message alone."
+        "description": "Post as written. With a card, include the question and enough context to answer it."
       },
       "kind": {
         "type": "string",

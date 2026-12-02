@@ -3073,6 +3073,7 @@ pub fn fixture_stable_mode(mode : String) -> Bool {
 let fixture_experimental_features : Array[(String, Bool)] = [
   ("board", false),
   ("selectionIntent", false),
+  ("promptSuggestions", false),
   ("cmdQuote", false),
 ]
 
@@ -3123,7 +3124,9 @@ fn fixture_experimental_items_json(test_channel : Bool, on : Map[String, Bool]) 
 /// The experimental switches a fixture of `mode` begins with on: the board's in the board's modes (a test's of the
 /// board sees it).
 fn fixture_experimental(mode : String) -> Map[String, Bool] {
-  if board_mode(mode) {
+  if mode == "chat-prompt-suggestions" {
+    { "promptSuggestions": true }
+  } else if board_mode(mode) {
     { "board": true }
   } else {
     Map([])

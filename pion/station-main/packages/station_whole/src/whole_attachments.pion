@@ -103,6 +103,7 @@ pub fn build_thread_entry_json(
   options : Option[base_codec::Json] = None,
   agent_identity : Option[base_codec::Json] = None,
   proposal : Option[base_codec::Json] = None,
+  suggestion : Option[String] = None,
 ) -> base_codec::Json {
   let ts_json = if allow_null_ts && ts.length() == 0 {
     base_codec::json_null()
@@ -111,6 +112,10 @@ pub fn build_thread_entry_json(
     base_codec::json_str(eff_ts)
   }
   let fields : Array[(String, base_codec::Json)] = []
+  match suggestion {
+    Some(s) => fields.push(("suggestion", base_codec::json_str(s)))
+    None => ()
+  }
   jpush_opt_json(fields, "agentIdentity", agent_identity)
   fields.push(("thread", base_codec::json_int64(tid)))
   fields.push(("n", base_codec::json_int64(n)))

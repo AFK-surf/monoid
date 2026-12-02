@@ -3079,7 +3079,21 @@ pub fn WholeAgents::build_domain_handlers(
         let att_json_opt = attachments_to_opt_json_str(attached_items)
         if has_payload {
           let msg = new_message(tid, "agent", session, now_ms, ts=platform_ts_opt, text=Some(final_text), attachments=att_json_opt, declared=kind_opt, card=card_json_opt)
-          match st.insert_message(msg) {
+          let suggestion = if is_stillfail_surface && card_json_opt is None && kind_opt != Some("waiting") {
+            match station_common::json_str_field(eff_args, "suggestion") {
+              Some(raw) => {
+                let s = raw.trim()
+                let units = js_json::utf16_units(s)
+                let mut valid = units.length() > 0 && js_json::points(s).length() <= 160
+                for u in units {
+                  if u < 32 || u == 127 || u == 8232 || u == 8233 { valid = false }
+                }
+                if valid { Some(s) } else { None }
+              }
+              None => None
+            }
+          } else { None }
+          match st.insert_message(msg, suggestion=suggestion) {
             Ok((n, _)) => {
               let ends = match parsed_decl {
                 Some(decl) => {
@@ -3107,6 +3121,7 @@ pub fn WholeAgents::build_domain_handlers(
                     attachments=att_json_arr,
                     declared=kind_opt,
                     card=card_val_opt,
+                    suggestion=suggestion,
                   )
                   let entry_j = load_thread_entry_view(
                     st,

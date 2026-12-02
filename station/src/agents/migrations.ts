@@ -206,6 +206,7 @@ export const NOTES: [number, string][] = [
   [199, "New tools password_use, password_run, and password_cancel: ask to use a credential from the person's external password manager (such as Bitwarden) by name or URI; the approving device matches the item, seals the value to a one-time box, and signs a grant for password_run without storing listings or copies on the station."],
   [200, "chat_post now also accepts a Feishu user's open_id (to=\"ou_…\") or email (to=\"alice@example.com\") to send them a proactive Feishu direct message even if they have never messaged the bot: with directThreads on it joins your session, and with directThreads off it records a cross-session note without taking over their flat DM (replies come via session_send)."],
   [201, "Per-member Git commit identity on shared stations: new tool git_identity inspects, sets, or clears a member's Git user.name and user.email (injected per session via GIT_CONFIG_*). Keep a dedicated bot/machine GitHub account signed in once on the station instead of personal tokens."],
+  [202, "On a final reply to a Monoid chat, use suggestion for one likely next prompt in the person's language and voice. Omit it on progress posts and cards."],
 ];
 
 /// The last note that replaces every one before it (the instructions rewritten whole): a session behind it hears only

@@ -1598,6 +1598,8 @@ let zh : Map[String, String] = {
   "web-pages.experimental.board.title": "对话列表看板视图",
   "web-pages.experimental.cmdQuote.description": "按住 ⌘（Windows/Linux 为 Ctrl）悬停消息文本时高亮并显示下划线，点击直接加入输入框引用",
   "web-pages.experimental.cmdQuote.title": "按住 ⌘/Ctrl 点击引用文本",
+  "web-pages.experimental.promptSuggestions.description": "在聊天输入框上方显示建议的下一句话。点击建议，或按 Tab、→ 放入草稿，编辑后发送。",
+  "web-pages.experimental.promptSuggestions.title": "下一条提示词建议",
   "web-pages.experimental.enabledCount": "已开 {n} 项",
   "web-pages.experimental.lead": "尚未打磨完成或仍在探索的新功能，默认关闭且仅在本机生效；遇到问题可随时关闭回退。",
   "web-pages.experimental.selectionIntent.description": "在对话中选中一段文字后，在引用按钮旁显示「戳一下」，由轻量模型读取上下文直接给出回复",

@@ -271,6 +271,7 @@ export type EntryRow = {
   change?: RunChange;
   /// Inline project-creation proposal (entries.proposal): never triggers pending_cards. Absent on every other entry.
   proposal?: ProjectProposal;
+  suggestion?: string;
 };
 
 /// How a session runs, as a notice of its change says it: its runtime, model, effort, speed, account (`profile`, its
@@ -389,7 +390,7 @@ export type NewMessage = {
   thread: number; ts: string; authorKind: AuthorKind; author: string; text: string; attachments?: Attachment[];
   quotes?: Quote[]; declared?: string | null; client?: string | null; profile?: string | null; runtime?: string | null; card?: Json | null;
   options?: Json | null; at?: number | null; letter?: Letter;
-  agentIdentity?: Json; change?: RunChange; proposal?: ProjectProposal;
+  agentIdentity?: Json; change?: RunChange; proposal?: ProjectProposal; suggestion?: string;
 };
 
 export const newMessage = (thread: number, ts: string, authorKind: AuthorKind, author: string, text: string): NewMessage => ({
@@ -690,6 +691,7 @@ export function entryColumns(e: EntryRow): Json {
     card: e.card === undefined ? null : JSON.stringify(e.card), at: e.at,
     agent_identity: e.agentIdentity === undefined ? null : JSON.stringify(e.agentIdentity), letter: e.letter === undefined ? null : JSON.stringify(e.letter),
     change: e.change === undefined ? null : JSON.stringify(e.change),
+    prompt_suggestion: e.suggestion ?? null,
     proposal: e.proposal === undefined ? null : JSON.stringify(e.proposal),
   };
 }
@@ -703,6 +705,7 @@ export function toEntry(r: Json): EntryRow {
     target: r.target, ts: r.ts, authorKind: authorKind(r.author_kind), author: r.author, text: r.text,
     attachments: fromJsonList(r.attachments, attachment), quotes: fromJsonList(r.quotes, quote), declared: r.declared,
     client: r.client, profile: r.profile, runtime: r.runtime ?? null, options: parsed(r.options), card: parsed(r.card), at: r.at,
+    ...(typeof r.prompt_suggestion === "string" ? { suggestion: r.prompt_suggestion } : {}),
     ...withLetter(r.letter), ...withChange(r.change), ...withProposal(r.proposal),
   };
 }

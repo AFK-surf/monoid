@@ -37,7 +37,7 @@ import { remoteTools } from "../src/tools/remote.ts";
 import type { Remote } from "../src/jobs/remote.ts";
 import { defaultPolicy } from "../src/sessions/archive-policy.ts";
 import { hubConfig } from "../src/sessions/config.ts";
-import { Rig, matches, message, reply, say, settle } from "./hub-fakes.ts";
+import { FakeDriver, Rig, matches, message, reply, say, settle } from "./hub-fakes.ts";
 
 type Json = any;
 
@@ -213,6 +213,29 @@ test("chat_post and chat_history need an explicit thread of this session", async
 });
 
 const web = (createdBy = "ada@x.com") => ({ runtime: "claude" as const, createdBy });
+
+for (const runtime of ["codex", "claude", "agy"] as const) {
+  test(runtime + " chat replies keep a next prompt separate from the message", async (t) => {
+    const r = new Rig();
+    t.after(() => r.close());
+    if (runtime === "agy") {
+      await r.hub.shutdown();
+      r.edit((raw) => raw.profiles.push({ id: "ag", runtime, home: "homes/ag", access: { kind: "subscription" }, models: ["gemini-4-neon"] }));
+      r.hub = r.newHub({ chats: () => undefined, drivers: [new FakeDriver(runtime)] });
+    }
+    const [key, thread] = await newSession(r.hub, { ...web(), runtime });
+    sayIn(r.hub, thread.id, "ada@x.com", "check the list");
+    await settle();
+    const to = "CHAT/" + thread.threadTs;
+    for (const suggestion of ["  Show the list  ", "two\nlines", "x".repeat(161)]) {
+      await r.call(key, "chat_post", { to, text: "Checked.", suggestion });
+      const { n } = r.said(thread.id).at(-1)!;
+      const [entry] = r.store.entriesBetween(thread.id, n, n);
+      assert.equal(entry?.text, "Checked.");
+      assert.equal(entry?.suggestion, suggestion.startsWith("  ") ? "Show the list" : undefined);
+    }
+  });
+}
 
 test("a post carries a card, kept with it and checked", async () => {
   const r = new Rig();

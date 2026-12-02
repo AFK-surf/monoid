@@ -285,6 +285,9 @@ pub fn keymap_of(prefs : Json?, window_id? : Int) -> @view.Keymap {
   bindings.push({ keys: [stroke(@ui.key_code_enter, @ui.mod_shift_key)], action: "find.prev", when: In("Find") })
   // (what a field offers as it is typed in, where it is open: sf's offers_node.mbt)
   bindings.append(@sf.offers_bindings())
+  for key in [@ui.key_tab, @ui.key_code_right] {
+    bindings.push({ keys: [{ code: key, mods: 0 }], action: "composer.acceptSuggestion", when: In("PromptSuggestion") })
+  }
   // (↓ ↑ Enter Escape in a combobox, with the cursor in its field too: a long pick's search, 前往文件夹; mbui's
   // @headless.combobox_keys, sf's combobox_bindings)
   bindings.append(@sf.combobox_bindings())

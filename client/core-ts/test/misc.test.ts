@@ -36,6 +36,13 @@ test("edits_merge_into_their_messages", () => {
   assert.deepEqual((merge(entries.slice(2)) as J[]).map((m) => m.seq), [4, 6]);
 });
 
+test("a follow-up prompt belongs to the original agent reply", () => {
+  const reply = { ...message(1, "Done."), authorKind: "agent", suggestion: "Show me the changes." };
+  assert.equal(merge([reply])[0]!.suggestion, reply.suggestion);
+  assert.equal(merge([reply, change(2, "edit", 1, "Revised.")])[0]!.suggestion, undefined);
+  assert.equal(merge([{ ...reply, authorKind: "person" }])[0]!.suggestion, undefined);
+});
+
 test("a_block_post_keeps_its_options", () => {
   const asked = { ...message(1, "选哪个？"), options: [{ label: "A" }] };
   const merged = merge([asked, message(2, "A")]) as J[];

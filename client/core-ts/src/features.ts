@@ -24,6 +24,7 @@ export interface FeatureSpec {
 export const FEATURES = {
   board: { stage: "experimental" },
   selectionIntent: { stage: "experimental" },
+  promptSuggestions: { stage: "experimental" },
   cmdQuote: { stage: "experimental" },
   terminal: { stage: "beta", station: true },
   projects: { stage: "beta", station: true },

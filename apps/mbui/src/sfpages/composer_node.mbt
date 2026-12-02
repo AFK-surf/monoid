@@ -913,6 +913,39 @@ fn composer_box_node(
       None => head().map(fn(h) { h.moving is Some(_) }).unwrap_or(false)
     }
   }
+  let accepted = @signals.signal("", same=fn(a, b) { a == b })
+  let suggestion = fn() -> (String, String)? {
+    guard spec.chat && !src.read_only && !locked() else { return None }
+    let prefs = src.topic("prefs", {}).get().value
+    guard @settings.feature_from(prefs, "promptSuggestions") &&
+      head() is Some(h) && !h.archived &&
+      w.files.get().is_empty() && w.quotes.get().is_empty() && !w.field.composing() else { return None }
+    let last = match @sfbase.chat_messages(src, r) {
+      Some(messages) => messages.keys().last().bind(fn(key) { messages.raw(key) })
+      None =>
+        match field(src.topic("chat", @sfbase.chat_params(r)).get().value, "messages") {
+          Some(Array(items)) => items.last()
+          _ => None
+        }
+    }
+    guard text(last, "authorKind") == "agent" && text(last, "outgoing") == "" else { return None }
+    let key = text(last, "ts")
+    guard key != "" && accepted.get() != key else { return None }
+    let prompt = text(last, "suggestion")
+    let draft = w.text.get()
+    guard prompt != "" && prompt != draft && prompt.has_prefix(draft) && !draft.has_prefix("/") &&
+      !draft.has_prefix("@") else { return None }
+    let (a, b) = w.field.selection()
+    guard a == draft.length() && b == a else { return None }
+    Some((key, prompt))
+  }
+  let accept_suggestion = fn() -> Bool {
+    guard suggestion() is Some((key, prompt)) else { return false }
+    accepted.set(key)
+    @sfbase.writing_set_text(src, w.key, prompt, caret=prompt.length())
+    w.field.focus()
+    true
+  }
   // (what send does: a chat's into it; a new chat's its own)
   let send = fn(w : Writing) {
     match own {
@@ -1208,6 +1241,16 @@ fn composer_box_node(
       }
     }
   })
+  if spec.chat {
+    foot.show(fn() { suggestion() is Some(_) }, at_once=true, fn(row) {
+      row.width(By(fn() { Some(width()) }))
+      .lines_up(Is(Some(Start)))
+      .margin(Is((0.0, 0.0, 0.0, 4.0))) |> ignore
+      let label = fn() { suggestion().map(fn(s) { s.1 }).unwrap_or("") }
+      @sf.button_node(row, label, fn() { accept_suggestion() |> ignore }, tone=Plain)
+      .max_width(By(fn() { Some(width()) })).clips(Is(true)) |> ignore
+    })
+  }
   foot.box(fn(box) {
     // (a capsule as wide as the box less its place's capsule_in either side, its margin's (below): centred in the
     // foot, concentric with the corner it is in)
@@ -1815,7 +1858,7 @@ fn composer_box_node(
               @view.transition(opened)
             }
           }
-        }, regrow, placeholder?=chat_placeholder, status_hint~, locked~, no_files~, on_skill_edit=mount_skills, on_focus_wait_done=fn() {
+        }, regrow, placeholder?=chat_placeholder, status_hint~, locked~, no_files~, accept_suggestion~, on_skill_edit=mount_skills, on_focus_wait_done=fn() {
           if !w.field.focused() && !@signals.untracked(multiline) {
             morph.put(0.0)
           }
@@ -2143,6 +2186,7 @@ fn composer_field_node(
   status_hint? : () -> Bool = fn() { false },
   locked? : () -> Bool = fn() { false },
   no_files? : () -> Bool = fn() { false },
+  accept_suggestion? : () -> Bool = fn() { false },
   on_skill_edit? : () -> Unit = fn() {  },
   on_focus_wait_done? : () -> Unit = fn() {  },
 ) -> Unit {
@@ -2349,6 +2393,11 @@ fn composer_field_node(
     },
     at_start=false,
   )
+  if spec.chat {
+    words.key_context("PromptSuggestion")
+    .on_action("composer.acceptSuggestion", fn(_) { w.field.focused() && accept_suggestion() })
+    |> ignore
+  }
   typed.grow(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
   // nothing typed in a chat's: ↑ ↓ the chat above or below, as the list shows them now, before the field sees it
   typed.on_key(fn(k) {

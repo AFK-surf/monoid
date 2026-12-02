@@ -63,11 +63,13 @@ function mergeNow(entries: unknown[], source?: (seq: number, entry: object) => v
       // Its card restated by its author (a vault request's outcome): the card alone when the words are the same.
       if (isObject(edit.card)) {
         out.card = edit.card;
+        delete out.suggestion;
         if ((edit.text ?? "") === out.text) continue;
       }
       const text = edit.text === undefined ? "" : edit.text;
       const textChanged = text !== out.text;
       if (textChanged) {
+        delete out.suggestion;
         heard.push(edit);
         source?.(n, edit);
       }
@@ -110,6 +112,7 @@ function messageOf(n: number, entry: Record<string, unknown>): Record<string, un
   if (typeof entry.runtime === "string") message.runtime = entry.runtime;
   if (Array.isArray(entry.options) && entry.options.length > 0) message.options = entry.options;
   if (isObject(entry.card)) message.card = entry.card;
+  if (entry.authorKind === "agent" && typeof entry.suggestion === "string") message.suggestion = entry.suggestion;
   // Silent inline project-creation proposal (entries.proposal merged with proposal_outcomes).
   if (isObject(entry.proposal)) message.proposal = entry.proposal;
   // What two chats' agents wrote each other (views.ts isLetter): which way, and the other chat.

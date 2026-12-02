@@ -254,6 +254,7 @@ pub fn rich_chat(older : Int) -> Json {
     }),
     msg(11, "agent", claude, "做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。", "5 分钟前", {
       "ending": "all_done",
+      "suggestion": "给我看看更新后的截图",
     }),
   ]
   let all = early + messages

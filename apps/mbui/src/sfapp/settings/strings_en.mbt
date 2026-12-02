@@ -1635,6 +1635,8 @@ let en : Map[String, String] = {
   "web-pages.experimental.board.title": "Board view for chats",
   "web-pages.experimental.cmdQuote.description": "Hold ⌘ (Ctrl on Windows/Linux) and hover over message text to highlight and underline a sentence, then click to quote it into the composer",
   "web-pages.experimental.cmdQuote.title": "Hold ⌘/Ctrl to highlight & quote text",
+  "web-pages.experimental.promptSuggestions.description": "Show a suggested follow-up above the chat input. Tap it or press Tab or → to edit it before sending.",
+  "web-pages.experimental.promptSuggestions.title": "Next prompt suggestions",
   "web-pages.experimental.enabledCount": "{n} on",
   "web-pages.experimental.lead": "Features still being completed or explored, off by default on this device alone; turn any off to switch right back.",
   "web-pages.experimental.selectionIntent.description": "Show a “Poke” button beside Quote when selecting text in a chat; a lightweight model reads context and replies directly",
