@@ -572,12 +572,11 @@ pub fn prepare_session_chat_scope(data : String, session_key : String) -> Result
       Some(sr) => match sr.get("complete") { Some(Num(d, _)) => d.to_int() == 1; _ => false }
       None => false
     }
-    let cc_complete = match t.first("SELECT complete FROM cc_sessions WHERE session=?1", [sk])? {
-      Some(cr) => match cr.get("complete") { Some(Num(d, _)) => d.to_int() == 1; _ => false }
-      None => false
+    let cc_ok = match builders_requested::cc_ready(t, sk) {
+      Ok(v) => v
+      Err(_) => false
     }
-    let cc_clean = t.first("SELECT 1 FROM cc_session_dirty WHERE session=?1 LIMIT 1", [sk])?.is_none()
-    if !sc_ready || !cc_complete || !cc_clean {
+    if !sc_ready || !cc_ok {
       return Err(sql_db::SqlError::{ code: 1, message: "session chat is still being prepared" })
     }
     let row = t.first(

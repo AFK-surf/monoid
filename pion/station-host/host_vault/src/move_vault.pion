@@ -27,10 +27,6 @@ pub fn move_vault_key(ws : String, owner : String) -> String {
   ws + nul.to_string() + owner
 }
 
-fn item_ver_key(vid : String, iid : String) -> String {
-  move_vault_key(vid, iid)
-}
-
 // Wraps an already-open transaction `t` as a `station_vault::VaultDbPort` so `VaultStore::forget_vault`
 // executes all four table deletes inside the caller's atomic SQLite transaction.
 fn in_tx_vault_port(t : sql_db::Db) -> station_vault::VaultDbPort {
@@ -107,28 +103,10 @@ fn json_pair_list(j : base_codec::Json, key : String) -> Array[(String, String)]
   out
 }
 
-fn json_ver_map(j : base_codec::Json, key : String) -> Map[String, Int64] {
-  let out : Map[String, Int64] = Map::new()
-  match base_codec::json_get(j, key) {
-    Some(Obj(fs)) => {
-      for kv in fs {
-        match kv.1 {
-          Num(d, _) => out.set(kv.0, d.to_int64())
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  out
-}
-
 fn encode_put_record(
   plain : Array[String],
   vaults : Array[String],
   items : Array[(String, String)],
-  plain_vers : Map[String, Int64],
-  item_vers : Map[String, Int64],
 ) -> base_codec::Json {
   let pa : Array[base_codec::Json] = []
   for s in plain { pa.push(text(s)) }
@@ -136,20 +114,10 @@ fn encode_put_record(
   for s in vaults { va.push(text(s)) }
   let ia : Array[base_codec::Json] = []
   for p in items { ia.push(base_codec::json_arr([text(p.0), text(p.1)])) }
-  let pv_fields : Array[(String, base_codec::Json)] = []
-  for k in plain_vers.keys() {
-    match plain_vers.get(k) { Some(v) => pv_fields.push((k, base_codec::json_int64(v))); None => () }
-  }
-  let iv_fields : Array[(String, base_codec::Json)] = []
-  for k in item_vers.keys() {
-    match item_vers.get(k) { Some(v) => iv_fields.push((k, base_codec::json_int64(v))); None => () }
-  }
   base_codec::json_obj([
     ("plain", base_codec::json_arr(pa)),
     ("vaults", base_codec::json_arr(va)),
     ("items", base_codec::json_arr(ia)),
-    ("plainVersions", base_codec::json_obj(pv_fields)),
-    ("itemVersions", base_codec::json_obj(iv_fields)),
   ])
 }
 
@@ -220,8 +188,6 @@ fn move_vault_put_locked(data : String, eff_ws : String, owner : String, key : S
     let put_plain = json_str_list(existing, "plain")
     let put_vaults = json_str_list(existing, "vaults")
     let put_items = json_pair_list(existing, "items")
-    let plain_vers = json_ver_map(existing, "plainVersions")
-    let item_vers = json_ver_map(existing, "itemVersions")
 
     match base_codec::json_get(body, "plain") {
       Some(Arr(ps)) => {
@@ -237,18 +203,10 @@ fn move_vault_put_locked(data : String, eff_ws : String, owner : String, key : S
           let should_write = match had {
             None => {
               if !put_plain.contains(id) { put_plain.push(id) }
-              plain_vers.set(id, ver)
               true
             }
             Some(r) => match r.get("version") {
-              Some(Num(d, _)) => {
-                if d.to_int64() < ver {
-                  if put_plain.contains(id) { plain_vers.set(id, ver) }
-                  true
-                } else {
-                  false
-                }
-              }
+              Some(Num(d, _)) => d.to_int64() < ver
               _ => true
             }
           }
@@ -304,19 +262,10 @@ fn move_vault_put_locked(data : String, eff_ws : String, owner : String, key : S
                       let mut has_pair = false
                       for p in put_items { if p.0 == vid && p.1 == iid { has_pair = true; break } }
                       if !has_pair { put_items.push((vid, iid)) }
-                      item_vers.set(item_ver_key(vid, iid), iver)
                       true
                     }
                     Some(r) => match r.get("version") {
-                      Some(Num(d, _)) => {
-                        if d.to_int64() < iver {
-                          let ik = item_ver_key(vid, iid)
-                          if item_vers.contains(ik) { item_vers.set(ik, iver) }
-                          true
-                        } else {
-                          false
-                        }
-                      }
+                      Some(Num(d, _)) => d.to_int64() < iver
                       _ => true
                     }
                   }
@@ -335,9 +284,8 @@ fn move_vault_put_locked(data : String, eff_ws : String, owner : String, key : S
       }
       _ => ()
     }
-    // Write `move/vaults.json` write-ahead BEFORE SQLite COMMIT: if JSON write fails, SQLite rolls back;
-    // if process crashes after JSON write before COMMIT, `back` safely sees the JSON entry.
-    base_codec::json_obj_set(entries, key, encode_put_record(put_plain, put_vaults, put_items, plain_vers, item_vers))
+    // Write `move/vaults.json` write-ahead BEFORE SQLite COMMIT (1:1 Node `{plain, vaults, items}` contract).
+    base_codec::json_obj_set(entries, key, encode_put_record(put_plain, put_vaults, put_items))
     match save_move_vaults(data, entries) {
       Ok(_) => Ok(())
       Err(e) => Err(sql_db::SqlError::{ code: 1, message: e })
@@ -379,8 +327,6 @@ fn move_vault_back_locked(data : String, eff_ws : String, key : String) -> Resul
   let put_plain = json_str_list(rec, "plain")
   let put_vaults = json_str_list(rec, "vaults")
   let put_items = json_pair_list(rec, "items")
-  let plain_vers = json_ver_map(rec, "plainVersions")
-  let item_vers = json_ver_map(rec, "itemVersions")
 
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
@@ -392,24 +338,10 @@ fn move_vault_back_locked(data : String, eff_ws : String, key : String) -> Resul
   }
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     for id in put_plain {
-      match plain_vers.get(id) {
-        Some(v) => {
-          let _ = t.run("DELETE FROM vault_plain WHERE ws=?1 AND id=?2 AND version=?3", [text(eff_ws), text(id), base_codec::json_int64(v)])?
-        }
-        None => {
-          let _ = t.run("DELETE FROM vault_plain WHERE ws=?1 AND id=?2", [text(eff_ws), text(id)])?
-        }
-      }
+      let _ = t.run("DELETE FROM vault_plain WHERE ws=?1 AND id=?2", [text(eff_ws), text(id)])?
     }
     for p in put_items {
-      match item_vers.get(item_ver_key(p.0, p.1)) {
-        Some(v) => {
-          let _ = t.run("DELETE FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3 AND version=?4", [text(eff_ws), text(p.0), text(p.1), base_codec::json_int64(v)])?
-        }
-        None => {
-          let _ = t.run("DELETE FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3", [text(eff_ws), text(p.0), text(p.1)])?
-        }
-      }
+      let _ = t.run("DELETE FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3", [text(eff_ws), text(p.0), text(p.1)])?
     }
     if put_vaults.length() > 0 {
       let vstore = match station_vault::VaultStore::new_with_port(in_tx_vault_port(t)) {

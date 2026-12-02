@@ -378,10 +378,19 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
     active: active, box: req_box, data: d1, port: 0, archived: [], borrow: Borrowing::new(None),
   }
 
+  // P1-2: Unreachable runner socket while runner PID is verified alive MUST return Err and KEEP tracking in owner.left!
+  let unreach_res = apply_rig_downgrade_in_actor(db, jobs, owner, d1, ["ws-a"], "ws-a", false, "{\"ws-a\":\"" + person + "\"}", warm_wait_ms=20L)
+  debug_assert(unreach_res.is_err(), "P1-2: live runner with unreachable socket returns retryable error")
+  debug_assert(owner.left.contains(long_rid), "P1-2: live runner stays tracked in owner.left when socket unreachable")
+  // Once the external runner actually exits, tracking entry is cleaned on retry (still blocked by unexited warm_joined -> P1-5).
+  let _ = station_sys::proc_kill(rpid, station_sys::SIG_KILL, true)
+  let _ = waitpid(rpid, ptr_null(), 0)
+
   // P1-5: Timeout waiting on warm runner MUST preserve tracking entry in owner.warm for retry!
   let timeout_res = apply_rig_downgrade_in_actor(db, jobs, owner, d1, ["ws-a"], "ws-a", false, "{\"ws-a\":\"" + person + "\"}", warm_wait_ms=20L)
   debug_assert(timeout_res.is_err(), "P1-5: unexited warm runner returns retryable error")
   debug_assert(owner.warm.contains("s-home"), "P1-5: warm runner stays tracked in owner.warm after timeout")
+  debug_assert(!owner.left.contains(long_rid), "P1-2/P1-4: exited long_key runner cleaned via canonical runner_id")
   // Now runner finishes exiting -> retry succeeds and removes it from owner.warm!
   let _ = warm_joined.send(true)
 
@@ -442,28 +451,38 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(d1)
 
-  // P1-3 socket-first protocol: MUST send signal(KILL, group=true) BEFORE done, and return Err on exit timeout!
+  // P1-3 socket-first protocol: MUST send signal(KILL, group=true) BEFORE done, return Err on exit timeout,
+  // and call close_fn() EXACTLY ONCE in both success and timeout/error branches (zero double-close)!
   let sent_cmds : Array[String] = []
+  let mut close_ok = 0
   let ok_sock = close_runner_via_socket_with(
     fn(line : String) -> Bool { sent_cmds.push(line); true },
+    fn() -> Unit { close_ok = close_ok + 1 },
     fn() -> Result[Unit, String] { Ok(()) },
   )
-  debug_assert(ok_sock.is_ok() && sent_cmds.length() == 2, "P1-3: socket close sent 2 commands")
+  debug_assert(ok_sock.is_ok() && sent_cmds.length() == 2 && close_ok == 1, "P1-3: socket close sent 2 commands and closed fd exactly once")
   debug_assert(sent_cmds[0].contains("\"op\":\"signal\"") && sent_cmds[0].contains("\"KILL\"") && sent_cmds[0].contains("\"group\":true"), "P1-3: first command kills agent process group")
   debug_assert(sent_cmds[1].contains("\"op\":\"done\""), "P1-3: second command sends done")
+  let mut close_err = 0
   let err_sock = close_runner_via_socket_with(
     fn(_line : String) -> Bool { true },
+    fn() -> Unit { close_err = close_err + 1 },
     fn() -> Result[Unit, String] { Err("exit timed out") },
   )
-  debug_assert(err_sock.is_err(), "P1-3: exit wait timeout returns Err and blocks downgrade")
+  debug_assert(err_sock.is_err() && close_err == 1, "P1-3: exit wait timeout returns Err and closed fd exactly once (no double-close)")
 
-  // (4) P1-3 + P1-6 + P2-3: step_rig_watch does NOT advance last_cloud on WriteFailed, retries with backoff,
-  // keeps triggering when workspace B arrives in rig_due while A was being processed, and does 0 has_due calls when idle!
-  let rw = RigWatchState::{ checked_initial: false, last_cloud: "v1", pending_rig_due: false, retry_at: 0L, backoff_ms: 500L }
+  // (4) P1-3 + P1-4 + P1-6 + P2-3: step_rig_watch snapshot consistency on NoChange, backoff on WriteFailed,
+  // re-trigger on concurrent B arrival, and 0 has_due calls when idle!
+  let rw = RigWatchState::{ checked_initial: false, last_cloud: "v0", pending_rig_due: false, retry_at: 0L, backoff_ms: 500L }
+  // P1-4: Initial check inspects "v0-no-due" -> NoChange while disk already moved to "v1-has-due"!
+  // last_cloud MUST be set to "v0-no-due" (the inspected snapshot), NOT "v1-has-due", so next tick catches "v1-has-due"!
+  let (y0, c0) = step_rig_watch(rw, 900L, true, "v0-no-due", fn() -> Bool { false }, fn(_s : String) -> RigApplyOutcome { RigApplyOutcome::NoChange }, fn() -> String { "v1-has-due" })
+  debug_assert(!y0 && !c0 && rw.checked_initial && rw.last_cloud == "v0-no-due", "P1-4: NoChange records only the inspected cloud snapshot")
+
   let mut attempts = 0
   let mut ws_b_pending = false
   let mut has_due_calls = 0
-  let apply_flaky = fn() -> RigApplyOutcome {
+  let apply_flaky = fn(_snap : String) -> RigApplyOutcome {
     attempts = attempts + 1
     if attempts == 1 {
       RigApplyOutcome::WriteFailed
@@ -477,14 +496,14 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
     }
   }
   let has_due = fn() -> Bool { has_due_calls = has_due_calls + 1; ws_b_pending }
-  let (y1, c1) = step_rig_watch(rw, 1000L, true, "v2", has_due, apply_flaky, fn() -> String { "v2-with-B" })
-  debug_assert(!y1 && !c1 && !rw.checked_initial && rw.last_cloud == "v1" && rw.retry_at == 1500L && attempts == 1, "P1-3: WriteFailed preserves pending state & last_cloud")
+  let (y1, c1) = step_rig_watch(rw, 1000L, true, "v1-has-due", has_due, apply_flaky, fn() -> String { "v2-with-B" })
+  debug_assert(!y1 && !c1 && rw.last_cloud == "v0-no-due" && rw.retry_at == 1500L && attempts == 1, "P1-4/P1-3: caught concurrent v1-has-due and WriteFailed preserved last_cloud")
   // Before backoff expires -> no retry yet
-  let (y2, c2) = step_rig_watch(rw, 1200L, true, "v2", has_due, apply_flaky, fn() -> String { "v2-with-B" })
+  let (y2, c2) = step_rig_watch(rw, 1200L, true, "v1-has-due", has_due, apply_flaky, fn() -> String { "v2-with-B" })
   debug_assert(!y2 && !c2 && attempts == 1, "P1-3: respects backoff before retry_at")
   // At retry_at -> retries A and succeeds (now last_cloud == "v2-with-B", and ws_b_pending == true!)
-  let (y3, c3) = step_rig_watch(rw, 1500L, true, "v2", has_due, apply_flaky, fn() -> String { "v2-with-B" })
-  debug_assert(!y3 && c3 && rw.checked_initial && rw.last_cloud == "v2-with-B" && rw.retry_at == 0L && attempts == 2, "P1-3: backoff retry succeeds for A")
+  let (y3, c3) = step_rig_watch(rw, 1500L, true, "v1-has-due", has_due, apply_flaky, fn() -> String { "v2-with-B" })
+  debug_assert(!y3 && c3 && rw.last_cloud == "v2-with-B" && rw.retry_at == 0L && attempts == 2, "P1-3: backoff retry succeeds for A")
   // P1-6: Even though cloud_now == rw.last_cloud ("v2-with-B"), pending_rig_due is true for B so next tick MUST process B!
   let (y4, c4) = step_rig_watch(rw, 1650L, true, "v2-with-B", has_due, apply_flaky, fn() -> String { "v2-clean" })
   debug_assert(!y4 && c4 && !ws_b_pending && !rw.pending_rig_due && rw.last_cloud == "v2-clean" && attempts == 3, "P1-6: pending rig_due B still triggered even when file matched last_cloud")
@@ -539,9 +558,9 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
     ])),
   ])
   debug_assert(host_vault::move_vault_put_local(dir, "w1", put_req).is_ok(), "move_vault_put ok")
-  // P1-1: Bidirectional Pion -> Node compatibility: `put` mirrors Node-format `ws\u0000owner` entry to `move/vaults.json`!
+  // P1-1: Strict 1:1 Node `{plain, vaults, items}` contract (no Pion-only plainVersions/itemVersions fields)
   let mf_after_put = match station_sys::read_file_strict(dir + "/move/vaults.json") { Ok(b) => b.to_string(); Err(_) => "" }
-  debug_assert(mf_after_put.contains("p-new") && mf_after_put.contains("v1"), "P1-1: Pion put mirrored Node-compatible move/vaults.json")
+  debug_assert(mf_after_put.contains("p-new") && mf_after_put.contains("v1") && !mf_after_put.contains("plainVersions") && !mf_after_put.contains("itemVersions"), "P1-1: pure Node move/vaults.json contract")
 
   let db1 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let del_body = match db1.first("SELECT body FROM vault_plain WHERE ws='w1' AND id='p-del'", []) {
@@ -573,7 +592,7 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
   let c_j = cnt("SELECT COUNT(*) AS c FROM vault_joins WHERE ws='w1' AND vault='v1'")
   debug_assert(c_v == 0 && c_i == 0 && c_a == 0 && c_j == 0, "P1-6: forgetVault cleared all 4 tables (0,0,0,0)")
 
-  // (3) Single-source-of-truth `move/vaults.json` full boundary matrix:
+  // (3) Single-source-of-truth `move/vaults.json` (1:1 Node contract):
   // (3a) Pion `put` -> Node `back` (clears JSON) -> write v2 -> Pion `back`: missing key is no-op, v2 100% preserved!
   debug_assert(db2.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-new','alice@example.com',2,'{\"name\":\"v2-keep\"}')", []).is_ok(), "write v2 after Node back")
   db2.close()
@@ -585,18 +604,7 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
   }
   debug_assert(v2_a == 2, "P1-1: Pion back after Node back preserved v2")
 
-  // (3b) Crash after SQLite COMMIT before JSON cleanup -> v2 written -> retry `back` with version guard (`plainVersions: {"p-new": 1}`) preserves v2 and cleans JSON!
-  let stale_v1_json = "{\"w1\\u0000alice@example.com\":{\"plain\":[\"p-new\"],\"vaults\":[],\"items\":[],\"plainVersions\":{\"p-new\":1},\"itemVersions\":{}}}"
-  let _ = station_sys::write_file_atomic(dir + "/move/vaults.json", stale_v1_json.to_bytes())
-  debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "retry back after post-commit crash ok")
-  let v2_b = match db3.first("SELECT version FROM vault_plain WHERE ws='w1' AND id='p-new'", []) {
-    Ok(Some(r)) => match r.get("version") { Some(Num(d, _)) => d.to_int(); _ => 0 }
-    _ => 0
-  }
-  let mf_cleaned = match station_sys::read_file_strict(dir + "/move/vaults.json") { Ok(b) => b.to_string(); Err(_) => "" }
-  debug_assert(v2_b == 2 && !mf_cleaned.contains("p-new"), "P1-2: version guard preserved v2 on crash retry and cleaned move/vaults.json")
-
-  // (3c) Two consecutive legacy Node move-in + rollback rounds with the exact same ID `p-dup`: BOTH delete `p-dup`!
+  // (3b) Two consecutive Node move-in + rollback rounds with the exact same ID `p-dup`: BOTH delete `p-dup`!
   let dup_body = "{\"plain\":[\"p-dup\"],\"vaults\":[],\"items\":[]}"
   let mut round = 0
   while round < 2 {
@@ -607,16 +615,16 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
       Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }
       _ => -1
     }
-    debug_assert(dup_cnt == 0, "P1-2: both legitimate Node move rounds rolled back p-dup cleanly")
+    debug_assert(dup_cnt == 0, "P1-1: both Node move rounds rolled back p-dup cleanly")
     round = round + 1
   }
 
-  // (3d) JSON rewrite failure on `back` MUST return Err (never swallow error!)
+  // (3c) JSON rewrite failure on `back` MUST return Err (never swallow error!)
   let _ = station_sys::write_file_atomic(dir + "/move/vaults.json", ("{\"w1\\u0000alice@example.com\":" + dup_body + "}").to_bytes())
   let _ = chmod((dir + "/move").as_cstr(), 365) // 0555 read-only dir
   let ro_back = host_vault::move_vault_back_local(dir, "w1", back_req)
   let _ = chmod((dir + "/move").as_cstr(), 493) // 0755 restore
-  debug_assert(ro_back.is_err(), "P1-2: move/vaults.json rewrite failure returns Err instead of swallowing")
+  debug_assert(ro_back.is_err(), "P1-1: move/vaults.json rewrite failure returns Err instead of swallowing")
   db3.close()
 
   // (4) P1-5: Corrupt legacy move/vaults.json fails closed AND leaves original bytes untouched!

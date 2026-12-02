@@ -392,8 +392,9 @@ struct RigWatchState {
 
 // Single step of rig-due startup & hot-reload watcher (shared by production and unit tests).
 // On `WriteFailed`, NEVER advances `checked_initial` or `last_cloud`, and arms exponential backoff retry.
-// Calls `has_due_fn()` ONLY when `cloud.json` changed or `st.pending_rig_due` was set by a prior step
-// (0 `CloudStore::open` calls/sec when idle!).
+// On `NoChange`, records the EXACT `cloud_now` snapshot that was inspected (never re-reading disk),
+// so a `rig_due` written right after `cloud_now` was read differs from `last_cloud` and triggers next tick.
+// Calls `has_due_fn()` ONLY after `MixedMode` (0 `CloudStore::open` calls/sec when idle!).
 // Returns `(yield_rig_only, emit_overview_change)`.
 fn step_rig_watch(
   st : RigWatchState,
@@ -401,13 +402,13 @@ fn step_rig_watch(
   mcp_ready : Bool,
   cloud_now : String,
   has_due_fn : () -> Bool,
-  apply_fn : () -> RigApplyOutcome,
+  apply_fn : (String) -> RigApplyOutcome,
   read_cloud_fn : () -> String,
 ) -> (Bool, Bool) {
   let retry_due = st.retry_at > 0L && now_ms >= st.retry_at
   let initial_due = !st.checked_initial && mcp_ready && (st.retry_at == 0L || retry_due)
   if initial_due {
-    match apply_fn() {
+    match apply_fn(cloud_now) {
       YieldRigOnly => return (true, false)
       MixedMode => {
         st.checked_initial = true
@@ -421,7 +422,7 @@ fn step_rig_watch(
         st.checked_initial = true
         st.retry_at = 0L
         st.backoff_ms = 500L
-        st.last_cloud = read_cloud_fn()
+        st.last_cloud = cloud_now
         st.pending_rig_due = false
         return (false, false)
       }
@@ -435,7 +436,7 @@ fn step_rig_watch(
   }
   let cloud_changed = cloud_now != st.last_cloud
   if (cloud_changed || st.pending_rig_due) && (st.retry_at == 0L || retry_due) {
-    match apply_fn() {
+    match apply_fn(cloud_now) {
       YieldRigOnly => return (true, false)
       MixedMode => {
         st.retry_at = 0L
@@ -447,7 +448,7 @@ fn step_rig_watch(
       NoChange => {
         st.retry_at = 0L
         st.backoff_ms = 500L
-        st.last_cloud = read_cloud_fn()
+        st.last_cloud = cloud_now
         st.pending_rig_due = false
         return (false, cloud_changed)
       }
@@ -511,7 +512,7 @@ fn run_catalog_and_feed_watcher(
       mcp_ready,
       cloud_now,
       fn() -> Bool { plan_rig_due(data).is_some() },
-      fn() -> RigApplyOutcome { apply_rig_due_via_box(data, box, plane) },
+      fn(snap : String) -> RigApplyOutcome { apply_rig_due_via_box(data, box, plane, cloud_snapshot=Some(snap)) },
       fn() -> String { fs_read(w, data + "/mesh/cloud.json").unwrap_or("") },
     )
     if should_yield {

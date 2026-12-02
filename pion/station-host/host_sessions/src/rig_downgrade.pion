@@ -45,19 +45,24 @@ fn rig_cloud_fs() -> station_cloud::CloudFs {
 
 // Shared socket-termination protocol (1:1 with `runner_socket.pion:108-115`):
 // sends `signal(KILL, group=true)` FIRST so the Rust runner kills the agent process group,
-// then sends `done`, and finally returns `wait_exit_fn()`'s Result (timeout -> Err blocks downgrade).
+// then sends `done`, closes the socket fd in ONE single place, and returns `wait_exit_fn()`'s Result
+// (never double-closes `fd` whether `wait_exit_fn` succeeds or times out).
 fn close_runner_via_socket_with(
   write_fn : (String) -> Bool,
+  close_fn : () -> Unit,
   wait_exit_fn : () -> Result[Unit, String],
 ) -> Result[Unit, String] {
   let kill_line = station_drivers::encode_runner_signal("KILL", true)
   if !write_fn(kill_line) {
+    close_fn()
     return Err("failed to send KILL signal to runner socket")
   }
   let done_line = station_drivers::encode_runner_done()
   if !write_fn(done_line) {
+    close_fn()
     return Err("failed to send done command to runner socket")
   }
+  close_fn()
   wait_exit_fn()
 }
 
@@ -76,9 +81,10 @@ fn wait_pid_exited(pid : Int, timeout_ms : Int64) -> Result[Unit, String] {
   Ok(())
 }
 
-// Gracefully stops a left-over runner: socket-first (`signal(KILL, group=true)` then `done` + bounded exit wait),
-// then fallback OS signal ONLY after verifying OS process start time via `station_drivers::is_runner_live_strict`
-// (preventing PID-reuse mis-kills).
+// Gracefully stops a left-over runner via its runner socket (`signal(KILL, group=true)` then `done` + exit wait).
+// If the socket is unreachable or fails while the runner PID is still strictly verified alive, returns `Err`
+// WITHOUT deleting metadata or falling back to killing only the wrapper PID (which could strand its agent pgid).
+// Cleans metadata only once the runner is confirmed gone (ESRCH or mismatched start-time = stale/reused PID).
 fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
   let info_path = runners + "/" + id + ".json"
   let doc = match station_sys::read_file_strict(info_path) {
@@ -94,50 +100,37 @@ fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
     let s1 = json_int64_field(doc, "startedAt")
     if s1 > 0L { s1 } else { json_int64_field(doc, "started_at") }
   }
-  // 1. Socket-first: kill agent process group via runner socket, then send `done`, and check exit wait Result.
-  if pid > 1 && socket != "" {
-    let fd = host_runner_connect(socket.as_cstr(), pid)
-    if fd >= 0 {
-      let sock_res = close_runner_via_socket_with(
-        fn(line : String) -> Bool {
-          host_runner_write(fd, line.as_cstr(), line.to_bytes().length().to_int64()) >= 0
-        },
-        fn() -> Result[Unit, String] {
-          let eh = host_runner_exit_handle(fd)
-          let _ = close(fd)
-          host_runner_wait_exit(eh)
-          wait_pid_exited(pid, 3000L)
-        },
-      )
-      match sock_res {
-        Ok(_) => {
-          let _ = unlink(info_path.as_cstr())
-          let _ = unlink((runners + "/" + id + ".sock").as_cstr())
-          return Ok(())
-        }
-        Err(e) => {
-          let _ = close(fd)
-          // Fall through only if we can strictly verify start-time for fallback OS kill; else propagate Err!
-          if started_at <= 0L { return Err(e) }
-        }
+  if pid > 1 {
+    if socket != "" {
+      let fd = host_runner_connect(socket.as_cstr(), pid)
+      if fd >= 0 {
+        let eh = host_runner_exit_handle(fd)
+        // Single-place close: `close(fd)` runs exactly once inside `close_runner_via_socket_with`.
+        close_runner_via_socket_with(
+          fn(line : String) -> Bool {
+            host_runner_write(fd, line.as_cstr(), line.to_bytes().length().to_int64()) >= 0
+          },
+          fn() -> Unit { let _ = close(fd) },
+          fn() -> Result[Unit, String] {
+            host_runner_wait_exit(eh)
+            wait_pid_exited(pid, 3000L)
+          },
+        )?
+        let _ = unlink(info_path.as_cstr())
+        let _ = unlink((runners + "/" + id + ".sock").as_cstr())
+        return Ok(())
       }
     }
-  }
-  // 2. Fallback OS signal ONLY if strict start-time identity matches (never kill a reused PID)
-  if pid > 1 {
+    // Socket missing or unreachable: check if the runner PID is actually still alive & verified.
     let _ = waitpid(pid, ptr_null(), 1)
     let alive = !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false))
-    if alive && started_at > 0L {
+    if alive {
       let rinfo = station_drivers::RunnerInfo::{
         id: id, runner_pid: pid, pid: pid, pgid: pid, started_at: started_at,
         program: "", args: [], socket: socket, keeps: false, pty: false, cwd: None,
       }
-      if station_drivers::is_runner_live_strict(rinfo, true, station_sys::proc_start_time_ms(pid)) {
-        let _ = station_sys::proc_kill(pid, station_sys::SIG_TERM, false)
-        if wait_pid_exited(pid, 3000L).is_err() {
-          let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false)
-          wait_pid_exited(pid, 500L)?
-        }
+      if started_at > 0L && station_drivers::is_runner_live_strict(rinfo, true, station_sys::proc_start_time_ms(pid)) {
+        return Err("runner socket unreachable while runner pid " + pid.to_string() + " is still alive")
       }
     }
   }
@@ -443,11 +436,20 @@ fn apply_rig_downgrade_in_actor(
   Ok(())
 }
 
-// Inspects `cloud.json` through `station_cloud::CloudStore` to see which workspaces are due for rig downgrade.
-// Does NOT snapshot `cloud.json` for later overwrite; the final delta commit runs through `CloudStore` AFTER
-// sessions and jobs have stopped.
-fn plan_rig_due(data : String) -> Option[RigDowngradePlan] {
-  let store = station_cloud::CloudStore::open(data, rig_cloud_fs())
+// Inspects an in-memory `cloud.json` snapshot string through `station_cloud::CloudStore` (no second disk read).
+fn plan_rig_due_from_raw(raw : String) -> Option[RigDowngradePlan] {
+  if raw == "" { return None }
+  let mem_fs = station_cloud::CloudFs::{
+    read_text: fn(p : String) -> Result[Option[String], String] {
+      if p.ends_with("/mesh/cloud.json") { Ok(Some(raw)) } else { Ok(None) }
+    },
+    write_private_text: fn(_p : String, _c : String) -> Result[Unit, String] { Err("read-only") },
+    remove_file: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    rename_file: fn(_s : String, _d : String) -> Result[Unit, String] { Err("read-only") },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(p : String) -> Bool { p.ends_with("/mesh/cloud.json") },
+  }
+  let store = station_cloud::CloudStore::open("/mem", mem_fs)
   let st = match store.state {
     Some(s) => s
     None => return None
@@ -481,14 +483,22 @@ fn plan_rig_due(data : String) -> Option[RigDowngradePlan] {
   })
 }
 
+fn plan_rig_due(data : String) -> Option[RigDowngradePlan] {
+  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+    Ok(b) => plan_rig_due_from_raw(b.to_string())
+    Err(_) => None
+  }
+}
+
 fn apply_rig_due_with_hooks(
   data : String,
   before_commit : (RigDowngradePlan) -> Result[Unit, String],
   commit_cloud : (Array[String]) -> Result[Bool, String],
+  cloud_snapshot : Option[String] = None,
 ) -> RigApplyOutcome {
-  let plan = match plan_rig_due(data) {
-    Some(p) => p
-    None => return RigApplyOutcome::NoChange
+  let plan = match cloud_snapshot {
+    Some(raw) => match plan_rig_due_from_raw(raw) { Some(p) => p; None => return RigApplyOutcome::NoChange }
+    None => match plan_rig_due(data) { Some(p) => p; None => return RigApplyOutcome::NoChange }
   }
   match before_commit(plan) {
     Err(_) => return RigApplyOutcome::WriteFailed
@@ -505,6 +515,7 @@ fn apply_rig_due_via_box(
   data : String,
   box : Option[host_runtime::Mailbox[Request]],
   plane : Option[host_mesh::PlaneInbox],
+  cloud_snapshot : Option[String] = None,
 ) -> RigApplyOutcome {
   apply_rig_due_with_hooks(
     data,
@@ -539,5 +550,6 @@ fn apply_rig_due_via_box(
         }
       }
     },
+    cloud_snapshot=cloud_snapshot,
   )
 }
