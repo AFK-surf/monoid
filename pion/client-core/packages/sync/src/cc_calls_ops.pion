@@ -218,7 +218,13 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
     self.auth.workspace_auth_gen(ws) == gen &&
     !(ws.length() > 0 && self.membership.has_pending_auth_confirm(ws))
   }
+  // (waited on until it is answered: what is brought after everything else yields to it)
+  let waiting = self.status_begin(st, req.method, req.path)
   let finish = fn(ex : effect::Exit[HttpReply], fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.status_end(waiting, match ex {
+      effect::Exit::Succeeded(r) => r.body.length().to_int64()
+      _ => 0L
+    })
     if !still_readable() {
       // (permissions being confirmed again say so; access gone says the gate's error)
       let err = if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) && self.can_read_station(st) {

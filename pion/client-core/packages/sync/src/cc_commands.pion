@@ -472,6 +472,8 @@ pub fn ClientCore::current_safe_mode_view(self : ClientCore) -> views::SafeModeV
 /// The `lock` topic's view of workspace `ws`: its lock as held here (restored on demand, as `held_lock_of`), its
 /// stations, the viewer's role there, and this device. Only the workspace in view keeps pending entries.
 pub fn ClientCore::safe_mode_view_for(self : ClientCore, ws : String) -> views::SafeModeView {
+  // (what is kept beside the person's own lock read as the page is first shown, its failed rows among it: told as read)
+  self.personal_load_shown()
   let station_names : Map[String, String] = Map::new()
   let online_stations : Map[String, Bool] = Map::new()
   let briefs = self.station_briefs_for_scope(ws)
@@ -509,13 +511,16 @@ pub fn ClientCore::safe_mode_view_for(self : ClientCore, ws : String) -> views::
     device_id: self.device_id,
     device_kind: self.device_kind,
     device_sign_key: self.device_sign_key,
-    personal_standing: "",
-    signer_unsaid: false,
+    // (where the workspace's state binds this person to the lock pinned alone, `views/lock.ts` `own`/`off`: elsewhere a
+    // device trusted by the workspace's own lock signs there whatever its person's own lock says)
+    personal_standing: self.personal_standing(),
+    personal_unbound: !self.personal_bound_in(effective),
+    signer_unsaid: self.personal_signer_unsaid_in(effective),
     no_device_answered: false,
     rebound_admins: [],
     station_names: station_names,
     online_stations: online_stations,
-    pending: if primary { self.lock_pending } else { views::LockPendingQueue::new() },
+    pending: self.personal_pending_queue(if primary { self.lock_pending } else { views::LockPendingQueue::new() }),
   }
   views::project_safe_mode(effective, inp, lock_corrupt=corrupt, lang=self.lang, cloud_origin=self.cloud_origin)
 }

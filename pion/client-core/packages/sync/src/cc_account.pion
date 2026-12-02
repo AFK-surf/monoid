@@ -136,6 +136,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.lock_read_pending = false
   self.lock_effective = None
   self.downloads_let_go()
+  self.fill_let_go()
   // (what the account was reading stopped, never shared with what the next one reads)
   self.station_files.clear(file_fail(self.gate_err(), 0))
   self.xshare.clear()
@@ -143,7 +144,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.other_presets_held.clear()
   self.stars_held.clear()
   self.board_drafts_held.clear()
-  self.status_waits.clear()
+  self.status_reset()
   self.status_downs.clear()
   self.status_db_notes.clear()
   self.notices_held.clear()
