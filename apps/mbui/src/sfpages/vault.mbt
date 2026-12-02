@@ -230,6 +230,96 @@ fn vault_pending_recovery_node(b : @view.View, core : Core, ws : () -> String, v
   })
 }
 
+fn vault_member_conflict_subs(v : Json?) -> Array[String] {
+  match field(v, "memberConflicts") {
+    Some(Object(o)) => {
+      let subs : Array[String] = []
+      for sub, _ in o {
+        if sub != "" {
+          subs.push(sub)
+        }
+      }
+      subs.sort()
+      subs
+    }
+    _ => []
+  }
+}
+
+fn vault_member_conflict_node(
+  b : @view.View,
+  core : Core,
+  ws : () -> String,
+  v : () -> Json?,
+  sub : String,
+) -> Unit {
+  let entry = fn() { field(field(v(), "memberConflicts"), sub) }
+  let name = fn() {
+    let n = text(entry(), "name")
+    if n != "" { n } else { sub }
+  }
+  let confirm_code = fn() { text(entry(), "confirmLockCode") }
+  let can_confirm = fn() {
+    let e = entry()
+    text(e, "confirmGenesis") != "" && text(e, "confirmLockCode") != "" && text(e, "confirmLockCodeDigest") != ""
+  }
+  @sf.page_card_node(b, fn(k) {
+    @sf.card_lines_node(
+      k,
+      fn() { @sf.t("web-pages.vault.memberConflict.title") },
+      words=fn() { @sf.t("web-pages.vault.memberConflict.words", args=[("name", name())]) },
+      note=fn() {
+        if can_confirm() {
+          @sf.t("web-pages.vault.memberConflict.confirmNote", args=[("name", name())])
+        } else {
+          ""
+        }
+      },
+    )
+    k.show(can_confirm, fn(c) {
+      @sf.style_node(c, fn() { vt_code_box })
+      c
+      .words_runs(
+        By(fn() {
+          [
+            @ui.span(@sf.t("web-pages.vault.tofuConfirm.codeLabel"), color=@sf.theme().p.muted),
+            @ui.span(confirm_code(), mono=true, bold=true, color=@sf.theme().p.text),
+          ]
+        }),
+        look=@ui.style_words(@sf.meta.then(@sf.full_words)),
+      )
+      |> ignore
+    })
+    k.show(can_confirm, fn(act) {
+      @sf.card_foot_node(act, fn(f) {
+        @sf.button_node(
+          f,
+          fn() { @sf.t("web-pages.vault.memberConflict.confirm") },
+          fn() {
+            let e = @signals.untracked(entry)
+            let genesis = text(e, "confirmGenesis")
+            let digest = text(e, "confirmLockCodeDigest")
+            if genesis != "" && digest != "" {
+              vault_act(
+                core,
+                @signals.untracked(ws),
+                "confirmMemberLock",
+                [("sub", str(sub)), ("genesis", str(genesis)), ("lockCodeDigest", str(digest))],
+                @sf.t("web-pages.vault.memberConflict.confirmWhat", args=[("name", @signals.untracked(name))]),
+                done=@sf.t("web-pages.vault.memberConflict.confirmed"),
+              )
+            }
+          },
+          tone=Primary,
+          busy=fn() { is_doing(core, ["vault.confirmMemberLock"], [("workspace", ws()), ("sub", sub)]) },
+          card_words=true,
+        )
+        |> ignore
+      })
+    })
+  })
+}
+
 fn vault_library_keys(v : Json?) -> Array[String] {
   let plain = flag(v, "plain")
   let vaults = items(v, "vaults")
@@ -239,6 +329,11 @@ fn vault_library_keys(v : Json?) -> Array[String] {
   }
   if !plain && flag(v, "recoveryLost") {
     out.push("recovery-lost")
+  }
+  if !plain {
+    for sub in vault_member_conflict_subs(v) {
+      out.push("member-conflict/" + sub)
+    }
   }
   if items(v, "requests").length() > 0 {
     out.push("requests")
@@ -304,6 +399,10 @@ fn vault_library_block(
   match key {
     "pending-recovery" => vault_pending_recovery_node(b, core, ws, v)
     "recovery-lost" => @sf.page_card_node(b, fn(k) { @sf.card_lines_node(k, fn() { @sf.t("web-pages.vault.recoveryLost") }) })
+    k if k.has_prefix("member-conflict/") => {
+      let sub = k.exact_view(start=16).to_owned()
+      vault_member_conflict_node(b, core, ws, v, sub)
+    }
     "requests" => {
       let requests = fn() { items(v(), "requests") }
       // (how many beside its title: sec_section's, 待批准 · 1 narrow, the accent's count beside it wide)

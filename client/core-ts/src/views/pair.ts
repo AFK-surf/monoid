@@ -1964,11 +1964,18 @@ function signedAnyway(inner: Inner, y: Trying, base: string, results: readonly T
     const look = Effect.gen(function* () {
       const within = asked(inner);
       const joins = (unheard ? [...roots] : []).filter(([sub]) => chains[sub] === undefined).map(([sub, of]) =>
-        Effect.map(Effect.orElseSucceed(personal.recoverJoined(sub, of, within, unverifiedIn(inner, sub, y) ? new Set(gone.filter((m) => m.roots?.[sub] !== undefined).map((m) => m.id)) : undefined), () => null), (chain) => {
-          if (chain === null) return;
-          chains[sub] = chain;
-          for (const [ws, o] of inner.workspaces.owned()) if (o === sub && held(inner, ws)?.head != null) approvedHere(inner, ws);
-        }));
+        Effect.flatMap(Effect.orElseSucceed(personal.recoverJoined(sub, of, within, unverifiedIn(inner, sub, y) ? new Set(gone.filter((m) => m.roots?.[sub] !== undefined).map((m) => m.id)) : undefined), () => null), (chain) =>
+          Effect.gen(function* () {
+            if (chain === null) return;
+            chains[sub] = chain;
+            if (personal.supersedeUnsaid(sub).length > 0) {
+              yield* Effect.ignore(
+                personal.attestSupersede(sub, t("core-misc.lock.reason.confirmSigner")),
+                { log: "Unhandled", message: "personal lock: attest superseded root after recovered join" },
+              );
+            }
+            for (const [ws, o] of inner.workspaces.owned()) if (o === sub && held(inner, ws)?.head != null) approvedHere(inner, ws);
+          })));
       yield* Effect.forEach(joins, (e) => e, { concurrency: "unbounded", discard: true });
       const signed = signedIn();
       const reads = places.filter((ws) => !signed.includes(ws)).map((ws) =>
@@ -2021,6 +2028,15 @@ function approvedNow(inner: Inner, y: Trying, by: string | null, approvedIn: rea
       // was typed taken, and only with that device on it, personal-lock.ts `approvers`)
       if (!unverifiedIn(inner, sub, y)) yield* personal.joined(sub, chain);
       else if (by !== null) yield* personal.joined(sub, chain, new Set([by]));
+      // When joining another root leaves a previous root behind, immediately attempt to publish `supersedes` on the
+      // joined chain so stations converge off the old root before reading workspaces/vaults.
+      // Best-effort: if skipped or offline, `supersedeUnsaid` remains queued for `confirmSigner` / `#restate`.
+      if (personal.supersedeUnsaid(sub).length > 0) {
+        yield* Effect.ignore(
+          personal.attestSupersede(sub, t("core-misc.lock.reason.confirmSigner")),
+          { log: "Unhandled", message: "personal lock: attest superseded root after join" },
+        );
+      }
     }
     const theirs = [...inner.workspaces.owned()].filter(([ws, o]) => subs.has(o) && held(inner, ws)?.head != null).map(([ws]) => ws);
     const affected = [...new Set([...approvedIn.filter((w) => !isPerson(w)), ...theirs])];
@@ -2153,13 +2169,13 @@ function laterHello(subs: readonly string[]): J {
 export function personalBegin(inner: Inner, subs: string[], elsewhere?: readonly Device[]): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
     const personal = inner.adb.personal();
-    const key = yield* personal.makeKey();
+    const asks = elsewhere === undefined ? subs : subs.slice(0, 1);
+    const key = (asks.length === 1 && typeof personal.activeKey === "function" ? personal.activeKey(asks[0]!) : null) ?? (yield* personal.makeKey());
     // (the key it signs the workspaces' locks with, made now as `begin` makes it: a new device has none yet, and
     // without one the device that approves it puts it in none of them)
     const signer = yield* Effect.mapError(Signer.make(inner.host), (e) => CoreError.plainly("lock_key", e, t("core-misc.lock.keyNotKept", { error: asCoreError(e).message })));
     signerKnown(inner, signer.id);
     const base = (yield* inner.mesh()).deviceId();
-    const asks = elsewhere === undefined ? subs : subs.slice(0, 1);
     const boxed = inner.host.appKeys === true ? yield* Effect.orElseSucceed(pairBoxCerts(inner, base, signer, asks, []), () => null) : null;
     const before = tryings.get(inner);
     if (before) drop(before);

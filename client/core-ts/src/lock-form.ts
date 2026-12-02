@@ -37,3 +37,87 @@ export function shortCodeOf(hash: Uint8Array): string {
   for (let i = 0; i < 6; i++) out += alphabet[hash[i]! % 32];
   return `${out.slice(0, 3)}-${out.slice(3)}`;
 }
+
+const HEX64 = /^[0-9a-f]{64}$/;
+
+/// Upper bound on distinct candidate personal-lock roots evaluated together for a single person.
+export const PERSON_CHAIN_CANDIDATES_MAX = 32;
+
+/// Verified supersession declarations on a folded personal-lock chain.
+/// Maps each target genesis hash to the set of personal-lock keys (`sig.key`) that self-signed a `genesis` or `device`
+/// entry naming that target in `supersedes`.
+export function personSupersedes(chain: readonly unknown[], selfGenesis: string): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const raw of chain) {
+    const e = raw as { kind?: unknown; body?: unknown; sig?: { key?: unknown } } | undefined;
+    const sigKey = e?.sig?.key;
+    if (typeof sigKey !== "string" || sigKey === "") continue;
+    let dev: { key?: unknown; supersedes?: unknown } | undefined;
+    if (e?.kind === "genesis") {
+      const body = e.body as { device?: unknown } | undefined;
+      dev = body?.device as { key?: unknown; supersedes?: unknown } | undefined;
+    } else if (e?.kind === "device") {
+      dev = e.body as { key?: unknown; supersedes?: unknown } | undefined;
+    }
+    if (dev === undefined || dev.key !== sigKey || !Array.isArray(dev.supersedes)) continue;
+    for (const target of dev.supersedes) {
+      if (typeof target !== "string" || !HEX64.test(target) || target === selfGenesis) continue;
+      let signers = out.get(target);
+      if (signers === undefined) out.set(target, (signers = new Set()));
+      signers.add(sigKey);
+    }
+  }
+  return out;
+}
+
+/// Every personal-lock key (`sig.key`) that signed at least one entry on a folded chain.
+export function personSigners(chain: readonly unknown[]): Set<string> {
+  const out = new Set<string>();
+  for (const raw of chain) {
+    const key = (raw as { sig?: { key?: unknown } } | undefined)?.sig?.key;
+    if (typeof key === "string" && key !== "") out.add(key);
+  }
+  return out;
+}
+
+export type PersonChainMeta = {
+  genesis: string;
+  deviceKeys: readonly string[];
+  supersedes: ReadonlyMap<string, ReadonlySet<string>>;
+};
+
+/// Drops candidate personal-lock chains strictly superseded by another candidate.
+/// Chain X directly supersedes chain Y when Y has at least one active device and at least one currently-active device
+/// key of Y signed `supersedes` naming Y's genesis on X. (Any active key on Y already holds unilateral authority to
+/// remove other devices on Y, so requiring every key only deadlocks lost-device restarts without adding security; if a
+/// key is removed on Y it is no longer in `deviceKeys`.) Transitive reachability is computed, and mutual cycles stay
+/// unless another chain strictly supersedes them.
+export function unsupersededPersonChains<T extends PersonChainMeta>(chains: readonly T[]): T[] {
+  const n = chains.length;
+  if (n <= 1) return [...chains];
+  const reach: boolean[][] = Array.from({ length: n }, () => Array<boolean>(n).fill(false));
+  for (let i = 0; i < n; i++) {
+    const xi = chains[i]!;
+    for (let j = 0; j < n; j++) {
+      if (i === j) continue;
+      const yj = chains[j]!;
+      if (xi.genesis === yj.genesis || yj.deviceKeys.length === 0) continue;
+      const attested = xi.supersedes.get(yj.genesis);
+      if (attested !== undefined && yj.deviceKeys.some((k) => attested.has(k))) reach[i]![j] = true;
+    }
+  }
+  for (let k = 0; k < n; k++) {
+    for (let i = 0; i < n; i++) {
+      if (!reach[i]![k]) continue;
+      for (let j = 0; j < n; j++) {
+        if (reach[k]![j]) reach[i]![j] = true;
+      }
+    }
+  }
+  return chains.filter((_, j) => {
+    for (let i = 0; i < n; i++) {
+      if (i !== j && reach[i]![j] && !reach[j]![i]) return false;
+    }
+    return true;
+  });
+}

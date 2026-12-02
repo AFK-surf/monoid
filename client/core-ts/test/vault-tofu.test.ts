@@ -1018,6 +1018,36 @@ test("Full Vaults E2E: B pre-registers -> A setupPreview -> A setup (exactRecipi
       // Real sign-out sequence (execute.ts): non-blocking pre-reg barrier + accounts.signOut completes without waiting on the blocked PUT.
       clearAccountPreReg(devC.core.inner, "s1");
       await devC.core.inner.runner.run(devC.core.inner.accounts.signOut("s1"));
+      // 10. TOFU prereg-key member restart: Device B (member via claimed prereg key) calls restart ->
+      //     new genesis is signed by B's claimed prereg key with `supersedes: [oldRoot]`, supersedes oldRoot cleanly,
+      //     and survives reload with claimed PreRegMeta intact.
+      const oldRoot = devB.core.inner.adb.personal().root("s1")!;
+      const oldChain = devB.core.inner.adb.personal().pinnedOf("s1") as Entry[];
+      const claimedKey = devB.core.inner.adb.personal().keyId("s1")!;
+      personChains.set(oldRoot, oldChain);
+      await devB.core.inner.runner.run(devB.core.inner.adb.personal().restart("s1", "start fresh"));
+      const newChain = devB.core.inner.adb.personal().pinnedOf("s1") as Entry[];
+      const newRoot = entryHash(newChain[0]!);
+      assert.notEqual(newRoot, oldRoot);
+      assert.equal(newChain[0]!.sig.key, claimedKey, "TOFU prereg restart must sign new genesis with claimed prereg key");
+      assert.deepEqual((newChain[0]!.body as { device: { supersedes?: string[] } }).device.supersedes, [oldRoot]);
+      const { selectMemberChain } = await import("../src/views/vault.ts");
+      assert.equal(entryHash(selectMemberChain([oldChain, newChain], "s1")![0]!), newRoot, "TOFU prereg restart chain must strictly supersede oldRoot");
+      assert.equal(devB.core.inner.adb.personal().standing("s1"), "member");
+      assert.equal(devB.core.inner.adb.personal().keyId("s1"), claimedKey);
+      // Reload a fresh PersonalLock over B's host storage: claimed PreRegMeta must still be intact!
+      const bReloaded = new PersonalLock({
+        host: devB.host,
+        runner: devB.core.inner.runner,
+        cloud: () => Effect.succeed({ entries: newChain }),
+        device: () => Effect.succeed(meshB.deviceId()),
+        label: () => "iPad B",
+        changed: () => {},
+      });
+      await devB.core.inner.runner.run(bReloaded.refresh("s1"));
+      assert.equal(bReloaded.standing("s1"), "member", "reloaded TOFU prereg-key device stays member after restart");
+      assert.equal(bReloaded.root("s1"), newRoot);
+      assert.equal(bReloaded.keyId("s1"), claimedKey);
       releasePut = delayNextPreRegPut!;
       delayNextPreRegPut = null;
       releasePut();
