@@ -87,7 +87,7 @@ fn rch_run_chats_selftest_inner(temp_dir : String) -> Result[Int, String] {
   "CREATE TABLE archive_suggestions(thread INTEGER PRIMARY KEY, version INTEGER);" +
   "CREATE TABLE archive_verdicts(thread INTEGER PRIMARY KEY, version INTEGER, at INTEGER, verdict TEXT);" +
   "CREATE TABLE opened_chats(parent_station TEXT, parent TEXT, child_station TEXT, child TEXT, opener_title TEXT, title TEXT, led INTEGER, state TEXT, created_at INTEGER);" +
-  "CREATE TABLE chat_shares(session TEXT PRIMARY KEY, shared TEXT, at INTEGER, write INTEGER);" +
+  "CREATE TABLE chat_shares(session TEXT PRIMARY KEY, shared TEXT, at INTEGER, write INTEGER, thread INTEGER);" +
   "CREATE TABLE runtime_sessions(session_key TEXT, runtime TEXT, at INTEGER);" +
   "CREATE VIEW merged AS SELECT m.thread,m.n,m.ts,m.author_kind,m.author,m.text,m.attachments,m.quotes,m.declared,m.client,m.agent_identity,m.at AS created_at,NULL AS edited_at,m.letter FROM entries m WHERE m.kind='message';"
 
@@ -145,7 +145,7 @@ fn rch_run_chats_selftest_inner(temp_dir : String) -> Result[Int, String] {
   "INSERT INTO archive_suggestions(thread,version) VALUES (10,4),(60,9007199254740992);" +
   "INSERT INTO archive_verdicts(thread,version,at,verdict) VALUES (10,4,1800,'{\"keep\":true}'),(60,9007199254740992,1900,'{\"keep\":false}');" +
   "INSERT INTO opened_chats(parent_station,parent,child_station,child,opener_title,title,led,state,created_at) VALUES ('','s1','','s5','Main','Child',1,'need_human',1200);" +
-  "INSERT INTO chat_shares(session,shared,at,write) VALUES ('s1','[{\"workspace\":\"ws2\",\"used\":4900},{\"workspace\":\"ws3\",\"used\":1}]',1000,1);" +
+  "INSERT INTO chat_shares(session,shared,at,write,thread) VALUES ('s1','[{\"workspace\":\"ws2\",\"used\":4900},{\"workspace\":\"ws3\",\"used\":1}]',1000,1,10),('s5','[{\"workspace\":\"ws2\",\"used\":4900}]',1000,1,NULL),('s3','[{\"workspace\":\"ws2\",\"used\":4900}]',1000,1,10);" +
   "INSERT INTO reads(viewer,thread,n) VALUES ('alice@x.com',10,2);" +
   "INSERT INTO pins(viewer,session,at) VALUES ('alice@x.com','s1',1234);" +
   "INSERT INTO kept_chats(viewer,thread) VALUES ('alice@x.com',10);" +
@@ -524,6 +524,21 @@ fn rch_run_chats_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Err(e) => {
       db.close()
       return Err("chat_shares failed: " + readops_core::read_error_message(e))
+    }
+  }
+
+  // A share names its one thread: none (an older station's row) or another key's thread gives the key no share.
+  match readops_chats::chat_shares(db, Some(["s5", "s3"]), 5000.0 + 6.0 * 3600000.0 - 200.0) {
+    Ok(sh) => {
+      if sh.get("s5") is Some(_) || sh.get("s3") is Some(_) {
+        db.close()
+        return Err("chat_shares expected no share for a row without its own thread")
+      }
+      passed = passed + 1
+    }
+    Err(e) => {
+      db.close()
+      return Err("chat_shares(s5,s3) failed: " + readops_core::read_error_message(e))
     }
   }
 

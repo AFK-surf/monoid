@@ -180,7 +180,7 @@ fn rv_run_all_checks(
   "CREATE TABLE archive_suggestions(thread INTEGER PRIMARY KEY, version INTEGER);" +
   "CREATE TABLE archive_verdicts(thread INTEGER PRIMARY KEY, version INTEGER, at INTEGER, verdict TEXT);" +
   "CREATE TABLE opened_chats(parent_station TEXT, parent TEXT, child_station TEXT, child TEXT, opener_title TEXT, title TEXT, led INTEGER, state TEXT, created_at INTEGER);" +
-  "CREATE TABLE chat_shares(session TEXT PRIMARY KEY, shared TEXT, at INTEGER, write INTEGER, by TEXT);" +
+  "CREATE TABLE chat_shares(session TEXT PRIMARY KEY, shared TEXT, at INTEGER, write INTEGER, by TEXT, thread INTEGER);" +
   "CREATE TABLE runtime_sessions(session_key TEXT, runtime TEXT, at INTEGER);" +
   "CREATE TABLE transcript_lengths(session TEXT PRIMARY KEY, n INTEGER);" +
   "CREATE TABLE session_usage(session TEXT PRIMARY KEY, usage TEXT);" +
@@ -459,23 +459,25 @@ fn rv_run_all_checks(
     ("INSERT INTO opened_chats(parent_station, parent, child_station, child, opener_title, title, led, state, created_at) VALUES('', 's2', '', 's_pin2', 'Beta', 'PinTwo', 1, 'working', 1400)", []),
     ("INSERT INTO opened_chats(parent_station, parent, child_station, child, opener_title, title, led, state, created_at) VALUES('', 's1', '', 's2', 'Alpha', 'Beta', 1, 'working', 1500)", []),
     (
-      "INSERT INTO chat_shares(session, shared, at, write, by) VALUES(?, ?, ?, ?, ?)",
+      "INSERT INTO chat_shares(session, shared, at, write, by, thread) VALUES(?, ?, ?, ?, ?, ?)",
       [
         base_codec::json_str("s1"),
         base_codec::json_str("[{\"workspace\":\"ws-ext\",\"name\":123,\"used\":1699999999000},{\"workspace\":\"ws-arr\",\"name\":[1,2],\"used\":1699999999000},{\"workspace\":\"ws-old\",\"name\":\"expired\",\"used\":1000}]"),
         base_codec::json_num(now_ms),
         base_codec::json_num(1.0),
         base_codec::json_str("alice@example.com"),
+        base_codec::json_num(2.0),
       ],
     ),
     (
-      "INSERT INTO chat_shares(session, shared, at, write, by) VALUES(?, ?, ?, ?, ?)",
+      "INSERT INTO chat_shares(session, shared, at, write, by, thread) VALUES(?, ?, ?, ?, ?, ?)",
       [
         base_codec::json_str("s2"),
         base_codec::json_str("[{\"workspace\":\"ws-ext2\",\"name\":\"n2\",\"used\":1699999999000}]"),
         base_codec::json_num(now_ms),
         base_codec::json_num(0.0),
         base_codec::json_str("bob@example.com"),
+        base_codec::json_num(10.0),
       ],
     ),
     ("INSERT INTO cc_index_meta(id, version) VALUES(1, 1)", []),
