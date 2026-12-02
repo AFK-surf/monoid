@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [58c7d2f17](https://github.com/AFK-surf/monoid/commit/58c7d2f1748e23b2706d95e162439807169cb5ab) feat(pion/client-core): approve a new device face  | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.3 | 123.82 | 142.99 |
 | [7ae958ded](https://github.com/AFK-surf/monoid/commit/7ae958dede5e2157ca7f7a994ed8bfc11cb5c074) fix(ui): show the arrow in the window drag area (# | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.3 | 123.82 | 142.99 |
 | [e7f6befb9](https://github.com/AFK-surf/monoid/commit/e7f6befb9a0e7ee24a4e40302cd5bc66290b20cd) fix(station): do not revoke healthy subscriptions  | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.3 | 123.86 | 140.3 |
 | [0f591f455](https://github.com/AFK-surf/monoid/commit/0f591f455fd20efc8db22ca0c0d5c3f80df972fd) refactor(pion/client-core): answer chats, chat and | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.3 | 123.86 | 140.3 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [6e2520033](https://github.com/AFK-surf/monoid/commit/6e252003351dd9a4c3e7b7002308ba82c816b684) feat(pion/station-host): connects live channels, d | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
 | [514f590f7](https://github.com/AFK-surf/monoid/commit/514f590f715fe492deea1158cd2eb98491dc31a5) fix(ui/android): break Minikin sticky punctuation  | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
 | [d661c74be](https://github.com/AFK-surf/monoid/commit/d661c74bec5d3d879c2aceed9da4548410097743) fix(station): refuse incoming replica copies while | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
-| [9d8d20918](https://github.com/AFK-surf/monoid/commit/9d8d20918a336dff93a0522766358dbee8ef95c4) fix(station): make the free-room floor a reminder  | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.67 | 143.38 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [58c7d2f17](https://github.com/AFK-surf/monoid/commit/58c7d2f1748e23b2706d95e162439807169cb5ab) feat(pion/client-core): approve a new device face  | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.08 |
 | [7ae958ded](https://github.com/AFK-surf/monoid/commit/7ae958dede5e2157ca7f7a994ed8bfc11cb5c074) fix(ui): show the arrow in the window drag area (# | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.2 |
 | [e7f6befb9](https://github.com/AFK-surf/monoid/commit/e7f6befb9a0e7ee24a4e40302cd5bc66290b20cd) fix(station): do not revoke healthy subscriptions  | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.18 |
 | [0f591f455](https://github.com/AFK-surf/monoid/commit/0f591f455fd20efc8db22ca0c0d5c3f80df972fd) refactor(pion/client-core): answer chats, chat and | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.31 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [6e2520033](https://github.com/AFK-surf/monoid/commit/6e252003351dd9a4c3e7b7002308ba82c816b684) feat(pion/station-host): connects live channels, d | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.11 |
 | [514f590f7](https://github.com/AFK-surf/monoid/commit/514f590f715fe492deea1158cd2eb98491dc31a5) fix(ui/android): break Minikin sticky punctuation  | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.93 |
 | [d661c74be](https://github.com/AFK-surf/monoid/commit/d661c74bec5d3d879c2aceed9da4548410097743) fix(station): refuse incoming replica copies while | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.18 |
-| [9d8d20918](https://github.com/AFK-surf/monoid/commit/9d8d20918a336dff93a0522766358dbee8ef95c4) fix(station): make the free-room floor a reminder  | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.1 |
