@@ -60,6 +60,8 @@ struct HeldCall {
   id : Int64
   op : String
   args : base_codec::Json
+  // (what it carried beside its arguments: a bind's key, a store write's value)
+  bytes : Option[Bytes]
   mut taken : Bool
 }
 
@@ -144,8 +146,8 @@ fn Harness::new() -> Harness {
   let held : Array[HeldCall] = []
   let sh = shell::Shell::stood_in(
     rt,
-    fn(id : Int64, op : String, args : base_codec::Json, _b : Option[Bytes]) -> Unit {
-      held.push(HeldCall::{ id: id, op: op, args: args, taken: false })
+    fn(id : Int64, op : String, args : base_codec::Json, b : Option[Bytes]) -> Unit {
+      held.push(HeldCall::{ id: id, op: op, args: args, bytes: b, taken: false })
     },
     fn(op : String, args : base_codec::Json) -> shell::AskResult { holder[0].sql(op, args) },
     fn(n : Int) -> Bytes { Bytes::new(n) },

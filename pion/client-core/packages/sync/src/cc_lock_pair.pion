@@ -168,9 +168,9 @@ pub fn ClientCore::set_pair_host(self : ClientCore, host : PairHost) -> Unit {
 }
 
 /// The relays this device is found through for approving face to face (`views/pair.ts` `begin`'s `relays`): the
-/// account's own (`/v1/me`'s `relay_urls`), then each linked workspace's view's `relays`, whether or not any station is
-/// listed yet.
-pub fn ClientCore::pair_relays(self : ClientCore) -> Array[String] {
+/// account's own (`/v1/me`'s `relay_urls`), then each linked workspace's view's `relays` and those of `extra` (the
+/// workspaces a try waits in), whether or not any station is listed yet.
+pub fn ClientCore::pair_relays(self : ClientCore, extra : Array[String] = []) -> Array[String] {
   let out : Array[String] = []
   let add = fn(rs : Array[String]) -> Unit {
     for i in 0..<rs.length() {
@@ -187,6 +187,12 @@ pub fn ClientCore::pair_relays(self : ClientCore) -> Array[String] {
     None => ()
   }
   let wss = self.linked_workspaces()
+  // (and the workspaces a try waits in, followed here or not: their own relays reach their devices)
+  for i in 0..<extra.length() {
+    if !wss.contains(extra[i]) && self.can_read_workspace(extra[i]) {
+      wss.push(extra[i])
+    }
+  }
   for i in 0..<wss.length() {
     match self.lock_workspace_view(wss[i]) {
       Some(v) => add(json_strs(v, "relays"))

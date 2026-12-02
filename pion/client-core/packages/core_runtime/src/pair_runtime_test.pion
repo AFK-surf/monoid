@@ -43,7 +43,39 @@ test "runtime pairing: the endpoint is bound on the account's relays with no sta
   pr_must(pr_held(h, "storage.get", "device") == 1, "its key read once")
 }
 
-test "runtime pairing: a first start's endpoints draw one base key between them, never one each" {
+/// Every store read held answered as nothing kept, every store write as done, every bind with an endpoint, while any
+/// is held: what a first start's shell answers.
+fn pr_answer_store_and_binds(h : Harness) -> Unit {
+  for _ in 0..<40 {
+    let mut any = false
+    for i in 0..<h.held.length() {
+      let c = h.held[i]
+      if c.taken {
+        continue
+      }
+      if c.op == "storage.get" {
+        c.taken = true
+        any = true
+        h.sh.answer(c.id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+      } else if c.op == "storage.set" {
+        c.taken = true
+        any = true
+        h.sh.answer(c.id, base_codec::json_obj([]))
+      } else if c.op == "iroh.bind" {
+        c.taken = true
+        any = true
+        h.sh.answer(c.id, base_codec::json_obj([("id", base_codec::json_int(100 + i))]))
+      }
+    }
+    let _ = h.rt.run_ready()
+    h.rt.advance(10)
+    if !any {
+      break
+    }
+  }
+}
+
+test "runtime pairing: a first start's endpoints draw one base key between them, and both bind with it" {
   let h = Harness::new()
   let sess = signed_in_session(h)
   read_me(h, sess)
@@ -52,30 +84,60 @@ test "runtime pairing: a first start's endpoints draw one base key between them,
   answer_workspace(h, IT_WS1, [IT_ST1])
   let _ = h.rt.run_ready()
   pr_must(sess.mesh_transports.keys().length() == 1, "the station linked")
-  // whoever asked for the base key meanwhile waits on the one read
-  let asked = [0]
-  let _ = device_seed_k(sess, fn(_ : effect::Exit[Option[Bytes]]) -> Unit { asked[0] += 1 })
+  // one more asks for the base key meanwhile, in a task of its own
+  let asked : Array[Option[Bytes]] = []
+  let _ = h.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    device_seed_k(sess, fn(ex : effect::Exit[Option[Bytes]]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(s) => asked.push(s)
+        _ => ()
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
   pr_must(pr_held(h, "storage.get", "device") == 1, "one read of the base key for every endpoint")
-  // none kept (a first start): one key drawn and kept, and every endpoint given it
-  reply_storage(h, "device", None)
-  let _ = h.rt.run_ready()
-  for i in 0..<h.held.length() {
-    let c = h.held[i]
-    if c.op == "storage.set" && !c.taken {
-      c.taken = true
-      h.sh.answer(c.id, base_codec::json_obj([]))
-    }
-  }
-  let _ = h.rt.run_ready()
+  pr_answer_store_and_binds(h)
   pr_must(pr_held(h, "storage.set", "device") == 1, "one key kept: " + pr_held(h, "storage.set", "device").to_string())
-  pr_must(asked[0] == 1, "the one who waited was given it")
-  match sess.device_seed.seed {
-    Some(s) => pr_must(s.length() == 32, "a key")
+  let seed = match sess.device_seed.seed {
+    Some(s) => s
     None => panic("no key kept")
   }
-  // asked again: the key in hand, nothing read or drawn again
-  let _ = device_seed_k(sess, fn(_ : effect::Exit[Option[Bytes]]) -> Unit { asked[0] += 1 })
-  pr_must(asked[0] == 2 && pr_held(h, "storage.get", "device") == 1 && pr_held(h, "storage.set", "device") == 1, "kept")
+  pr_must(asked.length() == 1, "the one who waited was given it")
+  match asked[0] {
+    Some(s) => pr_must(base_codec::hex_encode(s) == base_codec::hex_encode(seed), "the same key")
+    None => panic("no key given")
+  }
+  // both endpoints went on to bind, each in its own task, none left waiting
+  pr_must(pr_held(h, "iroh.bind", "") == 2, "the station's link and the pairing endpoint both bound: " + pr_held(h, "iroh.bind", "").to_string())
+  // each bound with that one key: one device id for every endpoint of this device
+  let mut bound = 0
+  for i in 0..<h.held.length() {
+    let c = h.held[i]
+    if c.op == "iroh.bind" {
+      match c.bytes {
+        Some(b) => if base_codec::hex_encode(b) == base_codec::hex_encode(seed) { bound += 1 }
+        None => ()
+      }
+    }
+  }
+  pr_must(bound == 2, "both bound with the one key drawn: " + bound.to_string())
+}
+
+test "runtime pairing: a try dials through the relays of every workspace it waits in, followed here or not" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  // a second workspace of the account, not followed here, its view with a relay of its own
+  h.workspaces.set(IT_WS2, "{\"id\":\"" + IT_WS2 + "\",\"name\":\"B\",\"stations\":[],\"relays\":[\"https://r9.example\"]}")
+  sess.core.membership.set_role(IT_WS2, "member")
+  pr_must(!sess.pair_mesh.relays.contains("https://r9.example"), "not on its relay while nothing waits there")
+  pair_dial_k(sess, IT_ST1, [IT_WS2], fn(_ : Result[sync::PairDuplex, String]) -> Unit { () })
+  let _ = h.rt.run_ready()
+  pr_must(sess.pair_mesh.relays.contains("https://r9.example"), "dialled through the waiting workspace's relay too")
+  pr_must(sess.pair_mesh.relays.contains("https://r1.example"), "and the account's")
 }
 
 test "runtime pairing: lock.pair asked outside any task reads its credential of the cloud in a task of its own" {

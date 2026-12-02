@@ -1323,3 +1323,15 @@ test "pair_relays: the account's and its workspaces' own, no station needed" {
   pt_must(rs.contains("https://r1.example"), "the account's relay: " + rs.length().to_string())
   pt_must(rs.contains("https://r2.example"), "the workspace's own, with no station listed")
 }
+
+test "pair_relays: a workspace a try waits in brings its own relays, followed here or not" {
+  let k = pt_keys()
+  let w = pt_world("pt-relays2", "u-alice", "alice@example.com", "owner", [pt_genesis(k, PT_WS, [])], k)
+  w.trusted.membership.set_role(PT_WS2, "member")
+  match store::upsert_workspace(w.trusted.db, PT_WS2, "{\"id\":\"" + PT_WS2 + "\",\"name\":\"B\",\"stations\":[],\"relays\":[\"https://r9.example\"]}") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  pt_must(!w.trusted.pair_relays().contains("https://r9.example"), "not followed here: not by itself")
+  pt_must(w.trusted.pair_relays(extra=[PT_WS2]).contains("https://r9.example"), "waited in: its relay too")
+}
