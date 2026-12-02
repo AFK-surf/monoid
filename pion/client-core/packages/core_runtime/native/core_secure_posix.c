@@ -1,11 +1,22 @@
-// still.fail's `secure.*` for the Pion core on Linux (core_secure.h), as apps/mbui/src/host/linux_core.c keeps them
-// where it has no Secret Service: files of `<data>/secure` readable by this user alone (0700 directory, 0600 files,
-// written whole or not at all), one a key (its UTF-8 in hex, `.user` after a `user` one's: read only as it was kept).
-// A value linux_core.c kept in the Secret Service (its `<file>.kr` marker there) is not read as none: get and delete
-// fail ("Secret Service unavailable"), as linux_core.c's do in a session without one, so nothing is overwritten.
-// Nothing asks the person here (secure.ask → {}; client/core-ts host.ts `secureAsk`), and nothing was kept before
-// (secure.past → no values). Android's are the Keystore's (apps/mbui CoreHost), not wired here: every call fails
-// closed there.
+// still.fail's `secure.*` for the Pion core on Linux (core_secure.h), as apps/mbui/src/host/linux_core.c keeps them:
+// in the desktop's Secret Service (libsecret: GNOME Keyring, KWallet) where one answers, each value a secret of its
+// own under the schema fail.still.mbui.core (its `key`, and whether it is a `user` one: read only as it was kept);
+// where none does (no session bus, no keyring running, no libsecret on the system), files of `<data>/secure` readable
+// by this user alone (0700 directory, 0600 files, written whole or not at all), one a key (its UTF-8 in hex, `.user`
+// after a `user` one's).
+//
+// libsecret is opened when first needed (dlopen of libsecret-1.so.0: a program linking the core needs no libsecret
+// to build or run), and whether the Secret Service answers is asked once, as linux_core.c's `keyring()` does.
+// With it, a set first leaves `<file>.kr` (synced, its directory synced) and then stores the value, taking the plain
+// file away once stored; a get falls back to the plain file a session without a Secret Service wrote; a delete clears
+// both. Without it, a value whose `.kr` marker is there is kept in a Secret Service this session cannot reach: get,
+// set and delete fail ("Secret Service unavailable") rather than read it as none or write over it.
+//
+// Every keyed call is answered off the core's thread, in the order made, by one thread of its own (a locked keyring
+// asks the person to unlock it: linux_core.c answers off the core's thread too). Nothing asks the person here
+// (secure.ask → {}; client/core-ts host.ts `secureAsk`), and nothing was kept before (secure.past → no values).
+// Android's are `core_secure_android.c`'s (the Keystore, through dev.mbui.CoreHost): built for Android, this file
+// fails every call closed, never keeping a value in a plain file there.
 #include "core_secure.h"
 
 #include <errno.h>
@@ -13,14 +24,180 @@
 #include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <dlfcn.h>
+#endif
 
 int32_t pion_core_secure_open(const char *dir, int64_t dir_len) { return cs_open(dir, dir_len); }
 
 #ifdef __ANDROID__
-static const char *refused(void) { return "secure: the Android Keystore is not wired to this core"; }
+static const char *refused(void) { return "secure: the Android Keystore is core_secure_android.c's, not built here"; }
 #else
 static const char *refused(void) { return NULL; }
 #endif
+
+// ── the Secret Service ──
+
+// What the Secret Service is asked (libsecret's, or a test's): 1 found / done, 0 none, -1 failed with `why`.
+typedef struct {
+  // Whether one answers (asked once).
+  int (*available)(char *why, size_t wl);
+  // 1 and the value (malloc'd), 0 none, -1 failed.
+  int (*lookup)(const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl);
+  // 1 stored, -1 failed.
+  int (*store)(const char *key, int user, const char *label, const uint8_t *bytes, size_t blen, char *why, size_t wl);
+  // 1 cleared (or there was none), -1 failed.
+  int (*clear)(const char *key, int user, char *why, size_t wl);
+} cs_keyring;
+
+#if defined(__linux__) && !defined(__ANDROID__)
+// libsecret's and GLib's ABI as <libsecret/secret.h> and <glib.h> declare it (stable since libsecret 0.19).
+typedef struct {
+  uint32_t domain;
+  int code;
+  char *message;
+} ls_error;
+typedef struct {
+  const char *name;
+  int type;  // SECRET_SCHEMA_ATTRIBUTE_STRING 0, _INTEGER 1, _BOOLEAN 2
+} ls_attribute;
+typedef struct {
+  const char *name;
+  int flags;  // SECRET_SCHEMA_NONE
+  ls_attribute attributes[32];
+  int reserved;
+  void *reserved1, *reserved2, *reserved3, *reserved4, *reserved5, *reserved6, *reserved7;
+} ls_schema;
+
+static struct {
+  void *(*service_get_sync)(int flags, void *cancellable, ls_error **error);
+  void *(*lookup_binary_sync)(const ls_schema *schema, void *cancellable, ls_error **error, ...);
+  int (*store_binary_sync)(const ls_schema *schema, const char *collection, const char *label, void *value, void *cancellable,
+                           ls_error **error, ...);
+  int (*clear_sync)(const ls_schema *schema, void *cancellable, ls_error **error, ...);
+  void *(*value_new)(const char *secret, long length, const char *content_type);
+  const char *(*value_get)(void *value, size_t *length);
+  void (*value_unref)(void *value);
+  void (*error_free)(ls_error *error);
+  void (*object_unref)(void *object);
+} LS;
+
+// linux_core.c's schema: fail.still.mbui.core {key: string, user: boolean}
+static const ls_schema ls_core_schema = {"fail.still.mbui.core", 0, {{"key", 0}, {"user", 2}, {NULL, 0}}, 0,
+                                         NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+
+static void ls_said(ls_error *e, const char *op, char *why, size_t wl) {
+  snprintf(why, wl, "%s: %s", op, e && e->message ? e->message : "keyring error");
+  if (e) LS.error_free(e);
+}
+
+static int ls_available(char *why, size_t wl) {
+  ls_error *e = NULL;
+  void *s = LS.service_get_sync(0 /* SECRET_SERVICE_NONE */, NULL, &e);
+  if (!s) {
+    snprintf(why, wl, "%s", e && e->message ? e->message : "?");
+    if (e) LS.error_free(e);
+    return 0;
+  }
+  if (e) LS.error_free(e);
+  LS.object_unref(s);
+  return 1;
+}
+
+static int ls_lookup(const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl) {
+  ls_error *e = NULL;
+  void *v = LS.lookup_binary_sync(&ls_core_schema, NULL, &e, "key", key, "user", user ? 1 : 0, (char *)NULL);
+  if (e) {
+    if (v) LS.value_unref(v);
+    ls_said(e, "secure.get", why, wl);
+    return -1;
+  }
+  if (!v) return 0;
+  size_t n = 0;
+  const char *p = LS.value_get(v, &n);
+  uint8_t *b = (uint8_t *)malloc(n ? n : 1);
+  if (!b) abort();
+  if (n) memcpy(b, p, n);
+  LS.value_unref(v);
+  *out = b;
+  *len = n;
+  return 1;
+}
+
+static int ls_store(const char *key, int user, const char *label, const uint8_t *bytes, size_t blen, char *why, size_t wl) {
+  ls_error *e = NULL;
+  void *v = LS.value_new((const char *)bytes, (long)blen, "application/octet-stream");
+  int ok = LS.store_binary_sync(&ls_core_schema, "default" /* SECRET_COLLECTION_DEFAULT */, label, v, NULL, &e, "key", key,
+                                "user", user ? 1 : 0, (char *)NULL);
+  LS.value_unref(v);
+  if (!ok || e) {
+    if (e) ls_said(e, "secure.set", why, wl);
+    else snprintf(why, wl, "secure.set: not stored");
+    return -1;
+  }
+  return 1;
+}
+
+static int ls_clear(const char *key, int user, char *why, size_t wl) {
+  ls_error *e = NULL;
+  LS.clear_sync(&ls_core_schema, NULL, &e, "key", key, "user", user ? 1 : 0, (char *)NULL);
+  if (e) {
+    ls_said(e, "secure.delete", why, wl);
+    return -1;
+  }
+  return 1;
+}
+
+static const cs_keyring ls_keyring = {ls_available, ls_lookup, ls_store, ls_clear};
+
+// libsecret opened and its calls found: its keyring, else NULL (no libsecret: no Secret Service).
+static const cs_keyring *cs_keyring_load(void) {
+  void *h = dlopen("libsecret-1.so.0", RTLD_NOW | RTLD_LOCAL);
+  if (!h) return NULL;
+  // (dlsym on libsecret's handle looks in what it loaded too: GLib's and GObject's)
+#define LS_SYM(field, name)                       \
+  do {                                            \
+    *(void **)(&LS.field) = dlsym(h, name);       \
+    if (!LS.field) {                              \
+      dlclose(h);                                 \
+      memset(&LS, 0, sizeof LS);                  \
+      return NULL;                                \
+    }                                             \
+  } while (0)
+  LS_SYM(service_get_sync, "secret_service_get_sync");
+  LS_SYM(lookup_binary_sync, "secret_password_lookup_binary_sync");
+  LS_SYM(store_binary_sync, "secret_password_store_binary_sync");
+  LS_SYM(clear_sync, "secret_password_clear_sync");
+  LS_SYM(value_new, "secret_value_new");
+  LS_SYM(value_get, "secret_value_get");
+  LS_SYM(value_unref, "secret_value_unref");
+  LS_SYM(error_free, "g_error_free");
+  LS_SYM(object_unref, "g_object_unref");
+#undef LS_SYM
+  return &ls_keyring;
+}
+#else
+// No Secret Service here (macOS runs this file only in its test; Android has core_secure_android.c).
+static const cs_keyring *cs_keyring_load(void) { return NULL; }
+#endif
+
+// Asked once on the secure thread (a test sets them first): the keyring, and whether it answers.
+static int kr_known;
+static int kr_there;
+static const cs_keyring *kr;
+
+static int keyring(const char *dir) {
+  if (!kr_known) {
+    kr_known = 1;
+    if (!kr) kr = cs_keyring_load();
+    char why[256] = "no libsecret";
+    kr_there = kr && kr->available(why, sizeof why);
+    if (!kr_there) fprintf(stderr, "[core] no Secret Service (%s): secure values kept in %s\n", why, dir);
+  }
+  return kr_there;
+}
+
+// ── files ──
 
 // <data>/secure of the call's snapshot (malloc'd), else NULL; `*gen` the call's generation.
 static char *secure_dir(uint64_t *gen) {
@@ -37,33 +214,24 @@ static char *secure_dir(uint64_t *gen) {
 
 // <data>/secure/<the key's UTF-8 in hex>[.user]<suffix> (malloc'd)
 static char *secure_path(const char *dir, const char *key, int user, const char *suffix) {
-  size_t n = strlen(dir), k = strlen(key);
-  char *p = (char *)malloc(n + 1 + 2 * k + 5 + strlen(suffix) + 1);
+  static const char digits[] = "0123456789abcdef";
+  size_t n = strlen(dir), k = strlen(key), cap = n + 1 + 2 * k + 5 + strlen(suffix) + 1;
+  char *p = (char *)malloc(cap);
   if (!p) abort();
-  char *at = p + sprintf(p, "%s/", dir);
-  for (size_t i = 0; i < k; i++) at += sprintf(at, "%02x", (unsigned char)key[i]);
-  sprintf(at, "%s%s", user ? ".user" : "", suffix);
+  memcpy(p, dir, n);
+  char *at = p + n;
+  *at++ = '/';
+  for (size_t i = 0; i < k; i++) {
+    *at++ = digits[(unsigned char)key[i] >> 4];
+    *at++ = digits[(unsigned char)key[i] & 15];
+  }
+  snprintf(at, cap - (size_t)(at - p), "%s%s", user ? ".user" : "", suffix);
   return p;
 }
 
-// 1 and the bytes (malloc'd), 0 none, -1 failed (why in `why`).
-static int secure_get(const char *dir, const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl) {
-  char *path = secure_path(dir, key, user, ""), *kr = secure_path(dir, key, user, ".kr");
-  int marked = access(kr, F_OK) == 0;
-  int kr_errno = errno;
-  free(kr);
-  if (marked) {
-    snprintf(why, wl, "secure.get: Secret Service unavailable");
-    free(path);
-    return -1;
-  }
-  if (kr_errno != ENOENT) {
-    snprintf(why, wl, "secure.get: %s", strerror(kr_errno));
-    free(path);
-    return -1;
-  }
+// The plain file's value: 1 and the bytes (malloc'd), 0 none, -1 failed (why in `why`).
+static int file_get(const char *path, uint8_t **out, size_t *len, char *why, size_t wl) {
   int fd = open(path, O_RDONLY | O_CLOEXEC);
-  free(path);
   if (fd < 0) {
     if (errno == ENOENT) return 0;
     snprintf(why, wl, "secure.get: not read (%s)", strerror(errno));
@@ -98,6 +266,37 @@ static int secure_get(const char *dir, const char *key, int user, uint8_t **out,
   *out = b;
   *len = n;
   return 1;
+}
+
+// 1 and the bytes (malloc'd), 0 none, -1 failed (why in `why`).
+static int secure_get(const char *dir, const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl) {
+  int use_keyring = keyring(dir);
+  if (use_keyring) {
+    int got = kr->lookup(key, user, out, len, why, wl);
+    if (got != 0) return got;
+    // not in the Secret Service: a session without one may have written the plain file, which is read, never
+    // reported as none
+  }
+  char *path = secure_path(dir, key, user, "");
+  if (!use_keyring) {
+    char *kr_path = secure_path(dir, key, user, ".kr");
+    int marked = access(kr_path, F_OK) == 0;
+    int kr_errno = errno;
+    free(kr_path);
+    if (marked) {
+      snprintf(why, wl, "secure.get: Secret Service unavailable");
+      free(path);
+      return -1;
+    }
+    if (kr_errno != ENOENT) {
+      snprintf(why, wl, "secure.get: %s", strerror(kr_errno));
+      free(path);
+      return -1;
+    }
+  }
+  int got = file_get(path, out, len, why, wl);
+  free(path);
+  return got;
 }
 
 static int mkdirs(const char *dir) {
@@ -152,12 +351,73 @@ static char *parent_of(const char *dir) {
   return p;
 }
 
+// `dir` made, and its own entry in its parent made durable, on every set (as linux_core.c does): a set after one whose
+// parent sync failed finds the directory there, and must not take it as durable. 1 once done, else 0 with `why`.
+static int secure_dir_ready(const char *dir, char *why, size_t wl) {
+  if (!mkdirs(dir)) {
+    snprintf(why, wl, "secure.set: not written (%s)", strerror(errno));
+    return 0;
+  }
+  char *parent = parent_of(dir);
+  int e = sync_dir(parent);
+  free(parent);
+  if (e) {
+    snprintf(why, wl, "secure.set: not written (parent directory not synced: %s)", strerror(e));
+    return 0;
+  }
+  return 1;
+}
+
+// In the Secret Service: the `.kr` marker made durable first (so a session without one never reads the value as
+// none), then the value stored, then the plain file a session without one wrote taken away. A marker this set made
+// is taken away again when the value is not stored.
+static int keyring_set(const char *dir, const char *key, int user, const uint8_t *bytes, size_t blen, char *why, size_t wl) {
+  if (!secure_dir_ready(dir, why, wl)) return 0;
+  char *path = secure_path(dir, key, user, ""), *kr_path = secure_path(dir, key, user, ".kr");
+  int kr_existed = access(kr_path, F_OK) == 0;
+  int fd = open(kr_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  int saved = fd < 0 ? errno : 0;
+  if (fd >= 0) {
+    if (!saved && CORE_SECURE_FSYNC(fd) != 0) saved = errno;
+    if (close(fd) != 0 && !saved) saved = errno;
+  }
+  if (!saved) {
+    saved = sync_dir(dir);
+    if (saved) snprintf(why, wl, "secure.set: marker dir sync (%s)", strerror(saved));
+  } else {
+    snprintf(why, wl, "secure.set: marker (%s)", strerror(saved));
+  }
+  int ok = !saved;
+  if (ok) {
+    // (its product's name: MBUI_PRODUCT, monoid's apps; else still.fail)
+    const char *product = getenv("MBUI_PRODUCT");
+    const char *name = product && *product ? product : "still.fail";
+    size_t ln = strlen(name) + 2 + strlen(key) + 1;
+    char *label = (char *)malloc(ln);
+    if (!label) abort();
+    snprintf(label, ln, "%s: %s", name, key);
+    ok = kr->store(key, user, label, bytes, blen, why, wl) > 0;
+    free(label);
+  }
+  if (!ok && !kr_existed) remove(kr_path);
+  if (ok && remove(path) != 0 && errno != ENOENT) {
+    // stored, but the plain file a session without a Secret Service wrote is still there: said, as it would be read
+    // in place of this value there
+    snprintf(why, wl, "secure.set: the file beside it not removed (%s)", strerror(errno));
+    ok = 0;
+  }
+  free(kr_path);
+  free(path);
+  return ok;
+}
+
 static int secure_set(const char *dir, const char *key, int user, const uint8_t *bytes, size_t blen, char *why, size_t wl) {
-  // kept in the Secret Service by linux_core.c (its marker): not written over in a file here
-  char *kr = secure_path(dir, key, user, ".kr");
-  int marked = access(kr, F_OK) == 0;
+  if (keyring(dir)) return keyring_set(dir, key, user, bytes, blen, why, wl);
+  // kept in the Secret Service by linux_core.c or a session with one (its marker): not written over in a file here
+  char *kr_path = secure_path(dir, key, user, ".kr");
+  int marked = access(kr_path, F_OK) == 0;
   int kr_errno = errno;
-  free(kr);
+  free(kr_path);
   if (marked) {
     snprintf(why, wl, "secure.set: Secret Service unavailable");
     return 0;
@@ -166,21 +426,7 @@ static int secure_set(const char *dir, const char *key, int user, const uint8_t 
     snprintf(why, wl, "secure.set: %s", strerror(kr_errno));
     return 0;
   }
-  if (!mkdirs(dir)) {
-    snprintf(why, wl, "secure.set: not written (%s)", strerror(errno));
-    return 0;
-  }
-  // the directory's own entry in its parent made durable first, on every set (as linux_core.c does): a set after one
-  // whose parent sync failed finds the directory there, and must not take it as durable
-  {
-    char *parent = parent_of(dir);
-    int e = sync_dir(parent);
-    free(parent);
-    if (e) {
-      snprintf(why, wl, "secure.set: not written (parent directory not synced: %s)", strerror(e));
-      return 0;
-    }
-  }
+  if (!secure_dir_ready(dir, why, wl)) return 0;
   char *path = secure_path(dir, key, user, ""), *tmp = secure_path(dir, key, user, ".new");
   // whole or not at all, readable by this user alone
   int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
@@ -208,85 +454,69 @@ static int secure_set(const char *dir, const char *key, int user, const uint8_t 
   return !saved;
 }
 
-// Both values under `key`, whichever there is. Missing files are idempotent; real deletion failures, or a value kept in
-// the Secret Service (its `.kr` marker), fail.
+// Both values under `key`, whichever there is. Missing ones are idempotent; real deletion failures, a Secret Service
+// that failed to clear, or a value kept in one this session cannot reach (its `.kr` marker) fail.
 static int secure_delete(const char *dir, const char *key, char *why, size_t wl) {
-  int ok = 1;
+  int ok = 1, use_keyring = keyring(dir);
   for (int user = 0; user < 2; user++) {
-    char *path = secure_path(dir, key, user, ""), *kr = secure_path(dir, key, user, ".kr");
+    char *path = secure_path(dir, key, user, ""), *kr_path = secure_path(dir, key, user, ".kr");
     if (remove(path) != 0 && errno != ENOENT) {
       if (ok) snprintf(why, wl, "secure.delete: %s", strerror(errno));
       ok = 0;
     }
-    if (access(kr, F_OK) == 0) {
+    if (use_keyring) {
+      char said[256] = "";
+      if (kr->clear(key, user, said, sizeof said) < 0) {
+        if (ok) snprintf(why, wl, "%s", said);
+        ok = 0;
+      } else if (remove(kr_path) != 0 && errno != ENOENT) {
+        if (ok) snprintf(why, wl, "secure.delete: %s", strerror(errno));
+        ok = 0;
+      }
+    } else if (access(kr_path, F_OK) == 0) {
       if (ok) snprintf(why, wl, "secure.delete: Secret Service unavailable");
       ok = 0;
     } else if (errno != ENOENT) {
       if (ok) snprintf(why, wl, "secure.delete: %s", strerror(errno));
       ok = 0;
     }
-    free(kr);
+    free(kr_path);
     free(path);
   }
   return ok;
 }
 
-// The call's directory and generation, or NULL once its fault (a bad key, no directory, Android) is answered.
-static char *ready(uint64_t *gen, int64_t id, const char *op, const char *key, int64_t key_len, int keyed) {
-  char *dir = secure_dir(gen);
-  const char *no = refused();
-  int fault = keyed ? cs_key_fault(key, key_len) : 0;
-  char why[64];
-  if (fault) {
-    snprintf(why, sizeof why, "%s: %s", op, fault == 1 ? "no key" : "bad key");
-    cs_answer(*gen, id, NULL, why, NULL, 0, 0);
-  } else if (no) {
-    cs_answer(*gen, id, NULL, no, NULL, 0, 0);
-  } else if (!dir) {
-    cs_answer(*gen, id, NULL, CS_NO_DIR, NULL, 0, 0);
-  }
-  if (fault || no || !dir) {
-    free(dir);
-    return NULL;
-  }
-  return dir;
-}
+// ── the secure thread: keyed calls answered in the order made, off the core's thread ──
 
-void pion_core_secure_get(int64_t id, const char *key_p, int64_t key_len, int32_t user, const char *reason, int64_t reason_len) {
-  (void)reason;
-  (void)reason_len;
-  uint64_t gen = 0;
-  char *dir = ready(&gen, id, "secure.get", key_p, key_len, 1);
-  if (!dir) return;
-  char *key = cs_str(key_p, key_len);
+typedef enum { CS_GET, CS_GET_MANY, CS_SET, CS_DELETE } cs_op;
+
+typedef struct cs_job {
+  struct cs_job *next;
+  cs_op op;
+  int64_t id;
+  uint64_t gen;
+  char *dir;  // <data>/secure of the call's snapshot
+  char *key;  // getMany: the keys, each NUL-ended, one after another
+  size_t keys_len;
+  int user;
+  uint8_t *bytes;
+  size_t blen;
+} cs_job;
+
+static void run_get(cs_job *j) {
   char why[300] = "";
   uint8_t *out = NULL;
   size_t len = 0;
-  int got = secure_get(dir, key, user != 0, &out, &len, why, sizeof why);
-  if (got > 0) cs_answer(gen, id, "{}", NULL, out, len, 1);
-  else if (got == 0) cs_answer(gen, id, "{\"none\":true}", NULL, NULL, 0, 0);
-  else cs_answer(gen, id, NULL, why, NULL, 0, 0);
+  int got = secure_get(j->dir, j->key, j->user, &out, &len, why, sizeof why);
+  if (got > 0) cs_answer(j->gen, j->id, "{}", NULL, out, len, 1);
+  else if (got == 0) cs_answer(j->gen, j->id, "{\"none\":true}", NULL, NULL, 0, 0);
+  else cs_answer(j->gen, j->id, NULL, why, NULL, 0, 0);
   if (out) cs_wipe(out, len), free(out);
-  free(key);
-  free(dir);
 }
 
-void pion_core_secure_get_many(int64_t id, const char *keys_p, int64_t keys_len, int32_t user, const char *reason, int64_t reason_len) {
-  (void)reason;
-  (void)reason_len;
-  uint64_t gen = 0;
+static void run_get_many(cs_job *j) {
   const char **keys = NULL;
-  int64_t n = cs_split_keys(keys_p, keys_len, &keys);
-  if (n < 0) {
-    free(secure_dir(&gen));
-    cs_answer(gen, id, NULL, "secure.getMany: bad key", NULL, 0, 0);
-    return;
-  }
-  char *dir = ready(&gen, id, "secure.getMany", NULL, 0, 0);
-  if (!dir) {
-    free(keys);
-    return;
-  }
+  int64_t n = cs_split_keys(j->key, (int64_t)j->keys_len, &keys);
   char why[300] = "";
   uint8_t **vals = (uint8_t **)calloc((size_t)n + 1, sizeof *vals);
   size_t *lens = (size_t *)calloc((size_t)n + 1, sizeof *lens);
@@ -295,12 +525,12 @@ void pion_core_secure_get_many(int64_t id, const char *keys_p, int64_t keys_len,
   int failed = 0;
   size_t total = 0;
   for (int64_t i = 0; i < n && !failed; i++) {
-    int g = secure_get(dir, keys[i], user != 0, &vals[i], &lens[i], why, sizeof why);
+    int g = secure_get(j->dir, keys[i], j->user, &vals[i], &lens[i], why, sizeof why);
     if (g < 0) failed = 1;
     else if (g > 0) got[i] = 1, total += lens[i];
   }
   if (failed) {
-    cs_answer(gen, id, NULL, why, NULL, 0, 0);
+    cs_answer(j->gen, j->id, NULL, why, NULL, 0, 0);
   } else {
     uint8_t *all = (uint8_t *)malloc(total ? total : 1);
     if (!all) abort();
@@ -308,7 +538,7 @@ void pion_core_secure_get_many(int64_t id, const char *keys_p, int64_t keys_len,
     for (int64_t i = 0; i < n; i++)
       if (got[i] && lens[i]) memcpy(all + at, vals[i], lens[i]), at += lens[i];
     char *json = cs_sizes_json((size_t)n, lens, got);
-    cs_answer(gen, id, json, NULL, all, total, 1);
+    cs_answer(j->gen, j->id, json, NULL, all, total, 1);
     free(json);
     cs_wipe(all, total);
     free(all);
@@ -319,47 +549,184 @@ void pion_core_secure_get_many(int64_t id, const char *keys_p, int64_t keys_len,
   free(lens);
   free(got);
   free(keys);
-  free(dir);
 }
 
-void pion_core_secure_set(int64_t id, const char *key_p, int64_t key_len, int32_t user, const uint8_t *bytes, int64_t bytes_len) {
-  uint64_t gen = 0;
-  char *dir = ready(&gen, id, "secure.set", key_p, key_len, 1);
-  if (!dir) return;
-  char *key = cs_str(key_p, key_len);
+static void run_job(cs_job *j) {
+  // a call made before a close or another open is not done at all: its answer would be dropped, and what it changes
+  // belongs to a directory no longer this core's
+  if (cs_now_gen() != j->gen) return;
   char why[300] = "";
-  static const uint8_t none = 0;
-  if (secure_set(dir, key, user != 0, bytes ? bytes : &none, bytes && bytes_len > 0 ? (size_t)bytes_len : 0, why, sizeof why))
-    cs_answer(gen, id, "{}", NULL, NULL, 0, 0);
-  else cs_answer(gen, id, NULL, why, NULL, 0, 0);
-  free(key);
-  free(dir);
+  switch (j->op) {
+    case CS_GET:
+      run_get(j);
+      break;
+    case CS_GET_MANY:
+      run_get_many(j);
+      break;
+    case CS_SET:
+      if (secure_set(j->dir, j->key, j->user, j->bytes, j->blen, why, sizeof why)) cs_answer(j->gen, j->id, "{}", NULL, NULL, 0, 0);
+      else cs_answer(j->gen, j->id, NULL, why, NULL, 0, 0);
+      break;
+    case CS_DELETE:
+      if (secure_delete(j->dir, j->key, why, sizeof why)) cs_answer(j->gen, j->id, "{}", NULL, NULL, 0, 0);
+      else cs_answer(j->gen, j->id, NULL, why, NULL, 0, 0);
+      break;
+  }
 }
 
-void pion_core_secure_delete(int64_t id, const char *key_p, int64_t key_len) {
+static void free_job(cs_job *j) {
+  if (j->bytes) cs_wipe(j->bytes, j->blen), free(j->bytes);
+  free(j->key);
+  free(j->dir);
+  free(j);
+}
+
+static pthread_mutex_t q_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t q_more = PTHREAD_COND_INITIALIZER;
+static cs_job *q_first, *q_last;
+static pthread_once_t q_once = PTHREAD_ONCE_INIT;
+static int q_running;
+
+static void *secure_thread(void *arg) {
+  (void)arg;
+  for (;;) {
+    pthread_mutex_lock(&q_lock);
+    while (!q_first) pthread_cond_wait(&q_more, &q_lock);
+    cs_job *j = q_first;
+    q_first = j->next;
+    if (!q_first) q_last = NULL;
+    pthread_mutex_unlock(&q_lock);
+    run_job(j);
+    free_job(j);
+  }
+  return NULL;
+}
+
+static void q_start(void) {
+  pthread_t t;
+  pthread_attr_t a;
+  if (pthread_attr_init(&a) != 0) return;
+  pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+  q_running = pthread_create(&t, &a, secure_thread, NULL) == 0;
+  pthread_attr_destroy(&a);
+}
+
+// The call queued for the secure thread (done here, on the caller's, where no thread could be made).
+static void submit(cs_job *j) {
+  pthread_once(&q_once, q_start);
+  if (!q_running) {
+    run_job(j);
+    free_job(j);
+    return;
+  }
+  j->next = NULL;
+  pthread_mutex_lock(&q_lock);
+  if (q_last) q_last->next = j;
+  else q_first = j;
+  q_last = j;
+  pthread_cond_signal(&q_more);
+  pthread_mutex_unlock(&q_lock);
+}
+
+// A job for call `id` on the snapshot it was made under, or NULL once its fault (a bad key, no directory) is answered.
+static cs_job *job_for(cs_op op, int64_t id, const char *name, const char *key, int64_t key_len) {
   uint64_t gen = 0;
-  char *dir = ready(&gen, id, "secure.delete", key_p, key_len, 1);
-  if (!dir) return;
-  char *key = cs_str(key_p, key_len);
-  char why[300] = "";
-  if (secure_delete(dir, key, why, sizeof why)) cs_answer(gen, id, "{}", NULL, NULL, 0, 0);
-  else cs_answer(gen, id, NULL, why, NULL, 0, 0);
-  free(key);
-  free(dir);
+  char *dir = secure_dir(&gen);
+  int fault = op == CS_GET_MANY ? 0 : cs_key_fault(key, key_len);
+  const char *no = refused();
+  char why[64];
+  if (fault) {
+    snprintf(why, sizeof why, "%s: %s", name, fault == 1 ? "no key" : "bad key");
+    cs_answer(gen, id, NULL, why, NULL, 0, 0);
+  } else if (no) {
+    cs_answer(gen, id, NULL, no, NULL, 0, 0);
+  } else if (!dir) {
+    cs_answer(gen, id, NULL, CS_NO_DIR, NULL, 0, 0);
+  }
+  if (fault || no || !dir) {
+    free(dir);
+    return NULL;
+  }
+  cs_job *j = (cs_job *)calloc(1, sizeof *j);
+  if (!j) abort();
+  j->op = op;
+  j->id = id;
+  j->gen = gen;
+  j->dir = dir;
+  if (op != CS_GET_MANY) j->key = cs_str(key, key_len);
+  return j;
+}
+
+void pion_core_secure_get(int64_t id, const char *key, int64_t key_len, int32_t user, const char *reason, int64_t reason_len) {
+  (void)reason;
+  (void)reason_len;
+  cs_job *j = job_for(CS_GET, id, "secure.get", key, key_len);
+  if (!j) return;
+  j->user = user != 0;
+  submit(j);
+}
+
+void pion_core_secure_get_many(int64_t id, const char *keys, int64_t keys_len, int32_t user, const char *reason, int64_t reason_len) {
+  (void)reason;
+  (void)reason_len;
+  const char **split = NULL;
+  if (cs_split_keys(keys, keys_len, &split) < 0) {
+    uint64_t gen = cs_now_gen();
+    cs_answer(gen, id, NULL, "secure.getMany: bad key", NULL, 0, 0);
+    return;
+  }
+  free(split);
+  cs_job *j = job_for(CS_GET_MANY, id, "secure.getMany", NULL, 0);
+  if (!j) return;
+  size_t n = keys && keys_len > 0 ? (size_t)keys_len : 0;
+  j->key = (char *)malloc(n + 1);
+  if (!j->key) abort();
+  if (n) memcpy(j->key, keys, n);
+  j->key[n] = 0;
+  j->keys_len = n;
+  j->user = user != 0;
+  submit(j);
+}
+
+void pion_core_secure_set(int64_t id, const char *key, int64_t key_len, int32_t user, const uint8_t *bytes, int64_t bytes_len) {
+  cs_job *j = job_for(CS_SET, id, "secure.set", key, key_len);
+  if (!j) return;
+  j->user = user != 0;
+  j->blen = bytes && bytes_len > 0 ? (size_t)bytes_len : 0;
+  j->bytes = (uint8_t *)malloc(j->blen ? j->blen : 1);
+  if (!j->bytes) abort();
+  if (j->blen) memcpy(j->bytes, bytes, j->blen);
+  submit(j);
+}
+
+void pion_core_secure_delete(int64_t id, const char *key, int64_t key_len) {
+  cs_job *j = job_for(CS_DELETE, id, "secure.delete", key, key_len);
+  if (!j) return;
+  submit(j);
 }
 
 void pion_core_secure_past(int64_t id, const char *key_p, int64_t key_len) {
   uint64_t gen = 0;
-  char *dir = ready(&gen, id, "secure.past", key_p, key_len, 1);
-  if (!dir) return;
-  cs_answer(gen, id, "{\"sizes\":[]}", NULL, NULL, 0, 1);
+  char *dir = secure_dir(&gen);
+  int fault = cs_key_fault(key_p, key_len);
+  const char *no = refused();
+  char why[64];
+  if (fault) {
+    snprintf(why, sizeof why, "secure.past: %s", fault == 1 ? "no key" : "bad key");
+    cs_answer(gen, id, NULL, why, NULL, 0, 0);
+  } else if (no) {
+    cs_answer(gen, id, NULL, no, NULL, 0, 0);
+  } else if (!dir) {
+    cs_answer(gen, id, NULL, CS_NO_DIR, NULL, 0, 0);
+  } else {
+    cs_answer(gen, id, "{\"sizes\":[]}", NULL, NULL, 0, 1);
+  }
   free(dir);
 }
 
 void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) {
   (void)reason;
   (void)reason_len;
-  uint64_t gen = cs_now_gen();
   const char *no = refused();
-  cs_answer(gen, id, no ? NULL : "{}", no, NULL, 0, 0);
+  cs_answer(cs_now_gen(), id, no ? NULL : "{}", no, NULL, 0, 0);
 }
