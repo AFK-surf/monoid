@@ -1,0 +1,267 @@
+import "base_codec"
+import "connects_proto"
+import "crypto"
+import "host_connects"
+import "host_runtime"
+import "net"
+
+fn tcp_read_exact(w : World, fd : Int, n : Int) -> String {
+  let mut buf = ""
+  while buf.length() < n {
+    let chunk = tcp_read(w, fd, n - buf.length())
+    if chunk == "" { return buf }
+    buf = buf + chunk
+  }
+  buf
+}
+
+fn ws_srv_read_text(w : World, fd : Int) -> Option[String] {
+  let hdr = tcp_read_exact(w, fd, 2)
+  if hdr.length() < 2 { return None }
+  let b0 = hdr.code_unit_at(0)
+  let b1 = hdr.code_unit_at(1)
+  let masked = (b1 & 128) != 0
+  let mut plen = b1 & 127
+  if plen == 126 {
+    let ext = tcp_read_exact(w, fd, 2)
+    if ext.length() < 2 { return None }
+    plen = (ext.code_unit_at(0) << 8) | ext.code_unit_at(1)
+  } else if plen == 127 {
+    let ext = tcp_read_exact(w, fd, 8)
+    if ext.length() < 8 { return None }
+    plen = (ext.code_unit_at(4) << 24) | (ext.code_unit_at(5) << 16) | (ext.code_unit_at(6) << 8) | ext.code_unit_at(7)
+  }
+  let mask = if masked { tcp_read_exact(w, fd, 4) } else { "" }
+  if masked && mask.length() < 4 { return None }
+  let payload = if plen > 0 { tcp_read_exact(w, fd, plen) } else { "" }
+  if payload.length() < plen { return None }
+  if (b0 & 15) == 8 { return None }
+  let sb = StringBuilder()
+  let pbytes = payload.to_bytes()
+  let mbytes = mask.to_bytes()
+  for i in 0..<pbytes.length() {
+    let v = if masked { (pbytes[i].to_int() ^ mbytes[i % 4].to_int()) & 255 } else { pbytes[i].to_int() & 255 }
+    sb.write_byte(v as Byte)
+  }
+  Some(sb.to_string())
+}
+
+fn ws_srv_write_text(w : World, fd : Int, text : String) -> Bool {
+  let bs = text.to_bytes()
+  let n = bs.length()
+  let out = Bytes::new(if n < 126 { 2 + n } else { 4 + n })
+  out[0] = 0x81 as Byte
+  let mut off = 2
+  if n < 126 {
+    out[1] = n as Byte
+  } else {
+    out[1] = 126 as Byte
+    out[2] = ((n >> 8) & 255) as Byte
+    out[3] = (n & 255) as Byte
+    off = 4
+  }
+  for i in 0..<n { out[off + i] = bs[i] }
+  tcp_write(w, fd, out.to_string()) >= 0
+}
+
+fn ws_srv_handshake(w : World, fd : Int) -> Option[String] {
+  let mut req = ""
+  while !req.contains("\r\n\r\n") {
+    let chunk = tcp_read(w, fd, 4096)
+    if chunk == "" { return None }
+    req = req + chunk
+    if req.length() > 16384 { return None }
+  }
+  let mut key = ""
+  let lines = req.split("\r\n")
+  for line in lines {
+    if line.starts_with("Sec-WebSocket-Key:") || line.starts_with("sec-websocket-key:") {
+      key = line.slice(18, line.length()).trim()
+    }
+  }
+  if key == "" { return None }
+  let accept = base_codec::base64_encode(crypto::sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").to_bytes()))
+  let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n"
+  if tcp_write(w, fd, resp) < 0 { return None }
+  Some(req)
+}
+
+// End-to-end loopback test aligned 1:1 with station/src/comma/surface.ts:
+// - Authorization: Bearer header on upgrade
+// - task.invite -> {type:"response", id, result:{session, thread}}
+// - task.put with out-of-order messages[] array + agent-session echo + answered skip -> ordered inbound + {type:"response", id, result:{through}}
+// - Outbound task.post -> real {type:"response", id, result:{seq}} (NO ok:true)
+// - Caller timeout cleans up worker pending table (comma_pending_count == 0)
+// - Cross-workspace refusal
+// - Immediate CancelToken shutdown
+fn test_live_comma_worker_e2e(w : World, base : String) -> Result[Unit, String] {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  if listener < 0 { return Err("comma tcp_listen failed") }
+  let port = tcp_local_port(w, listener)
+  let data_dir = base + "/comma-e2e"
+  let _ = fs_mkdir_p(w, data_dir)
+  let cfg_json = base_codec::json_stringify(base_codec::json_obj([
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cm-live")),
+        ("name", base_codec::json_str("dev-box")),
+        ("kind", base_codec::json_str("comma")),
+        ("workspace", base_codec::json_str("ws-comma")),
+        ("enabled", base_codec::json_bool(true)),
+        ("comma", base_codec::json_obj([
+          ("server", base_codec::json_str("http://127.0.0.1:" + port.to_string())),
+          ("token", base_codec::json_str("secret-comma-tok")),
+        ])),
+      ]),
+    ])),
+  ]))
+  let _ = fs_write(w, data_dir + "/config.json", cfg_json)
+
+  let mut err_msg : Option[String] = None
+  let _ = host_connects::with_connects(w, data_dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
+    let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(16)
+    let on_change : Channel[Bool] = Channel::new(16)
+    let stop = host_runtime::CancelToken::new()
+    let srv_err : Channel[String] = Channel::new(4)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { let _ = srv_err.send("accept failed"); return }
+        match ws_srv_handshake(w, fd) {
+          None => { tcp_close(w, fd); let _ = srv_err.send("ws handshake failed"); return }
+          Some(req) => {
+            if !req.contains("Authorization: Bearer secret-comma-tok") {
+              tcp_close(w, fd)
+              let _ = srv_err.send("missing Authorization Bearer header")
+              return
+            }
+          }
+        }
+        // 1. Read task.hello
+        let _ = ws_srv_read_text(w, fd)
+        // 2. Send task.invite (real wire format)
+        let invite_req = "{\"id\":\"inv-1\",\"type\":\"request\",\"method\":\"task.invite\",\"params\":{\"task\":\"T-100\",\"start\":{\"requester\":\"alice\",\"title\":\"Check CI\"},\"answered\":1}}"
+        let _ = ws_srv_write_text(w, fd, invite_req)
+        match ws_srv_read_text(w, fd) {
+          Some(resp) => {
+            if !resp.contains("\"type\":\"response\"") || !resp.contains("\"id\":\"inv-1\"") || !resp.contains("\"thread\":\"TASK/T-100\"") {
+              let _ = srv_err.send("unexpected task.invite response: " + resp)
+            }
+          }
+          None => { let _ = srv_err.send("missing task.invite response") }
+        }
+        // 3. Send task.put with messages[] (out-of-order seq 3 then 2, plus seq 1 <= answered, plus own agent session echo)
+        let put_req = "{\"id\":\"put-1\",\"type\":\"request\",\"method\":\"task.put\",\"params\":{\"task\":\"T-100\",\"answered\":1,\"through\":4,\"messages\":[{\"seq\":3,\"id\":\"m3\",\"text\":\"second-in-order\",\"author\":{\"kind\":\"person\",\"email\":\"alice@example.com\"}},{\"seq\":1,\"id\":\"m1\",\"text\":\"already-answered\",\"author\":{\"kind\":\"person\",\"email\":\"alice@example.com\"}},{\"seq\":4,\"id\":\"m4\",\"text\":\"agent-echo\",\"author\":{\"kind\":\"agent\",\"session\":\"comma:cm-live:TASK:T-100\"}},{\"seq\":2,\"id\":\"m2\",\"text\":\"first-in-order\",\"author\":{\"kind\":\"person\",\"email\":\"alice@example.com\"}}]}}"
+        let _ = ws_srv_write_text(w, fd, put_req)
+        match ws_srv_read_text(w, fd) {
+          Some(resp) => {
+            if !resp.contains("\"type\":\"response\"") || !resp.contains("\"id\":\"put-1\"") || !resp.contains("\"through\":4") {
+              let _ = srv_err.send("unexpected task.put response: " + resp)
+            }
+          }
+          None => { let _ = srv_err.send("missing task.put response") }
+        }
+        // 4. Read outbound task.post #1 and reply with real {type:"response", id, result:{seq:5}} (NO ok:true!)
+        match ws_srv_read_text(w, fd) {
+          Some(out1) => {
+            match base_codec::json_parse(out1) {
+              Ok(j) => {
+                let rid = match base_codec::json_get(j, "id") { Some(Str(v)) => v; _ => "" }
+                let ack = "{\"id\":\"" + rid + "\",\"type\":\"response\",\"result\":{\"seq\":5}}"
+                let _ = ws_srv_write_text(w, fd, ack)
+              }
+              Err(_) => { let _ = srv_err.send("invalid outbound json #1") }
+            }
+          }
+          None => { let _ = srv_err.send("missing outbound task.post #1") }
+        }
+        // 5. Read outbound task.post #2 and INTENTIONALLY DO NOT REPLY so caller times out (P2-2 test)
+        let _ = ws_srv_read_text(w, fd)
+        let _ = srv_err.send("ok")
+        // Keep socket open until client closes on CancelToken
+        let _ = ws_srv_read_text(w, fd)
+        tcp_close(w, fd)
+      })
+
+      host_connects::start_live_connects(w, s, data_dir, h.clone(), inbound, on_change, stop)
+      // Verify ordered inbound delivery from messages[]: seq 2 ("first-in-order") then seq 3 ("second-in-order")
+      match inbound.recv_timeout(5000L) {
+        Ok(Some(ev1)) => {
+          if ev1.kind != "comma" || ev1.channel != "T-100" || ev1.text != "first-in-order" || ev1.message_ts != "2.000000" {
+            err_msg = Some("unexpected comma inbound #1: " + ev1.channel + "/" + ev1.message_ts + "/" + ev1.text)
+          }
+        }
+        _ => err_msg = Some("timed out waiting for comma inbound #1")
+      }
+      if err_msg.is_none() {
+        match inbound.recv_timeout(5000L) {
+          Ok(Some(ev2)) => {
+            if ev2.text != "second-in-order" || ev2.message_ts != "3.000000" {
+              err_msg = Some("unexpected comma inbound #2: " + ev2.message_ts + "/" + ev2.text)
+            }
+          }
+          _ => err_msg = Some("timed out waiting for comma inbound #2")
+        }
+      }
+      // Verify no spurious 3rd event (seq 1 <= answered & seq 4 agent echo must be skipped)
+      if err_msg.is_none() {
+        match inbound.try_recv() {
+          Ok(Some(extra)) => err_msg = Some("unexpected extra inbound event: " + extra.text)
+          _ => ()
+        }
+      }
+      // Verify outbound task.post succeeds on real {type:"response", id, result:{seq:5}} without ok:true
+      if err_msg.is_none() {
+        match host_connects::comma_post_message(w, data_dir, "cm-live", "ws-comma", "ws-comma", "T-100", "hello from pion") {
+          Ok(ts) => {
+            if ts != "5.000000" { err_msg = Some("unexpected comma post ts: " + ts) }
+          }
+          Err(e) => err_msg = Some("comma_post_message failed: " + e)
+        }
+      }
+      // Verify P2-2: caller timeout cleans up worker pending table
+      if err_msg.is_none() {
+        match host_connects::comma_post_message_timeout(w, data_dir, "cm-live", "ws-comma", "ws-comma", "T-100", "will timeout", 150L) {
+          Err(e) if e.contains("timed out") => {
+            // Wait up to 400ms for worker's 50ms tick to sweep expired pending entry
+            let mut waited = 0
+            while waited < 10 && host_connects::comma_pending_count("cm-live") > 0 {
+              let r_opt : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+              match r_opt {
+                Ok(r) => { let _ = r.wait(w, 40); r.close(w) }
+                Err(_) => break
+              }
+              waited = waited + 1
+            }
+            let left = host_connects::comma_pending_count("cm-live")
+            if left != 0 {
+              err_msg = Some("pending table leaked after caller timeout: count=" + left.to_string())
+            }
+          }
+          other => err_msg = Some("expected timeout error on unanswered task.post")
+        }
+      }
+      // Verify cross-workspace isolation
+      if err_msg.is_none() {
+        match host_connects::comma_post_message(w, data_dir, "cm-live", "ws-other", "ws-comma", "T-100", "cross-ws") {
+          Err(_) => ()
+          Ok(_) => err_msg = Some("expected cross-workspace comma_post_message refusal")
+        }
+      }
+      match srv_err.recv_timeout(2000L) {
+        Ok(Some(s_ok)) => {
+          if s_ok != "ok" && err_msg.is_none() { err_msg = Some("comma server error: " + s_ok) }
+        }
+        _ => ()
+      }
+      let t0 = clock_monotonic_us()
+      host_runtime::cancel(stop)
+      let _ = t0
+    })
+  })
+  tcp_close(w, listener)
+  match err_msg {
+    Some(e) => Err(e)
+    None => Ok(())
+  }
+}

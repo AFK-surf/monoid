@@ -31,8 +31,6 @@ pub enum PlaneMessage {
   // A member's answer told as it goes: its head and first part; then more of it, the last ending it.
   Streamed(Int64,Int,String,String)
   More(Int64,String,Bool)
-  DuplexWrite(Int64,String)
-  DuplexEnd(Int64)
   // The station's own loopback ports (its doors), never reached by other stations' programs.
   Own(String)
   // The station stops: the endpoint closed, its peers told, before the shell that carries it goes; then `true`.
@@ -350,8 +348,6 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
       Ok(Some(Told(token,status,kind,body))) => p.member_told(token,status,kind,body)
       Ok(Some(Streamed(token,status,kind,first))) => p.stream_open(token,status,kind,first)
       Ok(Some(More(token,text,end))) => p.stream_more(token,text,end)
-      Ok(Some(DuplexWrite(token,data))) => p.duplex_write(token,data)
-      Ok(Some(DuplexEnd(token))) => p.duplex_end(token)
       Ok(Some(Own(ports))) => { let all : Array[Int]=[]; for t in ports.split(",") { match base_codec::parse_int64_str(t) { Some(n) => all.push(n.to_int()); None => () } }; p.own=all }
     }
   }

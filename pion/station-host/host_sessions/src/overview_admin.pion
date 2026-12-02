@@ -540,24 +540,72 @@ fn admin_get_move(w : World, db : sql_db::Db, data : String, to_raw : String) ->
   ])))
 }
 
-pub fn prepare_session_chat_scope(data : String, session_key : String) -> Result[Option[Int64], String] {
+pub fn prepare_session_chat_scope(data : String, session_key : String) -> Result[Option[base_codec::Json], String] {
   if session_key == "" { return Ok(None) }
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  let res = db.tx(fn(t : sql_db::Db) -> Result[Option[Int64], sql_db::SqlError] {
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Option[base_codec::Json], sql_db::SqlError] {
+    // Populate ordered session_chat_rows for this session (matching station/src/store/session-chat-index.ts)
+    // before marking session_chat_scopes.complete = 1 so indexedSessionChat reads real rows.
+    let _ = t.run("DELETE FROM session_chat_rows WHERE session=?1", [base_codec::json_str(session_key)])?
+    let _ = t.run(
+      "INSERT OR REPLACE INTO session_chat_rows(session,has_last,last_at,created_at,thread) SELECT m.session, CASE WHEN (SELECT e.at FROM entries e WHERE e.thread=t.id ORDER BY e.n DESC LIMIT 1) IS NOT NULL THEN 1 ELSE 0 END, COALESCE((SELECT e.at FROM entries e WHERE e.thread=t.id ORDER BY e.n DESC LIMIT 1), 0), t.created_at, t.id FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1",
+      [base_codec::json_str(session_key)],
+    )?
     let _ = t.run(
       "INSERT INTO session_chat_scopes(session,scan_after,scan_end,complete) VALUES(?1,NULL,NULL,1) ON CONFLICT(session) DO UPDATE SET complete=1",
       [base_codec::json_str(session_key)],
     )?
     let row = t.first(
-      "SELECT thread FROM thread_sessions WHERE session=?1 ORDER BY joined_at DESC, thread DESC LIMIT 1",
+      "SELECT t.id, t.surface, t.channel, t.thread_ts, t.title, t.auto_title, t.created_by, t.created_at, t.home FROM session_chat_rows r CROSS JOIN threads t ON t.id=r.thread WHERE r.session=?1 ORDER BY r.has_last DESC, r.last_at DESC, r.created_at DESC, r.thread DESC LIMIT 1",
       [base_codec::json_str(session_key)],
     )?
     match row {
-      Some(r) => Ok(Some(row_id(r, "thread")?))
       None => Ok(None)
+      Some(r) => {
+        let tid = row_id(r, "id")?
+        let surface = text_column(r, "surface")
+        let first_text : base_codec::Json = if surface == "chat" {
+          base_codec::json_null()
+        } else {
+          let ft1 = match t.first(
+            "SELECT substr(m.text, 1, 300) AS t FROM thread_state s JOIN merged m ON m.thread=s.thread AND m.n=s.person_n WHERE s.thread=?1",
+            [sql_db::int64_to_json(tid)],
+          ) {
+            Ok(Some(fr)) => text_column(fr, "t")
+            _ => ""
+          }
+          let ft = if ft1 != "" {
+            ft1
+          } else {
+            match t.first(
+              "SELECT substr(text, 1, 300) AS t FROM entries WHERE thread=?1 AND kind='message' AND author_kind='person' AND COALESCE(text,'')<>'' ORDER BY n ASC LIMIT 1",
+              [sql_db::int64_to_json(tid)],
+            ) {
+              Ok(Some(fr)) => text_column(fr, "t")
+              _ => ""
+            }
+          }
+          if ft != "" { base_codec::json_str(ft) } else { base_codec::json_null() }
+        }
+        let thread_json = base_codec::json_obj([
+          ("id", sql_db::int64_to_json(tid)),
+          ("surface", base_codec::json_str(surface)),
+          ("channel", base_codec::json_str(text_column(r, "channel"))),
+          ("threadTs", base_codec::json_str(text_column(r, "thread_ts"))),
+          ("title", sql_db::row_val(r, "title")),
+          ("autoTitle", sql_db::row_val(r, "auto_title")),
+          ("createdBy", sql_db::row_val(r, "created_by")),
+          ("createdAt", sql_db::row_val(r, "created_at")),
+          ("home", sql_db::row_val(r, "home")),
+        ])
+        Ok(Some(base_codec::json_obj([
+          ("thread", thread_json),
+          ("firstText", first_text),
+        ])))
+      }
     }
   })
   db.close()

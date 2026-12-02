@@ -584,22 +584,20 @@ fn register_admin_parts(
     })
   }))
 
-  routes.add("POST", "/parts/peer/move.vault.put", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-    let from_peer = req.params.get("from").unwrap_or("")
+  routes.add("POST", "/parts/peer/move.vault.put", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
       let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return parts_err(400, "invalid JSON") }
-      match host_vault::move_vault_put(w, data, from_peer, j) {
+      match host_vault::move_vault_put(w, data, "", j) {
         Ok(out) => host_http::Reply::{ status: 200, body: out }
         Err(e) => parts_err(400, e)
       }
     })
   }))
 
-  routes.add("POST", "/parts/peer/move.vault.back", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-    let from_peer = req.params.get("from").unwrap_or("")
+  routes.add("POST", "/parts/peer/move.vault.back", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
       let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return parts_err(400, "invalid JSON") }
-      match host_vault::move_vault_back(w, data, from_peer, j) {
+      match host_vault::move_vault_back(w, data, "", j) {
         Ok(out) => host_http::Reply::{ status: 200, body: out }
         Err(e) => parts_err(400, e)
       }
@@ -613,7 +611,7 @@ fn register_admin_parts(
         _ => ""
       }
       match host_sessions::prepare_session_chat_scope(data, sk) {
-        Ok(Some(tid)) => parts_json_ok(base_codec::json_int64(tid))
+        Ok(Some(chat_json)) => parts_json_ok(chat_json)
         Ok(None) => parts_json_ok(base_codec::json_null())
         Err(e) => parts_err(500, e)
       }

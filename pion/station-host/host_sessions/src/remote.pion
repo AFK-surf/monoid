@@ -2,6 +2,7 @@ import "base_codec"
 import "host_mesh"
 import "host_runtime"
 import "host_shim"
+import "host_vault"
 import "sql_db"
 import "station_jobs"
 import "station_sessions_host"
@@ -12,7 +13,7 @@ import "station_sys"
 // station_sessions_host over the ports below, requests between stations carried by host_mesh.
 
 // Methods of other stations' requests the remote tasks answer (jobs/remote.ts `answer`).
-let SERVED : Array[String] = ["task.", "sync.", "file.put", "file.get", "session.size", "session.close", "vault.", "login."]
+let SERVED : Array[String] = ["task.", "sync.", "file.put", "file.get", "session.size", "session.close", "vault.", "login.", "move.vault."]
 // The system event telling this actor the mesh queued a request or an answer for it.
 let MESH_WAKE : Int64 = 2L
 // Event ids of the processes of tasks run here.
@@ -184,6 +185,20 @@ fn Remoting::serve(self : Remoting, w : World, req : host_mesh::PeerRequest) -> 
     return
   }
   if req.method().starts_with("login.") { self.login_request(req,request); return }
+  if req.method() == "move.vault.put" {
+    req.answer(match host_vault::move_vault_put(w, self.data, req.workspace, request) {
+      Ok(raw) => Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }, None))
+      Err(e) => Err(e)
+    })
+    return
+  }
+  if req.method() == "move.vault.back" {
+    req.answer(match host_vault::move_vault_back(w, self.data, req.workspace, request) {
+      Ok(raw) => Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }, None))
+      Err(e) => Err(e)
+    })
+    return
+  }
   if req.method()=="task.changed" {
     hosts.remote.changed_there(req.workspace,request,fn(r : Result[base_codec::Json,String]) -> Unit {
       req.answer(match r { Ok(v) => Ok(host_mesh::PeerAnswer::of(v,None)); Err(e) => Err(e) })
@@ -258,7 +273,7 @@ fn Remoting::close(self : Remoting) -> Unit {
   for token in self.asks.keys() { match self.asks.get(token) { Some(done) => done(Err("station stopping")); None => () } }
   self.asks.clear()
   while true { match self.peer_in.try_recv() { Ok(Some(req)) => req.answer(Err("station stopping")); _ => break } }
-  while true { match self.members_in.try_recv() { Ok(Some(Asked(ask))) => ask.answer(503,"application/json","{\"error\":\"the station is stopping\"}"); Ok(Some(Gone(t))) => self.events.gone(t); Ok(Some(Duplex(d))) => { let _ = d.send("{\"status\":503,\"error\":\"the station is stopping\"}\n"); d.finish() }; _ => break } }
+  while true { match self.members_in.try_recv() { Ok(Some(Asked(ask))) => ask.answer(503,"application/json","{\"error\":\"the station is stopping\"}"); Ok(Some(Gone(t))) => self.events.gone(t); _ => break } }
   self.events.hand_over()
   // Tasks' processes go on across a restart, their exits read from their files by the next station.
   for id in self.procs.keys() { self.procs[id].child.close() }

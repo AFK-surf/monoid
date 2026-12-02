@@ -4,15 +4,26 @@ import "station_sys"
 
 // Peer vault move staging (`move.vault.put` / `move.vault.back`, matching station/src/move/vault.ts):
 // stores transferred plain secrets, encrypted vaults, and items, tracking only rows newly created
-// by the move in `<data>/move/vaults.json` so `move.vault.back` removes exclusively what arrived.
+// by the move in `<data>/move/vaults.json` under key `workspace + "\u0000" + owner` so Node and
+// Pion stations interoperate seamlessly on `move.vault.back`.
+// The manifest is written inside the SQLite transaction before COMMIT so a manifest write failure
+// rolls back SQLite and a retry never misclassifies moved rows as pre-existing.
+
+let MOVE_VAULT_PAGE : Int = 200
 
 fn move_vaults_path(data : String) -> String {
   data + "/move/vaults.json"
 }
 
-fn load_move_vaults(w : World, data : String) -> Array[(String, base_codec::Json)] {
-  match fs_read(w, move_vaults_path(data)) {
-    Ok(raw) => match base_codec::json_parse(raw) {
+pub fn move_vault_key(ws : String, owner : String) -> String {
+  let nul = Bytes::new(1)
+  nul[0] = 0 as Byte
+  ws + nul.to_string() + owner
+}
+
+fn load_move_vaults(data : String) -> Array[(String, base_codec::Json)] {
+  match station_sys::read_file_strict(move_vaults_path(data)) {
+    Ok(raw) => match base_codec::json_parse(raw.to_string()) {
       Ok(Obj(fs)) => {
         let out : Array[(String, base_codec::Json)] = []
         for kv in fs { out.push(kv) }
@@ -25,7 +36,9 @@ fn load_move_vaults(w : World, data : String) -> Array[(String, base_codec::Json
 }
 
 fn save_move_vaults(data : String, entries : Array[(String, base_codec::Json)]) -> Result[Unit, String] {
-  let _ = station_sys::mkdir_p(data + "/move")
+  if !station_sys::mkdir_p(data + "/move") {
+    return Err("cannot create move directory")
+  }
   if station_sys::write_file_atomic(move_vaults_path(data), (base_codec::json_stringify(base_codec::json_obj(entries)) + "\n").to_bytes()) {
     Ok(())
   } else {
@@ -79,13 +92,29 @@ fn encode_put_record(plain : Array[String], vaults : Array[String], items : Arra
   ])
 }
 
-pub fn move_vault_put(w : World, data : String, from_peer : String, body : base_codec::Json) -> Result[String, String] {
+fn resolve_move_ws(auth_ws : String, body : base_codec::Json) -> Result[String, String] {
   let ws = field(body, "ws").trim()
-  let eff_ws = if ws != "" { ws } else { field(body, "workspace").trim() }
+  let req_ws = if ws != "" { ws } else { field(body, "workspace").trim() }
+  let eff_ws = if req_ws != "" { req_ws } else { auth_ws.trim() }
+  if auth_ws.trim() != "" && req_ws != "" && req_ws != auth_ws.trim() {
+    return Err("workspace mismatch")
+  }
+  if !valid_workspace(eff_ws) {
+    return Err("ws and owner are required")
+  }
+  Ok(eff_ws)
+}
+
+pub fn move_vault_put(_w : World, data : String, auth_ws : String, body : base_codec::Json) -> Result[String, String] {
+  move_vault_put_local(data, auth_ws, body)
+}
+
+pub fn move_vault_put_local(data : String, auth_ws : String, body : base_codec::Json) -> Result[String, String] {
+  let eff_ws = resolve_move_ws(auth_ws, body)?
   let owner = field(body, "owner").trim()
-  if !valid_workspace(eff_ws) || owner == "" { return Err("ws and owner are required") }
-  let key = from_peer + ":" + eff_ws + ":" + owner
-  let entries = load_move_vaults(w, data)
+  if owner == "" { return Err("ws and owner are required") }
+  let key = move_vault_key(eff_ws, owner)
+  let entries = load_move_vaults(data)
   let existing = base_codec::json_get(base_codec::json_obj(entries), key).unwrap_or(base_codec::json_obj([]))
   let put_plain = json_str_list(existing, "plain")
   let put_vaults = json_str_list(existing, "vaults")
@@ -98,7 +127,10 @@ pub fn move_vault_put(w : World, data : String, from_peer : String, body : base_
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     match base_codec::json_get(body, "plain") {
       Some(Arr(ps)) => {
+        let mut count = 0
         for item in ps {
+          if count >= MOVE_VAULT_PAGE { break }
+          count = count + 1
           if field(item, "ws") != eff_ws || field(item, "owner") != owner { continue }
           let id = field(item, "id").trim()
           if id == "" { continue }
@@ -150,7 +182,10 @@ pub fn move_vault_put(w : World, data : String, from_peer : String, body : base_
             }
             match base_codec::json_get(body, "items") {
               Some(Arr(its)) => {
+                let mut icount = 0
                 for it in its {
+                  if icount >= MOVE_VAULT_PAGE { break }
+                  icount = icount + 1
                   if field(it, "ws") != eff_ws || field(it, "vault") != vid { continue }
                   let iid = field(it, "id").trim()
                   if iid == "" { continue }
@@ -183,25 +218,29 @@ pub fn move_vault_put(w : World, data : String, from_peer : String, body : base_
       }
       _ => ()
     }
-    Ok(())
+    base_codec::json_obj_set(entries, key, encode_put_record(put_plain, put_vaults, put_items))
+    match save_move_vaults(data, entries) {
+      Ok(_) => Ok(())
+      Err(e) => Err(sql_db::SqlError::{ code: 1, message: e })
+    }
   })
   db.close()
   match res {
-    Err(e) => return Err(e.message)
-    Ok(_) => ()
+    Err(e) => Err(e.message)
+    Ok(_) => Ok("{\"ok\":true}")
   }
-  base_codec::json_obj_set(entries, key, encode_put_record(put_plain, put_vaults, put_items))
-  save_move_vaults(data, entries)?
-  Ok("{\"ok\":true}")
 }
 
-pub fn move_vault_back(w : World, data : String, from_peer : String, body : base_codec::Json) -> Result[String, String] {
-  let ws = field(body, "ws").trim()
-  let eff_ws = if ws != "" { ws } else { field(body, "workspace").trim() }
+pub fn move_vault_back(_w : World, data : String, auth_ws : String, body : base_codec::Json) -> Result[String, String] {
+  move_vault_back_local(data, auth_ws, body)
+}
+
+pub fn move_vault_back_local(data : String, auth_ws : String, body : base_codec::Json) -> Result[String, String] {
+  let eff_ws = resolve_move_ws(auth_ws, body)?
   let owner = field(body, "owner").trim()
-  if !valid_workspace(eff_ws) || owner == "" { return Err("ws and owner are required") }
-  let key = from_peer + ":" + eff_ws + ":" + owner
-  let entries = load_move_vaults(w, data)
+  if owner == "" { return Err("ws and owner are required") }
+  let key = move_vault_key(eff_ws, owner)
+  let entries = load_move_vaults(data)
   let existing = base_codec::json_get(base_codec::json_obj(entries), key).unwrap_or(base_codec::json_obj([]))
   let put_plain = json_str_list(existing, "plain")
   let put_vaults = json_str_list(existing, "vaults")
@@ -221,17 +260,18 @@ pub fn move_vault_back(w : World, data : String, from_peer : String, body : base
     for vid in put_vaults {
       let _ = t.run("DELETE FROM vaults WHERE ws=?1 AND id=?2", [text(eff_ws), text(vid)])?
     }
-    Ok(())
+    let next_entries : Array[(String, base_codec::Json)] = []
+    for kv in entries {
+      if kv.0 != key { next_entries.push(kv) }
+    }
+    match save_move_vaults(data, next_entries) {
+      Ok(_) => Ok(())
+      Err(e) => Err(sql_db::SqlError::{ code: 1, message: e })
+    }
   })
   db.close()
   match res {
-    Err(e) => return Err(e.message)
-    Ok(_) => ()
+    Err(e) => Err(e.message)
+    Ok(_) => Ok("{\"ok\":true}")
   }
-  let next_entries : Array[(String, base_codec::Json)] = []
-  for kv in entries {
-    if kv.0 != key { next_entries.push(kv) }
-  }
-  save_move_vaults(data, next_entries)?
-  Ok("{\"ok\":true}")
 }

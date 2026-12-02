@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_connects"
 import "host_mesh"
+import "host_vault"
 import "sql_db"
 import "station_jobs"
 import "station_store"
@@ -218,37 +219,183 @@ test "R3 P1-4: connects in different workspaces isolate threads and history for 
   let _ = (station_jobs::sys_fs().remove_dir_all)(data_dir)
 }
 
-test "encode_uri_component encodes quotes for /v1/models?v= and Comma/Group inbound isolate by workspace" {
+test "encode_uri_component encodes quotes for /v1/models?v= and Comma inbound isolates by workspace" {
   debug_assert(encode_uri_component("\"m-2\"") == "%22m-2%22", "etag quoted percent encoding")
-  let data_dir = "/tmp/sf-comma-group-iso-" + host_shim::wall_ms().to_string()
+  let data_dir = "/tmp/sf-comma-iso-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(data_dir)
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "install station_store schema")
-  let ev_comma = host_connects::ConnectInboundEvent::{
+  let ev_c1 = host_connects::ConnectInboundEvent::{
     kind: "comma", connect_id: "cm-w1", workspace: "ws_1", surface: "comma:cm-w1",
     channel: "task-9", thread_ts: "task-9", message_ts: "1.000000", author: "lin@example.com",
     text: "COMMA-MSG-W1", is_mention: true, bind_runtime: "claude", bind_profile: "cc",
   }
-  let ev_group = host_connects::ConnectInboundEvent::{
-    kind: "group", connect_id: "grp-w2", workspace: "ws_2", surface: "group:grp-w2",
-    channel: "sp-1", thread_ts: "general", message_ts: "evhash1", author: "alice",
-    text: "GROUP-MSG-W2", is_mention: true, bind_runtime: "claude", bind_profile: "cc",
+  let ev_c2 = host_connects::ConnectInboundEvent::{
+    kind: "comma", connect_id: "cm-w2", workspace: "ws_2", surface: "comma:cm-w2",
+    channel: "task-9", thread_ts: "task-9", message_ts: "1.000000", author: "bob@example.com",
+    text: "COMMA-MSG-W2", is_mention: true, bind_runtime: "claude", bind_profile: "cc",
   }
-  debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_1"), 1700002000000L, ev_comma) == Ok(true), "comma inbound stored")
-  debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_1"), 1700002000100L, ev_group) == Ok(true), "group inbound stored")
-  let c_tid = match db.first("SELECT thread FROM thread_sessions WHERE connect='cm-w1' LIMIT 1", []) {
+  debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_1"), 1700002000000L, ev_c1) == Ok(true), "comma w1 inbound stored")
+  debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_1"), 1700002000100L, ev_c2) == Ok(true), "comma w2 inbound stored")
+  let c1_tid = match db.first("SELECT thread FROM thread_sessions WHERE connect='cm-w1' LIMIT 1", []) {
     Ok(Some(r)) => match r.get("thread") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
     _ => 0L
   }
-  let g_tid = match db.first("SELECT thread FROM thread_sessions WHERE connect='grp-w2' LIMIT 1", []) {
+  let c2_tid = match db.first("SELECT thread FROM thread_sessions WHERE connect='cm-w2' LIMIT 1", []) {
     Ok(Some(r)) => match r.get("thread") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
     _ => 0L
   }
-  debug_assert(c_tid > 0L && g_tid > 0L && c_tid != g_tid, "comma and group got distinct threads")
+  debug_assert(c1_tid > 0L && c2_tid > 0L && c1_tid != c2_tid, "comma workspaces got distinct threads")
   let v1 = host_mesh::Viewer::{ sub: "u1", email: "a@a.test", name: "A", role: "owner", workspace: "ws_1", device: "d1", home: true, lock_base: None, lock_proof: None }
   let v2 = host_mesh::Viewer::{ sub: "u2", email: "b@b.test", name: "B", role: "owner", workspace: "ws_2", device: "d2", home: false, lock_base: None, lock_proof: None }
-  debug_assert(thread_in_workspace(db, v1, c_tid.to_string()) && !thread_in_workspace(db, v1, g_tid.to_string()), "ws_1 sees only comma thread")
-  debug_assert(thread_in_workspace(db, v2, g_tid.to_string()) && !thread_in_workspace(db, v2, c_tid.to_string()), "ws_2 sees only group thread")
+  debug_assert(thread_in_workspace(db, v1, c1_tid.to_string()) && !thread_in_workspace(db, v1, c2_tid.to_string()), "ws_1 sees only its comma thread")
+  debug_assert(thread_in_workspace(db, v2, c2_tid.to_string()) && !thread_in_workspace(db, v2, c1_tid.to_string()), "ws_2 sees only its comma thread")
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data_dir)
+}
+
+test "P1-8: prepare_session_chat_scope populates session_chat_rows and returns most recent thread with firstText" {
+  let data_dir = "/tmp/sf-sess-chat-" + host_shim::wall_ms().to_string()
+  let _ = station_sys::mkdir_p(data_dir)
+  let db = match sql_db::Db::create(data_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
+  let _ = db.exec("CREATE TABLE IF NOT EXISTS session_chat_scopes (session TEXT PRIMARY KEY, scan_after INTEGER, scan_end INTEGER, complete INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID")
+  let _ = db.exec("CREATE TABLE IF NOT EXISTS session_chat_rows (session TEXT NOT NULL, has_last INTEGER NOT NULL, last_at NOT NULL, created_at INTEGER NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY(session,has_last DESC,last_at DESC,created_at DESC,thread DESC)) WITHOUT ROWID")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s-two','sl-1','s','claude','cc','m','/tmp','tok-two',0,1000,1000,'w1')", []).is_ok(), "insert s-two")
+  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(10,'slack:T1','C1','t1',NULL,'u1',1000,'s-two'),(20,'slack:T1','C2','t2',NULL,'u1',2000,'s-two')", [])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'s-two','sl-1',1000),(20,'s-two','sl-1',2000)", [])
+  // Thread 10 has a LATER entry (at=5000) than thread 20 (at=3000) so thread 10 MUST win!
+  let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,1,'message','10.1','person','alice','hello from thread 10',5000),(20,1,'message','20.1','person','bob','hello from thread 20',3000)", [])
+  db.close()
+
+  let out = match prepare_session_chat_scope(data_dir, "s-two") {
+    Ok(Some(j)) => j
+    Ok(None) => panic("expected Some sessionChat")
+    Err(e) => panic("prepare_session_chat_scope failed: " + e)
+  }
+  let th = base_codec::json_get(out, "thread").unwrap_or(base_codec::json_null())
+  let win_id = match base_codec::json_get(th, "id") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+  debug_assert(win_id == 10L, "most recently spoken thread (10) wins over newer created_at (20)")
+  debug_assert(field(out, "firstText") == "hello from thread 10", "firstText matches winning thread")
+
+  // Verify session_chat_rows was populated and original SESSION_CHAT_INDEXED query returns thread 10
+  let db2 = match sql_db::Db::attach(data_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let cnt = match db2.first("SELECT COUNT(*) AS c FROM session_chat_rows WHERE session='s-two'", []) {
+    Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => 0 }
+    _ => 0
+  }
+  debug_assert(cnt == 2, "session_chat_rows populated with both threads")
+  let idx_id = match db2.first("SELECT t.id FROM session_chat_rows r CROSS JOIN threads t ON t.id=r.thread WHERE r.session='s-two' ORDER BY r.has_last DESC, r.last_at DESC, r.created_at DESC, r.thread DESC LIMIT 1", []) {
+    Ok(Some(r)) => match r.get("id") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+    _ => 0L
+  }
+  debug_assert(idx_id == 10L, "SESSION_CHAT_INDEXED query returns thread 10")
+  db2.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data_dir)
+}
+
+extern "C" fn chmod(path : Ptr, mode : Int) -> Int
+
+test "P1-10: apply_rig_due_if_needed preserves pending at, fails closed on write error, and stops sessions + clears grants in mixed mode" {
+  let person = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  // (1) Partial due + mixed mode: ws-a due, ws-b not due (must preserve ws-b.at, stop ws-a sessions, clear ws-a grants)
+  let d1 = "/tmp/sf-rig-mixed-" + host_shim::wall_ms().to_string()
+  let _ = station_sys::mkdir_p(d1 + "/mesh")
+  let _ = station_sys::mkdir_p(d1 + "/rig")
+  let db = match sql_db::Db::create(d1 + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s-home','chat','s','claude','cc','m','/tmp','tok-h',1,1000,1000,NULL),('s-b','chat','s','claude','cc','m','/tmp','tok-b',1,1000,1000,'ws-b')", []).is_ok(), "insert sessions")
+  db.close()
+  let grants_raw = "{\"scopedGrants\":{\"ws-a\":{\"g1\":{}},\"ws-b\":{\"g2\":{}}},\"wsPersons\":{\"ws-a\":\"p1\",\"ws-b\":\"p2\"}}"
+  let _ = station_sys::write_file_atomic(d1 + "/rig/grants.json", grants_raw.to_bytes())
+  let cloud_mixed = "{\"workspace\":\"ws-a\",\"joined\":[{\"workspace\":\"ws-b\"}],\"rig_due\":[\"ws-a\"],\"rig_pending\":{\"ws-a\":{\"owner\":\"u1\",\"owner_email\":\"u1@example.com\",\"owner_name\":\"U1\",\"person\":\"" + person + "\",\"at\":1000},\"ws-b\":{\"owner\":\"u2\",\"owner_email\":\"u2@example.com\",\"owner_name\":\"U2\",\"person\":\"" + person + "\",\"at\":987654321}}}"
+  let _ = station_sys::write_file_atomic(d1 + "/mesh/cloud.json", cloud_mixed.to_bytes())
+
+  let out1 = apply_rig_due_if_needed(d1)
+  debug_assert(match out1 { MixedMode => true; _ => false }, "partial due with remaining full ws returns MixedMode")
+  let updated_raw = match station_sys::read_file_strict(d1 + "/mesh/cloud.json") { Ok(b) => b.to_string(); Err(_) => "" }
+  let updated_j = match base_codec::json_parse(updated_raw) { Ok(j) => j; Err(_) => panic("cloud.json parse") }
+  debug_assert(base_codec::json_get(updated_j, "rig").is_some(), "ws-a received rig object")
+  debug_assert(base_codec::json_get(updated_j, "rig_due").is_none(), "rig_due cleared")
+  let rem_b = base_codec::json_get(base_codec::json_get(updated_j, "rig_pending").unwrap_or(base_codec::json_null()), "ws-b").unwrap_or(base_codec::json_null())
+  let rem_at = match base_codec::json_get(rem_b, "at") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+  debug_assert(rem_at == 987654321L, "remaining rig_pending entry preserved its at timestamp")
+
+  let db2 = match sql_db::Db::attach(d1 + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let r_home = match db2.first("SELECT ws, running FROM sessions WHERE key='s-home'", []) { Ok(Some(r)) => r; _ => panic("s-home") }
+  let r_b = match db2.first("SELECT running FROM sessions WHERE key='s-b'", []) { Ok(Some(r)) => r; _ => panic("s-b") }
+  debug_assert(text_column(r_home, "ws") == "ws-a", "home session tagged with ws-a")
+  debug_assert(match r_home.get("running") { Some(Num(d, _)) => d.to_int() == 0; _ => false }, "ws-a session stopped")
+  debug_assert(match r_b.get("running") { Some(Num(d, _)) => d.to_int() == 1; _ => false }, "ws-b session still running")
+  db2.close()
+  let grants_after = match station_sys::read_file_strict(d1 + "/rig/grants.json") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(!grants_after.contains("ws-a") && grants_after.contains("ws-b"), "rig/grants.json cleared ws-a and kept ws-b")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d1)
+
+  // (2) Write failure MUST return WriteFailed and NEVER YieldRigOnly
+  let d2 = "/tmp/sf-rig-ro-" + host_shim::wall_ms().to_string()
+  let _ = station_sys::mkdir_p(d2 + "/mesh")
+  let cloud_only = "{\"workspace\":\"ws-a\",\"rig_due\":[\"ws-a\"],\"rig_pending\":{\"ws-a\":{\"owner\":\"u1\",\"owner_email\":\"u1@example.com\",\"owner_name\":\"U1\",\"person\":\"" + person + "\",\"at\":1000}}}"
+  let _ = station_sys::write_file_atomic(d2 + "/mesh/cloud.json", cloud_only.to_bytes())
+  let _ = chmod((d2 + "/mesh").as_cstr(), 365) // 0555 read-only dir
+  let out2 = apply_rig_due_if_needed(d2)
+  let _ = chmod((d2 + "/mesh").as_cstr(), 493) // 0755 restore
+  debug_assert(match out2 { WriteFailed => true; _ => false }, "read-only mesh dir returns WriteFailed and never yields")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d2)
+}
+
+test "P1-9: move_vault_put/back uses Node ws+NUL+owner key, rolls back SQLite on manifest failure, and enforces auth workspace" {
+  let dir = "/tmp/sf-move-vault-" + host_shim::wall_ms().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE vault_plain (ws TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(ws, id))")
+  let _ = db.exec("CREATE TABLE vaults (ws TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(ws, id))")
+  let _ = db.exec("CREATE TABLE vault_items (ws TEXT NOT NULL, vault TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(ws, vault, id))")
+  let _ = db.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-keep','alice@example.com',1,'{}'),('w1','p-node','alice@example.com',1,'{}')", [])
+  let _ = db.run("INSERT INTO vaults(ws,id,seq,body) VALUES('w1','v-node',1,'{\"owner\":\"alice@example.com\"}')", [])
+  let _ = db.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES('w1','v-node','i-node',1,'{}')", [])
+  db.close()
+
+  // (1) Node <-> Pion interop: Node writes key "w1\u0000alice@example.com" in move/vaults.json; Pion move_vault_back deletes only those rows
+  let _ = station_sys::mkdir_p(dir + "/move")
+  let node_manifest = "{\"w1\\u0000alice@example.com\":{\"plain\":[\"p-node\"],\"vaults\":[\"v-node\"],\"items\":[[\"v-node\",\"i-node\"]]}}"
+  let _ = station_sys::write_file_atomic(dir + "/move/vaults.json", node_manifest.to_bytes())
+  let back_req = base_codec::json_obj([("ws", base_codec::json_str("w1")), ("owner", base_codec::json_str("alice@example.com"))])
+  debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "Node-keyed move_vault_back succeeds")
+  let db2 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let keep_n = match db2.first("SELECT COUNT(*) AS c FROM vault_plain WHERE ws='w1' AND id='p-keep'", []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
+  let node_n = match db2.first("SELECT COUNT(*) AS c FROM vault_plain WHERE ws='w1' AND id='p-node'", []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
+  let v_n = match db2.first("SELECT COUNT(*) AS c FROM vaults WHERE ws='w1' AND id='v-node'", []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
+  let i_n = match db2.first("SELECT COUNT(*) AS c FROM vault_items WHERE ws='w1' AND id='i-node'", []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
+  db2.close()
+  debug_assert(keep_n == 1 && node_n == 0 && v_n == 0 && i_n == 0, "move_vault_back removed only Node-tracked rows")
+
+  // (2) Cross-workspace auth check
+  debug_assert(host_vault::move_vault_put_local(dir, "w-auth", back_req).is_err(), "mismatched auth workspace refused")
+
+  // (3) Manifest write failure rolls back SQLite so retry records moved rows and back removes them
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir + "/move")
+  let _ = station_sys::write_file_atomic(dir + "/move", "blocker".to_bytes())
+  let put_req = base_codec::json_obj([
+    ("ws", base_codec::json_str("w1")),
+    ("owner", base_codec::json_str("alice@example.com")),
+    ("plain", base_codec::json_arr([
+      base_codec::json_obj([("ws", base_codec::json_str("w1")), ("id", base_codec::json_str("p-retry")), ("owner", base_codec::json_str("alice@example.com")), ("version", base_codec::json_int(1))]),
+    ])),
+  ])
+  debug_assert(host_vault::move_vault_put_local(dir, "w1", put_req).is_err(), "manifest write failure returns Err")
+  let db3 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let retry_before = match db3.first("SELECT COUNT(*) AS c FROM vault_plain WHERE ws='w1' AND id='p-retry'", []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
+  db3.close()
+  debug_assert(retry_before == 0, "SQLite rolled back when manifest write failed")
+
+  // Remove blocker and retry -> succeeds, manifest records p-retry, and move_vault_back cleans it up!
+  let _ = (station_jobs::sys_fs().remove_file)(dir + "/move")
+  debug_assert(host_vault::move_vault_put_local(dir, "w1", put_req).is_ok(), "retry move_vault_put succeeds")
+  debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "move_vault_back after retry succeeds")
+  let db4 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let retry_after = match db4.first("SELECT COUNT(*) AS c FROM vault_plain WHERE ws='w1' AND id='p-retry'", []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
+  db4.close()
+  debug_assert(retry_after == 0, "retried row was tracked in manifest and removed by back")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

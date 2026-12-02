@@ -46,7 +46,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let mut last_auto = 0L
   let connect_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
   let overview_dirty : Channel[Bool] = Channel::new(64)
-  let duplex_active = AtomicInt::new(0)
   scope(w,fn(s : Scope) -> Unit {
     waits.start(w,s,runs)
     grants.start(w,s,runs)
@@ -115,7 +114,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             let ask = match remoting.members_in.try_recv() {
               Ok(Some(Asked(a))) => a
               Ok(Some(Gone(token))) => { remoting.events.gone(token); continue }
-              Ok(Some(Duplex(d))) => { dispatch_member_duplex(w, s, d, devices, duplex_active, stop); continue }
               _ => break
             }
             if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) { remoting.events.open(ask); continue }

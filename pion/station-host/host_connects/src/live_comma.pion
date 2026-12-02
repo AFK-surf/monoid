@@ -1,0 +1,460 @@
+import "base_codec"
+import "comma_proto"
+import "connects_proto"
+import "host_runtime"
+
+struct LiveOutboxItem {
+  channel : String
+  text : String
+  deadline_ms : Int64
+  reply : Channel[Result[String, String]]
+}
+
+struct LiveOutboxEntry {
+  workspace : String
+  queue : Channel[LiveOutboxItem]
+  pending_count : AtomicInt
+}
+
+struct PendingCommaReq {
+  reply : Channel[Result[String, String]]
+  deadline_ms : Int64
+}
+
+let COMMA_OUTBOX : Mutex[Map[String, LiveOutboxEntry]] = Mutex::new(Map::new())
+
+fn register_comma_outbox(connect_id : String, workspace : String) -> (Channel[LiveOutboxItem], AtomicInt) {
+  let q : Channel[LiveOutboxItem] = Channel::new(32)
+  let pc = AtomicInt::new(0)
+  let m = COMMA_OUTBOX.lock()
+  m.set(connect_id, LiveOutboxEntry::{ workspace: workspace, queue: q, pending_count: pc })
+  COMMA_OUTBOX.unlock()
+  (q, pc)
+}
+
+fn unregister_comma_outbox(connect_id : String) -> Unit {
+  let m = COMMA_OUTBOX.lock()
+  match m.get(connect_id) {
+    Some(entry) => {
+      entry.queue.close()
+      entry.pending_count.store(0)
+      let _ = m.remove(connect_id)
+    }
+    None => ()
+  }
+  COMMA_OUTBOX.unlock()
+}
+
+pub fn comma_pending_count(connect_id : String) -> Int {
+  let m = COMMA_OUTBOX.lock()
+  let n = match m.get(connect_id) {
+    Some(e) => e.pending_count.load()
+    None => 0
+  }
+  COMMA_OUTBOX.unlock()
+  n
+}
+
+fn send_via_comma_outbox(
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  channel : String,
+  text : String,
+  timeout_ms : Int64,
+) -> Result[String, String] {
+  let m = COMMA_OUTBOX.lock()
+  let entry_opt = m.get(connect_id)
+  COMMA_OUTBOX.unlock()
+  let entry = match entry_opt {
+    Some(e) => e
+    None => return Err("comma connect " + connect_id + " is not connected")
+  }
+  let eff_ws = if entry.workspace != "" { entry.workspace } else { home_ws }
+  if want_ws != "" && eff_ws != "" && eff_ws != want_ws {
+    return Err("connect " + connect_id + " belongs to another workspace")
+  }
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let item = LiveOutboxItem::{
+    channel: channel,
+    text: text,
+    deadline_ms: clock_monotonic_us() / 1000L + timeout_ms,
+    reply: reply,
+  }
+  if !entry.queue.send(move item) {
+    return Err("comma connect " + connect_id + " closed")
+  }
+  match reply.recv_timeout(timeout_ms) {
+    Ok(Some(res)) => res
+    Ok(None) => Err("comma connect " + connect_id + " closed")
+    Err(_) => Err("comma send timed out")
+  }
+}
+
+fn to_ws_origin(server : String) -> String {
+  let s = trim_trailing_slash(server)
+  if s.starts_with("https://") {
+    "wss://" + s.slice(8, s.length())
+  } else if s.starts_with("http://") {
+    "ws://" + s.slice(7, s.length())
+  } else {
+    s
+  }
+}
+
+fn comma_ws_url(cfg : LiveConnectConfig) -> String {
+  let base = to_ws_origin(cfg.comma_server)
+  let sep = if base.contains("?") { "&" } else { "?" }
+  let path_prefix = if base.contains("/v1/connect") { base } else { base + "/v1/connect" }
+  let mut url = path_prefix + sep + "name=" + url_encode_form_part(cfg.name)
+  if cfg.workspace != "" {
+    url = url + "&stillfail_workspace=" + url_encode_form_part(cfg.workspace)
+  }
+  url
+}
+
+pub fn comma_post_message_timeout(
+  _w : World,
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  channel : String,
+  text : String,
+  timeout_ms : Int64,
+) -> Result[String, String] {
+  let cfg = find_connect_cfg_in_data(data, "comma", connect_id, want_ws, home_ws)?
+  send_via_comma_outbox(cfg.id, want_ws, home_ws, channel, text, timeout_ms)
+}
+
+pub fn comma_post_message(
+  w : World,
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  channel : String,
+  text : String,
+) -> Result[String, String] {
+  comma_post_message_timeout(w, data, connect_id, want_ws, home_ws, channel, text, 15000L)
+}
+
+fn j_count_opt(j : base_codec::Json, key : String) -> Option[Int64] {
+  match base_codec::json_get(j, key) {
+    Some(Num(d, _)) if d >= 0.0 => Some(d.to_int64())
+    _ => None
+  }
+}
+
+fn comma_reply_ok(ws : Int64, rid : String, result : base_codec::Json) -> Unit {
+  if rid == "" { return }
+  let frame = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(rid)),
+    ("type", base_codec::json_str("response")),
+    ("result", result),
+  ]))
+  let _ = ws_write_bytes(ws, 1, frame.to_bytes())
+}
+
+fn comma_reply_err(ws : Int64, rid : String, err_msg : String) -> Unit {
+  if rid == "" { return }
+  let frame = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(rid)),
+    ("type", base_codec::json_str("error")),
+    ("error", base_codec::json_str(err_msg)),
+  ]))
+  let _ = ws_write_bytes(ws, 1, frame.to_bytes())
+}
+
+fn sweep_expired_pending(
+  now_ms : Int64,
+  pending : Map[String, PendingCommaReq],
+  pending_count : AtomicInt,
+) -> Unit {
+  let expired : Array[String] = []
+  for k in pending.keys() {
+    match pending.get(k) {
+      Some(p) if now_ms >= p.deadline_ms => expired.push(k)
+      _ => ()
+    }
+  }
+  for k in expired {
+    match pending.get(k) {
+      Some(p) => {
+        let _ = pending.remove(k)
+        let _ = p.reply.send(Err("comma send timed out"))
+      }
+      None => ()
+    }
+  }
+  pending_count.store(pending.length())
+}
+
+fn sort_comma_messages_by_seq(raw : Array[base_codec::Json]) -> Array[(Int64, base_codec::Json)] {
+  let out : Array[(Int64, base_codec::Json)] = []
+  for m in raw {
+    match j_count_opt(m, "seq") {
+      Some(seq) => out.push((seq, m))
+      None => ()
+    }
+  }
+  // Simple insertion sort preserves order for ties and handles typical small batches cleanly.
+  let mut i = 1
+  while i < out.length() {
+    let cur = out[i]
+    let mut j = i
+    while j > 0 && out[j - 1].0 > cur.0 {
+      out[j] = out[j - 1]
+      j = j - 1
+    }
+    out[j] = cur
+    i = i + 1
+  }
+  out
+}
+
+pub fn run_comma_worker(
+  w : World,
+  cfg : LiveConnectConfig,
+  handle : ConnectsHandle,
+  inbound : Channel[ConnectInboundEvent],
+  on_change : Channel[Bool],
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  let ws_url = comma_ws_url(cfg)
+  let hdrs = if cfg.comma_token != "" { "Authorization: Bearer " + cfg.comma_token + "\n" } else { "" }
+  let mut backoff = 500L
+  let mut out_seq = 1
+  let task_answered : Map[String, Int64] = Map::new()
+  while !host_runtime::cancelled(stop) {
+    let ws = hc_ws_connect_headers(ws_url.as_cstr(), hdrs.as_cstr(), 15000)
+    if ws == 0L {
+      let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("comma ws connect failed"))
+      sleep_cancellable(w, stop, backoff)
+      backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
+      continue
+    }
+    backoff = 500L
+    let ch = CommaChannel::new(cfg.id, cfg.workspace, comma_proto::CommaToolsAccess::Read)
+    let hello = ch.build_task_hello().to_json()
+    if !ws_write_bytes(ws, 1, hello.to_bytes()) {
+      hc_ws_close(ws)
+      let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("comma hello write failed"))
+      sleep_cancellable(w, stop, backoff)
+      continue
+    }
+    let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(cfg.id))
+    let _ = on_change.send(true)
+    let (outbox, pending_count) = register_comma_outbox(cfg.id, cfg.workspace)
+    let pending : Map[String, PendingCommaReq] = Map::new()
+    let cancel_fd = host_runtime::subscribe(stop)
+    let mut fatal_auth = false
+    while !host_runtime::cancelled(stop) {
+      let now_ms = clock_monotonic_us() / 1000L
+      sweep_expired_pending(now_ms, pending, pending_count)
+      // Drain outbound task.post requests.
+      let mut write_failed = false
+      while true {
+        match outbox.try_recv() {
+          Ok(Some(item)) => {
+            if now_ms >= item.deadline_ms {
+              let _ = item.reply.send(Err("comma send timed out"))
+              continue
+            }
+            let rid = "out-" + out_seq.to_string()
+            out_seq = out_seq + 1
+            let frame = base_codec::json_stringify(base_codec::json_obj([
+              ("id", base_codec::json_str(rid)),
+              ("type", base_codec::json_str("request")),
+              ("method", base_codec::json_str("task.post")),
+              ("params", base_codec::json_obj([
+                ("task", base_codec::json_str(item.channel)),
+                ("text", base_codec::json_str(item.text)),
+              ])),
+            ]))
+            if ws_write_bytes(ws, 1, frame.to_bytes()) {
+              pending.set(rid, PendingCommaReq::{ reply: item.reply, deadline_ms: item.deadline_ms })
+              pending_count.store(pending.length())
+            } else {
+              let _ = item.reply.send(Err("comma ws write failed"))
+              write_failed = true
+              break
+            }
+          }
+          _ => break
+        }
+      }
+      if write_failed { break }
+      let (op, data) = ws_read_once(ws, cancel_fd, 50)
+      if op == -1 { continue }
+      if op < 0 || op == 8 { break }
+      if op != 1 { continue }
+      match base_codec::json_parse(data.to_string()) {
+        Ok(msg) => {
+          let mtype = j_str(msg, "type")
+          if mtype == "heartbeat" {
+            let hb = base_codec::json_stringify(base_codec::json_obj([("type", base_codec::json_str("heartbeat"))]))
+            let _ = ws_write_bytes(ws, 1, hb.to_bytes())
+          } else if mtype == "close" {
+            break
+          } else if mtype == "response" {
+            // Wire protocol (station/src/comma/surface.ts#L519): {type:"response", id, result}
+            let rid = j_str(msg, "id")
+            match pending.get(rid) {
+              Some(p) => {
+                let _ = pending.remove(rid)
+                pending_count.store(pending.length())
+                let r = base_codec::json_get(msg, "result").unwrap_or(base_codec::json_null())
+                let ts = j_str(r, "ts")
+                let seq_ts = match j_count_opt(r, "seq") {
+                  Some(n) => n.to_string() + ".000000"
+                  None => ""
+                }
+                let out_ts = if ts != "" { ts } else if seq_ts != "" { seq_ts } else { rid }
+                let _ = p.reply.send(Ok(out_ts))
+              }
+              None => ()
+            }
+          } else if mtype == "error" {
+            let rid = j_str(msg, "id")
+            match pending.get(rid) {
+              Some(p) => {
+                let _ = pending.remove(rid)
+                pending_count.store(pending.length())
+                let err_s = j_str(msg, "error")
+                let _ = p.reply.send(Err(if err_s != "" { err_s } else { "Comma refused it" }))
+              }
+              None => {
+                let code = j_str(msg, "code")
+                if code == "unauthorized" || code == "invalid_auth" || code == "token_revoked" {
+                  let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed(code))
+                  fatal_auth = true
+                  break
+                }
+              }
+            }
+          } else if mtype == "request" {
+            let rid = j_str(msg, "id")
+            let method = j_str(msg, "method")
+            let params = base_codec::json_get(msg, "params").unwrap_or(base_codec::json_null())
+            if method == "task.invite" {
+              // station/src/comma/surface.ts#L844-863
+              let task_id = j_str(params, "task")
+              if task_id == "" {
+                comma_reply_err(ws, rid, "task is required")
+              } else if j_bool(params, "replace", false) {
+                comma_reply_err(ws, rid, "replace is not supported")
+              } else {
+                match base_codec::json_get(params, "start") {
+                  Some(Obj(_)) => {
+                    let ans = j_count_opt(params, "answered").unwrap_or(0L)
+                    let prev_ans = task_answered.get(task_id).unwrap_or(0L)
+                    let eff_ans = if ans > prev_ans { ans } else { prev_ans }
+                    task_answered.set(task_id, eff_ans)
+                    ch.track_task(task_id, eff_ans, eff_ans)
+                    let sess = "comma:" + cfg.id + ":TASK:" + task_id
+                    comma_reply_ok(
+                      ws,
+                      rid,
+                      base_codec::json_obj([
+                        ("session", base_codec::json_str(sess)),
+                        ("thread", base_codec::json_str("TASK/" + task_id)),
+                      ]),
+                    )
+                  }
+                  _ => comma_reply_err(ws, rid, "start is required")
+                }
+              }
+            } else if method == "task.put" {
+              // station/src/comma/surface.ts#L866-910: parse messages[] sorted by seq, deliver in order, then reply.
+              let task_id = j_str(params, "task")
+              if task_id == "" {
+                comma_reply_err(ws, rid, "task is required")
+              } else {
+                let prev_ans = task_answered.get(task_id).unwrap_or(0L)
+                let param_ans = j_count_opt(params, "answered").unwrap_or(0L)
+                let answered = if param_ans > prev_ans { param_ans } else { prev_ans }
+                let raw_msgs = match base_codec::json_get(params, "messages") {
+                  Some(Arr(xs)) => xs
+                  _ => []
+                }
+                let sorted = sort_comma_messages_by_seq(raw_msgs)
+                let mut max_seq = answered
+                for pair in sorted {
+                  let (seq, mobj) = pair
+                  if seq > max_seq { max_seq = seq }
+                  let author_obj = base_codec::json_get(mobj, "author").unwrap_or(base_codec::json_null())
+                  if j_str(author_obj, "session") != "" { continue }
+                  if seq <= answered { continue }
+                  let text_val = j_str(mobj, "text")
+                  if text_val == "" { continue }
+                  let email = j_str(author_obj, "email")
+                  let name = j_str(author_obj, "name")
+                  let aid = j_str(author_obj, "id")
+                  let author = if email != "" { email } else if name != "" { name } else if aid != "" { aid } else { "comma-user" }
+                  let mts = seq.to_string() + ".000000"
+                  let ev_item = ConnectInboundEvent::{
+                    kind: "comma",
+                    connect_id: cfg.id,
+                    workspace: cfg.workspace,
+                    surface: "comma:" + cfg.id,
+                    channel: task_id,
+                    thread_ts: task_id,
+                    message_ts: mts,
+                    author: author,
+                    text: text_val,
+                    is_mention: true,
+                    bind_runtime: cfg.bind_runtime,
+                    bind_profile: cfg.bind_profile,
+                  }
+                  let _ = inbound.send(move ev_item)
+                }
+                let through_opt = j_count_opt(params, "through")
+                let eff_through = match through_opt { Some(t) => t; None => max_seq }
+                task_answered.set(task_id, answered)
+                ch.track_task(task_id, eff_through, answered)
+                let through_json = match through_opt {
+                  Some(t) => base_codec::json_int64(t)
+                  None => base_codec::json_null()
+                }
+                comma_reply_ok(ws, rid, base_codec::json_obj([("through", through_json)]))
+              }
+            } else if method == "task.status" {
+              comma_reply_ok(
+                ws,
+                rid,
+                base_codec::json_obj([
+                  ("state", base_codec::json_str("idle")),
+                  ("pending", base_codec::json_int(0)),
+                  ("for_ms", base_codec::json_null()),
+                  ("last_failure", base_codec::json_null()),
+                ]),
+              )
+            } else if method == "task.leave" {
+              let task_id = j_str(params, "task")
+              if task_id != "" { let _ = task_answered.remove(task_id) }
+              comma_reply_ok(ws, rid, base_codec::json_obj([]))
+            } else if method == "ping" {
+              comma_reply_ok(ws, rid, base_codec::json_obj([]))
+            } else {
+              comma_reply_err(ws, rid, method + " is not something a still.fail station does")
+            }
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
+    unregister_comma_outbox(cfg.id)
+    for k in pending.keys() {
+      match pending.get(k) { Some(p) => { let _ = p.reply.send(Err("comma connection closed")) }; None => () }
+    }
+    hc_ws_close(ws)
+    if fatal_auth { break }
+    if !host_runtime::cancelled(stop) {
+      let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
+      let _ = on_change.send(true)
+      sleep_cancellable(w, stop, backoff)
+    }
+  }
+}

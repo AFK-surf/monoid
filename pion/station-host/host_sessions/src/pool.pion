@@ -130,7 +130,8 @@ struct ConnectPostJob {
   connect_id : String
   want_ws : String
   home_ws : String
-  surface_kind : String
+  is_slack : Bool
+  is_comma : Bool
   channel : String
   reply_ts_opt : Option[String]
   existing_tid : Int64
