@@ -1498,7 +1498,14 @@ fn BarModel::open_menu(self : BarModel, tracking : Bool, y : Double, t : Double)
   menu.anchor_more = menu.active_row >= 0
   // (the glyphs keep the size the lens gave them for as long as the tab row is still seen fading away)
   menu.held_zoom = zooms
-  menu.zoom_held = if zooms.iter().any(fn(z) { z != 1.0 }) { 1.0 } else { 0.0 }
+  let mut zoomed = false
+  for z in zooms {
+    if z != 1.0 {
+      zoomed = true
+      break
+    }
+  }
+  menu.zoom_held = if zoomed { 1.0 } else { 0.0 }
   menu.zoom_close_from = 0.0
   // (the selection stays where it rests, under a lens that has not left it; else the indicator stands in for it)
   menu.pill0 = if !menu.anchor_more && lift <= handoff_lift { 1.0 } else { 0.0 }
