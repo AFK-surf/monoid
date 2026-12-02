@@ -401,8 +401,9 @@ fn share_account_row(
       })
       |> ignore
       head.box(fn(n) {
+        let show_plan = fn() { plan_tag() != "" }
         @sf.style_node(n, fn() { pl_name_row })
-        n.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))).fits(Is(true)) |> ignore
+        n.lines_up_baseline(By(show_plan)).grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))).fits(Is(true)) |> ignore
         @sf.masked_words_box(n, Some(fn() { share_mask_all.get() }), fn(w) {
           w.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
           @sf.words_node(
@@ -414,7 +415,7 @@ fn share_account_row(
           .min_width(Is(Some(0.0)))
           |> ignore
         })
-        n.show(at_once=true, fn() { plan_tag() != "" }, fn(a) {
+        n.show(at_once=true, show_plan, fn(a) {
           a.drops(Is(pl_drop_plan)) |> ignore
           @sf.row_tag_node(a, plan_tag)
         })

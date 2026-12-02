@@ -96,3 +96,60 @@ test "a sidebar row stays lit as the pointer goes from its words onto a chip tha
   t.run_for(dur_ms * 2.0)
   assert_eq(nav_row_lit(t), 0.0, msg="out once the pointer is off the row")
 }
+
+///|
+test "nav_title_node aligns bare row_tag_node on first-line baseline across web_lines, font scales, and shown toggles" {
+  for web in [true, false] {
+    @ui.set_web_lines(web)
+    for scale in [1.0, 1.3] {
+      let shown = @signals.signal(true)
+      let t = @ui.Tester::tree(w=320.0, h=120.0, platform=if web { 0 } else { 2 }, theme=fn() { ui_theme() }, fn(root) {
+        root.box(fn(list) {
+          list.width(Is(Some(300.0))) |> ignore
+          nav_item_node(
+            list,
+            Side,
+            fn() { false },
+            fn() { "Claude 主账号" },
+            fn(_) {  },
+            fn(_) {  },
+            fn(h) {
+              nav_title_node(
+                h,
+                fn() { "Claude 主账号" },
+                after=fn(a) { row_tag_node(a, fn() { "Max 20x" }) },
+                after_shown=fn() { shown.get() },
+              )
+            },
+          )
+        })
+        |> ignore
+      })
+      if scale != 1.0 {
+        t.set_font_scale(scale)
+      }
+      t.draw()
+      let runs = t.text_runs()
+      let title = runs.filter(fn(r) { r.text == "Claude 主账号" })[0]
+      let tag = runs.filter(fn(r) { r.text == "Max 20x" })[0]
+      assert_true(
+        (title.base - tag.base).abs() < 0.05,
+        msg="web=\{web} scale=\{scale}: base \{title.base} vs \{tag.base}",
+      )
+      shown.set(false)
+      t.run_for(dur_ms * 2.0)
+      assert_eq(t.text_runs().filter(fn(r) { r.text == "Max 20x" }).length(), 0, msg="tag hidden")
+      shown.set(true)
+      t.run_for(dur_ms * 2.0)
+      let runs2 = t.text_runs()
+      let title2 = runs2.filter(fn(r) { r.text == "Claude 主账号" })[0]
+      let tag2 = runs2.filter(fn(r) { r.text == "Max 20x" })[0]
+      assert_true(
+        (title2.base - tag2.base).abs() < 0.05,
+        msg="web=\{web} scale=\{scale} after toggle: base \{title2.base} vs \{tag2.base}",
+      )
+      t.set_font_scale(1.0)
+    }
+  }
+  @ui.set_web_lines(false)
+}

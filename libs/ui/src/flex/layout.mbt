@@ -3823,6 +3823,47 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
     let h = out_h.val
     return if mid { h / 2.0 } else { h }
   }
+  // (a single-leaf wrapper box, e.g. View::show / box around words: its leaf already recorded its first line when sized;
+  // reuse it directly rather than re-running size_uncached on the wrapper and re-measuring the leaf at a rounded width)
+  if n.children.length() == 1 &&
+    !known(n.style.content_share) &&
+    !known(n.style.come_now) &&
+    n.style.rows_grid == 0.0 &&
+    !n.holds_gone {
+    let c = n.children[0]
+    if c.children.length() == 0 &&
+      c.measure is Some(_) &&
+      !c.room &&
+      c.style.position != Absolute &&
+      c.style.display != DisplayNone &&
+      c.style.margin_top_kind() != LEN_AUTO &&
+      c.style.margin_bottom_kind() != LEN_AUTO &&
+      c.style.inset_top_kind() == LEN_AUTO &&
+      c.style.inset_bottom_kind() == LEN_AUTO &&
+      (
+        (n.style.direction == Column && n.style.justify == FlexStart) ||
+        (
+          n.style.direction == Row &&
+          n.style.wrap == NoWrap &&
+          (n.style.align_items == FlexStart || n.style.align_items == Stretch || n.style.align_items == Baseline) &&
+          (
+            c.style.align_self == Auto ||
+            c.style.align_self == FlexStart ||
+            c.style.align_self == Stretch ||
+            c.style.align_self == Baseline
+          )
+        )
+      ) {
+      let told = if mid { c.first_line_mid } else { c.first_baseline }
+      if known(told) {
+        let b = box_for(n, cb_w, cb_h)
+        let inner_w = if known(kw) { fmax(kw - b.pbw(), 0.0) } else { undef }
+        let inner_h = if known(kh) { fmax(kh - b.pbh(), 0.0) } else { undef }
+        let cb = box_for(c, inner_w, inner_h)
+        return on_grid(b.bor_t + b.pad_t + cb.mar_t) + told
+      }
+    }
+  }
   first_asked.val = if mid { 2 } else { 1 }
   first_out.val = undef
   let fw = size_uncached(n, kw, kh, kw, kh, cb_w, cb_h, false)

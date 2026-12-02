@@ -1221,3 +1221,61 @@ test "narrow page_node with back, short of room for three trailing actions besid
     }
   }
 }
+
+///|
+test "link_row_node: title_after_baseline aligns bare row_tag_node on baseline while default keeps badge_node vertically centred" {
+  for web in [true, false] {
+    @ui.set_web_lines(web)
+    for cfg in [("narrow", 390.0, Narrow), ("wide", 1080.0, Wide)] {
+      for scale in [1.0, 1.3] {
+        let t = @ui.Tester::tree(w=cfg.1, h=300.0, platform=if web { 0 } else { 2 }, theme=fn() { ui_theme() }, fn(root) {
+          root.box(fn(b) {
+            b.width(Is(Some(cfg.1))) |> ignore
+            with_look(cfg.2, fn() {
+              page_block(b, fn(room) {
+                group_node(room, fn(g) {
+                  link_row_node(
+                    g,
+                    fn() { "Claude 主账号" },
+                    fn() {  },
+                    title_after=fn(a) { row_tag_node(a, fn() { "Ultra" }) },
+                    title_after_baseline=true,
+                  )
+                  link_row_node(
+                    g,
+                    fn() { "MCP 服务" },
+                    fn() {  },
+                    title_after=fn(a) { badge_node(a, fn() { "共享" }, tone=Blue) |> ignore },
+                  )
+                })
+              })
+            })
+          })
+          |> ignore
+        })
+        if scale != 1.0 {
+          t.set_font_scale(scale)
+        }
+        t.draw()
+        let runs = t.text_runs()
+        let name = runs.filter(fn(r) { r.text == "Claude 主账号" })[0]
+        let tag = runs.filter(fn(r) { r.text == "Ultra" })[0]
+        assert_true(
+          (name.base - tag.base).abs() < 0.05,
+          msg="web=\{web} \{cfg.0} scale=\{scale}: base \{name.base} vs \{tag.base}",
+        )
+        let mcp = runs.filter(fn(r) { r.text == "MCP 服务" })[0]
+        let badge = runs.filter(fn(r) { r.text == "共享" })[0]
+        // (filled pill stays vertically centred with title rather than sinking onto text baseline)
+        let mcp_mid = (mcp.top + mcp.bottom) / 2.0
+        let badge_mid = (badge.top + badge.bottom) / 2.0
+        assert_true(
+          (mcp_mid - badge_mid).abs() < 1.0,
+          msg="web=\{web} \{cfg.0} scale=\{scale}: badge mid \{badge_mid} vs title mid \{mcp_mid}",
+        )
+        t.set_font_scale(1.0)
+      }
+    }
+  }
+  @ui.set_web_lines(false)
+}

@@ -891,13 +891,14 @@ fn pl_account_row_node(
         })
       }
       head.box(fn(n) {
+        let show_plan = fn() { (!is_key_row || !sorting_this()) && plan_tag() != "" }
         @sf.style_node(n, fn() { pl_name_row })
-        n.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))).fits(Is(true)) |> ignore
+        n.lines_up_baseline(By(show_plan)).grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))).fits(Is(true)) |> ignore
         @sf.words_node(n, name, fn() { if usable() { pl_name } else { pl_name_off } })
         .shrink(Is(1.0))
         .min_width(Is(Some(0.0)))
         |> ignore
-        n.show(at_once=true, fn() { (!is_key_row || !sorting_this()) && plan_tag() != "" }, fn(a) {
+        n.show(at_once=true, show_plan, fn(a) {
           a.drops(Is(pl_drop_plan)) |> ignore
           @sf.row_tag_node(a, plan_tag)
         })
@@ -1125,10 +1126,11 @@ fn pl_station_row_node(
         })
       }
       head.box(fn(n) {
+        let show_plan = fn() { (!is_key_row || !sorting_this()) && plan_tag() != "" }
         @sf.style_node(n, fn() { pl_name_row })
-        n.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))).fits(Is(true)) |> ignore
+        n.lines_up_baseline(By(show_plan)).grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))).fits(Is(true)) |> ignore
         @sf.words_node(n, name, fn() { pl_name }).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
-        n.show(at_once=true, fn() { (!is_key_row || !sorting_this()) && plan_tag() != "" }, fn(a) {
+        n.show(at_once=true, show_plan, fn(a) {
           a.drops(Is(pl_drop_plan)) |> ignore
           @sf.row_tag_node(a, plan_tag)
         })
@@ -1298,6 +1300,7 @@ fn pl_machine_offers_node(
             @sf.row_tag_node(a, fn() { text(lv(), "planText") })
           },
           title_after_shown=fn() { text(lv(), "planText") != "" },
+          title_after_baseline=true,
           // (a refused one has nothing to do with it here)
           control=fn(e) {
             e.show(fn() { !blocked() }, fn(y) {
@@ -1614,7 +1617,7 @@ let pl_mark_box : @ui.Style = @ui.css("w=S5 h=S5 align=ACenter justify=JCenter")
 
 ///|
 // kept across runs: a value (no field of it changes)
-let pl_name_row : @ui.Style = @ui.css("row gap=S1_5 align=ABaseline")
+let pl_name_row : @ui.Style = @ui.css("row gap=S1_5")
 
 ///|
 // kept across runs: a value (no field of it changes)

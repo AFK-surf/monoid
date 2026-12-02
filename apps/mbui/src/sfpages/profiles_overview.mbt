@@ -1451,6 +1451,7 @@ fn ov_alert_block(
         title_cut=true,
         title_after=fn(a) { @sf.row_tag_node(a, plan) },
         title_after_shown=fn() { plan() != "" },
+        title_after_baseline=true,
         value=fn() { ov_issue_action_label(ev()) },
         trouble=fn() { ov_issue_short(ev()) },
         lead=LeadLine(fn(l) { ov_account_mark_node(l, ev) }),
@@ -1470,6 +1471,7 @@ fn ov_alert_block(
         title_cut=true,
         title_after=fn(a) { @sf.row_tag_node(a, plan) },
         title_after_shown=fn() { plan() != "" },
+        title_after_baseline=true,
         note=fn() {
           match now.get() {
             Some((OvWaste(_, left, dur), _)) => {

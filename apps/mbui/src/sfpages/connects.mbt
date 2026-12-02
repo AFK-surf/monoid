@@ -904,6 +904,7 @@ fn cn_waiting_app_node(
       @sf.words_node(t, fn() { text(av(), "team") }, fn() { cn_meta }) |> ignore
     },
     title_after_shown=fn() { opt_text(av(), "team") is Some(_) },
+    title_after_baseline=true,
     control=fn(e) {
       @sf.row_end_facts_node(e, fn(e) {
         e.box(fn(f) {

@@ -765,6 +765,7 @@ fn memory_row_node(
         note_cut=true,
         title_after=fn(a) { @sf.row_tag_node(a, ch) },
         title_after_shown=fn() { ch() != "" },
+        title_after_baseline=true,
         below=fn(b) { memory_diff_below_node(b, df) },
         below_open=fn() { if df().length() > 0 { 1.0 } else { 0.0 } },
         folds?,
@@ -779,6 +780,7 @@ fn memory_row_node(
         note_cut=true,
         title_after=fn(a) { @sf.row_tag_node(a, ch) },
         title_after_shown=fn() { ch() != "" },
+        title_after_baseline=true,
         folds?,
       )
     _ =>

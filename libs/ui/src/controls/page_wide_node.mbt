@@ -760,6 +760,7 @@ fn wide_link_row_node(
   chevron_room : Bool,
   lines_from_lead? : Bool = false,
   title_masked? : () -> Bool,
+  title_after_baseline? : Bool = false,
   busy? : () -> Bool = fn() { false },
   loc~ : SourceLoc,
 ) -> Unit {
@@ -883,9 +884,15 @@ fn wide_link_row_node(
         let title_line = fn(at : @view.View) {
           at.box(fn(t) {
             t.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
-            // (what follows its title on its line while it is said, 8 apart on one baseline, the title cut short where
-            // the line leaves it less: link_row's title_line; its title the same words all along)
-            t.row(Is(true)).lines_up_baseline(Is(true)).fits(Is(title_after is Some(_))) |> ignore
+            // (what follows its title on its line while it is said, 8 apart: bare-text tags share the title's first-line
+            // baseline where `title_after_baseline` says, filled pills stay centred across the row's middle; the title
+            // cut short where the line leaves it less, link_row's title_line)
+            let after_now = fn() { title_after is Some(_) && title_after_shown() }
+            if title_after_baseline && title_after is Some(_) {
+              t.row(Is(true)).lines_up_baseline(By(after_now)).fits(Is(true)) |> ignore
+            } else {
+              t.row(Is(true)).lines_up(Is(Some(Middle))).fits(Is(title_after is Some(_))) |> ignore
+            }
             // (hidden by dots where it says so: a picture shared, masked_words_box)
             masked_words_box(t, title_masked, fn(w) {
               w.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
