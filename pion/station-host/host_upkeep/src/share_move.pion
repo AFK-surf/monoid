@@ -14,13 +14,15 @@ pub struct LentShare {
   pub widened : Bool
 }
 
-// Profile `profile` lent to station `to` (index.ts `lendTo`): answered on `reply` once `to` says it has its copy; what
-// was changed here undone where it does not.
-fn Sharing::lend_to(self : Sharing, w : World, profile : String, to : String, reply : Channel[Result[LentShare,String]]) -> Unit {
+// Profile `profile` lent to station `to` for a chat of workspace `ws` (index.ts `lendTo`): only where the profile
+// serves `ws` and both stations are in it, as the plane says now, checked before anything is shared; answered on
+// `reply` once `to` says it has its copy; what was changed here undone where it does not.
+fn Sharing::lend_to(self : Sharing, w : World, profile : String, to : String, ws : String, reply : Channel[Result[LentShare,String]]) -> Unit {
   let p = match profile_by_id(w,self.data,profile) { Some(p) => p; None => { let _ = reply.send(Err("unknown profile " + profile)); return } }
   if borrowed_profile(p) { let _ = reply.send(Err("this profile is another station's")); return }
   let me = self.rosters.station
   if me == "" || !self.rosters.known { let _ = reply.send(Err(STATIONS_UNKNOWN)); return }
+  if !share_allowed_in(p,ws,self.rosters.home) || !self.reach_in(p,to,ws) { let _ = reply.send(Err("the login does not serve the chat's workspace on both stations: it is not lent")); return }
   let share = jget(p,"share")
   let mut made = false
   let mut widened = false
@@ -56,10 +58,9 @@ fn Sharing::lend_to(self : Sharing, w : World, profile : String, to : String, re
   let now = match profile_by_id(w,self.data,profile) { Some(p) => p; None => { let _ = reply.send(Err("unknown profile " + profile)); return } }
   let id = jstr(jget(now,"share"),"id")
   let undo = fn(e : String) -> Unit {
-    self.unlend(w,id,to,made,widened)
+    let _ = self.unlend(w,id,to,made,widened)
     let _ = reply.send(Err(e))
   }
-  let ws = match self.reach(now,to) { Some(ws) => ws; None => { undo("the station it goes to is in no workspace this login serves"); return } }
   // (its record as the stations are told of it, kept before `to` is: a version for the copy)
   let hosted = match self.sync_hosted(w).get(id) { Some(_) => self.state.hosted.get(id); None => None }
   let version = match hosted { Some(h) => version_of(h); None => { undo("the login is not shared here"); return } }
@@ -85,16 +86,17 @@ fn Sharing::borrow_answered(self : Sharing, w : World, id : String, to : String,
       let _ = reply.send(Ok(LentShare::{share:id,made:made,widened:widened}))
     }
     Err(e) => {
-      self.unlend(w,id,to,made,widened)
+      let _ = self.unlend(w,id,to,made,widened)
       let _ = reply.send(Err(e))
     }
   }
 }
 
 // What `lend_to` changed undone, this station its host (index.ts `unlend`): the share made for it undone, or `to` taken
-// out of those it was added to; the stations told as a pass tells them (`to` letting go of its copy).
-fn Sharing::unlend(self : Sharing, w : World, share : String, to : String, made : Bool, widened : Bool) -> Unit {
-  let p = match profile_by_share(w,self.data,share,false) { Some(p) => p; None => return }
+// out of those it was added to; the stations told as a pass tells them (`to` letting go of its copy). True: done (or
+// nothing of it left here to undo).
+fn Sharing::unlend(self : Sharing, w : World, share : String, to : String, made : Bool, widened : Bool) -> Bool {
+  let p = match profile_by_share(w,self.data,share,false) { Some(p) => p; None => return true }
   let id = jstr(p,"id")
   let s = jget(p,"share")
   let rest : Array[String] = []
@@ -106,20 +108,22 @@ fn Sharing::unlend(self : Sharing, w : World, share : String, to : String, made 
   match body {
     Some(b) => {
       let r = self.share_profile(w,id,base_codec::json_stringify(b),"a move done with it")
-      if r.status != 200 { io_eprintln(w,"share: a login lent for a move not taken back: " + share + ": " + refusal_of(r.body)) }
+      if r.status != 200 { io_eprintln(w,"share: a login lent for a move not taken back: " + share + ": " + refusal_of(r.body)); return false }
+      true
     }
-    None => ()
+    None => true
   }
 }
 
-// A share lent to this station by its host for a move (index.ts `borrow`): its copy placed here before this answers.
+// A share lent to this station by its host for a move (index.ts `borrow`): its copy placed here (again where one is
+// had: as it is now, its version and who may use it) before this answers; one not placed leaves what was had as it was.
 fn Sharing::borrow(self : Sharing, w : World, req : host_mesh::PeerRequest, id : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
   if !share_id_ok(id) { return Err("bad share id") }
   if self.shares(w).contains(id) { return Err("that share is this station's own") }
   let done = base_codec::json_obj([("borrowed",base_codec::json_bool(true))])
   match self.state.borrowed.get(id) {
-    // (a copy had already from the same host: a repeat, or one shared before)
-    Some(h) if jstr(base_codec::json_obj(h),"host") == req.peer && !jtrue(base_codec::json_obj(h),"stale") => return Ok(done)
+    // (one had from another station: changed only on its host's word)
+    Some(h) if jstr(base_codec::json_obj(h),"host") != req.peer => return Err("only the station that has it says so")
     _ => ()
   }
   let me = self.rosters.station
@@ -127,6 +131,7 @@ fn Sharing::borrow(self : Sharing, w : World, req : host_mesh::PeerRequest, id :
     Arr(_) if me == "" || !station_common::str_array_contains(json_strings(jget(request,"allow")),me) => return Err("this station is not among those it is shared with")
     _ => ()
   }
+  let before = match self.state.borrowed.get(id) { Some(h) => Some(base_codec::json_stringify(base_codec::json_obj(h))); None => None }
   let had : Array[(String,base_codec::Json)] = match self.state.borrowed.get(id) { Some(h) => h; None => [("version",base_codec::json_int(-1)),("hash",base_codec::json_str(""))] }
   base_codec::json_obj_set(had,"kind",base_codec::json_str("profile"))
   base_codec::json_obj_set(had,"name",base_codec::json_str(match jget(jget(request,"profile"),"name") { Str(n) => n; _ => id }))
@@ -139,7 +144,14 @@ fn Sharing::borrow(self : Sharing, w : World, req : host_mesh::PeerRequest, id :
   // (an answer asked of its host before is not placed over it)
   self.bump(id)
   self.place(w,id,req.peer,request)
-  if jtrue(base_codec::json_obj(had),"stale") { return Err("the copy could not be placed here") }
+  if jtrue(base_codec::json_obj(had),"stale") {
+    // (not placed: what was had of it put back as it was, or none)
+    match before {
+      Some(t) => match base_codec::json_parse(t) { Ok(Obj(f)) => self.state.borrowed.set(id,f); _ => () }
+      None => { let _ = self.state.borrowed.remove(id) }
+    }
+    return Err("the copy could not be placed here")
+  }
   self.state.save(w,self.data)?
   self.pass(w)
   Ok(done)

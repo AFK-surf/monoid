@@ -1,0 +1,65 @@
+import "base_codec"
+import "crypto"
+
+// What a profile of config.json is known by across the workspace (move/station.ts `accountOf`, `accountHere`,
+// `machineHere`; accounts.ts `accountItemId`), one rule for the plan, the lending and the hand-over: the share it is or
+// is a copy of; the key it runs with (a profile not on a subscription with an environment of its own); a login of a
+// station's own (`own`); this machine's own login: none.
+
+// Account `p` as the workspace knows it (handover.ts `AccountOf`), on station `here`; none: this machine's own login.
+pub fn account_of(p : base_codec::Json, here : String) -> Option[base_codec::Json] {
+  if jtrue(p,"machine") { return None }
+  let name = base_codec::json_str(if jstr(p,"name") != "" { jstr(p,"name") } else { jstr(p,"id") })
+  let share = jstr(jget(p,"share"),"id")
+  if share != "" { return Some(base_codec::json_obj([("share",base_codec::json_str(share)),("name",name)])) }
+  match jget(p,"env") {
+    Obj(env) if env.length() > 0 && jstr(jget(p,"access"),"kind") != "subscription" => {
+      return Some(base_codec::json_obj([("key",base_codec::json_str(env_key(jget(p,"runtime"),env))),("name",name)]))
+    }
+    _ => ()
+  }
+  Some(base_codec::json_obj([("own",base_codec::json_str(jstr(p,"id") + "@" + here)),("name",name)]))
+}
+
+// The key of a profile's environment: sha256 of JSON.stringify([runtime ?? "", env by its names]), its first 32 hex.
+fn env_key(runtime : base_codec::Json, env : Array[(String,base_codec::Json)]) -> String {
+  let names : Array[String] = []
+  for kv in env { let (k,_) = kv; names.push(k) }
+  names.sort()
+  let sorted : Array[(String,base_codec::Json)] = []
+  for k in names { match base_codec::json_obj_get(env,k) { Some(v) => sorted.push((k,v)); None => () } }
+  let r = match runtime { Str(_) => runtime; _ => base_codec::json_str("") }
+  crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr([r,base_codec::json_obj(sorted)])).to_bytes()).slice(0,32)
+}
+
+// The item account `p` (by `pid`) is on station `here` (accounts.ts `accountItemId`).
+pub fn account_item_of(p : base_codec::Json, pid : String, here : String) -> String {
+  match account_of(p,here) {
+    Some(a) => if jstr(a,"share") != "" { "share:" + jstr(a,"share") } else if jstr(a,"key") != "" { "key:" + jstr(a,"key") } else { "own:" + jstr(a,"own") }
+    None => "machine:" + pid
+  }
+}
+
+// The profile here of an account known as `a` (move/station.ts `accountHere`): of the same share (or a share's own
+// id), of the same key, or a login of a station's own that is one here by its id; this machine's own logins never.
+fn account_here(profiles : Array[base_codec::Json], a : base_codec::Json) -> Option[String] {
+  let share = jstr(a,"share")
+  let key = jstr(a,"key")
+  let own = jstr(a,"own")
+  let own_id = if own.index_of("@") >= 0 { own.slice(0,own.index_of("@")) } else { own }
+  for p in profiles {
+    let id = jstr(p,"id")
+    if id == "" || jtrue(p,"machine") { continue }
+    let it = match account_of(p,"") { Some(x) => x; None => continue }
+    if share != "" && (jstr(it,"share") == share || id == share) { return Some(id) }
+    if key != "" && jstr(it,"key") == key { return Some(id) }
+    if own != "" && own_id == id { return Some(id) }
+  }
+  None
+}
+
+// This station's own login of `runtime` (move/station.ts `machineHere`): its profile's id.
+fn machine_here(profiles : Array[base_codec::Json], runtime : String) -> Option[String] {
+  for p in profiles { if jtrue(p,"machine") && jstr(p,"runtime") == runtime && jstr(p,"id") != "" { return Some(jstr(p,"id")) } }
+  None
+}

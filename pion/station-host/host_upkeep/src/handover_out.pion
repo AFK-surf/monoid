@@ -50,9 +50,9 @@ fn note_out(o : HandOut, step : String, extra : Array[(String,base_codec::Json)]
   write_private(out_meta(o.data,o.id),base_codec::json_stringify(base_codec::json_obj(fields)))
 }
 
-// Each account the chat runs on, as the workspace knows it (handover.ts `AccountOf`): the share it is of, a key by its
-// hash, or this station's own login by its id; one this station has no profile of is `nowhere`.
-fn accounts_of(w : World, data : String, here : String, db : sql_db::Db, keys : Array[String]) -> (base_codec::Json,Array[String]) {
+// Each account the chat runs on, as the workspace knows it (handover.ts `AccountOf`, accounts_of.pion `account_of`):
+// this machine's own login none, said by its tool in `machines`; one this station has no profile of is `nowhere`.
+fn accounts_of(w : World, data : String, here : String, db : sql_db::Db, keys : Array[String]) -> (base_codec::Json,Array[String],base_codec::Json) {
   let used : Array[String] = []
   match db.all("SELECT profile FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) AND profile IS NOT NULL",[base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys)))]) {
     Ok(rows) => { for r in rows { match sql_db::row_val(r,"profile") { Str(p) if p != "" && !used.contains(p) => used.push(p); _ => () } } }
@@ -61,22 +61,17 @@ fn accounts_of(w : World, data : String, here : String, db : sql_db::Db, keys : 
   let profiles = config_profiles(w,data)
   let out : Array[(String,base_codec::Json)] = []
   let nowhere : Array[String] = []
+  let machines : Array[(String,base_codec::Json)] = []
   for pid in used {
-    let mut found = false
-    for p in profiles {
-      if jstr(p,"id") != pid { continue }
-      found = true
-      let name = base_codec::json_str(if jstr(p,"name") != "" { jstr(p,"name") } else { pid })
-      let share = jstr(jget(p,"share"),"id")
-      let key = jstr(jget(p,"access"),"key")
-      let a = if share != "" { base_codec::json_obj([("share",base_codec::json_str(share)),("name",name)]) }
-      else if key != "" { base_codec::json_obj([("key",base_codec::json_str(crypto::sha256_hex(key.to_bytes()))),("name",name)]) }
-      else { base_codec::json_obj([("own",base_codec::json_str(pid + "@" + here)),("name",name)]) }
-      out.push((pid,a))
+    match profile_in(profiles,pid) {
+      Some(p) => match account_of(p,here) {
+        Some(a) => out.push((pid,a))
+        None => { out.push((pid,base_codec::json_null())); if jstr(p,"runtime") != "" { machines.push((pid,base_codec::json_str(jstr(p,"runtime")))) } }
+      }
+      None => { out.push((pid,base_codec::json_obj([("name",base_codec::json_str(pid))]))); nowhere.push(pid) }
     }
-    if !found { out.push((pid,base_codec::json_obj([("name",base_codec::json_str(pid))]))); nowhere.push(pid) }
   }
-  (base_codec::json_obj(out),nowhere)
+  (base_codec::json_obj(out),nowhere,base_codec::json_obj(machines))
 }
 
 fn runtime_sessions_of(db : sql_db::Db, keys : Array[String]) -> Result[base_codec::Json,String] {
@@ -282,11 +277,11 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
       if !(hooks.hold)(k) { return undo(why_in(o.lang,"inTurn",[("chat",k)]),false) }
       held.push(k)
     }
-    let (accounts,nowhere) = accounts_of(w,o.data,o.here,db,o.keys)
+    let (accounts,nowhere,machines) = accounts_of(w,o.data,o.here,db,o.keys)
     match note_out(o,"held",[]) { Err(e) => return undo(e,false); Ok(_) => () }
     let begun = match ask(base_codec::json_obj([
       ("method",base_codec::json_str("handover.begin")),("keys",station_common::json_str_arr(o.keys)),("ws",base_codec::json_str(o.ws)),
-      ("dataDir",base_codec::json_str(o.data)),("accounts",accounts),("nowhere",station_common::json_str_arr(nowhere)),("machines",base_codec::json_obj([])),
+      ("dataDir",base_codec::json_str(o.data)),("accounts",accounts),("nowhere",station_common::json_str_arr(nowhere)),("machines",machines),
       ("connects",base_codec::json_obj([])),("described",base_codec::json_arr([])),("stoppedFor",base_codec::json_null()),("bindings",base_codec::json_obj([])),
       ("runtimeSessions",match runtime_sessions_of(db,o.keys) { Ok(r) => r; Err(e) => return undo(e,false) }),
     ]),None) { Ok(b) => b; Err(e) => return undo(e,true) }

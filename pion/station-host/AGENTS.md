@@ -38,17 +38,20 @@ host_upkeep's `update_config`, one at a time.
 Moving chats between stations (station/src/move/, station/src/replica/handover.ts) is host_sessions' mover
 (`move.pion`, three threads: the front pages `GET /move` and checks `POST /move`, `/move/back`; one turn at a time;
 the peers' `handover.*`, `move.*`, `session.read`, `session.message` over `PlaneInbox::serve`) on host_upkeep's
-`handover_*.pion`: Node's request names and shapes (no packs; a `move.back` naming a `told` key is a told step, answered
-`under` at once and its end told by `move.told`, since a Node asker waits 30 s for an answer and its show of the chat
-waits on that turn). A chat moved `withNeeds` has the login it runs on lent where it goes, never moved (`move_lend.pion`
-both sides, the share actor's `share_move.pion`: `share.borrow`), kept in `<data>/move/accounts-lent.log` in Node's
-`LentLog` format as the one record of it, and taken back once its last chat is home and `move.uses` there says none
-runs on it. A chat is held through the sessions
+`handover_*.pion`: Node's request names and shapes (no packs; `move.back` is a told step both ways, `move_told.pion`:
+answered `under` at once, its end told by `move.told`, since a Node station answers a request in 30 s at most and its
+show of the chat waits on that turn). A chat moved `withNeeds` is checked as this workspace's first, then has the login
+it runs on lent for that workspace where it goes, never moved (`move_lend.pion` both sides, the share actor's
+`share_move.pion`: `share.borrow`), one login to one station at a time; kept in `<data>/move/accounts-lent.log` in Node's
+`LentLog` format as the one record of it (a begun lend noted first, put right at start), and taken back only once its
+last chat is home by any way and `move.uses` there says none runs on it, looked at again as stations are settled with
+and on `move.unused`. Logins are known across stations by one rule for plan and hand-over (`accounts_of.pion`, Node's
+`accountOf`). A chat is held through the sessions
 actor's lease (`Request::Hold`) and never runs while `handed_over` names it. The receiver admits only the station and
 workspace the mesh authenticated, rows of its own sessions and their threads, and keeps what it put in with each
-page's rows (`handover_in`), so a drop after a restart takes all of it out; shown, it keeps only what maps the pages
-that may still come and lets that go once the chat is gone, begun again here, or a day old (`handover_recycle.pion`),
-as a Node sender never says all of it came. Files go by builders_replica's carry in
+page's rows (`handover_in`), so a drop after a restart takes all of it out; shown (kept first), it keeps only what maps
+the pages that may still come, however late, and lets that go once its chat is gone from here or begun again here, as
+`recycled`, never `done`, which only its sender says (`handover_recycle.pion`): a Node sender never does. Files go by builders_replica's carry in
 process; words come from the config's language and the plane's brand where they are said (`Words`), never
 station_ops' process-wide cells, which other threads cannot read.
 

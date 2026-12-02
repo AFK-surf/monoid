@@ -2,6 +2,7 @@ import "host_upkeep"
 import "sql_db"
 import "base_codec"
 import "station_store"
+import "crypto"
 
 // One chat handed between two stations' data directories in process, each request through the receiving side's
 // production entry (`HandIns::answer_from`, as the mesh admitted it) and the sending side's `hand_over`.
@@ -63,6 +64,29 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
   let b = root + "/beta"
   station_dir(w,a,true)?
   station_dir(w,b,false)?
+  if case.starts_with("lend-") { return lend_case(w,a,case) }
+  if case == "machine-login" || case == "env-key" {
+    // (as move/station.ts `accountOf` knows a login across stations: this machine's own by its tool, one of an
+    // environment of its own by the key of it, whatever each station calls it)
+    let mine = if case == "machine-login" { "{\"id\":\"cc\",\"runtime\":\"claude\",\"machine\":true}" } else { "{\"id\":\"cc\",\"runtime\":\"claude\",\"env\":{\"B_VAR\":\"2\",\"ANTHROPIC_API_KEY\":\"sk-1\"}}" }
+    let theirs = if case == "machine-login" { "{\"id\":\"local\",\"runtime\":\"claude\",\"machine\":true}" } else { "{\"id\":\"local\",\"runtime\":\"claude\",\"env\":{\"ANTHROPIC_API_KEY\":\"sk-1\",\"B_VAR\":\"2\"}}" }
+    fs_write(w,a + "/config.json","{\"language\":\"en\",\"profiles\":[" + mine + "]}")?
+    fs_write(w,b + "/config.json","{\"language\":\"en\",\"profiles\":[" + theirs + "]}")?
+    hand(w,a,b,"",false)?
+    debug_assert(said(one(b,"SELECT profile v FROM sessions WHERE key=?1")) == "\"local\"","on that station's own: " + said(one(b,"SELECT profile v FROM sessions WHERE key=?1")))
+    // (the key as Node's: sha256 of JSON.stringify([runtime, env by its names]), its first 32 hex)
+    if case == "env-key" {
+      let cfg = match base_codec::json_parse(mine) { Ok(j) => j; Err(e) => return Err(e) }
+      debug_assert(host_upkeep::account_item_of(cfg,"cc","A") == "key:" + crypto::sha256_hex("[\"claude\",{\"ANTHROPIC_API_KEY\":\"sk-1\",\"B_VAR\":\"2\"}]".to_bytes()).slice(0,32),"Node's key")
+    }
+    return Ok(())
+  }
+  if case == "gone-answer-lost" {
+    // (said gone here, its show's answer lost: it went, as the mover goes by, what was lent for it kept)
+    match hand(w,a,b,"handover.show",false) { Ok(_) => return Err("a lost show said shown"); Err(_) => () }
+    debug_assert(said(one(a,"SELECT station v FROM handed_over WHERE session=?1")) == "\"B\"","said gone here, though its answer was lost")
+    return Ok(())
+  }
   // (letters for it not taken yet: more than one page of them)
   if case == "ok" || case == "counts-cut" {
     match sql_db::Db::attach(a + "/stillfail.db") {
@@ -281,6 +305,30 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     fs_write(w,b + "/replica/handover/in/h-bad.json","{not json")?
     debug_assert(ins.answer_from(w,"A","w1",ask_b("h-bad","\"method\":\"handover.held\""),None).is_err(),"an unreadable record is an error")
     debug_assert(ins.answer_from(w,"A","w1",ask_b("h-none","\"method\":\"handover.held\",\"keys\":[\"" + KEY + "\"]"),None).is_err(),"a chat in sight with no record is an error")
+    return Ok(())
+  }
+  if case == "recycle" {
+    // (a sender that never says all of it came, as Node's: its last show, with `done`, never comes)
+    match hand(w,a,b,"done-show",false) { Ok(_) => return Err("a lost last show said done"); Err(_) => () }
+    let id = "h-contract"
+    let kept = fn() -> String { base_codec::json_stringify(one(b,"SELECT ctx v FROM handover_in WHERE id='h-contract' AND ?1=?1")) }
+    debug_assert(fs_read(w,b + "/replica/handover/in/" + id + ".json").unwrap_or("").contains("\"shown\""),"shown there")
+    debug_assert(kept().contains("\\\"rows\\\":[]") && kept().contains("\\\"entries\\\":[]") && !kept().contains("\\\"threads\\\":[]"),"what only a drop would undo let go, what maps its late pages kept: " + kept())
+    // (a hand-over of it begun again and refused, its chat live here: nothing let go)
+    debug_assert(ins.answer_from(w,"A","w1",begin_of("h-again"),None).is_err(),"a live chat is not begun again")
+    ins.settle(w)
+    debug_assert(kept() != "\"<none>\"","kept while its chat is here, however long")
+    // (its chat handed on from here: no page of it can come any more)
+    match sql_db::Db::attach(b + "/stillfail.db") { Ok(db) => { let _ = db.run("UPDATE sessions SET ws='handed:w1' WHERE key=?1",[base_codec::json_str(KEY)]); db.close() }; Err(e) => return Err(e.message) }
+    ins.settle(w)
+    debug_assert(kept() == "\"<none>\"","let go once its chat is gone from here: " + kept())
+    let m = fs_read(w,b + "/replica/handover/in/" + id + ".json")?
+    debug_assert(m.contains("\"recycled\"") && !m.contains("\"done\""),"recycled, never said done: " + m)
+    debug_assert(said(ins.answer_from(w,"A","w1",ask_b(id,"\"method\":\"handover.held\""),None).unwrap_or(base_codec::json_null())) == "{\"held\":true,\"shown\":true}","held and shown, not done")
+    debug_assert(ins.answer_from(w,"A","w1",ask_b(id,"\"method\":\"handover.rows\",\"table\":\"entries\",\"rows\":[]"),None).is_err(),"a late page refused, never put in without what maps it")
+    debug_assert(ins.answer_from(w,"A","w1",ask_b(id,"\"method\":\"handover.drop\""),None).is_err(),"a recycled one is not dropped")
+    debug_assert(ins.answer_from(w,"A","w1",ask_b(id,"\"method\":\"handover.show\",\"done\":true"),None).is_ok(),"its sender's word that all came")
+    debug_assert(fs_read(w,b + "/replica/handover/in/" + id + ".json").unwrap_or("").contains("\"done\""),"done on its sender's word")
     return Ok(())
   }
   if case == "foreign-retired" {

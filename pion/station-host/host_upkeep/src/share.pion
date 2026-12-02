@@ -27,9 +27,11 @@ pub enum ShareMsg {
   Renewed(String,String)
   // Where the sessions actor takes renewals of Codex logins it runs: a queue and the system event that wakes it.
   Sessions(Channel[String],Int64)
-  // A login lent to a station for a move (`share_move.pion`): the profile, the station, where what it changed is told.
-  LendTo(String,String,Channel[Result[LentShare,String]])
-  // What lending a login changed undone: its share, the station, whether the share was made, whether it was widened.
+  // A login lent to a station for a move (`share_move.pion`): the profile, the station, the chat's workspace, where
+  // what it changed is told.
+  LendTo(String,String,String,Channel[Result[LentShare,String]])
+  // What lending a login changed undone: its share, the station, whether the share was made, whether it was widened;
+  // told whether it was undone.
   Unlend(String,String,Bool,Bool,Channel[Bool])
   Changed
 }
@@ -144,8 +146,8 @@ fn Sharing::run(self : Sharing, w : World, h : ShareHandle) -> Unit {
       Ok(Some(Lend(id,ws,rejected,to))) => self.borrow_lend(w,id,ws,rejected,to)
       Ok(Some(Renewed(id,why))) => self.renewed(w,id,why)
       Ok(Some(Sessions(queue,wake))) => self.sessions = Some((queue,wake))
-      Ok(Some(LendTo(profile,to,reply))) => self.lend_to(w,profile,to,reply)
-      Ok(Some(Unlend(share,to,made,widened,done))) => { self.unlend(w,share,to,made,widened); let _ = done.send(true) }
+      Ok(Some(LendTo(profile,to,ws,reply))) => self.lend_to(w,profile,to,ws,reply)
+      Ok(Some(Unlend(share,to,made,widened,done))) => { let _ = done.send(self.unlend(w,share,to,made,widened)) }
       Ok(Some(Changed)) => self.pass(w)
     }
     let now = clock_now_ms(w)

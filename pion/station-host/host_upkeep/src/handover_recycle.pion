@@ -5,15 +5,13 @@ import "station_store"
 // What a hand-over here keeps of what it put in (`handover_in`), let go as it can no longer be needed. A sender of this
 // host's says all of it came (`handover.show` `done`); a Node sender never does (replica/handover.ts: it shows, may send
 // what was said meanwhile, shows again, and says nothing more). So:
-// - shown, what only a drop would undo (the rows it added and what they overwrote) is let go at once: a chat shown here
-//   is never dropped; what maps its threads, accounts and connects stays, for the pages that may still come after
-//   (`AFTER_SHOWN`), which are refused rather than put in without it once it is gone;
-// - the rest goes once the chat is no longer here to take them (handed on, or gone), once a newer hand-over of it
-//   begins here, or SHOWN_KEPT_MS after it was shown: at start and as each hand-over begins, never on a timer.
-
-// How long a shown hand-over's mapping is kept for pages that come after it: a sender sends them as it shows, or as it
-// is up again after a stop.
-let SHOWN_KEPT_MS : Int64 = 86400000L
+// - shown, what only a drop would undo (the rows it added and what they overwrote) is let go at once, after `shown` is
+//   kept: a chat shown here is never dropped; what maps its threads, accounts and connects stays, for the pages that may
+//   still come after (`AFTER_SHOWN`), however late (a sender up again a day on still sends them: contract `tail-late`);
+// - that goes once no page of it can come any more: its chat no longer here (handed on, or gone), or a newer hand-over
+//   of it begun here (its checks passed); looked at as this station starts and as each hand-over begins, never on a
+//   timer, never by age. The hand-over is then `recycled`, which its sender is never told as `done` (its word alone):
+//   a page still owed is refused, never put in without what maps it.
 
 // Undo lists of an import's state (handover_ctx.pion `import_state_json`): what a drop takes out or puts back.
 let UNDO_LISTS : Array[String] = ["sessions","befores","members","entries","letters","rows","before","written"]
@@ -46,36 +44,43 @@ fn keep_shown(db : sql_db::Db, id : String) -> Result[Unit,String] {
   },fn(e : sql_db::SqlError) -> String { e.message })
 }
 
-// Whether shown hand-over `meta` is done with at `now`: shown SHOWN_KEPT_MS ago, a chat of it not here any more
-// (`here`: those of its keys in sight here), or one of its chats `newer` (begun again here since).
-fn shown_done(meta : base_codec::Json, now : Int64, here : Array[String], newer : Array[String]) -> Bool {
-  let shown = match jget(meta,"shownAt") { Num(n,_) => n.to_int64(); _ => 0L }
-  if shown > 0L && now - shown >= SHOWN_KEPT_MS { return true }
+// What only a drop would undo of hand-over `id` let go (`keep_shown`), after its step `shown` is kept; not done now
+// (the store busy), done at its next show or this station's next start.
+fn HandIns::keep_shown_now(self : HandIns, w : World, id : String) -> Unit {
+  let r = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => { let k = keep_shown(d,id); d.close(); k }; Err(e) => Err(e.message) }
+  match r { Err(e) => io_eprintln(w,"handover: " + id + ": what only a drop would undo not let go yet: " + e); Ok(_) => () }
+}
+
+// Whether shown hand-over `meta` is done with: a chat of it not here any more (`here`: those of its keys in sight here),
+// or one of its chats `newer` (begun again here since).
+fn shown_done(meta : base_codec::Json, here : Array[String], newer : Array[String]) -> Bool {
   for k in strs(jget(meta,"keys")) { if !here.contains(k) || newer.contains(k) { return true } }
   false
 }
 
-// Each shown hand-over here that is done with (`shown_done`; `newer`: the chats a hand-over begins with now) let go:
-// its record of what it put in, then its step `done`. One that cannot be read or written is left for the next time.
+// Each shown hand-over here that is done with (`shown_done`; `newer`: the chats a hand-over begun now is of) let go:
+// its record of what it put in, then its step `recycled` (never `done`: that is its sender's word alone). One not
+// done with has what only a drop would undo let go, where a stop left it. One that cannot be read or written is left
+// for the next time. The store is opened once, where a shown one is found.
 fn HandIns::recycle(self : HandIns, w : World, newer : Array[String]) -> Unit {
   let dir = handover_dir(self.data) + "/in"
-  let now = clock_now_ms(w)
+  let mut db : Option[sql_db::Db] = None
   for name in fs_list_dir(w,dir) {
     if !name.ends_with(".json") { continue }
     let id = name.slice(0,name.length() - 5)
     if !valid_handover_id(id) { continue }
     let meta = match meta_of(w,self.data,id) { Ok(Some(m)) if jstr(m,"step") == "shown" => m; _ => continue }
-    let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(_) => return }
-    let r = match live_of(db,strs(jget(meta,"keys"))) {
-      Ok(here) if shown_done(meta,now,here,newer) => match forget_import(db,id) { Ok(_) => Ok(true); Err(e) => Err(e.message) }
-      Ok(_) => Ok(false)
+    let d = match db { Some(d) => d; None => match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => { db = Some(d); d }; Err(e) => { io_eprintln(w,"handover: nothing let go: " + e.message); return } } }
+    let r = match live_of(d,strs(jget(meta,"keys"))) {
+      Ok(here) if shown_done(meta,here,newer) => match forget_import(d,id) { Ok(_) => Ok(true); Err(e) => Err(e.message) }
+      Ok(_) => match keep_shown(d,id) { Ok(_) => Ok(false); Err(e) => Err(e) }
       Err(e) => Err(e)
     }
-    db.close()
     match r {
-      Ok(true) => match save_meta(self.data,id,with_step(meta,"done")) { Err(e) => io_eprintln(w,"handover: " + id + " not let go: " + e); Ok(_) => () }
+      Ok(true) => match save_meta(self.data,id,with_step(meta,"recycled")) { Err(e) => io_eprintln(w,"handover: " + id + " not let go: " + e); Ok(_) => () }
       Ok(false) => ()
       Err(e) => io_eprintln(w,"handover: " + id + " not let go: " + e)
     }
   }
+  match db { Some(d) => d.close(); None => () }
 }

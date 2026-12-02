@@ -80,9 +80,10 @@ fn keys_live(data : String, home : String, ws : String, keys : Array[String]) ->
   r
 }
 
-// A hand-over's step here, each one's next as `answer_from` takes them: coming (shown, or dropped), shown (done), done
-// and dropped (ends).
-enum InStep { Coming, Shown, Done, Dropped }
+// A hand-over's step here, each one's next as `answer_from` takes them: coming (shown, or dropped), shown (done, or
+// recycled), recycled (done), done and dropped (ends). Recycled: shown, what maps its late pages let go here
+// (handover_recycle.pion), never said to its sender as all of it come (`done`), which only its sender says.
+enum InStep { Coming, Shown, Recycled, Done, Dropped }
 
 struct InMeta {
   origin : String
@@ -97,7 +98,7 @@ fn parse_in_meta(raw : base_codec::Json) -> Result[InMeta,String] {
   let origin = jstr(raw,"origin")
   let ws = jstr(raw,"ws")
   let keys = strs(jget(raw,"keys"))
-  let step = match jstr(raw,"step") { "coming" => Coming; "shown" => Shown; "done" => Done; "dropped" => Dropped; s => return Err("a hand-over kept here in an unknown step: " + s) }
+  let step = match jstr(raw,"step") { "coming" => Coming; "shown" => Shown; "recycled" => Recycled; "done" => Done; "dropped" => Dropped; s => return Err("a hand-over kept here in an unknown step: " + s) }
   if origin == "" || ws == "" || keys.length() == 0 { return Err("a hand-over kept here without its station, workspace or chats") }
   Ok(InMeta::{origin:origin,ws:ws,keys:keys,step:step,raw:raw})
 }
@@ -129,19 +130,6 @@ fn live_of(db : sql_db::Db, keys : Array[String]) -> Result[Array[String],String
   let out : Array[String] = []
   for r in rows { match sql_db::row_val(r,"key") { Str(k) => out.push(k); _ => () } }
   Ok(out)
-}
-
-// What an account a chat runs on is called here (handover.ts `AccountOf` → `accounts.here`): the profile of the same
-// share, of the same key, or a login of no station's that is one here by its id.
-fn account_here(profiles : Array[base_codec::Json], a : base_codec::Json) -> Option[String] {
-  let share = jstr(a,"share")
-  let key = jstr(a,"key")
-  for p in profiles {
-    if share != "" && jstr(jget(p,"share"),"id") == share { return Some(jstr(p,"id")) }
-    let k = jstr(jget(p,"access"),"key")
-    if key != "" && k != "" && crypto::sha256_hex(k.to_bytes()) == key { return Some(jstr(p,"id")) }
-  }
-  None
 }
 
 fn counts_zero() -> base_codec::Json {
@@ -253,7 +241,7 @@ pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : Strin
     let answer = match meta {
       Some(m) if m.origin == req.peer && m.ws == req.workspace => match m.step {
         Coming => [("held",true),("shown",false)]
-        Shown => [("held",true),("shown",true)]
+        Shown | Recycled => [("held",true),("shown",true)]
         Done => [("held",true),("shown",true),("done",true)]
         Dropped => [("held",false)]
       }
@@ -271,7 +259,7 @@ pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : Strin
       Some(m) if m.origin != req.peer || m.ws != req.workspace => return Err(not_begun)
       Some(m) => match m.step {
         Dropped => return Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))]))
-        Shown | Done => return Err(why_in(self.lang,"shownHere",[]))
+        Shown | Recycled | Done => return Err(why_in(self.lang,"shownHere",[]))
         Coming => { self.drop(w,id,m.raw)?; return Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))])) }
       }
     }
@@ -282,6 +270,12 @@ pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : Strin
     Dropped => return Err(why_in(self.lang,"droppedThere",[]))
     // (all of it came and was let go: a show asked again is the same, nothing else is taken)
     Done => return if method == "handover.show" { Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))])) } else { Err(why_in(self.lang,"shownAlready",[])) }
+    // (shown, its mapping let go: a show is the same, its sender's word that all of it came ends it; a late page is
+    // refused, never put in without what maps it)
+    Recycled => return if method != "handover.show" { Err(why_in(self.lang,"shownAlready",[])) } else {
+      match base_codec::json_get(request,"done") { Some(Bool(true)) => save_meta(self.data,id,with_step(m,"done"))?; _ => () }
+      Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))]))
+    }
     Coming | Shown => ()
   }
   let r = match method {
@@ -321,8 +315,6 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   let keys = strs(jget(request,"keys"))
   if keys.length() == 0 { return Err(why_in(self.lang,"badRequest",[("detail","no chat named")])) }
   for k in keys { if k == "" || k.to_bytes().length() > 400 { return Err(why_in(self.lang,"badRequest",[("detail","not a chat's key")])) } }
-  // (what earlier hand-overs here kept that is done with let go: of these chats, all of it)
-  self.recycle(w,keys)
   let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
   let live = live_of(db,keys)
   db.close()
@@ -357,13 +349,17 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   // no need of the chat's).
   let profiles = config_profiles(w,self.data)
   let nowhere = strs(jget(request,"nowhere"))
+  let machines = jget(request,"machines")
   let mapped : Array[(String,base_codec::Json)] = []
   let missing : Array[String] = []
   match jget(request,"accounts") {
     Obj(fields) => { for f in fields {
       let (pid,a) = f
-      match account_here(profiles,a) {
-        Some(here) => mapped.push((pid,base_codec::json_str(here)))
+      // (that machine's own login (none said of it): this station's own of the same tool is the one it goes on here)
+      let here = match a { Obj(_) => account_here(profiles,a); _ => None }
+      let here = match (here,a,jget(machines,pid)) { (None,Null,Str(runtime)) => machine_here(profiles,runtime); _ => here }
+      match here {
+        Some(h) => mapped.push((pid,base_codec::json_str(h)))
         None => if !nowhere.contains(pid) { missing.push(if jstr(a,"name") != "" { jstr(a,"name") } else { pid }) }
       }
     } }
@@ -381,6 +377,8 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
     ("keys",station_common::json_str_arr(keys)),("step",base_codec::json_str("coming")),("fromData",base_codec::json_str(jstr(request,"dataDir"))),
     ("connects",jget(request,"connects")),("profiles",base_codec::json_obj(mapped)),("runtimeSessions",base_codec::json_arr(runtime_sessions)),
   ])
+  // (begun here for these chats, every check passed: what earlier hand-overs of them here kept let go)
+  self.recycle(w,keys)
   save_meta(self.data,id,meta)?
   let (free,total) = match disk_space(self.data) { Some(ft) => { let (f,t) = ft; (base_codec::json_int64(f),base_codec::json_int64(t)) }; None => (base_codec::json_null(),base_codec::json_null()) }
   Ok(base_codec::json_obj([
@@ -498,6 +496,8 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
   let keys = strs(jget(meta,"keys"))
   if jstr(meta,"step") == "shown" {
     (self.shown)(keys)
+    // (shown before, what only a drop would undo maybe not let go yet: let go now)
+    if !done { self.keep_shown_now(w,id) }
     // (its sender says all of it came: what it put in, and its record, let go together)
     if done {
       let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
@@ -536,13 +536,11 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
     }
     Err(_) => ()
   }
-  // (what only a drop would undo let go now: a chat shown here is never dropped; its mapping stays for pages after it)
-  match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) {
-    Ok(d) => { let kept = keep_shown(d,id); d.close(); kept? }
-    Err(e) => return Err(e.message)
-  }
   let shown = match with_step(meta,"shown") { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; base_codec::json_obj_set(c,"shownAt",base_codec::json_int64(clock_now_ms(w))); base_codec::json_obj(c) }; o => o }
   save_meta(self.data,id,shown)?
+  // (shown kept first; only then what only a drop would undo let go: a chat shown here is never dropped, and a stop
+  // between the two leaves it shown, its undo let go at its next show or start)
+  self.keep_shown_now(w,id)
   let _ = upkeep_rm_rf_one_fs(handover_dir(self.data).as_cstr(),(handover_dir(self.data) + "/in/" + id).as_cstr(),-1,30000)
   (self.shown)(keys)
   Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))]))

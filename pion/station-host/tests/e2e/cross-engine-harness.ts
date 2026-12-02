@@ -388,7 +388,8 @@ export class Twins {
     else rmSync(join(app, "station", "main.js"), { force: true });
   }
 
-  /// `o.port`: its mesh on a port of its own, a peer of the others' at it (a move's), and its login a key all have;
+  /// `o.port`: its mesh on a port of its own, a peer of the others' at it (a move's), and its login an environment all
+  /// have (known by one key on every station, move/station.ts `accountOf`);
   /// `o.later`: laid out, not launched yet (every peer known before any station starts: the plane tells each its peers
   /// as it connects).
   async station(kind: "node" | "pion", o: { port?: number; later?: boolean } = {}): Promise<Station> {
@@ -409,7 +410,7 @@ export class Twins {
     writeFileSync(join(data, "config.json"), JSON.stringify({
       engine: "pion",
       language: "en",
-      profiles: [{ id: "cc", runtime: "claude", home: "homes/cc", ...(o.port !== undefined ? { access: { kind: "anthropic-api", key: "sk-ant-cross-engine" } } : {}) }],
+      profiles: [{ id: "cc", runtime: "claude", home: "homes/cc", ...(o.port !== undefined ? { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:9", ANTHROPIC_API_KEY: "sk-ant-cross-engine" } } : {}) }],
       maxNudges: 1,
     }));
     const s = new Station({ kind, app, data, out, id, bin });

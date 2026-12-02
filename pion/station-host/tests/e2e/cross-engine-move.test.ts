@@ -9,12 +9,18 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Station, Twins, addon, closers, commandOf, controlPlane, fresh, mcp, script, skip, turn, until, type Made } from "./cross-engine-harness.ts";
 
+/// A UDP port free now below the system's ephemeral range (Linux's from 32768, macOS's from 49152): one a station's
+/// own `:0` binds, here or in a file run beside this one, never takes before the station it is picked for binds it.
 async function freeUdpPort(): Promise<number> {
-  const socket = createSocket("udp4");
-  await new Promise<void>((r) => socket.bind(0, "127.0.0.1", () => r()));
-  const port = socket.address().port;
-  await new Promise<void>((r) => socket.close(() => r()));
-  return port;
+  for (let port = 20000 + Math.floor(Math.random() * 10000); ; port = 20000 + ((port - 20000 + 1) % 12000)) {
+    const socket = createSocket("udp4");
+    const bound = await new Promise<boolean>((r) => {
+      socket.once("error", () => r(false));
+      socket.bind(port, "127.0.0.1", () => r(true));
+    });
+    await new Promise<void>((r) => socket.close(() => r()));
+    if (bound) return port;
+  }
 }
 
 /// The files a test put in a chat's room (`paths`), by their path: each one's mode and its bytes' hash (what each
@@ -101,6 +107,8 @@ test("a chat moved between a Node station and a Pion one and back, each way: mov
       const threadThere = rowOf<{ thread: number }>(to, "SELECT thread FROM thread_sessions WHERE session = ? ORDER BY thread LIMIT 1", made.key)!.thread;
       assert.deepEqual(await texts(to, threadThere), before, `${way}: its messages there`);
       assert.equal(usage(to), usedBefore, `${way}: its usage there`);
+      // (its login known there by the same key on both engines: nothing lent, nothing shared for it)
+      for (const st of [from, to]) assert.ok(!(JSON.parse(readFileSync(join(st.data, "config.json"), "utf8")).profiles as any[]).some((p) => p.share !== undefined), `${way}: no share made on ${st.kind}`);
 
       // ── answered there ──
       at = `${way}: there`;

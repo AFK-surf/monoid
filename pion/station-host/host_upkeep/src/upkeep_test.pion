@@ -236,10 +236,10 @@ test "a shown hand-over keeps what maps it and lets go of what only a drop would
   debug_assert(base_codec::json_stringify(jget(kept,"counts")) == "{\"sessions\":1}","kept as shown")
 }
 
-test "a shown hand-over is let go once old, its chat gone from here, or begun again; kept for its tail before" {
-  let meta = base_codec::json_obj([("keys",base_codec::json_arr([base_codec::json_str("k1")])),("shownAt",base_codec::json_int64(1000L))])
-  debug_assert(!shown_done(meta,1000L + 60000L,["k1"],[]),"when let go")
-  debug_assert(shown_done(meta,1000L + 86400000L,["k1"],[]),"when let go")
-  debug_assert(shown_done(meta,2000L,[],[]),"when let go")
-  debug_assert(shown_done(meta,2000L,["k1"],["k1"]),"when let go")
+test "a shown hand-over is let go once its chat is gone from here or begun again, kept for its tail however late" {
+  let meta = base_codec::json_obj([("keys",base_codec::json_arr([base_codec::json_str("k1")])),("shownAt",base_codec::json_int64(1796212000000L - 3L * 86400000L))])
+  debug_assert(!shown_done(meta,["k1"],[]),"kept while its chat is here, days on")
+  debug_assert(shown_done(meta,[],[]),"its chat gone from here")
+  debug_assert(shown_done(meta,["k1"],["k1"]),"its chat begun again here")
+  debug_assert(!shown_done(base_codec::json_obj([("keys",base_codec::json_arr([base_codec::json_str("k1")]))]),["k1"],["k2"]),"one from before shownAt, its chat here: kept")
 }
