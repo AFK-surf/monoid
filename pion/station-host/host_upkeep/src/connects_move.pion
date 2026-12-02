@@ -137,10 +137,23 @@ fn text_of(r : Map[String,base_codec::Json], k : String) -> String { match sql_d
 // its move stays kept and is settled as that station is heard (`settle_connect_moves`).
 pub fn connect_move(w : World, data : String, here : String, home : String, id : String, to : String, ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : Array[String]) -> Result[Unit,String] {
   let entry = match entry_of(w,data,id)? { Some(e) => e; None => return Err("unknown connect " + id) }
-  // (one whose move to another station is not settled yet goes nowhere else meanwhile: two could take it)
-  for m in moves_kept(w,data,"") { if m.id == id && m.to != to { return Err("this connect's move to another station is not settled yet: it goes once that station answers") } }
   let ws = connect_ws(entry,home)
   let m = ConnectMoving::{id:id,to:to,ws:ws,locals_to:here}
+  let holds = fn() -> Result[Bool,PeerFail] {
+    let a = ask(base_codec::json_obj([("method",base_codec::json_str("connect.holds")),("workspace",base_codec::json_str(ws)),("connect",known_of(id,here))]))?
+    Ok(match base_codec::json_get(a,"holds") { Some(Bool(true)) => true; _ => false })
+  }
+  // (one whose move is not settled yet: to another station, it goes nowhere else meanwhile (two could take it); to
+  // this one, settled first: taken there already, its end here done again, never asked again)
+  for k in moves_kept(w,data,"") {
+    if k.id != id { continue }
+    if k.to != to { return Err("this connect's move to another station is not settled yet: it goes once that station answers") }
+    match holds() {
+      Ok(true) => return handed_off(w,data,here,k,tell,others)
+      Ok(false) => done_moving(w,data,id)
+      Err(e) => return Err(e.words())
+    }
+  }
   let threads = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => { let t = threads_of(db,id,here,to); db.close(); t? }
     Err(e) => return Err(e.message)
@@ -154,7 +167,14 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
   let request = base_codec::json_obj([("method",base_codec::json_str("connect.take")),("workspace",base_codec::json_str(ws)),("connect",known_of(id,here)),("entry",base_codec::json_obj(given)),("threads",base_codec::json_arr(threads))])
   match ask(request) {
     Ok(_) => ()
-    Err(Refused(e)) => { done_moving(w,data,id); return Err(e) }
+    // (refused there: it did not take it, unless it says it holds it, a take before whose answer was lost)
+    Err(Refused(e)) => {
+      match holds() {
+        Ok(true) => return handed_off(w,data,here,m,tell,others)
+        Ok(false) => { done_moving(w,data,id); return Err(e) }
+        Err(_) => return Err(e)
+      }
+    }
     Err(Unreached(e)) => return Err(e)
   }
   handed_off(w,data,here,m,tell,others)
@@ -184,7 +204,8 @@ fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell :
 }
 
 // The moves under way to `peer` ("": all) settled by asking that station whether it holds the connect (workspace.ts
-// `settleMoving`): it does, the move ends here as it would have; it does not, it never moved; not answered, kept.
+// `settleMoving`): it does, the move ends here as it would have (what of its end a stop cut short done again); it does
+// not, it never moved; not answered, kept.
 // True: a connect of this station's went.
 pub fn settle_connect_moves(w : World, data : String, here : String, peer : String, ask : (String,String,base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : (String) -> Array[String]) -> Bool {
   let mut went = false
@@ -193,8 +214,8 @@ pub fn settle_connect_moves(w : World, data : String, here : String, peer : Stri
       Ok(a) => match base_codec::json_get(a,"holds") { Some(Bool(true)) => true; _ => false }
       Err(_) => continue
     }
-    let here_still = match entry_of(w,data,m.id) { Ok(Some(_)) => true; Ok(None) => false; Err(_) => continue }
-    if holds && here_still {
+    // (held there: its end here done, again where a stop cut it short (each step done once); not: it never moved)
+    if holds {
       match handed_off(w,data,here,m,tell,others(m.ws)) { Ok(_) => went = true; Err(e) => io_eprintln(w,"connects: a move under way not settled yet: " + e) }
     } else { done_moving(w,data,m.id) }
   }
@@ -247,19 +268,21 @@ pub fn connect_here(w : World, data : String, here : String, item : String) -> B
   match entry_of(w,data,local_of(known_of(item,here),here)) { Ok(Some(_)) => true; _ => false }
 }
 
-// This station's own profiles (id, name, the account item each is): not this machine's own login, not one borrowed
-// (replica/module.ts `ownProfiles`): what retiring it lists, and what a whole move may take the host of.
-pub fn own_profiles(w : World, data : String, here : String) -> Result[Array[(String,String,String)],String] {
+// The logins a whole move of `ws` to `to` takes the hosts of (move/station.ts `used`): this station's own that its
+// chats run on (`used`), its own that run no runtime (a service's: Colab) serving `ws`, and those whose move to `to`
+// is under way already (taken up again); by profile id, with its name and the account item it is.
+pub fn whole_accounts(w : World, data : String, here : String, home : String, ws : String, to : String, used : Array[String]) -> Result[Array[(String,String,String)],String] {
+  let pending = hosts_pending(w,data,to)?
   let out : Array[(String,String,String)] = []
-  match jget(read_json(w,data + "/config.json")?,"profiles") {
-    Arr(ps) => {
-      for p in ps {
-        let id = jstr(p,"id")
-        if id == "" || jtrue(p,"machine") || borrowed_profile(p) { continue }
-        out.push((id,if jstr(p,"name") != "" { jstr(p,"name") } else { id },account_item_of(p,id,here)))
-      }
-    }
-    _ => ()
+  let profiles = match jget(read_json(w,data + "/config.json")?,"profiles") { Arr(ps) => ps; _ => [] }
+  for p in profiles {
+    let id = jstr(p,"id")
+    if id == "" { continue }
+    let name = if jstr(p,"name") != "" { jstr(p,"name") } else { id }
+    if pending.contains(id) { out.push((id,name,account_item_of(p,id,here))); continue }
+    if jtrue(p,"machine") || borrowed_profile(p) { continue }
+    let service = jstr(jget(p,"access"),"kind") == "service" && share_allowed_in(p,ws,home)
+    if used.contains(id) || service { out.push((id,name,account_item_of(p,id,here))) }
   }
   Ok(out)
 }

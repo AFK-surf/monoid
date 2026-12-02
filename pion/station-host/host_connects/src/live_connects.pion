@@ -332,9 +332,23 @@ fn run_feishu_worker(
   }
 }
 
-// This station's connects, each run by a worker of its own, and run again as config.json says on `reload`: one added
-// there (a connect moved here, move/connects.ts) started, one gone from it (moved away) stopped and no longer listed.
-// Ends, its workers with it, as the station stops (`stop`) or `reload` is closed.
+// What the station's live connects are told (`start_live_connects`).
+pub enum ConnectsCtl {
+  // Run as config.json says now: one added started, one gone stopped and no longer listed.
+  Reload
+  // These connects (\n-joined ids) stopped taking what their platforms say, each worker ended (bounded), then
+  // `inbound` told so after what they took before it: an event of kind "drained" naming the token given ("undrained"
+  // where one did not end in time).
+  Pause(String,String)
+  // Those paused run again as config.json says.
+  Resume
+}
+
+// How long a paused connect's worker is waited for to end (its socket closed, nothing more taken).
+let PAUSE_WAIT_MS : Int64 = 15000L
+
+// This station's connects, each run by a worker of its own, run again as config.json says as told (`ConnectsCtl`).
+// Ends, its workers with it, as the station stops (`stop`) or `ctl` is closed.
 pub fn start_live_connects(
   w : World,
   s : Scope,
@@ -343,36 +357,69 @@ pub fn start_live_connects(
   inbound : Channel[ConnectInboundEvent],
   on_change : Channel[Bool],
   stop : host_runtime::CancelToken,
-  reload : Channel[Bool],
+  ctl : Channel[ConnectsCtl],
 ) -> Unit {
-  let running : Map[String, host_runtime::CancelToken] = Map::new()
-  run_connects(w, s, data, handle, inbound, on_change, running)
+  let running : Map[String, Worker] = Map::new()
+  let paused : Map[String, Bool] = Map::new()
+  run_connects(w, s, data, handle, inbound, on_change, running, paused)
   spawn(s, fn() -> Unit {
     let kept = move running
+    let held = move paused
+    // (config.json read again: one gone from it stopped and no longer listed, one new started; those paused stay so)
+    let reload = fn() -> Unit {
+      let now : Array[String] = []
+      for cfg in read_connects_config(w, data) { now.push(cfg.id) }
+      for id in kept.keys() {
+        if !now.contains(id) {
+          match kept.get(id) { Some(wk) => host_runtime::cancel(wk.stop); None => () }
+          let _ = kept.remove(id)
+          handle.unregister_channel(id)
+        }
+      }
+      run_connects(w, s, data, handle, inbound, on_change, kept, held)
+      let _ = on_change.send(true)
+    }
     while !host_runtime::cancelled(stop) {
-      match reload.recv() {
-        Some(_) => {
-          if host_runtime::cancelled(stop) { break }
-          let now : Array[String] = []
-          for cfg in read_connects_config(w, data) { now.push(cfg.id) }
-          for id in kept.keys() {
-            if !now.contains(id) {
-              match kept.get(id) { Some(t) => host_runtime::cancel(t); None => () }
-              let _ = kept.remove(id)
-              handle.unregister_channel(id)
+      match ctl.recv() {
+        Some(Reload) => if !host_runtime::cancelled(stop) { reload() }
+        Some(Resume) => if !host_runtime::cancelled(stop) { held.clear(); reload() }
+        Some(Pause(ids, token)) => {
+          let mut all = true
+          for id in ids.split("\n") {
+            if id == "" { continue }
+            held.set(id, true)
+            match kept.get(id) {
+              Some(wk) => {
+                host_runtime::cancel(wk.stop)
+                match wk.ended { Some(ch) => match ch.recv_timeout(PAUSE_WAIT_MS) { Ok(Some(_)) => (); _ => all = false }; None => () }
+                let _ = kept.remove(id)
+              }
+              None => ()
             }
           }
-          run_connects(w, s, data, handle, inbound, on_change, kept)
-          let _ = on_change.send(true)
+          // (told after all its workers ended: what they took is ahead of this in `inbound`; one that did not end in
+          // time told so, never as drained)
+          let _ = inbound.send(drained_event(if all { "drained" } else { "undrained" },token))
         }
         None => break
       }
     }
-    for id in kept.keys() { match kept.get(id) { Some(t) => host_runtime::cancel(t); None => () } }
+    for id in kept.keys() { match kept.get(id) { Some(wk) => host_runtime::cancel(wk.stop); None => () } }
   })
 }
 
-// The connects of config.json not run yet (`running`) registered, and a worker started for each enabled one.
+// A connect's worker: what stops it and, one that runs, where its end is told.
+struct Worker {
+  stop : host_runtime::CancelToken
+  ended : Option[Channel[Bool]]
+}
+
+// What tells the sessions actor a pause it asked for is done (`Pause`).
+fn drained_event(kind : String, token : String) -> ConnectInboundEvent {
+  ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",is_mention:false,bind_runtime:"",bind_profile:""}
+}
+
+// The connects of config.json not run yet (`running`) nor paused registered, and a worker started for each enabled one.
 fn run_connects(
   w : World,
   s : Scope,
@@ -380,11 +427,12 @@ fn run_connects(
   handle : ConnectsHandle,
   inbound : Channel[ConnectInboundEvent],
   on_change : Channel[Bool],
-  running : Map[String, host_runtime::CancelToken],
+  running : Map[String, Worker],
+  paused : Map[String, Bool],
 ) -> Unit {
   let configs = read_connects_config(w, data)
   for cfg in configs {
-    if running.contains(cfg.id) { continue }
+    if running.contains(cfg.id) || paused.contains(cfg.id) { continue }
     let kind_enum = match cfg.kind {
       "slack" => connects_proto::ConnectKind::Slack
       "feishu" => connects_proto::ConnectKind::Feishu
@@ -395,20 +443,20 @@ fn run_connects(
     let base = if cfg.kind == "slack" { slack_base_url(w) } else { feishu_base_url(w, cfg.feishu_domain) }
     handle.register_channel(cfg.id, kind_enum, cfg.enabled, tok, base)
     let own = host_runtime::CancelToken::new()
-    running.set(cfg.id, own)
-    if !cfg.enabled { continue }
-    if cfg.kind == "slack" && cfg.slack_app_token != "" && cfg.slack_bot_token != "" {
-      let h = handle.clone()
-      let c = cfg
-      spawn(s, fn() -> Unit {
-        run_slack_worker(w, move c, move h, inbound, on_change, own)
-      })
-    } else if cfg.kind == "feishu" && cfg.feishu_app_id != "" && cfg.feishu_app_secret != "" {
-      let h = handle.clone()
-      let c = cfg
-      spawn(s, fn() -> Unit {
-        run_feishu_worker(w, move c, move h, inbound, on_change, own)
-      })
+    let slack = cfg.enabled && cfg.kind == "slack" && cfg.slack_app_token != "" && cfg.slack_bot_token != ""
+    let feishu = cfg.enabled && cfg.kind == "feishu" && cfg.feishu_app_id != "" && cfg.feishu_app_secret != ""
+    let ended : Option[Channel[Bool]] = if slack || feishu { Some(Channel::new(1)) } else { None }
+    running.set(cfg.id, Worker::{stop:own,ended:ended})
+    match ended {
+      Some(done) => {
+        let h = handle.clone()
+        let c = cfg
+        spawn(s, fn() -> Unit {
+          if slack { run_slack_worker(w, move c, move h, inbound, on_change, own) } else { run_feishu_worker(w, move c, move h, inbound, on_change, own) }
+          let _ = done.send(true)
+        })
+      }
+      None => ()
     }
   }
 }

@@ -22,8 +22,10 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
   sql("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES ('f1','oc_1','t1','B')")?
   let told : Array[String] = []
   let tell = fn(peer : String, req : base_codec::Json) -> Unit { told.push(peer + " " + jstr(req,"method") + " " + jstr(req,"station")) }
+  // (the other station's own entries for what it is asked: `connect.take`, `connect.holds`)
   let take = fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
-    match host_upkeep::connect_take(w,b,"B","w1","A","w1",req) { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
+    let r = if jstr(req,"method") == "connect.holds" { host_upkeep::connect_holds(w,b,"B",req) } else { host_upkeep::connect_take(w,b,"B","w1","A","w1",req) }
+    match r { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
   }
   if case == "connect-move" {
     // (a chat here of the connect: its thread would come back here, which the taker cannot route, so it is not taken)
@@ -64,7 +66,7 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
   }
   if case == "connect-refused" {
     // (refused there: it never moved, nothing kept of the move)
-    let r = host_upkeep::connect_move(w,a,"A","w1","f1","B",fn(_ : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { Err(host_upkeep::PeerFail::Refused("no")) },tell,["A","B"])
+    let r = host_upkeep::connect_move(w,a,"A","w1","f1","B",fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { if jstr(req,"method") == "connect.holds" { Ok(base_codec::json_obj([("holds",base_codec::json_bool(false))])) } else { Err(host_upkeep::PeerFail::Refused("no")) } },tell,["A","B"])
     debug_assert(r.is_err() && connects_of(w,a).contains("\"id\":\"f1\"") && moving_left(w,a) == 0,"still here, nothing kept")
     return Ok(())
   }
@@ -84,6 +86,15 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
       match host_upkeep::connect_holds(w,b,"B",req) { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
     },tell,fn(_ : String) -> Array[String] { ["A","B"] })
     debug_assert(!again && connects_of(w,a).contains("\"id\":\"f2\"") && moving_left(w,a) == 0,"still here, the move let go")
+    // (taken there, its answer lost, then asked again to the same station: settled first, held there, its end here
+    // done, never taken twice, the record not let go as a plain refusal would)
+    fs_write(w,a + "/config.json","{\"language\":\"en\",\"connects\":[{\"id\":\"f3\",\"kind\":\"slack\"}]}")?
+    let _ = host_upkeep::connect_move(w,a,"A","w1","f3","B",fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { let _ = take(req); Err(host_upkeep::PeerFail::Unreached("lost")) },tell,["A","B"])
+    let retried = host_upkeep::connect_move(w,a,"A","w1","f3","B",fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
+      if jstr(req,"method") == "connect.take" { return Err(host_upkeep::PeerFail::Refused("taken twice")) }
+      match host_upkeep::connect_holds(w,b,"B",req) { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
+    },tell,["A","B"])
+    debug_assert(retried.is_ok() && !connects_of(w,a).contains("f3") && moving_left(w,a) == 0,"settled as the move it was: " + connects_of(w,a))
     return Ok(())
   }
   Err("unknown case " + case)

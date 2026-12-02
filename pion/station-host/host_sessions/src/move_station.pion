@@ -70,24 +70,20 @@ fn MoveHandle::move_rest(self : MoveHandle, w : World, data : String, plane : ho
     // (its socket here closed, the other's opened: each station runs what its config.json says now)
     if box.send(Request::ConnectsChanged) { wake() }
     match r { Ok(_) => done.push(base_codec::json_str("connects " + item)); Err(e) => return failed_item("connects",item,e) }
+    // (what waited there for it goes on: its chats came before it, stopped for it, scheduler.ts `tellArrived`)
+    tell_of(plane)(to,base_codec::json_obj([("method",base_codec::json_str("move.arrived")),("workspace",base_codec::json_str(ws)),("item",base_codec::json_obj([("module",base_codec::json_str("connects")),("id",base_codec::json_str(item))]))]))
   }
   let share = match self.share { Some(s) => s; None => return base_codec::json_null() }
   let used = match profiles_in(data,home,ws) { Ok(u) => u; Err(e) => return failed_item("accounts",ws,"the chats' logins could not be read: " + e) }
-  let own = match host_upkeep::own_profiles(w,data,here) { Ok(o) => o; Err(e) => return failed_item("accounts",ws,e) }
-  for p in own {
+  // (this machine's own login never goes; one borrowed is its host's to move, there already where that is `to`)
+  let plan = match host_upkeep::whole_accounts(w,data,here,home,ws,to,used) { Ok(o) => o; Err(e) => return failed_item("accounts",ws,e) }
+  for p in plan {
     let (pid,label,item) = p
-    // (this machine's own login never goes; one borrowed is its host's to move, there already where that is `to`)
-    if !used.contains(pid) { continue }
     self.set("moving",base_codec::json_obj([("module",base_codec::json_str("accounts")),("id",base_codec::json_str(item)),("label",base_codec::json_str(label)),("progress",base_codec::json_null()),("ws",base_codec::json_str(ws))]))
     let ch : Channel[Result[(String,String),String]] = Channel::new(1)
     if !share.send(host_upkeep::ShareMsg::MoveHost(pid,to,ch)) { return failed_item("accounts",item,move_words(lang,"station.move.why.stopping",[])) }
     match ch.recv_timeout(120000L) {
-      Ok(Some(Ok(went))) => {
-        let (_,s) = went
-        // (lent there before for its chats: its host is there now, no longer lent)
-        if s != "" { match host_upkeep::lent_host_moved(w,data,s) { Err(e) => return failed_item("accounts",item,"its host moved, what was lent of it not kept: " + e); Ok(_) => () } }
-        done.push(base_codec::json_str("accounts " + item))
-      }
+      Ok(Some(Ok(_))) => done.push(base_codec::json_str("accounts " + item))
       Ok(Some(Err(e))) => return failed_item("accounts",item,e)
       Ok(None) => return failed_item("accounts",item,move_words(lang,"station.move.why.stopping",[]))
       Err(_) => return failed_item("accounts",item,move_words(lang,"station.move.why.unanswered",[]))
@@ -114,6 +110,26 @@ fn whole_refusal(w : World, data : String, plane : host_mesh::PlaneInbox, ws : S
       base_codec::json_null()
     }
     Err(e) => failed_item("connects",ws,e)
+  }
+}
+
+// A whole move's routed connects of `ws` stopped taking what their platforms say, what they took before in the store
+// (the sessions actor says so): their ids; one not stopped in time fails the move before anything goes.
+fn MoveHandle::pause_connects(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String) -> Result[Array[String],base_codec::Json] {
+  let _ = self
+  let (_,home) = here_of(plane)
+  let ids : Array[String] = []
+  match host_upkeep::connects_in(w,data,home,ws) { Ok(cs) => { for c in cs { ids.push(field(c,"id")) } }; Err(e) => return Err(failed_item("connects",ws,e)) }
+  if ids.length() == 0 { return Ok([]) }
+  let ch : Channel[Bool] = Channel::new(1)
+  if !box.send(Request::ConnectsPause(ids.join("\n"),ch)) { return Err(failed_item("connects",ws,"the station is stopping")) }
+  wake()
+  match ch.recv_timeout(30000L) {
+    Ok(Some(true)) => Ok(ids)
+    _ => {
+      if box.send(Request::ConnectsResume) { wake() }
+      Err(failed_item("connects",ws,"its connects did not stop taking messages in time: nothing moved, try again"))
+    }
   }
 }
 
@@ -157,8 +173,10 @@ fn retire_answer(w : World, lang : host_upkeep::Words, data : String, plane : ho
   let ws = if asked == "" { home } else { asked }
   if ws == "" { return move_error(404,"this station is in no workspace") }
   let (here,_) = here_of(plane)
+  // (the logins a whole move takes the hosts of, the one plan of both: what replaces retiring, station_move `all`)
+  let used = match profiles_in(data,home,ws) { Ok(u) => u; Err(e) => return move_error(500,e) }
   let accounts : Array[upkeep_move_wire::NamedAccount] = []
-  match host_upkeep::own_profiles(w,data,here) {
+  match host_upkeep::whole_accounts(w,data,here,home,ws,"",used) {
     Ok(ps) => { for p in ps { let (id,name,_) = p; accounts.push(upkeep_move_wire::NamedAccount::{id:id,name:name}) } }
     Err(e) => return move_error(500,e)
   }
@@ -169,29 +187,18 @@ fn retire_answer(w : World, lang : host_upkeep::Words, data : String, plane : ho
   }
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return move_error(500,e.message) }
   let in_ws = if ws == home { "(s.ws=?1 OR s.ws IS NULL)" } else { "s.ws=?1" }
-  // (every job up of the workspace's chats, a page at a time, the latest first as `jobsUp` gives them)
-  let up : Array[(Int64,String,String)] = []
+  // (every job up of the workspace's chats, the latest first as `jobsUp` gives them, a page at a time by its start and id)
+  let jobs : Array[upkeep_move_wire::NamedJob] = []
+  let mut at = base_codec::json_null()
   let mut after = ""
   while true {
-    let rows = match db.all("SELECT j.id, j.name, j.session_key, j.started_at FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id>?2 AND (j.state='running' OR (j.state='exited' AND j.port IS NOT NULL)) AND j.session_key NOT LIKE 'remote:%' AND " + in_ws + " ORDER BY j.id LIMIT 500",[base_codec::json_str(ws),base_codec::json_str(after)]) { Ok(r) => r; Err(e) => { db.close(); return move_error(500,e.message) } }
+    let rows = match db.all("SELECT j.id, j.name, j.session_key, j.started_at FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE (j.state='running' OR (j.state='exited' AND j.port IS NOT NULL)) AND j.session_key NOT LIKE 'remote:%' AND " + in_ws + " AND (?2 IS NULL OR j.started_at<?2 OR (j.started_at=?2 AND j.id<?3)) ORDER BY j.started_at DESC, j.id DESC LIMIT 500",[base_codec::json_str(ws),at,base_codec::json_str(after)]) { Ok(r) => r; Err(e) => { db.close(); return move_error(500,e.message) } }
     for r in rows {
+      at = sql_db::row_val(r,"started_at")
       after = text_column(r,"id")
-      up.push((match sql_db::row_val(r,"started_at") { Num(n,_) => n.to_int64(); _ => 0L },text_column(r,"name"),text_column(r,"session_key")))
+      jobs.push(upkeep_move_wire::NamedJob::{name:text_column(r,"name"),session:text_column(r,"session_key")})
     }
     if rows.length() < 500 { break }
-  }
-  let jobs : Array[upkeep_move_wire::NamedJob] = []
-  let at : Array[Int64] = []
-  for j in up {
-    let (t,name,session) = j
-    let mut i = 0
-    while i < at.length() && at[i] >= t { i += 1 }
-    at.push(t)
-    jobs.push(upkeep_move_wire::NamedJob::{name:name,session:session})
-    let mut k = at.length() - 1
-    while k > i { at[k] = at[k - 1]; jobs[k] = jobs[k - 1]; k -= 1 }
-    at[i] = t
-    jobs[i] = upkeep_move_wire::NamedJob::{name:name,session:session}
   }
   let r = host_upkeep::retire_preview(db,host_runtime::CancelToken::new(),data,ws,ws == home,accounts,connects,jobs)
   db.close()

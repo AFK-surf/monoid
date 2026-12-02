@@ -282,7 +282,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     let begun = match ask(base_codec::json_obj([
       ("method",base_codec::json_str("handover.begin")),("keys",station_common::json_str_arr(o.keys)),("ws",base_codec::json_str(o.ws)),
       ("dataDir",base_codec::json_str(o.data)),("accounts",accounts),("nowhere",station_common::json_str_arr(nowhere)),("machines",machines),
-      ("connects",base_codec::json_obj([])),("described",base_codec::json_arr([])),("stoppedFor",base_codec::json_null()),("bindings",base_codec::json_obj([])),
+      ("connects",match connects_there(db,o.keys,o.here,o.to) { Ok(c) => c; Err(e) => return undo(e,false) }),("described",base_codec::json_arr([])),("stoppedFor",match platform_need(db,o.keys,o.here) { Ok(n) => n; Err(e) => return undo(e,false) }),("bindings",base_codec::json_obj([])),
       ("runtimeSessions",match runtime_sessions_of(db,o.keys) { Ok(r) => r; Err(e) => return undo(e,false) }),
     ]),None) { Ok(b) => b; Err(e) => return undo(e,true) }
     let carry = match send_files(w,o.data,o.id,o.ws,o.keys,begun,o.lang,o.to_name,ask) { Ok(c) => c; Err(e) => return undo(e,true) }
@@ -325,7 +325,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
         }
       }
       for k in o.keys {
-        let home = match t.first("SELECT t.id FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session=?1 AND t.surface IN ('chat','stillfail','ember') ORDER BY t.id LIMIT 1",[base_codec::json_str(k)])? { Some(r) => sql_db::row_val(r,"id"); None => base_codec::json_null() }
+        let home = match t.first("SELECT t.id FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session=?1 ORDER BY (t.home=?1) DESC, (t.surface IN ('chat','stillfail','ember')) DESC, t.id LIMIT 1",[base_codec::json_str(k)])? { Some(r) => sql_db::row_val(r,"id"); None => base_codec::json_null() }
         let there = base_codec::json_get(jget(counts,"homes"),k).unwrap_or(base_codec::json_null())
         let ws = match t.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(k)])? { Some(r) => sql_db::row_val(r,"ws"); None => base_codec::json_null() }
         let _ = t.run("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT (session) DO UPDATE SET station=?2, ws=?3, thread=?4, there=?5, at=?6",[base_codec::json_str(k),base_codec::json_str(o.to),ws,home,there,now])?
@@ -480,4 +480,34 @@ fn given_there(w : World, o : HandOut, db : sql_db::Db, sent : Sent) -> Result[U
     for g in sent.given { match g { Arr(p) if p.length() == 3 => { let _ = t.run("UPDATE letter_deliveries SET delivered_at=?4 WHERE thread=?1 AND n=?2 AND session=?3 AND delivered_at IS NULL",[p[0],p[1],p[2],base_codec::json_int64(clock_now_ms(w))])? }; _ => () } }
     Ok(())
   }) { Err(e) => Err(e.message); Ok(_) => Ok(()) }
+}
+
+// How the connects chats `keys` take part in through go on station `to` (handover.ts `#beginThere`, retire.ts
+// `connectsThere`): this station's own (`id`) are `id@<here>` there, one of `to`'s (`id@<to>`) is `id`; still.fail's own
+// chats' none.
+fn connects_there(db : sql_db::Db, keys : Array[String], here : String, to : String) -> Result[base_codec::Json,String] {
+  let ours = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys)))
+  let rows = match db.all("SELECT connect FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) UNION SELECT connect FROM thread_sessions WHERE session IN (SELECT value FROM json_each(?1))",[ours]) { Ok(r) => r; Err(e) => return Err(e.message) }
+  let out : Array[(String,base_codec::Json)] = []
+  for r in rows {
+    let id = match sql_db::row_val(r,"connect") { Str(c) => c; _ => continue }
+    if id == "" || id == "stillfail" || id == "ember" { continue }
+    let there = local_of(known_of(id,here),to)
+    if there != id && there != "" { out.push((id,base_codec::json_str(there))) }
+  }
+  Ok(base_codec::json_obj(out))
+}
+
+// What chats `keys` arrive stopped for (handover.ts `stoppedFor`): the connect of a platform's thread they take part in,
+// as the workspace knows it, which goes there after them (a whole move's, move/connects.ts); none: none such.
+fn platform_need(db : sql_db::Db, keys : Array[String], here : String) -> Result[base_codec::Json,String] {
+  let ours = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys)))
+  match db.first("SELECT ts.connect FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session IN (SELECT value FROM json_each(?1)) AND t.surface NOT IN ('chat','stillfail','ember') ORDER BY ts.connect LIMIT 1",[ours]) {
+    Ok(Some(r)) => match sql_db::row_val(r,"connect") {
+      Str(c) if c != "" => { let id = if c.contains("@") { c } else { c + "@" + here }; Ok(base_codec::json_obj([("module",base_codec::json_str("connects")),("id",base_codec::json_str(id))])) }
+      _ => Ok(base_codec::json_null())
+    }
+    Ok(None) => Ok(base_codec::json_null())
+    Err(e) => Err(e.message)
+  }
 }

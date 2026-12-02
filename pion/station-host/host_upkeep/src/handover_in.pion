@@ -161,17 +161,19 @@ fn strs_of_nums(j : base_codec::Json) -> Array[String] { strs(j) }
 
 // Why a page names what is not this hand-over's (none: all of it is): a session of another chat, or a thread none
 // of its sessions takes part in (`threads`: those its `thread_sessions` brought, by the sender's ids, grown here).
-fn rows_ours(table : String, rows : Array[Map[String,base_codec::Json]], keys : Array[String], threads : Map[String,Bool]) -> Option[String] {
+// `platform`: the chats arrive stopped till their connect is here too (`stoppedFor` a connect: a whole move of their
+// station hands them, then it), the one way a platform's thread comes with them.
+fn rows_ours(table : String, rows : Array[Map[String,base_codec::Json]], keys : Array[String], threads : Map[String,Bool], platform : Bool) -> Option[String] {
   let by_session = ["letter_deliveries","sessions","turns","runtime_sessions","pins","deliveries","usage","usage_files","session_usage"]
   for r in rows {
     if table == "threads" {
-      // (a thread of its own chats: their home thread, never another's or a platform's this station has no connect of)
+      // (a thread of its own chats: their home thread, never another's; a platform's only as it comes with its connect)
       let surface = match sql_db::row_val(r,"surface") { Str(x) => x; _ => "" }
       match sql_db::row_val(r,"home") {
         Str(h) if keys.contains(h) => ()
         _ => return Some("a thread that is not this hand-over's (" + surface + ")")
       }
-      if surface != station_store::STILLFAIL_SURFACE && surface != "stillfail" && surface != "ember" { return Some("a platform thread, whose connect does not move with it") }
+      if !platform && surface != station_store::STILLFAIL_SURFACE && surface != "stillfail" && surface != "ember" { return Some("a platform thread, whose connect does not move with it") }
       continue
     }
     if table == "thread_sessions" {
@@ -380,6 +382,7 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
     ("v",base_codec::json_int(1)),("id",base_codec::json_str(id)),("origin",base_codec::json_str(req.peer)),("ws",base_codec::json_str(req.workspace)),
     ("keys",station_common::json_str_arr(keys)),("step",base_codec::json_str("coming")),("fromData",base_codec::json_str(jstr(request,"dataDir"))),
     ("connects",jget(request,"connects")),("profiles",base_codec::json_obj(mapped)),("runtimeSessions",base_codec::json_arr(runtime_sessions)),
+    ("stoppedFor",match jget(request,"stoppedFor") { Obj(_) if jstr(jget(request,"stoppedFor"),"module") != "" && jstr(jget(request,"stoppedFor"),"id") != "" => jget(request,"stoppedFor"); _ => base_codec::json_null() }),
   ])
   // (begun here for these chats, every check passed: what earlier hand-overs of them here kept let go)
   self.recycle(w,keys)
@@ -463,7 +466,7 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
     for t in strs_of_nums(jget(note,"threads")) { threads.set(t,true) }
     for p in pages {
       let (table,rs) = p
-      match rows_ours(table,rs,keys,threads) { Some(why) => return Err(why_in(self.lang,"badRequest",[("detail",why)])); None => () }
+      match rows_ours(table,rs,keys,threads,jstr(jget(meta,"stoppedFor"),"module") == "connects") { Some(why) => return Err(why_in(self.lang,"badRequest",[("detail",why)])); None => () }
       if table == "letter_deliveries" { match letters_for(t,state,rs) { Ok(made) => { for kvs in made { state.added_rows.push(("letter_deliveries",kvs)) } }; Err(e) => return Err(e.message) } }
       else { state = match station_store::import_rows_in_tx(t,state,table,rs) { Ok(pair) => { let (_,next) = pair; next }; Err(e) => return Err(e.message) } }
       counts = counted(counts,table,rs)
@@ -484,7 +487,7 @@ fn HandIns::counts(self : HandIns, id : String, meta : base_codec::Json) -> Resu
   let kept = station_store::load_handover_in(db,id)
   let homes : Array[(String,base_codec::Json)] = []
   for k in strs(jget(meta,"keys")) {
-    let home = match db.first("SELECT t.id FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session=?1 AND t.surface IN ('chat','stillfail','ember') ORDER BY t.id LIMIT 1",[base_codec::json_str(k)]) { Ok(Some(r)) => sql_db::row_val(r,"id"); _ => base_codec::json_null() }
+    let home = match db.first("SELECT t.id FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session=?1 ORDER BY (t.home=?1) DESC, (t.surface IN ('chat','stillfail','ember')) DESC, t.id LIMIT 1",[base_codec::json_str(k)]) { Ok(Some(r)) => sql_db::row_val(r,"id"); _ => base_codec::json_null() }
     homes.push((k,home))
   }
   db.close()

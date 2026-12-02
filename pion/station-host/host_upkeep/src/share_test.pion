@@ -211,3 +211,13 @@ test "an account moved away stays here a copy borrowed from its new host, of the
   fake.moved_told("sh-0123456789","d")
   debug_assert(moved_of(state).length() == 0,"all told")
 }
+
+test "an account moved keeps a Copilot login in its variables, lent it does not; two hand-overs of one id are told apart" {
+  let p = share_json("{\"runtime\":\"copilot\",\"access\":{\"kind\":\"subscription\"},\"env\":{\"COPILOT_GITHUB_TOKEN\":\"t\",\"HTTPS_PROXY\":\"http://p\"}}")
+  debug_assert(base_codec::json_stringify(jget(share_portable(p),"env")) == "{}","lent: none of its login")
+  debug_assert(base_codec::json_stringify(jget(portable_moving(p),"env")) == "{\"COPILOT_GITHUB_TOKEN\":\"t\"}","moved: its login goes, never the machine's proxy")
+  let given = share_json("{\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}")
+  let one = handed_print(given,share_json("{\".credentials.json\":\"YQ==\"}"))
+  debug_assert(one == handed_print(given,share_json("{\".credentials.json\":\"YQ==\"}")),"the same hand-over asked again")
+  debug_assert(one != handed_print(given,share_json("{\".credentials.json\":\"Yg==\"}")),"another account under the same id")
+}

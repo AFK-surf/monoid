@@ -72,6 +72,11 @@ pub enum Request {
   Moved(String)
   // config.json's connects changed (one moved here or away): run as it says now.
   ConnectsChanged
+  // These connects (\n-joined ids) to stop taking what their platforms say, told true once they did and what they
+  // took before is in the store (a whole move's, before its chats go).
+  ConnectsPause(String,Channel[Bool])
+  // Those paused to run again as config.json says.
+  ConnectsResume
 }
 
 fn call(box : host_runtime::Mailbox[Request], command : Command) -> host_http::Reply {
