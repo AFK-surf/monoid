@@ -122,10 +122,16 @@ fn handle_member_duplex_open(
       let initial = (open.head_json + "\n" + open.carry).to_bytes()
       let cancel = open.cancel
       let c_handle = connects.clone()
+      let chat_data = data
       scope(w, fn(s : Scope) -> Unit {
         spawn(s, fn() -> Unit {
+          let resolve_chat_dir = fn(cid : String) -> Option[String] {
+            if cid == "" || cid.contains("/") || cid.contains("..") { return None }
+            let ws_dir = chat_data + "/sessions/chat/" + cid + "/workspace"
+            if fs_exists(w, ws_dir) { Some(ws_dir) } else { None }
+          }
           let _ = (move c_handle).serve_terminal_view(
-            w, app_fd, term_id, term_viewer, pty_cmd, cancel, 30000, offered=offered, initial_bytes=move initial,
+            w, app_fd, term_id, term_viewer, pty_cmd, cancel, 30000, offered=offered, initial_bytes=move initial, chat_dir=resolve_chat_dir,
           )
           tcp_close(w, app_fd)
         })

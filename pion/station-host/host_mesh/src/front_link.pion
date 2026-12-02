@@ -313,6 +313,7 @@ fn Plane::sock_give(self : Plane, sid : Int64, s : Sock) -> Unit {
       self.deliver(serial,"",base_codec::json_obj([]),Some(b))
     } else if s.failed!="" {
       s.waiting=0L
+      s.eof_delivered=true
       self.deliver(serial,s.failed,base_codec::json_obj([]),None)
     } else if s.over {
       s.waiting=0L

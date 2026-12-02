@@ -700,6 +700,12 @@ void hc_ignore_sigpipe(void) {
   signal(SIGPIPE, SIG_IGN);
 }
 
+int64_t hc_wall_ms(void) {
+  struct timeval tv;
+  if (gettimeofday(&tv, NULL) != 0) return 0;
+  return (int64_t)tv.tv_sec * 1000LL + (int64_t)(tv.tv_usec / 1000);
+}
+
 void hc_sleep_ms(int ms) {
   if (ms <= 0) return;
   struct timespec ts;

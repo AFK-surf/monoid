@@ -403,6 +403,7 @@ fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, Strin
       }
     }
     inbox.release(w)
+    h.end_all_terminals()
     tcp_close(w, listener)
   })
   match err_msg { Some(e) => Err(e); None => Ok(()) }

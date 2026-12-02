@@ -12,7 +12,7 @@ fn r4_decode_stream_frames(raw : String) -> Array[(Int, String)] {
     buf = buf.slice(nl + 1, buf.length())
   }
   while true {
-    match host_connects::decode_terminal_frame(buf) {
+    match host_connects::decode_terminal_frame(buf, max_len=16777216) {
       Ok(Some((kind, payload, rest))) => {
         out.push((kind, payload))
         buf = rest
@@ -454,7 +454,7 @@ fn test_terminal_hub_r4_vt_evict_order_and_cleanup(w : World, base : String) -> 
   })
   if err_msg.is_some() { return Err(err_msg.unwrap_or("unknown")) }
 
-  // ── (5) P1-3: Fresh hub after restart MUST return 404 for previous random term_id ──
+  // ── (5) P1-3: Fresh hub after restart MUST return 404 for previous ended term_id ──
   let _ = host_connects::with_connects(w, data_dir, "", fn(h2 : host_connects::ConnectsHandle) -> Unit {
     let listener = tcp_listen(w, "127.0.0.1", 0)
     if listener < 0 { err_msg = Some("r4 restart tcp_listen failed"); return }
@@ -483,12 +483,13 @@ fn test_terminal_hub_r4_vt_evict_order_and_cleanup(w : World, base : String) -> 
       }
       let old_req = "POST /admin/api/terminals/" + saved_term_id + "/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_rw + "\n"
       match http_req_all(w, port, old_req) {
-        Ok(resp) => if !resp.contains("404") { err_msg = Some("expected 404 for old random term_id after restart, got: " + resp) }
+        Ok(resp) => if !resp.contains("404") { err_msg = Some("expected 404 for old ended term_id after restart, got: " + resp) }
         Err(e) => { err_msg = Some(e) }
       }
       host_runtime::cancel(http_tok)
     })
     inbox.release(w)
+    h2.end_all_terminals()
     tcp_close(w, listener)
   })
   match err_msg { Some(m) => Err(m); None => Ok(()) }

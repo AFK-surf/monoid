@@ -35,14 +35,13 @@ enum ConnectsCmd {
 
 pub struct ConnectsHandle {
   box : host_runtime::Mailbox[ConnectsCmd]
-  pub stop : host_runtime::CancelToken
   pub data_dir : String
   next_term_id : AtomicInt
-  hub : TerminalsHub
+  hub_cmds : Channel[HubCmd]
 }
 
 pub fn ConnectsHandle::clone(self : ConnectsHandle) -> ConnectsHandle {
-  ConnectsHandle::{ box: self.box, stop: self.stop, data_dir: self.data_dir, next_term_id: self.next_term_id, hub: self.hub }
+  ConnectsHandle::{ box: self.box, data_dir: self.data_dir, next_term_id: self.next_term_id, hub_cmds: self.hub_cmds }
 }
 
 pub struct ConnectsRoutes {
@@ -50,21 +49,32 @@ pub struct ConnectsRoutes {
   pub viewer_of : (host_http::Request) -> TerminalViewer
   pub pty_cmd : String
   pub offered : () -> Bool
+  pub chat_dir : (String) -> Option[String]
 }
 
 pub fn ConnectsRoutes::new(
   handle : ConnectsHandle,
   viewer_of : (host_http::Request) -> TerminalViewer,
 ) -> ConnectsRoutes {
-  ConnectsRoutes::{ handle: handle, viewer_of: viewer_of, pty_cmd: "/bin/sh", offered: fn() -> Bool { false } }
+  ConnectsRoutes::{
+    handle: handle,
+    viewer_of: viewer_of,
+    pty_cmd: "/bin/sh",
+    offered: fn() -> Bool { false },
+    chat_dir: fn(_cid : String) -> Option[String] { None },
+  }
 }
 
 pub fn ConnectsRoutes::with_pty_cmd(self : ConnectsRoutes, cmd : String) -> ConnectsRoutes {
-  ConnectsRoutes::{ handle: self.handle, viewer_of: self.viewer_of, pty_cmd: cmd, offered: self.offered }
+  ConnectsRoutes::{ handle: self.handle, viewer_of: self.viewer_of, pty_cmd: cmd, offered: self.offered, chat_dir: self.chat_dir }
 }
 
 pub fn ConnectsRoutes::with_offered(self : ConnectsRoutes, offered : () -> Bool) -> ConnectsRoutes {
-  ConnectsRoutes::{ handle: self.handle, viewer_of: self.viewer_of, pty_cmd: self.pty_cmd, offered: offered }
+  ConnectsRoutes::{ handle: self.handle, viewer_of: self.viewer_of, pty_cmd: self.pty_cmd, offered: offered, chat_dir: self.chat_dir }
+}
+
+pub fn ConnectsRoutes::with_chat_dir(self : ConnectsRoutes, chat_dir : (String) -> Option[String]) -> ConnectsRoutes {
+  ConnectsRoutes::{ handle: self.handle, viewer_of: self.viewer_of, pty_cmd: self.pty_cmd, offered: self.offered, chat_dir: chat_dir }
 }
 
 fn caller_for_viewer(v : TerminalViewer) -> DriveCaller {
@@ -188,6 +198,7 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
   }))
   let pty_cmd = self.pty_cmd
   let offered_fn = self.offered
+  let chat_dir_fn = self.chat_dir
   routes.pattern("POST", "/admin/api/terminals/:id/view", host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
     let viewer = viewer_of(req)
     let prefix = "/admin/api/terminals/"
@@ -218,8 +229,11 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
     }
     let h_conn = h.clone()
     let cmd = pty_cmd
+    let cdir = chat_dir_fn
     host_http::HijackDecision::Accept(fn(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken) -> Unit {
-      let _ = (move h_conn).serve_terminal_view(w, fd, term_id, viewer, cmd, token, 15000, offered=is_offered, initial_bytes=move initial)
+      let _ = (move h_conn).serve_terminal_view(
+        w, fd, term_id, viewer, cmd, token, 15000, offered=is_offered, initial_bytes=move initial, chat_dir=cdir,
+      )
     })
   }))
 }
@@ -652,26 +666,28 @@ pub fn with_connects_with_sink(
   let opened : Result[host_runtime::Mailbox[ConnectsCmd], String] = host_runtime::Mailbox::new(64)
   let box = opened?
   let ready : Channel[Bool] = Channel::new(1)
+  let hub_ready : Channel[Unit] = Channel::new(1)
   let stop = host_runtime::CancelToken::new()
-  let hub = TerminalsHub::new()
+  let hub_cmds : Channel[HubCmd] = Channel::new(256)
   let started = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     let factory = card_sink_factory
-    let pump_hub = TerminalsHub::{ cmds: hub.cmds }
+    let pump_cmds = hub_cmds
     let hub_data_dir = own_str(data_dir)
     spawn(s, fn() -> Unit {
-      run_terminals_hub_pump(w, move pump_hub, hub_data_dir, box)
+      run_terminals_hub_pump(w, pump_cmds, hub_data_dir, box, hub_ready)
     })
     spawn(s, fn() -> Unit {
       let sink = (move factory)()
       connects_actor_loop(w, data_dir, farview_bin, sink, box, stop, ready)
     })
     if ready.recv() == Some(true) {
+      let _ = hub_ready.recv()
       started.store(1)
-      run(ConnectsHandle::{ box: box, stop: stop, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub: hub })
+      run(ConnectsHandle::{ box: box, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds })
     }
     host_runtime::cancel(stop)
-    hub.cmds.close()
+    hub_cmds.close()
   })
   box.release(w)
   if started.load() == 1 { Ok(()) } else { Err("cannot start connects actor") }

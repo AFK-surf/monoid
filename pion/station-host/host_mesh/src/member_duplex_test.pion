@@ -139,3 +139,59 @@ test "member duplex: close_on_app_eof drains peer trailing data and reclaims fro
   debug_assert(!fl.socks.contains(sid), "front sock table clean with zero leak")
   let _ = token
 }
+
+test "member duplex: draining read-half reset/error via real front_link sock_give reclaims f.socks" {
+  let fl = FrontLink::new("/tmp/front-reset-reclaim-test.sock", 43)
+  let sid = 88L
+  let conn = 12L
+  let sock = Sock::{
+    handle: 901L,
+    conn: conn,
+    chunks: [],
+    head: Bytes::new(0),
+    left: 0,
+    over: false,
+    end_flushed: true,
+    eof_delivered: false,
+    failed: "",
+    reading: false,
+    waiting: 0L,
+  }
+  fl.socks.set(sid, sock)
+  // Construct a minimal Plane holding this FrontLink and drive real `front_issue("istream.read")`
+  // + `front_completed(LinkRead)` with a peer FAILED frame (no manual eof_delivered/remove!).
+  let store = station_cloud::CloudStore::open("/tmp/empty-front-test", MemFs::{ files: Map::new() }.as_fs())
+  let plane = Plane::{
+    net: PeerTransport::new(),
+    front: Some(fl),
+    forwards: Forwards::new(),
+    members: Members::new(),
+    gate: Gate::new(),
+    own: [],
+    inbox: PlaneInbox::new(),
+    client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: test_seed(1), id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
+    version: "test",
+    serial: 0L,
+    stale_open: false,
+    opening: 0L,
+    reading: 0L,
+    sending: 0L,
+    queued: [],
+    next: 0L,
+    last: "",
+    said: [],
+    watchers: [],
+    said_watchers: [],
+  }
+  // Issue a real `istream.read` while draining (`end_flushed == true`).
+  plane.front_issue(-10L, mesh_door::direct_istream_read(sid))
+  debug_assert(fl.socks.contains(sid), "sock still tracked while read is in-flight")
+  // Simulate peer reset / FAILED frame arriving on LinkRead(sid).
+  let msg = "peer reset".to_bytes()
+  let failed_wire = station_common::bytes_concat_all([be32(FAILED), be32(msg.length()), msg])
+  sock.frames(failed_wire)
+  plane.sock_give(sid, sock)
+  // Real `sock_give` -> `sock_maybe_done` -> `sock_close` MUST have set `eof_delivered` and removed `sid`!
+  debug_assert(sock.eof_delivered, "sock_give must set eof_delivered on failed read")
+  debug_assert(!fl.socks.contains(sid), "front_link must automatically reclaim f.socks[sid] on draining reset/error")
+}

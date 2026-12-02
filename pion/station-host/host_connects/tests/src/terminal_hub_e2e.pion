@@ -233,6 +233,7 @@ fn test_terminal_hub_channel_gate_spectate_and_reconnect(w : World, base : Strin
       host_runtime::cancel(http_tok)
     })
     inbox.release(w)
+    h.end_all_terminals()
     tcp_close(w, listener)
   })
   match err_msg { Some(m) => Err(m); None => Ok(()) }

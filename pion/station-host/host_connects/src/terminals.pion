@@ -79,7 +79,7 @@ pub fn encode_terminal_frame(kind : Int, payload : String) -> String {
 }
 
 // Decodes one frame from `buf` if complete; returns Some((kind, payload, rest)).
-pub fn decode_terminal_frame(buf : String) -> Result[Option[(Int, String, String)], String] {
+pub fn decode_terminal_frame(buf : String, max_len : Int = TERM_MAX_IN) -> Result[Option[(Int, String, String)], String] {
   if buf.length() < 5 { return Ok(None) }
   let kind = buf.code_unit_at(0) & 255
   let b1 = buf.code_unit_at(1) & 255
@@ -87,7 +87,7 @@ pub fn decode_terminal_frame(buf : String) -> Result[Option[(Int, String, String
   let b3 = buf.code_unit_at(3) & 255
   let b4 = buf.code_unit_at(4) & 255
   let len = (b1 << 24) | (b2 << 16) | (b3 << 8) | b4
-  if len < 0 || len > TERM_MAX_IN { return Err("terminal frame exceeds max size") }
+  if len < 0 || len > max_len { return Err("terminal frame exceeds max size") }
   if buf.length() < 5 + len { return Ok(None) }
   let payload = buf.slice(5, 5 + len)
   let rest = buf.slice(5 + len, buf.length())

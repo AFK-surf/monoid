@@ -8,6 +8,27 @@ extern "C" fn hc_runner_connect(path : Ptr, runner_pid : Int) -> Int
 extern "C" fn hc_runner_write(fd : Int, data : Ptr, len : Int) -> Int
 extern "C" fn hc_exe_dir(out_len : Ptr) -> Ptr
 extern "C" fn hc_mkdir_p(path : Ptr) -> Int
+extern "C" fn hc_wall_ms() -> Int64
+
+enum RunnerTx {
+  Ack(Int64)
+  Write(String)
+  Resize(Int, Int)
+  Screen
+  Done
+  Kill
+  Stop(Channel[Unit])
+}
+
+struct AdoptedRunner {
+  id : String
+  workspace : String
+  by : String
+  cwd : String
+  cols : Int
+  rows : Int
+  sock_fd : Int
+}
 
 fn term_exe_dir() -> Option[String] {
   let lp = ptr_alloc(4L)
@@ -101,18 +122,76 @@ fn runner_send_resize(fd : Int, cols : Int, rows : Int) -> Bool {
   runner_write_line(fd, base_codec::json_stringify(obj) + "\n")
 }
 
-fn save_terminal_meta(data_dir : String, id : String, workspace : String, by : String, cwd : String, cols : Int, rows : Int) -> Unit {
+fn runner_send_done(fd : Int) -> Bool {
+  runner_write_line(fd, "{\"op\":\"done\"}\n")
+}
+
+fn runner_send_kill(fd : Int) -> Bool {
+  let _ = runner_write_line(fd, "{\"op\":\"signal\",\"signal\":\"KILL\",\"group\":true}\n")
+  runner_send_done(fd)
+}
+
+// Dedicated single-writer loop per runner: sole owner of writes to `sock_fd`
+// so Hub commands and reader ACKs never interleave or stall the Hub actor.
+fn run_term_runner_writer(sock_fd : Int, tx : Channel[RunnerTx]) -> Unit {
+  let mut broken = false
+  while true {
+    match tx.recv() {
+      None => break
+      Some(RunnerTx::Stop(ack)) => {
+        let _ = ack.send(())
+        break
+      }
+      Some(RunnerTx::Ack(out_at)) => {
+        if !broken && !runner_send_ack(sock_fd, out_at) { broken = true }
+      }
+      Some(RunnerTx::Write(data)) => {
+        if !broken && !runner_send_write(sock_fd, data) { broken = true }
+      }
+      Some(RunnerTx::Resize(cols, rows)) => {
+        if !broken && !runner_send_resize(sock_fd, cols, rows) { broken = true }
+      }
+      Some(RunnerTx::Screen) => {
+        if !broken && !runner_send_screen(sock_fd) { broken = true }
+      }
+      Some(RunnerTx::Done) => {
+        if !broken && !runner_send_done(sock_fd) { broken = true }
+      }
+      Some(RunnerTx::Kill) => {
+        if !broken && !runner_send_kill(sock_fd) { broken = true }
+      }
+    }
+  }
+}
+
+// Persists Node-compatible terminal metadata (`station/src/terminals/module.ts:44-47`).
+fn save_terminal_meta(
+  data_dir : String,
+  id : String,
+  workspace : String,
+  by : String,
+  by_email : String,
+  cwd : String,
+  chat : Option[String],
+  at_ms : Int64,
+) -> Unit {
   if data_dir == "" { return }
   let dir = data_dir + "/run/terminals"
   let _ = hc_mkdir_p(dir.as_cstr())
-  let obj = base_codec::json_obj([
-    ("id", base_codec::json_str(id)),
-    ("workspace", base_codec::json_str(workspace)),
+  let fields : Array[(String, base_codec::Json)] = [
     ("by", base_codec::json_str(by)),
-    ("cwd", base_codec::json_str(cwd)),
-    ("cols", base_codec::json_int(cols)),
-    ("rows", base_codec::json_int(rows)),
-  ])
+  ]
+  if by_email != "" {
+    fields.push(("byEmail", base_codec::json_str(by_email)))
+  }
+  fields.push(("at", base_codec::json_int64(at_ms)))
+  fields.push(("cwd", base_codec::json_str(cwd)))
+  match chat {
+    Some(c) if c != "" => fields.push(("chat", base_codec::json_str(c)))
+    _ => ()
+  }
+  fields.push(("workspace", base_codec::json_str(workspace)))
+  let obj = base_codec::json_obj(fields)
   let _ = write_atomic_bytes(dir + "/" + id + ".json", base_codec::json_stringify(obj).to_bytes())
 }
 
@@ -120,6 +199,72 @@ fn remove_terminal_meta(data_dir : String, id : String) -> Unit {
   if data_dir == "" { return }
   let p = data_dir + "/run/terminals/" + id + ".json"
   let _ = hc_path_unlink(p.as_cstr())
+}
+
+// Re-adopts live PTY runners from `<data>/run/runners/term-*.json` paired with
+// `<data>/run/terminals/<id>.json` (matching `station/src/terminals/module.ts:74-88`).
+fn adopt_live_runners(data_dir : String) -> Array[AdoptedRunner] {
+  let out : Array[AdoptedRunner] = []
+  if data_dir == "" { return out }
+  let runners_dir = data_dir + "/run/runners"
+  let names = match read_dir_names(runners_dir) {
+    Some(xs) => xs
+    None => return out
+  }
+  for name in names {
+    if out.length() >= TERM_MOST { break }
+    if !name.starts_with("term-") || !name.ends_with(".json") { continue }
+    let manifest_raw = match read_file_bytes(runners_dir + "/" + name) {
+      Ok(b) => b.to_string()
+      Err(_) => continue
+    }
+    let mv = match base_codec::json_parse(manifest_raw) {
+      Ok(v) => v
+      Err(_) => continue
+    }
+    let is_pty = match base_codec::json_get(mv, "pty") { Some(Bool(true)) => true; _ => false }
+    if !is_pty { continue }
+    let id = station_common::json_str_field(mv, "id").unwrap_or("")
+    let socket_path = station_common::json_str_field(mv, "socket").unwrap_or("")
+    let runner_pid = station_common::json_int64_field(mv, "runner").unwrap_or(0L).to_int()
+    if id == "" || socket_path == "" || runner_pid <= 0 { continue }
+    let raw_cols = station_common::json_int64_field(mv, "cols").unwrap_or(80L).to_int()
+    let raw_rows = station_common::json_int64_field(mv, "rows").unwrap_or(24L).to_int()
+    let cols = if valid_terminal_size(raw_cols, raw_rows) { raw_cols } else { 80 }
+    let rows = if valid_terminal_size(raw_cols, raw_rows) { raw_rows } else { 24 }
+    let meta_raw = match read_file_bytes(data_dir + "/run/terminals/" + id + ".json") {
+      Ok(b) => b.to_string()
+      Err(_) => continue
+    }
+    let meta = match base_codec::json_parse(meta_raw) {
+      Ok(v) => v
+      Err(_) => continue
+    }
+    let by = station_common::json_str_field(meta, "by").unwrap_or("")
+    let cwd = station_common::json_str_field(meta, "cwd").unwrap_or("")
+    let workspace = station_common::json_str_field(meta, "workspace").unwrap_or("")
+    let has_at = station_common::json_int64_field(meta, "at").is_some()
+    if by == "" || cwd == "" || workspace == "" || !has_at { continue }
+    let sock_fd = hc_runner_connect(socket_path.as_cstr(), runner_pid)
+    if sock_fd < 0 {
+      remove_terminal_meta(data_dir, id)
+      continue
+    }
+    if !runner_send_attach(sock_fd) {
+      let _ = hc_fs_close_root(sock_fd)
+      continue
+    }
+    out.push(AdoptedRunner::{
+      id: id,
+      workspace: workspace,
+      by: by,
+      cwd: cwd,
+      cols: cols,
+      rows: rows,
+      sock_fd: sock_fd,
+    })
+  }
+  out
 }
 
 fn spawn_term_runner(
@@ -155,7 +300,16 @@ fn spawn_term_runner(
     argv.push("-c")
     argv.push(pty_cmd)
   }
-  let options = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd }
+  // Strip station-internal env vars (1:1 with `station/src/terminals/module.ts:28-41`
+  // & `station/src/ops/agent-env.ts:98-100`) so user shells cannot inherit the mesh front.
+  let internal_unset : Array[String] = [
+    "STILLFAIL_MESH_FRONT",
+    "STILLFAIL_RUNNER",
+    "STILLFAIL_MESH_NATIVE",
+    "STILLFAIL_LOCAL_ADMIN",
+    "STILLFAIL_MB_READER",
+  ]
+  let options = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_unset: move internal_unset }
   let child = match proc::child_spawn(w, move argv, move options) {
     Ok(c) => c
     Err(e) => return Err("cannot spawn stillfail-runner: " + e)
@@ -216,11 +370,15 @@ fn run_term_runner_reader(
   stop : host_runtime::CancelToken,
   id : String,
   sock_fd : Int,
+  tx : Channel[RunnerTx],
 ) -> Unit {
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
   let reactor = match opened {
     Ok(r) => r
     Err(_) => {
+      let w_ack : Channel[Unit] = Channel::new(1)
+      if tx.send(RunnerTx::Stop(w_ack)) { let _ = w_ack.recv_timeout(2000L) }
+      tx.close()
       let ack : Channel[Unit] = Channel::new(1)
       if cmds.send(HubCmd::PtyEnded(own_str(id), Some(-1), None, ack)) { let _ = ack.recv() }
       let _ = hc_fs_close_root(sock_fd)
@@ -272,7 +430,7 @@ fn run_term_runner_reader(
                             Some(b) => {
                               let end_at = at + b.length().to_int64()
                               if end_at > out_at { out_at = end_at }
-                              let _ = runner_send_ack(sock_fd, out_at)
+                              let _ = tx.send(RunnerTx::Ack(out_at))
                               let _ = cmds.send(HubCmd::RunnerOut(own_str(id), at, own_str(b.to_string())))
                             }
                             None => ()
@@ -330,6 +488,12 @@ fn run_term_runner_reader(
 
   ptr_free(rlen_p)
   reactor.close(w)
+  if saw_exit && !detached {
+    let _ = tx.send(RunnerTx::Done)
+  }
+  let w_ack : Channel[Unit] = Channel::new(1)
+  if tx.send(RunnerTx::Stop(w_ack)) { let _ = w_ack.recv_timeout(2000L) }
+  tx.close()
   // On station shutdown (`detached`), detach fd from hub first and close only the socket
   // without killing the runner so terminals survive station handovers.
   let ack : Channel[Unit] = Channel::new(1)
