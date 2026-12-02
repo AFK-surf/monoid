@@ -276,6 +276,8 @@ export async function cpuProfileCommand(
   const request = join(dir, REQUEST);
   const answerPath = answerFile(dir, id);
   await rm(answerPath, { force: true });
+  // Single request path: if two CLIs fire in the same millisecond before the station renames the first request away,
+  // the second write overwrites the first and the overwritten CLI times out instead of seeing `already running`.
   await writePrivateSoon(request, JSON.stringify({ pid: process.pid, seconds, id }));
   let answer: CpuProfileAnswer | null = null;
   for (const until = now() + waitMs; now() < until; ) {
