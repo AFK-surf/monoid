@@ -369,7 +369,7 @@ fn agent_prose_node(
       found~,
       found_at~,
       lit~,
-      bleed=fn() { if in_poke { 0.0 } else { chat_table_bleed(here) } },
+      bleed=if in_poke { fn() { 0.0 } } else { chat_table_bleed(w, here) },
       // (none of its tables' copy keys in a picture of the chat; its tables fitted to the picture taken)
       copy=here.picture is None,
       fit_tables=here.picture is Some({ taking: true, .. }),

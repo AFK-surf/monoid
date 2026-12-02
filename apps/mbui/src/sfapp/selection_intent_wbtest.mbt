@@ -431,6 +431,14 @@ test "A wide chat table scrolls within the message column while a Poke note is o
   t.run_for(@ui.move_most_ms)
   assert_true(cell().x < first.x, msg="the wide table still scrolls sideways")
   assert_eq(tree.draw_clip_bounds(cell().id).2, right)
+  let note = @sfbase.intent_notes_for("ws1/st1:s-c1")[0]
+  let second = @sfbase.intent_note_ask(src, note.draft, note.row, note.before, note.anchor, note.station, note.thread,
+    note.selection, note.message_ts, note.author)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(@sfbase.intent_notes_for(note.draft).length(), 2)
+  @sfbase.intent_note_remove(second)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(tree.draw_clip_bounds(cell().id).2, right, msg="the table stays in the column while one note remains")
   t.click(Button, label="关闭")
   t.run_for(@ui.move_most_ms)
   assert_true(tree.draw_clip_bounds(cell().id).2 > card.x, msg="closing Poke restores the table's full width")

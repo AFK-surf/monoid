@@ -282,7 +282,7 @@ fn sent_elsewhere_body(v : @view.View, src : Source, here : MessageNodeHere, key
             line_scale: @sfbase.prose_line_scale(),
           }
         },
-        bleed=fn() { chat_table_bleed(here) },
+        bleed=chat_table_bleed(b, here),
         on_link=fn(h) { open_link(h) },
         on_link_hold=Some(message_link_held),
       )
