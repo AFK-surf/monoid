@@ -147,6 +147,10 @@ extern const char *mb_host_app_scheme(void);
 #endif
 
 #if !defined(__APPLE__) && !defined(_WIN32) && !defined(STILLFAIL_CORE_TS)
+#if !defined(__ANDROID__)
+#include "../../../../client-core/packages/core_runtime/native/core_data_dir.h"
+#endif
+
 static void host_mkdir_p(const char *path) {
     if (!path || !*path) {
         return;
@@ -168,13 +172,17 @@ static void host_mkdir_p(const char *path) {
     free(buf);
 }
 
+/* Linux and other POSIX desktops: where `apps/mbui/src/host/linux_core.c` keeps the TypeScript core's files
+ * (`$MBUI_CORE_DATA`, else `<user data dir>/fail.still.mbui/core`: `core_data_dir.h`), so this core opens the accounts,
+ * databases and keyring items the app kept. Android keeps its own until its app package is made. */
 static const char *host_posix_data_dir(void) {
     static char *cached = NULL;
     if (cached != NULL) {
         return cached;
     }
-    const char *env = getenv("MBUI_CORE_DATA");
     char buf[4096];
+#if defined(__ANDROID__)
+    const char *env = getenv("MBUI_CORE_DATA");
     if (env && *env) {
         snprintf(buf, sizeof(buf), "%s", env);
     } else {
@@ -188,6 +196,9 @@ static const char *host_posix_data_dir(void) {
             snprintf(buf, sizeof(buf), "/tmp/stillfail-core");
         }
     }
+#else
+    (void)pion_core_posix_data_dir(buf, sizeof(buf));
+#endif
     host_mkdir_p(buf);
     size_t n = strlen(buf);
     cached = (char *)malloc(n + 1);

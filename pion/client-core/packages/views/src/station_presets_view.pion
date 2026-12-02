@@ -1,0 +1,147 @@
+// A workspace's presets on a station (the `presets` topic, `client/core-ts/src/shapes/presets.ts` `StationPresets`):
+// what the station answered `GET /presets` last (`client/core-ts/src/station/topics.ts` `presets`), sent as its shape
+// says (`client/core-ts/src/conform.ts`): every field in its order, a field the shape does not name left out, an absent
+// option left out (none of these shapes keeps one), a field not there or of another type sent as its type's default,
+// a list item that is not an object dropped.
+
+import "base_codec"
+
+/// A field's type, as sending it reads it.
+enum SpTy {
+  Str
+  Bool
+  Num
+  Opt(SpTy)
+  Vec(SpTy)
+  Of(String)
+}
+
+/// A shape's fields: name and type (a field not there, or of another type, sent as its type's default, as `default`
+/// fields are: `clones`, a clone's `error` and `by`).
+fn station_presets_shape(name : String) -> Array[(String, SpTy)] {
+  let s = SpTy::Str
+  let n = SpTy::Num
+  let os = SpTy::Opt(SpTy::Str)
+  let ob = SpTy::Opt(SpTy::Bool)
+  match name {
+    "StationPresets" => [
+      ("presets", SpTy::Vec(SpTy::Of("Preset"))),
+      ("candidates", SpTy::Vec(SpTy::Of("PresetCandidate"))),
+      ("clones", SpTy::Vec(SpTy::Of("PresetClone"))),
+    ]
+    "Preset" => [
+      ("id", s),
+      ("name", s),
+      ("dirs", SpTy::Vec(SpTy::Of("PresetDir"))),
+      ("instructions", s),
+      ("autoStation", ob),
+      ("station", os),
+      ("stations", SpTy::Opt(SpTy::Vec(s))),
+      ("model", SpTy::Opt(SpTy::Of("PresetModel"))),
+      ("project", os),
+      ("createdBy", s),
+      ("createdAt", n),
+      ("updatedAt", n),
+    ]
+    "PresetModel" => [
+      ("model", s),
+      ("runtime", os),
+      ("effort", os),
+      ("fast", ob),
+      ("tui", ob),
+      ("speed", os),
+      ("context", SpTy::Opt(n)),
+      ("profile", os),
+      ("profiles", SpTy::Opt(SpTy::Vec(s))),
+    ]
+    "PresetDir" => [("path", s), ("repo", os), ("station", os), ("stationName", os)]
+    "PresetCandidate" => [
+      ("path", s),
+      ("name", s),
+      ("repo", os),
+      ("chats", n),
+      ("lastAt", n),
+      ("where", os),
+      ("cached", ob),
+      ("icon", os),
+    ]
+    "PresetClone" => [
+      ("id", s),
+      ("url", s),
+      ("repo", s),
+      ("name", s),
+      ("state", s),
+      ("error", s),
+      ("by", s),
+      ("startedAt", n),
+    ]
+    _ => []
+  }
+}
+
+fn sp_is_none(v : base_codec::Json) -> Bool {
+  match v {
+    base_codec::Json::Null => true
+    _ => false
+  }
+}
+
+/// `defaultOf`: what stands in for a field not there.
+fn sp_default(ty : SpTy) -> base_codec::Json {
+  match ty {
+    SpTy::Str => base_codec::json_str("")
+    SpTy::Bool => base_codec::json_bool(false)
+    SpTy::Num => base_codec::json_int(0)
+    SpTy::Opt(_) => base_codec::Json::Null
+    SpTy::Vec(_) => base_codec::json_arr([])
+    SpTy::Of(name) => sp_fit(base_codec::json_obj([]), SpTy::Of(name))
+  }
+}
+
+/// `fit`: `v` as type `ty` sends it (a value of another type taken as its default).
+fn sp_fit(v : base_codec::Json, ty : SpTy) -> base_codec::Json {
+  match (ty, v) {
+    (SpTy::Opt(inner), _) => if sp_is_none(v) { base_codec::Json::Null } else { sp_fit(v, inner) }
+    (SpTy::Str, base_codec::Json::Str(_)) => v
+    (SpTy::Bool, base_codec::Json::Bool(_)) => v
+    (SpTy::Num, base_codec::Json::Num(_, _)) => v
+    (SpTy::Vec(inner), base_codec::Json::Arr(xs)) => {
+      let out : Array[base_codec::Json] = []
+      for i in 0..<xs.length() {
+        match inner {
+          SpTy::Of(_) =>
+          match xs[i] {
+            base_codec::Json::Obj(_) => out.push(sp_fit(xs[i], inner))
+            _ => ()
+          }
+          _ => out.push(sp_fit(xs[i], inner))
+        }
+      }
+      base_codec::json_arr(out)
+    }
+    (SpTy::Of(name), base_codec::Json::Obj(_)) => {
+      let fields = station_presets_shape(name)
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        let (fname, fty) = fields[i]
+        let value = match base_codec::json_get(v, fname) {
+          Some(x) => sp_fit(x, fty)
+          None => sp_default(fty)
+        }
+        // (an absent option is left out: none of these shapes keeps one)
+        match fty {
+          SpTy::Opt(_) => if sp_is_none(value) { continue }
+          _ => ()
+        }
+        out.push((fname, value))
+      }
+      base_codec::json_obj(out)
+    }
+    _ => sp_default(ty)
+  }
+}
+
+/// The `presets` topic's value: what station said to `GET /presets`, as `StationPresets` sends it.
+pub fn project_station_presets(said : base_codec::Json) -> base_codec::Json {
+  sp_fit(said, SpTy::Of("StationPresets"))
+}
