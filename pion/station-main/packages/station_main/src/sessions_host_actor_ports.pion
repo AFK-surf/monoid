@@ -72,7 +72,14 @@ fn build_actor_dispatch_ports(
         let key = sh_arg_str(args, 0, actor_key)
         let running = sh_arg_bool(args, 1, false)
         match sdb.set_session_running(key, running) {
-          Ok(changed) => reply(Ok(base_codec::json_bool(changed)))
+          Ok(changed) => {
+            if running {
+              control_plane_on_cmft_turn_started(st, key, host_shim::wall_ms())
+            } else {
+              control_plane_on_cmft_turn_ended(st, key, host_shim::wall_ms())
+            }
+            reply(Ok(base_codec::json_bool(changed)))
+          }
           Err(e) => reply(Err(station_sessions_host::RpcError::simple(e.message)))
         }
         return

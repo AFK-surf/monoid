@@ -57,8 +57,8 @@ fn check_managed_mcp_auth_fields(p : String, fields : Array[(String, base_codec:
     _ => return Err(p + ".managed: must be a boolean")
   }
   match base_codec::json_obj_get(fields, "auth") {
-    None | Some(base_codec::Json::Str("")) | Some(base_codec::Json::Str("station_ed25519")) => ()
-    _ => return Err(p + ".auth: must be \"\" or \"station_ed25519\"")
+    None | Some(base_codec::Json::Str("")) | Some(base_codec::Json::Str("station_ed25519")) | Some(base_codec::Json::Str("bearer")) => ()
+    _ => return Err(p + ".auth: must be \"\", \"station_ed25519\", or \"bearer\"")
   }
   match base_codec::json_obj_get(fields, "authScope") {
     None | Some(base_codec::Json::Str(_)) => ()

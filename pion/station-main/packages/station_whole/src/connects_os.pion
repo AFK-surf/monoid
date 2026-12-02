@@ -1136,6 +1136,7 @@ pub struct ConnectsOsRuntime {
   mut on_comma_read_file_async : Option[(String, station_connects::CommaReadFileReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
   mut on_comma_task_read : Option[(String, station_connects::CommaReadReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
   mut on_comma_task_say : Option[(String, station_connects::CommaSayReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
+  mut on_comma_cmft_dispatch : Option[(String, station_connects::CommaCmftDispatchReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
   mut on_comma_connected : Option[(String) -> Unit]
   mut on_comma_index_reply : Option[(String, String, Result[base_codec::Json, String]) -> Unit]
   comma_inflight_asks : Map[String, String]
@@ -1176,6 +1177,7 @@ pub fn ConnectsOsRuntime::new(
     on_comma_read_file_async: None,
     on_comma_task_read: None,
     on_comma_task_say: None,
+    on_comma_cmft_dispatch: None,
     on_comma_connected: None,
     on_comma_index_reply: None,
     comma_inflight_asks: Map::new(),
@@ -1236,6 +1238,28 @@ pub fn ConnectsOsRuntime::set_on_comma_task_say(
   cb : (String, station_connects::CommaSayReq, (Result[base_codec::Json, String]) -> Unit) -> Unit,
 ) -> Unit {
   self.on_comma_task_say = Some(cb)
+}
+
+pub fn ConnectsOsRuntime::set_on_comma_cmft_dispatch(
+  self : ConnectsOsRuntime,
+  cb : (String, station_connects::CommaCmftDispatchReq, (Result[base_codec::Json, String]) -> Unit) -> Unit,
+) -> Unit {
+  self.on_comma_cmft_dispatch = Some(cb)
+}
+
+pub fn ConnectsOsRuntime::comma_send_notification(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  method : String,
+  params : base_codec::Json,
+) -> Bool {
+  if self.stopped || self.read_only_handover {
+    return false
+  }
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Comma(c)) => c.send_notification(self.bridge.transport(async_ws_writes=true), method, params)
+    _ => false
+  }
 }
 
 pub fn ConnectsOsRuntime::comma_set_capabilities(
@@ -2090,6 +2114,49 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
             }
             None => c.respond_error(tr, req.req_id, "task.read_file is not something this station does in this workspace")
           }
+        }
+        true
+      }
+      station_connects::CommaStep::CmftDispatch(req) => {
+        if self.read_only_handover {
+          c.respond_result(
+            tr,
+            req.req_id,
+            base_codec::json_obj([
+              ("ok", base_codec::json_bool(false)),
+              ("error", base_codec::json_str("the previous station is still handing over; retry the write")),
+            ]),
+          )
+          return true
+        }
+        match self.on_comma_cmft_dispatch {
+          Some(cb) => {
+            cb(connect_id, req, fn(res : Result[base_codec::Json, String]) -> Unit {
+              if !self.is_connect_running(connect_id) {
+                return
+              }
+              let wtr = self.bridge.transport(async_ws_writes=true)
+              match res {
+                Ok(ans) => c.respond_result(wtr, req.req_id, ans)
+                Err(err) => c.respond_result(
+                  wtr,
+                  req.req_id,
+                  base_codec::json_obj([
+                    ("ok", base_codec::json_bool(false)),
+                    ("error", base_codec::json_str(err)),
+                  ]),
+                )
+              }
+            })
+          }
+          None => c.respond_result(
+            tr,
+            req.req_id,
+            base_codec::json_obj([
+              ("ok", base_codec::json_bool(false)),
+              ("error", base_codec::json_str("cmft.dispatch is not enabled on this station")),
+            ]),
+          )
         }
         true
       }

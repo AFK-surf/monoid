@@ -256,6 +256,12 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       None => on_done(Err("station state not ready"))
     }
   })
+  connects.set_on_comma_cmft_dispatch(fn(cid : String, req : station_connects::CommaCmftDispatchReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+    match self.state_opt {
+      Some(st) => dispatch_comma_cmft_dispatch(ctx, st, cid, req, on_done)
+      None => on_done(Err("station state not ready"))
+    }
+  })
   connects.set_on_comma_read_file_async(fn(cid : String, req : station_connects::CommaReadFileReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
     match self.state_opt {
       Some(st) => dispatch_comma_task_read_file(ctx, st, cid, req, on_done)
@@ -1084,6 +1090,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
             Err(_) => ()
           }
           load_connects_from_config(ctx.cfg_raw, st.connects, st.connect_meta, home_ws)
+          control_plane_hydrate_session_mcps(ctx, st, host_shim::now_ms())
           st.managed_mcp.start(control_plane_effective_config(st.core, ctx.cfg_raw, st.control_plane), host_shim::now_ms())
           let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
           // Refresh edge status closure flag after `ReplicaOsRuntime::before_store` succeeds.

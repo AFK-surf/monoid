@@ -79,3 +79,66 @@ test "control_plane: managed_mcp_servers preserved across config.json hot-reload
   cp_t_assert(base_codec::json_get(srvs, "cloud_gw").is_some(), "managed server preserved after reload")
   cp_t_assert(base_codec::json_get(srvs, "local_tool").is_some(), "local server preserved after reload")
 }
+
+test "control_plane: CMFT v2 telemetry extraction (Claude/Codex/ACP) and draft throttling" {
+  let acc = CmftTelemetryAcc::new()
+  // Claude assistant line with tokens, cache_read/write, preview text, and tool_use
+  let claude_line = "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":1000,\"output_tokens\":250,\"cache_read_input_tokens\":500,\"cache_creation_input_tokens\":80},\"content\":[{\"type\":\"text\",\"text\":\"Investigating issue...\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"cft__im_api_send\"}]}}"
+  cmft_accumulate_telemetry_from_line(claude_line, acc)
+  cp_t_assert(acc.model == "claude-sonnet-4-5", "claude model")
+  cp_t_assert(acc.input_tokens == 1000L && acc.output_tokens == 250L, "claude io tokens")
+  cp_t_assert(acc.cache_read_tokens == 500L && acc.cache_write_tokens == 80L, "claude cache tokens")
+  cp_t_assert(acc.tool_calls == 1, "claude tool_calls")
+  cp_t_assert(acc.preview_delta == "Investigating issue...", "claude preview")
+
+  // Codex tokenUsage & delta line
+  let codex_acc = CmftTelemetryAcc::new()
+  cmft_accumulate_telemetry_from_line(
+    "{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"th-1\",\"delta\":\"Running tests\"}}",
+    codex_acc,
+  )
+  cmft_accumulate_telemetry_from_line(
+    "{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"th-1\",\"tokenUsage\":{\"last\":{\"input_tokens\":400,\"output_tokens\":90,\"cached_input_tokens\":120}}}}",
+    codex_acc,
+  )
+  cp_t_assert(codex_acc.input_tokens == 400L && codex_acc.output_tokens == 90L && codex_acc.cache_read_tokens == 120L, "codex tokens")
+  cp_t_assert(codex_acc.preview_delta == "Running tests", "codex preview")
+
+  // ACP session/update & answered event
+  let acp_acc = CmftTelemetryAcc::new()
+  cmft_accumulate_telemetry_from_line(
+    "{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"Drafting reply\"}}}}",
+    acp_acc,
+  )
+  cmft_accumulate_telemetry_from_line(
+    "{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"tool_call\",\"title\":\"search\"}}}",
+    acp_acc,
+  )
+  cmft_accumulate_telemetry_from_event(
+    cp_t_json("{\"type\":\"answered\",\"answer\":{\"usage\":{\"inputTokens\":300,\"outputTokens\":75,\"cachedReadTokens\":50}}}"),
+    acp_acc,
+  )
+  cp_t_assert(acp_acc.input_tokens == 300L && acp_acc.output_tokens == 75L && acp_acc.cache_read_tokens == 50L, "acp tokens")
+  cp_t_assert(acp_acc.tool_calls == 1 && acp_acc.preview_delta == "Drafting reply", "acp tool_calls + preview")
+
+  // Draft preview throttling (1000ms window)
+  cp_t_assert(!cmft_should_emit_draft_preview("", "", 0L, 1000L), "empty preview skipped")
+  cp_t_assert(!cmft_should_emit_draft_preview("abc", "abc", 1000L, 5000L), "unchanged preview skipped")
+  cp_t_assert(!cmft_should_emit_draft_preview("a", "ab", 1000L, 1500L), "within throttle window skipped")
+  cp_t_assert(cmft_should_emit_draft_preview("a", "ab", 1000L, 2000L), "past throttle window emitted")
+
+  // Session meta merge preserves earlier fields while updating newer ones
+  let merged = cp_t_json(cp_merge_session_meta_json(
+    "{\"project_id\":\"p1\",\"agent_id\":\"ag1\",\"role\":\"router\"}",
+    cp_t_json("{\"conversation_id\":\"conv-9\",\"role\":\"router\"}"),
+  ))
+  cp_t_assert(station_common::json_str_field(merged, "project_id") == Some("p1"), "merged keeps project_id")
+  cp_t_assert(station_common::json_str_field(merged, "conversation_id") == Some("conv-9"), "merged adds conversation_id")
+
+  // Transport-aware session_mcp policy: /v1/connect allows bearer, rejects station_ed25519
+  let ed_mcp = cp_t_json("{\"cft\":{\"type\":\"http\",\"url\":\"https://cue.example/mcp\",\"auth\":\"station_ed25519\",\"authScope\":\"comma-station-mcp-v1\",\"managed\":true}}")
+  let bearer_mcp = cp_t_json("{\"cft\":{\"type\":\"http\",\"url\":\"https://cue.example/mcp\",\"auth\":\"bearer\",\"headers\":{\"Authorization\":\"Bearer tok\"},\"managed\":true}}")
+  cp_t_assert(cp_check_session_mcp_for_transport(ed_mcp, "station").is_ok(), "station transport allows station_ed25519")
+  cp_t_assert(cp_check_session_mcp_for_transport(ed_mcp, "connect").is_err(), "connect transport must reject station_ed25519")
+  cp_t_assert(cp_check_session_mcp_for_transport(bearer_mcp, "connect").is_ok(), "connect transport allows bearer")
+}

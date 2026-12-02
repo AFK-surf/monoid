@@ -1,7 +1,12 @@
-// Unit tests for Primitive 3 (Generic Cloud-Channel Connector):
-// - 1:1 `channel:<thread_key>` mapping, inbound parsing/formatting, outbound/ack framing
-// - Bounded outbox retry state machine (permanent errors + max attempts drop, backoff schedule)
-// - Fail-closed active-turn batch metadata check (empty -> None, ambiguous multi-origin -> None)
+// Unit tests for Cloud-Channel & CMFT v2 (`/v1/station` + `/v1/connect`):
+// - 1:1 `channel:<thread_key>` mapping, v2 inbound fields (`outbound_mode`, `context_rev`,
+//   `system_instructions`, `runtime`, `model`, `effort`, `session_mcp`, empty `text` with
+//   `attachments` or `metadata.event_kind`), event envelope formatting
+// - SQLite `cloud_channel_sessions` DDL and `mcp_only` outbox trigger skip
+// - Bounded outbox retry state machine
+// - Multi-message batch provenance preservation (`source_message_ids` + latest `metadata`)
+// - Usage & draft frames (`cmft_turn_usage`, `cmft_draft`, `cmft.usage`, `cmft.draft`)
+// - `/v1/connect` capabilities (`cmft_v2: 1`, `session_scoped_mcp: 1`), `cmft.dispatch`, and notifications
 
 import "base_codec"
 import "station_common"
@@ -30,13 +35,16 @@ test "cloud_channel: session mapping, parsing, framing, and SQLite DDL" {
   )
   let msg = match parse_channel_inbound(raw) { Ok(m) => m, Err(e) => panic(e) }
   cc_t_assert(msg.id == "msg-1" && msg.thread_key == "t-alpha" && msg.attachments.length() == 1, "parsed inbound")
+  cc_t_assert(msg.outbound_mode == "channel_outbound", "default v1 outbound_mode")
   let formatted = format_cloud_channel_text(msg)
   cc_t_assert(formatted.contains("hello") && formatted.contains("spec.pdf"), "formatted text")
 
   // Missing required fields rejected
   cc_t_assert(parse_channel_inbound(cc_t_json("{\"id\":\"\",\"thread_key\":\"t\",\"text\":\"x\"}")).is_err(), "empty id")
   cc_t_assert(parse_channel_inbound(cc_t_json("{\"id\":\"m\",\"thread_key\":\"\",\"text\":\"x\"}")).is_err(), "empty thread_key")
-  cc_t_assert(parse_channel_inbound(cc_t_json("{\"id\":\"m\",\"thread_key\":\"t\",\"text\":\"\"}")).is_err(), "empty text")
+  cc_t_assert(parse_channel_inbound(cc_t_json("{\"id\":\"m\",\"thread_key\":\"t\",\"text\":\"\"}")).is_err(), "empty text without attachments/event_kind")
+  cc_t_assert(parse_channel_inbound(cc_t_json("{\"id\":\"m\",\"thread_key\":\"t\",\"text\":\"hi\",\"outbound_mode\":\"bogus\"}")).is_err(), "invalid outbound_mode")
+  cc_t_assert(parse_channel_inbound(cc_t_json("{\"id\":\"m\",\"thread_key\":\"t\",\"text\":\"hi\",\"session_mcp\":123}")).is_err(), "non-object session_mcp")
 
   let k1 = cloud_channel_session_key("t-alpha")
   let ack_ok = cc_t_json(encode_channel_inbound_ack("msg-1", true, k1))
@@ -49,27 +57,69 @@ test "cloud_channel: session mapping, parsing, framing, and SQLite DDL" {
   cc_t_assert(station_common::json_str_field(out, "thread_key") == Some("t-alpha"), "out thread_key")
   cc_t_assert(station_common::json_str_field(out, "text") == Some("reply text"), "out text")
 
-  cc_t_assert(CLOUD_CHANNEL_SCHEMA_SQL.contains("cloud_channel_inbound") && CLOUD_CHANNEL_SCHEMA_SQL.contains("cloud_channel_outbox") && CLOUD_CHANNEL_SCHEMA_SQL.contains("attempts") && CLOUD_CHANNEL_SCHEMA_SQL.contains("next_at"), "sqlite schema ddl")
+  cc_t_assert(
+    CLOUD_CHANNEL_SCHEMA_SQL.contains("cloud_channel_sessions") &&
+    CLOUD_CHANNEL_SCHEMA_SQL.contains("outbound_mode") &&
+    CLOUD_CHANNEL_SCHEMA_SQL.contains("session_mcp_json") &&
+    CLOUD_CHANNEL_SCHEMA_SQL.contains("cloud_channel_inbound") &&
+    CLOUD_CHANNEL_SCHEMA_SQL.contains("cloud_channel_outbox"),
+    "sqlite schema ddl includes cloud_channel_sessions",
+  )
   cc_t_assert(CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS.length() == 5, "migration sqls + drop/create trigger")
   cc_t_assert(CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[3].contains("DROP TRIGGER IF EXISTS cloud_channel_outbox_after_entry"), "drop old trigger")
-  cc_t_assert(CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[4].contains("NEW.author_kind = 'agent'") && CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[4].contains("CAST(NEW.thread AS TEXT) || ':'"), "outbox trigger sql")
+  cc_t_assert(
+    CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[4].contains("NEW.author_kind = 'agent'") &&
+    CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[4].contains("cloud_channel_sessions") &&
+    CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[4].contains("!= 'mcp_only'"),
+    "outbox trigger skips mcp_only sessions",
+  )
   let built_meta = build_channel_mcp_meta("t-alpha", msg.metadata)
   cc_t_assert(station_common::json_str_field(built_meta, "thread_key") == Some("t-alpha"), "build_channel_mcp_meta")
+}
+
+test "cloud_channel: CMFT v2 fields, empty text with event_kind/attachments, and event envelope" {
+  // Empty text with metadata.event_kind MUST succeed (cron / heartbeat / button callback)
+  let cron_raw = cc_t_json(
+    "{\"type\":\"channel_inbound\",\"id\":\"cft_cron_1\",\"thread_key\":\"cmft:router:proj-1\"," +
+    "\"channel\":\"slack\",\"title\":\"Platform Swarm · Router\",\"sender\":\"system\",\"text\":\"\"," +
+    "\"outbound_mode\":\"mcp_only\",\"context_rev\":3,\"system_instructions\":\"You are the Router.\"," +
+    "\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-5\",\"effort\":\"high\"," +
+    "\"session_mcp\":{\"cft\":{\"type\":\"http\",\"url\":\"https://cue.example.com/v1/comma/stations/mcp\",\"auth\":\"bearer\",\"headers\":{\"Authorization\":\"Bearer tok-1\"},\"enabled\":true,\"managed\":true}}," +
+    "\"metadata\":{\"event_kind\":\"cron_tick\",\"project_id\":\"proj-1\",\"agent_id\":\"ag-1\",\"cft_session_id\":\"cs-1\",\"role\":\"router\",\"conversation_id\":\"conv-9\",\"source_message_id\":\"src-42\",\"trusted_origin\":{\"channel\":\"slack\",\"team_id\":\"T1\"}}}",
+  )
+  let msg = match parse_channel_inbound(cron_raw) { Ok(m) => m, Err(e) => panic("cron event parse failed: " + e) }
+  cc_t_assert(msg.outbound_mode == "mcp_only", "outbound_mode mcp_only")
+  cc_t_assert(msg.context_rev == 3L, "context_rev")
+  cc_t_assert(msg.system_instructions == "You are the Router.", "system_instructions")
+  cc_t_assert(msg.runtime == "claude" && msg.model == "claude-sonnet-4-5" && msg.effort == "high", "runtime/model/effort")
+  cc_t_assert(msg.channel == "slack", "channel")
+  cc_t_assert(msg.session_mcp.is_some(), "session_mcp parsed")
+  let env_text = format_cloud_channel_text(msg)
+  cc_t_assert(env_text.contains("<cmft-event") && env_text.contains("event_kind=\"cron_tick\""), "event_kind in envelope")
+  cc_t_assert(env_text.contains("conversation_id=\"conv-9\"") && env_text.contains("source_message_id=\"src-42\""), "coords in envelope")
+  cc_t_assert(env_text.contains("trusted_origin:") && env_text.contains("T1"), "trusted_origin in envelope")
+
+  // Empty text with attachments only MUST succeed and include rich attachment metadata
+  let att_raw = cc_t_json(
+    "{\"id\":\"cft_att_1\",\"thread_key\":\"cmft:worker:proj-1:ag-2:cs-2\",\"text\":\"\"," +
+    "\"attachments\":[{\"name\":\"diagram.png\",\"mime\":\"image/png\",\"attachment_id\":\"att-7\",\"vfs_path\":\"/inbox/diagram.png\",\"url\":\"https://files.example.com/diagram.png\"}]}",
+  )
+  let att_msg = match parse_channel_inbound(att_raw, default_outbound_mode="mcp_only") { Ok(m) => m, Err(e) => panic(e) }
+  cc_t_assert(att_msg.outbound_mode == "mcp_only", "default_outbound_mode override")
+  let att_txt = format_cloud_channel_text(att_msg)
+  cc_t_assert(att_txt.contains("diagram.png") && att_txt.contains("mime=image/png") && att_txt.contains("attachment_id=att-7") && att_txt.contains("vfs_path=/inbox/diagram.png"), "rich attachment formatting")
 }
 
 test "cloud_channel: outbound ack state machine drops permanent & max-attempt errors, backs off transient" {
   let ok_ack = match parse_channel_outbound_ack(cc_t_json("{\"type\":\"channel_outbound_ack\",\"id\":\"o-1\",\"ok\":true}")) { Some(a) => a, None => panic("ack") }
   match cloud_channel_decide_ack(ok_ack, 0, 1000L) { OutboxAckAction::Drop => (), _ => panic("ok=true must drop") }
 
-  // Permanent error code drops immediately (no infinite retry loop!)
   let perm_ack = match parse_channel_outbound_ack(cc_t_json("{\"type\":\"channel_outbound_ack\",\"id\":\"o-2\",\"ok\":false,\"error\":\"thread_not_found\"}")) { Some(a) => a, None => panic("ack") }
   match cloud_channel_decide_ack(perm_ack, 0, 1000L) { OutboxAckAction::Drop => (), _ => panic("permanent error must drop") }
 
-  // Explicit retryable=false drops immediately
   let nr_ack = match parse_channel_outbound_ack(cc_t_json("{\"type\":\"channel_outbound_ack\",\"id\":\"o-3\",\"ok\":false,\"error\":\"custom\",\"retryable\":false}")) { Some(a) => a, None => panic("ack") }
   match cloud_channel_decide_ack(nr_ack, 0, 1000L) { OutboxAckAction::Drop => (), _ => panic("retryable=false must drop") }
 
-  // Transient error retries with exponential backoff and drops once max attempts reached
   let tr_ack = match parse_channel_outbound_ack(cc_t_json("{\"type\":\"channel_outbound_ack\",\"id\":\"o-4\",\"ok\":false,\"error\":\"timeout\"}")) { Some(a) => a, None => panic("ack") }
   match cloud_channel_decide_ack(tr_ack, 0, 1000L) {
     OutboxAckAction::Retry(n, t) => cc_t_assert(n == 1 && t == 3000L, "attempt 1 -> +2000ms")
@@ -82,22 +132,112 @@ test "cloud_channel: outbound ack state machine drops permanent & max-attempt er
   match cloud_channel_decide_ack(tr_ack, 4, 50000L) { OutboxAckAction::Drop => (), _ => panic("attempt 5 must drop") }
 }
 
-test "cloud_channel: fail-closed active-turn batch metadata check" {
+test "cloud_channel: multi-message batch preserves all distinct source_message_ids and latest metadata" {
   // Empty batch (only undelivered messages exist) -> None
-  cc_t_assert(cloud_channel_check_batch_meta([]).is_none(), "empty batch -> None")
+  cc_t_assert(cloud_channel_merge_batch_meta([]).is_none(), "empty batch -> None")
 
-  let m_a = cc_t_json("{\"source_message_id\":\"m-a\",\"trusted_origin\":\"feishu:u1\"}")
-  let m_b = cc_t_json("{\"source_message_id\":\"m-b\",\"trusted_origin\":\"feishu:u2\"}")
+  let m_a = cc_t_json("{\"source_message_id\":\"m-a\",\"project_id\":\"p1\",\"agent_id\":\"ag1\",\"role\":\"router\",\"trusted_origin\":{\"via\":\"feishu\",\"u\":\"u1\"}}")
+  let m_b = cc_t_json("{\"source_message_id\":\"m-b\",\"project_id\":\"p1\",\"agent_id\":\"ag1\",\"role\":\"router\",\"trusted_origin\":{\"via\":\"slack\",\"u\":\"u2\"}}")
+  let m_dup = cc_t_json("{\"source_message_id\":\"m-a\",\"project_id\":\"p1\",\"agent_id\":\"ag1\",\"role\":\"router\",\"trusted_origin\":{\"via\":\"feishu\",\"u\":\"u1\"}}")
 
-  // Single delivered message -> Some(m_a)
-  match cloud_channel_check_batch_meta([m_a]) {
-    Some(m) => cc_t_assert(station_common::json_str_field(m, "source_message_id") == Some("m-a"), "single delivered returns A")
-    None => panic("expected Some(A)")
+  // Single delivered message
+  match cloud_channel_merge_batch_meta([m_a]) {
+    Some(bm) => {
+      cc_t_assert(bm.source_message_ids.length() == 1 && bm.source_message_ids[0] == "m-a", "single source_message_ids")
+      cc_t_assert(station_common::json_str_field(bm.latest_metadata, "source_message_id") == Some("m-a"), "single latest")
+    }
+    None => panic("expected Some")
   }
 
-  // Ambiguous multi-origin batch [A, B] -> None (fail-closed, never attributes B to A!)
-  cc_t_assert(cloud_channel_check_batch_meta([m_a, m_b]).is_none(), "ambiguous multi-source batch fails closed")
+  // Multi-message batch [A, B, A] -> deduplicated ["m-a", "m-b"], latest is last delivered entry
+  match cloud_channel_merge_batch_meta([m_a, m_b, m_dup]) {
+    Some(bm) => {
+      cc_t_assert(bm.source_message_ids.length() == 2, "2 distinct source_message_ids")
+      cc_t_assert(bm.source_message_ids[0] == "m-a" && bm.source_message_ids[1] == "m-b", "preserved order + dedup")
+      let mcp_meta = build_channel_mcp_meta("cmft:router:p1", bm.latest_metadata, source_message_ids=bm.source_message_ids)
+      cc_t_assert(station_common::json_str_field(mcp_meta, "thread_key") == Some("cmft:router:p1"), "mcp meta thread_key")
+      match base_codec::json_get(mcp_meta, "source_message_ids") {
+        Some(base_codec::Json::Arr(arr)) => cc_t_assert(arr.length() == 2, "mcp meta source_message_ids arr len 2")
+        _ => panic("missing source_message_ids in _meta")
+      }
+    }
+    None => panic("multi-message batch must NOT fail closed")
+  }
+}
 
-  // Identical duplicate origin [A, A] -> Some(A)
-  cc_t_assert(cloud_channel_check_batch_meta([m_a, m_a]).is_some(), "same-origin batch allowed")
+test "cloud_channel: CMFT v2 usage & draft frames + /v1/connect capabilities and cmft.dispatch" {
+  let u = CmftTurnUsage::{
+    id: "u-1",
+    thread_key: "cmft:router:p1",
+    chat_key: "channel:cmft:router:p1",
+    project_id: "p1",
+    agent_id: "ag1",
+    cft_session_id: "cs1",
+    role: "router",
+    runtime: "claude",
+    model: "claude-sonnet-4-5",
+    input_tokens: 1200L,
+    output_tokens: 340L,
+    cache_read_tokens: 800L,
+    cache_write_tokens: 100L,
+    duration_ms: 2500L,
+    tool_calls: 3,
+    at_ms: 1796183000000L,
+  }
+  let u_station = cc_t_json(encode_cmft_station_usage_frame(u))
+  cc_t_assert(station_common::json_str_field(u_station, "type") == Some("cmft_turn_usage"), "station usage type")
+  cc_t_assert(station_common::json_int64_field(u_station, "input_tokens") == Some(1200L), "input_tokens")
+  cc_t_assert(station_common::json_int64_field(u_station, "tool_calls") == Some(3L), "tool_calls")
+
+  let d = CmftDraftUpdate::{
+    thread_key: "cmft:router:p1",
+    chat_key: "channel:cmft:router:p1",
+    project_id: "p1",
+    agent_id: "ag1",
+    conversation_id: "conv-1",
+    status: "working",
+    preview: "Checking logs...",
+    at_ms: 1796183001000L,
+  }
+  let d_station = cc_t_json(encode_cmft_station_draft_frame(d))
+  cc_t_assert(station_common::json_str_field(d_station, "type") == Some("cmft_draft"), "station draft type")
+  cc_t_assert(station_common::json_str_field(d_station, "status") == Some("working"), "draft status")
+  cc_t_assert(station_common::json_str_field(d_station, "preview") == Some("Checking logs..."), "draft preview")
+
+  // `/v1/connect` capabilities advertise cmft_v2: 1 and session_scoped_mcp: 1
+  let caps = comma_build_capabilities(CommaCapabilitiesConfig::default())
+  cc_t_assert(station_common::json_int64_field(caps, "cmft_v2") == Some(1L), "caps cmft_v2=1")
+  cc_t_assert(station_common::json_int64_field(caps, "session_scoped_mcp") == Some(1L), "caps session_scoped_mcp=1")
+
+  // CommaConnector handles `cmft.dispatch` and sends `cmft.usage` / `cmft.draft` notifications
+  let sent : Array[String] = []
+  let tr = ConnectTransport::{
+    fetch: fn(_r : HttpRequest) -> HttpResponse { HttpResponse::fail("unused") },
+    ws_open: fn(_r : WsOpenRequest) -> Result[Int64, String] { Ok(1L) },
+    ws_next: fn(_h : Int64) -> Result[Option[WsFrame], String] { Ok(None) },
+    ws_send: fn(_h : Int64, f : WsFrame) -> Result[Unit, String] {
+      match f { WsFrame::Text(s) => sent.push(s), _ => () }
+      Ok(())
+    },
+    ws_ping: fn(_h : Int64) -> Result[Unit, String] { Ok(()) },
+    ws_close: fn(_h : Int64) -> Unit {},
+    now_ms: fn() -> Int64 { 1796183000000L },
+  }
+  let conn = CommaConnector::new("c-byo", "https://cue.example.com", "tok", "my-ws", "inst-1")
+  let _ = conn.connect(tr)
+  let disp_frame = "{\"id\":\"rpc-9\",\"type\":\"request\",\"method\":\"cmft.dispatch\",\"params\":{\"id\":\"cft_1\",\"thread_key\":\"cmft:router:p1\",\"text\":\"ping\",\"outbound_mode\":\"mcp_only\"}}"
+  match conn.handle_frame(tr, WsFrame::Text(disp_frame)) {
+    CommaStep::CmftDispatch(req) => {
+      cc_t_assert(req.req_id == "rpc-9", "cmft.dispatch req_id")
+      cc_t_assert(station_common::json_str_field(req.params, "thread_key") == Some("cmft:router:p1"), "cmft.dispatch params")
+    }
+    _ => panic("expected CommaStep::CmftDispatch")
+  }
+  cc_t_assert(conn.send_notification(tr, "cmft.usage", build_cmft_usage_payload(u)), "send cmft.usage notification")
+  cc_t_assert(conn.send_notification(tr, "cmft.draft", build_cmft_draft_payload(d)), "send cmft.draft notification")
+  cc_t_assert(sent.length() == 2, "2 notifications sent")
+  let n0 = cc_t_json(sent[0])
+  let n1 = cc_t_json(sent[1])
+  cc_t_assert(station_common::json_str_field(n0, "type") == Some("notification") && station_common::json_str_field(n0, "method") == Some("cmft.usage"), "cmft.usage wire")
+  cc_t_assert(station_common::json_str_field(n1, "type") == Some("notification") && station_common::json_str_field(n1, "method") == Some("cmft.draft"), "cmft.draft wire")
 }

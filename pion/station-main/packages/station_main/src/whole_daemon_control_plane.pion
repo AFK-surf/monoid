@@ -1,7 +1,7 @@
-// Generic control-plane daemon glue for the 3 product-agnostic station primitives:
+// Generic control-plane daemon glue for the 3 product-agnostic station primitives + CMFT v2:
 // 1. Control-plane-managed native Profiles (`managed_profiles` / `managed_profiles_refresh` / `managed_profiles_status`)
-// 2. Control-plane-managed MCP Servers (`managed_mcp_servers` + Ed25519 signing + `_meta` passthrough)
-// 3. Generic Cloud-Channel connector (`channel_inbound` / `channel_inbound_ack` / `channel_outbound` / `channel_outbound_ack`)
+// 2. Control-plane-managed & per-session isolated MCP Servers (`managed_mcp_servers` + `session_mcp` + Ed25519/Bearer + `_meta`)
+// 3. Unified Cloud-Channel & `/v1/connect` CMFT v2 inbound/outbound engine (`channel_inbound`, `cmft.dispatch`, `cloud_channel_sessions`)
 
 import "base_codec"
 import "host_shim"
@@ -17,6 +17,18 @@ import "station_sys"
 import "station_tools"
 import "station_whole"
 
+pub struct CloudChannelSessionRow {
+  pub chat_key : String
+  pub outbound_mode : String
+  pub context_rev : Int64
+  pub system_instructions : String
+  pub session_mcp_json : String
+  pub meta_json : String
+  pub transport : String
+  pub connect_id : String
+  pub updated_at : Int64
+}
+
 struct ControlPlaneState {
   data_dir : String
   sep : String
@@ -26,6 +38,7 @@ struct ControlPlaneState {
   mut was_cloud_connected : Bool
   mut next_outbox_retry_ms : Int64
   inflight_outbound : Map[String, Int64]
+  active_turns : Map[String, CmftActiveTurn]
   mut send_presence_ws : Option[(String) -> Bool]
 }
 
@@ -39,6 +52,7 @@ fn ControlPlaneState::new(data_dir : String, sep : String, send_ws : (String) ->
     was_cloud_connected: false,
     next_outbox_retry_ms: 0L,
     inflight_outbound: Map::new(),
+    active_turns: Map::new(),
     send_presence_ws: Some(send_ws),
   }
 }
@@ -92,6 +106,176 @@ fn cp_ensure_channel_tables(cp : ControlPlaneState, db : sql_db::Db, log_fn~ : O
       match log_fn { Some(f) => f(msg), None => () }
       Err(msg)
     }
+  }
+}
+
+pub fn cp_load_channel_session(db : sql_db::Db, chat_key : String) -> Option[CloudChannelSessionRow] {
+  let row = match db.first(
+    "SELECT chat_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at FROM cloud_channel_sessions WHERE chat_key = ?1 LIMIT 1",
+    [base_codec::json_str(chat_key)],
+  ) {
+    Ok(Some(r)) => r
+    _ => return None
+  }
+  let s_col = fn(k : String, def : String) -> String {
+    match row.get(k) { Some(base_codec::Json::Str(v)) => v, _ => def }
+  }
+  let i_col = fn(k : String) -> Int64 {
+    match row.get(k) { Some(base_codec::Json::Num(n, _)) => n.to_int64(), _ => 0L }
+  }
+  Some(CloudChannelSessionRow::{
+    chat_key: s_col("chat_key", chat_key),
+    outbound_mode: s_col("outbound_mode", "channel_outbound"),
+    context_rev: i_col("context_rev"),
+    system_instructions: s_col("system_instructions", ""),
+    session_mcp_json: s_col("session_mcp_json", "{}"),
+    meta_json: s_col("meta_json", "{}"),
+    transport: s_col("transport", "station"),
+    connect_id: s_col("connect_id", ""),
+    updated_at: i_col("updated_at"),
+  })
+}
+
+pub fn cp_load_channel_system_instructions(db : sql_db::Db, chat_key : String) -> Option[String] {
+  match cp_load_channel_session(db, chat_key) {
+    Some(r) if r.system_instructions.trim().length() > 0 => Some(r.system_instructions)
+    _ => None
+  }
+}
+
+fn cp_merge_session_meta_json(prev_json : String, incoming_meta : base_codec::Json) -> String {
+  let prev_obj = match base_codec::json_parse(prev_json) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+    _ => []
+  }
+  let merged : Map[String, base_codec::Json] = Map::new()
+  let order : Array[String] = []
+  for i in 0..<prev_obj.length() {
+    let (k, v) = prev_obj[i]
+    if !merged.contains(k) { order.push(k) }
+    merged.set(k, v)
+  }
+  match incoming_meta {
+    base_codec::Json::Obj(fs) => {
+      for i in 0..<fs.length() {
+        let (k, v) = fs[i]
+        let keep = match v {
+          base_codec::Json::Null => false
+          base_codec::Json::Str(s) => s.length() > 0
+          _ => true
+        }
+        if keep {
+          if !merged.contains(k) { order.push(k) }
+          merged.set(k, v)
+        }
+      }
+    }
+    _ => ()
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  for i in 0..<order.length() {
+    let k = order[i]
+    match merged.get(k) { Some(v) => out.push((k, v)), None => () }
+  }
+  base_codec::json_stringify(base_codec::json_obj(out))
+}
+
+pub fn cp_upsert_channel_session_in_tx(
+  t : sql_db::Db,
+  chat_key : String,
+  msg : station_connects::CloudChannelInbound,
+  transport : String,
+  connect_id : String,
+  wall_ms : Int64,
+) -> Result[Bool, sql_db::SqlError] {
+  let existing = cp_load_channel_session(t, chat_key)
+  let (next_rev, next_instr, instr_changed) = match existing {
+    None => (msg.context_rev, msg.system_instructions, msg.system_instructions.length() > 0)
+    Some(prev) => {
+      if msg.context_rev > prev.context_rev {
+        (msg.context_rev, msg.system_instructions, msg.system_instructions != prev.system_instructions)
+      } else if prev.system_instructions.length() == 0 && msg.system_instructions.length() > 0 {
+        (if msg.context_rev > prev.context_rev { msg.context_rev } else { prev.context_rev }, msg.system_instructions, true)
+      } else {
+        (prev.context_rev, prev.system_instructions, false)
+      }
+    }
+  }
+  let next_mcp_json = match msg.session_mcp {
+    Some(smcp) => base_codec::json_stringify(smcp)
+    None => match existing { Some(prev) => prev.session_mcp_json, None => "{}" }
+  }
+  let prev_meta = match existing { Some(prev) => prev.meta_json, None => "{}" }
+  let next_meta_json = cp_merge_session_meta_json(prev_meta, msg.metadata)
+  let _ = t.run(
+    "INSERT INTO cloud_channel_sessions (chat_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at) " +
+    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) " +
+    "ON CONFLICT(chat_key) DO UPDATE SET " +
+    "outbound_mode = excluded.outbound_mode, context_rev = excluded.context_rev, " +
+    "system_instructions = excluded.system_instructions, session_mcp_json = excluded.session_mcp_json, " +
+    "meta_json = excluded.meta_json, transport = excluded.transport, connect_id = excluded.connect_id, " +
+    "updated_at = excluded.updated_at",
+    [
+      base_codec::json_str(chat_key),
+      base_codec::json_str(msg.outbound_mode),
+      sql_db::int64_to_json(next_rev),
+      base_codec::json_str(next_instr),
+      base_codec::json_str(next_mcp_json),
+      base_codec::json_str(next_meta_json),
+      base_codec::json_str(transport),
+      base_codec::json_str(connect_id),
+      sql_db::int64_to_json(wall_ms),
+    ],
+  )?
+  Ok(instr_changed)
+}
+
+pub fn cp_check_session_mcp_for_transport(servers : base_codec::Json, transport : String) -> Result[Unit, String] {
+  station_tools::check_control_plane_managed_mcp(servers)?
+  if transport == "connect" {
+    match servers {
+      base_codec::Json::Obj(fs) => {
+        for i in 0..<fs.length() {
+          let (name, entry) = fs[i]
+          let auth = station_common::ascii_lower(station_common::json_str_field(entry, "auth").unwrap_or("").trim())
+          if auth == "station_ed25519" {
+            return Err("session_mcp '" + name + "' over /v1/connect cannot use auth 'station_ed25519'")
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  Ok(())
+}
+
+fn control_plane_hydrate_session_mcps(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64) -> Unit {
+  let st_db = match st.core.store.require_open() { Ok(s) => s, Err(_) => return }
+  match cp_ensure_channel_tables(st.control_plane, st_db.db, log_fn=Some(fn(m : String) -> Unit { ctx.log(m) })) {
+    Err(_) => return
+    Ok(_) => ()
+  }
+  match st_db.db.all(
+    "SELECT c.chat_key, c.session_mcp_json, c.transport FROM cloud_channel_sessions c JOIN sessions s ON s.key = c.chat_key WHERE s.archived_at IS NULL AND length(c.session_mcp_json) > 2",
+    [],
+  ) {
+    Ok(rows) => {
+      for i in 0..<rows.length() {
+        let ck = match rows[i].get("chat_key") { Some(base_codec::Json::Str(s)) => s, _ => continue }
+        let raw = match rows[i].get("session_mcp_json") { Some(base_codec::Json::Str(s)) => s, _ => continue }
+        let tr = match rows[i].get("transport") { Some(base_codec::Json::Str(s)) => s, _ => "station" }
+        match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) if fs.length() > 0 => {
+            let obj = base_codec::json_obj(fs)
+            if cp_check_session_mcp_for_transport(obj, tr).is_ok() {
+              let _ = st.managed_mcp.sync_session_servers(ck, obj, now_ms)
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    Err(_) => ()
   }
 }
 
@@ -152,11 +336,13 @@ pub fn control_plane_sign_mcp_request(
   station_cloud::signed_post_headers(cp_url_origin(url), station_key.id, tag, body, ts_sec, station_key)
 }
 
-/// Look up the cloud-channel metadata for the currently active turn of `session_key`:
+/// Look up active-turn batch metadata and ALL distinct non-empty `source_message_id`s for `session_key`:
 /// - Never falls back to undelivered messages (`delivered_at IS NULL` -> returns `None`).
-/// - If the latest delivered batch contains multiple messages with conflicting `source_message_id` /
-///   `trusted_origin` / `sender`, fails closed (`None`) rather than attributing message B to message A.
-pub fn cp_lookup_active_channel_metadata(db : sql_db::Db, session_key : String) -> Option[base_codec::Json] {
+/// - Preserves full multi-message batch provenance (`source_message_ids` + latest `metadata`).
+pub fn cp_lookup_active_channel_batch_meta(
+  db : sql_db::Db,
+  session_key : String,
+) -> Option[station_connects::ChannelBatchMeta] {
   let max_d_opt : Option[Int64] = match db.first(
     "SELECT MAX(delivered_at) AS max_d FROM deliveries WHERE session = ?1 AND delivered_at IS NOT NULL",
     [base_codec::json_str(session_key)],
@@ -185,11 +371,18 @@ pub fn cp_lookup_active_channel_metadata(db : sql_db::Db, session_key : String) 
       _ => ()
     }
   }
-  station_connects::cloud_channel_check_batch_meta(metas)
+  station_connects::cloud_channel_merge_batch_meta(metas)
 }
 
-/// Fail-closed workspace check + `_meta` extraction ONLY for control-plane-managed (`c.managed == true`)
-/// MCP tools when control plane is active and unlocked. Non-managed servers NEVER receive `_meta`.
+pub fn cp_lookup_active_channel_metadata(db : sql_db::Db, session_key : String) -> Option[base_codec::Json] {
+  match cp_lookup_active_channel_batch_meta(db, session_key) {
+    Some(bm) => Some(bm.latest_metadata)
+    None => None
+  }
+}
+
+/// Fail-closed workspace/transport guard + `_meta` extraction for session-scoped and
+/// control-plane-managed MCP tools. Non-managed user servers NEVER receive `_meta`.
 pub fn control_plane_mcp_call_guard_and_meta(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -197,18 +390,54 @@ pub fn control_plane_mcp_call_guard_and_meta(
   tool_name : String,
   wall_ms : Int64,
 ) -> Result[Option[base_codec::Json], String] {
-  let cfg_opt = st.managed_mcp.server_config_for_tool(tool_name)
-  let is_managed = match cfg_opt { Some(c) => c.managed, None => false }
-  if !is_managed { return Ok(None) }
+  let (cfg, is_session_scoped) = match st.managed_mcp.server_config_for_tool_in_session(session_key, tool_name) {
+    Some(pair) => pair
+    None => return Ok(None)
+  }
+  if !is_session_scoped && !cfg.managed { return Ok(None) }
+  let st_db = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(_) => return Err("managed MCP tool access denied: store unavailable")
+  }
+  let _ = cp_ensure_channel_tables(st.control_plane, st_db.db)
+  if is_session_scoped {
+    let tk = match station_connects::cloud_channel_thread_key(session_key) {
+      Some(t) => t
+      None => return Err("session MCP tool access denied: not a channel session")
+    }
+    let sess_row = match cp_load_channel_session(st_db.db, session_key) {
+      Some(r) => r
+      None => return Err("session MCP tool access denied: missing channel session state")
+    }
+    if sess_row.transport == "connect" {
+      if sess_row.connect_id.trim().length() == 0 {
+        return Err("session MCP tool access denied: missing connect_id")
+      }
+    } else {
+      if !cp_is_enabled_now(ctx, st, wall_ms) {
+        return Err("managed MCP tool access denied: control plane is disabled or locked")
+      }
+      let home_ws = st.core.api.auth_policy.home_workspace.trim()
+      if home_ws.length() == 0 { return Err("station home workspace is not configured") }
+      let caller_ws = match st_db.get_session(session_key) {
+        Ok(Some(row)) => match row.ws { Some(w) if w.trim().length() > 0 => w.trim(), _ => home_ws }
+        _ => ""
+      }
+      if caller_ws.length() == 0 || caller_ws != home_ws {
+        return Err("managed MCP tool access denied: session workspace does not match home workspace")
+      }
+    }
+    match cp_lookup_active_channel_batch_meta(st_db.db, session_key) {
+      Some(bm) => return Ok(Some(station_connects::build_channel_mcp_meta(tk, bm.latest_metadata, source_message_ids=bm.source_message_ids)))
+      None => return Err("managed MCP tool access denied: undelivered channel origin")
+    }
+  }
+  // Station-global control-plane-managed MCP server (legacy v1 / dedicated managed station)
   if !cp_is_enabled_now(ctx, st, wall_ms) {
     return Err("managed MCP tool access denied: control plane is disabled or locked")
   }
   let home_ws = st.core.api.auth_policy.home_workspace.trim()
   if home_ws.length() == 0 { return Err("station home workspace is not configured") }
-  let st_db = match st.core.store.require_open() {
-    Ok(s) => s
-    Err(_) => return Err("managed MCP tool access denied: store unavailable")
-  }
   let caller_ws = match st_db.get_session(session_key) {
     Ok(Some(row)) => match row.ws { Some(w) if w.trim().length() > 0 => w.trim(), _ => home_ws }
     _ => ""
@@ -218,10 +447,9 @@ pub fn control_plane_mcp_call_guard_and_meta(
   }
   match station_connects::cloud_channel_thread_key(session_key) {
     Some(tk) => {
-      let _ = cp_ensure_channel_tables(st.control_plane, st_db.db)
-      match cp_lookup_active_channel_metadata(st_db.db, session_key) {
-        Some(meta) => Ok(Some(station_connects::build_channel_mcp_meta(tk, meta)))
-        None => Err("managed MCP tool access denied: ambiguous or undelivered channel origin")
+      match cp_lookup_active_channel_batch_meta(st_db.db, session_key) {
+        Some(bm) => Ok(Some(station_connects::build_channel_mcp_meta(tk, bm.latest_metadata, source_message_ids=bm.source_message_ids)))
+        None => Err("managed MCP tool access denied: undelivered channel origin")
       }
     }
     None => Ok(None)
@@ -321,6 +549,26 @@ fn cp_handle_managed_mcp_servers(ctx : DaemonCtx, st : WholeRuntimeState, frame 
   st.core.api.events.overview_changed("mcpServers")
 }
 
+fn cp_runtime_supported(core : station_whole::WholeCore, cfg_raw : base_codec::Json, want_rt : String) -> Bool {
+  let rt = want_rt.trim()
+  if rt.length() == 0 { return false }
+  if station_drivers::runtime_kind_from_str(rt).is_none() { return false }
+  if station_common::str_array_contains(core.agents.disabled_runtimes, rt) { return false }
+  let profiles = station_whole::parse_profiles_from_config(cfg_raw, core.agents.config.data_dir, core.agents.managed_profiles.sep)
+  if profiles.length() == 0 { return true }
+  let mut has_enabled = false
+  for i in 0..<profiles.length() {
+    if !profiles[i].enabled { continue }
+    has_enabled = true
+    match profiles[i].runtime {
+      Some(rk) if station_drivers::runtime_kind_to_str(rk) == rt => return true
+      None => return true
+      _ => ()
+    }
+  }
+  !has_enabled
+}
+
 fn cp_pick_channel_runtime(core : station_whole::WholeCore, cfg_raw : base_codec::Json) -> String {
   let profiles = station_whole::parse_profiles_from_config(cfg_raw, core.agents.config.data_dir, core.agents.managed_profiles.sep)
   for i in 0..<profiles.length() {
@@ -340,43 +588,100 @@ fn cp_ack(ctx : DaemonCtx, id : String, ok : Bool, chat_key : String, err : Opti
   let _ = ctx.send_presence_text(station_connects::encode_channel_inbound_ack(id, ok, chat_key, error=err))
 }
 
-fn cp_handle_channel_inbound(ctx : DaemonCtx, st : WholeRuntimeState, frame : base_codec::Json, wall_ms : Int64) -> Unit {
-  let msg = match station_connects::parse_channel_inbound(frame) {
-    Ok(m) => m
-    Err(e) => { cp_ack(ctx, station_common::json_str_field(frame, "id").unwrap_or(""), false, "", Some(e)); return }
+/// Unified CMFT v2 & Cloud-Channel inbound handler shared by `/v1/station` (`channel_inbound`)
+/// and `/v1/connect` (`cmft.dispatch`).
+fn cp_handle_cmft_inbound_unified(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  frame : base_codec::Json,
+  wall_ms : Int64,
+  transport : String,
+  connect_id : String,
+  default_outbound_mode : String,
+  workspace_override : Option[String],
+) -> Result[String, String] {
+  let msg = station_connects::parse_channel_inbound(frame, default_outbound_mode=default_outbound_mode)?
+  match msg.session_mcp {
+    Some(smcp) => cp_check_session_mcp_for_transport(smcp, transport)?
+    None => ()
   }
   let chat_key = station_connects::cloud_channel_session_key(msg.thread_key)
   let home_ws = st.core.api.auth_policy.home_workspace.trim()
-  let target_ws = if msg.workspace_id.length() > 0 { msg.workspace_id } else { home_ws }
-  if home_ws.length() > 0 && target_ws != home_ws { cp_ack(ctx, msg.id, false, chat_key, Some("workspace mismatch")); return }
-  let st_db = match st.core.store.require_open() {
-    Ok(s) => s
-    Err(e) => { cp_ack(ctx, msg.id, false, chat_key, Some(e)); return }
+  let base_ws = match workspace_override {
+    Some(w) if w.trim().length() > 0 => w.trim()
+    _ => home_ws
   }
-  match cp_ensure_channel_tables(st.control_plane, st_db.db) {
-    Err(e) => { cp_ack(ctx, msg.id, false, chat_key, Some(e)); return }
-    Ok(_) => ()
+  let target_ws = if msg.workspace_id.length() > 0 { msg.workspace_id } else { base_ws }
+  if base_ws.length() > 0 && target_ws != base_ws {
+    return Err("workspace mismatch")
   }
+  let st_db = st.core.store.require_open()?
+  cp_ensure_channel_tables(st.control_plane, st_db.db)?
+  let eff_cfg = if transport == "connect" {
+    live_config_raw(st.core, ctx.cfg_raw)
+  } else {
+    control_plane_effective_config(st.core, ctx.cfg_raw, st.control_plane)
+  }
+  let want_rt = if msg.runtime.length() > 0 && cp_runtime_supported(st.core, eff_cfg, msg.runtime) {
+    Some(msg.runtime)
+  } else {
+    None
+  }
+  let want_model : Option[String] = if msg.model.length() > 0 { Some(msg.model) } else { None }
   let mut tid : Int64 = 0L
   match st_db.get_session(chat_key) {
     Ok(Some(srow)) => {
       if srow.archived_at.is_some() { let _ = station_store::unarchive_session(st_db.db, chat_key, shown_at=Some(wall_ms)) }
+      match want_rt {
+        Some(rt) if rt != srow.runtime => {
+          let _ = st_db.db.run("UPDATE sessions SET runtime = ?1 WHERE key = ?2", [base_codec::json_str(rt), base_codec::json_str(chat_key)])
+        }
+        _ => ()
+      }
+      match want_model {
+        Some(m) if Some(m) != srow.model => {
+          let _ = st_db.db.run("UPDATE sessions SET model = ?1 WHERE key = ?2", [base_codec::json_str(m), base_codec::json_str(chat_key)])
+        }
+        _ => ()
+      }
+      if msg.effort.length() > 0 && Some(msg.effort) != srow.effort {
+        let _ = st_db.db.run("UPDATE sessions SET effort = ?1 WHERE key = ?2", [base_codec::json_str(msg.effort), base_codec::json_str(chat_key)])
+      }
       match st_db.db.first("SELECT id FROM threads WHERE home = ?1 ORDER BY id ASC LIMIT 1", [base_codec::json_str(chat_key)]) {
         Ok(Some(row)) => match row.get("id") { Some(base_codec::Json::Num(n, _)) => tid = n.to_int64(), _ => () }
         _ => ()
       }
     }
     _ => {
-      let rt = cp_pick_channel_runtime(st.core, control_plane_effective_config(st.core, ctx.cfg_raw, st.control_plane))
+      let rt = match want_rt {
+        Some(r) => r
+        None => cp_pick_channel_runtime(st.core, eff_cfg)
+      }
       let title_opt = Some(if msg.title.length() > 0 { msg.title } else { msg.thread_key })
       let namespaced_sender = Some("channel:" + (if msg.sender.length() > 0 { msg.sender } else { "unknown" }))
-      match st.core.agents.create_session(st.core.store, chat_key, "channel", title_opt, namespaced_sender, rt, "", None, "", Some(target_ws), wall_ms) {
-        Ok((_, created_tid)) => tid = created_tid
-        Err(e) => { cp_ack(ctx, msg.id, false, chat_key, Some(e)); return }
+      let created_res = match st.core.agents.create_session(st.core.store, chat_key, "channel", title_opt, namespaced_sender, rt, "", want_model, "", Some(target_ws), wall_ms) {
+        Ok(v) => Ok(v)
+        Err(first_err) => {
+          if want_model.is_some() || want_rt.is_some() {
+            let fallback_rt = cp_pick_channel_runtime(st.core, eff_cfg)
+            st.core.agents.create_session(st.core.store, chat_key, "channel", title_opt, namespaced_sender, fallback_rt, "", None, "", Some(target_ws), wall_ms)
+          } else {
+            Err(first_err)
+          }
+        }
+      }
+      match created_res {
+        Ok((_, created_tid)) => {
+          tid = created_tid
+          if msg.effort.length() > 0 {
+            let _ = st_db.db.run("UPDATE sessions SET effort = ?1 WHERE key = ?2", [base_codec::json_str(msg.effort), base_codec::json_str(chat_key)])
+          }
+        }
+        Err(e) => return Err(e)
       }
     }
   }
-  if tid <= 0L { cp_ack(ctx, msg.id, false, chat_key, Some("missing channel thread")); return }
+  if tid <= 0L { return Err("missing channel thread") }
   let att_opt = if msg.attachments.length() > 0 { Some(base_codec::json_stringify(base_codec::json_arr(msg.attachments))) } else { None }
   let author = "channel:" + (if msg.sender.length() > 0 { msg.sender } else { "unknown" })
   let new_msg = station_store::NewMessage::{
@@ -386,8 +691,9 @@ fn cp_handle_channel_inbound(ctx : DaemonCtx, st : WholeRuntimeState, frame : ba
     card: None, options: None, proposal: None, at: wall_ms,
   }
   let meta_json = base_codec::json_stringify(msg.metadata)
-  // Single atomic SQLite transaction: dedupe check + inbound metadata insert + message/delivery insert.
-  match st_db.db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  // Single atomic SQLite transaction: upsert per-session config/MCP/instructions + dedupe check + inbound metadata + message/delivery.
+  let tx_res = st_db.db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let _ = cp_upsert_channel_session_in_tx(t, chat_key, msg, transport, connect_id, wall_ms)?
     match t.first("SELECT 1 FROM cloud_channel_inbound WHERE id = ?1 LIMIT 1", [base_codec::json_str(msg.id)])? {
       Some(_) => return Ok(true)
       None => ()
@@ -398,15 +704,60 @@ fn cp_handle_channel_inbound(ctx : DaemonCtx, st : WholeRuntimeState, frame : ba
     )?
     let _ = station_store::insert_message_in_tx(t, new_msg, deliver_to=[chat_key])?
     Ok(false)
-  }) {
-    Ok(true) => cp_ack(ctx, msg.id, true, chat_key, None)
-    Ok(false) => {
-      let _ = st.core.api.events.emit("thread", base_codec::json_obj([("thread", base_codec::json_int64(tid))]), station_api::EventTarget::everyone(), wall_ms, None)
-      st.sessions_host.notify_session_message(ctx, st, chat_key)
-      st.sessions_host.notify_thread_delivered(ctx, st, tid)
-      cp_ack(ctx, msg.id, true, chat_key, None)
+  })
+  match tx_res {
+    Ok(is_dup) => {
+      // Mount/refresh per-session MCP immediately (NEVER into global live_config) BEFORE waking actor!
+      match msg.session_mcp {
+        Some(smcp) => {
+          let _ = st.managed_mcp.sync_session_servers(chat_key, smcp, host_shim::now_ms())
+        }
+        None => ()
+      }
+      if !is_dup {
+        let _ = st.core.api.events.emit("thread", base_codec::json_obj([("thread", base_codec::json_int64(tid))]), station_api::EventTarget::everyone(), wall_ms, None)
+        st.sessions_host.notify_session_message(ctx, st, chat_key)
+        st.sessions_host.notify_thread_delivered(ctx, st, tid)
+      }
+      Ok(chat_key)
     }
-    Err(e) => cp_ack(ctx, msg.id, false, chat_key, Some(e.message))
+    Err(e) => Err(e.message)
+  }
+}
+
+fn cp_handle_channel_inbound(ctx : DaemonCtx, st : WholeRuntimeState, frame : base_codec::Json, wall_ms : Int64) -> Unit {
+  let msg_id = station_common::json_str_field(frame, "id").unwrap_or("").trim()
+  let tk = station_common::json_str_field(frame, "thread_key").unwrap_or("").trim()
+  let fallback_ck = if tk.length() > 0 { station_connects::cloud_channel_session_key(tk) } else { "" }
+  match cp_handle_cmft_inbound_unified(ctx, st, frame, wall_ms, "station", "", "channel_outbound", None) {
+    Ok(chat_key) => cp_ack(ctx, msg_id, true, chat_key, None)
+    Err(e) => cp_ack(ctx, msg_id, false, fallback_ck, Some(e))
+  }
+}
+
+/// Handle `cmft.dispatch` JSON-RPC request over existing Monoid Workspace `/v1/connect`.
+/// NEVER requires `STILLFAIL_MANAGED_PROFILES=1`; reuses workspace's own accounts and models.
+pub fn dispatch_comma_cmft_dispatch(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  cid : String,
+  req : station_connects::CommaCmftDispatchReq,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+) -> Unit {
+  let ws_opt = match st.connect_meta.get(cid) {
+    Some(m) if m.ws.trim().length() > 0 => Some(m.ws.trim())
+    _ => None
+  }
+  match cp_handle_cmft_inbound_unified(ctx, st, req.params, host_shim::wall_ms(), "connect", cid, "mcp_only", ws_opt) {
+    Ok(chat_key) => on_done(
+      Ok(
+        base_codec::json_obj([
+          ("ok", base_codec::json_bool(true)),
+          ("chat_key", base_codec::json_str(chat_key)),
+        ]),
+      ),
+    )
+    Err(e) => on_done(Err(e))
   }
 }
 
@@ -433,6 +784,10 @@ fn control_plane_on_channel_chat_post(
   match st.core.store.require_open() {
     Ok(st_db) => {
       let _ = cp_ensure_channel_tables(st.control_plane, st_db.db)
+      match cp_load_channel_session(st_db.db, session_key) {
+        Some(sr) if sr.outbound_mode == "mcp_only" => return
+        _ => ()
+      }
       match cp_lookup_active_channel_metadata(st_db.db, session_key) {
         Some(meta) => {
           let _ = st_db.db.run(
@@ -488,7 +843,9 @@ fn control_plane_flush_channel_outbox(ctx : DaemonCtx, st : WholeRuntimeState, w
     Ok(_) => ()
   }
   match st_db.db.all(
-    "SELECT id, thread_key, chat_key, text, metadata_json FROM cloud_channel_outbox WHERE next_at <= ?1 ORDER BY at ASC LIMIT 200",
+    "SELECT o.id, o.thread_key, o.chat_key, o.text, o.metadata_json FROM cloud_channel_outbox o " +
+    "LEFT JOIN cloud_channel_sessions s ON s.chat_key = o.chat_key " +
+    "WHERE o.next_at <= ?1 AND COALESCE(s.outbound_mode, 'channel_outbound') != 'mcp_only' ORDER BY o.at ASC LIMIT 200",
     [sql_db::int64_to_json(wall_ms)],
   ) {
     Ok(rows) => {
@@ -555,18 +912,14 @@ fn control_plane_wire_mcp(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   mp.init_from_config(ctx.cfg_raw, sr_getenv("STILLFAIL_MANAGED_PROFILES"))
   if mp.opt_in_enabled() && station_cloud::spec_of(ctx.cloud.provider()).control_plane {
     cp_load_persisted_mcp(st.control_plane)
-    match st.core.store.require_open() {
-      Ok(st_db) => match cp_ensure_channel_tables(st.control_plane, st_db.db, log_fn=Some(fn(m : String) -> Unit { ctx.log(m) })) {
-        Ok(_) => ()
-        Err(_) => ()
-      }
-      Err(_) => ()
-    }
   }
   let mmcp = st.managed_mcp
   mmcp.sign_request_fn = Some(fn(url : String, auth_scope : String, body : String, _now_ms : Int64) -> Result[Array[(String, String)], String] {
     let expected_tag = station_cloud::spec_of(ctx.cloud.provider()).mcp_tag
     control_plane_sign_mcp_request(ctx.station_key, url, auth_scope, expected_tag, body, host_shim::wall_ms())
+  })
+  st.core.agents.dynamic_tools_for_session_fn = Some(fn(skey : String) -> Array[station_tools::ToolDecl] {
+    mmcp.exposed_tool_decls_for_session(skey)
   })
   st.core.agents.managed_mcp_config_raw_fn = fn() -> base_codec::Json {
     control_plane_effective_config(st.core, ctx.cfg_raw, st.control_plane)
@@ -588,6 +941,7 @@ fn control_plane_wire_mcp(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
     mmcp.overview_inputs(control_plane_effective_config(st.core, ctx.cfg_raw, st.control_plane))
   })
   mmcp.sync_config(control_plane_effective_config(st.core, ctx.cfg_raw, st.control_plane), host_shim::now_ms())
+  control_plane_hydrate_session_mcps(ctx, st, host_shim::now_ms())
 }
 
 fn control_plane_on_ws_frame(

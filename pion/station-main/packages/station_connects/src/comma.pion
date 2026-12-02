@@ -291,6 +291,11 @@ pub struct CommaSayReq {
   pub expected_card_seq : Option[Int64]
 }
 
+pub struct CommaCmftDispatchReq {
+  pub req_id : String
+  pub params : base_codec::Json
+}
+
 pub struct CommaWorkspaceStation {
   pub id : String
   pub name : String
@@ -311,6 +316,8 @@ pub struct CommaCapabilitiesConfig {
   pub mut task_index : Bool
   pub mut task_say_cas : Bool
   pub mut task_read_file : Bool
+  pub mut cmft_v2 : Bool
+  pub mut session_scoped_mcp : Bool
   pub mut owner_email : Option[String]
   pub mut owner_active_at : Option[Int64]
   pub mut workspace_meta : Option[CommaWorkspaceMeta]
@@ -326,6 +333,8 @@ pub fn CommaCapabilitiesConfig::default() -> CommaCapabilitiesConfig {
     task_index: false,
     task_say_cas: true,
     task_read_file: true,
+    cmft_v2: true,
+    session_scoped_mcp: true,
     owner_email: None,
     owner_active_at: None,
     workspace_meta: None,
@@ -445,6 +454,12 @@ pub fn comma_build_capabilities(cfg : CommaCapabilitiesConfig) -> base_codec::Js
   }
   if cfg.task_read_file {
     fields.push(("task_read_file", base_codec::json_int(1)))
+  }
+  if cfg.cmft_v2 {
+    fields.push(("cmft_v2", base_codec::json_int(1)))
+  }
+  if cfg.session_scoped_mcp {
+    fields.push(("session_scoped_mcp", base_codec::json_int(1)))
   }
   match cfg.owner_email {
     Some(em) => match comma_valid_requester_email(em) {
@@ -806,6 +821,8 @@ pub enum CommaStep {
   TaskSay(CommaSayReq)
   /// Caller reads bounded chunk of recorded chat upload and replies via `respond_read_file`.
   TaskReadFile(CommaReadFileReq)
+  /// Caller dispatches a CMFT v2 inbound turn over `/v1/connect` and replies via `respond_result`.
+  CmftDispatch(CommaCmftDispatchReq)
   TaskLeft(String)
   Response(String, base_codec::Json)
   ErrorResponse(String, String)
@@ -1479,6 +1496,10 @@ pub fn CommaConnector::handle_frame(
         )
       }
 
+      if method == "cmft.dispatch" {
+        return CommaStep::CmftDispatch(CommaCmftDispatchReq::{ req_id: id, params: params })
+      }
+
       comma_send_json(
         self,
         transport,
@@ -1837,6 +1858,30 @@ pub fn CommaConnector::respond_error(
       ("error", base_codec::json_str(message)),
     ]),
   )
+}
+
+/// Sends a JSON-RPC notification frame (`cmft.usage`, `cmft.draft`, etc.) over the active Comma socket.
+pub fn CommaConnector::send_notification(
+  self : CommaConnector,
+  transport : ConnectTransport,
+  method : String,
+  params : base_codec::Json,
+) -> Bool {
+  match self.ws_handle {
+    None => false
+    Some(_) => {
+      comma_send_json(
+        self,
+        transport,
+        base_codec::json_obj([
+          ("type", base_codec::json_str("notification")),
+          ("method", base_codec::json_str(method)),
+          ("params", params),
+        ]),
+      )
+      true
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

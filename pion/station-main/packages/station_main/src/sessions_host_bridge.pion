@@ -540,6 +540,8 @@ pub struct WholeSessionsHostBridge {
   remote_task_lanes : Map[String, Array[() -> Unit]]
   /// Uncollected mirrored tasks with `back` artifacts: `(ws\0peer\0session\0key) -> mirror_name`.
   remote_uncollected_mirrors : Map[String, String]
+  /// Per-actor pure-data telemetry accumulator for shared Codex host batches (zero closures / zero RC cycles).
+  codex_turn_telemetry : Map[String, CmftTelemetryAcc]
 }
 
 pub fn WholeSessionsHostBridge::new(
@@ -626,6 +628,7 @@ pub fn WholeSessionsHostBridge::new(
     remote_seen_at: Map::new(),
     remote_task_lanes: Map::new(),
     remote_uncollected_mirrors: Map::new(),
+    codex_turn_telemetry: Map::new(),
   }
 }
 

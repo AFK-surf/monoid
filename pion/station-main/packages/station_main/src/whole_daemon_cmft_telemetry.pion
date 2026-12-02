@@ -1,0 +1,472 @@
+// CMFT v2 turn telemetry & draft reporting over `/v1/station` (`cmft_turn_usage`, `cmft_draft`)
+// and `/v1/connect` (JSON-RPC notifications `cmft.usage`, `cmft.draft`).
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_common"
+import "station_connects"
+import "station_sessions_host"
+import "station_whole"
+
+let CMFT_DRAFT_THROTTLE_MS : Int64 = 1000L
+let CMFT_PREVIEW_MAX_BYTES : Int = 500
+
+struct CmftActiveTurn {
+  chat_key : String
+  thread_key : String
+  transport : String
+  connect_id : String
+  project_id : String
+  agent_id : String
+  cft_session_id : String
+  role : String
+  conversation_id : String
+  mut runtime : String
+  mut model : String
+  started_at_ms : Int64
+  mut input_tokens : Int64
+  mut output_tokens : Int64
+  mut cache_read_tokens : Int64
+  mut cache_write_tokens : Int64
+  mut runner_tool_calls : Int
+  mut mcp_tool_calls : Int
+  mut preview : String
+  mut last_draft_sent_ms : Int64
+  mut base_input : Int64
+  mut base_output : Int64
+  mut base_cache_read : Int64
+  mut base_cache_write : Int64
+}
+
+pub struct CmftTelemetryAcc {
+  pub mut model : String
+  pub mut input_tokens : Int64
+  pub mut output_tokens : Int64
+  pub mut cache_read_tokens : Int64
+  pub mut cache_write_tokens : Int64
+  pub mut tool_calls : Int
+  pub mut preview_delta : String
+}
+
+pub fn CmftTelemetryAcc::new() -> CmftTelemetryAcc {
+  CmftTelemetryAcc::{
+    model: "",
+    input_tokens: 0L,
+    output_tokens: 0L,
+    cache_read_tokens: 0L,
+    cache_write_tokens: 0L,
+    tool_calls: 0,
+    preview_delta: "",
+  }
+}
+
+fn cmft_json_i64(j : base_codec::Json, key : String) -> Int64 {
+  match station_common::json_int64_field(j, key) {
+    Some(v) if v > 0L => v
+    _ => 0L
+  }
+}
+
+fn cmft_acc_add_usage_obj(u : base_codec::Json, acc : CmftTelemetryAcc) -> Unit {
+  let inp = cmft_json_i64(u, "input_tokens") + cmft_json_i64(u, "inputTokens") + cmft_json_i64(u, "prompt_tokens")
+  let out = cmft_json_i64(u, "output_tokens") + cmft_json_i64(u, "outputTokens") + cmft_json_i64(u, "completion_tokens")
+  let cr = cmft_json_i64(u, "cache_read_input_tokens") + cmft_json_i64(u, "cache_read_tokens") +
+  cmft_json_i64(u, "cachedReadTokens") + cmft_json_i64(u, "cached_input_tokens") + cmft_json_i64(u, "cacheRead")
+  let cw = cmft_json_i64(u, "cache_creation_input_tokens") + cmft_json_i64(u, "cache_write_tokens") +
+  cmft_json_i64(u, "cachedWriteTokens") + cmft_json_i64(u, "cacheWrite")
+  acc.input_tokens = acc.input_tokens + inp
+  acc.output_tokens = acc.output_tokens + out
+  acc.cache_read_tokens = acc.cache_read_tokens + cr
+  acc.cache_write_tokens = acc.cache_write_tokens + cw
+}
+
+fn cmft_append_preview(acc : CmftTelemetryAcc, s : String) -> Unit {
+  if s.length() == 0 { return }
+  if acc.preview_delta.length() == 0 {
+    acc.preview_delta = s
+  } else {
+    acc.preview_delta = acc.preview_delta + s
+  }
+}
+
+/// Extract token usage, model, tool calls, and assistant preview text from a single raw runner JSON line
+/// (Claude stream-json, Codex app-server notifications, ACP / Pi / Cursor JSON lines).
+pub fn cmft_accumulate_telemetry_from_line(raw_line : String, acc : CmftTelemetryAcc) -> Unit {
+  let trimmed = raw_line.trim()
+  if !trimmed.starts_with("{") { return }
+  let j = match base_codec::json_parse(trimmed) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => return
+  }
+  let typ = station_common::json_str_field(j, "type").unwrap_or("")
+  let method = station_common::json_str_field(j, "method").unwrap_or("")
+  // Claude stream-json `assistant` line: message.model, message.usage, message.content[]
+  if typ == "assistant" {
+    match base_codec::json_get(j, "message") {
+      Some(msg) => {
+        let m = station_common::json_str_field(msg, "model").unwrap_or("").trim()
+        if m.length() > 0 { acc.model = m }
+        match base_codec::json_get(msg, "usage") {
+          Some(u) => cmft_acc_add_usage_obj(u, acc)
+          None => ()
+        }
+        match base_codec::json_get(msg, "content") {
+          Some(base_codec::Json::Arr(blocks)) => {
+            for i in 0..<blocks.length() {
+              let bt = station_common::json_str_field(blocks[i], "type").unwrap_or("")
+              if bt == "text" {
+                cmft_append_preview(acc, station_common::json_str_field(blocks[i], "text").unwrap_or(""))
+              } else if bt == "tool_use" {
+                acc.tool_calls = acc.tool_calls + 1
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      None => ()
+    }
+    return
+  }
+  // Claude stream-json `result` line: fallback usage when assistant lines lacked it
+  if typ == "result" {
+    let m = station_common::json_str_field(j, "model").unwrap_or("").trim()
+    if m.length() > 0 { acc.model = m }
+    if acc.input_tokens == 0L && acc.output_tokens == 0L {
+      match base_codec::json_get(j, "usage") {
+        Some(u) => cmft_acc_add_usage_obj(u, acc)
+        None => ()
+      }
+    }
+    return
+  }
+  // Claude stream-json `content_block_delta`
+  if typ == "content_block_delta" {
+    match base_codec::json_get(j, "delta") {
+      Some(d) => {
+        if station_common::json_str_field(d, "type").unwrap_or("") == "text_delta" {
+          cmft_append_preview(acc, station_common::json_str_field(d, "text").unwrap_or(""))
+        }
+      }
+      None => ()
+    }
+    return
+  }
+  // Codex JSON-RPC notifications
+  if method == "item/agentMessage/delta" || method == "codex/event/agent_message_delta" {
+    match base_codec::json_get(j, "params") {
+      Some(p) => {
+        let delta = station_common::json_str_field(p, "delta").unwrap_or("")
+        if delta.length() > 0 { cmft_append_preview(acc, delta) }
+      }
+      None => ()
+    }
+    return
+  }
+  if method == "thread/tokenUsage/updated" || method == "codex/event/token_count" || method == "turn/completed" {
+    match base_codec::json_get(j, "params") {
+      Some(p) => {
+        match base_codec::json_get(p, "tokenUsage") {
+          Some(tu) => match base_codec::json_get(tu, "last") {
+            Some(last_u) => cmft_acc_add_usage_obj(last_u, acc)
+            None => cmft_acc_add_usage_obj(tu, acc)
+          }
+          None => match base_codec::json_get(p, "usage") {
+            Some(u) => cmft_acc_add_usage_obj(u, acc)
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+    return
+  }
+  // ACP `session/update` notifications
+  if method == "session/update" {
+    match base_codec::json_get(j, "params") {
+      Some(p) => match base_codec::json_get(p, "update") {
+        Some(upd) => {
+          let su = station_common::json_str_field(upd, "sessionUpdate").unwrap_or("")
+          if su == "agent_message_chunk" {
+            match base_codec::json_get(upd, "content") {
+              Some(c) => cmft_append_preview(acc, station_common::json_str_field(c, "text").unwrap_or(""))
+              None => ()
+            }
+          } else if su == "tool_call" {
+            acc.tool_calls = acc.tool_calls + 1
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+}
+
+/// Extract token usage from parsed runner `batch.events` (ACP `usage` / `answered`).
+pub fn cmft_accumulate_telemetry_from_event(ev : base_codec::Json, acc : CmftTelemetryAcc) -> Unit {
+  let typ = station_common::json_str_field(ev, "type").unwrap_or("")
+  if typ == "usage" {
+    match base_codec::json_get(ev, "usage") {
+      Some(u) => cmft_acc_add_usage_obj(u, acc)
+      None => match base_codec::json_get(ev, "update") {
+        Some(upd) => cmft_acc_add_usage_obj(upd, acc)
+        None => ()
+      }
+    }
+  } else if typ == "answered" {
+    match base_codec::json_get(ev, "answer") {
+      Some(ans) => match base_codec::json_get(ans, "usage") {
+        Some(u) => cmft_acc_add_usage_obj(u, acc)
+        None => ()
+      }
+      None => ()
+    }
+  }
+}
+
+pub fn cmft_truncate_preview(raw : String, max_bytes : Int) -> String {
+  station_common::truncate_utf8(raw.trim(), max_bytes)
+}
+
+pub fn cmft_should_emit_draft_preview(
+  prev_preview : String,
+  next_preview : String,
+  last_sent_ms : Int64,
+  now_ms : Int64,
+) -> Bool {
+  if next_preview.length() == 0 || next_preview == prev_preview { return false }
+  last_sent_ms == 0L || now_ms - last_sent_ms >= CMFT_DRAFT_THROTTLE_MS
+}
+
+fn cp_read_session_usage_totals(db : sql_db::Db, chat_key : String) -> (Int64, Int64, Int64, Int64) {
+  match db.first(
+    "SELECT COALESCE(SUM(input), 0) AS inp, COALESCE(SUM(output), 0) AS outp, COALESCE(SUM(cache_read), 0) AS cr, COALESCE(SUM(cache_write + cache_write_long), 0) AS cw FROM usage_totals WHERE session = ?1",
+    [base_codec::json_str(chat_key)],
+  ) {
+    Ok(Some(row)) => {
+      let get_i = fn(k : String) -> Int64 {
+        match row.get(k) { Some(base_codec::Json::Num(n, _)) => n.to_int64(), _ => 0L }
+      }
+      (get_i("inp"), get_i("outp"), get_i("cr"), get_i("cw"))
+    }
+    _ => (0L, 0L, 0L, 0L)
+  }
+}
+
+fn cp_send_cmft_frame(
+  st : WholeRuntimeState,
+  transport : String,
+  connect_id : String,
+  station_frame : String,
+  connect_method : String,
+  connect_params : base_codec::Json,
+) -> Bool {
+  if transport == "connect" {
+    if connect_id.length() == 0 { return false }
+    st.connects.comma_send_notification(connect_id, connect_method, connect_params)
+  } else {
+    match st.control_plane.send_presence_ws {
+      Some(send_ws) => send_ws(station_frame)
+      None => false
+    }
+  }
+}
+
+fn cp_emit_cmft_draft(
+  st : WholeRuntimeState,
+  turn : CmftActiveTurn,
+  status : String,
+  preview : String,
+  wall_ms : Int64,
+) -> Unit {
+  let upd = station_connects::CmftDraftUpdate::{
+    thread_key: turn.thread_key,
+    chat_key: turn.chat_key,
+    project_id: turn.project_id,
+    agent_id: turn.agent_id,
+    conversation_id: turn.conversation_id,
+    status: status,
+    preview: preview,
+    at_ms: wall_ms,
+  }
+  let _ = cp_send_cmft_frame(
+    st,
+    turn.transport,
+    turn.connect_id,
+    station_connects::encode_cmft_station_draft_frame(upd),
+    "cmft.draft",
+    station_connects::build_cmft_draft_payload(upd),
+  )
+}
+
+fn control_plane_on_cmft_turn_started(
+  st : WholeRuntimeState,
+  chat_key : String,
+  wall_ms : Int64,
+) -> Unit {
+  let tk = match station_connects::cloud_channel_thread_key(chat_key) {
+    Some(t) => t
+    None => return
+  }
+  let st_db = match st.core.store.require_open() { Ok(s) => s, Err(_) => return }
+  let sess_row = match cp_load_channel_session(st_db.db, chat_key) {
+    Some(r) => r
+    None => return
+  }
+  let meta_j = match base_codec::json_parse(sess_row.meta_json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => base_codec::json_obj([])
+  }
+  let (rt, mdl) = match st_db.get_session(chat_key) {
+    Ok(Some(sr)) => (sr.runtime, sr.model.unwrap_or(""))
+    _ => ("", "")
+  }
+  let (b_in, b_out, b_cr, b_cw) = cp_read_session_usage_totals(st_db.db, chat_key)
+  let turn = CmftActiveTurn::{
+    chat_key: chat_key,
+    thread_key: tk,
+    transport: sess_row.transport,
+    connect_id: sess_row.connect_id,
+    project_id: station_common::json_str_field(meta_j, "project_id").unwrap_or(""),
+    agent_id: station_common::json_str_field(meta_j, "agent_id").unwrap_or(""),
+    cft_session_id: station_common::json_str_field(meta_j, "cft_session_id").unwrap_or(""),
+    role: station_common::json_str_field(meta_j, "role").unwrap_or("router"),
+    conversation_id: station_common::json_str_field(meta_j, "conversation_id").unwrap_or(""),
+    runtime: rt,
+    model: mdl,
+    started_at_ms: wall_ms,
+    input_tokens: 0L,
+    output_tokens: 0L,
+    cache_read_tokens: 0L,
+    cache_write_tokens: 0L,
+    runner_tool_calls: 0,
+    mcp_tool_calls: 0,
+    preview: "",
+    last_draft_sent_ms: wall_ms,
+    base_input: b_in,
+    base_output: b_out,
+    base_cache_read: b_cr,
+    base_cache_write: b_cw,
+  }
+  st.sessions_host.codex_turn_telemetry.remove(chat_key)
+  st.control_plane.active_turns.set(chat_key, turn)
+  cp_emit_cmft_draft(st, turn, "working", "", wall_ms)
+}
+
+fn control_plane_on_cmft_tool_call(st : WholeRuntimeState, chat_key : String) -> Unit {
+  match st.control_plane.active_turns.get(chat_key) {
+    Some(turn) => turn.mcp_tool_calls = turn.mcp_tool_calls + 1
+    None => ()
+  }
+}
+
+fn control_plane_on_cmft_runner_batch(
+  st : WholeRuntimeState,
+  chat_key : String,
+  lines : Array[station_sessions_host::LineSlice],
+  events : Array[base_codec::Json],
+  wall_ms : Int64,
+) -> Unit {
+  let turn = match st.control_plane.active_turns.get(chat_key) {
+    Some(t) => t
+    None => return
+  }
+  let acc = CmftTelemetryAcc::new()
+  for i in 0..<lines.length() {
+    cmft_accumulate_telemetry_from_line(lines[i].text, acc)
+  }
+  for i in 0..<events.length() {
+    cmft_accumulate_telemetry_from_event(events[i], acc)
+  }
+  if acc.model.length() > 0 { turn.model = acc.model }
+  turn.input_tokens = turn.input_tokens + acc.input_tokens
+  turn.output_tokens = turn.output_tokens + acc.output_tokens
+  turn.cache_read_tokens = turn.cache_read_tokens + acc.cache_read_tokens
+  turn.cache_write_tokens = turn.cache_write_tokens + acc.cache_write_tokens
+  if acc.tool_calls > 0 { turn.runner_tool_calls = turn.runner_tool_calls + acc.tool_calls }
+  if acc.preview_delta.length() > 0 {
+    let prev = turn.preview
+    let combined = if prev.length() == 0 { acc.preview_delta } else { prev + acc.preview_delta }
+    let next_preview = cmft_truncate_preview(combined, CMFT_PREVIEW_MAX_BYTES)
+    if cmft_should_emit_draft_preview(prev, next_preview, turn.last_draft_sent_ms, wall_ms) {
+      turn.preview = next_preview
+      turn.last_draft_sent_ms = wall_ms
+      cp_emit_cmft_draft(st, turn, "working", next_preview, wall_ms)
+    } else {
+      turn.preview = next_preview
+    }
+  }
+}
+
+fn control_plane_on_cmft_turn_ended(
+  st : WholeRuntimeState,
+  chat_key : String,
+  wall_ms : Int64,
+) -> Unit {
+  let turn = match st.control_plane.active_turns.get(chat_key) {
+    Some(t) => t
+    None => return
+  }
+  st.control_plane.active_turns.remove(chat_key)
+  let mut inp = turn.input_tokens
+  let mut outp = turn.output_tokens
+  let mut cr = turn.cache_read_tokens
+  let mut cw = turn.cache_write_tokens
+  let mut runner_calls = turn.runner_tool_calls
+  let mut mdl = turn.model
+  match st.sessions_host.codex_turn_telemetry.get(chat_key) {
+    Some(cacc) => {
+      st.sessions_host.codex_turn_telemetry.remove(chat_key)
+      inp = inp + cacc.input_tokens
+      outp = outp + cacc.output_tokens
+      cr = cr + cacc.cache_read_tokens
+      cw = cw + cacc.cache_write_tokens
+      runner_calls = runner_calls + cacc.tool_calls
+      if cacc.model.length() > 0 { mdl = cacc.model }
+    }
+    None => ()
+  }
+  let tcalls = if runner_calls >= turn.mcp_tool_calls { runner_calls } else { turn.mcp_tool_calls }
+  if inp == 0L && outp == 0L && cr == 0L && cw == 0L {
+    match st.core.store.require_open() {
+      Ok(st_db) => {
+        let (c_in, c_out, c_cr, c_cw) = cp_read_session_usage_totals(st_db.db, chat_key)
+        if c_in > turn.base_input { inp = c_in - turn.base_input }
+        if c_out > turn.base_output { outp = c_out - turn.base_output }
+        if c_cr > turn.base_cache_read { cr = c_cr - turn.base_cache_read }
+        if c_cw > turn.base_cache_write { cw = c_cw - turn.base_cache_write }
+      }
+      Err(_) => ()
+    }
+  }
+  let dur = if wall_ms > turn.started_at_ms { wall_ms - turn.started_at_ms } else { 0L }
+  let usage = station_connects::CmftTurnUsage::{
+    id: "cmftu-" + station_whole::os_next_uuid(),
+    thread_key: turn.thread_key,
+    chat_key: turn.chat_key,
+    project_id: turn.project_id,
+    agent_id: turn.agent_id,
+    cft_session_id: turn.cft_session_id,
+    role: turn.role,
+    runtime: turn.runtime,
+    model: mdl,
+    input_tokens: inp,
+    output_tokens: outp,
+    cache_read_tokens: cr,
+    cache_write_tokens: cw,
+    duration_ms: dur,
+    tool_calls: tcalls,
+    at_ms: wall_ms,
+  }
+  let _ = cp_send_cmft_frame(
+    st,
+    turn.transport,
+    turn.connect_id,
+    station_connects::encode_cmft_station_usage_frame(usage),
+    "cmft.usage",
+    station_connects::build_cmft_usage_payload(usage),
+  )
+  cp_emit_cmft_draft(st, turn, "idle", "", wall_ms)
+}
