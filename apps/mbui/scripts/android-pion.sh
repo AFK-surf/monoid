@@ -18,8 +18,8 @@
 # manifest with its components named whole (still.fail's dev.mbui.*, the host's dev.invar.*; each of the host's
 # activities under its old name too, dev.mbui.<name>, an <activity-alias> carrying its intent filters, so the launcher's
 # icon, links and shares an installed app had keep reaching it) and its dev.mbui.* meta-data said again as invar's
-# MainActivity reads them (dev.invar.*), and R8 rules keeping dev.invar.** beside dev.mbui.**. Repacked by invar's
-# Delta (scripts/apk), whose deflater is mbui's, so a release's deltas to it apply.
+# MainActivity reads them (dev.invar.*), and R8 rules keeping dev.invar.** beside dev.mbui.**. Repacked by mbui's Delta
+# (scripts/apk), the deflater installed apps apply deltas with and invar's the same, so a release's deltas to it apply.
 #
 #   VARIANT  android/apk.json's variant (default debug); MBUI_BUILD its number (default 1)
 #   MBUI_SYMBOLS=<file>: libinvar_android.so's function symbols written there, as mbui's scripts/android.sh writes
@@ -83,6 +83,13 @@ import dev.invar.*;/' -e 's/System\.loadLibrary("mbui");/System.loadLibrary("inv
   grep -q '^import dev\.invar\.\*;$' "$OUT/java/dev/mbui/$n" || { echo "android-pion.sh: $f has no package dev.mbui" >&2; exit 1; }
   ! grep -n 'loadLibrary("mbui")\|"libmbui' "$OUT/java/dev/mbui/$n" || { echo "android-pion.sh: $f loads mbui's library" >&2; exit 1; }
 done
+# (scripts/apk repacks the APK with the deflater an installed app applies its update's delta with: mbui's dev.mbui.Delta
+# and JZlib, which it finds among the Java, so the release's deltas to this APK apply; carried for that alone, invar's
+# own Delta, which this app's updates use from then on, the same but for its package)
+DELTA=$MBUI_DIR/android/app/src/main/java/dev/mbui/Delta.java
+sed 's/dev\.invar/dev.mbui/g' "$INVAR/android/app/src/main/java/dev/invar/Delta.java" | cmp -s - "$DELTA" \
+  || { echo "android-pion.sh: invar's Delta.java is not mbui's ($DELTA): an update's delta would not apply" >&2; exit 1; }
+cp "$DELTA" "$OUT/java/dev/mbui/Delta.java"
 cp -R "$INVAR/android/app/src/main/res" "$OUT/res-invar"
 
 # android_core.c (still.fail's dev.mbui.CoreHost), linked into the JNI library with the UI (the engine's .so files

@@ -35,10 +35,9 @@
 // alone: one with anything else stops this, rather than a merge it does not do, unless the app's manifest has merged
 // it by hand: "merged"). The libraries' resources are linked beside the app's (R classes for each package); resources
 // are not shrunk; stripped of nothing, the native libraries compressed (extractNativeLibs), as the release had them.
-// Every deflated entry is then deflated again by the deflater the app carries (dev.mbui.Delta's repack, or invar's
-// dev.invar.Delta's, JZlib, on this machine's JVM), before zipalign (which pads only stored entries) and apksigner: a
-// phone applying an update's delta deflates the entries it made with that same code, and must come to these very bytes
-// (Delta.java's head).
+// Every deflated entry is then deflated again by the deflater the app carries (dev.mbui.Delta's repack, JZlib, on this
+// machine's JVM), before zipalign (which pads only stored entries) and apksigner: a phone applying an update's delta
+// deflates the entries it made with that same code, and must come to these very bytes (Delta.java's head).
 //
 // Tools: $ANDROID_HOME's platforms/android-<compileSdk>/android.jar and the newest build-tools' aapt2, zipalign and
 // apksigner; java and javac (17 or newer); R8 from Google's Maven at r8_version; curl, unzip, zip and sha256sum (or
@@ -986,24 +985,15 @@ fn lib_dex(r8 : String, android_jar : String, min_api : String, jar : String, ot
 }
 
 ///|
-/// The app's Delta (mbui's dev.mbui.Delta, or invar's dev.invar.Delta: the same deflater, for an app on invar's
-/// Android host) and JZlib, of the app's Java sources, compiled for this machine's JVM (the APK's repack): kept by
-/// their sources' hash; the classes' directory and Delta's class, ("", "") where the app has no Delta. Compiled on their
-/// own rather than taken from the dex step's javac: that step's classes are there only when its dex is not kept (and
-/// are built against android.jar), while these few files compile in a second, and their key is exactly what the
-/// repack's bytes depend on besides the APK.
-fn delta_classes(srcs : Array[String], work : String) -> (String, String) {
-  let deltas = srcs.filter(fn(p) {
-    p.has_suffix("/dev/mbui/Delta.java") || p.has_suffix("/dev/invar/Delta.java")
-  })
-  if deltas.length() == 0 {
-    return ("", "")
+/// dev.mbui.Delta and JZlib, of the app's Java sources, compiled for this machine's JVM (the APK's repack): kept by
+/// their sources' hash; "" where the app has no Delta. Compiled on their own rather than taken from the dex step's
+/// javac: that step's classes are there only when its dex is not kept (and are built against android.jar), while
+/// these few files compile in a second, and their key is exactly what the repack's bytes depend on besides the APK.
+fn delta_classes(srcs : Array[String], work : String) -> String {
+  let mine = srcs.filter(fn(p) { p.has_suffix("/dev/mbui/Delta.java") || p.contains("/com/jcraft/jzlib/") })
+  if !mine.iter().any(fn(p) { p.has_suffix("/dev/mbui/Delta.java") }) {
+    return ""
   }
-  if deltas.length() > 1 {
-    die("more than one Delta.java among the app's Java: " + deltas.join(", "))
-  }
-  let class = if deltas[0].has_suffix("/dev/invar/Delta.java") { "dev.invar.Delta" } else { "dev.mbui.Delta" }
-  let mine = [deltas[0]] + srcs.filter(fn(p) { p.contains("/com/jcraft/jzlib/") })
   let sums = sha256_files(mine)
   let key = mine.map(fn(p) { @sys.basename(p) + " " + sums.get(p).unwrap_or("") })
   key.sort_by(@rjson.str_cmp)
@@ -1021,7 +1011,7 @@ fn delta_classes(srcs : Array[String], work : String) -> (String, String) {
   } else {
     ignore(try_sh("touch " + q(d)))
   }
-  (d, class)
+  d
 }
 
 ///|
@@ -1531,10 +1521,10 @@ fn cmd_build(a : BuildArgs) -> Unit {
   }
   t = lap("packed", t)
   let to_align = match delta_classes(srcs, work) {
-    ("", _) => unsigned
-    (classes, delta) => {
+    "" => unsigned
+    classes => {
       let repacked = @sys.join(work, "repacked.apk")
-      ignore(sh("java -cp " + q(classes) + " " + delta + " repack " + q(unsigned) + " " + q(repacked), "repack"))
+      ignore(sh("java -cp " + q(classes) + " dev.mbui.Delta repack " + q(unsigned) + " " + q(repacked), "repack"))
       t = lap("repacked", t)
       repacked
     }
