@@ -760,9 +760,9 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
           }
         }
       }
-      // Accumulate CMFT v2 turn token usage & throttled preview draft for active channel sessions.
+      // Stream CMFT v2 throttled draft preview deltas for active channel sessions.
       if st.control_plane.active_turns.contains(actor_key) {
-        control_plane_on_cmft_runner_batch(st, actor_key, batch.lines, batch.events, host_shim::wall_ms())
+        control_plane_on_cmft_runner_batch(st, actor_key, batch.lines, host_shim::wall_ms())
       }
       // Pass `None` for outcome override so each `turnEnded` event in the batch preserves its own outcome!
       done(false, None)

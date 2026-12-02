@@ -14,7 +14,9 @@ import "station_whole"
 import "websocket"
 
 fn WholeDaemonRuntime::handle_proxy_role_done(self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, tok : builders_core::MuxToken, d : host_shim::ShellDone) -> Unit {
-  if st.managed_mcp.handle_role_done(tok, d, host_shim::now_ms()) {
+  let now_m = host_shim::now_ms()
+  if st.managed_mcp.handle_role_done(tok, d, now_m) {
+    control_plane_pump_pending_cmft_wakes(ctx, st, now_m)
     return
   }
   if st.secret_runs.handle_role_done(st.mcp_srv, st.mcp_cb, ctx.mux_role, tok, d, host_shim::now_ms(), host_shim::wall_ms()) {

@@ -80,52 +80,40 @@ test "control_plane: managed_mcp_servers preserved across config.json hot-reload
   cp_t_assert(base_codec::json_get(srvs, "local_tool").is_some(), "local server preserved after reload")
 }
 
-test "control_plane: CMFT v2 telemetry extraction (Claude/Codex/ACP) and draft throttling" {
-  let acc = CmftTelemetryAcc::new()
-  // Claude assistant line with tokens, cache_read/write, preview text, and tool_use
-  let claude_line = "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":1000,\"output_tokens\":250,\"cache_read_input_tokens\":500,\"cache_creation_input_tokens\":80},\"content\":[{\"type\":\"text\",\"text\":\"Investigating issue...\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"cft__im_api_send\"}]}}"
-  cmft_accumulate_telemetry_from_line(claude_line, acc)
-  cp_t_assert(acc.model == "claude-sonnet-4-5", "claude model")
-  cp_t_assert(acc.input_tokens == 1000L && acc.output_tokens == 250L, "claude io tokens")
-  cp_t_assert(acc.cache_read_tokens == 500L && acc.cache_write_tokens == 80L, "claude cache tokens")
-  cp_t_assert(acc.tool_calls == 1, "claude tool_calls")
-  cp_t_assert(acc.preview_delta == "Investigating issue...", "claude preview")
+test "control_plane: CMFT v2 preview extraction, usage delta, non-monotonic context_rev, SSRF origin lock, ownership & wake" {
+  // Pure preview text extraction (no duplicate token usage parsing!)
+  let claude_line = "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-sonnet-4-5\",\"content\":[{\"type\":\"text\",\"text\":\"Investigating issue...\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"cft__im_api_send\"}]}}"
+  cp_t_assert(cmft_extract_preview_from_line(claude_line) == "Investigating issue...", "claude preview")
+  let codex_line = "{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"th-1\",\"delta\":\"Running tests\"}}"
+  cp_t_assert(cmft_extract_preview_from_line(codex_line) == "Running tests", "codex preview")
+  let acp_line = "{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"Drafting reply\"}}}}"
+  cp_t_assert(cmft_extract_preview_from_line(acp_line) == "Drafting reply", "acp preview")
 
-  // Codex tokenUsage & delta line
-  let codex_acc = CmftTelemetryAcc::new()
-  cmft_accumulate_telemetry_from_line(
-    "{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"th-1\",\"delta\":\"Running tests\"}}",
-    codex_acc,
-  )
-  cmft_accumulate_telemetry_from_line(
-    "{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"th-1\",\"tokenUsage\":{\"last\":{\"input_tokens\":400,\"output_tokens\":90,\"cached_input_tokens\":120}}}}",
-    codex_acc,
-  )
-  cp_t_assert(codex_acc.input_tokens == 400L && codex_acc.output_tokens == 90L && codex_acc.cache_read_tokens == 120L, "codex tokens")
-  cp_t_assert(codex_acc.preview_delta == "Running tests", "codex preview")
+  // Usage delta clamping
+  cp_t_assert(cmft_clamp_delta(1500L, 1000L) == 500L, "positive delta")
+  cp_t_assert(cmft_clamp_delta(900L, 1000L) == 0L, "clamped negative delta")
 
-  // ACP session/update & answered event
-  let acp_acc = CmftTelemetryAcc::new()
-  cmft_accumulate_telemetry_from_line(
-    "{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"Drafting reply\"}}}}",
-    acp_acc,
-  )
-  cmft_accumulate_telemetry_from_line(
-    "{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"tool_call\",\"title\":\"search\"}}}",
-    acp_acc,
-  )
-  cmft_accumulate_telemetry_from_event(
-    cp_t_json("{\"type\":\"answered\",\"answer\":{\"usage\":{\"inputTokens\":300,\"outputTokens\":75,\"cachedReadTokens\":50}}}"),
-    acp_acc,
-  )
-  cp_t_assert(acp_acc.input_tokens == 300L && acp_acc.output_tokens == 75L && acp_acc.cache_read_tokens == 50L, "acp tokens")
-  cp_t_assert(acp_acc.tool_calls == 1 && acp_acc.preview_delta == "Drafting reply", "acp tool_calls + preview")
-
-  // Draft preview throttling (1000ms window)
+  // Draft preview throttling (last_sent_ms=0 emits immediately on first second!)
   cp_t_assert(!cmft_should_emit_draft_preview("", "", 0L, 1000L), "empty preview skipped")
+  cp_t_assert(cmft_should_emit_draft_preview("", "First chunk", 0L, 1050L), "first preview emitted immediately when last_sent_ms=0")
   cp_t_assert(!cmft_should_emit_draft_preview("abc", "abc", 1000L, 5000L), "unchanged preview skipped")
   cp_t_assert(!cmft_should_emit_draft_preview("a", "ab", 1000L, 1500L), "within throttle window skipped")
   cp_t_assert(cmft_should_emit_draft_preview("a", "ab", 1000L, 2000L), "past throttle window emitted")
+
+  // P0-1: Non-monotonic 48-bit SHA-256 `context_rev` digest matching
+  let (r1, i1, ch1) = cp_resolve_channel_instructions(None, 200000000000000L, "System v1")
+  cp_t_assert(r1 == 200000000000000L && i1 == "System v1" && ch1, "initial context_rev")
+  let (r2, i2, ch2) = cp_resolve_channel_instructions(Some((r1, i1)), 200000000000000L, "System v1")
+  cp_t_assert(!ch2 && i2 == "System v1", "same digest skips reopen")
+  // Smaller SHA-256 digest MUST still update and mark instr_changed=true!
+  let (r3, i3, ch3) = cp_resolve_channel_instructions(Some((r1, i1)), 42L, "System v2")
+  cp_t_assert(r3 == 42L && i3 == "System v2" && ch3, "smaller non-monotonic digest updates instructions")
+  // Empty incoming instructions NEVER clobber existing instructions
+  let (r4, i4, ch4) = cp_resolve_channel_instructions(Some((r3, i3)), 999L, "   ")
+  cp_t_assert(r4 == 42L && i4 == "System v2" && !ch4, "blank instructions ignored")
+  // rev=0 still detects changed body
+  let (_, i5, ch5) = cp_resolve_channel_instructions(Some((0L, "Old")), 0L, "New")
+  cp_t_assert(ch5 && i5 == "New", "rev=0 body diff updates")
 
   // Session meta merge preserves earlier fields while updating newer ones
   let merged = cp_t_json(cp_merge_session_meta_json(
@@ -135,10 +123,50 @@ test "control_plane: CMFT v2 telemetry extraction (Claude/Codex/ACP) and draft t
   cp_t_assert(station_common::json_str_field(merged, "project_id") == Some("p1"), "merged keeps project_id")
   cp_t_assert(station_common::json_str_field(merged, "conversation_id") == Some("conv-9"), "merged adds conversation_id")
 
-  // Transport-aware session_mcp policy: /v1/connect allows bearer, rejects station_ed25519
-  let ed_mcp = cp_t_json("{\"cft\":{\"type\":\"http\",\"url\":\"https://cue.example/mcp\",\"auth\":\"station_ed25519\",\"authScope\":\"comma-station-mcp-v1\",\"managed\":true}}")
-  let bearer_mcp = cp_t_json("{\"cft\":{\"type\":\"http\",\"url\":\"https://cue.example/mcp\",\"auth\":\"bearer\",\"headers\":{\"Authorization\":\"Bearer tok\"},\"managed\":true}}")
+  // P1-3: Strict origin parsing & SSRF prevention on `/v1/connect`
+  cp_t_assert(cp_url_origin_strict("https://Cue.Example:443/v1/mcp") == Some("https://cue.example"), "normalize https default port")
+  cp_t_assert(cp_url_origin_strict("http://127.0.0.1:80/mcp") == Some("http://127.0.0.1"), "normalize http default port")
+  cp_t_assert(cp_url_origin_strict("https://cue.example@evil.example/mcp").is_none(), "reject userinfo @ SSRF")
+  cp_t_assert(cp_url_origin_strict("https://cue.example\\@evil.example/mcp").is_none(), "reject backslash SSRF")
+  cp_t_assert(cp_url_origin_strict("file:///etc/passwd").is_none(), "reject non-http scheme")
+
+  let ed_mcp = cp_t_json("{\"cft\":{\"type\":\"http\",\"url\":\"https://cue.example/v1/comma/stations/mcp\",\"auth\":\"station_ed25519\",\"authScope\":\"comma-station-mcp-v1\",\"managed\":true}}")
+  let bearer_same = cp_t_json("{\"cft\":{\"type\":\"http\",\"url\":\"https://cue.example:443/v1/comma/stations/mcp\",\"auth\":\"bearer\",\"headers\":{\"Authorization\":\"Bearer tok\"},\"managed\":true}}")
+  let bearer_ssrf_meta = cp_t_json("{\"cft\":{\"type\":\"http\",\"url\":\"http://169.254.169.254/latest/meta-data\",\"auth\":\"bearer\",\"headers\":{\"Authorization\":\"Bearer tok\"},\"managed\":true}}")
+  let bearer_ssrf_loopback = cp_t_json("{\"cft\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:8080/admin\",\"auth\":\"bearer\",\"headers\":{\"Authorization\":\"Bearer tok\"},\"managed\":true}}")
+  let bearer_ssrf_other = cp_t_json("{\"cft\":{\"type\":\"http\",\"url\":\"https://evil.example/mcp\",\"auth\":\"bearer\",\"headers\":{\"Authorization\":\"Bearer tok\"},\"managed\":true}}")
   cp_t_assert(cp_check_session_mcp_for_transport(ed_mcp, "station").is_ok(), "station transport allows station_ed25519")
-  cp_t_assert(cp_check_session_mcp_for_transport(ed_mcp, "connect").is_err(), "connect transport must reject station_ed25519")
-  cp_t_assert(cp_check_session_mcp_for_transport(bearer_mcp, "connect").is_ok(), "connect transport allows bearer")
+  cp_t_assert(cp_check_session_mcp_for_transport(ed_mcp, "connect", allowed_origin=Some("https://cue.example")).is_err(), "connect transport must reject station_ed25519")
+  cp_t_assert(cp_check_session_mcp_for_transport(bearer_same, "connect", allowed_origin=None).is_err(), "connect without allowed_origin fails closed")
+  cp_t_assert(cp_check_session_mcp_for_transport(bearer_same, "connect", allowed_origin=Some("https://cue.example/api")).is_ok(), "connect same-origin bearer allowed")
+  cp_t_assert(cp_check_session_mcp_for_transport(bearer_ssrf_meta, "connect", allowed_origin=Some("https://cue.example")).is_err(), "connect rejects metadata SSRF")
+  cp_t_assert(cp_check_session_mcp_for_transport(bearer_ssrf_loopback, "connect", allowed_origin=Some("https://cue.example")).is_err(), "connect rejects loopback SSRF")
+  cp_t_assert(cp_check_session_mcp_for_transport(bearer_ssrf_other, "connect", allowed_origin=Some("https://cue.example")).is_err(), "connect rejects foreign origin")
+
+  // P1-4: Cross-transport / cross-connect / cross-workspace session ownership check
+  let existing_row = CloudChannelSessionRow::{
+    chat_key: "channel:c:c1:cmft:router:p1",
+    thread_key: "cmft:router:p1",
+    outbound_mode: "mcp_only",
+    context_rev: 1L,
+    system_instructions: "",
+    session_mcp_json: "{}",
+    meta_json: "{}",
+    transport: "connect",
+    connect_id: "c1",
+    updated_at: 1000L,
+  }
+  cp_t_assert(cp_check_channel_session_ownership(Some(existing_row), Some("ws-1"), "connect", "c1", "ws-1").is_ok(), "matching ownership allowed")
+  cp_t_assert(cp_check_channel_session_ownership(Some(existing_row), Some("ws-1"), "connect", "c2", "ws-1").is_err(), "cross-connect takeover refused")
+  cp_t_assert(cp_check_channel_session_ownership(Some(existing_row), Some("ws-1"), "station", "", "ws-1").is_err(), "cross-transport takeover refused")
+  cp_t_assert(cp_check_channel_session_ownership(Some(existing_row), Some("ws-1"), "connect", "c1", "ws-2").is_err(), "cross-workspace takeover refused")
+
+  // P2: Effort validation
+  cp_t_assert(cp_normalize_effort("HIGH") == Some("high"), "valid effort normalized")
+  cp_t_assert(cp_normalize_effort("bogus_effort").is_none(), "invalid effort ignored")
+
+  // P1-8: Pending wake readiness & fail-open deadline
+  cp_t_assert(!cp_should_fire_pending_wake(false, 2000L, 6000L), "unsettled before deadline waits")
+  cp_t_assert(cp_should_fire_pending_wake(true, 2000L, 6000L), "settled fires immediately")
+  cp_t_assert(cp_should_fire_pending_wake(false, 6000L, 6000L), "deadline fires fail-open")
 }

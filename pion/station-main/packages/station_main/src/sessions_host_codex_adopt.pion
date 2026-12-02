@@ -747,28 +747,6 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
                     None => ()
                   }
                 }
-                match base_codec::json_get(j, "params") {
-                  Some(pr) => {
-                    let th_id = station_common::json_str_field(pr, "threadId").unwrap_or("")
-                    if th_id.length() > 0 {
-                      match h.threads.get(th_id) {
-                        Some(entry) if station_connects::cloud_channel_thread_key(entry.actor_key).is_some() => {
-                          let acc = match self.codex_turn_telemetry.get(entry.actor_key) {
-                            Some(a) => a
-                            None => {
-                              let fresh = CmftTelemetryAcc::new()
-                              self.codex_turn_telemetry.set(entry.actor_key, fresh)
-                              fresh
-                            }
-                          }
-                          cmft_accumulate_telemetry_from_line(trimmed, acc)
-                        }
-                        _ => ()
-                      }
-                    }
-                  }
-                  None => ()
-                }
               }
             }
           }

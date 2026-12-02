@@ -1556,6 +1556,16 @@ pub fn ConnectsOsRuntime::register_comma(
   self.statuses.set(connect_id, station_connects::ConnectStatus::Disabled)
 }
 
+pub fn ConnectsOsRuntime::comma_server_url(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+) -> Option[String] {
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Comma(c)) if c.server.trim().length() > 0 => Some(c.server.trim())
+    _ => None
+  }
+}
+
 /// Looks up Comma-managed memory for a Comma Task session key (`<connect>:TASK:<threadTs>` or `<connect>:TASK/<threadTs>`).
 pub fn ConnectsOsRuntime::comma_task_memory(
   self : ConnectsOsRuntime,

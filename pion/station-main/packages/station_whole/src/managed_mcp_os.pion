@@ -1988,14 +1988,36 @@ pub fn ManagedMcpRuntime::exposed_tool_decls(self : ManagedMcpRuntime) -> Array[
   out
 }
 
+/// Returns all MCP server names mounted strictly for `session_key` (including servers still
+/// connecting or returning 0 tools) so same-named global servers (e.g. L4ES global `"cft"`)
+/// are completely shadowed and NEVER leak extra tools into that session.
+fn ManagedMcpRuntime::session_shadowed_server_names(
+  self : ManagedMcpRuntime,
+  session_key : String,
+) -> Map[String, Bool] {
+  let shadowed : Map[String, Bool] = Map::new()
+  let sk = session_key.trim()
+  if sk.length() == 0 { return shadowed }
+  let keys = self.servers.keys()
+  for i in 0..<keys.length() {
+    match self.servers.get(keys[i]) {
+      Some(s) if s.session_key == Some(sk) => shadowed.set(s.name, true)
+      _ => ()
+    }
+  }
+  shadowed
+}
+
 /// Exposed `ToolDecl`s visible strictly to `session_key` (that session's own session-scoped MCP
-/// servers + global managed MCP servers; NEVER includes any other session's MCP servers).
+/// servers + global managed MCP servers whose server name is NOT shadowed by `session_key`;
+/// NEVER includes any other session's MCP servers).
 pub fn ManagedMcpRuntime::exposed_tool_decls_for_session(
   self : ManagedMcpRuntime,
   session_key : String,
 ) -> Array[station_tools::ToolDecl] {
   let out : Array[station_tools::ToolDecl] = []
   let seen : Map[String, Bool] = Map::new()
+  let shadowed = self.session_shadowed_server_names(session_key)
   match self.session_exposed.get(session_key) {
     Some(slist) => {
       for i in 0..<slist.length() {
@@ -2007,7 +2029,9 @@ pub fn ManagedMcpRuntime::exposed_tool_decls_for_session(
     None => ()
   }
   for i in 0..<self.exposed.length() {
-    let d = self.exposed[i].decl
+    let item = self.exposed[i]
+    if shadowed.contains(item.server) { continue }
+    let d = item.decl
     if !seen.contains(d.name) {
       out.push(d)
     }
@@ -2025,6 +2049,7 @@ pub fn ManagedMcpRuntime::lookup_exposed_tool(self : ManagedMcpRuntime, exported
 }
 
 /// Look up an exposed tool visible to `session_key`: returns `(server_store_key, original_name, is_session_scoped)`.
+/// Global servers whose server name is shadowed by `session_key` are invisible and uncallable.
 pub fn ManagedMcpRuntime::lookup_exposed_tool_for_session(
   self : ManagedMcpRuntime,
   session_key : String,
@@ -2040,9 +2065,12 @@ pub fn ManagedMcpRuntime::lookup_exposed_tool_for_session(
     }
     None => ()
   }
+  let shadowed = self.session_shadowed_server_names(session_key)
   for i in 0..<self.exposed.length() {
-    if self.exposed[i].exported_name == exported_name {
-      return Some((self.exposed[i].server_key, self.exposed[i].original_name, false))
+    let item = self.exposed[i]
+    if shadowed.contains(item.server) { continue }
+    if item.exported_name == exported_name {
+      return Some((item.server_key, item.original_name, false))
     }
   }
   None
@@ -2072,7 +2100,15 @@ pub fn ManagedMcpRuntime::lookup_exposed_decl_for_session(
     }
     None => ()
   }
-  self.lookup_exposed_decl(exported_name)
+  let shadowed = self.session_shadowed_server_names(session_key)
+  for i in 0..<self.exposed.length() {
+    let item = self.exposed[i]
+    if shadowed.contains(item.server) { continue }
+    if item.exported_name == exported_name {
+      return Some(item.decl)
+    }
+  }
+  None
 }
 
 /// Start an asynchronous `tools/call` to a ready managed MCP server (strictly scoped to `session_key` when given).
@@ -2940,6 +2976,29 @@ pub fn ManagedMcpRuntime::shutdown(self : ManagedMcpRuntime, now_ms : Int64) -> 
   self.server_by_ev.clear()
   self.exposed = []
   self.session_exposed.clear()
+}
+
+/// Returns `true` when every enabled session-scoped MCP server for `session_key` has finished
+/// its initial handshake (either `ready` or terminal `failed`/`reconnecting`/`disabled`), so
+/// waking the session actor will see the full tool catalog (or fail open without deadlocking).
+pub fn ManagedMcpRuntime::session_servers_settled(
+  self : ManagedMcpRuntime,
+  session_key : String,
+) -> Bool {
+  let sk = session_key.trim()
+  if sk.length() == 0 { return true }
+  let keys = self.servers.keys()
+  for i in 0..<keys.length() {
+    match self.servers.get(keys[i]) {
+      Some(s) if s.session_key == Some(sk) && s.cfg.enabled => {
+        if s.status == "connecting" || s.status == "stopped" {
+          return false
+        }
+      }
+      _ => ()
+    }
+  }
+  true
 }
 
 /// Drain pending stdio process kills and in-flight HTTP `DELETE` cleanups up to `max_ms`,
