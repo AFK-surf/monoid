@@ -428,6 +428,16 @@ export class Links {
     return this.#links.get(address)?.state.state !== "offline";
   }
 
+  /// Whether the station is taken for down now: found offline, connecting after being offline, or disconnected while
+  /// updating (matching views.ts `down`).
+  down(address: string): boolean {
+    const link = this.#links.get(address);
+    if (!link) return false;
+    const state = link.state.state;
+    if (state !== "online" && link.state.cause === "updating") return true;
+    return state === "offline" || (state === "connecting" && link.state.last === "offline");
+  }
+
   /// Moves an offline link (not refused for a security mode) into connecting/retrying immediately so an urgent
   /// request made right after `client.wake` (such as `notice.bring`) is not skipped before `#follow` wakes.
   retryNow(address: string): void {
@@ -607,6 +617,7 @@ export class Links {
     this.#told.changed(address, "link");
     // Reached again: what was to go to it while it was not goes now.
     if (state === "online" && was !== "online") {
+      this.#core.composers?.stationBack(address);
       this.#core.viewCalls?.stationBack(address);
       this.#core.downloads?.stationBack(address);
       this.#core.fill?.stationBack(address);
