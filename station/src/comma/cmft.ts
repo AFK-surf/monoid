@@ -680,7 +680,8 @@ function clampDelta(end: number, start: number): number {
 
 export class CmftConnectRuntime {
   private readonly deps: CmftRuntimeDeps;
-  private tablesReady = false;
+  private tablesPresent = false;
+  private tablesMigrated = false;
   private closed = false;
   private turnSeq = 0;
   private readonly sessionServers = new Map<string, Map<string, SessionServerEntry>>();
@@ -789,7 +790,7 @@ export class CmftConnectRuntime {
   /// Lazily creates `cloud_channel_sessions` and `cloud_channel_inbound` (exact Pion schema).
   /// Must ONLY be called from top-level `dispatch()` outside any active store transaction.
   ensureTables(): void {
-    if (this.tablesReady) return;
+    if (this.tablesMigrated) return;
     const db = this.deps.store.db;
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -799,7 +800,8 @@ export class CmftConnectRuntime {
         db.exec("ALTER TABLE cloud_channel_sessions ADD COLUMN thread_key TEXT NOT NULL DEFAULT ''");
       }
       db.exec("COMMIT");
-      this.tablesReady = true;
+      this.tablesPresent = true;
+      this.tablesMigrated = true;
     } catch (error) {
       try {
         db.exec("ROLLBACK");
@@ -808,14 +810,15 @@ export class CmftConnectRuntime {
     }
   }
 
-  /// Read-only table presence check (safe inside `store.subscribe` listeners: never opens a write transaction).
+  /// Read-only table presence check (safe inside `store.subscribe` listeners: never opens a write transaction
+  /// and never marks migrations complete before `ensureTables()` runs).
   private hasTables(): boolean {
-    if (this.tablesReady) return true;
+    if (this.tablesPresent) return true;
     const row = this.deps.store.db
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cloud_channel_sessions' LIMIT 1")
       .get();
     if (row !== undefined) {
-      this.tablesReady = true;
+      this.tablesPresent = true;
       return true;
     }
     return false;
@@ -1132,18 +1135,17 @@ export class CmftConnectRuntime {
     if (normalized === null) return null;
     const rt = runtimeNamed(runtime);
     if (rt === null) return null;
-    const modelEffortsFn = (this.deps.hub.accounts as { modelEfforts?: Function } | undefined)?.modelEfforts;
-    if (typeof modelEffortsFn === "function") {
+    const accounts = this.deps.hub.accounts;
+    if (typeof accounts.modelEfforts === "function") {
       try {
         const home = this.deps.hub.workspaces()[0] ?? null;
-        const allowed = modelEffortsFn.call(
-          this.deps.hub.accounts,
+        const allowed = accounts.modelEfforts(
           rt,
           model,
           null,
-          (p: any) => p.enabled !== false && allowedIn(p, targetWs, home),
+          (p) => p.enabled !== false && allowedIn(p, targetWs, home),
         );
-        if (Array.isArray(allowed) && allowed.length > 0 && !allowed.includes(normalized)) {
+        if (allowed.length > 0 && !allowed.includes(normalized)) {
           return null;
         }
       } catch {}
@@ -1166,9 +1168,22 @@ export class CmftConnectRuntime {
     const existingN = this.deps.store.messageNumberAt(thread.id, msgId);
     if (existingN === null) return;
     if (!this.deps.store.deliveryPending(thread.id, existingN, chatKey)) return;
-    if (validatedMcp !== null && !this.sessionServers.has(chatKey)) {
+    const mounted = this.sessionServers.get(chatKey);
+    if (validatedMcp !== null && !mounted) {
       await this.syncSessionServers(chatKey, validatedMcp, CMFT_MCP_WAKE_TIMEOUT_MS);
+    } else if (mounted) {
+      const pending: Promise<void>[] = [];
+      for (const entry of mounted.values()) {
+        if (!entry.settled && entry.connectPromise) pending.push(entry.connectPromise);
+      }
+      if (pending.length > 0) {
+        await Promise.race([
+          Promise.all(pending),
+          wall.sleep(CMFT_MCP_WAKE_TIMEOUT_MS), // timer: wait for in-flight session_mcp handshake on replay
+        ]);
+      }
     }
+    if (!this.deps.store.deliveryPending(thread.id, existingN, chatKey)) return;
     this.deps.hub.deliver(thread.id, existingN, [chatKey], formattedText, {
       retryPending: true,
       workspace: targetWs || null,
