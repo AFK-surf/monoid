@@ -57,6 +57,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "chat.read" => return self.call_chat_read(req, id, call_name, params)
     _ => ()
   }
+  if is_lock_call_here(call_name) {
+    return self.call_lock(req, id, call_name, params)
+  }
   match self.call_station_op(id, call_name, params) {
     Some(answer) => return answer
     None => ()
