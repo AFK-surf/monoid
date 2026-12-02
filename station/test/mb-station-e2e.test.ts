@@ -15,7 +15,7 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { deflateSync } from "node:zlib";
-import { NO_STATION, mbStationBinary } from "./mb-harness.ts";
+import { NO_STATION, mbStationBinary, readerEnv } from "./mb-harness.ts";
 import { Store } from "../src/store/store.ts";
 
 const binary = mbStationBinary();
@@ -40,7 +40,7 @@ after(async () => {
 const controlPipe = (c: ChildProcess) => (c.stdio as readonly unknown[])[5] as import("node:net").Socket;
 
 /// An environment with no Node: an empty PATH of its own, HOME and TMPDIR as given.
-const noNode = (more: Record<string, string> = {}) => ({ PATH: fresh("path"), HOME: process.env.HOME ?? tmpdir(), TMPDIR: tmpdir(), ...more });
+const noNode = (more: Record<string, string> = {}) => ({ PATH: fresh("path"), HOME: process.env.HOME ?? tmpdir(), TMPDIR: tmpdir(), ...readerEnv(), ...more });
 
 /// The program run to its end.
 function run(args: string[], o: { env?: Record<string, string>; input?: string } = {}) {

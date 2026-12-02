@@ -1,5 +1,5 @@
-// The reads a device asks that the reader answers itself, not this process (stillfail-pion `--serve`,
-// `stillfail-pion`): the front hands it each request stream of a route given here (front.ts `route`, client/shell
+// The reads a device asks that the reader answers itself, not this process (stillfail-pion
+// `--serve`): the front hands it each request stream of a route given here (front.ts `route`, client/shell
 // `conn.hand`), and it answers as serve.ts and the admin API would, its read in its own snapshot of the database. What
 // only this process knows it is told: who each connection's member is, as serve.ts let them in (`viewer`, null once the
 // connection is gone or no longer let in), people's names, the words of each language and the floors. It tells this

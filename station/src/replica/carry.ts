@@ -9,7 +9,7 @@
 // Antigravity CLI conversation the CLI keeps in a profile's home there (`cliKept`): the station's transcript alone does
 // not take it up.
 //
-// The gathering, the placing and the preview are the reader's (`--builder replica-carry`, stillfail-pion's
+// The gathering, the placing and the preview are the reader's (`--builder replica-carry`,
 // stillfail-pion), a process of its own each, so none of their walking, hashing, git or linking is on the main
 // thread; a cancel ends it at once. The program is built for every system a station runs on: there is no gathering in
 // TypeScript to fall back to (the one it replaced, station/test/carry-reference.ts, is the tests' only, which the

@@ -1693,15 +1693,15 @@ export function refusedAgain(inner: Inner, ws: string): void {
 function refused(inner: Inner, ws: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown; why?: unknown }): CoreError | null {
   if (inner.provider.kind !== "stillfail") return null;
   const p = part(inner, ws);
-  // (waiting for the workspace's settings: nothing of its lock told, nothing this device could do there; its refusal
-  // stands as it is)
+  // (a `lock_station` refusal, which says `why`: waiting for the workspace's settings is noted; it tells nothing of the
+  // lock and nothing this device could ask there, so it stands as the station said it, whatever its `why`)
   const waitsThere = told?.why === "waiting";
   if (waitsThere !== p.waitingAt.has(station)) {
     if (waitsThere) p.waitingAt.add(station);
     else p.waitingAt.delete(station);
     touch(inner, ws);
   }
-  if (waitsThere) return null;
+  if (told !== undefined && Object.hasOwn(told, "why")) return null;
   heardRefused(inner, ws, told?.person, station);
   heardTail(inner, ws, told?.entries);
   heardOut(inner, ws, told?.out);

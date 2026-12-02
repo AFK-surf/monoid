@@ -201,12 +201,10 @@ on:
       - "station/test/mb-widget-sources.test.ts"
       - "station/test/memory-program.ts"
       - "station/test/pion-sqlite-tx-scanner.ts"
-      - "station/test/reader-config-select.test.ts"
       - "station/test/reader-contract-builders.test.ts"
       - "station/test/reader-contract-footprint.test.ts"
       - "station/test/reader-contract-memory.test.ts"
       - "station/test/reader-contract-packed.test.ts"
-      - "station/test/reader-contract-select.test.ts"
       - "station/test/reader-contract-stdio.test.ts"
       - "station/test/remote-windows-paths.test.ts"
       - "station/test/served-programs.test.ts"
@@ -1033,13 +1031,11 @@ jobs:
       # (the footprint tests mount a tmpfs in a user namespace, which Ubuntu 24.04's AppArmor keeps from a user's)
       - run: sudo -n sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 || true
 
-      - name: Run selector/config, footprint, memory, and packed gates
+      - name: Run footprint, memory, and packed gates
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
-
-          node --test station/test/reader-contract-select.test.ts station/test/reader-config-select.test.ts
 
           STILLFAIL_READER_CANDIDATE="$BIN_PION" node --test station/test/reader-contract-footprint.test.ts
           STILLFAIL_PION_READER="$BIN_PION" node --test station/test/mb-footprint.test.ts
@@ -1418,8 +1414,8 @@ jobs:
             run_tap_suite "Forced Pion suite: station/test/replica-transcript.test.ts" \
               env STILLFAIL_PION_READER="$BIN_PION" \
               node --test --test-reporter=tap station/test/replica-transcript.test.ts
-            run_tap_suite "Pion replica-chat through the reader selection: station/test/replica-chat-bounded.test.ts" \
-              env STILLFAIL_PION_READER="$CHAT_PION_WRAP" STILLFAIL_READER_REPLICA_CHAT=pion \
+            run_tap_suite "Pion replica-chat through the station's reader lookup: station/test/replica-chat-bounded.test.ts" \
+              env STILLFAIL_PION_READER="$CHAT_PION_WRAP" \
               node --test --test-reporter=tap station/test/replica-chat-bounded.test.ts
             CHAT_SPAWNS="$(grep -c -- '--builder replica-chat' "$CHAT_LOG" || true)"
             echo "replica-chat-bounded Pion replica-chat spawns: $CHAT_SPAWNS"

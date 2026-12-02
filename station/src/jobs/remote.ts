@@ -345,8 +345,8 @@ const REMOTE_SANDBOXES_TTL_MS = 30_000;
 const REMOTE_KEY = "#remote";
 
 /// The remote tasks (station_task: tasks of other stations here, this station's sessions' tasks there). What they are
-/// and do runs in the sessions' program (stillfail-pion,
-/// stillfail-pion), the pseudo-actor `#remote` of the program the jobs run in. This is what of them is the
+/// and do runs in the sessions' program (stillfail-pion
+/// `--sessions`), the pseudo-actor `#remote` of the program the jobs run in. This is what of them is the
 /// transport's and the machine's, which the program asks for (`asked`): the requests to and from the other stations and
 /// the bytes that go with them (a directory sync's packed requests, the program's), the folders
 /// macOS protects, the load, the cloud's state; and what the station's own parts read at once: a session's shared

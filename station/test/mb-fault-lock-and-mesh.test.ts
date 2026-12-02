@@ -28,7 +28,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { type Entry, bodyHash, endpointBytes, entryHash, signedBytes, wsTag } from "../../shared/lock.ts";
 import { loadMesh, type Connection, type Endpoint, type Stream as MeshStream } from "../src/mesh/native.ts";
 import { Reader } from "../src/mesh/wire.ts";
-import { NO_STATION, mbStationBinary } from "./mb-harness.ts";
+import { NO_STATION, mbStationBinary, readerEnv } from "./mb-harness.ts";
 import { GrantKey } from "./fake-control-plane.ts";
 
 const binary = mbStationBinary();
@@ -75,7 +75,7 @@ function toolsPath(): string {
   assert.equal(existsSync(join(dir, "node")), false);
   return dir;
 }
-const noNode = (more: Record<string, string> = {}) => ({ PATH: toolsPath(), HOME: process.env.HOME ?? tmpdir(), TMPDIR: tmpdir(), ...more });
+const noNode = (more: Record<string, string> = {}) => ({ PATH: toolsPath(), HOME: process.env.HOME ?? tmpdir(), TMPDIR: tmpdir(), ...readerEnv(), ...more });
 
 /// Looked at until `f` gives something (real processes: every 50 ms), failing with `what` after `ms`.
 async function given<T>(what: string, f: () => T | null | undefined | false | Promise<T | null | undefined | false>, ms = 20_000, detail: () => string = () => ""): Promise<T> {

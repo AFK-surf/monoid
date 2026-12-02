@@ -750,6 +750,17 @@ jobs:
           pnpm --dir cloud install --frozen-lockfile --prefer-offline > /dev/null
           pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline > /dev/null
 
+      # The launcher prebuilt for this commit's sources, else (a change to station/native/launcher, published only
+      # once it merges) built here as launcher-and-guards builds it: the gate's own resolve would need cargo-zigbuild.
+      - name: The launcher, prebuilt or built here
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! node scripts/native.ts fetch launcher > /dev/null; then
+            cargo build --manifest-path station/native/launcher/Cargo.toml
+            echo "STILLFAIL_LAUNCHER=$GITHUB_WORKSPACE/station/native/launcher/target/debug/stillfail-station" >> "$GITHUB_ENV"
+          fi
+
       - name: Run real-binary Pion station E2E gate
         env:
           GH_TOKEN: ${{ github.token }}

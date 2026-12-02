@@ -28,7 +28,7 @@ export const SETTLE_MS = 2_000;
 /// How often everything that ran is read anyway, for what no turn's end told.
 export const SAFETY_MS = 10 * 60_000;
 /// How far back the calls read before their time was kept are timed as the counter starts (stillfail-pion
-/// stillfail-pion): Profile overview's 输出速度 a week back, each point the day before it.
+/// `--builder usage-counter`): Profile overview's 输出速度 a week back, each point the day before it.
 export const TIMED_BACK_MS = 8 * 24 * 3_600_000;
 
 /// What the counter reads of the station's config: where its data is, and each profile's home (absolute).

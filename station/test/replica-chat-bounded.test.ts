@@ -16,20 +16,11 @@ import { HOME, ORIGIN, chat, dataDir } from "./replica-fakes.ts";
 import { pinnedPion } from "./pion-pinned.ts";
 
 const binary = pionBinary();
-/// Asked for Pion (`STILLFAIL_READER_REPLICA_CHAT` or `STILLFAIL_READER_ENGINE`), the readings go through the reader
-/// selection (no binary given), so they are the Pion program's; else the reader's.
-const viaSelection = (process.env.STILLFAIL_READER_REPLICA_CHAT ?? process.env.STILLFAIL_READER_ENGINE)?.trim() === "pion";
-const chosen = viaSelection ? undefined : binary ?? undefined;
-/// (each asks only for the program it reads with: Pion's alone where it is asked for, a one missing then too)
-const skip = viaSelection
-  ? pionBinary() === null
-    ? "Pion asked for, but no stillfail-pion is built here (STILLFAIL_PION_READER)"
-    : false
-  : binary === null
-    ? "stillfail-pion is not built here (pion/station/scripts/build.sh)"
-    : false;
+/// The readings go through the station's own lookup of its reader (no binary given), as a station reads.
+const chosen = undefined;
+const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
 // (a run given a Pion reader that is not there fails rather than skips: pion-pinned.ts)
-if (viaSelection && pionBinary() === null && pinnedPion() !== undefined) throw new Error(`STILLFAIL_PION_READER=${pinnedPion()} given but not there`);
+if (binary === null && pinnedPion() !== undefined) throw new Error(`STILLFAIL_PION_READER=${pinnedPion()} given but not there`);
 
 /// A station's copy of HOME written by the export, its generation's directory.
 async function copied(data: string, store: Store): Promise<string> {
@@ -147,7 +138,7 @@ test("20 large sessions exceeding --bytes are trimmed in priority order so total
   const dir = await copied(data, store);
   const work = join(data, "replica", "chat-read.db");
   const budget = 65536;
-  const bin = viaSelection ? pionBinary()! : binary!;
+  const bin = binary!;
   const out = execFileSync(
     bin,
     [
@@ -210,7 +201,7 @@ test("replica-chat bounds oversized head.name (65536 ASCII) and U+2028/U+2029 es
 
   const work = join(data, "replica", "chat-read.db");
   const budget = 65536;
-  const bin = viaSelection ? pionBinary()! : binary!;
+  const bin = binary!;
   const runRaw = (threadId: number) =>
     execFileSync(
       bin,

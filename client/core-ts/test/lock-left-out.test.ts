@@ -476,6 +476,18 @@ test("a station that waited for the root's log, then left this device out: nothi
   assert.equal(subs(after), "r1,r2,s1", "it reads the list");
 });
 
+// A station's `lock_station` refusal other than `waiting` (`pending`, `unpinned`, `home`, or one a newer station says)
+// tells nothing of the lock: it stands as the station said it (mesh-wire.ts `refusedFor` falls back to it), never taken
+// for a device to be confirmed, nor the station set aside until the lock moves on.
+test("a station's lock_station refusal other than waiting stands as it said, never asks this device to be confirmed", async () => {
+  const w = await setUp({ waiting: true });
+  for (const why of ["pending", "unpinned", "home", "newer"]) {
+    assert.equal(hooks.lockRefused?.(w.inner, "ws", w.A, null, { why }), null, `${why}: the station's own refusal stands`);
+    const v = await w.page();
+    assert.deepEqual([v.me.confirmed, v.me.waiting, v.me.pair ?? null], [false, false, null], `${why}: nothing to ask`);
+  }
+});
+
 /// What a web page nobody could approve says (the `lock` topic's `me.needsAppText`, and `lock.pair`'s refusal).
 const NEEDS_APP = "此 workspace 的安全模式要求每位成员至少有一台客户端。请安装桌面或手机客户端并登录，由管理员批准后，再用客户端批准此网页版";
 
