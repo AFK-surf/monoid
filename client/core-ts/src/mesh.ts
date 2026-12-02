@@ -1264,7 +1264,8 @@ export class Mesh {
   /// By address: wakes an idle `#steer` sleep immediately when the station becomes active or is dropped.
   readonly #steerWakes = new Map<string, Deferred.Deferred<void>>();
   /// By address: the latest dial round's per-route outcomes (`#dialAll`, `diag`).
-  readonly #diags = new Map<string, { at: number; attempts: DialAttempt[] }>();
+  readonly #diags = new Map<string, { seq: number; at: number; attempts: DialAttempt[] }>();
+  #diagSeq = 0;
   /// Persisted relay quality & per-station preferred relay profile (`RELAY_QUALITY_KEY`), cleared on network change.
   readonly #quality: RelayQualityState;
   #qualityChanged = false;
@@ -3333,9 +3334,17 @@ export class Mesh {
     return Effect.suspend(() => {
       if (control?.cancelled) return Effect.fail(unreached({ message: "dial cancelled" }));
       this.#exploredAt.set(addr, this.now());
-      const round = { at: this.now(), attempts: [] as DialAttempt[] };
-      this.#diags.set(addr, round);
+      // Keep the previous failed round visible while a retry is in flight so offline diagnostics do not flash back to
+      // the local-relay fallback on every retry; replace a previous succeeded round with the new empty round (keeping
+      // the newer `seq` watermark) so a fresh outage does not show "ok" and lagging attempts from that old round cannot
+      // re-insert it.
+      const round = { seq: ++this.#diagSeq, at: this.now(), attempts: [] as DialAttempt[] };
+      const prevDiag = this.#diags.get(addr);
+      if (prevDiag !== undefined && prevDiag.attempts.some((a) => a.outcome === "ok")) this.#diags.set(addr, round);
       const onDone = (attempt: DialAttempt) => {
+        const cur = this.#diags.get(addr);
+        if (cur === undefined || cur.seq < round.seq) this.#diags.set(addr, round);
+        else if (cur.seq > round.seq) return;
         if (round.attempts.length < 12) round.attempts.push(attempt);
       };
       // On the main endpoint, one connection: a path through every relay the station is on (the endpoint is home on
