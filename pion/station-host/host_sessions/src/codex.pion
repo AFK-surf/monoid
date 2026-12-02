@@ -222,7 +222,8 @@ fn codex_actor(w : World, account : AccountRunner, spec : station_drivers::Drive
     Ok(())
   })
   account.box.stop()
-  // (a renewal asked and never answered: said so, so that a lend waiting on it goes on)
+  // (a renewal asked and never answered: said so, so that a lend waiting on it goes on; none asked after this)
+  account.renew.close()
   for id in state.pending.keys() { match state.pending[id] { Renew => { if state.sessions.send(Request::Renewed(state.profile,"Codex app-server stopped")) { wake() } }; _ => () } }
   while true { match account.renew.try_recv() { Ok(Some(_)) => { if state.sessions.send(Request::Renewed(state.profile,"Codex app-server stopped")) { wake() } }; _ => break } }
   for key in state.turns.keys() { match state.turns.get(key) { Some(t) => codex_finish(state,t,Some("Codex app-server stopped")); None => () } }

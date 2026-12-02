@@ -36,8 +36,6 @@ test "protocol keeps delivery sequence precision and rejects a wrong query type"
   debug_assert(upkeep_routes_wire::SearchQuery::from_json("{\"query\":3}").is_err(),"query type")
 }
 
-extern "C" fn unlink(path : Ptr) -> Int
-
 test "file_size pre-stat reports regular file size and rejects symlinks/dirs" {
   let base = "/tmp/host-upkeep-fsize-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir")

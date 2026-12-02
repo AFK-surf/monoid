@@ -14,6 +14,8 @@ let NOT_FOR_IT : String = "that share is not for this station"
 let NOT_THERE : String = "that share is not for this station's workspaces"
 let STATIONS_UNKNOWN : String = "this station does not know its workspaces' stations yet"
 let NOT_SHARED : String = "this station does not share that"
+let HOST_DISABLED : String = "this profile is disabled on its host"
+let AUTO_UNKNOWN : String = "this station has not heard yet whether the asking one is on the workspace's whitelist"
 
 fn jget(j : base_codec::Json, k : String) -> base_codec::Json { base_codec::json_get(j,k).unwrap_or(base_codec::json_null()) }
 
@@ -36,7 +38,7 @@ fn machine_proxy(name : String) -> Bool {
 // nor this machine's proxy (index.ts `portable`).
 pub fn share_portable(p : base_codec::Json) -> base_codec::Json {
   let out : Array[(String,base_codec::Json)] = []
-  for k in ["name","runtime","access","env","model","models","backgroundOnMessage","fast","enabled","maxConcurrentSessions","newAccountProtection","directQuota"] {
+  for k in ["name","runtime","access","env","model","models","disabledModels","backgroundOnMessage","fast","enabled","maxConcurrentSessions","newAccountProtection","directQuota","priority"] {
     match base_codec::json_get(p,k) {
       None => ()
       Some(v) => {
@@ -53,10 +55,25 @@ pub fn share_portable(p : base_codec::Json) -> base_codec::Json {
     _ => ()
   }
   match base_codec::json_obj_get(out,"env") {
-    Some(Obj(e)) => { for k in keys_of(e) { if machine_proxy(k) { remove_key(e,k) } } }
+    Some(Obj(e)) => {
+      for k in keys_of(e) {
+        // (Copilot: any GitHub login, provider key or other account the session would take instead)
+        if machine_proxy(k) || (jstr(p,"runtime") == "copilot" && station_common::str_array_contains(COPILOT_SCRUBBED,ascii_upper(k))) { remove_key(e,k) }
+      }
+    }
     _ => ()
   }
   base_codec::json_obj(out)
+}
+
+// agents/copilot.ts SCRUBBED.
+let COPILOT_SCRUBBED : Array[String] = ["COPILOT_HOME","GITHUB_COPILOT_API_TOKEN","COPILOT_API_URL","COPILOT_GITHUB_TOKEN","GH_TOKEN","GITHUB_TOKEN","GH_ENTERPRISE_TOKEN","GITHUB_ENTERPRISE_TOKEN","COPILOT_PROVIDERS_CONFIG","COPILOT_PROVIDER_BASE_URL","COPILOT_PROVIDER_API_KEY","COPILOT_PROVIDER_TYPE","COPILOT_SDK_DEFAULT_CONNECTION","STILLFAIL_COPILOT_SDK","STILLFAIL_COPILOT_TOKEN"]
+
+fn ascii_upper(s : String) -> String {
+  let sb = StringBuilder()
+  let b = s.to_bytes()
+  for i in 0..<b.length() { let c = b[i].to_int(); sb.write_char((if c >= 97 && c <= 122 { c - 32 } else { c }).unsafe_to_char()) }
+  sb.to_string()
 }
 
 fn keys_of(fields : Array[(String,base_codec::Json)]) -> Array[String] {
@@ -161,15 +178,13 @@ fn profile_by_share(w : World, data : String, share : String, borrowed : Bool) -
   None
 }
 
-// config.json read, changed by `change` on its profiles, written whole for this user alone (index.ts `updateSoon`):
-// one writer at a time is the share actor's turn.
-fn update_profiles(w : World, data : String, change : (Array[base_codec::Json]) -> Array[base_codec::Json]) -> Result[Unit,String] {
-  let path = data + "/config.json"
-  let cfg = read_json(w,path)?
-  let fields = match cfg { Obj(f) => f; _ => return Err("invalid station configuration") }
-  let list = match base_codec::json_obj_get(fields,"profiles") { Some(Arr(a)) => a; _ => [] }
-  base_codec::json_obj_set(fields,"profiles",base_codec::json_arr(change(list)))
-  write_private(path,base_codec::json_stringify(base_codec::json_obj(fields)) + "\n")
+// config.json's profiles changed by `change` (config.pion: one writer at a time).
+fn update_profiles(w : World, data : String, change : (Array[base_codec::Json]) -> Result[Array[base_codec::Json],String]) -> Result[Unit,String] {
+  update_config(w,data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
+    let list = match base_codec::json_obj_get(fields,"profiles") { Some(Arr(a)) => a; _ => [] }
+    base_codec::json_obj_set(fields,"profiles",base_codec::json_arr(change(list)?))
+    Ok(true)
+  })
 }
 
 // ── state.json ──
@@ -177,6 +192,8 @@ fn update_profiles(w : World, data : String, change : (Array[base_codec::Json]) 
 struct ShareState {
   hosted : Map[String,Array[(String,base_codec::Json)]]
   borrowed : Map[String,Array[(String,base_codec::Json)]]
+  // Whether each other station said it is on the workspace's whitelist (`share.autoChats`).
+  auto_peers : Map[String,Bool]
   // What it keeps of moves and hand-overs (`moved`, `taken`), kept as it came.
   rest : Array[(String,base_codec::Json)]
 }
@@ -193,7 +210,9 @@ fn load_state(w : World, data : String) -> ShareState {
   for k in ["moved","taken"] {
     match base_codec::json_get(j,k) { Some(Obj(f)) => rest.push((k,base_codec::json_obj(f))); _ => if k == "moved" { rest.push((k,base_codec::json_obj([]))) } }
   }
-  ShareState::{hosted:section(jget(j,"hosted")),borrowed:section(jget(j,"borrowed")),rest:rest}
+  let auto : Map[String,Bool] = Map::new()
+  for kv in obj_fields(jget(j,"autoPeers")) { let (k,v) = kv; match v { Bool(b) => auto.set(k,b); _ => () } }
+  ShareState::{hosted:section(jget(j,"hosted")),borrowed:section(jget(j,"borrowed")),auto_peers:auto,rest:rest}
 }
 
 fn sorted_section(m : Map[String,Array[(String,base_codec::Json)]]) -> base_codec::Json {
@@ -208,6 +227,13 @@ fn ShareState::save(self : ShareState, w : World, data : String) -> Result[Unit,
   if !fs_mkdir_p(w,data + "/share") { return Err("cannot create share directory") }
   let out : Array[(String,base_codec::Json)] = [("hosted",sorted_section(self.hosted)),("borrowed",sorted_section(self.borrowed))]
   for kv in self.rest { out.push(kv) }
+  if self.auto_peers.length() > 0 {
+    let keys = self.auto_peers.keys()
+    keys.sort()
+    let auto : Array[(String,base_codec::Json)] = []
+    for k in keys { auto.push((k,base_codec::json_bool(self.auto_peers[k]))) }
+    out.push(("autoPeers",base_codec::json_obj(auto)))
+  }
   write_private(data + "/share/state.json",base_codec::json_stringify(base_codec::json_obj(out)) + "\n")
 }
 

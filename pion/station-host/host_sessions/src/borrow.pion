@@ -29,11 +29,12 @@ fn Borrowing::new(share : Option[host_upkeep::ShareHandle]) -> Borrowing {
   b
 }
 
-// Whether profile `id` is a copy of another station's.
+// Whether profile `id` is a copy of another station's subscription, whose login its host lends each process (a copy
+// of a profile with a key runs on that key).
 fn borrowed_profile(w : World, data : String, id : String) -> Bool {
   match disk_json(w,data + "/config.json") {
     Ok(cfg) => match prop(cfg,"profiles") {
-      Arr(entries) => { for j in entries { if field(j,"id") == id { return prop(prop(j,"share"),"borrowed") is Bool(true) } }; false }
+      Arr(entries) => { for j in entries { if field(j,"id") == id { return prop(prop(j,"share"),"borrowed") is Bool(true) && field(prop(j,"access"),"kind") == "subscription" } }; false }
       _ => false
     }
     Err(_) => false
@@ -114,7 +115,8 @@ fn Borrowing::renewed(self : Borrowing, profile : String, why : String) -> Unit 
   match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Renewed(profile,why)) }; None => () }
 }
 
-// Whether a borrowed copy serves workspace `ws`: only those its host named (sessions/config.ts `allowedIn`).
+// Whether a borrowed copy serves workspace `ws`: only those its host named (sessions/config.ts `allowedIn`); one
+// whose host named none serves none here.
 fn borrowed_serves(w : World, data : String, id : String, ws : Option[String], home : Option[String]) -> Bool {
   let cfg = match disk_json(w,data + "/config.json") { Ok(c) => c; Err(_) => return true }
   let entries = match prop(cfg,"profiles") { Arr(e) => e; _ => return true }
@@ -125,9 +127,9 @@ fn borrowed_serves(w : World, data : String, id : String, ws : Option[String], h
     match prop(share,"workspaces") {
       Arr(_) => {
         let at = match ws { Some(v) => v; None => home.unwrap_or("") }
-        return at == "" || has_name(string_items(prop(share,"workspaces")),at)
+        return at != "" && has_name(string_items(prop(share,"workspaces")),at)
       }
-      _ => return true
+      _ => return false
     }
   }
   true

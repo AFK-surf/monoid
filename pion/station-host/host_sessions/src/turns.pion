@@ -190,6 +190,8 @@ fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     Ok(Some(r)) => r
     _ => return Err("no Claude conversation to compact")
   }
+  // (a borrowed login is lent first: asked now, compacted on the next press once it came)
+  if owner.borrow.waits(w,owner,text_column(row,"profile"),"claude") { return Err("the account's login is being lent by its station; compact again in a moment") }
   let id = new_id(w)
   let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",sql_db::row_val(row,"thread"))])
   e.store("startTurnFor",[base_codec::json_str(id),target,base_codec::json_str("compact"),by])?

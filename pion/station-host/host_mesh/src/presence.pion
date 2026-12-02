@@ -186,6 +186,7 @@ fn Plane::disconnect(self : Plane,code : Option[Int],why : String,now : Int64,se
   self.client.store.peers_current=false
   self.client.store.reached=false
   self.next=match phase { BackingOff(delay) => now+delay; _ => now+station_cloud::BACKOFF_MAX_MS }
+  self.rosters_changed()
 }
 
 fn Plane::send_next(self : Plane,id : Int) -> Unit {

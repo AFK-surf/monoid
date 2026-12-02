@@ -131,7 +131,18 @@ int upkeep_write_private(const char *path, const char *bytes, int length) {
 // `n` random bytes (at most 32) as lowercase hex into `out` (2n+1 bytes); 1 when done.
 int upkeep_random_hex(int n, char *out) {
     unsigned char bytes[32];
-    if (n < 1 || n > 32 || RAND_bytes(bytes, n) != 1) return 0;
+    if (n < 1 || n > 32) return 0;
+#ifdef __APPLE__
+    arc4random_buf(bytes, (size_t)n);
+#else
+    if (RAND_bytes(bytes, n) != 1) return 0;
+#endif
     for (int i = 0; i < n; ++i) snprintf(out + 2 * i, 3, "%02x", bytes[i]);
     return 1;
 }
+
+// config.json's writers in this process take turns (read, change, write whole): two at once lost one's change.
+#include <pthread.h>
+static pthread_mutex_t upkeep_config_mutex = PTHREAD_MUTEX_INITIALIZER;
+void upkeep_config_lock(void) { pthread_mutex_lock(&upkeep_config_mutex); }
+void upkeep_config_unlock(void) { pthread_mutex_unlock(&upkeep_config_mutex); }

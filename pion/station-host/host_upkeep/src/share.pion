@@ -47,9 +47,11 @@ struct Rosters {
 enum Asked {
   ToldRosters
   Tell(String,String,base_codec::Json)
-  Version(String,String)
-  Get(String,String)
-  LendUp(String,Bool,host_mesh::Reply)
+  // A copy's id, the host asked and the copy's generation then (`gens`).
+  Version(String,String,Int)
+  Get(String,String,Int)
+  // A lend for a process here: the profile, its host and share id when asked, whether the one before was refused.
+  LendUp(String,String,String,Bool,host_mesh::Reply)
 }
 
 struct Sharing {
@@ -68,6 +70,8 @@ struct Sharing {
   mut retry_ms : Int64
   // Copies asked of their host once this run and found as they are.
   checked : Map[String,Bool]
+  // Each copy's generation, raised whenever its host says something of it: an answer asked before is not placed.
+  gens : Map[String,Int]
   lending : Lending
   mut sessions : Option[(Channel[String],Int64)]
 }
@@ -80,7 +84,7 @@ fn said_lang(w : World, data : String, zh : String, en : String) -> String {
 
 pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox) -> ShareHandle {
   let h = ShareHandle::{input:Channel::new(256),peers:Channel::new(64),answers:Channel::new(128)}
-  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(w,data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),lending:Lending::new(),sessions:None}
+  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(w,data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),sessions:None}
   spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => { if !h.input.send(Peer(r)) { break } }; None => break } } })
   spawn(s,fn() -> Unit { while true { match h.answers.recv() { Some(r) => { if !h.input.send(Heard(r)) { break } }; None => break } } })
   spawn(s,fn() -> Unit { (move sharing).run(w,h) })
@@ -120,7 +124,7 @@ fn Sharing::run(self : Sharing, w : World, h : ShareHandle) -> Unit {
     if self.retry_at >= 0L && self.retry_at <= now { self.retry_at = -1L; self.pass(w) }
   }
   for pl in self.lending.waiting { pl.req.answer(Err("station stopping")) }
-  for token in self.asks.keys() { match self.asks[token] { LendUp(_,_,to) => to.tell(Err("station stopping")); _ => () } }
+  for token in self.asks.keys() { match self.asks[token] { LendUp(_,_,_,_,to) => to.tell(Err("station stopping")); _ => () } }
 }
 
 fn Sharing::delay(self : Sharing, now : Int64) -> Int64 {
@@ -176,6 +180,34 @@ fn Sharing::reach(self : Sharing, p : base_codec::Json, station : String) -> Opt
   }
 }
 
+// Whether a profile reaches `station` in workspace `ws`, the one its request was admitted in: both are in it, and the
+// profile serves it.
+fn Sharing::reach_in(self : Sharing, p : base_codec::Json, station : String, ws : String) -> Bool { reaches_in(self.rosters,p,station,ws) }
+
+fn reaches_in(rosters : Rosters, p : base_codec::Json, station : String, ws : String) -> Bool {
+  if ws == "" { return false }
+  match rosters.of.get(station) {
+    Some(wss) => station_common::str_array_contains(wss,ws) && share_allowed_in(p,ws,rosters.home)
+    None => false
+  }
+}
+
+// Who may use a shared profile now (index.ts `autoAllow`): one following the workspace's whitelist (`allowAuto`) this
+// station, each one that said it is on it, and those a move lent it to besides; another its `allow` (null: every one).
+fn Sharing::allow_now(self : Sharing, p : base_codec::Json) -> base_codec::Json { allow_for(p,self.rosters.station,self.state.auto_peers) }
+
+fn allow_for(p : base_codec::Json, me : String, auto_peers : Map[String,Bool]) -> base_codec::Json {
+  let share = jget(p,"share")
+  if !jtrue(share,"allowAuto") { return allow_of(jget(share,"allow")) }
+  let out : Array[String] = []
+  if me != "" { out.push(me) }
+  let peers = auto_peers.keys()
+  peers.sort()
+  for peer in peers { if auto_peers[peer] && !station_common::str_array_contains(out,peer) { out.push(peer) } }
+  for s in json_strings(jget(share,"allow")) { if !station_common::str_array_contains(out,s) { out.push(s) } }
+  station_common::json_str_arr(out)
+}
+
 fn Sharing::shared_in(self : Sharing, p : base_codec::Json) -> Array[String] {
   let out : Array[String] = []
   for ws in self.rosters.workspaces { if share_allowed_in(p,ws,self.rosters.home) { out.push(ws) } }
@@ -210,7 +242,7 @@ fn Sharing::sync_hosted(self : Sharing, w : World) -> Map[String,base_codec::Jso
   let mut dirty = false
   for id in own.keys() {
     let p = own[id]
-    let allow = allow_of(jget(jget(p,"share"),"allow"))
+    let allow = self.allow_now(p)
     let name = if jstr(p,"name") != "" { jstr(p,"name") } else { jstr(p,"id") }
     let hosted = match self.state.hosted.get(id) {
       Some(h) => h
@@ -250,7 +282,7 @@ fn Sharing::rosters_heard(self : Sharing, w : World, result : Result[host_mesh::
   for id in own.keys() {
     let p = own[id]
     let hosted = match self.state.hosted.get(id) { Some(h) => h; None => continue }
-    let allow = allow_of(jget(jget(p,"share"),"allow"))
+    let allow = self.allow_now(p)
     let version = version_of(hosted)
     let told = told_of(hosted)
     for peer in self.rosters.of.keys() {
@@ -287,15 +319,33 @@ fn Sharing::rosters_heard(self : Sharing, w : World, result : Result[host_mesh::
     let host = jstr(had,"host")
     if !self.rosters.of.contains(host) {
       io_eprintln(w,"share: the station a share was from left the workspace; its copy is taken away: " + id)
-      let _ = self.state.borrowed.remove(id)
-      self.drop_copy(w,id)
+      match self.forget_copy(w,id) { Err(e) => { self.pending = true; io_eprintln(w,"share: " + e) }; Ok(_) => () }
       continue
     }
     if !jtrue(had,"stale") && self.checked.contains(id) { continue }
+    let ws = match self.ask_in(w,id) { Some(ws) => ws; None => { self.pending = true; io_eprintln(w,"share: no workspace of this station's is its host's too: " + id); continue } }
+    let gen = self.gens.get(id).unwrap_or(0)
     self.outstanding += 1
-    if jtrue(had,"stale") { self.ask(host,None,share_request("share.get",id),Get(id,host)) } else { self.ask(host,None,share_request("share.version",id),Version(id,host)) }
+    if jtrue(had,"stale") { self.ask(host,Some(ws),share_request("share.get",id),Get(id,host,gen)) } else { self.ask(host,Some(ws),share_request("share.version",id),Version(id,host,gen)) }
   }
 }
+
+// The workspace a copy's host is asked in: the one it was told of the copy in, else one its copy serves; both stations
+// in it as the plane says (None: none known, the copy waits).
+fn Sharing::ask_in(self : Sharing, w : World, id : String) -> Option[String] {
+  let had = match self.state.borrowed.get(id) { Some(h) => base_codec::json_obj(h); None => return None }
+  let host = jstr(had,"host")
+  let theirs = match self.rosters.of.get(host) { Some(wss) => wss; None => return None }
+  let told = jstr(had,"workspace")
+  if told != "" && station_common::str_array_contains(theirs,told) { return Some(told) }
+  match profile_by_share(w,self.data,id,true) {
+    Some(p) => { for ws in json_strings(jget(jget(p,"share"),"workspaces")) { if station_common::str_array_contains(theirs,ws) { return Some(ws) } } }
+    None => ()
+  }
+  None
+}
+
+fn Sharing::bump(self : Sharing, id : String) -> Unit { self.gens.set(id,self.gens.get(id).unwrap_or(0) + 1) }
 
 fn gone_request(id : String) -> base_codec::Json {
   base_codec::json_obj([("method",base_codec::json_str("share.changed")),("id",base_codec::json_str(id)),("gone",base_codec::json_bool(true))])
@@ -307,7 +357,7 @@ fn share_request(method : String, id : String) -> base_codec::Json {
 
 fn Sharing::answered(self : Sharing, w : World, asked : Asked, result : Result[host_mesh::PeerAnswer,String]) -> Unit {
   match asked {
-    LendUp(id,rejected,to) => { self.lent_here(w,id,rejected,to,result); return }
+    LendUp(id,host,share,rejected,to) => { self.lent_here(w,id,host,share,rejected,to,result); return }
     ToldRosters => self.rosters_heard(w,result)
     Tell(id,peer,version) => match result {
       Ok(_) => match self.state.hosted.get(id) {
@@ -316,36 +366,51 @@ fn Sharing::answered(self : Sharing, w : World, asked : Asked, result : Result[h
       }
       Err(e) => { self.pending = true; io_eprintln(w,"share: a station could not be told of a share: " + id + " " + peer + ": " + e) }
     }
-    Version(id,host) => match result {
-      Ok(a) => {
+    Version(id,host,gen) => match result {
+      Ok(a) if self.current(id,host,gen) => {
         let now = a.json()
-        match self.state.borrowed.get(id) {
-          Some(had) => {
-            let moved = jstr(now,"moved")
-            if moved != "" { base_codec::json_obj_set(had,"host",base_codec::json_str(moved)); base_codec::json_obj_set(had,"stale",base_codec::json_bool(true)) }
-            if moved == "" && base_codec::json_eq(jget(now,"version"),jget(base_codec::json_obj(had),"version")) { self.checked.set(id,true) }
-            else { self.outstanding += 1; self.ask(jstr(base_codec::json_obj(had),"host"),None,share_request("share.get",id),Get(id,host)) }
+        let had = self.state.borrowed[id]
+        let moved = jstr(now,"moved")
+        // (its host's own word that it went to another station: asked there)
+        if moved != "" {
+          base_codec::json_obj_set(had,"host",base_codec::json_str(moved))
+          base_codec::json_obj_set(had,"stale",base_codec::json_bool(true))
+          self.bump(id)
+          self.pending = true
+        } else if base_codec::json_eq(jget(now,"version"),jget(base_codec::json_obj(had),"version")) {
+          self.checked.set(id,true)
+        } else {
+          match self.ask_in(w,id) {
+            Some(ws) => { self.outstanding += 1; self.ask(host,Some(ws),share_request("share.get",id),Get(id,host,gen)) }
+            None => self.pending = true
           }
-          None => ()
         }
       }
-      Err(e) => self.fetch_failed(w,id,host,e)
+      Ok(_) => ()
+      Err(e) => if self.current(id,host,gen) { self.fetch_failed(w,id,host,e) }
     }
-    Get(id,host) => match result {
-      Ok(a) => self.place(w,id,host,a.json())
-      Err(e) => self.fetch_failed(w,id,host,e)
+    Get(id,host,gen) => match result {
+      Ok(a) => if self.current(id,host,gen) { self.place(w,id,host,a.json()) }
+      Err(e) => if self.current(id,host,gen) { self.fetch_failed(w,id,host,e) }
     }
   }
   self.outstanding -= 1
   if self.outstanding <= 0 { self.pass_done(w) }
 }
 
+// Whether an answer about copy `id` is still about it as it is: same host, nothing heard of it since.
+fn Sharing::current(self : Sharing, id : String, host : String, gen : Int) -> Bool {
+  match self.state.borrowed.get(id) {
+    Some(had) => jstr(base_codec::json_obj(had),"host") == host && self.gens.get(id).unwrap_or(0) == gen
+    None => false
+  }
+}
+
 fn Sharing::fetch_failed(self : Sharing, w : World, id : String, host : String, e : String) -> Unit {
   // Its host's own word that the copy is not this station's: taken away; any other refusal is the host not answering.
   if e == NOT_FOR_IT {
     io_eprintln(w,"share: its host says a share is not this station's; its copy is taken away: " + id)
-    let _ = self.state.borrowed.remove(id)
-    self.drop_copy(w,id)
+    match self.forget_copy(w,id) { Err(e) => { self.pending = true; io_eprintln(w,"share: " + e) }; Ok(_) => () }
     return
   }
   self.pending = true
@@ -365,33 +430,16 @@ fn Sharing::pass_done(self : Sharing, w : World) -> Unit {
   if self.again { self.again = false; self.pass(w) }
 }
 
-// The copy's profile made or changed in config.json (index.ts `placeProfile`), its home made.
+// The copy's profile made or changed in config.json (index.ts `placeProfile`), its home made. Only a copy is ever
+// written over: a profile of this station's own never, by its id or its share's.
 fn Sharing::place(self : Sharing, w : World, id : String, host : String, got : base_codec::Json) -> Unit {
   let had = match self.state.borrowed.get(id) { Some(h) => h; None => return }
-  if jstr(base_codec::json_obj(had),"host") != host { return }
   let given = match jget(got,"profile") { Obj(f) => base_codec::json_obj(f); _ => { self.fetch_failed(w,id,host,"the host sent no profile"); return } }
   let homes : Array[String] = []
-  let result = update_profiles(w,self.data,fn(list : Array[base_codec::Json]) -> Array[base_codec::Json] {
-    let mut at = -1
-    for i in 0..<list.length() { if jstr(jget(list[i],"share"),"id") == id { at = i; break } }
-    let local = if at >= 0 { jstr(list[at],"id") } else { id }
-    let home = if at >= 0 && jstr(list[at],"home") != "" { jstr(list[at],"home") } else { "homes/" + id }
+  let result = update_profiles(w,self.data,fn(list : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
+    let (out,home) = copy_into(list,id,host,given,got)?
     homes.push(home)
-    let made = obj_fields(share_portable(given))
-    base_codec::json_obj_set(made,"id",base_codec::json_str(local))
-    base_codec::json_obj_set(made,"home",base_codec::json_str(home))
-    let share : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("borrowed",base_codec::json_bool(true)),("host",base_codec::json_str(host))]
-    match jget(given,"enabled") { Bool(false) => base_codec::json_obj_set(share,"hostOff",base_codec::json_bool(true)); _ => () }
-    if at >= 0 && jtrue(jget(list[at],"share"),"paused") {
-      base_codec::json_obj_set(share,"paused",base_codec::json_bool(true))
-      base_codec::json_obj_set(made,"enabled",base_codec::json_bool(false))
-    }
-    if jstr(got,"email") != "" { base_codec::json_obj_set(share,"email",base_codec::json_str(jstr(got,"email"))) }
-    match jget(got,"workspaces") { Arr(_) => base_codec::json_obj_set(share,"workspaces",station_common::json_str_arr(json_strings(jget(got,"workspaces")))); _ => () }
-    base_codec::json_obj_set(made,"share",base_codec::json_obj(share))
-    match base_codec::json_obj_get(made,"env") { Some(Obj(_)) => (); _ => base_codec::json_obj_set(made,"env",base_codec::json_obj([])) }
-    if at >= 0 { list[at] = base_codec::json_obj(made) } else { list.push(base_codec::json_obj(made)) }
-    list
+    Ok(out)
   })
   match result { Err(e) => { self.fetch_failed(w,id,host,e); return }; Ok(_) => () }
   for home in homes { let _ = fs_mkdir_p(w,if home.starts_with("/") { home } else { self.data + "/" + home }) }
@@ -402,14 +450,52 @@ fn Sharing::place(self : Sharing, w : World, id : String, host : String, got : b
   self.checked.set(id,true)
 }
 
-// A copy taken away: its profile out of config.json (its home kept, as index.ts `drop` keeps it).
-fn Sharing::drop_copy(self : Sharing, w : World, id : String) -> Unit {
-  let result = update_profiles(w,self.data,fn(list : Array[base_codec::Json]) -> Array[base_codec::Json] {
+// A copy taken away (index.ts `drop`): its profile out of config.json and its lent login out of its home, then
+// forgotten. Not forgotten when that cannot be written: done again on the next pass.
+fn Sharing::forget_copy(self : Sharing, w : World, id : String) -> Result[Unit,String] {
+  let homes : Array[String] = []
+  update_profiles(w,self.data,fn(list : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
     let out : Array[base_codec::Json] = []
-    for p in list { if !(jstr(jget(p,"share"),"id") == id && borrowed_profile(p)) { out.push(p) } }
-    out
-  })
-  match result { Err(e) => io_eprintln(w,"share: " + e); Ok(_) => () }
+    for p in list { if jstr(jget(p,"share"),"id") == id && borrowed_profile(p) { homes.push(home_of(self.data,p)) } else { out.push(p) } }
+    Ok(out)
+  })?
+  for home in homes { unlent(home) }
+  let _ = self.state.borrowed.remove(id)
+  let _ = self.checked.remove(id)
+  self.bump(id)
+  self.state.save(w,self.data)
 }
 
 fn num_or0(v : base_codec::Json) -> base_codec::Json { match v { Num(_,_) => v; _ => base_codec::json_int(0) } }
+
+// config.json's profiles with share `id`'s copy from `host` made or changed as `got` says, and its home: only a copy
+// is ever written over, a profile of this station's own never, by its id or its share's.
+fn copy_into(list : Array[base_codec::Json], id : String, host : String, given : base_codec::Json, got : base_codec::Json) -> Result[(Array[base_codec::Json],String),String] {
+  let mut at = -1
+  for i in 0..<list.length() {
+    let share = jget(list[i],"share")
+    if jstr(share,"id") != id { continue }
+    if !jtrue(share,"borrowed") { return Err("a profile of this station's has that share's id") }
+    at = i
+  }
+  let local = if at >= 0 { jstr(list[at],"id") } else { id }
+  if at < 0 { for p in list { if jstr(p,"id") == local { return Err("a profile of this station's has that id") } } }
+  let home = if at >= 0 && jstr(list[at],"home") != "" { jstr(list[at],"home") } else { "homes/" + id }
+  let made = obj_fields(share_portable(given))
+  base_codec::json_obj_set(made,"id",base_codec::json_str(local))
+  base_codec::json_obj_set(made,"home",base_codec::json_str(home))
+  let share : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("borrowed",base_codec::json_bool(true)),("host",base_codec::json_str(host))]
+  match jget(given,"enabled") { Bool(false) => base_codec::json_obj_set(share,"hostOff",base_codec::json_bool(true)); _ => () }
+  if at >= 0 && jtrue(jget(list[at],"share"),"paused") {
+    base_codec::json_obj_set(share,"paused",base_codec::json_bool(true))
+    base_codec::json_obj_set(made,"enabled",base_codec::json_bool(false))
+  }
+  if jstr(got,"email") != "" { base_codec::json_obj_set(share,"email",base_codec::json_str(jstr(got,"email"))) }
+  match jget(got,"workspaces") { Arr(_) => base_codec::json_obj_set(share,"workspaces",station_common::json_str_arr(json_strings(jget(got,"workspaces")))); _ => () }
+  base_codec::json_obj_set(made,"share",base_codec::json_obj(share))
+  match base_codec::json_obj_get(made,"env") { Some(Obj(_)) => (); _ => base_codec::json_obj_set(made,"env",base_codec::json_obj([])) }
+  let out : Array[base_codec::Json] = []
+  for i in 0..<list.length() { out.push(if i == at { base_codec::json_obj(made) } else { list[i] }) }
+  if at < 0 { out.push(base_codec::json_obj(made)) }
+  Ok((out,home))
+}

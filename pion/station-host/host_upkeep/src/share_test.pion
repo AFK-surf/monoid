@@ -39,3 +39,69 @@ test "a lent Codex login's time is JavaScript's ISO string and its token's expir
   debug_assert(jwt_expiry_ms("e30." + claims + ".s") == 1800000000000L,"expiry")
   debug_assert(jwt_expiry_ms("not a token") == 0L,"none")
 }
+
+fn rosters_of(station : String, home : String, peers : Array[(String,Array[String])]) -> Rosters {
+  let of : Map[String,Array[String]] = Map::new()
+  let wss : Array[String] = [home]
+  for kv in peers { let (id,ws) = kv; of.set(id,ws); for x in ws { if !wss.contains(x) { wss.push(x) } } }
+  Rosters::{known:true,station:station,home:home,removed:false,of:of,workspaces:wss}
+}
+
+test "a share is lent only in the workspace its request was admitted in, to a station it may reach there" {
+  let p = share_json("{\"id\":\"plus\",\"withheld\":[\"w2\"],\"share\":{\"id\":\"sh-0123456789\",\"allow\":null}}")
+  let r = rosters_of("me","w1",[("b",["w1","w2"]),("c",["w2"])])
+  let none : Map[String,Bool] = Map::new()
+  debug_assert(share_refused(p,r,none,"b","w1").is_none(),"b in the home workspace")
+  debug_assert(share_refused(p,r,none,"b","w2") == Some(NOT_THERE),"not in a workspace it is withheld from, though b is in w1 too")
+  debug_assert(share_refused(p,r,none,"c","w2") == Some(NOT_THERE),"c only where it is withheld")
+  debug_assert(share_refused(p,r,none,"b","") == Some(NOT_THERE),"no workspace said")
+  let unknown = Rosters::{..r,known:false}
+  debug_assert(share_refused(p,unknown,none,"b","w1") == Some(STATIONS_UNKNOWN),"stations not known")
+  let listed = share_json("{\"id\":\"plus\",\"share\":{\"id\":\"sh-0123456789\",\"allow\":[\"me\",\"c\"]}}")
+  debug_assert(share_refused(listed,r,none,"b","w1") == Some(NOT_FOR_IT),"left out by its list")
+}
+
+test "a share following the workspace's whitelist reaches only the stations that said they are on it" {
+  let p = share_json("{\"id\":\"plus\",\"share\":{\"id\":\"sh-0123456789\",\"allow\":null,\"allowAuto\":true}}")
+  let r = rosters_of("me","w1",[("b",["w1"]),("c",["w1"])])
+  let auto : Map[String,Bool] = Map::new()
+  debug_assert(share_refused(p,r,auto,"b","w1") == Some(AUTO_UNKNOWN),"not heard from: refused for now, never as not its")
+  auto.set("b",true)
+  auto.set("c",false)
+  debug_assert(share_refused(p,r,auto,"b","w1").is_none(),"on the whitelist")
+  debug_assert(share_refused(p,r,auto,"c","w1") == Some(NOT_FOR_IT),"said it is not")
+  debug_assert(base_codec::json_stringify(allow_for(p,"me",auto)) == "[\"me\",\"b\"]","the stations it makes")
+  let lent = share_json("{\"share\":{\"allowAuto\":true,\"allow\":[\"d\"]}}")
+  debug_assert(base_codec::json_stringify(allow_for(lent,"me",auto)) == "[\"me\",\"b\",\"d\"]","and one a move lent it to")
+}
+
+test "a copy is placed only over a copy, never over a profile of this station's own" {
+  let given = share_json("{\"name\":\"Plus\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}")
+  let got = share_json("{\"workspaces\":[\"w1\"],\"email\":\"lin@example.com\"}")
+  let own = share_json("{\"id\":\"sh-0123456789\",\"runtime\":\"claude\",\"home\":\"homes/mine\"}")
+  match copy_into([own],"sh-0123456789","host",given,got) { Err(e) => debug_assert(e == "a profile of this station's has that id",e); Ok(_) => panic("an own profile's id") }
+  let hosted = share_json("{\"id\":\"plus\",\"share\":{\"id\":\"sh-0123456789\"}}")
+  debug_assert(copy_into([hosted],"sh-0123456789","host",given,got).is_err(),"an own share's id")
+  match copy_into([],"sh-0123456789","host",given,got) {
+    Ok((list,home)) => {
+      debug_assert(home == "homes/sh-0123456789" && list.length() == 1,"made")
+      debug_assert(base_codec::json_stringify(jget(list[0],"share")) == "{\"id\":\"sh-0123456789\",\"borrowed\":true,\"host\":\"host\",\"email\":\"lin@example.com\",\"workspaces\":[\"w1\"]}",base_codec::json_stringify(jget(list[0],"share")))
+      match copy_into(list,"sh-0123456789","other",given,got) { Ok((again,_)) => debug_assert(again.length() == 1 && jstr(jget(again[0],"share"),"host") == "other","changed in place"); Err(e) => panic(e) }
+    }
+    Err(e) => panic(e)
+  }
+}
+
+test "only a copy's host says anything of it; the station it was handed to once that host said so" {
+  debug_assert(host_word("a","a","") == Ok(false),"its host")
+  debug_assert(host_word("a","b","").is_err(),"another station")
+  debug_assert(host_word("b","b","") == Ok(false),"the new host, once moved")
+  debug_assert(host_word("a","b","a") == Ok(true),"the new host's word before the old one's: a retry")
+}
+
+test "a Copilot profile goes without its GitHub login or provider keys" {
+  let p = share_json("{\"runtime\":\"copilot\",\"disabledModels\":[\"x\"],\"priority\":2,\"env\":{\"GH_TOKEN\":\"t\",\"copilot_provider_api_key\":\"k\",\"KEEP\":\"1\"}}")
+  debug_assert(base_codec::json_stringify(share_portable(p)) == "{\"runtime\":\"copilot\",\"env\":{\"KEEP\":\"1\"},\"disabledModels\":[\"x\"],\"priority\":2}",base_codec::json_stringify(share_portable(p)))
+  let other = share_json("{\"runtime\":\"claude\",\"env\":{\"GH_TOKEN\":\"t\"}}")
+  debug_assert(base_codec::json_stringify(share_portable(other)) == "{\"runtime\":\"claude\",\"env\":{\"GH_TOKEN\":\"t\"}}","others keep theirs")
+}
