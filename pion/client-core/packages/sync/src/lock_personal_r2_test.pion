@@ -410,6 +410,28 @@ test "personal lock R2: a lock let go of whose deletion did not go through is no
   lw_must(kept.length() == writes + 1 && kept[kept.length() - 1] == ("u-alice", 0), "the deletion written again")
 }
 
+test "personal lock R2: the cloud's word of the person's lock writes again a deletion that did not go through" {
+  let rt = effect::Runtime::new()
+  let pseed = lw_seed(306)
+  let h = PlHost::new(pseed)
+  h.id = Some(ed25519_key_id(pseed))
+  let kept : Array[(String, Int)] = []
+  let core = pl_core(rt, "pr-forget-notified", h, LwStation::new(rt), kept)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  core.set_lock_ask_person(fn(_r : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) })
+  pl_pin(core, [pl_genesis(pseed, None)])
+  core.lock_writes.personal.seen = [form_to_codec(pl_genesis(lw_seed(307), None))]
+  h.fail_keep = true
+  let _ = lw_call(core, 51, "lock.forgetOwn", "{\"workspace\":\"" + LW_WS + "\"}")
+  lw_must(pr_err_of(core, 51) == "storage", "its deletion refused")
+  h.fail_keep = false
+  let writes = kept.length()
+  core.on_cloud_event("u-alice", CloudEvent::Other("personal_lock", base_codec::json_obj([("head", base_codec::json_null())])))
+  lw_must(kept.length() == writes + 1 && kept[kept.length() - 1] == ("u-alice", 0), "the deletion written again")
+  lw_must(cloud.asked.length() == 0, "nothing read: none pinned")
+}
+
 test "personal lock R2: a failed row shows on the page and goes as it is read; one waiting from before holds the next act" {
   let rt = effect::Runtime::new()
   let pseed = lw_seed(298)

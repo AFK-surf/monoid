@@ -863,11 +863,17 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
   let full : Array[Option[protocol::CoreError]] = [None]
   let refused : Array[Option[protocol::CoreError]] = [None]
   let done = [false]
+  let others_timer : Array[Option[effect::Fiber[Unit]]] = [None]
   let finish = fn() -> Unit {
     if done[0] {
       return
     }
     done[0] = true
+    // (every one answered before OTHERS_MS ran out: its timer let go)
+    match others_timer[0] {
+      Some(f) => f.interrupt()
+      None => ()
+    }
     k(PersonalBrought::{ took: took[0], full: full[0], refused: refused[0] })
   }
   let waiting_others = [false]
@@ -877,7 +883,7 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
       return
     }
     waiting_others[0] = true
-    let _ = self.rt.fork_quiet_named("personal-bring-others", fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    others_timer[0] = Some(self.rt.fork_quiet_named("personal-bring-others", fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
       // timer: a deadline on the other stations once one answered (`OTHERS_MS`)
       effect::sleep_k(PERSONAL_OTHERS_MS, fn(ex : effect::Exit[Unit]) -> Unit {
         match ex {
@@ -886,7 +892,7 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
         }
         dk(effect::Exit::Succeeded(()))
       })
-    })
+    }))
   }
   let one = fn() -> Unit {
     left[0] -= 1

@@ -226,7 +226,12 @@ pub fn ClientCore::person_lock_root(self : ClientCore) -> String {
 /// is the head pinned already; else the cloud's chain read, one read at a time and once more for what came meanwhile.
 /// A device with none pinned takes nothing from the cloud here (it joins a lock face to face).
 pub fn ClientCore::personal_lock_notified(self : ClientCore, sub : String, head : base_codec::Json) -> Unit {
-  if sub.length() == 0 || sub != self.membership.effective_sub() || self.person_lock_entries.length() == 0 {
+  if sub.length() == 0 || sub != self.membership.effective_sub() {
+    return
+  }
+  // (none pinned: nothing to read; a lock let go of here whose deletion did not go through is written again)
+  if self.person_lock_entries.length() == 0 {
+    self.retry_person_write(sub)
     return
   }
   let root = self.person_lock_root()
