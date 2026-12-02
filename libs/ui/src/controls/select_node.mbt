@@ -43,19 +43,19 @@ pub fn select_node(
     },
     fn() { opener.open() },
     fn(b) {
-      let (x, y, w, h) = b.placed_window_now()
       let now = @signals.untracked(value)
       pick(
         @signals.untracked(label),
         @signals.untracked(options).map(fn(o) { choice(o.0, o.1) }),
         now,
         choose,
-        from=At(x, y, w, h),
+        from=Node(b),
       )
       opener.mark()
     },
     disabled~,
     fn(b, d) {
+      menu_drag_button(b, count=fn() { options().length() }, search=true, can=fn() { !d.disabled() }) |> ignore
       b
       .focus_ring_theme()
       .row(Is(true))

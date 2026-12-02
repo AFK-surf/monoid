@@ -67,9 +67,40 @@ fn EventsHub::shared_change(self : EventsHub, id : String, row : base_codec::Jso
   let _ = self.emit(if gone { "chat-shared-removed" } else { "chat-shared" }, data, EventTarget::with(sees_ws=Some(ws)), now, Some(key))
 }
 
+fn EventsHub::tell_shared_row(
+  self : EventsHub,
+  id : String,
+  row : base_codec::Json,
+  text : String,
+  previous : Option[String],
+  now : Int64,
+) -> Unit {
+  if previous == Some(text) { return }
+  if previous is Some(old) && base_codec::json_parse(old) is base_codec::JsonParseResult::Ok(old_row) &&
+  station_common::json_str_field(old_row, "ws") != station_common::json_str_field(row, "ws") {
+    self.shared_change(id, old_row, true, now)
+  }
+  self.shared_change(id, row, false, now)
+}
+
+pub fn EventsHub::letter_task_added(self : EventsHub, thread : Int64, now : Int64) -> Unit {
+  let known = match self.shared_rows { Some(rows) => rows, None => return }
+  let read = match self.shared_read { Some(f) => f, None => return }
+  if read(Some(thread)) is Some(base_codec::Json::Arr(rows)) {
+    for row in rows {
+      if station_common::json_str_field(row, "id") is Some(id) {
+        let text = base_codec::json_stringify(row)
+        let previous = known.get(id)
+        known.set(id, text)
+        self.tell_shared_row(id, row, text, previous, now)
+      }
+    }
+  }
+}
+
 fn EventsHub::refresh_shared(self : EventsHub, now~ : Int64) -> Unit {
   let read = match self.shared_read { Some(f) => f, None => return }
-  let rows = match read() {
+  let rows = match read(None) {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => {
       self.shared_initialized = false
@@ -90,12 +121,8 @@ fn EventsHub::refresh_shared(self : EventsHub, now~ : Int64) -> Unit {
     if station_common::json_str_field(row, "id") is Some(id) {
       let text = base_codec::json_stringify(row)
       next.set(id, text)
-      if previous is Some(before) && before.get(id) != Some(text) {
-        if before.get(id) is Some(old) && base_codec::json_parse(old) is base_codec::JsonParseResult::Ok(old_row) &&
-        station_common::json_str_field(old_row, "ws") != station_common::json_str_field(row, "ws") {
-          self.shared_change(id, old_row, true, now)
-        }
-        self.shared_change(id, row, false, now)
+      if previous is Some(before) {
+        self.tell_shared_row(id, row, text, before.get(id), now)
       }
     }
   }

@@ -52,7 +52,7 @@ import { type BoxCert, fromB64url } from "../vault/crypto.ts";
 import { type Checked, checkLock } from "../vault/lock-check.ts";
 import { Priority } from "../sync/scheduler.ts";
 import { ownBuild } from "../station/oldest.ts";
-import { Lock, approvedHere, asked, baseOf, beginsFor, beginsHere, bindsHere, leftAppsIn, leftIn, leftFirstIn, needsAppIn, deviceText, deviceVerifyCode, fold, held, inForceOf, live, lockSeen, movedHere, movedWorks, nameOf, offOwnLock, onBoundPerson, reboundIn, pairs, putOnBound, read, refusedAgain, safeMode, sayAdmit, signerKnown, signerLoading, signerOf, stateOf, stateWithOwn, unnote, view, withBound, notedRole, roleText } from "./lock.ts";
+import { type AdoptTargetHead, Lock, approvedHere, askPerson, asked, baseOf, beginsFor, beginsHere, bindsHere, commitAdoptedRoot, leftAppsIn, leftIn, leftFirstIn, needsAppIn, deviceText, deviceVerifyCode, fold, held, inForceOf, live, lockSeen, movedHere, movedRootHeads, movedWorks, nameOf, offOwnLock, onBoundPerson, reboundIn, pairs, putOnBound, read, refusedAgain, safeMode, sayAdmit, signerKnown, signerLoading, signerOf, stateOf, stateWithOwn, unnote, view, withBound, notedRole, roleText } from "./lock.ts";
 import type { Folded } from "../lock-moved.ts";
 import { BOX_KEY, type HandedVault, handoverForApproved, needsBoxForHandover, pairBoxCerts, previewHandoverVaults, takeHanded } from "./vault.ts";
 import type { Said } from "../lock-statements.ts";
@@ -159,7 +159,7 @@ export function credentialOf(token: string, keys: unknown, ws: string, device: s
 /// A place's `joins`: the lock there has not heard of this person (made a member since it was turned on); `moved`: its
 /// chain moved to its people's own logs, where a web page is let in by an entry of its person's own log (`movedPlace`);
 /// `admit`, there, someone's first device: who is said a member, with the log of their own its hello brought.
-type Asking = { personal?: { subs: string[]; key: string; later?: true }; boxCerts?: Record<string, BoxCert>; device: string; name: string; email: string; kind: "app" | "web"; label: string; build: string; signKey: string | null; code: string; at: number; until: number; places: { ws: string; sub: string; account: string; joins?: boolean; moved?: true; admit?: Admit }[]; hidden: boolean; away: Deferred.Deferred<void> };
+type Asking = { personal?: { subs: string[]; key: string; later?: true }; adoptRoot?: { ws: string; genesis: string; reqSub?: string; later?: true }; boxCerts?: Record<string, BoxCert>; device: string; name: string; email: string; kind: "app" | "web"; label: string; build: string; signKey: string | null; code: string; at: number; until: number; places: { ws: string; sub: string; account: string; joins?: boolean; moved?: true; admit?: Admit }[]; hidden: boolean; away: Deferred.Deferred<void> };
 
 const askings = new WeakMap<Inner, Map<string, Asking>>();
 const askingsOf = (inner: Inner) => {
@@ -653,13 +653,21 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
       };
     }
     asked ??= placesFor(inner, hello.value, peer, me);
-    const { places } = asked;
+    const hasAdoptRoot = get(hello.value, "adoptRoot") !== undefined;
+    if (hasAdoptRoot && loading !== null) yield* loading;
+    const adoptReq = hasAdoptRoot ? adoptRootAsked(inner, hello.value, me) : null;
+    if (hasAdoptRoot && adoptReq === null) {
+      return yield* d.send({ t: "no", error: "not_here", adoptRoot: true });
+    }
+    const places = adoptReq !== null
+      ? [adoptReq.place]
+      : asked.places;
     // Into the person's own lock, where this device is on it (it signs it in with its own key, the person asked): beside
     // the workspaces that let it in by their own entry where it asks into both (one code for all of it, `begin`), only
     // for the person those are asked for, so that one code never lets in two people's devices.
-    const rawPersonal = personalAsked(inner, hello.value);
+    const rawPersonal = adoptReq !== null ? null : personalAsked(inner, hello.value);
     const personal = rawPersonal === null ? null : asked.who === null ? rawPersonal : rawPersonal.subs.includes(asked.who.sub) ? { ...rawPersonal, subs: rawPersonal.subs.filter((s) => s === asked.who!.sub) } : null;
-    const who = asked.who ?? personal?.who ?? null;
+    const who = adoptReq?.who ?? asked.who ?? personal?.who ?? null;
     if ((places.length === 0 && personal === null) || who === null) {
       if (asked.off.length > 0) {
         // A verified member asking for approval while this device still caches `off` may mean safe mode was just
@@ -700,6 +708,7 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
       signKey: kind === "app" ? str(get(hello.value, "sign_key")) : null, code: pairCode((b) => inner.host.randomBytes(b)),
       at: Math.floor(inner.host.nowMs() / 1000), until: inner.host.nowMs() + PAIR_WAIT_MS, places, hidden: false, away: Deferred.makeUnsafe<void>(),
       ...(personal !== null ? { personal: { subs: personal.subs, key: personal.key, ...(personal.later ? { later: true as const } : {}) } } : {}),
+      ...(adoptReq !== null ? { adoptRoot: { ws: adoptReq.ws, genesis: adoptReq.genesis, later: true as const } } : {}),
       ...(boxCerts !== undefined ? { boxCerts } : {}),
     };
     all.set(peer, asking);
@@ -708,7 +717,7 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
     const session = pairSession(peer, me, where);
     yield* Effect.ensuring(
       Effect.gen(function* () {
-        yield* d.send({ t: "code", workspaces: where, ...(hasFallback ? { admitCheck: true } : {}) });
+        yield* d.send({ t: "code", workspaces: where, ...(hasFallback ? { admitCheck: true } : {}), ...(adoptReq !== null ? { adoptRoot: true } : {}) });
         let tries = 0;
         let expect: Uint8Array | null = null;
         const wrong = Effect.suspend(() => (tries >= PAIR_TRIES ? d.send({ t: "no", error: "tries" }) : d.send({ t: "wrong", left: PAIR_TRIES - tries })));
@@ -750,7 +759,11 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
               if (beat !== null) yield* Fiber.interrupt(beat);
               return yield* d.send({ t: "no", error: "denied" });
             }
-            const raw = yield* Effect.ensuring(approve(inner, asking), beat === null ? Effect.void : Fiber.interrupt(beat));
+            if (asking.adoptRoot?.later === true && !adoptRootLaterOf(inner, asking, m.later, me)) {
+              if (beat !== null) yield* Fiber.interrupt(beat);
+              return yield* d.send({ t: "no", error: "denied" });
+            }
+            const raw = yield* Effect.ensuring(approve(inner, asking, me), beat === null ? Effect.void : Fiber.interrupt(beat));
             const rawFailed = arr(raw.failed);
             // Nothing signed only because the person here did not get through the system's prompt (turned it down, or
             // the app not in front as it came up: a phone gone dark while the code was read off it): the code stays
@@ -831,6 +844,122 @@ function admitLaterOf(inner: Inner, a: Asking, later: unknown): boolean {
   return true;
 }
 
+const HEX64_ROOT = /^[0-9a-f]{64}$/;
+
+function wsRootHead(raw: unknown): AdoptTargetHead | null {
+  if (!isObject(raw)) return null;
+  const seq = raw.seq;
+  const hash = str(raw.hash);
+  const genesis = str(raw.genesis);
+  if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0 || hash === null || genesis === null || !HEX64_ROOT.test(hash) || !HEX64_ROOT.test(genesis)) return null;
+  const rawMoved = raw.movedRoots;
+  if (rawMoved !== undefined) {
+    if (!isObject(rawMoved)) return null;
+    const movedRoots: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawMoved)) {
+      if (!HEX64_ROOT.test(k) || typeof v !== "string" || !HEX64_ROOT.test(v)) return null;
+      movedRoots[k] = v;
+    }
+    return { seq, hash, genesis, movedRoots };
+  }
+  return { seq, hash, genesis };
+}
+
+/// Validates a pure zero-disclosure `adoptRoot` pairing hello on a trusted device (`me`): confirms this device holds an
+/// active station-confirmed workspace lock matching `genesis` and is an active authorized signing app device in `ws`.
+/// Root confirmation grants ZERO device admission, personal-lock membership, or vault handover (`ownRequest: false`,
+/// `willSign: false`); unadmitted devices proceed to standard `lock.pair` / `adb.personalJoin` after switching roots.
+function adoptRootAsked(
+  inner: Inner,
+  hello: J,
+  me: string,
+): { ws: string; genesis: string; account: string; moved: boolean; place: Asking["places"][number]; who: { sub: string; email: string; name: string } } | null {
+  const raw = get(hello, "adoptRoot");
+  const ws = str(get(raw, "ws"));
+  const genesis = str(get(raw, "genesis"));
+  if (ws === null || genesis === null || !HEX64_ROOT.test(genesis) || !inner.host.appKeys) return null;
+  const account = inner.workspaces.owner(ws);
+  const signer = signerOf(inner);
+  if (account === null || signer === null) return null;
+  const h = held(inner, ws);
+  if (!h?.head || h.cloudOnly === true || fold(h.entries).disabled || h.head.genesis !== genesis) return null;
+  const now = Math.floor(inner.host.nowMs() / 1000);
+  const isMoved = movedHere(inner, ws);
+  if (isMoved) {
+    const force = inForceOf(inner, ws);
+    if (force.said !== "on") return null;
+    const personal = inner.adb.personal();
+    const root = personal.root(account);
+    const key = personal.keyId(account);
+    const mine = force.f.devices.get(me);
+    if (
+      root === null
+      || personal.standing(account) !== "member"
+      || force.f.persons.get(account) !== root
+      || key === null
+      || mine === undefined
+      || mine.kind !== "app"
+      || mine.sub !== account
+      || personal.chain(account)?.devices.get(key)?.id !== me
+    ) return null;
+  } else {
+    let lock;
+    try {
+      lock = checkLock(h.entries, now);
+    } catch {
+      return null;
+    }
+    if (lock.disabled) return null;
+    const mine = lock.devices.get(me);
+    if (mine?.sign_key !== signer || !mine.own) return null;
+  }
+  return {
+    ws,
+    genesis,
+    account,
+    moved: isMoved,
+    place: { ws, sub: "", account, ...(isMoved ? { moved: true as const } : {}) },
+    who: { sub: "", email: "", name: "" },
+  };
+}
+
+/// Validates the post-PAKE `later` payload (`{ label, sub }`) on a pure root-confirmation exchange. `sub` is a
+/// requester-reported honest-client policy guard (not a cryptographic security boundary on the approver, since the
+/// approver writes nothing; the adversarial boundary is PAKE + `commitAdoptedRoot`'s verification against verified
+/// station/Cloud state) so an honest regular member's device declines confirming root replacement for another account
+/// even when all stations refuse the requester, while self / owner / admin proceed to biometric confirmation.
+function adoptRootLaterOf(inner: Inner, a: Asking, later: unknown, me: string): boolean {
+  if (a.adoptRoot === undefined || !isObject(later)) return false;
+  const reqSub = str(get(later, "sub"));
+  if (reqSub === null || reqSub === "") return false;
+  const label = str(get(later, "label"));
+  if (label !== null) a.label = label.slice(0, 120);
+  const { ws, genesis } = a.adoptRoot;
+  const account = a.places[0]?.account;
+  const signer = signerOf(inner);
+  const h = held(inner, ws);
+  if (!account || signer === null || !h?.head || h.cloudOnly === true || fold(h.entries).disabled || h.head.genesis !== genesis) return false;
+  const nowS = Math.floor(inner.host.nowMs() / 1000);
+  if (movedHere(inner, ws)) {
+    const force = inForceOf(inner, ws);
+    if (force.said !== "on") return false;
+    const myRole = force.f.members.get(account)?.role;
+    if (reqSub !== account && myRole !== "owner" && myRole !== "admin") return false;
+  } else {
+    try {
+      const lock = checkLock(h.entries, nowS);
+      const mine = lock.devices.get(me);
+      if (lock.disabled || mine?.sign_key !== signer || !mine.own) return false;
+      const myRole = lock.members.get(mine.sub);
+      if (reqSub !== mine.sub && myRole !== "owner" && myRole !== "admin") return false;
+    } catch {
+      return false;
+    }
+  }
+  a.adoptRoot = { ws, genesis, reqSub };
+  return true;
+}
+
 /// The roots of the person's own locks of `subs` held here (a lock begun as the code showed, `seedFor`, too): what the
 /// new device asking into them goes by where the approval does not reach it (`recoverJoined`). A root is no secret (the
 /// stations keep it, a workspace binds it), so it goes before the code is proved; the new device takes it only once
@@ -846,8 +975,67 @@ function rootsOf(inner: Inner, subs: readonly string[]): Record<string, string> 
 
 /// The new device signed in where it asked and this device approves it: an app as one that signs too, a web page for
 /// WEB_DEVICE_SECS; its person made a member first where the lock has not heard of them.
-function approve(inner: Inner, a: Asking): Effect.Effect<J> {
+function approve(inner: Inner, a: Asking, me?: string): Effect.Effect<J> {
   return Effect.gen(function* () {
+    // Pure workspace root confirmation (`lock.adoptNewRoot`): NEVER writes workspace locks, personal locks, or vault
+    // handovers — prompts the user once, re-verifies this device's active standing & `inForce.said === "on"`, and
+    // returns ONLY the PAKE-authenticated `wsRoots[ws]` commitment.
+    if (a.adoptRoot !== undefined) {
+      const adoptWs = a.adoptRoot.ws;
+      const adoptGen = a.adoptRoot.genesis;
+      const confirmed = yield* Effect.result(askPerson(inner, t("core-misc.lock.reason.adoptApprove", { name: deviceText(a) })));
+      if (confirmed._tag === "Failure") {
+        return { t: "approved", workspaces: [], failed: [{ ws: adoptWs, error: confirmed.failure.message, code: confirmed.failure.code }] };
+      }
+      const hNow = held(inner, adoptWs);
+      const nowS = Math.floor(inner.host.nowMs() / 1000);
+      const signerNow = signerOf(inner);
+      const accountNow = a.places[0]?.account;
+      const reqSub = a.adoptRoot.reqSub;
+      let validNow = Boolean(hNow?.head && hNow.cloudOnly !== true && !fold(hNow.entries).disabled && hNow.head.genesis === adoptGen && signerNow !== null && accountNow && reqSub);
+      let movedRoots: Record<string, string> | undefined;
+      if (validNow && movedHere(inner, adoptWs)) {
+        const forceNow = inForceOf(inner, adoptWs);
+        const personal = inner.adb.personal();
+        const myRoot = personal.root(accountNow!);
+        const myKey = personal.keyId(accountNow!);
+        const mineNow = me !== undefined ? live(forceNow.f.devices.get(me), nowS) : undefined;
+        const myRoleNow = forceNow.f.members.get(accountNow!)?.role;
+        if (
+          forceNow.said !== "on"
+          || myRoot === null
+          || personal.standing(accountNow!) !== "member"
+          || forceNow.f.persons.get(accountNow!) !== myRoot
+          || myKey === null
+          || mineNow === undefined
+          || mineNow.kind !== "app"
+          || mineNow.sub !== accountNow
+          || personal.chain(accountNow!)?.devices.get(myKey)?.id !== me
+          || (reqSub !== accountNow && myRoleNow !== "owner" && myRoleNow !== "admin")
+        ) {
+          validNow = false;
+        } else {
+          movedRoots = movedRootHeads(inner, adoptWs);
+          if (Object.keys(movedRoots).length === 0) validNow = false;
+        }
+      } else if (validNow && hNow?.head) {
+        try {
+          const lockNow = checkLock(hNow.entries, nowS);
+          const mineNow = me !== undefined ? lockNow.devices.get(me) : undefined;
+          const myRoleNow = mineNow ? lockNow.members.get(mineNow.sub) : undefined;
+          if (lockNow.disabled || mineNow?.sign_key !== signerNow || !mineNow.own || (reqSub !== mineNow.sub && myRoleNow !== "owner" && myRoleNow !== "admin")) validNow = false;
+        } catch {
+          validNow = false;
+        }
+      }
+      if (!validNow || !hNow?.head) {
+        return { t: "approved", workspaces: [], failed: [{ ws: adoptWs, error: t("core-misc.lock.changedMeanwhile", { what: t("core-misc.lock.reason.adoptNewRoot") }), code: "lock_refused" }] };
+      }
+      const wsRoots: Record<string, AdoptTargetHead> = {
+        [adoptWs]: movedRoots !== undefined ? { ...hNow.head, movedRoots } : hNow.head,
+      };
+      return { t: "approved", workspaces: [adoptWs], failed: [], wsRoots };
+    }
     const done: string[] = [];
     const failed: { ws: string; error: string; code: string }[] = [];
     // (its entry pending in a lock, no station of it up: the first such row, which the answer carries)
@@ -1053,7 +1241,7 @@ export type Met = { id: string; d: Duplex; workspaces: string[]; first?: string;
 /// `unverified`: the people whose devices it dials are several geneses' the stations keep, none pinned here, as the read
 /// before it began said (personal-lock.ts `approversUnverified`), those devices kept: what the try goes by to its end,
 /// whatever a later read says (`approvedNow`, `signedAnyway`, `personalPairState`, views/lock.ts lockView's `pair`).
-export type Trying = { elsewhere?: string; told?: readonly Device[]; unverified?: Map<string, readonly Device[]>; later?: J; state: "finding" | "code" | "checking" | "wrong" | "none" | "failed" | "done"; asking?: boolean; left?: number; error?: string; lost?: boolean; approvedIn?: string[]; workspaces: string[]; met: Map<string, Met>; run: number; approvers?: Map<string, string[]>; credentialErrors?: Map<string, string>; lockMoved?: (ws: string) => void; lockSigned?: (ws: string) => void; lockReading?: (ws: string) => void; searching?: boolean; lastEnds?: CoreError[]; offReread?: boolean; answering?: Map<string, Deferred.Deferred<void>> };
+export type Trying = { elsewhere?: string; adoptRoot?: { ws: string; expectedGenesis: string; oldGenesis: string; oldHash: string }; told?: readonly Device[]; unverified?: Map<string, readonly Device[]>; later?: J; state: "finding" | "code" | "checking" | "wrong" | "none" | "failed" | "done"; asking?: boolean; left?: number; error?: string; lost?: boolean; approvedIn?: string[]; workspaces: string[]; met: Map<string, Met>; run: number; approvers?: Map<string, string[]>; credentialErrors?: Map<string, string>; lockMoved?: (ws: string) => void; lockSigned?: (ws: string) => void; lockReading?: (ws: string) => void; searching?: boolean; lastEnds?: CoreError[]; offReread?: boolean; answering?: Map<string, Deferred.Deferred<void>> };
 
 const tryings = new WeakMap<Inner, Trying>();
 let runs = 0;
@@ -1689,11 +1877,12 @@ function dial(inner: Inner, y: Trying, id: string, relays: string[], hello: J): 
         yield* Effect.onError(d.send(hello), () => Effect.sync(() => d.close()));
         const answer = yield* Effect.orElseSucceed(Effect.timeoutOption(d.next(), PAIR_ANSWER_MS), () => null);
         const first = str(get(arr(get(hello, "fallbackWorkspaces"))[0], "ws"));
+        const wantsAdoptRoot = get(hello, "adoptRoot") !== undefined;
         // (no word from it, or this try over meanwhile, or another begun: nothing kept of it)
         if (answer === null || answer._tag === "None" || !looking(inner, y) || !isObject(answer.value) || answer.value.t !== "code") {
           // A device from before hellos whose personal part comes with the confirmation (`personalBegin`'s `elsewhere`)
           // reads such a hello as asking it nothing: it says so without `later`, and its person is to update it there.
-          if (answer !== null && answer._tag === "Some" && isObject(answer.value) && answer.value.t === "no" && answer.value.error === "not_here" && ((answer.value.later !== true && get(get(hello, "personal"), "later") === true) || (first !== null && answer.value.admitCheck !== true)) && looking(inner, y)) {
+          if (answer !== null && answer._tag === "Some" && isObject(answer.value) && answer.value.t === "no" && answer.value.error === "not_here" && ((answer.value.later !== true && get(get(hello, "personal"), "later") === true) || (first !== null && answer.value.admitCheck !== true) || (wantsAdoptRoot && answer.value.adoptRoot !== true)) && looking(inner, y)) {
             if (!(y.lastEnds ??= []).some((e) => e.code === "pair_old_app")) y.lastEnds.push(new CoreError("pair_old_app", "the trusted device's app is too old for this request"));
           }
           if (answer !== null && answer._tag === "Some" && isObject(answer.value) && answer.value.t === "no" && answer.value.error === "retry" && looking(inner, y)) {
@@ -1717,6 +1906,13 @@ function dial(inner: Inner, y: Trying, id: string, relays: string[], hello: J): 
           return true;
         }
         const wsList = arr(answer.value.workspaces).filter((w): w is string => typeof w === "string");
+        if (wantsAdoptRoot && (answer.value.adoptRoot !== true || wsList.length !== 1 || wsList[0] !== y.adoptRoot?.ws)) {
+          if (!(y.lastEnds ??= []).some((e) => e.code === "pair_old_app")) {
+            y.lastEnds.push(new CoreError("pair_old_app", "the trusted device's app is too old for this request"));
+          }
+          d.close();
+          return true;
+        }
         if (first !== null && (answer.value.admitCheck !== true || wsList.length !== 1 || wsList[0] !== first)) {
           if (answer.value.admitCheck !== true && !(y.lastEnds ??= []).some((e) => e.code === "pair_old_app")) {
             y.lastEnds.push(new CoreError("pair_old_app", "the trusted device's app is too old for this request"));
@@ -1834,7 +2030,7 @@ function prove(inner: Inner, typed: string): Effect.Effect<unknown, CoreError> {
         changed(inner, y);
       }
     };
-    const attempt = (m: Met) => Effect.result(tryOne(inner, m, base, code, proveUntil, onAsking, y.later));
+    const attempt = (m: Met) => Effect.result(tryOne(inner, m, base, code, proveUntil, onAsking, y.later, y.adoptRoot?.ws));
     const tryAll = (ms: Met[]) =>
       Effect.gen(function* () {
         const tried: (readonly [Met, Effect.Success<ReturnType<typeof attempt>>])[] = [];
@@ -1886,12 +2082,23 @@ function prove(inner: Inner, typed: string): Effect.Effect<unknown, CoreError> {
     // Not approved as far as this device heard, a trusted device having ended as the code was proved to it: it may have
     // signed it in all the same, its answer lost on the way back (its line gone, its app put away as it answered;
     // 2026-11-04 a phone signed a web page in and the page said the code was wrong). The locks as they are kept say.
-    if (approved === null && ends.length > 0) approved = yield* signedAnyway(inner, y, base, results);
+    if (approved === null && ends.length > 0 && y.adoptRoot === undefined) approved = yield* signedAnyway(inner, y, base, results);
     if (approved !== null) {
-      drop(y);
-      y.state = "done";
-      y.approvedIn = arr(get(approved, "workspaces")).filter((w): w is string => typeof w === "string");
-      yield* approvedNow(inner, y, approvedBy, y.approvedIn, get(approved, "chains"), get(approved, "vaults"));
+      const approvedWs = arr(get(approved, "workspaces")).filter((w): w is string => typeof w === "string");
+      const applied = yield* Effect.result(approvedNow(inner, y, approvedBy, approvedWs, get(approved, "chains"), get(approved, "vaults"), get(approved, "wsRoots")));
+      if (tryings.get(inner) === y) {
+        drop(y);
+        if (applied._tag === "Failure") {
+          y.state = "failed";
+          y.error = applied.failure.message;
+          changed(inner, y);
+          return yield* Effect.fail(applied.failure);
+        }
+        y.state = "done";
+        y.approvedIn = approvedWs;
+      } else if (applied._tag === "Failure") {
+        return yield* Effect.fail(applied.failure);
+      }
     } else if (checked.some((m) => y.met.get(m.id) === m)) {
       y.state = "wrong";
       y.left = left;
@@ -2010,9 +2217,37 @@ function signedAnyway(inner: Inner, y: Trying, base: string, results: readonly T
 /// `by`: the trusted device whose code was typed. A lock kept elsewhere that this try joins (`y.elsewhere`) is taken
 /// only with that device on it, and leaves the one pinned (personal-lock.ts `joined`'s `by`); any other person's lock
 /// brought is taken as before, never in place of the one this device is on.
-function approvedNow(inner: Inner, y: Trying, by: string | null, approvedIn: readonly string[], chains: unknown, vaults?: unknown): Effect.Effect<void, CoreError> {
+function approvedNow(inner: Inner, y: Trying, by: string | null, approvedIn: readonly string[], chains: unknown, vaults?: unknown, wsRoots?: unknown): Effect.Effect<void, CoreError> {
   return Effect.gen(function* () {
     const personal = inner.adb.personal();
+    if (y.adoptRoot !== undefined) {
+      // Pure workspace root confirmation: NEVER accepts `person:*` chains or vault handovers from the peer, so a
+      // workspace approver can never widen scope into the requester's personal lock or vaults.
+      const adoptWs = y.adoptRoot.ws;
+      const sub = inner.workspaces.owner(adoptWs);
+      const targetHead = wsRootHead(get(wsRoots, adoptWs));
+      if (
+        !approvedIn.includes(adoptWs)
+        || sub === null
+        || by === null
+        || targetHead === null
+        || targetHead.genesis !== y.adoptRoot.expectedGenesis
+      ) {
+        return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch"), 409));
+      }
+      yield* commitAdoptedRoot(
+        inner,
+        sub,
+        adoptWs,
+        y.adoptRoot.expectedGenesis,
+        y.adoptRoot.oldGenesis,
+        y.adoptRoot.oldHash,
+        by,
+        targetHead,
+        { isStillActive: () => tryings.get(inner) === y },
+      );
+      return;
+    }
     const subs = new Set(approvedIn.filter(isPerson).map((p) => p.slice("person:".length)));
     for (const sub of subs) {
       const chain = arr(get(chains, sub)) as Entry[];
@@ -2065,7 +2300,7 @@ function ended(answer: unknown): CoreError {
 /// person did not get through its prompt, the code still good there (`retry`): why, to say.
 /// `later`: what this device says of itself only to one that proved it knows the code, with the confirmation
 /// (`personalBegin`'s `elsewhere`).
-export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUntil = Infinity, onAsking?: () => void, later?: J): Effect.Effect<{ approved: J } | { left: number; retryError?: string }, CoreError> {
+export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUntil = Infinity, onAsking?: () => void, later?: J, adoptWs?: string): Effect.Effect<{ approved: J } | { left: number; retryError?: string }, CoreError> {
   return Effect.gen(function* () {
     const p = pakeStart(code, pairSession(base, m.id, m.workspaces), (b) => inner.host.randomBytes(b));
     // (no answer in time is taken as its end: `ended(null)`)
@@ -2092,6 +2327,11 @@ export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUn
         a = yield* Effect.map(Effect.timeoutOption(m.d.next(), Math.max(0, Math.min(PAIR_ASK_QUIET_MS, askedUntil - inner.host.nowMs()))), (o) => (o._tag === "Some" ? o.value : null)); // timer: a deadline
       }
       if (isObject(a) && a.t === "approved") {
+        if (adoptWs !== undefined) {
+          const workspaces = arr(a.workspaces);
+          if (!workspaces.includes(adoptWs)) return yield* Effect.fail(unsigned(a));
+          return { approved: a };
+        }
         if (m.first === undefined) return arr(a.workspaces).length > 0 ? { approved: a } : yield* Effect.fail(unsigned(a));
         const workspaces = arr(a.workspaces);
         if (!workspaces.includes(m.first)) return yield* Effect.fail(unsigned(a));
@@ -2223,6 +2463,47 @@ export const personalPairState = (inner: Inner, sub: string): J => {
   return { ...at, showing, ...(unverified && showing.length > 0 ? { unverifiedText: t("core-misc.personal.elsewhereUnverified") } : {}) };
 };
 
+/// Starts a pure zero-disclosure PAKE root-confirmation try (`lock.adoptNewRoot`) dialing candidate approvers on
+/// `expectedGenesis`. Sends ONLY `{ ws, genesis }` before PAKE and ONLY `{ label, sub }` after PAKE confirmation
+/// (zero credentials, keys, personal logs, or vault handovers); unadmitted devices use standard `lock.pair` /
+/// `adb.personalJoin` once the workspace pin switches to `expectedGenesis`.
+function beginAdoptRoot(inner: Inner, ws: string, expectedGenesis: string, oldGenesis: string, oldHash: string, approvers: string[]): Effect.Effect<unknown, CoreError> {
+  return Effect.gen(function* () {
+    yield* inner.mesh();
+    const sub = inner.workspaces.owner(ws);
+    if (sub === null) return yield* Effect.fail(CoreError.invalid("not a workspace of the signed-in accounts"));
+    const before = tryings.get(inner);
+    if (before) drop(before);
+    const y = trying(inner, [ws]);
+    y.adoptRoot = { ws, expectedGenesis, oldGenesis, oldHash };
+    y.approvers = new Map([[ws, approvers]]);
+    y.later = { label: prefs.deviceName(inner.data) ?? "", sub };
+    changed(inner, y);
+    const relays = [...new Set([...(inner.cloudSync.relays ?? []), ...inner.cloudSync.workspaceRelays(ws)])];
+    const hello: J = {
+      t: "hello",
+      v: 1,
+      workspaces: [],
+      adoptRoot: { ws, genesis: expectedGenesis },
+      kind: inner.host.appKeys ? "app" : "web",
+      build: ownBuild() || "0.1.0",
+      label: "",
+      sign_key: null,
+    };
+    y.searching = true;
+    inner.runner.fork(
+      Effect.gen(function* () {
+        yield* Effect.ensuring(
+          Effect.forEach(approvers, (id) => seek(inner, y, id, relays, hello), { concurrency: "unbounded", discard: true }),
+          Effect.sync(() => { y.searching = false; }),
+        );
+        finishLooking(inner, y);
+      }),
+    );
+    return null;
+  });
+}
+
 function cancel(inner: Inner): void {
   const y = tryings.get(inner);
   if (!y) return;
@@ -2256,4 +2537,6 @@ export function install(_inner: Inner): void {
     return Effect.succeed(null);
   };
   pairs.personalBegin = (inner, subs) => personalBegin(inner, subs);
+  pairs.beginAdoptRoot = (inner, ws, expectedGenesis, oldGenesis, oldHash, approvers) => beginAdoptRoot(inner, ws, expectedGenesis, oldGenesis, oldHash, approvers);
+  pairs.adoptingRoot = (inner, ws) => tryings.get(inner)?.adoptRoot?.ws === ws;
 }

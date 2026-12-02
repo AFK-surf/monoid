@@ -242,6 +242,12 @@ pub fn open_machine_sessions(core : Core, station : String, name : String) -> Un
               icon="folder",
             ),
           )
+          if chip.val is Some(b) {
+            @sf.menu_drag_button(b, search=true, count=fn() {
+              let (_, folders, own, _) = among.get()
+              1 + folders.length() + (if own > 0 { 1 } else { 0 })
+            }) |> ignore
+          }
         })
         |> ignore
         f.show(at_once=true, fn() { among.get().0.length() > 1 }, fn(seg) {

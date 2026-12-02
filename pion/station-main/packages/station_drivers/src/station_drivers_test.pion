@@ -1474,11 +1474,13 @@ test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal r
     Some(dir) => expect(station_common::str_contains(dir, "/run/agy-state/agy-"), "normal agy launch sets STILLFAIL_AGY_STATE_DIR")
     None => panic("normal agy launch must set STILLFAIL_AGY_STATE_DIR")
   }
+  expect(station_common::str_array_contains(spec_norm.args, "--dangerously-skip-permissions"), "normal agy launch passes --dangerously-skip-permissions")
   let opts_text = OpenOptions::{ ..opts_norm, text_only: true }
   let spec_text = match build_agy_launch(opts_text) {
     Ok(s) => s
     Err(e) => panic(e)
   }
+  expect(!station_common::str_array_contains(spec_text.args, "--dangerously-skip-permissions"), "text_only agy omits --dangerously-skip-permissions")
   expect(env_get(spec_text.env, "STILLFAIL_AGY_STATE_DIR").is_none(), "text_only agy omits STILLFAIL_AGY_STATE_DIR")
   expect(spec_text.mcp_config_json == Some("[]"), "text_only agy sends empty mcpServers")
   let opts_probe = OpenOptions::{ ..opts_norm, probe: true }

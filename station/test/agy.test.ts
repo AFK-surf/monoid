@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -2831,10 +2831,35 @@ test("Antigravity dispose waits for in-flight stateDir removal triggered by exit
   assert.equal(existsSync(stateDir), false, "dispose must await stateDir removal started by exited()");
 });
 
-test("Antigravity textOnly session omits mcpServers when mcpUrl is empty", async () => {
+test("Antigravity textOnly session isolates cwd, drops approvals, cancels permissions, skips transcript, and cleans up files on dispose", async () => {
   const { options, events, driver, dump } = setup();
   const s = await driver.open({ ...options, mcpUrl: "", mcpToken: "", textOnly: true }, (e) => events.push(e));
+  const started = JSON.parse(readFileSync(dump, "utf8").trim().split("\n")[0]!);
+  assert.deepEqual(started.args, ["acp", "--gemini-dir", geminiDir(options.profile.home), "--disable-telemetry"]);
+  assert.notEqual(started.cwd, options.cwd);
+  assert.equal(existsSync(started.cwd), true);
   const opened = rpc(dump).find((m) => m.method === "session/new").params;
   assert.deepEqual(opened.mcpServers, []);
+  assert.equal(realpathSync(opened.cwd), realpathSync(started.cwd));
+  await s.prompt("ask-permission");
+  await until(() => ended(events).length === 1);
+  const permReply = rpc(dump).find((m) => m.id === "perm-1");
+  assert.deepEqual(permReply?.result, { outcome: { outcome: "cancelled" } });
+  const id = s.id();
+  const transcriptFile = join(agyHome(options.profile.home), "sessions", `${id}.jsonl`);
+  assert.equal(existsSync(transcriptFile), false);
+  const cli = join(geminiDir(options.profile.home), "antigravity-cli");
+  const dbFile = join(cli, "conversations", `${id}.db`);
+  const annFile = join(cli, "annotations", `${id}.pbtxt`);
+  const brainDir = join(cli, "brain", id);
+  mkdirSync(join(cli, "annotations"), { recursive: true });
+  mkdirSync(brainDir, { recursive: true });
+  writeFileSync(annFile, "annotation");
+  writeFileSync(join(brainDir, "note.md"), "note");
+  assert.equal(existsSync(dbFile), true);
   await s.dispose();
+  assert.equal(existsSync(started.cwd), false);
+  assert.equal(existsSync(dbFile), false);
+  assert.equal(existsSync(annFile), false);
+  assert.equal(existsSync(brainDir), false);
 });

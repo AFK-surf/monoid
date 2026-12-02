@@ -282,6 +282,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   let lock_payloads : Array[base_codec::Json] = []
   let staged_job_ops : Array[StagedJobOp] = []
   let workload_flag : Array[Bool] = [false]
+  let memory_events : Array[(String, base_codec::Json)] = []
   let removed_peek_sessions : Array[String] = []
   let removed_peek_threads : Array[Int] = []
   let changed_peek_sessions : Array[String] = []
@@ -319,6 +320,10 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
           }
         }
         None => ()
+      }
+      if is_memory_event(ev.name) {
+        memory_events.push((ev.name, payload))
+        continue
       }
       match self.apply_one_sse_event(b, ev.name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -404,6 +409,10 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       if workload_flag[0] {
         let cb = self.on_workload_changed
         cb()
+      }
+      for i in 0..<memory_events.length() {
+        let cb = self.on_memory_event
+        cb(memory_events[i].0, memory_events[i].1)
       }
       self.read_overview_unread()
       if removed_peek_sessions.length() > 0 || removed_peek_threads.length() > 0 {

@@ -1,6 +1,7 @@
 // Chat view topics.
 
 import "base_codec"
+import "i18n"
 import "protocol"
 import "sql"
 import "store"
@@ -83,6 +84,11 @@ fn ClientCore::evaluate_chat_topic(self : ClientCore, id : Int64, topic : protoc
   if th_opt.is_none() && sess_opt.is_none() {
     return Some(protocol::CoreEvent::Waiting(id))
   }
+  // (a chat asked for here, `new:…`: what is known of it here till its station makes it, `#pendingChat`)
+  match (th_opt, sess_opt) {
+    (None, Some(key)) if key.starts_with("new:") => return self.evaluate_pending_chat_topic(id, topic, st, key)
+    _ => ()
+  }
   // Validate selector consistency (`thread` vs `session`) and resolve moved destination ONCE,
   // using that single target across gate checks and view projection!
   let (final_st, final_th, final_sess) = match self.resolve_consistent_chat_target(st, th_opt, sess_opt) {
@@ -128,6 +134,51 @@ fn ClientCore::evaluate_chat_topic(self : ClientCore, id : Int64, topic : protoc
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
+/// The `chat` topic of a chat asked for here (`views/views.ts` `#pendingChat`): what was sent to it waits in its
+/// outbox till its station makes it; once made, its station's chat under the key its station gave it, what waited
+/// already moved to that chat's outbox (`flush_pending_queue`) and so shown once. None asked for here by that key is
+/// `core-views.error.no_chat`.
+fn ClientCore::evaluate_pending_chat_topic(self : ClientCore, id : Int64, topic : protocol::Topic, st : String, key : String) -> Option[protocol::CoreEvent] {
+  if !self.can_read_station(st) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  // (one asked for on another station is no chat of this one's)
+  let op = match self.local_outbox.pending_of(key) {
+    Some(o) =>
+    if self.membership.canonicalize(o.station, fallback_ws=self.workspace) == self.membership.canonicalize(st, fallback_ws=self.workspace) {
+      o
+    } else {
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(self.lang, "core-views.error.no_chat") }))
+    }
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(self.lang, "core-views.error.no_chat") }))
+  }
+  let compact = match topic.param("compact") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+  match op.made {
+    Some((made_key, th)) => {
+      let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))]
+      if compact {
+        params.push(("compact", base_codec::json_bool(true)))
+      }
+      match self.evaluate_chat_topic(id, protocol::Topic::{ name: "chat", params }) {
+        Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
+        other => other
+      }
+    }
+    None => {
+      let confirm_key = "chats:" + st
+      if !self.can_read_station_key(st, confirm_key) {
+        self.ensure_confirmed_station_refresh(st, confirm_key, thread=None)
+        return Some(protocol::CoreEvent::Waiting(id))
+      }
+      let view = views::project_pending_chat(op.queue, op.failed, self.viewer_marks.me, self.rt.now(), compact=compact, utc_offset_min=self.utc_offset_min, lang=self.lang)
+      Some(protocol::CoreEvent::Value(id, view, None))
+    }
   }
 }
 

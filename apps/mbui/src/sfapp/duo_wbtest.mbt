@@ -49,7 +49,7 @@ test "an iPhone Duo on its side: the places and the chat's actions handed to the
   t.run_for(@ui.move_most_ms)
   t.assert_idle()
   let said = t.nav_said()
-  for id in ["place/chats", "place/files", "place/stations", "act/attention", "\"new\"", "page/chat/info", "page/chat/history"] {
+  for id in ["place/chats", "place/profiles", "place/stations", "place/files", "act/attention", "\"new\"", "page/chat/info", "page/chat/history"] {
     if !said.contains(id) {
       fail("the bars handed hold no \{id}: \{said}")
     }
@@ -501,10 +501,11 @@ test "an iPhone Duo: the bar's first three places a tab each, the rest the rows 
   // (the three fixed tabs, then the menu's: the tab the first of its rows till another is shown)
   assert_eq([0, 1, 2, 3].map(fn(i) { text(Some(tabs[i]), "id") }), [
     "place/chats",
-    "place/files",
+    "place/profiles",
     "place/stations",
     text(Some(rows[0]), "id"),
   ])
+  assert_eq(text(Some(rows[0]), "id"), "place/files")
   assert_eq(text(Some(more), "id"), text(Some(rows[0]), "id"))
   assert_eq(text(Some(more), "title"), text(Some(rows[0]), "title"))
   assert_true(rows.length() >= 2, msg=t.nav_said())
@@ -512,7 +513,7 @@ test "an iPhone Duo: the bar's first three places a tab each, the rest the rows 
     assert_true(text(Some(r), "id").has_prefix("place/"), msg=t.nav_said())
     assert_true(text(Some(r), "title") != "", msg=t.nav_said())
     // (no fixed tab's place among the rows; every row says whether a dot is beside it, and whether it is shown)
-    assert_false(["place/chats", "place/files", "place/stations"].contains(text(Some(r), "id")))
+    assert_false(["place/chats", "place/profiles", "place/stations"].contains(text(Some(r), "id")))
     assert_true(field(Some(r), "dot") is Some(True | False), msg=t.nav_said())
     assert_true(field(Some(r), "checked") is Some(False), msg=t.nav_said())
   }
@@ -525,10 +526,10 @@ test "an iPhone Duo: the bar's first three places a tab each, the rest the rows 
   assert_eq(selected(), last)
   assert_eq(rows.filter(fn(r) { field(Some(r), "checked") is Some(True) }).map(fn(r) { text(Some(r), "id") }), [last])
   // (a fixed tab chosen: the last tab still stands for the place shown from its menu last, no row ticked)
-  tap("place/files")
+  tap("place/profiles")
   let (_, more, rows) = native_tabs(t)
   assert_eq(text(Some(more), "id"), last)
-  assert_eq(selected(), "place/files")
+  assert_eq(selected(), "place/profiles")
   assert_eq(rows.filter(fn(r) { field(Some(r), "checked") is Some(True) }).length(), 0)
 }
 
@@ -1808,67 +1809,59 @@ test "an iPhone Duo on its side: 全屏 of a screen in the side panel fills the 
 }
 
 ///|
-test "an iPhone Duo: 下方栏 in the settings sets the places of the system's tabs, one bar, 侧边条 not offered" {
+test "an iPhone Duo: always uses the fixed default tabs + 4th-slot overflow menu, ignores saved barsBy/bars_picked, and offers neither 下方栏 nor 侧边条 in settings" {
   let t = native_chat(951.0, 669.0, true, side=84.0)
-  // (the tabs as before the bar is set: 对话, 文件, Station)
-  for id in ["place/chats", "place/files", "place/stations"] {
-    assert_true(t.nav_said().contains("\"id\":\"\{id}\""), msg="no \{id}: \{t.nav_said()}")
+  let check_default_tabs = fn() raise {
+    let (tabs, more, rows) = native_tabs(t)
+    assert_eq([0, 1, 2, 3].map(fn(i) { text(Some(tabs[i]), "id") }), [
+      "place/chats",
+      "place/profiles",
+      "place/stations",
+      "place/files",
+    ])
+    assert_eq(text(Some(more), "id"), "place/files")
+    assert_eq(rows.map(fn(r) { text(Some(r), "id") }), [
+      "place/files",
+      "place/remote",
+      "place/archive",
+      "place/usage",
+      "place/connects",
+    ])
   }
+  check_default_tabs()
+  // (a legacy saved 3-place custom bar in bars_picked or prefs.barsBy is ignored on Duo)
+  bars_picked.set(Some(([["chats", "stations", "profiles"]], 0)))
+  t.run_for(@ui.move_most_ms)
+  check_default_tabs()
+  // (settings sidebar offers neither 下方栏 nor 侧边条)
   t.post(@hostapi.system_channel, "{\"nav\":\"settings\"}")
   t.run_for(@ui.move_most_ms)
   assert_true(t.nav_said().contains("\"selected\":\"settings\""), msg="设置 not lit: \{t.nav_said()}")
-  // (此设备's 下方栏 in the sidebar; what the bar holds, the row's value, left out where the sidebar has not the room)
-  assert_true(t.find("下方栏") is Some(_), msg="no 下方栏 in the settings")
-  // (外观 with no 侧边条: the places are the tabs')
+  assert_true(t.find("下方栏") is None, msg="下方栏 still offered on iPhone Duo")
   @sfbase.open_page(Setting(@settings.Route::Appearance))
   t.run_for(@ui.move_most_ms)
   assert_true(app.nav.top() == Setting(@settings.Route::Appearance))
-  assert_true(t.find("自定义侧边条") is None, msg="侧边条 offered beside the system's tabs")
-  // (下方栏: the one bar's places and room for a fourth, no other bar to make)
-  // (its row past the sidebar's foot unscrolled: opened as the row opens it)
-  @sfbase.open_page(Setting(@settings.Route::BarSettings))
-  t.run_for(@ui.move_most_ms)
-  assert_true(app.nav.top() == Setting(@settings.Route::BarSettings), msg="下方栏 not opened")
-  // (the page brought over from beside the sidebar in use)
   guard covered(t, "收起侧边栏") is Some((px, _)) else { fail("the page beside the sidebar not to be brought over") }
   t.tap(px + 20.0, 400.0)
   t.run_for(@ui.move_most_ms)
-  for words in ["对话", "文件", "Station", "添加"] {
-    assert_true(t.find(words) is Some(_), msg="下方栏 shows no \{words}")
-  }
-  assert_true(t.find("新建栏") is None, msg="another bar offered")
-  assert_true(t.find("第 1 栏") is None, msg="the one bar named")
+  assert_true(t.find("自定义侧边条") is None, msg="侧边条 offered beside the system's tabs")
   assert_eq(t.audit(), [])
-  // (远程 added: a tab of its own, chosen there it is the one lit)
-  t.tap_text("添加")
-  t.run_for(@ui.move_most_ms)
-  t.tap_text("远程")
-  t.run_for(@ui.move_most_ms)
-  assert_true(t.nav_said().contains("\"id\":\"place/remote\""), msg="no 远程 tab: \{t.nav_said()}")
-  t.post(@hostapi.system_channel, "{\"nav\":\"place/remote\"}")
-  t.run_for(@ui.move_most_ms)
-  assert_true(app.nav.top() == Place("remote"), msg="远程 not gone to")
-  assert_true(t.nav_said().contains("\"selected\":\"place/remote\""), msg="远程 not lit: \{t.nav_said()}")
-  assert_eq(t.audit(), [])
-}
-
-///|
-test "下方栏: switching off iPhone Duo native bars rebuilds the page into 固定在底栏 + 第 4 格菜单 with all 8 places" {
-  let t = native_chat(669.0, 951.0, true, mode="settings")
-  @sfbase.open_page(Setting(@settings.Route::BarSettings))
-  t.run_for(@ui.move_most_ms)
-  assert_true(@sf.native_on(), msg="started with native bars on")
-  assert_true(t.find("固定在底栏") is None && t.find("第 4 格菜单") is None, msg="native mode shows single card without section headings")
-  // Switch off native bars while 下方栏 stays open: block key changes ("list/native" -> "list") and rebuilds both sections
+  // (switching off Duo native bars to a regular narrow phone restores 下方栏 and respects saved bars_picked)
   t.set_nav_able(false)
   t.resize(390.0, 844.0)
+  @sfbase.open_page(Setting(@settings.Route::Home))
   t.run_for(@ui.move_most_ms)
   assert_false(@sf.native_on(), msg="native bars turned off")
-  assert_true(t.find("固定在底栏") is Some(_), msg="固定在底栏 rebuilt after native_on -> false")
-  assert_true(t.find("第 4 格菜单") is Some(_), msg="第 4 格菜单 rebuilt after native_on -> false")
-  for label in ["对话", "Profile", "Station", "文件", "远程", "已归档", "用量", "连接"] {
-    assert_true(t.query(@ui.Role::Group, label~) is Some(_), msg="missing place \{label} after native_on -> false")
+  t.wheel(195.0, 422.0, 3000.0)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("下方栏") is Some(_), msg="下方栏 missing on regular narrow screen")
+  @sfbase.open_page(Setting(@settings.Route::BarSettings))
+  t.run_for(@ui.move_most_ms)
+  for label in ["对话", "Station", "Profile"] {
+    assert_true(t.query(@ui.Role::Group, label~) is Some(_), msg="narrow screen missing saved place \{label}")
   }
+  assert_true(t.query(@ui.Role::Group, label="文件") is None, msg="narrow screen ignored saved 3-place bar")
+  bars_picked.set(None)
 }
 
 ///|

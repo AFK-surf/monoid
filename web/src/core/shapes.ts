@@ -2352,8 +2352,8 @@ export interface NoticeShown {
 	 */
 	reassignSession?: string;
 	/**
-	 * The session whose turn failed for the provider or the connection, or that the station stopped asking for a state,
-	 * while this exact notice can try it again (重试: `session.retry`).
+	 * The session whose turn failed for the provider or the connection, is queued at its account concurrency cap, or
+	 * that the station stopped asking for a state, while this exact notice can try it again (Retry: `session.retry`).
 	 */
 	againSession?: string;
 	/**

@@ -1238,6 +1238,7 @@ fn handle_session_message(
       from_link,
     )
     let _ = core.api.events.emit("letters", letter_view, ev_target, now_ms, None)
+    if deliver_targets.length() > 0 { core.api.events.letter_task_added(tid, now_ms) }
     for i in 0..<deliver_targets.length() {
       let tk = deliver_targets[i]
       let rt = match st.get_session(tk) { Ok(Some(sr)) => sr.runtime, _ => target_row.runtime }

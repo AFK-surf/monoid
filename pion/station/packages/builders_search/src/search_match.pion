@@ -170,11 +170,127 @@ pub fn sees(ws : Option[String], doc_scope : Option[String], asker : Asker) -> B
   }
 }
 
-/// match.ts `has`.
+fn is_pure_ascii_bytes(b : Bytes) -> Bool {
+  for i in 0..<b.length() {
+    if (b[i].to_int() & 0xFF) >= 0x80 {
+      return false
+    }
+  }
+  true
+}
+
+/// True when `word` consists strictly of characters that have no case mappings in Unicode
+/// (non-letter ASCII or CJK/Kana/Yi U+3000..U+A4CF), so exact substring match equals `jscase::lower` match.
+fn is_caseless_exact_word(word : String) -> Bool {
+  let b = word.to_bytes()
+  let n = b.length()
+  let mut i = 0
+  while i < n {
+    let b0 = b[i].to_int() & 0xFF
+    if b0 < 0x80 {
+      if (b0 >= 0x41 && b0 <= 0x5A) || (b0 >= 0x61 && b0 <= 0x7A) {
+        return false
+      }
+      i = i + 1
+    } else if (b0 & 0xF0) == 0xE0 && i + 2 < n {
+      let cp = ((b0 & 0x0F) << 12) | ((b[i + 1].to_int() & 0x3F) << 6) | (b[i + 2].to_int() & 0x3F)
+      if cp < 0x3000 || cp > 0xA4CF {
+        return false
+      }
+      i = i + 3
+    } else {
+      return false
+    }
+  }
+  true
+}
+
+/// Zero-allocation ASCII case-insensitive substring search for an already-lowercased ASCII needle.
+fn contains_ascii_ci(hb : Bytes, nb : Bytes) -> Bool {
+  let hn = hb.length()
+  let nn = nb.length()
+  if nn == 0 {
+    return true
+  }
+  if nn > hn {
+    return false
+  }
+  let first = nb[0].to_int() & 0xFF
+  let limit = hn - nn
+  let mut i = 0
+  while i <= limit {
+    let mut b0 = hb[i].to_int() & 0xFF
+    if b0 >= 0x41 && b0 <= 0x5A {
+      b0 = b0 | 0x20
+    }
+    if b0 == first {
+      let mut j = 1
+      while j < nn {
+        let mut c = hb[i + j].to_int() & 0xFF
+        if c >= 0x41 && c <= 0x5A {
+          c = c | 0x20
+        }
+        if c != (nb[j].to_int() & 0xFF) {
+          break
+        }
+        j = j + 1
+      }
+      if j == nn {
+        return true
+      }
+    }
+    i = i + 1
+  }
+  false
+}
+
+/// match.ts `has` (fast zero-allocation paths for ASCII and CJK words, exact V8 fallback otherwise).
 pub fn has(text : String, words : Array[String]) -> Bool {
-  let lower = jscase::lower(text)
-  for i in 0..<words.length() {
-    if !lower.contains(words[i]) {
+  let n = words.length()
+  if n == 0 {
+    return true
+  }
+  let mut lower_opt : Option[String] = None
+  let mut hb_opt : Option[Bytes] = None
+  for i in 0..<n {
+    let w = words[i]
+    let wb = w.to_bytes()
+    if wb.length() == 0 {
+      continue
+    }
+    if is_caseless_exact_word(w) {
+      if !text.contains(w) {
+        return false
+      }
+      continue
+    }
+    if is_pure_ascii_bytes(wb) {
+      let hb = match hb_opt {
+        Some(b) => b
+        None => {
+          let b = text.to_bytes()
+          hb_opt = Some(b)
+          b
+        }
+      }
+      if contains_ascii_ci(hb, wb) {
+        continue
+      }
+      // Only U+212A (Kelvin K -> 'k') and U+0130 (İ -> 'i' + U+0307) can lower to ASCII bytes.
+      let maybe_special = (w.contains("k") && text.contains("\u{212a}")) || (w.contains("i") && text.contains("\u{0130}"))
+      if !maybe_special {
+        return false
+      }
+    }
+    let lower = match lower_opt {
+      Some(s) => s
+      None => {
+        let s = jscase::lower(text)
+        lower_opt = Some(s)
+        s
+      }
+    }
+    if !lower.contains(w) {
       return false
     }
   }
@@ -588,10 +704,17 @@ pub fn Pages::add(self : Pages, d : Doc) -> Unit {
       }
     }
   } else {
-    if !has(d.title + "\n" + d.body, self.words) {
-      return
+    if d.title == "" {
+      if !has(d.body, self.words) {
+        return
+      }
+      titled = false
+    } else {
+      if !has(d.title + "\n" + d.body, self.words) {
+        return
+      }
+      titled = jscase::lower(d.title).contains(self.words[0])
     }
-    titled = jscase::lower(d.title).contains(self.words[0])
   }
   let list = match self.kinds.get(d.kind) {
     Some(k) => k

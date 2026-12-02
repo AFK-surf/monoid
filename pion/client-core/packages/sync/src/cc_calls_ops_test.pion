@@ -117,7 +117,7 @@ test "cloud op: workspace.rename goes to the executor as the account named and a
   let core = ops_core(rt, sim_db, st)
   let asked : Array[(String, String, String, String)] = []
   let held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
-  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     let body = match b { Some(j) => base_codec::json_stringify(j); None => "" }
     asked.push((sub, m, p, body))
     held.push(k)
@@ -158,7 +158,7 @@ test "cloud op: refused without a session, for an account not held, without an e
     Some((txt, _)) => debug_assert(txt.contains("cloud_transport_required"), "no executor: " + txt)
     None => debug_assert(false, "expected an answer")
   }
-  core.set_cloud_op_executor(fn(_s : String, _m : String, _p : String, _b : Option[base_codec::Json], _k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(_s : String, _m : String, _p : String, _b : Option[base_codec::Json], _may : () -> Bool, _k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     asked += 1
   })
   // An account the core holds no session of.
@@ -585,7 +585,7 @@ test "cloud op: a roster change goes only for the mounted account in a workspace
     access_expires: 0L,
   })
   let asked : Array[String] = []
-  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, _b : Option[base_codec::Json], _k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, _b : Option[base_codec::Json], _may : () -> Bool, _k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     asked.push(sub + " " + m + " " + p)
   })
   let remove = fn(id : Int, account : String) -> Option[String] {

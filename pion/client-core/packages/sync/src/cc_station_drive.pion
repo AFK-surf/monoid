@@ -1,0 +1,129 @@
+// A folder of a station's drive (`drive { station, root, path }`), 1:1 with `client/core-ts/src/station/sync.ts`
+// `driveShown` / `#drive` and `client/core-ts/src/station/topics.ts` (`case "drive"`): read each time it is shown
+// (`GET /drive/list?root=&path=`), what was read last shown meanwhile. Refused (gone, out of its root: 4xx), that is
+// what is shown, what was held of it let go; not answered, what is held stays, and where nothing is, why is said. The
+// folder's watch (`GET /drive/watch`) is not followed here: it is read again as it is shown again.
+
+import "base_codec"
+import "protocol"
+import "views"
+
+/// How many folders are held at most (the latest shown kept).
+let DRIVE_HELD_MOST : Int = 64
+
+/// What was read of each folder, by its topic's key: the station's answer, or why there is none.
+struct DriveFolders {
+  held : Map[String, base_codec::Json]
+  refused : Map[String, protocol::CoreError]
+  /// The `authGen` of its station's workspace each was read (or refused) in.
+  gens : Map[String, Int]
+  /// The latest read of each (its number): an older one answering after it is dropped.
+  seqs : Map[String, Int64]
+  mut next : Int64
+  order : Array[String]
+}
+
+fn DriveFolders::new() -> DriveFolders {
+  DriveFolders::{ held: Map::new(), refused: Map::new(), gens: Map::new(), seqs: Map::new(), next: 0L, order: [] }
+}
+
+fn DriveFolders::clear(self : DriveFolders) -> Unit {
+  self.held.clear()
+  self.refused.clear()
+  self.gens.clear()
+  self.seqs.clear()
+  self.order.clear()
+}
+
+fn DriveFolders::keep(self : DriveFolders, key : String, value : base_codec::Json, gen : Int) -> Unit {
+  self.held.set(key, value)
+  self.gens.set(key, gen)
+  let next : Array[String] = []
+  for i in 0..<self.order.length() {
+    if self.order[i] != key {
+      next.push(self.order[i])
+    }
+  }
+  next.push(key)
+  // (the oldest let go past DRIVE_HELD_MOST)
+  let over = next.length() - DRIVE_HELD_MOST
+  self.order.clear()
+  for i in 0..<next.length() {
+    if i < over {
+      self.held.remove(next[i])
+      self.gens.remove(next[i])
+    } else {
+      self.order.push(next[i])
+    }
+  }
+}
+
+/// A folder shown (`driveShown` then `#drive`): read again.
+fn ClientCore::drive_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
+  let st = topic_text(topic, "station")
+  let key = protocol::topic_key(topic)
+  let path = "/drive/list?root=" + encode_uri_component(topic_text(topic, "root")) + "&path=" + encode_uri_component(topic_text(topic, "path"))
+  self.drive_folders.next += 1L
+  let seq = self.drive_folders.next
+  self.drive_folders.seqs.set(key, seq)
+  let _ = self.station_get_k(st, path, "drive", fn(got : StationGot) -> Unit {
+    // (a newer read of it out or answered: this one's answer is not what it is now)
+    if self.drive_folders.seqs.get(key) != Some(seq) {
+      return
+    }
+    let gen = self.station_gen(st)
+    // (what was held in an authorization before this one is none)
+    if self.drive_folders.gens.get(key) != Some(gen) {
+      self.drive_folders.held.remove(key)
+      self.drive_folders.refused.remove(key)
+    }
+    self.drive_folders.gens.set(key, gen)
+    match got {
+      StationGot::Answered(status, said) =>
+      if status >= 200 && status < 300 {
+        self.drive_folders.refused.remove(key)
+        self.drive_folders.keep(key, said, gen)
+      } else if status >= 400 && status < 500 {
+        // not there now: what was held of it let go, for the refusal to be what is shown
+        self.drive_folders.refused.set(key, self.station_refusal(status, said))
+        self.drive_folders.held.remove(key)
+      } else if self.drive_folders.held.get(key).is_none() {
+        self.drive_folders.refused.set(key, self.station_refusal(status, said))
+      } else {
+        return
+      }
+      StationGot::NotAnswered(why) =>
+      if self.drive_folders.held.get(key).is_none() {
+        self.drive_folders.refused.set(key, host_failure(self.lang, why))
+      } else {
+        return
+      }
+    }
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
+  })
+}
+
+/// The `drive` topic: what was read of the folder; why it was not; else nothing yet (`Waiting`). Nothing of a station
+/// that may not be read; `Waiting` while its workspace's permissions are confirmed again.
+fn ClientCore::evaluate_drive_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let st = topic_text(topic, "station")
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || st.length() == 0 || !self.can_read_station(st) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  if !self.station_read_open(st) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  let key = protocol::topic_key(topic)
+  // (only what was read in its workspace's current authorization)
+  if self.drive_folders.gens.get(key) != Some(self.station_gen(st)) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  match self.drive_folders.held.get(key) {
+    Some(raw) => Some(protocol::CoreEvent::Value(id, views::project_drive_folder(raw, self.rt.now(), self.utc_offset_min, lang=self.lang), None))
+    None =>
+    match self.drive_folders.refused.get(key) {
+      Some(e) => Some(protocol::CoreEvent::Err(id, e))
+      None => Some(protocol::CoreEvent::Waiting(id))
+    }
+  }
+}

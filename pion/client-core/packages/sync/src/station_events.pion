@@ -783,6 +783,8 @@ pub struct StationEvents {
   mut on_thread_dirty : (Int) -> Unit
   mut on_admission_needed : (String) -> Unit
   mut on_workload_changed : () -> Unit
+  // what the station tells of what it holds in memory alone (`drive-transfers`, `screens`, `terminals`), by name
+  mut on_memory_event : (String, base_codec::Json) -> Unit
   mut on_chat_peek_invalidate : (Array[String], Array[Int], Bool) -> Unit
   mut auth : Option[AuthGenTracker]
   mut admitted_gate : Option[() -> Bool]
@@ -844,6 +846,7 @@ pub fn StationEvents::new(
     on_thread_dirty: fn(_th : Int) -> Unit {},
     on_admission_needed: fn(_st : String) -> Unit {},
     on_workload_changed: fn() -> Unit {},
+    on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
     on_chat_peek_invalidate: fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit {},
     auth: None,
     admitted_gate: None,
@@ -861,6 +864,15 @@ pub fn StationEvents::new(
 
 pub fn StationEvents::set_on_admission_needed(self : StationEvents, cb : (String) -> Unit) -> Unit {
   self.on_admission_needed = cb
+}
+
+pub fn StationEvents::set_on_memory_event(self : StationEvents, cb : (String, base_codec::Json) -> Unit) -> Unit {
+  self.on_memory_event = cb
+}
+
+/// The events of what a station holds in memory alone, taken by `on_memory_event` (`station/sync.ts` `#event`).
+fn is_memory_event(name : String) -> Bool {
+  name == "drive-transfers" || name == "screens" || name == "terminals"
 }
 
 pub fn StationEvents::set_on_workload_changed(self : StationEvents, cb : () -> Unit) -> Unit {

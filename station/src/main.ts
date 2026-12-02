@@ -77,6 +77,7 @@ import {
   type PeerProbe,
   type ProbeCandidate,
 } from "./ops/health.ts";
+import { answerCpuProfileRequests, cpuProfileCommand, parseCpuProfileSeconds } from "./ops/cpu-profile.ts";
 import { answerHeapRequests, heapCommand } from "./ops/heap.ts";
 import { timeFiles, timeProcesses } from "./ops/file-waits.ts";
 import { longestWaits } from "./ops/waits.ts";
@@ -126,7 +127,7 @@ try {
 } catch {}
 
 function usage(): never {
-  console.error("usage: stillfail-station run --app DIR [--port N] [--data DIR] | enroll <cloud> <token> [--provider stillfail|comma] [--lock HASH] [--rig HASH] [--join | --stay] | status | id | channel [stable|beta] | update [--beta|--stable] --app DIR | lock status | lock reset [--workspace ID | --person ACCOUNT] | heap");
+  console.error("usage: stillfail-station run --app DIR [--port N] [--data DIR] | enroll <cloud> <token> [--provider stillfail|comma] [--lock HASH] [--rig HASH] [--join | --stay] | status | id | channel [stable|beta] | update [--beta|--stable] --app DIR | lock status | lock reset [--workspace ID | --person ACCOUNT] | heap | cpu-profile [seconds]");
   process.exit(2);
 }
 
@@ -450,6 +451,8 @@ function run() {
     const readers = yield* Readers;
     // `stillfail heap`: a snapshot of this thread's heap, asked for from the command line.
     answerHeapRequests(data);
+    // `stillfail cpu-profile [seconds]`: a V8 CPU profile of this thread, asked for from the command line.
+    timers.push(answerCpuProfileRequests(data));
     // The main thread held (a query of seconds, a long parse): said as it is let go, with how long (`heldMs`, the
     // longest one hold of the window). Every device's requests wait meanwhile. What may have held it is said two ways,
     // never to be added up against `heldMs`:
@@ -685,6 +688,13 @@ switch (command) {
   case "heap":
     process.exitCode = await heapCommand(data);
     break;
+  // A V8 CPU profile of the running station (ops/cpu-profile.ts).
+  case "cpu-profile": {
+    const seconds = parseCpuProfileSeconds(args, [...VALUED, "--app"]);
+    if (seconds === null) usage();
+    process.exitCode = await cpuProfileCommand(data, seconds, { json: args.includes("--json") });
+    break;
+  }
   // Lockless CoW git worktree helper (sessions/worktree-cow.ts).
   case "worktree": {
     const { worktreeCommand } = await import("./sessions/worktree-cow.ts");
