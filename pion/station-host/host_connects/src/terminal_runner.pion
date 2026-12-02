@@ -19,6 +19,7 @@ enum RunnerTx {
   Kill
 }
 
+// Single ordered FIFO command item for `run_term_runner_io` (`tx_q`).
 enum TxItem {
   Write(String, Int, Bool)
   RawLine(String)
