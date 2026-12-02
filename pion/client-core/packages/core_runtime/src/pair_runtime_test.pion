@@ -1,0 +1,108 @@
+// Approving face to face in a whole `RuntimeSession` (`runtime_integration_test.pion`'s stood-in shell): the pairing
+// endpoint bound on the account's relays with no station listed, one base key for every endpoint of the session, and
+// `lock.pair` answered from a call outside any task while its credential is read of the cloud. Every check panics, so
+// it holds in debug and release builds alike.
+
+import "base_codec"
+import "form"
+import "lock"
+import "effect"
+import "mesh"
+import "sync"
+
+fn pr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn pr_held(h : Harness, op : String, key : String) -> Int {
+  let mut n = 0
+  for i in 0..<h.held.length() {
+    let c = h.held[i]
+    if c.op == op {
+      match base_codec::json_get(c.args, "key") {
+        Some(base_codec::Json::Str(k)) => if k == key { n += 1 }
+        _ => if key.length() == 0 { n += 1 }
+      }
+    }
+  }
+  n
+}
+
+test "runtime pairing: the endpoint is bound on the account's relays with no station listed" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  let _ = h.rt.run_ready()
+  pr_must(sess.mesh_transports.keys().length() == 0, "no station to link")
+  pr_must(sess.pair_mesh.making, "the pairing endpoint is being made all the same")
+  pr_must(sess.pair_mesh.relays.contains("https://r1.example"), "on the account's relay")
+  pr_must(pr_held(h, "storage.get", "device") == 1, "its key read once")
+}
+
+test "runtime pairing: a first start's endpoints draw one base key between them, never one each" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  // a station listed: its link and the pairing endpoint are made at once
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let _ = h.rt.run_ready()
+  pr_must(sess.mesh_transports.keys().length() == 1, "the station linked")
+  // whoever asked for the base key meanwhile waits on the one read
+  let asked = [0]
+  let _ = device_seed_k(sess, fn(_ : effect::Exit[Option[Bytes]]) -> Unit { asked[0] += 1 })
+  pr_must(pr_held(h, "storage.get", "device") == 1, "one read of the base key for every endpoint")
+  // none kept (a first start): one key drawn and kept, and every endpoint given it
+  reply_storage(h, "device", None)
+  let _ = h.rt.run_ready()
+  for i in 0..<h.held.length() {
+    let c = h.held[i]
+    if c.op == "storage.set" && !c.taken {
+      c.taken = true
+      h.sh.answer(c.id, base_codec::json_obj([]))
+    }
+  }
+  let _ = h.rt.run_ready()
+  pr_must(pr_held(h, "storage.set", "device") == 1, "one key kept: " + pr_held(h, "storage.set", "device").to_string())
+  pr_must(asked[0] == 1, "the one who waited was given it")
+  match sess.device_seed.seed {
+    Some(s) => pr_must(s.length() == 32, "a key")
+    None => panic("no key kept")
+  }
+  // asked again: the key in hand, nothing read or drawn again
+  let _ = device_seed_k(sess, fn(_ : effect::Exit[Option[Bytes]]) -> Unit { asked[0] += 1 })
+  pr_must(asked[0] == 2 && pr_held(h, "storage.get", "device") == 1 && pr_held(h, "storage.set", "device") == 1, "kept")
+}
+
+test "runtime pairing: lock.pair asked outside any task reads its credential of the cloud in a task of its own" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  // the workspace's lock names another app of alice's (`RFC_PUB`), not this device
+  let other_seed = seed_of_hex(OTHER_SEED)
+  let other_signer = sync::ed25519_key_id(other_seed)
+  let g = lr_genesis(IT_WS1, other_seed, other_signer)
+  let root = match lock::entry_hash(g, sync::native_lock_crypto()) {
+    Ok(r) => r
+    Err(_) => panic("hash")
+  }
+  match sess.core.apply_lock_chain([g], root, workspace=IT_WS1) {
+    Ok(_) => ()
+    Err(e) => panic("chain: " + e)
+  }
+  sess.core.membership.set_role(IT_WS1, "owner")
+  // this device: a key of its own in hand (the signer answered at once, as one already kept)
+  let mine = seed_of_hex("2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40")
+  let my_id = base_codec::hex_encode(mesh::ed25519_sign(mine, Bytes::new(0)).0)
+  let _ = sess.core.set_device_identity(my_id, Some(sync::ed25519_key_id(seed_of_hex("4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60"))))
+  send(h, sess, "{\"id\":90,\"call\":\"lock.pair\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  let _ = h.rt.run_ready()
+  pr_must(emitted("\"id\":90") >= 1, "lock.pair answered: " + emitted_text())
+  pr_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/credential") == 1, "its credential asked of the cloud")
+}

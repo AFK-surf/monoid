@@ -46,6 +46,8 @@ struct PairAsking {
   mut hidden : Bool
   mut on_away : () -> Unit
   mut on_end : () -> Unit
+  // what of its entries waits on stations, as the first signing that says so said it (`approve`'s `pending`)
+  mut pending : Option[base_codec::Json]
 }
 
 /// One connection of a new device's served (`serveTrusted`): where it got (`phase`: 0 waiting for the hello, 1 its
@@ -407,7 +409,8 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
           self.pair_read_lock_k(sub, off[i], fn() -> Unit { () })
         }
       }
-      if stale.length() > 0 {
+      // (its keys not read yet as the app starts: it may well approve it in a moment, `signerLoading`)
+      if stale.length() > 0 || (self.pair.keys_loading && self.device_sign_key.is_none()) {
         self.pair_serve_say(s, pair_no("retry", []))
       } else if off.length() > 0 {
         self.pair_serve_say(s, pair_no("off", []))
@@ -475,6 +478,7 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
     hidden: false,
     on_away: fn() -> Unit { () },
     on_end: fn() -> Unit { () },
+    pending: None,
   }
   asking.on_end = fn() -> Unit { self.pair_serve_over(s) }
   asking.on_away = fn() -> Unit {
@@ -670,11 +674,16 @@ fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAski
         ("error", base_codec::json_str(failed[i].1.message)),
       ]))
     }
-    self.pair_serve_say(s, base_codec::json_obj([
+    let approved : Array[(String, base_codec::Json)] = [
       ("t", base_codec::json_str("approved")),
       ("workspaces", base_codec::json_arr(ws_json)),
       ("failed", base_codec::json_arr(failed_json)),
-    ]))
+    ]
+    match a.pending {
+      Some(row) => approved.push(("pending", row))
+      None => ()
+    }
+    self.pair_serve_say(s, base_codec::json_obj(approved))
     self.pair_serve_over(s)
   })
 }
@@ -741,7 +750,14 @@ fn ClientCore::pair_approve_k(
   let sign_device = fn() -> Unit {
     self.lock_append_k(fence, "device", device_body, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match r {
-        Ok(_) => done.push(p.ws)
+        Ok(said) => {
+          done.push(p.ws)
+          // (its entry waiting on stations none of which took it: the first such row, which the answer carries)
+          match base_codec::json_get(said, "pending") {
+            Some(row) => if a.pending.is_none() { a.pending = Some(row) }
+            None => ()
+          }
+        }
         Err(e) => failed.push((p.ws, e))
       }
       next()

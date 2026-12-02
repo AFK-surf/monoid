@@ -73,6 +73,8 @@ struct RuntimeSession {
   mut identity : Option[DeviceIdentity]
   // the endpoint new devices are approved face to face through (pair_mesh.pion)
   pair_mesh : PairMesh
+  // this device's base key, made once for every mesh of the session (pair_mesh.pion `device_seed_k`)
+  device_seed : DeviceSeed
 }
 
 let g_session : Array[Option[RuntimeSession]] = [None]
@@ -321,6 +323,7 @@ fn new_runtime_session(
     device_locale: "",
     identity: None,
     pair_mesh: PairMesh::new(),
+    device_seed: DeviceSeed::new(),
   }
 }
 

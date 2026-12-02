@@ -139,6 +139,8 @@ struct PairState {
   mut host : Option[PairHost]
   mut random : Option[(Int) -> Bytes]
   mut moved_hook : Option[(String) -> Unit]
+  // this device's keys still being read as the app starts (`signerLoading`)
+  mut keys_loading : Bool
   mut touched_prompts : Bool
   mut touched_lock : Bool
   mut serial : Int
@@ -152,6 +154,7 @@ fn PairState::new() -> PairState {
     host: None,
     random: None,
     moved_hook: None,
+    keys_loading: false,
     touched_prompts: false,
     touched_lock: false,
     serial: 0,
@@ -164,9 +167,44 @@ pub fn ClientCore::set_pair_host(self : ClientCore, host : PairHost) -> Unit {
   self.pair.host = Some(host)
 }
 
+/// The relays this device is found through for approving face to face (`views/pair.ts` `begin`'s `relays`): the
+/// account's own (`/v1/me`'s `relay_urls`), then each linked workspace's view's `relays`, whether or not any station is
+/// listed yet.
+pub fn ClientCore::pair_relays(self : ClientCore) -> Array[String] {
+  let out : Array[String] = []
+  let add = fn(rs : Array[String]) -> Unit {
+    for i in 0..<rs.length() {
+      if rs[i].length() > 0 && !out.contains(rs[i]) {
+        out.push(rs[i])
+      }
+    }
+  }
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
+    return out
+  }
+  match account_doc_json(self.db, "me") {
+    Some(me) => add(me_relays(me))
+    None => ()
+  }
+  let wss = self.linked_workspaces()
+  for i in 0..<wss.length() {
+    match self.lock_workspace_view(wss[i]) {
+      Some(v) => add(json_strs(v, "relays"))
+      None => ()
+    }
+  }
+  out
+}
+
 /// Set where fresh random bytes come from (the system's CSPRNG: `Host.randomBytes`), for codes and PAKE secrets.
 pub fn ClientCore::set_pair_random(self : ClientCore, random : (Int) -> Bytes) -> Unit {
   self.pair.random = Some(random)
+}
+
+/// Say whether this device's keys are still being read (`signerLoading`, `core_runtime` as it starts): meanwhile a new
+/// device it could not approve yet is told to dial again (`retry`), never turned away.
+pub fn ClientCore::set_device_identity_loading(self : ClientCore, loading : Bool) -> Unit {
+  self.pair.keys_loading = loading
 }
 
 /// Whether the `lockPrompts` and `lock` topics are to be told (`lockSeen.touch`), cleared by asking:

@@ -50,6 +50,13 @@ fn PairLine::came(self : PairLine, m : Option[base_codec::Json]) -> Unit {
     }
     None => ()
   }
+  // (a trusted device that says more than any exchange would while nothing waits on it is let go: its end)
+  if m.is_some() && self.inbox.length() >= PAIR_HELD_MOST {
+    self.inbox.clear()
+    self.came(None)
+    self.close()
+    return
+  }
   self.inbox.push(m)
 }
 
@@ -483,6 +490,10 @@ fn ClientCore::pair_search(self : ClientCore, y : PairTry, host : PairHost, got 
   // (a lock that moves meanwhile is followed for this try: approvers newly named asked too, never one twice)
   y.on_signed = None
   self.pair.moved_hook = Some(fn(ws : String) -> Unit {
+    // (the try that set it, only)
+    if !self.pair_current(y) {
+      return
+    }
     if !self.pair_looking(y) || !y.searching || !y.workspaces.contains(ws) {
       return
     }
@@ -505,8 +516,12 @@ fn ClientCore::pair_seek_done(self : ClientCore, y : PairTry) -> Unit {
     return
   }
   y.searching = false
+  // (a try given up or replaced leaves the one after it as it is)
+  if !self.pair_current(y) {
+    return
+  }
   self.pair.moved_hook = None
-  if !self.pair_current(y) || y.state != "finding" {
+  if y.state != "finding" {
     return
   }
   if y.oversized && y.met.length() == 0 {
@@ -586,59 +601,72 @@ fn ClientCore::pair_dial_k(self : ClientCore, y : PairTry, host : PairHost, id :
     y.answering.set(id, n + 1)
     line.send(hello)
     self.pair_next_k(line, PAIR_ANSWER_MS, fn(answer : Option[base_codec::Json]) -> Unit {
+      // (what it answered is taken first, a code kept, and only then is a code typed meanwhile told it answered)
+      self.pair_dial_answered(y, id, line, answer, k)
       self.pair_answered(y, id)
-      let t = match answer {
-        Some(a) => pair_jstr(a, "t")
-        None => None
-      }
-      let error = match answer {
-        Some(a) => pair_jstr(a, "error")
-        None => None
-      }
-      if t != Some("code") || !self.pair_looking(y) {
-        if t == Some("no") && error == Some("retry") && self.pair_looking(y) {
-          line.close()
-          k(false)
-          return
-        }
-        if t == Some("no") && error == Some("off") && self.pair_looking(y) {
-          let mut said = false
-          for i in 0..<y.last_ends.length() {
-            if y.last_ends[i].code == "pair_off" {
-              said = true
-            }
-          }
-          if !said {
-            y.last_ends.push(protocol::CoreError::{ code: "pair_off", message: "security mode is off" })
-          }
-          // (the stations asked again once a try: never the trusted device's word alone)
-          if !y.off_reread {
-            y.off_reread = true
-            for i in 0..<y.workspaces.length() {
-              self.pair_read_lock_k(y.sub, y.workspaces[i], fn() -> Unit { () })
-            }
-          }
-        }
-        line.close()
-        k(true)
-        return
-      }
-      let wss : Array[String] = []
-      match base_codec::json_get(pair_or_null(answer), "workspaces") {
-        Some(base_codec::Json::Arr(xs)) => {
-          for i in 0..<xs.length() {
-            match xs[i] {
-              base_codec::Json::Str(s) => wss.push(s)
-              _ => ()
-            }
-          }
-        }
-        _ => ()
-      }
-      self.pair_keep(y, id, line, wss)
-      k(true)
     })
   })
+}
+
+/// What a trusted device reached answered first (`dial`'s): its code kept, or why not.
+fn ClientCore::pair_dial_answered(
+  self : ClientCore,
+  y : PairTry,
+  id : String,
+  line : PairLine,
+  answer : Option[base_codec::Json],
+  k : (Bool) -> Unit,
+) -> Unit {
+  let t = match answer {
+    Some(a) => pair_jstr(a, "t")
+    None => None
+  }
+  let error = match answer {
+    Some(a) => pair_jstr(a, "error")
+    None => None
+  }
+  if t != Some("code") || !self.pair_looking(y) {
+    if t == Some("no") && error == Some("retry") && self.pair_looking(y) {
+      line.close()
+      k(false)
+      return
+    }
+    if t == Some("no") && error == Some("off") && self.pair_looking(y) {
+      let mut said = false
+      for i in 0..<y.last_ends.length() {
+        if y.last_ends[i].code == "pair_off" {
+          said = true
+        }
+      }
+      if !said {
+        y.last_ends.push(protocol::CoreError::{ code: "pair_off", message: "security mode is off" })
+      }
+      // (the stations asked again once a try: never the trusted device's word alone)
+      if !y.off_reread {
+        y.off_reread = true
+        for i in 0..<y.workspaces.length() {
+          self.pair_read_lock_k(y.sub, y.workspaces[i], fn() -> Unit { () })
+        }
+      }
+    }
+    line.close()
+    k(true)
+    return
+  }
+  let wss : Array[String] = []
+  match base_codec::json_get(pair_or_null(answer), "workspaces") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => wss.push(s)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  self.pair_keep(y, id, line, wss)
+  k(true)
 }
 
 /// A trusted device reached has answered whether it shows a code (`answering`).

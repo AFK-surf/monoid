@@ -1168,3 +1168,158 @@ test "pair: lock.pair given up while its key is made is answered pair_ended, nev
   pt_must(pt_err(pt_answer(w.fresh, 1)) == "pair_ended", "lock.pair answered pair_ended")
   pt_must(w.dials.length() == 0, "nobody dialled")
 }
+
+test "pair: a trusted device that says too much while no code is checked is let go on the new device" {
+  let k = pt_keys()
+  let w = pt_world("pt-nflood", "u-alice", "alice@example.com", "owner", [pt_genesis(k, PT_WS, [])], k)
+  pt_call(w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  let _ = pt_code(w.trusted)
+  pt_must(pt_pair_field(w.fresh, PT_WS, "devices") == "1", "one shows a code")
+  let (n_end, _) = w.ends[0]
+  let on = match n_end.on {
+    Some(f) => f
+    None => panic("no listener")
+  }
+  for i in 0..<(PAIR_HELD_MOST + 4) {
+    if !n_end.closed {
+      on(Some(base_codec::json_obj([("t", base_codec::json_str("noise")), ("n", base_codec::json_int(i))])))
+    }
+  }
+  pt_must(n_end.closed, "its line let go")
+  pt_must(pt_pair_field(w.fresh, PT_WS, "devices") == "0", "no longer counted as showing a code")
+}
+
+test "pair: a code typed before the trusted device that shows it answered is tried with it once its answer comes" {
+  let k = pt_keys()
+  let g = pt_genesis(k, PT_WS, [])
+  let w = pt_world("pt-late2", "u-alice", "alice@example.com", "owner", [g], k)
+  // alice's phone runs a core too, on a slow line: its answer comes seconds after the Mac's
+  let p_station = LwStation::new(w.rt)
+  let phone = pt_core(w.rt, "pt-late2-phone", "u-alice", "alice@example.com", "owner", [g], k.a2_base, Some(k.a2_sign), p_station)
+  let p_cloud = LwCloud::new(w.rt)
+  p_cloud.wire(phone)
+  let n_id = lw_pub_hex(k.n_base)
+  w.fresh.set_pair_host(PairHost::new(
+    fn(ws : String, ck : (Result[String, PairCredError]) -> Unit) -> Unit {
+      ck(Ok(pt_jwt(k.cloud, ws, n_id, "u-alice", "alice@example.com", 4000000000.0)))
+    },
+    fn(id : String, _wss : Array[String], dk : (Result[PairDuplex, String]) -> Unit) -> Unit {
+      w.dials.push(id)
+      if id == lw_pub_hex(k.a1_base) {
+        let (a, b, da, db) = pt_link(w.rt, 1)
+        w.ends.push((a, b))
+        w.trusted.pair_serve(n_id, db)
+        dk(Ok(da))
+      } else if id == lw_pub_hex(k.a2_base) {
+        let (a, b, da, db) = pt_link(w.rt, 2000)
+        w.ends.push((a, b))
+        phone.pair_serve(n_id, db)
+        dk(Ok(da))
+      } else {
+        dk(Err("not reached"))
+      }
+    },
+  ))
+  pt_call(w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  // the phone's hello lands at 2 s, its code shown there; its answer is on its way till 4 s
+  w.rt.advance(2500)
+  pt_settle(w.rt)
+  pt_must(pt_pair_field(w.fresh, PT_WS, "devices") == "1", "only the Mac's code heard yet")
+  let code = pt_code(phone)
+  // typed now: the Mac says it is not its code, the phone has not answered yet
+  pt_call(w.fresh, 2, "lock.pairCode", pt_code_param(PT_WS, code))
+  for _ in 0..<60 {
+    w.rt.advance(500)
+    if p_cloud.waiting() > 0 {
+      p_cloud.reply(200, base_codec::json_obj([]))
+    }
+    if p_station.posts() > p_station.next {
+      p_station.reply(200, "{}")
+    }
+    while w.n_cloud.waiting() > 0 {
+      w.n_cloud.reply(200, lw_chain_json(phone.lock_kept_entries()))
+    }
+  }
+  let a = pt_answer(w.fresh, 2)
+  let dbg = StringBuilder::new()
+  for i in 0..<w.ends.length() {
+    let (x, y) = w.ends[i]
+    dbg.write_string(" | N:" + pair_join(x.sent, ";") + " || T:" + pair_join(y.sent, ";"))
+  }
+  pt_must(pt_ok(a), "approved by the phone at the first typing: " + pt_err(a) + dbg.to_string())
+  match lock::fold(phone.lock_kept_entries(), Some(1.0), native_lock_crypto()) {
+    Ok(st) => pt_must(st.devices.get(n_id).is_some(), "signed in by the phone")
+    Err(_) => panic("chain")
+  }
+}
+
+test "pair: a try given up leaves the one begun after it following its lock" {
+  let k = pt_keys()
+  let g = pt_genesis(k, PT_WS, [])
+  let w = pt_world("pt-hook", "u-alice", "alice@example.com", "owner", [g], k)
+  w.reachable = false
+  w.fresh.set_on_workspace_lock_changed(fn(ws : String) -> Unit { w.fresh.pair_lock_moved(ws) })
+  pt_call(w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  // asked again: a new try, the first one's dials ending at their next turn
+  pt_call(w.fresh, 2, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  w.rt.advance(PAIR_REDIAL_MS + 500)
+  pt_settle(w.rt)
+  pt_must(pt_pair_state(w.fresh, PT_WS) == "finding", "the second try still looking")
+  // alice's new tablet put in the lock meanwhile: the second try dials it too
+  let tab = lw_seed(131)
+  let added = lw_entry(k.a1_sign, PT_WS, 1, Some(lw_hash(g)), 0.0, "device", form::Json::Obj([
+    ("id", lw_s(lw_pub_hex(tab))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Tablet")), ("sign_key", lw_s(ed25519_key_id(lw_seed(137)))),
+  ]))
+  match w.fresh.apply_lock_chain([g, added], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("chain: " + e)
+  }
+  pt_settle(w.rt)
+  pt_must(w.dials.contains(lw_pub_hex(tab)), "the device the lock names now dialled by the try under way")
+}
+
+test "pair: asked while this device's keys are still read as it starts: dial again, then the code" {
+  let k = pt_keys()
+  let w = pt_world("pt-loading", "u-alice", "alice@example.com", "owner", [pt_genesis(k, PT_WS, [])], k)
+  // the trusted app just started: its signing key not read yet
+  let _ = w.trusted.set_device_identity(lw_pub_hex(k.a1_base), None)
+  w.trusted.set_device_identity_loading(true)
+  pt_call(w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  let (_, t1) = w.ends[0]
+  pt_must(pt_any_sent(t1, "\"error\":\"retry\""), "dial again, not turned away")
+  pt_must(!pt_any_sent(t1, "not_here"), "never not_here")
+  // its key read: the next dial shows the code
+  let _ = w.trusted.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  w.trusted.set_device_identity_loading(false)
+  w.rt.advance(PAIR_REDIAL_MS)
+  pt_settle(w.rt)
+  pt_must(pt_pairing(w.trusted).length() == 1, "the code shown once its key is read")
+  // and one that has no key once read is turned away as before
+  let w2 = pt_world("pt-nokey", "u-alice", "alice@example.com", "owner", [pt_genesis(k, PT_WS, [])], k)
+  let _ = w2.trusted.set_device_identity(lw_pub_hex(k.a1_base), None)
+  pt_call(w2.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w2.rt)
+  let (_, t2) = w2.ends[0]
+  pt_must(pt_any_sent(t2, "not_here"), "no key and none being read: not_here")
+}
+
+test "pair_relays: the account's and its workspaces' own, no station needed" {
+  let k = pt_keys()
+  let w = pt_world("pt-relays", "u-alice", "alice@example.com", "owner", [pt_genesis(k, PT_WS, [])], k)
+  let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + PT_WS + "\",\"name\":\"W\",\"role\":\"owner\"}],\"relay_urls\":[\"https://r1.example\"]}"
+  match store::put_account_doc(w.trusted.db, "me", me) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  match store::upsert_workspace(w.trusted.db, PT_WS, "{\"id\":\"" + PT_WS + "\",\"name\":\"W\",\"stations\":[],\"relays\":[\"https://r2.example\"]}") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let rs = w.trusted.pair_relays()
+  pt_must(rs.contains("https://r1.example"), "the account's relay: " + rs.length().to_string())
+  pt_must(rs.contains("https://r2.example"), "the workspace's own, with no station listed")
+}
