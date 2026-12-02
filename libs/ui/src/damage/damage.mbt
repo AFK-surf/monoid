@@ -54,6 +54,22 @@ fn Rect::none() -> Rect {
 }
 
 ///|
+// kept across runs: non-reentrant scratch rect cleared before reach/reach_of in Damage::group_set (never stored in self.groups)
+let dmg_r : Rect = Rect::none()
+
+///|
+// kept across runs: non-reentrant scratch rect cleared before every use in Damage::moved and Damage::changed (via Damage::next)
+let dmg_was : Rect = Rect::none()
+
+///|
+// kept across runs: non-reentrant scratch rect cleared before every use in Damage::moved and Damage::changed (via Damage::next)
+let dmg_now : Rect = Rect::none()
+
+///|
+// kept across runs: non-reentrant scratch window rect overwritten at entry of Damage::moved
+let dmg_win : Rect = Rect::none()
+
+///|
 /// Made empty again (as Rect::none).
 fn Rect::clear(self : Rect) -> Unit {
   self.x0 = 1.0e18
@@ -333,7 +349,8 @@ pub fn Damage::group_set(self : Damage, id : Int, inst : FixedArray[Double], n :
   guard n >= 0 && n * inst_size <= inst.length() else {
     @halt.saying("damage: group_set out of bounds")
   }
-  let r = Rect::none()
+  let r = dmg_r
+  r.clear()
   let mut rx0 = 1.0e18
   let mut ry0 = 1.0e18
   let mut rx1 = -1.0e18
@@ -427,11 +444,15 @@ pub fn Damage::group_set(self : Damage, id : Int, inst : FixedArray[Double], n :
     }
     o = o + inst_size
   }
-  r.x0 = rx0
-  r.y0 = ry0
-  r.x1 = rx1
-  r.y1 = ry1
-  self.groups[id] = r
+  match self.groups.get(id) {
+    Some(g) => {
+      g.x0 = rx0
+      g.y0 = ry0
+      g.x1 = rx1
+      g.y1 = ry1
+    }
+    None => self.groups[id] = { x0: rx0, y0: ry0, x1: rx1, y1: ry1 }
+  }
   self.group_reads[id] = (glass, heads)
   // (what a header of it hides or reads under it otherwise: the next frame's occluded whole)
   self.occ_ok = false
@@ -554,7 +575,11 @@ pub fn Damage::moved(
   self.step_far = 0.0
   self.step_ink = 0.0
   self.step_known = track_step && known.is_empty()
-  let window = { x0: 0.0, y0: 0.0, x1: w, y1: h }
+  let window = dmg_win
+  window.x0 = 0.0
+  window.y0 = 0.0
+  window.x1 = w
+  window.y1 = h
   let parts : Array[Rect] = []
   let most_area = whole_share * w * h
   for kr in known {
@@ -563,8 +588,10 @@ pub fn Damage::moved(
     p.cut_to(window)
     add_part(parts, p) |> ignore
   }
-  let was = Rect::none()
-  let now = Rect::none()
+  let was = dmg_was
+  let now = dmg_now
+  was.clear()
+  now.clear()
   for i, k in moved {
     let u = units[i]
     let diff = same_pair_diff(prev, u, inst, k)
@@ -1694,8 +1721,10 @@ fn Damage::changed(
   // one that changed: where it was and where it is, in the window, each a part (one near the other, moved a little
   // or the same place: one, as two would be merged; far: two); -1 none. (Worked out in the same two rects for each:
   // a list scrolled changes every instance in it, and a part is made only where one adds to what the parts cover.)
-  let was = Rect::none()
-  let now = Rect::none()
+  let was = dmg_was
+  let now = dmg_now
+  was.clear()
+  now.clear()
   let changed = fn(k_old : Int, k : Int, diff : Int) {
     if self.telling && self.seen.length() < 400 && k >= 0 {
       self.seen.push("#\{k} kind \{inst[k * inst_size + 5]} at \{inst[k * inst_size]},\{inst[k * inst_size + 1]}")

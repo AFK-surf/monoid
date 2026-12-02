@@ -7,8 +7,89 @@ import "sql"
 import "store"
 import "views"
 
+/// What only the host the core runs in knows as it answers `chats`, `chat` and `stations`: its clock and zone, the
+/// viewer's language and email, and which stations it is linked to now. These topics are answered by
+/// `answer_chats_topic`, `answer_chat_topic` and `answer_stations_topic` alone, for the core's own subscriptions
+/// (`own_topic_host`) and for a runtime that answers them itself (`core_runtime`'s `topics.pion`) alike.
+pub struct TopicHost {
+  now_ms : Int64
+  utc_offset_min : Int
+  lang : String
+  viewer_email : String
+  /// Whether the host's link to a station is up; `None` where the core knows no links (stations then shown as
+  /// their overview keeps them, and a chat as online).
+  is_online : Option[(String) -> Bool]
+}
+
+/// The core's own `TopicHost`: its clock, zone, language and viewer, no links.
+pub fn ClientCore::own_topic_host(self : ClientCore) -> TopicHost {
+  TopicHost::{ now_ms: self.rt.now(), utc_offset_min: self.utc_offset_min, lang: self.lang, viewer_email: self.viewer_marks.me, is_online: None }
+}
+
 /// The `chats` topic.
 fn ClientCore::evaluate_chats_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  self.answer_chats_topic(id, topic, self.own_topic_host())
+}
+
+/// The rows to rebuild as the `chats` topic is answered: `changed_keys` (all where `None`) and the rows the
+/// stations' marks touched since it was last answered (`mark_row_dirty`), which are taken here whoever answers it
+/// (the core, or a runtime answering it itself with its own changed keys), so none is left stale or kept for ever.
+/// A scoped list (`ws_scope`) takes only its own workspace's rows: another's stay for that one's list.
+fn ClientCore::take_dirty_rows(self : ClientCore, ws_scope : String, changed_keys : Option[Array[(String, String)]]) -> Option[Array[(String, String)]] {
+  if self.pending_dirty_rows.length() == 0 {
+    return changed_keys
+  }
+  let dirty : Array[(String, String)] = []
+  let left : Array[(String, String)] = []
+  for i in 0..<self.pending_dirty_rows.length() {
+    let row = self.pending_dirty_rows[i]
+    if ws_scope.length() == 0 || self.membership.station_workspace(row.0, fallback_ws=self.workspace) == ws_scope {
+      dirty.push(row)
+    } else {
+      left.push(row)
+    }
+  }
+  if dirty.length() == 0 {
+    return changed_keys
+  }
+  self.pending_dirty_rows.clear()
+  for i in 0..<left.length() {
+    self.pending_dirty_rows.push(left[i])
+  }
+  match changed_keys {
+    None => None
+    Some(keys) => {
+      let out : Array[(String, String)] = []
+      for i in 0..<keys.length() {
+        out.push(keys[i])
+      }
+      for i in 0..<dirty.length() {
+        let mut seen = false
+        for j in 0..<out.length() {
+          if out[j].0 == dirty[i].0 && out[j].1 == dirty[i].1 {
+            seen = true
+            break
+          }
+        }
+        if !seen {
+          out.push(dirty[i])
+        }
+      }
+      Some(out)
+    }
+  }
+}
+
+/// The `chats` topic: the workspace's chat list over the stations the viewer may read (`changed_keys`, where
+/// given, the only rows rebuilt), waiting while `PendingAuthConfirm` holds the workspace and no station is
+/// confirmed yet.
+pub fn ClientCore::answer_chats_topic(
+  self : ClientCore,
+  id : Int64,
+  topic : protocol::Topic,
+  host : TopicHost,
+  changed_keys : Option[Array[(String, String)]] = None,
+) -> Option[protocol::CoreEvent] {
   match chats_unsupported_param(topic) {
     Some(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: msg }))
     None => ()
@@ -29,35 +110,27 @@ fn ClientCore::evaluate_chats_topic(self : ClientCore, id : Int64, topic : proto
     Some(base_codec::Json::Bool(true)) => 1
     _ => 0
   }
-  let briefs = self.confirmed_station_briefs(ws_scope)
+  let briefs = self.confirmed_station_briefs(ws_scope, is_online=host.is_online, lang=Some(host.lang))
   if ws_scope.length() > 0 && self.membership.has_pending_auth_confirm(ws_scope) {
     self.ensure_confirmed_workspace_stations_refresh(ws_scope, key_prefix="chats:")
     if briefs.length() == 0 {
       return Some(protocol::CoreEvent::Waiting(id))
     }
   }
-  let dirty_opt : Option[Array[(String, String)]] = if self.pending_dirty_rows.length() > 0 {
-    let copy : Array[(String, String)] = []
-    for di in 0..<self.pending_dirty_rows.length() {
-      copy.push(self.pending_dirty_rows[di])
-    }
-    self.pending_dirty_rows.clear()
-    Some(copy)
-  } else {
-    None
-  }
+  let changed_keys = self.take_dirty_rows(ws_scope, changed_keys)
   match views::project_chats(
     self.db,
     ws_scope,
     briefs,
-    self.rt.now(),
+    host.now_ms,
     self.rows_memo,
     self.viewer_marks,
     mine_only=mine_only,
     watching_only=watching_only,
     hidden_mode=hidden_mode,
-    changed_keys=dirty_opt,
-    lang=self.lang,
+    tz_offset_ms=host.utc_offset_min.to_int64() * 60000L,
+    changed_keys=changed_keys,
+    lang=host.lang,
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -66,6 +139,13 @@ fn ClientCore::evaluate_chats_topic(self : ClientCore, id : Int64, topic : proto
 
 /// The `chat` topic.
 fn ClientCore::evaluate_chat_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  self.answer_chat_topic(id, topic, self.own_topic_host())
+}
+
+/// The `chat` topic: one chat by `thread` or `session`/`key`, following moves, shown once both the station asked
+/// for and the one it moved to may be read and the chat's key is confirmed there; a `new:` chat by
+/// `answer_pending_chat_topic`.
+pub fn ClientCore::answer_chat_topic(self : ClientCore, id : Int64, topic : protocol::Topic, host : TopicHost) -> Option[protocol::CoreEvent] {
   let st = match topic.param("station") {
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
     _ => self.station
@@ -86,7 +166,7 @@ fn ClientCore::evaluate_chat_topic(self : ClientCore, id : Int64, topic : protoc
   }
   // (a chat asked for here, `new:…`: what is known of it here till its station makes it, `#pendingChat`)
   match (th_opt, sess_opt) {
-    (None, Some(key)) if key.starts_with("new:") => return self.evaluate_pending_chat_topic(id, topic, st, key)
+    (None, Some(key)) if key.starts_with("new:") => return self.answer_pending_chat_topic(id, topic, st, key, host)
     _ => ()
   }
   // Validate selector consistency (`thread` vs `session`) and resolve moved destination ONCE,
@@ -117,6 +197,7 @@ fn ClientCore::evaluate_chat_topic(self : ClientCore, id : Int64, topic : protoc
     Some(base_codec::Json::Bool(b)) => b
     _ => false
   }
+  let online = host_online(host, final_st)
   let (rows_lim, at) = self.chat_page_window(final_st, eff_th, self.chat_sub_window_rows_for(id, final_st, eff_th, final_sess))
   match views::project_chat_by_params(
     self.db,
@@ -124,24 +205,57 @@ fn ClientCore::evaluate_chat_topic(self : ClientCore, id : Int64, topic : protoc
     eff_th,
     final_sess,
     compact,
-    self.viewer_marks.me,
-    self.rt.now(),
+    host.viewer_email,
+    host.now_ms,
     rows=rows_lim,
     at=at,
     at_offset=None,
-    utc_offset_min=self.utc_offset_min,
-    lang=self.lang,
+    utc_offset_min=host.utc_offset_min,
+    lang=host.lang,
+    online=online,
+    station_name=if online { "" } else { self.station_name_of(final_st, host) },
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.with_xshare(j, final_st, host.viewer_email, host.lang), None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
+}
+
+/// Whether the host's link to `station` is up (online where it knows no links).
+fn host_online(host : TopicHost, station : String) -> Bool {
+  match host.is_online {
+    Some(f) => f(station)
+    None => true
+  }
+}
+
+/// The name a station readable here goes by in its workspace (its address where none is listed).
+fn ClientCore::station_name_of(self : ClientCore, station : String, host : TopicHost) -> String {
+  let ws = match station.index_of("/") {
+    idx if idx > 0 => station.slice(0, idx)
+    _ => self.workspace
+  }
+  let briefs = self.confirmed_station_briefs(ws, is_online=host.is_online, lang=Some(host.lang))
+  for i in 0..<briefs.length() {
+    if briefs[i].address == station {
+      return briefs[i].name
+    }
+  }
+  station
 }
 
 /// The `chat` topic of a chat asked for here (`views/views.ts` `#pendingChat`): what was sent to it waits in its
 /// outbox till its station makes it; once made, its station's chat under the key its station gave it, what waited
 /// already moved to that chat's outbox (`flush_pending_queue`) and so shown once. None asked for here by that key is
 /// `core-views.error.no_chat`.
-fn ClientCore::evaluate_pending_chat_topic(self : ClientCore, id : Int64, topic : protocol::Topic, st : String, key : String) -> Option[protocol::CoreEvent] {
+fn ClientCore::answer_pending_chat_topic(
+  self : ClientCore,
+  id : Int64,
+  topic : protocol::Topic,
+  st : String,
+  key : String,
+  host : TopicHost,
+) -> Option[protocol::CoreEvent] {
   if !self.can_read_station(st) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
@@ -151,9 +265,9 @@ fn ClientCore::evaluate_pending_chat_topic(self : ClientCore, id : Int64, topic 
     if self.membership.canonicalize(o.station, fallback_ws=self.workspace) == self.membership.canonicalize(st, fallback_ws=self.workspace) {
       o
     } else {
-      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(self.lang, "core-views.error.no_chat") }))
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(host.lang, "core-views.error.no_chat") }))
     }
-    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(self.lang, "core-views.error.no_chat") }))
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(host.lang, "core-views.error.no_chat") }))
   }
   let compact = match topic.param("compact") {
     Some(base_codec::Json::Bool(b)) => b
@@ -165,7 +279,7 @@ fn ClientCore::evaluate_pending_chat_topic(self : ClientCore, id : Int64, topic 
       if compact {
         params.push(("compact", base_codec::json_bool(true)))
       }
-      match self.evaluate_chat_topic(id, protocol::Topic::{ name: "chat", params }) {
+      match self.answer_chat_topic(id, protocol::Topic::{ name: "chat", params }, host) {
         Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
         other => other
       }
@@ -176,7 +290,16 @@ fn ClientCore::evaluate_pending_chat_topic(self : ClientCore, id : Int64, topic 
         self.ensure_confirmed_station_refresh(st, confirm_key, thread=None)
         return Some(protocol::CoreEvent::Waiting(id))
       }
-      let view = views::project_pending_chat(op.queue, op.failed, self.viewer_marks.me, self.rt.now(), compact=compact, utc_offset_min=self.utc_offset_min, lang=self.lang)
+      let view = views::project_pending_chat(
+        op.queue,
+        op.failed,
+        host.viewer_email,
+        host.now_ms,
+        compact=compact,
+        utc_offset_min=host.utc_offset_min,
+        lang=host.lang,
+        online=host_online(host, st),
+      )
       Some(protocol::CoreEvent::Value(id, view, None))
     }
   }

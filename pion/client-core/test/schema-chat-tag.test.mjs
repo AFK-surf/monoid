@@ -1,4 +1,4 @@
-// `chat_tag` and `chat.project` on real SQLite (`node:sqlite`), Pion's `store::open_account_db` against
+// `chat_tag`, `chat_agent` and `chat.project` on real SQLite (`node:sqlite`), Pion's `store::open_account_db` against
 // `client/core-ts/src/db/schema.ts` `ensureChatColumns`: the same table, indexes and triggers whichever core made them
 // (neither makes the other's again), an old Pion database migrated once (its rows derived, `chat_tag` filled), nothing
 // written at the next open, and the triggers keeping both as records change.
@@ -94,12 +94,16 @@ class Pion {
 
 const num = (v) => (typeof v === "bigint" ? Number(v) : v);
 const spaced = (s) => s.replace(/\s+/g, " ").trim();
-const NAMES = ["chat_tag", "chat_tag_window", "chat_tag_station", "chat_tag_row", "chat_project", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set"];
+const NAMES = [
+  "chat_tag", "chat_tag_window", "chat_tag_station", "chat_tag_row", "chat_project", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
+  "chat_agent", "chat_agent_row", "chat_agent_put", "chat_agent_set", "chat_agent_drop",
+];
 const madeOf = (sql) =>
   Object.fromEntries(
     sql.all(`SELECT name, sql FROM sqlite_master WHERE name IN (${NAMES.map(() => "?").join(", ")})`, NAMES).map(([n, s]) => [n, spaced(String(s))]),
   );
 const columns = (sql, table) => sql.all(`PRAGMA table_info(${table})`).map((r) => String(r[1]));
+const agents = (sql) => sql.all("SELECT session, id FROM chat_agent ORDER BY session, id").map((r) => r.map(num));
 const tags = (sql) => sql.all("SELECT tag, station, id, project, hidden FROM chat_tag ORDER BY tag, id").map((r) => r.map(num));
 const derive = () => ({ state: null, watched: false });
 const writes = (ran) => ran.filter((s) => !/^\s*(SELECT|PRAGMA (user_version|table_info)\b)/i.test(s) || /^PRAGMA user_version\s*=/.test(s));
@@ -136,7 +140,7 @@ test("chat_tag, its indexes and triggers, and chat_project are the same whicheve
 
   // Pion opening schema.ts's database writes nothing; schema.ts opening Pion's makes none of these again.
   const ranOnTs = await pion.open(ts);
-  assert.deepEqual(writes(ranOnTs).filter((s) => /chat_tag|chat_made_set|ALTER TABLE chat/.test(s)), [], "nothing of chat_tag made again on schema.ts's database");
+  assert.deepEqual(writes(ranOnTs).filter((s) => /chat_tag|chat_agent|chat_made_set|ALTER TABLE chat/.test(s)), [], "nothing of chat_tag or chat_agent made again on schema.ts's database");
   assert.deepEqual(madeOf(ts), tsMade);
   ensureChatColumns(pn, derive);
   assert.deepEqual(madeOf(pn), tsMade);
@@ -152,9 +156,10 @@ test("an old Pion database migrates once: columns added, rows derived, chat_tag 
   for (const c of ["hidden", "led", "watched"]) sql.exec(`ALTER TABLE chat ADD COLUMN ${c} INTEGER NOT NULL DEFAULT 0`);
   putChat(sql, "c1", { tags: ["red", "blue", "red", "", 7], project: "Alpha", hidden: true });
   putChat(sql, "c2", { tags: "red", project: 3 });
-  putChat(sql, "c3", { title: "T", archived: { at: 9 } });
+  putChat(sql, "c3", { title: "T", archived: { at: 9 }, agents: [{ key: "s-a" }, { key: "s-b" }, { key: 4 }, "s-c"] });
 
   await pion.open(sql);
+  assert.deepEqual(agents(sql), [["s-a", "c3"], ["s-b", "c3"]], "chat_agent of every agent's text key, once");
   const cols = columns(sql, "chat");
   for (const c of ["state", "watched", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project"]) assert.ok(cols.includes(c), `chat.${c}`);
   assert.equal(cols.filter((c) => c === "hidden").length, 1, "hidden kept, not added twice");
@@ -172,11 +177,11 @@ test("an old Pion database migrates once: columns added, rows derived, chat_tag 
   // The next open: no write at all.
   const ran = await pion.open(sql);
   assert.deepEqual(writes(ran).filter((s) => !/^(BEGIN|COMMIT)/.test(s) && !/IF NOT EXISTS/.test(s) && !/^PRAGMA user_version/.test(s)), [], "nothing written at the next open");
-  assert.equal(ran.filter((s) => /chat_tag|ALTER TABLE/.test(s) && !/^\s*SELECT|^PRAGMA/.test(s)).length, 0);
+  assert.equal(ran.filter((s) => /chat_tag|chat_agent|ALTER TABLE/.test(s) && !/^\s*SELECT|^PRAGMA/.test(s)).length, 0);
   sql.close();
 });
 
-test("the triggers keep chat_tag and the columns made of the JSON as Pion and schema.ts write records", async () => {
+test("the triggers keep chat_tag, chat_agent and the columns made of the JSON as Pion and schema.ts write records", async () => {
   const sql = nodeSql(path.join(dir, "live.db"));
   await pion.open(sql);
   // As Pion's station events put a chat (INSERT OR REPLACE, `made` not said).
@@ -192,9 +197,15 @@ test("the triggers keep chat_tag and the columns made of the JSON as Pion and sc
   // A column alone changed: chat_tag follows.
   sql.run("UPDATE chat SET last_active = 9, unread = 1 WHERE id = 'c1'");
   assert.deepEqual(sql.all("SELECT DISTINCT last_active, unread FROM chat_tag").map((r) => r.map(Number)), [[9, 1]]);
-  // Deleted: gone from chat_tag.
+  // Its agents changed: chat_agent follows, those taken out gone.
+  sql.run("UPDATE chat SET json = ? WHERE id = 'c1'", [JSON.stringify({ tags: ["a", "b"], project: "Q", hidden: true, agents: [{ key: "s-1" }, { key: "s-2" }] })]);
+  assert.deepEqual(agents(sql), [["s-1", "c1"], ["s-2", "c1"]]);
+  sql.run("UPDATE chat SET json = ? WHERE id = 'c1'", [JSON.stringify({ tags: ["a", "b"], project: "Q", hidden: true, agents: [{ key: "s-2" }] })]);
+  assert.deepEqual(agents(sql), [["s-2", "c1"]]);
+  // Deleted: gone from chat_tag and chat_agent.
   sql.run("DELETE FROM chat WHERE id = 'c1'");
   assert.deepEqual(tags(sql), []);
+  assert.deepEqual(agents(sql), []);
   // schema.ts opening it after: nothing of chat_tag made again, a row put since derived by it.
   putChat(sql, "c2", { tags: ["z"], project: "R" });
   const before = madeOf(sql);

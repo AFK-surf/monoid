@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { execFile } from "node:child_process";
 import { watch } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as tcpServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -132,8 +132,13 @@ test("archive can be restored and idle cleanup preserves the checkout", async (t
   await writeFile(join(ws,"source.txt"),"original\n");
   assert.equal((await run(data,"reclaim",data,ws)).stdout.trim(),"1");
   assert.equal(await exists(join(ws,"node_modules")),false);
-  await run(data,"pack-cancel-retry",data,ws);
-  assert.equal(await exists(join(room,"workspace.verify")),false);
+  // (macOS checks an archive against an extracted copy in workspace.verify; GNU tar on Linux verifies in place)
+  if (process.platform === "darwin") {
+    await run(data,"pack-cancel-retry",data,ws);
+    assert.equal(await exists(join(room,"workspace.verify")),false);
+  } else {
+    await run(data,"pack",data,ws);
+  }
   assert.equal(await exists(join(ws,"source.txt")),false);
   const dest = join(data,"restored");
   await mkdir(dest);
@@ -147,6 +152,61 @@ test("sixteen concurrent handoffs change one row and restart recovers it", async
   const data = await sandbox(t);
   await run(data,"actors",data);
 });
+
+// A chat handed between two data directories, each request through the receiving station's own entry for what the
+// mesh admitted (host_upkeep handover_in.pion `answer_from`): shown there whole and once; cut in the middle or refused
+// there for want of a writable inbox, nothing of it kept there and the chat in sight here; forged requests refused.
+for (const [name, what] of [
+  ["ok", "a chat handed over is shown there once, its files there, said gone and out of sight here"],
+  ["replay", "a rows page asked again after its answer was lost is not put in twice"],
+  ["rows-cut", "a hand-over cut while its rows go leaves nothing there and the chat here"],
+  ["counts-cut", "a hand-over cut before it was counted there leaves nothing there and the chat here"],
+  ["full", "a station that cannot write what comes in refuses it whole"],
+  ["forged", "a hand-over request is admitted only for the station and workspace the mesh says"],
+  ["exclusive", "a hand-over is its first asker's, and one chat comes in one hand-over at a time"],
+  ["threads", "a hand-over brings only its own chats' threads, never another's or a platform's"],
+  ["drop-kept", "a drop that cannot take everything out keeps its records and is not answered done"],
+  ["settle-held", "a hand-over stopped before it went is dropped there as this station starts"],
+  ["foreign-handed", "a chat of the same key handed away in another workspace is not merged into"],
+  ["back-prune", "a chat moved back leaves out what was removed where it was and brings what was made there"],
+  ["gone-came-back", "an old record of a chat having gone hides nothing once it came back"],
+  ["node-drop", "a drop takes out what Node's process put in, and keeps a record it cannot read"],
+  ["foreign-retired", "a retired chat of the same key is not merged into"],
+  ["letter-race", "a letter that comes as a chat goes to a station taking none keeps it here, nothing of it there"],
+  ["tail-late", "a hand-over's last pages still go a day on, its record let go only once its sender says all came"],
+  ["shared-runtime", "a runtime session another chat there goes on keeps its transcripts there"],
+  ["done-lost", "a hand-over done there with its answer lost stays done, is not shown again nor dropped"],
+  ["old-runtime", "a runtime session kept before runtimes were kept, of the runtime the chat began on, still carries its transcript"],
+  ["same-stamp", "a file there of the same size and time but other bytes is replaced by the copy's"],
+]) {
+  test(`handover: ${what}`, async (t) => {
+    // (as the station names it, links resolved: macOS's temporary directory is under a link, and Claude names a
+    // project by the path it really is)
+    const data = await realpath(await sandbox(t));
+    if (name === "back-prune") {
+      // (the chat's room a checkout, with a file git ignores: never carried, never taken away)
+      const ws = join(data,"alpha","sessions","chat","c-1","workspace");
+      await mkdir(ws,{recursive:true});
+      const git = (...args) => exec("git",["-C",ws,"-c","user.name=Test","-c","user.email=test@example.com",...args]);
+      await git("init","-q","-b","main");
+      await writeFile(join(ws,".gitignore"),"local.env\n");
+      await writeFile(join(ws,"local.env"),"SECRET=here\n");
+      await git("add",".gitignore");
+      await git("commit","-qm","base");
+    }
+    if (name === "same-stamp") {
+      // (one file each side, seven bytes, the same time to the millisecond)
+      const at = new Date(1700000000123);
+      for (const [station, text] of [["alpha", "new-123"], ["beta", "old-123"]]) {
+        const ws = join(data,station,"sessions","chat","c-1","workspace");
+        await mkdir(ws,{recursive:true});
+        await writeFile(join(ws,"same.txt"),text);
+        await utimes(join(ws,"same.txt"),at,at);
+      }
+    }
+    await run(data,"handover",data,name);
+  });
+}
 
 test("disk quota reminders persist and recovery keeps remote station limits", async (t) => {
   const data = await sandbox(t);

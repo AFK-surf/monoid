@@ -223,7 +223,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
         return shell::AskResult::Ok(base_codec::json_null())
       }
     }
-    if stmt == "DELETE FROM chat_tag" || stmt == sql_chat_tag_refill() {
+    if stmt == "DELETE FROM chat_tag" || stmt == sql_chat_tag_refill() || stmt == "DELETE FROM chat_agent" || stmt == sql_chat_agent_refill() {
       return shell::AskResult::Ok(base_codec::json_null())
     }
     if stmt.starts_with("PRAGMA user_version = ") {

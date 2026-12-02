@@ -213,6 +213,14 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   if sess.core.take_lock_draft_touched() {
     emit_topic_refresh(sess, "lockDraft")
   }
+  // approving face to face moved on (`lockSeen.touch`): the new devices showing this one's code, this one's own try
+  let (pair_prompts, pair_lock) = sess.core.take_pair_touched()
+  if pair_prompts {
+    emit_topic_refresh(sess, "lockPrompts")
+  }
+  if pair_lock {
+    emit_topic_refresh(sess, "lock")
+  }
   if sess.mention_backfill_pending {
     match store::backfill_mention_batch(sess.db) {
       sql::SqlResult::Ok(true) => return Some(sess.sh.rt.now())

@@ -59,24 +59,24 @@ test "chat.create: asked of its station with what was picked, kept as views/loca
   let station = OPS_WS + "/st1"
   // params as core/calls.ts reads them
   let no_runtime = cw_now(core, 1, "chat.create", "{\"station\":\"" + station + "\"}")
-  debug_assert(no_runtime.contains("invalid_params") && no_runtime.contains(i18n::tr("zh", "core-misc.params.missing", [("field", "runtime")])), "runtime required: " + no_runtime)
+  cc_calls_chat_write_must(no_runtime.contains("invalid_params") && no_runtime.contains(i18n::tr("zh", "core-misc.params.missing", [("field", "runtime")])), "runtime required: " + no_runtime)
   let made = cw_now(core, 2, "chat.create", "{\"station\":\"" + station + "\",\"runtime\":\"codex\",\"model\":\"gpt-6-sol\",\"effort\":\"\",\"profiles\":[\"p1\",\"\",\"p1\",\"p2\",3]}")
   let key = cw_key_of(made)
-  debug_assert(key.starts_with("new:chat-") && key.length() == "new:chat-".length() + 18, "a new: key as localId makes it: " + made)
+  cc_calls_chat_write_must(key.starts_with("new:chat-") && key.length() == "new:chat-".length() + 18, "a new: key as localId makes it: " + made)
   let _ = rt.run_ready()
-  debug_assert(st.seen == ["POST /sessions"], "asked of its station once")
+  cc_calls_chat_write_must(st.seen == ["POST /sessions"], "asked of its station once")
   let kept = cw_pending(sim_db, station, key)
-  debug_assert(
+  cc_calls_chat_write_must(
     base_codec::json_stringify(base_codec::json_get(kept, "ask").unwrap_or(base_codec::json_null())) == "{\"runtime\":\"codex\",\"model\":\"gpt-6-sol\",\"profiles\":[\"p1\",\"p2\"]}",
     "what POST /sessions is sent, kept: " + base_codec::json_stringify(kept),
   )
-  debug_assert(cw_field(kept, "making") == "true" && cw_field(kept, "made") == "null", "being made")
+  cc_calls_chat_write_must(cw_field(kept, "making") == "true" && cw_field(kept, "made") == "null", "being made")
   // the station made it: its session and thread kept beside it until its row is listed
   st.answer(200, "{\"key\":\"s-new\",\"thread\":{\"id\":7}}")
   let _ = rt.run_ready()
   let after = cw_pending(sim_db, station, key)
-  debug_assert(base_codec::json_stringify(base_codec::json_get(after, "made").unwrap_or(base_codec::json_null())) == "[\"s-new\",7]", "made: " + base_codec::json_stringify(after))
-  debug_assert(core.local_outbox.pending_thread(station, key) == Some(Some(7)), "its thread known")
+  cc_calls_chat_write_must(base_codec::json_stringify(base_codec::json_get(after, "made").unwrap_or(base_codec::json_null())) == "[\"s-new\",7]", "made: " + base_codec::json_stringify(after))
+  cc_calls_chat_write_must(core.local_outbox.pending_thread(station, key) == Some(Some(7)), "its thread known")
 
   // a station that answers without a session: not made, said, not asked again by itself
   let k2 = cw_key_of(cw_now(core, 3, "chat.create", "{\"station\":\"" + station + "\",\"runtime\":\"claude\"}"))
@@ -84,24 +84,24 @@ test "chat.create: asked of its station with what was picked, kept as views/loca
   st.answer(200, "{}")
   let _ = rt.run_ready()
   let p2 = cw_pending(sim_db, station, k2)
-  debug_assert(cw_field(p2, "failed") == "\"no_new_session\"" && cw_field(p2, "making") == "false", "no session: " + base_codec::json_stringify(p2))
+  cc_calls_chat_write_must(cw_field(p2, "failed") == "\"no_new_session\"" && cw_field(p2, "making") == "false", "no session: " + base_codec::json_stringify(p2))
   // ... asked again when its message is sent again (`chatRetryIn`)
   let seen = st.seen.length()
   let again = cw_now(core, 4, "chat.retry", "{\"station\":\"" + station + "\",\"session\":\"" + k2 + "\",\"id\":\"m\"}")
-  debug_assert(again.contains("\"ok\":null"), "retry of a chat not made: " + again)
+  cc_calls_chat_write_must(again.contains("\"ok\":null"), "retry of a chat not made: " + again)
   let _ = rt.run_ready()
-  debug_assert(st.seen.length() == seen + 1 && st.seen[seen] == "POST /sessions", "asked again")
+  cc_calls_chat_write_must(st.seen.length() == seen + 1 && st.seen[seen] == "POST /sessions", "asked again")
   st.answer(503, "{}")
   let _ = rt.run_ready()
   let p3 = cw_pending(sim_db, station, k2)
-  debug_assert(cw_field(p3, "making") == "true", "a 5xx is asked again once the station is reached")
+  cc_calls_chat_write_must(cw_field(p3, "making") == "true", "a 5xx is asked again once the station is reached")
   // and a station refusing it: kept and said, not asked again by itself
   let k3 = cw_key_of(cw_now(core, 5, "chat.create", "{\"station\":\"" + station + "\",\"runtime\":\"claude\"}"))
   let _ = rt.run_ready()
   st.answer(403, "{\"code\":\"not_member\",\"error\":\"no\"}")
   let _ = rt.run_ready()
   let p4 = cw_pending(sim_db, station, k3)
-  debug_assert(cw_field(p4, "making") == "false" && cw_field(p4, "failed") != "null", "refused: " + base_codec::json_stringify(p4))
+  cc_calls_chat_write_must(cw_field(p4, "making") == "false" && cw_field(p4, "failed") != "null", "refused: " + base_codec::json_stringify(p4))
 }
 
 test "chat.create: refused where the station is not readable or permissions are confirmed again, nothing kept or sent" {
@@ -113,12 +113,12 @@ test "chat.create: refused where the station is not readable or permissions are 
   let station = OPS_WS + "/st1"
   let _ = core.membership.install_pending_auth_confirm(OPS_WS, 2L, 2L)
   let pending = cw_now(core, 1, "chat.create", "{\"station\":\"" + station + "\",\"runtime\":\"codex\"}")
-  debug_assert(pending.contains("auth_confirm_pending"), "pending: " + pending)
+  cc_calls_chat_write_must(pending.contains("auth_confirm_pending"), "pending: " + pending)
   let _ = core.membership.latch_purge(OPS_WS, [station])
   let gone = cw_now(core, 2, "chat.create", "{\"station\":\"" + station + "\",\"runtime\":\"codex\"}")
-  debug_assert(gone.contains("access_revoked") || gone.contains("auth_confirm_pending"), "revoked: " + gone)
+  cc_calls_chat_write_must(gone.contains("access_revoked") || gone.contains("auth_confirm_pending"), "revoked: " + gone)
   let _ = rt.run_ready()
-  debug_assert(st.seen.length() == 0 && sim_db.pending_rows.keys().length() == 0, "nothing kept, nothing sent")
+  cc_calls_chat_write_must(st.seen.length() == 0 && sim_db.pending_rows.keys().length() == 0, "nothing kept, nothing sent")
 }
 
 test "chat.retry / chat.discard: sent again by the same key, taken back unless the station may have it" {
@@ -129,38 +129,38 @@ test "chat.retry / chat.discard: sent again by the same key, taken back unless t
   core.set_online(true)
   let station = OPS_WS + "/st1"
   let sent = cw_now(core, 1, "chat.send", "{\"station\":\"" + station + "\",\"thread\":7,\"text\":\"hi\",\"clientKey\":\"ck-1\"}")
-  debug_assert(sent.contains("ck-1"), "queued")
+  cc_calls_chat_write_must(sent.contains("ck-1"), "queued")
   let _ = rt.run_ready()
-  debug_assert(st.seen == ["POST /threads/7/messages"], "out")
+  cc_calls_chat_write_must(st.seen == ["POST /threads/7/messages"], "out")
   // its POST out, not answered: the station may take it
   let sending = cw_now(core, 2, "chat.discard", "{\"station\":\"" + station + "\",\"thread\":7,\"id\":\"ck-1\"}")
-  debug_assert(sending.contains(i18n::tr("zh", "core-misc.call.discard_sending")), "discard while sending: " + sending)
+  cc_calls_chat_write_must(sending.contains(i18n::tr("zh", "core-misc.call.discard_sending")), "discard while sending: " + sending)
   // no answer came: it may be the station's, only sent again
   st.fail("network down")
   let _ = rt.run_ready()
   let unsure = cw_now(core, 3, "chat.discard", "{\"station\":\"" + station + "\",\"thread\":7,\"id\":\"ck-1\"}")
-  debug_assert(unsure.contains(i18n::tr("zh", "core-misc.call.discard_unsure")), "discard an unsure one: " + unsure)
+  cc_calls_chat_write_must(unsure.contains(i18n::tr("zh", "core-misc.call.discard_unsure")), "discard an unsure one: " + unsure)
   let again = cw_now(core, 4, "chat.retry", "{\"station\":\"" + station + "\",\"thread\":7,\"id\":\"ck-1\"}")
-  debug_assert(again.contains("\"ok\":null"), "retry: " + again)
+  cc_calls_chat_write_must(again.contains("\"ok\":null"), "retry: " + again)
   let _ = rt.run_ready()
-  debug_assert(st.seen == ["POST /threads/7/messages", "POST /threads/7/messages"], "sent again")
+  cc_calls_chat_write_must(st.seen == ["POST /threads/7/messages", "POST /threads/7/messages"], "sent again")
   // refused by the station: gone from the outbox, nothing to retry
   st.answer(400, "{\"code\":\"too_long\",\"error\":\"too long\"}")
   let _ = rt.run_ready()
   let none = cw_now(core, 5, "chat.retry", "{\"station\":\"" + station + "\",\"thread\":7,\"id\":\"ck-1\"}")
-  debug_assert(none.contains(i18n::tr("zh", "core-misc.call.no_outbox")), "nothing to retry: " + none)
+  cc_calls_chat_write_must(none.contains(i18n::tr("zh", "core-misc.call.no_outbox")), "nothing to retry: " + none)
   // a message whose POST never went (no station to send it to) is taken back
   let st9 = OPS_WS + "/st9"
   let _ = cw_now(core, 6, "chat.send", "{\"station\":\"" + st9 + "\",\"thread\":3,\"text\":\"later\",\"clientKey\":\"ck-9\"}")
   let _ = rt.run_ready()
   let gone = cw_now(core, 7, "chat.discard", "{\"station\":\"" + st9 + "\",\"thread\":3,\"id\":\"ck-9\"}")
-  debug_assert(gone.contains("\"ok\":null"), "discarded: " + gone)
-  debug_assert(core.local_outbox.total_outbox_count() == 0, "the outbox empty")
+  cc_calls_chat_write_must(gone.contains("\"ok\":null"), "discarded: " + gone)
+  cc_calls_chat_write_must(core.local_outbox.total_outbox_count() == 0, "the outbox empty")
   // one not there is gone already; a session nobody knows is no chat
   let held_1 = cw_now(core, 8, "chat.discard", "{\"station\":\"" + station + "\",\"thread\":7,\"id\":\"nope\"}").contains("\"ok\":null")
-  debug_assert(held_1, "gone already")
+  cc_calls_chat_write_must(held_1, "gone already")
   let no_chat = cw_now(core, 9, "chat.retry", "{\"station\":\"" + station + "\",\"session\":\"new:chat-x\",\"id\":\"m\"}")
-  debug_assert(no_chat.contains(i18n::tr("zh", "core-misc.call.no_chat")), "no chat: " + no_chat)
+  cc_calls_chat_write_must(no_chat.contains(i18n::tr("zh", "core-misc.call.no_chat")), "no chat: " + no_chat)
 }
 
 test "decision.reply: the card the row asks answered in words, quoting its message; nothing else answers it" {
@@ -186,18 +186,18 @@ test "decision.reply: the card the row asks answered in words, quoting its messa
   let core = ops_core(rt, sim_db, st)
   core.set_online(true)
   let empty = cw_now(core, 1, "decision.reply", "{\"station\":\"" + station + "\",\"thread\":42,\"seq\":3,\"text\":\"  \"}")
-  debug_assert(empty.contains(i18n::tr("zh", "core-misc.params.empty_reply")), "empty: " + empty)
+  cc_calls_chat_write_must(empty.contains(i18n::tr("zh", "core-misc.params.empty_reply")), "empty: " + empty)
   let other = cw_now(core, 2, "decision.reply", "{\"station\":\"" + station + "\",\"thread\":42,\"seq\":2,\"text\":\"main\"}")
-  debug_assert(other.contains(i18n::tr("zh", "core-misc.call.already_answered")), "another seq: " + other)
+  cc_calls_chat_write_must(other.contains(i18n::tr("zh", "core-misc.call.already_answered")), "another seq: " + other)
   let ok = cw_now(core, 3, "decision.reply", "{\"station\":\"" + station + "\",\"thread\":42,\"seq\":3,\"text\":\" main \",\"quotes\":[{\"text\":\"q\"}]}")
-  debug_assert(ok.contains("\"queued\":true"), "queued: " + ok)
+  cc_calls_chat_write_must(ok.contains("\"queued\":true"), "queued: " + ok)
   let _ = rt.run_ready()
-  debug_assert(st.seen == ["POST /threads/42/messages"], "sent as a message")
+  cc_calls_chat_write_must(st.seen == ["POST /threads/42/messages"], "sent as a message")
   let body = match core.local_outbox.outbox_entry(station, 42, cw_client_key(ok)) {
     Some(m) => base_codec::json_stringify(m.raw_json)
     None => "none"
   }
-  debug_assert(body.contains("\"text\":\"main\"") && body.contains("\"author\":\"Bot\"") && body.contains("\"ts\":\"t-3\"") && body.contains("\"text\":\"q\""), "its words, quoting the card's message, then the quotes given: " + body)
+  cc_calls_chat_write_must(body.contains("\"text\":\"main\"") && body.contains("\"author\":\"Bot\"") && body.contains("\"ts\":\"t-3\"") && body.contains("\"text\":\"q\""), "its words, quoting the card's message, then the quotes given: " + body)
 }
 
 fn cw_client_key(txt : String) -> String {
@@ -242,78 +242,78 @@ test "chat pages: older reads the page before the window, around the page about 
   cw_seed(sim_db, station, 7, 151, 200)
   let base = core.chat_window_for(station, Some(7), None)
   let (first0, last0) = core.chat_window_bounds(station, 7, base)
-  debug_assert(last0.is_none() && first0 > 151, "the window follows the end: " + first0.to_string())
+  cc_calls_chat_write_must(last0.is_none() && first0 > 151, "the window follows the end: " + first0.to_string())
   // newer and latest at the end: nothing to read
   let held_2 = cw_now(core, 1, "chat.newer", "{\"station\":\"" + station + "\",\"thread\":7}").contains("\"more\":false")
-  debug_assert(held_2, "no newer at the end")
+  cc_calls_chat_write_must(held_2, "no newer at the end")
   let held_3 = cw_now(core, 2, "chat.latest", "{\"station\":\"" + station + "\",\"thread\":7}").contains("\"ok\":null")
-  debug_assert(held_3, "latest at the end")
-  debug_assert(st.seen.length() == 0, "nothing read")
+  cc_calls_chat_write_must(held_3, "latest at the end")
+  cc_calls_chat_write_must(st.seen.length() == 0, "nothing read")
   // older: the page before the window read from the station where the device does not hold it all
   let held_4 = cw_call(core, 3, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7}").is_none()
-  debug_assert(held_4, "read from the station")
+  cc_calls_chat_write_must(held_4, "read from the station")
   let _ = rt.run_ready()
-  debug_assert(st.seen == ["GET /threads/7/entries?before=" + first0.to_string() + "&limit=50"], "the page before the window")
+  cc_calls_chat_write_must(st.seen == ["GET /threads/7/entries?before=" + first0.to_string() + "&limit=50"], "the page before the window")
   st.answer(200, cw_entries(station, 7, first0 - 50, first0 - 1))
   let _ = rt.run_ready()
   match ok_value(frame_of(ops_frames(core), 3)) {
-    Some(v) => debug_assert(base_codec::json_stringify(v) == "{\"more\":true}", "more before")
-    None => debug_assert(false, "older answered")
+    Some(v) => cc_calls_chat_write_must(base_codec::json_stringify(v) == "{\"more\":true}", "more before")
+    None => cc_calls_chat_write_must(false, "older answered")
   }
   let (first1, last1) = core.chat_window_bounds(station, 7, base)
-  debug_assert(first1 == first0 - 50 && last1.is_none(), "a page further back, still following the end: " + first1.to_string())
+  cc_calls_chat_write_must(first1 == first0 - 50 && last1.is_none(), "a page further back, still following the end: " + first1.to_string())
   // older with `rows`: only as many as its page asks for, from what is held (the page before read first)
   let held_5 = cw_call(core, 4, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7,\"rows\":5}").is_none()
-  debug_assert(held_5, "read")
+  cc_calls_chat_write_must(held_5, "read")
   let _ = rt.run_ready()
-  debug_assert(st.seen[1] == "GET /threads/7/entries?before=" + first1.to_string() + "&limit=50", "the next page before")
+  cc_calls_chat_write_must(st.seen[1] == "GET /threads/7/entries?before=" + first1.to_string() + "&limit=50", "the next page before")
   st.answer(200, cw_entries(station, 7, first1 - 50, first1 - 1))
   let _ = rt.run_ready()
   let _ = ops_frames(core)
   let (first2, _) = core.chat_window_bounds(station, 7, base)
-  debug_assert(first2 == first1 - 5, "5 more shown: " + first2.to_string() + " from " + first1.to_string() + " base " + first0.to_string())
+  cc_calls_chat_write_must(first2 == first1 - 5, "5 more shown: " + first2.to_string() + " from " + first1.to_string() + " base " + first0.to_string())
   let (rows2, at2) = core.chat_page_window(station, Some(7), base)
   let shown = match views::project_chat_by_params(core.db, station, Some(7), None, false, "", 0L, rows=rows2, at=at2) {
     sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
     sql::SqlResult::Err(_) => ""
   }
-  debug_assert(shown.contains("\"m" + first2.to_string() + "\"") && shown.contains("\"m200\"") && !shown.contains("\"m" + (first2 - 1).to_string() + "\""), "the chat topic shows the window: " + first2.to_string())
+  cc_calls_chat_write_must(shown.contains("\"m" + first2.to_string() + "\"") && shown.contains("\"m200\"") && !shown.contains("\"m" + (first2 - 1).to_string() + "\""), "the chat topic shows the window: " + first2.to_string())
   // around 20: read 1..69, the window about it, short of the end
   let held_6 = cw_call(core, 5, "chat.around", "{\"station\":\"" + station + "\",\"thread\":7,\"seq\":20}").is_none()
-  debug_assert(held_6, "around read")
+  cc_calls_chat_write_must(held_6, "around read")
   let _ = rt.run_ready()
-  debug_assert(st.seen[st.seen.length() - 1] == "GET /threads/7/entries?from=1&to=69", "about 20: " + st.seen[st.seen.length() - 1])
+  cc_calls_chat_write_must(st.seen[st.seen.length() - 1] == "GET /threads/7/entries?from=1&to=69", "about 20: " + st.seen[st.seen.length() - 1])
   st.answer(200, cw_entries(station, 7, 1, 69))
   let _ = rt.run_ready()
   match ok_value(frame_of(ops_frames(core), 5)) {
-    Some(v) => debug_assert(base_codec::json_stringify(v) == "{\"seq\":20}", "around answered")
-    None => debug_assert(false, "around answered")
+    Some(v) => cc_calls_chat_write_must(base_codec::json_stringify(v) == "{\"seq\":20}", "around answered")
+    None => cc_calls_chat_write_must(false, "around answered")
   }
   let (first3, last3) = core.chat_window_bounds(station, 7, base)
-  debug_assert(first3 == 1 && last3 == Some(70), "1 to 69 shown (70 the window's end): " + first3.to_string())
+  cc_calls_chat_write_must(first3 == 1 && last3 == Some(70), "1 to 69 shown (70 the window's end): " + first3.to_string())
   // newer: the page after held already (71..120 read going back): moved to it here, the station not asked
   let seen_before_newer = st.seen.length()
   let newer_now = cw_now(core, 6, "chat.newer", "{\"station\":\"" + station + "\",\"thread\":7}")
-  debug_assert(newer_now.contains("\"more\":true"), "more after: " + newer_now)
-  debug_assert(st.seen.length() == seen_before_newer, "nothing read for a page held")
+  cc_calls_chat_write_must(newer_now.contains("\"more\":true"), "more after: " + newer_now)
+  cc_calls_chat_write_must(st.seen.length() == seen_before_newer, "nothing read for a page held")
   let (first5, last5) = core.chat_window_bounds(station, 7, base)
-  debug_assert(first5 <= 1 && last5 == Some(120), "to 120: " + last5.unwrap_or(0).to_string())
+  cc_calls_chat_write_must(first5 <= 1 && last5 == Some(120), "to 120: " + last5.unwrap_or(0).to_string())
   // latest: back to the end
   let held_8 = cw_call(core, 7, "chat.latest", "{\"station\":\"" + station + "\",\"thread\":7}").is_none()
-  debug_assert(held_8, "latest read")
+  cc_calls_chat_write_must(held_8, "latest read")
   let _ = rt.run_ready()
-  debug_assert(st.seen[st.seen.length() - 1] == "GET /threads/7/entries?from=151&to=200", "the latest page")
+  cc_calls_chat_write_must(st.seen[st.seen.length() - 1] == "GET /threads/7/entries?from=151&to=200", "the latest page")
   st.answer(200, cw_entries(station, 7, 151, 200))
   let _ = rt.run_ready()
   let (_, last4) = core.chat_window_bounds(station, 7, base)
-  debug_assert(last4.is_none() && core.chat_page_window(station, Some(7), base).1.is_none(), "following the end again")
+  cc_calls_chat_write_must(last4.is_none() && core.chat_page_window(station, Some(7), base).1.is_none(), "following the end again")
   // an entry the chat has not: null, the window as it was
   let held_9 = cw_now(core, 8, "chat.around", "{\"station\":\"" + station + "\",\"thread\":7,\"seq\":900}").contains("\"seq\":null")
-  debug_assert(held_9, "past its end")
+  cc_calls_chat_write_must(held_9, "past its end")
   let held_10 = cw_now(core, 9, "chat.around", "{\"station\":\"" + station + "\",\"thread\":7,\"ts\":\"nowhere\"}").contains("\"seq\":null")
-  debug_assert(held_10, "no message at that time")
+  cc_calls_chat_write_must(held_10, "no message at that time")
   let held_11 = cw_now(core, 10, "chat.around", "{\"station\":\"" + station + "\",\"thread\":7}").contains("invalid_params")
-  debug_assert(held_11, "seq or ts required")
+  cc_calls_chat_write_must(held_11, "seq or ts required")
 }
 
 test "chat pages: a station not reached says so; an answer after access changed is not written" {
@@ -328,18 +328,18 @@ test "chat pages: a station not reached says so; an answer after access changed 
     Some(t) => t
     None => match frame_of(ops_frames(core), 1) { Some(j) => base_codec::json_stringify(j); None => "" }
   }
-  debug_assert(off.contains("\"offline\"") && off.contains(i18n::tr("zh", "core-views.station.offline", [("name", "st9")])), "not reached: " + off)
+  cc_calls_chat_write_must(off.contains("\"offline\"") && off.contains(i18n::tr("zh", "core-views.station.offline", [("name", "st9")])), "not reached: " + off)
   let station = OPS_WS + "/st1"
   cw_seed(sim_db, station, 7, 60, 61)
   let held_12 = cw_call(core, 3, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7}").is_none()
-  debug_assert(held_12, "read")
+  cc_calls_chat_write_must(held_12, "read")
   let _ = rt.run_ready()
   let _ = core.membership.latch_purge(OPS_WS, [station])
   st.answer(200, cw_entries(station, 7, 10, 59))
   let _ = rt.run_ready()
   let f = frame_of(ops_frames(core), 3)
-  debug_assert(err_code(f) == "access_revoked", "revoked: " + err_code(f))
-  debug_assert(sim_db.entry_count(station, 7) == 2, "nothing written")
+  cc_calls_chat_write_must(err_code(f) == "access_revoked", "revoked: " + err_code(f))
+  cc_calls_chat_write_must(sim_db.entry_count(station, 7) == 2, "nothing written")
 }
 
 test "chat pages: newer past the chat's end follows it again without a read; pages wait while permissions are confirmed again" {
@@ -353,24 +353,31 @@ test "chat pages: newer past the chat's end follows it again without a read; pag
   // a window about 195, its end (204) past the chat's (200)
   core.chat_page_moved(station, 7, 10, Some(195))
   let past = cw_now(core, 1, "chat.newer", "{\"station\":\"" + station + "\",\"thread\":7}")
-  debug_assert(past.contains("\"more\":false"), "no newer: " + past)
-  debug_assert(st.seen.length() == 0, "no read, none from past the end")
+  cc_calls_chat_write_must(past.contains("\"more\":false"), "no newer: " + past)
+  cc_calls_chat_write_must(st.seen.length() == 0, "no read, none from past the end")
   let (_, last) = core.chat_window_bounds(station, 7, 30)
-  debug_assert(last.is_none() && core.chat_page_window(station, Some(7), 30).1.is_none(), "following the end again")
+  cc_calls_chat_write_must(last.is_none() && core.chat_page_window(station, Some(7), 30).1.is_none(), "following the end again")
   // a station not reached, the page after held: moved to it all the same
   let st9 = OPS_WS + "/st9"
   cw_seed(sim_db, st9, 3, 1, 120)
   core.chat_page_moved(st9, 3, 10, Some(20))
   let offline = cw_now(core, 2, "chat.newer", "{\"station\":\"" + st9 + "\",\"thread\":3}")
-  debug_assert(offline.contains("\"more\":true") && !offline.contains("offline"), "held: moved offline: " + offline)
+  cc_calls_chat_write_must(offline.contains("\"more\":true") && !offline.contains("offline"), "held: moved offline: " + offline)
   let (_, last9) = core.chat_window_bounds(st9, 3, 30)
-  debug_assert(last9 == Some(79), "29 + 50: " + last9.unwrap_or(0).to_string())
+  cc_calls_chat_write_must(last9 == Some(79), "29 + 50: " + last9.unwrap_or(0).to_string())
   // permissions confirmed again: every page call waits, nothing read
   let _ = core.membership.install_pending_auth_confirm(OPS_WS, 2L, 2L)
   let calls = ["chat.older", "chat.newer", "chat.latest", "chat.around"]
   for i in 0..<calls.length() {
     let txt = cw_now(core, 10 + i, calls[i], "{\"station\":\"" + station + "\",\"thread\":7,\"seq\":160}")
-    debug_assert(txt.contains("auth_confirm_pending"), calls[i] + " waits: " + txt)
+    cc_calls_chat_write_must(txt.contains("auth_confirm_pending"), calls[i] + " waits: " + txt)
   }
-  debug_assert(st.seen.length() == 0, "nothing read while pending")
+  cc_calls_chat_write_must(st.seen.length() == 0, "nothing read while pending")
+}
+
+/// A check kept in `--release` builds too.
+fn cc_calls_chat_write_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
 }

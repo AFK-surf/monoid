@@ -231,3 +231,98 @@ test("markBorrowUnavailable marks borrowed profile failed without loginLost, ski
     await r.close();
   }
 });
+
+test("recheckProfile keeps a healthy local subscription ok when allowance read is unanswered (429/5xx/timeout), preserves recent ok quota, and still revokes on login failure or force", async () => {
+  let checkState = "ok";
+  let quotaAnswer: ProfileQuota = { state: "unavailable", windows: [], detail: "Anthropic 返回 429", checkedAt: 0, unanswered: true };
+  const r = rig({
+    profiles: [
+      { id: "fresh-429", name: "Fresh 429", runtime: "claude", home: "homes/fresh-429", access: { kind: "subscription" } },
+      { id: "warm-429", name: "Warm 429", runtime: "claude", home: "homes/warm-429", access: { kind: "subscription" } },
+    ],
+    check: async () => ({ state: checkState, detail: checkState === "ok" ? "ok" : "expired", models: [], checkedAt: 0 }),
+    quota: async () => quotaAnswer,
+  });
+  try {
+    // 1. Fresh profile (no prior ok quota): 429 unanswered on recheck must NOT revoke or emit loginLost, and must not leak unanswered into stored quota.
+    await r.accounts.check("fresh-429");
+    await r.recheck("fresh-429");
+    const freshHealth = r.accounts.health("fresh-429");
+    assert.equal(freshHealth.check?.state, "ok", "check ok + unanswered quota does not revoke");
+    assert.equal(freshHealth.quota?.state, "unavailable");
+    assert.equal("unanswered" in (freshHealth.quota ?? {}), false, "internal unanswered marker is not persisted");
+    assert.equal(r.lost.length, 0, "no loginLost alert on transient 429");
+
+    // Host lentHealth(recheck=true) reports quotaUnanswered so borrowers do not falsely revoke either.
+    const lent = await r.accounts.lentHealth("fresh-429", true);
+    assert.equal(lent.check?.state, "ok");
+    assert.equal(lent.quotaUnanswered, true);
+
+    // 2. Profile with a recent ok quota: 429 unanswered during recheck keeps both check ok AND the prior ok quota standing.
+    quotaAnswer = ok(0);
+    await r.accounts.check("warm-429");
+    await r.accounts.refreshQuota("warm-429");
+    assert.equal(r.accounts.health("warm-429").quota?.state, "ok");
+    quotaAnswer = { state: "unavailable", windows: [], detail: "Anthropic 返回 429", checkedAt: 0, unanswered: true };
+    await r.recheck("warm-429");
+    assert.equal(r.accounts.health("warm-429").check?.state, "ok");
+    assert.equal(r.accounts.health("warm-429").quota?.state, "ok", "recent ok quota stands through transient 429 during recheck");
+    assert.equal(r.lost.length, 0);
+
+    // 3. A second consecutive refusal (force=true) still revokes immediately even if quota is 429.
+    await r.recheck("warm-429", true);
+    assert.equal(r.accounts.health("warm-429").check?.state, "login");
+    assert.equal(r.lost.length, 1);
+
+    // 4. An already-revoked profile is NOT un-revoked by an unanswered quota read, and recovers once quota answers ok.
+    await r.recheck("warm-429");
+    assert.equal(r.accounts.health("warm-429").check?.state, "login", "unanswered quota never un-revokes an already-revoked login");
+    quotaAnswer = ok(0);
+    await r.recheck("warm-429");
+    assert.equal(r.accounts.health("warm-429").check?.state, "ok", "confirmed ok quota clears prior revocation");
+
+    // 5. If check itself reports login (e.g. OAuth refresh refused) while quota is 429, recheck still revokes and notifies.
+    checkState = "login";
+    quotaAnswer = { state: "unavailable", windows: [], detail: "Anthropic 返回 429", checkedAt: 0, unanswered: true };
+    await r.recheck("fresh-429");
+    assert.equal(r.accounts.health("fresh-429").check?.state, "login");
+    assert.equal(r.lost.length, 2);
+  } finally {
+    await r.close();
+  }
+});
+
+test("recheckProfile keeps a borrowed subscription ok when its upgraded host reports check ok with quotaUnanswered", async () => {
+  const hostQuota = ok(1000);
+  let hostAnswer: { check: Partial<ProfileCheck>; quota: ProfileQuota; quotaUnanswered?: boolean } = {
+    check: { state: "ok", detail: "", models: null, checkedAt: 1 },
+    quota: hostQuota,
+  };
+  const r = rig({
+    profiles: [lent("sh-429")],
+    shared: {
+      status: async (_p, recheck) => (recheck ? { ...hostAnswer, check: { ...hostAnswer.check, checkedAt: 2 }, quotaUnanswered: true } : hostAnswer) as any,
+      view: () => null,
+      hostName: () => "Host A",
+    },
+  });
+  try {
+    await r.accounts.check("sh-429");
+    assert.equal(r.accounts.health("sh-429").check?.state, "ok");
+    await r.recheck("sh-429");
+    assert.equal(r.accounts.health("sh-429").check?.state, "ok", "borrowed profile stays ok when host check passed and quota was unanswered");
+    assert.equal(r.accounts.health("sh-429").quota?.state, "ok");
+    assert.equal(r.lost.length, 0, "no loginLost alert on host quota 429");
+
+    // Force-recheck on a second refusal still revokes the borrowed profile.
+    await r.recheck("sh-429", true);
+    assert.equal(r.accounts.health("sh-429").check?.state, "login");
+    assert.equal(r.lost.length, 1);
+
+    // Already-revoked borrowed profile is not un-revoked by quotaUnanswered.
+    await r.recheck("sh-429");
+    assert.equal(r.accounts.health("sh-429").check?.state, "login");
+  } finally {
+    await r.close();
+  }
+});

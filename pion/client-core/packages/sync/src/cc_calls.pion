@@ -117,6 +117,12 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "chat.newer" => self.call_chat_newer(id, params)
     "chat.latest" => self.call_chat_latest(id, params)
     "chat.around" => self.call_chat_around(id, params)
+    "chat.xshare" => self.call_chat_xshare(id, params)
+    "chat.xshareAdd" => self.call_chat_xshare_add(id, params)
+    "chat.outsideRefs" => self.call_chat_outside_refs(id, params)
+    "chat.outsideShare" => self.call_chat_outside_share(id, params)
+    "chat.ref" => self.call_chat_ref(id, params)
+    "chat.refs" => self.call_chat_refs(id, params)
     _ => self.router.handle(req)
   }
 }

@@ -19,7 +19,8 @@ fn in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, key : String) -> Bo
 fn thread_in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, id : String) -> Bool {
   let n = match sql_db::parse_int64_strict(id) { Some(n) if n > 0L => n; _ => return false }
   let home = if viewer.home { viewer.workspace } else { "" }
-  match db.first("SELECT 1 FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 AND COALESCE(s.ws,?2)=?3 LIMIT 1",[sql_db::int64_to_json(n),base_codec::json_str(home),base_codec::json_str(viewer.workspace)]) { Ok(Some(_)) => true; _ => false }
+  // (one handed from here is still the viewer's to be told where it went: 409 `moved`, not unknown)
+  match db.first("SELECT 1 FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 AND (COALESCE(s.ws,?2)=?3 OR s.ws='handed:'||?3) LIMIT 1",[sql_db::int64_to_json(n),base_codec::json_str(home),base_codec::json_str(viewer.workspace)]) { Ok(Some(_)) => true; _ => false }
 }
 
 fn said(status : Int, error : String) -> host_http::Reply {
@@ -27,7 +28,7 @@ fn said(status : Int, error : String) -> host_http::Reply {
 }
 
 // None: answered later, by `pool` (the short waits', never the grants' commands').
-fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
+fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], moves : Option[MoveHandle], ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
   let viewer = ask.viewer
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
@@ -38,6 +39,13 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy with the vault; try again shortly")) }
   }
   match remoting.login_route(ask,path) { Some(r) => return Some(r); None => () }
+  // (moving, for the viewer's own workspace: its owners and admins move, every member reads; move/routes.ts)
+  if path == "/move" || path == "/move/back" || path == "/moved" {
+    let m = match moves { Some(m) => m; None => return Some(said(404,"moving chats is not available on this station")) }
+    if ask.method == "POST" && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,host_upkeep::config_lang(w,owner.data).tr("station.move.managersOnly",[]))) }
+    let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }})
+    return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
+  }
   match rig_route(devices,ask,path) { Some(r) => return Some(r); None => () }
   Some(member_route(w,s,engine,db,jobs,owner,ask,path))
 }
@@ -57,7 +65,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e) }
     ("POST",4) if key != "" && parts[3] == "settings" => match configure(w,db,key,None,ask.json()) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => said(400,e.message) }
     ("GET",4) if thread != "" && parts[3] == "entries" => entries(db,thread)
-    ("POST",4) if thread != "" && parts[3] == "messages" => message(w,db,thread,ask.body,author)
+    ("POST",4) if thread != "" && parts[3] == "messages" => message(w,db,owner.data,thread,ask.body,author)
     ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author)
     ("GET",3) if parts[1] == "tools" && parts[2] == "access" => {
       // (how far the control plane's device tools may go here, tools.ts: config.json `tools.access`)

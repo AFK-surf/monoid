@@ -41,22 +41,32 @@ fn ClientCore::evaluate_workspace_topic(self : ClientCore, id : Int64, topic : p
 
 /// The `stations` topic.
 fn ClientCore::evaluate_stations_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  self.answer_stations_topic(id, topic, self.own_topic_host())
+}
+
+/// The `stations` topic: the workspace's stations as the cloud lists them, merged with what their overviews say,
+/// none while signed out or of a workspace not readable, waiting while its stations are confirmed again; each a
+/// station readable whose workspace's stations are confirmed, online as the host's link says where it knows it.
+pub fn ClientCore::answer_stations_topic(self : ClientCore, id : Int64, topic : protocol::Topic, host : TopicHost) -> Option[protocol::CoreEvent] {
   let ws_scope = match topic.param("scope") {
     Some(base_codec::Json::Str(s)) => s
     _ => self.workspace
   }
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || (ws_scope.length() > 0 && !self.can_read_workspace(ws_scope)) {
+    return Some(protocol::CoreEvent::Value(id, base_codec::json_arr([]), None))
+  }
   if ws_scope.length() > 0 && !self.can_read_confirmed_key(ws_scope, "stations:" + ws_scope) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "stations:" + ws_scope))
   match views::project_stations(
     self.db,
     ws_scope,
     allow_station=Some(fn(st : String) -> Bool {
       let st_ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-      scope_ok && self.can_read_station(st) && (st_ws.length() == 0 || self.can_read_confirmed_key(st_ws, "stations:" + st_ws))
+      self.can_read_station(st) && (st_ws.length() == 0 || self.can_read_confirmed_key(st_ws, "stations:" + st_ws))
     }),
-    lang=self.lang,
+    lang=host.lang,
+    online=host.is_online,
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

@@ -631,6 +631,43 @@ fn DaemonLoop::on_front_ctrl_read_done(self : DaemonLoop, owner_id : Int, kind :
                 self.finish_rescue_dial_err(oid, "rescue openBi failed: " + msg)
               }
             }
+            mesh_door::FrontReply::StreamNotHandedEvent(fsid, _fconn, err_msg) => {
+              front_cancelled_out_streams.remove(fsid)
+              let _ = rescue_dials.take_cancelled_front_stream(fsid)
+              // Local front-to-station Unix handoff failed: fail/requeue the single stream without evicting or
+              // closing the pooled remote QUIC connection.
+              match front_out_by_stream.get(fsid) {
+                Some(oid) => {
+                  front_out_by_stream.remove(fsid)
+                  match active_outbounds.get(oid) {
+                    Some(ob) => {
+                      active_outbounds.remove(oid)
+                      if should_requeue_local_handoff(ob.attempts) {
+                        self.requeue_outbound(ob)
+                      } else {
+                        match ob.on_ask {
+                          Some(cb) => cb(PeerAskOutcome::Transport("local mesh stream handoff failed: " + err_msg))
+                          None => ()
+                        }
+                      }
+                    }
+                    None => ()
+                  }
+                }
+                None => ()
+              }
+              match v2_bytes_by_front_stream.get(fsid) {
+                Some(oid) => {
+                  v2_bytes_by_front_stream.remove(fsid)
+                  self.finish_v2_bytes_err(oid, "local mesh stream handoff failed: " + err_msg)
+                }
+                None => ()
+              }
+              match rescue_dials.take_by_front_stream(fsid) {
+                Some(oid) => self.finish_rescue_dial_err(oid, "local mesh stream handoff failed: " + err_msg)
+                None => ()
+              }
+            }
             _ => ()
           }
         }

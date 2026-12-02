@@ -336,6 +336,11 @@ export type CommaSurfaceOptions = {
   store: Store;
   /// The models its sessions can run (the hub's `modelsFor` the connect).
   models: () => ModelChoice[];
+  /// Cheap opaque revision token for `models()` (e.g. cached `profiles` array ref). When provided, unchanged
+  /// workspace/activity notifications skip rebuilding `capabilities()` only while this token is unchanged.
+  modelsVersion?: () => unknown;
+  /// Subscribes to model/profile configuration changes so an open socket pushes updated `task_models` immediately.
+  onModelsChange?: (changed: () => void) => () => void;
   book?: NameBook | null;
   lang?: Lang;
   /// The workspace's statistics and Task index it sends Comma; none, none are sent.
@@ -379,6 +384,8 @@ export class CommaSurface extends ConnectedSurface {
   private readonly tasks: CommaTasks;
   private readonly store: Store;
   private readonly models: () => ModelChoice[];
+  private readonly modelsVersion: (() => unknown) | null;
+  private readonly onModelsChange: ((changed: () => void) => () => void) | null;
   private readonly lang: Lang;
   private readonly stats: CommaIndexes | (() => CommaIndexes) | null;
   private readonly chats: CommaChats | null;
@@ -395,7 +402,11 @@ export class CommaSurface extends ConnectedSurface {
   private socket_: WebSocket | null = null;
   private stopWorkspaceMeta: (() => void) | null = null;
   private stopOwnerActive: (() => void) | null = null;
+  private stopModelsChange: (() => void) | null = null;
   private lastMetadataJson: string | null = null;
+  private lastWorkspaceMetaJson: string | null = null;
+  private lastOwnerActiveAt: number | null | undefined = undefined;
+  private lastModelsVersion: unknown = undefined;
   private waiting = new Map<string, { resolve: (v: Json) => void; reject: (e: Error) => void }>();
   /// The people of the Tasks, as Comma said with their Messages.
   private people = new Map<string, Person>();
@@ -419,6 +430,8 @@ export class CommaSurface extends ConnectedSurface {
     this.tasks = options.tasks;
     this.store = options.store;
     this.models = options.models;
+    this.modelsVersion = options.modelsVersion ?? null;
+    this.onModelsChange = options.onModelsChange ?? null;
     this.lang = options.lang ?? stationLang();
     this.stats = options.stats ?? null;
     this.chats = options.chats ?? null;
@@ -493,12 +506,27 @@ export class CommaSurface extends ConnectedSurface {
         this.sendMetadata(true);
         if (this.stopWorkspaceMeta === null && this.onWorkspaceMetaChange !== null) {
           this.stopWorkspaceMeta = this.onWorkspaceMetaChange(() => {
-            if (this.socket_ !== null && this.inScope()) this.sendMetadata(false);
+            if (this.socket_ === null || !this.inScope()) return;
+            const nextMetaJson = JSON.stringify(this.workspaceMeta?.() ?? null);
+            const modelsSame = this.modelsVersion === null || Object.is(this.modelsVersion(), this.lastModelsVersion);
+            if (modelsSame && this.lastWorkspaceMetaJson !== null && nextMetaJson === this.lastWorkspaceMetaJson) return;
+            this.sendMetadata(false);
           });
         }
         if (this.stopOwnerActive === null && this.onOwnerActiveChange !== null) {
           this.stopOwnerActive = this.onOwnerActiveChange(() => {
-            if (this.socket_ !== null && this.inScope()) this.sendMetadata(false);
+            if (this.socket_ === null || !this.inScope()) return;
+            const nextActiveAt = quantizeOwnerActiveAt(this.ownerActiveAt?.());
+            const modelsSame = this.modelsVersion === null || Object.is(this.modelsVersion(), this.lastModelsVersion);
+            if (modelsSame && this.lastOwnerActiveAt !== undefined && nextActiveAt === this.lastOwnerActiveAt) return;
+            this.sendMetadata(false);
+          });
+        }
+        if (this.stopModelsChange === null && this.onModelsChange !== null) {
+          this.stopModelsChange = this.onModelsChange(() => {
+            if (this.socket_ === null || !this.inScope()) return;
+            if (this.modelsVersion !== null && Object.is(this.modelsVersion(), this.lastModelsVersion)) return;
+            this.sendMetadata(false);
           });
         }
         this.hello();
@@ -554,7 +582,12 @@ export class CommaSurface extends ConnectedSurface {
     this.stopWorkspaceMeta = null;
     this.stopOwnerActive?.();
     this.stopOwnerActive = null;
+    this.stopModelsChange?.();
+    this.stopModelsChange = null;
     this.lastMetadataJson = null;
+    this.lastWorkspaceMetaJson = null;
+    this.lastOwnerActiveAt = undefined;
+    this.lastModelsVersion = undefined;
     for (const [id, w] of this.waiting) {
       w.reject(new Error("Comma is not connected"));
       this.waiting.delete(id);
@@ -643,12 +676,26 @@ export class CommaSurface extends ConnectedSurface {
   /// What the computer says it can do: take Tasks, on these models.
   private capabilities(): Json {
     const models: Record<string, string[]> = {};
+    const seenByRuntime = new Map<string, Set<string>>();
     for (const m of this.models()) {
       const known = (models[m.runtime] ??= []);
-      if (m.model !== null && !known.includes(m.model)) known.push(m.model);
+      if (m.model !== null) {
+        let seen = seenByRuntime.get(m.runtime);
+        if (seen === undefined) {
+          seen = new Set<string>();
+          seenByRuntime.set(m.runtime, seen);
+        }
+        if (!seen.has(m.model)) {
+          seen.add(m.model);
+          known.push(m.model);
+        }
+      }
     }
     const meta = this.inScope() ? (this.workspaceMeta?.() ?? null) : null;
     const activeAt = this.inScope() ? quantizeOwnerActiveAt(this.ownerActiveAt?.()) : null;
+    this.lastWorkspaceMetaJson = JSON.stringify(meta);
+    this.lastOwnerActiveAt = activeAt;
+    this.lastModelsVersion = this.modelsVersion?.();
     return {
       scope: "",
       persistent_processes: false,
