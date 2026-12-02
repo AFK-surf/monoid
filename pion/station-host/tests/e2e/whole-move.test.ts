@@ -3,7 +3,8 @@
 // connect still hearing that thread (this host hands no connect's messages on between stations); a Feishu connect goes
 // bound to its login as the station it goes to names it, its socket here let go; a workspace's service account goes
 // with the rest, its sign-in file across, the move page planning it; an archived Feishu chat refuses it before any login
-// goes; one asked again after a refused connect binds it to the login it moved before. Under scripts/native.ts run (mesh runner
+// goes; one asked again after a refused connect binds it to the login it moved before; one taken up again leaves a
+// sign-in renewed there as it is; a connect moved there and back keeps one record of its last hand-over. Under scripts/native.ts run (mesh runner
 // archive-rs reader launcher), as fault-replica-retire-move.test.ts.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
@@ -218,4 +219,53 @@ test("a station that lost the login a connect is bound to there since does not t
   assert.equal(target.connects?.length ?? 0, 0, "nothing taken there");
   assert.ok(second.failed, "lost binding must refuse the remaining handover");
   assert.ok(readJson(join(a.data,"config.json")).connects.some((c:any)=>c.id==="f1"));
+});
+
+test("a whole move taken up again never writes over a sign-in renewed where it went", { skip, timeout: 45_000 }, async () => {
+  const profile = { id:"colab-1", name:"Colab fixture", home:"homes/colab-1", access:{kind:"service",service:"colab"} };
+  const {a,b,stations:[source,dest]} = await pair(["source","dest"], [{language:"en",profiles:[profile]},{language:"en",profiles:[]}]);
+  const file = (data:string) => join(data,"homes","colab-1","colab-auth.json");
+  const mapping = join(a.data,"move","accounts-mapped.json");
+  const initial = JSON.stringify({fixture:"initial"});
+  const renewed = JSON.stringify({fixture:"renewed"});
+  const again = async (previous?:number) => {
+    const r = await http(source.door,"/admin-api/move",{body:{to:b.id,all:true}});
+    assert.equal(r.status,202,r.text);
+    return given("move settled",async()=>{
+      const page=await movePage(source.door,b.id);
+      return page.moving === null && page.last?.station === b.id && page.last.at !== previous && page.last;
+    },source.err);
+  };
+  try {
+    mkdirSync(join(a.data,"homes","colab-1"),{recursive:true});
+    writeFileSync(file(a.data),initial);
+    mkdirSync(mapping,{recursive:true});
+    const first=await again();
+    assert.match(first.failed?.error || "",/its id there not kept/);
+    assert.equal(readFileSync(file(b.data),"utf8"),initial);
+    // (its sign-in renewed where it went, as a service renews it)
+    writeFileSync(file(b.data),renewed);
+    rmdirSync(mapping);
+    const retry=await again(first.at);
+    const after=readFileSync(file(b.data),"utf8");
+    assert.match(String(retry.failed?.error), /changed since it took it/, JSON.stringify(retry));
+    assert.equal(after,renewed);
+  } finally { await Promise.all([source.stop(),dest.stop()]); }
+});
+
+test("a connect moved there and back keeps one record of the hand-over it came by last", {skip,timeout:45_000},async()=>{
+  const connect={id:"f1",kind:"feishu",enabled:false,feishu:{appId:"cli_fixture",appSecret:"fixture"}};
+  const {a,b,stations:[source,dest]}=await pair(["a","b"],[{profiles:[],connects:[connect]},{profiles:[]}]);
+  try{
+    for(const [door,to] of [[source.door,b.id],[dest.door,a.id]] as const){
+      const r=await http(door,"/admin-api/move",{body:{to,all:true}});
+      assert.equal(r.status,202,r.text);
+      const last=await given("move completed",async()=>{const p=await movePage(door,to);return p.moving===null && p.last?.station===to && p.last;},source.err);
+      assert.equal(last.failed,null,JSON.stringify(last));
+    }
+    const raw=readFileSync(a.data+"/config.json","utf8");
+    assert.equal(JSON.parse(raw).connects.length,1);
+    const receipts=[...raw.matchAll(/"movedIn"\s*:\s*"([^"]+)"/g)].map(m=>m[1]);
+    assert.equal(receipts.length,1);
+  }finally{await Promise.all([source.stop(),dest.stop()]);}
 });

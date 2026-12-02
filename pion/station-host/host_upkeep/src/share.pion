@@ -34,8 +34,9 @@ pub enum ShareMsg {
   // What lending a login changed undone: its share, the station, whether the share was made, whether it was widened;
   // told whether it was undone.
   Unlend(String,String,Bool,Bool,Channel[Bool])
-  // A profile's host moved to a station (`share_take.pion`): the profile, the station; told its id there and its share.
-  MoveHost(String,String,Channel[Result[(String,String),String]])
+  // A profile's host moved to a station (`share_take.pion`): the profile, the station, the workspace the move is of;
+  // told its id there and its share.
+  MoveHost(String,String,String,Channel[Result[(String,String),String]])
   Changed
 }
 
@@ -155,7 +156,7 @@ fn Sharing::run(self : Sharing, w : World, h : ShareHandle) -> Unit {
       Ok(Some(Sessions(queue,homes,wake))) => self.sessions = Some((queue,homes,wake))
       Ok(Some(LendTo(profile,to,ws,reply))) => self.lend_to(w,profile,to,ws,reply)
       Ok(Some(Unlend(share,to,made,widened,done))) => { let _ = done.send(self.unlend(w,share,to,made,widened)) }
-      Ok(Some(MoveHost(profile,to,reply))) => self.move_host(w,profile,to,reply)
+      Ok(Some(MoveHost(profile,to,ws,reply))) => self.move_host(w,profile,to,ws,reply)
       Ok(Some(Changed)) => self.pass(w)
     }
     let now = clock_now_ms(w)

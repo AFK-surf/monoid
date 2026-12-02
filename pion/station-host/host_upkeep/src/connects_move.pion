@@ -345,7 +345,8 @@ pub fn connect_take(w : World, data : String, here : String, home : String, peer
   }
   match entry_of(w,data,id)? { Some(_) => return Err("that connect runs on this station already"); None => () }
   let placed : Array[(String,base_codec::Json)] = []
-  for kv in fields { let (k,_) = kv; if k != "workspace" && k != "id" { placed.push(kv) } }
+  // (its own id and workspace here, and the one hand-over it came by now, never one it came by before)
+  for kv in fields { let (k,_) = kv; if k != "workspace" && k != "id" && k != "movedIn" { placed.push(kv) } }
   placed.push(("id",base_codec::json_str(id)))
   if ws != home { placed.push(("workspace",base_codec::json_str(ws))) }
   // (the hand-over it came by, kept with it in the one write that makes it this station's)

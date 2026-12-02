@@ -74,7 +74,7 @@ fn MoveHandle::move_rest(self : MoveHandle, w : World, data : String, plane : ho
         let (pid,label,item) = p
         self.set("moving",base_codec::json_obj([("module",base_codec::json_str("accounts")),("id",base_codec::json_str(item)),("label",base_codec::json_str(label)),("progress",base_codec::json_null()),("ws",base_codec::json_str(ws))]))
         let ch : Channel[Result[(String,String),String]] = Channel::new(1)
-        if !share.send(host_upkeep::ShareMsg::MoveHost(pid,to,ch)) { return failed_item("accounts",item,move_words(lang,"station.move.why.stopping",[])) }
+        if !share.send(host_upkeep::ShareMsg::MoveHost(pid,to,ws,ch)) { return failed_item("accounts",item,move_words(lang,"station.move.why.stopping",[])) }
         match ch.recv_timeout(120000L) {
           Ok(Some(Ok(_))) => done.push(base_codec::json_str("accounts " + item))
           Ok(Some(Err(e))) => return failed_item("accounts",item,e)

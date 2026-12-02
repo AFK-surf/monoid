@@ -66,12 +66,13 @@ fn own_file(home : String, name : String) -> Option[String] {
 
 // Profile `profile` handed to station `to` to host (index.ts `moveProfile` with `shareFirst`); told on `reply` its id
 // there and the share it went as ("": none). Refused in words.
-fn Sharing::move_host(self : Sharing, w : World, profile : String, to : String, reply : Channel[Result[(String,String),String]]) -> Unit {
+// `ws`: the workspace the move is of, the one it is asked in and kept by, never another both stations are in.
+fn Sharing::move_host(self : Sharing, w : World, profile : String, to : String, ws : String, reply : Channel[Result[(String,String),String]]) -> Unit {
   let fail = fn(e : String) -> Unit { let _ = reply.send(Err(e)) }
   // (one under way already: asked again as it was, to that station alone)
   match hosts_moving(w,self.data) {
     Ok(all) => match base_codec::json_obj_get(all,profile) {
-      Some(r) if jstr(r,"to") == to => { self.ask(to,Some(jstr(r,"ws")),jget(r,"request"),TakeAsked(host_move_of(profile,r,reply))); return }
+      Some(r) if jstr(r,"to") == to && jstr(r,"ws") == ws => { self.ask(to,Some(jstr(r,"ws")),jget(r,"request"),TakeAsked(host_move_of(profile,r,reply))); return }
       Some(_) => { fail("this account's move to another station is not settled yet: it goes once that station answers"); return }
       None => ()
     }
@@ -81,7 +82,7 @@ fn Sharing::move_host(self : Sharing, w : World, profile : String, to : String, 
   if jtrue(p,"machine") { fail("this machine's own login stays on this machine"); return }
   if borrowed_profile(p) { fail("this account is borrowed from another station: it moves from the station that has it"); return }
   let me = self.rosters.station
-  let ws = match self.reach(p,to) { Some(ws) => ws; None => { fail("the account does not serve a workspace of that station"); return } }
+  if !self.reach_in(p,to,ws) { fail("the account does not serve the workspace the move is of on both stations"); return }
   let home = home_of(self.data,p)
   let files : Array[String] = []
   let credentials : Array[(String,base_codec::Json)] = []
@@ -277,17 +278,29 @@ fn sorted_obj(j : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj(out)
 }
 
-// Whether a home here has every sign-in file a hand-over brought (`credentials`), each as it came, byte for byte.
-fn signed_in_here(w : World, home : String, credentials : base_codec::Json) -> Bool {
+// How a home here has the sign-in files a hand-over brought: all of them as they came; one of them other than it came
+// (renewed here since: its name); or some missing or empty, to be written.
+enum SignedIn {
+  AllHere
+  Other(String)
+  Missing
+}
+
+fn signed_in_here(w : World, home : String, credentials : base_codec::Json) -> SignedIn {
+  let mut missing = false
   for kv in obj_fields(credentials) {
     let (name,v) = kv
-    let came = match v { Str(t) => match base_codec::base64_decode(t) { Some(b) => b; None => return false }; _ => return false }
+    let came = match v { Str(t) => match base_codec::base64_decode(t) { Some(b) => b; None => return Other(name) }; _ => return Other(name) }
     match own_file(home,name) {
-      Some(path) => match fs_read(w,path) { Ok(t) if crypto::sha256_hex(t.to_bytes()) == crypto::sha256_hex(came) => (); _ => return false }
-      None => return false
+      Some(path) => match fs_read(w,path) {
+        Ok(t) if t.length() == 0 => missing = true
+        Ok(t) => if crypto::sha256_hex(t.to_bytes()) != crypto::sha256_hex(came) { return Other(name) }
+        Err(_) => missing = true
+      }
+      None => missing = true
     }
   }
-  true
+  if missing { Missing } else { AllHere }
 }
 
 // Whether profile `p` here is the account hand-over `given` made: the same access, runtime and variables.
@@ -368,7 +381,12 @@ fn Sharing::take(self : Sharing, w : World, peer : String, request : base_codec:
     // (answered taken only where the profile it made is here as that account with its sign-in files: one whose files
     // are not all here is written again; its id holding another account refuses it)
     match if before != "" { profile_by_id(w,self.data,before) } else { None } {
-      Some(p) if same_account(p,given) => if signed_in_here(w,home_of(self.data,p),jget(request,"credentials")) { return Ok(base_codec::json_obj([("taken",base_codec::json_bool(true)),("id",base_codec::json_str(before))])) }
+      Some(p) if same_account(p,given) => match signed_in_here(w,home_of(self.data,p),jget(request,"credentials")) {
+        AllHere => return Ok(base_codec::json_obj([("taken",base_codec::json_bool(true)),("id",base_codec::json_str(before))]))
+        // (one renewed here since: never put back as it was, nor answered as taken)
+        Other(name) => return Err("this station's copy of the account's sign-in " + name + " changed since it took it: not taken again, nothing here written over")
+        Missing => ()
+      }
       Some(_) => return Err("this station has another account under the id it took this one as: not taken again")
       None => ()
     }
