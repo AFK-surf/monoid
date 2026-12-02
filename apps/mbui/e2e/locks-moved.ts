@@ -910,8 +910,9 @@ try {
   // Close inactive devices first so only Z (alice) and Q (frank) drive the reset -> Cloud DELETE -> reopen loop.
   await within(Promise.all([vDev, pDev, xDev, rDev, sDev, yDev, gDev, tDev, nDev, iDev, jDev, kDev, wDev, mDev, oDev, lDev].map((x) => x.close())), 5000);
   await must("round 21: real `stillfail lock reset` on both moved stations emits signed receipts, clears Cloud via conditional DELETE, and reopens a fresh genesis", async () => {
-    const oldGenesis = threeSays("fifth").match(/^GENESIS (\S+)/m)?.[1];
-    if (!oldGenesis) throw new Error(`missing GENESIS before reset: ${threeSays("fifth")}`);
+    const hex64 = /^[0-9a-f]{64}$/;
+    const oldGenesis = threeSays("fifth").match(/^GENESIS ([0-9a-f]{64})$/m)?.[1];
+    if (!oldGenesis || !hex64.test(oldGenesis)) throw new Error(`missing 64-hex workspace chain GENESIS before reset: ${threeSays("fifth")}`);
     // 1. Partial reset: reset only the second station (`sixth`). Live owner Q reading both stations must stay
     //    fail-closed (locked) and must NOT re-pin `sixth` via bringMoved.
     stationDo("lock-reset", "second");
@@ -933,14 +934,14 @@ try {
     await zDev.call("lock.open", { workspace: three });
     await atBoth("reopened with fresh genesis after signed station reset", (s) => /^LOCK on /m.test(s) && s.match(/^GENESIS (\S+)/m)?.[1] !== oldGenesis);
     await zDev.lock(three, (l) => l.locked === true && l.signs && l.me?.confirmed, 90_000);
-    const fifthGenesis = threeSays("fifth").match(/^GENESIS (\S+)/m)?.[1];
-    const sixthGenesis = threeSays("sixth").match(/^GENESIS (\S+)/m)?.[1];
+    const fifthGenesis = threeSays("fifth").match(/^GENESIS ([0-9a-f]{64})$/m)?.[1];
+    const sixthGenesis = threeSays("sixth").match(/^GENESIS ([0-9a-f]{64})$/m)?.[1];
     const cloudGenesis = await zDev.until(
       { topic: "workspace", workspace: three },
-      (v) => (typeof v?.lock?.genesis === "string" && v.lock.genesis !== oldGenesis ? v.lock.genesis : undefined),
+      (v) => (typeof v?.lock?.genesis === "string" && hex64.test(v.lock.genesis) && v.lock.genesis !== oldGenesis ? v.lock.genesis : undefined),
       60_000,
     );
-    if (!fifthGenesis || fifthGenesis !== sixthGenesis || fifthGenesis !== cloudGenesis || fifthGenesis === oldGenesis) {
+    if (!fifthGenesis || !sixthGenesis || fifthGenesis !== sixthGenesis || fifthGenesis !== cloudGenesis || fifthGenesis === oldGenesis) {
       throw new Error(`reopen genesis mismatch: fifth=${fifthGenesis} sixth=${sixthGenesis} cloud=${cloudGenesis} old=${oldGenesis}`);
     }
     log(`  reopened GENESIS converged across fifth, sixth, and Cloud: ${fifthGenesis} (was ${oldGenesis})`);

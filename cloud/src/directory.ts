@@ -346,6 +346,14 @@ export class Directory extends DurableObject<Env> {
     return this.#locks.appendLock(sub, workspace, entries, keep, cas);
   }
 
+  beginPersonalLockWrite(sub: string): string {
+    return this.#locks.beginPersonalLockWrite(sub);
+  }
+
+  endPersonalLockWrite(sub: string, token: string, head: LockHead | null = null, notifyAccount = true): void {
+    this.#locks.endPersonalLockWrite(sub, token, head, notifyAccount);
+  }
+
   personalLockChanged(sub: string, head: LockHead | null, notifyAccount = true): void {
     this.#locks.personalLockChanged(sub, head, notifyAccount);
   }

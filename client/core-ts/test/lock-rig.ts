@@ -103,7 +103,7 @@ export function lockCloud() {
         if (!Array.isArray(rawResets) || rawResets.length === 0 || rawResets.length > 64) {
           return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
         }
-        if (!Array.isArray(rawLogs) || rawLogs.length === 0 || rawLogs.length > 64 || typeof movedRoot !== "string") {
+        if (!Array.isArray(rawLogs) || rawLogs.length === 0 || typeof movedRoot !== "string") {
           return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
         }
         for (const item of rawResets) {

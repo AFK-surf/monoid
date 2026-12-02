@@ -48,11 +48,13 @@
   on a moved lock (`kind === "moved"`) enforces defense-in-depth against stale/buggy clients and post-move roster races
   (while keeping Cloud zero-`lock_bodies`, distinct from unconditional owner `DELETE`): it requires 1..64 Ed25519-verified
   station reset receipts (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`) from allowed workspace stations
-  (`fullStationsIn` or pre-move lock stations — non-member or rig receipts fail 409) AND 1..64 personal-log head
-  preconditions `logs: [{ sub, root, seq, head }]` (including `moved.body.root`, every `sub` a workspace/pre-move member),
-  checking every supplied personal log against its `Account` DO (refusing 409 if any log advanced on Cloud) and
-  atomically re-verifying station authorization and Directory's `#personSeq` inside SQLite `transactionSync` (client
-  core enforces receipts from EVERY in-force `inForce.f.stations` member). Plaintext moved-workspace statement bodies
+  (`fullStationsIn` or pre-move lock stations — non-member or rig receipts fail 409) AND personal-log head
+  preconditions `logs: [{ sub, root, seq, head }]` (bounded by the 64 KiB JSON body limit, requiring `moved.body.root`
+  under a workspace/pre-move member `sub`; departed/non-member logs are skipped rather than blocking reset, while every
+  checked member log must strictly match its `Account` DO head `seq` and `hash`, serialized against concurrent
+  `POST /v1/me/personal-lock` via Directory's `beginPersonalLockWrite`/`endPersonalLockWrite` write-fence seqlock
+  inside SQLite `transactionSync`; client core enforces receipts from EVERY in-force `inForce.f.stations` member with
+  zero `lackingOf` missing bodies). Plaintext moved-workspace statement bodies
   never enter `cloud/` (they stay workspace-only per `rules/AGENTS.md`). Once a chain moved (`moved` its last entry)
   whether it is on is said in its root's log, never here: its `locked` stays true for those from before, and nothing
   here refuses by it as if it knew (`enroll`; the stations and the core go by the lock they hold).

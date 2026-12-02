@@ -48,7 +48,7 @@ import { laterSleep } from "../runtime.ts";
 import { Marks } from "../reactive.ts";
 import { ofAddress } from "../workspace.ts";
 import { type Device as PersonDevice, type PersonalEnv, type Stated, type Statements, checkChain, personOf, personRules } from "../personal-lock.ts";
-import { CHAIN_MOST, type Folded, type InForce, bodyHash, bodyRefused, fold, goodFor, inForce, movedRoot, wsTag } from "../lock-moved.ts";
+import { CHAIN_MOST, type Folded, type InForce, bodyHash, bodyRefused, fold, goodFor, inForce, lackingOf, movedRoot, wsTag } from "../lock-moved.ts";
 import { type Said, bindBytes, bodiesOf, byHash, plan, prevOf, rootOf as rootNamed } from "../lock-statements.ts";
 import { HAND_OVER_FIRST_SECS, HAND_OVER_FROM, type HandOverPlan, type Who, ableBuild, ableLarge, handOverPlan, mayHandOver } from "../lock-handover.ts";
 import { LOGS_BEFORE, MOVED_FROM_BUILD } from "../../../../shared/moved-from.ts";
@@ -1249,7 +1249,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
       }
     }
     const resetStationIds = new Set(resetByStation.keys());
-    const movedResets = isMovedWas && named.length > 0 && named.every((id) => resetByStation.has(id))
+    const movedResets = isMovedWas && movedRosterCovered(inner, ws, was!.entries, resetStationIds)
       ? named.map((id) => resetByStation.get(id)!)
       : null;
     let preserveReset = false;
@@ -4423,8 +4423,9 @@ function endConfirmedLock(inner: Inner, ws: string, genesis: string, headHash: s
   inner.views?.vaultChanged(ws);
   return true;
 }
-/// Returns `true` iff `entries`'s live `inForceOf` state is known (`said !== "waiting"`), names >= 1 station, and
-/// EVERY in-force station is present in `receipts` (already verified for `(ws, id, genesis)`).
+/// Returns `true` iff `entries`'s live `inForceOf` state is complete (known `said !== "waiting"`, zero `lackingOf`
+/// missing statement bodies across known workspace logs, every active `owner`/`admin`'s bound personal log held
+/// locally), names >= 1 station, and EVERY in-force station is present in `receipts` (verified for `(ws, id, genesis)`).
 function movedRosterCovered(
   inner: Inner,
   ws: string,
@@ -4432,15 +4433,44 @@ function movedRosterCovered(
   receipts: ReadonlySet<string>,
 ): boolean {
   const f = inForceOf(inner, ws, entries);
-  return f.said !== "waiting" && f.f.stations.size > 0 && [...f.f.stations.keys()].every((id) => receipts.has(id));
+  if (f.said === "waiting" || f.f.stations.size === 0) return false;
+  const chains = logsOf(inner, ws, false);
+  const kept = new Set<string>();
+  for (const b of bodiesHeld(inner, ws)) {
+    const h = bodyHash(b);
+    if (h !== null) kept.add(h);
+  }
+  if (lackingOf(ws, chains, (h) => kept.has(h)).length > 0) return false;
+  for (const [mSub, member] of f.f.members) {
+    if (member.role === "owner" || member.role === "admin") {
+      const pRoot = f.f.persons.get(mSub);
+      if (typeof pRoot === "string" && !chains.has(pRoot)) return false;
+    }
+  }
+  return [...f.f.stations.keys()].every((id) => receipts.has(id));
 }
-/// Returns the personal-log head snapshot `(sub, root, seq, head)` currently held for `ws`, passed to Cloud on
-/// conditional moved-lock `DELETE` so Cloud refuses cleanup with 409 if any workspace personal log advanced on
-/// `Account` DO (zero plaintext statement bodies ever leave the workspace).
-function movedLogHeads(inner: Inner, ws: string): { sub: string; root: string; seq: number; head: string }[] {
+/// Returns the personal-log head snapshot `(sub, root, seq, head)` currently held for `ws` (moved `root` plus bound
+/// logs of active `owner`/`admin` members who can mutate workspace stations/rosters), passed to Cloud on conditional
+/// moved-lock `DELETE` so Cloud refuses cleanup with 409 if any such log advanced on `Account` DO (zero plaintext
+/// statement bodies ever leave the workspace, and departed/plain members never bloat or block recovery).
+function movedLogHeads(inner: Inner, ws: string, entries?: readonly Entry[]): { sub: string; root: string; seq: number; head: string }[] {
+  const activeEntries = entries ?? held(inner, ws)?.entries ?? [];
+  const rootHash = movedRoot(activeEntries);
+  const f = rootHash !== null ? inForceOf(inner, ws, activeEntries) : null;
+  const keepRoots = new Set<string>();
+  if (rootHash !== null) keepRoots.add(rootHash);
+  if (f !== null && f.said !== "waiting") {
+    for (const [mSub, member] of f.f.members) {
+      if (member.role === "owner" || member.role === "admin") {
+        const pRoot = f.f.persons.get(mSub);
+        if (typeof pRoot === "string") keepRoots.add(pRoot);
+      }
+    }
+  }
   const out: { sub: string; root: string; seq: number; head: string }[] = [];
   for (const [root, chain] of logsOf(inner, ws, false)) {
     if (chain.length === 0) continue;
+    if (keepRoots.size > 0 && !keepRoots.has(root)) continue;
     const who = get(chain[0]!.body, "sub");
     if (typeof who !== "string" || who.length === 0) continue;
     out.push({ sub: who, root, seq: chain.length - 1, head: entryHash(chain.at(-1)!) });
@@ -5413,7 +5443,10 @@ export class Lock {
       (o) => {
         if (o._tag !== "Some" || !o.value.every((x) => x !== null)) return null;
         if (!isMoved) return {};
-        return { resets: o.value.map((x) => x!.receipt!) };
+        const resets = o.value.map((x) => x!.receipt!);
+        return movedRosterCovered(inner, self.ws, cloudEntries, new Set(resets.map((r) => r.station)))
+          ? { resets }
+          : null;
       },
     );
   }

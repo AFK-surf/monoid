@@ -17,7 +17,7 @@ import { cleanEmoji, cleanName, fail } from "./directory/types";
 import type { Env } from "./env";
 import { isLang, requestLang, tr, type Lang } from "./i18n.ts";
 import { mailConfigured, sendAdded } from "./mail";
-import type { AdminFeedback, FeedbackStatus } from "./types";
+import type { AdminFeedback, FeedbackStatus, LockHead } from "./types";
 import { grantKeys, signCredential, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
 import { changelog, changelogCacheSeconds, changelogFixesOf, serveChangelog, serveFixed } from "./changelog";
 import { serveModels } from "./models";
@@ -422,18 +422,26 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "POST") {
       const replace = typeof input.replace === "string" ? input.replace : undefined;
       const root = typeof input.root === "string" ? input.root : undefined;
-      const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace, root });
-      if ("refused" in said) {
-        return said.current
-          ? reply({ error: said.refused, head: said.current.head, entries: said.current.entries }, said.status)
-          : reply({ error: said.refused }, said.status);
+      const writeToken = await dir.beginPersonalLockWrite(sub);
+      let wakeHead: LockHead | null = null;
+      let wakeChanged = false;
+      try {
+        const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace, root });
+        if ("refused" in said) {
+          return said.current
+            ? reply({ error: said.refused, head: said.current.head, entries: said.current.entries }, said.status)
+            : reply({ error: said.refused }, said.status);
+        }
+        // Wake member stations on state change, or on idempotent `cas: true` retries (to self-heal a dropped wakeup)
+        // without amplifying routine non-CAS mirrors (`#bringPinned` / `#pin`).
+        if (said.head !== null && (said.changed || input.cas === true)) {
+          wakeHead = said.head;
+          wakeChanged = said.changed;
+        }
+        return reply({ head: said.head, entries: said.entries });
+      } finally {
+        await dir.endPersonalLockWrite(sub, writeToken, wakeHead, wakeChanged);
       }
-      // Wake member stations on state change, or on idempotent `cas: true` retries (to self-heal a dropped wakeup)
-      // without amplifying routine non-CAS mirrors (`#bringPinned` / `#pin`).
-      if (said.head !== null && (said.changed || input.cas === true)) {
-        await dir.personalLockChanged(sub, said.head, said.changed);
-      }
-      return reply({ head: said.head, entries: said.entries });
     }
   }
   // The picture the account puts up for itself, sent as a data URL and kept in the bucket as icons are (icons.ts), or

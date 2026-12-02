@@ -727,8 +727,58 @@ test("moved workspace lock conditional DELETE verifies signed station reset rece
     const competingG1 = await s.genesis(wsId, { stations: [{ key: st2.id, name: "st2" }] });
     assert.equal((await asOwner("POST", `/v1/workspaces/${wsId}/lock`, { entries: [competingG1], cas: true })).status, 409, "competing new genesis refused while moved lock preserved");
 
-    // 9. Fresh `logs` matching Account DO head + valid signed receipt(s) -> 200 & cleared!
-    const logsFresh = [{ sub: ownerTok.subject, root: pRoot, seq: 1, head: pWsAddHash }];
+    // 8b. Unverifiable snapshots MUST be refused 409: unknown personal root (Account DO has null) or client claiming
+    //     ahead of Account DO (`seq > cur.seq`).
+    assert.equal(
+      (await asOwner("DELETE", delUrl, {
+        resets: [valid1, valid2],
+        logs: [
+          { sub: ownerTok.subject, root: pRoot, seq: 1, head: pWsAddHash },
+          { sub: ownerTok.subject, root: "55".repeat(32), seq: 0, head: "55".repeat(32) },
+        ],
+      })).status,
+      409,
+      "unknown personal root refused 409",
+    );
+    assert.equal(
+      (await asOwner("DELETE", delUrl, {
+        resets: [valid1, valid2],
+        logs: [{ sub: ownerTok.subject, root: pRoot, seq: 2, head: "66".repeat(32) }],
+      })).status,
+      409,
+      "client self-reported seq ahead of Account DO refused 409",
+    );
+
+    // 8c. Controlled concurrent write fence: while a `POST /v1/me/personal-lock` write is in flight for `ownerTok.subject`
+    //     (after `beginPersonalLockWrite` and before `endPersonalLockWrite`, even while Account DO still shows seq=1),
+    //     conditional DELETE MUST return 409 and keep the moved lock intact!
+    const dirObj = (await h.object("DIRECTORY", "primary")) as unknown as {
+      beginPersonalLockWrite(sub: string): Promise<string>;
+      endPersonalLockWrite(sub: string, token: string, head?: unknown, notifyAccount?: boolean): Promise<void>;
+    };
+    const writeFenceToken = await dirObj.beginPersonalLockWrite(ownerTok.subject);
+    assert.equal(
+      (await asOwner("DELETE", delUrl, {
+        resets: [valid1, valid2],
+        logs: [{ sub: ownerTok.subject, root: pRoot, seq: 1, head: pWsAddHash }],
+      })).status,
+      409,
+      "concurrent in-flight personal-lock write fence refuses DELETE 409",
+    );
+    const heldDuringWrite = (await (await asOwner("GET", `/v1/workspaces/${wsId}/lock`)).json()) as { head: { hash?: string } | null };
+    assert.equal(heldDuringWrite.head?.hash, movedHash, "moved lock preserved during concurrent personal-lock write");
+    await dirObj.endPersonalLockWrite(ownerTok.subject, writeFenceToken, null, false);
+
+    // 9. Fresh `logs` matching Account DO head + valid signed receipt(s), EVEN when accompanied by departed
+    //    non-member logs across both sides of the old 64 limit (65+ total logs) -> 200 & cleared!
+    const extraDepartedLogs = Array.from({ length: 64 }, (_, i) => ({
+      sub: `departed-${i}`,
+      root: i.toString(16).padStart(64, "a"),
+      seq: 0,
+      head: i.toString(16).padStart(64, "b"),
+    }));
+    const logsFresh = [{ sub: ownerTok.subject, root: pRoot, seq: 1, head: pWsAddHash }, ...extraDepartedLogs];
+    assert.equal(logsFresh.length, 65, "explicitly exercises 65 logs (> old 64 cap)");
     const okDel = await asOwner("DELETE", delUrl, { resets: [valid1, valid2], logs: logsFresh });
     assert.equal(okDel.status, 200);
     const afterGet = (await (await asOwner("GET", `/v1/workspaces/${wsId}/lock`)).json()) as { head: unknown; entries: unknown[] };
