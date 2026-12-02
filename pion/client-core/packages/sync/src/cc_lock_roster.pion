@@ -326,12 +326,74 @@ fn ClientCore::cloud_op_bounded_k(
   })
 }
 
+/// Whom an invitation puts in the lock: an account the cloud's view names by its sub and email, or one who has not
+/// signed in yet, held under `pending:` their email, made here alone of an email this device asked to add.
+enum AddedTarget {
+  Account(String, String)
+  Pending(String)
+}
+
+fn added_sub(t : AddedTarget) -> String {
+  match t {
+    AddedTarget::Account(sub, _) => sub
+    AddedTarget::Pending(email) => "pending:" + email
+  }
+}
+
+fn added_email(t : AddedTarget) -> String {
+  match t {
+    AddedTarget::Account(_, email) => email
+    AddedTarget::Pending(_) => ""
+  }
+}
+
+/// Whether `t` may be signed into the lock `st` (`Ok(true)`), is in it already as the same person under the same email
+/// (`Ok(false)`: left as it is, its role being `workspace.setRole`'s), or names someone the lock has otherwise
+/// (`Err`): an account's sub the lock has under another email, its email the lock gives another (held under their
+/// email included), one held under an email the lock gives an account. The one check before anything is signed and
+/// in the turn as each is signed, again as one lost its place.
+fn check_added_binding(st : lock::LockState, t : AddedTarget, lang : String) -> Result[Bool, protocol::CoreError] {
+  let refused = Err(lock_err("forbidden", i18n::tr(lang, "core-misc.lock.notAllowed")))
+  let sub = added_sub(t)
+  let email = match t {
+    AddedTarget::Account(_, e) => ascii_lower_trim(e)
+    AddedTarget::Pending(e) => e
+  }
+  match t {
+    AddedTarget::Account(s, _) => if s.starts_with("pending:") || s.length() == 0 || email.length() == 0 {
+      return refused
+    }
+    AddedTarget::Pending(e) => if e.length() == 0 {
+      return refused
+    }
+  }
+  let ms = st.members.values()
+  for i in 0..<ms.length() {
+    let m = ms[i]
+    if m.sub == sub {
+      continue
+    }
+    if ascii_lower_trim(m.email) == email || m.sub == "pending:" + email {
+      return refused
+    }
+  }
+  match st.members.get(sub) {
+    None => Ok(true)
+    Some(m) =>
+    match t {
+      AddedTarget::Account(_, _) => if ascii_lower_trim(m.email) == email { Ok(false) } else { refused }
+      AddedTarget::Pending(_) => Ok(false)
+    }
+  }
+}
+
 /// People added to a locked workspace (`added`): in its lock as well, with the role given (an owner's only by an
 /// owner), by this device's signature: one with an account under their sub as the answer's view names them, one who
 /// has not signed in yet under `pending:` their email (not for a member: their first device approved makes them one).
-/// Each signed in turn; the first pending one's row (`{pending}`), else null. A failure is the call's. Only the emails
-/// this device asked to add (`asked`) are taken of the cloud's answer; one the view gives to more than one person, or
-/// one naming someone the lock has otherwise, refuses the whole; one the lock has already is left as it is.
+/// Only the emails this device asked to add (`asked`) are taken of the cloud's answer; the whole is refused where the
+/// view gives one email to more than one person, gives one a `pending:` sub, or any of them names someone the lock has
+/// otherwise (`check_added_binding`, asked again of the lock as each is signed). Each signed in turn; the first pending
+/// one's row (`{pending}`), else null. A failure is the call's.
 fn ClientCore::roster_added_k(
   self : ClientCore,
   fence : LockFence,
@@ -345,6 +407,7 @@ fn ClientCore::roster_added_k(
     k(Ok(base_codec::json_null()))
     return
   }
+  let refused = lock_err("forbidden", i18n::tr(self.lang, "core-misc.lock.notAllowed"))
   let members = match base_codec::json_get(answer, "view") {
     Some(v) => json_arr_of(v, "members")
     None => []
@@ -366,116 +429,95 @@ fn ClientCore::roster_added_k(
     }
     out
   }
-  let subs_of = fn(email : String) -> Array[(String, String)] {
-    let out : Array[(String, String)] = []
-    for i in 0..<members.length() {
-      match (base_codec::json_get(members[i], "sub"), base_codec::json_get(members[i], "email")) {
-        (Some(base_codec::Json::Str(s)), Some(base_codec::Json::Str(e))) => if ascii_lower_trim(e) == email { out.push((s, e)) }
+  let accounts : Array[String] = []
+  let joined = emails("joined")
+  let already = emails("already")
+  for i in 0..<joined.length() {
+    accounts.push(joined[i])
+  }
+  for i in 0..<already.length() {
+    if !accounts.contains(already[i]) {
+      accounts.push(already[i])
+    }
+  }
+  let targets : Array[AddedTarget] = []
+  for i in 0..<accounts.length() {
+    let email = accounts[i]
+    let subs : Array[String] = []
+    for j in 0..<members.length() {
+      match (base_codec::json_get(members[j], "sub"), base_codec::json_get(members[j], "email")) {
+        (Some(base_codec::Json::Str(s)), Some(base_codec::Json::Str(e))) => if ascii_lower_trim(e) == email && !subs.contains(s) { subs.push(s) }
         _ => ()
       }
     }
-    out
-  }
-  // One email the view gives to more than one person says nothing of whom was added: refused, nothing signed.
-  let all = emails("joined")
-  let already0 = emails("already")
-  for i in 0..<already0.length() {
-    all.push(already0[i])
-  }
-  for i in 0..<all.length() {
-    let xs = subs_of(all[i])
-    for j in 1..<xs.length() {
-      if xs[j].0 != xs[0].0 {
-        k(Err(lock_err("forbidden", i18n::tr(self.lang, "core-misc.lock.notAllowed"))))
-        return
-      }
-    }
-  }
-  let known = match self.held_lock_state(fence.ws) {
-    Some(st) => st.members
-    None => {
-      k(Err(lock_err("lock_none", "the workspace has no lock")))
+    // (one email the view gives to more than one person, or a sub of the core's own making: whom was added is unknown)
+    if subs.length() > 1 || (subs.length() == 1 && subs[0].starts_with("pending:")) {
+      k(Err(refused))
       return
     }
-  }
-  let wanted : Array[(String, String)] = []
-  let joined = emails("joined")
-  for i in 0..<joined.length() {
-    let xs = subs_of(joined[i])
-    for j in 0..<xs.length() {
-      wanted.push(xs[j])
-    }
-  }
-  let already = emails("already")
-  for i in 0..<already.length() {
-    let xs = subs_of(already[i])
-    for j in 0..<xs.length() {
-      if known.get(xs[j].0).is_none() {
-        wanted.push(xs[j])
-      }
+    if subs.length() == 1 {
+      targets.push(AddedTarget::Account(subs[0], email))
     }
   }
   if role != "member" {
     let added = emails("added")
     for i in 0..<added.length() {
-      let name = "pending:" + added[i]
       // (a member's sub is 200 long at most)
-      if name.length() <= 200 {
-        wanted.push((name, ""))
+      if ("pending:" + added[i]).length() <= 200 {
+        targets.push(AddedTarget::Pending(added[i]))
       }
     }
   }
-  // An invitation never changes who someone on the lock is: one the cloud names under a sub the lock has with another
-  // email, or under an email the lock gives to someone else (one held under their email included), refuses the whole,
-  // nothing signed. Their role is changed only by `workspace.setRole`, never here: one the lock has is left as it is.
-  let others = known.values()
-  for i in 0..<wanted.length() {
-    let (who, email) = wanted[i]
-    let mail = if who.starts_with("pending:") { who.slice(8, who.length()) } else { ascii_lower_trim(email) }
-    let conflict = match known.get(who) {
-      Some(m) => !who.starts_with("pending:") && ascii_lower_trim(m.email) != mail
-      None => false
-    }
-    let mut taken = false
-    for j in 0..<others.length() {
-      let m = others[j]
-      if m.sub != who && mail.length() > 0 && (ascii_lower_trim(m.email) == mail || m.sub == "pending:" + mail) {
-        taken = true
-      }
-    }
-    if conflict || taken {
-      k(Err(lock_err("forbidden", i18n::tr(self.lang, "core-misc.lock.notAllowed"))))
+  let st0 = match self.held_lock_state(fence.ws) {
+    Some(st) => st
+    None => {
+      k(Err(lock_err("lock_none", "the workspace has no lock")))
       return
     }
   }
+  for i in 0..<targets.length() {
+    match check_added_binding(st0, targets[i], self.lang) {
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+      Ok(_) => ()
+    }
+  }
+  let lang = self.lang
   let first : Array[base_codec::Json] = [base_codec::json_null()]
   let step = fn(i : Int, again : (Int) -> Unit) -> Unit {
-    if i >= wanted.length() {
+    if i >= targets.length() {
       k(Ok(first[0]))
       return
     }
-    let (who, email) = wanted[i]
-    let has = match self.held_lock_state(fence.ws) {
-      Some(st) => st.members.get(who).is_some()
+    let t = targets[i]
+    let body = member_body(added_sub(t), added_email(t), role)
+    let skip = match self.held_lock_state(fence.ws) {
+      Some(st) => match check_added_binding(st, t, lang) {
+        Ok(may) => !may
+        Err(e) => {
+          k(Err(e))
+          return
+        }
+      }
       None => false
     }
-    if has {
+    if skip {
       again(i + 1)
       return
     }
-    // (looked at again as the turn comes: one on the lock by then is not signed over)
+    // (asked again of the lock as the turn comes and as it is signed again after another's: never over someone)
     let body_of = fn(now_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
-      if now_st.members.get(who).is_some() {
-        Err(self.lock_changed_err(fence.ws, member_body(who, email, role)))
-      } else {
-        Ok(member_body(who, email, role))
+      match check_added_binding(now_st, t, lang) {
+        Ok(true) => Ok(body)
+        Ok(false) => Err(lock_err(ADDED_ALREADY, "in the lock already"))
+        Err(e) => Err(e)
       }
     }
-    self.lock_append_k(fence, "member", body_of, [], fn(
-      r : Result[base_codec::Json, protocol::CoreError],
-    ) -> Unit {
+    self.lock_append_k(fence, "member", body_of, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match r {
-        Err(e) => k(Err(e))
+        Err(e) => if e.code == ADDED_ALREADY { again(i + 1) } else { k(Err(e)) }
         Ok(said) => {
           match base_codec::json_get(said, "pending") {
             Some(p) => match first[0] {
@@ -493,6 +535,9 @@ fn ClientCore::roster_added_k(
   go.push(fn(i : Int) -> Unit { step(i, go[0]) })
   go[0](0)
 }
+
+/// What `check_added_binding` says in the turn of one the lock has by then as the same person: nothing signed for them.
+let ADDED_ALREADY : String = "lock_added_already"
 
 /// A station's enrollment in a locked workspace (`enrolled`): its commands name the lock's head, which it pins
 /// (`--lock`): the head held here, of a lock not turned off (one turned off: the commands as they were); only where

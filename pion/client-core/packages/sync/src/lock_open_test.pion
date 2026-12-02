@@ -9,6 +9,7 @@ import "form"
 import "lock"
 import "mesh"
 import "protocol"
+import "shell"
 import "sql"
 import "store"
 
@@ -985,5 +986,103 @@ test "lock open R3: a lockServes whose uncertainOpens is no list of strings send
       _ => panic("gone")
     }
   }
+  LW_NOW.clear()
+}
+
+/// A database whose `workspace_pref` writes fail while `fail[0]` is set.
+fn lo_failing_db(rt : effect::Runtime, name : String, fail : Array[Bool]) -> sql::Sql {
+  let sim_db = SimAccountDb::new(rt)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if fail[0] && op == "sql.run" {
+        match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(s)) => if s.contains("workspace_pref") {
+            return shell::AskResult::Err(shell::ShellError::{ message: "injected disk full" })
+          }
+          _ => ()
+        }
+      }
+      sim_db.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  match sql::Sql::open(sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open: " + e.to_string())
+  }
+}
+
+/// Another genesis of `LW_WS`, as `lw_genesis` but signed at another time.
+fn lo_other_genesis(k : LwKeys) -> form::Json {
+  let body = match form::json_field(Some(lw_genesis(k, LW_WS)), "body") {
+    Some(b) => b
+    None => panic("no body")
+  }
+  lw_entry(k.a1_sign, LW_WS, 0, None, 7.0, "genesis", body)
+}
+
+test "lock R4: the cloud's alone mark is the record's own top-level field, never one nested in what it carries" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let db = lo_failing_db(rt, "lo-r4-nested", [false])
+  let core = lo_core_with(rt, db, k, Some(k.a1_sign), LoStation::new(fn(_m : String, _p : String, _b : String) -> Option[(Int, String)] { None }), LO_VIEW_STATIONS)
+  let g = lw_genesis(k, LW_WS)
+  match core.apply_lock_chain([g], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("genesis: " + e)
+  }
+  let raw = match store::get_workspace_pref(db, LW_WS, "lock") {
+    sql::SqlResult::Ok(Some(r)) => r
+    _ => panic("not kept")
+  }
+  let doc = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("json")
+  }
+  let planted = with_field(doc, "seen", Some(base_codec::json_arr([base_codec::json_obj([("cloudOnly", base_codec::json_bool(true))])])))
+  let _ = store::put_workspace_pref(db, LW_WS, "lock", base_codec::json_stringify(planted))
+  // started again on that record: a station's chain of another root is refused, the root pinned stays
+  let core2 = lo_core_with(rt, db, k, Some(k.a1_sign), LoStation::new(fn(_m : String, _p : String, _b : String) -> Option[(Int, String)] { None }), LO_VIEW_STATIONS)
+  let other = lo_other_genesis(k)
+  lw_must(lw_hash(other) != lw_hash(g), "another root")
+  lw_must(core2.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([other]))])).is_err(), "refused")
+  match core2.held_lock_of(LW_WS) {
+    Some((root, _, _, _)) => lw_must(root == lw_hash(g), "still pinned")
+    None => panic("nothing held")
+  }
+  LW_NOW.clear()
+}
+
+test "lock R4: a station's word of the lock the cloud alone kept clears the mark in one write, and a write that fails is no answer" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let fail = [false]
+  let db = lo_failing_db(rt, "lo-r4-clear", fail)
+  let core = lo_core_with(rt, db, k, Some(k.a1_sign), LoStation::new(fn(_m : String, _p : String, _b : String) -> Option[(Int, String)] { None }), LO_VIEW_STATIONS)
+  let g = lw_genesis(k, LW_WS)
+  match core.apply_lock_chain_for_workspace(LW_WS, [g], lw_hash(g), cloud_only=true) {
+    Ok(_) => ()
+    Err(e) => panic("genesis: " + e)
+  }
+  let marked = fn() -> Bool {
+    match store::get_workspace_pref(db, LW_WS, "lock") {
+      sql::SqlResult::Ok(Some(r)) => match base_codec::json_parse(r) {
+        base_codec::JsonParseResult::Ok(j) => cloud_only_of(j)
+        base_codec::JsonParseResult::Err(_) => false
+      }
+      _ => false
+    }
+  }
+  lw_must(marked(), "marked")
+  fail[0] = true
+  lw_must(core.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([g]))])).is_err(), "the write failed: refused")
+  fail[0] = false
+  lw_must(marked() && core.lock_cloud_only_marked(LW_WS), "still marked")
+  lw_must(core.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([g]))])).is_ok(), "the same entries again")
+  lw_must(!marked() && !core.lock_cloud_only_marked(LW_WS), "cleared")
   LW_NOW.clear()
 }

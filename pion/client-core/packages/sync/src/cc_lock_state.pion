@@ -126,29 +126,8 @@ fn ClientCore::persist_lock_state_for_workspace(
     Some(s) => s
     None => return Ok(())
   }
-  // Marked as the cloud's alone (`cloudOnly`) in the same write as the chain: asked so (a lock no station is named in,
-  // held as the cloud took it), or so marked already of this same root as it moves on, until a station says it keeps
-  // it (`set_lock_cloud_only`).
-  let keep_mark = cloud_only || match root {
-    Some(g) =>
-    if self.lock_cloud_only_marked(target_ws) {
-      match store::get_workspace_pref(self.db, target_ws, "lock") {
-        sql::SqlResult::Ok(Some(old)) =>
-        match base_codec::json_parse(old) {
-          base_codec::JsonParseResult::Ok(oj) =>
-          match base_codec::json_get(oj, "head") {
-            Some(h) => j_str(h, "genesis") == g
-            None => false
-          }
-          base_codec::JsonParseResult::Err(_) => false
-        }
-        _ => false
-      }
-    } else {
-      false
-    }
-    None => false
-  }
+  // (marked as the cloud's alone, `cloudOnly`, in the same write as the chain, as the caller says it is now)
+  let keep_mark = cloud_only
   let raw = if keep_mark {
     match base_codec::json_parse(raw0) {
       base_codec::JsonParseResult::Ok(nj) => base_codec::json_stringify(with_field(nj, "cloudOnly", Some(base_codec::json_bool(true))))
@@ -170,6 +149,14 @@ fn ClientCore::persist_lock_state_for_workspace(
   }
 }
 
+/// A kept lock record's own `cloudOnly` (`Held.cloudOnly`): its top-level field alone.
+fn cloud_only_of(doc : base_codec::Json) -> Bool {
+  match base_codec::json_get(doc, "cloudOnly") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+}
+
 fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> Result[WorkspaceLockSlot, String] {
   let slot = empty_lock_slot()
   let mark_corrupt = fn(detail : String) -> Unit {
@@ -188,6 +175,8 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
       return Ok(slot)
     }
   }
+  // (whether it is the cloud's alone: its own top-level `cloudOnly`, nothing it carries inside)
+  self.lock_writes.cloud_only.set(target_ws, cloud_only_of(doc))
   let root : String = match base_codec::json_get(doc, "head") {
     Some(base_codec::Json::Null) => {
       // Valid TS unlocked workspace record: `{"head": null, "entries": [], "seen": [...]}` (`views/lock.ts:1249`).

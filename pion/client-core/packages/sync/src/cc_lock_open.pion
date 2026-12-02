@@ -946,47 +946,19 @@ fn ClientCore::clear_uncertain_open(self : ClientCore, ws : String, genesis : St
   let _ = self.put_lock_serves(ws, with_field(j, "uncertainOpens", if next.length() > 0 { Some(base_codec::json_arr(next)) } else { None }))
 }
 
-/// The lock of `ws` held as of genesis `genesis` marked as the cloud keeps it alone (`cloudOnly`: no station said it
-/// keeps it yet), or that mark taken off; nothing where the lock held is of another genesis.
-fn ClientCore::set_lock_cloud_only(self : ClientCore, ws : String, genesis : String, on : Bool) -> Unit {
-  if !on && !self.lock_cloud_only_marked(ws) {
-    return
-  }
-  let raw = match store::get_workspace_pref(self.db, ws, "lock") {
-    sql::SqlResult::Ok(Some(r)) => r
-    _ => return
-  }
-  let j = match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(x) => x
-    base_codec::JsonParseResult::Err(_) => return
-  }
-  let g = match base_codec::json_get(j, "head") {
-    Some(h) => j_str(h, "genesis")
-    None => ""
-  }
-  if g != genesis {
-    return
-  }
-  let had = match base_codec::json_get(j, "cloudOnly") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
-  if had == on {
-    return
-  }
-  match store::put_workspace_pref(self.db, ws, "lock", base_codec::json_stringify(with_field(j, "cloudOnly", if on { Some(base_codec::json_bool(true)) } else { None }))) {
-    sql::SqlResult::Ok(_) => self.lock_writes.cloud_only.set(ws, on)
-    sql::SqlResult::Err(_) => self.lock_writes.cloud_only.remove(ws)
-  }
-}
-
-/// Whether the lock kept of `ws` is marked as the cloud's alone (`cloudOnly`): read once, then as written here.
+/// Whether the lock kept of `ws` is marked as the cloud's alone (`cloudOnly`): as its record was read
+/// (`load_lock_slot_from_db`) or last written (`persist_lock_state_for_workspace`); else its record's own top-level
+/// field, read once.
 fn ClientCore::lock_cloud_only_marked(self : ClientCore, ws : String) -> Bool {
   match self.lock_writes.cloud_only.get(ws) {
     Some(b) => b
     None => {
       let b = match store::get_workspace_pref(self.db, ws, "lock") {
-        sql::SqlResult::Ok(Some(raw)) => raw.contains("\"cloudOnly\":true")
+        sql::SqlResult::Ok(Some(raw)) =>
+        match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(doc) => cloud_only_of(doc)
+          base_codec::JsonParseResult::Err(_) => false
+        }
         _ => false
       }
       self.lock_writes.cloud_only.set(ws, b)

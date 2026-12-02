@@ -74,8 +74,13 @@ fn ClientCore::apply_lock_chain_for_workspace(
   // Law 1: Genesis root pinning (anti-hijack). Once pinned to `G`, never accept any other root, but one the cloud alone
   // keeps (`cloudOnly`, no station said it keeps it), which a station's own chain of another root that holds goes in
   // place of (`views/lock.ts` `hold`'s `chosen(..., false)`); never the cloud's or anyone else's.
+  // Whether the lock held is the cloud's alone (`cloudOnly`), and what it is after this: none the moment a station's
+  // word holds, one asked so (`cloud_only`: a lock no station is named in, as the cloud took it), else as it was. Written
+  // with the chain, in its one write (`persist_lock_state_for_workspace`).
+  let was_cloud_only = cur_root.is_some() && self.lock_cloud_only_marked(target_ws)
+  let next_cloud_only = if from_station { false } else if cloud_only { true } else { was_cloud_only }
   let replacing = match cur_root {
-    Some(pinned) => if pinned != root_hash { from_station && self.lock_cloud_only_marked(target_ws) } else { false }
+    Some(pinned) => if pinned != root_hash { from_station && was_cloud_only } else { false }
     None => false
   }
   match cur_root {
@@ -139,6 +144,13 @@ fn ClientCore::apply_lock_chain_for_workspace(
           let msg = "lock rollback rejected: incoming max seq " + max_incoming_seq.to_string() + " < held seq " + cur_seq.to_string()
           tell_rejected(msg)
           return Err(msg)
+        }
+        // (nothing new, but a station's word that it keeps the lock the cloud alone kept: that written, or no answer)
+        if next_cloud_only != was_cloud_only {
+          match self.persist_lock_state_for_workspace(target_ws, cur_state, cur_root, cur_kept_entries, cur_kept_aside, cur_seen, cloud_only=next_cloud_only) {
+            Ok(_) => ()
+            Err(msg) => return Err(msg)
+          }
         }
         return verify_workspace_lock(cur_kept_entries, root_hash, votes=lock::Votes::Roles, now=now)
       }
@@ -305,7 +317,7 @@ fn ClientCore::apply_lock_chain_for_workspace(
 
       // Persist to SQLite FIRST before mutating in-memory lock state, digests, or bumping authGen/vaultGen.
       // If SQLite fails, memory stays at the prior committed state so retrying the same head succeeds cleanly.
-      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen, cloud_only=cloud_only) {
+      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen, cloud_only=next_cloud_only) {
         Ok(_) => ()
         Err(msg) => return Err(msg)
       }
@@ -622,10 +634,7 @@ fn ClientCore::handle_lock_event_for_workspace(
   }
   // (a station's word: a lock the cloud alone kept may give way to it; one it keeps is no longer the cloud's alone)
   match self.apply_lock_chain_for_workspace(target_ws, form_entries, root, emit_rejected=emit_rejected, from_station=true) {
-    Ok(_) => {
-      self.set_lock_cloud_only(target_ws, root, false)
-      Ok(())
-    }
+    Ok(_) => Ok(())
     Err(msg) => Err(msg)
   }
 }

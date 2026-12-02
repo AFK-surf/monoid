@@ -475,3 +475,54 @@ test "roster R3: an invitation never changes who someone on the lock is, nor the
   }
   LW_NOW.clear()
 }
+
+test "roster R4: a sub of the core's own making from the cloud, or a conflict met as it is signed again, signs nothing" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lr_core(rt, "lr-r4", k, LwStation::new(rt))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let ops = LrOps::new(rt)
+  ops.wire(core)
+  let view = fn(members : String) -> base_codec::Json { lr_parse("{\"id\":\"" + LW_WS + "\",\"members\":[" + members + "]}") }
+  // the email asked for given to `pending:other@…`: refused, nothing signed
+  let _ = lr_add(core, 1, "[\"carol@example.com\"]", "admin")
+  ops.reply(Ok(base_codec::json_obj([
+    ("joined", base_codec::json_arr([base_codec::json_str("carol@example.com")])),
+    ("view", view("{\"sub\":\"pending:other@example.com\",\"email\":\"carol@example.com\",\"role\":\"admin\"}")),
+  ])))
+  lw_must(lw_err(lw_frame(lw_frames(core), 1)) == "forbidden" && cloud.asked.length() == 0, "a pending: sub from the cloud: refused")
+  // carol to sign in; the cloud's lock meanwhile has carol's email given to dave by alice's phone: not signed again
+  let g = core.lock_kept_entries()[0]
+  let dave = lw_entry(k.a2_sign, LW_WS, 1, Some(lw_hash(g)), 0.0, "member", form::Json::Obj([("sub", lw_s("u-dave")), ("email", lw_s("carol@example.com")), ("role", lw_s("member"))]))
+  let _ = lr_add(core, 2, "[\"carol@example.com\"]", "admin")
+  ops.reply(Ok(base_codec::json_obj([
+    ("joined", base_codec::json_arr([base_codec::json_str("carol@example.com")])),
+    ("view", view("{\"sub\":\"u-carol\",\"email\":\"carol@example.com\",\"role\":\"admin\"}")),
+  ])))
+  lw_must(cloud.asked.length() == 1, "carol signed")
+  cloud.reply(409, lw_conflict("lock_does_not_follow", [g, dave]))
+  lw_must(lw_seq(core) == 1, "the cloud's chain held")
+  lw_must(cloud.asked.length() == 1, "never signed again over dave")
+  lw_must(lw_err(lw_frame(lw_frames(core), 2)) == "forbidden", "refused")
+  // carol's sub given another email meanwhile: not signed again either
+  let core2 = lr_core(rt, "lr-r4-b", k, LwStation::new(rt))
+  let cloud2 = LwCloud::new(rt)
+  cloud2.wire(core2)
+  let ops2 = LrOps::new(rt)
+  ops2.wire(core2)
+  let g2 = core2.lock_kept_entries()[0]
+  let other = lw_entry(k.a2_sign, LW_WS, 1, Some(lw_hash(g2)), 0.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  let carol_x = lw_entry(k.a2_sign, LW_WS, 2, Some(lw_hash(other)), 0.0, "member", form::Json::Obj([("sub", lw_s("u-erin")), ("email", lw_s("erin@example.com")), ("role", lw_s("member"))]))
+  let _ = lr_add(core2, 3, "[\"erin@example.com\"]", "admin")
+  ops2.reply(Ok(base_codec::json_obj([
+    ("joined", base_codec::json_arr([base_codec::json_str("erin@example.com")])),
+    ("view", view("{\"sub\":\"u-erin2\",\"email\":\"erin@example.com\",\"role\":\"admin\"}")),
+  ])))
+  lw_must(cloud2.asked.length() == 1, "erin2 signed")
+  cloud2.reply(409, lw_conflict("lock_does_not_follow", [g2, other, carol_x]))
+  lw_must(cloud2.asked.length() == 1, "erin's email taken by another sub meanwhile: never signed again")
+  lw_must(lw_err(lw_frame(lw_frames(core2), 3)) == "forbidden", "refused")
+  LW_NOW.clear()
+}
