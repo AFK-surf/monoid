@@ -1512,6 +1512,7 @@ fn link_row_made(
   note_own_width? : Bool = false,
   title_after? : (@view.View) -> Unit,
   title_after_shown? : () -> Bool = fn() { true },
+  title_after_baseline? : Bool = false,
   folds? : () -> Bool,
   tail? : (@view.View) -> Unit,
   tail_shown? : () -> Bool = fn() { true },
@@ -1575,7 +1576,7 @@ fn link_row_made(
       parent, title, pressed_by, value, value_bad, value_dot, note, trouble, strong, danger, value_look, note_look, lead,
       face || by_side, by_side,
       lead_ink, goes, ends, mark, acts, below, below_open, note_cut, title_after, title_after_shown, folds, tail, tail_shown,
-      control, wide_title, title_cut, value_cut, chevron_room, lines_from_lead~, title_masked?, busy=off,
+      control, wide_title, title_cut, value_cut, chevron_room, lines_from_lead~, title_masked?, title_after_baseline~, busy=off,
     )
     return
   }
@@ -1699,10 +1700,15 @@ fn link_row_made(
               // the title's and what it says')
               t.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
               let plain = fn() { if under() && value() != "" { titled_in } else { titled } }
-              // (what follows its title on its line while it is said, 8 apart across their middle: the title cut short
-              // where the line leaves it less, link_row's title_line; its title the same words all along)
+              // (what follows its title on its line while it is said, 8 apart: bare-text tags share the title's first-line
+              // baseline where `title_after_baseline` says, filled pills stay centred across the row's middle; the title
+              // cut short where the line leaves it less, link_row's title_line)
               let after_now = fn() { title_after is Some(_) && title_after_shown() }
-              t.row(Is(true)).lines_up(Is(Some(Middle))).fits(Is(title_after is Some(_))) |> ignore
+              if title_after_baseline && title_after is Some(_) {
+                t.row(Is(true)).lines_up_baseline(Is(true)).fits(Is(true)) |> ignore
+              } else {
+                t.row(Is(true)).lines_up(Is(Some(Middle))).fits(Is(title_after is Some(_))) |> ignore
+              }
               // (hidden by dots where it says so: a picture shared, masked_words_box)
               masked_words_box(t, title_masked, fn(w) {
                 w.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore

@@ -302,7 +302,7 @@ fn run_row_node(v : @view.View, a : () -> Json?, press : (@sf.Anchor) -> Unit) -
         // (the model's name whole, what follows it giving way first: cut short itself only beside the least of that)
         // (its account's tier after the line, as a profile row's title_after: the line giving way first)
         w.box(fn(line) {
-          line.row(Is(true)).lines_up(Is(Some(Middle))).min_width(Is(Some(0.0))) |> ignore
+          line.row(Is(true)).lines_up_baseline(Is(true)).min_width(Is(Some(0.0))) |> ignore
           @sf.name_line_node(line, model, fn() { run_model }, rest, fn() { run_rest }).shrink(Is(1.0)) |> ignore
           line.show(fn() { plan() != "" }, fn(a) {
             a.margin(Is((8.0, 0.0, 0.0, 0.0))) |> ignore
