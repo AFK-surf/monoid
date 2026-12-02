@@ -688,6 +688,10 @@ let fx_git_outdated : Ref[Array[String]] = Ref([])
 let fx_git_error : Ref[String] = Ref("")
 
 ///|
+// kept across runs: fixture per-workspace Antigravity file input switch (`workspaceWays.agyFileInput`); fixture_reset resets it
+let fx_agy_file_input : Map[String, Bool] = Map([])
+
+///|
 fn fx_git_identity_json(ws : String) -> Json {
   let pair = fx_git_identities.get(ws).unwrap_or(("", ""))
   obj([
@@ -708,6 +712,7 @@ fn fixture_reset() -> Unit {
   fx_git_identities["ws2"] = ("Lin", "lin@personal.example.com")
   fx_git_outdated.val = []
   fx_git_error.val = ""
+  fx_agy_file_input.clear()
   fx.names.clear()
   fx_connect_stations.clear()
   fx_connect_auto.clear()
@@ -4748,6 +4753,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ("off", Json::number(off.to_double())),
           ("offLabel", str("已关闭 \{off} 项")),
           ("gitIdentity", fx_git_identity_json(ws_id)),
+          ("agyFileInput", Json::boolean(fx_agy_file_input.get(ws_id).unwrap_or(false))),
         ]),
       )
     }
@@ -6308,6 +6314,15 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
     }
     "gitIdentity.retry" => {
       fx_git_error.val = ""
+      fx_changed()
+      Some(Ok(obj([("ok", Json::boolean(true)), ("seq", Json::number(2.0))])))
+    }
+    "workspaceSettings.set" => {
+      let ws_id = match field(p, "workspace") {
+        Some(String(w)) if w != "" => w
+        _ => "ws1"
+      }
+      fx_agy_file_input[ws_id] = flag(p, "agyFileInput")
       fx_changed()
       Some(Ok(obj([("ok", Json::boolean(true)), ("seq", Json::number(2.0))])))
     }

@@ -299,6 +299,70 @@ test "w17c3a R2: drive.mkdir.post workspace isolation, shared transfers, CRDT 41
     Ok(_) => panic("oversized progress.PUT must be rejected 413")
   }
 
+  // 3b. `workspaceSettings`: GET default null, member 403 on PUT, owner PUT with 64-bit rev + LWW + isolation + 413
+  match (api.admin.host.call)("workspaceSettings.GET", make_test_api_req_as("GET", "/workspace-settings", home_member), [], base_codec::json_obj([])) {
+    Ok(res) => match base_codec::json_get(res, "workspaceSettings") {
+      Some(base_codec::Json::Null) => ()
+      _ => panic("default workspaceSettings must be null, got " + base_codec::json_stringify(res))
+    }
+    Err(e) => panic("workspaceSettings.GET failed: " + e.message)
+  }
+  let ws_on = base_codec::json_obj([("workspaceSettings", base_codec::json_obj([
+    ("agyFileInput", base_codec::json_bool(true)),
+    ("rev", base_codec::json_int64(1796223000000L)),
+    ("at", base_codec::json_int64(1796223000000L)),
+  ]))])
+  match (api.admin.host.call)("workspaceSettings.PUT", make_test_api_req_as("PUT", "/workspace-settings", home_member), [], ws_on) {
+    Err(e) => if e.status != 403 { panic("member workspaceSettings.PUT must return 403, got " + e.status.to_string()) }
+    Ok(_) => panic("member workspaceSettings.PUT must be rejected 403")
+  }
+  match (api.admin.host.call)("workspaceSettings.PUT", make_test_api_req_as("PUT", "/workspace-settings", home_owner), [], ws_on) {
+    Ok(res) => match base_codec::json_get(res, "workspaceSettings") {
+      Some(v) => if station_common::json_bool_field(v, "agyFileInput") != Some(true) { panic("expected agyFileInput true") }
+      None => panic("missing workspaceSettings in PUT response")
+    }
+    Err(e) => panic("owner workspaceSettings.PUT failed: " + e.message)
+  }
+  // Member reads updated value; other workspace stays null; older rev does not overwrite.
+  match (api.admin.host.call)("workspaceSettings.GET", make_test_api_req_as("GET", "/workspace-settings", home_member), [], base_codec::json_obj([])) {
+    Ok(res) => match base_codec::json_get(res, "workspaceSettings") {
+      Some(v) => if station_common::json_bool_field(v, "agyFileInput") != Some(true) { panic("member should see agyFileInput true") }
+      None => panic("missing workspaceSettings")
+    }
+    Err(e) => panic("member workspaceSettings.GET failed: " + e.message)
+  }
+  match (api.admin.host.call)("workspaceSettings.GET", make_test_api_req_as("GET", "/workspace-settings", joined_owner), [], base_codec::json_obj([])) {
+    Ok(res) => match base_codec::json_get(res, "workspaceSettings") {
+      Some(base_codec::Json::Null) => ()
+      _ => panic("other workspace must stay null, got " + base_codec::json_stringify(res))
+    }
+    Err(e) => panic("joined workspaceSettings.GET failed: " + e.message)
+  }
+  let ws_stale = base_codec::json_obj([("workspaceSettings", base_codec::json_obj([
+    ("agyFileInput", base_codec::json_bool(false)),
+    ("rev", base_codec::json_int64(1796222999999L)),
+    ("at", base_codec::json_int64(1796222999999L)),
+  ]))])
+  match (api.admin.host.call)("workspaceSettings.PUT", make_test_api_req_as("PUT", "/workspace-settings", home_owner), [], ws_stale) {
+    Ok(res) => match base_codec::json_get(res, "workspaceSettings") {
+      Some(v) => if station_common::json_bool_field(v, "agyFileInput") != Some(true) { panic("stale rev must not overwrite") }
+      None => panic("missing workspaceSettings")
+    }
+    Err(e) => panic("stale workspaceSettings.PUT failed: " + e.message)
+  }
+  let (ws_p, ws_qr, ws_q) = station_http::parse_request_target("/workspace-settings")
+  let big_ws_req = station_api::ApiRequest::from_http(
+    station_http::HttpRequest::{
+      conn_id: 0, method: "PUT", raw_target: "/workspace-settings", path: ws_p, query_raw: ws_qr, query: ws_q,
+      version: http1::Version::Http11, headers: [], body: huge_raw, peer: "", raw_head: Bytes::new(0),
+    },
+    home_owner,
+  )
+  match (api.admin.host.call)("workspaceSettings.PUT", big_ws_req, [], base_codec::json_obj([])) {
+    Err(e) => if e.status != 413 { panic("oversized workspaceSettings.PUT must return 413, got " + e.status.to_string()) }
+    Ok(_) => panic("oversized workspaceSettings.PUT must be rejected 413")
+  }
+
   // 4. `board.drafts`: `files` is `[]` (array, not `{}`), `:`/`.`, `draftOf` normalization, `put_aside` on gone
   match (api.admin.host.call)("board.drafts.GET", make_test_api_req_as("GET", "/board/drafts", home_owner), [], base_codec::json_obj([])) {
     Ok(res) => match base_codec::json_get(res, "files") {
