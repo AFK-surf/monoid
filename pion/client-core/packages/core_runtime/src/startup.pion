@@ -459,9 +459,10 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
     method : String,
     path : String,
     body : Option[base_codec::Json],
+    may_send : () -> Bool,
     k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   ) -> Unit {
-    runtime_cloud_op_k(sess, sub, method, path, body, k)
+    runtime_cloud_op_k(sess, sub, method, path, body, k, may_send=may_send)
   })
   core.set_cloud_lock_exec(fn(
     sub : String,

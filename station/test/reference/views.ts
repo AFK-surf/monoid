@@ -765,7 +765,9 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       last,
       unread: false,
       mine: false,
-      lastActiveAt: Math.max(t.thread.createdAt, t.lastAt),
+      lastActiveAt: Math.max(t.thread.createdAt, t.lastAt, Number(store.one(s,
+        `SELECT at FROM letters WHERE thread = ?1 AND n =
+         (SELECT n FROM letter_deliveries WHERE thread = ?1 ORDER BY n DESC LIMIT 1)`, t.thread.id)?.at ?? 0)),
       connect: from === null ? null : slackConnectOf(from),
       origin: origin_,
       // Who is in it, for the row's pictures: who started it, and everyone who wrote in it.

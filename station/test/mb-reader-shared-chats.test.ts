@@ -174,6 +174,19 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
   try {
     const first = await all(program);
     assert.deepEqual(first, await all(worker));
+    const shared = { viewer: { email: "p@x", workspace: "w", home: true }, sessions: null, threads: null };
+    const before = (await read(program, "sharedChats", shared, "en")).find((row: any) => row.thread === both);
+    const insertLetter = db.prepare("INSERT INTO letters (thread, n, ts, author_kind, author, text, at, letter) VALUES (?, ?, ?, 'agent', 'a3', 'task', ?, ?)");
+    const taskAt = Math.max(before.lastActiveAt, now) + 10;
+    insertLetter.run(both, 1, "letter-in", taskAt, JSON.stringify({ way: "in", title: "Other chat", link: null }));
+    store.deliverLetter(both, 1, ["a1"]);
+    insertLetter.run(both, 2, "letter-out", taskAt + 1, JSON.stringify({ way: "out", title: "Other chat", link: null }));
+    for (const [args, scoped] of [[shared, false], [{ ...shared, sessions: [], threads: [both] }, true]] as const) {
+      const result = await read(program, "sharedChats", args, "en");
+      const row = (scoped ? result.rows : result).find((row: any) => row.thread === both);
+      assert.equal(row.lastActiveAt, taskAt);
+      assert.deepEqual(row.last, before.last);
+    }
     const said = JSON.stringify(first);
     for (const sign of ["\"decision\":", "\"answeredBy\":", "\"closed\":true", "\"quoted\":true", "\"need\":", "\"quotedOnly\":true", "\"name\":\"Una\"",
       "\"channelName\":\"general\"", "\"teamName\":\"Team One\"", "\"authorName\":\"Pat\"", "\"watch\":", "\"opener\":", "\"opened\":", "\"xshare\":",
