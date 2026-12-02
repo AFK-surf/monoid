@@ -39,6 +39,15 @@ priv struct PillMorphState {
   last_shell_bounds : Ref[(Double, Double, Double, Double)?]
   /// The opening frame at dismissal, as fractions of the local menu bounds.
   close_from : Ref[(Double, Double, Double, Double)]
+  /// Single-slot pure memoization of `pill_morph_eval` so the ~8 per-frame property closures share one evaluation.
+  mut eval_px : Double
+  mut eval_py : Double
+  mut eval_w : Double
+  mut eval_h : Double
+  mut eval_closing : Bool
+  mut eval_t : Double
+  mut eval_cf : (Double, Double, Double, Double)
+  mut eval_frame : @glass.LiquidMorphFrame?
 }
 
 ///|
@@ -54,6 +63,17 @@ fn pill_morph_eval(
   closing : Bool,
   t : Double,
 ) -> @glass.LiquidMorphFrame {
+  let cf = if closing { pm.close_from.val } else { (0.0, 0.0, 1.0, 1.0) }
+  if pm.eval_frame is Some(cached) &&
+    pm.eval_closing == closing &&
+    pm.eval_t == t &&
+    pm.eval_px == px_win &&
+    pm.eval_py == py_win &&
+    pm.eval_w == menu_w &&
+    pm.eval_h == menu_h &&
+    (!closing || pm.eval_cf == cf) {
+    return cached
+  }
   let horizontal_side = pm.side is (Left | Right)
   let vertical = pm.direction == Vertical
   let along_val = match pm.along {
@@ -64,7 +84,7 @@ fn pill_morph_eval(
   let align_x = if horizontal_side { 0.0 } else { along_val }
   let align_y = if horizontal_side { along_val } else { 0.0 }
   let (x, y, w, h) = if closing {
-    let (x, y, w, h) = pm.close_from.val
+    let (x, y, w, h) = cf
     (x * menu_w, y * menu_h, w * menu_w, h * menu_h)
   } else {
     (0.0, 0.0, menu_w, menu_h)
@@ -88,11 +108,20 @@ fn pill_morph_eval(
     align_y~,
     horizontal_side~,
   )
-  if x == 0.0 && y == 0.0 {
+  let out = if x == 0.0 && y == 0.0 {
     frame
   } else {
     { ..frame, mx: x + frame.mx, my: y + frame.my }
   }
+  pm.eval_px = px_win
+  pm.eval_py = py_win
+  pm.eval_w = menu_w
+  pm.eval_h = menu_h
+  pm.eval_closing = closing
+  pm.eval_t = t
+  pm.eval_cf = cf
+  pm.eval_frame = Some(out)
+  out
 }
 
 ///|
@@ -282,6 +311,14 @@ pub fn anchored_popover_bridge(
         shell_ref,
         last_shell_bounds,
         close_from: Ref((0.0, 0.0, 1.0, 1.0)),
+        eval_px: 0.0,
+        eval_py: 0.0,
+        eval_w: 0.0,
+        eval_h: 0.0,
+        eval_closing: false,
+        eval_t: 0.0,
+        eval_cf: (0.0, 0.0, 1.0, 1.0),
+        eval_frame: None,
       }
       let eval_trig = fn() -> (Double, Bool, @glass.LiquidMorphFrame) {
         let t = t_way.shown(trig.pill)

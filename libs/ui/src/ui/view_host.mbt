@@ -2475,10 +2475,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let k = clip_top()
       damage_known.push(
         (
-          dmax(x, clip_stack[k]),
-          dmax(y, clip_stack[k + 1]),
-          dmin(x + c.w * s, clip_stack[k + 2]),
-          dmin(y + c.h * s, clip_stack[k + 3]),
+          dmax(x, clip_stack.unsafe_get(k)),
+          dmax(y, clip_stack.unsafe_get(k + 1)),
+          dmin(x + c.w * s, clip_stack.unsafe_get(k + 2)),
+          dmin(y + c.h * s, clip_stack.unsafe_get(k + 3)),
         ),
       )
     }
@@ -2876,7 +2876,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
       }
       -1
-    } else if (x > clip_stack[k + 2] || y > clip_stack[k + 3] || x + c.w * s < clip_stack[k] || y + c.h * s < clip_stack[k + 1]) &&
+    } else if (x > clip_stack.unsafe_get(k + 2) ||
+      y > clip_stack.unsafe_get(k + 3) ||
+      x + c.w * s < clip_stack.unsafe_get(k) ||
+      y + c.h * s < clip_stack.unsafe_get(k + 1)) &&
       (rare_open.val & rm_cull_block) == 0 &&
       lens_open.is_empty() &&
       turn == 0.0 &&
@@ -2973,10 +2976,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               let gy = self.inst[off + 1]
               let gw = self.inst[off + 2]
               let gh = self.inst[off + 3]
-              let cx0 = clip_stack[k]
-              let cy0 = clip_stack[k + 1]
-              let cx1 = clip_stack[k + 2]
-              let cy1 = clip_stack[k + 3]
+              let cx0 = clip_stack.unsafe_get(k)
+              let cy0 = clip_stack.unsafe_get(k + 1)
+              let cx1 = clip_stack.unsafe_get(k + 2)
+              let cy1 = clip_stack.unsafe_get(k + 3)
               if gw > 0.0 && gh > 0.0 && gx < cx1 && gx + gw > cx0 && gy < cy1 && gy + gh > cy0 {
                 let nav_scope = if nav_scope_stack.is_empty() {
                   0
@@ -5124,6 +5127,7 @@ fn Ctx::view_blit(
     let mut has_oy = false
     let mut last_oy = 0.0
     let mut last_oy_px = 0.0
+    let mut last_row_y_shifted = 0.0
     let mut has_ox = false
     let mut last_ox = 0.0
     let mut last_ox_div = 0.0
@@ -5146,18 +5150,24 @@ fn Ctx::view_blit(
       if is_glyph {
         let gl = gls.unsafe_get(g_idx)
         g_idx = g_idx + 1
+        let mut row_changed = false
         if !has_base || gl.base != last_base {
           last_base = gl.base
           last_base_px = (row_f + gl.base * sc + 0.5 + tie_slack).floor()
           has_base = true
+          row_changed = true
         }
         if !has_oy || gl.oy != last_oy {
           last_oy = gl.oy
           last_oy_px = (gl.oy * sc + 0.5).floor()
           has_oy = true
+          row_changed = true
         }
-        let row_y = (row_tp + last_base_px + last_oy_px) / sc
-        gy = (if same_y { row_y } else { y + row_y - ly }) + gl.own_y
+        if row_changed {
+          let row_y = (row_tp + last_base_px + last_oy_px) / sc
+          last_row_y_shifted = if same_y { row_y } else { y + row_y - ly }
+        }
+        gy = last_row_y_shifted + gl.own_y
         let rot = block.unsafe_get(src + 32)
         let gh = block.unsafe_get(src + 3)
         if cull_y && rot == 0.0 && gh >= 0.0 && (empty_clip || gy + gh <= cy0 - 1.0 || gy >= cy1 + 1.0) {
@@ -5223,21 +5233,39 @@ fn Ctx::view_blit(
   let at = self.ninst * inst_size
   block.blit_to(self.inst, len=block.length(), dst_offset=at)
   let s = self.inst
+  let gls = made.glyphs
+  let gl_len = gls.length()
+  let all_glyphs = gl_len == n && made.ground_n == 0
   if a == 1.0 && ink_r == 0.0 && !has_cut && k_ground < 0 && k_tier == 0 {
     if seg_base == 0.0 {
       let mut b = at
-      for _ in 0..<n {
-        s.unsafe_set(b, s.unsafe_get(b) + x)
-        s.unsafe_set(b + 1, s.unsafe_get(b + 1) + y)
-        if s.unsafe_get(b + 32) != 0.0 {
-          s.unsafe_set(b + 33, s.unsafe_get(b + 33) + x)
-          s.unsafe_set(b + 34, s.unsafe_get(b + 34) + y)
+      if all_glyphs {
+        // Every instance's `x, y` is written unconditionally by the glyph positioning pass below.
+        for _ in 0..<n {
+          if s.unsafe_get(b + 32) != 0.0 {
+            s.unsafe_set(b + 33, s.unsafe_get(b + 33) + x)
+            s.unsafe_set(b + 34, s.unsafe_get(b + 34) + y)
+          }
+          s.unsafe_set(b + 16, cx0)
+          s.unsafe_set(b + 17, cy0)
+          s.unsafe_set(b + 18, cx1)
+          s.unsafe_set(b + 19, cy1)
+          b = b + inst_size
         }
-        s.unsafe_set(b + 16, cx0)
-        s.unsafe_set(b + 17, cy0)
-        s.unsafe_set(b + 18, cx1)
-        s.unsafe_set(b + 19, cy1)
-        b = b + inst_size
+      } else {
+        for _ in 0..<n {
+          s.unsafe_set(b, s.unsafe_get(b) + x)
+          s.unsafe_set(b + 1, s.unsafe_get(b + 1) + y)
+          if s.unsafe_get(b + 32) != 0.0 {
+            s.unsafe_set(b + 33, s.unsafe_get(b + 33) + x)
+            s.unsafe_set(b + 34, s.unsafe_get(b + 34) + y)
+          }
+          s.unsafe_set(b + 16, cx0)
+          s.unsafe_set(b + 17, cy0)
+          s.unsafe_set(b + 18, cx1)
+          s.unsafe_set(b + 19, cy1)
+          b = b + inst_size
+        }
       }
     } else {
       let mut b = at
@@ -5269,29 +5297,51 @@ fn Ctx::view_blit(
     let c10 = cs.unsafe_get(k + 10)
     let c11 = cs.unsafe_get(k + 11)
     let mut b = at
-    for _ in 0..<n {
-      s.unsafe_set(b, s.unsafe_get(b) + x)
-      s.unsafe_set(b + 1, s.unsafe_get(b + 1) + y)
-      if seg_base != 0.0 && s.unsafe_get(b + 5) == 11.0 {
-        s.unsafe_set(b + 12, s.unsafe_get(b + 12) + seg_base)
+    if all_glyphs && seg_base == 0.0 {
+      for _ in 0..<n {
+        if s.unsafe_get(b + 32) != 0.0 {
+          s.unsafe_set(b + 33, s.unsafe_get(b + 33) + x)
+          s.unsafe_set(b + 34, s.unsafe_get(b + 34) + y)
+        }
+        s.unsafe_set(b + 16, cx0)
+        s.unsafe_set(b + 17, cy0)
+        s.unsafe_set(b + 18, cx1)
+        s.unsafe_set(b + 19, cy1)
+        s.unsafe_set(b + 24, c4)
+        s.unsafe_set(b + 25, c5)
+        s.unsafe_set(b + 26, c6)
+        s.unsafe_set(b + 27, c7)
+        s.unsafe_set(b + 28, c8)
+        s.unsafe_set(b + 29, c9)
+        s.unsafe_set(b + 30, c10)
+        s.unsafe_set(b + 31, c11)
+        b = b + inst_size
       }
-      if s.unsafe_get(b + 32) != 0.0 {
-        s.unsafe_set(b + 33, s.unsafe_get(b + 33) + x)
-        s.unsafe_set(b + 34, s.unsafe_get(b + 34) + y)
+    } else {
+      for _ in 0..<n {
+        s.unsafe_set(b, s.unsafe_get(b) + x)
+        s.unsafe_set(b + 1, s.unsafe_get(b + 1) + y)
+        if seg_base != 0.0 && s.unsafe_get(b + 5) == 11.0 {
+          s.unsafe_set(b + 12, s.unsafe_get(b + 12) + seg_base)
+        }
+        if s.unsafe_get(b + 32) != 0.0 {
+          s.unsafe_set(b + 33, s.unsafe_get(b + 33) + x)
+          s.unsafe_set(b + 34, s.unsafe_get(b + 34) + y)
+        }
+        s.unsafe_set(b + 16, cx0)
+        s.unsafe_set(b + 17, cy0)
+        s.unsafe_set(b + 18, cx1)
+        s.unsafe_set(b + 19, cy1)
+        s.unsafe_set(b + 24, c4)
+        s.unsafe_set(b + 25, c5)
+        s.unsafe_set(b + 26, c6)
+        s.unsafe_set(b + 27, c7)
+        s.unsafe_set(b + 28, c8)
+        s.unsafe_set(b + 29, c9)
+        s.unsafe_set(b + 30, c10)
+        s.unsafe_set(b + 31, c11)
+        b = b + inst_size
       }
-      s.unsafe_set(b + 16, cx0)
-      s.unsafe_set(b + 17, cy0)
-      s.unsafe_set(b + 18, cx1)
-      s.unsafe_set(b + 19, cy1)
-      s.unsafe_set(b + 24, c4)
-      s.unsafe_set(b + 25, c5)
-      s.unsafe_set(b + 26, c6)
-      s.unsafe_set(b + 27, c7)
-      s.unsafe_set(b + 28, c8)
-      s.unsafe_set(b + 29, c9)
-      s.unsafe_set(b + 30, c10)
-      s.unsafe_set(b + 31, c11)
-      b = b + inst_size
     }
   } else {
     let k_cut = if has_cut {
@@ -5328,8 +5378,7 @@ fn Ctx::view_blit(
   // the pixels, down by the baseline on a row then the glyph's own offset; where it is drawn bigger or smaller, on the
   // pixels where it would be were it not (`lx`, `ly`), as an old view's are where they are laid out before its looks, kept
   // so from where it is drawn)
-  let gls = made.glyphs
-  if !gls.is_empty() {
+  if gl_len > 0 {
     let sc = self.scale
     let same_x = lx == x
     let same_y = ly == y
@@ -5344,40 +5393,83 @@ fn Ctx::view_blit(
     let mut has_oy = false
     let mut last_oy = 0.0
     let mut last_oy_px = 0.0
+    let mut last_row_y_shifted = 0.0
     let mut has_ox = false
     let mut last_ox = 0.0
     let mut last_ox_div = 0.0
-    for gl in gls {
-      // (and moved by its own look after that, View::glyphs_by: as an old view's glyph is, after it is set on the pixels)
-      let b = at + gl.at * inst_size
-      let gx_col = if sc <= 0.0 {
-        x_src + gl.x + gl.ox
-      } else {
+    if sc > 0.0 && same_x && same_y {
+      for gi = 0; gi < gl_len; gi = gi + 1 {
+        let gl = gls.unsafe_get(gi)
+        let b = at + gl.at * inst_size
         if !has_ox || gl.ox != last_ox {
           last_ox = gl.ox
           last_ox_div = (gl.ox * sc).round() / sc
           has_ox = true
         }
         let col = if gl.z == 1.0 {
-          glyph_col_of(glyph_qf((x_src + gl.x) * sc)) / sc
+          glyph_col_of(glyph_qf((x + gl.x) * sc)) / sc
         } else {
-          on_pixels(x_src + gl.x, sc)
+          on_pixels(x + gl.x, sc)
         }
-        col + last_ox_div
+        s.unsafe_set(b, col + last_ox_div + gl.own_x)
+        let mut row_changed = false
+        if !has_base || gl.base != last_base {
+          last_base = gl.base
+          last_base_px = (row_f + gl.base * sc + 0.5 + tie_slack).floor()
+          has_base = true
+          row_changed = true
+        }
+        if !has_oy || gl.oy != last_oy {
+          last_oy = gl.oy
+          last_oy_px = (gl.oy * sc + 0.5).floor()
+          has_oy = true
+          row_changed = true
+        }
+        if row_changed {
+          last_row_y_shifted = (row_tp + last_base_px + last_oy_px) / sc
+        }
+        s.unsafe_set(b + 1, last_row_y_shifted + gl.own_y)
       }
-      s.unsafe_set(b, (if same_x { gx_col } else { x + gx_col - lx }) + gl.own_x)
-      if !has_base || gl.base != last_base {
-        last_base = gl.base
-        last_base_px = (row_f + gl.base * sc + 0.5 + tie_slack).floor()
-        has_base = true
+    } else {
+      for gi = 0; gi < gl_len; gi = gi + 1 {
+        // (and moved by its own look after that, View::glyphs_by: as an old view's glyph is, after it is set on the pixels)
+        let gl = gls.unsafe_get(gi)
+        let b = at + gl.at * inst_size
+        let gx_col = if sc <= 0.0 {
+          x_src + gl.x + gl.ox
+        } else {
+          if !has_ox || gl.ox != last_ox {
+            last_ox = gl.ox
+            last_ox_div = (gl.ox * sc).round() / sc
+            has_ox = true
+          }
+          let col = if gl.z == 1.0 {
+            glyph_col_of(glyph_qf((x_src + gl.x) * sc)) / sc
+          } else {
+            on_pixels(x_src + gl.x, sc)
+          }
+          col + last_ox_div
+        }
+        s.unsafe_set(b, (if same_x { gx_col } else { x + gx_col - lx }) + gl.own_x)
+        let mut row_changed = false
+        if !has_base || gl.base != last_base {
+          last_base = gl.base
+          last_base_px = (row_f + gl.base * sc + 0.5 + tie_slack).floor()
+          has_base = true
+          row_changed = true
+        }
+        if !has_oy || gl.oy != last_oy {
+          last_oy = gl.oy
+          last_oy_px = (gl.oy * sc + 0.5).floor()
+          has_oy = true
+          row_changed = true
+        }
+        if row_changed {
+          let row_y = (row_tp + last_base_px + last_oy_px) / sc
+          last_row_y_shifted = if same_y { row_y } else { y + row_y - ly }
+        }
+        s.unsafe_set(b + 1, last_row_y_shifted + gl.own_y)
       }
-      if !has_oy || gl.oy != last_oy {
-        last_oy = gl.oy
-        last_oy_px = (gl.oy * sc + 0.5).floor()
-        has_oy = true
-      }
-      let row_y = (row_tp + last_base_px + last_oy_px) / sc
-      s.unsafe_set(b + 1, (if same_y { row_y } else { y + row_y - ly }) + gl.own_y)
     }
   }
   // (its own ground drawn off where it is laid out, bigger and as round as it says (View::ground_drawn): before its
