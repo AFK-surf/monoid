@@ -733,7 +733,8 @@ fn pl_station_slot_node(parent : @view.View, st_info : () -> PlStationInfo?) -> 
   let name = fn() { st_info().map(fn(s) { s.name }).unwrap_or("") }
   parent.show(at_once=true, fn() { name() != "" }, fn(st) {
     @sf.style_node(st, fn() { pl_station_slot })
-    st.max_width(Is(Some(pl_station_max_w))).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+    // (held at its own width up to the cap: what follows on the line gives way first, the name never cut to nothing)
+    st.max_width(Is(Some(pl_station_max_w))).shrink(Is(0.0)) |> ignore
     @sfbase.station_mark_at_node(
       st,
       fn() { st_info().map(fn(s) { s.address }).unwrap_or("") },

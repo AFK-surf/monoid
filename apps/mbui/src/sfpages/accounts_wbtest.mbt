@@ -4191,77 +4191,21 @@ test "older station without profileDisabledModels disables model checkboxes and 
 }
 
 ///|
-test "profile detail header shows attached station tag and keeps 所在 station visible even when unmovable" {
-  // Single-station unshared API key profile (no online target station to move to):
-  // 1) Header always displays `所属 station：` + station name tag at narrow and wide widths.
-  // 2) Settings still shows `所在 station` as a read-only row without migration subtitle.
+test "profile detail keeps the header as it was and shows 所在 station read-only when the profile cannot move" {
+  // Single-station unshared API key profile (no online target station to move to): the header carries no station
+  // tag or label, and Settings still says where it is as a read-only row without the move note.
   for (w, platform) in [(390.0, 2), (1280.0, 0)] {
     let t = setting_tester(Profile("ws1/st1", "k2"), w, platform~, h=2400.0)
     let at = "\{w} platform \{platform}"
-    if w > 400.0 { assert_true(t.find("所属 station：") is Some(_), msg="\{at}: wide header labels the station") }
-    assert_true(t.words().iter().any(fn(x) { x.0 == "Willow" }), msg="\{at}: header shows station name")
+    assert_true(t.find("所属 station：") is None, msg="\{at}: header has no station label")
     assert_true(t.find("所在 station") is Some(_), msg="\{at}: settings keeps 所在 station row")
+    assert_true(t.words().iter().any(fn(x) { x.0 == "Willow" }), msg="\{at}: settings row names the station")
     assert_true(t.find("将此账号迁移到其他 station") is None, msg="\{at}: unmovable profile omits move note")
+    assert_true(t.query(Button, label="所在 station") is None, msg="\{at}: unmovable row is not a button")
     assert_eq(t.first_line_faults(), [], msg="\{at}: first_line_faults")
     assert_eq(t.line_start_faults(), [], msg="\{at}: line_start_faults")
     assert_eq(t.audit(), [], msg="\{at}: audit")
-    assert_true(t.query(Button, label="Willow") is None, msg="\{at}: station tag stays static")
   }
-  // Borrowed copy (`share.role == "user"`): header shows both current station and full borrowed-from host note.
-  let t_copy = setting_tester(Profile("ws1/st1", "bx"), 1280.0, mode="settings-profile-copy")
-  assert_true(t_copy.find("所属 station：") is Some(_), msg="copy header shows station label")
-  assert_true(t_copy.words().iter().any(fn(x) { x.0 == "Willow" }), msg="copy header shows current station")
-  assert_true(t_copy.find("向 Maple 借用") is Some(_), msg="copy header shows full borrow note without 120pt truncation")
-  assert_eq(t_copy.audit(), [])
-}
-
-///|
-test "profile station header fits a long station name at 320pt and large text" {
-  let station_name = "Willow Research Group Long Station Name"
-  let host_name = "Maple Research Group Long Station Name"
-  let s : Json = { "station": "st1", "name": Json::string(station_name), "online": true }
-  let p : Json = { "share": { "role": "user", "host": "st2" }, "access": { "kind": "key" } }
-  let entry : Json = { "stations": [{ "id": "st2", "name": Json::string(host_name) }] }
-  @sf.set_words(@sfbase.fill)
-  let t = @ui.Tester::new(fn(_) {  }, w=320.0, h=480.0, platform=2)
-  @ui.set_view_app(fn(root) {
-    profile_station_tag_node(root, fn() { Some(s) }, fn() { Some(p) }, fn() { Some(entry) }, fn() { 0 }, narrow=true)
-  }, theme=@sf.ui_theme_now)
-  t.set_font_scale(1.3)
-  t.draw()
-  assert_true(t.query(Button, label=station_name) is None, msg="a station without an address is a plain tag")
-  assert_true(t.find(host_name) is None, msg="the phone shows the source in its Station section")
-  assert_eq(t.audit(), [])
-  let boxes = t.words().filter(fn(x) { x.0 == station_name })
-  assert_eq(boxes.length(), 1)
-  let box = boxes[0]
-  assert_true(box.1 >= 0.0 && box.1 + box.3 <= 320.0)
-
-  // Full ws/station address stays a static tag that fits and passes audit at 320pt + 1.3x.
-  let nav_s : Json = { "station": "ws1/st1", "name": Json::string(station_name), "online": true }
-  let t_nav = @ui.Tester::new(fn(_) {  }, w=320.0, h=480.0, platform=2)
-  @ui.set_view_app(fn(root) {
-    profile_station_tag_node(root, fn() { Some(nav_s) }, fn() { Some(p) }, fn() { Some(entry) }, fn() { 0 }, narrow=true)
-  }, theme=@sf.ui_theme_now)
-  t_nav.set_font_scale(1.3)
-  t_nav.draw()
-  assert_true(t_nav.query(Button, label=station_name) is None, msg="ws/station address stays a static tag")
-  assert_eq(t_nav.audit(), [], msg="static station tag has zero audit faults at 320pt 1.3x")
-  let nav_boxes = t_nav.words().filter(fn(x) { x.0 == station_name })
-  assert_eq(nav_boxes.length(), 1)
-  let nav_box = nav_boxes[0]
-  assert_true(nav_box.1 >= 0.0 && nav_box.1 + nav_box.3 <= 320.0)
-
-  // Wide shared-copy header keeps full host suffix without 120pt cutoff.
-  let s_wide : Json = { "station": "ws1/st1", "name": Json::string("Willow"), "online": true }
-  let entry_wide : Json = { "stations": [{ "id": "st2", "name": Json::string("Maple") }] }
-  let t_wide = @ui.Tester::new(fn(_) {  }, w=1280.0, h=480.0, platform=0)
-  @ui.set_view_app(fn(root) {
-    profile_station_tag_node(root, fn() { Some(s_wide) }, fn() { Some(p) }, fn() { Some(entry_wide) }, fn() { 0 }, narrow=false)
-  }, theme=@sf.ui_theme_now)
-  t_wide.draw()
-  assert_true(t_wide.find("来自 Maple 的共享副本") is Some(_), msg="wide copy suffix shows in full without 120pt truncation")
-  assert_eq(t_wide.audit(), [])
 }
 
 ///|
