@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [2b8933375](https://github.com/AFK-surf/monoid/commit/2b8933375df70fb9c362d7a98b426e66f74e7733) fix(ci): harden native-handoff timeouts and CLI ex | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
 | [a531cc970](https://github.com/AFK-surf/monoid/commit/a531cc9703d9c18743561ec37916907ec1f2fde3) fix(station): eliminate dirsync stop-collect and h | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 123.75 | 223.48 |
 | [119eefa9d](https://github.com/AFK-surf/monoid/commit/119eefa9d49623c0dc1cd0222918ad2f48b92e36) fix(ui,mbui): use update icon instead of download  | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 123.75 | 223.48 |
 | [3618c8731](https://github.com/AFK-surf/monoid/commit/3618c8731bb8e64474a1dc32be23199b67569d89) fix(mbui): unify iPhone Duo bottom bar settings an | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 123.75 | 223.48 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c9053bb00](https://github.com/AFK-surf/monoid/commit/c9053bb000ae73528b583f5403d05ccbfd607b91) feat(station-host): add macOS arm64 link manifests | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
 | [42936c696](https://github.com/AFK-surf/monoid/commit/42936c6961975175a9ac2086e7f73b26f6ab8216) perf(ui): Perf-88 damage step-skip, exact-range sl | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
 | [665a40f90](https://github.com/AFK-surf/monoid/commit/665a40f90a87c20ca2873368de6d3c4a66810321) feat(pion/app): pin invar@260281ec65, drop compat  | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
-| [2513f913e](https://github.com/AFK-surf/monoid/commit/2513f913e4bdbd90c85161eec5aa4916d4a98231) feat(station-host): serve members' event streams a | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [2b8933375](https://github.com/AFK-surf/monoid/commit/2b8933375df70fb9c362d7a98b426e66f74e7733) fix(ci): harden native-handoff timeouts and CLI ex | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.07 |
 | [a531cc970](https://github.com/AFK-surf/monoid/commit/a531cc9703d9c18743561ec37916907ec1f2fde3) fix(station): eliminate dirsync stop-collect and h | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.07 |
 | [119eefa9d](https://github.com/AFK-surf/monoid/commit/119eefa9d49623c0dc1cd0222918ad2f48b92e36) fix(ui,mbui): use update icon instead of download  | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.29 |
 | [3618c8731](https://github.com/AFK-surf/monoid/commit/3618c8731bb8e64474a1dc32be23199b67569d89) fix(mbui): unify iPhone Duo bottom bar settings an | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.02 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c9053bb00](https://github.com/AFK-surf/monoid/commit/c9053bb000ae73528b583f5403d05ccbfd607b91) feat(station-host): add macOS arm64 link manifests | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.15 |
 | [42936c696](https://github.com/AFK-surf/monoid/commit/42936c6961975175a9ac2086e7f73b26f6ab8216) perf(ui): Perf-88 damage step-skip, exact-range sl | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.11 |
 | [665a40f90](https://github.com/AFK-surf/monoid/commit/665a40f90a87c20ca2873368de6d3c4a66810321) feat(pion/app): pin invar@260281ec65, drop compat  | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.1 |
-| [2513f913e](https://github.com/AFK-surf/monoid/commit/2513f913e4bdbd90c85161eec5aa4916d4a98231) feat(station-host): serve members' event streams a | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.02 |
