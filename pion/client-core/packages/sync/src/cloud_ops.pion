@@ -97,18 +97,28 @@ pub fn signed_out_error(lang : String) -> protocol::CoreError {
   protocol::CoreError::{ code: "signed_out", message: i18n::tr(lang, "core-logic.accounts.signed_out") }
 }
 
-fn cloud_answer(status : Int, body : Bytes, lang : String, origin : String) -> Result[base_codec::Json, protocol::CoreError] {
-  // Like the web app: an unreadable body counts as {}.
+/// A cloud answer as it came: its status and its body parsed (`{}` when unreadable, as the web app reads it).
+pub struct CloudReply {
+  pub status : Int
+  pub body : base_codec::Json
+}
+
+fn cloud_reply_of(status : Int, body : Bytes) -> CloudReply {
   let data = match base_codec::json_parse(bytes_to_str(body)) {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
   }
-  if status >= 200 && status < 300 {
-    return Ok(data)
+  CloudReply::{ status: status, body: data }
+}
+
+/// The answer of a cloud operation: its body when it went through, else the cloud's code in the person's words.
+pub fn cloud_answer_of(reply : CloudReply, lang : String, origin : String) -> Result[base_codec::Json, protocol::CoreError] {
+  if reply.status >= 200 && reply.status < 300 {
+    return Ok(reply.body)
   }
-  let code = match base_codec::json_get(data, "error") {
+  let code = match base_codec::json_get(reply.body, "error") {
     Some(base_codec::Json::Str(c)) => c
-    _ => "http_" + status.to_string()
+    _ => "http_" + reply.status.to_string()
   }
   Err(cloud_error(lang, origin, code))
 }
@@ -133,10 +143,72 @@ fn cloud_op_send_k(
   sh.fetch_k(method, join_base_url(origin, path), headers, bytes, k)
 }
 
-/// One cloud operation as an account (`cloud.ts` `request`): the account's token in `authorization`, the
-/// answer parsed (`{}` when unreadable), a refusal said by the cloud's code. A `401` refreshes the token once
-/// (`refresh_k`) and asks again with the new one; a second `401` is the answer. Nothing goes out once the
-/// session it was asked in no longer stands (`still_current`).
+/// One cloud request as an account (`cloud.ts` `request`), answered as it came (`CloudReply`, any status): the
+/// account's token in `authorization`; a `401` refreshes the token once (`refresh_k`) and asks again with the new
+/// one, a second `401` being the answer; nothing goes out once the session it was asked in no longer stands
+/// (`still_current`). Only a request that got no answer (the host's or the network's failure) is an `Err`.
+pub fn cloud_raw_k(
+  sh : shell::Shell,
+  origin : String,
+  lang : String,
+  method : String,
+  path : String,
+  body : Option[base_codec::Json],
+  auth : CloudOpAuth,
+  k : (Result[CloudReply, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let stale = protocol::CoreError::{ code: "session_invalidated", message: i18n::tr(lang, "core-logic.accounts.signed_out") }
+  let send = fn(token : String, sk : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if !(auth.still_current)() {
+      sk(Err(stale))
+      return
+    }
+    cloud_op_send_k(sh, origin, token, method, path, body, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+      match ex {
+        effect::Exit::Interrupted => sk(Err(host_failure(lang, "interrupted")))
+        effect::Exit::Failed(e) => sk(Err(host_failure(lang, effect_error_text(e))))
+        effect::Exit::Succeeded(resp) => sk(Ok(cloud_reply_of(resp.status, resp.body)))
+      }
+    })
+  }
+  (auth.token_k)(fn(tok : Result[String, protocol::CoreError]) -> Unit {
+    match tok {
+      Err(e) => k(Err(e))
+      Ok(token) => send(token, fn(first : Result[CloudReply, protocol::CoreError]) -> Unit {
+        match first {
+          Ok(reply) => if reply.status == 401 {
+            // (a session that ended meanwhile asks for no new token)
+            if !(auth.still_current)() {
+              k(Err(stale))
+              return
+            }
+            (auth.refresh_k)(fn(fresh : Result[String, protocol::CoreError]) -> Unit {
+              match fresh {
+                Err(re) => k(Err(re))
+                // (asked again in a task of its own: the refresh's answer comes in a task that has ended, and a
+                // shell call's answer reaches only a task still waiting on it)
+                Ok(next) => {
+                  let _ = sh.rt.fork_quiet_named("cloud-again:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+                    send(next, fn(again : Result[CloudReply, protocol::CoreError]) -> Unit {
+                      k(again)
+                      fk(effect::Exit::Succeeded(()))
+                    })
+                  })
+                }
+              }
+            })
+          } else {
+            k(Ok(reply))
+          }
+          Err(e) => k(Err(e))
+        }
+      })
+    }
+  })
+}
+
+/// One cloud operation as an account (`cloud.ts` `request`): `cloud_raw_k`, its answer parsed, a refusal said by
+/// the cloud's code.
 pub fn cloud_op_k(
   sh : shell::Shell,
   origin : String,
@@ -147,49 +219,10 @@ pub fn cloud_op_k(
   auth : CloudOpAuth,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
 ) -> Unit {
-  let stale = protocol::CoreError::{ code: "session_invalidated", message: i18n::tr(lang, "core-logic.accounts.signed_out") }
-  let send = fn(token : String, again : Bool, sk : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
-    if !(auth.still_current)() {
-      sk(Err(stale))
-      return
-    }
-    cloud_op_send_k(sh, origin, token, method, path, body, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
-      match ex {
-        effect::Exit::Interrupted => sk(Err(host_failure(lang, "interrupted")))
-        effect::Exit::Failed(e) => sk(Err(host_failure(lang, effect_error_text(e))))
-        effect::Exit::Succeeded(resp) => {
-          if resp.status == 401 && !again {
-            sk(Err(protocol::CoreError::{ code: "__retry_401", message: "" }))
-            return
-          }
-          sk(cloud_answer(resp.status, resp.body, lang, origin))
-        }
-      }
-    })
-  }
-  (auth.token_k)(fn(tok : Result[String, protocol::CoreError]) -> Unit {
-    match tok {
+  cloud_raw_k(sh, origin, lang, method, path, body, auth, fn(r : Result[CloudReply, protocol::CoreError]) -> Unit {
+    match r {
+      Ok(reply) => k(cloud_answer_of(reply, lang, origin))
       Err(e) => k(Err(e))
-      Ok(token) => send(token, false, fn(first : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-        match first {
-          Err(e) => if e.code == "__retry_401" {
-            // (a session that ended meanwhile asks for no new token)
-            if !(auth.still_current)() {
-              k(Err(stale))
-              return
-            }
-            (auth.refresh_k)(fn(fresh : Result[String, protocol::CoreError]) -> Unit {
-              match fresh {
-                Err(re) => k(Err(re))
-                Ok(next) => send(next, true, k)
-              }
-            })
-          } else {
-            k(Err(e))
-          }
-          Ok(v) => k(Ok(v))
-        }
-      })
     }
   })
 }

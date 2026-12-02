@@ -1,0 +1,34 @@
+// What the core's locks need of the runtime: `/v1/events` handed to the core (`ClientCore::on_cloud_event`) and the
+// person's own lock kept as it moved on (`personal-lock.ts` `#pin`'s `keptAs(sub)` in host storage).
+
+import "base_codec"
+import "effect"
+import "sync"
+
+/// An event of account `sub`'s `/v1/events` socket, for the core (a lock that moved on at the cloud).
+fn runtime_cloud_event(sess : RuntimeSession, sub : String, ev : sync::CloudEvent) -> Unit {
+  if sess.stopped {
+    return
+  }
+  sess.core.on_cloud_event(sub, ev)
+  let _ = drain_and_emit(sess)
+}
+
+/// The person's own lock as it is pinned now, written to host storage (`keptAs(sub)`, read at start by
+/// `load_person_lock_json`), in a task of its own; a write that fails leaves the one before (said on the log).
+fn keep_person_lock(sess : RuntimeSession, sub : String, entries : Array[base_codec::Json]) -> Unit {
+  if sess.stopped || sub.length() == 0 || entries.length() == 0 {
+    return
+  }
+  let key = sync::person_lock_storage_key(sub)
+  let doc = base_codec::json_arr(entries)
+  let _ = sess.core.rt.fork_quiet_named("person-lock:storage.set", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    write_storage_json_k(sess.sh, key, doc, fn(r : Result[Unit, String]) -> Unit {
+      match r {
+        Err(e) => log_runtime_warn("personal lock not kept: " + e)
+        Ok(_) => ()
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+}

@@ -1,0 +1,723 @@
+// A workspace lock entry this device signs, 1:1 with `client/core-ts/src/views/lock.ts` `Lock.append` / `#signed`:
+// signed with the device's lock key through the host (the seed never comes into the core), checked as the stations
+// check it, committed to the cloud's CAS first (`commit_workspace_lock_k`), held here only after, then brought to the
+// workspace's stations. One entry at a time per workspace (`turn`); one that lost its place to another device's is
+// signed again after the head only as `again_of` says (`AGAIN_MOST`).
+
+import "base_codec"
+import "effect"
+import "form"
+import "i18n"
+import "lock"
+import "protocol"
+import "views"
+
+/// One workspace's turn to sign (`Part.turn`): one entry at a time, the next waiting.
+struct LockTurn {
+  mut busy : Bool
+  queue : Array[(() -> Unit) -> Unit]
+}
+
+/// What writes to locks need beside the lock held: the cloud's requests, the host's signing, the person asked before
+/// what only they may do, each workspace's turn, and the person's own lock read again from the cloud.
+struct LockWrites {
+  mut cloud_exec : Option[(String, String, String, Option[base_codec::Json], (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit]
+  mut sign : Option[(Bytes) -> Option[Bytes]]
+  mut ask_person : Option[(String, (Result[Unit, String]) -> Unit) -> Unit]
+  turns : Map[String, LockTurn]
+  mut person_pulling : Bool
+  mut person_again : Bool
+  mut on_person_lock_pinned : Option[(String, Array[base_codec::Json]) -> Unit]
+  ws_pulling : Map[String, Bool]
+}
+
+fn LockWrites::new() -> LockWrites {
+  LockWrites::{
+    cloud_exec: None,
+    sign: None,
+    ask_person: None,
+    turns: Map::new(),
+    person_pulling: false,
+    person_again: false,
+    on_person_lock_pinned: None,
+    ws_pulling: Map::new(),
+  }
+}
+
+/// How long a web page's device lasts once renewed (`WEB_DEVICE_SECS`, 30 days).
+let WEB_DEVICE_SECS : Double = 2592000.0
+
+/// Set how this device signs for the lock (`Signer.sign`): `sign(bytes)` signs with the key read as
+/// `set_device_identity`'s `sign_key`, None where it has none in hand (forgotten, never read). The seed stays with
+/// the host (`core_runtime` `DeviceIdentity`); what it answers is checked against that key before it is used.
+pub fn ClientCore::set_lock_signer(self : ClientCore, sign : Option[(Bytes) -> Option[Bytes]]) -> Unit {
+  self.lock_writes.sign = sign
+}
+
+/// Set how the person is asked before what only they may do (`Host.secureAsk`): `ask(reason, k)` answers `Ok` once
+/// they said yes, else the host's word for why not (`user_cancelled`, `no_device_lock`, …).
+pub fn ClientCore::set_lock_ask_person(self : ClientCore, ask : (String, (Result[Unit, String]) -> Unit) -> Unit) -> Unit {
+  self.lock_writes.ask_person = Some(ask)
+}
+
+/// The person asked before what only they may do (`askPerson`): `Ok` once they said yes, where the device has no
+/// lock screen to ask by, or where the host asks nobody; else why not in their words (`CoreError.refused`).
+fn ClientCore::ask_person_k(self : ClientCore, reason : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  let origin = self.cloud_origin
+  let ask = match self.lock_writes.ask_person {
+    Some(a) => a
+    None => {
+      k(Ok(()))
+      return
+    }
+  }
+  let lang = self.lang
+  ask(reason, fn(r : Result[Unit, String]) -> Unit {
+    match r {
+      Ok(_) => k(Ok(()))
+      Err(said) => if said == "no_device_lock" { k(Ok(())) } else { k(Err(secure_refused(lang, origin, said, "lock_refused"))) }
+    }
+  })
+}
+
+/// A host's refusal in the person's words (`CoreError.refused`): a word it says is the code, with its words where
+/// there are some; anything else is said as it is, under `otherwise`.
+fn secure_refused(lang : String, origin : String, said : String, otherwise : String) -> protocol::CoreError {
+  let mut word = said.length() > 0
+  for i in 0..<said.length() {
+    let u = said.code_unit_at(i)
+    if !((u >= 97 && u <= 122) || (u == 95 && i > 0)) {
+      word = false
+    }
+  }
+  if !word {
+    return protocol::CoreError::{ code: otherwise, message: said }
+  }
+  let message = match said {
+    "user_cancelled" => i18n::tr(lang, "core-misc.call.cancelled")
+    "no_device_lock" => i18n::tr(lang, "core-misc.secure.noDeviceLock")
+    "not_in_front" => i18n::tr_branded(lang, "core-misc.secure.notInFront", origin)
+    "key_invalidated" => i18n::tr(lang, "core-misc.secure.keyInvalidated")
+    _ => said
+  }
+  protocol::CoreError::{ code: said, message: message }
+}
+
+/// Run `work` in `ws`'s turn: it gets the way to end the turn, which lets the next one in.
+fn ClientCore::in_lock_turn(self : ClientCore, ws : String, work : (() -> Unit) -> Unit) -> Unit {
+  let turn = match self.lock_writes.turns.get(ws) {
+    Some(t) => t
+    None => {
+      let t = LockTurn::{ busy: false, queue: [] }
+      self.lock_writes.turns.set(ws, t)
+      t
+    }
+  }
+  turn.queue.push(work)
+  self.next_lock_turn(turn)
+}
+
+fn ClientCore::next_lock_turn(self : ClientCore, turn : LockTurn) -> Unit {
+  if turn.busy || turn.queue.length() == 0 {
+    return
+  }
+  turn.busy = true
+  let work = turn.queue[0]
+  let rest : Array[(() -> Unit) -> Unit] = []
+  for i in 1..<turn.queue.length() {
+    rest.push(turn.queue[i])
+  }
+  turn.queue.clear()
+  for i in 0..<rest.length() {
+    turn.queue.push(rest[i])
+  }
+  let ended = [false]
+  work(fn() -> Unit {
+    if ended[0] {
+      return
+    }
+    ended[0] = true
+    turn.busy = false
+    self.next_lock_turn(turn)
+  })
+}
+
+fn lock_err(code : String, message : String) -> protocol::CoreError {
+  protocol::CoreError::{ code: code, message: message }
+}
+
+/// Where the chain moved nothing follows it (`lockMoved`).
+fn lock_moved_err() -> protocol::CoreError {
+  lock_err("lock_moved", "this workspace's lock is kept in its people's own logs now: nothing is signed on its chain")
+}
+
+/// What an entry of a workspace's lock is about (`subjectOf`), for one that lost its place (`again_of`).
+fn lock_subject_of(e : form::Json) -> Option[String] {
+  let kind = match form::json_field(Some(e), "kind") {
+    Some(form::Json::Str(k)) => k
+    _ => return None
+  }
+  let body = form::json_field(Some(e), "body")
+  let field = fn(k : String) -> Option[String] {
+    match form::json_field(body, k) {
+      Some(form::Json::Str(s)) => Some(s)
+      _ => None
+    }
+  }
+  match kind {
+    "device" | "device.remove" => match field("id") { Some(x) => Some("device " + x); None => None }
+    "member" | "member.remove" | "person" => match field("sub") { Some(x) => Some("member " + x); None => None }
+    "station" | "station.remove" => match field("key") { Some(x) => Some("station " + x); None => None }
+    "disable" => Some("lock")
+    _ => None
+  }
+}
+
+/// What an entry is about as the person knows it (`whatOf`, the words of `core-misc.lock.changedMeanwhile`): a
+/// device by its name, a member by their email, a station by its name, else the workspace by its name.
+fn ClientCore::lock_what_of(self : ClientCore, ws : String, e : form::Json) -> String {
+  let body = form::json_field(Some(e), "body")
+  let field = fn(k : String) -> String {
+    match form::json_field(body, k) {
+      Some(form::Json::Str(s)) => s
+      _ => ""
+    }
+  }
+  let state = match self.held_lock_state(ws) {
+    Some(st) => Some(st)
+    None => None
+  }
+  let about = match lock_subject_of(e) {
+    Some(s) => s
+    None => ""
+  }
+  if about.starts_with("device ") {
+    let id = field("id")
+    let (kind, label) = match state {
+      Some(st) => match st.devices.get(id) {
+        Some(d) => (d.kind, d.label)
+        None => (field("kind"), field("label"))
+      }
+      None => (field("kind"), field("label"))
+    }
+    if label.length() > 0 {
+      return label
+    }
+    return if kind == "web" { i18n::tr(self.lang, "web-pages.security.webDevice") } else { i18n::tr(self.lang, "web-pages.security.appDevice") }
+  }
+  if about.starts_with("member ") {
+    let sub = field("sub")
+    match state {
+      Some(st) => match st.members.get(sub) {
+        Some(m) => if m.email.length() > 0 { return m.email }
+        None => ()
+      }
+      None => ()
+    }
+    let email = field("email")
+    return if email.length() > 0 { email } else { sub }
+  }
+  if about.starts_with("station ") {
+    let key = field("key")
+    let listed = list_workspace_stations(self.db, ws)
+    for i in 0..<listed.length() {
+      if listed[i].id == key && listed[i].name.length() > 0 {
+        return listed[i].name
+      }
+    }
+    let name = field("name")
+    if name.length() > 0 {
+      return name
+    }
+    return if key.length() > 8 { key.slice(0, 8) } else { key }
+  }
+  ws
+}
+
+/// An entry not signed again, the lock having changed meanwhile (`#changed`).
+fn ClientCore::lock_changed_err(self : ClientCore, ws : String, e : form::Json) -> protocol::CoreError {
+  lock_err("lock_refused", i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", self.lock_what_of(ws, e))]))
+}
+
+/// The lock state of `ws` as held here.
+fn ClientCore::held_lock_state(self : ClientCore, ws : String) -> Option[lock::LockState] {
+  if ws == self.workspace {
+    self.lock_state
+  } else {
+    match self.extra_locks.get(ws) {
+      Some(sl) => sl.lock_state
+      None => None
+    }
+  }
+}
+
+/// Whether `chain` (`entries` and one more, signed with `key`) is one the stations take: why not, said to the person
+/// (`checkSigned`).
+fn ClientCore::check_signed(self : ClientCore, entries : Array[form::Json], chain : Array[form::Json], key : String, now : Double) -> Result[Unit, protocol::CoreError] {
+  let c = native_lock_crypto()
+  let kept = match lock::fold(entries, Some(now), c) {
+    Ok(st) => st
+    Err(_) => return Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")))
+  }
+  match lock::signer(kept, key, Some(now)) {
+    None => return Err(lock_err("lock_no_signer", i18n::tr(self.lang, "core-misc.lock.notSigner")))
+    Some(by) => if !by.own {
+      // (put in under this person's name by someone else: what it signs changes nothing at a station)
+      return Err(lock_err("lock_not_own", i18n::tr(self.lang, "core-misc.lock.notOwn")))
+    }
+  }
+  match lock::fold(chain, Some(now), c) {
+    Ok(_) => Ok(())
+    Err(_) => Err(lock_err("forbidden", i18n::tr(self.lang, "core-misc.lock.notAllowed")))
+  }
+}
+
+/// `unsigned` signed with this device's lock key through the host: its `sig` (`Signer.sign`). The signature the host
+/// answers is checked against the key before it goes on the entry, so a host that signs with another key (or a key
+/// forgotten meanwhile) signs nothing.
+fn ClientCore::sign_lock_entry_here(self : ClientCore, unsigned : form::Json) -> Result[form::Json, protocol::CoreError] {
+  let no_signer = lock_err("lock_no_signer", "this device signs nothing for the workspace lock")
+  let key = match self.device_sign_key {
+    Some(k) => k
+    None => return Err(no_signer)
+  }
+  let sign = match self.lock_writes.sign {
+    Some(s) => s
+    None => return Err(no_signer)
+  }
+  let h = match lock::entry_hash(unsigned, native_lock_crypto()) {
+    Ok(x) => x
+    Err(_) => return Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")))
+  }
+  let msg = match lock_signed_bytes(h) {
+    Some(m) => m
+    None => return Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")))
+  }
+  let sig = match sign(msg) {
+    Some(s) => s
+    None => return Err(no_signer)
+  }
+  let sig_hex = base_codec::hex_encode(sig)
+  if !verify_ed25519_key_id(key, msg, sig_hex) {
+    return Err(no_signer)
+  }
+  let fields = match unsigned {
+    form::Json::Obj(fs) => fs
+    _ => return Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")))
+  }
+  let out : Array[(String, form::Json)] = []
+  for i in 0..<fields.length() {
+    if fields[i].0 != "sig" {
+      out.push(fields[i])
+    }
+  }
+  out.push(("sig", form::Json::Obj([("key", form::Json::Str(key)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(sig_hex))])))
+  Ok(form::Json::Obj(out))
+}
+
+/// A head as answered (`{ seq, hash, genesis }`).
+fn lock_head_json(seq : Int, hash : String, genesis : String) -> base_codec::Json {
+  base_codec::json_obj([("seq", base_codec::json_int(seq)), ("hash", base_codec::json_str(hash)), ("genesis", base_codec::json_str(genesis))])
+}
+
+/// What a signed write answers (`{ head, stations }`): the head held now.
+fn ClientCore::lock_write_answer(self : ClientCore, ws : String, stations : base_codec::Json) -> base_codec::Json {
+  let head = match self.held_lock_state(ws) {
+    Some(st) => lock_head_json(st.seq.to_int(), st.head, st.genesis)
+    None => base_codec::json_null()
+  }
+  base_codec::json_obj([("head", head), ("stations", stations)])
+}
+
+/// Sign `kind` / `body` after the head of `ws`'s lock as account `sub` and commit it (`Lock.append`). `wait_for`: the
+/// stations whose taking it is for (`addStation`), one of which must take it. Answers `{ head, stations }`.
+fn ClientCore::lock_append_k(
+  self : ClientCore,
+  ws : String,
+  sub : String,
+  kind : String,
+  body : form::Json,
+  wait_for : Array[String],
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  match self.held_lock_state(ws) {
+    Some(st) => if st.moved.is_some() {
+      k(Err(lock_moved_err()))
+      return
+    }
+    None => ()
+  }
+  if self.device_sign_key.is_none() || self.lock_writes.sign.is_none() {
+    k(Err(lock_err("lock_no_signer", "this device signs nothing for the workspace lock")))
+    return
+  }
+  let epoch = self.account_epoch
+  self.in_lock_turn(ws, fn(done : () -> Unit) -> Unit {
+    self.lock_signed_k(ws, sub, kind, body, wait_for, 0, epoch, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      done()
+      k(r)
+    })
+  })
+}
+
+/// In the turn: `kind` / `body` signed after the head held now, committed, held and brought (`#signed`). `tries`: how
+/// many signings again this is of one that lost its place (0: the first).
+fn ClientCore::lock_signed_k(
+  self : ClientCore,
+  ws : String,
+  sub : String,
+  kind : String,
+  body : form::Json,
+  wait_for : Array[String],
+  tries : Int,
+  epoch : Int64,
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  // (an account let go of meanwhile signs nothing more for it)
+  if self.account_epoch != epoch || sub != self.membership.effective_sub() {
+    k(Err(signed_out_error(self.lang)))
+    return
+  }
+  let (genesis, head, entries, _) = match self.held_lock_of(ws) {
+    Some(h) => h
+    None => {
+      k(Err(lock_err("lock_none", "the workspace has no lock")))
+      return
+    }
+  }
+  match self.held_lock_state(ws) {
+    Some(st) => if st.moved.is_some() {
+      k(Err(lock_moved_err()))
+      return
+    }
+    None => ()
+  }
+  let now_ms = self.rt.now().to_double()
+  let now = now_ms / 1000.0
+  let at = (now_ms / 1000.0).floor()
+  let unsigned = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(entries.length().to_double())),
+    ("prev", form::Json::Str(head)),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str(kind)),
+    ("body", body),
+  ])
+  let entry = match self.sign_lock_entry_here(unsigned) {
+    Ok(e) => e
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let chain : Array[form::Json] = []
+  for i in 0..<entries.length() {
+    chain.push(entries[i])
+  }
+  chain.push(entry)
+  let key = match self.device_sign_key {
+    Some(x) => x
+    None => ""
+  }
+  match self.check_signed(entries, chain, key, now) {
+    Ok(_) => ()
+    Err(e) => {
+      // (signed again, one the rules take no more after the head: the lock changed meanwhile)
+      k(Err(if tries == 0 { e } else { self.lock_changed_err(ws, entry) }))
+      return
+    }
+  }
+  let c = native_lock_crypto()
+  let stations_before = self.lock_station_keys(entries)
+  self.commit_workspace_lock_k(ws, sub, chain, [entry], fn(out : LockCommit) -> Unit {
+    if self.account_epoch != epoch {
+      k(Err(signed_out_error(self.lang)))
+      return
+    }
+    match out {
+      LockCommit::Failed(err) => k(Err(err))
+      LockCommit::Conflict(err) => {
+        let (_, _, now_entries, now_aside) = match self.held_lock_of(ws) {
+          Some(h) => h
+          None => {
+            k(Err(err))
+            return
+          }
+        }
+        match views::again_of(now_entries, now_aside, entry, lock_subject_of, tries, c) {
+          views::AgainDecision::Done => k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
+          views::AgainDecision::Otherwise => k(Err(self.lock_changed_err(ws, entry)))
+          views::AgainDecision::Unmoved | views::AgainDecision::Exhausted => k(Err(err))
+          views::AgainDecision::ReSign => self.lock_signed_k(ws, sub, kind, body, wait_for, tries + 1, epoch, k)
+        }
+      }
+      LockCommit::Committed => {
+        // Committed at the cloud: held here, then brought to the stations of the lock before it and after it.
+        match self.apply_lock_chain_for_workspace(ws, chain, genesis, emit_rejected=false) {
+          Ok(_) => ()
+          Err(why) => {
+            // (held already by a read that came meanwhile, or the disk refused it: what is held stays)
+            if !lock_all_present(self.held_entries_or_empty(ws), [entry], c) {
+              k(Err(lock_err("lock_invalid", why)))
+              return
+            }
+          }
+        }
+        let latest = self.held_entries_or_empty(ws)
+        let named = self.lock_station_keys(latest)
+        let all : Array[String] = []
+        for i in 0..<stations_before.length() {
+          all.push(stations_before[i])
+        }
+        for i in 0..<named.length() {
+          if !all.contains(named[i]) {
+            all.push(named[i])
+          }
+        }
+        let others : Array[String] = []
+        let waited : Array[String] = []
+        for i in 0..<all.length() {
+          if wait_for.contains(all[i]) { waited.push(all[i]) } else { others.push(all[i]) }
+        }
+        self.bring_lock_k(ws, latest, others, fn(_ : Array[(String, base_codec::Json)]) -> Unit { () })
+        if waited.length() == 0 {
+          k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
+          return
+        }
+        self.bring_lock_k(ws, latest, waited, fn(said : Array[(String, base_codec::Json)]) -> Unit {
+          let pinned : Array[(String, base_codec::Json)] = []
+          for i in 0..<said.length() {
+            pinned.push(said[i])
+          }
+          self.taken_by_any_k(ws, said, entry, 0, fn(took : Bool) -> Unit {
+            if took {
+              k(Ok(self.lock_write_answer(ws, base_codec::json_obj(pinned))))
+              return
+            }
+            let mut why = ""
+            for i in 0..<said.length() {
+              match base_codec::json_get(said[i].1, "error") {
+                Some(base_codec::Json::Str(e)) => if why.length() == 0 { why = e }
+                _ => ()
+              }
+            }
+            if why.length() == 0 {
+              let name = self.lock_station_name(ws, waited[0])
+              why = i18n::tr(self.lang, "core-misc.lock.stationOffline", [("name", name)])
+            }
+            k(Err(lock_err("lock_station_refused", why)))
+          })
+        })
+      }
+    }
+  })
+}
+
+fn ClientCore::held_entries_or_empty(self : ClientCore, ws : String) -> Array[form::Json] {
+  match self.held_lock_of(ws) {
+    Some((_, _, es, _)) => es
+    None => []
+  }
+}
+
+/// The stations a chain names (`fold(chain).stations`), in the order it names them.
+fn ClientCore::lock_station_keys(self : ClientCore, entries : Array[form::Json]) -> Array[String] {
+  if entries.length() == 0 {
+    return []
+  }
+  match lock::fold(entries, None, native_lock_crypto()) {
+    Ok(st) => st.stations.keys()
+    Err(_) => []
+  }
+}
+
+fn ClientCore::lock_station_name(self : ClientCore, ws : String, id : String) -> String {
+  let listed = list_workspace_stations(self.db, ws)
+  for i in 0..<listed.length() {
+    if listed[i].id == id && listed[i].name.length() > 0 {
+      return listed[i].name
+    }
+  }
+  if id.length() > 8 { id.slice(0, 8) } else { id }
+}
+
+/// The transport of station `id` of `ws` where one is mounted.
+fn ClientCore::lock_station_transport(self : ClientCore, ws : String, id : String) -> Option[StationTransport] {
+  let addr = ws + "/" + id
+  let canon = self.membership.canonicalize(addr, fallback_ws=ws)
+  match self.local_outbox.transport_for(canon) {
+    Some(t) => Some(t)
+    None => self.local_outbox.transport_for(addr)
+  }
+}
+
+/// `entries` brought to each of `stations` (`#bring`: `POST /lock { entries }`), each on its own, LOCK_ASKED_MS at
+/// most: what each said (its `head`, or `{ error }`), once all did. A station with no transport mounted is offline.
+fn ClientCore::bring_lock_k(
+  self : ClientCore,
+  ws : String,
+  entries : Array[form::Json],
+  stations : Array[String],
+  k : (Array[(String, base_codec::Json)]) -> Unit,
+) -> Unit {
+  let said : Array[(String, base_codec::Json)] = []
+  if stations.length() == 0 {
+    k(said)
+    return
+  }
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<entries.length() {
+    arr.push(form_to_codec(entries[i]))
+  }
+  let payload = base_codec::json_stringify(base_codec::json_obj([("entries", base_codec::json_arr(arr))])).to_bytes()
+  let left = [stations.length()]
+  let one_said = fn(id : String, v : base_codec::Json) -> Unit {
+    said.push((id, v))
+    left[0] -= 1
+    if left[0] == 0 {
+      k(said)
+    }
+  }
+  for i in 0..<stations.length() {
+    let id = stations[i]
+    match self.lock_station_transport(ws, id) {
+      None => one_said(id, base_codec::json_obj([("error", base_codec::json_str("offline"))]))
+      Some(tr) => {
+        let answered = [false]
+        let once = fn(v : base_codec::Json) -> Unit {
+          if answered[0] {
+            return
+          }
+          answered[0] = true
+          one_said(id, v)
+        }
+        let deadline = self.rt.fork_quiet_named("lock-bring-deadline:" + id, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          // timer: a deadline on bringing a signed entry to a station (`ASKED_MS`)
+          effect::sleep_k(LOCK_ASKED_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+            match ex {
+              effect::Exit::Succeeded(_) => once(base_codec::json_obj([("error", base_codec::json_str("offline"))]))
+              _ => ()
+            }
+            dk(effect::Exit::Succeeded(()))
+          })
+        })
+        let _ = self.rt.fork_quiet_named("lock-bring:" + id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          (tr.request_k)("POST", "/lock", [("content-type", "application/json")], payload, fn(ex : effect::Exit[HttpReply]) -> Unit {
+            deadline.interrupt()
+            let v = match ex {
+              effect::Exit::Succeeded(reply) => {
+                let data = match base_codec::json_parse(bytes_to_str(reply.body)) {
+                  base_codec::JsonParseResult::Ok(j) => j
+                  base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+                }
+                if reply.status >= 200 && reply.status < 300 {
+                  match base_codec::json_get(data, "head") {
+                    Some(h) => h
+                    None => base_codec::json_null()
+                  }
+                } else {
+                  base_codec::json_obj([("error", base_codec::json_str(station_http_error(self.lang, reply.status, reply.body).message))])
+                }
+              }
+              effect::Exit::Failed(e) => base_codec::json_obj([("error", base_codec::json_str(effect_error_text(e)))])
+              effect::Exit::Interrupted => base_codec::json_obj([("error", base_codec::json_str("interrupted"))])
+            }
+            once(v)
+            fk(effect::Exit::Succeeded(()))
+          })
+        })
+      }
+    }
+  }
+}
+
+/// Whether one of the stations that answered took `entry` (`#takenBy`): its head the entry itself, or one after it on
+/// a chain holding the entry at its place (that station's chain after the entry's parent read then).
+fn ClientCore::taken_by_any_k(
+  self : ClientCore,
+  ws : String,
+  said : Array[(String, base_codec::Json)],
+  entry : form::Json,
+  i : Int,
+  k : (Bool) -> Unit,
+) -> Unit {
+  if i >= said.length() {
+    k(false)
+    return
+  }
+  let c = native_lock_crypto()
+  let hash = lock_entry_hash(entry, c)
+  let seq = lock_entry_seq(entry)
+  let (id, h) = said[i]
+  let hseq = match base_codec::json_get(h, "seq") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => -1
+  }
+  let hhash = match base_codec::json_get(h, "hash") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  if hseq < seq || hhash.length() == 0 || (hseq == seq && hhash != hash) {
+    self.taken_by_any_k(ws, said, entry, i + 1, k)
+    return
+  }
+  if hhash == hash {
+    k(true)
+    return
+  }
+  let tr = match self.lock_station_transport(ws, id) {
+    Some(t) => t
+    None => {
+      self.taken_by_any_k(ws, said, entry, i + 1, k)
+      return
+    }
+  }
+  // (LOCK_ASKED_MS at most: a station that does not answer took nothing, and the turn goes on)
+  let answered = [false]
+  let once = fn(took : Bool) -> Unit {
+    if answered[0] {
+      return
+    }
+    answered[0] = true
+    if took { k(true) } else { self.taken_by_any_k(ws, said, entry, i + 1, k) }
+  }
+  let deadline = self.rt.fork_quiet_named("lock-taken-deadline:" + id, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: a deadline on reading whether a station took a signed entry (`ASKED_MS`)
+    effect::sleep_k(LOCK_ASKED_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => once(false)
+        _ => ()
+      }
+      dk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = self.rt.fork_quiet_named("lock-taken:" + id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("GET", "/lock?after=" + (seq - 1).to_string(), [("accept", "application/json")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      deadline.interrupt()
+      let mut took = false
+      match ex {
+        effect::Exit::Succeeded(reply) => if reply.status >= 200 && reply.status < 300 {
+          match base_codec::json_parse(bytes_to_str(reply.body)) {
+            base_codec::JsonParseResult::Ok(j) =>
+            match base_codec::json_get(j, "entries") {
+              Some(base_codec::Json::Arr(xs)) => {
+                for x in 0..<xs.length() {
+                  let fe = codec_to_form(xs[x])
+                  if lock_entry_seq(fe) == seq && lock_entry_hash(fe, c) == hash {
+                    took = true
+                  }
+                }
+              }
+              _ => ()
+            }
+            base_codec::JsonParseResult::Err(_) => ()
+          }
+        }
+        _ => ()
+      }
+      fk(effect::Exit::Succeeded(()))
+      once(took)
+    })
+  })
+}

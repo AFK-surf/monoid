@@ -147,7 +147,7 @@ fn start_runtime(dir : String, origin : String) -> Int {
     Some(cs) => {
       wire_live_cloud_sync(sess, cs, active_sub, active_session)
       if !is_unauth && active_access.length() > 0 {
-        cs.start_events_ws(fn(_ev : sync::CloudEvent) -> Unit {})
+        cs.start_events_ws(fn(ev : sync::CloudEvent) -> Unit { runtime_cloud_event(sess, active_sub, ev) })
       }
     }
     None => ()
@@ -462,6 +462,21 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
     k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   ) -> Unit {
     runtime_cloud_op_k(sess, sub, method, path, body, k)
+  })
+  core.set_cloud_lock_exec(fn(
+    sub : String,
+    method : String,
+    path : String,
+    body : Option[base_codec::Json],
+    k : (Result[sync::CloudReply, protocol::CoreError]) -> Unit,
+  ) -> Unit {
+    runtime_cloud_lock_k(sess, sub, method, path, body, k)
+  })
+  core.set_lock_ask_person(fn(reason : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+    secure_ask_k(reason, k)
+  })
+  core.set_on_person_lock_pinned(fn(sub : String, entries : Array[base_codec::Json]) -> Unit {
+    keep_person_lock(sess, sub, entries)
   })
   core.set_on_runtime_boundary(fn(ev : sync::AuthBoundaryEvent) -> Unit {
     handle_runtime_auth_boundary(sess, ev)

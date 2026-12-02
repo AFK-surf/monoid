@@ -1,0 +1,213 @@
+// The workspace lock's calls (`lock.<name>` with `workspace`, `client/core-ts/src/core/calls.ts` `LOCK_CALLS`,
+// `client/core-ts/src/views/lock.ts` `run`) this core answers: `state`, `dismiss`, `pendingDismiss`, and the changes
+// this device signs on a chain that has not moved (`renew`, `removeDevice`, `disable`, `addStation`). The others
+// (`open`, `toggle`, `joinStation`, `pair*`, `restartOwn`, `forgetOwn`, `switchToMonoid`, `handOver`,
+// `confirmSigner`) and every change of a moved workspace or one that goes through a person's own lock are not
+// answered yet: they fall through to the router's `unknown_call`, never to a weaker path.
+
+import "base_codec"
+import "crypto"
+import "form"
+import "i18n"
+import "lock"
+import "protocol"
+
+/// The lock's calls answered here.
+pub fn is_lock_call_here(name : String) -> Bool {
+  name == "lock.state" || name == "lock.dismiss" || name == "lock.pendingDismiss" || name == "lock.renew" ||
+  name == "lock.removeDevice" || name == "lock.disable" || name == "lock.addStation"
+}
+
+/// What a lock call that answers later says (`reply_later`).
+fn ClientCore::lock_call_done(self : ClientCore, id : Int64, ws : String, r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  match r {
+    Ok(v) => {
+      // (what changed is read again of the stations, the pages shown it as it lands: `run`'s last read)
+      if ws == self.workspace {
+        self.sync.schedule_lock_refresh(self.rt)
+      }
+      self.reply_later(protocol::CoreEvent::Ok(id, v, None))
+    }
+    Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+  }
+}
+
+/// A `lock.*` call (`run`).
+fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let ws = match proto_str(params, "workspace") {
+    Some(w) => w
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "workspace: expected a string" }))
+  }
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
+    return Some(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+  }
+  // (a workspace of the account mounted here, readable: `inner.workspaces.owner`)
+  if ws.length() == 0 || !self.can_read_workspace(ws) || self.membership.role_of(ws).is_none() {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "not a workspace of the signed-in accounts" }))
+  }
+  let sub = self.membership.effective_sub()
+  let param = fn(k : String) -> String {
+    match proto_str(params, k) {
+      Some(s) => s
+      None => ""
+    }
+  }
+  match call_name {
+    "lock.state" => {
+      if ws == self.workspace {
+        self.sync.schedule_lock_refresh(self.rt)
+      }
+      return match self.evaluate_lock_topic(id, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws))] }) {
+        Some(protocol::CoreEvent::Value(i, v, _)) => Some(protocol::CoreEvent::Ok(i, v, None))
+        other => other
+      }
+    }
+    // The notice that the lock is off, closed for good on this device (prefs `lockNotice`).
+    "lock.dismiss" => {
+      let patch = base_codec::json_obj([("lockNotice", base_codec::json_obj([(ws, base_codec::json_bool(true))]))])
+      return match self.call_prefs_set(req, id, patch) {
+        Some(protocol::CoreEvent::Err(i, e)) => Some(protocol::CoreEvent::Err(i, e))
+        _ => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+      }
+    }
+    // A failed pending change, read: dropped (a waiting one stays). One of the person's own lock is not kept here.
+    "lock.pendingDismiss" => {
+      let pid = param("id")
+      if ws == self.workspace && !pid.starts_with("own:") {
+        let _ = self.lock_pending.dismiss_failed(pid)
+      }
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+    }
+    _ => ()
+  }
+  // The changes signed on the chain: none where it moved, none here where it goes through a person's own lock.
+  let st = match self.held_lock_state(ws) {
+    Some(s) => s
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "lock_none", message: "the workspace has no lock" }))
+  }
+  if st.moved.is_some() {
+    return Some(protocol::CoreEvent::Err(id, lock_moved_err()))
+  }
+  match call_name {
+    // A web page's device, 30 days more from now (`renew`).
+    "lock.renew" => {
+      let device = param("device")
+      let d = match st.devices.get(device) {
+        Some(d) => d
+        None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "no such device in the lock" }))
+      }
+      // (only a web page's device runs out: an app's with `exp` is refused by the rules)
+      if d.kind != "web" {
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "only a web page's device runs out" }))
+      }
+      let now = self.rt.now().to_double() / 1000.0
+      let body = lock_device_body(d, now.to_int64().to_double() + WEB_DEVICE_SECS)
+      self.lock_append_k(ws, sub, "device", body, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { self.lock_call_done(id, ws, r) })
+      None
+    }
+    // A device taken out of the chain. Its person's own app device where they bound a lock of their own is taken off
+    // that lock (`onOwnLock`): not answered here.
+    "lock.removeDevice" => {
+      let device = param("device")
+      match st.devices.get(device) {
+        Some(d) => if d.kind == "app" && d.sub == sub && st.persons.contains(sub) {
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "lock_personal", message: i18n::tr(self.lang, "core-misc.lock.notAllowed") }))
+        }
+        None => ()
+      }
+      self.lock_append_k(ws, sub, "device.remove", form::Json::Obj([("id", form::Json::Str(device))]), [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        self.lock_call_done(id, ws, r)
+      })
+      None
+    }
+    // Off: the person asked once, then `disable` signed. The vaults stay as they are.
+    "lock.disable" => {
+      let go = fn() -> Unit {
+        self.lock_append_k(ws, sub, "disable", form::Json::Obj([]), [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { self.lock_call_done(id, ws, r) })
+      }
+      self.ask_person_k(i18n::tr(self.lang, "core-misc.lock.reason.disable"), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+        match r {
+          Ok(_) => go()
+          Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+        }
+      })
+      None
+    }
+    // A station enrolled with the lock's hash, confirmed by the code it printed (`addStation`): its taking is what
+    // the call is for.
+    "lock.addStation" => {
+      let station = param("station")
+      if lock_short_code(station) != ascii_upper(param("code").trim()) {
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "the code does not match that station's" }))
+      }
+      let mut name = ""
+      let listed = list_workspace_stations(self.db, ws)
+      for i in 0..<listed.length() {
+        if listed[i].id == station {
+          name = listed[i].name
+        }
+      }
+      let body = form::Json::Obj([("key", form::Json::Str(station)), ("name", form::Json::Str(name))])
+      self.lock_append_k(ws, sub, "station", body, [station], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { self.lock_call_done(id, ws, r) })
+      None
+    }
+    _ => self.router.handle(req)
+  }
+}
+
+/// A folded device as an entry's body says it (`{ ...d, exp }`).
+fn lock_device_body(d : lock::Device, exp : Double) -> form::Json {
+  let out : Array[(String, form::Json)] = [
+    ("id", form::Json::Str(d.id)),
+    ("sub", form::Json::Str(d.sub)),
+    ("kind", form::Json::Str(d.kind)),
+    ("label", form::Json::Str(d.label)),
+  ]
+  match d.sign_key {
+    Some(k) => out.push(("sign_key", form::Json::Str(k)))
+    None => ()
+  }
+  match d.endpoints {
+    Some(es) => {
+      let arr : Array[form::Json] = []
+      for i in 0..<es.length() {
+        arr.push(form::Json::Str(es[i]))
+      }
+      out.push(("endpoints", form::Json::Arr(arr)))
+    }
+    None => ()
+  }
+  out.push(("exp", form::Json::Num(exp)))
+  match d.by {
+    Some(b) => out.push(("by", form::Json::Str(b)))
+    None => ()
+  }
+  out.push(("own", form::Json::Bool(d.own)))
+  form::Json::Obj(out)
+}
+
+/// A device's short code (`shortCode`): what a person compares, from `stillfail-lock-code/1\0<base>`.
+pub fn lock_short_code(base : String) -> String {
+  let digest = crypto::sha256(tagged_bytes("stillfail-lock-code/1", base.to_bytes()))
+  let alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+  let sb = StringBuilder::new()
+  for i in 0..<6 {
+    if i == 3 {
+      sb.write_string("-")
+    }
+    let v = digest[i].to_int() % 32
+    sb.write_string(alphabet.slice(v, v + 1))
+  }
+  sb.to_string()
+}
+
+/// `s` with ASCII letters in upper case (`toUpperCase` of a short code).
+fn ascii_upper(s : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let u = s.code_unit_at(i)
+    let ch = s.slice(i, i + 1)
+    sb.write_string(if u >= 97 && u <= 122 { "ABCDEFGHIJKLMNOPQRSTUVWXYZ".slice(u - 97, u - 96) } else { ch })
+  }
+  sb.to_string()
+}

@@ -48,23 +48,16 @@ fn refreshed_token_k(sess : RuntimeSession, sub : String, k : (Result[String, pr
   })
 }
 
-/// Run one cloud operation as `sub` and answer `k` once (`ClientCore::set_cloud_op_executor`).
-fn runtime_cloud_op_k(
-  sess : RuntimeSession,
-  sub : String,
-  method : String,
-  path : String,
-  body : Option[base_codec::Json],
-  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
-) -> Unit {
+/// The cloud origin, the session fence and the account's token for a cloud request as `sub` asked now: None where
+/// no cloud origin is known (`k` told so).
+fn runtime_cloud_auth(sess : RuntimeSession, sub : String) -> Option[(String, () -> Bool, sync::CloudOpAuth)] {
   let lang = sess_lang(sess)
   let origin = match sess.cloud {
     Some(c) => if c.origin().length() > 0 { c.origin() } else { sess.origin }
     None => sess.origin
   }
   if origin.length() == 0 {
-    k(Err(sync::host_failure(lang, "missing cloud origin")))
-    return
+    return None
   }
   let req_gen = sess.session_gen
   let still_current = fn() -> Bool {
@@ -88,6 +81,26 @@ fn runtime_cloud_op_k(
     refresh_k: fn(rk : (Result[String, protocol::CoreError]) -> Unit) -> Unit { refreshed_token_k(sess, sub, rk) },
     still_current: still_current,
   }
+  Some((origin, still_current, auth))
+}
+
+/// Run one cloud operation as `sub` and answer `k` once (`ClientCore::set_cloud_op_executor`).
+fn runtime_cloud_op_k(
+  sess : RuntimeSession,
+  sub : String,
+  method : String,
+  path : String,
+  body : Option[base_codec::Json],
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let lang = sess_lang(sess)
+  let (origin, still_current, auth) = match runtime_cloud_auth(sess, sub) {
+    Some(x) => x
+    None => {
+      k(Err(sync::host_failure(lang, "missing cloud origin")))
+      return
+    }
+  }
   let _ = sess.core.rt.fork_quiet_named("cloud-op:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     sync::cloud_op_k(sess.sh, origin, lang, method, path, body, auth, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match res {
@@ -102,6 +115,33 @@ fn runtime_cloud_op_k(
           answer_after_reread(sess, sub, method, path, answer, k)
         }
       }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+/// Run one lock request to the cloud as `sub` (`ClientCore::set_cloud_lock_exec`): the reply as it came, any
+/// status, in a task of its own; what it changed told once the core took it.
+fn runtime_cloud_lock_k(
+  sess : RuntimeSession,
+  sub : String,
+  method : String,
+  path : String,
+  body : Option[base_codec::Json],
+  k : (Result[sync::CloudReply, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let lang = sess_lang(sess)
+  let (origin, _, auth) = match runtime_cloud_auth(sess, sub) {
+    Some(x) => x
+    None => {
+      k(Err(sync::host_failure(lang, "missing cloud origin")))
+      return
+    }
+  }
+  let _ = sess.core.rt.fork_quiet_named("cloud-lock:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sync::cloud_raw_k(sess.sh, origin, lang, method, path, body, auth, fn(res : Result[sync::CloudReply, protocol::CoreError]) -> Unit {
+      k(res)
+      let _ = drain_and_emit(sess)
       fk(effect::Exit::Succeeded(()))
     })
   })
