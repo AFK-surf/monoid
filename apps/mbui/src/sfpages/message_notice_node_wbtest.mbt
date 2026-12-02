@@ -990,3 +990,43 @@ test "account cap queued notice too narrow for its short words and 重试: the p
     assert_true(r.0 + r.2 <= pill.0 + pill.2, msg="\{w} at \{scale}x: 重试 inside its pill")
   }
 }
+
+///|
+test "wide Sides notice pill wraps tightly around both sides with no trailing dead space from the dropped lead" {
+  let sided = nt_msg(
+    words="Claude Code · Opus 5.5 → Codex · GPT-6",
+    short="换成 Codex · GPT-6",
+    lines=["之前：Claude Code · Opus 5.5 · 高 · 自动 · lin@example.com", "现在：Codex · GPT-6 · 高 · 自动 · lin@example.com"],
+    sides=Some({
+      "was": "Claude Code · Opus 5.5",
+      "now": "Codex · GPT-6",
+      "to": "换成",
+      "wasMaker": "anthropic",
+      "wasRuntime": "claude",
+      "nowMaker": "openai",
+      "nowRuntime": "codex",
+    }),
+  )
+  let t = nt_new(760.0, nt_src(None, []), fn() { sided })
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("换成") is None, msg="wide Sides hides the dropped lead")
+  let pill = t.get(Button, label=sided.notice_words).rect
+  let now_w = match t.words().iter().find_first(fn(w) { w.0 == "Codex · GPT-6" }) {
+    Some((_, wx, _, ww, _, _)) => wx + ww
+    None => {
+      assert_true(false, msg="wide Sides draws now side")
+      0.0
+    }
+  }
+  let right_pad = pill.0 + pill.2 - now_w
+  assert_true(
+    right_pad >= 10.0 && right_pad <= 18.0,
+    msg="wide Sides pill must have ~14px trailing padding, not dead space from dropped lead: pill=(\{pill.0}, w=\{pill.2}), right_pad=\{right_pad}",
+  )
+  // Narrow width drops `was` and shows `换成` tightly inside the viewport.
+  let tn = nt_new(220.0, nt_src(None, []), fn() { sided })
+  tn.run_for(@ui.move_most_ms)
+  assert_true(tn.find("换成") is Some(_), msg="narrow Sides shows lead")
+  let npill = tn.get(Button, label=sided.notice_words).rect
+  assert_true(npill.0 >= 0.0 && npill.0 + npill.2 <= 220.0, msg="narrow Sides pill stays in [0, 220]")
+}
