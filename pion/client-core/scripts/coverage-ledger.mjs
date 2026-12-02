@@ -541,7 +541,7 @@ export function buildCoverageLedger(repoRoot = defaultRepoRoot) {
 
     const sources = [];
     if (pion.clientCoreTopics.has(name)) sources.push("sync/cc_*.pion");
-    if (pion.routerTopics.has(name)) sources.push("protocol/protocol.pion");
+    if (pion.routerTopics.has(name)) sources.push("protocol/router.pion");
     if (inRuntimeStub) sources.push("core_runtime/core_runtime.pion#handle_runtime_subscribe");
 
     return {
@@ -573,7 +573,7 @@ export function buildCoverageLedger(repoRoot = defaultRepoRoot) {
 
     const sources = [];
     if (pion.clientCoreCalls.has(name)) sources.push("sync/cc_*.pion");
-    if (pion.routerCalls.has(name)) sources.push("protocol/protocol.pion");
+    if (pion.routerCalls.has(name)) sources.push("protocol/router.pion");
     if (inRuntimeStub) sources.push("core_runtime/core_runtime.pion#pion_core_runtime_send");
 
     return {
