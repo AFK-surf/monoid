@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { platform } from "../src/platform/index.ts";
 import { CcIndexBuilder } from "../src/read/cc-index-builder.ts";
 import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
-import { type ReaderMode } from "../src/read/reader-select.ts";
+import { type ReaderMode } from "./reader-modes.ts";
 import { SaidBuilder } from "../src/read/said-builder.ts";
 import { TurnBuilder } from "../src/read/turn-builder.ts";
 import { addSessionTurns } from "../src/store/schema.ts";

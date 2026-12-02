@@ -16,7 +16,7 @@ import { platform } from "../src/platform/index.ts";
 import { ArchiveMarkBuilder } from "../src/read/archive-mark-builder.ts";
 import { CardPostsBuilder, ClosedCardsBuilder, PeopleSinceBuilder } from "../src/read/card-posts-builder.ts";
 import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
-import type { ReaderMode } from "../src/read/reader-select.ts";
+import type { ReaderMode } from "./reader-modes.ts";
 import { SessionBindingsBuilder } from "../src/read/session-bindings-builder.ts";
 import { WidgetSourcesBuilder } from "../src/read/widget-sources-builder.ts";
 import { PostBlockBuilder } from "../src/sessions/post-block-builder.ts";

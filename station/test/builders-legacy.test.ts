@@ -24,7 +24,7 @@ import { ProcessJobsBuilder } from "../src/jobs/process-jobs-builder.ts";
 import { platform } from "../src/platform/index.ts";
 import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
-import type { ReaderMode } from "../src/read/reader-select.ts";
+import type { ReaderMode } from "./reader-modes.ts";
 import { SandboxNameBuilder } from "../src/sessions/sandbox-name-builder.ts";
 import { SessionDirectoryBuilder } from "../src/sessions/session-directory-builder.ts";
 import { buildWorkspaceActivity } from "../src/sessions/workspace-activity-builder.ts";

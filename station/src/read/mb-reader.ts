@@ -461,6 +461,12 @@ export class MbBackfill extends EventEmitter {
       this.#pendingMessages.length = 0;
       this.#give();
       this.#exited = true;
+      // (started, and what was asked of it meanwhile could not be posted: ended with it, never left running)
+      if (this.#process !== null) {
+        const proc = this.#process;
+        this.#process = null;
+        proc.kill();
+      }
       const err = error instanceof Error ? error : new Error(String(error));
       if (this.listenerCount("error") > 0) this.emit("error", err);
       else log.warn("readers", "backfill process failed to start", { args: this.#args.slice(0, 2), error: err.message });

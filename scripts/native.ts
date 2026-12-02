@@ -551,7 +551,7 @@ const PARTS: Record<string, Part> = {
       copyFileSync(join(target, "aarch64-linux-android/release/libstillfail_shell.so"), join(out, "libstillfail_shell.so"));
     },
   },
-  // The station's reader in Pion (pion/station/packages/smoke: read/reader-select.ts), for every station: built with
+  // The station's reader in Pion (pion/station/packages/smoke: station/test/reader-modes.ts), for every station: built with
   // the pinned pionc toolchain (pion/station/scripts/build.sh: zig for Linux and Windows, on a Mac or a Linux x86-64
   // machine), linked against the shell's static library (shell-apple's on the Mac, shell-station's elsewhere).
   "pion-reader": {

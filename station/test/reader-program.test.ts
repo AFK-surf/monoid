@@ -14,7 +14,7 @@ import { checkConfig } from "../src/accounts/check.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { platform } from "../src/platform/index.ts";
 import { MbProcess, pionBinary, readerBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
-import { isReaderMode, READER_MODES, type ReaderMode } from "../src/read/reader-select.ts";
+import { isReaderMode, READER_MODES, type ReaderMode } from "./reader-modes.ts";
 import { RequestedBuilder } from "../src/read/requested-builder.ts";
 import { Store } from "../src/store/store.ts";
 import { retireAfterPrevious } from "../src/usage/module.ts";

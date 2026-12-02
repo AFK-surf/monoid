@@ -1,5 +1,7 @@
 // The reader's and builders' modes (`stillfail-pion --data`, `--serve`, `--sessions`, `--builder <mode>`), each run by
-// the station's one reader program (read/mb-reader.ts `readerBinary`), with what each does to the station's state.
+// the station's one reader program (src/read/mb-reader.ts `readerBinary`), with what each does to the station's state:
+// the tests' record of them (reader-program.test.ts checks it against what `stillfail-pion --version` says), the
+// station choosing nothing by mode.
 
 export type ReaderSideEffect = "read-only" | "read-with-side-effects" | "write-db" | "write-fs" | "network";
 
