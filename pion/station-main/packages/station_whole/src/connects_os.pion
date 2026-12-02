@@ -1136,6 +1136,7 @@ pub struct ConnectsOsRuntime {
   mut on_comma_read_file_async : Option[(String, station_connects::CommaReadFileReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
   mut on_comma_task_read : Option[(String, station_connects::CommaReadReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
   mut on_comma_task_say : Option[(String, station_connects::CommaSayReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
+  mut on_comma_cmft_dispatch : Option[(String, station_connects::CommaCmftDispatchReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
   mut on_comma_connected : Option[(String) -> Unit]
   mut on_comma_index_reply : Option[(String, String, Result[base_codec::Json, String]) -> Unit]
   comma_inflight_asks : Map[String, String]
@@ -1176,6 +1177,7 @@ pub fn ConnectsOsRuntime::new(
     on_comma_read_file_async: None,
     on_comma_task_read: None,
     on_comma_task_say: None,
+    on_comma_cmft_dispatch: None,
     on_comma_connected: None,
     on_comma_index_reply: None,
     comma_inflight_asks: Map::new(),
@@ -1236,6 +1238,51 @@ pub fn ConnectsOsRuntime::set_on_comma_task_say(
   cb : (String, station_connects::CommaSayReq, (Result[base_codec::Json, String]) -> Unit) -> Unit,
 ) -> Unit {
   self.on_comma_task_say = Some(cb)
+}
+
+pub fn ConnectsOsRuntime::set_on_comma_cmft_dispatch(
+  self : ConnectsOsRuntime,
+  cb : (String, station_connects::CommaCmftDispatchReq, (Result[base_codec::Json, String]) -> Unit) -> Unit,
+) -> Unit {
+  self.on_comma_cmft_dispatch = Some(cb)
+}
+
+pub fn ConnectsOsRuntime::comma_send_notification(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  method : String,
+  params : base_codec::Json,
+) -> Bool {
+  if self.stopped || self.read_only_handover {
+    return false
+  }
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Comma(c)) => c.send_notification(self.bridge.transport(async_ws_writes=true), method, params)
+    _ => false
+  }
+}
+
+pub fn ConnectsOsRuntime::comma_rebuild_if_unread(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+) -> Bool {
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Comma(c)) => c.unread_retry.rebuild_if_unread()
+    _ => false
+  }
+}
+
+pub fn ConnectsOsRuntime::comma_send_metadata_force(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+) -> Bool {
+  if self.stopped || self.read_only_handover {
+    return false
+  }
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Comma(c)) => c.send_metadata(self.bridge.transport(async_ws_writes=true), force=true)
+    _ => false
+  }
 }
 
 pub fn ConnectsOsRuntime::comma_set_capabilities(
@@ -1530,6 +1577,16 @@ pub fn ConnectsOsRuntime::register_comma(
   )
   self.connectors.set(connect_id, ConnectorEntry::Comma(c))
   self.statuses.set(connect_id, station_connects::ConnectStatus::Disabled)
+}
+
+pub fn ConnectsOsRuntime::comma_server_url(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+) -> Option[String] {
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Comma(c)) if c.server.trim().length() > 0 => Some(c.server.trim())
+    _ => None
+  }
 }
 
 /// Looks up Comma-managed memory for a Comma Task session key (`<connect>:TASK:<threadTs>` or `<connect>:TASK/<threadTs>`).
@@ -1980,166 +2037,212 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
       }
       _ => true
     }
-    ConnectorEntry::Comma(c) => match c.handle_frame(tr, frame) {
-      station_connects::CommaStep::Connected(_) => {
-        if c.unread_retry.rebuild_if_unread() {
+    ConnectorEntry::Comma(c) => {
+      c.defer_connected_metadata = self.on_comma_connected is Some(_)
+      match c.handle_frame(tr, frame) {
+        station_connects::CommaStep::Connected(_) => {
           match self.on_comma_connected {
             Some(cb) => cb(connect_id)
+            None => {
+              let _ = c.unread_retry.rebuild_if_unread()
+            }
+          }
+          true
+        }
+        station_connects::CommaStep::TaskPut(batch) => {
+          if !self.is_connect_running(connect_id) {
+            return true
+          }
+          let n = batch.events.length()
+          if n == 0 {
+            c.commit_put(tr, batch)
+            return true
+          }
+          let remaining : Array[Int] = [n]
+          let all_ok : Array[Bool] = [true]
+          for i in 0..<n {
+            let settled : Array[Bool] = [false]
+            if !self.is_connect_running(connect_id) {
+              all_ok[0] = false
+              remaining[0] = remaining[0] - 1
+              continue
+            }
+            (self.callbacks.on_event)(
+              connect_id,
+              station_connects::ConnectPlatform::Comma,
+              batch.events[i],
+              fn(ok : Bool) -> Unit {
+                if settled[0] {
+                  return
+                }
+                settled[0] = true
+                if !ok {
+                  all_ok[0] = false
+                }
+                remaining[0] = remaining[0] - 1
+                if remaining[0] == 0 && all_ok[0] && self.is_connect_running(connect_id) {
+                  c.commit_put(self.bridge.transport(async_ws_writes=true), batch)
+                }
+              },
+            )
+          }
+          true
+        }
+        station_connects::CommaStep::TaskRead(req) => {
+          match self.on_comma_task_read {
+            Some(cb) => {
+              cb(connect_id, req, fn(res : Result[base_codec::Json, String]) -> Unit {
+                if !self.is_connect_running(connect_id) {
+                  return
+                }
+                let wtr = self.bridge.transport(async_ws_writes=true)
+                match res {
+                  Ok(ans) => c.respond_result(wtr, req.req_id, ans)
+                  Err(err) => c.respond_error(wtr, req.req_id, err)
+                }
+              })
+            }
+            None => c.respond_error(tr, req.req_id, "task.read is not something this station does in this workspace")
+          }
+          true
+        }
+        station_connects::CommaStep::TaskSay(req) => {
+          if self.read_only_handover {
+            c.respond_error(tr, req.req_id, "the previous station is still handing over; retry the write")
+            return true
+          }
+          match self.on_comma_task_say {
+            Some(cb) => {
+              cb(connect_id, req, fn(res : Result[base_codec::Json, String]) -> Unit {
+                if !self.is_connect_running(connect_id) {
+                  return
+                }
+                let wtr = self.bridge.transport(async_ws_writes=true)
+                match res {
+                  Ok(ans) => c.respond_result(wtr, req.req_id, ans)
+                  Err(err) => c.respond_error(wtr, req.req_id, err)
+                }
+              })
+            }
+            None => c.respond_error(tr, req.req_id, "task.say is not something this station does in this workspace")
+          }
+          true
+        }
+        station_connects::CommaStep::TaskReadFile(req) => {
+          match self.on_comma_read_file_async {
+            Some(cb) => {
+              cb(connect_id, req, fn(res : Result[base_codec::Json, String]) -> Unit {
+                if !self.is_connect_running(connect_id) {
+                  return
+                }
+                let wtr = self.bridge.transport(async_ws_writes=true)
+                match res {
+                  Ok(ans) => c.respond_read_file(wtr, req.req_id, ans)
+                  Err(err) => c.respond_error(wtr, req.req_id, err)
+                }
+              })
+            }
+            None => match self.on_comma_read_file {
+              Some(cb) => match cb(connect_id, req) {
+                Ok(res) => c.respond_read_file(tr, req.req_id, res)
+                Err(err) => c.respond_error(tr, req.req_id, err)
+              }
+              None => c.respond_error(tr, req.req_id, "task.read_file is not something this station does in this workspace")
+            }
+          }
+          true
+        }
+        station_connects::CommaStep::CmftDispatch(req) => {
+          if self.read_only_handover {
+            c.respond_result(
+              tr,
+              req.req_id,
+              base_codec::json_obj([
+                ("ok", base_codec::json_bool(false)),
+                ("error", base_codec::json_str("the previous station is still handing over; retry the write")),
+              ]),
+            )
+            return true
+          }
+          match self.on_comma_cmft_dispatch {
+            Some(cb) => {
+              cb(connect_id, req, fn(res : Result[base_codec::Json, String]) -> Unit {
+                if !self.is_connect_running(connect_id) {
+                  return
+                }
+                let wtr = self.bridge.transport(async_ws_writes=true)
+                match res {
+                  Ok(ans) => c.respond_result(wtr, req.req_id, ans)
+                  Err(err) => c.respond_result(
+                    wtr,
+                    req.req_id,
+                    base_codec::json_obj([
+                      ("ok", base_codec::json_bool(false)),
+                      ("error", base_codec::json_str(err)),
+                    ]),
+                  )
+                }
+              })
+            }
+            None => c.respond_result(
+              tr,
+              req.req_id,
+              base_codec::json_obj([
+                ("ok", base_codec::json_bool(false)),
+                ("error", base_codec::json_str("cmft.dispatch is not enabled on this station")),
+              ]),
+            )
+          }
+          true
+        }
+        station_connects::CommaStep::Response(req_id, res) => {
+          let k = connect_id + "\u{0000}" + req_id
+          if self.comma_inflight_asks.contains(k) {
+            self.comma_inflight_asks.remove(k)
+            self.comma_ask_results.set(k, Ok(res))
+          }
+          match self.comma_index_asks.get(k) {
+            Some(method) => {
+              self.comma_index_asks.remove(k)
+              match self.on_comma_index_reply {
+                Some(cb) => cb(connect_id, method, Ok(res))
+                None => ()
+              }
+            }
             None => ()
           }
+          true
         }
-        true
-      }
-      station_connects::CommaStep::TaskPut(batch) => {
-        if !self.is_connect_running(connect_id) {
-          return true
-        }
-        let n = batch.events.length()
-        if n == 0 {
-          c.commit_put(tr, batch)
-          return true
-        }
-        let remaining : Array[Int] = [n]
-        let all_ok : Array[Bool] = [true]
-        for i in 0..<n {
-          let settled : Array[Bool] = [false]
-          if !self.is_connect_running(connect_id) {
-            all_ok[0] = false
-            remaining[0] = remaining[0] - 1
-            continue
+        station_connects::CommaStep::ErrorResponse(req_id, err) => {
+          let k = connect_id + "\u{0000}" + req_id
+          if self.comma_inflight_asks.contains(k) {
+            self.comma_inflight_asks.remove(k)
+            self.comma_ask_results.set(k, Err(err))
           }
-          (self.callbacks.on_event)(
-            connect_id,
-            station_connects::ConnectPlatform::Comma,
-            batch.events[i],
-            fn(ok : Bool) -> Unit {
-              if settled[0] {
-                return
+          match self.comma_index_asks.get(k) {
+            Some(method) => {
+              self.comma_index_asks.remove(k)
+              match self.on_comma_index_reply {
+                Some(cb) => cb(connect_id, method, Err(err))
+                None => ()
               }
-              settled[0] = true
-              if !ok {
-                all_ok[0] = false
-              }
-              remaining[0] = remaining[0] - 1
-              if remaining[0] == 0 && all_ok[0] && self.is_connect_running(connect_id) {
-                c.commit_put(self.bridge.transport(async_ws_writes=true), batch)
-              }
-            },
-          )
-        }
-        true
-      }
-      station_connects::CommaStep::TaskRead(req) => {
-        match self.on_comma_task_read {
-          Some(cb) => {
-            cb(connect_id, req, fn(res : Result[base_codec::Json, String]) -> Unit {
-              if !self.is_connect_running(connect_id) {
-                return
-              }
-              let wtr = self.bridge.transport(async_ws_writes=true)
-              match res {
-                Ok(ans) => c.respond_result(wtr, req.req_id, ans)
-                Err(err) => c.respond_error(wtr, req.req_id, err)
-              }
-            })
-          }
-          None => c.respond_error(tr, req.req_id, "task.read is not something this station does in this workspace")
-        }
-        true
-      }
-      station_connects::CommaStep::TaskSay(req) => {
-        if self.read_only_handover {
-          c.respond_error(tr, req.req_id, "the previous station is still handing over; retry the write")
-          return true
-        }
-        match self.on_comma_task_say {
-          Some(cb) => {
-            cb(connect_id, req, fn(res : Result[base_codec::Json, String]) -> Unit {
-              if !self.is_connect_running(connect_id) {
-                return
-              }
-              let wtr = self.bridge.transport(async_ws_writes=true)
-              match res {
-                Ok(ans) => c.respond_result(wtr, req.req_id, ans)
-                Err(err) => c.respond_error(wtr, req.req_id, err)
-              }
-            })
-          }
-          None => c.respond_error(tr, req.req_id, "task.say is not something this station does in this workspace")
-        }
-        true
-      }
-      station_connects::CommaStep::TaskReadFile(req) => {
-        match self.on_comma_read_file_async {
-          Some(cb) => {
-            cb(connect_id, req, fn(res : Result[base_codec::Json, String]) -> Unit {
-              if !self.is_connect_running(connect_id) {
-                return
-              }
-              let wtr = self.bridge.transport(async_ws_writes=true)
-              match res {
-                Ok(ans) => c.respond_read_file(wtr, req.req_id, ans)
-                Err(err) => c.respond_error(wtr, req.req_id, err)
-              }
-            })
-          }
-          None => match self.on_comma_read_file {
-            Some(cb) => match cb(connect_id, req) {
-              Ok(res) => c.respond_read_file(tr, req.req_id, res)
-              Err(err) => c.respond_error(tr, req.req_id, err)
             }
-            None => c.respond_error(tr, req.req_id, "task.read_file is not something this station does in this workspace")
+            None => ()
           }
+          true
         }
-        true
-      }
-      station_connects::CommaStep::Response(req_id, res) => {
-        let k = connect_id + "\u{0000}" + req_id
-        if self.comma_inflight_asks.contains(k) {
-          self.comma_inflight_asks.remove(k)
-          self.comma_ask_results.set(k, Ok(res))
-        }
-        match self.comma_index_asks.get(k) {
-          Some(method) => {
-            self.comma_index_asks.remove(k)
-            match self.on_comma_index_reply {
-              Some(cb) => cb(connect_id, method, Ok(res))
-              None => ()
-            }
+        station_connects::CommaStep::Closed(reason_opt) => {
+          let reason = reason_opt.unwrap_or("closed")
+          self.running_connects.remove(connect_id)
+          self.fail_comma_inflight_asks(connect_id, "Comma disconnected: " + reason)
+          self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(reason))
+          if !self.stopped {
+            (self.callbacks.on_disconnect)(connect_id, reason)
           }
-          None => ()
+          false
         }
-        true
+        _ => true
       }
-      station_connects::CommaStep::ErrorResponse(req_id, err) => {
-        let k = connect_id + "\u{0000}" + req_id
-        if self.comma_inflight_asks.contains(k) {
-          self.comma_inflight_asks.remove(k)
-          self.comma_ask_results.set(k, Err(err))
-        }
-        match self.comma_index_asks.get(k) {
-          Some(method) => {
-            self.comma_index_asks.remove(k)
-            match self.on_comma_index_reply {
-              Some(cb) => cb(connect_id, method, Err(err))
-              None => ()
-            }
-          }
-          None => ()
-        }
-        true
-      }
-      station_connects::CommaStep::Closed(reason_opt) => {
-        let reason = reason_opt.unwrap_or("closed")
-        self.running_connects.remove(connect_id)
-        self.fail_comma_inflight_asks(connect_id, "Comma disconnected: " + reason)
-        self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(reason))
-        if !self.stopped {
-          (self.callbacks.on_disconnect)(connect_id, reason)
-        }
-        false
-      }
-      _ => true
     }
     ConnectorEntry::Group(_) => true
   }

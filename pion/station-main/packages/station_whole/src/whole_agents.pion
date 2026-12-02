@@ -187,6 +187,7 @@ pub struct WholeAgents {
   pub managed_profiles : ManagedProfiles
   pub mut bound_to_workspace : Bool
   pub mut dynamic_tools_fn : () -> Array[station_tools::ToolDecl]
+  pub mut dynamic_tools_for_session_fn : Option[(String) -> Array[station_tools::ToolDecl]]
   pub mut managed_mcp_config_raw_fn : () -> base_codec::Json
   pub mut managed_mcp_view_fn : Option[() -> Array[base_codec::Json]]
   pub mut on_mcp_card_posted : Option[(Int64) -> Unit]
@@ -280,6 +281,7 @@ pub fn WholeAgents::new_with_deps(
     managed_profiles: ManagedProfiles::new(config.data_dir, sep=if config.data_dir.contains("\\") { "\\" } else { "/" }),
     bound_to_workspace: true,
     dynamic_tools_fn: fn() -> Array[station_tools::ToolDecl] { [] },
+    dynamic_tools_for_session_fn: None,
     managed_mcp_config_raw_fn: fn() -> base_codec::Json { base_codec::json_obj([]) },
     managed_mcp_view_fn: None,
     on_mcp_card_posted: None,
@@ -4890,7 +4892,12 @@ pub fn WholeAgents::handle_mcp_http_with_handlers_or_defer(
       }
     },
     static_tools: fn() -> Array[station_tools::ToolDecl] { self.wired_tools() },
-    dynamic_tools: fn(_session : String) -> Array[station_tools::ToolDecl] { (self.dynamic_tools_fn)() },
+    dynamic_tools: fn(session : String) -> Array[station_tools::ToolDecl] {
+      match self.dynamic_tools_for_session_fn {
+        Some(f) => f(session)
+        None => (self.dynamic_tools_fn)()
+      }
+    },
     listing_of: fn(session : String) -> Option[station_tools::Listing] {
       let rt = self.session_runtimes.get(session).unwrap_or("claude")
       station_tools::listing_for(rt, false)

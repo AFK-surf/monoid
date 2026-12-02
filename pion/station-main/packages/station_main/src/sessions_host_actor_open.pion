@@ -4,6 +4,7 @@ import "base_codec"
 import "station_common"
 import "host_shim"
 import "nodepath"
+import "station_connects"
 import "station_sessions_host"
 import "station_sys"
 
@@ -292,6 +293,11 @@ fn handle_actor_node_open(
   }
   let move_on = ctx.cloud.state is Some(_)
   let projects_on = pw_projects_on(ctx, st)
+  let channel_extra_instr : Option[String] = if station_connects::cloud_channel_thread_key(actor_key).is_some() {
+    cp_load_channel_system_instructions(sdb.db, actor_key)
+  } else {
+    None
+  }
   let instr = station_drivers::session_instructions(
     policy.cwd,
     row.cwd,
@@ -304,6 +310,7 @@ fn handle_actor_node_open(
     projects_on,
     eff_person,
     comma_memory=comma_mem_opt,
+    extra_instructions=channel_extra_instr,
   )
   if st.core.agents.token_for_session(actor_key) is None && row.token.length() > 0 {
     st.core.agents.register_adopted_token(actor_key, row.token)

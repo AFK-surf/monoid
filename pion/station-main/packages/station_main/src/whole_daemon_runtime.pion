@@ -204,16 +204,21 @@ fn WholeDaemonRuntime::start_threads(self : WholeDaemonRuntime, s : Scope) -> Un
       let db_path = st.core.store.db_path
       let data_dir = st.core.agents.config.data_dir
       let sep = st.core.agents.jobs.fs.sep
-      // Bulk worker for replica upload planning (`read_pool.serve(true, ...)`): keeps 20k-chunk
-      // manifest reads, sorting, lstat path resolution, and head encoding off the main loop.
+      // Bulk worker for replica upload planning and CMFT turn usage counting (`read_pool.serve(true, ...)`):
+      // keeps 20k-chunk manifest reads, transcript parsing, and SQLite usage writes off the main loop.
       spawn(s, fn() -> Unit {
         let worker = ReplicaBulkWorker::new(data_dir, sep)
+        let usage_worker = CmftUsageBulkWorker::new(db_path, data_dir, sep)
         read_pool.serve(true, station_pool::HostBell::new(), fn(job : station_pool::Job) -> station_pool::Done {
           match run_sessions_host_pool_bulk_job(job) {
             Some(d) => d
-            None => worker.run(job)
+            None => match usage_worker.try_run(read_opened.load(), job) {
+              Some(d) => d
+              None => worker.run(job)
+            }
           }
         })
+        usage_worker.close()
       })
       let bulk_submit = fn(
         op : String,
@@ -226,6 +231,7 @@ fn WholeDaemonRuntime::start_threads(self : WholeDaemonRuntime, s : Scope) -> Un
       let bulk_forget = fn(id : Int64) -> Unit { read_client.forget(id) }
       st.replica_runner.set_bulk_submit(bulk_submit, bulk_forget)
       st.sessions_host.set_bulk_submit(bulk_submit, bulk_forget)
+      st.control_plane.bulk_submit = Some(bulk_submit)
       if interactive <= 0 {
         return
       }
@@ -652,7 +658,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
   match self.state_opt {
     Some(st) => {
       st.core.on_tick(wall)
-      control_plane_on_tick(ctx, st, wall)
+      control_plane_on_tick(ctx, st, now, wall)
       if st.core.rig.grants.load_failed && !st.core.rig.grants.held() && now >= st.next_grants_retry_ms {
         st.next_grants_retry_ms = now + 5000L
         if st.core.try_recover_rig_grants() {

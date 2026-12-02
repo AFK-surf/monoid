@@ -638,11 +638,11 @@ fn WholeDaemonRuntime::handle_mcp_http(
                     Some(base_codec::Json::Obj(f)) => base_codec::json_obj(f)
                     _ => base_codec::json_obj([])
                   }
-                  // Support `station_tool` indirect forwarding to exposed managed MCP tools.
+                  // Support `station_tool` indirect forwarding to exposed managed MCP tools (strictly scoped to `session_key`).
                   if tname == station_tools::INDIRECT_TOOL {
                     match (base_codec::json_get(targs, "name"), base_codec::json_get(targs, "arguments")) {
                       (Some(base_codec::Json::Str(inner_name)), Some(base_codec::Json::Obj(inner_args))) => {
-                        if managed_mcp.lookup_exposed_tool(inner_name).is_some() {
+                        if managed_mcp.lookup_exposed_tool_for_session(session_key, inner_name).is_some() {
                           tname = inner_name
                           targs = base_codec::json_obj(inner_args)
                         }
@@ -650,7 +650,7 @@ fn WholeDaemonRuntime::handle_mcp_http(
                       _ => ()
                     }
                   }
-                  match managed_mcp.lookup_exposed_decl(tname) {
+                  match managed_mcp.lookup_exposed_decl_for_session(session_key, tname) {
                     Some(decl) => {
                       let coerced_args = station_tools::typed_args(targs, decl.input_schema)
                       let call_ctx = station_tools::CallContext::{
@@ -674,7 +674,11 @@ fn WholeDaemonRuntime::handle_mcp_http(
                       }
                       let prev_h = core.agents.mcp.heard(session_key)
                       core.agents.mcp.heard_by.set(session_key, prev_h + 1)
-                      match managed_mcp.start_tool_call(tname, coerced_args, req.conn_id, rpc_id_v, None, host_shim::now_ms(), None, meta=cp_meta) {
+                      match self.state_opt {
+                        Some(st) => control_plane_on_cmft_tool_call(st, session_key)
+                        None => ()
+                      }
+                      match managed_mcp.start_tool_call(tname, coerced_args, req.conn_id, rpc_id_v, None, host_shim::now_ms(), None, meta=cp_meta, session_key=Some(session_key)) {
                         Ok(_) => return station_http::HandlerAction::Defer
                         Err(err_reply) => {
                           let c_arr : Array[base_codec::Json] = []

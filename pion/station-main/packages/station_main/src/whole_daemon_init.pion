@@ -232,6 +232,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       Some(st) => comma_on_connected_sync(ctx, st, cid, now_w)
       None => {
         if !connects.read_only_handover {
+          let _ = connects.comma_send_metadata_force(cid)
+          let _ = connects.comma_rebuild_if_unread(cid)
           connects.comma_on_fresh_event(cid)
           let _ = connects.comma_on_build_result(cid, 0, false, now_w)
         }
@@ -253,6 +255,12 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   connects.set_on_comma_task_say(fn(cid : String, req : station_connects::CommaSayReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
     match self.state_opt {
       Some(st) => dispatch_comma_task_say(ctx, st, cid, req, on_done)
+      None => on_done(Err("station state not ready"))
+    }
+  })
+  connects.set_on_comma_cmft_dispatch(fn(cid : String, req : station_connects::CommaCmftDispatchReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+    match self.state_opt {
+      Some(st) => dispatch_comma_cmft_dispatch(ctx, st, cid, req, on_done)
       None => on_done(Err("station state not ready"))
     }
   })
@@ -1087,6 +1095,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
             Err(_) => ()
           }
           load_connects_from_config(ctx.cfg_raw, st.connects, st.connect_meta, home_ws)
+          control_plane_hydrate_session_mcps(ctx, st, host_shim::now_ms())
           st.managed_mcp.start(control_plane_effective_config(st.core, ctx.cfg_raw, st.control_plane), host_shim::now_ms())
           let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
           // Refresh edge status closure flag after `ReplicaOsRuntime::before_store` succeeds.

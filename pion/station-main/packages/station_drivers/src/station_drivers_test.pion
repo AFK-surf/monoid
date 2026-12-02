@@ -3566,3 +3566,33 @@ pub fn is_credit_failure(text : String) -> Bool {
   let words = split_word_tokens(lower)
   station_common::str_array_contains(words, "402") || any_contains(lower, credit_limit_phrases())
 }
+
+test "instructions: session_instructions injects extra_instructions for CMFT Router/Worker" {
+  let base_i = session_instructions(
+    "/tmp/ws",
+    None,
+    "/tmp/repos",
+    "/tmp/MEMORY.md",
+    "",
+    "",
+    "st-1",
+    false,
+    false,
+    "",
+  )
+  let with_extra = session_instructions(
+    "/tmp/ws",
+    None,
+    "/tmp/repos",
+    "/tmp/MEMORY.md",
+    "",
+    "",
+    "st-1",
+    false,
+    false,
+    "",
+    extra_instructions=Some("You are the CMFT Swarm Router for project alpha."),
+  )
+  expect(!base_i.contains("CMFT Swarm Router"), "base has no extra")
+  expect(with_extra.contains("You are the CMFT Swarm Router for project alpha."), "extra injected")
+}

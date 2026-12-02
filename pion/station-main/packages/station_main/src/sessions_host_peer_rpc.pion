@@ -50,6 +50,32 @@ pub fn WholeSessionsHostBridge::notify_session_message(
   }
 }
 
+/// Notify an existing live actor that its session configuration or system instructions changed,
+/// requesting a clean reopen (`actor_changed(..., restart=true)`) on the next turn boundary without
+/// losing any queued inbound messages.
+pub fn WholeSessionsHostBridge::notify_session_changed(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  session_key : String,
+  restart~ : Bool = true,
+) -> Bool {
+  if !self.is_active() || session_key.length() == 0 {
+    return false
+  }
+  match (self.bundle, self.actors_by_key.get(session_key)) {
+    (Some(b), Some(actor)) => {
+      let _ = b.actors.actor_changed(actor, restart, fn(res : Result[base_codec::Json, String]) -> Unit {
+        match res {
+          Err(e) => ctx.log("[sessions-host] actor_changed failed for " + session_key + ": " + e)
+          Ok(_) => ()
+        }
+      })
+      true
+    }
+    _ => false
+  }
+}
+
 /// Shared targeted delivery trigger for ALL message-landing paths (AdminApi, connects, `connect.event`,
 /// `/mcp chat_post`, `/mcp chat_create`): queries `thread_sessions WHERE thread = ?1 AND left_at IS NULL`
 /// and kicks ONLY the sessions bound to `tid`!

@@ -71,6 +71,8 @@ pub fn build_comma_capabilities_for_core(
   cfg.task_index = stats_enabled
   cfg.task_say_cas = true
   cfg.task_read_file = read_file_enabled
+  cfg.cmft_v2 = in_scope
+  cfg.session_scoped_mcp = in_scope
   cfg.owner_email = owner_email
   cfg.owner_active_at = owner_active_at
   cfg.workspace_meta = workspace_meta
