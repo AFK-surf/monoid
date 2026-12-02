@@ -38,8 +38,7 @@ apple_native_headers_key() {
     echo "macos ${MACOSX_DEPLOYMENT_TARGET:-}"
     echo "cc $(xcrun --sdk macosx clang++ --version 2>/dev/null | head -1)"
     echo "hermes $(readlink "$A/out/core/hermes" 2>/dev/null)"
-    for f in src/host/apple_collate.h src/host/electron_sealed.h src/host/core_api.h src/host/listen_api.h \
-      out/core/ghostty-vt/include/ghostty/vt.h; do
+    for f in src/host/core_api.h out/core/ghostty-vt/include/ghostty/vt.h; do
       [ ! -f "$A/$f" ] || echo "$f $(sha256_of < "$A/$f")"
     done
   } | sha256_of
@@ -222,7 +221,7 @@ if [ -n "${MBUI_NATIVE_PENDING:-}" ] && { [ $code = 0 ] || [ "$had_exe" = 1 ]; }
     native_key=$(apple_native_libs_key)
     headers_key=$(apple_native_headers_key)
     fresh_link=0
-    if [ $code = 0 ] && [ "$had_exe" = 1 ] && [ -f "$exe" ] && [ -n "${exe_before:-}" ]; then
+    if [ $code = 0 ] && [ "$had_exe" = 1 ] && [ -f "$exe" ] && [ -n "${exe_before:-}" ] && [ "${MBC_PASS_WAIT:-}" = "$MBUI_NATIVE_PENDING" ]; then
       exe_after=$(stat -f '%i:%Fm:%z' "$exe" 2>/dev/null || true)
       if [ -n "$exe_after" ] && [ "$exe_after" != "$exe_before" ] && [ -n "$headers_key" ] && [ -f "$exe.native-headers" ] && [ "$(cat "$exe.native-headers")" = "$headers_key" ]; then
         fresh_link=1
