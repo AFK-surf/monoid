@@ -138,6 +138,20 @@ pub fn ClientCore::classify_rows_changed(self : ClientCore, st : String) -> Unit
   }
 }
 
+/// A workspace let go of: what was classified on its stations let go of with it, its rows too.
+fn ClientCore::classify_drop_stations(self : ClientCore, stations : Array[String]) -> Unit {
+  let ids = self.classify_changes.keys()
+  for i in 0..<ids.length() {
+    match self.classify_changes.get(ids[i]) {
+      Some(c) => if stations.contains(c.station) {
+        self.classify_changes.remove(ids[i])
+        self.classify_row_drop(c.station, ids[i])
+      }
+      None => ()
+    }
+  }
+}
+
 /// What was classified from here, let go of with the account (its rows in the account's database as they are: the
 /// next read of the outbox lets them go).
 fn ClientCore::classify_let_go(self : ClientCore) -> Unit {

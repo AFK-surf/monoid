@@ -518,6 +518,8 @@ fn ClientCore::call_terminal_view(self : ClientCore, id : Int64, params : base_c
           state.phase = "live"
           state.message = None
           if !tell() {
+            // (ended as it opened: the stream it opened let go of with it)
+            (d.close)()
             return
           }
           let frames = TerminalFrames::new()

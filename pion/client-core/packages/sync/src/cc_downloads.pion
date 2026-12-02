@@ -728,23 +728,32 @@ fn ClientCore::download_received_part(
     cut_once[0] = true
     keep_cut(head[0], join_pieces(pieces), then)
   }
+  let handle = RangeRead::{ done: false, leave: fn() -> Unit { () } }
   let inner = read(Some(heard), fn(piece : Bytes) -> Unit { pieces.push(piece) }, fn(h : PartHead) -> Unit {
     if head.length() == 0 {
       head.push(h)
     }
   }, fn(r : Result[PartGot, FileFail]) -> Unit {
+    // (answered: whole or not, it is over, and nothing of it is kept again as it is let go of)
+    handle.done = true
     match r {
-      Ok(got) => k(Ok((got.head, join_pieces(pieces))))
+      Ok(got) => {
+        cut_once[0] = true
+        let whole = join_pieces(pieces)
+        pieces.clear()
+        k(Ok((got.head, whole)))
+      }
       Err(f) => cut(fn() -> Unit { k(Err(f)) })
     }
   })
-  RangeRead::{
-    done: inner.done,
-    leave: fn() -> Unit {
-      inner.cancel()
-      cut(fn() -> Unit { () })
-    },
+  if inner.done {
+    handle.done = true
   }
+  handle.leave = fn() -> Unit {
+    inner.cancel()
+    cut(fn() -> Unit { () })
+  }
+  handle
 }
 
 /// A chat's file from a station from before parts: whole (`wholeFile`), kept whole.

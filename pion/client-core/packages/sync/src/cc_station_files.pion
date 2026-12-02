@@ -627,7 +627,10 @@ fn ClientCore::kept_first_k(
           if type_.length() == 0 {
             type_.push(h.type_)
           }
-          out.push(h.bytes)
+          // (handed to `sink` as it is: nothing of it held for the answer)
+          if sink.is_none() {
+            out.push(h.bytes)
+          }
           let past = at + h.bytes.length().to_int64()
           match sink {
             Some(f) => f(h.bytes)
@@ -652,7 +655,9 @@ fn ClientCore::kept_first_k(
       let _ = read(at, ask, at - offset, fn(piece : Bytes) -> Unit {
         sent[0] = sent[0] + piece.length().to_int64()
         pieces.push(piece)
-        out.push(piece)
+        if sink.is_none() {
+          out.push(piece)
+        }
         match sink {
           Some(f) => f(piece)
           None => ()

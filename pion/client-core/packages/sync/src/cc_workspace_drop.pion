@@ -47,6 +47,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.md_store.clear()
   // (what is held open for the page on its stations let go of at once)
   self.open_calls_boundary()
+  self.classify_drop_stations(stations)
   self.choose.drop_workspace(ws, stations)
   self.forms.drop_workspace(ws, stations)
   self.adb_workspace_dropped(ws)

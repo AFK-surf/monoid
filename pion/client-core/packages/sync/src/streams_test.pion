@@ -241,8 +241,11 @@ test "streams: a streamed part whose workspace's authorization moves, or whose a
   let _ = dl_call(core, 5, "station.file.part", "{\"station\":\"" + DL_ST + "\",\"key\":\"k\",\"name\":\"m\",\"offset\":0,\"length\":10,\"stream\":true}")
   let _ = rt.run_ready()
   sx_must(core.open_calls.calls.length() == 1, "open")
+  let _ = sx_said(core)
   core.clear_account_scoped_runtime_state()
   sx_must(core.open_calls.calls.length() == 0 && core.open_calls.views.length() == 0, "nothing of the account left open")
+  let gone = sx_of(sx_said(core), 5)
+  sx_must(gone.length() == 1 && gone[0].0.contains("\"code\":\"auth_stale\""), "told `auth_stale` as the account went: " + gone.length().to_string())
 }
 
 test "streams: a part read with `stream` and `keep` hands what is kept first, then the station's pieces, keeping them" {
@@ -561,4 +564,101 @@ test "streams: a download's part tells how far it came as it comes; cut short, w
   let _ = rt.run_ready()
   let ready = dl_list(core, 91)
   sx_must(ready.contains("\"state\":\"ready\"") && kept.kept_bytes(DL_DRIVE_ID) == size, "ready: " + ready)
+}
+
+test "streams: a terminal view ended as its stream opens lets that stream go" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sx = SxStation::new()
+  let core = sx_core(rt, st, sx)
+  sx_terminals(core, "[{\"id\":\"t1\",\"by\":\"lin\",\"cwd\":\"/w\"}]")
+  let _ = dl_call(core, 80, "terminal.view", "{\"station\":\"" + DL_ST + "\",\"terminal\":\"t1\",\"view\":\"tv\",\"cols\":80,\"rows\":24}")
+  let _ = rt.run_ready()
+  let _ = sx_said(core)
+  // the workspace no longer the account's as the stream opens (no boundary told first)
+  let _ = core.db.run("DELETE FROM workspace WHERE id = ?", params=[base_codec::json_str(OPS_WS)])
+  let d = sx.answer_open(200, "")
+  let _ = rt.run_ready()
+  let evs = sx_of(sx_said(core), 80)
+  sx_must(evs.length() == 1 && evs[0].0.contains("auth_stale"), "ended: " + evs.length().to_string())
+  sx_must(d.closed, "the stream it opened let go of")
+}
+
+test "streams: a download's part answered whole keeps nothing more as it is let go of after" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = dl_core(rt, st, KeptSim::new(rt))
+  let cuts : Array[Int] = [0]
+  let answered : Array[Int] = [0]
+  let ks : Array[(Result[PartGot, FileFail]) -> Unit] = []
+  let takes : Array[(Bytes) -> Unit] = []
+  let saids : Array[(PartHead) -> Unit] = []
+  let read = core.download_received_part(
+    fn(_h : Option[(Int64) -> Unit], take : (Bytes) -> Unit, said : (PartHead) -> Unit, k : (Result[PartGot, FileFail]) -> Unit) -> RangeRead {
+      takes.push(take)
+      saids.push(said)
+      ks.push(k)
+      RangeRead::{ done: false, leave: fn() -> Unit { () } }
+    },
+    fn(_ : Int64) -> Unit { () },
+    fn(_ : PartHead, _ : Bytes, done : () -> Unit) -> Unit {
+      cuts[0] = cuts[0] + 1
+      done()
+    },
+    fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
+      match r {
+        Ok((_, b)) => if b.length() == 3 { answered[0] = answered[0] + 1 }
+        Err(_) => ()
+      }
+    },
+  )
+  let head = PartHead::{ type_: "text/plain", total: 3L, mtime: None }
+  (saids[0])(head)
+  (takes[0])("abc".to_bytes())
+  (ks[0])(Ok(PartGot::{ head, bytes: Bytes::new(0) }))
+  sx_must(answered[0] == 1 && read.done, "answered whole, over")
+  read.cancel()
+  sx_must(cuts[0] == 0, "nothing kept again as it is let go of")
+  // cut short, it is kept once only
+  let read2 = core.download_received_part(
+    fn(_h : Option[(Int64) -> Unit], take : (Bytes) -> Unit, said : (PartHead) -> Unit, k : (Result[PartGot, FileFail]) -> Unit) -> RangeRead {
+      takes.push(take)
+      saids.push(said)
+      ks.push(k)
+      RangeRead::{ done: false, leave: fn() -> Unit { () } }
+    },
+    fn(_ : Int64) -> Unit { () },
+    fn(_ : PartHead, _ : Bytes, done : () -> Unit) -> Unit {
+      cuts[0] = cuts[0] + 1
+      done()
+    },
+    fn(_ : Result[(PartHead, Bytes), FileFail]) -> Unit { () },
+  )
+  (saids[1])(head)
+  (takes[1])("ab".to_bytes())
+  read2.cancel()
+  read2.cancel()
+  sx_must(cuts[0] == 1, "kept once: " + cuts[0].to_string())
+}
+
+test "streams: a workspace let go of lets go of what was classified on its stations, its rows too" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = dl_core(rt, st, KeptSim::new(rt))
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  let _ = dl_call(core, 90, "chat.classify", "{\"station\":\"" + DL_ST + "\",\"thread\":3,\"tags\":[\"a\"]}")
+  let _ = rt.run_ready()
+  sx_must(core.classify_changes.length() == 1 && st.waiting() == 1, "held, asked")
+  match core.drop_workspace(OPS_WS) {
+    Ok(_) => ()
+    Err(e) => panic("drop: " + e)
+  }
+  sx_must(core.classify_changes.length() == 0, "let go of")
+  match store::list_changing_for_station(core.db, DL_ST) {
+    sql::SqlResult::Ok(rows) => sx_must(rows.length() == 0, "its rows gone")
+    sql::SqlResult::Err(_) => sx_must(false, "read")
+  }
+  st.reply(200, [], "{}".to_bytes())
+  let _ = rt.run_ready()
+  sx_must(core.classify_changes.length() == 0, "its answer after takes nothing back")
 }
