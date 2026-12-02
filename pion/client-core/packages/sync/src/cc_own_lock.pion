@@ -35,12 +35,35 @@ struct OwnLock {
 fn ClientCore::own_lock_known(self : ClientCore, ws : String) -> Bool {
   // (a record that cannot be read whole, or holds a root with no chain checked, is not known: it holds the begin back)
   match self.lock_record_state(ws) {
-    LockRecordState::Held | LockRecordState::None => true
+    LockRecordState::Held => true
+    // (none known, but a station said a head since that is not held here: nothing decided till its chain comes)
+    LockRecordState::None => !self.lock_head_unheld(ws)
     LockRecordState::Absent => match self.lock_writes.reads.get(ws) {
-      Some(p) => p.known
+      Some(p) => p.known && !self.lock_head_unheld(ws)
       None => false
     }
     LockRecordState::Undecided => false
+  }
+}
+
+/// Whether a station of `ws` said a head this run while no lock is held here (`LockReadPart.heads`): one whose chain
+/// did not come whole, the one judgement of a lock not decided by its record.
+fn ClientCore::lock_head_unheld(self : ClientCore, ws : String) -> Bool {
+  if self.held_lock_state(ws).is_some() {
+    return false
+  }
+  match self.lock_writes.reads.get(ws) {
+    Some(part) => {
+      let ks = part.heads.keys()
+      for i in 0..<ks.length() {
+        match part.heads.get(ks[i]) {
+          Some(Some(_)) => return true
+          _ => ()
+        }
+      }
+      false
+    }
+    None => false
   }
 }
 
@@ -647,23 +670,21 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
     (Some((None, g)), Some(m)) => if personal_entry_sig_key(g) == Some(m) { Some(g) } else { None }
     _ => None
   }
-  // (the seed a quiet begin of this run kept for the key: taken for this try, given back below where it is kept again)
-  let take_fresh = fn(key : String) -> Option[Int] {
-    match st.fresh_seed {
-      Some((kk, h)) => {
-        st.fresh_seed = None
-        if kk == key { Some(h) } else {
-          (host.release)(h)
-          None
-        }
-      }
-      None => None
-    }
-  }
-  let landed = fn(key : String, handle : Option[Int], r : Result[Unit, protocol::CoreError]) -> Unit {
+  // (what landed: the seed is taken out of its one owner only now, as it still holds it for this key; one let go of
+  // meanwhile, by a key given out or the lock forgotten, is none, never brought back)
+  let landed = fn(key : String, r : Result[Unit, protocol::CoreError]) -> Unit {
     match r {
       Ok(_) => {
         (host.keep_fresh)(key)
+        let handle = match st.fresh_seed {
+          Some((kk, h)) => if kk == key {
+            st.fresh_seed = None
+            Some(h)
+          } else {
+            None
+          }
+          None => None
+        }
         match handle {
           Some(h) =>
           self.personal_add_approved_k(fence, h, fn() -> Unit {
@@ -674,11 +695,6 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
         }
       }
       Err(e) => {
-        // (a genesis signed by it kept, which may land yet: the seed kept in hand for a retry; else the key forgotten)
-        let pending = match st.cloud_genesis {
-          Some((_, g)) => personal_entry_sig_key(g) == Some(key)
-          None => false
-        }
         let end = fn() -> Unit {
           if e.code == "personal_begun" {
             k(Ok(false))
@@ -686,24 +702,18 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
             k(Err(e))
           }
         }
+        // (a genesis signed by it kept, which may land yet: the seed stays where it is, if it still is; else the key
+        // forgotten, its seed let go of)
+        let pending = match st.cloud_genesis {
+          Some((_, g)) => personal_entry_sig_key(g) == Some(key)
+          None => false
+        }
         if pending {
-          match handle {
-            Some(h) => if self.personal_fence_broken(fence).is_none() {
-              match st.fresh_seed {
-                Some((_, old)) => (host.release)(old)
-                None => ()
-              }
-              st.fresh_seed = Some((key, h))
-            } else {
-              (host.release)(h)
-            }
-            None => ()
-          }
           end()
           return
         }
-        match handle {
-          Some(h) => (host.release)(h)
+        match st.fresh_seed {
+          Some((kk, _)) => if kk == key { self.personal_drop_fresh_seed() }
           None => ()
         }
         (host.forget_fresh)(key, fn(_ : Bool) -> Unit { end() })
@@ -716,8 +726,7 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
         Some(b) => codec_to_form(b)
         None => form::Json::Null
       }
-      let handle = take_fresh(m)
-      self.personal_begin_here_k(fence, -1, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { landed(m, handle, r) }, decided_on=Some(decided))
+      self.personal_begin_here_k(fence, -1, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { landed(m, r) }, decided_on=Some(decided))
       return
     }
     _ => ()
@@ -739,6 +748,9 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
       (host.forget_fresh)(key, fn(_ : Bool) -> Unit { k(Ok(false)) })
       return
     }
+    // (the seed in hand put with its one owner at once, before anything is asked: whatever lets it go meanwhile does)
+    self.personal_drop_fresh_seed()
+    st.fresh_seed = Some((key, handle))
     let with_signer = fn() -> Unit {
       let device : Array[(String, form::Json)] = [
         ("key", form::Json::Str(key)),
@@ -750,7 +762,7 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
         None => ()
       }
       let body = form::Json::Obj([("sub", form::Json::Str(fence.sub)), ("device", form::Json::Obj(device))])
-      self.personal_begin_here_k(fence, handle, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { landed(key, Some(handle), r) }, decided_on=Some(decided))
+      self.personal_begin_here_k(fence, handle, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { landed(key, r) }, decided_on=Some(decided))
     }
     match self.personal_sign_key() {
       Some(_) => with_signer()

@@ -150,6 +150,9 @@ struct PersonWrite {
   waiting : Array[(Bool) -> Unit]
   // the latest is the lock let go of (`forget`), written as none: a disk read after it never pins what it kept again
   mut deleting : Bool
+  // the latest is a first pin taken back where its write fails (`personal_pin_k`): not written again then, whichever
+  // account is mounted as it fails, nothing of it left to be put back
+  mut drop_on_fail : Bool
 }
 
 /// What a lock write was asked under: the account (`epoch`, `sub`) and the workspace's authorization as it stood

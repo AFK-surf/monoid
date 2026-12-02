@@ -124,7 +124,7 @@ fn ClientCore::keep_person_lock_pinned(self : ClientCore, sub : String) -> Unit 
 
 /// The same, `k` told whether what is pinned now (or one pinned after it) was written: the one way the chain pinned
 /// reaches the disk, a chain let go of (`forget`, none pinned) written as none.
-fn ClientCore::keep_person_lock_pinned_k(self : ClientCore, sub : String, k : (Bool) -> Unit) -> Unit {
+fn ClientCore::keep_person_lock_pinned_k(self : ClientCore, sub : String, k : (Bool) -> Unit, drop_on_fail : Bool = false) -> Unit {
   if sub.length() == 0 || self.lock_writes.on_person_lock_pinned.is_none() {
     k(false)
     return
@@ -132,7 +132,7 @@ fn ClientCore::keep_person_lock_pinned_k(self : ClientCore, sub : String, k : (B
   let w = match self.lock_writes.person_writes.get(sub) {
     Some(x) => x
     None => {
-      let x = PersonWrite::{ latest: [], writing: false, again: false, kept: true, waiting: [], deleting: false }
+      let x = PersonWrite::{ latest: [], writing: false, again: false, kept: true, waiting: [], deleting: false, drop_on_fail: false }
       self.lock_writes.person_writes.set(sub, x)
       x
     }
@@ -145,6 +145,7 @@ fn ClientCore::keep_person_lock_pinned_k(self : ClientCore, sub : String, k : (B
   w.latest = snap
   // (none pinned: the lock let go of, `forget`, is the latest word, written as none and never taken back by the disk)
   w.deleting = snap.length() == 0
+  w.drop_on_fail = drop_on_fail
   w.kept = false
   w.waiting.push(k)
   if w.writing {
@@ -174,6 +175,14 @@ fn ClientCore::write_person_lock(self : ClientCore, sub : String, w : PersonWrit
       return
     }
     w.kept = ok
+    // (a first pin whose write failed: let go of here, its own, so neither a word of the cloud's nor a mount writes or
+    // pins it again)
+    if !ok && w.drop_on_fail {
+      w.latest = []
+      w.deleting = false
+      w.kept = true
+      w.drop_on_fail = false
+    }
     for i in 0..<told.length() {
       (told[i])(ok)
     }

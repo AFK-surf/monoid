@@ -340,24 +340,16 @@ fn ClientCore::apply_lock_chain_for_workspace(
       let made = self.moved_made_of(target_ws, v.chain.entries, now_secs, kept=kept)
       let eff_opt : Option[views::EffectiveLockState] = made.eff
       // (where the state in force is a moved one, now or before, what the TypeScript core keeps of its safe mode beside
-      // it let go of first, so that core makes it again of the lock held: where that cannot be done, nothing is held)
+      // it let go of in the same transaction as the chain, so that core makes it again of the lock held: where that
+      // cannot be written, nothing is held, `lockSafe` as it was)
       let moved_now = match eff_opt { Some(e) => e.moved; None => false }
       let moved_before = match cur_effective { Some(e) => e.moved; None => false }
-      if moved_now || moved_before {
-        match self.forget_lock_safe(target_ws) {
-          Ok(_) => ()
-          Err(msg) => {
-            tell_rejected(msg)
-            return Err(msg)
-          }
-        }
-      }
 
       // Persist to SQLite FIRST before mutating in-memory lock state, digests, or bumping authGen/vaultGen.
       // If SQLite fails, memory stays at the prior committed state so retrying the same head succeeds cleanly.
       // (a root put in place of another: what the TypeScript core keeps of the old one's safe mode let go of in the same
       // transaction, made again by it of the new, `keepSafe`; neither written where the other is not)
-      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen, cloud_only=next_cloud_only, drop_safe=swapping, kept=kept) {
+      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen, cloud_only=next_cloud_only, drop_safe=swapping || moved_now || moved_before, kept=kept) {
         Ok(_) => ()
         Err(msg) => return Err(msg)
       }

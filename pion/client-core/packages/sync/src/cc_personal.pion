@@ -906,18 +906,6 @@ fn ClientCore::personal_pin_k(
       self.person_lock_entries = was
       self.person_lock_aside = had
       self.refresh_all_moved_effective()
-      // (a first pin taken back: nothing of it left to be written again, by a later word of the cloud's or as the
-      // account is mounted again, `person_writes`)
-      if was.length() == 0 {
-        match self.lock_writes.person_writes.get(sub) {
-          Some(w) => if !w.writing {
-            w.latest = []
-            w.deleting = false
-            w.kept = true
-          }
-          None => ()
-        }
-      }
       // (the standing it made told again, as it was before)
       self.wake_paused_stations_on_lock_change("")
       self.pair_told(false, true)
@@ -932,7 +920,8 @@ fn ClientCore::personal_pin_k(
       }
       None => ()
     }
-    self.keep_person_lock_pinned_k(sub, fn(ok : Bool) -> Unit {
+    // (a first pin's write that fails is let go of by the write itself, `drop_on_fail`)
+    self.keep_person_lock_pinned_k(sub, drop_on_fail=rollback && was.length() == 0, fn(ok : Bool) -> Unit {
       match self.personal_fence_broken(fence) {
         Some(e) => {
           k(Err(e))
@@ -991,14 +980,21 @@ fn ClientCore::personal_make_k(self : ClientCore, reason : Option[String], k : (
       return
     }
   }
-  match self.lock_writes.personal.fresh_seed {
-    Some((_, h)) => {
+  self.personal_drop_fresh_seed()
+  (host.make)(reason, k)
+}
+
+/// The seed a quiet begin keeps in hand for its key (`#freshSeed`) let go of: its one owner, `PersonalState.fresh_seed`;
+/// nothing else holds it, so a key given out, a lock forgotten or the account gone leave no handle on its way.
+fn ClientCore::personal_drop_fresh_seed(self : ClientCore) -> Unit {
+  match (self.lock_writes.personal.fresh_seed, self.lock_writes.personal_host) {
+    (Some((_, h)), Some(host)) => {
       self.lock_writes.personal.fresh_seed = None
       (host.release)(h)
     }
-    None => ()
+    (Some(_), None) => self.lock_writes.personal.fresh_seed = None
+    _ => ()
   }
-  (host.make)(reason, k)
 }
 
 /// The genesis kept as not known taken let go of for the act `fence` (`#clearPendingGenesis`): nothing for an

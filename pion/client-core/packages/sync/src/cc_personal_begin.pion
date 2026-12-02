@@ -648,6 +648,8 @@ fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reaso
     self.refresh_all_moved_effective()
     st.pins += 1
     st.cloud_genesis = None
+    // (the seed a quiet begin kept for that genesis let go of with it)
+    self.personal_drop_fresh_seed()
     st.cloud_seen = []
     self.wake_paused_stations_on_lock_change("")
     self.keep_person_lock_pinned_k(sub, fn(ok : Bool) -> Unit {

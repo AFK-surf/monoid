@@ -57,9 +57,9 @@ fn am_fixture() -> AmFixture {
 }
 
 /// A core of alice's holding the old root, her own log pinned, its station `st` serving the new root's making.
-fn am_world(rt : effect::Runtime, name : String, fx : AmFixture, st : MvStation) -> ClientCore {
+fn am_world(rt : effect::Runtime, name : String, fx : AmFixture, st : MvStation, db : Option[sql::Sql] = None) -> ClientCore {
   let k = lw_keys()
-  let core = mv_core(rt, mv_db(rt, name), k, st, mv_st(), [fx.old])
+  let core = mv_core(rt, match db { Some(d) => d; None => mv_db(rt, name) }, k, st, mv_st(), [fx.old])
   let h = PlHost::new(lw_seed(501))
   h.id = Some(ed25519_key_id(lw_seed(501)))
   core.set_personal_host(h.host())
@@ -214,4 +214,28 @@ test "adopt moved: the heads said beside the root are taken only where each is 6
   am_must(adopt_moved_roots_of(Some(base_codec::json_obj([("movedRoots", base_codec::json_obj([("ab", base_codec::json_str(am_rep("cd")))]))]))).is_none(), "a short genesis: nothing")
   am_must(adopt_moved_roots_of(Some(base_codec::json_obj([("movedRoots", base_codec::json_arr([]))]))).is_none(), "not an object: nothing")
   am_must(adopt_moved_roots_of(Some(base_codec::json_obj([("movedRoots", base_codec::json_obj([(am_rep("ab"), base_codec::json_int(1))]))]))).is_none(), "not a hash: nothing")
+}
+
+test "adopt moved r4: a root swapped in whose write fails leaves the chain, its logs, bodies and safe mode as they were" {
+  let rt = effect::Runtime::new()
+  let fx = am_fixture()
+  let st = MvStation::new(rt)
+  let (sim, db) = r2_sim_db(rt, "am-r4-tx")
+  let core = am_world(rt, "am-r4-tx", fx, st, db=Some(db))
+  match store::put_workspace_pref(core.db, LW_WS, "lockSafe", "{\"x\":1}") { _ => () }
+  match store::put_workspace_pref(core.db, LW_WS, "lockLogs", "{\"logs\":[]}") { _ => () }
+  match store::put_workspace_pref(core.db, LW_WS, "lockBodies", "{\"bodies\":[]}") { _ => () }
+  let lock_before = mv_pref(core, "lock")
+  // (the bodies' write refused inside the transaction)
+  sim.fail_pref_key = "lockBodies"
+  let old_h = lw_hash(fx.old)
+  let kept = MovedKept::{ logs: [], bodies: [fx.open] }
+  match core.apply_lock_chain_for_workspace(LW_WS, fx.chain, lw_hash(fx.chain[0]), from_station=true, swap_from=Some((old_h, old_h)), kept=Some(kept)) {
+    Ok(_) => panic("swapped though its write failed")
+    Err(_) => ()
+  }
+  sim.fail_pref_key = ""
+  am_must(mv_pref(core, "lock") == lock_before, "the chain as it was")
+  am_must(mv_pref(core, "lockSafe") == "{\"x\":1}", "safe mode as it was: " + mv_pref(core, "lockSafe"))
+  am_must(mv_pref(core, "lockLogs") == "{\"logs\":[]}" && mv_pref(core, "lockBodies") == "{\"bodies\":[]}", "logs and bodies as they were")
 }
