@@ -161,7 +161,11 @@ fn ClientCore::station_moved_k(self : ClientCore, ws : String, station : String,
       Ok(v) => {
         // (brought the chain as it moved, as a station keeping no lock is; refused or not reached, as it is next read)
         let rf = self.lock_read_fence(ws)
-        self.lock_bring_moved(rf, fn() -> Bool { self.lock_read_stands(rf) }, [LockServed::{
+        let ends = self.lock_read_part(ws).ends
+        let held_g = self.held_genesis_of(ws)
+        // (the one `may_carry` a read's carry goes by: what it was asked under, no lock ended since, the root held still)
+        let may_carry = fn() -> Bool { self.lock_read_stands(rf) && self.lock_read_part(ws).ends == ends && self.held_genesis_of(ws) == held_g }
+        self.lock_bring_moved(rf, may_carry, [LockServed::{
           id: station,
           head: None,
           entries: Some([]),

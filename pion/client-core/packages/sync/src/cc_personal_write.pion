@@ -605,8 +605,9 @@ fn ClientCore::personal_commit_k(
   })
 }
 
-/// The end of a signing on the person's lock: done, or failed with whether its answer was lost (`uncertain`: it may have
-/// been taken, so what was kept for it stays), carried whole through every signing again.
+/// The end of a signing on the person's lock: done, or failed with whether its entry may stand (`uncertain`: its answer
+/// lost, or the cloud took it and what failed came after, so what was kept for it stays), carried whole through every
+/// signing again.
 enum PersonalSignOut {
   Done
   Failed(protocol::CoreError, Bool)
@@ -778,9 +779,15 @@ fn ClientCore::personal_sign_here_out_k(
     None => ()
   }
   self.personal_commit_k(fence, chain, [e], once, stands=stands_now, fn(out : PersonalCommit) -> Unit {
+    // (what the cloud took, or may have, keeps what was kept for it whatever ends the act after)
+    let taken = match out {
+      PersonalCommit::Committed => true
+      PersonalCommit::Failed(_, u) => u
+      PersonalCommit::Conflict(_) => false
+    }
     match self.personal_fence_broken(fence) {
       Some(err) => {
-        k(PersonalSignOut::Failed(err, false))
+        k(PersonalSignOut::Failed(err, taken))
         return
       }
       None => ()
@@ -801,22 +808,30 @@ fn ClientCore::personal_sign_here_out_k(
         }
         k(r)
       }, stands=stands_now)
-      PersonalCommit::Committed =>
-      self.personal_landed_k(fence, handle, e, chain, once, tries, fn(r : PersonalSignOut) -> Unit {
-        match r {
-          PersonalSignOut::Failed(_, _) => k(r)
-          PersonalSignOut::Done =>
-          match said_ws {
-            // (its body brought to its workspace's stations alone, the chain to the person's)
-            Some((ws, b, _)) => if personal_stands(stands_now) {
-              self.bring_said_k(fence, ws, self.personal_pinned(), [b], fn(x : Result[Unit, protocol::CoreError]) -> Unit { k(personal_sign_out_of(x)) }, stands=stands_now)
-            } else {
-              k(PersonalSignOut::Failed(self.gate_err(), false))
-            }
-            None => self.personal_fast_path_k(fence, self.personal_pinned(), fn(x : Result[Unit, protocol::CoreError]) -> Unit { k(personal_sign_out_of(x)) })
+      PersonalCommit::Committed => {
+        // (taken by the cloud: any failure after it is told as one whose entry may stand, what was kept for it kept)
+        let kept = fn(x : PersonalSignOut) -> Unit {
+          match x {
+            PersonalSignOut::Failed(err, _) => k(PersonalSignOut::Failed(err, true))
+            PersonalSignOut::Done => k(x)
           }
         }
-      }, stands=stands_now)
+        self.personal_landed_k(fence, handle, e, chain, once, tries, fn(r : PersonalSignOut) -> Unit {
+          match r {
+            PersonalSignOut::Failed(_, _) => kept(r)
+            PersonalSignOut::Done =>
+            match said_ws {
+              // (its body brought to its workspace's stations alone, the chain to the person's)
+              Some((ws, b, _)) => if personal_stands(stands_now) {
+                self.bring_said_k(fence, ws, self.personal_pinned(), [b], fn(x : Result[Unit, protocol::CoreError]) -> Unit { kept(personal_sign_out_of(x)) }, stands=stands_now)
+              } else {
+                kept(PersonalSignOut::Failed(self.gate_err(), false))
+              }
+              None => self.personal_fast_path_k(fence, self.personal_pinned(), fn(x : Result[Unit, protocol::CoreError]) -> Unit { kept(personal_sign_out_of(x)) })
+            }
+          }
+        }, stands=stands_now)
+      }
     }
   })
 }

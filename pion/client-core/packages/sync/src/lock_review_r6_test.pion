@@ -142,3 +142,124 @@ test "review r6: a web page's id two members share: this person's own renewed an
   let _ = w.call(2, "lock.removeDevice", "\"device\":\"" + web_id + "\"")
   r6_must(w.cloud.asked.length() == 2 && w.cloud.asked[1].3.contains("web.remove"), "taken off on her own log: " + lw_err(w.frame(2)))
 }
+
+test "review r6: a body made anew signed again after a conflict, taken by the cloud and then refused by its station, stays kept" {
+  let (w, again, cloud, person) = r5_fresh("r6-fresh-pin-fails")
+  r4_sign_again(again)
+  let first = pl_last_post(cloud)
+  let h1 = match st_text_of(form::json_field(Some(first[0]), "body"), "h") {
+    Some(h) => h
+    None => panic("no h")
+  }
+  let x3 = lw_person_add(lw_keys().a1_sign, "u-alice", person.length(), lw_hash(person[person.length() - 1]), lw_seed(251))
+  let theirs = person.copy()
+  theirs.push(x3)
+  cloud.reply(409, lw_conflict("lock_conflict", theirs))
+  r6_must(cloud.asked.length() == 2, "signed again after theirs")
+  // (the cloud takes it; its workspace's station then refuses its body: a failure after the cloud took it)
+  w.st1.routes.set("POST /lock/person", (409, "{\"error\":\"lock_refused\"}"))
+  cloud.reply(200, base_codec::json_obj([]))
+  w.rt.advance(LOCK_ASKED_MS)
+  let mut found = false
+  match again.moved_bodies_held(LW_WS) {
+    Ok(bs) => {
+      for i in 0..<bs.length() {
+        if st_body_hash(bs[i]) == Some(h1) {
+          found = true
+        }
+      }
+    }
+    Err(e) => panic(e)
+  }
+  r6_must(found, "the body the cloud's entry commits to kept")
+}
+
+test "review r6: a wait of the view's read from before its workspace was let go of and joined again never ends the next one's" {
+  let (w, chain, _) = r5_plain("r6-limited-rejoin")
+  let g = chain[0]
+  let e1 = r5_next(g)
+  w.st1.routes.set("GET /lock?after=0", (503, "{}"))
+  w.st2.routes.set("GET /lock?after=0", (503, "{}"))
+  w.st1.routes.set("GET /lock?after=-1", (503, "{}"))
+  w.st2.routes.set("GET /lock?after=-1", (503, "{}"))
+  r4_put_view(w, r4_view_saying(1, lw_hash(e1), lw_hash(g)))
+  w.core.read_lock_said(LW_WS, lw_hash(e1))
+  let _ = w.rt.run_ready()
+  r6_must(w.asked("GET") == 1, "the cloud read")
+  w.cloud.reply(429, base_codec::json_obj([("error", base_codec::json_str("rate_limited"))]))
+  // (half the wait on: the workspace let go of and joined again, read again, asked to wait again)
+  w.rt.advance(LOCK_SAID_LIMITED_MS / 2)
+  let _ = w.core.membership.bump_workspace_purge_gen(LW_WS)
+  w.core.purge_workspace_memory(LW_WS, [mv_st(), mv_st2()])
+  w.core.read_lock_said(LW_WS, lw_hash(e1))
+  let _ = w.rt.run_ready()
+  r6_must(w.asked("GET") == 2, "read again as joined again: " + w.asked("GET").to_string())
+  w.cloud.reply(429, base_codec::json_obj([("error", base_codec::json_str("rate_limited"))]))
+  // (the first wait ends, for a workspace let go of: nothing; the second's still runs)
+  w.rt.advance(LOCK_SAID_LIMITED_MS / 2 + 1)
+  let _ = w.rt.run_ready()
+  r6_must(w.asked("GET") == 2, "nothing for the one let go of")
+  w.rt.advance(LOCK_SAID_LIMITED_MS / 2)
+  let _ = w.rt.run_ready()
+  r6_must(w.asked("GET") == 3, "the second wait reads again: " + w.asked("GET").to_string())
+}
+
+test "review r6: the cloud asking to wait is the read's failure over the stations' own, else theirs" {
+  r6_must(lock_read_merged_err(Some("not read whole"), Some("rate_limited")) == Some("rate_limited"), "the wait first")
+  r6_must(lock_read_merged_err(Some("not read whole"), Some("storage")) == Some("not read whole"), "the stations' else")
+  r6_must(lock_read_merged_err(Some("not read whole"), None) == Some("not read whole"), "the stations' alone")
+  r6_must(lock_read_merged_err(None, Some("storage")) == Some("storage"), "the cloud's alone")
+  r6_must(lock_read_merged_err(None, None).is_none(), "none")
+}
+
+test "review r6: a statement signed again that the cloud took ends, whatever fails after, as one whose entry may stand" {
+  let (w, again, cloud, _) = r5_fresh("r6-taken-after")
+  let s = again.personal_aside()[0]
+  let host = match again.lock_writes.personal_host {
+    Some(h) => h
+    None => panic("no host")
+  }
+  let out : Array[Option[PersonalSignOut]] = [None]
+  (host.unseal)("again", fn(r : Result[Int, String]) -> Unit {
+    match r {
+      Ok(handle) => again.personal_sign_here_out_k(again.personal_fence(), handle, "ws", form::Json::Null, true, 1, Some(lw_hash(s)), fn(o : PersonalSignOut) -> Unit { out[0] = Some(o) }, restate=Some(s))
+      Err(e) => panic(e)
+    }
+  })
+  let _ = w.rt.run_ready()
+  r6_must(cloud.asked.length() == 1, "signed again")
+  // (taken by the cloud; its workspace's station refuses its body after)
+  w.st1.routes.set("POST /lock/person", (409, "{\"error\":\"lock_refused\"}"))
+  cloud.reply(200, base_codec::json_obj([]))
+  w.rt.advance(LOCK_ASKED_MS)
+  match out[0] {
+    Some(PersonalSignOut::Failed(_, may_stand)) => r6_must(may_stand, "told as one whose entry may stand")
+    Some(PersonalSignOut::Done) => panic("done though its station refused")
+    None => panic("not answered")
+  }
+}
+
+test "review r6: a statement signed again whose taking by the cloud lands after its account was let go of ends as one that may stand" {
+  let (w, again, cloud, _) = r5_fresh("r6-taken-signed-out")
+  let s = again.personal_aside()[0]
+  let host = match again.lock_writes.personal_host {
+    Some(h) => h
+    None => panic("no host")
+  }
+  let out : Array[Option[PersonalSignOut]] = [None]
+  (host.unseal)("again", fn(r : Result[Int, String]) -> Unit {
+    match r {
+      Ok(handle) => again.personal_sign_here_out_k(again.personal_fence(), handle, "ws", form::Json::Null, true, 1, Some(lw_hash(s)), fn(o : PersonalSignOut) -> Unit { out[0] = Some(o) }, restate=Some(s))
+      Err(e) => panic(e)
+    }
+  })
+  let _ = w.rt.run_ready()
+  r6_must(cloud.asked.length() == 1, "signed again")
+  // (the account let go of while the cloud is asked; the cloud takes it)
+  again.account_epoch += 1L
+  cloud.reply(200, base_codec::json_obj([]))
+  match out[0] {
+    Some(PersonalSignOut::Failed(_, may_stand)) => r6_must(may_stand, "taken: told as one whose entry may stand")
+    _ => panic("not refused as signed out")
+  }
+}

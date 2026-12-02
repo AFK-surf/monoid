@@ -24,7 +24,7 @@ fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> 
       // root, never a lock ended or off)
       if self.lock_cloud_ahead(ws) {
         self.read_lock_cloud_k(f, ends, fn(cloud : LockReadOut) -> Unit {
-          k(LockReadOut::{ got: out.got, err: if out.err.is_some() { out.err } else { cloud.err }, cloud: out.cloud })
+          k(LockReadOut::{ got: out.got, err: lock_read_merged_err(out.err, cloud.err), cloud: out.cloud })
         })
       } else {
         k(out)
@@ -91,11 +91,14 @@ fn ClientCore::read_lock_said(self : ClientCore, ws : String, says : String) -> 
     // (the cloud asked to wait: read again a little later, as the view says then, one wait at a time per workspace,
     // never for an account or a workspace let go of meanwhile)
     if out.err == Some("rate_limited") && self.lock_writes.said_again.get(ws).is_none() {
-      self.lock_writes.said_again.set(ws, true)
+      // (each wait its own token: one of a workspace let go of and joined again since never ends a later one's)
+      self.lock_writes.said_seq += 1
+      let tok = self.lock_writes.said_seq
+      self.lock_writes.said_again.set(ws, tok)
       let again = self.lock_writes.said_again
       // timer: a retry after a failure (429), as `readSaid`'s `LIMITED_WAIT`
       self.rt.after_with(LOCK_SAID_LIMITED_MS, fn() -> Unit {
-        if again.get(ws).is_none() {
+        if again.get(ws) != Some(tok) {
           return
         }
         again.remove(ws)
@@ -213,4 +216,14 @@ fn ClientCore::read_lock_cloud_k(self : ClientCore, f : LockReadFence, ends : In
       }
     }
   })
+}
+
+/// The failure of a read of the stations and of the cloud after it, as one: the cloud asking to wait first (its wait
+/// is what reads again), else the stations', else the cloud's.
+fn lock_read_merged_err(stations : Option[String], cloud : Option[String]) -> Option[String] {
+  if cloud == Some("rate_limited") || stations.is_none() {
+    cloud
+  } else {
+    stations
+  }
 }
