@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { Deferred, Effect } from "effect";
 import { CoreError } from "../src/error.ts";
 import { type Entry, type Head, Signer, entryHash, next } from "../src/lock.ts";
-import { ASKED_MS, Lock, OTHERS_MS, answersOf, fold, held, pendingHeld, personalStations, read } from "../src/views/lock.ts";
+import { ASKED_MS, Lock, OTHERS_MS, answersOf, fold, held, pendingHeld, personalStations, read, readSeen } from "../src/views/lock.ts";
 import { ME, genesis, grant, rig } from "./lock-rig.ts";
 import { REREAD_WAIT_MS, hooks } from "../src/core/execute.ts";
 import { jsonResponse } from "../src/testing.ts";
@@ -187,8 +187,8 @@ test("a station the lock does not name, keeping none, read alone does not make t
   // S tells its lock moved: it alone is read.
   atS.length = 0;
   inner.stations.onEvent(`ws/${S}`, "lock", JSON.stringify({ workspace: "ws", head: null }));
-  await r.host.time.passUntil(500, () => atS.includes("GET /lock/devices"));
-  assert.ok(atS.includes("GET /lock/devices"), atS.join());
+  await r.host.time.passUntil(500, () => atS.some((a) => a.startsWith("GET /lock?")));
+  assert.ok(atS.some((a) => a.startsWith("GET /lock?")), atS.join());
   await r.host.time.pass(100);
   assert.equal(held(inner, "ws")?.head?.hash, h.head!.hash);
   assert.deepEqual(held(inner, "ws")?.entries, h.entries);
@@ -201,18 +201,23 @@ test("a station the lock does not name, keeping none, read alone does not make t
   assert.deepEqual(held(inner, "ws")?.entries, h.entries);
 });
 
-test("a station read alone tells who came to it: the devices that came to the others are kept", async () => {
+test("the devices that came are read where shown, not with a station's read of the lock: those that came to the others are kept", async () => {
   const { inner, st, run, r, atS } = await setUp(false, { unnamed: true });
   st.came.push({ sub: "s1", email: "a@x.com", device: "dd".repeat(32), base: ME, kind: "app", label: "Mac", first_seen: 900, last_seen: 1000 });
   await run(read(inner, "ws"));
   await r.host.time.pass(100);
+  // (read as they are shown or decide, views/lock.ts `readSeen`: here as this device, with no lock of its person's,
+  // would begin one, `ownLockFor`)
+  await run(readSeen(inner, "ws"));
   assert.deepEqual(held(inner, "ws")?.seen?.map((d) => d.label), ["Mac"]);
-  // S, to which none came, tells its lock moved and is read alone: the Mac that came to A is listed still.
+  // S, to which none came, tells its lock moved and is read alone: the Mac that came to A is listed still, and the
+  // devices are not read again.
   atS.length = 0;
   inner.stations.onEvent(`ws/${S}`, "lock", JSON.stringify({ workspace: "ws", head: null }));
-  await r.host.time.passUntil(500, () => atS.includes("GET /lock/devices"));
-  assert.ok(atS.includes("GET /lock/devices"), atS.join());
+  await r.host.time.passUntil(500, () => atS.some((a) => a.startsWith("GET /lock?")));
+  assert.ok(atS.some((a) => a.startsWith("GET /lock?")), atS.join());
   await r.host.time.pass(100);
+  assert.ok(!atS.includes("GET /lock/devices"), atS.join());
   assert.deepEqual(held(inner, "ws")?.seen?.map((d) => d.label), ["Mac"]);
 });
 

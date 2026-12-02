@@ -1180,7 +1180,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
               }
             }
             if (verifiedReset === null) return null;
-            return { id, head: null, entries: [], parts: false, known: [], seen: [], bodies: [], lacking: [], logs: [], reset: verifiedReset, receiptOnly: true };
+            return { id, head: null, entries: [], parts: false, known: [], bodies: [], lacking: [], logs: [], reset: verifiedReset, receiptOnly: true };
           }
           const head = classified.kind === "empty" ? null : classified.head;
           if (!p.heads.has(id) || !sameHead(p.heads.get(id)!, head)) headsMoved = true;
@@ -1209,7 +1209,6 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
           const out = entries === null ? -1 : entries.findIndex((e) => e.kind === "station.remove" && get(e.body, "key") === id);
           const shown = out > 0 ? entries!.slice(0, out) : entries;
           const named = out > 0 ? { seq: out - 1, hash: entryHash(shown![out - 1]!), genesis: head!.genesis } : head;
-          const devices = yield* ask(id, "/lock/devices");
           // What a workspace said in its people's logs is made of (`serves` `bodies`, `logs`): read where its chain moved,
           // and before that where a station keeps any body (the owner's device states the workspace before it signs
           // `moved`): the bodies first, the logs only where they hold any, so that a station with none is asked once.
@@ -1221,7 +1220,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
           const owns = handsOver(inner) && (entries ?? was?.entries ?? []).length > 0 && fold(entries ?? was!.entries).members.get(sub)?.role === "owner";
           const { bodies, lacking, logs } = yield* givenOf(inner, ws, id, { heads: serves.includes("heads"), bodies: serves.includes("bodies"), logs: serves.includes("logs"), always: moves || owns });
           const reset = head === null ? get(r.success, "reset") : null;
-          return { id, head: named, entries: shown, parts, known, seen: devices._tag === "Success" ? arr(get(devices.success, "devices")) : [], bodies, lacking, logs, reset, receiptOnly: false };
+          return { id, head: named, entries: shown, parts, known, bodies, lacking, logs, reset, receiptOnly: false };
         }),
       ),
       () => OTHERS_MS,
@@ -1420,10 +1419,6 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
       // itself.)
       return yield* readLockOf(inner, ws, lockStations(inner, ws), said);
     }
-    // The devices that came, as those read say: with what was held where not every station of the lock answered this
-    // read (one read alone as its link opened told only who came to it, and the others' devices lost their last use
-    // on 设置 › 安全 until all were read again).
-    const whole = lockStations(inner, ws).every((id) => served.some((a) => a.id === id && !a.receiptOnly));
     // What the state in force is made of, as these stations of the workspace gave it: the logs first, whose entries
     // the bodies are taken against (a lock held, its own or none); then told as the lock is.
     const logsKept = head === null ? false : preMergedMoved ? preLogsKept : keepLogs(inner, ws, served.flatMap((a) => a.logs));
@@ -1459,7 +1454,8 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
         : served.flatMap((a) => (a.head !== null && a.head.genesis === head!.genesis && a.known !== null && a.known.length > 0 && entryHash(a.known[0]!) === head!.genesis ? [a.id] : []));
     if (head !== null && confirmedIds.length > 0) keepPinned(inner, ws, head.genesis, confirmedIds);
     const stayCloudOnly = head !== null && confirmedIds.length === 0 && was?.cloudOnly === true;
-    yield* hold(inner, ws, sub, head, entries, mergeSeen([...(whole ? [] : [(was?.seen ?? []) as J[]]), ...served.map((a) => a.seen)]), head === null ? [] : parted, logsKept || bodiesKept || leftCleared, headsMoved, stayCloudOnly, preserveReset);
+    // (the devices that came to the stations are not read with the lock: `readSeen`, where they are shown or decide)
+    yield* hold(inner, ws, sub, head, entries, was?.seen ?? null, head === null ? [] : parted, logsKept || bodiesKept || leftCleared, headsMoved, stayCloudOnly, preserveReset);
     if (leftCleared) {
       touch(inner, ws);
       pairs.moved(inner, ws);
@@ -1541,6 +1537,54 @@ function lackedOf(inner: Inner, ws: string, heads: readonly [string, string][], 
   });
   const have = hashes.length === 0 ? new Set<string>() : new Set(bodiesHeld(inner, ws).map((b) => bodyHash(b)));
   return { logs: [...new Set(logs)], bodies: [...new Set(hashes.filter((h) => !have.has(h)))] };
+}
+
+/// The devices that came to a workspace's stations lately (GET /lock/devices, each station those that came to it),
+/// read only where they are shown or decide something: as 设置 › 安全 is shown (the `lock` topic, the last use of each
+/// device) and before this device would begin its person's lock (`firstToBegin`, which passes over a device that has not
+/// come lately). Never with the lock's read at each link's opening: the list grows with every device of the workspace,
+/// and read so it was a fifth of what a desktop app read. Kept with the lock held (`seen`), with what was kept of a
+/// station that did not answer this read. One read of a workspace at a time; one asked meanwhile is that one.
+const seenReads = new WeakMap<Inner, Map<string, Deferred.Deferred<void>>>();
+export function readSeen(inner: Inner, ws: string): Effect.Effect<void> {
+  return Effect.suspend(() => {
+    let reads = seenReads.get(inner);
+    if (reads === undefined) seenReads.set(inner, (reads = new Map()));
+    const running = reads.get(ws);
+    if (running !== undefined) return Deferred.await(running);
+    if (inner.provider.kind !== "stillfail") return Effect.void;
+    // (of the lock held as the read begins, or of none: a workspace in no safe mode lists them too, vault.ts `setupPreview`)
+    const genesis = held(inner, ws)?.head?.genesis ?? null;
+    const done = Deferred.makeUnsafe<void>();
+    const all = reads;
+    all.set(ws, done);
+    const stations = lockStations(inner, ws);
+    return Effect.ensuring(
+      Effect.gen(function* () {
+        const answers = yield* answersOf(
+          inner,
+          stations.map((id) => Effect.map(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock/devices", null, { quiet: true }), (r) => ({ id, seen: arr(get(r, "devices")) }))),
+          () => OTHERS_MS,
+          stations.map((id) => `${ws}/${id}`),
+        );
+        const served = answers.flatMap((r) => (r._tag === "Success" ? [r.success] : []));
+        if (served.length === 0) return;
+        // (as held now: a lock that changed meanwhile, another's or none, is not given this one's devices)
+        const now = held(inner, ws);
+        if ((now?.head?.genesis ?? null) !== genesis) return;
+        // (with what was kept where not every station answered: one read alone tells only who came to it)
+        const whole = stations.every((id) => served.some((a) => a.id === id));
+        const seen = mergeSeen([...(whole ? [] : [(now?.seen ?? []) as J[]]), ...served.map((a) => a.seen)]);
+        if (equal(now?.seen ?? null, seen)) return;
+        inner.data.put("lock", ws, { ...(now ?? { head: null, entries: [] }), seen });
+        lockSeen(inner).touch(`lock ${ws}`, `draft ${ws}`, "prompts");
+      }),
+      Effect.sync(() => {
+        if (all.get(ws) === done) all.delete(ws);
+        Deferred.doneUnsafe(done, Effect.void);
+      }),
+    );
+  });
 }
 
 /// The devices each station said came to it, as one list: each device once, as it was last seen.
@@ -2778,8 +2822,18 @@ function ownLockOnce(inner: Inner, sub: string): Effect.Effect<void, CoreError> 
         yield* personal.refresh(sub);
         const bound = locks.some((l) => l.f.persons.has(sub));
         let began = false;
-        const first = firstToBegin(relevant, sub, base);
         const none = !bound && personal.standing(sub) === "none";
+        // (which of their devices came to the stations lately decides who begins: read now, as it decides, and not with
+        // each read of the lock, `readSeen`)
+        let ofThem = relevant;
+        if (none) {
+          yield* Effect.forEach(relevant, (l) => readSeen(inner, l.ws), { concurrency: "unbounded", discard: true });
+          ofThem = relevant.map((l) => {
+            const seen = held(inner, l.ws)?.seen;
+            return seen === undefined || seen === l.h.seen ? l : { ...l, h: { ...l.h, seen } };
+          });
+        }
+        const first = firstToBegin(ofThem, sub, base);
         // (no lock of theirs and no one to begin it: nothing is said, as a key made to say it could begin none later,
         // and no device would put this one on anything)
         if (none && first === null) return;
@@ -2788,7 +2842,7 @@ function ownLockOnce(inner: Inner, sub: string): Effect.Effect<void, CoreError> 
           // begins as its person is next asked for something, personal-lock.ts `signGrant`; said meanwhile, its key
           // would be read by no one)
           if (mine.length !== relevant.length || !personal.mayBeginQuietly(sub)) return;
-          if (relevant.some((l) => waiting(l).length > 0)) return;
+          if (ofThem.some((l) => waiting(l).length > 0)) return;
           // (its stations not all answering yet, a lock of theirs not known to be none: tried again as a lock is next read)
           if (!(yield* personal.beginQuietly(sub))) {
             done.delete(key);
@@ -2860,6 +2914,63 @@ const wordsOf = new WeakMap<Inner, Map<string, Map<string, Entry[][]>>>();
 const wordsAtOf = new WeakMap<Inner, Map<string, Map<string, number>>>();
 const wordNos = new WeakMap<Inner, { last: number; by: Map<string, Map<string, number>> }>();
 /// The number of a read of a person's own lock begun now, or of a refusal landed now: one counter a core.
+/// One station's GET /lock/person for a person, as their reads ask it (`personalStations` `read`): one out at a time a
+/// station. A read asked while one is out is answered by the next, sent once that one is in (or has been out OTHERS_MS,
+/// as long as a read waits on a station), so what it hears was said after it asked (a `person` event, a link opened
+/// again, a call a person waits on: never an answer begun before); those asked meanwhile share it. At a start every
+/// account's read, each station's as its link opens and the lock's as it is held asked the same station at once, and a
+/// desktop app asked one station's 107 times in 25 minutes. Asked again with the tag of what it said last (`etag`):
+/// unchanged, it says so, with no body (station/src/mesh/serve.ts `tagged`).
+type PersonAsked = { answer: unknown; n: number };
+const personAsks = new WeakMap<Inner, Map<string, { out: boolean; next: Deferred.Deferred<PersonAsked, CoreError> | null }>>();
+const personHeld = new WeakMap<Inner, Map<string, { tag: string; answer: unknown }>>();
+function personAsk(inner: Inner, sub: string, at: StationAddr): Effect.Effect<PersonAsked, CoreError> {
+  return Effect.suspend(() => {
+    let all = personAsks.get(inner);
+    if (all === undefined) personAsks.set(inner, (all = new Map()));
+    let tags = personHeld.get(inner);
+    if (tags === undefined) personHeld.set(inner, (tags = new Map()));
+    const k = `${sub}\0${at.toString()}`;
+    let q = all.get(k);
+    if (q === undefined) all.set(k, (q = { out: false, next: null }));
+    if (q.next === null) q.next = Deferred.makeUnsafe<PersonAsked, CoreError>();
+    const mine = q.next;
+    const asks = all, held = tags, turn = q;
+    const send = (): void => {
+      const d = turn.next!;
+      turn.next = null;
+      turn.out = true;
+      inner.runner.fork(Effect.ensuring(
+        Effect.flatMap(Effect.exit(Effect.suspend(() => {
+          const n = nextWord(inner);
+          let tag: string | null = null;
+          return Effect.map(
+            inner.stations.requests.call(at, "GET", "/lock/person", null, { quiet: true, held: held.get(k) ?? null, tagged: (t) => void (tag = t) }),
+            (answer): PersonAsked => {
+              if (tag !== null) held.set(k, { tag, answer });
+              else held.delete(k);
+              return { answer, n };
+            },
+          );
+        })), (exit) => Deferred.done(d, exit)),
+        // (let go, the read never ran to its end: those waiting on it are told so)
+        Effect.sync(() => void Deferred.doneUnsafe(d, Effect.fail(new CoreError("unavailable", "personal lock read let go")))),
+      ));
+      // The next once this one is in, or has been out as long as a read waits on a station.
+      inner.runner.fork(Effect.ensuring(
+        Effect.raceFirst(Effect.ignore(Deferred.await(d)), Effect.sleep(OTHERS_MS)), // timer: a deadline
+        Effect.sync(() => {
+          turn.out = false;
+          if (turn.next !== null) send();
+          else if (asks.get(k) === turn) asks.delete(k);
+        }),
+      ));
+    };
+    if (!turn.out) send();
+    return Deferred.await(mine);
+  });
+}
+
 function nextWord(inner: Inner): number {
   let w = wordNos.get(inner);
   if (w === undefined) wordNos.set(inner, (w = { last: 0, by: new Map() }));
@@ -3140,10 +3251,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
           if (!before && answered(sub)) inner.runner.fork(ownLockFor(inner, at.workspace));
         });
         // (numbered as it begins: what it hears is the station's word as of then, `said`)
-        return Effect.suspend(() => {
-          const n = nextWord(inner);
-          return Effect.tapError(Effect.tap(inner.stations.requests.call(at, "GET", "/lock/person", null, { quiet: true }), (answer) => Effect.andThen(noted, kept(at, answer, n))), (e) => (e.code === "lock_unconfirmed" ? Effect.andThen(Effect.sync(() => void refusedNow.add(at.station)), noted) : Effect.void));
-        });
+        return Effect.tapError(Effect.flatMap(personAsk(inner, sub, at), ({ answer, n }) => Effect.as(Effect.andThen(noted, kept(at, answer, n)), answer)), (e) => (e.code === "lock_unconfirmed" ? Effect.andThen(Effect.sync(() => void refusedNow.add(at.station)), noted) : Effect.void));
       };
       return Effect.map(answersOf(inner, asked.map(ask), () => OTHERS_MS, asked.map(String)), (answers) => {
         if (only === undefined) {
@@ -3359,7 +3467,11 @@ function owner(inner: Inner): Owner {
       if (t.topic === "lockPrompts") return;
       if (t.topic === "lockDraft") inner.scheduler.enqueue("cloud", `lock/${ws}/draft`, Priority.shown, draft(inner, ws));
       // Shown: read again now, what is held showing meanwhile; then what its stations keep.
-      else inner.scheduler.enqueue("cloud", `lock/${ws}`, Priority.shown, Effect.tap(read(inner, ws), () => Effect.sync(() => inner.runner.fork(readStations(inner, ws)))));
+      else inner.scheduler.enqueue("cloud", `lock/${ws}`, Priority.shown, Effect.tap(read(inner, ws), () => Effect.sync(() => {
+        inner.runner.fork(readStations(inner, ws));
+        // (and the devices that came to them, each one's last use shown there: `readSeen`)
+        inner.runner.fork(readSeen(inner, ws));
+      })));
     },
     compute: (t: Topic) => {
       const ws = typeof t.workspace === "string" ? t.workspace : "";

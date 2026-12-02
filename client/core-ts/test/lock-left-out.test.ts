@@ -149,7 +149,7 @@ async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiti
     // (`ownUnsaid`: a lock of this device's own never taken by the station)
     if (st.ownUnsaid && method === "POST" && path === "/lock/person") return yield* Effect.fail(new CoreError("station_offline", "not reached"));
     // (the workspace's lock not read of it yet: its links opened first)
-    if (st.lockUnread && method === "GET" && (path === "/lock" || path.startsWith("/lock?") || path === "/lock/logs" || path === "/lock/bodies")) return yield* Effect.fail(new CoreError("station_offline", "not reached"));
+    if (st.lockUnread && method === "GET" && (path === "/lock" || path.startsWith("/lock?") || path === "/lock/logs" || path === "/lock/bodies" || path === "/lock/devices")) return yield* Effect.fail(new CoreError("station_offline", "not reached"));
     // (its link's hello first: a station that refused this device is not dialled again until told to, as the mesh does)
     const waits = hooks.lockWaiting?.(inner, ws, A) ?? null;
     if (waits !== null) return yield* Effect.fail(waits);

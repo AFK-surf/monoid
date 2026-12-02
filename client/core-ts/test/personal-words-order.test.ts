@@ -83,7 +83,9 @@ test("a station's older answer landing after its newer one leaves the newer its 
     const second = { done: false };
     inner.runner.fork(Effect.ensuring(Effect.ignore(stations.read(SUB)), Effect.sync(() => void (second.done = true))));
     await s.host.time.passUntil(5_000, () => second.done);
-    assert.ok(second.done && !first.done, "the second read ended while the first waits on st2");
+    // (the second read's ask of st2 sent once the first's had been out as long as a read waits on a station,
+    // views/lock.ts `personAsk`: the first's st2 answer still out)
+    assert.ok(second.done, "the second read ended while the first's st2 answer is still out");
     assert.deepEqual(roots(stations.words!(SUB).said.get("st2")), [entryHash(B[0]!)], "st2's word: B");
     // The first read's answer from st2 lands now: older than what st2 said since.
     Deferred.doneUnsafe(held, Effect.succeed(undefined));

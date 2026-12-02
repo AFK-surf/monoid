@@ -5,10 +5,12 @@
 // and `station/src/mesh/moved-pin.ts` (`pinBrought`) / `station/src/mesh/person-chains.ts` (`#onHead`).
 
 import "base_codec"
+import "crypto"
 import "form"
 import "lock"
 import "station_api"
 import "station_cloud"
+import "station_common"
 import "station_http"
 import "station_mesh"
 import "station_ops"
@@ -1389,6 +1391,28 @@ fn propagate_station_mark_to_peers(
 }
 
 /// Unified dispatch for device-side `/lock*`, `/ways`, `/station-marks`, `/station-mark` routes.
+/// `GET /lock/person` tagged by what it says (`ETag`), and only said unchanged (`304`, no body) to a device that
+/// holds that answer (`If-None-Match`), as Node's `mesh/serve.ts` `tagged`: a person's chains change seldom and their
+/// devices read them at every reconnect. A device from before says none, and is answered whole.
+pub fn lock_http_tagged(resp : station_http::HttpResponse, if_none_match : Option[String]) -> station_http::HttpResponse {
+  if resp.status != 200 {
+    return resp
+  }
+  let tag = "\"" + crypto::sha256_hex(resp.body).slice(0, 32) + "\""
+  match if_none_match {
+    Some(held) => {
+      let parts = station_common::split_by_byte(held, 44)
+      for i in 0..<parts.length() {
+        if station_common::trim_ascii(parts[i]) == tag {
+          return station_http::HttpResponse::empty(304).with_header("ETag", tag)
+        }
+      }
+    }
+    None => ()
+  }
+  resp.with_header("ETag", tag)
+}
+
 fn try_dispatch_whole_lock_ways_marks(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -1399,6 +1423,7 @@ fn try_dispatch_whole_lock_ways_marks(
   v : station_api::Viewer,
   now_w : Int64,
   on_lock_changed : Option[() -> Unit] = None,
+  if_none_match : Option[String] = None,
 ) -> Option[station_http::HttpResponse] {
   let now_secs = now_w / 1000L
   let now_d = now_secs.to_double()
@@ -1462,7 +1487,7 @@ fn try_dispatch_whole_lock_ways_marks(
       }
       None => ()
     }
-    return Some(resp)
+    return Some(if method == "GET" { lock_http_tagged(resp, if_none_match) } else { resp })
   }
   if norm_path == "/lock/bodies" {
     let (resp, changed) = handle_whole_lock_bodies(ctx.cloud, method, body, v, now_d, read_only_ho)

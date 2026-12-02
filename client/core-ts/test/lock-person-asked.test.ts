@@ -1,0 +1,139 @@
+// A person's lock read of their stations (views/lock.ts `personAsk`): one GET /lock/person out at a time a station, those
+// asked meanwhile sharing the next (sent once that one is in, so each hears what was said after it asked), and asked
+// again with the tag of what it said last, a station telling only that it is unchanged (station/src/mesh/serve.ts
+// `tagged`). At a start every account's read, each station's as its link opened and the lock's as it was held asked
+// the same station at once: a desktop app asked one station's 107 times in 25 minutes.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Deferred, Effect } from "effect";
+import type { Inner } from "../src/core.ts";
+import { Runner } from "../src/runtime.ts";
+import { StationAddr } from "../src/station/addr.ts";
+import { Requests } from "../src/station/requests.ts";
+import type { StationWire } from "../src/station/wire.ts";
+import { FakeHost } from "../src/testing.ts";
+import { Tracer } from "../src/trace.ts";
+import { personalStations } from "../src/views/lock.ts";
+
+const SUB = "s1";
+const S1 = "01".repeat(32);
+
+test("reads of a person's lock asked at once of a station go as one, and those asked while it is out as the next; one asked after, anew", async () => {
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  const at = Math.floor(host.nowMs() / 1000);
+  const sent: { held: unknown; release: Deferred.Deferred<void> }[] = [];
+  let chains: unknown[] = [];
+  const inner = {
+    host,
+    runner,
+    workspaces: { owned: () => [["ws", SUB]], owner: () => null },
+    provider: { kind: "stillfail" },
+    data: { shared: () => ({ stations: [{ id: S1, last_seen: at - 60 }] }), record: () => null, put: () => undefined },
+    stations: {
+      requests: {
+        call: (_to: StationAddr, method: string, path: string, _body: unknown, options: { held?: unknown } = {}) => {
+          assert.equal(`${method} ${path}`, "GET /lock/person");
+          const release = Deferred.makeUnsafe<void>();
+          sent.push({ held: options.held ?? null, release });
+          // (what the station keeps as it answers, not as it was asked)
+          return Effect.andThen(Deferred.await(release), Effect.sync(() => ({ chains })));
+        },
+      },
+    },
+  } as unknown as Inner;
+  const env = personalStations(inner);
+  const answers: unknown[] = [];
+  const read = () => runner.fork(Effect.map(env.read(SUB), (r) => void answers.push(r)));
+  try {
+    // Asked at once (an account's read and the link's): one request.
+    read();
+    read();
+    await host.time.pass(10);
+    assert.equal(sent.length, 1, "one request for both");
+    // Asked while it is out (a `person` event: what changed after it was sent): the next, sent once it is in, shared.
+    chains = [{ genesis: "g1", entries: [] }];
+    read();
+    read();
+    read();
+    await host.time.pass(10);
+    assert.equal(sent.length, 1, "the next waits for the one out");
+    await runner.run(Deferred.succeed(sent[0]!.release, undefined));
+    await host.time.pass(10);
+    assert.equal(sent.length, 2, "the next sent once the first is in, for the three asked meanwhile");
+    chains = [{ genesis: "g2", entries: [] }];
+    await runner.run(Deferred.succeed(sent[1]!.release, undefined));
+    await host.time.pass(10);
+    assert.equal(answers.length, 5, "every read answered");
+    // (each with what the station said to the request it shared: the first two before the change, the three after)
+    assert.deepEqual(answers.map((a) => (a as unknown[]).length), [1, 1, 1, 1, 1], JSON.stringify(answers));
+    // Asked after: anew.
+    read();
+    await host.time.pass(10);
+    assert.equal(sent.length, 3, "a read asked after is sent anew");
+    await runner.run(Deferred.succeed(sent[2]!.release, undefined));
+    await host.time.pass(10);
+    assert.equal(answers.length, 6);
+    // One out longer than a read waits on a station: the next goes without it.
+    read();
+    await host.time.pass(10);
+    read();
+    await host.time.pass(2_100);
+    assert.equal(sent.length, 5, "a station silent past OTHERS_MS holds no read back");
+    for (const s of sent.slice(3)) await runner.run(Deferred.succeed(s.release, undefined));
+    await host.time.pass(10);
+  } finally {
+    runner.shutdown();
+  }
+});
+
+/// A wire answering as a station of tags does (mesh/serve.ts `tagged`): 304 with no body to a request holding the tag
+/// of what it would answer.
+function taggingWire(said: () => string, asked: [string, string][][]): StationWire {
+  const bytes = (s: string) => new TextEncoder().encode(s);
+  return {
+    request: (_station: StationAddr, head: { headers: [string, string][] }) => Effect.sync(() => {
+      asked.push(head.headers);
+      const body = said();
+      const tag = `"${body.length.toString(16).padStart(8, "0")}"`;
+      const held = head.headers.find(([k]) => k === "if-none-match")?.[1];
+      const reply = held === tag ? { status: 304, text: "" } : { status: 200, text: body };
+      let left: Uint8Array | null = reply.text === "" ? null : bytes(reply.text);
+      return {
+        status: reply.status,
+        headers: [["etag", tag], ...(reply.status === 200 ? [["content-type", "application/json"]] : [])] as [string, string][],
+        body: { take: Effect.sync(() => { const c = left; left = null; return c; }) },
+      };
+    }),
+  } as unknown as StationWire;
+}
+
+test("a read asked with the tag of what the station said last: unchanged, the answer held; changed, the new one and its tag", async () => {
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  const tracer = new Tracer(host, runner, 1);
+  const core = { host, runner, tracer, workspaces: { ofStation: () => ({ status: { begin: () => ({ end: () => {}, received: () => {} }), received: () => {} } }) } } as unknown as Inner;
+  let body = '{"chains":[]}';
+  const asked: [string, string][][] = [];
+  const requests = new Requests(core, taggingWire(() => body, asked));
+  const at = StationAddr.parse(`ws/${S1}`);
+  try {
+    let tag: string | null = null;
+    const first = await runner.run(requests.call(at, "GET", "/lock/person", null, { quiet: true, tagged: (t) => void (tag = t) }));
+    assert.deepEqual(first, { chains: [] });
+    assert.ok(tag !== null, "tagged");
+    assert.equal(asked[0]!.some(([k]) => k === "if-none-match"), false, "nothing held: asked whole");
+    const held = { tag: tag!, answer: first };
+    let again: string | null = null;
+    const same = await runner.run(requests.call(at, "GET", "/lock/person", null, { quiet: true, held, tagged: (t) => void (again = t) }));
+    assert.equal(asked[1]!.find(([k]) => k === "if-none-match")?.[1], tag, "asked with the tag held");
+    assert.equal(same, first, "unchanged (304): the answer held");
+    assert.equal(again, tag);
+    body = '{"chains":[{"genesis":"g"}]}';
+    const changed = await runner.run(requests.call(at, "GET", "/lock/person", null, { quiet: true, held, tagged: (t) => void (again = t) }));
+    assert.deepEqual(changed, { chains: [{ genesis: "g" }] });
+    assert.notEqual(again, tag, "the new tag told");
+  } finally {
+    runner.shutdown();
+  }
+});
