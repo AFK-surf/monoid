@@ -463,8 +463,9 @@ int main(void) {
     CHECK(realpath(xa, real_a) && realpath(xb, real_b), "real paths");
     setenv("HOME", home, 1);
     static const uint8_t from_app[] = {0xa5, 0x5a};
-    plant(NULL, "lock-signer", 0, from_app, sizeof from_app, 0);  // what still.fail's app kept in its default directory
-    setenv("XDG_DATA_HOME", "/nowhere/a", 1);
+    plant(NULL, "lock-signer", 0, from_app, sizeof from_app, 0);  // a shared item the app kept (for some directory)
+    snprintf(path, sizeof path, "%s/xa", root);
+    setenv("XDG_DATA_HOME", path, 1);
     CHECK(pion_core_secure_open(KEY(xa)) == 1, "open under one XDG_DATA_HOME");
     pion_core_secure_get(60, KEY("lock-signer"), 0, KEY(""));
     t = take_one(60);
@@ -472,10 +473,18 @@ int main(void) {
     pion_core_secure_set(61, KEY("lock-signer"), 0, value, 4);
     t = take_one(61);
     CHECK(t.kind == 0 && !strcmp(last_slot, real_a), "a's slot: %d %s %s", t.kind, t.text, last_slot);
+    {
+      char m[1024], got[8] = "";
+      snprintf(m, sizeof m, "%s/secure/6c6f636b2d7369676e6572.kr", xa);
+      int mf = open(m, O_RDONLY);
+      CHECK(mf >= 0 && read(mf, got, sizeof got) == 4 && !memcmp(got, "dir\n", 4), "a's marker says dir");
+      if (mf >= 0) close(mf);
+    }
     pion_core_secure_set(62, KEY("lock-signer"), 0, value, 3);  // written over, its marker there
     t = take_one(62);
     CHECK(t.kind == 0 && secret_of(real_a, "lock-signer", 0)->len == 3, "a written over: %s", t.text);
-    setenv("XDG_DATA_HOME", "/nowhere/b", 1);
+    snprintf(path, sizeof path, "%s/xb", root);
+    setenv("XDG_DATA_HOME", path, 1);
     CHECK(pion_core_secure_open(KEY(xb)) == 1, "open under another");
     pion_core_secure_set(63, KEY("lock-signer"), 0, value, 5);
     t = take_one(63);
@@ -491,13 +500,56 @@ int main(void) {
     t = take_one(66);
     CHECK(t.kind == 0 && !secret_of(real_a, "lock-signer", 0) && secret_of(real_b, "lock-signer", 0) && secret_of(NULL, "lock-signer", 0),
           "a's delete took a's alone: %s", t.text);
+    // the default directory, fresh (no marker), another directory's app item shared: never taken, written over or
+    // cleared; its own kept under its own slot
     CHECK(pion_core_secure_open(KEY(legacy)) == 1, "the default directory");
     pion_core_secure_get(67, KEY("lock-signer"), 0, KEY(""));
     t = take_one(67);
-    CHECK(t.kind == 1 && t.blen == 2 && !memcmp(t.bytes, from_app, 2), "the app's item in its directory: %d %s", t.kind, t.text);
-    pion_core_secure_set(68, KEY("lock-signer"), 0, value, 6);
+    CHECK(t.kind == 0 && !strcmp(t.text, "{\"none\":true}"), "a fresh default directory took a shared item: %d %s", t.kind, t.text);
+    pion_core_secure_delete(68, KEY("lock-signer"));
     t = take_one(68);
-    CHECK(t.kind == 0 && !strcmp(last_slot, "") && secret_of(NULL, "lock-signer", 0)->len == 6, "kept for the app: slot %s", last_slot);
+    CHECK(t.kind == 0 && secret_of(NULL, "lock-signer", 0) && secret_of(NULL, "lock-signer", 0)->len == 2, "a fresh default directory's delete: %s", t.text);
+    pion_core_secure_set(69, KEY("lock-signer"), 0, value, 6);
+    t = take_one(69);
+    char real_legacy[4096];
+    CHECK(realpath(legacy, real_legacy) && t.kind == 0 && !strcmp(last_slot, real_legacy) && secret_of(NULL, "lock-signer", 0)->len == 2,
+          "a fresh default directory's set: slot %s", last_slot);
+    pion_core_secure_get(70, KEY("lock-signer"), 0, KEY(""));
+    t = take_one(70);
+    CHECK(t.kind == 1 && t.blen == 6, "its own back: %d %zu", t.kind, t.blen);
+    pion_core_secure_delete(71, KEY("lock-signer"));
+    t = take_one(71);
+    CHECK(t.kind == 0 && !secret_of(real_legacy, "lock-signer", 0) && secret_of(NULL, "lock-signer", 0), "its delete left the shared item: %s", t.text);
+    // the default directory the app ran on (its empty marker, its shared item): read, written and cleared in place
+    {
+      char m[1024];
+      snprintf(m, sizeof m, "%s/secure/6c6f636b2d7369676e6572.kr", legacy);
+      int mf = open(m, O_WRONLY | O_CREAT, 0600);
+      CHECK(mf >= 0, "the app's marker");
+      if (mf >= 0) close(mf);
+      pion_core_secure_get(72, KEY("lock-signer"), 0, KEY(""));
+      t = take_one(72);
+      CHECK(t.kind == 1 && t.blen == 2 && !memcmp(t.bytes, from_app, 2), "the app's own item: %d %s", t.kind, t.text);
+      pion_core_secure_set(73, KEY("lock-signer"), 0, value, 5);
+      t = take_one(73);
+      struct stat ms;
+      CHECK(t.kind == 0 && !strcmp(last_slot, "") && secret_of(NULL, "lock-signer", 0)->len == 5 && stat(m, &ms) == 0 && ms.st_size == 0,
+            "kept in place for the app, its marker empty: slot %s", last_slot);
+      pion_core_secure_delete(74, KEY("lock-signer"));
+      t = take_one(74);
+      CHECK(t.kind == 0 && !secret_of(NULL, "lock-signer", 0) && access(m, F_OK) != 0, "the app's item and marker cleared: %s", t.text);
+    }
+    // a marker not read: refused
+    {
+      char m[1024];
+      snprintf(m, sizeof m, "%s/secure/7a.kr", legacy);
+      CHECK(mkdir(m, 0700) == 0, "a directory for a marker");
+      pion_core_secure_get(75, KEY("z"), 0, KEY(""));
+      t = take_one(75);
+      CHECK(t.kind == 2 && strstr(t.text, "marker not read"), "a marker not read: %d %s", t.kind, t.text);
+      rmdir(m);
+    }
+    plant(NULL, "lock-signer", 0, from_app, sizeof from_app, 0);
     // a directory whose marker says it kept a value, none under its own slot, the shared items holding one (the app kept
     // it there under that XDG_DATA_HOME): get, set and delete refused, the marker and the shared item left as they are
     CHECK(pion_core_secure_open(KEY(xb)) == 1, "b again");
@@ -507,36 +559,48 @@ int main(void) {
     int mfd = open(marker, O_WRONLY | O_CREAT, 0600);
     CHECK(mfd >= 0, "b's marker");
     if (mfd >= 0) close(mfd);
-    pion_core_secure_get(69, KEY("box"), 1, KEY(""));
-    t = take_one(69);
+    pion_core_secure_get(169, KEY("box"), 1, KEY(""));
+    t = take_one(169);
     CHECK(t.kind == 2 && strstr(t.text, "kept in the keyring for another directory"), "b's get of the app's item: %d %s", t.kind, t.text);
-    pion_core_secure_set(70, KEY("box"), 1, value, 2);
-    t = take_one(70);
+    pion_core_secure_set(170, KEY("box"), 1, value, 2);
+    t = take_one(170);
     CHECK(t.kind == 2 && !secret_of(real_b, "box", 1) && access(marker, F_OK) == 0, "b's set over the app's item: %d %s", t.kind, t.text);
-    pion_core_secure_delete(71, KEY("box"));
-    t = take_one(71);
+    pion_core_secure_delete(171, KEY("box"));
+    t = take_one(171);
     CHECK(t.kind == 2 && access(marker, F_OK) == 0 && secret_of(NULL, "box", 1), "b's delete of the app's item: %d %s", t.kind, t.text);
     // the search of the shared items failing: refused too
     refuse_count = 1;
-    pion_core_secure_get(72, KEY("box"), 1, KEY(""));
-    t = take_one(72);
+    pion_core_secure_get(172, KEY("box"), 1, KEY(""));
+    t = take_one(172);
     CHECK(t.kind == 2, "b's get, the search failing: %d %s", t.kind, t.text);
     refuse_count = 0;
     // with no shared item left, the marker alone: none, and the delete takes the marker
     memset(secret_of(NULL, "box", 1), 0, sizeof(kept_secret));
-    pion_core_secure_get(73, KEY("box"), 1, KEY(""));
-    t = take_one(73);
+    pion_core_secure_get(173, KEY("box"), 1, KEY(""));
+    t = take_one(173);
     CHECK(t.kind == 0 && !strcmp(t.text, "{\"none\":true}"), "b's marker alone: %d %s", t.kind, t.text);
-    pion_core_secure_delete(74, KEY("box"));
-    t = take_one(74);
+    pion_core_secure_delete(174, KEY("box"));
+    t = take_one(174);
     CHECK(t.kind == 0 && access(marker, F_OK) != 0, "b's delete of a marker alone: %d %s", t.kind, t.text);
-    pion_core_secure_delete(75, KEY("lock-signer"));
-    t = take_one(75);
+    // the app's marker alone, and a set: kept under b's slot, the marker b's own from then on
+    mfd = open(marker, O_WRONLY | O_CREAT, 0600);
+    if (mfd >= 0) close(mfd);
+    pion_core_secure_set(177, KEY("box"), 1, value, 2);
+    t = take_one(177);
+    {
+      char got[8] = "";
+      int mf = open(marker, O_RDONLY);
+      CHECK(t.kind == 0 && secret_of(real_b, "box", 1) && mf >= 0 && read(mf, got, sizeof got) == 4 && !memcmp(got, "dir\n", 4),
+            "the app's marker alone taken over by a set: %d %s", t.kind, t.text);
+      if (mf >= 0) close(mf);
+    }
+    pion_core_secure_delete(178, KEY("box"));
+    t = take_one(178);
+    CHECK(t.kind == 0 && !secret_of(real_b, "box", 1), "b's box deleted: %s", t.text);
+    pion_core_secure_delete(175, KEY("lock-signer"));
+    t = take_one(175);
     CHECK(t.kind == 0 && !secret_of(real_b, "lock-signer", 0) && secret_of(NULL, "lock-signer", 0), "b's delete: %s", t.text);
-    CHECK(pion_core_secure_open(KEY(legacy)) == 1, "the default directory again");
-    pion_core_secure_delete(76, KEY("lock-signer"));
-    t = take_one(76);
-    CHECK(t.kind == 0 && !secret_of(NULL, "lock-signer", 0), "the default directory's delete: %s", t.text);
+    memset(secret_of(NULL, "lock-signer", 0), 0, sizeof(kept_secret));
     pion_core_secure_close();
     char rm[2048];
     snprintf(rm, sizeof rm, "rm -r '%s/home' '%s/xa' '%s/xb'", root, root, root);
