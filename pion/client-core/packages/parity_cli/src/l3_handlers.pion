@@ -848,7 +848,15 @@ pub fn handle_l3_op(
       sql::SqlResult::Ok(v) => out.push(("vaults", v))
       sql::SqlResult::Err(e) => return Some(err_resp("vaults: " + e.to_string()))
     }
-    out.push(("presets", views::project_own_presets(fresh.core.presets_held, "user-alice")))
+    // (the station's own list as it answered `GET /presets`, a field no shape names among it)
+    let presets_said = match base_codec::json_parse(
+      "{\"presets\":[{\"id\":\"p-1\",\"name\":\"App\",\"dirs\":[{\"path\":\"/w/app\",\"repo\":\"github.com/acme/app\"}],\"instructions\":\"\",\"model\":{\"model\":\"opus\",\"context\":200000},\"createdBy\":\"alice@example.com\",\"createdAt\":1,\"updatedAt\":2,\"owed\":true}]," +
+      "\"candidates\":[{\"path\":\"/w/app\",\"name\":\"app\",\"chats\":3,\"lastAt\":4,\"cached\":true}],\"clones\":[{\"id\":\"c-1\",\"url\":\"https://github.com/acme/b\",\"repo\":\"github.com/acme/b\",\"name\":\"b\",\"state\":\"failed\",\"startedAt\":5}]}",
+    ) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => return Some(err_resp("presets: " + e))
+    }
+    out.push(("presets", views::project_station_presets(presets_said)))
     out.push(("otherPresets", views::project_other_presets([fresh.core.other_presets_held], fresh.core.presets_held, "user-alice", false)))
     out.push(("boardDrafts", views::project_board_drafts(fresh.core.board_drafts_held, "user-alice")))
     out.push(("downloads", views::project_downloads([parity_download_row(st, now_ms)], [])))
