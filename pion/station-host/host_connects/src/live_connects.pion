@@ -491,7 +491,8 @@ pub fn start_live_connects(
     let kept = move running
     let held = move paused
     // (config.json read again: one gone from it stopped and no longer listed, one new started; those paused stay so)
-    let reload = fn(wait_removed : Bool) -> Unit {
+    let reload = fn(wait_removed : Bool) -> Bool {
+      let mut all_stopped = true
       let now : Array[String] = []
       for cfg in read_connects_config(w, data) { now.push(cfg.id) }
       for id in kept.keys() {
@@ -500,7 +501,10 @@ pub fn start_live_connects(
             Some(wk) => {
               host_runtime::cancel(wk.stop)
               if wait_removed {
-                match wk.ended { Some(ch) => { let _ = ch.recv_timeout(5000L) }; None => () }
+                match wk.ended {
+                  Some(ch) => match ch.recv_timeout(5000L) { Ok(Some(_)) => (); _ => { all_stopped = false } }
+                  None => ()
+                }
               }
             }
             None => ()
@@ -514,19 +518,20 @@ pub fn start_live_connects(
       run_connects(w, s, data, handle, inbound, on_change, kept, held, None)
       match group_bridge { Some(gb) => gb.reconcile_connects(); None => () }
       let _ = on_change.send(true)
+      all_stopped
     }
     while !host_runtime::cancelled(stop) {
       match ctl.recv() {
-        Some(Reload) => if !host_runtime::cancelled(stop) { reload(false) }
+        Some(Reload) => if !host_runtime::cancelled(stop) { let _ = reload(false) }
         Some(ReloadSync(done)) => {
-          if !host_runtime::cancelled(stop) { reload(true) }
-          let _ = done.send(true)
+          let ok = if !host_runtime::cancelled(stop) { reload(true) } else { true }
+          let _ = done.send(ok)
         }
         Some(Resume) => if !host_runtime::cancelled(stop) {
           // (those paused started again where config.json still has them, as new)
           for id in held.keys() { let _ = kept.remove(id) }
           held.clear()
-          reload(false)
+          let _ = reload(false)
         }
         Some(Pause(ids, token)) => {
           let mut all = true

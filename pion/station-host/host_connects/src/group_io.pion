@@ -135,6 +135,7 @@ pub struct GroupBridge {
   auth_failed : Mutex[Map[String, String]]
   live_pending : Mutex[Map[String, String]]
   card_pending : Mutex[Map[String, String]]
+  pending_delete : Mutex[Map[String, Bool]]
 }
 
 pub fn GroupBridge::new() -> GroupBridge {
@@ -148,6 +149,7 @@ pub fn GroupBridge::new() -> GroupBridge {
     auth_failed: Mutex::new(Map::new()),
     live_pending: Mutex::new(Map::new()),
     card_pending: Mutex::new(Map::new()),
+    pending_delete: Mutex::new(Map::new()),
   }
 }
 
@@ -162,6 +164,7 @@ pub fn GroupBridge::clone(self : GroupBridge) -> GroupBridge {
     auth_failed: self.auth_failed,
     live_pending: self.live_pending,
     card_pending: self.card_pending,
+    pending_delete: self.pending_delete,
   }
 }
 
@@ -322,6 +325,20 @@ pub fn GroupBridge::drain_cards(self : GroupBridge, connect_id : String) -> Arra
   out
 }
 
+pub fn GroupBridge::mark_pending_delete(self : GroupBridge, connect_id : String) -> Unit {
+  let pd = self.pending_delete.lock()
+  pd.set(connect_id, true)
+  self.pending_delete.unlock()
+}
+
+pub fn GroupBridge::take_pending_delete(self : GroupBridge, connect_id : String) -> Bool {
+  let pd = self.pending_delete.lock()
+  let had = pd.get(connect_id).unwrap_or(false)
+  let _ = pd.remove(connect_id)
+  self.pending_delete.unlock()
+  had
+}
+
 pub fn GroupBridge::disconnect_worker(self : GroupBridge, connect_id : String, _reason : String) -> Unit {
   let _ = self.begin_disconnect(connect_id)
 }
@@ -335,26 +352,6 @@ pub fn GroupBridge::call_rpc(self : GroupBridge, connect_id : String, kind : Gro
 }
 
 // ── Pure Protocol Helpers ──
-
-pub fn group_code_hash(code : String) -> String {
-  let sb = StringBuilder()
-  for i in 0..<code.length() {
-    let c = code.code_unit_at(i)
-    if c == 32 || c == 9 || c == 10 || c == 13 || c == 45 { continue }
-    let up = if c >= 97 && c <= 122 { c - 32 } else { c }
-    sb.write_byte(up as Byte)
-  }
-  crypto::sha256_hex(sb.to_string().to_bytes())
-}
-
-pub fn group_device_of_key(key_hex : String) -> Option[String] {
-  if key_hex.length() != 64 { return None }
-  let seed = match decode_hex_bytes(key_hex) { Ok(b) if b.length() == 32 => b; _ => return None }
-  match crypto::ed25519_public_key(seed) {
-    Ok(pk) => Some(crypto::bytes_to_hex(pk))
-    Err(_) => None
-  }
-}
 
 pub fn group_scope_signature(data : String, cfg : LiveConnectConfig) -> String {
   let (_, eff_ws) = comma_workspace_in_scope(data, cfg.workspace)

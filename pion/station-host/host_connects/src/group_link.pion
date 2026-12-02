@@ -536,8 +536,50 @@ fn upload_file_nofollow(link : GroupLink, space : String, file : GroupOutFile) -
   Err("upload ended unexpectedly")
 }
 
-// Streaming download directly to `<root_dir>/uploads/<upload_name>` with trusted-root O_NOFOLLOW
-// and real-time 512 MiB cap enforcement on every chunk (P1-3, P1-4, P1-5).
+// Pin `uploads_dir_fd` under trusted `root_dir` via O_NOFOLLOW stat + canonical check (P1-4).
+fn open_pinned_uploads_dir(root_dir : String) -> Result[(Int, Int), String] {
+  let root_fd = hc_fs_open_root(root_dir.as_cstr())
+  if root_fd < 0 { return Err("cannot open trusted workspace root directory") }
+  let mk_rc = hc_fs_mkdir(root_fd, "uploads".as_cstr())
+  if mk_rc < 0 && mk_rc != -17 {
+    let _ = hc_fs_close_root(root_fd)
+    return Err("cannot create uploads directory")
+  }
+  if hc_fs_stat(root_fd, "uploads".as_cstr(), ptr_null(), ptr_null()) != 2 {
+    let _ = hc_fs_close_root(root_fd)
+    return Err("uploads path is not a safe directory (symlink refused)")
+  }
+  let uploads_path = root_dir + "/uploads"
+  let uploads_fd = hc_fs_open_root(uploads_path.as_cstr())
+  if uploads_fd < 0 {
+    let _ = hc_fs_close_root(root_fd)
+    return Err("cannot open uploads directory")
+  }
+  // Verify canonical path of uploads_dir matches `<real(root_dir)>/uploads` (blocks swap race).
+  let r_len = ptr_alloc(4L)
+  let u_len = ptr_alloc(4L)
+  let rp_root = hc_fs_realpath_raw(root_dir.as_cstr(), r_len)
+  let rp_up = hc_fs_realpath_raw(uploads_path.as_cstr(), u_len)
+  let mut canon_ok = false
+  if !ptr_is_null(rp_root) && !ptr_is_null(rp_up) {
+    let rs = bytes_from_ptr(rp_root, ptr_read_i32(r_len, 0L)).to_string()
+    let us = bytes_from_ptr(rp_up, ptr_read_i32(u_len, 0L)).to_string()
+    canon_ok = us == rs + "/uploads"
+  }
+  if !ptr_is_null(rp_root) { ptr_free(rp_root) }
+  if !ptr_is_null(rp_up) { ptr_free(rp_up) }
+  ptr_free(r_len)
+  ptr_free(u_len)
+  if !canon_ok {
+    let _ = hc_fs_close_root(uploads_fd)
+    let _ = hc_fs_close_root(root_fd)
+    return Err("uploads directory canonical check failed (symlink refused)")
+  }
+  Ok((root_fd, uploads_fd))
+}
+
+// Streaming download directly to pinned `uploads_dir_fd` using pure basename `.part-*` + SHA-256
+// verification + atomic `renameat` + real `-ELOOP` rejection (P1-4).
 fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, root_dir : String, upload_name : String) -> Result[String, String] {
   if sha256.length() != 64 { return Err("invalid file sha256") }
   if root_dir == "" || !root_dir.starts_with("/") || upload_name == "" || upload_name.contains("/") || upload_name == "." || upload_name == ".." {
@@ -548,23 +590,11 @@ fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, roo
     link.reset_stream(sid)
     return Err("anchor answered " + status.to_string() + " for file")
   }
-  let root_fd = hc_fs_open_root(root_dir.as_cstr())
-  if root_fd < 0 {
-    link.reset_stream(sid)
-    return Err("cannot open trusted workspace root directory")
+  let (root_fd, uploads_fd) = match open_pinned_uploads_dir(root_dir) {
+    Ok(fds) => fds
+    Err(e) => { link.reset_stream(sid); return Err(e) }
   }
-  let mk_rc = hc_fs_mkdir(root_fd, "uploads".as_cstr())
-  if mk_rc < 0 && mk_rc != -17 {
-    // Allow EEXIST (-17) only if `uploads` is a real directory (not a symlink).
-    let st_u = hc_fs_stat(root_fd, "uploads".as_cstr(), ptr_null(), ptr_null())
-    if st_u != 2 {
-      let _ = hc_fs_close_root(root_fd)
-      link.reset_stream(sid)
-      return Err("uploads path is not a safe directory (symlink refused)")
-    }
-  }
-  let rel_dest = "uploads/" + upload_name
-  let rel_tmp = "uploads/.part-" + clock_monotonic_us().to_string() + "-" + sid.to_string()
+  let tmp_name = ".part-" + clock_monotonic_us().to_string() + "-" + sid.to_string()
   let hasher = crypto::Sha256::new()
   let mut total = 0L
   let mut first = true
@@ -572,20 +602,22 @@ fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, roo
     total = carry.length().to_int64()
     if total > GROUP_FILE_MOST {
       link.reset_stream(sid)
+      let _ = hc_fs_close_root(uploads_fd)
       let _ = hc_fs_close_root(root_fd)
       return Err("downloaded file exceeds 512 MiB limit")
     }
     hasher.update(carry)
-    match write_nofollow_chunk(root_fd, rel_tmp, 0L, carry, true) {
+    match write_nofollow_chunk(uploads_fd, tmp_name, 0L, carry, true) {
       Ok(_) => { first = false }
-      Err(e) => { link.reset_stream(sid); let _ = hc_fs_close_root(root_fd); return Err(e) }
+      Err(e) => { link.reset_stream(sid); let _ = hc_fs_close_root(uploads_fd); let _ = hc_fs_close_root(root_fd); return Err(e) }
     }
   }
   while true {
     let (chunk, ended) = match link.read_stream_chunk(sid) {
       Ok(v) => v
       Err(e) => {
-        if !first { let _ = hc_fs_unlink(root_fd, rel_tmp.as_cstr(), 0) }
+        if !first { let _ = hc_fs_unlink(uploads_fd, tmp_name.as_cstr(), 0) }
+        let _ = hc_fs_close_root(uploads_fd)
         let _ = hc_fs_close_root(root_fd)
         return Err(e)
       }
@@ -594,16 +626,18 @@ fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, roo
       let next_total = total + chunk.length().to_int64()
       if next_total > GROUP_FILE_MOST {
         link.reset_stream(sid)
-        if !first { let _ = hc_fs_unlink(root_fd, rel_tmp.as_cstr(), 0) }
+        if !first { let _ = hc_fs_unlink(uploads_fd, tmp_name.as_cstr(), 0) }
+        let _ = hc_fs_close_root(uploads_fd)
         let _ = hc_fs_close_root(root_fd)
         return Err("downloaded file exceeds 512 MiB limit")
       }
       hasher.update(chunk)
-      match write_nofollow_chunk(root_fd, rel_tmp, total, chunk, first) {
+      match write_nofollow_chunk(uploads_fd, tmp_name, total, chunk, first) {
         Ok(_) => { total = next_total; first = false }
         Err(e) => {
           link.reset_stream(sid)
-          if !first { let _ = hc_fs_unlink(root_fd, rel_tmp.as_cstr(), 0) }
+          if !first { let _ = hc_fs_unlink(uploads_fd, tmp_name.as_cstr(), 0) }
+          let _ = hc_fs_close_root(uploads_fd)
           let _ = hc_fs_close_root(root_fd)
           return Err(e)
         }
@@ -612,34 +646,35 @@ fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, roo
     if ended { break }
   }
   if first {
-    match write_nofollow_chunk(root_fd, rel_tmp, 0L, Bytes::new(0), true) {
+    match write_nofollow_chunk(uploads_fd, tmp_name, 0L, Bytes::new(0), true) {
       Ok(_) => ()
-      Err(e) => { let _ = hc_fs_close_root(root_fd); return Err(e) }
+      Err(e) => { let _ = hc_fs_close_root(uploads_fd); let _ = hc_fs_close_root(root_fd); return Err(e) }
     }
   }
   if crypto::bytes_to_hex(hasher.finalize()) != sha256 {
-    let _ = hc_fs_unlink(root_fd, rel_tmp.as_cstr(), 0)
+    let _ = hc_fs_unlink(uploads_fd, tmp_name.as_cstr(), 0)
+    let _ = hc_fs_close_root(uploads_fd)
     let _ = hc_fs_close_root(root_fd)
     return Err("downloaded file sha256 mismatch")
   }
-  if hc_fs_stat(root_fd, "uploads".as_cstr(), ptr_null(), ptr_null()) != 2 {
-    let _ = hc_fs_unlink(root_fd, rel_tmp.as_cstr(), 0)
-    let _ = hc_fs_close_root(root_fd)
-    return Err("uploads path is not a safe directory")
-  }
-  let dst_st = hc_fs_stat(root_fd, rel_dest.as_cstr(), ptr_null(), ptr_null())
-  if dst_st == 2 || dst_st == 3 {
-    let _ = hc_fs_unlink(root_fd, rel_tmp.as_cstr(), 0)
+  // connects_sys.c `hc_fs_stat` returns 1=regular, 2=dir, -2=ENOENT, -ELOOP(-40/-62)=symlink.
+  // Allow publishing ONLY when destination is absent (-2) or an existing regular file (1).
+  let dst_st = hc_fs_stat(uploads_fd, upload_name.as_cstr(), ptr_null(), ptr_null())
+  if dst_st != 1 && dst_st != -2 {
+    let _ = hc_fs_unlink(uploads_fd, tmp_name.as_cstr(), 0)
+    let _ = hc_fs_close_root(uploads_fd)
     let _ = hc_fs_close_root(root_fd)
     return Err("refusing to overwrite directory or symlink at download destination")
   }
-  if renameat(root_fd, rel_tmp.as_cstr(), root_fd, rel_dest.as_cstr()) != 0 {
-    let _ = hc_fs_unlink(root_fd, rel_tmp.as_cstr(), 0)
+  if renameat(uploads_fd, tmp_name.as_cstr(), uploads_fd, upload_name.as_cstr()) != 0 {
+    let _ = hc_fs_unlink(uploads_fd, tmp_name.as_cstr(), 0)
+    let _ = hc_fs_close_root(uploads_fd)
     let _ = hc_fs_close_root(root_fd)
     return Err("failed to atomically publish downloaded file")
   }
+  let _ = hc_fs_close_root(uploads_fd)
   let _ = hc_fs_close_root(root_fd)
-  Ok(root_dir + "/" + rel_dest)
+  Ok(root_dir + "/uploads/" + upload_name)
 }
 
 pub fn group_mime_of(name : String) -> String {

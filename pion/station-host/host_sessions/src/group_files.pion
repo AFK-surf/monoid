@@ -101,7 +101,10 @@ fn group_post_message(
       if !bridge.send_outbound(connect_id, host_connects::GroupOutboundCmd::Edit(want_ws, space, topic, ets, text, reply)) {
         return Err("group connect " + connect_id + " is not connected")
       }
-      reply.recv().unwrap_or(Err("group worker stopped"))?
+      match reply.recv_timeout(60000L) {
+        Ok(Some(r)) => r?
+        _ => return Err("group worker timed out")
+      }
       return Ok(ets)
     }
     _ => ()
@@ -131,7 +134,10 @@ fn group_post_message(
   if !bridge.send_outbound(connect_id, host_connects::GroupOutboundCmd::Post(want_ws, space, topic, text, card_raw, out_files.to_imm(), reply)) {
     return Err("group connect " + connect_id + " is not connected")
   }
-  reply.recv().unwrap_or(Err("group worker stopped"))
+  match reply.recv_timeout(60000L) {
+    Ok(Some(r)) => r
+    _ => Err("group worker timed out")
+  }
 }
 
 fn group_download_inbound_files(
@@ -196,9 +202,10 @@ fn group_download_inbound_files(
           wdb.close()
           return Err("group connect " + connect_id + " is not connected")
         }
-        let dl_path = match reply.recv().unwrap_or(Err("group worker stopped")) {
-          Ok(p) => p
-          Err(e) => { wdb.close(); return Err(e) }
+        let dl_path = match reply.recv_timeout(300000L) {
+          Ok(Some(Ok(p))) => p
+          Ok(Some(Err(e))) => { wdb.close(); return Err(e) }
+          _ => { wdb.close(); return Err("group download timed out") }
         }
         let sz = match station_sys::file_open_ro_under_nofollow(sess_ws_dir, rel_upload) {
           Ok(rf) => { let s = rf.size; rf.close(); s }

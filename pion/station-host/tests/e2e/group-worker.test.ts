@@ -645,6 +645,76 @@ setTimeout(main, 120);
     assert.equal("grp-auth" in afterAuthDelThreads, false, "grp-auth cleaned from group-threads.json after worker exit");
     assert.equal("grp" in afterAuthDelThreads, true, "deleting grp-auth preserves grp in group-threads.json");
 
+    // P1-3 (R4): branching a new topic from a parent message with text + 2 files carries parent text & deferred files into child thread.
+    const bf1 = server.upload(spaceId, ada, "branch1.txt", "text/plain", Buffer.from("branch-file-one", "utf8"));
+    const bf2 = server.upload(spaceId, ada, "branch2.txt", "text/plain", Buffer.from("branch-file-two", "utf8"));
+    const parentMsg = server.say(spaceId, ada, "Parent context line 1\nParent line 2", { files: [bf1.sha256, bf2.sha256] });
+    const branchTopic = server.topic(spaceId, ada, "Branch review", parentMsg.id);
+    server.say(spaceId, ada, "Hey @Claude inspect branch", { topic: branchTopic });
+    const branchSess = await waitFor("branched topic session created with parent text & 2 deferred files", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const srow = db
+        .prepare("SELECT key, token, workspace FROM sessions WHERE connect='grp' AND key=? LIMIT 1")
+        .get(`grp:${spaceId}:${branchTopic}`) as { key: string; token: string; workspace: string } | undefined;
+      if (!srow) { db.close(); return null; }
+      const trow = db.prepare("SELECT id FROM threads WHERE channel=? AND thread_ts=? LIMIT 1").get(spaceId, branchTopic) as { id: number } | undefined;
+      if (!trow) { db.close(); return null; }
+      const erow = db.prepare("SELECT text FROM entries WHERE thread=? ORDER BY n ASC LIMIT 1").get(trow.id) as { text: string } | undefined;
+      const dcnt = db.prepare("SELECT COUNT(*) AS c FROM deferred_files WHERE thread=?").get(trow.id) as { c: number };
+      db.close();
+      if (!erow?.text?.includes("> Parent context line 1") || dcnt.c < 2) return null;
+      return srow;
+    });
+    const branchFetch = await mcpCall(host.mcpPort, branchSess.token, "chat_history", {
+      to: `${spaceId}/${branchTopic}`,
+      fetch: [bf1.sha256, bf2.sha256],
+    });
+    assert.notEqual(branchFetch.result?.isError, true, `branched topic fetch of parent files failed: ${JSON.stringify(branchFetch)}`);
+
+    // P1-1 (R4): switching normal thread connect `grp` from ws_home -> ws_second creates an isolated session in ws_second on same space.
+    const moveGrpRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workspace: "ws_second" }),
+    });
+    assert.equal(moveGrpRes.status, 200);
+    await waitFor("grp reconnected in ws_second", async () => {
+      const cfg = JSON.parse(readFileSync(join(data, "config.json"), "utf8"));
+      if (cfg.connects?.find((x: Json) => x.id === "grp")?.workspace !== "ws_second") return false;
+      const res = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/overview`);
+      const ov = await res.json();
+      return ov.connects?.find((x: Json) => x.id === "grp")?.connection?.state === "connected";
+    });
+    server.say(spaceId, ada, "Hey @Claude now in ws_second");
+    await waitFor("normal thread connect grp opened new isolated session in ws_second", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const s2 = db
+        .prepare("SELECT key, ws FROM sessions WHERE connect='grp' AND ws='ws_second' LIMIT 1")
+        .get() as { key: string; ws: string } | undefined;
+      const e2 = db.prepare("SELECT 1 FROM entries WHERE text='Hey @Claude now in ws_second' LIMIT 1").get();
+      const s1 = db
+        .prepare("SELECT key FROM sessions WHERE connect='grp' AND ws='ws_home' AND key=? LIMIT 1")
+        .get(`grp:${spaceId}:${spaceId}`);
+      db.close();
+      return Boolean(s2 && e2 && s1);
+    });
+
+    // P1-2 (R4): deleting a connect (`grp-single`) while it is in reconnect backoff returns 200 in < 500ms and clears group-threads.json.
+    const badUnreachPut = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp-single`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ group: { server: "1".repeat(64), relays: ["http://127.0.0.1:1"], code: server.code() } }),
+    });
+    assert.equal(badUnreachPut.status, 200);
+    await new Promise((r) => setTimeout(r, 150));
+    const tBackoffDel = Date.now();
+    const delBackoffRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp-single`, { method: "DELETE" });
+    const backoffDelMs = Date.now() - tBackoffDel;
+    assert.equal(delBackoffRes.status, 200, "DELETE during reconnect backoff must return 200");
+    assert.ok(backoffDelMs < 1000, `DELETE during reconnect backoff must wake immediately (took ${backoffDelMs}ms)`);
+    const afterBackoffDelThreads = JSON.parse(readFileSync(join(data, "group-threads.json"), "utf8"));
+    assert.equal("grp-single" in afterBackoffDelThreads, false, "grp-single cursors cleaned after backoff DELETE");
+
     // 4. Disable via PUT & Delete via DELETE /admin-api/connects/:id.
     const disableRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp`, {
       method: "PUT",

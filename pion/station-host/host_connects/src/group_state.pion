@@ -52,6 +52,7 @@ struct GroupSaid {
   aseq : Int64
   author : String
   mut text : String
+  files_json : String
   reply_to : String
   mut deleted : Bool
 }
@@ -272,6 +273,7 @@ fn GroupWorkerState::fold(self : GroupWorkerState, ev_id : String, e : group_pro
       aseq: aseq,
       author: e.author,
       text: j_str(b, "text"),
+      files_json: inbound_files_json(e.space, b),
       reply_to: j_str(b, "reply_to"),
       deleted: false,
     }
@@ -381,19 +383,49 @@ fn GroupWorkerState::to_hub(self : GroupWorkerState, bridge : GroupBridge, e : g
     group_mentions(words, self.bot_name) ||
     replied_to_bot ||
     (first_of_topic && self.topic_about_bot(e.space, e.topic))
-    let files_j = inbound_files_json(e.space, e.body)
-    let quoted_ts = match replied {
-      Some(r) => r.aseq.to_string()
-      None => if first_of_topic {
+    let own_files_j = inbound_files_json(e.space, e.body)
+    let parent_opt : Option[GroupSaid] = match replied {
+      Some(r) if r.topic != e.topic => Some(r)
+      _ => if first_of_topic {
         match self.topics.get(e.space + "/" + e.topic) {
-          Some(t) if t.branched_from != "" => match self.by_id.get(t.branched_from) { Some(o) => o.aseq.to_string(); None => "" }
-          _ => ""
+          Some(t) if t.branched_from != "" => self.by_id.get(t.branched_from)
+          _ => None
         }
       } else {
-        ""
+        None
       }
     }
-    let final_text = self.answered_card(stream, words)
+    let quoted_ts = match replied {
+      Some(r) => r.aseq.to_string()
+      None => match parent_opt { Some(o) => o.aseq.to_string(); None => "" }
+    }
+    let answered = self.answered_card(stream, words)
+    // P1-3: when branching a new topic or quoting across topics, bring in-memory parent text
+    // as a blockquote and prepend parent attachments so the child thread has full context & deferred files (hub.ts:1857,1866).
+    let (final_text, files_j) = match parent_opt {
+      Some(orig) => {
+        let block = if orig.text == "" { "" } else { "> " + orig.text.replace("\n", "\n> ") }
+        let merged_text = if block != "" && answered != "" {
+          block + "\n\n" + answered
+        } else if block != "" {
+          block
+        } else {
+          answered
+        }
+        let merged_files = if orig.files_json == "" {
+          own_files_j
+        } else if own_files_j == "" {
+          orig.files_json
+        } else {
+          let combined : Array[base_codec::Json] = []
+          match base_codec::json_parse(orig.files_json) { Ok(Arr(xs)) => { for x in xs { combined.push(x) } }; _ => () }
+          match base_codec::json_parse(own_files_j) { Ok(Arr(xs)) => { for x in xs { combined.push(x) } }; _ => () }
+          if combined.length() > 0 { base_codec::json_stringify(base_codec::json_arr(combined)) } else { "" }
+        }
+        (merged_text, merged_files)
+      }
+      None => (answered, own_files_j)
+    }
     let _ = bridge.call_rpc(
       self.connect_id,
       GroupRpcKind::InboundMessage(
@@ -698,4 +730,24 @@ pub fn GroupSseParser::feed(self : GroupSseParser, chunk : String) -> Array[(Str
     }
   }
   out
+}
+
+pub fn group_code_hash(code : String) -> String {
+  let sb = StringBuilder()
+  for i in 0..<code.length() {
+    let c = code.code_unit_at(i)
+    if c == 32 || c == 9 || c == 10 || c == 13 || c == 45 { continue }
+    let up = if c >= 97 && c <= 122 { c - 32 } else { c }
+    sb.write_byte(up as Byte)
+  }
+  crypto::sha256_hex(sb.to_string().to_bytes())
+}
+
+pub fn group_device_of_key(key_hex : String) -> Option[String] {
+  if key_hex.length() != 64 { return None }
+  let seed = match decode_hex_bytes(key_hex) { Ok(b) if b.length() == 32 => b; _ => return None }
+  match crypto::ed25519_public_key(seed) {
+    Ok(pk) => Some(crypto::bytes_to_hex(pk))
+    Err(_) => None
+  }
 }

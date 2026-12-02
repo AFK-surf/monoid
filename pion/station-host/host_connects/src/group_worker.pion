@@ -64,6 +64,16 @@ fn read_station_lang(data : String) -> String {
   }
 }
 
+fn sleep_worker_cancellable(w : World, stop : host_runtime::CancelToken, worker_stop : host_runtime::CancelToken, ms : Int64) -> Unit {
+  let deadline = (clock_monotonic_us() / 1000L) + ms
+  while !host_runtime::cancelled(stop) && !host_runtime::cancelled(worker_stop) {
+    let rem = deadline - (clock_monotonic_us() / 1000L)
+    if rem <= 0L { break }
+    let step = if rem > 20L { 20L } else { rem }
+    sleep_cancellable(w, worker_stop, step)
+  }
+}
+
 fn find_live_group_cfg(data : String, id : String) -> Option[LiveConnectConfig] {
   for c in read_connects_config_path(data) {
     if c.id == id && c.kind == "group" { return Some(c) }
@@ -193,7 +203,7 @@ fn execute_post_with_refs(
     match st.say(w, link, bridge, space, topic, "msg.post", mbody)? {
       Taken(ev_id, aseq) => {
         let ts_s = aseq.to_string()
-        let said_rec = GroupSaid::{ id: ev_id, space: space, topic: topic, aseq: aseq, author: st.bot_user_id, text: parts[i], reply_to: "", deleted: false }
+        let said_rec = GroupSaid::{ id: ev_id, space: space, topic: topic, aseq: aseq, author: st.bot_user_id, text: parts[i], files_json: "", reply_to: "", deleted: false }
         st.by_id.set(ev_id, said_rec)
         st.by_aseq.set(space + "#" + ts_s, said_rec)
         if first_ts == "" { first_ts = ts_s }
@@ -234,7 +244,7 @@ pub fn run_group_worker(
       drain_fail_group_out(out_ch, "station is not a member of the connect workspace")
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("workspace out of scope"))
       let _ = on_change.send(true)
-      sleep_cancellable(w, worker_stop, 1000L)
+      sleep_worker_cancellable(w, stop, worker_stop, 1000L)
       continue
     }
     let seed = match decode_hex_bytes(cfg.group_key) {
@@ -298,7 +308,7 @@ pub fn run_group_worker(
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(err_msg))
         let _ = on_change.send(true)
         drain_fail_group_out(out_ch, "group server unreachable: " + err_msg)
-        sleep_cancellable(w, stop, backoff)
+        sleep_worker_cancellable(w, stop, worker_stop, backoff)
         backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
         continue
       }
@@ -728,15 +738,19 @@ pub fn run_group_worker(
       link.drop("connection ended")
     })
     drain_fail_aux(aux_in, aux_out, "group connection ended")
+    drain_fail_group_out(out_ch, "group connection ended")
     link.close()
     if auth_refused || permanent_stop || host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) { break }
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
     let _ = on_change.send(true)
-    sleep_cancellable(w, stop, backoff)
+    sleep_worker_cancellable(w, stop, worker_stop, backoff)
     backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
   }
-  // P1-6: atomic unregister + close channel -> drain all queued callers -> signal worker ended.
+  // P1-2/P1-6: atomic unregister + close channel -> drain all queued callers -> clean pending delete -> signal worker ended.
   bridge.close_and_unregister_worker(initial_cfg.id)
   drain_fail_group_out(out_ch, "group worker stopped")
+  if bridge.take_pending_delete(initial_cfg.id) {
+    drop_group_threads_for(bridge, data, initial_cfg.id)
+  }
   bridge.signal_worker_ended(initial_cfg.id)
 }

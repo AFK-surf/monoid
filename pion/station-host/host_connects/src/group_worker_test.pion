@@ -178,3 +178,11 @@ test "group upload_file_nofollow rejects leaf symlinks, parent-dir symlinks, and
   let res_trav = upload_file_nofollow(link, "s_1", GroupOutFile::{ root_dir: root, rel_path: "../secret.txt", name: "evil.txt" })
   debug_assert(res_trav.is_err(), "path traversal rejected")
 }
+
+test "group bridge pending_delete flag is idempotent for worker exit finalizer" {
+  let bridge = GroupBridge::new()
+  debug_assert(!bridge.take_pending_delete("g1"), "unset initially")
+  bridge.mark_pending_delete("g1")
+  debug_assert(bridge.take_pending_delete("g1"), "first take returns true")
+  debug_assert(!bridge.take_pending_delete("g1"), "second take is idempotent false")
+}

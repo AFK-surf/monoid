@@ -338,7 +338,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                       }
                       let sync_done : Channel[Bool] = Channel::new(1)
                       let sync_ok = if cr.send(host_connects::ConnectsCtl::ReloadSync(sync_done)) {
-                        match sync_done.recv_timeout(5000L) { Ok(Some(_)) => true; _ => false }
+                        match sync_done.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }
                       } else {
                         true
                       }
@@ -346,7 +346,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                         let _ = done.send(reply(504, "{\"error\":\"timed out waiting for connect worker to stop\"}"))
                         return
                       }
-                      host_connects::drop_group_threads_for(gb, d, cid)
+                      if gb.take_pending_delete(cid) {
+                        host_connects::drop_group_threads_for(gb, d, cid)
+                      }
                       cb.reconcile_connects()
                       gb.reconcile_connects()
                       if b.send(Request::DeleteConnectFinish(done)) { wake() }
@@ -423,6 +425,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             let _ = owner.active.remove(key)
             if error == Some("model_unsupported") && switch_unsupported(w,s,engine,db,owner,key,run) {
               owner.active[key].pending = run.pending
+              owner.active[key].thread_id = run.thread_id
+              owner.active[key].trigger_ts = run.trigger_ts
               continue
             }
             match run.pending { Some(p) if error.is_some() => owner.failed_input.set(key,p.newest); _ => () }

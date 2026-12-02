@@ -255,7 +255,22 @@ fn handle_group_inbound_message(
           if m.0 == own && own_same == "" { own_same = m.0 }
         }
       }
-      target_key = if active_same != "" { active_same } else if own_same != "" { own_same } else if first_same != "" { first_same } else { own }
+      target_key = if active_same != "" {
+        active_same
+      } else if own_same != "" {
+        own_same
+      } else if first_same != "" {
+        first_same
+      } else {
+        // P1-1: if fallback key `own` is already owned by another workspace (after connect workspace switch),
+        // allocate a workspace-scoped key in `target_ws_str` so old workspace history stays intact and isolated.
+        match t.first("SELECT connect, COALESCE(ws, ?2) AS eff_ws FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(own), base_codec::json_str(home_ws_str)])? {
+          Some(occ) if text_column(occ, "connect") != connect_id || (target_ws_str != "" && text_column(occ, "eff_ws") != target_ws_str) => {
+            connect_id + ":" + target_ws_str + ":" + channel + ":" + thread_ts
+          }
+          _ => own
+        }
+      }
     }
     let sess_row = t.first(
       "SELECT archived_at, archived_by, connect, COALESCE(ws, ?2) AS eff_ws FROM sessions WHERE key=?1 LIMIT 1",
