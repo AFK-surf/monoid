@@ -43,6 +43,13 @@ test "stale build prompt appears on Small and Large with zero new audit faults a
     t.run_for(@ui.move_most_ms)
     assert_true(t.find("当前版本已超过 7 天，点此升级到最新版本。") is Some(_), msg=at)
     assert_true(t.query(Button, label="立即更新") is Some(_), msg=at)
+    let stale_icons = match @ui.view_tree() {
+      Some(tree) =>
+        tree.drawn().filter(fn(d) { d.alpha > 0.0 && tree.drawn_name(d.id).contains("icon/") }).map(fn(d) { tree.drawn_name(d.id) })
+      None => []
+    }
+    assert_true(stale_icons.iter().any(fn(m) { m.contains("icon/update") }), msg=at + ": stale build card uses update icon: \{Repr(stale_icons)}")
+    assert_true(!stale_icons.iter().any(fn(m) { m.contains("icon/download") }), msg=at + ": stale build card must not use download icon: \{Repr(stale_icons)}")
     let faults = added(t.audit())
     assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
 
