@@ -2813,14 +2813,23 @@ test "E2E 10: accounts, vault, said search, settings, and chats/chat keyed delta
     None => debug_assert(false, "expected account.switch")
   }
 
-  // 2. vault.status + vault.secrets
+  // 2. vault.status, and no plain vault secrets
   match core.handle_wire("{\"id\":3,\"call\":\"vault.status\",\"params\":{}}") {
     Some((txt, _)) => debug_assert(txt.contains("\"enabled\":true") && txt.contains("\"secretCount\":1"), "vault.status")
     None => debug_assert(false, "expected vault.status")
   }
+  // Red line: a plain `vault_secrets` document planted in `account_doc` never leaves the core.
   match core.handle_wire("{\"id\":4,\"call\":\"vault.secrets\",\"params\":{\"query\":\"OpenAI\"}}") {
-    Some((txt, _)) => debug_assert(txt.contains("OpenAI Key"), "vault.secrets")
-    None => debug_assert(false, "expected vault.secrets")
+    Some((txt, _)) => debug_assert(txt.contains("unknown_call") && !txt.contains("OpenAI Key"), "vault.secrets is gone")
+    None => debug_assert(false, "expected vault.secrets refusal")
+  }
+  match core.handle_wire("{\"id\":40,\"call\":\"account.doc\",\"params\":{\"name\":\"vault_secrets\"}}") {
+    Some((txt, _)) => debug_assert(!txt.contains("OpenAI Key") && !txt.contains("\"s1\""), "account.doc(vault_secrets) never answers plain secrets")
+    None => debug_assert(false, "expected account.doc answer")
+  }
+  match core.handle_wire("{\"id\":41,\"subscribe\":{\"topic\":\"vaultItems\",\"workspace\":\"ws-biz\",\"vault\":\"personal\"}}") {
+    Some((txt, _)) => debug_assert(!txt.contains("OpenAI Key"), "vaultItems never lists plain secrets")
+    None => debug_assert(false, "expected vaultItems answer")
   }
 
   // 3. search.chats + search.messages (using `said` table)

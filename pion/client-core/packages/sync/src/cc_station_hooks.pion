@@ -1,0 +1,678 @@
+// Station hooks: SSE/sync callbacks wired per station, station workload reads, and viewer marks.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "views"
+
+fn ClientCore::wire_station_hooks(
+  self : ClientCore,
+  station : String,
+  events : StationEvents,
+  sync : SyncScheduler,
+) -> Unit {
+  let rt = self.rt
+  let local_outbox = self.local_outbox
+  let target_ws = events.workspace
+  self.auth.ensure_workspace(target_ws)
+  events.set_auth_tracker(self.auth)
+  sync.set_auth_tracker(self.auth)
+  events.set_hooks(
+    fn(b : sql::Burst, th : Int, n : Int, ck : String) -> Unit {
+      local_outbox.reconcile_entry_in_burst(b, th, n, ck, station=Some(station))
+    },
+    fn(b : sql::Burst, cid : String, ck : String) -> Unit {
+      local_outbox.reconcile_pending_chat_in_burst(b, cid, ck, station=Some(station))
+    },
+    fn() -> Unit {
+      local_outbox.set_online(true)
+      if self.is_station_admitted_for_pending(station) {
+        if self.membership.has_pending_auth_confirm(target_ws) {
+          self.ensure_confirmed_station_refresh(station, "chats:" + station)
+        } else {
+          let _ = rt.fork_quiet_named("initial-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+            sync.fetch_snapshot_k(effect::priority_shown(), fn(_ex : effect::Exit[Int]) -> Unit {
+              k(effect::Exit::Succeeded(()))
+            })
+          })
+        }
+      }
+      sync.schedule_lock_refresh(rt)
+      local_outbox.flush_station_offline(rt, station)
+      self.retry_failed_chat_peeks_for_station(station)
+    },
+    fn(lock_payload : base_codec::Json) -> Unit {
+      let _ = self.handle_lock_event_for_workspace(target_ws, lock_payload, sync_opt=Some(sync), station=station)
+    },
+  )
+  events.set_lock_apply_hook(fn(lock_payload : base_codec::Json) -> Result[Unit, String] {
+    self.handle_lock_event_for_workspace(target_ws, lock_payload, sync_opt=Some(sync), station=station)
+  })
+  events.set_missed_hook(fn() -> Unit {
+    self.invalidate_all_chat_peeks_for_station(station)
+    let _ = rt.fork_quiet_named("missed-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      sync.fetch_snapshot_k(effect::priority_shown(), fn(_ex : effect::Exit[Int]) -> Unit {
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+    self.schedule_marks_read(station, sync, [], [], true)
+    sync.schedule_lock_refresh(rt)
+  })
+  events.set_chat_peek_invalidate_hook(fn(
+    sessions : Array[String],
+    threads : Array[Int],
+    is_removal : Bool,
+  ) -> Unit {
+    self.handle_chat_peek_sse_invalidate(station, sessions, threads, is_removal)
+  })
+  events.set_marks_applied_hook(fn(
+    payload : base_codec::Json,
+    is_whole : Bool,
+    affected : Array[String],
+    scoped_sessions : Array[String],
+    scoped_threads : Array[Int],
+  ) -> Unit {
+    self.sync_viewer_marks_from_payload(station, payload, is_whole, affected, scoped_sessions, scoped_threads)
+  })
+  events.set_marks_dirty_hook(fn(ev_name : String, payload : base_codec::Json) -> Unit {
+    let scoped_sessions : Array[String] = []
+    let scoped_threads : Array[Int] = []
+    if ev_name == "chat-mark" {
+      match (j_opt_u64(payload, "thread"), j_opt_u64(payload, "read")) {
+        (Some(th), Some(r)) => self.viewer_marks.set_read(station, th.to_int(), r.to_int())
+        _ => ()
+      }
+      match j_opt_str(payload, "session") {
+        Some(sess) => {
+          if base_codec::json_get(payload, "pinned").is_some() {
+            self.viewer_marks.set_pin(station, sess, j_opt_int64(payload, "pinned"))
+          }
+        }
+        None => ()
+      }
+      match (j_opt_u64(payload, "thread"), j_opt_bool(payload, "quoted")) {
+        (Some(th), Some(q)) => self.viewer_marks.set_quoted(station, th.to_int(), q)
+        _ => ()
+      }
+    }
+    match j_opt_str(payload, "session") {
+      Some(sess) => {
+        if sess.length() > 0 {
+          scoped_sessions.push(sess)
+          self.mark_row_dirty(station, sess)
+        }
+      }
+      None => ()
+    }
+    match j_opt_u64(payload, "thread") {
+      Some(th) => {
+        let tid = th.to_int()
+        scoped_threads.push(tid)
+        self.mark_thread_rows_dirty(station, tid)
+      }
+      None => ()
+    }
+    let want_whole = scoped_sessions.length() == 0 && scoped_threads.length() == 0
+    self.schedule_marks_read(station, sync, scoped_sessions, scoped_threads, want_whole)
+  })
+  events.set_thread_dirty_hook(fn(th : Int) -> Unit {
+    let _ = rt.fork_quiet_named("dirty-thread:" + station + ":" + th.to_string(), fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      sync.fetch_thread_k(th, effect::priority_shown(), false, fn(_ex : effect::Exit[Int]) -> Unit {
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+  })
+  sync.set_cred_epoch_getter(fn() -> Int64 {
+    self.membership.cred_epoch_of(target_ws)
+  })
+  sync.set_required_cred_epoch_getter(fn() -> Option[Int64] {
+    self.membership.required_cred_epoch_of(target_ws)
+  })
+  sync.set_account_epoch_getter(fn() -> Int64 {
+    self.account_epoch
+  })
+  sync.set_on_resource_confirmed(fn(res_key : String, read_gen : Int64, admitted_ep : Int64) -> Unit {
+    let _ = self.confirm_station_auth_key(target_ws, res_key, read_gen, admitted_ep)
+  })
+  events.set_account_epoch_getter(fn() -> Int64 {
+    self.account_epoch
+  })
+  events.set_admitted_gate(fn() -> Bool {
+    self.is_station_admitted_for_pending(station)
+  })
+  events.set_on_admission_needed(fn(st : String) -> Unit {
+    self.notify_station_admission_needed(st)
+  })
+  events.set_on_workload_changed(fn() -> Unit {
+    self.refresh_station_workloads_shown(station)
+  })
+}
+
+fn workload_cache_key_cc(station : String, from_ms : Int64, to_ms : Int64, step_ms : Int) -> String {
+  station + "\n" + from_ms.to_string() + "\n" + to_ms.to_string() + "\n" + step_ms.to_string()
+}
+
+pub fn ClientCore::get_station_workload(
+  self : ClientCore,
+  station : String,
+  from_ms : Int64,
+  to_ms : Int64,
+  step_ms : Int,
+) -> Option[base_codec::Json] {
+  self.station_workloads.get(workload_cache_key_cc(station, from_ms, to_ms, step_ms))
+}
+
+pub fn ClientCore::put_station_workload(
+  self : ClientCore,
+  station : String,
+  from_ms : Int64,
+  to_ms : Int64,
+  step_ms : Int,
+  doc : base_codec::Json,
+) -> Unit {
+  let k = workload_cache_key_cc(station, from_ms, to_ms, step_ms)
+  let prefix = station + "\n"
+  let next_keys : Array[String] = []
+  let mut station_count = 0
+  for i in 0..<self.station_workload_keys.length() {
+    let cur = self.station_workload_keys[i]
+    if cur == k {
+      continue
+    }
+    next_keys.push(cur)
+    if cur.starts_with(prefix) {
+      station_count += 1
+    }
+  }
+  while station_count >= 8 {
+    let mut dropped = false
+    let trimmed : Array[String] = []
+    for i in 0..<next_keys.length() {
+      let cur = next_keys[i]
+      if !dropped && cur.starts_with(prefix) {
+        self.station_workloads.remove(cur)
+        station_count -= 1
+        dropped = true
+      } else {
+        trimmed.push(cur)
+      }
+    }
+    next_keys.clear()
+    for i in 0..<trimmed.length() {
+      next_keys.push(trimmed[i])
+    }
+    if !dropped {
+      break
+    }
+  }
+  next_keys.push(k)
+  self.station_workload_keys.clear()
+  for i in 0..<next_keys.length() {
+    self.station_workload_keys.push(next_keys[i])
+  }
+  self.station_workloads.set(k, doc)
+}
+
+fn ClientCore::emit_usage_workload_deltas(self : ClientCore) -> Unit {
+  let refreshed = self.router.refresh_topic_with_topics("usageWorkload")
+  for i in 0..<refreshed.length() {
+    let (t, sev) = refreshed[i]
+    let (j, b) = self.encode_sub_event(t, sev)
+    self.emit_wire_out(j, bytes=b)
+  }
+}
+
+fn ClientCore::fetch_station_workload(
+  self : ClientCore,
+  station : String,
+  from_ms : Int64,
+  to_ms : Int64,
+  step_ms : Int,
+  force : Bool,
+) -> Unit {
+  let k = workload_cache_key_cc(station, from_ms, to_ms, step_ms)
+  if self.station_workloads_inflight.get(k).is_some() {
+    if force {
+      self.station_workloads_pending.set(k, true)
+    }
+    return
+  }
+  let sync_opt = if station == self.station {
+    Some(self.sync)
+  } else {
+    self.extra_sync.get(station)
+  }
+  let sync = match sync_opt {
+    Some(s) => s
+    None => return
+  }
+  let prev_seq = match self.station_workloads_seq.get(k) {
+    Some(n) => n
+    None => 0
+  }
+  let req_seq = prev_seq + 1
+  self.station_workloads_seq.set(k, req_seq)
+  let epoch_at_start = self.account_epoch
+  let ws = sync.workspace
+  let gen_at_start = self.auth.workspace_auth_gen(ws)
+  let tep_at_start = sync.transport_epoch
+  self.station_workloads_inflight.set(k, req_seq)
+  let now_ms = self.rt.now()
+  let clamped = if now_ms < from_ms { from_ms } else if now_ms > to_ms { to_ms } else { now_ms }
+  let path = "/usage/workload?from=" + from_ms.to_string() + "&to=" + to_ms.to_string() + "&stepMs=" + step_ms.to_string() + "&asOf=" + clamped.to_string()
+  let req_fn = sync.transport.request_k
+  let _ = self.rt.fork_quiet_named("workload:" + station, fn(done_k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    req_fn("GET", path, [], "".to_bytes(), fn(rex : effect::Exit[HttpReply]) -> Unit {
+      match self.station_workloads_inflight.get(k) {
+        Some(active_seq) => if active_seq == req_seq { self.station_workloads_inflight.remove(k) }
+        None => ()
+      }
+      let cur_seq = match self.station_workloads_seq.get(k) {
+        Some(n) => n
+        None => -1
+      }
+      let cur_sync_same = if station == self.station {
+        self.sync.transport_epoch == tep_at_start
+      } else {
+        match self.extra_sync.get(station) {
+          Some(cs) => cs.transport_epoch == tep_at_start
+          None => false
+        }
+      }
+      if self.account_epoch != epoch_at_start || self.auth.workspace_auth_gen(ws) != gen_at_start || !cur_sync_same || cur_seq != req_seq {
+        self.station_workloads_pending.remove(k)
+        done_k(effect::Exit::Succeeded(()))
+        return
+      }
+      match rex {
+        effect::Exit::Succeeded(reply) => {
+          if reply.status == 404 {
+            self.put_station_workload(station, from_ms, to_ms, step_ms, base_codec::json_obj([("unsupported", base_codec::json_bool(true))]))
+            self.emit_usage_workload_deltas()
+          } else if reply.status >= 200 && reply.status < 300 {
+            let body_s = bytes_to_str(reply.body)
+            match base_codec::json_parse(body_s) {
+              base_codec::JsonParseResult::Ok(doc) => {
+                self.put_station_workload(station, from_ms, to_ms, step_ms, doc)
+                self.emit_usage_workload_deltas()
+              }
+              base_codec::JsonParseResult::Err(_) => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      if self.station_workloads_pending.get(k).is_some() {
+        self.station_workloads_pending.remove(k)
+        self.fetch_station_workload(station, from_ms, to_ms, step_ms, false)
+      }
+      done_k(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+fn ClientCore::refresh_station_workloads_shown(self : ClientCore, station : String) -> Unit {
+  if !self.live {
+    return
+  }
+  let subs = self.router.active_subs_snapshot()
+  let now_ms = self.rt.now()
+  for i in 0..<subs.length() {
+    let (_sid, topic) = subs[i]
+    if topic.name == "usageWorkload" {
+      let ws_scope = match topic.param("scope") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => self.workspace
+      }
+      if ws_scope.length() > 0 && !station.starts_with(ws_scope + "/") && station != self.station {
+        continue
+      }
+      let days = match topic.param("days") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int()
+        _ => 7
+      }
+      let day_opt = match topic.param("day") {
+        Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+        _ => None
+      }
+      let win = views::workload_window(days, day_opt, now_ms, self.utc_offset_min)
+      self.fetch_station_workload(station, win.from_ms, win.to_ms, win.step_ms, true)
+    }
+  }
+}
+
+fn push_unique_str_cc(xs : Array[String], v : String) -> Unit {
+  if v.length() == 0 {
+    return
+  }
+  for i in 0..<xs.length() {
+    if xs[i] == v {
+      return
+    }
+  }
+  xs.push(v)
+}
+
+fn push_unique_int_cc(xs : Array[Int], v : Int) -> Unit {
+  for i in 0..<xs.length() {
+    if xs[i] == v {
+      return
+    }
+  }
+  xs.push(v)
+}
+
+fn str_arrays_equal_cc(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+/// Coalesce concurrent `marksDirty` / `missed` requests per station into a single in-flight
+/// `GET /chats?marks=1&own=1` (`client/core-ts/src/station/sync.ts #marksRead`).
+fn ClientCore::schedule_marks_read(
+  self : ClientCore,
+  station : String,
+  sync : SyncScheduler,
+  sessions : Array[String],
+  threads : Array[Int],
+  whole : Bool,
+) -> Unit {
+  let mw = match self.marks_wanted.get(station) {
+    Some(existing) => existing
+    None => {
+      let created = MarksWanted::{ in_flight: false, whole: false, sessions: [], threads: [] }
+      self.marks_wanted.set(station, created)
+      created
+    }
+  }
+  if whole {
+    mw.whole = true
+  }
+  for i in 0..<sessions.length() {
+    push_unique_str_cc(mw.sessions, sessions[i])
+  }
+  for i in 0..<threads.length() {
+    push_unique_int_cc(mw.threads, threads[i])
+  }
+  if mw.in_flight {
+    return
+  }
+  mw.in_flight = true
+  self.drain_marks_wanted(station, sync, mw)
+}
+
+fn ClientCore::drain_marks_wanted(
+  self : ClientCore,
+  station : String,
+  sync : SyncScheduler,
+  mw : MarksWanted,
+) -> Unit {
+  let _ = self.rt.fork_quiet_named("marks-reread:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let want_whole = mw.whole
+    let batch_sessions : Array[String] = []
+    let batch_threads : Array[Int] = []
+    if !want_whole {
+      for i in 0..<mw.sessions.length() {
+        batch_sessions.push(mw.sessions[i])
+      }
+      for i in 0..<mw.threads.length() {
+        batch_threads.push(mw.threads[i])
+      }
+    }
+    mw.whole = false
+    mw.sessions.clear()
+    mw.threads.clear()
+    if !want_whole && batch_sessions.length() == 0 && batch_threads.length() == 0 {
+      mw.in_flight = false
+      k(effect::Exit::Succeeded(()))
+      return
+    }
+    sync.fetch_marks_k(
+      effect::priority_shown(),
+      fn(_ex : effect::Exit[Array[String]]) -> Unit {
+        if mw.whole || mw.sessions.length() > 0 || mw.threads.length() > 0 {
+          self.drain_marks_wanted(station, sync, mw)
+        } else {
+          mw.in_flight = false
+        }
+        k(effect::Exit::Succeeded(()))
+      },
+      sessions=batch_sessions,
+      threads=batch_threads,
+    )
+  })
+}
+
+fn ClientCore::mark_row_dirty(self : ClientCore, station : String, chat_id : String) -> Unit {
+  if chat_id.length() == 0 {
+    return
+  }
+  for i in 0..<self.pending_dirty_rows.length() {
+    if self.pending_dirty_rows[i].0 == station && self.pending_dirty_rows[i].1 == chat_id {
+      return
+    }
+  }
+  self.pending_dirty_rows.push((station, chat_id))
+}
+
+fn ClientCore::mark_thread_rows_dirty(self : ClientCore, station : String, thread : Int) -> Unit {
+  match self.db.all("SELECT id FROM chat WHERE station = ? AND thread = ?", params=[
+    base_codec::json_str(station),
+    base_codec::json_int(thread),
+  ]) {
+    sql::SqlResult::Ok(rows) => {
+      for i in 0..<rows.length() {
+        self.mark_row_dirty(station, sql::col_text(rows[i], 0))
+      }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+}
+
+fn ClientCore::sync_viewer_marks_from_payload(
+  self : ClientCore,
+  station : String,
+  payload : base_codec::Json,
+  is_whole : Bool,
+  affected : Array[String],
+  scoped_sessions : Array[String],
+  scoped_threads : Array[Int],
+) -> Unit {
+  let prefix = station + ":"
+  if is_whole {
+    let clear_prefix = fn(m : Map[String, Bool]) -> Unit {
+      let ks = m.keys()
+      for i in 0..<ks.length() {
+        if ks[i].starts_with(prefix) {
+          m.remove(ks[i])
+        }
+      }
+    }
+    let rks = self.viewer_marks.reads.keys()
+    for i in 0..<rks.length() {
+      if rks[i].starts_with(prefix) {
+        self.viewer_marks.reads.remove(rks[i])
+      }
+    }
+    let pks = self.viewer_marks.pins.keys()
+    for i in 0..<pks.length() {
+      if pks[i].starts_with(prefix) {
+        self.viewer_marks.pins.remove(pks[i])
+      }
+    }
+    clear_prefix(self.viewer_marks.kept)
+    clear_prefix(self.viewer_marks.hidden)
+    clear_prefix(self.viewer_marks.muted)
+    clear_prefix(self.viewer_marks.dismissed)
+  } else {
+    for ti in 0..<scoped_threads.length() {
+      let tid = scoped_threads[ti]
+      let tk = prefix + tid.to_string()
+      self.viewer_marks.reads.remove(tk)
+      self.viewer_marks.kept.remove(tk)
+      self.viewer_marks.hidden.remove(tk)
+      self.viewer_marks.muted.remove(tk)
+      let dpref = tk + ":"
+      let dks = self.viewer_marks.dismissed.keys()
+      for di in 0..<dks.length() {
+        if dks[di].starts_with(dpref) {
+          self.viewer_marks.dismissed.remove(dks[di])
+        }
+      }
+      self.mark_thread_rows_dirty(station, tid)
+    }
+    for si in 0..<scoped_sessions.length() {
+      let sess = scoped_sessions[si]
+      if sess.length() > 0 {
+        self.viewer_marks.pins.remove(prefix + sess)
+        self.mark_row_dirty(station, sess)
+      }
+    }
+  }
+  match base_codec::json_get(payload, "reads") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for i in 0..<fs.length() {
+        let (th_s, val_j) = fs[i]
+        match (base_codec::parse_int64_str(th_s), val_j) {
+          (Some(th_i64), base_codec::Json::Num(n, _)) => {
+            let tid = th_i64.to_int()
+            self.viewer_marks.set_read(station, tid, n.to_int())
+            self.mark_thread_rows_dirty(station, tid)
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(payload, "pins") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for i in 0..<fs.length() {
+        let (sess, val_j) = fs[i]
+        match val_j {
+          base_codec::Json::Num(n, repr) => {
+            let at_v = if repr.length() > 0 && !repr.contains(".") {
+              match base_codec::parse_int64_str(repr) {
+                Some(v) => v
+                None => n.to_int64()
+              }
+            } else {
+              n.to_int64()
+            }
+            self.viewer_marks.set_pin(station, sess, Some(at_v))
+            self.mark_row_dirty(station, sess)
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(payload, "kept") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Num(n, _) => {
+            let tid = n.to_int()
+            self.viewer_marks.kept.set(prefix + tid.to_string(), true)
+            self.mark_thread_rows_dirty(station, tid)
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(payload, "hidden") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Num(n, _) => {
+            let tid = n.to_int()
+            self.viewer_marks.hidden.set(prefix + tid.to_string(), true)
+            self.mark_thread_rows_dirty(station, tid)
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(payload, "muted") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Num(n, _) => {
+            let tid = n.to_int()
+            self.viewer_marks.muted.set(prefix + tid.to_string(), true)
+            self.mark_thread_rows_dirty(station, tid)
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(payload, "dismissed") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(dk) => {
+            if dk.length() > 0 {
+              self.viewer_marks.dismissed.set(prefix + dk, true)
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(payload, "selves") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let next_selves : Array[String] = []
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => if s.length() > 0 { next_selves.push(s) }
+          _ => ()
+        }
+      }
+      if next_selves.length() > 0 && !str_arrays_equal_cc(self.viewer_marks.selves, next_selves) {
+        let prev = self.viewer_marks
+        self.viewer_marks = views::ViewerMarks::{
+          me: prev.me,
+          selves: next_selves,
+          reads: prev.reads,
+          pins: prev.pins,
+          kept: prev.kept,
+          hidden: prev.hidden,
+          muted: prev.muted,
+          dismissed: prev.dismissed,
+          quoted_threads: prev.quoted_threads,
+        }
+        self.events.set_viewer_selves(next_selves)
+        let eks = self.extra_events.keys()
+        for i in 0..<eks.length() {
+          match self.extra_events.get(eks[i]) {
+            Some(ev) => ev.set_viewer_selves(next_selves)
+            None => ()
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  for i in 0..<affected.length() {
+    let tag = affected[i]
+    if !tag.starts_with("thread:") && !tag.starts_with("dismissed:") {
+      self.mark_row_dirty(station, tag)
+    }
+  }
+}

@@ -1,0 +1,51 @@
+// View topic routing (`evaluate_view_topic`).
+
+import "protocol"
+
+/// Evaluate subscription topics through `packages/views` projections so `Slice1Router`
+/// delivers `shapes/`-conforming payloads and ≤ 4 KB keyed deltas.
+/// Enforces the single unified `MembershipAuthority` O(1) read gate across EVERY topic and aggregate.
+/// One function per topic, routed by name and grouped by domain in the `cc_topics_*.pion` files.
+fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  match topic.name {
+    "chats" => self.evaluate_chats_topic(id, topic)
+    "chat" => self.evaluate_chat_topic(id, topic)
+    "workspaces" => self.evaluate_workspaces_topic(id, topic)
+    "workspace" => self.evaluate_workspace_topic(id, topic)
+    "stations" => self.evaluate_stations_topic(id, topic)
+    "accounts" => self.evaluate_accounts_topic(id, topic)
+    "lock" => self.evaluate_lock_topic(id, topic)
+    "vaults" => self.evaluate_vaults_topic(id, topic)
+    "vaultItems" => self.evaluate_vault_items_topic(id, topic)
+    "vaultUses" => self.evaluate_vault_items_topic(id, topic)
+    "presets" => self.evaluate_presets_topic(id, topic)
+    "otherPresets" => self.evaluate_other_presets_topic(id, topic)
+    "boardDrafts" => self.evaluate_board_drafts_topic(id, topic)
+    "downloads" => self.evaluate_downloads_topic(id, topic)
+    "profiles" => self.evaluate_profiles_topic(id, topic)
+    "profilesOverview" => self.evaluate_profiles_overview_topic(id, topic)
+    "search" => self.evaluate_search_topic(id, topic)
+    "chatSearch" => self.evaluate_chat_search_topic(id, topic)
+    "settings" => self.evaluate_settings_topic(id, topic)
+    "stationUpdates" => self.evaluate_station_updates_topic(id, topic)
+    "archive" => self.evaluate_archive_topic(id, topic)
+    "fleet" => self.evaluate_fleet_topic(id, topic)
+    "usage" => self.evaluate_usage_topic(id, topic)
+    "usageWorkload" => self.evaluate_usage_workload_topic(id, topic)
+    "agentRates" => self.evaluate_agent_rates_topic(id, topic)
+    "chatJobs" => self.evaluate_chat_jobs_topic(id, topic)
+    "longJobs" => self.evaluate_long_jobs_topic(id, topic)
+    "status" => self.evaluate_status_topic(id, topic)
+    "lockPrompts" => self.evaluate_lock_prompts_topic(id, topic)
+    "notices" => self.evaluate_notices_topic(id, topic)
+    "notify" => self.evaluate_notify_topic(id, topic)
+    "doing" => self.evaluate_doing_topic(id, topic)
+    "prefs" => self.evaluate_prefs_topic(id, topic)
+    "workspaceMarks" => self.evaluate_workspace_marks_topic(id, topic)
+    "composer" => self.evaluate_composer_topic(id, topic)
+    "draft" => self.evaluate_draft_topic(id, topic)
+    "chatRow" => self.evaluate_chat_row_topic(id, topic)
+    "chatPeek" => self.evaluate_chat_peek_topic(id, topic)
+    _ => None
+  }
+}
