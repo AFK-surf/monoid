@@ -101,8 +101,13 @@ fn ClientCore::read_seen_k(self : ClientCore, ws : String, k : (Option[Array[bas
       lists.push(served[i])
     }
     let seen = lock_merge_seen(lists)
-    if self.keep_lock_seen(ws, seen) {
-      self.lock_writes.seen_of.set(ws, (sub, epoch, gen))
+    let kept = self.keep_lock_seen(ws, seen)
+    // (kept, anew or already so: what is kept now is of this account, run and standing)
+    match kept {
+      SeenKept::NotKept => ()
+      _ => self.lock_writes.seen_of.set(ws, (sub, epoch, gen))
+    }
+    if kept == SeenKept::Changed {
       // (the pages showing it told: the lock, its draft and the prompts, `lockSeen.touch`)
       self.outbox.tell(CoreEvent::LockUpdated(ws, match now.head { Some(h) => h.hash; None => "" }, match now.head { Some(h) => h.seq.to_double(); None => 0.0 }, 0))
       self.lock_writes.draft_touched = true

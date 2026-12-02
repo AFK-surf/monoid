@@ -461,8 +461,12 @@ fn ClientCore::lock_read_hold(
 
 /// The devices that came, as `read_seen_k` read them, written beside the lock record kept where they changed (`seen`):
 /// a lock held, or a record of none held (`{head: null, entries: []}`, the TypeScript core's) kept as it is but for
-/// its `seen`; no record is made for it. Whether it changed.
-fn ClientCore::keep_lock_seen(self : ClientCore, ws : String, seen : Array[base_codec::Json]) -> Bool {
+/// its `seen`; no record is made for it, and none that cannot be read (or one of none holding entries) written over.
+fn ClientCore::keep_lock_seen(self : ClientCore, ws : String, seen : Array[base_codec::Json]) -> SeenKept {
+  // (a record that cannot be read whole is left as it is: nothing written, nothing told)
+  if !self.lock_record_sound(ws) {
+    return SeenKept::NotKept
+  }
   let next = base_codec::json_arr(seen)
   let primary = ws == self.workspace
   let (st, root, es, aside, cur) = if primary {
@@ -470,7 +474,7 @@ fn ClientCore::keep_lock_seen(self : ClientCore, ws : String, seen : Array[base_
   } else {
     match self.extra_locks.get(ws) {
       Some(sl) => (sl.lock_state, sl.lock_root, sl.lock_kept_entries, sl.lock_kept_aside, sl.lock_seen)
-      None => return false
+      None => return SeenKept::NotKept
     }
   }
   let was = match cur {
@@ -478,7 +482,7 @@ fn ClientCore::keep_lock_seen(self : ClientCore, ws : String, seen : Array[base_
     None => ""
   }
   if was == base_codec::json_stringify(next) {
-    return false
+    return SeenKept::Unchanged
   }
   let wrote = if st.is_some() {
     self.persist_lock_state_for_workspace(ws, st, root, es, aside, Some(next), cloud_only=self.lock_cloud_only_marked(ws)).is_ok()
@@ -488,13 +492,21 @@ fn ClientCore::keep_lock_seen(self : ClientCore, ws : String, seen : Array[base_
       sql::SqlResult::Ok(Some(raw)) =>
       match base_codec::json_parse(raw) {
         base_codec::JsonParseResult::Ok(doc) =>
-        match base_codec::json_get(doc, "head") {
-          Some(base_codec::Json::Null) =>
-          match store::put_workspace_pref(self.db, ws, "lock", base_codec::json_stringify(with_field(doc, "seen", Some(next)))) {
-            sql::SqlResult::Ok(_) => true
-            sql::SqlResult::Err(_) => false
+        {
+          // (a record of none held whole: `head: null`, its entries none; one holding entries is not of that shape)
+          let none_held = match (base_codec::json_get(doc, "head"), base_codec::json_get(doc, "entries")) {
+            (Some(base_codec::Json::Null), Some(base_codec::Json::Arr(es))) => es.length() == 0
+            (Some(base_codec::Json::Null), None) => true
+            _ => false
           }
-          _ => false
+          if none_held {
+            match store::put_workspace_pref(self.db, ws, "lock", base_codec::json_stringify(with_field(doc, "seen", Some(next)))) {
+              sql::SqlResult::Ok(_) => true
+              sql::SqlResult::Err(_) => false
+            }
+          } else {
+            false
+          }
         }
         base_codec::JsonParseResult::Err(_) => false
       }
@@ -502,7 +514,7 @@ fn ClientCore::keep_lock_seen(self : ClientCore, ws : String, seen : Array[base_
     }
   }
   if !wrote {
-    return false
+    return SeenKept::NotKept
   }
   if primary {
     self.lock_seen = Some(next)
@@ -512,7 +524,14 @@ fn ClientCore::keep_lock_seen(self : ClientCore, ws : String, seen : Array[base_
       None => ()
     }
   }
-  true
+  SeenKept::Changed
+}
+
+/// What keeping the devices that came did (`keep_lock_seen`): written anew, already so, or not kept at all.
+enum SeenKept {
+  Changed
+  Unchanged
+  NotKept
 }
 
 /// The lock held ended once the cloud ended it too (`readLockOnce`'s end): only where every station it names was seen

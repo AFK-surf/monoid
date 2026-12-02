@@ -423,6 +423,15 @@ fn personal_tofu_wal_of(w : base_codec::Json, sub : String, keep : Option[base_c
         other => [other]
       }
       for i in 0..<ks.length() {
+        // (a keep of the shape written alone: `v: 1`, this person's, a workspace's, its status one of those written)
+        let whole = match (base_codec::json_get(ks[i], "v"), base_codec::json_get(ks[i], "sub"), base_codec::json_get(ks[i], "ws"), base_codec::json_get(ks[i], "status")) {
+          (Some(base_codec::Json::Num(n, _)), Some(base_codec::Json::Str(ksub)), Some(base_codec::Json::Str(_)), Some(base_codec::Json::Str(status))) =>
+          n == 1.0 && ksub == sub && (status == "committed" || status == "unverified" || status == "cleanup_pending")
+          _ => false
+        }
+        if !whole {
+          continue
+        }
         match base_codec::json_get(ks[i], "localRecoveryPub") {
           Some(base_codec::Json::Str(x)) => if x == pub_ { return None }
           _ => ()
@@ -897,6 +906,18 @@ fn ClientCore::personal_pin_k(
       self.person_lock_entries = was
       self.person_lock_aside = had
       self.refresh_all_moved_effective()
+      // (a first pin taken back: nothing of it left to be written again, by a later word of the cloud's or as the
+      // account is mounted again, `person_writes`)
+      if was.length() == 0 {
+        match self.lock_writes.person_writes.get(sub) {
+          Some(w) => if !w.writing {
+            w.latest = []
+            w.deleting = false
+            w.kept = true
+          }
+          None => ()
+        }
+      }
       // (the standing it made told again, as it was before)
       self.wake_paused_stations_on_lock_change("")
       self.pair_told(false, true)
@@ -957,6 +978,27 @@ fn ClientCore::personal_pin_k(
       }
     }
   })
+}
+
+/// This device's key on the person's own lock made, or found kept, for one that goes by it (`#madeKey`, not quietly):
+/// the one way a key is given out, so a key a quiet begin made is no longer its to forget and the seed it kept in hand
+/// for its retry is let go of (`#keyFresh`, `#freshSeed`).
+fn ClientCore::personal_make_k(self : ClientCore, reason : Option[String], k : (Result[(String, Option[Int]), String]) -> Unit) -> Unit {
+  let host = match self.lock_writes.personal_host {
+    Some(h) => h
+    None => {
+      k(Err("personal_no_key"))
+      return
+    }
+  }
+  match self.lock_writes.personal.fresh_seed {
+    Some((_, h)) => {
+      self.lock_writes.personal.fresh_seed = None
+      (host.release)(h)
+    }
+    None => ()
+  }
+  (host.make)(reason, k)
 }
 
 /// The genesis kept as not known taken let go of for the act `fence` (`#clearPendingGenesis`): nothing for an

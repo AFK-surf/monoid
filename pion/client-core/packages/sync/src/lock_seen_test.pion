@@ -224,3 +224,46 @@ test "read seen r2: what another standing saw is never merged into a read in par
   core.lock_writes.reset_account()
   ls_must(core.lock_writes.seen_reads.length() == 0 && core.lock_writes.seen_of.length() == 0, "let go of with the account")
 }
+
+test "read seen r3: kept as it was still says whose it is; a record of none holding entries is never written over" {
+  let (w, chain) = rd_plain("ls-unchanged")
+  match w.core.apply_lock_chain(chain, lw_hash(chain[0])) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  w.st1.routes.set("GET /lock/devices", (200, ls_devices("dev-one", 10)))
+  w.st2.routes.set("GET /lock/devices", (200, ls_devices("dev-two", 20)))
+  let _ = ls_read_seen(w)
+  // (the same read in another standing: nothing new to write, but what is kept is now that standing's)
+  let _ = w.core.auth.bump_workspace(LW_WS)
+  let _ = w.core.outbox.take(most=Some(1000))
+  let _ = ls_read_seen(w)
+  let g = w.core.auth.workspace_auth_gen(LW_WS)
+  match w.core.lock_writes.seen_of.get(LW_WS) {
+    Some((_, _, g0)) => ls_must(g0 == g, "this standing's now")
+    None => panic("no standing kept")
+  }
+  let evs = w.core.outbox.take(most=Some(1000))
+  let mut told = false
+  for i in 0..<evs.length() {
+    match evs[i] {
+      CoreEvent::LockUpdated(_, _, _, _) => told = true
+      _ => ()
+    }
+  }
+  ls_must(!told, "nothing new: no page told")
+  // (a record of none held that holds entries: left as it is, nothing kept beside it)
+  let rt = effect::Runtime::new()
+  let st1 = MhStation::new(rt)
+  let core = mh_core(rt, mv_db(rt, "ls-bad-none"), lw_keys(), st1, LW_WS, [])
+  let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"stations\":[{\"id\":\"" + mv_st() + "\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  let bad = "{\"head\":null,\"entries\":[{\"x\":1}]}"
+  match store::put_workspace_pref(core.db, LW_WS, "lock", bad) { _ => () }
+  core.restore_lock_state()
+  st1.routes.set("GET /lock/devices", (200, ls_devices("dev-one", 10)))
+  core.read_seen_k(LW_WS, fn(_ : Option[Array[base_codec::Json]]) -> Unit { () })
+  let _ = rt.run_ready()
+  ls_must(mv_pref(core, "lock") == bad, "left as it is: " + mv_pref(core, "lock"))
+  ls_must(core.lock_writes.seen_of.get(LW_WS).is_none(), "nothing kept: no standing of it")
+}

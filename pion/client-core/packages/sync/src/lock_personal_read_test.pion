@@ -659,7 +659,44 @@ test "personal read r2: a first pin whose write fails is taken back here, never 
   let _ = w.read()
   pr_must(w.core.person_lock_kept_entries().length() == 0, "taken back: " + w.core.person_lock_kept_entries().length().to_string())
   pr_must(w.core.personal_standing() != "member", "not on it here: " + w.core.personal_standing())
+  // (nothing of it left to be written again: a word of the cloud's, or the account mounted again, writes and pins none)
+  let tries = w.kept.length()
   w.h.fail_keep = false
+  w.core.retry_person_write("u-alice")
+  w.core.merge_person_writes("u-alice")
+  let _ = w.rt.run_ready()
+  pr_must(w.kept.length() == tries, "no write of it again: " + w.kept.length().to_string())
+  pr_must(w.core.person_lock_kept_entries().length() == 0, "nothing put back in memory")
+  match w.core.lock_writes.person_writes.get("u-alice") {
+    Some(pw) => pr_must(pw.kept && pw.latest.length() == 0, "nothing waiting to be written")
+    None => ()
+  }
   let _ = w.read()
   pr_must(w.core.person_lock_kept_entries().length() == 1, "pinned once it is kept")
+}
+
+test "personal read r3: a recovery keep of another shape never retires a set-up record" {
+  let pseed = lw_seed(761)
+  let w = pr_world("pr-keep-shape", pseed, true)
+  let g = pl_genesis(pseed, None)
+  let wal = base_codec::json_stringify(base_codec::json_obj([
+    ("v", base_codec::json_int(1)), ("sub", base_codec::json_str("u-alice")), ("ws", base_codec::json_str(LW_WS)),
+    ("root", base_codec::json_str(lw_hash(g))), ("chain", lw_codec([g])), ("stage", base_codec::json_str("publishing")),
+    ("localRecoveryPub", base_codec::json_str("pubkey")),
+  ]))
+  w.h.kv.set(personal_tofu_wal_key("u-alice"), wal)
+  // (a keep naming that pub but of another person: not of the shape written, retires nothing)
+  w.h.kv.set(personal_tofu_keep_key("u-alice"), "[{\"v\":1,\"sub\":\"u-bob\",\"ws\":\"w\",\"status\":\"committed\",\"localRecoveryPub\":\"pubkey\"}]")
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  let _ = w.read()
+  pr_must(w.core.person_lock_kept_entries().length() == 1, "the set-up still under way: pinned")
+  // (a keep of the shape written naming it: the set-up taken over, nothing pinned by it)
+  let w2 = pr_world("pr-keep-shape2", pseed, true)
+  w2.h.kv.set(personal_tofu_wal_key("u-alice"), wal)
+  w2.h.kv.set(personal_tofu_keep_key("u-alice"), "[{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"w\",\"status\":\"committed\",\"localRecoveryPub\":\"pubkey\"}]")
+  w2.s1.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  w2.s2.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  let _ = w2.read()
+  pr_must(w2.core.person_lock_kept_entries().length() == 0, "taken over: not pinned by it")
 }

@@ -33,19 +33,49 @@ struct OwnLock {
 
 /// Whether `ws`'s lock was read here: a record kept of it, or a read of it decided this run (`held(ws) !== null`).
 fn ClientCore::own_lock_known(self : ClientCore, ws : String) -> Bool {
-  // (a record that cannot be read whole is not known: it holds the begin back, never skipped)
-  if !self.lock_record_sound(ws) {
-    return false
-  }
-  match self.lock_writes.reads.get(ws) {
-    Some(p) => if p.known {
-      return true
+  // (a record that cannot be read whole, or holds a root with no chain checked, is not known: it holds the begin back)
+  match self.lock_record_state(ws) {
+    LockRecordState::Held | LockRecordState::None => true
+    LockRecordState::Absent => match self.lock_writes.reads.get(ws) {
+      Some(p) => p.known
+      None => false
     }
+    LockRecordState::Undecided => false
+  }
+}
+
+/// What the lock record of `ws` kept here says, in three states and none kept: a chain checked held (`Held`), a lock
+/// known to be none (`None`: `head: null`, no entries), nothing decidable (`Undecided`: one that cannot be read, a root
+/// pinned with no chain, a head with no chain whole), or no record (`Absent`).
+enum LockRecordState {
+  Held
+  None
+  Undecided
+  Absent
+}
+
+fn ClientCore::lock_record_state(self : ClientCore, ws : String) -> LockRecordState {
+  if !self.lock_record_sound(ws) {
+    return LockRecordState::Undecided
+  }
+  match self.held_lock_state(ws) {
+    Some(_) => return LockRecordState::Held
     None => ()
   }
   match store::get_workspace_pref(self.db, ws, "lock") {
-    sql::SqlResult::Ok(Some(s)) => s.length() > 0
-    _ => false
+    sql::SqlResult::Ok(Some(raw)) => if raw.length() == 0 { LockRecordState::Absent } else {
+      match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(doc) =>
+        match (base_codec::json_get(doc, "head"), base_codec::json_get(doc, "entries")) {
+          (Some(base_codec::Json::Null), Some(base_codec::Json::Arr(es))) => if es.length() == 0 { LockRecordState::None } else { LockRecordState::Undecided }
+          (Some(base_codec::Json::Null), None) => LockRecordState::None
+          _ => LockRecordState::Undecided
+        }
+        base_codec::JsonParseResult::Err(_) => LockRecordState::Undecided
+      }
+    }
+    sql::SqlResult::Ok(None) => LockRecordState::Absent
+    sql::SqlResult::Err(_) => LockRecordState::Undecided
   }
 }
 
@@ -99,10 +129,25 @@ fn ClientCore::own_locks_now(self : ClientCore) -> Option[Array[OwnLock]] {
       hash: lock_entry_hash(entries[entries.length() - 1], c),
       binds: f.persons.get(sub).is_some(),
       own: own_standings_of(entries, sub, at),
-      seen: self.lock_was(wss[i]).seen,
+      seen: self.own_seen_now(wss[i]),
     })
   }
   Some(out)
+}
+
+/// The devices that came to `ws`'s stations as read in this account, run and standing (`seen_of`), None where what is
+/// kept was read in another or is not known: a device of theirs is then taken as come, never passed over by a list of
+/// another standing's.
+fn ClientCore::own_seen_now(self : ClientCore, ws : String) -> Option[base_codec::Json] {
+  match self.lock_writes.seen_of.get(ws) {
+    Some((s0, e0, g0)) =>
+    if s0 == self.membership.effective_sub() && e0 == self.account_epoch && g0 == self.auth.workspace_auth_gen(ws) {
+      self.lock_was(ws).seen
+    } else {
+      None
+    }
+    None => None
+  }
 }
 
 /// Whether the stations of a workspace listed a device of `sub`'s as come to them lately (`seenThere`); not knowing (no
@@ -384,7 +429,7 @@ fn ClientCore::own_lock_once_k(self : ClientCore, sub : String, k : (Option[prot
       let of_them : Array[OwnLock] = []
       for i in 0..<relevant.length() {
         let l = relevant[i]
-        of_them.push(OwnLock::{ ws: l.ws, hash: l.hash, binds: l.binds, own: l.own, seen: self.lock_was(l.ws).seen })
+        of_them.push(OwnLock::{ ws: l.ws, hash: l.hash, binds: l.binds, own: l.own, seen: self.own_seen_now(l.ws) })
       }
       decide(of_them)
     }
@@ -478,15 +523,8 @@ fn ClientCore::own_lock_say_k(
     }
   }
   // (this device's key's id, made the first time, no one asked: keeping it takes no check, using it does, `makeKey`)
-  (host.make)(None, fn(made : Result[(String, Option[Int]), String]) -> Unit {
-    // (the key given out: no longer one a quiet begin forgets, its seed let go of, `#madeKey`)
-    match self.lock_writes.personal.fresh_seed {
-      Some((_, h)) => {
-        self.lock_writes.personal.fresh_seed = None
-        (host.release)(h)
-      }
-      None => ()
-    }
+  // (the key given out: no longer one a quiet begin forgets, its seed let go of, `#madeKey`)
+  self.personal_make_k(None, fn(made : Result[(String, Option[Int]), String]) -> Unit {
     let said = match made {
       Ok((id, h)) => {
         match h {

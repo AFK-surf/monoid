@@ -598,7 +598,7 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
       self.lock_signer_made_k(fn(_ : Result[String, protocol::CoreError]) -> Unit { with_signer(self.personal_sign_key()) })
     }
   }
-  (host.make)(Some(reason), fn(made : Result[(String, Option[Int]), String]) -> Unit {
+  self.personal_make_k(Some(reason), fn(made : Result[(String, Option[Int]), String]) -> Unit {
     if self.personal_fence_broken(fence).is_some() {
       match made {
         Ok((_, Some(h))) => (host.release)(h)

@@ -273,6 +273,13 @@ test "pair moved r2: a carried member with no log of their own lets their web pa
   let _ = core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
   let h = PlHost::new(lw_seed(802))
   core.set_personal_host(h.host())
+  let view = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"stations\":[{\"id\":\"" + mv_st() + "\",\"name\":\"S\",\"last_seen\":" + (rt.now() / 1000L).to_string() + "}],\"members\":[{\"sub\":\"u-bob\",\"email\":\"bob@example.com\",\"role\":\"member\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(view), base_codec::json_int64(1000L)])
+  st.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+  st.routes.set("POST /lock/person", (200, "{}"))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  core.set_on_person_lock_pinned(fn(_s : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
   let loaded = [false]
   core.personal_loaded_k(core.personal_fence(), fn() -> Unit { loaded[0] = true })
   let _ = rt.run_ready()
@@ -281,13 +288,28 @@ test "pair moved r2: a carried member with no log of their own lets their web pa
   let out : Array[Result[Unit, protocol::CoreError]] = []
   core.personal_web_k(core.personal_fence(), "web", form::Json::Obj([("id", lw_s(lw_pub_hex(lw_seed(83)))), ("label", lw_s("Web")), ("exp", form::Json::Num(99.0))]), "add", fn(r : Result[Unit, protocol::CoreError]) -> Unit { out.push(r) })
   let _ = rt.run_ready()
-  rt.advance(LOCK_TAKEN_MS + 1)
-  let _ = rt.run_ready()
-  pm_must(out.length() <= 1, "answered once at most")
-  if out.length() == 1 {
-    match out[0] {
-      Err(e) => pm_must(e.code != "personal_outside", "his lock looked for first, never outside at once: " + e.code)
-      Ok(_) => ()
+  // (his lock begun with nobody asked, then the web page put on it: each committed to the cloud first)
+  let mut n = 0
+  while out.length() == 0 && n < 8 {
+    if cloud.waiting() > 0 {
+      cloud.reply(200, base_codec::json_obj([]))
+    } else {
+      rt.advance(LOCK_OTHERS_MS + 1)
+      let _ = rt.run_ready()
+    }
+    n += 1
+  }
+  pm_must(out.length() == 1, "answered once: " + out.length().to_string() + " cloud asked " + cloud.asked.length().to_string())
+  match out[0] {
+    Ok(_) => ()
+    Err(e) => panic("not let in: " + e.code + " " + e.message)
+  }
+  pm_must(core.personal_standing() == "member", "on his own lock now: " + core.personal_standing())
+  let mut web = false
+  for i in 0..<cloud.asked.length() {
+    if cloud.asked[i].3.contains("\"kind\":\"web\"") {
+      web = true
     }
   }
+  pm_must(web, "the web page's entry committed")
 }
