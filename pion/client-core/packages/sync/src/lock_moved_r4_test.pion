@@ -1,5 +1,5 @@
-// A moved workspace's lock, the fifth look: every station answer read through one classifier, a station's word on the
-// lock held counted (`lock_confirmed_gen`) so a reset read begun before ends nothing, whatever `cloudOnly` says.
+// A moved workspace's lock: a station's `GET /lock` answer read through one classifier, a head saying none brought
+// nothing, and entries taken only under the head that is their own chain's last.
 
 import "base_codec"
 import "effect"
@@ -64,4 +64,23 @@ test "moved r4: a chain under a head that is not its own at that seq holds nothi
   mv_must(core.handle_lock_event_for_workspace(LW_WS, with_head(2, lw_hash(fx.chain[1])), station=LW_WS + "/" + mv_st()).is_err(), "past the chain refused")
   mv_must(core.lock_writes.cloud_only.get(LW_WS) == Some(true), "nothing taken of them")
   mv_must(core.handle_lock_event_for_workspace(LW_WS, with_head(1, lw_hash(fx.chain[1])), station=LW_WS + "/" + mv_st()).is_ok(), "its own head taken")
+}
+
+test "moved r4: a head naming only a prefix of the chain given holds none of it" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let fx = mv_fixture(k, [mv_st()])
+  let g = fx.chain[0]
+  let st = MhStation::new(rt)
+  let core = mh_core(rt, mv_db(rt, "r4-prefix"), k, st, LW_WS, [g])
+  core.lock_writes.cloud_only.set(LW_WS, true)
+  let lock_before = mv_pref(core, "lock")
+  let gh = lw_hash(g)
+  let answer = base_codec::json_obj([
+    ("head", base_codec::json_obj([("seq", base_codec::json_int(0)), ("hash", base_codec::json_str(gh)), ("genesis", base_codec::json_str(gh))])),
+    ("entries", lw_codec(fx.chain)),
+  ])
+  mv_must(core.handle_lock_event_for_workspace(LW_WS, answer, station=LW_WS + "/" + mv_st()).is_err(), "refused")
+  mv_must(core.lock_kept_entries().length() == 1 && mv_pref(core, "lock") == lock_before, "the chain held and its record as they were")
+  mv_must(core.lock_writes.cloud_only.get(LW_WS) == Some(true), "still the cloud's alone")
 }

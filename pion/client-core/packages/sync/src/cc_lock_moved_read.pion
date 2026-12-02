@@ -281,8 +281,7 @@ fn mv_station_id(station : String) -> String {
 
 /// A station's read of the lock (`GET /lock`, its stream's `event: lock`), what it is made of read where the chain held
 /// moved (`readLockOnce`): a head of the root held, what it serves of the moved chain's making read of it
-/// (`givenOf`, `always`) and kept; no head (`head: null`) with a reset receipt, the lock's end looked into
-/// (`moved_reset_read_k`).
+/// (`givenOf`, `always`) and kept.
 fn ClientCore::moved_station_read(self : ClientCore, ws : String, station : String, payload : base_codec::Json) -> Unit {
   if station.length() == 0 {
     return
@@ -375,8 +374,9 @@ fn classify_station_lock_reply(said : base_codec::Json) -> StationLockReply {
   }
 }
 
-/// Whether head `h` (whole) names an entry of the chain given at its `seq` by its hash, or, where the chain given
-/// does not reach that `seq`, of the chain held of `ws` (of the same genesis).
+/// Whether head `h` (whole) is the chain given's own (`ahead`): its last entry the head's `seq` and `hash`, and its
+/// genesis the head's (the chain's first entry where it begins at `seq` 0, else the chain held of `ws`, which the tail
+/// given goes on from). None given: the chain held's entry at that `seq`.
 fn ClientCore::head_on_chain(self : ClientCore, ws : String, h : base_codec::Json, given : Array[form::Json]) -> Bool {
   let c = native_lock_crypto()
   let seq = match base_codec::json_get(h, "seq") {
@@ -387,13 +387,27 @@ fn ClientCore::head_on_chain(self : ClientCore, ws : String, h : base_codec::Jso
     Some(x) => x
     None => return false
   }
-  for i in 0..<given.length() {
-    if lock_entry_seq(given[i]) == seq {
-      return lock_entry_hash(given[i], c) == hash
+  let genesis = match proto_str(h, "genesis") {
+    Some(x) => x
+    None => return false
+  }
+  let held = self.held_lock_of(ws)
+  if given.length() == 0 {
+    return match held {
+      Some((g, _, entries, _)) => g == genesis && seq >= 0 && seq < entries.length() && lock_entry_hash(entries[seq], c) == hash
+      None => false
     }
   }
-  match self.held_lock_of(ws) {
-    Some((g, _, entries, _)) => proto_str(h, "genesis") == Some(g) && seq >= 0 && seq < entries.length() && lock_entry_hash(entries[seq], c) == hash
-    None => false
+  let last = given[given.length() - 1]
+  if lock_entry_seq(last) != seq || lock_entry_hash(last, c) != hash {
+    return false
+  }
+  if lock_entry_seq(given[0]) == 0 {
+    lock_entry_hash(given[0], c) == genesis
+  } else {
+    match held {
+      Some((g, _, _, _)) => g == genesis
+      None => false
+    }
   }
 }
