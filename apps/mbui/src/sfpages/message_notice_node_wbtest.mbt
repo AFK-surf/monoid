@@ -971,3 +971,22 @@ test "account cap queued notice shows full pill on wide, short pill on narrow an
   let long_faults = nt_audit(tlong, 0, 0, 1, 1)
   assert_true(long_faults.is_empty(), msg="narrow long account audit: " + long_faults.join(" | "))
 }
+
+///|
+test "account cap queued notice too narrow for its short words and 重试: the pill and 重试 stay within the width, the short words cut short" {
+  let words = "⏳ 排队中 · 「alice.chen@example.com」并发已满（8/8）"
+  let short = "⏳ 排队中 · 并发已满（8/8）"
+  let full = "⏳ 排队中：账号「alice.chen@example.com」已达并发上限（8/8），有空位后自动启动。回复或点重试可插队，也可在账号设置调整上限"
+  let m = nt_msg(words~, short~, lines=[full], again=true)
+  for c in [(170.0, 1.0), (240.0, 1.3), (300.0, 1.6)] {
+    let (w, scale) = c
+    let t = nt_new(w, nt_src(None, []), fn() { m })
+    t.set_font_scale(scale)
+    t.run_for(@ui.move_most_ms)
+    let pill = t.get(Button, label=words).rect
+    assert_true(pill.0 >= 0.0 && pill.0 + pill.2 <= w, msg="\{w} at \{scale}x: pill within [0, \{w}], x=\{pill.0} right=\{pill.0 + pill.2}")
+    let r = t.get(Button, label="重试").rect
+    assert_true(r.2 > 0.0 && r.0 >= 0.0 && r.0 + r.2 <= w, msg="\{w} at \{scale}x: 重试 within [0, \{w}], x=\{r.0} right=\{r.0 + r.2}")
+    assert_true(r.0 + r.2 <= pill.0 + pill.2, msg="\{w} at \{scale}x: 重试 inside its pill")
+  }
+}
