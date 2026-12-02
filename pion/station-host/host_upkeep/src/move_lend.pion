@@ -59,7 +59,7 @@ pub fn move_accounts_answer(w : World, data : String, request : base_codec::Json
   let machines : Array[(String,base_codec::Json)] = []
   for kv in obj_fields(jget(request,"machines")) {
     let (id,runtime) = kv
-    match runtime { Str(r) => match machine_here(profiles,r) { Some(pid) => machines.push((id,base_codec::json_str(pid))); None => () }; _ => () }
+    match runtime { Str(r) => match machine_here(w,profiles,r) { Some(pid) => machines.push((id,base_codec::json_str(pid))); None => () }; _ => () }
   }
   Ok(base_codec::json_obj([("here",base_codec::json_obj(out)),("hosts",base_codec::json_obj(hosts)),("machines",base_codec::json_obj(machines))]))
 }
@@ -88,10 +88,24 @@ fn profile_in(profiles : Array[base_codec::Json], pid : String) -> Option[base_c
   None
 }
 
-// What lending a chat's login did: the items lent (by their names, `accounts <id>`) and the shares first lent by it.
+// What lending a chat's login did: the items lent (by their names, `accounts <id>`), the shares first lent by it, and
+// the shares it put the chat's line on (what is undone, and only that, where the chat does not go).
 pub struct ChatLend {
   pub names : Array[String]
   pub fresh : Array[String]
+  pub added : Array[String]
+}
+
+// How a hand-over that answered with an error ended (handover_out: `handed_over` is written as it goes, in one step):
+// gone, not gone, or not known (the store not read): what was lent for it undone only where it surely did not go.
+pub enum HandEnd { Went, NotGone, Unsure }
+
+pub fn hand_end(db : sql_db::Db, key : String, to : String) -> HandEnd {
+  match db.first("SELECT 1 FROM handed_over WHERE session=?1 AND station=?2",[base_codec::json_str(key),base_codec::json_str(to)]) {
+    Ok(Some(_)) => Went
+    Ok(None) => NotGone
+    Err(_) => Unsure
+  }
 }
 
 // Whether chat `key` is this station's to move in workspace `ws` (`home`: the one a chat of no workspace is of): in
@@ -110,7 +124,7 @@ pub fn chat_movable(db : sql_db::Db, home : String, ws : String, key : String) -
 // it; one `to` borrows already from this station kept lent for it too. One lent to another station for a move is not
 // lent to a second: refused in words. The lend is noted begun first (`p:`), so a stop before it is kept is put right.
 pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, home : String, ws : String, to : String, key : String, ask : (base_codec::Json) -> Result[base_codec::Json,String], lend : (String) -> Result[LentShare,String], unlend : (LentShare) -> Bool) -> Result[ChatLend,String] {
-  let none = ChatLend::{names:[],fresh:[]}
+  let none = ChatLend::{names:[],fresh:[],added:[]}
   let pid = match db.first("SELECT profile FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
     Ok(Some(r)) => match sql_db::row_val(r,"profile") { Str(p) if p != "" => p; _ => return Ok(none) }
     Ok(None) => return Ok(none)
@@ -129,7 +143,11 @@ pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, h
   match jget(jget(answer,"here"),item) {
     // (there already: kept lent for this chat too where it is lent there from here)
     Str(_) => {
-      if share != "" && log.lent_to(share) == Some(to) { log.lent_for(share,chat); log.save(w)? }
+      if share != "" && log.lent_to(share) == Some(to) && !log.shares_for(chat).contains(share) {
+        log.lent_for(share,chat)
+        log.save(w)?
+        return Ok(ChatLend::{names:[],fresh:[],added:[share]})
+      }
       return Ok(none)
     }
     _ => ()
@@ -139,23 +157,33 @@ pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, h
     Some(other) if other != to => return Err("its login is lent to another station for a move (" + (if other.length() > 12 { other.slice(0,12) } else { other }) + "): move what went there back first, or move this chat without what it needs")
     _ => ()
   }
-  log.intend(pid,to,item,ws)
+  // (noted first, with what the share was before: a stop, or a lend whose own undoing failed, is put right from it)
+  log.intend(pid,base_codec::json_obj([("to",base_codec::json_str(to)),("item",base_codec::json_str(item)),("ws",base_codec::json_str(ws)),("chat",base_codec::json_str(key)),("share",base_codec::json_str(share)),("allow",jget(jget(p,"share"),"allow")),("allowAuto",base_codec::json_bool(jtrue(jget(p,"share"),"allowAuto")))]))
   log.save(w)?
-  let r = match lend(pid) {
-    Ok(r) => r
-    Err(e) => { log.intended(pid); let _ = log.save(w); return Err(e) }
-  }
+  let r = lend(pid)?
   let fresh = log.base(r.share).is_none()
   if fresh {
     log.set_base(r.share,base_codec::json_obj([("to",base_codec::json_str(to)),("item",base_codec::json_str(item)),("pid",base_codec::json_str(pid)),("made",base_codec::json_bool(r.made)),("widened",base_codec::json_bool(r.widened)),("ws",base_codec::json_str(ws))]))
   }
+  let added = !log.shares_for(chat).contains(r.share)
   log.lent_for(r.share,chat)
   log.intended(pid)
   match log.save(w) {
-    Ok(_) => Ok(ChatLend::{names:["accounts " + item],fresh:if fresh { [r.share] } else { [] }})
-    // (not kept: taken back at once, where nothing else was lent of it; else the begun lend is put right at start)
-    Err(e) => { if fresh && unlend(r) { () }; Err(e) }
+    Ok(_) => Ok(ChatLend::{names:["accounts " + item],fresh:if fresh { [r.share] } else { [] },added:if added { [r.share] } else { [] }})
+    // (not kept: the begun lend, still noted, put right as the station settles)
+    Err(e) => { let _ = unlend; Err(e) }
   }
+}
+
+// What lending did for chat `key` that did not go (`l`, surely not gone: `hand_end`), undone: its line off each share
+// it put it on, and each lent for nothing more taken back as `take_back` does (`l.fresh`: first lent for it now).
+pub fn lent_undo(w : World, data : String, key : String, l : ChatLend, uses : (String,String,String) -> Result[Int,String], unlend : (LentShare,String) -> Bool) -> Result[Unit,String] {
+  if l.added.length() == 0 { return Ok(()) }
+  let log = lent_load(w,data)?
+  for share in l.added { log.unlent(share,"chats " + key) }
+  log.save(w)?
+  for share in l.added { take_back(w,log,share,l.fresh.contains(share),uses,unlend)? }
+  Ok(())
 }
 
 // Chat `key` here again, or not gone after all (accounts.ts `left`): its line taken off each login lent for it; a
@@ -206,30 +234,47 @@ pub fn lent_look(w : World, data : String, from : String, only : String, uses : 
   Ok(())
 }
 
-// A lend begun and not kept as this station stopped (`p:` records), put right as it starts: where its profile is shared
-// now with that station and no record keeps it, kept as lent for nothing (made where shared with the two alone, else
-// widened), so that it is taken back once nothing there runs on it; else let go.
-pub fn lent_recover(w : World, data : String, here : String) -> Result[Unit,String] {
+// What a stop (or a lend whose own undoing failed) left of lending, put right as the stations are settled with, no
+// turn under way: a lend begun and not kept (`p:`) kept as lent for nothing where its share changed for it, by what the
+// share was before (made where there was none, widened where `to` was not among it), else let go; and a chat's line
+// on a lent login kept only while that chat went to where it is lent (`handed_over`), taken off where it is here.
+pub fn lent_recover(w : World, data : String, db : sql_db::Db) -> Result[Unit,String] {
   let log = lent_load(w,data)?
-  if log.intents.length() == 0 { return Ok(()) }
-  let cfg = read_json(w,data + "/config.json")?
-  let profiles = match jget(cfg,"profiles") { Arr(a) => a; _ => [] }
-  for pid in log.intents.keys() {
-    let it = log.intents[pid]
-    let to = jstr(it,"to")
-    match profile_in(profiles,pid) {
-      Some(p) if jstr(jget(p,"share"),"id") != "" && !borrowed_profile(p) && log.base(jstr(jget(p,"share"),"id")).is_none() => {
-        let allow = json_strings(jget(jget(p,"share"),"allow"))
-        if allow.contains(to) {
-          let made = allow.length() == 2 && allow.contains(here)
-          log.set_base(jstr(jget(p,"share"),"id"),base_codec::json_obj([("to",base_codec::json_str(to)),("item",jget(it,"item")),("pid",base_codec::json_str(pid)),("made",base_codec::json_bool(made)),("widened",base_codec::json_bool(!made)),("ws",jget(it,"ws"))]))
+  let mut changed = false
+  if log.intents.length() > 0 {
+    let cfg = read_json(w,data + "/config.json")?
+    let profiles = match jget(cfg,"profiles") { Arr(a) => a; _ => [] }
+    for pid in log.intents.keys() {
+      let it = log.intents[pid]
+      let to = jstr(it,"to")
+      match profile_in(profiles,pid) {
+        Some(p) if !borrowed_profile(p) => {
+          let s = jget(p,"share")
+          let share = jstr(s,"id")
+          let before = json_strings(jget(it,"allow"))
+          let made = share != "" && jstr(it,"share") == ""
+          let widened = share != "" && jstr(it,"share") == share && !before.contains(to) && (json_strings(jget(s,"allow")).contains(to) || jtrue(s,"allowAuto"))
+          if (made || widened) && log.base(share).is_none() {
+            log.set_base(share,base_codec::json_obj([("to",base_codec::json_str(to)),("item",jget(it,"item")),("pid",base_codec::json_str(pid)),("made",base_codec::json_bool(made)),("widened",base_codec::json_bool(widened)),("ws",jget(it,"ws"))]))
+          }
         }
+        _ => ()
       }
-      _ => ()
+      log.intended(pid)
+      changed = true
     }
-    log.intended(pid)
   }
-  log.save(w)
+  for share in log.shares() {
+    let to = match log.lent_to(share) { Some(t) => t; None => continue }
+    for name in log.items.get(share).unwrap_or([]) {
+      if !name.starts_with("chats ") { continue }
+      match hand_end(db,name.slice(6,name.length()),to) {
+        NotGone => { log.unlent(share,name); changed = true }
+        _ => ()
+      }
+    }
+  }
+  if changed { log.save(w) } else { Ok(()) }
 }
 
 // The settings a move carries (move/settings.ts `SETTINGS`).

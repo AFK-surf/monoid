@@ -176,11 +176,13 @@ for (const [name, what] of [
   ["tail-late", "a hand-over's last pages still go a day on, its record let go only once its sender says all came"],
   ["machine-login", "a chat on this machine's own login goes on that station's own login of the same tool"],
   ["env-key", "a login of an environment of its own is known by Node's key of it on both stations"],
-  ["gone-answer-lost", "a chat said gone here whose show's answer was lost went, as the mover goes by"],
+  ["gone-answer-lost", "a chat said gone here whose show's answer was lost went: what was lent for it kept"],
+  ["not-gone", "a chat whose hand-over was cut before it went has what was lent for it this turn taken back"],
   ["lend-checked-first", "a chat of another workspace, handed away, or on a login withheld there is refused before anything is lent"],
   ["lend-back", "a login lent is taken back only once nothing there runs on it, at once where first lent for what did not go"],
   ["lend-one-station", "a login lent to one station for a move is not lent to a second"],
-  ["lend-recover", "a lend begun as the station stopped is kept as lent for nothing, in Node's format"],
+  ["lend-recover", "a lend begun as the station stopped is put right by what it changed; a chat's line taken off where the chat is here"],
+  ["machine-signed-out", "a chat on this machine's own login is refused where that station's own login of the tool is signed out"],
   ["recycle", "a hand-over whose sender never says all came keeps only what maps its late pages, let go once its chat is gone, never said done"],
   ["shared-runtime", "a runtime session another chat there goes on keeps its transcripts there"],
   ["done-lost", "a hand-over done there with its answer lost stays done, is not shown again nor dropped"],
@@ -212,7 +214,10 @@ for (const [name, what] of [
         await utimes(join(ws,"same.txt"),at,at);
       }
     }
-    await run(data,"handover",data,name);
+    // (a home of its own: the machine's own logins read there, never the runner's)
+    const home = join(data,"home");
+    await mkdir(home,{recursive:true});
+    await exec(binary,["handover",data,name],{ env: { ...process.env, TMPDIR: data, HOME: home }, timeout: 20000 });
   });
 }
 

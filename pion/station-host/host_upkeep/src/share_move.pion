@@ -96,7 +96,8 @@ fn Sharing::borrow_answered(self : Sharing, w : World, id : String, to : String,
 // out of those it was added to; the stations told as a pass tells them (`to` letting go of its copy). True: done (or
 // nothing of it left here to undo).
 fn Sharing::unlend(self : Sharing, w : World, share : String, to : String, made : Bool, widened : Bool) -> Bool {
-  let p = match profile_by_share(w,self.data,share,false) { Some(p) => p; None => return true }
+  // (config.json that cannot be read is no word that nothing is left to undo: not done)
+  let p = match profile_by_share_read(w,self.data,share,false) { Ok(Some(p)) => p; Ok(None) => return true; Err(e) => { io_eprintln(w,"share: a login lent for a move not taken back: " + e); return false } }
   let id = jstr(p,"id")
   let s = jget(p,"share")
   let rest : Array[String] = []

@@ -21,15 +21,60 @@ pub fn account_of(p : base_codec::Json, here : String) -> Option[base_codec::Jso
   Some(base_codec::json_obj([("own",base_codec::json_str(jstr(p,"id") + "@" + here)),("name",name)]))
 }
 
-// The key of a profile's environment: sha256 of JSON.stringify([runtime ?? "", env by its names]), its first 32 hex.
+// The key of a profile's environment: sha256 of JSON.stringify([runtime ?? "", env by its names in Node's
+// localeCompare order]), its first 32 hex.
 fn env_key(runtime : base_codec::Json, env : Array[(String,base_codec::Json)]) -> String {
   let names : Array[String] = []
   for kv in env { let (k,_) = kv; names.push(k) }
-  names.sort()
+  // (an insertion sort by `locale_before`: an environment has a few names)
+  let sorted_names : Array[String] = []
+  for k in names {
+    let mut at = sorted_names.length()
+    while at > 0 && locale_before(k,sorted_names[at - 1]) { at -= 1 }
+    sorted_names.push(k)
+    let mut i = sorted_names.length() - 1
+    while i > at { sorted_names[i] = sorted_names[i - 1]; i -= 1 }
+    sorted_names[at] = k
+  }
   let sorted : Array[(String,base_codec::Json)] = []
-  for k in names { match base_codec::json_obj_get(env,k) { Some(v) => sorted.push((k,v)); None => () } }
+  for k in sorted_names { match base_codec::json_obj_get(env,k) { Some(v) => sorted.push((k,v)); None => () } }
   let r = match runtime { Str(_) => runtime; _ => base_codec::json_str("") }
   crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr([r,base_codec::json_obj(sorted)])).to_bytes()).slice(0,32)
+}
+
+// Whether name `a` comes before `b` as String.prototype.localeCompare (ICU's root collation) orders the names an
+// environment has (ASCII letters, digits, punctuation): by each character's primary weight first (punctuation, then
+// digits, then letters without their case), then by case, lower before upper (`http_proxy` before `HTTPS_PROXY`).
+fn locale_before(a : String, b : String) -> Bool {
+  let x = a.to_bytes()
+  let y = b.to_bytes()
+  let n = if x.length() < y.length() { x.length() } else { y.length() }
+  for i in 0..<n {
+    let (px,py) = (primary(x[i].to_int()),primary(y[i].to_int()))
+    if px != py { return px < py }
+  }
+  if x.length() != y.length() { return x.length() < y.length() }
+  for i in 0..<n {
+    let (cx,cy) = (x[i].to_int(),y[i].to_int())
+    if cx != cy { return is_lower(cx) && !is_lower(cy) || (is_lower(cx) == is_lower(cy) && cx < cy) }
+  }
+  false
+}
+
+fn is_lower(c : Int) -> Bool { c >= 97 && c <= 122 }
+
+// ICU's root order of ASCII punctuation and symbols, all before digits and letters.
+let PUNCTUATION : String = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$"
+
+// A character's primary weight: punctuation and symbols (ICU's order), digits, then letters by their lower case; any
+// other by its code, after them.
+fn primary(c : Int) -> Int {
+  if c >= 48 && c <= 57 { return 1000 + c }
+  if c >= 97 && c <= 122 { return 2000 + c }
+  if c >= 65 && c <= 90 { return 2000 + c + 32 }
+  let p = PUNCTUATION.to_bytes()
+  for i in 0..<p.length() { if p[i].to_int() == c { return 100 + i } }
+  3000 + c
 }
 
 // The item account `p` (by `pid`) is on station `here` (accounts.ts `accountItemId`).
@@ -58,8 +103,24 @@ fn account_here(profiles : Array[base_codec::Json], a : base_codec::Json) -> Opt
   None
 }
 
-// This station's own login of `runtime` (move/station.ts `machineHere`): its profile's id.
-fn machine_here(profiles : Array[base_codec::Json], runtime : String) -> Option[String] {
-  for p in profiles { if jtrue(p,"machine") && jstr(p,"runtime") == runtime && jstr(p,"id") != "" { return Some(jstr(p,"id")) } }
+// This station's own login of `runtime`, signed in (move/station.ts `machineHere`, live.ts `machineSignedIn`): its
+// profile's id.
+fn machine_here(w : World, profiles : Array[base_codec::Json], runtime : String) -> Option[String] {
+  for p in profiles {
+    if jtrue(p,"machine") && jstr(p,"runtime") == runtime && jstr(p,"id") != "" { return if machine_signed_in(w,runtime) { Some(jstr(p,"id")) } else { None } }
+  }
   None
+}
+
+// Whether this machine's own login of `runtime` is signed in, as its usual home says (accounts/machine.ts: Claude
+// Code's `~/.claude/.credentials.json`, Codex's `auth.json` in CODEX_HOME or `~/.codex`); one of another runtime,
+// whose sign-in this station does not read, as Node takes it (`?? true`).
+fn machine_signed_in(w : World, runtime : String) -> Bool {
+  let home = env_get(w,"HOME").unwrap_or("")
+  if runtime == "claude" {
+    match read_json(w,home + "/.claude/.credentials.json") { Ok(j) => jstr(jget(j,"claudeAiOauth"),"accessToken") != ""; Err(_) => false }
+  } else if runtime == "codex" {
+    let codex = match env_get(w,"CODEX_HOME") { Some(h) if h != "" => h; _ => home + "/.codex" }
+    match read_json(w,codex + "/auth.json") { Ok(j) => jstr(jget(j,"tokens"),"access_token") != "" || jstr(j,"OPENAI_API_KEY") != ""; Err(_) => false }
+  } else { true }
 }

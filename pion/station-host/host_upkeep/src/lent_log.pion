@@ -74,9 +74,9 @@ pub fn LentLog::shares_for(self : LentLog, name : String) -> Array[String] {
   out
 }
 
-pub fn LentLog::intend(self : LentLog, pid : String, to : String, item : String, ws : String) -> Unit {
-  self.intents.set(pid,base_codec::json_obj([("to",base_codec::json_str(to)),("item",base_codec::json_str(item)),("ws",base_codec::json_str(ws))]))
-}
+// A lend of profile `pid` begun: to which station, as which item, in which workspace, for which chat, and what its share
+// was before (its id, `allow`, `allowAuto`), which is what tells, after a stop, what lending changed.
+pub fn LentLog::intend(self : LentLog, pid : String, it : base_codec::Json) -> Unit { self.intents.set(pid,it) }
 
 pub fn LentLog::intended(self : LentLog, pid : String) -> Unit { let _ = self.intents.remove(pid) }
 

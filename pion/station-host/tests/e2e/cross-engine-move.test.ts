@@ -7,7 +7,7 @@ import { createSocket } from "node:dgram";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Station, Twins, addon, closers, commandOf, controlPlane, fresh, mcp, script, skip, turn, until, type Made } from "./cross-engine-harness.ts";
+import { Station, Twins, addon, closers, commandOf, controlPlane, fresh, mcp, readJson, script, skip, turn, until, type Made } from "./cross-engine-harness.ts";
 
 /// A UDP port free now below the system's ephemeral range (Linux's from 32768, macOS's from 49152): one a station's
 /// own `:0` binds, here or in a file run beside this one, never takes before the station it is picked for binds it.
@@ -47,7 +47,7 @@ function rowOf<T>(s: Station, sql: string, ...args: (string | number)[]): T | un
 }
 
 
-test("a chat moved between a Node station and a Pion one and back, each way: move.open on there, its files byte for byte, its messages and usage carried, answered there, back with everything once and answered home", { skip, timeout: 240_000 }, async () => {
+test("a chat moved between a Node station and a Pion one and back, each way, twice: move.open on there, its files byte for byte, its messages and usage carried, answered there, back with everything once and answered home", { skip, timeout: 240_000 }, async () => {
   const twins = new Twins();
   let at = "start";
   try {
@@ -60,6 +60,8 @@ test("a chat moved between a Node station and a Pion one and back, each way: mov
     twins.stations = [await twins.station("node", { port: nodePort, later: true }), await twins.station("pion", { port: pionPort, later: true })];
     for (const s of twins.stations) await twins.launch(s);
     const [node, pion] = twins.stations as [Station, Station];
+    // (each told its peers by the plane: online there, which a station is after up to 15 s of looking for a relay)
+    for (const s of twins.stations) await until(`${s.kind}: online at the plane`, () => readJson(join(s.data, "run", "presence.json"))?.online === true, s.tail, 30_000);
     assert.ok(commandOf(node.takenOver().at(-1)!).includes("main.js"), `node: ${commandOf(node.takenOver().at(-1)!)}`);
     assert.ok(commandOf(pion.takenOver().at(-1)!).includes("stillfail-station-pion"), `pion: ${commandOf(pion.takenOver().at(-1)!)}`);
 
@@ -132,6 +134,24 @@ test("a chat moved between a Node station and a Pion one and back, each way: mov
       assert.ok(usage(from) >= usage(to), `${way}: the usage made there home too`);
       await turn(only, [made], `${from.kind}-home`, [["post", mcp(1, "chat_post", { to: "$TO", text: `home on ${from.kind}`, kind: "all_done", done: "answered home" })]]);
       await until(`${way}: answered home`, async () => (await texts(from, made.thread)).includes(`home on ${from.kind}`), from.tail);
+
+      // ── the same chat there and back once more: another hand-over back, never the first one's answer again ──
+      at = `${way}: again`;
+      assert.equal((await from.ask("POST", "/move", { to: to.id, module: "chats", item: made.key, withNeeds: true })).status, 202);
+      await until(`${way}: there again`, async () => {
+        const p = await page(from, to);
+        return p?.moving === null && itemOf(p)?.state === "there" ? p : null;
+      }, () => `${from.tail()}\n--- ${to.kind} ---\n${to.tail()}`, 60_000);
+      assert.equal((await from.ask("POST", "/move/back", { from: to.id, module: "chats", item: made.key })).status, 202);
+      await until(`${way}: home again`, async () => {
+        const p = await page(from, to);
+        return p?.moving === null && itemOf(p)?.state === "here" ? p : null;
+      }, () => `${from.tail()}\n--- ${to.kind} ---\n${to.tail()}`, 60_000);
+      assert.equal(rowOf(from, "SELECT station FROM handed_over WHERE session = ?", made.key), undefined, `${way}: home again, not handed away`);
+      assert.equal(rowOf<{ ws: string | null }>(to, "SELECT ws FROM sessions WHERE key = ?", made.key)?.ws, "handed:w1", `${way}: out of sight there again`);
+      assert.deepEqual(treeOf(room(from)!), files, `${way}: its files as they were, again`);
+      await turn(only, [made], `${from.kind}-home-again`, [["post", mcp(1, "chat_post", { to: "$TO", text: `home again on ${from.kind}`, kind: "all_done", done: "answered home again" })]]);
+      await until(`${way}: answered home again`, async () => (await texts(from, made.thread)).includes(`home again on ${from.kind}`), from.tail);
     }
   } catch (e) {
     const said = twins.stations.map((x) => `\n--- ${x.kind} ---\n${x.said.slice(-3000)}`).join("");

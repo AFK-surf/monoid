@@ -38,7 +38,7 @@ fn lend_with(w : World, a : String, db : sql_db::Db, case : String, calls : Arra
   fs_write(w,a + "/config.json","{\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\"}]}")?
   if case == "lend-back" {
     let l = host_upkeep::lend_for_chat(w,a,db,"A","w1","w1","B",key,ask,lend,unlend)?
-    debug_assert(l.names.length() == 1 && l.names[0] == "accounts own:cc@A" && l.fresh == [share],"lent, first now: " + l.names.join(","))
+    debug_assert(l.names.length() == 1 && l.names[0] == "accounts own:cc@A" && l.fresh == [share] && l.added == [share],"lent, first now: " + l.names.join(","))
     debug_assert(lent_now(w,a) == share + "=1","kept lent for the chat: " + lent_now(w,a))
     // (it did not go, the other not answering: first lent now, taken back)
     host_upkeep::lent_left(w,a,key,[],fn(_ : String, _ : String, _ : String) -> Result[Int,String] { Err("unanswered") },fn(_ : host_upkeep::LentShare, _ : String) -> Bool { calls.push("unlend"); true })?
@@ -67,17 +67,35 @@ fn lend_with(w : World, a : String, db : sql_db::Db, case : String, calls : Arra
     return Ok(())
   }
   if case == "lend-recover" {
-    // (a lend begun as the station stopped, its share written, its record not: kept as lent for nothing)
+    // (a lend begun as the station stopped, its share written, its record not: kept as lent for nothing, as made only
+    // where there was no share before)
     fs_write(w,a + "/config.json","{\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"share\":{\"id\":\"" + share + "\",\"allow\":[\"A\",\"B\"]}}]}")?
-    let log = host_upkeep::lent_load(w,a)?
-    log.intend("cc","B","own:cc@A","w1")
-    log.save(w)?
-    host_upkeep::lent_recover(w,a,"A")?
+    let begun = fn(before : String, allow : base_codec::Json) -> Result[Unit,String] {
+      let log = host_upkeep::lent_load(w,a)?
+      log.intend("cc",base_codec::json_obj([("to",base_codec::json_str("B")),("item",base_codec::json_str("own:cc@A")),("ws",base_codec::json_str("w1")),("chat",base_codec::json_str(key)),("share",base_codec::json_str(before)),("allow",allow),("allowAuto",base_codec::json_bool(false))]))
+      log.save(w)
+    }
+    begun("",base_codec::json_null())?
+    host_upkeep::lent_recover(w,a,db)?
     let after = host_upkeep::lent_load(w,a)?
     debug_assert(lent_now(w,a) == share + "=0","kept as lent for nothing: " + lent_now(w,a))
     match after.base(share) { Some(b) => debug_assert(base_codec::json_stringify(b).contains("\"made\":true"),"made for the move"); None => return Err("no record") }
     debug_assert(fs_read(w,a + "/move/accounts-lent.log").unwrap_or("").contains("\"k\":\"s:"),"in Node's format")
     debug_assert(!fs_read(w,a + "/move/accounts-lent.log").unwrap_or("").contains("\"k\":\"p:"),"the begun lend let go")
+    // (one shared with the two stations already before the lend: nothing it changed, nothing to take back)
+    let log = host_upkeep::lent_load(w,a)?
+    log.delete(share)
+    log.save(w)?
+    begun(share,base_codec::json_arr([base_codec::json_str("A"),base_codec::json_str("B")]))?
+    host_upkeep::lent_recover(w,a,db)?
+    debug_assert(lent_now(w,a) == "","a login open to both before is not closed: " + lent_now(w,a))
+    // (a chat's line kept, its hand-over never begun as the station stopped: taken off, the chat here)
+    let log2 = host_upkeep::lent_load(w,a)?
+    log2.set_base(share,base_codec::json_obj([("to",base_codec::json_str("B")),("item",base_codec::json_str("own:cc@A")),("pid",base_codec::json_str("cc")),("made",base_codec::json_bool(true)),("widened",base_codec::json_bool(false))]))
+    log2.lent_for(share,"chats " + key)
+    log2.save(w)?
+    host_upkeep::lent_recover(w,a,db)?
+    debug_assert(lent_now(w,a) == share + "=0","the chat here: its line taken off: " + lent_now(w,a))
     return Ok(())
   }
   Err("unknown lend case " + case)

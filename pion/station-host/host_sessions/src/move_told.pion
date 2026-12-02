@@ -120,11 +120,40 @@ fn MoveHandle::ask_step(self : MoveHandle, lang : host_upkeep::Words, plane : ho
   Err(move_words(lang,"station.move.why.stopping",[]))
 }
 
-// Whether chat `key` went from here to station `to` already (its `handed_over` row): a `move.back` asked again
-// after this station's process was replaced as it went, which went already.
-fn went_to(data : String, key : String, to : String) -> Result[Bool,String] {
-  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
-  let r = match db.first("SELECT 1 FROM handed_over WHERE session=?1 AND station=?2",[base_codec::json_str(key),base_codec::json_str(to)]) { Ok(Some(_)) => Ok(true); Ok(None) => Ok(false); Err(e) => Err(e.message) }
-  db.close()
-  r
+// How chat `key` handed toward station `to` ended (host_upkeep `hand_end`): a `move.back` asked again after this
+// station's process was replaced as it went, which went already, is answered so.
+fn MoveHandle::hand_end(self : MoveHandle, data : String, key : String, to : String) -> host_upkeep::HandEnd {
+  let _ = self
+  match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
+    Ok(db) => { let r = host_upkeep::hand_end(db,key,to); db.close(); r }
+    Err(_) => host_upkeep::HandEnd::Unsure
+  }
+}
+
+// Left for the turns' thread to look at (`pending`), at once if nothing is on its way to it; the peers' thread never waits.
+fn MoveHandle::note(self : MoveHandle, k : String, v : String) -> Unit {
+  let m = self.pending.lock()
+  m.set(k,v)
+  let nudge = !m.contains("nudged")
+  if nudge { m.set("nudged","1") }
+  self.pending.unlock()
+  if nudge { let _ = self.turns.send(Pending) }
+}
+
+// What the peers' thread left, looked at: what was lent for each chat shown here, and each login a borrower is done with.
+fn MoveHandle::pending_now(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox) -> Unit {
+  let m = self.pending.lock()
+  let all : Array[(String,String)] = []
+  for k in m.keys() { if k != "nudged" { all.push((k,m[k])) } }
+  m.clear()
+  self.pending.unlock()
+  let (_,home) = here_of(plane)
+  for kv in all {
+    let (k,v) = kv
+    if k.starts_with("home:") { self.lent_back(w,data,plane,home,k.slice(5,k.length()),[]) }
+    else if k.starts_with("unused:") {
+      let at = k.index_of("\n")
+      if at > 7 { self.lent_looked(w,data,plane,v,k.slice(7,at),k.slice(at + 1,k.length())) }
+    }
+  }
 }

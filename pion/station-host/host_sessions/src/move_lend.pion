@@ -20,7 +20,7 @@ fn movable(data : String, home : String, ws : String, key : String) -> Result[Un
 
 // Logins chat `key` of workspace `ws` needs lent to station `to` before it goes (accounts.ts `lend`).
 fn MoveHandle::lend_needs(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, home : String, ws : String, to : String, key : String) -> Result[host_upkeep::ChatLend,String] {
-  let share = match self.share { Some(sh) => sh; None => return Ok(host_upkeep::ChatLend::{names:[],fresh:[]}) }
+  let share = match self.share { Some(sh) => sh; None => return Ok(host_upkeep::ChatLend::{names:[],fresh:[],added:[]}) }
   let (here,_) = here_of(plane)
   let lang = host_upkeep::config_lang(w,data)
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
@@ -51,6 +51,16 @@ fn MoveHandle::lent_back(self : MoveHandle, w : World, data : String, plane : ho
   match host_upkeep::lent_left(w,data,key,fresh,uses_there(lang,plane,ws),fn(l : host_upkeep::LentShare, to : String) -> Bool { unlend_now(share,l,to) }) {
     Ok(_) => ()
     Err(e) => io_eprintln(w,"move: what was lent for a chat not looked at: " + e)
+  }
+}
+
+// What this turn lent for chat `key`, which surely did not go, undone (host_upkeep `lent_undo`).
+fn MoveHandle::lent_undo(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, ws : String, key : String, l : host_upkeep::ChatLend) -> Unit {
+  let share = match self.share { Some(sh) => sh; None => return }
+  let lang = host_upkeep::config_lang(w,data)
+  match host_upkeep::lent_undo(w,data,key,l,uses_there(lang,plane,ws),fn(x : host_upkeep::LentShare, to : String) -> Bool { unlend_now(share,x,to) }) {
+    Ok(_) => ()
+    Err(e) => io_eprintln(w,"move: what was lent for a chat that did not go not undone: " + e)
   }
 }
 

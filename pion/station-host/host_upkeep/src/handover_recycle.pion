@@ -37,10 +37,19 @@ fn shown_note(note : base_codec::Json) -> base_codec::Json {
 
 // Hand-over `id`'s record kept as a shown one's (`shown_note`), in one transaction.
 fn keep_shown(db : sql_db::Db, id : String) -> Result[Unit,String] {
+  // (one let go already, or none: read alone, no transaction opened for it)
+  match station_store::load_handover_in(db,id) {
+    Ok(None) => return Ok(())
+    Ok(Some(raw)) => match base_codec::json_parse(raw) { Ok(j) => if base_codec::json_stringify(shown_note(j)) == raw { return Ok(()) }; Err(e) => return Err(e) }
+    Err(e) => return Err(e.message)
+  }
   db.tx_err(fn(t : sql_db::Db) -> Result[Unit,String] {
     let raw = match station_store::load_handover_in(t,id) { Ok(Some(r)) => r; Ok(None) => return Ok(()); Err(e) => return Err(e.message) }
     let note = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => return Err(e) }
-    match station_store::save_handover_in(t,id,base_codec::json_stringify(shown_note(note))) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+    // (let go already: nothing written again)
+    let kept = base_codec::json_stringify(shown_note(note))
+    if kept == raw { return Ok(()) }
+    match station_store::save_handover_in(t,id,kept) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
   },fn(e : sql_db::SqlError) -> String { e.message })
 }
 

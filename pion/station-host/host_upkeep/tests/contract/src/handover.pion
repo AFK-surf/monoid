@@ -65,7 +65,19 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
   station_dir(w,a,true)?
   station_dir(w,b,false)?
   if case.starts_with("lend-") { return lend_case(w,a,case) }
+  if case == "machine-signed-out" {
+    // (that station's own login of the tool signed out (its home holds no credentials): the chat refused there)
+    fs_write(w,a + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"machine\":true}]}")?
+    fs_write(w,b + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"local\",\"runtime\":\"claude\",\"machine\":true}]}")?
+    debug_assert(hand(w,a,b,"",false).is_err(),"refused: no login there to go on")
+    debug_assert(said(one(a,"SELECT COUNT(*) v FROM handed_over WHERE session=?1")) == "0","the chat here")
+    return Ok(())
+  }
   if case == "machine-login" || case == "env-key" {
+    // (signed in: the home the station reads holds its credentials)
+    let home = match env_get(w,"HOME") { Some(h) => h; None => return Err("no HOME") }
+    if !fs_mkdir_p(w,home + "/.claude") { return Err("no ~/.claude") }
+    fs_write(w,home + "/.claude/.credentials.json","{\"claudeAiOauth\":{\"accessToken\":\"at-1\"}}")?
     // (as move/station.ts `accountOf` knows a login across stations: this machine's own by its tool, one of an
     // environment of its own by the key of it, whatever each station calls it)
     let mine = if case == "machine-login" { "{\"id\":\"cc\",\"runtime\":\"claude\",\"machine\":true}" } else { "{\"id\":\"cc\",\"runtime\":\"claude\",\"env\":{\"B_VAR\":\"2\",\"ANTHROPIC_API_KEY\":\"sk-1\"}}" }
@@ -78,13 +90,33 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     if case == "env-key" {
       let cfg = match base_codec::json_parse(mine) { Ok(j) => j; Err(e) => return Err(e) }
       debug_assert(host_upkeep::account_item_of(cfg,"cc","A") == "key:" + crypto::sha256_hex("[\"claude\",{\"ANTHROPIC_API_KEY\":\"sk-1\",\"B_VAR\":\"2\"}]".to_bytes()).slice(0,32),"Node's key")
+      // (names of either case in localeCompare's order, as Node sorts them: `http_proxy` before `HTTPS_PROXY`)
+      let mixed = match base_codec::json_parse("{\"runtime\":\"claude\",\"id\":\"x\",\"env\":{\"HTTPS_PROXY\":\"h\",\"http_proxy\":\"p\",\"Ab\":\"1\",\"aB\":\"2\",\"A_1\":\"3\",\"A-B\":\"4\",\"a1\":\"5\"}}") { Ok(j) => j; Err(e) => return Err(e) }
+      debug_assert(host_upkeep::account_item_of(mixed,"x","A") == "key:" + crypto::sha256_hex("[\"claude\",{\"A_1\":\"3\",\"A-B\":\"4\",\"a1\":\"5\",\"aB\":\"2\",\"Ab\":\"1\",\"http_proxy\":\"p\",\"HTTPS_PROXY\":\"h\"}]".to_bytes()).slice(0,32),"Node's order of names")
     }
     return Ok(())
   }
-  if case == "gone-answer-lost" {
-    // (said gone here, its show's answer lost: it went, as the mover goes by, what was lent for it kept)
-    match hand(w,a,b,"handover.show",false) { Ok(_) => return Err("a lost show said shown"); Err(_) => () }
-    debug_assert(said(one(a,"SELECT station v FROM handed_over WHERE session=?1")) == "\"B\"","said gone here, though its answer was lost")
+  if case == "gone-answer-lost" || case == "not-gone" {
+    // (a login lent for the chat as the mover lends it, then its hand-over failing: as the mover ends it)
+    fs_write(w,a + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\"}]}")?
+    let db = match sql_db::Db::attach(a + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
+    let share = "sh-0123456789ab"
+    let l = host_upkeep::lend_for_chat(w,a,db,"A","w1","w1","B",KEY,fn(_ : base_codec::Json) -> Result[base_codec::Json,String] { Ok(base_codec::json_obj([])) },fn(_ : String) -> Result[host_upkeep::LentShare,String] { Ok(host_upkeep::LentShare::{share:share,made:true,widened:false}) },fn(_ : host_upkeep::LentShare) -> Bool { true })?
+    // (gone here, its show's answer lost; or cut before it went)
+    match hand(w,a,b,if case == "gone-answer-lost" { "handover.show" } else { "handover.counts" },false) { Ok(_) => return Err("a cut hand-over answered"); Err(_) => () }
+    let taken : Array[String] = []
+    match host_upkeep::hand_end(db,KEY,"B") {
+      host_upkeep::HandEnd::NotGone => host_upkeep::lent_undo(w,a,KEY,l,fn(_ : String, _ : String, _ : String) -> Result[Int,String] { Err("unanswered") },fn(_ : host_upkeep::LentShare, _ : String) -> Bool { taken.push("unlend"); true })?
+      _ => ()
+    }
+    db.close()
+    let log = fs_read(w,a + "/move/accounts-lent.log").unwrap_or("")
+    if case == "gone-answer-lost" {
+      debug_assert(said(one(a,"SELECT station v FROM handed_over WHERE session=?1")) == "\"B\"","said gone here, though its answer was lost")
+      debug_assert(log.contains("\"f:" + share) && taken.length() == 0,"it went: what was lent for it kept: " + log)
+    } else {
+      debug_assert(taken.length() == 1 && !log.contains("\"f:" + share) && !log.contains("\"s:" + share),"it did not go: what was lent for it, first now, taken back: " + log)
+    }
     return Ok(())
   }
   // (letters for it not taken yet: more than one page of them)
