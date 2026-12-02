@@ -22,8 +22,9 @@ struct ManagedTerminal {
   id : String
   workspace : String
   cwd : String
-  tx : Channel[RunnerTx]
+  tx_box : host_runtime::Mailbox[RunnerTx]
   reader_stop : host_runtime::CancelToken
+  abort_flag : AtomicInt
   mut detached : Bool
   mut cols : Int
   mut rows : Int
@@ -134,13 +135,22 @@ fn broadcast_state(t : ManagedTerminal, skip_view : Int = -1) -> Unit {
   }
 }
 
+// Zero-blocking Hub -> runner enqueue: if the runner mailbox is full or closed, immediately
+// abort the wedged runner so the Hub actor never stalls on a single misbehaving terminal.
+fn send_runner_tx(t : ManagedTerminal, msg : RunnerTx) -> Bool {
+  if t.ended || t.detached { return false }
+  if t.tx_box.try_send(move msg) { return true }
+  t.abort_flag.store(1)
+  host_runtime::cancel(t.reader_stop)
+  t.tx_box.stop()
+  false
+}
+
 fn bump_screen_gen_and_resize(t : ManagedTerminal, cols : Int, rows : Int) -> Unit {
   t.cols = cols
   t.rows = rows
   t.screen_gen += 1
-  if !t.ended && !t.detached {
-    let _ = t.tx.send(RunnerTx::Resize(cols, rows))
-  }
+  let _ = send_runner_tx(t, RunnerTx::Resize(cols, rows))
 }
 
 // Epoch-tracked screen refresh: preserves `v.pending` across back-to-back RESIZEs while a
@@ -154,7 +164,7 @@ fn request_screen_for(t : ManagedTerminal, v : TermView) -> Unit {
   if !t.screen_inflight {
     t.screen_inflight = true
     t.screen_req_gen = t.screen_gen
-    if !t.tx.send(RunnerTx::Screen) {
+    if !send_runner_tx(t, RunnerTx::Screen) {
       t.screen_inflight = false
       v.want_screen_gen = -1
     }
@@ -194,23 +204,19 @@ fn count_live_terminals(terms : Map[String, ManagedTerminal]) -> Int {
   live_count
 }
 
-fn spawn_runner_io_threads(
+fn spawn_runner_io(
   w : World,
   s : Scope,
   cmds : Channel[HubCmd],
   r_stop : host_runtime::CancelToken,
+  abort_flag : AtomicInt,
   id : String,
   sock_fd : Int,
-  tx : Channel[RunnerTx],
+  tx_box : host_runtime::Mailbox[RunnerTx],
 ) -> Unit {
-  let w_tx = tx
-  spawn(s, fn() -> Unit {
-    run_term_runner_writer(sock_fd, w_tx)
-  })
   let r_id = own_str(id)
-  let r_tx = tx
   spawn(s, fn() -> Unit {
-    run_term_runner_reader(w, cmds, r_stop, r_id, sock_fd, r_tx)
+    run_term_runner_io(w, cmds, r_stop, abort_flag, r_id, sock_fd, tx_box)
   })
 }
 
@@ -228,14 +234,23 @@ fn run_terminals_hub_pump(
     // Re-adopt live runners that survived a station restart / handover.
     let adopted = adopt_live_runners(data_dir)
     for ar in adopted {
-      let tx : Channel[RunnerTx] = Channel::new(256)
+      let box_res : Result[host_runtime::Mailbox[RunnerTx], String] = host_runtime::Mailbox::new(256)
+      let tx_box = match box_res {
+        Ok(b) => b
+        Err(_) => {
+          let _ = hc_fs_close_root(ar.sock_fd)
+          continue
+        }
+      }
       let r_stop = host_runtime::CancelToken::new()
+      let abort_flag = AtomicInt::new(0)
       let t = ManagedTerminal::{
         id: own_str(ar.id),
         workspace: own_str(ar.workspace),
         cwd: own_str(ar.cwd),
-        tx: tx,
+        tx_box: tx_box,
         reader_stop: r_stop,
+        abort_flag: abort_flag,
         detached: false,
         cols: ar.cols,
         rows: ar.rows,
@@ -255,7 +270,7 @@ fn run_terminals_hub_pump(
       )) {
         let _ = reg_ch.recv_timeout(1000L)
       }
-      spawn_runner_io_threads(w, s, hub_cmds, r_stop, ar.id, ar.sock_fd, tx)
+      spawn_runner_io(w, s, hub_cmds, r_stop, abort_flag, ar.id, ar.sock_fd, tx_box)
     }
     let _ = hub_ready.send(())
 
@@ -307,44 +322,64 @@ fn run_terminals_hub_pump(
           }
           HubCmd::CommitNew(id, workspace, by, by_email, cwd, chat, cols, rows, ask_control, read_only, sock_fd, out_box, queued_bytes, evict_tok, reply) => {
             let _ = reserved.remove(id)
-            let view_id = next_view
-            next_view += 1
-            let types = ask_control && !read_only
-            let view = TermView::{
-              id: view_id,
-              read_only: read_only,
-              out_box: out_box,
-              queued_bytes: queued_bytes,
-              evict_tok: evict_tok,
-              want_screen_gen: -1,
-              shown_at: 0L,
-              pending: [],
+            match save_terminal_meta(data_dir, id, workspace, by, by_email, cwd, chat, hc_wall_ms()) {
+              Err(e) => {
+                let _ = runner_send_kill(sock_fd)
+                let _ = hc_fs_close_root(sock_fd)
+                let _ = reply.send(Err((503, e)))
+              }
+              Ok(()) => {
+                let box_res : Result[host_runtime::Mailbox[RunnerTx], String] = host_runtime::Mailbox::new(256)
+                match box_res {
+                  Err(e) => {
+                    remove_terminal_meta(data_dir, id)
+                    let _ = runner_send_kill(sock_fd)
+                    let _ = hc_fs_close_root(sock_fd)
+                    let _ = reply.send(Err((503, e)))
+                  }
+                  Ok(tx_box) => {
+                    let view_id = next_view
+                    next_view += 1
+                    let types = ask_control && !read_only
+                    let view = TermView::{
+                      id: view_id,
+                      read_only: read_only,
+                      out_box: out_box,
+                      queued_bytes: queued_bytes,
+                      evict_tok: evict_tok,
+                      want_screen_gen: -1,
+                      shown_at: 0L,
+                      pending: [],
+                    }
+                    let r_stop = host_runtime::CancelToken::new()
+                    let abort_flag = AtomicInt::new(0)
+                    let t = ManagedTerminal::{
+                      id: own_str(id),
+                      workspace: own_str(workspace),
+                      cwd: own_str(cwd),
+                      tx_box: tx_box,
+                      reader_stop: r_stop,
+                      abort_flag: abort_flag,
+                      detached: false,
+                      cols: cols,
+                      rows: rows,
+                      typing_view: if types { view_id } else { 0 },
+                      ended: false,
+                      ended_code: None,
+                      ended_signal: None,
+                      screen_inflight: false,
+                      screen_gen: 0,
+                      screen_req_gen: 0,
+                      views: [view],
+                    }
+                    let init_state = state_frame_for(t, view_id)
+                    terms.set(id, t)
+                    let _ = reply.send(Ok((view_id, init_state)))
+                    spawn_runner_io(w, s, hub_cmds, r_stop, abort_flag, id, sock_fd, tx_box)
+                  }
+                }
+              }
             }
-            let tx : Channel[RunnerTx] = Channel::new(256)
-            let r_stop = host_runtime::CancelToken::new()
-            let t = ManagedTerminal::{
-              id: own_str(id),
-              workspace: own_str(workspace),
-              cwd: own_str(cwd),
-              tx: tx,
-              reader_stop: r_stop,
-              detached: false,
-              cols: cols,
-              rows: rows,
-              typing_view: if types { view_id } else { 0 },
-              ended: false,
-              ended_code: None,
-              ended_signal: None,
-              screen_inflight: false,
-              screen_gen: 0,
-              screen_req_gen: 0,
-              views: [view],
-            }
-            let init_state = state_frame_for(t, view_id)
-            terms.set(id, t)
-            save_terminal_meta(data_dir, id, workspace, by, by_email, cwd, chat, hc_wall_ms())
-            let _ = reply.send(Ok((view_id, init_state)))
-            spawn_runner_io_threads(w, s, hub_cmds, r_stop, id, sock_fd, tx)
           }
           HubCmd::Attach(term_id, workspace, cols, rows, ask_control, ask_taken, read_only, out_box, queued_bytes, evict_tok, reply) => {
             match terms.get(term_id) {
@@ -366,10 +401,8 @@ fn run_terminals_hub_pump(
                 let mut resized = false
                 if types {
                   t.typing_view = view_id
-                  if cols != t.cols || rows != t.rows {
-                    bump_screen_gen_and_resize(t, cols, rows)
-                    resized = true
-                  }
+                  resized = cols != t.cols || rows != t.rows
+                  bump_screen_gen_and_resize(t, cols, rows)
                 }
                 let init_state = state_frame_for(t, view_id)
                 broadcast_state(t, skip_view=view_id)
@@ -405,7 +438,7 @@ fn run_terminals_hub_pump(
           HubCmd::WritePty(term_id, view_id, data, reply) => {
             let ok = match terms.get(term_id) {
               Some(t) if !t.ended && !t.detached && t.typing_view == view_id => {
-                t.tx.send(RunnerTx::Write(own_str(data)))
+                send_runner_tx(t, RunnerTx::Write(own_str(data)))
               }
               _ => false
             }
@@ -451,7 +484,7 @@ fn run_terminals_hub_pump(
           HubCmd::EndTerminal(term_id, workspace, reply) => {
             let ok = match terms.get(term_id) {
               Some(t) if t.workspace == workspace && !t.ended && !t.detached => {
-                t.tx.send(RunnerTx::Kill)
+                send_runner_tx(t, RunnerTx::Kill)
               }
               _ => false
             }
@@ -462,7 +495,7 @@ fn run_terminals_hub_pump(
             for k in terms.keys() {
               match terms.get(k) {
                 Some(t) if !t.ended && !t.detached => {
-                  let _ = t.tx.send(RunnerTx::Kill)
+                  let _ = send_runner_tx(t, RunnerTx::Kill)
                   killed += 1
                 }
                 _ => ()
@@ -496,11 +529,18 @@ fn run_terminals_hub_pump(
               None => ()
             }
           }
-          HubCmd::RunnerScreen(term_id, at, data, _cols, _rows) => {
+          HubCmd::RunnerScreen(term_id, at, data, cols, rows) => {
             match terms.get(term_id) {
               Some(t) => {
                 t.screen_inflight = false
                 let resp_gen = t.screen_req_gen
+                // Sync actual PTY geometry from runner's screen snapshot (1:1 with
+                // `station/src/terminals/terminals.ts:269-272`), e.g. after station restart.
+                if resp_gen == t.screen_gen && valid_terminal_size(cols, rows) && (cols != t.cols || rows != t.rows) {
+                  t.cols = cols
+                  t.rows = rows
+                  broadcast_state(t)
+                }
                 let mut need_more = false
                 for v in t.views {
                   if v.want_screen_gen >= 0 {
@@ -526,7 +566,7 @@ fn run_terminals_hub_pump(
                 if need_more && !t.ended && !t.detached {
                   t.screen_inflight = true
                   t.screen_req_gen = t.screen_gen
-                  if !t.tx.send(RunnerTx::Screen) {
+                  if !send_runner_tx(t, RunnerTx::Screen) {
                     t.screen_inflight = false
                   }
                 }

@@ -6,18 +6,17 @@ import "station_common"
 
 extern "C" fn hc_runner_connect(path : Ptr, runner_pid : Int) -> Int
 extern "C" fn hc_runner_write(fd : Int, data : Ptr, len : Int) -> Int
+extern "C" fn hc_sock_write_nb(fd : Int, data : Ptr, len : Int) -> Int
+extern "C" fn hc_pid_gone(pid : Int) -> Int
 extern "C" fn hc_exe_dir(out_len : Ptr) -> Ptr
 extern "C" fn hc_mkdir_p(path : Ptr) -> Int
 extern "C" fn hc_wall_ms() -> Int64
 
 enum RunnerTx {
-  Ack(Int64)
   Write(String)
   Resize(Int, Int)
   Screen
-  Done
   Kill
-  Stop(Channel[Unit])
 }
 
 struct AdoptedRunner {
@@ -71,97 +70,46 @@ fn runner_send_attach(fd : Int) -> Bool {
   runner_write_line(fd, "{\"op\":\"attach\"}\n")
 }
 
-fn runner_send_ack(fd : Int, out_at : Int64) -> Bool {
+fn runner_ack_line(out_at : Int64) -> String {
   let obj = base_codec::json_obj([
     ("op", base_codec::json_str("ack")),
     ("out", base_codec::json_int64(out_at)),
     ("err", base_codec::json_int64(0L)),
   ])
-  runner_write_line(fd, base_codec::json_stringify(obj) + "\n")
+  base_codec::json_stringify(obj) + "\n"
 }
 
-fn runner_send_screen(fd : Int) -> Bool {
-  runner_write_line(fd, "{\"op\":\"screen\"}\n")
+fn runner_screen_line() -> String {
+  "{\"op\":\"screen\"}\n"
 }
 
-fn runner_send_write_chunk(fd : Int, data : String) -> Bool {
+fn runner_write_chunk_line(data : String) -> String {
   let obj = base_codec::json_obj([
     ("op", base_codec::json_str("write")),
     ("data", base_codec::json_str(base_codec::base64_encode(data.to_bytes()))),
   ])
-  runner_write_line(fd, base_codec::json_stringify(obj) + "\n")
+  base_codec::json_stringify(obj) + "\n"
 }
 
-// Pace large (> 512 B) pastes in 512-byte chunks so macOS XNU PTYs (1024-byte TTYHOG)
-// do not overflow into BSD PENDIN re-echo amplification or drop trailing input.
-fn runner_send_write(fd : Int, data : String) -> Bool {
-  if data.length() <= 512 {
-    return runner_send_write_chunk(fd, data)
-  }
-  let mut off = 0
-  let total = data.length()
-  while off < total {
-    let end = if off + 512 < total { off + 512 } else { total }
-    if !runner_send_write_chunk(fd, data.slice(off, end)) {
-      return false
-    }
-    off = end
-    if off < total {
-      hc_sleep_ms(3)
-    }
-  }
-  true
-}
-
-fn runner_send_resize(fd : Int, cols : Int, rows : Int) -> Bool {
+fn runner_resize_line(cols : Int, rows : Int) -> String {
   let obj = base_codec::json_obj([
     ("op", base_codec::json_str("resize")),
     ("cols", base_codec::json_int(cols)),
     ("rows", base_codec::json_int(rows)),
   ])
-  runner_write_line(fd, base_codec::json_stringify(obj) + "\n")
+  base_codec::json_stringify(obj) + "\n"
 }
 
-fn runner_send_done(fd : Int) -> Bool {
-  runner_write_line(fd, "{\"op\":\"done\"}\n")
+fn runner_done_line() -> String {
+  "{\"op\":\"done\"}\n"
+}
+
+fn runner_kill_lines() -> String {
+  "{\"op\":\"signal\",\"signal\":\"KILL\",\"group\":true}\n{\"op\":\"done\"}\n"
 }
 
 fn runner_send_kill(fd : Int) -> Bool {
-  let _ = runner_write_line(fd, "{\"op\":\"signal\",\"signal\":\"KILL\",\"group\":true}\n")
-  runner_send_done(fd)
-}
-
-// Dedicated single-writer loop per runner: sole owner of writes to `sock_fd`
-// so Hub commands and reader ACKs never interleave or stall the Hub actor.
-fn run_term_runner_writer(sock_fd : Int, tx : Channel[RunnerTx]) -> Unit {
-  let mut broken = false
-  while true {
-    match tx.recv() {
-      None => break
-      Some(RunnerTx::Stop(ack)) => {
-        let _ = ack.send(())
-        break
-      }
-      Some(RunnerTx::Ack(out_at)) => {
-        if !broken && !runner_send_ack(sock_fd, out_at) { broken = true }
-      }
-      Some(RunnerTx::Write(data)) => {
-        if !broken && !runner_send_write(sock_fd, data) { broken = true }
-      }
-      Some(RunnerTx::Resize(cols, rows)) => {
-        if !broken && !runner_send_resize(sock_fd, cols, rows) { broken = true }
-      }
-      Some(RunnerTx::Screen) => {
-        if !broken && !runner_send_screen(sock_fd) { broken = true }
-      }
-      Some(RunnerTx::Done) => {
-        if !broken && !runner_send_done(sock_fd) { broken = true }
-      }
-      Some(RunnerTx::Kill) => {
-        if !broken && !runner_send_kill(sock_fd) { broken = true }
-      }
-    }
-  }
+  runner_write_line(fd, runner_kill_lines())
 }
 
 // Persists Node-compatible terminal metadata (`station/src/terminals/module.ts:44-47`).
@@ -174,10 +122,12 @@ fn save_terminal_meta(
   cwd : String,
   chat : Option[String],
   at_ms : Int64,
-) -> Unit {
-  if data_dir == "" { return }
+) -> Result[Unit, String] {
+  if data_dir == "" { return Ok(()) }
   let dir = data_dir + "/run/terminals"
-  let _ = hc_mkdir_p(dir.as_cstr())
+  if hc_mkdir_p(dir.as_cstr()) != 0 {
+    return Err("cannot create terminal metadata directory")
+  }
   let fields : Array[(String, base_codec::Json)] = [
     ("by", base_codec::json_str(by)),
   ]
@@ -192,7 +142,10 @@ fn save_terminal_meta(
   }
   fields.push(("workspace", base_codec::json_str(workspace)))
   let obj = base_codec::json_obj(fields)
-  let _ = write_atomic_bytes(dir + "/" + id + ".json", base_codec::json_stringify(obj).to_bytes())
+  if !write_atomic_bytes(dir + "/" + id + ".json", base_codec::json_stringify(obj).to_bytes()) {
+    return Err("cannot persist terminal metadata")
+  }
+  Ok(())
 }
 
 fn remove_terminal_meta(data_dir : String, id : String) -> Unit {
@@ -247,7 +200,9 @@ fn adopt_live_runners(data_dir : String) -> Array[AdoptedRunner] {
     if by == "" || cwd == "" || workspace == "" || !has_at { continue }
     let sock_fd = hc_runner_connect(socket_path.as_cstr(), runner_pid)
     if sock_fd < 0 {
-      remove_terminal_meta(data_dir, id)
+      if hc_pid_gone(runner_pid) == 1 {
+        remove_terminal_meta(data_dir, id)
+      }
       continue
     }
     if !runner_send_attach(sock_fd) {
@@ -364,21 +319,23 @@ fn spawn_term_runner(
   Ok(sock_fd)
 }
 
-fn run_term_runner_reader(
+// Unified single-threaded per-runner Reactor loop: sole owner of reads, writes, and close of
+// `sock_fd` (eliminates cross-thread fd-close race, Hub send stalls, and silent broken-writer drops).
+fn run_term_runner_io(
   w : World,
   cmds : Channel[HubCmd],
   stop : host_runtime::CancelToken,
+  abort_flag : AtomicInt,
   id : String,
   sock_fd : Int,
-  tx : Channel[RunnerTx],
+  tx_box : host_runtime::Mailbox[RunnerTx],
 ) -> Unit {
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
   let reactor = match opened {
     Ok(r) => r
     Err(_) => {
-      let w_ack : Channel[Unit] = Channel::new(1)
-      if tx.send(RunnerTx::Stop(w_ack)) { let _ = w_ack.recv_timeout(2000L) }
-      tx.close()
+      tx_box.stop()
+      tx_box.release(w)
       let ack : Channel[Unit] = Channel::new(1)
       if cmds.send(HubCmd::PtyEnded(own_str(id), Some(-1), None, ack)) { let _ = ack.recv() }
       let _ = hc_fs_close_root(sock_fd)
@@ -386,25 +343,136 @@ fn run_term_runner_reader(
     }
   }
   let _ = reactor.add(w, sock_fd, 1, net::EV_READ)
+  let _ = reactor.add(w, tx_box.fd, 2, net::EV_READ)
   let rlen_p = ptr_alloc(4L)
   let mut line_buf = ""
+  let mut out_q = ""
+  let mut out_off = 0
+  let mut write_blocked_since = 0L
+  let paced : Array[String] = []
+  let mut paced_head = 0
+  let mut next_pace_us = 0L
+  let mut sock_want_write = false
   let mut out_at = 0L
   let mut exit_code : Option[Int] = None
   let mut exit_signal : Option[String] = None
   let mut saw_exit = false
   let mut detached = false
+  let mut write_err = false
+  let mut eof = false
 
-  while !host_runtime::cancelled(stop) && !saw_exit {
-    let batch = match reactor.wait(w, 200) {
+  while !host_runtime::cancelled(stop) && !saw_exit && !eof && !write_err && !detached {
+    // Release next 512 B paced chunk when its 3 ms interval elapses (macOS XNU TTYHOG protection).
+    while paced_head < paced.length() && clock_monotonic_us() >= next_pace_us {
+      out_q = out_q + paced[paced_head]
+      paced_head += 1
+      if paced_head >= paced.length() {
+        paced.clear()
+        paced_head = 0
+        next_pace_us = 0L
+      } else {
+        next_pace_us = clock_monotonic_us() + 3000L
+      }
+    }
+    // Drain outbound JSON lines non-blockingly; fail-fast on any write error or 2s write stall.
+    while out_off < out_q.length() {
+      let rem = out_q.length() - out_off
+      let slice = if out_off == 0 { out_q } else { out_q.slice(out_off, out_q.length()) }
+      let wn = hc_sock_write_nb(sock_fd, slice.as_cstr(), rem)
+      if wn > 0 {
+        out_off += wn
+        write_blocked_since = 0L
+        if out_off >= out_q.length() {
+          out_q = ""
+          out_off = 0
+        }
+      } else if wn == -11 {
+        let now = clock_monotonic_us()
+        if write_blocked_since == 0L {
+          write_blocked_since = now
+        } else if now - write_blocked_since >= 2000000L {
+          write_err = true
+        }
+        break
+      } else {
+        write_err = true
+        break
+      }
+    }
+    if write_err { break }
+
+    let need_write = out_off < out_q.length()
+    if need_write != sock_want_write {
+      let _ = reactor.interest(w, sock_fd, true, need_write)
+      sock_want_write = need_write
+    }
+
+    let wait_ms = if paced_head < paced.length() {
+      let rem_us = next_pace_us - clock_monotonic_us()
+      if rem_us <= 1000L { 1 } else if rem_us >= 3000L { 3 } else { (rem_us / 1000L).to_int() }
+    } else if write_blocked_since != 0L {
+      100
+    } else {
+      200
+    }
+
+    let batch = match reactor.wait(w, wait_ms) {
       Ok(xs) => xs
       Err(_) => break
     }
-    let mut eof = false
     for ev in batch {
       match ev {
-        host_runtime::Ready::Cancelled => { detached = true }
+        host_runtime::Ready::Cancelled => {
+          if abort_flag.load() != 0 { write_err = true } else { detached = true }
+        }
         host_runtime::Ready::Timeout => ()
-        host_runtime::Ready::Source(1, _) => {
+        host_runtime::Ready::Source(2, _) => {
+          let mut drained = 0
+          while drained < 64 {
+            drained += 1
+            match tx_box.try_recv() {
+              Ok(Some(RunnerTx::Write(data))) => {
+                if data.length() <= 512 && paced_head >= paced.length() {
+                  out_q = out_q + runner_write_chunk_line(data)
+                } else {
+                  let mut off = 0
+                  let total = data.length()
+                  while off < total {
+                    let end = if off + 512 < total { off + 512 } else { total }
+                    let line = runner_write_chunk_line(data.slice(off, end))
+                    if off == 0 && paced_head >= paced.length() {
+                      out_q = out_q + line
+                    } else {
+                      if paced_head >= paced.length() { next_pace_us = clock_monotonic_us() + 3000L }
+                      paced.push(line)
+                    }
+                    off = end
+                  }
+                }
+              }
+              Ok(Some(RunnerTx::Resize(cols, rows))) => {
+                let line = runner_resize_line(cols, rows)
+                if paced_head < paced.length() { paced.push(line) } else { out_q = out_q + line }
+              }
+              Ok(Some(RunnerTx::Screen)) => {
+                let line = runner_screen_line()
+                if paced_head < paced.length() { paced.push(line) } else { out_q = out_q + line }
+              }
+              Ok(Some(RunnerTx::Kill)) => {
+                paced.clear()
+                paced_head = 0
+                next_pace_us = 0L
+                out_q = out_q + runner_kill_lines()
+              }
+              Ok(None) => {
+                if abort_flag.load() != 0 || !host_runtime::cancelled(stop) { write_err = true } else { detached = true }
+                break
+              }
+              Err(_) => break
+            }
+          }
+        }
+        host_runtime::Ready::Source(1, _mask) => {
           while !saw_exit && !eof {
             let p = hc_fd_read_nb(sock_fd, 16384, rlen_p)
             let n = ptr_read_i32(rlen_p, 0L)
@@ -430,7 +498,7 @@ fn run_term_runner_reader(
                             Some(b) => {
                               let end_at = at + b.length().to_int64()
                               if end_at > out_at { out_at = end_at }
-                              let _ = tx.send(RunnerTx::Ack(out_at))
+                              out_q = out_q + runner_ack_line(out_at)
                               let _ = cmds.send(HubCmd::RunnerOut(own_str(id), at, own_str(b.to_string())))
                             }
                             None => ()
@@ -483,17 +551,16 @@ fn run_term_runner_reader(
         _ => ()
       }
     }
-    if detached || eof { break }
   }
 
   ptr_free(rlen_p)
   reactor.close(w)
-  if saw_exit && !detached {
-    let _ = tx.send(RunnerTx::Done)
+  if saw_exit && !detached && !write_err {
+    let done_line = runner_done_line()
+    let _ = hc_sock_write_nb(sock_fd, done_line.as_cstr(), done_line.length())
   }
-  let w_ack : Channel[Unit] = Channel::new(1)
-  if tx.send(RunnerTx::Stop(w_ack)) { let _ = w_ack.recv_timeout(2000L) }
-  tx.close()
+  tx_box.stop()
+  tx_box.release(w)
   // On station shutdown (`detached`), detach fd from hub first and close only the socket
   // without killing the runner so terminals survive station handovers.
   let ack : Channel[Unit] = Channel::new(1)

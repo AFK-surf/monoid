@@ -6,6 +6,7 @@ import "terminals_proto"
 
 extern "C" fn setenv(name : Ptr, value : Ptr, overwrite : Int) -> Int
 extern "C" fn unsetenv(name : Ptr) -> Int
+extern "C" fn kill(pid : Int, sig : Int) -> Int
 
 fn r5_http_viewer(req : host_http::Request) -> host_connects::TerminalViewer {
   let role = req.head.header("x-test-role").unwrap_or("rw")
@@ -111,7 +112,10 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       let _ = tcp_set_nonblock(w, fd_b, true)
       let rx_b0 = hub_read_until(w, fd_b, "\"types\":true", 30)
       ended_term_id = hub_extract_term_id(rx_b0)
-      // Start a 64 KiB paste into Terminal A (takes ~380ms in A's dedicated writer thread).
+      // Warm up Terminal B shell before measuring latency under Terminal A backpressure.
+      let _ = tcp_write(w, fd_b, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s\\n' B_WARM\n"))
+      let _ = hub_read_until(w, fd_b, "B_WARM", 20)
+      // Start a 64 KiB paste into Terminal A (takes ~380ms in A's dedicated single-threaded IO loop).
       let _ = tcp_write(w, fd_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "cat >/dev/null <<'R5_EOF'\n"))
       let _ = hub_read_until(w, fd_a, "R5_EOF", 10)
       let sb64 = StringBuilder()
@@ -122,7 +126,7 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       let t_paste = clock_monotonic_us()
       let _ = tcp_write(w, fd_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, paste64))
       let _ = tcp_write(w, fd_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "R5_EOF\nprintf '%s%s\\n' PASTE_ DONE\n"))
-      // Immediately send command on Terminal B and measure latency (must NOT wait for A's 380ms paste!).
+      // Immediately send command on Terminal B and assert it completes well before A's 380ms paste!
       let _ = tcp_write(w, fd_b, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s\\n' B_FAST_ OK\n"))
       let b_out = hub_read_until(w, fd_b, "B_FAST_OK", 30)
       let b_ms = (clock_monotonic_us() - t_paste) / 1000L
@@ -130,7 +134,7 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
         err_msg = Some("P1-2: Terminal B did not respond during Terminal A 64KiB paste")
         tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
       }
-      if b_ms > 2000L {
+      if b_ms > 250L {
         err_msg = Some("P1-2: Terminal B stalled for " + b_ms.to_string() + "ms during Terminal A paste")
         tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
       }
@@ -142,6 +146,54 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       let _ = tcp_write(w, fd_b, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "exit 0\n"))
       let _ = hub_read_until(w, fd_b, "\"ended\":", 30)
       tcp_close(w, fd_b)
+
+      // ── (2b) R6 P1-3: Abrupt runner death / socket write failure immediately ends & reclaims terminal ──
+      let fd_c = tcp_connect(w, "127.0.0.1", port)
+      if fd_c < 0 { err_msg = Some("r6 connect fd_c failed"); tcp_close(w, fd_a); host_runtime::cancel(http_tok); return }
+      let _ = tcp_write(w, fd_c, req_new)
+      let _ = tcp_set_nonblock(w, fd_c, true)
+      let rx_c0 = hub_read_until(w, fd_c, "\"types\":true", 30)
+      let crash_term_id = hub_extract_term_id(rx_c0)
+      let manifest_c = fs_read(w, data_dir + "/run/runners/" + crash_term_id + ".json").unwrap_or("")
+      let mut crash_pid = 0
+      let rkey = "\"runner\":"
+      let ridx = manifest_c.index_of(rkey)
+      if ridx >= 0 {
+        let mut i = ridx + rkey.length()
+        while i < manifest_c.length() {
+          let ch = manifest_c.slice(i, i + 1)
+          if ch >= "0" && ch <= "9" {
+            crash_pid = crash_pid * 10 + (ch.to_bytes()[0].to_int() - 48)
+            i += 1
+          } else {
+            break
+          }
+        }
+      }
+      if crash_pid <= 1 {
+        err_msg = Some("R6 P1-3: could not parse runner pid from manifest: " + manifest_c)
+        tcp_close(w, fd_c); tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
+      }
+      let _ = kill(crash_pid, 9)
+      let _ = tcp_write(w, fd_c, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "echo after_kill\n"))
+      let rx_c_end = hub_read_until(w, fd_c, "\"ended\":", 30)
+      tcp_close(w, fd_c)
+      if !rx_c_end.contains("\"ended\":") {
+        err_msg = Some("R6 P1-3: dead runner did not emit ended STATE promptly")
+        tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
+      }
+      let mut reclaimed = false
+      for _ in 0..<20 {
+        if !h.list_terminals("ws-r5").to_json().contains(crash_term_id) {
+          reclaimed = true
+          break
+        }
+        sleep_ms(w, 25)
+      }
+      if !reclaimed {
+        err_msg = Some("R6 P1-3: dead runner terminal was not reclaimed from list_terminals")
+        tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
+      }
 
       // ── (3) P1-4: Back-to-back RESIZEs converge spectator to latest 112x34 STATE & SCREEN ──
       let fd_spec = tcp_connect(w, "127.0.0.1", port)
@@ -276,20 +328,40 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
         err_msg = Some("P1-3: Hub 2 list_terminals missing adopted " + live_term_id)
         host_runtime::cancel(http_tok); return
       }
+      // R6 P2-1: Read-only reconnect to adopted terminal (opened 80x24, resized 112x34 before restart)
+      // must sync real PTY size from runner SCREEN and broadcast STATE(112x34)!
+      let fd_ro2 = tcp_connect(w, "127.0.0.1", port)
+      if fd_ro2 < 0 { err_msg = Some("r6 connect fd_ro2 failed"); host_runtime::cancel(http_tok); return }
+      let req_ro2 = "POST /admin/api/terminals/" + live_term_id + "/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: ro\r\n\r\n" + head_ro + "\n"
+      let _ = tcp_write(w, fd_ro2, req_ro2)
+      let _ = tcp_set_nonblock(w, fd_ro2, true)
+      let rx_ro2 = hub_read_until(w, fd_ro2, "\"cols\":112", 30)
+      tcp_close(w, fd_ro2)
+      if !rx_ro2.contains("\"cols\":112") || !rx_ro2.contains("\"rows\":34") {
+        err_msg = Some("R6 P2-1: adopted terminal did not sync STATE(112x34) from SCREEN, got: " + rx_ro2)
+        host_runtime::cancel(http_tok); return
+      }
+
+      // Reconnect controlling viewer with 112x34 and verify `stty size` matches `34 112`.
+      let head_rw_112 = terminals_proto::TerminalHead::{
+        terminal: terminals_proto::TerminalHeadInner::{
+          cols: 112, rows: 34, control: Some(true), taken: Some(true), cwd: Some("/tmp"), chat: None,
+        },
+      }.to_json()
       let fd_adopt = tcp_connect(w, "127.0.0.1", port)
       if fd_adopt < 0 { err_msg = Some("r5 connect fd_adopt failed"); host_runtime::cancel(http_tok); return }
-      let req_adopt = "POST /admin/api/terminals/" + live_term_id + "/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_rw + "\n"
+      let req_adopt = "POST /admin/api/terminals/" + live_term_id + "/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_rw_112 + "\n"
       let _ = tcp_write(w, fd_adopt, req_adopt)
       let _ = tcp_set_nonblock(w, fd_adopt, true)
       let rx_ad = hub_read_until(w, fd_adopt, "\"types\":true", 30)
-      if !rx_ad.contains("\"types\":true") {
-        err_msg = Some("P1-3: failed to attach to adopted terminal: " + rx_ad)
+      if !rx_ad.contains("\"types\":true") || !rx_ad.contains("\"cols\":112") || !rx_ad.contains("\"rows\":34") {
+        err_msg = Some("P1-3/P2-1: failed to attach to adopted terminal with 112x34: " + rx_ad)
         tcp_close(w, fd_adopt); host_runtime::cancel(http_tok); return
       }
-      let _ = tcp_write(w, fd_adopt, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s\\n' ADOPTED_ ALIVE\n"))
-      let ad_out = hub_read_until(w, fd_adopt, "ADOPTED_ALIVE", 30)
-      if !ad_out.contains("ADOPTED_ALIVE") {
-        err_msg = Some("P1-3: adopted terminal shell did not respond: " + ad_out)
+      let _ = tcp_write(w, fd_adopt, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf 'ADOPTED_ALIVE:%s\\n' \"$(stty size)\"\n"))
+      let ad_out = hub_read_until(w, fd_adopt, "ADOPTED_ALIVE:34 112", 30)
+      if !ad_out.contains("ADOPTED_ALIVE:34 112") {
+        err_msg = Some("P1-3/P2-1: adopted terminal stty size mismatch: " + ad_out)
         tcp_close(w, fd_adopt); host_runtime::cancel(http_tok); return
       }
       tcp_close(w, fd_adopt)

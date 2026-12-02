@@ -763,6 +763,28 @@ int hc_runner_connect(const char *path, int runner_pid) {
   return fd;
 }
 
+int hc_pid_gone(int pid) {
+  if (pid <= 1) return 1;
+  if (kill(pid, 0) == 0) return 0;
+  return errno == ESRCH ? 1 : 0;
+}
+
+int32_t hc_sock_write_nb(int fd, const char *data, int32_t len) {
+  if (fd < 0 || (!data && len > 0)) return -EINVAL;
+  if (len <= 0) return 0;
+#ifdef MSG_NOSIGNAL
+  ssize_t n = send(fd, data, (size_t)len, MSG_NOSIGNAL);
+#else
+  ssize_t n = send(fd, data, (size_t)len, 0);
+#endif
+  if (n < 0) {
+    int e = errno;
+    if (e == EINTR) return -11;
+    return (e == EAGAIN || e == EWOULDBLOCK) ? -11 : -e;
+  }
+  return n == 0 ? -EPIPE : (int32_t)n;
+}
+
 int hc_runner_write(int fd, const char *data, int32_t len) {
   if (fd < 0 || (!data && len > 0)) return -1;
   int32_t off = 0;

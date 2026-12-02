@@ -1,9 +1,11 @@
+import "base_codec"
 import "host_connects"
 import "host_devices"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
 import "json"
+import "sql_db"
 
 fn home_workspace_id(w : World, data : String) -> String {
   match state_file(w, data + "/mesh/cloud.json") {
@@ -88,6 +90,59 @@ fn register_devices_connects(
   }))
 }
 
+// Matches `station/src/terminals/module.ts:65`:
+// `const row = store.getSession(chat); return row ? (row.cwd ?? row.workspace) : undefined;`
+fn resolve_session_chat_dir(data : String, chat_key : String) -> Option[String] {
+  if data == "" || chat_key == "" { return None }
+  let db = match sql_db::Db::attach(data + "/stillfail.db") {
+    Ok(d) => d
+    Err(_) => return None
+  }
+  let res = match db.first("SELECT cwd, workspace FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(chat_key)]) {
+    Ok(Some(r)) => {
+      let cwd = match r.get("cwd") { Some(Str(s)) if s != "" => Some(s); _ => None }
+      match cwd {
+        Some(c) => Some(c)
+        None => match r.get("workspace") { Some(Str(s)) if s != "" => Some(s); _ => None }
+      }
+    }
+    _ => None
+  }
+  db.close()
+  res
+}
+
+extern "C" fn mkdir(path : Ptr, mode : Int) -> Int
+extern "C" fn unlink(path : Ptr) -> Int
+extern "C" fn rmdir(path : Ptr) -> Int
+
+test "resolve_session_chat_dir reads cwd ?? workspace from SQLite sessions table" {
+  let dir = "/tmp/stillfail-test-chat-dir-" + clock_monotonic_us().to_string()
+  let _ = mkdir(dir.as_cstr(), 493)
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) {
+    Ok(d) => d
+    Err(e) => { debug_assert(false, "create db failed: " + e.message); return }
+  }
+  let _ = db.exec(
+    "CREATE TABLE sessions (key TEXT PRIMARY KEY, cwd TEXT, workspace TEXT);" +
+    "INSERT INTO sessions (key, cwd, workspace) VALUES ('chat:c-both', '/work/repo', '/data/ws-both');" +
+    "INSERT INTO sessions (key, cwd, workspace) VALUES ('chat:c-ws-only', NULL, '/data/ws-only');" +
+    "INSERT INTO sessions (key, cwd, workspace) VALUES ('chat:c-empty-cwd', '', '/data/ws-empty-cwd');" +
+    "INSERT INTO sessions (key, cwd, workspace) VALUES ('chat:c-none', NULL, '');"
+  )
+  db.close()
+  debug_assert(resolve_session_chat_dir(dir, "chat:c-both") == Some("/work/repo"), "prefers non-empty cwd")
+  debug_assert(resolve_session_chat_dir(dir, "chat:c-ws-only") == Some("/data/ws-only"), "falls back to workspace on NULL cwd")
+  debug_assert(resolve_session_chat_dir(dir, "chat:c-empty-cwd") == Some("/data/ws-empty-cwd"), "falls back to workspace on empty cwd")
+  debug_assert(resolve_session_chat_dir(dir, "chat:c-none") == None, "returns None when both empty")
+  debug_assert(resolve_session_chat_dir(dir, "chat:c-missing") == None, "returns None for unknown session key")
+  let _ = unlink(db_path.as_cstr())
+  let _ = unlink((db_path + "-wal").as_cstr())
+  let _ = unlink((db_path + "-shm").as_cstr())
+  let _ = rmdir(dir.as_cstr())
+}
+
 fn handle_member_duplex_open(
   w : World,
   data : String,
@@ -126,9 +181,7 @@ fn handle_member_duplex_open(
       scope(w, fn(s : Scope) -> Unit {
         spawn(s, fn() -> Unit {
           let resolve_chat_dir = fn(cid : String) -> Option[String] {
-            if cid == "" || cid.contains("/") || cid.contains("..") { return None }
-            let ws_dir = chat_data + "/sessions/chat/" + cid + "/workspace"
-            if fs_exists(w, ws_dir) { Some(ws_dir) } else { None }
+            resolve_session_chat_dir(chat_data, cid)
           }
           let _ = (move c_handle).serve_terminal_view(
             w, app_fd, term_id, term_viewer, pty_cmd, cancel, 30000, offered=offered, initial_bytes=move initial, chat_dir=resolve_chat_dir,
