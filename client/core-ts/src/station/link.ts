@@ -17,7 +17,7 @@ import { encode } from "../ops.ts";
 import { Kind, type SpanContext } from "../trace.ts";
 import { laterSleep, type Scoped } from "../runtime.ts";
 import { equal, get, isObject, parseJson } from "../util.ts";
-import { GONE, NETWORK } from "../wake.ts";
+import { GONE, NETWORK, type Wake } from "../wake.ts";
 import { ofAddress } from "../workspace.ts";
 import { StationAddr } from "./addr.ts";
 import { Back, BACK_AWAY_MS, BACK_WATCH_MS } from "./back.ts";
@@ -87,6 +87,12 @@ export const chatPeekKey = (session: string) => `${CHAT_PEEK_KEY}${session}`;
 export const CHAT_PEEKS_KEPT = 30;
 /// A station's streams carry a keepalive every 25 s; one silent this long is on a link that is gone.
 export const STREAM_IDLE_MS = 40_000;
+/// Overshoot past STREAM_IDLE_MS on an idle sleep that indicates an OS process freeze rather than normal silence.
+export const STREAM_FREEZE_SLACK_MS = 3_000;
+/// Bounded grace period on a racing wire after waking from an OS freeze or recent wake before dropping a silent stream.
+export const POST_FREEZE_IDLE_MS = 8_000;
+/// Window after a wake during which a pre-wake stream that breaks reconnects at once instead of waiting RECONNECT_MS.
+export const POST_WAKE_HURRY_MS = 10_000;
 /// A stream silent past one keepalive (and a little) may be on a link that is gone.
 export const STREAM_QUIET_MS = 30_000;
 /// A stream that ended before the station's first keepalive could have come on it (25 s) did not show the link can hold
@@ -193,6 +199,12 @@ export class Link {
   cursor = new Cursor();
   /// The app's last return, while it is followed (back.ts).
   back: Back | null = null;
+  /// Latest wake that checks or suspects connections on this link (`#noteWake`), with its monotonic generation and
+  /// timestamps so post-freeze idle timers and post-wake reconnects do not race `core.wakes.next`.
+  lastWake: Wake | null = null;
+  wakeGen = 0;
+  wakeAt: number | null = null;
+  wakeMonoAt: number | null = null;
   /// Sessions at work as their stream says (steps, phase, rate, usage).
   readonly lives = new Map<string, LiveView>();
   /// Positive output rates from this stream alone. Nothing here survives a disconnect or a new stream.
@@ -575,12 +587,40 @@ export class Links {
     this.openEvents(address, false);
   }
 
+  /// Records a wake that checks or suspects connections on `link`, deduplicated per `Wake` instance across fibers.
+  #noteWake(link: Link, wake: Wake): void {
+    if (link.lastWake === wake) return;
+    if (!wake.checksConnections() && !wake.suspectsConnections()) return;
+    link.lastWake = wake;
+    link.wakeGen++;
+    link.wakeAt = this.#core.host.nowMs();
+    link.wakeMonoAt = this.#core.host.monotonicMs();
+  }
+
+  /// Elapsed milliseconds since `link`'s last recorded wake, preferring the monotonic clock.
+  #wakeAge(link: Link): number | null {
+    if (link.wakeAt === null || link.wakeMonoAt === null) return null;
+    const mono = this.#core.host.monotonicMs() - link.wakeMonoAt;
+    if (mono >= 0) return mono;
+    const wall = this.#core.host.nowMs() - link.wakeAt;
+    return wall >= 0 ? wall : 0;
+  }
+
+  /// Whether a pre-wake stream attempt may skip RECONNECT_MS once after a recent wake.
+  #mayPostWakeHurry(link: Link, startWakeGen: number, hurriedWakeGen: number): boolean {
+    if (link.wakeGen <= startWakeGen || link.wakeGen <= hurriedWakeGen) return false;
+    const age = this.#wakeAge(link);
+    return age !== null && age <= POST_WAKE_HURRY_MS;
+  }
+
   /// Each return of the app, followed for what it says of this link (back.ts).
   #followBacks(link: Link): Effect.Effect<void> {
     const core = this.#core;
+    const self = this;
     return Effect.forever( // timer: none of its own, each turn waits for the app to return
       Effect.flatMap(core.wakes.next, (wake) =>
         Effect.sync(() => {
+          self.#noteWake(link, wake);
           if (wake.retry || (!wake.network && wake.away < BACK_AWAY_MS)) return;
           link.back?.end("again");
           const span = core.tracer.root("station.back", Kind.Internal);
@@ -722,9 +762,12 @@ export class Links {
       // Whether a stream the station ended for its lock is opened again at once (`LOCK_ENDED`): once, and again only after
       // a station refused this device for its lock since (what the try at once was for).
       let mayHurry = true;
+      // Latest wake generation already used for a 0 ms post-wake reopen (at most once per wake so a broken link still backs off).
+      let hurriedWakeGen = link.wakeGen;
       for (;;) {
         // Replaced before it opened: its successor asks instead.
         if (link.generation !== generation) return;
+        const startWakeGen = link.wakeGen;
         const span = core.tracer.root(first ? "station.connect" : "station.reconnect", Kind.Internal);
         first = false;
         span.set("stillfail.station", address);
@@ -750,6 +793,7 @@ export class Links {
             // Still opening as the UI comes back from being away since before: tried anew.
             const dropped = Effect.flatMap(
               core.wakes.until((w) => {
+                self.#noteWake(link, w);
                 if (w.suspectsConnections() || w.dropsRequest(sent)) {
                   if (!(!races && w.dropsRequest(sent))) self.#retrying(address);
                   return !races && w.dropsRequest(sent);
@@ -767,6 +811,12 @@ export class Links {
               self.#requests.wire.reset?.(link.addr);
               span.fail();
               span.end();
+              if (self.#mayPostWakeHurry(link, startWakeGen, hurriedWakeGen)) {
+                hurriedWakeGen = link.wakeGen;
+                brief = costly = 0;
+                record(core.host, "link wait", () => `${stationTag(address)} 0s (open timed out after wake)`);
+                return { again: true, why: t("station.core.streamIdle") } as const;
+              }
               misses++;
               const state = reached && misses < MISSES ? "reconnecting" : "offline";
               const message = t("station.core.streamIdle");
@@ -791,11 +841,17 @@ export class Links {
               span.fail();
               span.set("error.type", error.code);
               span.end();
-              misses++;
               // It answered, but no: it is there. Not reached at all: coming back, or down. Refused for a security mode:
               // down for this device, and why (DownCause `lock`). Answered 426: which side is too old (TooOld).
               const lock = lockRefusal(error);
               if (lock) mayHurry = true;
+              if (!lock && error.status === undefined && self.#mayPostWakeHurry(link, startWakeGen, hurriedWakeGen)) {
+                hurriedWakeGen = link.wakeGen;
+                brief = costly = 0;
+                record(core.host, "link wait", () => `${stationTag(address)} 0s (open failed after wake) why=${said(error.message)}`);
+                return { again: true, why: error.message } as const;
+              }
+              misses++;
               const state = lock ? "offline" : error.status !== undefined ? "error" : reached && misses < MISSES ? "reconnecting" : "offline";
               const old: TooOld | null = state === "error" && error.status === 426 ? (error.code === "station_too_old" ? "station" : "app") : null;
               record(core.host, "link miss", () => `${stationTag(address)} misses=${misses}/${LONG_MISSES} cloud=${core.status.cloudDown() ? "down" : "up"} -> ${state}: ${said(error.message)}`);
@@ -858,9 +914,37 @@ export class Links {
             let events = 0;
             let why = "ended";
             let heard = openedAt;
+            let postFreezeIdle = false;
             const replaced = self.#requests.wire.replaced ? self.#requests.wire.replaced(link.addr).pipe(Effect.as({ replaced: true } as const)) : Effect.never;
-            const gone = Effect.suspend(() => core.wakes.until((w) => !races && w.dropsStream(heard))).pipe(Effect.as({ gone: true } as const));
-            const idle = Effect.sleep(STREAM_IDLE_MS).pipe(Effect.as({ idle: true } as const));
+            const gone = Effect.suspend(() => core.wakes.until((w) => {
+              self.#noteWake(link, w);
+              return !races && w.dropsStream(heard);
+            })).pipe(Effect.as({ gone: true } as const));
+            // On a racing wire (MeshWire), an OS process freeze longer than STREAM_IDLE_MS expires the monotonic timer
+            // the instant the app unfreezes, before Mesh can probe or deliver queued keepalives on the surviving QUIC
+            // connection. Keep body.take and replaced running across a bounded post-freeze grace window instead of
+            // calling lost() immediately; normal unfrozen 40 s silence still drops at STREAM_IDLE_MS.
+            const idle = Effect.gen(function* () {
+              const sleepStarted = core.host.nowMs();
+              const monoSleepStarted = core.host.monotonicMs();
+              const sleepWakeGen = link.wakeGen;
+              yield* Effect.sleep(STREAM_IDLE_MS); // timer: a timeout
+              if (races) {
+                const elapsed = Math.max(core.host.nowMs() - sleepStarted, core.host.monotonicMs() - monoSleepStarted);
+                const frozen = elapsed > STREAM_IDLE_MS + STREAM_FREEZE_SLACK_MS;
+                const wakeAge = self.#wakeAge(link);
+                const recentWake = link.wakeGen > sleepWakeGen && wakeAge !== null && wakeAge < POST_FREEZE_IDLE_MS;
+                if (frozen || recentWake) {
+                  const grace = frozen ? POST_FREEZE_IDLE_MS : POST_FREEZE_IDLE_MS - wakeAge!;
+                  record(core.host, "link idle", () =>
+                    `${stationTag(address)} ${frozen ? `delayed ${Math.round(elapsed - STREAM_IDLE_MS)}ms after freeze` : `woke ${Math.round(wakeAge!)}ms ago`}, waiting ${Math.round(grace)}ms before dropping`,
+                  );
+                  yield* Effect.sleep(grace); // timer: a timeout
+                  return { idle: true, postFreeze: true } as const;
+                }
+              }
+              return { idle: true, postFreeze: false } as const;
+            });
             const lost = () => (opened.success.drop ? opened.success.drop() : self.#requests.wire.reset?.(link.addr));
             for (;;) {
               const next = yield* Effect.raceAllFirst([Effect.result(Effect.mapError(body.take, asCoreError)).pipe(Effect.map((r) => ({ chunk: r }) as const)), gone, replaced, idle]);
@@ -878,6 +962,7 @@ export class Links {
                 // other ways to the station that answer stay: `WireReply.drop`).
                 lost();
                 why = t("station.core.streamIdle");
+                postFreezeIdle = next.postFreeze;
                 break;
               }
               if (next.chunk._tag === "Failure") {
@@ -929,12 +1014,16 @@ export class Links {
             if (link.generation !== generation) return { done: true } as const;
             link.heard = null;
             const woke = why === GONE || why === NETWORK || why === t("station.core.replaced");
+            const postWakeHurry = !woke && self.#mayPostWakeHurry(link, startWakeGen, hurriedWakeGen);
+            if (postWakeHurry) hurriedWakeGen = link.wakeGen;
             const lasted = core.host.nowMs() - openedAt;
             // Brief, and the next would read the whole station again: one read afresh that heard nothing to go on from.
             const afresh = snapshotted && link.cursor.since === sinceBefore;
-            if (!woke) {
+            if (!woke && !postWakeHurry && !postFreezeIdle) {
               brief = lasted < STREAM_HELD_MS ? brief + 1 : 0;
               costly = lasted < STREAM_HELD_MS && afresh ? costly + 1 : 0;
+            } else if (postWakeHurry) {
+              brief = costly = 0;
             }
             // Another way to the station is up (the requests moved to it, or one beside the way gone answers): the station
             // is reached, and the stream opens again there, going on from its last event, the station still shown as
@@ -949,8 +1038,10 @@ export class Links {
             // refused, and its refusal is what shows the waiting page (views/lock.ts `refused`, from the entries it
             // tells), so it is made at once, not RECONNECT_MS later (2026-11-11: up to 2.3 s of 正在重连 first).
             // Nothing else ends a connection so: a station restarting or a way gone waits as before.
-            const hurry = !woke && lasted >= RECONNECT_MS && opened.success.ended?.() === LOCK_ENDED;
-            return { again: woke || (standing && lasted >= RECONNECT_MS && brief <= 1), hurry, why, lasted, bytes: opened.success.came?.bytes ?? read, read, events } as const;
+            const hurry = !woke && !postWakeHurry && !postFreezeIdle && lasted >= RECONNECT_MS && opened.success.ended?.() === LOCK_ENDED;
+            if (postWakeHurry) record(core.host, "link wait", () => `${stationTag(address)} 0s (ended after wake) why=${said(why)}`);
+            else if (postFreezeIdle) record(core.host, "link wait", () => `${stationTag(address)} 0s (silent after freeze grace) why=${said(why)}`);
+            return { again: woke || postWakeHurry || postFreezeIdle || (standing && lasted >= RECONNECT_MS && brief <= 1), hurry, why, lasted, bytes: opened.success.came?.bytes ?? read, read, events } as const;
           }),
         );
         if ("done" in ended) return;
@@ -987,10 +1078,18 @@ export class Links {
         const waitFrom = core.host.nowMs();
         self.#setDiag(link, { misses, slowBackoff: offline, retryAt: waitFrom + wait, retryWaitMs: wait, downAt: link.down, cloudDown: core.status.cloudDown() }, true);
         record(core.host, "link wait", () => `${stationTag(address)} ${Math.round(wait / 1000)}s (${offline ? (misses >= LONG_MISSES ? "tried seldom: LONG_MISSES" : "tried seldom: the cloud says offline") : answered ? "answered" : held > backoff(misses) ? "brief streams" : "backoff"}) misses=${misses} why=${said(previous?.why ?? "")}`);
-        const woken = yield* Effect.raceFirst(Effect.sleep(wait).pipe(Effect.as(null)), Effect.raceFirst(core.wakes.next.pipe(Effect.as("wake" as const)), back.pipe(Effect.as("back" as const))));
-        record(core.host, "link woke", () => `${stationTag(address)} by ${woken === null ? "its time" : woken === "wake" ? "a wake (UI back, network, retry)" : "the cloud or its pings (back)"} after ${Math.round((core.host.nowMs() - waitFrom) / 1000)}s`);
+        const woken = yield* Effect.raceFirst(
+          Effect.sleep(wait).pipe(Effect.as(null)),
+          Effect.raceFirst(
+            core.wakes.next.pipe(Effect.map((wake) => ({ wake }) as const)),
+            back.pipe(Effect.as("back" as const)),
+          ),
+        );
+        const byWake = woken !== null && woken !== "back";
+        if (byWake) self.#noteWake(link, woken.wake);
+        record(core.host, "link woke", () => `${stationTag(address)} by ${woken === null ? "its time" : byWake ? "a wake (UI back, network, retry)" : "the cloud or its pings (back)"} after ${Math.round((core.host.nowMs() - waitFrom) / 1000)}s`);
         self.#setDiag(link, { retryAt: null, retryWaitMs: null, cloudDown: core.status.cloudDown() }, woken === null);
-        if (woken === "wake") brief = costly = 0;
+        if (byWake) brief = costly = 0;
         if (woken !== null) self.#retrying(address);
       }
     });
