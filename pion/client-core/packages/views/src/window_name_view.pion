@@ -13,9 +13,10 @@ fn fv_after(s : String, prefix : String) -> Option[String] {
   }
 }
 
-/// Whether JavaScript's `.` (no `s` flag) stops at code unit `c`: a line ends there.
-fn fv_ends_line(c : Int) -> Bool {
-  c == 0x0A || c == 0x0D || c == 0x2028 || c == 0x2029
+/// Whether JavaScript's `.` (no `s` flag) stops somewhere in `s`: a line ends there (`\n`, `\r`, U+2028, U+2029).
+/// (A Pion `String` is UTF-8: U+2028 and U+2029 are three bytes each, so they are found as strings, not code units.)
+fn fv_ends_line(s : String) -> Bool {
+  s.contains("\n") || s.contains("\r") || s.contains("\u{2028}") || s.contains("\u{2029}")
 }
 
 /// A quota window's label in the viewer's language (`format.ts` `windowName`): the station names them in Chinese
@@ -39,14 +40,7 @@ pub fn window_name(label : String, lang : String) -> String {
     }
     match tail {
       Some(t) => {
-        let mut one_line = true
-        for k in 0..<t.length() {
-          if fv_ends_line(s_code(t, k)) {
-            one_line = false
-            break
-          }
-        }
-        if one_line {
+        if !fv_ends_line(t) {
           let words = if hours {
             i18n::tr(lang, "core-logic.format.window.hours", args=[("n", n)])
           } else {

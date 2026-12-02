@@ -187,6 +187,8 @@ test("the Pion targets read what ships: not tests, generated catalogs or the par
     write("pion/client-core/packages/views/src/a.pion", 'let a = "甲"\n');
     write("pion/client-core/packages/views/src/a_test.pion", 'let t = "测试"\n');
     write("pion/client-core/packages/i18n/src/catalog_gen.pion", 'let c = "目录"\n');
+    // (only the catalog scripts/gen-pion-i18n.mjs writes: a file of that name elsewhere ships)
+    write("pion/client-core/packages/views/src/catalog_gen.pion", 'let g = "丙"\n');
     write("pion/client-core/packages/parity_cli/src/main.pion", 'let p = "对拍"\n');
     write("pion/client-core/packages/views/bench/b.pion", 'let b = "基准"\n');
     write("pion/station-main/packages/station_ops/src/i18n_catalog.pion", 'let c = "目录"\n');
@@ -195,7 +197,10 @@ test("the Pion targets read what ships: not tests, generated catalogs or the par
     write("pion/station-main/packages/station_ops/src/ops_test.pion", 'let t = "测试"\n');
     assert.equal(run(["--target", "pion-core", "--init"], dir).code, 0);
     assert.equal(run(["--target", "pion-station", "--init"], dir).code, 0);
-    assert.deepEqual(listOf(readFileSync(join(dir, TARGETS["pion-core"]!.list), "utf8")), ['pion/client-core/packages/views/src/a.pion: "甲"']);
+    assert.deepEqual(listOf(readFileSync(join(dir, TARGETS["pion-core"]!.list), "utf8")), [
+      'pion/client-core/packages/views/src/a.pion: "甲"',
+      'pion/client-core/packages/views/src/catalog_gen.pion: "丙"',
+    ]);
     assert.deepEqual(listOf(readFileSync(join(dir, TARGETS["pion-station"]!.list), "utf8")), ['pion/station-main/packages/station_ops/src/ops.pion: "乙"']);
     write("pion/client-core/packages/views/src/a.pion", 'let a = "甲"\nlet n = "新"\n');
     const added = run(["--target", "pion-core"], dir);

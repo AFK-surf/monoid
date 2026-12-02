@@ -90,8 +90,8 @@ export const TARGETS: Record<string, Target> = {
     exts: [".pion"],
     // (the parity harness ships in no app)
     excludeDirs: ["parity_cli"],
-    // As scripts/gen-pion-i18n.mjs reads them: the packages' `src`, not the catalog it writes.
-    reads: (path) => path.split("/").includes("src") && !path.endsWith("/catalog_gen.pion"),
+    // As scripts/gen-pion-i18n.mjs reads them: the packages' `src`, not the one catalog it writes.
+    reads: (path) => path.split("/").includes("src") && path !== "i18n/src/catalog_gen.pion",
     message: `a person's words go through i18n::tr(lang, "…") (or tr_branded) with the key the TypeScript core says, and the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/*.json, same keys in all five; node scripts/gen-pion-i18n.mjs --client-core), never as a literal. If these words are never shown to a person (agent instructions, input matcher, data kept), mark the line with "// non-ui: <reason>" instead of adding to scripts/pion-core-words.allow (a run of #| raw lines takes it standalone on the line before the run: after #| it is the string's words).`,
     header: `# Chinese (or Japanese, Korean) string literal lines of pion/client-core/packages that are not a person's words, or
 # not yet the catalog's (scripts/i18n-words.ts --target pion-core): what is matched on input, data kept, words the

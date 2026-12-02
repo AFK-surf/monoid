@@ -36,6 +36,27 @@ extern int mb_core_deliver_media(
     const uint8_t *bytes,
     size_t len);
 
+// SQLite as `libstillfail_shell` bundles it (`libstillfail_shell.a` carries these symbols), to put on the account
+// database what a station would have listed: the e2e runs no station.
+typedef struct sqlite3 sqlite3;
+extern int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs);
+extern int sqlite3_exec(sqlite3 *db, const char *sql, int (*cb)(void *, int, char **, char **), void *arg, char **err);
+extern int sqlite3_close(sqlite3 *db);
+#define E2E_SQLITE_OPEN_READWRITE 0x00000002
+
+// Run `sql` on the database at `path` (the core stopped: a running core holds its database).
+static void e2e_sql(const char *path, const char *sql) {
+    sqlite3 *db = NULL;
+    assert(sqlite3_open_v2(path, &db, E2E_SQLITE_OPEN_READWRITE, NULL) == 0);
+    char *err = NULL;
+    int rc = sqlite3_exec(db, sql, NULL, NULL, &err);
+    if (rc != 0) {
+        fprintf(stderr, "[core_runtime_e2e] sqlite error %d: %s\n", rc, err != NULL ? err : "");
+    }
+    assert(rc == 0);
+    assert(sqlite3_close(db) == 0);
+}
+
 #define MAX_MSGS 256
 
 typedef struct recorded_msg {
@@ -411,11 +432,6 @@ int main(int argc, char **argv) {
     printf("[core_runtime_e2e] #10 chat.rename -> %s\n", m->json);
     assert(strstr(m->json, "\"id\":10") != NULL && strstr(m->json, "\"opId\"") != NULL);
 
-    send_json("{\"id\":11,\"call\":\"decision.answer\",\"params\":{\"thread\":42,\"seq\":2,\"option\":\"Approve\",\"action\":\"reply\"}}");
-    m = wait_for_msg_index(&g_ctx, next_idx++);
-    printf("[core_runtime_e2e] #11 decision.answer -> %s\n", m->json);
-    assert(strstr(m->json, "\"id\":11") != NULL && strstr(m->json, "\"option\":\"Approve\"") != NULL);
-
     send_json("{\"id\":12,\"call\":\"chat.read\",\"params\":{\"thread\":42,\"read\":5,\"unread\":0}}");
     m = wait_for_msg_index(&g_ctx, next_idx++);
     printf("[core_runtime_e2e] #12 chat.read -> %s\n", m->json);
@@ -619,6 +635,17 @@ int main(int argc, char **argv) {
     send_json("{\"id\":99,\"call\":\"settings.get\",\"params\":{\"key\":\"theme\"}}");
     assert(atomic_load(&g_ctx.post_stop_count) == 0);
 
+    // `decision.answer` answers only the card the chat's row asks (`views/calls.ts` `#pendingCard`): while the core is
+    // stopped (it holds its database), list thread 42 asking an options card at seq 2, as a station would.
+    char acct_db_path[256];
+    snprintf(acct_db_path, sizeof(acct_db_path), "%s/databases/account-u-e2e.db", data_dir);
+    e2e_sql(acct_db_path,
+            "INSERT INTO chat (station, id, archived, ord, thread, last_active, asks, json) VALUES "
+            "('st-local', 'e2e-card-42', 0, -1, 42, 0, 1, '{\"id\":\"e2e-card-42\",\"station\":\"st-local\",\"thread\":42,"
+            "\"title\":\"Card chat\",\"card\":{\"seq\":2,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"Approve\"},"
+            "{\"label\":\"Reject\"}]},\"message\":{\"seq\":2,\"ts\":\"1700000000.000200\",\"text\":\"Ship it?\","
+            "\"authorName\":\"Builder\"}}}')");
+
     // Inject a sibling TS field (`capRev:ws-1`) into `device/auth` before restart and prove
     // restart merges `"connSeq":<conn2>` while preserving existing fields!
     {
@@ -669,6 +696,35 @@ int main(int argc, char **argv) {
     printf("[core_runtime_e2e] #42 subscribe prefs after restart -> %s\n", m->json);
     assert(strstr(m->json, "\"id\":42") != NULL && strstr(m->json, conn2_kv) != NULL && strstr(m->json, "\"authGen\"") == NULL);
     send_json("{\"id\":42,\"unsubscribe\":true}");
+
+    // Another seq than the row asks at is answered already, and an option the card does not have is refused.
+    send_json("{\"id\":111,\"call\":\"decision.answer\",\"params\":{\"station\":\"st-local\",\"thread\":42,\"seq\":3,\"option\":\"Approve\"}}");
+    m = wait_for_msg_index(&g_ctx, next_idx++);
+    printf("[core_runtime_e2e] #111 decision.answer at another seq -> %s\n", m->json);
+    assert(strstr(m->json, "\"id\":111") != NULL && strstr(m->json, "\"already_answered\"") != NULL);
+    send_json("{\"id\":112,\"call\":\"decision.answer\",\"params\":{\"station\":\"st-local\",\"thread\":42,\"seq\":2,\"option\":\"Maybe\"}}");
+    m = wait_for_msg_index(&g_ctx, next_idx++);
+    printf("[core_runtime_e2e] #112 decision.answer with no such option -> %s\n", m->json);
+    assert(strstr(m->json, "\"id\":112") != NULL && strstr(m->json, "\"no_option\"") != NULL);
+
+    // (an `action` given decides nothing: the card's option replies)
+    send_json("{\"id\":11,\"call\":\"decision.answer\",\"params\":{\"station\":\"st-local\",\"thread\":42,\"seq\":2,\"option\":\" Approve \",\"action\":\"close\"}}");
+    m = wait_for_msg_index(&g_ctx, next_idx++);
+    printf("[core_runtime_e2e] #11 decision.answer -> %s\n", m->json);
+    assert(strstr(m->json, "\"id\":11") != NULL && strstr(m->json, "\"error\"") == NULL);
+    assert(strstr(m->json, "\"queued\":true") != NULL && strstr(m->json, "\"option\":\"Approve\"") != NULL);
+    assert(strstr(m->json, "\"action\":\"reply\"") != NULL && strstr(m->json, "\"seq\":2") != NULL);
+    // The reply waiting to go says the option shown and quotes the card's message (`decisions.ts` `quoteOf`).
+    send_json("{\"id\":113,\"subscribe\":{\"topic\":\"chat\",\"station\":\"st-local\",\"thread\":42},\"keyed\":true}");
+    m = wait_for_msg_index(&g_ctx, next_idx++);
+    printf("[core_runtime_e2e] #113 chat outbox after decision.answer -> %s\n", m->json);
+    assert(strstr(m->json, "\"id\":113") != NULL);
+    const char *reply = strstr(m->json, "\"id\":\"card-42-2-11\"");
+    assert(reply != NULL);
+    assert(strstr(reply, "\"text\":\"Approve\"") != NULL);
+    assert(strstr(reply, "\"author\":\"Builder\"") != NULL && strstr(reply, "\"text\":\"Ship it?\"") != NULL);
+    assert(strstr(reply, "\"role\":\"agent\"") != NULL && strstr(reply, "\"ts\":\"1700000000.000200\"") != NULL);
+    send_json("{\"id\":113,\"unsubscribe\":true}");
 
     // Offline OAuth begin / direct-param bypass rejection / error-query non-leakage checks:
     // Production native ABI ALWAYS requires real Cloud `/v1/auth/token` exchange and MUST reject

@@ -101,6 +101,12 @@ test "models_profiles_view: a station from before kind is named by its label, in
   assert_eq(window_name("999999999999999 小时 · G", "en"), "999999999999999 hours · G")
   assert_eq(window_name("0 天", "en"), "0 days")
   assert_eq(window_name("00 天", "zh"), "0 天")
+  // (JavaScript's `.` stops at U+2028 and U+2029 too: a label with one after the unit is shown as it is)
+  assert_eq(window_name("5 小时\u{2028}x", "en"), "5 小时\u{2028}x")
+  assert_eq(window_name("3 天 · G\u{2029}", "en"), "3 天 · G\u{2029}")
+  assert_eq(window_name("5 小时 · G\u{2027}", "en"), "5 hours · G\u{2027}")
+  // (a Pion `String` is UTF-8: U+2028 is three bytes there, never one code unit 0x2028)
+  assert_eq("5 小时\u{2028}".length(), 11)
 }
 
 fn g5_vault_status(lang : String, set_up : Bool) -> String {
