@@ -757,11 +757,17 @@ int64_t up_mac_open_app(
     const char *nonce,
     int64_t build,
     const char *state_dir,
+    int64_t timeout_ms,
     char *err_buf,
     int64_t err_cap) {
-  (void)app_path; (void)nonce; (void)build; (void)state_dir;
+  (void)app_path; (void)nonce; (void)build; (void)state_dir; (void)timeout_ms;
   set_err(err_buf, err_cap, "mac open is only available on macOS");
   return -ENOTSUP;
+}
+
+int32_t up_mac_terminate_bundle(const char *app_path, int64_t grace_ms) {
+  (void)app_path; (void)grace_ms;
+  return 0;
 }
 
 // Resumable HTTPS download on Linux via system `curl` (zero bundled TLS/CA bloat, inherits OS trust store & proxy).

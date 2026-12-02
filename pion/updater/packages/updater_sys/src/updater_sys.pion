@@ -81,9 +81,11 @@ extern "C" fn up_mac_open_app(
   nonce : Ptr,
   build : Int64,
   state_dir : Ptr,
+  timeout_ms : Int64,
   err_buf : Ptr,
   err_cap : Int64,
 ) -> Int64
+extern "C" fn up_mac_terminate_bundle(app_path : Ptr, grace_ms : Int64) -> Int
 extern "C" fn up_mac_bundle_build(app_path : Ptr) -> Int64
 
 fn take_owned_bytes(p : Ptr, n : Int64) -> Option[Bytes] {
@@ -503,6 +505,7 @@ pub fn mac_open_app(
   nonce : String = "",
   build : Int64 = 0L,
   state_dir : String = "",
+  timeout_ms : Int64 = 8000L,
 ) -> Result[Int64, String] {
   let err_cap = 256
   let err_buf = ptr_alloc(err_cap.to_int64())
@@ -512,13 +515,14 @@ pub fn mac_open_app(
     nonce.as_cstr(),
     build,
     state_dir.as_cstr(),
+    timeout_ms,
     err_buf,
     err_cap.to_int64(),
   )
   let _ = app_path.length()
   let _ = nonce.length()
   let _ = state_dir.length()
-  if cpid <= 0L {
+  if cpid < 0L {
     let msg = read_cstr(err_buf, err_cap)
     up_free(err_buf)
     Err(if msg.length() > 0 { msg } else { "mac_open_app failed" })
@@ -526,6 +530,12 @@ pub fn mac_open_app(
     up_free(err_buf)
     Ok(cpid)
   }
+}
+
+pub fn mac_terminate_bundle(app_path : String, grace_ms : Int64 = 1500L) -> Int {
+  let r = up_mac_terminate_bundle(app_path.as_cstr(), grace_ms)
+  let _ = app_path.length()
+  r
 }
 
 pub fn mac_bundle_build(app_path : String) -> Option[Int64] {

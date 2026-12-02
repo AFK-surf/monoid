@@ -187,7 +187,10 @@ echo \$\$ > "$T4/hung.pid"
 sleep 30
 EOF
 chmod +x "$T4/releases/400/app" "$T4/releases/401/app" "$T4/releases/402/app"
-printf '{"schemaVersion":1,"phase":"staged","currentBuild":400,"previousBuild":0,"pendingBuild":401,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' > "$T4/state/state.json"
+printf 'build=401\nsha256=test\n' > "$T4/releases/401/.updater-slot-verified"
+printf 'build=402\nsha256=test\n' > "$T4/releases/402/.updater-slot-verified"
+printf '{"schemaVersion":1,"phase":"staged","currentBuild":400,"previousBuild":0,"pendingBuild":401,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$T4/releases/401" > "$T4/state/state.json"
 t0=$(date +%s)
 "$BIN" launch-slot --root "$T4" --state-dir "$T4/state" --exe app --health-timeout-ms 6000
 t1=$(date +%s)
@@ -198,7 +201,8 @@ grep -q '"currentBuild":400' "$T4/state/state.json"
 grep -q '"badBuilds":\[401\]' "$T4/state/state.json"
 
 # Now stage hung build 402 and verify launch-slot terminates hung process BEFORE rolling back!
-printf '{"schemaVersion":1,"phase":"staged","currentBuild":400,"previousBuild":0,"pendingBuild":402,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","backupPath":"","targetPath":"","badBuilds":[401],"lastError":"","updatedAt":2}\n' > "$T4/state/state.json"
+printf '{"schemaVersion":1,"phase":"staged","currentBuild":400,"previousBuild":0,"pendingBuild":402,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","backupPath":"","targetPath":"","badBuilds":[401],"lastError":"","updatedAt":2}\n' \
+  "$T4/releases/402" > "$T4/state/state.json"
 "$BIN" launch-slot --root "$T4" --state-dir "$T4/state" --exe app --health-timeout-ms 400
 HUNG_PID="$(cat "$T4/hung.pid")"
 if kill -0 "$HUNG_PID" 2>/dev/null; then
@@ -306,7 +310,9 @@ sleep 0.3
 sleep 0.5
 EOF
 chmod +x "$T10/releases/851/app"
-printf '{"schemaVersion":1,"phase":"staged","currentBuild":850,"previousBuild":0,"pendingBuild":851,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' > "$T10/state/state.json"
+printf 'build=851\nsha256=test\n' > "$T10/releases/851/.updater-slot-verified"
+printf '{"schemaVersion":1,"phase":"staged","currentBuild":850,"previousBuild":0,"pendingBuild":851,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$T10/releases/851" > "$T10/state/state.json"
 "$BIN" launch-slot --root "$T10" --state-dir "$T10/state" --exe app --health-timeout-ms 4000 &
 P1=$!
 sleep 0.08
@@ -385,6 +391,106 @@ printf '{"build":1100,"updatedAt":1}\n' > "$T14/state/lkg.json"
 "$BIN" launch-slot --root "$T14" --state-dir "$T14/state" --exe app
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T14/booted.txt" ] && break; sleep 0.05; done
 [ "$(cat "$T14/booted.txt")" = "booted-lkg-1100" ]
-echo "E2E 4l PASS: quit-time recover guard, ambiguous missing-target refusal, and missing-state LKG fallback verified"
+# Unverified staged slot (missing .updater-slot-verified) MUST be cleared instead of launched!
+printf '{"schemaVersion":1,"phase":"staged","currentBuild":1100,"previousBuild":0,"pendingBuild":1101,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":2}\n' \
+  "$T14/releases/1101" > "$T14/state/state.json"
+rm -f "$T14/booted.txt"
+"$BIN" launch-slot --root "$T14" --state-dir "$T14/state" --exe app
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T14/booted.txt" ] && break; sleep 0.05; done
+[ "$(cat "$T14/booted.txt")" = "booted-lkg-1100" ]
+grep -q '"phase":"idle"' "$T14/state/state.json"
+echo "E2E 4l PASS: quit-time recover guard, ambiguous missing-target refusal, missing-state LKG fallback, and unverified slot rejection verified"
+
+# 4m. macOS real NSWorkspace production path (no --launch-cmd): pre-check-in commit AND pre-check-in hang termination + rollback
+if [ "$(uname -s)" = "Darwin" ] && [ "$(launchctl managername 2>/dev/null || true)" = "Aqua" ]; then
+  T15="$work/e2e-mac-nsworkspace"
+  mkdir -p "$T15/Old.app/Contents/MacOS" "$T15/NewCommit.app/Contents/MacOS" "$T15/NewHang.app/Contents/MacOS" "$T15/state1" "$T15/state2"
+  make_mac_plist() {
+    cat > "$1/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>fail.still.updater.e2etest</string>
+  <key>CFBundleName</key><string>UpdaterE2E</string>
+  <key>CFBundleVersion</key><string>$2</string>
+  <key>CFBundleExecutable</key><string>stillfail</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>LSBackgroundOnly</key><true/>
+</dict></plist>
+PLIST
+  }
+  make_mac_plist "$T15/Old.app" 1200
+  make_mac_plist "$T15/NewCommit.app" 1201
+  make_mac_plist "$T15/NewHang.app" 1202
+  # Tiny Mach-O binaries (no AppKit check-in -> exercises NSWorkspace timeout/pending path directly!)
+  cat > "$T15/old.c" <<'EOF'
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+int main(void) {
+  const char *f = getenv("TEST_OLD_MARKER");
+  if (f) { FILE *fp = fopen(f, "w"); if (fp) { fprintf(fp, "old-1200\n"); fclose(fp); } }
+  return 0;
+}
+EOF
+  cat > "$T15/commit.c" <<EOF
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/wait.h>
+int main(void) {
+  const char *sd = getenv("STILLFAIL_UPDATER_STATE_DIR");
+  if (sd) {
+    pid_t p = fork();
+    if (p == 0) {
+      execl("$BIN", "$BIN", "commit-health", "--state-dir", sd, "--build", "1201", (char *)NULL);
+      _exit(127);
+    }
+    int st = 0; waitpid(p, &st, 0);
+  }
+  sleep(3);
+  return 0;
+}
+EOF
+  cat > "$T15/hang.c" <<EOF
+#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+  FILE *fp = fopen("$T15/hang.pid", "w");
+  if (fp) { fprintf(fp, "%d\n", (int)getpid()); fclose(fp); }
+  sleep(30);
+  return 0;
+}
+EOF
+  cc -O2 "$T15/old.c" -o "$T15/Old.app/Contents/MacOS/stillfail"
+  cc -O2 "$T15/commit.c" -o "$T15/NewCommit.app/Contents/MacOS/stillfail"
+  cc -O2 "$T15/hang.c" -o "$T15/NewHang.app/Contents/MacOS/stillfail"
+  codesign --force --deep -s - "$T15/Old.app" "$T15/NewCommit.app" "$T15/NewHang.app" 2>/dev/null
+
+  # Case 1: Pre-check-in commit (NSWorkspace open times out -> pending -> health receipt commits cleanly!)
+  cp -a "$T15/Old.app" "$T15/Target1.app"
+  "$BIN" apply-mac --target "$T15/Target1.app" --staged "$T15/NewCommit.app" --state-dir "$T15/state1" \
+    --build 1201 --prev-build 1200 --reopen 1 --health-timeout-ms 3000 --require-signed 0
+  grep -q '"phase":"committed"' "$T15/state1/state.json"
+  grep -q '"currentBuild":1201' "$T15/state1/state.json"
+
+  # Case 2: Pre-check-in hang (NSWorkspace open times out -> health times out -> bundle process killed -> rolled back to 1200!)
+  cp -a "$T15/Old.app" "$T15/Target2.app"
+  if TEST_OLD_MARKER="$T15/old_ran.txt" "$BIN" apply-mac --target "$T15/Target2.app" --staged "$T15/NewHang.app" \
+    --state-dir "$T15/state2" --build 1202 --prev-build 1200 --reopen 1 --health-timeout-ms 2500 --require-signed 0; then
+    echo "FAIL: apply-mac should roll back hung pre-check-in macOS bundle" >&2
+    exit 1
+  fi
+  grep -q '"currentBuild":1200' "$T15/state2/state.json"
+  grep -q '"badBuilds":\[1202\]' "$T15/state2/state.json"
+  if [ -f "$T15/hang.pid" ]; then
+    HPID="$(cat "$T15/hang.pid")"
+    if kill -0 "$HPID" 2>/dev/null; then
+      echo "FAIL: hung pre-check-in macOS process $HPID survived rollback" >&2
+      kill -9 "$HPID" 2>/dev/null || true
+      exit 1
+    fi
+  fi
+  echo "E2E 4m PASS: macOS NSWorkspace pre-check-in commit & pre-check-in hang termination + rollback verified"
+fi
 
 echo "ALL pion/updater TESTS PASSED"

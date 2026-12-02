@@ -138,14 +138,25 @@ int32_t up_mac_verify_bundle(
 
 // Open a macOS .app bundle via NSWorkspace with explicit trial environment variables
 // (STILLFAIL_UPDATER_NONCE, STILLFAIL_UPDATER_BUILD, STILLFAIL_UPDATER_STATE_DIR) and
-// createsNewApplicationInstance = YES. Returns the launched process PID (> 0) on success, < 0 on failure.
+// createsNewApplicationInstance = YES.
+// Returns:
+//   > 0 : launched process PID (checked in cleanly)
+//     0 : launch issued, completion callback still pending past timeout_ms (caller should keep
+//         waiting for health receipt by nonce and call up_mac_terminate_bundle on rollback)
+//   < 0 : LaunchServices explicitly rejected the launch (err_buf populated)
 int64_t up_mac_open_app(
     const char *app_path,
     const char *nonce,
     int64_t build,
     const char *state_dir,
+    int64_t timeout_ms,
     char *err_buf,
     int64_t err_cap);
+
+// Terminate any running macOS process belonging to `app_path` (both checked-in NSRunningApplication
+// instances matching bundleURL/bundleId and pre-check-in processes whose executable resides inside
+// `app_path/`). Returns number of processes terminated (0 on non-macOS).
+int32_t up_mac_terminate_bundle(const char *app_path, int64_t grace_ms);
 
 // Read integer CFBundleVersion from a macOS .app bundle's Contents/Info.plist (returns > 0 on success, -1 otherwise).
 int64_t up_mac_bundle_build(const char *app_path);

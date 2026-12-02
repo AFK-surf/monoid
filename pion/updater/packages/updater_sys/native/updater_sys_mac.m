@@ -18,6 +18,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <libproc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -338,6 +339,7 @@ int64_t up_mac_open_app(
     const char *nonce,
     int64_t build,
     const char *state_dir,
+    int64_t timeout_ms,
     char *err_buf,
     int64_t err_cap) {
   if (!app_path || !*app_path) {
@@ -379,16 +381,71 @@ int64_t up_mac_open_app(
       }
       dispatch_semaphore_signal(sem);
     }];
-    dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15LL * NSEC_PER_SEC));
+    int64_t wait_ms = timeout_ms > 0 ? timeout_ms : 8000;
+    dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, wait_ms * NSEC_PER_MSEC);
     if (dispatch_semaphore_wait(sem, timeout) != 0) {
-      mac_set_err(err_buf, err_cap, "NSWorkspace openApplicationAtURL timed out");
-      return -ETIMEDOUT;
+      // LaunchServices accepted the launch request, but the app has not checked in yet
+      // (e.g. Gatekeeper scan or pre-check-in work). Return 0 (launch pending) so the caller
+      // continues waiting for the health receipt by nonce and terminates the bundle if needed.
+      return 0;
     }
     if (launchedPid <= 0) {
       mac_set_err(err_buf, err_cap, errMsg ? errMsg.UTF8String : "NSWorkspace launch failed");
       return launchedPid < 0 ? launchedPid : -EIO;
     }
     return launchedPid;
+  }
+}
+
+int32_t up_mac_terminate_bundle(const char *app_path, int64_t grace_ms) {
+  if (!app_path || !*app_path) return 0;
+  @autoreleasepool {
+    int32_t killed = 0;
+    pid_t self_pid = getpid();
+    char resolved[PATH_MAX];
+    const char *base = realpath(app_path, resolved) ? resolved : app_path;
+    size_t blen = strlen(base);
+    while (blen > 1 && base[blen - 1] == '/') blen--;
+
+    // 1. Terminate any process (including pre-check-in / non-AppKit processes) whose executable
+    // resides inside `<app_path>/`.
+    int nbytes = proc_listallpids(NULL, 0);
+    if (nbytes > 0) {
+      int cap = (nbytes / (int)sizeof(pid_t)) + 64;
+      pid_t *pids = (pid_t *)malloc((size_t)cap * sizeof(pid_t));
+      if (pids) {
+        int count = proc_listallpids(pids, cap * (int)sizeof(pid_t));
+        for (int i = 0; i < count; i++) {
+          pid_t p = pids[i];
+          if (p <= 1 || p == self_pid) continue;
+          char pbuf[PROC_PIDPATHINFO_MAXSIZE];
+          int rlen = proc_pidpath(p, pbuf, sizeof pbuf);
+          if (rlen > (int)blen && strncmp(pbuf, base, blen) == 0 && pbuf[blen] == '/') {
+            (void)up_terminate_pid((int64_t)p, grace_ms);
+            killed++;
+          }
+        }
+        free(pids);
+      }
+    }
+
+    // 2. Also terminate any checked-in NSRunningApplication matching this bundle's CFBundleIdentifier & bundleURL.
+    NSString *plistPath = [@(base) stringByAppendingPathComponent:@"Contents/Info.plist"];
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+    NSString *bid = [info isKindOfClass:NSDictionary.class] ? info[@"CFBundleIdentifier"] : nil;
+    if ([bid isKindOfClass:NSString.class] && bid.length > 0) {
+      NSString *targetStd = [@(base) stringByStandardizingPath];
+      for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:bid]) {
+        pid_t p = app.processIdentifier;
+        if (p <= 1 || p == self_pid) continue;
+        NSString *bpath = app.bundleURL.path.stringByStandardizingPath;
+        if (!bpath || [bpath isEqualToString:targetStd]) {
+          (void)up_terminate_pid((int64_t)p, grace_ms);
+          killed++;
+        }
+      }
+    }
+    return killed;
   }
 }
 

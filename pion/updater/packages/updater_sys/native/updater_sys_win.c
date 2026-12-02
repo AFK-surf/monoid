@@ -543,7 +543,24 @@ static int win_spawn_impl(
   si.cb = sizeof si;
   memset(pi_out, 0, sizeof *pi_out);
   DWORD flags = extra_flags | (env ? CREATE_UNICODE_ENVIRONMENT : 0);
-  BOOL ok = CreateProcessW(wprog, wcmd, NULL, NULL, FALSE, flags, env, wcwd, &si, pi_out);
+  // If `program` is a bare command name (e.g. "tar"), prefer System32\<program>.exe to avoid
+  // CWD hijacking, else pass NULL lpApplicationName so CreateProcessW resolves via PATH + .exe.
+  int has_sep = (strchr(program, '\\') != NULL || strchr(program, '/') != NULL);
+  wchar_t sys_app[MAX_PATH * 2];
+  const wchar_t *app_name = NULL;
+  if (has_sep) {
+    app_name = wprog;
+  } else {
+    UINT slen = GetSystemDirectoryW(sys_app, MAX_PATH);
+    if (slen > 0 && slen + wcslen(wprog) + 6 < (sizeof(sys_app) / sizeof(sys_app[0]))) {
+      swprintf(sys_app + slen, (sizeof(sys_app) / sizeof(sys_app[0])) - slen, L"\\%ls.exe", wprog);
+      DWORD attr = GetFileAttributesW(sys_app);
+      if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        app_name = sys_app;
+      }
+    }
+  }
+  BOOL ok = CreateProcessW(app_name, wcmd, NULL, NULL, FALSE, flags, env, wcwd, &si, pi_out);
   DWORD gle = ok ? 0 : GetLastError();
   if (env) DestroyEnvironmentBlock(env);
   free(wprog); free(wcmd); free(wcwd);
@@ -787,11 +804,17 @@ int64_t up_mac_open_app(
     const char *nonce,
     int64_t build,
     const char *state_dir,
+    int64_t timeout_ms,
     char *err_buf,
     int64_t err_cap) {
-  (void)app_path; (void)nonce; (void)build; (void)state_dir;
+  (void)app_path; (void)nonce; (void)build; (void)state_dir; (void)timeout_ms;
   win_set_err(err_buf, err_cap, "mac open is only available on macOS");
   return -1;
+}
+
+int32_t up_mac_terminate_bundle(const char *app_path, int64_t grace_ms) {
+  (void)app_path; (void)grace_ms;
+  return 0;
 }
 
 int64_t up_mac_bundle_build(const char *app_path) {
