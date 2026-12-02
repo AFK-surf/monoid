@@ -78,28 +78,28 @@ test "panel fits, the model's (model_pop): where it is, its models and how hard 
   for mode in ["newchat-model", "newchat-tall-model", "newchat-crowded-model"] {
     let t = model_pop(mode)
     let r = fn(role : @ui.Role, label : String) { t.query(role, label~).map(fn(s) { tenth4(s.rect) }) }
-    out.push("\{mode}: dialog \{@ui.some_text(t.query(Dialog).map(fn(s) { tenth4(s.rect) }).map(@ui.rect_text))} opus \{@ui.some_text(r(Button, "Opus 5.5").map(@ui.rect_text))} high \{@ui.some_text(r(Radio, "高").map(@ui.rect_text))}")
+    out.push("\{mode}: dialog \{@ui.some_text(t.query(Dialog).map(fn(s) { tenth4(s.rect) }).map(@ui.rect_text))} opus \{@ui.some_text(r(Button, "Opus 5.5").map(@ui.rect_text))} high \{@ui.some_text(r(Radio, "High").map(@ui.rect_text))}")
     // (the row it runs on, the configuration picked exactly, wholly in view as it opens: Opus above it a model scrolled
     // past, not the one picked)
-    let runs_on = if mode == "newchat-model" { "Opus 5.5 · 高" } else { "DeepSeek V4.1 Flash · DSH · 高" }
+    let runs_on = if mode == "newchat-model" { "Opus 5.5 · High" } else { "DeepSeek V4.1 Flash · DSH · High" }
     let on = t.get(Button, label=runs_on)
     assert_true(wholly_in_view(t, on.rect), msg="\{mode}: \{runs_on} at \{Repr(on.rect)} out of view")
     drawn.push(tree_said(Dialog, t.query(Dialog).map(fn(s) { s.label }).unwrap_or("")) is Some(_))
     if mode == "newchat-crowded-model" {
-      for label in ["低", "最高"] {
+      for label in ["Low", "Max"] {
         t.click(Radio, label~)
         t.run_for(squeeze_opening)
-        out.push("\{mode} \{label}: dialog \{@ui.some_text(t.query(Dialog).map(fn(s) { tenth4(s.rect) }).map(@ui.rect_text))} high \{@ui.some_text(r(Radio, "高").map(@ui.rect_text))}")
+        out.push("\{mode} \{label}: dialog \{@ui.some_text(t.query(Dialog).map(fn(s) { tenth4(s.rect) }).map(@ui.rect_text))} high \{@ui.some_text(r(Radio, "High").map(@ui.rect_text))}")
       }
     }
   }
   debug_inspect(out, content=(
     #|[
-    #|  "newchat-model: dialog Some((650, 136, 332, 390)) opus Some((656, 172, 168, 36)) high Some((865, 246, 111, 36))",
-    #|  "newchat-tall-model: dialog Some((650, 62, 520, 464)) opus Some((656, -50, 369, 36)) high Some((1066, 209, 98, 36))",
-    #|  "newchat-crowded-model: dialog Some((650, 75.5, 371, 450.5)) opus Some((656, 27.5, 234, 36)) high Some((931, 185.5, 84, 36))",
-    #|  "newchat-crowded-model 低: dialog Some((650, 75.5, 371, 450.5)) high Some((931, 185.5, 84, 36))",
-    #|  "newchat-crowded-model 最高: dialog Some((650, 75.5, 371, 450.5)) high Some((931, 185.5, 84, 36))",
+    #|  "newchat-model: dialog Some((650, 136, 343, 390)) opus Some((656, 172, 179, 36)) high Some((876, 246, 111, 36))",
+    #|  "newchat-tall-model: dialog Some((650, 62, 520, 464)) opus Some((656, -50, 350, 36)) high Some((1047, 209, 117, 36))",
+    #|  "newchat-crowded-model: dialog Some((650, 75.5, 389, 450.5)) opus Some((656, 27.5, 245, 36)) high Some((942, 185.5, 91, 36))",
+    #|  "newchat-crowded-model Low: dialog Some((650, 75.5, 389, 450.5)) high Some((942, 185.5, 91, 36))",
+    #|  "newchat-crowded-model Max: dialog Some((650, 75.5, 389, 450.5)) high Some((942, 185.5, 91, 36))",
     #|]
   ))
   assert_eq(drawn, [true, true, true])

@@ -13,6 +13,26 @@ fn runtime_cloud_event(sess : RuntimeSession, sub : String, ev : sync::CloudEven
     return
   }
   sess.core.on_cloud_event(sub, ev)
+  match ev {
+    sync::CloudEvent::Release => runtime_release_out(sess)
+    _ => ()
+  }
+  let _ = drain_and_emit(sess)
+}
+
+/// A newer build of the app may be out (`core.ts` `releaseOut`): still.fail cloud said one is, or the events socket
+/// opened again (`cloudSync.onOpen`: what it said while closed is not said again). The `releases` topic said again.
+fn runtime_release_out(sess : RuntimeSession) -> Unit {
+  if sess.stopped {
+    return
+  }
+  sess.core.release_out()
+  emit_refresh_for(sess, sync::RefreshCause::ReleaseOut)
+}
+
+/// The account's `/v1/events` socket opened (`cloudSync.onOpen`).
+fn runtime_cloud_opened(sess : RuntimeSession) -> Unit {
+  runtime_release_out(sess)
   let _ = drain_and_emit(sess)
 }
 

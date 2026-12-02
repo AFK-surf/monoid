@@ -784,6 +784,50 @@ test "wide & phone: API key sorting toggles sort mode, moves keys via arrows, pe
 }
 
 ///|
+test "wide: profile sidebar shows station name beyond 120pt when the meta line has room" {
+  new_run()
+  let base = fixture("settings")
+  let rename_willow = fn(v : Json) -> Json {
+    match v {
+      Array(arr) =>
+        Json::array(
+          arr.map(fn(x) {
+            match x {
+              Object(m) if text(Some(x), "name") == "Willow" => {
+                let copy = m.copy()
+                copy["name"] = Json::string("mac-studio-east-01")
+                Json::object(copy)
+              }
+              _ => x
+            }
+          }),
+        )
+      _ => v
+    }
+  }
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      let r = base.topic(name, params).get().snapshot()
+      if name == "stations" {
+        { ..r, value: r.value.map(rename_willow) }
+      } else {
+        r
+      }
+    },
+  }
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0)
+  app.nav.replace(Place("profiles"))
+  t.draw()
+  let side = t.text_runs().filter(fn(r) { r.x0 < 320.0 })
+  assert_true(side.iter().any(fn(r) { r.text == "mac-studio-east-01" }), msg="wide sidebar must show full station name: \{Repr(side.map(fn(r) { r.text }))}")
+  let faults = t.audit().filter(fn(f) { f.contains("mac-studio-east-01") })
+  assert_eq(faults, [], msg="wide sidebar station faults: \{Repr(faults)}")
+  assert_eq(t.room_faults(), [], msg="wide sidebar room faults")
+  assert_eq(t.fixed_outgrown(), [], msg="wide sidebar outgrown")
+}
+
+///|
 test "profiles list account name and plan tag share the same typographic baseline on 小屏 and 大屏 across 1.0x and 1.3x font scale" {
   for cfg in [("phone", 390.0, 960.0, 2), ("wide", 1280.0, 1080.0, 0)] {
     for scale in [1.0, 1.3] {

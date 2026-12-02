@@ -703,10 +703,10 @@ test "a preset can leave directories, station, and model unrestricted, or bind a
   // Pick Model via the real triple model picker, clear it with ×, then pick Opus 5.5
   press(t, "不限模型")
   t.run_for(@ui.move_most_ms)
-  assert_true(shows(t, "常用搭配") && shows(t, "思考深度") && shows(t, "低") && shows(t, "中") && shows(t, "高") && shows(t, "自动分配"), msg=runs(t))
+  assert_true(shows(t, "常用搭配") && shows(t, "思考深度") && shows(t, "Low") && shows(t, "Medium") && shows(t, "High") && shows(t, "自动分配"), msg=runs(t))
   press(t, "Opus 5.5")
   t.run_for(@ui.move_most_ms)
-  assert_true(shows(t, "Opus 5.5 · 高 · 自动分配"), msg=runs(t))
+  assert_true(shows(t, "Opus 5.5 · High · 自动分配"), msg=runs(t))
   press(t, "清除模型")
   t.frame()
   assert_true(shows(t, "不限模型"), msg=runs(t))
@@ -1143,7 +1143,7 @@ test "editing a preset preserves speed, fast, context, and tui across model pill
   }
   let t = preset_mode("newchat-preset-edit", wide=true, src~)
   // Initial state (model_state == 0) shows Ultrafast and 500K in the model capsule.
-  assert_true(shows(t, "Opus 5.5 · 高 · Ultrafast · 500K"), msg=runs(t))
+  assert_true(shows(t, "Opus 5.5 · High · Ultrafast · 500K"), msg=runs(t))
   // Saving directly without touching the model picker preserves speed, fast, context, tui.
   press(t, "保存")
   t.frame()
@@ -1165,7 +1165,7 @@ test "editing a preset preserves speed, fast, context, and tui across model pill
     },
   }
   let t2 = preset_mode("newchat-preset-edit", wide=true, src=src2)
-  press(t2, "Opus 5.5 · 高 · Ultrafast · 500K")
+  press(t2, "Opus 5.5 · High · Ultrafast · 500K")
   t2.run_for(@ui.move_most_ms)
   let pick_saves = named(calls2, "pick.save")
   guard pick_saves.length() >= 1 else { fail("no pick.save: \{Repr(calls2.map(fn(c) { c.name }))}") }

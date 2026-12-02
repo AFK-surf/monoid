@@ -18,9 +18,24 @@ pub struct LiveConnectConfig {
   pub feishu_app_id : String
   pub feishu_app_secret : String
   pub feishu_domain : String
+  pub comma_server : String
+  pub comma_token : String
+  pub comma_product : String
+  pub comma_tenant_name : String
+  pub comma_group_name : String
+  pub owner_email : String
   pub starts_on : Option[String]
   pub starts_on_stations : Option[Array[String]]
   pub starts_on_auto : Bool
+}
+
+fn normalize_owner_email(raw : String) -> String {
+  let e = http::ascii_lower(raw.trim())
+  if e == "" || e.length() > 200 || e.contains(" ") || e.contains("\t") || e.contains("\n") { return "" }
+  let at = e.index_of("@")
+  if at <= 0 || at >= e.length() - 1 { return "" }
+  if e.slice(at + 1, e.length()).contains("@") { return "" }
+  e
 }
 
 fn normalize_station_list(raw : Array[String]) -> Array[String] {
@@ -56,6 +71,8 @@ pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
     let bind_prof = j_str(bind, "profile").trim()
     let slack = match base_codec::json_get(item, "slack") { Some(v) => v; None => base_codec::json_null() }
     let feishu = match base_codec::json_get(item, "feishu") { Some(v) => v; None => base_codec::json_null() }
+    let comma = match base_codec::json_get(item, "comma") { Some(v) => v; None => base_codec::json_null() }
+    let created_by = match base_codec::json_get(item, "createdBy") { Some(v) => v; None => base_codec::json_null() }
     let auto_st = j_bool(item, "autoStation", false)
     let raw_sts : Array[String] = []
     match base_codec::json_get(item, "stations") {
@@ -88,6 +105,12 @@ pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
       feishu_app_id: j_str(feishu, "appId"),
       feishu_app_secret: j_str(feishu, "appSecret"),
       feishu_domain: j_str(feishu, "domain"),
+      comma_server: j_str(comma, "server").trim(),
+      comma_token: j_str(comma, "token").trim(),
+      comma_product: j_str(comma, "product").trim(),
+      comma_tenant_name: j_str(comma, "tenantName").trim(),
+      comma_group_name: j_str(comma, "groupName").trim(),
+      owner_email: normalize_owner_email(j_str(created_by, "id")),
       starts_on: starts_on,
       starts_on_stations: starts_on_stations,
       starts_on_auto: auto_st,
@@ -100,13 +123,12 @@ pub fn read_connects_config(_w : World, data : String) -> Array[LiveConnectConfi
   read_connects_config_path(data)
 }
 
-pub fn update_connect_config(w : World, data : String, connect_id : String, patch : base_codec::Json) -> Result[Unit, String] {
-  let path = data + "/config.json"
-  let text = match fs_read(w, path) { Ok(t) => t; Err(_) => "{}" }
-  let cfg_fields = match base_codec::json_parse(text) {
-    Ok(Obj(fs)) => fs
-    _ => []
-  }
+// Pure config patch transform for `host_upkeep::update_config` (no direct config.json I/O here).
+pub fn apply_connect_config_patch(
+  cfg_fields : Array[(String, base_codec::Json)],
+  connect_id : String,
+  patch : base_codec::Json,
+) -> Result[Bool, String] {
   let connects = match base_codec::json_get(base_codec::json_obj(cfg_fields), "connects") {
     Some(Arr(xs)) => xs
     _ => return Err("unknown connect: " + connect_id)
@@ -134,6 +156,45 @@ pub fn update_connect_config(w : World, data : String, connect_id : String, patc
     }
     match base_codec::json_get(patch, "bind") {
       Some(Obj(bfs)) => base_codec::json_obj_set(fs, "bind", base_codec::json_obj(bfs))
+      _ => ()
+    }
+    match base_codec::json_get(patch, "workspace") {
+      Some(Str(s)) => base_codec::json_obj_set(fs, "workspace", base_codec::json_str(s.trim()))
+      _ => ()
+    }
+    match base_codec::json_get(patch, "comma") {
+      Some(Obj(cpatch)) => {
+        let cur_c = match base_codec::json_get(base_codec::json_obj(fs), "comma") { Some(Obj(cfs)) => cfs; _ => [] }
+        let cur_obj = base_codec::json_obj(cur_c)
+        let prev_server = j_str(cur_obj, "server").trim()
+        let prev_token = j_str(cur_obj, "token").trim()
+        let mut cred_changed = false
+        let applied : Array[(String, base_codec::Json)] = []
+        for pair in cpatch {
+          if pair.0 == "server" {
+            let ns = match pair.1 { Str(s) => s.trim(); _ => "" }
+            if ns != "" {
+              if ns != prev_server { cred_changed = true }
+              applied.push(("server", base_codec::json_str(ns)))
+            }
+          } else if pair.0 == "token" {
+            let nt = match pair.1 { Str(s) => s.trim(); _ => "" }
+            if nt != "" {
+              if nt != prev_token { cred_changed = true }
+              applied.push(("token", base_codec::json_str(nt)))
+            }
+          }
+        }
+        let next_c : Array[(String, base_codec::Json)] = []
+        for pair in cur_c {
+          if cred_changed && (pair.0 == "product" || pair.0 == "tenantName" || pair.0 == "groupName") {
+            continue
+          }
+          next_c.push(pair)
+        }
+        for pair in applied { base_codec::json_obj_set(next_c, pair.0, pair.1) }
+        base_codec::json_obj_set(fs, "comma", base_codec::json_obj(next_c))
+      }
       _ => ()
     }
     let has_auto = match base_codec::json_get(patch, "autoStation") {
@@ -172,13 +233,7 @@ pub fn update_connect_config(w : World, data : String, connect_id : String, patc
   }
   if !found { return Err("unknown connect: " + connect_id) }
   base_codec::json_obj_set(cfg_fields, "connects", base_codec::json_arr(next_connects))
-  let out = base_codec::json_stringify(base_codec::json_obj(cfg_fields)) + "\n"
-  let tmp = path + ".tmp." + clock_now_ms(w).to_string()
-  if fs_write(w, tmp, out).is_err() || !fs_rename(w, tmp, path) {
-    let _ = fs_remove(w, tmp)
-    return Err("cannot write config.json")
-  }
-  Ok(())
+  Ok(true)
 }
 
 pub fn build_connects_overview(
@@ -188,6 +243,7 @@ pub fn build_connects_overview(
   session_counts : Map[String, Int],
 ) -> Array[base_codec::Json] {
   let state_map : Map[String, String] = Map::new()
+  let err_map : Map[String, String] = Map::new()
   let parsed_ov = match base_codec::json_parse(handle.overviews_json()) {
     Ok(Arr(xs)) => xs
     Ok(Obj(fs)) => match base_codec::json_get(base_codec::json_obj(fs), "connects") {
@@ -208,14 +264,18 @@ pub fn build_connects_overview(
       "connected"
     } else if st == "Disabled" || st == "disabled" {
       "disabled"
-    } else if st == "Error" || st == "error" || st == "AuthFailed" {
+    } else if st == "Error" || st == "error" || st == "AuthFailed" || st == "stopped_auth" {
       "error"
-    } else if st == "Connecting" || st == "connecting" {
+    } else if st == "Connecting" || st == "connecting" || st == "reconnecting" || st == "starting" {
       "connecting"
     } else {
       "disconnected"
     }
-    if cid != "" { state_map.set(cid, norm_st) }
+    let last_err = j_str(x, "lastError")
+    if cid != "" {
+      state_map.set(cid, norm_st)
+      if last_err != "" { err_map.set(cid, last_err) }
+    }
   }
   let out : Array[base_codec::Json] = []
   for cfg in read_connects_config(w, data) {
@@ -224,15 +284,24 @@ pub fn build_connects_overview(
     } else {
       state_map.get(cfg.id).unwrap_or("connecting")
     }
+    let conn_fields : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(cstate))]
+    match err_map.get(cfg.id) {
+      Some(e) if e != "" && cfg.enabled => conn_fields.push(("error", base_codec::json_str(e)))
+      _ => ()
+    }
+    let comma_prod = comma_product_of(cfg.comma_product)
+    let comma_tenant = if cfg.comma_tenant_name != "" { Some(cfg.comma_tenant_name) } else { None }
+    let comma_group = if cfg.comma_group_name != "" { Some(cfg.comma_group_name) } else { None }
+    let eff_name = if cfg.kind == "comma" { comma_display_name(comma_prod) } else { cfg.name }
     let fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(cfg.id)),
-      ("name", base_codec::json_str(cfg.name)),
+      ("name", base_codec::json_str(eff_name)),
       ("enabled", base_codec::json_bool(cfg.enabled)),
       ("kind", base_codec::json_str(cfg.kind)),
       ("mode", base_codec::json_str(cfg.mode)),
       ("requireMention", base_codec::json_bool(cfg.require_mention)),
       ("bind", cfg.bind_json),
-      ("connection", base_codec::json_obj([("state", base_codec::json_str(cstate))])),
+      ("connection", base_codec::json_obj(conn_fields)),
       ("sessions", base_codec::json_int(session_counts.get(cfg.id).unwrap_or(0))),
       ("moves", base_codec::json_bool(true)),
       ("startsOn", match cfg.starts_on { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
@@ -245,6 +314,20 @@ pub fn build_connects_overview(
         None => base_codec::json_null()
       }),
     ]
+    if cfg.kind == "comma" {
+      match comma_team_label(comma_prod, comma_tenant, comma_group) {
+        Some(tl) => fields.push(("team", base_codec::json_str(tl)))
+        None => ()
+      }
+      let cinfo : Array[(String, base_codec::Json)] = [
+        ("server", base_codec::json_str(cfg.comma_server)),
+        ("token", base_codec::json_str(mask_comma_token(cfg.comma_token))),
+      ]
+      match comma_prod { Some(p) => cinfo.push(("product", base_codec::json_str(p))); None => () }
+      match comma_tenant { Some(t) => cinfo.push(("tenantName", base_codec::json_str(t))); None => () }
+      match comma_group { Some(g) => cinfo.push(("groupName", base_codec::json_str(g))); None => () }
+      fields.push(("comma", base_codec::json_obj(cinfo)))
+    }
     if cfg.starts_on_auto {
       fields.push(("startsOnAuto", base_codec::json_bool(true)))
     }
@@ -287,4 +370,58 @@ pub fn find_connect_cfg(
   home_ws : String,
 ) -> Result[LiveConnectConfig, String] {
   find_connect_cfg_in_data(data, kind, wanted_id, want_ws, home_ws)
+}
+
+// Pure JSON transform for `host_upkeep::update_config` (never reads/writes `config.json` directly).
+pub fn apply_comma_peer_info_fields(
+  cfg_fields : Array[(String, base_codec::Json)],
+  connect_id : String,
+  expected_server : String,
+  expected_token : String,
+  learned : CommaPeerInfo,
+) -> Bool {
+  let connects = match base_codec::json_get(base_codec::json_obj(cfg_fields), "connects") {
+    Some(Arr(xs)) => xs
+    _ => return false
+  }
+  let mut changed = false
+  let next_connects : Array[base_codec::Json] = []
+  for item in connects {
+    if j_str(item, "id") != connect_id || http::ascii_lower(j_str(item, "kind").trim()) != "comma" {
+      next_connects.push(item)
+      continue
+    }
+    let fs = match item { Obj(pairs) => pairs; _ => [] }
+    let cfields = match base_codec::json_get(item, "comma") { Some(Obj(cfs)) => cfs; _ => [] }
+    let cobj = base_codec::json_obj(cfields)
+    // Guard against late `connected` writeback from a superseded dial after server/token changed.
+    if j_str(cobj, "server").trim() != expected_server.trim() || j_str(cobj, "token").trim() != expected_token.trim() {
+      next_connects.push(item)
+      continue
+    }
+    let prev_prod = comma_product_of(j_str(cobj, "product").trim())
+    let prev_tenant = { let s = j_str(cobj, "tenantName").trim(); if s != "" { Some(s) } else { None } }
+    let prev_group = { let s = j_str(cobj, "groupName").trim(); if s != "" { Some(s) } else { None } }
+    let switched = match (learned.product, prev_prod) { (Some(a), Some(b)) if a != b => true; _ => false }
+    let next_prod = match learned.product { Some(v) => Some(v); None => prev_prod }
+    let next_tenant = match learned.tenant_name { Some(v) => Some(v); None => if switched { None } else { prev_tenant } }
+    let next_group = match learned.group_name { Some(v) => Some(v); None => if switched { None } else { prev_group } }
+    if next_prod != prev_prod || next_tenant != prev_tenant || next_group != prev_group {
+      changed = true
+      let filtered : Array[(String, base_codec::Json)] = []
+      for pair in cfields {
+        if pair.0 != "product" && pair.0 != "tenantName" && pair.0 != "groupName" {
+          filtered.push(pair)
+        }
+      }
+      match next_prod { Some(p) => filtered.push(("product", base_codec::json_str(p))); None => () }
+      match next_tenant { Some(t) => filtered.push(("tenantName", base_codec::json_str(t))); None => () }
+      match next_group { Some(g) => filtered.push(("groupName", base_codec::json_str(g))); None => () }
+      base_codec::json_obj_set(fs, "comma", base_codec::json_obj(filtered))
+    }
+    next_connects.push(base_codec::json_obj(fs))
+  }
+  if !changed { return false }
+  base_codec::json_obj_set(cfg_fields, "connects", base_codec::json_arr(next_connects))
+  true
 }

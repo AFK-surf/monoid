@@ -29,9 +29,61 @@ extern "C" fn hc_http_multipart_upload(
 ) -> Ptr
 
 extern "C" fn hc_ws_connect(url : Ptr, timeout_ms : Int) -> Int64
+extern "C" fn hc_ws_connect_ex(
+  url : Ptr,
+  headers_nl : Ptr,
+  timeout_ms : Int,
+  out_status : Ptr,
+  out_err : Ptr,
+  out_err_cap : Int,
+) -> Int64
 extern "C" fn hc_ws_write_frame(handle : Int64, opcode : Int, data : Ptr, len : Int) -> Int
 extern "C" fn hc_ws_read_frame(handle : Int64, cancel_fd : Int, timeout_ms : Int, out_opcode : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn hc_ws_close(handle : Int64) -> Unit
+
+pub fn ws_connect_headers(
+  url : String,
+  headers : Array[(String, String)],
+  timeout_ms : Int,
+) -> Result[Int64, (Int, String)] {
+  let sb = StringBuilder()
+  for h in headers {
+    if h.0.contains("\r") || h.0.contains("\n") || h.1.contains("\r") || h.1.contains("\n") {
+      return Err((0, "invalid websocket header"))
+    }
+    sb.write_string(h.0 + ": " + h.1 + "\n")
+  }
+  let hdrs_str = sb.to_string()
+  let st_ptr = ptr_alloc(4L)
+  let err_ptr = ptr_alloc(1024L)
+  ptr_write_i32(st_ptr, 0L, 0)
+  ptr_write_i32(err_ptr, 0L, 0)
+  let ws = hc_ws_connect_ex(url.as_cstr(), hdrs_str.as_cstr(), timeout_ms, st_ptr, err_ptr, 1024)
+  let status = ptr_read_i32(st_ptr, 0L)
+  let raw_err = cstr_to_string(err_ptr).trim()
+  ptr_free(st_ptr)
+  ptr_free(err_ptr)
+  if ws != 0L {
+    return Ok(ws)
+  }
+  if status > 0 {
+    let mut detail = raw_err
+    match base_codec::json_parse(raw_err) {
+      Ok(j) => {
+        let e = j_str(j, "error")
+        if e != "" { detail = e }
+      }
+      Err(_) => ()
+    }
+    let msg = if detail != "" {
+      "HTTP " + status.to_string() + ": " + detail
+    } else {
+      "HTTP " + status.to_string()
+    }
+    return Err((status, msg))
+  }
+  Err((0, if raw_err != "" { raw_err } else { "ws connect failed" }))
+}
 
 fn http_request_fd(
   method : String,

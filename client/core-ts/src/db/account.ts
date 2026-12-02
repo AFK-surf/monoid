@@ -299,6 +299,7 @@ export class AccountDb {
       this.#hurry();
     } finally {
       this.#logs.invalidateUsed();
+      this.#keptCache.invalidate();
     }
   }
 
@@ -443,6 +444,7 @@ export class AccountDb {
       this.#cache.clear();
       this.kept.forget();
       this.#logs.onRollback();
+      this.#keptCache.invalidate();
       this.#lists.clear();
       this.#chats.onRollback();
       this.#slack.onRollback();
@@ -469,6 +471,7 @@ export class AccountDb {
       this.#said(error);
     }
     this.#logs.invalidateUsed();
+    this.#keptCache.invalidate();
     this.onCommit(changes);
     this.#settled(durableErr);
   }
@@ -586,6 +589,7 @@ export class AccountDb {
       return false;
     } finally {
       this.#logs.invalidateUsed();
+      this.#keptCache.invalidate();
     }
   }
 
@@ -839,13 +843,14 @@ export class AccountDb {
   hasDetail(station: string, key: string): boolean { return this.#sessions.hasDetail(station, key); }
   setDetail(station: string, key: string, answer: J): void { this.#sessions.setDetail(station, key, answer); }
   patchDetail(station: string, key: string, change: (detail: J) => void): void { this.#sessions.patchDetail(station, key, change); }
-  sessionKeys(station: string): string[] { return this.#sessions.sessionKeys(station); }
+  sessionKeys(station: string, first: number, older = false): string[] { return this.#sessions.sessionKeys(station, first, older); }
   sessionsToRead(station: string, keys?: readonly string[]): [string, boolean][] { return this.#sessions.sessionsToRead(station, keys); }
   thread(station: string, id: number): J { return this.#sessions.thread(station, id); }
   listedThread(station: string, id: number): J { return this.#sessions.listedThread(station, id); }
   threadOf(station: string, session: string): number | null { return this.#sessions.threadOf(station, session); }
-  threadIds(station: string): number[] { return this.#sessions.threadIds(station); }
-  threadsBehind(station: string): number[] { return this.#sessions.threadsBehind(station); }
+  threadIds(station: string, first: number, older = false): number[] { return this.#sessions.threadIds(station, first, older); }
+  threadsBehind(station: string, first: number): number[] { return this.#sessions.threadsBehind(station, first); }
+  threadFirst(station: string, id: number, first: number): boolean { return this.#sessions.threadFirst(station, id, first); }
   threadLast(station: string, id: number): number { return this.#sessions.threadLast(station, id); }
   setThreads(station: string, list: J[], confirmed: number | null, changed?: ReadonlySet<string>): void { this.#sessions.setThreads(station, list, confirmed, changed); }
   putThread(station: string, view: J): void { this.#sessions.putThread(station, view); }
@@ -875,7 +880,6 @@ export class AccountDb {
   opened(kind: LogTable, station: string, id: string, at: number): boolean { return this.#logs.opened(kind, station, id, at); }
   openedHere(kind: LogTable, station: string, id: string): boolean { return this.#logs.openedHere(kind, station, id); }
   noteOpened(kind: LogTable, station: string, id: string, at: number): void { this.#logs.noteOpened(kind, station, id, at); }
-  lastOpened(kind: LogTable, station: string, id: string): number | null { return this.#logs.lastOpened(kind, station, id); }
   transcriptsByUse(limit: number): { station: string; id: string }[] { return this.#logs.transcriptsByUse(limit); }
   evict(station: string, session: string): void { this.#logs.evict(station, session); }
   logNumbers(table: LogTable, station: string, id: string): readonly number[] { return this.#logs.logNumbers(table, station, id); }
@@ -909,6 +913,9 @@ export class AccountDb {
   keepMd(station: string, of: string, key: string, json: string, at: number, replaces?: string): void { this.#keptCache.keepMd(station, of, key, json, at, replaces); }
   flushMd(station: string, puts: readonly MdPut[], touches: readonly { key: string; at: number }[]): void { this.#keptCache.flushMd(station, puts, touches); }
   countLogs(): boolean { return this.#keptCache.countLogs(); }
+  transcriptsCounted(): boolean { return this.#keptCache.transcriptsCounted(); }
+  transcriptsUsed(): number | null { return this.#keptCache.transcriptsUsed(); }
+  transcriptBytes(station: string, session: string): number { return this.#keptCache.transcriptBytes(station, session); }
   cacheUsage(): { station: string; thread: number; view: J | null; sessions: string[]; bytes: number }[] { return this.#keptCache.cacheUsage(); }
   forgetChat(station: string, thread: number): void { this.#keptCache.forgetChat(station, thread); }
 

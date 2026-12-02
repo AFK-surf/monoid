@@ -51,7 +51,7 @@ fn codex_auth(w : World, file : String) -> (base_codec::Json,Int64) {
 fn Sharing::renew_once(self : Sharing, w : World, id : String) -> Bool {
   if self.lending.renewing.contains(id) { return true }
   match self.sessions {
-    Some((queue,wake)) => {
+    Some((queue,_,wake)) => {
       if !queue.send(id) { return false }
       if wake != 0L { sth_push_sys(wake,ptr_null(),0L) }
       self.lending.renewing.set(id,clock_now_ms(w))

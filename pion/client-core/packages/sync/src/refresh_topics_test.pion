@@ -23,10 +23,10 @@ fn rt_all_in(part : Array[String], whole : Array[String], what : String) -> Unit
 
 test "refresh topics: each cause in its order, each once, nested as they read more" {
   let view = topics_for_refresh(RefreshCause::WorkspaceView)
-  rt_must(view.join(",") == "workspace,stations,newChat,pick,profileFlow,connectFlow,memberships,stationDiag", "view: " + view.join(","))
+  rt_must(view.join(",") == "workspace,stations,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays", "view: " + view.join(","))
   let commit = topics_for_refresh(RefreshCause::CloudCommit)
   rt_must(
-    commit.join(",") == "workspaces,workspace,stations,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,chats",
+    commit.join(",") == "workspaces,workspace,stations,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays,chats,screens,terminals",
     "commit: " + commit.join(","),
   )
   let me = topics_for_refresh(RefreshCause::MeReread)
@@ -34,6 +34,9 @@ test "refresh topics: each cause in its order, each once, nested as they read mo
   let switched = topics_for_refresh(RefreshCause::AccountSwitch)
   rt_must(switched.join(",") == me.join(",") + ",notify,lock,adbShare", "switch: " + switched.join(","))
   rt_once(switched, "switch")
+  rt_must(topics_for_refresh(RefreshCause::ReleaseOut).join(",") == "releases", "a release out")
+  rt_must(topics_for_refresh(RefreshCause::WaysChanged).join(",") == "workspaceWays", "the ways kept moved")
+  rt_must(!switched.contains("releases"), "the releases are the run's, not the account's")
   // (a list handed out is the caller's: changing it changes no other)
   view.push("x")
   rt_must(!topics_for_refresh(RefreshCause::WorkspaceView).contains("x"), "a list handed out is shared")
@@ -43,12 +46,12 @@ test "refresh topics: every confirmed key's topics, in order, each once" {
   let ws = topics_for_confirmed_key("workspace:w1")
   rt_must(
     ws.join(",") ==
-    "workspace,settings,vaults,vaultItems,vaultUses,fleet,usage,usageWorkload,lockDraft,projects,project,tags,driveTransfers,stations,newChat,pick,profileFlow,connectFlow,memberships,stationDiag",
+    "workspace,settings,vaults,vaultItems,vaultUses,fleet,usage,usageWorkload,lockDraft,projects,project,tags,driveTransfers,stations,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays",
     "workspace: " + ws.join(","),
   )
   rt_all_in(topics_for_refresh(RefreshCause::WorkspaceView), ws, "workspace key")
   let st = topics_for_confirmed_key("stations:w1")
-  rt_must(st.join(",") == "stations,workspace,newChat,pick,profileFlow,connectFlow,memberships,stationDiag", "stations: " + st.join(","))
+  rt_must(st.join(",") == "stations,workspace,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays", "stations: " + st.join(","))
   let chats = topics_for_confirmed_key("chats:w1/st1")
   rt_must(
     chats.join(",") ==

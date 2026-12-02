@@ -733,8 +733,8 @@ fn pl_station_slot_node(parent : @view.View, st_info : () -> PlStationInfo?) -> 
   let name = fn() { st_info().map(fn(s) { s.name }).unwrap_or("") }
   parent.show(at_once=true, fn() { name() != "" }, fn(st) {
     @sf.style_node(st, fn() { pl_station_slot })
-    // (held at its own width up to the cap: what follows on the line gives way first, the name never cut to nothing)
-    st.max_width(Is(Some(pl_station_max_w))).shrink(Is(0.0)) |> ignore
+    // No fixed width cap: share remaining row space proportionally with inline siblings.
+    st.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
     @sfbase.station_mark_at_node(
       st,
       fn() { st_info().map(fn(s) { s.address }).unwrap_or("") },
@@ -751,8 +751,8 @@ fn pl_station_slot_node(parent : @view.View, st_info : () -> PlStationInfo?) -> 
 /// Compact workspace account row (`only == ""`):
 /// - Line 1: 20x20 mark box (18pt provider mark), single-line account name + droppable plan tag,
 ///   and a silent compact state dot at the right end only when abnormal or unusable.
-/// - Line 2 (flush left under the mark, full width): station mark + name inline with state/credits/fallback,
-///   and fixed-column compact quota slots when usable with quota.
+/// - Line 2 (flush left under the mark, full width): station mark + name, with optional inline abnormal/status text.
+/// - Line 3 (flush left under the mark, full width): compact quota slots, credits + detail, or non-window explanation.
 fn pl_account_row_node(
   r : @view.View,
   core : Core,
@@ -964,50 +964,53 @@ fn pl_account_row_node(
       }
     })
     |> ignore
-    // Line 2: stable station mark + name inline with status/credits/fallback (never rebuilt when quota toggles)
-    let inline_kind = fn() -> Int {
-      if state_text() != "" {
+    // Line 2: station mark + name, with optional inline state/trouble text (matching wide sidebar)
+    row.show(at_once=true, fn() { has_station() || state_text() != "" }, fn(meta) {
+      @sf.style_node(meta, fn() { pl_sub_row })
+      pl_station_slot_node(meta, st_info)
+      meta.show(at_once=true, fn() { state_text() != "" }, fn(st) {
+        st.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+        @sf.words_node(st, state_text, state_style) |> ignore
+      })
+    })
+    // Line 3: quota/detail line (compact quota windows, or credits + detail / non-window explanation)
+    let sub_foot_kind = fn() -> Int {
+      if windows() || state_text() != "" {
+        0
+      } else if usable() && text(quota(), "state") == "ok" && text(quota(), "creditsText") != "" {
         1
-      } else if !windows() && usable() && text(quota(), "state") == "ok" && text(quota(), "creditsText") != "" {
+      } else if fallback_text() != "" {
         2
-      } else if !windows() && fallback_text() != "" {
-        3
       } else {
         0
       }
     }
-    row.show(at_once=true, fn() { has_station() || inline_kind() != 0 }, fn(meta) {
-      @sf.style_node(meta, fn() { pl_sub_row })
-      pl_station_slot_node(meta, st_info)
-      meta.pick(inline_kind, at_once=true, fn(rest, mode) {
+    row.show(at_once=true, windows, fn(q) {
+      q.width_share(Is(1.0)) |> ignore
+      @sfbase.quota_compact_node(q, quota, group?, at_foot=fn() { true }, tips~)
+    })
+    row.show(at_once=true, fn() { sub_foot_kind() != 0 }, fn(q) {
+      q.width_share(Is(1.0)) |> ignore
+      q.pick(sub_foot_kind, at_once=true, fn(sub, mode) {
         match mode {
           1 => {
-            rest.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
-            @sf.words_node(rest, state_text, state_style) |> ignore
-          }
-          2 => {
-            rest.row(Is(true)).gap(Is(@ui.Space::S2.px())).lines_up(Is(Some(Middle))).grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
-            @sf.words_node(rest, fn() { text(quota(), "creditsText") }, fn() { pl_meta_muted_cut })
+            @sf.style_node(sub, fn() { pl_sub_row })
+            @sf.words_node(sub, fn() { text(quota(), "creditsText") }, fn() { pl_meta_muted_cut })
             .shrink(Is(1.0))
             .min_width(Is(Some(0.0)))
             |> ignore
-            rest.show(at_once=true, fn() { text(quota(), "detail") != "" }, fn(dt) {
-              dt.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+            sub.show(at_once=true, fn() { text(quota(), "detail") != "" }, fn(dt) {
+              dt.basis(Is(Some(0.0))).grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
               @sf.words_node(dt, fn() { text(quota(), "detail") }, fn() { pl_meta_muted_cut }) |> ignore
             })
           }
-          3 => {
-            rest.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
-            @sf.words_node(rest, fallback_text, fn() { pl_meta_muted_cut }) |> ignore
+          2 => {
+            @sf.style_node(sub, fn() { pl_sub_row })
+            @sf.words_node(sub, fallback_text, fn() { pl_meta_muted_cut }).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
           }
           _ => ()
         }
       })
-    })
-    // Line 3: compact quota slots at the row's foot when usable with quota
-    row.show(at_once=true, windows, fn(q) {
-      q.width_share(Is(1.0)) |> ignore
-      @sfbase.quota_compact_node(q, quota, group?, at_foot=fn() { true }, tips~)
     })
   })
   |> ignore
@@ -1628,9 +1631,6 @@ let pl_sub_row : @ui.Style = @ui.css("row w=Full gap=S2 align=ACenter")
 ///|
 // kept across runs: a value (no field of it changes)
 let pl_station_slot : @ui.Style = @ui.css("row gap=S1 align=ACenter")
-
-///|
-let pl_station_max_w : Double = 120.0
 
 ///|
 // kept across runs: a value (no field of it changes)

@@ -418,7 +418,12 @@ static int core_init(JNIEnv *env) {
   jclass adb = (*env)->FindClass(env, MB_CORE_CLASS("AdbCore"));
   if (!cleared(env) && adb) {
     JNINativeMethod sends[] = {{"send", "(Ljava/lang/String;)V", (void *)java_send}};
-    (*env)->RegisterNatives(env, adb, sends, 1);
+    // (AdbCore sends nothing till `bound`: before, a call of its native finds nothing registered)
+    if ((*env)->RegisterNatives(env, adb, sends, 1) == JNI_OK) {
+      jfieldID bound = (*env)->GetStaticFieldID(env, adb, "bound", "Z");
+      if (!cleared(env) && bound) (*env)->SetStaticBooleanField(env, adb, bound, JNI_TRUE);
+    }
+    cleared(env);
     A.adb_says = (*env)->GetStaticMethodID(env, adb, "says", "([B[B)V");
     if (!cleared(env)) A.adb_core = (*env)->NewGlobalRef(env, adb);
     (*env)->DeleteLocalRef(env, adb);

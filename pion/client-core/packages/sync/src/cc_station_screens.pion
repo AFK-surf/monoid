@@ -3,8 +3,8 @@
 // `screens` and `terminals` events) and `client/core-ts/src/station/topics.ts`: held in memory as the station said them
 // last in this authorization (`GET /screens`, `GET /terminals`; a station from before answers 404 and is `outdated`),
 // read as its stream opens and as one is shown with nothing held, told as they change; a station refusing them
-// (401/403) shows none (`denied`) until the authorization moves. What the TypeScript core keeps of them on the disk to
-// show as the app opens again is not kept here: nothing is shown of them before the station said them in this run.
+// (401/403) shows none (`denied`) until the authorization moves. What was said is kept on the disk too and shown as the
+// app opens again, while what it was said under stands (`cc_station_screens_kept.pion`).
 
 import "base_codec"
 import "i18n"
@@ -24,20 +24,48 @@ struct MemoryList {
 /// The screens and terminals held, by `<kind>\n<station>` (`kind`: `screens` or `terminals`).
 struct ScreensStore {
   held : Map[String, MemoryList]
+  /// What is kept of them on the disk, as read of it or written (`cc_station_screens_kept.pion`), and which were read
+  /// of it this run (`Memory.#looked`).
+  kept : Map[String, KeptList]
+  looked : Map[String, Bool]
+  /// The workspaces (all with `forgot_all`) whose kept lists an authorization boundary let go of this run: not read of
+  /// the disk again (`clearKey`), and none at all once a write of the disk failed (`kept_off`).
+  forgot : Map[String, Bool]
+  mut forgot_all : Bool
+  mut kept_off : Bool
   /// The `authGen` a station refused them in (`#screensDeniedGen`, `#terminalsDeniedGen`).
   denied : Map[String, Int]
   /// The latest read or word of each (`#screensSeq`, `#terminalsSeq`): an older read landing after it is dropped.
   seqs : Map[String, Int64]
+  /// How many times each was said by its station (`#screensConfirmSeq`, `#terminalsConfirmSeq`): a refusal of a read
+  /// begun before the latest is no word against it.
+  confirms : Map[String, Int64]
 }
 
 fn ScreensStore::new() -> ScreensStore {
-  ScreensStore::{ held: Map::new(), denied: Map::new(), seqs: Map::new() }
+  ScreensStore::{
+    held: Map::new(),
+    kept: Map::new(),
+    looked: Map::new(),
+    forgot: Map::new(),
+    forgot_all: false,
+    kept_off: false,
+    denied: Map::new(),
+    seqs: Map::new(),
+    confirms: Map::new(),
+  }
 }
 
 fn ScreensStore::clear(self : ScreensStore) -> Unit {
   self.held.clear()
+  self.kept.clear()
+  self.looked.clear()
+  self.forgot.clear()
+  self.forgot_all = false
+  self.kept_off = false
   self.denied.clear()
   self.seqs.clear()
+  self.confirms.clear()
 }
 
 fn screens_key(kind : String, st : String) -> String {
@@ -67,7 +95,10 @@ fn ClientCore::hold_station_memory(self : ClientCore, kind : String, st : String
   }
   let browser = match base_codec::json_get(said, "browser") { Some(base_codec::Json::Bool(true)) => kind == "screens"; _ => false }
   self.screens.denied.remove(k)
-  self.screens.held.set(k, MemoryList::{ list, outdated, browser, gen: self.station_gen(st) })
+  self.screens.confirms.set(k, self.screens.confirms.get(k).unwrap_or(0L) + 1L)
+  let held = MemoryList::{ list, outdated, browser, gen: self.station_gen(st) }
+  self.screens.held.set(k, held)
+  self.station_memory_keep(kind, st, held)
   self.push_station_memory(kind, st)
   if kind == "terminals" {
     self.open_views_listed(st)
@@ -81,13 +112,19 @@ fn ClientCore::hold_station_memory(self : ClientCore, kind : String, st : String
 fn ClientCore::read_station_memory(self : ClientCore, kind : String, st : String, then : (Int) -> Unit = fn(_ : Int) -> Unit { () }) -> Unit {
   let k = screens_key(kind, st)
   let seq = self.screens.next_seq(k)
+  let confirmed_at = self.screens.confirms.get(k).unwrap_or(0L)
   let asked = self.station_get_k(st, "/" + kind, kind, fn(got : StationGot) -> Unit {
     match got {
       StationGot::Answered(status, said) => {
-        if status == 401 || status == 403 {
-          // refused in this authorization: none shown till it moves (an answer begun before is no word against it)
+        if (status == 401 || status == 403) && self.screens.confirms.get(k).unwrap_or(0L) != confirmed_at {
+          // (said by the station since this read began: its refusal is no word against that)
+          ()
+        } else if status == 401 || status == 403 {
+          // refused in this authorization: none shown till it moves (an answer begun before is no word against it),
+          // nothing of it kept and the refusal counted
           self.screens.held.remove(k)
           self.screens.denied.set(k, self.station_gen(st))
+          self.station_memory_refused(kind, st)
           self.push_station_memory(kind, st)
           if kind == "terminals" {
             self.open_views_listed(st)
@@ -222,18 +259,21 @@ fn ClientCore::evaluate_station_memory_topic(self : ClientCore, id : Int64, topi
     return Some(protocol::CoreEvent::Waiting(id))
   }
   let denied = self.station_memory_denied(topic.name, st)
-  let held = self.station_memory_now(topic.name, st)
+  // (said in this authorization, else what is kept while what it was said under stands: `screens()`, `terminals()`)
+  let said = self.station_memory_now(topic.name, st)
+  let confirmed = said.is_some()
+  let held = if said.is_some() || denied { said } else { self.station_memory_kept(topic.name, st) }
   if topic.name == "terminals" {
     let h = match held {
       Some(m) => Some(views::TerminalsHeld::{ terminals: m.list, outdated: m.outdated })
       None => None
     }
-    return Some(protocol::CoreEvent::Value(id, views::project_terminals(h, self.may_drive(st), true, denied), None))
+    return Some(protocol::CoreEvent::Value(id, views::project_terminals(h, self.may_drive(st), confirmed, denied), None))
   }
   let h = match held {
     Some(m) => Some(views::ScreensHeld::{ screens: m.list, outdated: m.outdated, browser: m.browser })
     None => None
   }
   let online = self.station_transport_of(st).is_some()
-  Some(protocol::CoreEvent::Value(id, views::project_screens(self.screens_env(st), h, online, true, denied), None))
+  Some(protocol::CoreEvent::Value(id, views::project_screens(self.screens_env(st), h, online, confirmed, denied), None))
 }

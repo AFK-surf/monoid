@@ -608,6 +608,7 @@ test "workspace profiles list: long station name with long creditsText at 320pt 
         "usesText": "Claude Code",
         "access": { "kind": "claude" },
         "quota": {
+          "state": "ok",
           "creditsText": "US$ 12,345.67 / US$ 20,000.00 remaining credits",
           "detail": "",
         },
@@ -661,6 +662,203 @@ test "workspace profiles list: long station name with long creditsText at 320pt 
   })
   t.draw()
   assert_eq(t.audit(), [], msg="audit failed at 320pt 1.3x: " + t.audit().join("; "))
-  assert_true(t.words().iter().any(fn(x) { x.0.has_prefix("prod") && x.3 <= pl_station_max_w + 1.0 }), msg="long station shown and truncated within cap")
+  assert_true(t.words().iter().any(fn(x) { x.0.has_prefix("prod") && x.1 + x.3 <= 320.0 }), msg="long station shown and stays within row")
+  assert_true(t.words().iter().any(fn(x) { x.0.has_prefix("US$") && x.1 + x.3 <= 320.0 }), msg="long creditsText shown alongside long station")
   assert_true(t.words().iter().any(fn(x) { x.0 == "Claude Gone" }), msg="missing station profile row still shown cleanly")
+}
+
+///|
+test "workspace profiles list: station name uses available row width and credits with detail sit on line 3" {
+  let st_studio : Json = {
+    "station": "ws1/studio",
+    "name": "mac-studio-east-01",
+    "online": true,
+    "emoji": "",
+    "icon": "",
+  }
+  let st_office : Json = {
+    "station": "ws1/office",
+    "name": "Office-Host-2",
+    "online": true,
+    "emoji": "",
+    "icon": "",
+  }
+  let items : Array[Json] = [
+    {
+      "key": "ag-studio",
+      "station": "ws1/studio",
+      "group": "agy",
+      "groupTitle": "Google",
+      "title": "lin@example.com",
+      "usable": true,
+      "profile": {
+        "id": "ag-studio",
+        "name": "lin@example.com",
+        "runtime": "agy",
+        "planText": "Ultra 20x",
+        "access": { "kind": "subscription" },
+        "quota": {
+          "state": "ok",
+          "windows": [
+            { "label": "5 小时 · Gemini", "mark": "Gemini 5H", "scope": "gemini", "left": 69.0, "level": "ok", "refills": "2 小时后重置" },
+            { "label": "每周 · Gemini", "mark": "Gemini W", "scope": "gemini", "left": 73.0, "level": "ok", "refills": "周一重置" },
+          ],
+        },
+      },
+    },
+    {
+      "key": "colab-studio",
+      "station": "ws1/studio",
+      "group": "colab",
+      "groupTitle": "Google Colab",
+      "title": "ada@example.com",
+      "usable": true,
+      "profile": {
+        "id": "colab-studio",
+        "name": "ada@example.com",
+        "kindText": "Google Colab",
+        "access": { "kind": "service", "service": "colab" },
+        "quota": {
+          "state": "ok",
+          "creditsText": "2,500 CU",
+          "detail": "",
+        },
+      },
+    },
+    {
+      "key": "colab-office",
+      "station": "ws1/office",
+      "group": "colab",
+      "groupTitle": "Google Colab",
+      "title": "bob@example.com",
+      "usable": true,
+      "profile": {
+        "id": "colab-office",
+        "name": "bob@example.com",
+        "kindText": "Google Colab",
+        "access": { "kind": "service", "service": "colab" },
+        "quota": {
+          "state": "ok",
+          "creditsText": "2,438.85 CU",
+          "detail": "1 台运行中 · 2.34 CU/h",
+        },
+      },
+    },
+  ]
+  for cfg in [(390.0, 1.0), (320.0, 1.0), (390.0, 1.3)] {
+    let (w, scale) = cfg
+    @sfbase.reset()
+    reset()
+    @settings.reset()
+    @sf.presenters_reset()
+    @sf.set_words(@sfbase.fill)
+    let ws : Workspace = { id: "ws-pl-st-full", name: "W", emoji: "", icon: "", email: "" }
+    let src = @sfbase.made_source(
+      topic=fn(name, _) {
+        match name {
+          "profiles" => Some({ "items": Json::array(items), "manages": true })
+          "stations" => Some(Json::array([st_studio, st_office]))
+          _ => None
+        }
+      },
+    )
+    let core = @sfbase.settings_core(src, ws)
+    let here = fn() { @settings.here_of(core, ws.id, ws.name) }
+    let frame = fn() -> PageFrame { { back: None, top: 0.0, foot: 0.0, named: false } }
+    let t = @ui.Tester::new(fn(ctx) { @sf.begin(ctx) |> ignore }, w~, h=844.0, platform=2)
+    t.set_font_scale(scale)
+    @ui.set_view_app(fn(root) {
+      @ui.set_tree_theme(@sf.ui_theme_now)
+      root.box(fn(p) {
+        p.width(Is(Some(w))).height(Is(Some(844.0))) |> ignore
+        profiles_list_node(p, core, here, "", on_back=fn() {  }, frame~, width=fn() { w })
+      })
+      |> ignore
+    })
+    t.draw()
+    assert_eq(t.audit(), [], msg="audit failed at w=\{w} scale=\{scale}: " + t.audit().join("; "))
+    let studio_full = t.words().filter(fn(x) { x.0 == "mac-studio-east-01" })
+    assert_eq(studio_full.length(), 2, msg="mac-studio-east-01 must not truncate on Gemini or Colab rows at w=\{w} scale=\{scale}: \{Repr(t.words())}")
+    assert_true(t.words().iter().any(fn(x) { x.0 == "2,500 CU" }), msg="2,500 CU shown in full at w=\{w} scale=\{scale}")
+    let office_st = t.words().iter().find_first(fn(x) { x.0 == "Office-Host-2" })
+    let office_cu = t.words().iter().find_first(fn(x) { x.0 == "2,438.85 CU" })
+    assert_true(office_st is Some(_), msg="Office-Host-2 shown in full at w=\{w} scale=\{scale}")
+    assert_true(office_cu is Some(_), msg="2,438.85 CU shown in full on its own line at w=\{w} scale=\{scale}: \{Repr(t.words())}")
+    match (office_st, office_cu) {
+      (Some(st), Some(cu)) => assert_true(cu.2 > st.2, msg="credits line sits below station line at w=\{w} scale=\{scale}: \{Repr(cu)} vs \{Repr(st)}")
+      _ => ()
+    }
+    if scale == 1.0 {
+      assert_true(t.words().iter().any(fn(x) { x.0 == "1 台运行中 · 2.34 CU/h" }), msg="Colab detail shown in full on its own line at w=\{w}: \{Repr(t.words())}")
+    }
+  }
+}
+
+///|
+test "workspace profiles list: long station + long credits + detail at 320pt 1.3x passes audit" {
+  let st_long : Json = {
+    "station": "ws1/long",
+    "name": "production-workstation-cluster-east-01",
+    "online": true,
+    "emoji": "",
+    "icon": "",
+  }
+  let items : Array[Json] = [
+    {
+      "key": "c-long-detail",
+      "station": "ws1/long",
+      "group": "colab",
+      "groupTitle": "Google Colab",
+      "title": "lin@example.com",
+      "usable": true,
+      "profile": {
+        "id": "c-long-detail",
+        "name": "lin@example.com",
+        "kindText": "Google Colab",
+        "access": { "kind": "service", "service": "colab" },
+        "quota": {
+          "state": "ok",
+          "creditsText": "US$ 12,345.67 / US$ 20,000.00 remaining credits",
+          "detail": "1 台运行中 · 2.34 CU/h",
+        },
+      },
+    },
+  ]
+  @sfbase.reset()
+  reset()
+  @settings.reset()
+  @sf.presenters_reset()
+  @sf.set_words(@sfbase.fill)
+  let ws : Workspace = { id: "ws-pl-st-detail-edge", name: "W", emoji: "", icon: "", email: "" }
+  let src = @sfbase.made_source(
+    topic=fn(name, _) {
+      match name {
+        "profiles" => Some({ "items": Json::array(items), "manages": true })
+        "stations" => Some(Json::array([st_long]))
+        _ => None
+      }
+    },
+  )
+  let core = @sfbase.settings_core(src, ws)
+  let here = fn() { @settings.here_of(core, ws.id, ws.name) }
+  let frame = fn() -> PageFrame { { back: None, top: 0.0, foot: 0.0, named: false } }
+  let t = @ui.Tester::new(fn(ctx) { @sf.begin(ctx) |> ignore }, w=320.0, h=844.0, platform=2)
+  t.set_font_scale(1.3)
+  @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(@sf.ui_theme_now)
+    root.box(fn(p) {
+      p.width(Is(Some(320.0))).height(Is(Some(844.0))) |> ignore
+      profiles_list_node(p, core, here, "", on_back=fn() {  }, frame~, width=fn() { 320.0 })
+    })
+    |> ignore
+  })
+  t.draw()
+  assert_eq(t.audit(), [], msg="audit failed at 320pt 1.3x with detail: " + t.audit().join("; "))
+  let st = t.words().iter().find_first(fn(x) { x.0.has_prefix("prod") })
+  let cr = t.words().iter().find_first(fn(x) { x.0.has_prefix("US$") })
+  assert_true(st is Some(_) && cr is Some(_), msg="expected long station and long credits words: \{Repr(t.words())}")
+  match (st, cr) {
+    (Some(s), Some(c)) => assert_true(c.2 > s.2, msg="long credits line sits below long station line: \{Repr(c)} vs \{Repr(s)}")
+    _ => ()
+  }
 }
