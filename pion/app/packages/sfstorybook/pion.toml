@@ -8,10 +8,12 @@ headless = { workspace = true }
 hostapi = { workspace = true }
 motion = { workspace = true }
 sf = { workspace = true }
-sf_assets_native = { workspace = true }
-sfapp_assets_native = { path = "../sfapp_assets_native" }
 sfbase = { path = "../sfbase" }
 sfkept = { path = "../sfkept" }
 signals = { workspace = true }
 ui = { workspace = true }
 view = { workspace = true }
+
+[dev-dependencies]
+sf_assets_native = { workspace = true }
+sfapp_assets_native = { path = "../sfapp_assets_native" }
