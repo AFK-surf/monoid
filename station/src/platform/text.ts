@@ -68,8 +68,10 @@ export function psiAvg10(text: string | null, which: "some" | "full"): number | 
 /// station while `MemAvailable` stayed in `high`). When `available/total` is below `PSI_TIGHT_SHARE` (or unknown),
 /// `full avg10` >= 10% is high and >= 20% is critical, and so is `some avg10` >= 30% and >= 60%: on a many-core
 /// machine the station's own thread can sit in direct reclaim while other threads still run, so `full` stays low
-/// (2026-12-01: the station froze in `D` state with `full avg10` under 20%). >= 50% `full avg10` is critical
-/// unconditionally.
+/// (2026-12-01: the station froze in `D` state with `full avg10` under 20%). >= 50% `full avg10` is critical while
+/// memory is tight and high otherwise: with a quarter or more available, such a stall is reclaim or writeback of file
+/// cache (a big unpack filling it), which stopping a job does not ease (2026-12-02: a 1.8 GiB Lean job was stopped with
+/// 24 of 28 GiB available), so new tasks wait and running ones go on.
 export const PSI_FULL_HIGH = 10;
 export const PSI_FULL_CRITICAL = 20;
 export const PSI_FULL_SEVERE = 50;
@@ -80,10 +82,10 @@ export function pressureOfMemoryPsi(text: string | null, available: number | nul
   const full = psiAvg10(text, "full");
   const some = psiAvg10(text, "some");
   if (full === null && some === null) return null;
-  if (full !== null && full >= PSI_FULL_SEVERE) return "critical";
   const tight = available === null || total === null || !(total > 0) || !(available >= 0) || available > total
     ? true
     : available / total < PSI_TIGHT_SHARE;
+  if (full !== null && full >= PSI_FULL_SEVERE) return tight ? "critical" : "high";
   if (!tight) return "normal";
   const ofFull = full === null ? null : full >= PSI_FULL_CRITICAL ? "critical" : full >= PSI_FULL_HIGH ? "high" : "normal";
   const ofSome = some === null ? null : some >= PSI_SOME_CRITICAL ? "critical" : some >= PSI_SOME_HIGH ? "high" : "normal";
