@@ -144,8 +144,8 @@ export const lockRefusal = (e: { code: string }) => e.code === "lock_unconfirmed
 export const LOCK_ENDED = "lock_unconfirmed";
 
 /// What a station's `/events` stream is opened for beyond the sessions at work (which every station since 0.1.6968
-/// follows itself, FOLLOWS): host samples, the jobs' logs, the logins' terminals, and when sparing cellular traffic
-/// (`spare !== null`), only the open sessions' live events.
+/// follows itself, FOLLOWS): host samples, the jobs' logs, the logins' terminals, and (`spare !== null`, but while a
+/// station's rates are shown) only the open sessions' live events.
 export type EventsFor = { host: boolean; logs: [string, number][]; logins?: string[]; spare?: string[] | null };
 
 /// Whether a stream opened for `open` gives what `wants` asks: the same host samples, logs, logins and spare filter.
@@ -160,7 +160,7 @@ function covers(open: EventsFor, wants: EventsFor): boolean {
 
 /// A read of a station's history (sync.ts `#history`): its path, how much of a batch it takes, and what its answer
 /// does (and the read after it, as a channel has more to bring).
-export type HistoryRead = { path: string; cost: number; apply: (answer: { status: number; body: unknown }, readGen: number) => HistoryRead | null };
+export type HistoryRead = { path: string; apply: (answer: { status: number; body: unknown }, readGen: number) => HistoryRead | null };
 
 /// Local link diagnostics recorded as `#follow` connects, disconnects and backs off (`Link.diag`).
 export type LinkDiag = {
@@ -272,6 +272,8 @@ export class Link {
   batchRefused: number | null = null;
   /// What is left of the sweep of its history under way (#history), and what the sweep asked (each read once).
   history: HistoryRead[] = [];
+  /// What is left of the rest of it, brought only while the lane has nothing else to do (#history `idle`).
+  idleHistory: HistoryRead[] = [];
   readonly historyAsked = new Set<string>();
   /// Which preparation of a history sweep is newest (an older one may still be yielding).
   historySweep = 0;
@@ -677,8 +679,8 @@ export class Links {
 
   // ── the events stream ──
 
-  /// What the stream is to be opened for now: host samples while shown; the logs and logins' terminals shown; on a
-  /// cellular network, the open sessions to receive live events for.
+  /// What the stream is to be opened for now: host samples while shown; the logs and logins' terminals shown; the open
+  /// sessions to receive live events for.
   #wants(address: string): EventsFor {
     const shown = this.#told.wanted(address);
     return {

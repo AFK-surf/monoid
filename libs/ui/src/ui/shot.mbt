@@ -573,8 +573,8 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : @view.Tree) -> Unit {
   view_blocks.swap(blocks)
   view_pictures.swap(pictures)
   view_shape_bands.swap(bands)
-  let fields = tree_fields.copy()
-  tree_fields.clear()
+  let fields : ByNode[TreeField] = ByNode::new()
+  tree_fields.swap(fields)
   // (the window's native views none of this one's: a picture shows none, NativeView::paint_in)
   let natives = tree_natives.copy()
   tree_natives.clear()
@@ -688,10 +688,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : @view.Tree) -> Unit {
   view_blocks.swap(blocks)
   view_pictures.swap(pictures)
   view_shape_bands.swap(bands)
-  tree_fields.clear()
-  for id, f in fields {
-    tree_fields[id] = f
-  }
+  tree_fields.swap(fields)
   tree_natives.clear()
   for id, n in natives {
     tree_natives[id] = n

@@ -346,11 +346,5 @@ fn persist_accounts_doc(db : sql::Sql, core : sync::ClientCore) -> Unit {
 
 /// Refresh every runtime topic an account mount, switch or sign-out changes.
 fn emit_account_switch_refresh(sess : RuntimeSession) -> Unit {
-  emit_topic_refresh(sess, "accounts")
-  emit_topic_refresh(sess, "workspaces")
-  emit_topic_refresh(sess, "workspace")
-  emit_topic_refresh(sess, "stations")
-  emit_topic_refresh(sess, "chats")
-  emit_topic_refresh(sess, "notify")
-  emit_topic_refresh(sess, "lock")
+  emit_refresh_for(sess, sync::RefreshCause::AccountSwitch)
 }

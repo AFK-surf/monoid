@@ -1527,6 +1527,16 @@ test("a turn nobody's message started goes on with the work of the one before; a
   assert.equal(store.toldNotes("a"), 3);
   const stats = store.sessionStats(null).get("a")!;
   assert.deepEqual([stats.turns, stats.lastTurn!.outcome], [2, "aborted"]);
+
+  // A session paused at its account's concurrency cap is also aborted by stopWait; unrelated failures stay failed.
+  store.startTurn("t3", "a", "input");
+  store.endTurn("t3", "failed", "other: session_cap", null, null);
+  assert.equal(store.stopWait("a"), true);
+  assert.deepEqual([store.lastTurn("a")!.outcome, store.lastTurn("a")!.detail], ["aborted", "other: stopped while waiting"]);
+  store.startTurn("t4", "a", "input");
+  store.endTurn("t4", "failed", "other: unexpected", null, null);
+  assert.equal(store.stopWait("a"), false, "unrelated failed turn is not aborted by stopWait");
+  assert.equal(store.lastTurn("a")!.outcome, "failed");
 });
 
 test("bindings tell both sessions; delivered can be taken back", () => {

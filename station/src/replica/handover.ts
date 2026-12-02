@@ -1244,6 +1244,10 @@ export class Handover {
   /// said under the data directory as this station names it, as the other station maps them to its own
   /// (store/handover.ts `moved`: a session's workspace and cwd, an entry's or letter's attachments, a usage file).
   #saidHere(o: Out, table: ChatTable, rows: Json[]): Json[] {
+    // (a chat opened here by one that goes, handed elsewhere since: named by where it is, as its notices come from)
+    if (table === "opened_chats") {
+      rows = rows.map((r) => (r.child_station === "" && r.parent_station === "" && !o.keys.includes(r.child) ? { ...r, child_station: this.#d.store.handedTo(r.child)?.station ?? "" } : r));
+    }
     const aliases = o.aliases ?? [];
     if (aliases.length === 0) return rows;
     const said = (p: unknown) => (typeof p === "string" ? aliases.reduce((at, alias) => moved(at, alias, this.#d.data), p) : p);
@@ -1307,7 +1311,7 @@ export class Handover {
         const rows = store.chatPage(table, of, after, 500, o.keys);
         await page(table, rows);
         last = rows.at(-1) ?? last;
-        if (rows.length < 500 || table === "threads" || table === "sessions" || table === "thread_sessions" || table === "opened_chats" || table === "session_usage") return last;
+        if (rows.length < 500 || table === "threads" || table === "sessions" || table === "thread_sessions" || table === "session_usage") return last;
         after = afterOf(table, rows.at(-1)!);
       }
     };

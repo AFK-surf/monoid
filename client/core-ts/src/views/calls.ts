@@ -6,6 +6,7 @@ import { Deferred, Effect } from "effect";
 import type { Inner } from "../core.ts";
 import { handlers, hooks } from "../core/execute.ts";
 import type { Call } from "../core/calls.ts";
+import { AGY_FILE_INPUT_NAME, isThreadCommand, makeAgyFileInputName } from "../agy-file-input.ts";
 import * as chatTabs from "../chat-tabs.ts";
 import * as decisions from "../decisions.ts";
 import { CoreError, asCoreError } from "../error.ts";
@@ -19,7 +20,7 @@ import { StationAddr } from "../station/addr.ts";
 import { ofAddress } from "../workspace.ts";
 import { MOVED } from "../station/requests.ts";
 import type { SendTraceHandle } from "../station/send-trace.ts";
-import { arr as arrU, get as getU, hex } from "../util.ts";
+import { arr as arrU, get as getU, hex, utf8 } from "../util.ts";
 import { PENDING_PREFIX, sentAs } from "./local.ts";
 import type { Views } from "./views.ts";
 import type { AccountDb } from "../db/account.ts";
@@ -74,6 +75,67 @@ export class ViewCalls {
     const raw = this.#views.threadOf(station, thread);
     const first = arr(get(raw, "sessions")).map((m) => get(m, "session")).find((s) => typeof s === "string" && s !== "");
     return typeof first === "string" ? first : null;
+  }
+
+  /// Whether a message to this chat goes as a file its agent reads (workspace-wide experimental `agyFileInput`): one
+  /// of its agents is an Antigravity one, or a chat asked for here is to be one. In a mixed-runtime thread that
+  /// includes an `agy` session, the shared thread message goes in file form so the `agy` session still reads it via
+  /// tool; checks both persisted chat rows (`agents[].runtime`, available immediately on cold start) and loaded
+  /// session records.
+  #agyTarget(station: string, thread: number | null, session: string | null): boolean {
+    if (!this.#inner.workspaceSettings.agyFileInput(ofAddress(station))) return false;
+    if (session !== null && session.startsWith(PENDING_PREFIX)) {
+      const ask = this.#local.pending(session)?.ask;
+      const runtime = get(ask, "runtime");
+      if (typeof runtime === "string" && runtime !== "") return runtime === "agy";
+      const presetId = get(ask, "preset");
+      if (typeof presetId === "string" && presetId !== "") {
+        const presetStation = typeof get(ask, "presetStation") === "string" && get(ask, "presetStation") !== "" ? String(get(ask, "presetStation")) : station;
+        const list = arr(get(this.#views.ok({ topic: "presets", station: presetStation }), "presets"));
+        const found = list.find((p) => get(p, "id") === presetId);
+        if (get(found, "runtime") === "agy") return true;
+      }
+      return false;
+    }
+    const keys = new Set<string>();
+    const rows: unknown[] = [];
+    if (session !== null) {
+      keys.add(session);
+      rows.push(this.#inner.data.chatForSession(station, session));
+    }
+    if (thread !== null) {
+      rows.push(this.#inner.data.chatOfThread(station, thread));
+      const own = this.#sessionFor(station, thread);
+      if (own !== null) keys.add(own);
+      for (const m of arr(get(this.#views.threadOf(station, thread), "sessions"))) {
+        const key = get(m, "session");
+        if (typeof key === "string" && key !== "") keys.add(key);
+      }
+    }
+    for (const row of rows) {
+      if (get(row, "runtime") === "agy") return true;
+      for (const a of arr(get(row, "agents"))) {
+        if (get(a, "runtime") === "agy") return true;
+        const key = get(a, "key");
+        if (typeof key === "string" && key !== "") keys.add(key);
+      }
+    }
+    for (const key of keys) if (get(get(this.#views.agent(station, key), "session"), "runtime") === "agy") return true;
+    return false;
+  }
+
+  /// A message as it goes to such a chat: its words up as a file of their own, none sent beside it (`sentAs`); its own
+  /// still here, as the outbox shows it. Control commands (`-stop`/`-compact`/`-clear`) and CC messages stay plain
+  /// text so station command handling and external platform copies keep working; `/<skill>` prompts intentionally stay
+  /// file-wrapped so Antigravity reads the full prompt via tool.
+  #asFile(station: string, message: J, agy: boolean): J {
+    const text = typeof message.text === "string" ? message.text : "";
+    if (!agy || typeof message.inlineUpload === "string" || text.trim() === "" || isThreadCommand(text)) return message;
+    if (Array.isArray(message.cc) && message.cc.length > 0) return message;
+    const random = new Uint8Array(16);
+    this.#inner.host.randomBytes(random);
+    const upload = this.#inner.composers.stageInlineText(station, makeAgyFileInputName(random), utf8(text));
+    return { ...message, uploads: [...arr(message.uploads), upload], inlineUpload: upload.id };
   }
 
   #takeTrace(id: string): SendTraceHandle | null {
@@ -206,6 +268,12 @@ export class ViewCalls {
           this.#local.outboxUploaded(station, thread, id, files);
           this.#inner.composers.release(entry.uploads);
           entry = this.#local.outboxGet(station, thread, id)!;
+          // Its words, as the file that carries them: what every page shows in its place, from the moment it is in the chat.
+          if (typeof entry.inlineUpload === "string" && typeof entry.text === "string") {
+            const file = files.find((f) => AGY_FILE_INPUT_NAME.test(String(get(f, "name") ?? "")));
+            const path = get(file, "path");
+            if (typeof path === "string") this.#local.agyTexts.put(station, path, entry.text, this.#inner.data.of(station));
+          }
         }
         if (!this.#local.outboxGet(station, thread, id)) return null;
         yield* parse(station);
@@ -413,9 +481,10 @@ export class ViewCalls {
       // Copied to the chat's Slack and Feishu threads ticked (`chat.cc`).
       const ccTo = views.ccTo(station, thread);
       if (ccTo.length > 0) message.cc = ccTo;
+      const prepared = this.#asFile(station, message, this.#agyTarget(station, thread, session ?? null));
       const restore = this.#restoreTarget(station, thread);
-      if (restore !== null) message.restore = restore;
-      const id = views.outboxAdd(station, thread, message);
+      if (restore !== null) prepared.restore = restore;
+      const id = views.outboxAdd(station, thread, prepared);
       const trace = inner.sendTrace.start(station, { thread, session: session ?? this.#sessionFor(station, thread) });
       return this.deliver(station, thread, id, ctx, false, trace);
     };
@@ -462,8 +531,12 @@ export class ViewCalls {
         if (typeof pending === "number") return send(c.station, pending, message, ctx, c.session);
         if (pending === null) {
           const failed = local.pendingFailedNow(c.session);
-          const id = local.pendingQueue(c.session, message);
-          if (id === null) return Effect.fail(CoreError.invalid(t("core-misc.call.no_chat")));
+          const queued = this.#asFile(c.station, message, this.#agyTarget(c.station, null, c.session));
+          const id = local.pendingQueue(c.session, queued);
+          if (id === null) {
+            if (typeof queued.inlineUpload === "string") inner.composers.release([{ id: queued.inlineUpload }]);
+            return Effect.fail(CoreError.invalid(t("core-misc.call.no_chat")));
+          }
           const trace = inner.sendTrace.start(c.station, { session: c.session, onEnd: () => { this.#pendingTraces.delete(id); } });
           if (trace !== null) this.#pendingTraces.set(id, { trace, queueKey: `p:${c.session}` });
           if (failed) this.makeChat(c.session);
@@ -472,7 +545,8 @@ export class ViewCalls {
         if (c.session.startsWith(PENDING_PREFIX)) return Effect.fail(CoreError.invalid(t("core-misc.call.no_chat")));
         const bound = local.firstWaits(c.station, c.session) ? null : views.boundThread(c.station, c.session);
         if (bound !== null) return send(c.station, bound, message, ctx, c.session);
-        const [id, ask] = local.firstQueue(c.station, c.session, message);
+        const queued = this.#asFile(c.station, message, this.#agyTarget(c.station, null, c.session));
+        const [id, ask] = local.firstQueue(c.station, c.session, queued);
         const trace = inner.sendTrace.start(c.station, { session: c.session, onEnd: () => { this.#pendingTraces.delete(id); } });
         if (trace !== null) this.#pendingTraces.set(id, { trace, queueKey: `f:${c.station}\u0000${c.session}` });
         if (ask) this.makeFirst(c.station, c.session);

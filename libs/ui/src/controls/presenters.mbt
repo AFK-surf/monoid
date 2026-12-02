@@ -657,11 +657,21 @@ pub fn menu(
 }
 
 ///|
-/// A link's menu (`href`), opened by `from`: open it (a web address's), copy it, each going on with `open` or `copy`.
-/// Its words the screen's: touch's the phone's, keyboard and mouse's its context menu's.
-pub fn link_menu(href : String, from~ : Beside, open : () -> Unit, copy : () -> Unit) -> Unit {
+/// A link's menu (`href`), opened by `from`: optional leading actions `before` (e.g. open chat or service in-app, open
+/// in new window), followed by open in browser (for http/https addresses) and copy link. Its labels follow the native
+/// input mode (touch vs keyboard-and-mouse).
+pub fn link_menu_items(
+  href : String,
+  from~ : Beside,
+  before? : Array[MenuItem?] = [],
+  open : () -> Unit,
+  copy : () -> Unit,
+) -> Unit {
   let touch = native_input() is Finger
   let items : Array[MenuItem?] = []
+  for it in before {
+    items.push(it)
+  }
   if href.has_prefix("https://") || href.has_prefix("http://") {
     items.push(
       Some(menu_item_of(t(if touch { "common.link.open" } else { "desktop.contextMenu.openLink" }), open, icon="external")),
@@ -669,6 +679,13 @@ pub fn link_menu(href : String, from~ : Beside, open : () -> Unit, copy : () -> 
   }
   items.push(Some(menu_item_of(t(if touch { "common.link.copy" } else { "desktop.contextMenu.copyLink" }), copy, icon="copy")))
   menu(items, from~)
+}
+
+///|
+/// A link's menu (`href`), opened by `from`: open it (a web address's), copy it, each going on with `open` or `copy`.
+/// Its words the screen's: touch's the phone's, keyboard and mouse's its context menu's.
+pub fn link_menu(href : String, from~ : Beside, open : () -> Unit, copy : () -> Unit) -> Unit {
+  link_menu_items(href, from~, open, copy)
 }
 
 ///|

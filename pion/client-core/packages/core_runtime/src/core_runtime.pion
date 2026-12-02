@@ -97,23 +97,7 @@ pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
 
 fn handle_runtime_subscribe(_sess : RuntimeSession, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let tname = topic.name
-  let val_opt : Option[base_codec::Json] = if tname == "newChat" {
-    Some(build_new_chat_view())
-  } else if tname == "adbShare" {
-    Some(base_codec::json_obj([
-      ("sharing", base_codec::json_bool(false)),
-      ("phase", base_codec::json_str("off")),
-      ("tunnels", base_codec::json_int(0)),
-      ("on", base_codec::json_bool(false)),
-      ("grants", base_codec::json_arr([])),
-      ("wanted", base_codec::json_arr([])),
-      ("known", base_codec::json_bool(true)),
-      ("lends", base_codec::json_arr([])),
-      ("screens", base_codec::json_arr([])),
-      ("personal", base_codec::json_arr([])),
-      ("toConfirm", base_codec::json_int(0)),
-    ]))
-  } else if tname == "releases" {
+  let val_opt : Option[base_codec::Json] = if tname == "releases" {
     Some(base_codec::json_obj([("told", base_codec::json_int(0))]))
   } else if tname == "decisions" {
     Some(base_codec::json_obj([("items", base_codec::json_arr([]))]))

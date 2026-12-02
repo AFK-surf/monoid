@@ -10,14 +10,29 @@
 let doc_at : @sf.LiveMap[String, Int] = @sf.LiveMap::new()
 
 ///|
+/// The memory page to open editing (its key, memory_doc's), as 添加全局记忆 opens it: taken once it opens so.
+// kept across runs: emptied by memory_doc_reset (sfpages' reset)
+let memory_edit_on_open : Ref[String?] = Ref(None)
+
+///|
+/// Each memory page's edit (its key, memory_doc's), taken up again by the page made anew in its place while it is being
+/// edited (the window become another screen, the page laid out in another frame): what was written and not saved kept.
+// kept across runs: emptied by memory_doc_reset (sfpages' reset)
+let doc_edits : Map[String, MemoryEdit] = Map([])
+
+///|
 fn memory_doc_reset() -> Unit {
   doc_at.clear()
+  memory_edit_on_open.val = None
+  doc_edits.clear()
 }
 
 ///|
 /// The page (MemoryDoc) made once as nodes in node `v`, laid out by the `width` its frame gives it: `skill` "" the
 /// global memory, `at` the part first shown; while the memory is read the first time, the page of a made-up one in its
-/// bones; all of it as the core says it now.
+/// bones; all of it as the core says it now. A member who may write edits the file in view as it is (編輯 at its
+/// head: its whole Markdown, front matter and all), sent with the hash of what was read so a change made meanwhile
+/// (an agent's, another station's) is shown, never written over unasked (`memory.put`, share/memory.ts `edit`).
 pub fn memory_doc_node(
   v : @view.View,
   core : Core,
@@ -29,30 +44,107 @@ pub fn memory_doc_node(
   frame~ : () -> PageFrame,
   said? : (@sf.PageSaid) -> Unit,
   width? : () -> Double,
+  bar_actions? : ((@view.View) -> Unit, (@sf.Look) -> Double) -> Unit,
 ) -> Unit {
-  ignore(here)
   let read = fn() { memory_of(core, address) }
   let title = if skill == "" { @sf.t("web-main.memory.global") } else { skill }
-  @sf.page_node(v, fn() { title }, on_back~, frame~, said?, width?, fn() { ["doc"] }, fn(b, _) {
-    b.pick(fn() { read().value is None }, fn(p, reading) {
-      if reading {
-        @sf.waiting_node(
-          p,
-          fn(s) { doc_body_node(s, "sample", skill, at, fn() { Some(doc_sample(skill)) }) },
-          error=fn() {
-            let e = read().error
-            if e == "" {
-              ""
-            } else {
-              @sf.t("web-main.memory.failed", args=[("error", e)])
-            }
-          },
-        )
-      } else {
-        doc_body_node(p, address, skill, at, fn() { read().value })
-      }
-    })
+  let key = "memory-doc/" + address + "/" + skill
+  // (what in view a person may edit: its path and what it says now; None where it is not theirs to write here)
+  let target = fn() { memory_edit_target(read().value, key, skill, at) }
+  let writable = fn() { memory_writable(core, here, address) }
+  let edit = match doc_edits.get(key) {
+    Some(e) if e.editing.untracked() => e
+    _ => {
+      let e = MemoryEdit::new()
+      doc_edits[key] = e
+      e
+    }
+  }
+  // (the file being edited, by its path: a page added or gone beside it moves where it is among them)
+  let edited = fn() { memory_edit_by_path(read().value, edit.path.get()) }
+  edit.watch(v, edited)
+  let leave = fn(after : () -> Unit) {
+    if edit.dirty() {
+      @sf.confirm(
+        @sf.t("web-main.memory.edit.discardTitle"),
+        @sf.t("web-main.memory.edit.discardWords"),
+        @sf.t("web-main.memory.edit.discard"),
+        fn() {
+          edit.stop()
+          after()
+        },
+        danger=true,
+      )
+    } else {
+      edit.stop()
+      after()
+    }
+  }
+  // (back, whoever asks it, the system's and the shell's too, asks first while there are changes not saved)
+  let holding = fn() { edit.editing.get() && edit.changed.get() }
+  @sfbase.hold_back(v, holding, fn(go) {
+    guard edit.dirty() else { return false }
+    leave(go)
+    true
   })
+  // (and the stack's own back and its edge's swipe while it holds it, the system's: asked here first)
+  v.show(holding, fn(b) { b.takes_back(fn() { leave(on_back) }) |> ignore })
+  let editable = fn() { !edit.editing.get() && read().value is Some(_) && target() is Some(_) && writable() }
+  let start = fn() {
+    match @signals.untracked(target) {
+      Some(t) => edit.start(t)
+      None => ()
+    }
+  }
+  // (opened to be written, as 添加全局记忆 opens it: editing as soon as it may be)
+  v.reacts(editable, fn(can) {
+    if can && memory_edit_on_open.val == Some(key) {
+      memory_edit_on_open.val = None
+      start()
+    }
+  })
+  let actions = fn(a : @view.View) {
+    a.show(editable, fn(s) { @sf.head_actions_node(s, [("edit", fn() { @sf.t("common.edit") }, start)]) })
+  }
+  // (where the frame's bar names the page, 编辑 is in the bar: the tape's)
+  match bar_actions {
+    Some(f) => f(actions, fn(_) { @sf.button_height() })
+    None => ()
+  }
+  @sf.page_node(
+    v,
+    fn() { title },
+    on_back~,
+    frame~,
+    said?,
+    width?,
+    actions~,
+    fn() { if edit.editing.get() { ["edit"] } else { ["doc"] } },
+    fn(b, block) {
+      if block == "edit" {
+        memory_edit_node(b, core, address, edit, edited, title, fn() { leave(fn() {  }) })
+        return
+      }
+      b.pick(fn() { read().value is None }, fn(p, reading) {
+        if reading {
+          @sf.waiting_node(
+            p,
+            fn(s) { doc_body_node(s, "sample", skill, at, fn() { Some(doc_sample(skill)) }) },
+            error=fn() {
+              let e = read().error
+              if e == "" {
+                ""
+              } else {
+                @sf.t("web-main.memory.failed", args=[("error", e)])
+              }
+            },
+          )
+        } else {
+          doc_body_node(p, address, skill, at, fn() { read().value })
+        }
+      })
+    },
+  )
 }
 
 ///|
@@ -91,11 +183,7 @@ fn doc_body_node(
         items(kv(), "pages").map(fn(x) { (text(Some(x), "label"), text(Some(x), "size"), text(Some(x), "text")) })
       }
     }
-    let shown_at = fn() {
-      let n = pages().length()
-      let picked = doc_at.get(key).unwrap_or(at)
-      if n == 0 { 0 } else if picked >= n { n - 1 } else if picked < 0 { 0 } else { picked }
-    }
+    let shown_at = fn() { doc_shown_at(key, at, pages().length()) }
     p.box(fn(l) {
       @sf.style_node(l, fn() { md_doc })
       l.box(fn(h) {
@@ -196,6 +284,13 @@ fn doc_skill_card_node(
     @sf.words_node(w, fn() { text(kv(), "whenText") }, fn() { md_when }) |> ignore
   })
   |> ignore
+}
+
+///|
+/// Which of a document's `n` pages is in view: the one picked by its chips (`key`, memory_doc's), else `at`, within them.
+fn doc_shown_at(key : String, at : Int, n : Int) -> Int {
+  let picked = doc_at.get(key).unwrap_or(at)
+  if n == 0 { 0 } else if picked >= n { n - 1 } else if picked < 0 { 0 } else { picked }
 }
 
 ///|

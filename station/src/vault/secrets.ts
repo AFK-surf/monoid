@@ -29,7 +29,7 @@ import { ensureConversationChat } from "../sessions/lifecycle.ts";
 import { PLATFORM_STARTER_UNKNOWN, isPlatformName, starterOf } from "../sessions/starter.ts";
 import { hold } from "../updates/holds.ts";
 import { stateOf } from "../browser/signins.ts";
-import { ABOUT_MOST, type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type Grant, type Item, type Kind, type Listing, type Mode, type Request, type Save, type Scope, type Sealed, type Vault, SCOPES, TAG, allows, certOk, listingOk, saveContext, seal, signedOk, signerOf } from "./crypto.ts";
+import { ABOUT_MOST, type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type Grant, type Item, type Kind, type Listing, type Mode, type Request, type Save, type Scope, type Sealed, type Vault, SCOPES, TAG, allows, certOk, certOwners, listingOk, saveContext, seal, signedOk, signersOf } from "./crypto.ts";
 import { type Carried, type Held, Keeper, accountOf, hostAllowed, valueOf } from "./keeper.ts";
 import { FILE_MOST, KINDS, MODES, PLAIN, type PlainItem, type PlainStore, plainOk } from "./plain.ts";
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
@@ -235,6 +235,14 @@ export type CrossUse = {
 /// What a station from before a method answers it with: as a method it does not know, or as one of its remote tasks.
 const FROM_BEFORE = /unknown method|task key are required|unknown task/;
 
+/// Whether an encrypted `Held` grant carries complete approver attribution (`sub`, `device`, `signKey`).
+function hasValidSigner(h: Held): boolean {
+  return h.signer !== undefined
+    && typeof h.signer.sub === "string" && h.signer.sub !== ""
+    && typeof h.signer.device === "string" && h.signer.device !== ""
+    && typeof h.signer.signKey === "string" && h.signer.signKey !== "";
+}
+
 export class Secrets {
   readonly keeper: Keeper;
   readonly proxy: Proxy;
@@ -278,7 +286,7 @@ export class Secrets {
   readonly #carriedSaves = new Set<string>();
   #carriedSavesWaiting = false;
   /// Certificate writes can succeed even if a competing request write delays reboxing. Retry while the fields live here.
-  readonly #reboxPending = new Map<string, { ws: string; device: string; delay: number }>();
+  readonly #reboxPending = new Map<string, { ws: string; device: string; signer: string; delay: number }>();
   #reboxFibers: Fibers | null = null;
   #reboxScheduled = false;
   /// Commands sent to other stations, by the id they say how they ended under (`vault.done`).
@@ -326,7 +334,18 @@ export class Secrets {
             .run(h.request.ws, h.request.id, h.request.session, JSON.stringify({ request: h.request, grant, uses: h.uses, ...(h.until === undefined ? {} : { until: h.until }) }));
         },
         current: (h) => {
-          if (h.request.vault !== PLAIN) return null;
+          if (h.request.vault !== PLAIN) {
+            if (!hasValidSigner(h)) return false;
+            const lock = d.lock(h.request.ws);
+            if (lock === null || !lock.members.has(h.signer!.sub)) return false;
+            const active = signersOf(lock, h.signer!.signKey).some((s) => s.sub === h.signer!.sub && s.device === h.signer!.device);
+            if (!active) return false;
+            if (h.request.cross === undefined) {
+              const v = d.vaults.vault(h.request.ws, h.request.vault);
+              if (v === null || v.deleted || !v.members.includes(h.signer!.sub)) return false;
+            }
+            return null;
+          }
           const row = d.db.prepare("SELECT body FROM vault_grants WHERE ws = ? AND id = ?").get(h.request.ws, h.request.id) as { body: string } | undefined;
           if (row === undefined) return false;
           const stored = JSON.parse(row.body) as { request: Request; grant: Omit<Grant, "secret">; uses: number; until?: number };
@@ -631,9 +650,47 @@ export class Secrets {
     }) };
   }
 
+  /// Recover approver attribution for a legacy encrypted grant carried from a pre-Wave-6C-1 station process.
+  /// Succeeds only when `grant` matches `request`, verifies cryptographically under `TAG.grant`, and resolves to a
+  /// single active authorized `(sub, device)` in the current lock/vault; revoked, forged, or ambiguous signers fail closed.
+  #recoverLegacySigner(h: Held): Held["signer"] | null {
+    const g = h.grant as Grant | null | undefined;
+    if (g === null || g === undefined || typeof g !== "object" || g.v !== 1) return null;
+    if (g.ws !== h.request.ws || g.request !== h.request.id || g.vault !== h.request.vault || g.item !== h.request.item || g.mode !== h.request.mode) return null;
+    if (h.request.cross !== undefined ? g.sourceWs !== h.request.cross.workspace : g.sourceWs !== undefined) return null;
+    const signKey = typeof g.sig?.key === "string" ? g.sig.key : "";
+    if (signKey === "" || !signedOk(g, TAG.grant)) return null;
+    const lock = this.#d.lock(h.request.ws);
+    if (lock === null) return null;
+    let matches = signersOf(lock, signKey).filter((s) => lock.members.has(s.sub));
+    if (h.request.cross === undefined) {
+      const v = this.#d.vaults.vault(h.request.ws, h.request.vault);
+      if (v === null || v.deleted) return null;
+      matches = matches.filter((s) => v.members.includes(s.sub));
+    } else {
+      const owner = typeof h.request.owner === "string" ? h.request.owner.toLowerCase() : "";
+      if (owner === "") return null;
+      matches = matches.filter((s) => lock.members.get(s.sub)?.email?.toLowerCase() === owner);
+    }
+    if (matches.length !== 1) return null;
+    return { sub: matches[0]!.sub, device: matches[0]!.device, signKey };
+  }
+
   /// What the process before this one held (`carried`), held here too.
+  /// Rolling upgrade: legacy encrypted leases carried without `signer` attribution recover their signer when `grant.sig`
+  /// verifies cryptographically to a single active authorized `(sub, device)` in the live lock/vault; unverified,
+  /// revoked, or ambiguous colliding-key leases still drop fail-closed.
   carry(c: SecretsCarried) {
-    this.keeper.carry(c.keeper);
+    const held: Held[] = [];
+    for (const h of c.keeper?.held ?? []) {
+      if (h.request.vault === PLAIN || hasValidSigner(h)) {
+        held.push(h);
+      } else {
+        const signer = this.#recoverLegacySigner(h);
+        if (signer !== null) held.push({ ...h, signer });
+      }
+    }
+    this.keeper.carry({ boxes: c.keeper?.boxes ?? [], held });
     for (const [id, fields, scopes] of c.unsaved ?? []) {
       if (this.#unsaved.has(id)) continue;
       this.#unsaved.set(id, fields);
@@ -1793,8 +1850,8 @@ export class Secrets {
     if (k.request.status !== "pending") return `the request is ${k.request.status}`;
     if (!Array.isArray(a.items) || a.items.length < 1 || a.items.length > 500) return "items must contain 1 to 500 cross-workspace listings";
     if (!Number.isSafeInteger(a.at)) return "at is unix seconds";
-    const by = typeof a.sig?.key === "string" ? signerOf(lock, a.sig.key) : null;
-    if (by === null || by.sub !== sub || lock.members.get(sub)?.email?.toLowerCase() !== k.request.owner) {
+    const by = typeof a.sig?.key === "string" ? signersOf(lock, a.sig.key) : [];
+    if (!by.some((s) => s.sub === sub) || lock.members.get(sub)?.email?.toLowerCase() !== k.request.owner) {
       return "only the owner's device in the lock may answer a browse request";
     }
     if (!signedOk(a, TAG.browse)) return "the browse answer's signature is invalid";
@@ -1862,11 +1919,10 @@ export class Secrets {
 
   /// `sub`'s devices set up for the vault: their box certificates, checked against the lock.
   #certsOf(lock: LockState, sub: string): BoxCert[] {
-    // Keep the store's device order, but read certificates only for this person's lock devices.
-    return [...devicesFor(lock, sub)].sort().flatMap((id) => {
-      const cert = this.#d.vaults.box(lock.ws, id);
-      return cert !== null && certOk(lock, cert) === null && lock.devices.get(cert.device)?.sub === sub ? [cert] : [];
-    });
+    // Keep the store's device order, reading all signer slots for this person's lock devices so colliding device IDs
+    // belonging to other members never hide `sub`'s certificate.
+    const ids = [...devicesFor(lock, sub)].sort();
+    return this.#d.vaults.boxesFor(lock.ws, ids).filter((cert) => certOwners(lock, cert).includes(sub));
   }
 
   /// The vault a secret kept for `sub` is meant for: one of theirs keyed to a device of theirs, their own first; empty
@@ -2147,20 +2203,21 @@ export class Secrets {
   /// A device's box key published (PUT vault/boxes, checked): the secrets waiting to be kept for its person sealed to
   /// it too, so that they may approve them from it.
   boxed(lock: LockState, cert: BoxCert): boolean {
+    const signer = typeof cert.sig?.key === "string" ? cert.sig.key : "";
     try {
       const complete = this.#boxed(lock, cert);
-      if (!complete) this.#queueRebox(lock.ws, cert.device);
+      if (!complete) this.#queueRebox(lock.ws, cert.device, signer);
       return complete;
     } catch (error) {
-      this.#queueRebox(lock.ws, cert.device);
+      this.#queueRebox(lock.ws, cert.device, signer);
       throw error;
     }
   }
 
-  #queueRebox(ws: string, device: string) {
+  #queueRebox(ws: string, device: string, signer: string) {
     if (this.#restoreClosed) return;
-    const key = `${ws}\0${device}`;
-    if (!this.#reboxPending.has(key)) this.#reboxPending.set(key, { ws, device, delay: 250 });
+    const key = `${ws}\0${device}\0${signer}`;
+    if (!this.#reboxPending.has(key)) this.#reboxPending.set(key, { ws, device, signer, delay: 250 });
     this.#scheduleRebox(0);
   }
 
@@ -2177,28 +2234,36 @@ export class Secrets {
     const next = this.#reboxPending.entries().next().value;
     if (next === undefined) return;
     const [key, pending] = next;
-    const { ws, device } = pending;
+    const { ws, device, signer } = pending;
     this.#reboxPending.delete(key);
     let retry = false, delay = pending.delay;
     try {
       const lock = this.#d.lock(ws);
       if (lock === null) { retry = true; delay = Math.max(delay, 5_000); }
       else {
-        const cert = this.#d.vaults.box(ws, device);
+        const cert = this.#d.vaults.box(ws, device, signer);
         if (cert !== null && cert.ws === ws && cert.device === device && certOk(lock, cert) === null) retry = !this.#boxed(lock, cert);
       }
     } catch (error) {
       retry = true;
       log.warn("vault", "a certificate could not rebox its pending saves", { error: (error as Error).message });
     }
-    if (retry && !this.#reboxPending.has(key)) this.#reboxPending.set(key, { ws, device, delay: Math.min(delay * 2, 30_000) });
+    if (retry && !this.#reboxPending.has(key)) this.#reboxPending.set(key, { ws, device, signer, delay: Math.min(delay * 2, 30_000) });
     this.#scheduleRebox(retry ? delay : 0);
   }
 
   #boxed(lock: LockState, cert: BoxCert): boolean {
-    const sub = lock.devices.get(cert.device)?.sub;
-    const email = sub === undefined ? undefined : lock.members.get(sub)?.email.toLowerCase();
-    if (sub === undefined || email === undefined) return true;
+    const owners = certOwners(lock, cert);
+    let allComplete = true;
+    for (const sub of owners) {
+      if (!this.#boxedForSub(lock, cert, sub)) allComplete = false;
+    }
+    return allComplete;
+  }
+
+  #boxedForSub(lock: LockState, cert: BoxCert, sub: string): boolean {
+    const email = lock.members.get(sub)?.email.toLowerCase();
+    if (email === undefined) return true;
     // A handover from an older station may contain a save not written yet. Recheck those known ids in this workspace;
     // reboxed has already scoped those it could find. New saves and handovers carry their own scope.
     if (this.#unscopedSaves.size > 0) {
@@ -2213,20 +2278,24 @@ export class Secrets {
     // Request ids are ASCII ULIDs: retain the old workspace scan's primary-key order for notifications.
     const requests = [...(this.#savesByOwner.get(lock.ws)?.get(email) ?? [])].sort();
     if (requests.length === 0) return true;
+    const signer = typeof cert.sig?.key === "string" ? cert.sig.key : "";
     const read = this.#d.db.prepare("SELECT body, thread, card_ts FROM vault_requests WHERE ws = ? AND id = ? AND status = 'pending'");
     const write = this.#d.db.prepare(`UPDATE vault_requests SET body = ?
       WHERE ws = ? AND id = ? AND status = 'pending' AND body = ? AND thread IS ? AND card_ts IS ?
-        AND EXISTS (SELECT 1 FROM vault_boxes WHERE ws = ? AND device = ? AND body = ?)`);
+        AND (
+          EXISTS (SELECT 1 FROM vault_box_signers WHERE ws = ? AND device = ? AND signer = ? AND body = ?)
+          OR EXISTS (SELECT 1 FROM vault_boxes WHERE ws = ? AND device = ? AND body = ?)
+        )`);
     let checked = JSON.stringify(cert), complete = true;
     for (const id of requests) {
       let settled = false;
       for (let attempt = 0; attempt < 3; attempt++) {
         // Another connection may have published a certificate after this callback was scheduled. Only trust that
         // replacement after checking it against the lock, and write a request only while both records are unchanged.
-        const held = this.#d.vaults.boxSnapshot(lock.ws, cert.device);
+        const held = this.#d.vaults.boxSnapshot(lock.ws, cert.device, signer);
         if (held === null) break;
         if (held.body !== checked) {
-          if (held.value === null || typeof held.value !== "object" || held.value.ws !== lock.ws || held.value.device !== cert.device || certOk(lock, held.value) !== null) break;
+          if (held.value === null || typeof held.value !== "object" || held.value.ws !== lock.ws || held.value.device !== cert.device || !certOwners(lock, held.value).includes(sub)) break;
           checked = held.body;
         }
         const posting = this.#postingSaves.get(id);
@@ -2235,7 +2304,7 @@ export class Secrets {
         if (row === undefined) { settled = true; break; }
         const k: Kept = { request: JSON.parse(row.body), thread: row.thread ?? null, cardTs: row.card_ts ?? null };
         if (!this.#sealSave(k.request, lock, held.value, sub, email)) { settled = true; break; }
-        if (write.run(JSON.stringify(k.request), lock.ws, id, row.body, k.thread, k.cardTs, lock.ws, cert.device, held.body).changes === 0) continue;
+        if (write.run(JSON.stringify(k.request), lock.ws, id, row.body, k.thread, k.cardTs, lock.ws, cert.device, signer, held.body, lock.ws, cert.device, held.body).changes === 0) continue;
         this.#trackSaved(k);
         this.#told(k.request);
         settled = true;
@@ -2263,7 +2332,7 @@ export class Secrets {
     if (item === null || item.deleted || item.listing?.name !== k.request.save.name) return "the item is not in that vault here: bring its copy first";
     // Keeping it lets the chat that asked use it (its app's grant, sealed to this request's box): kept all the same if
     // that grant does not hold.
-    const prepared = d.grant === undefined ? "none sent" : this.keeper.prepareAccept(lock, vault, item, { ...k.request, vault: vault.id }, d.grant as Grant);
+    const prepared = d.grant === undefined ? "none sent" : this.keeper.prepareAccept(lock, vault, item, { ...k.request, vault: vault.id }, d.grant as Grant, sub);
     let why: string | null = null;
     try {
       const settled = this.#settle(k.request, "granted", undefined, vault.id, (current) => {
@@ -2565,7 +2634,7 @@ export class Secrets {
     if (!vault.members.includes(sub)) return "only the vault's members decide its requests";
     const expired = this.#expireIfEnded(k.request);
     if (expired !== null) return expired;
-    const prepared = this.keeper.prepareAccept(lock, vault, item, k.request, grant);
+    const prepared = this.keeper.prepareAccept(lock, vault, item, k.request, grant, sub);
     if (typeof prepared === "string") return prepared;
     try {
       const settled = this.#settle(k.request, "granted", grant.scope, undefined, () => {
@@ -2624,7 +2693,7 @@ export class Secrets {
     const k = typeof d?.request === "string" ? this.#kept(lock.ws, d.request) : null;
     if (k === null) return "no such request";
     if (d.v !== 1 || d.ws !== lock.ws) return "a refusal is {v: 1, ws, request, at, sig} of this workspace";
-    const by = typeof d.sig?.key === "string" ? signerOf(lock, d.sig.key) : null;
+    const by = typeof d.sig?.key === "string" ? signersOf(lock, d.sig.key) : [];
     const ownerOnly = Boolean(k.request.save) || k.request.browse !== undefined || k.request.cross !== undefined;
     const reqOwner = typeof k.request.owner === "string" ? k.request.owner.toLowerCase() : "";
     const callerEmail = (email ?? lock.members.get(sub)?.email)?.toLowerCase() ?? "";
@@ -2633,15 +2702,15 @@ export class Secrets {
       // any of their signed-in app devices, even before this device joins their personal lock. Refusing never reads
       // or writes secrets or alters locks; the refusal signature is still verified and may never use another member's key.
       if (reqOwner === "" || callerEmail !== reqOwner) return "only the person it is kept for decides it";
-      if (by !== null && by.sub !== sub) return "a refusal is signed by one of their devices in the lock";
+      if (by.length > 0 && !by.some((s) => s.sub === sub)) return "a refusal is signed by one of their devices in the lock";
     } else if (ownerOnly) {
       // Security mode on: its owner's to turn down, from one of their devices in the lock.
       if (reqOwner === "" || lock.members.get(sub)?.email.toLowerCase() !== reqOwner) return "only the person it is kept for decides it";
-      if (by === null || by.sub !== sub) return "a refusal is signed by one of their devices in the lock";
+      if (!by.some((s) => s.sub === sub)) return "a refusal is signed by one of their devices in the lock";
     } else {
       const vault = this.#d.vaults.vault(lock.ws, k.request.vault);
       if (vault === null || !vault.members.includes(sub)) return "only the vault's members decide its requests";
-      if (by !== null ? !vault.members.includes(by.sub) : lock.genesis !== "") {
+      if (by.length > 0 ? !by.some((s) => vault.members.includes(s.sub)) : lock.genesis !== "") {
         return "a refusal is signed by a vault member's device in the lock";
       }
     }

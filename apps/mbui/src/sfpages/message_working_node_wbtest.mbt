@@ -242,3 +242,24 @@ test "an agent at work's picture inside its ring has no neutral disc of its own,
   t.run_for(@ui.move_most_ms)
   assert_eq(neutral_discs(t).length(), 1)
 }
+
+///|
+test "an agent paused at its account concurrency cap shows its queued status instead of busy live activity" {
+  let queued : Json = {
+    "session": {
+      "key": "s-c1",
+      "runtime": "claude",
+      "maker": { "id": "anthropic", "name": "Anthropic" },
+      "agentText": "Claude",
+      "statusText": "排队中",
+      "lastTurn": { "id": "t-cap", "kind": "input", "detail": "other: session_cap" },
+    },
+    "status": "queued",
+  }
+  let view = work_view([queued])
+  let t = work_new(760.0, work_src(@signals.signal(Some(work_live("处理中", key="busy"))), []), fn() { view })
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("排队中") is Some(_), msg="expected queued status text on cap-paused activity row")
+  assert_true(t.find("处理中") is None, msg="cap-paused activity row must not show busy fallback text")
+  assert_eq(t.audit(), [])
+}

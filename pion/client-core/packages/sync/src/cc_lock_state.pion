@@ -180,6 +180,11 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
   let root : String = match base_codec::json_get(doc, "head") {
     Some(base_codec::Json::Null) => {
       // Valid TS unlocked workspace record: `{"head": null, "entries": [], "seen": [...]}` (`views/lock.ts:1249`).
+      // (none held, as written: the next lock held is a move of the authorization, never a first read of one)
+      if self.lock_digest_by_ws.get(target_ws).is_none() {
+        self.lock_digest_by_ws.set(target_ws, LOCK_NONE_DIGEST)
+        self.lock_sec_digest_by_ws.set(target_ws, LOCK_NONE_DIGEST)
+      }
       match base_codec::json_get(doc, "entries") {
         None => {
           slot.lock_seen = base_codec::json_get(doc, "seen")
@@ -264,16 +269,14 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
       slot.lock_kept_entries = v.chain.entries
       slot.lock_kept_aside = kept_aside
       // Seed canonical lock digests from SQLite at startup without bumping `authGen` / `vaultGen`.
-      let (full_dig, sec_dig) = canonical_lock_digest(v.state)
+      let now_secs = self.rt.now().to_double() / 1000.0
+      let made = self.moved_made_of(target_ws, v.chain.entries, now_secs)
+      let eff_opt = made.eff
+      slot.lock_effective = eff_opt
+      self.moved_install(target_ws, made)
+      let (full_dig, sec_dig) = canonical_lock_digest(lock_auth_state(v.state, eff_opt))
       self.lock_digest_by_ws.set(target_ws, full_dig)
       self.lock_sec_digest_by_ws.set(target_ws, sec_dig)
-      let now_secs = self.rt.now().to_double() / 1000.0
-      match views::effective_state(target_ws, v.chain.entries, [], [], now_secs, native_lock_crypto()) {
-        Ok(eff) => {
-          slot.lock_effective = Some(eff)
-        }
-        Err(_) => ()
-      }
       Ok(slot)
     }
     Err(why) => {
@@ -523,6 +526,7 @@ fn ClientCore::load_person_lock_json_inner(
       Some(validated) => {
         self.person_lock_entries = validated
         self.person_lock_aside = []
+        self.refresh_all_moved_effective()
         self.wake_paused_stations_on_lock_change("")
         return (true, true)
       }
@@ -655,6 +659,7 @@ fn ClientCore::load_person_lock_json_inner(
     return (true, false)
   }
   self.person_lock_entries = next_active
+  self.refresh_all_moved_effective()
   self.wake_paused_stations_on_lock_change("")
   (true, true)
 }

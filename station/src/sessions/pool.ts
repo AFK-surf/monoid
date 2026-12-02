@@ -160,12 +160,12 @@ export function canReturnToPaid(quota: Json | null | undefined, now?: number): b
 }
 
 /// Whether a subscription quota reports usable overage credits beyond its included windows (e.g. ChatGPT / Codex credits,
-/// excluding Copilot's `remaining / entitlement` included-request counter).
+/// or a Copilot account's additional budget, but not Copilot's `remaining / entitlement` included-request counter).
 export function overageCredits(quota: Json | null | undefined): boolean {
   if (quota?.state !== "ok") return false;
   const c = quota?.credits;
   if (c === null || typeof c !== "object" || c.hasCredits !== true) return false;
-  if (c.unlimited === true) return true;
+  if (c.unlimited === true || c.overage === true) return true;
   if (typeof c.balance !== "string" || c.balance.includes("/")) return false;
   const cleaned = c.balance.trim().replace(/^\$/, "");
   if (cleaned === "") return false;

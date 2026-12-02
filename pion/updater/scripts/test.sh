@@ -1,0 +1,500 @@
+#!/usr/bin/env bash
+# Full deterministic verification suite for `pion/updater`:
+# 1. `pionc fmt --check` + `pionc check --json` + `pionc test --json` (updater_core + updater_cli)
+# 2. C11/ObjC OS shim strict `-Wall -Wextra -Werror` unit & OS-primitive tests (`updater_sys_test.c`)
+# 3. Real native binary build (`stillfail-updater`)
+# 4. E2E fault-injection tests against the real `stillfail-updater` binary (4a–4k):
+#    - 4a: Atomic swap happy path (apply-mac + env nonce + ppid default + backup cleanup + lkg.json)
+#    - 4b: Atomic swap immediate crash -> fast zombie-reap detection + rollback + quarantine + relaunch old
+#    - 4c: Real TS `release-sign.ts` (desktop + station) -> `verify-manifest` -> `stage` -> `launch-slot` -> `commit-health` + GC
+#    - 4d: Immutable slot crash (fast reap) + hung trial child termination -> rollback + quarantine
+#    - 4e: `recover` under unwritable target parent preserves backup & state, then recovers idempotently
+#    - 4f: `apply-mac` refuses in-flight `Trial` without destroying existing backup
+#    - 4g: Crash mid-`Swapping` after RENAME_SWAP before backup rename -> `recover` restores OLD without blacklisting candidate
+#    - 4h: Crash mid-`RollingBack` after rollback swap -> `recover` does NOT double-swap BAD back
+#    - 4i: `commit-health` rejects invalid/self PID and missing nonce during watched trial
+#    - 4j: Concurrent double `launch-slot` during active `Trial` does not clobber nonce or quarantine healthy build
+#    - 4k: Corrupt `state.json` falls back strictly to `lkg.json` (never boots unverified highest slot)
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+UPDATER_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+ROOT="$(cd "$UPDATER_DIR/../.." && pwd)"
+STATION_PION_DIR="$ROOT/pion/station"
+SYS_NATIVE="$UPDATER_DIR/packages/updater_sys/native"
+
+ENV_OUT="$(sh "$STATION_PION_DIR/scripts/ensure-pionc.sh" --print-env)" || exit $?
+eval "$ENV_OUT"
+
+echo "=== [1/4] pionc fmt / check / test ==="
+"$PIONC" fmt --check "$UPDATER_DIR"
+"$PIONC" check --json "$UPDATER_DIR"
+"$PIONC" test --json --package updater_core "$UPDATER_DIR"
+"$PIONC" test --json --package updater_cli "$UPDATER_DIR"
+
+echo "=== [2/4] C11/ObjC updater_sys_test (-Wall -Wextra -Werror) ==="
+work="$(mktemp -d "${TMPDIR:-/tmp}/pion-updater-test.XXXXXX")"
+cleanup() {
+  chmod -R u+rwx "$work" 2>/dev/null || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+if [ "$(uname -s)" = "Darwin" ]; then
+  cc -std=c11 -O2 -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys.c" -o "$work/updater_sys.o"
+  cc -std=c11 -O2 -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys_posix.c" -o "$work/updater_sys_posix.o"
+  cc -O2 -fobjc-arc -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys_mac.m" -o "$work/updater_sys_mac.o"
+  cc -std=c11 -O2 -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys_test.c" -o "$work/updater_sys_test.o"
+  cc -O2 -o "$work/updater_sys_test" "$work/updater_sys.o" "$work/updater_sys_posix.o" "$work/updater_sys_mac.o" "$work/updater_sys_test.o" -framework AppKit -framework Foundation -framework Security -lobjc
+else
+  cc -std=c11 -O2 -Wall -Wextra -Werror -o "$work/updater_sys_test" \
+    "$SYS_NATIVE/updater_sys.c" "$SYS_NATIVE/updater_sys_posix.c" "$SYS_NATIVE/updater_sys_test.c" -lpthread
+fi
+"$work/updater_sys_test"
+
+echo "=== [3/4] Build native stillfail-updater binary ==="
+BIN="$work/stillfail-updater"
+UPDATER_HOST_CC=1 bash "$SCRIPT_DIR/build.sh" "" "$BIN"
+VER="$("$BIN" --version)"
+echo "built: $VER ($(wc -c < "$BIN" | tr -d ' ') bytes)"
+echo "$VER" | grep -q "stillfail-updater 0.1.0"
+
+echo "=== [4/4] E2E fault-injection tests against real stillfail-updater binary ==="
+
+# 4a. Atomic swap happy path: env STILLFAIL_UPDATER_NONCE + default ppid (no --pid / --nonce flags!)
+T1="$work/e2e-swap-ok"
+mkdir -p "$T1/target" "$T1/staged" "$T1/state"
+printf 'OLD-100' > "$T1/target/version.txt"
+printf 'NEW-101' > "$T1/staged/version.txt"
+cat > "$T1/fake-launch-ok.sh" <<EOF
+#!/bin/sh
+sdir="\$2"
+# Omit --pid and --nonce to verify ppid default and STILLFAIL_UPDATER_NONCE propagation
+"$BIN" commit-health --state-dir "\$sdir" --build 101
+sleep 1
+EOF
+chmod +x "$T1/fake-launch-ok.sh"
+"$BIN" apply-mac --target "$T1/target" --staged "$T1/staged" --state-dir "$T1/state" \
+  --build 101 --prev-build 100 --reopen 1 --health-timeout-ms 4000 \
+  --skip-mac-bundle-check 1 --launch-cmd "$T1/fake-launch-ok.sh"
+[ "$(cat "$T1/target/version.txt")" = "NEW-101" ]
+grep -q '"phase":"committed"' "$T1/state/state.json"
+grep -q '"build":101' "$T1/state/lkg.json"
+[ ! -d "$T1/state/backup/100/backup.app" ]
+echo "E2E 4a PASS: atomic swap + env nonce + ppid health commit + lkg.json + backup cleaned"
+
+# 4b. Atomic swap crash -> fast exit detection (no zombie hang) + rollback + quarantine + relaunch old
+T2="$work/e2e-swap-rollback"
+mkdir -p "$T2/target" "$T2/staged" "$T2/state"
+printf 'OLD-200' > "$T2/target/version.txt"
+printf 'BAD-201' > "$T2/staged/version.txt"
+cat > "$T2/fake-launch-crash.sh" <<EOF
+#!/bin/sh
+target="\$1"
+ver=\$(cat "\$target/version.txt")
+echo "\$ver" >> "$T2/launched.log"
+exit 1
+EOF
+chmod +x "$T2/fake-launch-crash.sh"
+t0=$(date +%s)
+if "$BIN" apply-mac --target "$T2/target" --staged "$T2/staged" --state-dir "$T2/state" \
+  --build 201 --prev-build 200 --reopen 1 --health-timeout-ms 6000 \
+  --skip-mac-bundle-check 1 --launch-cmd "$T2/fake-launch-crash.sh"; then
+  echo "FAIL: apply-mac should exit non-zero on rollback" >&2
+  exit 1
+fi
+t1=$(date +%s)
+[ $((t1 - t0)) -lt 4 ] || { echo "FAIL: apply-mac waited $((t1 - t0))s instead of reaping crashed child rapidly" >&2; exit 1; }
+[ "$(cat "$T2/target/version.txt")" = "OLD-200" ]
+grep -q '"currentBuild":200' "$T2/state/state.json"
+grep -q '"badBuilds":\[201\]' "$T2/state/state.json"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  grep -q 'OLD-200' "$T2/launched.log" 2>/dev/null && break
+  sleep 0.05
+done
+grep -q 'OLD-200' "$T2/launched.log"
+echo "E2E 4b PASS: crashed new build reaped fast, rolled back, quarantined 201, and relaunched OLD-200"
+
+# 4c. Full TS release-sign.ts -> verify-manifest (desktop + station) -> stage --slot-root -> launch-slot -> commit-health + GC
+# NOTE: releases/301 is NOT pre-created; `stage --slot-root` itself verifies the signed tar.gz and extracts it atomically!
+T3="$work/e2e-slot-ok"
+mkdir -p "$T3/releases/298" "$T3/releases/300" "$T3/src-301" "$T3/state" "$T3/dist"
+cat > "$T3/releases/300/app" <<EOF
+#!/bin/sh
+echo "boot-300" > "$T3/boot300.txt"
+EOF
+cat > "$T3/src-301/app" <<EOF
+#!/bin/sh
+"$BIN" commit-health --state-dir "$T3/state" --build 301
+echo "ran-301" > "$T3/ran.txt"
+while [ ! -f "$T3/done" ]; do sleep 0.05; done
+EOF
+chmod +x "$T3/releases/300/app" "$T3/src-301/app"
+if command -v node >/dev/null 2>&1 && [ -f "$ROOT/scripts/release-sign.ts" ]; then
+  PUB_KEY="$(env -u CI node "$ROOT/scripts/release-sign.ts" keygen "$T3/test-key.pem" | awk '{print $1}' | tr -d '\r\n')"
+  tar -czf "$T3/dist/stillfail-mbui-301-x64-linux.tar.gz" -C "$T3/src-301" app
+  env -u CI RELEASE_SIGNING_KEY="$(cat "$T3/test-key.pem")" node "$ROOT/scripts/release-sign.ts" file \
+    "$T3/dist/stillfail-mbui-301-x64-linux.tar.gz" \
+    --kind stillfail-desktop-linux --build 301 --expires 1999999999 --raw-archive
+  ART_SHA="$(node -e 'const c=require("crypto"),f=require("fs");console.log(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$T3/dist/stillfail-mbui-301-x64-linux.tar.gz")"
+  ART_SIZE="$(wc -c < "$T3/dist/stillfail-mbui-301-x64-linux.tar.gz" | tr -d ' ')"
+  SIG_JSON="$(tr -d '\r\n' < "$T3/dist/stillfail-mbui-301-x64-linux.tar.gz.sig")"
+  printf '{"versionCode":301,"versionName":"0.1.301","file":"linux/stillfail-mbui-301-x64-linux.tar.gz","sha256":"%s","size":%s,"signed":%s}\n' \
+    "$ART_SHA" "$ART_SIZE" "$SIG_JSON" > "$T3/latest.json"
+
+  # Verify station manifest interop too (release-sign.ts station -> verify-manifest --kind stillfail-station-release)
+  env -u CI RELEASE_SIGNING_KEY="$(cat "$T3/test-key.pem")" node "$ROOT/scripts/release-sign.ts" station \
+    "$T3/station.json" --build 301 --commit deadbeef1234 "linux-x64=$T3/dist/stillfail-mbui-301-x64-linux.tar.gz"
+  "$BIN" verify-manifest --manifest "$T3/station.json" --kind stillfail-station-release \
+    --platform linux-x64 --current-build 300 --keys "$PUB_KEY" | grep -q '"build":301'
+
+  # Full chain with ZERO hand-written state.json and ZERO pre-created releases/301!
+  "$BIN" launch-slot --root "$T3" --state-dir "$T3/state" --exe app --initial-build 300
+  [ ! -d "$T3/releases/301" ]
+  "$BIN" stage --manifest "$T3/latest.json" --kind stillfail-desktop-linux \
+    --state-dir "$T3/state" --artifact "$T3/dist/stillfail-mbui-301-x64-linux.tar.gz" \
+    --slot-root "$T3" --keys "$PUB_KEY" | grep -q '"build":301'
+  [ -d "$T3/releases/301" ]
+  [ -f "$T3/releases/301/.updater-slot-verified" ]
+else
+  cp -a "$T3/src-301" "$T3/releases/301"
+  printf '{"schemaVersion":1,"phase":"staged","currentBuild":300,"previousBuild":298,"pendingBuild":301,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","stagedSha256":"test","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' > "$T3/state/state.json"
+fi
+"$BIN" launch-slot --root "$T3" --state-dir "$T3/state" --exe app --health-timeout-ms 4000
+touch "$T3/done"
+grep -q '"phase":"committed"' "$T3/state/state.json"
+grep -q '"currentBuild":301' "$T3/state/state.json"
+grep -q '"build":301' "$T3/state/lkg.json"
+[ -d "$T3/releases/301" ]
+[ -d "$T3/releases/300" ]
+[ ! -d "$T3/releases/298" ]
+echo "E2E 4c PASS: TS release-sign.ts (desktop+station) -> verify-manifest -> stage --slot-root -> launch-slot -> commit-health + GC"
+
+# 4d. Immutable slots launcher: (1) immediate crash fast reap + rollback; (2) hung child terminated before rollback
+T4="$work/e2e-slot-rollback"
+mkdir -p "$T4/releases/400" "$T4/releases/401" "$T4/releases/402" "$T4/state"
+cat > "$T4/releases/400/app" <<EOF
+#!/bin/sh
+echo "fallback-400" >> "$T4/ran.txt"
+EOF
+cat > "$T4/releases/401/app" <<EOF
+#!/bin/sh
+exit 139
+EOF
+cat > "$T4/releases/402/app" <<EOF
+#!/bin/sh
+echo \$\$ > "$T4/hung.pid"
+sleep 30
+EOF
+chmod +x "$T4/releases/400/app" "$T4/releases/401/app" "$T4/releases/402/app"
+printf 'build=401\nsha256=test\n' > "$T4/releases/401/.updater-slot-verified"
+printf 'build=402\nsha256=test\n' > "$T4/releases/402/.updater-slot-verified"
+printf '{"schemaVersion":1,"phase":"staged","currentBuild":400,"previousBuild":0,"pendingBuild":401,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","stagedSha256":"test","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$T4/releases/401" > "$T4/state/state.json"
+t0=$(date +%s)
+"$BIN" launch-slot --root "$T4" --state-dir "$T4/state" --exe app --health-timeout-ms 6000
+t1=$(date +%s)
+[ $((t1 - t0)) -lt 4 ] || { echo "FAIL: launch-slot waited $((t1 - t0))s on zombie child" >&2; exit 1; }
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q 'fallback-400' "$T4/ran.txt" 2>/dev/null && break; sleep 0.05; done
+grep -q 'fallback-400' "$T4/ran.txt"
+grep -q '"currentBuild":400' "$T4/state/state.json"
+grep -q '"badBuilds":\[401\]' "$T4/state/state.json"
+
+# Now stage hung build 402 and verify launch-slot terminates hung process BEFORE rolling back!
+printf '{"schemaVersion":1,"phase":"staged","currentBuild":400,"previousBuild":0,"pendingBuild":402,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","stagedSha256":"test","backupPath":"","targetPath":"","badBuilds":[401],"lastError":"","updatedAt":2}\n' \
+  "$T4/releases/402" > "$T4/state/state.json"
+"$BIN" launch-slot --root "$T4" --state-dir "$T4/state" --exe app --health-timeout-ms 400
+HUNG_PID="$(cat "$T4/hung.pid")"
+if kill -0 "$HUNG_PID" 2>/dev/null; then
+  echo "FAIL: hung trial process $HUNG_PID was NOT terminated on rollback" >&2
+  kill -9 "$HUNG_PID" 2>/dev/null || true
+  exit 1
+fi
+grep -q '"badBuilds":\[401,402\]' "$T4/state/state.json"
+echo "E2E 4d PASS: crashing slot reaped fast & hung trial child killed before rollback"
+
+# 4e. (R1) recover with unwritable target parent MUST fail non-zero and preserve backup & state; then succeed idempotently
+T5="$work/e2e-recover-ro"
+mkdir -p "$T5/apps/target" "$T5/state/backup/500/backup.app"
+printf 'BAD-501' > "$T5/apps/target/version.txt"
+printf '501\n' > "$T5/apps/target/.updater-build"
+printf 'OLD-500' > "$T5/state/backup/500/backup.app/version.txt"
+printf '500\n' > "$T5/state/backup/500/backup.app/.updater-build"
+printf '{"schemaVersion":1,"phase":"rolling_back","currentBuild":500,"previousBuild":500,"pendingBuild":0,"trialBuild":501,"trialNonce":"","trialPid":0,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"%s","targetPath":"%s","badBuilds":[501],"lastError":"crashed","updatedAt":1}\n' \
+  "$T5/state/backup/500/backup.app" "$T5/apps/target" > "$T5/state/state.json"
+chmod 555 "$T5/apps"
+if "$BIN" recover --state-dir "$T5/state" 2>/dev/null; then
+  chmod 755 "$T5/apps"
+  echo "FAIL: recover should fail when target parent dir is read-only" >&2
+  exit 1
+fi
+chmod 755 "$T5/apps"
+[ -d "$T5/state/backup/500/backup.app" ]
+grep -q '"phase":"rolling_back"' "$T5/state/state.json"
+# Now writable -> recover restores OLD-500, and second recover is an idempotent no-op!
+"$BIN" recover --state-dir "$T5/state"
+[ "$(cat "$T5/apps/target/version.txt")" = "OLD-500" ]
+grep -q '"phase":"idle"' "$T5/state/state.json"
+"$BIN" recover --state-dir "$T5/state"
+[ "$(cat "$T5/apps/target/version.txt")" = "OLD-500" ]
+echo "E2E 4e PASS: recover preserves backup/state on unwritable target, then restores idempotently"
+
+# 4f. (R2) apply-mac during active Trial MUST refuse AND preserve existing backup untouched!
+T6="$work/e2e-inflight-refuse"
+mkdir -p "$T6/target" "$T6/staged" "$T6/state/backup/600/backup.app"
+printf 'CUR-601' > "$T6/target/version.txt"
+printf 'NEW-602' > "$T6/staged/version.txt"
+printf 'LKG-600' > "$T6/state/backup/600/backup.app/version.txt"
+printf '{"schemaVersion":1,"phase":"trial","currentBuild":600,"previousBuild":600,"pendingBuild":0,"trialBuild":601,"trialNonce":"abc","trialPid":0,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$T6/state/backup/600/backup.app" "$T6/target" > "$T6/state/state.json"
+if "$BIN" apply-mac --target "$T6/target" --staged "$T6/staged" --state-dir "$T6/state" \
+  --build 602 --prev-build 600 --reopen 0 --skip-mac-bundle-check 1 2>/dev/null; then
+  echo "FAIL: apply-mac should refuse while Trial is in flight" >&2
+  exit 1
+fi
+[ "$(cat "$T6/state/backup/600/backup.app/version.txt")" = "LKG-600" ]
+grep -q '"phase":"trial"' "$T6/state/state.json"
+echo "E2E 4f PASS: apply-mac rejects in-flight Trial without touching backup"
+
+# 4g. (R3) Crash mid-Swapping AFTER RENAME_SWAP before rename(staged, backup): target=NEW, staged=OLD, backup missing
+T7="$work/e2e-swapping-post-swap"
+mkdir -p "$T7/target" "$T7/staged" "$T7/state"
+printf 'NEW-701' > "$T7/target/version.txt"
+printf '701\n' > "$T7/target/.updater-build"
+printf 'OLD-700' > "$T7/staged/version.txt"
+printf '700\n' > "$T7/staged/.updater-build"
+printf '{"schemaVersion":1,"phase":"swapping","currentBuild":700,"previousBuild":700,"pendingBuild":701,"trialBuild":701,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$T7/staged" "$T7/state/backup/700/backup.app" "$T7/target" > "$T7/state/state.json"
+"$BIN" recover --state-dir "$T7/state"
+[ "$(cat "$T7/target/version.txt")" = "OLD-700" ]
+grep -q '"phase":"idle"' "$T7/state/state.json"
+grep -q '"currentBuild":700' "$T7/state/state.json"
+grep -q '"badBuilds":\[\]' "$T7/state/state.json"
+echo "E2E 4g PASS: post-swap/pre-rename Swapping crash recovered OLD-700 from staged without blacklisting 701"
+
+# 4h. Interrupted RollingBack AFTER rollback swap already restored OLD-750 to target -> recover must NOT double-swap!
+T8="$work/e2e-double-swap-guard"
+mkdir -p "$T8/target" "$T8/state/backup/750/backup.app"
+printf 'OLD-750' > "$T8/target/version.txt"
+printf '750\n' > "$T8/target/.updater-build"
+printf 'BAD-751' > "$T8/state/backup/750/backup.app/version.txt"
+printf '751\n' > "$T8/state/backup/750/backup.app/.updater-build"
+printf '{"schemaVersion":1,"phase":"rolling_back","currentBuild":750,"previousBuild":750,"pendingBuild":0,"trialBuild":751,"trialNonce":"","trialPid":0,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"%s","targetPath":"%s","badBuilds":[751],"lastError":"crashed","updatedAt":1}\n' \
+  "$T8/state/backup/750/backup.app" "$T8/target" > "$T8/state/state.json"
+"$BIN" recover --state-dir "$T8/state"
+[ "$(cat "$T8/target/version.txt")" = "OLD-750" ]
+[ ! -d "$T8/state/backup/750/backup.app" ]
+grep -q '"phase":"idle"' "$T8/state/state.json"
+echo "E2E 4h PASS: interrupted RollingBack after swap did not double-swap BAD back"
+
+# 4i. (R4 + Astra #5) commit-health rejects missing nonce during watched trial (trialPid > 0)
+T9="$work/e2e-commit-guard"
+mkdir -p "$T9/state"
+printf '{"schemaVersion":1,"phase":"trial","currentBuild":800,"previousBuild":800,"pendingBuild":0,"trialBuild":801,"trialNonce":"secret-nonce","trialPid":%s,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$$" > "$T9/state/state.json"
+if STILLFAIL_UPDATER_NONCE="" "$BIN" commit-health --state-dir "$T9/state" --build 801 2>/dev/null; then
+  echo "FAIL: commit-health should reject missing nonce during watched trial" >&2
+  exit 1
+fi
+STILLFAIL_UPDATER_NONCE="secret-nonce" "$BIN" commit-health --state-dir "$T9/state" --build 801
+grep -q '"phase":"committed"' "$T9/state/state.json"
+echo "E2E 4i PASS: commit-health enforces nonce during watched trial and accepts env nonce + ppid"
+
+# 4j. (R5) Concurrent double launch-slot during active Trial MUST NOT clobber nonce or quarantine healthy build!
+T10="$work/e2e-concurrent-slot"
+mkdir -p "$T10/releases/850" "$T10/releases/851" "$T10/state"
+cat > "$T10/releases/851/app" <<EOF
+#!/bin/sh
+sleep 0.3
+"$BIN" commit-health --state-dir "$T10/state" --build 851
+sleep 0.5
+EOF
+chmod +x "$T10/releases/851/app"
+printf 'build=851\nsha256=test\n' > "$T10/releases/851/.updater-slot-verified"
+printf '{"schemaVersion":1,"phase":"staged","currentBuild":850,"previousBuild":0,"pendingBuild":851,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","stagedSha256":"test","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$T10/releases/851" > "$T10/state/state.json"
+"$BIN" launch-slot --root "$T10" --state-dir "$T10/state" --exe app --health-timeout-ms 4000 &
+P1=$!
+sleep 0.08
+"$BIN" launch-slot --root "$T10" --state-dir "$T10/state" --exe app --health-timeout-ms 4000 &
+P2=$!
+wait "$P1"
+wait "$P2"
+grep -q '"phase":"committed"' "$T10/state/state.json"
+grep -q '"currentBuild":851' "$T10/state/state.json"
+grep -q '"badBuilds":\[\]' "$T10/state/state.json"
+echo "E2E 4j PASS: concurrent double launch-slot preserved active trial nonce and committed build 851"
+
+# 4k. (Astra #6) Corrupt state.json falls back strictly to lkg.json (never boots unverified highest slot 901)
+T11="$work/e2e-corrupt-state"
+mkdir -p "$T11/releases/900" "$T11/releases/901" "$T11/state"
+cat > "$T11/releases/900/app" <<EOF
+#!/bin/sh
+echo "booted-lkg-900" > "$T11/booted.txt"
+EOF
+cat > "$T11/releases/901/app" <<EOF
+#!/bin/sh
+echo "booted-bad-901" > "$T11/booted.txt"
+EOF
+chmod +x "$T11/releases/900/app" "$T11/releases/901/app"
+printf '{"build":900,"updatedAt":1}\n' > "$T11/state/lkg.json"
+printf '{CORRUPT JSON' > "$T11/state/state.json"
+"$BIN" launch-slot --root "$T11" --state-dir "$T11/state" --exe app
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T11/booted.txt" ] && break; sleep 0.05; done
+[ "$(cat "$T11/booted.txt")" = "booted-lkg-900" ]
+echo "E2E 4k PASS: corrupt state.json booted lkg.json build 900 instead of unverified highest slot 901"
+
+# 4l. (R7 + Astra #6/#7) Quit-time update preserved by recover, ambiguous missing-target rejected, missing state.json consults lkg.json
+T12="$work/e2e-quit-recover"
+mkdir -p "$T12/target" "$T12/staged" "$T12/state"
+printf 'OLD-1000' > "$T12/target/version.txt"
+printf 'NEW-1001' > "$T12/staged/version.txt"
+"$BIN" apply-mac --target "$T12/target" --staged "$T12/staged" --state-dir "$T12/state" \
+  --build 1001 --prev-build 1000 --reopen 0 --skip-mac-bundle-check 1
+# Running recover before cold launch MUST NOT roll back or quarantine 1001!
+"$BIN" recover --state-dir "$T12/state"
+[ "$(cat "$T12/target/version.txt")" = "NEW-1001" ]
+grep -q '"phase":"trial"' "$T12/state/state.json"
+grep -q '"badBuilds":\[\]' "$T12/state/state.json"
+# Cold launch commit-health with --allow-cold-commit commits cleanly
+"$BIN" commit-health --state-dir "$T12/state" --build 1001 --allow-cold-commit
+grep -q '"phase":"committed"' "$T12/state/state.json"
+grep -q '"currentBuild":1001' "$T12/state/state.json"
+
+# Ambiguous missing-target where ONLY candidate B sits in staged MUST fail recover (never rename B into target!)
+T13="$work/e2e-ambiguous-missing-target"
+mkdir -p "$T13/staged" "$T13/state"
+printf 'BAD-1051' > "$T13/staged/version.txt"
+printf '1051\n' > "$T13/staged/.updater-build"
+printf '{"schemaVersion":1,"phase":"swapping","currentBuild":1050,"previousBuild":1050,"pendingBuild":1051,"trialBuild":1051,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$T13/staged" "$T13/state/backup/1050/backup.app" "$T13/target" > "$T13/state/state.json"
+if "$BIN" recover --state-dir "$T13/state" 2>/dev/null; then
+  echo "FAIL: recover must reject ambiguous missing-target with only candidate B in staged" >&2
+  exit 1
+fi
+[ ! -e "$T13/target" ]
+grep -q '"phase":"swapping"' "$T13/state/state.json"
+
+# Missing state.json with existing lkg.json MUST boot LKG 1100 (NOT higher unverified slot 1101!)
+T14="$work/e2e-missing-state-lkg"
+mkdir -p "$T14/releases/1100" "$T14/releases/1101" "$T14/state"
+cat > "$T14/releases/1100/app" <<EOF
+#!/bin/sh
+echo "booted-lkg-1100" > "$T14/booted.txt"
+EOF
+cat > "$T14/releases/1101/app" <<EOF
+#!/bin/sh
+echo "booted-unverified-1101" > "$T14/booted.txt"
+EOF
+chmod +x "$T14/releases/1100/app" "$T14/releases/1101/app"
+printf '{"build":1100,"updatedAt":1}\n' > "$T14/state/lkg.json"
+"$BIN" launch-slot --root "$T14" --state-dir "$T14/state" --exe app
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T14/booted.txt" ] && break; sleep 0.05; done
+[ "$(cat "$T14/booted.txt")" = "booted-lkg-1100" ]
+# Unverified staged slot (missing .updater-slot-verified) MUST be cleared instead of launched!
+printf '{"schemaVersion":1,"phase":"staged","currentBuild":1100,"previousBuild":0,"pendingBuild":1101,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":2}\n' \
+  "$T14/releases/1101" > "$T14/state/state.json"
+rm -f "$T14/booted.txt"
+"$BIN" launch-slot --root "$T14" --state-dir "$T14/state" --exe app
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T14/booted.txt" ] && break; sleep 0.05; done
+[ "$(cat "$T14/booted.txt")" = "booted-lkg-1100" ]
+grep -q '"phase":"idle"' "$T14/state/state.json"
+echo "E2E 4l PASS: quit-time recover guard, ambiguous missing-target refusal, missing-state LKG fallback, and unverified slot rejection verified"
+
+# 4m. macOS real NSWorkspace production path (no --launch-cmd): pre-check-in commit AND pre-check-in hang termination + rollback
+if [ "$(uname -s)" = "Darwin" ] && [ "$(launchctl managername 2>/dev/null || true)" = "Aqua" ]; then
+  T15="$work/e2e-mac-nsworkspace"
+  mkdir -p "$T15/Old.app/Contents/MacOS" "$T15/NewCommit.app/Contents/MacOS" "$T15/NewHang.app/Contents/MacOS" "$T15/state1" "$T15/state2"
+  make_mac_plist() {
+    cat > "$1/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>fail.still.updater.e2etest</string>
+  <key>CFBundleName</key><string>UpdaterE2E</string>
+  <key>CFBundleVersion</key><string>$2</string>
+  <key>CFBundleExecutable</key><string>stillfail</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>LSBackgroundOnly</key><true/>
+</dict></plist>
+PLIST
+  }
+  make_mac_plist "$T15/Old.app" 1200
+  make_mac_plist "$T15/NewCommit.app" 1201
+  make_mac_plist "$T15/NewHang.app" 1202
+  # Tiny Mach-O binaries (no AppKit check-in -> exercises NSWorkspace timeout/pending path directly!)
+  cat > "$T15/old.c" <<'EOF'
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+int main(void) {
+  const char *f = getenv("TEST_OLD_MARKER");
+  if (f) { FILE *fp = fopen(f, "w"); if (fp) { fprintf(fp, "old-1200\n"); fclose(fp); } }
+  return 0;
+}
+EOF
+  cat > "$T15/commit.c" <<EOF
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/wait.h>
+int main(void) {
+  const char *sd = getenv("STILLFAIL_UPDATER_STATE_DIR");
+  if (sd) {
+    pid_t p = fork();
+    if (p == 0) {
+      execl("$BIN", "$BIN", "commit-health", "--state-dir", sd, "--build", "1201", (char *)NULL);
+      _exit(127);
+    }
+    int st = 0; waitpid(p, &st, 0);
+  }
+  sleep(3);
+  return 0;
+}
+EOF
+  cat > "$T15/hang.c" <<EOF
+#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+  FILE *fp = fopen("$T15/hang.pid", "w");
+  if (fp) { fprintf(fp, "%d\n", (int)getpid()); fclose(fp); }
+  sleep(30);
+  return 0;
+}
+EOF
+  cc -O2 "$T15/old.c" -o "$T15/Old.app/Contents/MacOS/stillfail"
+  cc -O2 "$T15/commit.c" -o "$T15/NewCommit.app/Contents/MacOS/stillfail"
+  cc -O2 "$T15/hang.c" -o "$T15/NewHang.app/Contents/MacOS/stillfail"
+  codesign --force --deep -s - "$T15/Old.app" "$T15/NewCommit.app" "$T15/NewHang.app" 2>/dev/null
+
+  # Case 1: Pre-check-in commit (NSWorkspace open times out -> pending -> health receipt commits cleanly!)
+  cp -a "$T15/Old.app" "$T15/Target1.app"
+  "$BIN" apply-mac --target "$T15/Target1.app" --staged "$T15/NewCommit.app" --state-dir "$T15/state1" \
+    --build 1201 --prev-build 1200 --reopen 1 --health-timeout-ms 3000 --require-signed 0
+  grep -q '"phase":"committed"' "$T15/state1/state.json"
+  grep -q '"currentBuild":1201' "$T15/state1/state.json"
+
+  # Case 2: Pre-check-in hang (NSWorkspace open times out -> health times out -> bundle process killed -> rolled back to 1200!)
+  cp -a "$T15/Old.app" "$T15/Target2.app"
+  if TEST_OLD_MARKER="$T15/old_ran.txt" "$BIN" apply-mac --target "$T15/Target2.app" --staged "$T15/NewHang.app" \
+    --state-dir "$T15/state2" --build 1202 --prev-build 1200 --reopen 1 --health-timeout-ms 2500 --require-signed 0; then
+    echo "FAIL: apply-mac should roll back hung pre-check-in macOS bundle" >&2
+    exit 1
+  fi
+  grep -q '"currentBuild":1200' "$T15/state2/state.json"
+  grep -q '"badBuilds":\[1202\]' "$T15/state2/state.json"
+  [ -f "$T15/hang.pid" ]
+  HPID="$(cat "$T15/hang.pid")"
+  if kill -0 "$HPID" 2>/dev/null; then
+    echo "FAIL: hung pre-check-in macOS process $HPID survived rollback" >&2
+    kill -9 "$HPID" 2>/dev/null || true
+    exit 1
+  fi
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    [ -f "$T15/old_ran.txt" ] && break
+    sleep 0.1
+  done
+  grep -q 'old-1200' "$T15/old_ran.txt"
+  echo "E2E 4m PASS: macOS NSWorkspace pre-check-in commit & pre-check-in hang termination + rollback + old relaunch verified"
+fi
+
+echo "ALL pion/updater TESTS PASSED"

@@ -14,7 +14,7 @@ fn perf89_ref_inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
   let mut h1 = -3750763034362895579L ^ 0x9e3779b97f4a7c15L
   let mut h2 = -3750763034362895579L ^ 0x517cc1b727220a95L
   let mut h3 = -3750763034362895579L ^ 0x2545f4914f6cdd1dL
-  let end = o + inst_size
+  let end = o + 24
   let mut p = o
   while p + 3 < end {
     h0 = (h0 ^ a[p].reinterpret_as_int64()) * prime
@@ -23,17 +23,13 @@ fn perf89_ref_inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
     h3 = (h3 ^ a[p + 3].reinterpret_as_int64()) * prime
     p = p + 4
   }
-  while p < end {
-    h0 = (h0 ^ a[p].reinterpret_as_int64()) * prime
-    p = p + 1
-  }
   let mut h = (h0 ^ h1) * prime
   h = (h ^ h2) * prime
   (h ^ h3) * prime
 }
 
 ///|
-test "perf89: 8-way inst_hash matches 4-way reference bit-for-bit and detects every slot mutation" {
+test "perf89: unrolled core inst_hash matches 4-way 24-slot reference bit-for-bit and detects core slot mutations" {
   let a = FixedArray::make(3 * inst_size, 0.0)
   for k in 0..<3 {
     for j in 0..<inst_size {
@@ -42,7 +38,7 @@ test "perf89: 8-way inst_hash matches 4-way reference bit-for-bit and detects ev
     assert_eq(inst_hash(a, k), perf89_ref_inst_hash(a, k), msg="instance \{k} hash mismatch")
   }
   let base_h = inst_hash(a, 1)
-  for j in 0..<inst_size {
+  for j in 0..<24 {
     let b = a.copy()
     b[inst_size + j] = b[inst_size + j] + 0.000125
     let h = inst_hash(b, 1)

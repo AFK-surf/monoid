@@ -886,3 +886,152 @@ test "用量 · 并行与整机资源: selecting an unreported/offline station k
     msg="390pt touch scale column must fit '300 GB' without ellipsis truncation",
   )
 }
+
+///|
+test "用量: picking a day updates legend costs to that day's partsText and restores period totals on dismiss" {
+  for case in [(390.0, 2), (1280.0, 0)] {
+    let (w, platform) = case
+    usage_reset()
+    let t = setting_tester(Usage, w, platform~, h=2400.0)
+    let at = "\{w} platform \{platform}"
+    let legend_costs = fn() -> Array[String] {
+      let (_, ly, _, lh) = t.rect_of("林").unwrap()
+      let (_, oy, _, oh) = t.rect_of("其他").unwrap()
+      let y_lo = @cmp.minimum(ly, oy) - 6.0
+      let y_hi = @cmp.maximum(ly + lh, oy + oh) + 6.0
+      t.words().filter(fn(wd) { wd.0.has_prefix("$") && wd.2 >= y_lo && wd.2 <= y_hi }).map(fn(wd) { wd.0 })
+    }
+    // Whole 7-day period totals shown beside each legend series.
+    assert_eq(legend_costs(), ["$80", "$31", "$7.20"], msg="\{at} initial period legend")
+    // Pick 10/3 ($20 day): legend switches to 10/3's breakdown ($12, $6, $2) instead of 7-day totals.
+    t.tap_text("10/3")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("折合费用 · 10/3") is Some(_) && t.find("$20") is Some(_), msg=at)
+    assert_eq(legend_costs(), ["$12", "$6", "$2"], msg="\{at} day-filtered legend")
+    // Also picking a series (Ana) on top of 10/3 keeps every legend item in place with 10/3's costs.
+    t.tap_text("Ana")
+    t.run_for(@ui.move_most_ms)
+    assert_eq(usage_pick.only.get(), ("people", "ana@example.com"), msg=at)
+    assert_eq(legend_costs(), ["$12", "$6", "$2"], msg="\{at} day + same-series legend")
+    // Dismissing 10/3 restores the 7-day period costs in the legend while keeping Ana selected.
+    t.click(Button, label=@sf.t("web-main.usage.onlyOff", args=[("name", "10/3")]))
+    t.run_for(@ui.move_most_ms)
+    assert_eq(legend_costs(), ["$80", "$31", "$7.20"], msg="\{at} restored period legend")
+    // Dismissing Ana restores unfiltered state.
+    t.tap_text("只看 Ana")
+    t.run_for(@ui.move_most_ms)
+    assert_eq(usage_pick.only.get(), ("", ""), msg=at)
+  }
+}
+
+///|
+test "用量: cross-dimension only filter (model picked while chart is split by people) updates chart and legend" {
+  usage_reset()
+  let opus_only : Json = {
+    "split": "people",
+    "only": { "title": "Opus 5.5" },
+    "wait": { "reading": false, "failing": [], "empty": false },
+    "empty": false,
+    "tiles": [
+      { "label": "折合费用", "value": "$40", "change": Json::null(), "sub": "按 API 标准单价估算" },
+      { "label": "模型调用", "value": "300 次", "change": Json::null(), "sub": "日均 43 次" },
+      { "label": "输入 token", "value": "500 万", "change": Json::null(), "sub": "缓存命中 90%" },
+      { "label": "输出 token", "value": "10 万", "change": Json::null(), "sub": "平均每次 333" },
+    ],
+    "versus": "比前 7 天",
+    "period": "近 7 天",
+    "series": [
+      { "key": "lin@example.com", "name": "林", "costText": "$28" },
+      { "key": "ana@example.com", "name": "Ana", "costText": "$12" },
+    ],
+    "daily": [
+      { "day": "2026-10-01", "label": "10/1", "cost": 10.0, "costText": "$10", "name": "10/1", "tick": "10/1", "shares": [0.7, 0.3], "partsText": ["$7", "$3"] },
+      { "day": "2026-10-02", "label": "10/2", "cost": 30.0, "costText": "$30", "name": "今天", "tick": "今天", "shares": [0.7, 0.3], "partsText": ["$21", "$9"] },
+    ],
+    "many": false,
+    "top": 30.0,
+    "lists": [
+      { "key": "people", "title": "按人", "items": [{ "key": "lin@example.com", "title": "林", "costText": "$28", "share": 0.7, "shareText": "70%", "tokensText": "350 万" }], "parts": [{ "key": "lin@example.com" }] },
+      { "key": "models", "title": "按模型", "items": [{ "key": "claude-opus-5-5", "title": "Opus 5.5", "costText": "$40", "share": 1.0, "shareText": "100%", "tokensText": "510 万" }], "parts": [] },
+    ],
+    "notes": [],
+    "basis": "按各服务商公开的 API 价格折算，不是实际账单。",
+  }
+  let opus_only_day : Json = {
+    "split": "people",
+    "only": { "title": "Opus 5.5" },
+    "wait": { "reading": false, "failing": [], "empty": false },
+    "empty": false,
+    "tiles": [
+      { "label": "折合费用", "value": "$30", "change": Json::null(), "sub": "按 API 标准单价估算" },
+      { "label": "模型调用", "value": "200 次", "change": Json::null(), "sub": Json::null() },
+      { "label": "输入 token", "value": "350 万", "change": Json::null(), "sub": "缓存命中 90%" },
+      { "label": "输出 token", "value": "7 万", "change": Json::null(), "sub": "平均每次 350" },
+    ],
+    "versus": "比前 7 天",
+    "period": "今天",
+    "series": [
+      { "key": "lin@example.com", "name": "林", "costText": "$21" },
+      { "key": "ana@example.com", "name": "Ana", "costText": "$9" },
+    ],
+    "daily": [
+      { "day": "2026-10-01", "label": "10/1", "cost": 10.0, "costText": "$10", "name": "10/1", "tick": "10/1", "shares": [0.7, 0.3], "partsText": ["$7", "$3"] },
+      { "day": "2026-10-02", "label": "10/2", "cost": 30.0, "costText": "$30", "name": "今天", "tick": "今天", "shares": [0.7, 0.3], "partsText": ["$21", "$9"] },
+    ],
+    "many": false,
+    "top": 30.0,
+    "lists": [
+      { "key": "people", "title": "按人", "items": [{ "key": "lin@example.com", "title": "林", "costText": "$21", "share": 0.7, "shareText": "70%", "tokensText": "250 万" }], "parts": [{ "key": "lin@example.com" }] },
+    ],
+    "notes": [],
+    "basis": "按各服务商公开的 API 价格折算，不是实际账单。",
+  }
+  let t = setting_tester(Usage, 1280.0, platform=0, h=2400.0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "usage" {
+          let is_opus = match params.get("only") {
+            Some(Object(o)) =>
+              match (o.get("list"), o.get("key")) {
+                (Some(String("models")), Some(String("claude-opus-5-5"))) => true
+                _ => false
+              }
+            _ => false
+          }
+          if is_opus {
+            let has_day = params.get("day") is Some(String(_))
+            { value: Some(if has_day { opus_only_day } else { opus_only }), error: None, version: 2 }
+          } else {
+            base.topic(name, params).get().snapshot()
+          }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      },
+    }
+  })
+  t.draw()
+  // Initially split by people: legend shows unfiltered totals ($80, $31, $7.20).
+  assert_true(t.find("$80") is Some(_) && t.find("$118") is Some(_))
+  // Pick Opus 5.5 from 花费明细 -> 模型 (cross-dimension `only` while chart stays split by people).
+  t.click(Radio, label="模型")
+  t.run_for(@ui.move_most_ms)
+  t.click(Button, label="Opus 5.5")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(usage_pick.only.get(), ("models", "claude-opus-5-5"))
+  // Legend and chart now reflect Opus 5.5 ($28, $12; peak $30), NOT unfiltered ($80, $31).
+  let (_, ly, _, lh) = t.rect_of("林").unwrap()
+  let legend_costs = fn() -> Array[String] {
+    t.words().filter(fn(wd) { wd.0.has_prefix("$") && (wd.2 - ly).abs() <= lh + 6.0 }).map(fn(wd) { wd.0 })
+  }
+  assert_eq(legend_costs(), ["$28", "$12"], msg="cross-dimension only legend must show Opus 5.5 per-person costs")
+  assert_true(t.find("$40") is Some(_) && t.find("$30") is Some(_))
+  // Split switcher stays mounted (from base chart) even though models list narrowed to 1 item.
+  assert_true(t.find("按人") is Some(_) && t.find("按模型") is Some(_))
+  // Picking 今天 on top of 只看 Opus 5.5 updates legend to Opus 5.5's today costs ($21, $9) and hides 日均.
+  t.tap_text("今天")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(legend_costs(), ["$21", "$9"], msg="cross-dimension only + day must show Opus 5.5 today costs")
+  assert_true(t.find("日均") is None, msg="single-day view must not show daily average on calls")
+}

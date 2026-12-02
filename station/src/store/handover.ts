@@ -82,8 +82,16 @@ export function chatPage(db: DatabaseSync, table: ChatTable, of: number | string
       return all("SELECT * FROM runtime_sessions WHERE session_key = ? AND id > ? ORDER BY id LIMIT ?", of as string, (after as string | null) ?? "", limit);
     case "pins":
       return all(`${viewers("pins")} SELECT * FROM pins WHERE viewer IN (SELECT viewer FROM viewers WHERE viewer IS NOT NULL) AND session = ? AND viewer > ? ORDER BY viewer LIMIT ?`, of as string, (after as string | null) ?? "", limit);
-    case "opened_chats":
-      return all("SELECT * FROM opened_chats WHERE child_station = '' AND child = ?", of as string);
+    case "opened_chats": {
+      // (the chat opened it is, and those it opened: by the primary key and opened_chats_by_key, then its key)
+      const [station, child] = (after as [string, string] | null) ?? ["", ""];
+      return all(
+        `SELECT * FROM (SELECT * FROM opened_chats WHERE child_station = '' AND child = ?1
+          UNION SELECT * FROM opened_chats WHERE parent_station = '' AND parent = ?1)
+        WHERE child_station > ?2 OR (child_station = ?2 AND child > ?3) ORDER BY child_station, child LIMIT ?4`,
+        of as string, station, child, limit,
+      );
+    }
     case "deliveries": {
       const [t, n] = (after as [number, number] | null) ?? [-1, -1];
       return all("SELECT * FROM deliveries WHERE session = ? AND delivered_at IS NULL AND (thread > ? OR (thread = ? AND n > ?)) ORDER BY thread, n LIMIT ?", of as string, t, t, n, limit);
@@ -138,6 +146,8 @@ export function afterOf(table: ChatTable, row: Row): After {
       return [row.at, row.id];
     case "usage_files":
       return row.path;
+    case "opened_chats":
+      return [row.child_station, row.child];
     default:
       return null;
   }
@@ -572,8 +582,37 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         else ctx.counts.rows.pins = (ctx.counts.rows.pins ?? 0) + 1;
         break;
       case "opened_chats": {
-        // (its parent named by its station: this one's own is '')
-        if (r.parent_station === "") r.parent_station = ctx.from;
+        // Each station named by its station, this one's own as '': the station it came from for what was its own there
+        // and stays, '' for this one's. Of the chat opened that comes, its opener; of a chat opened by the one that
+        // comes, where that chat is (FB-109: a notice from it went to the station its opener had left).
+        const coming = (key: unknown) => ctx.made.sessions.some((m) => m.key === key);
+        const ours = (station: unknown) => ctx.here !== undefined && station === ctx.here;
+        // (a row here as it was before this put it so, put back if it fails: dropImport)
+        const before = (sql: string, ...args: SQLInputValue[]) => {
+          const was = db.prepare(`SELECT * FROM opened_chats WHERE ${sql}`).get(...args) as Row | undefined;
+          if (was !== undefined) madeBeforeKeys(ctx, "opened_chats", ["child_station", "child"], was);
+          return was;
+        };
+        if (r.child_station === "" && coming(r.child)) {
+          if (r.parent_station === "") r.parent_station = ctx.from;
+          else if (ours(r.parent_station)) {
+            // (come to its opener's station: the row its opener kept of it, on the station it left, is this one now)
+            r.parent_station = "";
+            if (before("child_station = ? AND child = ? AND parent_station = '' AND parent = ?", ctx.from, r.child as string, r.parent as string) !== undefined) {
+              db.prepare("DELETE FROM opened_chats WHERE child_station = ? AND child = ?").run(ctx.from, r.child as string);
+            }
+          }
+        } else if (r.parent_station === "" && coming(r.parent)) {
+          if (ours(r.child_station)) {
+            // (opened on this station: its own row here names the station its opener was on, this one now)
+            if (before("child_station = '' AND child = ? AND parent = ? AND parent_station <> ''", r.child as string, r.parent as string) !== undefined) {
+              db.prepare("UPDATE opened_chats SET parent_station = '' WHERE child_station = '' AND child = ?").run(r.child as string);
+            }
+            ctx.counts.rows.opened_chats = (ctx.counts.rows.opened_chats ?? 0) + 1;
+            break;
+          }
+          if (r.child_station === "") r.child_station = ctx.from;
+        } else if (r.parent_station === "") r.parent_station = ctx.from;
         if (insert(db, "opened_chats", r, " OR IGNORE").changes > 0) keep({ child_station: r.child_station, child: r.child });
         else ctx.counts.rows.opened_chats = (ctx.counts.rows.opened_chats ?? 0) + 1;
         break;

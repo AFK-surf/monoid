@@ -630,12 +630,18 @@ pub fn lock_view_of(state : lock::LockState) -> vault::LockView {
     let (id, d) = ds[i]
     devices.set(id, vault::Device::{ sub: d.sub, kind: d.kind, sign_key: d.sign_key, own: d.own })
   }
+  let extra_devices : Array[(String, vault::Device, Array[String])] = []
+  for i in 0..<state.extra_devices.length() {
+    let (d, ks) = state.extra_devices[i]
+    extra_devices.push((d.id, vault::Device::{ sub: d.sub, kind: d.kind, sign_key: d.sign_key, own: d.own }, ks))
+  }
   vault::LockView::{
     ws: state.ws,
     members: members,
     roles: roles,
     devices: devices,
     sign_keys: state.sign_keys.copy(),
+    extra_devices: extra_devices,
   }
 }
 

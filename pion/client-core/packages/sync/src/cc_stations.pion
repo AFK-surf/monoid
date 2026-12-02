@@ -59,6 +59,7 @@ pub fn ClientCore::attach_station_transport(
   workspace : String = "",
   admitted_cred_epoch_getter : Option[() -> Int64] = None,
   serving_link_getter : Option[() -> (Int, Int64)] = None,
+  streams : Option[StationStreams] = None,
 ) -> Unit {
   let target_ws = self.resolve_station_workspace(station, explicit_ws=workspace)
   if !self.membership.is_workspace_readable(target_ws) {
@@ -71,6 +72,10 @@ pub fn ClientCore::attach_station_transport(
   let _ = self.membership.persist_station_bindings(self.db)
   self.auth.ensure_workspace(target_ws)
   self.local_outbox.register_station_transport(station, transport)
+  match streams {
+    Some(x) => self.station_streams.set(station, x)
+    None => self.station_streams.remove(station)
+  }
   if station == self.station {
     let was_running = self.events.is_running()
     self.sync.set_transport(transport)
@@ -515,6 +520,7 @@ pub fn ClientCore::station_events(self : ClientCore, station : String) -> Option
 /// and revert it to offline transport (removing extra stations from `extra_events`/`extra_sync`).
 pub fn ClientCore::detach_station_transport(self : ClientCore, station : String) -> Unit {
   self.local_outbox.unregister_station_transport(station)
+  self.station_streams.remove(station)
   self.station_admitted_epochs.remove(station)
   self.clear_inflight_confirm_for_station(station)
   if station == self.station {

@@ -1,0 +1,246 @@
+// What a station's transport carries beside whole answers (`StationTransport`): a request whose answer is read as it
+// comes (`read_k`: its status and headers as it begins, then its body's pieces), and a stream open both ways
+// (`duplex_k`: the head line carrying what the stream is, `terminal` or `farview`, then bytes each way), 1:1 with
+// `client/core-ts/src/station/wire.ts` (`StationWire.request` with its `take`/`onHead`, `terminal`, `farview`) and
+// `client/core-ts/src/station/mesh-wire.ts` (`link.duplex(head, more)`). Only the mesh carries a stream both ways; a
+// station reached otherwise has none (`duplex_k` none: the views say so, `unsupported`). Whatever reads or writes them
+// runs in a task of its own: interrupting it lets go of the request or the stream at once.
+
+import "base_codec"
+import "effect"
+import "mesh"
+import "shell"
+
+/// A stream open both ways with a station, once it answered: its status and headers, its pieces as they come
+/// (`take_k`: none once it ended), what goes to it in order (`write_k`), and letting go of it (`close`, at most once).
+pub struct StationDuplex {
+  pub status : Int
+  pub headers : Array[(String, String)]
+  pub take_k : ((effect::Exit[Option[Bytes]]) -> Unit) -> Unit
+  pub write_k : (Bytes, (effect::Exit[Unit]) -> Unit) -> Unit
+  pub close : () -> Unit
+}
+
+/// The streamed ways to a station (see the file's head).
+/// `read_k(method, path, headers, body, on_head, on_piece, k)`: `on_head(status, headers)` once as the answer begins,
+/// then every piece of its body (`on_piece`), then `k` (failed: the request or its body did not come whole).
+/// `duplex_k(method, path, headers, more, k)`: `more`, the head line's own fields beside the request's.
+pub struct StationStreams {
+  pub read_k : (String, String, Array[(String, String)], Bytes, (Int, Array[(String, String)]) -> Unit, (Bytes) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit
+  pub duplex_k : Option[(String, String, Array[(String, String)], Array[(String, base_codec::Json)], (effect::Exit[StationDuplex]) -> Unit) -> Unit]
+}
+
+/// A station reached only by whole answers (a stand-in, a transport of a test): its answer read whole and handed on
+/// as one piece; no stream both ways.
+pub fn streams_over(tr : StationTransport) -> StationStreams {
+  StationStreams::{
+    read_k: fn(
+      method_name : String,
+      path : String,
+      headers : Array[(String, String)],
+      body : Bytes,
+      on_head : (Int, Array[(String, String)]) -> Unit,
+      on_piece : (Bytes) -> Unit,
+      k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      (tr.request_k)(method_name, path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(r) => {
+            on_head(r.status, r.headers)
+            if r.body.length() > 0 {
+              on_piece(r.body)
+            }
+            k(effect::Exit::Succeeded(()))
+          }
+          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        }
+      })
+    },
+    duplex_k: None,
+  }
+}
+
+fn reply_pieces_k(reply : mesh::Reply, on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  if effect::is_interrupted() {
+    reply.cancel()
+    k(effect::Exit::Interrupted)
+    return
+  }
+  reply.take_k(fn(ex : effect::Exit[Option[Bytes]]) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => {
+        reply.cancel()
+        k(effect::Exit::Interrupted)
+      }
+      effect::Exit::Failed(e) => {
+        reply.cancel()
+        k(effect::Exit::Failed(e))
+      }
+      effect::Exit::Succeeded(None) => k(effect::Exit::Succeeded(()))
+      effect::Exit::Succeeded(Some(piece)) => {
+        if piece.length() > 0 {
+          on_piece(piece)
+        }
+        reply_pieces_k(reply, on_piece, k)
+      }
+    }
+  })
+}
+
+/// The streamed ways over a mesh link (`mesh-wire.ts`): every route under the member door's `/admin/api`.
+pub fn StationStreams::from_link(link : mesh::Link) -> StationStreams {
+  StationStreams::{
+    read_k: fn(
+      method_name : String,
+      path : String,
+      headers : Array[(String, String)],
+      body : Bytes,
+      on_head : (Int, Array[(String, String)]) -> Unit,
+      on_piece : (Bytes) -> Unit,
+      k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      link.request_k(
+        method_name,
+        admin_api_path(path),
+        fn(ex : effect::Exit[mesh::Reply]) -> Unit {
+          match ex {
+            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(reply) => {
+              on_head(reply.status, reply.headers)
+              reply_pieces_k(reply, on_piece, k)
+            }
+          }
+        },
+        headers=headers,
+        body=body,
+      )
+    },
+    duplex_k: Some(fn(
+      method_name : String,
+      path : String,
+      headers : Array[(String, String)],
+      more : Array[(String, base_codec::Json)],
+      k : (effect::Exit[StationDuplex]) -> Unit,
+    ) -> Unit {
+      link.duplex_k(
+        method_name,
+        admin_api_path(path),
+        fn(ex : effect::Exit[(mesh::Reply, mesh::Out)]) -> Unit {
+          match ex {
+            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+            effect::Exit::Succeeded((reply, out)) => {
+              let closed : Array[Bool] = [false]
+              k(effect::Exit::Succeeded(StationDuplex::{
+                status: reply.status,
+                headers: reply.headers,
+                take_k: fn(tk : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit { reply.take_k(tk) },
+                write_k: fn(bytes : Bytes, wk : (effect::Exit[Unit]) -> Unit) -> Unit { out.write_k(bytes, wk) },
+                close: fn() -> Unit {
+                  if !closed[0] {
+                    closed[0] = true
+                    reply.cancel()
+                  }
+                },
+              }))
+            }
+          }
+        },
+        headers=headers,
+        more=more,
+      )
+    }),
+  }
+}
+
+/// The streamed ways of a live HTTP station (`shell_http_transport`'s): a request read as it comes; no stream both
+/// ways (only the mesh carries one).
+pub fn shell_http_streams(sh : shell::Shell, base_url : String, auth_header : Option[String] = None) -> StationStreams {
+  StationStreams::{
+    read_k: fn(
+      method_name : String,
+      path : String,
+      headers : Array[(String, String)],
+      body : Bytes,
+      on_head : (Int, Array[(String, String)]) -> Unit,
+      on_piece : (Bytes) -> Unit,
+      k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      let url = join_base_url(base_url, path)
+      let req_headers = with_auth_headers(headers, auth_header)
+      let body_opt : Option[Bytes] = if body.length() > 0 { Some(body) } else { None }
+      let open_call : Array[Int64] = [0L]
+      sh.stream_open_k(
+        method_name,
+        url,
+        req_headers,
+        body_opt,
+        fn(ex : effect::Exit[shell::StreamHead]) -> Unit {
+          match ex {
+            effect::Exit::Interrupted => {
+              if open_call[0] > 0L {
+                sh.give_up(open_call[0])
+              }
+              k(effect::Exit::Interrupted)
+            }
+            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(head) => {
+              on_head(head.status, head.headers)
+              pump_stream_reads_k(sh, head.id, on_piece, k)
+            }
+          }
+        },
+        called=fn(id : Int64) -> Unit { open_call[0] = id },
+      )
+    },
+    duplex_k: None,
+  }
+}
+
+/// The streamed ways of this mesh station: over its link, dialled as a request would dial it.
+pub fn MeshStationTransport::streams(self : MeshStationTransport) -> StationStreams {
+  let over = fn(f : (StationStreams) -> Unit, fail : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.connect_k(fn(cex : effect::Exit[mesh::Link]) -> Unit {
+      match cex {
+        effect::Exit::Interrupted => fail(effect::Exit::Interrupted)
+        effect::Exit::Failed(e) => fail(effect::Exit::Failed(e))
+        effect::Exit::Succeeded(link) => f(StationStreams::from_link(link))
+      }
+    })
+  }
+  StationStreams::{
+    read_k: fn(
+      method_name : String,
+      path : String,
+      headers : Array[(String, String)],
+      body : Bytes,
+      on_head : (Int, Array[(String, String)]) -> Unit,
+      on_piece : (Bytes) -> Unit,
+      k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      over(fn(s : StationStreams) -> Unit { (s.read_k)(method_name, path, headers, body, on_head, on_piece, k) }, k)
+    },
+    duplex_k: Some(fn(
+      method_name : String,
+      path : String,
+      headers : Array[(String, String)],
+      more : Array[(String, base_codec::Json)],
+      k : (effect::Exit[StationDuplex]) -> Unit,
+    ) -> Unit {
+      over(fn(s : StationStreams) -> Unit {
+        match s.duplex_k {
+          Some(d) => d(method_name, path, headers, more, k)
+          None => k(effect::Exit::Failed(effect::EffectError::Custom("no duplex")))
+        }
+      }, fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+          effect::Exit::Succeeded(_) => k(effect::Exit::Failed(effect::EffectError::Custom("no link")))
+        }
+      })
+    }),
+  }
+}

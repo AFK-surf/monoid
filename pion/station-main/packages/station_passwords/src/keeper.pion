@@ -106,22 +106,39 @@ fn lock_view_of(l : lock::LockState) -> vault::LockView {
       },
     )
   }
+  let extra_devices : Array[(String, vault::Device, Array[String])] = []
+  for i in 0..<l.extra_devices.length() {
+    let (d, ks) = l.extra_devices[i]
+    extra_devices.push((
+      d.id,
+      vault::Device::{
+        sub: d.sub,
+        kind: d.kind,
+        sign_key: d.sign_key,
+        own: d.own,
+      },
+      ks,
+    ))
+  }
   vault::LockView::{
     ws: l.ws,
     members: members,
     roles: roles,
     devices: devices,
     sign_keys: l.sign_keys,
+    extra_devices: extra_devices,
   }
 }
 
-/// Resolve the member `sub` whose own app device signs with `key_id`, honoring `sign_keys`
-/// via the exact same `vault::signer_of` rule used by Node (`rules.signer_of_js`) and `station_vault`.
-fn signer_sub_of(state : lock::LockState, key_id : String) -> Option[String] {
-  match vault::signer_of(lock_view_of(state), key_id) {
-    Some((sub, _)) => Some(sub)
-    None => None
+/// Whether `expected_sub` has an own app device in `state` signing with `key_id` via `vault::signers_of`.
+fn signer_matches_sub(state : lock::LockState, key_id : String, expected_sub : String) -> Bool {
+  let signers = vault::signers_of(lock_view_of(state), key_id)
+  for i in 0..<signers.length() {
+    if signers[i].0 == expected_sub {
+      return true
+    }
   }
+  false
 }
 
 fn field_str(obj : form::Json, key : String) -> Option[String] {
@@ -237,9 +254,8 @@ pub fn PasswordKeeper::accept(
     Some(sig_obj) => match field_str(sig_obj, "key") { Some(k) => k, None => "" }
     None => ""
   }
-  match signer_sub_of(state, sig_key) {
-    Some(sub) if sub == expected_sub => ()
-    _ => return Err("a password grant must be signed by a device of the owner currently on their lock")
+  if !signer_matches_sub(state, sig_key, expected_sub) {
+    return Err("a password grant must be signed by a device of the owner currently on their lock")
   }
   if !password_record_signed_ok(grant, TAG_PASSWORD_GRANT, verify_fn=verify_fn) {
     return Err("the grant's signature is invalid")
@@ -318,9 +334,8 @@ pub fn PasswordKeeper::verify_deny(
     Some(sig_obj) => match field_str(sig_obj, "key") { Some(k) => k, None => "" }
     None => ""
   }
-  match signer_sub_of(state, sig_key) {
-    Some(sub) if sub == expected_sub => ()
-    _ => return Some("a password denial must be signed by a device of the owner currently on their lock")
+  if !signer_matches_sub(state, sig_key, expected_sub) {
+    return Some("a password denial must be signed by a device of the owner currently on their lock")
   }
   if !password_record_signed_ok(deny, TAG_PASSWORD_DENY, verify_fn=verify_fn) {
     return Some("the denial's signature is invalid")

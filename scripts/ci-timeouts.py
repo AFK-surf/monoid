@@ -17,6 +17,7 @@ PION_WORKFLOWS = frozenset({
     "pion-station.yml",
     "pion-station-main.yml",
     "pion-ui.yml",
+    "pion-updater.yml",
     "mbui-sync-invar.yml",
 })
 # (workflow, job): minutes. sfapp's pages in one process of the day's (mbui-check.yml native), the emulator's checks of the day's (2026-10-31: android-devices 430-575 s), the Windows

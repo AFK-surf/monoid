@@ -301,6 +301,11 @@ pub fn session_status(s : base_codec::Json) -> String {
   if opt_str_is_cv(e, "need_help") {
     return "block"
   }
+  // A capacity pause ends the attempt while the station keeps the session in its queue.
+  match (j_get_opt(turn, "outcome"), j_get_opt(turn, "detail")) {
+    (Some(base_codec::Json::Str("failed")), Some(base_codec::Json::Str("other: session_cap"))) => return "queued"
+    _ => ()
+  }
   match j_get_opt(turn, "outcome") {
     Some(base_codec::Json::Str("failed")) => "failed"
     Some(base_codec::Json::Str("aborted")) => "aborted"
@@ -592,4 +597,57 @@ pub fn stage_fields(
     out.push(("archiveRead", base_codec::json_bool(true)))
   }
   base_codec::json_obj(out)
+}
+
+/// A change's `row` put over what is there (`Object.assign`): each of its fields in place of the same one.
+fn classify_over(prev : Array[(String, base_codec::Json)], row : Option[base_codec::Json]) -> Array[(String, base_codec::Json)] {
+  let fields = match row {
+    Some(base_codec::Json::Obj(fs)) => fs
+    _ => return prev
+  }
+  if fields.length() == 0 {
+    return prev
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  for i in 0..<prev.length() {
+    out.push(prev[i])
+  }
+  for i in 0..<fields.length() {
+    base_codec::json_obj_set(out, fields[i].0, fields[i].1)
+  }
+  out
+}
+
+/// A row's classification (`views.ts` `#row`): `project` where it is a string, `projectLocked` where true, `tags`
+/// where some are words; each of what a classification asked from here says over the station's (`classify`).
+fn push_classified(out : Array[(String, base_codec::Json)], raw : base_codec::Json, classify : Array[(String, base_codec::Json)]) -> Unit {
+  let field = fn(k : String) -> Option[base_codec::Json] {
+    match base_codec::json_obj_get(classify, k) {
+      Some(v) => Some(v)
+      None => base_codec::json_get(raw, k)
+    }
+  }
+  match field("project") {
+    Some(base_codec::Json::Str(p)) => out.push(("project", base_codec::json_str(p)))
+    _ => ()
+  }
+  match field("projectLocked") {
+    Some(base_codec::Json::Bool(true)) => out.push(("projectLocked", base_codec::json_bool(true)))
+    _ => ()
+  }
+  match field("tags") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let tags : Array[base_codec::Json] = []
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(t) => if t.length() > 0 { tags.push(base_codec::json_str(t)) }
+          _ => ()
+        }
+      }
+      if tags.length() > 0 {
+        out.push(("tags", base_codec::json_arr(tags)))
+      }
+    }
+    _ => ()
+  }
 }

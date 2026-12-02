@@ -57,14 +57,15 @@ decide() {
   # twice a day (station/package.json's packages) without changing the core. One that does change it ships with the
   # next release, its core made anew because the key changed. Its UI is the pure-Pion one (STILLFAIL_UI=pion,
   # pipeline.yml's android): pion/app and pion/ui (their packages, their invar pin) and how its APK is made
-  # (android-pion.sh, pion/app/scripts) are what it is made of too.
+  # (android-pion.sh, pion/app/scripts, and the pionc it is built with: manifest.toml's mbt2pion_commit, bootstrapped
+  # by pion/station/scripts/ensure-pionc.sh) are what it is made of too.
   android_beta=false
-  if has '^(apps/mbui/(src|core|android|ios|engine)/|libs/ui/(src|android)/|(apps/mbui|libs/ui)/moon\.(mod|work)$|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|moved-from|station-busy|tofu-form|bitwarden-match)\.ts$|web/public/avatars/index\.json$|media/|vendor/|libs/ui/tools/apk/|scripts/(release\.sh|native\.ts|delta\.ts|delta-fast\.c|release-deltas\.ts)$|\.github/release\.sh$|apps/mbui/scripts/(beta|android|android-core|android-pion|core)\.sh$|libs/ui/scripts/android\.sh$|pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$))'; then android_beta=true; fi
+  if has '^(apps/mbui/(src|core|android|ios|engine)/|libs/ui/(src|android)/|(apps/mbui|libs/ui)/moon\.(mod|work)$|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|moved-from|station-busy|tofu-form|bitwarden-match)\.ts$|web/public/avatars/index\.json$|media/|vendor/|libs/ui/tools/apk/|scripts/(release\.sh|native\.ts|delta\.ts|delta-fast\.c|release-deltas\.ts)$|\.github/release\.sh$|apps/mbui/scripts/(beta|android|android-core|android-pion|core)\.sh$|libs/ui/scripts/android\.sh$|pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/tools/mbt2pion-monoid/manifest\.toml$|pion/station/scripts/ensure-pionc\.sh$)'; then android_beta=true; fi
   # The beta Mac app: mbui's in the Electron one's place (scripts/release.sh --beta desktop), released, as the
   # Android one, for a change to what apps/mbui's Mac app is made of (its code, mbui's with its Mac host, the
   # client's, media's, vendor's) or to how it is built and released.
   mac_beta=false
-  if has '^(apps/mbui/(src|core|engine)/|libs/ui/src/|(apps/mbui|libs/ui)/moon\.(mod|work)$|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|moved-from|station-busy|tofu-form|bitwarden-match)\.ts$|web/public/avatars/index\.json$|media/|vendor/|scripts/(release|mac-feeds)\.sh$|scripts/(native|delta|release-deltas)\.ts$|scripts/delta-fast\.c$|\.github/(release-desktop\.sh|mac_signing\.py)$|apps/mbui/scripts/(beta|mac-app|mac|core)\.sh$|libs/ui/scripts/mac\.sh$|apps/mbui/scripts/mac-icon\.swift$)'; then mac_beta=true; fi
+  if has '^(apps/mbui/(src|core|engine)/|libs/ui/src/|(apps/mbui|libs/ui)/moon\.(mod|work)$|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|moved-from|station-busy|tofu-form|bitwarden-match)\.ts$|web/public/avatars/index\.json$|media/|vendor/|scripts/(release|mac-feeds)\.sh$|scripts/(native|delta|release-deltas|release-sign)\.ts$|scripts/delta-fast\.c$|\.github/(release-desktop\.sh|mac_signing\.py)$|apps/mbui/scripts/(beta|mac-app|mac|core)\.sh$|libs/ui/scripts/mac\.sh$|apps/mbui/scripts/mac-icon\.swift$)'; then mac_beta=true; fi
   # The beta Windows app: mbui's in the Electron one's place (scripts/release.sh --beta desktop-win), released, as
   # the Mac one, for a change to what apps/mbui's Windows app is made of (its code, mbui's with its Windows host,
   # its installer, the client's, media's, vendor's) or to how it is built and released.

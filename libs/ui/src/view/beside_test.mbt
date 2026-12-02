@@ -824,3 +824,99 @@ test "a fading margin item releases its space before it leaves the tree" {
   assert_true(tree.leaving(ids[0]))
   assert_eq(tree.drawn_of(ids[1]).unwrap().y, 20.0)
 }
+
+///|
+/// Margin items 80 wide and `h` tall in a 400×300 window, anchored at `tops` (read as the window lays out, so a test
+/// moves them as a scroll does), keeping 40 clear at the top and 16 at the foot when `bounded`.
+fn margin_stack(tops : () -> Array[Double], h : Double, bounded~ : Bool) -> (@view.Tree, Array[@view.NodeId]) {
+  let ids : Array[@view.NodeId] = []
+  let n = tops().length()
+  let tree = @view.Tree::new(fn(root) {
+    for i in 0..<n {
+      let anchor = root.box(fn(a) {
+        a.over(Is(true)).offset(By(fn() { (0.0, tops()[i]) })).width(Is(Some(10.0))).height(Is(Some(1.0))) |> ignore
+      })
+      root.box(fn(cell) {
+        ids.push(cell.id())
+        cell.over(Is(true)).offset(Is((300.0, 0.0))).width(Is(Some(80.0))).height(Is(Some(h))) |> ignore
+        let piece = fn() { Some((anchor, fn(_, _) { Some((0.0, 0.0, 1.0, 1.0)) })) }
+        if bounded {
+          cell.in_margin(root, gap=8.0, clear=fn() { (40.0, 16.0) }, piece) |> ignore
+        } else {
+          cell.in_margin(root, gap=8.0, piece) |> ignore
+        }
+      })
+      |> ignore
+    }
+  }, time=fn() { 0.0 })
+  tree.frame(400.0, 300.0) |> ignore
+  (tree, ids)
+}
+
+///|
+test "margin items near the bottom shift up to stay within margin bounds" {
+  let (tree, ids) = margin_stack(fn() { [150.0, 220.0, 230.0] }, 60.0, bounded=true)
+  // Max bottom = 300 - 16 = 284; 3 items of height 60 with 8px gap stack into [88, 284].
+  assert_eq(tree.drawn_of(ids[2]).unwrap().y, 224.0)
+  assert_eq(tree.drawn_of(ids[1]).unwrap().y, 156.0)
+  assert_eq(tree.drawn_of(ids[0]).unwrap().y, 88.0)
+}
+
+///|
+test "margin items keep clear of the top's covered room unless their anchor is under it" {
+  let (tree, ids) = margin_stack(fn() { [10.0, 60.0, 200.0, 210.0, 220.0] }, 60.0, bounded=true)
+  // The stack from the foot would push the second item over the top's 40 clear room. The first, anchored under the
+  // covered room itself, stays at its anchor (10), and the second stays a gap under the first's foot (10 + 60 + 8).
+  assert_eq(tree.drawn_of(ids[0]).unwrap().y, 10.0)
+  assert_eq(tree.drawn_of(ids[1]).unwrap().y, 78.0)
+}
+
+///|
+test "margin items anchored below the viewport are not pulled into view" {
+  let (tree, ids) = margin_stack(fn() { [100.0, 350.0] }, 60.0, bounded=true)
+  assert_eq(tree.drawn_of(ids[0]).unwrap().y, 100.0)
+  // Its bottom stays at its anchor, past the foot's clear line (284): it is not pulled over the foot.
+  assert_eq(tree.drawn_of(ids[1]).unwrap().y, 290.0)
+}
+
+///|
+test "margin items said no clearance keep to their anchors anywhere in the margin" {
+  let (tree, ids) = margin_stack(fn() { [-20.0, 270.0] }, 60.0, bounded=false)
+  assert_eq(tree.drawn_of(ids[0]).unwrap().y, -20.0)
+  assert_eq(tree.drawn_of(ids[1]).unwrap().y, 270.0)
+}
+
+///|
+test "a stack of margin items scrolled past the foot moves no further in a frame than its anchors" {
+  let scroll = @signals.signal(0.0)
+  let (tree, ids) = margin_stack(
+    fn() {
+      let s = scroll.get()
+      [150.0 + s, 220.0 + s, 230.0 + s]
+    },
+    60.0,
+    bounded=true,
+  )
+  let ys = fn() { ids.map(fn(id) { tree.drawn_of(id).unwrap().y }) }
+  let mut last = ys()
+  let mut at = 0.0
+  // (the scroll's places, 2 apart: down to where every anchor is far past the foot (284), and back up)
+  let places = Array::makei(240, fn(k) { if k < 120 { 2.0 * (k + 1).to_double() } else { 2.0 * (239 - k).to_double() } })
+  for s in places {
+    at = at + 10.0
+    tree.event(at, fn() { scroll.set(s) })
+    tree.frame(400.0, 300.0) |> ignore
+    let now = ys()
+    for i in 0..<now.length() {
+      assert_true((now[i] - last[i]).abs() <= 2.0 + 0.001, msg="item \{i} at scroll \{s}: \{last[i]} -> \{now[i]}")
+    }
+    for i in 1..<now.length() {
+      assert_true(now[i] >= now[i - 1] + 60.0 + 8.0 - 0.001, msg="items keep their gap at scroll \{s}")
+    }
+    last = now
+  }
+  // (every anchor 240 past where it started, well past the foot: the items have left with them)
+  tree.event(at + 10.0, fn() { scroll.set(400.0) })
+  tree.frame(400.0, 300.0) |> ignore
+  assert_true(ys()[0] >= 284.0, msg="the first item has left past the foot: \{ys()[0]}")
+}

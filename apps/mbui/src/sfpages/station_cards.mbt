@@ -162,12 +162,6 @@ let sw_progress_w : Double = 60.0
 let sw_name_line : @ui.Style = @ui.css("row gap=S1_5 align=ACenter")
 
 ///|
-/// Its name taking what its first line leaves what is newer and updating it.
-// kept across runs: a value (no field of it changes)
-let sw_name_grow : @ui.Style = @ui.style(w=@sf.grow)
-
-
-///|
 // kept across runs: a value (no field of it changes)
 let sw_version : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, color=Muted, wrap=false)
 

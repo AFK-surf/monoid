@@ -61,3 +61,48 @@ test "runtime: drain refreshes a new: chat's page as it is asked for, a message 
   let _ = drain_and_emit(sess)
   dc_must(emitted("\"key\":\"s-made-here\"") >= 1, "made: " + emitted_text())
 }
+
+test "runtime: a chat's notices told again as its station's overview is written and as its row's agents change" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(station, true)
+  let failed = "{\"kind\":\"message\",\"authorKind\":\"ember\",\"author\":\"station\",\"ts\":\"t2\",\"text\":\"⚠️ 本轮出错：boom\",\"at\":2000}"
+  h.canned.set("SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?", [
+    base_codec::json_arr([base_codec::json_int(2), base_codec::json_str(failed)]),
+  ])
+  h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
+    base_codec::json_arr([
+      base_codec::json_int(42), base_codec::json_int(2), base_codec::json_int(2), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"T\"}"),
+    ]),
+  ])
+  let row = fn(agents : String) -> Unit {
+    h.canned.set("SELECT station, archived, id, json FROM chat WHERE station = ? AND +archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1", [
+      base_codec::json_arr([
+        base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-42"),
+        base_codec::json_str("{\"id\":\"c-42\",\"thread\":42,\"title\":\"T\",\"agents\":" + agents + "}"),
+      ]),
+    ])
+  }
+  row("[]")
+  h.overviews.set(station, "{\"feedback\":false}")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":40,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
+  let _ = drain_and_emit(sess)
+  dc_must(emitted("\"id\":40,\"value\"") == 1 && emitted("本轮出错：boom") >= 1, "the notice shown: " + emitted_text())
+  dc_must(emitted("\"reportable\"") == 0 && emitted("\"name\":\"still.fail\"") >= 1, "by still.fail, no 上报 on a station without reports: " + emitted_text())
+  // the station takes reports now: told as its overview is written
+  h.overviews.set(station, "{\"feedback\":true}")
+  sess.core.outbox.tell(sync::CoreEvent::OverlayApplied(station, "overview", "overview"))
+  let _ = drain_and_emit(sess)
+  dc_must(emitted("\"reportable\":true") >= 1, "上报 offered once its overview says so: " + emitted_text())
+  // its agent's turn failed for the network at that notice: told as its row changes
+  row("[{\"key\":\"k\",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"network: x\",\"endedAt\":3,\"about\":{\"thread\":42,\"seq\":2,\"ts\":\"t2\"}}}]")
+  sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(station, ["c-42"]))
+  let _ = drain_and_emit(sess)
+  dc_must(emitted("\"againSession\":\"k\"") >= 1, "重试 offered on the notice its turn names: " + emitted_text())
+}

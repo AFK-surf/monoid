@@ -754,6 +754,9 @@ export class Accounts {
     if (givenWorkspaces !== undefined && givenWithheld !== undefined) throw new Refusal(400, "cannot specify both withheld and workspaces");
     const wsIdOk = (w: unknown): w is string => typeof w === "string" && /^[0-9A-Za-z_-]{1,128}$/.test(w);
     if ((givenWorkspaces !== undefined || givenWithheld !== undefined) && !manages(viewer)) throw new Refusal(403, tr(lang, "station.share.managersOnly"));
+    // Whether it is used at all is the managers' to say too, as where is (turning it off and on again clears
+    // `withheld`), as on the Pion station (whole_api_admin_ops.pion accounts.profiles.put).
+    if (given.enabled !== undefined && !manages(viewer)) throw new Refusal(403, tr(lang, "station.context.managersOnly"));
     if (givenWorkspaces !== undefined && givenWorkspaces !== null && (!Array.isArray(givenWorkspaces) || !givenWorkspaces.every(wsIdOk))) {
       throw new Refusal(400, "workspaces must be workspace ids");
     }
@@ -925,13 +928,36 @@ export class Accounts {
       const joined = this.joined();
       const homeWs = allWorkspaces[0] ?? null;
       const prevWithheld: string[] = Array.isArray(existing?.withheld) ? existing.withheld : [];
-      const withheld: string[] = givenWithheld !== undefined
+      let withheld: string[] = givenWithheld !== undefined
         ? resolveWithheld(prevWithheld)
         : Array.isArray(givenWorkspaces)
           ? [...(homeWs !== null && prevWithheld.includes(homeWs) ? [homeWs] : []), ...joined.filter((w) => !givenWorkspaces.includes(w))]
           : givenWorkspaces === null
             ? [...(homeWs !== null && prevWithheld.includes(homeWs) ? [homeWs] : []), ...joined]
             : prevWithheld;
+      let enabled = (given.enabled ?? existing?.enabled) !== false;
+      if (!machine) {
+        const allWithheld = allWorkspaces.length > 0 && allWorkspaces.every((w) => withheld.includes(w));
+        if (given.enabled === false) {
+          enabled = false;
+          withheld = [];
+        } else if (given.enabled === true) {
+          if (allWithheld && (givenWithheld !== undefined || givenWorkspaces !== undefined)) {
+            enabled = false;
+            withheld = [];
+          } else {
+            // Turned back on with no word of where: on everywhere (a stale `withheld` kept while it was off is dropped).
+            const wasOff = existing?.enabled === false;
+            enabled = true;
+            if (allWithheld || (wasOff && givenWithheld === undefined && givenWorkspaces === undefined)) withheld = [];
+          }
+        } else if (enabled && (givenWithheld !== undefined || givenWorkspaces !== undefined) && allWithheld) {
+          enabled = false;
+          withheld = [];
+        } else if (!enabled) {
+          withheld = [];
+        }
+      }
       const givenHome = get("home");
       const home = typeof givenHome === "string" && givenHome.trim() !== "" ? givenHome.trim() : typeof existing?.home === "string" ? existing.home : `homes/${id}`;
       const api = kind === "api-provider";
@@ -965,7 +991,7 @@ export class Accounts {
       if (newAccountProtection === true && maxConcurrentSessions !== undefined) next.newAccountProtection = true;
       if (priority !== undefined) next.priority = priority;
       if (fast === true) next.fast = true;
-      if ((given.enabled ?? existing?.enabled) === false) next.enabled = false;
+      if (!enabled) next.enabled = false;
       if (withheld.length > 0) next.withheld = withheld;
       if (existing) {
         const kept = runtimesFor(next.access, next.runtime);
@@ -979,16 +1005,19 @@ export class Accounts {
     if (isObject(given.access) && typeof given.access.key === "string" && given.access.key.trim() !== "") {
       this.deps.hub?.accounts.clearCreditCooldown?.(id);
     }
-    if (before?.enabled !== false && given.enabled === false) {
+    const after = this.profile(id);
+    const wasEnabled = before?.enabled !== false;
+    const nowEnabled = after?.enabled !== false;
+    if (wasEnabled && !nowEnabled) {
       this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a disabled profile failed", { profile: id, error: (error as Error).message }));
     } else {
-      if (before?.enabled === false && given.enabled === true) {
+      if (!wasEnabled && nowEnabled) {
         this.deps.loginBack?.(id);
         if (this.quotaFn) this.background.spawn(() => this.readQuota(id, false).catch(() => undefined));
       }
-      if ((givenWithheld !== undefined || givenWorkspaces !== undefined) && this.profile(id)?.enabled !== false) {
+      if ((givenWithheld !== undefined || givenWorkspaces !== undefined) && wasEnabled && nowEnabled) {
         const prevSet = new Set(before?.withheld ?? []);
-        const newlyWithheld = (this.profile(id)?.withheld ?? []).filter((w) => !prevSet.has(w));
+        const newlyWithheld = (after?.withheld ?? []).filter((w) => !prevSet.has(w));
         if (newlyWithheld.length > 0) {
           this.deps.hub?.profileGone?.(id, newlyWithheld).catch((error) => log.warn("accounts", "moving sessions off a withheld profile failed", { profile: id, error: (error as Error).message }));
         }
@@ -3018,7 +3047,7 @@ export class Accounts {
         // The joined workspaces whose sessions may run on it (legacy), workspaces withheld from it, and whether the viewer's may.
         workspaces: others.filter((w) => allowedIn(p, w, home)),
         ...(() => {
-          if (borrowed(p)) return {};
+          if (borrowed(p) || p.enabled === false) return {};
           const rawW = (p.withheld ?? []).filter((w) => allWorkspaces.length === 0 || allWorkspaces.includes(w));
           const shownW = canManage ? rawW : rawW.filter((w) => w === viewerWs);
           return shownW.length > 0 ? { withheld: shownW } : {};

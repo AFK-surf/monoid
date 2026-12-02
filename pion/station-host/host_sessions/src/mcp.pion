@@ -136,6 +136,39 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               return None
             }
             "chat_create" | "chat_read" | "chat_history" | "chat_list" | "chat_archive" | "chat_leave" => {
+              if call_name == "chat_history" {
+                let fetch_ids : Array[String] = []
+                match base_codec::json_get(coerced, "fetch") {
+                  Some(Arr(xs)) => {
+                    for x in xs { match x { Str(sv) if sv.trim() != "" => fetch_ids.push(sv.trim()); _ => () } }
+                  }
+                  _ => ()
+                }
+                if fetch_ids.length() > 0 {
+                  let to_str = field(coerced, "to").trim()
+                  let is_comma_th = match db.first(
+                    "SELECT 1 FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE m.session=?1 AND t.channel||'/'||t.thread_ts=?2 AND t.surface LIKE 'comma:%' LIMIT 1",
+                    [base_codec::json_str(session), base_codec::json_str(to_str)],
+                  ) {
+                    Ok(Some(_)) => true
+                    _ => false
+                  }
+                  if is_comma_th {
+                    let fjob = ConnectFetchJob::{
+                      stop: stop,
+                      data: owner.data,
+                      comma_bridge: owner.comma_bridge.clone(),
+                      session: session,
+                      to_thread: to_str,
+                      file_ids: fetch_ids.to_imm(),
+                      rid: base_codec::json_stringify(id),
+                      done: done,
+                    }
+                    if connect_pool.submit(Job::ConnectFetch(fjob)) { return None }
+                    return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("connect outbound pool busy; retry shortly", true) }.to_json()))
+                  }
+                }
+              }
               let result = match call_name {
                 "chat_create" => create_chat(w,db,owner.data,session,coerced)
                 "chat_archive" => archive_chat(w,db,jobs,owner,Some(session),field(coerced,"chat"))

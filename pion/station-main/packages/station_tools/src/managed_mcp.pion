@@ -475,6 +475,10 @@ pub fn check_server_entry(name : String, entry : base_codec::Json) -> Result[Uni
   if base_codec::json_obj_get(fields, "headers").is_some() {
     return Err(p + ": headers are only for http/sse servers")
   }
+  match base_codec::json_obj_get(fields, "auth") {
+    Some(base_codec::Json::Str(a)) if a.length() > 0 => return Err(p + ": auth is only for http/sse servers")
+    _ => ()
+  }
   check_string_map(
     base_codec::json_obj_get(fields, "env"),
     p + ".env",

@@ -444,7 +444,16 @@ static int hc_ws_verify_handshake(const char *resp, size_t resp_len, const char 
   return has_upgrade && has_conn && has_accept;
 }
 
-int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
+int64_t hc_ws_connect_ex(
+  const char *url,
+  const char *headers_nl,
+  int32_t timeout_ms,
+  int32_t *out_status,
+  char *out_err,
+  int32_t out_err_cap
+) {
+  if (out_status) *out_status = 0;
+  if (out_err && out_err_cap > 0) out_err[0] = '\0';
   if (!url) return 0;
   int use_tls = 0;
   const char *p = NULL;
@@ -533,79 +542,61 @@ int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
 
   if (use_tls) {
     ws->ctx = SSL_CTX_new(TLS_client_method());
-    if (!ws->ctx) {
-      close(fd);
-      free(ws);
-      return 0;
-    }
+    if (!ws->ctx) goto fail;
     SSL_CTX_set_verify(ws->ctx, SSL_VERIFY_PEER, NULL);
-    if (!SSL_CTX_set_min_proto_version(ws->ctx, TLS1_2_VERSION)) {
-      SSL_CTX_free(ws->ctx);
-      close(fd);
-      free(ws);
-      return 0;
-    }
+    if (!SSL_CTX_set_min_proto_version(ws->ctx, TLS1_2_VERSION)) goto fail;
     const char *ca = getenv("SSL_CERT_FILE");
     if (!ca || !ca[0]) ca = getenv("NODE_EXTRA_CA_CERTS");
     int roots_ok = (ca && ca[0])
       ? SSL_CTX_load_verify_locations(ws->ctx, ca, NULL)
       : SSL_CTX_set_default_verify_paths(ws->ctx);
-    if (!roots_ok) {
-      SSL_CTX_free(ws->ctx);
-      close(fd);
-      free(ws);
-      return 0;
-    }
+    if (!roots_ok) goto fail;
     ws->ssl = SSL_new(ws->ctx);
-    if (!ws->ssl) {
-      SSL_CTX_free(ws->ctx);
-      close(fd);
-      free(ws);
-      return 0;
-    }
+    if (!ws->ssl) goto fail;
     unsigned char ip_buf[16];
     X509_VERIFY_PARAM *vp = SSL_get0_param(ws->ssl);
     X509_VERIFY_PARAM_set_hostflags(vp, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
     int host_ok = (inet_pton(AF_INET, bare_host, ip_buf) == 1 || inet_pton(AF_INET6, bare_host, ip_buf) == 1)
       ? (X509_VERIFY_PARAM_set1_ip_asc(vp, bare_host) == 1)
       : (SSL_set_tlsext_host_name(ws->ssl, bare_host) == 1 && X509_VERIFY_PARAM_set1_host(vp, bare_host, 0) == 1);
-    if (!host_ok || !SSL_set_fd(ws->ssl, fd) || SSL_connect(ws->ssl) != 1 || SSL_get_verify_result(ws->ssl) != X509_V_OK) {
-      SSL_free(ws->ssl);
-      SSL_CTX_free(ws->ctx);
-      close(fd);
-      free(ws);
-      return 0;
-    }
+    if (!host_ok || !SSL_set_fd(ws->ssl, fd) || SSL_connect(ws->ssl) != 1 || SSL_get_verify_result(ws->ssl) != X509_V_OK) goto fail;
   }
 
   unsigned char rand16[16];
-  if (RAND_bytes(rand16, sizeof(rand16)) != 1) {
-    if (ws->ssl) SSL_free(ws->ssl);
-    if (ws->ctx) SSL_CTX_free(ws->ctx);
-    close(fd);
-    free(ws);
-    return 0;
-  }
+  if (RAND_bytes(rand16, sizeof(rand16)) != 1) goto fail;
   unsigned char key_b64[32];
   int klen = EVP_EncodeBlock(key_b64, rand16, 16);
   key_b64[klen] = '\0';
 
-  char req[2048];
+  char req[4096];
   int rlen = snprintf(
     req,
     sizeof(req),
-    "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n",
+    "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n",
     path,
     auth,
     (const char *)key_b64
   );
-  if (rlen <= 0 || rlen >= (int)sizeof(req) || hc_ws_raw_write(ws, (const unsigned char *)req, (size_t)rlen) != 0) {
-    if (ws->ssl) SSL_free(ws->ssl);
-    if (ws->ctx) SSL_CTX_free(ws->ctx);
-    close(fd);
-    free(ws);
-    return 0;
+  if (rlen <= 0 || rlen >= (int)sizeof(req) - 4) goto fail;
+  if (headers_nl && headers_nl[0]) {
+    const char *hp = headers_nl;
+    while (*hp) {
+      const char *nl = strchr(hp, '\n');
+      size_t ll = nl ? (size_t)(nl - hp) : strlen(hp);
+      if (ll > 0) {
+        if (memchr(hp, '\r', ll) || rlen + (int)ll + 2 >= (int)sizeof(req) - 4) goto fail;
+        memcpy(req + rlen, hp, ll);
+        rlen += (int)ll;
+        req[rlen++] = '\r';
+        req[rlen++] = '\n';
+      }
+      if (!nl) break;
+      hp = nl + 1;
+    }
   }
+  req[rlen++] = '\r';
+  req[rlen++] = '\n';
+  if (hc_ws_raw_write(ws, (const unsigned char *)req, (size_t)rlen) != 0) goto fail;
 
   // Read HTTP 101 response headers and preserve any leftover bytes in ws->rbuf.
   unsigned char hbuf[8192];
@@ -622,11 +613,28 @@ int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
   }
   size_t hdr_bytes = end_hdr ? (size_t)(end_hdr - (char *)hbuf) + 4 : 0;
   if (!end_hdr || !hc_ws_verify_handshake((const char *)hbuf, hdr_bytes, (const char *)key_b64)) {
-    if (ws->ssl) SSL_free(ws->ssl);
-    if (ws->ctx) SSL_CTX_free(ws->ctx);
-    close(fd);
-    free(ws);
-    return 0;
+    if (end_hdr) {
+      int st = 0;
+      const char *sp = strchr((const char *)hbuf, ' ');
+      if (sp) st = atoi(sp + 1);
+      if (out_status) *out_status = st;
+      if (out_err && out_err_cap > 1) {
+        size_t blen = hlen - hdr_bytes;
+        if (blen == 0 && hlen < sizeof(hbuf) - 1) {
+          struct timeval stv = { 0, 200000 };
+          setsockopt(ws->fd, SOL_SOCKET, SO_RCVTIMEO, &stv, sizeof(stv));
+          ssize_t r2 = ws->ssl ? (ssize_t)SSL_read(ws->ssl, hbuf + hlen, (int)(sizeof(hbuf) - 1 - hlen))
+                               : recv(ws->fd, hbuf + hlen, sizeof(hbuf) - 1 - hlen, 0);
+          if (r2 > 0) { hlen += (size_t)r2; hbuf[hlen] = '\0'; blen = hlen - hdr_bytes; }
+        }
+        size_t copy = blen < (size_t)(out_err_cap - 1) ? blen : (size_t)(out_err_cap - 1);
+        if (copy > 0) {
+          memcpy(out_err, hbuf + hdr_bytes, copy);
+          out_err[copy] = '\0';
+        }
+      }
+    }
+    goto fail;
   }
   size_t extra = hlen - hdr_bytes;
   if (extra > 0) {
@@ -639,6 +647,16 @@ int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
     }
   }
   return (int64_t)(uintptr_t)ws;
+fail:
+  if (ws->ssl) SSL_free(ws->ssl);
+  if (ws->ctx) SSL_CTX_free(ws->ctx);
+  close(fd);
+  free(ws);
+  return 0;
+}
+
+int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
+  return hc_ws_connect_ex(url, NULL, timeout_ms, NULL, NULL, 0);
 }
 
 int32_t hc_ws_write_frame(int64_t handle, int32_t opcode, const char *data, int32_t len) {
@@ -698,21 +716,14 @@ char *hc_ws_read_frame(
   for (;;) {
     unsigned char h2[2];
     int rc = hc_ws_read_exact(ws, h2, 2, cancel_fd, total_deadline);
-    if (rc == 0) {
+    if (rc <= 0) {
       free(acc);
-      if (out_opcode) *out_opcode = -1;
-      return NULL;
-    }
-    if (rc < 0) {
-      free(acc);
-      if (out_opcode) *out_opcode = -2;
+      if (out_opcode) *out_opcode = rc == 0 ? -1 : -2;
       return NULL;
     }
     int64_t body_deadline = total_deadline > 0 ? total_deadline : hc_now_ms() + 5000;
     if (body_deadline < hc_now_ms() + 5000) body_deadline = hc_now_ms() + 5000;
-    int fin = (h2[0] & 0x80) != 0;
-    int op = h2[0] & 0x0f;
-    int masked = (h2[1] & 0x80) != 0;
+    int fin = (h2[0] & 0x80) != 0, op = h2[0] & 0x0f, masked = (h2[1] & 0x80) != 0;
     uint64_t plen = (uint64_t)(h2[1] & 0x7f);
     if (plen == 126) {
       unsigned char ext[2];
@@ -724,54 +735,24 @@ char *hc_ws_read_frame(
       plen = 0;
       for (int i = 0; i < 8; i++) plen = (plen << 8) | (uint64_t)ext[i];
     }
-    if (plen > 4 * 1024 * 1024) {
-      free(acc);
-      return NULL;
-    }
+    if (plen > 4 * 1024 * 1024) { free(acc); return NULL; }
     unsigned char mask[4] = { 0, 0, 0, 0 };
-    if (masked) {
-      if (hc_ws_read_exact(ws, mask, 4, cancel_fd, body_deadline) <= 0) { free(acc); return NULL; }
-    }
+    if (masked && hc_ws_read_exact(ws, mask, 4, cancel_fd, body_deadline) <= 0) { free(acc); return NULL; }
     unsigned char *payload = (unsigned char *)malloc((size_t)plen + 1);
     if (!payload) { free(acc); return NULL; }
     if (plen > 0 && hc_ws_read_exact(ws, payload, (size_t)plen, cancel_fd, body_deadline) <= 0) {
-      free(payload);
-      free(acc);
-      return NULL;
+      free(payload); free(acc); return NULL;
     }
-    if (masked) {
-      for (uint64_t i = 0; i < plen; i++) payload[i] ^= mask[i & 3];
-    }
+    if (masked) { for (uint64_t i = 0; i < plen; i++) payload[i] ^= mask[i & 3]; }
     payload[plen] = '\0';
 
-    if (op == 9) {
-      // Ping -> reply Pong
-      hc_ws_write_frame(handle, 10, (const char *)payload, (int32_t)plen);
-      free(payload);
-      continue;
-    }
-    if (op == 10) {
-      free(payload);
-      continue;
-    }
-    if (op == 8) {
-      free(payload);
-      free(acc);
-      if (out_opcode) *out_opcode = 8;
-      return NULL;
-    }
+    if (op == 9) { hc_ws_write_frame(handle, 10, (const char *)payload, (int32_t)plen); free(payload); continue; }
+    if (op == 10) { free(payload); continue; }
+    if (op == 8) { free(payload); free(acc); if (out_opcode) *out_opcode = 8; return NULL; }
     if (op != 0) msg_opcode = op;
-    if (acc_len + plen > 4 * 1024 * 1024) {
-      free(payload);
-      free(acc);
-      return NULL;
-    }
+    if (acc_len + plen > 4 * 1024 * 1024) { free(payload); free(acc); return NULL; }
     unsigned char *nacc = (unsigned char *)realloc(acc, acc_len + (size_t)plen + 1);
-    if (!nacc) {
-      free(payload);
-      free(acc);
-      return NULL;
-    }
+    if (!nacc) { free(payload); free(acc); return NULL; }
     acc = nacc;
     if (plen > 0) memcpy(acc + acc_len, payload, (size_t)plen);
     acc_len += (size_t)plen;

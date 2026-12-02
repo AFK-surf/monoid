@@ -170,6 +170,16 @@ fn profile_by_id(w : World, data : String, id : String) -> Option[base_codec::Js
   None
 }
 
+// The profile of share `share` (a copy, `borrowed`, or this station's own) as config.json says now; one that cannot be
+// read is an error, never none.
+fn profile_by_share_read(w : World, data : String, share : String, borrowed : Bool) -> Result[Option[base_codec::Json],String] {
+  let cfg = read_json(w,data + "/config.json")?
+  match jget(cfg,"profiles") {
+    Arr(ps) => { for p in ps { let s = jget(p,"share"); if jstr(s,"id") == share && jtrue(s,"borrowed") == borrowed { return Ok(Some(p)) } }; Ok(None) }
+    _ => Ok(None)
+  }
+}
+
 fn profile_by_share(w : World, data : String, share : String, borrowed : Bool) -> Option[base_codec::Json] {
   for p in config_profiles(w,data) {
     let s = jget(p,"share")
