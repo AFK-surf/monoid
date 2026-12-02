@@ -32,13 +32,13 @@ import { liveMemory } from "../jobs/memory.ts";
 import { WorkspaceWatch, workspaceWorking, type WorkspaceReading } from "../jobs/workspace-size.ts";
 import { MIRROR_LOW_RECENT_MS, Remote, followRoster } from "../jobs/remote.ts";
 import { ConfigFile } from "../ops/config.ts";
-import { DISK_EVERY_MS, DISK_LOW_BYTES, diskEvery, diskFree, diskLow, diskSoft, diskTier } from "../ops/disk.ts";
+import { DISK_EVERY_MS, DISK_LOW_BYTES, type DiskTier, diskEvery, diskFree, diskLow, diskSoft, diskTier } from "../ops/disk.ts";
 import { Upkeep, diskOf } from "../ops/storage.ts";
 import { sweepRunners } from "../agents/runner.ts";
 import type { Control } from "../ops/launcher.ts";
 import { log } from "../ops/log.ts";
 import { mcpPortFile, ownData, portsToTry, rememberedMcpPort } from "../ops/files.ts";
-import { AdminHost, ControlPlane, Events, Grants, HelperFolders, Key, Own, Parts, Paths, Peers, Previous, ReaderConfig, Readers, RigSide, ScreenRegistry, StationConfig, StationPacked, Store, Up, AgentsSide, MeshSide } from "../services.ts";
+import { AdminHost, ControlPlane, Events, Grants, HelperFolders, Key, Own, Parts, Paths, Peers, Previous, Readers, RigSide, ScreenRegistry, StationConfig, StationPacked, Store, Up, AgentsSide, MeshSide } from "../services.ts";
 import { claudeCredentialsFile, codexAuthFile } from "../agents/machine-logins.ts";
 import { permissionsView } from "../api/routes/permissions.ts";
 import { Net, measure } from "../jobs/load.ts";
@@ -136,6 +136,14 @@ export function listingFor(runtime: RuntimeKind, tui: boolean): Listing | undefi
 
 /// How often the old sandbox-name lookup is looked for, to take it down (hub.ts `sweepSandboxes`).
 const SWEEP_MS = 3 * 60_000;
+/// Handover shutdown budgets fitted inside the launcher's 30 s `times.exit` window (`station/native/launcher/src/lifecycle.rs`):
+/// the three explicitly bounded steps are `door.close(DOOR_CLOSE_MS)` (8 s), `managedMcp.close()` (<= 3 s stdio / 2 s HTTP
+/// DELETE in parallel), and `hub.handOver(HANDOVER_SETTLE_MS)` (10 s shared deadline), totaling 21 s worst case. Other
+/// teardown steps (`memorySync.stop()`, `forwards`, `flushWorkload`, `jobs`, `updates`, `accounts`) have no hard cap and
+/// log `handover shutdown step was slow` at >= `SLOW_SHUTDOWN_STEP_MS` so any future `retiring_killed` names its culprit.
+const DOOR_CLOSE_MS = 8_000;
+const HANDOVER_SETTLE_MS = 10_000;
+const SLOW_SHUTDOWN_STEP_MS = 2_000;
 
 export type AgentsParts = {
   /// The agents' predecessor-exit wait, also used before binding the mesh socket.
@@ -207,6 +215,8 @@ export type AgentsParts = {
   /// The folders macOS protects, through still.fail Helper (helper/files.ts), shared by the drive and the directories
   /// people and agents name (ops/places.ts); null where there is no helper for them.
   helperFiles?: HelperFiles | null;
+  /// Subscribes to periodic local disk-tier samples from `relieving()`.
+  onDiskTier(fn: (tier: DiskTier) => void): () => void;
 };
 
 /// What a part of the agents' side does along with them (slack/module.ts), awaited in the order the agents need: as the
@@ -244,7 +254,6 @@ export const AgentsLive = (control: Control) =>
       );
       const run = join(data, "run");
       const config = yield* StationConfig;
-      const readerConfig = yield* ReaderConfig;
       const packed = yield* StationPacked;
       // An edit is taken only if it checks out as config.rs `parse_config` would have it.
       config.check = checkConfig;
@@ -319,7 +328,7 @@ export const AgentsLive = (control: Control) =>
       let connectHeld = async (_ws: string | null, _kind: string, _own: unknown): Promise<string | null> => null;
       const connectKinds = new Map<string, ConnectKind>();
       const along: Along[] = [];
-      const cold = new ColdRooms(() => hub, { readers: readerConfig, packed });
+      const cold = new ColdRooms(() => hub, { packed });
       // What the deployment adds to every session's instructions (STILLFAIL_SITE_INSTRUCTIONS), read once, as it starts.
       const siteInstructions = yield* Effect.promise(() => readSiteInstructions());
       if (siteInstructions !== "") log.info("agents", "the deployment's instructions are told to every session", { path: process.env.STILLFAIL_SITE_INSTRUCTIONS, chars: siteInstructions.length });
@@ -327,7 +336,6 @@ export const AgentsLive = (control: Control) =>
       const projectsOn = () => stationFeature("projects", config.raw(), app);
       const hub = new Hub({
         config: settings,
-        readers: readerConfig,
         siteInstructions,
         projectsOn,
         homeWorkspace: () => cloud.home(),
@@ -383,7 +391,7 @@ export const AgentsLive = (control: Control) =>
         traces: () => meshSide.traces ?? null,
       });
       const workspaceActivity = yield* Effect.acquireRelease(
-        Effect.sync(() => buildWorkspaceActivity(store, previous, undefined, readerConfig)),
+        Effect.sync(() => buildWorkspaceActivity(store, previous)),
         (builder) => Effect.promise(() => builder.close()),
       );
       hub.waitForWorkspaceActivity = () => workspaceActivity.ready;
@@ -392,12 +400,12 @@ export const AgentsLive = (control: Control) =>
         (builder) => Effect.promise(() => builder.close()),
       );
       const sessionCounts = yield* Effect.acquireRelease(
-        Effect.sync(() => buildSessionCounts(store, previous, undefined, readerConfig)),
+        Effect.sync(() => buildSessionCounts(store, previous)),
         (builder) => Effect.promise(() => builder.close()),
       );
       hub.waitForSessionCounts = () => sessionCounts.ready;
       const postBlocks = yield* Effect.acquireRelease(
-        Effect.sync(() => new PostBlockBuilder(store, previous, undefined, readerConfig)),
+        Effect.sync(() => new PostBlockBuilder(store, previous)),
         (builder) => Effect.promise(() => builder.close()),
       );
       hub.preparePostsAfter = (messages, signal) => postBlocks.ready(messages, signal);
@@ -437,7 +445,6 @@ export const AgentsLive = (control: Control) =>
         bus: meshBus,
         acceptAutoChats: () => config.raw()?.acceptAutoChats === true,
         traces: () => meshSide.traces ?? null,
-        readers: readerConfig,
         rescueBinding: () => readOwnRescueBinding(data, key),
         rescuePeerCache,
         rescueAddrFor: (id, ws) => {
@@ -581,7 +588,7 @@ export const AgentsLive = (control: Control) =>
       remote.setInbox(inbox);
       // Chats shared with other workspaces, and theirs shared with this one: their stations are
       // asked and heard through it, for those chats only.
-      const shareIndex = new ChatShareIndexBuilder(store, previous, undefined, readerConfig);
+      const shareIndex = new ChatShareIndexBuilder(store, previous);
       yield* Effect.addFinalizer(() => Effect.promise(() => shareIndex.close()));
       const xshare = new ChatShares({
         data, store, cloud,
@@ -735,7 +742,7 @@ export const AgentsLive = (control: Control) =>
       });
       parts.cardChoice("mcpServer", {
         may: (viewer, card, at) => mcpAsks.may(viewer, card, at),
-        chosen: (viewer, card, option, at) => mcpAsks.chosen(viewer, card, option, at),
+        chosen: (viewer, card, option, at, optionId) => mcpAsks.chosen(viewer, card, option, at, optionId),
       });
       parts.tools(mcpServerTools(mcpAsks));
       along.push({
@@ -822,7 +829,6 @@ export const AgentsLive = (control: Control) =>
         accountProtection: (profileId) => hub.accounts.accountInProtection(profileId),
         localActiveForAccount: (accountKey) => hub.localActiveForAccount(accountKey),
         onSlotFreed: () => hub.drainCapQueue(),
-        readers: readerConfig,
       });
       hub.setSlotCoordinator(sharing);
       remote.setShares((peer, request, workspace) => sharing!.handle(peer, request, workspace));
@@ -834,7 +840,6 @@ export const AgentsLive = (control: Control) =>
         data, cloud,
         ask: (station, workspace, request) => remote.ask(station, { workspace, ...request }),
         agentHome: () => settings().agentHome,
-        readers: readerConfig,
         onProjectsChanged: (ws) => {
           events.projectsChanged(ws);
           hub.invalidateProjectsCache(ws);
@@ -858,10 +863,10 @@ export const AgentsLive = (control: Control) =>
         state: async (key) => (JSON.parse(await readers.read("transcriptState", { key }, "zh")) as { states: TailState[] | null }).states,
         page: async (key, before, limit, brief) => JSON.parse(await readers.read("timeline", { key, before: String(before), limit: String(limit), lang: "zh", ...(brief ? { brief: "1" } : {}) }, "zh")),
       };
-      // And what a watched transcript gains as it is written (mb/src/reader/live.mbt `read_soon`): parsed by them, not here.
+      // And what a watched transcript gains as it is written (stillfail-pion `read_soon`): parsed by them, not here.
       hub.live.tailRead = async (runtime, state) => JSON.parse(await readers.read("tailRead", { runtime, state }, "zh", { told: true }));
       // Resolving a live session's older transcript files may take a while; keep it off the station's thread.
-      const liveLocator = new LiveLocator(data, (key) => store.getSession(key), () => hub.config().profiles, undefined, undefined, readerConfig);
+      const liveLocator = new LiveLocator(data, (key) => store.getSession(key), () => hub.config().profiles);
       hub.live.locateAsync = (key, signal) => liveLocator.locate(key, signal);
       readers.onTrim(() => liveLocator.trimIdle());
       yield* Effect.addFinalizer(() => Effect.promise(() => liveLocator.close()));
@@ -1238,16 +1243,29 @@ export const AgentsLive = (control: Control) =>
       });
       upkeep.start();
 
+      const diskTierListeners = new Set<(tier: DiskTier) => void>();
+      const notifyDiskTier = (tier: DiskTier) => {
+        for (const fn of diskTierListeners) {
+          try {
+            fn(tier);
+          } catch (error) {
+            log.warn("hub", "disk tier listener failed", { error: (error as Error).message });
+          }
+        }
+      };
+
       // The disk of the station's data getting full: what is made again when asked for goes, then the mirrors of other
       // stations' tasks not in use; below low, runs a full pass across idle unarchived rebuildables, archived
       // workspaces, orphan UUID transcripts, and unreferenced shared clones (throttled to once per RELIEVE_FULL_EVERY_MS).
       const relieving = async () => {
         const free = () => diskFree(data).catch(() => Infinity);
-        let tier: "ok" | "soft" | "low" = "ok";
+        let tier: DiskTier = "ok";
         try {
           const now = hub.now();
           const disk = await diskOf(data).catch(() => null);
           tier = disk === null ? "ok" : diskTier(disk.free, disk.total);
+          notifyDiskTier(tier);
+          remote.setDiskTier(tier);
           const low = disk === null ? DISK_LOW_BYTES : diskLow(disk.total);
           if (tier !== "ok") {
             await upkeep.renewables(now, tier);
@@ -1302,29 +1320,39 @@ export const AgentsLive = (control: Control) =>
         Effect.promise(async () => {
           if (handing) return;
           handing = true;
+          const step = async <T>(name: string, f: () => Promise<T>): Promise<T> => {
+            const at = wall.now();
+            try {
+              return await f();
+            } finally {
+              const ms = wall.now() - at;
+              if (ms >= SLOW_SHUTDOWN_STEP_MS) log.warn("station", "handover shutdown step was slow", { step: name, ms });
+            }
+          };
           stopArchiving();
-          await postBlocks.close();
-          await workspaceActivity.close();
-          await sessionCounts.close();
-          await time.close();
-          await upkeep.close();
-          await sharing?.close();
-          await xshare.close();
+          await step("postBlocks", () => postBlocks.close());
+          await step("workspaceActivity", () => workspaceActivity.close());
+          await step("sessionCounts", () => sessionCounts.close());
+          await step("time", () => time.close());
+          await step("upkeep", () => upkeep.close());
+          await step("memorySync", () => memorySync.stop());
+          if (sharing) await step("sharing", () => sharing.close());
+          await step("xshare", () => xshare.close());
           unlistenRule();
           notifier.close();
-          await door?.close(30_000);
-          await managedMcp.close();
-          await forwards.close();
-          await host.flushWorkload();
+          if (door) await step("door", () => door!.close(DOOR_CLOSE_MS));
+          await step("managedMcp", () => managedMcp.close());
+          await step("forwards", () => forwards.close());
+          await step("workload", () => host.flushWorkload());
           try {
-            await hub.handOver();
+            await step("handOver", () => hub.handOver(HANDOVER_SETTLE_MS));
           } catch (error) {
             log.warn("hub", "sessions not handed over; they resume the usual way", { error: (error as Error).message });
-            await hub.shutdown();
+            await step("hubShutdown", () => hub.shutdown());
           }
-          await jobs.shutdown();
-          await updates.close();
-          await accounts.close();
+          await step("jobs", () => jobs.shutdown());
+          await step("updates", () => updates.close());
+          await step("accounts", () => accounts.close());
           for (const stop of unlistenOverview) stop();
           if (existsSync(join(run, "hub.json"))) {
             try {
@@ -1333,7 +1361,7 @@ export const AgentsLive = (control: Control) =>
           }
         }),
       );
-      const self = Agents.of({ pageOf, pages, previousGone: previous, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own) => connectHeld(ws, kind, own), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
+      const self = Agents.of({ pageOf, pages, previousGone: previous, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own) => connectHeld(ws, kind, own), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, onDiskTier: (fn) => { diskTierListeners.add(fn); return () => void diskTierListeners.delete(fn); }, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
       // The admin API asks for the agents' side as a request comes (services.ts AgentsSide); its routes are a part.
       const agentsSide = yield* AgentsSide;
       agentsSide.current = self;

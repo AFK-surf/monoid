@@ -9,6 +9,7 @@ pub struct VaultActor {
   path : String
   stop : host_runtime::CancelToken
   held : Mutex[Map[String, Held]]
+  unsaved : Mutex[Map[String, String]]
 }
 
 // Run on a request thread. The member door checks its current lock and vault
@@ -120,7 +121,7 @@ fn reader(w : World, path : String, box : host_runtime::Mailbox[Read], writer : 
   db.close()
 }
 
-// Both threads open their own SQLite connections. Closing the scope joins them
+// The workers open their own SQLite connections. Closing the scope joins them
 // before the mailbox descriptor is released.
 pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit) -> Result[Unit, String] {
   let opened : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(32)
@@ -135,8 +136,9 @@ pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit) -> Resul
       scope(w, fn(rs : Scope) -> Unit {
         spawn(rs, fn() -> Unit { reader(w, path, box, writer, stop, ready) })
         if ready.recv() == Some(true) {
+          spawn(rs, fn() -> Unit { recover_grants(w,path,stop) })
           started.store(1)
-          run(VaultActor::{ reads: box, path: path, stop: stop, held: Mutex::new(Map::new()) })
+          run(VaultActor::{ reads: box, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()) })
         }
         host_runtime::cancel(stop)
       })

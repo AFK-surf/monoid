@@ -13,6 +13,31 @@ tables, Port/Effect/Whole/Daemon wrappers or a sessions subprocess protocol.
 
 Keep every listener local. Check the request authority and Origin before
 dispatch on TCP. Report readiness only after the advertised resource exists.
+An HTTP door is one actor: a handler that waits on another actor (`/mcp`)
+answers through `Handler::Later`, never by blocking it.
+
+Members' devices reach the station only through host_mesh's member door: a business package serves the
+`MemberAsk`s it is handed (host_sessions: chats, the vault's routes) for the `Viewer` they carry, within that
+viewer's workspace. MCP calls that block (a grant's command, a station looked up, an answer another actor gives)
+run on host_sessions' fixed pools (`WaitPool`), refused once full, never a thread a call.
+
+host_sessions serves members' event streams (`member_events.pion`, the log in host_http's `event_log.pion`) and keeps
+the `<data>/run/events.json` handover in Node's format both ways: what it does not make (overviews, the chat list as told) is
+handed on as it came. It runs the machine's logins (`logins.pion`, the `login` tool and `login.call`/`login.told`
+between stations). At a handover it leaves agents' runners running and takes up those it finds (`warm.pion`
+`left_runner`), and adopts jobs the store lists as running.
+
+Profiles shared between stations are host_upkeep's share actor (`share*.pion`, its own thread): it serves `share.*`
+over `PlaneInbox::serve`, tells borrowers on the plane's roster watch, keeps `<data>/share/state.json` and the borrowed
+copies in `config.json` in Node's format, and lends a subscription's login for each process a borrower starts
+(host_sessions `borrow.pion`: a turn on a copy waits for its lend; a Codex login is renewed first by the app-server
+running on it here, a lend waiting 10 s at most). A share is lent only in the workspace its request was admitted in.
+It writes credentials 0600 through `upkeep_write_private`. Every writer of `config.json` in this process goes through
+host_upkeep's `update_config`, one at a time.
+
+Sessions drives the SessionsApp's `#remote` and `#jobs` programs (station_task,
+station_file) through station_sessions_host's hosts; their asks are answered in
+host_sessions over host_mesh and the station's `JobManager` records.
 
 host_native compiles the station shell shim and SQLite shim once. Sessions
 owns the completion queue. Synchronous search users acquire the shared shell

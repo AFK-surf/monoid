@@ -197,6 +197,8 @@ export class ViewCalls {
       }
       let restoring = false;
       const result = yield* Effect.result(Effect.gen({ self: this }, function* () {
+        // Its station down: not tried (each try waits for a station that is not there), sent once it is reached.
+        if (!this.#inner.stations.reachable(station) || this.#inner.stations.down(station)) return yield* Effect.fail(new CoreError("mesh", t("core-misc.call.waitingStation")));
         if (entry.uploads?.length) {
           const files = yield* this.#inner.composers.uploaded(station, entry.uploads, retry);
           // The user may discard the queued message while its uploads are running.
@@ -206,8 +208,6 @@ export class ViewCalls {
           entry = this.#local.outboxGet(station, thread, id)!;
         }
         if (!this.#local.outboxGet(station, thread, id)) return null;
-        // Its station down: not tried (each try waits for a station that is not there), sent once it is reached.
-        if (!this.#inner.stations.reachable(station)) return yield* Effect.fail(new CoreError("mesh", t("core-misc.call.waitingStation")));
         yield* parse(station);
         if (typeof entry.restore === "string") {
           restoring = true;
@@ -279,7 +279,7 @@ export class ViewCalls {
     if (tried === null) return;
     const [station, ask] = tried;
     // Its station down as it was asked for: asked once it is reached again (`stationBack`).
-    if (!this.#inner.stations.reachable(station)) {
+    if (!this.#inner.stations.reachable(station) || this.#inner.stations.down(station)) {
       this.#local.pendingFailed(key, t("core-misc.call.waitingStation"), true);
       this.#failPendingTraces(`p:${key}`);
       return;
@@ -596,15 +596,18 @@ export class ViewCalls {
       return Effect.gen(function* () {
         yield* ready(c.station);
         const card = yield* self.#pendingCard(c.station, c.thread, c.seq);
-        const answer = decisions.answer(card, c.option);
-        if (answer === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_option")));
-        if (decisions.closes(card, c.option)) {
-          const op = yield* request("decision.close", { station: c.station, thread: c.thread, seq: c.seq, option: c.option });
+        const picked = decisions.resolveOption(card, c.option);
+        if (picked === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_option")));
+        if (picked.closes) {
+          // (the card's own label and its id: the station keeps and decides by those, not by the words shown here)
+          const op = yield* request("decision.close", { station: c.station, thread: c.thread, seq: c.seq, option: picked.label, ...(picked.id !== undefined ? { optionId: picked.id } : {}) });
           const change = local.changing(c.station, c.thread, "", { card: null, decision: null }, null);
           const result = yield* Effect.result(handlers.op!(inner, { kind: "op", op }, progress, at, ctx));
           local.changed(change, result._tag === "Success", inner.data.rowsRev(c.station));
           return yield* settle(result);
         }
+        const answer = decisions.answer(card, c.option);
+        if (answer === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_option")));
         const [text, quotes] = answer;
         return yield* send(c.station, c.thread, outgoing(inner, c.station, text, [], quotes, null), ctx);
       });

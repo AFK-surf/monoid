@@ -811,6 +811,185 @@ test "w17e4a: ManagedMcpAsks gate & marks.thread.closed-card (may_decide before 
   }
 }
 
+test "marks.thread.closed-card: optionId decides on cards with ids, label only for legacy bodies" {
+  let (_, agents, api, _, _, hooks, port) = make_mem_whole_api_fixture_full()
+  let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
+  let mut posted_card = base_codec::json_null()
+  let _ = match agents.mcp_asks.tool(
+    "s-1",
+    Some("ws-main"),
+    base_codec::json_obj([("action", base_codec::json_str("reload"))]),
+    [],
+    [],
+    fn(_s, _t, c) {
+      posted_card = c
+      Some((10, "ts-10"))
+    },
+  ) {
+    Ok(r) => r
+    Err(e) => panic("reload failed: " + e)
+  }
+  let mut entry_ts = "ts-10"
+  let mut closed : Array[String] = []
+  port.get_entry_card = fn(_tid : Int64, _n : Int64) -> Result[Option[(String, Option[base_codec::Json])], station_api::ApiError] {
+    Ok(Some((entry_ts, Some(posted_card))))
+  }
+  port.close_card_atomic = fn(_tid : Int64, _n : Int64, _v : String, opt : String, _now : Int64) -> Result[(Bool, Option[String]), station_api::ApiError] {
+    closed.push(opt)
+    Ok((true, Some("s-1")))
+  }
+  hooks.read_only_handover_cell[0] = false
+  let put = fn(fields : Array[(String, base_codec::Json)]) {
+    let all = [("n", base_codec::json_int(1))]
+    for f in fields {
+      all.push(f)
+    }
+    (api.admin.host.call)(
+      "marks.thread.closed-card",
+      make_test_api_req_as("PUT", "/threads/10/closed-card", owner),
+      ["10"],
+      base_codec::json_obj(all),
+    )
+  }
+  // neither option nor optionId -> 400
+  match put([]) {
+    Err(e) if e.status == 400 => ()
+    _ => panic("body without option or optionId must return 400")
+  }
+  // a bogus id on a card with ids never falls back to a matching label
+  match put([("optionId", base_codec::json_str("nope")), ("option", base_codec::json_str(station_tools::mcp_confirm_label()))]) {
+    Err(e) if e.status == 400 => ()
+    _ => panic("unknown optionId must return 400")
+  }
+  if closed.length() != 0 {
+    panic("rejected choices must not close the card")
+  }
+  // the id decides; a localized label is replaced by the card's own
+  match put([("optionId", base_codec::json_str("confirm")), ("option", base_codec::json_str("確認"))]) {
+    Ok(_) => ()
+    Err(e) => panic("optionId confirm must succeed: " + e.message)
+  }
+  if closed.length() != 1 || closed[0] != station_tools::mcp_confirm_label() {
+    panic("the canonical card label must be stored: " + closed.join(","))
+  }
+  // legacy label-only body on a fresh ask (a new card entry: the first one is decided)
+  entry_ts = "ts-11"
+  let _ = match agents.mcp_asks.tool(
+    "s-1",
+    Some("ws-main"),
+    base_codec::json_obj([("action", base_codec::json_str("reload"))]),
+    [],
+    [],
+    fn(_s, _t, c) {
+      posted_card = c
+      Some((10, "ts-11"))
+    },
+  ) {
+    Ok(r) => r
+    Err(e) => panic("second reload failed: " + e)
+  }
+  match put([("option", base_codec::json_str(station_tools::mcp_decline_label()))]) {
+    Ok(_) => ()
+    Err(e) => panic("legacy label-only body must succeed: " + e.message)
+  }
+  if closed.length() != 2 || closed[1] != station_tools::mcp_decline_label() {
+    panic("legacy label must close with the card's label")
+  }
+}
+
+test "marks.thread.closed-card: a non-admin is refused 403 before any option is checked" {
+  let (_, agents, api, _, _, hooks, port) = make_mem_whole_api_fixture_full()
+  let member = make_test_viewer("member@example.com", "u-member", "ws-main", true, "member")
+  let mut posted_card = base_codec::json_null()
+  let _ = match agents.mcp_asks.tool(
+    "s-1",
+    Some("ws-main"),
+    base_codec::json_obj([("action", base_codec::json_str("reload"))]),
+    [],
+    [],
+    fn(_s, _t, c) {
+      posted_card = c
+      Some((10, "ts-10"))
+    },
+  ) {
+    Ok(r) => r
+    Err(e) => panic("reload failed: " + e)
+  }
+  let mut closed = 0
+  port.get_entry_card = fn(_tid : Int64, _n : Int64) -> Result[Option[(String, Option[base_codec::Json])], station_api::ApiError] {
+    Ok(Some(("ts-10", Some(posted_card))))
+  }
+  port.close_card_atomic = fn(_tid : Int64, _n : Int64, _v : String, _opt : String, _now : Int64) -> Result[(Bool, Option[String]), station_api::ApiError] {
+    closed = closed + 1
+    Ok((true, Some("s-1")))
+  }
+  hooks.read_only_handover_cell[0] = false
+  for body in [
+    [("optionId", base_codec::json_str("nope"))],
+    [("option", base_codec::json_str("no such label"))],
+  ] {
+    let all = [("n", base_codec::json_int(1))]
+    for f in body {
+      all.push(f)
+    }
+    match (api.admin.host.call)(
+      "marks.thread.closed-card",
+      make_test_api_req_as("PUT", "/threads/10/closed-card", member),
+      ["10"],
+      base_codec::json_obj(all),
+    ) {
+      Err(e) if e.status == 403 => ()
+      Err(e) => panic("non-admin with an invalid option must get 403, got " + e.status.to_string())
+      Ok(_) => panic("non-admin must not close the card")
+    }
+  }
+  if closed != 0 {
+    panic("a refused choice must not close the card")
+  }
+}
+
+test "match_close_card_option: only a closing option's id makes a card chosen by id" {
+  let opt = fn(label : String, id : String, action : String) -> base_codec::Json {
+    let fields = [("label", base_codec::json_str(label)), ("action", base_codec::json_str(action))]
+    if id != "" {
+      fields.push(("id", base_codec::json_str(id)))
+    }
+    base_codec::json_obj(fields)
+  }
+  let card = base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    ("options", base_codec::json_arr([opt("Yes", "", "close"), opt("Later", "later", "reply")])),
+  ])
+  // the only id is on a non-closing option: the label still decides, whatever id is sent
+  match match_close_card_option(card, "Yes", "later") {
+    Some((label, id)) => {
+      if label != "Yes" || id.is_some() {
+        panic("label must match without an id")
+      }
+    }
+    None => panic("a non-closing option's id must not switch the card to id matching")
+  }
+  if match_close_card_option(card, "Later", "").is_some() {
+    panic("a non-closing option is never chosen")
+  }
+  // an id on a closing option does switch it
+  let with_id = base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    ("options", base_codec::json_arr([opt("Yes", "yes", "close")])),
+  ])
+  if match_close_card_option(with_id, "Yes", "nope").is_some() {
+    panic("a wrong id closes nothing")
+  }
+  match match_close_card_option(with_id, "x", "yes") {
+    Some((label, Some(id))) => {
+      if label != "Yes" || id != "yes" {
+        panic("id match must give the card's label and id")
+      }
+    }
+    _ => panic("id must match")
+  }
+}
+
 test "w17e4a R4: peer_eof deferred cancel hook, unexpected stdio exit SIGTERM->SIGKILL grace, manager DELETE tracking, and Node 24 NO_PROXY rules" {
   // 1. Node 24 NO_PROXY rules: exact host for plain domain, port matching, leading `.` / `*.` subdomain matching
   let p_env = [("HTTPS_PROXY", "http://proxy.local:8080"), ("NO_PROXY", "example.com,api.internal:8443,.corp.local,*.svc.internal")]

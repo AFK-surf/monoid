@@ -67,8 +67,9 @@ test("a key is in one part alone", () => {
 });
 
 test("the core says every key of the parts it carries as it is written", () => {
-  // (the login page's words are that page's alone: web/src/login/page.tsx)
-  const carried = (lang: string) => parts(lang).filter((file) => file !== "web-login.json");
+  // (the login page's words are that page's alone: web/src/login/page.tsx; so are the words mbui's web host says
+  // before the app is there, its load and its WebGL 2 guide: web/src/mbui/gpu.ts)
+  const carried = (lang: string) => parts(lang).filter((file) => file !== "web-login.json" && file !== "web-boot.json");
   const wrong: string[] = [];
   let n = 0;
   for (const lang of LANGS) {

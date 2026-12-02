@@ -124,6 +124,8 @@ priv struct ShapeBands {
   of : Array[Shape]
   fills : Array[Array[ShapeBand]]
   strokes : Array[Array[ShapeBand]]
+  segs : Array[Double]
+  pack : SegPack
 }
 
 ///|
@@ -163,17 +165,24 @@ fn ShapeBands::fits(self : ShapeBands, shapes : Array[Shape]) -> Bool {
 fn shape_bands(shapes : Array[Shape]) -> ShapeBands {
   let fills = []
   let strokes = []
+  let segs = []
   for s in shapes {
-    fills.push(if s.fill != 0L { shape_band_of(s.outlines, true, 0.0, s.even_odd) } else { [] })
-    strokes.push(
-      if s.stroke != 0L && s.width > 0.0 {
-        shape_band_of(s.outlines, false, s.width / 2.0, false)
-      } else {
-        []
-      },
-    )
+    let f = if s.fill != 0L { shape_band_of(s.outlines, true, 0.0, s.even_odd) } else { [] }
+    for b in f {
+      segs.append(b.pieces)
+    }
+    fills.push(f)
+    let st = if s.stroke != 0L && s.width > 0.0 {
+      shape_band_of(s.outlines, false, s.width / 2.0, false)
+    } else {
+      []
+    }
+    for b in st {
+      segs.append(b.pieces)
+    }
+    strokes.push(st)
   }
-  { of: shapes, fills, strokes }
+  { of: shapes, fills, strokes, segs, pack: SegPack::new() }
 }
 
 ///|
@@ -296,6 +305,63 @@ fn Ctx::emit_bands(
       self.inst[idx + 23] = if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }
     }
   }
+}
+
+///|
+/// Emit bands referencing pre-concatenated `ShapeBands.segs` starting at piece index `seg_off`, returning the next
+/// piece index (avoids appending to `self.segs` and slicing back out when building a `ViewBlock`).
+fn Ctx::emit_bands_at(
+  self : Ctx,
+  ox : Double,
+  oy : Double,
+  bands : Array[ShapeBand],
+  hw : Double,
+  color : Int64,
+  alpha : Double,
+  seg_off : Int,
+  ink_center? : (Double, Double)? = None,
+) -> Int {
+  let mark_ink = glass_paint.ink_r > 0.0 || glass_paint.ink_line
+  let center = if mark_ink {
+    match ink_center {
+      Some(c) => Some(c)
+      None => bands_bbox_center(bands)
+    }
+  } else {
+    None
+  }
+  let mut cur = seg_off
+  for b in bands {
+    let count = b.pieces.length() / 4
+    let (dx, dy) = match center {
+      Some((scx, scy)) => (scx - (b.x + b.w * 0.5), scy - (b.y + b.h * 0.5))
+      None => (0.0, 0.0)
+    }
+    self.push_inst(
+      ox + b.x,
+      oy + b.y,
+      b.w,
+      b.h,
+      hw,
+      11.0,
+      dx,
+      dy,
+      color,
+      alpha,
+      cur.to_double(),
+      count.to_double(),
+      if b.even_odd { 1.0 } else { 0.0 },
+      0.0,
+    )
+    if glass_paint.ink_r > 0.0 {
+      let idx = (self.ninst - 1) * inst_size
+      self.inst[idx + 21] = glass_paint.ink_x
+      self.inst[idx + 22] = glass_paint.ink_y
+      self.inst[idx + 23] = if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }
+    }
+    cur = cur + count
+  }
+  cur
 }
 
 ///|
@@ -478,10 +544,19 @@ fn SegPack::new() -> SegPack {
 }
 
 ///|
-/// The runs among the frame's pieces put as they were before (Ctx::segs_put): where each begins, its pieces and their
-/// packs, in the order put.
+priv struct SegRun {
+  at : Int
+  segs : Array[Double]
+  pack : SegPack
+  mut tail_clean : Bool
+}
+
+///|
+/// The runs among the frame's pieces put as they were before (Ctx::segs_put): where each begins, its pieces, their
+/// pack, and whether `segs_whole` already padded its partial tail instance with pure `+0.0` (so `emit_segs` can skip
+/// scanning the tail slots).
 // kept across runs: emptied with the frame's pieces (Ctx::segs_cut)
-let seg_runs : Array[(Int, Array[Double], SegPack)] = []
+let seg_runs : Array[SegRun] = []
 
 ///|
 /// Pieces `segs`, the same as the last time `pack` went with them, put after the frame's: packed as they were, each
@@ -493,8 +568,8 @@ fn Ctx::segs_put(self : Ctx, segs : Array[Double], pack : SegPack) -> Unit {
   self.segs_whole()
   let at = self.segs.length() / 4
   self.segs.append(segs)
-  if segs.length() >= 4 * 6 {
-    seg_runs.push((at, segs, pack))
+  if segs.length() >= 4 {
+    seg_runs.push({ at, segs, pack, tail_clean: false })
   }
 }
 
@@ -504,6 +579,13 @@ fn Ctx::segs_put(self : Ctx, segs : Array[Double], pack : SegPack) -> Unit {
 /// wherever it comes, packed as kept the one way (SegPack, its first piece the first of an instance) and so as
 /// drawing it anew puts it.
 fn Ctx::segs_whole(self : Ctx) -> Unit {
+  let n_runs = seg_runs.length()
+  if n_runs > 0 {
+    let last = seg_runs.unsafe_get(n_runs - 1)
+    if !last.tail_clean && self.segs.length() == 4 * last.at + last.segs.length() {
+      last.tail_clean = true
+    }
+  }
   while self.segs.length() % (4 * 6) != 0 {
     self.segs.push(0.0)
   }
@@ -531,8 +613,12 @@ fn Ctx::segs_from(self : Ctx, at : Int) -> Array[Double] {
 fn Ctx::segs_cut(self : Ctx, len : Int) -> Unit {
   self.segs.truncate(len)
   while seg_runs.length() > 0 {
-    let (at, segs, _) = seg_runs[seg_runs.length() - 1]
-    if 4 * at + segs.length() <= len {
+    let last = seg_runs.unsafe_get(seg_runs.length() - 1)
+    if 4 * last.at + last.segs.length() <= len {
+      let whole_len = ((last.at + last.segs.length() / 4 + 5) / 6) * (4 * 6)
+      if last.tail_clean && len < whole_len {
+        last.tail_clean = false
+      }
       break
     }
     seg_runs.unsafe_pop() |> ignore
@@ -585,9 +671,21 @@ fn seg_inst_put(a : FixedArray[Double], b : Int, segs : Array[Double], j : Int, 
 }
 
 ///|
+fn segs_tail_zero(segs : Array[Double], start : Int, stop : Int) -> Bool {
+  let mut p = start
+  while p < stop {
+    if segs.unsafe_get(p).reinterpret_as_int64() != 0L {
+      return false
+    }
+    p = p + 1
+  }
+  true
+}
+
+///|
 /// The frame's pieces of shapes, after every instance it draws (app.mbt, once all is painted): six to an instance of
-/// kind 12, which the renderers draw nothing of. Those of a run put as before (Ctx::segs_put) that fill instances
-/// whole are copied as packed then.
+/// kind 12, which the renderers draw nothing of. Those of a run put as before (Ctx::segs_put) whose instances (including
+/// any zero-padded tail instance) are self-contained are copied as packed then.
 fn Ctx::emit_segs(self : Ctx) -> Unit {
   let n = self.segs.length() / 4
   if n == 0 {
@@ -599,35 +697,76 @@ fn Ctx::emit_segs(self : Ctx) -> Unit {
   }
   let a = self.inst
   let segs = self.segs
+  let segs_len = segs.length()
   let base = self.ninst
   let mut j = 0
   let mut r = 0
   while j < k {
     if r < seg_runs.length() {
-      let (at, run, pack) = seg_runs[r]
+      let sr = seg_runs.unsafe_get(r)
+      let at = sr.at
+      let run = sr.segs
+      let pack = sr.pack
+      let tail_clean = sr.tail_clean
       let f0 = at / 6
-      let f1 = (at + run.length() / 4) / 6
-      if f1 <= f0 || j >= f1 {
+      let n_seg = run.length() / 4
+      let f1_full = (at + n_seg) / 6
+      let f1_whole = (at + n_seg + 5) / 6
+      if f1_whole <= f0 || j >= f1_whole {
         r = r + 1
         continue
       }
       if j == f0 {
-        match pack.packed {
-          Some(p) => p.blit_to(a, len=(f1 - f0) * inst_size, dst_offset=(base + j) * inst_size)
-          None => {
-            for t in f0..<f1 {
-              seg_inst_put(a, (base + t) * inst_size, segs, t, n)
-            }
-            if pack.seen {
-              pack.packed = Some(inst_copy(a, (base + f0) * inst_size, (f1 - f0) * inst_size))
-            } else {
-              pack.seen = true
+        let end_seg = at + n_seg
+        let clean_tail = tail_clean ||
+          end_seg % 6 == 0 ||
+          end_seg == n || {
+            let tail_start = 4 * end_seg
+            let lim = 4 * f1_whole * 6
+            let tail_stop = if lim < segs_len { lim } else { segs_len }
+            segs_tail_zero(segs, tail_start, tail_stop)
+          }
+        if clean_tail {
+          let want_len = (f1_whole - f0) * inst_size
+          match pack.packed {
+            Some(p) if p.length() == want_len =>
+              p.blit_to(a, len=want_len, dst_offset=(base + j) * inst_size)
+            _ => {
+              for t in f0..<f1_whole {
+                seg_inst_put(a, (base + t) * inst_size, segs, t, n)
+              }
+              if pack.seen {
+                pack.packed = Some(inst_copy(a, (base + f0) * inst_size, want_len))
+              } else {
+                pack.seen = true
+              }
             }
           }
+          j = f1_whole
+          r = r + 1
+          continue
         }
-        j = f1
+        if f1_full > f0 {
+          let full_len = (f1_full - f0) * inst_size
+          match pack.packed {
+            Some(p) if p.length() >= full_len =>
+              p.blit_to(a, len=full_len, dst_offset=(base + j) * inst_size)
+            _ => {
+              for t in f0..<f1_full {
+                seg_inst_put(a, (base + t) * inst_size, segs, t, n)
+              }
+              if pack.seen {
+                pack.packed = Some(inst_copy(a, (base + f0) * inst_size, full_len))
+              } else {
+                pack.seen = true
+              }
+            }
+          }
+          j = f1_full
+          r = r + 1
+          continue
+        }
         r = r + 1
-        continue
       }
     }
     seg_inst_put(a, (base + j) * inst_size, segs, j, n)

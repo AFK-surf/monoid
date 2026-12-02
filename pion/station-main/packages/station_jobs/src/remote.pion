@@ -25,6 +25,21 @@ pub let DIRSYNC_LINK_MODE : String = "120000"
 pub let DIRSYNC_RAW_MAX : Int = 16 * 1024 * 1024
 pub let DIRSYNC_PACKED_MAX : Int = DIRSYNC_RAW_MAX + (1024 * 1024)
 
+/// Refusal returned to callers attempting to prepare/start remote tasks, write mirrors, or upload
+/// files to a target station whose data volume is in the low-disk tier.
+pub let REMOTE_DISK_LOW_REFUSAL : String = "target station disk is low (below low-disk threshold); refusing new remote tasks, mirror writes, and uploads — pick another station from station_list or clean unused mirrors"
+
+/// Inbound peer remote-task RPC methods that allocate disk or start new remote work and must be
+/// refused under low disk (read, stop, download, and mirror/session cleanup stay allowed).
+pub fn is_remote_disk_write_method(method : String) -> Bool {
+  method == "task.prepare"
+  || method == "task.start"
+  || method == "sync.begin"
+  || method == "sync.put"
+  || method == "sync.commit"
+  || method == "file.put"
+}
+
 /// Computes the remote rooms byte budget (15% of disk total, or `REMOTE_BUDGET_UNKNOWN`).
 pub fn remote_budget(total_bytes : Option[Int64]) -> Int64 {
   match total_bytes {

@@ -1,0 +1,285 @@
+#!/bin/sh
+# Link the pure-Pion still.fail UI (`STILLFAIL_CORE=ts`, `packages/stillfail_host_ts`) into an app's program with the
+# app's own `apps/mbui/src/host/core_api.h` core: what `apps/mbui/scripts/{mac-app,ios-core,linux,win,android}.sh` run
+# for `STILLFAIL_UI=pion`. It builds the UI's static library (`build-stillfail.sh`), holds it to the symbol gate
+# (`check-ui-ts-symbols.sh`), builds Pion's runtime for the target and links the three with the system libraries the
+# UI's native code takes and the core's own parts, given after the output path as the linker takes them (the core's
+# objects and archives, Hermes, the shell, rpaths). The link leaves no symbol unresolved, or fails.
+#
+# The system libraries are read, never written here: every `[link.<os>]` (`libs`, `frameworks`, `objects`, `flags`,
+# `search_paths`, `rpaths`) of `packages/stillfail_host_ts` and the packages it depends on (`[dependencies]`, as
+# `pionc fetch pion/app` resolves them: invar's `packages/host` at the pinned rev among them), the very lists pionc
+# compiled the library's C for. Only what is the platform's own way of linking is said below (macOS's weak MetricKit,
+# GNU ld's archive group, Windows' stack, Android's JNI library).
+#
+# Usage:
+#   sh pion/app/scripts/link-stillfail-ts.sh <macos|ios-sim|ios|linux|windows|android> <out_program> [core link args...]
+#
+# android links a JNI library (`libinvar_android.so`: invar's `dev.invar.Native` loads it) for arm64-v8a, whole: the
+# UI's library, Pion's runtime, the core's parts given (`android_core.c`, `-lstillfail_hermes`, ...), with
+# `-Bsymbolic` (QBE addresses Pion's globals PC-relatively) and `--no-undefined`.
+#
+# Environment:
+#   PIONC              pionc (as build-stillfail.sh)
+#   STILLFAIL_UI_LIB   the UI library already built for this platform (default: built in STILLFAIL_UI_WORK)
+#   STILLFAIL_UI_WORK  where the UI library and the runtime are built (default: beside the program; an app bundle's
+#                      program gives another, outside the bundle)
+#   PION_RT_LIB        Pion's runtime already built for this target, else built from
+#   PION_RT_SRC        pion_rt.c (default <pionc>/../share/pion/runtime/pion_rt.c; on macOS the libpionrt.a beside a
+#                      bootstrapped pionc when there is no source)
+#   MACOSX_DEPLOYMENT_TARGET  macOS: the oldest macOS the program runs on (the UI and the runtime are built for it too)
+#   CC / CXX           linux: the C compiler (default cc); windows: clang++ for x86_64-pc-windows-msvc (lld-link)
+#   ANDROID_NDK_HOME   android: the NDK (else ANDROID_NDK_LATEST_HOME, ANDROID_NDK_ROOT, or the newest under the SDK);
+#   ANDROID_API        android: the API level linked against (default 30, the app's minSdk)
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
+APP_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(CDPATH= cd -- "$APP_DIR/../.." && pwd)"
+
+[ "$#" -ge 2 ] || { echo "usage: $0 <macos|ios-sim|ios|linux|windows|android> <out_program> [core link args...]" >&2; exit 2; }
+PLATFORM="$1"
+OUT="$2"
+shift 2
+mkdir -p "$(dirname "$OUT")" "${STILLFAIL_UI_WORK:-$(dirname "$OUT")}"
+WORK="$(CDPATH= cd -- "${STILLFAIL_UI_WORK:-$(dirname "$OUT")}" && pwd)"
+
+PIONC_BIN="${PIONC:-$(command -v pionc || echo "$HOME/.pion/bin/pionc")}"
+export PIONC="$PIONC_BIN"
+# (the Windows image has python.exe alone, as check-native-host.sh finds)
+PY="$(command -v python3 || command -v python || true)"
+[ -n "$PY" ] || { echo "link-stillfail-ts.sh: no python3 or python (it reads the packages' [link.<os>])" >&2; exit 1; }
+
+WEAK=""
+case "$PLATFORM" in
+  macos)
+    OS=macos
+    CC_CMD="xcrun --sdk macosx clang -arch arm64${MACOSX_DEPLOYMENT_TARGET:+ -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET}"
+    NM=nm
+    # (MetricKit came in macOS 12: weak, so an older macOS the deployment target allows still loads the program)
+    WEAK=MetricKit
+    ;;
+  ios-sim)
+    OS=ios
+    export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-17.0}"
+    CC_CMD="xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=$IPHONEOS_DEPLOYMENT_TARGET -isysroot $(xcrun --sdk iphonesimulator --show-sdk-path)"
+    NM=nm
+    ;;
+  ios)
+    OS=ios
+    export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-17.0}"
+    CC_CMD="xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=$IPHONEOS_DEPLOYMENT_TARGET -isysroot $(xcrun --sdk iphoneos --show-sdk-path)"
+    NM=nm
+    ;;
+  linux)
+    OS=linux
+    CC_CMD="${CC:-cc}"
+    NM=nm
+    ;;
+  windows)
+    OS=windows
+    export CC="${CC:-clang}" CXX="${CXX:-clang++}"
+    CC_CMD="$CC"
+    NM=llvm-nm
+    ;;
+  android)
+    OS=android
+    NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-}}}"
+    if [ -z "$NDK" ]; then
+      for cand in "${ANDROID_HOME:-$HOME/Library/Android/sdk}/ndk"/* "$HOME/Android/Sdk/ndk"/*; do
+        [ -d "$cand/toolchains/llvm/prebuilt" ] && NDK="$cand"
+      done
+    fi
+    [ -n "$NDK" ] || { echo "link-stillfail-ts.sh: no Android NDK (set ANDROID_NDK_HOME)" >&2; exit 1; }
+    export ANDROID_NDK_HOME="$NDK"
+    NDK_BIN="$(ls -d "$NDK/toolchains/llvm/prebuilt"/*/bin | head -n 1)"
+    CC_CMD="$NDK_BIN/aarch64-linux-android${ANDROID_API:-30}-clang -fPIC"
+    NM="$NDK_BIN/llvm-nm"
+    ;;
+  *) echo "link-stillfail-ts.sh: no platform $PLATFORM" >&2; exit 2 ;;
+esac
+
+# The UI's library, held to its symbol gate: it leaves the core's names alone to the core passed below.
+LIB="${STILLFAIL_UI_LIB:-}"
+if [ -z "$LIB" ]; then
+  case "$PLATFORM" in
+    windows) LIB="$WORK/libstillfail_ui_ts_win_x64.a" ;;
+    *) LIB="$WORK/libstillfail_ui_ts_$(echo "$PLATFORM" | tr - _).a" ;;
+  esac
+  STILLFAIL_CORE=ts sh "$SCRIPT_DIR/build-stillfail.sh" "$PLATFORM" "$LIB"
+fi
+sh "$SCRIPT_DIR/check-ui-ts-symbols.sh" "$LIB" "$NM"
+
+# Pion's runtime, built for this target (and this macOS) from its source when there is one.
+RT="${PION_RT_LIB:-}"
+if [ -z "$RT" ]; then
+  PIONC_DIR="$(CDPATH= cd -- "$(dirname "$PIONC_BIN")" && pwd)"
+  # (a bootstrapped pionc keeps its libpionrt.a beside it, where a link such as ~/.pion/bin/pionc points)
+  PIONC_REAL_DIR="$PIONC_DIR"
+  if [ -L "$PIONC_BIN" ]; then
+    case "$(readlink "$PIONC_BIN")" in
+      /*) PIONC_REAL_DIR="$(dirname "$(readlink "$PIONC_BIN")")" ;;
+      *) PIONC_REAL_DIR="$PIONC_DIR/$(dirname "$(readlink "$PIONC_BIN")")" ;;
+    esac
+  fi
+  RT_SRC="${PION_RT_SRC:-$PIONC_DIR/../share/pion/runtime/pion_rt.c}"
+  [ -f "$RT_SRC" ] || [ ! -f "$PIONC_REAL_DIR/../share/pion/runtime/pion_rt.c" ] || RT_SRC="$PIONC_REAL_DIR/../share/pion/runtime/pion_rt.c"
+  if [ -f "$RT_SRC" ]; then
+    case "$PLATFORM" in windows) RT="$WORK/pion_rt.obj" ;; *) RT="$WORK/pion_rt.o" ;; esac
+    # shellcheck disable=SC2086 # CC_CMD is a command and its flags
+    $CC_CMD -O2 -c "$RT_SRC" -o "$RT"
+  elif [ "$PLATFORM" = macos ] && [ -f "$PIONC_REAL_DIR/libpionrt.a" ]; then
+    RT="$PIONC_REAL_DIR/libpionrt.a"
+  elif [ "$PLATFORM" = macos ] && [ -f "$PIONC_DIR/../lib/libpionrt.a" ]; then
+    RT="$PIONC_DIR/../lib/libpionrt.a"
+  else
+    echo "link-stillfail-ts.sh: no Pion runtime for $PLATFORM (set PION_RT_SRC to pion_rt.c, or PION_RT_LIB)" >&2
+    exit 1
+  fi
+fi
+
+# What the UI's native code takes of the system, one linker argument a line: the `[link.$OS]` of the UI's package and
+# of every package it depends on, in that order, each once (relative objects and search paths are their package's).
+FETCH="$WORK/link-fetch.json"
+(cd "$REPO_ROOT" && "$PIONC_BIN" fetch pion/app) > "$FETCH"
+SYS_ARGS="$("$PY" - "$FETCH" "$APP_DIR/packages/stillfail_host_ts" "$OS" "$WEAK" << 'PY' | tr -d '\r'
+import json, os, re, sys
+
+fetch, root, os_name, weak = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4].split()
+
+
+def strings(v):
+    return [re.sub(r'\\(.)', r'\1', s) for s in re.findall(r'"((?:[^"\\]|\\.)*)"', v)]
+
+
+def balanced(v):
+    bare = re.sub(r'"(?:[^"\\]|\\.)*"', '""', v)
+    return bare.count('[') == bare.count(']') and bare.count('{') == bare.count('}')
+
+
+def toml(path):
+    """The sections of a pion.toml as {section: {key: raw value}} (what pionc's manifest reader takes of them)."""
+    secs, cur, key, buf = {}, '', None, None
+    with open(path, encoding='utf-8') as f:
+        for raw in f:
+            line = re.sub(r'^((?:[^"#]|"(?:[^"\\]|\\.)*")*)#.*$', r'\1', raw.rstrip('\n')).strip()
+            if buf is not None:
+                buf += ' ' + line
+                if balanced(buf):
+                    secs[cur][key], buf = buf, None
+                continue
+            if not line:
+                continue
+            m = re.match(r'^\[([^\]]+)\]$', line)
+            if m:
+                cur = m.group(1).strip()
+                secs.setdefault(cur, {})
+                continue
+            k, _, v = line.partition('=')
+            k, v = k.strip().strip('"'), v.strip()
+            secs.setdefault(cur, {})
+            if balanced(v):
+                secs[cur][k] = v
+            else:
+                key, buf = k, v
+    return secs
+
+
+with open(fetch, encoding='utf-8') as f:
+    by_name = {p['name']: p['dir'] for p in json.load(f)['packages']}
+
+out, seen_args, seen_dirs, order = [], set(), set(), []
+
+
+def visit(d):
+    d = os.path.realpath(d)
+    if d in seen_dirs:
+        return
+    seen_dirs.add(d)
+    order.append(d)
+    secs = toml(os.path.join(d, 'pion.toml'))
+    deps = list(secs.get('dependencies', {}).items())
+    # (a `[dependencies.<name>]` table says the same as `<name> = { ... }` under `[dependencies]`)
+    for sec, kv in secs.items():
+        if sec.startswith('dependencies.'):
+            deps.append((sec[len('dependencies.'):].strip().strip('"'), ' '.join('%s = %s' % kv_ for kv_ in kv.items())))
+    for name, v in deps:
+        m = re.search(r'\bpath\s*=\s*"([^"]*)"', v)
+        if m:
+            visit(os.path.join(d, m.group(1)))
+        elif name in by_name:
+            visit(by_name[name])
+        else:
+            sys.exit('link-stillfail-ts.sh: %s depends on %s, which `pionc fetch pion/app` does not resolve' % (d, name))
+
+
+def add(*args):
+    if args and args not in seen_args:
+        seen_args.add(args)
+        out.extend(args)
+
+
+visit(root)
+for d in order:
+    link = toml(os.path.join(d, 'pion.toml')).get('link.' + os_name, {})
+    for k in ('search_paths', 'search_path'):
+        for p in strings(link.get(k, '')):
+            add('-L' + os.path.normpath(os.path.join(d, p)))
+    for k in ('objects', 'object'):
+        for p in strings(link.get(k, '')):
+            path = os.path.normpath(os.path.join(d, p))
+            if not os.path.isfile(path):
+                hint = ' (fetch-webview2.sh in that checkout fetches it)' if 'webview2' in p.lower() else ''
+                sys.exit('link-stillfail-ts.sh: %s/pion.toml [link.%s] names %s, which is not there%s'
+                         % (d, os_name, path, hint))
+            add(path)
+    for k in ('frameworks', 'framework'):
+        for fw in strings(link.get(k, '')):
+            add('-weak_framework' if fw in weak else '-framework', fw)
+    for k in ('libs', 'lib'):
+        for lib in strings(link.get(k, '')):
+            add('-l' + lib)
+    for k in ('rpaths', 'rpath'):
+        for p in strings(link.get(k, '')):
+            add('-Wl,-rpath,' + p)
+    # (the flags of a package go in whole, never one word at a time: `-Xlinker a -Xlinker b` keeps its pairs)
+    add(*strings(link.get('flags', '')))
+for a in out:
+    print(a)
+PY
+)"
+[ -n "$SYS_ARGS" ] || { echo "link-stillfail-ts.sh: no [link.$OS] system libraries found for the UI's packages" >&2; exit 1; }
+# (appended to the core's arguments, one word each, as the linker takes them after the core's)
+while IFS= read -r a; do
+  set -- "$@" "$a"
+done << EOF
+$SYS_ARGS
+EOF
+echo "link-stillfail-ts.sh: [link.$OS] of the UI's packages: $(printf '%s' "$SYS_ARGS" | tr '\n' ' ')"
+
+case "$PLATFORM" in
+  macos|ios-sim|ios)
+    # shellcheck disable=SC2086 # CC_CMD is a command and its flags
+    $CC_CMD -o "$OUT" "$LIB" "$RT" "$@" -Wl,-dead_strip
+    ;;
+  linux)
+    # (GNU ld reads archives once in order: the core's parts call back into the UI's library, mb_post)
+    # shellcheck disable=SC2086
+    $CC_CMD -o "$OUT" -Wl,--start-group "$LIB" "$RT" "$@" -Wl,--end-group -Wl,--gc-sections
+    ;;
+  windows)
+    "$CXX" -fuse-ld=lld -o "$OUT" "$RT" "$LIB" "$@" -Wl,/STACK:16777216
+    ;;
+  android)
+    # The JNI library whole (invar's android_host.c's Java_dev_invar_* are reached only from Java), bound to its own
+    # definitions (QBE addresses Pion's own globals PC-relatively), with no symbol left for the loader to find.
+    # shellcheck disable=SC2086
+    $CC_CMD -shared -o "$OUT" -Wl,-soname,"$(basename "$OUT")" -Wl,-Bsymbolic -Wl,--no-undefined -Wl,--gc-sections \
+      -Wl,--whole-archive "$LIB" -Wl,--no-whole-archive "$RT" "$@"
+    "$NM" -D --defined-only "$OUT" | awk '{print $NF}' > "$WORK/dynsym.txt"
+    for sym in JNI_OnLoad Java_dev_invar_Native_start invar_main; do
+      grep -qx "$sym" "$WORK/dynsym.txt" || { echo "link-stillfail-ts.sh: $OUT does not export $sym" >&2; exit 1; }
+    done
+    ;;
+esac
+echo "Linked the pure-Pion $PLATFORM UI with its core_api.h core (STILLFAIL_UI=pion): $OUT ($(wc -c < "$OUT" | tr -d ' ') B)"

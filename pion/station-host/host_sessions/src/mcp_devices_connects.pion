@@ -1,0 +1,378 @@
+import "base_codec"
+import "host_connects"
+import "host_devices"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_common"
+
+fn is_devices_tool(name : String) -> Bool {
+  name == "device_list" || name == "device_use" || name == "phone_send" || name == "station_use"
+}
+
+fn is_hidden_devices_tool(name : String) -> Bool {
+  name == "phone_use" || name == "adb_devices"
+}
+
+fn is_connects_tool(name : String) -> Bool {
+  name == "browser" || name == "sign_in" || name == "slack_api" || name == "feishu_api" || name == "screen" || name == "permissions" || name == "computer"
+}
+
+fn valid_signin_host(site : String) -> Bool {
+  let s = site.trim()
+  if s == "" || !s.contains(".") || s.starts_with(".") || s.ends_with(".") { return false }
+  if s.contains("/") || s.contains(":") || s.contains(" ") || s.contains("\t") { return false }
+  true
+}
+
+fn handle_screen_mcp(args : base_codec::Json) -> base_codec::Json {
+  let act = field(args, "action").trim()
+  let sid = field(args, "id").trim()
+  if act == "" && sid == "" {
+    let screens = base_codec::json_obj([
+      ("screens", base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("desktop")),
+          ("kind", base_codec::json_str("desktop")),
+          ("title", base_codec::json_str("Desktop")),
+          ("viewers", base_codec::json_arr([])),
+          ("controlledBy", base_codec::json_arr([])),
+          ("views", base_codec::json_arr([])),
+        ]),
+      ])),
+    ])
+    return text_result(base_codec::json_stringify(screens), false)
+  }
+  if act == "" && sid != "" {
+    if sid != "desktop" {
+      return text_result("no screen " + sid + " on this station", true)
+    }
+    return text_result(base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str("desktop")),
+      ("kind", base_codec::json_str("desktop")),
+      ("title", base_codec::json_str("Desktop")),
+    ])), false)
+  }
+  if act == "take_control" {
+    if sid == "" { return text_result("take_control needs id", true) }
+    if sid != "desktop" { return text_result("no screen " + sid + " on this station", true) }
+    return text_result("screen control unavailable on headless host", true)
+  }
+  if act == "disconnect" {
+    if sid == "" { return text_result("disconnect needs id", true) }
+    if field(args, "view").trim() == "" { return text_result("disconnect needs view", true) }
+    return text_result("no such view", true)
+  }
+  if act == "list" {
+    return handle_screen_mcp(base_codec::json_obj([]))
+  }
+  text_result("no action " + act, true)
+}
+
+fn handle_permissions_mcp(args : base_codec::Json) -> base_codec::Json {
+  let _ = args
+  text_result("This station is not a Mac; macOS Helper permissions do not apply.", false)
+}
+
+fn valid_computer_key(raw : String) -> Bool {
+  let k = raw.trim()
+  if k == "" { return false }
+  for part in k.split("+") {
+    let p = station_common::ascii_lower(part.trim())
+    if p == "" { return false }
+    if p.length() == 1 { continue }
+    let ok = p == "return" || p == "enter" || p == "tab" || p == "space" || p == "escape" || p == "esc" ||
+    p == "backspace" || p == "delete" || p == "up" || p == "down" || p == "left" || p == "right" ||
+    p == "home" || p == "end" || p == "pageup" || p == "pagedown" ||
+    p == "ctrl" || p == "control" || p == "alt" || p == "option" || p == "shift" || p == "meta" || p == "cmd" || p == "command" || p == "super" ||
+    p == "f1" || p == "f2" || p == "f3" || p == "f4" || p == "f5" || p == "f6" || p == "f7" || p == "f8" || p == "f9" || p == "f10" || p == "f11" || p == "f12"
+    if !ok { return false }
+  }
+  true
+}
+
+fn handle_computer_mcp(args : base_codec::Json) -> base_codec::Json {
+  let scr = field(args, "screen").trim()
+  let act = field(args, "action").trim()
+  if scr == "" || scr != "desktop" {
+    return text_result("no screen " + scr + " on this station", true)
+  }
+  if act != "screenshot" && act != "click" && act != "double_click" && act != "right_click" && act != "move" && act != "drag" && act != "scroll" && act != "type" && act != "key" && act != "wait" {
+    return text_result("unknown computer action: " + act, true)
+  }
+  if act == "type" && field(args, "text") == "" {
+    return text_result("type requires text", true)
+  }
+  if act == "key" {
+    let k = field(args, "key")
+    if !valid_computer_key(k) { return text_result("unknown key: " + k, true) }
+  }
+  text_result("screen capture/control unavailable on headless Linux display", true)
+}
+
+// Always force-overwrite `session` from the verified MCP bearer token;
+// never trust a caller-supplied `session` parameter across chats/workspaces.
+fn force_session_field(args : base_codec::Json, session : String) -> String {
+  let next : Array[(String, base_codec::Json)] = [("session", base_codec::json_str(session))]
+  match args {
+    Obj(entries) => {
+      for pair in entries {
+        if pair.0 != "session" { next.push(pair) }
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj(next))
+}
+
+fn session_workspace_dir(db : sql_db::Db, session : String) -> String {
+  match db.first("SELECT workspace FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(row)) => text_column(row, "workspace")
+    _ => ""
+  }
+}
+
+fn session_created_by(db : sql_db::Db, session : String) -> String {
+  match db.first("SELECT COALESCE(created_by, '') AS created_by FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(row)) => text_column(row, "created_by")
+    _ => ""
+  }
+}
+
+// Returns Some(Some(result_json)) for synchronous completion, Some(None) when
+// handled asynchronously on `workers` (reply sent to `done`), or None if not a
+// devices/connects tool.
+fn call_devices_or_connects_tool(
+  w : World,
+  workers : Scope,
+  stop : host_runtime::CancelToken,
+  connect_pool : WaitPool,
+  db : sql_db::Db,
+  data : String,
+  session : String,
+  workspace : Option[String],
+  id : base_codec::Json,
+  name : String,
+  args : base_codec::Json,
+  devices : Option[host_devices::DevicesService],
+  connects : Option[host_connects::ConnectsHandle],
+  done : host_http::Pending,
+) -> Option[Option[base_codec::Json]] {
+  if is_devices_tool(name) || is_hidden_devices_tool(name) {
+    let svc = match devices {
+      Some(s) => s
+      None => return Some(Some(text_result(name + " unavailable", true)))
+    }
+    let ws = workspace.unwrap_or(home_workspace(w, data).unwrap_or(""))
+    if ws == "" || ws == "*" {
+      return Some(Some(text_result("workspace required", true)))
+    }
+    if name == "phone_use" {
+      let reason = field(args, "reason").trim()
+      let assignee = session_created_by(db, session)
+      let adb_obj = base_codec::json_obj([
+        ("reason", base_codec::json_str(reason)),
+        ("status", base_codec::json_str("pending")),
+      ])
+      let card = base_codec::json_obj([
+        ("type", base_codec::json_str("adb")),
+        ("adb", adb_obj),
+        ("assignee", base_codec::json_str(assignee)),
+      ])
+      return Some(Some(match post_system_card(w, db, session, if reason != "" { reason } else { "Request phone access" }, base_codec::json_stringify(card)) {
+        Ok(ts) => text_result("{\"ts\":" + base_codec::json_stringify(base_codec::json_str(ts)) + ",\"status\":\"pending\"}", false)
+        Err(e) => text_result(e, true)
+      }))
+    }
+    if name == "adb_devices" {
+      return Some(Some(text_result(svc.list_phones_for_workspace_json(ws), false)))
+    }
+    if name == "phone_send" {
+      let path = field(args, "path").trim()
+      if path == "" {
+        return Some(Some(text_result("path is required", true)))
+      }
+      // Public MCP schema (`schemas.pion:723`) accepts only `path`; owner is
+      // resolved authoritatively from the session's active grant in `(session, ws)`.
+      let req = host_devices::PhoneSendRequest::{
+        session_key: session,
+        owner: "",
+        workspace_dir: session_workspace_dir(db, session),
+        file_path: path,
+        file_name: "",
+        chunk_size: 65536,
+      }
+      let rid = base_codec::json_stringify(id)
+      let svc_async = svc.clone()
+      spawn(workers, fn() -> Unit {
+        let body = if host_runtime::cancelled(stop) {
+          text_result("station stopping", true)
+        } else {
+          match (move svc_async).start_phone_send_cancellable(req, stop) {
+            Ok(handle) => {
+              let transfer_id = handle.transfer_id
+              match handle.result_chan.recv() {
+                Some(Ok(out)) => text_result(
+                  "{\"transferId\":" + base_codec::json_stringify(base_codec::json_str(transfer_id)) +
+                  ",\"savedPath\":" + base_codec::json_stringify(base_codec::json_str(out.saved_path)) +
+                  ",\"size\":" + out.size.to_string() + "}",
+                  false,
+                )
+                Some(Err(e)) => text_result(e, true)
+                None => text_result("phone_send stopped", true)
+              }
+            }
+            Err(e) => text_result(e, true)
+          }
+        }
+        let rpc = RpcResult::{
+          jsonrpc: "2.0",
+          id: match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
+          result: body,
+        }
+        let _ = done.send(reply(200, rpc.to_json()))
+      })
+      return Some(None)
+    }
+    return Some(Some(match name {
+      "device_list" => {
+        let phones = svc.list_phones_for_workspace_json(ws)
+        let rigs = svc.get_rigs(ws).unwrap_or("{\"rigs\":[]}")
+        text_result("{\"phones\":" + phones + ",\"rigs\":" + rigs + "}", false)
+      }
+      "device_use" => {
+        let requester = session_created_by(db, session)
+        match svc.ask_phone_grant_mcp_json(session, ws, requester, base_codec::json_stringify(args), clock_now_ms(w)) {
+          Ok(v) => text_result(v, false)
+          Err(e) => text_result(e, true)
+        }
+      }
+      "station_use" => match svc.ask_station_use_mcp_json(session, ws, base_codec::json_stringify(args)) {
+        Ok(v) => text_result(v, false)
+        Err(e) => text_result(e, true)
+      }
+      _ => text_result("unknown device tool: " + name, true)
+    }))
+  }
+  if is_connects_tool(name) {
+    let svc = match connects {
+      Some(s) => s
+      None => return Some(Some(text_result(name + " unavailable", true)))
+    }
+    return Some(Some(match name {
+      "screen" => handle_screen_mcp(args)
+      "permissions" => handle_permissions_mcp(args)
+      "computer" => handle_computer_mcp(args)
+      "browser" => match svc.handle_browser_json(force_session_field(args, session)) {
+        Ok(v) => {
+          let msg = match base_codec::json_parse(v) {
+            Ok(parsed) => {
+              let m = field(parsed, "message")
+              if m != "" { m } else { v }
+            }
+            Err(_) => v
+          }
+          text_result(msg, false)
+        }
+        Err(e) => text_result(e, true)
+      }
+      "sign_in" => {
+        let site = field(args, "site").trim()
+        if !valid_signin_host(site) {
+          text_result("site is the site's host (for example github.com)", true)
+        } else {
+          let starter = session_created_by(db, session).trim()
+          if starter == "" {
+            text_result("No one started this chat who can sign in.", true)
+          } else {
+            // Check whether this chat has an open browser tab first.
+            let tabs_req = base_codec::json_stringify(base_codec::json_obj([
+              ("session", base_codec::json_str(session)),
+              ("action", base_codec::json_str("tabs")),
+            ]))
+            let has_tab = match svc.handle_browser_json(tabs_req) {
+              Ok(raw) => match base_codec::json_parse(raw) {
+                Ok(parsed) => match base_codec::json_get(parsed, "tabs") {
+                  Some(Arr(ts)) => ts.length() > 0
+                  _ => false
+                }
+                Err(_) => false
+              }
+              Err(_) => false
+            }
+            if !has_tab {
+              text_result("No open browser tab for " + site + ": open it with `browser` first.", true)
+            } else {
+              match svc.handle_sign_in_json(force_session_field(args, session)) {
+                Ok(v) => text_result(v, false)
+                Err(e) => text_result(e, true)
+              }
+            }
+          }
+        }
+      }
+      "slack_api" | "feishu_api" => {
+        let sess_row = match db.first("SELECT COALESCE(connect, '') AS connect, model, effort, runtime FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(session)]) {
+          Ok(Some(row)) => Some(row)
+          _ => None
+        }
+        let session_connect = match sess_row { Some(r) => text_column(r, "connect"); None => "" }
+        let identity = match sess_row {
+          Some(r) => base_codec::json_stringify(base_codec::json_obj([
+            ("model", sql_db::row_val(r, "model")),
+            ("effort", sql_db::row_val(r, "effort")),
+            ("runtime", sql_db::row_val(r, "runtime")),
+          ]))
+          None => "{}"
+        }
+        let home_ws = home_workspace(w, data).unwrap_or("")
+        let want_ws = workspace.unwrap_or(home_ws)
+        let explicit_id = field(args, "connect").trim()
+        let is_slack = name == "slack_api"
+        let wanted_id = if explicit_id != "" {
+          explicit_id
+        } else if session_connect != "" && session_connect != "chat" {
+          session_connect
+        } else {
+          ""
+        }
+        let resolved_cfg = match host_connects::find_connect_cfg(w, data, if is_slack { "slack" } else { "feishu" }, wanted_id, want_ws, home_ws) {
+          Ok(c) => c
+          Err(e) => return Some(Some(text_result(e, true)))
+        }
+        let method_arg = field(args, "method").trim()
+        let params_obj = base_codec::json_get(args, "params").unwrap_or(base_codec::json_obj([]))
+        let (slack_ch, slack_tts) = if is_slack {
+          match check_slack_write_owner(db, session, resolved_cfg.id, method_arg, params_obj) {
+            Ok(pair) => pair
+            Err(e) => return Some(Some(text_result(e, true)))
+          }
+        } else {
+          ("", "")
+        }
+        let job = ConnectApiJob::{
+          stop: stop,
+          data: data,
+          session: session,
+          connect_id: resolved_cfg.id,
+          want_ws: want_ws,
+          home_ws: home_ws,
+          is_slack: is_slack,
+          method_arg: method_arg,
+          params_raw: base_codec::json_stringify(params_obj),
+          slack_channel: slack_ch,
+          slack_thread_ts: slack_tts,
+          identity: identity,
+          rid: base_codec::json_stringify(id),
+          done: done,
+        }
+        if connect_pool.submit(Job::ConnectApi(job)) {
+          return Some(None)
+        }
+        text_result("connect outbound pool busy; retry shortly", true)
+      }
+      _ => text_result("unknown connects tool: " + name, true)
+    }))
+  }
+  None
+}

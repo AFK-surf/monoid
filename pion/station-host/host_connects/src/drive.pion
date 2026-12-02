@@ -55,10 +55,24 @@ pub fn DriveCaller::grant(root_id : String, prefix : String, allow_move : Bool) 
 
 pub struct DriveRootRegistry {
   roots : Map[String, TrustedRoot]
+  protected_paths : Array[String]
 }
 
 pub fn DriveRootRegistry::new() -> DriveRootRegistry {
-  DriveRootRegistry::{ roots: Map::new() }
+  DriveRootRegistry::{ roots: Map::new(), protected_paths: [] }
+}
+
+pub fn DriveRootRegistry::protect_path(self : DriveRootRegistry, abs_path : String) -> Unit {
+  if abs_path == "" { return }
+  let real = match realpath_of(abs_path) { Ok(p) => p; Err(_) => abs_path }
+  if !self.protected_paths.contains(real) { self.protected_paths.push(real) }
+}
+
+fn DriveRootRegistry::is_protected(self : DriveRootRegistry, canon : String) -> Bool {
+  for p in self.protected_paths {
+    if path_within(canon, p) { return true }
+  }
+  false
 }
 
 fn realpath_of(abs_path : String) -> Result[String, String] {
@@ -130,6 +144,9 @@ pub fn DriveRootRegistry::resolve(
   }
   if need_move && (!caller.allow_move || !root.writable) {
     return Err("forbidden: move/release not permitted")
+  }
+  if self.is_protected(canonical_of(root, rel)) {
+    return Err("protected: station data directory is protected")
   }
   Ok(root)
 }
@@ -229,7 +246,7 @@ pub fn drive_walk(
     let root = roots.resolve(req.root, rel, caller, false, false)?
     let (kind, sz) = stat_rel(root.dirfd, rel)?
     if kind == 2 {
-      walk_dir_rec(root.dirfd, base, name, items)?
+      walk_dir_rec(root, base, name, items, roots.protected_paths)?
     } else {
       if items.length() >= DRIVE_MOST_ITEMS { return Err("too many items") }
       items.push(drive_io_proto::DriveItem::{ path: name, dir: false, size: sz })
@@ -238,16 +255,24 @@ pub fn drive_walk(
   Ok(drive_io_proto::DriveWalkResponse::{ items: items })
 }
 
-fn walk_dir_rec(root_fd : Int, base : String, rel_from_base : String, items : Array[drive_io_proto::DriveItem]) -> Result[Unit, String] {
+fn walk_dir_rec(root : TrustedRoot, base : String, rel_from_base : String, items : Array[drive_io_proto::DriveItem], protected_paths : Array[String]) -> Result[Unit, String] {
+  let full_rel = join_rel(base, rel_from_base)
+  let canon = canonical_of(root, full_rel)
+  for p in protected_paths {
+    if path_within(canon, p) { return Err("protected: station data directory is protected") }
+  }
   if items.length() >= DRIVE_MOST_ITEMS { return Err("too many items") }
   items.push(drive_io_proto::DriveItem::{ path: rel_from_base, dir: true, size: 0L })
-  let full_rel = join_rel(base, rel_from_base)
-  let entries = list_dir_entries(root_fd, full_rel)?
+  let entries = list_dir_entries(root.dirfd, full_rel)?
   for entry in entries {
     let (is_dir, sz, name) = entry
     let child_rel = join_rel(rel_from_base, name)
+    let child_canon = canonical_of(root, join_rel(base, child_rel))
+    for p in protected_paths {
+      if path_within(child_canon, p) { return Err("protected: station data directory is protected") }
+    }
     if is_dir {
-      walk_dir_rec(root_fd, base, child_rel, items)?
+      walk_dir_rec(root, base, child_rel, items, protected_paths)?
     } else {
       if items.length() >= DRIVE_MOST_ITEMS { return Err("too many items") }
       items.push(drive_io_proto::DriveItem::{ path: child_rel, dir: false, size: sz })
@@ -301,18 +326,22 @@ pub fn drive_part(
   }
 }
 
-fn remove_tree_rel(root_fd : Int, rel : String) -> Result[Unit, String] {
-  let (kind, _) = stat_rel(root_fd, rel)?
+fn remove_tree_rel(root : TrustedRoot, rel : String, prot : Array[String]) -> Result[Unit, String] {
+  let canon = canonical_of(root, rel)
+  if is_protected_or_ancestor(canon, prot) {
+    return Err("protected: cannot remove protected station directory or its ancestor")
+  }
+  let (kind, _) = stat_rel(root.dirfd, rel)?
   if kind == 2 {
-    let entries = list_dir_entries(root_fd, rel)?
+    let entries = list_dir_entries(root.dirfd, rel)?
     for entry in entries {
       let (_, _, name) = entry
-      remove_tree_rel(root_fd, join_rel(rel, name))?
+      remove_tree_rel(root, join_rel(rel, name), prot)?
     }
-    let rc = hc_fs_unlink(root_fd, rel.as_cstr(), 1)
+    let rc = hc_fs_unlink(root.dirfd, rel.as_cstr(), 1)
     if rc < 0 { return Err("drive rmdir failed (errno=" + (-rc).to_string() + ")") }
   } else {
-    let rc = hc_fs_unlink(root_fd, rel.as_cstr(), 0)
+    let rc = hc_fs_unlink(root.dirfd, rel.as_cstr(), 0)
     if rc < 0 { return Err("drive unlink failed (errno=" + (-rc).to_string() + ")") }
   }
   Ok(())
@@ -329,7 +358,7 @@ pub fn drive_release(
     let _ = validate_drive_name(name)?
     let rel = join_rel(base, name)
     let root = roots.resolve(req.root, rel, caller, false, true)?
-    remove_tree_rel(root.dirfd, rel)?
+    remove_tree_rel(root, rel, roots.protected_paths)?
     removed = removed + 1
   }
   Ok(removed)
@@ -444,6 +473,9 @@ pub fn DriveManager::transfers_post_with_reader(
   for name in req.names {
     if req.conflicts.get(name) == Some(drive_transfer_proto::DriveConflict::Skip) { continue }
     let src_real = canonical_of(from_root, join_rel(from_base, name))
+    if req.move_files && is_protected_or_ancestor(src_real, roots.protected_paths) {
+      return Err("protected: cannot move protected station directory or its ancestor")
+    }
     if path_within(into_real, src_real) {
       return Err("invalid_request: cannot copy or move a folder into itself")
     }
@@ -491,9 +523,8 @@ pub fn DriveManager::transfers_post_with_reader(
           placed.set(name, free)
         }
         Some(Replace) => {
-          if taken_in_batch {
-            return Err("conflict: cannot replace a target already reserved in the same batch: " + name)
-          }
+          if taken_in_batch { return Err("conflict: cannot replace a target already reserved in the same batch: " + name) }
+          if is_protected_or_ancestor(dest_canon, roots.protected_paths) { return Err("protected: cannot replace protected station directory or its ancestor") }
           reserved.set(dest_canon, true)
           to_remove.push(dest_rel)
           placed.set(name, name)
@@ -505,9 +536,7 @@ pub fn DriveManager::transfers_post_with_reader(
       placed.set(name, name)
     }
   }
-  for dest_rel in to_remove {
-    remove_tree_rel(to_root.dirfd, dest_rel)?
-  }
+  for dest_rel in to_remove { remove_tree_rel(to_root, dest_rel, roots.protected_paths)? }
   let id = "tr-" + self.next_id.to_string()
   self.next_id = self.next_id + 1
   let mut total_bytes = 0L
@@ -669,4 +698,99 @@ pub fn watch_drive_dir(
   tcp_close(w, ifd)
   events.close()
   Ok(())
+}
+
+// Serves a Drive directory watch directly on an accepted HTTP client fd (either SSE
+// stream or single-shot long-poll) using a single Reactor watching inotify, client
+// disconnect, and the station CancelToken — zero extra threads, instant teardown.
+pub fn serve_drive_watch_fd(
+  w : World,
+  dir : String,
+  client_fd : Int,
+  is_sse : Bool,
+  token : host_runtime::CancelToken,
+  timeout_ms : Int,
+) -> Unit {
+  let ifd = hc_watch_open()
+  if ifd < 0 {
+    let body = "{\"error\":\"cannot open inotify watcher\"}"
+    let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body
+    let _ = tcp_write(w, client_fd, resp)
+    return
+  }
+  let wd = hc_watch_add(ifd, dir.as_cstr())
+  if wd < 0 {
+    tcp_close(w, ifd)
+    let body = "{\"error\":\"cannot watch directory\"}"
+    let resp = "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body
+    let _ = tcp_write(w, client_fd, resp)
+    return
+  }
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+  let reactor = match opened {
+    Ok(r) => r
+    Err(_) => { tcp_close(w, ifd); return }
+  }
+  let _ = tcp_set_nonblock(w, client_fd, true)
+  if !reactor.add(w, ifd, 1, net::EV_READ) || !reactor.add(w, client_fd, 2, net::EV_READ) {
+    reactor.close(w)
+    tcp_close(w, ifd)
+    return
+  }
+  if is_sse {
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: connected\n\n"
+    if tcp_write(w, client_fd, head) != head.length() {
+      reactor.close(w)
+      tcp_close(w, ifd)
+      return
+    }
+    while !host_runtime::cancelled(token) {
+      let batch = match reactor.wait(w, timeout_ms) { Ok(xs) => xs; Err(_) => break }
+      let mut stop_now = false
+      for ev in batch {
+        match ev {
+          Cancelled | Timeout => { stop_now = true }
+          Source(2, _) => {
+            let probe = StringBuilder()
+            let n = tcp_read_nb(w, client_fd, probe, 64)
+            if n <= 0 && n != net::IO_AGAIN { stop_now = true }
+          }
+          Source(1, _) => {
+            if hc_watch_drain(ifd) > 0 {
+              let frame = "event: changed\ndata: {\"changed\":true}\n\n"
+              if tcp_write(w, client_fd, frame) != frame.length() { stop_now = true }
+            }
+          }
+          _ => ()
+        }
+      }
+      if stop_now { break }
+    }
+  } else {
+    let mut changed = false
+    while !host_runtime::cancelled(token) {
+      let batch = match reactor.wait(w, timeout_ms) { Ok(xs) => xs; Err(_) => break }
+      let mut stop_now = false
+      for ev in batch {
+        match ev {
+          Cancelled | Timeout => { stop_now = true }
+          Source(2, _) => {
+            let probe = StringBuilder()
+            let n = tcp_read_nb(w, client_fd, probe, 64)
+            if n <= 0 && n != net::IO_AGAIN { stop_now = true }
+          }
+          Source(1, _) => {
+            if hc_watch_drain(ifd) > 0 { changed = true; stop_now = true }
+          }
+          _ => ()
+        }
+      }
+      if stop_now { break }
+    }
+    let body = if changed { "{\"changed\":true}" } else { "{\"changed\":false}" }
+    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body
+    let _ = tcp_write(w, client_fd, resp)
+  }
+  reactor.close(w)
+  tcp_close(w, ifd)
 }

@@ -574,20 +574,41 @@ pub struct ApplyFrameResult {
   pub cloud_said : Option[CloudSaid]
   pub tool_call : Option[(String, base_codec::Json)]
   pub control_frame : Option[(String, base_codec::Json)]
+  pub person_changed : Array[(String, String, Int)]
+  pub moved_ws_changed : Array[String]
+  pub person_persist_failed : Bool
+  pub person_wakeup_sub : Option[String]
+  pub person_reply_root : Option[(String, String)]
+  pub person_retry : Option[(String, String)]
+}
+
+fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
+  ApplyFrameResult::{
+    outbound: out,
+    cloud_said: None,
+    tool_call: None,
+    control_frame: None,
+    person_changed: [],
+    moved_ws_changed: [],
+    person_persist_failed: false,
+    person_wakeup_sub: None,
+    person_reply_root: None,
+    person_retry: None,
+  }
 }
 
 pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64) -> ApplyFrameResult {
   let out : Array[base_codec::Json] = []
   match parse_cloud_said(body) {
-    Some(said) => return ApplyFrameResult::{ outbound: out, cloud_said: Some(said), tool_call: None, control_frame: None }
+    Some(said) => return ApplyFrameResult::{ ..plain_frame_res(out), cloud_said: Some(said) }
     None => ()
   }
   let typ = match base_codec::json_get(body, "type") {
     Some(base_codec::Json::Str(t)) => t
-    _ => return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: None }
+    _ => return plain_frame_res(out)
   }
   if is_control_frame_type(typ) {
-    return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: apply_control_frame(store, typ, body, now_secs, out) }
+    return ApplyFrameResult::{ ..plain_frame_res(out), control_frame: apply_control_frame(store, typ, body, now_secs, out) }
   }
   if typ == "tool" {
     match base_codec::json_get(body, "id") {
@@ -606,12 +627,12 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
               ])),
             ])),
           ]))
-          return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: None }
+          return plain_frame_res(out)
         }
         let req = match base_codec::json_get(body, "request") { Some(r) => r, None => base_codec::json_null() }
-        return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: Some((id, req)), control_frame: None }
+        return ApplyFrameResult::{ ..plain_frame_res(out), tool_call: Some((id, req)) }
       }
-      _ => return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: None }
+      _ => return plain_frame_res(out)
     }
   }
   if typ == "state" {
@@ -1191,50 +1212,23 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
       }
       _ => ()
     }
-  }
-  ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: None }
-}
-
-/// Apply a raw text frame, parsing `type == "lock"` directly via lossless WTF-8 `form::parse_json`
-/// so lone surrogates (e.g. `\ud800`) inside lock entries never collapse to U+FFFD and corrupt hashes.
-pub fn apply_text_frame(
-  store : CloudStore,
-  text : String,
-  now_secs : Int64,
-) -> ApplyFrameResult {
-  match form::parse_json(text) {
-    Ok(f_body) => {
-      match form::json_field(Some(f_body), "type") {
-        Some(form::Json::Str(t)) => {
-          if t == "lock" {
-            let out : Array[base_codec::Json] = []
-            match form::json_field(Some(f_body), "entries") {
-              Some(form::Json::Arr(entries)) => {
-                let ws : Option[String] = match form::json_field(Some(f_body), "workspace") {
-                  Some(form::Json::Str(w)) => {
-                    match store.state {
-                      Some(st) => if w != st.workspace { Some(w) } else { None }
-                      None => Some(w)
-                    }
-                  }
-                  _ => None
-                }
-                take_from_plane_form(store, entries, ws, now_secs.to_double(), out)
-              }
-              _ => ()
-            }
-            return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: None }
-          }
-        }
-        _ => ()
-      }
+  } else if typ == "person_lock" && provider_eq(store.provider(), Provider::Stillfail) {
+    let o = handle_person_lock_frame(store, station_rules_bridge::base_to_form(body), now_secs.to_double(), out)
+    return ApplyFrameResult::{
+      ..plain_frame_res(out),
+      person_changed: o.changed,
+      moved_ws_changed: o.moved_ws,
+      person_persist_failed: o.persist_failed,
+      person_wakeup_sub: o.wakeup_sub,
+      person_reply_root: o.reply_root,
     }
-    Err(_) => ()
+  } else if typ == "person_lock_retry" && provider_eq(store.provider(), Provider::Stillfail) {
+    return ApplyFrameResult::{
+      ..plain_frame_res(out),
+      person_retry: parse_person_lock_retry_form(store, station_rules_bridge::base_to_form(body)),
+    }
   }
-  match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(body) => apply_frame(store, body, now_secs)
-    base_codec::JsonParseResult::Err(_) => ApplyFrameResult::{ outbound: [], cloud_said: None, tool_call: None, control_frame: None }
-  }
+  plain_frame_res(out)
 }
 
 // ── PresenceClient state machine ──
@@ -1357,7 +1351,7 @@ pub fn PresenceClient::on_text_frame(
         _ => ()
       }
     }
-    return ApplyFrameResult::{ outbound: [], cloud_said: None, tool_call: None, control_frame: None }
+    return plain_frame_res([])
   }
   apply_text_frame(self.store, text, now_secs)
 }

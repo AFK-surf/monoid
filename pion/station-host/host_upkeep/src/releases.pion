@@ -140,7 +140,7 @@ fn launch_back(w : World, data : String, plan : BackPlan, archive : String, toke
   let held = hold_auto(w,data,current)?
   // The background supervisor owns fd 9 through the last status write.
   // Close it for the installer, which can spawn the next long-lived station.
-  let shell = "set -eu\numask 077\nexec 9>\"$2/update.lock\"\nflock -n 9 || exit 75\n" +
+  let shell = "set -eu\numask 077\nexec 9>\"$2/update.lock\"\nif command -v flock >/dev/null 2>&1; then flock -n 9 || exit 75; else perl -MFcntl=:flock -e 'my $f; open($f, q(>&=), 9) && flock($f, LOCK_EX|LOCK_NB) or exit 75'; fi\n" +
   "test ! -e \"$3/OVERRIDE\" && test \"$(cat \"$3/BUILD\")\" = \"$4\" || exit 76\n" +
   "cp -- \"$1\" \"$2/install.sh.writing\" && mv -f -- \"$2/install.sh.writing\" \"$2/install.sh\"\n" +
   "rm -f -- \"$2/update.exit\" \"$2/update.step\"\nprintf '%s' \"$5\" > \"$2/update.started.writing\" && mv -- \"$2/update.started.writing\" \"$2/update.started\"\n" +
@@ -158,21 +158,25 @@ fn launch_back(w : World, data : String, plan : BackPlan, archive : String, toke
 }
 
 fn hold_auto(w : World,data : String,version : String) -> Result[Bool,String] {
-  let path = data + "/config.json"
-  let fields = read_limits(w,path)?
-  if station_common::json_bool_field(base_codec::json_obj(fields),"autoUpdate") != Some(true) { return Ok(false) }
-  base_codec::json_obj_set(fields,"autoUpdate",base_codec::json_bool(false))
-  base_codec::json_obj_set(fields,"autoUpdateAfter",base_codec::json_str(version))
-  fs_write_atomic_bytes(path,base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())?
-  Ok(true)
+  let held : Array[Bool] = []
+  update_config(w,data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
+    if station_common::json_bool_field(base_codec::json_obj(fields),"autoUpdate") != Some(true) { return Ok(false) }
+    base_codec::json_obj_set(fields,"autoUpdate",base_codec::json_bool(false))
+    base_codec::json_obj_set(fields,"autoUpdateAfter",base_codec::json_str(version))
+    held.push(true)
+    Ok(true)
+  })?
+  Ok(held.length() > 0)
 }
 
 fn undo_hold(w : World,data : String,version : String) -> Result[Unit,String] {
-  let path = data + "/config.json"
-  let fields = read_limits(w,path)?
-  if station_common::json_str_field(base_codec::json_obj(fields),"autoUpdateAfter") != Some(version) { return Ok(()) }
-  let kept : Array[(String,base_codec::Json)] = []
-  for field in fields { let (k,_) = field; if k != "autoUpdateAfter" { kept.push(field) } }
-  base_codec::json_obj_set(kept,"autoUpdate",base_codec::json_bool(true))
-  fs_write_atomic_bytes(path,base_codec::json_stringify(base_codec::json_obj(kept)).to_bytes())
+  update_config(w,data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
+    if station_common::json_str_field(base_codec::json_obj(fields),"autoUpdateAfter") != Some(version) { return Ok(false) }
+    let kept : Array[(String,base_codec::Json)] = []
+    for field in fields { let (k,_) = field; if k != "autoUpdateAfter" { kept.push(field) } }
+    base_codec::json_obj_set(kept,"autoUpdate",base_codec::json_bool(true))
+    fields.clear()
+    for kv in kept { fields.push(kv) }
+    Ok(true)
+  })
 }

@@ -24,12 +24,6 @@ fn default_bars() -> (Array[Array[String]], Int) {
 }
 
 ///|
-/// An iPhone Duo's one bar before any is kept for the workspace (the system's tab bar: one, never swiped between): the
-/// tabs it showed before its bar could be set.
-// kept across runs: a table, never written
-let native_default_bar : Array[String] = ["chats", "files", "stations"]
-
-///|
 /// The bars whole, as the core keeps them (prefs.ts barsOf): each one to four known places, none twice; empty ones
 /// dropped; none left, the default ones; the one in view one of them.
 fn bars_of(v : Json?) -> (Array[Array[String]], Int) {
@@ -63,9 +57,8 @@ fn bars_of(v : Json?) -> (Array[Array[String]], Int) {
 pub let bars_picked : @signals.Signal[(Array[Array[String]], Int)?] = @signals.signal(None)
 
 ///|
-/// The bars of workspace `ws`: switched here, else its own as the prefs keep them (`barsBy`), else an iPhone Duo's one
-/// (native_default_bar: the core's `bars` is always the phone's two, BARS_DEFAULT, till one is set), else everyone's
-/// (`bars`).
+/// The bars of workspace `ws`: switched here, else its own as the prefs keep them (`barsBy`), else everyone's
+/// (`bars`), else the default bars (`default_bars_for`).
 pub fn bars_in(src : Source, ws : String) -> (Array[Array[String]], Int) {
   match bars_picked.get() {
     Some(b) => b
@@ -73,7 +66,6 @@ pub fn bars_in(src : Source, ws : String) -> (Array[Array[String]], Int) {
       let prefs = src.topic("prefs", {}).get().value
       match field(field(prefs, "barsBy"), ws) {
         Some(Object(_)) as b => bars_of(b)
-        _ if @sf.native_on() => ([native_default_bar.copy()], 0)
         _ =>
           match field(prefs, "bars") {
             Some(Object(_)) as b => bars_of(b)
@@ -176,28 +168,10 @@ pub fn bar_slots_of(flat : Array[String], ws : String, active : String?) -> BarS
 }
 
 ///|
-/// Every place of workspace `ws`'s bars, in their order, none twice. An iPhone Duo whose bar was never set has its
-/// three (native_default_bar) and, after them, the other places the bars start with (default_bars_for): its menu's.
-fn bar_flat_in(src : Source, ws : String) -> Array[String] {
-  let flat = bars_flat(bars_in(src, ws).0)
-  if @sf.native_on() && bars_picked.get() is None {
-    let prefs = src.topic("prefs", {}).get().value
-    if !(field(field(prefs, "barsBy"), ws) is Some(Object(_))) {
-      for p in bars_flat(default_bars_for(@signals.untracked(fn() { (src.asks_terminals)() })).0) {
-        if !flat.contains(p) {
-          flat.push(p)
-        }
-      }
-    }
-  }
-  flat
-}
-
-///|
 /// Workspace `ws`'s bar as it is laid out, `active` the place shown (none: no place of the bars): read again as the
 /// bars kept change (the prefs' `barsBy`, bars_picked) and as another of the menu's places is shown (bar_more_shown).
 pub fn bar_slots(src : Source, ws : String, active : String?) -> BarSlots {
-  bar_slots_of(bar_flat_in(src, ws), ws, active)
+  bar_slots_of(bars_flat(bars_in(src, ws).0), ws, active)
 }
 
 ///|
@@ -437,7 +411,7 @@ pub fn places_ahead_node(v : @view.View, src : Source, bar : () -> String?) -> U
       match bar() {
         Some(ws) => {
           // (the bar's slots: the first places kept, in their order; the rest are its menu's, sfapp's bar_menu.mbt)
-          let flat = bar_flat_in(src, ws)
+          let flat = bars_flat(bars_in(src, ws).0)
           Some((ws, if flat.length() > bar_slots_most { flat[0:bar_slots_most].to_owned() } else { flat }))
         }
         None => None

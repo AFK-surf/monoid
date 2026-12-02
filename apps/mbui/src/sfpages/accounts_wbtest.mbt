@@ -1201,6 +1201,7 @@ test "service profile hides model, fast, and env rows while keeping station cont
     "kindText": "服务账号",
     "planText": "",
     "signInProvider": "",
+    "signInKind": "",
     "checkLine": "连接正常",
   }
   let t = setting_tester(Profile("ws1/st1", "svc-gpu"), 1280.0, over=fn(s) {
@@ -1285,6 +1286,7 @@ test "colab service profile shows CU credits, active VM note, and relogin on exp
     "kindText": "Google Colab",
     "planText": "",
     "signInProvider": "Google Colab",
+    "signInKind": "colab",
     "checkLine": "已登录",
   }
   let t = setting_tester(Profile("ws1/st1", "colab-1"), 1280.0, over=fn(s) {
@@ -1368,6 +1370,7 @@ test "colab service profile shows CU credits, active VM note, and relogin on exp
     "kindText": "Google Colab",
     "planText": "",
     "signInProvider": "Google Colab",
+    "signInKind": "colab",
     "checkLine": "未登录",
   }
   let t2 = setting_tester(Profile("ws1/st1", "colab-exp"), 1280.0, over=fn(s) {
@@ -1556,7 +1559,7 @@ test "profiles list shows Google Colab as its own group apart from Google and ad
     "title": "连接 Google Colab",
     "groups": [],
     "choices": [],
-    "signIn": { "service": "colab", "provider": "Google Colab" },
+    "signIn": { "service": "colab", "provider": "Google Colab", "kind": "colab" },
     "usesLine": "添加后可用于 Google Colab GPU 算力任务",
     "showKey": false,
     "showEndpoint": false,
@@ -2930,18 +2933,6 @@ test "批量管理 status column (pm_status_of), health/type filters, and group 
   assert_eq(pm_status_of(Some(with_credits)), ("余额 $42.80", "ok"))
   assert_false(pm_row_has_issue(with_credits))
 
-  // Grouping keeps provider groups in order while sorting rows within each group.
-  let g_claude_b = obj([("key", str("c2")), ("group", str("claude")), ("groupTitle", str("Claude 订阅")), ("profile", obj([("name", str("Claude 团队"))]))])
-  let g_claude_a = obj([("key", str("c1")), ("group", str("claude")), ("groupTitle", str("Claude 订阅")), ("profile", obj([("name", str("Claude 主账号"))]))])
-  let g_key_a = obj([("key", str("k1")), ("group", str("key")), ("groupTitle", str("API key")), ("profile", obj([("name", str("Anthropic API"))]))])
-  let grouped_sorted = pm_grouped_rows([g_claude_b, g_key_a, g_claude_a], Some({ col: "account", dir: Asc }), [])
-  assert_eq(grouped_sorted.length(), 2)
-  assert_eq(grouped_sorted[0].0, "claude")
-  assert_eq(grouped_sorted[0].1, "Claude 订阅")
-  assert_eq(grouped_sorted[0].2.map(fn(r) { text(Some(r), "key") }), ["c1", "c2"])
-  assert_eq(grouped_sorted[1].0, "key")
-  assert_eq(grouped_sorted[1].2.map(fn(r) { text(Some(r), "key") }), ["k1"])
-
   // 2. Live UI: type dropdown filters by group and auto-resets to 全部类型 when that group disappears; status dropdown filters 正常 vs 需关注.
   let drop_codex : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
   let t = setting_tester(ProfilesManage(""), 1100.0, platform=0, h=800.0, over=fn(base) {
@@ -3324,6 +3315,121 @@ test "批量管理 narrow rows keep policy button pinned on line 1 across long/s
 }
 
 ///|
+test "批量管理 sorts within or across providers on wide and narrow screens" {
+  let row = fn(
+    name : String,
+    group : String,
+    title : String,
+    station : String,
+    tone : String,
+    shared : Bool,
+    auto : Bool,
+  ) {
+    obj([
+      ("key", str(name)),
+      ("title", str(name)),
+      ("group", str(group)),
+      ("groupTitle", str(title)),
+      ("station", str(station)),
+      ("usable", Json::boolean(true)),
+      ("state", obj([("text", str(tone)), ("tone", str(tone))])),
+      ("canBatchShare", Json::boolean(true)),
+      ("shared", Json::boolean(shared)),
+      ("shareAuto", Json::boolean(auto)),
+      ("profile", obj([("id", str(name)), ("name", str(name))])),
+    ])
+  }
+  let zeta = "zeta@example.com"
+  let alpha = "alpha@example.com"
+  let middle = "middle@example.com"
+  let profiles = obj([
+    ("manages", Json::boolean(true)),
+    ("items", Json::array([
+      row(zeta, "claude", "Claude 订阅", "ws1/st3", "amber", true, false),
+      row(alpha, "agy", "Google", "ws1/st1", "red", true, true),
+      row(middle, "key", "API Key", "ws1/st2", "ok", false, false),
+    ])),
+  ])
+  let stations : Json = [
+    { "station": "ws1/st1", "id": "st1", "name": "Willow", "online": true },
+    { "station": "ws1/st2", "id": "st2", "name": "Maple", "online": true },
+    { "station": "ws1/st3", "id": "st3", "name": "Birch", "online": true },
+  ]
+  let extra_pref = @signals.signal(false)
+  let over = fn(s : Source) -> Source {
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let v = s.topic(name, params).get().snapshot()
+        match name {
+          "profiles" => { ..v, value: Some(profiles) }
+          "stations" => { ..v, value: Some(stations) }
+          "prefs" =>
+            match v.value {
+              Some(Object(o)) if extra_pref.get() => {
+                let m = o.copy()
+                m["shareLook"] = str("card")
+                { ..v, value: Some(Json::object(m)) }
+              }
+              _ => v
+            }
+          _ => v
+        }
+      },
+    }
+  }
+  for mode in [(1100.0, 0), (390.0, 2)] {
+    extra_pref.set(false)
+    let (w, platform) = mode
+    let t = setting_tester(ProfilesManage(""), w, platform~, h=844.0, over~)
+    t.run_for(@ui.move_most_ms)
+    let expect_order = fn(first : String, second : String, third : String) raise {
+      let positions = [t.find(first), t.find(second), t.find(third)]
+      guard positions is [Some((_, y1)), Some((_, y2)), Some((_, y3))] else {
+        fail("w=\{w}: missing rows \{first}, \{second}, \{third}\n\{t.semantics_dump()}")
+      }
+      assert_true(y1 < y2 && y2 < y3, msg="w=\{w}: expected \{first}, \{second}, \{third} at \{y1}, \{y2}, \{y3}")
+    }
+    let columns = [("账号", alpha, middle, zeta), ("共享", middle, alpha, zeta)]
+    if platform == 0 {
+      columns.push(("Station", zeta, middle, alpha))
+      columns.push(("状态", alpha, zeta, middle))
+    }
+    t.click(Button, label="按 账号 排序")
+    t.run_for(@ui.move_most_ms)
+    expect_order(zeta, alpha, middle)
+    assert_true(t.find("Google") is Some(_))
+    // An unrelated prefs update keeps grouping and current sort order intact.
+    extra_pref.set(true)
+    t.run_for(@ui.move_most_ms)
+    expect_order(zeta, alpha, middle)
+    assert_true(t.find("Google") is Some(_))
+    t.click(Button, label="按 账号 排序")
+    t.click(Button, label="按 账号 排序")
+    t.click(Checkbox, label="按服务商分组")
+    t.run_for(@ui.move_most_ms)
+    for column in columns {
+      let (label, first, second, third) = column
+      let button = "按 " + label + " 排序"
+      expect_order(zeta, alpha, middle)
+      assert_true(t.find("Google") is None)
+      t.click(Button, label=button)
+      t.run_for(@ui.move_most_ms)
+      expect_order(first, second, third)
+      assert_true(t.find("Google") is None)
+      t.click(Button, label=button)
+      t.run_for(@ui.move_most_ms)
+      expect_order(third, second, first)
+      t.click(Button, label=button)
+      t.run_for(@ui.move_most_ms)
+      expect_order(zeta, alpha, middle)
+      assert_true(t.find("Google") is None)
+    }
+    assert_eq(t.audit(), [])
+  }
+}
+
+///|
 test "批量管理 aligns quota chip columns across sibling rows (including missing 5h) and updates row separators on sort" {
   let with_aligned_siblings = fn(base : Source) {
     let s = with_share_auto(base)
@@ -3374,8 +3480,6 @@ test "批量管理 aligns quota chip columns across sibling rows (including miss
                     }
                     _ => out.push(r)
                   }
-                } else {
-                  out.push(r)
                 }
               }
               m["items"] = Json::array(out)
@@ -3467,7 +3571,7 @@ test "new profile Kiro sign-in keeps fixed title, shows method line above code, 
     "title": "连接 Kiro",
     "groups": [],
     "choices": [],
-    "signIn": { "runtime": "kiro", "access": "kiro-google", "provider": "Google" },
+    "signIn": { "runtime": "kiro", "access": "kiro-google", "provider": "Google", "kind": "kiro" },
     "usesLine": "添加后可用于：Kiro",
     "showKey": false,
     "showEndpoint": false,
@@ -3522,6 +3626,231 @@ test "new profile Kiro sign-in keeps fixed title, shows method line above code, 
     msg="Kiro sign-in must not fall back to OpenAI/ChatGPT device-code note",
   )
   assert_eq(t.audit(), [])
+}
+
+///|
+test "new profile Copilot sign-in shows GitHub's device-code note, from a core that names its kind and one that does not" {
+  // (a core of before `kind` names GitHub alone: told from Kiro's GitHub way by its runtime; that second case exercises
+  // the old-core shim sign_in_kind, dropped with it)
+  let sign_ins : Array[Json] = [
+    { "runtime": "copilot", "provider": "GitHub", "kind": "copilot" },
+    { "runtime": "copilot", "provider": "GitHub" },
+  ]
+  for sign_in in sign_ins {
+    let connect_view : Json = {
+      "step": "connect",
+      "method": "plan",
+      "title": "连接 GitHub Copilot",
+      "groups": [],
+      "choices": [],
+      "signIn": sign_in,
+      "usesLine": "添加后可用于：GitHub Copilot",
+      "showKey": false,
+      "showEndpoint": false,
+      "protocols": [],
+      "regions": [],
+      "canSubmit": false,
+      "pending": false,
+      "error": null,
+    }
+    let job_item : Json = {
+      "id": "job-copilot-1",
+      "job": { "state": "needs_approval", "url": "https://github.com/login/device", "userCode": "WXYZ-1234" },
+    }
+    let t = setting_tester(NewProfile("ws1/st1"), 1280.0, over=fn(s) {
+      {
+        ..s,
+        topic_read: fn(name, params) {
+          if name == "profileFlow" {
+            { value: Some(connect_view), version: 1, error: None }
+          } else if name == "stationPart" && text(Some(Json::object(params)), "part") == "logins" {
+            { value: Some(Json::array([job_item])), version: 1, error: None }
+          } else {
+            s.topic(name, params).get().snapshot()
+          }
+        },
+        call: fn(name, params, done) {
+          if name == "login.new" {
+            done(Ok({ "id": "job-copilot-1" }))
+          } else {
+            (s.call)(name, params, done)
+          }
+        },
+      }
+    })
+    t.frame()
+    assert_true(t.find("WXYZ-1234") is Some(_), msg="device code is shown")
+    assert_true(
+      t.find(@sf.t("web-pages.profiles.deviceCodeNoteCopilot")) is Some(_),
+      msg="Copilot sign-in shows GitHub's device-code note",
+    )
+    assert_true(
+      t.find(@sf.t("web-pages.profiles.deviceCodeNote", args=[("name", @sf.product())])) is None,
+      msg="Copilot sign-in must not fall back to OpenAI/ChatGPT device-code note",
+    )
+    assert_true(t.find(@sf.t("web-pages.profiles.deviceCodeNoteKiro")) is None, msg="nor Kiro's, though both sign in with GitHub")
+    assert_eq(t.audit(), [])
+  }
+}
+
+///|
+test "new profile sign-in steps take the core's kind over whom it names" {
+  let connect_view : Json = {
+    "step": "connect",
+    "method": "plan",
+    "title": "连接 Anthropic",
+    "groups": [],
+    "choices": [],
+    "signIn": { "runtime": "claude", "provider": "Claude", "kind": "mystery" },
+    "usesLine": "添加后可用于：Claude Code",
+    "showKey": false,
+    "showEndpoint": false,
+    "protocols": [],
+    "regions": [],
+    "canSubmit": false,
+    "pending": false,
+    "error": null,
+  }
+  let job_item : Json = {
+    "id": "job-mystery-1",
+    "job": { "state": "needs_code", "url": "https://mystery.example/auth" },
+  }
+  let t = setting_tester(NewProfile("ws1/st1"), 1280.0, over=fn(s) {
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        if name == "profileFlow" {
+          { value: Some(connect_view), version: 1, error: None }
+        } else if name == "stationPart" && text(Some(Json::object(params)), "part") == "logins" {
+          { value: Some(Json::array([job_item])), version: 1, error: None }
+        } else {
+          s.topic(name, params).get().snapshot()
+        }
+      },
+      call: fn(name, params, done) {
+        if name == "login.new" {
+          done(Ok({ "id": "job-mystery-1" }))
+        } else {
+          (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t.frame()
+  assert_true(t.find(@sf.t("web-pages.profiles.step1Generic", args=[("name", @sf.product())])) is Some(_), msg="generic step 1")
+  assert_true(t.find(@sf.t("web-pages.profiles.step1", args=[("name", @sf.product())])) is None, msg="not Claude's")
+  assert_eq(t.audit(), [])
+}
+
+///|
+/// The fixture's Claude subscription (cc) on its page, its sign-in under way, made over as `fields` say, its job as `job`.
+fn signing_in_page(fields : Array[(String, Json)], job : Array[(String, Json)]) -> @ui.Tester {
+  setting_tester(Profile("ws1/st1", "cc"), 1280.0, mode="settings-profile-login", over=fn(s) {
+    fn made_over(v : Json) -> Json {
+      match v {
+        Object(o) => {
+          let copy = o.copy()
+          for k, val in o {
+            copy[k] = made_over(val)
+          }
+          if text(Some(v), "id") == "cc" && o.contains("signInProvider") {
+            for f in fields {
+              copy[f.0] = f.1
+            }
+            let login : Map[String, Json] = { "profile": "cc" }
+            for f in job {
+              login[f.0] = f.1
+            }
+            copy["login"] = Json::object(login)
+          }
+          Json::object(copy)
+        }
+        Array(a) => Json::array(a.map(made_over))
+        _ => v
+      }
+    }
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let r = s.topic(name, params).get().snapshot()
+        { ..r, value: r.value.map(made_over) }
+      },
+    }
+  })
+}
+
+///|
+test "an existing Copilot profile's sign-in card names GitHub and shows GitHub's device-code note" {
+  let t = signing_in_page(
+    [("runtime", "copilot"), ("runtimes", ["copilot"]), ("signInProvider", "GitHub"), ("signInKind", "copilot")],
+    [("state", "needs_approval"), ("url", "https://github.com/login/device"), ("userCode", "WXYZ-1234")],
+  )
+  assert_true(t.find(@sf.t("web-pages.profiles.signingIn", args=[("provider", "GitHub")])) is Some(_), msg="its title names GitHub")
+  assert_true(t.find("WXYZ-1234") is Some(_), msg="device code is shown")
+  assert_true(t.find(@sf.t("web-pages.profiles.deviceCodeNoteCopilot")) is Some(_), msg="GitHub's device-code note")
+  assert_true(
+    t.find(@sf.t("web-pages.profiles.deviceCodeNote", args=[("name", @sf.product())])) is None,
+    msg="not OpenAI/ChatGPT's",
+  )
+  assert_true(t.find(@sf.t("web-pages.profiles.deviceCodeNoteKiro")) is None, msg="nor Kiro's")
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "a sign-in of a kind the app does not know names no vendor in its steps; Cursor's, with no code, opens its page" {
+  let unknown = [("signInProvider", Json::string("Mystery")), ("signInKind", Json::string("mystery"))]
+  // a code to paste back; the core's kind decides over whom it names (Claude: its words had it been asked by name)
+  let over_claude = [("signInProvider", Json::string("Claude")), ("signInKind", Json::string("mystery"))]
+  for fields in [unknown, over_claude] {
+    let t = signing_in_page(fields, [("state", "needs_code"), ("url", "https://mystery.example/auth")])
+    assert_true(t.find(@sf.t("web-pages.profiles.step1Generic", args=[("name", @sf.product())])) is Some(_), msg="generic step 1")
+    assert_true(t.find(@sf.t("web-pages.profiles.step1", args=[("name", @sf.product())])) is None, msg="not Claude's")
+    assert_eq(t.audit(), [])
+  }
+  // a device's code, given or not
+  for code in ["WXYZ-1234", ""] {
+    let t = signing_in_page(unknown, [("state", "needs_approval"), ("url", "https://mystery.example/device"), ("userCode", Json::string(code))])
+    assert_true(t.find(@sf.t("web-pages.profiles.deviceCodeNoteGeneric")) is Some(_), msg="generic note (code \{code})")
+    assert_true(
+      t.find(@sf.t("web-pages.profiles.deviceCodeNote", args=[("name", @sf.product())])) is None,
+      msg="not ChatGPT's (code \{code})",
+    )
+    assert_true(t.find(@sf.t("web-pages.profiles.deviceCodeNoteCursor")) is None, msg="nor Cursor's (code \{code})")
+    assert_eq(t.audit(), [])
+  }
+  // Cursor's page only asks to confirm: nothing to copy, its page opened as it is (an older core naming it alone too:
+  // the second case exercises the old-core shim sign_in_kind, dropped with it)
+  let cursors : Array[Array[(String, Json)]] = [
+    [("runtime", "cursor"), ("signInProvider", "Cursor"), ("signInKind", "cursor")],
+    [("runtime", "cursor"), ("signInProvider", "Cursor"), ("signInKind", "")],
+  ]
+  for fields in cursors {
+    let t = signing_in_page(fields, [("state", "needs_approval"), ("url", "https://cursor.com/loginDeepControl")])
+    assert_true(t.find(@sf.t("web-pages.profiles.deviceCodeNoteCursor")) is Some(_), msg="Cursor's note")
+    assert_true(t.query(Button, label=@sf.t("web-pages.profiles.openAuth")) is Some(_), msg="its page opened as it is")
+    assert_true(t.query(Button, label=@sf.t("web-pages.profiles.copyOpen")) is None, msg="nothing to copy")
+    assert_eq(t.audit(), [])
+  }
+}
+
+///|
+test "sign-in steps' words follow the core's kind, else whom an older core says it goes to" {
+  // (the old-core shim sign_in_kind's own table: dropped with it)
+  // (the core's kind decides, whatever the provider's name)
+  assert_eq(sign_in_kind("copilot", "GitHub", "copilot"), "copilot")
+  assert_eq(sign_in_kind("kiro", "GitHub", "kiro"), "kiro")
+  // an older core: Kiro's ways and Copilot by their runtime, the rest by whom they go to, none known naming no one
+  assert_eq(sign_in_kind("", "GitHub", "kiro"), "kiro")
+  assert_eq(sign_in_kind("", "Google", "kiro"), "kiro")
+  assert_eq(sign_in_kind("", "GitHub", "copilot"), "copilot")
+  assert_eq(sign_in_kind("", "", "copilot"), "copilot")
+  assert_eq(sign_in_kind("", "Google", "agy"), "google")
+  assert_eq(sign_in_kind("", "Claude", "claude"), "claude")
+  assert_eq(sign_in_kind("", "Kimi", "claude"), "kimi")
+  assert_eq(sign_in_kind("", "OpenCode", "claude"), "opencode")
+  assert_eq(sign_in_kind("", "ChatGPT", "codex"), "chatgpt")
+  assert_eq(sign_in_kind("", "Cursor", "cursor"), "cursor")
+  assert_eq(sign_in_kind("", "", "dsh"), "")
 }
 
 ///|
@@ -3875,7 +4204,7 @@ test "profileWithheld station lists all full workspaces (including home) and tog
   assert_true(t.find("Workspace") is Some(_), msg="all-workspaces heading shown")
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="home workspace starts enabled")
   assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On), msg="joined workspace starts enabled")
-  assert_true(t.find("此 workspace 已停用") is None, msg="no disabledHere pill while enabled")
+  assert_true(t.find("对此 workspace 停用") is None, msg="no disabledHere pill while enabled")
   // Turn off home workspace ws1
   t.click(Switch, label="星火工作室")
   t.frame()
@@ -3884,14 +4213,14 @@ test "profileWithheld station lists all full workspaces (including home) and tog
   assert_eq(field(field(Some(calls[0].1), "input"), "withheld"), Some(Json::array([Json::string("ws1")])))
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off), msg="home workspace toggled off")
   assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On), msg="joined workspace unaffected")
-  assert_true(t.find("此 workspace 已停用") is Some(_), msg="disabledHere pill shown when current workspace is withheld")
+  assert_true(t.find("对此 workspace 停用") is Some(_), msg="disabledHere pill shown when current workspace is withheld")
   // Turn home workspace ws1 back on
   t.click(Switch, label="星火工作室")
   t.frame()
   assert_eq(calls.length(), 2)
   assert_eq(field(field(Some(calls[1].1), "input"), "withheld"), Some(Json::array([])))
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="home workspace re-enabled")
-  assert_true(t.find("此 workspace 已停用") is None, msg="disabledHere pill cleared")
+  assert_true(t.find("对此 workspace 停用") is None, msg="disabledHere pill cleared")
   assert_eq(t.audit(), [])
 }
 
@@ -3907,12 +4236,12 @@ test "borrowed profile has no workspace switches" {
 ///|
 test "a withheld home workspace keeps its switch when the other workspace only runs tasks" {
   let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces-off-home-only")
-  assert_true(t.find("此 workspace 已停用") is Some(_))
+  assert_true(t.find("对此 workspace 停用") is Some(_))
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
   assert_true(t.find("个人") is None)
   t.click(Switch, label="星火工作室")
   t.frame()
-  assert_true(t.find("此 workspace 已停用") is None)
+  assert_true(t.find("对此 workspace 停用") is None)
   assert_true(t.find("Workspace") is None)
   assert_eq(t.audit(), [])
 }

@@ -21,6 +21,8 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   fs_write_atomic_bytes(dir + "/hub.json", ("{\"pid\":" + pid + "}").to_bytes())?
   fs_write_atomic_bytes(dir + "/health.json", health(w,pid,ver).to_bytes())?
   fs_write_atomic_bytes(dir + "/mcp.json", ("{\"port\":" + m + "}").to_bytes())?
+  // (as the Node station says it: what its agents and the side tests find the door by)
+  io_eprintln(w, "agents' door open url=http://127.0.0.1:" + m + "/mcp")
   if control.fd >= 0 {
     if control.announce(w,ver).is_err() { return Ok(()) }
     let lines = "{\"serving\":\"admin\",\"port\":" + a + "}\n{\"serving\":\"mcp\",\"port\":" + m + "}\n"
@@ -43,7 +45,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
       match event {
         Cancelled => return Ok(())
         Source(Signal, _) => return Ok(())
-        Source(ChannelReady, _) => if !control.read(w)? { return Ok(()) }
+        Source(ChannelReady, _) => if !control.read(w, data, dir)? { return Ok(()) }
         Source(Directory, _) => { host_clear_watch(watch); answer_requests(w,data,dir) }
         Source(Previous, _) => ()
         Timeout => ()
@@ -61,7 +63,15 @@ struct Launcher {
   fd : Int
   mut pending : String
   mut ready : Bool
-  mut carried : json::JsonValue
+  carried : Mutex[json::JsonValue]
+}
+
+fn default_carried() -> json::JsonValue {
+  obj([
+    json::field("live.plans", json::JsonValue::JArr([])),
+    json::field("live.tails", json::JsonValue::JArr([])),
+    json::field("vault", obj([])),
+  ])
 }
 
 fn Launcher::announce(self : Launcher, w : World, ver : String) -> Result[Unit,String] {
@@ -76,7 +86,7 @@ fn Launcher::say(self : Launcher, w : World, text : String) -> Result[Unit,Strin
   if self.fd >= 0 && tcp_write(w,self.fd,line) != line.length() { Err("launcher disconnected") } else { Ok(()) }
 }
 
-fn Launcher::read(self : Launcher, w : World) -> Result[Bool,String] {
+fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Result[Bool,String] {
   let chunk = tcp_read(w,self.fd,8192)
   if chunk == "" { return Ok(false) }
   let lines = (self.pending + chunk).split("\n")
@@ -87,13 +97,21 @@ fn Launcher::read(self : Launcher, w : World) -> Result[Bool,String] {
     let m = json::parse(lines[i])?
     match string_field(m,"op") {
       "stop" => return Ok(false)
+      "hup" => if data != "" && dir != "" { answer_requests(w, data, dir) }
       "handover" => {
-        self.say(w,json::stringify(obj([json::field("carry",self.carried)])))?
+        let cur = self.carried.lock()
+        let out = json::stringify(obj([json::field("carry",cur)]))
+        self.carried.unlock()
+        self.say(w, out)?
         return Ok(false)
       }
       "drain" => self.say(w,"{\"drained\":\"idle\"}")?
       "carried" => match field_value(m,"carried") {
-        JObj(fs) => self.carried = obj(fs)
+        JObj(fs) => {
+          let _ = self.carried.lock()
+          self.carried.set(obj(fs))
+          self.carried.unlock()
+        }
         _ => return Err("invalid handover data")
       }
       _ => ()
@@ -143,7 +161,7 @@ fn wait_for_owner(w : World, dir : String, control : Launcher, signals : Int, wa
     if lock >= 0 { return Ok(lock) }
     for event in batch? {
       match event {
-        Source(ChannelReady,_) => if !control.read(w)? { return Ok(-3) }
+        Source(ChannelReady,_) => if !control.read(w, "", dir)? { return Ok(-3) }
         Source(Signal,_) => return Ok(-3)
         Source(Directory,_) => host_clear_watch(watch)
         Timeout => if clock_monotonic_us() >= next_taking {

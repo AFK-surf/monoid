@@ -202,6 +202,8 @@ export class DirectoryStations {
     if (join && was.length > 0 && home !== was[0] && was[0] !== workspace) this.#host.changed(was[0]!, true);
     // Already connected (re-enrolled while running): it learns where it is now, before the answer when it left some.
     this.#host.sendState(station, left.length > 0 || (was.length > 0 && home !== was[0]));
+    // Newly sharing `workspace` with its members: wake any already-kept personal locks on an open presence socket.
+    if (!member) this.#host.wakePersonLocks([station], this.#db.members(workspace));
     const owner = rig ? this.#db.one("SELECT email, name FROM users WHERE sub = ?", row!.created_by) : undefined;
     await this.#host.delivered();
     return {
@@ -335,6 +337,11 @@ export class DirectoryStations {
     const out: string[] = [];
     await this.#host.said(station, message, (frame) => out.push(frame));
     return out;
+  }
+
+  /** Synchronously validates and returns authorized `person_lock.get` asks for `Station` DO independent fan-out. */
+  stationPersonLockAsks(station: string, message: string) {
+    return this.#host.authorizePersonLockAsks(station, message);
   }
 
   /** A mstill.fail's role, which its credential names (grants.ts). */

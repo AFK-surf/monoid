@@ -499,6 +499,7 @@ fn new_profile_plan_node(
             },
             copied,
             runtime=fn() { text(field(d(), "signIn"), "runtime") },
+            kind=fn() { text(field(d(), "signIn"), "kind") },
             lead=fn() { kiro_sign_in_lead(text(field(d(), "signIn"), "access")) },
             in_station=(fn() { text(s(), "name") }, fn() { is_doing(core, ["login.browser"], on()) }, fn(what) {
               let id = n.login.untracked()

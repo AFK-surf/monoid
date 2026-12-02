@@ -28,6 +28,26 @@ plant "a binding taken on an approval's signature (no tag of its own)" bound_onl
   "In(<'bind', log, pk(signer), sign(<'bind', log>, signer)>) ]" "In(<'bind', log, pk(signer), sign(<'device', log>, signer)>) ]"
 plant "a vault's key sealed to a box key no device certified" sealed_to_certified \
   "In(<'box', boxPub, pk(d), sign(<'box', boxPub>, d)>)" "In(<'box', boxPub, pk(d)>)"
+plant "a verifier takes a reset receipt unsigned" reset_receipt_is_stations \
+  "Eq(verify(sig, <'lock_reset', \$ws, stPk, \$gen, at>, stPk), true)," ""
+plant "a reset receipt omits ws binding (cross-workspace replay)" reset_receipt_is_stations \
+  "[ In(<'lock_reset', \$ws, stPk, \$gen, at, sig>) ]
+  --[ Eq(verify(sig, <'lock_reset', \$ws, stPk, \$gen, at>, stPk), true)," \
+  "[ In(<'lock_reset', \$ws, stPk, \$gen, at, sig>), In(otherWs) ]
+  --[ Eq(verify(sig, <'lock_reset', otherWs, stPk, \$gen, at>, stPk), true),"
+plant "a reset receipt omits genesis binding (cross-genesis replay)" reset_receipt_is_stations \
+  "[ In(<'lock_reset', \$ws, stPk, \$gen, at, sig>) ]
+  --[ Eq(verify(sig, <'lock_reset', \$ws, stPk, \$gen, at>, stPk), true)," \
+  "[ In(<'lock_reset', \$ws, stPk, \$gen, at, sig>), In(otherGen) ]
+  --[ Eq(verify(sig, <'lock_reset', \$ws, stPk, otherGen, at>, stPk), true),"
+plant "a verifier checks a reset receipt against a key other than the named station" reset_receipt_is_stations \
+  "[ In(<'lock_reset', \$ws, stPk, \$gen, at, sig>) ]
+  --[ Eq(verify(sig, <'lock_reset', \$ws, stPk, \$gen, at>, stPk), true)," \
+  "[ In(<'lock_reset', \$ws, stPk, \$gen, at, sig>), In(otherPk) ]
+  --[ Eq(verify(sig, <'lock_reset', \$ws, stPk, \$gen, at>, otherPk), true),"
+plant "a reset receipt reuses another station signature tag" reset_receipt_is_stations \
+  "verify(sig, <'lock_reset', \$ws, stPk, \$gen, at>, stPk)" \
+  "verify(sig, <'station_other', <\$ws, stPk, \$gen, at>>, stPk)"
 for l in $(grep -oE '^lemma [a-z_]+' person.spthy | cut -d' ' -f2); do
   r=$(said person.spthy "$l")
   if [ "$r" = verified ]; then echo "protocol: person: $l: verified"; else echo "protocol: person: $l: ${r:-not ended in a minute}" >&2; bad=1; fi
@@ -61,5 +81,7 @@ plantp "B confirms compared root without !ShownRoot (unauthenticated genesis)" p
       !ShownRoot(h(<pk(sa), pk(saBase), pk(sa), pkAW>)) ]" "sign(<'pdevice', pk(sa), pk(~k), pk(~w)>, sa)>) ]"
 plantp "B confirms compared root without verifying B's approval entry on that root" pinned_compared_was_approved \
   "In(<'pdevice', pk(sa), pk(~k), pk(~w), pk(sa), sign(<'pdevice', pk(sa), pk(~k), pk(~w)>, sa)>)," "In(<'pdevice', pk(sa), pk(~k), pk(~w), pk(sa)>),"
+plantp "a station accepts a pdevice entry across roots (cross-root replay by malicious cloud)" each_key_as_its_signer_approved \
+  "sign(<'pdevice', root, pkNew, wk>, s)" "sign(<'pdevice', otherRoot, pkNew, wk>, s)"
 rm -rf "$work"
 exit $bad

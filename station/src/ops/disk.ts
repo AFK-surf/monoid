@@ -110,6 +110,8 @@ export const DISK_SOFT_BYTES = 30 * 1024 ** 3;
 export const DISK_EVERY_MS = 5 * 60_000;
 /// How often while under the soft mark.
 export const DISK_SOFT_EVERY_MS = 30_000;
+/// Short cache TTL for on-demand low-disk admission checks (remote tasks, mirror sync, uploads).
+export const DISK_CHECK_CACHE_MS = 10_000;
 
 /// The bytes free for the station on the disk holding `path`.
 export async function diskFree(path: string): Promise<number> {
@@ -124,11 +126,72 @@ export const diskLow = (total: number): number => Math.min(DISK_LOW_BYTES, total
 /// The soft mark of a disk of `total` bytes.
 export const diskSoft = (total: number): number => Math.max(DISK_SOFT_BYTES, total / 10);
 
+export type DiskTier = "ok" | "soft" | "low";
+
 /// Where a disk with `free` of `total` bytes free stands: well, under the soft mark, or low.
-export function diskTier(free: number, total: number): "ok" | "soft" | "low" {
+export function diskTier(free: number, total: number): DiskTier {
   if (free < diskLow(total)) return "low";
   return free < diskSoft(total) ? "soft" : "ok";
 }
 
+/// Hysteresis for pausing new incoming work under low disk: enters paused on `"low"`,
+/// clears only on `"ok"`, and holds its current state across the `"soft"` band (`diskLow..diskSoft`).
+export function nextDiskLowPaused(paused: boolean, tier: DiskTier): boolean {
+  if (tier === "low") return true;
+  if (tier === "ok") return false;
+  return paused;
+}
+
+/// Caches local disk-tier probes for `cacheMs` (default `DISK_CHECK_CACHE_MS`) with hysteresis
+/// (`nextDiskLowPaused`), single-flighting concurrent checks and failing open on probe errors.
+export class DiskLowGate {
+  #paused = false;
+  #hasChecked = false;
+  #checkedAt = 0;
+  #inflight: Promise<boolean> | null = null;
+  readonly #probe: () => Promise<DiskTier>;
+  readonly #now: () => number;
+  readonly #cacheMs: number;
+
+  constructor(probe: () => Promise<DiskTier>, opts?: { now?: () => number; cacheMs?: number }) {
+    this.#probe = probe;
+    this.#now = opts?.now ?? (() => 0);
+    this.#cacheMs = opts?.cacheMs ?? DISK_CHECK_CACHE_MS;
+  }
+
+  /// Apply an externally sampled `tier` (for example from periodic `relieving()`).
+  update(tier: DiskTier, at = this.#now()): boolean {
+    this.#paused = nextDiskLowPaused(this.#paused, tier);
+    this.#hasChecked = true;
+    this.#checkedAt = at;
+    return this.#paused;
+  }
+
+  /// Last observed pause state without probing disk.
+  paused(): boolean {
+    return this.#paused;
+  }
+
+  /// Returns whether incoming writes should be refused, refreshing at most once per `cacheMs`.
+  async isPaused(): Promise<boolean> {
+    const now = this.#now();
+    if (this.#hasChecked && now - this.#checkedAt < this.#cacheMs) {
+      return this.#paused;
+    }
+    if (this.#inflight !== null) return await this.#inflight;
+    const run = this.#probe()
+      .then((tier) => this.update(tier, this.#now()))
+      .catch(() => {
+        this.#hasChecked = true;
+        this.#checkedAt = this.#now();
+        return this.#paused;
+      })
+      .finally(() => {
+        if (this.#inflight === run) this.#inflight = null;
+      });
+    this.#inflight = run;
+    return await run;
+  }
+}
 /// How long until the disk is looked at again, as it stands.
-export const diskEvery = (tier: "ok" | "soft" | "low"): number => (tier === "ok" ? DISK_EVERY_MS : DISK_SOFT_EVERY_MS);
+export const diskEvery = (tier: DiskTier): number => (tier === "ok" ? DISK_EVERY_MS : DISK_SOFT_EVERY_MS);

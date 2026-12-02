@@ -1037,6 +1037,28 @@ test "station_cloud_origin_route_manager_gate" {
   assert(called.length() == 1 && called[0] == "network.station.cloud_origin")
 }
 
+test "a queued letter refreshes its shared chat row" {
+  let hub = EventsHub::new("deadbeef", EventKeeps::default())
+  let scopes : Array[Option[Int64]] = []
+  hub.shared_read = Some(fn(thread) {
+    scopes.push(thread)
+    let active = if thread is Some(_) { 2000L } else { 1000L }
+    Some(base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("chat-1")),
+      ("ws", base_codec::json_str("ws-1")),
+      ("lastActiveAt", base_codec::json_int64(active)),
+    ])]))
+  })
+  hub.refresh_shared(now=1000L)
+  hub.letter_task_added(7L, 2000L)
+  hub.letter_task_added(7L, 2000L)
+  assert(scopes.length() == 3 && scopes[0] == None && scopes[1] == Some(7L) && scopes[2] == Some(7L))
+  let pushed = hub.log.after("deadbeef.0")
+  assert(pushed.length() == 1)
+  assert(pushed[0].text.contains("event: chat-shared"))
+  assert(pushed[0].text.contains("\"lastActiveAt\":2000"))
+}
+
 test "events_log_after_and_stream_resume" {
   let hub = EventsHub::new("deadbeef", EventKeeps::default())
   let viewer = test_viewer_owner("a@example.com", "ws-1")
@@ -1414,6 +1436,188 @@ test "invariant_older_client_runtimes_on_get_events_keeps_overview_patch" {
   let _ = hub.flush_overviews(12000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(mk(2)) })
   let f2 = match hub.get_client(cid) { Some(c) => c.drain_outbox(), None => [] }
   assert(f2.length() == 1 && f2[0].index_of("event: overview-patch\n") >= 0 && f2[0].index_of("kiro") < 0)
+}
+
+test "slow_client_coalesces_100_overview_changes_to_latest_snapshot" {
+  let hub = EventsHub::new("beef0003", EventKeeps::default())
+  let v_legacy = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-slow-legacy") }
+  let v_patch = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-slow-patch") }
+  let v_stalled = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-stalled-start") }
+  let base_opts = EventsOpenOptions::{
+    host: false,
+    since: None,
+    brief: false,
+    running: false,
+    spare: None,
+    held_keys: [],
+    supports_live_rates: true,
+    overview_patch: false,
+  }
+  let c_legacy = hub.open_stream(v_legacy, Lang::En, base_opts)
+  let c_patch = hub.open_stream(v_patch, Lang::En, EventsOpenOptions::{ ..base_opts, overview_patch: true })
+  let c_stalled = hub.open_stream(v_stalled, Lang::En, EventsOpenOptions::{ ..base_opts, overview_patch: true })
+  match hub.get_client(c_legacy.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+  match hub.get_client(c_patch.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+  match hub.get_client(c_stalled.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+
+  let mk = fn(rev : Int) -> base_codec::Json {
+    base_codec::json_obj([
+      ("counts", base_codec::json_obj([("running", base_codec::json_int(rev))])),
+      ("profiles", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("p-" + rev.to_string()))])])),
+    ])
+  }
+
+  // Round 1: c_legacy and c_patch drain baseline #1; c_stalled does not drain at all.
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(1000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(mk(1)) })
+  let b_legacy = match hub.get_client(c_legacy.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  let b_patch = match hub.get_client(c_patch.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(b_legacy.length() == 1 && b_legacy[0].index_of("event: overview\n") >= 0)
+  assert(b_patch.length() == 1 && b_patch[0].index_of("event: overview\n") >= 0)
+  let base_seq_l = match hub.log.seq_of(frame_id(b_legacy[0])) { Some(s) => s, None => -1L }
+  let base_seq_p = match hub.log.seq_of(frame_id(b_patch[0])) { Some(s) => s, None => -1L }
+  assert(base_seq_l > 0L && base_seq_p > 0L)
+
+  // Fire 100 consecutive overview changes while all three slow clients stall, with 3 interleaved thread events.
+  for i in 2..<102 {
+    let ts = i.to_int64() * 1000L
+    hub.overview_changed("direct")
+    let _ = hub.flush_overviews(ts, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(mk(i)) })
+    if i == 25 || i == 50 || i == 75 {
+      let _ = hub.emit("thread", base_codec::json_obj([("n", base_codec::json_int(i))]), EventTarget::everyone(), ts + 1L, None)
+    }
+  }
+
+  // Drain frame-by-frame via pop_outbox_head() (exact path used by pump_admin_sse).
+  let pop_all = fn(cid : Int) -> Array[String] {
+    let out : Array[String] = []
+    match hub.get_client(cid) {
+      Some(c) => {
+        while true {
+          match c.pop_outbox_head() {
+            Some(f) => out.push(f)
+            None => break
+          }
+        }
+      }
+      None => panic("missing client")
+    }
+    out
+  }
+
+  let got_legacy = pop_all(c_legacy.client_id)
+  let got_patch = pop_all(c_patch.client_id)
+  let got_stalled = pop_all(c_stalled.client_id)
+
+  // c_legacy and c_stalled (stalled before baseline) receive 3 threads + 1 full overview (#101).
+  for frames in [got_legacy, got_stalled] {
+    assert(frames.length() == 4)
+    assert(frames[0].index_of("event: thread\n") >= 0)
+    assert(frames[1].index_of("event: thread\n") >= 0)
+    assert(frames[2].index_of("event: thread\n") >= 0)
+    assert(frames[3].index_of("event: overview\n") >= 0)
+    assert(frames[3].index_of("\"p-101\"") >= 0)
+    let mut prev_s = base_seq_l
+    for fi in 0..<frames.length() {
+      let cur_s = match hub.log.seq_of(frame_id(frames[fi])) { Some(s) => s, None => -1L }
+      assert(cur_s > prev_s)
+      prev_s = cur_s
+    }
+  }
+
+  // c_patch (already had baseline) merges all 100 patches into 1 overview-patch (never amplifying to full).
+  assert(got_patch.length() == 4)
+  assert(got_patch[0].index_of("event: thread\n") >= 0)
+  assert(got_patch[1].index_of("event: thread\n") >= 0)
+  assert(got_patch[2].index_of("event: thread\n") >= 0)
+  assert(got_patch[3].index_of("event: overview-patch\n") >= 0)
+  assert(got_patch[3].index_of("\"p-101\"") >= 0)
+  let mut prev_sp = base_seq_l
+  for fi in 0..<got_patch.length() {
+    let cur_s = match hub.log.seq_of(frame_id(got_patch[fi])) { Some(s) => s, None => -1L }
+    assert(cur_s > prev_sp)
+    prev_sp = cur_s
+  }
+
+  // Once c_patch and c_stalled drain, round 102 delivers incremental overview-patch to both.
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(200000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(mk(102)) })
+  let resumed = pop_all(c_patch.client_id)
+  let resumed_s = pop_all(c_stalled.client_id)
+  assert(resumed.length() == 1 && resumed[0].index_of("event: overview-patch\n") >= 0 && resumed[0].index_of("\"p-102\"") >= 0)
+  assert(resumed_s.length() == 1 && resumed_s[0].index_of("event: overview-patch\n") >= 0 && resumed_s[0].index_of("\"p-102\"") >= 0)
+}
+
+test "back-to-back overview-patches merge set/del into one patch and pop_outbox_head compacts" {
+  let hub = EventsHub::new("beef0004", EventKeeps::default())
+  let v_burst = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-burst") }
+  let c_burst = hub.open_stream(
+    v_burst,
+    Lang::Zh,
+    EventsOpenOptions::{ host: false, since: None, brief: false, running: false, spare: None, held_keys: [], supports_live_rates: false, overview_patch: true },
+  )
+  match hub.get_client(c_burst.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+  // Baseline S0: keep="v0", a=1, b=2, gone="bye"
+  let s0 = base_codec::json_obj([
+    ("keep", base_codec::json_str("v0")),
+    ("a", base_codec::json_int(1)),
+    ("b", base_codec::json_int(2)),
+    ("gone", base_codec::json_str("bye")),
+  ])
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(1000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(s0) })
+  let base_frames = match hub.get_client(c_burst.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(base_frames.length() == 1 && base_frames[0].index_of("event: overview\n") >= 0)
+  let base_seq = match hub.log.seq_of(frame_id(base_frames[0])) { Some(s) => s, None => -1L }
+  assert(base_seq >= 0L)
+
+  // Round 1: set a=10, add c="r1", del b and gone (do NOT read outbox yet).
+  let s1 = base_codec::json_obj([
+    ("keep", base_codec::json_str("v0")),
+    ("a", base_codec::json_int(10)),
+    ("c", base_codec::json_str("r1")),
+  ])
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(2000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(s1) })
+
+  // Round 2 arrives back-to-back before client reads:
+  // del a (removes from set), set b=20 (removes from del), set c="r2" (overrides set), add d=4.
+  let s2 = base_codec::json_obj([
+    ("keep", base_codec::json_str("v0")),
+    ("b", base_codec::json_int(20)),
+    ("c", base_codec::json_str("r2")),
+    ("d", base_codec::json_int(4)),
+  ])
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(3000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(s2) })
+
+  let got = match hub.get_client(c_burst.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(got.length() == 1)
+  assert(got[0].index_of("event: overview-patch\n") >= 0)
+  let merged_seq = match hub.log.seq_of(frame_id(got[0])) { Some(s) => s, None => -1L }
+  assert(merged_seq >= base_seq + 2L)
+  // Merged patch must match S0 -> S2: set={b:20,c:"r2",d:4}, del=["a","gone"]
+  assert(got[0].index_of("\"set\":{\"b\":20,\"c\":\"r2\",\"d\":4}") >= 0)
+  assert(got[0].index_of("\"del\":[\"a\",\"gone\"]") >= 0)
+
+  // Verify O(1) amortized pop_outbox_head head-index compaction across 200 frames in exact FIFO order.
+  match hub.get_client(c_burst.client_id) {
+    Some(c) => {
+      for i in 0..<200 {
+        c.push_raw("event: ping\ndata: " + i.to_string() + "\n\n")
+      }
+      assert(c.has_outbox())
+      for i in 0..<200 {
+        match c.pop_outbox_head() {
+          Some(f) => assert(f == "event: ping\ndata: " + i.to_string() + "\n\n")
+          None => panic("expected frame " + i.to_string())
+        }
+      }
+      assert(!c.has_outbox())
+      assert(c.pop_outbox_head() is None)
+    }
+    None => panic("missing client")
+  }
 }
 
 // Test-only constructors moved out of `routes.pion`, `request.pion`, and `seen.pion`.

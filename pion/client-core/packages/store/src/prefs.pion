@@ -13,29 +13,30 @@ let FAILS_GONE_KEPT : Int = 200
 let BAR_SIZE : Int = 4
 
 fn is_allowed_pref_field(f : String) -> Bool {
-  f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "boardViews" ||
+  f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listGroups" || f == "groupCollapsed" || f == "boardViews" ||
   f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "appearance" ||
-  f == "accent" || f == "windowZoom" || f == "terminalZoom" || f == "motion" ||
-  f == "glassFrost" || f == "haptics" || f == "dht" || f == "appUpdate" ||
+  f == "accent" || f == "groundTint" || f == "windowZoom" || f == "terminalZoom" || f == "motion" ||
+  f == "glass" || f == "glassFrost" || f == "haptics" || f == "dht" || f == "otherWorkspaces" || f == "appUpdate" ||
   f == "rowPicture" || f == "absoluteTime" || f == "language" || f == "keys" ||
   f == "workspace" || f == "lastChat" || f == "chatTabs" || f == "dropFiles" ||
   f == "dropAs" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
+  f == "screenBitrate" || f == "screenChroma444" || f == "screenGamepadMouse" ||
   f == "screenFps" || f == "screenCodec" || f == "screenMouse" || f == "screenKeyMap" || f == "screenKeepCtrl" || f == "driveViews" ||
   f == "filesTabs" || f == "remoteTabs" || f == "driveFavorites" ||
-  f == "driveFavoritesHidden" || f == "resume" || f == "invite" || f == "badge" ||
+  f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "workspaceOrder" || f == "resume" || f == "invite" || f == "badge" ||
   f == "badgeKinds" || f == "reader" || f == "lockNotice" || f == "rail" ||
-  f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" ||
+  f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
-  f == "cpuDial" || f == "sendKey" || f == "moveTo" || f == "experimental" ||
+  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "moveTo" || f == "experimental" ||
   f == "reports"
 }
 
 fn is_map_pref_field(f : String) -> Bool {
-  f == "listFilter" || f == "boardViews" || f == "boardGroups" || f == "boardShowEmpty" ||
+  f == "listFilter" || f == "listGroups" || f == "groupCollapsed" || f == "boardViews" || f == "boardGroups" || f == "boardShowEmpty" ||
   f == "boardDrafts" || f == "keys" || f == "lastChat" || f == "chatTabs" ||
   f == "dropFiles" || f == "driveViews" || f == "filesTabs" || f == "remoteTabs" ||
-  f == "driveFavorites" || f == "driveFavoritesHidden" || f == "resume" ||
+  f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "resume" ||
   f == "lockNotice" || f == "rails" || f == "barsBy" || f == "previewSizes" ||
   f == "sidebars" || f == "trouble" || f == "jobsSeen" || f == "failsGone" ||
   f == "moveTo" || f == "experimental"
@@ -55,7 +56,7 @@ fn is_board_group(s : String) -> Bool {
 }
 
 fn is_accent_named(s : String) -> Bool {
-  s == "blue" || s == "teal" || s == "purple" || s == "pink"
+  s == "blue" || s == "teal" || s == "purple" || s == "pink" || s == "rainbow"
 }
 
 fn is_valid_custom_accent(s : String) -> Bool {
@@ -135,7 +136,12 @@ fn is_valid_share_look(s : String) -> Bool {
 }
 
 fn is_valid_screen_fps(n : Double) -> Bool {
-  n == 15.0 || n == 30.0 || n == 60.0
+  n == 15.0 || n == 30.0 || n == 60.0 || n == 90.0 || n == 120.0
+}
+
+/// `station/wire.ts` `SCREEN_BITRATES` (Mbps).
+fn is_valid_screen_bitrate(n : Double) -> Bool {
+  n == 5.0 || n == 10.0 || n == 20.0 || n == 35.0 || n == 50.0 || n == 80.0 || n == 100.0
 }
 
 fn sort_strings_asc(xs : Array[String]) -> Unit {
@@ -458,6 +464,21 @@ pub fn apply_prefs_patch(
         }
       }
       prefs.set("reader", map_to_sorted_obj(kept_r))
+    } else if field == "typography" && !is_null {
+      // Kept only as chosen (null: a setting back to its default), each checked; none chosen: none kept.
+      let was = match prefs.get("typography") {
+        Some(t) => t
+        None => base_codec::json_null()
+      }
+      let put = if is_obj { typography_put(was, value, fill) } else { Err("") }
+      match put {
+        Err(k) => return Err(if k.length() > 0 { "invalid:typography." + k } else { "invalid:typography" })
+        Ok(t) =>
+        match t {
+          base_codec::Json::Obj(fs) => if fs.length() > 0 { prefs.set("typography", t) } else { prefs.remove("typography") }
+          _ => prefs.remove("typography")
+        }
+      }
     } else if field == "badgeKinds" && is_obj {
       let prev_bk = match prefs.get("badgeKinds") {
         Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
@@ -553,6 +574,26 @@ pub fn apply_prefs_patch(
             _ => ()
           }
         }
+        // A workspace's list grouping: `project` (none: default `time`).
+        if field == "listGroups" {
+          match entry {
+            base_codec::Json::Str("project") => ()
+            _ => return Err("invalid:listGroups." + sk)
+          }
+        }
+        // A workspace's collapsed project groups on this device (the default deletes its entry).
+        if field == "groupCollapsed" {
+          match group_collapsed_of(entry) {
+            None => return Err("invalid:groupCollapsed." + sk)
+            Some(norm) => {
+              if norm.length() == 0 {
+                map_m.remove(sk)
+                continue
+              }
+              entry = base_codec::json_str(norm)
+            }
+          }
+        }
         if field == "boardViews" {
           match entry {
             base_codec::Json::Str("board") => ()
@@ -563,6 +604,12 @@ pub fn apply_prefs_patch(
           match entry {
             base_codec::Json::Str(s) => if !is_board_group(s) { return Err("invalid:boardGroups." + sk) }
             _ => return Err("invalid:boardGroups." + sk)
+          }
+        }
+        if field == "hiddenWorkspaces" {
+          match entry {
+            base_codec::Json::Bool(true) => ()
+            _ => return Err("invalid:hiddenWorkspaces." + sk)
           }
         }
         if field == "boardShowEmpty" {
@@ -691,6 +738,12 @@ pub fn apply_prefs_patch(
     Some(_) => return Err("invalid:motion")
     None => ()
   }
+  match prefs.get("glass") {
+    Some(base_codec::Json::Str(s)) =>
+    if s != "frosted" && s != "solid" { return Err("invalid:glass") }
+    Some(_) => return Err("invalid:glass")
+    None => ()
+  }
   match prefs.get("glassFrost") {
     Some(base_codec::Json::Str(s)) =>
     if !is_valid_glass_frost(s) { return Err("invalid:glassFrost") }
@@ -703,6 +756,11 @@ pub fn apply_prefs_patch(
     Some(_) => return Err("invalid:accent")
     None => ()
   }
+  match prefs.get("groundTint") {
+    Some(base_codec::Json::Str("off")) => ()
+    Some(_) => return Err("invalid:groundTint")
+    None => ()
+  }
   match prefs.get("haptics") {
     Some(base_codec::Json::Str("off")) => ()
     Some(_) => return Err("invalid:haptics")
@@ -711,6 +769,11 @@ pub fn apply_prefs_patch(
   match prefs.get("dht") {
     Some(base_codec::Json::Str("off")) => ()
     Some(_) => return Err("invalid:dht")
+    None => ()
+  }
+  match prefs.get("otherWorkspaces") {
+    Some(base_codec::Json::Str("off")) => ()
+    Some(_) => return Err("invalid:otherWorkspaces")
     None => ()
   }
   match prefs.get("appUpdate") {
@@ -746,6 +809,23 @@ pub fn apply_prefs_patch(
     Some(_) => return Err("invalid:dropAs")
     None => ()
   }
+  match prefs.get("profileProviderGroups") {
+    Some(base_codec::Json::Str("off")) => ()
+    Some(_) => return Err("invalid:profileProviderGroups")
+    None => ()
+  }
+  match prefs.get("workspaceOrder") {
+    Some(base_codec::Json::Arr(ids)) => {
+      for i in 0..<ids.length() {
+        match ids[i] {
+          base_codec::Json::Str(_) => ()
+          _ => return Err("invalid:workspaceOrder")
+        }
+      }
+    }
+    Some(_) => return Err("invalid:workspaceOrder")
+    None => ()
+  }
   match prefs.get("cpuDial") {
     Some(base_codec::Json::Str("busy")) => ()
     Some(_) => return Err("invalid:cpuDial")
@@ -771,8 +851,24 @@ pub fn apply_prefs_patch(
   }
   match prefs.get("screenQuality") {
     Some(base_codec::Json::Str(s)) =>
-    if s != "smooth" && s != "hd" && s != "qhd" && s != "original" { return Err("invalid:screenQuality") }
+    if s != "smooth" && s != "hd" && s != "qhd" && s != "uhd" && s != "original" { return Err("invalid:screenQuality") }
     Some(_) => return Err("invalid:screenQuality")
+    None => ()
+  }
+  match prefs.get("screenBitrate") {
+    Some(base_codec::Json::Num(n, _)) =>
+    if !is_valid_screen_bitrate(n) { return Err("invalid:screenBitrate") }
+    Some(_) => return Err("invalid:screenBitrate")
+    None => ()
+  }
+  match prefs.get("screenChroma444") {
+    Some(base_codec::Json::Str("on")) => ()
+    Some(_) => return Err("invalid:screenChroma444")
+    None => ()
+  }
+  match prefs.get("screenGamepadMouse") {
+    Some(base_codec::Json::Str("on")) => ()
+    Some(_) => return Err("invalid:screenGamepadMouse")
     None => ()
   }
   match prefs.get("screenFps") {
@@ -800,6 +896,10 @@ pub fn apply_prefs_patch(
     Some(base_codec::Json::Str("off")) => ()
     Some(_) => return Err("invalid:screenKeepCtrl")
     None => ()
+  }
+  match check_kept_maps(prefs) {
+    Err(f) => return Err("invalid:" + f)
+    Ok(_) => ()
   }
   match prefs.get("fillOff") {
     Some(base_codec::Json::Bool(_)) => ()

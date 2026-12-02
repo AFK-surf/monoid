@@ -144,13 +144,13 @@ export function leftLevel(used: number): [number, string] {
 
 function windows(list: Record<string, unknown>[], c: Clock): Record<string, unknown>[] {
   byMinute();
-  const marks = format.windowMarks(list.map((w) => str(w.label) ?? ""));
+  // (named and marked by what the station says each is and whose, else by its label: format.ts windowNameFor)
+  const marks = format.windowMarksFor(list);
   const out = list.map((w, i) => {
-    const label = str(w.label) ?? "";
     const used = typeof w.usedPercent === "number" ? w.usedPercent : 0;
     const [mark, order] = marks[i]!;
     const [left, level] = leftLevel(used);
-    return { ...w, label: format.windowName(label), mark, order, left, level, ...refillsOf(w.resetsAt, left, c.now) };
+    return { ...w, label: format.windowNameFor(w), mark, order, left, level, ...refillsOf(w.resetsAt, left, c.now) };
   });
   // A stable sort, as Rust's sort_by_key.
   return out.sort((a, b) => (u64(a.order) ?? 1) - (u64(b.order) ?? 1));
@@ -1136,15 +1136,11 @@ export function profile(p: J): J {
   o.modelsReading = !isObject(o.check) && !decisionOnly && kind !== "service";
   // What it is, in a word (a page's facts): the machine's own login, its provider, else its kind of account.
   o.kindText = o.machine === true ? t("core-views.present.profile.machine") : (o.providerName ?? accessLabel(str(kind) ?? ""));
-  // Who a sign-in goes to: OpenCode for OpenCode Go, Kimi for Kimi Code, Google Colab for Colab service, else its runtime's vendor.
-  o.signInProvider =
-    serviceId === "colab"
-      ? "Google Colab"
-      : kind === "opencode-go"
-        ? "OpenCode"
-        : get(o.access, "provider") === "kimi-code"
-          ? "Kimi"
-          : (SIGN_IN[str(o.runtime) ?? ""] ?? "");
+  // Who a sign-in goes to and the steps' words for it, as the add-profile pages say them (`signInOf`).
+  const signInAccess = kind === "opencode-go" ? "opencode-go" : get(o.access, "provider") === "kimi-code" ? "kimi-code" : "";
+  const signIn = signInOf(str(o.runtime) ?? "", signInAccess, serviceId ?? "");
+  o.signInProvider = signIn.provider;
+  o.signInKind = signIn.kind;
   // Its last check in a line (its detail, without the 可用 (Works) a working one starts with: its state says that, nor the
   // address it signed in as where that is its name: its head says it), or that it has none yet.
   const detailOf = str(get(o.check, "detail"));
@@ -1209,8 +1205,35 @@ function withoutPart(line: string, part: string): string {
   return kept.join("");
 }
 
-/// Who a runtime's subscription signs in to.
-const SIGN_IN: Record<string, string> = { claude: "Claude", codex: "ChatGPT", grok: "Grok", cursor: "Cursor", devin: "Devin", agy: "Google", kiro: "Kiro" };
+/// Who a runtime's subscription signs in to, as the steps name it, and its kind of sign-in (which steps' words it takes).
+const SIGN_IN: Record<string, [string, string]> = {
+  claude: ["Claude", "claude"],
+  codex: ["ChatGPT", "chatgpt"],
+  grok: ["Grok", "grok"],
+  cursor: ["Cursor", "cursor"],
+  devin: ["Devin", "devin"],
+  copilot: ["GitHub", "copilot"],
+  kiro: ["Kiro", "kiro"],
+  agy: ["Google", "google"],
+};
+/// How a Kiro account is signed in to (`login.new` access), as the steps name it.
+export const KIRO_SIGN_IN: Record<string, string> = { "kiro-google": "Google", "kiro-github": "GitHub", "kiro-builder-id": "AWS Builder ID" };
+
+/// A sign-in, for a profile's page (`signInProvider`, `signInKind`) and the add-profile pages (`FlowSignIn`) alike: who
+/// it goes to as the steps name it, and its kind, which steps' words the app shows (claude, chatgpt, grok, cursor, devin,
+/// copilot, kiro, google, colab, opencode, kimi; both empty for a runtime with no subscription). `access`, `service` as
+/// `login.new` takes them: OpenCode Go, Kimi Code and Colab sign in to their own; Kiro's ways each to whom its account is.
+export function signInOf(runtime: string, access = "", service = ""): { provider: string; kind: string } {
+  if (service === "colab") return { provider: "Google Colab", kind: "colab" };
+  if (access === "opencode-go") return { provider: "OpenCode", kind: "opencode" };
+  if (access === "kimi-code") return { provider: "Kimi", kind: "kimi" };
+  // (own keys alone: a profile whose runtime or access is `constructor` is no sign-in, never a prototype's)
+  const own = <T>(o: Record<string, T>, k: string): T | undefined => (Object.hasOwn(o, k) ? o[k] : undefined);
+  const kiro = runtime === "kiro" ? own(KIRO_SIGN_IN, access) : undefined;
+  if (kiro !== undefined) return { provider: kiro, kind: "kiro" };
+  const [provider, kind] = own(SIGN_IN, runtime) ?? ["", ""];
+  return { provider, kind };
+}
 
 /// A kind of account in words.
 function accessLabel(kind: string): string {

@@ -492,7 +492,7 @@ async function main() {
           STILLFAIL_STATION_ENGINE_STRICT: "1",
           STILLFAIL_MESH_NATIVE: natives.mesh,
         };
-        // Ensure mb-harness.ts executes stillfail-station-pion directly without MoonBit reader shimming.
+        // (mb-harness.ts runs stillfail-station-pion as it is: no reader of the test's in its place)
         delete childEnv.STILLFAIL_MB_READER;
         const res = await runSubprocess({
           cmd: process.execPath,

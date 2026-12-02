@@ -50,13 +50,23 @@ function callDriver(requests) {
 }
 
 before(() => {
-  tmpDir = fs.mkdtempSync(path.join(REPO_ROOT, "pion/client-core/test/.views-parity-"));
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "views-parity-"));
   fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
 
+  // A workspace of its own with the client core's dependencies, their paths made absolute.
+  const ccRoot = path.join(REPO_ROOT, "pion/client-core");
+  const wsDeps = fs
+    .readFileSync(path.join(ccRoot, "pion.toml"), "utf8")
+    .split("[workspace.dependencies]")[1]
+    .replace(/path = "([^"]+)"/g, (_, p) => `path = "${path.resolve(ccRoot, p)}"`);
   const toml = `[package]
 name = "views_parity_driver"
 version = "0.1.0"
 
+[workspace]
+members = ["."]
+
+[workspace.dependencies]${wsDeps}
 [dependencies]
 base_codec = { workspace = true }
 effect = { workspace = true }
@@ -529,6 +539,7 @@ fn main(world : World) -> Unit {
 `;
 
   fs.writeFileSync(path.join(tmpDir, "pion.toml"), toml);
+  fs.copyFileSync(path.join(ccRoot, "pion.lock"), path.join(tmpDir, "pion.lock"));
   fs.writeFileSync(path.join(tmpDir, "src/main.pion"), mainPion);
   driverBin = path.join(tmpDir, "driver");
   execFileSync(PIONC, ["build", "-o", driverBin, tmpDir], { stdio: "pipe", encoding: "utf8" });

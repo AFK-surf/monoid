@@ -1,5 +1,5 @@
 // A runtime process under a runner (./runner.ts), as the drivers find, end and take one up; the process itself is read
-// and written by the station's MoonBit program (./mb-agents.ts `HostedProcess`).
+// and written by the station's reader (./mb-agents.ts `HostedProcess`).
 //
 // Taking up: lines this station has handled are acknowledged once handled, so a next station is sent exactly the rest.
 // After a crash there is no snapshot; `ackedOffset` says up to where the dead station had handled, which the program

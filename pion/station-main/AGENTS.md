@@ -16,22 +16,20 @@ Standalone sibling Pion workspace (`pion.toml`) for the full Pion station binary
 - No raw SQLite transaction SQL (`BEGIN`/`COMMIT`/`ROLLBACK`/`SAVEPOINT`/`RELEASE`) outside `pion/station/packages/sql_db/`.
 - Every listener stays local (`"127.0.0.1"`, `"::1"`, `"localhost"`, `unix_listen`, `tcp_listen_fd`, or `{ "fd": ... }`), and no tunnel names appear in station code.
 - The mesh base packages (`mesh_wire`, `mesh_door`, `mesh_accept`) import no station-domain packages and do not mention `still.fail` in code.
+- A Chinese, Japanese or Korean literal in a production source stands in `scripts/pion-station-words.allow` (which only falls) or carries `// non-ui: <reason>` (`node scripts/i18n-words.ts --target pion-station`).
 
-### Anti-bloat rules
+### Production file names and test hooks
 
-The Pion station is being cut down to at most 200k lines; nothing may grow it back. `scripts/pion-station-hygiene.mjs` (run by `scripts/check.sh`) holds the production (non-`_test`) `.pion`/`.c`/`.h` files of `pion/station-main/` and `pion/station/` to `size-ratchet.json`:
+`scripts/pion-station-hygiene.mjs` checks production files in `pion/station-main/` and `pion/station/` against `hygiene-exceptions.json`.
 
-- No file over 1,200 lines. Files listed in `oversized` may only shrink; split by concern, never into `_part2`-style halves.
-- Each workspace's production `.pion` and native (`.c`, `.h`) line totals never rise, so moving code between them gains nothing.
 - No file named for a wave, patch or part (`w7_…`, `w17…`, `wave_…`, `…_patch`, `…_part2`, `…_extra.pion`): name it for what it does. Listed ones may only be deleted.
 - No `selftest`, `smoke_`, `in_memory` or `mem_*port` fn in production code; tests and fakes go in `*_test.pion`. Listed counts may only fall.
-- After shrinking, run `node scripts/pion-station-hygiene.mjs --update-ratchet`, which lowers numbers and refuses to raise them. `scripts/check.sh` also refuses a `size-ratchet.json` with any number raised or entry added against the commit the change starts from (`--base`).
+- Run `node scripts/pion-station-hygiene.mjs --update-ratchet` to remove obsolete exceptions. The check rejects new exceptions and increases to existing hook counts.
 
 Review and PR rules:
 
-- Small byte, string and JSON helpers (`ascii_lower`, `trim_ascii`, `str_contains`, `json_str_field`, …) come from `packages/station_common` (at most 280 production lines). Never write a private copy; delete the copies you touch.
+- Small byte, string and JSON helpers (`ascii_lower`, `trim_ascii`, `str_contains`, `json_str_field`, …) come from `packages/station_common`. Never write a private copy; delete the copies you touch.
 - Keep native code minimal. Put new platform IO in `client/shell` (Rust) and reach it through the shell before writing a large C11 file.
-- During the cut-down, a refactor PR deletes more lines than it adds. Any other PR adds at most 1,000 net lines to one subsystem.
 - Review treats bloat, duplicated helpers, and old code left beside its replacement as P0 blockers. After 4 review rounds that still find new P0/P1s, stop and change the design rather than patch again.
 
 ## Packages
@@ -270,7 +268,7 @@ Further whole-daemon guarantees:
 
 ## Scripts
 
-- `scripts/gen-i18n.mjs`: generates `packages/station_ops/src/i18n_catalog.pion` (one `catalog_entries` arm per key carrying all five languages) from `client/i18n/catalog/{zh,zh-TW,en,ja,ko}/station.json` and `client/i18n/brand.ts`. `--check` verifies zero drift in CI.
+- `scripts/gen-i18n.mjs`: runs the repository's `scripts/gen-pion-i18n.mjs --station`, which generates `packages/station_ops/src/i18n_catalog.pion` (one `catalog_entries` arm per key carrying all five languages) from `client/i18n/catalog/{zh,zh-TW,en,ja,ko}/station.json` and `client/i18n/brand.ts`. `--check` verifies zero drift in CI.
 - `scripts/build.sh`: builds `stillfail-station-pion` for `darwin-arm64`, `linux-x64`, `linux-arm64`, or `win32-x64`, linking `host_shim`'s `station_host.o`, `sqlite_ffi`'s `station_sqlite.o`, `station_sys`'s `station_sys.o` and `station_sqlite_ext.o`, and `libstillfail_shell.a`.
 
 ## Borrowed Copilot subscriptions

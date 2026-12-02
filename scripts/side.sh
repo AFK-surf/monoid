@@ -10,7 +10,7 @@
 #   sh scripts/side.sh core-ts   one part's
 set -u
 cd "$(dirname "$0")/.."
-parts=${*:-core-ts station station-pion rust locks locks-moved locks-as-moved rigs rigs-as-moved move cloud}
+parts=${*:-core-ts station station-pion pion-scale rust locks locks-moved locks-as-moved rigs rigs-as-moved move cloud}
 status=0
 for part in $parts; do
   echo "· side: $part"
@@ -23,14 +23,14 @@ for part in $parts; do
     browser-mesh) (cd client/core-ts && pnpm side:browser) || status=1 ;;
     # The station's of real processes and the file system as they take their time (station/side): a lock across
     # processes, logs followed by fs.watch, two endpoints on one station's key at a real iroh-relay, and iOS Simulators.
-    # The full Pion station E2E files run separately under `station-pion` below so side-mac stays within its budget.
+    # The full Pion station E2E and scale files run separately under `station-pion` and `pion-scale` below so side-mac stays within its budget.
     # Keep the native parts list in sync with `station/package.json` `test:side`.
     station) (
       cd station && set --
       for f in side/*.test.ts; do
-        case $f in side/pion-station-*.test.ts) ;; *) set -- "$@" "$f" ;; esac
+        case $f in side/pion-station-*.test.ts|side/pion-scale-gate.test.ts) ;; *) set -- "$@" "$f" ;; esac
       done
-      node ../scripts/native.ts run mesh runner archive-rs reader iroh-relay mesh-relay -- \
+      node ../scripts/native.ts run mesh runner archive-rs pion-reader iroh-relay mesh-relay -- \
         node --import ./test/setup-env.mjs --test --test-concurrency=1 "$@"
     ) || status=1 ;;
     # The full Pion station's real-machine E2E suite (station/side/pion-station-*.test.ts), using the prebuilt
@@ -38,8 +38,15 @@ for part in $parts; do
     # Run up to 3 independent files in parallel (each uses its own mkdtempSync dir and ephemeral ports; Node sorts
     # test files alphabetically) so macOS and 4-vCPU Linux stay well under the 5-minute cap.
     station-pion) (
-      cd station && node ../scripts/native.ts run mesh runner archive-rs reader pion-reader launcher station-pion -- \
+      cd station && node ../scripts/native.ts run mesh runner archive-rs pion-reader launcher station-pion -- \
         node --import ./test/setup-env.mjs --test --test-concurrency="${STILLFAIL_SIDE_PION_JOBS:-3}" side/pion-station-*.test.ts
+    ) || status=1 ;;
+    # G4 20k-chunk / 5k-file scale latency gate (Node baseline vs Pion), isolated from parallel E2E workers and
+    # iOS Simulators so latency budgets measure real contention rather than sibling jobs, using prebuilt
+    # `station-pion`, `pion-reader`, `launcher`, and `runner` binaries via scripts/native.ts.
+    pion-scale) (
+      cd station && node ../scripts/native.ts run mesh runner archive-rs pion-reader launcher station-pion -- \
+        node --import ./test/setup-env.mjs --test --test-concurrency=1 side/pion-scale-gate.test.ts
     ) || status=1 ;;
     # The native parts' tests of real processes' timing (#[ignore = "side: …"]): a handover with no gap on real ports,
     # restarts' backoff, a signal that leaves a grandchild be, and live-binary rescue chaos recovery.

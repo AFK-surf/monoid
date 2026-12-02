@@ -1,21 +1,21 @@
 // Profile pace hours read off the main thread by the readers (read/pool.ts `profileHours`, `internalProfileHours`:
-// station/mb src/readops/profile_hours.mbt, pion/station readops_core profile_hours.pion) compared with the store's
+// stillfail-pion, pion/station readops_core profile_hours.pion) compared with the store's
 // own synchronous reads (store/profile-hours.ts `readProfileHours`, Store.profileHours) and the reference worker.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { mbReaderBinary, pionBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { HOUR_MS, PACE_HOURS, SPEED_QUARTER_HOURS, type ProfileHoursReadRequest } from "../src/store/profile-hours.ts";
 import { Store } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
 
-const mb = mbReaderBinary();
+const mb = pionBinary();
 const pion = pionBinary();
 
-test("the readers read profile quota hours, spend hours, and speed quarters identically to the store", { skip: mb === null ? "the MoonBit program is not built here" : false }, async () => {
+test("the readers read profile quota hours, spend hours, and speed quarters identically to the store", { skip: mb === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-profile-hours-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const H = 498_900;
@@ -59,7 +59,7 @@ test("the readers read profile quota hours, spend hours, and speed quarters iden
   });
 
   const engines: [string, Readers][] = [["reference", new Readers(data, 1, REFERENCE)], ["mb", readersOf(data, mb)]];
-  if (pion !== null) engines.push(["pion", new Readers(data, 1, undefined, 1, { readers: () => ({ readers: { data: "pion" } }) })]);
+  if (pion !== null) engines.push(["pion", new Readers(data, 1, undefined, 1, {})]);
   try {
     assert.equal((expected[1]!.quotas as unknown[]).length, 4);
     assert.equal((expected[1]!.spend as unknown[]).length, 3);

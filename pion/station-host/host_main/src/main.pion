@@ -1,13 +1,17 @@
 import "net"
+import "host_native"
+import "host_vault"
 import "host_http"
 import "host_mesh"
 import "station_cloud"
 import "host_sessions"
+import "host_upkeep"
 import "host_runtime"
 import "sqlite_ffi"
 import "json"
 
 extern "C" fn host_move_admin_history(old : Ptr, dest : Ptr) -> Int
+extern "C" fn host_exec_builder(bin : Ptr, nul_args : Ptr, count : Int) -> Int
 extern "C" fn host_local_mode() -> Int
 extern "C" fn host_signal_fd() -> Int
 extern "C" fn host_run_lock(path : Ptr) -> Int
@@ -32,6 +36,7 @@ pub fn main(w : World) -> Int {
     io_println(w,"stillfail-station-pion "+version(w,args)+" roles:whole commands:admin,channel,enroll,heap,id,status")
     return 0
   }
+  if args.length() >= 2 && args[1] == "--builder" { return run_builder(w, args) }
   if args.length() >= 2 && args[1] == "admin" { return admin(w, args) }
   if args.length() < 2 { return error(w,"Usage: stillfail-station-host COMMAND --data DIR") }
   let data = opt(args,"--data-dir").unwrap_or(opt(args,"--data").unwrap_or(""))
@@ -74,7 +79,7 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
   }
   let signals = host_signal_fd()
   let watch = host_watch_dir(dir.as_cstr())
-  let channel = Launcher::{fd:control, ready:false, pending:"", carried:obj([])}
+  let channel = Launcher::{fd:control, ready:false, pending:"", carried:Mutex::new(default_carried())}
   let ver = version(w,args)
   let result = if mcp < 0 || api < 0 || signals < 0 || watch < 0 { Err("cannot open station listeners") } else {
     let lock = acquire(w,dir,ver,channel,signals,watch)
@@ -82,7 +87,7 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
       Ok(fd) if fd >= 0 => {
         let path = dir + "/status.sock"
         let status = host_status_listener(path.as_cstr())
-        let reader = env_get(w,"STILLFAIL_MB_READER").unwrap_or(opt(args,"--app").unwrap_or(".") + "/station/stillfail-reader")
+        let reader = reader_of(w,opt(args,"--app").unwrap_or("."))
         let served = if status < 0 { Err("cannot open status socket") } else {
           serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader,opt(args,"--app").unwrap_or(".")+"/station")
         }
@@ -140,6 +145,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let ready : Channel[Bool] = Channel::new(3)
   let opened : Result[host_runtime::Mailbox[host_sessions::Request],String] = host_runtime::Mailbox::new(128)
   let sessions = match opened { Ok(b) => b; Err(e) => { for b in boxes { b.release(w) }; let _ = db.close(); return Err(e) } }
+  let station_id = key.id
   let session_stop = host_runtime::CancelToken::new()
   let session_ready : Channel[Bool] = Channel::new(1)
   let local_admin = env_get(w,"STILLFAIL_LOCAL_ADMIN") == Some("1")
@@ -147,32 +153,72 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let exporter_pid = AtomicInt::new(0)
   let admin_events = boxes[1]
   let session_events = boxes[0]
+  let upkeep = actors.upkeep
+  let vault = actors.vault
+  let devices = actors.devices
+  let connects = actors.connects
+  let admin_pool = AdminPool::new(4, 32)
+  let drive_state = host_connects::DriveHttpState::new()
+  let ui_ctx = UiAskCtx::{
+    data: data,
+    station_id: station_id,
+    vault: host_vault::VaultDoor::{ data: data, actor: vault, stop: token, station: station_id },
+    connects: connects.clone(),
+    devices: devices.clone(),
+    carried: control.carried,
+    stop: token,
+    io_held: AtomicInt::new(0),
+    next_proxy_id: AtomicInt::new(1),
+  }
   scope(w, fn(owners : Scope) -> Unit {
+    admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token)
+    let share = host_upkeep::ShareHandle::start(w,owners,data,plane)
+    let sess_devices = devices.clone()
+    let sess_connects = connects.clone()
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(actors.upkeep)) {
+      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
       sessions.stop()
     })
     if session_ready.recv() == Some(true) {
-      spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,cloud_files(w),move key,plane) })
+      let _ = plane.own_ports([tcp_local_port(w,mcp),tcp_local_port(w,api)])
+      spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),move key,plane) })
       scope(w, fn(s : Scope) -> Unit {
         for i in 0..<3 {
           let (fd, door) = if i == 0 { (mcp, host_http::Door::Agents) } else if i == 1 { (api, host_http::Door::Admin) } else { (status, host_http::Door::LocalStatus) }
           let box = boxes[i]
           let carry = if i == 1 { Some(dir + "/admin-events.json") } else { None }
+          let door_devices = devices.clone()
+          let door_connects = connects.clone()
+          let scr_connects = connects.clone()
+          let control_fd = control.fd
           spawn(s, fn() -> Unit {
             let report = fn() -> String {
               station_status(w,db,data,ver)
             }
             let routes = host_http::Routes::new()
             if i == 0 {
-              host_sessions::register(routes,sessions,local_admin)
+              host_sessions::register(routes,sessions,local_admin,share=Some(share))
+              host_mesh::register_peer_door(routes,plane)
+              register_preview(w,routes,data,local_admin)
+              register_host_routes(w,routes,data,local_admin,parts)
+              register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,share=Some(share))
+              register_admin_handover(w,routes,data,sessions,control_fd,local_admin,parts)
+              register_drive_routes(w,routes,data,admin_pool,drive_state,local_admin)
+              register_screens_browser_routes(w,routes,data,move scr_connects,local_admin)
+              register_ui_ask(w,routes,admin_pool)
               if parts {
-                host_sessions::register_upkeep(routes,sessions)
-                register_memory(w,routes,exporter_pid,actors.upkeep.memory)
+                register_admin_upkeep(w,routes,data,sessions,upkeep,admin_pool)
+                register_memory(w,routes,exporter_pid,upkeep.memory)
               }
+            }
+            if i == 1 {
+              register_loopback(w,routes,data)
+            }
+            if i == 1 || (i == 0 && local_admin) {
+              register_devices_connects(w,routes,data,move door_devices,move door_connects,local_admin)
             }
             let result = host_http::serve_routes(w,carry,token,fd,door,box,report,ready,routes)
             match result { Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
@@ -188,11 +234,17 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             Err(e) => { io_eprintln(w, e); failed.store(1) }
             Ok(_) => ()
           }
+          // (the mesh closed while the sessions actor still carries its shell calls: peers told at once)
+          plane.stop(3000L)
         } else { failed.store(1) }
+        host_runtime::cancel(session_stop)
+        host_sessions::wake()
         host_runtime::cancel(token)
       })
     } else { failed.store(1) }
     plane.input.close()
+    share.stop()
+    admin_pool.stop()
     host_runtime::cancel(session_stop)
     host_sessions::wake()
   })
@@ -206,5 +258,5 @@ extern "C" fn host_open_fds() -> Int
 extern "C" fn host_rss_bytes() -> Int64
 
 fn health(w : World, pid : String, ver : String) -> String {
-  "{\"version\":\"" + ver + "\",\"pid\":" + pid + ",\"updatedAt\":" + clock_now_ms(w).to_string() + ",\"openFds\":" + host_open_fds().to_string() + ",\"rssBytes\":" + host_rss_bytes().to_string() + "}"
+  "{\"version\":\"" + ver + "\",\"pid\":" + pid + ",\"updatedAt\":" + clock_now_ms(w).to_string() + ",\"openFds\":" + host_open_fds().to_string() + ",\"rssBytes\":" + host_rss_bytes().to_string() + ",\"relayConflict\":false}"
 }

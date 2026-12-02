@@ -224,8 +224,9 @@ function speedOf(took: { quarters: Took; hours: Took } | undefined, now: number)
   return [...speed.quarters, ...speed.hours, ...speed.days].some((v) => v >= 0) ? speed : undefined;
 }
 
-/// One window of an account's allowance, as its station or an hour of it says it.
-type Win = { label: string; scope: string; used: number; resetsAt: number | null; minutes: number | null; mark: string; kind: Kind };
+/// One window of an account's allowance, as its station or an hour of it says it (`rawKind`: what the station says it
+/// is, station/src/accounts/profiles.ts `QuotaWindowKind`, "" where it did not say).
+type Win = { label: string; scope: string; used: number; resetsAt: number | null; minutes: number | null; mark: string; rawKind: string; kind: Kind };
 type Kind = "long" | "short";
 /// An hour an account's allowance was read in: when, and its windows.
 type Snap = { at: number; windows: Win[] };
@@ -284,9 +285,12 @@ export function normScope(scope: string, label = ""): string {
   return at < 0 ? "" : normScopeOf(label.slice(at + 3)) ?? "";
 }
 
-/// Whether a window is a week's (or a month's) or a few hours'.
-function kindOfFields(minutes: number | null, mark: string, label: string): Kind {
+/// Whether a window is a week's (or a month's) or a few hours': by its length, else by what its station says it is,
+/// else by its mark or its label (a station from before `kind`).
+function kindOfFields(rawKind: string, minutes: number | null, mark: string, label: string): Kind {
   if (minutes !== null) return minutes >= 1440 ? "long" : "short";
+  if (rawKind === "weekly" || rawKind === "monthly") return "long";
+  if (rawKind === "rolling") return "short";
   if (mark === "W" || mark === "M") return "long";
   if (mark === "5H" || mark === "2H" || mark === "3D") return "short";
   const l = label.toLowerCase();
@@ -303,12 +307,18 @@ function winOf(w: J): Win | null {
   const label = str(w.label);
   const minutes = num(w.minutes);
   const mark = str(w.mark);
-  return { label, scope: normScope(str(w.scope), label), used: clamp(used, 0, 100), resetsAt: num(w.resetsAt), minutes, mark, kind: kindOfFields(minutes, mark, label) };
+  const rawKind = str(w.kind);
+  return {
+    label, scope: normScope(str(w.scope), label), used: clamp(used, 0, 100), resetsAt: num(w.resetsAt), minutes, mark, rawKind,
+    kind: kindOfFields(rawKind, minutes, mark, label),
+  };
 }
 
 /// A long window's cycle in hours.
 function cycleOf(w: Win): number {
   if (w.minutes !== null && w.minutes >= 1440) return w.minutes / 60;
+  if (w.rawKind === "monthly") return 720;
+  if (w.rawKind === "weekly") return 168;
   const l = w.label.toLowerCase();
   return w.mark === "M" || l.includes("每月") || l.includes("month") ? 720 : 168;
 }
@@ -1241,7 +1251,7 @@ function rowRead(i: J): string {
   const members = Array.isArray(i?.members) ? i.members : [];
   const qState = i?.profile?.quota?.state;
   const state = qState === "ok" || qState === "blocked" ? qState : "";
-  const windows = windowsOf(i).map((w) => [w.scope, w.mark, w.label, w.used, w.resetsAt, w.minutes]);
+  const windows = windowsOf(i).map((w) => [w.scope, w.mark, w.label, w.used, w.resetsAt, w.minutes, w.rawKind]);
   return JSON.stringify([str(i?.group), needsFix(i), str(i?.profile?.planText), i?.usable === true, state, windows, members.map((m: J) => [str(m?.station), str(m?.profileId)])]);
 }
 

@@ -12,8 +12,8 @@ import { closePeerRelays } from "./peer-relays.ts";
 import { Cause, Clock, Effect, FiberSet, Layer, Option, Schedule, Scope, Stream } from "effect";
 import { log } from "../ops/log.ts";
 import { stationLog } from "../ops/log-export.ts";
-import { AdminApi, ControlPlane, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, ReaderConfig, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../services.ts";
-import { type ResolvedReaderSelection, resolveReaderSelectionAsync } from "../read/mb-reader.ts";
+import { AdminApi, ControlPlane, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../services.ts";
+import { readerBinary } from "../read/mb-reader.ts";
 import { DeviceTools, accessOf } from "../device/tools.ts";
 import { TOOLS_ALPN, adminSessions, presenceTools, serveTools } from "./tools.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, STOPPING, peerCall, servePeer } from "./peer.ts";
@@ -58,7 +58,6 @@ export const MeshLive = Layer.effectDiscard(
     const peers = yield* Peers;
     const parts = yield* Parts;
     const config = yield* StationConfig;
-    const readerConfig = yield* ReaderConfig;
     const screens = yield* ScreenRegistry;
     const events = yield* Events;
     const rigSide = yield* RigSide;
@@ -231,25 +230,21 @@ export const MeshLive = Layer.effectDiscard(
       // (and the members' devices seen, read before the first hello, not as it comes)
       seenDevicesOf(cloud.state);
       const members: Members = { ...(meshDirectory && endpoint.meshAttachLeaf ? {leaves:new LeafAttachments(endpoint,meshDirectory,cloud.state)} : {}), cloud: cloud.state, admin, up: () => SubscriptionRef.getUnsafe(up), streams: (head: any) => parts.streamOf(head), screens, canSeeScreen: (viewer, source) => screenSeen(store, viewer, source), traces, accepted: plane.credential, lan: () => lanAddrs(endpoint.sockets()), tailnet: () => tailnetAddrs(endpoint.sockets()), connected: () => parts.connected() };
-      // The reads the MoonBit program answers itself (served.ts), where the front keeps the endpoint and the program is
+      // The reads the reader answers itself (served.ts), where the front keeps the endpoint and the program is
       // here: the front hands it their streams, and this process only who each connection's member is.
       const route = endpoint.route?.bind(endpoint);
       // (no admin API: a test's mesh alone)
       const readers = admin?.readers;
       if (route !== undefined && readers != null && readers.mbReader !== null) {
         const explicitBinary = readers.explicitMbReader;
-        let serveBinary: string | ResolvedReaderSelection | null = explicitBinary;
-        let resolveServeBinary: (() => Promise<ResolvedReaderSelection>) | undefined;
+        let serveBinary: string | null = explicitBinary;
+        let resolveServeBinary: (() => Promise<string>) | undefined;
         if (serveBinary === null) {
-          const resolved = yield* Effect.promise(() =>
-            resolveReaderSelectionAsync("serve", { config: readerConfig, logAt: "mesh" }).catch((e) => {
-              log.warn("mesh", "the serving reader binary could not be resolved; answering requests in Node", { error: (e as Error).message });
-              return null;
-            }),
-          );
-          if (resolved !== null) {
-            serveBinary = resolved;
-            resolveServeBinary = () => resolveReaderSelectionAsync("serve", { config: readerConfig, logAt: "mesh" });
+          try {
+            serveBinary = readerBinary();
+            resolveServeBinary = async () => readerBinary();
+          } catch (e) {
+            log.warn("mesh", "the serving reader binary could not be resolved; answering requests in Node", { error: (e as Error).message });
           }
         }
         if (serveBinary !== null) {
@@ -278,9 +273,9 @@ export const MeshLive = Layer.effectDiscard(
             try {
               const paths = await served.start();
               if (!(await route(ALPN, paths, SERVED_ROUTES))) log.info("mesh", "the front routes nothing (one from before); every request is this process's");
-              else log.info("mesh", "requests routed to the MoonBit program", { routes: SERVED_ROUTES });
+              else log.info("mesh", "requests routed to the reader program", { routes: SERVED_ROUTES });
             } catch (e) {
-              log.warn("mesh", "the MoonBit program that answers requests did not start", { error: (e as Error).message });
+              log.warn("mesh", "the reader program that answers requests did not start", { error: (e as Error).message });
             }
           });
         }

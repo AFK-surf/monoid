@@ -108,6 +108,7 @@ pub struct CliPorts {
   pub clone_file : Option[(String, String, Bool) -> Result[Unit, String]]
   pub clone_tree : Option[(String, String) -> Result[Unit, String]]
   pub is_executable : Option[(String) -> Bool]
+  pub warm_os : Option[WarmOsOps]
 }
 
 /// Build a `CloudFs` backed by an `OpsFs` (useful for tests and unified CLI FS injection).

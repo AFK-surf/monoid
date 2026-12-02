@@ -11,7 +11,8 @@ import { readJsonFile } from "../ops/json-file.ts";
 import { log } from "../ops/log.ts";
 import { setStationCloud } from "../ops/i18n.ts";
 import { createHash } from "node:crypto";
-import { type Entry, type LockState, apply, asEntry, bodyHash, canonical, entryHash, fold, genesis, lockChain, roster4Moved, sayWord, state4, state4Moved, wsTag } from "../../../shared/lock.ts";
+import { type Entry, type LockResetReceipt, type LockState, apply, asEntry, bodyHash, canonical, entryHash, fold, genesis, lockChain, lockResetMessage, parseLockResetReceipt, roster4Moved, sayWord, state4, state4Moved, wsTag } from "../../../shared/lock.ts";
+import { loadKey } from "./key.ts";
 import { type BodyRefused, LockBodies } from "./lock-bodies.ts";
 import { type Kept, type LogRules, type OffChain, hashOf, keep, rechoose } from "../../../shared/log-keep.ts";
 import { PersonChains, subOf as personSubOf } from "../mesh/person-chains.ts";
@@ -126,6 +127,40 @@ export const joinedLockPath = (data: string, ws: string) => join(meshDir(data), 
 /// and where what a device brings later makes the chain the rules choose one that is not turned off, it is on again here
 /// (Cloud.keepLock), as it is at the stations that took the other first.
 const turnedOffPath = (path: string) => `${path}.off`;
+/// Signed receipt emitted when `stillfail lock reset` moves a pinned lock aside, served on `GET /lock` while unpinned
+/// and deleted as soon as a lock is pinned again.
+export const resetReceiptPath = (path: string) => `${path}.reset-receipt`;
+
+function readResetReceipt(path: string): LockResetReceipt | null {
+  try {
+    return parseLockResetReceipt(JSON.parse(readFileSync(resetReceiptPath(path), "utf8"))); // sync: tiny reset receipt beside lock.json, read once when unpinned
+  } catch {
+    return null;
+  }
+}
+
+/// Signed station reset receipt written right BEFORE `lockFile` is renamed aside by `stillfail lock reset`,
+/// so any daemon file-watch reload immediately observes the receipt once `lock.json` disappears. Corrupt `lock.json`
+/// or absent `<data>/mesh/secret.key` still allows renaming the broken file aside, while a write failure on a valid
+/// lock propagates so the original lock is preserved and the operator can retry `stillfail lock reset`.
+export function writeResetReceiptFor(data: string, lockFile: string, at: number): void {
+  let receipt: LockResetReceipt | null = null;
+  try {
+    const keyFile = join(meshDir(data), "secret.key");
+    if (!existsSync(keyFile) || !existsSync(lockFile)) return; // sync: CLI lock reset atomic step
+    const raw = JSON.parse(readFileSync(lockFile, "utf8")); // sync: CLI lock reset atomic step
+    const e0 = Array.isArray(raw?.entries) ? asEntry(raw.entries[0]) : null;
+    if (e0 === null || e0.seq !== 0 || e0.ws.length === 0 || e0.ws.length > 128 || e0.ws.includes(":")) return;
+    const genesis = entryHash(e0);
+    const key = loadKey(data);
+    const sig = key.sign(lockResetMessage(e0.ws, key.id, genesis, at));
+    receipt = { ws: e0.ws, station: key.id, genesis, at, sig };
+  } catch {
+    // Corrupt lock.json or unreadable key: still allow `stillfail lock reset` to rename the broken file aside.
+    return;
+  }
+  writePrivate(resetReceiptPath(lockFile), JSON.stringify(receipt));
+}
 /// How far ahead of this station's clock a web device's `at` may be and still count (rules/src/lock/state4.mbt
 /// `web_skew_secs`).
 const WEB_SKEW = 600;
@@ -615,6 +650,7 @@ export class Cloud {
     if (watchFiles) try {
       this.watcher = watch(meshDir(data), { persistent: false }, (_, name) => {
         if (name === "cloud.json" && !this.writing) this.reload();
+        if (name === "lock.json.reset-receipt" && !this.writing) this.resetReceipts?.delete(lockPath(this.data));
         if (name === "lock.json" && !this.writing) this.reloadLock();
         // `lock reset --person`: room for a person's chain asked at the machine, granted by this process (`applyResets`)
         if (name === null || name === "person-reset.json") void personChains.get(this)?.applyResets();
@@ -673,6 +709,7 @@ export class Cloud {
     this.joinedLocks?.clear();
     this.joinedPending?.clear();
     this.offLogs?.clear();
+    this.resetReceipts?.clear();
     if (next?.workspace !== this.state?.workspace) {
       this.planePeers = null;
       this.planeGateways = undefined;
@@ -685,6 +722,7 @@ export class Cloud {
   }
 
   reloadLock() {
+    this.resetReceipts?.delete(lockPath(this.data));
     const next = readLock(this.data);
     if (keptText(next) === keptText(this.lock) && (next?.state === null) === (this.lock?.state === null)) return;
     this.lock = next;
@@ -695,6 +733,7 @@ export class Cloud {
   /// The joined workspaces' locks read again from their files (another process changed one: `lock reset --workspace`, a
   /// join on this machine); told when one did.
   reloadJoined() {
+    this.resetReceipts?.clear();
     const locks = (this.joinedLocks ??= new Map());
     const changed = [...locks].filter(([ws, was]) => {
       const now = readLock(this.data, ws);
@@ -1079,6 +1118,7 @@ export class Cloud {
         for (const [from, to] of [
           [lockPath(this.data), joinedLockPath(this.data, oldHome)],
           [turnedOffPath(lockPath(this.data)), turnedOffPath(joinedLockPath(this.data, oldHome))],
+          [resetReceiptPath(lockPath(this.data)), resetReceiptPath(joinedLockPath(this.data, oldHome))],
           [pendingLockPath(this.data), joinedPendingPath(this.data, oldHome)],
         ] as const) {
           if (existsSync(from)) renameSyncRetrying(from, to); // sync: atomic lock handover beside cloud.json
@@ -1088,6 +1128,7 @@ export class Cloud {
       for (const [from, to] of [
         [joinedLockPath(this.data, ws), lockPath(this.data)],
         [turnedOffPath(joinedLockPath(this.data, ws)), turnedOffPath(lockPath(this.data))],
+        [resetReceiptPath(joinedLockPath(this.data, ws)), resetReceiptPath(lockPath(this.data))],
         [joinedPendingPath(this.data, ws), pendingLockPath(this.data)],
       ] as const) {
         if (existsSync(from)) renameSyncRetrying(from, to); // sync: atomic lock handover beside cloud.json
@@ -1104,6 +1145,7 @@ export class Cloud {
       this.joinedPending?.delete(oldHome);
     }
     this.offLogs?.clear();
+    this.resetReceipts?.clear();
     this.planeLockSeqs.delete(ws);
     log.info("lock", "a workspace this station joined took over as its home one; its lock is the home one's now", { workspace: ws, locked: this.lock !== null, demoted: demoteOldHome ? oldHome : undefined });
     return true;
@@ -1249,6 +1291,8 @@ export class Cloud {
       try {
         mkdirSync(dirname(path), { recursive: true });
         writePrivate(path, JSON.stringify(kept.aside.length > 0 ? { entries: kept.entries, aside: kept.aside } : { entries: kept.entries }, null, 2));
+        rmSync(resetReceiptPath(path), { force: true }); // sync: clear stale reset receipt atomically on lock write
+        this.resetReceipts?.set(path, null);
       } finally {
         wall.after(100, () => (this.writing = false));
       }
@@ -1321,10 +1365,31 @@ export class Cloud {
     (this.offLogs ??= new Map()).set(path, g === undefined ? null : (off.logs[g] ?? null));
   }
 
-  /// Takes the lock away on this machine (`stillfail lock reset`): kept beside as lock.json.reset-<time>.
+  /// Signed station reset receipt for `ws`, served on `GET /lock` ONLY when no lock is currently pinned there and the
+  /// receipt matches `(ws, thisStationId)`. Cached per lock path and invalidated on watch/reload/repin.
+  private resetReceipts = new Map<string, LockResetReceipt | null>();
+
+  lockReset(ws: string | null = null): LockResetReceipt | null {
+    if (this.lockOf(ws) !== null || this.data === undefined) return null;
+    const home = this.isHome(ws);
+    const expectedWs = home ? this.state?.workspace : ws!;
+    const expectedStation = this.state?.station;
+    if (!expectedWs || !expectedStation) return null;
+    const path = home ? lockPath(this.data) : joinedLockPath(this.data, ws!);
+    const cache = (this.resetReceipts ??= new Map());
+    if (!cache.has(path)) cache.set(path, readResetReceipt(path));
+    const r = cache.get(path) ?? null;
+    if (r === null || r.ws !== expectedWs || r.station !== expectedStation) return null;
+    return r;
+  }
+
+  /// Takes the lock away on this machine (`stillfail lock reset`): emits a signed reset receipt first, then renames
+  /// lock.json aside as lock.json.reset-<time>.
   static resetLock(data: string): boolean {
     if (!existsSync(lockPath(data))) return false;
-    renameSyncRetrying(lockPath(data), `${lockPath(data)}.reset-${nowSecs()}`); // sync: the command line's lock reset
+    const at = nowSecs();
+    writeResetReceiptFor(data, lockPath(data), at);
+    renameSyncRetrying(lockPath(data), `${lockPath(data)}.reset-${at}`); // sync: the command line's lock reset
     return true;
   }
 

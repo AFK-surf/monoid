@@ -54,9 +54,24 @@ export type ProfileCheck = {
   checkedAt: number;
 };
 
+/// What a window is, for a core to name in its viewer's language (client/core-ts/src/format.ts `windowNameFor`):
+/// a few hours' or days' (`rolling`, its length in `minutes`), a week's, a month's, a trial's, a bonus's, a plain limit,
+/// or premium requests.
+export type QuotaWindowKind = "rolling" | "weekly" | "monthly" | "trial" | "bonus" | "limit" | "premium";
+
+/// `label`: its name in Chinese, as cores from before `kind` read it (format.ts `windowName`).
+/// `kind`, `group`: what it is and whose (a model's or a pool's: Opus, Gemini), where the station knows.
 /// `minutes`: how long the window is, where known (the pool weighs what is left by how soon it is lost).
 /// `scope`: the one model it is the allowance of (its series as the provider names it: Fable).
-export type QuotaWindow = { label: string; usedPercent: number; resetsAt: number | null; minutes?: number | null; scope?: string };
+export type QuotaWindow = {
+  label: string;
+  kind?: QuotaWindowKind;
+  group?: string;
+  usedPercent: number;
+  resetsAt: number | null;
+  minutes?: number | null;
+  scope?: string;
+};
 export type QuotaCredits = { hasCredits: boolean; unlimited: boolean; balance: string | null };
 
 /// How much of a profile's allowance is used, where the provider says.
@@ -618,6 +633,13 @@ async function checkApi(source: Source, at: Endpoints, key: string, lang: Lang, 
     });
     if (probe.status === 401 || probe.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: probe.status }), null);
     if (probe.status >= 500) return check("unknown", t("station.profile.noModelList", { provider: source.name }), null);
+  }
+  // OpenRouter lists its models to anyone too: its key is read at `/key` (401 "User not found" for one revoked), or a
+  // dead key passed every check and the pool sent chats to it again and again (checked 2026-12-02).
+  if (source.id === "openrouter") {
+    const probe = await get(`${listAt}/key`, headers);
+    if (probe.status === 401 || probe.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: probe.status }), null);
+    if (!probe.ok) return check("unknown", t("station.profile.noModelList", { provider: source.name }), null);
   }
   const response = await get(`${listAt}/models`, headers);
   if (response.status === 401 || response.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: response.status }), null);

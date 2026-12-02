@@ -210,24 +210,6 @@ pub fn accounts_parse_time_at(v : base_codec::Json) -> Option[Int64] {
   }
 }
 
-/// Window label matching `station/src/accounts/quota.ts:75` (`windowLabel`).
-pub fn accounts_window_label(minutes_opt : Option[Int], fallback : String) -> String {
-  match minutes_opt {
-    Some(minutes) if minutes > 0 => {
-      if minutes <= 360 {
-        acc_round_half_away(minutes.to_double() / 60.0).to_string() + " 小时"
-      } else if minutes >= 8640 && minutes <= 11520 {
-        "每周"
-      } else if minutes >= 38880 {
-        "每月"
-      } else {
-        acc_round_half_away(minutes.to_double() / 1440.0).to_string() + " 天"
-      }
-    }
-    _ => fallback
-  }
-}
-
 /// Whether provider error text indicates the account itself is blocked/restricted (`quota.ts:84`).
 pub fn accounts_is_blocked_text(text : String) -> Bool {
   let lower = station_common::ascii_lower(text)
@@ -295,26 +277,6 @@ pub fn make_quota_json(
   base_codec::json_obj(fs)
 }
 
-pub fn make_quota_window_json(
-  label : String,
-  used_percent : Int,
-  resets_at : Option[Int64],
-  minutes : Option[Int],
-  scope_opt : Option[String],
-) -> base_codec::Json {
-  let fs : Array[(String, base_codec::Json)] = [
-    ("label", base_codec::json_str(label)),
-    ("usedPercent", base_codec::json_int(used_percent)),
-    ("resetsAt", match resets_at { Some(t) => base_codec::json_int64(t), None => base_codec::json_null() }),
-    ("minutes", match minutes { Some(m) => base_codec::json_int(m), None => base_codec::json_null() }),
-  ]
-  match scope_opt {
-    Some(sc) if sc.length() > 0 => fs.push(("scope", base_codec::json_str(sc)))
-    _ => ()
-  }
-  base_codec::json_obj(fs)
-}
-
 /// Map a non-2xx provider HTTP response to `(ProfileQuota, signed_out, unanswered)` using i18n catalog keys.
 pub fn accounts_refused_quota(
   provider : String,
@@ -358,9 +320,11 @@ pub fn parse_opencode_quota(body : base_codec::Json, now_ms : Int64) -> base_cod
         let (k, v) = fs[i]
         let label = if k == "rolling" { "5 小时" } else if k == "weekly" { "每周" } else if k == "monthly" { "每月" } else { k }
         let mins : Option[Int] = if k == "rolling" { Some(300) } else if k == "weekly" { Some(ACCOUNTS_WEEK_MINUTES) } else if k == "monthly" { Some(30 * ACCOUNTS_DAY_MINUTES) } else { None }
+        // (one of a name it has not said before keeps no kind)
+        let kind : Option[String] = if k == "rolling" || k == "weekly" || k == "monthly" { Some(k) } else { None }
         let pct = match base_codec::json_get(v, "percent") { Some(pv) => accounts_clamp_percent(pv), None => 0 }
         let resets = match base_codec::json_get(v, "resetsAt") { Some(rv) => accounts_parse_time_at(rv), None => None }
-        windows.push(make_quota_window_json(label, pct, resets, mins, None))
+        windows.push(make_quota_window_json_structured(label, kind, None, pct, resets, mins, None))
       }
     }
     _ => ()
@@ -624,22 +588,25 @@ pub fn parse_claude_quota(
   include_resets : Bool,
 ) -> base_codec::Json {
   let windows : Array[base_codec::Json] = []
+  // (each window's label, and what it is, whose and how long: a model's week either says is not said again)
   let seen_labels : Array[String] = []
-  let keys = [
-    ("five_hour", "5 小时", 300),
-    ("seven_day", "每周", ACCOUNTS_WEEK_MINUTES),
-    ("seven_day_opus", "每周 · Opus", ACCOUNTS_WEEK_MINUTES),
-    ("seven_day_sonnet", "每周 · Sonnet", ACCOUNTS_WEEK_MINUTES),
+  // (Opus's and Sonnet's weeks are the account's, of a group, with no scope: no call is weighed against them alone)
+  let keys : Array[(String, String, Int, String, Option[String])] = [
+    ("five_hour", "5 小时", 300, "rolling", None),
+    ("seven_day", "每周", ACCOUNTS_WEEK_MINUTES, "weekly", None),
+    ("seven_day_opus", "每周 · Opus", ACCOUNTS_WEEK_MINUTES, "weekly", Some("Opus")),
+    ("seven_day_sonnet", "每周 · Sonnet", ACCOUNTS_WEEK_MINUTES, "weekly", Some("Sonnet")),
   ]
   for ki in 0..<keys.length() {
-    let (k, label, mins) = keys[ki]
+    let (k, label, mins, kind, group) = keys[ki]
     match base_codec::json_get(body, k) {
       Some(base_codec::Json::Obj(_)) => match base_codec::json_get(body, k) {
         Some(obj) => {
           let pct = match base_codec::json_get(obj, "utilization") { Some(v) => accounts_clamp_percent(v), None => 0 }
           let resets = match base_codec::json_get(obj, "resets_at") { Some(v) => accounts_parse_time_at(v), None => None }
-          windows.push(make_quota_window_json(label, pct, resets, Some(mins), None))
+          windows.push(make_quota_window_json_structured(label, Some(kind), group, pct, resets, Some(mins), None))
           seen_labels.push(label)
+          seen_labels.push(kind + "\n" + group.unwrap_or("") + "\n" + mins.to_string())
         }
         None => ()
       }
@@ -666,9 +633,10 @@ pub fn parse_claude_quota(
           continue
         }
         let label = "每周 · " + mname
+        let told = "weekly\n" + mname + "\n" + ACCOUNTS_WEEK_MINUTES.to_string()
         let mut dup = false
         for si in 0..<seen_labels.length() {
-          if seen_labels[si] == label {
+          if seen_labels[si] == label || seen_labels[si] == told {
             dup = true
             break
           }
@@ -676,7 +644,7 @@ pub fn parse_claude_quota(
         if !dup {
           let pct = match base_codec::json_get(l, "percent") { Some(v) => accounts_clamp_percent(v), None => 0 }
           let resets = match base_codec::json_get(l, "resets_at") { Some(v) => accounts_parse_time_at(v), None => None }
-          scoped.push(make_quota_window_json(label, pct, resets, Some(ACCOUNTS_WEEK_MINUTES), Some(mname)))
+          scoped.push(make_quota_window_json_structured(label, Some("weekly"), Some(mname), pct, resets, Some(ACCOUNTS_WEEK_MINUTES), Some(mname)))
           if scoped.length() == 1 {
             single_scope = Some(mname)
           } else {
@@ -724,9 +692,9 @@ pub fn parse_claude_quota(
 pub fn parse_codex_quota(body : base_codec::Json, now_ms : Int64, lang : station_ops::Lang) -> base_codec::Json {
   let windows : Array[base_codec::Json] = []
   let rl = base_codec::json_get(body, "rate_limit").unwrap_or(base_codec::json_null())
-  let specs = [("primary_window", "5 小时", 300), ("secondary_window", "每周", ACCOUNTS_WEEK_MINUTES)]
+  let specs = [("primary_window", "5 小时", 300, "rolling"), ("secondary_window", "每周", ACCOUNTS_WEEK_MINUTES, "weekly")]
   for si in 0..<specs.length() {
-    let (key, fallback, def_mins) = specs[si]
+    let (key, fallback, def_mins, fallback_kind) = specs[si]
     match base_codec::json_get(rl, key) {
       Some(base_codec::Json::Obj(_)) => match base_codec::json_get(rl, key) {
         Some(w) => {
@@ -736,7 +704,8 @@ pub fn parse_codex_quota(body : base_codec::Json, now_ms : Int64, lang : station
           }
           let pct = match base_codec::json_get(w, "used_percent") { Some(v) => accounts_clamp_percent(v), None => 0 }
           let resets = match base_codec::json_get(w, "reset_at") { Some(v) => accounts_parse_time_at(v), None => None }
-          windows.push(make_quota_window_json(accounts_window_label(Some(mins), fallback), pct, resets, Some(mins), None))
+          let kind = accounts_window_kind(Some(mins), fallback_kind)
+          windows.push(make_quota_window_json_structured(accounts_window_label(Some(mins), fallback), Some(kind), None, pct, resets, Some(mins), None))
         }
         None => ()
       }
@@ -854,7 +823,7 @@ pub fn parse_kimi_quota(body : base_codec::Json, now_ms : Int64, lang : station_
   if !has_usage && limits_arr.length() == 0 {
     return make_quota_json("unsupported", [], Some(station_ops::tr(lang, "station.quota.kimiNone")), now_ms)
   }
-  let one = fn(d : base_codec::Json, mins : Option[Int], fallback : String) -> Option[base_codec::Json] {
+  let one = fn(d : base_codec::Json, mins : Option[Int], fallback : String, fallback_kind : String) -> Option[base_codec::Json] {
     let lim = match base_codec::json_get(d, "limit") { Some(v) => acc_json_num(v), None => None }
     let limit = match lim { Some(x) if x > 0.0 => x, _ => return None }
     let used_opt : Option[Double] = match base_codec::json_get(d, "used") {
@@ -876,7 +845,7 @@ pub fn parse_kimi_quota(body : base_codec::Json, now_ms : Int64, lang : station_
       }
     }
     let pct = accounts_clamp_percent(base_codec::json_num((used / limit) * 100.0))
-    Some(make_quota_window_json(accounts_window_label(mins, fallback), pct, resets, mins, None))
+    Some(make_quota_window_json_structured(accounts_window_label(mins, fallback), Some(accounts_window_kind(mins, fallback_kind)), None, pct, resets, mins, None))
   }
   let windows : Array[base_codec::Json] = []
   for i in 0..<limits_arr.length() {
@@ -905,13 +874,13 @@ pub fn parse_kimi_quota(body : base_codec::Json, now_ms : Int64, lang : station_
       Some(base_codec::Json::Obj(_)) => match base_codec::json_get(item, "detail") { Some(x) => x, None => item }
       _ => item
     }
-    match one(detail_obj, mins, "限额") {
+    match one(detail_obj, mins, "限额", "limit") {
       Some(w) => windows.push(w)
       None => ()
     }
   }
   match base_codec::json_get(body, "usage") {
-    Some(u) => match one(u, Some(ACCOUNTS_WEEK_MINUTES), "每周") {
+    Some(u) => match one(u, Some(ACCOUNTS_WEEK_MINUTES), "每周", "weekly") {
       Some(w) => windows.push(w)
       None => ()
     }
@@ -1014,51 +983,46 @@ pub fn parse_agy_allowance(body : base_codec::Json) -> (Array[base_codec::Json],
       let raw_win = station_common::json_str_field(b, "refreshWindowLabel").unwrap_or(station_common::json_str_field(b, "window").unwrap_or(""))
       let wl = station_common::ascii_lower(raw_win.trim())
       let idl = station_common::ascii_lower(bid.trim())
-      let (mins, base_lbl) : (Option[Int], String) = if wl == "weekly" || idl.ends_with("-weekly") {
-        (Some(ACCOUNTS_WEEK_MINUTES), "每周")
+      // (a window the provider names in its own words keeps them, and no kind)
+      let other : (Option[Int], String, Option[String]) = if raw_win.trim().length() > 0 {
+        (None, raw_win.trim(), None)
+      } else {
+        (None, "限额", Some("limit"))
+      }
+      let (mins, base_lbl, kind) : (Option[Int], String, Option[String]) = if wl == "weekly" || idl.ends_with("-weekly") {
+        (Some(ACCOUNTS_WEEK_MINUTES), "每周", Some("weekly"))
       } else if wl == "monthly" || idl.ends_with("-monthly") {
-        (Some(30 * ACCOUNTS_DAY_MINUTES), "每月")
+        (Some(30 * ACCOUNTS_DAY_MINUTES), "每月", Some("monthly"))
       } else if wl == "daily" || idl.ends_with("-daily") {
-        (Some(ACCOUNTS_DAY_MINUTES), "1 天")
+        (Some(ACCOUNTS_DAY_MINUTES), "1 天", Some("rolling"))
       } else if wl.ends_with("h") && wl.length() >= 2 {
         match accounts_parse_int_prefix(wl.slice(0, wl.length() - 1).trim()) {
-          Some(h) if h > 0 => (Some(h * 60), accounts_window_label(Some(h * 60), h.to_string() + " 小时"))
-          _ => (None, if raw_win.trim().length() > 0 { raw_win.trim() } else { "限额" })
+          Some(h) if h > 0 => agy_hours_window(h)
+          _ => other
         }
       } else if idl.ends_with("h") {
         let parts = idl.split("-")
         let last = if parts.length() > 0 { parts[parts.length() - 1] } else { "" }
         if last.length() >= 2 {
           match accounts_parse_int_prefix(last.slice(0, last.length() - 1)) {
-            Some(h) if h > 0 => (Some(h * 60), accounts_window_label(Some(h * 60), h.to_string() + " 小时"))
-            _ => (None, if raw_win.trim().length() > 0 { raw_win.trim() } else { "限额" })
+            Some(h) if h > 0 => agy_hours_window(h)
+            _ => other
           }
         } else {
-          (None, if raw_win.trim().length() > 0 { raw_win.trim() } else { "限额" })
+          other
         }
       } else {
-        (None, if raw_win.trim().length() > 0 { raw_win.trim() } else { "限额" })
+        other
       }
-      let gl = station_common::ascii_lower(group_name.trim())
-      let (suffix, scope_opt, model_scoped) : (String, Option[String], Bool) = if idl.starts_with("gemini-") || gl == "gemini models" || gl == "gemini" {
-        ("Gemini", Some("gemini"), false)
-      } else if idl.starts_with("3p-") || (gl.contains("claude") && gl.contains("gpt")) || gl == "claude / gpt" {
-        ("Claude / GPT", Some("3p"), false)
-      } else if group_name.trim().length() > 0 {
-        (group_name.trim(), Some(group_name.trim()), true)
-      } else {
-        ("", None, false)
-      }
-      let label = if (multi_group || scope_opt.is_some()) && suffix.length() > 0 {
-        base_lbl + " · " + suffix
-      } else {
-        base_lbl
-      }
+      let (suffix, scope_opt, model_scoped) = agy_group_meta(group_name, bid)
+      let has_group = (multi_group || scope_opt.is_some()) && suffix.length() > 0
+      let label = if has_group { base_lbl + " · " + suffix } else { base_lbl }
       let resets = match base_codec::json_get(b, "resetTime") {
         Some(v) => accounts_parse_time_at(v)
         None => match base_codec::json_get(b, "reset_time") { Some(v) => accounts_parse_time_at(v), None => None }
       }
-      let win = make_quota_window_json(label, used, resets, mins, scope_opt)
+      let group = if has_group { Some(suffix) } else { None }
+      let win = make_quota_window_json_structured(label, kind, group, used, resets, mins, scope_opt)
       if model_scoped {
         scoped.push(win)
       } else {
@@ -1067,6 +1031,11 @@ pub fn parse_agy_allowance(body : base_codec::Json) -> (Array[base_codec::Json],
     }
   }
   (windows, scoped)
+}
+
+/// A bucket's window of `h` hours: its length, label and kind (`agy-quota.ts` `windowDuration`).
+fn agy_hours_window(h : Int) -> (Option[Int], String, Option[String]) {
+  (Some(h * 60), accounts_window_label(Some(h * 60), h.to_string() + " 小时"), Some(accounts_window_kind(Some(h * 60), "rolling")))
 }
 
 fn accounts_parse_int_prefix(s : String) -> Option[Int] {
@@ -1146,8 +1115,10 @@ pub fn parse_agy_model_windows(body : base_codec::Json) -> Array[base_codec::Jso
   }
   let out : Array[base_codec::Json] = []
   if gem_set {
-    out.push(make_quota_window_json(
+    out.push(make_quota_window_json_structured(
       accounts_window_label(Some(300), "5 小时") + " · Gemini",
+      Some("rolling"),
+      Some("Gemini"),
       accounts_clamp_percent(base_codec::json_num((1.0 - gem_frac) * 100.0)),
       gem_reset,
       Some(300),
@@ -1155,8 +1126,10 @@ pub fn parse_agy_model_windows(body : base_codec::Json) -> Array[base_codec::Jso
     ))
   }
   if p3_set {
-    out.push(make_quota_window_json(
+    out.push(make_quota_window_json_structured(
       accounts_window_label(Some(300), "5 小时") + " · Claude / GPT",
+      Some("rolling"),
+      Some("Claude / GPT"),
       accounts_clamp_percent(base_codec::json_num((1.0 - p3_frac) * 100.0)),
       p3_reset,
       Some(300),
@@ -1204,13 +1177,21 @@ pub fn extract_hour_windows(quota : base_codec::Json) -> Array[base_codec::Json]
             Some(base_codec::Json::Num(d, _)) => base_codec::json_int(d.to_int())
             _ => base_codec::json_null()
           }
-          out.push(base_codec::json_obj([
-            ("label", base_codec::json_str(label)),
-            ("scope", scope_j),
-            ("usedPercent", base_codec::json_num(used)),
-            ("resetsAt", resets_j),
-            ("minutes", mins_j),
-          ]))
+          // (`kind` and `group` only where the allowance said them: an hour of one that did not stays as it was)
+          let fs : Array[(String, base_codec::Json)] = [("label", base_codec::json_str(label))]
+          match station_common::json_str_field(w, "kind") {
+            Some(k) if accounts_window_kind_known(k) => fs.push(("kind", base_codec::json_str(k)))
+            _ => ()
+          }
+          match station_common::json_str_field(w, "group") {
+            Some(g) if g.trim().length() > 0 => fs.push(("group", base_codec::json_str(g.trim())))
+            _ => ()
+          }
+          fs.push(("scope", scope_j))
+          fs.push(("usedPercent", base_codec::json_num(used)))
+          fs.push(("resetsAt", resets_j))
+          fs.push(("minutes", mins_j))
+          out.push(base_codec::json_obj(fs))
         }
       }
     }
@@ -1469,22 +1450,21 @@ pub fn pace_compact_window(w : base_codec::Json) -> base_codec::Json {
   let used_j = match base_codec::json_get(w, "usedPercent") { Some(v) => v, None => base_codec::json_int(0) }
   let resets_j = match base_codec::json_get(w, "resetsAt") { Some(v) => v, None => base_codec::json_null() }
   let mins_j = match base_codec::json_get(w, "minutes") { Some(v) => v, None => base_codec::json_null() }
-  if omit_label {
-    base_codec::json_obj([
-      ("scope", scope_j),
-      ("usedPercent", used_j),
-      ("resetsAt", resets_j),
-      ("minutes", mins_j),
-    ])
-  } else {
-    base_codec::json_obj([
-      ("label", base_codec::json_str(label_str)),
-      ("scope", scope_j),
-      ("usedPercent", used_j),
-      ("resetsAt", resets_j),
-      ("minutes", mins_j),
-    ])
+  let fs : Array[(String, base_codec::Json)] = if omit_label { [] } else { [("label", base_codec::json_str(label_str))] }
+  // (what it is and whose, only where its hour kept them)
+  match base_codec::json_get(w, "kind") {
+    Some(base_codec::Json::Str(k)) => fs.push(("kind", base_codec::json_str(k)))
+    _ => ()
   }
+  match base_codec::json_get(w, "group") {
+    Some(base_codec::Json::Str(g)) => fs.push(("group", base_codec::json_str(g)))
+    _ => ()
+  }
+  fs.push(("scope", scope_j))
+  fs.push(("usedPercent", used_j))
+  fs.push(("resetsAt", resets_j))
+  fs.push(("minutes", mins_j))
+  base_codec::json_obj(fs)
 }
 
 /// Model spend scopes (`pace.ts:175`).

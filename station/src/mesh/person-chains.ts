@@ -92,6 +92,8 @@ export class PersonChains {
   /// is written: a write that failed with a newer one after it is made good by that one.
   #latest: string | null = null;
   #writing: Promise<void> | null = null;
+  /// Serialized durable-before-publish commit queue used by cloud presence sync (`takeDurable`).
+  #durable: Promise<void> = Promise.resolve();
   readonly #told = new Set<(genesis: string) => void>();
   readonly #changed = new Set<(genesis: string) => void>();
   /// Moves on with every change of a chain kept (`version`).
@@ -252,7 +254,8 @@ export class PersonChains {
   /// taken past `CHAINS_A_PERSON` too.
   /// `spendRoom` false: past the cap refused whatever room is granted (a log taken before what decides whether it counts
   /// is known, moved-pin.ts `keep`).
-  take(genesis: string, sub: string, brought: unknown[], ws: string | null = null, fork = false, uncapped = false, spendRoom = true): PersonTook {
+  /// Pure evaluation shared by `take` and `takeDurable` so rules, head-only filtering, and cap checks never diverge.
+  #evalTake(genesis: string, sub: string, brought: unknown[], ws: string | null, fork: boolean, uncapped: boolean) {
     const had = this.#kept.get(genesis);
     // (a new chain past the cap: refused, unless room was granted, which it uses as it is kept; judged once the rules
     // took it, so what does not hold is told so)
@@ -260,9 +263,13 @@ export class PersonChains {
     const was: Kept = { entries: had ?? [], aside: this.#aside.get(genesis) ?? [] };
     const all = entriesOf(brought) ?? brought.map(asEntry).filter((e): e is Entry => e !== null);
     const { line, stop } = fork ? { line: all, stop: null } : this.#onHead(genesis, all);
-    const entries = line;
-    const t = keep(was, entries, personRules(genesis, `person:${sub}`));
+    const t = keep(was, line, personRules(genesis, `person:${sub}`));
     if (stop !== null) t.off.push(stop);
+    return { had, past, t, on: onChain(t.kept.entries, all) && all.length === brought.length };
+  }
+
+  take(genesis: string, sub: string, brought: unknown[], ws: string | null = null, fork = false, uncapped = false, spendRoom = true): PersonTook {
+    const { had, past, t, on } = this.#evalTake(genesis, sub, brought, ws, fork, uncapped);
     if (t.kept.entries.length === 0) return { chain: had ?? [], taken: 0, off: t.off, on: false };
     if (past && (!spendRoom || this.roomOf(sub) === 0)) throw new PersonFull(sub);
     if (past) {
@@ -271,7 +278,96 @@ export class PersonChains {
       else this.#room.delete(sub);
     }
     this.#store(genesis, t.kept, ws, t.changed, t.moved);
-    return { chain: t.kept.entries, taken: t.taken, off: t.off, on: onChain(t.kept.entries, all) && all.length === brought.length };
+    return { chain: t.kept.entries, taken: t.taken, off: t.off, on };
+  }
+
+  /// Serialized durable-before-publish commit for cloud presence sync: shares `#evalTake` and the single `#writing`
+  /// serialization slot with `#flush`, so a candidate write NEVER races with or overwrites a newer acknowledged `take`,
+  /// and a disk failure leaves memory and listeners untouched at the durable head.
+  takeDurable(
+    genesis: string,
+    sub: string,
+    brought: unknown[],
+    ws: string | null = null,
+    write: (path: string, data: string) => Promise<void> = writePrivateSoon,
+  ): Promise<{ took: PersonTook; changed: boolean }> {
+    const run = async (): Promise<{ took: PersonTook; changed: boolean }> => {
+      for (;;) {
+        if (this.#writing !== null) await this.#writing.catch(() => {});
+        const versionBefore = this.#version;
+        const { had, past, t, on } = this.#evalTake(genesis, sub, brought, ws, false, false);
+        if (t.kept.entries.length === 0) return { took: { chain: had ?? [], taken: 0, off: t.off, on: false }, changed: false };
+        if (past) throw new PersonFull(sub);
+        const heardSet = new Set(this.#heard.get(genesis) ?? []);
+        const newlyHeard = ws !== null && !heardSet.has(ws);
+        if (newlyHeard) heardSet.add(ws);
+        const took: PersonTook = { chain: t.kept.entries, taken: t.taken, off: t.off, on };
+        if (!t.changed && !newlyHeard) return { took, changed: false };
+
+        if (this.#path !== null) {
+          const nextKept = new Map(this.#kept);
+          const nextAside = new Map(this.#aside);
+          const nextHeard = new Map(this.#heard);
+          if (t.changed) {
+            nextKept.delete(genesis);
+            nextKept.set(genesis, t.kept.entries);
+            if (t.kept.aside.length > 0) nextAside.set(genesis, t.kept.aside);
+            else nextAside.delete(genesis);
+          }
+          if (newlyHeard) nextHeard.set(genesis, heardSet);
+          const snapshot = this.#serialize(nextKept, nextHeard, nextAside);
+          const path = this.#path;
+          let candidateErr: unknown = null;
+          let flushErr: unknown = null;
+          let flushedConcurrent = false;
+          const slot = (async () => {
+            try {
+              try {
+                await write(path, snapshot);
+              } catch (e) {
+                candidateErr = e;
+              }
+              if (this.#latest !== null) {
+                flushedConcurrent = true;
+                try {
+                  await this.#flushBody(path);
+                } catch (e) {
+                  flushErr = e;
+                }
+              }
+            } finally {
+              this.#writing = null;
+            }
+            if (flushErr !== null) throw flushErr;
+          })();
+          this.#writing = slot;
+          await slot;
+          if (candidateErr !== null) throw candidateErr;
+          if (flushedConcurrent) continue;
+        }
+        if (this.#version !== versionBefore) continue;
+
+        this.#version++;
+        if (t.changed) {
+          this.#kept.delete(genesis);
+          this.#kept.set(genesis, t.kept.entries);
+          if (t.kept.aside.length > 0) this.#aside.set(genesis, t.kept.aside);
+          else this.#aside.delete(genesis);
+        }
+        if (newlyHeard) this.#heard.set(genesis, heardSet);
+        if (t.moved) for (const f of [...this.#told]) f(genesis);
+        for (const f of [...this.#changed]) f(genesis);
+        return { took, changed: true };
+      }
+    };
+    const next = this.#durable.then(run, run);
+    this.#durable = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  /// Wait for all queued durable commits (used in tests and shutdown).
+  durableWritten(): Promise<void> {
+    return this.#durable;
   }
 
   /// The chain gone by of the lock: none, none heard.
@@ -376,14 +472,22 @@ export class PersonChains {
     for (const f of [...this.#changed]) f(genesis);
   }
 
+  #serialize(
+    kept: ReadonlyMap<string, Entry[]>,
+    heard: ReadonlyMap<string, Set<string>>,
+    aside: ReadonlyMap<string, Entry[]>,
+  ): string {
+    const heardOut = Object.fromEntries([...heard].filter(([g]) => kept.has(g)).map(([g, s]) => [g, [...s]]));
+    const asideOut = aside.size === 0 ? {} : { aside: Object.fromEntries([...aside].filter(([g]) => kept.has(g))) };
+    const roomOut = { ...(this.#room.size === 0 ? {} : { room: Object.fromEntries(this.#room) }), ...(this.#granted.length === 0 ? {} : { granted: this.#granted }) };
+    return JSON.stringify({ chains: Object.fromEntries(kept), heard: heardOut, ...asideOut, ...roomOut });
+  }
+
   /// Kept in memory at once, so what is taken next is judged by it; written off the main thread, the latest only after
   /// a write on its way. What answers that it was kept waits for it first (`written`).
   #persist(): void {
     if (this.#path !== null) {
-      const heardOut = Object.fromEntries([...this.#heard].filter(([g]) => this.#kept.has(g)).map(([g, s]) => [g, [...s]]));
-      const asideOut = this.#aside.size === 0 ? {} : { aside: Object.fromEntries([...this.#aside].filter(([g]) => this.#kept.has(g))) };
-      const roomOut = { ...(this.#room.size === 0 ? {} : { room: Object.fromEntries(this.#room) }), ...(this.#granted.length === 0 ? {} : { granted: this.#granted }) };
-      this.#latest = JSON.stringify({ chains: Object.fromEntries(this.#kept), heard: heardOut, ...asideOut, ...roomOut });
+      this.#latest = this.#serialize(this.#kept, this.#heard, this.#aside);
       if (this.#writing === null) {
         const writing = this.#flush(this.#path);
         this.#writing = writing;
@@ -399,22 +503,27 @@ export class PersonChains {
     return this.#writing ?? Promise.resolve();
   }
 
+  /// Drains pending `#latest` snapshots to `path` sequentially; shared by `#flush` and `takeDurable`.
+  async #flushBody(path: string): Promise<void> {
+    let failed: unknown = null;
+    while (this.#latest !== null) {
+      const data = this.#latest;
+      this.#latest = null;
+      try {
+        await writePrivateSoon(path, data);
+        failed = null;
+      } catch (error) {
+        failed = error;
+      }
+    }
+    if (failed !== null) throw failed;
+  }
+
   /// Writes the latest asked until none is left; fails only where the last written failed (as `writeFileSync` threw
   /// here before: nobody is told what is not on disk was kept).
   async #flush(path: string): Promise<void> {
     try {
-      let failed: unknown = null;
-      while (this.#latest !== null) {
-        const data = this.#latest;
-        this.#latest = null;
-        try {
-          await writePrivateSoon(path, data);
-          failed = null;
-        } catch (error) {
-          failed = error;
-        }
-      }
-      if (failed !== null) throw failed;
+      await this.#flushBody(path);
     } finally {
       this.#writing = null;
     }

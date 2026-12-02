@@ -24,7 +24,7 @@ fn recipients(db : sql_db::Db, thread : base_codec::Json, workspace : Option[bas
   Ok(keys)
 }
 
-fn message(w : World, db : sql_db::Db, id : String, body : String) -> host_http::Reply {
+fn message(w : World, db : sql_db::Db, id : String, body : String, author : String) -> host_http::Reply {
   let thread = match sql_db::parse_int64_strict(id) { Some(i) if i > 0L => i; _ => return reply(400,"invalid thread") }
   let text = match IncomingMessage::from_json(body) { Ok(v) => v.text.trim(); _ => "" }
   if text == "" { return reply(400,"a message needs text") }
@@ -33,7 +33,7 @@ fn message(w : World, db : sql_db::Db, id : String, body : String) -> host_http:
     let row = match t.first("SELECT hidden_by,created_by FROM threads WHERE id=?1",[tid])? { Some(r) => r; None => return Err(reject("unknown thread")) }
     if text_column(row,"hidden_by") == "manual" { return Err(reject("that chat was archived by hand")) }
     let targets = recipients(t,tid,None)?
-    let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"person",author:"local",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:clock_now_ms(w)}
+    let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"person",author:author,agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:clock_now_ms(w)}
     let (n,_) = station_store::insert_message_in_tx(t,msg,deliver_to=targets)?
     Ok(n)
   })

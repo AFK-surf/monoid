@@ -78,6 +78,8 @@ export class Directory extends DurableObject<Env> {
       disconnect: (station) => this.#sockets.disconnect(station),
       frame: (station) => this.#sockets.frame(station),
       said: (station, message, send) => this.#sockets.said(station, message, send),
+      authorizePersonLockAsks: (station, raw) => this.#sockets.authorizePersonLockAsks(station, raw),
+      wakePersonLocks: (stations, subs) => this.#sockets.wakePersonLocks(stations, subs),
       adminChanged: (...lists) => this.#admin.adminChanged(...lists),
       adminSubs: () => this.#admin.adminSubs(),
       betaTold: (sub) => this.#admin.betaTold(sub),
@@ -353,8 +355,9 @@ export class Directory extends DurableObject<Env> {
     workspace: string,
     genesis?: string,
     head?: string,
-  ): { ok: true } | { refused: string; status: number; head: LockHead | null; entries: any[] } {
-    return this.#locks.clearLock(sub, workspace, genesis, head);
+    resets?: unknown,
+  ): Promise<{ ok: true } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
+    return this.#locks.clearLock(sub, workspace, genesis, head, resets);
   }
 
   recordDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }): ReturnType<typeof relays> {
@@ -449,6 +452,10 @@ export class Directory extends DurableObject<Env> {
 
   stationSaid(station: string, message: string): Promise<string[]> {
     return this.#stations.stationSaid(station, message);
+  }
+
+  stationPersonLockAsks(station: string, message: string) {
+    return this.#stations.stationPersonLockAsks(station, message);
   }
 
   memberRole(sub: string, workspace: string): Role {

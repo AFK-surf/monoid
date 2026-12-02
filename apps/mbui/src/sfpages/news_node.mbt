@@ -72,7 +72,7 @@ fn news_title_now(news : Json?) -> String {
 pub fn update_card_node(parent : @view.View, src : Source) -> Unit {
   @sf.news_card_node(
     parent,
-    "download",
+    "update",
     fn() { @sf.t("android-misc.updates.allow") },
     fn() { @sf.t("android-misc.updates.allow") },
     fn() { @sfbase.update_go(src) },
@@ -92,7 +92,7 @@ pub fn update_card_node(parent : @view.View, src : Source) -> Unit {
 /// action title on the head line, concise platform-specific note underneath flush with the icon, optional
 /// progress bar while checking/downloading/installing, and the whole card clickable with zero dead ends.
 pub fn stale_build_card_node(parent : @view.View, src : Source) -> Unit {
-  let icon = if @sfbase.stale_build_kind() == "web" { "refresh" } else { "download" }
+  let icon = if @sfbase.stale_build_kind() == "web" { "refresh" } else { "update" }
   let body_text = fn() {
     match @sfbase.stale_build_kind() {
       "web" => @sf.t("web-main.staleBuild.web")

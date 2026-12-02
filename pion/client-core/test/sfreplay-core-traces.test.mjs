@@ -4,7 +4,7 @@
 //
 // Replays the 3 core traces:
 // 1. `agent-reply.trace`   — chat.send -> optimistic outbox -> SSE echo + agent reply -> chat/chats 0-diff
-// 2. `answer-option.trace` — interactive options card -> decision.answer (`quotes: [{ ts }]`) -> chat.read -> 0-diff
+// 2. `answer-option.trace` — interactive options card -> decision.answer (quoting the row card's message) -> chat.read -> 0-diff
 // 3. `draft-restart.trace` — chat.draft persisted to SQLite -> full core_runtime restart -> compact chat + draft 0-diff
 
 import assert from "node:assert/strict";
@@ -129,6 +129,16 @@ before(() => {
   compileC(path.join(repoRoot, "pion/client-core/packages/core_runtime/native/core_runtime_bridge.c"), bridgeO, [
     "-Wall", "-Wextra", "-Werror", `-I${path.join(repoRoot, "apps/mbui/src/host")}`,
   ]);
+  // secure.* (native/core_secure.h): the Keychain on macOS, files elsewhere
+  const secureO = path.join(buildDir, "core_secure.o");
+  const secureLibs = process.platform === "darwin" ? ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication"] : [];
+  if (process.platform === "darwin") {
+    compileC(path.join(repoRoot, "pion/client-core/packages/core_runtime/native/core_secure_apple.m"), secureO, [
+      "-Wall", "-Wextra", "-Werror", "-fobjc-arc", `-I${path.join(repoRoot, "apps/mbui/src/host")}`,
+    ]);
+  } else {
+    compileC(path.join(repoRoot, "pion/client-core/packages/core_runtime/native/core_secure_posix.c"), secureO, ["-Wall", "-Wextra", "-Werror"]);
+  }
   compileC(path.join(repoRoot, "pion/client-core/packages/core_runtime/native/core_runtime_stdio.c"), stdioO, [
     "-Wall", "-Wextra", "-Werror", `-I${path.join(repoRoot, "apps/mbui/src/host")}`,
   ]);
@@ -136,7 +146,7 @@ before(() => {
   driverBin = path.join(buildDir, "core_runtime_stdio");
   execFileSync(
     "cc",
-    ["-O2", stdioO, bridgeO, coreO, shellO, staticLib, pionRtO, shellLib, ...extraLibs, "-lpthread", "-lm", "-ldl", "-o", driverBin],
+    ["-O2", stdioO, bridgeO, secureO, coreO, shellO, staticLib, pionRtO, shellLib, ...extraLibs, ...secureLibs, "-lpthread", "-lm", "-ldl", "-o", driverBin],
     { cwd: repoRoot, stdio: "pipe" },
   );
   assert.ok(fs.existsSync(driverBin), "core_runtime_stdio binary was not created");
@@ -499,6 +509,12 @@ test("Gate #1 Trace 2: answer-option.trace interactive card + decision.answer 0-
               lastActiveAt: msgs[5].createdAt,
               unread: true,
               mine: true,
+              // (what `decision.answer` answers: the card the row asks, views/calls.ts `#pendingCard`)
+              card: {
+                seq: msgs[3].seq,
+                card: msgs[3].card,
+                message: { seq: msgs[3].seq, ts: msgs[3].ts, text: msgs[3].text, authorName: msgs[3].authorName ?? msgs[3].by?.name ?? msgs[3].author },
+              },
             },
           ],
         }),

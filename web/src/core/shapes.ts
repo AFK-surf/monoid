@@ -1002,8 +1002,17 @@ export interface Profile {
 	kindText?: string;
 	/** The subscription tier as a name (Pro 200, Max); empty when unknown. */
 	planText?: string;
-	/** Who signing it in goes to: OpenCode, Kimi, Claude, Grok, Cursor, Devin, ChatGPT. */
+	/**
+	 * Who signing it in goes to: OpenCode, Kimi, Claude, Grok, Cursor, Devin, ChatGPT, GitHub (Copilot's), Google, Google
+	 * Colab, Kiro.
+	 */
 	signInProvider?: string;
+	/**
+	 * Its kind of sign-in, which steps' words the app shows for it: claude, chatgpt, grok, cursor, devin, copilot,
+	 * kiro, google, colab, opencode, kimi (empty: no subscription to sign in to; absent from a core of before it, whose app
+	 * tells them by `signInProvider`).
+	 */
+	signInKind?: string;
 	/** Its last check in a line: its detail (without the 可用 a working one starts with), or that it has none yet. */
 	checkLine?: string;
 }
@@ -1987,6 +1996,8 @@ export interface PrefsView {
 	 * orange.
 	 */
 	accent?: string;
+	/** Group the profile table by provider on this device unless set to off. */
+	profileProviderGroups?: string;
 	/**
 	 * The app's grounds on this device: `off` (white and greys in no hue, the accent alone coloured), or none for
 	 * grounds in the colour theme's hue.
@@ -2015,6 +2026,8 @@ export interface PrefsView {
 	 * marks the DHT as risky), or none for on.
 	 */
 	dht?: string;
+	/** Workspace IDs hidden from navigation on this device. Set an entry to null to show it again. */
+	hiddenWorkspaces?: Record<string, boolean>;
 	/**
 	 * Workspaces other than the one in view kept linked from this device: `off` (only the workspaces the apps
 	 * show are linked, the others when switched to), or none for on.
@@ -2074,6 +2087,8 @@ export interface PrefsView {
 	 * (JSON: [{station, path, name}]), whoever else browses there.
 	 */
 	driveFavorites?: Record<string, string>;
+	/** Workspace IDs in the order chosen on this device. New memberships follow them. */
+	workspaceOrder?: string[];
 	/**
 	 * Formerly pinned folders the person removed from their shortcuts on this device, by workspace (JSON places).
 	 * This leaves the station's existing pinned folders and access rules unchanged.

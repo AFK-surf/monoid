@@ -702,7 +702,7 @@ function checkStrictTy(val, ty, p, errors) {
   }
   // 2. Every non-optional field MUST be present; every present field MUST match type!
   for (const f of shape.fields) {
-    const isOpt = typeof f.ty === "object" && "opt" in f.ty;
+    const isOpt = (typeof f.ty === "object" && "opt" in f.ty) || f.default === true;
     if (!(f.name in val)) {
       if (!isOpt) {
         errors.push(`${p}.${f.name}: MISSING required field of ${ty} (${JSON.stringify(f.ty)})`);
@@ -1030,7 +1030,8 @@ test("Sub-suite 5: usageWorkloadView TS vs Pion head-to-head parity across rigs,
     })(),
   });
 
-  for (const nowMs of [bucketStart + 10_000, bucketStart + 45_000]) {
+  for (const nowMs of [bucketStart + 10_000, bucketStart + 45_000, Date.UTC(2026, 11, 1, 19, 7, 0)]) {
+    const qStart = Math.floor(nowMs / 900_000) * 900_000;
     for (const days of [7, 30]) {
       const win = workloadWindow(days, undefined, nowMs, () => 480);
       const mapleDoc = makeDoc(win, nowMs, {
@@ -1056,7 +1057,7 @@ test("Sub-suite 5: usageWorkloadView TS vs Pion head-to-head parity across rigs,
         cpu: 3100,
         memUsedGb: 52.0,
         complete: true,
-        asOf: bucketStart - 10 * 60_000, // online idle station awaiting quarter rollover at +10s
+        asOf: qStart - 10 * 60_000, // online idle station awaiting quarter rollover at +10s
         standingCount: 1,
       });
       const cedarDoc = makeDoc(win, nowMs, {

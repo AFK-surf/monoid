@@ -1,6 +1,6 @@
 // The chat list as the station makes it for everyone (`sharedOf`, and `sharedChats`: what a viewer's workspace sees of
-// it) and what a viewer's own of it is (`chatMarks`) by the MoonBit reader (station/mb src/readops/shared.mbt,
-// chatmarks.mbt; read/pool.ts MOVED) as the worker reads them, on the same database: chats of several agents, one archived beside them, a card waiting and its options, one answered, one
+// it) and what a viewer's own of it is (`chatMarks`) by the reader (stillfail-pion,
+// stillfail-pion; read/pool.ts MOVED) as the worker reads them, on the same database: chats of several agents, one archived beside them, a card waiting and its options, one answered, one
 // closed, one withdrawn, a need without a card, a message that only quotes, the local page's; a Slack thread its agent
 // came from, named by the station's names book, with its people; agents with no chat, named or by their thread; a
 // watch, a chat opened and one shared, the archive review's marks, process states, client keys and the cloud's names;
@@ -12,14 +12,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { wall } from "../src/ops/fibers.ts";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
-test("the MoonBit reader reads the shared chat list as the worker does", { skip: binary === null ? "the MoonBit program is not built here" : false }, async () => {
+test("the reader reads the shared chat list as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-shared-chats-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({
     connects: [{ id: "team", kind: "slack", slack: { botName: "Helper", team: { id: "T1", name: "Team One" } } }, { id: "plain" }, { id: "blank", slack: { botName: "" } },
@@ -86,7 +86,7 @@ test("the MoonBit reader reads the shared chat list as the worker does", { skip:
   say(twice, "agent", "t1", "two", { card: options });
   say(twice, "person", "slack:team:U1", "two it is");
   // Two asks waiting at once, each of its own person: a secret's request of q's (a system card, shown first on its row)
-  // and a question of p's after it. Each viewer's marks show the one asked of them (chatmarks.mbt mine_first).
+  // and a question of p's after it. Each viewer's marks show the one asked of them (stillfail-pion mine_first).
   session("duo", { ws: "w", lastActiveAt: 1400 });
   const two = chat("two", "Two asks", ["duo"]);
   say(two, "agent", "duo", "may I use the key?", { card: { type: "text", assignee: "q@x", vault: { request: "r1", name: "KEY", mode: "env", hosts: [] } } });
@@ -174,6 +174,19 @@ test("the MoonBit reader reads the shared chat list as the worker does", { skip:
   try {
     const first = await all(program);
     assert.deepEqual(first, await all(worker));
+    const shared = { viewer: { email: "p@x", workspace: "w", home: true }, sessions: null, threads: null };
+    const before = (await read(program, "sharedChats", shared, "en")).find((row: any) => row.thread === both);
+    const insertLetter = db.prepare("INSERT INTO letters (thread, n, ts, author_kind, author, text, at, letter) VALUES (?, ?, ?, 'agent', 'a3', 'task', ?, ?)");
+    const taskAt = Math.max(before.lastActiveAt, now) + 10;
+    insertLetter.run(both, 1, "letter-in", taskAt, JSON.stringify({ way: "in", title: "Other chat", link: null }));
+    store.deliverLetter(both, 1, ["a1"]);
+    insertLetter.run(both, 2, "letter-out", taskAt + 1, JSON.stringify({ way: "out", title: "Other chat", link: null }));
+    for (const [args, scoped] of [[shared, false], [{ ...shared, sessions: [], threads: [both] }, true]] as const) {
+      const result = await read(program, "sharedChats", args, "en");
+      const row = (scoped ? result.rows : result).find((row: any) => row.thread === both);
+      assert.equal(row.lastActiveAt, taskAt);
+      assert.deepEqual(row.last, before.last);
+    }
     const said = JSON.stringify(first);
     for (const sign of ["\"decision\":", "\"answeredBy\":", "\"closed\":true", "\"quoted\":true", "\"need\":", "\"quotedOnly\":true", "\"name\":\"Una\"",
       "\"channelName\":\"general\"", "\"teamName\":\"Team One\"", "\"authorName\":\"Pat\"", "\"watch\":", "\"opener\":", "\"opened\":", "\"xshare\":",
@@ -206,7 +219,7 @@ test("the MoonBit reader reads the shared chat list as the worker does", { skip:
   }
 });
 
-test("personal Comma tasks belong to the connect owner's mine list, while CFT tasks do not", { skip: binary === null ? "the MoonBit program is not built here" : false }, async () => {
+test("personal Comma tasks belong to the connect owner's mine list, while CFT tasks do not", { skip: binary === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-comma-mine-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({
     connects: [

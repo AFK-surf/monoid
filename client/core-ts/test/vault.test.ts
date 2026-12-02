@@ -30,12 +30,12 @@ import { OAUTH_WAIT_MS, SLACK, handedTo, stateOf as oauthState } from "../src/va
 import { sha256 } from "@noble/hashes/sha2.js";
 import { checkWith, forgetVerifiedHere, keepVerified } from "../src/vault/verified.ts";
 import { BOX_KEY, BOX_PUB, UNLOCK_MS, askAnswers, levelVaults, pairBoxCerts, readStation, spread, tookOut, vaultCome, vaultsView, waitingAs, waitingChecks } from "../src/views/vault.ts";
-import { handOver, inForceOf, leftIn, pairs, pendingHeld, read as readLock, roster, signerKnown } from "../src/views/lock.ts";
+import { handOver, inForceOf, leftIn, pairs, pendingHeld, read as readLock, roster, signerKnown, signerOf } from "../src/views/lock.ts";
 import { type Duplex, dialer, personalBegin, personalProve, serveTrusted } from "../src/views/pair.ts";
 import { PERSONAL_KEY } from "../src/personal-lock.ts";
 import { Queue } from "effect";
 import { world as pairWorld } from "./lock-pair-world.ts";
-import { MbLockStation } from "./mb-lock-station.ts";
+import { LockStation } from "./lock-station.ts";
 import { subscribe, call } from "./helpers.ts";
 import { withoutMesh } from "./lock-rig.ts";
 import { type Answers, Status, base, entry, started, stationLater, stationReplies, status } from "./station-fixture.ts";
@@ -2851,7 +2851,7 @@ test("turning the lock off: asked once, for the entry alone; nobody's vault open
 /// log as kept there.
 async function lockStation(r: Awaited<ReturnType<typeof rig>>, locked = true) {
   const data = mkdtempSync(join(tmpdir(), "vault-lock-"));
-  const c = await MbLockStation.create(data, { origin: "https://stillfail.test", station: S, workspace: "ws", workspace_name: "W", name: "studio", relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [{ id: S, name: "studio" }], revocations: [] }, () => r.host.nowMs());
+  const c = await LockStation.create(data, { origin: "https://stillfail.test", station: S, workspace: "ws", workspace_name: "W", name: "studio", relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [{ id: S, name: "studio" }], revocations: [] }, () => r.host.nowMs());
   if (locked) await c.takeLock(r.lock.entries);
   const viewer = { sub: "s1", email: "a@x.com", name: "s1", role: "owner", workspace: "ws", device: "ab".repeat(32) };
   const routed = (req: HttpRequest): Promise<HttpResponse> | undefined => {
@@ -5811,4 +5811,227 @@ test("outside personal-lock device gets noKey (not setUp/approve/elsewhere) in a
 
   d1.core.close();
   d2.core.close();
+});
+
+function signOwnEntry(seed: Uint8Array, e: Omit<Entry, "sig">): Entry {
+  const k = key(seed);
+  return { ...e, sig: { key: k.id, alg: "Ed25519", sig: k.signBytes(signedBytes(entryHash(e))) } };
+}
+
+test("FB-106: member on personal lock without local lock-signer surfaces confirmSigner instead of blank personal-lock dead end, and confirmSigner creates signer and unblocks vault setup", async () => {
+  const st = fakeStation();
+  const D1 = "41".repeat(32);
+  const pSeed = fill(0x61);
+  const pSigner = key(pSeed);
+  const genesis = signOwnEntry(pSeed, {
+    v: 1,
+    ws: "person:s1",
+    seq: 0,
+    prev: null,
+    at: 100,
+    kind: "genesis",
+    body: { sub: "s1", device: { key: pSigner.id, id: D1, label: "Mac" } },
+  });
+  const personalCloud: { entries: Entry[] } = { entries: [genesis] };
+  const s = await started(undefined, 0, undefined, (x) => {
+    x.host.appKeys = true;
+    x.host.storage.set(`personal-lock-${hex(utf8("s1"))}`, utf8(JSON.stringify([genesis])));
+    x.host.storage.set("personal-signer-id", utf8(pSigner.id));
+    x.host.secure.set("personal-signer", { value: pSeed, user: true });
+    stationReplies(x.host, (req) => {
+      if (req.url.includes("/v1/me/personal-lock")) {
+        if (req.method === "GET") return { entries: personalCloud.entries };
+        const body = req.body ? JSON.parse(new TextDecoder().decode(req.body)) : {};
+        const incoming = Array.isArray(body.entries) ? (body.entries as Entry[]) : [];
+        for (const e of incoming) if (e.seq === personalCloud.entries.length) personalCloud.entries = [...personalCloud.entries, e];
+        return { entries: personalCloud.entries };
+      }
+      return st.reply(req);
+    });
+  });
+  s.core.inner.mesh = () => withoutMesh(D1);
+  await runOn(s.host, s.core.inner, s.core.inner.adb.personal().whenLoaded("s1"));
+  assert.equal(s.core.inner.adb.personal().standing("s1"), "member");
+  assert.equal(signerOf(s.core.inner), null);
+
+  // Agent posts a secret_save request while vault is not set up.
+  const rSave: Request = {
+    id: "r_fb106_save",
+    ws: "ws",
+    vault: "",
+    item: "",
+    session: "k1",
+    chat: "7",
+    mode: "env",
+    hosts: [],
+    reason: "save login",
+    box: boxPublic(fill(11)),
+    at: 101,
+    status: "pending",
+    owner: "a@x.com",
+    save: { kind: "login", name: "AppLogin", modes: ["env"], hosts: [], typed: true },
+  };
+  st.requests.push(rSave);
+  s.push("vault-request", rSave);
+  await s.host.time.pass(500);
+
+  // Before confirming signer: sidebar shows 1 pending, and vaultsView MUST surface stateText + confirmText (never blank personal-lock).
+  const vBefore = vaultsView(s.core.inner, "ws");
+  assert.equal(vBefore.locked, false);
+  assert.equal(vBefore.canSign, false);
+  assert.equal(vBefore.requests.length, 1);
+  assert.equal(vBefore.statusBad, true);
+  assert.equal(vBefore.stateText, UNSAID, "must surface confirm-signer guidance instead of blank personal-lock");
+  assert.equal(vBefore.confirmText, "验证");
+
+  // Calling lock.confirmSigner creates lock-signer (no extra prompt) and writes sign_key onto personal lock.
+  const ui = s.core.connect();
+  let reqId = 300;
+  const callRaw = async (callName: string, params: Record<string, unknown> = {}) => {
+    const id = ++reqId;
+    s.host.takeEmitted();
+    call(s.core, ui, id, callName, { workspace: "ws", ...params });
+    let found: any = undefined;
+    for (let i = 0; i < 60 && found === undefined; i++) {
+      await s.host.time.pass(50);
+      for (const [, m] of s.host.takeEmitted()) {
+        const rec = m as any;
+        if (rec.id === id && ("ok" in rec || "error" in rec)) found = rec;
+      }
+    }
+    assert.ok(found !== undefined, `${callName}: no answer`);
+    return found;
+  };
+  const confirmed = await callRaw("lock.confirmSigner");
+  assert.equal(confirmed.error, undefined, `confirmSigner failed: ${JSON.stringify(confirmed.error)}`);
+  assert.ok(signerOf(s.core.inner) !== null, "confirmSigner must create local lock-signer");
+
+  const vAfter = vaultsView(s.core.inner, "ws");
+  assert.equal(vAfter.canSign, true, "after confirmSigner, device canSign and reaches vault setup");
+  assert.equal(vAfter.stateText, undefined);
+  assert.equal(vAfter.confirmText, undefined);
+  assert.equal(vAfter.setUp, false);
+  assert.equal(vAfter.requests.length, 1);
+
+  // Now vault.setup succeeds seamlessly.
+  const setupRes = await callRaw("vault.setup");
+  assert.equal(setupRes.error, undefined, `vault.setup failed: ${JSON.stringify(setupRes.error)}`);
+  assert.ok(setupRes.ok?.made);
+
+  s.core.close();
+});
+
+test("FB-106: beginQuietly creates lock-signer and records sign_key in genesis so vaultsView starts with canSign=true", async () => {
+  const st = fakeStation();
+  const personalCloud: { entries: Entry[] } = { entries: [] };
+  const D1 = "42".repeat(32);
+  const s = await started(undefined, 0, undefined, (x) => {
+    x.host.appKeys = true;
+    stationReplies(x.host, (req) => {
+      if (req.url.includes("/v1/me/personal-lock")) {
+        if (req.method === "GET") return { entries: personalCloud.entries };
+        const body = req.body ? JSON.parse(new TextDecoder().decode(req.body)) : {};
+        const incoming = Array.isArray(body.entries) ? (body.entries as Entry[]) : [];
+        for (const e of incoming) if (e.seq === personalCloud.entries.length) personalCloud.entries = [...personalCloud.entries, e];
+        return { entries: personalCloud.entries };
+      }
+      return st.reply(req);
+    });
+  });
+  s.core.inner.mesh = () => withoutMesh(D1);
+  assert.equal(signerOf(s.core.inner), null);
+
+  const read = await runOn(s.host, s.core.inner, s.core.inner.adb.personal().refresh("s1"));
+  const begun = await runOn(s.host, s.core.inner, s.core.inner.adb.personal().beginQuietly("s1", true, read));
+  assert.equal(begun, true);
+  assert.ok(signerOf(s.core.inner) !== null, "beginQuietly must create lock-signer");
+  assert.equal(s.core.inner.adb.personal().signerUnsaid("s1"), false);
+  const v = vaultsView(s.core.inner, "ws");
+  assert.equal(v.canSign, true);
+  assert.equal(v.stateText, undefined);
+
+  s.core.close();
+});
+
+test("FB-106: personalChecked preserves this device's sign_key when another active personal key shares the same device id without sign_key", async () => {
+  const st = fakeStation();
+  const D1 = "43".repeat(32);
+  const devSeed = fill(0x64);
+  const devSigner = key(devSeed);
+  const pSeed1 = fill(0x62);
+  const pSigner1 = key(pSeed1);
+  const pSigner2 = key(fill(0x63));
+  const e0 = signOwnEntry(pSeed1, {
+    v: 1,
+    ws: "person:s1",
+    seq: 0,
+    prev: null,
+    at: 100,
+    kind: "genesis",
+    body: { sub: "s1", device: { key: pSigner1.id, id: D1, label: "Mac", sign_key: devSigner.id } },
+  });
+  const e1 = signOwnEntry(pSeed1, {
+    v: 1,
+    ws: "person:s1",
+    seq: 1,
+    prev: entryHash(e0),
+    at: 101,
+    kind: "device",
+    body: { key: pSigner2.id, id: D1, label: "Mac-legacy" },
+  });
+  const personalCloud: { entries: Entry[] } = { entries: [e0, e1] };
+  const s = await started(undefined, 0, undefined, (x) => {
+    x.host.appKeys = true;
+    x.host.secure.set(Signer.KEY, { value: devSeed, user: false });
+    x.host.storage.set(`personal-lock-${hex(utf8("s1"))}`, utf8(JSON.stringify([e0, e1])));
+    x.host.storage.set("personal-signer-id", utf8(pSigner1.id));
+    x.host.secure.set("personal-signer", { value: pSeed1, user: true });
+    stationReplies(x.host, (req) => {
+      if (req.url.includes("/v1/me/personal-lock")) {
+        return { entries: personalCloud.entries };
+      }
+      return st.reply(req);
+    });
+  });
+  s.core.inner.mesh = () => withoutMesh(D1);
+  await runOn(s.host, s.core.inner, s.core.inner.adb.personal().whenLoaded("s1"));
+  assert.equal(s.core.inner.adb.personal().standing("s1"), "member");
+  assert.equal(signerOf(s.core.inner), devSigner.id);
+
+  const v = vaultsView(s.core.inner, "ws");
+  assert.equal(v.canSign, true, "sibling key without sign_key must not clobber this device's sign_key");
+  s.core.close();
+});
+
+test("FB-106: web host (!appKeys) does not falsely report signerUnsaid when signKey is null", async () => {
+  const st = fakeStation();
+  const D1 = "44".repeat(32);
+  const pSeed = fill(0x65);
+  const pSigner = key(pSeed);
+  const genesis = signOwnEntry(pSeed, {
+    v: 1,
+    ws: "person:s1",
+    seq: 0,
+    prev: null,
+    at: 100,
+    kind: "genesis",
+    body: { sub: "s1", device: { key: pSigner.id, id: D1, label: "Web" } },
+  });
+  const s = await started(undefined, 0, undefined, (x) => {
+    x.host.appKeys = false;
+    x.host.storage.set(`personal-lock-${hex(utf8("s1"))}`, utf8(JSON.stringify([genesis])));
+    x.host.storage.set("personal-signer-id", utf8(pSigner.id));
+    x.host.secure.set("personal-signer", { value: pSeed, user: true });
+    stationReplies(x.host, (req) => {
+      if (req.url.includes("/v1/me/personal-lock")) return { entries: [genesis] };
+      return st.reply(req);
+    });
+  });
+  s.core.inner.mesh = () => withoutMesh(D1);
+  await runOn(s.host, s.core.inner, s.core.inner.adb.personal().whenLoaded("s1"));
+  assert.equal(s.core.inner.adb.personal().signerUnsaid("s1"), false);
+  const v = vaultsView(s.core.inner, "ws");
+  assert.equal(v.available, false);
+  assert.equal(v.confirmText, undefined);
+  s.core.close();
 });

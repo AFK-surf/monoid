@@ -70,3 +70,92 @@ test "machine_role: explicit config overrides markers and mounted-disk counterex
   )
   mr_expect_eq(machine_role_name(r6.role), "personal")
 }
+
+test "disk: next_disk_low_paused hysteresis holds across soft band" {
+  if next_disk_low_paused(false, DiskTier::Ok) != false {
+    panic("ok from false must stay false")
+  }
+  if next_disk_low_paused(false, DiskTier::Soft) != false {
+    panic("soft from false must stay false")
+  }
+  if next_disk_low_paused(false, DiskTier::Low) != true {
+    panic("low from false must pause")
+  }
+  if next_disk_low_paused(true, DiskTier::Low) != true {
+    panic("low from true must stay paused")
+  }
+  if next_disk_low_paused(true, DiskTier::Soft) != true {
+    panic("soft from true must hold paused (hysteresis)")
+  }
+  if next_disk_low_paused(true, DiskTier::Ok) != false {
+    panic("ok from true must resume")
+  }
+}
+
+test "disk: DiskLowGate caches probes within TTL and enforces hysteresis" {
+  let probes : Array[Int] = [0]
+  let cur_tier : Array[DiskTier] = [DiskTier::Ok]
+  let mono_ms : Array[Int64] = [1000L]
+  let gate = DiskLowGate::new(
+    fn() -> DiskTier {
+      probes[0] = probes[0] + 1
+      cur_tier[0]
+    },
+    fn() -> Int64 { mono_ms[0] },
+    cache_ms=10000L,
+  )
+  // Initial probe -> Ok (not paused)
+  if gate.is_paused() {
+    panic("expected not paused on Ok")
+  }
+  if probes[0] != 1 {
+    panic("expected 1 probe")
+  }
+  // Within TTL: cached, no extra probe even if underlying tier flips
+  cur_tier[0] = DiskTier::Low
+  mono_ms[0] = 5000L
+  if gate.is_paused() {
+    panic("expected cached false within TTL")
+  }
+  if probes[0] != 1 {
+    panic("expected still 1 probe within TTL")
+  }
+  // At TTL boundary -> re-probes -> enters Low (paused)
+  mono_ms[0] = 11000L
+  if !gate.is_paused() {
+    panic("expected paused after TTL re-probe on Low")
+  }
+  if probes[0] != 2 {
+    panic("expected 2 probes after TTL")
+  }
+  // Moving Low -> Soft holds paused (hysteresis)
+  cur_tier[0] = DiskTier::Soft
+  mono_ms[0] = 21000L
+  if !gate.is_paused() {
+    panic("expected Soft to hold paused (hysteresis)")
+  }
+  if probes[0] != 3 {
+    panic("expected 3 probes")
+  }
+  // External update() stamps the same internal monotonic clock and refreshes TTL
+  mono_ms[0] = 25000L
+  if gate.update(DiskTier::Ok) {
+    panic("expected update(Ok) to clear pause")
+  }
+  cur_tier[0] = DiskTier::Low
+  mono_ms[0] = 34999L
+  if gate.is_paused() {
+    panic("expected update() cache hit within TTL")
+  }
+  if probes[0] != 3 {
+    panic("expected still 3 probes after update() cache hit")
+  }
+  // Crossing TTL after update() re-probes
+  mono_ms[0] = 35000L
+  if !gate.is_paused() {
+    panic("expected re-probe after update() TTL expires")
+  }
+  if probes[0] != 4 {
+    panic("expected 4 probes")
+  }
+}

@@ -8,18 +8,6 @@
 extern "C" {
 #endif
 
-// ---------------------------------------------------------------------------
-// Cross-platform system primitives for `stillfail-station-pion`:
-// - Process/PTY/UDP/fs.watch/ctrl/signals/DNS/machine info live in `station_sys.c`.
-// - Filesystem, nofollow walker, flock, atomic write, CoW clone, streaming RO/RW
-//   handles, and async fsync+publish live in Rust `client/shell/src/station_fs.rs`.
-//
-// STH_EV_SYS payload framing (byte 0 = tag)
-// Control events are pushed via `sth_push_sys` (never starved by data flood).
-// Bulk data events are pushed via `sth_push_sys_bounded` (STH_SYS_DATA_MOST).
-//
-// Bounded-queue close & shutdown contract:
-// - `sts_proc_close`, `sts_pty_close`, and `sts_udp_close` detach I/O teardown and
 //   return immediately even when `sth_push_sys_bounded` is saturated (zero deadlock).
 // - Each independent reader thread (e.g. Windows proc stdout and stderr each have
 //   their own reader) that was already parked inside `sth_push_sys_bounded` may
@@ -447,6 +435,10 @@ int32_t sts_clone_tree(const char *src_dir, const char *dst_dir);
 
 // Native CoW extent deduplication (Linux FIDEDUPERANGE; returns supported:false on APFS/Windows):
 void *sts_dedup_run(const char *req_json, int64_t *out_len);
+int32_t sts_clone_verified(const char *donor_root, const char *donor_rel, int64_t expected_size, const char *expected_hash, const char *blobs_dir, const char *tmp_name);
+void *sts_worktree_warm_json(const char *req_json, int64_t *out_len);
+void *sts_worktree_warm_apply_json(const char *req_json, int64_t *out_len);
+void *sts_find_room_donors_json(const char *req_json, int64_t *out_len);
 int32_t sts_dedup_run_async(uint64_t event_id, const char *req_json);
 int32_t sts_dedup_cancel(const char *session_key);
 

@@ -55,6 +55,16 @@ pub struct PendingChatOp {
   pub client_key : String
   pub title : String
   pub created_at : Int64
+  // What `POST /sessions` is sent (`chat.create`, `views/local.ts` `Pending.ask`); None for a title-only chat.
+  pub ask : Option[base_codec::Json]
+  // Its session and thread once its station made it, why it could not be made the last time it was tried, and whether
+  // it is to be asked for (again) when its station is reached.
+  pub mut made : Option[(String, Int)]
+  pub mut failed : Option[String]
+  pub mut making : Bool
+  // What was sent to it before its station made it (`views/local.ts` `Pending.queue`), oldest first: each goes to the
+  // chat's outbox, in order, once it is made (`pendingMade`).
+  pub mut queue : Array[base_codec::Json]
 }
 
 pub struct ChangingOverlay {
@@ -156,6 +166,17 @@ pub fn LocalOutbox::new(
 
 /// Switch backing SQLite handle atomically, clearing queues from the prior DB and loading from `new_db`.
 pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
+  // Every station something is queued or on its way for moves on, so an answer for the prior database (a message
+  // reconciled, a chat made, an overlay settled) is dropped rather than written to `new_db`.
+  for i in 0..<self.queued_messages.length() {
+    self.station_epochs.set(self.queued_messages[i].station, self.station_epoch(self.queued_messages[i].station))
+  }
+  for i in 0..<self.queued_pending.length() {
+    self.station_epochs.set(self.queued_pending[i].station, self.station_epoch(self.queued_pending[i].station))
+  }
+  for i in 0..<self.queued_overlays.length() {
+    self.station_epochs.set(self.queued_overlays[i].station, self.station_epoch(self.queued_overlays[i].station))
+  }
   self.db = new_db
   self.queued_messages.clear()
   self.queued_pending.clear()
@@ -396,19 +417,7 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
     }
     if !dup {
       match base_codec::json_parse(pr.json) {
-        base_codec::JsonParseResult::Ok(pj) => {
-          let title = j_str(pj, "title")
-          let at = match j_opt_int64(pj, "createdAt") {
-            Some(ts) => ts
-            None => j_int64(pj, "at")
-          }
-          self.queued_pending.push(PendingChatOp::{
-            station: pr.station,
-            client_key: pr.key,
-            title: title,
-            created_at: at,
-          })
-        }
+        base_codec::JsonParseResult::Ok(pj) => self.queued_pending.push(pending_op_of_row(pr.station, pr.key, pj))
         base_codec::JsonParseResult::Err(_) => ()
       }
     }
@@ -974,120 +983,6 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
             // so later messages NEVER jump ahead of the failed head-of-line message; reconnect `flush_offline` retries in order.
             let (code, recovery) = parse_station_error(reply.body, reply.status)
             self.mark_message_transient_failed(msg, code, recovery)
-          }
-          k(effect::Exit::Succeeded(()))
-        }
-      }
-    })
-  })
-}
-
-/// Optimistically create a pending chat in local SQLite `pending` table (`POST /sessions`).
-pub fn LocalOutbox::create_pending_chat(
-  self : LocalOutbox,
-  rt : effect::Runtime,
-  client_key : String,
-  title : String,
-  now : Int64,
-  station : Option[String] = None,
-) -> sql::SqlResult[Unit] {
-  let st = resolve_station(self.station, station)
-  let op = PendingChatOp::{ station: st, client_key: client_key, title: title, created_at: now }
-  self.queued_pending.push(op)
-  let raw = base_codec::json_stringify(base_codec::json_obj([
-    ("clientKey", base_codec::json_str(client_key)),
-    ("title", base_codec::json_str(title)),
-    ("at", base_codec::json_int64(now)),
-  ]))
-  let burst = sql::Burst::new(self.db)
-  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match b.run(sql_pending_put(), params=[base_codec::json_str(client_key), base_codec::json_str(st), base_codec::json_str(raw)]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-    }
-  }) {
-    sql::SqlResult::Err(e) => {
-      let _ = self.remove_queued_pending(st, client_key)
-      return sql::SqlResult::Err(e)
-    }
-    sql::SqlResult::Ok(_) => ()
-  }
-  self.outbox.tell(CoreEvent::OverlayApplied(st, client_key, "pending_chat"))
-  if self.online {
-    self.dispatch_pending_chat(rt, op)
-  }
-  sql::SqlResult::Ok(())
-}
-
-fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, op : PendingChatOp) -> Unit {
-  let pk = station_item_key(op.station, op.client_key)
-  if self.in_flight_pending.get(pk).is_some() {
-    return
-  }
-  let transport = match self.transport_for(op.station) {
-    Some(t) => t
-    None => {
-      self.outbox.tell(CoreEvent::OverlayRolledBack(
-        op.station,
-        op.client_key,
-        "session.new",
-        "station_unregistered",
-        station_unregistered_hint(op.station),
-      ))
-      return
-    }
-  }
-  self.in_flight_pending.set(pk, true)
-  let req_fn = transport.request_k
-  let send_epoch = self.station_epoch(op.station)
-  let body = base_codec::json_stringify(base_codec::json_obj([
-    ("clientKey", base_codec::json_str(op.client_key)),
-    ("title", base_codec::json_str(op.title)),
-  ])).to_bytes()
-  let headers = [
-    ("content-type", "application/json"),
-    ("idempotency-key", op.client_key),
-  ]
-  let _ = rt.fork_quiet_named("pending-chat:" + op.station + ":" + op.client_key, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    req_fn("POST", "/sessions", headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
-      self.in_flight_pending.remove(pk)
-      if self.station_epoch(op.station) != send_epoch {
-        k(effect::Exit::Succeeded(()))
-        return
-      }
-      match ex {
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-        effect::Exit::Failed(_) => k(effect::Exit::Succeeded(()))
-        effect::Exit::Succeeded(reply) => {
-          if reply.status >= 200 && reply.status < 300 {
-            match base_codec::json_parse(bytes_to_str(reply.body)) {
-              base_codec::JsonParseResult::Ok(j) => {
-                let cid = j_str(j, "key", fallback=j_str(j, "id", fallback=op.client_key))
-                let burst = sql::Burst::new(self.db)
-                let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-                  self.reconcile_pending_chat_in_burst(b, cid, op.client_key, station=Some(op.station))
-                  sql::SqlResult::Ok(())
-                })
-              }
-              base_codec::JsonParseResult::Err(_) => ()
-            }
-          } else if reply.status >= 400 && reply.status < 500 {
-            let (code, recovery) = parse_station_error(reply.body, reply.status)
-            let _ = self.remove_queued_pending(op.station, op.client_key)
-            let burst = sql::Burst::new(self.db)
-            let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-              match b.run(sql_pending_delete(), params=[base_codec::json_str(op.client_key), base_codec::json_str(op.station)]) {
-                sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-                sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-              }
-            })
-            self.outbox.tell(CoreEvent::OverlayRolledBack(
-              op.station,
-              op.client_key,
-              "session.new",
-              code,
-              recovery,
-            ))
           }
           k(effect::Exit::Succeeded(()))
         }

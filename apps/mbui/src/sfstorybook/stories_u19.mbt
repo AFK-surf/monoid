@@ -160,7 +160,7 @@ fn stories_u19(tips : @sf.TipLayer) -> Array[Story] {
         (
           "允许安装更新",
           fn(card) {
-            @sf.news_card_node(card, "download", fn() { "允许安装更新" }, fn() { "允许安装更新" }, fn() {  }, fn(w) {
+            @sf.news_card_node(card, "update", fn() { "允许安装更新" }, fn() { "允许安装更新" }, fn() {  }, fn(w) {
               @sf.words_node(w, fn() { "给 still.fail 安装应用的权限，新版本下载好后会自动装上。" }, fn() { @sf.news_card_note })
               |> ignore
             })

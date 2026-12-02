@@ -1,4 +1,4 @@
-// The station's endpoint kept by the MoonBit front (station/mb's src/front/mesh.mbt) instead of this process: what
+// The station's endpoint kept by the reader's front (stillfail-pion) instead of this process: what
 // `Mesh.bind` gives is asked of it on its Unix socket, a JSON object a line both ways, and each stream comes as a Unix
 // socket of its own to this process's (its head the connection's id and the stream's), carried by the front's shell between iroh and
 // that socket (client/shell's `istream.pipe`), those the other end opens given as they come: what comes as frames, a length (4 bytes, big-endian) then the bytes, its

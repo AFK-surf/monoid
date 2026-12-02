@@ -12,6 +12,7 @@ import "station_common"
 import "station_connects"
 import "station_http"
 import "station_jobs"
+import "station_ops"
 import "station_rules_bridge"
 import "station_store"
 import "station_sys"
@@ -253,11 +254,12 @@ fn local_preview_stream_done(
       Ok(h) => h
       Err(err) => {
         if st.mcp_srv.connection_generation(op.conn_id) == Some(op.gen) {
-          let msg = if op.lang == "en" {
-            "localhost:" + op.port.to_string() + " did not answer: " + err.message
-          } else {
-            "localhost:" + op.port.to_string() + " 无响应：" + err.message
-          }
+          // (station/src/jobs/preview.ts `proxyPreview`, in the core's language: `langOfCore`)
+          let msg = station_ops::tr(
+            station_ops::lang_of(Some(op.lang)),
+            "station.preview.noAnswerSaying",
+            [("port", op.port.to_string()), ("error", err.message)],
+          )
           let _ = st.mcp_srv.respond_with_callbacks(
             op.conn_id,
             station_http::HandlerAction::Respond(station_http::HttpResponse::text(502, msg)),

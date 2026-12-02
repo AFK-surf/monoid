@@ -746,7 +746,7 @@ fn atlas_now() -> Int {
 }
 
 ///|
-fn h_present(buf : FixedArray[Double], count : Int) -> Unit {
+fn h_present(buf : FixedArray[Double], count : Int, track_step? : Bool = true) -> Unit {
   let c = g()
   let (r, gg, b) = c.clear
   // what of it differs from the frame presented before, the part a host that keeps its picture draws again
@@ -767,6 +767,7 @@ fn h_present(buf : FixedArray[Double], count : Int) -> Unit {
       list_heads.map(fn(h) { h.at }),
       known=damage_known,
       light_angle=la,
+      track_step~,
     )
   } else {
     None
@@ -788,6 +789,7 @@ fn h_present(buf : FixedArray[Double], count : Int) -> Unit {
         groups=!ride_spans.is_empty(),
         known=damage_known,
         light_angle=la,
+        track_step~,
       )
   }
   damage_known.clear()

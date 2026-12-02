@@ -76,10 +76,26 @@ pub struct UseRequest {
   pub command : String
 }
 struct Item {
+  filename : String
+  username : String
   owner : String
   value : String
   listing : base_codec::Json
   lasts : String
+  // What a command on another station is sent with it (`vault.run` `secret`): its kind, name and fields.
+  secret : base_codec::Json
+}
+
+// The field of a secret of `kind` its commands are given (keeper.ts `valueOf`).
+fn value_field(kind : String) -> Option[String] {
+  match kind {
+    "token" => Some("value")
+    "login" => Some("password")
+    "ssh_key" => Some("private_key")
+    "file" => Some("content")
+    "browser" => Some("cookies")
+    _ => None
+  }
 }
 fn load_item(db : sql_db::Db, ws : String, id : String) -> Result[Item, GrantError] {
   let row = match db.first("SELECT p.body,p.owner,l.lasts FROM vault_plain p LEFT JOIN vault_plain_lasts l ON p.ws=l.ws AND p.owner=l.owner WHERE p.ws=? AND p.id=?", [text(ws), text(id)]) {
@@ -96,19 +112,13 @@ fn load_item(db : sql_db::Db, ws : String, id : String) -> Result[Item, GrantErr
   let owner = row_text(row, "owner")
   if owner == "" || field(body, "owner") != owner { return Err(Refused(403, "invalid item owner")) }
   let f = base_codec::json_get(body, "fields").unwrap_or(base_codec::Json::Null)
-  let name = match field(body, "kind") {
-    "token" => "value"
-    "login" => "password"
-    "ssh_key" => "private_key"
-    "file" => "content"
-    "browser" => "cookies"
-    _ => return Err(Refused(403, "unknown item kind"))
-  }
+  let name = match value_field(field(body, "kind")) { Some(n) => n; None => return Err(Refused(403, "unknown item kind")) }
   let value = field(f, name)
   if value == "" { return Err(Refused(403, "item has no value")) }
   let item_limit = field(listing, "lasts")
   let lasts = if item_limit == "" { row_text(row, "lasts") } else { item_limit }
-  Ok(Item::{ owner: owner, value: value, listing: listing, lasts: lasts })
+  let secret = base_codec::json_obj([("kind",text(field(body,"kind"))),("name",text(field(body,"name"))),("fields",f)])
+  Ok(Item::{ filename:field(f,"filename"), username:field(f,"username"), owner: owner, value: value, listing: listing, lasts: lasts, secret: secret })
 }
 
 fn check_listing(item : Item, mode : String, hosts : Array[String]) -> Result[Unit, GrantError] {

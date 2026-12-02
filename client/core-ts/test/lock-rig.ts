@@ -6,7 +6,7 @@ import { apply as applyOps } from "../src/delta.ts";
 import { CoreError } from "../src/error.ts";
 import type { HttpRequest } from "../src/host.ts";
 import type { StationWire } from "../src/station/wire.ts";
-import { type Entry, Signer, entryHash, next, shortCode } from "../src/lock.ts";
+import { type Entry, Signer, entryHash, next, parseLockResetReceipt, shortCode, verifyLockResetReceipt } from "../src/lock.ts";
 import { type InForce, bodyHash, inForce, made, wsTag } from "../src/lock-moved.ts";
 import type { FakeHost } from "../src/testing.ts";
 import { base64url as toB64url, hex, utf8 } from "../src/util.ts";
@@ -95,7 +95,17 @@ export function lockCloud() {
       }
       const conditional = genesis !== undefined || wantHead !== undefined;
       if (conditional && cur.length > 0 && cur.at(-1)?.kind === "moved") {
-        return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
+        const curGen = entryHash(cur[0]!);
+        const rawResets = body?.resets;
+        if (!Array.isArray(rawResets) || rawResets.length === 0 || rawResets.length > 64) {
+          return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
+        }
+        for (const item of rawResets) {
+          const parsed = parseLockResetReceipt(item);
+          if (parsed === null || verifyLockResetReceipt(ws, parsed.station, curGen, parsed) === null) {
+            return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
+          }
+        }
       }
       chains.delete(ws);
       return { ok: true };
@@ -199,9 +209,9 @@ export async function rig(locks: (signer: Signer) => Record<string, Entry>, befo
 export function grant() {
   const seed = new Uint8Array(32).fill(7);
   const jwk = { kty: "OKP", crv: "Ed25519", kid: "k1", x: toB64url(ed25519.getPublicKey(seed)) };
-  const credential = (ws: string, device: string, sub: string, exp = 4102444800, role = "member") => {
+  const credential = (ws: string, device: string, sub: string, exp = 4102444800, role = "member", claims?: { email?: string; name?: string }) => {
     const head = toB64url(utf8(JSON.stringify({ alg: "EdDSA", typ: "stillfail-member+jwt", kid: "k1" })));
-    const body = toB64url(utf8(JSON.stringify({ iss: "stillfail-cloud", sub, email: `${sub}@x.com`, name: sub === "s2" ? "李二" : sub, ws, role, device, exp })));
+    const body = toB64url(utf8(JSON.stringify({ iss: "stillfail-cloud", sub, email: claims?.email ?? `${sub}@x.com`, name: claims?.name ?? (sub === "s2" ? "李二" : sub), ws, role, device, exp })));
     return `${head}.${body}.${toB64url(ed25519.sign(utf8(`${head}.${body}`), seed))}`;
   };
   return { keys: { keys: [jwk] }, credential };

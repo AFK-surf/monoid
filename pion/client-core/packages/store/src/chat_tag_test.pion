@@ -1,0 +1,101 @@
+import "sql"
+
+fn made_or_panic(r : sql::SqlResult[ChatTagMade]) -> ChatTagMade {
+  match r {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => {
+      debug_assert(false, "ensure_chat_tag failed: " + e.to_string())
+      ChatTagMade::{ added: -1, derived: -1, triggers: -1, refilled: false }
+    }
+  }
+}
+
+fn fake_has(xs : Array[String], name : String) -> Bool {
+  for i in 0..<xs.length() {
+    if xs[i] == name {
+      return true
+    }
+  }
+  false
+}
+
+test "open_account_db adds chat.project and the columns made of a record, chat_tag and its triggers, once" {
+  let db = FakeDb::new()
+  db.chats.push(FakeChatRow::{
+    station: "s1", archived: 0, id: "c1", ord: 1.0, thread: Some(1), session: None, pinned_at: None,
+    last_active: 1.to_int64(), mine: 1, hidden: 0, led: 0, watched: 0, json: "{\"tags\":[\"a\"],\"project\":\"p\"}",
+  })
+  let h = match open_account_db(db.shell, "acct") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => {
+      debug_assert(false, "open: " + e.to_string())
+      return
+    }
+  }
+  debug_assert(!h.read_only, "writable")
+  let wanted = chat_added_columns()
+  debug_assert(wanted == ["state", "watched", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project"], "schema.ts's columns")
+  for i in 0..<wanted.length() {
+    debug_assert(fake_has(db.chat_cols, wanted[i]), "chat." + wanted[i] + " added")
+  }
+  debug_assert(fake_has(db.chat_tag_cols, "unread") && fake_has(db.chat_tag_cols, "project"), "chat_tag made")
+  debug_assert(db.triggers.keys().length() == 4, "chat_tag_put, chat_tag_set, chat_tag_drop, chat_made_set")
+  debug_assert(fake_has(db.ran, sql_chat_columns_derive()), "rows put before derived once")
+  debug_assert(fake_has(db.ran, sql_chat_tag_refill()), "chat_tag filled of chat")
+
+  // At the next open: nothing written, nothing begun.
+  let from = db.ran.length()
+  let again = made_or_panic(ensure_chat_tag(h.db))
+  debug_assert(again.added == 0 && again.derived == 0 && again.triggers == 0 && !again.refilled, "all there")
+  let (_, writes, _, begun, _) = db.since(from)
+  debug_assert(writes == 0 && begun == 0, "no write at an open with all of it there")
+}
+
+test "ensure_chat_tag keeps columns another core added, and makes again only what is not schema.ts's" {
+  let db = FakeDb::new()
+  // `core_runtime` added these typed before (`hidden`, `led`, `watched`).
+  db.chat_cols.push("hidden")
+  db.chat_cols.push("led")
+  db.chat_cols.push("watched")
+  let s = match sql::Sql::open(db.shell, "acct") {
+    sql::SqlResult::Ok(s) => s
+    sql::SqlResult::Err(_) => return
+  }
+  let first = made_or_panic(ensure_chat_tag(s))
+  debug_assert(first.added == 6 && first.triggers == 4 && first.refilled, "the six missing, every trigger")
+  debug_assert(first.derived == 0, "no rows")
+
+  // A trigger of another making: only it made again, and chat_tag filled again.
+  db.triggers.set("chat_tag_set", "CREATE TRIGGER chat_tag_set AFTER UPDATE OF json ON chat BEGIN SELECT 1; END")
+  let from = db.ran.length()
+  let second = made_or_panic(ensure_chat_tag(s))
+  debug_assert(second.added == 0 && second.triggers == 1 && second.refilled, "one trigger made again")
+  debug_assert(fake_has(db.ran, "DROP TRIGGER chat_tag_set"), "dropped first")
+  let mut derived_again = false
+  for i in from..<db.ran.length() {
+    if db.ran[i] == sql_chat_columns_derive() {
+      derived_again = true
+    }
+  }
+  debug_assert(!derived_again, "rows not derived again")
+
+  // White space alone is the same trigger (schema.ts `spaced`).
+  match db.triggers.get("chat_tag_drop") {
+    Some(t) => db.triggers.set("chat_tag_drop", "  " + t.replace("ON chat\n", "ON  chat \n\t") + "\n")
+    None => debug_assert(false, "chat_tag_drop made")
+  }
+  let third = made_or_panic(ensure_chat_tag(s))
+  debug_assert(third.triggers == 0 && !third.refilled, "spaced the same")
+
+  // A chat_tag from before `unread`: made again.
+  db.chat_tag_cols.clear()
+  db.chat_tag_cols.push("tag")
+  let fourth = made_or_panic(ensure_chat_tag(s))
+  debug_assert(fourth.refilled && fake_has(db.chat_tag_cols, "unread"), "old chat_tag made again")
+  debug_assert(fake_has(db.ran, "DROP TABLE chat_tag"), "dropped")
+}
+
+test "spaced folds white space as schema.ts does" {
+  debug_assert(spaced("  a \n\t b\r\nc  ") == "a b c", "folded and trimmed")
+  debug_assert(spaced("") == "", "empty")
+}

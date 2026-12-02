@@ -1,0 +1,235 @@
+// Quota windows told with what they are (`kind`) and whose (`group`) beside their Chinese labels, as the Node station
+// tells them (station/test/accounts-quota.test.ts, agy.test.ts, kiro.test.ts, profile-quota-hours.test.ts): every Pion
+// station emitter, Opus's and Sonnet's weeks a group with no scope, and the hours and pace keeping both only where said.
+
+import "base_codec"
+import "station_common"
+import "station_ops"
+
+fn qw_json(txt : String) -> base_codec::Json {
+  match base_codec::json_parse(txt) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad fixture " + e)
+  }
+}
+
+fn qw_eq(got : String, want : String) -> Unit {
+  if got != want {
+    panic("expected " + want + "\n     got " + got)
+  }
+}
+
+fn qw_field(q : base_codec::Json, field : String) -> String {
+  match base_codec::json_get(q, field) {
+    Some(v) => base_codec::json_stringify(v)
+    None => "none"
+  }
+}
+
+test "quota windows: a kind by length as windowKind, the seven kinds known, the 5-arg window saying neither" {
+  qw_eq(accounts_window_kind(Some(300), "weekly"), "rolling")
+  qw_eq(accounts_window_kind(Some(360), "limit"), "rolling")
+  qw_eq(accounts_window_kind(Some(1440), "limit"), "rolling")
+  qw_eq(accounts_window_kind(Some(8640), "limit"), "weekly")
+  qw_eq(accounts_window_kind(Some(11520), "limit"), "weekly")
+  qw_eq(accounts_window_kind(Some(38880), "limit"), "monthly")
+  qw_eq(accounts_window_kind(Some(0), "limit"), "limit")
+  qw_eq(accounts_window_kind(None, "monthly"), "monthly")
+  let kinds = ["rolling", "weekly", "monthly", "trial", "bonus", "limit", "premium"]
+  for i in 0..<kinds.length() {
+    if !accounts_window_kind_known(kinds[i]) {
+      panic("known: " + kinds[i])
+    }
+  }
+  if accounts_window_kind_known("hourly") || accounts_window_kind_known("") {
+    panic("only the seven kinds are known")
+  }
+  qw_eq(
+    base_codec::json_stringify(make_quota_window_json("5 小时", 20, Some(1L), Some(300), None)),
+    "{\"label\":\"5 小时\",\"usedPercent\":20,\"resetsAt\":1,\"minutes\":300}",
+  )
+  qw_eq(
+    base_codec::json_stringify(make_quota_window_json_structured("每周 · Fable", Some("weekly"), Some("Fable"), 5, None, Some(10080), Some("Fable"))),
+    "{\"label\":\"每周 · Fable\",\"kind\":\"weekly\",\"group\":\"Fable\",\"usedPercent\":5,\"resetsAt\":null,\"minutes\":10080,\"scope\":\"Fable\"}",
+  )
+  qw_eq(
+    base_codec::json_stringify(make_quota_window_json_structured("限额", Some(""), Some(""), 1, None, None, Some(""))),
+    "{\"label\":\"限额\",\"usedPercent\":1,\"resetsAt\":null,\"minutes\":null}",
+  )
+}
+
+test "quota windows: OpenCode's three known names say their kind, one it names otherwise none" {
+  let q = parse_opencode_quota(qw_json("{\"usage\":{\"rolling\":{\"percent\":10},\"weekly\":{\"percent\":20},\"monthly\":{\"percent\":30},\"burst\":{\"percent\":40}}}"), 1L)
+  qw_eq(
+    qw_field(q, "windows"),
+    "[{\"label\":\"5 小时\",\"kind\":\"rolling\",\"usedPercent\":10,\"resetsAt\":null,\"minutes\":300}," +
+    "{\"label\":\"每周\",\"kind\":\"weekly\",\"usedPercent\":20,\"resetsAt\":null,\"minutes\":10080}," +
+    "{\"label\":\"每月\",\"kind\":\"monthly\",\"usedPercent\":30,\"resetsAt\":null,\"minutes\":43200}," +
+    "{\"label\":\"burst\",\"usedPercent\":40,\"resetsAt\":null,\"minutes\":null}]",
+  )
+}
+
+test "quota windows: Claude's Opus and Sonnet weeks are a group with no scope; a model's week its group and scope" {
+  let body = qw_json(
+    "{\"five_hour\":{\"utilization\":80},\"seven_day\":{\"utilization\":25},\"seven_day_opus\":{\"utilization\":10}," +
+    "\"seven_day_sonnet\":{\"utilization\":3},\"limits\":[" +
+    "{\"group\":\"weekly\",\"percent\":60,\"scope\":{\"model\":{\"display_name\":\" Fable \"}}}," +
+    "{\"group\":\"weekly\",\"percent\":99,\"scope\":{\"model\":{\"display_name\":\"Opus\"}}}]}",
+  )
+  let q = parse_claude_quota(body, 1L, false)
+  qw_eq(
+    qw_field(q, "windows"),
+    "[{\"label\":\"5 小时\",\"kind\":\"rolling\",\"usedPercent\":80,\"resetsAt\":null,\"minutes\":300}," +
+    "{\"label\":\"每周\",\"kind\":\"weekly\",\"usedPercent\":25,\"resetsAt\":null,\"minutes\":10080}," +
+    "{\"label\":\"每周 · Opus\",\"kind\":\"weekly\",\"group\":\"Opus\",\"usedPercent\":10,\"resetsAt\":null,\"minutes\":10080}," +
+    "{\"label\":\"每周 · Sonnet\",\"kind\":\"weekly\",\"group\":\"Sonnet\",\"usedPercent\":3,\"resetsAt\":null,\"minutes\":10080}]",
+  )
+  // (Opus's week the account's windows already say is not said again as a model's)
+  qw_eq(
+    qw_field(q, "scoped"),
+    "[{\"label\":\"每周 · Fable\",\"kind\":\"weekly\",\"group\":\"Fable\",\"usedPercent\":60,\"resetsAt\":null,\"minutes\":10080,\"scope\":\"Fable\"}]",
+  )
+  // `claude -p`'s windows: the same kinds and groups, Sonnet's week with no scope.
+  match claude_rate_limit_quota(qw_json("{\"unifiedWindows\":{\"seven_day_sonnet\":{\"utilization\":0.3},\"five_hour\":{\"utilization\":0.1}}}"), None, 7L) {
+    Some(told) =>
+    qw_eq(
+      qw_field(told, "windows"),
+      "[{\"label\":\"5 小时\",\"kind\":\"rolling\",\"usedPercent\":10,\"resetsAt\":null,\"minutes\":300}," +
+      "{\"label\":\"每周 · Sonnet\",\"kind\":\"weekly\",\"group\":\"Sonnet\",\"usedPercent\":30,\"resetsAt\":null,\"minutes\":10080}]",
+    )
+    None => panic("told")
+  }
+}
+
+test "quota windows: Codex's and Kimi's kinds by length, else their fallback's" {
+  let cx = parse_codex_quota(
+    qw_json("{\"rate_limit\":{\"primary_window\":{\"used_percent\":30,\"limit_window_seconds\":18000},\"secondary_window\":{\"used_percent\":5}}}"),
+    1L,
+    station_ops::Lang::En,
+  )
+  qw_eq(
+    qw_field(cx, "windows"),
+    "[{\"label\":\"5 小时\",\"kind\":\"rolling\",\"usedPercent\":30,\"resetsAt\":null,\"minutes\":300}," +
+    "{\"label\":\"每周\",\"kind\":\"weekly\",\"usedPercent\":5,\"resetsAt\":null,\"minutes\":10080}]",
+  )
+  let km = parse_kimi_quota(
+    qw_json(
+      "{\"limits\":[{\"window\":{\"duration\":300,\"timeUnit\":\"TIME_UNIT_MINUTE\"},\"detail\":{\"limit\":100,\"used\":10}}," +
+      "{\"detail\":{\"limit\":10,\"used\":1}}],\"usage\":{\"limit\":100,\"used\":25}}",
+    ),
+    1L,
+    station_ops::Lang::En,
+  )
+  qw_eq(
+    qw_field(km, "windows"),
+    "[{\"label\":\"5 小时\",\"kind\":\"rolling\",\"usedPercent\":10,\"resetsAt\":null,\"minutes\":300}," +
+    "{\"label\":\"限额\",\"kind\":\"limit\",\"usedPercent\":10,\"resetsAt\":null,\"minutes\":null}," +
+    "{\"label\":\"每周\",\"kind\":\"weekly\",\"usedPercent\":25,\"resetsAt\":null,\"minutes\":10080}]",
+  )
+}
+
+test "quota windows: Antigravity's pools and models a group, its own words no kind, a bare bucket a limit" {
+  let (ws, sc) = parse_agy_allowance(
+    qw_json(
+      "{\"groups\":[{\"displayName\":\"Gemini Models\",\"buckets\":[{\"bucketId\":\"gemini-5h\",\"remainingFraction\":0.9}," +
+      "{\"bucketId\":\"gemini-weekly\",\"remainingFraction\":0.5}]},{\"displayName\":\"Claude / GPT\",\"buckets\":[" +
+      "{\"bucketId\":\"3p-weekly\",\"remainingFraction\":0.25}]},{\"displayName\":\"Gemini 4 Argon\",\"buckets\":[" +
+      "{\"bucketId\":\"gemini-argon-wtu-weekly\",\"window\":\"weekly\",\"remainingFraction\":0.9}]}," +
+      "{\"displayName\":\"Claude Opus 4.5\",\"buckets\":[{\"bucketId\":\"3p-opus-weekly\",\"remainingFraction\":0.8}]}," +
+      "{\"buckets\":[{\"bucketId\":\"gemini-fable-weekly\",\"remainingFraction\":0.5}]}]}",
+    ),
+  )
+  qw_eq(
+    base_codec::json_stringify(base_codec::json_arr(ws)),
+    "[{\"label\":\"5 小时 · Gemini\",\"kind\":\"rolling\",\"group\":\"Gemini\",\"usedPercent\":10,\"resetsAt\":null,\"minutes\":300,\"scope\":\"gemini\"}," +
+    "{\"label\":\"每周 · Gemini\",\"kind\":\"weekly\",\"group\":\"Gemini\",\"usedPercent\":50,\"resetsAt\":null,\"minutes\":10080,\"scope\":\"gemini\"}," +
+    "{\"label\":\"每周 · Claude / GPT\",\"kind\":\"weekly\",\"group\":\"Claude / GPT\",\"usedPercent\":75,\"resetsAt\":null,\"minutes\":10080,\"scope\":\"3p\"}]",
+  )
+  qw_eq(
+    base_codec::json_stringify(base_codec::json_arr(sc)),
+    "[{\"label\":\"每周 · Argon\",\"kind\":\"weekly\",\"group\":\"Argon\",\"usedPercent\":10,\"resetsAt\":null,\"minutes\":10080,\"scope\":\"Argon\"}," +
+    "{\"label\":\"每周 · Opus\",\"kind\":\"weekly\",\"group\":\"Opus\",\"usedPercent\":20,\"resetsAt\":null,\"minutes\":10080,\"scope\":\"Opus\"}," +
+    "{\"label\":\"每周 · Fable\",\"kind\":\"weekly\",\"group\":\"Fable\",\"usedPercent\":50,\"resetsAt\":null,\"minutes\":10080,\"scope\":\"Fable\"}]",
+  )
+  let (own, _) = parse_agy_allowance(
+    qw_json("{\"groups\":[{\"buckets\":[{\"window\":\"per request\",\"remainingFraction\":1},{\"remainingFraction\":0.5}]}]}"),
+  )
+  qw_eq(
+    base_codec::json_stringify(base_codec::json_arr(own)),
+    "[{\"label\":\"per request\",\"usedPercent\":0,\"resetsAt\":null,\"minutes\":null}," +
+    "{\"label\":\"限额\",\"kind\":\"limit\",\"usedPercent\":50,\"resetsAt\":null,\"minutes\":null}]",
+  )
+  let mw = parse_agy_model_windows(
+    qw_json("{\"models\":{\"gemini-3.5-pro\":{\"quotaInfo\":{\"remainingFraction\":0.6}},\"claude-opus-5-5\":{\"quotaInfo\":{\"remainingFraction\":0.25}}}}"),
+  )
+  qw_eq(
+    base_codec::json_stringify(base_codec::json_arr(mw)),
+    "[{\"label\":\"5 小时 · Gemini\",\"kind\":\"rolling\",\"group\":\"Gemini\",\"usedPercent\":40,\"resetsAt\":null,\"minutes\":300,\"scope\":\"gemini\"}," +
+    "{\"label\":\"5 小时 · Claude / GPT\",\"kind\":\"rolling\",\"group\":\"Claude / GPT\",\"usedPercent\":75,\"resetsAt\":null,\"minutes\":300,\"scope\":\"3p\"}]",
+  )
+  let qw_meta = fn(name : String, id : String) {
+    let (s, sc, ms) = agy_group_meta(name, id)
+    s + "|" + sc.unwrap_or("-") + "|" + ms.to_string()
+  }
+  qw_eq(qw_meta("Gemini 4", "x"), "4|4|true")
+  qw_eq(qw_meta("Gemini 4. Argon", "x"), "4. Argon|4. Argon|true")
+  qw_eq(qw_meta("Gemini 2.0 Models", "x"), "Gemini 2.0 Models|Gemini 2.0 Models|true")
+  qw_eq(qw_meta("Claude Opus 4.", "x"), "Claude Opus 4.|Claude Opus 4.|true")
+}
+
+test "quota windows: Kiro's month, trial and bonus say their kinds" {
+  let base = parse_kiro_quota(
+    qw_json("{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimit\":1000,\"currentUsage\":33,\"nextDateReset\":1798761600.0}]}"),
+    1L,
+    station_ops::Lang::En,
+  )
+  if !qw_field(base, "windows").contains("{\"label\":\"每月\",\"kind\":\"monthly\",\"usedPercent\":3,") {
+    panic("monthly: " + qw_field(base, "windows"))
+  }
+  let trial = parse_kiro_quota(
+    qw_json(
+      "{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimit\":0,\"currentUsage\":0,\"freeTrialInfo\":{\"freeTrialStatus\":\"ACTIVE\"," +
+      "\"usageLimitWithPrecision\":500.0,\"currentUsageWithPrecision\":250.0,\"freeTrialExpiry\":1799999999.0}}]}",
+    ),
+    1L,
+    station_ops::Lang::En,
+  )
+  if !qw_field(trial, "windows").contains("{\"label\":\"试用\",\"kind\":\"trial\",\"usedPercent\":50,") {
+    panic("trial: " + qw_field(trial, "windows"))
+  }
+  let bonus = parse_kiro_quota(
+    qw_json("{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimit\":0,\"currentUsage\":0,\"bonuses\":[{\"status\":\"ACTIVE\",\"usageLimit\":100,\"currentUsage\":50}]}]}"),
+    1L,
+    station_ops::Lang::En,
+  )
+  if !qw_field(bonus, "windows").contains("{\"label\":\"赠送\",\"kind\":\"bonus\",\"usedPercent\":50,") {
+    panic("bonus: " + qw_field(bonus, "windows"))
+  }
+}
+
+test "quota windows: an hour keeps a known kind and a group only where said, and pace says them only where kept" {
+  let q = qw_json(
+    "{\"windows\":[{\"label\":\"每周 · Opus\",\"kind\":\"weekly\",\"group\":\" Opus \",\"usedPercent\":10,\"resetsAt\":5,\"minutes\":10080}," +
+    "{\"label\":\"5 小时\",\"kind\":\"hourly\",\"group\":\" \",\"usedPercent\":3,\"resetsAt\":null,\"minutes\":300}]," +
+    "\"scoped\":[{\"label\":\"每周 · Fable\",\"kind\":\"weekly\",\"group\":\"Fable\",\"usedPercent\":2,\"resetsAt\":null,\"minutes\":10080,\"scope\":\"Fable\"}]}",
+  )
+  let hw = extract_hour_windows(q)
+  qw_eq(
+    base_codec::json_stringify(base_codec::json_arr(hw)),
+    "[{\"label\":\"每周 · Opus\",\"kind\":\"weekly\",\"group\":\"Opus\",\"scope\":null,\"usedPercent\":10,\"resetsAt\":5,\"minutes\":10080}," +
+    "{\"label\":\"5 小时\",\"scope\":null,\"usedPercent\":3,\"resetsAt\":null,\"minutes\":300}," +
+    "{\"label\":\"每周 · Fable\",\"kind\":\"weekly\",\"group\":\"Fable\",\"scope\":\"Fable\",\"usedPercent\":2,\"resetsAt\":null,\"minutes\":10080}]",
+  )
+  qw_eq(
+    base_codec::json_stringify(pace_compact_window(hw[0])),
+    "{\"label\":\"每周 · Opus\",\"kind\":\"weekly\",\"group\":\"Opus\",\"scope\":null,\"usedPercent\":10,\"resetsAt\":5,\"minutes\":10080}",
+  )
+  qw_eq(base_codec::json_stringify(pace_compact_window(hw[1])), "{\"scope\":null,\"usedPercent\":3,\"resetsAt\":null,\"minutes\":300}")
+  qw_eq(
+    base_codec::json_stringify(pace_compact_window(hw[2])),
+    "{\"kind\":\"weekly\",\"group\":\"Fable\",\"scope\":\"Fable\",\"usedPercent\":2,\"resetsAt\":null,\"minutes\":10080}",
+  )
+  if station_common::json_str_field(pace_compact_window(hw[1]), "kind").is_some() {
+    panic("an hour from before says no kind")
+  }
+}

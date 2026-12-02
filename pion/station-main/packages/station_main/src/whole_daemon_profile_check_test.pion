@@ -83,6 +83,16 @@ test "profile.check plan: never fabricates ok; enforces limit=100, opencode-go, 
     ProfileCheckPlan::Sync(j) => if !base_codec::json_stringify(j).contains("\"state\":\"unknown\"") { panic("valid vertex key must be unknown") }
     _ => panic("valid vertex key expected Sync(unknown)")
   }
+
+  // 6. OpenRouter lists its models to anyone: its key is read at /key first (step 2)
+  match plan_profile_check_non_claude("p-or", empty_obj, "api-provider", "sk-or-test", "openrouter", "claude", ant, lang, now) {
+    ProfileCheckPlan::Http(url, hdrs, op) => {
+      if url != "https://openrouter.ai/api/v1/key" || op.step != 2 || hdrs.length() != 1 {
+        panic("openrouter must start at /key step 2, got: " + url)
+      }
+    }
+    _ => panic("openrouter expected Http")
+  }
 }
 
 test "profile.check OAuth refresh error: only auth rejection (reauth=true) yields login; network/cancel yield failed" {

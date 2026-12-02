@@ -2,6 +2,14 @@
 name = "host_native"
 version = "0.1.0"
 
+[dependencies]
+station_cloud = { path = "../../station-main/packages/station_cloud" }
+
 [link.linux]
 c_sources = ["native/shell.c", "../../station/packages/sqlite_ffi/native/station_sqlite.c"]
 libs = ["stillfail_shell", "sqlite3", "pthread", "dl", "m"]
+
+[link.macos]
+c_sources = ["native/shell.c", "../../station/packages/sqlite_ffi/native/station_sqlite.c"]
+frameworks = ["CoreServices", "SystemConfiguration", "Security", "CoreFoundation", "Foundation"]
+libs = ["stillfail_shell", "sqlite3", "pthread", "iconv", "objc", "m"]

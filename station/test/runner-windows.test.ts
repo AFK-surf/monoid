@@ -1,6 +1,6 @@
 // runner.test.ts's case on Windows, where the runner's socket is a named pipe: agents are Node scripts (no sh, no
 // fifos); a station lets go (`leave`, a pipe having no one-way close) and the next reads on where it acknowledged; and
-// ending an agent takes what it started with it (its job); the same read by the MoonBit program (mb-agents.ts), its
+// ending an agent takes what it started with it (its job); the same read by the reader (mb-agents.ts), its
 // pipe opened by the shell.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -13,7 +13,7 @@ import { AgentProcess } from "./reference/process.ts";
 import { AgentsHost, HostedProcess, type HostedOptions } from "../src/agents/mb-agents.ts";
 import { RunnerConnection, allLeft, runnerBinary, startRunner } from "../src/agents/runner.ts";
 import { existingRunners } from "./runners-kept.ts";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { keepRunnerIn } from "../src/platform/processes.ts";
 
 const skip = process.platform !== "win32" && "Windows only";
@@ -77,7 +77,7 @@ test("lines in order; a station that lets go and comes back reads on where it ac
   await until(() => existingRunners(data).length === 0);
 });
 
-test("read by the MoonBit program: a station that lets go (leave) and comes back reads on where it acknowledged", { skip: skip || (mbReaderBinary() === null && "no stillfail-reader built") }, async () => {
+test("read by the reader: a station that lets go (leave) and comes back reads on where it acknowledged", { skip: skip || (pionBinary() === null && "no stillfail-pion built") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "runner-test-"));
   const go = join(data, "go");
   const said = join(data, "said");

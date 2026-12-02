@@ -570,8 +570,14 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "DELETE") {
       const genesis = url.searchParams.has("genesis") ? (url.searchParams.get("genesis") ?? "") : undefined;
       const head = url.searchParams.has("head") ? (url.searchParams.get("head") ?? "") : undefined;
+      let resets: unknown = undefined;
+      if (request.headers.get("content-type")) {
+        const delBody = await readJson(request, 65_536).catch(() => null);
+        if (delBody === null) return reply({ error: "invalid_request" }, 400);
+        resets = delBody.resets;
+      }
       return directory(async () => {
-        const said = await dir.clearLock(sub, ws, genesis, head);
+        const said = await dir.clearLock(sub, ws, genesis, head, resets);
         if ("refused" in said) {
           return reply({ error: said.refused, head: said.head, entries: said.entries }, said.status);
         }

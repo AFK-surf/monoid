@@ -29,21 +29,21 @@ permissions:
   actions: read # scripts/download-artifact.sh in .github/actions/natives lists and downloads branch receipt artifacts
 env:
   # The parts a branch consumes, split between GitHub Linux and the Apple runners.
-  BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 reader:linux-x64 iroh-wasm:wasm32 shell:android-arm64 engine:android-arm64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64 mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64
-  BRANCH_WIN_READER: reader:win32-x64 pion-reader:win32-x64 station-pion:win32-x64
+  BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 pion-reader:linux-x64 iroh-wasm:wasm32 shell:android-arm64 engine:android-arm64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64 mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64
+  BRANCH_WIN_READER: pion-reader:win32-x64 station-pion:win32-x64
   BRANCH_MAC_NATIVES: mesh:darwin-arm64 launcher:darwin-arm64 runner:darwin-arm64 rescue:darwin-arm64 archive-rs:darwin-arm64 shell-apple:darwin-arm64 helper:darwin-arm64
   # The Mac's readers, built in a job of their own (natives-mac-reader) beside natives-mac: desktop-build uses none of them
   # and waits for natives-mac alone, never for the reader's minutes; check-mac, mac-build and the station wait for both.
-  BRANCH_MAC_READER: reader:darwin-arm64 pion-reader:darwin-arm64
+  BRANCH_MAC_READER: pion-reader:darwin-arm64
   # The Mac's station-enabled Apple shell and opt-in full Pion station, split into dedicated jobs
   # (natives-mac-shell-station -> natives-mac-station-pion) so a cold client/shell rebuild never shares a 5-minute
-  # budget with reader/pion-reader, and neither desktop-build nor check-mac waits on them.
+  # budget with pion-reader, and neither desktop-build nor check-mac waits on them.
   BRANCH_MAC_SHELL_STATION: shell-apple-station:darwin-arm64
   BRANCH_MAC_STATION_PION: station-pion:darwin-arm64
-  # The tests' MoonBit program (every package's harness, kept out of the reader: station/mb/src/reader_harness), which
-  # only check-station runs, built beside natives in a job of its own (natives-harness), never in natives' list: there
-  # it would hold every job that waits for the readers, and a branch missing only reader:linux-x64 off ubuntu-24.04.
-  BRANCH_HARNESS: reader-harness:linux-x64
+  # The tests' program, Pion's stand-in station (pion/station-test-harness), which only check-core runs, built beside
+  # natives in a job of its own (natives-harness), never in natives' list: there it would hold every job that waits
+  # for the readers.
+  BRANCH_HARNESS: pion-harness:linux-x64
 jobs:
   plan:
     # Trusted repository pushes only. Never add pull_request or pull_request_target here:
@@ -94,6 +94,7 @@ jobs:
       check_rust: ${{ steps.plan.outputs.check_rust }}
       cold_start_smoke: ${{ steps.plan.outputs.cold_start_smoke }}
       side_core: ${{ steps.plan.outputs.side_core }}
+      station_host_macos: ${{ steps.plan.outputs.station_host_macos }}
       build_number: ${{ steps.plan.outputs.build_number }}
     steps:
       - run: git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
@@ -138,20 +139,17 @@ jobs:
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
               want="$want rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
             fi
-            # (check-station runs the Pion reader beside MoonBit's, scripts/check.sh station_natives: built for its tests
-            # where the station's own release is not planned, a change to its tests alone)
-            if grep -qE '^station_tests=true$' "$RUNNER_TEMP/plan"; then want="$want pion-reader:linux-x64"; fi
             if grep -qE '^(check_mac|station|release_smoke)=true$' "$RUNNER_TEMP/plan"; then want="$want --mac"; fi
             all=$(node scripts/native.ts missing $want)
           fi
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             all_linux=$(non_apple)
-            missing=$(printf '%s\n' $all_linux | grep -vE '^(pion-)?reader:win32-x64$|^station-pion:win32-x64$|^reader-harness:' || true)
-            missing_win=$(printf '%s\n' $all_linux | grep -E '^(pion-)?reader:win32-x64$|^station-pion:win32-x64$' || true)
-            missing_harness=$(printf '%s\n' $all_linux | grep '^reader-harness:' || true)
+            missing=$(printf '%s\n' $all_linux | grep -vE '^pion-reader:win32-x64$|^station-pion:win32-x64$|^pion-harness:' || true)
+            missing_win=$(printf '%s\n' $all_linux | grep -E '^pion-reader:win32-x64$|^station-pion:win32-x64$' || true)
+            missing_harness=$(printf '%s\n' $all_linux | grep -E '^pion-harness:' || true)
             all_mac=$(apple)
-            missing_mac=$(printf '%s\n' $all_mac | grep -vE '^(pion-)?reader:darwin-arm64$|^(shell-apple-station|station-pion):darwin-arm64$' || true)
-            missing_mac_reader=$(printf '%s\n' $all_mac | grep -E '^(pion-)?reader:darwin-arm64$' || true)
+            missing_mac=$(printf '%s\n' $all_mac | grep -vE '^pion-reader:darwin-arm64$|^(shell-apple-station|station-pion):darwin-arm64$' || true)
+            missing_mac_reader=$(printf '%s\n' $all_mac | grep -E '^pion-reader:darwin-arm64$' || true)
             missing_mac_shell_station=$(printf '%s\n' $all_mac | grep -E '^shell-apple-station:darwin-arm64$' || true)
             missing_mac_station_pion=$(printf '%s\n' $all_mac | grep -E '^station-pion:darwin-arm64$' || true)
             missing_mac_main=""
@@ -167,9 +165,8 @@ jobs:
               missing_mac_shell_station=""
               missing_mac_station_pion=""
             fi
-            if grep -qE '^station_tests=true$' "$RUNNER_TEMP/plan"; then missing_want="$missing_want pion-reader:linux-x64"; fi
             missing=$(pick $missing_want)
-            if grep -qE '^(station_tests|core_tests|side_core)=true$' "$RUNNER_TEMP/plan"; then missing_harness=$(pick $BRANCH_HARNESS)
+            if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then missing_harness=$(pick $BRANCH_HARNESS)
             else missing_harness=""; fi
             if grep -qE '^(check_mac|station|release_smoke)=true$' "$RUNNER_TEMP/plan"; then missing_mac=$(pick $BRANCH_MAC_NATIVES)
             else missing_mac=""; fi
@@ -206,11 +203,11 @@ jobs:
               if [ -n "$has_rescue" ]; then
                 matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
               fi
-              readers=$({ printf '%s\n' "$target_parts" | grep -E '^(pion-)?reader:|^station-pion:' || true; } | xargs)
+              readers=$({ printf '%s\n' "$target_parts" | grep -E '^pion-reader:|^station-pion:' || true; } | xargs)
               if [ -n "$readers" ]; then
                 reader_entries+=("$(jq -cn --arg target "$target" --arg parts "$readers" '{target: $target, parts: $parts}')")
               fi
-              other=$({ printf '%s\n' "$target_parts" | grep -vE '^(shell-station|mesh|rescue|reader|pion-reader|station-pion):' || true; } | xargs)
+              other=$({ printf '%s\n' "$target_parts" | grep -vE '^(shell-station|mesh|rescue|pion-reader|station-pion):' || true; } | xargs)
               if [ -n "$other" ]; then
                 matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "other" --arg label "$target · other" --arg parts "$other" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
               fi
@@ -279,12 +276,9 @@ jobs:
           echo "branch_manifests=${branch_manifests[*]:-}" >> "$GITHUB_OUTPUT"
           echo "branch manifests: ${branch_manifests[*]:-none}"
           # Where natives-mac and natives-mac-reader build (their runs-on, as JSON): Mini1's quick runner for main, for a
-          # branch's reader, and for a branch missing mesh or shell-apple (cold builds of the first two there took 228 and 323 s before packing; with
-          # station/mb at 71 thousand functions the reader's cold build on macos-26, 8 MB units at -O0, came to
-          # 248-260 s, moon 120, mbc's split 32, its C 91, cut at the job's five minutes, #7390, and a branch's units
-          # there were evicted from the Actions cache within 17 minutes; Mini1's MBC_STORE stays on its disk, main's
-          # whole build 111 s). The lighter parts use macos-26, and every run while vars.MINI1 is 'off' (a branch's
-          # reader then in 8 MB units with moonbit_init one unit, kept by mbui-reader-mac-branch-v2-).
+          # branch's reader, and for a branch missing mesh or shell-apple (cold builds of the first two there took 228 and
+          # 323 s before packing; Mini1's pionc CAS stays on its disk). The lighter parts use macos-26, and every run while
+          # vars.MINI1 is 'off'.
           if [ "${{ vars.MINI1 }}" != off ] && { [ "$GITHUB_REF" = refs/heads/main ] || printf '%s\n' ${missing_mac:-} | grep -qE '^(mesh|rescue|shell-apple):darwin-arm64$'; }; then
             echo 'natives_mac_runner=["self-hosted","quick"]' >> "$GITHUB_OUTPUT"
           else
@@ -313,16 +307,11 @@ jobs:
       PARTS: ${{ matrix.parts }}
       TARGET: ${{ matrix.target }}
       MANIFEST: ${{ matrix.slot == 'default' && format('natives-{0}', matrix.target) || format('natives-{0}-{1}', matrix.target, matrix.slot) }}
-      MBC_UNIT_KB: '8192'
-      MBC_INIT_SPLIT: '0'
     steps:
       - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
-      - if: contains(matrix.parts, ' reader:') || startsWith(matrix.parts, 'reader:')
-        uses: ./.github/actions/mbui-moonbit
-        with: { tools: mbc }
       - uses: ./.github/actions/setup-native-linux
         with: { parts: "${{ matrix.parts }}" }
       - if: contains(matrix.parts, 'shell-station:') || contains(matrix.parts, 'shell:') || contains(matrix.parts, 'iroh-wasm:')
@@ -375,7 +364,7 @@ jobs:
           restore-keys: |
             native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
-      - if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'default' && (contains(matrix.parts, 'reader:') || contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))
+      - if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'default' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))
         uses: actions/cache@v4
         with:
           path: ~/.cache/zig
@@ -385,7 +374,7 @@ jobs:
             native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
             native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
-      - if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot != 'shell' && !(matrix.slot == 'default' && (contains(matrix.parts, 'reader:') || contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:')))
+      - if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot != 'shell' && !(matrix.slot == 'default' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:')))
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/zig
@@ -429,13 +418,6 @@ jobs:
         if: contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:')
         uses: ./.github/actions/pion-cas
         with: { slot: "natives-${{ matrix.target }}" }
-      - id: native-reader-mbc
-        if: contains(matrix.parts, 'reader:')
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/stillfail-reader-mbc
-          key: native-reader-mbc-v2-${{ matrix.target }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-${{ github.sha }}
-          restore-keys: native-reader-mbc-v2-${{ matrix.target }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-
       - id: build
         name: Build native parts
         env:
@@ -519,33 +501,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
           key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('station/native/rescue/Cargo.lock') || format('{0}-{1}', github.run_id, github.run_attempt) }}
-      - id: reader-mbc-save-budget
-        if: always() && !cancelled() && steps.native-reader-mbc.outcome == 'success' && steps.native-reader-mbc.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
-        env:
-          BUILD_OUTCOME: ${{ steps.build.outcome }}
-        run: |
-          left=$((JOB_END - $(date +%s)))
-          d="$HOME/.cache/stillfail-reader-mbc"
-          if [ "$left" -ge 35 ] && [ -d "$d" ]; then
-            find "$d" -name '*.lock' -delete 2>/dev/null || true
-            find "$d" -maxdepth 1 \( -name '*.tmp.*' -o -name '*.stale.*' \) -exec rm -rf {} + 2>/dev/null || true
-            if [ "$BUILD_OUTCOME" = success ]; then
-              find "$d" -mindepth 2 -maxdepth 2 -type d -mmin +720 -exec rm -rf {} + 2>/dev/null || true
-              find "$d" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
-            fi
-            if [ -n "$(find "$d" -mindepth 2 -maxdepth 2 -type d 2>/dev/null | head -1)" ]; then
-              echo "ok=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-          echo "ok=false" >> "$GITHUB_OUTPUT"
-      - if: always() && !cancelled() && steps.reader-mbc-save-budget.outputs.ok == 'true'
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        timeout-minutes: 1
-        with:
-          path: ~/.cache/stillfail-reader-mbc
-          key: native-reader-mbc-v2-${{ matrix.target }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-${{ github.sha }}
 
   # Linux readers deferred from natives-build when shell-station was rebuilt in the same run.
   natives-linux-readers:
@@ -564,26 +519,21 @@ jobs:
     env:
       PARTS: ${{ matrix.parts }}
       MANIFEST: natives-${{ matrix.target }}-readers
-      READER_CACHE: ${{ matrix.target }}
       TARGET: ${{ matrix.target }}
-      MBC_UNIT_KB: '8192'
-      MBC_INIT_SPLIT: '0'
     steps: &hosted-reader-steps
       - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
-      - uses: ./.github/actions/mbui-moonbit
-        with: { tools: mbc }
       - uses: ./.github/actions/setup-native-linux
         with: { parts: "${{ env.PARTS }}" }
-      - if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')
+      - if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:') || contains(env.PARTS, 'pion-harness:')
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
       - id: pion-cas
-        if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')
+        if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:') || contains(env.PARTS, 'pion-harness:')
         uses: ./.github/actions/pion-cas
         with: { slot: "natives-${{ env.TARGET }}" }
       - uses: actions/cache@v4
@@ -591,12 +541,6 @@ jobs:
           path: ~/.cache/zig
           key: native-zig-cache-v1-${{ env.TARGET }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: native-zig-cache-v1-${{ env.TARGET }}-reader-
-      - id: native-reader-mbc
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/stillfail-reader-mbc
-          key: native-reader-mbc-v2-${{ env.READER_CACHE }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-${{ github.sha }}
-          restore-keys: native-reader-mbc-v2-${{ env.READER_CACHE }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-
       - uses: ./.github/actions/natives
         with: { targets: "${{ env.TARGET }}", manifests: "${{ needs.natives-build.result == 'success' && needs.plan.outputs.branch_manifests || '' }}" }
       - id: build
@@ -628,33 +572,6 @@ jobs:
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with: { mode: save, slot: "natives-${{ env.TARGET }}", key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}", reserve: '30' }
-      - id: reader-save-budget
-        if: always() && !cancelled() && steps.native-reader-mbc.outcome == 'success' && steps.native-reader-mbc.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
-        env:
-          BUILD_OUTCOME: ${{ steps.build.outcome }}
-        run: |
-          left=$((JOB_END - $(date +%s)))
-          d="$HOME/.cache/stillfail-reader-mbc"
-          if [ "$left" -ge 35 ] && [ -d "$d" ]; then
-            find "$d" -name '*.lock' -delete 2>/dev/null || true
-            find "$d" -maxdepth 1 \( -name '*.tmp.*' -o -name '*.stale.*' \) -exec rm -rf {} + 2>/dev/null || true
-            if [ "$BUILD_OUTCOME" = success ]; then
-              find "$d" -mindepth 2 -maxdepth 2 -type d -mmin +720 -exec rm -rf {} + 2>/dev/null || true
-              find "$d" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
-            fi
-            if [ -n "$(find "$d" -mindepth 2 -maxdepth 2 -type d 2>/dev/null | head -1)" ]; then
-              echo "ok=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-          echo "ok=false" >> "$GITHUB_OUTPUT"
-      - if: always() && !cancelled() && steps.reader-save-budget.outputs.ok == 'true'
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        timeout-minutes: 1
-        with:
-          path: ~/.cache/stillfail-reader-mbc
-          key: native-reader-mbc-v2-${{ env.READER_CACHE }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-${{ github.sha }}
 
   # Keep the single dependency and status used by the pipeline and the Windows preview.
   natives:
@@ -683,10 +600,7 @@ jobs:
     env:
       PARTS: ${{ needs.plan.outputs.missing_win_list }}
       MANIFEST: natives-win-reader
-      READER_CACHE: natives-win-reader
       TARGET: win32-x64
-      MBC_UNIT_KB: '8192'
-      MBC_INIT_SPLIT: '0'
     steps: *hosted-reader-steps
 
   natives-win-reader-main:
@@ -699,10 +613,7 @@ jobs:
     env:
       PARTS: ${{ needs.plan.outputs.missing_win_list }}
       MANIFEST: natives-win-reader
-      READER_CACHE: natives-win-reader
       TARGET: win32-x64
-      MBC_UNIT_KB: '8192'
-      MBC_INIT_SPLIT: '0'
     steps: *hosted-reader-steps
 
   natives-harness:
@@ -717,11 +628,7 @@ jobs:
     env:
       PARTS: ${{ needs.plan.outputs.missing_harness_list }}
       MANIFEST: natives-harness
-      READER_CACHE: natives-harness
       TARGET: linux-x64
-      STATION_READER_OPT: '-O0'
-      MBC_UNIT_KB: '8192'
-      MBC_INIT_SPLIT: '0'
     steps: *hosted-reader-steps
 
   # The Apple native parts (darwin-arm64, ios-arm64, ios-sim-arm64: scripts/native.ts --mac) but the Mac's reader
@@ -740,7 +647,7 @@ jobs:
       contents: write # the release native-artifacts' assets, on main only
       id-token: write # the branch job can stage its native archives in R2
     steps:
-      # (when the job is cut, for the build's own limit on GitHub's runner and the reader's units saved after it)
+      # (when the job is cut, for the build's own limit on GitHub's runner)
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
@@ -748,8 +655,6 @@ jobs:
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
-      - uses: ./.github/actions/mbui-moonbit
-        with: { tools: 'mbc' }
       # (GitHub's: the pinned Node, and rustup's Rust the image has, in a target of the job's own; no sccache there)
       - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/node
@@ -758,37 +663,20 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
-      # (the reader's compiled MoonBit packages by their content, station/mb/build.sh's MBC_STORE: tens of MB, which
-      # take its build from 72 s to about 20. Restored here and saved at the end whatever came of the build, a cut one
-      # too: as one step, actions/cache saved nothing of a build cut at the job's five minutes, 134032580996. Main's -O2
-      # and a branch's -O0 units under keys of their own)
-      - if: runner.environment != 'self-hosted'
-        id: reader-store
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/stillfail-reader-mbc
-          key: ${{ github.ref == 'refs/heads/main' && format('mbui-reader-mac-{0}', github.sha) || format('mbui-reader-mac-branch-v2-{0}', github.sha) }}
-          restore-keys: ${{ github.ref == 'refs/heads/main' && 'mbui-reader-mac-' || 'mbui-reader-mac-branch-v2-' }}
-      # STILLFAIL_NATIVE_READERS: the one reader of the Apple parts, every core its (3 readers' share gave -j 1 on
-      # macos-26's 3 cores, 134032580996 cut at its 5 minutes; a branch's compiles -O0 there, station/mb/build.sh).
       - name: Get or build the Apple native parts
         env:
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          STILLFAIL_NATIVE_READERS: "1"
           GITHUB_RUNNER: ${{ runner.environment }}
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_list }}
         run: |
           limit=()
-          # (GitHub's: a branch's -O0 in units of 8 MB with moonbit_init one unit, as natives', main's mbc's own 768 KB,
-          # both kept in ~/.cache/stillfail-reader-mbc. A branch's steps after the build took 6-12 s: cut 18 s before
-          # the job, main's 25 as before)
+          # (GitHub's: a branch's steps after the build took 6-12 s: cut 18 s before the job, main's 25)
           if [ "$GITHUB_RUNNER" != self-hosted ]; then
             if [ "$GITHUB_REF" = refs/heads/main ]; then
               limit=(bash scripts/with-timeout.sh @$((JOB_END - 25)))
             else
               limit=(bash scripts/with-timeout.sh @$((JOB_END - 18)))
-              export MBC_UNIT_KB=8192 MBC_INIT_SPLIT=0
             fi
           fi
           if [ "$GITHUB_REF" = refs/heads/main ]; then
@@ -810,20 +698,8 @@ jobs:
       - if: github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with: { name: "natives-mac-${{ github.sha }}", path: "${{ runner.temp }}/natives-mac.r2.json", if-no-files-found: ignore, retention-days: 7 }
-      - if: always() && runner.environment != 'self-hosted'
-        run: |
-          find ~/.cache/stillfail-reader-mbc -name '*.lock' -delete 2>/dev/null || true
-          find ~/.cache/stillfail-reader-mbc -maxdepth 1 \( -name '*.tmp.*' -o -name '*.stale.*' \) -exec rm -rf {} + 2>/dev/null || true
-          find ~/.cache/stillfail-reader-mbc -mindepth 2 -maxdepth 2 -type d -mmin +720 -exec rm -rf {} + 2>/dev/null || true
-          find ~/.cache/stillfail-reader-mbc -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
-      - if: always() && runner.environment != 'self-hosted' && steps.reader-store.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: ~/.cache/stillfail-reader-mbc
-          key: ${{ github.ref == 'refs/heads/main' && format('mbui-reader-mac-{0}', github.sha) || format('mbui-reader-mac-branch-v2-{0}', github.sha) }}
 
-  # The Mac's reader (reader:darwin-arm64), natives-mac's steps for plan's missing_mac_reader_list, beside it: only
+  # The Mac's reader (pion-reader:darwin-arm64), natives-mac's steps for plan's missing_mac_reader_list, beside it: only
   # check-mac, mac-build and the station use it, so desktop-build, which waits for natives-mac alone, never waits for it.
   natives-mac-reader:
     needs: plan
@@ -836,7 +712,7 @@ jobs:
       contents: write # the release native-artifacts' assets, on main only
       id-token: write # the branch job can stage its native archives in R2
     steps:
-      # (when the job is cut, for the build's own limit on GitHub's runner and the reader's units saved after it)
+      # (when the job is cut, for the build's own limit on GitHub's runner)
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
@@ -844,8 +720,6 @@ jobs:
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
-      - uses: ./.github/actions/mbui-moonbit
-        with: { tools: 'mbc' }
       # (GitHub's: the pinned Node, and rustup's Rust the image has, in a target of the job's own; no sccache there)
       - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/node
@@ -863,37 +737,20 @@ jobs:
         if: runner.environment != 'self-hosted' && contains(needs.plan.outputs.missing_mac_reader_list, 'pion-reader:')
         uses: ./.github/actions/pion-cas
         with: { slot: natives-mac-reader-darwin-arm64 }
-      # (the reader's compiled MoonBit packages by their content, station/mb/build.sh's MBC_STORE: tens of MB, which
-      # take its build from 72 s to about 20. Restored here and saved at the end whatever came of the build, a cut one
-      # too: as one step, actions/cache saved nothing of a build cut at the job's five minutes, 134032580996. Main's -O2
-      # and a branch's -O0 units under keys of their own)
-      - if: runner.environment != 'self-hosted'
-        id: reader-store
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/stillfail-reader-mbc
-          key: ${{ github.ref == 'refs/heads/main' && format('mbui-reader-mac-{0}', github.sha) || format('mbui-reader-mac-branch-v2-{0}', github.sha) }}
-          restore-keys: ${{ github.ref == 'refs/heads/main' && 'mbui-reader-mac-' || 'mbui-reader-mac-branch-v2-' }}
-      # STILLFAIL_NATIVE_READERS: the one reader of the Apple parts, every core its (3 readers' share gave -j 1 on
-      # macos-26's 3 cores, 134032580996 cut at its 5 minutes; a branch's compiles -O0 there, station/mb/build.sh).
       - name: Get or build the Mac's reader
         env:
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          STILLFAIL_NATIVE_READERS: "1"
           GITHUB_RUNNER: ${{ runner.environment }}
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_reader_list }}
         run: |
           limit=()
-          # (GitHub's: a branch's -O0 in units of 8 MB with moonbit_init one unit, as natives', main's mbc's own 768 KB,
-          # both kept in ~/.cache/stillfail-reader-mbc. A branch's steps after the build took 6-12 s: cut 18 s before
-          # the job, main's 25 as before)
+          # (GitHub's: a branch's steps after the build took 6-12 s: cut 18 s before the job, main's 25)
           if [ "$GITHUB_RUNNER" != self-hosted ]; then
             if [ "$GITHUB_REF" = refs/heads/main ]; then
               limit=(bash scripts/with-timeout.sh @$((JOB_END - 25)))
             else
               limit=(bash scripts/with-timeout.sh @$((JOB_END - 18)))
-              export MBC_UNIT_KB=8192 MBC_INIT_SPLIT=0
             fi
           fi
           if [ "$GITHUB_REF" = refs/heads/main ]; then
@@ -919,18 +776,6 @@ jobs:
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with: { mode: save, slot: natives-mac-reader-darwin-arm64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
-      - if: always() && runner.environment != 'self-hosted'
-        run: |
-          find ~/.cache/stillfail-reader-mbc -name '*.lock' -delete 2>/dev/null || true
-          find ~/.cache/stillfail-reader-mbc -maxdepth 1 \( -name '*.tmp.*' -o -name '*.stale.*' \) -exec rm -rf {} + 2>/dev/null || true
-          find ~/.cache/stillfail-reader-mbc -mindepth 2 -maxdepth 2 -type d -mmin +720 -exec rm -rf {} + 2>/dev/null || true
-          find ~/.cache/stillfail-reader-mbc -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
-      - if: always() && runner.environment != 'self-hosted' && steps.reader-store.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: ~/.cache/stillfail-reader-mbc
-          key: ${{ github.ref == 'refs/heads/main' && format('mbui-reader-mac-{0}', github.sha) || format('mbui-reader-mac-branch-v2-{0}', github.sha) }}
 
   # The station-enabled Apple static shell (`shell-apple-station:darwin-arm64`), isolated in its own 5-minute job
   # so a cold client/shell rebuild (or MINI1=off on macos-26) never competes with reader/pion-reader or natives-mac.
@@ -1086,9 +931,6 @@ jobs:
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
         with: { fetch-depth: 0, fetch-tags: false }
       - uses: ./.github/actions/setup-mac
-      - if: contains(format(' {0} ', needs.plan.outputs.missing_mac_main_list), ' reader:darwin-arm64 ')
-        uses: ./.github/actions/mbui-moonbit
-        with: { tools: 'mbc' }
       - name: Build the rest of main's Apple parts (into macos-ci's cache)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1186,9 +1028,6 @@ jobs:
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
         with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
-      # The station's reader in MoonBit as Windows stations run it (built on a Mac: station/mb/build.sh).
-      - name: The MoonBit reader on Windows
-        run: node station/mb/test/smoke.mjs "$(node scripts/native.ts file reader win32-x64)"
       - name: Notepad driven by its tree
         run: |
           (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
@@ -1196,20 +1035,17 @@ jobs:
           cd station && STILLFAIL_UI_LIVE=1 node --test --test-timeout=120000 test/ui-live.test.ts
       - name: Configuration and state files on Windows
         run: cd station && node --test test/config-file.test.ts test/cloud-state.test.ts test/json-startup.test.ts test/windows-handoff.test.ts
-      # Agents under runners on their named pipes, read by Node and by the MoonBit reader (its pipe opened by the shell).
+      # Agents under runners on their named pipes, read by Node and by the reader (its pipe opened by the shell).
       - name: Runners on Windows
-        run: cd station && node ../scripts/native.ts run runner reader -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts
-      # The remote tasks' paths as Windows has them, joined and judged by the MoonBit program (`--sessions --sep \`).
+        run: cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts
+      # The remote tasks' paths as Windows has them, joined and judged by the reader (`--sessions --sep \`).
       - name: Remote tasks' paths on Windows
-        run: cd station && node ../scripts/native.ts run runner reader -- node --import ./test/setup-env.mjs --test --test-name-pattern='Windows|stays in its task' test/remote.test.ts test/remote-windows-paths.test.ts
+        run: cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test --test-name-pattern='Windows|stays in its task' test/remote.test.ts test/remote-windows-paths.test.ts
       - name: Windows installer handover diagnostics
         run: node --test --test-name-pattern='the Windows installer reports the new process' cloud/test/install-windows.test.ts
       # `stillfail admin` under Windows PowerShell 5.1 and PowerShell 7 (bin/stillfail.ps1).
       - name: stillfail admin on Windows
         run: node --test test/stillfail-admin-wrapper.test.ts
-      # `stillfail-reader.exe` station_shim + Job Object orphan-free kill / detached-grandchild survival on Windows.
-      - name: stillfail-reader station_shim on Windows
-        run: cd station && node ../scripts/native.ts run reader -- node --test test/mb-station-shim.test.ts
       # `stillfail-pion.exe` as Windows stations run it (cross-built on Linux: pion/station/scripts/build.sh).
       - name: The Pion reader on Windows
         run: |
@@ -1277,8 +1113,6 @@ jobs:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
       - uses: ./.github/actions/setup
-      # (the station's programs in MoonBit: station/mb)
-      - uses: ./.github/actions/mbui-moonbit
       # Use the reader built by natives so this test job does not repeat its cold build.
       - uses: ./.github/actions/natives
         with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
@@ -1483,9 +1317,6 @@ jobs:
           # exec: the runner's signal when the job's time is up goes to this shell alone; so it reaches the check, which
           # says then which steps were still running and where each had got to.
           if [ "$range" = all ]; then exec sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi
-      # The station's reader in MoonBit as Linux stations run it (built on a Mac: station/mb/build.sh), against Node's SQLite.
-      - name: The MoonBit reader on Linux
-        run: node station/mb/test/smoke.mjs "$(node scripts/native.ts file reader linux-x64)"
 
   # The station's tests (station/test: scripts/check.sh's station-tests), a slice to a job, each on a Linux runner of
   # its own. They ran in `check` on macos-ci, whose four runners are one Mac: 2.3 to 4.1 minutes by what else ran
@@ -1494,22 +1325,24 @@ jobs:
   # each, the same whatever else runs; every test passes here as on a Mac (including the Rust station's archive command,
   # archive-rs:linux-x64). More files: more slices (here, in `shard` and in
   # STILLFAIL_STATION_SHARD), not a longer job. Seven since 2026-11-23: six slices of some 260 s of tests each left a
-  # job's setting up no room in its five minutes (check-station (4) cut at 5m0s after its tests passed).
+  # job's setting up no room in its five minutes (check-station (4) cut at 5m0s after its tests passed). Eight since
+  # 2026-12-02: at 981 test files (138–141 per slice), seven slices hit 255–278 s on main and cut check-station (3) at
+  # 5m0s with 4 files left when setup took 54 s.
   check-station:
     needs: [plan, natives, natives-harness]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && needs.plan.outputs.station_tests == 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
       STILLFAIL_CHECK_PART: station-tests
-      STILLFAIL_STATION_SHARD: ${{ matrix.shard }}/7
+      STILLFAIL_STATION_SHARD: ${{ matrix.shard }}/8
       # (four files at a time on its four vCPUs, not Node's three (availableParallelism - 1): much of a slice's time is
-      # its files waiting on the MoonBit reader's processes and the model runners' workers, a slot held idle)
+      # its files waiting on the reader's processes and the model runners' workers, a slot held idle)
       STILLFAIL_NODE_TEST_JOBS: 4
     steps:
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
@@ -1522,7 +1355,7 @@ jobs:
         with: { harness: 'true', manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       # (the footprint tests mount a tmpfs in a user namespace, which Ubuntu 24.04's AppArmor keeps from a user's)
       - run: sudo -n sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 || true
-      - name: The station's tests, slice ${{ matrix.shard }} of 6
+      - name: The station's tests, slice ${{ matrix.shard }} of 8
         run: |
           range='${{ needs.plan.outputs.range }}'
           if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qv -e '^\.github/workflows/mbui-' -e '^\.github/workflows/preview\.yml$'; then range=all; fi
@@ -1778,11 +1611,95 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "side-core-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/side-${{ matrix.part }}/kept", retention-days: 3, if-no-files-found: ignore }
 
+  # macOS arm64 station-host gate: blocks branch merges via gate.needs when pion/station-host or its inputs break macOS.
+  station-host-macos:
+    needs: [plan, natives-mac-shell-station]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/node
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with: { slot: pipeline-station-host-macos }
+      - name: Restore pinned host compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+      - uses: ./.github/actions/natives
+        with:
+          targets: darwin-arm64
+          pattern: natives-mac-shell-station-${{ github.sha }}
+          manifests: ${{ needs.natives-mac-shell-station.result == 'success' && 'natives-mac-shell-station' || '' }}
+      - name: Install native Apple station shell and host tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/native.ts ensure shell-apple-station:darwin-arm64
+          SHELL_DIR="$(node scripts/native.ts path shell-apple-station darwin-arm64)"
+          missing=""
+          OPENSSL_PREFIX="$(brew --prefix openssl@3 2>/dev/null || true)"
+          [ -n "$OPENSSL_PREFIX" ] && [ -d "$OPENSSL_PREFIX/include" ] || missing="$missing openssl@3"
+          command -v zstd >/dev/null 2>&1 || missing="$missing zstd"
+          if [ -n "$missing" ]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet $missing
+            OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          fi
+          echo "C_INCLUDE_PATH=$OPENSSL_PREFIX/include:${C_INCLUDE_PATH:-}" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$SHELL_DIR:$OPENSSL_PREFIX/lib:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Check, test and build the macOS host
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
+          node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$PION_TOOLCHAIN_FILE"
+          real_clang="$(xcrun --find clang)"
+          cc_wrap="$RUNNER_TEMP/pion-rt-cc"
+          printf '#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n' "$real_clang" "$real_clang" > "$cc_wrap"
+          chmod +x "$cc_wrap"
+          compiler=$(CC="$cc_wrap" sh pion/station/scripts/ensure-pionc.sh --print-path)
+          if [ -n "${PION_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            export GIT_CONFIG_VALUE_0
+          fi
+          export PATH="$(dirname "$compiler"):$PATH"
+          pionc check --json pion/station-host
+          pionc test --json pion/station-host
+          binary="$RUNNER_TEMP/stillfail-station-host-darwin-arm64"
+          upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
+          pionc run pion/station-host/tests/runtime & p_rt=$!
+          pionc run pion/station-host/tests/streams & p_st=$!
+          pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
+          pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" & p_up=$!
+          rc=0
+          wait "$p_rt" || rc=1
+          wait "$p_st" || rc=1
+          wait "$p_bin" || rc=1
+          wait "$p_up" || rc=1
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          file "$binary" | grep -E 'Mach-O 64-bit executable arm64'
+          node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin"
+      - if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: pipeline-station-host-macos, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+
   # A branch: the one check main's protection requires (2026-10-20, asked: "main 开保护"; an admin may merge past it,
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
-    needs: [plan, natives-build, natives-linux-readers, natives, natives-win-reader, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, check-base, check-rust, check, check-mac, check-linux, check-station, check-core, check-mbui, check-comma-ui, check-sf-ui, check-cold-start, bundle, mac-build, mbui-web, static, desktop-build, desktop]
+    needs: [plan, natives-build, natives-linux-readers, natives, natives-win-reader, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, check-base, check-rust, check, check-mac, check-linux, check-station, check-core, check-mbui, check-comma-ui, check-sf-ui, check-cold-start, station-host-macos, bundle, mac-build, mbui-web, static, desktop-build, desktop]
     if: always() && github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 2

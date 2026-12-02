@@ -6,16 +6,33 @@
 # Usage:
 #   sh pion/app/scripts/build-stillfail.sh <macos|ios-sim|ios|linux|windows|android|web> [out_path]
 #
+# `web` writes a directory (default out/web) ready for a browser or still.fail's web (/mbui/).
+#
+# The core the native UI runs on (`STILLFAIL_CORE`, `pion/app/packages/core/native/pion_core_engine.h`):
+#   pion (default)  `packages/stillfail_host`: `pion/client-core` (`core_runtime`) and the Rust shell linked in, zero
+#                   Hermes; macOS and Linux build an executable.
+#   ts              `packages/stillfail_host_ts`: the UI alone as a static library on every platform (default
+#                   out/libstillfail_ui_ts_<platform>.a), for an app that links its own `apps/mbui/src/host/core_api.h`
+#                   core (`client/core-ts` in Hermes: apple_core.mm, linux_core.c, win_core.c, android_core.c). It
+#                   leaves only `core_api.h`'s names (and `mb_core_data_dir` off Apple) undefined, and defines no
+#                   `mb_core_*`, `pion_core_runtime_*` or `sf_shell_*`. The web always uses the page's core.
+#
 # Environment overrides:
 #   PIONC              Path to pionc binary (default: pionc on PATH or ~/.pion/bin/pionc)
 #   STILLFAIL_SHELL_DIR Directory containing prebuilt libstillfail_shell.{a,so,lib}
 #   BUILD_MODE         --release (default) or --dev
+#   PIONC_JOBS         pionc --jobs (default: pionc's own)
+#   STILLFAIL_CORE     pion (default) or ts (above)
 set -eu
+# shellcheck disable=SC2086 # BUILD_MODE carries pionc flags
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
 APP_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(CDPATH= cd -- "$APP_DIR/../.." && pwd)"
 BUILD_MODE="${BUILD_MODE:---release}"
+if [ -n "${PIONC_JOBS:-}" ]; then
+  BUILD_MODE="$BUILD_MODE --jobs $PIONC_JOBS"
+fi
 
 usage() {
   echo "usage: $0 <macos|ios-sim|ios|linux|windows|android|web> [out_path]" >&2
@@ -41,6 +58,20 @@ find_pionc() {
 
 PIONC_BIN="$(find_pionc)"
 OUT_ROOT="${OUT_ROOT:-$APP_DIR/out}"
+STILLFAIL_CORE="${STILLFAIL_CORE:-pion}"
+case "$STILLFAIL_CORE" in
+  pion) HOST_PKG="$APP_DIR/packages/stillfail_host"; LIB_TAG=""; CORE_LINK="" ;;
+  ts)   HOST_PKG="$APP_DIR/packages/stillfail_host_ts"; LIB_TAG="_ui_ts"; CORE_LINK="the app's core_api.h core (STILLFAIL_CORE=ts)" ;;
+  *) echo "build-stillfail.sh: STILLFAIL_CORE must be pion or ts, not $STILLFAIL_CORE" >&2; exit 2 ;;
+esac
+
+# STILLFAIL_CORE=ts on macOS and Linux: the UI's static library, for the app to link with its own core.
+build_ts_staticlib() {
+  out="${OUT_ARG:-$OUT_ROOT/libstillfail${LIB_TAG}_$1.a}"
+  mkdir -p "$(dirname "$out")"
+  "$PIONC_BIN" build $BUILD_MODE --emit-staticlib "$out" "$HOST_PKG"
+  echo "Built pure-Pion $1 UI staticlib for a core_api.h core (STILLFAIL_CORE=ts): $out"
+}
 
 resolve_shell_dir() {
   kind="$1"
@@ -54,6 +85,10 @@ resolve_shell_dir() {
 
 case "$PLATFORM" in
   macos)
+    if [ "$STILLFAIL_CORE" = ts ]; then
+      build_ts_staticlib macos
+      exit 0
+    fi
     ARCH="$(uname -m)"
     case "$ARCH" in
       arm64|aarch64) SHELL_TARGET="darwin-arm64" ;;
@@ -64,7 +99,7 @@ case "$PLATFORM" in
     mkdir -p "$(dirname "$OUT")"
     SHELL_DIR="$(resolve_shell_dir shell-apple "$SHELL_TARGET")"
     LIBRARY_PATH="$SHELL_DIR${LIBRARY_PATH:+:$LIBRARY_PATH}" \
-      "$PIONC_BIN" build "$BUILD_MODE" "$APP_DIR/packages/stillfail_host" \
+      "$PIONC_BIN" build $BUILD_MODE "$HOST_PKG" \
       -l stillfail_shell \
       -o "$OUT"
     echo "Built pure-Pion macOS client: $OUT"
@@ -74,24 +109,28 @@ case "$PLATFORM" in
     if [ "$PLATFORM" = "ios-sim" ]; then
       SDK="iphonesimulator"
       PION_TARGET="ios_sim_arm64"
-      DEFAULT_OUT="$OUT_ROOT/libstillfail_ios_sim.a"
+      DEFAULT_OUT="$OUT_ROOT/libstillfail${LIB_TAG}_ios_sim.a"
     else
       SDK="iphoneos"
       PION_TARGET="ios_arm64"
-      DEFAULT_OUT="$OUT_ROOT/libstillfail_ios.a"
+      DEFAULT_OUT="$OUT_ROOT/libstillfail${LIB_TAG}_ios.a"
     fi
     OUT="${OUT_ARG:-$DEFAULT_OUT}"
     mkdir -p "$(dirname "$OUT")"
     SDK_PATH="$(xcrun --sdk "$SDK" --show-sdk-path)"
-    "$PIONC_BIN" build "$BUILD_MODE" \
+    "$PIONC_BIN" build $BUILD_MODE \
       --target "$PION_TARGET" \
       --sysroot "$SDK_PATH" \
       --emit-staticlib "$OUT" \
-      "$APP_DIR/packages/stillfail_host"
-    echo "Built pure-Pion $PLATFORM staticlib: $OUT (link with libstillfail_shell.a in Xcode app target)"
+      "$HOST_PKG"
+    echo "Built pure-Pion $PLATFORM staticlib: $OUT (link with ${CORE_LINK:-libstillfail_shell.a} in the Xcode app target)"
     ;;
 
   linux)
+    if [ "$STILLFAIL_CORE" = ts ]; then
+      build_ts_staticlib linux
+      exit 0
+    fi
     ARCH="$(uname -m)"
     case "$ARCH" in
       x86_64|amd64)  SHELL_TARGET="linux-x64" ;;
@@ -102,46 +141,68 @@ case "$PLATFORM" in
     mkdir -p "$(dirname "$OUT")"
     SHELL_DIR="$(resolve_shell_dir shell "$SHELL_TARGET")"
     LIBRARY_PATH="$SHELL_DIR${LIBRARY_PATH:+:$LIBRARY_PATH}" \
-      "$PIONC_BIN" build "$BUILD_MODE" "$APP_DIR/packages/stillfail_host" \
+      "$PIONC_BIN" build $BUILD_MODE "$HOST_PKG" \
       -l stillfail_shell \
       -o "$OUT"
     echo "Built pure-Pion Linux client: $OUT (run with LD_LIBRARY_PATH=$SHELL_DIR)"
     ;;
 
   windows)
-    OUT="${OUT_ARG:-$OUT_ROOT/libstillfail_win_x64.a}"
+    OUT="${OUT_ARG:-$OUT_ROOT/libstillfail${LIB_TAG}_win_x64.a}"
     mkdir -p "$(dirname "$OUT")"
-    "$PIONC_BIN" build "$BUILD_MODE" \
+    # invar's Windows host is MSVC-ABI C++ (WRL, WebView2): compile everything with clang for x86_64-pc-windows-msvc
+    # (MinGW gcc lacks those headers) after invar's packages/host/tools/fetch-webview2.sh.
+    CC="${CC:-clang}" CXX="${CXX:-clang++}" "$PIONC_BIN" build $BUILD_MODE \
       --target amd64_win \
       --emit-staticlib "$OUT" \
-      "$APP_DIR/packages/stillfail_host"
-    echo "Built pure-Pion Windows staticlib: $OUT (link with stillfail_shell.lib + WebView2LoaderStatic.lib)"
+      "$HOST_PKG"
+    echo "Built pure-Pion Windows staticlib: $OUT (link with ${CORE_LINK:-stillfail_shell.lib} + WebView2LoaderStatic.lib)"
     ;;
 
   android)
-    OUT="${OUT_ARG:-$OUT_ROOT/libstillfail_android_arm64.a}"
+    OUT="${OUT_ARG:-$OUT_ROOT/libstillfail${LIB_TAG}_android_arm64.a}"
     mkdir -p "$(dirname "$OUT")"
     SYSROOT_ARGS=""
     if [ -n "${ANDROID_NDK_SYSROOT:-}" ]; then
       SYSROOT_ARGS="--sysroot $ANDROID_NDK_SYSROOT"
     fi
     # shellcheck disable=SC2086
-    "$PIONC_BIN" build "$BUILD_MODE" \
+    # invar's android_host.c starts the app through `invar_main` (`Java_dev_invar_Native_start`).
+    "$PIONC_BIN" build $BUILD_MODE \
       --target android_arm64 \
+      --entry-symbol invar_main \
       $SYSROOT_ARGS \
       --emit-staticlib "$OUT" \
-      "$APP_DIR/packages/stillfail_host"
-    echo "Built pure-Pion Android arm64 staticlib: $OUT (link with libstillfail_shell.so in Android JNI build)"
+      "$HOST_PKG"
+    echo "Built pure-Pion Android arm64 staticlib: $OUT (link into the JNI library with libpionrt, ${CORE_LINK:-libstillfail_shell.so} and -Wl,-Bsymbolic: scripts/check-native-host.sh android)"
     ;;
 
   web)
-    OUT="${OUT_ARG:-$OUT_ROOT/stillfail.wasm}"
-    mkdir -p "$(dirname "$OUT")"
-    "$PIONC_BIN" build "$BUILD_MODE" \
+    # A directory the browser loads as it is (or still.fail's web serves as /mbui/, web/src/mbui/core.ts loading its
+    # host.js and app.js): Invar's browser host and runtime from the pinned invar checkout, this app's bridge and loader
+    # (pion/app/web), and packages/stillfail_web built to wasm32.
+    OUT="${OUT_ARG:-$OUT_ROOT/web}"
+    mkdir -p "$OUT"
+    "$PIONC_BIN" build $BUILD_MODE \
       --target wasm32 \
-      "$APP_DIR/packages/stillfail" \
-      -o "$OUT"
-    echo "Built pure-Pion WebAssembly module: $OUT (headless packages/stillfail wasm32 build; browser host & web core shell not yet wired)"
+      "$APP_DIR/packages/stillfail_web" \
+      -o "$OUT/stillfail_web.wasm"
+    if [ -z "${INVAR_WEB_DIR:-}" ]; then
+      INVAR_REV="$(awk '/^name = "host_web"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' "$APP_DIR/pion.lock")"
+      INVAR_WEB_DIR="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$INVAR_REV/web"
+    fi
+    for f in host.js pion_host_bridge.mjs pion_wasm_rt_web.mjs; do
+      if [ ! -f "$INVAR_WEB_DIR/$f" ]; then
+        echo "build-stillfail.sh: $INVAR_WEB_DIR/$f not found (set INVAR_WEB_DIR to the pinned invar checkout's web/)" >&2
+        exit 1
+      fi
+      cp -f "$INVAR_WEB_DIR/$f" "$OUT/$f"
+      chmod u+w "$OUT/$f"
+    done
+    for f in pion_mbcore_bridge.mjs stillfail_web.mjs app.js index.html; do
+      cp -f "$APP_DIR/web/$f" "$OUT/$f"
+    done
+    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + Invar host.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/app.js/index.html)"
     ;;
 
   *)

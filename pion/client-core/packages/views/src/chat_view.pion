@@ -6,6 +6,7 @@
 // and computes `unreadLine`, `hasMore`, `oldest` with 0 SQL writes on cold open.
 
 import "base_codec"
+import "i18n"
 import "sql"
 import "store"
 
@@ -47,8 +48,144 @@ fn sanitize_attachments(raw : base_codec::Json) -> Array[base_codec::Json] {
   out
 }
 
-/// Sort options so the recommended option appears last (matching `shapes/chat.ts MessageCard`).
-fn project_card_options(card : base_codec::Json) -> Option[Array[base_codec::Json]] {
+/// `o[k]` trimmed, when it is a string with more than spaces.
+fn trimmed_str(o : base_codec::Json, k : String) -> Option[String] {
+  match base_codec::json_get(o, k) {
+    Some(base_codec::Json::Str(s)) => {
+      let t = s.trim()
+      if t.length() > 0 {
+        Some(t)
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
+fn is_obj_at(o : base_codec::Json, k : String) -> Bool {
+  match base_codec::json_get(o, k) {
+    Some(base_codec::Json::Obj(_)) => true
+    _ => false
+  }
+}
+
+/// Which of the station's own approval cards `card` is (`decisions.ts` `systemCardKind`): an MCP server change, a
+/// station's retirement (its start or its hand-over), or moving all of a station; `None` for any other.
+fn system_card_kind(card : base_codec::Json) -> Option[String] {
+  if is_obj_at(card, "mcpServer") {
+    Some("mcpServer")
+  } else if is_obj_at(card, "retire") {
+    match base_codec::json_get(card, "retire") {
+      Some(r) =>
+      match j_str(r, "kind") {
+        "start" => Some("retire.start")
+        "hand_over" => Some("retire.handOver")
+        _ => Some("retire")
+      }
+      None => None
+    }
+  } else if is_obj_at(card, "move") {
+    Some("move")
+  } else {
+    None
+  }
+}
+
+/// Which option of a station approval card `opt` (the `index`th of `all`) is (`decisions.ts` `systemOptionId`): its id,
+/// or on a card from before ids (two closing options, one recommended) the recommended one confirming.
+fn system_option_id(
+  card : base_codec::Json,
+  opt : base_codec::Json,
+  index : Int,
+  all : Array[base_codec::Json],
+) -> Option[String] {
+  if system_card_kind(card) == None || j_str(opt, "action") != "close" {
+    return None
+  }
+  match trimmed_str(opt, "id") {
+    Some("confirm") => return Some("confirm")
+    Some("decline") => return Some("decline")
+    Some(_) => return None
+    None => ()
+  }
+  let mut closing = 0
+  let mut recommended = 0
+  let mut among = false
+  for i in 0..<all.length() {
+    let o = all[i]
+    match o {
+      base_codec::Json::Obj(_) => ()
+      _ => continue
+    }
+    if j_str(o, "action") == "close" && trimmed_str(o, "label") != None {
+      closing = closing + 1
+      if j_bool(o, "recommended") {
+        recommended = recommended + 1
+      }
+      if i == index {
+        among = true
+      }
+    }
+  }
+  if closing != 2 || recommended != 1 || !among {
+    return None
+  }
+  Some(if j_bool(opt, "recommended") { "confirm" } else { "decline" })
+}
+
+/// A station approval card's option in the viewer's language, `(label, detail)` (`decisions.ts`
+/// `localizeSystemOption`): the station posted it in its own.
+fn localize_system_option(
+  card : base_codec::Json,
+  opt : base_codec::Json,
+  index : Int,
+  all : Array[base_codec::Json],
+  lang : String,
+) -> Option[(String, String)] {
+  let id = match system_option_id(card, opt, index, all) {
+    Some(id) => id
+    None => return None
+  }
+  let kind = system_card_kind(card).unwrap_or("")
+  let keys = match (kind, id) {
+    ("mcpServer", "confirm") =>
+    Some(("station.mcp.card.confirm", "station.mcp.card.confirmDetail"))
+    ("mcpServer", _) =>
+    Some(("station.mcp.card.decline", "station.mcp.card.declineDetail"))
+    ("move", "confirm") =>
+    Some(("station.move.card.confirm", "station.move.card.confirmDetail"))
+    ("move", _) =>
+    Some(("station.move.card.decline", "station.move.card.declineDetail"))
+    ("retire.start", "confirm") =>
+    Some(
+      ("station.retire.card.start.confirm", "station.retire.card.start.confirmDetail"),
+    )
+    ("retire.start", _) =>
+    Some(("station.retire.card.start.decline", "station.retire.card.declineDetail"))
+    ("retire.handOver", "confirm") =>
+    Some(
+      (
+        "station.retire.card.handOver.confirm", "station.retire.card.handOver.confirmDetail",
+      ),
+    )
+    ("retire.handOver", _) =>
+    Some(("station.retire.card.handOver.decline", "station.retire.card.declineDetail"))
+    _ => None
+  }
+  match keys {
+    Some((label, detail)) => Some((i18n::tr(lang, label), i18n::tr(lang, detail)))
+    None => None
+  }
+}
+
+/// Sort options so the recommended option appears last (matching `shapes/chat.ts MessageCard`); a station approval
+/// card's options in the viewer's language (`decisions.ts` `optionsShown`). An option without a label is left out, and
+/// its words are trimmed.
+fn project_card_options(
+  card : base_codec::Json,
+  lang : String = "zh",
+) -> Option[Array[base_codec::Json]] {
   let raw_opts = j_arr(card, "options")
   if raw_opts.length() == 0 {
     return None
@@ -57,13 +194,23 @@ fn project_card_options(card : base_codec::Json) -> Option[Array[base_codec::Jso
   let recommended : Array[base_codec::Json] = []
   for i in 0..<raw_opts.length() {
     let o = raw_opts[i]
-    let of : Array[(String, base_codec::Json)] = [("label", base_codec::json_str(j_str(o, "label")))]
-    push_opt_str(of, "detail", j_opt_str(o, "detail"))
+    let own = match trimmed_str(o, "label") {
+      Some(l) => l
+      None => continue
+    }
+    let said = localize_system_option(card, o, i, raw_opts, lang)
+    let (label, detail) = match said {
+      Some((l, d)) => (trimmed_or(l, own), trimmed_or_opt(d, trimmed_str(o, "detail")))
+      None => (own, trimmed_str(o, "detail"))
+    }
+    let of : Array[(String, base_codec::Json)] = [("label", base_codec::json_str(label))]
+    push_opt_str(of, "detail", detail)
     let is_rec = j_bool(o, "recommended")
     if is_rec {
       of.push(("recommended", base_codec::json_bool(true)))
     }
-    let closes = j_bool(o, "closes") || j_str(o, "action") == "close"
+    // (`decisions.ts` `optionsShown`: only an agent-provided `action: "close"`, as `resolve_card_option` reads it)
+    let closes = j_str(o, "action") == "close"
     if closes {
       of.push(("closes", base_codec::json_bool(true)))
     }
@@ -80,22 +227,146 @@ fn project_card_options(card : base_codec::Json) -> Option[Array[base_codec::Jso
   Some(normal)
 }
 
-fn project_card(card : base_codec::Json) -> (base_codec::Json, Option[Array[base_codec::Json]]) {
+fn trimmed_or(s : String, or : String) -> String {
+  let t = s.trim()
+  if t.length() > 0 {
+    t
+  } else {
+    or
+  }
+}
+
+fn trimmed_or_opt(s : String, or : Option[String]) -> Option[String] {
+  let t = s.trim()
+  if t.length() > 0 {
+    Some(t)
+  } else {
+    or
+  }
+}
+
+/// An option of a card a viewer picked (`decisions.ts` `resolveOption`): the card's own label (what the station keeps
+/// and is sent on close), the words it was shown in (what a reply says), its id, and whether it closes the card.
+pub struct CardChoice {
+  pub label : String
+  pub shown_label : String
+  pub id : Option[String]
+  pub closes : Bool
+}
+
+/// The option of an options card (an entry's `card`) a viewer picked, named by the words it was shown in, the card's
+/// own label, or its id (`decisions.ts` `resolveOption`). The words shown win over another option's own label, then
+/// the id. `None` for a card of another type (or of none) or an option it does not have.
+pub fn resolve_card_option(
+  card_raw : base_codec::Json,
+  option : String,
+  lang : String = "zh",
+) -> Option[CardChoice] {
+  match base_codec::json_get(card_raw, "type") {
+    // (`decisions.ts` `kind`: a card that names no type is none of options; a row's `decision` is named one by
+    // `card_of_row`)
+    Some(base_codec::Json::Str("options")) => ()
+    _ => return None
+  }
+  let want = option.trim()
+  if want.length() == 0 {
+    return None
+  }
+  let all = j_arr(card_raw, "options")
+  let known : Array[CardChoice] = []
+  for i in 0..<all.length() {
+    let o = all[i]
+    let label = match trimmed_str(o, "label") {
+      Some(l) => l
+      None => continue
+    }
+    let id = match system_option_id(card_raw, o, i, all) {
+      Some(id) => Some(id)
+      None => trimmed_str(o, "id")
+    }
+    let shown = match localize_system_option(card_raw, o, i, all, lang) {
+      Some((l, _)) => trimmed_or(l, label)
+      None => label
+    }
+    known.push(CardChoice::{ label, shown_label: shown, id, closes: j_str(o, "action") == "close" })
+  }
+  for k in known {
+    if k.shown_label == want {
+      return Some(k)
+    }
+  }
+  for k in known {
+    if k.id == Some(want) {
+      return Some(k)
+    }
+  }
+  for k in known {
+    if k.label == want {
+      return Some(k)
+    }
+  }
+  None
+}
+
+/// The card a message carries (`decisions.ts` `ofMessage`): its `card` where that names its type, a password ask's
+/// (`type: "password"`), or on a message from before cards its top-level `options` as an options card; else none.
+fn message_card(m : base_codec::Json) -> Option[base_codec::Json] {
+  match base_codec::json_get(m, "card") {
+    Some(base_codec::Json::Obj(fs)) => {
+      match base_codec::json_get(base_codec::Json::Obj(fs), "type") {
+        Some(base_codec::Json::Str(_)) => return Some(base_codec::Json::Obj(fs))
+        _ => ()
+      }
+      match base_codec::json_get(base_codec::Json::Obj(fs), "password") {
+        Some(base_codec::Json::Obj(_)) => {
+          let out : Array[(String, base_codec::Json)] = [("type", base_codec::json_str("password"))]
+          for f in fs {
+            if f.0 != "type" {
+              out.push(f)
+            }
+          }
+          return Some(base_codec::json_obj(out))
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(m, "options") {
+    Some(base_codec::Json::Arr(opts)) if opts.length() > 0 =>
+    Some(base_codec::json_obj([("type", base_codec::json_str("options")), ("options", base_codec::Json::Arr(opts))]))
+    _ => None
+  }
+}
+
+/// A card as the clients show it (`decisions.ts` `cardShown`): its type (`""` where it names none), its options only
+/// on an options card, its placeholder only on a text card, its login and station only on a login card.
+fn project_card(
+  card : base_codec::Json,
+  lang : String = "zh",
+) -> (base_codec::Json, Option[Array[base_codec::Json]]) {
   let ctype = match j_opt_str(card, "type") {
     Some(t) => t
-    None => "options"
+    None => ""
   }
   let out : Array[(String, base_codec::Json)] = [("type", base_codec::json_str(ctype))]
   push_opt_str(out, "assignee", j_opt_str(card, "assignee"))
   push_opt_str(out, "assigneeText", j_opt_str(card, "assigneeText"))
-  push_opt_str(out, "placeholder", j_opt_str(card, "placeholder"))
-  push_opt_str(out, "login", j_opt_str(card, "login"))
-  push_opt_str(out, "station", j_opt_str(card, "station"))
   push_opt_str(out, "vault", j_opt_str(card, "vault"))
-  let opts = project_card_options(card)
+  let opts = if ctype == "options" {
+    Some(project_card_options(card, lang=lang).unwrap_or([]))
+  } else {
+    None
+  }
   match opts {
     Some(arr) => out.push(("options", base_codec::json_arr(arr)))
     None => ()
+  }
+  if ctype == "text" {
+    push_opt_str(out, "placeholder", trimmed_str(card, "placeholder"))
+  } else if ctype == "login" {
+    push_opt_str(out, "login", trimmed_str(card, "login"))
+    push_opt_str(out, "station", trimmed_str(card, "station"))
   }
   (base_codec::json_obj(out), opts)
 }
@@ -665,11 +936,11 @@ pub fn project_chat(
     push_opt_str(mf, "ending", j_opt_str(raw, "ending"))
 
     // Interactive decision card (`options` / `text` / `login`) + resolution state
-    match base_codec::json_get(raw, "card") {
+    match message_card(raw) {
       Some(card_raw) =>
       match card_raw {
         base_codec::Json::Obj(_) => {
-          let (card_json, opts_opt) = project_card(card_raw)
+          let (card_json, opts_opt) = project_card(card_raw, lang=lang)
           mf.push(("card", card_json))
           match opts_opt {
             Some(opts) => mf.push(("options", base_codec::json_arr(opts)))
@@ -689,7 +960,15 @@ pub fn project_chat(
                 ("resolved", base_codec::json_bool(true)),
                 ("answeredBy", base_codec::json_str(who)),
                 ("chosen", base_codec::json_str(chosen)),
-                ("text", base_codec::json_str(who + " 选了「" + chosen + "」")),
+                (
+                  "text",
+                  base_codec::json_str(
+                    i18n::tr(lang, "core-logic.decisions.chose", [
+                      ("name", who),
+                      ("label", chosen),
+                    ]),
+                  ),
+                ),
               ]
               mf.push(("decision", base_codec::json_obj(dec_fields)))
             }
@@ -772,10 +1051,10 @@ pub fn project_chat(
         let tj = parse_json_or_null(tr.json)
         match j_opt_str(tj, "title") {
           Some(t) => t
-          None => if lang == "en" { "New chat" } else { "新对话" }
+          None => i18n::tr(lang, "core-views.new_chat")
         }
       }
-      None => if lang == "en" { "New chat" } else { "新对话" }
+      None => i18n::tr(lang, "core-views.new_chat")
     }
   }
 
@@ -802,7 +1081,7 @@ pub fn project_chat(
   ]
   if !online {
     let sname = if station_name.length() > 0 { station_name } else { station }
-    let note = if lang == "en" { sname + " offline" } else { sname + " 离线" }
+    let note = i18n::tr(lang, "core-views.station.offline", [("name", sname)])
     out.push(("offlineNote", base_codec::json_str(note)))
   }
   match base_codec::json_get(chat_doc, "pinned") {
@@ -1025,7 +1304,7 @@ pub fn project_chat_by_params(
       }
       let title = match j_opt_str(chat_doc, "title") {
         Some(t) => t
-        None => if lang == "en" { "New chat" } else { "新对话" }
+        None => i18n::tr(lang, "core-views.new_chat")
       }
       let out : Array[(String, base_codec::Json)] = [
         ("archived", base_codec::json_bool(j_bool(chat_doc, "archived"))),

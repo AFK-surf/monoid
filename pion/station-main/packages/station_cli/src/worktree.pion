@@ -1,10 +1,5 @@
 import "station_common"
 
-// Lockless 2-generation immutable copy-on-write git worktree creation (`stillfail worktree add`).
-// Native Pion implementation in `station_cli` (primary Station engine): populates detached worktrees
-// by CoW-cloning a cached generation under `<common_git_dir>/cow/<oid>-<fp16>/` and running `git reset --hard -q`,
-// falling back transparently to native `git worktree` whenever any pre-flight safety gate does not pass.
-
 let WT_TMP_EXPIRE_MS : Int64 = 3600000L
 let WT_KEEP_GENERATIONS : Int = 2
 
@@ -66,7 +61,6 @@ fn wt_is_hex40(s : String) -> Bool {
   s.length() == 40 && wt_is_hex_lower_slice(s, 0, 40)
 }
 
-/// Matches `<40hex>-<16hex>` (57 chars).
 fn wt_is_gen_key(s : String) -> Bool {
   s.length() == 57 &&
   (s.code_unit_at(40) & 0xFF) == 45 &&
@@ -131,7 +125,6 @@ fn wt_resolve_path(sep : String, base : String, p : String) -> String {
   nodepath::join(sep, [base, p])
 }
 
-/// Normalize a POSIX-style relative path (replacing `\` with `/`) to detect `..` escapes.
 fn wt_posix_normalize(raw : String) -> String {
   let s = cli_replace_all(raw, "\\", "/")
   let is_abs = s.starts_with("/")
@@ -169,7 +162,6 @@ fn wt_posix_normalize(raw : String) -> String {
   }
 }
 
-/// Parses `[-C <repo>] [worktree] <rest...>` or `[worktree] [-C <repo>] <rest...>`.
 pub fn parse_worktree_args(
   argv : Array[String],
   caller_cwd : String,
@@ -180,7 +172,6 @@ pub fn parse_worktree_args(
   let mut i = 0
   let mut seen_worktree = false
 
-  // Consume optional leading `-C <repo>` / `-C<repo>` and at most one `worktree` token.
   while i < argv.length() {
     let a = argv[i]
     if a == "-C" && i + 1 < argv.length() {
@@ -266,7 +257,6 @@ pub fn parse_worktree_args(
         j = j + 1
         continue
       }
-      // Any other option (-f, --lock, --track, --orphan, etc.) falls back to native git.
       return ParsedWorktreeArgs::{ repo: repo, worktree_args: worktree_args, fast_path: None }
     }
     positionals.push(a)
@@ -285,7 +275,6 @@ pub fn parse_worktree_args(
     return ParsedWorktreeArgs::{ repo: repo, worktree_args: worktree_args, fast_path: None }
   }
 
-  // `git -C <repo> worktree add <rel_path>` resolves relative paths against `<repo>`, not `caller_cwd`.
   let abs_path = wt_resolve_path(sep, repo, positionals[0])
   let commitish = if explicit_commitish { positionals[1] } else { "HEAD" }
   ParsedWorktreeArgs::{
@@ -315,7 +304,6 @@ pub fn wt_extract_filter_drivers(content : Option[String]) -> Array[String] {
       idx = idx + 1
       continue
     }
-    // Skip the pattern token (quoted or unquoted).
     let mut rest = ""
     if line.starts_with("\"") {
       let mut k = 1
@@ -341,7 +329,6 @@ pub fn wt_extract_filter_drivers(content : Option[String]) -> Array[String] {
         k = k + 1
       }
     }
-    // Scan whitespace-separated attribute tokens for `filter=<driver>`.
     let mut p = 0
     let rn = rest.length()
     while p < rn {
@@ -551,8 +538,6 @@ fn wt_has_dotdot_segment(raw_path : String) -> Bool {
   false
 }
 
-/// Returns `Ok(None)` if no post-checkout hook exists, `Ok(Some(tree_path))` if a relative
-/// in-tree path must be checked against `ls-tree -r -z`, or `Err(())` to bypass CoW.
 fn wt_check_post_checkout_hook(
   ports : CliPorts,
   repo : String,
@@ -584,13 +569,10 @@ fn wt_check_post_checkout_hook(
           Ok(None)
         }
       }
-      // Relative hooksPath:
-      // 1) Check on disk relative to the new worktree root (catches ../hooks/post-checkout).
       let disk_hook = wt_resolve_path(ports.sep, abs_path, nodepath::join(ports.sep, [hp, "post-checkout"]))
       if wt_is_hook_executable(ports, disk_hook) {
         return Err(())
       }
-      // 2) Bypass conservatively if any `..` segment is present (avoids lexical collapse across symlinks).
       if wt_has_dotdot_segment(hp) {
         return Err(())
       }
@@ -598,7 +580,6 @@ fn wt_check_post_checkout_hook(
       if norm == ".." || norm.starts_with("../") {
         return Err(())
       }
-      // 3) Return in-tree path to check directly in `ls-tree -r -z` (including tracked symlink prefixes).
       let mut clean_rel = norm
       while clean_rel.starts_with("./") {
         clean_rel = station_ops::ops_slice_str(clean_rel, 2, clean_rel.length())
@@ -684,7 +665,6 @@ fn wt_run_preflight(
     return None
   }
 
-  // If absPath already exists and is non-empty (or not a directory), defer to native git error handling.
   match (ports.fs.lstat)(abs_path) {
     Ok(st) => {
       if !st.is_dir || st.is_link {
@@ -700,19 +680,16 @@ fn wt_run_preflight(
     Err(_) => ()
   }
 
-  // Check volume cloneability against nearest existing ancestor without mutating parent directories.
   let ancestor = wt_nearest_existing_ancestor(ports, abs_path)?
   if !same_vol(common_git_dir, ancestor) {
     return None
   }
 
-  // post-checkout hook gate.
   let in_tree_hook_path = match wt_check_post_checkout_hook(ports, repo, common_git_dir, abs_path) {
     Ok(p) => p
     Err(_) => return None
   }
 
-  // Check configured external filter drivers (`filter.<driver>.(clean|smudge|process)`).
   let filter_cfg_res = match wt_exec_git(ports, repo, ["config", "--get-regexp", "^filter\\..*\\.(clean|smudge|process)$"]) {
     Ok(r) => r
     Err(_) => return None
@@ -731,7 +708,6 @@ fn wt_run_preflight(
     Map::new()
   }
 
-  // Global/system/info attributes + submodule & in-tree hook / .gitattributes filter gate.
   let global_attr_path = match wt_git_var_path(ports, repo, "GIT_ATTR_GLOBAL") {
     Ok(p) => p
     Err(_) => return None
@@ -793,7 +769,6 @@ fn wt_run_preflight(
           if p_low == hp_low {
             return None
           }
-          // Tracked symlink (`120000`) on any prefix of `core.hooksPath` (e.g. `hooks -> scripts`).
           if record.starts_with("120000 ") && hp_low.starts_with(p_low + "/") {
             return None
           }
@@ -893,8 +868,6 @@ fn wt_parse_meta(meta_text : String) -> Option[(String, String)] {
   }
 }
 
-/// Shared validator for both readers (`wt_list_matching_generations`) and GC (`wt_cleanup_cow_dir`):
-/// requires `tree/` dir, `index` file, valid `meta.json`, and `wt_make_gen_key(oid, fp) == name`.
 fn wt_validate_generation(
   ports : CliPorts,
   cow_dir : String,
@@ -1088,11 +1061,9 @@ fn wt_strip_skip_worktree_bits(ports : CliPorts, abs_path : String, tmp_index : 
         if entry_len < 3 || (buf[start + 1].to_int() & 0xFF) != 0x20 {
           return false
         }
-        // Reject sparse directory entries (`index.sparse`) ending with '/'.
         if (buf[i - 1].to_int() & 0xFF) == 0x2F {
           return false
         }
-        // 'S' == 0x53: CE_SKIP_WORKTREE bit set.
         if (buf[start].to_int() & 0xFF) == 0x53 {
           let mut k = start + 2
           while k < i {
@@ -1187,7 +1158,6 @@ fn wt_promote_generation(
     }
   }
 
-  // Immutable `<commit_oid>-<fp16>` directory: never delete an existing target (zero reader race).
   let target = nodepath::join(ports.sep, [cow_dir, wt_make_gen_key(commit_oid, checkout_fingerprint)])
   match (ports.fs.rename)(tmp, target) {
     Ok(_) => true
@@ -1257,7 +1227,6 @@ fn wt_cleanup_cow_dir(ports : CliPorts, cow_dir : String, keep_prefer_key : Opti
     i = i + 1
   }
 
-  // Insertion sort newest-first (at most a handful of generations).
   let mut a = 1
   while a < gens.length() {
     let cur = gens[a]
@@ -1491,7 +1460,6 @@ fn wt_rollback_worktree_and_new_branch(
   true
 }
 
-/// Detailed CoW worktree execution returning metadata for unit tests and CLI dispatch.
 pub fn run_worktree_cow_detailed(
   argv : Array[String],
   env : Map[String, String],
@@ -1566,9 +1534,6 @@ pub fn run_worktree_cow_detailed(
     }
   }
 
-  // Pre-Step A normalization for `-B <name>`: if `refs/heads/<name>` does not exist yet,
-  // normalize Step A to `-b <name>` so a concurrent branch creator is never clobbered silently,
-  // and rollback knows this invocation created a brand-new branch.
   let mut new_branch_for_rollback : Option[String] = None
   let mut normalized_force_b = false
   let step_a_args : Array[String] = ["worktree", "add", "--no-checkout"]
@@ -1613,7 +1578,6 @@ pub fn run_worktree_cow_detailed(
     }
   }
 
-  // Step A: register worktree (detached or branch with native autoSetupMerge) without checkout.
   let add_res = match wt_exec_git(ports, parsed.repo, step_a_args) {
     Ok(r) => r
     Err(e) => return WorktreeCowOutcome::{
@@ -1665,8 +1629,6 @@ pub fn run_worktree_cow_detailed(
     _ => ()
   }
 
-  // Post-Step A TOCTOU verification for `-b`/`-B` and `Checkout`: confirm `HEAD` resolved to `pre.commit_oid`.
-  // Once Step A succeeds, NEVER delete the branch and re-run `worktree add`; materialize in-place!
   let mut actual_oid = pre.commit_oid
   match fp.mode {
     WorktreeAddMode::Detach => ()
@@ -1772,7 +1734,6 @@ pub fn run_worktree_cow_detailed(
     }
   }
 
-  // Step B: populate working tree and index from matched CoW generation.
   let mut hit_gen : Option[String] = None
   match selected_gen {
     Some(cand) => {
@@ -1812,7 +1773,6 @@ pub fn run_worktree_cow_detailed(
     None => ()
   }
 
-  // Step C: always finalize working tree and index against target commit (preserves symbolic HEAD for -b/-B).
   let reset_res = match wt_exec_git(ports, fp.abs_path, ["reset", "--hard", "-q", "--no-recurse-submodules", "HEAD"]) {
     Ok(r) => r
     Err(e) => {
@@ -1851,7 +1811,6 @@ pub fn run_worktree_cow_detailed(
     }
   }
 
-  // Step D: opportunistic lockless promotion (best-effort; never fails the command).
   let mut promoted = false
   let mut should_promote = candidates.length() == 0
   if !should_promote && !has_valid_exact {
@@ -1888,7 +1847,7 @@ pub fn run_worktree_cow_detailed(
   } else {
     None
   }
-  wt_cleanup_cow_dir(ports, cow_dir, keep_key)
+  wt_after_reset_hooks(ports, cow_dir, keep_key, pre.common_git_dir, fp.abs_path)
 
   WorktreeCowOutcome::{
     result: CliResult::{
@@ -1902,11 +1861,10 @@ pub fn run_worktree_cow_detailed(
   }
 }
 
-/// CLI entrypoint called from `dispatch_cli` (`stillfail [-C <repo>] worktree ...`).
 pub fn run_worktree_command(
   argv : Array[String],
   env : Map[String, String],
   ports : CliPorts,
 ) -> CliResult {
-  run_worktree_cow_detailed(argv, env, ports).result
+  wt_dispatch_worktree_command(argv, env, ports)
 }

@@ -96,7 +96,7 @@ Free for now. Agents use your own subscriptions or API keys.
 
 | Path | Contents |
 | --- | --- |
-| `station/` | Station daemon (agent runtimes, Slack/Feishu/Comma, jobs, files, screens, vault), native parts (`station/native/`), MoonBit reader (`station/mb/`), and Docker setup (`station/docker/`) |
+| `station/` | Station daemon (agent runtimes, Slack/Feishu/Comma, jobs, files, screens, vault), native parts (`station/native/`), Pion reader (`pion/station/`), and Docker setup (`station/docker/`) |
 | `client/` | Shared client core (`core-ts/`), Rust native shell (`shell/`), browser iroh (`iroh-wasm/`), and translations (`i18n/`) |
 | `apps/mbui/` | Cross-platform app (Android, iOS, macOS, Windows, Linux, web) built on `libs/ui` ([README](apps/mbui/README.md)) |
 | `apps/extension/` | Chrome and Edge extension to send browser pages, links, and selections to a chat ([README](apps/extension/README.md)) |

@@ -472,7 +472,7 @@ fn lists_band_node(
             Some(w) => @sfpages.station_updates_dialog(src, settings_core(src, w), w.id)
             None => ()
           }
-        }, offered=fn() { true })
+        })
       })
       // beside the system's bars, the search and the filter in their glass (rail_native.mbt: what each does there)
       line.show(at_once=true, @sf.native_on, fn(k) {

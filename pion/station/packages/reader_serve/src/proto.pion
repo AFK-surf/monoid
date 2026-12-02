@@ -12,32 +12,7 @@ import "sql_db"
 /// Whether a failed `tcp.accept` error means the listening socket is permanently gone
 /// (`station/mb/src/host/net.mbt:10`, `pion/station/packages/front/src/mesh.pion:147`).
 pub fn listener_gone_msg(msg : String) -> Bool {
-  let sb = msg.to_bytes()
-  proto_bytes_contains(sb, "no handle".to_bytes()) ||
-  proto_bytes_contains(sb, "not a listening socket".to_bytes())
-}
-
-fn proto_bytes_contains(hay : Bytes, needle : Bytes) -> Bool {
-  let n = needle.length()
-  if n == 0 {
-    return true
-  }
-  if n > hay.length() {
-    return false
-  }
-  for i in 0..<(hay.length() - n + 1) {
-    let mut ok = true
-    for j in 0..<n {
-      if hay[i + j] != needle[j] {
-        ok = false
-        break
-      }
-    }
-    if ok {
-      return true
-    }
-  }
-  false
+  msg.index_of("no handle") >= 0 || msg.index_of("not a listening socket") >= 0
 }
 
 /// Strict JSON parser matching MoonBit `@json.parse`: rejects unpaired UTF-16 surrogates
@@ -171,22 +146,8 @@ pub fn digits(s : String) -> Bool {
 
 /// Check if string matches `[+-]?[0-9]+`.
 pub fn signed_digits(s : String) -> Bool {
-  let b = s.to_bytes()
-  if b.length() == 0 {
-    return false
-  }
-  let c0 = b[0].to_int() & 0xFF
-  if c0 == 43 || c0 == 45 {
-    if b.length() <= 1 {
-      return false
-    }
-    for i in 1..<b.length() {
-      let c = b[i].to_int() & 0xFF
-      if c < 48 || c > 57 {
-        return false
-      }
-    }
-    true
+  if s.starts_with("+") || s.starts_with("-") {
+    digits(s.slice(1, s.length()))
   } else {
     digits(s)
   }
@@ -197,31 +158,17 @@ pub fn parse_double(s : String) -> Double {
   let b = s.to_bytes()
   let mut v = 0.0
   for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    v = v * 10.0 + (c - 48).to_double()
+    v = v * 10.0 + ((b[i].to_int() & 0xFF) - 48).to_double()
   }
   v
 }
 
 /// Parse `[+-]?digits` as Double (exact 1:1 with `serve.mbt:687`).
 pub fn signed_number(s : String) -> Double {
-  let b = s.to_bytes()
-  if b.length() == 0 {
-    return 0.0
-  }
-  let c0 = b[0].to_int() & 0xFF
-  if c0 == 45 {
-    let mut v = 0.0
-    for i in 1..<b.length() {
-      v = v * 10.0 + ((b[i].to_int() & 0xFF) - 48).to_double()
-    }
-    -v
-  } else if c0 == 43 {
-    let mut v = 0.0
-    for i in 1..<b.length() {
-      v = v * 10.0 + ((b[i].to_int() & 0xFF) - 48).to_double()
-    }
-    v
+  if s.starts_with("-") {
+    -parse_double(s.slice(1, s.length()))
+  } else if s.starts_with("+") {
+    parse_double(s.slice(1, s.length()))
   } else {
     parse_double(s)
   }
@@ -936,4 +883,39 @@ pub fn conn_key_of(conn : base_codec::Json) -> String {
 /// Format `{"error": m}` JSON string.
 pub fn error_json(m : String) -> String {
   sql_db::stringify_json(base_codec::json_obj([("error", base_codec::json_str(m))]))
+}
+
+/// Extract SSE `event:` from the opening header lines before `data:` (O(1), never scans the payload body).
+pub fn sse_event_name(frame : String) -> String {
+  let n = frame.length()
+  if n < 10 || frame.slice(n - 2, n) != "\n\n" { return "" }
+  let head = if n > 256 { frame.slice(0, 256) } else { frame }
+  let lines = head.split("\n")
+  for i in 0..<lines.length() {
+    let line = lines[i]
+    if line == "" || line.starts_with("data:") { return "" }
+    if line.starts_with("event: ") { return line.slice(7, line.length()) }
+  }
+  ""
+}
+
+/// Enqueue a relay piece, letting a full `overview` replace any un-sent `overview`/`overview-patch` at the tail.
+pub fn enqueue_relay_coalesce(queue : Array[Option[String]], head : Int, piece : Option[String]) -> Int {
+  match piece {
+    Some(text) if sse_event_name(text) == "overview" => {
+      let mut drop_n = 0
+      for i in head..<queue.length() { if queue[i] is Some(p) && (sse_event_name(p) == "overview" || sse_event_name(p) == "overview-patch") { drop_n = drop_n + 1 } }
+      if drop_n > 0 {
+        let kept : Array[Option[String]] = []
+        for i in head..<queue.length() { if !(queue[i] is Some(p) && (sse_event_name(p) == "overview" || sse_event_name(p) == "overview-patch")) { kept.push(queue[i]) } }
+        queue.clear()
+        for i in 0..<kept.length() { queue.push(kept[i]) }
+        queue.push(piece)
+        return 0
+      }
+    }
+    _ => ()
+  }
+  queue.push(piece)
+  head
 }

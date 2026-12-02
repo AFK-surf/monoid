@@ -11,19 +11,36 @@ pub struct Proxy {
   ca : station_vault::CertKeyPair
   auth : String
   pub password : String
+  placeholder : String
+  test_upstream_port : Int
 }
 
 pub fn Proxy::open(grant : RunGrant, now_ms : Int64) -> Result[Proxy, String] {
+  Proxy::open_with(grant, station_vault::placeholder(grant.id), 0, now_ms)
+}
+
+pub fn Proxy::open_with(grant : RunGrant, placeholder : String, test_upstream_port : Int, now_ms : Int64) -> Result[Proxy, String] {
   if grant.mode != "proxy" || grant.hosts.length() == 0 { return Err("proxy grant required") }
   let ca = station_vault::make_ca(now_ms, "still.fail station vault", entropy(32)?, entropy(16)?)?
   let pass = base_codec::base64url_encode(entropy(24)?)
   let auth = "Basic " + base_codec::base64_encode(("run:" + pass).to_bytes())
-  Ok(Proxy::{ grant: grant, ca: ca, password: pass, auth: auth })
+  Ok(Proxy::{ grant: grant, ca: ca, password: pass, auth: auth, placeholder: placeholder, test_upstream_port: test_upstream_port })
 }
 
 pub fn Proxy::ca_pem(self : Proxy) -> String { self.ca.cert_pem() }
 pub fn RunGrant::scrubber(self : RunGrant) -> station_vault::Scrubber {
-  station_vault::Scrubber::new([self.secret])
+  let hidden = [self.secret]
+  if self.mode == "file" {
+    match base_codec::base64_decode(self.secret) {
+      Some(b) => {
+        let raw = b.to_string()
+        let n = if raw.ends_with("\r\n") { 2 } else if raw.ends_with("\n") { 1 } else { 0 }
+        hidden.push(raw.slice(0,raw.length()-n))
+      }
+      None => ()
+    }
+  }
+  station_vault::Scrubber::new(hidden)
 }
 
 fn equal_auth(a : String, b : String) -> Bool {
@@ -48,7 +65,13 @@ fn Proxy::serve(self : Proxy, w : World, c : Connection, trust_file : String, ac
     Ok(pair) => pair
     Err(_) => return http_error(c, w, "400 Bad Request")
   }
-  let url = "http://" + host + ":" + port.to_string() + "/"
+  let allowed = station_vault::host_allowed(host, self.grant.hosts.to_array())
+  let plain_test_up = allowed && self.test_upstream_port > 0
+  let url = if plain_test_up {
+    "http://127.0.0.1:" + self.test_upstream_port.to_string() + "/"
+  } else {
+    "http://" + host + ":" + port.to_string() + "/"
+  }
   let wake = host_runtime::subscribe(c.stop)
   if wake < 0 { return Err("cannot subscribe to cancellation") }
   let dial = vault_dial(url.as_cstr(), wake, remaining(c.end_us))
@@ -57,7 +80,7 @@ fn Proxy::serve(self : Proxy, w : World, c : Connection, trust_file : String, ac
   let upstream = vault_dial_fd(dial)
   let result : Result[Unit, String] = if upstream < 0 {
     http_error(c, w, "502 Bad Gateway")
-  } else if !station_vault::host_allowed(host, self.grant.hosts) {
+  } else if !allowed {
     match c.write(w, "HTTP/1.1 200 Connection Established\r\n\r\n") {
       Ok(_) => host_runtime::io_copy_duplex(w, c.stop, host_runtime::Stream::new(c.fd), host_runtime::Stream::new(upstream), remaining(c.end_us))
       Err(e) => Err(e)
@@ -66,7 +89,7 @@ fn Proxy::serve(self : Proxy, w : World, c : Connection, trust_file : String, ac
     match Connection::open(w, upstream, c.stop, c.end_us) {
       Err(e) => Err(e)
       Ok(up) => {
-        let r = self.forward(w, c, up, host, port, trust_file, active)
+        let r = self.forward(w, c, up, host, port, trust_file, active, plain_test_up)
         up.close(w)
         r
       }
@@ -76,17 +99,19 @@ fn Proxy::serve(self : Proxy, w : World, c : Connection, trust_file : String, ac
   result
 }
 
-fn Proxy::forward(self : Proxy, w : World, c : Connection, up : Connection, host : String, port : Int, trust_file : String, active : () -> Bool) -> Result[Unit, String] {
-  let server_name = if host.starts_with("[") { host.slice(1, host.length()-1) } else { host }
-  let tls = vault_tls_client(up.fd, server_name.as_cstr(), trust_file.as_cstr())
-  if !up.handshake(w, tls).is_ok() { return http_error(c, w, "502 Bad Gateway") }
+fn Proxy::forward(self : Proxy, w : World, c : Connection, up : Connection, host : String, port : Int, trust_file : String, active : () -> Bool, plain_test_up : Bool) -> Result[Unit, String] {
+  if !plain_test_up {
+    let server_name = if host.starts_with("[") { host.slice(1, host.length()-1) } else { host }
+    let tls = vault_tls_client(up.fd, server_name.as_cstr(), trust_file.as_cstr())
+    if !up.handshake(w, tls).is_ok() { return http_error(c, w, "502 Bad Gateway") }
+  }
   let leaf = station_vault::make_leaf(self.ca, host, clock_now_ms(w), entropy(32)?, entropy(16)?)?
   c.write(w, "HTTP/1.1 200 Connection Established\r\n\r\n")?
   c.handshake(w, vault_tls_server(c.fd, leaf.cert_pem().as_cstr(), leaf.key_pem().as_cstr()))?
   let req = c.head(w, false)?
   if !active() { return http_error(c, w, "403 Forbidden") }
   let run = station_vault::ProxyRun::{
-    token: self.password, grant_id: self.grant.id, hosts: self.grant.hosts, mode: station_vault::DeliveryMode::Proxy, placeholder: station_vault::placeholder(self.grant.id), value: self.grant.secret, expires_sec: self.grant.until, revoked: false, uses: 0
+    token: self.password, grant_id: self.grant.id, hosts: self.grant.hosts.to_array(), mode: station_vault::DeliveryMode::Proxy, placeholder: self.placeholder, value: self.grant.secret, expires_sec: self.grant.until, revoked: false, uses: 0
   }
   // Forward only this request. Extra bytes after the declared body never
   // become a second request on the authenticated upstream socket.
@@ -105,14 +130,19 @@ fn Proxy::forward(self : Proxy, w : World, c : Connection, up : Connection, host
     } else { headers.push(header) }
   }
   let head = station_vault::ParsedHttpRequest::{
-    method_name: req.method_name, target: req.target, version: req.version, headers: headers, head_bytes_len: req.head_bytes_len, tail: Bytes::new(0)
+    method_name: req.method_name, target: req.target, version: if plain_test_up { "HTTP/1.0" } else { req.version }, headers: headers, head_bytes_len: req.head_bytes_len, tail: Bytes::new(0)
   }
   let (bytes, _) = match station_vault::rewrite_mitm_request(head, host, port, run) {
     Ok(x) => x
     Err(_) => return http_error(c, w, "400 Bad Request")
   }
   if !active() { return http_error(c, w, "403 Forbidden") }
-  up.write(w, bytes.to_string())?
+  let head_wire = if plain_test_up {
+    let raw = bytes.to_string()
+    let nl = raw.index_of("\r\n")
+    if nl > 0 { raw.slice(0, nl).replace(" HTTP/1.1", " HTTP/1.0") + raw.slice(nl, raw.length()) } else { raw }
+  } else { bytes.to_string() }
+  up.write(w, head_wire)?
   if expects { c.write(w, "HTTP/1.1 100 Continue\r\n\r\n")? }
   if chunked { copy_chunks(w, c, up, req.tail)? } else {
     up.write(w, req.tail.to_string())?

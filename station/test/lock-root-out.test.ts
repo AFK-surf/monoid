@@ -1,5 +1,5 @@
 // After a move the root's person is a member like any other (the lead's, 2026-11-14): that they are in the list, bound
-// by the root's log, is an implicit admit (`~root`, rules/src/lock/roster.mbt), which an owner's removal of them takes
+// by the root's log, is an implicit admit (`~root`), which an owner's removal of them takes
 // out where its `cancels` names the root's genesis hash; then an owner admits them again by a log begun anew, as any
 // member whose every device was lost. The root's log stays what the workspace is rooted in: what its pair says counts
 // as an owner's. Each case on the station's own code (`Cloud.locked`, the rules' `state4_moved`), alice the root's
@@ -257,12 +257,12 @@ test("the root's person's own logs, as a station tells them: both while `~root` 
   assert.equal(c.locked()?.waiting, undefined, "the state not waiting for it");
 });
 
-// The MoonBit program answers a device's reads, its event stream and its marks itself (mesh/served.ts): what it refuses
+// The reader answers a device's reads, its event stream and its marks itself (mesh/served.ts): what it refuses
 // a core too old for is told it of each connection with its member (serve.ts `admission`'s `told`), by the rule
 // `movedTooOld` goes by (`movedFloor`), and told again as the state in force changes with the connection open. Until
 // 2026-11-15 it was told only whether the chain moved: a core under ROOT_OUT_FROM_BUILD where the root's person was out
 // was told to update by Node's routes and answered by the program's (round 24 of apps/mbui/e2e/locks-moved.ts).
-test("the MoonBit program is told the floor of a connection's workspace: MOVED_FROM_BUILD where its chain moved, ROOT_OUT_FROM_BUILD once the root's person is out of `~root`, told again as she goes out with the connection open", async (t) => {
+test("the reader is told the floor of a connection's workspace: MOVED_FROM_BUILD where its chain moved, ROOT_OUT_FROM_BUILD once the root's person is out of `~root`, told again as she goes out with the connection open", async (t) => {
   const key = new GrantKey("k");
   const { w, c } = setUp([key.jwk]);
   // (no timer of the station's fires here: the credential's expiry, the debounces of its own writes)

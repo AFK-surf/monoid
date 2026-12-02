@@ -1,6 +1,8 @@
-// Apple (macOS + iOS) environment, data-directory, and iOS ASWebAuthenticationSession
-// hooks for pure-Pion `stillfail_host` (mirrors `apps/mbui/src/sfcore/apple_engine.m`
-// + `apps/mbui/src/host/apple_auth.m`, zero Hermes / zero MoonBit).
+// Apple (macOS + iOS) environment, data-directory, iOS `MBUIEnvironment` / App Store receipt
+// detection, and iOS `ASWebAuthenticationSession` hooks for pure-Pion `stillfail_host` (the local
+// station is `stillfail_station_apple.m`, crash/hang/preference reporting `stillfail_reports_apple.m`)
+// (mirrors `apps/mbui/src/sfcore/apple_engine.m` + `apps/mbui/src/stillfail/core_engine.m`,
+// zero Hermes / zero MoonBit).
 #import <AuthenticationServices/AuthenticationServices.h>
 #import <Foundation/Foundation.h>
 #include <TargetConditionals.h>
@@ -16,6 +18,7 @@
 #import <SystemConfiguration/SystemConfiguration.h>
 #endif
 
+#include "apple_product.h"
 #include "pion_core_bridge.h"
 
 const char *stillfail_host_apple_data_dir(void) {
@@ -31,11 +34,21 @@ const char *stillfail_host_apple_data_dir(void) {
           URLsForDirectory:NSApplicationSupportDirectory
                  inDomains:NSUserDomainMask]
                            .firstObject;
+#ifdef STILLFAIL_CORE_TS
+      // `client/core-ts`'s own place, as `apps/mbui/src/sfcore/apple_engine.m` `core_data_dir` gives it: still.fail's
+      // desktop app built as itself (Electron's ids) keeps its data where Electron kept it (its core reads Electron's
+      // sealed keys itself, `apple_core.mm`), any other app under its bundle id.
+      NSString *app = NSBundle.mainBundle.bundleIdentifier ?: @"mbui";
+      NSString *electron = @{@"fail.still.desktop" : @"still.fail", @"fail.still.desktop.beta" : @"youdid.wtf"}[app];
+      path = [[support.path stringByAppendingPathComponent:electron ?: app]
+          stringByAppendingPathComponent:@"core"];
+#else
       // Keep pure-Pion data directory separate from Electron's `still.fail`/`youdid.wtf`
       // until `pion/client-core` implements `electron_sealed` key migration.
       NSString *app = NSBundle.mainBundle.bundleIdentifier ?: @"stillfail-pion";
       path = [[support.path stringByAppendingPathComponent:app]
           stringByAppendingPathComponent:@"core"];
+#endif
     }
     [NSFileManager.defaultManager createDirectoryAtPath:path
                             withIntermediateDirectories:YES
@@ -53,6 +66,7 @@ void stillfail_host_apple_init_env(void) {
       setenv("MBUI_LOCALE", lang.UTF8String, 0);
     }
 #if TARGET_OS_IPHONE
+    sf_product_environment(NSBundle.mainBundle.infoDictionary[@"MBUIEnvironment"]);
     const char *sim = getenv("SIMULATOR_MODEL_IDENTIFIER");
     struct utsname u;
     if (sim != NULL) {
@@ -60,6 +74,15 @@ void stillfail_host_apple_init_env(void) {
     } else if (uname(&u) == 0) {
       setenv("MBUI_DEVICE_MODEL", u.machine, 0);
     }
+#if !TARGET_OS_SIMULATOR
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    NSURL *receipt = NSBundle.mainBundle.appStoreReceiptURL;
+#pragma clang diagnostic pop
+    if (receipt && ![receipt.lastPathComponent isEqualToString:@"sandboxReceipt"]) {
+      setenv("MBUI_STORE", "appstore", 0);
+    }
+#endif
 #else
     CFStringRef name = SCDynamicStoreCopyComputerName(NULL, NULL);
     if (name != NULL) {

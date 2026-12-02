@@ -47,7 +47,8 @@ pub fn PersonalLockSources::empty() -> PersonalLockSources {
 struct FoldedPerson {
   genesis : String
   head : String
-  at : Int64
+  non_removal_at : Int64
+  genesis_at : Int64
   chain : Array[form::Json]
   devices : Array[lock::PersonDevice]
 }
@@ -78,18 +79,41 @@ fn fold_one_person(
     Ok(v) => v
     Err(_) => return None
   }
-  let last_at : Int64 = if chain.length() > 0 {
-    match form::json_field(Some(chain[chain.length() - 1]), "at") {
+  let genesis_at : Int64 = if chain.length() > 0 {
+    match form::json_field(Some(chain[0]), "at") {
       Some(form::Json::Num(n)) => n.to_int64()
       _ => 0.to_int64()
     }
   } else {
     0.to_int64()
   }
+  // Track the newest non-`device.remove` entry timestamp so a late revocation pushed onto a retired root cannot
+  // outrank a newer replacement root in the no-vault/no-box fallback.
+  let mut non_removal_at : Int64 = genesis_at
+  let mut ei = 0
+  while ei < chain.length() {
+    let is_remove = match form::json_field(Some(chain[ei]), "kind") {
+      Some(form::Json::Str("device.remove")) => true
+      _ => false
+    }
+    if !is_remove {
+      match form::json_field(Some(chain[ei]), "at") {
+        Some(form::Json::Num(n)) => {
+          let t = n.to_int64()
+          if t > non_removal_at {
+            non_removal_at = t
+          }
+        }
+        _ => ()
+      }
+    }
+    ei = ei + 1
+  }
   Some(FoldedPerson::{
     genesis: genesis,
     head: p.head,
-    at: last_at,
+    non_removal_at: non_removal_at,
+    genesis_at: genesis_at,
     chain: chain,
     devices: p.devices.values(),
   })
@@ -262,12 +286,16 @@ fn choose_person_log(
     }
     ci = ci + 1
   }
-  // 3. Else pick the newest log (`at` ascending, take last).
+  // 3. Else pick the newest log by `(non_removal_at, genesis_at, genesis)` descending.
   let mut best = logs[0]
   let mut k = 1
   while k < logs.length() {
-    if logs[k].at >= best.at {
-      best = logs[k]
+    let cur = logs[k]
+    let better = cur.non_removal_at > best.non_removal_at ||
+    (cur.non_removal_at == best.non_removal_at && cur.genesis_at > best.genesis_at) ||
+    (cur.non_removal_at == best.non_removal_at && cur.genesis_at == best.genesis_at && cur.genesis >= best.genesis)
+    if better {
+      best = cur
     }
     k = k + 1
   }

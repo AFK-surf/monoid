@@ -160,6 +160,7 @@ export function refusalOf(cloud: Cloud, hello: any, device: string, e: unknown, 
     }
     const out = sub === null ? null : toldOut(cloud, ws, device, hello);
     const left = sub === null ? null : leftOf(cloud, ws, device, hello, sub);
+    if (left?.first && hello?.admitCheck !== true) return { error: "Update the app on this device to request approval for its first trusted app.", code: "lock_station", why: "update" };
     return { error: e.message, code: e.code, lock: lockHead(cloud, ws), ...person, ...(tail.length > 0 ? { entries: tail } : {}), ...(out !== null ? { out } : {}), ...(left !== null ? { left } : {}) };
   }
   const left = leftOutFor(cloud, hello, device, accepted);
@@ -173,8 +174,9 @@ const APPROVERS_MOST = 16;
 /// What a device refused where `ws`'s chain moved is told when the state in force there does not name it (2026-11-14:
 /// such a device was given no logs and read the workspace as waiting for good, nobody to ask): that it is left out, and
 /// whom to ask, the base ids of the app devices that may let it in, `APPROVERS_MOST` at most: its person's own where
-/// the list names them (on the log that binds them: only those put a device of theirs on it), else the owners' and
-/// admins' (they say someone's first device's `member`). Nothing else of the list: a hint the device does not trust,
+/// the list binds them to a person log or names an app device of theirs (only their own devices add to that log or
+/// carry them into one), else the owners' and admins' (they admit a newcomer or a carried unbound member who has no
+/// app device yet). Nothing else of the list: a hint the device does not trust,
 /// dialling them as before a move, the device dialled checking everything itself (client/core-ts/src/views/pair.ts),
 /// so a station that names others only sends it where nobody lets it in. None while the station waits for the root's
 /// log or its `open` (it names nobody, so it cannot tell who is left out), while it is off (nobody is refused for it),
@@ -183,7 +185,7 @@ const APPROVERS_MOST = 16;
 /// none is told to install one rather than ask owners who cannot approve it (client/core-ts/src/views/lock.ts
 /// `needsAppIn`; the owner, 2026-11-13: 「开了安全模式那就需要 app」). It says nothing of the list beyond the asking
 /// device's own person (whom `approvers` names already where they have one); a core from before reads `approvers` alone.
-function leftOf(cloud: Cloud, ws: string | null, device: string, hello: any, sub: string): { approvers: string[]; apps: boolean } | null {
+function leftOf(cloud: Cloud, ws: string | null, device: string, hello: any, sub: string): { approvers: string[]; apps: boolean; first: boolean; v: number } | null {
   if (cloud.chain(ws)?.state?.moved === undefined) return null;
   const locked = cloud.locked(ws);
   if (locked === null || locked.waiting === true || locked.state === null) return null;
@@ -191,13 +193,30 @@ function leftOf(cloud: Cloud, ws: string | null, device: string, hello: any, sub
   const proof = lockProof(hello?.lock);
   const ids = [device, ...(proof && endpointProof(ws ?? cloud.home() ?? "", proof.base, device, proof.proof) ? [proof.base] : [])];
   if (ids.some((id) => s.devices.has(id))) return null;
-  const named = s.members.has(sub);
-  const approvers = [...s.devices.values()]
-    .filter((d) => d.kind === "app" && (named ? d.sub === sub : ["owner", "admin"].includes(s.members.get(d.sub)?.role ?? "")))
-    .map((d) => d.id)
-    .slice(0, APPROVERS_MOST);
   const apps = [...s.devices.values()].some((d) => d.kind === "app" && d.sub === sub);
-  return { approvers, apps };
+  const ownOnly = s.members.has(sub) && (s.persons.has(sub) || apps);
+  let approvers: string[];
+  if (ownOnly) {
+    approvers = [...s.devices.values()].filter((d) => d.kind === "app" && d.sub === sub).map((d) => d.id).slice(0, APPROVERS_MOST);
+  } else {
+    const needOwner = s.members.get(sub)?.role === "owner";
+    const owners: string[] = [];
+    const admins: string[] = [];
+    for (const d of s.devices.values()) {
+      if (d.kind !== "app") continue;
+      const role = s.members.get(d.sub)?.role;
+      if (role === "owner") owners.push(d.id);
+      else if (!needOwner && role === "admin") admins.push(d.id);
+    }
+    if (needOwner) {
+      approvers = owners.slice(0, APPROVERS_MOST);
+    } else {
+      const adminReserve = Math.min(admins.length, Math.floor(APPROVERS_MOST / 2));
+      const ownerSlots = Math.min(owners.length, APPROVERS_MOST - adminReserve);
+      approvers = [...owners.slice(0, ownerSlots), ...admins.slice(0, APPROVERS_MOST - ownerSlots)];
+    }
+  }
+  return { approvers, apps, first: s.members.has(sub) && !ownOnly, v: 2 };
 }
 
 /// How much of what took a device out a refusal tells at most.
@@ -324,7 +343,7 @@ export function movedTooOld(cloud: Cloud, viewer: Admitted["viewer"], build: num
 /// The build under which a core of a release is too old in `workspace` here (`movedTooOld`'s rule), the highest that
 /// applies: MOVED_FROM_BUILD where its chain moved, ROOT_OUT_FROM_BUILD where the state in force has the root's person
 /// out of `~root`, LOGS_ANY_FROM_BUILD where that state is made of more than LOGS_BEFORE logs; null where the chain did
-/// not move. Told the MoonBit program of each connection with its member (served.ts), which refuses its
+/// not move. Told the reader of each connection with its member (served.ts), which refuses its
 /// requests by it as Node's routes are refused by `movedTooOld`.
 export function movedFloor(cloud: Cloud, workspace: string): number | null {
   const ws = joinedOf(cloud, workspace);
@@ -397,7 +416,9 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
     // (`heads`: the logs and bodies a device is given read by their heads first, GET /lock/heads, and only those it
     // lacks asked, POST /lock/given: a core hands over a chain binding more than LOGS_BEFORE logs only once each station
     // it names says it, as those of before keep no more)
-    return [200, { head: lockHead(cloud, ws), entries: cloud.lockAfter(from, ws), ...atHash, takes: ["person"], serves: ["person", "devices", "device-keys", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads"], builds: deviceBuildsOf(cloud).of(lockDeviceIds(cloud, ws)) }];
+    const head = lockHead(cloud, ws);
+    const reset = head === null ? cloud.lockReset(ws) : null;
+    return [200, { head, entries: cloud.lockAfter(from, ws), ...atHash, ...(reset !== null ? { reset } : {}), takes: ["person"], serves: ["person", "devices", "device-keys", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads"], builds: deviceBuildsOf(cloud).of(lockDeviceIds(cloud, ws)) }];
   }
   if (method !== "POST") return [405, { error: "GET or POST" }];
   let entries: (Entry | null)[];
@@ -833,7 +854,7 @@ export type Members = {
   tailnet?: () => string[];
   /// Told each time a member's device has connected (parts.ts `memberConnected`).
   connected?: () => void;
-  /// The MoonBit program that answers some requests itself (served.ts): told who each connection's member is.
+  /// The reader that answers some requests itself (served.ts): told who each connection's member is.
   served?: Served;
 };
 
@@ -1217,7 +1238,7 @@ async function handledOf(m: Members, method: string, path: string, head: any, bo
   return { handled, headers, rest };
 }
 
-/// A request the MoonBit program gave back (served.ts `fallback`), answered as one on a stream is once its body is in:
+/// A request the reader gave back (served.ts `fallback`), answered as one on a stream is once its body is in:
 /// its body as it comes where it comes so (GET /events), not compressed.
 export async function answerGiven(m: Members, viewer: Admitted["viewer"], head: any, body: Buffer, signal?: AbortSignal): Promise<Answer> {
   const method: string = typeof head?.method === "string" ? head.method.toUpperCase() : "GET";
@@ -1225,7 +1246,7 @@ export async function answerGiven(m: Members, viewer: Admitted["viewer"], head: 
   return (await handledOf(m, method, path, head, body, viewer, signal)).handled;
 }
 
-/// A request the MoonBit program gave back (served.ts `fallback`), answered as one on a stream is once its body is in.
+/// A request the reader gave back (served.ts `fallback`), answered as one on a stream is once its body is in.
 export async function handledGiven(m: Members, viewer: Admitted["viewer"], head: any, body: Buffer): Promise<{ status: number; headers: Record<string, string>; body: Buffer }> {
   const handled = await answerGiven(m, viewer, head, body);
   const parts: Buffer[] = [];

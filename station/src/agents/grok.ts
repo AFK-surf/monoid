@@ -39,7 +39,7 @@ export const USAGE = "stillfail-usage.jsonl";
 export const grokEffort = (effort: string | undefined) => (effort && ["low", "medium", "high", "xhigh", "max"].includes(effort) ? effort : undefined);
 
 /// What failed a turn, from what Grok Build said of it (SuperGrok's sign-in is a subscription's). What the program reads
-/// a process by does this (mb/src/acp `classify`); this is what it is held to.
+/// a process by does this (stillfail-pion `classify`); this is what it is held to.
 export const classifyFailure = (text: string): FailureReason => failureOf(text, { auth: ["access token", "subscription"] });
 
 /// A turn's usage as the station keeps it beside the transcript (counted by usage/counter.ts): its input less what was
@@ -141,7 +141,7 @@ export class GrokDriver extends AcpDriver<GrokSession> {
 }
 
 /// A session: its subagents' steps (a session of its own each in the process, said spawned and finished in Grok Build's
-/// own notifications) are the program's to read, under the call that spawned them (mb/src/acp `under_parent`).
+/// own notifications) are the program's to read, under the call that spawned them (stillfail-pion `under_parent`).
 export class GrokSession extends AcpSession {
   /// The profile's home (its sessions are in grokHome of it).
   private readonly home: string;

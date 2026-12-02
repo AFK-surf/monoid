@@ -257,6 +257,8 @@ test("Gate #3: ops.ts request(name, params) 1:1 parity (target, method, path, bo
     // decision.*
     ["decision.dismiss", { station: "ws-1/st-1", thread: 12, seq: 5 }],
     ["decision.close", { station: "ws-1/st-1", thread: 12, seq: 5, option: "不需要部署" }],
+    ["decision.close", { station: "ws-1/st-1", thread: 12, seq: 5, option: "Approve and apply", optionId: "confirm" }],
+    ["decision.close", { station: "ws-1/st-1", thread: 12, seq: 5, option: "Approve and apply", optionId: "" }],
     // job.*
     ["job.get", { station: "ws-1/st-1", id: "job/1" }],
     ["job.log", { station: "ws-1/st-1", id: "job/1", lines: 200 }],
@@ -741,7 +743,7 @@ test("Gate #5b: chat-shared viewer-mark preservation, chat-shared-removed archiv
   acct.close();
 });
 
-test("Gate #7b: dual-station (ws-1/st-a vs ws-1/st-b, both thread=1) isolation + decision.answer quotes:[{ts}] + chat.send full payload", async () => {
+test("Gate #7b: dual-station (ws-1/st-a vs ws-1/st-b, both thread=1) isolation + decision.answer quoting the row card + chat.send full payload", async () => {
   const stA = "ws-1/st-a";
   const stB = "ws-1/st-b";
   const time = new TestTime();
@@ -752,8 +754,12 @@ test("Gate #7b: dual-station (ws-1/st-a vs ws-1/st-b, both thread=1) isolation +
     acct.setThreads(st, [{ id: 1, surface: "chat", last: 5, read: 1, unread: 4, createdAt: 100, sessions: [{ session: "s-1" }] }], 1000);
   }
   acct.putLog("entry", stB, "1", [
-    [2, { n: 2, thread: 1, ts: "1795450000.123000", kind: "message", authorKind: "agent", author: "bot", text: "Pick one", card: { type: "options", options: [{ label: "Ship it" }] } }],
+    [2, { n: 2, thread: 1, ts: "1795450000.123000", kind: "message", authorKind: "agent", author: "bot", text: "Pick one", card: { type: "options", options: [{ label: "Ship it" }, { label: "No deploy", action: "close" }] } }],
   ]);
+  // (the card is answered as st-b's chat row asks it, views/calls.ts `#pendingCard`; st-a's row asks nothing)
+  const card = { type: "options", options: [{ label: "Ship it" }, { label: "No deploy", action: "close" }] };
+  acct.setChats(stB, false, [{ id: "c-b", session: "c-b", thread: 1, card: { seq: 2, card, message: { seq: 2, ts: "1795450000.123000", text: "Pick one", authorName: "bot" } } }], 1000);
+  acct.setChats(stA, false, [{ id: "c-a", session: "c-a", thread: 1 }], 1000);
   acct.commitNow();
 
   const res = await rpc.call(
@@ -818,11 +824,11 @@ test("Gate #7b: dual-station (ws-1/st-a vs ws-1/st-b, both thread=1) isolation +
   assert.deepEqual(readA[0], [1, 4], "st-a thread read cursor MUST remain untouched");
   assert.deepEqual(readB[0], [5, 0], "st-b thread read cursor MUST be updated to (5, 0)");
 
-  // 3. decision.answer reply resolved card ts from st-b SQLite entry and sent quotes:[{ts}]!
+  // 3. decision.answer replied quoting st-b's row card message (decisions.ts `quoteOf`)!
   assert.equal(res.requestsB[2].method, "POST");
   assert.equal(res.requestsB[2].path, "/threads/1/messages");
   assert.equal(res.requestsB[2].body.text, "Ship it");
-  assert.deepEqual(res.requestsB[2].body.quotes, [{ ts: "1795450000.123000" }]);
+  assert.deepEqual(res.requestsB[2].body.quotes, [{ author: "bot", text: "Pick one", comment: "", role: "agent", ts: "1795450000.123000" }]);
 
   // 4. decision.answer close hit PUT /threads/1/closed-card on st-b!
   assert.equal(res.requestsB[3].method, "PUT");

@@ -61,6 +61,9 @@ fn watches(w : World, root : String) -> Result[Unit,String] {
 
 pub fn main(w : World) -> Int {
   let args = world_args(w)
+  if args.length() == 4 && args[1] == "move-usage" {
+    match move_usage(w,args[2],args[3]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
   if args.length() == 4 && (args[1] == "round" || args[1] == "orphans") {
     match maintenance(w,args[2],base_codec::parse_int64_str(args[3]).unwrap_or(0L),args[1] == "orphans") { Ok(n) => { io_println(w,n.to_string()); return 0 }; Err(e) => { io_eprintln(w,e); return 1 } }
   }
@@ -97,6 +100,24 @@ pub fn main(w : World) -> Int {
     match quota(w,args[2],args[3]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }
   if args.length() == 4 && args[1] == "pack" {
+    match host_upkeep::pack_workspace(w,host_runtime::CancelToken::new(),args[2],args[3],fn() -> Bool { true }) {
+      Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 }
+    }
+  }
+  if args.length() == 4 && args[1] == "pack-cancel-retry" {
+    // Seed a stale leftover workspace.verify from an interrupted prior run and cancel before pack completes.
+    let room = args[3].slice(0,args[3].length() - "/workspace".length())
+    let verify_dir = room + "/workspace.verify"
+    if !fs_mkdir_p(w,verify_dir) || fs_write(w,verify_dir + "/stale.txt","leftover").is_err() {
+      io_eprintln(w,"cannot seed stale workspace.verify")
+      return 1
+    }
+    let cancel_tok = host_runtime::CancelToken::new()
+    host_runtime::cancel(cancel_tok)
+    let first = host_upkeep::pack_workspace(w,cancel_tok,args[2],args[3],fn() -> Bool { true })
+    if first.is_ok() { io_eprintln(w,"expected cancelled pack to fail"); return 1 }
+    if !fs_exists(w,args[3] + "/source.txt") { io_eprintln(w,"cancelled pack must preserve source tree"); return 1 }
+    // Retry must self-heal the leftover workspace.verify and complete cleanly.
     match host_upkeep::pack_workspace(w,host_runtime::CancelToken::new(),args[2],args[3],fn() -> Bool { true }) {
       Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 }
     }
