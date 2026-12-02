@@ -29,16 +29,17 @@ fn stored_access_of(sess : RuntimeSession, sub : String) -> Option[(String, Int6
 /// the refresh did not get through (`host`).
 fn refreshed_token_k(sess : RuntimeSession, sub : String, k : (Result[String, protocol::CoreError]) -> Unit) -> Unit {
   let lang = sess_lang(sess)
+  // (read before: a 401 takes the account out of the store before its outcome is told)
+  let mut email = ""
+  for i in 0..<sess.core.auth_store.accounts.length() {
+    if sess.core.auth_store.accounts[i].sub == sub {
+      email = sess.core.auth_store.accounts[i].email
+    }
+  }
   runtime_refresh_account_outcome(sess, sub, fn(outcome : sync::AccountRefreshOutcome) -> Unit {
     match outcome {
       sync::AccountRefreshOutcome::Ok(access, _) => k(Ok(access))
       sync::AccountRefreshOutcome::InvalidSession(_, _, _) => {
-        let mut email = ""
-        for i in 0..<sess.core.auth_store.accounts.length() {
-          if sess.core.auth_store.accounts[i].sub == sub {
-            email = sess.core.auth_store.accounts[i].email
-          }
-        }
         k(Err(protocol::CoreError::{ code: "signed_out", message: i18n::tr(lang, "core-logic.accounts.session_expired", [("email", email)]) }))
       }
       sync::AccountRefreshOutcome::Stale(_) => k(Err(sync::signed_out_error(lang)))

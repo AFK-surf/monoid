@@ -107,13 +107,15 @@ fn read_linked_workspaces(sess : RuntimeSession) -> Unit {
   let ids = sess.core.linked_workspaces()
   for i in 0..<ids.length() {
     let ws = ids[i]
-    if sess.ws_detail_inflight.get(ws).is_some() {
+    // (keyed by the session it was asked in: a slow read of an earlier one never holds a newer one back)
+    let key = sess.session_gen.to_string() + "|" + ws
+    if sess.ws_detail_inflight.get(key).is_some() {
       continue
     }
-    sess.ws_detail_inflight.set(ws, true)
+    sess.ws_detail_inflight.set(key, true)
     let _ = sess.core.rt.fork_quiet_named("cloud-workspace:" + ws, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       runtime_reread_workspace_k(sess, ws, fn() -> Unit {
-        sess.ws_detail_inflight.remove(ws)
+        sess.ws_detail_inflight.remove(key)
         fk(effect::Exit::Succeeded(()))
       })
     })
