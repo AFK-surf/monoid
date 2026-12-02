@@ -79,19 +79,26 @@ fn accounts_of(w : World, data : String, here : String, db : sql_db::Db, keys : 
   (base_codec::json_obj(out),nowhere)
 }
 
-fn runtime_sessions_of(db : sql_db::Db, keys : Array[String]) -> base_codec::Json {
+fn runtime_sessions_of(db : sql_db::Db, keys : Array[String]) -> Result[base_codec::Json,String] {
   let out : Array[base_codec::Json] = []
   for k in keys {
-    match db.all("SELECT id, runtime, profile FROM runtime_sessions WHERE session_key=?1 ORDER BY id LIMIT 200",[base_codec::json_str(k)]) {
-      Ok(rows) => { for r in rows { out.push(base_codec::json_obj([("key",base_codec::json_str(k)),("runtime",sql_db::row_val(r,"runtime")),("id",sql_db::row_val(r,"id")),("profile",sql_db::row_val(r,"profile"))])) } }
-      Err(_) => ()
+    // (every one it ran on, a page at a time: a transcript left out would not be placed there)
+    let mut after = ""
+    while true {
+      let rows = match db.all("SELECT id, runtime, profile FROM runtime_sessions WHERE session_key=?1 AND id>?2 ORDER BY id LIMIT 200",[base_codec::json_str(k),base_codec::json_str(after)]) { Ok(r) => r; Err(e) => return Err(e.message) }
+      for r in rows {
+        out.push(base_codec::json_obj([("key",base_codec::json_str(k)),("runtime",sql_db::row_val(r,"runtime")),("id",sql_db::row_val(r,"id")),("profile",sql_db::row_val(r,"profile"))]))
+        after = match sql_db::row_val(r,"id") { Str(x) => x; _ => after }
+      }
+      if rows.length() < 200 { break }
     }
     match db.first("SELECT runtime, runtime_session_id AS id, profile FROM sessions WHERE key=?1 AND runtime_session_id IS NOT NULL",[base_codec::json_str(k)]) {
       Ok(Some(r)) => out.push(base_codec::json_obj([("key",base_codec::json_str(k)),("runtime",sql_db::row_val(r,"runtime")),("id",sql_db::row_val(r,"id")),("profile",sql_db::row_val(r,"profile"))]))
-      _ => ()
+      Ok(None) => ()
+      Err(e) => return Err(e.message)
     }
   }
-  base_codec::json_arr(out)
+  Ok(base_codec::json_arr(out))
 }
 
 // What was sent of each thread (the last entry and letter) and of the session's calls, so what is said after goes on
@@ -244,7 +251,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
   let result = fn() -> Result[Unit,String] {
     // Checked and held: in sight here in its workspace, not in a turn.
     for k in o.keys {
-      match db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL AND COALESCE(ws,?2)=?3",[base_codec::json_str(k),base_codec::json_str(o.home),base_codec::json_str(o.ws)]) {
+      match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND s.archived_at IS NULL AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",[base_codec::json_str(k),base_codec::json_str(o.home),base_codec::json_str(o.ws)]) {
         Ok(Some(_)) => (); _ => return undo(why_in(o.lang,"notInWorkspaceNow",[]),false)
       }
       if !(hooks.hold)(k) { return undo(why_in(o.lang,"inTurn",[("chat",k)]),false) }
@@ -256,9 +263,9 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
       ("method",base_codec::json_str("handover.begin")),("keys",station_common::json_str_arr(o.keys)),("ws",base_codec::json_str(o.ws)),
       ("dataDir",base_codec::json_str(o.data)),("accounts",accounts),("nowhere",station_common::json_str_arr(nowhere)),("machines",base_codec::json_obj([])),
       ("connects",base_codec::json_obj([])),("described",base_codec::json_arr([])),("stoppedFor",base_codec::json_null()),("bindings",base_codec::json_obj([])),
-      ("runtimeSessions",runtime_sessions_of(db,o.keys)),
+      ("runtimeSessions",match runtime_sessions_of(db,o.keys) { Ok(r) => r; Err(e) => return undo(e,false) }),
     ]),None) { Ok(b) => b; Err(e) => return undo(e,true) }
-    let carry = match send_files(w,o.data,o.id,o.ws,o.keys,ask) { Ok(c) => c; Err(e) => return undo(e,true) }
+    let carry = match send_files(w,o.data,o.id,o.ws,o.keys,begun,o.lang,o.to_name,ask) { Ok(c) => c; Err(e) => return undo(e,true) }
     match ask(base_codec::json_obj([("method",base_codec::json_str("handover.place")),("carry",base_codec::json_str(carry)),("held",base_codec::json_bool(true))]),None) {
       Ok(placed) => match base_codec::json_get(placed,"missing") {
         Some(Num(n,_)) if n > 0.0 => return undo(why_in(o.lang,"filesMissing",[("n",n.to_int().to_string())]),true)
@@ -275,11 +282,13 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
       Some(d) => return undo(why_in(o.lang,"notWhatSent",[("what",d)]),true)
       None => ()
     }
-    // Gone: said here first, durably, before anything else is told.
+    // Gone: said here first, durably, before anything else is told; what was sent kept first, so a restart between
+    // the two knows from the store alone whether it went (`deciding`).
+    match note_out(o,"deciding",sent_fields(sent,usage)) { Err(e) => return undo(e,true); Ok(_) => () }
     let now = base_codec::json_int64(clock_now_ms(w))
     let gone = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
       for k in o.keys {
-        let home = match t.first("SELECT t.id FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session=?1 AND t.surface='stillfail' ORDER BY t.id LIMIT 1",[base_codec::json_str(k)])? { Some(r) => sql_db::row_val(r,"id"); None => base_codec::json_null() }
+        let home = match t.first("SELECT t.id FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session=?1 AND t.surface IN ('chat','stillfail','ember') ORDER BY t.id LIMIT 1",[base_codec::json_str(k)])? { Some(r) => sql_db::row_val(r,"id"); None => base_codec::json_null() }
         let there = base_codec::json_get(jget(counts,"homes"),k).unwrap_or(base_codec::json_null())
         let ws = match t.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(k)])? { Some(r) => sql_db::row_val(r,"ws"); None => base_codec::json_null() }
         let _ = t.run("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT (session) DO UPDATE SET station=?2, ws=?3, thread=?4, there=?5, at=?6",[base_codec::json_str(k),base_codec::json_str(o.to),ws,home,there,now])?
@@ -287,11 +296,12 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
       Ok(())
     })
     match gone { Err(e) => return undo(e.message,true); Ok(_) => () }
-    let _ = note_out(o,"gone",[])
-    after_gone(w,o,hooks,db,usage,sent,ask)
+    let _ = note_out(o,"gone",sent_fields(sent,usage))
+    let shown = after_gone(w,o,hooks,db,usage,sent,ask)
     for k in held { (hooks.release)(k) }
     drop_scratch(o.data,o.id)
-    Ok(())
+    // (it went: what is left of showing it is asked again until that station answers, never undone)
+    match shown { Ok(_) => Ok(()); Err(e) => Err(o.lang.tr("station.move.why.atStage",[("stage",o.lang.tr("station.move.stage.show",[])),("why",e)])) }
   }
   let r = result()
   db.close()
@@ -300,22 +310,47 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
 
 // After it went: shown there, out of sight here and said where it is; what was taken here since its rows went sent
 // after it and shown again (handover.ts `#afterGone`). Owed until it is answered (asked again as this station starts).
-fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, usage : Bool, sent : Sent, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String]) -> Unit {
+fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, usage : Bool, sent : Sent, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String]) -> Result[Unit,String] {
   match ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr([]))]),None) {
-    Err(e) => { io_eprintln(w,"handover: " + o.id + " went to " + o.to + " and is not shown there yet: " + e); return }
+    Err(e) => { io_eprintln(w,"handover: " + o.id + " went to " + o.to + " and is not shown there yet: " + e); return Err(e) }
     Ok(_) => ()
   }
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     for k in o.keys { let _ = t.run("UPDATE sessions SET ws=?1, came_from=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')",[base_codec::json_str("handed:" + o.ws),base_codec::json_str(k)])? }
     Ok(())
-  })
+  }) { Err(e) => return Err(e.message); Ok(_) => () }
   (hooks.changed)(o.keys)
-  if send_rows(db,o.keys,usage,sent,true,ask).is_ok() { let _ = ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr([]))]),None) }
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+  // (what was taken here since its rows went, after it, and shown again: its input given here only once it is there)
+  send_rows(db,o.keys,usage,sent,true,ask)?
+  let _ = note_out(o,"gone",sent_fields(sent,usage))
+  let _ = ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr([]))]),None)?
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     for k in o.keys { let _ = t.run("UPDATE deliveries SET delivered_at=?2 WHERE session=?1 AND delivered_at IS NULL",[base_codec::json_str(k),base_codec::json_int64(clock_now_ms(w))])? }
     Ok(())
-  })
-  let _ = note_out(o,"done",[])
+  }) { Err(e) => return Err(e.message); Ok(_) => () }
+  note_out(o,"done",[])
+}
+
+fn json_map_obj(m : Map[String,base_codec::Json]) -> base_codec::Json {
+  let f : Array[(String,base_codec::Json)] = []
+  for k in m.keys() { f.push((k,m[k])) }
+  base_codec::json_obj(f)
+}
+
+fn map_of(j : base_codec::Json) -> Map[String,base_codec::Json] {
+  let m : Map[String,base_codec::Json] = Map::new()
+  match j { Obj(fs) => { for kv in fs { let (k,v) = kv; m.set(k,v) } }; _ => () }
+  m
+}
+
+// What was sent of the chat, kept with the step it went to, so that its rest goes from there after a restart.
+fn sent_fields(sent : Sent, usage : Bool) -> Array[(String,base_codec::Json)] {
+  [("sent",base_codec::json_obj([("entries",json_map_obj(sent.entries)),("letters",json_map_obj(sent.letters)),("usage",json_map_obj(sent.usage))])),("usage",base_codec::json_bool(usage))]
+}
+
+fn sent_of(meta : base_codec::Json) -> Sent {
+  let s = jget(meta,"sent")
+  Sent::{entries:map_of(jget(s,"entries")),letters:map_of(jget(s,"letters")),usage:map_of(jget(s,"usage")),counts:counts_zero()}
 }
 
 // At start and before each turn: what a hand-over from here still owes the other station (handover.ts `#go` at
@@ -331,7 +366,7 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
     let meta = match fs_read(w,dir + "/" + name) { Ok(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => continue }; Err(_) => continue }
     let step = jstr(meta,"step")
     let owed = station_common::json_bool_field(meta,"dropOwed").unwrap_or(false)
-    if (!owed && step != "gone") || (only != "" && jstr(meta,"to") != only) { continue }
+    if (!owed && step != "gone" && step != "deciding" && step != "held") || (only != "" && jstr(meta,"to") != only) { continue }
     let o = HandOut::{data:data,here:here,home:"",id:id,to:jstr(meta,"to"),to_name:jstr(meta,"to"),ws:jstr(meta,"ws"),keys:strs(jget(meta,"keys")),lang:config_lang(w,data)}
     let ask0 = ask_for(o.to,o.ws)
     let ask = fn(req : base_codec::Json) -> Result[base_codec::Json,String] {
@@ -341,16 +376,26 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
       base_codec::json_obj_set(fields,"origin",base_codec::json_str(here))
       ask0(base_codec::json_obj(fields),None)
     }
-    if owed {
-      match ask(base_codec::json_obj([("method",base_codec::json_str("handover.drop"))])) { Ok(_) => { let _ = note_out(o,"failed",[]) }; Err(_) => () }
+    let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(_) => continue }
+    // (stopped as it was deciding: whether it went is what the store says)
+    let went = step == "gone" || (step == "deciding" && o.keys.length() > 0 && o.keys.length() == count_handed(db,o.keys,o.to))
+    if owed || !went {
+      db.close()
+      // (stopped before it went: what the other put in is taken out there, and it goes on here)
+      match ask(base_codec::json_obj([("method",base_codec::json_str("handover.drop"))])) {
+        Ok(_) => { let _ = note_out(o,"failed",[("error",base_codec::json_str(jstr(meta,"error")))]) }
+        Err(_) => { let _ = note_out(o,"failed",[("error",base_codec::json_str(jstr(meta,"error"))),("dropOwed",base_codec::json_bool(true))]) }
+      }
       continue
     }
-    let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(_) => continue }
     let held = match ask(base_codec::json_obj([("method",base_codec::json_str("handover.held"))])) { Ok(a) => station_common::json_bool_field(a,"held"); Err(_) => None }
     match held {
       Some(true) => {
-        let sent = Sent::{entries:Map::new(),letters:Map::new(),usage:Map::new(),counts:counts_zero()}
-        after_gone(w,o,hooks,db,false,sent,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { let _ = bytes; ask(req) })
+        let usage = station_common::json_bool_field(meta,"usage").unwrap_or(false)
+        match after_gone(w,o,hooks,db,usage,sent_of(meta),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { let _ = bytes; ask(req) }) {
+          Err(e) => io_eprintln(w,"handover: " + id + " still not shown there: " + e)
+          Ok(_) => ()
+        }
       }
       Some(false) => {
         // (that station holds none of it: it goes on here, said gone nowhere)
@@ -364,5 +409,12 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
       None => ()
     }
     db.close()
+  }
+}
+
+fn count_handed(db : sql_db::Db, keys : Array[String], to : String) -> Int {
+  match db.first("SELECT COUNT(*) n FROM handed_over WHERE station=?2 AND session IN (SELECT value FROM json_each(?1))",[base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys))),base_codec::json_str(to)]) {
+    Ok(Some(r)) => match sql_db::row_val(r,"n") { Num(d,_) => d.to_int(); _ => -1 }
+    _ => -1
   }
 }

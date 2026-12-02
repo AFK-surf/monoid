@@ -13,14 +13,14 @@ import "station_ops"
 // sessions actor holds a chat through its lease and is told what changed; nothing here blocks it.
 
 pub enum MoveAsk {
-  // GET /move's query.
-  Page(String,host_http::Pending)
-  // POST /move (false) or /move/back (true): its body, who asked.
-  Start(Bool,String,String,host_http::Pending)
-  // GET /moved.
-  List(host_http::Pending)
-  // station_move's arguments, the JSON-RPC id it answers.
-  Tool(String,String,host_http::Pending)
+  // GET /move's query, for a viewer of workspace (first; "": this station's home one).
+  Page(String,String,host_http::Pending)
+  // POST /move (false) or /move/back (true): the workspace, its body, who asked.
+  Start(Bool,String,String,String,host_http::Pending)
+  // GET /moved: the workspace.
+  List(String,host_http::Pending)
+  // station_move's arguments, the asking session and its workspace ("": the home one), the JSON-RPC id it answers.
+  Tool(String,String,String,String,host_http::Pending)
   // A letter for a chat handed to another station (session_send), or a read of it (chat_read, true): that station,
   // the workspace, the request, the JSON-RPC id it answers.
   Send(Bool,String,String,String,String,host_http::Pending)
@@ -106,24 +106,24 @@ fn MoveHandle::take(self : MoveHandle) -> Bool {
   free
 }
 
-pub fn MoveHandle::page_later(self : MoveHandle, q : String, done : host_http::Pending) -> Unit {
-  if !self.asks.send(Page(q,done)) { let _ = done.send(move_error(503,"station is stopping")) }
+pub fn MoveHandle::page_later(self : MoveHandle, ws : String, q : String, done : host_http::Pending) -> Unit {
+  if !self.asks.send(Page(ws,q,done)) { let _ = done.send(move_error(503,"station is stopping")) }
 }
 
-pub fn MoveHandle::start_later(self : MoveHandle, back : Bool, body : String, by : String, done : host_http::Pending) -> Unit {
-  if !self.asks.send(Start(back,body,by,done)) { let _ = done.send(move_error(503,"station is stopping")) }
+pub fn MoveHandle::start_later(self : MoveHandle, ws : String, back : Bool, body : String, by : String, done : host_http::Pending) -> Unit {
+  if !self.asks.send(Start(back,ws,body,by,done)) { let _ = done.send(move_error(503,"station is stopping")) }
 }
 
-fn MoveHandle::tool_later(self : MoveHandle, args : String, rid : String, done : host_http::Pending) -> Unit {
-  if !self.asks.send(MoveAsk::Tool(args,rid,done)) { answer(rid,Err("station is stopping"),done) }
+fn MoveHandle::tool_later(self : MoveHandle, args : String, session : String, ws : String, rid : String, done : host_http::Pending) -> Unit {
+  if !self.asks.send(MoveAsk::Tool(args,session,ws,rid,done)) { answer(rid,Err("station is stopping"),done) }
 }
 
 fn MoveHandle::send_later(self : MoveHandle, read : Bool, station : String, ws : String, request : String, rid : String, done : host_http::Pending) -> Unit {
   if !self.asks.send(MoveAsk::Send(read,station,ws,request,rid,done)) { answer(rid,Err("station is stopping"),done) }
 }
 
-pub fn MoveHandle::moved_later(self : MoveHandle, done : host_http::Pending) -> Unit {
-  if !self.asks.send(MoveAsk::List(done)) { let _ = done.send(move_error(503,"station is stopping")) }
+pub fn MoveHandle::moved_later(self : MoveHandle, ws : String, done : host_http::Pending) -> Unit {
+  if !self.asks.send(MoveAsk::List(ws,done)) { let _ = done.send(move_error(503,"station is stopping")) }
 }
 
 pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
@@ -152,7 +152,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
         ins.lang = host_upkeep::config_lang(w,data)
         match ins.answer(w,req) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
       } else if method == "move.open" {
-        req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None)))
+        req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("on",base_codec::json_bool(true))]),None)))
       } else if method == "move.back" {
         if !h.take() { req.answer(Err(move_words(lang,"station.move.why.handingAlready",[]))) } else if !h.turns.send(Asked(req)) { req.answer(Err(move_words(lang,"station.move.why.stopping",[]))) }
       } else if method == "session.read" {
@@ -178,10 +178,10 @@ fn MoveHandle::front(self : MoveHandle, w : World, data : String, plane : host_m
     let lang = host_upkeep::config_lang(w,data)
     match next {
       None => break
-      Some(Page(q,done)) => { let _ = done.send(self.page(data,plane,q)) }
-      Some(Start(back,body,by,done)) => { let _ = done.send(self.begin(lang,plane,back,body,by)) }
-      Some(MoveAsk::List(done)) => { let _ = done.send(moved_list(data,plane)) }
-      Some(MoveAsk::Tool(args,rid,done)) => answer(rid,self.tool(lang,data,plane,args),done)
+      Some(Page(ws,q,done)) => { let _ = done.send(self.page(lang,data,plane,ws,q)) }
+      Some(Start(back,ws,body,by,done)) => { let _ = done.send(self.begin(lang,plane,ws,back,body,by)) }
+      Some(MoveAsk::List(ws,done)) => { let _ = done.send(moved_list(data,plane,ws)) }
+      Some(MoveAsk::Tool(args,session,ws,rid,done)) => answer(rid,self.tool(lang,data,plane,session,ws,args),done)
       Some(MoveAsk::Send(read,station,ws,request,rid,done)) => {
         let sent = match base_codec::json_parse(request) { Ok(r) => ask_station(lang,plane,ws,station,r,None); Err(e) => Err(e) }
         answer(rid,match sent { Ok(a) => Ok(if read { field(a,"text") } else { "Sent." }); Err(e) => Err((if read { "not read from station " + station + ": " } else { "not sent: " }) + e) },done)
@@ -191,42 +191,55 @@ fn MoveHandle::front(self : MoveHandle, w : World, data : String, plane : host_m
 }
 
 // station_move (tools/move.ts): `plan` and `status` a summary, `items` a page, `move` and `back` a turn as a person's.
-fn MoveHandle::tool(self : MoveHandle, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, raw : String) -> Result[String,String] {
+// station_move (tools/move.ts) for session `session` of workspace `ws`: `plan` and `status` a summary (`module`,
+// `after` and `limit` a page of one module's items), `move` and `back` one item's turn as a person's. `all` is confirmed
+// once on an owner or admin card in the app, which this station does not show yet: refused before anything moves.
+fn MoveHandle::tool(self : MoveHandle, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, session : String, ws : String, raw : String) -> Result[String,String] {
   let args = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return Err("invalid arguments") }
   let action = field(args,"action").trim()
   let to = field(args,"to").trim()
+  let all = match base_codec::json_get(args,"all") { Some(Bool(true)) => true; _ => false }
   if action == "move" || action == "back" {
+    if all { return Err("moving all of a station is confirmed by an owner or admin in the app's move page; ask one of them to move it there") }
     let fields : Array[(String,base_codec::Json)] = [(if action == "back" { "from" } else { "to" },base_codec::json_str(to)),("module",base_codec::json_str(if field(args,"module") == "" { "chats" } else { field(args,"module") })),("item",base_codec::json_str(field(args,"item")))]
-    match base_codec::json_get(args,"all") { Some(Bool(true)) => fields.push(("all",base_codec::json_bool(true))); _ => () }
-    let r = self.begin(lang,plane,action == "back",base_codec::json_stringify(base_codec::json_obj(fields)),"agent")
+    let r = self.begin(lang,plane,ws,action == "back",base_codec::json_stringify(base_codec::json_obj(fields)),session)
     return if r.status == 202 { Ok(base_codec::json_stringify(base_codec::json_obj([("underWay",base_codec::json_bool(true)),("say",base_codec::json_str("station_move " + action + " is under way: station_move status shows where each item stands, and its last says what came of it."))]))) } else { match base_codec::json_parse(r.body) { Ok(j) => Err(field(j,"error")); Err(_) => Err(r.body) } }
   }
-  let page = self.page(data,plane,"to=" + to + "&limit=" + (if action == "items" { "50" } else { "1" }))
+  if action == "stop" { return Err("a turn under way here moves one chat and ends by itself: nothing to stop") }
+  if action != "plan" && action != "status" { return Err("action is plan, status, move, back or stop") }
+  let module = field(args,"module")
+  let limit = match base_codec::json_get(args,"limit") { Some(Num(n,_)) => n.to_int(); _ => 1 }
+  let page = self.page_of(lang,data,plane,ws,to,module,field(args,"after"),limit)
   if page.status != 200 { return Err(page.body) }
-  if action == "items" { return Ok(page.body) }
+  if module != "" { return Ok(page.body) }
   let p = match base_codec::json_parse(page.body) { Ok(j) => j; Err(e) => return Err(e) }
   let modules : Array[(String,base_codec::Json)] = []
   match base_codec::json_get(p,"modules") { Some(Arr(ms)) => { for m in ms { modules.push((field(m,"id"),base_codec::json_obj([("total",base_codec::json_get(m,"total").unwrap_or(base_codec::json_int(0))),("there",base_codec::json_get(m,"done").unwrap_or(base_codec::json_int(0))),("cannot",base_codec::json_get(m,"cannot").unwrap_or(base_codec::json_int(0)))]))) } }; _ => () }
   Ok(base_codec::json_stringify(base_codec::json_obj([("summary",base_codec::json_obj([("modules",base_codec::json_obj(modules)),("moving",base_codec::json_get(p,"moving").unwrap_or(base_codec::json_null())),("last",base_codec::json_get(p,"last").unwrap_or(base_codec::json_null()))]))])))
 }
 
-fn MoveHandle::page(self : MoveHandle, data : String, plane : host_mesh::PlaneInbox, q : String) -> host_http::Reply {
-  let (_,home) = here_of(plane)
-  let to = match station_of(plane,home,query_of(q,"to")) { Some(p) => { let (id,_) = p; id }; None => query_of(q,"to") }
-  let module = query_of(q,"module")
-  let after = query_of(q,"after")
+fn MoveHandle::page(self : MoveHandle, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, asked : String, q : String) -> host_http::Reply {
   let limit = match sql_db::parse_int64_strict(query_of(q,"limit")) { Some(n) => n.to_int(); None => 50 }
+  self.page_of(lang,data,plane,asked,query_of(q,"to"),query_of(q,"module"),query_of(q,"after"),limit)
+}
+
+fn MoveHandle::page_of(self : MoveHandle, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, asked : String, given : String, module : String, after : String, limit : Int) -> host_http::Reply {
+  let (_,home) = here_of(plane)
+  let ws = if asked == "" { home } else { asked }
+  let to = match station_of(plane,ws,given) { Some(p) => { let (id,_) = p; id }; None => given }
   let read = host_upkeep::MoveRead::{to:to,module:if module == "" { None } else { Some(module) },after:if after == "" { None } else { Some(after) },limit:limit}
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return move_error(500,e.message) }
-  let page = host_upkeep::move_page(db,home,read,home,self.get("moving"),self.get("last"))
+  let page = host_upkeep::move_page(db,lang,home,read,ws,self.get("moving"),self.get("last"))
   db.close()
   match page { Ok(p) => host_http::Reply::{status:200,body:p.to_json()}; Err(e) => move_error(500,e) }
 }
 
 // A turn asked by a person (routes.ts `start`): checked, begun, answered 202 at once.
-fn MoveHandle::begin(self : MoveHandle, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, back : Bool, body : String, by : String) -> host_http::Reply {
+fn MoveHandle::begin(self : MoveHandle, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, asked : String, back : Bool, body : String, by : String) -> host_http::Reply {
   let b = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => return move_error(400,"the body is JSON: {to, module, item} (POST /move/back: {from, …})") }
-  let (here,home) = here_of(plane)
+  let (here,home0) = here_of(plane)
+  // (the asker's own workspace, the mesh's or the session's word: a move never reaches another's chats)
+  let home = if asked == "" { home0 } else { asked }
   if home == "" { return move_error(404,"this station is in no workspace") }
   let given = field(b,if back { "from" } else { "to" }).trim()
   let (to,name) = match station_of(plane,home,given) { Some(p) => p; None => return move_error(400,move_words(lang,"station.move.noStation",[("station",given)])) }
@@ -238,7 +251,8 @@ fn MoveHandle::begin(self : MoveHandle, lang : host_upkeep::Words, plane : host_
   // (a station out of reach, or one that moves nothing: said before anything is held)
   match ask_station(lang,plane,home,to,base_codec::json_obj([("method",base_codec::json_str("move.open")),("workspace",base_codec::json_str(home))]),None) {
     Err(_) => return move_error(409,move_words(lang,"station.move.unreachable",[("station",name)]))
-    Ok(_) => ()
+    // (a station that does not say moving is on there moves nothing: one from before, or switched off)
+    Ok(open) => match base_codec::json_get(open,"on") { Some(Bool(true)) => (); _ => return move_error(409,move_words(lang,"station.move.offThere",[("station",name)])) }
   }
   if !self.take() { return move_error(409,move_words(lang,"station.move.why.handingAlready",[])) }
   let sent = if back { self.turns.send(Back(to,name,home,item,by)) } else {
@@ -281,6 +295,11 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
   let (here,home) = here_of(plane)
   let lang = host_upkeep::config_lang(w,data)
   self.set("moving",base_codec::json_obj([("module",base_codec::json_str("chats")),("id",base_codec::json_str(key)),("label",base_codec::json_str(key)),("progress",base_codec::json_null())]))
+  // (a chat that needs secrets there does not go: they do not move yet, and it would arrive without them)
+  match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
+    Ok(db) => { let needs = host_upkeep::chat_needs(db,ws,key); db.close(); if needs.length() > 0 { return Err(host_upkeep::needs_refusal(lang,needs)) } }
+    Err(e) => return Err(e.message)
+  }
   let o = host_upkeep::HandOut::{data:data,here:here,home:home,id:"h-" + host_upkeep::random_hex(8),to:to,to_name:name,ws:ws,keys:[key],lang:lang}
   host_upkeep::hand_over(w,o,hooks_for(data,box),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ask_station(lang,plane,ws,to,req,bytes) })
 }
@@ -308,7 +327,8 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
     match next {
       None => break
       Some(Go(to,name,ws,item,by)) => {
-        let chats = if item != "" { [item] } else { chats_here(data,ws) }
+        let (_,home) = here_of(plane)
+        let chats = if item != "" { [item] } else { chats_here(data,home,ws) }
         let done : Array[base_codec::Json] = []
         let mut failed = base_codec::json_null()
         for key in chats {
@@ -321,7 +341,8 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
       }
       Some(Back(from,_,ws,key,by)) => {
         self.set("moving",base_codec::json_obj([("module",base_codec::json_str("chats")),("id",base_codec::json_str(key)),("label",base_codec::json_str(key)),("progress",base_codec::json_null()),("waits",base_codec::json_str("station"))]))
-        let r = ask_station(lang,plane,ws,from,base_codec::json_obj([("method",base_codec::json_str("move.back")),("workspace",base_codec::json_str(ws)),("module",base_codec::json_str("chats")),("item",base_codec::json_str(key))]),None)
+        let (here,_) = here_of(plane)
+        let r = ask_station(lang,plane,ws,from,base_codec::json_obj([("method",base_codec::json_str("move.back")),("workspace",base_codec::json_str(ws)),("module",base_codec::json_str("chats")),("id",base_codec::json_str(key)),("to",base_codec::json_str(here))]),None)
         match r {
           Ok(_) => self.ended(w,data,"back",from,by,[named(key)],base_codec::json_null())
           Err(e) => self.ended(w,data,"back",from,by,[],base_codec::json_obj([("item",named(key)),("error",base_codec::json_str(e))]))
@@ -329,9 +350,10 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
       }
       Some(Asked(req)) => {
         let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => base_codec::json_null() }
-        let key = field(request,"item")
+        // (move.back as station.ts takes it: the item by its id, back to the station asking alone)
+        let key = field(request,"id")
         let name = match station_of(plane,req.workspace,req.peer) { Some(p) => { let (_,n) = p; n }; None => req.peer.slice(0,12) }
-        let r = if field(request,"module") != "chats" || key == "" { Err(move_words(lang,"station.move.pick",[])) } else { self.hand(w,data,plane,box,req.peer,name,req.workspace,key) }
+        let r = if field(request,"to") != req.peer { Err("an item goes back only to the station asking") } else if field(request,"module") != "chats" || key == "" { Err(move_words(lang,"station.move.pick",[])) } else { self.hand(w,data,plane,box,req.peer,name,req.workspace,key) }
         self.set("moving",base_codec::json_null())
         let m = self.state.lock()
         let _ = m.remove("busy")
@@ -343,28 +365,32 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
 }
 
 // Every chat of `ws` here, in sight and not handed away, a page at a time (a whole move).
-fn chats_here(data : String, ws : String) -> Array[String] {
+fn chats_here(data : String, home : String, ws : String) -> Array[String] {
+  match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(db) => { let out = chats_in(db,home,ws); db.close(); out }; Err(_) => [] }
+}
+
+// The chats of workspace `ws` in sight here and not handed away (`home`: the one a chat of no workspace is of).
+fn chats_in(db : sql_db::Db, home : String, ws : String) -> Array[String] {
   let out : Array[String] = []
-  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(_) => return out }
   let mut after = ""
   while true {
-    let rows = match db.all("SELECT key, ws FROM sessions WHERE key>?1 AND archived_at IS NULL ORDER BY key LIMIT 200",[base_codec::json_str(after)]) { Ok(r) => r; Err(_) => break }
+    let rows = match db.all("SELECT s.key, s.ws FROM sessions s WHERE s.key>?1 AND s.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) ORDER BY s.key LIMIT 200",[base_codec::json_str(after)]) { Ok(r) => r; Err(_) => break }
     for r in rows {
       after = text_column(r,"key")
       let w = text_column(r,"ws")
-      if w == "" || w == ws { out.push(after) }
+      if (w == "" && ws == home) || (w != "" && w == ws) { out.push(after) }
     }
     if rows.length() < 200 { break }
   }
-  db.close()
   out
 }
 
 // GET /moved: the chats of this station's workspace handed to other stations, where each went (api/seen.ts).
-fn moved_list(data : String, plane : host_mesh::PlaneInbox) -> host_http::Reply {
-  let (_,home) = here_of(plane)
+fn moved_list(data : String, plane : host_mesh::PlaneInbox, asked : String) -> host_http::Reply {
+  let (_,home0) = here_of(plane)
+  let home = if asked == "" { home0 } else { asked }
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return move_error(500,e.message) }
-  let rows = db.all("SELECT session, station, thread, there FROM handed_over WHERE COALESCE(ws,?1)=?1 ORDER BY session LIMIT 500",[base_codec::json_str(home)])
+  let rows = db.all("SELECT session, station, thread, there FROM handed_over WHERE COALESCE(ws,?2)=?1 ORDER BY session LIMIT 500",[base_codec::json_str(home),base_codec::json_str(home0)])
   db.close()
   match rows {
     Err(e) => move_error(500,e.message)

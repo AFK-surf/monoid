@@ -126,9 +126,9 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         match station_tools::check_call_guard(ctx,call_name,false,coerced) {
           Some(why) => text_result(why,true)
           None => match call_name {
-            "chat_read" if moves.is_some() && handed_to(db,field(coerced,"chat").trim()).is_some() => {
+            "chat_read" if moves.is_some() && handed_to(db,session,home_workspace(w,owner.data).unwrap_or(""),field(coerced,"chat").trim()).is_some() => {
               // (a chat handed from here is read where it is now: others.ts `readAfar`)
-              let (station,ws) = handed_to(db,field(coerced,"chat").trim()).unwrap_or(("",""))
+              let (station,ws) = handed_to(db,session,home_workspace(w,owner.data).unwrap_or(""),field(coerced,"chat").trim()).unwrap_or(("",""))
               let given : Array[(String,base_codec::Json)] = []
               for k in ["chat","before","limit","max_chars"] { match base_codec::json_get(coerced,k) { Some(v) => given.push((k,v)); None => () } }
               let request = base_codec::json_obj([("method",base_codec::json_str("session.read")),("session",base_codec::json_str(session)),("tool",base_codec::json_str("chat_read")),("args",base_codec::json_obj(given))])
@@ -227,7 +227,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             "chat_state" => post_state(w,db,owner,session,coerced,false)
             "session_send" => match Letter::from_json_value(coerced) {
               Err(e) => text_result(e,true)
-              Ok(letter) => match (moves,handed_to(db,letter.to)) {
+              Ok(letter) => match (moves,handed_to(db,session,home_workspace(w,owner.data).unwrap_or(""),letter.to)) {
                 // (a chat handed from here goes on where it is now: written to there, as the sender would have)
                 (Some(m),Some(at)) => {
                   let (station,ws) = at
@@ -241,7 +241,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             "archive_policy" => mcp_archive_policy(w, db, owner.data, session, workspace, coerced)
             "station_version" => handle_station_version_mcp(w, owner.data, coerced)
             "station_move" => match moves {
-              Some(m) => { m.tool_later(base_codec::json_stringify(coerced),base_codec::json_stringify(id),done); return None }
+              Some(m) => { m.tool_later(base_codec::json_stringify(coerced),session,workspace.unwrap_or(""),base_codec::json_stringify(id),done); return None }
               None => text_result("moving chats is not available on this station",true)
             }
             _ => match call_devices_or_connects_tool(w,workers,stop,connect_pool,db,owner.data,session,workspace,id,call_name,coerced,devices,connects,done) {

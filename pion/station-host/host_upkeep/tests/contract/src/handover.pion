@@ -116,5 +116,47 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     debug_assert(ins.answer_from(w,"C","w1",other,None).is_err(),"another station's hand-over")
     return Ok(())
   }
+  let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () }}
+  let ask_b = fn(id : String, rest : String) -> String { "{\"workspace\":\"w1\",\"origin\":\"A\",\"id\":\"" + id + "\"," + rest + "}" }
+  let begin_of = fn(id : String) -> String { ask_b(id,"\"method\":\"handover.begin\",\"keys\":[\"" + KEY + "\"],\"accounts\":{}") }
+  if case == "exclusive" {
+    debug_assert(ins.answer_from(w,"A","w1",begin_of("h-1"),None).is_ok(),"begun")
+    debug_assert(ins.answer_from(w,"A","w1",begin_of("h-1"),None).is_ok(),"the same begun again is the same")
+    debug_assert(ins.answer_from(w,"C","w1",begin_of("h-1").replace("\"origin\":\"A\"","\"origin\":\"C\""),None).is_err(),"another station's begin of that id")
+    debug_assert(ins.answer_from(w,"A","w2",begin_of("h-1").replace("\"workspace\":\"w1\"","\"workspace\":\"w2\""),None).is_err(),"that id begun in another workspace")
+    debug_assert(said(ins.answer_from(w,"A","w1",ask_b("h-1","\"method\":\"handover.held\""),None).unwrap_or(base_codec::json_null())) == "{\"held\":true}","still the first's")
+    debug_assert(ins.answer_from(w,"A","w1",begin_of("h-2"),None).is_err(),"a second hand-over of a chat still coming")
+    return Ok(())
+  }
+  if case == "threads" {
+    debug_assert(ins.answer_from(w,"A","w1",begin_of("h-t"),None).is_ok(),"begun")
+    let other = ask_b("h-t","\"method\":\"handover.rows\",\"table\":\"threads\",\"rows\":[{\"id\":9,\"surface\":\"stillfail\",\"channel\":\"chat\",\"thread_ts\":\"c-9\",\"home\":\"chat:c-9\"}]")
+    debug_assert(ins.answer_from(w,"A","w1",other,None).is_err(),"another chat's home thread")
+    debug_assert(ins.answer_from(w,"A","w1",begin_of("h-u"),None).is_ok(),"begun again")
+    let platform = ask_b("h-u","\"method\":\"handover.rows\",\"table\":\"threads\",\"rows\":[{\"id\":3,\"surface\":\"slack:x\",\"channel\":\"C1\",\"thread_ts\":\"1.1\",\"home\":\"" + KEY + "\"}]")
+    debug_assert(ins.answer_from(w,"A","w1",platform,None).is_err(),"a platform thread whose connect does not move")
+    return Ok(())
+  }
+  if case == "drop-kept" {
+    debug_assert(ins.answer_from(w,"A","w1",begin_of("h-d"),None).is_ok(),"begun")
+    fs_write(w,b + "/replica/handover/in/h-d/made.txt","not a record\n")?
+    debug_assert(ins.answer_from(w,"A","w1",ask_b("h-d","\"method\":\"handover.drop\""),None).is_err(),"a drop it cannot finish is not answered done")
+    debug_assert(fs_exists(w,b + "/replica/handover/in/h-d/made.txt"),"its records kept for the drop asked again")
+    debug_assert(said(ins.answer_from(w,"A","w1",ask_b("h-d","\"method\":\"handover.held\""),None).unwrap_or(base_codec::json_null())) == "{\"held\":true}","not said dropped")
+    return Ok(())
+  }
+  if case == "settle-held" {
+    // (this station stopped once the other began taking it, before it went: the drop is asked as it starts)
+    debug_assert(ins.answer_from(w,"A","w1",begin_of("h-s"),None).is_ok(),"begun there")
+    if !fs_mkdir_p(w,a + "/replica/handover/out") { return Err("out") }
+    fs_write(w,a + "/replica/handover/out/h-s.json","{\"v\":1,\"id\":\"h-s\",\"to\":\"B\",\"ws\":\"w1\",\"keys\":[\"" + KEY + "\"],\"step\":\"held\"}")?
+    let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
+    host_upkeep::settle_outs(w,a,"A","",hooks,fn(_ : String, _ : String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String]) {
+      fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes) }
+    })
+    debug_assert(said(ins.answer_from(w,"A","w1",ask_b("h-s","\"method\":\"handover.held\""),None).unwrap_or(base_codec::json_null())) == "{\"held\":false}","dropped there")
+    debug_assert(fs_read(w,a + "/replica/handover/out/h-s.json").unwrap_or("").contains("\"failed\""),"failed here")
+    return Ok(())
+  }
   Err("unknown case " + case)
 }

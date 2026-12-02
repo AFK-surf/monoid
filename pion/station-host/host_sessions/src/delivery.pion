@@ -114,16 +114,18 @@ fn letter_from_peer(w : World, data : String, home : String, req : host_mesh::Pe
 
 // Where the chat thread `id` takes part in was handed, once shown there (store.ts `goneTo`, api 409 `moved`).
 fn moved_from_thread(db : sql_db::Db, thread : Int64) -> Option[base_codec::Json] {
-  match db.first("SELECT h.session,h.station,h.thread,h.there FROM thread_sessions m JOIN handed_over h ON h.session=m.session JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND s.ws LIKE 'handed:%' ORDER BY h.session LIMIT 1",[sql_db::int64_to_json(thread)]) {
+  // (only where no session of the thread goes on here: a shared thread's own still takes it, seen.ts)
+  match db.first("SELECT h.session,h.station,h.thread,h.there FROM thread_sessions m JOIN handed_over h ON h.session=m.session JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND s.ws LIKE 'handed:%' AND NOT EXISTS (SELECT 1 FROM thread_sessions m2 JOIN sessions s2 ON s2.key=m2.session WHERE m2.thread=?1 AND m2.left_at IS NULL AND s2.archived_at IS NULL AND (s2.ws IS NULL OR s2.ws NOT LIKE 'handed:%')) ORDER BY h.session LIMIT 1",[sql_db::int64_to_json(thread)]) {
     Ok(Some(r)) => Some(base_codec::json_obj([("session",sql_db::row_val(r,"session")),("station",sql_db::row_val(r,"station")),("thread",sql_db::row_val(r,"thread")),("there",sql_db::row_val(r,"there"))]))
     _ => None
   }
 }
 
-// Where chat `key` was handed and its workspace there, once shown there.
-fn handed_to(db : sql_db::Db, key : String) -> Option[(String,String)] {
-  match db.first("SELECT h.station,s.ws FROM handed_over h JOIN sessions s ON s.key=h.session WHERE h.session=?1 AND s.ws LIKE 'handed:%'",[base_codec::json_str(key)]) {
-    Ok(Some(r)) => { let ws = text_column(r,"ws"); Some((text_column(r,"station"),ws.slice(7,ws.length()))) }
+// Where chat `key` of caller session `caller`'s own workspace was handed, once shown there, and that workspace (`home`:
+// this station's, for a session of no other). Another workspace's chat is no chat of the caller's.
+fn handed_to(db : sql_db::Db, caller : String, home : String, key : String) -> Option[(String,String)] {
+  match db.first("SELECT h.station,c.ws FROM handed_over h JOIN sessions s ON s.key=h.session JOIN sessions c ON c.key=?2 WHERE h.session=?1 AND s.ws LIKE 'handed:%' AND h.ws IS c.ws",[base_codec::json_str(key),base_codec::json_str(caller)]) {
+    Ok(Some(r)) => { let ws = text_column(r,"ws"); Some((text_column(r,"station"),if ws == "" { home } else { ws })) }
     _ => None
   }
 }

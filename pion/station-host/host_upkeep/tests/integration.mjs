@@ -163,6 +163,10 @@ for (const [name, what] of [
   ["counts-cut", "a hand-over cut before it was counted there leaves nothing there and the chat here"],
   ["full", "a station that cannot write what comes in refuses it whole"],
   ["forged", "a hand-over request is admitted only for the station and workspace the mesh says"],
+  ["exclusive", "a hand-over is its first asker's, and one chat comes in one hand-over at a time"],
+  ["threads", "a hand-over brings only its own chats' threads, never another's or a platform's"],
+  ["drop-kept", "a drop that cannot take everything out keeps its records and is not answered done"],
+  ["settle-held", "a hand-over stopped before it went is dropped there as this station starts"],
 ]) {
   test(`handover: ${what}`, async (t) => {
     const data = await sandbox(t);

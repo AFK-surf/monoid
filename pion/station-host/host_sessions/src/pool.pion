@@ -103,6 +103,27 @@ enum Job {
   Grant(GrantJob)
   ConnectApi(ConnectApiJob)
   ConnectPost(ConnectPostJob)
+  MoveAsked(MemberMove)
+}
+
+// A member's move request (members.pion), answered once the mover answers it.
+struct MemberMove {
+  moves : MoveHandle
+  ask : host_mesh::MemberAsk
+  path : String
+  query : String
+}
+
+fn MemberMove::run(self : MemberMove) -> Unit {
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let done = host_http::Pending::waiting(ch)
+  let ws = self.ask.viewer.workspace
+  let by = if self.ask.viewer.email != "" { self.ask.viewer.email } else { self.ask.viewer.sub }
+  if self.path == "/moved" { self.moves.moved_later(ws,done) }
+  else if self.ask.method == "GET" && self.path == "/move" { self.moves.page_later(ws,self.query,done) }
+  else if self.ask.method == "POST" { self.moves.start_later(ws,self.path == "/move/back",self.ask.body,by,done) }
+  else { let _ = done.send(reply(404,"{\"error\":\"not served\"}")) }
+  match ch.recv() { Some(r) => self.ask.answer(r.status,"application/json",r.body); None => self.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}") }
 }
 
 struct ConnectApiJob {
@@ -179,6 +200,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
           Some(ConnectApi(job)) => run_connect_api_job(w, job)
           Some(ConnectPost(job)) => run_connect_post_job(w, job)
+          Some(MoveAsked(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
       }

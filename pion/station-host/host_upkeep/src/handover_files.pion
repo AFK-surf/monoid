@@ -24,9 +24,14 @@ fn scratch_of(data : String, id : String) -> String { handover_dir(data) + "/out
 
 // Sends `id`'s gathered files to the station `ask` reaches: what it lacks of each session's list, the list, then the
 // index naming them; answers the index's hash, the copy's name (`sendGathered`).
-pub fn send_files(w : World, data : String, id : String, ws : String, keys : Array[String], ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String]) -> Result[String,String] {
+// The most one file may be: one request's bytes (mesh/peer.ts MAX_MESSAGE), its file not split across requests yet.
+let FILE_MOST : Double = 16777216.0
+// What a hand-over leaves free there at the least (handover.ts HEADROOM).
+let HEADROOM : Double = 1073741824.0
+
+pub fn send_files(w : World, data : String, id : String, ws : String, keys : Array[String], begun : base_codec::Json, lang : Words, to_name : String, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String]) -> Result[String,String] {
   let scratch = scratch_of(data,id)
-  let _ = upkeep_rm_rf_one_fs(handover_dir(data).as_cstr(),scratch.as_cstr(),0,30000)
+  let _ = upkeep_rm_rf_one_fs(handover_dir(data).as_cstr(),scratch.as_cstr(),-1,30000)
   if !fs_mkdir_p(w,scratch) { return Err("cannot write " + scratch) }
   with_files(data,fn(files : builders_replica::Files) -> Result[String,String] {
     let g = jv(builders_replica::carry_gather(files,data,data + "/stillfail.db",ws,false,scratch,None,Some(keys),[])?)
@@ -36,6 +41,13 @@ pub fn send_files(w : World, data : String, id : String, ws : String, keys : Arr
     }
     let index_path = jstr(g,"index")
     let index = match files.read(index_path)? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("no copy index") }
+    // (before anything is sent: a linked worktree this station does not make again there, room there, files that fit a request)
+    match base_codec::json_get(g,"gits") { Some(Num(n,_)) if n > 0.0 => return Err(why_in(lang,"noGit",[("station",to_name),("n",n.to_int().to_string())])); _ => () }
+    let bytes = match base_codec::json_get(g,"bytes") { Some(Num(n,_)) => n; _ => 0.0 }
+    match base_codec::json_get(begun,"free") {
+      Some(Num(free,_)) if free - bytes - bytes / 20.0 < HEADROOM => return Err(why_in(lang,"noRoom",[("station",to_name),("free",gb(free)),("need",gb(bytes + bytes / 20.0)),("floor",gb(HEADROOM))]))
+      _ => ()
+    }
     let put = fn(hash : String, path : String) -> Result[Unit,String] {
       let bytes = match files.client.read_bytes(path) { Ok(Some(b)) => b; Ok(None) => return Err("ENOENT: " + path); Err(e) => return Err(e.message) }
       let _ = ask(base_codec::json_obj([("method",base_codec::json_str("handover.put")),("name",base_codec::json_str(hash))]),Some(bytes.to_string()))?
@@ -55,6 +67,14 @@ pub fn send_files(w : World, data : String, id : String, ws : String, keys : Arr
     }
     let sessions : Array[base_codec::Json] = match jget(index,"sessions") { Arr(xs) => xs; _ => [] }
     match jget(index,"agent") { Obj(_) => sessions.push(jget(index,"agent")); _ => () }
+    for s in sessions {
+      for line in files.read(jstr(s,"at"))?.unwrap_or("").split("\n") {
+        match base_codec::json_parse(line) {
+          Ok(f) => match base_codec::json_get(f,"size") { Some(Num(n,_)) if n > FILE_MOST => return Err("its file " + jstr(f,"path") + " is " + gb(n) + ", more than one request carries (" + gb(FILE_MOST) + ") yet: move it out of the chat's folder, or keep the chat here") ; _ => () }
+          Err(_) => ()
+        }
+      }
+    }
     for s in sessions {
       let entries : Array[(String,String)] = []
       let text = files.read(jstr(s,"at"))?.unwrap_or("")
@@ -80,18 +100,18 @@ pub fn send_files(w : World, data : String, id : String, ws : String, keys : Arr
 }
 
 pub fn drop_scratch(data : String, id : String) -> Unit {
-  let _ = upkeep_rm_rf_one_fs(handover_dir(data).as_cstr(),scratch_of(data,id).as_cstr(),0,30000)
+  let _ = upkeep_rm_rf_one_fs(handover_dir(data).as_cstr(),scratch_of(data,id).as_cstr(),-1,30000)
 }
 
 // Where each runtime session's transcripts may be placed here (carry.ts `deriveAllowedTranscripts`): by the runtime
 // sessions the sender named for these keys and the rooms they have here, never a path the copy names alone.
-fn allowed_transcripts(files : builders_replica::Files, data : String, runtime_sessions : base_codec::Json, workspaces : Map[String,String]) -> Array[String] {
+fn allowed_transcripts(files : builders_replica::Files, data : String, runtime_sessions : base_codec::Json, workspaces : Map[String,String], taken : (String) -> Bool) -> Array[String] {
   let out : Array[String] = []
   let valid = fn(s : String) -> Bool { s != "" && !s.contains("/") && !s.contains("\\") && s != "." && s != ".." }
   match runtime_sessions {
     Arr(xs) => { for rs in xs {
       let (key,runtime,id) = (jstr(rs,"key"),jstr(rs,"runtime"),jstr(rs,"id"))
-      if !valid(runtime) || !valid(id) { continue }
+      if !valid(runtime) || !valid(id) || taken(id) { continue }
       if runtime == "claude" {
         match workspaces.get(key) {
           Some(ws) => {
@@ -143,30 +163,49 @@ pub fn place_carried(w : World, data : String, id : String, carry : String, keys
       _ => ()
     }
     let _ = from_data
-    let allowed = allowed_transcripts(files,data,runtime_sessions,workspaces)
+    // (a runtime session another chat here goes on is never this one's: its files are left as they are)
+    let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+    let ours = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys)))
+    let taken = fn(id : String) -> Bool {
+      match db.first("SELECT 1 v FROM runtime_sessions WHERE id=?1 AND session_key NOT IN (SELECT value FROM json_each(?2)) UNION ALL SELECT 1 FROM sessions WHERE runtime_session_id=?1 AND key NOT IN (SELECT value FROM json_each(?2)) LIMIT 1",[base_codec::json_str(id),ours]) { Ok(None) => false; _ => true }
+    }
+    let allowed = allowed_transcripts(files,data,runtime_sessions,workspaces,taken)
+    db.close()
     let placed = builders_replica::carry_place(files,data,index_path,in_files(data,id),Some(dir + "/made.txt"),Some(dir + "/aside"),Some(dir + "/placed.txt"),true,allowed_rooms=Some(rooms),allowed_workspaces=Some(workspaces),allowed_transcripts=Some(allowed),skip_unallowed_transcripts=true)?
     Ok(jv(placed))
   })
 }
 
 // What placing hand-over `id` made taken away again and what it set aside put back (handover.ts `#dropFiles`); a
-// path outside where a carry places is never touched.
-pub fn unplace_carried(w : World, data : String, id : String) -> Unit {
+// path outside where a carry places is never touched. Any step that fails keeps the logs and what was set aside, for
+// the drop to be done again: nothing of them is let go before all of it is back.
+pub fn unplace_carried(w : World, data : String, id : String) -> Result[Unit,String] {
   let dir = handover_dir(data) + "/in/" + id
-  let _ = with_files(data,fn(files : builders_replica::Files) -> Result[Unit,String] {
-    let made = fs_read(w,dir + "/made.txt").unwrap_or("").split("\n")
+  let read = fn(path : String) -> Result[String,String] { if fs_exists(w,path) { fs_read(w,path) } else { Ok("") } }
+  let made = read(dir + "/made.txt")?.split("\n")
+  let aside = read(dir + "/aside/list.txt")?.split("\n")
+  with_files(data,fn(files : builders_replica::Files) -> Result[Unit,String] {
     let mut i = made.length()
     while i > 0 {
       i -= 1
-      let p = match base_codec::json_parse(made[i]) { Ok(j) => jstr(j,"path"); Err(_) => "" }
-      if p != "" && files.carried_place(data,p) { let _ = files.remove(p,recursive=true) }
+      if made[i] == "" { continue }
+      let p = match base_codec::json_parse(made[i]) { Ok(j) => jstr(j,"path"); Err(_) => return Err("a hand-over's record of what it made is unreadable: kept") }
+      if p == "" || !files.carried_place(data,p) { return Err("a hand-over's record names a path it could not have made: kept") }
+      files.remove(p,recursive=true)?
     }
-    for line in fs_read(w,dir + "/aside/list.txt").unwrap_or("").split("\n") {
-      let (p,name) = match base_codec::json_parse(line) { Ok(j) => (jstr(j,"path"),jstr(j,"name")); Err(_) => ("","") }
-      if p == "" || name == "" || name.contains("/") || !files.carried_place(data,p) { continue }
-      let _ = files.rename(dir + "/aside/" + name,p)
+    for line in aside {
+      if line == "" { continue }
+      let (p,name) = match base_codec::json_parse(line) { Ok(j) => (jstr(j,"path"),jstr(j,"name")); Err(_) => return Err("a hand-over's record of what it set aside is unreadable: kept") }
+      if p == "" || name == "" || name == "." || name == ".." || name.contains("/") || name.contains("\\") || !files.carried_place(data,p) { return Err("a hand-over's record of what it set aside is not one it made: kept") }
+      if files.exists(dir + "/aside/" + name) { files.rename(dir + "/aside/" + name,p)? }
     }
     Ok(())
-  })
-  let _ = upkeep_rm_rf_one_fs(handover_dir(data).as_cstr(),dir.as_cstr(),0,30000)
+  })?
+  if fs_exists(w,dir) && upkeep_rm_rf_one_fs(handover_dir(data).as_cstr(),dir.as_cstr(),-1,30000) != 0 { return Err("what came for hand-over " + id + " could not be let go") }
+  Ok(())
+}
+
+fn gb(n : Double) -> String {
+  let tenths = (n / 107374182.4).to_int()
+  (tenths / 10).to_string() + "." + (tenths % 10).to_string() + " GB"
 }
