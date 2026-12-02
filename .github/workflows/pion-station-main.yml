@@ -187,7 +187,7 @@ jobs:
           STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
             --test-skip-pattern='Comma.s socket refused|the release feed' \
-            pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts \
+            pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts pion/station-host/tests/e2e/comma-worker.test.ts \
             > "$RUNNER_TEMP/e2e.tap" 2>&1 & p_e2e=$!
           # Provide a self-contained replica-export protocol stub instead of downloading the
           # reader from pipeline.yml.
@@ -225,7 +225,7 @@ jobs:
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
           wait "$p_e2e" || { cat "$RUNNER_TEMP/e2e.tap"; exit 1; }
           grep -Fx '# fail 0' "$RUNNER_TEMP/e2e.tap"
-          grep -Fx '# pass 8' "$RUNNER_TEMP/e2e.tap"
+          grep -Fx '# pass 9' "$RUNNER_TEMP/e2e.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
