@@ -62,6 +62,7 @@ pub struct UpdaterState {
   pub trial_attempts : Int
   pub max_trial_attempts : Int
   pub staged_path : String
+  pub staged_sha256 : String
   pub backup_path : String
   pub target_path : String
   pub bad_builds : Array[Int64]
@@ -107,6 +108,7 @@ pub fn initial_state(current_build : Int64, now_unix : Int64 = 0L) -> UpdaterSta
     trial_attempts: 0,
     max_trial_attempts: DEFAULT_MAX_TRIAL_ATTEMPTS,
     staged_path: "",
+    staged_sha256: "",
     backup_path: "",
     target_path: "",
     bad_builds: [],
@@ -165,6 +167,7 @@ pub fn mark_staged(
   staged_path : String,
   now_unix : Int64,
   allow_downgrade : Bool = false,
+  staged_sha256 : String = "",
 ) -> Result[UpdaterState, String] {
   if is_in_flight(s.phase) {
     return Err("cannot stage while update transaction is in flight (" + phase_to_string(s.phase) + ")")
@@ -193,6 +196,7 @@ pub fn mark_staged(
     trial_attempts: 0,
     max_trial_attempts: s.max_trial_attempts,
     staged_path: staged_path,
+    staged_sha256: staged_sha256,
     backup_path: s.backup_path,
     target_path: s.target_path,
     bad_builds: s.bad_builds,
@@ -229,6 +233,7 @@ pub fn begin_swap(
     trial_attempts: 0,
     max_trial_attempts: s.max_trial_attempts,
     staged_path: s.staged_path,
+    staged_sha256: s.staged_sha256,
     backup_path: backup_path,
     target_path: target_path,
     bad_builds: s.bad_builds,
@@ -271,6 +276,7 @@ pub fn enter_trial(
     trial_attempts: 1,
     max_trial_attempts: if s.max_trial_attempts > 0 { s.max_trial_attempts } else { DEFAULT_MAX_TRIAL_ATTEMPTS },
     staged_path: s.staged_path,
+    staged_sha256: s.staged_sha256,
     backup_path: s.backup_path,
     target_path: s.target_path,
     bad_builds: s.bad_builds,
@@ -301,6 +307,7 @@ pub fn next_trial_attempt(
       trial_attempts: s.trial_attempts + 1,
       max_trial_attempts: limit,
       staged_path: s.staged_path,
+      staged_sha256: s.staged_sha256,
       backup_path: s.backup_path,
       target_path: s.target_path,
       bad_builds: s.bad_builds,
@@ -346,6 +353,7 @@ pub fn confirm_health(
     trial_attempts: 0,
     max_trial_attempts: s.max_trial_attempts,
     staged_path: "",
+    staged_sha256: "",
     backup_path: "",
     target_path: s.target_path,
     bad_builds: s.bad_builds,
@@ -369,6 +377,7 @@ pub fn set_trial_pid(s : UpdaterState, pid : Int64) -> UpdaterState {
     trial_attempts: s.trial_attempts,
     max_trial_attempts: s.max_trial_attempts,
     staged_path: s.staged_path,
+    staged_sha256: s.staged_sha256,
     backup_path: s.backup_path,
     target_path: s.target_path,
     bad_builds: s.bad_builds,
@@ -391,6 +400,7 @@ pub fn set_paths(s : UpdaterState, target_path : String, backup_path : String) -
     trial_attempts: s.trial_attempts,
     max_trial_attempts: s.max_trial_attempts,
     staged_path: s.staged_path,
+    staged_sha256: s.staged_sha256,
     backup_path: backup_path,
     target_path: target_path,
     bad_builds: s.bad_builds,
@@ -424,6 +434,7 @@ pub fn begin_rollback(
     trial_attempts: s.trial_attempts,
     max_trial_attempts: s.max_trial_attempts,
     staged_path: s.staged_path,
+    staged_sha256: s.staged_sha256,
     backup_path: s.backup_path,
     target_path: s.target_path,
     bad_builds: bad,
@@ -456,6 +467,7 @@ pub fn finish_rollback(
     trial_attempts: 0,
     max_trial_attempts: s.max_trial_attempts,
     staged_path: "",
+    staged_sha256: "",
     backup_path: "",
     target_path: s.target_path,
     bad_builds: bad,
@@ -485,6 +497,7 @@ pub fn abort_swap_rollback(
     trial_attempts: 0,
     max_trial_attempts: s.max_trial_attempts,
     staged_path: "",
+    staged_sha256: "",
     backup_path: "",
     target_path: s.target_path,
     bad_builds: s.bad_builds,
@@ -507,6 +520,7 @@ pub fn clear_stage(s : UpdaterState, reason : String, now_unix : Int64) -> Updat
     trial_attempts: 0,
     max_trial_attempts: s.max_trial_attempts,
     staged_path: "",
+    staged_sha256: "",
     backup_path: "",
     target_path: s.target_path,
     bad_builds: s.bad_builds,
@@ -594,6 +608,7 @@ pub fn state_to_json(s : UpdaterState) -> base_codec::Json {
     ("trialAttempts", base_codec::json_int(s.trial_attempts)),
     ("maxTrialAttempts", base_codec::json_int(s.max_trial_attempts)),
     ("stagedPath", base_codec::json_str(s.staged_path)),
+    ("stagedSha256", base_codec::json_str(s.staged_sha256)),
     ("backupPath", base_codec::json_str(s.backup_path)),
     ("targetPath", base_codec::json_str(s.target_path)),
     ("badBuilds", base_codec::json_arr(bad_arr)),
@@ -631,6 +646,7 @@ pub fn state_from_json(j : base_codec::Json) -> Result[UpdaterState, String] {
   let trial_attempts = json_i64(base_codec::json_get(j, "trialAttempts")).unwrap_or(0L).to_int()
   let max_trial_attempts = json_i64(base_codec::json_get(j, "maxTrialAttempts")).unwrap_or(DEFAULT_MAX_TRIAL_ATTEMPTS.to_int64()).to_int()
   let staged_path = json_str(base_codec::json_get(j, "stagedPath")).unwrap_or("")
+  let staged_sha256 = json_str(base_codec::json_get(j, "stagedSha256")).unwrap_or("")
   let backup_path = json_str(base_codec::json_get(j, "backupPath")).unwrap_or("")
   let target_path = json_str(base_codec::json_get(j, "targetPath")).unwrap_or("")
   let last_error = json_str(base_codec::json_get(j, "lastError")).unwrap_or("")
@@ -659,6 +675,7 @@ pub fn state_from_json(j : base_codec::Json) -> Result[UpdaterState, String] {
     trial_attempts: trial_attempts,
     max_trial_attempts: if max_trial_attempts > 0 { max_trial_attempts } else { DEFAULT_MAX_TRIAL_ATTEMPTS },
     staged_path: staged_path,
+    staged_sha256: staged_sha256,
     backup_path: backup_path,
     target_path: target_path,
     bad_builds: bad_builds,

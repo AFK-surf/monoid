@@ -601,9 +601,10 @@ fn cmd_stage(args : Array[String]) -> Int {
     }
   }
 
+  let is_temp_download = artifact_opt == None && url_opt != None
   let artifact_path = match artifact_opt {
     Some(p) => p
-    None => join_path(join_path(state_dir, "staged"), m_file)
+    None => join_path(join_path(state_dir, "staged"), m_file + "." + make_nonce())
   }
 
   // Step 2: Unlocked download and cryptographic SHA-256 + size verification.
@@ -720,7 +721,14 @@ fn cmd_stage(args : Array[String]) -> Int {
       return 1
     }
   }
-  let next_st = match updater_core::mark_staged(fresh_st, m_build, record_staged, now_unix, allow_downgrade=allow_downgrade) {
+  let next_st = match updater_core::mark_staged(
+    fresh_st,
+    m_build,
+    record_staged,
+    now_unix,
+    allow_downgrade=allow_downgrade,
+    staged_sha256=actual_sha,
+  ) {
     Ok(ns) => ns
     Err(why) => {
       if tmp_slot_path.length() > 0 { let _ = updater_sys::rm_rf(tmp_slot_path) }
@@ -752,6 +760,9 @@ fn cmd_stage(args : Array[String]) -> Int {
     let _ = updater_sys::lock_release(commit_h)
     updater_sys::write_stderr("stage: failed to persist state.json\n")
     return 1
+  }
+  if is_temp_download && tmp_slot_path.length() > 0 {
+    let _ = updater_sys::rm_rf(artifact_path)
   }
   log_msg(state_dir, "stage: verified and staged build=" + m_build.to_string() + " path=" + record_staged)
   let _ = updater_sys::lock_release(commit_h)
@@ -1020,7 +1031,15 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
           launch_err = "failed to persist trial_pid"
         }
       } else {
-        log_msg(state_dir, "apply-mac: NSWorkspace launch pending check-in; continuing health wait by nonce")
+        // Mark trial_pid = -1L to distinguish a watched pending NSWorkspace launch from
+        // a quit-time unlaunched update (`trial_pid == 0L`).
+        st = updater_core::set_trial_pid(st, -1L)
+        if !save_state(state_dir, st) {
+          log_msg(state_dir, "apply-mac: failed to persist pending trial_pid=-1")
+          launch_err = "failed to persist pending trial state"
+        } else {
+          log_msg(state_dir, "apply-mac: NSWorkspace launch pending check-in; continuing health wait by nonce")
+        }
       }
     }
     Err(e) => {
@@ -1094,17 +1113,23 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
 
   st = updater_core::begin_rollback(st, fail_reason, updater_sys::wall_unix())
   if !save_state(state_dir, st) {
-    log_msg(state_dir, "apply-mac: warning: failed to persist begin_rollback WAL")
+    log_msg(state_dir, "apply-mac: CRITICAL failed to persist begin_rollback WAL (preserving backup & target)")
+    let _ = updater_sys::lock_release(lock_handle)
+    updater_sys::write_stderr("apply-mac: failed to persist rollback WAL\n")
+    return 1
   }
 
   let want_good = if st.previous_build > 0L { st.previous_build } else { prev_build }
   match restore_bundle_idempotent(state_dir, st, want_good, build) {
     Ok(_) => {
       st = updater_core::finish_rollback(st, fail_reason, updater_sys::wall_unix())
-      let _ = save_state(state_dir, st)
-      log_msg(state_dir, "apply-mac: rollback succeeded; restored build=" + st.current_build.to_string() + " and quarantined build=" + build.to_string())
-      let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
-      let _ = launch_target_app(target, launch_cmd, state_dir, "", st.current_build, open_timeout_ms=5000L)
+      if !save_state(state_dir, st) {
+        log_msg(state_dir, "apply-mac: CRITICAL restored bundle but failed to persist finish_rollback WAL")
+      } else {
+        log_msg(state_dir, "apply-mac: rollback succeeded; restored build=" + st.current_build.to_string() + " and quarantined build=" + build.to_string())
+        let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
+        let _ = launch_target_app(target, launch_cmd, state_dir, "", st.current_build, open_timeout_ms=5000L)
+      }
     }
     Err(rerr) => {
       log_msg(state_dir, "apply-mac: CRITICAL rollback restore failed (backup & state preserved): " + rerr)
@@ -1337,9 +1362,13 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
   } else if updater_core::phase_eq(st.phase, updater_core::Phase::Staged) && st.pending_build > 0L {
     let cand_dir = join_path(releases_dir, st.pending_build.to_string())
     let cand_exe = slot_exe_path(root, st.pending_build, rel_exe)
-    let want_prefix = "build=" + st.pending_build.to_string() + "\n"
+    let want_marker = if st.staged_sha256.length() > 0 {
+      "build=" + st.pending_build.to_string() + "\nsha256=" + st.staged_sha256 + "\n"
+    } else {
+      "build=" + st.pending_build.to_string() + "\n"
+    }
     let slot_verified = match updater_sys::read_file_text(join_path(cand_dir, ".updater-slot-verified")) {
-      Some(txt) => txt.starts_with(want_prefix)
+      Some(txt) => if st.staged_sha256.length() > 0 { txt == want_marker } else { txt.starts_with(want_marker) }
       None => false
     }
     let path_bound = st.staged_path == cand_dir && slot_verified
@@ -1624,8 +1653,8 @@ fn cmd_commit_health(args : Array[String]) -> Int {
       Some(st) => {
         if updater_core::phase_eq(st.phase, updater_core::Phase::Trial) && st.trial_build == build {
           // Only allow cold-launch commit without env/flag nonce when explicitly requested
-          // AND no watched trial process was spawned (macOS quit-time update `--reopen 0`).
-          if allow_cold_commit && st.trial_pid <= 0L {
+          // AND no watched trial process was ever started (`trial_pid == 0L`, quit-time `--reopen 0`).
+          if allow_cold_commit && st.trial_pid == 0L {
             st.trial_nonce
           } else {
             updater_sys::write_stderr("commit-health: missing --nonce (or STILLFAIL_UPDATER_NONCE) during active trial\n")
@@ -1801,12 +1830,16 @@ fn cmd_recover(args : Array[String]) -> Int {
             log_msg(state_dir, "recover: trial pid=" + st.trial_pid.to_string() + " is still alive; refusing premature rollback")
             updater_sys::write_stderr("recover: trial process is still alive\n")
             rc = 2
-          } else if st.trial_pid <= 0L && !force_rollback_trial {
+          } else if st.trial_pid == 0L && !force_rollback_trial {
             // Quit-time update (`apply-mac --reopen 0`): candidate has not been launched/monitored yet.
             // Preserve trial state until next cold launch commits health, unless explicitly forced.
+            // Note: `trial_pid == -1L` means a watched pending NSWorkspace launch DID start and must roll back.
             log_msg(state_dir, "recover: quit-time trial build=" + st.trial_build.to_string() + " awaiting cold launch (pass --force-rollback-trial to roll back)")
             rc = 0
           } else {
+            if st.trial_pid < 0L && st.target_path.length() > 0 {
+              let _ = updater_sys::mac_terminate_bundle(st.target_path, 1500L)
+            }
             let rb_start = updater_core::begin_rollback(st, "recovered uncommitted trial", updater_sys::wall_unix())
             if !save_state(state_dir, rb_start) {
               log_msg(state_dir, "recover: failed to persist begin_rollback")

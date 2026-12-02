@@ -408,25 +408,32 @@ int32_t up_mac_terminate_bundle(const char *app_path, int64_t grace_ms) {
     while (blen > 1 && base[blen - 1] == '/') blen--;
 
     // 1. Terminate any process (including pre-check-in / non-AppKit processes) whose executable
-    // resides inside `<app_path>/`.
-    int nbytes = proc_listallpids(NULL, 0);
-    if (nbytes > 0) {
-      int cap = (nbytes / (int)sizeof(pid_t)) + 64;
-      pid_t *pids = (pid_t *)malloc((size_t)cap * sizeof(pid_t));
-      if (pids) {
-        int count = proc_listallpids(pids, cap * (int)sizeof(pid_t));
+    // resides inside `<app_path>/`. Note: proc_listallpids(NULL, 0) returns PID count (not bytes).
+    int npids = proc_listallpids(NULL, 0);
+    if (npids > 0) {
+      int cap = npids + 128;
+      pid_t *pids = NULL;
+      int count = 0;
+      for (int attempt = 0; attempt < 3; attempt++) {
+        pid_t *next = (pid_t *)realloc(pids, (size_t)cap * sizeof(pid_t));
+        if (!next) { free(pids); pids = NULL; count = 0; break; }
+        pids = next;
+        count = proc_listallpids(pids, cap * (int)sizeof(pid_t));
+        if (count < cap) break;
+        cap *= 2;
+      }
+      if (pids && count > 0) {
         for (int i = 0; i < count; i++) {
           pid_t p = pids[i];
           if (p <= 1 || p == self_pid) continue;
           char pbuf[PROC_PIDPATHINFO_MAXSIZE];
           int rlen = proc_pidpath(p, pbuf, sizeof pbuf);
           if (rlen > (int)blen && strncmp(pbuf, base, blen) == 0 && pbuf[blen] == '/') {
-            (void)up_terminate_pid((int64_t)p, grace_ms);
-            killed++;
+            if (up_terminate_pid((int64_t)p, grace_ms) == 1) killed++;
           }
         }
-        free(pids);
       }
+      free(pids);
     }
 
     // 2. Also terminate any checked-in NSRunningApplication matching this bundle's CFBundleIdentifier & bundleURL.
@@ -440,8 +447,7 @@ int32_t up_mac_terminate_bundle(const char *app_path, int64_t grace_ms) {
         if (p <= 1 || p == self_pid) continue;
         NSString *bpath = app.bundleURL.path.stringByStandardizingPath;
         if (!bpath || [bpath isEqualToString:targetStd]) {
-          (void)up_terminate_pid((int64_t)p, grace_ms);
-          killed++;
+          if (up_terminate_pid((int64_t)p, grace_ms) == 1) killed++;
         }
       }
     }

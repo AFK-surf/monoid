@@ -482,15 +482,19 @@ EOF
   fi
   grep -q '"currentBuild":1200' "$T15/state2/state.json"
   grep -q '"badBuilds":\[1202\]' "$T15/state2/state.json"
-  if [ -f "$T15/hang.pid" ]; then
-    HPID="$(cat "$T15/hang.pid")"
-    if kill -0 "$HPID" 2>/dev/null; then
-      echo "FAIL: hung pre-check-in macOS process $HPID survived rollback" >&2
-      kill -9 "$HPID" 2>/dev/null || true
-      exit 1
-    fi
+  [ -f "$T15/hang.pid" ]
+  HPID="$(cat "$T15/hang.pid")"
+  if kill -0 "$HPID" 2>/dev/null; then
+    echo "FAIL: hung pre-check-in macOS process $HPID survived rollback" >&2
+    kill -9 "$HPID" 2>/dev/null || true
+    exit 1
   fi
-  echo "E2E 4m PASS: macOS NSWorkspace pre-check-in commit & pre-check-in hang termination + rollback verified"
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    [ -f "$T15/old_ran.txt" ] && break
+    sleep 0.1
+  done
+  grep -q 'old-1200' "$T15/old_ran.txt"
+  echo "E2E 4m PASS: macOS NSWorkspace pre-check-in commit & pre-check-in hang termination + rollback + old relaunch verified"
 fi
 
 echo "ALL pion/updater TESTS PASSED"
