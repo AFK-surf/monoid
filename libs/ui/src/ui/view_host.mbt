@@ -8429,7 +8429,7 @@ fn view_target_pointed(t : @view.Target, x : Double, y : Double) -> Unit {
     }
     TopRow(_) => {
       view_old_pointed(None)
-      view_shape_of.val = OfGround
+      view_shape_of.val = OfTopRow
     }
     Nothing => {
       view_old_pointed(if old_whole.val { Some((x, y)) } else { None })
@@ -9674,13 +9674,13 @@ fn view_press_unfocused(c : Ctx) -> Unit {
 }
 
 ///|
-/// What the pointer's shape is the shape of, as the pointer was last told where it is (view_point_tell): a node of the
-/// window's tree's (what takes a press there), the old views' (an old view there, what the old frame put over all of it,
-/// the old frame where it is the whole window), or the tree's ground (nothing of either: the arrow).
+/// The owner of the pointer's shape (view_point_tell): a node, the old views, the tree's ground, or the top row that
+/// takes the press over any text beneath it.
 priv enum ShapeOf {
   OfNode(@view.NodeId)
   OfOld
   OfGround
+  OfTopRow
 }
 
 ///|
@@ -9694,7 +9694,7 @@ let view_shape_of : Ref[ShapeOf] = Ref(OfOld)
 /// says, an arrow said one never the hand of what lies under it), the old views', or the arrow. Told as the pointer is
 /// told where it is, as what a still pointer is over changes, as a press goes down or up, and as the old frame works
 /// its own out. Where what the pointer is over of the tree's shows the arrow and it is over words of the tree's picked
-/// with the pointer (view_over_words), the I-beam, as over an old view's (Ctx::show_cursor).
+/// with the pointer (view_over_words), the I-beam. The top row shows the arrow over text it covers.
 fn view_cursor_tell() -> Unit {
   let kind = match (view_app.val, view_held.val) {
     (None, _) => desk.old_shape
@@ -9704,11 +9704,11 @@ fn view_cursor_tell() -> Unit {
       let k = match view_shape_of.val {
         OfNode(id) => tree.cursor_of(id).code()
         OfOld => desk.old_shape
-        OfGround => Cursor::Arrow.code()
+        OfGround | OfTopRow => Cursor::Arrow.code()
       }
       if !(view_shape_of.val is OfOld) && cmd_hover.val is Some(_) {
         Cursor::Hand.code()
-      } else if k == Cursor::Arrow.code() && !(view_shape_of.val is OfOld) && view_over_words.val {
+      } else if k == Cursor::Arrow.code() && view_shape_of.val is (OfNode(_) | OfGround) && view_over_words.val {
         Cursor::IBeam.code()
       } else {
         k
