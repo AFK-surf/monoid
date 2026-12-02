@@ -60,6 +60,8 @@ struct HeldCall {
   id : Int64
   op : String
   args : base_codec::Json
+  // (what it carried beside its arguments: a bind's key, a store write's value)
+  bytes : Option[Bytes]
   mut taken : Bool
 }
 
@@ -73,6 +75,8 @@ struct Harness {
   ran : Array[String]
   // (databases whose `sql.open` fails, by name)
   fail_open : Array[String]
+  // (each endpoint bound, by the id its bind was answered with: the id of the key it was bound with)
+  endpoints : Map[String, String]
 }
 
 fn param_text(params : Array[base_codec::Json], i : Int) -> String {
@@ -80,6 +84,16 @@ fn param_text(params : Array[base_codec::Json], i : Int) -> String {
 }
 
 fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::AskResult {
+  if op == "iroh.endpointId" {
+    let id = match base_codec::json_get(args, "id") {
+      Some(j) => base_codec::json_stringify(j)
+      None => ""
+    }
+    return match self.endpoints.get(id) {
+      Some(e) => shell::AskResult::Ok(base_codec::json_str(e))
+      None => shell::AskResult::Err(shell::ShellError::{ message: "no such endpoint" })
+    }
+  }
   if op == "sql.open" {
     match base_codec::json_get(args, "name") {
       Some(base_codec::Json::Str(n)) => if self.fail_open.contains(n) {
@@ -144,13 +158,13 @@ fn Harness::new() -> Harness {
   let held : Array[HeldCall] = []
   let sh = shell::Shell::stood_in(
     rt,
-    fn(id : Int64, op : String, args : base_codec::Json, _b : Option[Bytes]) -> Unit {
-      held.push(HeldCall::{ id: id, op: op, args: args, taken: false })
+    fn(id : Int64, op : String, args : base_codec::Json, b : Option[Bytes]) -> Unit {
+      held.push(HeldCall::{ id: id, op: op, args: args, bytes: b, taken: false })
     },
     fn(op : String, args : base_codec::Json) -> shell::AskResult { holder[0].sql(op, args) },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [] }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new() }
   holder.push(h)
   h
 }
