@@ -11,20 +11,21 @@ import "station_rules_bridge"
 
 let BROUGHT_MOST : Int = 64
 
-// The people whose own lock a hello brought, checked, could not be kept on disk (`quarantined`): none of their
-// devices is let in until one is, so what this station goes by never parts from what the next process reads; and
+// The people whose own lock a hello brought, checked, could not be kept on disk (`quarantined`, with how many
+// entries the longest such lock had): none of their devices is let in until a lock at least as long is kept, so what
+// this station goes by never parts from what the next process reads, and a lock from before never ends it; and
 // whether a hello's lock changed what goes (`anew`: every door is then checked again).
 struct PersonKept {
-  quarantined : Map[String,Bool]
+  quarantined : Map[String,Int]
   mut anew : Bool
 }
 
-fn person_kept(quarantined : Map[String,Bool]) -> PersonKept { PersonKept::{quarantined:quarantined,anew:false} }
+fn person_kept(quarantined : Map[String,Int]) -> PersonKept { PersonKept::{quarantined:quarantined,anew:false} }
 
 fn personal_role(store : station_cloud::CloudStore, state : lock::LockState, viewer : Viewer, named : String, hello : Option[base_codec::Json], kept : PersonKept, secs : Int64) -> Result[String,(String,String)] {
   let refused = fn(why : String) -> Result[String,(String,String)] { Err((why,"lock_unconfirmed")) }
   let pin = match state.persons.get(viewer.sub) { Some(p) => p; None => return refused("this device goes by its person's own lock in this workspace, and it brought none") }
-  let held = kept.quarantined.contains(viewer.sub)
+  let held = kept.quarantined.get(viewer.sub)
   let combined : Array[form::Json] = []
   for kv in store.person_chains { let (g,es) = kv; if g == pin { for e in es { combined.push(e) } } }
   let mut brought = false
@@ -41,10 +42,12 @@ fn personal_role(store : station_cloud::CloudStore, state : lock::LockState, vie
     None => ()
   }
   // (their own lock not kept on disk as it last was brought: only a hello bringing it again, kept this time, lets in)
-  if held && !brought { return refused("its person's own lock could not be kept on this station; open the app again shortly") }
+  if held.is_some() && !brought { return refused("its person's own lock could not be kept on this station; open the app again shortly") }
   if combined.length() == 0 { return refused("this device goes by its person's own lock in this workspace, and it brought none") }
   let c = mesh_lock_crypto()
   let chosen = match lock::person_chain(combined,pin,c) { Ok(ch) if ch.entries.length() > 0 => ch.entries; _ => return refused("its person's own lock does not hold together") }
+  // (set apart: only a lock at least as long as the one that could not be kept, one from before never)
+  match held { Some(least) if chosen.length() < least => return refused("its person's own lock could not be kept on this station; open the app again shortly"); _ => () }
   let _ = secs
   match lock::admit_person(state,viewer.sub,viewer.device,viewer.lock_base,viewer.lock_proof,chosen,c) {
     Err(Refused(why)) | Err(Refusal(why)) => refused(why)
@@ -61,7 +64,8 @@ fn personal_role(store : station_cloud::CloudStore, state : lock::LockState, vie
           // hello's is kept, their doors closed meanwhile)
           Err(_) => {
             store.set_person_chains(before)
-            kept.quarantined.set(viewer.sub,true)
+            let least = match held { Some(n) if n > chosen.length() => n; _ => chosen.length() }
+            kept.quarantined.set(viewer.sub,least)
             return refused("its person's own lock could not be kept on this station; open the app again shortly")
           }
           Ok(_) => { let _ = kept.quarantined.remove(viewer.sub) }

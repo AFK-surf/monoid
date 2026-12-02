@@ -199,7 +199,7 @@ test "a device on its person's own lock is let in by it, one taken off that lock
   let files = MemFs::{ files: Map::new() }
   let fail : Map[String, Bool] = Map::new()
   let flaky = station_cloud::CloudFs::{ ..files.as_fs(), write_private_text: fn(p : String, text : String) -> Result[Unit, String] { if fail.contains("on") { Err("EIO") } else { files.files.set(p, text); Ok(()) } } }
-  let q : Map[String, Bool] = Map::new()
+  let q : Map[String, Int] = Map::new()
   let disk = station_cloud::CloudStore::open("/e", flaky)
   match personal_role(disk, state, on(s1, b1), "owner", hello([e0]), person_kept(q), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("kept at first: " + why) }
   fail.set("on", true)
@@ -214,6 +214,8 @@ test "a device on its person's own lock is let in by it, one taken off that lock
   }
   match personal_role(disk, state, on(s1, b1), "owner", hello([e0]), person_kept(q), 1800000000L) { Ok(_) => panic("the device taken off let in, bringing the lock as it was"); Err(_) => () }
   fail.remove("on")
+  match personal_role(disk, state, on(s1, b1), "owner", hello([e0]), person_kept(q), 1800000000L) { Ok(_) => panic("the device taken off let in, the disk writable again, bringing the lock from before"); Err(_) => () }
+  debug_assert(q.get("alice") == Some(3), "still set apart: a lock from before does not end it")
   match personal_role(disk, state, on(s2, b2), "owner", hello([e0, e1, e2]), person_kept(q), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("kept at last: " + why) }
   debug_assert(!q.contains("alice"), "kept on disk: no longer set apart")
   let again = station_cloud::CloudStore::open("/e", flaky)
