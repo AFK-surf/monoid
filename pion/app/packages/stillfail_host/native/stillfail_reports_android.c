@@ -83,10 +83,19 @@ static int reports_ready(JNIEnv *env) {
       (*env)->DeleteLocalRef(env, sc);
       return 0;
     }
-    string_class = (jclass)(*env)->NewGlobalRef(env, sc);
-    utf8_name = (jstring)(*env)->NewGlobalRef(env, name);
+    // (a global reference Java could not make, out of memory, is NULL: nothing is kept then, the one that was made
+    // let go and its exception cleared, so the next call looks again rather than calling through NULL)
+    jclass gsc = (jclass)(*env)->NewGlobalRef(env, sc);
+    jstring gname = gsc ? (jstring)(*env)->NewGlobalRef(env, name) : NULL;
     (*env)->DeleteLocalRef(env, sc);
     (*env)->DeleteLocalRef(env, name);
+    if (!gsc || !gname) {
+      if (gsc) (*env)->DeleteGlobalRef(env, gsc);
+      (void)reports_cleared(env);
+      return 0;
+    }
+    string_class = gsc;
+    utf8_name = gname;
     string_init = init;
   }
   jclass c = (*env)->FindClass(env, "dev/mbui/Reports");
@@ -96,8 +105,13 @@ static int reports_ready(JNIEnv *env) {
     (*env)->DeleteLocalRef(env, c);
     return 0;
   }
-  reports_class = (jclass)(*env)->NewGlobalRef(env, c);
+  jclass gc = (jclass)(*env)->NewGlobalRef(env, c);
   (*env)->DeleteLocalRef(env, c);
+  if (!gc) {
+    (void)reports_cleared(env);
+    return 0;
+  }
+  reports_class = gc;
   reports_tell = tell;
   return 1;
 }

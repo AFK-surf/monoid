@@ -5,7 +5,7 @@
 // C compiler and a JDK's `jni.h`, e.g.
 // `cc -Wall -Wextra -Werror -std=c11 -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/<os>"
 // pion/app/packages/stillfail_host/native/stillfail_reports_android_test.c -lpthread` (one line)
-// (CI: `pion-app-host-build`).
+// (CI: `pion-ui-check`).
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,7 +36,8 @@ typedef struct {
 
 static struct {
   int have_vm, attached, have_reports, throw_in_tell, pending, described;
-  int attaches, finds, live_locals, globals;
+  int attaches, finds, live_locals, globals, live_globals;
+  int global_fail_at;  // n > 0: the n-th NewGlobalRef from now runs out of memory (NULL and an OutOfMemoryError)
   jint answer;
   char said[3][128];
   size_t said_len[3];
@@ -79,13 +80,26 @@ static jmethodID JNICALL f_get_static_method_id(JNIEnv *env, jclass c, const cha
 }
 static jobject JNICALL f_new_global_ref(JNIEnv *env, jobject o) {
   (void)env;
+  if (J.global_fail_at > 0 && --J.global_fail_at == 0) {
+    J.pending = 1;
+    return NULL;
+  }
   J.globals++;
+  J.live_globals++;
   fake_obj *src = (fake_obj *)o;
   fake_obj *g = (fake_obj *)calloc(1, sizeof *g);
   *g = *src;
   g->data = (char *)calloc(1, src->len + 1);
   memcpy(g->data, src->data, src->len);
   return (jobject)g;
+}
+static void JNICALL f_delete_global_ref(JNIEnv *env, jobject o) {
+  (void)env;
+  if (!o) return;
+  fake_obj *f = (fake_obj *)o;
+  free(f->data);
+  free(f);
+  J.live_globals--;
 }
 static void JNICALL f_delete_local_ref(JNIEnv *env, jobject o) {
   (void)env;
@@ -203,6 +217,7 @@ int main(void) {
   env_fns.GetStaticMethodID = f_get_static_method_id;
   env_fns.NewGlobalRef = f_new_global_ref;
   env_fns.DeleteLocalRef = f_delete_local_ref;
+  env_fns.DeleteGlobalRef = f_delete_global_ref;
   env_fns.ExceptionCheck = f_exception_check;
   env_fns.ExceptionDescribe = f_exception_describe;
   env_fns.ExceptionClear = f_exception_clear;
@@ -219,13 +234,32 @@ int main(void) {
   check("no VM answers 0", tell("hello", 5, "", 0, "", 0, 0, 0) == 0);
   check("no VM asks nothing of Java", J.finds == 0);
 
-  // a thread not attached is attached; no dev.mbui.Reports: 0, the exception cleared, looked for again next time
+  // out of memory making String's global references (its class, then "UTF-8"): 0, the exception cleared, the one
+  // made let go, nothing kept (nothing called through a NULL reference), looked for again on the next call
   J.have_vm = 1;
+  for (int at = 1; at <= 2; at++) {
+    J.global_fail_at = at;
+    int described = J.described;
+    check("String's global reference OOM answers 0", tell("hello", 5, "", 0, "", 0, 0, 0) == 0);
+    check("String's global reference OOM described and cleared", !J.pending && J.described == described + 1);
+    check("no global kept after String's OOM", J.live_globals == 0 && !string_class && !utf8_name && !string_init);
+    check("no local reference left (String's OOM)", J.live_locals == 0);
+  }
+  check("Reports not asked for without String", J.tells == 0);
+  J.globals = 0;
+  J.described = 0;
+
   check("no Reports class answers 0", tell("hello", 5, "", 0, "", 0, 0, 0) == 0);
   check("thread attached once", J.attaches == 1 && J.attached);
   check("ClassNotFound described and cleared", J.described == 1 && !J.pending);
   check("no local reference left (no Reports)", J.live_locals == 0);
   J.have_reports = 1;
+  // out of memory making Reports' global reference: 0, cleared, nothing kept, String's kept
+  J.global_fail_at = 1;
+  check("Reports' global reference OOM answers 0", tell("hello", 5, "", 0, "", 0, 0, 0) == 0);
+  check("Reports' OOM cleared", !J.pending && J.described == 2);
+  check("Reports not kept after its OOM", !reports_class && !reports_tell && J.live_globals == 2 && string_init);
+  check("no local reference left (Reports' OOM)", J.live_locals == 0);
   J.answer = 1;
   check("Reports found on a later call", tell("hello", 5, "", 0, "", 0, 0, 0) == 1);
   check("attached only once", J.attaches == 1);
@@ -260,7 +294,7 @@ int main(void) {
   check("no local reference left (exception)", J.live_locals == 0);
   J.throw_in_tell = 0;
 
-  check("globals: String, \"UTF-8\", Reports", J.globals == 3);
+  check("globals: String, \"UTF-8\", Reports", J.globals == 3 && J.live_globals == 3);
   if (!bad) printf("stillfail_reports_android_test: ok (%d tells)\n", J.tells);
   return bad;
 }

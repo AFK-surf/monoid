@@ -26,13 +26,30 @@ if [ "$PKG" = stillfail ]; then
   CFLAGS="${CFLAGS:-} -Iout/core/ghostty-vt/include"
 fi
 # the engine, the shell (and what it needs of the system: scripts/core.sh shell's native-static-libs for iOS), Hermes
-APP_LINK="${APP_LINK_TERM:-} out/core/$CORE_TARGET/libmbui_core.a out/core/$CORE_TARGET/libstillfail_shell.a -F$HERMES_SLICE -framework hermes \
+APP_LINK_CORE="out/core/$CORE_TARGET/libmbui_core.a out/core/$CORE_TARGET/libstillfail_shell.a -F$HERMES_SLICE -framework hermes \
   -Wl,-rpath,@executable_path/Frameworks -lc++ -framework AuthenticationServices -framework Security -framework LocalAuthentication \
   -framework SystemConfiguration -framework Network -framework CoreFoundation -framework MetricKit -liconv -Wl,-dead_strip"
+APP_LINK="${APP_LINK_TERM:-} $APP_LINK_CORE"
 
 app_libs() {
   bash "$H/core.sh" apple $CORE_TARGET
 }
+
+# STILLFAIL_UI=pion: the program is the pure-Pion UI (pion/app/packages/stillfail_host_ts) on the same core, linked by
+# pion/app/scripts/link-stillfail-ts.sh with the engine, the shell and Hermes above (APP_LINK_CORE: no MoonBit, no
+# terminal); the bundle as mbui's (app_bundle). mbui (the default): mbui's build of src/$PKG.
+case ${STILLFAIL_UI:-mbui} in
+  mbui) ;;
+  pion)
+    app_program() {
+      local plat=ios-sim
+      [ "${IOS_SDK:-iphonesimulator}" != iphoneos ] || plat=ios
+      # shellcheck disable=SC2086 # the core's link flags; $2 the entitlements', none or one
+      STILLFAIL_UI_WORK=out/pion-ui/$plat sh "$H/../../../pion/app/scripts/link-stillfail-ts.sh" $plat "$1" $APP_LINK_CORE ${2:-}
+    }
+    ;;
+  *) echo "ios-core: STILLFAIL_UI must be mbui or pion" >&2; return 1 ;;
+esac
 
 app_bundle() {
   cp -p out/core/core.hbc $APPDIR/core.hbc
