@@ -139,6 +139,11 @@ export const LIVE_SESSIONS = "SELECT * FROM sessions WHERE archived_at IS NULL O
 export { SESSION_COUNTS, SESSION_COUNTS_VISIBLE, SESSION_COUNTS_HOME };
 export const ANY_RUNNING = "SELECT 1 AS r FROM sessions WHERE running = 1 LIMIT 1";
 export const RUNNING_SESSIONS = "SELECT * FROM sessions WHERE running = 1";
+export type InUseSessionPath = { key: string; workspace: string; cwd: string | null };
+/// Lightweight projection of in-use sessions (unarchived or running) for cold-room conflict checks.
+export const IN_USE_SESSION_PATHS =
+  "SELECT key, workspace, cwd FROM sessions INDEXED BY sessions_live WHERE archived_at IS NULL " +
+  "UNION SELECT key, workspace, cwd FROM sessions INDEXED BY sessions_running WHERE running = 1";
 /// The sessions whose latest turn ended asking for a person (Store.waitingForPeople): each session not archived
 /// (sessions_live), its latest turn (turns_by_session, by rowid so the index covers it), kept when that turn ended since
 /// ?1 asking for one, and only then asked whether anything is undelivered (deliveries_pending). It costs as many sessions
@@ -813,6 +818,7 @@ export class Store {
   #listeners: ((change: StoreChange) => void)[] = [];
   #workspaceListeners = new Set<() => void>();
   #statements = new Map<string, StatementSync>();
+  #inUsePathsCache: { dataVersion: number; totalChanges: number; rows: readonly InUseSessionPath[] } | null = null;
   /// Ask for the old members of a session to be prepared without delaying a synchronous notification.
   requestSessionChat: ((session: string) => void) | null = null;
   /// Request bounded preparation while a synchronous caller keeps its immediate answer for an old session.
@@ -1254,6 +1260,40 @@ export class Store {
     const live = this.liveSessions();
     const keys = new Set(live.map((s) => s.key));
     return [...live, ...this.runningSessions().filter((s) => !keys.has(s.key))];
+  }
+
+  /// Lightweight `(key, workspace, cwd)` projection of in-use sessions (live or running), cached across repeated
+  /// cold-room checks while neither this connection nor another writer mutates the database, and preserving array
+  /// identity when unrelated tables change so callers can retain derived path indexes.
+  inUseSessionPaths(): readonly InUseSessionPath[] {
+    const dv = (this.#stmt("PRAGMA data_version").get() as { data_version: number }).data_version;
+    const tc = (this.#stmt("SELECT total_changes() AS n").get() as { n: number }).n;
+    const cached = this.#inUsePathsCache;
+    if (cached !== null && cached.dataVersion === dv && cached.totalChanges === tc) return cached.rows;
+    const raw = this.#all(IN_USE_SESSION_PATHS);
+    if (cached !== null && cached.rows.length === raw.length) {
+      let same = true;
+      for (let i = 0; i < raw.length; i++) {
+        const prev = cached.rows[i]!;
+        const r = raw[i]!;
+        if (prev.key !== r.key || prev.workspace !== r.workspace || prev.cwd !== (r.cwd ?? null)) {
+          same = false;
+          break;
+        }
+      }
+      if (same) {
+        cached.dataVersion = dv;
+        cached.totalChanges = tc;
+        return cached.rows;
+      }
+    }
+    const rows: InUseSessionPath[] = raw.map((r) => ({
+      key: r.key as string,
+      workspace: r.workspace as string,
+      cwd: (r.cwd as string | null) ?? null,
+    }));
+    this.#inUsePathsCache = { dataVersion: dv, totalChanges: tc, rows };
+    return rows;
   }
 
   /// How many sessions each connect has, including archived ones. A viewer's count seeks only their workspace; null

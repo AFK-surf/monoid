@@ -1377,17 +1377,19 @@ test "Slice 2B-1 R3: outbound outbox & registry scrub on 401/switch, member demo
     },
     None,
   ))
-  let _ = mt_expect_ok_json(
-    mt_call(core, 1L, "download.join", base_codec::json_obj([
-      ("reader", base_codec::json_str("dl-alice-1")),
-      ("fileKey", base_codec::json_str("alice-secret.pdf")),
+  // (a download is of a workspace the account holds)
+  let _ = store::upsert_workspace(db_a, ULID_WS1, "{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"rev\":1}", confirmed=Some(1L))
+  let started = mt_expect_ok_json(
+    mt_call(core, 1L, "download.start", base_codec::json_obj([
+      ("station", base_codec::json_str(ULID_WS1 + "/st-1")),
+      ("key", base_codec::json_str("chat:c-alice")),
       ("name", base_codec::json_str("alice-secret.pdf")),
-      ("start", base_codec::json_int(0)),
-      ("end", base_codec::json_int(1024)),
+      ("size", base_codec::json_int(1024)),
     ])),
-    "alice download.join",
+    "alice download.start",
   )
-  membership_must(core.outbox.waiting() == 1 && core.downloads_held.length() == 1, "alice queued frame & download")
+  membership_must(base_codec::json_stringify(started).contains("alice-secret.pdf"), "alice download started: " + base_codec::json_stringify(started))
+  membership_must(core.outbox.waiting() == 1 && core.downloads.held.length() == 1, "alice queued frame & download")
 
   // 401 active account invalidation WITH sibling remaining MUST still clear outbox & all account registries!
   let inv = core.invalidate_session("u-alice", expected_session=Some("s-alice"), expected_refresh=Some("r1"), persist_accounts=false)
@@ -1395,7 +1397,7 @@ test "Slice 2B-1 R3: outbound outbox & registry scrub on 401/switch, member demo
   membership_must(core.account_epoch > ep_before, "account_epoch advanced on 401")
   membership_must(core.outbox.waiting() == 0, "outbound outbox cleared on 401 with sibling")
   membership_must(core.drain_frame().length() == 0, "drain_frame empty on 401")
-  membership_must(core.downloads_held.length() == 0, "downloads_held cleared on 401 with sibling")
+  membership_must(core.downloads.held.length() == 0, "downloads cleared on 401 with sibling")
 
   // Re-seed Alice frame & download, switch to unauth :memory:, then same-process switch to Bob:
   let (_, mem_db) = make_sim_db(rt)
@@ -1415,18 +1417,34 @@ test "Slice 2B-1 R3: outbound outbox & registry scrub on 401/switch, member demo
     },
     None,
   ))
-  core.downloads_held.push(views::DownloadEntry::{
-    id: "dl-alice-2",
+  core.downloads.serial += 1
+  core.downloads.put(Download::{
+    serial: core.downloads.serial,
+    id: "chat\n" + ULID_WS1 + "/st-1\nchat:c-alice\nalice-secret-2.pdf",
     station: ULID_WS1 + "/st-1",
+    kind: "chat",
+    key: "chat:c-alice",
+    file: "alice-secret-2.pdf",
+    root: "",
+    path: "",
+    mtime: 0L,
+    made: None,
     name: "alice-secret-2.pdf",
     size: 2048L,
     loaded: 0L,
     state: "going",
     error: None,
     started_at: 1000L,
+    opened: None,
+    told: -1,
+    told_at: 0L,
+    rate: 0L,
+    flow: Flow::new(),
+    run: 0,
+    reads: [],
   })
   core.switch_to_unauthenticated_db(mem_db)
-  membership_must(core.outbox.waiting() == 0 && core.downloads_held.length() == 0, "unauth switch clears outbox & downloads")
+  membership_must(core.outbox.waiting() == 0 && core.downloads.held.length() == 0, "unauth switch clears outbox & downloads")
   match core.switch_account_db(db_b, "u-bob") {
     Ok(_) => ()
     Err(e) => panic("switch_account_db(u-bob) failed: " + e)

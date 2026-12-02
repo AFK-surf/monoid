@@ -609,6 +609,7 @@ export class AccountDb {
   putAccountDoc(name: string, value: J, confirmed: number | null, topic: Topic | null): void { this.#docs.putAccountDoc(name, value, confirmed, topic); }
   dropAccountDoc(name: string, topic: Topic | null): void { this.#docs.dropAccountDoc(name, topic); }
   workspace(id: string): J { return this.#docs.workspace(id); }
+  workspaceMemberships(id: string): J { return this.#docs.workspaceMemberships(id); }
   putWorkspace(id: string, value: J, confirmed: number | null): void { this.#docs.putWorkspace(id, value, confirmed); }
   dropWorkspace(id: string): void { this.#docs.dropWorkspace(id); }
   workspaceIds(): string[] { return this.#docs.workspaceIds(); }

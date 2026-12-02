@@ -153,6 +153,7 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
 /// A station's stream opened (`station/sync.ts` `#opened`): what no event of its log keeps current read in the
 /// background.
 fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
+  self.downloads_station_back(st)
   self.read_drive_transfers(st)
   self.read_station_memory("screens", st)
   self.read_station_memory("terminals", st)

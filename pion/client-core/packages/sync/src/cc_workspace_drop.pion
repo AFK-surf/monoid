@@ -119,6 +119,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   }
   self.rows_memo = views::RowsMemo::new()
   self.pending_dirty_rows.clear()
+  self.downloads_drop_workspace(stations)
   self.xshare.drop_workspace(ws)
   self.extra_locks.remove(ws)
   self.lock_digest_by_ws.remove(ws)

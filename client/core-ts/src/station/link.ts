@@ -661,6 +661,7 @@ export class Links {
       this.#core.viewCalls?.stationBack(address);
       this.#core.downloads?.stationBack(address);
       this.#core.fill?.stationBack(address);
+      this.#core.membershipsBack?.(address);
     }
   }
 
