@@ -20,11 +20,36 @@ fn parent_dir_of(path : String) -> String {
   if slash <= 0 { "." } else { path.slice(0, slash) }
 }
 
+fn cut_rig_tunnels_all(
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  workspace : String,
+  rig_id : String,
+) -> Unit {
+  let cut_ids : Array[Int64] = []
+  let dead_ids : Array[Int64] = []
+  for tid in rig_tunnels.keys() {
+    match rig_tunnels.get(tid) {
+      Some(t) => {
+        if t.alive.load() == 0 {
+          dead_ids.push(tid)
+        } else if t.workspace == workspace && t.rig_id == rig_id {
+          host_runtime::cancel(t.token)
+          cut_ids.push(tid)
+        }
+      }
+      None => ()
+    }
+  }
+  for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
+  for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
+}
+
 fn handle_reload_rig_grants(
   w : World,
   cfg : DevicesConfig,
   store : DevicesStore,
   rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
   now_secs : Int64,
   rig_id : String,
   reply : Channel[Result[Unit, String]],
@@ -40,6 +65,7 @@ fn handle_reload_rig_grants(
   match store.import_legacy_rig_grants_json(w, legacy_path, rig.person, rig.owner, now_secs) {
     Err(e) => {
       rig.held = true
+      cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id)
       let _ = reply.send(Err(e))
       return
     }
@@ -48,6 +74,7 @@ fn handle_reload_rig_grants(
   let mut auth_keys : Array[String] = match store.load_verified_person_chain(rig.person, rig.owner) {
     Err(e) => {
       rig.held = true
+      cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id)
       let _ = reply.send(Err("persisted personal lock chain failed verification: " + e))
       return
     }
@@ -57,6 +84,7 @@ fn handle_reload_rig_grants(
   let all_chains = match store.load_all_rig_request_chains() {
     Err(e) => {
       rig.held = true
+      cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id)
       let _ = reply.send(Err(e))
       return
     }
@@ -83,12 +111,14 @@ fn handle_reload_rig_grants(
   if verify_err.length() > 0 {
     rig.held = true
     rig.rev = rig.rev + 1L
+    cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id)
     let _ = reply.send(Err(verify_err))
     return
   }
   let rows = match store.load_live_rig_grants(rig.workspace, now_secs) {
     Err(e) => {
       rig.held = true
+      cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id)
       let _ = reply.send(Err(e))
       return
     }
@@ -146,6 +176,7 @@ fn handle_reload_rig_grants(
   if verify_err.length() > 0 {
     rig.held = true
     rig.rev = rig.rev + 1L
+    cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id)
     let _ = reply.send(Err(verify_err))
     return
   }
@@ -159,6 +190,26 @@ fn handle_reload_rig_grants(
   }
   rig.held = false
   rig.rev = rig.rev + 1L
+  // Re-verify all active tunnels for this rig against the reloaded grant set and immediately cut revoked/expired ones.
+  let cut_ids : Array[Int64] = []
+  let dead_ids : Array[Int64] = []
+  for tid in rig_tunnels.keys() {
+    match rig_tunnels.get(tid) {
+      Some(t) => {
+        if t.alive.load() == 0 {
+          dead_ids.push(tid)
+        } else if t.workspace == rig.workspace && t.rig_id == rig_id {
+          if rig_check_device_access(rig, t.workspace, t.station, t.session, t.device_id, now_secs, false).is_err() {
+            host_runtime::cancel(t.token)
+            cut_ids.push(tid)
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
+  for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
   let _ = reply.send(Ok(()))
 }
 

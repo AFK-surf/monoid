@@ -119,6 +119,25 @@ fn handle_command(
       sb.write_string("]")
       let _ = reply.send(sb.to_string())
     }
+    DeviceCommand::ListPhoneGrantsJson(owner_email, workspace, reply) => {
+      let sb = StringBuilder()
+      sb.write_string("{\"grants\":[")
+      let mut idx = 0
+      match store.load_live_phone_grants(owner_email, now_ms) {
+        Ok(gs) => {
+          for g in gs {
+            if store.session_workspace(g.session) == Ok(Some(workspace)) {
+              if idx > 0 { sb.write_string(",") }
+              sb.write_string(g.to_json())
+              idx = idx + 1
+            }
+          }
+        }
+        Err(_) => ()
+      }
+      sb.write_string("],\"revokes\":[],\"lasts\":\"chat\",\"signs\":true}")
+      let _ = reply.send(sb.to_string())
+    }
     DeviceCommand::AskPhoneGrantForMcp(session, workspace, requester, device, reason, at_ms, reply) => {
       handle_ask_phone_grant_for_mcp(store, phones, seq, session, workspace, requester, device, reason, at_ms, reply)
     }
@@ -205,7 +224,7 @@ fn handle_command(
       handle_set_rig_held(rigs, rig_tunnels, rig_id, held, reply)
     }
     DeviceCommand::ReloadRigGrants(rig_id, reply) => {
-      handle_reload_rig_grants(w, cfg, store, rigs, now_secs, rig_id, reply)
+      handle_reload_rig_grants(w, cfg, store, rigs, rig_tunnels, now_secs, rig_id, reply)
     }
     DeviceCommand::GetRigs(workspace, reply) => {
       handle_get_rigs(rigs, now_secs, workspace, reply)

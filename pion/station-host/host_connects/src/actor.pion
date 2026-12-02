@@ -38,27 +38,33 @@ pub struct ConnectsHandle {
   pub stop : host_runtime::CancelToken
   pub data_dir : String
   next_term_id : AtomicInt
+  hub : TerminalsHub
 }
 
 pub fn ConnectsHandle::clone(self : ConnectsHandle) -> ConnectsHandle {
-  ConnectsHandle::{ box: self.box, stop: self.stop, data_dir: self.data_dir, next_term_id: self.next_term_id }
+  ConnectsHandle::{ box: self.box, stop: self.stop, data_dir: self.data_dir, next_term_id: self.next_term_id, hub: self.hub }
 }
 
 pub struct ConnectsRoutes {
   pub handle : ConnectsHandle
   pub viewer_of : (host_http::Request) -> TerminalViewer
   pub pty_cmd : String
+  pub offered : () -> Bool
 }
 
 pub fn ConnectsRoutes::new(
   handle : ConnectsHandle,
   viewer_of : (host_http::Request) -> TerminalViewer,
 ) -> ConnectsRoutes {
-  ConnectsRoutes::{ handle: handle, viewer_of: viewer_of, pty_cmd: "/bin/sh" }
+  ConnectsRoutes::{ handle: handle, viewer_of: viewer_of, pty_cmd: "/bin/sh", offered: fn() -> Bool { true } }
 }
 
 pub fn ConnectsRoutes::with_pty_cmd(self : ConnectsRoutes, cmd : String) -> ConnectsRoutes {
-  ConnectsRoutes::{ handle: self.handle, viewer_of: self.viewer_of, pty_cmd: cmd }
+  ConnectsRoutes::{ handle: self.handle, viewer_of: self.viewer_of, pty_cmd: cmd, offered: self.offered }
+}
+
+pub fn ConnectsRoutes::with_offered(self : ConnectsRoutes, offered : () -> Bool) -> ConnectsRoutes {
+  ConnectsRoutes::{ handle: self.handle, viewer_of: self.viewer_of, pty_cmd: self.pty_cmd, offered: offered }
 }
 
 fn caller_for_viewer(v : TerminalViewer) -> DriveCaller {
@@ -181,15 +187,30 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
     })
   }))
   let pty_cmd = self.pty_cmd
-  routes.add("POST", "/admin/api/terminals/new/view", host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
+  let offered_fn = self.offered
+  routes.pattern("POST", "/admin/api/terminals/:id/view", host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
     let viewer = viewer_of(req)
+    let prefix = "/admin/api/terminals/"
+    let suffix = "/view"
+    let term_id = if req.path.starts_with(prefix) && req.path.ends_with(suffix) && req.path.length() > prefix.length() + suffix.length() {
+      req.path.slice(prefix.length(), req.path.length() - suffix.length())
+    } else {
+      ""
+    }
+    let is_offered = offered_fn()
     if viewer.workspace == "" {
       return host_http::HijackDecision::Reject(host_http::Reply::{
         status: 403,
         body: "{\"error\":\"authenticated workspace is required\"}",
       })
     }
-    if viewer.read_only {
+    if term_id == "new" && !is_offered {
+      return host_http::HijackDecision::Reject(host_http::Reply::{
+        status: 404,
+        body: "{\"error\":\"no route: terminals are opened on stations updated on the test channel alone\"}",
+      })
+    }
+    if term_id == "new" && viewer.read_only {
       return host_http::HijackDecision::Reject(host_http::Reply::{
         status: 403,
         body: "{\"status\":403,\"error\":\"a read-only member does not open a terminal\"}\n",
@@ -198,7 +219,7 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
     let h_conn = h.clone()
     let cmd = pty_cmd
     host_http::HijackDecision::Accept(fn(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken) -> Unit {
-      let _ = (move h_conn).serve_terminal_duplex(w, fd, viewer, cmd, token, 15000, initial_bytes=move initial)
+      let _ = (move h_conn).serve_terminal_view(w, fd, term_id, viewer, cmd, token, 15000, offered=is_offered, initial_bytes=move initial)
     })
   }))
 }
@@ -635,18 +656,24 @@ pub fn with_connects_with_sink(
   let box = opened?
   let ready : Channel[Bool] = Channel::new(1)
   let stop = host_runtime::CancelToken::new()
+  let hub = TerminalsHub::new(stop)
   let started = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     let factory = card_sink_factory
+    let pump_hub = TerminalsHub::{ state: hub.state, pump_tx: hub.pump_tx, stop: hub.stop }
+    spawn(s, fn() -> Unit {
+      run_terminals_hub_pump(w, move pump_hub)
+    })
     spawn(s, fn() -> Unit {
       let sink = (move factory)()
       connects_actor_loop(w, data_dir, farview_bin, sink, box, stop, ready)
     })
     if ready.recv() == Some(true) {
       started.store(1)
-      run(ConnectsHandle::{ box: box, stop: stop, data_dir: data_dir, next_term_id: AtomicInt::new(1) })
+      run(ConnectsHandle::{ box: box, stop: stop, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub: hub })
     }
     host_runtime::cancel(stop)
+    hub.pump_tx.close()
   })
   box.release(w)
   if started.load() == 1 { Ok(()) } else { Err("cannot start connects actor") }

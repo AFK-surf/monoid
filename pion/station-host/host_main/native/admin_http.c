@@ -421,6 +421,10 @@ int host_unix_connect_err(const char *path) {
 // Returns >=0 connected non-blocking fd, -2 if cancelled, -1 on failure/timeout.
 int host_tcp_connect_host(const char *host, int port, int cancel_fd, int timeout_ms) {
   if (!host || !*host || port <= 0 || port > 65535) return -1;
+  if (cancel_fd >= 0) {
+    struct pollfd cp = { .fd = cancel_fd, .events = POLLIN, .revents = 0 };
+    if (poll(&cp, 1, 0) > 0 && (cp.revents & (POLLIN | POLLHUP | POLLERR))) return -2;
+  }
   struct addrinfo hints, *res = NULL;
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
@@ -434,6 +438,10 @@ int host_tcp_connect_host(const char *host, int port, int cancel_fd, int timeout
     if (fd < 0) continue;
     fcntl(fd, F_SETFD, FD_CLOEXEC);
     host_fd_set_nonblocking(fd);
+#ifdef SO_NOSIGPIPE
+    int yes = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#endif
     int rc = connect(fd, p->ai_addr, p->ai_addrlen);
     if (rc == 0) { freeaddrinfo(res); return fd; }
     if (errno != EINPROGRESS) { close(fd); fd = -1; continue; }

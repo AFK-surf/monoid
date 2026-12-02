@@ -97,7 +97,9 @@ pub enum PlaneMessage {
   WatchSaid(PlaneSaidLatch)
   Forward(String,Reply)
   Members(Channel[MemberNote],Int64)
-  MemberDuplex(Channel[MemberDuplexOpen])
+  MemberDuplex(DuplexQueue[MemberDuplexOpen])
+  PeerDevices(DuplexQueue[PeerDeviceOpen])
+  OpenMemberTunnel(Int64,String,Channel[Result[MemberDuplexOpen,String]])
   DuplexWrite(Int64,String)
   DuplexFinish(Int64)
   DuplexReset(Int64,String)
@@ -484,7 +486,7 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
     if status!="" && status!=p.last {
       match (fs.write_private_text)(path,status) { Ok(_) => p.last=status; Err(e) => io_eprintln(w,e) }
     }
-    p.front_drain()
+    p.front_drain(w)
     for line in p.said { io_eprintln(w,line) }
     p.said.clear()
     let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
@@ -496,7 +498,7 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
         let d=host_shim::ShellDone::{id:id,error:error,json:json,bytes:match raw { Some(b) => Some(b.to_bytes()); None => None }}
         let at=clock_monotonic_us()/1000L
         let wall=clock_now_ms(w)/1000L
-        if !p.front_completed(d) && !p.mesh_completed(d,at,wall) { p.completed(d,at,wall) }
+        if !p.front_completed(d) && !p.mesh_completed(w,d,at,wall) { p.completed(d,at,wall) }
       }
       Ok(Some(List(ws,name,reply))) => p.lookup(ws,name,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
       Ok(Some(Ask(ws,peer,request,bytes,reply))) => p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
@@ -509,6 +511,8 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
       Ok(Some(Rosters(to))) => to.tell(Ok(PeerAnswer::of(p.rosters(clock_now_ms(w)/1000L),None)))
       Ok(Some(Members(queue,wake))) => p.members.sink = Some((queue,wake))
       Ok(Some(MemberDuplex(queue))) => p.members.duplex_sink = Some(queue)
+      Ok(Some(PeerDevices(queue))) => p.members.peer_device_sink = Some(queue)
+      Ok(Some(OpenMemberTunnel(conn,key,reply))) => p.open_member_tunnel_req(conn,key,reply)
       Ok(Some(DuplexWrite(token,data))) => p.duplex_write_push(token,data)
       Ok(Some(DuplexFinish(token))) => p.duplex_finish(token)
       Ok(Some(DuplexReset(token,_))) => p.duplex_reset_from_app(token)

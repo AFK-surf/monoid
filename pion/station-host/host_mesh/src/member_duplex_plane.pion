@@ -1,0 +1,459 @@
+import "base_codec"
+import "host_runtime"
+import "mesh_door"
+import "mesh_wire"
+import "station_common"
+
+fn Plane::member_duplex_open(
+  self : Plane,
+  w : World,
+  door : Door,
+  sid : Int64,
+  kind : MemberDuplexKind,
+  head : base_codec::Json,
+  frame : Frame,
+  client_fin : Bool,
+  secs : Int64,
+) -> Unit {
+  let head_json = station_common::bytes_concat_all(frame.head_parts).to_string()
+  let carry = frame.body().to_string()
+  self.drop_frame(sid)
+  let method = station_common::json_str_field(head, "method").unwrap_or("GET")
+  let path = station_common::json_str_field(head, "path").unwrap_or("")
+  if !path.starts_with("/admin/api/") || path.contains("..") {
+    self.member_reply(door, sid, 404, "application/json", "{\"error\":\"not found\"}")
+    return
+  }
+  match self.member_gone(door, secs) {
+    mesh_door::StreamGuardVerdict::Close(code, reason) => {
+      self.member_reply(door, sid, 403, "application/json", "{\"error\":\"" + reason + "\"}")
+      self.member_close(door, code, reason)
+      return
+    }
+    mesh_door::StreamGuardVerdict::Allow => ()
+  }
+  let viewer = match door.viewer {
+    Some(v) => v
+    None => {
+      self.member_reply(door, sid, 401, "application/json", "{\"error\":\"no credential\"}")
+      return
+    }
+  }
+  match authorize_member_duplex(kind, viewer, method, path) {
+    Err((status, msg)) => {
+      self.member_reply(door, sid, status, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(msg))])))
+      return
+    }
+    Ok(_) => ()
+  }
+  let sink = match self.members.duplex_sink {
+    Some(q) => q
+    None => {
+      self.member_reply(door, sid, 503, "application/json", "{\"error\":\"member duplex is not available on this station\"}")
+      return
+    }
+  }
+  let opened_box : Result[host_runtime::Mailbox[DuplexIn], String] = host_runtime::Mailbox::new(32)
+  let in_box = match opened_box {
+    Ok(b) => b
+    Err(_) => {
+      self.member_reply(door, sid, 503, "application/json", "{\"error\":\"cannot open duplex mailbox\"}")
+      return
+    }
+  }
+  let cancel = host_runtime::CancelToken::new()
+  let plane_done : Channel[Bool] = Channel::new(1)
+  let vkey = viewer_key(viewer)
+  self.serial -= 1L
+  let token = self.serial
+  let d = MemberDuplex::{
+    conn: door.conn,
+    sid: sid,
+    key: vkey,
+    is_peer: false,
+    in_box: in_box,
+    cancel: cancel,
+    plane_done: plane_done,
+    in_inflight: 0,
+    in_reading: false,
+    in_eof: client_fin,
+    out_queue: [],
+    out_queued: 0,
+    out_writing: false,
+    out_finishing: false,
+    out_finished: false,
+    closed: false,
+  }
+  self.members.duplex.set(token, d)
+  let open_msg = MemberDuplexOpen::{
+    kind: kind,
+    viewer: viewer,
+    viewer_key: vkey,
+    conn: door.conn,
+    method: method,
+    path: path,
+    headers: base_codec::json_stringify(base_codec::json_get(head, "headers").unwrap_or(base_codec::json_obj([]))),
+    head_json: head_json,
+    carry: carry,
+    client_fin: client_fin,
+    token: token,
+    cancel: cancel,
+    in_box: in_box,
+    plane_done: plane_done,
+    inbox: self.inbox,
+  }
+  if !sink.try_push(move open_msg) {
+    let _ = self.members.duplex.remove(token)
+    in_box.stop()
+    in_box.release(w)
+    host_runtime::cancel(cancel)
+    self.member_reply(door, sid, 503, "application/json", "{\"error\":\"member duplex dispatcher is busy\"}")
+    return
+  }
+  self.streams_held(door)
+  if self.members.duplex.contains(token) && !client_fin {
+    self.duplex_maybe_read(token)
+  }
+}
+
+fn Plane::peer_device_open(
+  self : Plane,
+  w : World,
+  s : Served,
+  ws : String,
+  device : String,
+  session : String,
+  probe : Bool,
+) -> Unit {
+  let sink = match self.members.peer_device_sink {
+    Some(q) => q
+    None => {
+      self.refuse_served(s, 404, "that station has no devices: it may need an update")
+      return
+    }
+  }
+  let opened_box : Result[host_runtime::Mailbox[DuplexIn], String] = host_runtime::Mailbox::new(32)
+  let in_box = match opened_box {
+    Ok(b) => b
+    Err(_) => {
+      self.refuse_served(s, 503, "cannot open device duplex mailbox")
+      return
+    }
+  }
+  let cancel = host_runtime::CancelToken::new()
+  let plane_done : Channel[Bool] = Channel::new(1)
+  self.serial -= 1L
+  let token = self.serial
+  let client_fin = probe || s.frame.eof
+  let d = MemberDuplex::{
+    conn: s.conn,
+    sid: s.stream,
+    key: ws + "\u{0}" + s.peer,
+    is_peer: true,
+    in_box: in_box,
+    cancel: cancel,
+    plane_done: plane_done,
+    in_inflight: 0,
+    in_reading: false,
+    in_eof: client_fin,
+    out_queue: [],
+    out_queued: 0,
+    out_writing: false,
+    out_finishing: false,
+    out_finished: false,
+    closed: false,
+  }
+  self.members.duplex.set(token, d)
+  let empty_viewer = Viewer::{
+    sub: "",
+    email: "",
+    name: "",
+    role: "member",
+    workspace: ws,
+    device: s.peer,
+    home: false,
+    lock_base: None,
+    lock_proof: None,
+  }
+  let open = MemberDuplexOpen::{
+    kind: MemberDuplexKind::Phone,
+    viewer: empty_viewer,
+    viewer_key: d.key,
+    conn: s.conn,
+    method: "POST",
+    path: "",
+    headers: "{}",
+    head_json: "",
+    carry: s.frame.body().to_string(),
+    client_fin: client_fin,
+    token: token,
+    cancel: cancel,
+    in_box: in_box,
+    plane_done: plane_done,
+    inbox: self.inbox,
+  }
+  let pd = PeerDeviceOpen::{
+    workspace: ws,
+    peer: s.peer,
+    session: session,
+    device: device,
+    probe: probe,
+    duplex: open,
+  }
+  if !sink.try_push(move pd) {
+    let _ = self.members.duplex.remove(token)
+    in_box.stop()
+    in_box.release(w)
+    host_runtime::cancel(cancel)
+    self.refuse_served(s, 503, "device tunnel dispatcher is busy")
+    return
+  }
+  if !client_fin {
+    self.duplex_maybe_read(token)
+  }
+}
+
+fn Plane::open_member_tunnel_req(
+  self : Plane,
+  conn : Int64,
+  key : String,
+  reply : Channel[Result[MemberDuplexOpen, String]],
+) -> Unit {
+  let door = match self.members.doors.get(conn) {
+    Some(d) => d
+    None => { let _ = reply.send(Err("member connection closed")); return }
+  }
+  let cur_key = match door.viewer { Some(v) => viewer_key(v); None => "" }
+  if cur_key == "" || cur_key != key {
+    let _ = reply.send(Err("member credentials changed"))
+    return
+  }
+  self.serial -= 1L
+  let req_id = self.serial
+  self.members.pending_tunnels.set(req_id, PendingMemberTunnel::{ conn: conn, key: key, reply: reply })
+  self.member_issue(conn, MemberStep::TunnelOpen(req_id), mesh_door::direct_conn_open_bi(conn))
+}
+
+fn Plane::tunnel_open_done(self : Plane, door : Door, req_id : Int64, sid : Int64, err : String) -> Unit {
+  let pend = match self.members.pending_tunnels.get(req_id) {
+    Some(p) => p
+    None => {
+      if err == "" && sid >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(sid, 0)) }
+      return
+    }
+  }
+  let _ = self.members.pending_tunnels.remove(req_id)
+  if err != "" || sid < 0L {
+    let _ = pend.reply.send(Err(if err != "" { err } else { "cannot open phone tunnel stream" }))
+    return
+  }
+  let viewer = match door.viewer {
+    Some(v) if viewer_key(v) == pend.key => v
+    _ => {
+      let _ = self.issue(mesh_door::direct_istream_reset(sid, 0))
+      let _ = pend.reply.send(Err("member credentials changed during tunnel open"))
+      return
+    }
+  }
+  let opened_box : Result[host_runtime::Mailbox[DuplexIn], String] = host_runtime::Mailbox::new(32)
+  let in_box = match opened_box {
+    Ok(b) => b
+    Err(e) => {
+      let _ = self.issue(mesh_door::direct_istream_reset(sid, 0))
+      let _ = pend.reply.send(Err(e))
+      return
+    }
+  }
+  let cancel = host_runtime::CancelToken::new()
+  let plane_done : Channel[Bool] = Channel::new(1)
+  self.serial -= 1L
+  let token = self.serial
+  let d = MemberDuplex::{
+    conn: door.conn,
+    sid: sid,
+    key: pend.key,
+    is_peer: false,
+    in_box: in_box,
+    cancel: cancel,
+    plane_done: plane_done,
+    in_inflight: 0,
+    in_reading: false,
+    in_eof: false,
+    out_queue: [],
+    out_queued: 0,
+    out_writing: false,
+    out_finishing: false,
+    out_finished: false,
+    closed: false,
+  }
+  self.members.duplex.set(token, d)
+  let open = MemberDuplexOpen::{
+    kind: MemberDuplexKind::Phone,
+    viewer: viewer,
+    viewer_key: pend.key,
+    conn: door.conn,
+    method: "POST",
+    path: "/admin/api/adb",
+    headers: "{}",
+    head_json: "",
+    carry: "",
+    client_fin: false,
+    token: token,
+    cancel: cancel,
+    in_box: in_box,
+    plane_done: plane_done,
+    inbox: self.inbox,
+  }
+  let _ = pend.reply.send(Ok(open))
+  self.duplex_maybe_read(token)
+}
+
+fn Plane::duplex_maybe_read(self : Plane, token : Int64) -> Unit {
+  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  if d.closed || d.in_eof || d.in_reading || d.in_inflight >= DUPLEX_IN_WINDOW { return }
+  d.in_reading = true
+  self.member_issue(d.conn, MemberStep::DuplexRead(token), mesh_door::direct_istream_read(d.sid))
+}
+
+fn Plane::duplex_read_done(self : Plane, token : Int64, bytes : Option[Bytes], err : String) -> Unit {
+  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  d.in_reading = false
+  if d.closed { return }
+  if err != "" {
+    let _ = d.in_box.send(DuplexIn::Reset(err))
+    self.duplex_cut(token, d)
+    return
+  }
+  match bytes {
+    Some(b) => {
+      if b.length() > 0 {
+        d.in_inflight += 1
+        if !d.in_box.send(DuplexIn::Data(b.to_string())) {
+          self.duplex_cut(token, d)
+          return
+        }
+      }
+      self.duplex_maybe_read(token)
+    }
+    None => {
+      d.in_eof = true
+      let _ = d.in_box.send(DuplexIn::Fin)
+    }
+  }
+}
+
+fn Plane::duplex_read_ack(self : Plane, token : Int64) -> Unit {
+  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  if d.in_inflight > 0 { d.in_inflight -= 1 }
+  self.duplex_maybe_read(token)
+}
+
+fn Plane::duplex_write_push(self : Plane, token : Int64, data : String) -> Unit {
+  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  if d.closed || d.out_finishing { return }
+  let b = data.to_bytes()
+  if b.length() == 0 {
+    let _ = d.in_box.send(DuplexIn::OutAck(true))
+    return
+  }
+  d.out_queue.push(b)
+  d.out_queued += b.length()
+  if d.out_queued > DUPLEX_OUT_BEHIND {
+    self.duplex_cut(token, d)
+    return
+  }
+  self.duplex_write_next(token)
+}
+
+fn Plane::duplex_finish(self : Plane, token : Int64) -> Unit {
+  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  if d.closed || d.out_finishing { return }
+  d.out_finishing = true
+  self.duplex_write_next(token)
+}
+
+fn Plane::duplex_write_next(self : Plane, token : Int64) -> Unit {
+  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  if d.closed || d.out_writing { return }
+  if d.out_queue.length() > 0 {
+    let next = d.out_queue[0]
+    let rest : Array[Bytes] = []
+    for i in 1..<d.out_queue.length() { rest.push(d.out_queue[i]) }
+    d.out_queue = rest
+    d.out_queued -= next.length()
+    if d.out_queued < 0 { d.out_queued = 0 }
+    d.out_writing = true
+    self.member_issue(d.conn, MemberStep::DuplexWrite(token), mesh_door::direct_istream_write(d.sid, next))
+    return
+  }
+  if d.out_finishing && !d.out_finished {
+    d.out_writing = true
+    self.member_issue(d.conn, MemberStep::DuplexEnd(token), mesh_door::direct_istream_finish(d.sid))
+  }
+}
+
+fn Plane::duplex_write_done(self : Plane, token : Int64, ok : Bool) -> Unit {
+  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  d.out_writing = false
+  if d.closed { return }
+  if !ok {
+    let _ = d.in_box.send(DuplexIn::OutAck(false))
+    self.duplex_cut(token, d)
+    return
+  }
+  let _ = d.in_box.send(DuplexIn::OutAck(true))
+  self.duplex_write_next(token)
+}
+
+fn Plane::duplex_end_done(self : Plane, token : Int64, ok : Bool) -> Unit {
+  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  d.out_writing = false
+  if d.closed { return }
+  d.out_finished = ok
+  let _ = d.in_box.send(DuplexIn::OutAck(ok))
+  if !ok {
+    self.duplex_cut(token, d)
+  }
+}
+
+fn Plane::duplex_reset_from_app(self : Plane, token : Int64) -> Unit {
+  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  self.duplex_cut(token, d)
+}
+
+fn Plane::duplex_closed_from_app(self : Plane, token : Int64) -> Unit {
+  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  d.closed = true
+  let _ = self.members.duplex.remove(token)
+  if !d.out_finished {
+    let _ = self.issue(mesh_door::direct_istream_reset(d.sid, 0))
+  }
+  if d.is_peer {
+    let _ = self.issue(mesh_door::direct_conn_close(d.conn, 0, "device tunnel done"))
+  } else {
+    match self.members.doors.get(d.conn) {
+      Some(door) => door.state.finish_request_stream(d.sid)
+      None => ()
+    }
+  }
+  d.in_box.stop()
+  let _ = d.plane_done.send(true)
+}
+
+fn Plane::duplex_cut(self : Plane, token : Int64, d : MemberDuplex) -> Unit {
+  if d.closed { return }
+  d.closed = true
+  let _ = self.members.duplex.remove(token)
+  host_runtime::cancel(d.cancel)
+  let _ = self.issue(mesh_door::direct_istream_reset(d.sid, 0))
+  if d.is_peer {
+    let _ = self.issue(mesh_door::direct_conn_close(d.conn, 0, "device tunnel cut"))
+  } else {
+    match self.members.doors.get(d.conn) {
+      Some(door) => door.state.finish_request_stream(d.sid)
+      None => ()
+    }
+  }
+  d.in_box.stop()
+  let _ = d.plane_done.send(true)
+}

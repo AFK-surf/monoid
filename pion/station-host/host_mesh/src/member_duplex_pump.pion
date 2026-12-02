@@ -1,0 +1,389 @@
+import "base_codec"
+import "host_runtime"
+import "mesh_door"
+import "mesh_wire"
+import "net"
+import "station_common"
+
+let DUPLEX_IN_WINDOW : Int = 8
+let DUPLEX_OUT_WINDOW : Int = 8
+let DUPLEX_OUT_BEHIND : Int = 4194304
+let DUPLEX_CHUNK_MAX : Int = 16384
+
+pub enum DuplexIn {
+  Data(String)
+  Fin
+  Reset(String)
+  OutAck(Bool)
+}
+
+struct MemberDuplex {
+  conn : Int64
+  sid : Int64
+  key : String
+  is_peer : Bool
+  in_box : host_runtime::Mailbox[DuplexIn]
+  cancel : host_runtime::CancelToken
+  plane_done : Channel[Bool]
+  mut in_inflight : Int
+  mut in_reading : Bool
+  mut in_eof : Bool
+  mut out_queue : Array[Bytes]
+  mut out_queued : Int
+  mut out_writing : Bool
+  mut out_finishing : Bool
+  mut out_finished : Bool
+  mut closed : Bool
+}
+
+pub struct MemberDuplexOpen {
+  pub kind : MemberDuplexKind
+  pub viewer : Viewer
+  pub viewer_key : String
+  pub conn : Int64
+  pub method : String
+  pub path : String
+  pub headers : String
+  pub head_json : String
+  pub carry : String
+  pub client_fin : Bool
+  pub token : Int64
+  pub cancel : host_runtime::CancelToken
+  in_box : host_runtime::Mailbox[DuplexIn]
+  plane_done : Channel[Bool]
+  inbox : PlaneInbox
+}
+
+pub struct PeerDeviceOpen {
+  pub workspace : String
+  pub peer : String
+  pub session : String
+  pub device : String
+  pub probe : Bool
+  pub duplex : MemberDuplexOpen
+}
+
+struct PendingMemberTunnel {
+  conn : Int64
+  key : String
+  reply : Channel[Result[MemberDuplexOpen, String]]
+}
+
+pub fn PlaneInbox::member_duplex(self : PlaneInbox, queue : DuplexQueue[MemberDuplexOpen]) -> Bool {
+  let message = PlaneMessage::MemberDuplex(queue)
+  self.input.send(move message)
+}
+
+pub fn PlaneInbox::peer_devices(self : PlaneInbox, queue : DuplexQueue[PeerDeviceOpen]) -> Bool {
+  let message = PlaneMessage::PeerDevices(queue)
+  self.input.send(move message)
+}
+
+pub fn PlaneInbox::open_member_tunnel(self : PlaneInbox, conn : Int64, key : String) -> Result[MemberDuplexOpen, String] {
+  let reply : Channel[Result[MemberDuplexOpen, String]] = Channel::new(1)
+  let msg = PlaneMessage::OpenMemberTunnel(conn, key, reply)
+  if !self.input.send(move msg) { return Err("plane stopped") }
+  match reply.recv_timeout(10000L) {
+    Ok(Some(res)) => res
+    Ok(None) => Err("plane stopped")
+    Err(_) => Err("timed out opening phone tunnel on member connection")
+  }
+}
+
+pub fn MemberDuplexOpen::open_reverse_tunnel(self : MemberDuplexOpen) -> Result[MemberDuplexOpen, String] {
+  if self.conn < 0L { return Err("no active member connection") }
+  self.inbox.open_member_tunnel(self.conn, self.viewer_key)
+}
+
+pub fn MemberDuplexOpen::release_aborted(self : MemberDuplexOpen, w : World) -> Unit {
+  self.release_with_plane(w, true)
+}
+
+fn MemberDuplexOpen::release_with_plane(self : MemberDuplexOpen, w : World, reset : Bool) -> Unit {
+  if reset {
+    let _ = self.inbox.input.send(PlaneMessage::DuplexReset(self.token, "aborted"))
+  }
+  let sent_closed = self.inbox.input.send(PlaneMessage::DuplexClosed(self.token))
+  if sent_closed {
+    let _ = self.plane_done.recv_timeout(2000L)
+  }
+  self.in_box.release(w)
+}
+
+pub fn MemberDuplexOpen::reply_raw(self : MemberDuplexOpen, w : World, wire : String) -> Unit {
+  let _ = self.inbox.input.send(PlaneMessage::DuplexWrite(self.token, wire))
+  let _ = self.inbox.input.send(PlaneMessage::DuplexFinish(self.token))
+  let deadline = clock_monotonic_us() + 5000000L
+  let mut acks = 0
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, self.cancel)
+  match opened {
+    Ok(r) => {
+      if r.add(w, self.in_box.fd, 1, net::EV_READ) {
+        while acks < 2 && !host_runtime::cancelled(self.cancel) {
+          let rem = (deadline - clock_monotonic_us() + 999L) / 1000L
+          if rem <= 0L { break }
+          match r.wait(w, rem.to_int()) {
+            Ok(xs) => {
+              for ev in xs {
+                match ev {
+                  host_runtime::Ready::Source(1, _) => {
+                    while true {
+                      match self.in_box.receive() {
+                        Some(DuplexIn::OutAck(ok)) => {
+                          acks += 1
+                          if !ok { acks = 2 }
+                        }
+                        Some(_) => ()
+                        None => break
+                      }
+                    }
+                  }
+                  host_runtime::Ready::Cancelled | host_runtime::Ready::Timeout => { acks = 2 }
+                  host_runtime::Ready::Source(_, _) => ()
+                }
+              }
+            }
+            Err(_) => break
+          }
+        }
+      }
+      r.close(w)
+    }
+    Err(_) => ()
+  }
+  self.release_with_plane(w, acks < 2 || host_runtime::cancelled(self.cancel))
+}
+
+pub fn MemberDuplexOpen::reply_json(self : MemberDuplexOpen, w : World, status : Int, body : String) -> Unit {
+  let head = mesh_wire::encode_line(base_codec::json_obj([
+    ("status", base_codec::json_int(status)),
+    ("headers", base_codec::json_obj([("content-type", base_codec::json_str("application/json"))])),
+  ])).to_string()
+  self.reply_raw(w, head + body)
+}
+
+pub fn MemberDuplexOpen::reply_error(self : MemberDuplexOpen, w : World, status : Int, error : String) -> Unit {
+  let body = base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(error))]))
+  self.reply_json(w, status, body)
+}
+
+pub fn MemberDuplexOpen::reply_peer_text(self : MemberDuplexOpen, w : World, status : Int, text : String) -> Unit {
+  let head = base_codec::json_stringify(base_codec::json_obj([
+    ("status", base_codec::json_int(status)),
+    ("headers", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("content-type"), base_codec::json_str("text/plain; charset=utf-8")])])),
+  ])) + "\n"
+  self.reply_raw(w, head + text)
+}
+
+pub fn open_member_duplex_channel(
+  kind : MemberDuplexKind,
+  viewer : Viewer,
+  method : String,
+  path : String,
+  head_json : String,
+  carry : String,
+  client_fin : Bool,
+  token : Int64,
+) -> Result[(MemberDuplexOpen, host_runtime::Mailbox[DuplexIn], Channel[Bool], PlaneInbox), String] {
+  let in_box : host_runtime::Mailbox[DuplexIn] = host_runtime::Mailbox::new(32)?
+  let cancel = host_runtime::CancelToken::new()
+  let plane_done : Channel[Bool] = Channel::new(1)
+  let inbox = PlaneInbox::new()
+  let open = MemberDuplexOpen::{
+    kind: kind,
+    viewer: viewer,
+    viewer_key: viewer_key(viewer),
+    conn: -1L,
+    method: method,
+    path: path,
+    headers: "{}",
+    head_json: head_json,
+    carry: carry,
+    client_fin: client_fin,
+    token: token,
+    cancel: cancel,
+    in_box: in_box,
+    plane_done: plane_done,
+    inbox: inbox,
+  }
+  Ok((open, in_box, plane_done, inbox))
+}
+
+enum PumpSide {
+  MeshSock
+  InMail
+}
+
+pub fn MemberDuplexOpen::pump_socket(
+  self : MemberDuplexOpen,
+  w : World,
+  mesh_fd : Int,
+  prefix_to_app : String = "",
+  prefix_to_client : String = "",
+  close_on_app_eof : Bool = false,
+) -> Result[Unit, String] {
+  if !tcp_set_nonblock(w, mesh_fd, true) {
+    tcp_close(w, mesh_fd)
+    self.release_with_plane(w, true)
+    return Err("cannot set duplex socket nonblocking")
+  }
+  let opened : Result[host_runtime::Reactor[PumpSide], String] = host_runtime::Reactor::open(w, self.cancel)
+  let reactor = match opened {
+    Ok(r) => r
+    Err(e) => {
+      tcp_close(w, mesh_fd)
+      self.release_with_plane(w, true)
+      return Err(e)
+    }
+  }
+  let sock = host_runtime::Stream::new(mesh_fd)
+  if !reactor.add(w, mesh_fd, PumpSide::MeshSock, net::EV_READ) ||
+  !reactor.add(w, self.in_box.fd, PumpSide::InMail, net::EV_READ) {
+    reactor.close(w)
+    tcp_close(w, mesh_fd)
+    self.release_with_plane(w, true)
+    return Err("cannot watch duplex endpoints")
+  }
+  let in_pending : Array[(String, Int, Bool)] = []
+  if prefix_to_app.length() > 0 {
+    in_pending.push((prefix_to_app, 0, false))
+  }
+  let mut peer_in_eof = self.client_fin
+  let mut mesh_in_finished = false
+  let mut mesh_out_eof = false
+  let mut out_inflight = 0
+  let mut aborted = false
+  let mut result : Result[Unit, String] = Ok(())
+
+  if prefix_to_client.length() > 0 {
+    out_inflight += 1
+    if !self.inbox.input.send(PlaneMessage::DuplexWrite(self.token, prefix_to_client)) {
+      aborted = true
+      result = Err("plane stopped")
+    }
+  }
+
+  while !aborted && !host_runtime::cancelled(self.cancel) {
+    while in_pending.length() > 0 {
+      let (chunk, off, ack) = in_pending[0]
+      let pushed = sock.enqueue_from(chunk, off)
+      if pushed == 0 { break }
+      let next_off = off + pushed
+      if next_off >= chunk.length() {
+        let rest : Array[(String, Int, Bool)] = []
+        for i in 1..<in_pending.length() { rest.push(in_pending[i]) }
+        in_pending.clear()
+        for item in rest { in_pending.push(item) }
+        if ack {
+          let _ = self.inbox.input.send(PlaneMessage::DuplexReadAck(self.token))
+        }
+      } else {
+        in_pending[0] = (chunk, next_off, ack)
+        break
+      }
+    }
+    if sock.pending() > 0 {
+      if !sock.drain(w) {
+        aborted = true
+        result = Err("local duplex socket write failed")
+        break
+      }
+    }
+    if peer_in_eof && in_pending.length() == 0 && sock.pending() == 0 && !mesh_in_finished {
+      if host_runtime::shutdown_write(mesh_fd) < 0 {
+        aborted = true
+        result = Err("local duplex socket shutdown_write failed")
+        break
+      }
+      mesh_in_finished = true
+    }
+    if mesh_out_eof && out_inflight == 0 && (mesh_in_finished || close_on_app_eof) {
+      break
+    }
+    let want_mesh_read = !mesh_out_eof && out_inflight < DUPLEX_OUT_WINDOW
+    let want_mesh_write = sock.pending() > 0 || in_pending.length() > 0
+    if !reactor.interest(w, mesh_fd, want_mesh_read, want_mesh_write) {
+      aborted = true
+      result = Err("cannot update duplex socket interest")
+      break
+    }
+    let batch = match reactor.wait(w, 250) {
+      Ok(xs) => xs
+      Err(e) => {
+        aborted = true
+        result = Err(e)
+        break
+      }
+    }
+    for ev in batch {
+      match ev {
+        host_runtime::Ready::Cancelled => {
+          aborted = true
+          result = Err("duplex cancelled")
+          break
+        }
+        host_runtime::Ready::Timeout => ()
+        host_runtime::Ready::Source(PumpSide::InMail, _) => {
+          while true {
+            match self.in_box.receive() {
+              None => break
+              Some(DuplexIn::Data(s)) => in_pending.push((s, 0, true))
+              Some(DuplexIn::Fin) => { peer_in_eof = true }
+              Some(DuplexIn::Reset(why)) => {
+                aborted = true
+                result = Err("client reset duplex stream: " + why)
+                break
+              }
+              Some(DuplexIn::OutAck(ok)) => {
+                if out_inflight > 0 { out_inflight -= 1 }
+                if !ok {
+                  aborted = true
+                  result = Err("client outbound stream failed")
+                  break
+                }
+              }
+            }
+          }
+        }
+        host_runtime::Ready::Source(PumpSide::MeshSock, mask) => {
+          if !mesh_out_eof && out_inflight < DUPLEX_OUT_WINDOW && (mask & (net::EV_READ | net::EV_ERR)) != 0 {
+            let sb = StringBuilder()
+            let n = tcp_read_nb(w, mesh_fd, sb, DUPLEX_CHUNK_MAX)
+            if n > 0 {
+              out_inflight += 1
+              if !self.inbox.input.send(PlaneMessage::DuplexWrite(self.token, sb.to_string())) {
+                aborted = true
+                result = Err("plane stopped")
+                break
+              }
+            } else if n == 0 {
+              mesh_out_eof = true
+              out_inflight += 1
+              if !self.inbox.input.send(PlaneMessage::DuplexFinish(self.token)) {
+                aborted = true
+                result = Err("plane stopped")
+                break
+              }
+            } else if n != net::IO_AGAIN {
+              aborted = true
+              result = Err("local duplex socket read failed")
+              break
+            }
+          }
+          if sock.pending() > 0 && (mask & (net::EV_WRITE | net::EV_ERR)) != 0 {
+            if !sock.drain(w) {
+              aborted = true
+              result = Err("local duplex socket write failed")
+              break
+            }
+          }
+        }
+      }
+      if aborted { break }
+    }
+  }
+  reactor.close(w)
+  tcp_close(w, mesh_fd)
+  self.release_with_plane(w, aborted || host_runtime::cancelled(self.cancel))
+  result
+}

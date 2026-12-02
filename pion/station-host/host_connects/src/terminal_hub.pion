@@ -1,0 +1,676 @@
+import "host_runtime"
+import "json"
+import "net"
+import "terminals_proto"
+
+let TERM_SCROLLBACK_MAX : Int = 65536
+
+pub struct TermView {
+  id : Int
+  read_only : Bool
+  out_box : host_runtime::Mailbox[String]
+}
+
+pub struct ManagedTerminal {
+  id : String
+  workspace : String
+  cwd : String
+  pty_fd : Int
+  pid : Int
+  mut cols : Int
+  mut rows : Int
+  mut typing_view : Option[Int]
+  mut ended_code : Option[Int]
+  scrollback : Array[Byte]
+  views : Array[TermView]
+}
+
+pub struct TermHubState {
+  terms : Map[String, ManagedTerminal]
+  mut next_view_id : Int
+}
+
+pub struct PtyPumpStart {
+  id : String
+  pty_fd : Int
+  pid : Int
+}
+
+pub struct TerminalsHub {
+  state : Mutex[TermHubState]
+  pump_tx : Channel[PtyPumpStart]
+  stop : host_runtime::CancelToken
+}
+
+fn TerminalsHub::new(stop : host_runtime::CancelToken) -> TerminalsHub {
+  TerminalsHub::{
+    state: Mutex::new(TermHubState::{ terms: Map::new(), next_view_id: 1 }),
+    pump_tx: Channel::new(32),
+    stop: stop,
+  }
+}
+
+fn clone_str(s : String) -> String {
+  let sb = StringBuilder()
+  sb.write_string(s)
+  sb.to_string()
+}
+
+fn append_scrollback(buf : Array[Byte], chunk : String) -> Unit {
+  let b = chunk.to_bytes()
+  for i in 0..<b.length() {
+    buf.push(b[i])
+  }
+  if buf.length() > TERM_SCROLLBACK_MAX {
+    let drop = buf.length() - TERM_SCROLLBACK_MAX
+    let kept : Array[Byte] = []
+    for i in drop..<buf.length() { kept.push(buf[i]) }
+    buf.clear()
+    for x in kept { buf.push(x) }
+  }
+}
+
+fn read_scrollback(buf : Array[Byte]) -> String {
+  let n = buf.length()
+  if n == 0 { return "" }
+  let out = Bytes::new(n)
+  for i in 0..<n { out[i] = buf[i] }
+  out.to_string()
+}
+
+fn state_frame_for(t : ManagedTerminal, view_id : Int) -> String {
+  let types = match t.typing_view {
+    Some(id) => id == view_id
+    None => false
+  }
+  let ended = match t.ended_code {
+    Some(c) => Some(terminals_proto::TerminalEnded::{ code: Some(c), signal: None })
+    None => None
+  }
+  let st = terminals_proto::TerminalStateMsg::{
+    id: clone_str(t.id),
+    types: types,
+    cols: t.cols,
+    rows: t.rows,
+    cwd: clone_str(t.cwd),
+    inband: true,
+    ended: ended,
+  }
+  encode_terminal_frame(TERM_KIND_STATE, st.to_json())
+}
+
+fn broadcast_state_locked(t : ManagedTerminal, skip_view : Int = -1) -> Unit {
+  for v in t.views {
+    if v.id != skip_view {
+      let _ = v.out_box.send(state_frame_for(t, v.id))
+    }
+  }
+}
+
+fn run_pty_reader(w : World, hub : TerminalsHub, id : String, pty_fd : Int, pid : Int) -> Unit {
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, hub.stop)
+  let reactor = match opened {
+    Ok(r) => r
+    Err(_) => {
+      let _ = hc_fs_close_root(pty_fd)
+      let _ = hc_pty_kill_reap(pid)
+      return
+    }
+  }
+  let _ = reactor.add(w, pty_fd, 1, net::EV_READ)
+  let rlen_p = ptr_alloc(4L)
+  let code_p = ptr_alloc(4L)
+  let mut pty_eof = false
+  let mut pty_removed = false
+  let mut reaped = false
+  let mut exit_code = 0
+
+  while !host_runtime::cancelled(hub.stop) {
+    if pty_eof && !pty_removed {
+      reactor.remove(w, pty_fd)
+      pty_removed = true
+    }
+    if pty_eof && !reaped && hc_pty_poll_exit(pid, code_p) == 1 {
+      reaped = true
+      exit_code = ptr_read_i32(code_p, 0L)
+      break
+    }
+    let wait_ms = if pty_eof { 50 } else { 200 }
+    let batch = match reactor.wait(w, wait_ms) {
+      Ok(xs) => xs
+      Err(_) => break
+    }
+    let mut cancelled_now = false
+    for ev in batch {
+      match ev {
+        host_runtime::Ready::Cancelled => { cancelled_now = true }
+        host_runtime::Ready::Timeout => {
+          if !reaped && hc_pty_poll_exit(pid, code_p) == 1 {
+            reaped = true
+            exit_code = ptr_read_i32(code_p, 0L)
+            if !pty_eof {
+              let p = hc_fd_read_nb(pty_fd, 16384, rlen_p)
+              let n = ptr_read_i32(rlen_p, 0L)
+              if !ptr_is_null(p) {
+                if n > 0 {
+                  let chunk = bytes_from_ptr(p, n).to_string()
+                  let frame = encode_terminal_frame(TERM_KIND_OUT, chunk)
+                  let st = hub.state.lock()
+                  match st.terms.get(id) {
+                    Some(t) => {
+                      append_scrollback(t.scrollback, chunk)
+                      for v in t.views { let _ = v.out_box.send(clone_str(frame)) }
+                    }
+                    None => ()
+                  }
+                  hub.state.unlock()
+                }
+                ptr_free(p)
+              }
+              pty_eof = true
+            }
+          }
+        }
+        host_runtime::Ready::Source(1, _) => {
+          if !pty_eof {
+            let p = hc_fd_read_nb(pty_fd, 16384, rlen_p)
+            let n = ptr_read_i32(rlen_p, 0L)
+            if !ptr_is_null(p) {
+              if n > 0 {
+                let chunk = bytes_from_ptr(p, n).to_string()
+                let frame = encode_terminal_frame(TERM_KIND_OUT, chunk)
+                let st = hub.state.lock()
+                match st.terms.get(id) {
+                  Some(t) => {
+                    append_scrollback(t.scrollback, chunk)
+                    for v in t.views { let _ = v.out_box.send(clone_str(frame)) }
+                  }
+                  None => ()
+                }
+                hub.state.unlock()
+              } else {
+                pty_eof = true
+              }
+              ptr_free(p)
+            } else if n != -11 {
+              pty_eof = true
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    if cancelled_now || (pty_eof && reaped) { break }
+  }
+
+  ptr_free(rlen_p)
+  ptr_free(code_p)
+  reactor.close(w)
+  let _ = hc_fs_close_root(pty_fd)
+  if !reaped {
+    let _ = hc_pty_kill_reap(pid)
+  }
+  let st = hub.state.lock()
+  match st.terms.get(id) {
+    Some(t) => {
+      t.ended_code = Some(exit_code)
+      broadcast_state_locked(t)
+      for v in t.views {
+        let _ = v.out_box.send("")
+      }
+      if t.views.length() == 0 {
+        let _ = st.terms.remove(id)
+      }
+    }
+    None => ()
+  }
+  hub.state.unlock()
+}
+
+fn run_terminals_hub_pump(w : World, hub : TerminalsHub) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    while true {
+      match hub.pump_tx.recv() {
+        None => break
+        Some(start) => {
+          let h = TerminalsHub::{ state: hub.state, pump_tx: hub.pump_tx, stop: hub.stop }
+          spawn(s, fn() -> Unit {
+            run_pty_reader(w, move h, start.id, start.pty_fd, start.pid)
+          })
+        }
+      }
+    }
+  })
+}
+
+fn send_term_json_reply(w : World, client : host_runtime::Stream, status : Int, error : String) -> Unit {
+  let body = "{\"error\":\"" + error + "\"}"
+  let line = "{\"status\":" + status.to_string() + ",\"headers\":{\"content-type\":\"application/json\"}}\n" + body
+  let _ = client.enqueue(line)
+  let _ = client.drain(w)
+}
+
+enum HubViewSide {
+  Client
+  OutMail
+  PtyWrite
+}
+
+// Serves POST /admin/api/terminals/<term_id>/view against the live `TerminalsHub`:
+// - `term_id == "new"` checks `offered` (404 on stable channel), `!viewer.read_only` (403), and `TERM_MOST` (429).
+// - `term_id != "new"` looks up `(viewer.workspace, term_id)` (404 if absent/other workspace), allows read-only
+//   viewers to spectate (`types = false`), replays scrollback as `TERM_KIND_SCREEN`, and detaches on disconnect
+//   WITHOUT killing the underlying PTY so reconnects resume the live shell.
+pub fn ConnectsHandle::serve_terminal_view(
+  self : ConnectsHandle,
+  w : World,
+  client_fd : Int,
+  term_id : String,
+  viewer : TerminalViewer,
+  pty_cmd : String,
+  token : host_runtime::CancelToken,
+  idle_timeout_ms : Int,
+  offered : Bool = true,
+  initial_bytes : Bytes = Bytes::new(0),
+) -> Result[Unit, String] {
+  if !tcp_set_nonblock(w, client_fd, true) { return Err("cannot set client stream nonblocking") }
+  let client = host_runtime::Stream::new(client_fd)
+  let is_new = term_id == "new"
+  if is_new && !offered {
+    send_term_json_reply(w, client, 404, "no route: terminals are opened on stations updated on the test channel alone")
+    return Err("terminal feature not offered")
+  }
+  if is_new && viewer.read_only {
+    send_term_json_reply(w, client, 403, "a read-only member does not open a terminal")
+    return Err("a read-only member does not open a terminal")
+  }
+  let opened : Result[host_runtime::Reactor[HubViewSide], String] = host_runtime::Reactor::open(w, token)
+  let reactor = opened?
+  if !reactor.add(w, client.fd, HubViewSide::Client, net::EV_READ) {
+    reactor.close(w)
+    return Err("cannot watch client stream")
+  }
+  let mut head_buf = if initial_bytes.length() > 0 { initial_bytes.to_string() } else { "" }
+  let mut head_parsed : Option[terminals_proto::TerminalHead] = None
+  let mut carry = ""
+  if head_buf.length() > 0 {
+    let nl = head_buf.index_of("\n")
+    if nl >= 0 && nl <= TERM_MAX_HEAD {
+      let line = head_buf.slice(0, nl).trim()
+      carry = head_buf.slice(nl + 1, head_buf.length())
+      match terminals_proto::TerminalHead::from_json(line) {
+        Ok(h) => head_parsed = Some(h)
+        Err(e) => {
+          send_term_json_reply(w, client, 400, "invalid terminal head")
+          reactor.close(w)
+          return Err("invalid terminal head: " + e)
+        }
+      }
+    } else if head_buf.length() > TERM_MAX_HEAD {
+      send_term_json_reply(w, client, 413, "terminal head exceeds max size")
+      reactor.close(w)
+      return Err("terminal head exceeds max size")
+    }
+  }
+  while head_parsed.is_none() && !host_runtime::cancelled(token) {
+    let batch = match reactor.wait(w, idle_timeout_ms) {
+      Ok(xs) => xs
+      Err(e) => { reactor.close(w); return Err(e) }
+    }
+    let mut err_out : Option[String] = None
+    let mut cancelled_now = false
+    for ev in batch {
+      match ev {
+        host_runtime::Ready::Cancelled => { cancelled_now = true }
+        host_runtime::Ready::Timeout => { err_out = Some("timeout waiting for terminal head") }
+        host_runtime::Ready::Source(HubViewSide::Client, _) => {
+          let sb = StringBuilder()
+          let n = tcp_read_nb(w, client.fd, sb, 8192)
+          if n == 0 {
+            err_out = Some("unexpected EOF before terminal head")
+          } else if n > 0 {
+            head_buf = head_buf + sb.to_string()
+            let nl = head_buf.index_of("\n")
+            if nl >= 0 {
+              if nl > TERM_MAX_HEAD {
+                err_out = Some("terminal head exceeds max size")
+              } else {
+                let line = head_buf.slice(0, nl).trim()
+                carry = head_buf.slice(nl + 1, head_buf.length())
+                match terminals_proto::TerminalHead::from_json(line) {
+                  Ok(h) => head_parsed = Some(h)
+                  Err(e) => { err_out = Some("invalid terminal head: " + e) }
+                }
+              }
+            } else if head_buf.length() > TERM_MAX_HEAD {
+              err_out = Some("terminal head exceeds max size")
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    if cancelled_now { reactor.close(w); return Ok(()) }
+    match err_out {
+      Some(msg) => {
+        send_term_json_reply(w, client, if msg.contains("max size") { 413 } else { 400 }, msg)
+        reactor.close(w)
+        return Err(msg)
+      }
+      None => ()
+    }
+  }
+  let head = match head_parsed {
+    Some(h) => h
+    None => { reactor.close(w); return Ok(()) }
+  }
+  let cols = head.terminal.cols
+  let rows = head.terminal.rows
+  if !valid_terminal_size(cols, rows) {
+    send_term_json_reply(w, client, 400, "invalid terminal size")
+    reactor.close(w)
+    return Err("invalid terminal size")
+  }
+  let ask_control = head.terminal.control.unwrap_or(true)
+  let ask_taken = head.terminal.taken.unwrap_or(false)
+  let out_box_opened : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(64)
+  let out_box = match out_box_opened {
+    Ok(b) => b
+    Err(e) => { reactor.close(w); return Err(e) }
+  }
+  let mut active_id = term_id
+  let mut view_id = 0
+  let mut pty_fd = -1
+  let mut init_state = ""
+  let mut init_screen = ""
+  let mut spawn_start : Option[PtyPumpStart] = None
+  let mut open_err : Option[(Int, String)] = None
+
+  if is_new {
+    let cwd = head.terminal.cwd.unwrap_or("/tmp")
+    let st = self.hub.state.lock()
+    let mut live_count = 0
+    for k in st.terms.keys() {
+      match st.terms.get(k) {
+        Some(t) if t.ended_code.is_none() => { live_count += 1 }
+        _ => ()
+      }
+    }
+    if live_count >= TERM_MOST {
+      self.hub.state.unlock()
+      open_err = Some((429, "a station keeps 16 terminals at most: end one first"))
+    } else {
+      let pid_p = ptr_alloc(4L)
+      let fd = hc_pty_spawn(pty_cmd.as_cstr(), cwd.as_cstr(), cols, rows, pid_p)
+      let pid = ptr_read_i32(pid_p, 0L)
+      ptr_free(pid_p)
+      if fd < 0 {
+        self.hub.state.unlock()
+        open_err = Some((503, "cannot spawn PTY"))
+      } else {
+        active_id = "term-" + self.next_term_id.fetch_add(1).to_string()
+        view_id = st.next_view_id
+        st.next_view_id += 1
+        pty_fd = fd
+        let types = ask_control && !viewer.read_only
+        let t = ManagedTerminal::{
+          id: active_id,
+          workspace: viewer.workspace,
+          cwd: cwd,
+          pty_fd: fd,
+          pid: pid,
+          cols: cols,
+          rows: rows,
+          typing_view: if types { Some(view_id) } else { None },
+          ended_code: None,
+          scrollback: [],
+          views: [TermView::{ id: view_id, read_only: viewer.read_only, out_box: out_box }],
+        }
+        init_state = state_frame_for(t, view_id)
+        st.terms.set(active_id, t)
+        self.hub.state.unlock()
+        self.register_terminal_record(active_id, viewer.workspace, viewer.name, cwd, cols, rows)
+        spawn_start = Some(PtyPumpStart::{ id: active_id, pty_fd: fd, pid: pid })
+      }
+    }
+  } else {
+    let st = self.hub.state.lock()
+    match st.terms.get(term_id) {
+      Some(t) if t.workspace == viewer.workspace => {
+        view_id = st.next_view_id
+        st.next_view_id += 1
+        pty_fd = t.pty_fd
+        let types = !viewer.read_only && ask_control && (ask_taken || t.typing_view.is_none())
+        t.views.push(TermView::{ id: view_id, read_only: viewer.read_only, out_box: out_box })
+        if types {
+          t.typing_view = Some(view_id)
+          t.cols = cols
+          t.rows = rows
+          let _ = hc_pty_resize(t.pty_fd, cols, rows)
+        }
+        init_state = state_frame_for(t, view_id)
+        let sb_snap = read_scrollback(t.scrollback)
+        if sb_snap.length() > 0 {
+          init_screen = encode_terminal_frame(TERM_KIND_SCREEN, sb_snap)
+        }
+        broadcast_state_locked(t, skip_view=view_id)
+        self.hub.state.unlock()
+      }
+      _ => {
+        self.hub.state.unlock()
+        open_err = Some((404, "no such terminal: it ended, or the station was set up anew"))
+      }
+    }
+  }
+
+  match open_err {
+    Some((status, msg)) => {
+      out_box.stop()
+      out_box.release(w)
+      send_term_json_reply(w, client, status, msg)
+      reactor.close(w)
+      return Err(msg)
+    }
+    None => ()
+  }
+  match spawn_start {
+    Some(ps) => { let _ = self.hub.pump_tx.send(move ps) }
+    None => ()
+  }
+
+  if !reactor.add(w, out_box.fd, HubViewSide::OutMail, net::EV_READ) {
+    self.detach_terminal_view(w, active_id, view_id, out_box)
+    reactor.close(w)
+    return Err("cannot watch terminal view mailbox")
+  }
+  let mut pty_watched = false
+  if !viewer.read_only && pty_fd >= 0 {
+    pty_watched = reactor.add(w, pty_fd, HubViewSide::PtyWrite, 0)
+  }
+  let resp_head = "{\"status\":200,\"headers\":{\"content-type\":\"" + TERMINAL_CONTENT_TYPE + "\"}}\n"
+  let mut client_overflow = resp_head + init_state + init_screen
+  let mut in_buf = carry
+  let mut pty_tx = ""
+  let mut pty_ended = false
+  let mut running = true
+
+  while running && !host_runtime::cancelled(token) {
+    while pty_tx.length() < TERM_MAX_PTY_TX {
+      match decode_terminal_frame(in_buf) {
+        Ok(Some((kind, payload, rest))) => {
+          in_buf = rest
+          if kind == TERM_KIND_INPUT && !viewer.read_only && payload.length() > 0 {
+            let st = self.hub.state.lock()
+            let can_type = match st.terms.get(active_id) {
+              Some(t) => t.ended_code.is_none() && t.typing_view == Some(view_id)
+              None => false
+            }
+            self.hub.state.unlock()
+            if can_type {
+              pty_tx = pty_tx + payload
+            }
+          } else if kind == TERM_KIND_RESIZE && !viewer.read_only {
+            match terminals_proto::TerminalSize::from_json(payload) {
+              Ok(sz) if valid_terminal_size(sz.cols, sz.rows) => {
+                let st = self.hub.state.lock()
+                match st.terms.get(active_id) {
+                  Some(t) if t.ended_code.is_none() && t.typing_view == Some(view_id) => {
+                    t.cols = sz.cols
+                    t.rows = sz.rows
+                    let _ = hc_pty_resize(t.pty_fd, sz.cols, sz.rows)
+                    broadcast_state_locked(t)
+                  }
+                  _ => ()
+                }
+                self.hub.state.unlock()
+              }
+              _ => ()
+            }
+          } else if kind == TERM_KIND_CONTROL {
+            match json::parse(payload) {
+              Ok(v) => {
+                let want_ctrl = match json::obj_get(v, "control") { Some(JBool(b)) => Some(b); _ => None }
+                let want_taken = match json::obj_get(v, "taken") { Some(JBool(true)) => true; _ => false }
+                match want_ctrl {
+                  Some(false) => {
+                    let st = self.hub.state.lock()
+                    match st.terms.get(active_id) {
+                      Some(t) if t.typing_view == Some(view_id) => {
+                        t.typing_view = None
+                        broadcast_state_locked(t)
+                      }
+                      _ => ()
+                    }
+                    self.hub.state.unlock()
+                  }
+                  Some(true) if !viewer.read_only => {
+                    let st = self.hub.state.lock()
+                    match st.terms.get(active_id) {
+                      Some(t) if want_taken || t.typing_view.is_none() || t.typing_view == Some(view_id) => {
+                        t.typing_view = Some(view_id)
+                        broadcast_state_locked(t)
+                      }
+                      _ => ()
+                    }
+                    self.hub.state.unlock()
+                  }
+                  _ => ()
+                }
+              }
+              Err(_) => ()
+            }
+          }
+        }
+        Ok(None) => break
+        Err(_) => { running = false; break }
+      }
+    }
+    if !running { break }
+    while pty_tx.length() > 0 && !pty_ended {
+      let n = hc_fd_write_nb(pty_fd, pty_tx.as_cstr(), pty_tx.length())
+      if n > 0 {
+        pty_tx = pty_tx.slice(n, pty_tx.length())
+      } else if n == -11 {
+        break
+      } else {
+        pty_tx = ""
+        break
+      }
+    }
+    if !client.drain(w) { break }
+    if client_overflow.length() > 0 {
+      let pushed = client.enqueue_from(client_overflow, 0)
+      if pushed > 0 {
+        client_overflow = client_overflow.slice(pushed, client_overflow.length())
+        if !client.drain(w) { break }
+      }
+    }
+    if pty_ended && client.pending() == 0 && client_overflow.length() == 0 {
+      break
+    }
+    let want_write = client.pending() > 0 || client_overflow.length() > 0
+    let want_read = !pty_ended && in_buf.length() < TERM_MAX_FRAME_WIRE && pty_tx.length() < TERM_MAX_PTY_TX
+    let _ = reactor.interest(w, client.fd, want_read, want_write)
+    let _ = reactor.interest(w, out_box.fd, !want_write && !pty_ended, false)
+    if pty_watched {
+      let _ = reactor.interest(w, pty_fd, false, !pty_ended && pty_tx.length() > 0)
+    }
+    let batch = match reactor.wait(w, 200) {
+      Ok(xs) => xs
+      Err(_) => break
+    }
+    for ev in batch {
+      match ev {
+        host_runtime::Ready::Cancelled => { running = false }
+        host_runtime::Ready::Timeout => ()
+        host_runtime::Ready::Source(HubViewSide::PtyWrite, _) => ()
+        host_runtime::Ready::Source(HubViewSide::OutMail, _) => {
+          while client_overflow.length() < TERM_MAX_PTY_TX {
+            match out_box.receive() {
+              Some(frame) => {
+                if frame == "" {
+                  pty_ended = true
+                  break
+                }
+                client_overflow = client_overflow + frame
+              }
+              None => break
+            }
+          }
+        }
+        host_runtime::Ready::Source(HubViewSide::Client, mask) => {
+          if (mask & (net::EV_READ | net::EV_ERR)) != 0 {
+            let sb = StringBuilder()
+            let n = tcp_read_nb(w, client.fd, sb, 16384)
+            if n == 0 {
+              running = false
+            } else if n > 0 {
+              in_buf = in_buf + sb.to_string()
+            }
+          }
+        }
+      }
+    }
+  }
+
+  self.detach_terminal_view(w, active_id, view_id, out_box)
+  reactor.close(w)
+  Ok(())
+}
+
+fn ConnectsHandle::detach_terminal_view(
+  self : ConnectsHandle,
+  w : World,
+  term_id : String,
+  view_id : Int,
+  out_box : host_runtime::Mailbox[String],
+) -> Unit {
+  let mut dropped = false
+  let st = self.hub.state.lock()
+  match st.terms.get(term_id) {
+    Some(t) => {
+      let kept : Array[TermView] = []
+      for v in t.views {
+        if v.id != view_id { kept.push(v) }
+      }
+      t.views.clear()
+      for v in kept { t.views.push(v) }
+      if t.typing_view == Some(view_id) {
+        t.typing_view = None
+      }
+      if t.ended_code.is_some() && t.views.length() == 0 {
+        let _ = st.terms.remove(term_id)
+        dropped = true
+      } else {
+        broadcast_state_locked(t)
+      }
+    }
+    None => ()
+  }
+  self.hub.state.unlock()
+  if dropped {
+    self.close_terminal_record(term_id)
+  }
+  out_box.stop()
+  out_box.release(w)
+}

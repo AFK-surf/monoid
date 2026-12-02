@@ -18,11 +18,11 @@ fn duplex_it_viewer(role : String, ws : String) -> host_mesh::Viewer {
 fn test_member_duplex_bidir_and_fin_half_close(w : World) -> Unit {
   let viewer = duplex_it_viewer("member", "w1")
   let (open, in_box, plane_done, inbox) = match host_mesh::open_member_duplex_channel(
-    host_mesh::MemberDuplexKind::Rig,
+    host_mesh::MemberDuplexKind::Phone,
     viewer,
     "POST",
-    "/admin/api/rigs/r1/devices/d1/tunnel",
-    "{\"rig\":{\"rig\":\"r1\",\"device\":\"d1\",\"session\":\"s1\"}}",
+    "/admin/api/adb",
+    "{\"adb\":{\"op\":\"share\"}}",
     "CARRY-",
     false,
     -101L,
@@ -30,7 +30,7 @@ fn test_member_duplex_bidir_and_fin_half_close(w : World) -> Unit {
     Ok(q) => q
     Err(e) => panic(e)
   }
-  let (mesh_fd, app_fd) = match host_mesh::open_loopback_pair(w) {
+  let (mesh_fd, app_fd) = match host_mesh::open_duplex_socketpair() {
     Ok(p) => p
     Err(e) => panic(e)
   }
@@ -105,11 +105,11 @@ fn test_member_duplex_bidir_and_fin_half_close(w : World) -> Unit {
 fn test_member_duplex_slow_reader_backpressure(w : World) -> Unit {
   let viewer = duplex_it_viewer("member", "w1")
   let (open, in_box, plane_done, inbox) = match host_mesh::open_member_duplex_channel(
-    host_mesh::MemberDuplexKind::Rig,
+    host_mesh::MemberDuplexKind::Phone,
     viewer,
     "POST",
-    "/admin/api/rigs/r1/devices/d1/tunnel",
-    "{\"rig\":{\"rig\":\"r1\",\"device\":\"d1\",\"session\":\"s1\"}}",
+    "/admin/api/adb",
+    "{\"adb\":{\"op\":\"share\"}}",
     "",
     true,
     -102L,
@@ -117,7 +117,7 @@ fn test_member_duplex_slow_reader_backpressure(w : World) -> Unit {
     Ok(q) => q
     Err(e) => panic(e)
   }
-  let (mesh_fd, app_fd) = match host_mesh::open_loopback_pair(w) {
+  let (mesh_fd, app_fd) = match host_mesh::open_duplex_socketpair() {
     Ok(p) => p
     Err(e) => panic(e)
   }
@@ -201,11 +201,11 @@ fn test_member_duplex_slow_reader_backpressure(w : World) -> Unit {
 fn test_member_duplex_role_downgrade_cut(w : World) -> Unit {
   let viewer = duplex_it_viewer("member", "w1")
   let (open, in_box, plane_done, inbox) = match host_mesh::open_member_duplex_channel(
-    host_mesh::MemberDuplexKind::Rig,
+    host_mesh::MemberDuplexKind::Phone,
     viewer,
     "POST",
-    "/admin/api/rigs/r1/devices/d1/tunnel",
-    "{\"rig\":{\"rig\":\"r1\",\"device\":\"d1\",\"session\":\"s1\"}}",
+    "/admin/api/adb",
+    "{\"adb\":{\"op\":\"share\"}}",
     "",
     false,
     -103L,
@@ -213,7 +213,7 @@ fn test_member_duplex_role_downgrade_cut(w : World) -> Unit {
     Ok(q) => q
     Err(e) => panic(e)
   }
-  let (mesh_fd, app_fd) = match host_mesh::open_loopback_pair(w) {
+  let (mesh_fd, app_fd) = match host_mesh::open_duplex_socketpair() {
     Ok(p) => p
     Err(e) => panic(e)
   }
@@ -271,11 +271,11 @@ fn test_member_duplex_concurrent_streams(w : World) -> Unit {
       let tok = -200L - idx.to_int64()
       let tag = "STREAM-" + idx.to_string() + "-OK"
       let (open, in_box, plane_done, inbox) = match host_mesh::open_member_duplex_channel(
-        host_mesh::MemberDuplexKind::Rig,
+        host_mesh::MemberDuplexKind::Phone,
         viewer,
         "POST",
-        "/admin/api/rigs/r1/devices/d1/tunnel",
-        "{\"rig\":{\"rig\":\"r1\",\"device\":\"d1\",\"session\":\"s1\"}}",
+        "/admin/api/adb",
+        "{\"adb\":{\"op\":\"share\"}}",
         "",
         false,
         tok,
@@ -283,7 +283,7 @@ fn test_member_duplex_concurrent_streams(w : World) -> Unit {
         Ok(q) => q
         Err(e) => panic(e)
       }
-      let (mesh_fd, app_fd) = match host_mesh::open_loopback_pair(w) {
+      let (mesh_fd, app_fd) = match host_mesh::open_duplex_socketpair() {
         Ok(p) => p
         Err(e) => panic(e)
       }

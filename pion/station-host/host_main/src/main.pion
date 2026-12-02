@@ -87,9 +87,10 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
       Ok(fd) if fd >= 0 => {
         let path = dir + "/status.sock"
         let status = host_status_listener(path.as_cstr())
-        let reader = reader_of(w,opt(args,"--app").unwrap_or("."))
+        let app_dir = opt(args,"--app").unwrap_or(".")
+        let reader = reader_of(w,app_dir)
         let served = if status < 0 { Err("cannot open status socket") } else {
-          serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader,opt(args,"--app").unwrap_or(".")+"/station")
+          serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader,app_dir+"/station",app_dir)
         }
         if status >= 0 { tcp_close(w,status); let _ = fs_remove(w,path) }
         for name in ["ports.json","mcp.json","hub.json","health.json"] { let _ = fs_remove(w,dir + "/" + name) }
@@ -116,19 +117,19 @@ fn decimal_fd(s : String) -> Int {
   if n < 3 { -1 } else { n }
 }
 
-fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String, assets : String) -> Result[Unit, String] {
+fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String, assets : String, app : String) -> Result[Unit, String] {
   let history = dir + "/admin-events.json"
   if host_move_admin_history((dir + "/events.json").as_cstr(),history.as_cstr()) < 0 { return Err("cannot move admin event history") }
   open_schema(w,data + "/stillfail.db")?
   let result : Channel[Result[Unit,String]] = Channel::new(1)
   let id = public_id(seed(w,data + "/mesh")?)?
   with_actors(w,data,id,fn(actors : Actors) -> Unit {
-    let _ = result.send(serve_doors(w,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,actors))
+    let _ = result.send(serve_doors(w,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors))
   })?
   result.recv().unwrap_or(Err("station actors stopped"))
 }
 
-fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String, assets : String, actors : Actors) -> Result[Unit, String] {
+fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String, assets : String, app : String, actors : Actors) -> Result[Unit, String] {
   let key = station_cloud::StationKey::from_seed(seed(w,data+"/mesh")?)?
   let plane = host_mesh::PlaneInbox::new()
   let db = match sqlite_ffi::Db::open(data + "/stillfail.db", sqlite_ffi::default_rw_flags()) {
@@ -184,11 +185,16 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       sessions.stop()
     })
     if session_ready.recv() == Some(true) {
-      let duplex_queue : Channel[host_mesh::MemberDuplexOpen] = Channel::new(64)
+      load_startup_rigs(w, data, station_id, devices)
+      let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)
+      let peer_dev_queue : host_mesh::DuplexQueue[host_mesh::PeerDeviceOpen] = host_mesh::DuplexQueue::new(64, 32)
       let _ = plane.member_duplex(duplex_queue)
+      let _ = plane.peer_devices(peer_dev_queue)
       let duplex_devices = devices.clone()
       let duplex_connects = connects.clone()
-      spawn(owners, fn() -> Unit { run_member_duplex_dispatcher(w, move duplex_devices, move duplex_connects, duplex_queue) })
+      let peer_devices = devices.clone()
+      spawn(owners, fn() -> Unit { run_member_duplex_dispatcher(w, data, app, plane, move duplex_devices, move duplex_connects, duplex_queue) })
+      spawn(owners, fn() -> Unit { run_peer_device_dispatcher(w, station_id, move peer_devices, peer_dev_queue) })
       let _ = plane.own_ports([tcp_local_port(w,mcp),tcp_local_port(w,api)])
       spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),move key,plane) })
       scope(w, fn(s : Scope) -> Unit {
@@ -243,7 +249,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           // (the mesh closed while the sessions actor still carries its shell calls: peers told at once)
           plane.stop(3000L)
           duplex_queue.close()
-        } else { duplex_queue.close(); failed.store(1) }
+          peer_dev_queue.close()
+        } else { duplex_queue.close(); peer_dev_queue.close(); failed.store(1) }
         host_runtime::cancel(session_stop)
         host_sessions::wake()
         host_runtime::cancel(token)

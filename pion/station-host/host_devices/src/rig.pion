@@ -301,6 +301,8 @@ pub fn build_rig_summary(rig : RigState, now_secs : Int64) -> rig_proto::RigSumm
 }
 
 // Bridges an already-dialed target fd and client fd via `host_runtime::Stream` + `io_copy_duplex` + `CancelToken`.
+// On copy error or timeout, cancels `tunnel_token` BEFORE closing `client_fd` so any upstream duplex pump
+// observes cancellation (and propagates QUIC reset) rather than mistaking the closed fd for a clean FIN.
 pub fn bridge_rig_device_tunnel(
   w : World,
   client_fd : Int,
@@ -315,6 +317,9 @@ pub fn bridge_rig_device_tunnel(
     host_runtime::Stream::new(target_fd),
     timeout_ms,
   )
+  if res.is_err() {
+    host_runtime::cancel(tunnel_token)
+  }
   tcp_close(w, client_fd)
   tcp_close(w, target_fd)
   res

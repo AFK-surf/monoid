@@ -316,7 +316,7 @@ fn head_line(v : base_codec::Json) -> Bytes { (base_codec::json_stringify(v)+"\n
 
 fn status_line(status : Int) -> base_codec::Json { base_codec::json_obj([("status",base_codec::json_int(status))]) }
 
-fn Plane::forward_completed(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
+fn Plane::forward_completed(self : Plane, w : World, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
   let call=match self.forwards.calls.get(d.id) { Some(c) => c; None => return false }
   let _=self.forwards.calls.remove(d.id)
   let value=decoded(d.json)
@@ -346,7 +346,7 @@ fn Plane::forward_completed(self : Plane, d : host_shim::ShellDone, now : Int64,
     }
     Tunneling(t) => self.tunnel_step(t,d,handle,now),
     Drained(conn) => { let _=self.issue(mesh_door::direct_conn_close(conn,0,"forward done")) }
-    Serving(s) => self.served_step(s,d,handle,secs),
+    Serving(s) => self.served_step(w,s,d,handle,secs),
     other => self.pumped(other,d),
   }
   true
@@ -393,7 +393,18 @@ fn Plane::tunnel_step(self : Plane, t : Tunnel, d : host_shim::ShellDone, handle
   }
 }
 
-fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle : Int64, secs : Int64) -> Unit {
+fn peer_in_workspace(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Bool {
+  if !store.reached || !store.peers_current || store.removed() { return false }
+  for m in store.memberships(secs.to_double()) {
+    if m.workspace != ws || waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) { continue }
+    for peer in m.peers {
+      if station_common::json_str_field(peer, "id") == Some(id) { return true }
+    }
+  }
+  false
+}
+
+fn Plane::served_step(self : Plane, w : World, s : Served, d : host_shim::ShellDone, handle : Int64, secs : Int64) -> Unit {
   if s.gone { if handle>=0L { let _=self.issue(shell_op("tcp.close",id_arg(handle),None)) }; return }
   match s.stage {
     SWait => { self.end_served(s); return }
@@ -413,9 +424,25 @@ fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle
       }
       let head=match s.frame.head { Some(h) => h; None => { if s.frame.eof { self.end_served(s) } else { self.fwd_issue(Serving(s),mesh_door::direct_istream_read(s.stream)) }; return } }
       let ws=station_common::json_str_field(head,"workspace").unwrap_or("")
+      let is_tcp=station_common::json_bool_field(head,"tcp").unwrap_or(false)
+      // Rig / device tunnel or probe on stillfail/http/1 (station/src/mesh/peer-http.ts:517-535):
+      // authorized strictly by the authenticated mesh peer ID (`s.peer`), never a request-body station field.
+      match station_common::json_str_field(head,"device") {
+        Some(dev_id) if dev_id != "" && is_tcp => {
+          if !peer_in_workspace(self.client.store, ws, s.peer, secs) {
+            self.refuse_served(s, 403, "that station is not admitted to this workspace here")
+            return
+          }
+          let session = station_common::json_str_field(head, "session").unwrap_or("")
+          let probe = station_common::json_bool_field(head, "probe").unwrap_or(false)
+          self.peer_device_open(w, s, ws, dev_id, session, probe)
+          return
+        }
+        _ => ()
+      }
       let port=station_common::json_int_field(head,"port").unwrap_or(0)
       if eligible(self.client.store,ws,s.peer,secs).is_none() { self.refuse_served(s,403,"that station is not admitted to this workspace here"); return }
-      if !station_common::json_bool_field(head,"tcp").unwrap_or(false) || port<1 || port>65535 { self.refuse_served(s,400,"only forwarded TCP connections are served here"); return }
+      if !is_tcp || port<1 || port>65535 { self.refuse_served(s,400,"only forwarded TCP connections are served here"); return }
       match self.reserved(port) { Some(why) => { self.refuse_served(s,403,why); return }; None => () }
       if station_common::json_bool_field(head,"probe").unwrap_or(false) {
         s.stage=SEnd
