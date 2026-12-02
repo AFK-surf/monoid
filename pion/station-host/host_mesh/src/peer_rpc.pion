@@ -97,11 +97,26 @@ struct Sink {
   wake : Int64
 }
 
-fn Sink::serves(self : Sink, method : String) -> Bool {
+fn Sink::match_score(self : Sink, method : String) -> Int {
+  let mut best = -1
   for m in self.methods {
-    if m == method || (m.ends_with(".") && method.starts_with(m)) { return true }
+    if m == method { return 1000000 + m.length() }
+    if m.ends_with(".") && method.starts_with(m) && m.length() > best { best = m.length() }
   }
-  false
+  best
+}
+
+fn select_sink(sinks : Array[Sink], method : String) -> Option[Sink] {
+  let mut best : Option[Sink] = None
+  let mut best_score = -1
+  for s in sinks {
+    let sc = s.match_score(method)
+    if sc > best_score {
+      best_score = sc
+      best = Some(s)
+    }
+  }
+  best
 }
 
 enum Step { Connect; Open; Write; WriteBody; Finish; Read; AcceptStream; Handle; Reply; ReplyBody; End }
@@ -523,23 +538,25 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
     self.reply(q,station_mesh::encode_peer_answer_ok(self.described(),false,true),None)
     return
   }
-  for s in self.net.sinks {
-    if !s.serves(method) { continue }
-    self.serial-=1L
-    let token=self.serial
-    let raw=if env.has_bytes { Some(q.frame.body().to_string()) } else { None }
-    let asked=PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(env.request),raw:raw,token:token,inbox:self.inbox}
-    q.stage=Handle
-    q.deadline=now+HANDLE_MS
-    self.net.waiting.set(token,q)
-    // (never more waiting than MAX_EXCHANGES: a queue that large never holds this thread)
-    if s.queue.send(move asked) {
-      if s.wake!=0L { sth_push_sys(s.wake,ptr_null(),0L) }
-    } else {
-      let _=self.net.waiting.remove(token)
-      self.reply(q,station_mesh::encode_peer_answer_err("station stopping",true),None)
+  match select_sink(self.net.sinks, method) {
+    Some(s) => {
+      self.serial-=1L
+      let token=self.serial
+      let raw=if env.has_bytes { Some(q.frame.body().to_string()) } else { None }
+      let asked=PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(env.request),raw:raw,token:token,inbox:self.inbox}
+      q.stage=Handle
+      q.deadline=now+HANDLE_MS
+      self.net.waiting.set(token,q)
+      // (never more waiting than MAX_EXCHANGES: a queue that large never holds this thread)
+      if s.queue.send(move asked) {
+        if s.wake!=0L { sth_push_sys(s.wake,ptr_null(),0L) }
+      } else {
+        let _=self.net.waiting.remove(token)
+        self.reply(q,station_mesh::encode_peer_answer_err("station stopping",true),None)
+      }
+      return
     }
-    return
+    None => ()
   }
   self.reply(q,station_mesh::encode_peer_answer_err("unsupported peer request",true),None)
 }

@@ -187,6 +187,51 @@ fn left_runner(w : World, runners : String, id : String, unheld : Bool) -> Optio
   None
 }
 
+enum LeftAdopt[T] {
+  Adopted(T)
+  SpawnFresh
+}
+
+fn resolve_left_runner[T](owner : TurnOwner, runners : String, id : String, now : Int64, found : Option[(String,Int)], matches_spec : () -> Bool, attach : (String,Int) -> Result[T,String]) -> Result[LeftAdopt[T],String] {
+  match found {
+    None => {
+      let _ = owner.left.remove(id)
+      Ok(LeftAdopt::SpawnFresh)
+    }
+    Some((socket,pid)) => {
+      if matches_spec() {
+        match attach(socket,pid) {
+          Ok(link) => {
+            let _ = owner.left.remove(id)
+            Ok(LeftAdopt::Adopted(link))
+          }
+          Err(link_err) => match end_left_runner_hard(runners,id) {
+            Ok(()) => {
+              let _ = owner.left.remove(id)
+              Ok(LeftAdopt::SpawnFresh)
+            }
+            Err(hard_err) => {
+              owner.left.set(id,now)
+              Err(link_err + ": " + hard_err)
+            }
+          }
+        }
+      } else {
+        match end_left_runner_hard(runners,id) {
+          Ok(()) => {
+            let _ = owner.left.remove(id)
+            Ok(LeftAdopt::SpawnFresh)
+          }
+          Err(hard_err) => {
+            owner.left.set(id,now)
+            Err(hard_err)
+          }
+        }
+      }
+    }
+  }
+}
+
 fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_codec::Json], binary : String, spec : station_drivers::DriverLaunchSpec, first : ClaudeTurn) -> Result[Unit,String] {
   let key = first.input.key
   let fields : Array[base_codec::Json] = []
@@ -202,26 +247,21 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   }
   let box : host_runtime::Mailbox[ClaudeTurn] = host_runtime::Mailbox::new(1)?
   let slot = WarmRunner::{stamp:first.input.turn,signature:signature,box:box,stop:host_runtime::CancelToken::new(),leave:host_runtime::CancelToken::new(),joined:Channel::new(1),idle_at:-1L}
-  owner.warm.set(key,slot)
   let runners = station_drivers::runners_dir(owner.data,"/")
   let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude,key)
-  let left = match left_runner(w,runners,id,previous.is_none()) {
-    Some((socket,pid)) => if runs_as(w,runners,id,spec) {
-      let _ = owner.left.remove(id)
-      Some((socket,pid))
-    } else {
-      if end_left(w,runners,id).is_ok() {
-        let _ = owner.left.remove(id)
-      } else {
-        owner.left.set(id,clock_monotonic_us()/1000L)
-      }
-      None
-    }
-    None => {
-      let _ = owner.left.remove(id)
-      None
-    }
+  let adopted = match resolve_left_runner(
+    owner,
+    runners,
+    id,
+    clock_monotonic_us()/1000L,
+    left_runner(w,runners,id,previous.is_none()),
+    fn() -> Bool { runs_as(w,runners,id,spec) },
+    fn(socket : String, pid : Int) -> Result[RunnerSocket,String] { runner_link(w,socket,pid,slot.stop) },
+  ) {
+    Ok(v) => v
+    Err(e) => { box.stop(); box.release(w); return Err(e) }
   }
+  owner.warm.set(key,slot)
   let argv = [binary,"--dir",runners,"--id",id,"--cwd",spec.cwd,"--",spec.program]
   for arg in spec.args { argv.push(arg) }
   let env : Map[String,String] = Map::new()
@@ -235,14 +275,9 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   let before = match previous { Some(old) => Some(old.joined); None => None }
   spawn(s,fn() -> Unit {
     match before { Some(ch) => { let _ = ch.recv() }; None => () }
-    // (the runner the process before this one left this session's agent in, Node's at a handover: taken up as it is;
-    // one that does not answer is let go and a new one started)
-    let result = match left {
-      Some((socket,pid)) => match runner_link(w,socket,pid,stop) {
-        Ok(link) => warm_session(w,link,stop,leave,box,first,ActiveCredential::{token:token})
-        Err(_) => { forget_runner(w,runners,id); spawned(w,move argv,move options,stop,leave,box,first,token) }
-      }
-      None => spawned(w,move argv,move options,stop,leave,box,first,token)
+    let result = match move adopted {
+      Adopted(link) => warm_session(w,link,stop,leave,box,first,ActiveCredential::{token:token})
+      SpawnFresh => spawned(w,move argv,move options,stop,leave,box,first,token)
     }
     host_runtime::cancel(stop)
     box.stop()

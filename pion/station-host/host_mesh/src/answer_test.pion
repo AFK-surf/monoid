@@ -22,3 +22,38 @@ test "an ask's failure says whether the other station was not reached, apart fro
   match queue.try_recv() { Ok(Some(r)) => debug_assert(r.unreached && r.token == 7L, "not reached"); _ => panic("told") }
   match queue.try_recv() { Ok(Some(r)) => debug_assert(!r.unreached, "a refusal, however worded, is no transport failure"); _ => panic("told") }
 }
+
+test "R10 P1-1: MoveHandle and remote move.vault.* coexist on PlaneInbox::serve without prefix collision" {
+  let q_move : Channel[PeerRequest] = Channel::new(4)
+  let q_vault : Channel[PeerRequest] = Channel::new(4)
+  // Register MoveHandle exact methods + overlapping broad prefix first, and remote `move.vault.` second.
+  let sinks = [
+    Sink::{ methods: ["handover.", "move.open", "move.back", "session.message", "session.read"], describe: base_codec::json_obj([("move", base_codec::json_int(1))]), queue: q_move, wake: 1L },
+    Sink::{ methods: ["task.", "file.", "move.vault."], describe: base_codec::json_obj([]), queue: q_vault, wake: 2L },
+  ]
+  match select_sink(sinks, "move.vault.put") {
+    Some(s) => debug_assert(s.wake == 2L, "move.vault.put dispatches to remote vault sink")
+    None => panic("move.vault.put matched nothing")
+  }
+  match select_sink(sinks, "move.vault.back") {
+    Some(s) => debug_assert(s.wake == 2L, "move.vault.back dispatches to remote vault sink")
+    None => panic("move.vault.back matched nothing")
+  }
+  match select_sink(sinks, "move.open") {
+    Some(s) => debug_assert(s.wake == 1L, "move.open dispatches to MoveHandle sink")
+    None => panic("move.open matched nothing")
+  }
+  match select_sink(sinks, "move.back") {
+    Some(s) => debug_assert(s.wake == 1L, "move.back dispatches to MoveHandle sink")
+    None => panic("move.back matched nothing")
+  }
+  // Even if a broad prefix `"move."` is registered first, longest-prefix matching still routes `move.vault.put` to `"move.vault."`.
+  let overlapping = [
+    Sink::{ methods: ["move."], describe: base_codec::json_obj([]), queue: q_move, wake: 1L },
+    Sink::{ methods: ["move.vault."], describe: base_codec::json_obj([]), queue: q_vault, wake: 2L },
+  ]
+  match select_sink(overlapping, "move.vault.put") {
+    Some(s) => debug_assert(s.wake == 2L, "specific prefix move.vault. wins over broad move.")
+    None => panic("overlapping move.vault.put matched nothing")
+  }
+}

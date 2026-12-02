@@ -166,7 +166,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
       }
     }
   })
-  let _ = plane.serve(["handover.","move.","session.message","session.read"],base_codec::json_obj([("move",base_codec::json_int(1))]),h.peers,0L)
+  let _ = plane.serve(["handover.","move.open","move.back","session.message","session.read"],base_codec::json_obj([("move",base_codec::json_int(1))]),h.peers,0L)
   h
 }
 

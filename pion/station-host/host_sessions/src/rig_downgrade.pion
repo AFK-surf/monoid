@@ -135,7 +135,10 @@ fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
     Ok(_) => return Err("corrupt runner metadata " + id + ": root is not an object")
     Err(e) => return Err("corrupt runner metadata " + id + ": " + e)
   }
-  let pid = match base_codec::json_get(doc, "runner") { Some(Num(n, _)) => n.to_int(); _ => 0 }
+  let pid = match base_codec::json_get(doc, "runner") {
+    Some(Num(n, _)) if n > 1.0 && n.to_int().to_double() == n => n.to_int()
+    _ => 0
+  }
   if pid <= 1 {
     return Err("corrupt runner metadata " + id + ": missing or invalid runner pid")
   }

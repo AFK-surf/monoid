@@ -410,10 +410,32 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let _ = station_sys::write_file_atomic(zeropid_path, "{\"runner\":0}".to_bytes())
   debug_assert(end_left_runner_hard(runners_dir, "claude-zeropid").is_err(), "R9 P2-1: JSON with runner<=1 returns Err")
   debug_assert(station_sys::read_file_strict(zeropid_path).is_ok(), "R9 P2-1: JSON with runner<=1 preserved on disk")
+  let fracpid_path = runners_dir + "/claude-fracpid.json"
+  let _ = station_sys::write_file_atomic(fracpid_path, "{\"runner\":123.5}".to_bytes())
+  debug_assert(end_left_runner_hard(runners_dir, "claude-fracpid").is_err(), "R10 P2-1: fractional runner pid returns Err")
+  debug_assert(station_sys::read_file_strict(fracpid_path).is_ok(), "R10 P2-1: fractional runner pid preserved on disk")
+  // R10 P1-2: warm_start adopt failure on a live unreachable runner MUST keep owner.left & metadata and NOT spawn fresh!
+  let adopt_fail : Result[LeftAdopt[Int], String] = resolve_left_runner(
+    owner, runners_dir, long_rid, 4000L, Some(("/nonexistent.sock", rpid)),
+    fn() -> Bool { true },
+    fn(_s : String, _p : Int) -> Result[Int, String] { Err("cannot connect") },
+  )
+  debug_assert(adopt_fail.is_err(), "R10 P1-2: attach failure on live runner returns Err instead of spawning fresh")
+  debug_assert(owner.left.contains(long_rid), "R10 P1-2: live runner retained in owner.left after attach failure")
+  debug_assert(station_sys::read_file_strict(runners_dir + "/" + long_rid + ".json").is_ok(), "R10 P1-2: metadata preserved after attach failure")
+  let adopt_ok : Result[LeftAdopt[Int], String] = resolve_left_runner(
+    owner, runners_dir, long_rid, 4000L, Some(("/ok.sock", rpid)),
+    fn() -> Bool { true },
+    fn(_s : String, _p : Int) -> Result[Int, String] { Ok(7) },
+  )
+  debug_assert(match adopt_ok { Ok(Adopted(7)) => true; _ => false }, "R10 P1-2: successful attach adopts runner")
+  debug_assert(!owner.left.contains(long_rid), "R10 P1-2: successful attach removes runner from owner.left")
+  owner.left.set(long_rid, 4000L)
   let _ = unlink(corrupt_path.as_cstr())
   let _ = unlink(unread_path.as_cstr())
   let _ = unlink(nopid_path.as_cstr())
   let _ = unlink(zeropid_path.as_cstr())
+  let _ = unlink(fracpid_path.as_cstr())
   // Once the external runner actually exits, tracking entry is cleaned on retry (still blocked by unexited warm_joined -> P1-5).
   let _ = station_sys::proc_kill(rpid, station_sys::SIG_KILL, true)
   let _ = waitpid(rpid, ptr_null(), 0)
