@@ -124,11 +124,19 @@ export async function copilotToken(profile: OpenOptions["profile"]): Promise<str
 
 /// The chat models of GitHub's model catalog this account may use. GitHub leaves `policy` out of many models it lets
 /// the account use (no plan setting governs them); only a stated policy other than "enabled" (disabled by the plan,
-/// or not yet turned on in the account's settings) keeps a model out.
+/// or not yet turned on in the account's settings) keeps a model out. The catalog also lists legacy snapshots and
+/// internal models with `model_picker_enabled: false` that the Copilot runtime refuses in `session.create`; those are
+/// left out too.
 export function chatModels(body: Json): string[] {
   const data = Array.isArray(body?.data) ? body.data : [];
   return data
-    .filter((m: Json) => (m?.policy == null || m.policy.state === "enabled") && m?.capabilities?.type === "chat" && typeof m?.id === "string")
+    .filter(
+      (m: Json) =>
+        (m?.policy == null || m.policy.state === "enabled") &&
+        m?.model_picker_enabled !== false &&
+        m?.capabilities?.type === "chat" &&
+        typeof m?.id === "string",
+    )
     .map((m: Json) => m.id as string);
 }
 
