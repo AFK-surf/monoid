@@ -156,7 +156,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
     let changed = fn(keys : Array[String]) -> Unit { if box.send(Request::Moved(keys.join("\n"))) { wake() } }
     // (a chat shown here, come by any way: what was lent for it looked at by the turns' thread)
     let shown = fn(keys : Array[String]) -> Unit { changed(keys); for k in keys { h.note("home:" + k,"") } }
-    let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,signed_in:fn(r : String) -> Bool { h.logins.signed_in(w,r) }}
+    let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,machines:fn() -> Map[String,Bool] { h.logins.snapshot(w) }}
     ins.settle(w)
     while true {
       let req = match h.peers.recv() { Some(r) => r; None => break }

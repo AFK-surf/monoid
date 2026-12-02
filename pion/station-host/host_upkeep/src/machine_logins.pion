@@ -71,36 +71,35 @@ pub fn MachineLogins::runs_of(self : MachineLogins, cli : String) -> Int {
 
 // Whether this machine's own login of `runtime` is signed in (move/live.ts `machineSignedIn`); one of another runtime,
 // whose sign-in this station does not read, as Node takes it (`?? true`).
-pub fn MachineLogins::signed_in(self : MachineLogins, w : World, runtime : String) -> Bool {
-  if runtime != "claude" && runtime != "codex" { return true }
+pub fn MachineLogins::signed_in(self : MachineLogins, w : World, runtime : String) -> Bool { self.snapshot(w).get(runtime).unwrap_or(true) }
+
+// What is known now of both logins (signed in or not, by runtime), taken once for a whole question (a `move.accounts`,
+// a `handover.begin`): one older than FRESH_MS as it is, read again behind; none read yet, the reading under way (or
+// one begun now) waited for once, WAIT_MOST_MS at most, a login still not known left out (taken as signed in).
+pub fn MachineLogins::snapshot(self : MachineLogins, w : World) -> Map[String,Bool] {
   let now = clock_now_ms(w)
   let k = self.known.lock()
-  let had = k.get(runtime)
+  let have = k.contains("claude") && k.contains("codex")
   let at = match k.get("at") { Some(t) => match sql_db::parse_int64_strict(t) { Some(n) => n; None => 0L }; None => 0L }
   let reading = k.contains("reading")
-  // (none read yet: the reading under way waited for, or one begun; in one step with what was looked at)
-  let waiter : Option[Channel[Bool]] = if had.is_some() { None } else {
+  // (none read yet: put among who waits for the reading under way, in one step with what was looked at)
+  let waiter : Option[Channel[Bool]] = if have { None } else {
     let ch : Channel[Bool] = Channel::new(1)
     let ws = self.waiters.lock()
     ws.push(ch)
     self.waiters.unlock()
     Some(ch)
   }
-  let begun = !reading && (had.is_none() || now - at >= FRESH_MS)
+  let begun = !reading && (!have || now - at >= FRESH_MS)
   if begun { k.set("reading","1") }
   self.known.unlock()
   if begun { match self.asks { Some(ch) => { let _ = ch.send(true) }; None => self.read(w) } }
-  match had {
-    // (one older than FRESH_MS answered as it is, read again behind)
-    Some(v) => v == "true"
-    None => {
-      match waiter { Some(ch) => { let _ = ch.recv_timeout(WAIT_MOST_MS) }; None => () }
-      let k2 = self.known.lock()
-      let v = k2.get(runtime)
-      self.known.unlock()
-      match v { Some(x) => x == "true"; None => true }
-    }
-  }
+  match waiter { Some(ch) => { let _ = ch.recv_timeout(WAIT_MOST_MS) }; None => () }
+  let out : Map[String,Bool] = Map::new()
+  let k2 = self.known.lock()
+  for r in ["claude","codex"] { match k2.get(r) { Some(v) => out.set(r,v == "true"); None => () } }
+  self.known.unlock()
+  out
 }
 
 // A reading (taken by `begin`): both CLIs at once, then kept and told to who waits.
@@ -180,12 +179,14 @@ fn MachineLogins::shell_path(self : MachineLogins, w : World, login : Bool) -> O
   let args : Array[String] = ["env","-i"]
   for k in PROBE_ENV { match env_get(w,k) { Some(v) => args.push(k + "=" + v); None => () } }
   args.push("STILLFAIL_SHELL_MARK=" + mark)
+  args.push("STILLFAIL_PATH_SCRIPT=" + PATH_SCRIPT)
   args.push(shell)
   args.push("-i")
   if login { args.push("-l") }
   args.push("-c")
-  // (each directory as it really is, resolved while the shell still runs: fnm's per-shell link is gone once it ends)
-  args.push("set -f; IFS=:; printf '\\n%s' \"$STILLFAIL_SHELL_MARK\"; sep=; for d in $PATH; do case \"$d\" in /*) r=$(cd -P \"$d\" 2>/dev/null && pwd -P) || r=\"$d\"; printf '%s%s' \"$sep\" \"$r\"; sep=:;; esac; done; printf '\\n'")
+  // (its PATH split and each directory resolved by a POSIX sh it starts, whatever shell it is (zsh does not split on
+  // IFS), while it still runs: fnm's per-shell link is gone once it ends)
+  args.push("/bin/sh -c \"$STILLFAIL_PATH_SCRIPT\"")
   let found = match command(w,self.stopping,args,SHELL_MS) {
     Ok(text) => { let mut p = ""; for line in text.split("\n") { if line.starts_with(mark) { p = line.slice(mark.length(),line.length()) } }; p }
     Err(_) => ""
@@ -196,6 +197,10 @@ fn MachineLogins::shell_path(self : MachineLogins, w : World, login : Bool) -> O
   self.known.unlock()
   if found == "" { None } else { Some(found) }
 }
+
+// What the user's shell runs, by /bin/sh: its PATH after the mark, each absolute directory as it really is (cd -P,
+// pwd -P), the others left out (shell-path.ts `CODE`).
+let PATH_SCRIPT : String = "set -f; IFS=:; printf '\\n%s' \"$STILLFAIL_SHELL_MARK\"; sep=; for d in $PATH; do case \"$d\" in /*) r=$(cd -P \"$d\" 2>/dev/null && pwd -P) || r=\"$d\"; printf '%s%s' \"$sep\" \"$r\"; sep=:;; esac; done; printf '\\n'"
 
 // What a shell is asked with (shell-path.ts `probeEnv`, which keeps all but credentials): only these, so that none of
 // the station's credentials, nor what points a CLI at another home, reaches it.

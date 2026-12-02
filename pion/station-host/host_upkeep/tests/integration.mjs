@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { execFile } from "node:child_process";
-import { watch } from "node:fs";
+import { existsSync, watch } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as tcpServer } from "node:net";
@@ -20,6 +20,8 @@ async function sandbox(t) {
   return root;
 }
 const exists = (path) => access(path).then(() => true, () => false);
+// (zsh where this machine has it: its own case is run there alone)
+const zsh = ["/bin/zsh","/usr/bin/zsh"].find((p) => existsSync(p)) ?? "";
 const run = (root, ...args) => exec(binary, args, { env: { ...process.env, TMPDIR: root }, timeout: 20000 });
 
 test("delivery journal, pressure gate and cancellable retry", async (t) => {
@@ -184,6 +186,8 @@ for (const [name, what] of [
   ["lend-recover", "a lend begun as the station stopped is put right by what it changed; a chat's line taken off where the chat is here"],
   ["machine-login-shell", "a chat on this machine's own login goes on where its CLI is only on the PATH its user's shell sets"],
   ["machine-login-fnm", "a chat on this machine's own login goes on where its shell's PATH is a link gone once the shell ends"],
+  ["machine-login-zsh", "a chat on this machine's own login goes on where zsh's PATH, not split on IFS, is a link gone once it ends"],
+  ["move-accounts-machines", "a plan asking after both of this machine's logins is answered from one reading of both"],
   ["machine-logins-start", "the station's own reading of its logins is made at once, and a question before it ends waits for it"],
   ["machine-logins-parallel", "this machine's Claude Code and Codex are read at once, and their reading kept"],
   ["machine-signed-out", "a chat on this machine's own login is refused where that station's own CLI says it is signed out, a credentials file there or not"],
@@ -193,7 +197,7 @@ for (const [name, what] of [
   ["old-runtime", "a runtime session kept before runtimes were kept, of the runtime the chat began on, still carries its transcript"],
   ["same-stamp", "a file there of the same size and time but other bytes is replaced by the copy's"],
 ]) {
-  test(`handover: ${what}`, async (t) => {
+  test(`handover: ${what}`, { skip: name === "machine-login-zsh" && zsh === "" ? "no zsh here" : false }, async (t) => {
     // (as the station names it, links resolved: macOS's temporary directory is under a link, and Claude names a
     // project by the path it really is)
     const data = await realpath(await sandbox(t));
@@ -241,7 +245,14 @@ for (const [name, what] of [
       await writeFile(join(home,".bashrc"),`link="${home}/fnm_multishell_$$"\nln -s "${join(home,"cli")}" "$link"\ntrap 'rm -f "$link"' EXIT\nexport PATH="$link:$PATH"\n`);
       Object.assign(env, { PATH: "/usr/bin:/bin", SHELL: "/bin/bash" });
     }
-    if (name === "machine-logins-parallel" || name === "machine-logins-start") {
+    if (name === "machine-login-zsh") {
+      // (zsh, macOS's shell, which does not split a variable on IFS: the same per-shell link in its PATH)
+      await mkdir(join(home,"cli"),{recursive:true});
+      await writeFile(join(home,"cli","claude"),`#!/bin/sh\n[ "$1 $2" = "auth status" ] || exit 2\necho '{"loggedIn":true}'\n`,{mode:0o755});
+      await writeFile(join(home,".zshrc"),`link="${home}/fnm_multishell_$$"\nln -s "${join(home,"cli")}" "$link"\ntrap 'rm -f "$link"' EXIT\nexport PATH="$link:/usr/local/bin:$PATH"\n`);
+      Object.assign(env, { PATH: "/usr/bin:/bin", SHELL: zsh });
+    }
+    if (name === "machine-logins-parallel" || name === "machine-logins-start" || name === "move-accounts-machines") {
       // (each waits for the other to have begun, 5 s at most, counting its starts)
       for (const [me, other, said] of [["claude","codex",`echo '{"loggedIn":true}'`],["codex","claude","echo 'Logged in using ChatGPT'"]]) {
         await writeFile(join(home,"bin",me),`#!/bin/sh\ntouch "$HOME/${me}.began"\nn=0\nwhile [ ! -f "$HOME/${other}.began" ]; do n=$((n+1)); [ $n -gt 100 ] && exit 1; sleep 0.05; done\n${said}\n`,{mode:0o755});

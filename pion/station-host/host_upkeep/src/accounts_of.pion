@@ -103,11 +103,11 @@ fn account_here(profiles : Array[base_codec::Json], a : base_codec::Json) -> Opt
   None
 }
 
-// This station's own login of `runtime`, signed in as `signed_in` says (move/station.ts `machineHere`, live.ts
-// `machineSignedIn`: `machine_logins.pion`): its profile's id.
-fn machine_here(profiles : Array[base_codec::Json], runtime : String, signed_in : (String) -> Bool) -> Option[String] {
+// This station's own login of `runtime`, signed in as `known` says (move/station.ts `machineHere`, live.ts
+// `machineSignedIn`: `MachineLogins::snapshot`; one not in it as Node takes it, signed in): its profile's id.
+fn machine_here(profiles : Array[base_codec::Json], runtime : String, known : Map[String,Bool]) -> Option[String] {
   for p in profiles {
-    if jtrue(p,"machine") && jstr(p,"runtime") == runtime && jstr(p,"id") != "" { return if signed_in(runtime) { Some(jstr(p,"id")) } else { None } }
+    if jtrue(p,"machine") && jstr(p,"runtime") == runtime && jstr(p,"id") != "" { return if known.get(runtime).unwrap_or(true) { Some(jstr(p,"id")) } else { None } }
   }
   None
 }
