@@ -36,7 +36,7 @@ fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : Strin
     let id = field(entry,"id")
     if id=="" || has_name(tried,id) || (listed.length()>0 && !has_name(listed,id)) { continue }
     let prof = match profile_config(w,owner.data,id,runtime) { Ok(p) => p; Err(_) => continue }
-    if !station_drivers::allowed_in(prof,ws,home) || (strict && !station_drivers::profile_serves_model(prof,model)) { continue }
+    if !station_drivers::allowed_in(prof,ws,home) || !borrowed_serves(w,owner.data,id,ws,home) || (strict && !station_drivers::profile_serves_model(prof,model)) { continue }
     if station_drivers::is_session_capped(prof,prof.max_concurrent_sessions,active.get(id).unwrap_or(0)) { continue }
     let health=candidate_health(db,id)
     match health.check {

@@ -309,6 +309,25 @@ fn Plane::roster(self : Plane,wanted : Option[String],secs : Int64) -> base_code
   base_codec::json_obj([("workspace",base_codec::json_str(found)),("stations",base_codec::json_arr(stations)),("current",base_codec::json_bool(store.peers_current))])
 }
 
+fn Plane::rosters(self : Plane,secs : Int64) -> base_codec::Json {
+  let store=self.client.store
+  let (station,removed)=match store.state { Some(st) => (st.station,st.removed_at.is_some()); None => ("",false) }
+  let workspaces : Array[base_codec::Json]=[]
+  for m in store.full_memberships(secs.to_double()) {
+    let ids : Array[base_codec::Json]=[]
+    for peer in m.peers {
+      let id=station_common::json_str_field(peer,"id").unwrap_or("")
+      if id!="" && id!=station { ids.push(base_codec::json_str(id)) }
+    }
+    workspaces.push(base_codec::json_obj([("workspace",base_codec::json_str(m.workspace)),("stations",base_codec::json_arr(ids))]))
+  }
+  base_codec::json_obj([
+    ("station",base_codec::json_str(station)),("home",base_codec::json_str(store.home().unwrap_or(""))),
+    ("current",base_codec::json_bool(store.peers_current && store.state.is_some())),("removed",base_codec::json_bool(removed)),
+    ("workspaces",base_codec::json_arr(workspaces)),
+  ])
+}
+
 fn Plane::serve(self : Plane,methods : Array[String],describe : base_codec::Json,queue : Channel[PeerRequest],wake : Int64) -> Unit {
   self.net.sinks.push(Sink::{methods:methods,describe:describe,queue:queue,wake:wake})
 }

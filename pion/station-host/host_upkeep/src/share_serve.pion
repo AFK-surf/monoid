@@ -1,0 +1,175 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "station_common"
+
+// The other stations' `share.*` requests (index.ts `handle`) and a person sharing a profile (`shareProfile`).
+
+fn answer_json(req : host_mesh::PeerRequest, v : base_codec::Json) -> Unit { req.answer(Ok(host_mesh::PeerAnswer::of(v,None))) }
+
+fn Sharing::serve(self : Sharing, w : World, req : host_mesh::PeerRequest) -> Unit {
+  let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => { req.answer(Err("invalid share request")); return } }
+  let method = jstr(request,"method")
+  let id = jstr(request,"id")
+  if method == "share.changed" {
+    match self.heard(w,req.peer,id,request) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
+    return
+  }
+  // (handed to another station: where it went)
+  match base_codec::json_obj_get(self.state.rest,"moved") {
+    Some(Obj(moved)) if method == "share.version" => match base_codec::json_obj_get(moved,id) {
+      Some(m) => { answer_json(req,base_codec::json_obj([("moved",jget(m,"to"))])); return }
+      None => ()
+    }
+    _ => ()
+  }
+  let own = self.shares(w)
+  let p = match own.get(id) { Some(p) => p; None => { req.answer(Err(NOT_SHARED)); return } }
+  // Who may use it is this station's own word; where a station is, the plane's list (index.ts `handle`).
+  let allow = allow_of(jget(jget(p,"share"),"allow"))
+  if !may_use(allow,req.peer) { req.answer(Err(NOT_FOR_IT)); return }
+  if !self.rosters.known { req.answer(Err(STATIONS_UNKNOWN)); return }
+  if self.reach(p,req.peer).is_none() { req.answer(Err(NOT_THERE)); return }
+  let version = match self.state.hosted.get(id) { Some(h) => version_of(h); None => base_codec::json_int(0) }
+  match method {
+    "share.version" => answer_json(req,base_codec::json_obj([("version",version)]))
+    "share.get" => {
+      let email = if subscription(p) { email_of(w,self.data,p) } else { None }
+      match self.state.hosted.get(id) {
+        Some(h) => { base_codec::json_obj_set(told_of(h),req.peer,version); match self.state.save(w,self.data) { Err(e) => io_eprintln(w,"share: " + e); Ok(_) => () } }
+        None => ()
+      }
+      let quota = match self.state.hosted.get(id) { Some(h) => base_codec::json_obj_get(h,"quotaRevision").unwrap_or(base_codec::json_int(0)); None => base_codec::json_int(0) }
+      answer_json(req,base_codec::json_obj([
+        ("version",version),("profile",share_portable(p)),("email",match email { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
+        ("allow",allow),("workspaces",station_common::json_str_arr(self.shared_in(p))),("quotaRevision",quota),
+      ]))
+    }
+    "share.lend" => self.lend(w,req,p,jstr(request,"rejected"))
+    // What the host knows of the account's state (its check and allowance) is the sessions' and not kept here yet.
+    "share.status" => answer_json(req,base_codec::json_obj([("check",base_codec::json_null()),("quota",base_codec::json_null())]))
+    _ => req.answer(Err("unknown share request " + method))
+  }
+}
+
+// What a host says of one of its shares: there, changed, no longer for this station, or moved to another station.
+fn Sharing::heard(self : Sharing, w : World, peer : String, id : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
+  if !share_id_ok(id) { return Err("bad share id") }
+  let gone = jtrue(request,"gone")
+  let new_host = jstr(request,"host")
+  let had = self.state.borrowed.get(id)
+  let host_is = fn(h : Array[(String,base_codec::Json)], s : String) -> Bool { jstr(base_codec::json_obj(h),"host") == s }
+  match had {
+    Some(h) if !host_is(h,peer) && !gone && new_host == "" => {
+      base_codec::json_obj_set(h,"host",base_codec::json_str(peer))
+      base_codec::json_obj_set(h,"stale",base_codec::json_bool(true))
+    }
+    Some(h) if !host_is(h,peer) && new_host != "" && host_is(h,new_host) => return Ok(base_codec::json_obj([("heard",base_codec::json_bool(true))]))
+    Some(h) if !host_is(h,peer) => return Err("only the station that has it says so")
+    _ => ()
+  }
+  if gone {
+    match had { Some(_) => { let _ = self.state.borrowed.remove(id); self.drop_copy(w,id) }; None => () }
+  } else if new_host != "" {
+    match had { Some(h) => { base_codec::json_obj_set(h,"host",base_codec::json_str(new_host)); base_codec::json_obj_set(h,"stale",base_codec::json_bool(true)) }; None => () }
+  } else {
+    if jstr(request,"kind") == "skill" { return Err("this station takes no shared skills yet") }
+    let same = match had { Some(h) => base_codec::json_eq(jget(base_codec::json_obj(h),"version"),jget(request,"version")); None => false }
+    if !same {
+      let made : Array[(String,base_codec::Json)] = match had { Some(h) => h; None => [("version",base_codec::json_int(-1)),("hash",base_codec::json_str(""))] }
+      base_codec::json_obj_set(made,"kind",base_codec::json_str("profile"))
+      base_codec::json_obj_set(made,"name",base_codec::json_str(if jstr(request,"name") != "" { jstr(request,"name") } else { id }))
+      base_codec::json_obj_set(made,"host",base_codec::json_str(peer))
+      base_codec::json_obj_set(made,"allow",allow_of(jget(request,"allow")))
+      base_codec::json_obj_set(made,"stale",base_codec::json_bool(true))
+      self.state.borrowed.set(id,made)
+    }
+  }
+  match self.state.save(w,self.data) { Err(e) => io_eprintln(w,"share: " + e); Ok(_) => () }
+  self.pass(w)
+  Ok(base_codec::json_obj([("heard",base_codec::json_bool(true))]))
+}
+
+fn reply_json(status : Int, v : base_codec::Json) -> host_http::Reply { host_http::Reply::{status:status,body:base_codec::json_stringify(v)} }
+
+fn refused(status : Int, words : String) -> host_http::Reply { reply_json(status,base_codec::json_obj([("error",base_codec::json_str(words))])) }
+
+fn station_list(j : base_codec::Json) -> Option[Array[String]] {
+  match j { Arr(_) => Some(json_strings(j)); _ => None }
+}
+
+// A profile shared (with who may use it: null, every station), its stations changed, or no longer shared
+// (index.ts `shareProfile`). `among`: the stations a person chose from; the others keep what they had.
+fn Sharing::share_profile(self : Sharing, w : World, profile : String, body : String, by : String) -> host_http::Reply {
+  let input = match base_codec::json_parse(body) { Ok(Obj(f)) => base_codec::json_obj(f); Ok(Null) => base_codec::json_obj([]); _ => return refused(400,"invalid request") }
+  let on = match jget(input,"on") { Bool(false) => false; _ => true }
+  if on && jtrue(input,"allowAuto") { return refused(409,"a profile following the workspace's whitelist is not shared by this station yet") }
+  let p = match profile_by_id(w,self.data,profile) { Some(p) => p; None => return refused(409,"unknown profile " + profile) }
+  if borrowed_profile(p) { return refused(409,"this profile is another station's") }
+  if on { match share_refusal(p) { Some(why) => return refused(409,why); None => () } }
+  let allow = match station_list(jget(input,"allow")) { Some(a) => station_common::json_str_arr(a); None => base_codec::json_null() }
+  let stored = match station_list(jget(input,"among")) {
+    None => allow
+    Some(among) if on => match self.allow_among(w,p,allow,among) { Ok(a) => a; Err(e) => return refused(409,e) }
+    Some(_) => allow
+  }
+  let had = jstr(jget(p,"share"),"id")
+  let id = if had != "" { had } else { match new_share_id() { Ok(i) => i; Err(e) => return refused(500,e) } }
+  let result = update_profiles(w,self.data,fn(list : Array[base_codec::Json]) -> Array[base_codec::Json] {
+    for x in list {
+      if jstr(x,"id") != profile { continue }
+      match x {
+        Obj(f) => if on { base_codec::json_obj_set(f,"share",base_codec::json_obj([("id",base_codec::json_str(id)),("allow",stored)])) } else { remove_key(f,"share") }
+        _ => ()
+      }
+    }
+    list
+  })
+  match result { Err(e) => return refused(500,e); Ok(_) => () }
+  io_eprintln(w,"share: who may use a shared profile changed: " + profile + " shared=" + on.to_string() + " by " + (if by == "" { "the station" } else { by }))
+  self.pass(w)
+  let now = profile_by_id(w,self.data,profile).unwrap_or(p)
+  reply_json(200,base_codec::json_obj([("id",base_codec::json_str(profile)),("share",jget(now,"share"))]))
+}
+
+extern "C" fn upkeep_random_hex(n : Int, out : Ptr) -> Int
+
+fn new_share_id() -> Result[String,String] {
+  let buf = ptr_alloc(21L)
+  let ok = upkeep_random_hex(10,buf) == 1
+  let hex = if ok { bytes_from_ptr(buf,20).to_string() } else { "" }
+  ptr_free(buf)
+  if ok { Ok("sh-" + hex) } else { Err("no randomness for a share id") }
+}
+
+// Who may use profile `p` once a person chose among stations `among` (index.ts `allowAmong`).
+fn Sharing::allow_among(self : Sharing, w : World, p : base_codec::Json, allow : base_codec::Json, among : Array[String]) -> Result[base_codec::Json,String] {
+  let me = self.rosters.station
+  let yes = match allow { Arr(_) => json_strings(allow); _ => among }
+  let before = match jget(jget(p,"share"),"allow") { Arr(_) => Some(json_strings(jget(jget(p,"share"),"allow"))); _ => None }
+  let reached : Option[Array[String]] = if self.rosters.known {
+    let r : Array[String] = []
+    for peer in self.rosters.of.keys() { if self.reach(p,peer).is_some() { r.push(peer) } }
+    Some(r)
+  } else { None }
+  let mut all_yes = true
+  for s in among { if s != me && !station_common::str_array_contains(yes,s) { all_yes = false } }
+  if before.is_none() && all_yes { return Ok(base_codec::json_null()) }
+  if before.is_none() && reached.is_none() {
+    return Err(said_lang(w,self.data,"这台 station 还没收到它所在的各个 workspace 里都有哪些 station，过一会儿再改","This station has not heard yet which stations its workspaces have; change it in a while"))
+  }
+  let next : Array[String] = []
+  let add = fn(s : String) -> Unit { if !station_common::str_array_contains(next,s) { next.push(s) } }
+  for s in before.unwrap_or(reached.unwrap_or([])) { if !station_common::str_array_contains(among,s) { add(s) } }
+  if me != "" { add(me) }
+  for s in among { if station_common::str_array_contains(yes,s) { add(s) } }
+  match reached {
+    Some(r) => {
+      let mut every = true
+      for s in r { if !station_common::str_array_contains(next,s) { every = false } }
+      if every { return Ok(base_codec::json_null()) }
+    }
+    None => ()
+  }
+  Ok(station_common::json_str_arr(next))
+}

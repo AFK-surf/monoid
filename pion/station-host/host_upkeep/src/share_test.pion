@@ -1,0 +1,41 @@
+import "base_codec"
+
+fn share_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic(e) }
+}
+
+test "a shared profile goes without its files, login, machine proxy or a subscription's key" {
+  let p = share_json("{\"id\":\"plus\",\"home\":\"homes/plus\",\"name\":\"Plus\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\",\"key\":\"k\"},\"env\":{\"HTTPS_PROXY\":\"http://p\",\"X\":\"1\"},\"share\":{\"id\":\"sh-1\"},\"models\":[\"m\"]}")
+  let out = base_codec::json_stringify(share_portable(p))
+  debug_assert(out == "{\"name\":\"Plus\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"env\":{\"X\":\"1\"},\"models\":[\"m\"]}",out)
+  let keyed = share_json("{\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk\"}}")
+  debug_assert(base_codec::json_stringify(share_portable(keyed)) == "{\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk\"}}","an API key goes with its profile")
+  // (the profile it came from is left as it was)
+  debug_assert(base_codec::json_stringify(jget(p,"access")) == "{\"kind\":\"subscription\",\"key\":\"k\"}","copied, not changed")
+}
+
+test "logins that cannot be shared say why" {
+  debug_assert(share_refusal(share_json("{\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}")).is_none(),"a Codex subscription is shared")
+  debug_assert(share_refusal(share_json("{\"runtime\":\"cursor\",\"access\":{\"kind\":\"subscription\"}}")) == Some("a Cursor account cannot be shared with other stations yet"),"Cursor")
+  debug_assert(share_refusal(share_json("{\"runtime\":\"codex\",\"share\":{\"borrowed\":true}}")) == Some("this profile is another station's"),"a copy")
+  debug_assert(share_refusal(share_json("{\"access\":{\"kind\":\"service\"}}")).is_some(),"a service")
+}
+
+test "a borrowed copy serves only the workspaces its host named, another profile all but those withheld" {
+  let copy = share_json("{\"share\":{\"borrowed\":true,\"workspaces\":[\"w1\"]}}")
+  debug_assert(share_allowed_in(copy,"w1","w1") && !share_allowed_in(copy,"w2","w1"),"named only")
+  debug_assert(share_allowed_in(copy,"","w1"),"none said: the home one")
+  let own = share_json("{\"withheld\":[\"w2\"]}")
+  debug_assert(share_allowed_in(own,"w1","w1") && !share_allowed_in(own,"w2","w1") && share_allowed_in(own,"w3","w1"),"withheld")
+  debug_assert(share_id_ok("sh-0123456789abcdef0123") && !share_id_ok("sh-../../etc") && !share_id_ok("sh-short") && !share_id_ok("sh-ABCDEFGHIJKL"),"share ids")
+  debug_assert(may_use(base_codec::json_null(),"a") && may_use(share_json("[\"a\"]"),"a") && !may_use(share_json("[\"a\"]"),"b"),"allow")
+}
+
+test "a lent Codex login's time is JavaScript's ISO string and its token's expiry is read from the JWT" {
+  debug_assert(iso_ms(0L) == "1970-01-01T00:00:00.000Z",iso_ms(0L))
+  debug_assert(iso_ms(1796175274102L) == "2026-12-02T01:34:34.102Z",iso_ms(1796175274102L))
+  debug_assert(iso_ms(951782400000L) == "2000-02-29T00:00:00.000Z",iso_ms(951782400000L))
+  let claims = base_codec::base64url_encode("{\"exp\":1800000000}".to_bytes())
+  debug_assert(jwt_expiry_ms("e30." + claims + ".s") == 1800000000000L,"expiry")
+  debug_assert(jwt_expiry_ms("not a token") == 0L,"none")
+}

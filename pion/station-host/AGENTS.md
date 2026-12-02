@@ -27,6 +27,12 @@ handed on as it came. It runs the machine's logins (`logins.pion`, the `login` t
 between stations). At a handover it leaves agents' runners running and takes up those it finds (`warm.pion`
 `left_runner`), and adopts jobs the store lists as running.
 
+Profiles shared between stations are host_upkeep's share actor (`share*.pion`, its own thread): it serves `share.*`
+over `PlaneInbox::serve`, tells borrowers on the plane's roster watch, keeps `<data>/share/state.json` and the borrowed
+copies in `config.json` in Node's format, and lends a subscription's login for each process a borrower starts
+(host_sessions `borrow.pion`: a turn on a copy waits for its lend; a Codex login is renewed first by the app-server
+running on it here, a lend waiting 10 s at most). It writes credentials 0600 through `upkeep_write_private`.
+
 Sessions drives the SessionsApp's `#remote` and `#jobs` programs (station_task,
 station_file) through station_sessions_host's hosts; their asks are answered in
 host_sessions over host_mesh and the station's `JobManager` records.
