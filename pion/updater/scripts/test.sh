@@ -575,6 +575,71 @@ EOF
   done
   grep -q 'old-1200' "$T15/old_ran.txt"
   echo "E2E 4m PASS: macOS NSWorkspace pre-check-in commit & pre-check-in hang termination + rollback + old relaunch verified"
+
+  echo "=== [4p] macOS E2E: post-accept running-bundle grace window (transient child vs persistent Dock reopen) ==="
+  T17="$work/e2e-mac-grace"
+  mkdir -p "$T17"
+  cp -a "$T15/Old.app" "$T17/TargetGraceOk.app"
+  cp -a "$T15/Target1.app" "$T17/NewGraceOk.app"
+  # Spawn a transient process inside TargetGraceOk.app that exits after ~0.4s (simulating MBUI_WINDOW_OF child)
+  cat > "$T17/transient.c" <<EOF
+#include <unistd.h>
+int main(void) { usleep(800000); return 0; }
+EOF
+  cc -O2 "$T17/transient.c" -o "$T17/TargetGraceOk.app/Contents/MacOS/child_win"
+  "$T17/TargetGraceOk.app/Contents/MacOS/child_win" &
+  CHILD_PID=$!
+  "$BIN" apply-mac --target "$T17/TargetGraceOk.app" --staged "$T17/NewGraceOk.app" --state-dir "$T17/state_ok" \
+    --build 1201 --prev-build 1200 --reopen 1 --health-timeout-ms 4000 --require-signed 0
+  wait "$CHILD_PID" 2>/dev/null || true
+  grep -q '"phase":"committed"' "$T17/state_ok/state.json"
+  grep -q '"currentBuild":1201' "$T17/state_ok/state.json"
+
+  # Persistent process inside TargetGraceBusy.app outlives 3s grace -> apply-mac aborts safely, target untouched
+  cp -a "$T15/Old.app" "$T17/TargetGraceBusy.app"
+  cp -a "$T15/Target1.app" "$T17/NewGraceBusy.app"
+  cat > "$T17/busy.c" <<EOF
+#include <unistd.h>
+int main(void) { sleep(20); return 0; }
+EOF
+  cc -O2 "$T17/busy.c" -o "$T17/TargetGraceBusy.app/Contents/MacOS/reopened"
+  "$T17/TargetGraceBusy.app/Contents/MacOS/reopened" &
+  BUSY_PID=$!
+  ACCEPT_BUSY="$T17/accept-busy"
+  if "$BIN" apply-mac --target "$T17/TargetGraceBusy.app" --staged "$T17/NewGraceBusy.app" --state-dir "$T17/state_busy" \
+    --build 1201 --prev-build 1200 --reopen 1 --health-timeout-ms 3000 --require-signed 0 --accept-file "$ACCEPT_BUSY"; then
+    kill "$BUSY_PID" 2>/dev/null || true
+    echo "FAIL: apply-mac should abort when another process remains running inside target after 3s grace" >&2
+    exit 1
+  fi
+  kill "$BUSY_PID" 2>/dev/null || true
+  wait "$BUSY_PID" 2>/dev/null || true
+  [ -f "$ACCEPT_BUSY" ]
+  grep -q '1200' "$T17/TargetGraceBusy.app/Contents/Info.plist"
+  echo "E2E 4p PASS: post-accept 3s grace window waits for transient child windows and aborts safely on persistent bundle processes"
 fi
+
+echo "=== [4o] E2E: post-swap Trial WAL write failure rolls back immediately and relaunches old build ==="
+T16="$work/e2e-post-swap-wal-fail"
+mkdir -p "$T16/Target.app" "$T16/Staged.app" "$T16/state"
+echo "1400" > "$T16/Target.app/.updater-build"
+echo "1401" > "$T16/Staged.app/.updater-build"
+cat > "$T16/launch1400.sh" <<EOF
+#!/bin/sh
+echo "relaunched-\$(cat "$T16/Target.app/.updater-build")" > "$T16/relaunched.txt"
+EOF
+chmod +x "$T16/launch1400.sh"
+if STILLFAIL_UPDATER_TEST_FAIL_TRIAL_SAVE=1 "$BIN" apply-mac \
+  --target "$T16/Target.app" --staged "$T16/Staged.app" --state-dir "$T16/state" \
+  --build 1401 --prev-build 1400 --reopen 1 --skip-mac-bundle-check 1 --require-signed 0 \
+  --launch-cmd "$T16/launch1400.sh"; then
+  echo "FAIL: apply-mac should return non-zero on post-swap Trial WAL write failure" >&2
+  exit 1
+fi
+[ "$(cat "$T16/Target.app/.updater-build")" = "1400" ]
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -f "$T16/relaunched.txt" ] && break; sleep 0.05; done
+grep -q 'relaunched-1400' "$T16/relaunched.txt"
+grep -q '"currentBuild":1400' "$T16/state/state.json"
+echo "E2E 4o PASS: post-swap Trial WAL failure rolled back to 1400 and relaunched previous build"
 
 echo "ALL pion/updater TESTS PASSED"

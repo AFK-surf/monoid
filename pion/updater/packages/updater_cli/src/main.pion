@@ -839,8 +839,8 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
   }
   let _ = updater_sys::mkdir_p(state_dir)
 
-  // 1. Acquire exclusive cross-process lock
-  let lock_handle = match updater_sys::lock_try(lock_path(state_dir)) {
+  // 1. Acquire exclusive cross-process lock (brief bounded retry avoids false Busy against LOCK_SH probes)
+  let lock_handle = match acquire_lock_wait(state_dir, 250L) {
     updater_sys::LockResult::Acquired(h) => h
     updater_sys::LockResult::Busy => {
       log_msg(state_dir, "apply-mac: aborted (another updater holds lock)")
@@ -999,11 +999,25 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
     }
   }
 
-  // 9b. Confirm no OTHER process (e.g. user reopened from Dock during quit/verification) is running inside `target`.
+  // 9b. Confirm no OTHER process is still running inside `target`.
+  // Allow a bounded 3s grace window for child windows (e.g. MBUI_WINDOW_OF) exiting on parent exit.
+  // If a real process remains after 3s (e.g. user reopened from Dock), abort safely without relaunching.
+  // If counting fails (`still_running < 0`) after the old process already exited, relaunch untouched target.
   if !skip_bundle_check {
-    let still_running = updater_sys::mac_bundle_running_count(target)
+    let mut still_running = updater_sys::mac_bundle_running_count(target)
     if still_running != 0 {
-      log_msg(state_dir, "apply-mac: target bundle still has running processes (" + still_running.to_string() + "); aborting swap safely")
+      let grace_deadline = updater_sys::mono_ms() + 3000L
+      while still_running != 0 && updater_sys::mono_ms() < grace_deadline {
+        updater_sys::sleep_ms(100L)
+        still_running = updater_sys::mac_bundle_running_count(target)
+      }
+    }
+    if still_running != 0 {
+      log_msg(state_dir, "apply-mac: target bundle still has running processes (" + still_running.to_string() + ") after 3s grace; aborting swap safely")
+      if still_running < 0 && reopen && wait_pid > 0L && !updater_sys::pid_alive(wait_pid) {
+        log_msg(state_dir, "apply-mac: relaunching untouched previous app after process-count error")
+        let _ = launch_target_app(target, launch_cmd, state_dir, "", prev_build, open_timeout_ms=5000L)
+      }
       let _ = updater_sys::lock_release(lock_handle)
       updater_sys::write_stderr("apply-mac: target bundle still in use\n")
       return 1
@@ -1045,27 +1059,52 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
   }
   let active_backup = if updater_sys::is_dir(backup_app) { backup_app } else { staged }
 
-  // 11. Transition WAL to Trial, clear stale health receipt
+  // 11. Transition WAL to Trial, clear stale health receipt.
+  // If entering Trial or persisting Trial WAL fails after `atomic_swap` already placed the unverified build at
+  // `target`, immediately roll back to `active_backup` and relaunch the restored known-good app.
   let _ = updater_sys::rm_rf(health_path(state_dir))
   let nonce = make_nonce()
   st = updater_core::set_paths(st, target, active_backup)
-  st = match updater_core::enter_trial(st, nonce, updater_sys::wall_unix()) {
-    Ok(s) => s
+  let mut post_swap_err = ""
+  match updater_core::enter_trial(st, nonce, updater_sys::wall_unix()) {
+    Ok(s) => {
+      st = s
+      // Persist trial_pid=-1L BEFORE launching when reopen=true so trial_pid==0L on disk
+      // exclusively denotes an unlaunched quit-time update (`reopen=false`), even if this
+      // observer crashes mid-launch before NSWorkspace returns a PID.
+      if reopen {
+        st = updater_core::set_trial_pid(st, -1L)
+      }
+      let fail_injected = match updater_sys::getenv("STILLFAIL_UPDATER_TEST_FAIL_TRIAL_SAVE") {
+        Some(v) => v == "1"
+        None => false
+      }
+      if fail_injected || !save_state(state_dir, st) {
+        post_swap_err = "failed to persist trial WAL"
+      }
+    }
     Err(why) => {
-      log_msg(state_dir, "apply-mac: enter_trial failed: " + why)
-      let _ = updater_sys::lock_release(lock_handle)
-      return 1
+      post_swap_err = "enter_trial failed: " + why
     }
   }
-  // Persist trial_pid=-1L BEFORE launching when reopen=true so trial_pid==0L on disk
-  // exclusively denotes an unlaunched quit-time update (`reopen=false`), even if this
-  // observer crashes mid-launch before NSWorkspace returns a PID.
-  if reopen {
-    st = updater_core::set_trial_pid(st, -1L)
-  }
-  if !save_state(state_dir, st) {
-    log_msg(state_dir, "apply-mac: failed to persist trial WAL")
+  if post_swap_err.length() > 0 {
+    log_msg(state_dir, "apply-mac: " + post_swap_err + " after swap; rolling back immediately")
+    match restore_bundle_idempotent(state_dir, st, prev_build, build) {
+      Ok(_) => {
+        let restored = updater_core::abort_swap_rollback(st, post_swap_err, updater_sys::wall_unix())
+        let _ = save_state(state_dir, restored)
+        log_msg(state_dir, "apply-mac: restored previous build=" + prev_build.to_string() + " after post-swap WAL failure")
+        if reopen && (wait_pid <= 0L || !updater_sys::pid_alive(wait_pid)) {
+          let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
+          let _ = launch_target_app(target, launch_cmd, state_dir, "", prev_build, open_timeout_ms=5000L)
+        }
+      }
+      Err(re) => {
+        log_msg(state_dir, "apply-mac: immediate rollback after post-swap WAL failure failed: " + re)
+      }
+    }
     let _ = updater_sys::lock_release(lock_handle)
+    updater_sys::write_stderr("apply-mac: " + post_swap_err + "\n")
     return 1
   }
   log_msg(state_dir, "apply-mac: swapped into trial build=" + build.to_string() + " nonce=" + nonce)
@@ -2189,7 +2228,7 @@ fn cmd_recover(args : Array[String]) -> Int {
               }
               handoff_reopen = reopen
             }
-            if bundle_stopped && st.target_path.length() > 0 && !skip_bundle_check && (st.trial_pid < 0L || (!target_has_good && caller_in_target)) {
+            if bundle_stopped && st.target_path.length() > 0 && !skip_bundle_check && !target_has_good && (st.trial_pid < 0L || caller_in_target) {
               if updater_sys::mac_terminate_bundle(st.target_path, 1500L) < 0 {
                 log_msg(state_dir, "recover: failed to confirm candidate bundle processes stopped; refusing rollback")
                 updater_sys::write_stderr("recover: failed to stop candidate bundle processes\n")

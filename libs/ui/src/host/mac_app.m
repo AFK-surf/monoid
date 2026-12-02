@@ -3982,6 +3982,9 @@ void mb_host_install_package(moonbit_string_t name, moonbit_bytes_t data) {
 //   and garbage-collects orphaned `stage-*` directories.
 // - After the app confirms core/startup readiness via `mb_host_update_mark_ready()` and the first real frame renders,
 //   `update_commit_health_once()` invokes `commit-health --bundle-path ...` to commit the active trial.
+//   Contract: every macOS app that bundles an updater helper in `Contents/Helpers/` MUST call
+//   `mb_host_update_mark_ready()` once its core/app initialization succeeds; otherwise the updater watchdog will roll
+//   back and quarantine the new build after its 20s health timeout.
 
 static NSString *update_phase = @"idle";  // idle | downloading | retrying | ready | installing | failed
 static int update_percent = -1;
@@ -4269,12 +4272,12 @@ static BOOL update_is_bad_build(long long build) {
   return NO;
 }
 
-// Check whether an external updater helper currently holds `<state_dir>/updater.lock`.
+// Check whether an external updater helper currently holds `<state_dir>/updater.lock` (shared non-blocking probe).
 static BOOL update_helper_lock_held(void) {
   NSString *lockPath = [update_state_dir() stringByAppendingPathComponent:@"updater.lock"];
   int fd = open(lockPath.fileSystemRepresentation, O_RDONLY);
   if (fd < 0) return NO;
-  BOOL held = (flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK);
+  BOOL held = (flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK);
   if (!held) flock(fd, LOCK_UN);
   close(fd);
   return held;
@@ -4285,11 +4288,15 @@ static NSString *update_stage_root(NSURL *target);
 
 // Remove orphaned `stage-*` directories left behind by interrupted downloads, power-off quits, or completed swaps,
 // preserving any directory still referenced by `keepStageDir`, `update_staged`, `state.json`, or `pending-apply.json`.
+// Strictly operates on direct real-directory children under `root` and refuses to follow symlinks out of `root`.
 static void update_gc_staged(NSString *keepStageDir) {
   NSFileManager *fm = NSFileManager.defaultManager;
   NSString *root = update_stage_root(update_home());
+  struct stat rootSt;
+  if (lstat(root.fileSystemRepresentation, &rootSt) != 0 || !S_ISDIR(rootSt.st_mode)) return;
   NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:root error:NULL];
   if (!items.count) return;
+  NSString *rootStd = root.stringByResolvingSymlinksInPath.stringByStandardizingPath;
   NSMutableSet<NSString *> *keep = [NSMutableSet set];
   void (^protectPath)(NSString *) = ^(NSString *p) {
     if (![p isKindOfClass:NSString.class] || !p.length) return;
@@ -4307,10 +4314,14 @@ static void update_gc_staged(NSString *keepStageDir) {
   NSDictionary *pa = update_read_pending_apply();
   if (pa) protectPath(pa[@"stagedPath"]);
   for (NSString *name in items) {
-    if (![name hasPrefix:@"stage-"]) continue;
-    NSString *full = [root stringByAppendingPathComponent:name].stringByResolvingSymlinksInPath.stringByStandardizingPath;
-    if ([keep containsObject:full]) continue;
-    [fm removeItemAtPath:full error:NULL];
+    if (![name hasPrefix:@"stage-"] || [name containsString:@"/"]) continue;
+    NSString *direct = [root stringByAppendingPathComponent:name];
+    struct stat itemSt;
+    if (lstat(direct.fileSystemRepresentation, &itemSt) != 0) continue;
+    if (S_ISLNK(itemSt.st_mode) || !S_ISDIR(itemSt.st_mode)) continue;
+    NSString *checkStd = [rootStd stringByAppendingPathComponent:name];
+    if ([keep containsObject:checkStd]) continue;
+    [fm removeItemAtPath:direct error:NULL];
   }
 }
 
@@ -4370,44 +4381,53 @@ static BOOL update_startup_check(void) {
 
   // 2. Deferred next-launch handoff from a prior quit-time ready update (`pending-apply.json`).
   // Runs from the known-good old binary before window creation so 100% of swaps get full watchdog + rollback.
+  // Verify targetPath ownership BEFORE removing `pending-apply.json` so another installation with the same
+  // bundle ID never consumes or GCs this installation's pending update.
   if (!phase.length || [phase isEqualToString:@"idle"] || [phase isEqualToString:@"committed"]) {
     NSDictionary *pa = update_read_pending_apply();
     if (pa) {
       NSString *stagedPath = [pa[@"stagedPath"] isKindOfClass:NSString.class] ? pa[@"stagedPath"] : nil;
       NSString *targetPath = [pa[@"targetPath"] isKindOfClass:NSString.class] ? pa[@"targetPath"] : nil;
       long long newBuild = [pa[@"build"] isKindOfClass:NSNumber.class] ? [pa[@"build"] longLongValue] : 0;
-      [fm removeItemAtPath:update_pending_apply_path() error:NULL];
       NSURL *here = update_home();
-      if (stagedPath.length && newBuild > (long long)cur && !update_is_bad_build(newBuild) &&
-          update_paths_equal(targetPath, here.path) && [fm fileExistsAtPath:stagedPath] &&
-          [fm isWritableFileAtPath:here.URLByDeletingLastPathComponent.path]) {
-        NSString *why = nil;
-        NSString *helper = update_prepare_helper(&why);
-        if (helper) {
-          NSString *acceptPath = [stateDir stringByAppendingPathComponent:[NSString stringWithFormat:@".apply-accept-%d-%u",
-                                                                                                     (int)getpid(), arc4random()]];
-          NSArray<NSString *> *args = @[
-            @"apply-mac",
-            @"--target", here.path,
-            @"--staged", stagedPath,
-            @"--state-dir", stateDir,
-            @"--build", [NSString stringWithFormat:@"%lld", newBuild],
-            @"--prev-build", [NSString stringWithFormat:@"%d", cur],
-            @"--wait-pid", [NSString stringWithFormat:@"%d", (int)getpid()],
-            @"--reopen", @"1",
-            @"--health-timeout-ms", @"20000",
-            @"--require-signed", @"1",
-            @"--accept-file", acceptPath,
-          ];
-          if (MB_MAC_UPDATER_SPAWN_ACCEPT(helper, args, acceptPath, &why)) {
-            update_log([NSString stringWithFormat:@"deferred next-launch handoff accepted for build %lld; exiting", newBuild]);
-            update_applying_now = YES;
-            MB_MAC_TERMINATE();
-            return YES;
+      if (!targetPath.length || update_paths_equal(targetPath, here.path)) {
+        if (!stagedPath.length || newBuild <= (long long)cur || update_is_bad_build(newBuild) ||
+            ![fm fileExistsAtPath:stagedPath]) {
+          [fm removeItemAtPath:update_pending_apply_path() error:NULL];
+        } else if ([fm isWritableFileAtPath:here.URLByDeletingLastPathComponent.path]) {
+          NSString *why = nil;
+          NSString *helper = update_prepare_helper(&why);
+          if (helper) {
+            NSString *acceptPath = [stateDir stringByAppendingPathComponent:[NSString stringWithFormat:@".apply-accept-%d-%u",
+                                                                                                       (int)getpid(), arc4random()]];
+            NSArray<NSString *> *args = @[
+              @"apply-mac",
+              @"--target", here.path,
+              @"--staged", stagedPath,
+              @"--state-dir", stateDir,
+              @"--build", [NSString stringWithFormat:@"%lld", newBuild],
+              @"--prev-build", [NSString stringWithFormat:@"%d", cur],
+              @"--wait-pid", [NSString stringWithFormat:@"%d", (int)getpid()],
+              @"--reopen", @"1",
+              @"--health-timeout-ms", @"20000",
+              @"--require-signed", @"1",
+              @"--accept-file", acceptPath,
+            ];
+            if (MB_MAC_UPDATER_SPAWN_ACCEPT(helper, args, acceptPath, &why)) {
+              [fm removeItemAtPath:update_pending_apply_path() error:NULL];
+              update_log([NSString stringWithFormat:@"deferred next-launch handoff accepted for build %lld; exiting", newBuild]);
+              update_applying_now = YES;
+              MB_MAC_TERMINATE();
+              return YES;
+            }
+            [fm removeItemAtPath:acceptPath error:NULL];
+            // Preserve pending-apply.json on slow-disk preflight timeout; remove on explicit helper rejection.
+            if (!why || ![why containsString:@"in time"]) {
+              [fm removeItemAtPath:update_pending_apply_path() error:NULL];
+            }
+            update_log([NSString stringWithFormat:@"deferred next-launch handoff rejected (%@); continuing in build %d",
+                                                  why ?: @"unknown", cur]);
           }
-          [fm removeItemAtPath:acceptPath error:NULL];
-          update_log([NSString stringWithFormat:@"deferred next-launch handoff rejected (%@); continuing in build %d",
-                                                why ?: @"unknown", cur]);
         }
       }
     }
@@ -4863,14 +4883,11 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
     return;
   long long hintedBuild = update_build_from_filename(name);
   if (hintedBuild > 0 && update_is_bad_build(hintedBuild)) {
-    NSString *msg = [NSString stringWithFormat:@"build %lld was quarantined after a previous failed update", hintedBuild];
-    update_log([NSString stringWithFormat:@"skipping fetch of %@: %@", name, msg]);
-    update_file = name;
-    update_phase = @"failed";
+    update_log([NSString stringWithFormat:@"skipping fetch of %@: build %lld was quarantined after a previous failed update",
+                                          name, hintedBuild]);
+    update_phase = @"idle";
     update_percent = -1;
-    update_error = msg;
-    mb_host_outside(MB_OUTSIDE_UPDATE, 1, -1);
-    [the_view requestFrame];
+    update_error = @"";
     return;
   }
   NSURL *old_staged = update_staged;

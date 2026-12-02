@@ -1357,17 +1357,17 @@ int main(void) {
     update_commit_health_once();
     CHECK(updater_spawn_calls.count == 1);
 
-    // 14d. Quarantined builds in `badBuilds` are skipped before download AND blocked in `mb_host_update_apply`.
+    // 14d. Quarantined builds in `badBuilds` are skipped quietly before download (stays idle, never redownloads).
     [updater_spawn_calls removeAllObjects];
     CHECK([@"{\"phase\":\"idle\",\"currentBuild\":1200,\"badBuilds\":[1209]}"
            writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     update_working = NO;
     update_phase = @"idle";
+    update_error = @"";
     mb_host_update_fetch(mb_string_from_ns(@"https://example.invalid/app-0.1.1209-arm64-mac.zip"),
                          mb_string_from_ns(@"0"), 1024.0,
                          mb_string_from_ns(@"app-0.1.1209-arm64-mac.zip"), 0, mb_string_from_ns(@""));
-    CHECK([update_phase isEqualToString:@"failed"] && !update_working);
-    CHECK([update_error containsString:@"quarantined"]);
+    CHECK([update_phase isEqualToString:@"idle"] && !update_working && update_error.length == 0);
 
     // 14e. NSWorkspaceWillPowerOffNotification blocks apply/quit, and clears after timeout if shutdown was cancelled.
     [updater_spawn_calls removeAllObjects];
@@ -1430,6 +1430,41 @@ int main(void) {
     CHECK(update_build_from_filename(@"app-0.1.12684-arm64-mac.zip") == 12684);
     CHECK(update_build_from_filename(@"app-beta-12684-arm64-mac.zip") == 12684);
     CHECK(update_build_from_filename(@"custom.zip") == 0);
+
+    // 14h. `update_gc_staged` refuses to follow symlinks out of the staging root.
+    NSString *externalDir = [tmpRoot stringByAppendingPathComponent:@"external-precious"];
+    NSString *externalFile = [externalDir stringByAppendingPathComponent:@"keep.txt"];
+    CHECK([fm createDirectoryAtPath:externalDir withIntermediateDirectories:YES attributes:nil error:NULL]);
+    CHECK([@"do-not-delete" writeToFile:externalFile atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    NSString *symStage = [stageRoot stringByAppendingPathComponent:@"stage-symlink-escape"];
+    [fm removeItemAtPath:symStage error:NULL];
+    CHECK([fm createSymbolicLinkAtPath:symStage withDestinationPath:externalDir error:NULL]);
+    update_gc_staged(nil);
+    CHECK([fm fileExistsAtPath:externalFile]);
+    [fm removeItemAtPath:symStage error:NULL];
+
+    // 14i. Another installation (different `targetPath`) MUST NOT consume `pending-apply.json` or GC its staged dir.
+    [updater_spawn_calls removeAllObjects];
+    updater_terminate_calls = 0;
+    CHECK([@"{\"phase\":\"committed\",\"currentBuild\":1200,\"trialBuild\":0,\"trialPid\":0}"
+           writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    NSString *otherStageDir = [stageRoot stringByAppendingPathComponent:@"stage-other-install"];
+    NSString *otherStageApp = [otherStageDir stringByAppendingPathComponent:@"Other.app"];
+    CHECK([fm createDirectoryAtPath:otherStageApp withIntermediateDirectories:YES attributes:nil error:NULL]);
+    NSDictionary *otherPa = @{
+      @"stagedPath" : otherStageApp,
+      @"targetPath" : [tmpRoot stringByAppendingPathComponent:@"AnotherCopy.app"],
+      @"build" : @1210,
+      @"prevBuild" : @1200,
+    };
+    NSData *otherPaData = [NSJSONSerialization dataWithJSONObject:otherPa options:0 error:NULL];
+    CHECK(otherPaData && [otherPaData writeToFile:update_pending_apply_path() atomically:YES]);
+    update_applying_now = NO;
+    CHECK(!update_startup_check());
+    CHECK(updater_spawn_calls.count == 0);
+    CHECK([fm fileExistsAtPath:update_pending_apply_path()]);
+    CHECK([fm fileExistsAtPath:otherStageApp]);
+    [fm removeItemAtPath:update_pending_apply_path() error:NULL];
 
     fake_app_ver = 0;
     [fm removeItemAtPath:tmpRoot error:NULL];
