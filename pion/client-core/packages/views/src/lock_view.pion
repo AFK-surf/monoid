@@ -541,12 +541,15 @@ pub fn effective_state(
           break
         }
       }
-      let safe = s4.on == "on" && !s4.lock.disabled
+      // (`client/core-ts/src/lock-moved.ts` `inForce`: a state the rules cannot make of what is kept is `waiting`,
+      // nobody listed; `views/lock.ts` `safeMode`: `off` out, `waiting` in, since it lets nobody in)
+      let on = if s4.on == "on" || s4.on == "off" { s4.on } else { "waiting" }
+      let safe = on != "off"
       Ok(EffectiveLockState::{
         ws: ws,
         moved: true,
         moved_root: Some(root),
-        on: s4.on,
+        on: on,
         safe_mode: safe,
         root_in: s4.root_in,
         root_sub: root_sub,

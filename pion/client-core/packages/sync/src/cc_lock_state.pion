@@ -264,16 +264,12 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
       slot.lock_kept_entries = v.chain.entries
       slot.lock_kept_aside = kept_aside
       // Seed canonical lock digests from SQLite at startup without bumping `authGen` / `vaultGen`.
-      let (full_dig, sec_dig) = canonical_lock_digest(v.state)
+      let now_secs = self.rt.now().to_double() / 1000.0
+      let eff_opt = self.moved_effective_of(target_ws, v.chain.entries, now_secs)
+      slot.lock_effective = eff_opt
+      let (full_dig, sec_dig) = canonical_lock_digest(lock_auth_state(v.state, eff_opt))
       self.lock_digest_by_ws.set(target_ws, full_dig)
       self.lock_sec_digest_by_ws.set(target_ws, sec_dig)
-      let now_secs = self.rt.now().to_double() / 1000.0
-      match views::effective_state(target_ws, v.chain.entries, [], [], now_secs, native_lock_crypto()) {
-        Ok(eff) => {
-          slot.lock_effective = Some(eff)
-        }
-        Err(_) => ()
-      }
       Ok(slot)
     }
     Err(why) => {

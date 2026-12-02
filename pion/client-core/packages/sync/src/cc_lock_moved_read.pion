@@ -1,0 +1,489 @@
+// Reading what a moved workspace's state is made of from its stations, and a moved lock's end after `stillfail lock
+// reset`, 1:1 with `client/core-ts/src/views/lock.ts` `givenOf` (`GET /lock/heads`, `POST /lock/given`, `GET
+// /lock/bodies`, `GET /lock/logs`), `readLockOnce`'s moved branches (`applyPionMoved`, the reset receipts, `endConfirmedLock`)
+// and `keepResetGenesis`. What a read brings is kept only while what it was asked under stands (`MovedReadFence`).
+
+import "base_codec"
+import "form"
+import "lock"
+
+/// What station `id` gave of a moved chain's making (`givenOf`'s answer).
+struct MovedGiven {
+  bodies : Array[base_codec::Json]
+  lacking : Array[String]
+  logs : Array[base_codec::Json]
+  answered : Bool
+  complete : Bool
+}
+
+/// What a read of a moved lock was asked under: the account (`epoch`, `sub`) and the root held. Lock reads are not
+/// gated by the workspace's `authGen` (they are what moves it, as `fetch_lock_k` is not), but by the account and the
+/// workspace being the account's still, and by the lock held being the one read.
+struct MovedReadFence {
+  ws : String
+  sub : String
+  epoch : Int64
+  genesis : String
+}
+
+fn ClientCore::moved_read_fence(self : ClientCore, ws : String, genesis : String) -> MovedReadFence {
+  MovedReadFence::{ ws: ws, sub: self.membership.effective_sub(), epoch: self.account_epoch, genesis: genesis }
+}
+
+/// Whether what `f` was asked under stands: the same account, the workspace still readable as theirs, and the lock
+/// held there still the moved one of `f.genesis`.
+fn ClientCore::moved_read_stands(self : ClientCore, f : MovedReadFence) -> Bool {
+  if self.account_epoch != f.epoch || self.membership.effective_sub() != f.sub || self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
+    return false
+  }
+  if !self.can_read_workspace(f.ws) || self.membership.role_of(f.ws).is_none() {
+    return false
+  }
+  match self.moved_held(f.ws) {
+    Some((g, _, _)) => g == f.genesis
+    None => false
+  }
+}
+
+/// The moved lock held of `ws`: its genesis, its head's hash and its entries; None where none is held or it did not move.
+fn ClientCore::moved_held(self : ClientCore, ws : String) -> Option[(String, String, Array[form::Json])] {
+  let (st, entries) = if ws == self.workspace {
+    (self.lock_state, self.lock_kept_entries)
+  } else {
+    match self.extra_locks.get(ws) {
+      Some(sl) => (sl.lock_state, sl.lock_kept_entries)
+      None => return None
+    }
+  }
+  match st {
+    Some(s) => if s.moved.is_some() { Some((s.genesis, s.head, entries)) } else { None }
+    None => None
+  }
+}
+
+fn mv_strings(j : Option[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  let xs = mv_arr(j)
+  for i in 0..<xs.length() {
+    match xs[i] {
+      base_codec::Json::Str(s) => out.push(s)
+      _ => ()
+    }
+  }
+  out
+}
+
+fn mv_ok(said : StationSaid) -> Option[base_codec::Json] {
+  match said {
+    StationSaid::Answered(status, j) => if status >= 200 && status < 300 { Some(j) } else { None }
+    StationSaid::NoAnswer(_) => None
+  }
+}
+
+/// What station `id` of `ws` gives of what a moved chain is made of (`givenOf`): where it says `heads`, read by their
+/// heads first (`GET /lock/heads`) and only what this device holds none of asked (`POST /lock/given`, `lackedOf`);
+/// nothing changed, nothing asked. Else each whole (`GET /lock/bodies`, `GET /lock/logs`), as a station from before
+/// gives them. `answered`: its first read was; `complete`: every read it asked was answered.
+fn ClientCore::moved_given_of_k(
+  self : ClientCore,
+  ws : String,
+  id : String,
+  heads : Bool,
+  bodies : Bool,
+  logs : Bool,
+  always : Bool,
+  k : (MovedGiven) -> Unit,
+) -> Unit {
+  let none = fn(answered : Bool, lacking : Array[String]) -> MovedGiven {
+    MovedGiven::{ bodies: [], lacking: lacking, logs: [], answered: answered, complete: false }
+  }
+  if heads {
+    self.lock_station_ask_k(ws, id, "GET", "/lock/heads", Bytes::new(0), fn(h : StationSaid) -> Unit {
+      let hj = match mv_ok(h) {
+        Some(j) => j
+        None => {
+          k(none(false, []))
+          return
+        }
+      }
+      let hashes = mv_strings(base_codec::json_get(hj, "bodies"))
+      let lacking = mv_strings(base_codec::json_get(hj, "lacking"))
+      let pairs : Array[(String, String)] = []
+      let raw = mv_arr(base_codec::json_get(hj, "logs"))
+      for i in 0..<raw.length() {
+        match raw[i] {
+          base_codec::Json::Arr(xs) =>
+          if xs.length() >= 2 {
+            match (xs[0], xs[1]) {
+              (base_codec::Json::Str(g), base_codec::Json::Str(hd)) => pairs.push((g, hd))
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      let asked_heads = if always || hashes.length() > 0 || lacking.length() > 0 { pairs } else { [] }
+      let (want_logs, want_bodies) = match self.moved_lacked_of(ws, asked_heads, if bodies { hashes } else { [] }) {
+        Ok(w) => w
+        // (what is kept not read: nothing asked of it, nothing taken)
+        Err(_) => {
+          k(none(true, lacking))
+          return
+        }
+      }
+      if want_logs.length() == 0 && want_bodies.length() == 0 {
+        k(MovedGiven::{ bodies: [], lacking: lacking, logs: [], answered: true, complete: true })
+        return
+      }
+      let ls : Array[base_codec::Json] = []
+      for i in 0..<want_logs.length() {
+        ls.push(base_codec::json_str(want_logs[i]))
+      }
+      let bs : Array[base_codec::Json] = []
+      for i in 0..<want_bodies.length() {
+        bs.push(base_codec::json_str(want_bodies[i]))
+      }
+      let want = base_codec::json_stringify(base_codec::json_obj([("logs", base_codec::json_arr(ls)), ("bodies", base_codec::json_arr(bs))]))
+      self.lock_station_ask_k(ws, id, "POST", "/lock/given", want.to_bytes(), fn(g : StationSaid) -> Unit {
+        match mv_ok(g) {
+          Some(gj) =>
+          k(MovedGiven::{
+            bodies: mv_arr(base_codec::json_get(gj, "bodies")),
+            lacking: lacking,
+            logs: mv_arr(base_codec::json_get(gj, "chains")),
+            answered: true,
+            complete: true,
+          })
+          None => k(none(true, lacking))
+        }
+      })
+    })
+    return
+  }
+  let then_logs = fn(got_bodies : Array[base_codec::Json], lacking : Array[String], answered : Bool, complete : Bool) -> Unit {
+    if logs && (always || got_bodies.length() > 0 || lacking.length() > 0) {
+      self.lock_station_ask_k(ws, id, "GET", "/lock/logs", Bytes::new(0), fn(l : StationSaid) -> Unit {
+        match mv_ok(l) {
+          Some(lj) =>
+          k(MovedGiven::{ bodies: got_bodies, lacking: lacking, logs: mv_arr(base_codec::json_get(lj, "chains")), answered: answered, complete: complete })
+          None =>
+          k(MovedGiven::{ bodies: got_bodies, lacking: lacking, logs: [], answered: if bodies { answered } else { false }, complete: false })
+        }
+      })
+    } else {
+      k(MovedGiven::{ bodies: got_bodies, lacking: lacking, logs: [], answered: answered, complete: complete })
+    }
+  }
+  if bodies {
+    self.lock_station_ask_k(ws, id, "GET", "/lock/bodies", Bytes::new(0), fn(b : StationSaid) -> Unit {
+      match mv_ok(b) {
+        Some(bj) => then_logs(mv_arr(base_codec::json_get(bj, "bodies")), mv_strings(base_codec::json_get(bj, "lacking")), true, true)
+        None => then_logs([], [], false, false)
+      }
+    })
+  } else {
+    then_logs([], [], true, true)
+  }
+}
+
+/// The logs, then the bodies, a read gave kept (`keepLogs`, then `keepBodies`: each body only against the entries kept)
+/// while `f` stands, and the state in force made anew where either changed. Whether any did.
+fn ClientCore::keep_moved_given(self : ClientCore, f : MovedReadFence, logs : Array[base_codec::Json], bodies : Array[base_codec::Json]) -> Bool {
+  if !self.moved_read_stands(f) {
+    return false
+  }
+  let logs_kept = match self.keep_moved_logs(f.ws, logs) {
+    Ok(b) => b
+    Err(msg) => {
+      self.outbox.tell(CoreEvent::LockRejected(f.ws, msg))
+      false
+    }
+  }
+  let bodies_kept = match self.keep_moved_bodies(f.ws, bodies) {
+    Ok(b) => b
+    Err(msg) => {
+      self.outbox.tell(CoreEvent::LockRejected(f.ws, msg))
+      false
+    }
+  }
+  if logs_kept || bodies_kept {
+    self.refresh_moved_effective(f.ws)
+  }
+  logs_kept || bodies_kept
+}
+
+fn mv_station_id(station : String) -> String {
+  let mut at = -1
+  let b = station.to_bytes()
+  for i in 0..<b.length() {
+    if b[i].to_int() == 47 {
+      at = i
+    }
+  }
+  if at < 0 { station } else { station.slice(at + 1, station.length()) }
+}
+
+/// A station's read of the lock (`GET /lock`, its stream's `event: lock`), what it is made of read where the chain held
+/// moved (`readLockOnce`): a head of the root held, what it serves of the moved chain's making read of it
+/// (`givenOf`, `always`) and kept; no head (`head: null`) with a reset receipt, the lock's end looked into
+/// (`moved_reset_read_k`).
+fn ClientCore::moved_station_read(self : ClientCore, ws : String, station : String, payload : base_codec::Json) -> Unit {
+  if station.length() == 0 {
+    return
+  }
+  let (genesis, _, _) = match self.moved_held(ws) {
+    Some(h) => h
+    None => return
+  }
+  let id = mv_station_id(station)
+  match base_codec::json_get(payload, "head") {
+    Some(base_codec::Json::Null) => {
+      if base_codec::json_get(payload, "reset").is_some() {
+        self.moved_reset_read_k(ws, fn(_ended : Bool) -> Unit { })
+      }
+      return
+    }
+    Some(h) =>
+    if proto_str(h, "genesis") != Some(genesis) {
+      return
+    }
+    None => return
+  }
+  let serves = mv_strings(base_codec::json_get(payload, "serves"))
+  let has = fn(x : String) -> Bool { serves.contains(x) }
+  // (a station that says no `told`, a Pion station's, read only where it serves them by their heads or whole)
+  if !(has("heads") || has("bodies") || has("logs")) || (!has("told") && !(has("heads") || (has("bodies") && has("logs")))) {
+    return
+  }
+  let f = self.moved_read_fence(ws, genesis)
+  self.moved_given_of_k(ws, id, has("heads"), has("bodies"), has("logs"), true, fn(g : MovedGiven) -> Unit {
+    // (a read of a station that does not say `told`, a Pion station's, taken only whole: `applyPionMoved`)
+    if !has("told") && !g.complete {
+      return
+    }
+    let _ = self.keep_moved_given(f, g.logs, g.bodies)
+  })
+}
+
+// ── a moved lock's end (`stillfail lock reset` on every station of the state in force) ──
+
+fn mv_hex64(s : String) -> Bool {
+  mv_lower_hex(s, 64)
+}
+
+/// `lockServes`' `resetGenesis` kept (`keepResetGenesis`, `allowOther` false): the cleanup this device may finish later
+/// of that exact `(genesis, head)`; never of a genesis opened here without its answer known.
+fn ClientCore::keep_reset_genesis(self : ClientCore, ws : String, genesis : String, head : String) -> Unit {
+  if !mv_hex64(genesis) || !mv_hex64(head) {
+    return
+  }
+  match self.uncertain_open(ws, genesis) {
+    Ok(false) => ()
+    _ => return
+  }
+  let j = match self.lock_serves(ws) {
+    Ok(j) => j
+    Err(_) => return
+  }
+  let rg = base_codec::json_obj([("genesis", base_codec::json_str(genesis)), ("head", base_codec::json_str(head))])
+  let _ = self.put_lock_serves(ws, with_field(j, "resetGenesis", Some(rg)))
+}
+
+/// The lock held of `ws` ended (`endConfirmedLock`) only where it is still the one of `(genesis, head)`: the stations
+/// seen keeping it let go of (`letPinnedGo`), `{head: null, entries: []}` written as the TypeScript core writes it, what
+/// is held here let go of, the authorization moved and the `lock` topic told. Whether this call ended it.
+fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : String, head : String) -> Bool {
+  match self.moved_held(ws) {
+    Some((g, h, _)) => if g != genesis || h != head { return false }
+    None => return false
+  }
+  // (the record first: where it cannot be written, nothing here is let go of)
+  match store::put_workspace_pref(self.db, ws, "lock", "{\"head\":null,\"entries\":[]}") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      self.outbox.tell(CoreEvent::LockRejected(ws, "failed to persist lock state: " + e.to_string()))
+      return false
+    }
+  }
+  match self.lock_serves(ws) {
+    Ok(j) => if base_codec::json_get(j, "pinned").is_some() { let _ = self.put_lock_serves(ws, with_field(j, "pinned", None)) }
+    Err(_) => ()
+  }
+  if ws == self.workspace {
+    self.lock_state = None
+    self.lock_root = None
+    self.lock_kept_entries = []
+    self.lock_kept_aside = []
+    self.lock_effective = None
+  } else {
+    self.extra_locks.set(ws, empty_lock_slot())
+  }
+  self.lock_writes.cloud_only.set(ws, false)
+  self.lock_digest_by_ws.remove(ws)
+  self.lock_sec_digest_by_ws.remove(ws)
+  let gen_from = self.auth.workspace_auth_gen(ws)
+  let next_ag = (gen_from + 1).to_int64()
+  let _ = self.membership.exit_safe_mode_pending_auth(ws, next_ag)
+  let _ = self.auth.bump_workspace_and_vault(ws)
+  self.note_lock_gen_move(ws, gen_from, self.auth.workspace_auth_gen(ws), false, [])
+  self.resume_workspace_streams(ws)
+  self.outbox.tell(CoreEvent::LockUpdated(ws, "", 0.0, 0))
+  true
+}
+
+/// What each station of `named` said of the moved lock of `ws` as asked now (`GET /lock?after=`), all at once,
+/// `LOCK_ASKED_MS` each: the stations that keep none and gave a receipt that holds for `(ws, station, genesis)`, and
+/// whether every one of them answered keeping none.
+fn ClientCore::moved_reset_receipts_k(
+  self : ClientCore,
+  ws : String,
+  genesis : String,
+  seq : Int,
+  named : Array[String],
+  k : (Map[String, LockResetReceipt], Bool) -> Unit,
+) -> Unit {
+  let receipts : Map[String, LockResetReceipt] = Map::new()
+  let all_none = [true]
+  let left = [named.length()]
+  if named.length() == 0 {
+    k(receipts, false)
+    return
+  }
+  for i in 0..<named.length() {
+    let id = named[i]
+    self.lock_station_ask_k(ws, id, "GET", "/lock?after=" + seq.to_string(), Bytes::new(0), fn(said : StationSaid) -> Unit {
+      match mv_ok(said) {
+        Some(j) =>
+        match base_codec::json_get(j, "head") {
+          Some(base_codec::Json::Null) =>
+          match verify_lock_reset_receipt(ws, id, genesis, base_codec::json_get(j, "reset")) {
+            Some(r) => receipts.set(id, r)
+            None => ()
+          }
+          _ => all_none[0] = false
+        }
+        None => all_none[0] = false
+      }
+      left[0] = left[0] - 1
+      if left[0] == 0 {
+        k(receipts, all_none[0])
+      }
+    })
+  }
+}
+
+/// A moved lock held of `ws` ended once its stations were reset (`readLockOnce`): only where it is no lock opened here
+/// whose answer is not known (`uncertainOpens`), the state in force is known (never `waiting`) and names stations, every
+/// one of them answered now keeping none with a receipt that holds for `(ws, station, genesis)`, and it covers the
+/// roster (`moved_roster_covered`); then only once the cloud ended it too (an owner's conditional `DELETE
+/// ?genesis=&head=` with the receipts, `{ resets }`; another's read of the cloud saying no head), what is held looked at
+/// again then (the same head, still covered). A lost or failed answer of the cloud keeps the lock held here, its
+/// cleanup kept to finish (`resetGenesis`); a refusal keeps it and nothing. `k`: whether it ended.
+fn ClientCore::moved_reset_read_k(self : ClientCore, ws : String, k : (Bool) -> Unit) -> Unit {
+  let (genesis, head, entries) = match self.moved_held(ws) {
+    Some(h) => h
+    None => {
+      k(false)
+      return
+    }
+  }
+  let cloud_only = match self.lock_writes.cloud_only.get(ws) {
+    Some(b) => b
+    None => false
+  }
+  if cloud_only || !mv_hex64(genesis) || !mv_hex64(head) {
+    k(false)
+    return
+  }
+  match self.uncertain_open(ws, genesis) {
+    Ok(false) => ()
+    _ => {
+      k(false)
+      return
+    }
+  }
+  let now_secs = self.rt.now().to_double() / 1000.0
+  let named : Array[String] = match self.moved_effective_of(ws, entries, now_secs) {
+    Some(e) => if e.moved && e.on != "waiting" { e.state.stations.keys() } else { [] }
+    None => []
+  }
+  if named.length() == 0 {
+    k(false)
+    return
+  }
+  let f = self.moved_read_fence(ws, genesis)
+  let seq = entries.length() - 1
+  self.moved_reset_receipts_k(ws, genesis, seq, named, fn(receipts : Map[String, LockResetReceipt], all_none : Bool) -> Unit {
+    if !self.moved_read_stands(f) || !all_none {
+      k(false)
+      return
+    }
+    let ids : Map[String, Bool] = Map::new()
+    let resets : Array[base_codec::Json] = []
+    for i in 0..<named.length() {
+      match receipts.get(named[i]) {
+        Some(r) => {
+          ids.set(named[i], true)
+          resets.push(lock_reset_receipt_json(r))
+        }
+        None => {
+          k(false)
+          return
+        }
+      }
+    }
+    let covered = fn() -> Bool {
+      match self.moved_held(ws) {
+        Some((g, h, es)) => g == genesis && h == head && self.moved_roster_covered(ws, es, ids)
+        None => false
+      }
+    }
+    if !covered() {
+      k(false)
+      return
+    }
+    let sub = f.sub
+    let is_owner = self.membership.role_of(ws) == Some("owner")
+    let finish = fn() -> Unit {
+      if !self.moved_read_stands(f) || !covered() {
+        k(false)
+        return
+      }
+      k(self.end_confirmed_lock(ws, genesis, head))
+    }
+    if is_owner {
+      let path = workspace_lock_path(ws) + "?genesis=" + encode_uri_component(genesis) + "&head=" + encode_uri_component(head)
+      let body = base_codec::json_obj([("resets", base_codec::json_arr(resets))])
+      self.cloud_lock_req_k(sub, "DELETE", path, Some(body), LOCK_ASKED_MS, fn() -> Bool { self.moved_read_stands(f) }, fn(step : CloudLockStep) -> Unit {
+        match step {
+          CloudLockStep::Done(_) => {
+            if self.moved_read_stands(f) && covered() && self.end_confirmed_lock(ws, genesis, head) {
+              self.keep_reset_genesis(ws, genesis, head)
+              k(true)
+            } else {
+              k(false)
+            }
+          }
+          CloudLockStep::Refused(err, status, _) => {
+            // (the cloud not reached or its answer lost: kept here, the cleanup finished later; a refusal: kept, nothing)
+            if lock_write_uncertain(err, status) && self.moved_read_stands(f) && covered() {
+              self.keep_reset_genesis(ws, genesis, head)
+            }
+            k(false)
+          }
+        }
+      })
+    } else {
+      self.cloud_lock_req_k(sub, "GET", workspace_lock_path(ws), None, LOCK_ASKED_MS, fn() -> Bool { self.moved_read_stands(f) }, fn(step : CloudLockStep) -> Unit {
+        match step {
+          CloudLockStep::Done(j) =>
+          match base_codec::json_get(j, "head") {
+            Some(base_codec::Json::Null) => finish()
+            _ => k(false)
+          }
+          CloudLockStep::Refused(_, _, _) => k(false)
+        }
+      })
+    }
+  })
+}

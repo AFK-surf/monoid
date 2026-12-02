@@ -64,6 +64,10 @@ fn ClientCore::apply_lock_chain_for_workspace(
     Some(sl) => sl.lock_seen
     None => self.lock_seen
   }
+  let cur_effective = match extra_slot_opt {
+    Some(sl) => sl.lock_effective
+    None => self.lock_effective
+  }
 
   // Law 0: Never degrade to TOFU when persisted lock state is corrupt.
   if cur_corrupt {
@@ -315,10 +319,8 @@ fn ClientCore::apply_lock_chain_for_workspace(
         Some(t) => t
         None => self.rt.now().to_double() / 1000.0
       }
-      let eff_opt : Option[views::EffectiveLockState] = match views::effective_state(target_ws, v.chain.entries, [], [], now_secs, c) {
-        Ok(eff) => Some(eff)
-        Err(_) => None
-      }
+      // (where it moved, of the person logs and bodies kept beside it and the person's own pinned log, `inForceOf`)
+      let eff_opt : Option[views::EffectiveLockState] = self.moved_effective_of(target_ws, v.chain.entries, now_secs)
 
       // Persist to SQLite FIRST before mutating in-memory lock state, digests, or bumping authGen/vaultGen.
       // If SQLite fails, memory stays at the prior committed state so retrying the same head succeeds cleanly.
@@ -354,7 +356,7 @@ fn ClientCore::apply_lock_chain_for_workspace(
       // excluding volatile `head`/`seq`).
       // Cold-start first verified lock seeds the digest without spuriously bumping `authGen`/`vaultGen`;
       // NEVER derive `revoked` from `lock.members`.
-      let (new_full, new_sec) = canonical_lock_digest(v.state)
+      let (new_full, new_sec) = canonical_lock_digest(lock_auth_state(v.state, eff_opt))
       let prev_full = self.lock_digest_by_ws.get(target_ws)
       let prev_sec = self.lock_sec_digest_by_ws.get(target_ws)
       self.lock_digest_by_ws.set(target_ws, new_full)
@@ -368,21 +370,19 @@ fn ClientCore::apply_lock_chain_for_workspace(
         None => false
       }
       if full_changed {
-        let prev_safe = match cur_state {
-          Some(s) => !s.disabled
-          None => false
-        }
-        let next_safe = !v.state.disabled
+        // (where the chain moved, by the state in force: `views/lock.ts` `safeMode`, its devices)
+        let prev_safe = lock_safe_in(cur_state, cur_effective)
+        let next_safe = lock_safe_in(Some(v.state), eff_opt)
         let prev_trusted = if self.device_id.length() > 0 {
           match cur_state {
-            Some(s) => s.disabled || s.devices.get(self.device_id).is_some()
+            Some(_) => lock_trusts_in(cur_state, cur_effective, self.device_id)
             None => true
           }
         } else {
           true
         }
         let next_trusted = if self.device_id.length() > 0 {
-          v.state.disabled || v.state.devices.get(self.device_id).is_some()
+          lock_trusts_in(Some(v.state), eff_opt, self.device_id)
         } else {
           true
         }
@@ -532,7 +532,6 @@ fn ClientCore::handle_lock_event_for_workspace(
   station : String = "",
   emit_rejected : Bool = true,
 ) -> Result[Unit, String] {
-  let _ = station
   match proto_str(payload, "workspace") {
     Some(ws) => {
       if ws.length() > 0 && ws != target_ws {
@@ -546,6 +545,14 @@ fn ClientCore::handle_lock_event_for_workspace(
     _ => []
   }
   if raw_entries.length() == 0 {
+    // (a station keeping no lock that says it was reset: the moved lock held may have ended, `readLockOnce`)
+    match base_codec::json_get(payload, "head") {
+      Some(base_codec::Json::Null) => {
+        self.moved_station_read(target_ws, station, payload)
+        return Ok(())
+      }
+      _ => ()
+    }
     // Real station SSE `event: lock` notification (`station/src/mesh/lock-events.ts:27`) carries
     // `{ workspace, head }` without `entries`: trigger coalesced ungated `GET /lock` retry loop.
     if base_codec::json_get(payload, "head").is_some() {
@@ -638,7 +645,10 @@ fn ClientCore::handle_lock_event_for_workspace(
     return Err("missing lock root")
   }
   // (a station's word: a lock the cloud alone kept may give way to it; one it keeps is no longer the cloud's alone)
-  match self.apply_lock_chain_for_workspace(target_ws, form_entries, root, emit_rejected=emit_rejected, from_station=true) {
+  let r = self.apply_lock_chain_for_workspace(target_ws, form_entries, root, emit_rejected=emit_rejected, from_station=true)
+  // (where the chain held moved, what its state is made of read of that station too, new entries or none: `givenOf`)
+  self.moved_station_read(target_ws, station, payload)
+  match r {
     Ok(_) => Ok(())
     Err(msg) => Err(msg)
   }
