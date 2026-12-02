@@ -669,3 +669,34 @@ test "runtime: newChat and pick told again as the workspace is read again, a cha
   let _ = drain_and_emit(sess)
   runtime_integration_must(emitted("[\"saveText\"],\"set\":\"No change\"") == 1 && emitted("[\"station\",\"summary\"],\"set\":\"Online\"") == 1, "the panel in English: " + emitted_text())
 }
+
+test "runtime: the forms are the core's: opened and edited through the host's send, told as they change and as their station's overview does, let go of with the account" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  h.overviews.set(st1, "{\"agentEnv\":[{\"key\":\"A\",\"value\":\"1\"}],\"profiles\":[]}")
+  sess.station_online.set(st1, true)
+  pion_rt_test_emitted_clear()
+  let form = "\"station\":\"" + st1 + "\",\"form\":\"e\""
+  send(h, sess, "{\"id\":30,\"subscribe\":{\"topic\":\"agentEnvForm\"," + form + "}}")
+  runtime_integration_must(emitted("\"id\":30,\"value\":null") == 1, "none open: " + emitted_text())
+  send(h, sess, "{\"id\":31,\"call\":\"agentEnv.form.open\",\"params\":{" + form + "}}")
+  runtime_integration_must(emitted("\"id\":31,\"ok\"") == 1 && emitted("A=1") >= 2, "opened, its topic told as the runtime drains: " + emitted_text())
+  send(h, sess, "{\"id\":32,\"call\":\"agentEnv.form.edit\",\"params\":{" + form + ",\"input\":{\"text\":\"A=1\\nnot a pair\"}}}")
+  runtime_integration_must(emitted("\"id\":30,") >= 3 && emitted("\"errors\":1") == 1, "told as edited: " + emitted_text())
+  // its station's overview changed: a draft edited keeps its own words, the topic said again only where it changed
+  pion_rt_test_emitted_clear()
+  h.overviews.set(st1, "{\"agentEnv\":[{\"key\":\"A\",\"value\":\"2\"}],\"profiles\":[]}")
+  send(h, sess, "{\"id\":33,\"call\":\"agentEnv.form.edit\",\"params\":{" + form + ",\"input\":{\"reset\":true}}}")
+  runtime_integration_must(emitted("A=2") >= 2, "reset to the station's: " + emitted_text())
+  // the account let go of: its forms with it, the topic told none
+  pion_rt_test_emitted_clear()
+  sess.core.clear_account_scoped_runtime_state()
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(emitted("A=2") == 0 && emitted("{\"id\":30,") == 1, "told it is none, nothing of it said: " + emitted_text())
+  send(h, sess, "{\"id\":34,\"subscribe\":{\"topic\":\"agentEnvForm\"," + form + "}}")
+  runtime_integration_must(emitted("\"id\":34,\"value\":null") == 1, "none held for the account after: " + emitted_text())
+}

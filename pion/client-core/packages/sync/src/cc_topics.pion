@@ -57,6 +57,12 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     "drive" => self.evaluate_drive_topic(id, topic)
     "newChat" => self.evaluate_new_chat_topic(id, topic)
     "pick" => self.evaluate_pick_topic(id, topic)
+    "decisionForm" => self.evaluate_form_topic(id, topic)
+    "policyForm" => self.evaluate_form_topic(id, topic)
+    "agentEnvForm" => self.evaluate_form_topic(id, topic)
+    "profileFlow" => self.evaluate_form_topic(id, topic)
+    "connectFlow" => self.evaluate_form_topic(id, topic)
+    "slackTokens" => self.evaluate_form_topic(id, topic)
     _ => None
   }
 }

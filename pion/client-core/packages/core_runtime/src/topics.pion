@@ -5,6 +5,15 @@ import "base_codec"
 import "protocol"
 import "sync"
 
+/// The forms' topics told again (`decisionForm`, `policyForm`, `agentEnvForm`, `profileFlow`, `connectFlow`,
+/// `slackTokens`).
+fn emit_form_topics_refresh(sess : RuntimeSession) -> Unit {
+  let names = ["decisionForm", "policyForm", "agentEnvForm", "profileFlow", "connectFlow", "slackTokens"]
+  for i in 0..<names.length() {
+    emit_topic_refresh(sess, names[i])
+  }
+}
+
 fn emit_topic_refresh(
   sess : RuntimeSession,
   topic_name : String,

@@ -67,7 +67,8 @@ fn ClientCore::refresh_subs_for_confirmed_key(
       topic.name == "workspace" || topic.name == "settings" || topic.name == "vaults" ||
       topic.name == "vaultItems" || topic.name == "vaultUses" || topic.name == "fleet" ||
       topic.name == "usage" || topic.name == "usageWorkload" || topic.name == "projects" || topic.name == "project" ||
-      topic.name == "tags" || topic.name == "driveTransfers" || topic.name == "newChat" || topic.name == "pick"
+      topic.name == "tags" || topic.name == "driveTransfers" || topic.name == "newChat" || topic.name == "pick" ||
+      topic.name == "profileFlow"
     } else if resource_key == "stations:" + ws {
       topic.name == "stations" || topic.name == "newChat" || topic.name == "pick"
     } else if resource_key.starts_with("chats:") {
@@ -77,6 +78,7 @@ fn ClientCore::refresh_subs_for_confirmed_key(
       topic.name == "profiles" || topic.name == "profilesOverview" ||
       topic.name == "stationUpdates" || topic.name == "fleet" || topic.name == "usage" ||
       topic.name == "usageWorkload" || topic.name == "agentRates" || topic.name == "settings" || topic.name == "newChat" || topic.name == "pick" ||
+      is_form_topic(topic.name) ||
       // (what a station answers itself, read once it confirmed this viewer's permissions)
       is_station_read_topic(topic.name)
     } else if resource_key.starts_with("chat:") {
