@@ -198,9 +198,13 @@ static NSArray<NSData *> *kept_past(NSString *sdir, NSString *key, BOOL user, NS
 // A key still.fail's desktop app (Electron's) kept, where this app is built in its place and so keeps its data where
 // that one did (<that app's userData>/core): its file in userData/sealed, opened with the password Electron's
 // safeStorage keeps in the Keychain ("<app> Safe Storage", the userData's name being the app's), which this app reads
-// unasked as its designated requirement is that app's. Asked about otherwise (errSecInteractionNotAllowed: another
-// app's item, kSecUseAuthenticationUIFail) it is not read and the key is none, as apple_core.mm has it; any other
-// Keychain failure is the call's (`*error`). nil when there is none, or it was kept with the other `user`.
+// unasked as its designated requirement is that app's. nil and no `*error` only where there is none: no such file, or
+// one kept with the other `user`. A file that is there but is not read, whose password the Keychain does not give
+// (gone, locked, or asked about: errSecInteractionNotAllowed under kSecUseAuthenticationUIFail) or that does not open is
+// the call's failure (`*error`), never none: taken as none, a caller would make a key anew in place of the person's.
+#ifndef CORE_SECURE_SAFE_STORAGE_COPY
+#define CORE_SECURE_SAFE_STORAGE_COPY(query, out) SecItemCopyMatching((query), (out))
+#endif
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 static NSData *electron_sealed(NSString *sdir, NSString *key, BOOL user, NSString **error) {
@@ -213,6 +217,9 @@ static NSData *electron_sealed(NSString *sdir, NSString *key, BOOL user, NSStrin
     if (!none) *error = [NSString stringWithFormat:@"secure.get: the desktop app's sealed file not read (%@)", fe.localizedDescription ?: @"?"];
     return nil;
   }
+  // (kept with the other `user`: none for this one, and its password not asked for)
+  const uint8_t *b = (const uint8_t *)blob.bytes;
+  if (blob.length >= 5 && memcmp(b, "SFS1", 4) == 0 && b[4] == (user ? 0 : 1)) return nil;
   NSDictionary *q = @{
     (id)kSecClass : (id)kSecClassGenericPassword,
     (id)kSecAttrService : [user_data.lastPathComponent stringByAppendingString:@" Safe Storage"],
@@ -221,17 +228,18 @@ static NSData *electron_sealed(NSString *sdir, NSString *key, BOOL user, NSStrin
     (id)kSecUseAuthenticationUI : (id)kSecUseAuthenticationUIFail,
   };
   CFTypeRef out = NULL;
-  OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)q, &out);
-  // (errSecInteractionNotAllowed taken as none is apps/mbui's apple_core.mm's meaning, kept for compatibility: the
-  // data directory stays apart from the desktop app's until the core's own keys go through secure_*_k, and the
-  // migration's errors are made stricter then)
-  if (st == errSecItemNotFound || st == errSecInteractionNotAllowed) return nil;
+  OSStatus st = CORE_SECURE_SAFE_STORAGE_COPY((__bridge CFDictionaryRef)q, &out);
   if (st != errSecSuccess) {
-    *error = [NSString stringWithFormat:@"secure.get: Keychain %d (Safe Storage)", (int)st];
+    if (out) CFRelease(out);
+    *error = [NSString stringWithFormat:@"secure.get: Keychain %d (the desktop app's Safe Storage)", (int)st];
     return nil;
   }
   NSData *password = (__bridge_transfer NSData *)out;
-  NSData *value = electron_sealed_open(blob, password, user);
+  NSData *value = nil;
+  if (electron_sealed_open_status(blob, password, user, &value) != 1) {
+    *error = @"secure.get: the desktop app's sealed file does not open";
+    return nil;
+  }
   return value;
 }
 #pragma clang diagnostic pop
@@ -271,7 +279,14 @@ static NSString *kept_set(uint64_t gen, NSString *sdir, NSString *key, BOOL user
 // The value kept under `key` (`user`'s or not), not asking anyone: nil when none is, or it can't be read (`*error`).
 // What it takes from before or from the desktop app is kept here again only while the call's generation is live.
 static NSData *kept_get(uint64_t gen, NSString *sdir, NSString *key, BOOL user, NSString **error) {
-  if (keys_in_files()) return [NSData dataWithContentsOfFile:secure_path(sdir, key, user, @"")];
+  if (keys_in_files()) {
+    NSError *fe = nil;
+    NSData *v = [NSData dataWithContentsOfFile:secure_path(sdir, key, user, @"") options:0 error:&fe];
+    // (only no such file is none: one there but not read is the call's failure)
+    if (!v && !([fe.domain isEqualToString:NSCocoaErrorDomain] && fe.code == NSFileReadNoSuchFileError))
+      *error = [NSString stringWithFormat:@"secure.get: not read (%@)", fe.localizedDescription ?: @"?"];
+    return v;
+  }
   NSMutableDictionary *q = keychain_query(sdir, key, user);
   q[(id)kSecReturnData] = @YES;
   q[(id)kSecMatchLimit] = (id)kSecMatchLimitOne;

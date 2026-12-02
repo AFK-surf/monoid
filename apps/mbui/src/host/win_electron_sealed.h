@@ -52,9 +52,16 @@ static uint8_t *es_b64(const char *s, size_t n, size_t *out_n, int url) {
   return out;
 }
 
-static uint8_t *es_read(const WCHAR *path, size_t *n) {
+// `path`'s bytes (malloc'd, a NUL after them); NULL where they are not read, `*missing` then 1 when there is no such
+// file (none), 0 when there is one that was not read.
+static uint8_t *es_read_at(const WCHAR *path, size_t *n, int *missing) {
+  *missing = 0;
   HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-  if (f == INVALID_HANDLE_VALUE) return NULL;
+  if (f == INVALID_HANDLE_VALUE) {
+    DWORD e = GetLastError();
+    *missing = e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
+    return NULL;
+  }
   LARGE_INTEGER size;
   if (!GetFileSizeEx(f, &size) || size.QuadPart > (16 << 20)) {
     CloseHandle(f);
@@ -71,6 +78,11 @@ static uint8_t *es_read(const WCHAR *path, size_t *n) {
   b[got] = 0;
   *n = got;
   return b;
+}
+
+static uint8_t *es_read(const WCHAR *path, size_t *n) {
+  int missing = 0;
+  return es_read_at(path, n, &missing);
 }
 
 // The key safeStorage seals with (32 bytes), from `userdata`\Local State: 1 when had
@@ -146,29 +158,43 @@ static void es_name(const char *key, WCHAR *out, size_t cap) {
   out[k] = 0;
 }
 
-// What that app kept under `key` (`user` as it was kept: a file kept with the other is none), from its userData
-// `userdata`: 1 and the value (malloc'd), 0 none (no such file, or it does not open: another user's, cut short)
-static int electron_sealed_get(const WCHAR *userdata, const char *key, int user, uint8_t **value, size_t *len) {
+// What that app kept under `key` (`user` as it was kept), from its userData `userdata`: 1 and the value (malloc'd), 0
+// none (no such file, or one kept with the other `user`), -1 a file there that is not read or does not open (its key
+// not had from `Local State`, another user's, cut short, its inner `user` not its outer one's). Only 0 is "none": a file
+// that is there but does not open is never taken as no key.
+static int electron_sealed_get_status(const WCHAR *userdata, const char *key, int user, uint8_t **value, size_t *len) {
   WCHAR name[1024], path[MAX_PATH * 4];
   es_name(key, name, 1024);
   _snwprintf(path, MAX_PATH * 4, L"%ls\\sealed\\%ls", userdata, name);
   path[MAX_PATH * 4 - 1] = 0;
   size_t n = 0;
-  uint8_t *blob = es_read(path, &n);
-  if (!blob) return 0;
-  int got = 0;
+  int missing = 0;
+  uint8_t *blob = es_read_at(path, &n, &missing);
+  if (!blob) return missing ? 0 : -1;
+  int got = -1;
   uint8_t k[32];
-  if (n > 5 && memcmp(blob, "SFS1", 4) == 0 && blob[4] == (user ? 1 : 0) && es_key(userdata, k)) {
+  if (n < 5 || memcmp(blob, "SFS1", 4) != 0 || blob[4] > 1) {
+    got = -1;
+  } else if (blob[4] != (user ? 1 : 0)) {
+    got = 0;
+  } else if (es_key(userdata, k)) {
     size_t tn = 0;
     uint8_t *text = es_unseal(k, blob + 5, n - 5, &tn);
     SecureZeroMemory(k, sizeof k);
     // "<user>:<the value in base64url>", its user the same as the file's
     if (text && tn > 2 && text[0] == (user ? '1' : '0') && text[1] == ':') {
       *value = es_b64((const char *)text + 2, tn - 2, len, 1);
-      got = *value != NULL;
+      got = *value != NULL ? 1 : -1;
     }
     if (text) SecureZeroMemory(text, tn), free(text);
   }
   free(blob);
   return got;
+}
+
+// What that app kept under `key` (`user` as it was kept: a file kept with the other is none), from its userData
+// `userdata`: 1 and the value (malloc'd), 0 none (no such file, or it does not open: another user's, cut short).
+// (win_core.c's: electron_sealed_get_status tells "none" from "does not open")
+static inline int electron_sealed_get(const WCHAR *userdata, const char *key, int user, uint8_t **value, size_t *len) {
+  return electron_sealed_get_status(userdata, key, user, value, len) > 0;
 }

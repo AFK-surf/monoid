@@ -127,7 +127,7 @@ static int secure_get(const WCHAR *sdir, const char *key, int user, uint8_t **ou
   BYTE *sealed = (BYTE *)malloc((size_t)size.QuadPart + 1);
   if (!sealed) abort();
   DWORD got = 0;
-  BOOL ok = ReadFile(f, sealed, (DWORD)size.QuadPart, &got, NULL);
+  BOOL ok = ReadFile(f, sealed, (DWORD)size.QuadPart, &got, NULL) && got == (DWORD)size.QuadPart;
   CloseHandle(f);
   DATA_BLOB in = {got, sealed}, plain = {0, NULL}, e = entropy();
   if (!ok || !CryptUnprotectData(&in, NULL, &e, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &plain)) {
@@ -248,10 +248,15 @@ static int secure_read(const place *p, const char *key, int user, uint8_t **out,
   if (got != 0 || !p->udir) return got;
   int marked = marked_deleted(p->sdir, key, user, why, wl);
   if (marked != 0) return marked < 0 ? -1 : 0;
-  // (win_electron_sealed.h's 0 is both "none" and "could not be read", taken as none as apps/mbui's win_core.c does,
-  // kept for compatibility: the data directory stays apart from the desktop app's until the core's own keys go
-  // through secure_*_k, and the migration's errors are made stricter then)
-  if (!electron_sealed_get(p->udir, key, user, out, len)) return 0;
+  // only no file, or one kept with the other `user`, is none: a file there that is not read or does not open (its key
+  // not had from `Local State`, cut short, another Windows user's) fails the call, so no caller makes a key anew in
+  // place of the person's
+  int had = electron_sealed_get_status(p->udir, key, user, out, len);
+  if (had < 0) {
+    snprintf(why, wl, "secure.get: the desktop app's sealed file does not open");
+    return -1;
+  }
+  if (had == 0) return 0;
   CORE_SECURE_BEFORE_WRITE_BACK(p->sdir, key, user);
   // kept here again only as one step with a delete's: a delete since the look above wins, and nothing comes back
   pthread_mutex_lock(&cs_keep_lock);
