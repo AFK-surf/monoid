@@ -157,8 +157,11 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
         const whole = { to: targets, write: a.write, ...(thread !== null ? { thread } : {}) };
         const added = a.add === undefined ? undefined : targets.find((t) => t.workspace === a.add);
         const put = (body: J) => inner.stations.requests.call(addr, "PUT", `/sessions/${encode(a.session)}/xshare`, body, { ctx });
-        // One more: as the station keeps the rest; a station from before (it asks for `to`) is given the whole list.
-        const asked = added === undefined ? put(whole) : Effect.catch(put({ add: added, ...(thread !== null ? { thread } : {}) }), (e: CoreError) => (e.status === 400 ? put(whole) : Effect.fail(e)));
+        // One more: as the station keeps the rest, never a list guessed here; a station from before (it asks for `to`)
+        // is to be updated first.
+        const asked = added === undefined
+          ? put(whole)
+          : Effect.catch(put({ add: added, ...(thread !== null ? { thread } : {}) }), (e: CoreError) => Effect.fail(e.status === 400 && e.message.startsWith("to:") ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e));
         const answer = yield* Effect.mapError(
           asked,
           (e) => (e.status === 404 ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e.status === 409 ? new CoreError("http_409", t(e.message.includes("another chat of this agent") ? "core-misc.xshare.otherShared" : "core-misc.xshare.notItself"), 409) : e),

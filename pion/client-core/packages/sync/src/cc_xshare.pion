@@ -683,7 +683,7 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
   }
   let path = "/sessions/" + encode_uri_component(a.session) + "/xshare"
   // One more (`add`): the rest as the station keeps them, never as a row said (it may be of another chat of the same
-  // key); a station from before (it asks for `to`, 400) is given the whole list.
+  // key).
   let mut added : Option[base_codec::Json] = None
   match a.add {
     Some(ws) => {
@@ -701,9 +701,15 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
         Some(th) => base_codec::json_obj([("thread", base_codec::json_num(th.to_double())), ("add", t)])
         None => base_codec::json_obj([("add", t)])
       }
+      // (a station from before, asking for `to`, is to be updated first: never sent a list guessed here)
       self.xshare_request_k(station, "PUT", path, add_body, fn(r : XshareAnswer) -> Unit {
         match r {
-          XshareAnswer::Refused(400, _) => self.xshare_request_k(station, "PUT", path, body, on_answer)
+          XshareAnswer::Refused(400, e) =>
+          if e.message.starts_with("to:") {
+            on_answer(XshareAnswer::Refused(404, e))
+          } else {
+            on_answer(r)
+          }
           _ => on_answer(r)
         }
       })
