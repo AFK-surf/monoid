@@ -31,4 +31,12 @@ int64_t pion_sf_test_app_said_len(const char *name, int64_t name_len) {
   return got.replies ? (int64_t)got.len : -1;
 }
 
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32)
+extern __attribute__((visibility("hidden"))) uint32_t pion_mt_flag;
+#else
+extern uint32_t pion_mt_flag;
+#endif
+
 int64_t pion_sf_test_app_said_head(void) { return sf_test_last_head; }
+
+int64_t pion_sf_test_mt_flag(void) { return (int64_t)pion_mt_flag; }
