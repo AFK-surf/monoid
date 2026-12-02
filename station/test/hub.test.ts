@@ -5913,3 +5913,49 @@ test("a session taken across to another runtime while opening keeps that runtime
   await hub.shutdown();
   await first.close();
 });
+
+test("initial account fallback before any runtime process opens stays silent; mid-conversation switch still posts 已切换账号", async () => {
+  const r = new Rig();
+  try {
+    r.edit((raw) => {
+      raw.profiles[0].name = "first@example.com";
+      raw.profiles[0].models = ["opus"];
+      raw.profiles.push(
+        { ...raw.profiles[0], id: "cc2", name: "second@example.com", home: "homes/cc2" },
+        { ...raw.profiles[0], id: "cc3", name: "third@example.com", home: "homes/cc3" },
+      );
+    });
+    const [key, thread] = await newSession(r.hub, { runtime: "claude", model: "opus", createdBy: "alice@example.com" });
+    const picked = r.session(key).profile;
+    const others = ["cc", "cc2", "cc3"].filter((id) => id !== picked);
+    const [fallback, third] = others as [string, string];
+
+    // Before the first turn ever opens a runtime process, the pre-picked account becomes unavailable (e.g. warm lend failed).
+    r.hub.accounts.setHealth((id) => (id === picked ? { check: { state: "failed", detail: "host offline" } } : id === third ? { check: { state: "ok" }, quota: { state: "ok", windows: [{ name: "5h", usedPercent: 90, resetsAt: Date.now() + 3600_000 }] } } : { check: { state: "ok" }, quota: { state: "ok", windows: [{ name: "5h", usedPercent: 10, resetsAt: Date.now() + 3600_000 }] } }));
+
+    sayIn(r.hub, thread.id, "alice@example.com", "hello on first turn");
+    await settle();
+
+    assert.equal(r.session(key).profile, fallback);
+    assert.equal(r.claude.count(), 1);
+    const firstOpen = r.claude.last();
+    assert.equal(firstOpen.options.profile.id, fallback);
+    const entriesAfterOpen = r.store.entriesAfter(thread.id, 0);
+    assert.deepEqual(
+      entriesAfterOpen.filter((e) => e.authorKind === "station" && (e.text ?? "").startsWith("已切换账号：")),
+      [],
+      "initial account fallback before first process open must not post 已切换账号",
+    );
+
+    // Once a runtime process has opened, a mid-conversation switch still posts 已切换账号.
+    firstOpen.end({ kind: "failed", reason: "rate_limit", message: "usage limit reached" });
+    await settle();
+    assert.equal(r.session(key).profile, third);
+    const notices = r.store.entriesAfter(thread.id, 0).filter((e) => e.authorKind === "station" && (e.text ?? "").startsWith("已切换账号："));
+    assert.equal(notices.length, 1);
+    const noticeText = notices[0]!.text ?? "";
+    assert.ok(noticeText.includes("→"), noticeText);
+  } finally {
+    await r.close();
+  }
+});

@@ -4,6 +4,10 @@
 // here and their station has not confirmed yet (local.ts) is laid over what the stations hold.
 import { Effect } from "effect";
 import { work } from "../work.ts";
+import { AGY_FILE_INPUT_NAME, findAgyFileInputAttachment } from "../agy-file-input.ts";
+import { chatKeptId, sentKeptId } from "../drive-kept.ts";
+import { asCoreError } from "../error.ts";
+import { wholeFile } from "../station/whole-file.ts";
 import type { Inner } from "../core.ts";
 import { inWords, type Data } from "../data.ts";
 import type { ChatFound, Derive, HeadRow } from "../db/account.ts";
@@ -32,7 +36,7 @@ import { Moments } from "../clock.ts";
 import { chatOfLink, chatsLinked, personWords } from "../refLinks.ts";
 import { timed } from "../spent.ts";
 import type { Value, Watch } from "../store.ts";
-import { arr as arrU, deepFreeze, equal, get as getU, isObject, shaped, shapedAs, sharedValue } from "../util.ts";
+import { arr as arrU, deepFreeze, equal, fromUtf8, get as getU, isObject, shaped, shapedAs, sharedValue } from "../util.ts";
 import { keptOs, osIcon } from "../station-os.ts";
 import { ofAddress } from "../workspace.ts";
 import { presentHistory } from "../history.ts";
@@ -1163,6 +1167,10 @@ export type ViewsEnv = {
   idle?: (topic: Topic) => void;
   /// How much of a chat is on the device (station/topics.ts `held`); none where not given.
   held?: (station: string, thread: number) => { held: number; of: number; whole: boolean };
+  /// A chat's file's bytes as this device keeps them (sent from here, or read before), else read whole of its station
+  /// (`key`: the session it is of; null where none is known); null where neither has it. The words of a message sent as
+  /// a file (agy-file-input.ts).
+  agyRead?: (station: string, key: string | null, name: string) => Effect.Effect<Uint8Array | null, CoreError>;
   /// A login of a station's as its station last told it (station/machine-logins.ts): the program it is to (gh, gcloud)
   /// and, under way, when it runs out of time; null where it has not been told. What 待处理 says of a login's card.
   loginOf?: (station: string, id: string) => { name: string; ends: number | null } | null;
@@ -1176,6 +1184,8 @@ export type ViewsEnv = {
   ways?: (workspace: string) => WaysView | undefined;
   /// The signed-in person's own Git commit identity for `workspace` (views/git-identity.ts).
   gitIdentityOf?: (workspace: string) => { gitName: string; gitEmail: string; outdated: string[]; error: string; seq: number };
+  /// Workspace-wide shared settings for `workspace` (views/workspace-settings.ts).
+  workspaceSettingsOf?: (workspace: string) => { agyFileInput: boolean; seq: number };
   /// Whether a station's topic with no value yet waits on the station for what it shows (station/topics.ts `waits`);
   /// none does where not given.
   waits?: (topic: Topic) => boolean;
@@ -1217,6 +1227,7 @@ export function envOf(core: Inner): ViewsEnv {
     data: core.data,
     progressOf: (workspace) => core.progress.shown(workspace),
     gitIdentityOf: (workspace) => core.gitIdentity.shown(workspace),
+    workspaceSettingsOf: (workspace) => core.workspaceSettings.shown(workspace),
     waits: (topic) => core.stationTopics.waits(topic),
     lastSeen: (station) => core.stations.lastSeen(station),
     linkDiag: (station) => core.stations.link(station)?.diag ?? null,
@@ -1235,6 +1246,18 @@ export function envOf(core: Inner): ViewsEnv {
       const active = l.endedAt === undefined || l.endedAt === null;
       return { name: l.name, ends: active && typeof l.expiresAt === "number" && l.expiresAt > 0 ? l.expiresAt : null };
     },
+    agyRead: (station, key, name) => Effect.gen(function* () {
+      const sent = yield* core.driveKept.held(sentKeptId(station, name));
+      if (sent !== null) return sent.bytes;
+      if (key === null) return null;
+      const id = chatKeptId(station, key, name);
+      const kept = yield* core.driveKept.held(id);
+      if (kept !== null) return kept.bytes;
+      const addr = yield* Effect.try({ try: () => StationAddr.parse(station), catch: asCoreError });
+      const got = yield* wholeFile(core, addr, key, name, false, () => {}, null);
+      yield* Effect.ignore(core.driveKept.keep(id, "chat", 0, got.bytes.length, String(get(got.value, "type") ?? ""), 0, got.bytes));
+      return got.bytes;
+    }),
     emailOf: (workspace) => {
       const sub = owner(workspace);
       return sub === null ? null : (core.accounts.list().find((a) => a.sub === sub)?.email ?? null);
@@ -1357,6 +1380,8 @@ export class Views implements Owner {
   readonly #wholeGiven = new WeakMap<object, { whole: J; out: J }>();
   /// A chat's messages as shown (`#shown`), by the message each was made of, and what else it was made with.
   readonly #shownMade = new WeakMap<object, { by: unknown; waiting: boolean; out: J }>();
+  /// A message sent as a file (agy-file-input.ts) with its words in place of that file, by the message, while they are.
+  readonly #agyMade = new WeakMap<object, { text: string; out: J }>();
   /// Each list's rows as its stations' records made them last time, by the list (`#chats`).
   readonly #chatsKept = new Map<string, Map<string, { listed: J[]; made: (J | null)[]; sig: string; failedKey: string }>>();
   /// Each list's rows and days as #chatsMade makes them, by the list and its window: a computed that reads no link.
@@ -2571,7 +2596,14 @@ export class Views implements Owner {
         const ways = this.#core.ways?.(ws);
         if (ways === undefined) return undefined;
         const gitIdentity = this.#core.gitIdentityOf?.(ws);
-        return { ok: gitIdentity ? { ...ways, gitIdentity } : ways };
+        const settings = this.#core.workspaceSettingsOf?.(ws);
+        return {
+          ok: {
+            ...ways,
+            ...(gitIdentity ? { gitIdentity } : {}),
+            ...(settings ? { agyFileInput: settings.agyFileInput } : {}),
+          },
+        };
       }
       case "adminList":
       case "adminItem":
@@ -5206,7 +5238,8 @@ export class Views implements Owner {
     // (the names of the profiles its notices are about, each read alone (data.ts overviewProfile), as they say them)
     const named = this.#profileNames(station, said);
     const by = this.#steady(`shown\u0001${station}\u0001${String(thread.id)}`, [who, viewer, slackUsers, members_, bots, thread.creator, updates, manages, reports, named]);
-    const messages = said.map((raw) => {
+    const messages = said.map((sent) => {
+      const raw = this.#agyWords(station, agents, sent);
       const waiting = u64(raw.seq) !== null && waits.includes(raw.seq as number);
       const was = this.#shownMade.get(raw);
       if (was !== undefined && was.by === by && was.waiting === waiting) return was.out;
@@ -5231,6 +5264,40 @@ export class Views implements Owner {
       return out;
     });
     return blockedUnder(messages);
+  }
+
+  /// A person's message sent as a file of its words (agy-file-input.ts): shown with those words, not that file, once
+  /// they are here (read of the device or the station as it is first shown; shown as the file it is meanwhile).
+  /// Triggers a single lazy background read via `runner.fork` guarded by `agyTexts.begin` (idempotent per key).
+  #agyWords(station: string, agents: J[], raw: J): J {
+    if (raw.authorKind !== "person" || (typeof raw.text === "string" && raw.text !== "")) return raw;
+    const file = findAgyFileInputAttachment(raw.attachments);
+    if (file === null) return raw;
+    const path = file.path as string;
+    const texts = this.local.agyTexts;
+    const text = texts.get(station, path);
+    if (text === undefined) {
+      const read = this.#core.agyRead;
+      if (read !== undefined && texts.begin(station, path)) {
+        const owner = agents.find((a) => path.startsWith(`${str(get(a.session, "workspace")) ?? "\0"}/`)) ?? agents[0];
+        const key = str(get(owner?.session, "key"));
+        this.#core.runner.fork(Effect.match(read(station, key, path.split("/").at(-1)!), {
+          // (none here and no session yet to read it of: read again once the chat's agents are known)
+          onSuccess: (bytes) => {
+            if (bytes !== null) texts.put(station, path, fromUtf8(bytes), this.#core.data.of(station));
+            else if (key === null) texts.again(station, path);
+          },
+          // (not again this run where its station has no such file; else as it is shown again)
+          onFailure: (e) => { if (e.status !== 404) texts.again(station, path); },
+        }));
+      }
+      return raw;
+    }
+    const was = this.#agyMade.get(raw);
+    if (was !== undefined && was.text === text) return was.out;
+    const out = sharedValue({ ...raw, text, attachments: arr(raw.attachments).filter((a) => a !== file) });
+    this.#agyMade.set(raw, { text, out });
+    return out;
   }
 
   /// The names of the station's profiles still.fail's notices among `said` are about (their `profile`), by id: each
@@ -5999,6 +6066,7 @@ export class Views implements Owner {
         now,
         stations: this.stationNames(ofAddress(station)),
         chatTitle: (link) => this.chatTitleOfLink(link, station),
+        agyText: (path) => this.local.agyTexts.get(station, path),
         turnOpen: isObject(get(session, "lastTurn")) && typeof get(get(session, "lastTurn"), "endedAt") !== "number",
         ...(md !== undefined ? { md } : {}),
       }),
@@ -6174,7 +6242,7 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
     return out;
   });
   view.messages = messages;
-  if (Array.isArray(view.outbox)) view.outbox = view.outbox.map((o: J) => (isObject(o) ? goingUp({ ...o, attachments: own(o.attachments), ...(typeof o.text === "string" && o.text !== "" ? { words: personWords(o.text) } : {}) }) : o));
+  if (Array.isArray(view.outbox)) view.outbox = view.outbox.map((o: J) => (isObject(o) ? goingUp(wordsAsFile({ ...o, attachments: own(o.attachments), ...(typeof o.text === "string" && o.text !== "" ? { words: personWords(o.text) } : {}) })) : o));
   const elsewhere = arr(view.elsewhere);
   if (elsewhere.length > 0) {
     // (a folded notice's last seq too: what was sent after its last is after it)
@@ -6221,6 +6289,16 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
     if (outbox.length > 0) view.outbox = marked.slice(messages.length);
   }
   return { ...out, ok: view } as V;
+}
+
+/// An outgoing message whose words go as a file (`inlineUpload`, agy-file-input.ts): drawn with its words, as its
+/// station's message is, without that file (neither going up nor up).
+function wordsAsFile(o: J): J {
+  if (typeof o.inlineUpload !== "string") return o;
+  const { inlineUpload, ...rest } = o as Record<string, unknown>;
+  if (Array.isArray(rest.uploads)) rest.uploads = rest.uploads.filter((u) => get(u, "id") !== inlineUpload);
+  if (Array.isArray(rest.attachments)) rest.attachments = rest.attachments.filter((a) => !AGY_FILE_INPUT_NAME.test(String(get(a, "name") ?? "")));
+  return rest;
 }
 
 /// An outgoing message's files still going up (`uploads`) as its row draws them: an image or a video among its files at

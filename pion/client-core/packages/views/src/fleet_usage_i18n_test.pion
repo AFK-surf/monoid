@@ -116,3 +116,35 @@ test "spans and plural counts follow the catalog" {
   assert_eq(i18n::tr("en", "core-views.usage.tile.calls_value", [("n", "1")]), "1 call")
   assert_eq(i18n::tr("en", "core-views.usage.tile.calls_value", [("n", "12")]), "12 calls")
 }
+
+test "usage: one day's calls tile says no daily average; each day carries partsText beside shares" {
+  let fake = Batch3FakeDb::new()
+  let db = fui_db(fake)
+  let now_ms = 1800000000000.to_int64()
+  let calls_tile = fn(u : base_codec::Json) -> base_codec::Json {
+    match base_codec::json_get(u, "tiles") {
+      Some(base_codec::Json::Arr(ts)) => ts[1]
+      _ => panic("no tiles")
+    }
+  }
+  let week = fui_unwrap(project_usage(db, "ws-1", [], now_ms, days_asked=7, lang="en"))
+  match base_codec::json_get(calls_tile(week), "sub") {
+    Some(base_codec::Json::Str(s)) => if !s.contains("/day avg") { panic("a week's average: " + s) }
+    _ => panic("a week says its daily average")
+  }
+  let day = fui_unwrap(project_usage(db, "ws-1", [], now_ms, days_asked=1, lang="en"))
+  match base_codec::json_get(calls_tile(day), "sub") {
+    Some(base_codec::Json::Null) => ()
+    _ => panic("one day says no daily average: " + base_codec::json_stringify(calls_tile(day)))
+  }
+  let days = match base_codec::json_get(day, "daily") {
+    Some(base_codec::Json::Arr(ds)) => ds
+    _ => panic("no daily")
+  }
+  for i in 0..<days.length() {
+    match base_codec::json_get(days[i], "partsText") {
+      Some(base_codec::Json::Arr(_)) => ()
+      _ => panic("a day without partsText: " + base_codec::json_stringify(days[i]))
+    }
+  }
+}

@@ -1273,6 +1273,18 @@ test("colab CU credits balance keeps CU suffix with formatted decimal", () => {
   assert.equal(dollar.creditsText, t("core-views.present.credits.balance", { balance: "12.5" }));
 });
 
+test("an additional budget is said as on, ahead of the included requests' counter but behind unlimited", () => {
+  const c = { now: 1_900_000_000_000, offsetMin: 480 };
+  const on = p.times({ state: "ok", windows: [], credits: { hasCredits: true, unlimited: false, balance: "0 / 300", overage: true } }, c) as Record<string, unknown>;
+  assert.equal(on.creditsText, t("core-views.present.credits.overage"));
+  const within = p.times({ state: "ok", windows: [], credits: { hasCredits: true, unlimited: false, balance: "216 / 300", overage: true } }, c) as Record<string, unknown>;
+  assert.equal(within.creditsText, t("core-views.present.credits.overage"));
+  const unlimited = p.times({ state: "ok", windows: [], credits: { hasCredits: true, unlimited: true, balance: null, overage: true } }, c) as Record<string, unknown>;
+  assert.notEqual(unlimited.creditsText, t("core-views.present.credits.overage"));
+  const off = p.times({ state: "ok", windows: [], credits: { hasCredits: false, unlimited: false, balance: "0 / 300" } }, c) as Record<string, unknown>;
+  assert.notEqual(off.creditsText, t("core-views.present.credits.overage"));
+});
+
 test("present.connect distinguishes Comma for Teams and personal Comma in both zh and en", () => {
   const base = {
     id: "comma",

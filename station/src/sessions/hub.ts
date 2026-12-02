@@ -47,7 +47,7 @@ import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
 import { comingWs, handedWs, sees } from "../store/rows.ts";
 import { isNotice, markNotice } from "./chat.ts";
-import { runShown } from "./run-change.ts";
+import { runChanged, runShown } from "./run-change.ts";
 import type { PolicyChecks } from "./archive-policy.ts";
 import type { ChatListFilter, RecentChatList } from "../store/chat-list.ts";
 import { AccountCapError, Accounts, formatOverageCreditsNotice, type RunOn } from "./accounts.ts";
@@ -3053,8 +3053,19 @@ export class Hub {
       const name = this.accounts.profile(id)?.name;
       return typeof name === "string" ? name : null;
     };
+    const change = { was: runShown(was, named), now: runShown(now, named) };
+    // Before a brand-new session has ever opened a runtime process, falling back to another auto-picked account on the
+    // same runtime/model is still initial account selection, not a mid-conversation switch.
+    if (
+      !was.profilePinned &&
+      !runChanged(change) &&
+      was.runtimeSessionId === null &&
+      this.store.runtimeSessions(key).length === 0
+    ) {
+      return;
+    }
     const p: Promise<void> = this.actor(now)
-      .runChanged({ was: runShown(was, named), now: runShown(now, named) })
+      .runChanged(change)
       .catch(() => {})
       .finally(() => {
         if (this.#pendingMoveNotice.get(key) === p) this.#pendingMoveNotice.delete(key);

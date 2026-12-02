@@ -1155,27 +1155,80 @@ fn same_pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb :
   guard oa >= 0 && ob >= 0 && oa + inst_size <= a.length() && ob + inst_size <= b.length() else {
     @halt.saying("damage: an instance past its frame")
   }
-  let end8 = oa + 56
-  let mut ia = oa
-  let mut ib = ob
-  while ia < end8 {
-    if a.unsafe_get(ia) != b.unsafe_get(ib) ||
-      a.unsafe_get(ia + 1) != b.unsafe_get(ib + 1) ||
-      a.unsafe_get(ia + 2) != b.unsafe_get(ib + 2) ||
-      a.unsafe_get(ia + 3) != b.unsafe_get(ib + 3) ||
-      a.unsafe_get(ia + 4) != b.unsafe_get(ib + 4) ||
-      a.unsafe_get(ia + 5) != b.unsafe_get(ib + 5) ||
-      a.unsafe_get(ia + 6) != b.unsafe_get(ib + 6) ||
-      a.unsafe_get(ia + 7) != b.unsafe_get(ib + 7) {
-      return ia - oa
-    }
-    ia = ia + 8
-    ib = ib + 8
+  if a.unsafe_get(oa) != b.unsafe_get(ob) ||
+    a.unsafe_get(oa + 1) != b.unsafe_get(ob + 1) ||
+    a.unsafe_get(oa + 2) != b.unsafe_get(ob + 2) ||
+    a.unsafe_get(oa + 3) != b.unsafe_get(ob + 3) ||
+    a.unsafe_get(oa + 4) != b.unsafe_get(ob + 4) ||
+    a.unsafe_get(oa + 5) != b.unsafe_get(ob + 5) ||
+    a.unsafe_get(oa + 6) != b.unsafe_get(ob + 6) ||
+    a.unsafe_get(oa + 7) != b.unsafe_get(ob + 7) {
+    return 0
   }
-  if a.unsafe_get(ia) != b.unsafe_get(ib) ||
-    a.unsafe_get(ia + 1) != b.unsafe_get(ib + 1) ||
-    a.unsafe_get(ia + 2) != b.unsafe_get(ib + 2) ||
-    a.unsafe_get(ia + 3) != b.unsafe_get(ib + 3) {
+  if a.unsafe_get(oa + 8) != b.unsafe_get(ob + 8) ||
+    a.unsafe_get(oa + 9) != b.unsafe_get(ob + 9) ||
+    a.unsafe_get(oa + 10) != b.unsafe_get(ob + 10) ||
+    a.unsafe_get(oa + 11) != b.unsafe_get(ob + 11) ||
+    a.unsafe_get(oa + 12) != b.unsafe_get(ob + 12) ||
+    a.unsafe_get(oa + 13) != b.unsafe_get(ob + 13) ||
+    a.unsafe_get(oa + 14) != b.unsafe_get(ob + 14) ||
+    a.unsafe_get(oa + 15) != b.unsafe_get(ob + 15) {
+    return 8
+  }
+  if a.unsafe_get(oa + 16) != b.unsafe_get(ob + 16) ||
+    a.unsafe_get(oa + 17) != b.unsafe_get(ob + 17) ||
+    a.unsafe_get(oa + 18) != b.unsafe_get(ob + 18) ||
+    a.unsafe_get(oa + 19) != b.unsafe_get(ob + 19) ||
+    a.unsafe_get(oa + 20) != b.unsafe_get(ob + 20) ||
+    a.unsafe_get(oa + 21) != b.unsafe_get(ob + 21) ||
+    a.unsafe_get(oa + 22) != b.unsafe_get(ob + 22) ||
+    a.unsafe_get(oa + 23) != b.unsafe_get(ob + 23) {
+    return 16
+  }
+  if a.unsafe_get(oa + 24) != b.unsafe_get(ob + 24) ||
+    a.unsafe_get(oa + 25) != b.unsafe_get(ob + 25) ||
+    a.unsafe_get(oa + 26) != b.unsafe_get(ob + 26) ||
+    a.unsafe_get(oa + 27) != b.unsafe_get(ob + 27) ||
+    a.unsafe_get(oa + 28) != b.unsafe_get(ob + 28) ||
+    a.unsafe_get(oa + 29) != b.unsafe_get(ob + 29) ||
+    a.unsafe_get(oa + 30) != b.unsafe_get(ob + 30) ||
+    a.unsafe_get(oa + 31) != b.unsafe_get(ob + 31) {
+    return 24
+  }
+  if a.unsafe_get(oa + 32) != b.unsafe_get(ob + 32) ||
+    a.unsafe_get(oa + 33) != b.unsafe_get(ob + 33) ||
+    a.unsafe_get(oa + 34) != b.unsafe_get(ob + 34) ||
+    a.unsafe_get(oa + 35) != b.unsafe_get(ob + 35) ||
+    a.unsafe_get(oa + 36) != b.unsafe_get(ob + 36) ||
+    a.unsafe_get(oa + 37) != b.unsafe_get(ob + 37) ||
+    a.unsafe_get(oa + 38) != b.unsafe_get(ob + 38) ||
+    a.unsafe_get(oa + 39) != b.unsafe_get(ob + 39) {
+    return 32
+  }
+  if a.unsafe_get(oa + 40) != b.unsafe_get(ob + 40) ||
+    a.unsafe_get(oa + 41) != b.unsafe_get(ob + 41) ||
+    a.unsafe_get(oa + 42) != b.unsafe_get(ob + 42) ||
+    a.unsafe_get(oa + 43) != b.unsafe_get(ob + 43) ||
+    a.unsafe_get(oa + 44) != b.unsafe_get(ob + 44) ||
+    a.unsafe_get(oa + 45) != b.unsafe_get(ob + 45) ||
+    a.unsafe_get(oa + 46) != b.unsafe_get(ob + 46) ||
+    a.unsafe_get(oa + 47) != b.unsafe_get(ob + 47) {
+    return 40
+  }
+  if a.unsafe_get(oa + 48) != b.unsafe_get(ob + 48) ||
+    a.unsafe_get(oa + 49) != b.unsafe_get(ob + 49) ||
+    a.unsafe_get(oa + 50) != b.unsafe_get(ob + 50) ||
+    a.unsafe_get(oa + 51) != b.unsafe_get(ob + 51) ||
+    a.unsafe_get(oa + 52) != b.unsafe_get(ob + 52) ||
+    a.unsafe_get(oa + 53) != b.unsafe_get(ob + 53) ||
+    a.unsafe_get(oa + 54) != b.unsafe_get(ob + 54) ||
+    a.unsafe_get(oa + 55) != b.unsafe_get(ob + 55) {
+    return 48
+  }
+  if a.unsafe_get(oa + 56) != b.unsafe_get(ob + 56) ||
+    a.unsafe_get(oa + 57) != b.unsafe_get(ob + 57) ||
+    a.unsafe_get(oa + 58) != b.unsafe_get(ob + 58) ||
+    a.unsafe_get(oa + 59) != b.unsafe_get(ob + 59) {
     return 56
   }
   -1
@@ -1268,10 +1321,10 @@ fn same_pieces(
 ///|
 /// Fast unrolled 4-lane FNV-1a fingerprint over an instance's 24 core slots (`0..23`: rect, radius, kind,
 /// style/border/glyphs, fill color, border/atlas/band slots, main clip rect, texture/ink). Used by `Damage::changed`
-/// when `seg != seg_old` for `having()` pre-filtering, `unmatched()`'s `most_edits` check, and `match_between()`
-/// pairing; instances whose mutation is confined to tail slots `24..59` pair through Myers instead of dropping as
-/// unmatched, and every matched pair `(ko, kn)` is still unconditionally verified across all 60 slots (and band
-/// pieces) by `same_diff(ko, kn)` so damage coverage stays sound.
+/// when `seg != seg_old` for `having()` pre-filtering, `common_sorted()`'s `most_edits` check, and
+/// `match_between_checked()` pairing; instances whose mutation is confined to tail slots `24..59` pair through Myers
+/// instead of dropping as unmatched, and every matched pair `(ko, kn)` is still unconditionally verified across all 60
+/// slots (and band pieces) by `same_diff(ko, kn)` so damage coverage stays sound.
 fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
   let o = k * inst_size
   guard k >= 0 && o + inst_size <= a.length() else { @halt.saying("damage: an instance past its frame") }
@@ -1365,28 +1418,27 @@ fn grown_hash(a : FixedArray[Int64], k : Int) -> FixedArray[Int64] {
 let most_edits = 512
 
 ///|
-/// How many of the hashes `ha` and `hb` (instances, inst_hash) have no equal one in the other, each equal pair taken
-/// once: the fewest edits between the two runs, whatever their order.
-fn unmatched(ha : FixedArray[Int64], hb : FixedArray[Int64]) -> Int {
-  let sa = ha.copy()
-  let sb = hb.copy()
-  sa.sort()
-  sb.sort()
+/// Number of matching elements (counting multiplicity) between two already-sorted hash arrays.
+fn common_sorted(sa : FixedArray[Int64], sb : FixedArray[Int64]) -> Int {
+  let la = sa.length()
+  let lb = sb.length()
   let mut i = 0
   let mut j = 0
   let mut same = 0
-  while i < sa.length() && j < sb.length() {
-    if sa[i] == sb[j] {
+  while i < la && j < lb {
+    let a = sa.unsafe_get(i)
+    let b = sb.unsafe_get(j)
+    if a == b {
       same = same + 1
       i = i + 1
       j = j + 1
-    } else if sa[i] < sb[j] {
+    } else if a < b {
       i = i + 1
     } else {
       j = j + 1
     }
   }
-  sa.length() + sb.length() - 2 * same
+  same
 }
 
 ///|
@@ -1420,16 +1472,12 @@ fn having(h : FixedArray[Int64], sorted : FixedArray[Int64]) -> Array[Int] {
 
 ///|
 /// Two runs of instances, by their hashes `ha` and `hb` (inst_hash), matched in order where they are equal, the fewest
-/// left over (Myers's O(ND) diff): each pair (place in `ha`, place in `hb`), one of them -1 where the other has no
-/// match. None past `most_edits`.
-fn match_between(ha : FixedArray[Int64], hb : FixedArray[Int64]) -> Array[(Int, Int)]? {
+/// left over (Myers's O(ND) diff), assuming the caller already proved via `common_sorted(sa, sb)` that the unmatched
+/// edit lower bound is `<= most_edits`: each pair (place in `ha`, place in `hb`), one of them -1 where the other has
+/// no match. None past `most_edits`.
+fn match_between_checked(ha : FixedArray[Int64], hb : FixedArray[Int64]) -> Array[(Int, Int)]? {
   let n = ha.length()
   let m = hb.length()
-  // (as many edits at least as instances of either that the other has none the same of, in any order: past
-  // `most_edits`, there is no diff to look for)
-  if unmatched(ha, hb) > most_edits {
-    return None
-  }
   let most = if n + m < most_edits { n + m } else { most_edits }
   let off = most + 1
   let v = FixedArray::make(2 * off + 1, 0)
@@ -1439,17 +1487,17 @@ fn match_between(ha : FixedArray[Int64], hb : FixedArray[Int64]) -> Array[(Int, 
     trace.push(v.copy())
     let mut k = -d
     while k <= d {
-      let mut x = if k == -d || (k != d && v[off + k - 1] < v[off + k + 1]) {
-        v[off + k + 1]
+      let mut x = if k == -d || (k != d && v.unsafe_get(off + k - 1) < v.unsafe_get(off + k + 1)) {
+        v.unsafe_get(off + k + 1)
       } else {
-        v[off + k - 1] + 1
+        v.unsafe_get(off + k - 1) + 1
       }
       let mut y = x - k
-      while x < n && y < m && ha[x] == hb[y] {
+      while x < n && y < m && ha.unsafe_get(x) == hb.unsafe_get(y) {
         x = x + 1
         y = y + 1
       }
-      v[off + k] = x
+      v.unsafe_set(off + k, x)
       if x >= n && y >= m {
         found = d
         break
@@ -1819,9 +1867,17 @@ fn Damage::changed(
       }
     }
     if !whole {
-      let ra = FixedArray::makei(in_a.length(), fn(x) { ha[in_a[x]] })
-      let rb = FixedArray::makei(in_b.length(), fn(y) { hb[in_b[y]] })
-      match match_between(ra, rb) {
+      // Every element in `ra`/`rb` is present in both `sa` and `sb`, so the multiplicity intersection of `(ra, rb)`
+      // equals `common_sorted(sa, sb)` without re-copying or re-sorting `ra` and `rb`.
+      let min_edits = in_a.length() + in_b.length() - 2 * common_sorted(sa, sb)
+      let matched = if min_edits > most_edits {
+        None
+      } else {
+        let ra = FixedArray::makei(in_a.length(), fn(x) { ha.unsafe_get(in_a.unsafe_get(x)) })
+        let rb = FixedArray::makei(in_b.length(), fn(y) { hb.unsafe_get(in_b.unsafe_get(y)) })
+        match_between_checked(ra, rb)
+      }
+      match matched {
         Some(ps) =>
           for p in ps {
             if whole {

@@ -6,6 +6,7 @@
 // the network: the calls that change it answer as their station has it, the views show it meanwhile.
 // At most 32 confirmed restores also stay as quiet guards against older removal events arriving late; they have no
 // overlay, are reconciled by their own chat on a tell or reconnect, and are discarded as newer guards take their place.
+import { AgyFileTexts } from "../agy-file-input.ts";
 import type { Data } from "../data.ts";
 import { join, SEP } from "../data.ts";
 import type { AccountDb } from "../db/account.ts";
@@ -133,6 +134,8 @@ export class Local {
   /// `outbox`/`first`/`changing` tables a second time on startup and never collides across DBs.
   readonly #openedRows = new WeakMap<AccountDb, { changing: [string, number][]; firsts: [string, string][]; outboxes: [string, number, J[]][] }>();
   onMade: (station: string, key: string) => void = () => {};
+  /// The words of messages sent as a file to read (agy-file-input.ts), kept beside what was done here.
+  readonly agyTexts = new AgyFileTexts();
 
   constructor(data: Data, now: () => number) {
     this.#data = data;
@@ -146,6 +149,7 @@ export class Local {
 
   /// What an account's database keeps of what was done here (it was opened: at start, or signed in).
   opened(db: AccountDb): void {
+    this.agyTexts.opened(db);
     const outboxes: [string, number, J[]][] = [];
     for (const [station, thread, list] of db.locals(OUTBOX)) {
       if (Array.isArray(list) && list.length > 0) {
@@ -1167,8 +1171,9 @@ export class Local {
 const EMPTY_NUM_MAP: ReadonlyMap<string, number> = new Map();
 
 /// What an outbox entry sends to its station: its words, files and quotes, and the app it was sent from if said.
+/// One whose words go as a file (`inlineUpload`, agy-file-input.ts) sends none of its own: its station keeps them in it.
 export function sentAs(entry: J): J {
-  const message: J = { text: entry.text ?? null, attachments: entry.attachments ?? null, quotes: entry.quotes ?? null };
+  const message: J = { text: typeof entry.inlineUpload === "string" ? "" : (entry.text ?? null), attachments: entry.attachments ?? null, quotes: entry.quotes ?? null };
   if (typeof entry.client === "string") message.client = entry.client;
   if (Array.isArray(entry.cc) && entry.cc.length > 0) message.cc = entry.cc;
   return message;

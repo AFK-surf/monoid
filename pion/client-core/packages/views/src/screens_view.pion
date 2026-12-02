@@ -177,7 +177,7 @@ pub fn person_shown(name : String, lang : String) -> String {
 }
 
 /// `listed`: two names joined, more said as how many.
-fn listed_names(names : Array[String], lang : String) -> String {
+pub fn listed_names(names : Array[String], lang : String) -> String {
   let and = i18n::tr(lang, "core-views.screen.and")
   if names.length() <= 2 {
     names.join(and)
@@ -207,7 +207,7 @@ fn screen_kind_words(kind : String, id : String, lang : String) -> String {
 }
 
 /// `accessOf`: what a station says it lacks for a screen.
-fn screen_access_of(v : Option[base_codec::Json]) -> Option[base_codec::Json] {
+pub fn screen_access_of(v : Option[base_codec::Json]) -> Option[base_codec::Json] {
   let a = match v {
     Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
     _ => return None
@@ -246,7 +246,7 @@ fn screen_lacking(access : base_codec::Json, lang : String) -> Option[String] {
 }
 
 /// `clipTypesOf`: the clipboard types a screen carries, ours only.
-fn screen_clip_types(v : Option[base_codec::Json]) -> Array[String] {
+pub fn screen_clip_types(v : Option[base_codec::Json]) -> Array[String] {
   let said = sv_names(v)
   let out : Array[String] = []
   let ours = ["text", "png"]
@@ -268,7 +268,7 @@ fn my_names_have(names : Array[String], low : String) -> Bool {
 }
 
 /// `viewsOf`: each view open on a screen, as the viewer reads it.
-fn screen_views_of(env : ScreensEnv, v : Option[base_codec::Json]) -> Array[base_codec::Json] {
+pub fn screen_views_of(env : ScreensEnv, v : Option[base_codec::Json]) -> Array[base_codec::Json] {
   let xs = match v {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => return []

@@ -8,6 +8,7 @@
 
 import "base_codec"
 import "effect"
+import "i18n"
 import "protocol"
 import "sql"
 import "store"
@@ -27,15 +28,30 @@ fn ClientCore::station_presets_shown(self : ClientCore, st : String) -> Bool {
   false
 }
 
-/// `#presets`: what station `st` lists (`GET /presets`), held and told; a refusal lets go of what was held.
+/// The next read or word of station `st`'s `presets`: whatever was asked before it and answers after it is dropped.
+fn ClientCore::station_presets_next(self : ClientCore, st : String) -> Int64 {
+  let seq = match self.station_presets_seqs.get(st) { Some(v) => v + 1L; None => 1L }
+  self.station_presets_seqs.set(st, seq)
+  seq
+}
+
+/// `#presets`: what station `st` lists (`GET /presets`), held and told; a refusal (an answer with a status) lets go of
+/// what was held and is what its `presets` topic answers until a read is answered. An answer to a read made before a
+/// later read or word of the station's presets is dropped.
 fn ClientCore::read_station_presets(self : ClientCore, st : String) -> Unit {
+  let seq = self.station_presets_next(st)
   let _ = self.station_get_k(st, "/presets", "presets", fn(got : StationGot) -> Unit {
+    if self.station_presets_seqs.get(st) != Some(seq) {
+      return
+    }
     match got {
-      StationGot::Answered(status, said) =>
-      if status >= 200 && status < 300 {
-        self.set_station_presets(st, said)
-        self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "presets" && topic_text(t, "station") == st })
-      } else {
+      StationGot::Answered(status, said) => {
+        if status >= 200 && status < 300 {
+          self.set_station_presets(st, said)
+          return
+        }
+        let body = base_codec::json_stringify(said).to_bytes()
+        self.station_presets_refused.set(st, (station_http_error(self.lang, status, body), self.station_gen(st)))
         match self.station_presets.get(st) {
           Some(_) => {
             self.station_presets.remove(st)
@@ -43,10 +59,40 @@ fn ClientCore::read_station_presets(self : ClientCore, st : String) -> Unit {
           }
           None => ()
         }
+        self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "presets" && topic_text(t, "station") == st })
       }
       StationGot::NotAnswered(_) => ()
     }
   })
+}
+
+/// The `presets` topic (`client/core-ts/src/station/topics.ts` `presets`): what station `st` said last in this
+/// authorization (`views::project_station_presets`), its refusal, else `offline` where it has no transport mounted and
+/// `Waiting` till it answers; nothing of a station that may not be read, `Waiting` while its workspace's permissions are
+/// confirmed again.
+fn ClientCore::evaluate_presets_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let st = topic_text(topic, "station")
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || st.length() == 0 || !self.can_read_station(st) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  if !self.station_read_open(st) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  match self.station_presets_refused.get(st) {
+    Some((e, gen)) => if gen == self.station_gen(st) { return Some(protocol::CoreEvent::Err(id, e)) }
+    None => ()
+  }
+  match self.station_presets.get(st) {
+    Some(said) => return Some(protocol::CoreEvent::Value(id, views::project_station_presets(said), None))
+    None => ()
+  }
+  if self.station_transport_of(st).is_none() {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+      code: "offline",
+      message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(st))]),
+    }))
+  }
+  Some(protocol::CoreEvent::Waiting(id))
 }
 
 /// `presetsShown` / its event: read again where shown or held.
@@ -70,6 +116,14 @@ fn ClientCore::station_presets_forget(self : ClientCore, ws : Option[String]) ->
       self.station_presets.remove(keys[i])
       any = true
     }
+  }
+  let refused = self.station_presets_refused.keys()
+  for i in 0..<refused.length() {
+    match ws {
+      Some(w) => if self.membership.station_workspace(refused[i], fallback_ws=self.workspace) != w { continue }
+      None => ()
+    }
+    self.station_presets_refused.remove(refused[i])
   }
   if any {
     self.choose_changed()

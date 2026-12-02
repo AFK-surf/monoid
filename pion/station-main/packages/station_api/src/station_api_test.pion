@@ -402,6 +402,8 @@ test "all_key_routes_dispatch_and_status_codes" {
     ("GET", "/stars", ""),
     ("GET", "/board/drafts", ""),
     ("GET", "/progress", ""),
+    ("GET", "/workspace-settings", ""),
+    ("PUT", "/workspace-settings", "{}"),
     ("GET", "/projects/info", ""),
     ("GET", "/search?q=hello", ""),
     ("GET", "/usage", ""),

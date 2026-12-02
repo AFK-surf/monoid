@@ -39,13 +39,13 @@ test "moved r3: what a read brings is written with TypeScript's word on safe mod
   let gen = core.auth.workspace_auth_gen(LW_WS)
   let logs_before = mv_pref(core, "lockLogs")
   sim.fail_pref_key = "lockSafe"
-  let _ = core.handle_lock_event_for_workspace(LW_WS, mh_answer(fx, false), station=LW_WS + "/" + mv_st())
+  let _ = mv_read_said(core, st.routes, mh_answer(fx, false))
   let _ = rt.run_ready()
   mv_must(mv_pref(core, "lockLogs") == logs_before, "nothing written where TypeScript's word could not go")
   mv_must(match core.lock_effective { Some(e) => e.state.devices.get(dev_id).is_some(); None => false }, "the state as it was")
   // the disk writing again: the same head read again brings it, and it goes at once
   sim.fail_pref_key = ""
-  let _ = core.handle_lock_event_for_workspace(LW_WS, mh_answer(fx, false), station=LW_WS + "/" + mv_st())
+  let _ = mv_read_said(core, st.routes, mh_answer(fx, false))
   let _ = rt.run_ready()
   mv_must(match core.lock_effective { Some(e) => e.state.devices.get(dev_id).is_none(); None => false }, "the device let in no more")
   mv_must(core.auth.workspace_auth_gen(LW_WS) > gen, "the authorization moved")

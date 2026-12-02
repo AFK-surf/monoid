@@ -170,6 +170,9 @@ pub fn dispatch_domain_route(
   if head == "progress" && n == 1 && (m == "GET" || m == "PUT") {
     return Some(call_with_json(host, "progress." + m, r, []))
   }
+  if head == "workspace-settings" && n == 1 && (m == "GET" || m == "PUT") {
+    return Some(call_with_json(host, "workspaceSettings." + m, r, []))
+  }
   if head == "board" && n == 2 {
     if segs[1] == "drafts" && (m == "GET" || m == "PUT") {
       return Some(call_with_json(host, "board.drafts." + m, r, []))

@@ -59,6 +59,7 @@ test "lock_view i18n: pending cap refusal names the stations in five languages" 
         why: None,
         cloud_mirrored: false,
         tries: 0,
+        shown_as: "",
       })
     }
     match q.submit(form::Json::Obj([]), "protectStation", "S1", 1.to_int64(), c, stations=["S1"], lang=lang) {

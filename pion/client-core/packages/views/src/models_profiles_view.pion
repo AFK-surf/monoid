@@ -202,7 +202,17 @@ fn conform_quota_mpv(raw : base_codec::Json, lang : String) -> base_codec::Json 
         ("windows", base_codec::json_arr(w_out)),
       ]
       push_opt_str(out, "detail", j_opt_str(raw, "detail"))
-      push_opt_str(out, "creditsText", j_opt_str(raw, "creditsText"))
+      // (its credits in words as `present.ts` `times` puts them on a quota with windows and a state; else as said)
+      let credits_said = match base_codec::json_get(raw, "credits") {
+        Some(base_codec::Json::Obj(f)) =>
+        if base_codec::json_get(raw, "windows").is_some() && base_codec::json_get(raw, "state").is_some() {
+          Some(credits_text(base_codec::Json::Obj(f), lang))
+        } else {
+          None
+        }
+        _ => None
+      }
+      push_opt_str(out, "creditsText", match credits_said { Some(t) => Some(t); None => j_opt_str(raw, "creditsText") })
       base_codec::json_obj(out)
     }
     _ => base_codec::json_null()

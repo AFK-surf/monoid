@@ -768,6 +768,7 @@ let zh : Map[String, String] = {
   "common.link.copied": "已复制链接",
   "common.link.copy": "复制链接",
   "common.link.open": "打开链接",
+  "common.link.openService": "打开服务",
   "common.login.confirmClaudeAction": "确认并登录",
   "common.login.confirmClaudeBody": "即将打开 Anthropic 订阅的登录授权页面。请先确认所用设备、浏览器和网络环境适合登录此账号。",
   "common.login.confirmClaudeTitle": "请确认登录环境",
