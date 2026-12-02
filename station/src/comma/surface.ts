@@ -361,6 +361,12 @@ export type CommaSurfaceOptions = {
   onOwnerActiveChange?: (changed: () => void) => () => void;
   /// This station's id (cloud.state?.station ?? null), used to scope connect-level task.index fields.
   stationId?: () => string | null;
+  /// CMFT v2 `/v1/connect` dispatch bridge; when present and in scope, advertises `cmft_v2: 1` and `session_scoped_mcp: 1`.
+  cmft?: CommaCmftBridge | null;
+};
+
+export type CommaCmftBridge = {
+  dispatch(connectId: string, serverUrl: string, workspace: string | null, params: Json): Promise<Json>;
 };
 
 export type CommaIndexes = Pick<CommaStats, "stats" | "tasks" | "start">;
@@ -396,6 +402,7 @@ export class CommaSurface extends ConnectedSurface {
   private readonly ownerActiveAt: (() => number | null) | null;
   private readonly onOwnerActiveChange: ((changed: () => void) => () => void) | null;
   private readonly stationId: (() => string | null) | null;
+  private readonly cmft: CommaCmftBridge | null;
   /// Stays the same across the sockets of one process (Comma tells a process replaced from a socket dialed again).
   private readonly instance = randomUUID();
   /// The socket now, once Comma said it is connected; and the requests to Comma waiting for their answer.
@@ -442,12 +449,20 @@ export class CommaSurface extends ConnectedSurface {
     this.ownerActiveAt = options.ownerActiveAt ?? null;
     this.onOwnerActiveChange = options.onOwnerActiveChange ?? null;
     this.stationId = options.stationId ?? null;
+    this.cmft = options.cmft ?? null;
   }
 
   // ── the connection ─────────────────────────────────────────────────────────────────────────────────────────────
 
   commaInfo(): CommaPeerInfo {
     return { ...this.peerInfo };
+  }
+
+  /// Sends a JSON-RPC notification frame (`cmft.usage`, `cmft.draft`, etc.) over the active Comma socket.
+  sendNotification(method: string, params: Json): boolean {
+    if (this.socket_ === null || !this.inScope()) return false;
+    this.send({ type: "notification", method, params });
+    return true;
   }
 
   protected async identify(): Promise<BotIdentity> {
@@ -691,8 +706,9 @@ export class CommaSurface extends ConnectedSurface {
         }
       }
     }
-    const meta = this.inScope() ? (this.workspaceMeta?.() ?? null) : null;
-    const activeAt = this.inScope() ? quantizeOwnerActiveAt(this.ownerActiveAt?.()) : null;
+    const inScope = this.inScope();
+    const meta = inScope ? (this.workspaceMeta?.() ?? null) : null;
+    const activeAt = inScope ? quantizeOwnerActiveAt(this.ownerActiveAt?.()) : null;
     this.lastWorkspaceMetaJson = JSON.stringify(meta);
     this.lastOwnerActiveAt = activeAt;
     this.lastModelsVersion = this.modelsVersion?.();
@@ -706,6 +722,7 @@ export class CommaSurface extends ConnectedSurface {
       tasks: TASKS_VERSION,
       comma_memory: 2,
       task_models: models,
+      ...(this.cmft !== null && inScope ? { cmft_v2: 1, session_scoped_mcp: 1 } : {}),
       ...(this.stats === null ? {} : { stats_index: 1, task_index: 1 }),
       ...(this.chats === null ? {} : { task_say_cas: 1, ...(this.chats.readFile ? { task_read_file: 1 } : {}) }),
       ...(this.ownerEmail === null ? {} : { stillfail_owner_email: this.ownerEmail }),
@@ -867,6 +884,16 @@ export class CommaSurface extends ConnectedSurface {
         const result = await this.chats.say(text(params, "task"), said, text(params, "key"), who, this.id, params?.close_card === true, expectedCardSeq, requesterEmail);
         if (!this.inScope()) throw new Error("the workspace changed while writing");
         return result;
+      }
+      case "cmft.dispatch": {
+        if (this.cmft === null || !this.inScope()) {
+          throw new Error("cmft.dispatch is not enabled on this station or workspace is out of scope");
+        }
+        await this.previousExited;
+        if (!this.inScope()) {
+          throw new Error("the workspace changed while dispatching");
+        }
+        return await this.cmft.dispatch(this.id, this.server, this.ofWorkspace, params);
       }
       default:
         throw new Error(`${method} is not something a still.fail station does`);

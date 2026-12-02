@@ -41,7 +41,7 @@ import { tr, stationLang } from "../ops/i18n.ts";
 import { iso, sessionPlaces } from "../read/transcript.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
-import { type ArchivedWorkspace, type Attachment, type DeferredFileRow, deferredFileId, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
+import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
 import { dir as thumbsDir } from "../drive/thumbs.ts";
 import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
@@ -87,7 +87,7 @@ import { Clones } from "./clones.ts";
 import { type Roots, roots as machineRoots } from "../read/machine.ts";
 import { carrySubagents, goesAfresh, startsAfresh, toldCleared, toldLongChat, toldResumeLost } from "./afresh.ts";
 import { serves } from "./pool.ts";
-import { archive } from "./lifecycle.ts";
+import { archive, archiveBy } from "./lifecycle.ts";
 import { settled } from "./opened.ts";
 import { type PeerDeliveryRequest, type PeerSender, sendDelivery } from "./others.ts";
 import { untitledChat } from "./titles.ts";
@@ -560,10 +560,26 @@ export class Hub {
   lastFullRelieveAt: number | null = null;
 
   private taskMemoryReader: ((key: string) => CommaMemory | null) | null = null;
+  private extraInstructionsReader: ((key: string) => string) | null = null;
 
   /// Installs the persistent Comma task-memory lookup (`comma/module.ts`), surviving socket reconnects.
   setTaskMemory(reader: ((key: string) => CommaMemory | null) | null): void {
     this.taskMemoryReader = reader;
+  }
+
+  /// Installs a per-session extra-instructions lookup (e.g. CMFT v2 `system_instructions`).
+  setExtraInstructions(reader: ((key: string) => string) | null): void {
+    this.extraInstructionsReader = reader;
+  }
+
+  /// Signals a live actor that its session configuration or instructions changed (`restart`: reopen process cleanly).
+  notifySessionChanged(key: string, restart = true): Promise<void> {
+    return this.actors.get(key)?.changed(restart) ?? Promise.resolve();
+  }
+
+  /// Unarchives a session through `lifecycle.archiveBy` so in-flight cold-storage packs cancel and files restore.
+  unarchiveSession(key: string, by: string = AUTO): void {
+    archiveBy(this, key, false, by);
   }
 
   /// Comma-managed memory for session `key` (`task.invite` `start.memory`), or null when the station owns memory.
@@ -3360,6 +3376,7 @@ export class Hub {
       ...(this.options.toolsHeard ? { toolsHeard: this.options.toolsHeard } : {}),
       reposDir: () => this.reposDir(),
       siteInstructions: () => this.options.siteInstructions ?? "",
+      extraInstructions: (key) => this.extraInstructionsReader?.(key) ?? "",
       moveOn: () => this.options.moveOn?.() ?? true,
       projectsOn: () => this.projectsOn(),
       homeWorkspace: () => this.homeWorkspace(),
