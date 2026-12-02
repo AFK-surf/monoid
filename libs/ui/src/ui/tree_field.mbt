@@ -61,7 +61,7 @@ priv struct TreeField {
 ///|
 /// The fields of the window's tree, by the node each is.
 // kept across runs: put back as a run begins (view_forget); each let go with its node (tree_field_gone)
-let tree_fields : Map[@view.NodeId, TreeField] = Map([])
+let tree_fields : ByNode[TreeField] = ByNode::new()
 
 ///|
 /// The fields of the window's tree whose focus was asked while their part of the tree was not in use
@@ -609,12 +609,13 @@ fn tree_field_pressing(id : @view.NodeId) -> @view.NodeId {
   if tree_fields.contains(id) {
     return id
   }
-  for fid, tf in tree_fields {
+  let mut found = id
+  tree_fields.each(fn(fid, tf) {
     if tf.pressed_node == Some(id) {
-      return fid
+      found = fid
     }
-  }
-  id
+  })
+  found
 }
 
 ///|

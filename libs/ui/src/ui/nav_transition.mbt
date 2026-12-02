@@ -79,14 +79,14 @@ pub fn[P] Nav::slide_moment(self : Nav[P], v : @view.View) -> Double {
 /// Per-page transition veils painted directly after each page's children in `view_host.mbt`:
 /// zero extra tree nodes, zero layout passes, and zero reactive bindings on push/pop/rest.
 // kept across runs: cleared by view_forget
-let nav_veils : Map[@view.NodeId, (Double, Double, Double, Double, Double) -> (Double, Double, Double, Double, Int64)?] = Map([])
+let nav_veils : ByNode[(Double, Double, Double, Double, Double) -> (Double, Double, Double, Double, Int64)?] = ByNode::new()
 
 ///|
 /// Per-page horizontal exposed-strip clip for covered `beside` pages during parallax push/pop (`under_parallax < 1.0`):
 /// zero extra tree nodes, zero layout passes, and zero reactive bindings; avoids ~50% GPU overdraw and keeps
 /// `words`/`text_runs` free of occluded underlying-page elements.
 // kept across runs: cleared by view_forget
-let nav_clips : Map[@view.NodeId, (Double, Double, Double) -> (Double, Double, Bool)?] = Map([])
+let nav_clips : ByNode[(Double, Double, Double) -> (Double, Double, Bool)?] = ByNode::new()
 
 ///|
 /// Active covered-page clips applied during the current paint pass: `(pv_id, cut_left, cut_right)` where only the

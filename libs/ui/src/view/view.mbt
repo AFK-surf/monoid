@@ -6735,8 +6735,20 @@ pub fn View::edge(self : View, e : Live[(Double, Int64)], loc~ : SourceLoc) -> V
 #callsite(autofill(loc))
 pub fn View::edge_dashed(self : View, on : Live[Bool], loc~ : SourceLoc) -> View {
   let id = self.id()
-  self.owns(fn() { dashed_edges.remove(id) }) |> ignore
-  self.bind(loc~, EdgeDashed, on, Paint, fn(on) { if on { dashed_edges[id] = true } else { dashed_edges.remove(id) } })
+  let tree = self.tree
+  self.owns(fn() {
+    dashed_edges.remove(id)
+    tree.paint_map_clear(id.at, PAINT_MAP_EDGE_DASHED)
+  }) |> ignore
+  self.bind(loc~, EdgeDashed, on, Paint, fn(on) {
+    if on {
+      dashed_edges[id] = true
+      tree.paint_map_set(id.at, PAINT_MAP_EDGE_DASHED)
+    } else {
+      dashed_edges.remove(id)
+      tree.paint_map_clear(id.at, PAINT_MAP_EDGE_DASHED)
+    }
+  })
   self
 }
 
@@ -6754,7 +6766,10 @@ pub fn dashed_edges_kept() -> Map[NodeId, Bool] {
 ///|
 /// Whether node `id`'s edge is drawn as dashes (View::edge_dashed).
 pub fn Tree::edge_dashed_of(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && dashed_edges.get(id).unwrap_or(false)
+  !dashed_edges.is_empty() &&
+  self.paint_map_has(id.at, PAINT_MAP_EDGE_DASHED) &&
+  self.alive_id(id) &&
+  dashed_edges.get(id).unwrap_or(false)
 }
 
 ///|
@@ -6765,8 +6780,20 @@ pub fn Tree::edge_dashed_of(self : Tree, id : NodeId) -> Bool {
 #callsite(autofill(loc))
 pub fn View::notch(self : View, notch : Live[(Double, Double, Double)], loc~ : SourceLoc) -> View {
   let id = self.id()
-  self.owns(fn() { notches.remove(id) }) |> ignore
-  self.bind(loc~, Notch, notch, Paint, fn(n) { if n.1 > 0.0 { notches[id] = n } else { notches.remove(id) } })
+  let tree = self.tree
+  self.owns(fn() {
+    notches.remove(id)
+    tree.paint_map_clear(id.at, PAINT_MAP_NOTCH)
+  }) |> ignore
+  self.bind(loc~, Notch, notch, Paint, fn(n) {
+    if n.1 > 0.0 {
+      notches[id] = n
+      tree.paint_map_set(id.at, PAINT_MAP_NOTCH)
+    } else {
+      notches.remove(id)
+      tree.paint_map_clear(id.at, PAINT_MAP_NOTCH)
+    }
+  })
   self
 }
 
@@ -6776,8 +6803,20 @@ pub fn View::notch(self : View, notch : Live[(Double, Double, Double)], loc~ : S
 #callsite(autofill(loc))
 pub fn View::shadow_outside(self : View, out : Live[Bool], loc~ : SourceLoc) -> View {
   let id = self.id()
-  self.owns(fn() { shadows_out.remove(id) }) |> ignore
-  self.bind(loc~, ShadowOut, out, Paint, fn(o) { if o { shadows_out[id] = true } else { shadows_out.remove(id) } })
+  let tree = self.tree
+  self.owns(fn() {
+    shadows_out.remove(id)
+    tree.paint_map_clear(id.at, PAINT_MAP_SHADOW_OUT)
+  }) |> ignore
+  self.bind(loc~, ShadowOut, out, Paint, fn(o) {
+    if o {
+      shadows_out[id] = true
+      tree.paint_map_set(id.at, PAINT_MAP_SHADOW_OUT)
+    } else {
+      shadows_out.remove(id)
+      tree.paint_map_clear(id.at, PAINT_MAP_SHADOW_OUT)
+    }
+  })
   self
 }
 
@@ -6787,11 +6826,21 @@ pub fn View::shadow_outside(self : View, out : Live[Bool], loc~ : SourceLoc) -> 
 #callsite(autofill(loc))
 pub fn View::cut_across(self : View, across : Live[(Double, Double)?], loc~ : SourceLoc) -> View {
   let id = self.id()
-  self.owns(fn() { cuts_across.remove(id) }) |> ignore
+  let tree = self.tree
+  self.owns(fn() {
+    cuts_across.remove(id)
+    tree.paint_map_clear(id.at, PAINT_MAP_CUT_ACROSS)
+  }) |> ignore
   self.bind(loc~, CutAcross, across, Paint, fn(a) {
     match a {
-      Some(a) => cuts_across[id] = a
-      None => cuts_across.remove(id)
+      Some(a) => {
+        cuts_across[id] = a
+        tree.paint_map_set(id.at, PAINT_MAP_CUT_ACROSS)
+      }
+      None => {
+        cuts_across.remove(id)
+        tree.paint_map_clear(id.at, PAINT_MAP_CUT_ACROSS)
+      }
     }
   })
   self
@@ -6805,11 +6854,21 @@ pub fn View::cut_across(self : View, across : Live[(Double, Double)?], loc~ : So
 #callsite(autofill(loc))
 pub fn View::magnifies(self : View, m : Live[(Double, Double, Double)?], loc~ : SourceLoc) -> View {
   let id = self.id()
-  self.owns(fn() { magnifiers.remove(id) }) |> ignore
+  let tree = self.tree
+  self.owns(fn() {
+    magnifiers.remove(id)
+    tree.paint_map_clear(id.at, PAINT_MAP_MAGNIFIES)
+  }) |> ignore
   self.bind(loc~, Magnifies, m, Paint, fn(m) {
     match m {
-      Some(m) => magnifiers[id] = m
-      None => magnifiers.remove(id)
+      Some(m) => {
+        magnifiers[id] = m
+        tree.paint_map_set(id.at, PAINT_MAP_MAGNIFIES)
+      }
+      None => {
+        magnifiers.remove(id)
+        tree.paint_map_clear(id.at, PAINT_MAP_MAGNIFIES)
+      }
     }
   })
   self
@@ -6855,7 +6914,7 @@ pub fn magnifiers_kept() -> Map[NodeId, (Double, Double, Double)] {
 /// Node `id`'s notch (View::notch): where its circle's middle is below its top, its radius, its fillets' (a radius of
 /// 0: none).
 pub fn Tree::notch_of(self : Tree, id : NodeId) -> (Double, Double, Double) {
-  if notches.is_empty() || !self.alive_id(id) {
+  if notches.is_empty() || !self.paint_map_has(id.at, PAINT_MAP_NOTCH) || !self.alive_id(id) {
     return (0.0, 0.0, 0.0)
   }
   notches.get(id).unwrap_or((0.0, 0.0, 0.0))
@@ -6864,13 +6923,16 @@ pub fn Tree::notch_of(self : Tree, id : NodeId) -> (Double, Double, Double) {
 ///|
 /// Whether node `id`'s shadow is cast outside its outline alone (View::shadow_outside).
 pub fn Tree::shadow_outside_of(self : Tree, id : NodeId) -> Bool {
-  !shadows_out.is_empty() && self.alive_id(id) && shadows_out.get(id).unwrap_or(false)
+  !shadows_out.is_empty() &&
+  self.paint_map_has(id.at, PAINT_MAP_SHADOW_OUT) &&
+  self.alive_id(id) &&
+  shadows_out.get(id).unwrap_or(false)
 }
 
 ///|
 /// Where across node `id` cuts what it holds (View::cut_across; None: all of it).
 pub fn Tree::cut_across_of(self : Tree, id : NodeId) -> (Double, Double)? {
-  if cuts_across.is_empty() || !self.alive_id(id) {
+  if cuts_across.is_empty() || !self.paint_map_has(id.at, PAINT_MAP_CUT_ACROSS) || !self.alive_id(id) {
     return None
   }
   cuts_across.get(id)
@@ -6879,7 +6941,7 @@ pub fn Tree::cut_across_of(self : Tree, id : NodeId) -> (Double, Double)? {
 ///|
 /// What node `id` magnifies (View::magnifies): round where in the window, how many times as large.
 pub fn Tree::magnifies_of(self : Tree, id : NodeId) -> (Double, Double, Double)? {
-  if magnifiers.is_empty() || !self.alive_id(id) {
+  if magnifiers.is_empty() || !self.paint_map_has(id.at, PAINT_MAP_MAGNIFIES) || !self.alive_id(id) {
     return None
   }
   magnifiers.get(id)
@@ -17962,6 +18024,7 @@ fn Tree::each_drawn_in_order(
   let rg = self.rows_grid
   // (what flies: a container's old copy draws what it holds fainter than itself, Tree::held_a)
   let flying = self.flights.length() > 0
+  let has_shared_moving = !self.shared_moving.is_empty()
   let nodes = self.nodes
   let order = self.order
   let order_holder = self.order_holder
@@ -18067,7 +18130,7 @@ fn Tree::each_drawn_in_order(
       lx = ux.unsafe_get(h) + lx
       ly = uy.unsafe_get(h) + ly
       // (a mark over what flies: at its own size by its nearest corner, going as the way goes: Tree::mark_on_flight)
-      if n.flight_mark {
+      if flying && n.flight_mark {
         match self.mark_on_flight(at, fn(o) { (wx[o], wy[o], ws[o]) }) {
           Some((mx, my, ms, ma)) => {
             x = mx
@@ -18101,17 +18164,21 @@ fn Tree::each_drawn_in_order(
       }
     }
     // (on a flight's way: where the flight has it in the window, nothing that holds it counted, shared.mbt)
-    match n.lift {
-      Some(l) => {
-        let (fx, fy, fa, fs) = self.lifted_place(n, l)
-        x = fx
-        y = fy
-        a = fa
-        s = fs
-        lx = fx
-        ly = fy
+    if flying {
+      match n.lift {
+        Some(l) => {
+          let (fx, fy, fa, fs) = self.lifted_place(n, l)
+          x = fx
+          y = fy
+          a = fa
+          s = fs
+          lx = fx
+          ly = fy
+        }
+        None => if has_shared_moving && n.share_stays && self.stays_hidden(n) { a = 0.0 }
       }
-      None => if n.share_stays && self.stays_hidden(n) { a = 0.0 }
+    } else if has_shared_moving && n.share_stays && self.stays_hidden(n) {
+      a = 0.0
     }
     if has_map_checks {
       let map_bits = if at < paint_bits_len { paint_bits.unsafe_get(at) } else { 0 }
@@ -18145,7 +18212,7 @@ fn Tree::each_drawn_in_order(
       Some(c) => {
         let pflags = if want_flags && at != 0 {
           let holder_at = if h >= 0 { order.unsafe_get(h) } else { -1 }
-          self.node_paint_flags_fast(at, holder_at, n, look, paint_bits, paint_bits_len)
+          self.node_paint_flags_fast(at, holder_at, n, look, paint_bits, paint_bits_len, flying)
         } else {
           0
         }

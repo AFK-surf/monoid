@@ -1555,7 +1555,16 @@ fn ride_put(
   }
   let has_dx = dx != 0.0
   let has_dy = dy != 0.0
-  if union == 0 && (!has_cut || e_valid) {
+  // Axis bitmasks over `moves` (bits 0..12): Y-axis slots = 2|8|32|128|256|512|1024 (0x7AA),
+  // X-axis slots = 1|4|16|64|256|2048|4096 (0x1955).
+  let y_mask = 0x7AA
+  let x_mask = 0x1955
+  let y_high_mask = 0x7A0
+  let x_high_mask = 0x1950
+  let no_y_extra = (union & y_mask) == 0
+  let no_x_extra = (union & x_mask) == 0
+  if (!has_cut || (e_valid && (union & 15) == 0)) &&
+    (union == 0 || (has_dy && !has_dx && no_y_extra) || (has_dx && !has_dy && no_x_extra)) {
     if !has_cut || !cut_e_any {
       if has_dx && !has_dy {
         for _ in 0..<n {
@@ -1598,70 +1607,102 @@ fn ride_put(
       }
     }
   } else if has_dy && !has_dx && !has_cut {
-    for i in 0..<n {
-      s.unsafe_set(b + 1, s.unsafe_get(b + 1) + dy)
-      let m = moves.unsafe_get(i0 + i)
-      if m != 0 {
-        if (m & 2) != 0 {
-          s.unsafe_set(b + 17, s.unsafe_get(b + 17) + dy)
-        }
-        if (m & 8) != 0 {
-          s.unsafe_set(b + 19, s.unsafe_get(b + 19) + dy)
-        }
-        if m >= 16 {
-          if (m & 32) != 0 {
-            s.unsafe_set(b + 41, s.unsafe_get(b + 41) + dy)
+    if (union & y_high_mask) == 0 {
+      for i in 0..<n {
+        s.unsafe_set(b + 1, s.unsafe_get(b + 1) + dy)
+        let m = moves.unsafe_get(i0 + i)
+        if (m & 10) != 0 {
+          if (m & 2) != 0 {
+            s.unsafe_set(b + 17, s.unsafe_get(b + 17) + dy)
           }
-          if (m & 128) != 0 {
-            s.unsafe_set(b + 43, s.unsafe_get(b + 43) + dy)
-          }
-          if m >= 256 {
-            if (m & 256) != 0 {
-              s.unsafe_set(b + 34, s.unsafe_get(b + 34) + dy)
-            }
-            if (m & 512) != 0 {
-              s.unsafe_set(b + 52, s.unsafe_get(b + 52) + dy)
-            }
-            if (m & 1024) != 0 {
-              s.unsafe_set(b + 54, s.unsafe_get(b + 54) + dy)
-            }
+          if (m & 8) != 0 {
+            s.unsafe_set(b + 19, s.unsafe_get(b + 19) + dy)
           }
         }
+        b = b + inst_size
       }
-      b = b + inst_size
+    } else {
+      for i in 0..<n {
+        s.unsafe_set(b + 1, s.unsafe_get(b + 1) + dy)
+        let m = moves.unsafe_get(i0 + i)
+        if (m & y_mask) != 0 {
+          if (m & 2) != 0 {
+            s.unsafe_set(b + 17, s.unsafe_get(b + 17) + dy)
+          }
+          if (m & 8) != 0 {
+            s.unsafe_set(b + 19, s.unsafe_get(b + 19) + dy)
+          }
+          if m >= 16 {
+            if (m & 32) != 0 {
+              s.unsafe_set(b + 41, s.unsafe_get(b + 41) + dy)
+            }
+            if (m & 128) != 0 {
+              s.unsafe_set(b + 43, s.unsafe_get(b + 43) + dy)
+            }
+            if m >= 256 {
+              if (m & 256) != 0 {
+                s.unsafe_set(b + 34, s.unsafe_get(b + 34) + dy)
+              }
+              if (m & 512) != 0 {
+                s.unsafe_set(b + 52, s.unsafe_get(b + 52) + dy)
+              }
+              if (m & 1024) != 0 {
+                s.unsafe_set(b + 54, s.unsafe_get(b + 54) + dy)
+              }
+            }
+          }
+        }
+        b = b + inst_size
+      }
     }
   } else if has_dx && !has_dy && !has_cut {
-    for i in 0..<n {
-      s.unsafe_set(b, s.unsafe_get(b) + dx)
-      let m = moves.unsafe_get(i0 + i)
-      if m != 0 {
-        if (m & 1) != 0 {
-          s.unsafe_set(b + 16, s.unsafe_get(b + 16) + dx)
-        }
-        if (m & 4) != 0 {
-          s.unsafe_set(b + 18, s.unsafe_get(b + 18) + dx)
-        }
-        if m >= 16 {
-          if (m & 16) != 0 {
-            s.unsafe_set(b + 40, s.unsafe_get(b + 40) + dx)
+    if (union & x_high_mask) == 0 {
+      for i in 0..<n {
+        s.unsafe_set(b, s.unsafe_get(b) + dx)
+        let m = moves.unsafe_get(i0 + i)
+        if (m & 5) != 0 {
+          if (m & 1) != 0 {
+            s.unsafe_set(b + 16, s.unsafe_get(b + 16) + dx)
           }
-          if (m & 64) != 0 {
-            s.unsafe_set(b + 42, s.unsafe_get(b + 42) + dx)
-          }
-          if m >= 256 {
-            if (m & 256) != 0 {
-              s.unsafe_set(b + 33, s.unsafe_get(b + 33) + dx)
-            }
-            if (m & 2048) != 0 {
-              s.unsafe_set(b + 56, s.unsafe_get(b + 56) + dx)
-            }
-            if (m & 4096) != 0 {
-              s.unsafe_set(b + 58, s.unsafe_get(b + 58) + dx)
-            }
+          if (m & 4) != 0 {
+            s.unsafe_set(b + 18, s.unsafe_get(b + 18) + dx)
           }
         }
+        b = b + inst_size
       }
-      b = b + inst_size
+    } else {
+      for i in 0..<n {
+        s.unsafe_set(b, s.unsafe_get(b) + dx)
+        let m = moves.unsafe_get(i0 + i)
+        if (m & x_mask) != 0 {
+          if (m & 1) != 0 {
+            s.unsafe_set(b + 16, s.unsafe_get(b + 16) + dx)
+          }
+          if (m & 4) != 0 {
+            s.unsafe_set(b + 18, s.unsafe_get(b + 18) + dx)
+          }
+          if m >= 16 {
+            if (m & 16) != 0 {
+              s.unsafe_set(b + 40, s.unsafe_get(b + 40) + dx)
+            }
+            if (m & 64) != 0 {
+              s.unsafe_set(b + 42, s.unsafe_get(b + 42) + dx)
+            }
+            if m >= 256 {
+              if (m & 256) != 0 {
+                s.unsafe_set(b + 33, s.unsafe_get(b + 33) + dx)
+              }
+              if (m & 2048) != 0 {
+                s.unsafe_set(b + 56, s.unsafe_get(b + 56) + dx)
+              }
+              if (m & 4096) != 0 {
+                s.unsafe_set(b + 58, s.unsafe_get(b + 58) + dx)
+              }
+            }
+          }
+        }
+        b = b + inst_size
+      }
     }
   } else if e_valid && has_dy && !has_dx {
     for i in 0..<n {
@@ -1761,7 +1802,80 @@ fn ride_put(
       }
       b = b + inst_size
     }
+  } else if has_dy && !has_dx {
+    let has_outer = k.has_outer_clip
+    for i in 0..<n {
+      s.unsafe_set(b + 1, s.unsafe_get(b + 1) + dy)
+      if !no_y_extra {
+        let m = moves.unsafe_get(i0 + i)
+        if (m & y_mask) != 0 {
+          if (m & 2) != 0 { s.unsafe_set(b + 17, s.unsafe_get(b + 17) + dy) }
+          if (m & 8) != 0 { s.unsafe_set(b + 19, s.unsafe_get(b + 19) + dy) }
+          if m >= 16 {
+            if (m & 32) != 0 { s.unsafe_set(b + 41, s.unsafe_get(b + 41) + dy) }
+            if (m & 128) != 0 { s.unsafe_set(b + 43, s.unsafe_get(b + 43) + dy) }
+            if m >= 256 {
+              if (m & 256) != 0 { s.unsafe_set(b + 34, s.unsafe_get(b + 34) + dy) }
+              if (m & 512) != 0 { s.unsafe_set(b + 52, s.unsafe_get(b + 52) + dy) }
+              if (m & 1024) != 0 { s.unsafe_set(b + 54, s.unsafe_get(b + 54) + dy) }
+            }
+          }
+        }
+      }
+      if fast_cut {
+        if !(s.unsafe_get(b + 16) >= h0) { s.unsafe_set(b + 16, h0) }
+        if !(s.unsafe_get(b + 17) >= h1) { s.unsafe_set(b + 17, h1) }
+        if !(s.unsafe_get(b + 18) <= h2) { s.unsafe_set(b + 18, h2) }
+        if !(s.unsafe_get(b + 19) <= h3) { s.unsafe_set(b + 19, h3) }
+      } else if has_cut {
+        if has_outer ||
+          !(s.unsafe_get(b + 16) >= h0 &&
+          s.unsafe_get(b + 17) >= h1 &&
+          s.unsafe_get(b + 18) <= h2 &&
+          s.unsafe_get(b + 19) <= h3) {
+          inst_cut_to_unchecked(s, b, h0, h1, h2, h3)
+        }
+      }
+      b = b + inst_size
+    }
+  } else if has_dx && !has_dy {
+    let has_outer = k.has_outer_clip
+    for i in 0..<n {
+      s.unsafe_set(b, s.unsafe_get(b) + dx)
+      if !no_x_extra {
+        let m = moves.unsafe_get(i0 + i)
+        if (m & x_mask) != 0 {
+          if (m & 1) != 0 { s.unsafe_set(b + 16, s.unsafe_get(b + 16) + dx) }
+          if (m & 4) != 0 { s.unsafe_set(b + 18, s.unsafe_get(b + 18) + dx) }
+          if m >= 16 {
+            if (m & 16) != 0 { s.unsafe_set(b + 40, s.unsafe_get(b + 40) + dx) }
+            if (m & 64) != 0 { s.unsafe_set(b + 42, s.unsafe_get(b + 42) + dx) }
+            if m >= 256 {
+              if (m & 256) != 0 { s.unsafe_set(b + 33, s.unsafe_get(b + 33) + dx) }
+              if (m & 2048) != 0 { s.unsafe_set(b + 56, s.unsafe_get(b + 56) + dx) }
+              if (m & 4096) != 0 { s.unsafe_set(b + 58, s.unsafe_get(b + 58) + dx) }
+            }
+          }
+        }
+      }
+      if fast_cut {
+        if !(s.unsafe_get(b + 16) >= h0) { s.unsafe_set(b + 16, h0) }
+        if !(s.unsafe_get(b + 17) >= h1) { s.unsafe_set(b + 17, h1) }
+        if !(s.unsafe_get(b + 18) <= h2) { s.unsafe_set(b + 18, h2) }
+        if !(s.unsafe_get(b + 19) <= h3) { s.unsafe_set(b + 19, h3) }
+      } else if has_cut {
+        if has_outer ||
+          !(s.unsafe_get(b + 16) >= h0 &&
+          s.unsafe_get(b + 17) >= h1 &&
+          s.unsafe_get(b + 18) <= h2 &&
+          s.unsafe_get(b + 19) <= h3) {
+          inst_cut_to_unchecked(s, b, h0, h1, h2, h3)
+        }
+      }
+      b = b + inst_size
+    }
   } else {
+    let has_outer = k.has_outer_clip
     for i in 0..<n {
       if has_shift {
         s.unsafe_set(b, s.unsafe_get(b) + dx)
@@ -1800,7 +1914,7 @@ fn ride_put(
       } else if has_cut {
         // Fast-path skip when no outer clip exists and the instance's own clip already lies strictly within (h0..h3).
         // Written as negated `>=`/`<=` so NaN falls through to `inst_cut_to_unchecked` identically.
-        if k.has_outer_clip ||
+        if has_outer ||
           !(s.unsafe_get(b + 16) >= h0 &&
           s.unsafe_get(b + 17) >= h1 &&
           s.unsafe_get(b + 18) <= h2 &&
