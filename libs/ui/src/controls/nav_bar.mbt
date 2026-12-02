@@ -1,16 +1,9 @@
-// A page's compact bar, the one every pushed page of the phone has (Android Parts.kt NavBar, web mobile/parts.css.ts
-// mNavbar): back with where it goes, in the accent, at its start; a centred title (and a line under it, `sub`); what
-// it does at its end. The back word, the title's first line and what is at the end share one 32 line at the bar's top,
-// each in its middle; a title's second line hangs below it, the bar taller by it. (NavBar sets the title's line 30, 1
-// higher, to stand on the back word's baseline, with 2 under it: on the Mac's text its letters then stood 1 over the
-// back word's. Here the title's line is the 32 and nothing under it: the line under the title and the bar's height
-// are NavBar's.) The title is in the middle of the bar inside its padding (16 at either end) and keeps 84 clear
-// at either side.
-
-///|
-/// Back's word in a link's ink, its chevron the accent (490 C.accent).
-// kept across runs: a value (no field of it changes)
-let nav_back_words : @ui.TextStyle = @ui.text_style(size=Title, leading=Font, color=Link, wrap=false)
+// A page's compact bar, the one pushed phone pages (`files_narrow`, `history_node`, `files_page_node`, `service_node`,
+// `opened_head_node`, `narrow_shell` new chat) share: a 40pt circular adaptive liquid glass back button
+// (`nav_back_circle_node`, matching `narrow_page_node` and `chat_bar_node`) at its start; a centred title (and a line
+// under it, `sub`); adaptive liquid glass trailing actions at its end. All three share the same 40pt line at the bar's
+// top, with the same `12pt` side inset and `4pt` top pad as `narrow_page_node` so pushed pages never jump horizontally
+// or vertically across transitions.
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -84,13 +77,14 @@ pub fn nav_bar_node(
         e.over(Is(true)).row(Is(true)).height(Is(Some(nav_line_h))).lines_up(Is(Some(Middle))) |> ignore
         // (back only where there is somewhere to go: a page with nowhere back, a pane's beside a list, has none, as
         // page_node's Back; a chevron saying nothing would be a press with no name and no way)
-        e.show(fn() { back() != "" }, at_once=true, fn(k) { nav_back_pill_node(k, back, on_back, most?=back_most) })
+        ignore(back_most)
+        e.show(fn() { back() != "" }, at_once=true, fn(k) { nav_back_circle_node(k, back, on_back) })
         e.box(fn(gap) { gap.grow(Is(1.0)) |> ignore }) |> ignore
         match trailing {
           Some(f) => {
             let draw = fn(t : @view.View) {
               if trailing_pill {
-                bar_pill_group_node(t, f, height=nav_line_h, pad=trailing_pad, gap=2.0) |> ignore
+                bar_pill_group_node(t, f, height=nav_line_h, pad=trailing_pad, gap=2.0, adaptive=true) |> ignore
               } else {
                 t.row(Is(true)).height(Is(Some(nav_line_h))).lines_up(Is(Some(Middle))) |> ignore
                 f(t)
@@ -112,19 +106,20 @@ pub fn nav_bar_node(
 }
 
 ///|
-/// nav_bar_box's room (16 at either end, 2 over, 6 under; 48pt total matching the legacy 6+32+10 bar), the title's
-/// clear of either side (nav_title_clear) and the line back, the title and what is at the end share (40pt matching
-/// liquid glass back/trailing capsules).
-let nav_bar_x : Double = 16.0
+/// nav_bar_node's room (12 at either end, 4 over, 6 under: matching `narrow_page_node` and `chat_bar_node`'s 40pt
+/// circular back bar so pushed narrow pages align pixel-for-pixel across transitions), the title's clear of either
+/// side (nav_title_x) and the line back, the title and what is at the end share (40pt matching liquid glass
+/// back/trailing capsules).
+let nav_bar_x : Double = pg_back_pill_x
 
 ///|
-let nav_bar_top : Double = 2.0
+let nav_bar_top : Double = pg_back_top
 
 ///|
-let nav_bar_foot : Double = 6.0
+let nav_bar_foot : Double = pg_back_foot
 
 ///|
 let nav_title_x : Double = 84.0
 
 ///|
-let nav_line_h : Double = 40.0
+let nav_line_h : Double = pg_back_pill_h

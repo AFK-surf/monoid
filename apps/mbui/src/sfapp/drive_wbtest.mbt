@@ -62,8 +62,8 @@ test "文件: favorites and each station with a drive, with an offline station s
   for words in ["文件", "个人收藏", "Station", "Willow", "离线", "文档", "照片"] {
     assert_true(t.find(words) is Some(_), msg=words)
   }
-  // back says the page under it
-  assert_true(t.find("对话") is Some(_))
+  // back says the page under it (icon-only circular back button preserves accessible Link label)
+  assert_true(t.query(Link, label="对话") is Some(_))
   t.assert_idle()
 }
 

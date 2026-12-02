@@ -88,7 +88,7 @@ test "a phone's new chat: 取消 closes it through the shell, back to the chats"
   @sfbase.open_page(NewChat)
   t.run_for(@ui.move_most_ms)
   assert_true(app.nav.top() == NewChat)
-  t.tap_text("取消")
+  t.click(Link, label="取消")
   t.run_for(@ui.move_most_ms)
   assert_true(app.nav.top() is Chat(_))
   assert_eq(app.nav.depth(), 2)

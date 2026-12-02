@@ -915,9 +915,6 @@ let pg_back_pill_x : Double = 12.0
 let pg_back_pill_h : Double = 40.0
 
 ///|
-let pg_back_pill_y : Double = 4.0
-
-///|
 let pg_back_top : Double = 4.0
 
 ///|
@@ -989,8 +986,8 @@ let pg_lead_foot : Double = 10.0
 
 ///|
 /// Floating 40pt circular liquid glass back button for pushed narrow sub-pages (`narrow_page_node`,
-/// `skeleton_page_head`), matching iOS 26/27 single-row floating bars while keeping `Link` semantics and the back
-/// target's accessible label.
+/// `skeleton_page_head`, `nav_bar_node`), matching iOS 26/27 single-row floating bars while keeping `Link` semantics
+/// and the back target's accessible label.
 #callsite(autofill(loc))
 fn nav_back_circle_node(
   parent : @view.View,
@@ -1023,66 +1020,6 @@ fn nav_back_circle_node(
       icon_node(b, "chevron-left", nav_back_icon, By(fn() { theme().p.text }), weighed=true) |> ignore
     })
     |> ignore
-  })
-  |> ignore
-}
-
-///|
-/// Floating single-layer liquid glass back capsule for `nav_bar_node`: 40pt min-height pill with chevron-left and back
-/// label.
-#callsite(autofill(loc))
-fn nav_back_pill_node(
-  parent : @view.View,
-  label : () -> String,
-  back : () -> Unit,
-  most? : () -> Double,
-  loc~ : SourceLoc,
-) -> Unit {
-  parent.box(made_for=loc, fn(b) {
-    b
-    .row(Is(true))
-    .fits(Is(true))
-    .min_width(Is(Some(pg_back_pill_h)))
-    .padding(Is((9.0, pg_back_pill_y, 9.0, pg_back_pill_y)))
-    .gap(Is(0.0))
-    .lines_up(Is(Some(Middle)))
-    .lies_along(Is(Middle))
-    |> ignore
-    glass_capsule_node(b, min_height=Some(pg_back_pill_h), radius=Some(pg_back_pill_h / 2.0), sharing=true, interactive=true) |> ignore
-    hover_ground_node(
-      b,
-      color=fn() {
-        if b.pressed() {
-          if b.glass_solid() {
-            bar_pill_press_ink(solid=true)
-          } else {
-            0xFFFFFF2EL
-          }
-        } else {
-          @ui.tree_theme().color(Hover)
-        }
-      },
-    )
-    pressed_node(b, back, Is(pg_back_pill_h / 2.0), Link, label)
-    icon_node(b, "chevron-left", nav_back_icon, By(fn() { theme().p.accent_text })) |> ignore
-    match most {
-      Some(m) =>
-        b.box(fn(r) {
-          r.row(Is(true)).fits(Is(true)).min_width(Is(Some(0.0))).max_width(By(fn() { Some(m()) })) |> ignore
-          r.box(fn(w) {
-            w.drops(Is(1)).padding(Is((2.0, 0.0, 5.0, 0.0))) |> ignore
-            styled_words(w, label, fn() { nav_back_words }) |> ignore
-          })
-          |> ignore
-        })
-        |> ignore
-      None =>
-        b.box(fn(w) {
-          w.drops(Is(1)).padding(Is((2.0, 0.0, 5.0, 0.0))) |> ignore
-          styled_words(w, label, fn() { nav_back_words }) |> ignore
-        })
-        |> ignore
-    }
   })
   |> ignore
 }

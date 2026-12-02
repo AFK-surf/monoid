@@ -21,4 +21,10 @@ test "nav bar node: back where it says where to; with nowhere back, no back at a
   @ui.view_tree().unwrap().event(t.time(), fn() { back.set("文件") })
   t.run_for(@ui.move_most_ms)
   assert_true(t.query(Link, label="文件") is Some(_))
+  // (icon-only 40x40 circular back button matching narrow_page_node and chat_bar_node: no visible back text)
+  let rect = t.get(Link, label="文件").rect
+  assert_true((rect.0 - pg_back_pill_x).abs() < 0.5, msg="back x=\{rect.0}")
+  assert_true((rect.1 - pg_back_top).abs() < 0.5, msg="back y=\{rect.1}")
+  assert_true((rect.2 - pg_back_pill_h).abs() < 0.5 && (rect.3 - pg_back_pill_h).abs() < 0.5, msg="back circle=\{Repr(rect)}")
+  assert_true(t.find("文件") is None, msg="no visible text inside circular back button")
 }
