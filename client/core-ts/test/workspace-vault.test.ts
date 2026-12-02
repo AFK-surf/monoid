@@ -10,6 +10,9 @@ import { CoreError } from "../src/error.ts";
 import { type Entry, Signer, entryHash, next } from "../src/lock.ts";
 import { PERSONAL_KEY, crypto as personCrypto } from "../src/personal-lock.ts";
 import type { HttpRequest } from "../src/host.ts";
+import type { StationAddr } from "../src/station/addr.ts";
+import { HostWire, type RequestHead, type StationWire } from "../src/station/wire.ts";
+import type { FakeHost } from "../src/testing.ts";
 import { hex, utf8 } from "../src/util.ts";
 import {
   type BoxCert, type Item, type Request, type Vault, TAG, boxPublic, decrypt, itemContext, keyContext, openSeal,
@@ -72,6 +75,7 @@ function sharedStation(opts: {
   roles: Record<string, string>;
   chains?: Record<string, Entry[]>;
   conflicts?: Record<string, Entry[][]>;
+  rawConflicts?: unknown;
   superseded?: Record<string, Entry[][]>;
   omitConflicts?: boolean;
   lockEntries?: Entry[];
@@ -85,10 +89,12 @@ function sharedStation(opts: {
   const plain = new Map<string, any>();
   const saves: unknown[] = [];
   let putVaultsCount = 0;
+  let offline = false;
 
   const replyFor = (viewerSub: string) => (req: HttpRequest): unknown => {
     const path = req.url.replace("https://stillfail.test/admin/api", "");
     if (!path.startsWith("/vault/")) return undefined;
+    if (offline) return status(503, { error: "station offline", code: "vault_handover" });
     const body = req.body && req.body.length > 0 ? JSON.parse(new TextDecoder().decode(req.body)) : null;
     const [route, query] = path.split("?");
     const k = `${req.method} ${route}`;
@@ -153,7 +159,7 @@ function sharedStation(opts: {
                 boxes: [...boxes.values()],
                 chains: { ...(opts.chains ?? {}) },
                 roles: { ...opts.roles },
-                conflicts: { ...(opts.conflicts ?? {}) },
+                conflicts: opts.rawConflicts !== undefined ? opts.rawConflicts : { ...(opts.conflicts ?? {}) },
                 ...(opts.superseded && Object.keys(opts.superseded).length > 0 ? { superseded: { ...opts.superseded } } : {}),
               };
       case "PUT /vault/boxes":
@@ -175,6 +181,7 @@ function sharedStation(opts: {
   return {
     ws, vaults, items, boxes, requests, plain, saves, replyFor,
     opts,
+    setOffline: (v: boolean) => { offline = v; },
     get putVaultsCount() { return putVaultsCount; },
   };
 }
@@ -193,11 +200,14 @@ async function makeMemberDevice(opts: {
   safeMode: boolean;
   lockEntries?: Entry[];
   personalChain?: Entry[];
+  wire?: (host: FakeHost) => StationWire;
+  beforeBoot?: (host: FakeHost) => void;
 }) {
   const signer = edKey(opts.signerSeed);
   const myRole = opts.wsMembers.find((m) => m.sub === opts.sub)?.role ?? "member";
-  const s = await started(undefined, 0, undefined, (x) => {
+  const s = await started(undefined, 0, opts.wire, (x) => {
     x.host.appKeys = true;
+    opts.beforeBoot?.(x.host);
     x.host.store(STORAGE_KEY, [account(opts.sub, opts.email, "", "tok", "r0", Math.floor(x.host.nowMs() / 1000) + 3600)]);
     x.host.secure.set("lock-signer", { value: opts.signerSeed, user: false });
     if (opts.personalSeed) {
@@ -958,44 +968,41 @@ test("Round 4 E2E: member conflict warning + supersedes resolution, setMembers l
     carolLeg.core.close();
   }
 
-  // 3. P1 #2: Mid-write TOCTOU abort AND wire-guard abort before bytes hit the wire!
+  // 3. P1 #2: Mid-connect TOCTOU abort through real HostWire.request (no mocking of requests.call or manual guard() call)!
   const stToc = sharedStation({
     safeMode: false,
     roles: { alice: "owner", bob: "member" },
     chains: { alice: aliceChain, bob: bobChainA },
   });
-  const aliceToc = await makeMemberDevice({ sub: "alice", email: "alice@x.com", devId: aliceDev, signerSeed: aliceSeed, personalSeed: alicePSeed, st: stToc, wsMembers, safeMode: false, personalChain: aliceChain });
+  let onPutVault: (() => Promise<void>) | null = null;
+  const delayedWire = (host: FakeHost): StationWire => {
+    const real = new HostWire(host);
+    return {
+      request: (station, head, body, wrote, guard) => {
+        if (head.method === "PUT" && head.path.includes("/vault/vaults") && onPutVault !== null) {
+          const hook = onPutVault;
+          onPutVault = null;
+          return Effect.flatMap(Effect.promise(hook), () => real.request(station, head, body, wrote, guard));
+        }
+        return real.request(station, head, body, wrote, guard);
+      },
+    };
+  };
+  const aliceToc = await makeMemberDevice({ sub: "alice", email: "alice@x.com", devId: aliceDev, signerSeed: aliceSeed, personalSeed: alicePSeed, st: stToc, wsMembers, safeMode: false, personalChain: aliceChain, wire: delayedWire });
   const bobToc = await makeMemberDevice({ sub: "bob", email: "bob@x.com", devId: bobDevA, signerSeed: bobASeed, personalSeed: bobAPSeed, st: stToc, wsMembers, safeMode: false, personalChain: bobChainA });
   try {
     await aliceToc.ask("vault.setup", {});
     await bobToc.ask("vault.setup", {});
     await aliceToc.sync();
     const tocVault = await aliceToc.ask("vault.create", { name: "TocTeam", scope: "workspace", members: ["alice"] });
-    // Intercept requests.call to verify wire-level `guard()` is passed and flips to `false` if conflict arrives after #assertVaultKeysFresh!
-    const origCall = aliceToc.core.inner.stations.requests.call.bind(aliceToc.core.inner.stations.requests);
-    let sawWireGuardAbort = false;
-    aliceToc.core.inner.stations.requests.call = ((addr: any, method: string, path: string, body: unknown, opts?: any) => {
-      if (method === "PUT" && path.startsWith("/vault/vaults") && typeof opts?.guard === "function") {
-        // Simulate a conflict arriving between `#assertVaultKeysFresh` and link send: wire guard MUST flip to false!
-        assert.equal(opts.guard(), true, "wire guard starts valid before conflict arrives");
-        stToc.opts.chains = { alice: aliceChain };
-        stToc.opts.conflicts = { bob: [bobChainA, bobChainB] };
-        return Effect.flatMap(
-          Effect.promise(() => aliceToc.sync()),
-          () => {
-            if (!opts.guard()) {
-              sawWireGuardAbort = true;
-              return Effect.fail(new CoreError("auth_stale", "wire guard aborted"));
-            }
-            return origCall(addr, method, path, body, opts);
-          },
-        );
-      }
-      return origCall(addr, method, path, body, opts);
-    }) as typeof origCall;
+    // Simulate conflict arriving while PUT /vault/vaults is connecting: real HostWire.request invokes guard() and aborts!
+    onPutVault = async () => {
+      stToc.opts.chains = { alice: aliceChain };
+      stToc.opts.conflicts = { bob: [bobChainA, bobChainB] };
+      await aliceToc.sync();
+    };
     const putsBefore = stToc.putVaultsCount;
     const tocErr = await aliceToc.askErr("vault.addMember", { vault: tocVault.id, sub: "bob" });
-    assert.equal(sawWireGuardAbort, true, "wire-level guard must abort PUT /vault/vaults when conflict arrives mid-connect");
     assert.equal(tocErr.code, "vault_member_conflict", "wire-guard abort surfaces vault_member_conflict");
     assert.equal(stToc.putVaultsCount, putsBefore, "aborted wire-guard addMember must NEVER send PUT /vault/vaults");
   } finally {
@@ -1020,5 +1027,218 @@ test("Round 4 E2E: member conflict warning + supersedes resolution, setMembers l
     assert.equal(bobView.canSign, false, "sorted-sub first-wins assigns duplicate device ID to 'alice' consistently across Node, Pion, and Core");
   } finally {
     bobDup.core.close();
+  }
+});
+
+test("Round 5 E2E: spread v1-receipt/v2-stale-key guard, #putVault safe-mode-toggle & box-rotation guards, malformed conflicts[sub], and obsolete memberAcceptedRoots sanitization", async () => {
+  const aliceSeed = fill(141), alicePSeed = fill(151);
+  const bobASeed = fill(142), bobAPSeed = fill(152);
+  const bobBSeed = fill(143), bobBPSeed = fill(153);
+  const aliceDev = "a4".repeat(32), bobDevA = "b4".repeat(32), bobDevB = "b5".repeat(32);
+  const aliceKey = edKey(aliceSeed), bobKeyA = edKey(bobASeed), bobKeyB = edKey(bobBSeed);
+  const wsMembers = [
+    { sub: "alice", email: "alice@x.com", name: "Alice", role: "owner" },
+    { sub: "bob", email: "bob@x.com", name: "Bob", role: "member" },
+  ];
+  const aliceChain = makePersonalChain("alice", aliceDev, alicePSeed, aliceKey.id);
+  const bobChainA = makePersonalChain("bob", bobDevA, bobAPSeed, bobKeyA.id);
+  const bobChainB = makePersonalChain("bob", bobDevB, bobBPSeed, bobKeyB.id);
+  const rootBobA = entryHash(bobChainA[0]!);
+
+  // 1. P1 #2: `spread` copy guard MUST check exact (seq, sig) confirmation — a v1 receipt MUST NOT exempt an
+  //    unpublished offline v2 wrapping a key for Bob when Bob later becomes conflicted OR rotates his BoxCert!
+  const stSpread = sharedStation({
+    safeMode: false,
+    roles: { alice: "owner", bob: "member" },
+    chains: { alice: aliceChain, bob: bobChainA },
+  });
+  const aliceSp = await makeMemberDevice({ sub: "alice", email: "alice@x.com", devId: aliceDev, signerSeed: aliceSeed, personalSeed: alicePSeed, st: stSpread, wsMembers, safeMode: false, personalChain: aliceChain });
+  const bobSp = await makeMemberDevice({ sub: "bob", email: "bob@x.com", devId: bobDevA, signerSeed: bobASeed, personalSeed: bobAPSeed, st: stSpread, wsMembers, safeMode: false, personalChain: bobChainA });
+  try {
+    await aliceSp.ask("vault.setup", {});
+    await bobSp.ask("vault.setup", {});
+    await aliceSp.sync();
+    // Create v1 (seq 0) with only Alice — confirmed on stSpread (`on[id][st] = { seq: 0, sig: v1.sig.sig }`).
+    const v1 = await aliceSp.ask("vault.create", { name: "SpreadTeam", scope: "workspace", members: ["alice"] });
+    assert.equal(stSpread.vaults.get(v1.id)!.seq, 0);
+
+    // Take station offline and save a locally signed offline v2 (seq 1) that adds Bob and wraps a key for bobDevA
+    // (simulating an offline edit while `on[id][st]` still records v1's confirmed receipt).
+    stSpread.setOffline(true);
+    const heldRaw = structuredClone(aliceSp.core.inner.data.record("vault", "ws") as Record<string, any>);
+    const v1Stored = heldRaw.vaults[v1.id] as Vault;
+    const bobCert1 = stSpread.boxes.get(bobDevA)!;
+    const aliceOwnKey = v1Stored.keys.find((k) => k.cert.device === aliceDev)!;
+    const v2Unsigned: Omit<Vault, "sig"> = {
+      ...v1Stored,
+      seq: 1,
+      at: v1Stored.at + 10,
+      members: ["alice", "bob"],
+      keys: [
+        aliceOwnKey,
+        {
+          cert: bobCert1,
+          wrapped: sealWith(bobCert1.box, fill(99), keyContext("ws", v1.id, v1Stored.epoch), fill(100)),
+        },
+      ],
+    };
+    const v2Signed = sign(v2Unsigned, TAG.vault, aliceKey);
+    heldRaw.vaults[v1.id] = v2Signed;
+    aliceSp.core.inner.data.put("vault", "ws", heldRaw);
+
+    // 1a. Before reconnect, Bob becomes conflicted -> station comes online, sync triggers spread() -> MUST abort v2!
+    stSpread.opts.chains = { alice: aliceChain };
+    stSpread.opts.conflicts = { bob: [bobChainA, bobChainB] };
+    stSpread.setOffline(false);
+    await aliceSp.sync();
+    assert.equal(stSpread.vaults.get(v1.id)!.seq, 0, "spread must NOT push unpublished v2 when Bob is conflicted even though v1 was confirmed");
+
+    // 1b. Now Bob's conflict clears, BUT Bob rotates his BoxCert to a newer box2 before spread retries -> MUST STILL abort v2!
+    stSpread.opts.chains = { alice: aliceChain, bob: bobChainA };
+    stSpread.opts.conflicts = {};
+    const bobCert2: BoxCert = sign(
+      { v: 1 as const, ws: "ws", device: bobDevA, box: boxPublic(fill(199)), at: bobCert1.at + 500 },
+      TAG.box,
+      bobKeyA,
+    );
+    stSpread.boxes.set(bobDevA, bobCert2);
+    // Clear conflict state via a fresh held state still holding v2 targeting bobCert1 while box2 arrives:
+    const held2 = structuredClone(aliceSp.core.inner.data.record("vault", "ws") as Record<string, any>);
+    delete held2.memberConflicts;
+    delete held2.memberConflictsByStation;
+    delete held2.memberRoots;
+    aliceSp.core.inner.data.put("vault", "ws", held2);
+    await aliceSp.sync();
+    assert.equal(stSpread.vaults.get(v1.id)!.seq, 0, "spread must NOT push unpublished v2 whose recipient BoxCert was superseded by newer box2");
+  } finally {
+    aliceSp.core.close();
+    bobSp.core.close();
+  }
+
+  // 2. P1 #2: `#putVault` direct-PUT guard aborts on (a) recipient BoxCert box rotation mid-connect, and
+  //    (b) workspace safe-mode / lock genesis toggle mid-connect!
+  const stGuard = sharedStation({
+    safeMode: false,
+    roles: { alice: "owner", bob: "member" },
+    chains: { alice: aliceChain, bob: bobChainA },
+  });
+  let onGuardPut: (() => Promise<void>) | null = null;
+  const guardWire = (host: FakeHost): StationWire => {
+    const real = new HostWire(host);
+    return {
+      request: (station, head, body, wrote, guard) => {
+        if (head.method === "PUT" && head.path.includes("/vault/vaults") && onGuardPut !== null) {
+          const hook = onGuardPut;
+          onGuardPut = null;
+          return Effect.flatMap(Effect.promise(hook), () => real.request(station, head, body, wrote, guard));
+        }
+        return real.request(station, head, body, wrote, guard);
+      },
+    };
+  };
+  const aliceG = await makeMemberDevice({ sub: "alice", email: "alice@x.com", devId: aliceDev, signerSeed: aliceSeed, personalSeed: alicePSeed, st: stGuard, wsMembers, safeMode: false, personalChain: aliceChain, wire: guardWire });
+  const bobG = await makeMemberDevice({ sub: "bob", email: "bob@x.com", devId: bobDevA, signerSeed: bobASeed, personalSeed: bobAPSeed, st: stGuard, wsMembers, safeMode: false, personalChain: bobChainA });
+  try {
+    await aliceG.ask("vault.setup", {});
+    await bobG.ask("vault.setup", {});
+    await aliceG.sync();
+    const gVault = await aliceG.ask("vault.create", { name: "GuardTeam", scope: "workspace", members: ["alice"] });
+    const oldBobCert = stGuard.boxes.get(bobDevA)!;
+
+    // 2a. Bob rotates BoxCert mid-connect during addMember -> real HostWire guard aborts with auth_stale!
+    onGuardPut = async () => {
+      const rotated: BoxCert = sign(
+        { v: 1 as const, ws: "ws", device: bobDevA, box: boxPublic(fill(209)), at: oldBobCert.at + 1000 },
+        TAG.box,
+        bobKeyA,
+      );
+      stGuard.boxes.set(bobDevA, rotated);
+      await aliceG.sync();
+    };
+    const putsBeforeRot = stGuard.putVaultsCount;
+    const rotErr = await aliceG.askErr("vault.addMember", { vault: gVault.id, sub: "bob" });
+    assert.equal(rotErr.code, "auth_stale", "recipient BoxCert rotation mid-connect must abort PUT with auth_stale");
+    assert.equal(stGuard.putVaultsCount, putsBeforeRot, "aborted BoxCert-rotation PUT must never reach station");
+
+    // 2b. Workspace toggles into safe mode (lock genesis changes from "" to wsLockGenesis) mid-connect -> aborts with auth_stale!
+    const wsLock = makeWorkspaceLock(
+      "ws",
+      "alice",
+      aliceKey,
+      wsMembers.map(({ sub, email, role }) => ({ sub, email, role })),
+      [
+        { id: aliceDev, sub: "alice", sign_key: aliceKey.id },
+        { id: bobDevA, sub: "bob", sign_key: bobKeyA.id },
+      ],
+    );
+    onGuardPut = async () => {
+      aliceG.core.inner.data.put("lock", "ws", {
+        entries: wsLock,
+        head: { seq: wsLock[0]!.seq, hash: entryHash(wsLock[0]!), genesis: entryHash(wsLock[0]!) },
+      });
+    };
+    const putsBeforeToggle = stGuard.putVaultsCount;
+    const toggleErr = await aliceG.askErr("vault.addMember", { vault: gVault.id, sub: "bob" });
+    assert.equal(toggleErr.code, "auth_stale", "safe-mode / lock genesis toggle mid-connect must abort PUT with auth_stale");
+    assert.equal(stGuard.putVaultsCount, putsBeforeToggle, "aborted safe-mode-toggle PUT must never reach station");
+  } finally {
+    aliceG.core.close();
+    bobG.core.close();
+  }
+
+  // 3. P1 #1 E2E: Malformed `conflicts: { bob: "bad" }` from station fails closed as opaque conflict!
+  const stMal = sharedStation({
+    safeMode: false,
+    roles: { alice: "owner", bob: "member" },
+    chains: { alice: aliceChain, bob: bobChainA },
+    rawConflicts: { bob: "not-an-array" },
+  });
+  const aliceMal = await makeMemberDevice({ sub: "alice", email: "alice@x.com", devId: aliceDev, signerSeed: aliceSeed, personalSeed: alicePSeed, st: stMal, wsMembers, safeMode: false, personalChain: aliceChain });
+  try {
+    await aliceMal.ask("vault.setup", {});
+    await aliceMal.sync();
+    const malView = vaultsView(aliceMal.core.inner, "ws") as any;
+    assert.ok(malView.memberConflicts?.bob, "malformed non-array conflicts[bob] must fail closed in vaultsView");
+    const malErr = await aliceMal.askErr("vault.create", { name: "MalBlocked", scope: "workspace", members: ["alice", "bob"] });
+    assert.equal(malErr.code, "vault_member_conflict");
+  } finally {
+    aliceMal.core.close();
+  }
+
+  // 4. P2 #3 E2E: Persisted obsolete `memberAcceptedRoots` from an earlier review build is stripped on load and fails closed!
+  const stObs = sharedStation({
+    safeMode: false,
+    roles: { alice: "owner", bob: "member" },
+    chains: { alice: aliceChain, bob: bobChainA },
+  });
+  const aliceObs = await makeMemberDevice({
+    sub: "alice",
+    email: "alice@x.com",
+    devId: aliceDev,
+    signerSeed: aliceSeed,
+    personalSeed: alicePSeed,
+    st: stObs,
+    wsMembers,
+    safeMode: false,
+    personalChain: aliceChain,
+  });
+  try {
+    await aliceObs.ask("vault.setup", {});
+    // Inject a legacy persisted vault record carrying obsolete `memberAcceptedRoots` from an earlier review build:
+    const obsHeld = structuredClone((aliceObs.core.inner.data.record("vault", "ws") as Record<string, any>) ?? {});
+    aliceObs.core.inner.data.put("vault", "ws", {
+      ...obsHeld,
+      memberChains: { bob: bobChainA },
+      memberRoots: { bob: { [rootBobA]: bobChainA } },
+      memberAcceptedRoots: { bob: rootBobA },
+    });
+    // Even after syncing bobChainA (no new supersession!), obsolete override must stay fail-closed!
+    await aliceObs.sync();
+    const obsView = vaultsView(aliceObs.core.inner, "ws") as any;
+    assert.ok(obsView.memberConflicts?.bob, "persisted obsolete memberAcceptedRoots must fail closed until verified supersession");
+    const obsErr = await aliceObs.askErr("vault.create", { name: "ObsBlocked", scope: "workspace", members: ["alice", "bob"] });
+    assert.equal(obsErr.code, "vault_member_conflict");
+  } finally {
+    aliceObs.core.close();
   }
 });

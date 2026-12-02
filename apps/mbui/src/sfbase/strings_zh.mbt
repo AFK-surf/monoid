@@ -3739,7 +3739,7 @@ let zh : Map[String, String] = {
   "web-pages.vault.lockCodeNote": "其他预登记设备确认加入时请核对此码",
   "web-pages.vault.lockCodeTitle": "密钥库核对码",
   "web-pages.vault.memberConflict.title": "成员的可信设备存在冲突",
-  "web-pages.vault.memberConflict.words": "{name} 在不同工作站上存在多套冲突的可信设备。待对方在自己的一台设备上确认当前有效设备集前，已暂停向其自动共享密钥。",
+  "web-pages.vault.memberConflict.words": "{name} 在不同工作站上存在多套冲突的可信设备。待对方在安全设置页将设备配对合并为同一套前，已暂停向其自动共享密钥。",
   "web-pages.vault.members.approve": "通过",
   "web-pages.vault.members.approveWhat": "通过加入申请",
   "web-pages.vault.members.approved": "已通过并拉入团队密钥库",

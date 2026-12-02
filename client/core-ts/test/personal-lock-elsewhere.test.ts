@@ -74,6 +74,28 @@ function stations() {
   };
 }
 
+/// A device with a guaranteed-unique 64-hex ID and deterministic unique key seed per `idx` (avoids `charCodeAt(0)` collisions).
+function uniqueDevice(idx: number, at?: ReturnType<typeof stations>, asked?: () => import("../src/views/lock.ts").Asked) {
+  const n = idx + 1;
+  const hi = ((n >> 8) & 0xff).toString(16).padStart(2, "0");
+  const lo = (n & 0xff).toString(16).padStart(2, "0");
+  const id = `${hi}${lo}`.repeat(16);
+  const host = new FakeHost();
+  host.appKeys = true;
+  host.randomBytes = (b: Uint8Array) => {
+    for (let i = 0; i < b.length; i++) b[i] = (n * 37 + i * 17 + (n >> 8) * 13) & 0xff;
+  };
+  const sealed = new Map<string, Uint8Array>();
+  host.secureSet = (key: string, value: Uint8Array) => Effect.sync(() => void sealed.set(key, value));
+  host.secureGet = (key: string) => Effect.succeed(sealed.get(key) ?? null);
+  host.secureAsk = () => Effect.void;
+  const runner = new Runner(host.time.clock);
+  const told = { n: 0 };
+  const c = cloud();
+  const lock = new PersonalLock({ host, runner, cloud: c.call, device: () => Effect.succeed(id), label: () => `dev-${idx}`, changed: () => void told.n++, ...(at ? { stations: at.env } : {}), ...(asked ? { asked } : {}) });
+  return { host, runner, lock, id, told, cloud: c };
+}
+
 /// A device: its host keeps what is sealed apart; `at`, its person's stations (none: the cloud alone).
 function device(name: string, at?: ReturnType<typeof stations>, asked?: () => import("../src/views/lock.ts").Asked) {
   const id = name.charCodeAt(0).toString(16).repeat(32);
@@ -1207,38 +1229,49 @@ test("a genesis refused by the cloud's copy while the stations keep chains: the 
   }
 });
 
-test("Round 4: sticky opaque conflicts, legacy auto-grant guard, overflow fail-closed (8-root & 32-root), transitive witness chains, and pruneMemberState", async () => {
-  const { updateMemberChains, memberAutoGrantAllowed, pruneMemberState, selectMemberChain } = await import("../src/views/vault.ts");
-  const mkDevChain = async (tag: string): Promise<{ d: ReturnType<typeof device>; chain: Entry[]; root: string; keyId: string }> => {
-    const d = device(tag);
+test("Round 4 & 5: sticky opaque conflicts, malformed conflicts, legacy guard, 9 honest roots, 33-root linear overflow fail-closed, obsolete override sanitization, and pruneMemberState", async () => {
+  const { updateMemberChains, memberAutoGrantAllowed, pruneMemberState, selectMemberChain, parseBoxesMetadata, sanitizeObsoleteMemberOverrides } = await import("../src/views/vault.ts");
+  let devSeq = 10;
+  const created: ReturnType<typeof uniqueDevice>[] = [];
+  const nextDev = () => {
+    const d = uniqueDevice(devSeq++);
+    created.push(d);
+    return d;
+  };
+  const mkDevChain = async (): Promise<{ d: ReturnType<typeof uniqueDevice>; chain: Entry[]; root: string; keyId: string }> => {
+    const d = nextDev();
     await d.runner.run(d.lock.signGrant(SUB, body(), "why"));
     const chain = d.lock.pinnedOf(SUB) as Entry[];
     return { d, chain, root: entryHash(chain[0]!), keyId: d.lock.keyId(SUB)! };
   };
-  const a = await mkDevChain("r4a");
-  const e = await mkDevChain("r4e");
-  const b = device("r4b");
-  const c = device("r4c");
+  /// Extends `prev` with a brand-new root whose chain has `prev.d` join and attest `supersedes: [prev.root]`.
+  const mkSuperseder = async (prev: { d: ReturnType<typeof uniqueDevice>; root: string; keyId: string }) => {
+    const nxt = nextDev();
+    await nxt.runner.run(nxt.lock.signGrant(SUB, body(), "why"));
+    const nxtWithPrev = await nxt.runner.run(nxt.lock.addDevice(SUB, { key: prev.keyId, id: prev.d.id, label: `p-${devSeq}` }, "add prev"));
+    await prev.d.runner.run(prev.d.lock.joined(SUB, nxtWithPrev, new Set([nxt.id])));
+    await prev.d.runner.run(prev.d.lock.attestSupersede(SUB, "sup prev"));
+    const chain = prev.d.lock.pinnedOf(SUB) as Entry[];
+    return { d: nxt, chain, root: entryHash(chain[0]!), keyId: nxt.lock.keyId(SUB)! };
+  };
   try {
-    const chainA = a.chain;
-    const chainEve = e.chain;
-    const rootA = a.root;
-    const rootE = e.root;
+    // Build a 33-root linear supersession chain `R0 -> R1 -> ... -> R32` where every device has a unique ID & Ed25519 key!
+    const linear: { d: ReturnType<typeof uniqueDevice>; chain: Entry[]; root: string; keyId: string }[] = [];
+    linear.push(await mkDevChain());
+    for (let i = 1; i < 33; i++) {
+      linear.push(await mkSuperseder(linear[i - 1]!));
+    }
+    const uniqueRoots = new Set(linear.map((x) => x.root));
+    assert.equal(uniqueRoots.size, 33, "fixture must produce 33 genuinely distinct roots");
 
-    // Build transitive supersession chain: A -> B -> C (B supersedes A signed by A's active device; C supersedes B signed by B's active device).
-    await b.runner.run(b.lock.signGrant(SUB, body(), "why"));
-    const bWithA = await b.runner.run(b.lock.addDevice(SUB, { key: a.keyId, id: a.d.id, label: "a" }, "add a"));
-    await a.d.runner.run(a.d.lock.joined(SUB, bWithA, new Set([b.id])));
-    await a.d.runner.run(a.d.lock.attestSupersede(SUB, "sup A"));
-    const chainB = a.d.lock.pinnedOf(SUB) as Entry[];
-    const rootB = entryHash(chainB[0]!);
-
-    await c.runner.run(c.lock.signGrant(SUB, body(), "why"));
-    const cWithB = await c.runner.run(c.lock.addDevice(SUB, { key: b.lock.keyId(SUB)!, id: b.id, label: "b" }, "add b"));
-    await b.runner.run(b.lock.joined(SUB, cWithB, new Set([c.id])));
-    await b.runner.run(b.lock.attestSupersede(SUB, "sup B"));
-    const chainC = b.lock.pinnedOf(SUB) as Entry[];
-    const rootC = entryHash(chainC[0]!);
+    const chainA0 = linear[0]!.chain;
+    const chainA = linear[1]!.chain;
+    const chainB = linear[2]!.chain;
+    const chainC = linear[3]!.chain;
+    const rootA0 = linear[0]!.root;
+    const rootA = linear[1]!.root;
+    const rootB = linear[2]!.root;
+    const rootC = linear[3]!.root;
 
     const mkHeld = () => ({
       vaults: {}, boxes: {}, items: {}, requests: {}, askSeq: 0,
@@ -1257,62 +1290,139 @@ test("Round 4: sticky opaque conflicts, legacy auto-grant guard, overflow fail-c
     updateMemberChains(hLeg, "st-new", { [SUB]: chainA }, {}, () => true, { legacy: false });
     assert.equal(memberAutoGrantAllowed(hLeg, emptyLock, "owner", SUB), true, "upgraded station attestation unlocks automatic wrapping");
 
-    // 2. P1 #1: Opaque conflict (`conflicts: [SUB]` or malformed 1-chain conflict) stays sticky even when the
-    //    station subsequently omits `SUB` from `conflicts` and re-advertises `chainA`!
-    const hOp = mkHeld();
-    updateMemberChains(hOp, "st1", { [SUB]: chainA }, {}, () => true, { legacy: false });
-    updateMemberChains(hOp, "st1", {}, [SUB], () => true, { legacy: false });
-    assert.ok(hOp.memberConflicts?.[SUB], "opaque conflict fails closed");
-    assert.ok(hOp.memberOpaqueConflicts?.[SUB], "opaque conflict baseline persisted");
-    assert.equal(hOp.memberChains?.[SUB], undefined);
-    // Compromised station drops `SUB` from `conflicts` and advertises `chainA` without any new `supersedes` edge -> MUST stay conflicted!
-    updateMemberChains(hOp, "st1", { [SUB]: chainA }, {}, () => true, { legacy: false });
-    assert.ok(hOp.memberConflicts?.[SUB], "dropping opaque conflict flag without signed supersedes must NOT clear conflict");
-    assert.equal(hOp.memberChains?.[SUB], undefined);
-    // Once a signed superseding chain (`chainB`, superseding `rootA`) arrives from an upgraded station -> clears cleanly!
-    updateMemberChains(hOp, "st1", { [SUB]: chainB }, {}, () => true, { legacy: false });
-    assert.equal(hOp.memberConflicts?.[SUB], undefined, "verified active-signer supersedes clears sticky opaque conflict");
-    assert.equal(hOp.memberOpaqueConflicts, undefined);
-    assert.equal(entryHash(hOp.memberChains![SUB]![0]!), rootB);
+    // 2. Round 5 P1 #1: Malformed `conflicts[SUB]` (non-array value) becomes an opaque conflict; non-object/non-array `conflicts` stays legacy.
+    const parsedMalformed = parseBoxesMetadata({ chains: { [SUB]: chainA }, conflicts: { [SUB]: "not-an-array" } }, null);
+    assert.equal(parsedMalformed.hasConflictsField, true);
+    assert.deepEqual(parsedMalformed.incomingConflicts[SUB], [], "non-array conflicts[sub] must fail closed as opaque conflict");
+    const parsedScalar = parseBoxesMetadata({ chains: { [SUB]: chainA }, conflicts: "bad" }, null);
+    assert.equal(parsedScalar.hasConflictsField, false, "scalar conflicts field must not claim upgraded attestation");
 
-    // 3. P2: Transitive witness chain `A -> B -> C` via `superseded`: client previously pinned `A`, station delivers
-    //    `chains: { [SUB]: C }` + `superseded: { [SUB]: [B] }` -> converges directly to `C` without false conflict!
+    // 3. Round 5 P1 #1: Opaque conflict hardening:
+    //    3a. 1-candidate opaque conflict (no prior root) CANNOT be cleared by a single chain (even one carrying an unverified supersedes claim).
+    const hOpSingle = mkHeld();
+    updateMemberChains(hOpSingle, "st1", {}, [SUB], () => true, { legacy: false });
+    assert.ok(hOpSingle.memberConflicts?.[SUB]);
+    updateMemberChains(hOpSingle, "st1", { [SUB]: chainB }, {}, () => true, { legacy: false });
+    assert.ok(hOpSingle.memberConflicts?.[SUB], "1-candidate chain without prior root chain must NOT clear opaque conflict");
+    assert.equal(hOpSingle.memberChains?.[SUB], undefined);
+
+    //    3b. Replayed historical edge (`A0 -> A` already verified before opaque conflict) CANNOT clear opaque conflict!
+    const hOpReplay = mkHeld();
+    updateMemberChains(hOpReplay, "st1", { [SUB]: chainA0 }, {}, () => true, { legacy: false });
+    updateMemberChains(hOpReplay, "st1", { [SUB]: chainA }, {}, () => true, { legacy: false });
+    assert.equal(entryHash(hOpReplay.memberChains![SUB]![0]!), rootA);
+    // Now opaque conflict arrives (baseline records roots={rootA}, edges={rootA->rootA0} plus replayed A0).
+    updateMemberChains(hOpReplay, "st1", {}, [SUB], () => true, { legacy: false });
+    assert.ok(hOpReplay.memberConflicts?.[SUB]);
+    // Compromised station drops conflict and replays `chainA` + historical `superseded: [chainA0]` -> MUST stay conflicted!
+    updateMemberChains(hOpReplay, "st1", { [SUB]: chainA }, {}, () => true, { legacy: false, superseded: { [SUB]: [chainA0] } });
+    assert.ok(hOpReplay.memberConflicts?.[SUB], "replayed historical A0->A edge must NOT clear opaque conflict");
+    assert.equal(hOpReplay.memberChains?.[SUB], undefined);
+
+    //    3c. Resolution solely between two ALREADY-KNOWN baseline roots (`known1` and `known2` both known before opaque conflict,
+    //        which could hide an unseen 3rd rival `Y`) MUST NOT clear opaque conflict!
+    const known1 = await mkDevChain();
+    const known2 = await mkDevChain();
+    const hOpKnown = mkHeld();
+    updateMemberChains(hOpKnown, "st1", { [SUB]: known1.chain }, {}, () => true, { legacy: false });
+    updateMemberChains(hOpKnown, "st2", { [SUB]: known2.chain }, {}, () => true, { legacy: false });
+    // Now opaque conflict arrives while client already knows {known1.root, known2.root}.
+    updateMemberChains(hOpKnown, "st1", {}, [SUB], () => true, { legacy: false });
+    assert.ok(hOpKnown.memberConflicts?.[SUB]);
+    // Build an active-signer supersession edge between already-known `known1` and `known2` — BOTH roots were already in baseline.roots!
+    const k1WithK2 = await known1.d.runner.run(known1.d.lock.addDevice(SUB, { key: known2.keyId, id: known2.d.id, label: "k2" }, "add k2"));
+    await known2.d.runner.run(known2.d.lock.joined(SUB, k1WithK2, new Set([known1.d.id])));
+    await known2.d.runner.run(known2.d.lock.attestSupersede(SUB, "sup k2"));
+    const chainK1SupK2 = known2.d.lock.pinnedOf(SUB) as Entry[];
+    assert.equal(entryHash(chainK1SupK2[0]!), known1.root);
+    updateMemberChains(hOpKnown, "st1", { [SUB]: chainK1SupK2 }, {}, () => true, { legacy: false });
+    updateMemberChains(hOpKnown, "st2", { [SUB]: chainK1SupK2 }, {}, () => true, { legacy: false });
+    assert.ok(hOpKnown.memberConflicts?.[SUB], "resolving only already-known baseline roots must NOT clear opaque conflict that may hide an unseen 3rd rival");
+
+    //    3d. Legitimate new rival supersession (`chainA` known before opaque conflict; upgraded station delivers new root `chainB`
+    //        not in baseline.roots with active-signer proof superseding `rootA`) -> clears cleanly!
+    const hOpOk = mkHeld();
+    updateMemberChains(hOpOk, "st1", { [SUB]: chainA }, {}, () => true, { legacy: false });
+    updateMemberChains(hOpOk, "st1", {}, [SUB], () => true, { legacy: false });
+    assert.ok(hOpOk.memberConflicts?.[SUB]);
+    updateMemberChains(hOpOk, "st1", { [SUB]: chainA }, {}, () => true, { legacy: false });
+    assert.ok(hOpOk.memberConflicts?.[SUB], "re-advertising chainA without new supersession stays conflicted");
+    updateMemberChains(hOpOk, "st1", { [SUB]: chainB }, {}, () => true, { legacy: false });
+    assert.equal(hOpOk.memberConflicts?.[SUB], undefined, "verified supersession involving newly revealed rival root clears opaque conflict");
+    assert.equal(hOpOk.memberOpaqueConflicts, undefined);
+    assert.equal(entryHash(hOpOk.memberChains![SUB]![0]!), rootB);
+
+    // 4. Transitive witness chain `A -> B -> C` via `superseded`.
     const hTrans = mkHeld();
     updateMemberChains(hTrans, "st1", { [SUB]: chainA }, {}, () => true, { legacy: false });
     updateMemberChains(hTrans, "st1", { [SUB]: chainC }, {}, () => true, { legacy: false, superseded: { [SUB]: [chainB] } });
     assert.equal(hTrans.memberConflicts?.[SUB], undefined, "witness chain B resolves transitive A -> B -> C without conflict");
     assert.equal(entryHash(hTrans.memberChains![SUB]![0]!), rootC);
 
-    // 4. P1 #6: Fail-closed 8-root persistence cap sets `memberOverflowed` and refuses false singleton;
-    //    `selectMemberChain` also returns `null` on >32 distinct roots.
-    const hCap = mkHeld();
-    const capChains: Entry[][] = [];
+    // 5. Round 5 P1 #3: 9 honest successive roots (`R0 -> R1 -> ... -> R8`) MUST NOT trip `memberOverflowed` or stop sharing!
+    const hHonest9 = mkHeld();
     for (let i = 0; i < 9; i++) {
-      const tmp = await mkDevChain(`cap${i}`);
-      capChains.push(tmp.chain);
-      tmp.d.runner.shutdown();
+      updateMemberChains(hHonest9, "st1", { [SUB]: linear[i]!.chain }, {}, () => true, { legacy: false });
+    }
+    assert.equal(hHonest9.memberOverflowed, undefined, "9 honest successive roots must not trip memberOverflowed");
+    assert.equal(hHonest9.memberConflicts, undefined, "9 honest successive roots must converge conflict-free");
+    assert.equal(Object.keys(hHonest9.memberRoots![SUB]!).length, 1, "superseded roots are pruned from memberRoots");
+    assert.equal(entryHash(hHonest9.memberChains![SUB]![0]!), linear[8]!.root);
+
+    // 6. Round 5 P1 #3 & P2 #5: 9 UNSUPERSEDED distinct rivals still trip `memberOverflowed` and fail closed;
+    //    AND `selectMemberChain` on a 33-root LINEAR supersession chain returns `null` (proving truncation to 32
+    //    does not falsely return `R31`), while 32 linear roots returns `R31`.
+    const hCap = mkHeld();
+    const independent9: Entry[][] = [];
+    for (let i = 0; i < 9; i++) {
+      independent9.push((await mkDevChain()).chain);
     }
     for (let i = 0; i < 8; i++) {
-      updateMemberChains(hCap, `st${i}`, { [SUB]: capChains[i]! }, {}, () => true, { legacy: false });
+      updateMemberChains(hCap, `st${i}`, { [SUB]: independent9[i]! }, {}, () => true, { legacy: false });
     }
-    const ninthRoot = entryHash(capChains[8]![0]!);
-    updateMemberChains(hCap, "st8", { [SUB]: capChains[8]! }, {}, () => true, { legacy: false });
-    assert.equal(Object.keys(hCap.memberRoots![SUB]!).length, 8, "cap must not evict existing roots");
+    const ninthRoot = entryHash(independent9[8]![0]!);
+    updateMemberChains(hCap, "st8", { [SUB]: independent9[8]! }, {}, () => true, { legacy: false });
+    assert.equal(Object.keys(hCap.memberRoots![SUB]!).length, 8, "cap must not evict existing unsuperseded roots");
     assert.equal(hCap.memberRoots![SUB]![ninthRoot], undefined);
-    assert.equal(hCap.memberOverflowed?.[SUB], true, "overflow must set fail-closed memberOverflowed flag");
+    assert.equal(hCap.memberOverflowed?.[SUB], true, "9 unsuperseded rivals must set fail-closed memberOverflowed flag");
     assert.equal(hCap.memberChains?.[SUB], undefined, "overflowed member must never select a singleton");
     assert.ok(hCap.memberConflicts?.[SUB], "overflowed member stays in memberConflicts");
 
-    // 33 distinct valid roots -> selectMemberChain fails closed (`null`).
-    const manyChains: Entry[][] = [...capChains];
-    for (let i = 9; i < 33; i++) {
-      const tmp = await mkDevChain(`many${i}`);
-      manyChains.push(tmp.chain);
-      tmp.d.runner.shutdown();
-    }
-    assert.equal(selectMemberChain(manyChains, SUB), null, "selectMemberChain must fail closed when >32 distinct roots appear");
+    // 32-root linear chain succeeds (`R31`), 33-root linear chain fails closed (`null`)!
+    const linear32 = linear.slice(0, 32).map((x) => x.chain);
+    const linear33 = linear.map((x) => x.chain);
+    const sel32 = selectMemberChain(linear32, SUB);
+    assert.ok(sel32 !== null && entryHash(sel32[0]!) === linear[31]!.root, "32-root linear supersession chain must select R31");
+    assert.equal(selectMemberChain(linear33, SUB), null, "33-root linear supersession chain must fail closed (never truncate to R31)");
 
-    // 5. pruneMemberState drops all per-member fields for removed members.
+    // Historical `memberOverflowed` clears once an upgraded station delivers a verified superseding resolution!
+    const hOverRecover = mkHeld();
+    updateMemberChains(hOverRecover, "st1", { [SUB]: chainA }, {}, () => true, { legacy: false });
+    hOverRecover.memberOverflowed = { [SUB]: true };
+    hOverRecover.memberConflicts = { [SUB]: { roots: [rootA], stations: ["st1"] } };
+    delete hOverRecover.memberChains![SUB];
+    updateMemberChains(hOverRecover, "st1", { [SUB]: chainB }, {}, () => true, { legacy: false });
+    assert.equal(hOverRecover.memberOverflowed, undefined, "verified superseding resolution from upgraded station clears historical memberOverflowed");
+    assert.equal(hOverRecover.memberConflicts, undefined);
+    assert.equal(entryHash(hOverRecover.memberChains![SUB]![0]!), rootB);
+
+    // 7. Round 5 P2 #3: Obsolete `memberAcceptedRoots` / `memberRejectedRoots` from earlier review builds are stripped on load and fail closed!
+    const legacyRecord = {
+      ...mkHeld(),
+      memberChains: { [SUB]: chainA },
+      memberChainsByStation: { st1: { [SUB]: chainA } },
+      memberRoots: { [SUB]: { [rootA]: chainA } },
+      memberAcceptedRoots: { [SUB]: rootA },
+      memberRejectedRoots: { [SUB]: [rootB] },
+    } as unknown as Parameters<typeof sanitizeObsoleteMemberOverrides>[0];
+    const sanitized = sanitizeObsoleteMemberOverrides(legacyRecord);
+    assert.equal("memberAcceptedRoots" in sanitized, false, "obsolete memberAcceptedRoots must be stripped");
+    assert.equal("memberRejectedRoots" in sanitized, false, "obsolete memberRejectedRoots must be stripped");
+    assert.equal(sanitized.memberChains?.[SUB], undefined, "affected member chain must be evicted until verified supersession");
+    assert.ok(sanitized.memberOpaqueConflicts?.[SUB], "affected member must fail closed as opaque conflict");
+    assert.ok(sanitized.memberConflicts?.[SUB], "affected member must surface in memberConflicts");
+
+    // 8. pruneMemberState drops all per-member fields for removed members.
     pruneMemberState(hCap, () => false);
     assert.deepEqual(hCap.memberChains, {});
     assert.deepEqual(hCap.memberChainsByStation, {});
@@ -1322,10 +1432,7 @@ test("Round 4: sticky opaque conflicts, legacy auto-grant guard, overflow fail-c
     assert.equal(hCap.memberOverflowed, undefined);
     assert.equal(hCap.memberConflicts, undefined);
   } finally {
-    a.d.runner.shutdown();
-    e.d.runner.shutdown();
-    b.runner.shutdown();
-    c.runner.shutdown();
+    for (const d of created) d.runner.shutdown();
   }
 });
 

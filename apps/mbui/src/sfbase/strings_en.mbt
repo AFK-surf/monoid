@@ -3770,7 +3770,7 @@ let en : Map[String, String] = {
   "web-pages.vault.lockCodeNote": "Compare this code when confirming on your other devices",
   "web-pages.vault.lockCodeTitle": "Vault verification code",
   "web-pages.vault.memberConflict.title": "Teammate's trusted devices conflict",
-  "web-pages.vault.memberConflict.words": "{name} has multiple conflicting sets of trusted devices across stations. Automatic secret sharing with them is paused until they confirm which set is active on one of their devices.",
+  "web-pages.vault.memberConflict.words": "{name} has multiple conflicting sets of trusted devices across stations. Automatic secret sharing with them is paused until they pair their devices into one set on the Security page.",
   "web-pages.vault.members.approve": "Approve",
   "web-pages.vault.members.approveWhat": "approve join request",
   "web-pages.vault.members.approved": "Approved and added to workspace vault",
