@@ -136,6 +136,14 @@ export function listingFor(runtime: RuntimeKind, tui: boolean): Listing | undefi
 
 /// How often the old sandbox-name lookup is looked for, to take it down (hub.ts `sweepSandboxes`).
 const SWEEP_MS = 3 * 60_000;
+/// Handover shutdown budgets fitted inside the launcher's 30 s `times.exit` window (`station/native/launcher/src/lifecycle.rs`):
+/// the three explicitly bounded steps are `door.close(DOOR_CLOSE_MS)` (8 s), `managedMcp.close()` (<= 3 s stdio / 2 s HTTP
+/// DELETE in parallel), and `hub.handOver(HANDOVER_SETTLE_MS)` (10 s shared deadline), totaling 21 s worst case. Other
+/// teardown steps (`memorySync.stop()`, `forwards`, `flushWorkload`, `jobs`, `updates`, `accounts`) have no hard cap and
+/// log `handover shutdown step was slow` at >= `SLOW_SHUTDOWN_STEP_MS` so any future `retiring_killed` names its culprit.
+const DOOR_CLOSE_MS = 8_000;
+const HANDOVER_SETTLE_MS = 10_000;
+const SLOW_SHUTDOWN_STEP_MS = 2_000;
 
 export type AgentsParts = {
   /// The agents' predecessor-exit wait, also used before binding the mesh socket.
@@ -1297,29 +1305,39 @@ export const AgentsLive = (control: Control) =>
         Effect.promise(async () => {
           if (handing) return;
           handing = true;
+          const step = async <T>(name: string, f: () => Promise<T>): Promise<T> => {
+            const at = wall.now();
+            try {
+              return await f();
+            } finally {
+              const ms = wall.now() - at;
+              if (ms >= SLOW_SHUTDOWN_STEP_MS) log.warn("station", "handover shutdown step was slow", { step: name, ms });
+            }
+          };
           stopArchiving();
-          await postBlocks.close();
-          await workspaceActivity.close();
-          await sessionCounts.close();
-          await time.close();
-          await upkeep.close();
-          await sharing?.close();
-          await xshare.close();
+          await step("postBlocks", () => postBlocks.close());
+          await step("workspaceActivity", () => workspaceActivity.close());
+          await step("sessionCounts", () => sessionCounts.close());
+          await step("time", () => time.close());
+          await step("upkeep", () => upkeep.close());
+          await step("memorySync", () => memorySync.stop());
+          if (sharing) await step("sharing", () => sharing.close());
+          await step("xshare", () => xshare.close());
           unlistenRule();
           notifier.close();
-          await door?.close(30_000);
-          await managedMcp.close();
-          await forwards.close();
-          await host.flushWorkload();
+          if (door) await step("door", () => door!.close(DOOR_CLOSE_MS));
+          await step("managedMcp", () => managedMcp.close());
+          await step("forwards", () => forwards.close());
+          await step("workload", () => host.flushWorkload());
           try {
-            await hub.handOver();
+            await step("handOver", () => hub.handOver(HANDOVER_SETTLE_MS));
           } catch (error) {
             log.warn("hub", "sessions not handed over; they resume the usual way", { error: (error as Error).message });
-            await hub.shutdown();
+            await step("hubShutdown", () => hub.shutdown());
           }
-          await jobs.shutdown();
-          await updates.close();
-          await accounts.close();
+          await step("jobs", () => jobs.shutdown());
+          await step("updates", () => updates.close());
+          await step("accounts", () => accounts.close());
           for (const stop of unlistenOverview) stop();
           if (existsSync(join(run, "hub.json"))) {
             try {

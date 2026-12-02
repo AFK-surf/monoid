@@ -1031,15 +1031,21 @@ export class MemorySync {
     this.#lookAll();
   }
 
+  #stopping: Promise<void> | null = null;
+
   async stop(): Promise<void> {
+    if (this.#stopping !== null) return this.#stopping;
     this.#stopped = true;
-    for (const s of this.#stops) s();
+    for (const s of this.#stops.splice(0)) s();
     this.#tree?.close();
     this.#followRetry?.cancel();
     for (const r of this.#retries.values()) r.cancel();
-    await this.#time.close();
-    await this.written();
-    await this.#program.close();
+    this.#stopping = (async () => {
+      await this.#time.close();
+      await this.written();
+      await this.#program.close();
+    })();
+    return this.#stopping;
   }
 
   /// Each workspace's files looked at and each station of it brought level, one after another (tests); a station that
