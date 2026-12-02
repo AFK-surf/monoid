@@ -158,5 +158,59 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     debug_assert(fs_read(w,a + "/replica/handover/out/h-s.json").unwrap_or("").contains("\"failed\""),"failed here")
     return Ok(())
   }
+  if case == "foreign-handed" {
+    // (B handed a chat of the same key away in another workspace: one from w1 is not merged into it)
+    let made = sql_db::Db::attach(b + "/stillfail.db")
+    match made { Ok(db) => { let _ = db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('" + KEY + "','chat','thread','claude','cc','/x','t',1,1,'handed:w2'); INSERT INTO handed_over(session,station,ws,at) VALUES('" + KEY + "','A','w2',1)"); db.close() }; Err(e) => return Err(e.message) }
+    debug_assert(ins.answer_from(w,"A","w1",begin_of("h-f"),None).is_err(),"another workspace's chat of that key")
+    return Ok(())
+  }
+  if case == "back-prune" {
+    hand(w,a,b,"",false)?
+    // (removed where it went; moved back, it does not come back from what was left here)
+    let _ = fs_remove(w,b + "/sessions/chat/c-1/workspace/notes.md")
+    fs_write(w,b + "/sessions/chat/c-1/workspace/new.md","made there\n")?
+    let ins_a = host_upkeep::HandIns::{data:a,here:"A",home:"w1",lang:host_upkeep::config_lang(w,a),shown:fn(_ : Array[String]) -> Unit { () }}
+    let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
+    let o = host_upkeep::HandOut::{data:b,here:"B",home:"w1",id:"h-back",to:"A",to_name:"alpha",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,b)}
+    host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),bytes) })?
+    debug_assert(!fs_exists(w,a + "/sessions/chat/c-1/workspace/notes.md"),"a file removed there stays removed when it comes back")
+    debug_assert(fs_read(w,a + "/sessions/chat/c-1/workspace/new.md").unwrap_or("") == "made there\n","what was made there comes back")
+    debug_assert(said(one(a,"SELECT ws v FROM sessions WHERE key=?1")) == "null","in sight here again")
+    debug_assert(said(one(a,"SELECT COUNT(*) v FROM handed_over WHERE session=?1")) == "0","no longer said gone from here")
+    return Ok(())
+  }
+  if case == "gone-came-back" {
+    // (an old record of it having gone, read again after it came back, hides nothing)
+    if !fs_mkdir_p(w,a + "/replica/handover/out") { return Err("out") }
+    fs_write(w,a + "/replica/handover/out/h-old.json","{\"v\":1,\"id\":\"h-old\",\"to\":\"B\",\"ws\":\"w1\",\"keys\":[\"" + KEY + "\"],\"step\":\"gone\"}")?
+    let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
+    let asked : Array[String] = []
+    host_upkeep::settle_outs(w,a,"A","",hooks,fn(_ : String, _ : String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String]) {
+      fn(req : base_codec::Json, _b : Option[String]) -> Result[base_codec::Json,String] { asked.push(base_codec::json_stringify(req)); Ok(base_codec::json_obj([("held",base_codec::json_bool(true))])) }
+    })
+    debug_assert(asked.length() == 0,"nothing asked of it: " + asked.join(" "))
+    debug_assert(said(one(a,"SELECT ws v FROM sessions WHERE key=?1")) == "null","still in sight here")
+    return Ok(())
+  }
+  if case == "node-drop" {
+    // (a hand-over Node's process took in part before the engine changed: its import taken out from Node's record)
+    debug_assert(ins.answer_from(w,"A","w1",begin_of("h-n"),None).is_ok(),"begun")
+    match sql_db::Db::attach(b + "/stillfail.db") {
+      Ok(db) => {
+        let _ = db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('" + KEY + "','chat','thread','claude','cc','/x','t',1,1,'coming:w1')")
+        let _ = station_store::save_handover_in(db,"h-n","{\"from\":\"A\",\"fromData\":\"/a\",\"toData\":\"/b\",\"ws\":\"coming:w1\",\"connects\":{},\"profiles\":{},\"threads\":{},\"made\":{\"sessions\":[{\"key\":\"" + KEY + "\",\"before\":null}],\"entries\":[],\"letters\":[],\"members\":[],\"rows\":{}},\"counts\":{}}")
+        db.close()
+      }
+      Err(e) => return Err(e.message)
+    }
+    debug_assert(ins.answer_from(w,"A","w1",ask_b("h-n","\"method\":\"handover.drop\""),None).is_ok(),"dropped")
+    debug_assert(said(one(b,"SELECT ws v FROM sessions WHERE key=?1")) == "\"<none>\"","what Node put in taken out")
+    debug_assert(ins.answer_from(w,"A","w1",begin_of("h-m"),None).is_ok(),"begun again")
+    match sql_db::Db::attach(b + "/stillfail.db") { Ok(db) => { let _ = station_store::save_handover_in(db,"h-m","{\"what\":1}"); db.close() }; Err(e) => return Err(e.message) }
+    debug_assert(ins.answer_from(w,"A","w1",ask_b("h-m","\"method\":\"handover.drop\""),None).is_err(),"a record it cannot read is not let go")
+    debug_assert(said(one(b,"SELECT COUNT(*) v FROM handover_in WHERE id='h-m' AND ?1=?1")) == "1","kept")
+    return Ok(())
+  }
   Err("unknown case " + case)
 }

@@ -118,6 +118,29 @@ pub fn import_state_of(j : base_codec::Json) -> station_store::HandoverImportSta
   s
 }
 
+// What Node's store kept of an import (store/handover.ts `ImportCtx`, `made`), as this host's: a hand-over Node took
+// in part before the station's engine changed is taken out the same. None: not that form.
+pub fn node_import_state(j : base_codec::Json) -> Option[station_store::HandoverImportState] {
+  let made = match base_codec::json_get(j,"made") { Some(Obj(_)) => jget(j,"made"); _ => return None }
+  let s = station_store::HandoverImportState::new(text(jget(j,"from")),text(jget(j,"fromData")),text(jget(j,"toData")),text(jget(j,"ws")))
+  match jget(j,"threads") { Obj(fs) => { for kv in fs { let (k,t) = kv; s.threads.push(station_store::HandoverThreadMap::{remote_id:match sql_db::parse_int64_strict(k) { Some(n) => n; None => 0L },local_id:num64(jget(t,"id")),fresh:match jget(t,"fresh") { Bool(b) => b; _ => false },linear:false,letters_linear:false,ns:[],ls:[]}) } }; _ => return None }
+  for x in items(made,"sessions") {
+    let key = text(jget(x,"key"))
+    match jget(x,"before") { Null => s.added_sessions.push(key); before => s.session_befores.push((key,Some(row_of(before)))) }
+  }
+  for table in ["entries","letters"] {
+    for r in items(made,table) {
+      match r { Arr(p) => { let (t,a,b) = (num64(at(p,0)),num64(at(p,1)),num64(at(p,2))); let mut n = a; while n <= b { if table == "entries" { s.added_entries.push((t,n)) } else { s.added_letters.push((t,n)) }; n = n + 1L } }; _ => return None }
+    }
+  }
+  for m in items(made,"members") { match m { Arr(p) => s.added_members.push((num64(at(p,0)),text(at(p,1)))); _ => return None } }
+  match jget(made,"rows") { Obj(fs) => { for kv in fs { let (table,rows) = kv; match rows { Arr(rs) => { for r in rs { let kvs : Array[(String,base_codec::Json)] = []; match r { Obj(cols) => { for c in cols { kvs.push(c) } }; _ => return None }; s.added_rows.push((table,kvs)) } }; _ => return None } } }; Null => (); _ => return None }
+  match jget(made,"before") { Obj(fs) => { for kv in fs { let (table,rows) = kv; match rows { Arr(rs) => { for r in rs { s.before_rows.push((table,row_of(r))) } }; _ => return None } } }; Null => (); _ => return None }
+  // (a session there before is put back as it was: none is deleted, as Node's dropImport)
+  if s.session_befores.length() > 0 { for k in s.added_sessions { s.session_befores.push((k,None)) } }
+  Some(s)
+}
+
 // The import state of hand-over `id` as last committed with its rows; none: nothing of it went in.
 pub fn load_import(db : sql_db::Db, id : String) -> Result[Option[station_store::HandoverImportState],String] {
   match station_store::load_handover_in(db,id) {

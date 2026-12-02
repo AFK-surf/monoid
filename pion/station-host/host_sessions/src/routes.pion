@@ -213,8 +213,9 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
         routes.add("POST","/admin-api/move/back",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
           host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { m.start_later("",true,text,"local",done) })
         }))
-        routes.get("/admin-api/moved",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-          host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { m.moved_later("",done) })
+        routes.get("/admin-api/moved",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+          let q = req.query
+          host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { m.moved_later("",q,done) })
         }))
       }
       None => ()

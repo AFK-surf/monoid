@@ -37,7 +37,7 @@ pub fn chat_items(db : sql_db::Db, lang : Words, home : String, ws : String, to 
         fields.push(("state",base_codec::json_str("here")))
       }
       let needs : Array[base_codec::Json] = []
-      let wanted = chat_needs(db,ws,key)
+      let wanted = chat_needs(db,ws,key)?
       for n in wanted { needs.push(base_codec::json_str(n)) }
       if wanted.length() > 0 && station == "" { fields.push(("cannot",base_codec::json_str(needs_refusal(lang,wanted)))) }
       fields.push(("needs",base_codec::json_arr(needs)))
@@ -50,17 +50,15 @@ pub fn chat_items(db : sql_db::Db, lang : Words, home : String, ws : String, to 
 
 // The vault items chat `key` needs where it runs (chats.ts `vaultsOf`): the owners whose grants it holds, as the
 // vault module names them (`vault:<owner>@<ws>`).
-pub fn chat_needs(db : sql_db::Db, ws : String, key : String) -> Array[String] {
+pub fn chat_needs(db : sql_db::Db, ws : String, key : String) -> Result[Array[String],String] {
   let out : Array[String] = []
-  match db.all("SELECT body FROM vault_grants WHERE ws=?1 AND session=?2 LIMIT 200",[base_codec::json_str(ws),base_codec::json_str(key)]) {
-    Ok(rows) => { for r in rows {
-      let owner = match sql_db::row_val(r,"body") { Str(b) => match base_codec::json_parse(b) { Ok(j) => jstr(jget(j,"request"),"owner"); Err(_) => "" }; _ => "" }
-      let need = "vault:" + owner + "@" + ws
-      if owner != "" && !out.contains(need) { out.push(need) }
-    } }
-    Err(_) => ()
+  let rows = match db.all("SELECT body FROM vault_grants WHERE ws=?1 AND session=?2 LIMIT 500",[base_codec::json_str(ws),base_codec::json_str(key)]) { Ok(r) => r; Err(e) => return Err(e.message) }
+  for r in rows {
+    let owner = match sql_db::row_val(r,"body") { Str(b) => match base_codec::json_parse(b) { Ok(j) => jstr(jget(j,"request"),"owner"); Err(_) => "" }; _ => "" }
+    let need = "vault:" + owner + "@" + ws
+    if owner != "" && !out.contains(need) { out.push(need) }
   }
-  out
+  Ok(out)
 }
 
 // Why a chat holding vault grants does not move yet: the secrets it needs there do not move between stations.
@@ -69,15 +67,17 @@ pub fn needs_refusal(lang : Words, needs : Array[String]) -> String {
 }
 
 // The vault module's items of `ws` (vault.ts): each owner with secrets here, a page of them.
-fn vault_items(db : sql_db::Db, ws : String) -> Array[base_codec::Json] {
+fn vault_items(db : sql_db::Db, ws : String) -> Result[Array[base_codec::Json],String] {
   let out : Array[base_codec::Json] = []
-  match db.all("SELECT DISTINCT owner FROM (SELECT owner FROM vault_plain WHERE ws=?1 UNION SELECT owner FROM vaults WHERE ws=?1) ORDER BY owner LIMIT 200",[base_codec::json_str(ws)]) {
-    Ok(rows) => { for r in rows {
-      match sql_db::row_val(r,"owner") { Str(o) if o != "" => out.push(base_codec::json_obj([("id",base_codec::json_str("vault:" + o + "@" + ws)),("label",base_codec::json_str(o)),("state",base_codec::json_str("here")),("needs",base_codec::json_arr([]))])); _ => () }
-    } }
-    Err(_) => ()
+  let mut after = ""
+  while true {
+    let rows = match db.all("SELECT DISTINCT o AS owner FROM (SELECT owner AS o FROM vault_plain WHERE ws=?1 UNION SELECT json_extract(body,'$.owner') AS o FROM vaults WHERE ws=?1) WHERE o>?2 ORDER BY o LIMIT 200",[base_codec::json_str(ws),base_codec::json_str(after)]) { Ok(r) => r; Err(e) => return Err(e.message) }
+    for r in rows {
+      match sql_db::row_val(r,"owner") { Str(o) if o != "" => { after = o; out.push(base_codec::json_obj([("id",base_codec::json_str("vault:" + o + "@" + ws)),("label",base_codec::json_str(o)),("state",base_codec::json_str("here")),("needs",base_codec::json_arr([]))])) }; _ => () }
+    }
+    if rows.length() < 200 { break }
   }
-  out
+  Ok(out)
 }
 
 // GET /move's page for `ws` toward `to` (routes.ts `moveView`), its items paged by `read`.
@@ -87,6 +87,6 @@ pub fn move_page(db : sql_db::Db, lang : Words, home : String, read : MoveRead, 
   let failed = if item.starts_with("chats ") { (item.slice(6,item.length()),jstr(jget(last,"failed"),"error")) } else { ("","") }
   let failed_here = if jstr(last,"station") == read.to { failed } else { ("","") }
   let chats = chat_items(db,lang,home,ws,read.to,moving_key,failed_here)?
-  let plan = MoveSnapshot::{to:read.to,modules:[MoveModule::{id:"chats",needs:["vault"],items:chats},MoveModule::{id:"vault",needs:[],items:vault_items(db,ws)}],moving:moving,stopped:[],last:last}
+  let plan = MoveSnapshot::{to:read.to,modules:[MoveModule::{id:"chats",needs:["vault"],items:chats},MoveModule::{id:"vault",needs:[],items:vault_items(db,ws)?}],moving:moving,stopped:[],last:last}
   Ok(move_view(ws,read,plan))
 }

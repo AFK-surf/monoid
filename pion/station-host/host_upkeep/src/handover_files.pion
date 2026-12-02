@@ -209,3 +209,59 @@ fn gb(n : Double) -> String {
   let tenths = (n / 107374182.4).to_int()
   (tenths / 10).to_string() + "." + (tenths % 10).to_string() + " GB"
 }
+
+// What the rooms of hand-over `id`'s chats have here that its last copy no longer names (handover.ts `#prune`): set
+// aside where its drop puts it back from, let go once it is shown. What is rebuilt by name is left.
+pub fn prune_carried(w : World, data : String, id : String, carry : String, keys : Array[String]) -> Result[base_codec::Json,String] {
+  if !valid_hash(carry) { return Ok(base_codec::json_obj([("pruned",base_codec::json_int(0))])) }
+  let dir = handover_dir(data) + "/in/" + id
+  with_files(data,fn(files : builders_replica::Files) -> Result[base_codec::Json,String] {
+    let index_path = match files.safe_blob(in_files(data,id),carry)? { Some(p) => p; None => return Err("missing or unsafe copy index") }
+    let index = match files.read(index_path)? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("missing copy index") }
+    let from = jstr(index,"dataDir")
+    let named : Map[String,Bool] = Map::new()
+    match jget(index,"sessions") {
+      Arr(xs) => { for s in xs {
+        let list = match files.safe_blob(in_files(data,id),jstr(s,"list"))? { Some(p) => p; None => return Err("missing carry list") }
+        files.each_line(list,fn(line : String) -> Result[Unit,String] {
+          match base_codec::json_parse(line) { Ok(f) => named.set(station_store::moved_path(jstr(f,"path"),from,data),true); Err(_) => () }
+          Ok(())
+        })?
+      } }
+      _ => ()
+    }
+    let gone : Array[String] = []
+    for k in keys {
+      let room = match files.session_room_dir_of(data,k) { Some(r) => r; None => continue }
+      let stack : Array[String] = [room + "/workspace"]
+      while stack.length() > 0 {
+        let at = stack.pop().unwrap_or("")
+        let names = files.names(at).unwrap_or([])
+        let beside : Map[String,Bool] = Map::new()
+        for n in names { beside.set(n,true) }
+        for n in names {
+          let p = at + "/" + n
+          match files.lstat(p) {
+            Some((kind,_,_,_)) => {
+              if kind == "dir" { if builders_replica::rebuilt_by_name(n,beside) == 0 { stack.push(p) } }
+              else if !named.contains(p) && files.carried_place(data,p) { gone.push(p) }
+            }
+            None => ()
+          }
+        }
+      }
+    }
+    if gone.length() > 0 && !fs_mkdir_p(w,dir + "/aside") { return Err("cannot set aside what is pruned") }
+    let mut n = 0
+    for p in gone {
+      n += 1
+      let name = "pruned-" + n.to_string()
+      // (recorded before it moves, as carry's own setting aside: a drop finds it either way)
+      let line = base_codec::json_stringify(base_codec::json_obj([("path",base_codec::json_str(p)),("name",base_codec::json_str(name))])) + "\n"
+      let was = if fs_exists(w,dir + "/aside/list.txt") { fs_read(w,dir + "/aside/list.txt")? } else { "" }
+      write_private(dir + "/aside/list.txt",was + line)?
+      files.rename(p,dir + "/aside/" + name)?
+    }
+    Ok(base_codec::json_obj([("pruned",base_codec::json_int(n))]))
+  })
+}

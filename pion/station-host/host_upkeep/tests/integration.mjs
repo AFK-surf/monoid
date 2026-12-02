@@ -167,6 +167,10 @@ for (const [name, what] of [
   ["threads", "a hand-over brings only its own chats' threads, never another's or a platform's"],
   ["drop-kept", "a drop that cannot take everything out keeps its records and is not answered done"],
   ["settle-held", "a hand-over stopped before it went is dropped there as this station starts"],
+  ["foreign-handed", "a chat of the same key handed away in another workspace is not merged into"],
+  ["back-prune", "a chat moved back leaves out what was removed where it was and brings what was made there"],
+  ["gone-came-back", "an old record of a chat having gone hides nothing once it came back"],
+  ["node-drop", "a drop takes out what Node's process put in, and keeps a record it cannot read"],
 ]) {
   test(`handover: ${what}`, async (t) => {
     const data = await sandbox(t);

@@ -26,3 +26,23 @@ test "a whole move takes only the workspace's chats in sight here" {
   debug_assert(other.length() == 2 && other.contains("them") && other.contains("w2-here"),"another workspace: its own alone, never the home one's")
   db.close()
 }
+
+test "GET /moved pages every chat shown there and none gone but not shown" {
+  let db = move_db()
+  for i in 0..<501 {
+    let k = "m" + (1000 + i).to_string()
+    let _ = db.run("INSERT INTO sessions VALUES (?1,'handed:w1',NULL)",[base_codec::json_str(k)])
+    let _ = db.run("INSERT INTO handed_over VALUES (?1,'B',NULL,1,2,?2)",[base_codec::json_str(k),base_codec::json_int(i)])
+  }
+  let _ = db.exec("INSERT INTO sessions VALUES ('n-unshown',NULL,NULL); INSERT INTO handed_over VALUES ('n-unshown','B',NULL,1,2,3)")
+  let seen : Array[String] = []
+  let mut after = ""
+  while true {
+    let page = match moved_rows(db,"w1","w1",after,200) { Ok(p) => p; Err(e) => panic(e) }
+    for m in page { match base_codec::json_get(m,"session") { Some(Str(k)) => { seen.push(k); after = k }; _ => () } }
+    if page.length() < 200 { break }
+  }
+  debug_assert(seen.length() == 502,"every one shown there, the home workspace's other chat too: " + seen.length().to_string())
+  debug_assert(!seen.contains("n-unshown") && !seen.contains("far-chat"),"none gone and not shown, none of another workspace")
+  db.close()
+}
