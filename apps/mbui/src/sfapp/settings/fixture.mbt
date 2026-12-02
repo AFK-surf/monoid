@@ -5009,8 +5009,8 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ]),
         ]
       } else {
-        // Matches real cloud minimal peer projection: peer row omits workspace ID, mode, alias, and mark.
         [
+          // Matches real cloud minimal peer projection: peer row omits workspace ID, mode, alias, and mark.
           obj([
             ("workspace", str("ws1")),
             ("home", Json::boolean(true)),
