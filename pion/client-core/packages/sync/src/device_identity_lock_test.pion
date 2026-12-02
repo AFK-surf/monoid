@@ -99,16 +99,16 @@ test "device identity: the lock topic trusts this device only by its base key's 
 
   // not read yet: no device, not trusted, signs nothing
   let sm0 = core.current_safe_mode_view()
-  debug_assert(sm0.locked && !sm0.me.confirmed && !sm0.signs, "unread keys: not trusted")
+  device_identity_lock_must(sm0.locked && !sm0.me.confirmed && !sm0.signs, "unread keys: not trusted")
 
   // the lock's own device, its signing key read: trusted and signing
   let held_13 = core.set_device_identity(dev_id, Some(sign_key))
-  debug_assert(held_13, "a change said")
+  device_identity_lock_must(held_13, "a change said")
   let held_14 = !core.set_device_identity(dev_id, Some(sign_key))
-  debug_assert(held_14, "the same again is no change")
+  device_identity_lock_must(held_14, "the same again is no change")
   let sm1 = core.current_safe_mode_view()
-  debug_assert(sm1.locked && sm1.me.confirmed && sm1.signs, "on the lock: trusted and signing")
-  debug_assert(sm1.me.device == Some(dev_id), "its device the base key's id")
+  device_identity_lock_must(sm1.locked && sm1.me.confirmed && sm1.signs, "on the lock: trusted and signing")
+  device_identity_lock_must(sm1.me.device == Some(dev_id), "its device the base key's id")
   // the vaults' subscription, refreshed as the runtime refreshes it (`tell_device_identity`), now says it signs
   let refreshed = core.refresh_topic_with_topics("vaults")
   let sb = StringBuilder::new()
@@ -118,38 +118,38 @@ test "device identity: the lock topic trusts this device only by its base key's 
     sb.write_string(text)
   }
   let vaults_now = sb.to_string()
-  debug_assert(vaults_first.contains("\"canSign\":false"), "before: not signing: " + vaults_first)
-  debug_assert(vaults_now.contains("canSign") && vaults_now.contains("true") && !vaults_now.contains("\"canSign\":false"), "after: signing: " + vaults_now)
+  device_identity_lock_must(vaults_first.contains("\"canSign\":false"), "before: not signing: " + vaults_first)
+  device_identity_lock_must(vaults_now.contains("canSign") && vaults_now.contains("true") && !vaults_now.contains("\"canSign\":false"), "after: signing: " + vaults_now)
   let t1 = lock_topic_text(core, 1L)
-  debug_assert(t1.contains(dev_id) && t1.contains("\"signs\":true"), "the lock topic says so: " + t1)
+  device_identity_lock_must(t1.contains(dev_id) && t1.contains("\"signs\":true"), "the lock topic says so: " + t1)
 
   // its signing key unreadable this run (None): still trusted, signs nothing
   let held_15 = core.set_device_identity(dev_id, None)
-  debug_assert(held_15, "the key let go is a change")
+  device_identity_lock_must(held_15, "the key let go is a change")
   let sm2 = core.current_safe_mode_view()
-  debug_assert(sm2.me.confirmed && !sm2.signs, "no key in hand: trusted, not signing")
+  device_identity_lock_must(sm2.me.confirmed && !sm2.signs, "no key in hand: trusted, not signing")
 
   // another signing key than the lock lists: not signing
   let _ = core.set_device_identity(dev_id, Some(ed25519_key_id(other_sign_seed)))
   let sm3 = core.current_safe_mode_view()
-  debug_assert(sm3.me.confirmed && !sm3.signs, "another key: not signing")
+  device_identity_lock_must(sm3.me.confirmed && !sm3.signs, "another key: not signing")
 
   // another device (a base key the lock does not list), even with the listed signing key: not trusted
   let _ = core.set_device_identity(base_id_of(make_seed(130)), Some(sign_key))
   let sm4 = core.current_safe_mode_view()
-  debug_assert(sm4.locked && !sm4.me.confirmed && !sm4.signs, "another device: not trusted, not signing")
+  device_identity_lock_must(sm4.locked && !sm4.me.confirmed && !sm4.signs, "another device: not trusted, not signing")
   let t4 = lock_topic_text(core, 2L)
-  debug_assert(t4.contains("\"signs\":false"), "the lock topic says so: " + t4)
+  device_identity_lock_must(t4.contains("\"signs\":false"), "the lock topic says so: " + t4)
 
   // a workspace with no lock held: the key kept signs nothing there (views/lock.ts `signs` of a `mine` only), though
   // the app could (`can_sign`)
   let _ = core.set_device_identity(dev_id, Some(sign_key))
-  debug_assert(core.current_safe_mode_view().signs, "back on its own workspace's lock: signing")
+  device_identity_lock_must(core.current_safe_mode_view().signs, "back on its own workspace's lock: signing")
   core.switch_workspace("ws-none")
   let sm5 = core.current_safe_mode_view()
-  debug_assert(!sm5.locked && !sm5.signs && sm5.can_sign, "no lock held: not signing, could")
+  device_identity_lock_must(!sm5.locked && !sm5.signs && sm5.can_sign, "no lock held: not signing, could")
   core.switch_workspace("ws-dev")
-  debug_assert(core.current_safe_mode_view().signs, "switched back: signing again")
+  device_identity_lock_must(core.current_safe_mode_view().signs, "switched back: signing again")
   core.stop()
 }
 
@@ -177,13 +177,20 @@ test "set_device_identity: a first start's device, unknown until the mesh binds,
   // the lock subscribed, the signing key read, the base key not made yet (the mesh makes it as it binds)
   let t0 = lock_topic_text(core, 1L)
   let held_16 = core.set_device_identity("", Some(sign_key))
-  debug_assert(held_16, "the signing key read: a change")
-  debug_assert(!core.current_safe_mode_view().me.confirmed, "no base key yet: not trusted")
+  device_identity_lock_must(held_16, "the signing key read: a change")
+  device_identity_lock_must(!core.current_safe_mode_view().me.confirmed, "no base key yet: not trusted")
   // the mesh bound and gave its id (core_runtime `publish_mesh_device_id`): trusted, in this same run
   let held_17 = core.set_device_identity(dev_id, Some(sign_key))
-  debug_assert(held_17, "the mesh's id: a change, so lock and vaults are told")
+  device_identity_lock_must(held_17, "the mesh's id: a change, so lock and vaults are told")
   let sm = core.current_safe_mode_view()
-  debug_assert(sm.me.confirmed && sm.signs && sm.me.device == Some(dev_id), "trusted and signing once bound")
+  device_identity_lock_must(sm.me.confirmed && sm.signs && sm.me.device == Some(dev_id), "trusted and signing once bound")
   let t1 = lock_topic_text(core, 2L)
-  debug_assert(!t0.contains(dev_id) && t1.contains(dev_id) && t1.contains("\"signs\":true"), "the lock topic says so: " + t1)
+  device_identity_lock_must(!t0.contains(dev_id) && t1.contains(dev_id) && t1.contains("\"signs\":true"), "the lock topic says so: " + t1)
+}
+
+/// A check kept in `--release` builds too.
+fn device_identity_lock_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
 }

@@ -341,3 +341,27 @@ test "peek_excerpt_node and peek_message_node follow the configured text face wh
   t.draw()
   assert_eq(peek_faults(t), [])
 }
+
+///|
+test "a file's card's lines scroll across when wider than the card, without ellipsis truncation" {
+  let long_line = "pub fn active_note_touch_toolbar_should_show(self : State, viewport_width : Double) -> Bool { true }"
+  let t = peek_rig(fn(card) {
+    peek_rich_node(card, fn(rich) {
+      peek_file_head_node(rich, fn() { "paint.rs:289" }, fn() { false }, fn() { "~/src/paint.rs" }, fn() { "3 小时前" })
+      rich.box(fn(b) {
+        peek_file_lines_node(b, fn() { 288 }, fn() { ["// short", long_line, "}"] }, fn() { Some(289) }, fn() { [] })
+      })
+      |> ignore
+      peek_file_foot_node(rich, fn() { "30 KB" }, fn(_) {  })
+    })
+  })
+  let before = t.rect_of(long_line).unwrap()
+  assert_true(t.words().iter().all(fn(w) { !w.0.contains("...") }), msg="no ellipsis truncation")
+  let cx = before.0 + 40.0
+  let cy = before.1 + before.3 / 2.0
+  t.wheel_phase(cx, cy, 0.0, 2, dx=120.0)
+  t.draw()
+  let after = t.rect_of(long_line).unwrap()
+  assert_true(after.0 < before.0 - 20.0, msg="scrolled across: before=\{before.0}, after=\{after.0}")
+  assert_eq(peek_faults(t), [])
+}

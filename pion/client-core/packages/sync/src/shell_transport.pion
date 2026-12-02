@@ -418,6 +418,9 @@ pub struct MeshStationConfig {
   pub on_admission : Option[(MeshAdmission) -> Unit]
   pub get_cred_epoch : Option[() -> Int64]
   pub on_admitted_epoch : Option[(Int64) -> Unit]
+  // where the mesh keeps this device's key and what it learnt (`mesh::shell_store` where none is given): the host's
+  // one store, so every endpoint of this device makes or reads one key
+  pub store : Option[mesh::Store]
 }
 
 pub fn MeshStationConfig::new(
@@ -436,6 +439,7 @@ pub fn MeshStationConfig::new(
   on_admission : Option[(MeshAdmission) -> Unit] = None,
   get_cred_epoch : Option[() -> Int64] = None,
   on_admitted_epoch : Option[(Int64) -> Unit] = None,
+  store : Option[mesh::Store] = None,
 ) -> MeshStationConfig {
   MeshStationConfig::{
     workspace: workspace,
@@ -453,6 +457,7 @@ pub fn MeshStationConfig::new(
     on_admission: on_admission,
     get_cred_epoch: get_cred_epoch,
     on_admitted_epoch: on_admitted_epoch,
+    store: store,
   }
 }
 
@@ -851,7 +856,10 @@ fn MeshStationTransport::ensure_mesh_k(
       }
     }),
   )
-  let store = mesh::shell_store(self.sh)
+  let store = match self.config.store {
+    Some(s) => s
+    None => mesh::shell_store(self.sh)
+  }
   mesh::Mesh::make_k(
     self.sh,
     store,

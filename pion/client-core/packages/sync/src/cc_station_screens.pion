@@ -163,22 +163,18 @@ fn ClientCore::screens_env(self : ClientCore, st : String) -> views::ScreensEnv 
     utc_offset_min: self.utc_offset_min,
     lang,
     link_of: fn(id : String) -> String { station_page(st, "screen", id) },
-    // (the session's own chat among the viewer's listed ones; those it only takes part in are not kept apart here)
+    // (the session's own chat among the viewer's listed ones, else the first it takes part in: `chatOf`)
     chat_of: fn(session : String) -> Option[(String, String, String)] {
-      match store::get_chat_by_session(db, st, session) {
-        sql::SqlResult::Ok(Some(rec)) =>
-        if rec.id.length() == 0 {
+      match store::chat_named_of_agent(db, st, session) {
+        sql::SqlResult::Ok(Some((id, title))) =>
+        if id.length() == 0 {
           None
         } else {
-          let title = match base_codec::json_parse(rec.json) {
-            base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "title") {
-              Some(base_codec::Json::Str(t)) => if t.length() > 0 { Some(t) } else { None }
-              _ => None
-            }
-            base_codec::JsonParseResult::Err(_) => None
+          let shown = match title {
+            Some(t) => if t.length() > 0 { t } else { i18n::tr(lang, "core-views.screen.someChat") }
+            None => i18n::tr(lang, "core-views.screen.someChat")
           }
-          let shown = match title { Some(t) => t; None => i18n::tr(lang, "core-views.screen.someChat") }
-          Some((rec.id, shown, station_page(st, "chats", rec.id)))
+          Some((id, shown, station_page(st, "chats", id)))
         }
         _ => None
       }

@@ -806,7 +806,7 @@ fn carry_gather_in(
     }
     g.list = Some(list)
     let ids : Array[locate::Source] = []
-    let r_rows = match db.all("SELECT id, profile, runtime FROM runtime_sessions WHERE session_key = ? ORDER BY at", [base_codec::json_str(key)]) {
+    let r_rows = match db.all("SELECT r.id, r.profile, COALESCE(r.runtime, s.original_runtime, s.runtime) AS runtime FROM runtime_sessions r JOIN sessions s ON s.key = r.session_key WHERE r.session_key = ? ORDER BY r.at", [base_codec::json_str(key)]) {
       Ok(rs) => rs
       Err(e) => {
         list.out.close()
@@ -1175,7 +1175,7 @@ fn carry_sizes_in_db(
     let tplaces : Array[String] = []
     let mut complete = true
     let ids : Array[locate::Source] = []
-    let r_rows = match db.all("SELECT id, profile, runtime FROM runtime_sessions WHERE session_key = ? ORDER BY at", [base_codec::json_str(key)]) {
+    let r_rows = match db.all("SELECT r.id, r.profile, COALESCE(r.runtime, s.original_runtime, s.runtime) AS runtime FROM runtime_sessions r JOIN sessions s ON s.key = r.session_key WHERE r.session_key = ? ORDER BY r.at", [base_codec::json_str(key)]) {
       Ok(rs) => rs
       Err(e) => return Err(e.message)
     }
@@ -1574,16 +1574,13 @@ fn carry_place_body(
         return Ok(())
       }
       match there {
-        Some((kind, tsize, _, tmtime)) => {
+        Some((kind, tsize, _, _)) => {
           if kind == "file" && tsize == size {
-            let same_mtime = js_json::js_trunc(tmtime) == js_json::js_trunc(mtime)
-            let same_hash = if same_mtime {
-              true
-            } else {
-              match files.hash(safe_path) {
-                Ok(Some(h)) => h == hash
-                _ => false
-              }
+            // (the same size and time are no proof of the same bytes: a file kept as it is only once its hash is
+            // the copy's)
+            let same_hash = match files.hash(safe_path) {
+              Ok(Some(h)) => h == hash
+              _ => false
             }
             if same_hash {
               match p.now(safe_path, same) {

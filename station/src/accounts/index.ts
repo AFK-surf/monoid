@@ -257,7 +257,7 @@ export type AccountsDeps = {
   /// Profiles other stations share with this one (share/index.ts): how they are doing is their host's to say, and
   /// what the overview says of each profile's sharing. `recheck`: its host asks its provider again first.
   shared?: {
-    status(profile: Profile, recheck?: boolean, restricted?: string): Promise<{ check: Json; quota: Json }>;
+    status(profile: Profile, recheck?: boolean, restricted?: string): Promise<{ check: Json; quota: Json; quotaUnanswered?: boolean }>;
     /// `workspace`: the viewer's, whose stations alone it names (null: all).
     view(profile: Json, workspace: string | null): Json | null;
     lendCodex?(profile: Profile, rejected: boolean): Promise<number>;
@@ -664,10 +664,10 @@ export class Accounts {
   /// (the rounds run only while someone follows this station, and the borrower is not someone).
   /// `recheck`: the borrower was refused on it, so it is asked of its provider again first (`recheckProfile`).
   /// `restricted`: a borrower hit a provider account-restriction error (FB-68), so this host marks it blocked at once.
-  async lentHealth(id: string, recheck = false, restricted?: string): Promise<ProfileHealth> {
+  async lentHealth(id: string, recheck = false, restricted?: string): Promise<ProfileHealth & { quotaUnanswered?: boolean }> {
     if (recheck || (typeof restricted === "string" && restricted !== "")) {
-      await this.recheckProfile(id, false, restricted).catch(() => {});
-      return this.health(id);
+      const outcome = await this.recheckProfile(id, false, restricted).catch(() => undefined);
+      return { ...this.health(id), ...(outcome?.quotaUnanswered === true ? { quotaUnanswered: true } : {}) };
     }
     if (!this.quotas.has(id)) await this.refreshQuota(id).catch(() => null);
     else if (this.background.now() - this.quotaAskedAt(id) >= QUOTA_EVERY_MS) {
@@ -1915,11 +1915,12 @@ export class Accounts {
   }
 
   /// Profile `id` asked again after a runtime on it was refused (sessions/accounts.ts `recheck`): its login is good only
-  /// where its check says so and, for a runtime whose allowance is read, an allowance read now does too; a borrowed one
-  /// where its host says so having read it again (a host from before answers what it had: not taken for a reading). Else
-  /// it is over (`revoke`). `force`: refused again after a recheck and a retry in the same turn, it is over.
+  /// where its check says so and, for a runtime whose allowance is read, an allowance read now does too (or goes
+  /// unanswered — 429/5xx/timeout — while the login was not already revoked); a borrowed one where its host says so
+  /// having read it again (a host from before answers what it had: not taken for a reading). Else it is over (`revoke`).
+  /// `force`: refused again after a recheck and a retry in the same turn, it is over.
   /// `reason`: the failure message, so an explicit account restriction (FB-68) blocks the profile immediately.
-  async recheckProfile(id: string, force = false, reason?: string): Promise<void> {
+  async recheckProfile(id: string, force = false, reason?: string): Promise<{ quotaUnanswered?: boolean } | void> {
     const profile = this.profile(id);
     if (!profile || profile.enabled === false) return;
     if (borrowed(profile) && this.borrowFailed.has(id) && this.checks.get(id)?.state === "failed" && !(typeof reason === "string" && accountRestricted(reason))) {
@@ -1953,27 +1954,33 @@ export class Accounts {
       const got = await this.borrowedStatus(profile, true, undefined, true).catch(() => null);
       const check = got?.check;
       const quota = got?.quota;
-      // (an allowance not told, as a `claude setup-token` login's, read anew is as good as one told: as one here)
-      const good = isObject(check) && check.state === "ok" &&
-        (!quotaRead || (isObject(quota) && (quota.state === "ok" || quota.state === "unsupported") && typeof quota.checkedAt === "number" && quota.checkedAt > before));
+      // (an allowance not told, as a `claude setup-token` login's, read anew is as good as one told: as one here;
+      // a transient 429/5xx/timeout on the host's allowance endpoint leaves a valid check standing without revoking)
+      const quotaConfirmed = !quotaRead ||
+        (isObject(quota) && (quota.state === "ok" || quota.state === "unsupported") && typeof quota.checkedAt === "number" && quota.checkedAt > before);
+      const quotaUnanswered = got?.quotaUnanswered === true;
+      const good = isObject(check) && check.state === "ok" && (quotaConfirmed || (quotaUnanswered && !this.authRevoked.has(id)));
       if (good) {
-        this.authRevoked.delete(id);
+        if (quotaConfirmed) this.authRevoked.delete(id);
         await this.checkBorrowed(profile, stationLang()).catch(() => undefined);
-        return;
+        return quotaUnanswered ? { quotaUnanswered: true } : undefined;
       }
       return this.revoke(id, !saysOver(got), Math.max(before, readAt(got)));
     }
     if (force) return this.revoke(id, true);
     const generation = this.loginGeneration.get(id) ?? 0;
-    const quota = quotaRead && this.quotaFn ? await this.readQuota(id, true).catch(() => null) : undefined;
+    const quotaMeta: { unanswered?: boolean } = {};
+    const quota = quotaRead && this.quotaFn ? await this.readQuota(id, true, false, { stands: true, out: quotaMeta }).catch(() => null) : undefined;
     const check = await this.check(id, stationLang(), true).catch(() => null);
     // (signed in anew meanwhile: what was asked is of the login before)
     if ((this.loginGeneration.get(id) ?? 0) !== generation) return;
-    const good = check?.state === "ok" && (quota === undefined || quota?.state === "ok" || quota?.state === "unsupported");
+    const quotaUnanswered = quota !== null && quotaMeta.unanswered === true;
+    const quotaConfirmed = quota === undefined || (!quotaUnanswered && (quota?.state === "ok" || quota?.state === "unsupported"));
+    const good = check?.state === "ok" && (quotaConfirmed || (quotaUnanswered && !this.authRevoked.has(id)));
     if (good) {
-      this.authRevoked.delete(id);
+      if (quotaConfirmed) this.authRevoked.delete(id);
       if (this.checks.get(id)?.state !== "ok") this.keepCheck(id, { ...check! });
-      return;
+      return quotaUnanswered ? { quotaUnanswered: true } : undefined;
     }
     this.revoke(id, true);
   }
@@ -2194,7 +2201,7 @@ export class Accounts {
   /// Its host's `share.status` of a borrowed profile, asked once fewer than `BORROWED_ASKS_PER_HOST` asks are going to
   /// that host (each host queued apart, so a slow one holds back no other). `urgent`: a turn was refused on it, so it
   /// goes ahead of the background checks waiting.
-  private async borrowedStatus(profile: Profile, recheck = false, restricted?: string, urgent = false): Promise<{ check: Json; quota: Json }> {
+  private async borrowedStatus(profile: Profile, recheck = false, restricted?: string, urgent = false): Promise<{ check: Json; quota: Json; quotaUnanswered?: boolean }> {
     const host = String((profile.share as Json)?.host ?? "");
     let lane = this.hostAsks.get(host);
     if (!lane) this.hostAsks.set(host, (lane = { running: 0, waiting: [] }));
@@ -2439,14 +2446,20 @@ export class Accounts {
     return latest;
   }
 
-  private readQuota(id: string, afterReset: boolean, manual = false): Promise<ProfileQuota | null> {
+  private readQuota(
+    id: string,
+    afterReset: boolean,
+    manual = false,
+    opts?: { stands?: boolean; out?: { unanswered?: boolean } },
+  ): Promise<ProfileQuota | null> {
     const busy = this.quotaBusy.get(id);
     if (busy && !afterReset) return Promise.resolve(this.quotas.get(id) ?? null);
     // A read after a reset waits for any older one, so an in-flight snapshot from before cannot win.
+    const stands = opts?.stands ?? !afterReset;
     const read = (async () => {
       if (busy) await busy;
       // (asked because it changed, a reset used or signed in anew: what was read before is not what stands)
-      return this.askQuota(id, !afterReset, manual);
+      return this.askQuota(id, stands, manual, opts?.out);
     })();
     const done: Promise<void> = read.then(
       () => {},
@@ -2460,7 +2473,7 @@ export class Accounts {
   }
 
   /// `stands`: whether the allowance read before stands where this question gets no answer. `manual`: a person asks it.
-  private async askQuota(id: string, stands: boolean, manual = false): Promise<ProfileQuota | null> {
+  private async askQuota(id: string, stands: boolean, manual = false, out?: { unanswered?: boolean }): Promise<ProfileQuota | null> {
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
     if (profile.enabled === false) {
@@ -2516,6 +2529,7 @@ export class Accounts {
     if (stands && existing?.state === "blocked" && existing.restricted === true) return existing;
     const { signedOut, unanswered, recheck, ...asked } = await this.quotaFn(profile);
     if ((this.loginGeneration.get(id) ?? 0) !== generation) return this.quotas.get(id) ?? null;
+    if (out) out.unanswered = unanswered === true;
     // A login whose allowance cannot be asked of its provider (`claude setup-token`'s, claudeWithRefresh) is told it by
     // Claude Code.
     if (asked.state === "unsupported" && profile.runtime === "claude" && accessKind(profile) === "subscription" && profile.machine !== true && (await claudeTokenLoginIn(profile.home))) {

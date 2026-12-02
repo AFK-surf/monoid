@@ -120,3 +120,56 @@ test("ensure does not ask the download endpoint for a part the release and the s
   assert.match(run.stderr, /is not prebuilt/);
   assert.doesNotMatch(run.stderr, /unexpected github\.com probe/);
 });
+
+for (const releaseOk of [false, true] as const) test(`a stalled store download ${releaseOk ? "fails over to the release before retrying the store" : "retries the store when the release returns 404"}`, (t) => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), "native-stall-retry-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin"), cache = join(dir, "cache"), files = join(dir, "files"), archive = join(dir, "asset.tar.gz"), trace = join(dir, "trace.json");
+  mkdirSync(bin); mkdirSync(files);
+  writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(bin, "git"), 0o755);
+  writeFileSync(join(files, "libstillfail_shell.a"), "archive");
+  writeFileSync(join(files, "libstillfail_shell.libs"), "libs");
+  const packed = spawnSync("tar", ["-czf", archive, "-C", files, "."], { encoding: "utf8" });
+  assert.equal(packed.status, 0, packed.stderr);
+  const preload = join(dir, "preload.mjs");
+  writeFileSync(preload, `
+    import { readFileSync, writeFileSync } from 'node:fs';
+    const hits = [];
+    let storeTries = 0;
+    const record = (tag) => { hits.push(tag); writeFileSync(${JSON.stringify(trace)}, JSON.stringify(hits)); };
+    globalThis.fetch = async (at, init = {}) => {
+      const url = new URL(at);
+      if (url.hostname === 'app.still.fail') {
+        storeTries++;
+        record('store:' + storeTries);
+        if (storeTries === 1) {
+          return new Response(new ReadableStream({
+            start(c) {
+              init.signal?.addEventListener('abort', () => c.error(init.signal.reason), { once: true });
+            },
+          }), { status: 200 });
+        }
+        return new Response(readFileSync(process.env.NATIVE_TEST_ARCHIVE), { status: 200 });
+      }
+      if (url.hostname === 'github.com') {
+        record('github');
+        return ${releaseOk ? "new Response(readFileSync(process.env.NATIVE_TEST_ARCHIVE), { status: 200 })" : "new Response('', { status: 404 })"};
+      }
+      throw new Error('unexpected native request: ' + at);
+    };
+  `);
+  const run = spawnSync(process.execPath, ["--import", preload, join(root, "scripts/native.ts"), "fetch", "shell-apple", "darwin-arm64"], {
+    cwd: root, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, NATIVE_TEST_ARCHIVE: archive,
+      STILLFAIL_NATIVE_CACHE: cache, STILLFAIL_NATIVE: "", STILLFAIL_NATIVE_INBOX: "", STILLFAIL_DIRECT_DNS: "",
+      STILLFAIL_NATIVE_STORE: "https://app.still.fail/releases/natives", STILLFAIL_NATIVE_REPO: "AFK-surf/monoid",
+      STILLFAIL_NATIVE_RETRY_MS: "0", STILLFAIL_NATIVE_STALLED_MS: "40",
+      STILLFAIL_NATIVE_RELEASE: "native-artifacts", STILLFAIL_NATIVE_CACHE_MAX_BYTES: "0",
+      GH_TOKEN: "native-test-token", GITHUB_TOKEN: "" },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const cached = run.stdout.trim();
+  assert.equal(readFileSync(join(cached, "libstillfail_shell.a"), "utf8"), "archive");
+  assert.deepEqual(JSON.parse(readFileSync(trace, "utf8")), releaseOk ? ["store:1", "github"] : ["store:1", "github", "store:2"]);
+});

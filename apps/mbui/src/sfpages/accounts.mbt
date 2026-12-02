@@ -666,7 +666,7 @@ fn profile_full_workspaces(core : Core, address : String, o : Json?, p : Json?) 
   if !flag(m, "manages") {
     return []
   }
-  items(m, "workspaces").filter(fn(w) { text(Some(w), "mode") != "tasks" })
+  items(m, "stationWorkspaces").filter(fn(w) { text(Some(w), "workspace") != "" && text(Some(w), "mode") != "tasks" })
 }
 
 ///|
@@ -2925,7 +2925,7 @@ fn profile_workspaces_section_node(
     if !flag(m, "manages") {
       return []
     }
-    items(m, "workspaces").filter(fn(w) { !flag(Some(w), "home") })
+    items(m, "stationWorkspaces").filter(fn(w) { text(Some(w), "workspace") != "" && !flag(Some(w), "home") })
   }
   x.show(at_once=true, fn() { rows().length() > 0 }, fn(ws_sec) {
     let title = fn() { @sf.t("web-pages.profiles.workspaces.title") }

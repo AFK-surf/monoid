@@ -97,6 +97,10 @@ export type CommaOptions = ConnectsOptions & {
   ownerActiveAt?: (ws: string | null, ownerEmail: string | null) => number | null;
   /// Notifies when owner activity may have moved into a new 30-second bucket.
   onOwnerActiveChange?: (changed: () => void) => () => void;
+  /// Cheap opaque revision token for the station's configured/discovered models list.
+  modelsVersion?: () => unknown;
+  /// Notifies when the station's profile/model configuration changes.
+  onModelsChange?: (changed: () => void) => () => void;
   /// This station's id (cloud.state?.station ?? null), used to scope connect-level task.index fields.
   stationId?: () => string | null;
 };
@@ -136,7 +140,9 @@ export function makeComma(options: CommaOptions) {
         say: (ref, text, key, requester, connect, closeCard, expectedCardSeq, requesterEmail) => scoped().chats.say(ref, text, key, requester, connect, closeCard, expectedCardSeq, requesterEmail),
       } : null;
       return new CommaSurface({ connect: c.id, server: c.server, token: c.token, name: options.name?.(c.workspace ?? null) ?? hostname(), workspace, ownerEmail: c.resolvedOwnerEmail, tasks: t, store: options.store,
-        models: () => options.models?.(c.id) ?? [], book, stats: isIn ? () => scoped().indexes : options.empty,
+        models: () => options.models?.(c.id) ?? [], modelsVersion: options.modelsVersion,
+        onModelsChange: isIn ? (options.onModelsChange ?? ((changed) => options.config.listen(() => changed()))) : undefined,
+        book, stats: isIn ? () => scoped().indexes : options.empty,
         chats, inScope, previousExited: options.previousExited,
         workspaceMeta: isIn && options.workspaceMeta ? () => options.workspaceMeta!(c.workspace ?? null) : undefined,
         onWorkspaceMetaChange: isIn ? options.onWorkspaceMetaChange : undefined,

@@ -183,7 +183,8 @@ test "a profile's workspace row shows its own mark, but no repeated initial with
               {
                 value: Some({
                   "manages": true,
-                  "workspaces": [{ "workspace": "ws2", "name": "个人", "home": false, "emoji": Json::string(emoji), "icon": Json::string(icon) }],
+                  "workspaces": [{ "workspace": "", "name": "个人", "home": false }],
+                  "stationWorkspaces": [{ "workspace": "ws2", "name": "个人", "home": false, "emoji": Json::string(emoji), "icon": Json::string(icon) }],
                 }),
                 error: None,
                 version: 1,
@@ -4378,6 +4379,11 @@ test "disable management modal supports rapid consecutive toggles of different s
     "manages": true,
     "workspaces": [
       { "workspace": "ws1", "name": "星火工作室", "home": true, "mode": "full" },
+      { "workspace": "", "name": "个人", "home": false },
+      { "workspace": "", "name": "实验室", "home": false },
+    ],
+    "stationWorkspaces": [
+      { "workspace": "ws1", "name": "星火工作室", "home": true, "mode": "full" },
       { "workspace": "ws2", "name": "个人", "home": false, "mode": "full" },
       { "workspace": "ws3", "name": "实验室", "home": false, "mode": "full" },
     ],
@@ -4604,6 +4610,10 @@ test "legacy station without profileWithheld keeps workspace switches reflecting
     "manages": true,
     "workspaces": [
       { "workspace": "ws1", "name": "星火工作室", "home": true, "mode": "full" },
+      { "workspace": "", "name": "个人", "home": false },
+    ],
+    "stationWorkspaces": [
+      { "workspace": "ws1", "name": "星火工作室", "home": true, "mode": "full" },
       { "workspace": "ws2", "name": "个人", "home": false, "mode": "full" },
     ],
   }
@@ -4680,6 +4690,10 @@ test "disable modal keeps optimistic switch state after put succeeds until SSE o
   let memberships_two : Json = {
     "manages": true,
     "workspaces": [
+      { "workspace": "ws1", "name": "星火工作室", "home": true, "mode": "full" },
+      { "workspace": "", "name": "个人", "home": false },
+    ],
+    "stationWorkspaces": [
       { "workspace": "ws1", "name": "星火工作室", "home": true, "mode": "full" },
       { "workspace": "ws2", "name": "个人", "home": false, "mode": "full" },
     ],
@@ -4783,4 +4797,78 @@ test "disable modal keeps optimistic switch state after put succeeds until SSE o
   t.frame()
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="next overview update clears awaiting even if filtered profile state matches pre-put snapshot")
   assert_eq(t.audit(), [])
+}
+
+///|
+test "modern and legacy profile editors toggle peer workspace via stationWorkspaces even when cloud display workspaces omit peer id and mode" {
+  // 1) Modern profileWithheld editor: toggle peer workspace ws2 off -> withheld: ["ws2"].
+  let modern_calls : Array[(String, Json)] = []
+  let tm = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
+    {
+      ..s,
+      call: fn(name, params, done) {
+        modern_calls.push((name, params))
+        (s.call)(name, params, done)
+      },
+    }
+  })
+  tm.tap_text("可用 workspace")
+  presented_in(tm)
+  assert_eq(tm.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="modern home switch starts on")
+  assert_eq(tm.get(Switch, label="个人").check, Some(@view.Check::On), msg="modern peer switch starts on despite minimal cloud workspaces")
+  tm.click(Switch, label="个人")
+  tm.frame()
+  assert_eq(modern_calls.length(), 1)
+  assert_eq(modern_calls[0].0, "profile.put")
+  assert_eq(field(field(Some(modern_calls[0].1), "input"), "withheld"), Some(Json::array([Json::string("ws2")])))
+  assert_eq(tm.get(Switch, label="个人").check, Some(@view.Check::Off), msg="modern peer switch toggled off")
+  assert_eq(tm.audit(), [])
+
+  // 2) Legacy editor (no profileWithheld): joined peer workspace ws2 (already enabled on cc) still appears and can be turned off via input.workspaces.
+  let legacy_calls : Array[(String, Json)] = []
+  let tl = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, over=fn(s) {
+    {
+      ..s,
+      call: fn(name, params, done) {
+        legacy_calls.push((name, params))
+        done(Ok(obj([])))
+      },
+    }
+  })
+  assert_eq(tl.get(Switch, label="个人").check, Some(@view.Check::On), msg="legacy joined peer switch shown from stationWorkspaces")
+  tl.click(Switch, label="个人")
+  tl.frame()
+  assert_eq(legacy_calls.length(), 1)
+  assert_eq(legacy_calls[0].0, "profile.put")
+  assert_eq(field(field(Some(legacy_calls[0].1), "input"), "workspaces"), Some(Json::array([])))
+  assert_eq(tl.audit(), [])
+
+  // 3) Display-only memberships without stationWorkspaces never masquerade as editable peer switches.
+  let td = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "memberships" {
+          {
+            value: Some({
+              "manages": true,
+              "loading": false,
+              "canJoin": true,
+              "workspaces": [
+                { "workspace": "ws1", "name": "星火工作室", "home": true, "here": true, "mode": "full" },
+                { "workspace": "", "name": "个人", "home": false, "here": false },
+              ],
+            }),
+            error: None,
+            version: 1,
+          }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      },
+    }
+  })
+  assert_true(td.find("可用 workspace") is None, msg="display-only rows without stationWorkspaces do not show available workspaces row")
+  assert_true(td.query(Switch, label="个人") is None, msg="display-only rows without stationWorkspaces do not render peer switch")
+  assert_eq(td.audit(), [])
 }
