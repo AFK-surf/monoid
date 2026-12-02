@@ -71,7 +71,7 @@ priv struct TreeTerminal {
 }
 
 ///|
-// kept across runs: emptied as a run begins (view_forget); each let go with its node (tree_terminal_gone)
+// kept across runs: window-tree nodes only; emptied as a run begins (view_forget); each let go with its node (tree_terminal_gone)
 let tree_terminals : ByNode[TreeTerminal] = ByNode::new()
 
 ///|

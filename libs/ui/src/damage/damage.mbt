@@ -1267,9 +1267,11 @@ fn same_pieces(
 
 ///|
 /// Fast unrolled 4-lane FNV-1a fingerprint over an instance's 24 core slots (`0..23`: rect, radius, kind,
-/// style/border/glyphs, fill color, border/atlas/band slots, main clip rect, texture/ink). Used solely for
-/// candidate matching in `Damage::changed` when `seg != seg_old`, where every matched pair `(ko, kn)` is
-/// verified unconditionally across all 60 slots (and band pieces) by `same_diff(ko, kn)`.
+/// style/border/glyphs, fill color, border/atlas/band slots, main clip rect, texture/ink). Used by `Damage::changed`
+/// when `seg != seg_old` for `having()` pre-filtering, `unmatched()`'s `most_edits` check, and `match_between()`
+/// pairing; instances whose mutation is confined to tail slots `24..59` pair through Myers instead of dropping as
+/// unmatched, and every matched pair `(ko, kn)` is still unconditionally verified across all 60 slots (and band
+/// pieces) by `same_diff(ko, kn)` so damage coverage stays sound.
 fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
   let o = k * inst_size
   guard k >= 0 && o + inst_size <= a.length() else { @halt.saying("damage: an instance past its frame") }

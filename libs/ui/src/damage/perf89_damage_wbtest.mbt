@@ -29,7 +29,7 @@ fn perf89_ref_inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
 }
 
 ///|
-test "perf89: 8-way inst_hash matches 4-way reference bit-for-bit and detects every slot mutation" {
+test "perf89: unrolled core inst_hash matches 4-way 24-slot reference bit-for-bit and detects core slot mutations" {
   let a = FixedArray::make(3 * inst_size, 0.0)
   for k in 0..<3 {
     for j in 0..<inst_size {

@@ -22,7 +22,7 @@ priv struct TreeStream {
 
 ///|
 /// The streams of the window's tree, by the node each is drawn in.
-// kept across runs: emptied as a run begins (view_forget); each let go with its node (tree_stream_gone)
+// kept across runs: window-tree nodes only; emptied as a run begins (view_forget); each let go with its node (tree_stream_gone)
 let tree_streams : ByNode[TreeStream] = ByNode::new()
 
 ///|

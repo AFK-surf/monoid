@@ -5,7 +5,7 @@
 // - `having` binary search with empty, boundary, duplicate, and miss cases.
 
 ///|
-test "perf86: same_pair and inst_hash detect single-slot changes across all 60 slots" {
+test "perf86: same_pair detects all 60 slots and core inst_hash detects slots 0..<24" {
   let a = FixedArray::make(inst_size * 2, 0.0)
   let b = FixedArray::make(inst_size * 2, 0.0)
   for j in 0..<inst_size {

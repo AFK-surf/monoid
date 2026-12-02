@@ -76,15 +76,15 @@ pub fn[P] Nav::slide_moment(self : Nav[P], v : @view.View) -> Double {
 }
 
 ///|
-/// Per-page transition veils painted directly after each page's children in `view_host.mbt`:
+/// Per-page transition veils painted directly after each page's children in `view_host.mbt` (window-tree nodes only):
 /// zero extra tree nodes, zero layout passes, and zero reactive bindings on push/pop/rest.
 // kept across runs: cleared by view_forget
 let nav_veils : ByNode[(Double, Double, Double, Double, Double) -> (Double, Double, Double, Double, Int64)?] = ByNode::new()
 
 ///|
-/// Per-page horizontal exposed-strip clip for covered `beside` pages during parallax push/pop (`under_parallax < 1.0`):
-/// zero extra tree nodes, zero layout passes, and zero reactive bindings; avoids ~50% GPU overdraw and keeps
-/// `words`/`text_runs` free of occluded underlying-page elements.
+/// Per-page horizontal exposed-strip clip for covered `beside` pages during parallax push/pop (`under_parallax < 1.0`,
+/// window-tree nodes only): zero extra tree nodes, zero layout passes, and zero reactive bindings; avoids ~50% GPU
+/// overdraw and keeps `words`/`text_runs` free of occluded underlying-page elements.
 // kept across runs: cleared by view_forget
 let nav_clips : ByNode[(Double, Double, Double) -> (Double, Double, Bool)?] = ByNode::new()
 

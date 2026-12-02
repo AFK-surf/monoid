@@ -9,7 +9,7 @@ fn same_pair(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int)
 }
 
 ///|
-test "inst_hash detects every single-slot mutation and cross-lane swaps" {
+test "same_pair detects all 60 slots and core inst_hash detects slots 0..<24 plus cross-lane swaps" {
   let a = FixedArray::make(inst_size * 2, 0.0)
   for j in 0..<inst_size {
     a[j] = (j * 17 + 3).to_double() * 0.25

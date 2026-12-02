@@ -59,7 +59,7 @@ priv struct TreeField {
 }
 
 ///|
-/// The fields of the window's tree, by the node each is.
+/// The fields of the window's tree, by the node each is (window-tree nodes only, as view_blocks/tree_said_of).
 // kept across runs: put back as a run begins (view_forget); each let go with its node (tree_field_gone)
 let tree_fields : ByNode[TreeField] = ByNode::new()
 
@@ -609,13 +609,19 @@ fn tree_field_pressing(id : @view.NodeId) -> @view.NodeId {
   if tree_fields.contains(id) {
     return id
   }
-  let mut found = id
-  tree_fields.each(fn(fid, tf) {
-    if tf.pressed_node == Some(id) {
-      found = fid
+  if tree_fields.count != 0 {
+    let len = tree_fields.gens.length()
+    for at = 0; at < len; at = at + 1 {
+      let gen = tree_fields.gens.unsafe_get(at)
+      if gen >= 0 {
+        match tree_fields.vals.unsafe_get(at) {
+          Some(tf) if tf.pressed_node == Some(id) => return ({ at, gen } : @view.NodeId)
+          _ => ()
+        }
+      }
     }
-  })
-  found
+  }
+  id
 }
 
 ///|

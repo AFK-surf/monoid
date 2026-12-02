@@ -6737,8 +6737,10 @@ pub fn View::edge_dashed(self : View, on : Live[Bool], loc~ : SourceLoc) -> View
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
-    dashed_edges.remove(id)
-    tree.paint_map_clear(id.at, PAINT_MAP_EDGE_DASHED)
+    if dashed_edges.contains(id) {
+      dashed_edges.remove(id)
+      tree.paint_map_clear(id.at, PAINT_MAP_EDGE_DASHED)
+    }
   }) |> ignore
   self.bind(loc~, EdgeDashed, on, Paint, fn(on) {
     if on {
@@ -6782,8 +6784,10 @@ pub fn View::notch(self : View, notch : Live[(Double, Double, Double)], loc~ : S
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
-    notches.remove(id)
-    tree.paint_map_clear(id.at, PAINT_MAP_NOTCH)
+    if notches.contains(id) {
+      notches.remove(id)
+      tree.paint_map_clear(id.at, PAINT_MAP_NOTCH)
+    }
   }) |> ignore
   self.bind(loc~, Notch, notch, Paint, fn(n) {
     if n.1 > 0.0 {
@@ -6805,8 +6809,10 @@ pub fn View::shadow_outside(self : View, out : Live[Bool], loc~ : SourceLoc) -> 
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
-    shadows_out.remove(id)
-    tree.paint_map_clear(id.at, PAINT_MAP_SHADOW_OUT)
+    if shadows_out.contains(id) {
+      shadows_out.remove(id)
+      tree.paint_map_clear(id.at, PAINT_MAP_SHADOW_OUT)
+    }
   }) |> ignore
   self.bind(loc~, ShadowOut, out, Paint, fn(o) {
     if o {
@@ -6828,8 +6834,10 @@ pub fn View::cut_across(self : View, across : Live[(Double, Double)?], loc~ : So
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
-    cuts_across.remove(id)
-    tree.paint_map_clear(id.at, PAINT_MAP_CUT_ACROSS)
+    if cuts_across.contains(id) {
+      cuts_across.remove(id)
+      tree.paint_map_clear(id.at, PAINT_MAP_CUT_ACROSS)
+    }
   }) |> ignore
   self.bind(loc~, CutAcross, across, Paint, fn(a) {
     match a {
@@ -6856,8 +6864,10 @@ pub fn View::magnifies(self : View, m : Live[(Double, Double, Double)?], loc~ : 
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
-    magnifiers.remove(id)
-    tree.paint_map_clear(id.at, PAINT_MAP_MAGNIFIES)
+    if magnifiers.contains(id) {
+      magnifiers.remove(id)
+      tree.paint_map_clear(id.at, PAINT_MAP_MAGNIFIES)
+    }
   }) |> ignore
   self.bind(loc~, Magnifies, m, Paint, fn(m) {
     match m {
