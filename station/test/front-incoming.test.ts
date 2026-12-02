@@ -7,7 +7,7 @@ import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Front, Incoming, withFront } from "../src/mesh/front.ts";
+import { Front, Incoming, LocalStreamHandoffError, withFront } from "../src/mesh/front.ts";
 import type { Mesh } from "../src/mesh/native.ts";
 
 function stream(id: number, index?: number) {
@@ -529,6 +529,45 @@ test("a front linked to anew that has no such operation is linked to all the sam
     await endpoint.close();
   } finally {
     for (const s of links) s.destroy();
+    server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("streamNotHanded rejects pending and subsequent socketOf with LocalStreamHandoffError", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "front-not-handed-"));
+  const sock = join(dir, "front.sock");
+  let accepted: Socket | undefined;
+  const server = createServer((s) => { accepted = s; });
+  await new Promise<void>((resolve) => server.listen(sock, resolve));
+  try {
+    const front = await Front.open(sock);
+    // Case 1: socketOf is already awaiting stream 41 when streamNotHanded arrives.
+    const waiting = front.socketOf(41, 10);
+    accepted!.write(JSON.stringify({ event: "streamNotHanded", stream: 41, conn: 10, error: "Connection refused (os error 61)" }) + "\n");
+    await assert.rejects(
+      waiting,
+      (e: unknown) => e instanceof LocalStreamHandoffError && /Connection refused/.test(e.message),
+    );
+    // Case 2: streamNotHanded arrives before socketOf(42, 10) is called.
+    accepted!.write(JSON.stringify({ event: "streamNotHanded", stream: 42, conn: 10, error: "backlog full" }) + "\n");
+    // Wait a tick for readline to process the control line.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    // Give the socket a micro-roundtrip via an ask to ensure line 42 was read deterministically.
+    let answered = false;
+    accepted!.once("data", (buf) => {
+      const req = JSON.parse(buf.toString("utf8").trim());
+      accepted!.write(JSON.stringify({ id: req.id, ok: true }) + "\n");
+      answered = true;
+    });
+    await front.ask("ping");
+    assert.equal(answered, true);
+    await assert.rejects(
+      front.socketOf(42, 10),
+      (e: unknown) => e instanceof LocalStreamHandoffError && /backlog full/.test(e.message),
+    );
+    front.close();
+  } finally {
     server.close();
     await rm(dir, { recursive: true, force: true });
   }

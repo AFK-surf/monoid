@@ -70,6 +70,22 @@ pub fn TypedFrontClient::on_line(self : TypedFrontClient, line : String) -> mesh
         _ => return mesh_door::FrontReply::Ignored
       }
     }
+    Some(base_codec::Json::Str("streamNotHanded")) => {
+      match base_codec::json_get(obj, "stream") {
+        Some(base_codec::Json::Num(sn, _)) => {
+          let cid = match base_codec::json_get(obj, "conn") {
+            Some(base_codec::Json::Num(cn, _)) => cn.to_int64()
+            _ => -1L
+          }
+          let err_msg = match base_codec::json_get(obj, "error") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => ""
+          }
+          return mesh_door::FrontReply::StreamNotHandedEvent(sn.to_int64(), cid, err_msg)
+        }
+        _ => return mesh_door::FrontReply::Ignored
+      }
+    }
     _ => ()
   }
   let id : Int64 = match base_codec::json_get(obj, "id") {
@@ -102,6 +118,14 @@ pub fn TypedFrontClient::close(self : TypedFrontClient, reason : String) -> Arra
   }
   self.pending = Map::new()
   abandoned
+}
+
+pub let MAX_LOCAL_HANDOFF_RETRIES : Int = 3
+
+/// Whether an outbound RPC whose local front-to-station Unix handoff failed (`streamNotHanded`) may be requeued.
+/// Bounded so a persistently stuck station never loops requeues indefinitely.
+pub fn should_requeue_local_handoff(attempts : Int) -> Bool {
+  attempts < MAX_LOCAL_HANDOFF_RETRIES
 }
 
 pub fn build_front_insert_relay_ask(url : String) -> front_wire::FrontAsk {
