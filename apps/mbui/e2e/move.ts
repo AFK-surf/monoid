@@ -1702,8 +1702,7 @@ try {
         mounted = true;
         sh("cp", ["-a", `${orig}/.`, DATA.C]);
         rmSync(orig, { recursive: true, force: true });
-        // (a login of C's own, so a chat made there answers with nothing moved to it: what shows C works once nothing
-        // can move there, the floor refusing every chat on a disk this small)
+        // (a login of C's own, so a chat made there answers with nothing moved to it)
         addLogin("C", "cc-c");
         stationDo("again", "third");
         await a.until({ topic: "stations", scope: ws }, (v) => (v ?? []).find((s: J) => s.id === cId && s.online), 120_000);
@@ -1741,24 +1740,20 @@ try {
             if (at(/cwd=(\S+)/.exec(said)?.[1] ?? "") !== "A") throw new Error(said);
           });
         }
-        // (a station keeps the larger of 20 GiB and a tenth of its disk free, handover.ts `floorOf`: C, on 1.6 GB, takes
-        // no chat at all, and says so in numbers before anything of it is held)
-        await check("3e: a small chat's move to C: refused before it is held, in the floor's words with its numbers; on A, nothing of it on C", async () => {
+        // (the larger of 20 GiB and a tenth of its disk, handover.ts `floorOf`, is a reminder, not a limit: C, on 1.6 GB,
+        // far below it, still takes a small chat that leaves HEADROOM free there)
+        await check("3e: a small chat's move to C, below the floor but leaving HEADROOM: it goes and answers on C", async () => {
           const small = await newChat(`f3e-small-${tag}`);
           const t0 = Date.now();
           await a.call("move.start", { station: A, to: cId, module: "chats", item: small, withNeeds: true });
           const l = await turnEnds("A", t0);
           for (const d of l.done ?? []) if (d.module === "accounts") toC.add(d.id);
-          const o = outOf(small);
+          log(`  ${outcome(l)}`);
           const why = failedWhy(l, `chats ${small}`) || (l.refused ?? []).map((r: J) => r.why).join(" | ");
-          log(`  ${outcome(l)}; its hand-over ${o?.step ?? "none"} held=${o?.held ?? "-"}`);
-          const nums = [...why.matchAll(/(\d+(?:\.\d+)?)\s*(?:GB|GiB)/g)].map((m) => m[1]);
-          if (nums.length < 3) throw new Error(`not the floor's words with its three numbers (left there, the chat's, the floor): ${why}`);
-          if (o !== null && o.held !== false) throw new Error("it was held before it was refused");
-          if (standing("A", small) !== "live") throw new Error(standings(small));
-          if (standing("C", small) !== "none") throw new Error(`C has ${standing("C", small)} of it`);
-          if (handovers("C", "in").some((i) => (i.keys ?? []).includes(small) && i.step === "coming")) throw new Error(`C has a hand-over of it coming: ${brief(handovers("C", "in"))}`);
-          log(`  said: ${why.slice(0, 300)} (${nums.join(", ")})`);
+          if (why !== "") throw new Error(`refused below the floor: ${why}`);
+          if (standing("C", small) !== "live") throw new Error(standings(small));
+          const said = await say(small, `drill-note:f3e-small-${tag}`, `drill-noted f3e-small-${tag}`);
+          if (at(/cwd=(\S+)/.exec(said)?.[1] ?? "") !== "C") throw new Error(said);
         });
         await check("3e: C still works where it needs no room for a chat: a chat made on C answers there, and C answers its move page", async () => {
           const { key: made } = await a.call("chat.create", { station: C, runtime: "claude", profile: "cc-c" });

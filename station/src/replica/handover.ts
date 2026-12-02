@@ -1116,10 +1116,11 @@ export class Handover {
     // makes; what it has in place already, a room left there before, is not sent and adds nothing)
     const fits = (adds: number) => {
       const need = adds + Math.ceil(adds / 20);
-      if (typeof begun?.free !== "number") return;
-      if (begun.free - need < HEADROOM) throw new Said(why("noRoom", { station: o.toName || o.to.slice(0, 12), free: gb(begun.free), need: gb(need), floor: gb(HEADROOM) }));
-      if (begun.free - need < floor) log.warn("handover", "goes below the room kept free there: a reminder, not a limit", { id: o.id, station: o.to.slice(0, 12), free: begun.free, need, floor });
+      if (typeof begun?.free === "number" && begun.free - need < HEADROOM) throw new Said(why("noRoom", { station: o.toName || o.to.slice(0, 12), free: gb(begun.free), need: gb(need), floor: gb(HEADROOM) }));
     };
+    const whole = g.bytes + Math.ceil(g.bytes / 20);
+    // (below the floor with all of it: a reminder, logged; what it lacks there may well leave the floor free)
+    if (!held && typeof begun?.free === "number" && begun.free - whole < floor) log.warn("handover", "may go below the room kept free there: a reminder, not a limit", { id: o.id, station: o.to.slice(0, 12), free: begun.free, whole, floor });
     if (g.gits > 0 && begun?.git === false) throw new Said(why("noGit", { station: o.toName || o.to.slice(0, 12), n: g.gits }));
     d.fail?.("files");
     const carry = await sendGathered(g, {
@@ -1160,7 +1161,7 @@ export class Handover {
       ...(d.packMost !== undefined ? { packMost: d.packMost } : {}),
       most: d.lackMost ?? LACK_MOST,
       // (what it lacks there asked first only where all of it might not fit: else no more is asked than it sends)
-      ...(held || typeof begun?.free !== "number" || begun.free - (g.bytes + Math.ceil(g.bytes / 20)) >= floor ? {} : { adds: fits }),
+      ...(held || typeof begun?.free !== "number" || begun.free - whole >= HEADROOM ? {} : { adds: fits }),
       stopping: () => this.#closed || o.abandoned === true,
       total: (bytes) => void (held || (o.total = bytes, o.done = 0, progress?.({ done: 0, total: bytes, unit: "bytes" }))),
       done: (bytes) => void (held || (o.done += bytes, progress?.({ done: o.done, total: o.total, unit: "bytes" }))),

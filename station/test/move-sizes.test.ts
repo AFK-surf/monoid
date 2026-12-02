@@ -14,6 +14,7 @@ import { HEADROOM } from "../src/replica/retire.ts";
 import { moved } from "../src/replica/restore.ts";
 import { SIZES_BATCH, Sizes } from "../src/move/sizes.ts";
 import { say } from "../src/sessions/lifecycle.ts";
+import { roomWords } from "../src/tools/move.ts";
 import { WS, A, B, world, endTurn, stillfailChat } from "./move-world.ts";
 
 type Json = any;
@@ -231,6 +232,17 @@ test("below the floor there is a reminder, not a limit: a whole move and one cha
   assert.equal(await one.a.moves.handover.handOver(one.key, B).then(() => null, (e: Error) => e.message), null);
   await one.w.quiet();
   assert.equal(one.a.rig.store.handedTo(one.key)?.station, B);
+});
+
+test("station_move's room says going below the floor there is a reminder, only where it would", async () => {
+  const yes = await full(200 * 1024, 0, false, FLOOR_MIN - 1024 ** 3);
+  const below = await yes.a.moves.room(WS, B, [yes.key]);
+  assert.equal(below.belowFloor, true, JSON.stringify(below));
+  assert.match(roomWords(below), /a reminder, not a limit/);
+  const no = await full(200 * 1024, 30 * 1024 ** 3, false, FLOOR_MIN);
+  const above = await no.a.moves.room(WS, B, [no.key]);
+  assert.equal(above.belowFloor, undefined, JSON.stringify(above));
+  assert.doesNotMatch(roomWords(above), /reminder/);
 });
 
 test("a station that says nothing of its disk or its rooms (one from before) is refused no whole move by a sum", async () => {
