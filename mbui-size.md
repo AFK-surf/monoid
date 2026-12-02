@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [65c00f8e1](https://github.com/AFK-surf/monoid/commit/65c00f8e194d29f09747986995402de90b69543d) feat(pion): pin pion@1cc3770752 + invar@22dd1d0310 | 3.06 | 4.19 | 17.83 | 40.48 | 63.14 | 35.59 | 72.39 | 123.7 | 139.37 |
 | [bf726c40d](https://github.com/AFK-surf/monoid/commit/bf726c40d6f0a64220d54b2aefb8e7259e838b3d) fix(core-ts): preserve live QUIC across freeze idl | 3.06 | 4.19 | 17.83 | 40.48 | 63.14 | 35.59 | 72.39 | 123.67 | 128.51 |
 | [47658df7f](https://github.com/AFK-surf/monoid/commit/47658df7fa08f51216435038ce8c4d0ee71de422) perf(ui): optimize ride scanning, clip reads, rest | 3.06 | 4.19 | 17.83 | 40.48 | 63.14 | 35.59 | 72.39 | 123.67 | 128.51 |
 | [a7d9fffbd](https://github.com/AFK-surf/monoid/commit/a7d9fffbd203064f80dab3f2bf80a90f6ec1b278) fix(mbui): pass -W to adb am start in Android idle | 3.06 | 4.19 | 17.83 | 40.48 | 63.14 | 35.59 | 72.39 | 123.67 | 128.51 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [17f646401](https://github.com/AFK-surf/monoid/commit/17f64640191f2158d2f6c1e0e8eadf9d7e342eda) test(station): eliminate startup sweep_hourly race | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
 | [57def8ffe](https://github.com/AFK-surf/monoid/commit/57def8ffe361e337dcf82cc4ffda2286fffd36b8) feat(pion): pin invar@a0e686d4ef and pion@865e6352 | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
 | [267be9c80](https://github.com/AFK-surf/monoid/commit/267be9c80ef836713cad00bf9d05ac37a8325ece) feat(pion/app): build, symbol-check and link still | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
-| [3ca6a9640](https://github.com/AFK-surf/monoid/commit/3ca6a96404ae51e5798369ce46cb4af8912f5b5c) feat(pion/app): Wave 5C-1 native host parity (loca | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [65c00f8e1](https://github.com/AFK-surf/monoid/commit/65c00f8e194d29f09747986995402de90b69543d) feat(pion): pin pion@1cc3770752 + invar@22dd1d0310 | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.11 |
 | [bf726c40d](https://github.com/AFK-surf/monoid/commit/bf726c40d6f0a64220d54b2aefb8e7259e838b3d) fix(core-ts): preserve live QUIC across freeze idl | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59 |
 | [47658df7f](https://github.com/AFK-surf/monoid/commit/47658df7fa08f51216435038ce8c4d0ee71de422) perf(ui): optimize ride scanning, clip reads, rest | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.18 |
 | [a7d9fffbd](https://github.com/AFK-surf/monoid/commit/a7d9fffbd203064f80dab3f2bf80a90f6ec1b278) fix(mbui): pass -W to adb am start in Android idle | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.97 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [17f646401](https://github.com/AFK-surf/monoid/commit/17f64640191f2158d2f6c1e0e8eadf9d7e342eda) test(station): eliminate startup sweep_hourly race | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.15 |
 | [57def8ffe](https://github.com/AFK-surf/monoid/commit/57def8ffe361e337dcf82cc4ffda2286fffd36b8) feat(pion): pin invar@a0e686d4ef and pion@865e6352 | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.13 |
 | [267be9c80](https://github.com/AFK-surf/monoid/commit/267be9c80ef836713cad00bf9d05ac37a8325ece) feat(pion/app): build, symbol-check and link still | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.29 |
-| [3ca6a9640](https://github.com/AFK-surf/monoid/commit/3ca6a96404ae51e5798369ce46cb4af8912f5b5c) feat(pion/app): Wave 5C-1 native host parity (loca | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59 |
