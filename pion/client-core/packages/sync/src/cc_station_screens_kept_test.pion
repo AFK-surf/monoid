@@ -282,3 +282,20 @@ test "screens kept: an authorization boundary takes them off the disk; another a
   core.purge_workspace_memory(OPS_WS, [OPS_WS + "/st1"])
   sk_must(sk_doc(core, "screens").is_none(), "off the disk with the workspace")
 }
+
+test "screens kept: a refusal of a read begun before the station said them since is no word against what it said" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let kept = SkKept::new()
+  let st = HeldStation::new()
+  let core = sk_core(rt, sim_db, st, kept)
+  // a read out, then the station's stream tells its screens, then the old read's 401 lands
+  let _ = sc_sub(core, 1, "screens")
+  let _ = rt.run_ready()
+  core.station_memory_told(OPS_WS + "/st1", "screens", base_codec::json_obj([("screens", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("desktop"))])]))]))
+  st.answer(401, "{}")
+  let _ = rt.run_ready()
+  let v = sk_screens(core, 2)
+  sk_must(sc_field(v, "known") == "true" && sc_field(v, "denied") == "absent", "what it said stands: " + base_codec::json_stringify(v))
+  sk_must(sk_doc(core, "screens").is_some() && sk_cap(kept, "screens") == "none", "kept, no refusal counted: " + sk_cap(kept, "screens"))
+}

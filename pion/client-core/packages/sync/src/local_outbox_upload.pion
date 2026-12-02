@@ -196,7 +196,7 @@ fn LocalOutbox::dispatch_inline_upload(
                   _ => have + part.length()
                 }
                 // (nothing more taken: it does not go up, said as a failure to send it again later)
-                if now == have || now > size {
+                if now <= have || now >= size {
                   failed("upload", network_error_hint(msg.station))
                 } else {
                   (part_from[0])(now)

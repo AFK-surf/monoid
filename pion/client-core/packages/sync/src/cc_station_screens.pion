@@ -37,6 +37,9 @@ struct ScreensStore {
   denied : Map[String, Int]
   /// The latest read or word of each (`#screensSeq`, `#terminalsSeq`): an older read landing after it is dropped.
   seqs : Map[String, Int64]
+  /// How many times each was said by its station (`#screensConfirmSeq`, `#terminalsConfirmSeq`): a refusal of a read
+  /// begun before the latest is no word against it.
+  confirms : Map[String, Int64]
 }
 
 fn ScreensStore::new() -> ScreensStore {
@@ -49,6 +52,7 @@ fn ScreensStore::new() -> ScreensStore {
     kept_off: false,
     denied: Map::new(),
     seqs: Map::new(),
+    confirms: Map::new(),
   }
 }
 
@@ -61,6 +65,7 @@ fn ScreensStore::clear(self : ScreensStore) -> Unit {
   self.kept_off = false
   self.denied.clear()
   self.seqs.clear()
+  self.confirms.clear()
 }
 
 fn screens_key(kind : String, st : String) -> String {
@@ -90,6 +95,7 @@ fn ClientCore::hold_station_memory(self : ClientCore, kind : String, st : String
   }
   let browser = match base_codec::json_get(said, "browser") { Some(base_codec::Json::Bool(true)) => kind == "screens"; _ => false }
   self.screens.denied.remove(k)
+  self.screens.confirms.set(k, self.screens.confirms.get(k).unwrap_or(0L) + 1L)
   let held = MemoryList::{ list, outdated, browser, gen: self.station_gen(st) }
   self.screens.held.set(k, held)
   self.station_memory_keep(kind, st, held)
@@ -106,10 +112,14 @@ fn ClientCore::hold_station_memory(self : ClientCore, kind : String, st : String
 fn ClientCore::read_station_memory(self : ClientCore, kind : String, st : String, then : (Int) -> Unit = fn(_ : Int) -> Unit { () }) -> Unit {
   let k = screens_key(kind, st)
   let seq = self.screens.next_seq(k)
+  let confirmed_at = self.screens.confirms.get(k).unwrap_or(0L)
   let asked = self.station_get_k(st, "/" + kind, kind, fn(got : StationGot) -> Unit {
     match got {
       StationGot::Answered(status, said) => {
-        if status == 401 || status == 403 {
+        if (status == 401 || status == 403) && self.screens.confirms.get(k).unwrap_or(0L) != confirmed_at {
+          // (said by the station since this read began: its refusal is no word against that)
+          ()
+        } else if status == 401 || status == 403 {
           // refused in this authorization: none shown till it moves (an answer begun before is no word against it),
           // nothing of it kept and the refusal counted
           self.screens.held.remove(k)

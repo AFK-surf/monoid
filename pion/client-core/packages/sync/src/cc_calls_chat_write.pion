@@ -196,7 +196,7 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
       }
     }
   }
-  let as_file = self.agy_as_file(text, None, self.agy_target(station, None, Some(session)))
+  let as_file = self.agy_as_file(text, None, self.agy_target(station, Some(thread), Some(session)))
   match self.local_outbox.send_message(
     self.rt,
     thread,

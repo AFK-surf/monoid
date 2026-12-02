@@ -264,3 +264,49 @@ test "agy: a message's words not here read once of the station, kept and shown; 
   core.purge_workspace_memory(CH_WS, [ch_st("st1")])
   ag_must(core.agy_text_of(ch_st("st1"), AG_PATH).is_none(), "let go of with the workspace")
 }
+
+test "agy: a message by its session to a thread another Antigravity agent takes part in goes as a file (the thread's sessions read)" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "claude", true)
+  // (thread 4 holds s-1 and s-9, an Antigravity agent whose own chat is another)
+  let _ = core.events.apply_snapshot(base_codec::json_obj([
+    ("chats", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("c-9")),
+        ("session", base_codec::json_str("s-9")),
+        ("thread", base_codec::json_int(9)),
+        ("lastActiveAt", base_codec::json_int64(1000L)),
+        ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("s-9")), ("runtime", base_codec::json_str("agy"))])])),
+      ]),
+    ])),
+    ("threads", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_int(4)),
+        ("sessions", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_str("s-1"))]), base_codec::json_obj([("session", base_codec::json_str("s-9"))])])),
+      ]),
+    ])),
+  ]))
+  let f = ch_call(core, 1, "chat.send", "{\"station\":\"" + ch_st("st1") + "\",\"session\":\"s-1\",\"text\":\"mixed\"}")
+  ag_must(base_codec::json_stringify(f.unwrap_or(base_codec::json_null())).contains("\"ok\""), "sent")
+  let _ = rt.run_ready()
+  ag_must(st.count("POST", "/uploads/parts?id=") == 1 && st.count("POST", "/threads/4/messages") == 0, "as a file, its thread's Antigravity agent reading it")
+}
+
+test "agy: a station answering a part with no file and no headway (or past the end) stops it as a failure, never an empty part more" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "agy", true)
+  ag_send(core, 1, "hello world")
+  let _ = rt.run_ready()
+  st.answer("POST", "/uploads/parts?id=", 200, "{\"have\":11}")
+  let _ = rt.run_ready()
+  ag_must(st.count("POST", "/uploads/parts?id=") == 1 && core.local_outbox.total_outbox_count() == 1, "all of it had and no file: held failed, no part of nothing sent")
+  core.local_outbox.flush_offline(rt)
+  let _ = rt.run_ready()
+  st.answer("POST", "/uploads/parts?id=", 200, "{\"have\":-3}")
+  let _ = rt.run_ready()
+  ag_must(st.count("POST", "/uploads/parts?id=") == 2, "a headway backwards: stopped")
+}
