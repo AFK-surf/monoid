@@ -325,3 +325,154 @@ test("Secrets.carry drops unattributed legacy encrypted leases fail-closed while
     f.close();
   }
 });
+
+
+test("Secrets.carry recovers unique verified signer for pre-Wave-6C-1 encrypted leases and enforces live revocation", async () => {
+  const f = fixture();
+  const memDb = new DatabaseSync(":memory:");
+  const memVaults = new VaultStore(memDb);
+  const nowSec = 3000;
+  const secrets = new Secrets({
+    db: memDb, data: "/tmp", now: () => nowSec * 1000, home: () => f.v.ws, lock: () => f.state,
+    hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
+    proxy: {} as never, vaults: memVaults, plain: {} as never,
+  });
+  try {
+    const vaultId = "v_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const unsignedVault = {
+      v: 1 as const, ws: f.v.ws, id: vaultId, seq: 0, owner: "alice", name: "Web", members: ["alice"], epoch: 0,
+      keys: [], at: 1000,
+    };
+    const vault: Vault = {
+      ...unsignedVault,
+      sig: { key: f.v.signer.key, alg: "Ed25519", sig: sign(null, signedBytes(unsignedVault, TAG.vault), f.key).toString("hex") },
+    };
+    const item: Item = {
+      v: 1, ws: f.v.ws, vault: vaultId, id: "i_01ARZ3NDEKTSV4RRFFQ69G5FAV", version: 0, epoch: 0, ct: "AA==",
+      listing: { name: "Tok", kind: "token", modes: ["env"], hosts: [] }, at: 1000, sig: f.v.cert.sig,
+    };
+    memVaults.putVault(vault);
+    memVaults.putItem(item);
+    const unsignedGrant = {
+      v: 1 as const, ws: f.v.ws, request: "r_legacy_valid", vault: vaultId, item: item.id, mode: "env" as const,
+      hosts: [], scope: "chat" as const, exp: nowSec + 30 * 86400, secret: "sealed-placeholder", at: nowSec,
+    };
+    const validGrant: Grant = {
+      ...unsignedGrant,
+      sig: { key: f.v.signer.key, alg: "Ed25519", sig: sign(null, signedBytes(unsignedGrant, TAG.grant), f.key).toString("hex") },
+    };
+    const unsignedCross = {
+      v: 1 as const, ws: f.v.ws, request: "r_legacy_cross", vault: "v_other_ws", item: "i_other_ws", mode: "env" as const,
+      hosts: [], scope: "chat" as const, exp: nowSec + 30 * 86400, sourceWs: "ws_source", secret: "sealed-cross", at: nowSec,
+    };
+    const crossGrant: Grant = {
+      ...unsignedCross,
+      sig: { key: f.v.signer.key, alg: "Ed25519", sig: sign(null, signedBytes(unsignedCross, TAG.grant), f.key).toString("hex") },
+    };
+    const mismatchedGrant: Grant = {
+      ...validGrant,
+      request: "r_other",
+      sig: { key: f.v.signer.key, alg: "Ed25519", sig: sign(null, signedBytes({ ...unsignedGrant, request: "r_other" }, TAG.grant), f.key).toString("hex") },
+    };
+    secrets.carry({
+      keeper: {
+        boxes: [],
+        held: [
+          {
+            request: { ws: f.v.ws, id: "r_legacy_valid", vault: vaultId, item: item.id, session: "s1", chat: "c1", mode: "env", hosts: [], reason: "x", at: nowSec, box: "", status: "granted" },
+            grant: validGrant,
+            secret: { kind: "token", name: "Tok", fields: { value: "sk_valid" } },
+            uses: 0,
+          },
+          {
+            request: { ws: f.v.ws, id: "r_legacy_cross", vault: "v_other_ws", item: "i_other_ws", session: "s1", chat: "c1", mode: "env", hosts: [], reason: "x", at: nowSec, box: "", status: "granted", owner: f.state.members.get("alice")!.email.toLowerCase(), cross: { workspace: "ws_source", workspaceName: "Other", vaultName: "Personal" } },
+            grant: crossGrant,
+            secret: { kind: "token", name: "Cross", fields: { value: "sk_cross" } },
+            uses: 0,
+          },
+          {
+            request: { ws: f.v.ws, id: "r_legacy_mismatch", vault: vaultId, item: item.id, session: "s1", chat: "c1", mode: "env", hosts: [], reason: "x", at: nowSec, box: "", status: "granted" },
+            grant: mismatchedGrant,
+            secret: { kind: "token", name: "Tok", fields: { value: "sk_bad" } },
+            uses: 0,
+          },
+        ],
+      },
+      unsaved: [],
+    });
+    assert.equal(secrets.keeper.active("s1", "r_legacy_valid"), true, "verified pre-Wave-6C-1 grant with unique signer must survive upgrade handover");
+    assert.equal(secrets.keeper.active("s1", "r_legacy_cross"), true, "verified pre-Wave-6C-1 cross-workspace grant with unique owner signer must survive upgrade handover");
+    assert.equal(secrets.keeper.hasGrant("r_legacy_mismatch"), false, "mismatched request/grant id must still drop fail-closed");
+
+    // Re-carried grant now carries explicit signer attribution and enforces live revocation immediately.
+    const carriedAgain = secrets.carried().keeper.held.find((h) => h.request.id === "r_legacy_valid");
+    assert.deepEqual(carriedAgain?.signer, { sub: "alice", device: f.v.device.id, signKey: f.v.signer.key });
+    f.state.devices.delete(f.v.device.id);
+    assert.equal(secrets.keeper.active("s1", "r_legacy_valid"), false, "recovered legacy grant must revoke live when signer device is removed");
+    assert.equal(secrets.keeper.active("s1", "r_legacy_cross"), false, "recovered cross-workspace grant must revoke live when signer device is removed");
+  } finally {
+    await secrets.close();
+    memDb.close();
+    f.close();
+  }
+});
+
+test("Secrets.carry still drops unattributed legacy grants fail-closed when sign_key collides across vault members", async () => {
+  const f = fixture();
+  const memDb = new DatabaseSync(":memory:");
+  const memVaults = new VaultStore(memDb);
+  const nowSec = 3000;
+  f.state.members.set("bob", { sub: "bob", email: "bob@example.test", role: "member" });
+  f.state.extraDevices = [
+    { device: { id: f.v.device.id, sub: "bob", kind: "app", label: "Bob", own: true, sign_key: f.v.signer.key }, signKeys: [f.v.signer.key] },
+  ];
+  const secrets = new Secrets({
+    db: memDb, data: "/tmp", now: () => nowSec * 1000, home: () => f.v.ws, lock: () => f.state,
+    hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
+    proxy: {} as never, vaults: memVaults, plain: {} as never,
+  });
+  try {
+    const vaultId = "v_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const unsignedVault = {
+      v: 1 as const, ws: f.v.ws, id: vaultId, seq: 0, owner: "alice", name: "Team", members: ["alice", "bob"], epoch: 0,
+      keys: [], at: 1000,
+    };
+    const vault: Vault = {
+      ...unsignedVault,
+      sig: { key: f.v.signer.key, alg: "Ed25519", sig: sign(null, signedBytes(unsignedVault, TAG.vault), f.key).toString("hex") },
+    };
+    const item: Item = {
+      v: 1, ws: f.v.ws, vault: vaultId, id: "i_01ARZ3NDEKTSV4RRFFQ69G5FAV", version: 0, epoch: 0, ct: "AA==",
+      listing: { name: "Tok", kind: "token", modes: ["env"], hosts: [] }, at: 1000, sig: f.v.cert.sig,
+    };
+    memVaults.putVault(vault);
+    memVaults.putItem(item);
+    const unsignedGrant = {
+      v: 1 as const, ws: f.v.ws, request: "r_ambiguous", vault: vaultId, item: item.id, mode: "env" as const,
+      hosts: [], scope: "hour" as const, exp: nowSec + 3600, secret: "sealed-ambiguous", at: nowSec,
+    };
+    const grant: Grant = {
+      ...unsignedGrant,
+      sig: { key: f.v.signer.key, alg: "Ed25519", sig: sign(null, signedBytes(unsignedGrant, TAG.grant), f.key).toString("hex") },
+    };
+    secrets.carry({
+      keeper: {
+        boxes: [],
+        held: [
+          {
+            request: { ws: f.v.ws, id: "r_ambiguous", vault: vaultId, item: item.id, session: "s1", chat: "c1", mode: "env", hosts: [], reason: "x", at: nowSec, box: "", status: "granted" },
+            grant,
+            secret: { kind: "token", name: "Tok", fields: { value: "sk_ambig" } },
+            uses: 0,
+          },
+        ],
+      },
+      unsaved: [],
+    });
+    assert.equal(secrets.keeper.hasGrant("r_ambiguous"), false, "ambiguous colliding sign_key legacy grant must drop fail-closed");
+  } finally {
+    await secrets.close();
+    memDb.close();
+    f.close();
+  }
+});

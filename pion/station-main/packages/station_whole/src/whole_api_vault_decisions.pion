@@ -1254,7 +1254,7 @@ fn vd_prepare_encrypted_grant(
   vd : VaultDecisionsPort,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
   now_sec : Int64,
-) -> Result[(station_vault::GrantRecord, String, Option[base_codec::Json]), station_api::ApiError] {
+) -> Result[(station_vault::GrantRecord, String, Option[base_codec::Json], (String, String, String)), station_api::ApiError] {
   match grant_json {
     base_codec::Json::Obj(_) => ()
     _ => return Err(vault_err_json(409, "vault_refused", "a grant is {v: 1, ...}"))
@@ -1356,35 +1356,49 @@ fn vd_prepare_encrypted_grant(
   if signers.length() == 0 {
     return Err(vault_err_json(409, "vault_refused", "a grant is signed by an authorized device in the lock"))
   }
+  let mut matched_signer : Option[(String, String)] = None
   match expected_sub {
     Some(esub) => {
-      let mut found = false
-      for si in 0..<signers.length() {
-        if signers[si].0 == esub {
-          found = true
-          break
+      let member_ok = match allowed_signers {
+        Some(ms) => station_common::str_array_contains(ms, esub)
+        None => true
+      }
+      if member_ok {
+        for si in 0..<signers.length() {
+          if signers[si].0 == esub {
+            matched_signer = Some(signers[si])
+            break
+          }
         }
       }
-      if !found {
-        return Err(vault_err_json(409, "vault_refused", "a cross-workspace grant is signed by its owner's device in the lock"))
+      if matched_signer is None {
+        let msg = match cross_source_ws {
+          Some(_) => "a cross-workspace grant is signed by its owner's device in the lock"
+          None => "a grant is signed by a vault member's device in the lock"
+        }
+        return Err(vault_err_json(409, "vault_refused", msg))
       }
     }
-    None => ()
+    None => {
+      match allowed_signers {
+        Some(ms) => {
+          for si in 0..<signers.length() {
+            if station_common::str_array_contains(ms, signers[si].0) {
+              matched_signer = Some(signers[si])
+              break
+            }
+          }
+          if matched_signer is None {
+            return Err(vault_err_json(409, "vault_refused", "a grant is signed by a vault member's device in the lock"))
+          }
+        }
+        None => matched_signer = Some(signers[0])
+      }
+    }
   }
-  match allowed_signers {
-    Some(ms) => {
-      let mut found = false
-      for si in 0..<signers.length() {
-        if station_common::str_array_contains(ms, signers[si].0) {
-          found = true
-          break
-        }
-      }
-      if !found {
-        return Err(vault_err_json(409, "vault_refused", "a grant is signed by a vault member's device in the lock"))
-      }
-    }
-    None => ()
+  let (matched_sub, matched_device) = match matched_signer {
+    Some(ms) => ms
+    None => return Err(vault_err_json(409, "vault_refused", "a grant is signed by an authorized device in the lock"))
   }
   if !station_vault::record_signed_ok(g_form, station_vault::TAG_GRANT, verify_fn=verify_fn) {
     return Err(vault_err_json(409, "vault_refused", "the grant's signature is invalid"))
@@ -1446,7 +1460,7 @@ fn vd_prepare_encrypted_grant(
     Some((tkind, secs)) => Some(base_codec::json_obj([("kind", base_codec::json_str(tkind)), ("seconds", base_codec::json_int64(secs))]))
     None => None
   }
-  Ok((rec, g_scope, timeout_out))
+  Ok((rec, g_scope, timeout_out, (matched_sub, matched_device, sig_key)))
 }
 
 // ---------------------------------------------------------------------------
@@ -1719,13 +1733,13 @@ pub fn dispatch_vault_decisions_op(
           il,
           vl,
           Some(v_members),
-          None,
+          Some(req.viewer.sub),
           None,
           VaultSettleEffect::CheckVaultAndItem(r_vault, r_item, v_snap.body, i_snap.body),
         )
       }
       // Pre-validated before SQLite commit (`vd_prepare_encrypted_grant`), so memory publication cannot fail.
-      let (grant_rec, g_scope, timeout_out) = match vd_prepare_encrypted_grant(
+      let (grant_rec, g_scope, timeout_out, grant_signer) = match vd_prepare_encrypted_grant(
         l,
         row.body,
         body,
@@ -1752,6 +1766,7 @@ pub fn dispatch_vault_decisions_op(
           (vd.drop_box_priv)(req_id)
           let _ = whole_store.register_vault_grant(grant_rec, now_sec)
           whole_store.vault_held_meta.set(req_id, (next_body, body, None))
+          whole_store.vault_held_signer.set(req_id, grant_signer)
           return vd_finish(events, hooks, row, next_body, "granted", now_ms, grant_rec_opt=Some(grant_rec))
         }
         Err(e) => return Some(Err(e))
@@ -1902,6 +1917,7 @@ pub fn dispatch_vault_decisions_op(
       // Optional grant bundled with save (kept all the same if grant doesn't hold, 1:1 secrets.ts:2228)
       let mut bundled_grant : Option[station_vault::GrantRecord] = None
       let mut bundled_grant_json : Option[base_codec::Json] = None
+      let mut bundled_grant_signer : Option[(String, String, String)] = None
       match (base_codec::json_get(body, "grant"), item_listing_opt) {
         (Some(g_json), Some(lj)) if !(g_json is base_codec::Json::Null) => {
           let req_with_vault = json_obj_set(row.body, "vault", Some(base_codec::json_str(target_vault_id)))
@@ -1913,15 +1929,16 @@ pub fn dispatch_vault_decisions_op(
             lj,
             vl,
             Some(v_members),
-            None,
+            Some(req.viewer.sub),
             None,
             vd,
             verify_fn,
             now_sec,
           ) {
-            Ok((grec, _, _)) => {
+            Ok((grec, _, _, gsigner)) => {
               bundled_grant = Some(grec)
               bundled_grant_json = Some(g_json)
+              bundled_grant_signer = Some(gsigner)
             }
             Err(_) => ()
           }
@@ -1942,6 +1959,10 @@ pub fn dispatch_vault_decisions_op(
             (Some(grec), Some(gj)) => {
               let _ = whole_store.register_vault_grant(grec, now_sec)
               whole_store.vault_held_meta.set(req_id, (next_body, gj, None))
+              match bundled_grant_signer {
+                Some(sg) => whole_store.vault_held_signer.set(req_id, sg)
+                None => ()
+              }
             }
             (Some(grec), None) => {
               let _ = whole_store.register_vault_grant(grec, now_sec)
