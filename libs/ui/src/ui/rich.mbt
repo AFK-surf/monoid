@@ -257,12 +257,6 @@ fn Rich::same_pill(self : Rich, a : Run, b : Run) -> Bool {
 }
 
 ///|
-/// Where a capsule (runs one `same_pill` ground) is centred, in ems of its words' size over their baseline: the middle
-/// of a capital's or a Han character's ink in the faces words are set in. A face's own ascent and descent put their
-/// middle about 0.07 em lower, a point under a Chinese line's ink, so a capsule centred on them sat low.
-pub let pill_mid_em : Double = 0.36
-
-///|
 /// The last run of the capsule run `k` starts (`same_pill` runs after it), `k` itself where it is none.
 fn Rich::pill_end(self : Rich, k : Int) -> Int {
   let mut e = k
@@ -289,8 +283,18 @@ fn Rich::pill_ref(self : Rich, run_size : Array[Double], k : Int, k_end : Int) -
 }
 
 ///|
-/// How far each run's glyphs are raised off their line's baseline (empty when none is): a capsule's words smaller than
-/// the ones it is centred on (a status beside a title), so their ink's middle meets the capsule's (`pill_mid_em`).
+/// Where capsule `k`..=`k_end`'s middle is over its line's baseline: its words' ink middle (ink_middle, by the text and
+/// size of the run it is centred on, Rich::pill_ref), as words in a button or a tag are centred.
+fn Rich::pill_mid(self : Rich, run_size : Array[Double], k : Int, k_end : Int) -> Double {
+  let j = self.pill_ref(run_size, k, k_end)
+  ink_middle(self.runs[j].text, run_size[j])
+}
+
+///|
+/// How far each run's glyphs and drawings are raised off their line's baseline (empty when none is): each run of a
+/// capsule by what puts its own ink middle (ink_middle by its own text and size; a drawing's, as one with no words:
+/// its marks are drawn about that) on the capsule's (Rich::pill_mid). A status in Latin figures beside a Chinese title
+/// is raised by the two rules' difference as well as by its smaller size.
 fn rich_pill_rises(r : Rich, run_size : Array[Double]) -> Array[Double] {
   let out : Array[Double] = []
   if run_size.length() != r.runs.length() {
@@ -300,15 +304,17 @@ fn rich_pill_rises(r : Rich, run_size : Array[Double]) -> Array[Double] {
   while k < r.runs.length() {
     let k_end = r.pill_end(k)
     if k_end > k {
-      let ref_size = run_size[r.pill_ref(run_size, k, k_end)]
+      let mid = r.pill_mid(run_size, k, k_end)
       for j in k..<=k_end {
-        if r.runs[j].drawing is None && run_size[j] < ref_size {
+        let own = ink_middle(if r.runs[j].drawing is None { r.runs[j].text } else { "" }, run_size[j])
+        let rise = mid - own
+        if rise != 0.0 {
           if out.is_empty() {
             for _ in 0..<r.runs.length() {
               out.push(0.0)
             }
           }
-          out[j] = pill_mid_em * (ref_size - run_size[j])
+          out[j] = rise
         }
       }
     }
@@ -1353,7 +1359,7 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
     push_single(k)
     k = k + 1
   }
-  // (a capsule's ground, centred at pill_mid_em of its words' size over their baseline: its lines tall enough for it,
+  // (a capsule's ground, centred on its words' ink middle (Rich::pill_mid): its lines tall enough for it,
   // so it is drawn within them)
   if run_size.length() == r.runs.length() {
     let mut k = 0
@@ -1363,8 +1369,9 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
         Some(g) if k_end > k => {
           let ref_size = run_size[r.pill_ref(run_size, k, k_end)]
           let h = g.height * ref_size
-          let up = pill_mid_em * ref_size + h / 2.0
-          let down = h / 2.0 - pill_mid_em * ref_size
+          let mid = r.pill_mid(run_size, k, k_end)
+          let up = mid + h / 2.0
+          let down = h / 2.0 - mid
           for j in k..<=k_end {
             run_lasc[j] = dmax(run_lasc[j], up)
             run_ldesc[j] = dmax(run_ldesc[j], down)
@@ -2633,9 +2640,9 @@ fn Ctx::paint_run_grounds(
           let (by, bh, corner) = match run.ground {
             None => (base - ref_a - 1.0, ref_a + ref_d + 2.0, dmin(4.0, (ref_a + ref_d) / 2.0))
             Some(g) => {
-              // (centred on its words' ink, pill_mid_em, not on their face's ascent and descent)
+              // (centred on its words' ink middle, Rich::pill_mid, not on their face's ascent and descent)
               let h = g.height * ref_size
-              (base - pill_mid_em * ref_size - h / 2.0, h, dmin(g.corner * ref_size, h / 2.0))
+              (base - r.pill_mid(lay.run_size, k, k_end) - h / 2.0, h, dmin(g.corner * ref_size, h / 2.0))
             }
           }
           if from || on {
@@ -2815,7 +2822,7 @@ fn Ctx::emit_rich_glyphs(
   let sc = self.scale
   let zoom = words_zoom.val
   let zoomed = rich_zoomed_keys(r, lay)
-  // (a capsule's smaller words raised to its middle: rich_pill_rises)
+  // (a capsule's words and marks raised to its middle: rich_pill_rises)
   let rises = rich_pill_rises(r, lay.run_size)
   let ox0 = ox
   let rn = lay.starts.length()
@@ -2861,7 +2868,8 @@ fn Ctx::emit_rich_glyphs(
         Some(d) => {
           let l = lay.line_of[c]
           let x = ox + lay.xs[c] + lay.pre[c]
-          let y = oy + lay.line_y[l] + lay.line_base[l] - d.baseline
+          let rise = if rises.is_empty() { 0.0 } else { rises[lay.run_of[c]] }
+          let y = oy + lay.line_y[l] + lay.line_base[l] - d.baseline - rise
           if y > cy1 || y + d.height < cy0 {
             left_out()
             continue

@@ -39,10 +39,11 @@ fn segment_pts(x0 : Double, y0 : Double, x1 : Double, y1 : Double, half_w : Doub
 }
 
 ///|
-/// Where a capsule's marks (globe, divider, dot) sit on the line, in ems from their top: their middle (0.44 em down)
-/// at `@ui.pill_mid_em` over the baseline, the height the capsule's ground and its words are centred on.
+/// Where a capsule's marks (globe, divider, dot) sit on the line, in ems from their top: their middle (0.44 em down) at
+/// the ink middle of words with no CJK in them (`@ui.ink_middle`), as a run of words is measured; the capsule raises
+/// them from there to its own words' middle (rich.mbt's rich_pill_rises), as it does its status.
 // kept across runs: a value
-let pill_mark_baseline : Double = 0.44 + @ui.pill_mid_em
+let pill_mark_baseline : Double = 0.44 + @ui.ink_middle("", 1.0)
 
 ///|
 fn build_service_globe() -> @ui.InlineDrawing {

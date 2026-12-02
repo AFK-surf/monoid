@@ -762,7 +762,14 @@ test "a capsule's ground is centred on its words' ink middle and drawn within it
   let (_, gy, _, gh, _) = grounds[0]
   let l = rl.line_of[rl.run_c0[2]]
   let base = rl.line_y[l] + rl.line_base[l]
-  assert_true(((gy + gh / 2.0) - (base - @ui.pill_mid_em * 10.0)).abs() < 0.01, msg="centre \{gy + gh / 2.0}, base \{base}")
+  assert_true(((gy + gh / 2.0) - (base - @ui.ink_middle("Panel", 10.0))).abs() < 0.01, msg="centre \{gy + gh / 2.0}, base \{base}")
   assert_eq(gh, 16.0)
   assert_true(gy >= rl.line_y[l] - 0.01 && gy + gh <= rl.line_y[l] + rl.line_h[l] + 0.01, msg="ground \{gy}+\{gh} in line \{rl.line_y[l]}+\{rl.line_h[l]}")
+}
+
+///|
+test "ink_middle: CJK words by the em box's centre, others by half a cap height, as optical_shift_y centres them" {
+  assert_true((@ui.ink_middle("集群监控", 10.0) - 3.8).abs() < 1.0e-9)
+  assert_true((@ui.ink_middle(":5173", 10.0) - 3.575).abs() < 1.0e-9)
+  assert_true((@ui.ink_middle("", 20.0) - 7.15).abs() < 1.0e-9)
 }
