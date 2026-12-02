@@ -163,9 +163,9 @@ function isReplaceRecoveryCandidate(
   return false;
 }
 
-/// Whether `v` is an already-re-anchored personal vault on `myRoot` that still has non-deleted earlier-epoch items
-/// (`it.epoch < v.epoch`) with a pre-replace `reanchorBefore[v.id]` / `before[v.id]` recovery envelope (signed by a
-/// retired root) not marked permanently unrecoverable, or an incomplete secondary-station read needing retry.
+/// Whether `v` is an already-re-anchored personal vault on `myRoot` that still has non-deleted pre-replace items
+/// (`it.epoch <= max(reanchorBefore[v.id])` and `< v.epoch`) not marked permanently unrecoverable, or an incomplete
+/// secondary-station read needing retry. Relies strictly on `reanchorBefore` (never inferring from ordinary `before`).
 function hasUnfinishedReanchor(
   inner: Inner,
   ws: string,
@@ -187,15 +187,20 @@ function hasUnfinishedReanchor(
     return false;
   }
   if (h.incompleteReanchor?.[v.id] === true) return true;
-  const beforeMap = h.before?.[v.id];
   const reanchorMap = h.reanchorBefore?.[v.id];
-  if (!beforeMap && !reanchorMap) return false;
+  if (!reanchorMap) return false;
+  let maxReanchorEpoch = -1;
+  for (const bv of Object.values(reanchorMap)) {
+    if (bv.epoch < v.epoch && typeof bv.recovery === "string" && bv.epoch > maxReanchorEpoch) {
+      maxReanchorEpoch = bv.epoch;
+    }
+  }
+  if (maxReanchorEpoch < 0) return false;
   const skipped = h.unrecoverableReanchor?.[v.id];
   for (const it of Object.values(items(inner, ws, v.id))) {
-    if (it.deleted || it.epoch >= v.epoch) continue;
+    if (it.deleted || it.epoch >= v.epoch || it.epoch > maxReanchorEpoch) continue;
     if (skipped?.[it.id] === it.version) continue;
-    const bv = reanchorMap?.[String(it.epoch)] ?? beforeMap?.[String(it.epoch)];
-    if (bv !== undefined && typeof bv.recovery === "string" && !trusted(lock, bv)) return true;
+    return true;
   }
   return false;
 }
@@ -2170,7 +2175,7 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
             ownerSubNow,
             ws,
             currentPersonalRoot(inner, ws, ownerSubNow),
-            [...Object.values(h.vaults), ...(list ?? [])],
+            [...Object.values(h.vaults), ...(list ?? []), ...Object.values(h.reanchorBefore ?? {}).flatMap((m) => Object.values(m))],
           );
           if (mergedOwn !== undefined) h.ownStationChains = mergedOwn;
         }
@@ -2493,7 +2498,7 @@ function readJoins(inner: Inner, address: string): Effect.Effect<void> {
                   ownerSub,
                   ws,
                   currentPersonalRoot(inner, ws, ownerSub),
-                  Object.values(h.vaults),
+                  [...Object.values(h.vaults), ...Object.values(h.reanchorBefore ?? {}).flatMap((m) => Object.values(m))],
                 );
                 if (mergedOwn !== undefined) h.ownStationChains = mergedOwn;
               }
@@ -8580,9 +8585,8 @@ export class Vaults {
             }
             return { ok: true, failedSecondaries };
           });
-        // True when `vault` is an already-re-anchored personal vault on `myRoot` with persisted pre-replace envelopes
-        // (`reanchorBefore` / pre-replace `before`) or an incomplete secondary-station read. Never triggers on
-        // ordinary same-root vaults (e.g. after device revocation rekey), which stay on `carryOn` (Opus P1-R9-A / Astra R9 P1 #2).
+        // True when `vault` is an already-re-anchored personal vault on `myRoot` with persisted `reanchorBefore`
+        // envelopes or an incomplete secondary-station read. Never infers from ordinary `before` (Opus P2-R10-A).
         const hasResumableReanchor = (vault: Vault): boolean => {
           if (safeMode(inner, self.ws) || myRoot === null || vault.scope === "workspace" || vault.owner !== who.sub) return false;
           const hNow = held(inner, self.ws);
@@ -8591,19 +8595,12 @@ export class Vaults {
           if (reanchorMap && Object.values(reanchorMap).some((bv) => bv.epoch < vault.epoch && typeof bv.recovery === "string")) {
             return true;
           }
-          const beforeMap = hNow.before?.[vault.id];
-          if (
-            beforeMap
-            && Object.values(beforeMap).some((bv) => bv.epoch < vault.epoch && typeof bv.recovery === "string" && !trusted(lock, bv))
-          ) {
-            return true;
-          }
           return false;
         };
-        // Migrate non-deleted pre-replace earlier-epoch items (`it.epoch < maxEpoch` matching a re-anchored epoch in
-        // `extraOld`, `reanchorBefore`, or pre-replace `before`) under `committed.id` to `committed.epoch`, leaving
-        // ordinary post-reanchor rekey epochs to `carryOn`. Keeps missing verification history `retryable`; reserves
-        // `unrecoverable` strictly for verified signature/decryption corruption or departed-member signers.
+        // Migrate non-deleted pre-replace items (`it.epoch <= maxReanchorEpoch` and `< maxEpoch`) under `committed.id`
+        // to `committed.epoch`, leaving ordinary post-reanchor rekey epochs (`it.epoch > maxReanchorEpoch`) to
+        // `carryOn`. Pre-replace items whose epoch envelope is missing remain `retryable` (Astra R10 P1); verified
+        // signature/decryption corruption or departed-member signers are recorded in `unrecoverableReanchor`.
         const migrateEarlierItems = (
           committed: Vault,
           currentKey: Uint8Array,
@@ -8613,16 +8610,15 @@ export class Vaults {
         ): Effect.Effect<{ retryable: number; unrecoverable: number }, CoreError> =>
           Effect.gen(function* () {
             const oldEpochs = new Map(extraOld);
-            const reanchorEpochs = new Set<number>(extraOld.keys());
+            let maxReanchorEpoch = -1;
+            for (const ep of extraOld.keys()) {
+              if (ep < maxEpoch && ep > maxReanchorEpoch) maxReanchorEpoch = ep;
+            }
             const hCur = held(inner, self.ws);
-            const prevSources: [string, Vault][] = [
-              ...Object.entries(hCur.reanchorBefore?.[committed.id] ?? {}),
-              ...Object.entries(hCur.before?.[committed.id] ?? {}).filter(([, bv]) => !trusted(lock, bv)),
-            ];
-            for (const [epStr, bv] of prevSources) {
+            for (const [epStr, bv] of Object.entries(hCur.reanchorBefore?.[committed.id] ?? {})) {
               const ep = Number(epStr);
               if (ep >= maxEpoch || !bv.recovery) continue;
-              reanchorEpochs.add(ep);
+              if (ep > maxReanchorEpoch) maxReanchorEpoch = ep;
               if (oldEpochs.has(ep)) continue;
               const verified = resolveVerifiedPrevLock(bv);
               if (verified === null) continue;
@@ -8633,8 +8629,21 @@ export class Vaults {
                 // Earlier epoch sealed under a different recovery key.
               }
             }
+            if (maxReanchorEpoch < 0) return { retryable: 0, unrecoverable: 0 };
+            for (const [epStr, bv] of Object.entries(hCur.before?.[committed.id] ?? {})) {
+              const ep = Number(epStr);
+              if (ep >= maxEpoch || ep > maxReanchorEpoch || oldEpochs.has(ep) || !bv.recovery) continue;
+              const verified = resolveVerifiedPrevLock(bv);
+              if (verified === null) continue;
+              try {
+                const bKey = openSeal(priv, bv.recovery, keyContext(self.ws, committed.id, bv.epoch));
+                oldEpochs.set(bv.epoch, { vault: bv, key: bKey, itemLock: verified.itemLock });
+              } catch {
+                // Earlier epoch sealed under a different recovery key.
+              }
+            }
             const pending = Object.values(items(inner, self.ws, committed.id)).filter(
-              (it) => !it.deleted && it.epoch < maxEpoch && reanchorEpochs.has(it.epoch),
+              (it) => !it.deleted && it.epoch < maxEpoch && it.epoch <= maxReanchorEpoch,
             );
             let retryable = 0;
             let unrecoverable = 0;

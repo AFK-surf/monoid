@@ -1488,10 +1488,37 @@ test("Wave 6C-2 E2E (Astra R8 P1 #1 & #2, P2 #1): returning secondary after succ
     dNew.s.core.close();
   }
 
-  // Secondary st2 returns later after receiving rootB and v1Now (epoch 1), still carrying exclusive `itemIdSt2` at epoch 0!
+  // Secondary st2 returns later after receiving rootB and v1Now (epoch 1), still carrying exclusive `itemIdSt2` at epoch 0,
+  // even under 20 newer empty recovery chains on both stations (Astra R10 P2: `reanchorBefore` keeps rootA protected under cap)!
   st2.addChain(rootB.genesis, rootBChainSnap);
   const v1Now = st1.vaults.vault("ws", vaultId)!;
   assert.equal((await st2.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(v1Now)), newDevId)).status, 200);
+  {
+    const wsTagPressure = recoveryWsTag(sub, "ws");
+    const recSignPressure = recoverySignPair(fromWords(words));
+    const rootATail = st1.getChain(rootA.genesis)!.at(-1)!.at;
+    for (let i = 0; i < 20; i++) {
+      const dId = edKey(fill(120 + i)).hex;
+      const pSeed = fill(140 + i);
+      const sSeed = fill(160 + i);
+      const pk = edKey(pSeed);
+      const base = makePersonalChain(sub, dId, pSeed, edKey(sSeed).id, rootATail + 2000 + i * 10);
+      const e1 = next(`person:${sub}`, { seq: 0, hash: base.genesis, genesis: base.genesis }, rootATail + 2005 + i * 10, "device", {
+        id: dId,
+        label: `P${i}`,
+        key: pk.id,
+        sign_key: edKey(sSeed).id,
+        recovery_pub: { t: wsTagPressure, pub: recSignPressure.pub, sig: signPersonRecoveryPub(recSignPressure.seed, sub, wsTagPressure, base.genesis) },
+      });
+      const h1 = entryHash(e1);
+      const recEntry: Entry = {
+        ...e1,
+        sig: { key: pk.id, alg: "Ed25519", sig: pk.signBytes(new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...unhex(h1)])) },
+      };
+      st1.addChain(base.genesis, [...base.entries, recEntry]);
+      st2.addChain(base.genesis, [...base.entries, recEntry]);
+    }
+  }
   const dRestart = await bootDevice({
     sub, email, devId: newDevId, signerSeed: newSignerSeed, personalSeed: newPersonalSeed, chain: rootBChainSnap, st: st1,
     extraStations: [{ id: "st2", st: st2 }],
@@ -1553,5 +1580,69 @@ test("Wave 6C-2 E2E (Astra R8 P1 #1 & #2, P2 #1): returning secondary after succ
     assert.equal(restored.recovered, 1, "active vault recovers even among 20 newer recovery chains");
   } finally {
     dCap.s.core.close();
+  }
+});
+
+test("Wave 6C-2 E2E (Astra R10 P1): replace after interrupted old-root rekey keeps earlier-epoch item with missing envelope retryable", async () => {
+  const sub = "alice";
+  const email = "alice@example.com";
+  const oldDevId = edKey(fill(91)).hex;
+  const oldSignerSeed = fill(92);
+  const oldPersonalSeed = fill(93);
+  const rootA = makePersonalChain(sub, oldDevId, oldPersonalSeed, edKey(oldSignerSeed).id, 1000);
+
+  const newDevId = edKey(fill(101)).hex;
+  const newSignerSeed = fill(102);
+  const newPersonalSeed = fill(103);
+  const rootB = makePersonalChain(sub, newDevId, newPersonalSeed, edKey(newSignerSeed).id, 2000);
+
+  const st = makeRealNodeStation("ws", sub);
+  st.addChain(rootA.genesis, rootA.entries);
+
+  const dOld = await bootDevice({
+    sub, email, devId: oldDevId, signerSeed: oldSignerSeed, personalSeed: oldPersonalSeed, chain: rootA.entries, st,
+  });
+  let words = "";
+  let vaultId = "";
+  let goodItemId = "";
+  try {
+    await dOld.sync();
+    const setupRes = await dOld.ask("vault.setup");
+    vaultId = setupRes.made;
+    words = setupRes.words;
+    const p = await dOld.ask("vault.putItem", {
+      vault: vaultId,
+      plain: { kind: "token", name: "Good Item", fields: { value: "good_val" }, domains: [], notes: "" },
+    });
+    goodItemId = p.id;
+    const v0 = st.vaults.vault("ws", vaultId)!;
+    const { sig: _sig, ...body } = v0;
+    const ctx = keyContext("ws", vaultId, 1);
+    const cert = v0.keys[0]!.cert;
+    const dek = fill(0x91);
+    const rec = recoveryPair(fromWords(words)).pub;
+    const v1 = sign({
+      ...body, seq: v0.seq + 1, epoch: 1, at: v0.at + 10,
+      keys: [{ cert, wrapped: sealWith(cert.box, dek, ctx, fill(0x92)) }],
+      recovery: sealWith(rec, dek, ctx, fill(0x93)), recoveryPub: rec, recoveryEpoch: 1,
+    }, TAG.vault, edKey(oldSignerSeed));
+    assert.equal((await st.callRoute("PUT", "/vault/vaults", utf8(JSON.stringify(v1)), oldDevId)).status, 200);
+  } finally {
+    dOld.s.core.close();
+  }
+
+  const dNew = await bootDevice({
+    sub, email, devId: newDevId, signerSeed: newSignerSeed, personalSeed: newPersonalSeed, chain: rootB.entries, st,
+  });
+  try {
+    await dNew.sync();
+    const first = await dNew.askRaw("vault.recover", { words });
+    const second = await dNew.askRaw("vault.recover", { words });
+    assert.equal(first.error?.code, "vault_recovery_incomplete", "missing pre-replace epoch-0 envelope stays retryable on first recover");
+    assert.equal(second.error?.code, "vault_recovery_incomplete", "missing pre-replace epoch-0 envelope stays retryable on second recover");
+    assert.equal((vaultsView(dNew.s.core.inner, "ws") as { canRecoverReplaced?: boolean }).canRecoverReplaced, true, "recovery prompt stays visible");
+    assert.equal(st.vaults.items("ws", vaultId).find((i) => i.id === goodItemId)!.epoch, 0);
+  } finally {
+    dNew.s.core.close();
   }
 });
