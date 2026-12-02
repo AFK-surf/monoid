@@ -160,6 +160,9 @@ export class ChatShares {
   /// Shares that lapsed by this time were told of (their views changed); the next to lapse is waited for.
   private lapsed = 0;
   private lapsing: (() => void) | null = null;
+  /// Reply grants (`<session>\n<workspace>/<station>`) added for sends still in flight, none of them answered yet: each
+  /// send commits or rolls back its own grant, never another's (a grant a send already took stays).
+  private provisional = new Map<string, number>();
 
   constructor(deps: XshareDeps) {
     this.deps = deps;
@@ -205,6 +208,11 @@ export class ChatShares {
     const done = this.file.write(JSON.stringify(this.readState(), null, 2));
     done.catch((error) => log.warn("xshare", "chat shares not written", { error: (error as Error).message }));
     return done;
+  }
+
+  /// state.json written through, settled (written or failed, which is logged): what a send waits for before it goes.
+  private written(): Promise<void> {
+    return this.writeState().catch(() => undefined);
   }
 
   /// The workspace this station was enrolled in first: what was kept before workspaces were told apart is its.
@@ -352,29 +360,43 @@ export class ChatShares {
   /// lets that station answer it from then; one not taken, no more than before.
   async send(station: string, request: PeerRequest, send: (request: Json) => Promise<Json>): Promise<Json> {
     const address = this.addressOf(station, request);
-    if (!address.outside) return send(address.addressed);
     const { addressed } = address;
-    const session = addressed.method === "session.message" && typeof addressed.session === "string" ? addressed.session : null;
-    const toWorkspace = typeof addressed.toWorkspace === "string" && addressed.toWorkspace !== "" ? addressed.toWorkspace : null;
-    if (session === null || toWorkspace === null) return send(addressed);
+    const session = addressed?.method === "session.message" && typeof addressed.session === "string" ? (addressed.session as string) : null;
+    const toWorkspace = typeof addressed?.toWorkspace === "string" && addressed.toWorkspace !== "" ? (addressed.toWorkspace as string) : null;
+    // A message to another workspace's chat lets that station answer it from that workspace: sent the shared way, or
+    // to a station of the sender's own workspace that has the chat in another of its workspaces (its answer comes
+    // back the shared way).
+    const as = typeof request?.workspace === "string" ? request.workspace : this.home();
+    if (session === null || toWorkspace === null || (!address.outside && toWorkspace === as)) return send(addressed);
+    const grant = `${toWorkspace}/${station}`;
+    const key = `${session}\n${grant}`;
     const state = this.readState();
-    const before = { replies: state.replies[session], answered: state.answered[session] };
-    this.noteSent(session, station, toWorkspace);
+    // Taken by an earlier send that went: that one's to keep, whatever this one does; only its use is noted, once it goes.
+    if ((state.replies[session] ?? []).includes(grant) && !this.provisional.has(key)) {
+      const answer = await send(addressed);
+      await this.noteSent(session, station, toWorkspace);
+      return answer;
+    }
+    // Taken before it goes (the answer may come before the send returns), on disk first; this send's own to undo.
+    this.provisional.set(key, (this.provisional.get(key) ?? 0) + 1);
+    await this.noteSent(session, station, toWorkspace);
+    let answer: Json;
     try {
-      return await send(addressed);
+      answer = await send(addressed);
     } catch (e) {
-      const now = this.readState();
-      if (before.replies === undefined) delete now.replies[session];
-      else now.replies[session] = before.replies;
-      if (before.answered === undefined) delete now.answered[session];
-      else now.answered[session] = before.answered;
-      this.writeState();
+      const left = (this.provisional.get(key) ?? 0) - 1;
+      if (left > 0) this.provisional.set(key, left);
+      else if (this.provisional.delete(key)) await this.dropGrant(session, grant);
       throw e;
     }
+    // Went: the grant is kept, whatever the other sends of it still in flight do.
+    this.provisional.delete(key);
+    return answer;
   }
 
   /// Session `session` wrote to workspace `workspace` on `station`: that station may answer it for that workspace.
-  private noteSent(session: string, station: string, workspace: string) {
+  /// Settles once written.
+  private noteSent(session: string, station: string, workspace: string): Promise<void> {
     const state = this.readState();
     const grant = `${workspace}/${station}`;
     const had = state.replies[session] ?? [];
@@ -385,7 +407,21 @@ export class ChatShares {
       delete state.replies[k];
       delete state.answered[k];
     }
-    this.writeState();
+    return this.written();
+  }
+
+  /// A grant a send took that did not go, and that no other send took meanwhile: gone (only that one).
+  private dropGrant(session: string, grant: string): Promise<void> {
+    const state = this.readState();
+    const left = (state.replies[session] ?? []).filter((g) => g !== grant);
+    if (left.length > 0) state.replies[session] = left;
+    else delete state.replies[session];
+    const at = state.answered[session];
+    if (at !== undefined) {
+      delete at[grant];
+      if (Object.keys(at).length === 0 || left.length === 0) delete state.answered[session];
+    }
+    return this.written();
   }
 
   /// Whether `station` may currently answer session `session` here for its workspace `as` (read-only check without
@@ -403,7 +439,7 @@ export class ChatShares {
     if (!this.canAnswer(session, station, as)) return false;
     const state = this.readState();
     (state.answered[session] ??= {})[`${as}/${station}`] = this.time.now();
-    this.writeState();
+    void this.written();
     return true;
   }
 
@@ -437,6 +473,8 @@ export class ChatShares {
     for (const stop of this.stops.splice(0)) stop();
     this.lapsing?.();
     await this.time.close();
+    // What was noted (a reply grant of a send that went) is on disk before the station stops.
+    await this.file?.written();
   }
 
   /// Once the next share lapses (unused too long), its chat's views change and its workspace's stations are told it is

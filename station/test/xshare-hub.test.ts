@@ -1234,6 +1234,21 @@ test("round-6 P1 + P2-1: old owner never forwards cross-workspace writes across 
     assert.ok(finalUploads.some((f) => readFileSync(join(newUploads, f), "utf8") === "guest-payload"));
     assert.deepEqual(listDirSafe(newStaged), []);
 
+    // 6b. A conversation the guest starts over the W2 peer shortcut (oldOwner is also in W2) goes both ways: the guest's
+    //     W2 session writes to a writable W3 chat, and that chat's answer (sent the shared way, as W3) is taken.
+    if (sc.oldInW2 && !sc.guestInW3) {
+      const [convKey] = await newSession(oldRig.hub, { runtime: "claude", createdBy: "a@x", ws: "W3", title: "Two-way W3 Chat" });
+      await oldX.share(convKey, [{ workspace: "W2", name: "Two", stations: w2Peers }], true, "a@x");
+      const convThread = oldRig.store.homeChat(convKey)!;
+      const guestThread = guestRig.store.homeChat(guestKey)!;
+      await guestRig.call(guestKey, "session_send", { to: `https://app.still.fail/o/W3/oldOwner/${encodeURIComponent(convKey)}`, text: "hello W3 chat" });
+      assert.equal(oldRig.letters(convThread.id).length, 1, `${sc.name}: the guest's message reaches the W3 chat over the shortcut`);
+      const guestLetters = guestRig.letters(guestThread.id).length;
+      await oldRig.call(convKey, "session_send", { to: `https://app.still.fail/o/W2/guest/${encodeURIComponent(guestKey)}`, text: "hello back" });
+      assert.equal(guestRig.letters(guestThread.id).length, guestLetters + 1, `${sc.name}: the W3 chat's answer reaches the guest`);
+      assert.ok(guestRig.letters(guestThread.id).at(-1)!.text.endsWith("hello back"));
+    }
+
     // 7. Reply-back (`answers`) path across handover: even when oldOwner's chat previously wrote to an outside
     //    station (populating `replies`, which applies when oldOwner and guest share no workspace), an outside reply
     //    hitting the handed-over chat on oldOwner is NEVER forwarded and refuses with "this chat moved to newOwner; send again".

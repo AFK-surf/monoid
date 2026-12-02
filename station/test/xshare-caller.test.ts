@@ -2,7 +2,7 @@
 // shared with that workspace, and the answers that workspace's sessions are owed, never those of another workspace
 // the same station is in. And a removal owed for a workspace a chat is in again never erases the row it has now.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -76,7 +76,7 @@ class Shares {
   }
 }
 
-type Node = { id: string; rosters: Roster[]; store: Shares; chatWs: Map<string, string>; inbox: any[]; xshare: ChatShares };
+type Node = { id: string; dir: string; rosters: Roster[]; store: Shares; chatWs: Map<string, string>; inbox: any[]; xshare: ChatShares };
 
 /// Stations on one simulated transport, as peer.ts routes: a station of a workspace of the caller's is asked inside it,
 /// another only when the caller reaches it (shares chats with it or from it), and then as an outsider.
@@ -92,7 +92,7 @@ function network(stateOf: Record<string, unknown> = {}) {
       mkdirSync(join(dir, "xshare"), { recursive: true });
       writeFileSync(join(dir, "xshare", "state.json"), JSON.stringify(stateOf[id]));
     }
-    const node: Node = { id, rosters, store: new Shares(), chatWs: new Map(), inbox: [], xshare: null as any };
+    const node: Node = { id, dir, rosters, store: new Shares(), chatWs: new Map(), inbox: [], xshare: null as any };
     node.xshare = new ChatShares({
       data: dir,
       store: node.store as any,
@@ -253,4 +253,78 @@ test("a removal owed for a workspace the chat is in again is dropped, never sent
   assert.deepEqual(late.map((s) => s.request.from), [], "no removal is sent late over the current share");
   assert.deepEqual(p.xshare.borrowed().map((b) => [b.chat, b.workspace]), [["c", W3]]);
   await Promise.all([x.xshare.close(), p.xshare.close()]);
+});
+
+test("overlapping sends of one session each keep or undo their own reply grant, never another's", async () => {
+  const Y = "y".repeat(64);
+  const net = network();
+  // P's session s1 (W2) writes to X's W1 chat and Y's W3 chat at once.
+  const w1 = roster(W1, "One", X);
+  const w3 = roster(W3, "Three", Y);
+  const w2 = roster(W2, "Two", P);
+  const x = net.make(X, [w1]);
+  const y = net.make(Y, [w3]);
+  const p = net.make(P, [w2]);
+  await p.xshare.trust(W1, "One", X, "x");
+  await p.xshare.trust(W3, "Three", Y, "y");
+  await net.settle(x, y, p);
+
+  /// A send whose answer the test gives: `went` once it reached the transport.
+  const held = () => {
+    let settle!: { resolve: (v: unknown) => void; reject: (e: Error) => void };
+    let went!: () => void;
+    const reached = new Promise<void>((r) => (went = r));
+    const answer = new Promise((resolve, reject) => (settle = { resolve, reject }));
+    return { reached, settle, transport: () => (went(), answer) };
+  };
+  const message = (to: string, toWorkspace: string) => ({ method: "session.message" as const, session: "s1", to, toWorkspace, workspace: W2, text: "hi" });
+  const answer = (from: Node, as: string) => p.xshare.outside(from.id, { method: "session.message", session: "c", to: "s1", toWorkspace: W2, as, text: `from ${as}` }, W2);
+  const grants = () => JSON.parse(readFileSync(join(p.dir, "xshare", "state.json"), "utf8")).replies.s1 ?? [];
+
+  // 1. Both in flight; the one to Y goes, then the one to X fails: Y's grant stays, X's does not.
+  const toX = held();
+  const toY = held();
+  const sentX = p.xshare.send(X, message("cx", W1), toX.transport);
+  const sentY = p.xshare.send(Y, message("cy", W3), toY.transport);
+  await Promise.all([toX.reached, toY.reached]);
+  toY.settle.resolve({ ok: true });
+  await sentY;
+  toX.settle.reject(new Error("X did not answer"));
+  await assert.rejects(sentX, /X did not answer/);
+  await answer(y, W3);
+  assert.equal(p.inbox.length, 1, "Y answers s1");
+  await assert.rejects(answer(x, W1), /shares no chat/, "X does not");
+  // On disk once each send settled (not later): what a restart reads.
+  assert.deepEqual(grants(), [`${W3}/${Y}`], "only the failed send's grant is undone");
+
+  // 2. Both in flight again (X's anew); the one to X fails first, then a second one to Y fails: X's grant does not
+  // come back, and Y's (taken by the send that went) stays.
+  const againX = held();
+  const againY = held();
+  const sentX2 = p.xshare.send(X, message("cx", W1), againX.transport);
+  const sentY2 = p.xshare.send(Y, message("cy", W3), againY.transport);
+  await Promise.all([againX.reached, againY.reached]);
+  againX.settle.reject(new Error("X did not answer again"));
+  await assert.rejects(sentX2, /again/);
+  againY.settle.reject(new Error("Y did not answer this time"));
+  await assert.rejects(sentY2, /this time/);
+  await assert.rejects(answer(x, W1), /shares no chat/);
+  await answer(y, W3);
+  assert.equal(p.inbox.length, 2);
+  assert.deepEqual(grants(), [`${W3}/${Y}`]);
+
+  // 3. Two to X in flight at once: one fails, the other goes; the grant stays.
+  const first = held();
+  const second = held();
+  const one = p.xshare.send(X, message("cx", W1), first.transport);
+  const two = p.xshare.send(X, message("cx", W1), second.transport);
+  await Promise.all([first.reached, second.reached]);
+  first.settle.reject(new Error("lost"));
+  await assert.rejects(one, /lost/);
+  second.settle.resolve({ ok: true });
+  await two;
+  await answer(x, W1);
+  assert.equal(p.inbox.length, 3);
+  assert.deepEqual(grants(), [`${W3}/${Y}`, `${W1}/${X}`]);
+  await Promise.all([x.xshare.close(), y.xshare.close(), p.xshare.close()]);
 });

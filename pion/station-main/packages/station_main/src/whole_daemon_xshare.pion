@@ -987,12 +987,13 @@ pub fn xshare_reconcile_host_with(
       Ok(_) => ()
     }
     xshare.listed.set(list_key, true)
-    xshare.retry_backoff_ms = UPD_RESTORE_XSHARE_RETRY_BASE_MS
     on_overview()
     run_follow_up()
-    // Push `xshare.roster` so the host knows our workspace stations for `xshare.changed` pushes.
-    if has_borrowed {
-      let _ = xshare_push_roster_if_changed_with(
+    // Push `xshare.roster` so the host knows our workspace stations for `xshare.changed` pushes. The backoff is reset
+    // once all of this tuple's work is done: here when no roster push goes, else on that push's persisted ack (a push
+    // failing transiently backs off from where it was, not from the base delay).
+    let pushed = if has_borrowed {
+      xshare_push_roster_if_changed_with(
         xshare,
         read_state,
         write_state,
@@ -1004,6 +1005,11 @@ pub fn xshare_reconcile_host_with(
         host_station,
         target_ws,
       )
+    } else {
+      false
+    }
+    if !pushed {
+      xshare.retry_backoff_ms = UPD_RESTORE_XSHARE_RETRY_BASE_MS
     }
   })
 }
