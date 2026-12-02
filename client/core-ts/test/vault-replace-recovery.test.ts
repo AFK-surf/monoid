@@ -1671,6 +1671,8 @@ test("Wave 6C-2 E2E (Astra R11 P1): another device on root B resumes replacement
 
   const st1 = makeRealNodeStation("ws", sub);
   const st2 = makeRealNodeStation("ws", sub);
+  const st3 = makeRealNodeStation("ws", sub);
+  let itemIdSt3 = "";
   st1.addChain(rootA.genesis, rootA.entries);
   st2.addChain(rootA.genesis, rootA.entries);
 
@@ -1704,6 +1706,25 @@ test("Wave 6C-2 E2E (Astra R11 P1): another device on root B resumes replacement
         plain: { kind: "token", name: "Offline Station Token", fields: { value: "tok_secret_st2" }, domains: ["st2.example.com"], notes: "n3" },
       });
       itemIdSt2 = p3.id;
+      st3.addChain(rootA.genesis, aChain);
+      for (const bx of st1.vaults.boxes("ws")) {
+        assert.equal((await st3.callRoute("PUT", "/vault/boxes", utf8(JSON.stringify(bx)), oldDevId)).status, 200);
+      }
+      assert.equal((await st3.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(v0)), oldDevId)).status, 200);
+      const thirdWriter = await bootDevice({
+        sub, email, devId: oldDevId, signerSeed: oldSignerSeed, personalSeed: oldPersonalSeed, chain: aChain, st: st3,
+        persistStorage: new Map(dOld.s.host.storage), persistSecure: new Map(dOld.s.host.secure),
+      });
+      try {
+        await thirdWriter.sync();
+        itemIdSt3 = (await thirdWriter.ask("vault.putItem", {
+          vault: vaultId,
+          plain: { kind: "token", name: "Later", fields: { value: "third_ok" }, domains: [], notes: "" },
+        })).id;
+        assert.notEqual(itemIdSt3, itemIdSt2);
+      } finally {
+        thirdWriter.s.core.close();
+      }
     } finally {
       dOldSt2.s.core.close();
     }
@@ -1742,6 +1763,36 @@ test("Wave 6C-2 E2E (Astra R11 P1): another device on root B resumes replacement
     const open = await peer.ask("vault.open", { vault: vaultId, item: itemIdSt2 });
     assert.equal(open.plain.fields.value, "tok_secret_st2", "second B device decrypts returning station's exclusive item");
     assert.equal((vaultsView(peer.s.core.inner, "ws") as { canRecoverReplaced?: boolean }).canRecoverReplaced, undefined);
+
+    // Astra R12 P1: a 3rd station (`st3`) receives the new header before `peer` learns about `st3`'s exclusive item;
+    // after `peer.sync()` (`settleBefore` clears `before`) + restart, `reanchorBefore` persisted on `peer` still migrates `itemIdSt3`!
+    const vNow = st1.vaults.vault("ws", vaultId)!;
+    st3.addChain(rootB.genesis, rootBChainSnap);
+    assert.equal((await st3.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(vNow)), newDevId)).status, 200);
+    if (st2.vaults.vault("ws", vaultId)!.epoch === 0) {
+      assert.equal((await st2.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(vNow)), newDevId)).status, 200);
+    }
+    await peer.sync();
+    const snap = structuredClone(peer.s.core.inner.data.record("vault", "ws")) as {
+      before?: Record<string, Record<string, Vault>>; reanchorBefore?: Record<string, Record<string, Vault>>;
+    };
+    assert.ok(snap.reanchorBefore?.[vaultId]?.["0"], "peer device durably retains verified pre-replace envelope in reanchorBefore");
+    const resumed = await bootDevice({
+      sub, email, devId: peerId, signerSeed: peerSigner, personalSeed: peerSeed, chain: rootBChainSnap, st: st1,
+      extraStations: [{ id: "st2", st: st2 }, { id: "st3", st: st3 }],
+      persistStorage: new Map(peer.s.host.storage), persistSecure: new Map(peer.s.host.secure), persistVault: snap,
+      persistItems: { vaultId, items: structuredClone(peer.s.core.inner.data.record("vaultItems", `ws/${vaultId}`)) },
+    });
+    try {
+      await resumed.sync();
+      assert.equal((vaultsView(resumed.s.core.inner, "ws") as { canRecoverReplaced?: boolean }).canRecoverReplaced, true, "third station exclusive item re-surfaces canRecoverReplaced");
+      const rec2 = await resumed.ask("vault.recover", { words });
+      assert.equal(rec2.recovered, 1);
+      const read3 = await resumed.ask("vault.open", { vault: vaultId, item: itemIdSt3 });
+      assert.equal(read3.plain.fields.value, "third_ok", "third station exclusive item decrypts on peer device");
+    } finally {
+      resumed.s.core.close();
+    }
   } finally {
     peer.s.core.close();
   }

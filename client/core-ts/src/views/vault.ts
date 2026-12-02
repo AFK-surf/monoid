@@ -164,10 +164,11 @@ function isReplaceRecoveryCandidate(
 }
 
 /// Returns verified pre-replace earlier-epoch vault envelopes for `v`: all entries of `h.reanchorBefore[v.id]` plus
-/// any `h.before[v.id]` envelope cryptographically verified against a predecessor root reachable from `myRoot`'s
-/// `recovery_succeeds[wsTag]` under the same pinned `recovery_pubs[wsTag]` key. This lets a second device on `myRoot`
-/// (without local `reanchorBefore`) resume migration from a returning secondary station while never misclassifying an
-/// ordinary same-root removed-device `before` envelope (Opus P2-R10-A + Astra R11 P1).
+/// any `h.before[v.id]` envelope whose signature passes `rules.vault_ok_js` (or `signedByCurrent`) against a
+/// predecessor root reachable from `myRoot`'s `recovery_succeeds[wsTag]` under the same pinned `recovery_pubs[wsTag]`
+/// key. This lets a second device on `myRoot` (without local `reanchorBefore`) resume migration from a returning
+/// secondary station while never misclassifying an ordinary same-root removed-device or corrupt `before` envelope
+/// (Opus P2-R10-A + Astra R11 P1 + Astra R12 P2).
 function verifiedPreReplaceEnvelopes(
   inner: Inner,
   ws: string,
@@ -187,7 +188,8 @@ function verifiedPreReplaceEnvelopes(
   const myPub = myChain?.recoveryPubs?.[wsTag];
   const sucRoots = new Set((myChain?.recoverySucceeds?.[wsTag] ?? []).map((e) => e.root));
   if (typeof myPub !== "string" || !myPub.startsWith("ed25519:") || sucRoots.size === 0) return out;
-  const predDevs = new Set<string>();
+  const extras = personalExtras(inner, ws, whoSub);
+  const predLocks: Checked[] = [];
   const visited = new Set<string>([myRoot]);
   const queue = [...sucRoots];
   while (queue.length > 0) {
@@ -197,17 +199,13 @@ function verifiedPreReplaceEnvelopes(
     const chain = h.ownStationChains?.[r];
     if (!Array.isArray(chain) || chain.length === 0) continue;
     try {
+      if (entryHash(chain[0]!) !== r) continue;
       const folded = timed("vault.personal", () => rules.person_fold_js(chain, whoSub, personCrypto)) as J;
       if (!isObject(folded) || "error" in folded) continue;
       const rpub = isObject(folded.recovery_pubs) ? folded.recovery_pubs[wsTag] : undefined;
       if (rpub !== myPub) continue;
-      if (Array.isArray(folded.devices)) {
-        for (const d of folded.devices as { sign_key?: string; sign_keys?: string[] }[]) {
-          if (!isObject(d)) continue;
-          if (typeof d.sign_key === "string") predDevs.add(d.sign_key);
-          if (Array.isArray(d.sign_keys)) for (const k of d.sign_keys) if (typeof k === "string") predDevs.add(k);
-        }
-      }
+      const anchorLock = personalChecked(ws, whoSub, chain, extras.memberChains, extras.memberRoles);
+      if (!(anchorLock instanceof CoreError)) predLocks.push(anchorLock);
       const nextSuc = isObject(folded.recovery_succeeds) ? folded.recovery_succeeds[wsTag] : undefined;
       if (Array.isArray(nextSuc)) {
         for (const s of nextSuc) {
@@ -218,10 +216,18 @@ function verifiedPreReplaceEnvelopes(
       // ignore
     }
   }
-  if (predDevs.size === 0) return out;
+  if (predLocks.length === 0) return out;
   for (const [epStr, bv] of Object.entries(beforeMap)) {
     if (out[epStr] !== undefined || bv.epoch >= v.epoch || typeof bv.recovery !== "string") continue;
-    if (typeof bv.sig?.key === "string" && predDevs.has(bv.sig.key)) out[epStr] = bv;
+    if (
+      predLocks.some(
+        (anchorLock) =>
+          rules.vault_ok_js(anchorLock, null, bv, true, rulesCrypto) === null
+          || signedByCurrent(anchorLock, bv) !== null,
+      )
+    ) {
+      out[epStr] = bv;
+    }
   }
   return out;
 }
@@ -8682,19 +8688,39 @@ export class Vaults {
             }
             const hCur = held(inner, self.ws);
             const verifiedPre = myRoot !== null ? verifiedPreReplaceEnvelopes(inner, self.ws, who.sub, myRoot, hCur, committed) : {};
+            const newlyRetained: [string, Vault][] = [];
             for (const [epStr, bv] of Object.entries(verifiedPre)) {
               const ep = Number(epStr);
               if (ep >= maxEpoch || !bv.recovery) continue;
-              if (ep > maxReanchorEpoch) maxReanchorEpoch = ep;
+              const isPersistedReanchor = hCur.reanchorBefore?.[committed.id]?.[epStr] !== undefined;
+              if (isPersistedReanchor && ep > maxReanchorEpoch) maxReanchorEpoch = ep;
               if (oldEpochs.has(ep)) continue;
               const verified = resolveVerifiedPrevLock(bv);
               if (verified === null) continue;
               try {
                 const bKey = openSeal(priv, bv.recovery, keyContext(self.ws, committed.id, bv.epoch));
                 oldEpochs.set(bv.epoch, { vault: bv, key: bKey, itemLock: verified.itemLock });
+                if (ep > maxReanchorEpoch) maxReanchorEpoch = ep;
+                if (!isPersistedReanchor) newlyRetained.push([epStr, bv]);
               } catch {
                 // Earlier epoch sealed under a different recovery key.
               }
+            }
+            // Durably retain verified pre-replace envelopes discovered from `before` on a peer device so `settleBefore`
+            // never drops the sole copy before a subsequent offline secondary station reconnects (Astra R12 P1).
+            if (newlyRetained.length > 0) {
+              change(inner, self.ws, (h) => {
+                const rb = (h.reanchorBefore ??= {});
+                const curMap = { ...(rb[committed.id] ?? {}) };
+                for (const [epStr, bv] of newlyRetained) {
+                  if (curMap[epStr] === undefined) curMap[epStr] = bv;
+                }
+                rb[committed.id] = curMap;
+              });
+              yield* Effect.mapError(
+                inner.data.writtenDurableForWorkspace(self.ws),
+                (e) => new CoreError("storage", e.message),
+              );
             }
             if (maxReanchorEpoch < 0) return { retryable: 0, unrecoverable: 0 };
             for (const [epStr, bv] of Object.entries(hCur.before?.[committed.id] ?? {})) {
