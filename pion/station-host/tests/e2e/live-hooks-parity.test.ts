@@ -307,6 +307,13 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   const overview = await ask(door, "/admin-api/overview");
   assert.equal(overview.status, 200, overview.body);
   assert.ok(t.programs.length >= 1 && t.programs.every((p: number) => kids.includes(p)), `the programs counted are the station's own children: ${trimmed.body} (children: ${kids.join(",")})`);
+  // (after memory.trimIdle releases the idle exporter, the real replica.export entry point restarts it on demand)
+  const restarted = await ask(door, "/parts/ask/replica.export", { body: {} });
+  assert.equal(restarted.status, 200, restarted.body);
+  const rj = JSON.parse(restarted.body);
+  assert.ok(rj.ok === true && typeof rj.pid === "number" && rj.pid > 0 && !t.programs.includes(rj.pid), `replica.export respawned a fresh exporter pid: ${restarted.body} (prev: ${JSON.stringify(t.programs)})`);
+  const kidsAfter = childrenOf(a.child.pid!);
+  assert.ok(kidsAfter.includes(rj.pid), `respawned exporter ${rj.pid} is a live child of the station (${kidsAfter.join(",")})`);
 
   // ── the moves: an owner's plain secret is an item of the vault's module ──
   const db = new DatabaseSync(join(data, "stillfail.db"));

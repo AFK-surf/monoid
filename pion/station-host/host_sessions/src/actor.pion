@@ -61,7 +61,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       None => None
     }
-    spawn(s, fn() -> Unit { run_catalog_and_feed_watcher(w, data, overview_dirty, stop, plane_said=plane_said, box=Some(box), on_rig_yield=on_rig_yield) })
+    spawn(s, fn() -> Unit { run_catalog_and_feed_watcher(w, data, overview_dirty, stop, plane_said=plane_said, box=Some(box), plane=plane, on_rig_yield=on_rig_yield) })
     spawn(s, fn() -> Unit {
       while true {
         match connect_inbound.recv() {
@@ -225,8 +225,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 reply(200, "{\"ok\":true}")
               }
               StopAllJobs(why) => {
-                let ids = stop_all_live_jobs(db, jobs, why)
-                reply(200, base_codec::json_stringify(base_codec::json_arr(ids)))
+                match stop_all_live_jobs(db, jobs, why) {
+                  Ok(ids) => reply(200, base_codec::json_stringify(base_codec::json_arr(ids)))
+                  Err(e) => reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+                }
               }
               ListJobs => admin_list_jobs(w,db,jobs)
               GetJob(id) => admin_get_job(w,db,jobs,id)

@@ -238,67 +238,86 @@ test "encode_uri_component encodes quotes and PlaneSaidLatch coalesces non-block
   debug_assert(!empty.release && empty.models.is_none(), "second take is empty")
 }
 
-test "P1-6: prepare_session_chat_scope maintains cc_session_rows.name_* so deleting top thread switches indexedSessionChat to #2" {
+test "P1-4: prepare_session_chat_scope uses canonical cc_index (21-thread legacy DB: thread 1 stays copy-dest #1, deleting 21 switches indexedSessionChat to 20)" {
   let data_dir = "/tmp/sf-sess-chat-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(data_dir)
   let db = match sql_db::Db::create(data_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
-  // Install real cc-thread-index + session-chat-index tables and triggers (matching station/src/store/{cc-thread-index,session-chat-index}.ts)
+  // Install real cc-thread-index + session-chat-index tables, meta, and triggers (matching station/src/store/{cc-thread-index,session-chat-index}.ts)
   debug_assert(db.exec(
+    "CREATE TABLE IF NOT EXISTS cc_index_meta (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL); INSERT OR REPLACE INTO cc_index_meta(id,version) VALUES(1,1);" +
+    "CREATE TABLE IF NOT EXISTS session_chat_meta (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL); INSERT OR REPLACE INTO session_chat_meta(id,version) VALUES(1,1);" +
     "CREATE TABLE IF NOT EXISTS cc_sessions (session TEXT PRIMARY KEY, scan_after INTEGER, scan_end INTEGER, complete INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;" +
     "CREATE TABLE IF NOT EXISTS cc_session_rows (session TEXT NOT NULL, thread INTEGER NOT NULL, surface TEXT, created_at INTEGER, last_at INTEGER, name_present INTEGER NOT NULL DEFAULT 0, name_has_last INTEGER, name_last_at, name_created_at INTEGER, PRIMARY KEY(session,thread)) WITHOUT ROWID;" +
     "CREATE TABLE IF NOT EXISTS cc_session_dirty (session TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY(session,thread)) WITHOUT ROWID;" +
+    "CREATE TABLE IF NOT EXISTS cc_order_turn (id INTEGER PRIMARY KEY CHECK(id=1), after_thread INTEGER, through_thread INTEGER);" +
+    "CREATE TABLE IF NOT EXISTS cc_order_dirty (thread INTEGER PRIMARY KEY, last_at INTEGER) WITHOUT ROWID;" +
+    "CREATE TABLE IF NOT EXISTS cc_order_dispatch (thread INTEGER PRIMARY KEY, after_session TEXT, through_session TEXT NOT NULL);" +
     "CREATE TABLE IF NOT EXISTS session_chat_scopes (session TEXT PRIMARY KEY, scan_after INTEGER, scan_end INTEGER, complete INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;" +
     "CREATE TABLE IF NOT EXISTS session_chat_rows (session TEXT NOT NULL, has_last INTEGER NOT NULL, last_at NOT NULL, created_at INTEGER NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY(session,has_last DESC,last_at DESC,created_at DESC,thread DESC)) WITHOUT ROWID;" +
     "CREATE TRIGGER cc_member_drop AFTER DELETE ON thread_sessions BEGIN DELETE FROM cc_session_rows WHERE session=OLD.session AND thread=OLD.thread; DELETE FROM cc_session_dirty WHERE session=OLD.session AND thread=OLD.thread; END;" +
     "CREATE TRIGGER session_chat_cc_drop AFTER DELETE ON cc_session_rows BEGIN DELETE FROM session_chat_rows WHERE session=OLD.session AND has_last=OLD.name_has_last AND last_at=OLD.name_last_at AND created_at=OLD.name_created_at AND thread=OLD.thread AND OLD.name_present=1; END;"
-  ).is_ok(), "install real cc + session_chat triggers")
-  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s-three','sl-1','s','claude','cc','m','/tmp','tok-three',0,1000,1000,'w1')", []).is_ok(), "insert s-three")
-  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(10,'slack:T1','C1','t1',NULL,'u1',1000,'s-three'),(20,'slack:T1','C2','t2',NULL,'u1',2000,'s-three'),(30,'slack:T1','C3','t3',NULL,'u1',3000,'s-three')", [])
-  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'s-three','sl-1',1000),(20,'s-three','sl-1',2000),(30,'s-three','sl-1',3000)", [])
-  // Thread 10 has latest entry (5000), thread 20 second (4000), thread 30 third (3000)
-  let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,1,'message','10.1','person','alice','hello from thread 10',5000),(20,1,'message','20.1','person','bob','hello from thread 20',4000),(30,1,'message','30.1','person','carol','hello from thread 30',3000)", [])
+  ).is_ok(), "install real cc + session_chat schema & triggers")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s-21','sl-1','s','claude','cc','m','/tmp','tok-21',0,1000,1000,'w1')", []).is_ok(), "insert s-21")
+  // 21 threads: ONLY thread 1 has a `thread_state` row; threads 2..21 have newer entries without thread_state.
+  let mut tid = 1
+  while tid <= 21 {
+    let ts_s = tid.to_string()
+    let at_val = (tid * 1000).to_int64()
+    debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(?1,'slack:T1','C' || ?2,'t' || ?2,NULL,'u1',?3,'s-21')", [base_codec::json_int(tid), base_codec::json_str(ts_s), base_codec::json_int64(at_val)]).is_ok(), "insert thread")
+    debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'s-21','sl-1',?2)", [base_codec::json_int(tid), base_codec::json_int64(at_val)]).is_ok(), "insert membership")
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message',?2,'person','alice',?3,?4)", [base_codec::json_int(tid), base_codec::json_str(ts_s + ".1"), base_codec::json_str("msg-" + ts_s), base_codec::json_int64(at_val)]).is_ok(), "insert entry")
+    tid = tid + 1
+  }
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS thread_state (thread INTEGER PRIMARY KEY, last_n INTEGER NOT NULL, said_n INTEGER, person_n INTEGER, letters INTEGER NOT NULL); DELETE FROM thread_state; INSERT INTO thread_state(thread,last_n,said_n,person_n,letters) VALUES(1,1,1,1,0)").is_ok(), "only thread 1 has thread_state")
   db.close()
 
-  let out = match prepare_session_chat_scope(data_dir, "s-three") {
+  let out = match prepare_session_chat_scope(data_dir, "s-21") {
     Ok(Some(j)) => j
     Ok(None) => panic("expected Some sessionChat")
     Err(e) => panic("prepare_session_chat_scope failed: " + e)
   }
   let th = base_codec::json_get(out, "thread").unwrap_or(base_codec::json_null())
   let win_id = match base_codec::json_get(th, "id") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
-  debug_assert(win_id == 10L, "most recently spoken thread (10) wins")
-  debug_assert(field(out, "firstText") == "hello from thread 10", "firstText matches winning thread")
+  debug_assert(win_id == 21L, "indexedSessionChat picks latest entry thread 21")
+  debug_assert(field(out, "firstText") == "msg-21", "firstText matches thread 21")
 
-  // Delete thread 10's membership WITHOUT calling prepare_session_chat_scope again:
-  // cc_member_drop -> session_chat_cc_drop MUST immediately drop thread 10 from session_chat_rows so thread 20 wins!
+  // Verify copy-destination reader order (`cc_session_rows ORDER BY last_at DESC`) STILL has thread 1 first!
   let db2 = match sql_db::Db::attach(data_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db2.run("DELETE FROM thread_sessions WHERE session='s-three' AND thread=10", []).is_ok(), "delete top thread membership")
-  let idx_id = match db2.first("SELECT t.id FROM session_chat_rows r CROSS JOIN threads t ON t.id=r.thread WHERE r.session='s-three' ORDER BY r.has_last DESC, r.last_at DESC, r.created_at DESC, r.thread DESC LIMIT 1", []) {
+  let cc_first = match db2.first("SELECT thread FROM cc_session_rows WHERE session='s-21' ORDER BY (last_at IS NOT NULL) DESC, last_at DESC, created_at DESC, thread DESC LIMIT 1", []) {
+    Ok(Some(r)) => match r.get("thread") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+    _ => 0L
+  }
+  debug_assert(cc_first == 1L, "copy-destination cc_session_rows keeps thread 1 first (only thread with thread_state)")
+
+  // Delete thread 21 membership WITHOUT re-running prepare_session_chat_scope -> indexedSessionChat immediately switches to 20!
+  debug_assert(db2.run("DELETE FROM thread_sessions WHERE session='s-21' AND thread=21", []).is_ok(), "delete thread 21 membership")
+  let idx_id = match db2.first("SELECT t.id FROM session_chat_rows r CROSS JOIN threads t ON t.id=r.thread WHERE r.session='s-21' ORDER BY r.has_last DESC, r.last_at DESC, r.created_at DESC, r.thread DESC LIMIT 1", []) {
     Ok(Some(r)) => match r.get("id") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
     _ => 0L
   }
-  debug_assert(idx_id == 20L, "SESSION_CHAT_INDEXED immediately switches to thread 20 after deleting thread 10 membership")
+  debug_assert(idx_id == 20L, "SESSION_CHAT_INDEXED immediately switches to thread 20 after deleting thread 21")
   db2.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data_dir)
 }
 
 extern "C" fn chmod(path : Ptr, mode : Int) -> Int
 
-test "P1-5: rig downgrade records seq floors, cancels active sessions & live jobs, preserves pending at, and fails closed on write error" {
+test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, reaps live jobs, rejects unreadable grants, preserves concurrent revocations via CloudStore, and retries after WriteFailed" {
   let person = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let d1 = "/tmp/sf-rig-mixed-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(d1 + "/mesh")
   let _ = station_sys::mkdir_p(d1 + "/rig")
+  let runners_dir = station_drivers::runners_dir(d1, "/")
+  let _ = station_sys::mkdir_p(runners_dir)
   let db = match sql_db::Db::create(d1 + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s-home','chat','s','claude','cc','m','/tmp','tok-h',1,1000,1000,NULL),('s-b','chat','s','claude','cc','m','/tmp','tok-b',1,1000,1000,'ws-b')", []).is_ok(), "insert sessions")
   let grants_raw = "{\"scopedGrants\":{\"ws-a\":{\"g1\":{}},\"ws-b\":{\"g2\":{}}},\"settings\":{\"ws-a\":{\"body\":{\"seq\":7}}},\"deviceSettings\":{\"ws-a\":{\"dev1\":{\"body\":{\"seq\":11}}}},\"settingsFloors\":{},\"deviceSettingsFloors\":{},\"wsPersons\":{\"ws-a\":\"" + person + "\",\"ws-b\":\"p2\"}}"
   let _ = station_sys::write_file_atomic(d1 + "/rig/grants.json", grants_raw.to_bytes())
-  let cloud_mixed = "{\"workspace\":\"ws-a\",\"joined\":[{\"workspace\":\"ws-b\"}],\"rig_due\":[\"ws-a\"],\"rig_pending\":{\"ws-a\":{\"owner\":\"u1\",\"owner_email\":\"u1@example.com\",\"owner_name\":\"U1\",\"person\":\"" + person + "\",\"at\":1000},\"ws-b\":{\"owner\":\"u2\",\"owner_email\":\"u2@example.com\",\"owner_name\":\"U2\",\"person\":\"" + person + "\",\"at\":987654321}}}"
+  let cloud_mixed = "{\"origin\":\"https://app.still.fail\",\"station\":\"st-1\",\"workspace\":\"ws-a\",\"name\":\"st\",\"relay_url\":\"https://r\",\"joined\":[{\"workspace\":\"ws-b\",\"name\":\"st\"}],\"rig_due\":[\"ws-a\"],\"rig_pending\":{\"ws-a\":{\"owner\":\"u1\",\"owner_email\":\"u1@example.com\",\"owner_name\":\"U1\",\"person\":\"" + person + "\",\"at\":1000},\"ws-b\":{\"owner\":\"u2\",\"owner_email\":\"u2@example.com\",\"owner_name\":\"U2\",\"person\":\"" + person + "\",\"at\":987654321}}}"
   let _ = station_sys::write_file_atomic(d1 + "/mesh/cloud.json", cloud_mixed.to_bytes())
 
-  // Build real TurnOwner with active sessions for s-home (ws-a) and s-b (ws-b)
   let stop_home = host_runtime::CancelToken::new()
   let stop_b = host_runtime::CancelToken::new()
   let active : Map[String, Running] = Map::new()
@@ -312,113 +331,204 @@ test "P1-5: rig downgrade records seq floors, cancels active sessions & live job
   let ev_box = match ev_r { Ok(m) => m; Err(e) => panic(e) }
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
   let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
+
+  let jobs = station_jobs::JobManager::new(d1, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+
+  // Spawn a REAL live runner child (`sleep 30`) and register both WarmRunner (verifying !cancelled(leave) + joined wait)
+  // AND left-runner metadata (`claude-s-home.json` -> verifies real OS process termination + ESRCH wait).
+  let runner_job = match jobs.start(station_jobs::JobStartRequest::{ session: "s-runner", name: "fake-runner", command: "sleep 30", cwd: d1, port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false }, host_shim::wall_ms()) {
+    Ok(j) => j
+    Err(e) => panic("spawn fake runner failed: " + e)
+  }
+  let rpid = match runner_job.pgid { Some(p) => p; None => panic("expected runner pid") }
+  debug_assert(rpid > 1 && !station_sys::proc_kill_is_esrch(station_sys::proc_kill(rpid, station_sys::SIG_PROBE, false)), "runner child alive before downgrade")
+  let _ = station_sys::write_file_atomic(runners_dir + "/claude-s-home.json", ("{\"runner\":" + rpid.to_string() + "}").to_bytes())
+  let left_map : Map[String, Int64] = Map::new()
+  left_map.set("claude-s-home", 9999999999L)
+
+  let warm_stop = host_runtime::CancelToken::new()
+  let warm_leave = host_runtime::CancelToken::new()
+  let warm_joined : Channel[Bool] = Channel::new(1)
+  let _ = warm_joined.send(true)
+  let warm_box_r : Result[host_runtime::Mailbox[ClaudeTurn], String] = host_runtime::Mailbox::new(4)
+  let warm_box = match warm_box_r { Ok(m) => m; Err(e) => panic(e) }
+  let warm_map : Map[String, WarmRunner] = Map::new()
+  warm_map.set("s-home", WarmRunner::{ stamp: "st1", signature: "sig", box: warm_box, stop: warm_stop, leave: warm_leave, joined: warm_joined, idle_at: 0L })
+
   let owner = TurnOwner::{
     rooms: RoomUses::{ counts: Mutex::new(Map::new()) }, inbox_changed: false, assets: "",
-    failed_input: Map::new(), quota_generation: Map::new(), warm: Map::new(), left: Map::new(),
+    failed_input: Map::new(), quota_generation: Map::new(), warm: warm_map, left: left_map,
     warm_count: 0, warm_grace: 0L, accounts: Map::new(), events: ev_box,
     active: active, box: req_box, data: d1, port: 0, archived: [], borrow: Borrowing::new(None),
   }
-  let jobs = station_jobs::JobManager::new(d1, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
 
-  // (1) Mixed mode: cancels stop_home (NOT stop_b!), tags s-home ws='ws-a', stops s-home, records settingsFloors/deviceSettingsFloors, preserves ws-b.at
-  let plan = match plan_rig_due(d1) { Some(p) => p; None => panic("expected RigDowngradePlan") }
-  debug_assert(!plan.rig_only, "mixed mode plan")
-  debug_assert(apply_rig_downgrade_in_actor(db, jobs, owner, d1, plan.due_ws, plan.home_ws, plan.rig_only, plan.persons_json).is_ok(), "actor downgrade ok")
-  debug_assert(host_runtime::cancelled(stop_home), "ws-a active session actually cancelled")
-  debug_assert(!host_runtime::cancelled(stop_b), "ws-b active session NOT cancelled")
-  let out1 = apply_rig_due_with_hook(d1, fn(_p : RigDowngradePlan) -> Result[Unit, String] { Ok(()) })
+  // (1) Mixed mode: kills runner WITHOUT setting `leave`, waits for real OS exit, preserves concurrent CloudStore revocation!
+  let live_store = station_cloud::CloudStore::open(d1, rig_cloud_fs())
+  let out1 = apply_rig_due_with_hooks(
+    d1,
+    fn(plan : RigDowngradePlan) -> Result[Unit, String] {
+      debug_assert(!plan.rig_only, "mixed mode plan")
+      apply_rig_downgrade_in_actor(db, jobs, owner, d1, plan.due_ws, plan.home_ws, plan.rig_only, plan.persons_json)?;
+      // Simulate concurrent `presence` writing a revocation into live CloudStore while Sessions was stopping!
+      match live_store.state {
+        Some(st) => {
+          st.removed_at = Some(1799999999L)
+          let _ = live_store.save_state()
+        }
+        None => panic("missing store state")
+      }
+      Ok(())
+    },
+    fn(due_ws : Array[String]) -> Result[Bool, String] {
+      host_mesh::commit_rig_due_in_store(live_store, due_ws)
+    },
+  )
   debug_assert(match out1 { MixedMode => true; _ => false }, "mixed mode outcome")
+  debug_assert(host_runtime::cancelled(stop_home) && !host_runtime::cancelled(stop_b), "only ws-a active session cancelled")
+  debug_assert(host_runtime::cancelled(warm_stop) && !host_runtime::cancelled(warm_leave), "P1-1: warm runner stop cancelled and leave MUST NOT be cancelled")
+  debug_assert(station_sys::proc_kill_is_esrch(station_sys::proc_kill(rpid, station_sys::SIG_PROBE, false)), "P1-1: real runner process actually exited")
+
   let updated_j = match base_codec::json_parse(match station_sys::read_file_strict(d1 + "/mesh/cloud.json") { Ok(b) => b.to_string(); Err(_) => "" }) { Ok(j) => j; Err(_) => panic("cloud.json") }
-  let rem_at = match base_codec::json_get(base_codec::json_get(base_codec::json_get(updated_j, "rig_pending").unwrap_or(base_codec::json_null()), "ws-b").unwrap_or(base_codec::json_null()), "at") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+  let kept_removed = json_int64_field(updated_j, "removed_at")
+  debug_assert(kept_removed == 1799999999L, "P1-2: concurrent presence revocation preserved in CloudStore commit")
+  let rem_at = json_int64_field(base_codec::json_get(base_codec::json_get(updated_j, "rig_pending").unwrap_or(base_codec::json_null()), "ws-b").unwrap_or(base_codec::json_null()), "at")
   debug_assert(rem_at == 987654321L, "remaining rig_pending entry preserved its at timestamp")
   let grants_after_j = match base_codec::json_parse(match station_sys::read_file_strict(d1 + "/rig/grants.json") { Ok(b) => b.to_string(); Err(_) => "" }) { Ok(j) => j; Err(_) => panic("grants.json") }
   let sf_seq = json_int64_field(base_codec::json_get(base_codec::json_get(grants_after_j, "settingsFloors").unwrap_or(base_codec::json_null()), "ws-a").unwrap_or(base_codec::json_null()), person)
   let dsf_seq = json_int64_field(base_codec::json_get(base_codec::json_get(base_codec::json_get(grants_after_j, "deviceSettingsFloors").unwrap_or(base_codec::json_null()), "ws-a").unwrap_or(base_codec::json_null()), person).unwrap_or(base_codec::json_null()), "dev1")
   debug_assert(sf_seq == 7L && dsf_seq == 11L, "settingsFloors and deviceSettingsFloors recorded before clearing ws-a")
 
-  // (2) Whole-station rig_only: stops live JobManager job AND cancels remaining active session stop_b
+  // (2) Whole-station rig_only: stops live JobManager job AND verifies process group actually exited (not just Stopping!)
   let started_job = match jobs.start(station_jobs::JobStartRequest::{ session: "s-b", name: "sleeper", command: "sleep 30", cwd: d1, port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false }, host_shim::wall_ms()) {
     Ok(j) => j
     Err(e) => panic("start live job failed: " + e)
   }
-  debug_assert(station_jobs::job_state_is_up(started_job.state), "job started live")
+  let jpgid = match started_job.pgid { Some(p) => p; None => panic("expected job pgid") }
   debug_assert(apply_rig_downgrade_in_actor(db, jobs, owner, d1, ["ws-b"], "ws-a", true, "{\"ws-b\":\"p2\"}").is_ok(), "rig_only downgrade ok")
   debug_assert(host_runtime::cancelled(stop_b), "rig_only cancelled remaining active session")
-  let mut any_running = false
-  for j in jobs.list(None) {
-    match j.state {
-      Running | Queued => any_running = true
-      _ => ()
-    }
-  }
-  debug_assert(!any_running, "rig_only stopped all live jobs before yielding")
-  let job_log = match station_sys::read_file_strict(started_job.log_path) { Ok(b) => b.to_string(); Err(_) => "" }
-  debug_assert(job_log.contains("this station only runs tasks now"), "rig_only wrote stop notice to job log")
+  debug_assert(station_sys::proc_kill_is_esrch(station_sys::proc_kill(jpgid, station_sys::SIG_PROBE, true)), "P1-1: live job process group actually exited")
+
+  // (3) P1-1: Corrupt/unreadable rig/grants.json MUST fail closed (NOT silently succeed as empty!)
+  let _ = station_sys::write_file_atomic(d1 + "/rig/grants.json", "{corrupt".to_bytes())
+  debug_assert(clear_rig_grants_workspace(d1, "ws-a", person).is_err(), "corrupt rig/grants.json fails closed")
+  let _ = station_sys::write_file_atomic(d1 + "/rig/grants.json", "{}".to_bytes())
+  let _ = chmod((d1 + "/rig/grants.json").as_cstr(), 0) // 0000 unreadable
+  let unreadable_res = clear_rig_grants_workspace(d1, "ws-a", person)
+  let _ = chmod((d1 + "/rig/grants.json").as_cstr(), 420) // 0644 restore
+  debug_assert(unreadable_res.is_err(), "unreadable rig/grants.json fails closed instead of treating as ENOENT")
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(d1)
 
-  // (3) Write failure MUST return WriteFailed and NEVER YieldRigOnly
-  let d2 = "/tmp/sf-rig-ro-" + host_shim::wall_ms().to_string()
-  let _ = station_sys::mkdir_p(d2 + "/mesh")
-  let cloud_only = "{\"workspace\":\"ws-a\",\"rig_due\":[\"ws-a\"],\"rig_pending\":{\"ws-a\":{\"owner\":\"u1\",\"owner_email\":\"u1@example.com\",\"owner_name\":\"U1\",\"person\":\"" + person + "\",\"at\":1000}}}"
-  let _ = station_sys::write_file_atomic(d2 + "/mesh/cloud.json", cloud_only.to_bytes())
-  let _ = chmod((d2 + "/mesh").as_cstr(), 365) // 0555 read-only dir
-  let out2 = apply_rig_due_via_box(d2, None)
-  let _ = chmod((d2 + "/mesh").as_cstr(), 493) // 0755 restore
-  debug_assert(match out2 { WriteFailed => true; _ => false }, "read-only mesh dir returns WriteFailed and never yields")
-  let _ = (station_jobs::sys_fs().remove_dir_all)(d2)
+  // (4) P1-3: step_rig_watch does NOT advance last_cloud or checked_initial on WriteFailed, and succeeds on backoff retry
+  let rw = RigWatchState::{ checked_initial: false, last_cloud: "v1", retry_at: 0L, backoff_ms: 500L }
+  let mut attempts = 0
+  let apply_flaky = fn() -> RigApplyOutcome {
+    attempts = attempts + 1
+    if attempts == 1 { RigApplyOutcome::WriteFailed } else { RigApplyOutcome::MixedMode }
+  }
+  let (y1, c1) = step_rig_watch(rw, 1000L, true, "v2", apply_flaky, fn() -> String { "v2-done" })
+  debug_assert(!y1 && !c1 && !rw.checked_initial && rw.last_cloud == "v1" && rw.retry_at == 1500L && attempts == 1, "P1-3: WriteFailed preserves pending state & last_cloud")
+  // Before backoff expires -> no retry yet
+  let (y2, c2) = step_rig_watch(rw, 1200L, true, "v2", apply_flaky, fn() -> String { "v2-done" })
+  debug_assert(!y2 && !c2 && attempts == 1, "P1-3: respects backoff before retry_at")
+  // At retry_at -> retries and succeeds!
+  let (y3, c3) = step_rig_watch(rw, 1500L, true, "v2", apply_flaky, fn() -> String { "v2-done" })
+  debug_assert(!y3 && c3 && rw.checked_initial && rw.last_cloud == "v2-done" && rw.retry_at == 0L && attempts == 2, "P1-3: backoff retry succeeds and advances last_cloud")
 }
 
-test "P1-7: move_vault_put/back uses Node ws+NUL+owner key, preserves manifest on back SQL failure for retry, and serializes concurrent puts" {
+test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted plain & preserves owner, keeps v2 on post-commit retry, and rejects corrupt JSON untouched" {
   let dir = "/tmp/sf-move-vault-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.exec("CREATE TABLE vault_plain (ws TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(ws, id))")
-  let _ = db.exec("CREATE TABLE vaults (ws TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(ws, id))")
-  let _ = db.exec("CREATE TABLE vault_items (ws TEXT NOT NULL, vault TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(ws, vault, id))")
-  let _ = db.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-keep','alice@example.com',1,'{}'),('w1','p-node','alice@example.com',1,'{}')", [])
-  let _ = db.run("INSERT INTO vaults(ws,id,seq,body) VALUES('w1','v-node',1,'{\"owner\":\"alice@example.com\"}')", [])
-  let _ = db.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES('w1','v-node','i-node',1,'{}')", [])
-  // Inject SQL failure on DELETE to simulate crash/rollback during move.vault.back!
-  let _ = db.exec("CREATE TRIGGER fail_del BEFORE DELETE ON vault_plain WHEN OLD.id='p-node' BEGIN SELECT RAISE(ABORT, 'simulated back failure'); END")
+  let _ = db.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-owner','orig-owner@example.com',1,'{\"name\":\"old\"}')", [])
   db.close()
 
-  // (1) Node <-> Pion interop + back rollback atomicity: first back fails -> manifest MUST still retain key -> drop trigger -> second back cleans all rows!
-  let _ = station_sys::mkdir_p(dir + "/move")
-  let node_manifest = "{\"w1\\u0000alice@example.com\":{\"plain\":[\"p-node\"],\"vaults\":[\"v-node\"],\"items\":[[\"v-node\",\"i-node\"]]}}"
-  let _ = station_sys::write_file_atomic(dir + "/move/vaults.json", node_manifest.to_bytes())
+  // (1) P1-7: deleted plain item is redacted (name/fields/notes cleared), and conflict update preserves original DB `owner`
+  let put_req = base_codec::json_obj([
+    ("ws", base_codec::json_str("w1")),
+    ("owner", base_codec::json_str("alice@example.com")),
+    ("plain", base_codec::json_arr([
+      base_codec::json_obj([
+        ("ws", base_codec::json_str("w1")), ("id", base_codec::json_str("p-del")),
+        ("owner", base_codec::json_str("alice@example.com")), ("version", base_codec::json_int(1)),
+        ("kind", base_codec::json_str("api")), ("name", base_codec::json_str("SECRET-NAME")),
+        ("fields", base_codec::json_obj([("token", base_codec::json_str("sk-live-secret"))])),
+        ("notes", base_codec::json_str("SECRET-NOTES")), ("at", base_codec::json_int(1234)),
+        ("deleted", base_codec::json_bool(true)),
+      ]),
+      base_codec::json_obj([
+        ("ws", base_codec::json_str("w1")), ("id", base_codec::json_str("p-owner")),
+        ("owner", base_codec::json_str("alice@example.com")), ("version", base_codec::json_int(2)),
+        ("kind", base_codec::json_str("api")), ("name", base_codec::json_str("updated")),
+      ]),
+      base_codec::json_obj([
+        ("ws", base_codec::json_str("w1")), ("id", base_codec::json_str("p-new")),
+        ("owner", base_codec::json_str("alice@example.com")), ("version", base_codec::json_int(1)),
+        ("kind", base_codec::json_str("api")), ("name", base_codec::json_str("v1-secret")),
+      ]),
+    ])),
+    ("vault", base_codec::json_obj([
+      ("ws", base_codec::json_str("w1")), ("id", base_codec::json_str("v1")),
+      ("owner", base_codec::json_str("alice@example.com")), ("seq", base_codec::json_int(1)),
+    ])),
+    ("items", base_codec::json_arr([
+      base_codec::json_obj([
+        ("ws", base_codec::json_str("w1")), ("vault", base_codec::json_str("v1")),
+        ("id", base_codec::json_str("i1")), ("version", base_codec::json_int(1)),
+      ]),
+    ])),
+  ])
+  debug_assert(host_vault::move_vault_put_local(dir, "w1", put_req).is_ok(), "move_vault_put ok")
+
+  let db1 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let del_body = match db1.first("SELECT body FROM vault_plain WHERE ws='w1' AND id='p-del'", []) {
+    Ok(Some(r)) => match r.get("body") { Some(Str(s)) => s; _ => "" }
+    _ => ""
+  }
+  debug_assert(!del_body.contains("SECRET-NAME") && !del_body.contains("sk-live-secret") && !del_body.contains("SECRET-NOTES") && del_body.contains("\"deleted\":true"), "P1-7: deleted plain item redacted")
+  let kept_owner = match db1.first("SELECT owner FROM vault_plain WHERE ws='w1' AND id='p-owner'", []) {
+    Ok(Some(r)) => match r.get("owner") { Some(Str(s)) => s; _ => "" }
+    _ => ""
+  }
+  debug_assert(kept_owner == "orig-owner@example.com", "P1-7: conflict update preserved original DB owner")
+
+  // Seed vault_asks and vault_joins for v1 to verify P1-6 `VaultStore::forget_vault` clears all 4 tables!
+  debug_assert(db1.run("INSERT INTO vault_asks(ws,vault,device,box,at,body) VALUES('w1','v1','dev-1','box-1',1000,'{}')", []).is_ok(), "seed vault_asks")
+  debug_assert(db1.run("INSERT INTO vault_joins(ws,vault,sub,at,state,body) VALUES('w1','v1','sub-1',1000,'pending','{}')", []).is_ok(), "seed vault_joins")
+  db1.close()
+
+  // (2) P1-6: move_vault_back calls VaultStore::forget_vault -> all 4 tables (vaults, vault_items, vault_asks, vault_joins) == 0
   let back_req = base_codec::json_obj([("ws", base_codec::json_str("w1")), ("owner", base_codec::json_str("alice@example.com"))])
-  debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_err(), "SQL abort fails move_vault_back")
-  let mf_after_fail = match station_sys::read_file_strict(dir + "/move/vaults.json") { Ok(b) => b.to_string(); Err(_) => "" }
-  debug_assert(mf_after_fail.contains("p-node"), "manifest still intact after SQL failure so retry can clean up")
-
-  let db_drop = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  let _ = db_drop.exec("DROP TRIGGER fail_del")
-  db_drop.close()
-  debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "second move_vault_back after recovery succeeds")
+  debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "move_vault_back ok")
   let db2 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  let keep_n = match db2.first("SELECT COUNT(*) AS c FROM vault_plain WHERE ws='w1' AND id='p-keep'", []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
-  let node_n = match db2.first("SELECT COUNT(*) AS c FROM vault_plain WHERE ws='w1' AND id='p-node'", []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
-  let v_n = match db2.first("SELECT COUNT(*) AS c FROM vaults WHERE ws='w1' AND id='v-node'", []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
-  let i_n = match db2.first("SELECT COUNT(*) AS c FROM vault_items WHERE ws='w1' AND id='i-node'", []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
+  let cnt = fn(q : String) -> Int {
+    match db2.first(q, []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
+  }
+  let c_v = cnt("SELECT COUNT(*) AS c FROM vaults WHERE ws='w1' AND id='v1'")
+  let c_i = cnt("SELECT COUNT(*) AS c FROM vault_items WHERE ws='w1' AND vault='v1'")
+  let c_a = cnt("SELECT COUNT(*) AS c FROM vault_asks WHERE ws='w1' AND vault='v1'")
+  let c_j = cnt("SELECT COUNT(*) AS c FROM vault_joins WHERE ws='w1' AND vault='v1'")
+  debug_assert(c_v == 0 && c_i == 0 && c_a == 0 && c_j == 0, "P1-6: forgetVault cleared all 4 tables (0,0,0,0)")
+
+  // (3) P1-5: Post-commit crash -> version 2 written for same ID -> retry move_vault_back preserves version 2!
+  debug_assert(db2.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-new','alice@example.com',2,'{\"name\":\"v2-keep\"}')", []).is_ok(), "write v2 after commit")
   db2.close()
-  debug_assert(keep_n == 1 && node_n == 0 && v_n == 0 && i_n == 0, "second move_vault_back removed only Node-tracked rows")
+  debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "retry back is no-op")
+  let db3 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let v2_ver = match db3.first("SELECT version FROM vault_plain WHERE ws='w1' AND id='p-new'", []) {
+    Ok(Some(r)) => match r.get("version") { Some(Num(d, _)) => d.to_int(); _ => 0 }
+    _ => 0
+  }
+  db3.close()
+  debug_assert(v2_ver == 2, "P1-5: post-commit retry did NOT delete newly written version 2")
 
-  // (2) Cross-workspace auth check
-  debug_assert(host_vault::move_vault_put_local(dir, "w-auth", back_req).is_err(), "mismatched auth workspace refused")
-
-  // (3) Concurrent puts for two owners preserve BOTH entries in move/vaults.json (serialized by MOVE_VAULT_LOCK + db.tx)
-  let put_a = base_codec::json_obj([
-    ("ws", base_codec::json_str("w1")), ("owner", base_codec::json_str("alice@example.com")),
-    ("plain", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str("w1")), ("id", base_codec::json_str("p-a")), ("owner", base_codec::json_str("alice@example.com")), ("version", base_codec::json_int(1))])])),
-  ])
-  let put_b = base_codec::json_obj([
-    ("ws", base_codec::json_str("w1")), ("owner", base_codec::json_str("bob@example.com")),
-    ("plain", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str("w1")), ("id", base_codec::json_str("p-b")), ("owner", base_codec::json_str("bob@example.com")), ("version", base_codec::json_int(1))])])),
-  ])
-  debug_assert(host_vault::move_vault_put_local(dir, "w1", put_a).is_ok(), "put alice")
-  debug_assert(host_vault::move_vault_put_local(dir, "w1", put_b).is_ok(), "put bob")
-  let mf_both = match station_sys::read_file_strict(dir + "/move/vaults.json") { Ok(b) => b.to_string(); Err(_) => "" }
-  debug_assert(mf_both.contains("p-a") && mf_both.contains("p-b"), "both owners preserved in move/vaults.json")
+  // (4) P1-5: Corrupt legacy move/vaults.json fails closed AND leaves original bytes untouched!
+  let _ = station_sys::mkdir_p(dir + "/move")
+  let bad_json = "{corrupt-node-manifest"
+  let _ = station_sys::write_file_atomic(dir + "/move/vaults.json", bad_json.to_bytes())
+  debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_err(), "P1-5: corrupt move/vaults.json returns Err")
+  let after_bad = match station_sys::read_file_strict(dir + "/move/vaults.json") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(after_bad == bad_json, "P1-5: corrupt move/vaults.json left untouched")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

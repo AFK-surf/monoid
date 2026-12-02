@@ -2,6 +2,7 @@ test "P2-2: replica exporter actor trims idle child and restarts on demand via E
   let mut next_pid = 100
   let mut spawns = 0
   let mut closes = 0
+  let pid_of = fn(p : Int) -> Int { p }
   let spawn_fn = fn() -> Result[Int, String] {
     spawns = spawns + 1
     next_pid = next_pid + 1
@@ -11,23 +12,22 @@ test "P2-2: replica exporter actor trims idle child and restarts on demand via E
     closes = closes + 1
     Ok(())
   }
-  let pid_of = fn(p : Int) -> Int { p }
 
   // 1. Initial live exporter (pid 101)
   let mut alive : Option[Int] = match spawn_fn() { Ok(p) => Some(p); Err(e) => panic(e) }
-  debug_assert(spawns == 1 && closes == 0, "initial spawn")
+  debug_assert(alive == Some(101) && spawns == 1, "initial exporter started")
 
   // 2. First Trim releases the idle exporter -> replies 1, closes=1, alive=None
   let r_trim1 : Channel[Int] = Channel::new(1)
   let (a1, k1) = step_exporter_cmd(ExporterCmd::Trim(r_trim1), alive, pid_of, spawn_fn, close_fn)
   alive = a1
-  debug_assert(k1 && alive.is_none() && r_trim1.recv() == Some(1) && closes == 1, "first trim released 1")
+  debug_assert(k1 && alive.is_none() && r_trim1.recv() == Some(1) && closes == 1, "first Trim released exporter")
 
-  // 3. Second Trim while already stopped -> replies 0, closes unchanged
+  // 3. Second Trim when already trimmed -> replies 0, no extra close
   let r_trim2 : Channel[Int] = Channel::new(1)
   let (a2, k2) = step_exporter_cmd(ExporterCmd::Trim(r_trim2), alive, pid_of, spawn_fn, close_fn)
   alive = a2
-  debug_assert(k2 && alive.is_none() && r_trim2.recv() == Some(0) && closes == 1, "second trim released 0")
+  debug_assert(k2 && alive.is_none() && r_trim2.recv() == Some(0) && closes == 1, "second Trim is no-op")
 
   // 4. Ensure restarts a fresh exporter on demand -> replies Ok(102), spawns=2, alive=Some(102)
   let r_ens1 : Channel[Result[Int, String]] = Channel::new(1)

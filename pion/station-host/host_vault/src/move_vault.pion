@@ -1,20 +1,24 @@
 import "base_codec"
 import "sql_db"
 import "station_sys"
+import "station_vault"
 
 // Peer vault move staging (`move.vault.put` / `move.vault.back`, matching station/src/move/vault.ts):
-// stores transferred plain secrets, encrypted vaults, and items, tracking only rows newly created
-// by the move in `<data>/move/vaults.json` under key `workspace + "\u0000" + owner` so Node and
-// Pion stations interoperate seamlessly on `move.vault.back`.
-// Concurrency and crash atomicity:
 // - Process-wide `MOVE_VAULT_LOCK` serializes concurrent local `/parts/peer/move.vault.*` and mesh RPC callers.
-// - Both `put` and `back` read `move/vaults.json` ONLY AFTER acquiring SQLite's write lock (`db.tx` / `BEGIN IMMEDIATE`).
-// - `put` writes `move/vaults.json` write-ahead inside `db.tx` before COMMIT (manifest write failure rolls back SQLite).
-// - `back` deletes SQLite rows and commits FIRST, and clears `key` from `move/vaults.json` ONLY AFTER SQLite COMMIT
-//   succeeds, so any SQL rollback or mid-flight crash leaves `move/vaults.json` intact and a retry cleans all rows.
+// - Undo records live in SQLite (`move_vault_undo`) and are written/deleted in the SAME SQLite transaction
+//   as the data mutations, so committing `back` atomically retires the undo record and any post-commit crash
+//   retry is a strict no-op (never deleting a later v2 write of the same ID).
+// - Backward-compatible with Node's legacy `<data>/move/vaults.json` under key `ws + "\u0000" + owner`:
+//   unreadable/corrupt JSON fails closed without modifying the file; a valid legacy entry is rolled back and
+//   recorded in `move_vault_legacy_done` inside the same SQLite transaction before best-effort JSON cleanup.
+// - Whole-vault rollback reuses `station_vault::VaultStore::forget_vault` (`vault_items`, `vault_asks`,
+//   `vault_joins`, `vaults`), and plain writes match `station/src/vault/plain.ts#PlainStore.put` (redacting
+//   deleted items and preserving original `owner` on conflict update).
 
 let MOVE_VAULT_PAGE : Int = 200
 let MOVE_VAULT_LOCK : Mutex[Int] = Mutex::new(0)
+
+let MOVE_VAULT_SCHEMA : String = "CREATE TABLE IF NOT EXISTS move_vault_undo (key TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS move_vault_legacy_done (key TEXT PRIMARY KEY, legacy_body TEXT NOT NULL);"
 
 fn move_vaults_path(data : String) -> String {
   data + "/move/vaults.json"
@@ -26,17 +30,36 @@ pub fn move_vault_key(ws : String, owner : String) -> String {
   ws + nul.to_string() + owner
 }
 
-fn load_move_vaults(data : String) -> Array[(String, base_codec::Json)] {
-  match station_sys::read_file_strict(move_vaults_path(data)) {
-    Ok(raw) => match base_codec::json_parse(raw.to_string()) {
-      Ok(Obj(fs)) => {
-        let out : Array[(String, base_codec::Json)] = []
-        for kv in fs { out.push(kv) }
-        out
-      }
-      _ => []
+// Wraps an already-open transaction `t` as a `station_vault::VaultDbPort` so `VaultStore::forget_vault`
+// executes all four table deletes inside the caller's atomic SQLite transaction.
+fn in_tx_vault_port(t : sql_db::Db) -> station_vault::VaultDbPort {
+  station_vault::VaultDbPort::{
+    exec: fn(_sql : String) -> Result[Unit, sql_db::SqlError] { Ok(()) },
+    run: fn(sql : String, params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { t.run(sql, params) },
+    first: fn(sql : String, params : Array[base_codec::Json]) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] { t.first(sql, params) },
+    all: fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { t.all(sql, params) },
+    tx: fn(f : (station_vault::VaultDbPort) -> Result[Unit, sql_db::SqlError]) -> Result[Unit, sql_db::SqlError] { f(in_tx_vault_port(t)) },
+    read_tx: fn(f : (station_vault::VaultDbPort) -> Result[Unit, sql_db::SqlError]) -> Result[Unit, sql_db::SqlError] { f(in_tx_vault_port(t)) },
+  }
+}
+
+fn load_move_vaults_strict(data : String) -> Result[Option[Array[(String, base_codec::Json)]], String] {
+  let path = move_vaults_path(data)
+  let raw = match station_sys::read_file_strict(path) {
+    Ok(b) => b.to_string()
+    Err(NotFound) => return Ok(None)
+    Err(PermissionDenied) => return Err("cannot read move/vaults.json: permission denied")
+    Err(TooLarge) => return Err("cannot read move/vaults.json: file too large")
+    Err(Other) => return Err("cannot read move/vaults.json: I/O error")
+  }
+  match base_codec::json_parse(raw) {
+    Ok(Obj(fs)) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for kv in fs { out.push(kv) }
+      Ok(Some(out))
     }
-    Err(_) => []
+    Ok(_) => Err("corrupt move/vaults.json: root is not an object")
+    Err(e) => Err("corrupt move/vaults.json: " + e)
   }
 }
 
@@ -97,6 +120,25 @@ fn encode_put_record(plain : Array[String], vaults : Array[String], items : Arra
   ])
 }
 
+// 1:1 with station/src/vault/plain.ts `PlainStore.put`: a deleted item keeps nothing of what it held.
+fn plain_item_for_put(item : base_codec::Json, ws : String, id : String, owner : String, ver : Int64) -> base_codec::Json {
+  let is_del = match base_codec::json_get(item, "deleted") { Some(Bool(true)) => true; _ => false }
+  if !is_del { return item }
+  let at = base_codec::json_get(item, "at").unwrap_or(base_codec::json_int64(0L))
+  base_codec::json_obj([
+    ("ws", text(ws)),
+    ("id", text(id)),
+    ("owner", text(owner)),
+    ("version", base_codec::json_int64(ver)),
+    ("kind", text(field(item, "kind"))),
+    ("name", text("")),
+    ("fields", base_codec::json_obj([])),
+    ("notes", text("")),
+    ("at", at),
+    ("deleted", base_codec::json_bool(true)),
+  ])
+}
+
 fn resolve_move_ws(auth_ws : String, body : base_codec::Json) -> Result[String, String] {
   let ws = field(body, "ws").trim()
   let req_ws = if ws != "" { ws } else { field(body, "workspace").trim() }
@@ -108,6 +150,21 @@ fn resolve_move_ws(auth_ws : String, body : base_codec::Json) -> Result[String, 
     return Err("ws and owner are required")
   }
   Ok(eff_ws)
+}
+
+fn merge_undo_lists(
+  dst_plain : Array[String],
+  dst_vaults : Array[String],
+  dst_items : Array[(String, String)],
+  src : base_codec::Json,
+) -> Unit {
+  for s in json_str_list(src, "plain") { if !dst_plain.contains(s) { dst_plain.push(s) } }
+  for s in json_str_list(src, "vaults") { if !dst_vaults.contains(s) { dst_vaults.push(s) } }
+  for p in json_pair_list(src, "items") {
+    let mut has = false
+    for ep in dst_items { if ep.0 == p.0 && ep.1 == p.1 { has = true; break } }
+    if !has { dst_items.push(p) }
+  }
 }
 
 pub fn move_vault_put(_w : World, data : String, auth_ws : String, body : base_codec::Json) -> Result[String, String] {
@@ -131,12 +188,29 @@ fn move_vault_put_locked(data : String, eff_ws : String, owner : String, key : S
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
+  // Ensure VaultStore tables and move_vault_undo tables exist before the atomic write tx.
+  match station_vault::VaultStore::new(db) {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e) }
+  }
+  match db.exec(MOVE_VAULT_SCHEMA) {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e.message) }
+  }
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let entries = load_move_vaults(data)
-    let existing = base_codec::json_get(base_codec::json_obj(entries), key).unwrap_or(base_codec::json_obj([]))
-    let put_plain = json_str_list(existing, "plain")
-    let put_vaults = json_str_list(existing, "vaults")
-    let put_items = json_pair_list(existing, "items")
+    let put_plain : Array[String] = []
+    let put_vaults : Array[String] = []
+    let put_items : Array[(String, String)] = []
+    match t.first("SELECT body FROM move_vault_undo WHERE key=?1", [text(key)])? {
+      Some(r) => match r.get("body") {
+        Some(Str(raw)) => match base_codec::json_parse(raw) {
+          Ok(j) => merge_undo_lists(put_plain, put_vaults, put_items, j)
+          Err(_) => ()
+        }
+        _ => ()
+      }
+      None => ()
+    }
 
     match base_codec::json_get(body, "plain") {
       Some(Arr(ps)) => {
@@ -160,9 +234,11 @@ fn move_vault_put_locked(data : String, eff_ws : String, owner : String, key : S
             }
           }
           if should_write {
+            let kept = plain_item_for_put(item, eff_ws, id, owner, ver)
+            // Preserve original DB `owner` on conflict update (1:1 with station/src/vault/plain.ts#L160).
             let _ = t.run(
-              "INSERT OR REPLACE INTO vault_plain(ws,id,owner,version,body) VALUES(?1,?2,?3,?4,?5)",
-              [text(eff_ws), text(id), text(owner), base_codec::json_int64(ver), text(base_codec::json_stringify(item))],
+              "INSERT INTO vault_plain(ws,id,owner,version,body) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(ws,id) DO UPDATE SET version=excluded.version, body=excluded.body",
+              [text(eff_ws), text(id), text(owner), base_codec::json_int64(ver), text(base_codec::json_stringify(kept))],
             )?
           }
         }
@@ -189,7 +265,7 @@ fn move_vault_put_locked(data : String, eff_ws : String, owner : String, key : S
             }
             if should_write {
               let _ = t.run(
-                "INSERT OR REPLACE INTO vaults(ws,id,seq,body) VALUES(?1,?2,?3,?4)",
+                "INSERT INTO vaults(ws,id,seq,body) VALUES(?1,?2,?3,?4) ON CONFLICT(ws,id) DO UPDATE SET seq=excluded.seq, body=excluded.body",
                 [text(eff_ws), text(vid), base_codec::json_int64(seq), text(base_codec::json_stringify(v))],
               )?
             }
@@ -218,7 +294,7 @@ fn move_vault_put_locked(data : String, eff_ws : String, owner : String, key : S
                   }
                   if write_i {
                     let _ = t.run(
-                      "INSERT OR REPLACE INTO vault_items(ws,vault,id,version,body) VALUES(?1,?2,?3,?4,?5)",
+                      "INSERT INTO vault_items(ws,vault,id,version,body) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(ws,vault,id) DO UPDATE SET version=excluded.version, body=excluded.body",
                       [text(eff_ws), text(vid), text(iid), base_codec::json_int64(iver), text(base_codec::json_stringify(it))],
                     )?
                   }
@@ -231,11 +307,12 @@ fn move_vault_put_locked(data : String, eff_ws : String, owner : String, key : S
       }
       _ => ()
     }
-    base_codec::json_obj_set(entries, key, encode_put_record(put_plain, put_vaults, put_items))
-    match save_move_vaults(data, entries) {
-      Ok(_) => Ok(())
-      Err(e) => Err(sql_db::SqlError::{ code: 1, message: e })
-    }
+    let rec = base_codec::json_stringify(encode_put_record(put_plain, put_vaults, put_items))
+    let _ = t.run(
+      "INSERT INTO move_vault_undo(key,body) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET body=excluded.body",
+      [text(key), text(rec)],
+    )?
+    Ok(())
   })
   db.close()
   match res {
@@ -265,12 +342,57 @@ fn move_vault_back_locked(data : String, eff_ws : String, key : String) -> Resul
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  let res = db.tx(fn(t : sql_db::Db) -> Result[Array[(String, base_codec::Json)], sql_db::SqlError] {
-    let entries = load_move_vaults(data)
-    let existing = base_codec::json_get(base_codec::json_obj(entries), key).unwrap_or(base_codec::json_obj([]))
-    let put_plain = json_str_list(existing, "plain")
-    let put_vaults = json_str_list(existing, "vaults")
-    let put_items = json_pair_list(existing, "items")
+  match station_vault::VaultStore::new(db) {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e) }
+  }
+  match db.exec(MOVE_VAULT_SCHEMA) {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e.message) }
+  }
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Option[Array[(String, base_codec::Json)]], sql_db::SqlError] {
+    let put_plain : Array[String] = []
+    let put_vaults : Array[String] = []
+    let put_items : Array[(String, String)] = []
+    match t.first("SELECT body FROM move_vault_undo WHERE key=?1", [text(key)])? {
+      Some(r) => match r.get("body") {
+        Some(Str(raw)) => match base_codec::json_parse(raw) {
+          Ok(j) => merge_undo_lists(put_plain, put_vaults, put_items, j)
+          Err(_) => ()
+        }
+        _ => ()
+      }
+      None => ()
+    }
+
+    // Legacy Node `move/vaults.json` compatibility: corrupt/unreadable JSON fails closed and keeps file untouched.
+    let mut legacy_cleanup : Option[Array[(String, base_codec::Json)]] = None
+    match load_move_vaults_strict(data) {
+      Err(e) => return Err(sql_db::SqlError::{ code: 1, message: e })
+      Ok(None) => ()
+      Ok(Some(entries)) => {
+        match base_codec::json_get(base_codec::json_obj(entries), key) {
+          Some(leg_val) => {
+            let leg_raw = base_codec::json_stringify(leg_val)
+            let already_done = match t.first("SELECT legacy_body FROM move_vault_legacy_done WHERE key=?1", [text(key)])? {
+              Some(r) => match r.get("legacy_body") { Some(Str(prev)) => prev == leg_raw; _ => false }
+              None => false
+            }
+            if !already_done {
+              merge_undo_lists(put_plain, put_vaults, put_items, leg_val)
+              let _ = t.run(
+                "INSERT INTO move_vault_legacy_done(key,legacy_body) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET legacy_body=excluded.legacy_body",
+                [text(key), text(leg_raw)],
+              )?
+            }
+            let next_entries : Array[(String, base_codec::Json)] = []
+            for kv in entries { if kv.0 != key { next_entries.push(kv) } }
+            legacy_cleanup = Some(next_entries)
+          }
+          None => ()
+        }
+      }
+    }
 
     for id in put_plain {
       let _ = t.run("DELETE FROM vault_plain WHERE ws=?1 AND id=?2", [text(eff_ws), text(id)])?
@@ -278,22 +400,31 @@ fn move_vault_back_locked(data : String, eff_ws : String, key : String) -> Resul
     for p in put_items {
       let _ = t.run("DELETE FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3", [text(eff_ws), text(p.0), text(p.1)])?
     }
-    for vid in put_vaults {
-      let _ = t.run("DELETE FROM vaults WHERE ws=?1 AND id=?2", [text(eff_ws), text(vid)])?
+    if put_vaults.length() > 0 {
+      let vstore = match station_vault::VaultStore::new_with_port(in_tx_vault_port(t)) {
+        Ok(s) => s
+        Err(e) => return Err(sql_db::SqlError::{ code: 1, message: e })
+      }
+      for vid in put_vaults {
+        match vstore.forget_vault(eff_ws, vid) {
+          Ok(_) => ()
+          Err(e) => return Err(sql_db::SqlError::{ code: 1, message: e })
+        }
+      }
     }
-    let next_entries : Array[(String, base_codec::Json)] = []
-    for kv in entries {
-      if kv.0 != key { next_entries.push(kv) }
-    }
-    Ok(next_entries)
+    // Atomically retire undo record in the SAME SQLite transaction: any post-commit retry is a no-op.
+    let _ = t.run("DELETE FROM move_vault_undo WHERE key=?1", [text(key)])?
+    Ok(legacy_cleanup)
   })
   db.close()
-  // Clear the undo entry from move/vaults.json ONLY AFTER SQLite COMMIT succeeds:
-  // if SQLite rolled back or crashed before COMMIT, move/vaults.json stays intact for retry.
-  let next_entries = match res {
+  let cleanup = match res {
     Err(e) => return Err(e.message)
-    Ok(ne) => ne
+    Ok(c) => c
   }
-  save_move_vaults(data, next_entries)?
+  // Best-effort cleanup of legacy Node `move/vaults.json` only AFTER SQLite COMMIT succeeded.
+  match cleanup {
+    Some(next_entries) => { let _ = save_move_vaults(data, next_entries) }
+    None => ()
+  }
   Ok("{\"ok\":true}")
 }
