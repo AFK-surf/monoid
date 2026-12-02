@@ -197,7 +197,9 @@ static const char *host_posix_data_dir(void) {
         }
     }
 #else
-    (void)pion_core_posix_data_dir(buf, sizeof(buf));
+    if (pion_core_posix_data_dir(buf, sizeof(buf)) != 0 && buf[0] == '\0') {
+        return NULL;
+    }
 #endif
     host_mkdir_p(buf);
     size_t n = strlen(buf);

@@ -124,6 +124,8 @@ pub struct ClientCore {
   station_presets : Map[String, base_codec::Json]
   /// What each station refused its `presets` read with where nothing it said is held, and in which `authGen`.
   station_presets_refused : Map[String, (protocol::CoreError, Int)]
+  /// The latest read or word of each station's `presets` (an older read landing after it is dropped).
+  station_presets_seqs : Map[String, Int64]
   /// Where a star changed in a workspace is carried to its stations (`views/presets.ts` `carryAll(…, "stars")`).
   mut on_stars_changed : Option[(String) -> Unit]
   /// Files of stations kept on this device (`drive_kept.pion`; nothing kept until the host gives its database).
@@ -304,6 +306,7 @@ pub fn ClientCore::new(
     adb: AdbState::new(),
     station_presets: Map::new(),
     station_presets_refused: Map::new(),
+    station_presets_seqs: Map::new(),
     on_stars_changed: None,
     drive_kept: DriveKept::none(fn() -> Int64 { rt.now() }),
     station_files: StationFiles::new(),

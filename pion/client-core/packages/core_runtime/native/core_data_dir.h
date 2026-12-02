@@ -13,31 +13,34 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-// The directory the core keeps its files in, written to `out` (`size` bytes): 0, or -1 where it does not fit or no home
-// is known (`out` then holds the fallback under /tmp). Reads only the environment and the account database.
+// The directory the core keeps its files in, written to `out` (`size` bytes): 0, or -1 where no home is known or the
+// path does not fit (`out` then holds the fallback under /tmp, or "" where even that does not fit). Reads only the
+// environment and the account database. A relative `$XDG_DATA_HOME` is ignored, as the XDG spec and glib ignore it.
 static inline int pion_core_posix_data_dir(char *out, size_t size) {
+  static const char fallback[] = "/tmp/fail.still.mbui/core";
+  if (!out || size == 0) return -1;
   const char *env = getenv("MBUI_CORE_DATA");
-  int n;
+  const char *xdg = getenv("XDG_DATA_HOME");
+  int n = -1;
   if (env && *env) {
     n = snprintf(out, size, "%s", env);
+  } else if (xdg && xdg[0] == '/') {
+    n = snprintf(out, size, "%s/fail.still.mbui/core", xdg);
   } else {
-    const char *xdg = getenv("XDG_DATA_HOME");
-    if (xdg && *xdg) {
-      n = snprintf(out, size, "%s/fail.still.mbui/core", xdg);
-    } else {
-      const char *home = getenv("HOME");
-      if (!home || !*home) {
-        const struct passwd *pw = getpwuid(getuid());
-        home = pw ? pw->pw_dir : NULL;
-      }
-      if (!home || !*home) {
-        snprintf(out, size, "/tmp/fail.still.mbui/core");
-        return -1;
-      }
-      n = snprintf(out, size, "%s/.local/share/fail.still.mbui/core", home);
+    const char *home = getenv("HOME");
+    if (!home || !*home) {
+      const struct passwd *pw = getpwuid(getuid());
+      home = pw ? pw->pw_dir : NULL;
     }
+    if (home && *home) n = snprintf(out, size, "%s/.local/share/fail.still.mbui/core", home);
   }
-  return n < 0 || (size_t)n >= size ? -1 : 0;
+  if (n >= 0 && (size_t)n < size) return 0;
+  if (sizeof fallback <= size) {
+    snprintf(out, size, "%s", fallback);
+  } else {
+    out[0] = '\0';
+  }
+  return -1;
 }
 
 #endif

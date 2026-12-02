@@ -599,6 +599,8 @@ pub fn ClientCore::set_station_presets(self : ClientCore, address : String, valu
   if !self.can_read_station(address) {
     return
   }
+  // (a read asked before this word answering after it is dropped)
+  let _ = self.station_presets_next(address)
   self.station_presets_refused.remove(address)
   self.station_presets.set(address, value)
   self.choose_changed()

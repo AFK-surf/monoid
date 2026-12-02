@@ -28,10 +28,22 @@ fn ClientCore::station_presets_shown(self : ClientCore, st : String) -> Bool {
   false
 }
 
+/// The next read or word of station `st`'s `presets`: whatever was asked before it and answers after it is dropped.
+fn ClientCore::station_presets_next(self : ClientCore, st : String) -> Int64 {
+  let seq = match self.station_presets_seqs.get(st) { Some(v) => v + 1L; None => 1L }
+  self.station_presets_seqs.set(st, seq)
+  seq
+}
+
 /// `#presets`: what station `st` lists (`GET /presets`), held and told; a refusal (an answer with a status) lets go of
-/// what was held and is what its `presets` topic answers until a read is answered.
+/// what was held and is what its `presets` topic answers until a read is answered. An answer to a read made before a
+/// later read or word of the station's presets is dropped.
 fn ClientCore::read_station_presets(self : ClientCore, st : String) -> Unit {
+  let seq = self.station_presets_next(st)
   let _ = self.station_get_k(st, "/presets", "presets", fn(got : StationGot) -> Unit {
+    if self.station_presets_seqs.get(st) != Some(seq) {
+      return
+    }
     match got {
       StationGot::Answered(status, said) => {
         if status >= 200 && status < 300 {
