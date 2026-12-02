@@ -1,6 +1,10 @@
 // libcurl handles CONNECT authentication, certificate verification and chunked
 // response framing. A CLI request never follows a redirect with its bearer.
-#ifndef _POSIX_C_SOURCE
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#elif !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include <curl/curl.h>
@@ -99,6 +103,9 @@ void *host_admin_http(const char *url, const char *bearer, const char *body, int
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/sysinfo.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#include <sys/sysctl.h>
 #endif
 
 int32_t host_cpu_count(void) {
@@ -110,6 +117,10 @@ int64_t host_mem_total(void) {
 #ifdef __linux__
   struct sysinfo si;
   if (sysinfo(&si) == 0) return (int64_t)si.totalram * (int64_t)(si.mem_unit ? si.mem_unit : 1);
+#elif defined(__APPLE__)
+  uint64_t total = 0;
+  size_t sz = sizeof(total);
+  if (sysctlbyname("hw.memsize", &total, &sz, NULL, 0) == 0) return (int64_t)total;
 #endif
   return 0;
 }
@@ -122,6 +133,18 @@ int64_t host_mem_used(void) {
     int64_t mt = (int64_t)si.totalram * u;
     int64_t mf = ((int64_t)si.freeram + (int64_t)si.bufferram) * u;
     return (mt > mf) ? (mt - mf) : 0;
+  }
+#elif defined(__APPLE__)
+  vm_statistics64_data_t vm;
+  mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+  mach_port_t host = mach_host_self();
+  kern_return_t kr = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &count);
+  mach_port_deallocate(mach_task_self(), host);
+  if (kr == KERN_SUCCESS) {
+    int64_t used_pages = (int64_t)vm.internal_page_count - (int64_t)vm.purgeable_count
+                       + (int64_t)vm.wire_count + (int64_t)vm.compressor_page_count;
+    if (used_pages < 0) used_pages = 0;
+    return used_pages * (int64_t)vm_page_size;
   }
 #endif
   return 0;
@@ -136,6 +159,10 @@ int64_t host_swap_used(void) {
     int64_t sf = (int64_t)si.freeswap * u;
     return (st > sf) ? (st - sf) : 0;
   }
+#elif defined(__APPLE__)
+  struct xsw_usage xsw;
+  size_t sz = sizeof(xsw);
+  if (sysctlbyname("vm.swapusage", &xsw, &sz, NULL, 0) == 0) return (int64_t)xsw.xsu_used;
 #endif
   return 0;
 }
@@ -144,6 +171,14 @@ int64_t host_uptime_sec(void) {
 #ifdef __linux__
   struct sysinfo si;
   if (sysinfo(&si) == 0) return (int64_t)si.uptime;
+#elif defined(__APPLE__)
+  struct timeval bt;
+  size_t sz = sizeof(bt);
+  int mib[2] = { CTL_KERN, KERN_BOOTTIME };
+  if (sysctl(mib, 2, &bt, &sz, NULL, 0) == 0) {
+    time_t now = time(NULL);
+    return now > bt.tv_sec ? (int64_t)(now - bt.tv_sec) : 0;
+  }
 #endif
   return 0;
 }
@@ -178,6 +213,10 @@ int host_tcp_connect_cancellable(int port, int cancel_fd, int timeout_ms) {
     close(fd);
     return -1;
   }
+#ifdef SO_NOSIGPIPE
+  int yes = 1;
+  (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#endif
 #endif
   struct sockaddr_in addr;
   memset(&addr, 0, sizeof(addr));
@@ -236,10 +275,18 @@ int host_tcp_connect_cancellable(int port, int cancel_fd, int timeout_ms) {
 
 // Non-blocking, cancel-aware write. Returns 0 on success, -3 if cancelled, -2 on timeout, -1 on error.
 int host_fd_write_cancellable(int fd, const void *buf, int len, int cancel_fd, int timeout_ms) {
+#if !defined(MSG_NOSIGNAL) && defined(SO_NOSIGPIPE)
+  int yes = 1;
+  (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#endif
   const char *p = (const char *)buf;
   int left = len;
   while (left > 0) {
+#ifdef MSG_NOSIGNAL
     ssize_t n = send(fd, p, (size_t)left, MSG_NOSIGNAL | MSG_DONTWAIT);
+#else
+    ssize_t n = send(fd, p, (size_t)left, MSG_DONTWAIT);
+#endif
     if (n > 0) {
       p += n;
       left -= (int)n;

@@ -32,7 +32,7 @@ fn mcp_visible_decls(upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[
     }
     let is_vault = decl.name == "secret_run" || decl.name == "secret_list" || decl.name == "secret_use" || decl.name == "secret_save" || decl.name == "secret_describe" || decl.name == "secret_delete" || decl.name == "secret_cancel"
     let is_plane = decl.name == "station_list" || decl.name == "station_task" || decl.name == "station_file" || decl.name == "peer_forward" || decl.name == "relays" || decl.name == "station_version" || decl.name == "station_move"
-    let is_core = decl.name == "skill_read" || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "chat_leave" || decl.name == "session_history" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" || decl.name == "archive_policy" || decl.name == "login" || decl.name == "screen" || decl.name == "computer" || decl.name == "permissions"
+    let is_core = decl.name == "skill_read" || decl.name == "login" || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "chat_leave" || decl.name == "session_history" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" || decl.name == "archive_policy" || decl.name == "screen" || decl.name == "computer" || decl.name == "permissions"
     if (is_vault && vault.is_some()) || (decl.name == "workspace_limit" && upkeep.is_some()) || (is_plane && plane.is_some()) || (is_devices_tool(decl.name) && devices.is_some()) || (is_connects_tool(decl.name) && connects.is_some()) || is_core {
       decls.push(decl)
     }
@@ -47,7 +47,7 @@ fn find_tool_decl(name : String) -> Option[station_tools::ToolDecl] {
   None
 }
 
-fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], done : host_http::Pending) -> Option[host_http::Reply] {
+fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], done : host_http::Pending) -> Option[host_http::Reply] {
   let token = station_tools::extract_bearer_token(Some(auth))
   let unauthorized = reply(401,"{\"error\":\"unknown session token\"}")
   if token == "" || token.starts_with("revoked:") { return Some(unauthorized) }
@@ -136,7 +136,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               match result { Ok(s) => text_result(s,false); Err(e) => text_result(e.message,true) }
             }
             "job_start" if owner.rooms.held(session) => text_result("workspace maintenance in progress",true)
-            "job_start" | "job_list" | "job_log" | "job_stop" => job_tool(w,db,jobs,owner.rooms,session,call_name,coerced)
+            "job_start" | "job_list" | "job_log" | "job_stop" => match job_tool(w,db,jobs,schedule,owner.rooms,session,call_name,coerced,id,done) { Some(v) => v; None => return None }
             "search" => {
               let service=match upkeep { Some(h) => h; None => return Some(failure(id,-32601,"search unavailable")) }
               let home=home_workspace(w,owner.data)
@@ -190,6 +190,15 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               let rid=base_codec::json_stringify(id)
               remoting.tool(call_name,session,coerced,fn(r : Result[base_codec::Json,String]) -> Unit {
                 let body=match r { Ok(v) => text_result(base_codec::json_stringify(v),false); Err(e) => text_result(e,true) }
+                let rpc=RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
+                let _=done.send(reply(200,rpc.to_json()))
+              })
+              return None
+            }
+            "login" => {
+              let rid=base_codec::json_stringify(id)
+              remoting.login_tool(session,workspace,coerced,fn(r : Result[String,String]) -> Unit {
+                let body=match r { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
                 let rpc=RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
                 let _=done.send(reply(200,rpc.to_json()))
               })

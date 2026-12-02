@@ -1,6 +1,6 @@
-// Apple (macOS + iOS) environment, data-directory, local-station (`mac_station.m`),
-// crash/hang/preference reporting (`apple_reports.m`), iOS `MBUIEnvironment` / App Store
-// receipt detection, and iOS `ASWebAuthenticationSession` hooks for pure-Pion `stillfail_host`
+// Apple (macOS + iOS) environment, data-directory, iOS `MBUIEnvironment` / App Store receipt
+// detection, and iOS `ASWebAuthenticationSession` hooks for pure-Pion `stillfail_host` (the local
+// station is `stillfail_station_apple.m`, crash/hang/preference reporting `stillfail_reports_apple.m`)
 // (mirrors `apps/mbui/src/sfcore/apple_engine.m` + `apps/mbui/src/stillfail/core_engine.m`,
 // zero Hermes / zero MoonBit).
 #import <AuthenticationServices/AuthenticationServices.h>
@@ -18,7 +18,6 @@
 #import <SystemConfiguration/SystemConfiguration.h>
 #endif
 
-#import "apple.h"
 #include "apple_product.h"
 #include "pion_core_bridge.h"
 
@@ -174,42 +173,3 @@ void stillfail_host_apple_web_auth(
   });
 }
 #endif
-
-// Upstream macOS local-station native call (`local_station`, `local_station_act`).
-#if !TARGET_OS_IPHONE
-#include "mac_station.m"
-#include "station_calls.h"
-#endif
-
-// Upstream Apple crash/hang/MetricKit/preference reporting (`mb_stillfail_tell`).
-#include "apple_reports.m"
-
-int64_t stillfail_host_apple_tell(
-    const void *what,
-    int64_t what_len,
-    const void *a,
-    int64_t a_len,
-    const void *b,
-    int64_t b_len,
-    int64_t n,
-    int64_t m) {
-  @autoreleasepool {
-    moonbit_string_t mw = pion_mb_str_from_utf8((const char *)what, what_len);
-    moonbit_string_t ma = pion_mb_str_from_utf8((const char *)a, a_len);
-    moonbit_string_t mb = pion_mb_str_from_utf8((const char *)b, b_len);
-    int64_t res = 0;
-    if (mw && ma && mb) {
-      res = (int64_t)mb_stillfail_tell(mw, ma, mb, (int32_t)n, (int32_t)m);
-    }
-    if (mw) moonbit_decref(mw);
-    if (ma) moonbit_decref(ma);
-    if (mb) moonbit_decref(mb);
-    return res;
-  }
-}
-
-void stillfail_host_apple_attach(void) {
-#if !TARGET_OS_IPHONE
-  sf_app_calls_use();
-#endif
-}

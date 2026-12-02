@@ -73,6 +73,7 @@ fn start_echo_server(w : World, s : Scope, token : host_runtime::CancelToken) ->
               while !host_runtime::cancelled(token) {
                 let c = tcp_accept(w, lfd)
                 if c < 0 { break }
+                let _ = tcp_set_nonblock(w, c, false)
                 spawn(inner, fn() -> Unit {
                   while !host_runtime::cancelled(token) {
                     let data = tcp_read(w, c, 4096)
@@ -144,6 +145,7 @@ fn start_mock_phone_transport(
               while !host_runtime::cancelled(token) {
                 let c = tcp_accept(w, lfd)
                 if c < 0 { break }
+                let _ = tcp_set_nonblock(w, c, false)
                 let local_ws = ws_copy.slice(0, ws_copy.length())
                 spawn(inner, fn() -> Unit {
                   let head = read_line_blocking(w, c)
@@ -685,6 +687,21 @@ fn test_rig_signed_grants_off_actor_dial_reauth_and_mode(w : World) -> Unit {
         "user-lin",
       ).is_err(),
       "unsigned rig approval rejected",
+    )
+    // Only the rig's person decides who uses it: another member's refusal or approval (signed by them) is refused.
+    debug_assert(
+      svc.decide_station_use(
+        rig_use_proto::StationUseDecision::{ request_id: ask1.id, workspace: "ws-rig", approve: false, exp: None, thread: None, card_n: None, viewer: "mallory@example.com", signed_grant: None, chain_json: None },
+        "user-mallory",
+      ).is_err(),
+      "another member cannot refuse the rig's request",
+    )
+    debug_assert(
+      svc.decide_station_use(
+        rig_use_proto::StationUseDecision::{ request_id: ask1.id, workspace: "ws-rig", approve: true, exp: None, thread: None, card_n: None, viewer: "lin@example.com", signed_grant: Some(make_signed_rig_grant(seed, key_id, rig_id, station_id, ask1.id, None, now_secs).to_json_value()), chain_json: Some(chain_json) },
+        "user-lin",
+      ).is_err(),
+      "a grant signed for the whole rig does not answer a request for one of its devices",
     )
 
     // 4c: Approve TWO real Ed25519-signed grants (1 device-specific + 1 whole-rig grant) persisting `chain`!

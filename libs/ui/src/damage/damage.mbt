@@ -286,6 +286,7 @@ pub fn Damage::next(
   groups? : Bool = false,
   known? : Array[(Double, Double, Double, Double)] = [],
   light_angle? : Double = 0.0,
+  track_step? : Bool = true,
 ) -> Array[(Double, Double, Double, Double)] {
   let given = count
   self.heads_at.clear()
@@ -311,7 +312,7 @@ pub fn Damage::next(
   self.seg_now = -1
   self.step_far = 0.0
   self.step_ink = 0.0
-  self.step_known = same_frame && known.is_empty() && !light_changed
+  self.step_known = track_step && same_frame && known.is_empty() && !light_changed
   let out = if same_frame {
     self.changed(inst, count, w, h, known, light_changed)
   } else {
@@ -333,15 +334,16 @@ pub fn Damage::group_set(self : Damage, id : Int, inst : FixedArray[Double], n :
     @halt.saying("damage: group_set out of bounds")
   }
   let r = Rect::none()
+  let mut rx0 = 1.0e18
+  let mut ry0 = 1.0e18
+  let mut rx1 = -1.0e18
+  let mut ry1 = -1.0e18
   let mut glass = false
   let heads = []
   let mut o = 0
   for k in 0..<n {
     let kind = inst.unsafe_get(o + 5).to_int()
-    if kind == 13 {
-      self.reach_of(inst, k, r)
-      heads.push(inst.unsafe_get(o + 12).to_int())
-    } else if kind == 1 {
+    if kind == 1 {
       let ax = inst.unsafe_get(o)
       let ay = inst.unsafe_get(o + 1)
       let mut x0 = ax - reach_pad
@@ -360,19 +362,75 @@ pub fn Damage::group_set(self : Damage, id : Int, inst : FixedArray[Double], n :
         y1 = py + rr
       }
       if x1 > x0 && y1 > y0 {
-        if x0 < r.x0 { r.x0 = x0 }
-        if y0 < r.y0 { r.y0 = y0 }
-        if x1 > r.x1 { r.x1 = x1 }
-        if y1 > r.y1 { r.y1 = y1 }
+        if x0 < rx0 { rx0 = x0 }
+        if y0 < ry0 { ry0 = y0 }
+        if x1 > rx1 { rx1 = x1 }
+        if y1 > ry1 { ry1 = y1 }
       }
-    } else {
+    } else if kind == 0 {
+      let s23 = inst.unsafe_get(o + 23)
+      let grow = if s23 < -0.5 &&
+        s23 > -2.5 &&
+        inst.unsafe_get(o + 21) == 0.0 &&
+        inst.unsafe_get(o + 22) == 0.0 {
+        reach_pad + 8.0
+      } else {
+        reach_pad
+      }
+      let ax = inst.unsafe_get(o)
+      let ay = inst.unsafe_get(o + 1)
+      let mut x0 = ax - grow
+      let mut y0 = ay - grow
+      let mut x1 = ax + inst.unsafe_get(o + 2) + grow
+      let mut y1 = ay + inst.unsafe_get(o + 3) + grow
+      if inst.unsafe_get(o + 32) != 0.0 {
+        let px = inst.unsafe_get(o + 33)
+        let py = inst.unsafe_get(o + 34)
+        let dx = dmax((x0 - px).abs(), (x1 - px).abs())
+        let dy = dmax((y0 - py).abs(), (y1 - py).abs())
+        let rr = (dx * dx + dy * dy).sqrt()
+        x0 = px - rr
+        y0 = py - rr
+        x1 = px + rr
+        y1 = py + rr
+      }
+      if x1 > x0 && y1 > y0 {
+        if x0 < rx0 { rx0 = x0 }
+        if y0 < ry0 { ry0 = y0 }
+        if x1 > rx1 { rx1 = x1 }
+        if y1 > ry1 { ry1 = y1 }
+      }
+    } else if kind == 13 {
+      r.x0 = rx0
+      r.y0 = ry0
+      r.x1 = rx1
+      r.y1 = ry1
+      self.reach_of(inst, k, r)
+      rx0 = r.x0
+      ry0 = r.y0
+      rx1 = r.x1
+      ry1 = r.y1
+      heads.push(inst.unsafe_get(o + 12).to_int())
+    } else if kind != 12 {
+      r.x0 = rx0
+      r.y0 = ry0
+      r.x1 = rx1
+      r.y1 = ry1
       reach(inst, k, r, cut=false)
+      rx0 = r.x0
+      ry0 = r.y0
+      rx1 = r.x1
+      ry1 = r.y1
       if is_glass(kind) {
         glass = true
       }
     }
     o = o + inst_size
   }
+  r.x0 = rx0
+  r.y0 = ry0
+  r.x1 = rx1
+  r.y1 = ry1
   self.groups[id] = r
   self.group_reads[id] = (glass, heads)
   // (what a header of it hides or reads under it otherwise: the next frame's occluded whole)
@@ -440,6 +498,7 @@ pub fn Damage::moved(
   moved : Array[Int],
   known? : Array[(Double, Double, Double, Double)] = [],
   light_angle? : Double = 0.0,
+  track_step? : Bool = true,
 ) -> Array[(Double, Double, Double, Double)]? {
   guard self.has &&
     count == self.given_n &&
@@ -492,7 +551,7 @@ pub fn Damage::moved(
   self.seen.clear()
   self.step_far = 0.0
   self.step_ink = 0.0
-  self.step_known = known.is_empty()
+  self.step_known = track_step && known.is_empty()
   let window = { x0: 0.0, y0: 0.0, x1: w, y1: h }
   let parts : Array[Rect] = []
   let most_area = whole_share * w * h
@@ -506,10 +565,13 @@ pub fn Damage::moved(
   let now = Rect::none()
   for i, k in moved {
     let u = units[i]
-    if same_pair(prev, u, inst, k) {
+    let diff = same_pair_diff(prev, u, inst, k)
+    if diff < 0 {
       continue
     }
-    self.pair_step(prev, u, inst, k)
+    if self.step_known {
+      self.pair_step_from(prev, u, inst, k, diff)
+    }
     was.clear()
     now.clear()
     self.reach_of(prev, u, was)
@@ -658,7 +720,7 @@ fn Damage::keep(
 /// against the same one before it: how far any of their pixels went at most (points), and how much any of their colours
 /// or opacities changed at most (0 to 1). None where a change was none such: an instance come or gone, a picture or a
 /// shape's pieces changed under it, a header moved (a list's rows), a part known drawn anew, the frame drawn whole or
-/// not compared. What moves on by
+/// not compared, or step tracking was skipped (`track_step=false`). What moves on by
 /// the clock is drawn as often as that asks (src/ui/frame_pace.mbt), not by what it is.
 pub fn Damage::step(self : Damage) -> (Double, Double)? {
   if self.step_known {
@@ -669,47 +731,35 @@ pub fn Damage::step(self : Damage) -> (Double, Double)? {
 }
 
 ///|
-/// What the slots of an instance of `kind` (src/ui/scene.mbt) are, for how far a change of them goes (pair_step): 0 a
-/// length or a place (points), 1 a colour, an opacity or a share of 0 to 1, 2 what pair_step works out of several (its
-/// rect, its turn, a line's ends), 3 what is the same or another thing drawn (its kind, its picture, a glyph, a flag).
-fn slot_is(kind : Int, j : Int) -> Int {
-  if j < 4 || j == 32 {
-    2
-  } else if j == 5 || j == 20 || j == 35 {
-    3
-  } else if j == 6 && kind == 11 {
-    3
-  } else if j < 8 {
-    0
-  } else if j < 12 {
-    1
-  } else if j < 16 {
-    match kind {
-      0 => 1
-      2 => 0
-      10 => 2
-      _ => 3
-    }
-  } else if j < 20 {
-    0
-  } else if j < 24 {
-    match kind {
-      0 | 5 | 6 => 0
-      4 => if j == 22 { 3 } else { 1 }
-      _ => 3
-    }
-  } else if (j >= 28 && j < 32) || (j >= 48 && j < 52) {
-    1
-  } else {
-    0
-  }
-}
-
-///|
 /// Instance `ka` of `a` against `kb` of `b`, which differ (Damage::changed's, Damage::moved's pairs): how far it moved
 /// and how much its colours changed, added to the frame's (Damage::step), or the step not known where it is another
-/// thing drawn.
-fn Damage::pair_step(self : Damage, a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Unit {
+/// thing drawn. `first_diff` is the 8-slot chunk offset (`0, 8, 16, ..., 56`) from `same_pair_diff` where the first
+/// numeric difference occurred (`-1` when all 60 numbers matched, e.g., a band whose pieces changed).
+///
+/// Slot classification (keep in sync with `src/ui/scene.mbt` and `perf88_ref_slot_is`):
+///   0 = length or place (points; `|v| > 1e6` clip sentinel invalidates step)
+///   1 = colour, opacity, or 0..1 share (`ink`)
+///   2 = computed separately (rect `0..3`, line endpoints `12..15` when `kind == 10`, turn `32`)
+///   3 = identity / flag change (invalidates step: `step_known = false`)
+///   - `0..3`: 2 (rect)             - `4`: 0                 - `5`: 3 (kind)
+///   - `6`: 3 if `kind == 11` else 0  - `7`: 0               - `8..11`: 1 (RGBA)
+///   - `12..15`: `kind==0` => 1; `kind==2` => 0; `kind==10` => 2; `_` => 3
+///   - `16..19`: 0 (clip)           - `20`: 3 (tex)          - `21..23`: `0|5|6` => 0; `4` => `22` is 3, `21,23` are 1; `_` => 3
+///   - `24..27`: 0 (clip radii)     - `28..31`: 1 (clip soft) - `32`: 2 (turn)
+///   - `33..34, 36..39`: 0          - `35`: 3 (flag)         - `40..47`: 0 (outer clip)
+///   - `48..51`: 1 (colour2)        - `52..59`: 0 (tail / shadow / extra)
+fn Damage::pair_step_from(
+  self : Damage,
+  a : FixedArray[Double],
+  ka : Int,
+  b : FixedArray[Double],
+  kb : Int,
+  first_diff : Int,
+) -> Unit {
+  if first_diff < 0 {
+    self.step_known = false
+    return
+  }
   let oa = ka * inst_size
   let ob = kb * inst_size
   guard ka >= 0 && kb >= 0 && oa + inst_size <= a.length() && ob + inst_size <= b.length() else {
@@ -717,94 +767,334 @@ fn Damage::pair_step(self : Damage, a : FixedArray[Double], ka : Int, b : FixedA
   }
   let kind = b.unsafe_get(ob + 5).to_int()
   // (a header moved is a list's rows moved by it, scrolled: drawn at every frame, src/ui/frame_pace.mbt)
-  if a.unsafe_get(oa + 5).to_int() != kind || kind == 12 || kind == 13 {
+  if (first_diff == 0 && a.unsafe_get(oa + 5) != b.unsafe_get(ob + 5)) || kind == 12 || kind == 13 {
     self.step_known = false
     return
   }
-  // Slots 0..3 (rect x, y, w, h) are always `slot_is == 2` and measured by the rect sides below; checking them
-  // upfront avoids tripping the 8-double skip loop on moving instances and reuses the loads below.
-  let ax = a.unsafe_get(oa)
-  let ay = a.unsafe_get(oa + 1)
-  let aw = a.unsafe_get(oa + 2)
-  let ah = a.unsafe_get(oa + 3)
-  let bx = b.unsafe_get(ob)
-  let by = b.unsafe_get(ob + 1)
-  let w = b.unsafe_get(ob + 2)
-  let h = b.unsafe_get(ob + 3)
   let mut far = 0.0
   let mut ink = 0.0
-  let mut any = ax != bx || ay != by || aw != w || ah != h
-  // Slots 4..59 span 56 doubles = 7 exact chunks of 8.
-  let end = oa + inst_size
-  let mut ia = oa + 4
-  let mut ib = ob + 4
-  while ia < end {
-    if a.unsafe_get(ia) == b.unsafe_get(ib) &&
-      a.unsafe_get(ia + 1) == b.unsafe_get(ib + 1) &&
-      a.unsafe_get(ia + 2) == b.unsafe_get(ib + 2) &&
-      a.unsafe_get(ia + 3) == b.unsafe_get(ib + 3) &&
-      a.unsafe_get(ia + 4) == b.unsafe_get(ib + 4) &&
-      a.unsafe_get(ia + 5) == b.unsafe_get(ib + 5) &&
-      a.unsafe_get(ia + 6) == b.unsafe_get(ib + 6) &&
-      a.unsafe_get(ia + 7) == b.unsafe_get(ib + 7) {
-      ia = ia + 8
-      ib = ib + 8
-      continue
+  let mut any = false
+  // Chunk 0 (slots 0..7): skipped completely when `same_pair_diff` proved slots 0..7 equal.
+  if first_diff == 0 {
+    let ax = a.unsafe_get(oa)
+    let ay = a.unsafe_get(oa + 1)
+    let aw = a.unsafe_get(oa + 2)
+    let ah = a.unsafe_get(oa + 3)
+    let bx = b.unsafe_get(ob)
+    let by = b.unsafe_get(ob + 1)
+    let w = b.unsafe_get(ob + 2)
+    let h = b.unsafe_get(ob + 3)
+    if ax != bx || ay != by || aw != w || ah != h {
+      any = true
+      let x0 = (bx - ax).abs()
+      let y0 = (by - ay).abs()
+      let x1 = (bx + w - ax - aw).abs()
+      let y1 = (by + h - ay - ah).abs()
+      far = dmax(far, dmax(dmax(x0, y0), dmax(x1, y1)))
     }
-    let j0 = ia - oa
-    for sub in 0..<8 {
-      let u = a.unsafe_get(ia + sub)
-      let v = b.unsafe_get(ib + sub)
-      if u == v {
-        continue
+    let a4 = a.unsafe_get(oa + 4)
+    let b4 = b.unsafe_get(ob + 4)
+    if a4 != b4 {
+      any = true
+      if a4.abs() > 1.0e6 || b4.abs() > 1.0e6 {
+        self.step_known = false
+        return
+      }
+      far = dmax(far, (b4 - a4).abs())
+    }
+    let a6 = a.unsafe_get(oa + 6)
+    let b6 = b.unsafe_get(ob + 6)
+    if a6 != b6 {
+      if kind == 11 {
+        self.step_known = false
+        return
       }
       any = true
-      match slot_is(kind, j0 + sub) {
-        0 => {
-          // (none of a clip's sides: "no edge" is far off, past any window)
+      if a6.abs() > 1.0e6 || b6.abs() > 1.0e6 {
+        self.step_known = false
+        return
+      }
+      far = dmax(far, (b6 - a6).abs())
+    }
+    let a7 = a.unsafe_get(oa + 7)
+    let b7 = b.unsafe_get(ob + 7)
+    if a7 != b7 {
+      any = true
+      if a7.abs() > 1.0e6 || b7.abs() > 1.0e6 {
+        self.step_known = false
+        return
+      }
+      far = dmax(far, (b7 - a7).abs())
+    }
+  }
+  // Chunk 8 (slots 8..15)
+  if first_diff <= 8 {
+    if a.unsafe_get(oa + 8) != b.unsafe_get(ob + 8) ||
+      a.unsafe_get(oa + 9) != b.unsafe_get(ob + 9) ||
+      a.unsafe_get(oa + 10) != b.unsafe_get(ob + 10) ||
+      a.unsafe_get(oa + 11) != b.unsafe_get(ob + 11) {
+      any = true
+      for j in 8..<12 {
+        let u = a.unsafe_get(oa + j)
+        let v = b.unsafe_get(ob + j)
+        if u != v {
+          ink = dmax(ink, (v - u).abs())
+        }
+      }
+    }
+    if a.unsafe_get(oa + 12) != b.unsafe_get(ob + 12) ||
+      a.unsafe_get(oa + 13) != b.unsafe_get(ob + 13) ||
+      a.unsafe_get(oa + 14) != b.unsafe_get(ob + 14) ||
+      a.unsafe_get(oa + 15) != b.unsafe_get(ob + 15) {
+      any = true
+      if kind == 0 {
+        for j in 12..<16 {
+          let u = a.unsafe_get(oa + j)
+          let v = b.unsafe_get(ob + j)
+          if u != v {
+            ink = dmax(ink, (v - u).abs())
+          }
+        }
+      } else if kind == 2 {
+        for j in 12..<16 {
+          let u = a.unsafe_get(oa + j)
+          let v = b.unsafe_get(ob + j)
+          if u != v {
+            if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+              self.step_known = false
+              return
+            }
+            far = dmax(far, (v - u).abs())
+          }
+        }
+      } else if kind == 10 {
+        let w = b.unsafe_get(ob + 2)
+        let h = b.unsafe_get(ob + 3)
+        let dx0 = ((b.unsafe_get(ob + 12) - a.unsafe_get(oa + 12)) * w).abs()
+        let dy0 = ((b.unsafe_get(ob + 13) - a.unsafe_get(oa + 13)) * h).abs()
+        let dx1 = ((b.unsafe_get(ob + 14) - a.unsafe_get(oa + 14)) * w).abs()
+        let dy1 = ((b.unsafe_get(ob + 15) - a.unsafe_get(oa + 15)) * h).abs()
+        far = dmax(far, dmax(dmax(dx0, dy0), dmax(dx1, dy1)))
+      } else {
+        self.step_known = false
+        return
+      }
+    }
+  }
+  // Chunk 16 (slots 16..23)
+  if first_diff <= 16 {
+    if a.unsafe_get(oa + 16) != b.unsafe_get(ob + 16) ||
+      a.unsafe_get(oa + 17) != b.unsafe_get(ob + 17) ||
+      a.unsafe_get(oa + 18) != b.unsafe_get(ob + 18) ||
+      a.unsafe_get(oa + 19) != b.unsafe_get(ob + 19) {
+      any = true
+      for j in 16..<20 {
+        let u = a.unsafe_get(oa + j)
+        let v = b.unsafe_get(ob + j)
+        if u != v {
           if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
             self.step_known = false
             return
           }
           far = dmax(far, (v - u).abs())
         }
-        1 => ink = dmax(ink, (v - u).abs())
-        2 => ()
-        _ => {
+      }
+    }
+    if a.unsafe_get(oa + 20) != b.unsafe_get(ob + 20) ||
+      a.unsafe_get(oa + 21) != b.unsafe_get(ob + 21) ||
+      a.unsafe_get(oa + 22) != b.unsafe_get(ob + 22) ||
+      a.unsafe_get(oa + 23) != b.unsafe_get(ob + 23) {
+      if a.unsafe_get(oa + 20) != b.unsafe_get(ob + 20) {
+        self.step_known = false
+        return
+      }
+      any = true
+      if kind == 0 || kind == 5 || kind == 6 {
+        for j in 21..<24 {
+          let u = a.unsafe_get(oa + j)
+          let v = b.unsafe_get(ob + j)
+          if u != v {
+            if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+              self.step_known = false
+              return
+            }
+            far = dmax(far, (v - u).abs())
+          }
+        }
+      } else if kind == 4 {
+        if a.unsafe_get(oa + 22) != b.unsafe_get(ob + 22) {
           self.step_known = false
           return
         }
+        let u21 = a.unsafe_get(oa + 21)
+        let v21 = b.unsafe_get(ob + 21)
+        if u21 != v21 {
+          ink = dmax(ink, (v21 - u21).abs())
+        }
+        let u23 = a.unsafe_get(oa + 23)
+        let v23 = b.unsafe_get(ob + 23)
+        if u23 != v23 {
+          ink = dmax(ink, (v23 - u23).abs())
+        }
+      } else {
+        self.step_known = false
+        return
       }
     }
-    ia = ia + 8
-    ib = ib + 8
+  }
+  // Chunk 24 (slots 24..31)
+  if first_diff <= 24 {
+    if a.unsafe_get(oa + 24) != b.unsafe_get(ob + 24) ||
+      a.unsafe_get(oa + 25) != b.unsafe_get(ob + 25) ||
+      a.unsafe_get(oa + 26) != b.unsafe_get(ob + 26) ||
+      a.unsafe_get(oa + 27) != b.unsafe_get(ob + 27) ||
+      a.unsafe_get(oa + 28) != b.unsafe_get(ob + 28) ||
+      a.unsafe_get(oa + 29) != b.unsafe_get(ob + 29) ||
+      a.unsafe_get(oa + 30) != b.unsafe_get(ob + 30) ||
+      a.unsafe_get(oa + 31) != b.unsafe_get(ob + 31) {
+      any = true
+      for j in 24..<28 {
+        let u = a.unsafe_get(oa + j)
+        let v = b.unsafe_get(ob + j)
+        if u != v {
+          if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+            self.step_known = false
+            return
+          }
+          far = dmax(far, (v - u).abs())
+        }
+      }
+      for j in 28..<32 {
+        let u = a.unsafe_get(oa + j)
+        let v = b.unsafe_get(ob + j)
+        if u != v {
+          ink = dmax(ink, (v - u).abs())
+        }
+      }
+    }
+  }
+  // Chunk 32 (slots 32..39): slot 32 is rotation angle (handled below), 35 is flag (3), rest are length/place (0).
+  let mut turn = 0.0
+  if first_diff <= 32 {
+    let a32 = a.unsafe_get(oa + 32)
+    let b32 = b.unsafe_get(ob + 32)
+    if a32 != b32 {
+      any = true
+      turn = (b32 - a32).abs()
+    }
+    if a.unsafe_get(oa + 33) != b.unsafe_get(ob + 33) ||
+      a.unsafe_get(oa + 34) != b.unsafe_get(ob + 34) ||
+      a.unsafe_get(oa + 35) != b.unsafe_get(ob + 35) ||
+      a.unsafe_get(oa + 36) != b.unsafe_get(ob + 36) ||
+      a.unsafe_get(oa + 37) != b.unsafe_get(ob + 37) ||
+      a.unsafe_get(oa + 38) != b.unsafe_get(ob + 38) ||
+      a.unsafe_get(oa + 39) != b.unsafe_get(ob + 39) {
+      if a.unsafe_get(oa + 35) != b.unsafe_get(ob + 35) {
+        self.step_known = false
+        return
+      }
+      any = true
+      for j in 33..<40 {
+        if j == 35 {
+          continue
+        }
+        let u = a.unsafe_get(oa + j)
+        let v = b.unsafe_get(ob + j)
+        if u != v {
+          if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+            self.step_known = false
+            return
+          }
+          far = dmax(far, (v - u).abs())
+        }
+      }
+    }
+  }
+  // Chunk 40 (slots 40..47): all length/place (0).
+  if first_diff <= 40 {
+    if a.unsafe_get(oa + 40) != b.unsafe_get(ob + 40) ||
+      a.unsafe_get(oa + 41) != b.unsafe_get(ob + 41) ||
+      a.unsafe_get(oa + 42) != b.unsafe_get(ob + 42) ||
+      a.unsafe_get(oa + 43) != b.unsafe_get(ob + 43) ||
+      a.unsafe_get(oa + 44) != b.unsafe_get(ob + 44) ||
+      a.unsafe_get(oa + 45) != b.unsafe_get(ob + 45) ||
+      a.unsafe_get(oa + 46) != b.unsafe_get(ob + 46) ||
+      a.unsafe_get(oa + 47) != b.unsafe_get(ob + 47) {
+      any = true
+      for j in 40..<48 {
+        let u = a.unsafe_get(oa + j)
+        let v = b.unsafe_get(ob + j)
+        if u != v {
+          if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+            self.step_known = false
+            return
+          }
+          far = dmax(far, (v - u).abs())
+        }
+      }
+    }
+  }
+  // Chunk 48 (slots 48..55): 48..51 are ink (1), 52..55 are length/place (0).
+  if first_diff <= 48 {
+    if a.unsafe_get(oa + 48) != b.unsafe_get(ob + 48) ||
+      a.unsafe_get(oa + 49) != b.unsafe_get(ob + 49) ||
+      a.unsafe_get(oa + 50) != b.unsafe_get(ob + 50) ||
+      a.unsafe_get(oa + 51) != b.unsafe_get(ob + 51) ||
+      a.unsafe_get(oa + 52) != b.unsafe_get(ob + 52) ||
+      a.unsafe_get(oa + 53) != b.unsafe_get(ob + 53) ||
+      a.unsafe_get(oa + 54) != b.unsafe_get(ob + 54) ||
+      a.unsafe_get(oa + 55) != b.unsafe_get(ob + 55) {
+      any = true
+      for j in 48..<52 {
+        let u = a.unsafe_get(oa + j)
+        let v = b.unsafe_get(ob + j)
+        if u != v {
+          ink = dmax(ink, (v - u).abs())
+        }
+      }
+      for j in 52..<56 {
+        let u = a.unsafe_get(oa + j)
+        let v = b.unsafe_get(ob + j)
+        if u != v {
+          if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+            self.step_known = false
+            return
+          }
+          far = dmax(far, (v - u).abs())
+        }
+      }
+    }
+  }
+  // Chunk 56 (slots 56..59): all length/place (0).
+  if a.unsafe_get(oa + 56) != b.unsafe_get(ob + 56) ||
+    a.unsafe_get(oa + 57) != b.unsafe_get(ob + 57) ||
+    a.unsafe_get(oa + 58) != b.unsafe_get(ob + 58) ||
+    a.unsafe_get(oa + 59) != b.unsafe_get(ob + 59) {
+    any = true
+    for j in 56..<60 {
+      let u = a.unsafe_get(oa + j)
+      let v = b.unsafe_get(ob + j)
+      if u != v {
+        if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+          self.step_known = false
+          return
+        }
+        far = dmax(far, (v - u).abs())
+      }
+    }
   }
   // (no number of it changed: a stream's picture, or a band whose pieces did; nothing known of how far)
   if !any {
     self.step_known = false
     return
   }
-  // its rect's sides
-  let x0 = (bx - ax).abs()
-  let y0 = (by - ay).abs()
-  let x1 = (bx + w - ax - aw).abs()
-  let y1 = (by + h - ay - ah).abs()
-  far = dmax(far, dmax(dmax(x0, y0), dmax(x1, y1)))
-  // a line's ends, shares of its rect (scene.mbt)
-  if kind == 10 {
-    for e in 0..<2 {
-      let sx = b.unsafe_get(ob + 12 + 2 * e)
-      let sy = b.unsafe_get(ob + 13 + 2 * e)
-      far = dmax(
-        far,
-        dmax(((sx - a.unsafe_get(oa + 12 + 2 * e)) * w).abs(), ((sy - a.unsafe_get(oa + 13 + 2 * e)) * h).abs()),
-      )
-    }
-  }
   // turned: as far round as its farthest pixel goes, the arc of its turn
   // (the short way round: a turn by the clock goes on from a whole turn to none)
-  let turn = (b.unsafe_get(ob + 32) - a.unsafe_get(oa + 32)).abs()
   if turn > 0.0 {
+    let bx = b.unsafe_get(ob)
+    let by = b.unsafe_get(ob + 1)
+    let w = b.unsafe_get(ob + 2)
+    let h = b.unsafe_get(ob + 3)
     let px = b.unsafe_get(ob + 33)
     let py = b.unsafe_get(ob + 34)
     let reach = if kind == 10 {
@@ -828,15 +1118,15 @@ fn Damage::pair_step(self : Damage, a : FixedArray[Double], ka : Int, b : FixedA
 }
 
 ///|
-/// Whether instance `ka` of `a` and `kb` of `b` are the same, to the last number.
-fn same_pair(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Bool {
+/// Compare instance `ka` of `a` and `kb` of `b`, returning `-1` when all 60 numbers match or the 8-slot chunk offset
+/// (`0, 8, 16, ..., 56`) of the first differing chunk.
+fn same_pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Int {
   let oa = ka * inst_size
   let ob = kb * inst_size
   guard oa >= 0 && ob >= 0 && oa + inst_size <= a.length() && ob + inst_size <= b.length() else {
     @halt.saying("damage: an instance past its frame")
   }
-  let end = oa + inst_size
-  let end8 = end - 7
+  let end8 = oa + 56
   let mut ia = oa
   let mut ib = ob
   while ia < end8 {
@@ -848,19 +1138,18 @@ fn same_pair(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int)
       a.unsafe_get(ia + 5) != b.unsafe_get(ib + 5) ||
       a.unsafe_get(ia + 6) != b.unsafe_get(ib + 6) ||
       a.unsafe_get(ia + 7) != b.unsafe_get(ib + 7) {
-      return false
+      return ia - oa
     }
     ia = ia + 8
     ib = ib + 8
   }
-  while ia < end {
-    if a.unsafe_get(ia) != b.unsafe_get(ib) {
-      return false
-    }
-    ia = ia + 1
-    ib = ib + 1
+  if a.unsafe_get(ia) != b.unsafe_get(ib) ||
+    a.unsafe_get(ia + 1) != b.unsafe_get(ib + 1) ||
+    a.unsafe_get(ia + 2) != b.unsafe_get(ib + 2) ||
+    a.unsafe_get(ia + 3) != b.unsafe_get(ib + 3) {
+    return 56
   }
-  true
+  -1
 }
 
 ///|
@@ -1366,33 +1655,39 @@ fn Damage::changed(
   self.seg_now = seg
   let seg_old = if self.kept_seg >= 0 { self.kept_seg } else { pieces_from(prev, n_old) }
   let mut whole = false
-  // instance `k_old` of the last frame against `k` of this one: the same, a band's pieces too, a stream's picture
-  // not (it changes under the same numbers)
-  let same = fn(k_old : Int, k : Int) -> Bool {
+  // instance `k_old` of the last frame against `k` of this one: `-2` when identical (including band pieces), `-1` when
+  // all 60 numbers matched but a band's pieces changed, or the 8-slot chunk offset (`0, 8, ..., 56`) of the first
+  // differing chunk (streams return `0` so `pair_step_from` inspects them from slot 0).
+  let same_diff = fn(k_old : Int, k : Int) -> Int {
     let o = k * inst_size
     if inst[o + 20] >= stream_tex_base && inst[o + 20] < view_tex_base {
-      return false
+      return 0
     }
-    if !same_pair(prev, k_old, inst, k) {
-      return false
+    let diff = same_pair_diff(prev, k_old, inst, k)
+    if diff >= 0 {
+      return diff
     }
-    kind_at(inst, k) != 11 ||
-    inst[o + 13] <= 0.0 ||
-    same_pieces(prev, seg_old, n_old, inst, seg, count, inst[o + 12].to_int(), inst[o + 13].to_int())
+    if kind_at(inst, k) != 11 ||
+      inst[o + 13] <= 0.0 ||
+      same_pieces(prev, seg_old, n_old, inst, seg, count, inst[o + 12].to_int(), inst[o + 13].to_int()) {
+      -2
+    } else {
+      -1
+    }
   }
   // one that changed: where it was and where it is, in the window, each a part (one near the other, moved a little
   // or the same place: one, as two would be merged; far: two); -1 none. (Worked out in the same two rects for each:
   // a list scrolled changes every instance in it, and a part is made only where one adds to what the parts cover.)
   let was = Rect::none()
   let now = Rect::none()
-  let changed = fn(k_old : Int, k : Int) {
+  let changed = fn(k_old : Int, k : Int, diff : Int) {
     if self.telling && self.seen.length() < 400 && k >= 0 {
       self.seen.push("#\{k} kind \{inst[k * inst_size + 5]} at \{inst[k * inst_size]},\{inst[k * inst_size + 1]}")
     }
     if k_old < 0 || k < 0 {
       self.step_known = false
     } else if self.step_known {
-      self.pair_step(prev, k_old, inst, k)
+      self.pair_step_from(prev, k_old, inst, k, diff)
     }
     was.clear()
     now.clear()
@@ -1421,8 +1716,9 @@ fn Damage::changed(
       if whole {
         break
       }
-      if !same(k, k) {
-        changed(k, k)
+      let diff = same_diff(k, k)
+      if diff != -2 {
+        changed(k, k, diff)
       }
     }
   } else {
@@ -1430,11 +1726,11 @@ fn Damage::changed(
     // from the start and from the end each against its own, what is between drawn again where it was and is
     let least = if seg < seg_old { seg } else { seg_old }
     let mut head = 0
-    while head < least && same(head, head) {
+    while head < least && same_diff(head, head) == -2 {
       head = head + 1
     }
     let mut tail = 0
-    while tail < least - head && same(seg_old - 1 - tail, seg - 1 - tail) {
+    while tail < least - head && same_diff(seg_old - 1 - tail, seg - 1 - tail) == -2 {
       tail = tail + 1
     }
     // between: what has nothing equal in the other is drawn again where it was or is, however the rest is matched,
@@ -1460,7 +1756,7 @@ fn Damage::changed(
       if x < in_a.length() && in_a[x] == i {
         x = x + 1
       } else {
-        changed(head + i, -1)
+        changed(head + i, -1, 0)
       }
     }
     let mut y = 0
@@ -1471,7 +1767,7 @@ fn Damage::changed(
       if y < in_b.length() && in_b[y] == j {
         y = y + 1
       } else {
-        changed(-1, head + j)
+        changed(-1, head + j, 0)
       }
     }
     if !whole {
@@ -1485,8 +1781,13 @@ fn Damage::changed(
             }
             let ko = if p.0 < 0 { -1 } else { head + in_a[p.0] }
             let kn = if p.1 < 0 { -1 } else { head + in_b[p.1] }
-            if ko < 0 || kn < 0 || !same(ko, kn) {
-              changed(ko, kn)
+            if ko < 0 || kn < 0 {
+              changed(ko, kn, 0)
+            } else {
+              let diff = same_diff(ko, kn)
+              if diff != -2 {
+                changed(ko, kn, diff)
+              }
             }
           }
         None => {
@@ -1494,13 +1795,13 @@ fn Damage::changed(
             if whole {
               break
             }
-            changed(head + i, -1)
+            changed(head + i, -1, 0)
           }
           for j in in_b {
             if whole {
               break
             }
-            changed(-1, head + j)
+            changed(-1, head + j, 0)
           }
         }
       }

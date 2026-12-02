@@ -147,17 +147,17 @@ fn Server::update(self : Server, w : World, fd : Int, c : Client) -> Unit {
     }
   }
   if !c.out.drain(w) || (c.answered && !c.streaming && !has_suffix && c.out.pending() == 0) ||
-  !self.reactor.interest(w, fd, (!c.answered && !has_suffix && c.out.pending() == 0) || (c.streaming && !c.read_eof), has_suffix || c.out.pending() > 0 || (c.streaming && c.cursor != self.history.last)) { self.drop_client(w, fd) }
+  !self.reactor.interest(w, fd, !c.read_eof && ((!c.answered && !has_suffix && c.out.pending() == 0) || c.streaming), has_suffix || c.out.pending() > 0 || (c.streaming && c.cursor != self.history.last)) { self.drop_client(w, fd) }
 }
 
 fn Server::client_ready(self : Server, w : World, workers : Scope, fd : Int, mask : Int, status : () -> String) -> Unit {
   let c = match self.clients.get(fd) { Some(c) => c; None => return }
-  if (mask & net::EV_ERR) != 0 { self.drop_client(w, fd); return }
+  if (mask & net::EV_ERR) != 0 && (mask & (net::EV_READ | net::EV_WRITE)) == 0 { self.drop_client(w, fd); return }
   if (mask & net::EV_READ) != 0 && !c.read_eof {
     let buf = StringBuilder()
     let n = tcp_read_nb(w, fd, buf, 4096)
     if n == 0 { c.read_eof = true }
-    if (n == 0 && !c.answered) || (n < 0 && n != net::IO_AGAIN) || ((c.answered || c.held != 0L) && n > 0) { self.drop_client(w, fd); return }
+    if (n == 0 && !c.answered && c.held == 0L) || (n < 0 && n != net::IO_AGAIN) || ((c.answered || c.held != 0L) && n > 0) { self.drop_client(w, fd); return }
     if n > 0 {
       if c.body.is_some() {
         self.serial = self.serial + 1L

@@ -1329,9 +1329,31 @@ fn ride_put(
   }
   k.inst.blit_to(s, len=n * inst_size, src_offset=i0 * inst_size, dst_offset=at * inst_size)
   let has_shift = dx != 0.0 || dy != 0.0
-  let has_cut = h0 != 0.0 || h1 != 0.0 || h2 != 0.0 || h3 != 0.0
+  let mut has_cut = h0 != 0.0 || h1 != 0.0 || h2 != 0.0 || h3 != 0.0
   let has_seg = seg_by != 0.0 && !k.band_ats.is_empty()
   let has_glass = !k.glass_ats.is_empty()
+  let union = k.moves_union
+  // O(1) zero-scan clip elision when every instance shares `k.clip[0..3]` with no outer clip and lies inside `(h0..h3)`.
+  let finite_cut_shift = has_cut &&
+    h0 == h0 &&
+    h1 == h1 &&
+    h2 == h2 &&
+    h3 == h3 &&
+    dx == dx &&
+    dy == dy
+  if finite_cut_shift &&
+    k.clips_match_e &&
+    (union & 15) == 0 &&
+    !k.has_outer_clip &&
+    k.clip.length() >= 4 {
+    let e0 = k.clip.unsafe_get(0)
+    let e1 = k.clip.unsafe_get(1)
+    let e2 = k.clip.unsafe_get(2)
+    let e3 = k.clip.unsafe_get(3)
+    if e0 >= h0 && e1 >= h1 && e2 <= h2 && e3 <= h3 {
+      has_cut = false
+    }
+  }
   if !has_shift && !has_cut {
     if has_seg || has_glass {
       ride_put_bands_glass(k, i0, n, s, at, seg_by, has_seg, has_glass)
@@ -1365,7 +1387,6 @@ fn ride_put(
     false
   }
   let moves = k.moves
-  let union = k.moves_union
   let mut b = at * inst_size
   let e_valid = fast_cut &&
     k.clips_match_e &&

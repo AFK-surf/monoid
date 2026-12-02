@@ -233,6 +233,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             Err(e) => { io_eprintln(w, e); failed.store(1) }
             Ok(_) => ()
           }
+          // (the mesh closed while the sessions actor still carries its shell calls: peers told at once)
+          plane.stop(3000L)
         } else { failed.store(1) }
         host_runtime::cancel(session_stop)
         host_sessions::wake()

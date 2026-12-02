@@ -21,6 +21,9 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
   stations. Other actors reach it through `PlaneInbox` messages that are `Send`: closures and `Bytes` never cross
   threads (a request's or an answer's bytes travel as a `String`, which keeps every byte). Its shell calls use
   negative ids; the sessions actor, which owns the shell's completion queue, forwards them here.
+- `PlaneInbox::stop` closes the endpoint and waits (bounded) for its close while the sessions actor still forwards
+  the shell's answers: the main package stops the plane before the sessions actor, so peers and devices are told at
+  once instead of waiting out QUIC's idle timeout.
 - `src/peer_rpc.pion` carries `stillfail/station/2` (station/src/mesh/peer.ts): `PlaneInbox::ask_to`/`ask` dial one
   connection per request and answer through a `Reply` (a queue, a token and a system event that wakes the asker);
   `PlaneInbox::serve` hands admitted requests of the named methods to a queue. A part that serves requests
@@ -33,9 +36,12 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
   made them returns (`front_drain`): the plane registers a call only once `issue` returned its id.
 - `src/member.pion` is the member door (`stillfail/admin/1`, station/src/mesh/serve.ts): `mesh_door::DoorConn` runs the
   hello, renewals and one request a stream; `credential_member` checks the credential as credential.ts `verifyMember`
-  does, `lock::admit` the device where the workspace's lock is pinned (a member bound to a personal lock is refused
-  until personal locks are kept here). Admitted requests go to the part registered with `PlaneInbox::members` as a
-  `MemberAsk` carrying the `Viewer`; never trust a header or body for who asks. The plane answers itself what its
+  does, `lock::admit` the device where the workspace's lock is pinned; an app device of a member the lock binds by a
+  lock of their own goes by that lock (`src/member_person.pion`: the chain the rules choose among the kept one and the
+  hello's `lock.person`, kept once brought). A pending lock file that cannot be read counts as one named. Admitted
+  requests go to the part registered with `PlaneInbox::members` as a `MemberNote::Asked` carrying the `Viewer`; never
+  trust a header or body for who asks. An answer told as it goes (an event stream) is `MemberAsk::stream` then
+  `more` (`src/member_stream.pion`), bounded behind its reader and ended once its door's member is another (a renewal or check changing their workspace, role or person); its end is told back as `MemberNote::Gone`. The plane answers itself what its
   store holds: `GET/POST /lock` and `GET /workspaces`, `POST /workspaces/join` (`src/member_lock.pion`, the
   control plane's redemption fetched through the shell, never blocking the plane).
 - `src/peer_door.pion` is the agents' door's `/peer/<station>/<port>/…` (tools/http.ts): the door's thread sends the

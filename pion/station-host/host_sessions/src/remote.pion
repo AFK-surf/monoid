@@ -12,7 +12,7 @@ import "station_sys"
 // station_sessions_host over the ports below, requests between stations carried by host_mesh.
 
 // Methods of other stations' requests the remote tasks answer (jobs/remote.ts `answer`).
-let SERVED : Array[String] = ["task.", "sync.", "file.put", "file.get", "session.size", "session.close", "vault."]
+let SERVED : Array[String] = ["task.", "sync.", "file.put", "file.get", "session.size", "session.close", "vault.", "login."]
 // The system event telling this actor the mesh queued a request or an answer for it.
 let MESH_WAKE : Int64 = 2L
 // Event ids of the processes of tasks run here.
@@ -44,7 +44,7 @@ struct Remoting {
   peer_in : Channel[host_mesh::PeerRequest]
   peer_out : Channel[host_mesh::PeerReply]
   // Members' requests over the mesh, checked there (members.pion).
-  members_in : Channel[host_mesh::MemberAsk]
+  members_in : Channel[host_mesh::MemberNote]
   asks : Map[Int64,(Result[host_mesh::PeerAnswer,String]) -> Unit]
   mut next_ask : Int64
   procs : Map[Int64,TaskProc]
@@ -59,12 +59,16 @@ struct Remoting {
   mut hosts : Option[Hosts]
   // Grants' commands between stations (`vault.`), and the pool that runs them.
   mut vault : Option[(VaultRuns,WaitPool)]
+  // The station's logins to command-line tools (logins.pion).
+  logins : Logins
+  // Members' event streams (member_events.pion).
+  events : MemberEvents
 }
 
 fn remote_now() -> Int64 { host_shim::wall_ms() }
 
 fn open_remoting(engine : SessionEngine, data : String, db : sql_db::Db, jobs : station_jobs::JobManager, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication]) -> Remoting {
-  let r = Remoting::{data:data,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,peer_in:Channel::new(128),peer_out:Channel::new(128),members_in:Channel::new(64),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:false,hosts:None,vault:None}
+  let r = Remoting::{data:data,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,peer_in:Channel::new(128),peer_out:Channel::new(128),members_in:Channel::new(64),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:false,hosts:None,vault:None,logins:open_logins(data),events:open_member_events(data,db,previous_pid(data))}
   let transport = engine.tr.as_transport()
   let actors = station_sessions_host::ActorsHost::new(transport,remote_now)
   let jobs_host = station_sessions_host::JobsHost::new(actors,r.jobs_ports(),clock_now=Some(remote_now))
@@ -77,7 +81,7 @@ fn open_remoting(engine : SessionEngine, data : String, db : sql_db::Db, jobs : 
   // What the programs say: the station's own changes to its pages, else the hosts'.
   (transport.set_on_frame)(fn(frame : station_sessions_host::SaidFrame) -> Unit {
     match base_codec::json_get(frame.head,"changes") {
-      Some(Arr(rows)) => { if rows.length()>0 { let _ = admin.send(host_http::Publication::{name:"changes",data:base_codec::json_stringify(base_codec::json_arr(rows))}) }; return }
+      Some(Arr(rows)) => { if rows.length()>0 { let _ = admin.send(host_http::Publication::{name:"changes",data:base_codec::json_stringify(base_codec::json_arr(rows))}); r.events.changed(rows) }; return }
       _ => ()
     }
     match (base_codec::json_get(frame.head,"after"),base_codec::json_get(frame.head,"ms")) {
@@ -111,7 +115,9 @@ fn Remoting::start(self : Remoting) -> Unit {
 
 // How long until the programs' next timer is due (-1: none).
 fn Remoting::delay(self : Remoting, now : Int64) -> Int64 {
-  let mut best = -1L
+  let mut best = self.logins.delay(now)
+  let pings = self.events.delay(now)
+  if pings >= 0L && (best < 0L || pings < best) { best = pings }
   for id in self.timers.keys() {
     let left = self.timers[id]-now
     let at = if left<0L { 0L } else { left }
@@ -121,6 +127,9 @@ fn Remoting::delay(self : Remoting, now : Int64) -> Int64 {
 }
 
 fn Remoting::fire(self : Remoting, now : Int64) -> Unit {
+  self.logins.tick(now)
+  self.logins_said()
+  self.events.tick(now)
   let hosts = match self.hosts { Some(h) => h; None => return }
   let mut due = false
   for id in self.timers.keys() { if self.timers[id]<=now { let _ = self.timers.remove(id); due = true } }
@@ -174,6 +183,7 @@ fn Remoting::serve(self : Remoting, w : World, req : host_mesh::PeerRequest) -> 
     req.answer(match heard { Ok(v) => Ok(host_mesh::PeerAnswer::of(v,None)); Err(e) => Err(e) })
     return
   }
+  if req.method().starts_with("login.") { self.login_request(req,request); return }
   if req.method()=="task.changed" {
     hosts.remote.changed_there(req.workspace,request,fn(r : Result[base_codec::Json,String]) -> Unit {
       req.answer(match r { Ok(v) => Ok(host_mesh::PeerAnswer::of(v,None)); Err(e) => Err(e) })
@@ -222,6 +232,7 @@ fn Remoting::forward(self : Remoting, session : String, workspace : Option[Strin
 
 // A system event of a task's process: its end told to `#jobs` (the exit its shell wrote, else the process's).
 fn Remoting::on_sys(self : Remoting, id : Int64, bytes : Bytes) -> Bool {
+  if self.logins.on_sys(id,bytes) { self.logins_said(); return true }
   let p = match self.procs.get(id) { Some(p) => p; None => return id>=PROC_BASE && id<PROC_BASE+4294967296L }
   match station_sys::decode_sys_event(bytes) {
     Some(ProcExit(status)) => {
@@ -247,8 +258,10 @@ fn Remoting::close(self : Remoting) -> Unit {
   for token in self.asks.keys() { match self.asks.get(token) { Some(done) => done(Err("station stopping")); None => () } }
   self.asks.clear()
   while true { match self.peer_in.try_recv() { Ok(Some(req)) => req.answer(Err("station stopping")); _ => break } }
-  while true { match self.members_in.try_recv() { Ok(Some(ask)) => ask.answer(503,"application/json","{\"error\":\"the station is stopping\"}"); _ => break } }
+  while true { match self.members_in.try_recv() { Ok(Some(Asked(ask))) => ask.answer(503,"application/json","{\"error\":\"the station is stopping\"}"); Ok(Some(Gone(t))) => self.events.gone(t); _ => break } }
+  self.events.hand_over()
   // Tasks' processes go on across a restart, their exits read from their files by the next station.
   for id in self.procs.keys() { self.procs[id].child.close() }
   self.procs.clear()
+  self.logins.stop()
 }

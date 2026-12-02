@@ -17,7 +17,15 @@
 #include <string.h>
 #include <time.h>
 
-int vault_entropy(unsigned char *out, int len) { return RAND_bytes(out, len) == 1; }
+int vault_entropy(unsigned char *out, int len) {
+    if (len < 0) return 0;
+#ifdef __APPLE__
+    if (len > 0) arc4random_buf(out, (size_t)len);
+    return 1;
+#else
+    return RAND_bytes(out, len) == 1;
+#endif
+}
 
 static int vault_alpn_select(SSL *ssl, const unsigned char **out, unsigned char *outlen,
                              const unsigned char *in, unsigned int inlen, void *arg) {

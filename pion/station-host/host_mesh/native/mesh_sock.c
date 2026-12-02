@@ -1,12 +1,18 @@
-// Linux socket, eventfd wake, and no-symlink streaming file helpers for host_mesh.
+// Socket, wake, and no-symlink streaming file helpers for host_mesh.
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <sys/event.h>
+#else
 #include <sys/eventfd.h>
+#endif
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -28,12 +34,29 @@ int mesh_set_small_buf(int fd, int bytes) {
 }
 
 int mesh_wake_new(void) {
+#ifdef __APPLE__
+  int kq = kqueue();
+  if (kq < 0) return -1;
+  if (fcntl(kq, F_SETFD, FD_CLOEXEC) < 0) { close(kq); return -1; }
+  struct kevent ev;
+  EV_SET(&ev, 1, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+  if (kevent(kq, &ev, 1, NULL, 0, NULL) < 0) { close(kq); return -1; }
+  return kq;
+#else
   return eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+#endif
 }
 
 void mesh_wake_signal(int fd) {
+#ifdef __APPLE__
+  if (fd < 0) return;
+  struct kevent ev;
+  EV_SET(&ev, 1, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+  while (kevent(fd, &ev, 1, NULL, 0, NULL) < 0 && errno == EINTR) {}
+#else
   uint64_t one = 1;
   while (write(fd, &one, sizeof(one)) < 0 && errno == EINTR) {}
+#endif
 }
 
 // Walks every segment of `rel` starting from trusted `base_dir` using
@@ -163,6 +186,22 @@ int mesh_symlink_test(const char *target, const char *linkpath) {
 }
 
 int mesh_open_fds(void) {
+#ifdef __APPLE__
+  int cap = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
+  if (cap <= 0) return -1;
+  for (int attempt = 0; attempt < 4; ++attempt) {
+    if (cap > 64 * 1024 * 1024) return -1;
+    int alloc = cap + 16 * (int)sizeof(struct proc_fdinfo);
+    void *buf = malloc((size_t)alloc);
+    if (!buf) return -1;
+    int got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, buf, alloc);
+    free(buf);
+    if (got <= 0) return -1;
+    if (got < alloc) return got / (int)sizeof(struct proc_fdinfo);
+    cap = alloc * 2;
+  }
+  return -1;
+#else
   DIR *d = opendir("/proc/self/fd");
   if (!d) return -1;
   int count = 0;
@@ -173,4 +212,5 @@ int mesh_open_fds(void) {
   closedir(d);
   // Subtract 1 for the DIR fd opened by opendir itself.
   return count > 0 ? count - 1 : 0;
+#endif
 }
