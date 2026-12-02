@@ -526,13 +526,24 @@ fn poke_stack(h : Double) -> (@ui.Tester, Array[Double], Array[Double]) raise {
 }
 
 ///|
-test "大屏, stacking 戳一下 cards near the bottom shifts them up over the composer, a gap kept between them" {
+test "大屏, stacking 戳一下 cards near the bottom shifts them up over the composer and the row of capsules on it, a gap kept between them" {
   let (t, heads, ends) = poke_stack(800.0)
   for i in 1..<heads.length() {
     assert_true(heads[i] > ends[i - 1] + 8.0, msg="cards keep gap: \{heads[i]} > \{ends[i - 1]}")
   }
   guard composer_edge(t) is Some(edge) else { fail("no composer") }
-  assert_true(ends[2] < edge, msg="the last card ends over the composer (\{edge}): \{ends[2]}")
+  let cards = @ui.view_tree().unwrap().drawn().filter(fn(d) { d.radius == @sf.card_corner && d.w > 200.0 && d.x > 900.0 })
+  let feet = cards.map(fn(d) { d.y + d.h })
+  feet.sort()
+  guard feet.last() is Some(foot) else { fail("no cards drawn") }
+  // (the row of capsules standing on the composer's top, as the desktop composer has it: its least top)
+  let row = t
+    .semantics()
+    .filter(fn(s) { s.role == @ui.Role::Button && s.rect.0 > 296.0 && s.rect.1 >= edge - 40.0 && s.rect.1 < edge })
+    .map(fn(s) { s.rect.1 })
+  row.sort()
+  guard row is [row_top, ..] else { fail("no capsule row over the composer") }
+  assert_true(foot <= row_top, msg="the last card ends over the composer's capsule row (\{row_top}): \{foot}")
 }
 
 ///|

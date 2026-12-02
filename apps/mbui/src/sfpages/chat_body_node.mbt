@@ -780,10 +780,11 @@ fn chat_body_node(
 ) -> @view.View {
   // (its rows move only for a cause said: chat_page_body_node's, @view.transition)
   v.transitions_only() |> ignore
-  // (戳一下's notes beside the rows keep clear of the bar over the list and of the composer at its foot, as its bar does)
+  // (戳一下's notes beside the rows keep clear of the bar over the list and of all that is pinned at its foot: the
+  // composer and the row standing on it (`foot_clear_extra`), not the room under the last row (`foot`))
   v.lends(intent_note_margin, (
     v,
-    fn() { (cover() + @ui.Space::S2.px(), scroll.foot_hides_now() + @ui.Space::S4.px()) },
+    fn() { (cover() + @ui.Space::S2.px(), scroll.foot_covered_now() - foot() + @ui.Space::S2.px()) },
   ))
   |> ignore
   let jump = ChatJump::new()

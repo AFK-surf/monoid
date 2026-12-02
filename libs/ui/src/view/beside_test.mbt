@@ -865,10 +865,10 @@ test "margin items near the bottom shift up to stay within margin bounds" {
 ///|
 test "margin items keep clear of the top's covered room unless their anchor is under it" {
   let (tree, ids) = margin_stack(fn() { [10.0, 60.0, 200.0, 210.0, 220.0] }, 60.0, bounded=true)
-  // The stack from the foot would push the second item to 52, over the top's 40 clear room: it stays at 60, and
-  // the first, anchored under the covered room itself, is not pushed further up than its anchor.
+  // The stack from the foot would push the second item over the top's 40 clear room. The first, anchored under the
+  // covered room itself, stays at its anchor (10), and the second stays a gap under the first's foot (10 + 60 + 8).
   assert_eq(tree.drawn_of(ids[0]).unwrap().y, 10.0)
-  assert_true(tree.drawn_of(ids[1]).unwrap().y >= 40.0)
+  assert_eq(tree.drawn_of(ids[1]).unwrap().y, 78.0)
 }
 
 ///|
