@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { loadKey } from "./cloud/key.ts";
-import { Cloud, bodiesPath, joinedLockPath, joinedPendingPath, lockPath, meshDir, pendingLockPath, readLock, readState, writeState, type CloudState, type RigSelf } from "./cloud/state.ts";
+import { Cloud, bodiesPath, joinedLockPath, joinedPendingPath, lockPath, meshDir, pendingLockPath, readLock, readState, writeResetReceiptFor, writeState, type CloudState, type RigSelf } from "./cloud/state.ts";
 import { LockBodies } from "./cloud/lock-bodies.ts";
 import { PersonChains, resetsOf, resetsPath, subOf } from "./mesh/person-chains.ts";
 import { nowSecs, writePrivate } from "./ops/files.ts";
@@ -333,7 +333,11 @@ export function resetPersonChains(data: string, sub: string): number {
 export function resetJoinedLock(data: string, ws: string): boolean {
   const lock = joinedLockPath(data, ws);
   const had = existsSync(lock) || existsSync(joinedPendingPath(data, ws));
-  if (existsSync(lock)) renameSync(lock, `${lock}.reset-${nowSecs()}`);
+  if (existsSync(lock)) {
+    const at = nowSecs();
+    writeResetReceiptFor(data, lock, at);
+    renameSync(lock, `${lock}.reset-${at}`);
+  }
   rmSync(joinedPendingPath(data, ws), { force: true });
   return had;
 }

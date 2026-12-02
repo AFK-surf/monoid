@@ -44,7 +44,10 @@
   `person_lock` wakeup hint to member workspaces' stations (which read authoritative chains from `Account` DO via
   `person_lock.get`). Workspace locks latch into strict linear CAS (`workspaces.lock_strict = 1`) on their first
   `cas: true` write (rejecting `keep: true` forks with 409 `{ head, entries }`), and a new root only restarts an
-  already-persisted `disable` chain (never in the same unverified batch). Plaintext moved-workspace statement bodies
+  already-persisted `disable` chain (never in the same unverified batch). Conditional `DELETE /v1/workspaces/:id/lock?genesis=...&head=...`
+  on a moved lock (`kind === "moved"`) requires at least one Ed25519-verified station reset receipt (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`)
+  from a workspace station (currently enrolled full station or pre-move lock station), with every supplied receipt verified
+  and re-checked atomically inside SQLite `transactionSync` after WebCrypto verification. Plaintext moved-workspace statement bodies
   never enter `cloud/` (they stay workspace-only per `rules/AGENTS.md`). Once a chain moved (`moved` its last entry)
   whether it is on is said in its root's log, never here: its `locked` stays true for those from before, and nothing
   here refuses by it as if it knew (`enroll`; the stations and the core go by the lock they hold).

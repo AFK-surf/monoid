@@ -442,3 +442,32 @@ export function asEntry(v: any): Entry | null {
   }
   return v as Entry;
 }
+
+const HEX64_RESET = /^[0-9a-f]{64}$/;
+const HEX128_RESET = /^[0-9a-f]{128}$/;
+
+/// Signed proof emitted by a station when `stillfail lock reset` removes its pinned lock file for `(ws, genesis)`.
+export type LockResetReceipt = {
+  ws: string;
+  station: string;
+  genesis: string;
+  at: number;
+  sig: string;
+};
+
+/// Canonical Ed25519 signing payload for a station lock-reset receipt.
+export function lockResetMessage(ws: string, station: string, genesis: string, at: number): string {
+  return `stillfail-lock-reset-v1:${ws}:${station}:${genesis}:${at}`;
+}
+
+/// Validates the shape of a station lock-reset receipt (signature checked separately).
+export function parseLockResetReceipt(raw: unknown): LockResetReceipt | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.ws !== "string" || r.ws.length === 0 || r.ws.length > 128 || r.ws.includes(":")) return null;
+  if (typeof r.station !== "string" || !HEX64_RESET.test(r.station)) return null;
+  if (typeof r.genesis !== "string" || !HEX64_RESET.test(r.genesis)) return null;
+  if (typeof r.at !== "number" || !Number.isSafeInteger(r.at) || r.at < 0) return null;
+  if (typeof r.sig !== "string" || !HEX128_RESET.test(r.sig)) return null;
+  return { ws: r.ws, station: r.station, genesis: r.genesis, at: r.at, sig: r.sig };
+}

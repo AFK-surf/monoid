@@ -33,7 +33,7 @@ import type { Call } from "../core/calls.ts";
 import type { Owner } from "../core/routing.ts";
 import { CoreError } from "../error.ts";
 import { t } from "../i18n.ts";
-import { CARRY_BYTES, type Entry, type Head, Signer, WEB_DEVICE_SECS, entryHash, next, readHead, shortCode, signedBytes } from "../lock.ts";
+import { CARRY_BYTES, type Entry, type Head, type LockResetReceipt, Signer, WEB_DEVICE_SECS, entryHash, next, readHead, shortCode, signedBytes, verifyLockResetReceipt } from "../lock.ts";
 import * as format from "../format.ts";
 import * as prefs from "../prefs.ts";
 import type { Topic } from "../protocol.ts";
@@ -1131,7 +1131,8 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
           // alone, `mayHandOver`)
           const owns = handsOver(inner) && (entries ?? was?.entries ?? []).length > 0 && fold(entries ?? was!.entries).members.get(sub)?.role === "owner";
           const { bodies, lacking, logs } = yield* givenOf(inner, ws, id, { heads: serves.includes("heads"), bodies: serves.includes("bodies"), logs: serves.includes("logs"), always: moves || owns });
-          return { id, head: named, entries: shown, parts, known, seen: devices._tag === "Success" ? arr(get(devices.success, "devices")) : [], bodies, lacking, logs };
+          const reset = head === null ? get(r.success, "reset") : null;
+          return { id, head: named, entries: shown, parts, known, seen: devices._tag === "Success" ? arr(get(devices.success, "devices")) : [], bodies, lacking, logs, reset };
         }),
       ),
       () => OTHERS_MS,
@@ -1201,7 +1202,19 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     // here for good, as the chain's own were gone; or one of those gone keeping none taken for the lock's end. Its
     // chain's where the state is not said here)
     const wasForce = was?.head && movedRoot(was.entries) !== null ? inForceOf(inner, ws, was.entries) : null;
-    const named = !was?.head ? [] : wasForce !== null && wasForce.said !== "waiting" ? [...wasForce.f.stations.keys()] : [...fold(was.entries).stations.keys()];
+    const isMovedWas = was?.head != null && movedRoot(was.entries) !== null;
+    const named = !was?.head ? [] : wasForce !== null && wasForce.said !== "waiting" ? [...wasForce.f.stations.keys()] : isMovedWas ? [] : [...fold(was.entries).stations.keys()];
+    const resetByStation = new Map<string, LockResetReceipt>();
+    if (isMovedWas && was?.head != null && HEX64.test(was.head.genesis)) {
+      for (const a of served) {
+        if (a.head !== null) continue;
+        const verified = verifyLockResetReceipt(ws, a.id, was.head.genesis, a.reset);
+        if (verified !== null) resetByStation.set(a.id, verified);
+      }
+    }
+    const movedResets = isMovedWas && named.length > 0 && named.every((id) => resetByStation.has(id))
+      ? named.map((id) => resetByStation.get(id)!)
+      : null;
     const latestHeld = held(inner, ws);
     // If local lock state changed while station reads were in flight (cleared, advanced, or newly confirmed), never
     // apply stale all-empty station answers on top of it (neither resurrecting an ended root nor clobbering a new one).
@@ -1209,9 +1222,8 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
       (latestHeld?.head?.genesis ?? null) !== (was?.head?.genesis ?? null)
       || (latestHeld?.head?.hash ?? null) !== (was?.head?.hash ?? null)
       || (latestHeld?.head != null && latestHeld.cloudOnly !== true && was?.cloudOnly === true);
-    const isMovedWas = was?.head != null && movedRoot(was.entries) !== null;
     let preserveReset = false;
-    if (served.every((a) => a.head === null) && (was?.head == null || (!isMovedWas && named.length > 0 && named.every((id) => none.has(id))))) {
+    if (served.every((a) => a.head === null) && (was?.head == null || (named.length > 0 && named.every((id) => none.has(id)) && (!isMovedWas || movedResets !== null)))) {
       if (changedWhileReading) {
         return true;
       } else if (was?.head == null || was.cloudOnly === true) {
@@ -1221,8 +1233,8 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
       } else if (HEX64.test(was.head.genesis) && HEX64.test(was.head.hash)) {
         // Automatic cleanup requires proof sufficient to end the old root AND Cloud confirmation BEFORE clearing the
         // confirmed local root (so 409, 503, offline restarts, or unconfirmed stations never drop the verified local
-        // lock or degrade `safeNow` back to workspace view). Moved locks stay fail-closed until Wave 3 station reset
-        // receipts land.
+        // lock or degrade `safeNow` back to workspace view). For moved locks, every `named` station in `inForce.f.stations`
+        // must additionally present a cryptographically verified `LockResetReceipt` bound to `(ws, station, genesis)`.
         const seenPinned = pinnedHeld(inner, ws, was.head.genesis);
         const allNamedConfirmed = named.length > 0 && named.every((id) => seenPinned.has(id));
         if (allNamedConfirmed && !isUncertainOpen(inner, ws, was.head.genesis)) {
@@ -1232,8 +1244,9 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
             entries = [];
           } else if (get(view(inner, ws), "role") === "owner") {
             const delPath = `/v1/workspaces/${encodeURIComponent(ws)}/lock?genesis=${encodeURIComponent(was.head.genesis)}&head=${encodeURIComponent(was.head.hash)}`;
+            const delBody = isMovedWas ? { resets: movedResets } : null;
             const del = yield* Effect.timeoutOption(
-              Effect.result(inner.provider.request(sub, "DELETE", delPath, null, null)),
+              Effect.result(inner.provider.request(sub, "DELETE", delPath, delBody, null)),
               ASKED_MS,
             );
             if (del._tag === "Some" && del.value._tag === "Success") {
@@ -1268,7 +1281,11 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
           }
         }
       }
-    } else if (!off && !isMovedWas && named.some((id) => none.has(id)) && named.some((id) => !stations.includes(id))) {
+    } else if (
+      !off
+      && (isMovedWas ? named.some((id) => resetByStation.has(id)) : named.some((id) => none.has(id)))
+      && named.some((id) => !stations.includes(id))
+    ) {
       // One the held lock names keeps none, and not all it names were asked (it told so, or its link opened): they
       // are, now. Each of them reset on its own machine tells it alone, and no such read by itself is the lock's end.
       // (Only of a lock held and on: one turned off was read of every station already, readLockOf, and would wait on
@@ -5258,15 +5275,24 @@ export class Lock {
     );
   }
 
-  /// Probes every station named by an unmoved `cloudEntries` chain to verify it explicitly answers `head: null`
-  /// (accepting a different valid genesis only when `allowOtherGenesis` is set for seq-0 `open()` definite-refusal
-  /// cleanups). Moved workspace locks return `false` until Wave 3 station reset receipts land.
-  #allCloudNamedReset(cloudEntries: readonly Entry[], timeoutMs: number, allowOtherGenesis?: string): Effect.Effect<boolean> {
+  /// Probes every station named by `cloudEntries` (or `inForceOf(...).f.stations` for a moved lock) to verify it
+  /// explicitly answers `head: null` — and for a moved lock, also presents a cryptographically verified
+  /// `LockResetReceipt` bound to `(ws, station, genesis)`. Accepts a different valid genesis only on unmoved locks
+  /// when `allowOtherGenesis` is set for seq-0 `open()` definite-refusal cleanups.
+  #allCloudNamedReset(
+    cloudEntries: readonly Entry[],
+    timeoutMs: number,
+    allowOtherGenesis?: string,
+  ): Effect.Effect<{ resets?: LockResetReceipt[] } | null> {
     const self = this;
     const inner = this.#inner;
-    if (movedRoot(cloudEntries) !== null) return Effect.succeed(false);
-    const named = [...fold(cloudEntries).stations.keys()];
-    if (named.length === 0) return Effect.succeed(false);
+    const isMoved = movedRoot(cloudEntries) !== null;
+    if (isMoved && allowOtherGenesis !== undefined) return Effect.succeed(null);
+    const force = isMoved ? inForceOf(inner, self.ws, cloudEntries) : null;
+    if (isMoved && (force === null || force.said === "waiting")) return Effect.succeed(null);
+    const named = isMoved ? [...force!.f.stations.keys()] : [...fold(cloudEntries).stations.keys()];
+    if (named.length === 0) return Effect.succeed(null);
+    const genesis = entryHash(cloudEntries[0]!);
     const waitMs = Math.max(1, Math.min(OTHERS_MS, timeoutMs));
     return Effect.map(
       Effect.timeoutOption(
@@ -5275,18 +5301,28 @@ export class Lock {
           (id) =>
             Effect.map(
               Effect.result(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true })),
-              (r) => {
-                if (r._tag !== "Success") return false;
+              (r): { ok: true; receipt?: LockResetReceipt } | null => {
+                if (r._tag !== "Success") return null;
                 const c = classifyLockHead(r.success);
-                if (c.kind === "empty") return true;
-                return allowOtherGenesis !== undefined && c.kind === "head" && c.head.genesis !== allowOtherGenesis;
+                if (c.kind === "empty") {
+                  if (!isMoved) return { ok: true };
+                  const receipt = verifyLockResetReceipt(self.ws, id, genesis, get(r.success, "reset"));
+                  return receipt !== null ? { ok: true, receipt } : null;
+                }
+                return !isMoved && allowOtherGenesis !== undefined && c.kind === "head" && c.head.genesis !== allowOtherGenesis
+                  ? { ok: true }
+                  : null;
               },
             ),
           { concurrency: 4 },
         ),
         waitMs,
       ),
-      (o) => o._tag === "Some" && o.value.every((x) => x),
+      (o) => {
+        if (o._tag !== "Some" || !o.value.every((x) => x !== null)) return null;
+        if (!isMoved) return {};
+        return { resets: o.value.map((x) => x!.receipt!) };
+      },
     );
   }
 
@@ -5346,21 +5382,18 @@ export class Lock {
       };
       const blockingBefore = hasBlockingLocalRoot();
       if (blockingBefore !== null && blockingBefore.head !== null) {
-        if (movedRoot(blockingBefore.entries) !== null) {
-          return yield* Effect.fail(new CoreError("lock_exists", "workspace lock is still active", 409));
-        }
         const resetRec = canRetryResetDelete(inner, self.ws, blockingBefore.head);
         const remPre = yield* remaining();
-        if (
-          resetRec === null
-          || remPre <= 1_000
-          || !(yield* self.#allCloudNamedReset(blockingBefore.entries, remPre, resetRec.allowOther ? blockingBefore.head.genesis : undefined))
-        ) {
+        const resetProof = resetRec !== null && remPre > 1_000
+          ? yield* self.#allCloudNamedReset(blockingBefore.entries, remPre, resetRec.allowOther ? blockingBefore.head.genesis : undefined)
+          : null;
+        if (resetRec === null || resetProof === null) {
           return yield* Effect.fail(new CoreError("lock_exists", "workspace lock is still active", 409));
         }
         const delPath = `/lock?genesis=${encodeURIComponent(blockingBefore.head.genesis)}&head=${encodeURIComponent(resetRec.head)}`;
+        const delBody = resetProof.resets !== undefined ? { resets: resetProof.resets } : null;
         const del = yield* Effect.timeoutOption(
-          Effect.result(self.#cloud("DELETE", delPath)),
+          Effect.result(self.#cloud("DELETE", delPath, delBody)),
           Math.min(ASKED_MS, yield* remaining()),
         );
         if (del._tag === "None") return yield* Effect.fail(cloudSilent());
@@ -5414,19 +5447,19 @@ export class Lock {
       const cloudHead: Head = { seq: cloudEntries.length - 1, hash: entryHash(cloudEntries.at(-1)!), genesis: entryHash(cloudEntries[0]!) };
       if (adding[0]!.seq === 0) {
         // Retry a missed conditional `DELETE /lock?genesis=...&head=...` ONLY when THIS device recorded `resetGenesis`
-        // (verified unmoved station reset or own unconfirmed seq-0 `open()`), exact `(genesis, head)` still matches
-        // Cloud's current head, and every named station explicitly answers `head: null`. Never auto-delete or
-        // auto-adopt any other genesis or moved lock.
+        // (verified station reset or own unconfirmed seq-0 `open()`), exact `(genesis, head)` still matches Cloud's
+        // current head, and every named station explicitly answers `head: null` (with verified signed reset receipts
+        // for moved locks). Never auto-delete or auto-adopt any other genesis.
         const remReset = yield* remaining();
         const resetRec = canRetryResetDelete(inner, self.ws, cloudHead);
-        if (
-          resetRec !== null
-          && remReset > 1_000
-          && (yield* self.#allCloudNamedReset(cloudEntries, remReset, resetRec.allowOther ? cloudHead.genesis : undefined))
-        ) {
+        const resetProof = resetRec !== null && remReset > 1_000
+          ? yield* self.#allCloudNamedReset(cloudEntries, remReset, resetRec.allowOther ? cloudHead.genesis : undefined)
+          : null;
+        if (resetRec !== null && resetProof !== null) {
           const delPath = `/lock?genesis=${encodeURIComponent(cloudHead.genesis)}&head=${encodeURIComponent(resetRec.head)}`;
+          const delBody = resetProof.resets !== undefined ? { resets: resetProof.resets } : null;
           const del = yield* Effect.result(
-            Effect.timeoutOption(self.#cloud("DELETE", delPath), Math.min(ASKED_MS, yield* remaining())),
+            Effect.timeoutOption(self.#cloud("DELETE", delPath, delBody), Math.min(ASKED_MS, yield* remaining())),
           );
           if (del._tag === "Success" && del.success._tag === "Some") {
             clearResetGenesis(inner, self.ws);

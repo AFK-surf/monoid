@@ -169,6 +169,119 @@ pub fn turned_off_path(path : String) -> String {
   path + ".off"
 }
 
+/// Signed receipt emitted when `stillfail lock reset` moves a pinned lock aside, served on `GET /lock` while unpinned
+/// and deleted as soon as a lock is written again (1:1 with `station/src/cloud/state.ts`).
+pub fn reset_receipt_path(path : String) -> String {
+  path + ".reset-receipt"
+}
+
+pub struct LockResetReceipt {
+  pub ws : String
+  pub station : String
+  pub genesis : String
+  pub at : Int64
+  pub sig : String
+}
+
+pub fn lock_reset_message(ws : String, station : String, genesis : String, at : Int64) -> String {
+  "stillfail-lock-reset-v1:" + ws + ":" + station + ":" + genesis + ":" + at.to_string()
+}
+
+pub fn parse_lock_reset_receipt(text : String) -> Option[LockResetReceipt] {
+  let raw = match form::parse_json(text) {
+    Ok(j) => j
+    Err(_) => return None
+  }
+  let ws = match form::json_field(Some(raw), "ws") {
+    Some(form::Json::Str(s)) if s.length() > 0 && s.length() <= 128 && !station_common::str_contains(s, ":") => s
+    _ => return None
+  }
+  let station = match form::json_field(Some(raw), "station") {
+    Some(form::Json::Str(s)) if station_common::is_lower_hex_len(s, 64) => s
+    _ => return None
+  }
+  let genesis = match form::json_field(Some(raw), "genesis") {
+    Some(form::Json::Str(s)) if station_common::is_lower_hex_len(s, 64) => s
+    _ => return None
+  }
+  let at = match form::json_field(Some(raw), "at") {
+    Some(form::Json::Num(n)) if n >= 0.0 && n == n.floor() && n <= 9007199254740991.0 => n.to_int64()
+    _ => return None
+  }
+  let sig = match form::json_field(Some(raw), "sig") {
+    Some(form::Json::Str(s)) if station_common::is_lower_hex_len(s, 128) => s
+    _ => return None
+  }
+  Some(LockResetReceipt::{ ws: ws, station: station, genesis: genesis, at: at, sig: sig })
+}
+
+pub fn lock_reset_receipt_to_json(r : LockResetReceipt) -> form::Json {
+  form::Json::Obj([
+    ("ws", form::Json::Str(r.ws)),
+    ("station", form::Json::Str(r.station)),
+    ("genesis", form::Json::Str(r.genesis)),
+    ("at", form::Json::Num(r.at.to_double())),
+    ("sig", form::Json::Str(r.sig)),
+  ])
+}
+
+/// Best-effort signed station reset receipt written right BEFORE `lock_file` is renamed aside by `stillfail lock reset`.
+/// Never blocks reset if `lock_file` is corrupt or `<data>/mesh/secret.key` is absent.
+pub fn write_lock_reset_receipt_for(
+  data : String,
+  lock_file : String,
+  at : Int64,
+  fs : CloudFs,
+  key_fs : KeyFs,
+  sep : String = "/",
+) -> Unit {
+  let kp = key_path(data, sep=sep)
+  if !(fs.exists)(lock_file) {
+    return
+  }
+  // Only sign if `<data>/mesh/secret.key` already exists (never mint a fresh key during reset).
+  let seed = match (key_fs.read_bytes)(kp) {
+    Ok(Some(b)) if b.length() == 32 => b
+    _ => return
+  }
+  let key = match StationKey::from_seed(seed) {
+    Ok(k) => k
+    Err(_) => return
+  }
+  let raw_text = match (fs.read_text)(lock_file) {
+    Ok(Some(t)) => t
+    _ => return
+  }
+  let raw = match form::parse_json(raw_text) {
+    Ok(j) => j
+    Err(_) => return
+  }
+  let e0 = match form::json_field(Some(raw), "entries") {
+    Some(form::Json::Arr(arr)) if arr.length() > 0 => match station_rules_bridge::as_entry(arr[0]) {
+      Some(e) => e
+      None => return
+    }
+    _ => return
+  }
+  if entry_seq(e0) != 0L {
+    return
+  }
+  let ws = entry_ws(e0)
+  if ws.length() == 0 || ws.length() > 128 || station_common::str_contains(ws, ":") {
+    return
+  }
+  let genesis = hash_of_entry(e0)
+  if !station_common::is_lower_hex_len(genesis, 64) {
+    return
+  }
+  let sig = match key.sign(lock_reset_message(ws, key.id, genesis, at)) {
+    Ok(s) => s
+    Err(_) => return
+  }
+  let receipt = LockResetReceipt::{ ws: ws, station: key.id, genesis: genesis, at: at, sig: sig }
+  let _ = (fs.write_private_text)(reset_receipt_path(lock_file), form::json_stringify(lock_reset_receipt_to_json(receipt)))
+}
+
 pub fn rig_grants_path(data : String, sep : String = "/") -> String {
   nodepath::join(sep, [nodepath::join(sep, [data, "rig"]), "grants.json"])
 }
@@ -3116,6 +3229,7 @@ pub fn CloudStore::keep_lock(
     let lock_body = serialize_kept_lock(kept)
     match (self.fs.write_private_text)(path, lock_body) {
       Ok(_) => {
+        let _ = (self.fs.remove_file)(reset_receipt_path(path))
         if ws is None {
           self.last_lock_raw = Some(lock_body)
         }
@@ -3214,6 +3328,7 @@ pub fn CloudStore::succeed(self : CloudStore, ws : String, demote_old_home : Boo
     let pairs = [
       (lock_path(self.data, sep=self.sep), joined_lock_path(self.data, old_home, sep=self.sep)),
       (turned_off_path(lock_path(self.data, sep=self.sep)), turned_off_path(joined_lock_path(self.data, old_home, sep=self.sep))),
+      (reset_receipt_path(lock_path(self.data, sep=self.sep)), reset_receipt_path(joined_lock_path(self.data, old_home, sep=self.sep))),
       (pending_lock_path(self.data, sep=self.sep), joined_pending_path(self.data, old_home, sep=self.sep)),
     ]
     let mut i = 0
@@ -3230,6 +3345,7 @@ pub fn CloudStore::succeed(self : CloudStore, ws : String, demote_old_home : Boo
   let promote = [
     (joined_lock_path(self.data, ws, sep=self.sep), lock_path(self.data, sep=self.sep)),
     (turned_off_path(joined_lock_path(self.data, ws, sep=self.sep)), turned_off_path(lock_path(self.data, sep=self.sep))),
+    (reset_receipt_path(joined_lock_path(self.data, ws, sep=self.sep)), reset_receipt_path(lock_path(self.data, sep=self.sep))),
     (joined_pending_path(self.data, ws, sep=self.sep), pending_lock_path(self.data, sep=self.sep)),
   ]
   let mut j = 0
@@ -3255,10 +3371,62 @@ pub fn CloudStore::succeed(self : CloudStore, ws : String, demote_old_home : Boo
   Ok(true)
 }
 
-pub fn reset_lock(data : String, fs : CloudFs, now_secs : Int64, sep : String = "/") -> Bool {
+/// Signed station reset receipt for `ws`, returned ONLY when no lock is currently pinned there and the receipt
+/// matches `(ws, thisStationId)` (1:1 with `Cloud.lockReset` in `station/src/cloud/state.ts`).
+pub fn CloudStore::lock_reset(
+  self : CloudStore,
+  ws : Option[String] = None,
+  self_station_id : String = "",
+) -> Option[LockResetReceipt] {
+  if self.chain(ws=ws) is Some(_) {
+    return None
+  }
+  let home = self.is_home(ws)
+  let expected_ws = if home {
+    match self.state { Some(s) => s.workspace, None => "" }
+  } else {
+    match ws { Some(w) => w, None => "" }
+  }
+  let expected_station = if self_station_id.length() > 0 {
+    self_station_id
+  } else {
+    match self.state { Some(s) => s.station, None => "" }
+  }
+  if expected_ws.length() == 0 || expected_station.length() == 0 {
+    return None
+  }
+  let path = if home {
+    lock_path(self.data, sep=self.sep)
+  } else {
+    match ws {
+      Some(w) => joined_lock_path(self.data, w, sep=self.sep)
+      None => lock_path(self.data, sep=self.sep)
+    }
+  }
+  let raw_text = match (self.fs.read_text)(reset_receipt_path(path)) {
+    Ok(Some(t)) => t
+    _ => return None
+  }
+  match parse_lock_reset_receipt(raw_text) {
+    Some(r) if r.ws == expected_ws && r.station == expected_station => Some(r)
+    _ => None
+  }
+}
+
+pub fn reset_lock(
+  data : String,
+  fs : CloudFs,
+  now_secs : Int64,
+  sep : String = "/",
+  key_fs : Option[KeyFs] = None,
+) -> Bool {
   let p = lock_path(data, sep=sep)
   if !(fs.exists)(p) {
     return false
+  }
+  match key_fs {
+    Some(kf) => write_lock_reset_receipt_for(data, p, now_secs, fs, kf, sep=sep)
+    None => ()
   }
   match (fs.rename_file)(p, p + ".reset-" + now_secs.to_string()) {
     Ok(_) => true
@@ -3518,6 +3686,7 @@ pub fn apply_join_workspace_response(
       let move_pairs = [
         (lock_path(data, sep=sep), joined_lock_path(data, old_home, sep=sep)),
         (turned_off_path(lock_path(data, sep=sep)), turned_off_path(joined_lock_path(data, old_home, sep=sep))),
+        (reset_receipt_path(lock_path(data, sep=sep)), reset_receipt_path(joined_lock_path(data, old_home, sep=sep))),
         (pending_lock_path(data, sep=sep), joined_pending_path(data, old_home, sep=sep)),
       ]
       // Stage copies of old home lock files under `joined/<old_home>/` BEFORE mutating `cloud.json`

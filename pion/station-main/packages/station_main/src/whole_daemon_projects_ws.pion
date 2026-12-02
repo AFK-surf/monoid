@@ -314,6 +314,7 @@ pub fn finalize_promoted_home_locks_with_fs(
   }
   let _ = remove_if_exists(station_cloud::lock_path(data, sep=sep))?
   let _ = remove_if_exists(station_cloud::turned_off_path(station_cloud::lock_path(data, sep=sep)))?
+  let _ = remove_if_exists(station_cloud::reset_receipt_path(station_cloud::lock_path(data, sep=sep)))?
   let _ = remove_if_exists(station_cloud::pending_lock_path(data, sep=sep))?
   match lock_hash {
     Some(h) => {

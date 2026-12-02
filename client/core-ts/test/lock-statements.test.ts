@@ -17,7 +17,8 @@ import { type Entry as StationEntry, entryHash as stationHash } from "../../../s
 import { key, signed } from "../../../station/test/lock-world-sim.ts";
 import { Core } from "../src/core.ts";
 import { CoreError } from "../src/error.ts";
-import { type Entry, type Head, type Signer, entryHash, next } from "../src/lock.ts";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { type Entry, type Head, type LockResetReceipt, type Signer, entryHash, lockResetMessage, next } from "../src/lock.ts";
 import { bodyHash, wsTag } from "../src/lock-moved.ts";
 import { held, inForceOf, movedHere, movedWorks, read, roster, safeMode } from "../src/views/lock.ts";
 import { joinable } from "../src/views/memberships.ts";
@@ -693,18 +694,29 @@ test("the root's person's app begun anew, approved by another owner: the removal
 /// says: none (reset on its machine, `stillfail lock reset`) until a POST /lock brings it one, `other` another lock's
 /// head, `down` not reached. What was POSTed to it, by what it brought.
 function resetStation(w: { inner: any }, id: string) {
-  const s = { keeps: "none" as "none" | "other" | "rig", down: false, posts: [] as Entry[][] };
+  const s = { keeps: "none" as "none" | "other" | "rig", down: false, posts: [] as Entry[][], reset: null as LockResetReceipt | null };
   const through = w.inner.stations.requests.call.bind(w.inner.stations.requests);
   const other = { seq: 0, hash: "ee".repeat(32), genesis: "ee".repeat(32) };
   w.inner.stations.requests.call = ((addr: { toString(): string }, method: string, path: string, body: unknown, ...rest: unknown[]) => {
     if (addr.toString().endsWith(`/${id}`) && path.startsWith("/lock") && !path.startsWith("/lock/person") && s.keeps !== "rig") {
       if (s.down) return Effect.fail(new CoreError("station_offline", "not reached"));
       if (method === "POST" && path === "/lock") {
-        s.posts.push(((body as { entries?: Entry[] })?.entries ?? []) as Entry[]);
+        const es = ((body as { entries?: Entry[] })?.entries ?? []) as Entry[];
+        s.posts.push(es);
         s.keeps = "rig";
-        return Effect.succeed({ taken: 2, head: null });
+        s.reset = null;
+        const head = es.length > 0 ? { seq: es.length - 1, hash: entryHash(es.at(-1)!), genesis: entryHash(es[0]!) } : null;
+        return Effect.succeed({ taken: es.length, head });
       }
-      if (method === "GET" && (path === "/lock" || path.startsWith("/lock?"))) return Effect.succeed({ head: s.keeps === "other" ? other : null, entries: [], takes: ["person"], serves: ["person", "devices", "told", "forks", "bodies", "logs"] });
+      if (method === "GET" && (path === "/lock" || path.startsWith("/lock?"))) {
+        return Effect.succeed({
+          head: s.keeps === "other" ? other : null,
+          entries: [],
+          ...(s.keeps === "none" && s.reset !== null ? { reset: s.reset } : {}),
+          takes: ["person"],
+          serves: ["person", "devices", "told", "forks", "bodies", "logs"],
+        });
+      }
       if (method === "GET" && path === "/lock/logs") return Effect.succeed({ chains: [] });
       if (method === "GET" && path === "/lock/bodies") return Effect.succeed({ bodies: [], lacking: [] });
       if (method === "GET" && path === "/lock/devices") return Effect.succeed({ devices: [] });
@@ -804,4 +816,116 @@ test("moved lock kept on cloud while stations report empty: open() refuses lock_
   assert.equal((on.error as { code?: string } | undefined)?.code, "lock_root_only");
   assert.deepEqual(told, [], `confirmed local moved lock blocks open() without touching Cloud: ${told}`);
   assert.equal(o.r.cloud.chains.get("ws")?.length, staleChain.length, "cloud moved chain preserved");
+});
+
+test("moved workspace with verified Ed25519 station reset receipts clears local + cloud lock and allows reopen (forged/partial stay fail-closed; 503 retries on open)", async () => {
+  const s1Seed = seedOf(8101);
+  const s2Seed = seedOf(8102);
+  const s1Id = hex(ed25519.getPublicKey(s1Seed));
+  const s2Id = hex(ed25519.getPublicKey(s2Seed));
+  const signReceipt = (seed: Uint8Array, stId: string, ws: string, gen: string, at = T + 100): LockResetReceipt => ({
+    ws,
+    station: stId,
+    genesis: gen,
+    at,
+    sig: hex(ed25519.sign(utf8(lockResetMessage(ws, stId, gen, at)), seed)),
+  });
+
+  const w = await setUp();
+  const movedGenesis = held(w.inner, "ws")?.head?.genesis;
+  const beforeHead = held(w.inner, "ws")?.head?.hash;
+  assert.ok(movedGenesis && beforeHead);
+
+  // Add real Ed25519 stations s1Id and s2Id to the moved workspace, then remove legacy dummy station A so in-force stations are [s1Id, s2Id].
+  w.inner.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({
+    ...v,
+    stations: [
+      { id: A, name: "studio", online: true, last_seen: null },
+      { id: s1Id, name: "real-1", online: true, last_seen: null },
+      { id: s2Id, name: "real-2", online: true, last_seen: null },
+    ],
+  }));
+  const st1 = resetStation(w, s1Id);
+  const st2 = resetStation(w, s2Id);
+  const chainNow = [...(w.r.cloud.chains.get("ws") ?? [])];
+  // Pin s1Id and s2Id on the moved workspace via joinStation, then remove A from in-force state and retire A from workspace view.
+  assert.equal((await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.joinStation", { workspace: "ws", station: s1Id }), catch: (e) => e as CoreError }))).error, undefined);
+  assert.equal((await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.joinStation", { workspace: "ws", station: s2Id }), catch: (e) => e as CoreError }))).error, undefined);
+  assert.equal((await w.run(roster(w.inner, "s1", "ws", { station: A }))).error, undefined);
+  w.inner.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({
+    ...v,
+    members: [{ sub: "s1", email: "a@x.com", role: "owner" }],
+    stations: [
+      { id: s1Id, name: "real-1", online: true, last_seen: null },
+      { id: s2Id, name: "real-2", online: true, last_seen: null },
+    ],
+  }));
+  assert.deepEqual([...inForceOf(w.inner, "ws").f.stations.keys()], [s1Id, s2Id]);
+
+  // Simulate s1Id and s2Id confirming the moved lock first (so pinnedHeld records both).
+  const throughPinned = w.inner.stations.requests.call.bind(w.inner.stations.requests);
+  w.inner.stations.requests.call = ((addr, method, path, body, ...rest) => {
+    if ((addr.toString().endsWith(`/${s1Id}`) || addr.toString().endsWith(`/${s2Id}`)) && method === "GET" && (path === "/lock" || path.startsWith("/lock?"))) {
+      const st = addr.toString().endsWith(`/${s1Id}`) ? st1 : st2;
+      if (st.keeps === "rig") {
+        const active = st.posts.at(-1) ?? chainNow;
+        return Effect.succeed({
+          head: { seq: active.length - 1, hash: entryHash(active.at(-1)!), genesis: entryHash(active[0]!) },
+          entries: active,
+          takes: ["person"],
+          serves: ["person", "devices", "told", "forks", "bodies", "logs"],
+        });
+      }
+    }
+    return throughPinned(addr, method, path, body, ...rest);
+  }) as typeof w.inner.stations.requests.call;
+  await w.run(read(w.inner, "ws"));
+  assert.equal(held(w.inner, "ws")?.head?.hash, beforeHead);
+
+  // 1. Both stations reset: forged receipt on s2Id -> stays fail-closed!
+  st1.keeps = "none";
+  st1.reset = signReceipt(s1Seed, s1Id, "ws", movedGenesis);
+  st2.keeps = "none";
+  st2.reset = { ...signReceipt(s2Seed, s2Id, "ws", movedGenesis), sig: "00".repeat(64) };
+  await w.run(read(w.inner, "ws"));
+  assert.equal(held(w.inner, "ws")?.head?.hash, beforeHead, "forged receipt stays fail-closed");
+  assert.equal(w.r.cloud.chains.get("ws")?.length, 2, "cloud preserved on forged receipt");
+
+  // 2. Partial receipts (s1Id valid, s2Id missing receipt) -> stays fail-closed!
+  st2.reset = null;
+  await w.run(read(w.inner, "ws"));
+  assert.equal(held(w.inner, "ws")?.head?.hash, beforeHead, "missing second receipt stays fail-closed");
+  assert.equal(w.r.cloud.chains.get("ws")?.length, 2, "cloud preserved on partial receipt");
+
+  // 3. Valid receipts from BOTH s1Id and s2Id while Cloud returns 503 -> preserves local lock & records resetGenesis.
+  st2.reset = signReceipt(s2Seed, s2Id, "ws", movedGenesis);
+  let failDelete = true;
+  const deleteBodies: unknown[] = [];
+  const grantKeys = grant().keys;
+  stationReplies(w.r.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return grantKeys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      deleteBodies.push(req.body ? JSON.parse(new TextDecoder().decode(req.body)) : null);
+      if (failDelete) return new Status(503, { error: "unavailable" });
+    }
+    return w.r.cloud.reply(req);
+  });
+  await w.run(read(w.inner, "ws"));
+  assert.equal(held(w.inner, "ws")?.head?.hash, beforeHead, "transient 503 preserves confirmed local moved lock");
+  assert.equal(w.r.cloud.chains.get("ws")?.length, 2, "cloud still has moved chain during 503");
+  assert.equal(deleteBodies.length, 1);
+  assert.equal((deleteBodies[0] as { resets?: unknown[] })?.resets?.length, 2, "DELETE sent both signed receipts");
+
+  // 4. Cloud recovers -> read() completes conditional DELETE with { resets }, drops moved lock, and lock.open reopens cleanly!
+  failDelete = false;
+  await w.run(read(w.inner, "ws"));
+  assert.equal(held(w.inner, "ws")?.head, null, "verified receipts + Cloud DELETE clear local moved lock");
+  assert.equal(w.r.cloud.chains.has("ws"), false, "cloud moved chain cleared after verified receipts");
+
+  const reopened = await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.open", { workspace: "ws" }), catch: (e) => e as CoreError }));
+  assert.equal(reopened.error, undefined, `reopen after verified moved reset succeeds: ${reopened.error?.message}`);
+  const newChain = w.r.cloud.chains.get("ws");
+  assert.ok(newChain && newChain.length >= 1 && newChain[0]!.kind === "genesis" && entryHash(newChain[0]!) !== movedGenesis, "new genesis committed on Cloud");
+  assert.equal(held(w.inner, "ws")?.head?.genesis, entryHash(newChain[0]!), "core pinned new genesis after reopen");
+  assert.equal(entryHash(st1.posts.at(-1)![0]!), entryHash(newChain[0]!), "station received new genesis");
 });

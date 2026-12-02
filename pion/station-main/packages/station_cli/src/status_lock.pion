@@ -66,6 +66,7 @@ pub fn reset_joined_lock_checked(
   let had_lock = (ports.cloud_fs.exists)(lp)
   let had_pending = (ports.cloud_fs.exists)(pp)
   if had_lock {
+    station_cloud::write_lock_reset_receipt_for(data, lp, now_secs, ports.cloud_fs, ports.key_fs, sep=ports.sep)
     match (ports.cloud_fs.rename_file)(lp, lp + ".reset-" + now_secs.to_string()) {
       Ok(_) => ()
       Err(e) => return Err("failed to reset joined lock " + lp + ": " + e)
@@ -105,6 +106,7 @@ fn reset_home_lock_checked(
   let lp = station_cloud::lock_path(data, sep=ports.sep)
   let had_lock = (ports.cloud_fs.exists)(lp)
   if had_lock {
+    station_cloud::write_lock_reset_receipt_for(data, lp, now_secs, ports.cloud_fs, ports.key_fs, sep=ports.sep)
     match (ports.cloud_fs.rename_file)(lp, lp + ".reset-" + now_secs.to_string()) {
       Ok(_) => ()
       Err(e) => return Err("failed to reset lock " + lp + ": " + e)
