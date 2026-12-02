@@ -858,7 +858,9 @@ export async function chatRead(hub: Hub, key: string, args: Args, seen: Attachme
   const text = await threadHistory(hub, key, thread, connect, address, args, seen);
   const agents = hub.store.threadSessions(thread.id).map((m) => m.session);
   const link = agents[0] ? hub.link(agents[0]) : undefined;
-  return `Conversation ${address}${link ? ` (${link})` : ""}; its agents: ${agents.length === 0 ? "none" : agents.join(", ")}.\n${text}${note}`;
+  // (to another workspace by how many: an agent's key may name where it began, a chat not shared with it)
+  const who = agents.length === 0 ? "none" : what.type === "session" && ws !== null && !hub.inWorkspace(what.key, ws) ? String(agents.length) : agents.join(", ");
+  return `Conversation ${address}${link ? ` (${link})` : ""}; its agents: ${who}.\n${text}${note}`;
 }
 
 /// session_history: what a session's agent did (its execution history, as the pages show it), from its transcript; of

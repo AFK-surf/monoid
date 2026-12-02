@@ -15,7 +15,7 @@ import { memory } from "./reference/memory.ts";
 import { workspaceAgentHome } from "../src/sessions/agent-home.ts";
 import { profilesFor } from "../src/sessions/config.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
-import { newSession } from "../src/sessions/lifecycle.ts";
+import { ensureConversationChat, newSession } from "../src/sessions/lifecycle.ts";
 import { linkSkills, openOptions } from "../src/sessions/actor.ts";
 import { fromPeer } from "../src/sessions/messages.ts";
 import { fileForPeer } from "../src/sessions/peer-files.ts";
@@ -177,6 +177,26 @@ test("a conversation whose first agent has a chat of its own is not shared by it
   assert.ok(read.startsWith(`Conversation ${other.channel}/${other.threadTs}`) && !read.includes("C9"), read);
   // A thread address of it is refused: W1 is given the link of the chat shared, nothing else.
   assert.match(await rig.refused(one, "chat_read", { chat: "C9/1700.000100" }), /no conversation/);
+}));
+
+test("a share keeps the chat it was given: a later chat of its agent, or where it was last, takes nothing of it", () => withTwo(async (t) => {
+  const { rig, one, two } = t;
+  // W1's Slack thread, by its agent `one`, shared with W2 to write in.
+  const first = rig.store.homeChat(one) ?? rig.store.sessionThreads(one)[0]!.thread;
+  assert.equal(rig.store.shareThread(one)?.id, first.id);
+  rig.store.setChatShare(one, [{ workspace: W2, name: "Two" }], true, "a@x");
+  // Later `one` takes part in another conversation (its latest) and gets a page of its own: neither is the share's.
+  const later = rig.store.openThread("slack", "C1", "1900.000100", null, "a@x");
+  assert.ok(rig.store.joinThread(later.id, one, "cl"));
+  const page = ensureConversationChat(rig.hub, one, "a@x", null);
+  assert.ok(page.id > first.id && later.id > first.id);
+  assert.equal(rig.store.shareThread(one)?.id, first.id);
+  assert.deepEqual(rig.store.shareCandidates(one).map((c) => c.id).sort(), [first.id, later.id, page.id].sort());
+  // A W2 session writing by the share writes in the chat shared, not where `one` was last.
+  const sent = await rig.call(two, "session_send", { to: rig.hub.link(one)!, text: "for the shared chat" });
+  assert.ok(sent.startsWith("Sent to") && sent.includes(`${first.channel}/${first.threadTs}`) && !sent.includes("1900.000100"), sent);
+  assert.ok(rig.letters(first.id).at(-1)!.text.endsWith("for the shared chat"));
+  assert.equal(rig.letters(later.id).length, 0);
 }));
 
 test("station_list lists a station safe mode leaves out, saying why it cannot be called; naming it is refused the same", () => withTwo(async (t) => {

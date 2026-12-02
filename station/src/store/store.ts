@@ -2355,18 +2355,24 @@ export class Store {
     return next;
   }
 
-  /// The one chat a share by key `session` gives (chat_shares): its session's own chat on the pages, else the earliest
-  /// conversation of no session's own whose first agent it is (the key xshare/index.ts names it by); null where no chat
-  /// goes by that key. Reads every conversation of the session, as shares may (sessionThreads).
-  shareThread(session: string): ThreadRow | null {
+  /// The chats that go by key `session` where a chat is shared (chat_shares): the session's own chat on the pages and
+  /// the conversations of no session's own whose first agent it is, earliest first. Reads every conversation of the
+  /// session, as shares may.
+  shareCandidates(session: string): ThreadRow[] {
     const keyOf = (t: ThreadRow) => t.home ?? this.threadSessions(t.id)[0]?.session ?? "";
     const home = this.homeChat(session);
-    if (home !== null) return keyOf(home) === session ? home : null;
-    let first: ThreadRow | null = null;
+    const out = home !== null && keyOf(home) === session ? [home] : [];
     for (const { thread } of this.sessionThreads(session)) {
-      if (thread.home === null && keyOf(thread) === session && (first === null || thread.id < first.id)) first = thread;
+      if (thread.home === null && keyOf(thread) === session && !out.some((t) => t.id === thread.id)) out.push(thread);
     }
-    return first;
+    return out.sort((a, b) => a.id - b.id);
+  }
+
+  /// The one chat a share by key `session` gives: the earliest that goes by it (shareCandidates), so a chat made for
+  /// the session later (a page opened for a Slack thread's agent) never takes a share over from the one it was given
+  /// for. null where no chat goes by that key.
+  shareThread(session: string): ThreadRow | null {
+    return this.shareCandidates(session)[0] ?? null;
   }
 
   /// Shares a chat with other workspaces (`to`), or (none) no longer, each from now; its chat's views change.
@@ -6049,10 +6055,11 @@ export class Store {
   /// Whether a file at `path` is attached to an entry or a letter of thread `thread`: what one of another workspace a
   /// share gives that chat may fetch of it (sessions/peer-files.ts).
   threadHasAttachment(thread: number, path: string): boolean {
-    const quoted = JSON.stringify(path);
+    // (its `path` field exactly: never a name or another field that reads the same)
+    const field = `"path":${JSON.stringify(path)}`;
     return this.#one(
       "SELECT 1 AS x FROM entries WHERE thread = ?1 AND instr(attachments, ?2) > 0 UNION ALL SELECT 1 FROM letters WHERE thread = ?1 AND instr(attachments, ?2) > 0 LIMIT 1",
-      thread, quoted,
+      thread, field,
     ) !== undefined;
   }
 
