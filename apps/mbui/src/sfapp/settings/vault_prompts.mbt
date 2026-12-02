@@ -22,7 +22,9 @@ let key_asks_closed : Array[String] = []
 
 ///|
 fn key_ask_of(r : Json) -> String {
-  text(Some(r), "workspace") + " " + text(Some(r), "vault") + " " + text(Some(r), "device") + " " + key_ask_at(Some(r)).to_string()
+  let sub = text(Some(r), "sub")
+  let base = text(Some(r), "workspace") + " " + text(Some(r), "vault") + " " + text(Some(r), "device") + " " + key_ask_at(Some(r)).to_string()
+  if sub == "" { base } else { base + " " + sub }
 }
 
 ///|
@@ -68,14 +70,23 @@ fn key_ask_sheet(core : Core, r : Json) -> Unit {
   let ws = text(rv, "workspace")
   let vault = text(rv, "vault")
   let device = text(rv, "device")
+  let sub = text(rv, "sub")
+  let box = text(rv, "box")
   let ask = key_ask_of(r)
   // (put up once: closed by hand or by the core's drop alike, not again)
   key_asks_closed.push(ask)
-  let on = [("workspace", ws), ("vault", vault), ("device", device)]
+  let on : Array[(String, String)] = [("workspace", ws), ("vault", vault), ("device", device)]
+  if sub != "" { on.push(("sub", sub)) }
+  if box != "" { on.push(("box", box)) }
+  let hide_fields : Array[(String, Json)] = [("workspace", str(ws)), ("vault", str(vault)), ("device", str(device)), ("at", Json::number(key_ask_at(rv)))]
+  if sub != "" { hide_fields.push(("sub", str(sub))) }
+  let give_fields : Array[(String, Json)] = [("workspace", str(ws)), ("vault", str(vault)), ("device", str(device))]
+  if sub != "" { give_fields.push(("sub", str(sub))) }
+  if box != "" { give_fields.push(("box", str(box))) }
   let hide = fn() {
     (core.call)(
       "vault.hidePrompt",
-      obj([("workspace", str(ws)), ("vault", str(vault)), ("device", str(device)), ("at", Json::number(key_ask_at(rv)))]),
+      obj(hide_fields),
       answer_unread,
     )
   }
@@ -96,7 +107,7 @@ fn key_ask_sheet(core : Core, r : Json) -> Unit {
       v,
       fn() { tr("web-pages.vault.promptGive") },
       fn() {
-        act(core, tr("web-pages.vault.addDeviceWhat"), "vault.addDevice", obj([("workspace", str(ws)), ("vault", str(vault)), ("device", str(device))]), done=tr("web-pages.vault.addedDevice"))
+        act(core, tr("web-pages.vault.addDeviceWhat"), "vault.addDevice", obj(give_fields), done=tr("web-pages.vault.addedDevice"))
       },
       tone=Primary,
       busy=giving,

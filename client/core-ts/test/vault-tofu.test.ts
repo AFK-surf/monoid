@@ -6261,7 +6261,7 @@ test("TOFU R16 invariants: old-client rekey epoch mismatch detected & healed, la
     assert.ok(p1CertCaptured !== null);
     const p1At = (p1CertCaptured as BoxCert).at;
     // Snapshot the ACTUAL persisted host storage written by `nextBoxCertAt` right before P1 was sent (no manual seeding!).
-    const boxAtKey5 = `vault-box-at-${hex(new TextEncoder().encode("ws"))}-${hex(new TextEncoder().encode(mesh5.deviceId()))}`;
+    const boxAtKey5 = `vault-box-at-${hex(new TextEncoder().encode("ws"))}-${hex(new TextEncoder().encode(mesh5.deviceId()))}-${hex(new TextEncoder().encode("s1"))}`;
     const p1StorageSnap = new Map(Array.from(dev5.host.storage.entries(), ([k, v]) => [k, v.slice()]));
     const p1SecureSnap = new Map(Array.from(dev5.host.secure.entries(), ([k, v]) => [k, { ...v, value: v.value.slice() }]));
     assert.equal(

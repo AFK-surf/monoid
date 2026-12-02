@@ -181,7 +181,7 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
       }
       let r = from_row(row, "body")?
       let (item, members) = locked_item(tx, ws, v, field(r, "item"))?
-      if !lock.members.contains(viewer) || !members.contains(viewer) || !signer_allowed(lock, members, g, station_vault::TAG_GRANT) {
+      if !lock.members.contains(viewer) || !members.contains(viewer) || !signer_allowed(lock, members, g, station_vault::TAG_GRANT, viewer=Some(viewer)) {
         return Err(Refused(403, "a vault member must sign this grant"))
       }
       let checked = verify_grant(g, r, box, item, now)?
@@ -191,7 +191,7 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
       }
     }, storage)?
     let sign_key = field(base_codec::json_get(g,"sig").unwrap_or(base_codec::json_null()),"key")
-    let (signer,device) = match member_signer_of(lock,members,sign_key) { Some(pair) => pair; None => return Err(Refused(403,"signer no longer available")) }
+    let (signer,device) = match member_signer_of(lock,members,sign_key,viewer=Some(viewer)) { Some(pair) => pair; None => return Err(Refused(403,"signer no longer available")) }
     let lease = Lease::{signer:signer,device:device,sign_key:sign_key,
       vault: v, item: field(g, "item"), scope_name: field(g, "scope"), session: grant.session, mode: field(g, "mode"), hosts: grant.hosts.to_imm(), filename: grant.secret.fields.get("filename").unwrap_or(""), username: grant.secret.fields.get("username").unwrap_or(""), secret: grant.secret.value().unwrap_or(""), once: field(g, "scope") == "once", idle_sec: grant.idle_sec
     }

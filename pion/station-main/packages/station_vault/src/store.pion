@@ -1340,11 +1340,24 @@ pub fn VaultStore::put_box(self : VaultStore, cert : form::Json) -> Result[Unit,
   }
 }
 
-pub fn VaultStore::put_box_if(self : VaultStore, cert : form::Json, previous : Option[String]) -> Result[Bool, String] {
+pub fn VaultStore::put_box_if(
+  self : VaultStore,
+  cert : form::Json,
+  previous : Option[String],
+  active_signers : Option[Array[String]] = None,
+) -> Result[Bool, String] {
   let ws = json_str_f(cert, "ws")
   let device = json_str_f(cert, "device")
   let signer = sig_key_of(cert)
   let body = form_to_json_string(cert)
+  let active_json : Option[String] = match active_signers {
+    Some(sks) => {
+      let arr : Array[base_codec::Json] = []
+      for i in 0..<sks.length() { arr.push(base_codec::json_str(sks[i])) }
+      Some(base_codec::json_stringify(base_codec::json_arr(arr)))
+    }
+    None => None
+  }
   self.ver = self.ver + 1L
   let db = self.db
   let mut saved = false
@@ -1373,10 +1386,17 @@ pub fn VaultStore::put_box_if(self : VaultStore, cert : form::Json, previous : O
       Ok(_) => ()
       Err(e) => return Err(e)
     }
-    match (txdb.run)(
-      "INSERT INTO vault_boxes (ws, device, body) VALUES (?, ?, ?) ON CONFLICT (ws, device) DO UPDATE SET body = excluded.body WHERE NOT json_valid(vault_boxes.body) OR COALESCE(json_extract(vault_boxes.body, '$.sig.key'), '') = ?",
-      [base_codec::json_str(ws), base_codec::json_str(device), base_codec::json_str(body), base_codec::json_str(signer)],
-    ) {
+    let legacy_res = match active_json {
+      Some(aj) => (txdb.run)(
+        "INSERT INTO vault_boxes (ws, device, body) VALUES (?, ?, ?) ON CONFLICT (ws, device) DO UPDATE SET body = excluded.body WHERE NOT json_valid(vault_boxes.body) OR COALESCE(json_extract(vault_boxes.body, '$.sig.key'), '') = ? OR COALESCE(json_extract(vault_boxes.body, '$.sig.key'), '') NOT IN (SELECT value FROM json_each(?))",
+        [base_codec::json_str(ws), base_codec::json_str(device), base_codec::json_str(body), base_codec::json_str(signer), base_codec::json_str(aj)],
+      )
+      None => (txdb.run)(
+        "INSERT INTO vault_boxes (ws, device, body) VALUES (?, ?, ?) ON CONFLICT (ws, device) DO UPDATE SET body = excluded.body WHERE NOT json_valid(vault_boxes.body) OR COALESCE(json_extract(vault_boxes.body, '$.sig.key'), '') = ?",
+        [base_codec::json_str(ws), base_codec::json_str(device), base_codec::json_str(body), base_codec::json_str(signer)],
+      )
+    }
+    match legacy_res {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
@@ -1524,6 +1544,7 @@ pub fn VaultStore::put_ask_if(
   ask : form::Json,
   vault_body : String,
   previous : Option[String],
+  active_signers : Option[Array[String]] = None,
 ) -> Result[Bool, String] {
   let ws = json_str_f(ask, "ws")
   let vault = json_str_f(ask, "vault")
@@ -1532,6 +1553,14 @@ pub fn VaultStore::put_ask_if(
   let box_k = json_str_f(ask, "box")
   let at = json_i64_f(ask, "at")
   let body = form_to_json_string(ask)
+  let active_json : Option[String] = match active_signers {
+    Some(sks) => {
+      let arr : Array[base_codec::Json] = []
+      for i in 0..<sks.length() { arr.push(base_codec::json_str(sks[i])) }
+      Some(base_codec::json_stringify(base_codec::json_arr(arr)))
+    }
+    None => None
+  }
   let db = self.db
   let mut saved = false
   let mut parse_err : Option[String] = None
@@ -1570,10 +1599,17 @@ pub fn VaultStore::put_ask_if(
       Ok(_) => ()
       Err(e) => return Err(e)
     }
-    match (txdb.run)(
-      "INSERT INTO vault_asks (ws, vault, device, box, at, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (ws, vault, device) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body WHERE NOT json_valid(vault_asks.body) OR COALESCE(json_extract(vault_asks.body, '$.sig.key'), '') = ?",
-      [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device), base_codec::json_str(box_k), base_codec::json_int64(at), base_codec::json_str(body), base_codec::json_str(signer)],
-    ) {
+    let legacy_res = match active_json {
+      Some(aj) => (txdb.run)(
+        "INSERT INTO vault_asks (ws, vault, device, box, at, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (ws, vault, device) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body WHERE NOT json_valid(vault_asks.body) OR COALESCE(json_extract(vault_asks.body, '$.sig.key'), '') = ? OR COALESCE(json_extract(vault_asks.body, '$.sig.key'), '') NOT IN (SELECT value FROM json_each(?))",
+        [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device), base_codec::json_str(box_k), base_codec::json_int64(at), base_codec::json_str(body), base_codec::json_str(signer), base_codec::json_str(aj)],
+      )
+      None => (txdb.run)(
+        "INSERT INTO vault_asks (ws, vault, device, box, at, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (ws, vault, device) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body WHERE NOT json_valid(vault_asks.body) OR COALESCE(json_extract(vault_asks.body, '$.sig.key'), '') = ?",
+        [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device), base_codec::json_str(box_k), base_codec::json_int64(at), base_codec::json_str(body), base_codec::json_str(signer)],
+      )
+    }
+    match legacy_res {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
@@ -1706,12 +1742,21 @@ pub fn VaultStore::asks_for_vaults(
               Err(e) => return Err(e.message)
             }
           }
-          let l_rows = match (db.all)(
-            "SELECT at, device, body FROM vault_asks WHERE ws = ? AND vault = ? AND device IN (SELECT value FROM json_each(?))",
-            [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(chunks[ch_i])],
-          ) {
-            Ok(rs) => rs
-            Err(e) => return Err(e.message)
+          let l_rows = match signers_json {
+            Some(sj) => match (db.all)(
+              "SELECT at, device, body FROM vault_asks WHERE ws = ? AND vault = ? AND device IN (SELECT value FROM json_each(?)) AND json_valid(body) AND COALESCE(json_extract(body, '$.sig.key'), '') IN (SELECT value FROM json_each(?))",
+              [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(chunks[ch_i]), base_codec::json_str(sj)],
+            ) {
+              Ok(rs) => rs
+              Err(e) => return Err(e.message)
+            }
+            None => match (db.all)(
+              "SELECT at, device, body FROM vault_asks WHERE ws = ? AND vault = ? AND device IN (SELECT value FROM json_each(?))",
+              [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(chunks[ch_i])],
+            ) {
+              Ok(rs) => rs
+              Err(e) => return Err(e.message)
+            }
           }
           let r1 = pv_scan - vault_scanned
           let r2 = m_scan - total_scanned

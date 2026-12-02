@@ -3850,7 +3850,7 @@ export function vaultsView(inner: Inner, ws: string): J {
   if (lock instanceof CoreError) return { ...base, ...statusWords([], []) };
   const self = me(lock, signerShown(inner));
   const vouched = certs(inner, ws, lock);
-  const mine = self ? vouched.find((c) => c.device === self.device) : undefined;
+  const mine = self ? vouched.find((c) => c.device === self.device && c.sub === self.sub) : undefined;
   const myDeviceId = self?.device ?? baseDeviceId;
   const thisDeviceCode = myDeviceId ? deviceVerifyCode(myDeviceId) : "";
   const deviceRow = (device: string, devSub: string, at: number) => {
@@ -3862,7 +3862,7 @@ export function vaultsView(inner: Inner, ws: string): J {
       deviceCode: deviceVerifyCode(device),
       ownerName: info.ownerName,
       ...(info.ownerEmail ? { ownerEmail: info.ownerEmail } : {}),
-      current: self !== null && device === self.device,
+      current: self !== null && device === self.device && devSub === self.sub,
       at,
       atText: str(stamp(at * 1000, clock).ago) ?? "",
     };
@@ -3903,8 +3903,8 @@ export function vaultsView(inner: Inner, ws: string): J {
         .sort((a, b) => Number(b.current) - Number(a.current) || b.at - a.at || (a.device < b.device ? -1 : a.device > b.device ? 1 : 0));
       const pendingVouched = vouched.filter((c) => v.members.includes(c.sub) && keyed.get(c.device) !== c.box);
       const pendingDevices = pendingVouched
-        .map((c) => deviceRow(c.device, c.sub, c.at))
-        .sort((a, b) => b.at - a.at || (a.device < b.device ? -1 : a.device > b.device ? 1 : 0));
+        .map((c) => ({ ...deviceRow(c.device, c.sub, c.at), sub: c.sub, box: c.box }))
+        .sort((a, b) => b.at - a.at || (a.device < b.device ? -1 : a.device > b.device ? 1 : a.sub < b.sub ? -1 : a.sub > b.sub ? 1 : a.box < b.box ? -1 : a.box > b.box ? 1 : 0));
       const keyedMemberSubs = new Set<string>();
       for (const k of v.keys) {
         const devSub = keySubOf(k.cert);
@@ -4770,6 +4770,10 @@ export class Vaults {
             const keys = [...keptKeys.filter((k) => k.cert.device !== cleanCert.device), { cert: cleanCert, wrapped }];
             const { sig: _, ...rest } = v;
             const next = sign({ ...rest, seq: v.seq + 1, keys, at: nowS(inner) }, TAG.vault, signer);
+            // Enforce the exact rules transition check stations apply before persisting locally or sending to the peer
+            // (e.g. if another member already holds `cleanCert.device` with a different box key, same-epoch replacement
+            // is rejected by `vault_ok` so handover must skip this vault rather than diverge from stations).
+            if (rules.vault_ok_js(lock, v, next, true, rulesCrypto) !== null) return null;
             const fit = fitsWith(inner, self.ws, lock);
             change(inner, self.ws, (h) => take(h, next, fit));
             spreadAll(inner, self.ws);
@@ -6541,13 +6545,13 @@ export class Vaults {
       const published = yield* answersOf(inner, stations.map((s) => self.#station(s.id, "PUT", "/vault/boxes", cert).pipe(
         Effect.flatMap((res) => {
           const ret = get(res, "box");
-          if (isObject(ret)) {
-            const retKey = isObject(ret.sig) && typeof ret.sig.key === "string" ? ret.sig.key : "";
-            const retAt = typeof ret.at === "number" ? ret.at : -1;
-            const sameSigner = ret.ws === cert.ws && ret.device === cert.device && retKey === cert.sig.key;
-            const coversOurs = sameSigner && (retAt > cert.at || (retAt === cert.at && ret.box === cert.box));
-            if (!coversOurs) return Effect.fail(new CoreError("vault_box_unconfirmed", "station kept a different certificate"));
-          }
+          if (!isObject(ret)) return Effect.fail(new CoreError("vault_box_unconfirmed", "station omitted box certificate receipt"));
+          const retKey = isObject(ret.sig) && typeof ret.sig.key === "string" ? ret.sig.key : "";
+          const retAt = typeof ret.at === "number" ? ret.at : -1;
+          const sameSigner = ret.ws === cert.ws && ret.device === cert.device && retKey === cert.sig.key;
+          const sameRecovery = (typeof ret.recovery === "string" ? ret.recovery : "") === (typeof cert.recovery === "string" ? cert.recovery : "");
+          const confirmed = sameSigner && retAt >= cert.at && ret.box === cert.box && sameRecovery;
+          if (!confirmed) return Effect.fail(new CoreError("vault_box_unconfirmed", "station kept a different certificate"));
           kept(inner, self.ws, s.id);
           return Effect.succeed(s.id);
         }),
@@ -6569,15 +6573,13 @@ export class Vaults {
       const published = yield* answersOf(inner, stations.map((s) => self.#station(s.id, "PUT", "/vault/asks", record).pipe(
         Effect.flatMap((res) => {
           const ret = get(res, "ask");
-          if (isObject(ret)) {
-            const retKey = isObject(ret.sig) && typeof ret.sig.key === "string" ? ret.sig.key : "";
-            const retAt = typeof ret.at === "number" ? ret.at : -1;
-            const sameSigner = ret.ws === record.ws && ret.vault === record.vault && ret.device === record.device && retKey === record.sig.key;
-            const coversOurs = sameSigner && (retAt > record.at || (retAt === record.at && ret.box === record.box));
-            if (!coversOurs) return Effect.fail(new CoreError("vault_ask_unconfirmed", "station kept a different key ask"));
-            return Effect.succeed({ id: s.id, ask: ret as KeyAsk });
-          }
-          return Effect.succeed({ id: s.id, ask: record });
+          if (!isObject(ret)) return Effect.fail(new CoreError("vault_ask_unconfirmed", "station omitted key ask receipt"));
+          const retKey = isObject(ret.sig) && typeof ret.sig.key === "string" ? ret.sig.key : "";
+          const retAt = typeof ret.at === "number" ? ret.at : -1;
+          const sameSigner = ret.ws === record.ws && ret.vault === record.vault && ret.device === record.device && retKey === record.sig.key;
+          const confirmed = sameSigner && retAt >= record.at && ret.box === record.box;
+          if (!confirmed) return Effect.fail(new CoreError("vault_ask_unconfirmed", "station kept a different key ask"));
+          return Effect.succeed({ id: s.id, ask: ret as KeyAsk });
         }),
       )), tookOrRefused);
       const ok = published.flatMap((r) => (r._tag === "Success" ? [r.success] : []));
@@ -7599,15 +7601,7 @@ export class Vaults {
           return yield* fail("vault_device_id_conflict", "another vault member already holds a key on this device ID");
         }
         if (matching.length > 1) {
-          // Multiple vault members share this device ID and caller did not pass `sub`/`box`: only disambiguate when
-          // exactly one of them has an active verified KeyAsk for this vault; otherwise refuse explicitly.
-          const h = held(inner, self.ws);
-          const asking = matching.filter((c) => vaultAskedAt(lock, h, self.ws, v.id, c) !== null);
-          if (asking.length === 1) {
-            effectiveTarget = { sub: asking[0]!.sub, box: asking[0]!.box };
-          } else {
-            return yield* fail("vault_device_id_conflict", "multiple vault members share this device ID; specify sub or box");
-          }
+          return yield* fail("vault_device_id_conflict", "multiple vault members share this device ID; specify sub or box");
         }
       }
       if (self.#missing(lock, v, device, effectiveTarget).length === 0) return { added: 0 };

@@ -580,9 +580,10 @@ test "R5 P1: grant_device_active requires current sign_key across primary and ex
     [bob_old_key, bob_cur_key],
   ))
 
+  let empty_hosts : Array[String] = []
   let mk_grant = fn(signer : String, device : String, sign_key : String) -> RunGrant {
     RunGrant::{
-      id: "g1", mode: "env", hosts: ([] : Array[String]).to_imm(), secret: "v",
+      id: "g1", mode: "env", hosts: empty_hosts.to_imm(), secret: "v",
       signer: signer, device: device, sign_key: sign_key,
       filename: "", variable: "TOK", username: "", version: "", locked: true,
       until: 0L, run_on: "", run_on_name: "", secret_json: "", timeout_json: "",
@@ -641,6 +642,103 @@ test "R5 P1-3: seal_save_for_devices merges vault_box_signers and vault_boxes by
   debug_assert(sealed.length() == 1, "must seal ONLY to Alice's latest rotated box, never old_box or Bob's colliding box")
   debug_assert(field(sealed[0], "box") == new_box && field(sealed[0], "box") != old_box, "winning box is Alice's newer at=200 cert")
   db.close()
+}
+
+test "R6 P1-3: approve_locked attributes lease to authenticated viewer under shared sign_key and enforces member revocation" {
+  let suffix = match entropy(6) { Ok(b) => base_codec::hex_encode(b); Err(_) => "lease" }
+  let db_path = "/tmp/stillfail-vault-lease-e2e-" + suffix + ".db"
+  let station_id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  let shared_seed = test_seed32(81)
+  let (lock_st, _, dev_id, shared_key) = test_make_signed_genesis("w1", "sub_alice", "alice@example.com", station_id, shared_seed)
+  let bob_dev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  lock_st.members.set("sub_bob", lock::Member::{ sub: "sub_bob", email: "bob@example.com", role: "member" })
+  lock_st.extra_devices.push((
+    lock::Device::{
+      id: bob_dev, sub: "sub_bob", kind: "app", label: "BobApp",
+      sign_key: Some(shared_key), endpoints: None, exp: None, by: None, own: true,
+    },
+    [shared_key],
+  ))
+
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER)")
+  let _ = db.exec("CREATE TABLE vaults (ws TEXT, id TEXT, body TEXT)")
+  let _ = db.exec("CREATE TABLE vault_items (ws TEXT, vault TEXT, id TEXT, body TEXT)")
+  let _ = db.exec("CREATE TABLE vault_requests (ws TEXT, id TEXT, session TEXT, status TEXT, body TEXT, PRIMARY KEY(ws, id))")
+  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s1','w1','tok1','bob@example.com',NULL)", [])
+  let _ = db.run("INSERT INTO vaults(ws,id,body) VALUES('w1','v1','{\"epoch\":1,\"members\":[\"sub_alice\",\"sub_bob\"]}')", [])
+  let _ = db.run("INSERT INTO vault_items(ws,vault,id,body) VALUES('w1','v1','i1','{\"epoch\":1,\"listing\":{\"name\":\"Shared Tok\",\"about\":\"\",\"kind\":\"token\",\"modes\":[\"env\"]}}')", [])
+  let req_body = "{\"id\":\"r1\",\"ws\":\"w1\",\"vault\":\"v1\",\"item\":\"i1\",\"session\":\"s1\",\"mode\":\"env\",\"hosts\":[],\"at\":1700001000}"
+  let _ = db.run("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w1','r1','s1','pending',?)", [text(req_body)])
+  db.close()
+
+  let box_priv = test_seed32(82)
+  let box_pub_b = match crypto::x25519_public_key(box_priv) { Ok(b) => b; Err(_) => panic("box pub") }
+  let box_pub = "x25519:" + crypto::bytes_to_hex(box_pub_b)
+  let payload = "{\"kind\":\"token\",\"name\":\"Shared Tok\",\"fields\":{\"value\":\"sk_bob_approved\"}}"
+  let aad = station_vault::TAG_GRANT + "\x00" + "w1" + "\x00" + "r1"
+  let sealed_secret = match seal_to_box(box_pub, aad, payload.to_bytes()) {
+    Ok(s) => s
+    Err(e) => panic("seal_to_box: " + grant_error(e))
+  }
+  let now_sec = 1700001010L
+  let exp_sec = now_sec + 3600L
+  let grant_unsigned = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("w1")),
+    ("request", form::Json::Str("r1")),
+    ("vault", form::Json::Str("v1")),
+    ("item", form::Json::Str("i1")),
+    ("mode", form::Json::Str("env")),
+    ("hosts", form::Json::Arr([])),
+    ("scope", form::Json::Str("hour")),
+    ("exp", form::Json::Num(exp_sec.to_double())),
+    ("secret", form::Json::Str(sealed_secret)),
+    ("at", form::Json::Num(now_sec.to_double())),
+  ])
+  let grant_signed = test_sign_vault_record(grant_unsigned, station_vault::TAG_GRANT, shared_seed)
+
+  let opened_box : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
+  let reads = match opened_box { Ok(b) => b; Err(e) => panic(e) }
+  let stop = host_runtime::CancelToken::new()
+  let actor = VaultActor::{ reads: reads, path: db_path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()) }
+  let hm = actor.held.lock()
+  hm.set(held_key("w1", "r1"), Held::Pending(box_priv.to_string(), now_sec + 600L))
+  actor.held.unlock()
+
+  let lv = station_vault::lock_view_of(lock_st)
+  match actor.approve_locked("w1", "w1", "sub_bob", lv, grant_signed, now_sec) {
+    Ok(_) => ()
+    Err(e) => panic("approve_locked for sub_bob failed: " + grant_error(e))
+  }
+  let hm2 = actor.held.lock()
+  let (lease_signer, lease_dev, lease_key) = match hm2.get(held_key("w1", "r1")) {
+    Some(Held::Granted(l, _, _)) => (l.signer, l.device, l.sign_key)
+    _ => panic("expected Held::Granted")
+  }
+  actor.held.unlock()
+  debug_assert(lease_signer == "sub_bob", "lease MUST be attributed to authenticated viewer sub_bob, never first-listed sub_alice")
+  debug_assert(lease_dev == bob_dev && lease_key == shared_key, "lease MUST record sub_bob's device and sign_key")
+
+  let empty_hosts : Array[String] = []
+  let rg = RunGrant::{
+    id: "r1", mode: "env", hosts: empty_hosts.to_imm(), secret: "sk_bob_approved",
+    signer: lease_signer, device: lease_dev, sign_key: lease_key,
+    filename: "", variable: "TOK", username: "", version: "", locked: true,
+    until: 1700004600L, run_on: "", run_on_name: "", secret_json: "", timeout_json: "",
+  }
+  // Removing sub_alice must keep sub_bob's lease active; removing sub_bob must immediately revoke it!
+  lock_st.devices.remove(dev_id)
+  lock_st.members.remove("sub_alice")
+  debug_assert(grant_device_active(lock_st, rg), "removing non-approving sub_alice MUST NOT revoke sub_bob's lease")
+  lock_st.extra_devices.clear()
+  lock_st.members.remove("sub_bob")
+  debug_assert(!grant_device_active(lock_st, rg), "removing approving sub_bob MUST revoke sub_bob's lease")
+
+  reads.stop()
+  let _ = test_unlink(db_path.as_cstr())
+  let _ = test_unlink((db_path + "-wal").as_cstr())
+  let _ = test_unlink((db_path + "-shm").as_cstr())
 }
 
 extern "C" fn unlink(path : Ptr) -> Int

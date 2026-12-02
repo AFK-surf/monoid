@@ -124,12 +124,6 @@ CREATE TRIGGER IF NOT EXISTS vault_deleted_ask_signers_insert AFTER INSERT ON va
 CREATE TRIGGER IF NOT EXISTS vault_deleted_ask_signers_update AFTER UPDATE OF body ON vaults
   WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END
   BEGIN DELETE FROM vault_ask_signers WHERE ws = NEW.ws AND vault = NEW.id; END;
-CREATE TRIGGER IF NOT EXISTS vault_deleted_ask_signers_insert AFTER INSERT ON vaults
-  WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END
-  BEGIN DELETE FROM vault_ask_signers WHERE ws = NEW.ws AND vault = NEW.id; END;
-CREATE TRIGGER IF NOT EXISTS vault_deleted_ask_signers_update AFTER UPDATE OF body ON vaults
-  WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END
-  BEGIN DELETE FROM vault_ask_signers WHERE ws = NEW.ws AND vault = NEW.id; END;
 CREATE TRIGGER IF NOT EXISTS vault_deleted_joins_insert AFTER INSERT ON vaults
   WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END
   BEGIN DELETE FROM vault_joins WHERE ws = NEW.ws AND vault = NEW.id; END;
@@ -478,7 +472,10 @@ export class VaultStore {
   }
 
   /// Do not replace a certificate written after the caller checked the one held (isolated per `(device, sig.key)`).
-  putBoxIf(cert: BoxCert, previous: string | null): boolean {
+  /// When `activeSigners` (the device's currently active lock signers) is supplied, also refresh the legacy
+  /// single-slot `vault_boxes` row if its previous signer has retired (e.g. normal same-member key rotation) while
+  /// keeping active cross-member collisions isolated.
+  putBoxIf(cert: BoxCert, previous: string | null, activeSigners?: readonly string[]): boolean {
     this.#version++;
     const body = JSON.stringify(cert);
     const signer = signerKeyOf(cert);
@@ -494,10 +491,19 @@ export class VaultStore {
       this.#db.prepare(
         "INSERT INTO vault_box_signers (ws, device, signer, body) VALUES (?, ?, ?, ?) ON CONFLICT (ws, device, signer) DO UPDATE SET body = excluded.body",
       ).run(cert.ws, cert.device, signer, body);
-      this.#db.prepare(`INSERT INTO vault_boxes (ws, device, body) VALUES (?, ?, ?)
-        ON CONFLICT (ws, device) DO UPDATE SET body = excluded.body
-        WHERE NOT json_valid(vault_boxes.body) OR COALESCE(json_extract(vault_boxes.body, '$.sig.key'), '') = ?`)
-        .run(cert.ws, cert.device, body, signer);
+      if (activeSigners !== undefined) {
+        this.#db.prepare(`INSERT INTO vault_boxes (ws, device, body) VALUES (?, ?, ?)
+          ON CONFLICT (ws, device) DO UPDATE SET body = excluded.body
+          WHERE NOT json_valid(vault_boxes.body)
+             OR COALESCE(json_extract(vault_boxes.body, '$.sig.key'), '') = ?
+             OR COALESCE(json_extract(vault_boxes.body, '$.sig.key'), '') NOT IN (SELECT value FROM json_each(?))`)
+          .run(cert.ws, cert.device, body, signer, JSON.stringify(activeSigners));
+      } else {
+        this.#db.prepare(`INSERT INTO vault_boxes (ws, device, body) VALUES (?, ?, ?)
+          ON CONFLICT (ws, device) DO UPDATE SET body = excluded.body
+          WHERE NOT json_valid(vault_boxes.body) OR COALESCE(json_extract(vault_boxes.body, '$.sig.key'), '') = ?`)
+          .run(cert.ws, cert.device, body, signer);
+      }
       this.#db.exec("COMMIT");
       return true;
     } catch (error) {
@@ -538,9 +544,13 @@ export class VaultStore {
         : this.#db.prepare(
             "SELECT at, device, signer, body FROM vault_ask_signers WHERE ws = ? AND vault = ? AND device IN (SELECT value FROM json_each(?))",
           );
-      const pkLegacyStmt = this.#db.prepare(
-        "SELECT at, device, body FROM vault_asks WHERE ws = ? AND vault = ? AND device IN (SELECT value FROM json_each(?))",
-      );
+      const pkLegacyStmt = signers !== undefined
+        ? this.#db.prepare(
+            "SELECT at, device, body FROM vault_asks WHERE ws = ? AND vault = ? AND device IN (SELECT value FROM json_each(?)) AND json_valid(body) AND COALESCE(json_extract(body, '$.sig.key'), '') IN (SELECT value FROM json_each(?))",
+          )
+        : this.#db.prepare(
+            "SELECT at, device, body FROM vault_asks WHERE ws = ? AND vault = ? AND device IN (SELECT value FROM json_each(?))",
+          );
       const maxDevices = Math.max(256, opts?.maxDevices ?? 2048);
       const cappedDevices = devices.length > maxDevices ? devices.slice(0, maxDevices) : devices;
       const chunks: string[] = [];
@@ -559,7 +569,9 @@ export class VaultStore {
           const sRows = (signersJson !== null
             ? pkSignerStmt.all(ws, vault, chunkJson, signersJson)
             : pkSignerStmt.all(ws, vault, chunkJson)) as { at: number; device: string; signer: string; body: string }[];
-          const lRows = pkLegacyStmt.all(ws, vault, chunkJson) as { at: number; device: string; body: string }[];
+          const lRows = (signersJson !== null
+            ? pkLegacyStmt.all(ws, vault, chunkJson, signersJson)
+            : pkLegacyStmt.all(ws, vault, chunkJson)) as { at: number; device: string; body: string }[];
           const takeS = Math.min(sRows.length, perVaultScan - vaultScanned, maxScan - totalScanned);
           for (let i = 0; i < takeS; i++) {
             const r = sRows[i]!;
@@ -1079,8 +1091,9 @@ export class VaultStore {
   }
 
   /// Save a key ask only if the parent vault and the previous ask are still the exact bodies the caller checked
-  /// (isolated per `(vault, device, sig.key)`).
-  putAskIf(ask: KeyAsk, vaultBody: string, previous: string | null): boolean {
+  /// (isolated per `(vault, device, sig.key)`). When `activeSigners` is supplied, refresh the legacy `vault_asks`
+  /// row if its previous signer has retired while preserving active cross-member collisions.
+  putAskIf(ask: KeyAsk, vaultBody: string, previous: string | null, activeSigners?: readonly string[]): boolean {
     const body = JSON.stringify(ask);
     const signer = signerKeyOf(ask);
     this.#db.exec("BEGIN IMMEDIATE");
@@ -1100,10 +1113,19 @@ export class VaultStore {
       this.#db.prepare(
         "INSERT INTO vault_ask_signers (ws, vault, device, signer, box, at, body) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (ws, vault, device, signer) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body",
       ).run(ask.ws, ask.vault, ask.device, signer, ask.box, ask.at, body);
-      this.#db.prepare(`INSERT INTO vault_asks (ws, vault, device, box, at, body) VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT (ws, vault, device) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body
-        WHERE NOT json_valid(vault_asks.body) OR COALESCE(json_extract(vault_asks.body, '$.sig.key'), '') = ?`,
-      ).run(ask.ws, ask.vault, ask.device, ask.box, ask.at, body, signer);
+      if (activeSigners !== undefined) {
+        this.#db.prepare(`INSERT INTO vault_asks (ws, vault, device, box, at, body) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT (ws, vault, device) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body
+          WHERE NOT json_valid(vault_asks.body)
+             OR COALESCE(json_extract(vault_asks.body, '$.sig.key'), '') = ?
+             OR COALESCE(json_extract(vault_asks.body, '$.sig.key'), '') NOT IN (SELECT value FROM json_each(?))`,
+        ).run(ask.ws, ask.vault, ask.device, ask.box, ask.at, body, signer, JSON.stringify(activeSigners));
+      } else {
+        this.#db.prepare(`INSERT INTO vault_asks (ws, vault, device, box, at, body) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT (ws, vault, device) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body
+          WHERE NOT json_valid(vault_asks.body) OR COALESCE(json_extract(vault_asks.body, '$.sig.key'), '') = ?`,
+        ).run(ask.ws, ask.vault, ask.device, ask.box, ask.at, body, signer);
+      }
       this.#db.exec("COMMIT");
       return true;
     } catch (error) {

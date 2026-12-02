@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { Effect } from "effect";
 import { STORAGE_KEY } from "../src/accounts.ts";
+import { conformTy } from "../src/conform.ts";
 import { CoreError } from "../src/error.ts";
 import { type Entry, Signer, entryHash, next } from "../src/lock.ts";
 import { PERSONAL_KEY, crypto as personCrypto } from "../src/personal-lock.ts";
@@ -16,7 +17,7 @@ import {
   rulesCrypto, saveContext, sealWith, sign, signedOk,
 } from "../src/vault/crypto.ts";
 import {
-  BOX_KEY, askAnswers, handoverForApproved, needsBoxForHandover, pairBoxCerts, takeHanded, vaultCome, vaultsView, waitingAs,
+  BOX_KEY, askAnswers, handoverForApproved, needsBoxForHandover, pairBoxCerts, takeHanded, vaultAsks, vaultCome, vaultsView, waitingAs,
 } from "../src/views/vault.ts";
 import { signerKnown } from "../src/views/lock.ts";
 import { account, call, subscribe } from "./helpers.ts";
@@ -1105,6 +1106,21 @@ test("R4 (Astra P1-1/P1-2/P1-5/P1-7): colliding members converge without seq osc
     const bobPrompt = promptsBeforeHide.find((p) => p.vault === teamVault.id && p.device === sharedDev && p.sub === "bob");
     assert.ok(bobPrompt, "Bob's colliding prompt must include sub and box identity");
     assert.equal(bobPrompt!.box, bobHighCert.box);
+    // R6 P1-1: formal output topic contracts (`LockPromptsView` and `VaultsView`) MUST preserve `sub` and `box`
+    // through `conformTy` so mbui prompt buttons and vault device lists receive exact member identity.
+    const conformedPrompts = conformTy("LockPromptsView", { pairing: [], asks: vaultAsks(alice.core.inner) });
+    assert.ok("ok" in conformedPrompts, "LockPromptsView must conform cleanly");
+    const conformedBobAsk = ((conformedPrompts as { ok: { asks: { vault: string; device: string; sub?: string; box?: string }[] } }).ok.asks)
+      .find((a) => a.vault === teamVault.id && a.device === sharedDev && a.sub === "bob");
+    assert.ok(conformedBobAsk, "conformTy(LockPromptsView) MUST preserve sub on colliding VaultKeyAsk");
+    assert.equal(conformedBobAsk!.box, bobHighCert.box, "conformTy(LockPromptsView) MUST preserve box on colliding VaultKeyAsk");
+    const conformedVaults = conformTy("VaultsView", vaultsView(alice.core.inner, "ws"));
+    assert.ok("ok" in conformedVaults, "VaultsView must conform cleanly");
+    const conformedTeam = ((conformedVaults as { ok: { vaults: { id: string; pendingDevices?: { device: string; sub?: string; box?: string }[] }[] } }).ok.vaults)
+      .find((v) => v.id === teamVault.id);
+    const conformedBobPending = conformedTeam?.pendingDevices?.find((d) => d.device === sharedDev && d.sub === "bob");
+    assert.ok(conformedBobPending, "conformTy(VaultsView) MUST preserve sub on colliding pendingDevices row");
+    assert.equal(conformedBobPending!.box, bobHighCert.box, "conformTy(VaultsView) MUST preserve box on colliding pendingDevices row");
     // Hiding Alice's sub must NOT hide Bob's prompt on the same colliding `(vault, device)`.
     await alice.ask("vault.hidePrompt", { vault: teamVault.id, device: sharedDev, sub: "alice", at: 999_999_999 });
     const promptsAfterAliceHide = (await alice.ask("vault.prompts", {})).asks as { vault: string; device: string; sub: string }[];
@@ -1149,6 +1165,59 @@ test("R4 (Astra P1-1/P1-2/P1-5/P1-7): colliding members converge without seq osc
     } finally {
       aliceCold.core.close();
     }
+
+    // R6 P1-2: pairing `handoverForApproved` MUST NOT replace ANOTHER member's (Bob's) slot under the same device ID
+    // with Alice's new device at the same epoch (stations reject cross-member same-epoch replacement via `vault_ok`).
+    chains.alice = [...aliceChainInitial];
+    const bobOwnDev = "88".repeat(32);
+    const bobOwnKey = edKey(fill(93));
+    const bobOwnBox = boxPublic(fill(94));
+    const bobOwnCert = sign(
+      { v: 1 as const, ws: "ws", device: bobOwnDev, box: bobOwnBox, at: 1550 },
+      TAG.box,
+      { id: bobOwnKey.id, signBytes: bobOwnKey.signBytes } as unknown as Signer,
+    );
+    const bobPKey = edKey(bobPSeed);
+    const alicePKey = edKey(alicePSeed);
+    const bobHead1 = { seq: chains.bob.length - 1, hash: entryHash(chains.bob[chains.bob.length - 1]!), genesis: entryHash(chains.bob[0]!) };
+    chains.bob = [
+      ...chains.bob,
+      lockEntry(next("person:bob", bobHead1, 1540, "device", { key: edKey(fill(193)).id, id: bobOwnDev, label: "BobOwn", sign_key: bobOwnKey.id }), bobPKey),
+    ];
+    st.boxes.set(`${bobOwnDev}\0${bobOwnKey.id}`, bobOwnCert);
+    await alice.sync();
+    if (!st.vaults.get(teamVault.id)!.keys.some((k) => k.cert.device === bobOwnDev && k.cert.box === bobOwnBox)) {
+      const addBobOwn = await alice.ask("vault.addDevice", { vault: teamVault.id, device: bobOwnDev, sub: "bob", box: bobOwnBox }) as { added: number };
+      assert.equal(addBobOwn.added, 1, "precondition: Bob's bobOwnDev is keyed in teamVault");
+    }
+    assert.ok(st.vaults.get(teamVault.id)!.keys.some((k) => k.cert.device === bobOwnDev && k.cert.box === bobOwnBox), "precondition: teamVault holds Bob's bobOwnDev slot");
+    const seqBeforeHandover = st.vaults.get(teamVault.id)!.seq;
+    const aliceCollideKey = edKey(fill(95));
+    const aliceHead1 = { seq: chains.alice.length - 1, hash: entryHash(chains.alice[chains.alice.length - 1]!), genesis: entryHash(chains.alice[0]!) };
+    const aliceChainWithCollide = [
+      ...chains.alice,
+      lockEntry(next("person:alice", aliceHead1, 1600, "device", { key: edKey(fill(195)).id, id: bobOwnDev, label: "AliceCollide", sign_key: aliceCollideKey.id }), alicePKey),
+    ];
+    const collideNewCert = sign(
+      { v: 1 as const, ws: "ws", device: bobOwnDev, box: boxPublic(fill(96)), at: 1610 },
+      TAG.box,
+      { id: aliceCollideKey.id, signBytes: aliceCollideKey.signBytes } as unknown as Signer,
+    );
+    const handedCollide = await alice.core.inner.runner.run(handoverForApproved(alice.core.inner, {
+      device: bobOwnDev,
+      signKey: aliceCollideKey.id,
+      subs: ["alice"],
+      workspaces: ["ws"],
+      boxCerts: { ws: collideNewCert },
+      boxPriv: alice.host.secure.get(BOX_KEY)?.value ?? null,
+      chains: { alice: aliceChainWithCollide },
+    }));
+    assert.equal(handedCollide.some((h) => h.vault?.id === teamVault.id), false, "handover MUST skip vault when replacing another member's colliding device slot at same epoch violates vault_ok");
+    assert.equal(
+      (alice.core.inner.data.record("vault", "ws") as { vaults: Record<string, Vault> }).vaults[teamVault.id]?.seq,
+      seqBeforeHandover,
+      "skipped handover MUST leave local held vault seq unchanged",
+    );
 
     // R5 P1-4: when primary holder (Bob) leaves workspace and colliding member's second device (`aliceDev2`) rotates
     // its box, `mergeBox` must evict Alice's older entry from `extraBoxes[aliceDev2]` when promoting Alice's newer

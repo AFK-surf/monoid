@@ -79,26 +79,45 @@ fn open_secret(private_key : Bytes, g : base_codec::Json) -> Result[station_vaul
   Ok(station_vault::VaultSecret::{ kind: field(payload, "kind"), name: field(payload, "name"), fields: fields })
 }
 
-fn signer_allowed(lock : vault::LockView, members : Array[String], g : base_codec::Json, tag : String) -> Bool {
+fn signer_allowed(
+  lock : vault::LockView,
+  members : Array[String],
+  g : base_codec::Json,
+  tag : String,
+  viewer : Option[String] = None,
+) -> Bool {
   if lock.ws != field(g, "ws") { return false }
   let sig = base_codec::json_get(g, "sig").unwrap_or(base_codec::Json::Null)
-  let signers = vault::signers_of(lock, field(sig, "key"))
-  let mut matched = false
-  for i in 0..<signers.length() {
-    if members.contains(signers[i].0) {
-      matched = true
-      break
-    }
+  match member_signer_of(lock, members, field(sig, "key"), viewer=viewer) {
+    Some(_) => station_vault::record_signed_ok(station_rules_bridge::base_to_form(g), tag)
+    None => false
   }
-  matched && station_vault::record_signed_ok(station_rules_bridge::base_to_form(g), tag)
 }
 
-fn member_signer_of(lock : vault::LockView, members : Array[String], key : String) -> Option[(String, String)] {
+fn member_signer_of(
+  lock : vault::LockView,
+  members : Array[String],
+  key : String,
+  viewer : Option[String] = None,
+) -> Option[(String, String)] {
   let signers = vault::signers_of(lock, key)
-  for i in 0..<signers.length() {
-    if members.contains(signers[i].0) {
-      return Some(signers[i])
+  match viewer {
+    Some(v) => {
+      if !members.contains(v) { return None }
+      for i in 0..<signers.length() {
+        if signers[i].0 == v {
+          return Some(signers[i])
+        }
+      }
+      None
+    }
+    None => {
+      for i in 0..<signers.length() {
+        if members.contains(signers[i].0) {
+          return Some(signers[i])
+        }
+      }
+      None
     }
   }
-  None
 }
