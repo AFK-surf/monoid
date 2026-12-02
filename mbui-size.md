@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [42936c696](https://github.com/AFK-surf/monoid/commit/42936c6961975175a9ac2086e7f73b26f6ab8216) perf(ui): Perf-88 damage step-skip, exact-range sl | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
 | [665a40f90](https://github.com/AFK-surf/monoid/commit/665a40f90a87c20ca2873368de6d3c4a66810321) feat(pion/app): pin invar@260281ec65, drop compat  | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
 | [2513f913e](https://github.com/AFK-surf/monoid/commit/2513f913e4bdbd90c85161eec5aa4916d4a98231) feat(station-host): serve members' event streams a | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
 | [bf7eb72b6](https://github.com/AFK-surf/monoid/commit/bf7eb72b625df787d7168f6322544d5219867812) refactor(pion/client-core): split ClientCore by do | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [4bdfe4027](https://github.com/AFK-surf/monoid/commit/4bdfe4027a27800019eff50774af3e6d1d5aabfe) fix(ui): scope Apple frost backdrops and view-move | 3.05 | 4.18 | 17.79 | 40.39 | 63.06 | 35.5 | 72.29 | 123.08 | 132.42 |
 | [34ba3df34](https://github.com/AFK-surf/monoid/commit/34ba3df34cfb3f37a61676874685be1d14564134) fix(mbui): build Windows folder breadcrumbs from t | 3.05 | 4.18 | 17.79 | 40.39 | 63.06 | 35.5 | 72.26 | 123.37 | 143.63 |
 | [6a9e40845](https://github.com/AFK-surf/monoid/commit/6a9e408455dea99670a40e9feb0535ca55a69232) fix(station): keep recreated, reverted and re-home | 3.05 | 4.18 | 17.77 | 40.37 | 63 | 35.5 | 72.26 | 123.37 | 141.96 |
-| [f05b66507](https://github.com/AFK-surf/monoid/commit/f05b66507d02b1cc5dddc67e187e286158dd995c) fix(mbui): align sign-in actions with both card ed | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [42936c696](https://github.com/AFK-surf/monoid/commit/42936c6961975175a9ac2086e7f73b26f6ab8216) perf(ui): Perf-88 damage step-skip, exact-range sl | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.11 |
 | [665a40f90](https://github.com/AFK-surf/monoid/commit/665a40f90a87c20ca2873368de6d3c4a66810321) feat(pion/app): pin invar@260281ec65, drop compat  | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.1 |
 | [2513f913e](https://github.com/AFK-surf/monoid/commit/2513f913e4bdbd90c85161eec5aa4916d4a98231) feat(station-host): serve members' event streams a | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.02 |
 | [bf7eb72b6](https://github.com/AFK-surf/monoid/commit/bf7eb72b625df787d7168f6322544d5219867812) refactor(pion/client-core): split ClientCore by do | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.13 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [4bdfe4027](https://github.com/AFK-surf/monoid/commit/4bdfe4027a27800019eff50774af3e6d1d5aabfe) fix(ui): scope Apple frost backdrops and view-move | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 58.95 |
 | [34ba3df34](https://github.com/AFK-surf/monoid/commit/34ba3df34cfb3f37a61676874685be1d14564134) fix(mbui): build Windows folder breadcrumbs from t | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 58.9 |
 | [6a9e40845](https://github.com/AFK-surf/monoid/commit/6a9e408455dea99670a40e9feb0535ca55a69232) fix(station): keep recreated, reverted and re-home | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.85 |
-| [f05b66507](https://github.com/AFK-surf/monoid/commit/f05b66507d02b1cc5dddc67e187e286158dd995c) fix(mbui): align sign-in actions with both card ed | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59.67 |
