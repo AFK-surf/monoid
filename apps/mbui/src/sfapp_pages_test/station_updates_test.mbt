@@ -318,10 +318,10 @@ test "station update rows place version changes on their own line below the name
     open_fixture_over("station-updates-app", src)
     let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w~, h~, platform~)
     t.run_for(@ui.move_most_ms)
-    let (app_x, app_y, _, app_h) = t.rect_of("当前客户端").unwrap()
-    let (willow_x, willow_y, _, willow_h) = t.rect_of("Willow").unwrap()
-    let (maple_x, maple_y, _, maple_h) = t.rect_of("Maple").unwrap()
-    let (cedar_x, cedar_y, _, cedar_h) = t.rect_of("Cedar").unwrap()
+    let (app_x, app_y, _, app_h) = su_row_title(t, "当前客户端", at)
+    let (willow_x, willow_y, _, willow_h) = su_row_title(t, "Willow", at)
+    let (maple_x, maple_y, _, maple_h) = su_row_title(t, "Maple", at)
+    let (cedar_x, cedar_y, _, cedar_h) = su_row_title(t, "Cedar", at)
     // All row titles share the same left edge past the leading icon gutter.
     assert_true((willow_x - app_x).abs() < 1.0, msg="\{at}: Willow x=\{willow_x} vs app x=\{app_x}")
     assert_true((maple_x - willow_x).abs() < 1.0, msg="\{at}: Maple x=\{maple_x} vs Willow x=\{willow_x}")
@@ -335,7 +335,7 @@ test "station update rows place version changes on their own line below the name
       assert_true(mark_src.contains("station_mark_at.mbt"), msg="\{at}: \{name} mark missing: \{mark_src}")
     }
     // Every station's version change sits on its own line below its station name, aligned with the name.
-    let versions = t.words().filter(fn(x) { x.0 == "0.1.4765 → 0.1.4800" && x.5 > 0.5 })
+    let versions = t.words_said().filter(fn(x) { x.0 == "0.1.4765 → 0.1.4800" && x.5 > 0.5 })
     assert_eq(versions.length(), 3, msg="\{at}: expected 3 visible version lines, got \{Repr(versions)}")
     versions.sort_by(fn(a, b) { a.2.compare(b.2) })
     let names = [(willow_x, willow_y, willow_h), (maple_x, maple_y, maple_h), (cedar_x, cedar_y, cedar_h)]
@@ -344,6 +344,58 @@ test "station update rows place version changes on their own line below the name
       let (nx, ny, nh) = names[i]
       assert_true(vy >= ny + nh - 1.0, msg="\{at}: version line \{i} y=\{vy} should be below name y=\{ny} h=\{nh}")
       assert_true((vx - nx).abs() < 1.0, msg="\{at}: version line \{i} x=\{vx} should align with name x=\{nx}")
+    }
+    let audit = t.audit()
+    assert_eq(audit, [], msg="\{at}: audit \{Repr(audit)}")
+  }
+}
+
+///|
+/// A row title's rectangle in the dialog: the words read out as they are (the page under the dialog, the fixture's
+/// station page at 1280, has a station's name inside other words too, and under the modal layer is not read out).
+fn su_row_title(t : @ui.Tester, name : String, at : String) -> (Double, Double, Double, Double) {
+  match t.words_said().iter().find_first(fn(w) { w.0 == name && w.5 > 0.5 }) {
+    Some((_, x, y, w, h, _)) => (x, y, w, h)
+    None => abort("\{at}: no row title \{name} read out in the dialog: \{Repr(t.words_said().map(fn(w) { w.0 }))}")
+  }
+}
+
+///|
+test "station update row buttons stay centred on the row's first line at large sizes of words" {
+  for scale in [1.0, 1.3, 2.0] {
+    let at = "\{scale}x"
+    new_run()
+    let src = fixture("station-updates-app")
+    open_fixture_over("station-updates-app", src)
+    // (at 2.0× the dialog's foot button (全部更新, the panel's, not these rows') grows to 38 high and its corner falls
+    // off the dialog's ladder: the corner rule held below that only)
+    let t = @ui.Tester::new(
+      fn(c) { view(c, src) },
+      tree=app_tree(src),
+      w=1280.0,
+      h=800.0,
+      platform=0,
+      corners_held=scale < 2.0,
+    )
+    if scale != 1.0 {
+      t.set_font_scale(scale)
+    }
+    t.run_for(@ui.move_most_ms)
+    let buttons = t.all(Button, label="更新") + t.all(Button, label="重试")
+    assert_true(buttons.length() >= 2, msg="\{at}: row buttons \{buttons.length()}")
+    for b in buttons {
+      let (_, by, _, bh) = b.rect
+      let mid = by + bh / 2.0
+      // (the row the button ends: the title whose first line's middle is nearest the button's)
+      let mut best = 1.0e9
+      for name in ["当前客户端", "Willow", "Maple", "Cedar"] {
+        let (_, ny, _, nh) = su_row_title(t, name, at)
+        let d = ny + nh / 2.0 - mid
+        if d.abs() < best.abs() {
+          best = d
+        }
+      }
+      assert_true(best.abs() < 1.5, msg="\{at}: \{b.label} sits \{best} px off its row's first line (button y=\{by} h=\{bh})")
     }
   }
 }

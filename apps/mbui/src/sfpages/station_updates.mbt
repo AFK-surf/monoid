@@ -337,8 +337,10 @@ fn su_end_button_box(act : @view.View) -> Unit {
   .margin(By(fn() {
     act.words_redone() |> ignore
     let th = @ui.tree_theme()
-    let line = th.leading(L6).unwrap_or(th.text_size(Ui).1) * act.words_scale()
-    (0.0, (line - @sf.button_height()) / 2.0, 0.0, 0.0)
+    // (the line at the size its words are drawn at (sp_at's, not linear past 1.03×), and the button as tall as it
+    // grows round its label at large sizes of words, not its least)
+    let line = @sf.node_sp(act, th.leading(L6).unwrap_or(th.text_size(Ui).1))
+    (0.0, (line - dmax(@sf.button_height(), line + 4.0)) / 2.0, 0.0, 0.0)
   }))
   |> ignore
 }
