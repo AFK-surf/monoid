@@ -5,8 +5,6 @@ import "mesh_wire"
 import "net"
 import "station_common"
 
-extern "C" fn mesh_socketpair(out_a : Ptr, out_b : Ptr) -> Int
-
 // A member's answer told as it goes (an event stream, serve.ts `answerRequest` with an iterable body): its head, then
 // each part written after the one before is, until the part that serves it ends it or it goes: the device closed it,
 // its door went, or it fell more than `STREAM_BEHIND` behind (its next stream goes on from the last id it heard).
@@ -218,17 +216,12 @@ pub fn[T] DuplexQueue::close(self : DuplexQueue[T]) -> Unit {
 // ── Member Duplex Classification, Authorization & Private AF_UNIX Socketpair ──
 
 pub enum MemberDuplexKind {
-  Phone
   Terminal
 }
 
 pub fn classify_member_duplex(head : base_codec::Json) -> Option[MemberDuplexKind] {
   match base_codec::json_get(head, "terminal") {
     Some(Obj(_)) => return Some(MemberDuplexKind::Terminal)
-    _ => ()
-  }
-  match base_codec::json_get(head, "adb") {
-    Some(Obj(_)) => return Some(MemberDuplexKind::Phone)
     _ => ()
   }
   None
@@ -255,12 +248,6 @@ pub fn authorize_member_duplex(kind : MemberDuplexKind, viewer : Viewer, method 
     return Err((401, "no credential"))
   }
   match kind {
-    MemberDuplexKind::Phone => {
-      if viewer.read_only() {
-        return Err((403, "read-only members cannot lend or use phones"))
-      }
-      Ok(())
-    }
     MemberDuplexKind::Terminal => {
       if method != "POST" {
         return Err((404, "a terminal is viewed with POST /admin/api/terminals/<id>/view"))
@@ -279,13 +266,5 @@ pub fn authorize_member_duplex(kind : MemberDuplexKind, viewer : Viewer, method 
 }
 
 pub fn open_duplex_socketpair() -> Result[(Int, Int), String] {
-  let a_p = ptr_alloc(4L)
-  let b_p = ptr_alloc(4L)
-  let rc = mesh_socketpair(a_p, b_p)
-  let a = ptr_read_i32(a_p, 0L)
-  let b = ptr_read_i32(b_p, 0L)
-  ptr_free(a_p)
-  ptr_free(b_p)
-  if rc < 0 { return Err("socketpair failed (errno=" + (-rc).to_string() + ")") }
-  Ok((a, b))
+  host_runtime::socketpair()
 }

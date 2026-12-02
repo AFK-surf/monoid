@@ -2,6 +2,7 @@
 // while there are notified messages or a close still to deliver.
 pub val struct Readiness {
   balance : Int
+  queued : Int
   closing : Bool
   // The wake descriptor is closed: nothing signals or drains it again.
   released : Bool
@@ -9,6 +10,7 @@ pub val struct Readiness {
 
 pub struct Mailbox[T] {
   queue : Channel[T]
+  cap : Int
   pub fd : Int
   wake : Wake
   ready : Mutex[Readiness]
@@ -17,24 +19,52 @@ pub struct Mailbox[T] {
 pub fn[T] Mailbox::new(capacity : Int) -> Result[Mailbox[T], String] {
   if capacity < 1 { return Err("empty mailbox") }
   let wake = Wake::open()?
-  Ok(Mailbox::{ fd: wake.reader, wake: wake, queue: Channel::new(capacity), ready: Mutex::new(Readiness::{ balance: 0, closing: false, released: false }) })
+  Ok(Mailbox::{
+    fd: wake.reader,
+    wake: wake,
+    queue: Channel::new(capacity),
+    cap: capacity,
+    ready: Mutex::new(Readiness::{ balance: 0, queued: 0, closing: false, released: false }),
+  })
 }
 
 // Called under the readiness lock. A direct receiver can consume a message
 // before its sender gets this lock, making the balance temporarily negative.
-fn[T] Mailbox::set_ready(self : Mailbox[T], old : Readiness, balance : Int, closing : Bool) -> Unit {
+fn[T] Mailbox::set_ready(self : Mailbox[T], old : Readiness, balance : Int, queued : Int, closing : Bool) -> Unit {
   let before = old.balance > 0 || old.closing
   let after = balance > 0 || closing
   if !old.released && before && !after { self.wake.drain() }
   if !old.released && !before && after { self.wake.signal() }
-  self.ready.set(Readiness::{ balance: balance, closing: closing, released: old.released })
+  self.ready.set(Readiness::{ balance: balance, queued: queued, closing: closing, released: old.released })
   self.ready.unlock()
 }
 
 pub fn[T] Mailbox::send(self : Mailbox[T], msg : T) -> Bool {
   if !self.queue.send(move msg) { return false }
   let old = self.ready.lock()
-  self.set_ready(old, old.balance + 1, old.closing)
+  self.set_ready(old, old.balance + 1, old.queued + 1, old.closing)
+  true
+}
+
+// Non-blocking send: returns `false` immediately when the mailbox is full, closing,
+// or released. Reserves a slot in `queued` before `queue.send` so `queue.send` never
+// blocks, then signals `wake` only after `queue.send` completes.
+pub fn[T] Mailbox::try_send(self : Mailbox[T], msg : T) -> Bool {
+  let old = self.ready.lock()
+  if old.closing || old.released || old.queued >= self.cap {
+    self.ready.unlock()
+    return false
+  }
+  self.ready.set(Readiness::{ balance: old.balance, queued: old.queued + 1, closing: old.closing, released: old.released })
+  self.ready.unlock()
+  if !self.queue.send(move msg) {
+    let cur = self.ready.lock()
+    let next_q = if cur.queued > 0 { cur.queued - 1 } else { 0 }
+    self.set_ready(cur, cur.balance, next_q, cur.closing)
+    return false
+  }
+  let cur = self.ready.lock()
+  self.set_ready(cur, cur.balance + 1, cur.queued, cur.closing)
   true
 }
 
@@ -42,11 +72,12 @@ fn[T] Mailbox::received(self : Mailbox[T], result : Result[Option[T], Unit]) -> 
   match result {
     Ok(Some(_)) => {
       let old = self.ready.lock()
-      self.set_ready(old, old.balance - 1, old.closing)
+      let next_q = if old.queued > 0 { old.queued - 1 } else { 0 }
+      self.set_ready(old, old.balance - 1, next_q, old.closing)
     }
     Ok(None) => {
       let old = self.ready.lock()
-      self.set_ready(old, old.balance, false)
+      self.set_ready(old, old.balance, old.queued, false)
     }
     Err(_) => ()
   }
@@ -68,7 +99,7 @@ pub fn[T] Mailbox::receive(self : Mailbox[T]) -> Option[T] {
 pub fn[T] Mailbox::stop(self : Mailbox[T]) -> Unit {
   let old = self.ready.lock()
   self.queue.close()
-  self.set_ready(old, old.balance, true)
+  self.set_ready(old, old.balance, old.queued, true)
 }
 
 // Closes the wake descriptor under the readiness lock, so a sender still holding the mailbox never writes to a
@@ -76,6 +107,6 @@ pub fn[T] Mailbox::stop(self : Mailbox[T]) -> Unit {
 pub fn[T] Mailbox::release(self : Mailbox[T], w : World) -> Unit {
   let old = self.ready.lock()
   if !old.released { self.wake.close(w) }
-  self.ready.set(Readiness::{ balance: old.balance, closing: old.closing, released: true })
+  self.ready.set(Readiness::{ balance: old.balance, queued: old.queued, closing: old.closing, released: true })
   self.ready.unlock()
 }

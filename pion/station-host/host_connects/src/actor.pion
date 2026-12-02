@@ -56,7 +56,7 @@ pub fn ConnectsRoutes::new(
   handle : ConnectsHandle,
   viewer_of : (host_http::Request) -> TerminalViewer,
 ) -> ConnectsRoutes {
-  ConnectsRoutes::{ handle: handle, viewer_of: viewer_of, pty_cmd: "/bin/sh", offered: fn() -> Bool { true } }
+  ConnectsRoutes::{ handle: handle, viewer_of: viewer_of, pty_cmd: "/bin/sh", offered: fn() -> Bool { false } }
 }
 
 pub fn ConnectsRoutes::with_pty_cmd(self : ConnectsRoutes, cmd : String) -> ConnectsRoutes {
@@ -660,7 +660,7 @@ pub fn with_connects_with_sink(
   let started = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     let factory = card_sink_factory
-    let pump_hub = TerminalsHub::{ state: hub.state, pump_tx: hub.pump_tx, stop: hub.stop }
+    let pump_hub = TerminalsHub::{ cmds: hub.cmds, stop: hub.stop }
     spawn(s, fn() -> Unit {
       run_terminals_hub_pump(w, move pump_hub)
     })
@@ -673,7 +673,7 @@ pub fn with_connects_with_sink(
       run(ConnectsHandle::{ box: box, stop: stop, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub: hub })
     }
     host_runtime::cancel(stop)
-    hub.pump_tx.close()
+    hub.cmds.close()
   })
   box.release(w)
   if started.load() == 1 { Ok(()) } else { Err("cannot start connects actor") }

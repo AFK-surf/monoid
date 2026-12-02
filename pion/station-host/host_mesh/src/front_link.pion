@@ -25,13 +25,14 @@ struct Sock {
   mut head : Bytes
   mut left : Int
   mut over : Bool
-  mut sent_end : Bool
+  mut end_flushed : Bool
+  mut eof_delivered : Bool
   mut failed : String
   mut reading : Bool
   mut waiting : Int64
 }
 
-enum LinkCall { LinkOpen; ControlRead; ControlWrite; LinkListen; LinkAccept; LinkHead(Int64,Bytes); LinkRead(Int64); LinkWrite(Int64,Int64); LinkIgnore }
+enum LinkCall { LinkOpen; ControlRead; ControlWrite; LinkListen; LinkAccept; LinkHead(Int64,Bytes); LinkRead(Int64); LinkWrite(Int64,Int64); LinkFinish(Int64,Int64); LinkIgnore }
 
 struct FrontLink {
   path : String
@@ -215,8 +216,7 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
     "istream.finish" => match f.socks.get(id) {
       None => self.deliver(serial,"the stream is gone",base_codec::json_obj([]),None)
       Some(s) => {
-        s.sent_end=true
-        self.link_issue(LinkWrite(id,serial),"tcp.write",[("id",base_codec::json_int64(s.handle))],Some(be32(END)))
+        self.link_issue(LinkFinish(id,serial),"tcp.write",[("id",base_codec::json_int64(s.handle))],Some(be32(END)))
       }
     }
     "istream.reset" => {
@@ -292,8 +292,12 @@ fn Plane::front_tick(self : Plane, now : Int64) -> Unit {
   self.link_issue(LinkOpen,"unix.open",[("path",base_codec::json_str(f.path))],None)
 }
 
+fn Sock::ready_to_reclaim(self : Sock) -> Bool {
+  self.eof_delivered && self.end_flushed && self.waiting == 0L
+}
+
 fn Plane::sock_maybe_done(self : Plane, sid : Int64, s : Sock) -> Unit {
-  if s.over && s.sent_end && s.chunks.length()==0 && s.waiting==0L {
+  if s.ready_to_reclaim() {
     self.sock_close(sid)
   }
 }
@@ -312,6 +316,7 @@ fn Plane::sock_give(self : Plane, sid : Int64, s : Sock) -> Unit {
       self.deliver(serial,s.failed,base_codec::json_obj([]),None)
     } else if s.over {
       s.waiting=0L
+      s.eof_delivered=true
       self.deliver(serial,"",base_codec::json_obj([]),None)
     }
   }
@@ -392,7 +397,7 @@ fn Plane::front_stream(self : Plane, handle : Int64, head : Bytes) -> Unit {
   let kind=head[16].to_int()&255
   let skip=if kind==2 || kind==3 { 25 } else { 17 }
   if kind==3 { self.link_issue(LinkIgnore,"tcp.close",[("id",base_codec::json_int64(handle))],None); return }
-  let s=Sock::{handle:handle,conn:conn,chunks:[],head:Bytes::new(0),left:0,over:false,sent_end:false,failed:"",reading:false,waiting:0L}
+  let s=Sock::{handle:handle,conn:conn,chunks:[],head:Bytes::new(0),left:0,over:false,end_flushed:false,eof_delivered:false,failed:"",reading:false,waiting:0L}
   f.socks.set(sid,s)
   s.frames(head.slice(skip,head.length()))
   if kind==1 {
@@ -480,9 +485,17 @@ fn Plane::front_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
         self.sock_give(sid,s)
       }
     }
-    LinkWrite(sid,serial) => {
+    LinkWrite(_sid,serial) => {
       self.deliver(serial,d.error,base_codec::json_obj([]),None)
-      match f.socks.get(sid) { Some(s) => self.sock_maybe_done(sid,s); None => () }
+    }
+    LinkFinish(sid,serial) => {
+      self.deliver(serial,d.error,base_codec::json_obj([]),None)
+      if d.error=="" {
+        match f.socks.get(sid) {
+          Some(s) => { s.end_flushed=true; self.sock_maybe_done(sid,s) }
+          None => ()
+        }
+      }
     }
     LinkIgnore => ()
   }

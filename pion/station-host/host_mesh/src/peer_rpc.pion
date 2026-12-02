@@ -469,7 +469,7 @@ fn Plane::mesh_completed(self : Plane,w : World,d : host_shim::ShellDone,now : I
     self.accepted(handle,now,secs)
     return true
   }
-  let q=match n.active.get(d.id) { Some(q) => q; None => return self.member_completed(w,d,now,secs) || self.gate_completed(d,now,secs) || self.forward_completed(w,d,now,secs) }
+  let q=match n.active.get(d.id) { Some(q) => q; None => return self.member_completed(w,d,now,secs) || self.gate_completed(d,now,secs) || self.forward_completed(d,now,secs) }
   let _=n.active.remove(d.id)
   if q.stage is Connect { q.connection=handle }
   if q.stage is AcceptStream && (d.error!="" || handle<0L) {

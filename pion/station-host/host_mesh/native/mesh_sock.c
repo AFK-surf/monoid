@@ -33,28 +33,6 @@ int mesh_set_small_buf(int fd, int bytes) {
   return setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes)) == 0 ? 0 : -1;
 }
 
-int mesh_socketpair(int *out_a, int *out_b) {
-  int fds[2];
-#ifdef __APPLE__
-  if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) < 0) return -errno;
-  int yes = 1;
-  for (int i = 0; i < 2; ++i) {
-    if (fcntl(fds[i], F_SETFD, FD_CLOEXEC) < 0) {
-      int e = -errno;
-      close(fds[0]);
-      close(fds[1]);
-      return e;
-    }
-    (void)setsockopt(fds[i], SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
-  }
-#else
-  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) < 0) return -errno;
-#endif
-  if (out_a) *out_a = fds[0];
-  if (out_b) *out_b = fds[1];
-  return 0;
-}
-
 int mesh_wake_new(void) {
 #ifdef __APPLE__
   int kq = kqueue();

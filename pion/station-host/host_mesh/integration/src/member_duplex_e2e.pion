@@ -18,11 +18,11 @@ fn duplex_it_viewer(role : String, ws : String) -> host_mesh::Viewer {
 fn test_member_duplex_bidir_and_fin_half_close(w : World) -> Unit {
   let viewer = duplex_it_viewer("member", "w1")
   let (open, in_box, plane_done, inbox) = match host_mesh::open_member_duplex_channel(
-    host_mesh::MemberDuplexKind::Phone,
+    host_mesh::MemberDuplexKind::Terminal,
     viewer,
     "POST",
-    "/admin/api/adb",
-    "{\"adb\":{\"op\":\"share\"}}",
+    "/admin/api/terminals/new/view",
+    "{\"terminal\":{\"cols\":80,\"rows\":24}}",
     "CARRY-",
     false,
     -101L,
@@ -105,11 +105,11 @@ fn test_member_duplex_bidir_and_fin_half_close(w : World) -> Unit {
 fn test_member_duplex_slow_reader_backpressure(w : World) -> Unit {
   let viewer = duplex_it_viewer("member", "w1")
   let (open, in_box, plane_done, inbox) = match host_mesh::open_member_duplex_channel(
-    host_mesh::MemberDuplexKind::Phone,
+    host_mesh::MemberDuplexKind::Terminal,
     viewer,
     "POST",
-    "/admin/api/adb",
-    "{\"adb\":{\"op\":\"share\"}}",
+    "/admin/api/terminals/new/view",
+    "{\"terminal\":{\"cols\":80,\"rows\":24}}",
     "",
     true,
     -102L,
@@ -201,11 +201,11 @@ fn test_member_duplex_slow_reader_backpressure(w : World) -> Unit {
 fn test_member_duplex_role_downgrade_cut(w : World) -> Unit {
   let viewer = duplex_it_viewer("member", "w1")
   let (open, in_box, plane_done, inbox) = match host_mesh::open_member_duplex_channel(
-    host_mesh::MemberDuplexKind::Phone,
+    host_mesh::MemberDuplexKind::Terminal,
     viewer,
     "POST",
-    "/admin/api/adb",
-    "{\"adb\":{\"op\":\"share\"}}",
+    "/admin/api/terminals/new/view",
+    "{\"terminal\":{\"cols\":80,\"rows\":24}}",
     "",
     false,
     -103L,
@@ -271,11 +271,11 @@ fn test_member_duplex_concurrent_streams(w : World) -> Unit {
       let tok = -200L - idx.to_int64()
       let tag = "STREAM-" + idx.to_string() + "-OK"
       let (open, in_box, plane_done, inbox) = match host_mesh::open_member_duplex_channel(
-        host_mesh::MemberDuplexKind::Phone,
+        host_mesh::MemberDuplexKind::Terminal,
         viewer,
         "POST",
-        "/admin/api/adb",
-        "{\"adb\":{\"op\":\"share\"}}",
+        "/admin/api/terminals/new/view",
+        "{\"terminal\":{\"cols\":80,\"rows\":24}}",
         "",
         false,
         tok,

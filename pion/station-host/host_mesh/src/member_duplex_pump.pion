@@ -54,45 +54,9 @@ pub struct MemberDuplexOpen {
   inbox : PlaneInbox
 }
 
-pub struct PeerDeviceOpen {
-  pub workspace : String
-  pub peer : String
-  pub session : String
-  pub device : String
-  pub probe : Bool
-  pub duplex : MemberDuplexOpen
-}
-
-struct PendingMemberTunnel {
-  conn : Int64
-  key : String
-  reply : Channel[Result[MemberDuplexOpen, String]]
-}
-
 pub fn PlaneInbox::member_duplex(self : PlaneInbox, queue : DuplexQueue[MemberDuplexOpen]) -> Bool {
   let message = PlaneMessage::MemberDuplex(queue)
   self.input.send(move message)
-}
-
-pub fn PlaneInbox::peer_devices(self : PlaneInbox, queue : DuplexQueue[PeerDeviceOpen]) -> Bool {
-  let message = PlaneMessage::PeerDevices(queue)
-  self.input.send(move message)
-}
-
-pub fn PlaneInbox::open_member_tunnel(self : PlaneInbox, conn : Int64, key : String) -> Result[MemberDuplexOpen, String] {
-  let reply : Channel[Result[MemberDuplexOpen, String]] = Channel::new(1)
-  let msg = PlaneMessage::OpenMemberTunnel(conn, key, reply)
-  if !self.input.send(move msg) { return Err("plane stopped") }
-  match reply.recv_timeout(10000L) {
-    Ok(Some(res)) => res
-    Ok(None) => Err("plane stopped")
-    Err(_) => Err("timed out opening phone tunnel on member connection")
-  }
-}
-
-pub fn MemberDuplexOpen::open_reverse_tunnel(self : MemberDuplexOpen) -> Result[MemberDuplexOpen, String] {
-  if self.conn < 0L { return Err("no active member connection") }
-  self.inbox.open_member_tunnel(self.conn, self.viewer_key)
 }
 
 pub fn MemberDuplexOpen::release_aborted(self : MemberDuplexOpen, w : World) -> Unit {

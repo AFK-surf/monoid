@@ -14,13 +14,11 @@ fn duplex_test_viewer(role : String, ws : String) -> Viewer {
   }
 }
 
-test "member duplex: classification and role/path authorization for Phone and Terminal" {
+test "member duplex: classification and role/path authorization for Terminal" {
   let parse = fn(s : String) -> base_codec::Json {
     match base_codec::json_parse(s) { Ok(v) => v; Err(_) => base_codec::json_null() }
   }
   debug_assert(classify_member_duplex(parse("{\"method\":\"POST\",\"path\":\"/admin/api/terminals/new/view\",\"terminal\":{\"cols\":80,\"rows\":24}}")) is Some(MemberDuplexKind::Terminal), "terminal classified")
-  debug_assert(classify_member_duplex(parse("{\"method\":\"POST\",\"path\":\"/admin/api/adb\",\"adb\":{\"op\":\"share\"}}")) is Some(MemberDuplexKind::Phone), "phone classified")
-  // Rig tunnels belong exclusively to peer `stillfail/http/1`, NEVER the member door.
   debug_assert(classify_member_duplex(parse("{\"method\":\"POST\",\"path\":\"/admin/api/rigs/r1/devices/d1/tunnel\",\"rig\":{\"rig\":\"r1\",\"device\":\"d1\"}}")).is_none(), "rig head must not be classified on member door")
   debug_assert(classify_member_duplex(parse("{\"method\":\"GET\",\"path\":\"/admin/api/sessions\"}")).is_none(), "ordinary request not duplex")
 
@@ -28,14 +26,9 @@ test "member duplex: classification and role/path authorization for Phone and Te
   let ro = duplex_test_viewer("viewer", "w1")
   let no_ws = duplex_test_viewer("member", "")
 
-  debug_assert(authorize_member_duplex(MemberDuplexKind::Phone, rw, "POST", "/admin/api/adb").is_ok(), "rw phone allowed")
   debug_assert(authorize_member_duplex(MemberDuplexKind::Terminal, rw, "POST", "/admin/api/terminals/new/view").is_ok(), "rw terminal new allowed")
   debug_assert(authorize_member_duplex(MemberDuplexKind::Terminal, ro, "POST", "/admin/api/terminals/term-1/view").is_ok(), "read-only viewer may spectate existing terminal")
 
-  match authorize_member_duplex(MemberDuplexKind::Phone, ro, "POST", "/admin/api/adb") {
-    Err((403, _)) => ()
-    _ => panic("read-only phone must be 403")
-  }
   match authorize_member_duplex(MemberDuplexKind::Terminal, ro, "POST", "/admin/api/terminals/new/view") {
     Err((403, _)) => ()
     _ => panic("read-only terminal new must be 403")
@@ -48,7 +41,7 @@ test "member duplex: classification and role/path authorization for Phone and Te
     Err((404, _)) => ()
     _ => panic("path traversal must be 404")
   }
-  match authorize_member_duplex(MemberDuplexKind::Phone, no_ws, "POST", "/admin/api/adb") {
+  match authorize_member_duplex(MemberDuplexKind::Terminal, no_ws, "POST", "/admin/api/terminals/new/view") {
     Err((401, _)) => ()
     _ => panic("empty workspace must be 401")
   }
@@ -60,7 +53,6 @@ test "member duplex: DuplexQueue non-blocking bounded admission and max_active c
   debug_assert(q.try_push(2), "second push succeeds")
   debug_assert(!q.try_push(3), "third push rejected immediately without blocking when cap/max_active reached")
   debug_assert(q.recv() == Some(1), "first recv")
-  // Still 2 active until done_worker is called
   debug_assert(!q.try_push(3), "max_active still blocks new push until done_worker")
   q.done_worker()
   debug_assert(q.try_push(3), "push succeeds after done_worker frees slot")

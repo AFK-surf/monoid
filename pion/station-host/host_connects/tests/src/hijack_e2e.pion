@@ -39,7 +39,7 @@ fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, Strin
         _ => host_connects::TerminalViewer::{ name: "", email: "", workspace: "", read_only: true }
       }
     }
-    host_connects::ConnectsRoutes::new(h.clone(), viewer_of).register(routes)
+    host_connects::ConnectsRoutes::new(h.clone(), viewer_of).with_offered(fn() -> Bool { true }).register(routes)
     let head_json = terminals_proto::TerminalHead::{
       terminal: terminals_proto::TerminalHeadInner::{
         cols: 80, rows: 24, control: Some(true), taken: Some(true), cwd: Some("/tmp"), chat: None,

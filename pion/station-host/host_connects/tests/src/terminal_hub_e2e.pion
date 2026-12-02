@@ -175,6 +175,61 @@ fn test_terminal_hub_channel_gate_spectate_and_reconnect(w : World, base : Strin
         }
       }
 
+      // (6) P1-A: Slow viewer never reads while term_id floods output -> MUST NOT stall a second terminal or shutdown!
+      if err_msg.is_none() {
+        let fd_slow = tcp_connect(w, "127.0.0.1", port)
+        let fd_flood = tcp_connect(w, "127.0.0.1", port)
+        if fd_slow >= 0 && fd_flood >= 0 {
+          let _ = tcp_write(w, fd_slow, ro_req)
+          let _ = tcp_write(w, fd_flood, reconn_req)
+          let _ = tcp_set_nonblock(w, fd_flood, true)
+          let _ = hub_read_until(w, fd_flood, "\"types\":true", 20)
+          // Flood >1100 lines into term_id while fd_slow never reads a byte.
+          let _ = tcp_write(w, fd_flood, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "i=0; while [ $i -lt 1100 ]; do printf 'FLOOD-%d\\n' $i; i=$((i+1)); done; printf 'FLOOD_END\\n'\n"))
+          // Meanwhile open a completely independent second terminal and verify it responds immediately!
+          let fd_other = tcp_connect(w, "127.0.0.1", port)
+          if fd_other < 0 {
+            err_msg = Some("connect fd_other failed")
+          } else {
+            let _ = tcp_write(w, fd_other, stable_req)
+            let _ = tcp_set_nonblock(w, fd_other, true)
+            let rx_o = hub_read_until(w, fd_other, "\"types\":true", 20)
+            let term2 = hub_extract_term_id(rx_o)
+            let _ = tcp_write(w, fd_other, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s\\n' OTHER_ OK\n"))
+            let out_o = hub_read_until(w, fd_other, "OTHER_OK", 20)
+            if term2 == "" || !out_o.contains("OTHER_OK") {
+              err_msg = Some("second terminal stalled by slow viewer on first terminal: " + out_o)
+            } else {
+              // (7) P1-B: Displaced view input after takeover & post-exit write must not leak or corrupt fd!
+              let fd_take = tcp_connect(w, "127.0.0.1", port)
+              if fd_take >= 0 {
+                let take_req = "POST /admin/api/terminals/" + term2 + "/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_json + "\n"
+                let _ = tcp_write(w, fd_take, take_req)
+                let _ = tcp_set_nonblock(w, fd_take, true)
+                let rx_t = hub_read_until(w, fd_take, "\"types\":true", 20)
+                if !rx_t.contains("\"types\":true") {
+                  err_msg = Some("takeover view did not acquire typing control")
+                } else {
+                  let _ = tcp_write(w, fd_other, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s\\n' DISPLACED_ LEAK\n"))
+                  let leak = hub_read_until(w, fd_take, "DISPLACED_LEAK", 4)
+                  if leak.contains("DISPLACED_LEAK") {
+                    err_msg = Some("displaced view input leaked to PTY after takeover")
+                  } else {
+                    let _ = tcp_write(w, fd_take, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "exit 0\n"))
+                    let _ = hub_read_until(w, fd_take, "\"ended\":", 30)
+                    let _ = tcp_write(w, fd_take, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "post-exit-noop\n"))
+                  }
+                }
+                tcp_close(w, fd_take)
+              }
+            }
+            tcp_close(w, fd_other)
+          }
+        }
+        if fd_slow >= 0 { tcp_close(w, fd_slow) }
+        if fd_flood >= 0 { tcp_close(w, fd_flood) }
+      }
+
       host_runtime::cancel(http_tok)
     })
     inbox.release(w)
