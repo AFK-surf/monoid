@@ -662,6 +662,6 @@ test "workspace profiles list: long station name with long creditsText at 320pt 
   })
   t.draw()
   assert_eq(t.audit(), [], msg="audit failed at 320pt 1.3x: " + t.audit().join("; "))
-  assert_true(t.words().iter().any(fn(x) { x.0.has_prefix("production-workstation") }), msg="long station shown and truncated")
+  assert_true(t.words().iter().any(fn(x) { x.0.has_prefix("prod") && x.3 <= pl_station_max_w + 1.0 }), msg="long station shown and truncated within cap")
   assert_true(t.words().iter().any(fn(x) { x.0 == "Claude Gone" }), msg="missing station profile row still shown cleanly")
 }
