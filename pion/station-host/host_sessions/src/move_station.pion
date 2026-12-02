@@ -87,8 +87,9 @@ fn MoveHandle::move_rest(self : MoveHandle, w : World, data : String, plane : ho
   }
   let there = match host_upkeep::mapped_of(w,data,ws,to) { Ok(m) => m; Err(e) => return failed_item("connects",ws,e) }
   // (and the logins its connects are bound to that are copies of the station it goes to: as that station names them)
-  match host_upkeep::hosted_there(w,data,home,ws,to,fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) }) {
-    Ok(h) => { for pid in h.keys() { if there.get(pid) is None { there.set(pid,h.get(pid).unwrap_or("")) } } }
+  // (as that station says now, over what a move before kept of them)
+  match host_upkeep::hosted_there(w,data,home,ws,to,there,fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) }) {
+    Ok(_) => ()
     Err(e) => return failed_item("connects",ws,e)
   }
   let connects = match host_upkeep::connects_in(w,data,home,ws) { Ok(c) => c; Err(e) => return failed_item("connects",ws,e) }

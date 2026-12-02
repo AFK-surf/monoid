@@ -5,7 +5,8 @@
 // with the rest, its sign-in file across, the move page planning it; an archived Feishu chat refuses it before any login
 // goes; one asked again after a refused connect binds it to the login it moved before; one taken up again leaves a
 // sign-in renewed there as it is; a connect moved there and back keeps one record of its last hand-over; a connect bound to
-// a copy of a login of the station it goes to is bound to that login there. Under scripts/native.ts run (mesh runner
+// a copy of a login of the station it goes to is bound to that login there, as that station names it now, and stays here
+// once it no longer hosts it. Under scripts/native.ts run (mesh runner
 // archive-rs reader launcher), as fault-replica-retire-move.test.ts.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
@@ -297,4 +298,49 @@ test("a connect bound to a copy of a login the station it goes to hosts is bound
   // its host stays there, never a copy of it
   assert.notEqual(there.profiles.find((p: any) => p.id === target.id).share?.borrowed, true);
   await Promise.all([source.stop(), dest.stop()]);
+});
+
+// A move whose connect was refused there, its login moved (`p-2` there, a copy of it here): the station it goes to then
+// names that login otherwise, or hosts it no more.
+const retriedAfter = async (change: (login: any) => void) => {
+  const login = (name: string) => ({ id: "p", name, runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: name + "-fixture" } });
+  const connect = { id: "f1", kind: "feishu", enabled: false, bind: { runtime: "claude", profile: "p" }, feishu: { appId: "cli_fixture", appSecret: "fixture" } };
+  const { a, b, stations: [source, dest] } = await pair(["source", "target"], [{ language: "en", profiles: [login("source")], connects: [connect] }, { language: "en", profiles: [login("target")] }]);
+  const targetFile = join(b.data, "config.json");
+  const run = async (previous?: number) => {
+    assert.equal((await http(source.door, "/admin-api/move", { body: { to: b.id, all: true } })).status, 202);
+    return given("the whole move ended", async () => { const p = await ended(source.door, b.id)(); return p && p.at !== previous && p; }, source.err, 90_000);
+  };
+  writeFileSync(targetFile, JSON.stringify({ ...readJson(targetFile), connects: [{ ...connect, id: "f1@" + a.id }] }));
+  const first = await run();
+  assert.match(first.failed?.error ?? "", /already/);
+  const target = readJson(targetFile);
+  const hosted = target.profiles.find((p: any) => p.name === "source");
+  const copy = readJson(join(a.data, "config.json")).profiles.find((p: any) => p.id === "p");
+  assert.equal(hosted.id, "p-2");
+  assert.ok(copy.share.borrowed === true && copy.share.host === b.id && copy.share.id === hosted.share.id, JSON.stringify(copy));
+  change(hosted);
+  writeFileSync(targetFile, JSON.stringify({ ...target, connects: [] }));
+  const second = await run(first.at);
+  return { a, b, second, share: copy.share.id, stop: () => Promise.all([source.stop(), dest.stop()]) };
+};
+
+test("a move asked again binds a connect to its login as the station it goes to names it now", { skip, timeout: 120_000 }, async () => {
+  const { a, b, second, share, stop } = await retriedAfter((login) => { login.id = "p-restored"; });
+  assert.equal(second.failed, null, JSON.stringify(second));
+  const there = readJson(join(b.data, "config.json"));
+  assert.equal(there.profiles.find((p: any) => p.share?.id === share)?.id, "p-restored");
+  assert.equal(there.connects[0].bind.profile, "p-restored");
+  assert.deepEqual(readJson(join(a.data, "config.json")).connects ?? [], []);
+  await stop();
+});
+
+test("a move asked again keeps a connect here once the station it goes to no longer hosts its login", { skip, timeout: 120_000 }, async () => {
+  const { a, b, second, stop } = await retriedAfter((login) => { delete login.share; });
+  assert.match(String(second.failed?.error), /not known/, JSON.stringify(second));
+  assert.deepEqual(readJson(join(a.data, "config.json")).connects.map((c: any) => c.id), ["f1"]);
+  assert.deepEqual(readJson(join(b.data, "config.json")).connects ?? [], []);
+  // what the move before kept of its id there let go
+  assert.ok(!JSON.stringify(readJson(join(a.data, "move/accounts-mapped.json")) ?? {}).includes("p-2"));
+  await stop();
 });

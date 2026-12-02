@@ -267,10 +267,10 @@ pub fn mapped_set(w : World, data : String, ws : String, to : String, pid : Stri
 }
 
 // The logins `ws`'s connects are bound to that are copies of station `to`'s (a whole move takes no host of those: its
-// host is there already), by their ids here and there, as `to` says by `move.accounts` that it hosts each (move_lend
-// `move_accounts_answer`); one it does not say it hosts left out, its connect kept here.
-pub fn hosted_there(w : World, data : String, home : String, ws : String, to : String, ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail]) -> Result[Map[String,String],String] {
-  let out : Map[String,String] = Map::new()
+// host is there already) put in `there` (and kept) by their ids there as `to` says now by `move.accounts` that it hosts
+// each (move_lend `move_accounts_answer`), over what a move before kept of them; one it does not say it hosts taken out,
+// its connect kept here.
+pub fn hosted_there(w : World, data : String, home : String, ws : String, to : String, there : Map[String,String], ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail]) -> Result[Unit,String] {
   let asked : Array[(String,base_codec::Json)] = []
   for c in connect_entries(w,data)? {
     let pid = jstr(jget(c,"bind"),"profile")
@@ -280,13 +280,26 @@ pub fn hosted_there(w : World, data : String, home : String, ws : String, to : S
       _ => ()
     }
   }
-  if asked.length() == 0 { return Ok(out) }
+  if asked.length() == 0 { return Ok(()) }
   let a = match ask(base_codec::json_obj([("method",base_codec::json_str("move.accounts")),("accounts",base_codec::json_obj(asked))])) { Ok(a) => a; Err(e) => return Err(e.words()) }
   for kv in asked {
     let (pid,_) = kv
-    match (jget(jget(a,"here"),pid),jget(jget(a,"hosts"),pid)) { (Str(there),Bool(true)) if there != "" => out.set(pid,there); _ => () }
+    match (jget(jget(a,"here"),pid),jget(jget(a,"hosts"),pid)) {
+      (Str(id),Bool(true)) if id != "" => { there.set(pid,id); mapped_set(w,data,ws,to,pid,id)? }
+      _ => { let _ = there.remove(pid); mapped_drop(w,data,ws,to,pid)? }
+    }
   }
-  Ok(out)
+  Ok(())
+}
+
+// What a move of `ws` to `to` kept of login `pid`'s id there let go.
+fn mapped_drop(w : World, data : String, ws : String, to : String, pid : String) -> Result[Unit,String] {
+  let k = ws + "\n" + to + "\n" + pid
+  let all = mapped_all(w,data)?
+  if base_codec::json_obj_get(all,k) is None { return Ok(()) }
+  let rest : Array[(String,base_codec::Json)] = []
+  for kv in all { let (key,_) = kv; if key != k { rest.push(kv) } }
+  write_private(data + "/move/accounts-mapped.json",base_codec::json_stringify(base_codec::json_obj(rest)))
 }
 
 // The move of `ws` to `to` done: what it kept of its logins' ids there let go.
