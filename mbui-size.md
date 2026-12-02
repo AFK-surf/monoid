@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e0cf3cdc3](https://github.com/AFK-surf/monoid/commit/e0cf3cdc370b19a4002201207490c50f89587fcd) feat(station): add stillfail cpu-profile command f | 3.06 | 4.19 | 17.85 | 40.56 | 63.23 | 35.66 | 72.45 | 124.13 | 136.62 |
 | [6bbc7e980](https://github.com/AFK-surf/monoid/commit/6bbc7e980d1eb4bbe6b2d11f58e854dd8550e998) feat(pion/client-core): answer stationSearch, driv | 3.06 | 4.19 | 17.85 | 40.52 | 63.22 | 35.63 | 72.45 | 123.62 | 137.77 |
 | [01eaa71ed](https://github.com/AFK-surf/monoid/commit/01eaa71ede8b598f9e8a485d8ad5495096dfdc1e) feat(ios): drag to select in the automatic decisio | 3.06 | 4.19 | 17.85 | 40.52 | 63.22 | 35.63 | 72.45 | 123.62 | 137.77 |
 | [0dcf1dbd6](https://github.com/AFK-surf/monoid/commit/0dcf1dbd66bc0c29247139fe4390e6a5cb316265) feat(lock): PAKE-anchored offline new-root recover | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 120.77 | 131.21 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c06f709fb](https://github.com/AFK-surf/monoid/commit/c06f709fbdbe63d6ce45cb8d7132d0af2760114d) feat(pion/client-core): run the core's tests in CI | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.67 | 143.38 |
 | [2addd499f](https://github.com/AFK-surf/monoid/commit/2addd499ff137811410a217a17a88cf038de9697) fix(station): bound handover shutdown within launc | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.67 | 143.38 |
 | [a03308690](https://github.com/AFK-surf/monoid/commit/a03308690068512248d03ba8a78d06bdee7997af) feat(pion): port Windows/Android host_tell reports | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.67 | 143.38 |
-| [4d9743bc7](https://github.com/AFK-surf/monoid/commit/4d9743bc759f66265de002f4debb21a1a6bd1ede) chore(station): delete the MoonBit reader and stat | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.67 | 143.38 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e0cf3cdc3](https://github.com/AFK-surf/monoid/commit/e0cf3cdc370b19a4002201207490c50f89587fcd) feat(station): add stillfail cpu-profile command f | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.15 |
 | [6bbc7e980](https://github.com/AFK-surf/monoid/commit/6bbc7e980d1eb4bbe6b2d11f58e854dd8550e998) feat(pion/client-core): answer stationSearch, driv | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.15 |
 | [01eaa71ed](https://github.com/AFK-surf/monoid/commit/01eaa71ede8b598f9e8a485d8ad5495096dfdc1e) feat(ios): drag to select in the automatic decisio | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.41 |
 | [0dcf1dbd6](https://github.com/AFK-surf/monoid/commit/0dcf1dbd66bc0c29247139fe4390e6a5cb316265) feat(lock): PAKE-anchored offline new-root recover | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.29 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c06f709fb](https://github.com/AFK-surf/monoid/commit/c06f709fbdbe63d6ce45cb8d7132d0af2760114d) feat(pion/client-core): run the core's tests in CI | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.93 |
 | [2addd499f](https://github.com/AFK-surf/monoid/commit/2addd499ff137811410a217a17a88cf038de9697) fix(station): bound handover shutdown within launc | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.84 |
 | [a03308690](https://github.com/AFK-surf/monoid/commit/a03308690068512248d03ba8a78d06bdee7997af) feat(pion): port Windows/Android host_tell reports | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.89 |
-| [4d9743bc7](https://github.com/AFK-surf/monoid/commit/4d9743bc759f66265de002f4debb21a1a6bd1ede) chore(station): delete the MoonBit reader and stat | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.95 |
