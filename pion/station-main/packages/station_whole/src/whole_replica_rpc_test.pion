@@ -417,6 +417,80 @@ test "whole_replica_rpc: adversarial isolation, path traversal, symlinks, corrup
   let _ = gen
 }
 
+test "whole_replica_rpc: low-disk pause refuses buffered and streaming replica.put and announces acceptCopies=false" {
+  let mem = MemReplicaFs::new()
+  let st = ReplicaRpcState::with_fs("/data", "/", mem.as_fs())
+  let ws = "ws_alpha_01"
+  let origin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let in_ws = fn(p : String, w : String) -> Bool { p == origin && w == ws }
+
+  // Put an initial file while healthy so we verify already-kept copies stay readable under low disk.
+  let kept_bytes = "kept-before-low-disk".to_bytes()
+  let kept_hash = wrpc_sha256_hex(kept_bytes)
+  let put_kept = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.put")),
+    ("workspace", base_codec::json_str(ws)),
+    ("origin", base_codec::json_str(origin)),
+    ("kind", base_codec::json_str("file")),
+    ("name", base_codec::json_str(kept_hash)),
+  ])
+  wrpc_assert(handle_whole_replica_rpc(st, origin, ws, put_kept, Some(kept_bytes), true, in_ws, true, false, 1000L) is ReplicaRpcReply::JsonOk(_), "initial put ok")
+
+  // Pause for low disk.
+  st.disk_low_paused = true
+
+  // 1. replica.hello announces acceptCopies=false even while accept_others=true.
+  let hello_req = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.hello")),
+    ("workspace", base_codec::json_str(ws)),
+    ("formerly", base_codec::json_arr([])),
+    ("acceptCopies", base_codec::json_bool(true)),
+  ])
+  match handle_whole_replica_rpc(st, origin, ws, hello_req, None, true, in_ws, true, false, 1001L) {
+    ReplicaRpcReply::JsonOk(j) => wrpc_assert(!wrpc_json_bool(j, "acceptCopies"), "hello must report acceptCopies=false when disk_low_paused")
+    _ => panic("expected JsonOk for replica.hello")
+  }
+
+  // 2. Buffered replica.put is refused with REPLICA_DISK_LOW_REFUSAL.
+  let new_bytes = "blocked-while-low-disk".to_bytes()
+  let new_hash = wrpc_sha256_hex(new_bytes)
+  let put_new = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.put")),
+    ("workspace", base_codec::json_str(ws)),
+    ("origin", base_codec::json_str(origin)),
+    ("kind", base_codec::json_str("file")),
+    ("name", base_codec::json_str(new_hash)),
+  ])
+  match handle_whole_replica_rpc(st, origin, ws, put_new, Some(new_bytes), true, in_ws, true, false, 1002L) {
+    ReplicaRpcReply::Refused(e) => wrpc_assert(e == REPLICA_DISK_LOW_REFUSAL, "expected disk-low refusal, got: " + e)
+    _ => panic("buffered replica.put must be refused when disk_low_paused")
+  }
+
+  // 3. Streaming replica.put is also refused with REPLICA_DISK_LOW_REFUSAL.
+  match begin_replica_stream_put(st, 88L, origin, ws, put_new, in_ws, true, false, 1003L) {
+    Err(e) => wrpc_assert(e == REPLICA_DISK_LOW_REFUSAL, "expected streaming disk-low refusal, got: " + e)
+    Ok(_) => panic("streaming replica.put must be refused when disk_low_paused")
+  }
+
+  // 4. Existing kept copy remains readable via replica.get.
+  let get_kept = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.get")),
+    ("workspace", base_codec::json_str(ws)),
+    ("origin", base_codec::json_str(origin)),
+    ("gen", base_codec::Json::Null),
+    ("name", base_codec::json_str(kept_hash)),
+  ])
+  wrpc_assert(handle_whole_replica_rpc(st, origin, ws, get_kept, None, true, in_ws, true, false, 1004L) is ReplicaRpcReply::FileStreamOk(_, _, _, _, _), "existing kept file must stay readable under low disk")
+
+  // 5. Clearing disk_low_paused restores acceptCopies=true and replica.put.
+  st.disk_low_paused = false
+  match handle_whole_replica_rpc(st, origin, ws, hello_req, None, true, in_ws, true, false, 1005L) {
+    ReplicaRpcReply::JsonOk(j) => wrpc_assert(wrpc_json_bool(j, "acceptCopies"), "hello must report acceptCopies=true after recovery")
+    _ => panic("expected JsonOk for replica.hello after recovery")
+  }
+  wrpc_assert(handle_whole_replica_rpc(st, origin, ws, put_new, Some(new_bytes), true, in_ws, true, false, 1006L) is ReplicaRpcReply::JsonOk(_), "buffered replica.put succeeds after recovery")
+}
+
 // Test-only in-memory ReplicaFs (moved from whole_replica_rpc.pion)
 
 pub struct MemReplicaFs {

@@ -1449,6 +1449,7 @@ pub fn DaemonStorageUpkeep::tick(
   on_checkpoint : Option[() -> Unit],
   on_disk_pressure : (Int64, Bool, Int64) -> Unit,
   on_runners~ : Option[(Int64) -> Unit] = None,
+  on_disk_tier~ : Option[(station_ops::DiskTier) -> Unit] = None,
 ) -> Unit {
   let cfg_machine_key = match base_codec::json_get(raw_cfg, "machine") {
     Some(v) => base_codec::json_stringify(v)
@@ -1533,6 +1534,10 @@ pub fn DaemonStorageUpkeep::tick(
     match station_ops::disk_space(self.upkeep.data_dir) {
       Some(ds) => {
         tier = station_ops::disk_tier(ds.free, ds.total)
+        match on_disk_tier {
+          Some(f) => f(tier)
+          None => ()
+        }
         match tier {
           station_ops::DiskTier::Ok => ()
           station_ops::DiskTier::Soft => {

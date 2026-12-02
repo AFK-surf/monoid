@@ -688,6 +688,28 @@ test "whole_daemon_replica: R3 P0-1 sources_missing, P1-2 streaming S3 SFB1, P1-
   wdr_assert(!r.peer_offline.contains(ws + "\u{0000}" + p_ref), "Refused/conflict must NOT mark peer offline")
   r.complete_target_err(ws, "peer:" + p_to, "peer v2 bytes RPC timed out", 10000L)
   wdr_assert(r.peer_offline.contains(ws + "\u{0000}" + p_to), "timeout error marks peer offline")
+
+  // Low-disk refusal marks peer non-accepting (auto keeper failover) without marking it offline.
+  let p_low = "6666666666666666666666666666666666666666666666666666666666666666"
+  let p_alt = "7777777777777777777777777777777777777777777777777777777777777777"
+  let p_alt2 = "8888888888888888888888888888888888888888888888888888888888888888"
+  let accept_map : Map[String, Bool] = Map::new()
+  r.complete_target_err(
+    ws,
+    "peer:" + p_low,
+    station_whole::REPLICA_DISK_LOW_REFUSAL,
+    10000L,
+    peer_accept_copies=Some(accept_map),
+  )
+  wdr_assert(!r.peer_offline.contains(ws + "\u{0000}" + p_low), "low-disk refusal must NOT mark peer offline")
+  let marked_non_accepting = match accept_map.get(ws + "\u{0000}" + p_low) {
+    Some(false) => true
+    _ => false
+  }
+  wdr_assert(marked_non_accepting, "low-disk refusal marks peer non-accepting")
+  let cfg_auto = station_replica::read_backup_config(base_codec::json_obj([]))
+  let ks = r.select_keepers_for_ws(ws, origin, [origin, p_low, p_alt, p_alt2], cfg_auto, accept_map)
+  wdr_assert(ks.length() == 2 && !ks.contains(p_low), "select_keepers_for_ws skips low-disk peer and picks next keepers")
 }
 
 fn wdr_gen_hex64(idx : Int) -> String {

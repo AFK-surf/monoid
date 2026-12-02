@@ -7,6 +7,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { type DiskTier, nextDiskLowPaused } from "../ops/disk.ts";
 import { log } from "../ops/log.ts";
 import { type Fibers, wall } from "../ops/fibers.ts";
 import type { StoreChange } from "../store/rows.ts";
@@ -151,6 +152,8 @@ export type CopiesDeps = {
   s3ClientOptions?: S3ClientOptions;
   /// Active OTLP traces batcher for `replica.export` and `replica.level` spans.
   traces?: () => Traces | null;
+  /// Optional startup disk-tier probe so a station starting under low disk refuses copies immediately.
+  diskTier?: () => Promise<DiskTier>;
   chatBinary?: string;
 };
 
@@ -331,6 +334,9 @@ export class Copies {
   readonly #old = new Set<string>();
   /// Whether each peer accepts copies of other stations (from `replica.hello`; absent means true).
   readonly #peerAccepts = new Map<string, boolean>();
+  /// Transient low-disk pause (`nextDiskLowPaused` hysteresis): refuses new incoming `replica.put` and announces
+  /// `acceptCopies: false`, without ever handing over or dropping already-kept copies.
+  #diskLowPaused = false;
   /// Peers recently heard from (online).
   readonly #online = new Set<string>();
   /// The stand-in whose first copy is being brought, by workspace (`#level`): one at a time.
@@ -391,6 +397,10 @@ export class Copies {
   async start(): Promise<void> {
     // (what each place holds asked of it again as this station starts)
     for (const k of this.#keeping.values()) k.known = null;
+    if (this.#d.diskTier !== undefined) {
+      const tier = await this.#d.diskTier().catch(() => "ok" as const);
+      this.#diskLowPaused = nextDiskLowPaused(this.#diskLowPaused, tier);
+    }
     await this.#sweepChatWork();
     await this.placesChanged();
   }
@@ -689,13 +699,33 @@ export class Copies {
     return here === null || roster === null ? [] : keepers(ws, here, roster.map((s) => s.id));
   }
 
+  #acceptingCopies(): boolean {
+    return this.#backup().acceptOthers && !this.#diskLowPaused;
+  }
+
+  /// Whether incoming `replica.put` is currently paused due to low local disk space.
+  diskLowPaused(): boolean {
+    return this.#diskLowPaused;
+  }
+
+  /// Updates the low-disk pause state with hysteresis (`low` pauses new incoming `replica.put` and announces
+  /// `acceptCopies: false`, `ok` resumes, `soft` holds). Never hands over or drops already-kept copies.
+  setDiskTier(tier: DiskTier): void {
+    const next = nextDiskLowPaused(this.#diskLowPaused, tier);
+    if (next === this.#diskLowPaused) return;
+    this.#diskLowPaused = next;
+    log.info("copies", next ? "pausing incoming replica copies while disk is low" : "resuming incoming replica copies after disk recovered", { tier });
+    this.#hello();
+    this.#changed(0);
+  }
+
   /// Each other station of each workspace told this one is up (and what it once was): one that keeps this station's
   /// copies is brought level as it answers, one whose copies this one keeps knows to bring them.
   #hello(): void {
     const here = this.#d.here();
     if (here === null) return;
     const formerly = this.#was;
-    const acceptCopies = this.#backup().acceptOthers;
+    const acceptCopies = this.#acceptingCopies();
     for (const { workspace: ws } of this.#d.places().workspaces) {
       for (const s of this.#d.roster(ws) ?? []) {
         if (s.id === here) continue;
@@ -706,7 +736,7 @@ export class Copies {
 
   /// `peer` told this station is up in `ws` (`replica.hello`, a few bytes its station's process answers): "up" where it
   /// answers, "old" where it refuses as a station from before copies does, "away" where the request fails.
-  #sayHello(ws: string, peer: string, formerly = this.#was, acceptCopies = this.#backup().acceptOthers): Promise<"up" | "old" | "away"> {
+  #sayHello(ws: string, peer: string, formerly = this.#was, acceptCopies = this.#acceptingCopies()): Promise<"up" | "old" | "away"> {
     return this.#d.ask(peer, { method: "replica.hello", workspace: ws, formerly, acceptCopies }).then(
       (answer) => {
         this.#old.delete(peer);
@@ -797,6 +827,7 @@ export class Copies {
       inWorkspace: (peer, ws) => this.inWorkspace(peer, ws),
       hello: (peer, ws, formerly, acceptCopies) => this.heard(peer, ws, formerly, acceptCopies),
       acceptOthers: () => this.#backup().acceptOthers,
+      diskLow: () => this.#diskLowPaused,
       guardWrite: (ws, origin, fn) => this.#guardWrite(ws, origin, fn),
       chat: (ws, origin, thread) => this.chat(ws, origin, thread),
     });
@@ -808,7 +839,7 @@ export class Copies {
   /// up all the same). One that does not answer may still run, cut off: nothing here takes it for gone.
   async answering(ws: string, station: string): Promise<boolean> {
     try {
-      const answer = await this.#d.ask(station, { method: "replica.hello", workspace: ws, formerly: this.#was, acceptCopies: this.#backup().acceptOthers });
+      const answer = await this.#d.ask(station, { method: "replica.hello", workspace: ws, formerly: this.#was, acceptCopies: this.#acceptingCopies() });
       this.#old.delete(station);
       this.#online.add(station);
       this.#peerAccepts.set(station, answer?.acceptCopies !== false);
@@ -1099,6 +1130,9 @@ export class Copies {
         });
         if (span && traces) traces.endInternal(span, "replica.level", [["stillfail.target_kind", "station"], ["stillfail.missing", done.missing]], false, { alwaysKeep: false, slowMs: 500 });
       } catch (e) {
+        const refusedCopies = e instanceof Refused && /not accepting copies|disk is low/i.test(e.message);
+        const wasAccepting = this.#peerAccepts.get(peer) !== false;
+        if (refusedCopies) this.#peerAccepts.set(peer, false);
         const { reason, answers } = await this.#failedWhy(ws, peer, e, wasError !== null && prevReason === "offline");
         if (span && traces) {
           const msg = ((e as Error).message ?? "").toLowerCase();
@@ -1138,9 +1172,9 @@ export class Copies {
             this.#level(ws, peer, { now: true, fresh: true });
           });
         }
-        // (one not reached: the next station after those this one's copies fall to holds them meanwhile; one that
-        // answers is still among those that hold them)
-        if (wasError === null && !answers && this.#backup().mode === "auto") this.#levelAll(ws);
+        // (one not reached or refusing copies: the next station after those this one's copies fall to holds them
+        // meanwhile; one that answers is still among those that hold them)
+        if (((wasError === null && !answers) || (refusedCopies && wasAccepting)) && this.#backup().mode === "auto") this.#levelAll(ws);
       } finally {
         keeping.busy = false;
         this.#changed(keeping.error === wasError ? TELL_MS : 0);
@@ -1693,7 +1727,7 @@ export class Copies {
     const taken = new Set(this.#was);
     // (nor a station that is there: it answers, and its chats are its own to keep)
     const there = new Set<string>();
-    const acceptCopies = this.#backup().acceptOthers;
+    const acceptCopies = this.#acceptingCopies();
     await Promise.all([
       ...roster.filter((s) => s.id !== here).map(async (s) => {
         try {

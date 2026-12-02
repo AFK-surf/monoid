@@ -619,12 +619,19 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     station_jobs::sys_dedicated_cache_ports(),
     now0,
   )
+  let replica_rpc = station_whole::ReplicaRpcState::new(ctx.data, ctx.sep)
+  match station_ops::disk_space(ctx.data) {
+    Some(ds) => {
+      replica_rpc.disk_low_paused = station_ops::next_disk_low_paused(false, station_ops::disk_tier(ds.free, ds.total))
+    }
+    None => ()
+  }
   let st_made = WholeRuntimeState::{
     copilot: copilot_door,
     control_plane: ControlPlaneState::new(ctx.data, ctx.sep, fn(s : String) -> Bool { ctx.send_presence_text(s) }),
     core: core,
     replica: replica,
-    replica_rpc: station_whole::ReplicaRpcState::new(ctx.data, ctx.sep),
+    replica_rpc: replica_rpc,
     replica_runner: ReplicaDaemonRunner::new(),
     devices: devices,
     logins: logins,

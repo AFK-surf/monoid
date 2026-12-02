@@ -42,6 +42,16 @@ pub fn disk_tier(free : Int64, total : Int64) -> DiskTier {
   }
 }
 
+/// Hysteresis for pausing new incoming work under low disk: enters paused on `Low`,
+/// clears only on `Ok`, and holds its current state across the `Soft` band (`disk_low..disk_soft`).
+pub fn next_disk_low_paused(paused : Bool, tier : DiskTier) -> Bool {
+  match tier {
+    DiskTier::Low => true
+    DiskTier::Ok => false
+    DiskTier::Soft => paused
+  }
+}
+
 pub fn disk_every(tier : DiskTier) -> Int64 {
   match tier {
     DiskTier::Ok => DISK_EVERY_MS
