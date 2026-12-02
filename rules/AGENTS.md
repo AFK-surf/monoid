@@ -37,7 +37,8 @@
   `"stillfail-person-recovery-pub/1"` over canonical `{v: 1, sub, t, genesis, pub}`, strictly single-key immutable once
   set per `(sub, ws)` — never changeable, appendable, or unsigned-revocable by a device key, so a lost/compromised old
   device cannot block recovery, append a competing key, or revert an accepted replacement; note that first-pinning a key
-  on a pre-existing root without `recovery_pub` is TOFU until the owner sets up or recovers once) and `recovery_succeeds`
+  on a pre-existing root without `recovery_pub` is TOFU until the owner sets up or recovers once, and each chain caps
+  distinct workspace tags at `max_recovery_tags` = 64) and `recovery_succeeds`
   (`{t, roots: [{root, sig}]}` signed by that pinned `recovery_pubs[t]` key under `"stillfail-person-succeed/1"` over
   canonical `{v: 1, sub, t, root, genesis}`), enabling stations and peers to deterministically advance personal-lock root
   selection across the connected succession component (`A -> B -> C` and concurrent `B1`/`B2`) without trusting vault
