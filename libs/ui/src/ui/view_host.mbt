@@ -4378,6 +4378,8 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
     }
     Some(p) => view_picture_shapes(c.id, c.shapes, p, c.w, self.scale)
   }
+  let mut reuse_segs : Array[Double]? = None
+  let mut reuse_pack : SegPack? = None
   if bones == 0L && shapes.length() > 0 {
     let bands = match view_shape_bands.get(c.id) {
       Some(b) if physical_equal(b.of, shapes) => b
@@ -4411,18 +4413,41 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
     } else {
       None
     }
+    let use_bands_segs = self.segs.length() == seg_start
+    let mut seg_off = 0
     for k, s in shapes {
       let piece_from = self.ninst
       if s.fill != 0L {
-        self.emit_bands(0.0, 0.0, bands.fills[k], 0.0, ink(k, s.fill), 1.0, ink_center~)
+        if use_bands_segs {
+          seg_off = self.emit_bands_at(0.0, 0.0, bands.fills[k], 0.0, ink(k, s.fill), 1.0, seg_off, ink_center~)
+        } else {
+          self.emit_bands(0.0, 0.0, bands.fills[k], 0.0, ink(k, s.fill), 1.0, ink_center~)
+        }
       }
       if s.stroke != 0L && s.width > 0.0 {
-        self.emit_bands(0.0, 0.0, bands.strokes[k], s.width / 2.0, ink(k, s.stroke), 1.0, ink_center~)
+        if use_bands_segs {
+          seg_off = self.emit_bands_at(
+            0.0,
+            0.0,
+            bands.strokes[k],
+            s.width / 2.0,
+            ink(k, s.stroke),
+            1.0,
+            seg_off,
+            ink_center~,
+          )
+        } else {
+          self.emit_bands(0.0, 0.0, bands.strokes[k], s.width / 2.0, ink(k, s.stroke), 1.0, ink_center~)
+        }
       }
       // (an icon or a line by the whole shape its pieces are of, not by a piece, nor by what else its node draws)
       let (sw, sh) = shape_extent(s)
       let is_icon = sw <= icon_most && sh <= icon_most && (s.fill != 0L || (c.w <= icon_most && c.h <= icon_most))
       shape_marks.push((piece_from - start, self.ninst - start, if is_icon { 1 } else { 2 }))
+    }
+    if use_bands_segs {
+      reuse_segs = Some(bands.segs)
+      reuse_pack = Some(bands.pack)
     }
   } else {
     // (none drawn now: the bands of those it drew before let go)
@@ -4433,14 +4458,27 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
     self.emit_lines(0.0, 0.0, c.lines, 1.0)
   }
   // (every band it drew, its words' grounds' and its shapes', by its own pieces)
-  let base = (seg_start / 4).to_double()
-  for i in start..<self.ninst {
-    if self.inst[i * inst_size + 5] == 11.0 {
-      self.inst[i * inst_size + 12] = self.inst[i * inst_size + 12] - base
+  let (segs, pack) = match (reuse_segs, reuse_pack) {
+    (Some(s), Some(p)) => {
+      guard self.segs.length() == seg_start else {
+        @halt.saying("view_made: unexpected segs appended after ShapeBands reuse")
+      }
+      (s, p)
+    }
+    _ => {
+      let base = (seg_start / 4).to_double()
+      if self.segs.length() > seg_start {
+        for i in start..<self.ninst {
+          if self.inst[i * inst_size + 5] == 11.0 {
+            self.inst[i * inst_size + 12] = self.inst[i * inst_size + 12] - base
+          }
+        }
+      }
+      let owned_segs = if self.segs.length() > seg_start { self.segs[seg_start:].to_owned() } else { [] }
+      self.segs_cut(seg_start)
+      (owned_segs, SegPack::new())
     }
   }
-  let segs = self.segs[seg_start:].to_owned()
-  self.segs_cut(seg_start)
   inst_owners.painting = was
   inst_owners.tree_painting = was_tree
   let len = (self.ninst - start) * inst_size
@@ -4475,7 +4513,7 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
     cells,
     marks,
     segs,
-    pack: SegPack::new(),
+    pack,
     glass_at,
     glass_layer,
     glass_merge,
@@ -6514,7 +6552,7 @@ fn view_tapped_old() -> Unit {
 ///|
 /// As the frame ends: what reads the window's tree's clock keeps the frames coming as the clock goes (a look by the
 /// time, a node fading as it leaves); what only ends at a moment (a leaving nothing draws by) is woken for then.
-fn view_frame_end(c : Ctx) -> Unit {
+fn view_frame_end(c : Ctx, tree_clock~ : Bool, tree_cycle~ : Bool) -> Unit {
   let tree = match view_app.val {
     Some(t) => t
     None => return
@@ -6526,11 +6564,11 @@ fn view_frame_end(c : Ctx) -> Unit {
   for l in layer_focus_open {
     l.fresh = false
   }
-  if tree.clock_read() {
+  if tree_clock {
     c.motion_left = true
   }
   // (a wait drawn by the clock: its frames as an old view's cycle has them, Ctx::cycle)
-  if tree.cycle_read() && app_visible() {
+  if tree_cycle && app_visible() {
     c.cycling = true
   }
 

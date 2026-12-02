@@ -656,10 +656,14 @@ pub fn View::sticky_section(self : View) -> View {
   let at = self.at
   let gen = self.gen
   tree.section_stickies[at] = gen
+  tree.paint_map_set(at, PAINT_MAP_SEC_STICKY)
   tree.place_marked_at(at)
   self.owns(fn() {
     match tree.section_stickies.get(at) {
-      Some(g) if g == gen => tree.section_stickies.remove(at)
+      Some(g) if g == gen => {
+        tree.section_stickies.remove(at)
+        tree.paint_map_clear(at, PAINT_MAP_SEC_STICKY)
+      }
       _ => ()
     }
   })
