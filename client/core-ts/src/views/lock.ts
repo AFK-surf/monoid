@@ -2844,6 +2844,14 @@ function ownLockOnce(inner: Inner, sub: string): Effect.Effect<void, CoreError> 
         let ofThem = relevant;
         if (none) {
           yield* Effect.forEach(relevant, (l) => readSeen(inner, l.ws), { concurrency: "unbounded", discard: true });
+          // (its locks as they were when this began, else what follows would go by a chain gone by: a device put in or
+          // this one taken out meanwhile. The read that changed them tries again)
+          const heads = (ls: readonly { ws: string; h: Held }[]) => ls.map((l) => `${l.ws}:${l.h.head?.hash ?? ""}`).join("/");
+          const now = ownLocks(inner, sub).filter((l) => !movedHere(inner, l.ws));
+          if (heads(now) !== heads(locks) || locks.some((l) => inner.workspaces.owner(l.ws) !== sub || held(inner, l.ws)?.head?.hash !== l.h.head?.hash)) {
+            done.delete(key);
+            return;
+          }
           ofThem = relevant.map((l) => {
             const seen = held(inner, l.ws)?.seen;
             return seen === undefined || seen === l.h.seen ? l : { ...l, h: { ...l.h, seen } };
@@ -2851,10 +2859,11 @@ function ownLockOnce(inner: Inner, sub: string): Effect.Effect<void, CoreError> 
         }
         const first = firstToBegin(ofThem, sub, base);
         // (no lock of theirs and no one to begin it: nothing is said, as a key made to say it could begin none later,
-        // and no device would put this one on anything. Where that is for a device that has not come lately, it may
-        // come with nothing else changing: tried again as the lock is next read)
+        // and no device would put this one on anything. Who comes changes with nothing else changing: tried again as
+        // the lock is next read)
         if (none && first === null) {
-          if (firstToBegin(ofThem.map((l) => ({ ...l, h: { ...l.h, seen: null } })), sub, base) !== null) done.delete(key);
+          // (this device in every lock of theirs, it may be the one once devices of theirs not in them all stop coming)
+          if (mine.length === relevant.length) done.delete(key);
           return;
         }
         if (none && first === base) {
@@ -2950,7 +2959,7 @@ const wordNos = new WeakMap<Inner, { last: number; by: Map<string, Map<string, n
 /// each read began): unchanged, it says so, with no body (station/src/mesh/serve.ts `tagged`).
 type PersonAsked = { answer: unknown; n: number };
 const personAsks = new WeakMap<Inner, Map<string, { out: Deferred.Deferred<PersonAsked, CoreError> | null; next: Deferred.Deferred<PersonAsked, CoreError> | null }>>();
-const personHeld = new WeakMap<Inner, Map<string, { n: number; tag: string; answer: unknown }>>();
+const personHeld = new WeakMap<Inner, Map<string, { n: number; tag: string | null; answer: unknown }>>();
 function personAsk(inner: Inner, sub: string, at: StationAddr, join = false): Effect.Effect<PersonAsked, CoreError> {
   return Effect.suspend(() => {
     let all = personAsks.get(inner);
@@ -2963,7 +2972,7 @@ function personAsk(inner: Inner, sub: string, at: StationAddr, join = false): Ef
     const asks = all, held = tags, turn = q;
     // (a read as the stations are first reached takes the answer of one out; where that one fails, it asks as any)
     const out = turn.out;
-    if (join && out !== null) return Effect.catch(Deferred.await(out), () => personAsk(inner, sub, at));
+    if (join && out !== null) return Effect.catch(Deferred.await(out), (e) => (e.code === "lock_unconfirmed" ? Effect.fail(e) : personAsk(inner, sub, at)));
     if (turn.next === null) turn.next = Deferred.makeUnsafe<PersonAsked, CoreError>();
     const mine = turn.next;
     const send = (): void => {
@@ -2973,15 +2982,13 @@ function personAsk(inner: Inner, sub: string, at: StationAddr, join = false): Ef
       inner.runner.fork(Effect.ensuring(
         Effect.flatMap(Effect.exit(Effect.suspend(() => {
           const n = nextWord(inner);
+          const was = held.get(k);
           let tag: string | null = null;
           return Effect.map(
-            inner.stations.requests.call(at, "GET", "/lock/person", null, { quiet: true, held: held.get(k) ?? null, tagged: (t) => void (tag = t) }),
+            inner.stations.requests.call(at, "GET", "/lock/person", null, { quiet: true, held: was?.tag != null ? { tag: was.tag, answer: was.answer } : null, tagged: (t) => void (tag = t) }),
             (answer): PersonAsked => {
               // (an answer begun before one kept since says nothing of the tag held now)
-              if (n >= (held.get(k)?.n ?? 0)) {
-                if (tag !== null) held.set(k, { n, tag, answer });
-                else held.delete(k);
-              }
+              if (n >= (held.get(k)?.n ?? 0)) held.set(k, tag !== null ? { n, tag, answer } : { n, tag: null, answer: null });
               return { answer, n };
             },
           );

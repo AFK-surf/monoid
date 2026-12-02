@@ -237,3 +237,49 @@ test("a read as the stations are first reached takes the answer of one out; wher
     runner.shutdown();
   }
 });
+
+test("a later answer with no tag (a station from before tags) is not undone by an older tagged one landing after it", async () => {
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  const at = Math.floor(host.nowMs() / 1000);
+  const tags: (string | null)[] = ['"old"', null, null];
+  const sent: { held: { tag: string } | null; release: Deferred.Deferred<void> }[] = [];
+  const inner = {
+    host,
+    runner,
+    workspaces: { owned: () => [["ws", SUB]], owner: () => null },
+    provider: { kind: "stillfail" },
+    data: { shared: () => ({ stations: [{ id: S1, last_seen: at - 60 }] }), record: () => null, put: () => undefined },
+    stations: {
+      requests: {
+        call: (_to: StationAddr, _method: string, _path: string, _body: unknown, options: { held?: { tag: string } | null; tagged?: (t: string | null) => void } = {}) => {
+          const i = sent.length;
+          const release = Deferred.makeUnsafe<void>();
+          sent.push({ held: options.held ?? null, release });
+          return Effect.andThen(Deferred.await(release), Effect.sync(() => (options.tagged?.(tags[i] ?? null), { chains: [] })));
+        },
+      },
+    },
+  } as unknown as Inner;
+  const env = personalStations(inner);
+  try {
+    runner.fork(env.read(SUB));
+    await host.time.pass(10);
+    runner.fork(env.read(SUB));
+    await host.time.pass(2_100);
+    assert.equal(sent.length, 2);
+    // The later answers first, with no tag; the older, tagged, after it.
+    await runner.run(Deferred.succeed(sent[1]!.release, undefined));
+    await host.time.pass(10);
+    await runner.run(Deferred.succeed(sent[0]!.release, undefined));
+    await host.time.pass(10);
+    runner.fork(env.read(SUB));
+    await host.time.pass(10);
+    assert.equal(sent.length, 3);
+    assert.equal(sent[2]!.held, null, "asked whole: the older answer's tag not taken back");
+    await runner.run(Deferred.succeed(sent[2]!.release, undefined));
+    await host.time.pass(10);
+  } finally {
+    runner.shutdown();
+  }
+});

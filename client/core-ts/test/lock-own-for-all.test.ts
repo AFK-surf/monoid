@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { Effect } from "effect";
+import { Deferred, Effect } from "effect";
 import type { Inner } from "../src/core.ts";
 import { CoreError } from "../src/error.ts";
 import { type Entry, type Signer, entryHash, next, signedBytes } from "../src/lock.ts";
@@ -109,14 +109,14 @@ const chainOf = (signers: string[], signed: string[], ids: string[] = [], keys: 
 /// workspaces (ws, w2) are read, as they are before it returns: read, this device does its part, and is not to say its
 /// key before a test has put what it puts. The stations answer as `st.answered` says, not at first.
 type Prepare = (at: { A: Key; put: (by: Key, kind: string, body: unknown, ws?: string) => void; cloud: { devices: Map<string, Record<string, unknown>[]> } }) => void;
-async function first(locks?: (me: Key, keys: unknown) => Record<string, Entry>, prepare?: Prepare, station?: string) {
+async function first(locks?: (me: Key, keys: unknown) => Record<string, Entry>, prepare?: Prepare, station?: string, w2Station?: string) {
   const g = grant();
   let signer!: Signer;
   const r = await rig((me) => {
     signer = me;
     const key: Key = { id: me.id, signBytes: (b) => me.signBytes(b) };
     return locks ? locks(key, g.keys) : { ws: genesis("ws", me, true, [], g.keys, ME) };
-  }, undefined, station);
+  }, undefined, station, [], undefined, w2Station === undefined ? [] : [w2Station]);
   const inner = r.core.inner;
   const st = stations(false);
   const pc = personCloud();
@@ -354,6 +354,69 @@ test("the one to begin, held back by a device that came lately and says no key, 
   } finally {
     c.runner.shutdown();
   }
+});
+
+// In two workspaces, X first in one and Y in the other, each in one alone: nobody begins while both come. Once neither
+// comes any more, this device, in both, is the one, and its next try begins (`ownLockOnce`: a try where nobody begins
+// is not kept as done while this device stands in every lock of theirs).
+test("in two workspaces, each with a first device that comes there alone: once neither comes any more, this device begins", async () => {
+  const kX = wsKey(0x11), kY = wsKey(0x12);
+  const X = "11".repeat(32), Y = "12".repeat(32);
+  const ST1 = "5b".repeat(32), ST2 = "5c".repeat(32);
+  const seenRow = (base: string) => ({ sub: SUB, email: "a@x.com", device: base, base, kind: "app", label: "x", first_seen: 1, last_seen: 1 });
+  const s = await first((me, keys) => ({
+    ws: genesis("ws", kX, true, [], keys, X, [app(ME, "this", me)]),
+    w2: genesis("w2", kY, true, [], keys, Y, [app(ME, "this", me)]),
+  }), undefined, ST1, ST2);
+  const came = new Map([[ST1, [seenRow(ME), seenRow(X)]], [ST2, [seenRow(ME), seenRow(Y)]]]);
+  const call = s.inner.stations.requests.call.bind(s.inner.stations.requests);
+  s.inner.stations.requests.call = ((addr: StationAddr, method: string, path: string, ...rest: unknown[]) =>
+    came.has(addr.station) && method === "GET" && path === "/lock/devices" ? Effect.succeed({ devices: came.get(addr.station) }) : (call as (...x: unknown[]) => Effect.Effect<unknown, CoreError>)(addr, method, path, ...rest)) as typeof s.inner.stations.requests.call;
+  await s.go("ws", "w2");
+  await s.r.host.time.pass(2_000);
+  assert.equal(s.st.kept.size, 0, "nobody begins while X and Y come");
+  await s.run(ownLockFor(s.inner, "ws"));
+  await s.r.host.time.pass(2_000);
+  assert.equal(s.st.kept.size, 0, "still nobody");
+  // Neither comes any more: the stations list them no more. Nothing else changes; the next try begins.
+  came.set(ST1, [seenRow(ME)]);
+  came.set(ST2, [seenRow(ME)]);
+  await s.run(ownLockFor(s.inner, "ws"));
+  await s.until(() => s.personal.standing(SUB) === "member", "begun");
+  assert.deepEqual(idsOn(s.personal.entries(SUB)), [ME], "X and Y, with no key said, not on it");
+  assert.equal(s.r.host.secureAsked.length, s.asked);
+});
+
+// What the stations' devices bring is waited for (`readSeen`); a lock of theirs that moved on meanwhile (a device put in
+// that came lately and has said no key) is not begun on as it was before: that try is let go, the read that moved it
+// tries again on the lock as it is (`ownLockOnce`).
+test("the lock moving on while the devices that came are read: nothing begun on the lock as it was", async () => {
+  const kX = wsKey(0x11), kW = wsKey(0x13);
+  const X = "11".repeat(32), W = idOf("w");
+  const ST = "5d".repeat(32);
+  const seenRow = (base: string) => ({ sub: SUB, email: "a@x.com", device: base, base, kind: "app", label: "x", first_seen: 1, last_seen: 1 });
+  const s = await first((me, keys) => ({ ws: genesis("ws", kX, true, [], keys, X, [app(ME, "this", me)]) }), ({ cloud }) => cloud.devices.set("ws", [seenRow(ME)]), ST);
+  let came = [seenRow(ME)];
+  const gate = { on: true, release: Deferred.makeUnsafe<void>(), asked: 0 };
+  const call = s.inner.stations.requests.call.bind(s.inner.stations.requests);
+  s.inner.stations.requests.call = ((addr: StationAddr, method: string, path: string, ...rest: unknown[]) => {
+    if (addr.station !== ST || method !== "GET" || path !== "/lock/devices") return (call as (...x: unknown[]) => Effect.Effect<unknown, CoreError>)(addr, method, path, ...rest);
+    gate.asked++;
+    return gate.on ? Effect.andThen(Deferred.await(gate.release), Effect.sync(() => ({ devices: came }))) : Effect.sync(() => ({ devices: came }));
+  }) as typeof s.inner.stations.requests.call;
+  s.st.answered.value = true;
+  s.inner.runner.fork(Effect.andThen(Effect.ignore(read(s.inner, "ws")), ownLockFor(s.inner, "ws")));
+  await s.r.host.time.passUntil(5_000, () => gate.asked > 0);
+  assert.ok(gate.asked > 0, "the devices that came asked");
+  // Meanwhile W, which came lately and has said no key, is put in (by X), and the lock read: it moved on.
+  s.put(kX, "device", app(W, "w", kW));
+  came = [seenRow(ME), seenRow(W)];
+  gate.on = false;
+  await s.run(read(s.inner, "ws"));
+  Deferred.doneUnsafe(gate.release, Effect.void);
+  await s.r.host.time.pass(5_000);
+  assert.equal(s.st.kept.size, 0, "not begun: W, come lately, has not said its key");
+  assert.equal(s.personal.standing(SUB), "none");
 });
 
 test("a member's devices, the first put in by an owner's device: it begins, puts on those it approved and those they approved, and they take it; nobody asked", async () => {
