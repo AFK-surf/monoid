@@ -147,6 +147,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         sync::CoreEvent::OverlayApplied(_, _, kind) =>
         if kind == "chat_window" {
           refresh_chat = true
+        } else if kind == "overview" {
+          refresh_stations = true
         } else if kind == "pending_chat" || kind == "pending_made" {
           refresh_chats = true
           all_chats_dirty = true

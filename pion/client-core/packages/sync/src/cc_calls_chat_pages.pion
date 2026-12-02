@@ -237,6 +237,11 @@ fn ClientCore::chat_page_target(self : ClientCore, id : Int64, params : base_cod
   if !self.can_read_station(st) {
     return Err(protocol::CoreEvent::Err(id, self.gate_err()))
   }
+  // (as a station read waits: its workspace's permissions being confirmed again)
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+    return Err(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
+  }
   match proto_int(params, "thread") {
     Some(th) => if th >= 0 { Ok((st, th)) } else { Err(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "thread"))) }
     None => Err(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "thread")))
@@ -345,22 +350,32 @@ fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_code
     None => return Some(more(false))
   }
   let latest = self.chat_latest(st, th)
+  // (nothing past its end: the window follows the chat's end again, nothing to read)
+  if after >= latest {
+    self.chat_page_moved(st, th, rows_from(self.held_entries_range(st, th, first, latest), first), None)
+    return Some(more(false))
+  }
   let to = if after + CHAT_PAGE < latest { after + CHAT_PAGE } else { latest }
+  let finish = fn() -> protocol::CoreEvent {
+    let latest_now = self.chat_latest(st, th)
+    let last = run_up(held_numbers(self.held_entries_range(st, th, after + 1, to)), after, to)
+    if last >= latest_now {
+      self.chat_page_moved(st, th, rows_from(self.held_entries_range(st, th, first, latest_now), first), None)
+    } else {
+      let width = last - first + 1
+      let half = (width + 1) / 2
+      self.chat_page_moved(st, th, half, Some(last - half + 1))
+    }
+    more(last < latest_now)
+  }
+  // (the page after it held already: moved to it here, the station not asked)
+  if self.held_entries_range(st, th, after + 1, to).length() >= to - after {
+    return Some(finish())
+  }
   self.read_entries_page_k(st, th, "/threads/" + th.to_string() + "/entries?from=" + (after + 1).to_string() + "&to=" + to.to_string(), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
     match r {
       Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
-      Ok(_) => {
-        let latest_now = self.chat_latest(st, th)
-        let last = run_up(held_numbers(self.held_entries_range(st, th, after + 1, to)), after, to)
-        if last >= latest_now {
-          self.chat_page_moved(st, th, rows_from(self.held_entries_range(st, th, first, latest_now), first), None)
-        } else {
-          let width = last - first + 1
-          let half = (width + 1) / 2
-          self.chat_page_moved(st, th, half, Some(last - half + 1))
-        }
-        self.reply_later(more(last < latest_now))
-      }
+      Ok(_) => self.reply_later(finish())
     }
   })
   None

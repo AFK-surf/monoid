@@ -12,6 +12,18 @@ fn ov_doc(sim : SimAccountDb, station : String) -> String {
   }
 }
 
+/// Whether the frame told an overview written (`OverlayApplied(_, "overview", "overview")`, refreshing `stations`).
+fn ov_told(core : ClientCore) -> Bool {
+  let evs = core.drain_frame()
+  for i in 0..<evs.length() {
+    match evs[i] {
+      CoreEvent::OverlayApplied(_, "overview", "overview") => return true
+      _ => ()
+    }
+  }
+  false
+}
+
 test "station events: overview-patch sets and drops fields of the overview held; none held, it is read whole once" {
   let rt = effect::Runtime::new()
   let sim = SimAccountDb::new(rt)
@@ -25,9 +37,14 @@ test "station events: overview-patch sets and drops fields of the overview held;
   }
   debug_assert(ov_doc(sim, station) == "none", "nothing invented")
   debug_assert(st.seen == ["GET /overview"], "read whole once: " + st.seen.length().to_string())
+  // another patch while that read is out: no second read (what it brings answers both)
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("e1b"), name: "overview-patch", data: "{\"set\":{\"name\":\"Mac2\"}}" }])
+  debug_assert(st.seen.length() == 1, "one read at a time: " + st.seen.length().to_string())
+  let _ = core.drain_frame()
   st.answer(200, "{\"name\":\"Mac\",\"counts\":{\"running\":1},\"updates\":[]}")
   let _ = rt.run_ready()
   debug_assert(ov_doc(sim, station) == "{\"name\":\"Mac\",\"counts\":{\"running\":1},\"updates\":[]}", "written as read: " + ov_doc(sim, station))
+  debug_assert(ov_told(core), "what shows it told")
   // held: its fields set and dropped in place, the rest kept
   match core.events.apply_sse_batch([wire::Event::{ id: Some("e2"), name: "overview-patch", data: "{\"set\":{\"counts\":{\"running\":3},\"host\":{\"os\":\"darwin\"}},\"del\":[\"updates\",\"absent\",7]}" }]) {
     sql::SqlResult::Ok(n) => debug_assert(n == 1, "patched")
@@ -35,6 +52,7 @@ test "station events: overview-patch sets and drops fields of the overview held;
   }
   debug_assert(ov_doc(sim, station) == "{\"name\":\"Mac\",\"counts\":{\"running\":3},\"host\":{\"os\":\"darwin\"}}", "patched: " + ov_doc(sim, station))
   debug_assert(st.seen.length() == 1, "no read for a patch on what is held")
+  debug_assert(ov_told(core), "the patch told")
   // an answer to a read after access changed is not written
   sim.station_docs.remove(station + ":overview")
   let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("e3"), name: "overview-patch", data: "{\"set\":{\"name\":\"X\"}}" }])

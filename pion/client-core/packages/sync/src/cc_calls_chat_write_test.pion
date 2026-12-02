@@ -291,17 +291,13 @@ test "chat pages: older reads the page before the window, around the page about 
   }
   let (first3, last3) = core.chat_window_bounds(station, 7, base)
   debug_assert(first3 == 1 && last3 == Some(70), "1 to 69 shown (70 the window's end): " + first3.to_string())
-  // newer: 70.. read up to where the device holds the rest
-  let held_7 = cw_call(core, 6, "chat.newer", "{\"station\":\"" + station + "\",\"thread\":7}").is_none()
-  debug_assert(held_7, "newer read")
-  let _ = rt.run_ready()
-  debug_assert(st.seen[st.seen.length() - 1] == "GET /threads/7/entries?from=71&to=120", "the page after: " + st.seen[st.seen.length() - 1])
-  st.answer(200, cw_entries(station, 7, 70, 100))
-  let _ = rt.run_ready()
-  match ok_value(frame_of(ops_frames(core), 6)) {
-    Some(v) => debug_assert(base_codec::json_stringify(v) == "{\"more\":true}", "more after")
-    None => debug_assert(false, "newer answered")
-  }
+  // newer: the page after held already (71..120 read going back): moved to it here, the station not asked
+  let seen_before_newer = st.seen.length()
+  let newer_now = cw_now(core, 6, "chat.newer", "{\"station\":\"" + station + "\",\"thread\":7}")
+  debug_assert(newer_now.contains("\"more\":true"), "more after: " + newer_now)
+  debug_assert(st.seen.length() == seen_before_newer, "nothing read for a page held")
+  let (first5, last5) = core.chat_window_bounds(station, 7, base)
+  debug_assert(first5 <= 1 && last5 == Some(120), "to 120: " + last5.unwrap_or(0).to_string())
   // latest: back to the end
   let held_8 = cw_call(core, 7, "chat.latest", "{\"station\":\"" + station + "\",\"thread\":7}").is_none()
   debug_assert(held_8, "latest read")
@@ -344,4 +340,37 @@ test "chat pages: a station not reached says so; an answer after access changed 
   let f = frame_of(ops_frames(core), 3)
   debug_assert(err_code(f) == "access_revoked", "revoked: " + err_code(f))
   debug_assert(sim_db.entry_count(station, 7) == 2, "nothing written")
+}
+
+test "chat pages: newer past the chat's end follows it again without a read; pages wait while permissions are confirmed again" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(true)
+  let station = OPS_WS + "/st1"
+  cw_seed(sim_db, station, 7, 150, 200)
+  // a window about 195, its end (204) past the chat's (200)
+  core.chat_page_moved(station, 7, 10, Some(195))
+  let past = cw_now(core, 1, "chat.newer", "{\"station\":\"" + station + "\",\"thread\":7}")
+  debug_assert(past.contains("\"more\":false"), "no newer: " + past)
+  debug_assert(st.seen.length() == 0, "no read, none from past the end")
+  let (_, last) = core.chat_window_bounds(station, 7, 30)
+  debug_assert(last.is_none() && core.chat_page_window(station, Some(7), 30).1.is_none(), "following the end again")
+  // a station not reached, the page after held: moved to it all the same
+  let st9 = OPS_WS + "/st9"
+  cw_seed(sim_db, st9, 3, 1, 120)
+  core.chat_page_moved(st9, 3, 10, Some(20))
+  let offline = cw_now(core, 2, "chat.newer", "{\"station\":\"" + st9 + "\",\"thread\":3}")
+  debug_assert(offline.contains("\"more\":true") && !offline.contains("offline"), "held: moved offline: " + offline)
+  let (_, last9) = core.chat_window_bounds(st9, 3, 30)
+  debug_assert(last9 == Some(79), "29 + 50: " + last9.unwrap_or(0).to_string())
+  // permissions confirmed again: every page call waits, nothing read
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, 2L, 2L)
+  let calls = ["chat.older", "chat.newer", "chat.latest", "chat.around"]
+  for i in 0..<calls.length() {
+    let txt = cw_now(core, 10 + i, calls[i], "{\"station\":\"" + station + "\",\"thread\":7,\"seq\":160}")
+    debug_assert(txt.contains("auth_confirm_pending"), calls[i] + " waits: " + txt)
+  }
+  debug_assert(st.seen.length() == 0, "nothing read while pending")
 }
