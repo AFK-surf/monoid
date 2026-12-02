@@ -1,359 +1,303 @@
-// Wave 6C-2: 24-word persistent `recoveryAnchor` re-anchoring after personal-lock `replace` (`root A -> root B`)
-// on a non-safe-mode Node station, preserving protection against unanchored replacement roots, `recoverySignPub`
-// mutation, lagging-station divergence after subsequent updates/tombstones, same-seq sibling forks, key-collision
-// ambiguity, missing roots, and `GET /vault/boxes` `ownChains` delivery.
+// Node station unit & route tests for per-workspace 24-word recovery root succession on `person:<sub>`:
+// - Confluent `chosen()` graph advancement (`A -> B`, `A -> B -> C`, concurrent `A -> B1`/`A -> B2`, tombstones,
+//   unrelated fake root isolation, high-epoch vault on retired root ignored, revoked `recovery_pub` stops succession).
+// - `GET /vault/boxes` `ownChains` outside safe mode.
+// - `PUT /vault/vaults?copy=1` winning-root same-`seq` sibling convergence (concurrent dual-station recovery) and
+//   ordinary post-convergence writes under the winning root.
 import assert from "node:assert/strict";
-import { createPrivateKey, createPublicKey, sign as nodeSign } from "node:crypto";
+import { generateKeyPairSync, sign as edSign } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { type Entry, entryHash, signedBytes as lockBytes } from "../../shared/lock.ts";
-import { personalOwnVaultChains, personalVaultLock, personalVaultLockWithOverride, type PersonalSources, type VaultsHeld } from "../src/cloud/vault-lock.ts";
-import { routes } from "../src/api/routes/vault.ts";
-import type { Request } from "../src/api/request.ts";
-import type { Viewer } from "../src/mesh/credential.ts";
 import {
-  type BoxCert, type Item, type RecoveryAnchor, type Sig, type Vault, TAG, boxPublic, certOk, encryptWith, itemContext, keyContext,
-  recoveryPair, recoverySignPair, sealWith, signedBytes,
-} from "../src/vault/crypto.ts";
+  type Entry,
+  type LockState,
+  PERSON_RECOVERY_PUB_TAG,
+  PERSON_RECOVERY_SUCCEED_TAG,
+  entryHash,
+  personRecoveryPubDigest,
+  personRecoverySucceedDigest,
+  recoveryWsTag,
+  signedBytes as lockSignedBytes,
+} from "../../shared/lock.ts";
+import { type VaultsHeld, personalOwnVaultChains, personalVaultChains, personalVaultLock } from "../src/cloud/vault-lock.ts";
+import { type BoxCert, TAG, type Vault, certOk, signedBytes } from "../src/vault/crypto.ts";
 import { VaultStore } from "../src/vault/store.ts";
+import { routes as vaultRoutes } from "../src/api/routes/vault.ts";
+import type { Viewer } from "../src/mesh/credential.ts";
 
-const WS = "01HZZZZZZZZZZZZZZZZZZZZZZR";
-const V1 = "v_01HZZZZZZZZZZZZZZZZZZZZZZ1";
-const V2 = "v_01HZZZZZZZZZZZZZZZZZZZZZZ2";
-const ITEM1 = "i_01HZZZZZZZZZZZZZZZZZZZZZZ1";
-
-function ed(seed: Uint8Array) {
-  const key = createPrivateKey({
-    key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]),
-    format: "der",
-    type: "pkcs8",
-  });
-  const hex = Buffer.from(createPublicKey(key).export({ format: "jwk" }).x as string, "base64url").toString("hex");
-  return { hex, id: `ed25519:${hex}`, sign: (bytes: Buffer) => nodeSign(null, bytes, key).toString("hex") };
-}
-type Key = ReturnType<typeof ed>;
-const fill = (b: number, n = 32) => new Uint8Array(n).fill(b);
-
-function makePersonChain(sub: string, personalKey: Key, devId: string, signKeyId: string, at: number): { genesis: string; entries: Entry[] } {
-  const g: Omit<Entry, "sig"> = {
-    v: 1,
-    ws: `person:${sub}`,
-    seq: 0,
-    prev: null,
-    at,
-    kind: "genesis",
-    body: { sub, device: { key: personalKey.id, id: devId, label: `${sub}-${at}`, sign_key: signKeyId } },
-  };
-  const h = entryHash(g as Entry);
-  const entry: Entry = { ...g, sig: { key: personalKey.id, alg: "Ed25519", sig: personalKey.sign(Buffer.from(lockBytes(h))) } };
-  return { genesis: h, entries: [entry] };
-}
-
-function signed<T extends Record<string, unknown>>(o: T, tag: string, k: Key): T & { sig: Sig } {
-  return { ...o, sig: { key: k.id, alg: "Ed25519", sig: k.sign(signedBytes(o, tag)) } };
-}
-
-function signAnchor(
-  payload: { ws: string; id: string; owner: string; root: string; epoch: number },
-  rec: ReturnType<typeof recoverySignPair>,
-): RecoveryAnchor {
+function makeEdKey() {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const raw = publicKey.export({ type: "spki", format: "der" }).subarray(-32);
+  const hex = raw.toString("hex");
   return {
-    root: payload.root,
-    epoch: payload.epoch,
-    sig: { key: rec.pub, alg: "Ed25519", sig: nodeSign(null, signedBytes(payload, TAG.recover), rec.priv).toString("hex") },
+    id: `ed25519:${hex}`,
+    hex,
+    signHex: (msg: Buffer) => edSign(null, msg, privateKey).toString("hex"),
   };
 }
 
-function makeStationHarness(chains: [string, Entry[]][]) {
-  const db = new DatabaseSync(":memory:");
-  const vaults = new VaultStore(db);
-  const cacheOwner = {};
-  let chainsVer = 1;
-  const chainList = [...chains];
-  const membersMap = new Map([["alice", "alice@example.com"]]);
-  const rolesMap = new Map([["alice", "owner"]]);
-  const sources: PersonalSources = {
+function makePersonEntry(e: Omit<Entry, "sig">, signer: ReturnType<typeof makeEdKey>): Entry {
+  const hash = entryHash({ ...e, sig: { key: signer.id, alg: "Ed25519", sig: "" } } as Entry);
+  return { ...e, sig: { key: signer.id, alg: "Ed25519", sig: signer.signHex(lockSignedBytes(hash)) } };
+}
+
+function signTagged(signer: ReturnType<typeof makeEdKey>, tag: string, digestHex: string): string {
+  return signer.signHex(Buffer.concat([Buffer.from(`${tag}\0`), Buffer.from(digestHex, "hex")]));
+}
+
+function signRecord<T extends Record<string, unknown>>(obj: T, tag: string, signer: ReturnType<typeof makeEdKey>): T & { sig: { key: string; alg: "Ed25519"; sig: string } } {
+  const msg = Buffer.from(signedBytes(obj, tag));
+  return { ...obj, sig: { key: signer.id, alg: "Ed25519", sig: signer.signHex(msg) } };
+}
+
+function makeStationFixture(ws: string, sub: string) {
+  const store = new VaultStore(new DatabaseSync(":memory:"));
+  const chains = new Map<string, Entry[]>();
+  let chainsVer = 0;
+  const members = new Map([[sub, `${sub}@example.com`]]);
+  const roles = new Map([[sub, "owner"]]);
+  const held: VaultsHeld = {
+    version: () => store.version(),
+    vaults: (w) => store.vaults(w),
+    boxes: (w) => store.boxes(w),
+    certOk: (l, c) => certOk(l, c, true) === null,
+  };
+  const sources = {
     chains: {
       version: () => chainsVer,
-      every: () => chainList,
+      every: () => [...chains.entries()],
+      heardIn: () => [...chains.entries()],
     },
     members: {
       version: () => 1,
-      members: () => membersMap,
-      roles: () => rolesMap,
+      members: () => members,
+      roles: () => roles,
     },
   };
-  const held: VaultsHeld = {
-    version: () => vaults.version(),
-    vaults: (ws) => vaults.vaults(ws),
-    boxes: (ws) => vaults.boxes(ws),
-    certOk: (lock, cert) => certOk(lock, cert) === null,
-  };
-  const getLock = (ws: string) => personalVaultLock(cacheOwner, ws, sources, held);
-  const getRecoveryLock = (ws: string, sub: string, gen: string) => personalVaultLockWithOverride(ws, sources, held, sub, gen);
-  const getOwnChains = (ws: string, sub: string) => personalOwnVaultChains(ws, sources, sub);
-  const api = routes({
-    vaults,
-    lock: (ws) => getLock(ws),
-    recoveryLock: getRecoveryLock,
-    ownChains: getOwnChains,
-  });
-  const call = async (method: string, url: string, bodyObj?: unknown, device = "", sub = "alice") => {
-    const [path, queryStr] = url.split("?");
-    const route = api.find((r) => r.method === method && r.pattern.test(path!));
-    assert.ok(route, `no route for ${method} ${path}`);
-    const match = route.pattern.exec(path!)!;
-    const viewer: Viewer = { sub, email: `${sub}@example.com`, name: sub, workspace: WS, role: "owner", device };
-    const req: Request = {
+  const ownerObj = {};
+  const lockFn = (w: string): LockState => personalVaultLock(ownerObj, w, sources, held);
+  const ownChainsFn = (w: string, s: string) => personalOwnVaultChains(w, sources, s);
+  const routes = vaultRoutes({ vaults: store, lock: lockFn, ownChains: ownChainsFn });
+  const callRoute = async (method: string, path: string, viewer: Viewer, body?: unknown) => {
+    const url = new URL(`http://local${path}`);
+    const route = routes.find((rt) => rt.method === method && rt.pattern.test(url.pathname));
+    assert.ok(route, `route ${method} ${url.pathname} not found`);
+    const match = route.pattern.exec(url.pathname)!;
+    const query: [string, string][] = [...url.searchParams.entries()];
+    const res = await route.handle({
       method,
-      path: path!,
-      query: queryStr ? (queryStr.split("&").map((kv) => kv.split("=")) as [string, string][]) : [],
+      path: url.pathname,
+      query,
       headers: {},
-      body: bodyObj === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(bodyObj)),
+      body: body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body)),
       viewer,
       lang: "en",
-    };
-    const ans = await route.handle(req, match.slice(1));
-    return { status: ans.status, body: JSON.parse(String(ans.body)) };
+    }, match.slice(1));
+    return { status: res.status, body: JSON.parse(String(res.body)) };
   };
   return {
-    vaults,
-    getLock,
-    call,
-    addChain(gen: string, entries: Entry[]) {
-      chainList.push([gen, entries]);
+    store,
+    addChain(entries: Entry[]) {
+      const g = entryHash(entries[0]!);
+      chains.set(g, entries);
       chainsVer++;
+      return g;
     },
+    lock: () => lockFn(ws),
+    chosenRoot: () => {
+      const c = personalVaultChains(ws, sources, held)[sub] as Entry[] | undefined;
+      return c && c.length > 0 ? entryHash(c[0]!) : undefined;
+    },
+    ownChains: () => ownChainsFn(ws, sub),
+    callRoute,
   };
 }
 
-test("Wave 6C-2: persistent recoveryAnchor re-anchors across lagging stations, tombstones, and immutability checks", async () => {
-  const aliceOldPerson = ed(fill(1));
-  const aliceOldDev = ed(fill(2));
-  const aliceOldSigner = ed(fill(3));
-  const aliceOldBox = boxPublic(fill(4));
+test("chosen() advances A -> B -> C regardless of retired-root high-epoch vaults/tombstones, ignores unrelated roots, and stops when revoked", () => {
+  const ws = "ws_suc";
+  const sub = "alice";
+  const t = recoveryWsTag(sub, ws);
+  const dA = makeEdKey();
+  const dB = makeEdKey();
+  const dC = makeEdKey();
+  const dOther = makeEdKey();
+  const rec = makeEdKey();
+  const otherRec = makeEdKey();
+  const baseA = makeEdKey().hex;
+  const baseB = makeEdKey().hex;
+  const baseC = makeEdKey().hex;
+  const baseOther = makeEdKey().hex;
 
-  const aliceNewPerson = ed(fill(11));
-  const aliceNewDev = ed(fill(12));
-  const aliceNewSigner = ed(fill(13));
-  const aliceNewBox = boxPublic(fill(14));
+  const gA = makePersonEntry({ v: 1, ws: `person:${sub}`, seq: 0, prev: null, at: 1000, kind: "genesis", body: { sub, device: { key: dA.id, id: baseA, label: "A", sign_key: dA.id } } }, dA);
+  const rootA = entryHash(gA);
+  const a1 = makePersonEntry({
+    v: 1, ws: `person:${sub}`, seq: 1, prev: rootA, at: 1010, kind: "device",
+    body: { key: dA.id, id: baseA, label: "A", sign_key: dA.id, recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootA, rec.id)) } },
+  }, dA);
 
-  const thiefPerson = ed(fill(21));
-  const thiefDev = ed(fill(22));
-  const thiefSigner = ed(fill(23));
-  const thiefBox = boxPublic(fill(24));
+  const gB = makePersonEntry({ v: 1, ws: `person:${sub}`, seq: 0, prev: null, at: 2000, kind: "genesis", body: { sub, device: { key: dB.id, id: baseB, label: "B", sign_key: dB.id } } }, dB);
+  const rootB = entryHash(gB);
+  const b1 = makePersonEntry({
+    v: 1, ws: `person:${sub}`, seq: 1, prev: rootB, at: 2010, kind: "device",
+    body: {
+      key: dB.id, id: baseB, label: "B", sign_key: dB.id,
+      recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootB, rec.id)) },
+      recovery_succeeds: { t, roots: [{ root: rootA, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB)) }] },
+    },
+  }, dB);
 
-  const rootA = makePersonChain("alice", aliceOldPerson, aliceOldDev.hex, aliceOldSigner.id, 1000);
-  const rootB = makePersonChain("alice", aliceNewPerson, aliceNewDev.hex, aliceNewSigner.id, 2000);
-  const rootEvil = makePersonChain("alice", thiefPerson, thiefDev.hex, thiefSigner.id, 2500);
+  const gC = makePersonEntry({ v: 1, ws: `person:${sub}`, seq: 0, prev: null, at: 3000, kind: "genesis", body: { sub, device: { key: dC.id, id: baseC, label: "C", sign_key: dC.id } } }, dC);
+  const rootC = entryHash(gC);
+  const c1 = makePersonEntry({
+    v: 1, ws: `person:${sub}`, seq: 1, prev: rootC, at: 3010, kind: "device",
+    body: {
+      key: dC.id, id: baseC, label: "C", sign_key: dC.id,
+      recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootC, rec.id)) },
+      recovery_succeeds: { t, roots: [{ root: rootB, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootB, rootC)) }] },
+    },
+  }, dC);
 
-  const entropy = fill(0x42);
-  const recBox = recoveryPair(entropy);
-  const recSign = recoverySignPair(entropy);
-  const wrongRecSign = recoverySignPair(fill(0x99));
+  const gOther = makePersonEntry({ v: 1, ws: `person:${sub}`, seq: 0, prev: null, at: 9000, kind: "genesis", body: { sub, device: { key: dOther.id, id: baseOther, label: "X", sign_key: dOther.id } } }, dOther);
+  const rootOther = entryHash(gOther);
+  const o1 = makePersonEntry({
+    v: 1, ws: `person:${sub}`, seq: 1, prev: rootOther, at: 9010, kind: "device",
+    body: { key: dOther.id, id: baseOther, label: "X", sign_key: dOther.id, recovery_pub: { t, pub: otherRec.id, sig: signTagged(otherRec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootOther, otherRec.id)) } },
+  }, dOther);
 
-  const st1 = makeStationHarness([[rootA.genesis, rootA.entries]]);
-  const st2 = makeStationHarness([[rootA.genesis, rootA.entries]]);
+  const st = makeStationFixture(ws, sub);
+  st.addChain([gA, a1]);
+  st.addChain([gOther, o1]);
 
-  // 1. Alice sets up two personal vaults V1 (at=1000) and V2 (at=5000, pre-6C-2 without recoverySignPub) on root A.
-  const certOld: BoxCert = signed({ v: 1 as const, ws: WS, device: aliceOldDev.hex, box: aliceOldBox, recovery: recBox.pub, at: 1000 }, TAG.box, aliceOldSigner);
-  assert.equal((await st1.call("PUT", "/vault/boxes", certOld, aliceOldDev.hex)).status, 200);
-  assert.equal((await st2.call("PUT", "/vault/boxes", certOld, aliceOldDev.hex)).status, 200);
+  // High-epoch vault + tombstone on A must NOT keep chosen() on A once B succeeds A, nor let unrelated rootOther win.
+  const certA: BoxCert = signRecord({ v: 1 as const, ws, device: baseA, box: `x25519:${makeEdKey().hex}`, at: 1000 }, TAG.box, dA);
+  const junkHighEpoch: Vault = signRecord({
+    v: 1 as const, ws, id: "v_01HZZZZZZZZZZZZZZZZZZZZZ01", seq: 0, owner: sub, name: "High",
+    members: [sub], epoch: 1000000, keys: [{ cert: certA, wrapped: "A".repeat(80) }], recovery: "R".repeat(80), at: 99999,
+  }, TAG.vault, dA);
+  const tombA: Vault = signRecord({
+    v: 1 as const, ws, id: "v_01HZZZZZZZZZZZZZZZZZZZZZ02", seq: 1, owner: sub, name: "Tomb",
+    members: [sub], epoch: 50, keys: [], deleted: true as const, at: 99998,
+  }, TAG.vault, dA);
+  st.store.putVault(junkHighEpoch);
+  st.store.putVault(tombA);
 
-  const dek0 = fill(0xaa);
-  const v1Seq0: Vault = signed({
-    v: 1 as const, ws: WS, id: V1, seq: 0, owner: "alice", name: "Personal 1", members: ["alice"], epoch: 0,
-    keys: [{ cert: certOld, wrapped: sealWith(aliceOldBox, dek0, keyContext(WS, V1, 0), fill(0x31)) }],
-    recovery: sealWith(recBox.pub, dek0, keyContext(WS, V1, 0), fill(0x32)),
-    recoveryPub: recBox.pub, recoveryEpoch: 0, recoverySignPub: recSign.pub, at: 1000,
-  }, TAG.vault, aliceOldSigner);
-  const v2Seq0: Vault = signed({
-    v: 1 as const, ws: WS, id: V2, seq: 0, owner: "alice", name: "Legacy Personal", members: ["alice"], epoch: 0,
-    keys: [{ cert: certOld, wrapped: sealWith(aliceOldBox, dek0, keyContext(WS, V2, 0), fill(0x33)) }],
-    recovery: sealWith(recBox.pub, dek0, keyContext(WS, V2, 0), fill(0x34)),
-    recoveryPub: recBox.pub, recoveryEpoch: 0, at: 5000,
-  }, TAG.vault, aliceOldSigner);
-  assert.equal((await st1.call("PUT", "/vault/vaults", v1Seq0)).status, 200);
-  assert.equal((await st1.call("PUT", "/vault/vaults", v2Seq0)).status, 200);
-  assert.equal((await st2.call("PUT", "/vault/vaults", v1Seq0)).status, 200);
-  assert.equal((await st2.call("PUT", "/vault/vaults", v2Seq0)).status, 200);
+  assert.equal(st.chosenRoot(), rootA, "before B arrives, A owns existing vaults and ignores unrelated newer rootOther");
 
-  // 1b. Stolen root-A device MUST NOT change or remove `recoverySignPub` once set!
-  const { sig: _s0, ...v1Seq0Rest } = v1Seq0;
-  const v1HijackRsp = signed({ ...v1Seq0Rest, seq: 1, recoverySignPub: wrongRecSign.pub, at: 1005 }, TAG.vault, aliceOldSigner);
-  assert.equal((await st1.call("PUT", "/vault/vaults", v1HijackRsp)).status, 400);
-  const { recoverySignPub: _dropRsp, ...v1DropBase } = v1Seq0Rest;
-  const v1DropRsp = signed({ ...v1DropBase, seq: 1, at: 1006 }, TAG.vault, aliceOldSigner);
-  assert.equal((await st1.call("PUT", "/vault/vaults", v1DropRsp)).status, 400);
+  st.addChain([gB, b1]);
+  assert.equal(st.chosenRoot(), rootB, "once B succeeds A, chosen() switches to B despite high-epoch vault/tombstone on A");
+  assert.equal(st.ownChains().length, 3, "ownChains returns all valid kept chains of sub");
 
-  const item0: Item = signed({
-    v: 1 as const, ws: WS, vault: V1, id: ITEM1, version: 0, epoch: 0,
-    ct: encryptWith(dek0, Buffer.from("secret-v0"), itemContext(WS, V1, ITEM1, 0, 0), fill(0x51, 12)),
-    at: 1001,
-  }, TAG.item, aliceOldSigner);
-  assert.equal((await st1.call("PUT", "/vault/items", item0)).status, 200);
+  st.addChain([gC, c1]);
+  assert.equal(st.chosenRoot(), rootC, "A -> B -> C advances chosen() to C even with 0 vaults on C");
 
-  // 2. Before rootB arrives on st1, valid recoveryAnchor MUST fail closed with 409 vault_recovery_root_missing (NEVER fall back to rootA).
-  const certNew: BoxCert = signed({ v: 1 as const, ws: WS, device: aliceNewDev.hex, box: aliceNewBox, recovery: recBox.pub, at: 2100 }, TAG.box, aliceNewSigner);
-  const dek1 = fill(0xbb);
-  const anchorB = signAnchor({ ws: WS, id: V1, owner: "alice", root: rootB.genesis, epoch: 1 }, recSign);
-  const v1New: Vault = signed({
-    v: 1 as const, ws: WS, id: V1, seq: 1, owner: "alice", name: "Personal 1", members: ["alice"], epoch: 1,
-    keys: [{ cert: certNew, wrapped: sealWith(aliceNewBox, dek1, keyContext(WS, V1, 1), fill(0x71)) }],
-    recovery: sealWith(recBox.pub, dek1, keyContext(WS, V1, 1), fill(0x72)),
-    recoveryPub: recBox.pub, recoveryEpoch: 1, recoverySignPub: recSign.pub,
-    recoveryAnchor: anchorB, at: 2100,
-  }, TAG.vault, aliceNewSigner);
-  const missingRootRes = await st1.call("PUT", "/vault/vaults", v1New);
-  assert.equal(missingRootRes.status, 409);
-  assert.equal(missingRootRes.body.code, "vault_recovery_root_missing");
-  assert.equal(st1.getLock(WS).persons.get("alice"), rootA.genesis);
-
-  // 3. Now rootB and rootEvil arrive on st1; st2 also receives rootB later when it reconnects.
-  st1.addChain(rootB.genesis, rootB.entries);
-  st1.addChain(rootEvil.genesis, rootEvil.entries);
-  assert.equal(st1.getLock(WS).persons.get("alice"), rootA.genesis);
-
-  // 4. Thief without words or with wrong words or replaying anchorB for rootEvil MUST fail.
-  const certEvil: BoxCert = signed({ v: 1 as const, ws: WS, device: thiefDev.hex, box: thiefBox, at: 2600 }, TAG.box, thiefSigner);
-  assert.equal((await st1.call("PUT", "/vault/boxes", certEvil, thiefDev.hex)).status, 400);
-  const dekEvil = fill(0xee);
-  const v1ThiefWrongWords: Vault = signed({
-    v: 1 as const, ws: WS, id: V1, seq: 1, owner: "alice", name: "Personal 1", members: ["alice"], epoch: 1,
-    keys: [{ cert: certEvil, wrapped: sealWith(thiefBox, dekEvil, keyContext(WS, V1, 1), fill(0x62)) }],
-    recoverySignPub: recSign.pub,
-    recoveryAnchor: signAnchor({ ws: WS, id: V1, owner: "alice", root: rootEvil.genesis, epoch: 1 }, wrongRecSign),
-    at: 2602,
-  }, TAG.vault, thiefSigner);
-  assert.equal((await st1.call("PUT", "/vault/vaults", v1ThiefWrongWords)).status, 400);
-  const v1ReplayThiefSigner: Vault = signed({
-    v: 1 as const, ws: WS, id: V1, seq: 1, owner: "alice", name: "Personal 1", members: ["alice"], epoch: 1,
-    keys: [{ cert: certEvil, wrapped: sealWith(thiefBox, dekEvil, keyContext(WS, V1, 1), fill(0x63)) }],
-    recoverySignPub: recSign.pub,
-    recoveryAnchor: anchorB,
-    at: 2603,
-  }, TAG.vault, thiefSigner);
-  assert.equal((await st1.call("PUT", "/vault/vaults", v1ReplayThiefSigner)).status, 400);
-  assert.equal(st1.getLock(WS).persons.get("alice"), rootA.genesis);
-
-  // 5. Legitimate re-anchor succeeds on st1 and switches chosen() to rootB EVEN THOUGH V2 (un-anchored) has higher at=5000!
-  assert.equal((await st1.call("PUT", "/vault/vaults", v1New)).status, 200);
-  assert.equal(st1.getLock(WS).persons.get("alice"), rootB.genesis);
-  assert.equal((await st1.call("PUT", "/vault/boxes", certNew, aliceNewDev.hex)).status, 200);
-
-  // 6. Subsequent ordinary update (seq=2, setLasts) preserves `recoveryAnchor` unchanged (and stripping it is rejected!).
-  const { sig: _s1, ...v1NewRest } = v1New;
-  const { recoveryAnchor: _dropAnchor, ...v1StripAnchor } = v1NewRest;
-  const v1Stripped = signed({ ...v1StripAnchor, seq: 2, lasts: "hour" as const, at: 2105 }, TAG.vault, aliceNewSigner);
-  assert.equal((await st1.call("PUT", "/vault/vaults", v1Stripped)).status, 400);
-
-  const v1Seq2: Vault = signed({ ...v1NewRest, seq: 2, lasts: "hour" as const, at: 2105 }, TAG.vault, aliceNewSigner);
-  assert.equal((await st1.call("PUT", "/vault/vaults", v1Seq2)).status, 200);
-
-  // 7. Offline lagging station st2 reconnects (gets rootB) and ONLY receives latest seq=2 (missed seq=1!):
-  //    Persistent `recoveryAnchor` lets st2 catch up directly from seq=0 to seq=2 and immediately switch to rootB!
-  st2.addChain(rootB.genesis, rootB.entries);
-  assert.equal(st2.getLock(WS).persons.get("alice"), rootA.genesis);
-  const lagRes = await st2.call("PUT", "/vault/vaults?copy=1", v1Seq2);
-  assert.equal(lagRes.status, 200);
-  assert.equal(st2.getLock(WS).persons.get("alice"), rootB.genesis);
-  // Retired rootA device can NO LONGER write on st2!
-  const oldWriteAfterLag = signed({ ...v1NewRest, seq: 3, lasts: "chat" as const, at: 6000 }, TAG.vault, aliceOldSigner);
-  assert.equal((await st2.call("PUT", "/vault/vaults", oldWriteAfterLag)).status, 400);
-
-  // 8. Deleting V1 (tombstone preserves `recoveryAnchor`) MUST NOT revert chosen() back to rootA even with legacy V2 still on rootA!
-  const { sig: _s2, recovery: _r2, recoveryPub: _rp2, recoveryEpoch: _re2, recoverySignPub: _rsp2, ...v1DelRest } = v1Seq2;
-  const v1Deleted: Vault = signed({
-    ...v1DelRest, seq: 3, epoch: 2, keys: [], deleted: true as const, at: 2110,
-  }, TAG.vault, aliceNewSigner);
-  assert.equal((await st1.call("PUT", "/vault/vaults", v1Deleted)).status, 200);
-  assert.equal(st1.getLock(WS).persons.get("alice"), rootB.genesis);
-  // A third lagging station that missed seq=1 AND seq=2 even catches up directly to the tombstone seq=3!
-  const st3 = makeStationHarness([[rootA.genesis, rootA.entries]]);
-  assert.equal((await st3.call("PUT", "/vault/vaults", v1Seq0)).status, 200);
-  assert.equal((await st3.call("PUT", "/vault/vaults", v2Seq0)).status, 200);
-  st3.addChain(rootB.genesis, rootB.entries);
-  assert.equal(st3.getLock(WS).persons.get("alice"), rootA.genesis);
-  assert.equal((await st3.call("PUT", "/vault/vaults?copy=1", v1Deleted)).status, 200);
-  assert.equal(st3.getLock(WS).persons.get("alice"), rootB.genesis);
-
-  // 9. Same-seq sibling fork convergence (st4 has seq=1 epoch=0 normal edit on rootA; copy brings seq=1 epoch=1 re-anchor on rootB)
-  //    AND GET /vault/boxes exposes `ownChains` containing both rootA and rootB for fresh-device verification.
-  const st4 = makeStationHarness([[rootA.genesis, rootA.entries]]);
-  assert.equal((await st4.call("PUT", "/vault/vaults", v1Seq0)).status, 200);
-  const v1NormalSeq1: Vault = signed({ ...v1Seq0Rest, seq: 1, lasts: "hour" as const, at: 1500 }, TAG.vault, aliceOldSigner);
-  assert.equal((await st4.call("PUT", "/vault/vaults", v1NormalSeq1)).status, 200);
-  st4.addChain(rootB.genesis, rootB.entries);
-  const boxesRes = await st4.call("GET", "/vault/boxes");
-  assert.equal(boxesRes.status, 200);
-  assert.equal(Array.isArray(boxesRes.body.ownChains), true);
-  assert.equal(boxesRes.body.ownChains.length, 2);
-  // Same-seq sibling copy with valid recoveryAnchor MUST converge cleanly to rootB (200) and switch chosen() to rootB!
-  const sibRes = await st4.call("PUT", "/vault/vaults?copy=1", v1New);
-  assert.equal(sibRes.status, 200);
-  assert.equal(st4.getLock(WS).persons.get("alice"), rootB.genesis);
-  assert.equal(st4.vaults.vault(WS, V1)?.epoch, 1);
-  // Same-seq sibling trying to swap recoverySignPub MUST still be rejected (400).
-  const v1BadSib: Vault = signed({
-    v: 1 as const, ws: WS, id: V1, seq: 1, owner: "alice", name: "Personal 1", members: ["alice"], epoch: 1,
-    keys: [{ cert: certNew, wrapped: sealWith(aliceNewBox, dek1, keyContext(WS, V1, 1), fill(0x73)) }],
-    recovery: sealWith(recBox.pub, dek1, keyContext(WS, V1, 1), fill(0x74)),
-    recoveryPub: recBox.pub, recoveryEpoch: 1, recoverySignPub: wrongRecSign.pub,
-    recoveryAnchor: anchorB, at: 2100,
-  }, TAG.vault, aliceNewSigner);
-  const st5 = makeStationHarness([[rootA.genesis, rootA.entries]]);
-  assert.equal((await st5.call("PUT", "/vault/vaults", v1Seq0)).status, 200);
-  assert.equal((await st5.call("PUT", "/vault/vaults", v1NormalSeq1)).status, 200);
-  st5.addChain(rootB.genesis, rootB.entries);
-  assert.equal((await st5.call("PUT", "/vault/vaults?copy=1", v1BadSib)).status, 400);
+  // Revoking recovery_pub on A halts succession when only [A(revoked), B] are present and vaults live on A.
+  const stRev = makeStationFixture(ws, sub);
+  const a2Rev = makePersonEntry({
+    v: 1, ws: `person:${sub}`, seq: 2, prev: entryHash(a1), at: 1020, kind: "device",
+    body: { key: dA.id, id: baseA, label: "A", sign_key: dA.id, recovery_pub: { t, pub: "revoked" } },
+  }, dA);
+  stRev.addChain([gA, a1, a2Rev]);
+  stRev.addChain([gB, b1]);
+  stRev.store.putVault(junkHighEpoch);
+  assert.equal(stRev.chosenRoot(), rootA, "revoked recovery_pub on A prevents B from succeeding A");
 });
 
-test("Wave 6C-2: chosen() uses recoveryAnchor.root to disambiguate chains sharing a signing key", async () => {
-  const sharedSigner = ed(fill(41));
-  const personA = ed(fill(42));
-  const personB = ed(fill(43));
-  const devA = ed(fill(44));
-  const devB = ed(fill(45));
-  const rootA = makePersonChain("alice", personA, devA.hex, sharedSigner.id, 1000);
-  const rootB = makePersonChain("alice", personB, devB.hex, sharedSigner.id, 2000);
-  const recSign = recoverySignPair(fill(46));
-  const recBox = recoveryPair(fill(46));
-  const boxB = boxPublic(fill(47));
+test("concurrent dual-station recovery (A -> B1 and A -> B2) converges deterministically across stations via ?copy=1 and allows ordinary writes", async () => {
+  const ws = "ws_conc";
+  const sub = "alice";
+  const t = recoveryWsTag(sub, ws);
+  const dA = makeEdKey();
+  const dB1 = makeEdKey();
+  const dB2 = makeEdKey();
+  const rec = makeEdKey();
+  const baseA = makeEdKey().hex;
+  const baseB1 = makeEdKey().hex;
+  const baseB2 = makeEdKey().hex;
 
-  // Both rootA and rootB have a device using `sharedSigner.id`!
-  const st = makeStationHarness([[rootA.genesis, rootA.entries], [rootB.genesis, rootB.entries]]);
-  const certA: BoxCert = signed({ v: 1 as const, ws: WS, device: devA.hex, box: boxB, at: 1000 }, TAG.box, sharedSigner);
-  const certB: BoxCert = signed({ v: 1 as const, ws: WS, device: devB.hex, box: boxB, at: 2000 }, TAG.box, sharedSigner);
-  const dek0 = fill(0x55);
-  const v0: Vault = signed({
-    v: 1 as const, ws: WS, id: V1, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0,
-    keys: [{ cert: certA, wrapped: sealWith(boxB, dek0, keyContext(WS, V1, 0), fill(0x81)) }],
-    recovery: sealWith(recBox.pub, dek0, keyContext(WS, V1, 0), fill(0x82)),
-    recoveryPub: recBox.pub, recoveryEpoch: 0, recoverySignPub: recSign.pub, at: 1000,
-  }, TAG.vault, sharedSigner);
-  // Seed st on rootA first via a rootA-only harness, or check override directly:
-  const stOnlyA = makeStationHarness([[rootA.genesis, rootA.entries]]);
-  assert.equal((await stOnlyA.call("PUT", "/vault/vaults", v0)).status, 200);
-  assert.equal(stOnlyA.getLock(WS).persons.get("alice"), rootA.genesis);
-  // Even if rootB is missing, a recoveryAnchor targeting rootB MUST fail closed with 409 (NOT fall back to rootA via sharedSigner)!
-  const anchorB = signAnchor({ ws: WS, id: V1, owner: "alice", root: rootB.genesis, epoch: 1 }, recSign);
-  const v1OnA: Vault = signed({
-    v: 1 as const, ws: WS, id: V1, seq: 1, owner: "alice", name: "Personal", members: ["alice"], epoch: 1,
-    keys: [{ cert: certA, wrapped: sealWith(boxB, fill(0x66), keyContext(WS, V1, 1), fill(0x83)) }],
-    recovery: sealWith(recBox.pub, fill(0x66), keyContext(WS, V1, 1), fill(0x85)),
-    recoveryPub: recBox.pub, recoveryEpoch: 1, recoverySignPub: recSign.pub, recoveryAnchor: anchorB, at: 2100,
-  }, TAG.vault, sharedSigner);
-  assert.equal((await stOnlyA.call("PUT", "/vault/vaults", v1OnA)).status, 409);
+  const gA = makePersonEntry({ v: 1, ws: `person:${sub}`, seq: 0, prev: null, at: 1000, kind: "genesis", body: { sub, device: { key: dA.id, id: baseA, label: "A", sign_key: dA.id } } }, dA);
+  const rootA = entryHash(gA);
+  const a1 = makePersonEntry({
+    v: 1, ws: `person:${sub}`, seq: 1, prev: rootA, at: 1010, kind: "device",
+    body: { key: dA.id, id: baseA, label: "A", sign_key: dA.id, recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootA, rec.id)) } },
+  }, dA);
 
-  // Now add rootB and submit v1 anchored to rootB -> chosen() MUST pick rootB (not rootA despite sharedSigner appearing in rootA first)!
-  stOnlyA.addChain(rootB.genesis, rootB.entries);
-  const v1OnB: Vault = signed({
-    v: 1 as const, ws: WS, id: V1, seq: 1, owner: "alice", name: "Personal", members: ["alice"], epoch: 1,
-    keys: [{ cert: certB, wrapped: sealWith(boxB, fill(0x66), keyContext(WS, V1, 1), fill(0x84)) }],
-    recovery: sealWith(recBox.pub, fill(0x66), keyContext(WS, V1, 1), fill(0x86)),
-    recoveryPub: recBox.pub, recoveryEpoch: 1, recoverySignPub: recSign.pub, recoveryAnchor: anchorB, at: 2100,
-  }, TAG.vault, sharedSigner);
-  assert.equal((await stOnlyA.call("PUT", "/vault/vaults", v1OnB)).status, 200);
-  assert.equal(stOnlyA.getLock(WS).persons.get("alice"), rootB.genesis);
-  void st;
+  const gB1 = makePersonEntry({ v: 1, ws: `person:${sub}`, seq: 0, prev: null, at: 2000, kind: "genesis", body: { sub, device: { key: dB1.id, id: baseB1, label: "B1", sign_key: dB1.id } } }, dB1);
+  const rootB1 = entryHash(gB1);
+  const b1e1 = makePersonEntry({
+    v: 1, ws: `person:${sub}`, seq: 1, prev: rootB1, at: 2010, kind: "device",
+    body: {
+      key: dB1.id, id: baseB1, label: "B1", sign_key: dB1.id,
+      recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootB1, rec.id)) },
+      recovery_succeeds: { t, roots: [{ root: rootA, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB1)) }] },
+    },
+  }, dB1);
+
+  const gB2 = makePersonEntry({ v: 1, ws: `person:${sub}`, seq: 0, prev: null, at: 2100, kind: "genesis", body: { sub, device: { key: dB2.id, id: baseB2, label: "B2", sign_key: dB2.id } } }, dB2);
+  const rootB2 = entryHash(gB2);
+  const b2e1 = makePersonEntry({
+    v: 1, ws: `person:${sub}`, seq: 1, prev: rootB2, at: 2110, kind: "device",
+    body: {
+      key: dB2.id, id: baseB2, label: "B2", sign_key: dB2.id,
+      recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootB2, rec.id)) },
+      recovery_succeeds: { t, roots: [{ root: rootA, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB2)) }] },
+    },
+  }, dB2);
+
+  const vid = "v_01HZZZZZZZZZZZZZZZZZZZZZ99";
+  const certA: BoxCert = signRecord({ v: 1 as const, ws, device: baseA, box: `x25519:${makeEdKey().hex}`, at: 1000 }, TAG.box, dA);
+  const certB1: BoxCert = signRecord({ v: 1 as const, ws, device: baseB1, box: `x25519:${makeEdKey().hex}`, at: 2020 }, TAG.box, dB1);
+  const certB2: BoxCert = signRecord({ v: 1 as const, ws, device: baseB2, box: `x25519:${makeEdKey().hex}`, at: 2120 }, TAG.box, dB2);
+  const v0: Vault = signRecord({
+    v: 1 as const, ws, id: vid, seq: 0, owner: sub, name: "Mine",
+    members: [sub], epoch: 0, keys: [{ cert: certA, wrapped: "A".repeat(80) }], recovery: "R".repeat(80), at: 1000,
+  }, TAG.vault, dA);
+  const v1B1: Vault = signRecord({
+    v: 1 as const, ws, id: vid, seq: 1, owner: sub, name: "Mine",
+    members: [sub], epoch: 1, keys: [{ cert: certB1, wrapped: "B".repeat(80) }], recovery: "R".repeat(80), at: 2020,
+  }, TAG.vault, dB1);
+  const v1B2: Vault = signRecord({
+    v: 1 as const, ws, id: vid, seq: 1, owner: sub, name: "Mine",
+    members: [sub], epoch: 1, keys: [{ cert: certB2, wrapped: "C".repeat(80) }], recovery: "R".repeat(80), at: 2120,
+  }, TAG.vault, dB2);
+
+  const viewerB1: Viewer = { sub, email: `${sub}@example.com`, name: sub, role: "owner", workspace: ws, device: baseB1 };
+  const viewerB2: Viewer = { sub, email: `${sub}@example.com`, name: sub, role: "owner", workspace: ws, device: baseB2 };
+
+  // Partition: st1 gets B1 + v1B1; st2 gets B2 + v1B2.
+  const st1 = makeStationFixture(ws, sub);
+  const st2 = makeStationFixture(ws, sub);
+  st1.addChain([gA, a1]);
+  st1.store.putVault(v0);
+  st1.addChain([gB1, b1e1]);
+  assert.equal((await st1.callRoute("PUT", "/vault/vaults", viewerB1, v1B1)).status, 200);
+
+  st2.addChain([gA, a1]);
+  st2.store.putVault(v0);
+  st2.addChain([gB2, b2e1]);
+  assert.equal((await st2.callRoute("PUT", "/vault/vaults", viewerB2, v1B2)).status, 200);
+
+  // Heal: exchange chains; BOTH stations deterministically pick B2 (newer succeedAt 2110 > 2010).
+  st1.addChain([gB2, b2e1]);
+  st2.addChain([gB1, b1e1]);
+  assert.equal(st1.chosenRoot(), rootB2, "st1 converges on winning root B2");
+  assert.equal(st2.chosenRoot(), rootB2, "st2 converges on winning root B2");
+
+  // Bidirectional ?copy=1: B2's same-seq v1B2 supersedes B1's v1B1 on st1, while B1's v1B1 does NOT overwrite v1B2 on st2.
+  const copyToSt1 = await st1.callRoute("PUT", "/vault/vaults?copy=1", viewerB2, v1B2);
+  assert.equal(copyToSt1.status, 200);
+  assert.equal(copyToSt1.body.vault.sig.key, dB2.id, "st1 replaced loser-root sibling v1B1 with winning-root v1B2");
+
+  const copyToSt2 = await st2.callRoute("PUT", "/vault/vaults?copy=1", viewerB2, v1B1);
+  assert.equal(copyToSt2.status, 200);
+  assert.equal(copyToSt2.body.vault.sig.key, dB2.id, "st2 kept winning-root v1B2");
+
+  // Ordinary seq=2 write under winning root B2 now succeeds on BOTH st1 and st2!
+  const v2B2: Vault = signRecord({
+    v: 1 as const, ws, id: vid, seq: 2, owner: sub, name: "Mine Updated",
+    members: [sub], epoch: 1, keys: [{ cert: certB2, wrapped: "C".repeat(80) }], recovery: "R".repeat(80), at: 2200,
+  }, TAG.vault, dB2);
+  assert.equal((await st1.callRoute("PUT", "/vault/vaults", viewerB2, v2B2)).status, 200);
+  assert.equal((await st2.callRoute("PUT", "/vault/vaults", viewerB2, v2B2)).status, 200);
+  assert.equal(st1.store.vault(ws, vid)?.name, "Mine Updated");
+  assert.equal(st2.store.vault(ws, vid)?.name, "Mine Updated");
 });

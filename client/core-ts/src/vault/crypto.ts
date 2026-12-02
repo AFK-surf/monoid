@@ -242,11 +242,9 @@ export function joinDismissOk(
   if (!signedOk(d as JoinDismiss, TAG.joinDismiss)) return "the join dismiss's signature is invalid";
   return null;
 }
-export type RecoveryAnchor = { root: string; epoch: number; sig: Sig };
 export type Vault = {
   v: 1; ws: string; id: string; seq: number; owner: string; name: string; members: string[]; epoch: number;
-  keys: { cert: BoxCert; wrapped: string }[]; recovery?: string; recoveryPub?: string; recoveryEpoch?: number;
-  recoverySignPub?: string; recoveryAnchor?: RecoveryAnchor; at: number; sig: Sig;
+  keys: { cert: BoxCert; wrapped: string }[]; recovery?: string; recoveryPub?: string; recoveryEpoch?: number; at: number; sig: Sig;
   /// Absent or personal: personal vault; `workspace`: shared workspace vault managed by workspace owners/admins.
   scope?: "workspace";
   /// The longest grant its items are given for, where an item's listing says none (absent: any).
@@ -330,7 +328,6 @@ export const TAG = {
   join: "stillfail-vault-join/1",
   joinDismiss: "stillfail-vault-join-dismiss/1",
   vault: "stillfail-vault/1",
-  recover: "stillfail-vault-recover/1",
   item: "stillfail-vault-item/1",
   grant: "stillfail-vault-grant/1",
   deny: "stillfail-vault-deny/1",
@@ -486,46 +483,32 @@ export function recoveryPair(entropy: Uint8Array): { pub: string; priv: Uint8Arr
   return { pub: boxPublic(priv), priv };
 }
 
-/// The Ed25519 signing key pair derived from the 24 recovery words' entropy (authorizes re-anchoring a personal vault
-/// onto a replacement personal-lock root without trusting Cloud).
+export const PERSON_RECOVERY_PUB_TAG = "stillfail-person-recovery-pub/1";
+export const PERSON_RECOVERY_SUCCEED_TAG = "stillfail-person-succeed/1";
+
+/// Blinded per-workspace recovery tag (`t`, 64-hex) stored on `person:<sub>` so Cloud never sees plaintext workspace ids.
+export function recoveryWsTag(sub: string, ws: string): string {
+  return hex(sha256(utf8(`stillfail-person-recovery-ws/1:${sub}:${ws}`)));
+}
+
+/// The Ed25519 signing key pair derived from the 24 recovery words' entropy (attests `recovery_pub` and
+/// `recovery_succeeds` on `person:<sub>` for per-workspace post-replace recovery without trusting Cloud).
 export function recoverySignPair(entropy: Uint8Array): { pub: string; seed: Uint8Array } {
   const seed = hkdf(sha256, entropy, new Uint8Array(0), utf8("stillfail-vault-recovery-sign/1"), 32);
   return { pub: `ed25519:${hex(ed25519.getPublicKey(seed))}`, seed };
 }
 
-/// Signs a persistent `recoveryAnchor` (`{root, epoch, sig}`) under `TAG.recover` over `{epoch, id, owner, root, ws}`
-/// so any lagging station catching up later can re-anchor `owner` onto `root` even after subsequent vault updates.
-export function signRecoveryAnchor(
-  payload: { ws: string; id: string; owner: string; root: string; epoch: number },
-  seed: Uint8Array,
-): RecoveryAnchor {
-  const bytes = concat(utf8(`${TAG.recover}\0`), sha256(utf8(canonical(payload))));
-  return {
-    root: payload.root,
-    epoch: payload.epoch,
-    sig: { key: `ed25519:${hex(ed25519.getPublicKey(seed))}`, alg: "Ed25519", sig: hex(ed25519.sign(bytes, seed)) },
-  };
+/// Signs `recovery_pub` on `person:<sub>` (`seq >= 1`) binding `(sub, wsTag, genesis, pub)` to the 24-word private key.
+export function signPersonRecoveryPub(seed: Uint8Array, sub: string, wsTag: string, genesis: string): string {
+  const pub = `ed25519:${hex(ed25519.getPublicKey(seed))}`;
+  const digest = sha256(utf8(canonical({ v: 1, sub, t: wsTag, genesis, pub })));
+  return hex(ed25519.sign(concat(utf8(`${PERSON_RECOVERY_PUB_TAG}\0`), digest), seed));
 }
 
-/// Whether `anchor` is a syntactically valid `RecoveryAnchor` (`{root, epoch, sig}`) signed under `TAG.recover` over
-/// `{epoch, id, owner, root, ws}` by `expectedPub` (`ed25519:<64-hex>`).
-export function recoveryAnchorSignedOk(
-  ws: string,
-  id: string,
-  owner: string,
-  anchor: unknown,
-  expectedPub: string,
-): anchor is RecoveryAnchor {
-  if (!ED_KEY_RE.test(expectedPub)) return false;
-  if (anchor === null || typeof anchor !== "object" || Array.isArray(anchor)) return false;
-  const keys = Object.keys(anchor);
-  if (keys.length !== 3 || !keys.includes("root") || !keys.includes("epoch") || !keys.includes("sig")) return false;
-  const a = anchor as Partial<RecoveryAnchor>;
-  if (typeof a.root !== "string" || !HEX32_RE.test(a.root)) return false;
-  if (typeof a.epoch !== "number" || !Number.isSafeInteger(a.epoch) || a.epoch < 0) return false;
-  if (!sigShapeOk(a.sig) || a.sig.alg !== "Ed25519" || a.sig.key !== expectedPub) return false;
-  const bytes = concat(utf8(`${TAG.recover}\0`), sha256(utf8(canonical({ epoch: a.epoch, id, owner, root: a.root, ws }))));
-  return sigOver(a.sig, bytes);
+/// Signs `recovery_succeeds` on `person:<sub>` (`seq >= 1`) proving `newRoot` supersedes `prevRoot` under `(sub, wsTag)`.
+export function signPersonSucceed(seed: Uint8Array, sub: string, wsTag: string, prevRoot: string, newRoot: string): string {
+  const digest = sha256(utf8(canonical({ v: 1, sub, t: wsTag, root: prevRoot, genesis: newRoot })));
+  return hex(ed25519.sign(concat(utf8(`${PERSON_RECOVERY_SUCCEED_TAG}\0`), digest), seed));
 }
 
 /// Deterministic replacement DEK for post-replace 24-word re-anchoring: binds both the 24-word entropy (unknown to

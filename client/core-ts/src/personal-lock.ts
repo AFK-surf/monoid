@@ -187,7 +187,14 @@ const verifies = (id: string, sig: string, bytes: Uint8Array) => {
 /// `sign_key`: the key the device signs workspaces' locks with, as its entry on the chain says it (the rules' fold reads
 /// only key, id and label: `signKeys` reads it of the entries).
 export type Device = { key: string; id: string; label: string; sign_key?: string };
-export type Chain = { readonly devices: ReadonlyMap<string, Device>; readonly hash: string | null };
+export type PersonSucceed = { root: string; at: number };
+export type Chain = {
+  readonly devices: ReadonlyMap<string, Device>;
+  readonly hash: string | null;
+  readonly genesis?: string;
+  readonly recoveryPubs?: Readonly<Record<string, string>>;
+  readonly recoverySucceeds?: Readonly<Record<string, readonly PersonSucceed[]>>;
+};
 
 /// What the rules are given to hash and check signatures with, here and in src/lock-moved.ts.
 export const crypto = {
@@ -233,7 +240,15 @@ export function checkChain(entries: readonly Entry[], sub: string): Chain | null
   const was = folded.get(entries);
   if (was !== undefined && was.sub === sub) return was.chain;
   const out = rules.person_fold_js(entries, sub, crypto) as J;
-  const chain = "error" in out ? null : { devices: new Map((out.devices as Device[]).map((d) => [d.key, d])), hash: out.head };
+  const chain: Chain | null = "error" in out
+    ? null
+    : {
+        devices: new Map((out.devices as Device[]).map((d) => [d.key, d])),
+        hash: out.head,
+        genesis: out.genesis,
+        ...(out.recovery_pubs !== undefined ? { recoveryPubs: out.recovery_pubs as Record<string, string> } : {}),
+        ...(out.recovery_succeeds !== undefined ? { recoverySucceeds: out.recovery_succeeds as Record<string, PersonSucceed[]> } : {}),
+      };
   folded.set(entries, { sub, chain });
   return chain;
 }
@@ -1846,6 +1861,74 @@ export class PersonalLock {
     });
   }
 
+  /// Record per-workspace 24-word recovery attestation (`recovery_pub` and/or `recovery_succeeds`) on `sub`'s pinned
+  /// personal lock via Cloud CAS (`kind: "device"` self-update, backward-compatible with older nodes). Idempotent:
+  /// returns immediately without unsealing when the requested `pub` and all `succeeds` roots are already recorded.
+  recordRecovery(
+    sub: string,
+    reason: string,
+    opts: {
+      wsTag: string;
+      pub: string;
+      sig?: string;
+      succeeds?: { root: string; sig: string }[];
+    },
+  ): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      if (this.standing(sub) !== "member") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
+      const computeDelta = () => {
+        const cur = this.chain(sub);
+        const curPub = cur?.recoveryPubs?.[opts.wsTag];
+        const curSuc = new Set((cur?.recoverySucceeds?.[opts.wsTag] ?? []).map((x) => x.root));
+        const missingSuc = (opts.succeeds ?? []).filter((x) => !curSuc.has(x.root));
+        if (opts.pub === "revoked") {
+          return { needPub: curPub !== "revoked", missingSuc: [] as { root: string; sig: string }[], conflict: false };
+        }
+        if (curPub === "revoked" || (curPub !== undefined && curPub !== opts.pub)) {
+          return { needPub: false, missingSuc: [], conflict: true };
+        }
+        return { needPub: curPub === undefined, missingSuc, conflict: false };
+      };
+      const before = computeDelta();
+      if (before.conflict) {
+        return yield* Effect.fail(new CoreError("personal_recovery_conflict", t("core-misc.vault.recoveryUnverified")));
+      }
+      if (!before.needPub && before.missingSuc.length === 0) return;
+      const seed = yield* this.#unseal(sub, reason);
+      try {
+        const within = this.asked();
+        yield* this.#signAgain(sub, seed, within);
+        const after = computeDelta();
+        if (after.conflict) {
+          return yield* Effect.fail(new CoreError("personal_recovery_conflict", t("core-misc.vault.recoveryUnverified")));
+        }
+        if (!after.needPub && after.missingSuc.length === 0) return;
+        const myKey = this.#keyOf(sub);
+        const mine = myKey === null ? undefined : this.#lastSaid(sub).get(myKey);
+        if (mine === undefined) return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
+        const signKey = this.#mySignKey() ?? mine.said?.sign_key;
+        const { key, id, label } = mine.device;
+        const body: Record<string, unknown> = {
+          key,
+          id,
+          label,
+          ...(typeof signKey === "string" && SIGN_KEY.test(signKey) ? { sign_key: signKey } : {}),
+        };
+        if (after.needPub) {
+          body.recovery_pub = opts.pub === "revoked"
+            ? { t: opts.wsTag, pub: "revoked" }
+            : { t: opts.wsTag, pub: opts.pub, sig: opts.sig };
+        }
+        if (after.missingSuc.length > 0) {
+          body.recovery_succeeds = { t: opts.wsTag, roots: after.missingSuc };
+        }
+        yield* this.#append(sub, seed, "device", body, false, within);
+      } finally {
+        seed.fill(0);
+      }
+    });
+  }
+
   /// With the seed in hand for something else: the person's devices that a device on the lock approved face to face in a
   /// workspace's lock, and that said there the key they would be on it with (`approved`), put on it, each as it comes
   /// (one put on, a device it approved comes next), at most APPROVED_AT_ONCE at a time. Nothing more is asked of the
@@ -2202,6 +2285,15 @@ export class PersonalLock {
   deliverNow(sub: string): Effect.Effect<void> {
     if (!(this.#pending.get(sub) ?? []).some((x) => x.state === "waiting") || this.#env.stations === undefined) return Effect.void;
     return Effect.ignore(this.#turn(sub).withPermits(1)(this.#deliverOnce(sub)), { log: "Unhandled", message: "personal lock: pending brought" });
+  }
+
+  /// Fast-path pushes `sub`'s currently pinned personal-lock chain to reachable stations immediately (e.g. when
+  /// retrying post-replace vault recovery after a transient station failure prevented fast-path delivery of an
+  /// already Cloud-committed `recovery_succeeds` entry).
+  pushPinnedNow(sub: string): Effect.Effect<void> {
+    const pinned = this.#pinned.get(sub) ?? [];
+    if (pinned.length === 0 || this.#env.stations === undefined) return Effect.void;
+    return Effect.ignore(this.#fastPathStations(sub, pinned), { log: "Unhandled", message: "personal lock: pinned pushed" });
   }
 
   /// Legacy pre-CAS pending drain: commits any previously persisted waiting entries via Cloud linear CAS first,

@@ -18,7 +18,7 @@ import { type Kept, type LogRules, type OffChain, hashOf, keep, rechoose } from 
 import { PersonChains, subOf as personSubOf } from "../mesh/person-chains.ts";
 import { SeenDevices } from "../mesh/seen-devices.ts";
 import { PreRegDeviceKeys } from "../mesh/device-keys.ts";
-import { type VaultsHeld, personalOwnVaultChains, personalVaultChains, personalVaultLock, personalVaultLockWithOverride } from "./vault-lock.ts";
+import { type VaultsHeld, personalOwnVaultChains, personalVaultChains, personalVaultLock } from "./vault-lock.ts";
 import { type Provider, providerOf } from "./provider.ts";
 
 export type Revocation = { kind: string; id: string; at: number };
@@ -789,15 +789,6 @@ export class Cloud {
     const l = this.locked(at);
     if (l !== null) return l.state;
     return personalVaultLock(this, id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held);
-  }
-
-  /// Temporary uncached `LockState` selecting `sub`'s exact kept personal-lock root `genesis` in non-safe-mode
-  /// workspace `ws` (for `PUT /vault/vaults` after verifying `recoverySig`); null in security mode or if unknown.
-  vaultRecoveryLock(ws: string | null | undefined, sub: string, genesis: string, held?: VaultsHeld): LockState | null {
-    const at = ws === undefined || ws === null || ws === this.home() ? null : ws;
-    const id = this.idOf(at);
-    if (id === "" || this.locked(at) !== null) return null;
-    return personalVaultLockWithOverride(id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held, sub, genesis);
   }
 
   /// The personal chains selected for each member outside security mode (GET /vault/boxes); empty in security mode.

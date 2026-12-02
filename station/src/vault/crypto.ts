@@ -2,8 +2,8 @@
 // whether a vault or item version may follow the one kept. The station holds only ciphertext and signatures; what it
 // checks here is who may write what, so a station or cloud taken over cannot add itself to a vault. Pure; the same
 // formats as client/core-ts/src/vault/crypto.ts, tested on the same values (test/fixtures/vault-vectors.json).
-import { createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, hkdfSync, type KeyObject } from "node:crypto";
-import { canonical, type LockState, deviceEntriesFor } from "../../../shared/lock.ts";
+import { createCipheriv, createDecipheriv, createHash, hkdfSync } from "node:crypto";
+import { type LockState, deviceEntriesFor } from "../../../shared/lock.ts";
 import * as rules from "../../../shared/rules-runtime.ts";
 import { BOX, type Sig, boxBytes, boxPublic, newBoxPair, openSeal, seal, sealWith, sigOver, sigShapeOk, signedBytes, signedOk, signerOf, signersOf, usableBoxKey } from "../secret-run/seal.ts";
 
@@ -49,11 +49,9 @@ export type DiscoverableVault = {
   seq: number;
   at: number;
 };
-export type RecoveryAnchor = { root: string; epoch: number; sig: Sig };
 export type Vault = {
   v: 1; ws: string; id: string; seq: number; owner: string; name: string; members: string[]; epoch: number;
-  keys: { cert: BoxCert; wrapped: string }[]; recovery?: string; recoveryPub?: string; recoveryEpoch?: number;
-  recoverySignPub?: string; recoveryAnchor?: RecoveryAnchor; at: number; sig: Sig;
+  keys: { cert: BoxCert; wrapped: string }[]; recovery?: string; at: number; sig: Sig;
   /// Absent: personal vault; `"workspace"`: shared workspace vault managed by workspace owners/admins.
   scope?: "workspace";
   /// The longest grant its items are given for, where an item's listing says none (absent: any).
@@ -156,7 +154,6 @@ export const TAG = {
   join: "stillfail-vault-join/1",
   joinDismiss: "stillfail-vault-join-dismiss/1",
   vault: "stillfail-vault/1",
-  recover: "stillfail-vault-recover/1",
   item: "stillfail-vault-item/1",
   grant: "stillfail-vault-grant/1",
   deny: "stillfail-vault-deny/1",
@@ -196,46 +193,6 @@ export function decrypt(key: Uint8Array, ct: string, context: string): Uint8Arra
 export function recoveryPair(entropy: Uint8Array): { pub: string; priv: Uint8Array } {
   const priv = new Uint8Array(hkdfSync("sha256", entropy, Buffer.alloc(0), "stillfail-vault-recovery/1", 32));
   return { pub: boxPublic(priv), priv };
-}
-
-/// The Ed25519 signing key pair derived from the 24 recovery words' entropy (authorizes re-anchoring a personal vault
-/// onto a replacement personal-lock root without trusting Cloud).
-export function recoverySignPair(entropy: Uint8Array): { pub: string; priv: KeyObject } {
-  const seed = Buffer.from(hkdfSync("sha256", entropy, Buffer.alloc(0), "stillfail-vault-recovery-sign/1", 32));
-  const priv = createPrivateKey({
-    key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]),
-    format: "der",
-    type: "pkcs8",
-  });
-  const pubHex = createPublicKey(priv).export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
-  return { pub: `ed25519:${pubHex}`, priv };
-}
-
-const ED_KEY = /^ed25519:[0-9a-f]{64}$/;
-
-/// Whether `next` carries a valid persistent `recoveryAnchor` (`{root, epoch, sig}`) signed by `prev.recoverySignPub`
-/// under `TAG.recover` over `{epoch, id, owner, root, ws}` authorizing re-anchoring `next.owner` onto `anchor.root`
-/// (strictly advancing `anchor.epoch > prev.epoch` with `anchor.epoch <= next.epoch`).
-export function recoveryAnchorOk(prev: Vault, next: Vault): boolean {
-  if (prev.scope === "workspace" || next.scope === "workspace" || prev.deleted) return false;
-  if (typeof prev.recovery !== "string") return false;
-  if (next.id !== prev.id || next.ws !== prev.ws || next.owner !== prev.owner) return false;
-  if (!Number.isSafeInteger(prev.epoch) || !Number.isSafeInteger(next.epoch) || next.epoch <= prev.epoch) return false;
-  if (typeof prev.recoverySignPub !== "string" || !ED_KEY.test(prev.recoverySignPub)) return false;
-  const anchor = next.recoveryAnchor;
-  if (anchor === null || typeof anchor !== "object" || Array.isArray(anchor)) return false;
-  const keys = Object.keys(anchor);
-  if (keys.length !== 3 || !keys.includes("root") || !keys.includes("epoch") || !keys.includes("sig")) return false;
-  if (typeof anchor.root !== "string" || !HEX32.test(anchor.root)) return false;
-  if (!Number.isSafeInteger(anchor.epoch) || anchor.epoch <= prev.epoch || anchor.epoch > next.epoch) return false;
-  if (prev.recoveryAnchor && Number.isSafeInteger(prev.recoveryAnchor.epoch) && anchor.epoch <= prev.recoveryAnchor.epoch) return false;
-  if (!sigShapeOk(anchor.sig) || anchor.sig.alg !== "Ed25519" || anchor.sig.key !== prev.recoverySignPub) return false;
-  try {
-    const payload = { epoch: anchor.epoch, id: next.id, owner: next.owner, root: anchor.root, ws: next.ws };
-    return sigOver(anchor.sig, Buffer.concat([Buffer.from(`${TAG.recover}\0`), sha256(canonical(payload))]));
-  } catch {
-    return false;
-  }
 }
 
 // The rules themselves (who may write which vault or item version, which box certificates count) are rules/'s, in

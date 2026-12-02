@@ -29,17 +29,15 @@
   `state4` isolates the colliding `(sub, id)` entries in `LockState.extra_devices` (omitted from JSON when empty) instead
   of overwriting `devices` or mixing `sign_keys`, and `lock::admit` / `vault::signers_of` / `cert_ok` / `vault_ok` /
   `item_ok` evaluate all matching `(sub, id)` entries order-independently across both MoonBit (`rules/`) and Pion
-  (`pion/rules/`). Personal vaults also carry an optional `recoverySignPub` (`ed25519:<64hex>`, derived via HKDF
-  `"stillfail-vault-recovery-sign/1"` from the 24-word entropy, or terminal `"revoked"`) and persistent
-  `recoveryAnchor: {root, epoch, sig}` (`"stillfail-vault-recover/1"` over `{epoch, id, owner, root, ws}`): at `seq=0`
-  (or one-time legacy backfill) `recoveryAnchor` binds the vault to its initial personal-lock root at `anchor.epoch ==
-  epoch`, allowing a fresh replacement device to verify the old root chain and authenticate every pre-replace vault
-  record, DEK, and item locally from the 24 words alone; while `recovery` stays present `recoverySignPub` is immutable,
-  a `recoveryLost` rekey transitions `recoverySignPub` to terminal `"revoked"` (and any pre-6C-2 core carrying an
-  `ed25519:` `recoverySignPub` with `recovery` absent is also treated as revoked: cannot sign a new `recoveryAnchor` or
-  restore `recovery`); deleted tombstones tolerate and ignore a carried `recoverySignPub`. On re-anchor (`root A -> root
-  B`), `recoveryAnchor` advances `anchor.epoch > prev.epoch` (and `> prev.anchor.epoch`), signed by active
-  `prev.recoverySignPub`, and is preserved across subsequent updates and tombstones so lagging stations always catch up.
+  (`pion/rules/`). Personal locks (`person:<sub>`, `rules/src/lock/person.mbt` & `pion/rules/packages/lock/src/person.pion`)
+  also carry optional backward-compatible fields on `kind: "device"` entries (`seq >= 1`, ignored by pre-6C-2 nodes) for
+  per-workspace 24-word recovery root succession keyed by an opaque blinded tag `t = sha256("stillfail-person-recovery-ws/1:"
+  + sub + ":" + ws)` (never leaking plaintext `ws` into `person:<sub>` or Cloud): `recovery_pub` (`{t, pub: "ed25519:...",
+  sig}` signed by the HKDF-derived 24-word Ed25519 key under `"stillfail-person-recovery-pub/1"` over canonical
+  `{v: 1, sub, t, genesis, pub}`, immutable once set except transitioning to terminal `{t, pub: "revoked"}`) and
+  `recovery_succeeds` (`{t, roots: [{root, sig}]}` signed by the active `recovery_pub[t]` under `"stillfail-person-succeed/1"`
+  over canonical `{v: 1, sub, t, root, genesis}`), enabling stations and peers to deterministically advance personal-lock
+  root selection (`A -> B -> C` and concurrent `B1`/`B2`) without trusting vault epochs or station-fabricated chains.
 - Once a chain moved, the station and the core read it with `state4_moved` and `roster_moved`, as it moved beside the
   logs (the model's D6, the lead's, 2026-11-14): what the logs have not said yet of someone it named, it still says
   (`roster.mbt` `Carried`, `state4.mbt` `carry_of`), so `moved` alone hands it over, nobody waited for or asked. A

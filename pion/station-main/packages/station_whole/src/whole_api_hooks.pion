@@ -13,7 +13,6 @@ import "station_screens"
 /// browser sign-ins, hot Drive roots) without cyclic package imports.
 pub struct WholeApiRuntimeHooks {
   pub mut lock_of : Option[(String) -> Option[lock::LockState]]
-  pub mut recovery_lock_of : Option[(String, String, String) -> Option[lock::LockState]]
   pub mut chains_of : Option[(String) -> form::Json]
   pub mut own_chains_of : Option[(String, String) -> Array[form::Json]]
   pub mut on_restart : Option[() -> Result[Unit, station_api::ApiError]]
@@ -74,7 +73,6 @@ pub struct WholeApiRuntimeHooks {
 pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
   WholeApiRuntimeHooks::{
     lock_of: None,
-    recovery_lock_of: None,
     chains_of: None,
     own_chains_of: None,
     on_restart: None,

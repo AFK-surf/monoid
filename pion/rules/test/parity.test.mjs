@@ -254,91 +254,7 @@ test("lock & vault random chains/certs/vaults/items parity against MoonBit JS", 
       const ci = { ...ciObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(ciObj, TAG.item))) } };
       assert.equal(pionRules.item_ok_js(collideLock, cv, null, ci, false, realCrypto), null);
       assert.equal(mbRules.item_ok_js(collideLock, cv, null, ci, false, realCrypto), null);
-      // Wave 6C-2: recoverySignPub immutability & persistent recoveryAnchor parity across positive and negative cases.
-      const recKey = key(72);
-      const wrongRecKey = key(73);
-      const rootB = "b".repeat(64);
-      const rootOther = "e".repeat(64);
-      const rv0Obj = { ...cvObj, recovery: "R".repeat(48), recoverySignPub: recKey.id };
-      const rv0 = { ...rv0Obj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rv0Obj, TAG.vault))) } };
-      assert.equal(pionRules.vault_ok_js(collideLock, null, rv0, false, realCrypto), mbRules.vault_ok_js(collideLock, null, rv0, false, realCrypto));
-      assert.equal(pionRules.vault_ok_js(collideLock, null, rv0, false, realCrypto), null);
-      // Changing or removing recoverySignPub while recovery is present must be rejected identically by MoonBit & Pion.
-      const rvChangedRspObj = { ...rv0Obj, seq: 1, recoverySignPub: wrongRecKey.id, at: 1500 };
-      const rvChangedRsp = { ...rvChangedRspObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rvChangedRspObj, TAG.vault))) } };
-      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rvChangedRsp, false, realCrypto), mbRules.vault_ok_js(collideLock, rv0, rvChangedRsp, false, realCrypto));
-      assert.notEqual(pionRules.vault_ok_js(collideLock, rv0, rvChangedRsp, false, realCrypto), null);
-      // Dropping recovery while keeping ed25519 recoverySignPub (old-core rolling compat) accepted as revoked; silently dropping recoverySignPub rejected; marking "revoked" accepted; restoring recovery later rejected; deleted tombstone carrying recoverySignPub accepted.
-      const { recovery: _dr1, ...rvNoRecKeepRspObj } = { ...rv0Obj, seq: 1, epoch: 1, at: 1501 };
-      const rvNoRecKeepRsp = { ...rvNoRecKeepRspObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rvNoRecKeepRspObj, TAG.vault))) } };
-      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rvNoRecKeepRsp, false, realCrypto), mbRules.vault_ok_js(collideLock, rv0, rvNoRecKeepRsp, false, realCrypto));
-      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rvNoRecKeepRsp, false, realCrypto), null);
-      const rvRestoreCompatObj = { ...rv0Obj, seq: 2, epoch: 1, recoverySignPub: recKey.id, at: 1502 };
-      const rvRestoreCompat = { ...rvRestoreCompatObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rvRestoreCompatObj, TAG.vault))) } };
-      assert.equal(pionRules.vault_ok_js(collideLock, rvNoRecKeepRsp, rvRestoreCompat, false, realCrypto), mbRules.vault_ok_js(collideLock, rvNoRecKeepRsp, rvRestoreCompat, false, realCrypto));
-      assert.equal(pionRules.vault_ok_js(collideLock, rvNoRecKeepRsp, rvRestoreCompat, false, realCrypto), "recovery cannot be restored after recoverySignPub was revoked");
-      const { recoverySignPub: _dr2, ...rvDropBothObj } = rvNoRecKeepRspObj;
-      const rvDropBoth = { ...rvDropBothObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rvDropBothObj, TAG.vault))) } };
-      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rvDropBoth, false, realCrypto), mbRules.vault_ok_js(collideLock, rv0, rvDropBoth, false, realCrypto));
-      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rvDropBoth, false, realCrypto), "dropping recovery must mark recoverySignPub revoked");
-      const rvRevokedObj = { ...rvDropBothObj, recoverySignPub: "revoked" };
-      const rvRevoked = { ...rvRevokedObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rvRevokedObj, TAG.vault))) } };
-      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rvRevoked, false, realCrypto), mbRules.vault_ok_js(collideLock, rv0, rvRevoked, false, realCrypto));
-      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rvRevoked, false, realCrypto), null);
-      const rvRestoreObj = { ...rv0Obj, seq: 2, epoch: 1, recoverySignPub: wrongRecKey.id, at: 1502 };
-      const rvRestore = { ...rvRestoreObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rvRestoreObj, TAG.vault))) } };
-      assert.equal(pionRules.vault_ok_js(collideLock, rvRevoked, rvRestore, false, realCrypto), mbRules.vault_ok_js(collideLock, rvRevoked, rvRestore, false, realCrypto));
-      assert.equal(pionRules.vault_ok_js(collideLock, rvRevoked, rvRestore, false, realCrypto), "recovery cannot be restored after recoverySignPub was revoked");
-      const { recovery: _dr3, ...rvDelCompatBase } = rv0Obj;
-      const rvDelCompatObj = { ...rvDelCompatBase, seq: 1, epoch: 1, keys: [], deleted: true, at: 1503 };
-      const rvDelCompat = { ...rvDelCompatObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rvDelCompatObj, TAG.vault))) } };
-      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rvDelCompat, false, realCrypto), mbRules.vault_ok_js(collideLock, rv0, rvDelCompat, false, realCrypto));
-      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rvDelCompat, false, realCrypto), null);
-      const mkAnchor = (root, epoch, k) => {
-        const payload = { epoch, id: rv0Obj.id, owner: rv0Obj.owner, root, ws: rv0Obj.ws };
-        return { root, epoch, sig: { key: k.id, alg: "Ed25519", sig: k.sign(Buffer.from(signedBytes(payload, "stillfail-vault-recover/1"))) } };
-      };
-      // Initial seq=0, epoch=0 recoveryAnchor accepted; mismatched epoch rejected identically by MoonBit & Pion.
-      const anchorA0 = mkAnchor("a".repeat(64), 0, recKey);
-      const rv0AnchoredObj = { ...rv0Obj, recoveryAnchor: anchorA0 };
-      const rv0Anchored = { ...rv0AnchoredObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rv0AnchoredObj, TAG.vault))) } };
-      assert.equal(pionRules.vault_ok_js(collideLock, null, rv0Anchored, false, realCrypto), mbRules.vault_ok_js(collideLock, null, rv0Anchored, false, realCrypto));
-      assert.equal(pionRules.vault_ok_js(collideLock, null, rv0Anchored, false, realCrypto), null);
-      const rv0AnchoredBadEpObj = { ...rv0Obj, recoveryAnchor: mkAnchor("a".repeat(64), 1, recKey) };
-      const rv0AnchoredBadEp = { ...rv0AnchoredBadEpObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rv0AnchoredBadEpObj, TAG.vault))) } };
-      assert.equal(pionRules.vault_ok_js(collideLock, null, rv0AnchoredBadEp, false, realCrypto), mbRules.vault_ok_js(collideLock, null, rv0AnchoredBadEp, false, realCrypto));
-      assert.equal(pionRules.vault_ok_js(collideLock, null, rv0AnchoredBadEp, false, realCrypto), "recoveryAnchor.epoch is a whole number within the vault epoch");
-      const anchorB = mkAnchor(rootB, 1, recKey);
-      const rv1Obj = { ...rv0Obj, seq: 1, epoch: 1, recoveryAnchor: anchorB, at: 2000 };
-      const rv1 = { ...rv1Obj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rv1Obj, TAG.vault))) } };
-      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rv1, false, realCrypto), mbRules.vault_ok_js(collideLock, rv0, rv1, false, realCrypto));
-      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rv1, false, realCrypto), null);
-      assert.equal(pionRules.vault_ok_js(collideLock, null, rv1, true, realCrypto), mbRules.vault_ok_js(collideLock, null, rv1, true, realCrypto));
-      // Subsequent ordinary edit keeping identical recoveryAnchor (and lagging copy from rv0 -> rv2) accepted identically.
-      const rv2Obj = { ...rv1Obj, seq: 2, lasts: "hour", at: 2005 };
-      const rv2 = { ...rv2Obj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rv2Obj, TAG.vault))) } };
-      assert.equal(pionRules.vault_ok_js(collideLock, rv1, rv2, false, realCrypto), mbRules.vault_ok_js(collideLock, rv1, rv2, false, realCrypto));
-      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rv2, true, realCrypto), mbRules.vault_ok_js(collideLock, rv0, rv2, true, realCrypto));
-      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rv2, true, realCrypto), null);
-      // Stripping recoveryAnchor rejected identically.
-      const { recoveryAnchor: _da, ...rv2NoAnchorObj } = rv2Obj;
-      const rv2NoAnchor = { ...rv2NoAnchorObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rv2NoAnchorObj, TAG.vault))) } };
-      assert.equal(pionRules.vault_ok_js(collideLock, rv1, rv2NoAnchor, false, realCrypto), mbRules.vault_ok_js(collideLock, rv1, rv2NoAnchor, false, realCrypto));
-      assert.notEqual(pionRules.vault_ok_js(collideLock, rv1, rv2NoAnchor, false, realCrypto), null);
-      // Wrong key, mismatched root, and anchor.epoch <= prev.epoch rejected identically.
-      const rv1WrongKeyObj = { ...rv0Obj, seq: 1, epoch: 1, recoveryAnchor: mkAnchor(rootB, 1, wrongRecKey), at: 2000 };
-      const rv1WrongKey = { ...rv1WrongKeyObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rv1WrongKeyObj, TAG.vault))) } };
-      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rv1WrongKey, false, realCrypto), mbRules.vault_ok_js(collideLock, rv0, rv1WrongKey, false, realCrypto));
-      assert.notEqual(pionRules.vault_ok_js(collideLock, rv0, rv1WrongKey, false, realCrypto), null);
-      const rv1MismatchedRootObj = { ...rv0Obj, seq: 1, epoch: 1, recoveryAnchor: { ...anchorB, root: rootOther }, at: 2000 };
-      const rv1MismatchedRoot = { ...rv1MismatchedRootObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rv1MismatchedRootObj, TAG.vault))) } };
-      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rv1MismatchedRoot, false, realCrypto), mbRules.vault_ok_js(collideLock, rv0, rv1MismatchedRoot, false, realCrypto));
-      assert.notEqual(pionRules.vault_ok_js(collideLock, rv0, rv1MismatchedRoot, false, realCrypto), null);
-      const rv0Ep1Obj = { ...rv0Obj, epoch: 1 };
-      const rv0Ep1 = { ...rv0Ep1Obj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rv0Ep1Obj, TAG.vault))) } };
-      assert.equal(pionRules.vault_ok_js(collideLock, rv0Ep1, rv1, false, realCrypto), mbRules.vault_ok_js(collideLock, rv0Ep1, rv1, false, realCrypto));
-      assert.notEqual(pionRules.vault_ok_js(collideLock, rv0Ep1, rv1, false, realCrypto), null);
-      vaultChecks += 18;
+      vaultChecks += 4;
     }
     const box = `x25519:${key(70).hex}`;
     const certObj = { v: 1, ws: WS, device: bases[0].hex, box, at: 1000 };
@@ -573,4 +489,171 @@ test("R4 (Astra P1-3) vault_ok_js parity: same-epoch cross-member colliding-devi
     if (expectNull) assert.equal(mbRes, null, `${label} must pass, got: ${mbRes}`);
     else assert.notEqual(mbRes, null, `${label} must fail`);
   }
+});
+
+test("person_fold_js / person_chain_js recovery_pub & recovery_succeeds parity", async () => {
+  const { generateKeyPairSync, sign: cryptoSign } = await import("node:crypto");
+  const key = () => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const hex = publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("hex");
+    return { id: `ed25519:${hex}`, hex, sign: (msg) => cryptoSign(null, msg, privateKey).toString("hex") };
+  };
+  const {
+    canonical,
+    entryHash,
+    personRecoveryPubDigest,
+    personRecoverySucceedDigest,
+    PERSON_RECOVERY_PUB_TAG,
+    PERSON_RECOVERY_SUCCEED_TAG,
+    recoveryWsTag,
+    signedBytes,
+    sigValid,
+    taggedSigValid,
+    validKeyId,
+  } = await import("../../../shared/lock.ts");
+  const realCrypto = {
+    sha256Hex: (s) => createHash("sha256").update(s).digest("hex"),
+    sigValid: (sig, hash) => sigValid(sig, hash, [], "", false),
+    validKeyId,
+    endpointProof: () => true,
+    taggedSigValid,
+  };
+  const sub = "u_rec";
+  const ws = "ws_rec";
+  const t = recoveryWsTag(sub, ws);
+  const t2 = recoveryWsTag(sub, "ws_other");
+  const devA = key(91);
+  const devB = key(92);
+  const recKey = key(93);
+  const wrongRecKey = key(94);
+  const baseA = key(95).hex;
+  const baseB = key(96).hex;
+
+  const signEntry = (e, k) => {
+    const h = entryHash({ ...e, sig: { key: k.id, alg: "Ed25519", sig: "" } });
+    return { ...e, sig: { key: k.id, alg: "Ed25519", sig: k.sign(signedBytes(h)) } };
+  };
+  const signTagged = (k, tag, digestHex) =>
+    k.sign(Buffer.concat([Buffer.from(`${tag}\0`), Buffer.from(digestHex, "hex")]));
+
+  const gA = signEntry(
+    { v: 1, ws: `person:${sub}`, seq: 0, prev: null, at: 1000, kind: "genesis", body: { sub, device: { key: devA.id, id: baseA, label: "A", sign_key: devA.id } } },
+    devA,
+  );
+  const rootA = entryHash(gA);
+  const pubSigA = signTagged(recKey, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootA, recKey.id));
+  const eA1 = signEntry(
+    { v: 1, ws: `person:${sub}`, seq: 1, prev: rootA, at: 1010, kind: "device", body: { key: devA.id, id: baseA, label: "A", sign_key: devA.id, recovery_pub: { t, pub: recKey.id, sig: pubSigA } } },
+    devA,
+  );
+  const hA1 = entryHash(eA1);
+  const eA2Revoke = signEntry(
+    { v: 1, ws: `person:${sub}`, seq: 2, prev: hA1, at: 1020, kind: "device", body: { key: devA.id, id: baseA, label: "A", sign_key: devA.id, recovery_pub: { t, pub: "revoked" } } },
+    devA,
+  );
+  const eA2Change = signEntry(
+    {
+      v: 1, ws: `person:${sub}`, seq: 2, prev: hA1, at: 1020, kind: "device",
+      body: {
+        key: devA.id, id: baseA, label: "A", sign_key: devA.id,
+        recovery_pub: { t, pub: wrongRecKey.id, sig: signTagged(wrongRecKey, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootA, wrongRecKey.id)) },
+      },
+    },
+    devA,
+  );
+  const eA3Restore = signEntry(
+    { v: 1, ws: `person:${sub}`, seq: 3, prev: entryHash(eA2Revoke), at: 1030, kind: "device", body: { key: devA.id, id: baseA, label: "A", sign_key: devA.id, recovery_pub: { t, pub: recKey.id, sig: pubSigA } } },
+    devA,
+  );
+  const eA1BadSig = signEntry(
+    { v: 1, ws: `person:${sub}`, seq: 1, prev: rootA, at: 1010, kind: "device", body: { key: devA.id, id: baseA, label: "A", sign_key: devA.id, recovery_pub: { t, pub: recKey.id, sig: signTagged(wrongRecKey, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootA, recKey.id)) } } },
+    devA,
+  );
+  const gABad = signEntry(
+    { v: 1, ws: `person:${sub}`, seq: 0, prev: null, at: 1000, kind: "genesis", body: { sub, device: { key: devA.id, id: baseA, label: "A" }, recovery_pub: { t, pub: "revoked" } } },
+    devA,
+  );
+
+  // Chain B succeeds A atomically in seq 1 (setting both recovery_pub and recovery_succeeds).
+  const gB = signEntry(
+    { v: 1, ws: `person:${sub}`, seq: 0, prev: null, at: 2000, kind: "genesis", body: { sub, device: { key: devB.id, id: baseB, label: "B", sign_key: devB.id } } },
+    devB,
+  );
+  const rootB = entryHash(gB);
+  const pubSigB = signTagged(recKey, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootB, recKey.id));
+  const sucSigBA = signTagged(recKey, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB));
+  const eB1 = signEntry(
+    {
+      v: 1, ws: `person:${sub}`, seq: 1, prev: rootB, at: 2010, kind: "device",
+      body: {
+        key: devB.id, id: baseB, label: "B", sign_key: devB.id,
+        recovery_pub: { t, pub: recKey.id, sig: pubSigB },
+        recovery_succeeds: { t, roots: [{ root: rootA, sig: sucSigBA }] },
+      },
+    },
+    devB,
+  );
+  const eB1Self = signEntry(
+    {
+      v: 1, ws: `person:${sub}`, seq: 1, prev: rootB, at: 2010, kind: "device",
+      body: {
+        key: devB.id, id: baseB, label: "B", sign_key: devB.id,
+        recovery_pub: { t, pub: recKey.id, sig: pubSigB },
+        recovery_succeeds: { t, roots: [{ root: rootB, sig: signTagged(recKey, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootB, rootB)) }] },
+      },
+    },
+    devB,
+  );
+  const eB1NoPub = signEntry(
+    {
+      v: 1, ws: `person:${sub}`, seq: 1, prev: rootB, at: 2010, kind: "device",
+      body: {
+        key: devB.id, id: baseB, label: "B", sign_key: devB.id,
+        recovery_succeeds: { t: t2, roots: [{ root: rootA, sig: sucSigBA }] },
+      },
+    },
+    devB,
+  );
+  const eB1BadSucSig = signEntry(
+    {
+      v: 1, ws: `person:${sub}`, seq: 1, prev: rootB, at: 2010, kind: "device",
+      body: {
+        key: devB.id, id: baseB, label: "B", sign_key: devB.id,
+        recovery_pub: { t, pub: recKey.id, sig: pubSigB },
+        recovery_succeeds: { t, roots: [{ root: rootA, sig: signTagged(wrongRecKey, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB)) }] },
+      },
+    },
+    devB,
+  );
+
+  for (const [label, chain, expectError] of [
+    ["plain genesis omits recovery fields", [gA], false],
+    ["genesis with recovery_pub rejected", [gABad], true],
+    ["valid recovery_pub on seq 1", [gA, eA1], false],
+    ["invalid recovery_pub signature rejected", [gA, eA1BadSig], true],
+    ["changing recovery_pub rejected", [gA, eA1, eA2Change], true],
+    ["revoking recovery_pub accepted", [gA, eA1, eA2Revoke], false],
+    ["restoring revoked recovery_pub rejected", [gA, eA1, eA2Revoke, eA3Restore], true],
+    ["valid atomic recovery_pub + recovery_succeeds on B", [gB, eB1], false],
+    ["self-succeeding root rejected", [gB, eB1Self], true],
+    ["recovery_succeeds without active recovery_pub rejected", [gB, eB1NoPub], true],
+    ["recovery_succeeds with wrong sig rejected", [gB, eB1BadSucSig], true],
+  ]) {
+    const mbOut = mbRules.person_fold_js(chain, sub, realCrypto);
+    const piOut = pionRules.person_fold_js(chain, sub, realCrypto);
+    assert.deepEqual(piOut, mbOut, `Pion vs MoonBit mismatch on ${label}`);
+    if (expectError) assert.ok("error" in mbOut, `${label} must fail`);
+    else assert.ok(!("error" in mbOut), `${label} must pass, got ${JSON.stringify(mbOut)}`);
+  }
+  const plainOut = mbRules.person_fold_js([gA], sub, realCrypto);
+  assert.equal("recovery_pubs" in plainOut, false, "plain person_fold_js omits recovery_pubs");
+  assert.equal("recovery_succeeds" in plainOut, false, "plain person_fold_js omits recovery_succeeds");
+  const bOut = mbRules.person_fold_js([gB, eB1], sub, realCrypto);
+  assert.deepEqual(bOut.recovery_pubs, { [t]: recKey.id });
+  assert.deepEqual(bOut.recovery_succeeds, { [t]: [{ root: rootA, at: 2010 }] });
+  // Also verify person_chain_js branching isolation (sibling fork cannot alias recovery maps).
+  const mbCh = mbRules.person_chain_js([gA, eA1, eA2Revoke, eA2Change], rootA, realCrypto);
+  const piCh = pionRules.person_chain_js([gA, eA1, eA2Revoke, eA2Change], rootA, realCrypto);
+  assert.deepEqual(piCh, mbCh, "person_chain_js parity on recovery_pub branching");
+  assert.ok(canonical({ v: 1 }) === '{"v":1}');
 });

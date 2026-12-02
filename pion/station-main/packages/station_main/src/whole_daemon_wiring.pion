@@ -315,17 +315,12 @@ fn build_personal_lock_sources(
         Ok(vs_list) => {
           for i in 0..<vs_list.length() {
             let v = vs_list[i]
-            let vid = match form::json_field(Some(v), "id") { Some(form::Json::Str(s)) => s, _ => "" }
-            let vseq = match form::json_field(Some(v), "seq") { Some(form::Json::Num(n)) => n.to_int64(), _ => 0L }
-            let vat = match form::json_field(Some(v), "at") { Some(form::Json::Num(n)) => n.to_int64(), _ => 0L }
             let owner = match form::json_field(Some(v), "owner") { Some(form::Json::Str(s)) => s, _ => "" }
             let del = match form::json_field(Some(v), "deleted") { Some(form::Json::Bool(true)) => true, _ => false }
             let sk = match form::json_field(form::json_field(Some(v), "sig"), "key") { Some(form::Json::Str(s)) => s, _ => "" }
-            let ra_root = match form::json_field(form::json_field(Some(v), "recoveryAnchor"), "root") { Some(form::Json::Str(s)) => s, _ => "" }
-            let ra_epoch = match form::json_field(form::json_field(Some(v), "recoveryAnchor"), "epoch") { Some(form::Json::Num(n)) => n.to_int64(), _ => -1L }
             // Only keep vault records for currently active authorized subjects so historical
             // departed members can never re-enter `personal_vault_lock` or `GET /vault/boxes`.
-            // Keep tombstones of active members so deleting a re-anchored vault never reverts `chosen()` to a retired root.
+            // Keep tombstones of active members so deleting a vault never drops its owner's base root.
             if ws_subs.contains(owner) {
               let mem_arr : Array[String] = []
               if !del {
@@ -346,14 +341,9 @@ fn build_personal_lock_sources(
                 }
               }
               vault_summaries.push(station_cloud::VaultRecordSummary::{
-                id: vid,
-                seq: vseq,
-                at: vat,
                 owner: owner,
                 deleted: del,
                 sig_key: sk,
-                recovery_anchor_root: ra_root,
-                recovery_anchor_epoch: ra_epoch,
                 members: mem_arr,
               })
             }
@@ -441,32 +431,6 @@ pub fn resolve_vault_lock_for_ws(
       // sources, admitting nobody), so plain-vault decisions never fail-open on joined stations.
       let sources = build_personal_lock_sources(cloud, vault_store, known_members, ws, verify_fn)
       Some(station_cloud::personal_vault_lock(ws, sources, verify_fn=verify_fn))
-    }
-  }
-}
-
-/// Resolve a temporary non-safe-mode `LockState` pinning `sub` to exact kept personal-lock root `genesis`
-/// for `PUT /vault/vaults` after `recovery_sig_ok`. Returns `None` in security mode or if unknown.
-pub fn resolve_vault_recovery_lock_for_ws(
-  cloud : station_cloud::CloudStore,
-  vault_store : Option[station_vault::VaultStore],
-  known_members : (String) -> (Map[String, String], Map[String, String]),
-  ws : String,
-  sub : String,
-  genesis : String,
-  now_secs : Double,
-  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
-) -> Option[lock::LockState] {
-  if !is_full_membership_ws(cloud, ws, now_secs) {
-    return None
-  }
-  let home_ws = cloud.home().unwrap_or("")
-  let joined_ws : Option[String] = if ws == home_ws { None } else { Some(ws) }
-  match cloud.locked(now_secs, ws=joined_ws) {
-    Some(_) => None
-    None => {
-      let sources = build_personal_lock_sources(cloud, vault_store, known_members, ws, verify_fn)
-      station_cloud::personal_vault_lock_with_override(ws, sources, sub, genesis, verify_fn=verify_fn)
     }
   }
 }
@@ -673,14 +637,6 @@ pub fn wire_whole_core_runtime_hooks(
       active_seen_members_for_ws(seen_members, ctx.cloud, target_ws, now_s)
     }
     resolve_vault_lock_for_ws(ctx.cloud, core.store.vault_store, known_members, ws, now_s, core.api.auth_policy.verify_fn)
-  })
-  core.api.hooks.recovery_lock_of = Some(fn(ws : String, sub : String, genesis : String) -> Option[lock::LockState] {
-    let now_s = host_shim::wall_ms().to_double() / 1000.0
-    let _ = prune_expired_seen_members(seen_members, now_s)
-    let known_members = fn(target_ws : String) -> (Map[String, String], Map[String, String]) {
-      active_seen_members_for_ws(seen_members, ctx.cloud, target_ws, now_s)
-    }
-    resolve_vault_recovery_lock_for_ws(ctx.cloud, core.store.vault_store, known_members, ws, sub, genesis, now_s, core.api.auth_policy.verify_fn)
   })
   core.api.hooks.chains_of = Some(fn(ws : String) -> form::Json {
     let now_s = host_shim::wall_ms().to_double() / 1000.0

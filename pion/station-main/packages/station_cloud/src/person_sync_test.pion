@@ -548,7 +548,7 @@ test "person_sync: late device.remove on retired root does not outrank newer roo
 
   // Active vault signed by G0's active device still selects G0 (Step 1 unchanged).
   let g0_vaults : Array[VaultRecordSummary] = [
-    VaultRecordSummary::{ id: "v_01ARZ3NDEKTSV4RRFFQ69G5FAV", seq: 0L, at: 1000L, owner: "alice", deleted: false, sig_key: "ed25519:" + dev1_pub, recovery_anchor_root: "", recovery_anchor_epoch: -1L, members: [] },
+    VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: "ed25519:" + dev1_pub, members: [] },
   ]
   let vl_v = personal_vault_lock("ws_v", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: sv.person_chains, member_emails: v_members, vaults: g0_vaults })
   assert_true(vl_v.persons.get("alice") == Some(g0_h))
@@ -840,11 +840,111 @@ test "person_sync: person_lock_retry bounded backoff (1s..60s, max 8), dedupe, f
   assert_true(!retries.schedule(sc, "alice", g, 1000L, now_secs))
 }
 
-test "wave_6c2: choose_person_log picks newest active own vault and personal_vault_lock_with_override pins exact root" {
-  let e_a = ps_make_genesis("alice", ps_dev1_seed, 1000.0, "old-mac")
-  let e_b = ps_make_genesis("alice", ps_dev2_seed, 2000.0, "new-mac")
-  let g_a = hash_of_entry(e_a)
-  let g_b = hash_of_entry(e_b)
+fn ps_sign_tagged(seed_hex : String, tag : String, digest_hex : String) -> String {
+  let sk = match StationKey::from_seed(must_hex(seed_hex)) {
+    Ok(k) => k
+    Err(_) => panic("bad seed")
+  }
+  let tag_bytes = tag.to_utf8_bytes()
+  let dig_bytes = must_hex(digest_hex)
+  let msg : Array[Byte] = []
+  for i in 0..<tag_bytes.length() {
+    msg.push(tag_bytes[i])
+  }
+  msg.push(0.to_byte())
+  for i in 0..<dig_bytes.length() {
+    msg.push(dig_bytes[i])
+  }
+  base_codec::hex_encode(sk.sign(Bytes::from_array(msg)))
+}
+
+fn ps_make_recovery_entry(
+  sub : String,
+  signer_seed : String,
+  seq : Double,
+  prev : String,
+  at : Double,
+  label : String,
+  rec_pub_json : Option[form::Json],
+  rec_suc_json : Option[form::Json],
+) -> form::Json {
+  let signer_pub = ps_pub_of(signer_seed)
+  let body_fields : Array[(String, form::Json)] = [
+    ("key", form::Json::Str("ed25519:" + signer_pub)),
+    ("id", form::Json::Str(signer_pub)),
+    ("label", form::Json::Str(label)),
+    ("sign_key", form::Json::Str("ed25519:" + signer_pub)),
+  ]
+  match rec_pub_json {
+    Some(rp) => body_fields.push(("recovery_pub", rp))
+    None => ()
+  }
+  match rec_suc_json {
+    Some(rs) => body_fields.push(("recovery_succeeds", rs))
+    None => ()
+  }
+  make_signed_entry(signer_seed, signer_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:" + sub)),
+    ("seq", form::Json::Num(seq)),
+    ("prev", form::Json::Str(prev)),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj(body_fields)),
+  ])
+}
+
+test "person recovery succession advances chosen() across A->B->C, concurrent B1/B2, tombstones, and stops on revoked" {
+  let rec_seed = "9192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0"
+  let rec_pub = "ed25519:" + ps_pub_of(rec_seed)
+  let ws = "ws_rec"
+  let t = station_rules_bridge::sha256_hex_str("stillfail-person-recovery-ws/1:alice:" + ws)
+  let pub_sig = fn(gen : String) -> String {
+    let dig = station_rules_bridge::sha256_hex_str(
+      form::canonical(form::Json::Obj([
+        ("genesis", form::Json::Str(gen)),
+        ("pub", form::Json::Str(rec_pub)),
+        ("sub", form::Json::Str("alice")),
+        ("t", form::Json::Str(t)),
+        ("v", form::Json::Num(1.0)),
+      ])).unwrap(),
+    )
+    ps_sign_tagged(rec_seed, "stillfail-person-recovery-pub/1", dig)
+  }
+  let suc_sig = fn(prev_root : String, new_root : String) -> String {
+    let dig = station_rules_bridge::sha256_hex_str(
+      form::canonical(form::Json::Obj([
+        ("genesis", form::Json::Str(new_root)),
+        ("root", form::Json::Str(prev_root)),
+        ("sub", form::Json::Str("alice")),
+        ("t", form::Json::Str(t)),
+        ("v", form::Json::Num(1.0)),
+      ])).unwrap(),
+    )
+    ps_sign_tagged(rec_seed, "stillfail-person-succeed/1", dig)
+  }
+
+  let e_a0 = ps_make_genesis("alice", ps_dev1_seed, 1000.0, "old-mac")
+  let g_a = hash_of_entry(e_a0)
+  let e_a1 = ps_make_recovery_entry(
+    "alice", ps_dev1_seed, 1.0, g_a, 1010.0, "old-mac",
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(pub_sig(g_a)))])),
+    None,
+  )
+  let e_b0 = ps_make_genesis("alice", ps_dev2_seed, 2000.0, "new-mac")
+  let g_b = hash_of_entry(e_b0)
+  let e_b1 = ps_make_recovery_entry(
+    "alice", ps_dev2_seed, 1.0, g_b, 2010.0, "new-mac",
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(pub_sig(g_b)))])),
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(g_a)), ("sig", form::Json::Str(suc_sig(g_a, g_b)))])]))])),
+  )
+  let e_c0 = ps_make_genesis("alice", ps_dev3_seed, 3000.0, "third-mac")
+  let g_c = hash_of_entry(e_c0)
+  let e_c1 = ps_make_recovery_entry(
+    "alice", ps_dev3_seed, 1.0, g_c, 3010.0, "third-mac",
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(pub_sig(g_c)))])),
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(g_b)), ("sig", form::Json::Str(suc_sig(g_b, g_c)))])]))])),
+  )
   let sk_a = "ed25519:" + ps_pub_of(ps_dev1_seed)
   let sk_b = "ed25519:" + ps_pub_of(ps_dev2_seed)
   let members : Map[String, String] = Map::new()
@@ -852,56 +952,56 @@ test "wave_6c2: choose_person_log picks newest active own vault and personal_vau
   let roles : Map[String, String] = Map::new()
   roles.set("alice", "owner")
 
-  // 1. Before recovery: V1 (at=1000) and V2 (at=5000) are signed on root A -> personal_vault_lock picks root A.
+  // 1. Before B has recovery_succeeds, existing vault on A keeps chosen() on A.
   let src_before = PersonalLockSources::{
-    chains: [(g_a, [e_a]), (g_b, [e_b])],
+    chains: [(g_a, [e_a0, e_a1]), (g_b, [e_b0])],
+    member_emails: members,
+    member_roles: roles,
+    vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"] }],
+    boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  assert_true(personal_vault_lock(ws, src_before).persons.get("alice") == Some(g_a))
+
+  // 2. Once B carries verified recovery_succeeds -> A, chosen() advances to B even while vaults are still on A.
+  let src_ab = PersonalLockSources::{
+    chains: [(g_a, [e_a0, e_a1]), (g_b, [e_b0, e_b1])],
+    member_emails: members,
+    member_roles: roles,
+    vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"] }],
+    boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  assert_true(personal_vault_lock(ws, src_ab).persons.get("alice") == Some(g_b))
+  assert_true(personal_own_vault_chains(src_ab, "alice").length() == 2)
+
+  // 3. A -> B -> C advances to C even if A & B have vaults/tombstones and C has none yet.
+  let src_abc = PersonalLockSources::{
+    chains: [(g_a, [e_a0, e_a1]), (g_b, [e_b0, e_b1]), (g_c, [e_c0, e_c1])],
     member_emails: members,
     member_roles: roles,
     vaults: [
-      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ1", seq: 0L, at: 1000L, owner: "alice", deleted: false, sig_key: sk_a, recovery_anchor_root: "", recovery_anchor_epoch: -1L, members: ["alice"] },
-      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ2", seq: 0L, at: 5000L, owner: "alice", deleted: false, sig_key: sk_a, recovery_anchor_root: "", recovery_anchor_epoch: -1L, members: ["alice"] },
+      VaultRecordSummary::{ owner: "alice", deleted: true, sig_key: sk_a, members: [] },
+      VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_b, members: ["alice"] },
     ],
     boxes: [],
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
-  let lock_before = personal_vault_lock("ws_rec", src_before)
-  assert_true(lock_before.persons.get("alice") == Some(g_a))
+  assert_true(personal_vault_lock(ws, src_abc).persons.get("alice") == Some(g_c))
 
-  // 2. personal_vault_lock_with_override resolves exact root B, and returns None for unknown root (fail-closed).
-  match personal_vault_lock_with_override("ws_rec", src_before, "alice", g_b) {
-    Some(ov) => assert_true(ov.persons.get("alice") == Some(g_b))
-    None => panic("expected override lock for kept root B")
-  }
-  match personal_vault_lock_with_override("ws_rec", src_before, "alice", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff") {
-    Some(_) => panic("expected None for unkept override root")
-    None => ()
-  }
-
-  // 3. After V1 is re-anchored onto root B (carrying recovery_anchor_root=g_b, even with at=2100 < V2.at=5000),
-  //    personal_vault_lock immediately switches to root B — and stays on root B even if V1 is later deleted (tombstone)!
-  let src_after = PersonalLockSources::{
-    chains: [(g_a, [e_a]), (g_b, [e_b])],
+  // 4. Revoking recovery_pub on A breaks the A -> B edge so chosen() stays on A.
+  let e_a2_rev = ps_make_recovery_entry(
+    "alice", ps_dev1_seed, 2.0, hash_of_entry(e_a1), 1020.0, "old-mac",
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str("revoked"))])),
+    None,
+  )
+  let src_rev = PersonalLockSources::{
+    chains: [(g_a, [e_a0, e_a1, e_a2_rev]), (g_b, [e_b0, e_b1])],
     member_emails: members,
     member_roles: roles,
-    vaults: [
-      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ1", seq: 1L, at: 2100L, owner: "alice", deleted: false, sig_key: sk_b, recovery_anchor_root: g_b, recovery_anchor_epoch: 1L, members: ["alice"] },
-      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ2", seq: 0L, at: 5000L, owner: "alice", deleted: false, sig_key: sk_a, recovery_anchor_root: "", recovery_anchor_epoch: -1L, members: ["alice"] },
-    ],
+    vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"] }],
     boxes: [],
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
-  assert_true(personal_vault_lock("ws_rec", src_after).persons.get("alice") == Some(g_b))
-
-  let src_tombstone = PersonalLockSources::{
-    chains: [(g_a, [e_a]), (g_b, [e_b])],
-    member_emails: members,
-    member_roles: roles,
-    vaults: [
-      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ1", seq: 2L, at: 2110L, owner: "alice", deleted: true, sig_key: sk_b, recovery_anchor_root: g_b, recovery_anchor_epoch: 1L, members: [] },
-      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ2", seq: 0L, at: 5000L, owner: "alice", deleted: false, sig_key: sk_a, recovery_anchor_root: "", recovery_anchor_epoch: -1L, members: ["alice"] },
-    ],
-    boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
-  }
-  assert_true(personal_vault_lock("ws_rec", src_tombstone).persons.get("alice") == Some(g_b))
+  assert_true(personal_vault_lock(ws, src_rev).persons.get("alice") == Some(g_a))
 }

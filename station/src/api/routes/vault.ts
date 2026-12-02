@@ -11,7 +11,7 @@ import { type LockState, type Member, admit, allDeviceEntries } from "../../../.
 import type { Viewer } from "../../mesh/credential.ts";
 import {
   type BoxCert, type DiscoverableVault, type Item, type JoinAsk, type JoinDismiss, type KeyAsk, type Vault,
-  TAG, askOk, askOwners, certOk, certOwners, itemOk, itemSupersedes, joinAskOk, joinDismissOk, recoveryAnchorOk, signedOk, signersOf, usableBoxKey, vaultOk, vaultSupersedes,
+  TAG, askOk, askOwners, certOk, certOwners, itemOk, itemSupersedes, joinAskOk, joinDismissOk, signedOk, signersOf, usableBoxKey, vaultOk, vaultSupersedes,
 } from "../../vault/crypto.ts";
 import { isDeletedVaultWrite, type VaultStore } from "../../vault/store.ts";
 import type { Route } from "../admin.ts";
@@ -23,8 +23,6 @@ export type VaultDeps = {
   /// The lock a workspace's vault goes by (Cloud `vaultLock`): its lock in force in security mode, else its members'
   /// own; null when there is none (or it is broken: nobody is admitted then). `viewer`: who asks, known by it from then on.
   lock(workspace: string, viewer?: Viewer): LockState | null;
-  /// Temporary non-safe-mode `LockState` resolving `sub` to exact kept personal-lock `genesis` after `recoveryAnchorOk`.
-  recoveryLock?(workspace: string, sub: string, genesis: string): LockState | null;
   /// The personal chains selected for each member outside security mode (cloud/vault-lock.ts `personalVaultChains`).
   chains?(workspace: string): Record<string, unknown[]>;
   /// All kept personal-lock chains of `sub` on this station outside security mode (for `GET /vault/boxes` `ownChains`).
@@ -121,7 +119,7 @@ function workspaceCheckLock(l: LockState, prev: Vault | null, next: Vault): Lock
   return members === null ? l : { ...l, members };
 }
 
-export const routes = ({ vaults, lock, recoveryLock, chains, ownChains, events, boxed, beforeWrite }: VaultDeps): Route[] => {
+export const routes = ({ vaults, lock, chains, ownChains, events, boxed, beforeWrite }: VaultDeps): Route[] => {
   /// The lock of the viewer's workspace, or the refusal.
   const locked = (r: Request): LockState | Answer => lock(r.viewer.workspace, r.viewer) ?? NEEDS_LOCK();
   const isAnswer = (v: LockState | Answer): v is Answer => "status" in v;
@@ -221,7 +219,7 @@ export const routes = ({ vaults, lock, recoveryLock, chains, ownChains, events, 
         }
         for (let attempt = 0; attempt < 3; attempt++) {
           const held = vaults.vaultSnapshot(l.ws, next.id), prev = held?.value ?? null;
-          let checkLock = workspaceCheckLock(l, prev, next);
+          const checkLock = workspaceCheckLock(l, prev, next);
           const viewerSeesPrev = prev !== null && sees(prev, r.viewer);
           if (prev !== null && !viewerSeesPrev) {
             if (!copy) return refuse(404, "vault_unknown", "no such vault here, or not one of yours");
@@ -243,10 +241,25 @@ export const routes = ({ vaults, lock, recoveryLock, chains, ownChains, events, 
                 : refuse(404, "vault_unknown", "no such vault here, or not one of yours");
             }
           }
-          // A copy of a sibling is kept only if every station chooses it over the one currently held.
+          // A copy of a sibling is kept only if every station chooses it over the one currently held, or (outside
+          // security mode) when `prev` was signed by a superseded/losing personal root no longer in `checkLock` and
+          // `next` is validly signed by the winning root in `checkLock` (concurrent dual-station recovery convergence).
           let sibling = false;
           if (copy && prev !== null && Number.isSafeInteger(next.seq) && next.seq <= prev.seq) {
-            if (next.seq < prev.seq || !vaultSupersedes(next, prev)) {
+            const winningRootSupersedes =
+              l.genesis === ""
+              && next.seq === prev.seq
+              && prev.scope !== "workspace"
+              && next.scope !== "workspace"
+              && !prev.deleted
+              && prev.id === next.id
+              && prev.owner === next.owner
+              && Number.isSafeInteger(next.epoch)
+              && next.epoch >= prev.epoch
+              && (typeof prev.sig?.key !== "string" || !signersOf(checkLock, prev.sig.key).some((s) => s.sub === prev.owner))
+              && typeof next.sig?.key === "string"
+              && signersOf(checkLock, next.sig.key).some((s) => s.sub === next.owner);
+            if (next.seq < prev.seq || (!winningRootSupersedes && !vaultSupersedes(next, prev))) {
               return viewerSeesPrev ? json(200, JSON.stringify({ vault: prev })) : refuse(404, "vault_unknown", "no such vault here, or not one of yours");
             }
             sibling = true;
@@ -254,70 +267,11 @@ export const routes = ({ vaults, lock, recoveryLock, chains, ownChains, events, 
           if (!copy && Number.isSafeInteger(next.seq) && next.seq !== (prev === null ? 0 : prev.seq + 1)) {
             return refuse(409, "vault_conflict", `seq ${prev === null ? 0 : prev.seq + 1} is the one that follows`, viewerSeesPrev ? { vault: prev } : {});
           }
-          // Outside security mode (`genesis === ""`), a personal vault carrying a cryptographically valid persistent
-          // `recoveryAnchor` signed by `prev.recoverySignPub` with `anchor.epoch > prev.epoch` authorizes re-anchoring
-          // `next.owner` onto their exact kept personal-lock root `next.recoveryAnchor.root` without trusting Cloud.
-          // Applies to BOTH advancing copies AND same-`seq` siblings (so an ordinary edit on one station and a higher-
-          // epoch re-anchor on another station converge cleanly). Fail closed if this station lacks the target root.
-          const isReanchor =
-            l.genesis === ""
-            && prev !== null
-            && prev.scope !== "workspace"
-            && next.scope !== "workspace"
-            && recoveryLock !== undefined
-            && recoveryAnchorOk(prev, next);
-          if (isReanchor) {
-            const recLock = recoveryLock(l.ws, next.owner, next.recoveryAnchor!.root);
-            if (recLock === null) {
-              return refuse(
-                409,
-                "vault_recovery_root_missing",
-                "this station has not yet received the target personal lock for recovery re-anchoring",
-              );
-            }
-            checkLock = recLock;
-          }
           const scopeChanged = (next.scope ?? null) !== (prev?.scope ?? null);
           const ownerChanged = prev !== null && next.owner !== prev.owner &&
             !(next.scope === "workspace" && prev.scope === "workspace" && typeof next.sig?.key === "string" && signersOf(l, next.sig.key).some((s) => s.sub === next.owner && isAdminRole(l.members.get(s.sub)?.role)));
-          const siblingTransitionWhy = (): string | null => {
-            if (prev === null) return null;
-            if (scopeChanged) return "a vault's scope does not change";
-            if (ownerChanged) return "a vault's owner does not change";
-            if (!next.deleted && typeof prev.recoverySignPub === "string") {
-              const prevRevoked = prev.recoverySignPub === "revoked" || typeof prev.recovery !== "string";
-              if (prevRevoked) {
-                if (typeof next.recovery === "string") return "recovery cannot be restored after recoverySignPub was revoked";
-                if (prev.recoverySignPub === "revoked") {
-                  if (next.recoverySignPub !== "revoked") return "revoked recoverySignPub cannot be restored";
-                } else if (next.recoverySignPub !== "revoked" && next.recoverySignPub !== prev.recoverySignPub) {
-                  return "revoked recoverySignPub cannot be restored";
-                }
-              } else if (typeof next.recovery === "string") {
-                if (next.recoverySignPub !== prev.recoverySignPub) return "recoverySignPub cannot be changed or removed";
-              } else if (next.recoverySignPub !== "revoked" && next.recoverySignPub !== prev.recoverySignPub) {
-                return "dropping recovery must mark recoverySignPub revoked";
-              }
-            }
-            const pa = prev.recoveryAnchor;
-            const na = next.recoveryAnchor;
-            const sameAnchor =
-              (pa === undefined && na === undefined)
-              || (pa !== undefined && na !== undefined && pa.root === na.root && pa.epoch === na.epoch && pa.sig?.key === na.sig?.key && pa.sig?.alg === na.sig?.alg && pa.sig?.sig === na.sig?.sig);
-            if (!sameAnchor) {
-              if (na === undefined) return "recoveryAnchor cannot be removed";
-              if (pa === undefined && typeof prev.recoverySignPub !== "string") {
-                if (typeof prev.recovery !== "string" || typeof next.recovery !== "string" || typeof next.recoverySignPub !== "string" || na.sig?.key !== next.recoverySignPub || na.epoch !== next.epoch) {
-                  return "previous vault has no recoverySignPub";
-                }
-              } else if (!recoveryAnchorOk(prev, next)) {
-                return "recoveryAnchor must be signed by previous vault's recoverySignPub";
-              }
-            }
-            return null;
-          };
           const why = sibling
-            ? vaultOk(checkLock, null, next, true) ?? siblingTransitionWhy()
+            ? vaultOk(checkLock, null, next, true) ?? (scopeChanged ? "a vault's scope does not change" : ownerChanged ? "a vault's owner does not change" : null)
             : vaultOk(checkLock, prev, next, copy);
           if (why !== null) return refuse(400, "vault_invalid", why);
           const addedSubs = next.scope === "workspace" && !next.deleted
