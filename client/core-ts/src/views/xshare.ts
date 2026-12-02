@@ -159,6 +159,8 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
         const put = (body: J) => inner.stations.requests.call(addr, "PUT", `/sessions/${encode(a.session)}/xshare`, body, { ctx });
         // One more: as the station keeps the rest, never a list guessed here; a station from before (it asks for `to`)
         // is to be updated first.
+        // (an add whose workspace is none to add, the chat's own, writes nothing: never the whole list)
+        if (a.add !== undefined && added === undefined) return null;
         const asked = added === undefined
           ? put(whole)
           : Effect.catch(put({ add: added, ...(thread !== null ? { thread } : {}) }), (e: CoreError) => Effect.fail(e.status === 400 && e.message.startsWith("to:") ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e));
@@ -256,7 +258,8 @@ export function install(inner: Inner): void {
     // Not read yet: whom it is shared with is not known, and must not be lost.
     if (row === undefined) return Effect.fail(new CoreError("not_ready", t("core-misc.xshare.notRead", { name: inner.views.stationName(c.station) })));
     const was = rowShare(row);
-    if (was.to.includes(c.workspace)) return Effect.succeed(null);
+    // (its own workspace is none to share it with)
+    if (was.to.includes(c.workspace) || c.workspace === ofAddress(c.station)) return Effect.succeed(null);
     const session = str(get(row, "session")) ?? c.id;
     const thread = typeof get(row, "thread") === "number" ? (get(row, "thread") as number) : null;
     const names = places(inner);

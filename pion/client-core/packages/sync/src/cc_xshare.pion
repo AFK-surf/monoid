@@ -714,7 +714,12 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
         }
       })
     }
-    None => self.xshare_request_k(station, "PUT", path, body, on_answer)
+    None =>
+    // (an add whose workspace is none to add, the chat's own, writes nothing: never the whole list)
+    match a.add {
+      Some(_) => done(Ok(base_codec::json_null()))
+      None => self.xshare_request_k(station, "PUT", path, body, on_answer)
+    }
   }
 }
 
@@ -964,7 +969,8 @@ fn ClientCore::xshare_add(self : ClientCore, station : String, chat : String, wo
     }
   }
   let (was_to, was_write) = xshare_row_share(Some(row))
-  if was_to.contains(workspace) {
+  // (its own workspace is none to share it with)
+  if was_to.contains(workspace) || workspace == xshare_ws_of(station) {
     k(Ok(base_codec::json_null()))
     return
   }
