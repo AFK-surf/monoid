@@ -326,18 +326,22 @@ pub fn drive_part(
   }
 }
 
-fn remove_tree_rel(root_fd : Int, rel : String) -> Result[Unit, String] {
-  let (kind, _) = stat_rel(root_fd, rel)?
+fn remove_tree_rel(root : TrustedRoot, rel : String, prot : Array[String]) -> Result[Unit, String] {
+  let canon = canonical_of(root, rel)
+  if is_protected_or_ancestor(canon, prot) {
+    return Err("protected: cannot remove protected station directory or its ancestor")
+  }
+  let (kind, _) = stat_rel(root.dirfd, rel)?
   if kind == 2 {
-    let entries = list_dir_entries(root_fd, rel)?
+    let entries = list_dir_entries(root.dirfd, rel)?
     for entry in entries {
       let (_, _, name) = entry
-      remove_tree_rel(root_fd, join_rel(rel, name))?
+      remove_tree_rel(root, join_rel(rel, name), prot)?
     }
-    let rc = hc_fs_unlink(root_fd, rel.as_cstr(), 1)
+    let rc = hc_fs_unlink(root.dirfd, rel.as_cstr(), 1)
     if rc < 0 { return Err("drive rmdir failed (errno=" + (-rc).to_string() + ")") }
   } else {
-    let rc = hc_fs_unlink(root_fd, rel.as_cstr(), 0)
+    let rc = hc_fs_unlink(root.dirfd, rel.as_cstr(), 0)
     if rc < 0 { return Err("drive unlink failed (errno=" + (-rc).to_string() + ")") }
   }
   Ok(())
@@ -354,7 +358,7 @@ pub fn drive_release(
     let _ = validate_drive_name(name)?
     let rel = join_rel(base, name)
     let root = roots.resolve(req.root, rel, caller, false, true)?
-    remove_tree_rel(root.dirfd, rel)?
+    remove_tree_rel(root, rel, roots.protected_paths)?
     removed = removed + 1
   }
   Ok(removed)
@@ -469,6 +473,9 @@ pub fn DriveManager::transfers_post_with_reader(
   for name in req.names {
     if req.conflicts.get(name) == Some(drive_transfer_proto::DriveConflict::Skip) { continue }
     let src_real = canonical_of(from_root, join_rel(from_base, name))
+    if req.move_files && is_protected_or_ancestor(src_real, roots.protected_paths) {
+      return Err("protected: cannot move protected station directory or its ancestor")
+    }
     if path_within(into_real, src_real) {
       return Err("invalid_request: cannot copy or move a folder into itself")
     }
@@ -516,9 +523,8 @@ pub fn DriveManager::transfers_post_with_reader(
           placed.set(name, free)
         }
         Some(Replace) => {
-          if taken_in_batch {
-            return Err("conflict: cannot replace a target already reserved in the same batch: " + name)
-          }
+          if taken_in_batch { return Err("conflict: cannot replace a target already reserved in the same batch: " + name) }
+          if is_protected_or_ancestor(dest_canon, roots.protected_paths) { return Err("protected: cannot replace protected station directory or its ancestor") }
           reserved.set(dest_canon, true)
           to_remove.push(dest_rel)
           placed.set(name, name)
@@ -530,9 +536,7 @@ pub fn DriveManager::transfers_post_with_reader(
       placed.set(name, name)
     }
   }
-  for dest_rel in to_remove {
-    remove_tree_rel(to_root.dirfd, dest_rel)?
-  }
+  for dest_rel in to_remove { remove_tree_rel(to_root, dest_rel, roots.protected_paths)? }
   let id = "tr-" + self.next_id.to_string()
   self.next_id = self.next_id + 1
   let mut total_bytes = 0L

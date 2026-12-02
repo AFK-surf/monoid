@@ -158,13 +158,14 @@ test "secret_save, secret_describe, and secret_delete end-to-end member approval
   }
   debug_assert(grant_body2.contains("\"scope\":\"once\"") && !grant_body2.contains("\"timeout\""), "vault_plain_lasts=once yields scope=once without timeout")
 
-  // 1c. Safe mode (is_plain=false) refuses explicit vault='plain' and never defaults to 'plain'.
-  let _ = db.run("INSERT INTO vaults(ws,id,body) VALUES('w1','v_enc','{\"members\":[\"alice\"]}')", [])
+  // 1c. Safe mode (is_plain=false) refuses explicit vault='plain' and selects encrypted vault with real signed lock.
+  let _ = db.run("INSERT INTO vaults(ws,id,body) VALUES('w1','v_enc','{\"members\":[\"sub_alice\"]}')", [])
+  let (lock_st, _, _, _) = test_make_signed_genesis("w1", "sub_alice", "alice@example.com", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", test_seed32(15))
   let bad_plain_args = base_codec::json_obj([
     ("kind", text("token")), ("name", text("Safe Token")), ("about", text("Safe")), ("reason", text("Test")), ("vault", text("plain")),
   ])
-  debug_assert(request_save_in_db(db, caller, "w1", bad_plain_args, now_ms + 700L, false, Some(unsaved)).is_err(), "safe mode refuses explicit vault=plain")
-  let safe_card = match request_save_in_db(db, caller, "w1", save_args, now_ms + 800L, false, Some(unsaved)) {
+  debug_assert(request_save_in_db(db, caller, "w1", bad_plain_args, now_ms + 700L, false, Some(unsaved), lock_state=Some(lock_st)).is_err(), "safe mode refuses explicit vault=plain")
+  let safe_card = match request_save_in_db(db, caller, "w1", save_args, now_ms + 800L, false, Some(unsaved), lock_state=Some(lock_st)) {
     Ok(c) => c
     Err(e) => panic("safe mode save failed: " + grant_error(e))
   }
@@ -255,6 +256,8 @@ test "R2 P1-4: security-mode secret_save seals to device vault_boxes or fails cl
   match ensure_vault_use_index_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
   let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s1','w1','tok1','alice@example.com',NULL)", [])
   let _ = db.run("INSERT INTO vaults(ws,id,body) VALUES('w1','v_enc','{\"epoch\":1,\"members\":[\"sub_alice\"]}')", [])
+  let owner_seed = test_seed32(19)
+  let (lock_st, _, dev_id, _) = test_make_signed_genesis("w1", "sub_alice", "alice@example.com", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", owner_seed)
   let caller = Caller::{ token: "tok1", workspace: "w1" }
   let now_ms = 1700001000000L
   let unsaved : Mutex[Map[String, String]] = Mutex::new(Map::new())
@@ -267,7 +270,7 @@ test "R2 P1-4: security-mode secret_save seals to device vault_boxes or fails cl
     ("reason", text("Store prod token")),
     ("value", text("sk_live_secret_42")),
   ])
-  let no_box_res = request_save_in_db(db, caller, "w1", staged_args, now_ms, false, Some(unsaved), owner_sub="sub_alice", allowed_devices=Some(["dev1"]))
+  let no_box_res = request_save_in_db(db, caller, "w1", staged_args, now_ms, false, Some(unsaved), lock_state=Some(lock_st))
   match no_box_res {
     Err(Refused(code, _)) => debug_assert(code == 409, "missing vault_boxes returns 409")
     _ => panic("safe-mode save with value and no device boxes MUST fail closed")
@@ -278,16 +281,16 @@ test "R2 P1-4: security-mode secret_save seals to device vault_boxes or fails cl
   }
   debug_assert(cnt_after_fail == 0, "failed safe-mode save must not leave an unapprovable vault_requests row")
 
-  // 2. Register a real X25519 device box key -> safe-mode save succeeds, emits real sealed ciphertext, zero plaintext in SQLite,
+  // 2. Register a real lock-signed X25519 device box cert -> safe-mode save succeeds, emits real sealed ciphertext, zero plaintext in SQLite,
   //    and device private key decrypts exact staged fields JSON with saveContext AAD.
   let dev_priv = Bytes::new(32)
   for i in 0..<32 { dev_priv[i] = (i + 11) as Byte }
   let dev_pub = match crypto::x25519_public_key(dev_priv) { Ok(b) => b; Err(_) => panic("x25519_public_key failed") }
   let box_key = "x25519:" + crypto::bytes_to_hex(dev_pub)
-  let box_body = base_codec::json_stringify(base_codec::json_obj([("device", text("dev1")), ("box", text(box_key))]))
-  let _ = db.run("INSERT INTO vault_boxes(ws,device,body) VALUES('w1','dev1',?)", [text(box_body)])
+  let box_cert = test_make_box_cert("w1", dev_id, box_key, owner_seed)
+  let _ = db.run("INSERT INTO vault_boxes(ws,device,body) VALUES('w1',?,?)", [text(dev_id), text(base_codec::json_stringify(box_cert))])
 
-  let saved = match request_save_in_db(db, caller, "w1", staged_args, now_ms + 100L, false, Some(unsaved), owner_sub="sub_alice", allowed_devices=Some(["dev1"])) {
+  let saved = match request_save_in_db(db, caller, "w1", staged_args, now_ms + 100L, false, Some(unsaved), lock_state=Some(lock_st)) {
     Ok(c) => c
     Err(e) => panic("safe-mode save with vault_box failed: " + grant_error(e))
   }
@@ -299,7 +302,7 @@ test "R2 P1-4: security-mode secret_save seals to device vault_boxes or fails cl
   let req_j = match base_codec::json_parse(req_raw) { Ok(j) => j; Err(_) => panic("bad request JSON") }
   let sealed_ct = match base_codec::json_get(req_j, "sealed") {
     Some(Arr(xs)) if xs.length() == 1 => {
-      debug_assert(field(xs[0], "device") == "dev1" && field(xs[0], "box") == box_key, "sealed entry matches device & box")
+      debug_assert(field(xs[0], "device") == dev_id && field(xs[0], "box") == box_key, "sealed entry matches device & box")
       field(xs[0], "secret")
     }
     _ => panic("expected 1 sealed entry in vault_requests.body")
@@ -320,7 +323,7 @@ test "R2 P1-4: security-mode secret_save seals to device vault_boxes or fails cl
     ("about", text("New desc")),
     ("reason", text("Rename encrypted item")),
   ])
-  let desc_card = match request_describe_in_db(db, caller, "w1", desc_args, now_ms + 200L, is_plain=false, owner_sub="sub_alice") {
+  let desc_card = match request_describe_in_db(db, caller, "w1", desc_args, now_ms + 200L, is_plain=false, lock_state=Some(lock_st)) {
     Ok(c) => c
     Err(e) => panic("safe-mode describe failed: " + grant_error(e))
   }
@@ -328,10 +331,10 @@ test "R2 P1-4: security-mode secret_save seals to device vault_boxes or fails cl
     Ok(Some(r)) => row_text(r, "body")
     _ => panic("missing describe request")
   }
-  debug_assert(desc_body.contains("\"vault\":\"v_enc\"") && desc_body.contains("\"item\":\"i_enc_1\""), "describe targets encrypted vault v_enc")
+  debug_assert(desc_body.contains("\"vault\":\"v_enc\"") && desc_body.contains("\"item\":\"i_enc_1\"") && desc_body.contains("\"was\""), "describe targets encrypted vault v_enc with describe.was")
 
   let del_args = base_codec::json_obj([("item", text("Encrypted Key")), ("reason", text("Retire encrypted key"))])
-  let del_card = match request_delete_in_db(db, caller, "w1", del_args, now_ms + 300L, is_plain=false, owner_sub="sub_alice") {
+  let del_card = match request_delete_in_db(db, caller, "w1", del_args, now_ms + 300L, is_plain=false, lock_state=Some(lock_st)) {
     Ok(c) => c
     Err(e) => panic("safe-mode delete failed: " + grant_error(e))
   }

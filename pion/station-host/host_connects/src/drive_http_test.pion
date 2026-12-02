@@ -95,5 +95,26 @@ test "P1-4: Drive ZIP refuses escaping symlinks, same-path replace preserves sou
   let sentinel = match read_file_bytes(fake_data + "/db.bin") { Ok(b) => b.to_string(); Err(_) => "" }
   debug_assert(sentinel == "keep-me", "protected station data inside ancestor preserved intact")
 
+  // 8. R3 P1-3: Transfer Replace AND drive_op_rename hitting protected ancestor directory MUST be refused!
+  let src_holder = folder + "/holder"
+  debug_assert(hc_mkdir_p(src_holder.as_cstr()) == 0, "mkdir replacement source dir")
+  debug_assert(write_atomic_bytes(src_holder + "/new.txt", "overwrite".to_bytes()), "write replacement file")
+  let replace_body = "{\"from\":{\"root\":\"" + root + "\",\"path\":\"sub\",\"names\":[\"holder\"]},\"to\":{\"root\":\"" + root + "\",\"path\":\"\"},\"conflicts\":{\"holder\":\"replace\"},\"move\":false}"
+  let rep_rec = execute_drive_transfer_with_prot(data, prot2, v_home, state, "tr-rep-prot", replace_body)
+  debug_assert(rep_rec.state == "failed" && rep_rec.error.unwrap_or("").contains("protected"), "Replace on protected ancestor directory refused")
+  let sentinel_after_rep = match read_file_bytes(fake_data + "/db.bin") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(sentinel_after_rep == "keep-me", "protected station data preserved after refused Replace")
+
+  match drive_op_rename_with_prot(data, prot2, v_home, root, "holder", "holder-moved", false) {
+    Err(e) => debug_assert(e.status == 403 && e.code == "protected", "rename of protected ancestor returns 403 protected")
+    Ok(_) => panic("renaming ancestor of protected station directory MUST be refused")
+  }
+  match drive_op_rename_with_prot(data, prot2, v_home, root, "a.txt", "holder", false) {
+    Err(e) => debug_assert(e.status == 403 && e.code == "protected", "rename onto protected ancestor returns 403 protected")
+    Ok(_) => panic("renaming onto ancestor of protected station directory MUST be refused")
+  }
+  let sentinel_after_ren = match read_file_bytes(fake_data + "/db.bin") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(sentinel_after_ren == "keep-me", "protected station data preserved after refused rename")
+
   let _ = remove_path_tree_strict(base, [])
 }

@@ -613,18 +613,25 @@ pub fn drive_op_mkdir(w : World, data : String, viewer : DriveViewer, root : Str
   Ok(entry_json(drive_base_name(full), clean_rel, st))
 }
 
-pub fn drive_op_rename(w : World, data : String, viewer : DriveViewer, root : String, from_rel : String, to_rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
-  let (_, _, src_full) = resolve_drive_target(w, data, viewer, root, from_rel, anywhere, true)?
-  let (_, dst_clean, dst_full) = resolve_drive_target(w, data, viewer, root, to_rel, anywhere, false)?
+fn drive_op_rename_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, from_rel : String, to_rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
+  let (_, _, src_full) = resolve_drive_target_with_prot(data, prot, viewer, root, from_rel, anywhere, true)?
+  let (_, dst_clean, dst_full) = resolve_drive_target_with_prot(data, prot, viewer, root, to_rel, anywhere, false)?
   let src_real = path_realpath_opt(src_full).unwrap_or(src_full)
   let dst_real = path_realpath_opt(dst_full).unwrap_or(dst_full)
+  if is_protected_or_ancestor(src_real, prot) || is_protected_or_ancestor(src_full, prot) || is_protected_or_ancestor(dst_real, prot) || is_protected_or_ancestor(dst_full, prot) {
+    return Err(d_err(403, "protected", "cannot rename protected station directory or its ancestor"))
+  }
   if src_real == dst_real {
-    let st = stat_follow(dst_full).unwrap_or(StatInfo::{ is_dir: false, is_symlink: false, size: 0L, mtime_ms: clock_now_ms(w) })
+    let st = stat_follow(dst_full).unwrap_or(StatInfo::{ is_dir: false, is_symlink: false, size: 0L, mtime_ms: 0L })
     return Ok(entry_json(drive_base_name(dst_full), dst_clean, st))
   }
   if hc_path_rename(src_full.as_cstr(), dst_full.as_cstr()) != 0 { return Err(d_err(500, "io_error", "rename failed")) }
-  let st = stat_follow(dst_full).unwrap_or(StatInfo::{ is_dir: false, is_symlink: false, size: 0L, mtime_ms: clock_now_ms(w) })
+  let st = stat_follow(dst_full).unwrap_or(StatInfo::{ is_dir: false, is_symlink: false, size: 0L, mtime_ms: 0L })
   Ok(entry_json(drive_base_name(dst_full), dst_clean, st))
+}
+
+pub fn drive_op_rename(w : World, data : String, viewer : DriveViewer, root : String, from_rel : String, to_rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
+  drive_op_rename_with_prot(data, protected_dirs(w, data), viewer, root, from_rel, to_rel, anywhere)
 }
 
 fn remove_path_tree_strict(full : String, prot : Array[String]) -> Result[Unit, DriveErr] {

@@ -17,10 +17,10 @@ fn sanitize_path_segment(s : String) -> String {
   if out == "" || out == "." || out == ".." { "s" } else { out }
 }
 
-fn resolve_connect_profile(w : World, data : String, want_runtime : String, want_profile : String) -> (String, String, Option[String]) {
+fn resolve_connect_profile(data : String, want_runtime : String, want_profile : String) -> (String, String, Option[String]) {
   let rt = if want_runtime != "" { want_runtime } else { "claude" }
-  match fs_read(w, data + "/config.json") {
-    Ok(text) => match base_codec::json_parse(text) {
+  match station_sys::read_file_strict(data + "/config.json") {
+    Ok(raw_bytes) => match base_codec::json_parse(raw_bytes.to_string()) {
       Ok(cfg) => match base_codec::json_get(cfg, "profiles") {
         Some(Arr(ps)) => {
           if want_profile != "" {
@@ -48,21 +48,70 @@ fn resolve_connect_profile(w : World, data : String, want_runtime : String, want
   (rt, if want_profile != "" { want_profile } else { "cc" }, None)
 }
 
+// Workspace-isolated thread lookup: NEVER joins a session from workspace B into a thread
+// that has any session from workspace A (preventing cross-workspace history leakage via
+// `thread_in_workspace` + `GET /threads/:id/entries`). If `(base_surface, channel, thread_ts)`
+// is already occupied by another workspace, allocates a dedicated `base_surface + "@" + scope`
+// surface (which still matches `slack:%` / `feishu%` and satisfies UNIQUE(surface, channel, thread_ts)).
+fn find_workspace_thread_in_tx(
+  t : sql_db::Db,
+  base_surface : String,
+  channel : String,
+  thread_ts : String,
+  target_ws_str : String,
+  home_ws_str : String,
+  connect_id : String,
+) -> Result[(Option[(Int64, String)], String), sql_db::SqlError] {
+  let ws_scope = if target_ws_str != "" { target_ws_str } else { connect_id }
+  let scoped_surf = base_surface + "@" + ws_scope
+  let owned = t.first(
+    "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND (t.surface=?3 OR t.surface=?4) AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)=?5) OR (?5='' AND m.connect=?7))) AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)<>?5) OR (?5='' AND m.connect<>?7))) ORDER BY t.id DESC LIMIT 1",
+    [
+      base_codec::json_str(channel),
+      base_codec::json_str(thread_ts),
+      base_codec::json_str(base_surface),
+      base_codec::json_str(scoped_surf),
+      base_codec::json_str(target_ws_str),
+      base_codec::json_str(home_ws_str),
+      base_codec::json_str(connect_id),
+    ],
+  )?
+  match owned {
+    Some(r) => return Ok((Some((row_id(r, "id")?, text_column(r, "hidden_by"))), base_surface))
+    None => ()
+  }
+  let occupied = t.first(
+    "SELECT 1 FROM threads WHERE surface=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
+    [base_codec::json_str(base_surface), base_codec::json_str(channel), base_codec::json_str(thread_ts)],
+  )?
+  let create_surf = match occupied { Some(_) => scoped_surf; None => base_surface }
+  Ok((None, create_surf))
+}
+
 // Handles an inbound Slack or Feishu message event on the sessions actor thread.
 // Returns true if a new deliverable message was inserted so the actor runs deliver_pending.
-fn handle_connect_inbound(w : World, db : sql_db::Db, data : String, ev : host_connects::ConnectInboundEvent) -> Bool {
-  if ev.channel == "" || ev.thread_ts == "" { return false }
+fn handle_connect_inbound_in_db(
+  db : sql_db::Db,
+  data : String,
+  home_ws : Option[String],
+  now : Int64,
+  ev : host_connects::ConnectInboundEvent,
+) -> Result[Bool, String] {
+  if ev.channel == "" || ev.thread_ts == "" { return Ok(false) }
   let key = ev.connect_id + ":" + ev.channel + ":" + ev.thread_ts
-  let now = clock_now_ms(w)
-  let home_ws = home_workspace(w, data)
   let target_ws = if ev.workspace != "" { Some(ev.workspace) } else { home_ws }
   let home_ws_str = home_ws.unwrap_or("")
   let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    let existing = t.first(
-      "SELECT id, hidden_by FROM threads WHERE channel=?1 AND thread_ts=?2 AND surface=?3 ORDER BY id DESC LIMIT 1",
-      [base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts), base_codec::json_str(ev.surface)],
+    let (existing_opt, create_surf) = find_workspace_thread_in_tx(
+      t,
+      ev.surface,
+      ev.channel,
+      ev.thread_ts,
+      target_ws_str,
+      home_ws_str,
+      ev.connect_id,
     )?
     let mut tid = 0L
     let mut target_key = key
@@ -76,10 +125,10 @@ fn handle_connect_inbound(w : World, db : sql_db::Db, data : String, ev : host_c
           Ok(true)
         }
         None => {
-          let (rt, prof, model_opt) = resolve_connect_profile(w, data, ev.bind_runtime, ev.bind_profile)
+          let (rt, prof, model_opt) = resolve_connect_profile(data, ev.bind_runtime, ev.bind_profile)
           let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
           let wd = data + "/sessions/" + sanitize_path_segment(ev.connect_id) + "/" + sanitize_path_segment(key) + "/workspace"
-          if !fs_mkdir_p(w, wd) { return Err(reject("could not create connect workspace")) }
+          if !station_sys::mkdir_p(wd) { return Err(reject("could not create connect workspace")) }
           let mval = match model_opt { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
           let at = sql_db::int64_to_json(now)
           let _ = t.run(
@@ -102,10 +151,10 @@ fn handle_connect_inbound(w : World, db : sql_db::Db, data : String, ev : host_c
         }
       }
     }
-    match existing {
-      Some(th_row) => {
-        if text_column(th_row, "hidden_by") == "manual" { return Ok(false) }
-        tid = row_id(th_row, "id")?
+    match existing_opt {
+      Some((found_tid, hidden_by)) => {
+        if hidden_by == "manual" { return Ok(false) }
+        tid = found_tid
         // Strictly scope existing session lookup to BOTH (m.connect, session workspace)
         // so inbound messages never cross connects or workspaces.
         let joined = t.first(
@@ -143,7 +192,7 @@ fn handle_connect_inbound(w : World, db : sql_db::Db, data : String, ev : host_c
         let inserted = match t.first(
           "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES(?1,?2,?3,?4,?5,?6,?7) RETURNING id",
           [
-            base_codec::json_str(ev.surface),
+            base_codec::json_str(create_surf),
             base_codec::json_str(ev.channel),
             base_codec::json_str(ev.thread_ts),
             base_codec::json_str(ev.channel),
@@ -182,8 +231,15 @@ fn handle_connect_inbound(w : World, db : sql_db::Db, data : String, ev : host_c
     Ok(true)
   })
   match res {
+    Ok(v) => Ok(v)
+    Err(e) => Err(e.message)
+  }
+}
+
+fn handle_connect_inbound(w : World, db : sql_db::Db, data : String, ev : host_connects::ConnectInboundEvent) -> Bool {
+  match handle_connect_inbound_in_db(db, data, home_workspace(w, data), clock_now_ms(w), ev) {
     Ok(v) => v
-    Err(e) => { io_eprintln(w, "connect inbound error: " + e.message); false }
+    Err(e) => { io_eprintln(w, "connect inbound error: " + e); false }
   }
 }
 
@@ -319,20 +375,26 @@ fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec
       None => "slack:" + job.connect_id
     }
   }
+  let eff_ws = if job.want_ws != "" { job.want_ws } else { job.home_ws }
   let now = clock_now_ms(w)
   let _ = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let existing = t.first(
-      "SELECT id FROM threads WHERE surface=?1 AND channel=?2 AND thread_ts=?3 ORDER BY id DESC LIMIT 1",
-      [base_codec::json_str(resolved_surf), base_codec::json_str(where_ch), base_codec::json_str(root)],
+    let (existing_opt, create_surf) = find_workspace_thread_in_tx(
+      t,
+      resolved_surf,
+      where_ch,
+      root,
+      eff_ws,
+      job.home_ws,
+      job.connect_id,
     )?
-    let tid = match existing {
-      Some(r) => row_id(r, "id")?
+    let tid = match existing_opt {
+      Some((found_tid, _)) => found_tid
       None => {
         let at = sql_db::int64_to_json(now)
         match t.first(
           "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES(?1,?2,?3,?4,?5,?6,?7) RETURNING id",
           [
-            base_codec::json_str(resolved_surf),
+            base_codec::json_str(create_surf),
             base_codec::json_str(where_ch),
             base_codec::json_str(root),
             base_codec::json_str(where_ch),

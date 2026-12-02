@@ -1,6 +1,11 @@
 import "base_codec"
 import "crypto"
+import "host_connects"
+import "host_mesh"
 import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
 
 test "P1-5: release feed requires valid Ed25519 signature and extracts only verified inner payload" {
   let seed = Bytes::new(32)
@@ -128,4 +133,87 @@ test "R2 P1-6: signin_asks state machine enforces single-tx pending/person trans
   }
   debug_assert(edit_card.contains("\"status\":\"left\""), "card edit records outcome.status=left")
   db.close()
+}
+
+test "R3 P1-4: connects in different workspaces isolate threads and history for identical external (surface, channel, thread_ts)" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "install station_store schema")
+  let data_dir = scratch("connects-ws-iso")
+  debug_assert(station_sys::mkdir_p(data_dir), "mkdir test data dir")
+
+  let ev_a = host_connects::ConnectInboundEvent::{
+    kind: "slack",
+    connect_id: "sl-ws-a",
+    workspace: "ws_a",
+    surface: "slack:T1",
+    channel: "C100",
+    thread_ts: "1700.001",
+    message_ts: "1700.001",
+    author: "alice@a.test",
+    text: "WS-A-CONFIDENTIAL-SECRET",
+    is_mention: true,
+    bind_runtime: "claude",
+    bind_profile: "cc",
+  }
+  let ev_b = host_connects::ConnectInboundEvent::{
+    kind: "slack",
+    connect_id: "sl-ws-b",
+    workspace: "ws_b",
+    surface: "slack:T1",
+    channel: "C100",
+    thread_ts: "1700.001",
+    message_ts: "1700.002",
+    author: "bob@b.test",
+    text: "WS-B-OWN-MESSAGE",
+    is_mention: true,
+    bind_runtime: "claude",
+    bind_profile: "cc",
+  }
+  debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_a"), 1700001000000L, ev_a) == Ok(true), "ws A mention accepted")
+  debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_a"), 1700001000100L, ev_b) == Ok(true), "ws B mention accepted")
+
+  let tid_a = match db.first("SELECT thread FROM thread_sessions WHERE connect='sl-ws-a' LIMIT 1", []) {
+    Ok(Some(r)) => match r.get("thread") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+    _ => 0L
+  }
+  let tid_b = match db.first("SELECT thread FROM thread_sessions WHERE connect='sl-ws-b' LIMIT 1", []) {
+    Ok(Some(r)) => match r.get("thread") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+    _ => 0L
+  }
+  debug_assert(tid_a > 0L && tid_b > 0L && tid_a != tid_b, "ws A and ws B MUST get separate threads")
+
+  let viewer_a = host_mesh::Viewer::{ sub: "alice", email: "alice@a.test", name: "Alice", role: "owner", workspace: "ws_a", device: "da", home: true, lock_base: None, lock_proof: None }
+  let viewer_b = host_mesh::Viewer::{ sub: "bob", email: "bob@b.test", name: "Bob", role: "owner", workspace: "ws_b", device: "db", home: false, lock_base: None, lock_proof: None }
+  debug_assert(thread_in_workspace(db, viewer_a, tid_a.to_string()), "ws A sees its own thread")
+  debug_assert(!thread_in_workspace(db, viewer_a, tid_b.to_string()), "ws A MUST NOT see ws B thread")
+  debug_assert(thread_in_workspace(db, viewer_b, tid_b.to_string()), "ws B sees its own thread")
+  debug_assert(!thread_in_workspace(db, viewer_b, tid_a.to_string()), "ws B MUST NOT see ws A thread")
+
+  // Verify entries(db, tid_b) has ZERO trace of ws A's confidential history!
+  let ent_a = entries(db, tid_a.to_string()).body
+  let ent_b = entries(db, tid_b.to_string()).body
+  debug_assert(ent_a.contains("WS-A-CONFIDENTIAL-SECRET") && !ent_a.contains("WS-B-OWN-MESSAGE"), "ws A entries isolated")
+  debug_assert(ent_b.contains("WS-B-OWN-MESSAGE") && !ent_b.contains("WS-A-CONFIDENTIAL-SECRET"), "ws B entries NEVER leak ws A history")
+
+  // Follow-up non-mention reply in ws B routes to tid_b, NOT tid_a!
+  let ev_b_followup = host_connects::ConnectInboundEvent::{
+    kind: "slack",
+    connect_id: "sl-ws-b",
+    workspace: "ws_b",
+    surface: "slack:T1",
+    channel: "C100",
+    thread_ts: "1700.001",
+    message_ts: "1700.003",
+    author: "bob@b.test",
+    text: "WS-B-FOLLOWUP",
+    is_mention: false,
+    bind_runtime: "claude",
+    bind_profile: "cc",
+  }
+  debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_a"), 1700001000200L, ev_b_followup) == Ok(true), "ws B follow-up accepted")
+  let ent_b2 = entries(db, tid_b.to_string()).body
+  let ent_a2 = entries(db, tid_a.to_string()).body
+  debug_assert(ent_b2.contains("WS-B-FOLLOWUP") && !ent_a2.contains("WS-B-FOLLOWUP"), "follow-up routed strictly to ws B thread")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data_dir)
 }

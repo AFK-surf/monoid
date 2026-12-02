@@ -45,7 +45,7 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
             let peff = field(pm, "effort").trim()
             if prt != "" {
               use_rt = base_codec::json_str(prt)
-              let (_, resolved_prof, _) = resolve_connect_profile(w, data, prt, "")
+              let (_, resolved_prof, _) = resolve_connect_profile(data, prt, "")
               if resolved_prof != "" { use_prof = base_codec::json_str(resolved_prof) }
             }
             if pmod != "" { use_model = base_codec::json_str(pmod) }
