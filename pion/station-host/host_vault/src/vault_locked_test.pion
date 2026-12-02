@@ -514,6 +514,21 @@ test "R4 P1-1 & P1-2: client cardShown contract on save/describe/remove cards an
   let (st_forged, _) = door.member_with(alice, "POST", "/denials", "", make_deny(save_card.request_id, stranger_seed), now_ms + 50L, "w1", fn() -> Bool { false }, lock_fn)
   debug_assert(st_forged == 409, "forged denial signature refused")
 
+  // Valid Ed25519-signed POST /vault/denials rolls back when card close fails in SQLite!
+  let d_trig = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = d_trig.exec("CREATE TRIGGER fail_closed_cards BEFORE INSERT ON closed_cards BEGIN SELECT RAISE(ABORT, 'injected_card_close_failure'); END")
+  d_trig.close()
+  let (st_rb, rb_body) = door.member_with(alice, "POST", "/denials", "", make_deny(save_card.request_id, owner_seed), now_ms + 90L, "w1", fn() -> Bool { false }, lock_fn)
+  debug_assert(st_rb == 409 && rb_body.contains("vault_refused"), "card close SQL error propagates as error")
+  let d_chk = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let rb_status = match d_chk.first("SELECT status FROM vault_requests WHERE ws='w1' AND id=?", [text(save_card.request_id)]) {
+    Ok(Some(r)) => row_text(r, "status")
+    _ => ""
+  }
+  debug_assert(rb_status == "pending", "vault_requests status rolled back to pending on card close failure")
+  let _ = d_chk.exec("DROP TRIGGER fail_closed_cards")
+  d_chk.close()
+
   // Valid Ed25519-signed POST /vault/denials succeeds for save, describe, AND remove!
   let (st_d_save, _) = door.member_with(alice, "POST", "/denials", "", make_deny(save_card.request_id, owner_seed), now_ms + 100L, "w1", fn() -> Bool { false }, lock_fn)
   let (st_d_desc, _) = door.member_with(alice, "POST", "/denials", "", make_deny(desc_card.request_id, owner_seed), now_ms + 110L, "w1", fn() -> Bool { false }, lock_fn)
