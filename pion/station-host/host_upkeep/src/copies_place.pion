@@ -88,16 +88,18 @@ fn read_under(root : String, rel : String, most : Int) -> Result[Option[Bytes], 
   }
 }
 
-// A file of this station's own (a batch of its copy, a file the export named), at most `most`, read as a kept one is:
-// from the data directory as it really is (`real`, resolved once as the copies start, so a data directory named through
-// a link is read all the same) a part at a time, no link followed; one elsewhere (a chat's room outside it) from the
-// root by its real path. None where it is not there; what is sent of it is checked by its hash as read.
-fn read_own(data : String, real : String, path : String, most : Int) -> Result[Option[Bytes], String] {
-  if path.starts_with(data + "/") { return read_under(real, path.slice(data.length() + 1, path.length()), most) }
-  if path.starts_with(real + "/") { return read_under(real, path.slice(real.length() + 1, path.length()), most) }
-  match real_path(path) {
-    Some(r) if r.starts_with("/") && r.length() > 1 => read_under("/", r.slice(1, r.length()), most)
-    _ => if stat(path).kind == 0 { Ok(None) } else { Err("unreadable: " + path) }
+// A file of this station's own (a batch of its copy, a file the export named, which the export alone says may go:
+// path_guard.pion `export_attachment_allowed`), at most `most`, read as Node's sender reads it (verified-file.ts
+// `openVerifiedFile`): its directory as it really is, the file itself opened without following a link and checked
+// regular on that one descriptor; None where it is not there. What is sent of it is checked by its hash as read.
+fn read_own(path : String, most : Int) -> Result[Option[Bytes], String] {
+  let parts = path.split("/")
+  let name = parts[parts.length() - 1]
+  if !path.starts_with("/") || name == "" || name == "." || name == ".." { return Err("not a file: " + path) }
+  let dir = if path.length() == name.length() + 1 { "/" } else { path.slice(0, path.length() - name.length() - 1) }
+  match real_path(dir) {
+    Some(r) => read_under(r, name, most)
+    None => if stat(dir).kind == 0 { Ok(None) } else { Err("unreadable: " + path) }
   }
 }
 

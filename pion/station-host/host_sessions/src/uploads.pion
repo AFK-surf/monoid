@@ -73,38 +73,57 @@ fn inside_dir(path : String, dir : String) -> Bool {
   true
 }
 
-// A directory as it really is, a link in its name resolved (a data directory or a chat's room named through one).
+// A directory as it really is, a link in its name resolved (a data directory or a chat's uploads on another disk).
 fn real_dir(dir : String) -> String { station_sys::realpath(dir).unwrap_or(dir) }
 
-// `path` under `dir` (as said, or as `real`, `dir` as it really is), as a path relative to `real`; None where it is not
-// a plain path inside it.
-fn rel_in(path : String, dir : String, real : String) -> Option[String] {
+// `path` under `dir` (as said, or as `dir` really is), as a path relative to it; None where it is not a plain path
+// inside it.
+fn rel_in(path : String, dir : String) -> Option[String] {
   if inside_dir(path, dir) { return Some(path.slice(dir.length() + 1, path.length())) }
+  let real = real_dir(dir)
   if inside_dir(path, real) { return Some(path.slice(real.length() + 1, path.length())) }
   None
 }
 
-// Whether `rel` under `root` is a regular file reached from `root` a part at a time through directories, no link
-// followed: opened so, then let go.
-fn file_under(root : String, rel : String) -> Bool {
-  match station_sys::file_open_ro_under_nofollow(root, rel) { Ok(f) => { let _ = f.close(); true }; Err(_) => false }
+// Whether `rel` in `dir` is a regular file, its directories as they really are and the file itself opened without
+// following a link (verified-file.ts: what the copies' export will take of it).
+fn file_in(dir : String, rel : String) -> Bool {
+  let parts = rel.split("/")
+  let name = parts[parts.length() - 1]
+  let parent = if parts.length() == 1 { dir } else { dir + "/" + rel.slice(0, rel.length() - name.length() - 1) }
+  match station_sys::realpath(parent) {
+    Some(real) => match station_sys::file_open_ro_under_nofollow(real, name) { Ok(f) => { let _ = f.close(); true }; Err(_) => false }
+    None => false
+  }
 }
 
-// A file waiting in the uploads (`name`, in `staged` as it really is) taken into a chat's (`dest`, as it really is):
-// published there from the data directory without following a link, or, where it is not under it (a room elsewhere),
-// written there whole and then let go of here (hub.ts `moveFile`). Not let go of here, it is an error, the file there
-// kept for a retry.
-fn take_upload(real_data : String, staged : String, name : String, dest : String) -> Result[Unit, String] {
-  if dest.starts_with(real_data + "/") {
-    let to = dest.slice(real_data.length() + 1, dest.length())
-    match station_sys::ensure_dir_mode_under_nofollow(real_data, to, mode=493) { Ok(_) => (); Err(_) => return Err("the file was not uploaded") }
-    let from = staged.slice(real_data.length() + 1, staged.length()) + "/" + name
-    match station_sys::publish_noreplace_under_nofollow(real_data, from, to + "/" + name) { Ok(_) => return Ok(()); Err(_) => () }
+fn bytes_in(dir : String, name : String) -> Option[Bytes] {
+  match station_sys::read_file_under_nofollow_capped(real_dir(dir), name, MAX_UPLOAD.to_int64()) { Ok(b) => Some(b); Err(_) => None }
+}
+
+// A file waiting in the uploads (`name` in `staged`) taken into a chat's uploads (`dest`), as hub.ts `moveFile` does:
+// moved; where it cannot be (another disk), written there whole and then let go of here, an error where it cannot be
+// let go of (the file there kept for a retry). A file of that name there already is the same one sent again, or an
+// error: nothing there is written over.
+fn take_upload(staged : String, name : String, dest : String) -> Result[Unit, String] {
+  let not_taken = Err("the file was not uploaded")
+  if !station_sys::mkdir_p(dest) { return not_taken }
+  let into = dest + "/" + name
+  if station_sys::lstat_raw(into) is Some(_) {
+    match (bytes_in(staged, name), bytes_in(dest, name)) {
+      (Some(a), Some(b)) if a == b => ()
+      _ => return Err("a different file of that name is in the chat's uploads: send it again")
+    }
+  } else if station_sys::rename(staged + "/" + name, into) {
+    return Ok(())
+  } else {
+    let bytes = match bytes_in(staged, name) { Some(b) => b; None => return not_taken }
+    match station_sys::write_atomic_under_nofollow(real_dir(dest), name, bytes, mode=420) { Ok(_) => (); Err(_) => return not_taken }
   }
-  let bytes = match station_sys::read_file_under_nofollow_capped(staged, name, MAX_UPLOAD.to_int64()) { Ok(b) => b; Err(_) => return Err("the file was not uploaded") }
-  if !station_sys::mkdir_p(dest) { return Err("the file was not uploaded") }
-  match station_sys::write_atomic_under_nofollow(dest, name, bytes, mode=420) { Ok(_) => (); Err(_) => return Err("the file was not uploaded") }
-  match station_sys::unlink_under_nofollow(staged, name) { Ok(_) => Ok(()); Err(-2) => Ok(()); Err(_) => Err("the file was taken in but could not be let go of in the uploads: send it again") }
+  match station_sys::unlink_under_nofollow(real_dir(staged), name) {
+    Ok(_) | Err(-2) => Ok(())
+    Err(_) => Err("the file was taken in but could not be let go of in the uploads: send it again")
+  }
 }
 
 // The files a message names (hub.ts `attachments`, at most 20): one waiting in the uploads moves into the uploads of
@@ -118,40 +137,32 @@ fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : b
     Ok(rows) => { for r in rows { match sql_db::row_val(r, "workspace") { Str(ws) if ws != "" => dirs.push(ws + "/uploads"); _ => () } } }
     Err(e) => return Err(e.message)
   }
-  // (every directory as it really is, resolved once: what is moved and checked is reached from there, no link followed)
-  let real_data = real_dir(data)
   let staged = staged_dir(data)
-  let staged_real = real_data + "/uploads"
   let out : Array[base_codec::Json] = []
   for i in 0..<items.length() {
     if i >= 20 { break }
     let o = items[i]
     let mut path = match base_codec::json_get(o, "path") { Some(Str(p)) => p; _ => "" }
-    match rel_in(path, staged, staged_real) {
+    match rel_in(path, staged) {
       Some(name) => {
         if name.contains("/") || name.starts_with(PART_PREFIX) { return Err("the file was not uploaded") }
         if dirs.length() > 0 {
           // (sent again after the first try got here: moved already)
-          if station_sys::lstat_raw(staged_real + "/" + name) is Some(_) {
-            if !file_under(staged_real, name) { return Err("the file was not uploaded") }
-            let _ = station_sys::mkdir_p(dirs[0])
-            take_upload(real_data, staged_real, name, real_dir(dirs[0]))?
+          if station_sys::lstat_raw(staged + "/" + name) is Some(_) {
+            if !file_in(staged, name) { return Err("the file was not uploaded") }
+            take_upload(staged, name, dirs[0])?
           }
           path = dirs[0] + "/" + name
         }
       }
       None => ()
     }
-    let mut owner = ""
-    let mut owned = false
+    let mut owned : Option[String] = None
     for d in dirs {
-      match rel_in(path, d, real_dir(d)) {
-        Some(rel) => { owner = d; owned = file_under(real_dir(d), rel); break }
-        None => ()
-      }
+      match rel_in(path, d) { Some(rel) => { if file_in(d, rel) { owned = Some(rel) }; break }; None => () }
     }
-    if owner == "" || !owned { return Err("the file was not uploaded") }
-    let name = match base_codec::json_get(o, "name") { Some(Str(n)) if n != "" => n; _ => path.slice(owner.length() + 1, path.length()) }
+    let rel = match owned { Some(r) => r; None => return Err("the file was not uploaded") }
+    let name = match base_codec::json_get(o, "name") { Some(Str(n)) if n != "" => n; _ => rel }
     let size = match base_codec::json_get(o, "size") { Some(Num(n, _)) if n > 0.0 => n.to_int64(); _ => 0L }
     let fields = [("name",base_codec::json_str(if name.length() > 200 { name.slice(0, 200) } else { name })),("path",base_codec::json_str(path)),("size",base_codec::json_int64(size))]
     match (base_codec::json_get(o, "width"), base_codec::json_get(o, "height")) {

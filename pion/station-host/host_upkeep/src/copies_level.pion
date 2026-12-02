@@ -141,18 +141,18 @@ fn add_all(m : Map[String,Bool], files : Map[String,Int64]) -> Unit { for k in f
 
 // The transcripts a compact head names (manifest.ts `loadLocalTranscriptFiles`): from `<replica>/manifests`, else from
 // the own copy's `head.json` where it encodes to that very manifest.
-fn own_transcripts(w : World, data : String, real : String, head : station_replica::Head) -> Result[Option[Map[String,Int64]], String] {
+fn own_transcripts(w : World, data : String, head : station_replica::Head) -> Result[Option[Map[String,Int64]], String] {
   let root = match head.transcript_manifest { Some(m) => m; None => return Ok(head.transcript_files) }
   let mut missing = false
   let loaded = station_replica::load_transcript_manifest(root, fn(hash : String, most : Int) -> Result[Option[Bytes], String] {
     if !station_replica::is_hash(hash) { return Err("not a hash") }
-    match read_own(data, real, data + "/replica/manifests/" + hash, most) {
+    match read_own(data + "/replica/manifests/" + hash, most) {
       Ok(None) => { missing = true; Ok(None) }
       other => other
     }
   })
   match loaded { Ok(r) => return Ok(Some(r.files)); Err(e) => if !missing { return Err(e) } }
-  let disk = match read_own(data, real, data + "/replica/own/" + head.workspace + "/" + head.gen + "/head.json", 268435456) {
+  let disk = match read_own(data + "/replica/own/" + head.workspace + "/" + head.gen + "/head.json", 268435456) {
     Ok(Some(b)) => match base_codec::json_parse(b.to_string()) { Ok(j) => station_replica::as_head(j); Err(_) => None }
     _ => None
   }
@@ -226,7 +226,7 @@ fn put_head(plane : host_mesh::PlaneInbox, stop : AtomicInt, ws : String, peer :
 
 // Brings `peer` level with this station's own copy whose head is `own` (places.ts `level`). `sources` says where each
 // lacking file is now (the export's `sources`); `progress` is told what the place holds after each step.
-fn level_place(w : World, plane : host_mesh::PlaneInbox, stop : AtomicInt, data : String, real : String, ws : String, peer : String, own : station_replica::Head, known : Option[Known], sources : (Array[String]) -> Result[Map[String,String], String], progress : (Known, Int) -> Unit) -> Result[Levelled, Failed] {
+fn level_place(w : World, plane : host_mesh::PlaneInbox, stop : AtomicInt, data : String, ws : String, peer : String, own : station_replica::Head, known : Option[Known], sources : (Array[String]) -> Result[Map[String,String], String], progress : (Known, Int) -> Unit) -> Result[Levelled, Failed] {
   let origin = own.origin
   let mut initial : Option[station_replica::Head] = None
   let k = match known {
@@ -244,7 +244,7 @@ fn level_place(w : World, plane : host_mesh::PlaneInbox, stop : AtomicInt, data 
   progress(k, 0)
   for b in own.batches {
     if k.batches.contains(b) { continue }
-    let bytes = match read_own(data, real, data + "/replica/own/" + ws + "/" + own.gen + "/log/" + b, PLACE_MOST) {
+    let bytes = match read_own(data + "/replica/own/" + ws + "/" + own.gen + "/log/" + b, PLACE_MOST) {
       Ok(Some(x)) => x
       Ok(None) => return Err(fail("ENOENT: batch " + b))
       Err(e) => return Err(fail(e))
@@ -254,7 +254,7 @@ fn level_place(w : World, plane : host_mesh::PlaneInbox, stop : AtomicInt, data 
     uploaded += 1
     progress(k, uploaded)
   }
-  let tf = match own_transcripts(w, data, real, own) { Ok(m) => m; Err(e) => return Err(fail(e)) }
+  let tf = match own_transcripts(w, data, own) { Ok(m) => m; Err(e) => return Err(fail(e)) }
   let all_tf = tf.unwrap_or(Map::new())
   // (the chats' own files first, then the transcripts: a transcript a file also names is the chat's)
   let lacking_chat : Array[String] = []
@@ -273,10 +273,13 @@ fn level_place(w : World, plane : host_mesh::PlaneInbox, stop : AtomicInt, data 
     let path = match found.get(hash) { Some(p) => p; None => { missing += 1; return Ok(()) } }
     // (a file changed since the export named it, or one that cannot be read, is not sent: missing; a transcript's chunk
     // gone meanwhile was folded into a newer head, which is gone on with, places.ts `isSkippableSendFileError`)
-    let bytes = match read_own(data, real, path, PLACE_MOST) {
+    let bytes = match read_own(path, PLACE_MOST) {
       Ok(Some(b)) => b
       Ok(None) if transcript => return Err(fail("ENOENT: " + path))
-      _ => { missing += 1; return Ok(()) }
+      Ok(None) => { missing += 1; return Ok(()) }
+      // (a link or not a file in its place is not sent, as one gone; any other failure to read it fails the level)
+      Err(e) if e.starts_with("a link") || e.starts_with("not a file") => { missing += 1; return Ok(()) }
+      Err(e) => return Err(fail(e))
     }
     if crypto::sha256_hex(bytes) != hash { missing += 1; return Ok(()) }
     let _ = ask_place(plane, stop, ws, peer, req("replica.put", ws, origin, [("kind",base_codec::json_str("file")),("name",base_codec::json_str(hash))]), Some(bytes))?

@@ -271,7 +271,17 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
     exporter.stopping.store(1)
     let done : Channel[Result[Unit,String]] = Channel::new(1)
     let _ = cmds.send(ExporterCmd::Stop(done))
-    stop_res = match done.recv() { Some(r) => r; None => Ok(()) }
+    // (two seconds at most: an actor held past them, even in a write to a program that reads nothing, has that program
+    // ended under it, which ends the write)
+    stop_res = match done.recv_timeout(2000L) {
+      Ok(Some(r)) => r
+      Ok(None) => Ok(())
+      Err(_) => {
+        let p = exporter.pid.load()
+        if p > 0 { let _ = station_sys::proc_kill(p, 9, true); let _ = station_sys::proc_kill(p, 9, false) }
+        match done.recv() { Some(r) => r; None => Ok(()) }
+      }
+    }
   })
   result?
   stop_res

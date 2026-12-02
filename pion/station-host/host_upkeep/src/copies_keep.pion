@@ -49,7 +49,7 @@ fn Copies::level_newest(self : Copies, w : World, ws : String, peer : String, in
   while true {
     let mut seen : Option[Known] = None
     let mut sent = 0
-    match level_place(w,self.plane,self.stop,self.data,self.real,ws,peer,cur,known,fn(hs : Array[String]) -> Result[Map[String,String],String] { self.sources(hs) },fn(k : Known, n : Int) -> Unit { seen = Some(k); sent = n }) {
+    match level_place(w,self.plane,self.stop,self.data,ws,peer,cur,known,fn(hs : Array[String]) -> Result[Map[String,String],String] { self.sources(hs) },fn(k : Known, n : Int) -> Unit { seen = Some(k); sent = n }) {
       Ok(done) => return Ok((cur,done))
       Err(f) if f.why.starts_with("ENOENT") => {
         let progressed = sent > 0
