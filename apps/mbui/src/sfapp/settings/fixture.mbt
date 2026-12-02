@@ -1402,6 +1402,11 @@ pub fn fixture_page(mode : String) -> String {
       fx.profiles_withheld["cc"] = ["ws1"]
       up("", "settings/profile/ws1/st1/cc", 0)
     }
+    "settings-profile-workspaces-disabled" => {
+      fx.profile_withheld = true
+      fx.cc_enabled = false
+      up("", "settings/profile/ws1/st1/cc", 0)
+    }
     "settings-profile-copy-workspaces" => {
       fx.profile_withheld = true
       fx.copy_shown = true
@@ -1783,7 +1788,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-offline" => "station:ws1/st2"
     "settings-memory" => "memory:ws1/st1"
     "settings-memory-doc" => "memory-doc:ws1/st1#发布流程"
-    "settings-profile" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
+    "settings-profile" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
       "profile:ws1/st1#cc"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
     "settings-profile-colab" => "profile:ws1/st1#colab"
@@ -6273,8 +6278,12 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
     // ChatGPT 团队's models named by hand, one taken off
     "profile.put" if field(field(p, "input"), "withheld") is Some(Array(_)) => {
       let pid = text(p, "id")
-      let wh = items(field(p, "input"), "withheld").filter_map(fn(w) { if w is String(w) { Some(w) } else { None } })
-      fx.profiles_withheld[pid] = wh
+      let input = field(p, "input")
+      let wh = items(input, "withheld").filter_map(fn(w) { if w is String(w) { Some(w) } else { None } })
+      if pid == "cc" && has(input, "enabled") {
+        fx.cc_enabled = flag(input, "enabled")
+      }
+      fx.profiles_withheld[pid] = if pid == "cc" && !fx.cc_enabled { [] } else { wh }
       fx_changed()
       Some(Ok(obj([])))
     }
@@ -6305,6 +6314,9 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
     }
     "profile.put" if text(p, "id") == "cc" && has(field(p, "input"), "enabled") => {
       fx.cc_enabled = flag(field(p, "input"), "enabled")
+      if !fx.cc_enabled {
+        fx.profiles_withheld["cc"] = []
+      }
       fx_changed()
       Some(Ok(obj([])))
     }

@@ -869,7 +869,7 @@ test "accounts.profiles.priorities batch updates owned profile priorities and re
 }
 
 test "accounts.profiles.put allows workspace edits only on owned profiles" {
-  let (_, _, api, _, mem_fs, _) = make_mem_whole_api_fixture()
+  let (_, _, api, _, mem_fs, hooks) = make_mem_whole_api_fixture()
   let owner = make_test_viewer("owner@example.com", "u-owner", "ws-home", true, "owner")
   let seed = "{\"profiles\":[{\"id\":\"p-own\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"p-bor\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"host\":\"aaaa\",\"workspaces\":[\"ws-home\",\"ws-joined\"]}}]}"
   let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", seed, 384)
@@ -899,5 +899,98 @@ test "accounts.profiles.put allows workspace edits only on owned profiles" {
   match (api.admin.host.call)("accounts.profiles.put", req, ["p-own"], base_codec::json_obj([("withheld", base_codec::json_arr([])), ("workspaces", base_codec::json_arr([]))])) {
     Err(e) => if e.status != 400 { panic("both withheld and workspaces must return 400") }
     Ok(_) => panic("both withheld and workspaces must fail")
+  }
+  // Unified enabled/withheld convergence when full workspaces are known
+  hooks.full_workspaces = Some(fn() -> Array[String] { ["ws-home", "ws-joined"] })
+  match (api.admin.host.call)("accounts.profiles.put", req, ["p-own"], base_codec::json_obj([("withheld", base_codec::json_arr([base_codec::json_str("ws-home"), base_codec::json_str("ws-joined")]))])) {
+    Ok(res) => {
+      let prof = base_codec::json_get(res, "profile").unwrap_or(base_codec::json_obj([]))
+      if station_common::json_bool_field(prof, "enabled") != Some(false) { panic("withholding all workspaces must collapse to enabled=false") }
+      if base_codec::json_get(prof, "withheld").is_some() { panic("global disable must clear withheld") }
+    }
+    Err(e) => panic("all-withheld put failed: " + e.message)
+  }
+  // Re-enabling a single workspace from global disable atomically sets enabled=true and withholds the rest
+  match (api.admin.host.call)("accounts.profiles.put", req, ["p-own"], base_codec::json_obj([("enabled", base_codec::json_bool(true)), ("withheld", base_codec::json_arr([base_codec::json_str("ws-joined")]))])) {
+    Ok(res) => {
+      let prof = base_codec::json_get(res, "profile").unwrap_or(base_codec::json_obj([]))
+      if station_common::json_bool_field(prof, "enabled") == Some(false) { panic("re-enabling one workspace must clear enabled=false") }
+      let wh = station_common::json_str_list(prof, "withheld")
+      if wh.length() != 1 || wh[0] != "ws-joined" { panic("expected only ws-joined withheld") }
+    }
+    Err(e) => panic("re-enable single ws failed: " + e.message)
+  }
+  // Explicit global disable clears withheld
+  match (api.admin.host.call)("accounts.profiles.put", req, ["p-own"], base_codec::json_obj([("enabled", base_codec::json_bool(false))])) {
+    Ok(res) => {
+      let prof = base_codec::json_get(res, "profile").unwrap_or(base_codec::json_obj([]))
+      if station_common::json_bool_field(prof, "enabled") != Some(false) { panic("explicit disable must set enabled=false") }
+      if base_codec::json_get(prof, "withheld").is_some() { panic("explicit disable must clear withheld") }
+    }
+    Err(e) => panic("explicit disable failed: " + e.message)
+  }
+}
+
+test "accounts.profiles.put refuses non-manager enabled toggle and clears stale withheld on re-enable" {
+  let (_, _, api, _, mem_fs, hooks) = make_mem_whole_api_fixture()
+  let owner = make_test_viewer("owner@example.com", "u-owner", "ws-home", true, "owner")
+  let member = make_test_viewer("mem@example.com", "u-mem", "ws-joined", false, "member")
+  hooks.full_workspaces = Some(fn() -> Array[String] { ["ws-home", "ws-joined"] })
+  let seed = "{\"profiles\":[{\"id\":\"p-wh\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"withheld\":[\"ws-joined\"]},{\"id\":\"p-legacy-off\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"enabled\":false,\"withheld\":[\"ws-home\"]}]}"
+  let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", seed, 384)
+  // P1-1: non-manager cannot toggle enabled to lift withheld
+  let mem_req = make_test_api_req_as("PUT", "/profiles/p-wh", member)
+  match (api.admin.host.call)("accounts.profiles.put", mem_req, ["p-wh"], base_codec::json_obj([("enabled", base_codec::json_bool(false))])) {
+    Err(e) => if e.status != 403 { panic("member disable must return 403") }
+    Ok(_) => panic("member disable must fail")
+  }
+  match (api.admin.host.call)("accounts.profiles.put", mem_req, ["p-wh"], base_codec::json_obj([("enabled", base_codec::json_bool(true))])) {
+    Err(e) => if e.status != 403 { panic("member enable must return 403") }
+    Ok(_) => panic("member enable must fail")
+  }
+  // P1-2: re-enabling a legacy {enabled: false, withheld: [W1]} profile with plain {enabled: true} clears stale withheld
+  let owner_req = make_test_api_req_as("PUT", "/profiles/p-legacy-off", owner)
+  match (api.admin.host.call)("accounts.profiles.put", owner_req, ["p-legacy-off"], base_codec::json_obj([("enabled", base_codec::json_bool(true))])) {
+    Ok(res) => {
+      let prof = base_codec::json_get(res, "profile").unwrap_or(base_codec::json_obj([]))
+      if station_common::json_bool_field(prof, "enabled") == Some(false) { panic("plain re-enable must clear enabled=false") }
+      if base_codec::json_get(prof, "withheld").is_some() { panic("plain re-enable from disabled must clear stale withheld") }
+    }
+    Err(e) => panic("plain re-enable failed: " + e.message)
+  }
+}
+
+test "accounts.profiles.put parses legacy workspaces into withheld and collapses all-off to disabled" {
+  let (_, _, api, _, mem_fs, hooks) = make_mem_whole_api_fixture()
+  let owner = make_test_viewer("owner@example.com", "u-owner", "ws-home", true, "owner")
+  hooks.full_workspaces = Some(fn() -> Array[String] { ["ws-home", "ws-j1", "ws-j2"] })
+  let seed = "{\"profiles\":[{\"id\":\"p-leg\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"withheld\":[\"ws-home\"]}]}"
+  let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", seed, 384)
+  let req = make_test_api_req_as("PUT", "/profiles/p-leg", owner)
+  // Legacy workspaces=["ws-j2"] preserves withheld ws-home and withholds ws-j1
+  match (api.admin.host.call)("accounts.profiles.put", req, ["p-leg"], base_codec::json_obj([("workspaces", base_codec::json_arr([base_codec::json_str("ws-j2")]))])) {
+    Ok(res) => {
+      let prof = base_codec::json_get(res, "profile").unwrap_or(base_codec::json_obj([]))
+      if station_common::json_bool_field(prof, "enabled") == Some(false) { panic("one joined workspace left should stay enabled") }
+      let wh = station_common::json_str_list(prof, "withheld")
+      if wh.length() != 2 || !wh.contains("ws-home") || !wh.contains("ws-j1") {
+        panic("expected ws-home and ws-j1 withheld")
+      }
+    }
+    Err(e) => panic("legacy workspaces put failed: " + e.message)
+  }
+  // Legacy workspaces=[] with ws-home already withheld withholds every workspace -> collapses to global disable
+  match (api.admin.host.call)("accounts.profiles.put", req, ["p-leg"], base_codec::json_obj([("workspaces", base_codec::json_arr([]))])) {
+    Ok(res) => {
+      let prof = base_codec::json_get(res, "profile").unwrap_or(base_codec::json_obj([]))
+      if station_common::json_bool_field(prof, "enabled") != Some(false) { panic("legacy empty workspaces with withheld home must collapse to disabled") }
+      if base_codec::json_get(prof, "withheld").is_some() { panic("collapsed disabled state must clear withheld") }
+    }
+    Err(e) => panic("legacy empty workspaces put failed: " + e.message)
+  }
+  // Invalid legacy workspaces entry returns 400
+  match (api.admin.host.call)("accounts.profiles.put", req, ["p-leg"], base_codec::json_obj([("workspaces", base_codec::json_arr([base_codec::json_str("../bad")]))])) {
+    Err(e) => if e.status != 400 { panic("invalid legacy workspaces must return 400") }
+    Ok(_) => panic("invalid legacy workspaces must fail")
   }
 }
