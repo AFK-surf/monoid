@@ -6367,9 +6367,56 @@ export function stationDiagView(input: {
     }
     return via;
   };
+  const relays = peerDiag?.relays ?? [];
+  const relaysTotal = relays.length;
+  const relaysUp = relays.filter((r) => r.connected).length;
+  const attempts = peerDiag?.attempts ?? [];
+  const allOntoFailed = attempts.length > 0 && attempts.every((a) => a.outcome !== "ok" && a.stage === "onto");
+  const relaysUnreachable = cause !== "network" && ((relaysTotal > 0 && relaysUp === 0) || allOntoFailed);
+  const hop1Down = cause === "network" || relaysUnreachable;
+  const relayNodeText =
+    cause === "network"
+      ? t("core-views.station.diag.node.cloud_relay")
+      : relaysTotal > 0
+        ? t("core-views.station.diag.node.relays_count", { up: relaysUp, total: relaysTotal })
+        : t("core-views.station.diag.node.relay");
+  const hop1 = {
+    kind: "local_relay",
+    status: hop1Down ? "error" : "ok",
+    label: hop1Down ? t("core-views.station.diag.hop.unreachable") : t("core-views.station.diag.hop.connected"),
+  };
+  let hop2: { kind: string; status: string; label: string };
+  let chainKey: string;
+  if (hop1Down) {
+    hop2 = { kind: "relay_station", status: "unknown", label: t("core-views.station.diag.hop.untested") };
+    chainKey = cause === "network" ? "network" : "relays_down";
+  } else if (cause === "updating") {
+    hop2 = { kind: "relay_station", status: "wait", label: t("core-views.station.diag.hop.updating") };
+    chainKey = "updating";
+  } else if (cause === "lock") {
+    hop2 = { kind: "relay_station", status: "warn", label: t("core-views.station.diag.hop.blocked") };
+    chainKey = "lock";
+  } else if (cause === "error") {
+    hop2 = { kind: "relay_station", status: "warn", label: t("core-views.station.diag.hop.rejected") };
+    chainKey = "error";
+  } else if (cause === "station") {
+    hop2 = { kind: "relay_station", status: "error", label: t("core-views.station.diag.hop.offline") };
+    chainKey = "station";
+  } else if (cause === "silent") {
+    hop2 = { kind: "relay_station", status: "error", label: t("core-views.station.diag.hop.no_response") };
+    chainKey = "silent";
+  } else {
+    hop2 = { kind: "relay_station", status: "error", label: t("core-views.station.diag.hop.unreachable") };
+    chainKey = "unreached";
+  }
+  const hops = [hop1, hop2];
+  const hopsSummary = t(`core-views.station.diag.chain.${chainKey}`, { station: name });
+
   const ways: { name: string; status: string; resultText: string }[] = [];
-  if (peerDiag !== null && peerDiag.attempts.length > 0) {
-    for (const a of peerDiag.attempts.slice(0, 12)) {
+  let waysKind: "attempts" | "relays" | null = null;
+  if (attempts.length > 0) {
+    waysKind = "attempts";
+    for (const a of attempts.slice(0, 12)) {
       const status = a.outcome === "ok" ? "ok" : a.outcome === "no_answer" ? "timeout" : a.outcome === "refused" ? "refused" : a.outcome === "interrupted" ? "down" : "error";
       const stage = t(`core-views.station.diag.stage.${a.stage}`);
       const ms = format.duration(a.totalMs);
@@ -6377,8 +6424,9 @@ export function stationDiagView(input: {
       const resultText = a.error && (a.outcome === "error" || a.outcome === "refused") ? `${base} · ${a.error}` : base;
       ways.push({ name: wayName(a.via), status, resultText });
     }
-  } else if (peerDiag !== null && peerDiag.relays.length > 0) {
-    for (const r of peerDiag.relays.slice(0, 12)) {
+  } else if (relays.length > 0) {
+    waysKind = "relays";
+    for (const r of relays.slice(0, 12)) {
       const host = relayHost(r.url);
       ways.push({
         name: relayName(host) ?? host,
@@ -6390,6 +6438,7 @@ export function stationDiagView(input: {
   const lines: string[] = [
     `Station: ${name} (${id})${version ? ` v${version}` : ""}`,
     `Cause: ${cause} — ${summary}`,
+    `Chain: This device --[${hop1.status}]--> ${relayNodeText} --[${hop2.status}]--> ${name} (${hopsSummary})`,
     `Cloud: ${cloudStatus}`,
   ];
   if (lastOnlineText !== null) lines.push(`Last online: ${lastOnlineText}`);
@@ -6398,7 +6447,7 @@ export function stationDiagView(input: {
   if (retryText !== null) lines.push(`Retry: ${retryText}`);
   if (detail !== null) lines.push(`Detail: ${detail}`);
   if (ways.length > 0) {
-    lines.push("Routes:");
+    lines.push(waysKind === "relays" ? "Local relays:" : "Routes:");
     for (const w of ways) lines.push(`  - [${w.status}] ${w.name}: ${w.resultText}`);
   }
   return {
@@ -6410,6 +6459,10 @@ export function stationDiagView(input: {
     retryText,
     lastNetText,
     addresses,
+    relayNodeText,
+    hopsSummary,
+    hops,
+    waysKind,
     ways,
     copyText: lines.join("\n"),
   };

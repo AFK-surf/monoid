@@ -357,7 +357,8 @@ fn station_view_node(
           on_station_page=true,
         )
       "parts" => station_parts_node(b, chosen, press)
-      "diag" => station_diag_node(b, core, address, fn() { local_stopped_in(address, host.get()) })
+      "diag" =>
+        station_diag_node(b, core, address, fn() { text(top(), "name") }, fn() { local_stopped_in(address, host.get()) })
       "resources" =>
         station_resources_node(b, core, src, here, station_narrowed(s, ["processes", "processesText"], host=true), fn() {
           press("processes")
@@ -914,9 +915,16 @@ fn st_mark_node(l : @view.View, icon : () -> String) -> Unit {
 // ── Overview ────────────────────────────────────────────────────────────
 
 ///|
-/// Local connection diagnostics shown at the top of an offline or silent station's overview: summary, last error,
-/// backoff status, key metadata, per-route dial attempts, and a local log shortcut when this machine's station stopped.
-fn station_diag_node(b : @view.View, core : Core, address : String, stopped : () -> Json?) -> Unit {
+/// Local connection diagnostics shown at the top of an offline or silent station's overview: three-hop chain
+/// (this device -> relay/cloud -> station), last error, backoff status, key metadata, per-route dial attempts (or
+/// local relay status fallback), and a local log shortcut when this machine's station stopped.
+fn station_diag_node(
+  b : @view.View,
+  core : Core,
+  address : String,
+  station_name : () -> String,
+  stopped : () -> Json?,
+) -> Unit {
   let diag = fn() { station_part_read(core, address, station_diag_ask(address)).value }
   let is_local_stopped = fn() { address == this_machine() && stopped() is Some(_) }
   b.show(fn() { diag() is Some(Object(_)) || is_local_stopped() }, fn(p) {
@@ -941,6 +949,18 @@ fn station_diag_node(b : @view.View, core : Core, address : String, stopped : ()
         @sf.group_node(sec, fn(g) {
           g.show(fn() { diag() is Some(Object(_)) }, fn(s) {
             @sf.block_node(s, fn(k) {
+              k.show(fn() { items(diag(), "hops").length() >= 2 }, fn(ch) {
+                diag_chain_node(ch, diag, station_name)
+              })
+              k.show(
+                fn() {
+                  items(diag(), "hops").length() >= 2 &&
+                  (text(diag(), "detail") != "" || text(diag(), "retryText") != "" || items(diag(), "ways").length() > 0)
+                },
+                fn(sep) {
+                  @sf.style_node(sep, fn() { st_diag_chain_sep })
+                },
+              )
               k.show(fn() { text(diag(), "detail") != "" || text(diag(), "retryText") != "" }, fn(h) {
                 @sf.style_node(h, fn() { st_diag_head })
                 h.show(fn() { text(diag(), "detail") != "" }, fn(w) {
@@ -968,7 +988,17 @@ fn station_diag_node(b : @view.View, core : Core, address : String, stopped : ()
               }
               k.show(fn() { meta_rows().length() > 0 }, fn(m) { diag_meta_node(m, meta_rows) })
               k.show(fn() { items(diag(), "ways").length() > 0 }, fn(w) {
-                diag_ways_node(w, fn() { items(diag(), "ways") })
+                diag_ways_node(
+                  w,
+                  fn() {
+                    if text(diag(), "waysKind") == "relays" {
+                      @sf.t("web-pages.stations.diag.localRelays")
+                    } else {
+                      @sf.t("web-pages.stations.diag.ways")
+                    }
+                  },
+                  fn() { items(diag(), "ways") },
+                )
               })
             })
           })
@@ -3009,11 +3039,188 @@ fn diag_meta_node(k : @view.View, rows : () -> Array[(String, String)]) -> Unit 
 }
 
 ///|
-/// Compact per-route dial attempt rows: first-line aligned status dot, aligned route name column, and wrapping result.
-fn diag_ways_node(k : @view.View, ways : () -> Array[Json]) -> Unit {
+/// Three-node Wi-Fi-style connection chain (`this device -> relay/cloud -> station`) showing at a glance which segment
+/// succeeded and which failed, with aligned node labels and a one-line verdict below.
+fn diag_chain_node(k : @view.View, diag : () -> Json?, station_name : () -> String) -> Unit {
+  let hop_status = fn(index : Int) -> String {
+    let hs = items(diag(), "hops")
+    if index < hs.length() {
+      text(Some(hs[index]), "status")
+    } else {
+      "unknown"
+    }
+  }
+  let hop_bar_color = fn(st : String) -> Int64 {
+    let t = @ui.tree_theme()
+    match st {
+      "ok" => t.color(Positive)
+      "error" => t.color(Danger)
+      "warn" | "wait" => t.color(Warn)
+      _ => t.color(Border)
+    }
+  }
+  let node_circle = fn(row : @view.View, icon : String, tone : () -> String) -> Unit {
+    row.box(fn(c) {
+      @sf.style_node(c, fn() { st_diag_chain_node })
+      c
+      .ground(By(fn() {
+        let t = @ui.tree_theme()
+        match tone() {
+          "error" => t.color(DangerBg)
+          _ => t.color(Card)
+        }
+      }))
+      .edge(By(fn() {
+        let t = @ui.tree_theme()
+        match tone() {
+          "error" => (1.0, t.color(Danger))
+          "warn" | "wait" => (1.0, t.color(Warn))
+          "ok" => (1.0, t.color(Positive))
+          _ => (1.0, t.color(Line))
+        }
+      }))
+      |> ignore
+      @sf.icon_node(c, icon, 16.0, By(fn() {
+        let t = @ui.tree_theme()
+        match tone() {
+          "error" => t.color(Danger)
+          "warn" | "wait" => t.color(WarnInk)
+          "unknown" => t.color(Muted)
+          "ok" => t.color(Positive)
+          _ => t.color(Fg)
+        }
+      }))
+      |> ignore
+    })
+    |> ignore
+  }
+  let hop_link = fn(row : @view.View, status : () -> String) -> Unit {
+    row.box(fn(link) {
+      @sf.style_node(link, fn() { st_diag_chain_link }, in_row=true)
+      link.min_width(Is(Some(0.0))) |> ignore
+      link.box(fn(l) {
+        @sf.style_node(l, fn() { st_diag_chain_bar }, in_row=true)
+        l.ground(By(fn() { hop_bar_color(status()) })) |> ignore
+      })
+      |> ignore
+      link.box(fn(badge) {
+        @sf.style_node(badge, fn() { st_diag_chain_badge })
+        badge
+        .ground(By(fn() {
+          let t = @ui.tree_theme()
+          match status() {
+            "ok" => t.color(Positive)
+            "error" => t.color(Danger)
+            _ => t.color(Card)
+          }
+        }))
+        .edge(By(fn() {
+          let t = @ui.tree_theme()
+          match status() {
+            "ok" | "error" => (0.0, 0L)
+            "warn" | "wait" => (1.5, t.color(Warn))
+            _ => (1.0, t.color(Border))
+          }
+        }))
+        |> ignore
+        let icon_name = fn() {
+          match status() {
+            "ok" => "check"
+            "error" => "close"
+            "wait" => "wait"
+            "warn" => "info"
+            _ => "minus"
+          }
+        }
+        @sf.icon_node(
+          badge,
+          @signals.untracked(icon_name),
+          11.0,
+          By(fn() {
+            let t = @ui.tree_theme()
+            match status() {
+              "ok" | "error" => t.color(OnDanger)
+              "warn" | "wait" => t.color(WarnInk)
+              _ => t.color(Muted)
+            }
+          }),
+          name_now=icon_name,
+        )
+        |> ignore
+      })
+      |> ignore
+      link.box(fn(r) {
+        @sf.style_node(r, fn() { st_diag_chain_bar }, in_row=true)
+        r.ground(By(fn() { hop_bar_color(status()) })) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  }
+  k.box(fn(card) {
+    @sf.style_node(card, fn() { st_diag_chain })
+    card.box(fn(row) {
+      @sf.style_node(row, fn() { st_diag_chain_row })
+      node_circle(row, "monitor", fn() { "neutral" })
+      hop_link(row, fn() { hop_status(0) })
+      node_circle(row, "web", fn() {
+        let s = hop_status(0)
+        if s == "error" { "error" } else { "neutral" }
+      })
+      hop_link(row, fn() { hop_status(1) })
+      node_circle(row, "server", fn() { hop_status(1) })
+    })
+    |> ignore
+    card.box(fn(labels) {
+      @sf.style_node(labels, fn() { st_diag_chain_labels })
+      labels.box(fn(c) {
+        @sf.style_node(c, fn() { st_diag_chain_col_start }, in_row=true)
+        c.min_width(Is(Some(0.0))) |> ignore
+        @sf.words_node(c, fn() { @sf.t("web-pages.stations.diag.thisDevice") }, fn() { st_diag_node_label }) |> ignore
+      })
+      |> ignore
+      labels.box(fn(c) {
+        @sf.style_node(c, fn() { st_diag_chain_col_center }, in_row=true)
+        c.min_width(Is(Some(0.0))) |> ignore
+        @sf.words_node(c, fn() { text(diag(), "relayNodeText") }, fn() { st_diag_node_center }) |> ignore
+      })
+      |> ignore
+      labels.box(fn(c) {
+        @sf.style_node(c, fn() { st_diag_chain_col_end }, in_row=true)
+        c.min_width(Is(Some(0.0))) |> ignore
+        @sf.words_node(c, station_name, fn() { st_diag_node_label }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    card.show(fn() { text(diag(), "hopsSummary") != "" }, fn(n) {
+      @sf.words_node(n, fn() { text(diag(), "hopsSummary") }, fn() {
+        let h0 = hop_status(0)
+        let h1 = hop_status(1)
+        if h0 == "error" || h1 == "error" {
+          st_diag_chain_note_bad
+        } else if h0 == "warn" || h0 == "wait" || h1 == "warn" || h1 == "wait" {
+          st_diag_chain_note_warn
+        } else {
+          st_diag_chain_note
+        }
+      })
+      |> ignore
+    })
+  })
+  |> ignore
+}
+
+///|
+/// Compact per-route dial attempt rows (or local relay status fallback): section heading, first-line aligned status
+/// dot, aligned route name column, and wrapping result.
+fn diag_ways_node(k : @view.View, heading : () -> String, ways : () -> Array[Json]) -> Unit {
   let numbered = fn() { ways().mapi(fn(i, w) { (i, w) }) }
   k.box(fn(list) {
     @sf.style_node(list, fn() { st_diag_ways })
+    list.show(fn() { heading() != "" }, fn(h) {
+      @sf.words_node(h, heading, fn() { hd_label }) |> ignore
+    })
     list.each(numbered, fn(x) { x.0 }, fn(row, x) {
       let wv = fn() { Some(x.get().1) }
       @sf.style_node(row, fn() { st_diag_way_row })
