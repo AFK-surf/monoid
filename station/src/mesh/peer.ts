@@ -252,7 +252,7 @@ type Dial = { made: Promise<Connection>; waiters: number; settled: boolean; aban
 
 /// What the station transport's caller is given: its requests, and `arrived` for each connection another station
 /// opens to this one (what this one keeps to it is asked whether it is still there: a station started again dials anew).
-export type StationCall = PeerCall & { arrived(conn: Connection): void; close?(): void; rtts?(): Rtt[] };
+export type StationCall = PeerCall & { arrived(conn: Connection): void; close?(): void; rtts?(): Rtt[]; connected?(key: string): boolean };
 
 /// Whether `conn` was closed by its other end's process stopping (`STOPPING`), as its close says.
 const closedStopping = (conn: Connection): boolean => {
@@ -629,7 +629,13 @@ export function peerCall(
     }
     return out;
   };
-  return Object.assign(ask, { arrived, close: stopSweeping, rtts });
+  /// Whether a connection to `key` is kept and open now, whether or not its path has reported a round trip yet
+  /// (loopback, a sub-millisecond LAN, one just dialed).
+  const isOpen = (key: string): boolean => {
+    const conn = connections.get(key);
+    return conn !== undefined && !conn.isClosed();
+  };
+  return Object.assign(ask, { arrived, close: stopSweeping, rtts, connected: isOpen });
 }
 
 /// Another station's connection: each of its requests answered by the remote tasks, while it belongs.

@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { Refused } from "../src/jobs/remote.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, member, peerCall, roster, servePeer } from "../src/mesh/peer.ts";
-import { NoBytes, bytesOf, withBytes } from "../src/mesh/bus.ts";
+import { NoBytes, PeerBus, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { oneBytes, readBytes, stopBytes } from "../src/mesh/files.ts";
 import { memoryMesh } from "./memory-mesh.ts";
 import { Cloud, type Joined } from "../src/cloud/state.ts";
@@ -59,6 +59,37 @@ test("a peer's request is answered by the other station's remote tasks", async (
     sourceCloud.peersCurrent = false;
     assert.throws(() => member(sourceCloud, target.id(), null), /not current/);
   } finally {
+    await Promise.all([source.close(), target.close()]);
+  }
+});
+
+test("a station is said connected while a connection to it is open, before its path reports a round trip", async () => {
+  const mesh = memoryMesh();
+  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  const [source, target] = await Promise.all([bind(), bind()]);
+  const targetCloud = cloudOf(target.id(), [source.id()]);
+  const remote: any = { handle: async (_w: string, _p: string, request: any) => ({ ok: request.method }) };
+  void (async () => {
+    for (;;) {
+      const conn = await target.accept();
+      if (!conn) return;
+      void servePeer(conn, targetCloud, remote).catch(() => {});
+    }
+  })();
+  const port = target.sockets()[0]!.split(":").at(-1);
+  const call = peerCall(source, cloudOf(source.id(), [target.id()]), (id) => ({ id, ips: [`127.0.0.1:${port}`] }));
+  const bus = new PeerBus({ sleep: async () => {} });
+  try {
+    assert.equal(bus.connected(target.id()), false);
+    bus.attach(call);
+    assert.equal(bus.connected(target.id()), false);
+    assert.deepEqual(await call(target.id(), "ws", { method: "describe" }), { ok: "describe" });
+    // (an in-memory connection, as loopback or one just dialed, has no round trip yet: search's cooldown asks this)
+    assert.equal(bus.rtts().some((r) => r.key === target.id()), false);
+    assert.equal(bus.connected(target.id()), true);
+    assert.equal(bus.connected("ab".repeat(32)), false);
+  } finally {
+    call.close?.();
     await Promise.all([source.close(), target.close()]);
   }
 });

@@ -231,4 +231,19 @@ test("search fan-out cools down unreachable peers without skipping connected, re
   const afterExpiry = await search.run("session", { query: "needle", kinds: ["chat"] });
   assert.match(afterExpiry, /## cedar\n### chat/);
   assert.equal(asked.length, 11);
+
+  // 9) A refusal on an explicit single-station retry proves the peer reachable: the cooldown ends.
+  mode = "fail";
+  await search.run("session", { query: "needle", kinds: ["chat"] });
+  assert.equal(asked.length, 12);
+  await search.run("session", { query: "needle", kinds: ["chat"] });
+  assert.equal(asked.length, 12);
+  mode = "refuse";
+  const refused = await search.run("session", { query: "needle", kinds: ["chat"], station: "cedar" });
+  assert.match(refused, /## cedar\nNot searched: workspace locked/);
+  assert.equal(asked.length, 13);
+  mode = "ok";
+  const afterRefused = await search.run("session", { query: "needle", kinds: ["chat"] });
+  assert.match(afterRefused, /## cedar\n### chat/);
+  assert.equal(asked.length, 14);
 });

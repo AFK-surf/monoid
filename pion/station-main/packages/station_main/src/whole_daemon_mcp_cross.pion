@@ -802,6 +802,92 @@ fn csm_pump_session_file_chunks(
 
 /// Handle all Wave B2a cross-station deferred MCP intents (`cross_*`).
 /// Returns `true` if `intent.tool` was handled by this module.
+/// The fan-out's peers split by the unreachable cooldown (`now_mono` is the dispatcher's clock, the one cooldowns are
+/// stamped with): those asked now, and the slots of those skipped with what is said of them. A peer with an open
+/// connection is asked and leaves its cooldown.
+fn cross_search_split_peers(
+  mcp_pending : station_whole::McpPendingTable,
+  verified_peers : Array[(String, String)],
+  has_conn : (String) -> Bool,
+  now_mono : Int64,
+) -> (Array[(Int, String, String)], Array[(Int, String)]) {
+  let active_peers : Array[(Int, String, String)] = []
+  let skipped_slots : Array[(Int, String)] = []
+  for i in 0..<verified_peers.length() {
+    let (pid, pname) = verified_peers[i]
+    let slot_idx = i + 1
+    if has_conn(pid) {
+      mcp_pending.clear_search_unreachable(pid)
+      active_peers.push((slot_idx, pid, pname))
+    } else if mcp_pending.is_search_unreachable(pid, now_mono) {
+      skipped_slots.push((slot_idx, "## " + pname + "\nNot searched: unreachable recently; ask this station alone to retry"))
+    } else {
+      active_peers.push((slot_idx, pid, pname))
+    }
+  }
+  (active_peers, skipped_slots)
+}
+
+/// A fan-out peer's section from its answer. A transport failure with no open connection puts the peer in cooldown,
+/// stamped on `now_mono` (the clock `cross_search_split_peers` checks); an answer ends it; a refusal leaves it as is.
+fn cross_search_fanout_section(
+  mcp_pending : station_whole::McpPendingTable,
+  pid : String,
+  pname : String,
+  outcome : PeerAskOutcome,
+  has_conn : Bool,
+  now_mono : Int64,
+  fanout_secs : String,
+) -> String {
+  match outcome {
+    PeerAskOutcome::Ok(ans) => {
+      mcp_pending.clear_search_unreachable(pid)
+      let groups = match base_codec::json_get(ans, "groups") {
+        Some(base_codec::Json::Arr(xs)) => xs
+        _ => []
+      }
+      station_whole::cs_format_search_station_section(pname, groups, pid)
+    }
+    PeerAskOutcome::Refused(e) => "## " + pname + "\nNot searched: " + e
+    PeerAskOutcome::Transport(e) => {
+      if !has_conn {
+        mcp_pending.mark_search_unreachable(pid, now_mono + station_whole::CROSS_SEARCH_UNREACHABLE_COOLDOWN_MS)
+      }
+      let msg = if e.contains("timed out") {
+        "did not answer within " + fanout_secs + " s; ask this station alone"
+      } else {
+        e
+      }
+      "## " + pname + "\nNot searched: " + msg
+    }
+  }
+}
+
+/// A station searched alone: its section from its answer. An answer or a refusal both prove it reachable, so either
+/// ends its fan-out cooldown.
+fn cross_search_one_section(
+  mcp_pending : station_whole::McpPendingTable,
+  pid : String,
+  pname : String,
+  outcome : PeerAskOutcome,
+) -> String {
+  match outcome {
+    PeerAskOutcome::Ok(ans) => {
+      mcp_pending.clear_search_unreachable(pid)
+      let groups = match base_codec::json_get(ans, "groups") {
+        Some(base_codec::Json::Arr(xs)) => xs
+        _ => []
+      }
+      station_whole::cs_format_search_station_section(pname, groups, pid)
+    }
+    PeerAskOutcome::Refused(e) => {
+      mcp_pending.clear_search_unreachable(pid)
+      "## " + pname + "\nNot searched: " + e
+    }
+    PeerAskOutcome::Transport(e) => "## " + pname + "\nNot searched: " + e
+  }
+}
+
 pub fn dispatch_cross_station_deferred_mcp(
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
@@ -1737,18 +1823,7 @@ pub fn dispatch_cross_station_deferred_mcp(
           if !mcp_pending.is_active(intent.conn_id, req_gen) {
             return
           }
-          let sec = match outcome {
-            PeerAskOutcome::Ok(ans) => {
-              mcp_pending.clear_search_unreachable(intent.peer_id)
-              let groups = match base_codec::json_get(ans, "groups") {
-                Some(base_codec::Json::Arr(xs)) => xs
-                _ => []
-              }
-              station_whole::cs_format_search_station_section(pname, groups, intent.peer_id)
-            }
-            PeerAskOutcome::Refused(e) => "## " + pname + "\nNot searched: " + e
-            PeerAskOutcome::Transport(e) => "## " + pname + "\nNot searched: " + e
-          }
+          let sec = cross_search_one_section(mcp_pending, intent.peer_id, pname, outcome)
           let body = "Search for \"" + query + "\":\n\n" + sec
           complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(body))
         },
@@ -1777,20 +1852,12 @@ pub fn dispatch_cross_station_deferred_mcp(
       complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(body))
       return true
     }
-    let active_peers : Array[(Int, String, String)] = []
-    let skipped_slots : Array[(Int, String)] = []
-    for i in 0..<verified_peers.length() {
-      let (pid, pname) = verified_peers[i]
-      let slot_idx = i + 1
-      if ctx.has_peer_conn(pid) {
-        mcp_pending.clear_search_unreachable(pid)
-        active_peers.push((slot_idx, pid, pname))
-      } else if mcp_pending.is_search_unreachable(pid, now_mono) {
-        skipped_slots.push((slot_idx, "## " + pname + "\nNot searched: unreachable recently; ask this station alone to retry"))
-      } else {
-        active_peers.push((slot_idx, pid, pname))
-      }
-    }
+    let (active_peers, skipped_slots) = cross_search_split_peers(
+      mcp_pending,
+      verified_peers,
+      fn(pid : String) -> Bool { ctx.has_peer_conn(pid) },
+      now_mono,
+    )
     if active_peers.length() == 0 {
       let parts : Array[String] = [local_section]
       for i in 0..<skipped_slots.length() {
@@ -1818,31 +1885,7 @@ pub fn dispatch_cross_station_deferred_mcp(
           if !mcp_pending.is_active(intent.conn_id, req_gen) {
             return
           }
-          let sec = match outcome {
-            PeerAskOutcome::Ok(ans) => {
-              mcp_pending.clear_search_unreachable(pid)
-              let groups = match base_codec::json_get(ans, "groups") {
-                Some(base_codec::Json::Arr(xs)) => xs
-                _ => []
-              }
-              station_whole::cs_format_search_station_section(pname, groups, pid)
-            }
-            PeerAskOutcome::Refused(e) => "## " + pname + "\nNot searched: " + e
-            PeerAskOutcome::Transport(e) => {
-              if !ctx.has_peer_conn(pid) {
-                mcp_pending.mark_search_unreachable(
-                  pid,
-                  host_shim::now_ms() + station_whole::CROSS_SEARCH_UNREACHABLE_COOLDOWN_MS,
-                )
-              }
-              let msg = if e.contains("timed out") {
-                "did not answer within " + fanout_secs + " s; ask this station alone"
-              } else {
-                e
-              }
-              "## " + pname + "\nNot searched: " + msg
-            }
-          }
+          let sec = cross_search_fanout_section(mcp_pending, pid, pname, outcome, ctx.has_peer_conn(pid), now_mono, fanout_secs)
           match collector.finish_slot(slot_idx, sec) {
             Some(parts) => {
               let body = "Search for \"" + query + "\":\n\n" + parts.join("\n\n")

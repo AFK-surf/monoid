@@ -176,7 +176,9 @@ export function searchTools(deps: SearchDeps): Tool[] {
               unreachableUntil.delete(s.id);
               return said(name, Array.isArray(answer?.groups) ? answer.groups : [], s.id);
             } catch (error) {
-              if (isFanout && cooldownMs > 0 && !(error instanceof Refused) && !isConnected(s.id)) {
+              // A refusal is the peer answering: it is reachable, whatever cooldown it had ends.
+              if (error instanceof Refused) unreachableUntil.delete(s.id);
+              else if (isFanout && cooldownMs > 0 && !isConnected(s.id)) {
                 unreachableUntil.set(s.id, now() + cooldownMs);
               }
               return `## ${name}\nNot searched: ${(error as Error).message}`;
