@@ -774,22 +774,23 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
   expect(station_common::str_has_prefix(istanbul, "_"), "İstanbul lowercased & hashed: " + istanbul)
 }
 
-test "review P1: migrations 121-201 verbatim and session_instructions full template" {
+test "review P1: migrations 121-202 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 81, "all 81 notes 121..201 present")
+  expect(notes.length() == 82, "all 82 notes 121..202 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
   expect(notes[72].0 == 193 && notes[72].1 == "station_tool called with no name lists every tool it reaches (with what each does): call it so first when its description names no tools.", "note 193 verbatim")
   expect(notes[73].0 == 194 && notes[73].1 == "chat_post takes reply_to in a Feishu conversation: the ts of a message there to post under, in its thread, so a group is not interrupted; left out, the post goes where the conversation is. Choose where each post belongs.", "note 194 verbatim")
   expect(notes[74].0 == 195 && notes[74].1 == "When choosing a specific model with chat_create, pass both its full model ID and its runtime, because passing only model uses the opening chat's runtime.", "note 195 verbatim")
-  expect(notes[notes.length() - 6].0 == 196 && station_common::str_contains(notes[notes.length() - 6].1, "stillfail -C <repos_dir>/<repo> worktree add --detach"), "note 196 present")
-  expect(notes[notes.length() - 5].0 == 197 && station_common::str_contains(notes[notes.length() - 5].1, "Unfetched files"), "note 197 present")
-  expect(notes[notes.length() - 4].0 == 198 && station_common::str_contains(notes[notes.length() - 4].1, "station_rescue"), "note 198 present")
-  expect(notes[notes.length() - 3].0 == 199 && station_common::str_contains(notes[notes.length() - 3].1, "password_use"), "note 199 present")
-  expect(notes[notes.length() - 2].0 == 200 && station_common::str_contains(notes[notes.length() - 2].1, "proactive Feishu direct message"), "note 200 present")
-  expect(notes[notes.length() - 1].0 == 201 && station_common::str_contains(notes[notes.length() - 1].1, "git_identity"), "note 201 present")
-  expect(latest_told(true) == 201, "latest_told(true) == 201")
+  expect(notes[notes.length() - 7].0 == 196 && station_common::str_contains(notes[notes.length() - 7].1, "stillfail -C <repos_dir>/<repo> worktree add --detach"), "note 196 present")
+  expect(notes[notes.length() - 6].0 == 197 && station_common::str_contains(notes[notes.length() - 6].1, "Unfetched files"), "note 197 present")
+  expect(notes[notes.length() - 5].0 == 198 && station_common::str_contains(notes[notes.length() - 5].1, "station_rescue"), "note 198 present")
+  expect(notes[notes.length() - 4].0 == 199 && station_common::str_contains(notes[notes.length() - 4].1, "password_use"), "note 199 present")
+  expect(notes[notes.length() - 3].0 == 200 && station_common::str_contains(notes[notes.length() - 3].1, "proactive Feishu direct message"), "note 200 present")
+  expect(notes[notes.length() - 2].0 == 201 && station_common::str_contains(notes[notes.length() - 2].1, "git_identity"), "note 201 present")
+  expect(notes[notes.length() - 1].0 == 202 && station_common::str_contains(notes[notes.length() - 1].1, "small-task slot for at most 10 minutes"), "note 202 present")
+  expect(latest_told(true) == 202, "latest_told(true) == 202")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
@@ -2960,6 +2961,7 @@ pub fn migration_notes() -> Array[(Int, String)] {
     (199, "New tools password_use, password_run, and password_cancel: ask to use a credential from the person's external password manager (such as Bitwarden) by name or URI; the approving device matches the item, seals the value to a one-time box, and signs a grant for password_run without storing listings or copies on the station."),
     (200, "chat_post now also accepts a Feishu user's open_id (to=\"ou_…\") or email (to=\"alice@example.com\") to send them a proactive Feishu direct message even if they have never messaged the bot: with directThreads on it joins your session, and with directThreads off it records a cross-session note without taking over their flat DM (replies come via session_send)."),
     (201, "Per-member Git commit identity on shared stations: new tool git_identity inspects, sets, or clears a member's Git user.name and user.email (injected per session via GIT_CONFIG_*). Keep a dedicated bot/machine GitHub account signed in once on the station instead of personal tokens."),
+    (202, "A small station_task (small: true) holds the target's small-task slot for at most 10 minutes: one still running after that goes on, and the next small task starts beside it. Keep small for brief offscreen work; never for builds, test suites or waiting on CI."),
   ]
 }
 

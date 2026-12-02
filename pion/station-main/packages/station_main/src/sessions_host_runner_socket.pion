@@ -204,6 +204,10 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     )
     match resolve_acp_mcp_servers(handshake_params_json, mcp_url_str, mcp_token_str) {
       Ok(mcp_arr) => {
+        if active_rsid.length() > 0 && (runtime_kind is station_drivers::RuntimeKind::Agy) && profile_home.length() > 0 {
+          // (a conversation moved here from another data directory: its kept workspace said as its cwd here, FB-109)
+          let _ = agy_rebase(profile_home, active_rsid, cwd_for_handshake, self.sep)
+        }
         if active_rsid.length() > 0 {
           if !b.agents.post_acp_session(proc_n_ref[0], [("id", base_codec::json_str(active_rsid))]) {
             fail_handshake("agents.post_acp_session failed before session/load", true)

@@ -570,30 +570,51 @@ function notice(title: string, link: string | null, state: Settled, words: strin
   return `The chat you opened, ${chat}, ${ended}. Read it with chat_read; write to its agent with session_send to its link.`;
 }
 
+/// How many stations a notice follows its opener through (`movedTo`), each handed it on since.
+export const MOVED_HOPS = 4;
+
 /// A turn of session `key` ended: its opener, if an agent opened its chat, is told how (on this station or its own).
+/// An opener handed to another station since is told there: this one's own handed away, by where it went (`handedTo`);
+/// another station's, by where that one says it went (`movedTo`, FB-109); its row then names that station ('' this one).
 export function settled(hub: Hub, key: string, state: Settled, words: string | null) {
   const opener = hub.store.openerOf(key);
   if (opener === null) return;
   // (opened for its person: its opener is told nothing of it)
   if (opener.led === false) return;
   const [title, link] = sender(hub, key);
-  if (opener.parentStation === "") {
+  const here = () => {
     hub.store.setOpenedState("", key, state);
     try {
       hub.notify(opener.parent, notice(title, link, state, words, opener.led));
     } catch (error) {
       log.warn("hub", "the opener of a chat was not told", { session: key, opener: opener.parent, error: (error as Error).message });
     }
-    return;
+  };
+  let station = opener.parentStation;
+  if (station === "") {
+    const handed = hub.store.handedTo(opener.parent);
+    if (handed === null || hub.store.liveOf([opener.parent]).length > 0) return here();
+    station = handed.station;
+    hub.store.setOpenerStation(key, station);
   }
   const call = peersOf(hub, key);
   const tell = async () => {
     if (!call) throw new Error("other stations cannot be reached from this one yet");
-    await call(opener.parentStation, { method: NOTICE, session: key, to: opener.parent, state, words, title });
+    for (let hop = 0; hop < MOVED_HOPS; hop++) {
+      const answer = await call(station, { method: NOTICE, session: key, to: opener.parent, state, words, title });
+      const moved = typeof answer?.movedTo === "string" && answer.movedTo !== "" ? (answer.movedTo as string) : null;
+      if (moved === null) return;
+      const self = moved === hub.station();
+      hub.store.setOpenerStation(key, self ? "" : moved);
+      log.info("hub", "the opener of a chat was handed to another station: told there", { session: key, opener: opener.parent, from: station, to: moved });
+      if (self) return here();
+      station = moved;
+    }
+    throw new Error(`its opener was handed on more than ${MOVED_HOPS} times`);
   };
   // Not sent again: said in the chat instead, where its people (and the opener, reading it) see it.
   tell().catch(async (error) => {
-    log.warn("hub", "the opener of a chat on another station was not told", { session: key, station: opener.parentStation, error: (error as Error).message });
+    log.warn("hub", "the opener of a chat on another station was not told", { session: key, station, error: (error as Error).message });
     const latest = hub.store.latestThread(key);
     if (!latest) return;
     const text = tr(stationLang(), "station.session.openerNotTold", { error: (error as Error).message });
@@ -609,6 +630,11 @@ export function settled(hub: Hub, key: string, state: Settled, words: string | n
 export function noticeForPeer(hub: Hub, peer: string, request: Json, ws: string | null = null): Json {
   const child = typeof request?.session === "string" ? request.session : "";
   const parent = typeof request?.to === "string" ? request.to : "";
+  // (its opener handed to another station since: where it went, for that station to tell it there, FB-109)
+  const handed = hub.store.handedTo(parent);
+  if (handed !== null && hub.store.liveOf([parent]).length === 0 && (ws === null || (handed.ws ?? hub.workspaces()[0] ?? null) === ws)) {
+    return { told: false, movedTo: handed.station };
+  }
   if (ws !== null && !hub.inWorkspace(parent, ws)) throw new Error(`${parent} opened no chat ${child} on that station`);
   const state = request?.state;
   if (!["all_done", "need_human", "failed", "stopped"].includes(state)) throw new Error("state must be all_done, need_human, failed or stopped");

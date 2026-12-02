@@ -165,7 +165,9 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
           if !self.can_read_station(st_target) {
             return Some(Some(protocol::CoreEvent::Err(id, self.gate_err())))
           }
-          if req.method == "GET" {
+          // (a read; and a file of the memory written against the version read, `memory.put`: never queued and
+          // answered at once, as a refusal for a change made meanwhile (409) must reach the page that asked)
+          if req.method == "GET" || call_name == "memory.put" {
             return Some(self.call_station_read(id, call_name, req, st_target))
           }
         }

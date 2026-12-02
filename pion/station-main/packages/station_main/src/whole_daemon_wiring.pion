@@ -873,6 +873,12 @@ pub fn wire_whole_core_runtime_hooks(
   })
 
   core.api.hooks.machine_logins = Some(machine_login_overviews(ctx, core.updates))
+  core.api.hooks.full_workspaces = Some(fn() -> Array[String] {
+    let ms = ctx.cloud.full_memberships((host_shim::wall_ms() / 1000L).to_double())
+    let out : Array[String] = []
+    for i in 0..<ms.length() { out.push(ms[i].workspace) }
+    out
+  })
   let share_auto_peers : Map[String, Bool] = Map::new()
   // Wave 17D-2 R6 + Wave 17E-4C: Live `accounts.profiles.createMachine` & `accounts.profiles.login*` executor.
   core.api.hooks.on_profile_live_op = Some(fn(

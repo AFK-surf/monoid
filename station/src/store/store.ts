@@ -2408,6 +2408,11 @@ export class Store {
     return r ? toOpened(r) : null;
   }
 
+  /// Says the station the opener of session `child` of this station is on ('' this one): it was handed there since.
+  setOpenerStation(child: string, parentStation: string): void {
+    this.#run("UPDATE opened_chats SET parent_station = ? WHERE child_station = '' AND child = ?", parentStation, child);
+  }
+
   /// An `opened_chats` row by `(childStation, child)`, if present.
   openedRecord(childStation: string, child: string): Opened | null {
     const r = this.#one("SELECT * FROM opened_chats WHERE child_station = ? AND child = ?", childStation, child);

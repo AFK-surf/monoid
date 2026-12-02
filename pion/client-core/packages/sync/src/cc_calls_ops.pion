@@ -262,9 +262,13 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
     self.reply_later(ev)
     fk(effect::Exit::Succeeded(()))
   }
-  let headers = [("accept", "application/json")]
+  // (a write asked at once rather than queued, `memory.put`: its body as JSON)
+  let (headers, body) = match req.body {
+    Some(b) => ([("accept", "application/json"), ("content-type", "application/json")], base_codec::json_stringify(b).to_bytes())
+    None => ([("accept", "application/json")], Bytes::new(0))
+  }
   let _ = self.rt.fork_quiet_named("station-read:" + st + ":" + call_name, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (tr.request_k)(req.method, req.path, headers, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+    (tr.request_k)(req.method, req.path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       match (ex, req.fallback) {
         (effect::Exit::Succeeded(reply), Some(fb)) => if reply.status == 404 && still_readable() {
           (tr.request_k)(fb.method, fb.path, headers, Bytes::new(0), fn(ex2 : effect::Exit[HttpReply]) -> Unit {

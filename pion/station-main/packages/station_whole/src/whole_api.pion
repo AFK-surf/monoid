@@ -424,7 +424,8 @@ pub fn build_overview_with_counts(
     let pe = raw_profiles[pi]
     let pserves = live_profile_allowed_in_ws(pe, viewer.workspace, home_opt)
     if is_profile_borrowed(pe) && !pserves { continue }
-    let raw_wh = if is_profile_borrowed(pe) { [] } else { station_common::json_str_list(pe, "withheld") }
+    let penabled = station_common::json_bool_field(pe, "enabled") != Some(false)
+    let raw_wh = if is_profile_borrowed(pe) || !penabled { [] } else { station_common::json_str_list(pe, "withheld") }
     let pwithheld : Array[String] = if manages { raw_wh } else if raw_wh.contains(viewer.workspace) { [viewer.workspace] } else { [] }
     let pid = station_common::json_str_field(pe, "id").unwrap_or("")
     if pid.length() == 0 {
@@ -450,7 +451,6 @@ pub fn build_overview_with_counts(
     }
     let pmodel = station_common::json_str_field(pe, "model")
     let phome = match station_common::json_str_field(pe, "home") { Some(h) if h.length() > 0 => h, _ => "homes/" + pid }
-    let penabled = station_common::json_bool_field(pe, "enabled") != Some(false)
     let pmachine = station_common::json_bool_field(pe, "machine") == Some(true)
     // Reuse `station_drivers::profile_runtimes` + filter by `disabled_runtimes` (Node `sessions/config.ts:135-136`).
     let all_runtimes : Array[String] = []

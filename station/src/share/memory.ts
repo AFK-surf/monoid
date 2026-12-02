@@ -18,9 +18,9 @@
 //   was given goes on to the others as anything changed here does.
 // - Each workspace's own: a station in two keeps each one's apart (sessions/agent-home.ts `workspaceAgentHome`), and
 //   gives one only to the stations of its workspace (the transport says which a request is of).
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, readdir, readFile, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import { chmod, constants, copyFile, lstat, mkdir, open, readdir, readFile, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import type { Clock } from "effect";
 import type { Cloud } from "../cloud/state.ts";
@@ -28,9 +28,10 @@ import { Fibers } from "../ops/fibers.ts";
 import { PrivateFile, renameRetrying, writePrivateSoon } from "../ops/files.ts";
 import { FollowedTree, type Watch } from "../ops/follow.ts";
 import { log } from "../ops/log.ts";
+import { Refused } from "../api/request.ts";
 import { PROJECTS_INFO_FILE, PROJECTS_INFO_MAX_BYTES, withProjectsFileLock } from "../projects/info.ts";
 import { portableName } from "../ops/paths.ts";
-import { BUILTIN_SKILLS, FEEDBACK_SKILL, RETIRED_SKILLS, workspaceAgentHome } from "../sessions/agent-home.ts";
+import { BUILTIN_SKILLS, FEEDBACK_SKILL, RETIRED_SKILLS, workspaceAgentHome, workspaceAgentHomePath } from "../sessions/agent-home.ts";
 import { MemoryProgram } from "./memory-mb.ts";
 
 type Json = any;
@@ -71,6 +72,8 @@ const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const HEX64 = /^[0-9a-f]{64}$/;
 const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
 const BUILTIN = new Set([...BUILTIN_SKILLS, FEEDBACK_SKILL, ...RETIRED_SKILLS]);
+const BUILTIN_LOWER = new Set([...BUILTIN].map((n) => n.toLowerCase()));
+const SKIPPED_LOWER = new Set([...SKIPPED].map((n) => n.toLowerCase()));
 /// A file only its owner may read (a key, a host's address kept beside a skill): this machine's alone, never shared.
 const own = (m: number) => (m & 0o077) === 0;
 
@@ -82,6 +85,52 @@ export function memoryPath(path: unknown): path is string {
   const parts = path.split("/");
   if (parts.length < 3 || parts[0] !== "skills" || BUILTIN.has(parts[1]!)) return false;
   return parts.slice(1).every((p) => portableName(p) && !SKIPPED.has(p));
+}
+
+/// Whether a person may write `path` from a page (`MemorySync.edit`): `MEMORY.md`, or a Markdown file directly in a
+/// team skill's directory (`SKILL.md` or a reference beside it), not a copy kept beside another (`SKILL.conflict-…`).
+/// Names are told apart as a file system that ignores case would (macOS's, Windows'): `skills/Stillfail-Browser` is the
+/// built-in skill there, `SKILL.CONFLICT-x.md` a copy kept beside.
+export function editablePath(path: unknown): path is string {
+  if (path === "MEMORY.md") return true;
+  if (typeof path !== "string" || !memoryPath(path)) return false;
+  const parts = path.split("/");
+  if (parts.length !== 3) return false;
+  const [skill, file] = [parts[1]!.toLowerCase(), parts[2]!.toLowerCase()];
+  if (BUILTIN_LOWER.has(skill) || SKIPPED_LOWER.has(skill) || SKIPPED_LOWER.has(file)) return false;
+  return parts[2]!.endsWith(".md") && !file.startsWith("skill.conflict-");
+}
+
+/// Whether the file at `full` (`there`: it was when looked at) is the version of hash `base`: read without following a
+/// link and no further than a file of the memory goes (a larger one is no version a person read), nothing for one not
+/// there. A UTF-8 byte order mark at its head is what a read for a page drops, so the version without it counts too;
+/// `memory` (MEMORY.md): one of nothing yet is the version of nothing.
+async function sameAs(full: string, there: boolean, base: string, memory: boolean): Promise<boolean> {
+  let had = Buffer.alloc(0);
+  if (there) {
+    const f = await open(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch((e: NodeJS.ErrnoException) => {
+      if (e.code === "ENOENT") return null;
+      // (made a link since it was looked at)
+      if (e.code === "ELOOP") throw new Refused(403, "not a plain file");
+      throw e;
+    });
+    if (f !== null) {
+      try {
+        const room = Buffer.alloc(FILE_MOST + 4);
+        const { bytesRead } = await f.read(room, 0, room.length, 0);
+        if (bytesRead > FILE_MOST + 3) return false;
+        had = room.subarray(0, bytesRead);
+      } finally {
+        await f.close();
+      }
+    }
+  }
+  if (sha(had) === base) return true;
+  const bom = had.length >= 3 && had[0] === 0xef && had[1] === 0xbb && had[2] === 0xbf;
+  if (bom && sha(had.subarray(3)) === base) return true;
+  // (a MEMORY.md of nothing yet, as a station writes one where there was none (agent-home.ts): what a page read as
+  // nothing)
+  return memory && base === sha(Buffer.alloc(0)) && EMPTY.has((bom ? had.subarray(3) : had).toString("utf8").trim());
 }
 
 /// A record as a peer tells it; null when it is none.
@@ -359,50 +408,58 @@ export class MemorySync {
     const at = this.#at(dir);
     if (kept.dir === at) return false;
     const was = kept.dir;
-    kept.dir = at;
     // (records from before `dir` was kept were made here)
     if (was === undefined && !(fresh && (await this.#claimed(ws, at)))) {
+      kept.dir = at;
       if (!fresh) this.#save(ws);
       return false;
     }
-    const { files, held } = await this.#read(dir, kept.files);
     const aside = join(this.#root(), "aside", `${ws}-${this.#time.now()}`);
     let moved = 0;
-    for (const [path, f] of files) {
-      if (f.empty === true || kept.files[path]?.hash === f.hash) continue;
-      const full = join(dir, ...path.split("/"));
-      // (a MEMORY.md of nothing yet, sessions/agent-home.ts's: written over)
-      if (path === "MEMORY.md" && EMPTY.has(((await readFile(full).catch(() => null))?.toString("utf8") ?? "\0").trim())) continue;
-      await mkdir(dirname(join(aside, path)), { recursive: true });
-      await renameRetrying(full, join(aside, ...path.split("/")));
-      moved++;
-      for (let d = dirname(full); path.startsWith("skills/") && d.length > join(dir, "skills").length; d = dirname(d)) {
-        if (!(await rmdir(d).then(() => true, () => false))) break;
-      }
-    }
     let lost = 0;
-    for (const [path, rec] of Object.entries(kept.files)) {
-      if (rec.hash === "" || files.get(path)?.hash === rec.hash) continue;
-      const old = was === undefined ? null : await readFile(join(this.#deps.agentHome(), ...was.split("/"), ...path.split("/"))).catch(() => null);
-      const content = (await this.#content(rec.hash)) ?? (old !== null && sha(old) === rec.hash ? old : null);
-      if (content === null || held.has(path) || [...held].some((h) => h.endsWith("/") && path.startsWith(h))) {
-        delete kept.files[path];
-        lost++;
-        continue;
+    // (cut short, what is kept here let go of: read again at the next look as it was before it, the move done again)
+    try {
+      const { files, held } = await this.#read(dir, kept.files);
+      for (const [path, f] of files) {
+        if (f.empty === true || kept.files[path]?.hash === f.hash) continue;
+        const full = join(dir, ...path.split("/"));
+        // (a MEMORY.md of nothing yet, sessions/agent-home.ts's: written over)
+        if (path === "MEMORY.md" && EMPTY.has(((await readFile(full).catch(() => null))?.toString("utf8") ?? "\0").trim())) continue;
+        await mkdir(dirname(join(aside, path)), { recursive: true });
+        await renameRetrying(full, join(aside, ...path.split("/")));
+        moved++;
+        for (let d = dirname(full); path.startsWith("skills/") && d.length > join(dir, "skills").length; d = dirname(d)) {
+          if (!(await rmdir(d).then(() => true, () => false))) break;
+        }
       }
-      const full = join(dir, ...path.split("/"));
-      await mkdir(dirname(full), { recursive: true });
-      const tmp = `${full}.${process.pid}.memory-tmp`;
-      try {
-        await writeFile(tmp, content, { mode: rec.mode });
-        await chmod(tmp, rec.mode);
-        await renameRetrying(tmp, full);
-      } catch (error) {
-        await rm(tmp, { force: true }).catch(() => {});
-        throw error;
+      for (const [path, rec] of Object.entries(kept.files)) {
+        if (rec.hash === "" || files.get(path)?.hash === rec.hash) continue;
+        const old = was === undefined ? null : await readFile(join(this.#deps.agentHome(), ...was.split("/"), ...path.split("/"))).catch(() => null);
+        const content = (await this.#content(rec.hash)) ?? (old !== null && sha(old) === rec.hash ? old : null);
+        if (content === null || held.has(path) || [...held].some((h) => h.endsWith("/") && path.startsWith(h))) {
+          delete kept.files[path];
+          lost++;
+          continue;
+        }
+        const full = join(dir, ...path.split("/"));
+        await mkdir(dirname(full), { recursive: true });
+        const tmp = `${full}.${process.pid}.memory-tmp`;
+        try {
+          await writeFile(tmp, content, { mode: rec.mode });
+          await chmod(tmp, rec.mode);
+          await renameRetrying(tmp, full);
+        } catch (error) {
+          await rm(tmp, { force: true }).catch(() => {});
+          throw error;
+        }
+        await this.#keepBlob(rec.hash, content);
       }
-      await this.#keepBlob(rec.hash, content);
+    } catch (error) {
+      this.#kept.delete(ws);
+      throw error;
     }
+    // (where it is now only once all of it is there: one cut short is brought again at the next look)
+    kept.dir = at;
     this.#mendedClean.delete(ws);
     this.#save(ws);
     log.info("memory", "the memory's files brought to where the workspace's now are", { workspace: ws, from: was ?? null, to: at, aside: moved === 0 ? null : aside, forgotten: lost });
@@ -720,6 +777,77 @@ export class MemorySync {
       }
     };
     await walk("");
+  }
+
+  // ── a person's edit ──
+
+  /// What a person wrote of workspace `ws`'s memory from a page (PUT /memory; null `ws`: the home workspace's):
+  /// `MEMORY.md` or a Markdown file of a team skill this station keeps as its own (not a link: a borrowed skill is
+  /// edited where it is shared from). `baseHash`: the SHA-256 of the version the person edited (that of nothing for a
+  /// file not there yet), refused with 409 where the file changed since; none writes over whatever is there. Looked at
+  /// at once, so the other stations are brought level without waiting for the watch.
+  async edit(workspace: string | null, path: unknown, text: unknown, baseHash: unknown): Promise<{ hash: string; size: number }> {
+    if (this.#stopped) throw new Refused(503, "station stopping");
+    const ws = workspace ?? this.#deps.cloud.home();
+    if (ws === null) throw new Refused(503, "station not enrolled");
+    if (!editablePath(path)) throw new Refused(400, "not a file of the memory a person edits");
+    if (typeof text !== "string") throw new Refused(400, "text must be a string");
+    const bytes = Buffer.from(text, "utf8");
+    if (bytes.length > FILE_MOST) throw new Refused(413, `a file of the memory is at most ${FILE_MOST} bytes`);
+    if (baseHash !== undefined && baseHash !== null && (typeof baseHash !== "string" || (baseHash !== "" && !HEX64.test(baseHash)))) throw new Refused(400, "baseHash must be a SHA-256");
+    const base = typeof baseHash === "string" ? (baseHash === "" ? sha(Buffer.alloc(0)) : baseHash) : null;
+    return this.#lane(ws, async () => {
+      // No link on the way: not to the agents' home nor a joined workspace's (looked at before anything there is made
+      // or read), not to a skill (a borrowed one, one a deployment linked, one leading out of the home).
+      const agentHome = this.#deps.agentHome();
+      const homePath = workspaceAgentHomePath(agentHome, ws, this.#deps.cloud.home());
+      const outer = homePath === agentHome ? [agentHome] : [agentHome, join(agentHome, "workspaces"), homePath];
+      for (const d of outer) {
+        const st = await lstat(d).catch(() => null);
+        if (st !== null && (st.isSymbolicLink() || !st.isDirectory())) throw new Refused(403, "the memory's directory is a link");
+      }
+      // The workspace's files where they now are first (#placed: a home workspace changed since the last look), so
+      // what is written is not taken for another workspace's and moved aside after.
+      await this.#lookFresh(ws, this.#lookTicket);
+      const home = await this.#home(ws);
+      const parts = path.split("/");
+      const dirs = parts.length === 1 ? [home] : [home, join(home, "skills"), join(home, "skills", parts[1]!)];
+      for (const [i, d] of dirs.entries()) {
+        const st = await lstat(d).catch(() => null);
+        if (st === null) {
+          if (parts.length === 1) break;
+          throw new Refused(404, i === dirs.length - 1 ? "no such skill" : "no skills here");
+        }
+        if (st.isSymbolicLink() || !st.isDirectory()) throw new Refused(403, "a linked skill is edited where it is kept");
+      }
+      const full = join(home, ...parts);
+      const now = await lstat(full).catch(() => null);
+      if (now !== null && (now.isSymbolicLink() || !now.isFile())) throw new Refused(403, "not a plain file");
+      // (a file only its owner reads stays this machine's: never widened to be shared)
+      if (now !== null && own(now.mode)) throw new Refused(403, "a private file of this station's");
+      if (base !== null && !(await sameAs(full, now !== null, base, path === "MEMORY.md"))) throw new Refused(409, "the file changed since it was read");
+      await mkdir(dirname(full), { recursive: true });
+      // (beside it under a short name of its own, made anew: never a name past the system's, never one already there)
+      const tmp = join(dirname(full), `.sf-mem-${process.pid}-${randomBytes(6).toString("hex")}.tmp`);
+      try {
+        const fh = await open(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0), 0o644);
+        try {
+          await fh.writeFile(bytes);
+          await fh.chmod(0o644);
+        } finally {
+          await fh.close();
+        }
+        await renameRetrying(tmp, full);
+      } catch (error) {
+        await rm(tmp, { force: true }).catch(() => {});
+        throw error;
+      }
+      await this.#lookFresh(ws, this.#lookTicket);
+      // (its record written before the answer: the next GET /memory says who changed it)
+      await this.#files.get(ws)?.written();
+      queueMicrotask(() => this.#lookAll());
+      return { hash: sha(bytes), size: bytes.length };
+    });
   }
 
   // ── between the stations ──

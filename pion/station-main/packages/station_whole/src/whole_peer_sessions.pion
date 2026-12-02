@@ -1335,6 +1335,24 @@ fn handle_session_notice(
   let parent = station_common::json_str_field(req, "to").unwrap_or("")
   let state = station_common::json_str_field(req, "state").unwrap_or("")
   let home_ws = core.config.home_workspace
+  // Its opener handed to another station since: where it went, for that station to tell it there (1:1 with Node
+  // `opened.ts` `noticeForPeer`, FB-109).
+  match st.db.first(
+    "SELECT h.station, h.ws FROM handed_over h WHERE h.session = ?1 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.key = h.session" +
+    " AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%'))) LIMIT 1",
+    [base_codec::json_str(parent)],
+  ) {
+    Ok(Some(h)) => {
+      let hws = match sql_row_nonempty_str(h, "ws") { Some(w) => w, None => home_ws }
+      if hws == ws {
+        return PeerSessionRpcOutcome::Ok(
+          base_codec::json_obj([("told", base_codec::json_bool(false)), ("movedTo", base_codec::json_str(sql_row_str(h, "station")))]),
+          None,
+        )
+      }
+    }
+    _ => ()
+  }
   match session_effective_ws(st, parent, home_ws) {
     Ok(Some(pws)) => {
       if pws != ws {

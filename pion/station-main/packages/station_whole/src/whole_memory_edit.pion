@@ -1,0 +1,206 @@
+// A person's edit of a workspace's memory from a page (`PUT /memory`): 1:1 with `station/src/share/memory.ts`
+// `editablePath` and `MemorySync.edit`. The caller looks at the workspace's files at once afterwards
+// (`station_main` `WholeMemorySyncManager::on_local_memory_written`), so the other stations are brought level without
+// waiting for the watch to settle.
+
+import "base_codec"
+import "crypto"
+import "nodepath"
+import "station_api"
+import "station_common"
+import "station_jobs"
+import "station_replica"
+import "station_sessions"
+
+/// Whether a person may write `path` from a page: `MEMORY.md`, or a Markdown file directly in a team skill's
+/// directory (`SKILL.md` or a reference beside it), not a copy kept beside another (`SKILL.conflict-…`). Names are told
+/// apart as a file system that ignores case would (macOS's, Windows'): `skills/Stillfail-Browser` is the built-in skill
+/// there, `SKILL.CONFLICT-x.md` a copy kept beside.
+pub fn mem_editable_path(path : String) -> Bool {
+  if path == "MEMORY.md" {
+    return true
+  }
+  if path == MEMORY_PROJECTS_PATH || !is_valid_memory_path(path) {
+    return false
+  }
+  let parts = path.split("/")
+  if parts.length() != 3 {
+    return false
+  }
+  let skill = station_common::ascii_lower(parts[1])
+  let file = station_common::ascii_lower(parts[2])
+  if is_builtin_memory_skill(skill) || mem_is_skipped_any_case(skill) || mem_is_skipped_any_case(file) {
+    return false
+  }
+  parts[2].ends_with(".md") && !file.starts_with("skill.conflict-")
+}
+
+fn mem_is_skipped_any_case(name : String) -> Bool {
+  name == "__pycache__" || name == "node_modules" || name == ".venv" || name == ".git" || name == ".ds_store"
+}
+
+/// Whether `bytes` are the version of hash `want`: a UTF-8 byte order mark at their head is what a read for a page drops
+/// (`readops_core::read_text`), so the version without it counts too; `memory` (MEMORY.md): one of nothing yet is the
+/// version of nothing.
+fn mem_edit_same(bytes : Bytes, want : String, memory : Bool) -> Bool {
+  if crypto::sha256_hex(bytes) == want {
+    return true
+  }
+  let n = bytes.length()
+  let bom = n >= 3 && bytes[0].to_int() == 0xEF && bytes[1].to_int() == 0xBB && bytes[2].to_int() == 0xBF
+  let body = if bom { station_common::bytes_slice(bytes, 3, n) } else { bytes }
+  if bom && crypto::sha256_hex(body) == want {
+    return true
+  }
+  // (a MEMORY.md of nothing yet, as a station writes one where there was none: what a page read as nothing)
+  memory && want == crypto::sha256_hex("".to_bytes()) && mem_is_empty_memory_bytes(body)
+}
+
+fn mem_edit_refused(status : Int, msg : String) -> Result[base_codec::Json, station_api::ApiError] {
+  Err(station_api::ApiError::new(status, msg))
+}
+
+/// No link on the way to workspace `ws`'s memory: not to the agents' home nor a joined workspace's (looked at before it
+/// is made). Checked before a workspace's files are looked at for an edit (`mem_edit_with`, `station_main`
+/// `WholeMemorySyncManager::edit_with`), so a link there is refused with 403 before anything is read through it.
+pub fn mem_check_outer_dirs(cfg : MemFsConfig, ops : MemFsOps, ws : String) -> Result[Unit, station_api::ApiError] {
+  let ws_home = match station_sessions::workspace_agent_home_path(cfg.agent_home, Some(ws), Some(cfg.home_workspace)) {
+    Ok(h) => h
+    Err(e) => return Err(station_api::ApiError::new(400, e))
+  }
+  let outer = if ws_home == cfg.agent_home {
+    [cfg.agent_home]
+  } else {
+    [cfg.agent_home, nodepath::join(cfg.sep, [cfg.agent_home, "workspaces"]), ws_home]
+  }
+  for i in 0..<outer.length() {
+    match (ops.lstat_err)(outer[i]) {
+      Ok(raw) => {
+        let (kind, _, _, _) = ps_parse_stat_pipe(raw)
+        if kind != "dir" {
+          return Err(station_api::ApiError::new(403, "the memory's directory is a link"))
+        }
+      }
+      Err(-2) => ()
+      Err(_) => return Err(station_api::ApiError::new(500, "the memory's directory could not be read"))
+    }
+  }
+  Ok(())
+}
+
+/// `body` (`{path, text, baseHash?}`) written into workspace `ws`'s memory. `baseHash`: the SHA-256 of the version the
+/// person edited (`""` or that of nothing for a file not there yet), refused with 409 where the file changed since;
+/// absent or null writes over whatever is there. A link on the way (a borrowed skill) or a file only its owner reads
+/// is refused with 403; a skill not there with 404; text past `MEMORY_FILE_MOST` UTF-8 bytes with 413.
+pub fn mem_edit_with(
+  cfg : MemFsConfig,
+  ops : MemFsOps,
+  ws : String,
+  body : base_codec::Json,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  let path = match station_common::json_str_field(body, "path") {
+    Some(p) if mem_editable_path(p) => p
+    _ => return mem_edit_refused(400, "not a file of the memory a person edits")
+  }
+  let text = match station_common::json_str_field(body, "text") {
+    Some(t) => t
+    None => return mem_edit_refused(400, "text must be a string")
+  }
+  let bytes = text.to_bytes()
+  if bytes.length() > MEMORY_FILE_MOST {
+    return mem_edit_refused(413, "a file of the memory is at most " + MEMORY_FILE_MOST.to_string() + " bytes")
+  }
+  let base : Option[String] = match base_codec::json_get(body, "baseHash") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(s)) if s.length() == 0 => Some(crypto::sha256_hex("".to_bytes()))
+    Some(base_codec::Json::Str(s)) if station_jobs::is_hex64(s) => Some(s)
+    _ => return mem_edit_refused(400, "baseHash must be a SHA-256")
+  }
+  let sep = cfg.sep
+  let ws_home = match station_sessions::workspace_agent_home_path(cfg.agent_home, Some(ws), Some(cfg.home_workspace)) {
+    Ok(h) => h
+    Err(e) => return mem_edit_refused(400, e)
+  }
+  let ws_rel = match ps_ws_rel_prefix_checked(ws, cfg.home_workspace) {
+    Ok(r) => r
+    Err(e) => return mem_edit_refused(400, e)
+  }
+  match mem_check_outer_dirs(cfg, ops, ws) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  let parts = path.split("/")
+  let dirs = if parts.length() == 1 {
+    [ws_home]
+  } else {
+    [ws_home, nodepath::join(sep, [ws_home, "skills"]), nodepath::join(sep, [ws_home, "skills", parts[1]])]
+  }
+  for i in 0..<dirs.length() {
+    match (ops.lstat_err)(dirs[i]) {
+      Err(-2) => {
+        if parts.length() == 1 {
+          if !(ops.mkdir_p)(ws_home) {
+            return mem_edit_refused(500, "the workspace's memory directory could not be made")
+          }
+          break
+        }
+        return mem_edit_refused(404, if i == dirs.length() - 1 { "no such skill" } else { "no skills here" })
+      }
+      Err(_) => return mem_edit_refused(500, "the memory's directory could not be read")
+      Ok(raw) => {
+        let (kind, _, _, _) = ps_parse_stat_pipe(raw)
+        if kind != "dir" {
+          return mem_edit_refused(403, "a linked skill is edited where it is kept")
+        }
+      }
+    }
+  }
+  let full = nodepath::join(sep, [ws_home, path])
+  let mut had : Option[Int64] = None
+  match (ops.lstat_err)(full) {
+    Err(-2) => ()
+    Err(_) => return mem_edit_refused(500, "the file could not be read")
+    Ok(raw) => {
+      let (kind, size, _, mode) = ps_parse_stat_pipe(raw)
+      if kind != "file" {
+        return mem_edit_refused(403, "not a plain file")
+      }
+      // (a file only its owner reads stays this machine's: never widened to be shared)
+      if station_replica::is_private_mode(mode) {
+        return mem_edit_refused(403, "a private file of this station's")
+      }
+      had = Some(size)
+    }
+  }
+  match base {
+    None => ()
+    Some(want) => {
+      // (read no further than a file of the memory goes: a larger one is no version a person read)
+      let same = match had {
+        None => crypto::sha256_hex("".to_bytes()) == want
+        Some(size) if size > (MEMORY_FILE_MOST + 3).to_int64() => false
+        Some(size) =>
+        match (ops.read_nofollow)(cfg.agent_home, ws_rel + path, 0L, size) {
+          Some((cur, n)) if cur.length().to_int64() == n => mem_edit_same(cur, want, path == "MEMORY.md")
+          // (gone since it was looked at: nothing, as a file not there)
+          _ =>
+          match (ops.lstat_err)(full) {
+            Err(-2) => crypto::sha256_hex("".to_bytes()) == want
+            _ => return mem_edit_refused(500, "the file could not be read")
+          }
+        }
+      }
+      if !same {
+        return mem_edit_refused(409, "the file changed since it was read")
+      }
+    }
+  }
+  if !(ops.write_atomic_nofollow)(cfg.agent_home, ws_rel + path, bytes, 420) {
+    return mem_edit_refused(500, "the file could not be written")
+  }
+  Ok(base_codec::json_obj([
+    ("ok", base_codec::json_bool(true)),
+    ("hash", base_codec::json_str(crypto::sha256_hex(bytes))),
+    ("size", base_codec::json_int(bytes.length())),
+  ]))
+}

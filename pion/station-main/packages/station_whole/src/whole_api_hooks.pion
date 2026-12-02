@@ -55,6 +55,8 @@ pub struct WholeApiRuntimeHooks {
   pub mut on_sessions_resume_interrupted : Option[(station_api::Viewer, Option[Array[String]]) -> Result[Int, station_api::ApiError]]
   pub mut on_sessions_dismiss_interrupted : Option[(station_api::Viewer, Option[Array[String]]) -> Result[Int, station_api::ApiError]]
   pub mut on_git_identity_changed : Option[(String, String) -> Unit]
+  /// `PUT /memory`: a person's edit of workspace `ws`'s memory (`mem_edit_with`), looked at at once by the memory sync.
+  pub mut on_memory_edit : Option[(String, base_codec::Json) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_thread_regenerate_title : Option[(Int64, station_api::Viewer, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_project_rename_merge : Option[(String, String, String, String, Option[String]) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_vault_decision_notify : Option[(String, String) -> Unit]
@@ -63,6 +65,7 @@ pub struct WholeApiRuntimeHooks {
   pub mut on_feedback_report : Option[(station_api::ApiRequest, Int, Int) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_replica_mark : Option[(String, base_codec::Json) -> Unit]
   pub mut connect_status_of : Option[(String) -> Option[(String, Option[String])]]
+  pub mut full_workspaces : Option[() -> Array[String]]
   pub mut read_only_handover_cell : Array[Bool]
 }
 
@@ -111,6 +114,7 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     on_sessions_resume_interrupted: None,
     on_sessions_dismiss_interrupted: None,
     on_git_identity_changed: None,
+    on_memory_edit: None,
     on_thread_regenerate_title: None,
     on_project_rename_merge: None,
     on_vault_decision_notify: None,
@@ -119,6 +123,7 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     on_feedback_report: None,
     on_replica_mark: None,
     connect_status_of: None,
+    full_workspaces: None,
     read_only_handover_cell: [true],
   }
 }
