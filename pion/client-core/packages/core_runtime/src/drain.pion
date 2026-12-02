@@ -204,6 +204,11 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       // (the forms read their station's overview: `forms.ts` `overviewOf`)
       emit_form_topics_refresh(sess)
     }
+    // (a station's page and its parts read its overview, its link and the lock: `views.ts` `#stationsOf`)
+    if refresh_stations || refresh_lock {
+      emit_topic_refresh(sess, "station")
+      emit_topic_refresh(sess, "stationPart")
+    }
     // (a new chat's page and a model control read the stations, their overviews and the lock: `choose.ts`)
     if refresh_stations || refresh_lock || all_chats_dirty {
       emit_topic_refresh(sess, "newChat")

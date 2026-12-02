@@ -31,6 +31,10 @@ import { holdLanguage, setCurrent } from "../../../client/core-ts/src/i18n.ts";
 import { usageWorkloadView, workloadWindow } from "../../../client/core-ts/src/views/usage-workload.ts";
 import { waysView } from "../../../client/core-ts/src/views/ways.ts";
 import { keptOf } from "../../../client/core-ts/src/views/ways-stations.ts";
+import * as presentTs from "../../../client/core-ts/src/present.ts";
+import { STATION_PARTS } from "../../../client/core-ts/src/protocol.ts";
+import { overviewOf, overviewMoved } from "../../../client/core-ts/test/real-size.ts";
+import { base as stationBase, started as stationStarted } from "../../../client/core-ts/test/station-fixture.ts";
 import { ed25519 } from "../../../client/core-ts/node_modules/@noble/curves/ed25519.js";
 
 holdLanguage();
@@ -63,6 +67,8 @@ function makeRng(seed) {
 class ParityClient {
   constructor(binPath) {
     this.proc = spawn(binPath, [], { stdio: ["pipe", "pipe", "pipe"] });
+    // (decoded as one text, so a character cut between two chunks stays whole)
+    this.proc.stdout.setEncoding("utf8");
     this.buf = "";
     this.queue = [];
     this.stderr = "";
@@ -117,6 +123,10 @@ const counts = {
   suite3Shapes: 0,
   suite4Core: 0,
   suite6Ways: 0,
+  suite7Conform: 0,
+  suite7Present: 0,
+  suite7Station: 0,
+  suite7Agent: 0,
 };
 
 before(() => {
@@ -1183,4 +1193,238 @@ test("Sub-suite 6: waysView / keptOf TS vs Pion head-to-head (fixed + 300 fuzz, 
   assert.deepEqual(got.releases, { told: 2 }, "releases told twice");
   assertConformsStrict("releases", got.releases);
   counts.suite6Ways += 5;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 7: a station's overview as the clients show it (`present.ts` `profile`, `connect`, `decorate` of the
+// `overview` topic and `Overview`'s shape), the `station` and `stationPart` topics and a chat's agent's overview fields
+// (`views.ts` `#stationsOf`, `agent(…, forChat)`), against the TypeScript core: its functions, and a `Core` fed the same
+// station (client/core-ts/test/station-fixture.ts) answering the same topics.
+// ---------------------------------------------------------------------------
+
+/// A deep difference of two values, as a path and both sides (none: equal).
+function firstDiff(a, b, at = "") {
+  if (JSON.stringify(a) === JSON.stringify(b)) return null;
+  if (a && b && typeof a === "object" && typeof b === "object" && Array.isArray(a) === Array.isArray(b)) {
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      const d = firstDiff(a[k], b[k], `${at}.${k}`);
+      if (d !== null) return d;
+    }
+    return null;
+  }
+  return `${at}: ts=${JSON.stringify(a)?.slice(0, 300)} pion=${JSON.stringify(b)?.slice(0, 300)}`;
+}
+
+function assertSame(ts, pi, what) {
+  const d = firstDiff(JSON.parse(JSON.stringify(ts ?? null)), pi ?? null);
+  assert.equal(d, null, `${what}: ${d}`);
+}
+
+/// Overviews as stations say them: the real-size fixture's, some of its moved states, and each mutated at random in the
+/// ways the decorations read (a profile's check, access, quota and its windows, credits and resets; a connect's kind and
+/// mode; software; a Mac's grants, Windows' elevation and screen service; copies; decisions; archiving).
+function overviewCases(now, rng, n) {
+  const cases = [0, 1, 2, 3].map((st) => overviewOf(now, st % 3));
+  for (const what of ["decided", "updating", "machine", "login", "archiving", "off"]) cases.push(overviewMoved(now, now, what));
+  const providers = ["openrouter", "jev", "custom", "deepseek", "kimi-code", "cloudflare-ai-gateway", "azure-openai", "nope"];
+  const windowOf = () => rng.pick([
+    { label: "5 小时", usedPercent: rng.int(0, 100), resetsAt: now + rng.int(-3, 300) * 60_000 },
+    { kind: "rolling", minutes: rng.pick([300, 600, 4320]), usedPercent: rng.int(80, 100), resetsAt: now + rng.int(0, 9000) * 60_000 },
+    { kind: "weekly", group: rng.pick(["", "Gemini", " Opus "]), usedPercent: rng.int(0, 100) },
+    { kind: "monthly", label: "每月", usedPercent: rng.pick([90, 100, 12.5]), resetsAt: now + 3 * 86_400_000 },
+    { label: "每周 · Fable", usedPercent: rng.int(60, 100), resetsAt: now + rng.int(1, 9) * 86_400_000 + 7 },
+    { kind: "trial", label: "试用" },
+    { kind: "weird", label: "3 天 · x", usedPercent: 50 },
+  ]);
+  const quotaOf = () => rng.pick([
+    null,
+    { state: "blocked", detail: rng.pick(["", "banned"]) },
+    { state: "unavailable" },
+    { state: rng.pick(["unavailable", "blocked"]), detail: `codex {"status":${rng.pick([401, 403, 429, 500])}}` },
+    {
+      state: "ok", plan: rng.pick(["max_20x", "prolite", "unknown", "pro", "team plus"]), checkedAt: now - 60_000,
+      windows: Array.from({ length: rng.int(0, 3) }, windowOf),
+      ...(rng.next() < 0.5 ? { scoped: [windowOf()] } : {}),
+      ...(rng.next() < 0.5 ? { credits: rng.pick([{ balance: "62500.0000000000" }, { balance: "12 CU" }, { unlimited: true }, { overage: true }, { hasCredits: false }, {}]) } : {}),
+      ...(rng.next() < 0.5 ? { resetCount: rng.int(0, 3), resetExpiries: [now + 86_400_000 * 3, now - 5, now + 3_600_000 * 7 + 60_000 * 5, 1.5] } : {}),
+      ...(rng.next() < 0.3 ? { resets: [{ kind: rng.pick(["session", "weekly", "full", "model", "credit", "odd"]), model: rng.pick([undefined, "Opus"]), left: rng.int(0, 3), usable: rng.next() < 0.5, id: "r1", expiries: [now + 90_000_000] }, "x"] } : {}),
+    },
+  ]);
+  const mutateProfile = (p) => {
+    const o = structuredClone(p);
+    switch (rng.int(0, 11)) {
+      case 0: o.check = rng.pick([undefined, null, { state: "login", detail: "" }, { state: "failed", detail: "key refused" }, { state: "unknown" }, { state: "ok", plan: "ultra", detail: `可用，${o.name}，max` }, { state: "ok", detail: "Works, a@example.com", models: ["m1"] }]); break;
+      case 1: o.enabled = false; break;
+      case 2: o.quota = quotaOf(); break;
+      case 3: o.access = { kind: "api-provider", provider: rng.pick(providers), endpoint: rng.pick([undefined, "https://gw.example.com/v1", "nope"]), protocol: rng.pick([undefined, "responses", "anthropic"]) }; break;
+      case 4: o.access = rng.pick([{ kind: "env", provider: "deepseek" }, { kind: "env" }, { kind: "service", service: "colab" }, { kind: "service" }, { kind: "opencode-go", login: true }, { kind: "api-provider", provider: "kimi-code", login: true }, { kind: "anthropic-api" }, { kind: "subscription" }, "odd"]); break;
+      case 5: o.runtime = rng.pick(["", "kiro", "agy", "codex", undefined]); o.access = { ...(o.access ?? {}), kind: "subscription", ...(o.runtime === "kiro" ? { provider: "kiro-github" } : {}) }; break;
+      case 6: o.priority = rng.pick([0, 2, 1.5, -1, undefined]); o.access = { kind: "api-provider", provider: "openrouter" }; o.trouble = undefined; break;
+      case 7: o.machine = true; o.check = { state: rng.pick(["login", "ok"]) }; break;
+      case 8: o.models = ["claude-opus-5-5", "gpt-6-astra", "", 3, "deepseek-v4"]; o.disabledModels = ["claude-haiku-4-5", "gpt-6-astra"]; o.named = ["deepseek-v4", "x-1"]; o.model = rng.pick(["x-1", undefined, ""]); break;
+      case 9: delete o.name; o.label = rng.pick(["", "Labelled"]); if (rng.next() < 0.5) delete o.id; break;
+      case 10: o.check = { state: "ok", decision: { state: rng.pick(["ready", "off"]), models: ["m"], reason: rng.pick(["found", "changed", "odd", undefined]), detail: rng.pick(["", "said so"]) } }; o.access = { kind: "api-provider", provider: "jev" }; break;
+      default: o.share = { role: rng.pick(["user", "host"]), host: rng.pick(["maple", "willow", "gone"]), reachable: rng.next() < 0.5 }; o.workspaces = rng.pick([[], ["ws"]]); o.serves = rng.pick([true, false, undefined]);
+    }
+    return o;
+  };
+  const connectOf = (c) => {
+    const o = structuredClone(c);
+    o.kind = rng.pick(["slack", "feishu", "comma", "group", undefined]);
+    o.mode = rng.pick(["multi-session", "single-session", undefined]);
+    o.requireMention = rng.pick([true, false, undefined]);
+    o.connection = rng.pick([{ state: "connected" }, { state: "reconnecting" }, { state: "error" }, { state: "disabled" }, null, { state: "?" }]);
+    if (o.kind === "feishu") o.feishu = { appId: rng.pick(["cli_a1", "", "a b"]), domain: rng.pick(["lark", "feishu", undefined]), threads: rng.next() < 0.5 };
+    if (o.kind === "comma") { o.comma = rng.pick([{ product: "cft" }, { server: "https://comma.example.com/x" }, {}, null]); o.name = rng.pick(["Comma for Teams", "Personal Comma", "c"]); }
+    if (rng.next() < 0.3) delete o.team;
+    o.bind = rng.pick([null, { runtime: "codex", model: "gpt-6-astra", effort: "high" }, { model: "" }]);
+    return o;
+  };
+  for (let i = 0; i < n; i++) {
+    const ov = structuredClone(cases[rng.int(0, cases.length - 1)]);
+    ov.profiles = (ov.profiles ?? []).map((p) => (rng.next() < 0.6 ? mutateProfile(p) : p));
+    ov.connects = (ov.connects ?? []).map((c) => (rng.next() < 0.5 ? connectOf(c) : c));
+    if (rng.next() < 0.3) ov.processes = rng.pick([[], [{ rssMb: 900 }, { rssMb: 300.5 }], [{ rssMb: 2000 }]]);
+    if (rng.next() < 0.3) ov.updates = [{ id: "station", installed: rng.next() < 0.5, version: rng.pick([null, "0.1.9"]), latest: rng.pick([null, "0.1.10"]), checkedAt: 5, overridden: rng.next() < 0.2, overrideBase: rng.pick(["", "0.1.8"]), progress: rng.pick([undefined, "50%"]), channel: rng.pick(["beta", "stable", undefined]) }, { id: "codex", installed: true, newer: true, latest: "1" }];
+    if (rng.next() < 0.3) ov.permissions = { grants: [{ grant: "capture", state: "granted" }, { grant: "localNetwork", state: "denied" }, { grant: "control", state: "unknown" }, { grant: "bogus" }], asking: ["control"], screen: rng.next() < 0.5, request: true, ...(rng.next() < 0.5 ? { localNetworkName: "Helper" } : {}) };
+    if (rng.next() < 0.3) ov.elevation = { on: rng.next() < 0.5, elevated: rng.next() < 0.5, canElevate: rng.next() < 0.7, step: rng.pick([undefined, "asking", "applying", "restarting", "odd"]), want: true, failed: rng.pick([undefined, "declined", "error", "nope"]), message: rng.pick(["", "denied"]), manage: true };
+    if (rng.next() < 0.3) ov.screenService = { on: rng.next() < 0.5, running: false, canChange: rng.next() < 0.7, available: rng.next() < 0.8, step: rng.pick([undefined, "asking"]), failed: rng.pick([undefined, "unanswered", "error"]), message: "x", manage: rng.next() < 0.5 };
+    if (rng.next() < 0.4 && ov.copies) {
+      ov.copies = { ...ov.copies, ...rng.pick([
+        { stopped: { reason: "full" } },
+        { restored: { name: "Old", origin: "o1234567890", at: now - 120_000, pending: true, left: 3, reason: "offline" } },
+        { restored: { origin: "o1", at: now - 1, rows: { threads: 4 }, missing: 2 } },
+        { empty: true, chats: 0, restorable: { copies: [{ station: "gone1", gen: "g1", name: "", chats: 9, from: [{ s3: "r2", name: "R2" }] }, { station: "gone2", gen: "g2", chats: 1 }] }, restoring: { origin: "gone2", gen: "g2", done: 1, total: 3 } },
+        { retiring: { to: "cedar12345", step: rng.pick(["sending", "sent", "quiet", "accounts", "done"]), error: rng.pick([undefined, "x"]), reason: "full", total: 5_400_000, done: 1200, accountsLeft: [{ name: "A" }, { id: "id-123456789" }], cancellable: true, retriable: true } },
+        { taking: [{ origin: "o1", step: "placing" }, { origin: "o2", name: "Two", step: "failed" }] },
+        { keepers: [{ station: "k1", at: null, error: "x", reason: "old" }, { station: "k2", name: "K2", at: now - 600_000, to: 0 }] },
+      ]) };
+    }
+    if (rng.next() < 0.3) ov.automaticDecisions = { ...(ov.automaticDecisions ?? {}), recent: [{ at: now - 3_600_000 }, { x: 1 }], policy: { checked: 12, days: 3, failed: rng.int(0, 2), change: rng.pick([{ by: { kind: "agent", runtime: "codex", title: "t" }, at: now - 7_200_000, summary: "tightened" }, { by: { email: "lin@example.com" }, at: now }, { by: {} }]) } };
+    if (rng.next() < 0.3) ov.archiving = { days: rng.pick([0, 1, 5, 7]), slackDays: rng.pick([0, 14]), reviewed: rng.next() < 0.5, canEdit: true };
+    if (rng.next() < 0.2) ov.machineLogins = [{ runtime: "claude", loggedIn: true, plan: rng.pick(["max", "unknown", ""]), email: " Lin@Example.com " }, { runtime: "codex", loggedIn: false }];
+    cases.push(ov);
+  }
+  return cases;
+}
+
+test("Sub-suite 7: present.profile / connect / overview, Overview's shape and conform TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const now = 1795442000000;
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x7a7e));
+  const cases = overviewCases(now, rng, 200);
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (const [i, ov] of cases.entries()) {
+      for (const p of ov.profiles ?? []) {
+        assertSame(presentTs.profile(structuredClone(p)), await rpc.call("present.profile", { p, lang }), `profile ${lang} #${i} ${p?.id}`);
+        counts.suite7Present++;
+      }
+      for (const c of ov.connects ?? []) {
+        assertSame(presentTs.connect(structuredClone(c)), await rpc.call("present.connect", { c, lang }), `connect ${lang} #${i} ${c?.id}`);
+        counts.suite7Present++;
+      }
+      const offsetMin = rng.pick([480, 0, -300]);
+      const decorated = presentTs.decorate({ topic: "overview", station: "ws/st" }, structuredClone(ov), { now, offsetMin });
+      const shown = conform("Overview", decorated);
+      const pi = await rpc.call("present.overview", { value: ov, station: "ws/st", now, offsetMin, lang });
+      assertSame(decorated, pi.decorated, `decorated overview ${lang} #${i}`);
+      assertSame("ok" in shown ? shown.ok : null, pi.shown, `Overview's shape ${lang} #${i}`);
+      counts.suite7Present++;
+    }
+  }
+  setCurrent("zh");
+  // The shapes the Pion core puts its values through, of values that fit, values that do not, and words of an open set
+  // this core does not know (left out where something holds them).
+  const tys = ["Overview", "StationView", "ChatAgent", "Profile", "Connect", "Quota", { opt: "AgentProfile" }, { vec: "RuntimeModels" }, { map: "ProfileState" }, "RuntimeModels"];
+  const values = [null, 3, "x", [], {}, { runtime: "nova", models: [] }, { runtime: "claude", models: ["m", 2] }, [{ runtime: "claude", models: [] }, { runtime: "nova", models: [] }], { a: { text: "t", tone: "amber" }, b: { text: 3 } }, { name: "n", quota: { state: "ok", windows: "x" } }];
+  for (const ty of tys) {
+    for (const v of [...values, ...cases.slice(0, 12)]) {
+      const ts = conform(ty, v);
+      const pi = await rpc.call("conform", { ty, value: v });
+      assertSame("ok" in ts ? { ok: ts.ok } : { error: true }, pi, `conform ${JSON.stringify(ty)} ${JSON.stringify(v)?.slice(0, 80)}`);
+      counts.suite7Conform++;
+    }
+  }
+});
+
+test("Sub-suite 7: station / stationPart topics and a chat's agent's overview fields: a TS Core fed the station vs Pion ClientCore (all 5 languages)", async () => {
+  const view = { id: "ws", stations: [{ id: "st", name: "studio", online: true, last_seen: null }] };
+  const unreadable = { ...overviewOf(1795442000000, 0), counts: "many" };
+  const variants = [
+    { st: 0, role: "owner" }, { st: 1, role: "member" }, { st: 2, role: "admin" }, { unreadable: true, role: "owner" }, { none: true, role: "member" },
+    { st: 0, role: "owner", offline: true }, { st: 1, role: "member", offline: true, seen: 1795400000 },
+  ];
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (const v of variants) {
+      const answers = stationBase();
+      const first = await stationStarted(stationBase());
+      const s0 = first.host.nowMs();
+      first.core.close();
+      const ov = v.unreadable ? unreadable : v.none ? null : overviewOf(s0, v.st);
+      if (ov !== null) answers["GET /overview"] = ov;
+      else delete answers["GET /overview"];
+      const sessions = (ov?.profiles ?? []).map((p, i) => ({ key: `k${i}`, connect: i % 2 ? "c-slack-1" : "ember", scope: "thread", runtime: p.runtime ?? "claude", profile: p.id, model: i % 3 === 0 ? null : (p.models?.[0] ?? null), ...(i % 4 === 1 ? { speed: "fast" } : {}), process: "cold", turns: 0, pending: 0, lastTurn: null, createdAt: 1, lastActiveAt: 1 }));
+      sessions.push({ key: "kx", runtime: "claude", profile: "nope", connect: "nope", process: "cold", pending: 0 });
+      answers["GET /sessions"] = sessions;
+      const { host, core } = await stationStarted(answers, 0, undefined, (s) => {
+        s.cloud.role = v.role;
+        if (v.offline) {
+          // (its stream refused: the station not reached)
+          s.gate.stream = "fail";
+          s.cloud.online = false;
+          if (v.seen !== undefined) s.cloud.also = { stations: [{ id: "st", name: "studio", online: false, last_seen: v.seen }] };
+        }
+      });
+      try {
+        await host.settle();
+        // (at a minute's start: what a decorated overview says of the clock is made again then, `present.ts` `made`)
+        await host.time.pass(60_000 - (host.nowMs() % 60_000) + 1);
+        host.takeEmitted();
+        const ui = core.connect();
+        core.receive(ui, { kind: "subscribe", id: 2, subscribe: { topic: "station", scope: "ws", station: "ws/st" } });
+        STATION_PARTS.forEach((part, i) => core.receive(ui, { kind: "subscribe", id: 10 + i, subscribe: { topic: "stationPart", scope: "ws", station: "ws/st", part } }));
+        await host.settle();
+        const now = host.nowMs();
+        const offsetMin = host.utcOffsetMin(now);
+        const emitted = host.takeEmitted().map(([, m]) => m);
+        const valueOf = (id) => {
+          let got;
+          for (const m of emitted) if (m.id === id && "value" in m) got = m.value;
+          return got;
+        };
+        const pi = await rpc.call("core.stationTopics", { view: { ...view, role: v.role, ...(v.offline ? { stations: [{ ...view.stations[0], online: false, last_seen: v.seen ?? null }] } : {}) }, overview: v.offline ? null : ov, role: v.role, lang, now, offsetMin, online: !v.offline, link: v.offline ? "offline" : "online", parts: STATION_PARTS });
+        const tsPage = valueOf(2);
+        if (v.offline) {
+          // The one thing of a station down this core does not say: why its link went down, in the link's own words
+          // (`link.ts`'s message of its failure), which its stream does not keep. Everything else is the same.
+          assert.equal(typeof tsPage?.link?.message, "string", "the TS link says why it is down");
+          assert.equal(pi.station?.link?.message, undefined, "Pion keeps no link message");
+          tsPage.link = { ...tsPage.link };
+          delete tsPage.link.message;
+        }
+        assertSame(tsPage, pi.station, `station ${lang} ${JSON.stringify(v)}`);
+        assertConformsStrict("station", pi.station);
+        counts.suite7Station++;
+        for (const [i, part] of STATION_PARTS.entries()) {
+          assertSame(valueOf(10 + i), pi.parts[part], `stationPart ${part} ${lang} ${JSON.stringify(v)}`);
+          counts.suite7Station++;
+        }
+        for (const sess of v.offline ? [] : sessions) {
+          const a = core.inner.views.agent("ws/st", sess.key, true);
+          if (a === null) continue;
+          const shaped = conform("ChatAgent", presentTs.decorate({ topic: "chat", station: "ws/st" }, { agents: [a] }, { now, offsetMin }).agents[0]);
+          assert.ok("ok" in shaped, `TS ChatAgent ${sess.key}: ${shaped.error}`);
+          const parts = await rpc.call("present.agentParts", { overview: v.unreadable ? unreadable : ov, raw: sess, now, offsetMin, lang });
+          for (const k of ["fastText", "connect", "profile", "account", "attention"]) {
+            assertSame(shaped.ok[k] ?? null, parts[k] ?? null, `agent ${sess.key}.${k} ${lang} ${JSON.stringify(v)}`);
+          }
+          counts.suite7Agent++;
+        }
+      } finally {
+        core.close();
+      }
+    }
+  }
+  setCurrent("zh");
 });
