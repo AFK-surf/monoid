@@ -180,6 +180,9 @@ fn Sharing::took(self : Sharing, w : World, m : HostMove, result : Result[host_m
   }
   // (lent there before for its chats: its host there now, no longer lent; then nothing more of the move to do)
   if m.share != "" { match lent_host_moved(w,self.data,m.share) { Err(e) => { fail("the other station has the account; what was lent of it not kept: " + e); return }; Ok(_) => () } }
+  // (its id there kept before the move's record goes: a connect bound to it is bound to that one there; not kept, the
+  // record stays and the move is taken up again)
+  match mapped_set(w,self.data,m.ws,to,m.profile,there) { Err(e) => { fail("the other station has the account; its id there not kept: " + e); return }; Ok(_) => () }
   match hosts_keep(w,self.data,m.profile,None) { Err(e) => { fail("the other station has the account; its move not noted done: " + e); return }; Ok(_) => () }
   io_eprintln(w,"share: an account moved to another station: " + m.profile + " to " + short_id(to))
   let _ = m.reply.send(Ok((there,m.share)))
@@ -274,10 +277,15 @@ fn sorted_obj(j : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj(out)
 }
 
-// Whether a home here has every sign-in file a hand-over brought (`credentials`), each with something in it.
+// Whether a home here has every sign-in file a hand-over brought (`credentials`), each as it came, byte for byte.
 fn signed_in_here(w : World, home : String, credentials : base_codec::Json) -> Bool {
-  for name in keys_of(obj_fields(credentials)) {
-    match own_file(home,name) { Some(path) => match fs_read(w,path) { Ok(t) if t.length() > 0 => (); _ => return false }; None => return false }
+  for kv in obj_fields(credentials) {
+    let (name,v) = kv
+    let came = match v { Str(t) => match base_codec::base64_decode(t) { Some(b) => b; None => return false }; _ => return false }
+    match own_file(home,name) {
+      Some(path) => match fs_read(w,path) { Ok(t) if crypto::sha256_hex(t.to_bytes()) == crypto::sha256_hex(came) => (); _ => return false }
+      None => return false
+    }
   }
   true
 }

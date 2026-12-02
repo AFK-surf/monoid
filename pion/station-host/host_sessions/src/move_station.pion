@@ -76,11 +76,7 @@ fn MoveHandle::move_rest(self : MoveHandle, w : World, data : String, plane : ho
         let ch : Channel[Result[(String,String),String]] = Channel::new(1)
         if !share.send(host_upkeep::ShareMsg::MoveHost(pid,to,ch)) { return failed_item("accounts",item,move_words(lang,"station.move.why.stopping",[])) }
         match ch.recv_timeout(120000L) {
-          Ok(Some(Ok(went))) => {
-            let (id,_) = went
-            match host_upkeep::mapped_set(w,data,ws,to,pid,id) { Err(e) => return failed_item("accounts",item,"it went; its id there not kept: " + e); Ok(_) => () }
-            done.push(base_codec::json_str("accounts " + item))
-          }
+          Ok(Some(Ok(_))) => done.push(base_codec::json_str("accounts " + item))
           Ok(Some(Err(e))) => return failed_item("accounts",item,e)
           Ok(None) => return failed_item("accounts",item,move_words(lang,"station.move.why.stopping",[]))
           Err(_) => return failed_item("accounts",item,move_words(lang,"station.move.why.unanswered",[]))

@@ -41,7 +41,7 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
     // (none of its threads is another's: none routed there)
     debug_assert(moving_left(w,a) == 0,"its move no longer kept")
     let holds = host_upkeep::connect_holds(w,b,"B","w1","w1",base_codec::json_obj([("connect",host_upkeep::known_of("f1@A","B"))]))?
-    debug_assert(base_codec::json_stringify(holds) == "{\"holds\":true,\"verified\":true}","held there, in its workspace")
+    debug_assert(base_codec::json_stringify(holds) == "{\"holds\":true,\"verified\":false}","held there, unproven without this hand-over named")
     let threads = match sql_db::Db::attach(b + "/stillfail.db") { Ok(db) => { let r = db.all("SELECT connect, station FROM connect_threads",[]); db.close(); match r { Ok(rs) => rs.length(); Err(e) => return Err(e.message) } }; Err(e) => return Err(e.message) }
     debug_assert(threads == 0,"its thread is the taker's own: none routed")
     // (asked again: that station has it already, and refuses; this one has nothing more to undo)
@@ -71,6 +71,9 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
     sql("DELETE FROM connect_threads")?
     let r = host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),take,tell,["A","B"])
     debug_assert(r.is_err() && connects_of(w,a).contains("\"id\":\"f1\"") && moving_left(w,a) == 0,"refused, still here: " + connects_of(w,a))
+    // (one of its id and app there, taken by no hand-over of this one: held, never proven this one's)
+    let same_app = base_codec::json_obj([("connect",host_upkeep::known_of("f1","A")),("transferId",base_codec::json_str("t-this"))])
+    debug_assert(base_codec::json_stringify(host_upkeep::connect_holds(w,b,"B","w1","w1",same_app)?) == "{\"holds\":true,\"verified\":false}","not this hand-over")
     let asked = base_codec::json_obj([("connect",host_upkeep::known_of("f1","A")),("fingerprint",base_codec::json_str("not-this-one"))])
     debug_assert(base_codec::json_stringify(host_upkeep::connect_holds(w,b,"B","w1","w1",asked)?) == "{\"holds\":false,\"verified\":false}","not this connect")
     debug_assert(base_codec::json_stringify(host_upkeep::connect_holds(w,b,"B","w1","w2",base_codec::json_obj([("connect",host_upkeep::known_of("f1","A"))]))?) == "{\"holds\":false,\"verified\":false}","not in another workspace")
@@ -82,6 +85,11 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
     // (bound to a login neither here nor known there: not asked, it would run on another account there)
     fs_write(w,a + "/config.json","{\"language\":\"en\",\"connects\":[{\"id\":\"f1\",\"kind\":\"feishu\",\"bind\":{\"profile\":\"gone\"},\"feishu\":{\"appId\":\"cli_a\"}}]}")?
     debug_assert(host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),take,tell,["A","B"]).is_err() && connects_of(w,b) == "null","not moved unbound")
+    // (known there, that login gone there since: not taken)
+    let there_gone : Map[String,String] = Map::new()
+    there_gone.set("gone","p-2")
+    debug_assert(host_upkeep::connect_move(w,a,"A","w1","f1","B",there_gone,Some(host_upkeep::connect_fingerprint(w,a,"f1")),take,tell,["A","B"]).is_err() && connects_of(w,b) == "null","not taken unbound there")
+    fs_write(w,b + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"p-2\"}]}")?
     // (and known there: bound to it as that station names it)
     let there : Map[String,String] = Map::new()
     there.set("gone","p-2")

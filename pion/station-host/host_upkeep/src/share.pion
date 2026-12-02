@@ -288,6 +288,9 @@ fn told_of(h : Array[(String,base_codec::Json)]) -> Array[(String,base_codec::Js
 fn Sharing::sync_hosted(self : Sharing, w : World) -> Map[String,base_codec::Json] {
   let own = self.shares(w)
   let mut dirty = false
+  // (what it was, put back where what it is now is not written: nothing unwritten is told nor taken as written)
+  let was : Map[String,String] = Map::new()
+  for id in self.state.hosted.keys() { was.set(id,base_codec::json_stringify(base_codec::json_obj(self.state.hosted[id]))) }
   for id in own.keys() {
     let p = own[id]
     let allow = self.allow_now(p)
@@ -319,7 +322,17 @@ fn Sharing::sync_hosted(self : Sharing, w : World) -> Map[String,base_codec::Jso
       dirty = true
     }
   }
-  if dirty { match self.state.save(w,self.data) { Err(e) => io_eprintln(w,"share: " + e); Ok(_) => () } }
+  if dirty {
+    match self.state.save(w,self.data) {
+      Err(e) => {
+        io_eprintln(w,"share: " + e)
+        for id in self.state.hosted.keys() { if !was.contains(id) { let _ = self.state.hosted.remove(id) } }
+        for id in was.keys() { match base_codec::json_parse(was[id]) { Ok(Obj(f)) => self.state.hosted.set(id,f); _ => () } }
+        self.pending = true
+      }
+      Ok(_) => ()
+    }
+  }
   own
 }
 

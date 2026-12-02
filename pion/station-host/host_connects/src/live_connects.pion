@@ -373,9 +373,10 @@ pub fn start_live_connects(
         if !now.contains(id) {
           match kept.get(id) { Some(wk) => host_runtime::cancel(wk.stop); None => () }
           let _ = kept.remove(id)
-          handle.unregister_channel(id)
         }
       }
+      // (every one the registry lists that config.json no longer has let go, whether a worker ran it or not)
+      for id in registered(handle) { if !now.contains(id) { handle.unregister_channel(id) } }
       run_connects(w, s, data, handle, inbound, on_change, kept, held)
       let _ = on_change.send(true)
     }
@@ -423,6 +424,16 @@ struct Worker {
 // What tells the sessions actor a pause it asked for is done (`Pause`).
 fn drained_event(kind : String, token : String) -> ConnectInboundEvent {
   ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",is_mention:false,bind_runtime:"",bind_profile:""}
+}
+
+// The connects the registry lists now, by id.
+fn registered(handle : ConnectsHandle) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_parse(handle.overviews_json()) {
+    Ok(j) => match base_codec::json_get(j, "connects") { Some(Arr(cs)) => { for c in cs { let id = j_str(c, "id"); if id != "" { out.push(id) } } }; _ => () }
+    Err(_) => ()
+  }
+  out
 }
 
 // The connects of this station's whose move to another is under way (host_upkeep `connects_move.pion`, its records in

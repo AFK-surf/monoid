@@ -6,7 +6,8 @@
 // goes; one asked again after a refused connect binds it to the login it moved before. Under scripts/native.ts run (mesh runner
 // archive-rs reader launcher), as fault-replica-retire-move.test.ts.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { FakeFeishu } from "../../../../station/test/feishu-fake.ts";
 import { setupRetireHarness, skip, closers, pair, readJson, rows, given, movePage, http } from "./fault-replica-retire-harness.ts";
@@ -159,3 +160,62 @@ test("a whole move asked again after a refused connect binds it to the login mov
   await Promise.all([source.stop(), dest.stop()]);
 });
 
+const r5Login = (name: string) => ({
+  id: "p", name, runtime: "claude", home: "homes/p",
+  access: { kind: "anthropic-api", key: name + "-fixture" }, models: ["claude-opus-5-5"],
+});
+const r5Connect = {
+  id: "f1", kind: "feishu", enabled: false, bind: { runtime: "claude", profile: "p" },
+  feishu: { appId: "cli_test", appSecret: "fixture", domain: "feishu" },
+};
+
+async function r5Stations() {
+  return pair(["source", "target"], [
+    { language: "en", profiles: [r5Login("source")], connects: [r5Connect] },
+    { language: "en", profiles: [r5Login("target")] },
+  ]);
+}
+
+async function wholeMove(door: number, to: string, previous?: number) {
+  const res = await http(door, "/admin-api/move", { body: { to, all: true } });
+  assert.equal(res.status, 202, res.text);
+  return given("new completed turn", async () => {
+    const page = await movePage(door, to);
+    const last = page?.last;
+    return page?.moving === null && last?.station === to && last.at !== previous && last;
+  }, () => "", 30_000);
+}
+
+test("a whole move whose login's id there could not be kept here finishes once it can, the connect bound to it", { skip }, async () => {
+  const { a, b, stations: [source] } = await r5Stations();
+  const path = join(a.data, "move", "accounts-mapped.json");
+  // (only this station's keeping of its logins' ids there fails: a directory where its file goes)
+  mkdirSync(path, { recursive: true });
+  const first = await wholeMove(source.door, b.id);
+  assert.match(first.failed?.error ?? "", /its id there not kept/);
+  const there = readJson(join(b.data, "config.json")).profiles.find((p: any) => p.name === "source");
+  assert.equal(there.id, "p-2");
+  rmdirSync(path);
+  const second = await wholeMove(source.door, b.id, first.at);
+  const third = second.failed ? await wholeMove(source.door, b.id, second.at) : second;
+  assert.equal(third.failed, null);
+  assert.equal(readJson(join(b.data, "config.json")).connects[0].bind.profile, there.id);
+});
+
+test("a station that lost the login a connect is bound to there since does not take the connect", { skip }, async () => {
+  const { a, b, stations: [source] } = await r5Stations();
+  const path = join(b.data, "config.json");
+  const initial = readJson(path);
+  writeFileSync(path, JSON.stringify({ ...initial, connects: [{ ...r5Connect, id: "f1@" + a.id }] }));
+  const first = await wholeMove(source.door, b.id);
+  assert.match(first.failed?.error ?? "", /already/);
+  const partial = readJson(path);
+  assert.ok(partial.profiles.some((p: any) => p.id === "p-2"));
+  // (the station it goes to let the login and its own connect of that id go between the turns)
+  writeFileSync(path, JSON.stringify({ ...partial, profiles: partial.profiles.filter((p: any) => p.id !== "p-2"), connects: [] }));
+  const second = await wholeMove(source.door, b.id, first.at);
+  const target = readJson(path);
+  assert.equal(target.connects?.length ?? 0, 0, "nothing taken there");
+  assert.ok(second.failed, "lost binding must refuse the remaining handover");
+  assert.ok(readJson(join(a.data,"config.json")).connects.some((c:any)=>c.id==="f1"));
+});
