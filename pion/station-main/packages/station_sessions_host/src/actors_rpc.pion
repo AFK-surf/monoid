@@ -177,12 +177,19 @@ fn ActorsHost::handle_actors_frame(self : ActorsHost, said : base_codec::Json) -
                 Some(st) => {
                   let prev_ps = actor.process_state()
                   let prev_settled = actor.settled()
+                  let prev_turn = actor.mirror.turn
                   let mut next = mirror_from_json(st, actor.runtime, self.now())
                   if next.seen < actor.read_at {
                     next = Mirror::{ ..next, unread: [] }
                   }
                   actor.mirror = next
                   actor.runtime = next.runtime
+                  if next.turn != prev_turn {
+                    match self.on_actor_turn_change {
+                      Some(cb) => cb(mkey, prev_turn, next.turn)
+                      None => ()
+                    }
+                  }
                   if actor.process_state() != prev_ps || actor.settled() != prev_settled {
                     match actor.on_state_change {
                       Some(cb) => cb()
@@ -635,6 +642,7 @@ pub fn ActorsHost::forget(self : ActorsHost, key : String, instance_id : Int, re
 pub fn ActorsHost::on_worker_exited(self : ActorsHost, code : Int) -> Unit {
   let unexpected = !self.closed
   self.closed = true
+  self.on_actor_turn_change = None
   self.timers.clear()
   // 1. Reject in-flight calls
   let calls : Array[PendingCall] = []
@@ -696,6 +704,7 @@ pub fn ActorsHost::close(self : ActorsHost) -> Unit {
     return
   }
   self.closed = true
+  self.on_actor_turn_change = None
   self.timers.clear()
   let calls : Array[PendingCall] = []
   let call_ids = self.pending_calls.keys()

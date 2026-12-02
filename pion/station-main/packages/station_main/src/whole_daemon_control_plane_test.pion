@@ -211,3 +211,66 @@ test "control_plane: CMFT v2 preview extraction, usage delta, non-monotonic cont
   cp_t_assert(cs.length() == 1 && cs[0].id == "msg_turn1_dup", "multi-block Claude deduplicates by message.id to 1 call")
   cp_t_assert(cs[0].input == 1200.0 && cs[0].output == 340.0 && cs[0].cache_read == 500.0 && cs[0].cache_write == 200.0, "deduplicated call carries final grown output tokens without double-counting")
 }
+
+test "cmft_v2: cmft_extract_preview_from_live_event extracts text blocks and blocks thinking/tool/subagent" {
+  let blocks : Map[String, Bool] = Map::new()
+  // Thinking block must never leak
+  cp_t_assert(
+    cmft_extract_preview_from_live_event(
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"b0\",\"step\":\"thinking\"}}"),
+      blocks,
+    ) == "",
+    "thinking start empty",
+  )
+  cp_t_assert(
+    cmft_extract_preview_from_live_event(
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"b0\",\"field\":\"text\",\"text\":\"SECRET_THOUGHT\"}}"),
+      blocks,
+    ) == "",
+    "thinking delta blocked",
+  )
+  // Subagent text block must never leak
+  cp_t_assert(
+    cmft_extract_preview_from_live_event(
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"bsub\",\"step\":\"text\",\"subagent\":true}}"),
+      blocks,
+    ) == "",
+    "subagent start ignored",
+  )
+  cp_t_assert(
+    cmft_extract_preview_from_live_event(
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"bsub\",\"field\":\"text\",\"text\":\"SUBAGENT_TEXT\"}}"),
+      blocks,
+    ) == "",
+    "subagent delta blocked",
+  )
+  // Main assistant text block extracts cleanly
+  cp_t_assert(
+    cmft_extract_preview_from_live_event(
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"b1\",\"step\":\"text\"}}"),
+      blocks,
+    ) == "",
+    "text start tracked",
+  )
+  cp_t_assert(
+    cmft_extract_preview_from_live_event(
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"b1\",\"field\":\"text\",\"text\":\"Hello preview\"}}"),
+      blocks,
+    ) == "Hello preview",
+    "text delta extracted",
+  )
+  cp_t_assert(
+    cmft_extract_preview_from_live_event(
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"b1\"}}"),
+      blocks,
+    ) == "",
+    "text end untracked",
+  )
+  cp_t_assert(
+    cmft_extract_preview_from_live_event(
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"b1\",\"field\":\"text\",\"text\":\"After end\"}}"),
+      blocks,
+    ) == "",
+    "delta after end ignored",
+  )
+}

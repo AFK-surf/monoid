@@ -141,7 +141,14 @@ fn build_actor_dispatch_ports(
         return true
       }
       if op == "maxNudges" {
-        reply(Ok(base_codec::json_int(2)))
+        let nudges = match st.core.store.require_open() {
+          Ok(sdb) => match cp_load_channel_session(sdb.db, actor_key) {
+            Some(row) if row.outbound_mode == "mcp_only" => 0
+            _ => 2
+          }
+          Err(_) => 2
+        }
+        reply(Ok(base_codec::json_int(nudges)))
         return true
       }
       if op == "canAuthRetry" {

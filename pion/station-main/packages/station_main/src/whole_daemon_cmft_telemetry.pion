@@ -42,6 +42,7 @@ struct CmftActiveTurn {
   mut preview : String
   mut last_sent_preview : String
   mut last_draft_sent_ms : Int64
+  text_block_ids : Map[String, Bool]
   mut base_input : Int64
   mut base_output : Int64
   mut base_cache_read : Int64
@@ -557,6 +558,7 @@ fn control_plane_on_cmft_turn_started(
     preview: "",
     last_sent_preview: "",
     last_draft_sent_ms: 0L,
+    text_block_ids: Map::new(),
     base_input: cmft_max_i64(db_in, lr_in),
     base_output: cmft_max_i64(db_out, lr_out),
     base_cache_read: cmft_max_i64(db_cr, lr_cr),
@@ -573,10 +575,67 @@ fn control_plane_on_cmft_tool_call(st : WholeRuntimeState, chat_key : String) ->
   }
 }
 
+pub fn cmft_extract_preview_from_live_event(
+  ev : base_codec::Json,
+  text_block_ids : Map[String, Bool],
+) -> String {
+  if station_common::json_str_field(ev, "type").unwrap_or("") != "live" {
+    return ""
+  }
+  let inner = match base_codec::json_get(ev, "event") {
+    Some(v) => v
+    None => return ""
+  }
+  let kind = station_common::json_str_field(inner, "kind").unwrap_or("")
+  let id = station_common::json_str_field(inner, "id").unwrap_or("")
+  if kind == "start" {
+    let step = station_common::json_str_field(inner, "step").unwrap_or("")
+    let is_subagent = match base_codec::json_get(inner, "subagent") {
+      Some(base_codec::Json::Bool(true)) => true
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => true
+      _ => false
+    }
+    if step == "text" && !is_subagent && id.length() > 0 {
+      text_block_ids.set(id, true)
+      return station_common::json_str_field(inner, "text").unwrap_or("")
+    }
+    if id.length() > 0 {
+      let _ = text_block_ids.remove(id)
+    }
+    return ""
+  }
+  if kind == "delta" {
+    let field = station_common::json_str_field(inner, "field").unwrap_or("")
+    if field == "text" && id.length() > 0 && text_block_ids.contains(id) {
+      return station_common::json_str_field(inner, "text").unwrap_or("")
+    }
+    return ""
+  }
+  if kind == "en" + "d" {
+    if id.length() > 0 {
+      let _ = text_block_ids.remove(id)
+    }
+    return ""
+  }
+  if kind == "step" {
+    let step = station_common::json_str_field(inner, "step").unwrap_or("")
+    let is_subagent = match base_codec::json_get(inner, "subagent") {
+      Some(base_codec::Json::Bool(true)) => true
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => true
+      _ => false
+    }
+    if step == "text" && !is_subagent {
+      return station_common::json_str_field(inner, "text").unwrap_or("")
+    }
+  }
+  ""
+}
+
 fn control_plane_on_cmft_runner_batch(
   st : WholeRuntimeState,
   chat_key : String,
   lines : Array[station_sessions_host::LineSlice],
+  events : Array[base_codec::Json],
   wall_ms : Int64,
 ) -> Unit {
   let turn = match st.control_plane.active_turns.get(chat_key) {
@@ -584,9 +643,15 @@ fn control_plane_on_cmft_runner_batch(
     None => return
   }
   let sb = StringBuilder::new()
-  for i in 0..<lines.length() {
-    let delta = cmft_extract_preview_from_line(lines[i].text)
+  for i in 0..<events.length() {
+    let delta = cmft_extract_preview_from_live_event(events[i], turn.text_block_ids)
     if delta.length() > 0 { sb.write_string(delta) }
+  }
+  if sb.to_string().length() == 0 {
+    for i in 0..<lines.length() {
+      let delta = cmft_extract_preview_from_line(lines[i].text)
+      if delta.length() > 0 { sb.write_string(delta) }
+    }
   }
   let delta_all = sb.to_string()
   if delta_all.length() == 0 { return }

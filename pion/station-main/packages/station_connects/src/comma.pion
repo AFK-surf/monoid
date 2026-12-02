@@ -51,7 +51,7 @@ pub fn comma_connect_url(
   let (ws_scheme, authority_and_rest) = if scheme_idx >= 0 {
     let scheme = station_common::ascii_lower(station_common::slice_bytes_str((trimmed).to_bytes(), 0, scheme_idx))
     let rest = station_common::slice_bytes_str((trimmed).to_bytes(), scheme_idx + 3, trimmed.to_bytes().length())
-    (if scheme == "http" { "ws://" } else { "wss://" }, rest)
+    (if scheme == "http" || scheme == "ws" { "ws://" } else { "wss://" }, rest)
   } else {
     ("wss://", trimmed)
   }
@@ -569,6 +569,7 @@ pub struct CommaConnector {
   pub mut caps_config : CommaCapabilitiesConfig
   pub mut peer_info : CommaPeerInfo
   mut last_metadata_json : Option[String]
+  pub mut defer_connected_metadata : Bool
   mut tasks : Map[String, CommaTaskState]
   mut task_order : Array[String]
   mut by_thread : Map[String, String]
@@ -607,6 +608,7 @@ pub fn CommaConnector::new(
     caps_config: CommaCapabilitiesConfig::default(),
     peer_info: CommaPeerInfo::empty(),
     last_metadata_json: None,
+    defer_connected_metadata: false,
     tasks: Map::new(),
     task_order: [],
     by_thread: Map::new(),
@@ -884,7 +886,11 @@ pub fn CommaConnector::handle_frame(
           tenant_name: next_tenant,
           group_name: next_group,
         }
-        let _ = self.send_metadata(transport, force=true)
+        if self.defer_connected_metadata {
+          self.last_metadata_json = None
+        } else {
+          let _ = self.send_metadata(transport, force=true)
+        }
         comma_send_json(self, transport, comma_build_hello(self))
         return CommaStep::Connected(device_id)
       }
