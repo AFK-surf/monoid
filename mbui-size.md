@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [db14f31b9](https://github.com/AFK-surf/monoid/commit/db14f31b9b9e3cbfd684ceb5ea39bce339369500) fix(pion,i18n): match TS for pending role text, ca | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
 | [6f0275442](https://github.com/AFK-surf/monoid/commit/6f02754429f5cc82bcaf96f14c3cb9546b147f5b) verify(protocol): model signed station reset recei | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
 | [cb230320b](https://github.com/AFK-surf/monoid/commit/cb230320b22e14878d907cebd9f7cca6a1e8b8d7) fix(core,mbui): name the sign-in provider and step | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
 | [79ac0f3c6](https://github.com/AFK-surf/monoid/commit/79ac0f3c6617422e1a2ec3c561c17e30f7a7b271) feat(pion/client-core): send cloud ops and station | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [4a529af85](https://github.com/AFK-surf/monoid/commit/4a529af8580d3cde0395c11ee16b5310e938be9f) fix(core): throttle last-seen writes, isolate clos | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.49 | 136.76 |
 | [3ac0d62f0](https://github.com/AFK-surf/monoid/commit/3ac0d62f086f62695dfda70848f5235585bdc5eb) Connect host vault tools, workspace leases, and ch | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.39 | 136.68 |
 | [ff708ad9e](https://github.com/AFK-surf/monoid/commit/ff708ad9ebb01617c50ff8eef8feab435a35fddb) feat(cloud,core): route personal and workspace loc | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.39 | 136.68 |
-| [806fba56d](https://github.com/AFK-surf/monoid/commit/806fba56dc9970927067279f2005eb70132f0fcb) feat(station): add resumable Linux FIDEDUPERANGE C | 3.05 | 4.18 | 17.79 | 40.41 | 63.06 | 35.52 | 72.32 | 122.9 | 217.04 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [db14f31b9](https://github.com/AFK-surf/monoid/commit/db14f31b9b9e3cbfd684ceb5ea39bce339369500) fix(pion,i18n): match TS for pending role text, ca | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.64 |
 | [6f0275442](https://github.com/AFK-surf/monoid/commit/6f02754429f5cc82bcaf96f14c3cb9546b147f5b) verify(protocol): model signed station reset recei | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.15 |
 | [cb230320b](https://github.com/AFK-surf/monoid/commit/cb230320b22e14878d907cebd9f7cca6a1e8b8d7) fix(core,mbui): name the sign-in provider and step | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.92 |
 | [79ac0f3c6](https://github.com/AFK-surf/monoid/commit/79ac0f3c6617422e1a2ec3c561c17e30f7a7b271) feat(pion/client-core): send cloud ops and station | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.03 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [4a529af85](https://github.com/AFK-surf/monoid/commit/4a529af8580d3cde0395c11ee16b5310e938be9f) fix(core): throttle last-seen writes, isolate clos | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59.03 |
 | [3ac0d62f0](https://github.com/AFK-surf/monoid/commit/3ac0d62f086f62695dfda70848f5235585bdc5eb) Connect host vault tools, workspace leases, and ch | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 58.77 |
 | [ff708ad9e](https://github.com/AFK-surf/monoid/commit/ff708ad9ebb01617c50ff8eef8feab435a35fddb) feat(cloud,core): route personal and workspace loc | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 58.93 |
-| [806fba56d](https://github.com/AFK-surf/monoid/commit/806fba56dc9970927067279f2005eb70132f0fcb) feat(station): add resumable Linux FIDEDUPERANGE C | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59.13 |
