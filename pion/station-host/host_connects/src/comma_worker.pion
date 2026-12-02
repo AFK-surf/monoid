@@ -12,8 +12,8 @@ let COMMA_DEFAULT_STALE_MS : Int64 = 45000L
 enum PendingKind {
   Hello
   Post(String, Channel[Result[String, String]])
-  // (task, session, seq, msg_id_opt, index, expected_size, dest_path, offset, reply)
-  FileChunk(String, String, Int64, Option[String], Int, Int64, String, Int64, Channel[Result[Unit, String]])
+  // (task, session, seq, msg_id_opt, index, expected_size, dest_path, tmp_path, offset, reply)
+  FileChunk(String, String, Int64, Option[String], Int, Int64, String, String, Int64, Channel[Result[Unit, String]])
 }
 
 struct PendingAsk {
@@ -22,8 +22,21 @@ struct PendingAsk {
 }
 
 struct QueuedOutbound {
+  gen : Int64
+  workspace : String
   deadline_ms : Int64
   cmd : CommaOutboundCmd
+}
+
+fn write_chunk_at(path : String, offset : Int64, data : Bytes, create : Bool) -> Bool {
+  let len = data.length()
+  let buf = ptr_alloc(if len > 0 { len.to_int64() } else { 1L })
+  for i in 0..<len { ptr_write_u8(buf, i.to_int64(), data[i].to_int()) }
+  let out_sz = ptr_alloc(8L)
+  let rc = hc_path_write_at(path.as_cstr(), offset, buf, len, if create { 1 } else { 0 }, out_sz)
+  ptr_free(out_sz)
+  ptr_free(buf)
+  rc == 0
 }
 
 fn stale_timeout_ms(w : World) -> Int64 {
@@ -38,30 +51,61 @@ fn stale_timeout_ms(w : World) -> Int64 {
 
 fn cmd_timeout_ms(cmd : CommaOutboundCmd) -> Int64 {
   match cmd {
-    PostTask(_, _, _, _, _, _, files, _) => if files.length() > 0 { COMMA_FILE_POST_TIMEOUT_MS } else { COMMA_ASK_TIMEOUT_MS }
-    DownloadFile(_, _, _, _, _, _, _, _) => COMMA_ASK_TIMEOUT_MS
+    PostTask(_, _, _, _, _, _, _, files, _) => if files.length() > 0 { COMMA_FILE_POST_TIMEOUT_MS } else { COMMA_ASK_TIMEOUT_MS }
+    DownloadFile(_, _, _, _, _, _, _, _, _) => COMMA_ASK_TIMEOUT_MS
     PushMetadata | Disconnect(_) => COMMA_ASK_TIMEOUT_MS
+  }
+}
+
+fn cmd_workspace(cmd : CommaOutboundCmd) -> String {
+  match cmd {
+    PostTask(ws, _, _, _, _, _, _, _, _) => ws
+    DownloadFile(ws, _, _, _, _, _, _, _, _) => ws
+    PushMetadata | Disconnect(_) => ""
   }
 }
 
 fn reject_cmd(cmd : CommaOutboundCmd, reason : String) -> Unit {
   match cmd {
-    PostTask(_, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    DownloadFile(_, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    PostTask(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DownloadFile(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     PushMetadata | Disconnect(_) => ()
   }
 }
 
-fn drain_to_queue(now_ms : Int64, out_ch : Channel[CommaOutboundCmd], queued : Array[QueuedOutbound]) -> Unit {
+fn drain_to_queue(now_ms : Int64, cur_gen : Int64, bridge : CommaBridge, out_ch : Channel[CommaOutboundCmd], queued : Array[QueuedOutbound]) -> Unit {
   while true {
     match out_ch.try_recv() {
+      Ok(Some(PushMetadata)) => bridge.push_metadata_all()
       Ok(Some(cmd)) => {
+        let ws = cmd_workspace(cmd)
         let dl = now_ms + cmd_timeout_ms(cmd)
-        queued.push(QueuedOutbound::{ deadline_ms: dl, cmd: move cmd })
+        queued.push(QueuedOutbound::{ gen: cur_gen, workspace: ws, deadline_ms: dl, cmd: move cmd })
       }
       _ => break
     }
   }
+}
+
+fn fail_stale_queued(queued : Array[QueuedOutbound], cur_gen : Int64, eff_ws : String, reason : String) -> Unit {
+  let kept : Array[QueuedOutbound] = []
+  for item in queued {
+    match item.cmd {
+      Disconnect(_) => kept.push(item)
+      PushMetadata => ()
+      _ => {
+        let wrong_gen = item.gen != cur_gen
+        let wrong_ws = item.workspace != "" && eff_ws != "" && item.workspace != eff_ws
+        if wrong_gen || wrong_ws {
+          reject_cmd(item.cmd, reason)
+        } else {
+          kept.push(item)
+        }
+      }
+    }
+  }
+  queued.clear()
+  for item in kept { queued.push(item) }
 }
 
 fn expire_queued(now_ms : Int64, queued : Array[QueuedOutbound]) -> Unit {
@@ -99,7 +143,10 @@ fn fail_all_pending(pending : Map[String, PendingAsk], posting : Map[String, Pos
           let _ = posting.remove(pkey)
           let _ = ch.send(Err(reason))
         }
-        FileChunk(_, _, _, _, _, _, _, _, ch) => { let _ = ch.send(Err(reason)) }
+        FileChunk(_, _, _, _, _, _, _, tmp_path, _, ch) => {
+          let _ = hc_path_unlink(tmp_path.as_cstr())
+          let _ = ch.send(Err(reason))
+        }
         Hello => ()
       }
       None => ()
@@ -124,7 +171,10 @@ fn expire_pending(now_ms : Int64, pending : Map[String, PendingAsk], posting : M
           let _ = posting.remove(pkey)
           let _ = ch.send(Err("comma request timed out"))
         }
-        FileChunk(_, _, _, _, _, _, _, _, ch) => { let _ = ch.send(Err("comma file download timed out")) }
+        FileChunk(_, _, _, _, _, _, _, tmp_path, _, ch) => {
+          let _ = hc_path_unlink(tmp_path.as_cstr())
+          let _ = ch.send(Err("comma file download timed out"))
+        }
         Hello => ()
       }
       None => ()
@@ -137,13 +187,15 @@ fn sleep_queue_aware(
   w : World,
   stop : host_runtime::CancelToken,
   ms : Int64,
+  cur_gen : Int64,
+  bridge : CommaBridge,
   out_ch : Channel[CommaOutboundCmd],
   queued : Array[QueuedOutbound],
 ) -> Bool {
   let end = clock_monotonic_us() + ms * 1000L
   while !host_runtime::cancelled(stop) && clock_monotonic_us() < end {
     let now_ms = clock_now_ms(w)
-    drain_to_queue(now_ms, out_ch, queued)
+    drain_to_queue(now_ms, cur_gen, bridge, out_ch, queued)
     expire_queued(now_ms, queued)
     for item in queued {
       match item.cmd { Disconnect(_) => return true; _ => () }
@@ -171,6 +223,8 @@ fn build_file_req_params(task : String, session : String, seq : Int64, msg_id_op
 fn dispatch_outbound_item(
   ws : Int64,
   cfg : LiveConnectConfig,
+  eff_ws : String,
+  cur_gen : Int64,
   host : CommaHostInfo,
   bridge : CommaBridge,
   pending : Map[String, PendingAsk],
@@ -179,17 +233,21 @@ fn dispatch_outbound_item(
   last_meta : String,
   item : QueuedOutbound,
 ) -> (Int, Bool, Bool, String) {
+  if item.gen != cur_gen || (item.workspace != "" && eff_ws != "" && item.workspace != eff_ws) {
+    reject_cmd(item.cmd, "comma connect workspace or connection changed")
+    return (next_req_id, false, false, last_meta)
+  }
   match item.cmd {
     Disconnect(_) => (next_req_id, true, true, last_meta)
     PushMetadata => {
-      let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, cfg.workspace)).unwrap_or("{}")
+      let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, cfg.workspace, cfg.owner_email)).unwrap_or("{}")
       let frame = build_metadata_frame(cfg, host, caps)
       let meta_json = base_codec::json_stringify(frame)
       if meta_json == last_meta { return (next_req_id, false, false, last_meta) }
       if !ws_send_json(ws, frame) { return (next_req_id, true, false, last_meta) }
       (next_req_id, false, false, meta_json)
     }
-    PostTask(task, session, text, key, declared, question_raw, files, reply) => {
+    PostTask(_, task, session, text, key, declared, question_raw, files, reply) => {
       let rid = "st-" + next_req_id.to_string()
       let pfields : Array[(String, base_codec::Json)] = [
         ("task", base_codec::json_str(task)),
@@ -228,12 +286,13 @@ fn dispatch_outbound_item(
       pending.set(rid, PendingAsk::{ deadline_ms: item.deadline_ms, kind: PendingKind::Post(key, reply) })
       (next_req_id + 1, false, false, last_meta)
     }
-    DownloadFile(task, session, seq, msg_id_opt, index, expected_size, dest_path, reply) => {
+    DownloadFile(_, task, session, seq, msg_id_opt, index, expected_size, dest_path, reply) => {
       if expected_size <= 0L {
         if write_atomic_bytes(dest_path, Bytes::new(0)) { let _ = reply.send(Ok(())) }
         else { let _ = reply.send(Err("cannot write downloaded comma file")) }
         return (next_req_id, false, false, last_meta)
       }
+      let tmp_path = dest_path + ".part." + random_hex_str(8)
       let rid = "st-" + next_req_id.to_string()
       let frame = base_codec::json_obj([
         ("type", base_codec::json_str("request")),
@@ -247,7 +306,7 @@ fn dispatch_outbound_item(
       }
       pending.set(rid, PendingAsk::{
         deadline_ms: item.deadline_ms,
-        kind: PendingKind::FileChunk(task, session, seq, msg_id_opt, index, expected_size, dest_path, 0L, reply),
+        kind: PendingKind::FileChunk(task, session, seq, msg_id_opt, index, expected_size, dest_path, tmp_path, 0L, reply),
       })
       (next_req_id + 1, false, false, last_meta)
     }
@@ -282,33 +341,37 @@ fn handle_pending_reply(
       }
       (next_req_id, false)
     }
-    FileChunk(task, session, seq, msg_id_opt, index, expected_size, dest_path, offset, ch) => {
+    FileChunk(task, session, seq, msg_id_opt, index, expected_size, dest_path, tmp_path, offset, ch) => {
       if mtype == "error" {
+        let _ = hc_path_unlink(tmp_path.as_cstr())
         let err = j_str(msg, "error")
         let _ = ch.send(Err(if err != "" { err } else { "comma task.file failed" }))
         return (next_req_id, false)
       }
       let res = base_codec::json_get(msg, "result").unwrap_or(base_codec::json_obj([]))
       let missing = j_str(res, "missing")
-      if missing != "" { let _ = ch.send(Err(missing)); return (next_req_id, false) }
+      if missing != "" {
+        let _ = hc_path_unlink(tmp_path.as_cstr())
+        let _ = ch.send(Err(missing))
+        return (next_req_id, false)
+      }
       let got_off = json_non_neg_i64(res, "offset")
       let chunk = match base_codec::base64_decode(j_str(res, "data")) {
         Some(b) => b
-        None => { let _ = ch.send(Err("invalid base64 in task.file")); return (next_req_id, false) }
+        None => {
+          let _ = hc_path_unlink(tmp_path.as_cstr())
+          let _ = ch.send(Err("invalid base64 in task.file"))
+          return (next_req_id, false)
+        }
       }
       if got_off != Some(offset) || chunk.length() == 0 || offset + chunk.length().to_int64() > expected_size {
+        let _ = hc_path_unlink(tmp_path.as_cstr())
         let _ = ch.send(Err("Comma gave a wrong part of file at " + offset.to_string()))
         return (next_req_id, false)
       }
-      let prev = if offset > 0L { match read_file_bytes(dest_path) { Ok(b) => b; Err(_) => Bytes::new(0) } } else { Bytes::new(0) }
-      let next_bytes = if prev.length() > 0 {
-        let combined = Bytes::new(prev.length() + chunk.length())
-        for i in 0..<prev.length() { combined[i] = prev[i] }
-        for i in 0..<chunk.length() { combined[prev.length() + i] = chunk[i] }
-        combined
-      } else { chunk }
-      if !write_atomic_bytes(dest_path, next_bytes) {
-        let _ = ch.send(Err("cannot write downloaded comma file"))
+      if !write_chunk_at(tmp_path, offset, chunk, offset == 0L) {
+        let _ = hc_path_unlink(tmp_path.as_cstr())
+        let _ = ch.send(Err("cannot write downloaded comma temp file"))
         return (next_req_id, false)
       }
       let next_off = offset + chunk.length().to_int64()
@@ -321,14 +384,20 @@ fn handle_pending_reply(
           ("params", build_file_req_params(task, session, seq, msg_id_opt, index, next_off)),
         ])
         if !ws_send_json(ws, frame) {
+          let _ = hc_path_unlink(tmp_path.as_cstr())
           let _ = ch.send(Err("comma websocket write failed"))
           return (next_req_id + 1, true)
         }
         pending.set(nrid, PendingAsk::{
           deadline_ms: clock_now_ms(w) + COMMA_ASK_TIMEOUT_MS,
-          kind: PendingKind::FileChunk(task, session, seq, msg_id_opt, index, expected_size, dest_path, next_off, ch),
+          kind: PendingKind::FileChunk(task, session, seq, msg_id_opt, index, expected_size, dest_path, tmp_path, next_off, ch),
         })
         return (next_req_id + 1, false)
+      }
+      if next_off != expected_size || hc_path_rename(tmp_path.as_cstr(), dest_path.as_cstr()) < 0 {
+        let _ = hc_path_unlink(tmp_path.as_cstr())
+        let _ = ch.send(Err("cannot publish downloaded comma file"))
+        return (next_req_id, false)
       }
       let _ = ch.send(Ok(()))
       (next_req_id, false)
@@ -354,10 +423,12 @@ pub fn run_comma_worker(
   let mut backoff = COMMA_INITIAL_BACKOFF_MS
   let mut attempt = 0
   let mut next_req_id = 1
+  let mut conn_gen = 1L
+  let mut seen_meta_ver = bridge.meta_ver.load()
   let stale_ms = stale_timeout_ms(w)
   while !host_runtime::cancelled(stop) {
     let now_outer = clock_now_ms(w)
-    drain_to_queue(now_outer, out_ch, queued)
+    drain_to_queue(now_outer, conn_gen, bridge, out_ch, queued)
     expire_queued(now_outer, queued)
     let cfg = match find_live_comma_cfg(w, data, initial_cfg.id) {
       Some(c) if c.enabled && c.comma_server != "" && c.comma_token != "" => c
@@ -370,13 +441,16 @@ pub fn run_comma_worker(
     }
     let (in_scope, eff_ws) = comma_workspace_in_scope(data, cfg.workspace)
     if !in_scope {
+      conn_gen = conn_gen + 1L
+      fail_stale_queued(queued, conn_gen, "", "comma connect out of workspace")
       state = CommaConnState::Disconnected
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("out of workspace"))
       let _ = on_change.send(true)
-      if sleep_queue_aware(w, stop, 250L, out_ch, queued) { break }
+      if sleep_queue_aware(w, stop, 250L, conn_gen, bridge, out_ch, queued) { break }
       continue
     }
     let scope_sig = comma_scope_signature(data, cfg)
+    fail_stale_queued(queued, conn_gen, eff_ws, "comma connect workspace changed")
     state = CommaConnState::Connecting
     let dial_name = if cfg.name != "" && cfg.name != cfg.id { cfg.name } else { host.hostname }
     let ws_url = match comma_connect_url(cfg.comma_server, dial_name, eff_ws, host.os, host.arch) {
@@ -407,7 +481,7 @@ pub fn run_comma_worker(
         state = CommaConnState::Reconnecting(attempt, backoff)
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(err_msg))
         let _ = on_change.send(true)
-        if sleep_queue_aware(w, stop, backoff, out_ch, queued) { break }
+        if sleep_queue_aware(w, stop, backoff, conn_gen, bridge, out_ch, queued) { break }
         backoff = if backoff * 2L <= COMMA_MAX_BACKOFF_MS { backoff * 2L } else { COMMA_MAX_BACKOFF_MS }
         continue
       }
@@ -422,8 +496,19 @@ pub fn run_comma_worker(
     let mut last_meta_json = ""
     while !host_runtime::cancelled(stop) {
       let now_ms = clock_now_ms(w)
-      drain_to_queue(now_ms, out_ch, queued)
+      drain_to_queue(now_ms, conn_gen, bridge, out_ch, queued)
       expire_queued(now_ms, queued)
+      let cur_meta_ver = bridge.meta_ver.load()
+      if state is Connected && cur_meta_ver != seen_meta_ver {
+        seen_meta_ver = cur_meta_ver
+        let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, cfg.workspace, cfg.owner_email)).unwrap_or("{}")
+        let frame = build_metadata_frame(cfg, host, caps)
+        let meta_json = base_codec::json_stringify(frame)
+        if meta_json != last_meta_json {
+          if !ws_send_json(ws, frame) { break }
+          last_meta_json = meta_json
+        }
+      }
       if state is Connected && queued.length() > 0 {
         let batch : Array[QueuedOutbound] = []
         for item in queued { batch.push(item) }
@@ -432,7 +517,7 @@ pub fn run_comma_worker(
         let mut bi = 0
         while bi < batch.length() {
           let (nid, close_ws, perm_stop, next_meta) = dispatch_outbound_item(
-            ws, cfg, host, bridge, pending, posting, next_req_id, last_meta_json, batch[bi],
+            ws, cfg, eff_ws, conn_gen, host, bridge, pending, posting, next_req_id, last_meta_json, batch[bi],
           )
           next_req_id = nid
           last_meta_json = next_meta
@@ -465,10 +550,10 @@ pub fn run_comma_worker(
       let mtype = j_str(msg, "type")
       if mtype == "connected" {
         let learned = comma_peer_from_frame(msg)
-        let _ = persist_comma_peer_info(w, data, cfg.id, learned)
+        let _ = bridge.call_rpc(cfg.id, CommaRpcKind::PersistPeerInfo(learned.product, learned.tenant_name, learned.group_name))
         // Fail-closed: never send an empty task.hello if comma-tasks.json is unreadable/corrupt.
         let taking_tasks = match CommaTasksStore::load_strict(w, data + "/comma-tasks.json") {
-          Ok(st) => st.taking(cfg.id)
+          Ok(st) => st.taking(cfg.id, workspace=eff_ws)
           Err(e) => {
             let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(e))
             let _ = on_change.send(true)
@@ -480,7 +565,8 @@ pub fn run_comma_worker(
         attempt = 0
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened("stillfail:" + cfg.id))
         let _ = on_change.send(true)
-        let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, cfg.workspace)).unwrap_or("{}")
+        seen_meta_ver = bridge.meta_ver.load()
+        let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, cfg.workspace, cfg.owner_email)).unwrap_or("{}")
         let meta_frame = build_metadata_frame(cfg, host, caps)
         last_meta_json = base_codec::json_stringify(meta_frame)
         if !ws_send_json(ws, meta_frame) { break }
@@ -512,21 +598,25 @@ pub fn run_comma_worker(
         let rid = j_str(msg, "id")
         let method = j_str(msg, "method")
         let params = base_codec::json_get(msg, "params").unwrap_or(base_codec::json_obj([]))
-        handle_comma_request(w, data, ws, cfg, bridge, posting, rid, method, params)
+        handle_comma_request(w, data, ws, cfg, eff_ws, bridge, posting, rid, method, params)
       }
     }
     if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
     hc_ws_close(ws)
     fail_all_pending(pending, posting, "comma websocket disconnected")
+    conn_gen = conn_gen + 1L
     if should_stop || host_runtime::cancelled(stop) {
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
       let _ = on_change.send(true)
       break
     }
-    // Re-check scope immediately: if scope changed cleanly, reconnect without unnecessary backoff.
+    // Re-check scope immediately: if scope changed cleanly, reject stale queued items and reconnect without backoff.
     let scope_changed = match find_live_comma_cfg(w, data, cfg.id) {
       Some(c) if c.enabled => comma_scope_signature(data, c) != scope_sig
       _ => false
+    }
+    if scope_changed {
+      fail_stale_queued(queued, conn_gen, "", "comma connect workspace or credentials changed")
     }
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
     let _ = on_change.send(true)
@@ -536,7 +626,7 @@ pub fn run_comma_worker(
     }
     attempt = attempt + 1
     state = CommaConnState::Reconnecting(attempt, backoff)
-    if sleep_queue_aware(w, stop, backoff, out_ch, queued) { break }
+    if sleep_queue_aware(w, stop, backoff, conn_gen, bridge, out_ch, queued) { break }
     backoff = if backoff * 2L <= COMMA_MAX_BACKOFF_MS { backoff * 2L } else { COMMA_MAX_BACKOFF_MS }
   }
   bridge.unregister_worker(initial_cfg.id)

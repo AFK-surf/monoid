@@ -36,8 +36,10 @@ pub enum CommaRpcKind {
   Put(String, String, String, String, String, String, String, String, Int64)
   Status(String, String)
   Leave(String, String)
-  // (connect_id, connect_ws)
-  Capabilities(String, String)
+  // (connect_id, connect_ws, owner_email)
+  Capabilities(String, String, String)
+  // (product, tenant_name, group_name) -> persisted via host_upkeep::update_config
+  PersistPeerInfo(Option[String], Option[String], Option[String])
   // (connect_ws, task_ref, after, limit)
   RouterRead(String, String, Int64, Int)
   // (connect_ws, task_ref, text, key, requester, close_card, expected_card_seq, requester_email)
@@ -58,28 +60,32 @@ pub struct CommaOutFile {
 }
 
 pub enum CommaOutboundCmd {
-  // (task, session, text, key, declared, question_raw, files, reply)
-  PostTask(String, String, String, String, Option[String], Option[String], ImmArray[CommaOutFile], Channel[Result[String, String]])
-  // (task, session, seq, msg_id_opt, index, expected_size, dest_path, reply)
-  DownloadFile(String, String, Int64, Option[String], Int, Int64, String, Channel[Result[Unit, String]])
+  // (workspace, task, session, text, key, declared, question_raw, files, reply)
+  PostTask(String, String, String, String, String, Option[String], Option[String], ImmArray[CommaOutFile], Channel[Result[String, String]])
+  // (workspace, task, session, seq, msg_id_opt, index, expected_size, dest_path, reply)
+  DownloadFile(String, String, String, Int64, Option[String], Int, Int64, String, Channel[Result[Unit, String]])
   PushMetadata
   Disconnect(String)
 }
 
 pub struct CommaBridge {
   pub rpc_in : Channel[CommaInboundRpc]
+  pub meta_ver : AtomicInt
+  pub reconcile_ver : AtomicInt
   workers : Mutex[Map[String, Channel[CommaOutboundCmd]]]
 }
 
 pub fn CommaBridge::new() -> CommaBridge {
   CommaBridge::{
     rpc_in: Channel::new(64),
+    meta_ver: AtomicInt::new(0),
+    reconcile_ver: AtomicInt::new(0),
     workers: Mutex::new(Map::new()),
   }
 }
 
 pub fn CommaBridge::clone(self : CommaBridge) -> CommaBridge {
-  CommaBridge::{ rpc_in: self.rpc_in, workers: self.workers }
+  CommaBridge::{ rpc_in: self.rpc_in, meta_ver: self.meta_ver, reconcile_ver: self.reconcile_ver, workers: self.workers }
 }
 
 pub fn CommaBridge::register_worker(self : CommaBridge, connect_id : String, ch : Channel[CommaOutboundCmd]) -> Unit {
@@ -94,6 +100,17 @@ pub fn CommaBridge::unregister_worker(self : CommaBridge, connect_id : String) -
   self.workers.unlock()
 }
 
+pub fn CommaBridge::has_worker(self : CommaBridge, connect_id : String) -> Bool {
+  let m = self.workers.lock()
+  let ok = m.get(connect_id).is_some()
+  self.workers.unlock()
+  ok
+}
+
+pub fn CommaBridge::reconcile_connects(self : CommaBridge) -> Unit {
+  let _ = self.reconcile_ver.fetch_add(1)
+}
+
 pub fn CommaBridge::send_outbound(self : CommaBridge, connect_id : String, cmd : CommaOutboundCmd) -> Result[Unit, String] {
   let m = self.workers.lock()
   let ch_opt = m.get(connect_id)
@@ -104,14 +121,9 @@ pub fn CommaBridge::send_outbound(self : CommaBridge, connect_id : String, cmd :
   }
 }
 
+// Lock-free, non-blocking coalesced metadata signal: increments monotonic version counter (never blocks sessions actor).
 pub fn CommaBridge::push_metadata_all(self : CommaBridge) -> Unit {
-  let m = self.workers.lock()
-  let chs : Array[Channel[CommaOutboundCmd]] = []
-  for k in m.keys() { chs.push(m[k]) }
-  self.workers.unlock()
-  for ch in chs {
-    let _ = ch.send(CommaOutboundCmd::PushMetadata)
-  }
+  let _ = self.meta_ver.fetch_add(1)
 }
 
 pub fn CommaBridge::disconnect(self : CommaBridge, connect_id : String, reason : String) -> Unit {
@@ -293,6 +305,7 @@ fn handle_comma_request(
   data : String,
   ws : Int64,
   cfg : LiveConnectConfig,
+  eff_ws : String,
   bridge : CommaBridge,
   posting : Map[String, PostingEntry],
   req_id : String,
@@ -326,7 +339,7 @@ fn handle_comma_request(
       Ok(_) => ()
     }
     let start = CommaTaskStart::{ requester: requester, title: title, runtime: runtime, model: model, memory: memory, extra: [] }
-    match comma_tasks_invited(store_path, cfg.id, task, start, answered, links_opt) {
+    match comma_tasks_invited(store_path, cfg.id, task, start, answered, links_opt, workspace=eff_ws) {
       Ok(rec) => ws_send_response(ws, req_id, base_codec::json_obj([
         ("session", base_codec::json_str(cfg.id + ":TASK:" + rec.thread_ts)),
         ("thread", base_codec::json_str("TASK/" + rec.thread_ts)),
@@ -342,8 +355,8 @@ fn handle_comma_request(
     let rec = match CommaTasksStore::load_strict(w, store_path) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
       Ok(st) => match st.get(cfg.id, task) {
-        Some(r) => r
-        None => {
+        Some(r) if r.workspace == "" || eff_ws == "" || r.workspace == eff_ws => r
+        _ => {
           ws_send_response(ws, req_id, base_codec::json_obj([
             ("unknown", base_codec::json_bool(true)),
             ("gone", base_codec::json_bool(true)),
@@ -390,7 +403,7 @@ fn handle_comma_request(
     let rec = match CommaTasksStore::load_strict(w, store_path) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
       Ok(st) => match st.get(cfg.id, task) {
-        Some(r) if !r.left => r
+        Some(r) if !r.left && (r.workspace == "" || eff_ws == "" || r.workspace == eff_ws) => r
         _ => {
           ws_send_response(ws, req_id, base_codec::json_obj([
             ("state", base_codec::json_str("gone")),
@@ -414,13 +427,22 @@ fn handle_comma_request(
 
   if method == "task.leave" {
     let task = j_str(params, "task").trim()
-    match comma_tasks_mark_left(store_path, cfg.id, task) {
+    let belongs = match CommaTasksStore::load_strict(w, store_path) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
-      Ok(Some(rec)) => match bridge.call_rpc(cfg.id, CommaRpcKind::Leave(task, rec.thread_ts)) {
-        Err(e) => { ws_send_error(ws, req_id, e); return }
-        Ok(_) => ()
+      Ok(st) => match st.get(cfg.id, task) {
+        Some(r) => r.workspace == "" || eff_ws == "" || r.workspace == eff_ws
+        None => false
       }
-      Ok(None) => ()
+    }
+    if belongs {
+      match comma_tasks_mark_left(store_path, cfg.id, task) {
+        Err(e) => { ws_send_error(ws, req_id, e); return }
+        Ok(Some(rec)) => match bridge.call_rpc(cfg.id, CommaRpcKind::Leave(task, rec.thread_ts)) {
+          Err(e) => { ws_send_error(ws, req_id, e); return }
+          Ok(_) => ()
+        }
+        Ok(None) => ()
+      }
     }
     ws_send_response(ws, req_id, base_codec::json_obj([]))
     return

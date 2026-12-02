@@ -584,17 +584,81 @@ setTimeout(main, 120);
     const savedLine = String(fetchResp.result.content[0].text).split("\n")[1]!.trim();
     assert.equal(readFileSync(savedLine, "utf8"), "hello-comma");
 
-    // 6. Router task.read & task.say with caller key idempotency (P1-9)
+    // 6. Router task.read (P0-2 redaction), task.say idempotency/namespace/participants (P1-2),
+    //    card CAS & silent close on real closed_cards (P1-1), and multi-member cross-ws rejection (P0-3)
+    const secretCard = JSON.stringify({ type: "login", login: "lg_secret_999", assignee: "ada@example.test" });
+    const secretAtt = JSON.stringify([{ id: "a1", name: "doc.pdf", size: 42, path: "/secret/local/doc.pdf", url: "file:///secret" }]);
+    const secretN = (db.prepare("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?").get(thRow.id) as any).n;
+    db.prepare(
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,card,attachments,at) VALUES(?,?,'message','agent',?,'sign in',?,?,100)",
+    ).run(thRow.id, secretN, key1, secretCard, secretAtt);
+    const closeCardJson = JSON.stringify({
+      type: "options",
+      options: [{ label: "Proceed", action: "reply" }, { label: "Skip", action: "close" }],
+    });
+    const optCardN = secretN + 1;
+    db.prepare(
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(?,?,'message','agent',?,'pick one',?,101)",
+    ).run(thRow.id, optCardN, key1, closeCardJson);
+
     const rRead = await fake.request("task.read", { task: String(thRow.id), after: 0, limit: 50 });
     assert.equal(rRead.type, "response");
-    assert.ok(Array.isArray(rRead.result.messages) && rRead.result.messages.length >= 2);
-    const rSay1 = await fake.request("task.say", { task: String(thRow.id), text: "Router hello", key: "rk-idem-1", requester_name: "Router" });
-    assert.equal(rSay1.type, "response");
-    const rSay2 = await fake.request("task.say", { task: String(thRow.id), text: "Router hello", key: "rk-idem-1", requester_name: "Router" });
+    const secretMsg = rRead.result.messages.find((m: Json) => m.seq === secretN);
+    assert.deepEqual(secretMsg.card, { type: "login" }, "P0-2: login card internal id must be stripped");
+    assert.deepEqual(secretMsg.files, [{ name: "doc.pdf", size: 42 }], "P0-2: attachment path/url must be stripped");
+
+    // P1-1: stale expected_card_seq rejected; matching expected_card_seq + silent close writes closed_cards/card_choices without new entry
+    const staleCas = await fake.request("task.say", {
+      task: String(thRow.id), text: "Skip", key: "rk-stale", requester_name: "Router", close_card: true, expected_card_seq: optCardN + 99,
+    });
+    assert.equal(staleCas.type, "error");
+    assert.match(staleCas.error, /stale_card/);
+    const entriesBeforeClose = (db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread=?").get(thRow.id) as any).n;
+    const silentClose = await fake.request("task.say", {
+      task: String(thRow.id), text: "Skip", key: "rk-close", requester_name: "Router", close_card: true, expected_card_seq: optCardN,
+    });
+    assert.equal(silentClose.type, "response", JSON.stringify(silentClose));
+    assert.equal(silentClose.result.seq, optCardN);
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread=?").get(thRow.id) as any).n, entriesBeforeClose, "silent close must not insert entry");
+    assert.ok(db.prepare("SELECT 1 FROM closed_cards WHERE thread=? AND n=?").get(thRow.id, optCardN), "closed_cards row written");
+    assert.equal((db.prepare("SELECT option FROM card_choices WHERE thread=? AND n=?").get(thRow.id, optCardN) as any)?.option, "Skip");
+    const repeatClose = await fake.request("task.say", {
+      task: String(thRow.id), text: "Skip", key: "rk-close-2", requester_name: "Router", close_card: true, expected_card_seq: optCardN,
+    });
+    assert.equal(repeatClose.type, "error", "already-closed card must reject CAS");
+    const rReadClosed = await fake.request("task.read", { task: String(thRow.id), after: optCardN - 1, limit: 10 });
+    const closedCardMsg = rReadClosed.result.messages.find((m: Json) => m.seq === optCardN);
+    assert.equal(closedCardMsg.card.closed, true);
+    assert.equal(closedCardMsg.card.choice, "Skip");
+
+    // P1-2: namespaced key, requester_email in comma_task_participants, comma_router_connects
+    const rSay1 = await fake.request("task.say", {
+      task: String(thRow.id), text: "Router hello", key: "rk-idem-1", requester_name: "Router", requester_email: "Bob@Example.Test",
+    });
+    assert.equal(rSay1.type, "response", JSON.stringify(rSay1));
+    const rSay2 = await fake.request("task.say", {
+      task: String(thRow.id), text: "Router hello", key: "rk-idem-1", requester_name: "Router", requester_email: "Bob@Example.Test",
+    });
     assert.equal(rSay2.type, "response");
     assert.equal(rSay2.result.seq, rSay1.result.seq, "idempotent key must return same seq");
-    const sayCount = db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread=? AND text='Router hello'").get(thRow.id) as any;
-    assert.equal(sayCount.n, 1, "idempotent task.say must not insert duplicate entry");
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread=? AND text='Router hello'").get(thRow.id) as any).n, 1);
+    const onceRow = db.prepare("SELECT key, pending FROM comma_router_once WHERE key='cm:rk-idem-1'").get() as any;
+    assert.equal(onceRow?.pending, 0, "P1-2: key must be connect-namespaced and completed (pending=0)");
+    assert.ok(db.prepare("SELECT 1 FROM comma_router_connects WHERE thread=?").get(thRow.id));
+    assert.ok(db.prepare("SELECT 1 FROM comma_task_participants WHERE thread=? AND email='bob@example.test'").get(thRow.id));
+
+    // P0-3: multi-member thread with one ws_2 member must be rejected by ws_1 task.say
+    const crossTh = db.prepare(
+      "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT','888.000001','Cross','u',1,?) RETURNING id",
+    ).get(key1) as any;
+    db.prepare(
+      "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('ws2_sess','chat','ws2_sess','B','u','claude','cc',?,'tok2',1,1,'ws_2')",
+    ).run(dir);
+    db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,?,?,1)").run(crossTh.id, key1, "chat");
+    db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,?,?,2)").run(crossTh.id, "ws2_sess", "chat");
+    const crossSay = await fake.request("task.say", { task: String(crossTh.id), text: "cross ws", key: "rk-cross", requester_name: "Router" });
+    assert.equal(crossSay.type, "error");
+    assert.match(crossSay.error, /no such chat of the workspace/);
 
     // 7. Leave scoped ONLY to current thread + Re-invite clears left_at and delivers new messages (P1-4)
     const otherTh = db.prepare(
@@ -628,10 +692,40 @@ setTimeout(main, 120);
     assert.match(unknownRes.error, /not something a still\.fail station does/);
     db.close();
 
-    // 8. P0: Workspace A -> B switch disconnects old socket and reconnects with stillfail_workspace=ws_2
+    // 8. P0-1: Workspace A -> B switch disconnects old socket, reconnects with ws_2,
+    //    excludes ws_1 tasks from ws_2's task.hello, and treats ws_1 tasks as unknown/gone on ws_2
     const countBeforeSwitch = fake.connectCount;
+    const hellosBeforeSwitch = fake.asked.filter((f) => f.method === "task.hello").length;
     writeConfig("ws_2");
-    await waitFor("reconnect on workspace A->B switch", () => fake.connectCount > countBeforeSwitch && fake.dialUrl.includes("stillfail_workspace=ws_2"));
+    await waitFor("reconnect on workspace A->B switch", () =>
+      fake.connectCount > countBeforeSwitch &&
+      fake.dialUrl.includes("stillfail_workspace=ws_2") &&
+      fake.asked.filter((f) => f.method === "task.hello").length > hellosBeforeSwitch,
+    );
+    const helloWs2 = fake.asked.filter((f) => f.method === "task.hello").at(-1);
+    assert.ok(
+      !helloWs2.params.tasks.some((t: Json) => t.task === "cnv_1" || t.task === "cnv_bind"),
+      `P0-1: ws_2 task.hello must not include ws_1 tasks, got ${JSON.stringify(helloWs2.params.tasks)}`,
+    );
+    const crossPut = await fake.request("task.put", { task: "cnv_1", messages: [] });
+    assert.deepEqual(crossPut.result, { unknown: true, gone: true }, "P0-1: ws_1 task must be unknown/gone on ws_2");
+
+    // 8b. P1-6: Disable connect via PutConnect (worker exits), then re-enable via PutConnect -> worker respawns & reconnects
+    const disRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/cm`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(disRes.status, 200);
+    await waitFor("socket closed after PutConnect disable", () => fake.socket === null);
+    const countBeforeReenable = fake.connectCount;
+    const enRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/cm`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(enRes.status, 200);
+    await waitFor("worker respawned & reconnected after PutConnect re-enable", () => fake.connectCount > countBeforeReenable);
 
     // 9. P0: Workspace exit (removed_at set in cloud.json) immediately disconnects and refuses reconnection
     writeCloud({ workspace: "ws_1", removed_at: Date.now() });

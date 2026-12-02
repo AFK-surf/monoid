@@ -31,6 +31,7 @@ pub struct CommaTaskStart {
 pub struct CommaTaskRecord {
   pub task : String
   pub thread_ts : String
+  pub workspace : String
   pub start : CommaTaskStart
   pub fetched : Int64
   pub answered : Int64
@@ -387,6 +388,9 @@ fn task_record_to_json(rec : CommaTaskRecord) -> base_codec::Json {
     ("fetched", base_codec::json_num(rec.fetched.to_double())),
     ("answered", base_codec::json_num(rec.answered.to_double())),
   ]
+  if rec.workspace != "" {
+    fields.push(("workspace", base_codec::json_str(rec.workspace)))
+  }
   if rec.left {
     fields.push(("left", base_codec::json_bool(true)))
   }
@@ -407,6 +411,7 @@ fn task_record_from_json(task_key : String, j : base_codec::Json) -> Result[Comm
   let eff_task = if task != "" { task } else { task_key }
   let tts = j_str(j, "threadTs")
   let eff_tts = if tts != "" { tts } else { comma_thread_ts_of(eff_task) }
+  let ws = j_str(j, "workspace").trim()
   let start_fs = match base_codec::json_get(j, "start") {
     Some(Obj(fs)) => fs
     _ => return Err("comma-tasks.json: missing start object for task " + eff_task)
@@ -438,13 +443,14 @@ fn task_record_from_json(task_key : String, j : base_codec::Json) -> Result[Comm
   let rec_extra : Array[(String, base_codec::Json)] = []
   for pair in raw_fields {
     let k = pair.0
-    if k != "task" && k != "threadTs" && k != "start" && k != "fetched" && k != "answered" && k != "left" && k != "links" {
+    if k != "task" && k != "threadTs" && k != "workspace" && k != "start" && k != "fetched" && k != "answered" && k != "left" && k != "links" {
       rec_extra.push(pair)
     }
   }
   Ok(CommaTaskRecord::{
     task: eff_task,
     thread_ts: eff_tts,
+    workspace: ws,
     start: start,
     fetched: j_i64(j, "fetched", 0L),
     answered: j_i64(j, "answered", 0L),
@@ -545,13 +551,15 @@ pub fn CommaTasksStore::by_thread(self : CommaTasksStore, connect_id : String, t
   }
 }
 
-pub fn CommaTasksStore::taking(self : CommaTasksStore, connect_id : String) -> Array[CommaTaskRecord] {
+pub fn CommaTasksStore::taking(self : CommaTasksStore, connect_id : String, workspace : String = "") -> Array[CommaTaskRecord] {
   let out : Array[CommaTaskRecord] = []
   match self.by_connect.get(connect_id) {
     Some(cmap) => {
       for tid in cmap.keys() {
         let rec = cmap[tid]
-        if !rec.left { out.push(rec) }
+        if !rec.left && (workspace == "" || rec.workspace == "" || rec.workspace == workspace) {
+          out.push(rec)
+        }
       }
     }
     None => ()
@@ -590,6 +598,7 @@ pub fn comma_tasks_invited(
   start : CommaTaskStart,
   answered : Int64,
   links_opt : Option[CommaTaskLinks],
+  workspace : String = "",
 ) -> Result[CommaTaskRecord, String] {
   let _ = COMMA_TASKS_LOCK.lock()
   let res = match load_strict_unlocked(path) {
@@ -603,65 +612,63 @@ pub fn comma_tasks_invited(
           m
         }
       }
-      let rec = match cmap.get(task) {
+      let eff_ws = workspace.trim()
+      let rec_res = match cmap.get(task) {
+        Some(old) if old.workspace != "" && eff_ws != "" && old.workspace != eff_ws =>
+        Err("task belongs to a different workspace")
         Some(old) if !old.left => {
           let next_mem = match start.memory { Some(m) => Some(m); None => old.start.memory }
           let next_links = match links_opt { Some(ls) => Some(ls); None => old.links }
-          CommaTaskRecord::{
+          let next_ws = if old.workspace != "" { old.workspace } else { eff_ws }
+          Ok(CommaTaskRecord::{
             task: old.task,
             thread_ts: old.thread_ts,
+            workspace: next_ws,
             start: CommaTaskStart::{
-              requester: old.start.requester,
-              title: old.start.title,
-              runtime: old.start.runtime,
-              model: old.start.model,
-              memory: next_mem,
-              extra: old.start.extra,
+              requester: old.start.requester, title: old.start.title,
+              runtime: old.start.runtime, model: old.start.model,
+              memory: next_mem, extra: old.start.extra,
             },
-            fetched: old.fetched,
-            answered: old.answered,
-            left: false,
-            links: next_links,
-            extra: old.extra,
-          }
+            fetched: old.fetched, answered: old.answered, left: false,
+            links: next_links, extra: old.extra,
+          })
         }
         Some(old) => {
           let max_ans = if answered > old.answered { answered } else { old.answered }
           let next_links = match links_opt { Some(ls) => Some(ls); None => old.links }
           let next_mem = match start.memory { Some(m) => Some(m); None => old.start.memory }
-          CommaTaskRecord::{
+          let next_ws = if eff_ws != "" { eff_ws } else { old.workspace }
+          Ok(CommaTaskRecord::{
             task: task,
             thread_ts: old.thread_ts,
+            workspace: next_ws,
             start: CommaTaskStart::{
-              requester: start.requester,
-              title: start.title,
-              runtime: start.runtime,
-              model: start.model,
-              memory: next_mem,
-              extra: old.start.extra,
+              requester: start.requester, title: start.title,
+              runtime: start.runtime, model: start.model,
+              memory: next_mem, extra: old.start.extra,
             },
-            fetched: old.fetched,
-            answered: max_ans,
-            left: false,
-            links: next_links,
-            extra: old.extra,
-          }
+            fetched: old.fetched, answered: max_ans, left: false,
+            links: next_links, extra: old.extra,
+          })
         }
-        None => CommaTaskRecord::{
+        None => Ok(CommaTaskRecord::{
           task: task,
           thread_ts: comma_thread_ts_of(task),
+          workspace: eff_ws,
           start: start,
           fetched: 0L,
           answered: if answered > 0L { answered } else { 0L },
           left: false,
           links: links_opt,
           extra: [],
-        }
+        })
       }
-      cmap.set(task, rec)
-      match save_atomic_unlocked(st) {
-        Ok(_) => Ok(rec)
+      match rec_res {
         Err(e) => Err(e)
+        Ok(rec) => {
+          cmap.set(task, rec)
+          match save_atomic_unlocked(st) { Ok(_) => Ok(rec); Err(e) => Err(e) }
+        }
       }
     }
   }
@@ -699,6 +706,7 @@ pub fn comma_tasks_given(
           let updated = CommaTaskRecord::{
             task: old.task,
             thread_ts: old.thread_ts,
+            workspace: old.workspace,
             start: old.start,
             fetched: next_fetched,
             answered: next_answered,
@@ -735,6 +743,7 @@ pub fn comma_tasks_mark_left(
           let updated = CommaTaskRecord::{
             task: old.task,
             thread_ts: old.thread_ts,
+            workspace: old.workspace,
             start: old.start,
             fetched: old.fetched,
             answered: old.answered,

@@ -340,15 +340,12 @@ pub fn find_connect_cfg(
   find_connect_cfg_in_data(data, kind, wanted_id, want_ws, home_ws)
 }
 
-pub fn persist_comma_peer_info(
-  w : World,
-  data : String,
+// Pure JSON transform for `host_upkeep::update_config` (never reads/writes `config.json` directly).
+pub fn apply_comma_peer_info_fields(
+  cfg_fields : Array[(String, base_codec::Json)],
   connect_id : String,
   learned : CommaPeerInfo,
 ) -> Bool {
-  let path = data + "/config.json"
-  let text = match read_file_bytes(path) { Ok(b) => b.to_string(); Err(_) => return false }
-  let cfg_fields = match base_codec::json_parse(text) { Ok(Obj(fs)) => fs; _ => return false }
   let connects = match base_codec::json_get(base_codec::json_obj(cfg_fields), "connects") {
     Some(Arr(xs)) => xs
     _ => return false
@@ -387,11 +384,5 @@ pub fn persist_comma_peer_info(
   }
   if !changed { return false }
   base_codec::json_obj_set(cfg_fields, "connects", base_codec::json_arr(next_connects))
-  let out = base_codec::json_stringify(base_codec::json_obj(cfg_fields)) + "\n"
-  let tmp = path + ".tmp." + clock_now_ms(w).to_string()
-  if fs_write(w, tmp, out).is_err() || !fs_rename(w, tmp, path) {
-    let _ = fs_remove(w, tmp)
-    return false
-  }
   true
 }
