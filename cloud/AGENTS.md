@@ -42,7 +42,8 @@
   conflicting writes return 409 with `{ head, entries }`, and replacing an existing genesis requires explicit
   `replace: <currentGenesis>`. `Account` DO pushes `personal_lock` on `/v1/events` and sends a stateless
   `person_lock` wakeup hint to member workspaces' stations (which read authoritative chains from `Account` DO via
-  `person_lock.get`). Workspace locks latch into strict linear CAS (`workspaces.lock_strict = 1`) on their first
+  `person_lock.get`; when an Account DO stays unreachable past inline retries, Cloud replies with
+  `{ type: "person_lock_retry", sub, root }` instead of closing the socket so stations back off per root). Workspace locks latch into strict linear CAS (`workspaces.lock_strict = 1`) on their first
   `cas: true` write (rejecting `keep: true` forks with 409 `{ head, entries }`), and a new root only restarts an
   already-persisted `disable` chain (never in the same unverified batch). Conditional `DELETE /v1/workspaces/:id/lock?genesis=...&head=...`
   on a moved lock (`kind === "moved"`) acts as defense-in-depth against stale/buggy clients (distinct from

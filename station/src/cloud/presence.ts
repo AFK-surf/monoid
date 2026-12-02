@@ -20,7 +20,7 @@ import { type ProviderSpec, signedHeaders } from "./provider.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Ways, waysOf } from "../mesh/ways.ts";
 import { globalRelaysOf } from "../mesh/global-relays.ts";
-import { type PersonSyncOptions, applyPersonLockFrame, personLockAsksAll, sendPersonLockAsks } from "./person-sync.ts";
+import { PersonLockRetries, type PersonSyncOptions, applyPersonLockFrame, applyPersonLockRetryFrame, personLockAsksAll, sendPersonLockAsks } from "./person-sync.ts";
 
 /// The cloud expects a "ping" this often and drops a station silent for three of them.
 const PING_MS = 30_000;
@@ -73,6 +73,8 @@ export type PresenceParts = {
   said?: (event: CloudSaid) => void;
   /// The heartbeat's timer (tests: theirs).
   every?: (ms: number, f: () => void) => () => void;
+  /// One-shot timer for bounded failure retries (tests: theirs).
+  after?: (ms: number, f: () => void) => () => void;
 };
 
 /// Whether another station uses this one's key, as its sockets end (`ended`) and hold (`steady`): REPLACED_IN_A_ROW
@@ -108,7 +110,7 @@ export class Replaced {
 }
 
 /// Keeps the socket for good (until interrupted): open while the station is up.
-export const presence = ({ cloud, key, up, spec, said, every = wall.every }: PresenceParts) => Effect.gen(function* () {
+export const presence = ({ cloud, key, up, spec, said, every = wall.every, after = wall.after }: PresenceParts) => Effect.gen(function* () {
   const until = (wanted: boolean) => SubscriptionRef.changes(up).pipe(Stream.filter((now) => now === wanted), Stream.runHead);
   let backoff = 1000;
   const writePresence = presenceWriter(cloud.state.data);
@@ -132,7 +134,7 @@ export const presence = ({ cloud, key, up, spec, said, every = wall.every }: Pre
     const plane = spec();
     // The socket, until it ends or the station stops answering (then it is closed: offline at the cloud).
     const notAnswering = { why: `station not answering; went offline at ${plane.name}`, code: null, held: false, reconnectNow: false };
-    const ended = yield* Effect.result(Effect.raceFirst(connect(s, key, plane, said, every, replaced, writePresence), Effect.as(until(false), notAnswering)));
+    const ended = yield* Effect.result(Effect.raceFirst(connect(s, key, plane, said, every, after, replaced, writePresence), Effect.as(until(false), notAnswering)));
     lapse(s);
     if (ended._tag === "Success") replaced.ended(ended.success.code, ended.success.held);
     const why = ended._tag === "Success" ? ended.success.why : failureText(ended.failure);
@@ -208,13 +210,14 @@ function cloudSaid(event: unknown, said?: (event: CloudSaid) => void): boolean {
 
 /// One socket, signed at connect like enrollment: succeeds with why it ended when the cloud closes it (its code, and
 /// whether it held a heartbeat first), fails when it can't be had or breaks; closed when interrupted.
-const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((event: CloudSaid) => void) | undefined, every: (ms: number, f: () => void) => () => void, replaced: Replaced, writePresence: ReturnType<typeof presenceWriter>) =>
+const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((event: CloudSaid) => void) | undefined, every: (ms: number, f: () => void) => () => void, after: (ms: number, f: () => void) => () => void, replaced: Replaced, writePresence: ReturnType<typeof presenceWriter>) =>
   Effect.callback<{ why: string; code: number | null; held: boolean; reconnectNow?: boolean }, Error>((resume) => {
     let created: WebSocket | undefined;
     let ping: (() => void) | undefined;
     let unlisten = () => {};
     let unlistenWays = () => {};
     let unlistenPerson = () => {};
+    const personRetries = new PersonLockRetries(after);
     try {
       const state = s.state!;
       const connectedOrigin = state.origin;
@@ -233,6 +236,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
       // The workspaces' ways, to still.fail's cloud alone (Comma's plane keeps none: provider.ts).
       const tellWays = plane.provider === "stillfail" ? waysTeller(s, waysOf(s), send, open) : () => {};
       const personOpts: PersonSyncOptions = {
+        retries: personRetries,
         onPersistError: () => {
           // Close the presence socket so the outer exponential-backoff loop reconnects and re-fetches from the durable cursor.
           if (socket.readyState === WebSocket.OPEN) socket.close(1011, "person-chains-persist-failed");
@@ -347,6 +351,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         unlisten();
         unlistenWays();
         unlistenPerson();
+        personRetries.clear();
         if (originChanged) {
           resume(Effect.succeed({ why: "cloud origin changed", code: null, held: true, reconnectNow: true }));
           return;
@@ -361,6 +366,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         unlisten();
         unlistenWays();
         unlistenPerson();
+        personRetries.clear();
         if (regional) socket.terminate();
         else socket.close();
       });
@@ -370,6 +376,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
       unlisten();
       unlistenWays();
       unlistenPerson();
+      personRetries.clear();
       if (created) {
         created.removeAllListeners();
         created.on("error", () => {});
@@ -704,6 +711,8 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
     takeFromPlane(s, body.entries, typeof body.workspace === "string" && body.workspace !== s.state?.workspace ? body.workspace : null, send);
   } else if (body?.type === "person_lock" && s.provider() === "stillfail") {
     void applyPersonLockFrame(s, body, send, personOpts);
+  } else if (body?.type === "person_lock_retry" && s.provider() === "stillfail") {
+    applyPersonLockRetryFrame(s, body, send, personOpts?.retries);
   }
 }
 

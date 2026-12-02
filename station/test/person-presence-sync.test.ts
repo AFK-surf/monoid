@@ -67,7 +67,11 @@ function testClock() {
   return { clock, close: () => Effect.runPromise(Scope.close(scope, Exit.void)) };
 }
 
-async function makeStation(t: { after: (f: () => Promise<void>) => void }, provider: "stillfail" | "comma" = "stillfail") {
+async function makeStation(
+  t: { after: (f: () => Promise<void>) => void },
+  provider: "stillfail" | "comma" = "stillfail",
+  after?: (ms: number, f: () => void) => () => void,
+) {
   const fake = new FakeControlPlane({ provider });
   const origin = await fake.start();
   const data = mkdtempSync(join(tmpdir(), "person-presence-"));
@@ -86,7 +90,7 @@ async function makeStation(t: { after: (f: () => Promise<void>) => void }, provi
   const time = testClock();
   let fiber: Fiber.Fiber<unknown, unknown> | null = null;
   const start = () => {
-    fiber = Effect.runFork(presence({ cloud: { state, changes: Stream.never }, key, up, spec, every }).pipe(Effect.provideService(Clock.Clock, time.clock)));
+    fiber = Effect.runFork(presence({ cloud: { state, changes: Stream.never }, key, up, spec, every, ...(after ? { after } : {}) }).pipe(Effect.provideService(Clock.Clock, time.clock)));
   };
   let asked = 0;
   const barrier = async (n = 1) => {
@@ -709,4 +713,126 @@ test("regaining shared workspace on the same open presence socket catches up a p
   assert.equal(chains.kept(alice.genesis)?.length, 3, "revocation persisted durably on same open socket");
   assert.equal(s.state.vaultLock(ws)?.devices.has(oldDev.base.hex), false, "revoked device immediately refused");
   assert.equal(s.fake.sockets.length, 1, "completed without reconnecting");
+});
+
+test("person_lock_retry: bounded exponential backoff (1s..60s, max 8), dedupe, fresh cursor, cancel on reply/wakeup/close, kept-roots-only & Comma ignore", async (t) => {
+  type Scheduled = { ms: number; fn: () => void; cancelled: boolean };
+  const scheduled: Scheduled[] = [];
+  const fakeAfter = (ms: number, fn: () => void) => {
+    const item: Scheduled = { ms, fn, cancelled: false };
+    scheduled.push(item);
+    return () => {
+      item.cancelled = true;
+    };
+  };
+  const liveTimers = () => scheduled.filter((x) => !x.cancelled);
+
+  const s = await makeStation(t, "stillfail", fakeAfter);
+  const ws = s.state.home()!;
+  const chains = personChainsOf(s.state);
+  const alice = personal("alice", 1700000000);
+  const dev2 = { key: ed(), base: ed() };
+  chains.take(alice.genesis, "alice", alice.chain, ws);
+  await chains.written();
+
+  s.start();
+  await s.barrier(1);
+  assert.equal(s.personGets().length, 1, "initial open ask sent");
+
+  // 1. Unknown/unkept genesis & mismatched sub allocate ZERO timers.
+  s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock_retry", sub: "alice", root: "ab".repeat(32) }));
+  s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock_retry", sub: "mallory", root: alice.genesis }));
+  await s.barrier(1);
+  assert.equal(scheduled.length, 0, "unkept root and wrong sub ignored");
+
+  // 2. First retry schedules 1000ms; duplicate retry while armed is ignored (does not reset or stack).
+  s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock_retry", sub: "alice", root: alice.genesis }));
+  s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock_retry", sub: "alice", root: alice.genesis }));
+  await s.barrier(1);
+  assert.deepEqual(scheduled.map((x) => x.ms), [1000], "duplicate retry while armed deduplicated");
+
+  // 3. Advance local chain before timer fires -> fired ask uses the latest durable cursor (after=1, not stale 0).
+  const e1 = alice.add("device", { key: dev2.key.id, id: dev2.base.hex, label: "second" }, alice.first.key, 1700000010);
+  chains.take(alice.genesis, "alice", [e1], ws);
+  await chains.written();
+  const firstTimer = scheduled.shift()!;
+  firstTimer.fn();
+  await s.fake.when(() => s.personGets().length >= 2);
+  assert.equal(s.personGets().at(-1)?.after, 1, "retry re-reads latest durable cursor at fire time");
+
+  // 4. Subsequent failures advance exponential backoff through attempt 8 (2s, 4s, 8s, 16s, 32s, 60s, 60s), then cap!
+  const expectedDelays = [2000, 4000, 8000, 16000, 32000, 60000, 60000];
+  for (let i = 0; i < expectedDelays.length; i++) {
+    s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock_retry", sub: "alice", root: alice.genesis }));
+    await s.barrier(1);
+    assert.equal(scheduled.length, 1, `attempt ${i + 2} armed`);
+    assert.equal(scheduled[0]!.ms, expectedDelays[i], `attempt ${i + 2} delay matches ${expectedDelays[i]}ms`);
+    const item = scheduled.shift()!;
+    item.fn();
+    await s.fake.when(() => s.personGets().length >= 3 + i);
+  }
+  // 9th retry hint is capped (exhausted) — no 9th timer armed even under flood!
+  s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock_retry", sub: "alice", root: alice.genesis }));
+  s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock_retry", sub: "alice", root: alice.genesis }));
+  await s.barrier(1);
+  assert.equal(scheduled.length, 0, "retries stop after 8 attempts until fresh wakeup or reconnect");
+
+  // 5. Fresh stateless wakeup resets exhausted state and immediately re-asks.
+  const getsBeforeWakeup = s.personGets().length;
+  s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock", sub: "alice" }));
+  await s.fake.when(() => s.personGets().length >= getsBeforeWakeup + 1);
+  s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock_retry", sub: "alice", root: alice.genesis }));
+  await s.barrier(1);
+  assert.deepEqual(scheduled.map((x) => x.ms), [1000], "wakeup resets backoff back to 1000ms");
+
+  // 6. Valid reply cancels armed retry timer and resets backoff.
+  const e2 = alice.add("device.remove", { key: dev2.key.id }, alice.first.key, 1700000020);
+  s.fake.sockets[0]!.send(JSON.stringify({
+    type: "person_lock",
+    sub: "alice",
+    head: { seq: 2, hash: entryHash(e2), genesis: alice.genesis },
+    entries: [e2],
+  }));
+  await s.barrier(1);
+  await chains.durableWritten();
+  assert.equal(liveTimers().length, 0, "valid reply cancels pending retry timer");
+  assert.equal(chains.kept(alice.genesis)?.length, 3, "delta applied durably");
+
+  // 7. Empty up-to-date reply (`entries: []`) also cancels armed retry timer; socket close cancels any remaining timer.
+  scheduled.length = 0;
+  s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock_retry", sub: "alice", root: alice.genesis }));
+  await s.barrier(1);
+  assert.equal(liveTimers().length, 1);
+  s.fake.sockets[0]!.send(JSON.stringify({
+    type: "person_lock",
+    sub: "alice",
+    head: null,
+    root: alice.genesis,
+    entries: [],
+  }));
+  await s.barrier(1);
+  assert.equal(liveTimers().length, 0, "empty reply with root cancels pending retry timer");
+
+  scheduled.length = 0;
+  s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock_retry", sub: "alice", root: alice.genesis }));
+  await s.barrier(1);
+  assert.equal(liveTimers().length, 1);
+  s.fake.sockets[0]!.close(1001, "bye");
+  await s.fake.when(() => liveTimers().length === 0);
+  assert.equal(liveTimers().length, 0, "socket close cancels armed retry timers");
+
+  // 8. Comma provider ignores person_lock_retry completely.
+  const commaScheduled: Scheduled[] = [];
+  const sc = await makeStation(t, "comma", (ms, fn) => {
+    const item: Scheduled = { ms, fn, cancelled: false };
+    commaScheduled.push(item);
+    return () => { item.cancelled = true; };
+  });
+  personChainsOf(sc.state).take(alice.genesis, "alice", alice.chain, sc.state.home()!);
+  await personChainsOf(sc.state).written();
+  sc.start();
+  await sc.barrier(1);
+  sc.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock_retry", sub: "alice", root: alice.genesis }));
+  await sc.barrier(1);
+  assert.equal(commaScheduled.length, 0, "Comma ignores person_lock_retry");
 });

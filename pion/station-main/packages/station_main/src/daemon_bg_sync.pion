@@ -487,6 +487,7 @@ pub struct BgSyncState {
   pub mut release_inflight : Bool
   pub mut release_channel : String
   pub mut synced_person_roots : Map[String, Bool]
+  pub person_lock_retries : station_cloud::PersonLockRetries
 }
 
 pub fn BgSyncState::new() -> BgSyncState {
@@ -499,6 +500,7 @@ pub fn BgSyncState::new() -> BgSyncState {
     release_inflight: false,
     release_channel: "stable",
     synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(),
   }
 }
 
@@ -710,6 +712,7 @@ pub fn BgSyncState::on_release_fetch_done(
 
 fn DaemonLoop::on_presence_open_bg_sync(self : DaemonLoop, ctx : DaemonCtx) -> Unit {
   self.bg_sync.synced_person_roots = Map::new()
+  self.bg_sync.person_lock_retries.clear()
   if station_cloud::provider_eq(self.cloud.provider(), station_cloud::Provider::Stillfail) {
     match self.presence.ws_handle {
       Some(wid) => {
@@ -793,6 +796,26 @@ fn DaemonLoop::on_presence_frame_extra(
         ("response", resp_j),
       ])
       let _ = self.ws_client.send_text_async(owner_id, base_codec::json_stringify(frame))
+    }
+    None => ()
+  }
+  match res.person_wakeup_sub {
+    Some(sub) => self.bg_sync.person_lock_retries.cancel_sub(sub)
+    None => ()
+  }
+  match res.person_reply_root {
+    Some(root) => self.bg_sync.person_lock_retries.cancel_root(root)
+    None => ()
+  }
+  match res.person_retry {
+    Some((sub, root)) => {
+      let _ = self.bg_sync.person_lock_retries.schedule(
+        self.cloud,
+        sub,
+        root,
+        host_shim::now_ms(),
+        (host_shim::wall_ms() / 1000L).to_double(),
+      )
     }
     None => ()
   }

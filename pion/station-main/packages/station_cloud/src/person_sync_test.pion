@@ -707,3 +707,115 @@ test "person_sync: late device.remove on retired root does not outrank newer roo
   let rg_lock = personal_vault_lock("ws_rg", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: srg.person_chains, member_emails: rg_members })
   assert_true(!rg_lock.devices.contains(rg_dev2))
 }
+
+test "person_sync: person_lock_retry bounded backoff (1s..60s, max 8), dedupe, fresh cursor, cancel on reply/wakeup/clear, kept-roots-only & Comma ignore" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let _ = write_state("/dretry", sample_cloud_state("ws_rt"), fs)
+  let store = CloudStore::open("/dretry", fs)
+  let e0 = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev1")
+  let g = hash_of_entry(e0)
+  let dev2 = ps_pub_of(ps_dev2_seed)
+  let e1 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g, 1700000010.0, dev2, "dev2")
+  let e2 = ps_make_remove_device("alice", ps_dev1_seed, 2.0, hash_of_entry(e1), 1700000020.0, dev2)
+  store.set_person_chains([(g, [e0])])
+  assert_true(store.save_person_chains() is Ok(_))
+
+  let retries = PersonLockRetries::new()
+  let now_secs = 1700000050.0
+
+  // 1. Parse retry frame via apply_text_frame; unknown root and wrong sub are rejected by schedule().
+  let retry_txt = form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock_retry")),
+    ("sub", form::Json::Str("alice")),
+    ("root", form::Json::Str(g)),
+  ]))
+  let parsed = apply_text_frame(store, retry_txt, 1700000050L)
+  assert_true(parsed.person_retry == Some(("alice", g)))
+  let fake_root = "abababababababababababababababababababababababababababababababab"
+  assert_true(!retries.schedule(store, "alice", fake_root, 1000L, now_secs))
+  assert_true(!retries.schedule(store, "mallory", g, 1000L, now_secs))
+  assert_true(retries.is_empty())
+
+  // 2. First retry arms at +1000ms; duplicate retry while armed is ignored.
+  assert_true(retries.schedule(store, "alice", g, 1000L, now_secs))
+  assert_true(!retries.schedule(store, "alice", g, 1200L, now_secs))
+  assert_true(retries.drain_due(store, 1999L, now_secs).length() == 0)
+
+  // 3. Local chain advances before fire -> drained ask uses latest durable cursor (after=1, not stale 0).
+  store.set_person_chains([(g, [e0, e1])])
+  assert_true(store.save_person_chains() is Ok(_))
+  let due1 = retries.drain_due(store, 2000L, now_secs)
+  assert_true(due1.length() == 1)
+  let after_ok = match base_codec::json_get(due1[0], "after") {
+    Some(base_codec::Json::Num(n, _)) => n == 1.0
+    _ => false
+  }
+  assert_true(after_ok)
+
+  // 4. Subsequent failures advance exponential backoff (2s, 4s, 8s, 16s, 32s, 60s, 60s), then cap at 8 attempts.
+  let delays : Array[Int64] = [2000L, 4000L, 8000L, 16000L, 32000L, 60000L, 60000L]
+  let mut t = 2000L
+  for i in 0..<delays.length() {
+    assert_true(retries.schedule(store, "alice", g, t, now_secs))
+    assert_true(retries.drain_due(store, t + delays[i] - 1L, now_secs).length() == 0)
+    t = t + delays[i]
+    let due = retries.drain_due(store, t, now_secs)
+    assert_true(due.length() == 1)
+  }
+  // 9th retry is rejected (capped at PERSON_LOCK_RETRY_MAX_ATTEMPTS).
+  assert_true(!retries.schedule(store, "alice", g, t, now_secs))
+  assert_true(!retries.schedule(store, "alice", g, t + 1000L, now_secs))
+
+  // 5. Stateless wakeup returns person_wakeup_sub; cancel_sub resets exhausted backoff back to 1000ms.
+  let wake = apply_text_frame(
+    store,
+    form::json_stringify(form::Json::Obj([("type", form::Json::Str("person_lock")), ("sub", form::Json::Str("alice"))])),
+    1700000060L,
+  )
+  assert_true(wake.person_wakeup_sub == Some("alice"))
+  retries.cancel_sub("alice")
+  assert_true(retries.schedule(store, "alice", g, t + 2000L, now_secs))
+
+  // 6. Valid reply returns person_reply_root; cancel_root clears pending retry timer.
+  let reply = apply_text_frame(
+    store,
+    form::json_stringify(form::Json::Obj([
+      ("type", form::Json::Str("person_lock")),
+      ("sub", form::Json::Str("alice")),
+      ("head", form::Json::Obj([("seq", form::Json::Num(2.0)), ("hash", form::Json::Str(hash_of_entry(e2))), ("genesis", form::Json::Str(g))])),
+      ("entries", form::Json::Arr([e2])),
+    ])),
+    1700000070L,
+  )
+  assert_true(reply.person_changed.length() == 1)
+  assert_true(reply.person_reply_root == Some(g))
+  retries.cancel_root(g)
+  assert_true(retries.is_empty())
+
+  // 7. Empty reply with `root` also surfaces person_reply_root; clear() wipes all pending retries on close.
+  let empty_reply = apply_text_frame(
+    store,
+    form::json_stringify(form::Json::Obj([
+      ("type", form::Json::Str("person_lock")),
+      ("sub", form::Json::Str("alice")),
+      ("head", form::Json::Null),
+      ("root", form::Json::Str(g)),
+      ("entries", form::Json::Arr([])),
+    ])),
+    1700000080L,
+  )
+  assert_true(empty_reply.person_reply_root == Some(g))
+  assert_true(retries.schedule(store, "alice", g, t + 5000L, now_secs))
+  retries.clear()
+  assert_true(retries.is_empty())
+
+  // 8. Comma provider ignores person_lock_retry completely.
+  let mem_c = MemCloudFs::new()
+  let fs_c = mem_c.as_fs()
+  let _ = write_state("/dc", CloudState::{ ..sample_cloud_state("ws_c"), provider: Some(Provider::Comma) }, fs_c)
+  let sc = CloudStore::open("/dc", fs_c)
+  sc.set_person_chains([(g, [e0])])
+  assert_true(apply_text_frame(sc, retry_txt, 1700000090L).person_retry == None)
+  assert_true(!retries.schedule(sc, "alice", g, 1000L, now_secs))
+}

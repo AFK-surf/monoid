@@ -6,7 +6,7 @@ import { DurableObject } from "cloudflare:workers";
 import { nowSeconds } from "./auth";
 import { header } from "./compat";
 import { CLOSE, SILENT_MS, sockets, type Delivery } from "./directory";
-import { readPersonalLockWithRetry } from "./directory/sockets";
+import { personLockReplyFrame, personLockRetryFrame, readPersonalLockWithRetry } from "./directory/sockets";
 import type { Env } from "./env";
 
 /** How long a station's socket opening is taken as noted (`fetch`): one replacing it meanwhile, same version, only reads its state. */
@@ -219,7 +219,7 @@ export class Station extends DurableObject<Env> {
           const state = await readPersonalLockWithRetry(this.env.ACCOUNTS, q);
           if (ws.readyState !== WebSocket.OPEN || (ws.deserializeAttachment() as Attachment).dropped) return;
           try {
-            ws.send(JSON.stringify({ type: "person_lock", sub: q.sub, head: state.head, entries: state.entries, ...(q.named === null ? {} : { workspace: q.named }) }));
+            ws.send(personLockReplyFrame(q, state));
           } catch {
             // Closing already; station syncs on reconnect.
           }
@@ -228,7 +228,18 @@ export class Station extends DurableObject<Env> {
       for (let i = 0; i < results.length; i++) {
         const r = results[i]!;
         if (r.status === "rejected") {
-          console.warn(`person_lock.get failed for ${asks[i]!.sub}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`);
+          const q = asks[i]!;
+          console.warn(`person_lock.get failed for ${q.sub}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`);
+          if (ws.readyState === WebSocket.OPEN && !(ws.deserializeAttachment() as Attachment).dropped) {
+            const retry = personLockRetryFrame(q);
+            if (retry !== null) {
+              try {
+                ws.send(retry);
+              } catch {
+                // Closing already; station syncs on reconnect.
+              }
+            }
+          }
         }
       }
       return;

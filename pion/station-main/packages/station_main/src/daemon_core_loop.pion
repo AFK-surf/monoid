@@ -1292,6 +1292,17 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
 
   match ws_guard.handle {
     Some(wid) => {
+      if !self.bg_sync.person_lock_retries.is_empty() {
+        // timer: failure retry backoff for transient Account DO person_lock.get errors
+        let retry_frames = self.bg_sync.person_lock_retries.drain_due(
+          self.cloud,
+          now,
+          (wall / 1000L).to_double(),
+        )
+        for ri in 0..<retry_frames.length() {
+          let _ = ws_client.send_text_async(wid, base_codec::json_stringify(retry_frames[ri]))
+        }
+      }
       if now >= self.next_ws_ping_ms {
         let w_s = wall / 1000L
         match presence.on_ping_tick(w_s) {
@@ -1306,6 +1317,8 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
             self.log("presence ping timeout: " + reason)
             let _ = ws_guard.invalidate()
             let _ = ws_client.close_async(wid)
+            self.bg_sync.synced_person_roots = Map::new()
+            self.bg_sync.person_lock_retries.clear()
             let phase = presence.on_close(None, reason, w_s, now)
             self.write_presence_status_if_changed()
             self.schedule_presence_lapse(now)
