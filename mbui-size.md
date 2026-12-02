@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cc2bfec69](https://github.com/AFK-surf/monoid/commit/cc2bfec69435a718dc3b48dbc89c2a546cfc744c) fix(helper): count home folders as granted when AM | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [07eca8a05](https://github.com/AFK-surf/monoid/commit/07eca8a0556f2b6295823cf0af553be43d9c2148) ci(stable): build the MoonBit reader for releases  | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [bf9fef426](https://github.com/AFK-surf/monoid/commit/bf9fef426d6a56f7bdd5ddba8270608bf805e427) feat(pion/client-core): read station parts as they | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [c99c59f72](https://github.com/AFK-surf/monoid/commit/c99c59f725f6be85c9e5b770fe0299dceb474d39) fix(station): allow multi-workspace hosts in cross | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b21d4e316](https://github.com/AFK-surf/monoid/commit/b21d4e3163ba6cc5eb31455c53f109526dd42a9e) fix(mbui): allow horizontal scrolling in file prev | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.29 | 123.95 | 142.97 |
 | [2db704c59](https://github.com/AFK-surf/monoid/commit/2db704c594ca89dc686b65793c92c039a3dc492c) fix(mesh): prevent local unix backlog ECONNREFUSED | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.29 | 123.95 | 142.97 |
 | [58c7d2f17](https://github.com/AFK-surf/monoid/commit/58c7d2f1748e23b2706d95e162439807169cb5ab) feat(pion/client-core): approve a new device face  | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.3 | 123.82 | 142.99 |
-| [7ae958ded](https://github.com/AFK-surf/monoid/commit/7ae958dede5e2157ca7f7a994ed8bfc11cb5c074) fix(ui): show the arrow in the window drag area (# | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.3 | 123.82 | 142.99 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cc2bfec69](https://github.com/AFK-surf/monoid/commit/cc2bfec69435a718dc3b48dbc89c2a546cfc744c) fix(helper): count home folders as granted when AM | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.34 |
 | [07eca8a05](https://github.com/AFK-surf/monoid/commit/07eca8a0556f2b6295823cf0af553be43d9c2148) ci(stable): build the MoonBit reader for releases  | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.84 |
 | [bf9fef426](https://github.com/AFK-surf/monoid/commit/bf9fef426d6a56f7bdd5ddba8270608bf805e427) feat(pion/client-core): read station parts as they | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.05 |
 | [c99c59f72](https://github.com/AFK-surf/monoid/commit/c99c59f725f6be85c9e5b770fe0299dceb474d39) fix(station): allow multi-workspace hosts in cross | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 77.55 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b21d4e316](https://github.com/AFK-surf/monoid/commit/b21d4e3163ba6cc5eb31455c53f109526dd42a9e) fix(mbui): allow horizontal scrolling in file prev | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.02 |
 | [2db704c59](https://github.com/AFK-surf/monoid/commit/2db704c594ca89dc686b65793c92c039a3dc492c) fix(mesh): prevent local unix backlog ECONNREFUSED | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.03 |
 | [58c7d2f17](https://github.com/AFK-surf/monoid/commit/58c7d2f1748e23b2706d95e162439807169cb5ab) feat(pion/client-core): approve a new device face  | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.08 |
-| [7ae958ded](https://github.com/AFK-surf/monoid/commit/7ae958dede5e2157ca7f7a994ed8bfc11cb5c074) fix(ui): show the arrow in the window drag area (# | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.2 |
