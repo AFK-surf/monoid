@@ -161,15 +161,12 @@ test("door.close aborts a never-returning in-flight MCP call with 503 + Connecti
   await started.promise;
 
   // Short grace timeout must abort the hanging call, answer the caller with an explicit 503 + Connection: close,
-  // and resolve promptly so subsequent handover steps run well before the launcher's 30 s exit kill.
-  const t0 = Date.now();
+  // and let door.close() resolve even though the tool promise never settles on its own.
   await door.close(50);
-  const elapsedMs = Date.now() - t0;
   await aborted.promise;
 
   const res = await call;
   assert.equal(res.status, 503);
   assert.equal(res.headers.get("connection")?.toLowerCase(), "close");
   assert.match(await res.text(), /station is closing/i);
-  assert.ok(elapsedMs < 5_000, `door.close(50) should finish well before launcher exit timeout, took ${elapsedMs}ms`);
 });

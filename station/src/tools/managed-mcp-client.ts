@@ -395,6 +395,7 @@ export class RemoteMcpClient implements McpClient {
   private readonly cfg: RemoteMcpServerConfig;
   private readonly events: McpClientEvents;
   private readonly fetchImpl: FetchLike;
+  private readonly closeTimeoutMs: number;
   private nextId = 1;
   private sessionId: string | null = null;
   private closed = false;
@@ -402,11 +403,18 @@ export class RemoteMcpClient implements McpClient {
   private sseAbort: AbortController | null = null;
   private ssePending = new Map<number, PendingRpc>();
 
-  constructor(name: string, cfg: RemoteMcpServerConfig, events: McpClientEvents = {}, fetchImpl: FetchLike = profileFetch) {
+  constructor(
+    name: string,
+    cfg: RemoteMcpServerConfig,
+    events: McpClientEvents = {},
+    fetchImpl: FetchLike = profileFetch,
+    closeTimeoutMs = HTTP_CLOSE_TIMEOUT_MS,
+  ) {
     this.name = name;
     this.cfg = cfg;
     this.events = events;
     this.fetchImpl = fetchImpl;
+    this.closeTimeoutMs = closeTimeoutMs;
   }
 
   async connect(signal?: AbortSignal): Promise<UpstreamTool[]> {
@@ -454,7 +462,7 @@ export class RemoteMcpClient implements McpClient {
     this.ssePending.clear();
     if (this.cfg.type === "http" && this.sessionId) {
       const headers: Record<string, string> = { ...(this.cfg.headers ?? {}), "mcp-session-id": this.sessionId };
-      await this.fetchImpl(this.cfg.url, { method: "DELETE", headers, signal: AbortSignal.timeout(HTTP_CLOSE_TIMEOUT_MS) }).catch(() => {});
+      await this.fetchImpl(this.cfg.url, { method: "DELETE", headers, signal: AbortSignal.timeout(this.closeTimeoutMs) }).catch(() => {});
     }
   }
 

@@ -137,9 +137,10 @@ export function listingFor(runtime: RuntimeKind, tui: boolean): Listing | undefi
 /// How often the old sandbox-name lookup is looked for, to take it down (hub.ts `sweepSandboxes`).
 const SWEEP_MS = 3 * 60_000;
 /// Handover shutdown budgets fitted inside the launcher's 30 s `times.exit` window (`station/native/launcher/src/lifecycle.rs`):
-/// closing `/mcp` (`DOOR_CLOSE_MS`, 8 s) + `managedMcp.close()` (<= 3 s) + settling sessions (`HANDOVER_SETTLE_MS`, 10 s)
-/// + `MeshLive` close (<= 1 s) <= 22 s, leaving 8 s headroom for other finalizers and writing `handover.json` so a slow
-/// tool call never triggers `retiring_killed`.
+/// the three explicitly bounded steps are `door.close(DOOR_CLOSE_MS)` (8 s), `managedMcp.close()` (<= 3 s stdio / 2 s HTTP
+/// DELETE in parallel), and `hub.handOver(HANDOVER_SETTLE_MS)` (10 s shared deadline), totaling 21 s worst case. Other
+/// teardown steps (`memorySync.stop()`, `forwards`, `flushWorkload`, `jobs`, `updates`, `accounts`) have no hard cap and
+/// log `handover shutdown step was slow` at >= `SLOW_SHUTDOWN_STEP_MS` so any future `retiring_killed` names its culprit.
 const DOOR_CLOSE_MS = 8_000;
 const HANDOVER_SETTLE_MS = 10_000;
 const SLOW_SHUTDOWN_STEP_MS = 2_000;

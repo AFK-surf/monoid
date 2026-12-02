@@ -788,13 +788,21 @@ test("mcp_servers agent tool: list is immediate, writes require owner/admin card
   }
 });
 
-test("RemoteMcpClient.close passes a bounded timeout signal to the HTTP DELETE teardown request", async () => {
-  let deleteSignal: AbortSignal | undefined;
+test("RemoteMcpClient.close resolves when a hanging HTTP DELETE is aborted by its timeout signal", async () => {
+  let deleteAborted = false;
   const fakeFetch: typeof fetch = (async (_url, init) => {
     const method = init?.method ?? "GET";
     if (method === "DELETE") {
-      deleteSignal = init?.signal ?? undefined;
-      return new Response("", { status: 204 });
+      const signal = init?.signal;
+      assert.ok(signal instanceof AbortSignal, "HTTP DELETE during close() must pass a timeout AbortSignal");
+      return await new Promise<Response>((_resolve, reject) => {
+        const fail = () => {
+          deleteAborted = true;
+          reject(signal.reason ?? new Error("aborted"));
+        };
+        if (signal.aborted) fail();
+        else signal.addEventListener("abort", fail, { once: true });
+      });
     }
     const body = JSON.parse(String(init?.body ?? "{}")) as { id?: number; method?: string };
     if (body.method === "initialize") {
@@ -815,8 +823,8 @@ test("RemoteMcpClient.close passes a bounded timeout signal to the HTTP DELETE t
     return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
   }) as typeof fetch;
 
-  const client = new RemoteMcpClient("docs", { type: "http", url: "https://docs.example.com/mcp" }, {}, fakeFetch);
+  const client = new RemoteMcpClient("docs", { type: "http", url: "https://docs.example.com/mcp" }, {}, fakeFetch, 25);
   await client.connect();
   await client.close();
-  assert.ok(deleteSignal instanceof AbortSignal, "HTTP DELETE during close() must pass a timeout AbortSignal");
+  assert.equal(deleteAborted, true, "close() must resolve once the hanging DELETE is aborted by its timeout");
 });
