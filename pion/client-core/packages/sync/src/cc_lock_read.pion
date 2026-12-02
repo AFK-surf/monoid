@@ -340,7 +340,7 @@ fn ClientCore::lock_read_ask_k(
   id : String,
   transient : () -> Unit,
   k : (Option[LockServed]) -> Unit,
-  given_err : (String) -> Unit = fn(_e : String) -> Unit { () },
+  given_err : (String, String) -> Unit = fn(_id : String, _e : String) -> Unit { () },
 ) -> Unit {
   let ws = f.ws
   let p = self.lock_read_part(ws)
@@ -435,11 +435,11 @@ fn ClientCore::lock_read_ask_k(
             // counts all the same)
             if !g.complete {
               if self.moved_read_stands(mf) {
-                given_err("what the moved chain is made of not read whole of " + id)
+                given_err(id, "what the moved chain is made of not read whole of " + id)
               }
             } else {
               match self.keep_moved_given(mf, g.logs, g.bodies) {
-                Err(e) => given_err(e)
+                Err(e) => given_err(id, e)
                 Ok(_) => ()
               }
             }
@@ -644,6 +644,10 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
   // (one not answering for now, none answering at all: the sync asks again after a while)
   let failed = [false]
   let given_failed : Array[Option[String]] = [None]
+  let moved_fence : Option[MovedReadFence] = match was.head {
+    Some(h) => Some(self.moved_read_fence(ws, h.genesis))
+    None => None
+  }
   let timers : Array[effect::Fiber[Unit]] = []
   let finish = fn() -> Unit {
     if done[0] {
@@ -672,7 +676,7 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
     // failure beside whatever it decides)
     self.lock_read_decide_k(f, was, ends, stations, served, fn(out : LockReadOut) -> Unit {
       k(LockReadOut::{ got: out.got, err: if out.err.is_some() { out.err } else { given_failed[0] }, cloud: out.cloud })
-    })
+    }, given_failed=given_failed[0])
   }
   let timer = fn(ms : Int) -> Unit {
     timers.push(self.rt.fork_quiet_named("lock-read-wait:" + ws, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -690,9 +694,27 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
   let first = [true]
   for i in 0..<stations.length() {
     let at = i
-    self.lock_read_ask_k(f, was, stations[i], fn() -> Unit { failed[0] = true }, given_err=fn(e : String) -> Unit {
-      if given_failed[0].is_none() {
-        given_failed[0] = Some(e)
+    self.lock_read_ask_k(f, was, stations[i], fn() -> Unit { failed[0] = true }, given_err=fn(id : String, e : String) -> Unit {
+      if !done[0] {
+        if given_failed[0].is_none() {
+          given_failed[0] = Some(e)
+        }
+        return
+      }
+      // (one landing after the read ended: no answer told twice; that station read again by the sync, while the
+      // account, the workspace and the root it was asked under stand)
+      match moved_fence {
+        Some(mf) => if self.moved_read_stands(mf) {
+          let sy = match self.station_sync(ws + "/" + id) {
+            Some(s) => Some(s)
+            None => self.station_sync(id)
+          }
+          match sy {
+            Some(s) => s.schedule_lock_refresh(self.rt)
+            None => ()
+          }
+        }
+        None => ()
       }
     }, fn(s : Option[LockServed]) -> Unit {
       if done[0] {

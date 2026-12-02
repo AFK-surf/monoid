@@ -113,3 +113,73 @@ test "review r7: a lock turned off gives way to the cloud's own root, held as it
   let again2 = mh_core(w2.rt, w2.core.db, k, MhStation::new(w2.rt), LW_WS, [])
   r7_must(again2.held_genesis_of(LW_WS) == Some(lw_hash(chain2[0])), "the root held kept")
 }
+
+/// Alice the owner holding a moved lock whose state in force names the first station alone; the second, attached, a
+/// Pion station (no `told`) keeping the same chain, giving its making by heads.
+fn r7_pion_beside(name : String) -> (RdWorld, MvFixture) {
+  let rt = effect::Runtime::new()
+  let st1 = MhStation::new(rt)
+  let st2 = MhStation::new(rt)
+  let (core, fx, db) = mh_said(rt, name, [mv_st()], st1)
+  core.membership.set_role(LW_WS, "owner")
+  core.attach_station_transport(LW_WS + "/" + mv_st2(), st2.transport())
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let _ = rt.run_ready()
+  let after = "GET /lock?after=" + (fx.chain.length() - 1).to_string()
+  st2.routes.set(after, (200, base_codec::json_stringify(mv_lock_answer(fx.chain, "[\"heads\",\"bodies\"]"))))
+  st2.routes.set("GET /lock/heads", (200, "{\"bodies\":[\"" + "abababababababababababababababababababababababababababababababab" + "\"],\"lacking\":[],\"logs\":[]}"))
+  (RdWorld::{ rt: rt, core: core, fx: fx, st1: st1, st2: st2, cloud: cloud, db: db }, fx)
+}
+
+test "review r7: every named station reset while a Pion station's making of the chain was not read whole ends nothing" {
+  let (w, fx) = r7_pion_beside("r7-pion-no-end")
+  let g = lw_hash(fx.chain[0])
+  let after = "GET /lock?after=" + (fx.chain.length() - 1).to_string()
+  w.st1.routes.set(after, (200, rd_none(Some(rd_receipt(mv_st_seed(), g, 100L)), true)))
+  w.st2.routes.set("POST /lock/given", (503, "{}"))
+  let ends = w.core.lock_read_part(LW_WS).ends
+  let out = w.read([mv_st(), mv_st2()])
+  r7_must(w.st2.count("POST /lock/given") == 1, "its making asked")
+  r7_must(w.asked("DELETE") == 0, "the cloud asked nothing: " + w.cloud.asked.length().to_string())
+  r7_must(w.held() && w.core.held_genesis_of(LW_WS) == Some(g) && w.core.lock_read_part(LW_WS).ends == ends, "held as it was")
+  r7_must(!out.got && out.err.is_some(), "the read's failure, the sync to read again")
+}
+
+test "review r7: a Pion station's making failing after the read ended is read again by its sync, the read told once" {
+  let (w, fx) = r7_pion_beside("r7-pion-late")
+  let after = "GET /lock?after=" + (fx.chain.length() - 1).to_string()
+  w.st1.routes.set(after, (200, base_codec::json_stringify(mv_lock_answer(fx.chain, "[\"told\"]"))))
+  w.st2.holds.set("POST /lock/given", true)
+  let told = [0]
+  w.core.read_lock_of_k(LW_WS, [mv_st(), mv_st2()], fn(_o : LockReadOut) -> Unit { told[0] += 1 })
+  let _ = w.rt.run_ready()
+  w.rt.advance(LOCK_OTHERS_MS + 1)
+  let _ = w.rt.run_ready()
+  r7_must(told[0] == 1, "the read ended as the first answered: " + told[0].to_string())
+  let asked = w.st2.count(after)
+  w.st2.holds.remove("POST /lock/given")
+  let (_, kg) = w.st2.parked[0]
+  kg(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{}".to_bytes() }))
+  let _ = w.rt.run_ready()
+  r7_must(told[0] == 1, "never told twice")
+  r7_must(w.st2.count(after) > asked, "that station read again by its sync: " + w.st2.seen.join(" | "))
+}
+
+test "review r7: a Pion station's making failing after the read ended, its workspace let go of meanwhile, reads nothing again" {
+  let (w, fx) = r7_pion_beside("r7-pion-late-gone")
+  let after = "GET /lock?after=" + (fx.chain.length() - 1).to_string()
+  w.st1.routes.set(after, (200, base_codec::json_stringify(mv_lock_answer(fx.chain, "[\"told\"]"))))
+  w.st2.holds.set("POST /lock/given", true)
+  w.core.read_lock_of_k(LW_WS, [mv_st(), mv_st2()], fn(_o : LockReadOut) -> Unit { () })
+  let _ = w.rt.run_ready()
+  w.rt.advance(LOCK_OTHERS_MS + 1)
+  let _ = w.rt.run_ready()
+  let asked = w.st2.count(after)
+  let _ = w.core.membership.bump_workspace_purge_gen(LW_WS)
+  w.st2.holds.remove("POST /lock/given")
+  let (_, kg) = w.st2.parked[0]
+  kg(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{}".to_bytes() }))
+  let _ = w.rt.run_ready()
+  r7_must(w.st2.count(after) == asked, "nothing read again")
+}

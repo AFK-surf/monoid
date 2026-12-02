@@ -65,6 +65,7 @@ fn ClientCore::lock_read_decide_k(
   stations : Array[String],
   served : Array[LockServed],
   k : (LockReadOut) -> Unit,
+  given_failed : Option[String] = None,
 ) -> Unit {
   let ws = f.ws
   let p = self.lock_read_part(ws)
@@ -266,7 +267,9 @@ fn ClientCore::lock_read_decide_k(
       every_named_none = false
     }
   }
-  let ended_all = all_none && (was.head.is_none() || (every_named_none && (!is_moved_was || moved_resets.is_some())))
+  // (a station saying no `told` whose making of the chain could not be kept may name more of it: no end on what is
+  // kept without it)
+  let ended_all = given_failed.is_none() && all_none && (was.head.is_none() || (every_named_none && (!is_moved_was || moved_resets.is_some())))
   if ended_all {
     if changed {
       k(LockReadOut::{ got: true, err: None, cloud: false })
@@ -282,6 +285,10 @@ fn ClientCore::lock_read_decide_k(
       return
     }
     self.lock_read_end_k(f, was, named, reset_ids, moved_resets, k)
+    return
+  }
+  if all_none && given_failed.is_some() {
+    k(LockReadOut::{ got: false, err: given_failed, cloud: false })
     return
   }
   // (one the held lock names keeps none, and not all it names were asked: they are, now; each reset on its own
