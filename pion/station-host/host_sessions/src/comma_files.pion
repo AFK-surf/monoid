@@ -169,11 +169,39 @@ fn read_ro_file_chunk(ro : station_sys::ReadOnlyFile, file_name : String, offset
   ])))
 }
 
-// Reads a single archived member (`uploads/<rel>`) from `<room>/workspace.tar.zst` via in-process
-// `libstillfail_shell.a` `tar.file` (matching `station/src/sessions/archive.ts:665-679`),
-// distinguishing genuine member absence (`found: false` -> missing) from runtime/decompression errors (`Err`).
-fn read_archived_member_async(
+fn take_tar_waiter(owner : TurnOwner, id : Int64) -> Option[(host_shim::ShellDone) -> Unit] {
+  let cb = owner.tar_waiters.get(id)
+  if cb.is_some() { let _ = owner.tar_waiters.remove(id) }
+  cb
+}
+
+fn take_tar_lock_waiter(owner : TurnOwner, id : Int64) -> Option[(Result[station_sys::FlockHandle, String]) -> Unit] {
+  let cb = owner.tar_lock_waiters.get(id)
+  if cb.is_some() { let _ = owner.tar_lock_waiters.remove(id) }
+  cb
+}
+
+fn drain_tar_waiters_stopping(owner : TurnOwner) -> Unit {
+  let lock_keys = owner.tar_lock_waiters.keys()
+  for lid in lock_keys {
+    match take_tar_lock_waiter(owner, lid) {
+      Some(cb) => cb(Err("station stopping"))
+      None => ()
+    }
+  }
+  let tar_keys = owner.tar_waiters.keys()
+  for tid in tar_keys {
+    match take_tar_waiter(owner, tid) {
+      Some(cb) => cb(host_shim::ShellDone::{ id: tid, error: "station stopping", json: "", bytes: None })
+      None => ()
+    }
+  }
+}
+
+// Holds `<room>/archive.lock` across archive stat -> async `tar.file` -> chunk read -> `.reading-*` unlink.
+fn start_tar_file_with_lock(
   owner : TurnOwner,
+  lock_h : station_sys::FlockHandle,
   room : String,
   rel : String,
   file_name : String,
@@ -182,12 +210,17 @@ fn read_archived_member_async(
 ) -> Unit {
   let archive = room + "/workspace.tar.zst"
   if station_sys::stat_raw(archive).is_none() {
+    let _ = lock_h.unlock()
     on_done(Ok("{\"missing\":\"no longer on its station\"}"))
     return
   }
   let parts = match nodepath::relative_parts("/", rel) {
     Some(xs) if xs.length() > 0 => xs
-    _ => { on_done(Ok("{\"missing\":\"no such file\"}")); return }
+    _ => {
+      let _ = lock_h.unlock()
+      on_done(Ok("{\"missing\":\"no such file\"}"))
+      return
+    }
   }
   let wanted : Array[base_codec::Json] = [base_codec::json_str("uploads")]
   for seg in parts { wanted.push(base_codec::json_str(seg)) }
@@ -197,25 +230,24 @@ fn read_archived_member_async(
   let out_name = "workspace.tar.zst.reading-" + tag
   let out_path = room + "/" + out_name
   owner.tar_waiters.set(id, fn(d : host_shim::ShellDone) -> Unit {
-    if d.error != "" {
-      let _ = station_sys::unlink(out_path)
-      on_done(Err(d.error))
-      return
-    }
-    let found = match base_codec::json_parse(d.json) {
-      Ok(j) => match base_codec::json_get(j, "found") { Some(Bool(true)) => true; _ => false }
-      Err(_) => false
-    }
-    if !found {
-      let _ = station_sys::unlink(out_path)
-      on_done(Ok("{\"missing\":\"no longer on its station\"}"))
-      return
-    }
-    let res = match station_sys::file_open_ro_under_nofollow(room, out_name) {
-      Ok(ro) => read_ro_file_chunk(ro, file_name, offset)
-      Err(rc) => Err("failed to open extracted archive member (rc=" + rc.to_string() + ")")
+    let res = if d.error != "" {
+      Err(d.error)
+    } else {
+      let found = match base_codec::json_parse(d.json) {
+        Ok(j) => match base_codec::json_get(j, "found") { Some(Bool(true)) => true; _ => false }
+        Err(_) => false
+      }
+      if !found {
+        Ok("{\"missing\":\"no longer on its station\"}")
+      } else {
+        match station_sys::file_open_ro_under_nofollow(room, out_name) {
+          Ok(ro) => read_ro_file_chunk(ro, file_name, offset)
+          Err(rc) => Err("failed to open extracted archive member (rc=" + rc.to_string() + ")")
+        }
+      }
     }
     let _ = station_sys::unlink(out_path)
+    let _ = lock_h.unlock()
     on_done(res)
   })
   let args = base_codec::json_stringify(base_codec::json_obj([
@@ -226,10 +258,60 @@ fn read_archived_member_async(
   host_shim::shell_call(id, "tar.file", args, None)
 }
 
+// Acquires `<room>/archive.lock` without blocking the sessions actor thread; retries asynchronously if contended.
+fn read_archived_member_async(
+  w : World,
+  s : Scope,
+  owner : TurnOwner,
+  room : String,
+  rel : String,
+  file_name : String,
+  offset : Int64,
+  on_done : (Result[String, String]) -> Unit,
+) -> Unit {
+  let lock_path = room + "/archive.lock"
+  match station_sys::flock_try_nofollow(lock_path, true) {
+    Acquired(fh) => { start_tar_file_with_lock(owner, fh, room, rel, file_name, offset, on_done); return }
+    Error | Missing => { on_done(Err("failed to lock archive")); return }
+    Busy => ()
+  }
+  let req_id = owner.next_tar_id
+  owner.next_tar_id = req_id + 1L
+  owner.tar_lock_waiters.set(req_id, fn(res : Result[station_sys::FlockHandle, String]) -> Unit {
+    match res {
+      Ok(fh) => start_tar_file_with_lock(owner, fh, room, rel, file_name, offset, on_done)
+      Err(e) => on_done(Err(e))
+    }
+  })
+  let stop = owner.stop
+  let box = owner.box
+  spawn(s, fn() -> Unit {
+    let deadline = clock_now_ms(w) + 30000L
+    let mut result : Result[station_sys::FlockHandle, String] = Err("station stopping")
+    while !host_runtime::cancelled(stop) {
+      match station_sys::flock_try_nofollow(lock_path, true) {
+        Acquired(fh) => { result = Ok(fh); break }
+        Error | Missing => { result = Err("failed to lock archive"); break }
+        Busy => ()
+      }
+      if clock_now_ms(w) >= deadline {
+        result = Err("archive lock timed out")
+        break
+      }
+      sleep_watch_ms(w, stop, 25)
+    }
+    if !box.send(Request::TarLockAcquired(req_id, result)) {
+      match result { Ok(fh) => { let _ = fh.unlock() }; Err(_) => () }
+    } else {
+      wake()
+    }
+  })
+}
+
 // Local `task.read_file` handler (station/src/comma/chats.ts:120-208):
 // uses O_NOFOLLOW directory-relative fd, fstat size cap, bounded single pread, and in-process `tar.file` archive fallback.
 fn comma_read_file_local_async(
-  owner_opt : Option[TurnOwner],
+  ctx_opt : Option[(World, Scope, TurnOwner)],
   db : sql_db::Db,
   data : String,
   eff_ws : String,
@@ -311,8 +393,8 @@ fn comma_read_file_local_async(
     }
   }
   // P1-1 & P1-2: only fall back to `<room>/workspace.tar.zst` for verified `<data>/sessions/<connect>/<session>/workspace`.
-  match (owner_opt, comma_session_room_of(data, owner_ws)) {
-    (Some(owner), Some(room)) => read_archived_member_async(owner, room, rel, file_name, offset, on_done)
+  match (ctx_opt, comma_session_room_of(data, owner_ws)) {
+    (Some((w, s, owner)), Some(room)) => read_archived_member_async(w, s, owner, room, rel, file_name, offset, on_done)
     _ => on_done(Ok("{\"missing\":\"no longer on its station\"}"))
   }
 }
@@ -320,6 +402,7 @@ fn comma_read_file_local_async(
 // Handles `task.read_file` locally or forwards via `remoting.ask` (`comma.read_file`).
 fn handle_comma_router_read_file(
   w : World,
+  s : Scope,
   db : sql_db::Db,
   data : String,
   owner : TurnOwner,
@@ -364,7 +447,7 @@ fn handle_comma_router_read_file(
     }
     _ => ()
   }
-  comma_read_file_local_async(Some(owner), db, data, eff_ws, tid, seq, file_name, offset, fn(res : Result[String, String]) -> Unit {
+  comma_read_file_local_async(Some((w, s, owner)), db, data, eff_ws, tid, seq, file_name, offset, fn(res : Result[String, String]) -> Unit {
     let _ = reply_ch.send(res)
   })
 }
@@ -397,7 +480,7 @@ fn handle_peer_outflow_read(
     return Ok((base_codec::json_obj([]), Some("null".to_bytes())))
   }
   let rows = match db.all(
-    "SELECT n, author_kind, author, text, at, card, options, attachments FROM entries WHERE thread=?1 AND kind='message' AND n>?2 ORDER BY n ASC LIMIT ?3",
+    "SELECT n, author_kind, author, text, quotes, at, card, options, attachments FROM entries WHERE thread=?1 AND kind='message' AND n>?2 ORDER BY n ASC LIMIT ?3",
     [sql_db::int64_to_json(tid), sql_db::int64_to_json(after), base_codec::json_int(limit + 1)],
   ) {
     Ok(xs) => xs
@@ -419,7 +502,7 @@ fn handle_peer_outflow_read(
       ("kind", base_codec::json_str("message")),
       ("authorKind", base_codec::json_str(text_column(r, "author_kind"))),
       ("author", base_codec::json_str(text_column(r, "author"))),
-      ("text", base_codec::json_str(text_column(r, "text"))),
+      ("text", readops_usage::outflow_text(base_codec::json_str(text_column(r, "text")), sql_db::row_val(r, "quotes"))),
       ("at", base_codec::json_num(at_val.to_double())),
     ]
     match comma_project_card(db, tid, n, sql_db::row_val(r, "card"), sql_db::row_val(r, "options")) {
@@ -443,7 +526,7 @@ fn handle_peer_outflow_read(
 
 // Inbound peer handler for `comma.read_file` in `remote.pion`.
 fn handle_peer_comma_read_file(
-  owner_opt : Option[TurnOwner],
+  ctx_opt : Option[(World, Scope, TurnOwner)],
   db : sql_db::Db,
   data : String,
   workspace : String,
@@ -456,7 +539,7 @@ fn handle_peer_comma_read_file(
   let seq = match base_codec::json_get(rf, "seq") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
   let file_name = field(rf, "file")
   let offset = match base_codec::json_get(rf, "offset") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
-  comma_read_file_local_async(owner_opt, db, data, workspace, tid, seq, file_name, offset, fn(res : Result[String, String]) -> Unit {
+  comma_read_file_local_async(ctx_opt, db, data, workspace, tid, seq, file_name, offset, fn(res : Result[String, String]) -> Unit {
     match res {
       Ok(raw) => match base_codec::json_parse(raw) { Ok(j) => on_done(Ok(j)); Err(e) => on_done(Err(e)) }
       Err(e) => on_done(Err(e))

@@ -724,7 +724,7 @@ fn normalize_newlines(s : String) -> String {
   sb.to_string()
 }
 
-fn outflow_text(text : base_codec::Json, quotes_json : base_codec::Json) -> base_codec::Json {
+pub fn outflow_text(text : base_codec::Json, quotes_json : base_codec::Json) -> base_codec::Json {
   let quotes = match readops_core::json_list(quotes_json, readops_core::parse_quote) {
     base_codec::Json::Arr(items) => items
     _ => return text

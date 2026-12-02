@@ -95,6 +95,9 @@ test "P0-2/P1-2/P1-3/P1-4: safe fd read_file, symlink refusal, said DB, strict e
       ]),
     ])),
   ]
+  debug_assert(host_connects::apply_connect_config_patch(cfg_fs, "cm", base_codec::json_obj([("name", base_codec::json_str("Renamed")), ("comma", base_codec::json_obj([("server", base_codec::json_str("")), ("token", base_codec::json_str(""))]))])).is_ok(), "blank cred edit")
+  let c_blank = match base_codec::json_get(base_codec::json_obj(cfg_fs), "connects") { Some(Arr(xs)) => xs[0]; _ => base_codec::json_null() }
+  debug_assert(field(prop(c_blank, "comma"), "token") == "tok_1" && field(prop(c_blank, "comma"), "server") == "https://a.example" && field(prop(c_blank, "comma"), "product") == "cft", "blank server/token keeps credentials and org identity")
   debug_assert(host_connects::apply_connect_config_patch(cfg_fs, "cm", base_codec::json_obj([("comma", base_codec::json_obj([("server", base_codec::json_str("https://a.example"))]))])).is_ok(), "same server patch")
   let c_kept = match base_codec::json_get(base_codec::json_obj(cfg_fs), "connects") { Some(Arr(xs)) => xs[0]; _ => base_codec::json_null() }
   debug_assert(field(prop(c_kept, "comma"), "product") == "cft", "same server preserves product")

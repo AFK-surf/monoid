@@ -508,7 +508,7 @@ fn handle_comma_rpc(
       return
     }
     RouterReadFile(cws, tref, seq, file_name, offset) => {
-      handle_comma_router_read_file(w, db, data, owner, remoting, rpc.connect_id, cws, tref, seq, file_name, offset, rpc.reply)
+      handle_comma_router_read_file(w, s, db, data, owner, remoting, rpc.connect_id, cws, tref, seq, file_name, offset, rpc.reply)
       return
     }
     RouterSay(cws, tref, text, key, req, close_card, exp_seq, req_email) => {

@@ -32,7 +32,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let (count,grace) = warm_policy(w,data)
   let rooms = RoomUses::{counts:Mutex::new(Map::new())}
   let comma_bridge = host_connects::CommaBridge::new()
-  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),owner_active:Map::new(),tar_waiters:Map::new(),next_tar_id:usage_shell_id+1L}
+  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),owner_active:Map::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop}
   take_up_left(w,db,owner,grace)
   let counter = UsageCounter::new()
   let started = clock_now_ms(w)
@@ -165,6 +165,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
           Some(CommaRpc(rpc)) => {
             handle_comma_rpc(w, s, engine, db, data, owner, remoting, rpc)
+          }
+          Some(TarLockAcquired(req_id, res)) => {
+            match take_tar_lock_waiter(owner, req_id) {
+              Some(cb) => cb(res)
+              None => match res { Ok(fh) => { let _ = fh.unlock() }; Err(_) => () }
+            }
           }
           Some(PostProgress(key, is_prog)) => {
             match owner.active.get(key) { Some(run) => run.progress_post = is_prog; None => () }
@@ -348,9 +354,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           None => ()
         }
         Some(ShellDone(d)) if d.id==usage_shell_id => { let _ = counter.done.send(UsageCompletion::{error:d.error,json:d.json,bytes:match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }}) }
-        Some(ShellDone(d)) if owner.tar_waiters.contains(d.id) => {
-          match owner.tar_waiters.get(d.id) {
-            Some(cb) => { let _ = owner.tar_waiters.remove(d.id); cb(d) }
+        Some(ShellDone(d)) if d.id > usage_shell_id && d.id < -9000000000000000000L => {
+          match take_tar_waiter(owner, d.id) {
+            Some(cb) => cb(d)
             None => ()
           }
         }
@@ -377,15 +383,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       for pair in schedule.stop_waiters[id] { let (_, done) = pair; let _ = done.send(reply(503,"station stopping")) }
     }
     schedule.stop_waiters.clear()
-    for tid in owner.tar_waiters.keys() {
-      match owner.tar_waiters.get(tid) {
-        Some(cb) => { let _ = owner.tar_waiters.remove(tid); cb(host_shim::ShellDone::{id:tid,error:"station stopping",json:"",bytes:None}) }
-        None => ()
-      }
-    }
+    drain_tar_waiters_stopping(owner)
     for profile in owner.accounts.keys() { let a = owner.accounts[profile]; host_runtime::cancel(a.stop); a.box.stop() }
     box.stop()
-    while true { match box.receive() { Some(Lease(_,_,_,ch)) => { let _ = ch.send(false) }; Some(Hold(_,ch)) => { let _ = ch.send(false) }; Some(LeasePath(_,ch)) => { let _ = ch.send(false) }; Some(Http(_,done)) => { let _ = done.send(reply(503,"station stopping")) }; Some(Declared(_,_,ch)) => { let _ = ch.send(true) }; Some(_) => (); None => break } }
+    while true { match box.receive() { Some(Lease(_,_,_,ch)) => { let _ = ch.send(false) }; Some(Hold(_,ch)) => { let _ = ch.send(false) }; Some(LeasePath(_,ch)) => { let _ = ch.send(false) }; Some(Http(_,done)) => { let _ = done.send(reply(503,"station stopping")) }; Some(Declared(_,_,ch)) => { let _ = ch.send(true) }; Some(TarLockAcquired(_, Ok(fh))) => { let _ = fh.unlock() }; Some(_) => (); None => break } }
     for key in owner.active.keys() {
       match owner.active.get(key) {
         Some(run) => { host_runtime::cancel(run.stop); let _ = finish(w,engine,db,key,run.turn,Some("station stopped")) }

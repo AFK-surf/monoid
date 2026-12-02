@@ -627,41 +627,47 @@ setTimeout(main, 120);
     assert.ok(db.prepare("SELECT 1 FROM closed_cards WHERE thread=? AND n=?").get(thRow.id, optCardN), "closed_cards row written");
     assert.equal((db.prepare("SELECT option FROM card_choices WHERE thread=? AND n=?").get(thRow.id, optCardN) as any)?.option, "Skip");
     // P1-1: same key retries silent close idempotently returning original seq; new key gets stale_card
-    const retrySameKeyClose = await fake.request("task.say", {
-      task: String(thRow.id), text: "Skip", key: "rk-close", requester_name: "Router", close_card: true, expected_card_seq: optCardN,
-    });
+    const retrySameKeyClose = await fake.request("task.say", { task: String(thRow.id), text: "Skip", key: "rk-close", requester_name: "Router", close_card: true, expected_card_seq: optCardN });
     assert.equal(retrySameKeyClose.type, "response", JSON.stringify(retrySameKeyClose));
     assert.equal(retrySameKeyClose.result.seq, optCardN, "same-key retry of silent close must return original seq");
-    const repeatClose = await fake.request("task.say", {
-      task: String(thRow.id), text: "Skip", key: "rk-close-2", requester_name: "Router", close_card: true, expected_card_seq: optCardN,
-    });
+    const repeatClose = await fake.request("task.say", { task: String(thRow.id), text: "Skip", key: "rk-close-2", requester_name: "Router", close_card: true, expected_card_seq: optCardN });
     assert.equal(repeatClose.type, "error", "new key on already-closed card must reject CAS");
     assert.match(repeatClose.error, /stale_card/);
+    // P1-3: quotes-only entry (text == "") must project quoted text + comment in task.read
+    const qN = (db.prepare("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?").get(thRow.id) as any).n;
+    db.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,text,quotes,at) VALUES(?,?,'message','person','u_ada','',?,101)").run(
+      thRow.id, qN, JSON.stringify([{ author: "agent", text: "release pending", comment: "please review" }]),
+    );
     const rReadClosed = await fake.request("task.read", { task: String(thRow.id), after: optCardN - 1, limit: 10 });
     const closedCardMsg = rReadClosed.result.messages.find((m: Json) => m.seq === optCardN);
-    assert.equal(closedCardMsg.card.closed, true);
-    assert.equal(closedCardMsg.card.choice, "Skip");
+    assert.equal(closedCardMsg.card.closed, true); assert.equal(closedCardMsg.card.choice, "Skip");
+    assert.equal(rReadClosed.result.messages.find((m: Json) => m.seq === qN)?.text, "> release pending\n\nplease review", "P1-3: quotes projection");
 
-    // P0-2, P1-3 (archive fallback) & P1-6: task.read_file hot chunk, symlink refusal, and packed workspace.tar.zst fallback
-    const rfUploads = join(sessRow.workspace, "uploads");
-    mkdirSync(rfUploads, { recursive: true });
+    // P0-2, P1-1, P1-2 (archive.lock + in-process tar.file): task.read_file hot, symlink, locked archive, corrupt, external
+    const rfUploads = join(sessRow.workspace, "uploads"); mkdirSync(rfUploads, { recursive: true });
     const rfPath = join(rfUploads, "rf.txt"), symEscape = join(rfUploads, "escape.txt"), outsideSecret = join(dir, "outside-secret.txt");
     writeFileSync(rfPath, "012345router-file-ok"); writeFileSync(outsideSecret, "TOP_SECRET"); symlinkSync(outsideSecret, symEscape);
     const rfN = (db.prepare("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?").get(thRow.id) as any).n;
     db.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?,?,'message','agent',?,'attached',?,102)").run(
-      thRow.id, rfN, key1, JSON.stringify([
-        { id: "rf1", name: "rf.txt", size: 20, path: rfPath }, { id: "rf2", name: "escape.txt", size: 10, path: symEscape },
-        { id: "rf3", name: "nope.txt", size: 4, path: join(rfUploads, "nope.txt") },
-      ]),
+      thRow.id, rfN, key1, JSON.stringify([{ id: "rf1", name: "rf.txt", size: 20, path: rfPath }, { id: "rf2", name: "escape.txt", size: 10, path: symEscape }, { id: "rf3", name: "nope.txt", size: 4, path: join(rfUploads, "nope.txt") }]),
     );
-    const rfRes = await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "rf.txt", offset: 6 });
-    assert.equal(Buffer.from(rfRes.result.data, "base64").toString("utf8"), "router-file-ok");
+    assert.equal(Buffer.from((await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "rf.txt", offset: 6 })).result.data, "base64").toString("utf8"), "router-file-ok");
     assert.equal((await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "escape.txt", offset: 0 })).result.missing, "no such file");
     const sessArchive = join(dirname(sessRow.workspace), "workspace.tar.zst");
     writeFileSync(sessArchive, tarZstdSingle("uploads/rf.txt", Buffer.from("012345router-file-ok")));
     rmSync(rfUploads, { recursive: true, force: true });
-    const rfArch = await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "rf.txt", offset: 6 });
-    assert.equal(Buffer.from(rfArch.result.data, "base64").toString("utf8"), "router-file-ok", "P1-2: in-process tar.file archive fallback");
+    // P1-2: hold exclusive OS flock on <room>/archive.lock -> task.read_file waits without blocking sessions actor, succeeds on unlock
+    const lockProc = spawn("python3", ["-c", "import fcntl,sys; f=open(sys.argv[1],'a+'); fcntl.flock(f,fcntl.LOCK_EX); print('L',flush=True); sys.stdin.read()", join(dirname(sessRow.workspace), "archive.lock")], { stdio: ["pipe", "pipe", "ignore"] });
+    let rfArch: Json; try {
+      await new Promise<void>((res) => lockProc.stdout!.once("data", () => res()));
+      let rfArchDone = false;
+      const rfArchP = fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "rf.txt", offset: 6 }).then((r) => { rfArchDone = true; return r; });
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(rfArchDone, false, "P1-2: task.read_file must wait while archive.lock is exclusively held");
+      assert.equal((await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/overview`)).status, 200, "P1-2: sessions actor must not block");
+      lockProc.stdin!.end(); rfArch = await rfArchP;
+    } finally { lockProc.kill(); }
+    assert.equal(Buffer.from(rfArch.result.data, "base64").toString("utf8"), "router-file-ok", "P1-2: archived read succeeds after archive.lock released");
     assert.equal((await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "nope.txt", offset: 0 })).result.missing, "no longer on its station");
     writeFileSync(sessArchive, Buffer.from("corrupt-not-zstd"));
     assert.equal((await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "rf.txt", offset: 0 })).type, "error", "P1-2: corrupt archive must return error, not missing");
@@ -753,17 +759,20 @@ setTimeout(main, 120);
     await fake.request("task.leave", { task: preTask });
     assert.notEqual(JSON.parse(readFileSync(join(data, "comma-tasks.json"), "utf8")).cm[preTask].left, true, "P0: ws_2 leave must not mark legacy preTask left");
 
-    // 8b. P1-1, P2-1 & P2-2: 401 stops without spin; token replace clears org identity; fast disable->enable retries immediately
+    // 8b. P1-1, P2-1 & P2-2: blank token/server preserves creds+org; 401 stops without spin; token replace clears org; fast disable->enable retries
     fake.requiredToken = "salix_new_tok";
     const putCm = (body: Json) => fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/cm`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    assert.equal((await putCm({ name: "Renamed", comma: { token: "", server: "" } })).status, 200);
+    const afterBlank = JSON.parse(readFileSync(join(data, "config.json"), "utf8")).connects[0];
+    assert.equal(afterBlank.comma.token, "salix_conn_test123", "P1-1: blank token must keep existing token");
+    assert.equal(afterBlank.comma.product, "cft", "P1-1: blank token must preserve org identity");
     assert.equal((await putCm({ comma: { token: "salix_bad_tok" } })).status, 200);
     assert.equal(JSON.parse(readFileSync(join(data, "config.json"), "utf8")).connects[0].comma.product, undefined, "P2-2: token change clears org identity");
     await waitFor("401 auth failure stops worker", () => fake.rejected401Count >= 1 && fake.socket === null);
     const rejAfterStop = fake.rejected401Count;
     await new Promise((r) => setTimeout(r, 450));
     assert.equal(fake.rejected401Count, rejAfterStop, "P1-1: must not spin-reconnect after 401 with unchanged config");
-    assert.equal((await putCm({ enabled: false })).status, 200);
-    assert.equal((await putCm({ enabled: true })).status, 200);
+    assert.equal((await putCm({ enabled: false })).status, 200); assert.equal((await putCm({ enabled: true })).status, 200);
     await waitFor("P2-1: fast disable->enable clears auth_failed latch and retries", () => fake.rejected401Count > rejAfterStop);
     const countBeforeFixTok = fake.connectCount;
     assert.equal((await putCm({ comma: { token: "salix_new_tok" } })).status, 200);
@@ -779,15 +788,12 @@ setTimeout(main, 120);
 
     // 10. P1-6: Stale half-open socket detection (STILLFAIL_COMMA_STALE_MS=500) reconnects when silent
     await stopHost(host.child);
-    writeCloud({ workspace: "ws_1", workspace_name: "Alpha", station: "st_1", name: "box-1", peers: [] });
-    writeConfig();
+    writeCloud({ workspace: "ws_1", workspace_name: "Alpha", station: "st_1", name: "box-1", peers: [] }); writeConfig();
     const countBeforeStale = fake.connectCount;
     host = await startHost(bin, data, { PATH: `${fakeBin}:${process.env.PATH ?? ""}`, STILLFAIL_COMMA_STALE_MS: "500" });
     await waitFor("first stale-test connect", () => fake.connectCount >= countBeforeStale + 1);
     await waitFor("stale half-open socket auto-reconnect", () => fake.connectCount >= countBeforeStale + 2, 5000);
   } finally {
-    await stopHost(host.child);
-    await fake.close();
-    rmSync(dir, { recursive: true, force: true });
+    await stopHost(host.child); await fake.close(); rmSync(dir, { recursive: true, force: true });
   }
 });

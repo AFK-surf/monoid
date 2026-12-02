@@ -50,6 +50,7 @@ pub enum Request {
   Http(Command, host_http::Pending)
   ConnectInbound(host_connects::ConnectInboundEvent)
   CommaRpc(host_connects::CommaInboundRpc)
+  TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
   PostProgress(String, Bool)
   PublishOverview
   RuntimeId(String,String,String)

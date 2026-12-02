@@ -169,13 +169,22 @@ pub fn apply_connect_config_patch(
         let prev_server = j_str(cur_obj, "server").trim()
         let prev_token = j_str(cur_obj, "token").trim()
         let mut cred_changed = false
+        let applied : Array[(String, base_codec::Json)] = []
         for pair in cpatch {
           if pair.0 == "server" {
             let ns = match pair.1 { Str(s) => s.trim(); _ => "" }
-            if ns != prev_server { cred_changed = true }
+            if ns != "" {
+              if ns != prev_server { cred_changed = true }
+              applied.push(("server", base_codec::json_str(ns)))
+            }
           } else if pair.0 == "token" {
             let nt = match pair.1 { Str(s) => s.trim(); _ => "" }
-            if nt != prev_token { cred_changed = true }
+            if nt != "" {
+              if nt != prev_token { cred_changed = true }
+              applied.push(("token", base_codec::json_str(nt)))
+            }
+          } else {
+            applied.push(pair)
           }
         }
         let next_c : Array[(String, base_codec::Json)] = []
@@ -185,7 +194,7 @@ pub fn apply_connect_config_patch(
           }
           next_c.push(pair)
         }
-        for pair in cpatch { base_codec::json_obj_set(next_c, pair.0, pair.1) }
+        for pair in applied { base_codec::json_obj_set(next_c, pair.0, pair.1) }
         base_codec::json_obj_set(fs, "comma", base_codec::json_obj(next_c))
       }
       _ => ()

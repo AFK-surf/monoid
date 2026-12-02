@@ -214,7 +214,7 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     return
   }
   if req.method() == "comma.read_file" {
-    handle_peer_comma_read_file(Some(owner), self.db, self.data, req.workspace, request, fn(res : Result[base_codec::Json, String]) -> Unit {
+    handle_peer_comma_read_file(Some((w, s, owner)), self.db, self.data, req.workspace, request, fn(res : Result[base_codec::Json, String]) -> Unit {
       req.answer(match res {
         Ok(head) => Ok(host_mesh::PeerAnswer::of(head, None))
         Err(e) => Err(e)

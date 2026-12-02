@@ -413,7 +413,7 @@ fn handle_comma_router_read(
   }
   let title = text_column(th_row, "title")
   let rows = match db.all(
-    "SELECT n, author_kind, author, text, at, card, options, attachments FROM entries WHERE thread=?1 AND kind='message' AND n>?2 ORDER BY n ASC LIMIT ?3",
+    "SELECT n, author_kind, author, text, quotes, at, card, options, attachments FROM entries WHERE thread=?1 AND kind='message' AND n>?2 ORDER BY n ASC LIMIT ?3",
     [sql_db::int64_to_json(tid), sql_db::int64_to_json(after), base_codec::json_int(limit)],
   ) {
     Ok(xs) => xs
@@ -434,7 +434,7 @@ fn handle_comma_router_read(
       ("seq", base_codec::json_num(n.to_double())),
       ("author_kind", base_codec::json_str(text_column(r, "author_kind"))),
       ("author", base_codec::json_str(text_column(r, "author"))),
-      ("text", base_codec::json_str(text_column(r, "text"))),
+      ("text", readops_usage::outflow_text(base_codec::json_str(text_column(r, "text")), sql_db::row_val(r, "quotes"))),
       ("at", base_codec::json_num(at_val.to_double())),
     ]
     match comma_project_card(db, tid, n, sql_db::row_val(r, "card"), sql_db::row_val(r, "options")) {

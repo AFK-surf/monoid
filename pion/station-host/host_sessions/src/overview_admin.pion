@@ -222,7 +222,9 @@ fn admin_put_connect(
   || match base_codec::json_get(patch, "comma") {
     Some(Obj(cfs)) => {
       let co = base_codec::json_obj(cfs)
-      base_codec::json_get(co, "server").is_some() || base_codec::json_get(co, "token").is_some()
+      let has_s = match base_codec::json_get(co, "server") { Some(Str(s)) if s.trim() != "" => true; _ => false }
+      let has_t = match base_codec::json_get(co, "token") { Some(Str(s)) if s.trim() != "" => true; _ => false }
+      has_s || has_t
     }
     _ => false
   }
