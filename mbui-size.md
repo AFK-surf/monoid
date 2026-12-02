@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c2d84e722](https://github.com/AFK-surf/monoid/commit/c2d84e72203ec6ffe3e7fb22acf2b8e09a998a42) test(pion): give the readops selftests' chat share | 3.08 | 4.22 | 17.99 | 31.81 |  | 35.79 | 72.64 | 124.24 | 118.05 |
 | [7bf5072aa](https://github.com/AFK-surf/monoid/commit/7bf5072aa621de4282ba3286a9ee26ea54d1714c) fix(station): give another workspace only the one  | 3.08 | 4.22 | 17.99 | 31.81 |  | 35.79 | 72.64 | 124.24 | 118.05 |
 | [d066d10ac](https://github.com/AFK-surf/monoid/commit/d066d10ac83e40d282f84aa4dea7faf52f65b706) feat(pion/client-core): show still.fail's notices  | 3.08 | 4.23 | 17.99 | 31.81 |  | 35.79 | 72.64 | 124.13 | 127.72 |
 | [d406bc2a1](https://github.com/AFK-surf/monoid/commit/d406bc2a1a843ae18b660e369ca976beb2d40954) fix(ci): reuse cached .github/actions/apt in pion- | 3.08 | 4.23 | 17.99 | 31.8 |  | 35.79 | 72.64 | 124.57 | 121.9 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [44bb0f36d](https://github.com/AFK-surf/monoid/commit/44bb0f36d5ba383c5b21feff9b60ed349a6e05b4) fix(mbui): stack version change and show station i | 3.07 | 4.2 | 17.88 | 31.82 |  | 35.66 | 72.37 | 124.19 | 118.36 |
 | [532fcf9fc](https://github.com/AFK-surf/monoid/commit/532fcf9fc2d94423a7dc38bab08835f9d8b4279b) feat(pion/station-host): hooks parity, live comma/ | 3.07 | 4.2 | 17.88 | 31.82 |  | 35.66 | 72.37 | 124.19 | 118.36 |
 | [d53732dba](https://github.com/AFK-surf/monoid/commit/d53732dba544ea8772363aa1beeaf21ecec615b3) feat(android): ship the beta Android app with the  | 3.07 | 4.2 | 17.88 | 31.82 |  | 35.66 | 72.37 | 124.19 | 118.36 |
-| [854b9579c](https://github.com/AFK-surf/monoid/commit/854b9579ca8c7257acbc459bbc40441fe509e3e0) feat(pion/client-core): write a person's own lock  | 3.07 | 4.2 | 17.88 | 40.54 | 63.12 | 35.66 | 72.37 | 124.11 | 140.92 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c2d84e722](https://github.com/AFK-surf/monoid/commit/c2d84e72203ec6ffe3e7fb22acf2b8e09a998a42) test(pion): give the readops selftests' chat share | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.18 |
 | [7bf5072aa](https://github.com/AFK-surf/monoid/commit/7bf5072aa621de4282ba3286a9ee26ea54d1714c) fix(station): give another workspace only the one  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.13 |
 | [d066d10ac](https://github.com/AFK-surf/monoid/commit/d066d10ac83e40d282f84aa4dea7faf52f65b706) feat(pion/client-core): show still.fail's notices  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.15 |
 | [d406bc2a1](https://github.com/AFK-surf/monoid/commit/d406bc2a1a843ae18b660e369ca976beb2d40954) fix(ci): reuse cached .github/actions/apt in pion- | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.1 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [44bb0f36d](https://github.com/AFK-surf/monoid/commit/44bb0f36d5ba383c5b21feff9b60ed349a6e05b4) fix(mbui): stack version change and show station i | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.18 |
 | [532fcf9fc](https://github.com/AFK-surf/monoid/commit/532fcf9fc2d94423a7dc38bab08835f9d8b4279b) feat(pion/station-host): hooks parity, live comma/ | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.13 |
 | [d53732dba](https://github.com/AFK-surf/monoid/commit/d53732dba544ea8772363aa1beeaf21ecec615b3) feat(android): ship the beta Android app with the  | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.16 |
-| [854b9579c](https://github.com/AFK-surf/monoid/commit/854b9579ca8c7257acbc459bbc40441fe509e3e0) feat(pion/client-core): write a person's own lock  | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.07 |
