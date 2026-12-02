@@ -21,17 +21,16 @@ struct LockTurn {
 /// What writes to locks need beside the lock held: the cloud's requests, the host's signing, the person asked before
 /// what only they may do, each workspace's turn, and the person's own lock read again from the cloud.
 struct LockWrites {
-  mut cloud_exec : Option[(String, String, String, Option[base_codec::Json], (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit]
+  mut cloud_exec : Option[(String, String, String, Option[base_codec::Json], () -> Bool, (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit]
   mut sign : Option[(Bytes) -> Option[Bytes]]
   mut ask_person : Option[(String, (Result[Unit, String]) -> Unit) -> Unit]
   turns : Map[String, LockTurn]
   mut person_pulling : Bool
   mut person_again : Bool
   mut on_person_lock_pinned : Option[(String, Array[base_codec::Json], (Bool) -> Unit) -> Unit]
-  // the person's own lock as pinned here written to the host (`keptAs`): one write at a time, the latest after it
-  mut person_kept : Bool
-  mut person_writing : Bool
-  mut person_write_again : Bool
+  // the person's own lock as pinned here written to the host (`keptAs`), by person: one write at a time, the latest
+  // after it, kept across account switches (a write begun for one account still writes that person's latest)
+  person_writes : Map[String, PersonWrite]
   ws_pulling : Map[String, Bool]
   ws_again : Map[String, Bool]
 }
@@ -45,9 +44,7 @@ fn LockWrites::new() -> LockWrites {
     person_pulling: false,
     person_again: false,
     on_person_lock_pinned: None,
-    person_kept: true,
-    person_writing: false,
-    person_write_again: false,
+    person_writes: Map::new(),
     ws_pulling: Map::new(),
     ws_again: Map::new(),
   }
@@ -58,11 +55,17 @@ fn LockWrites::new() -> LockWrites {
 fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.person_pulling = false
   self.person_again = false
-  self.person_kept = true
-  self.person_writing = false
-  self.person_write_again = false
   self.ws_pulling.clear()
   self.ws_again.clear()
+}
+
+/// One person's own lock written to the host: the latest pinned to write, whether one is being written and whether
+/// the latest written went through.
+struct PersonWrite {
+  mut latest : Array[base_codec::Json]
+  mut writing : Bool
+  mut again : Bool
+  mut kept : Bool
 }
 
 /// What a lock write was asked under: the account (`epoch`, `sub`) and the workspace's authorization as it stood
@@ -73,10 +76,13 @@ struct LockFence {
   sub : String
   epoch : Int64
   mut gen : Int
+  // the entry this write signed last: where it is on the chain held, the authorization moved by it (a read of the
+  // stations or the cloud may hold it before the write's own answer comes)
+  mut mine : Option[form::Json]
 }
 
 fn ClientCore::lock_fence(self : ClientCore, ws : String, sub : String) -> LockFence {
-  LockFence::{ ws: ws, sub: sub, epoch: self.account_epoch, gen: self.auth.workspace_auth_gen(ws) }
+  LockFence::{ ws: ws, sub: sub, epoch: self.account_epoch, gen: self.auth.workspace_auth_gen(ws), mine: None }
 }
 
 /// Why the write `f` was asked under stands no more, None while it stands.
@@ -88,6 +94,14 @@ fn ClientCore::fence_broken(self : ClientCore, f : LockFence) -> Option[protocol
     return Some(self.gate_err())
   }
   if self.auth.workspace_auth_gen(f.ws) != f.gen {
+    // (moved by the write's own entry, held already: it stands on what it signed)
+    match f.mine {
+      Some(e) => if lock_all_present(self.held_entries_or_empty(f.ws), [e], native_lock_crypto()) {
+        self.fence_rebase(f)
+        return None
+      }
+      None => ()
+    }
     return Some(lock_err("lock_refused", i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", f.ws)])))
   }
   None
@@ -510,6 +524,7 @@ fn ClientCore::lock_signed_k(
   }
   let c = native_lock_crypto()
   let stations_before = self.lock_station_keys(entries)
+  fence.mine = Some(entry)
   self.commit_workspace_lock_k(fence, chain, [entry], fn(out : LockCommit) -> Unit {
     match self.fence_broken(fence) {
       Some(e) => {
@@ -529,7 +544,16 @@ fn ClientCore::lock_signed_k(
           }
         }
         match views::again_of(now_entries, now_aside, entry, lock_subject_of, tries, c) {
-          views::AgainDecision::Done => k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
+          // (said already by another device's entry: where the call waits for a station, that one must take it)
+          views::AgainDecision::Done =>
+          if wait_for.length() == 0 {
+            k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
+          } else {
+            match lock_same_act_on(now_entries, entry) {
+              Some(on_chain) => self.lock_bring_and_confirm_k(fence, stations_before, on_chain, wait_for, k)
+              None => k(Err(err))
+            }
+          }
           views::AgainDecision::Otherwise => k(Err(self.lock_changed_err(ws, entry)))
           views::AgainDecision::Unmoved | views::AgainDecision::Exhausted => k(Err(err))
           views::AgainDecision::ReSign => self.lock_signed_k(fence, kind, body_of, wait_for, tries + 1, k)
@@ -547,86 +571,136 @@ fn ClientCore::lock_signed_k(
           k(Err(if why.length() > 0 { lock_err("lock_invalid", why) } else { self.lock_changed_err(ws, entry) }))
           return
         }
-        // brought to the stations of the lock before it and after it (`fold(chain)`), the chain held now
-        let latest = self.held_entries_or_empty(ws)
-        let named = self.lock_station_keys(chain)
-        let all : Array[String] = []
-        for i in 0..<stations_before.length() {
-          all.push(stations_before[i])
-        }
-        for i in 0..<named.length() {
-          if !all.contains(named[i]) {
-            all.push(named[i])
-          }
-        }
-        let others : Array[String] = []
-        let waited : Array[String] = []
-        for i in 0..<all.length() {
-          if wait_for.contains(all[i]) { waited.push(all[i]) } else { others.push(all[i]) }
-        }
-        if waited.length() == 0 {
-          // Best effort (`firstTaken`): taken by one, or none answering, is done; none taking it and one keeping this
-          // lock refusing it (its 409) is that refusal, the lock read again to come to one chain.
-          self.bring_lock_k(fence, latest, others, fn(said : Array[(String, base_codec::Json)]) -> Unit {
-            self.taken_by_any_k(fence, said, entry, 0, fn(took : Bool) -> Unit {
-              match self.fence_broken(fence) {
-                Some(e) => {
-                  k(Err(e))
-                  return
-                }
-                None => ()
-              }
-              if took {
-                k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
-                return
-              }
-              match lock_station_refusal(said) {
-                Some(words) => {
-                  if ws == self.workspace {
-                    self.sync.schedule_lock_refresh(self.rt)
-                  }
-                  k(Err(lock_err("lock_refused", words)))
-                }
-                None => k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
-              }
-            })
-          })
-          return
-        }
-        self.bring_lock_k(fence, latest, others, fn(_ : Array[(String, base_codec::Json)]) -> Unit { () })
-        self.bring_lock_k(fence, latest, waited, fn(said : Array[(String, base_codec::Json)]) -> Unit {
-          let pinned : Array[(String, base_codec::Json)] = []
-          for i in 0..<said.length() {
-            pinned.push((said[i].0, match base_codec::json_get(said[i].1, "head") { Some(h) => h; None => said[i].1 }))
-          }
-          self.taken_by_any_k(fence, said, entry, 0, fn(took : Bool) -> Unit {
-            match self.fence_broken(fence) {
-              Some(e) => {
-                k(Err(e))
-                return
-              }
-              None => ()
-            }
-            if took {
-              k(Ok(self.lock_write_answer(ws, base_codec::json_obj(pinned))))
-              return
-            }
-            let mut why = ""
-            for i in 0..<said.length() {
-              match base_codec::json_get(said[i].1, "error") {
-                Some(base_codec::Json::Str(e)) => if why.length() == 0 && e != "offline" { why = e }
-                _ => ()
-              }
-            }
-            if why.length() == 0 {
-              let name = self.lock_station_name(ws, waited[0])
-              why = i18n::tr(self.lang, "core-misc.lock.stationOffline", [("name", name)])
-            }
-            k(Err(lock_err("lock_station_refused", why)))
-          })
-        })
+        self.lock_bring_and_confirm_k(fence, stations_before, entry, wait_for, k)
       }
     }
+  })
+}
+
+/// The entry of `chain` that says what `e` says (its kind and body), the latest: the one `again_of`'s `Done` stands on.
+fn lock_same_act_on(chain : Array[form::Json], e : form::Json) -> Option[form::Json] {
+  let canon = fn(x : form::Json) -> String {
+    let kind = match form::json_field(Some(x), "kind") {
+      Some(form::Json::Str(k)) => k
+      _ => ""
+    }
+    let body = match form::canonical(match form::json_field(Some(x), "body") { Some(b) => b; None => form::Json::Null }) {
+      Ok(t) => t
+      Err(_) => ""
+    }
+    kind + "\n" + body
+  }
+  let want = canon(e)
+  let mut i = chain.length() - 1
+  while i >= 0 {
+    if canon(chain[i]) == want {
+      return Some(chain[i])
+    }
+    i -= 1
+  }
+  None
+}
+
+/// `entry`, on the chain held, brought to the stations of the lock before it (`stations_before`) and after it, and
+/// the call answered (`#signed`'s end): where it waits for stations (`wait_for`), one of them must take it; else taken
+/// by one, or none answering, is done, and none taking it while one keeping this lock refuses it (its 409) is that
+/// refusal, the lock read again to come to one chain.
+fn ClientCore::lock_bring_and_confirm_k(
+  self : ClientCore,
+  fence : LockFence,
+  stations_before : Array[String],
+  entry : form::Json,
+  wait_for : Array[String],
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let ws = fence.ws
+  let latest = self.held_entries_or_empty(ws)
+  // (the stations the chain names up to the entry, `fold(chain)`)
+  let upto : Array[form::Json] = []
+  let seq = lock_entry_seq(entry)
+  for i in 0..<latest.length() {
+    if i <= seq {
+      upto.push(latest[i])
+    }
+  }
+  let named = self.lock_station_keys(upto)
+  let all : Array[String] = []
+  for i in 0..<stations_before.length() {
+    all.push(stations_before[i])
+  }
+  for i in 0..<named.length() {
+    if !all.contains(named[i]) {
+      all.push(named[i])
+    }
+  }
+  let others : Array[String] = []
+  let waited : Array[String] = []
+  for i in 0..<all.length() {
+    if wait_for.contains(all[i]) { waited.push(all[i]) } else { others.push(all[i]) }
+  }
+  if wait_for.length() > 0 && waited.length() == 0 {
+    for i in 0..<wait_for.length() {
+      waited.push(wait_for[i])
+    }
+  }
+  if waited.length() == 0 {
+    self.bring_lock_k(fence, latest, others, fn(said : Array[(String, base_codec::Json)]) -> Unit {
+      self.taken_by_any_k(fence, said, entry, 0, fn(took : Bool) -> Unit {
+        match self.fence_broken(fence) {
+          Some(e) => {
+            k(Err(e))
+            return
+          }
+          None => ()
+        }
+        if took {
+          k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
+          return
+        }
+        match lock_station_refusal(said) {
+          Some(words) => {
+            if ws == self.workspace {
+              self.sync.schedule_lock_refresh(self.rt)
+            }
+            k(Err(lock_err("lock_refused", words)))
+          }
+          None => k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
+        }
+      })
+    })
+    return
+  }
+  self.bring_lock_k(fence, latest, others, fn(_ : Array[(String, base_codec::Json)]) -> Unit { () })
+  self.bring_lock_k(fence, latest, waited, fn(said : Array[(String, base_codec::Json)]) -> Unit {
+    let pinned : Array[(String, base_codec::Json)] = []
+    for i in 0..<said.length() {
+      pinned.push((said[i].0, match base_codec::json_get(said[i].1, "head") { Some(h) => h; None => said[i].1 }))
+    }
+    self.taken_by_any_k(fence, said, entry, 0, fn(took : Bool) -> Unit {
+      match self.fence_broken(fence) {
+        Some(e) => {
+          k(Err(e))
+          return
+        }
+        None => ()
+      }
+      if took {
+        k(Ok(self.lock_write_answer(ws, base_codec::json_obj(pinned))))
+        return
+      }
+      let mut why = ""
+      for i in 0..<said.length() {
+        match base_codec::json_get(said[i].1, "error") {
+          Some(base_codec::Json::Str(e)) => if why.length() == 0 && e != "offline" { why = e }
+          _ => ()
+        }
+      }
+      if why.length() == 0 {
+        let name = self.lock_station_name(ws, waited[0])
+        why = i18n::tr(self.lang, "core-misc.lock.stationOffline", [("name", name)])
+      }
+      k(Err(lock_err("lock_station_refused", why)))
+    })
   })
 }
 

@@ -128,6 +128,7 @@ fn runtime_cloud_lock_k(
   method : String,
   path : String,
   body : Option[base_codec::Json],
+  may_send : () -> Bool,
   k : (Result[sync::CloudReply, protocol::CoreError]) -> Unit,
 ) -> Unit {
   let lang = sess_lang(sess)
@@ -139,11 +140,21 @@ fn runtime_cloud_lock_k(
     }
   }
   let _ = sess.core.rt.fork_quiet_named("cloud-lock:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    sync::cloud_raw_k(sess.sh, origin, lang, method, path, body, auth, fn(res : Result[sync::CloudReply, protocol::CoreError]) -> Unit {
-      k(res)
-      let _ = drain_and_emit(sess)
-      fk(effect::Exit::Succeeded(()))
-    })
+    sync::cloud_raw_k(
+      sess.sh,
+      origin,
+      lang,
+      method,
+      path,
+      body,
+      auth,
+      fn(res : Result[sync::CloudReply, protocol::CoreError]) -> Unit {
+        k(res)
+        let _ = drain_and_emit(sess)
+        fk(effect::Exit::Succeeded(()))
+      },
+      may_send=may_send,
+    )
   })
 }
 

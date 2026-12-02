@@ -156,6 +156,7 @@ pub fn cloud_raw_k(
   body : Option[base_codec::Json],
   auth : CloudOpAuth,
   k : (Result[CloudReply, protocol::CoreError]) -> Unit,
+  may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let stale = protocol::CoreError::{ code: "session_invalidated", message: i18n::tr(lang, "core-logic.accounts.signed_out") }
   // Each request goes out in a task of its own: the token it carries may come from a refresh whose answer came in a
@@ -164,6 +165,11 @@ pub fn cloud_raw_k(
   let send = fn(token : String, sk : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
     if !(auth.still_current)() {
       sk(Err(stale))
+      return
+    }
+    // (what the request is for gone while its token was refreshed: nothing goes)
+    if !may_send() {
+      sk(Err(protocol::CoreError::{ code: "cloud_request_dropped", message: "the request was no longer wanted" }))
       return
     }
     let _ = sh.rt.fork_quiet_named("cloud:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {

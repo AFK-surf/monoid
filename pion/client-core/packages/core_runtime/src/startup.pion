@@ -468,9 +468,10 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
     method : String,
     path : String,
     body : Option[base_codec::Json],
+    may_send : () -> Bool,
     k : (Result[sync::CloudReply, protocol::CoreError]) -> Unit,
   ) -> Unit {
-    runtime_cloud_lock_k(sess, sub, method, path, body, k)
+    runtime_cloud_lock_k(sess, sub, method, path, body, may_send, k)
   })
   core.set_lock_ask_person(fn(reason : String, k : (Result[Unit, String]) -> Unit) -> Unit {
     secure_ask_k(reason, k)

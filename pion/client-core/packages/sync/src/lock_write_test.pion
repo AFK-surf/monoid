@@ -113,17 +113,19 @@ fn lw_genesis(k : LwKeys, ws : String) -> form::Json {
 /// A stand-in cloud: each lock request kept, answered by the test.
 struct LwCloud {
   rt : effect::Runtime
+  may : Array[() -> Bool]
   asked : Array[(String, String, String, String)]
   held : Array[(Result[CloudReply, protocol::CoreError]) -> Unit]
   mut next : Int
 }
 
 fn LwCloud::new(rt : effect::Runtime) -> LwCloud {
-  LwCloud::{ rt: rt, asked: [], held: [], next: 0 }
+  LwCloud::{ rt: rt, may: [], asked: [], held: [], next: 0 }
 }
 
 fn LwCloud::wire(self : LwCloud, core : ClientCore) -> Unit {
-  core.set_cloud_lock_exec(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], k : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_lock_exec(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], may : () -> Bool, k : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    self.may.push(may)
     self.asked.push((sub, m, p, match b { Some(j) => base_codec::json_stringify(j); None => "" }))
     self.held.push(k)
   })
@@ -827,10 +829,13 @@ test "lock R2: answered only where the entry is on the chain held; a station's 4
   let _ = lw_call(core, 36, "lock.renew", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + k.web_id + "\"}")
   let mine = lw_posted_entries(cloud.asked[0].3)[0]
   let other = lw_entry(k.a2_sign, LW_WS, 1, Some(lw_hash(g)), 0.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  let gen_before = core.auth.workspace_auth_gen(LW_WS)
   match core.apply_lock_chain([g, other], lw_hash(g)) {
     Ok(_) => ()
     Err(e) => panic("other: " + e)
   }
+  // (held as a read that leaves the authorization where it was would hold it: the write reaches its holding)
+  core.auth.ws_gens.set(LW_WS, gen_before)
   cloud.reply(200, base_codec::json_obj([]))
   rt.advance(LOCK_ASKED_MS)
   let fr = lw_frame(lw_frames(core), 36)
@@ -979,4 +984,149 @@ test "lock R2: a renew's device read again in its turn: one taken out while the 
   let fr = lw_frames(core)
   lw_must(lw_err(lw_frame(fr, 40)) == "invalid_params", "no such device in its turn: " + lw_err(lw_frame(fr, 40)))
   lw_must(cloud.asked.length() == 1, "nothing signed")
+}
+
+test "lock R3: the write's own entry held first by a read stands; another change before its answer does not" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  // a read (the stations' or the cloud's) holds this write's entry before its own answer comes
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "lw-r3-own", k, Some(k.a1_sign), st)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let g = core.lock_kept_entries()[0]
+  let _ = lw_call(core, 60, "lock.disable", "{\"workspace\":\"" + LW_WS + "\"}")
+  let mine = lw_posted_entries(cloud.asked[0].3)[0]
+  let gen_before = core.auth.workspace_auth_gen(LW_WS)
+  match core.apply_lock_chain([g, mine], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("mine first: " + e)
+  }
+  lw_must(core.auth.workspace_auth_gen(LW_WS) != gen_before, "its holding moved the authorization")
+  cloud.reply(200, base_codec::json_obj([]))
+  lw_must(st.posts() == 1, "brought to the station all the same")
+  st.reply(200, "{\"head\":{\"seq\":1,\"hash\":\"" + lw_hash(mine) + "\"}}")
+  lw_must(lw_ok(lw_frame(lw_frames(core), 60)), "ok")
+
+  // another device's change held before the answer: refused, nothing brought
+  let st2 = LwStation::new(rt)
+  let core2 = lw_core(rt, "lw-r3-other", k, Some(k.a1_sign), st2)
+  let cloud2 = LwCloud::new(rt)
+  cloud2.wire(core2)
+  let g2 = core2.lock_kept_entries()[0]
+  let _ = lw_call(core2, 61, "lock.renew", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + k.web_id + "\"}")
+  let other = lw_entry(k.a2_sign, LW_WS, 1, Some(lw_hash(g2)), 0.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  match core2.apply_lock_chain([g2, other], lw_hash(g2)) {
+    Ok(_) => ()
+    Err(e) => panic("other: " + e)
+  }
+  cloud2.reply(200, base_codec::json_obj([]))
+  rt.advance(LOCK_ASKED_MS)
+  lw_must(lw_err(lw_frame(lw_frames(core2), 61)) == "lock_refused", "refused")
+  lw_must(st2.posts() == 0, "nothing brought")
+}
+
+test "lock R3: past the write's deadline, or once what it was asked under changed, a request not sent yet never goes" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lw_core(rt, "lw-r3-may", k, Some(k.a1_sign), LwStation::new(rt))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let _ = lw_call(core, 62, "lock.renew", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + k.web_id + "\"}")
+  lw_must(cloud.may.length() == 1 && cloud.may[0](), "may go while the write stands")
+  let _ = rt.run_ready()
+  rt.advance(CLOUD_WRITE_MS)
+  let _ = rt.run_ready()
+  lw_must(!cloud.may[0](), "past its deadline: never sent")
+  lw_must(lw_err(lw_frame(lw_frames(core), 62)) == "cloud_silent", "cloud_silent")
+
+  let core2 = lw_core(rt, "lw-r3-may2", k, Some(k.a1_sign), LwStation::new(rt))
+  let cloud2 = LwCloud::new(rt)
+  cloud2.wire(core2)
+  let _ = lw_call(core2, 63, "lock.renew", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + k.web_id + "\"}")
+  core2.membership.set_role(LW_WS, "member")
+  core2.membership.clear_role(LW_WS)
+  lw_must(!cloud2.may[0](), "the workspace no longer the account's: never sent")
+}
+
+test "lock R3: the person's own lock moved on by a station's word is written too, and a write of one account goes on after a switch" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lw_core(rt, "lw-r3-keep", k, Some(k.a1_sign), LwStation::new(rt))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let writes : Array[(String, Int)] = []
+  let held_done : Array[(Bool) -> Unit] = []
+  core.set_on_person_lock_pinned(fn(sub : String, es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+    writes.push((sub, es.length()))
+    held_done.push(done)
+  })
+  let pseed = lw_seed(111)
+  let pg = lw_person_genesis(pseed, "u-alice")
+  lw_must(core.load_person_lock_json(lw_codec([pg]), "u-alice"), "pinned")
+  lw_must(writes.length() == 0, "the disk's own read written nowhere")
+  // a station's refusal carrying the person's chain moved on
+  let p1 = lw_person_add(pseed, "u-alice", 1, lw_hash(pg), lw_seed(131))
+  let adm = MeshAdmission::{
+    raw: base_codec::json_obj([("code", base_codec::json_str("lock_unconfirmed")), ("person", lw_codec([pg, p1]))]),
+    lock_unconfirmed: true,
+    station_id: None,
+    station_name: None,
+    error_code: Some("lock_unconfirmed"),
+    error_reason: None,
+  }
+  let _ = core.absorb_mesh_admission_lock(LW_WS, adm)
+  lw_must(core.person_lock_kept_entries().length() == 2, "moved on")
+  lw_must(writes.length() == 1 && writes[0] == ("u-alice", 2), "written at once")
+  // moved on again while that write is on its way, then another account mounted
+  let p2 = lw_person_add(pseed, "u-alice", 2, lw_hash(p1), lw_seed(151))
+  core.on_cloud_event("u-alice", CloudEvent::Other("personal_lock", base_codec::json_obj([])))
+  cloud.reply(200, base_codec::json_obj([("entries", lw_codec([pg, p1, p2]))]))
+  lw_must(writes.length() == 1, "one write at a time")
+  core.account_epoch += 1L
+  core.lock_writes.reset_account()
+  core.person_lock_entries = []
+  held_done[0](true)
+  lw_must(writes.length() == 2 && writes[1] == ("u-alice", 3), "alice's latest still written after the switch")
+  held_done[1](true)
+  lw_must(core.person_lock_kept_entries().length() == 0, "nothing of alice's in the account after")
+}
+
+test "lock R3: addStation answered as said already by another device still waits for that station's taking" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  // the station offline here: refused, nothing signed again
+  let core = lw_core(rt, "lw-r3-done", k, Some(k.a1_sign), LwStation::new(rt))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let g = core.lock_kept_entries()[0]
+  let code = lock_short_code(LW_ST2)
+  let theirs = lw_entry(k.a2_sign, LW_WS, 1, Some(lw_hash(g)), 5.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s(""))]))
+  let _ = lw_call(core, 64, "lock.addStation", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST2 + "\",\"code\":\"" + code + "\"}")
+  let mine = lw_posted_entries(cloud.asked[0].3)[0]
+  lw_must(lw_hash(mine) != lw_hash(theirs), "another entry saying the same")
+  cloud.reply(409, lw_conflict("lock_does_not_follow", [g, theirs]))
+  lw_must(cloud.asked.length() == 1, "not signed again")
+  rt.advance(LOCK_ASKED_MS)
+  lw_must(lw_err(lw_frame(lw_frames(core), 64)) == "lock_station_refused", "its station never took it")
+
+  // the station reachable and taking it
+  let st2 = LwStation::new(rt)
+  let core2 = lw_core(rt, "lw-r3-done2", k, Some(k.a1_sign), LwStation::new(rt))
+  core2.attach_station_transport(LW_WS + "/" + LW_ST2, st2.transport(), workspace=LW_WS)
+  let cloud2 = LwCloud::new(rt)
+  cloud2.wire(core2)
+  let g2 = core2.lock_kept_entries()[0]
+  let theirs2 = lw_entry(k.a2_sign, LW_WS, 1, Some(lw_hash(g2)), 5.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s(""))]))
+  let _ = lw_call(core2, 65, "lock.addStation", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST2 + "\",\"code\":\"" + code + "\"}")
+  cloud2.reply(409, lw_conflict("lock_does_not_follow", [g2, theirs2]))
+  lw_must(cloud2.asked.length() == 1, "not signed again")
+  lw_must(st2.posts() == 1, "brought to the station it names")
+  st2.reply(200, "{\"head\":{\"seq\":1,\"hash\":\"" + lw_hash(theirs2) + "\"}}")
+  let fr = lw_frame(lw_frames(core2), 65)
+  lw_must(lw_ok(fr), "taken")
+  match fr {
+    Some(j) => lw_must(base_codec::json_stringify(j).contains(LW_ST2), "its stations said")
+    None => ()
+  }
 }

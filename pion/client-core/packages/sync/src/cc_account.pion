@@ -547,6 +547,8 @@ pub fn ClientCore::absorb_mesh_admission_lock(
         let (_, changed) = self.load_person_lock_json_inner(p_arr, sub, false)
         if changed {
           advanced = true
+          // (kept as it moved on, as any word of it here but the disk's)
+          self.keep_person_lock_pinned(sub)
         }
       }
     }

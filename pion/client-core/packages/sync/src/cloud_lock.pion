@@ -27,12 +27,14 @@ pub fn workspace_lock_path(ws : String) -> String {
   "/v1/workspaces/" + encode_uri_component(ws) + "/lock"
 }
 
-/// Set the host's cloud requests for locks: `(sub, method, path, body, k)` asks the cloud once as account `sub`
-/// (its token, a refresh and one retry on `401`, the session fence) and answers `k` with the reply as it came, any
-/// status (`CloudReply`), or why none came.
+/// Set the host's cloud requests for locks: `(sub, method, path, body, may_send, k)` asks the cloud once as account
+/// `sub` (its token, a refresh and one retry on `401`, the session fence) and answers `k` with the reply as it came,
+/// any status (`CloudReply`), or why none came. `may_send` is asked just before each request goes out (the first, and
+/// one sent again after a refresh): false, nothing goes (the write's deadline passed, or what it was asked under
+/// changed while a token was refreshed).
 pub fn ClientCore::set_cloud_lock_exec(
   self : ClientCore,
-  exec : (String, String, String, Option[base_codec::Json], (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit,
+  exec : (String, String, String, Option[base_codec::Json], () -> Bool, (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit,
 ) -> Unit {
   self.lock_writes.cloud_exec = Some(exec)
 }
@@ -58,7 +60,9 @@ enum CloudLockStep {
   Refused(protocol::CoreError, Int, base_codec::Json)
 }
 
-/// One lock request to the cloud as `sub`, `wait_ms` at most: past it, `cloud_silent` (the request may still land).
+/// One lock request to the cloud as `sub`, `wait_ms` at most: past it, `cloud_silent` (one already sent may still
+/// land; one not sent yet, waiting on a token, never goes). `may`: whether what it is for still stands, asked again
+/// just before it goes.
 fn ClientCore::cloud_lock_req_k(
   self : ClientCore,
   sub : String,
@@ -66,6 +70,7 @@ fn ClientCore::cloud_lock_req_k(
   path : String,
   body : Option[base_codec::Json],
   wait_ms : Int,
+  may : () -> Bool,
   k : (CloudLockStep) -> Unit,
 ) -> Unit {
   let exec = match self.lock_writes.cloud_exec {
@@ -100,7 +105,7 @@ fn ClientCore::cloud_lock_req_k(
   })
   let lang = self.lang
   let origin = self.cloud_origin
-  exec(sub, method, path, body, fn(r : Result[CloudReply, protocol::CoreError]) -> Unit {
+  exec(sub, method, path, body, fn() -> Bool { !answered[0] && may() }, fn(r : Result[CloudReply, protocol::CoreError]) -> Unit {
     deadline.interrupt()
     match r {
       Err(e) => finish(CloudLockStep::Refused(e, 0, base_codec::json_null()))
@@ -308,7 +313,7 @@ fn ClientCore::commit_workspace_lock_k(
       arr.push(form_to_codec(entries[i]))
     }
     let body = base_codec::json_obj([("entries", base_codec::json_arr(arr)), ("cas", base_codec::json_bool(true))])
-    self.cloud_lock_req_k(sub, "POST", path, Some(body), budget, pk)
+    self.cloud_lock_req_k(sub, "POST", path, Some(body), budget, fn() -> Bool { stale().is_none() }, pk)
   }
   let read_cloud = fn(rk : (Option[Array[form::Json]]) -> Unit) -> Unit {
     if stale().is_some() {
@@ -321,7 +326,7 @@ fn ClientCore::commit_workspace_lock_k(
       rk(None)
       return
     }
-    self.cloud_lock_req_k(sub, "GET", path, None, wait, fn(step : CloudLockStep) -> Unit {
+    self.cloud_lock_req_k(sub, "GET", path, None, wait, fn() -> Bool { stale().is_none() }, fn(step : CloudLockStep) -> Unit {
       if stale().is_some() {
         rk(None)
         return
