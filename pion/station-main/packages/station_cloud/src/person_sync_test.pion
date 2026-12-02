@@ -931,14 +931,14 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
   let e_b1 = ps_make_recovery_entry(
     "alice", ps_dev2_seed, 1.0, g_b, 2010.0, "new-mac",
     Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(pub_sig(g_b)))])),
-    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(g_a)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(suc_sig(g_a, g_b)))])]))])),
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(g_a)), ("sig", form::Json::Str(suc_sig(g_a, g_b)))])]))])),
   )
   let e_c0 = ps_make_genesis("alice", ps_dev3_seed, 3000.0, "third-mac")
   let g_c = hash_of_entry(e_c0)
   let e_c1 = ps_make_recovery_entry(
     "alice", ps_dev3_seed, 1.0, g_c, 3010.0, "third-mac",
     Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(pub_sig(g_c)))])),
-    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(g_b)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(suc_sig(g_b, g_c)))])]))])),
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(g_b)), ("sig", form::Json::Str(suc_sig(g_b, g_c)))])]))])),
   )
   let sk_a = "ed25519:" + ps_pub_of(ps_dev1_seed)
   let sk_b = "ed25519:" + ps_pub_of(ps_dev2_seed)
@@ -1004,8 +1004,8 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
     "alice", ps_dev3_seed, 1.0, gc, 1210.0, "nC",
     Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(pub_sig(gc)))])),
     Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([
-      form::Json::Obj([("root", form::Json::Str(ga)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(suc_sig(ga, gc)))]),
-      form::Json::Obj([("root", form::Json::Str(gb)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(suc_sig(gb, gc)))]),
+      form::Json::Obj([("root", form::Json::Str(ga)), ("sig", form::Json::Str(suc_sig(ga, gc)))]),
+      form::Json::Obj([("root", form::Json::Str(gb)), ("sig", form::Json::Str(suc_sig(gb, gc)))]),
     ]))])),
   )
   let n_d0 = ps_make_genesis("alice", s4, 1300.0, "nD")
@@ -1013,14 +1013,14 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
   let n_d1 = ps_make_recovery_entry(
     "alice", s4, 1.0, gd, 1310.0, "nD",
     Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(pub_sig(gd)))])),
-    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(gb)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(suc_sig(gb, gd)))])]))])),
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(gb)), ("sig", form::Json::Str(suc_sig(gb, gd)))])]))])),
   )
   let n_e0 = ps_make_genesis("alice", s5, 1400.0, "nE")
   let ge = hash_of_entry(n_e0)
   let n_e1 = ps_make_recovery_entry(
     "alice", s5, 1.0, ge, 1410.0, "nE",
     Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(pub_sig(ge)))])),
-    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(gd)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(suc_sig(gd, ge)))])]))])),
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(gd)), ("sig", form::Json::Str(suc_sig(gd, ge)))])]))])),
   )
   let comp_chains = [(ga, [n_a0, n_a1]), (gb, [n_b0, n_b1]), (gc, [n_c0, n_c1]), (gd, [n_d0, n_d1]), (ge, [n_e0, n_e1])]
   let src_from_a = PersonalLockSources::{

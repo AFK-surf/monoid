@@ -584,7 +584,7 @@ test("person_fold_js / person_chain_js recovery_pub & recovery_succeeds parity",
       body: {
         key: devB.id, id: baseB, label: "B", sign_key: devB.id,
         recovery_pub: { t, pub: recKey.id, sig: pubSigB },
-        recovery_succeeds: { t, roots: [{ root: rootA, pub: recKey.id, sig: sucSigBA }] },
+        recovery_succeeds: { t, roots: [{ root: rootA, sig: sucSigBA }] },
       },
     },
     devB,
@@ -595,7 +595,7 @@ test("person_fold_js / person_chain_js recovery_pub & recovery_succeeds parity",
       body: {
         key: devB.id, id: baseB, label: "B", sign_key: devB.id,
         recovery_pub: { t, pub: recKey.id, sig: pubSigB },
-        recovery_succeeds: { t, roots: [{ root: rootB, pub: recKey.id, sig: signTagged(recKey, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootB, rootB)) }] },
+        recovery_succeeds: { t, roots: [{ root: rootB, sig: signTagged(recKey, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootB, rootB)) }] },
       },
     },
     devB,
@@ -605,18 +605,7 @@ test("person_fold_js / person_chain_js recovery_pub & recovery_succeeds parity",
       v: 1, ws: `person:${sub}`, seq: 1, prev: rootB, at: 2010, kind: "device",
       body: {
         key: devB.id, id: baseB, label: "B", sign_key: devB.id,
-        recovery_succeeds: { t: t2, roots: [{ root: rootA, pub: recKey.id, sig: sucSigBA }] },
-      },
-    },
-    devB,
-  );
-  const eB1UnpinnedPub = signEntry(
-    {
-      v: 1, ws: `person:${sub}`, seq: 1, prev: rootB, at: 2010, kind: "device",
-      body: {
-        key: devB.id, id: baseB, label: "B", sign_key: devB.id,
-        recovery_pub: { t, pub: recKey.id, sig: pubSigB },
-        recovery_succeeds: { t, roots: [{ root: rootA, pub: wrongRecKey.id, sig: signTagged(wrongRecKey, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB)) }] },
+        recovery_succeeds: { t: t2, roots: [{ root: rootA, sig: sucSigBA }] },
       },
     },
     devB,
@@ -627,7 +616,7 @@ test("person_fold_js / person_chain_js recovery_pub & recovery_succeeds parity",
       body: {
         key: devB.id, id: baseB, label: "B", sign_key: devB.id,
         recovery_pub: { t, pub: recKey.id, sig: pubSigB },
-        recovery_succeeds: { t, roots: [{ root: rootA, pub: recKey.id, sig: signTagged(wrongRecKey, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB)) }] },
+        recovery_succeeds: { t, roots: [{ root: rootA, sig: signTagged(wrongRecKey, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB)) }] },
       },
     },
     devB,
@@ -639,11 +628,10 @@ test("person_fold_js / person_chain_js recovery_pub & recovery_succeeds parity",
     ["valid recovery_pub on seq 1", [gA, eA1], false],
     ["invalid recovery_pub signature rejected", [gA, eA1BadSig], true],
     ["unsigned revoked recovery_pub rejected", [gA, eA1, eA2Revoke], true],
-    ["append second distinct recovery_pub accepted", [gA, eA1, eA2SecondKey], false],
+    ["changing or appending a second recovery_pub rejected", [gA, eA1, eA2SecondKey], true],
     ["valid atomic recovery_pub + recovery_succeeds on B", [gB, eB1], false],
     ["self-succeeding root rejected", [gB, eB1Self], true],
     ["recovery_succeeds without active recovery_pub rejected", [gB, eB1NoPub], true],
-    ["recovery_succeeds with unpinned pub rejected", [gB, eB1UnpinnedPub], true],
     ["recovery_succeeds with wrong sig rejected", [gB, eB1BadSucSig], true],
   ]) {
     const mbOut = mbRules.person_fold_js(chain, sub, realCrypto);
@@ -655,11 +643,11 @@ test("person_fold_js / person_chain_js recovery_pub & recovery_succeeds parity",
   const plainOut = mbRules.person_fold_js([gA], sub, realCrypto);
   assert.equal("recovery_pubs" in plainOut, false, "plain person_fold_js omits recovery_pubs");
   assert.equal("recovery_succeeds" in plainOut, false, "plain person_fold_js omits recovery_succeeds");
-  const multiOut = mbRules.person_fold_js([gA, eA1, eA2SecondKey], sub, realCrypto);
-  assert.deepEqual(multiOut.recovery_pubs, { [t]: [recKey.id, wrongRecKey.id] });
+  const aOut = mbRules.person_fold_js([gA, eA1], sub, realCrypto);
+  assert.deepEqual(aOut.recovery_pubs, { [t]: recKey.id });
   const bOut = mbRules.person_fold_js([gB, eB1], sub, realCrypto);
-  assert.deepEqual(bOut.recovery_pubs, { [t]: [recKey.id] });
-  assert.deepEqual(bOut.recovery_succeeds, { [t]: [{ root: rootA, pub: recKey.id, at: 2010 }] });
+  assert.deepEqual(bOut.recovery_pubs, { [t]: recKey.id });
+  assert.deepEqual(bOut.recovery_succeeds, { [t]: [{ root: rootA, at: 2010 }] });
   // Also verify person_chain_js branching isolation (sibling fork cannot alias recovery maps).
   const mbCh = mbRules.person_chain_js([gA, eA1, eA2SecondKey, eA2Revoke], rootA, realCrypto);
   const piCh = pionRules.person_chain_js([gA, eA1, eA2SecondKey, eA2Revoke], rootA, realCrypto);

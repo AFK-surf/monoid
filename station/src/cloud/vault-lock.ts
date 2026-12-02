@@ -48,7 +48,7 @@ type Folded = {
   genesisAt: number;
   chain: unknown[];
   devices: { id: string; label: string; sign_key?: string; sign_keys: string[] }[];
-  recoveryPubs: Record<string, string[]>;
+  recoveryPubs: Record<string, string>;
   recoverySucceeds: Record<string, PersonSucceed[]>;
 };
 
@@ -57,7 +57,7 @@ function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
     const p = personFold(chain, sub) as unknown as {
       head: string;
       devices: { id: string; label: string; sign_key?: string; sign_keys?: string[] }[];
-      recovery_pubs?: Record<string, string[]>;
+      recovery_pubs?: Record<string, string>;
       recovery_succeeds?: Record<string, PersonSucceed[]>;
     };
     const first = chain[0] as { at?: unknown } | undefined;
@@ -121,8 +121,8 @@ function bare(
 /// Build the verified 24-word recovery succession graph for `(sub, ws)` and return the undirected connected
 /// component containing `base` along with the deterministically chosen maximal terminal root.
 ///
-/// Edge `x -> y` holds iff `y.recoverySucceeds[t]` has a verified proof `{ root: x.genesis, pub, at }` where
-/// `pub` is pinned in BOTH `x.recoveryPubs[t]` and `y.recoveryPubs[t]`. Traversing the full undirected connected
+/// Edge `x -> y` holds iff `y.recoverySucceeds[t]` has a verified proof `{ root: x.genesis, at }` and both `x` and `y`
+/// carry the exact same immutable `ed25519:` key in `recoveryPubs[t]`. Traversing the full undirected connected
 /// component makes selection confluent from ANY starting `base` in the component (multi-replace chains `A -> B -> C`,
 /// multi-parent merges `A -> C, B -> C, B -> D -> E`, and concurrent dual-station recoveries `A -> B1, A -> B2`).
 function successionResult(ws: string, sub: string, logs: Folded[], base: Folded): { winner: Folded; component: Folded[] } {
@@ -132,16 +132,14 @@ function successionResult(ws: string, sub: string, logs: Folded[], base: Folded)
   const outEdges = new Map<string, { to: string; at: number }[]>();
   const inEdges = new Map<string, string[]>();
   for (const y of logs) {
-    const yPubs = y.recoveryPubs[t];
-    if (!Array.isArray(yPubs) || yPubs.length === 0) continue;
+    const yPub = y.recoveryPubs[t];
+    if (typeof yPub !== "string" || !yPub.startsWith("ed25519:")) continue;
     const sucs = y.recoverySucceeds[t];
     if (!Array.isArray(sucs)) continue;
     for (const s of sucs) {
-      if (s.root === y.genesis || !yPubs.includes(s.pub)) continue;
+      if (s.root === y.genesis) continue;
       const x = byGen.get(s.root);
-      if (x === undefined) continue;
-      const xPubs = x.recoveryPubs[t];
-      if (!Array.isArray(xPubs) || !xPubs.includes(s.pub)) continue;
+      if (x === undefined || x.recoveryPubs[t] !== yPub) continue;
       const list = outEdges.get(x.genesis) ?? [];
       const existing = list.find((e) => e.to === y.genesis);
       if (existing !== undefined) {
@@ -307,7 +305,7 @@ export function personalVaultChains(ws: string, from: PersonalSources, held?: Va
   return out;
 }
 
-const MAX_CHAIN_PATH_PER_MEMBER = 8;
+const MAX_CHAIN_PATH_PER_MEMBER = 32;
 
 /// Verified non-chosen chains in each member's connected 24-word recovery succession component for `(sub, ws)`
 /// (omitted for members with no succession edges). Allows a teammate who skipped an intermediate replacement

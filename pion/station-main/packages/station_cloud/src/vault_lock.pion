@@ -51,7 +51,7 @@ struct FoldedPerson {
   genesis_at : Int64
   chain : Array[form::Json]
   devices : Array[lock::PersonDevice]
-  recovery_pubs : form::OrderedMap[Array[String]]
+  recovery_pubs : form::OrderedMap[String]
   recovery_succeeds : form::OrderedMap[Array[lock::PersonSucceed]]
 }
 
@@ -244,17 +244,6 @@ fn recovery_ws_tag(sub : String, ws : String) -> String {
   station_rules_bridge::sha256_hex_str("stillfail-person-recovery-ws/1:" + sub + ":" + ws)
 }
 
-fn arr_has_str(xs : Array[String], target : String) -> Bool {
-  let mut i = 0
-  while i < xs.length() {
-    if xs[i] == target {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 /// Build the verified 24-word recovery succession graph for `(sub, ws)` and return `(winner, component)`
 /// over the full undirected connected component containing `base` (confluent from any starting `base`).
 fn succession_result(
@@ -277,17 +266,17 @@ fn succession_result(
   while yi < logs.length() {
     let y = logs[yi]
     match y.recovery_pubs.get(t) {
-      Some(y_pubs) if y_pubs.length() > 0 => {
+      Some(y_pub) if y_pub.starts_with("ed25519:") => {
         match y.recovery_succeeds.get(t) {
           Some(sucs) => {
             let mut si = 0
             while si < sucs.length() {
               let s = sucs[si]
-              if s.root != y.genesis && arr_has_str(y_pubs, s.pub_key) {
+              if s.root != y.genesis {
                 match by_gen.get(s.root) {
                   Some(x) => {
                     match x.recovery_pubs.get(t) {
-                      Some(x_pubs) if arr_has_str(x_pubs, s.pub_key) => {
+                      Some(x_pub) if x_pub == y_pub => {
                         let list = match out_edges.get(x.genesis) {
                           Some(arr) => arr
                           None => []
@@ -861,7 +850,7 @@ pub fn personal_vault_chain_paths(
         let (_, comp) = succession_result(ws, sub, of, winner)
         let extras : Array[Array[form::Json]] = []
         let mut ci = 0
-        while ci < comp.length() && extras.length() < 8 {
+        while ci < comp.length() && extras.length() < 32 {
           if comp[ci].genesis != winner.genesis {
             extras.push(comp[ci].chain)
           }

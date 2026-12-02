@@ -527,36 +527,6 @@ pub fn handle_post_vaults_latest(
   route_ok(form::Json::Obj([("vaults", form::Json::Arr(latest))]))
 }
 
-/// Whether signing key `key` ever appeared as an entry signer or device `sign_key` on the selected personal chain
-/// JSON array (including devices later removed by `device.remove`), 1:1 with `routes/vault.ts` `keyEverOnChain`.
-fn key_ever_on_chain(chain : form::Json, key : String) -> Bool {
-  if key == "" {
-    return false
-  }
-  match chain {
-    form::Json::Arr(entries) => {
-      for i in 0..<entries.length() {
-        let e = entries[i]
-        match form::json_field(form::json_field(Some(e), "sig"), "key") {
-          Some(form::Json::Str(k)) if k == key => return true
-          _ => ()
-        }
-        let body = form::json_field(Some(e), "body")
-        match form::json_field(body, "sign_key") {
-          Some(form::Json::Str(k)) if k == key => return true
-          _ => ()
-        }
-        match form::json_field(form::json_field(body, "device"), "sign_key") {
-          Some(form::Json::Str(k)) if k == key => return true
-          _ => ()
-        }
-      }
-      false
-    }
-    _ => false
-  }
-}
-
 /// `PUT /vault/vaults`: vault CAS write with `before_write`, `workspace_check_lock`, `?copy=1`,
 /// 5-param explicit `approveJoin*`, `prune_asks`, and `vault` / `vault-gone` / `vault-discover` / `vault-joins-changed` events.
 pub fn handle_put_vault(
@@ -564,7 +534,6 @@ pub fn handle_put_vault(
   viewer : VaultViewer,
   next : form::Json,
   query : Array[(String, String)] = [],
-  chains_fn : Option[(String) -> form::Json] = None,
 ) -> VaultRouteResponse {
   match check_before_write(ctx) {
     Some(r) => return r
@@ -650,8 +619,8 @@ pub fn handle_put_vault(
       Some(h) => Some(h.body)
       None => None
     }
-    let mut check_lock = workspace_check_lock(l, prev_opt, next)
-    let mut check_lv = lock_view_of(check_lock)
+    let check_lock = workspace_check_lock(l, prev_opt, next)
+    let check_lv = lock_view_of(check_lock)
     let viewer_sees_prev = match prev_opt {
       Some(p) => sees_vault(p, viewer)
       None => false
@@ -704,67 +673,7 @@ pub fn handle_put_vault(
       Some(prev) => {
         let prev_seq = json_i64_f(prev, "seq")
         if copy && next_seq_ok && next_seq <= prev_seq {
-          let prev_sig_key = match form::json_field(form::json_field(Some(prev), "sig"), "key") {
-            Some(form::Json::Str(k)) => k
-            _ => ""
-          }
-          let next_sig_key = match form::json_field(form::json_field(Some(next), "sig"), "key") {
-            Some(form::Json::Str(k)) => k
-            _ => ""
-          }
-          let prev_owner = json_str_f(prev, "owner")
-          let next_owner = json_str_f(next, "owner")
-          let mut prev_in_lock = false
-          if prev_sig_key != "" {
-            let ps = vault::signers_of(check_lv, prev_sig_key)
-            for si in 0..<ps.length() {
-              if ps[si].0 == prev_owner {
-                prev_in_lock = true
-                break
-              }
-            }
-          }
-          let mut next_in_lock = false
-          if next_sig_key != "" {
-            let ns = vault::signers_of(check_lv, next_sig_key)
-            for si in 0..<ns.length() {
-              if ns[si].0 == next_owner {
-                next_in_lock = true
-                break
-              }
-            }
-          }
-          let owner_chain_opt : Option[form::Json] = if l.genesis == "" {
-            match chains_fn {
-              Some(f) => form::json_field(Some(f(l.ws)), prev_owner)
-              None => None
-            }
-          } else {
-            None
-          }
-          let prev_ever_on_owner_chain = match owner_chain_opt {
-            Some(ch) => key_ever_on_chain(ch, prev_sig_key)
-            None => false
-          }
-          let prev_from_superseded_root = prev_sig_key == ""
-          || (!prev_in_lock
-            && (if next_seq == prev_seq {
-              !prev_ever_on_owner_chain
-            } else {
-              !(owner_chain_opt is None) && !prev_ever_on_owner_chain
-          }))
-          let next_epoch_ok = is_nonneg_safe_int(form::json_field(Some(next), "epoch"))
-          let winning_root_supersedes = l.genesis == ""
-          && json_str_f(prev, "scope") != "workspace"
-          && json_str_f(next, "scope") != "workspace"
-          && !json_is_deleted(prev)
-          && json_str_f(prev, "id") == json_str_f(next, "id")
-          && prev_owner == next_owner
-          && next_epoch_ok
-          && json_i64_f(next, "epoch") >= json_i64_f(prev, "epoch")
-          && prev_from_superseded_root
-          && next_in_lock
-          if !winning_root_supersedes && (next_seq < prev_seq || !vault_supersedes(next, prev)) {
+          if next_seq < prev_seq || !vault_supersedes(next, prev) {
             return if viewer_sees_prev {
               route_ok(form::Json::Obj([("vault", prev)]))
             } else {
@@ -1762,7 +1671,6 @@ pub fn handle_put_item(
   viewer : VaultViewer,
   next : form::Json,
   query : Array[(String, String)] = [],
-  chains_fn : Option[(String) -> form::Json] = None,
 ) -> VaultRouteResponse {
   match check_before_write(ctx) {
     Some(r) => return r
@@ -1817,78 +1725,7 @@ pub fn handle_put_item(
       Some(prev) => {
         let prev_ver = json_i64_f(prev, "version")
         if copy && next_ver_ok && next_ver <= prev_ver {
-          let v_members = vault_members_of(v)
-          let v_owner = json_str_f(v, "owner")
-          let prev_sig_key = match form::json_field(form::json_field(Some(prev), "sig"), "key") {
-            Some(form::Json::Str(k)) => k
-            _ => ""
-          }
-          let next_sig_key = match form::json_field(form::json_field(Some(next), "sig"), "key") {
-            Some(form::Json::Str(k)) => k
-            _ => ""
-          }
-          let mut prev_in_lock = false
-          if prev_sig_key != "" {
-            let ps = vault::signers_of(lv, prev_sig_key)
-            for si in 0..<ps.length() {
-              if has_str(v_members, ps[si].0) {
-                prev_in_lock = true
-                break
-              }
-            }
-          }
-          let mut next_in_lock = false
-          if next_sig_key != "" {
-            let ns = vault::signers_of(lv, next_sig_key)
-            for si in 0..<ns.length() {
-              if has_str(v_members, ns[si].0) {
-                next_in_lock = true
-                break
-              }
-            }
-          }
-          let chains_obj_opt : Option[form::Json] = if l.genesis == "" {
-            match chains_fn {
-              Some(f) => Some(f(l.ws))
-              None => None
-            }
-          } else {
-            None
-          }
-          let has_owner_chain = match chains_obj_opt {
-            Some(obj) => !(form::json_field(Some(obj), v_owner) is None)
-            None => false
-          }
-          let mut prev_ever_on_member_chain = false
-          match chains_obj_opt {
-            Some(obj) if prev_sig_key != "" => {
-              for mi in 0..<v_members.length() {
-                match form::json_field(Some(obj), v_members[mi]) {
-                  Some(ch) => if key_ever_on_chain(ch, prev_sig_key) {
-                    prev_ever_on_member_chain = true
-                    break
-                  }
-                  None => ()
-                }
-              }
-            }
-            _ => ()
-          }
-          let prev_from_superseded_root = prev_sig_key == ""
-          || (!prev_in_lock
-            && (if next_ver == prev_ver {
-              !prev_ever_on_member_chain
-            } else {
-              has_owner_chain && !prev_ever_on_member_chain
-          }))
-          let next_epoch_ok = is_nonneg_safe_int(form::json_field(Some(next), "epoch"))
-          let winning_root_supersedes_item = l.genesis == ""
-          && json_str_f(v, "scope") != "workspace"
-          && next_epoch_ok
-          && json_i64_f(next, "epoch") >= json_i64_f(prev, "epoch")
-          && prev_from_superseded_root
-          && next_in_lock
-          if !winning_root_supersedes_item && (next_ver < prev_ver || !item_supersedes(next, prev)) {
+          if next_ver < prev_ver || !item_supersedes(next, prev) {
             return route_ok(form::Json::Obj([("item", prev)]))
           }
           sibling = true

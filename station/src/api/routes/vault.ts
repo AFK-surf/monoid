@@ -121,19 +121,6 @@ function workspaceCheckLock(l: LockState, prev: Vault | null, next: Vault): Lock
   return members === null ? l : { ...l, members };
 }
 
-/// Whether signing key `key` ever appeared as an entry signer or device `sign_key` on the selected personal chain
-/// `chain` (including devices later removed by `device.remove`). Used to distinguish a superseded/losing root's record
-/// from a higher-sequence record signed by a removed device of the current root.
-function keyEverOnChain(chain: unknown[] | undefined, key: string | undefined): boolean {
-  if (!Array.isArray(chain) || typeof key !== "string" || key === "") return false;
-  for (const raw of chain) {
-    if (raw === null || typeof raw !== "object") continue;
-    const e = raw as { sig?: { key?: unknown }; body?: { sign_key?: unknown; device?: { sign_key?: unknown } } };
-    if (e.sig?.key === key || e.body?.sign_key === key || e.body?.device?.sign_key === key) return true;
-  }
-  return false;
-}
-
 export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, boxed, beforeWrite }: VaultDeps): Route[] => {
   /// The lock of the viewer's workspace, or the refusal.
   const locked = (r: Request): LockState | Answer => lock(r.viewer.workspace, r.viewer) ?? NEEDS_LOCK();
@@ -256,31 +243,10 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
                 : refuse(404, "vault_unknown", "no such vault here, or not one of yours");
             }
           }
-          // A copy of a sibling is kept only if every station chooses it over the one currently held, or (outside
-          // security mode) when `prev` was signed by a superseded/losing personal root (not active and never present on
-          // the owner's selected chain) and `next` is validly signed by the winning root in `checkLock` (concurrent
-          // dual-station recovery convergence, including when the losing branch made additional metadata writes).
+          // A copy of a sibling is kept only if every station chooses it over the one currently held.
           let sibling = false;
           if (copy && prev !== null && Number.isSafeInteger(next.seq) && next.seq <= prev.seq) {
-            const ownerChain = l.genesis === "" ? chains?.(l.ws)?.[prev.owner] : undefined;
-            const prevSigKey = typeof prev.sig?.key === "string" ? prev.sig.key : undefined;
-            const prevFromSupersededRoot =
-              prevSigKey === undefined
-              || (!signersOf(checkLock, prevSigKey).some((s) => s.sub === prev.owner)
-                && (next.seq === prev.seq ? !keyEverOnChain(ownerChain, prevSigKey) : ownerChain !== undefined && !keyEverOnChain(ownerChain, prevSigKey)));
-            const winningRootSupersedes =
-              l.genesis === ""
-              && prev.scope !== "workspace"
-              && next.scope !== "workspace"
-              && !prev.deleted
-              && prev.id === next.id
-              && prev.owner === next.owner
-              && Number.isSafeInteger(next.epoch)
-              && next.epoch >= prev.epoch
-              && prevFromSupersededRoot
-              && typeof next.sig?.key === "string"
-              && signersOf(checkLock, next.sig.key).some((s) => s.sub === next.owner);
-            if (!winningRootSupersedes && (next.seq < prev.seq || !vaultSupersedes(next, prev))) {
+            if (next.seq < prev.seq || !vaultSupersedes(next, prev)) {
               return viewerSeesPrev ? json(200, JSON.stringify({ vault: prev })) : refuse(404, "vault_unknown", "no such vault here, or not one of yours");
             }
             sibling = true;
@@ -386,25 +352,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
           const held = vaults.itemSnapshot(l.ws, vault.id, next.id), prev = held?.value ?? null;
           let sibling = false;
           if (copy && prev !== null && Number.isSafeInteger(next.version) && next.version <= prev.version) {
-            const memberChains = l.genesis === "" ? chains?.(l.ws) : undefined;
-            const prevSigKey = typeof prev.sig?.key === "string" ? prev.sig.key : undefined;
-            const prevEverOnMemberChain = prevSigKey !== undefined && memberChains !== undefined
-              && vault.members.some((m) => keyEverOnChain(memberChains[m], prevSigKey));
-            const prevFromSupersededRoot =
-              prevSigKey === undefined
-              || (!signersOf(l, prevSigKey).some((s) => vault.members.includes(s.sub))
-                && (next.version === prev.version ? !prevEverOnMemberChain : memberChains?.[vault.owner] !== undefined && !prevEverOnMemberChain));
-            const winningRootSupersedesItem =
-              l.genesis === ""
-              && vault.scope !== "workspace"
-              && Number.isSafeInteger(next.epoch)
-              && next.epoch >= prev.epoch
-              && prevFromSupersededRoot
-              && typeof next.sig?.key === "string"
-              && signersOf(l, next.sig.key).some((s) => vault.members.includes(s.sub));
-            if (!winningRootSupersedesItem && (next.version < prev.version || !itemSupersedes(next, prev))) {
-              return json(200, JSON.stringify({ item: prev }));
-            }
+            if (next.version < prev.version || !itemSupersedes(next, prev)) return json(200, JSON.stringify({ item: prev }));
             sibling = true;
           }
           if (!copy && Number.isSafeInteger(next.version) && next.version !== (prev === null ? 0 : prev.version + 1)) {

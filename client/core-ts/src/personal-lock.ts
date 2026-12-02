@@ -187,12 +187,12 @@ const verifies = (id: string, sig: string, bytes: Uint8Array) => {
 /// `sign_key`: the key the device signs workspaces' locks with, as its entry on the chain says it (the rules' fold reads
 /// only key, id and label: `signKeys` reads it of the entries).
 export type Device = { key: string; id: string; label: string; sign_key?: string };
-export type PersonSucceed = { root: string; pub: string; at: number };
+export type PersonSucceed = { root: string; at: number };
 export type Chain = {
   readonly devices: ReadonlyMap<string, Device>;
   readonly hash: string | null;
   readonly genesis?: string;
-  readonly recoveryPubs?: Readonly<Record<string, readonly string[]>>;
+  readonly recoveryPubs?: Readonly<Record<string, string>>;
   readonly recoverySucceeds?: Readonly<Record<string, readonly PersonSucceed[]>>;
 };
 
@@ -246,7 +246,7 @@ export function checkChain(entries: readonly Entry[], sub: string): Chain | null
         devices: new Map((out.devices as Device[]).map((d) => [d.key, d])),
         hash: out.head,
         genesis: out.genesis,
-        ...(out.recovery_pubs !== undefined ? { recoveryPubs: out.recovery_pubs as Record<string, string[]> } : {}),
+        ...(out.recovery_pubs !== undefined ? { recoveryPubs: out.recovery_pubs as Record<string, string> } : {}),
         ...(out.recovery_succeeds !== undefined ? { recoverySucceeds: out.recovery_succeeds as Record<string, PersonSucceed[]> } : {}),
       };
   folded.set(entries, { sub, chain });
@@ -1864,8 +1864,8 @@ export class PersonalLock {
   /// Record per-workspace 24-word recovery attestation (`recovery_pub` and/or `recovery_succeeds`) on `sub`'s pinned
   /// personal lock via Cloud CAS (`kind: "device"` self-update, backward-compatible with older nodes). Idempotent:
   /// returns immediately without unsealing when `opts.pub` and all `opts.succeeds` roots are already recorded.
-  /// Chunks `recovery_succeeds` into batches of at most 8 items per entry so serialized entries always stay well
-  /// below Cloud's 4,096-byte personal-lock entry limit.
+  /// Respects the aggregate 16-root rule limit and chunks `recovery_succeeds` into batches of at most 8 items per
+  /// entry so serialized entries always stay well below Cloud's 4,096-byte personal-lock entry limit.
   recordRecovery(
     sub: string,
     reason: string,
@@ -1873,23 +1873,23 @@ export class PersonalLock {
       wsTag: string;
       pub: string;
       sig: string;
-      succeeds?: { root: string; pub: string; sig: string }[];
+      succeeds?: { root: string; sig: string }[];
     },
   ): Effect.Effect<void, CoreError> {
-    const MAX_PUBS_PER_TAG = 4;
+    const MAX_SUCCEEDS_TOTAL = 16;
     const MAX_SUCCEEDS_PER_ENTRY = 8;
     return Effect.gen({ self: this }, function* () {
       if (this.standing(sub) !== "member") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
       const computeDelta = () => {
         const cur = this.chain(sub);
-        const curPubs = cur?.recoveryPubs?.[opts.wsTag] ?? [];
-        const hasPub = curPubs.includes(opts.pub);
-        const curSuc = new Set((cur?.recoverySucceeds?.[opts.wsTag] ?? []).map((x) => x.root));
-        const missingSuc = (opts.succeeds ?? []).filter((x) => !curSuc.has(x.root));
-        if (!hasPub && curPubs.length >= MAX_PUBS_PER_TAG) {
-          return { needPub: false, missingSuc: [] as { root: string; pub: string; sig: string }[], conflict: true };
+        const curPub = cur?.recoveryPubs?.[opts.wsTag];
+        if (curPub !== undefined && curPub !== opts.pub) {
+          return { needPub: false, missingSuc: [] as { root: string; sig: string }[], conflict: true };
         }
-        return { needPub: !hasPub, missingSuc, conflict: false };
+        const curSuc = new Set((cur?.recoverySucceeds?.[opts.wsTag] ?? []).map((x) => x.root));
+        const budget = Math.max(0, MAX_SUCCEEDS_TOTAL - curSuc.size);
+        const missingSuc = (opts.succeeds ?? []).filter((x) => !curSuc.has(x.root)).slice(0, budget);
+        return { needPub: curPub === undefined, missingSuc, conflict: false };
       };
       const before = computeDelta();
       if (before.conflict) {

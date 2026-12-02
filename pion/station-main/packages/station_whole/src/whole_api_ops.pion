@@ -900,7 +900,6 @@ fn dispatch_vault_op(
       vviewer,
       station_rules_bridge::base_to_form(body),
       query,
-      chains_fn=hooks.chains_of,
     )))
   }
   if op == "vault.boxes.PUT" {
@@ -953,7 +952,6 @@ fn dispatch_vault_op(
       vviewer,
       station_rules_bridge::base_to_form(body),
       query,
-      chains_fn=hooks.chains_of,
     )))
   }
   Some(Err(err_not_implemented(op)))

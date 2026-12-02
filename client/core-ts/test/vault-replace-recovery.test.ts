@@ -424,7 +424,7 @@ test("Wave 6C-2 E2E (real Node stations): person-chain recovery_pub/recovery_suc
     const aChain = st1.getChain(rootA.genesis)!;
     const aFolded = personFold(aChain, sub);
     const wsTag = recoveryWsTag(sub, "ws");
-    assert.deepEqual(aFolded.recovery_pubs?.[wsTag], [recoverySignPair(fromWords(words)).pub]);
+    assert.equal(aFolded.recovery_pubs?.[wsTag], recoverySignPair(fromWords(words)).pub);
     st2.addChain(rootA.genesis, aChain);
 
     // Create a 2nd personal vault (no seed in memory) — MUST ALSO be recovered without being skipped!
@@ -614,9 +614,10 @@ test("Wave 6C-2 E2E (real Node stations): person-chain recovery_pub/recovery_suc
   }
 });
 
-test("Wave 6C-2 E2E (Astra P1-2): concurrent dual-station recovery (B1 vs B2) converges bidirectionally, derives identical DEK, and accepts ordinary writes", async () => {
+test("Wave 6C-2 E2E (Astra R6 P1 #1/#2/#3): partitioned parallel recovery reconciles losing-branch rekey + membership change, preserves deletion tombstone, and recovers branch-exclusive secret on BOTH stations", async () => {
   const sub = "alice";
   const email = "alice@example.com";
+  const bobSub = "bob";
   const oldDevId = edKey(fill(31)).hex;
   const oldSignerSeed = fill(32);
   const oldPersonalSeed = fill(33);
@@ -632,35 +633,53 @@ test("Wave 6C-2 E2E (Astra P1-2): concurrent dual-station recovery (B1 vs B2) co
   const d2PersonalSeed = fill(53);
   const rootB2 = makePersonalChain(sub, d2DevId, d2PersonalSeed, edKey(d2SignerSeed).id, 2100);
 
-  const st1 = makeRealNodeStation("ws", sub);
-  const st2 = makeRealNodeStation("ws", sub);
+  const bobDevId = edKey(fill(54)).hex;
+  const bobSignerSeed = fill(55);
+  const bobPersonalSeed = fill(56);
+  const rootBob = makePersonalChain(bobSub, bobDevId, bobPersonalSeed, edKey(bobSignerSeed).id, 1005);
+
+  const members = [
+    { sub, email, name: "Alice", role: "owner" },
+    { sub: bobSub, email: "bob@example.com", name: "Bob", role: "member" },
+  ];
+  const st1 = makeRealNodeStation("ws", sub, [[bobSub, "bob@example.com", "member"]]);
+  const st2 = makeRealNodeStation("ws", sub, [[bobSub, "bob@example.com", "member"]]);
   st1.addChain(rootA.genesis, rootA.entries);
   st2.addChain(rootA.genesis, rootA.entries);
+  st1.addChain(rootBob.genesis, rootBob.entries);
+  st2.addChain(rootBob.genesis, rootBob.entries);
 
   const dOld = await bootDevice({
-    sub, email, devId: oldDevId, signerSeed: oldSignerSeed, personalSeed: oldPersonalSeed, chain: rootA.entries, st: st1,
+    sub, email, devId: oldDevId, signerSeed: oldSignerSeed, personalSeed: oldPersonalSeed, chain: rootA.entries, st: st1, members,
   });
   let vaultId = "";
   let words = "";
-  let itemId = "";
+  let sharedItemId = "";
+  let deletedItemId = "";
   try {
     await dOld.sync();
     const setupRes = await dOld.ask("vault.setup");
     vaultId = setupRes.made;
     words = setupRes.words;
     st2.addChain(rootA.genesis, st1.getChain(rootA.genesis)!);
-    const put = await dOld.ask("vault.putItem", {
+    const put1 = await dOld.ask("vault.putItem", {
       vault: vaultId,
       plain: { kind: "token", name: "Shared Key", fields: { value: "concurrent_secret_ok" }, domains: [], notes: "" },
     });
-    itemId = put.id;
+    sharedItemId = put1.id;
+    const put2 = await dOld.ask("vault.putItem", {
+      vault: vaultId,
+      plain: { kind: "token", name: "To Delete", fields: { value: "delete_me" }, domains: [], notes: "" },
+    });
+    deletedItemId = put2.id;
     const v0 = st1.vaults.vault("ws", vaultId)!;
-    const it0 = st1.vaults.items("ws", vaultId)[0]!;
     for (const b of st1.vaults.boxes("ws")) {
       assert.equal((await st2.callRoute("PUT", "/vault/boxes", utf8(JSON.stringify(b)), oldDevId)).status, 200);
     }
     assert.equal((await st2.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(v0)), oldDevId)).status, 200);
-    assert.equal((await st2.callRoute("PUT", "/vault/items?copy=1", utf8(JSON.stringify(it0)), oldDevId)).status, 200);
+    for (const it of st1.vaults.items("ws", vaultId)) {
+      assert.equal((await st2.callRoute("PUT", "/vault/items?copy=1", utf8(JSON.stringify(it)), oldDevId)).status, 200);
+    }
   } finally {
     dOld.s.core.close();
   }
@@ -668,92 +687,135 @@ test("Wave 6C-2 E2E (Astra P1-2): concurrent dual-station recovery (B1 vs B2) co
   st1.addChain(rootB1.genesis, rootB1.entries);
   st2.addChain(rootB2.genesis, rootB2.entries);
   const dev1 = await bootDevice({
-    sub, email, devId: d1DevId, signerSeed: d1SignerSeed, personalSeed: d1PersonalSeed, chain: rootB1.entries, st: st1,
+    sub, email, devId: d1DevId, signerSeed: d1SignerSeed, personalSeed: d1PersonalSeed, chain: rootB1.entries, st: st1, members,
   });
   const dev2 = await bootDevice({
-    sub, email, devId: d2DevId, signerSeed: d2SignerSeed, personalSeed: d2PersonalSeed, chain: rootB2.entries, st: st2,
+    sub, email, devId: d2DevId, signerSeed: d2SignerSeed, personalSeed: d2PersonalSeed, chain: rootB2.entries, st: st2, members,
   });
+  let exclusiveItemId = "";
   try {
     await dev1.sync();
     await dev2.sync();
-    const r1 = await dev1.ask("vault.recover", { words });
-    assert.equal(r1.recovered, 1);
-    const r2 = await dev2.ask("vault.recover", { words });
-    assert.equal(r2.recovered, 1);
+    assert.equal((await dev1.ask("vault.recover", { words })).recovered, 1);
+    assert.equal((await dev2.ask("vault.recover", { words })).recovered, 1);
 
-    const vSt1 = st1.vaults.vault("ws", vaultId)!;
-    const vSt2 = st2.vaults.vault("ws", vaultId)!;
-    const itFromSt2 = st2.vaults.items("ws", vaultId).find((i) => i.id === itemId)!;
+    // Determine which branch will lose once chains are exchanged (B1 loses because B2 has newer succeedAt).
+    const st1Temp = st1.getChain(rootB1.genesis)!;
+    const st2Temp = st2.getChain(rootB2.genesis)!;
+    assert.ok(st1Temp.length >= 2 && st2Temp.length >= 2);
+    // During partition, the losing branch (dev1 on st1):
+    // (a) creates a brand-new secret exclusive to st1 (Astra R6 P1 #2),
+    // (b) deletes `deletedItemId` (Astra R6 P1 #1 tombstone preservation), and
+    // (c) bumps vault to epoch 2 with a membership change adding Bob (Astra R6 P1 #3)!
+    const excl = await dev1.ask("vault.putItem", {
+      vault: vaultId,
+      plain: { kind: "token", name: "Branch Exclusive", fields: { value: "exclusive_losing_branch_secret" }, domains: [], notes: "" },
+    });
+    exclusiveItemId = excl.id;
+    await dev1.ask("vault.deleteItem", { vault: vaultId, item: deletedItemId });
+    const vSt1Before = st1.vaults.vault("ws", vaultId)!;
     const rec = recoveryPair(fromWords(words));
-    const dek1 = openSeal(rec.priv, vSt1.recovery!, keyContext("ws", vaultId, 1));
-    const dek2 = openSeal(rec.priv, vSt2.recovery!, keyContext("ws", vaultId, 1));
-    assert.deepEqual(dek1, dek2, "concurrent recoveries from same epoch MUST derive identical DEK");
-    const plainFromSt2UnderSt1Key = JSON.parse(
-      new TextDecoder().decode(decrypt(dek1, itFromSt2.ct, itemContext("ws", vaultId, itemId, 1, 1))),
-    ) as { fields: { value: string } };
-    assert.equal(plainFromSt2UnderSt1Key.fields.value, "concurrent_secret_ok");
+    const dekEp2 = fill(77, 32);
+    const vSt1Ep2: Vault = sign(
+      {
+        ...(({ sig: _, ...r }) => r)(vSt1Before),
+        seq: vSt1Before.seq + 1,
+        epoch: vSt1Before.epoch + 1,
+        members: [sub, bobSub],
+        keys: [
+          { cert: vSt1Before.keys[0]!.cert, wrapped: sealWith(vSt1Before.keys[0]!.cert.box, dekEp2, keyContext("ws", vaultId, vSt1Before.epoch + 1), fill(78, 32)) },
+        ],
+        recovery: sealWith(rec.pub, dekEp2, keyContext("ws", vaultId, vSt1Before.epoch + 1), fill(79, 32)),
+        recoveryPub: rec.pub,
+        recoveryEpoch: vSt1Before.epoch + 1,
+        at: vSt1Before.at + 20,
+      },
+      TAG.vault,
+      edKey(d1SignerSeed),
+    );
+    assert.equal((await st1.callRoute("PUT", "/vault/vaults", utf8(JSON.stringify(vSt1Ep2)), d1DevId)).status, 200);
+    // Also retain the epoch-1 vault on st1's pre-rekey before? No: st1 only has epoch-2 header now, while items on st1
+    // were written at epoch 1! Re-encrypt `exclusiveItemId` at epoch 2 on st1 to mirror a real rekey on losing branch!
+    const exclRaw = st1.vaults.items("ws", vaultId).find((i) => i.id === exclusiveItemId)!;
+    const dek1 = openSeal(rec.priv, vSt1Before.recovery!, keyContext("ws", vaultId, 1));
+    const exclPlain = decrypt(dek1, exclRaw.ct, itemContext("ws", vaultId, exclusiveItemId, exclRaw.version, 1));
+    const exclEp2: Item = sign(
+      {
+        v: 1 as const,
+        ws: "ws",
+        vault: vaultId,
+        id: exclusiveItemId,
+        version: exclRaw.version + 1,
+        epoch: 2,
+        ct: (await import("../src/vault/crypto.ts")).encryptWith(dekEp2, exclPlain, itemContext("ws", vaultId, exclusiveItemId, exclRaw.version + 1, 2), fill(80, 12)),
+        listing: exclRaw.listing,
+        at: exclRaw.at + 25,
+      },
+      TAG.item,
+      edKey(d1SignerSeed),
+    );
+    assert.equal((await st1.callRoute("PUT", "/vault/items", utf8(JSON.stringify(exclEp2)), d1DevId)).status, 200);
 
-    // Partition heals: exchange personal chains across st1 and st2 -> BOTH stations deterministically pick the SAME winner!
+    // Partition heals: exchange chains; BOTH stations deterministically pick the SAME winning root!
     st1.addChain(rootB2.genesis, st2.getChain(rootB2.genesis)!);
     st2.addChain(rootB1.genesis, st1.getChain(rootB1.genesis)!);
     const winner = st1.getLock().persons.get(sub)!;
     assert.equal(st2.getLock().persons.get(sub), winner, "both stations MUST converge on the exact same winning root");
-    const winnerSt = winner === rootB2.genesis ? st2 : st1;
-    const loserSt = winner === rootB2.genesis ? st1 : st2;
-    const winnerVault = winnerSt.vaults.vault("ws", vaultId)!;
-    const loserVault = loserSt.vaults.vault("ws", vaultId)!;
-    const winnerItem = winnerSt.vaults.items("ws", vaultId).find((i) => i.id === itemId)!;
-    const loserItem = loserSt.vaults.items("ws", vaultId).find((i) => i.id === itemId)!;
-    const winnerDev = winner === rootB2.genesis ? dev2 : dev1;
-    const winnerDevId = winner === rootB2.genesis ? d2DevId : d1DevId;
+    assert.equal(winner, rootB2.genesis, "B2 wins over B1");
+  } finally {
+    dev1.s.core.close();
+    dev2.s.core.close();
+  }
 
-    // Bidirectional ?copy=1 converges BOTH vault headers AND items on BOTH stations!
-    assert.equal((await st1.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(winnerVault)), winnerDevId)).status, 200);
-    assert.equal((await st2.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(winnerVault)), winnerDevId)).status, 200);
-    assert.equal((await st1.callRoute("PUT", "/vault/items?copy=1", utf8(JSON.stringify(winnerItem)), winnerDevId)).status, 200);
-    assert.equal((await st2.callRoute("PUT", "/vault/items?copy=1", utf8(JSON.stringify(winnerItem)), winnerDevId)).status, 200);
-    const loserV1 = await st1.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(loserVault)), winnerDevId);
-    const loserV2 = await st2.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(loserVault)), winnerDevId);
-    const loserI1 = await st1.callRoute("PUT", "/vault/items?copy=1", utf8(JSON.stringify(loserItem)), winnerDevId);
-    const loserI2 = await st2.callRoute("PUT", "/vault/items?copy=1", utf8(JSON.stringify(loserItem)), winnerDevId);
-    assert.ok(loserV1.status === 200 || loserV1.status === 400);
-    assert.ok(loserV2.status === 200 || loserV2.status === 400);
-    assert.ok(loserI1.status === 200 || loserI1.status === 400);
-    assert.ok(loserI2.status === 200 || loserI2.status === 400);
-    assert.equal(st1.vaults.vault("ws", vaultId)!.sig.key, winnerVault.sig.key);
-    assert.equal(st2.vaults.vault("ws", vaultId)!.sig.key, winnerVault.sig.key);
-    assert.equal(st1.vaults.items("ws", vaultId).find((i) => i.id === itemId)!.sig.key, winnerItem.sig.key, "st1 converged to winning-root item");
-    assert.equal(st2.vaults.items("ws", vaultId).find((i) => i.id === itemId)!.sig.key, winnerItem.sig.key, "st2 converged to winning-root item");
+  // Winning device connects to BOTH st2 (primary) and st1 (secondary), syncs, sees `canRecoverReplaced: true`,
+  // and runs `vault.recover(words)` -> client-side monotonic reconciliation converges BOTH stations cleanly!
+  const winBoth = await bootDevice({
+    sub, email, devId: d2DevId, signerSeed: d2SignerSeed, personalSeed: d2PersonalSeed,
+    chain: st2.getChain(rootB2.genesis)!,
+    st: st2,
+    extraStations: [{ id: "st1", st: st1 }],
+    members,
+  });
+  try {
+    await winBoth.sync();
+    assert.equal((vaultsView(winBoth.s.core.inner, "ws") as { canRecoverReplaced?: boolean }).canRecoverReplaced, true, "losing-branch header on st1 surfaces reconciliation prompt");
+    const recAll = await winBoth.ask("vault.recover", { words });
+    assert.equal(recAll.recovered, 1);
 
-    // Open and decrypt the converged item on a fresh reader pointed at EACH station independently!
-    const winSigner = winner === rootB2.genesis ? d2SignerSeed : d1SignerSeed;
-    const winPersonal = winner === rootB2.genesis ? d2PersonalSeed : d1PersonalSeed;
-    const winChain = winnerSt.getChain(winner)!;
+    // 1. BOTH stations converged to the EXACT same winning-root header at epoch 3, preserving Bob's membership!
+    const vFinalSt1 = st1.vaults.vault("ws", vaultId)!;
+    const vFinalSt2 = st2.vaults.vault("ws", vaultId)!;
+    assert.equal(vFinalSt1.sig.key, edKey(d2SignerSeed).id, "st1 converged to winning root B2");
+    assert.equal(vFinalSt2.sig.key, edKey(d2SignerSeed).id, "st2 converged to winning root B2");
+    assert.equal(vFinalSt1.epoch, 3, "reconciled epoch > losing epoch 2");
+    assert.equal(vFinalSt2.epoch, 3, "both stations share reconciled epoch 3");
+    assert.ok(vFinalSt1.members.includes(bobSub) && vFinalSt2.members.includes(bobSub), "newer-epoch membership change (Bob) preserved across reconciliation");
+
+    // 2. Deletion tombstone preserved on BOTH stations (NEVER resurrected)!
+    assert.equal(st1.vaults.items("ws", vaultId).find((i) => i.id === deletedItemId)?.deleted, true, "tombstone preserved on st1");
+    assert.equal(st2.vaults.items("ws", vaultId).find((i) => i.id === deletedItemId)?.deleted, true, "tombstone preserved on st2");
+
+    // 3. BOTH the shared secret AND the losing-branch-exclusive secret open cleanly on EACH station independently!
     for (const targetSt of [st1, st2]) {
       const reader = await bootDevice({
-        sub, email, devId: winnerDevId, signerSeed: winSigner, personalSeed: winPersonal, chain: winChain, st: targetSt,
+        sub, email, devId: d2DevId, signerSeed: d2SignerSeed, personalSeed: d2PersonalSeed,
+        chain: st2.getChain(rootB2.genesis)!,
+        st: targetSt,
+        members,
       });
       try {
         await reader.sync();
-        const recReader = await reader.ask("vault.recover", { words });
-        assert.equal(recReader.recovered, 1);
-        const openedOnSt = await reader.ask("vault.open", { vault: vaultId, item: itemId });
-        assert.equal(openedOnSt.plain.fields.value, "concurrent_secret_ok", "winning item must open cleanly on both stations");
+        assert.equal((await reader.ask("vault.recover", { words })).recovered, 1);
+        const openShared = await reader.ask("vault.open", { vault: vaultId, item: sharedItemId });
+        assert.equal(openShared.plain.fields.value, "concurrent_secret_ok", "shared item opens cleanly on each station");
+        const openExcl = await reader.ask("vault.open", { vault: vaultId, item: exclusiveItemId });
+        assert.equal(openExcl.plain.fields.value, "exclusive_losing_branch_secret", "losing-branch exclusive item opens cleanly on each station");
       } finally {
         reader.s.core.close();
       }
     }
-
-    await winnerDev.sync();
-    await winnerDev.ask("vault.setLasts", { vault: vaultId, lasts: "hour" });
-    const vSeqNext = winnerSt.vaults.vault("ws", vaultId)!;
-    assert.ok(vSeqNext.seq >= 2);
-    assert.equal((await loserSt.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(vSeqNext)), winnerDevId)).status, 200);
-    assert.equal(st1.vaults.vault("ws", vaultId)!.lasts, "hour");
-    assert.equal(st2.vaults.vault("ws", vaultId)!.lasts, "hour");
   } finally {
-    dev1.s.core.close();
-    dev2.s.core.close();
+    winBoth.s.core.close();
   }
 });
 
@@ -1081,7 +1143,7 @@ test("Wave 6C-2 E2E (Astra P1-6, P2-1 & Opus P2-C): strict PUT /vault/items resp
   }
 });
 
-test("Wave 6C-2 E2E (R6): durable pendingPersonRecovery retry after Cloud 503, multi-key same workspace, and multi-hop teammate A -> B -> C via chainPaths", async () => {
+test("Wave 6C-2 E2E (R7): durable pendingPersonRecovery retry after Cloud 503 and multi-hop teammate A -> B -> C via chainPaths", async () => {
   const aliceSub = "alice";
   const bobSub = "bob";
   const aDev1 = edKey(fill(131)).hex;
@@ -1123,9 +1185,7 @@ test("Wave 6C-2 E2E (R6): durable pendingPersonRecovery retry after Cloud 503, m
     sub: bobSub, email: "bob@example.com", role: "admin", devId: bobDev, signerSeed: bobSig, personalSeed: bobPer, chain: rootBob.entries, st, members,
   });
   let words1 = "";
-  let words2 = "";
   let v1Id = "";
-  let v2Id = "";
   try {
     await dBob.sync();
     await dBob.ask("vault.setup");
@@ -1142,35 +1202,7 @@ test("Wave 6C-2 E2E (R6): durable pendingPersonRecovery retry after Cloud 503, m
     assert.equal(heldAfterConfirm.pendingPersonRecovery, undefined, "confirmRecovery must flush and clear pendingPersonRecovery");
     const t = recoveryWsTag(aliceSub, "ws");
     const recSign1 = recoverySignPair(fromWords(words1));
-    assert.ok(personFold(st.getChain(rootA.genesis)!, aliceSub).recovery_pubs?.[t]?.includes(recSign1.pub), "root A pinned recovery_pub 1 after Cloud recovery");
-
-    // Create a 2nd personal vault sealed under a SECOND distinct 24-word recovery key, and pin it on root A too!
-    const entropy2 = fill(149, 32);
-    words2 = toWords(entropy2);
-    const rec2 = recoveryPair(entropy2);
-    const recSign2 = recoverySignPair(entropy2);
-    const v2Created = await dA.ask("vault.create", { name: "Second Personal" });
-    v2Id = v2Created.id;
-    const v2Raw = st.vaults.vault("ws", v2Id)!;
-    const dek2 = openSeal(recoveryPair(fromWords(words1)).priv, v2Raw.recovery!, keyContext("ws", v2Id, v2Raw.epoch));
-    const rewrappedV2: Vault = sign(
-      {
-        ...(({ sig: _, ...r }) => r)(v2Raw),
-        seq: v2Raw.seq + 1,
-        recovery: sealWith(rec2.pub, dek2, keyContext("ws", v2Id, v2Raw.epoch), fill(150, 32)),
-        recoveryPub: rec2.pub,
-        recoveryEpoch: v2Raw.epoch,
-        at: v2Raw.at + 10,
-      },
-      TAG.vault,
-      edKey(aSig1),
-    );
-    assert.equal((await st.callRoute("PUT", "/vault/vaults", utf8(JSON.stringify(rewrappedV2)), aDev1)).status, 200);
-    await dA.sync();
-    const rec2Res = await dA.ask("vault.recover", { words: words2 });
-    assert.equal(rec2Res.recovered, 1, "backfilling 2nd recovery key on same workspace succeeds");
-    const pubsA = personFold(st.getChain(rootA.genesis)!, aliceSub).recovery_pubs?.[t] ?? [];
-    assert.deepEqual(pubsA, [recSign1.pub, recSign2.pub], "root A pins BOTH distinct 24-word keys in the same workspace");
+    assert.equal(personFold(st.getChain(rootA.genesis)!, aliceSub).recovery_pubs?.[t], recSign1.pub, "root A pinned single immutable recovery_pub after Cloud recovery");
 
     // Bob syncs and pins Alice on root A (and skips root B completely!).
     await dBob.ask("vault.create", { name: "Shared", scope: "workspace", members: [aliceSub, bobSub] });
@@ -1184,16 +1216,14 @@ test("Wave 6C-2 E2E (R6): durable pendingPersonRecovery retry after Cloud 503, m
     dA.s.core.close();
   }
 
-  // 2. Alice replaces A -> B and recovers BOTH distinct-key vaults (words1 + words2) onto root B!
+  // 2. Alice replaces A -> B and recovers onto root B!
   const dB = await bootDevice({
     sub: aliceSub, email: "alice@example.com", devId: aDev2, signerSeed: aSig2, personalSeed: aPer2, chain: rootB.entries, st, members,
   });
   try {
     await dB.sync();
-    assert.equal((await dB.ask("vault.recover", { words: words1 })).recovered, 1, "vault 1 recovers onto root B");
-    assert.equal((await dB.ask("vault.recover", { words: words2 })).recovered, 1, "vault 2 (distinct 24 words) recovers onto root B without conflict");
+    assert.equal((await dB.ask("vault.recover", { words: words1 })).recovered, 1, "vault recovers onto root B");
     assert.equal(st.vaults.vault("ws", v1Id)!.sig.key, edKey(aSig2).id);
-    assert.equal(st.vaults.vault("ws", v2Id)!.sig.key, edKey(aSig2).id);
   } finally {
     dB.s.core.close();
   }
@@ -1204,8 +1234,7 @@ test("Wave 6C-2 E2E (R6): durable pendingPersonRecovery retry after Cloud 503, m
   });
   try {
     await dC.sync();
-    assert.equal((await dC.ask("vault.recover", { words: words1 })).recovered, 1, "vault 1 recovers B -> C");
-    assert.equal((await dC.ask("vault.recover", { words: words2 })).recovered, 1, "vault 2 recovers B -> C");
+    assert.equal((await dC.ask("vault.recover", { words: words1 })).recovered, 1, "vault recovers B -> C");
     assert.equal(st.getLock().persons.get(aliceSub), rootC.genesis, "station selects root C");
 
     // Bob syncs now (still holding A, never saw B): `chainPaths` delivers B so Bob's `mergeMemberChain` advances A -> C!

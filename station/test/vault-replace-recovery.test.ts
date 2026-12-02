@@ -117,7 +117,7 @@ function makeStationFixture(ws: string, sub: string) {
   };
 }
 
-test("chosen() advances A -> B -> C, supports multiple recovery keys per workspace, rejects unsigned revoked, and converges on undirected connected components", async () => {
+test("chosen() advances A -> B -> C, enforces single immutable recovery_pub per workspace, rejects unsigned revoked or second key, and converges on undirected connected components", async () => {
   const ws = "ws_suc";
   const sub = "alice";
   const t = recoveryWsTag(sub, ws);
@@ -139,8 +139,8 @@ test("chosen() advances A -> B -> C, supports multiple recovery keys per workspa
     v: 1, ws: `person:${sub}`, seq: 1, prev: rootA, at: 1010, kind: "device",
     body: { key: dA.id, id: baseA, label: "A", sign_key: dA.id, recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootA, rec.id)) } },
   }, dA);
-  // Second distinct 24-word recovery key for another personal vault in the same workspace.
-  const a2 = makePersonEntry({
+  // Attempting to append or replace with a second key on A MUST be rejected (Opus P1-R6-A).
+  const a2Second = makePersonEntry({
     v: 1, ws: `person:${sub}`, seq: 2, prev: entryHash(a1), at: 1015, kind: "device",
     body: { key: dA.id, id: baseA, label: "A", sign_key: dA.id, recovery_pub: { t, pub: rec2.id, sig: signTagged(rec2, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootA, rec2.id)) } },
   }, dA);
@@ -152,7 +152,7 @@ test("chosen() advances A -> B -> C, supports multiple recovery keys per workspa
     body: {
       key: dB.id, id: baseB, label: "B", sign_key: dB.id,
       recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootB, rec.id)) },
-      recovery_succeeds: { t, roots: [{ root: rootA, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB)) }] },
+      recovery_succeeds: { t, roots: [{ root: rootA, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB)) }] },
     },
   }, dB);
 
@@ -163,7 +163,7 @@ test("chosen() advances A -> B -> C, supports multiple recovery keys per workspa
     body: {
       key: dC.id, id: baseC, label: "C", sign_key: dC.id,
       recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootC, rec.id)) },
-      recovery_succeeds: { t, roots: [{ root: rootB, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootB, rootC)) }] },
+      recovery_succeeds: { t, roots: [{ root: rootB, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootB, rootC)) }] },
     },
   }, dC);
 
@@ -175,7 +175,7 @@ test("chosen() advances A -> B -> C, supports multiple recovery keys per workspa
   }, dOther);
 
   const st = makeStationFixture(ws, sub);
-  st.addChain([gA, a1, a2]);
+  st.addChain([gA, a1]);
   st.addChain([gOther, o1]);
 
   // High-epoch vault + tombstone on A must NOT keep chosen() on A once B succeeds A, nor let unrelated rootOther win.
@@ -192,7 +192,8 @@ test("chosen() advances A -> B -> C, supports multiple recovery keys per workspa
   st.store.putVault(tombA);
 
   assert.equal(st.chosenRoot(), rootA, "before B arrives, A owns existing vaults and ignores unrelated newer rootOther");
-  assert.deepEqual(personFold([gA, a1, a2], sub).recovery_pubs?.[t], [rec.id, rec2.id], "A pins two distinct recovery keys under tag t");
+  assert.equal(personFold([gA, a1], sub).recovery_pubs?.[t], rec.id, "A pins one immutable recovery key under tag t");
+  assert.throws(() => personFold([gA, a1, a2Second], sub), "second/different recovery_pub on A is rejected");
 
   st.addChain([gB, b1]);
   assert.equal(st.chosenRoot(), rootB, "once B succeeds A, chosen() switches to B despite high-epoch vault/tombstone on A");
@@ -207,11 +208,11 @@ test("chosen() advances A -> B -> C, supports multiple recovery keys per workspa
   assert.equal(boxesRes.body.chainPaths[sub].length, 2, "GET /vault/boxes includes intermediate chainPaths [B, A] for multi-hop teammates");
 
   // Unsigned "revoked" entry is rejected by personFold (old device cannot break or revert succession).
-  const a3Rev = makePersonEntry({
-    v: 1, ws: `person:${sub}`, seq: 3, prev: entryHash(a2), at: 1020, kind: "device",
+  const a2Rev = makePersonEntry({
+    v: 1, ws: `person:${sub}`, seq: 2, prev: entryHash(a1), at: 1020, kind: "device",
     body: { key: dA.id, id: baseA, label: "A", sign_key: dA.id, recovery_pub: { t, pub: "revoked" } },
   }, dA);
-  assert.throws(() => personFold([gA, a1, a2, a3Rev], sub), "unsigned revoked recovery_pub is rejected");
+  assert.throws(() => personFold([gA, a1, a2Rev], sub), "unsigned revoked recovery_pub is rejected");
 
   // Undirected connected-component confluence: A -> C, B -> C, B -> D, D -> E must pick E from BOTH base A and base B.
   const d1 = makeEdKey(), d2 = makeEdKey(), d3 = makeEdKey(), d4 = makeEdKey(), d5 = makeEdKey();
@@ -224,7 +225,7 @@ test("chosen() advances A -> B -> C, supports multiple recovery keys per workspa
       body: {
         key: d.id, id, label, sign_key: d.id,
         recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, root, rec.id)) },
-        ...(preds.length > 0 ? { recovery_succeeds: { t, roots: preds.map((p) => ({ root: p, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, p, root)) })) } } : {}),
+        ...(preds.length > 0 ? { recovery_succeeds: { t, roots: preds.map((p) => ({ root: p, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, p, root)) })) } } : {}),
       },
     }, d);
     return { root, chain: [g, e1] };
@@ -274,7 +275,7 @@ test("concurrent dual-station recovery (A -> B1 and A -> B2) converges determini
     body: {
       key: dB1.id, id: baseB1, label: "B1", sign_key: dB1.id,
       recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootB1, rec.id)) },
-      recovery_succeeds: { t, roots: [{ root: rootA, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB1)) }] },
+      recovery_succeeds: { t, roots: [{ root: rootA, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB1)) }] },
     },
   }, dB1);
 
@@ -285,7 +286,7 @@ test("concurrent dual-station recovery (A -> B1 and A -> B2) converges determini
     body: {
       key: dB2.id, id: baseB2, label: "B2", sign_key: dB2.id,
       recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootB2, rec.id)) },
-      recovery_succeeds: { t, roots: [{ root: rootA, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB2)) }] },
+      recovery_succeeds: { t, roots: [{ root: rootA, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB2)) }] },
     },
   }, dB2);
 
@@ -341,31 +342,26 @@ test("concurrent dual-station recovery (A -> B1 and A -> B2) converges determini
   assert.equal(st1.chosenRoot(), rootB2, "st1 converges on winning root B2");
   assert.equal(st2.chosenRoot(), rootB2, "st2 converges on winning root B2");
 
-  // Bidirectional ?copy=1: B2's seq=1 v1B2 supersedes B1's higher-seq seq=2 v2B1 on st1, AND B2's version=0 it1B2
-  // supersedes B1's higher-version version=1 it2B1 (and equal-version tie-break), while B1 cannot overwrite st2.
-  const copyToSt1 = await st1.callRoute("PUT", "/vault/vaults?copy=1", viewerB2, v1B2);
-  assert.equal(copyToSt1.status, 200);
-  assert.equal(copyToSt1.body.vault.sig.key, dB2.id, "st1 replaced losing-root higher-seq v2B1 with winning-root v1B2");
-
-  const copyItemToSt1 = await st1.callRoute("PUT", "/vault/items?copy=1", viewerB2, it1B2);
-  assert.equal(copyItemToSt1.status, 200);
-  assert.equal(copyItemToSt1.body.item.sig.key, dB2.id, "st1 replaced losing-root higher-version it2B1 with winning-root it1B2");
-
-  const copyToSt2 = await st2.callRoute("PUT", "/vault/vaults?copy=1", viewerB2, v2B1);
-  assert.equal(copyToSt2.status, 400, "st2 rejects losing-root vault copy");
-  assert.equal(st2.store.vault(ws, vid)?.sig.key, dB2.id, "st2 kept winning-root v1B2");
-
-  const copyItemToSt2 = await st2.callRoute("PUT", "/vault/items?copy=1", viewerB2, it2B1);
-  assert.equal(copyItemToSt2.status, 400, "st2 rejects losing-root item copy");
-  assert.equal(st2.store.items(ws, vid)[0]?.sig.key, dB2.id, "st2 kept winning-root it1B2");
-
-  // Ordinary seq=2 write under winning root B2 now succeeds on BOTH st1 and st2!
-  const v2B2: Vault = signRecord({
-    v: 1 as const, ws, id: vid, seq: 2, owner: sub, name: "Mine Updated",
-    members: [sub], epoch: 1, keys: [{ cert: certB2, wrapped: "C".repeat(80) }], recovery: "R".repeat(80), at: 2200,
+  // Strict monotonic ?copy=1: B2 reconciles both stations via strictly higher seq=3, epoch=2 and version=2, epoch=2
+  // (without any special-case route override that could resurrect tombstones or roll back removed members).
+  const v3B2: Vault = signRecord({
+    v: 1 as const, ws, id: vid, seq: 3, owner: sub, name: "Reconciled",
+    members: [sub], epoch: 2, keys: [{ cert: certB2, wrapped: "C".repeat(80) }], recovery: "R".repeat(80), at: 2200,
   }, TAG.vault, dB2);
-  assert.equal((await st1.callRoute("PUT", "/vault/vaults", viewerB2, v2B2)).status, 200);
-  assert.equal((await st2.callRoute("PUT", "/vault/vaults", viewerB2, v2B2)).status, 200);
-  assert.equal(st1.store.vault(ws, vid)?.name, "Mine Updated");
-  assert.equal(st2.store.vault(ws, vid)?.name, "Mine Updated");
+  const it2B2: Item = signRecord({ v: 1 as const, ws, vault: vid, id: itemId, version: 2, epoch: 2, ct: "A".repeat(90), at: 2210 }, TAG.item, dB2);
+  assert.equal((await st1.callRoute("PUT", "/vault/vaults?copy=1", viewerB2, v3B2)).status, 200);
+  assert.equal((await st2.callRoute("PUT", "/vault/vaults?copy=1", viewerB2, v3B2)).status, 200);
+  assert.equal((await st1.callRoute("PUT", "/vault/items?copy=1", viewerB2, it2B2)).status, 200);
+  assert.equal((await st2.callRoute("PUT", "/vault/items?copy=1", viewerB2, it2B2)).status, 200);
+  assert.equal(st1.store.vault(ws, vid)?.name, "Reconciled");
+  assert.equal(st2.store.vault(ws, vid)?.name, "Reconciled");
+  assert.equal(st1.store.items(ws, vid)[0]?.sig.key, dB2.id);
+  assert.equal(st2.store.items(ws, vid)[0]?.sig.key, dB2.id);
+
+  // Terminal deletion tombstone preservation: a deleted item at version=3 can NEVER be resurrected by ?copy=1.
+  const delB2: Item = signRecord({ v: 1 as const, ws, vault: vid, id: itemId, version: 3, epoch: 2, ct: "", deleted: true as const, at: 2220 }, TAG.item, dB2);
+  assert.equal((await st1.callRoute("PUT", "/vault/items", viewerB2, delB2)).status, 200);
+  const resCopy = await st1.callRoute("PUT", "/vault/items?copy=1", viewerB2, it2B2);
+  assert.equal(resCopy.status, 200);
+  assert.equal(resCopy.body.item.deleted, true, "tombstone is strictly preserved on ?copy=1");
 });

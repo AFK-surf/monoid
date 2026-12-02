@@ -150,8 +150,8 @@ function isReplaceRecoveryCandidate(
     try {
       const folded = timed("vault.personal", () => rules.person_fold_js(chain, whoSub, personCrypto)) as J;
       if (!isObject(folded) || "error" in folded) continue;
-      const rpubs = isObject(folded.recovery_pubs) ? folded.recovery_pubs[wsTag] : undefined;
-      if (!Array.isArray(rpubs) || !rpubs.some((p) => typeof p === "string" && p.startsWith("ed25519:"))) continue;
+      const rpub = isObject(folded.recovery_pubs) ? folded.recovery_pubs[wsTag] : undefined;
+      if (typeof rpub !== "string" || !rpub.startsWith("ed25519:")) continue;
       const devs = Array.isArray(folded.devices) ? (folded.devices as { sign_key?: string; sign_keys?: string[] }[]) : [];
       if (devs.some((d) => d.sign_key === sigKey || (Array.isArray(d.sign_keys) && d.sign_keys.includes(sigKey)))) {
         return true;
@@ -256,8 +256,8 @@ function mergeOwnStationChains(
     for (const r of keys) {
       try {
         const folded = timed("vault.personal", () => rules.person_fold_js(next[r]!, ownerSub, personCrypto)) as J;
-        const rpubs = isObject(folded) && isObject(folded.recovery_pubs) ? folded.recovery_pubs[wsTag] : undefined;
-        if (Array.isArray(rpubs) && rpubs.length > 0) keepRoots.add(r);
+        const rpub = isObject(folded) && isObject(folded.recovery_pubs) ? folded.recovery_pubs[wsTag] : undefined;
+        if (typeof rpub === "string" && rpub.startsWith("ed25519:")) keepRoots.add(r);
       } catch {
         // ignore
       }
@@ -317,8 +317,8 @@ function queueAndFlushPersonRecovery(
     let pushed = false;
     for (const item of snap) {
       if (item.root !== myRoot) continue;
-      const curPubs = personal.chain(sub)?.recoveryPubs?.[item.wsTag] ?? [];
-      if (curPubs.includes(item.pub) || curPubs.length >= 4) continue;
+      const curPub = personal.chain(sub)?.recoveryPubs?.[item.wsTag];
+      if (curPub !== undefined) continue;
       const res = yield* Effect.result(
         personal.recordRecovery(sub, t("core-misc.vault.reason.turnOn"), {
           wsTag: item.wsTag,
@@ -328,8 +328,7 @@ function queueAndFlushPersonRecovery(
       );
       if (res._tag === "Success") {
         pushed = true;
-        const afterPubs = personal.chain(sub)?.recoveryPubs?.[item.wsTag] ?? [];
-        if (!afterPubs.includes(item.pub)) remaining.push(item);
+        if (personal.chain(sub)?.recoveryPubs?.[item.wsTag] !== item.pub) remaining.push(item);
       } else if (res.failure.code !== "personal_recovery_conflict") {
         remaining.push(item);
       }
@@ -347,8 +346,7 @@ function queueAndFlushPersonRecovery(
       const curRootNow = currentPersonalRoot(inner, ws, sub);
       const keep = cur.filter((x) => {
         if (curRootNow !== null && x.root !== curRootNow) return false;
-        const pubs = personal.chain(sub)?.recoveryPubs?.[x.wsTag] ?? [];
-        if (pubs.includes(x.pub) || pubs.length >= 4) return false;
+        if (personal.chain(sub)?.recoveryPubs?.[x.wsTag] !== undefined) return false;
         const wasProcessed = snap.some((s) => s.wsTag === x.wsTag && s.root === x.root && s.pub === x.pub);
         return !wasProcessed || remaining.some((r) => r.wsTag === x.wsTag && r.root === x.root && r.pub === x.pub);
       });
@@ -681,17 +679,7 @@ type Held = {
 
 /// A vault's version a station holds, and its items' versions; the signatures of those (`sig`, `sigs`): which of two of
 /// one number it holds (written on two stations at once), so the one every station keeps is brought where it is not.
-type Holding = {
-  seq: number;
-  items: Record<string, number>;
-  sig?: string;
-  sigs?: Record<string, string>;
-  /// True when the station's currently stored vault failed local `fit.vault` (e.g. a losing recovery branch) so
-  /// `spread` replicates our winning-root copy even when the losing branch has a higher `seq`.
-  untrusted?: true;
-  /// Items on this station that failed local `fit.item` so `spread` replicates our winning-root copies even at higher `version`.
-  untrustedItems?: Record<string, true>;
-};
+type Holding = { seq: number; items: Record<string, number>; sig?: string; sigs?: Record<string, string> };
 
 /// An item of the plain library as a station lists it (vault/plain.ts `shown`), and where it is.
 type PlainRow = { id: string; owner: string; version: number; kind: string; name: string; notes: string; listing?: Listing; at: number; deleted?: true; station: string };
@@ -1057,8 +1045,8 @@ function mergeMemberChain(
       root: string;
       chain: Entry[];
       genesisAt: number;
-      pubs: string[];
-      sucs: { root: string; pub: string; at: number }[];
+      pub: string | null;
+      sucs: { root: string; at: number }[];
     };
     const byGen = new Map<string, Node>();
     const addCandidate = (ch: readonly Entry[], prefolded?: J) => {
@@ -1073,18 +1061,16 @@ function mergeMemberChain(
           ? prefolded
           : (timed("vault.personal", () => rules.person_fold_js(mergedChain, sub, personCrypto)) as J);
         if (!isObject(out) || "error" in out) return;
-        const rawPubs = isObject(out.recovery_pubs) ? out.recovery_pubs[wsTag] : undefined;
-        const pubs = Array.isArray(rawPubs)
-          ? rawPubs.filter((p): p is string => typeof p === "string" && p.startsWith("ed25519:"))
-          : [];
+        const rawPub = isObject(out.recovery_pubs) ? out.recovery_pubs[wsTag] : undefined;
+        const pub = typeof rawPub === "string" && rawPub.startsWith("ed25519:") ? rawPub : null;
         const rawSucs = isObject(out.recovery_succeeds) ? out.recovery_succeeds[wsTag] : undefined;
         const sucs = Array.isArray(rawSucs)
-          ? (rawSucs as { root?: unknown; pub?: unknown; at?: unknown }[])
-              .filter((s): s is { root: string; pub: string; at: number } =>
-                typeof s?.root === "string" && typeof s?.pub === "string" && typeof s?.at === "number")
+          ? (rawSucs as { root?: unknown; at?: unknown }[])
+              .filter((s): s is { root: string; at: number } =>
+                typeof s?.root === "string" && typeof s?.at === "number")
           : [];
         const genesisAt = typeof mergedChain[0]?.at === "number" ? mergedChain[0]!.at : 0;
-        byGen.set(root, { root, chain: mergedChain, genesisAt, pubs, sucs });
+        byGen.set(root, { root, chain: mergedChain, genesisAt, pub, sucs });
       } catch {
         // Ignore malformed bridge chain.
       }
@@ -1095,11 +1081,11 @@ function mergeMemberChain(
     const outEdges = new Map<string, { to: string; at: number }[]>();
     const inEdges = new Map<string, string[]>();
     for (const y of byGen.values()) {
-      if (y.pubs.length === 0 || y.sucs.length === 0) continue;
+      if (y.pub === null || y.sucs.length === 0) continue;
       for (const s of y.sucs) {
-        if (s.root === y.root || !y.pubs.includes(s.pub)) continue;
+        if (s.root === y.root) continue;
         const x = byGen.get(s.root);
-        if (x === undefined || !x.pubs.includes(s.pub)) continue;
+        if (x === undefined || x.pub !== y.pub) continue;
         const list = outEdges.get(x.root) ?? [];
         const hadEdge = list.find((e) => e.to === y.root);
         if (hadEdge !== undefined) {
@@ -2650,20 +2636,10 @@ function mergeAsk(h: Held, a: KeyAsk, fit: Fits): void {
   extras[aKey] = bestForKey;
 }
 
-/// That `at` (a station's holding) holds item `i` at its version. When `fit` is provided and `i` fails local
-/// signature verification (e.g. a losing concurrent recovery branch), marks `at.untrustedItems[i.id] = true` so
-/// `spread` replicates the winning-root item even if the losing copy carries a higher `version`.
-function holdsItem(at: Holding, i: Item, fit?: Fits): void {
+/// That `at` (a station's holding) holds item `i` at its version.
+function holdsItem(at: Holding, i: Item): void {
   at.items[i.id] = i.version;
   if (typeof i.sig?.sig === "string") (at.sigs ??= {})[i.id] = i.sig.sig;
-  if (fit !== undefined) {
-    if (!fit.item(i)) {
-      (at.untrustedItems ??= {})[i.id] = true;
-    } else if (at.untrustedItems !== undefined) {
-      delete at.untrustedItems[i.id];
-      if (Object.keys(at.untrustedItems).length === 0) delete at.untrustedItems;
-    }
-  }
 }
 
 /// `station` keeps vaults: one it refused before (no lock pinned, a station from before) has since been updated or
@@ -2688,18 +2664,10 @@ function holds(h: Held, v: Vault, station: string, items: Item[] | null, fit: Fi
   keeps(h, station);
   const on = (h.on[v.id] ??= {});
   const was = on[station];
-  const untrusted = !fit.vault(v);
-  on[station] = {
-    seq: v.seq,
-    items: was?.items ?? {},
-    sig: v.sig?.sig,
-    ...(was?.sigs ? { sigs: was.sigs } : {}),
-    ...(untrusted ? { untrusted: true as const } : {}),
-    ...(was?.untrustedItems ? { untrustedItems: was.untrustedItems } : {}),
-  };
+  on[station] = { seq: v.seq, items: was?.items ?? {}, sig: v.sig?.sig, ...(was?.sigs ? { sigs: was.sigs } : {}) };
   if (items !== null) {
-    on[station] = { seq: v.seq, items: {}, sig: v.sig?.sig, ...(untrusted ? { untrusted: true as const } : {}) };
-    for (const i of items) holdsItem(on[station]!, i, fit);
+    on[station] = { seq: v.seq, items: {}, sig: v.sig?.sig };
+    for (const i of items) holdsItem(on[station]!, i);
   }
   // Its host the first of the stations holding it by id, the same on every device: what each writes there follows on
   // from the same version (one written to another meanwhile is refused, not a second of its seq).
@@ -2790,9 +2758,13 @@ function take(h: Held, v: Vault, fit: Fits): void {
     if (!v.deleted && had !== undefined && !had.deleted && v.epoch < had.epoch) {
       const before = (h.before ??= {});
       const cur = before[v.id]?.[v.epoch];
-      if (cur === undefined || rules.vault_supersedes_js(v, cur)) {
+      // Never evict an existing usable earlier-epoch envelope with an unverified late arrival (Astra R6 P2 #8).
+      if (cur === undefined || (fit.vault(v) && (!fit.vault(cur) || rules.vault_supersedes_js(v, cur)))) {
         before[v.id] = { ...before[v.id], [v.epoch]: v };
       }
+    }
+    if (!v.deleted && had !== undefined && !had.deleted && had.scope !== "workspace" && v.scope !== "workspace" && fit.vault(had) && !fit.vault(v) && typeof v.recovery === "string") {
+      (h.incompleteReanchor ??= {})[v.id] = true;
     }
     if (later && (h.later?.[v.id] === undefined || rules.vault_supersedes_js(v, h.later[v.id]))) (h.later ??= {})[v.id] = v;
   }
@@ -2920,26 +2892,15 @@ function letGo(h: Held, id: string, station: string): void {
 /// What `station` lacks of what the vaults' latest versions are: the vaults it holds none or an older version of, and
 /// the items it holds none or an older version of (of the vaults it will hold). A vault deleted that it never held
 /// (made and deleted here while no station took it) it lacks nothing of.
-function lacks(
-  h: Pick<Held, "vaults" | "on">,
-  items: (vault: string) => Record<string, Item>,
-  station: string,
-  fit?: Fits,
-): { id: string; vault: Vault | null; items: Item[] }[] {
+function lacks(h: Pick<Held, "vaults" | "on">, items: (vault: string) => Record<string, Item>, station: string): { id: string; vault: Vault | null; items: Item[] }[] {
   return Object.values(h.vaults).flatMap((v) => {
     const have = h.on[v.id]?.[station];
     // (or the other one of its seq, or of an item's version: brought the one kept)
     const other = (held: string | undefined, sig: unknown) => held !== undefined && typeof sig === "string" && held !== sig;
-    const behind = have === undefined
-      ? !v.deleted
-      : (have.untrusted === true && fit !== undefined && fit.vault(v))
-        || have.seq < v.seq
-        || (have.seq === v.seq && other(have.sig, v.sig?.sig));
+    const behind = have === undefined ? !v.deleted : have.seq < v.seq || (have.seq === v.seq && other(have.sig, v.sig?.sig));
     const missing = v.deleted ? [] : Object.values(items(v.id)).filter((i) => {
       const at = have?.items[i.id] ?? -1;
-      return (have?.untrustedItems?.[i.id] === true && fit !== undefined && fit.item(i))
-        || at < i.version
-        || (at === i.version && other(have?.sigs?.[i.id], i.sig?.sig));
+      return at < i.version || (at === i.version && other(have?.sigs?.[i.id], i.sig?.sig));
     });
     return behind || missing.length > 0 ? [{ id: v.id, vault: behind ? v : null, items: missing }] : [];
   });
@@ -2962,7 +2923,7 @@ export function spread(inner: Inner, address: string, opts?: { cap?: AuthScopeCa
   const station = address.slice(ws.length + 1);
   return Effect.gen(function* () {
     if (!inner.stations.link(address) || !inner.stations.reachable(address)) return;
-    const allWanted = lacks(held(inner, ws), (vault) => items(inner, ws, vault), station, fits(inner, ws));
+    const allWanted = lacks(held(inner, ws), (vault) => items(inner, ws, vault), station);
     const wanted = opts?.vaultId !== undefined ? allWanted.filter((w) => w.id === opts.vaultId) : allWanted;
     // Capture every vault's capability synchronously alongside the planned items before the first yield*,
     // so an auth boundary while copying Vault 1 also invalidates Vault 2's planned work.
@@ -2999,11 +2960,10 @@ export function spread(inner: Inner, address: string, opts?: { cap?: AuthScopeCa
         if (said._tag === "Failure") continue;
         const raw = get(said.success, "item") as Item | undefined;
         const kept = raw && raw.ws === ws && raw.vault === want.id && raw.id === i.id ? raw : i;
-        const fit = fits(inner, ws);
         cap.commit(() =>
           change(inner, ws, (h) => {
             const at = h.on[want.id]?.[station];
-            if (at !== undefined) holdsItem(at, kept, fit);
+            if (at !== undefined) holdsItem(at, kept);
           }),
         );
       }
@@ -3089,7 +3049,7 @@ function heard(inner: Inner, address: string, name: string, data: unknown): void
         change(inner, ws, (h) => {
           keeps(h, station);
           const at = h.on[d.vault]?.[station];
-          if (at !== undefined) holdsItem(at, d as Item, fit);
+          if (at !== undefined) holdsItem(at, d as Item);
         });
         spreadAll(inner, ws);
       }
@@ -3184,8 +3144,7 @@ function readItems(inner: Inner, address: string, vault: string): Effect.Effect<
       if (at !== undefined) {
         at.items = {};
         delete at.sigs;
-        delete at.untrustedItems;
-        for (const i of all) holdsItem(at, i, fit);
+        for (const i of all) holdsItem(at, i);
       }
     });
     spreadAll(inner, ws);
@@ -6621,8 +6580,8 @@ export class Vaults {
           const myRootNow = currentPersonalRoot(inner, self.ws, sub);
           if (myRootNow === null || !/^[0-9a-f]{64}$/.test(myRootNow)) return;
           const wsTag = recoveryWsTag(sub, self.ws);
-          const curPubs = personal.chain(sub)?.recoveryPubs?.[wsTag] ?? [];
-          if (!curPubs.includes(recoverySignPub)) {
+          const curPub = personal.chain(sub)?.recoveryPubs?.[wsTag];
+          if (curPub === undefined) {
             const pubSig = signPersonRecoveryPub(recoverySignSeedRef.seed, sub, wsTag, myRootNow);
             yield* queueAndFlushPersonRecovery(inner, self.ws, sub, {
               wsTag,
@@ -7027,8 +6986,8 @@ export class Vaults {
               const wsTag = recoveryWsTag(sub, self.ws);
               const recSign = recoverySignPair(savedEntropy);
               try {
-                const curPubs = personal.chain(sub)?.recoveryPubs?.[wsTag] ?? [];
-                if (!curPubs.includes(recSign.pub)) {
+                const curPub = personal.chain(sub)?.recoveryPubs?.[wsTag];
+                if (curPub === undefined) {
                   const pubSig = signPersonRecoveryPub(recSign.seed, sub, wsTag, myRootNow);
                   yield* queueAndFlushPersonRecovery(inner, self.ws, sub, {
                     wsTag,
@@ -8406,7 +8365,7 @@ export class Vaults {
           changeItems(inner, self.ws, v.id, (all) => { if (newer(item, all[item.id], fit)) all[item.id] = item; });
           change(inner, self.ws, (h) => {
             const at = h.on[v.id]?.[on];
-            if (at !== undefined) holdsItem(at, item, fit);
+            if (at !== undefined) holdsItem(at, item);
           });
           spreadAll(inner, self.ws);
         });
@@ -8513,8 +8472,8 @@ export class Vaults {
               if (entryHash(chain[0]!) !== root) continue;
               const folded = timed("vault.personal", () => rules.person_fold_js(chain, who.sub, personCrypto)) as J;
               if (!isObject(folded) || "error" in folded) continue;
-              const rpubs = isObject(folded.recovery_pubs) ? folded.recovery_pubs[wsTag] : undefined;
-              if (!Array.isArray(rpubs) || !rpubs.includes(recSign.pub)) continue;
+              const rpub = isObject(folded.recovery_pubs) ? folded.recovery_pubs[wsTag] : undefined;
+              if (rpub !== recSign.pub) continue;
               const anchorLock = personalChecked(self.ws, who.sub, chain, extras.memberChains, extras.memberRoles);
               if (!(anchorLock instanceof CoreError)) out.set(root, anchorLock);
             } catch {
@@ -8669,8 +8628,18 @@ export class Vaults {
                 retryable++;
                 continue;
               }
-              if (rules.item_ok_js(src.itemLock, src.vault, null, it, true, rulesCrypto) !== null) {
-                markUnrecoverable(it);
+              const itemWhy = rules.item_ok_js(src.itemLock, src.vault, null, it, true, rulesCrypto);
+              if (itemWhy !== null) {
+                // Keep missing teammate signer history retryable rather than recording permanent damage (Astra R6 P1 #4).
+                const missingMemberHistory =
+                  itemWhy === "an item is signed by a member's own device in the lock"
+                  && src.vault.members.some(
+                    (m) =>
+                      ![...src.itemLock.devices.values()].some((d) => d.sub === m)
+                      && !(src.itemLock.extraDevices ?? []).some((e) => e.device.sub === m),
+                  );
+                if (missingMemberHistory) retryable++;
+                else markUnrecoverable(it);
                 continue;
               }
               let plain: Uint8Array;
@@ -8740,6 +8709,284 @@ export class Vaults {
             }
             return { retryable, unrecoverable };
           });
+        // Reconcile partitioned concurrent recovery branches (Astra R6 P1 #2 & #3) cleanly on the winning-root client
+        // using strictly monotonic `maxSeq + 1`, `maxEpoch + 1`, `maxVersion + 1` via untouched `PUT ?copy=1` routes:
+        // preserves newer-epoch membership changes, preserves terminal deletion tombstones, and recovers branch-exclusive
+        // items created on losing stations during partition without any special-case station override.
+        const reconcilePartitionedBranches = (
+          curV: Vault,
+          curKey: Uint8Array,
+          myCert: BoxCert,
+          vCap: VaultCapability,
+        ): Effect.Effect<{ reconciled: boolean; vault: Vault; key: Uint8Array; retryable: number }, CoreError> =>
+          Effect.gen(function* () {
+            if (safeMode(inner, self.ws) || myRoot === null || verifiedRoots.size === 0) {
+              return { reconciled: false, vault: curV, key: curKey, retryable: 0 };
+            }
+            const stations = stationsOf(inner, self.ws);
+            if (stations.length === 0) return { reconciled: false, vault: curV, key: curKey, retryable: 0 };
+            const fitNow = fits(inner, self.ws);
+            const reachableAddrs: { id: string; addr: string }[] = [];
+            const branchVaults: { station: string; vault: Vault; key: Uint8Array; itemLock: Checked }[] = [];
+            const stationVaults = new Map<string, Vault>();
+            const itemsById = new Map<string, { station: string; item: Item }[]>();
+            let readErrors = 0;
+            for (const s of stations) {
+              const addr = `${self.ws}/${s.id}`;
+              if (!inner.stations.link(addr) || !inner.stations.reachable(addr)) continue;
+              reachableAddrs.push({ id: s.id, addr });
+              const vsRes = yield* Effect.result(ask(inner, addr, "GET", "/vault/vaults"));
+              if (vsRes._tag === "Failure") {
+                readErrors++;
+                continue;
+              }
+              const sv = (arr(get(vsRes.success, "vaults")) as Vault[]).find((x) => x.id === curV.id);
+              if (sv === undefined) continue;
+              stationVaults.set(s.id, sv);
+              if (!sv.deleted && sv.owner === who.sub && !trusted(lock, sv) && typeof sv.recovery === "string") {
+                const beforeAtEpoch = held(inner, self.ws).before?.[curV.id]?.[String(sv.epoch)];
+                const isStaleAncestor = sv.seq < curV.seq && sv.epoch < curV.epoch && beforeAtEpoch?.sig === sv.sig;
+                if (!isStaleAncestor) {
+                  const verPrev = resolveVerifiedPrevLock(sv);
+                  if (verPrev !== null) {
+                    try {
+                      const bKey = openSeal(priv, sv.recovery, keyContext(self.ws, curV.id, sv.epoch));
+                      branchVaults.push({ station: s.id, vault: sv, key: bKey, itemLock: verPrev.itemLock });
+                    } catch {
+                      // Sealed under a different recovery key.
+                    }
+                  }
+                }
+              }
+              const itsRes = yield* Effect.result(ask(inner, addr, "GET", `/vault/items?vault=${encodeURIComponent(curV.id)}`));
+              if (itsRes._tag === "Failure") {
+                if (itsRes.failure.code !== "vault_unknown") readErrors++;
+                continue;
+              }
+              for (const it of arr(get(itsRes.success, "items")) as Item[]) {
+                const list = itemsById.get(it.id) ?? [];
+                list.push({ station: s.id, item: it });
+                itemsById.set(it.id, list);
+              }
+            }
+            const verifyAnyBranchItem = (it: Item): { vault: Vault; key: Uint8Array; itemLock: Checked } | null => {
+              if ((it.epoch === curV.epoch || (it.deleted === true && it.epoch <= curV.epoch)) && rules.item_ok_js(lock, curV, null, it, true, rulesCrypto) === null) {
+                return { vault: curV, key: curKey, itemLock: lock };
+              }
+              for (const bv of branchVaults) {
+                if ((bv.vault.epoch === it.epoch || (it.deleted === true && it.epoch <= bv.vault.epoch)) && rules.item_ok_js(bv.itemLock, bv.vault, null, it, true, rulesCrypto) === null) {
+                  return bv;
+                }
+              }
+              const beforeV = held(inner, self.ws).before?.[curV.id]?.[String(it.epoch)];
+              if (beforeV !== undefined && typeof beforeV.recovery === "string") {
+                const verPrev = resolveVerifiedPrevLock(beforeV);
+                if (verPrev !== null && rules.item_ok_js(verPrev.itemLock, beforeV, null, it, true, rulesCrypto) === null) {
+                  try {
+                    const bKey = openSeal(priv, beforeV.recovery, keyContext(self.ws, curV.id, beforeV.epoch));
+                    return { vault: beforeV, key: bKey, itemLock: verPrev.itemLock };
+                  } catch {
+                    // ignore
+                  }
+                }
+              }
+              return null;
+            };
+            let hasUntrustedBranchItem = false;
+            for (const entries of itemsById.values()) {
+              if (
+                entries.some(
+                  ({ item }) =>
+                    !item.deleted
+                    && item.epoch >= curV.epoch
+                    && !fitNow.item(item)
+                    && verifyAnyBranchItem(item) !== null,
+                )
+              ) {
+                hasUntrustedBranchItem = true;
+                break;
+              }
+            }
+            if (branchVaults.length === 0 && !hasUntrustedBranchItem) {
+              return { reconciled: false, vault: curV, key: curKey, retryable: 0 };
+            }
+            const allHeaders: { vault: Vault; key: Uint8Array }[] = [
+              { vault: curV, key: curKey },
+              ...branchVaults.map((b) => ({ vault: b.vault, key: b.key })),
+            ];
+            allHeaders.sort((a, b) =>
+              b.vault.epoch - a.vault.epoch || b.vault.seq - a.vault.seq || b.vault.at - a.vault.at,
+            );
+            const newestHeader = allHeaders[0]!;
+            const maxSeq = Math.max(curV.seq, ...branchVaults.map((b) => b.vault.seq));
+            const maxEpoch = Math.max(curV.epoch, ...branchVaults.map((b) => b.vault.epoch));
+            const targetSeq = maxSeq + 1;
+            const targetEpoch = maxEpoch + 1;
+            const nextMembers = Array.from(new Set([who.sub, ...newestHeader.vault.members.filter((m) => lock.members.has(m))]));
+            const reconciledKey = recoveryNextKey(entropy, newestHeader.key, self.ws, curV.id, targetEpoch);
+            const ctx = keyContext(self.ws, curV.id, targetEpoch);
+            const ephDev = new Uint8Array(32);
+            inner.host.randomBytes(ephDev);
+            const ephRec = new Uint8Array(32);
+            inner.host.randomBytes(ephRec);
+            const nextKeys: { cert: BoxCert; wrapped: string }[] = [
+              { cert: myCert, wrapped: sealWith(myCert.box, reconciledKey, ctx, ephDev) },
+            ];
+            if (nextMembers.length > 1) {
+              const otherCerts = uniqueByDevice(
+                certs(inner, self.ws, lock).filter((c) => nextMembers.includes(c.sub) && c.device !== myCert.device),
+              );
+              for (const c of otherCerts) {
+                const eph = new Uint8Array(32);
+                inner.host.randomBytes(eph);
+                const wrapped = trySealWith(c.box, reconciledKey, ctx, eph);
+                if (wrapped !== null) nextKeys.push({ cert: bare(c), wrapped });
+              }
+            }
+            const maxAt = Math.max(curV.at, ...branchVaults.map((b) => b.vault.at), reanchorAtBase);
+            const nextAt = nextVaultAt(inner, curV, maxAt + 1);
+            reanchorAtBase = nextAt;
+            const reconciledVault = sign(
+              {
+                v: 1 as const,
+                ws: self.ws,
+                id: curV.id,
+                seq: targetSeq,
+                owner: who.sub,
+                name: newestHeader.vault.name,
+                members: nextMembers,
+                epoch: targetEpoch,
+                keys: nextKeys,
+                recovery: sealWith(recoveryPubNow, reconciledKey, ctx, ephRec),
+                recoveryPub: recoveryPubNow,
+                recoveryEpoch: targetEpoch,
+                ...(newestHeader.vault.lasts !== undefined ? { lasts: newestHeader.vault.lasts } : {}),
+                at: nextAt,
+              },
+              TAG.vault,
+              signer,
+            );
+            change(inner, self.ws, (h) => {
+              const before = (h.before ??= {});
+              const prevMap: Record<string, Vault> = { ...(before[curV.id] ?? {}), [curV.epoch]: curV };
+              for (const b of branchVaults) {
+                if (prevMap[String(b.vault.epoch)] === undefined) prevMap[String(b.vault.epoch)] = b.vault;
+              }
+              before[curV.id] = prevMap;
+            });
+            let retryable = readErrors;
+            let savedAny = false;
+            const fitAfter = fits(inner, self.ws);
+            for (const st of reachableAddrs) {
+              const putV = yield* Effect.result(ask(inner, st.addr, "PUT", "/vault/vaults?copy=1", reconciledVault));
+              if (putV._tag === "Failure") {
+                retryable++;
+                continue;
+              }
+              const gotV = verifiedVaultReceipt(putV.success, self.ws, curV.id, fitAfter);
+              if (gotV === null || gotV.seq < reconciledVault.seq) {
+                retryable++;
+                continue;
+              }
+              savedAny = true;
+              vCap.commit(() => change(inner, self.ws, (h) => holds(h, gotV, st.id, null, fitAfter)));
+            }
+            if (!savedAny) return { reconciled: false, vault: curV, key: curKey, retryable: Math.max(1, retryable) };
+            const keptReconciled = self.#keep(reconciledVault, reconciledKey, vCap);
+            if (!keptReconciled) return yield* fail("auth_stale", t("core-misc.auth.stale"));
+            // Reconcile every item across all reachable stations: preserve terminal deletion tombstones and re-encrypt
+            // all live items (including branch-exclusive secrets from losing stations) at `maxVersion + 1, targetEpoch`.
+            for (const [itemId, entries] of itemsById.entries()) {
+              const verifiedCopies: { item: Item; src: { vault: Vault; key: Uint8Array; itemLock: Checked } }[] = [];
+              for (const { item } of entries) {
+                const src = verifyAnyBranchItem(item);
+                if (src !== null) verifiedCopies.push({ item, src });
+              }
+              if (verifiedCopies.length === 0) continue;
+              const maxVer = Math.max(...entries.map((e) => e.item.version));
+              const nextVer = maxVer + 1;
+              const deletedCopy = verifiedCopies.find((c) => c.item.deleted === true);
+              let outItem: Item;
+              if (deletedCopy !== undefined) {
+                outItem = sign(
+                  {
+                    v: 1 as const,
+                    ws: self.ws,
+                    vault: curV.id,
+                    id: itemId,
+                    version: nextVer,
+                    epoch: targetEpoch,
+                    ct: "",
+                    deleted: true as const,
+                    at: nowS(inner),
+                  },
+                  TAG.item,
+                  signer,
+                );
+              } else {
+                verifiedCopies.sort((a, b) =>
+                  b.item.epoch - a.item.epoch || b.item.version - a.item.version || b.item.at - a.item.at,
+                );
+                let plain: Uint8Array | null = null;
+                let chosenItem: Item | null = null;
+                for (const c of verifiedCopies) {
+                  try {
+                    plain = decrypt(c.src.key, c.item.ct, itemContext(self.ws, curV.id, c.item.id, c.item.version, c.item.epoch));
+                    chosenItem = c.item;
+                    break;
+                  } catch {
+                    // try next verified copy
+                  }
+                }
+                if (plain === null || chosenItem === null) continue;
+                const nonce = new Uint8Array(12);
+                inner.host.randomBytes(nonce);
+                const ct = encryptWith(reconciledKey, plain, itemContext(self.ws, curV.id, itemId, nextVer, targetEpoch), nonce);
+                outItem = sign(
+                  {
+                    v: 1 as const,
+                    ws: self.ws,
+                    vault: curV.id,
+                    id: itemId,
+                    version: nextVer,
+                    epoch: targetEpoch,
+                    ct,
+                    ...(chosenItem.listing !== undefined ? { listing: chosenItem.listing } : {}),
+                    at: nowS(inner),
+                  },
+                  TAG.item,
+                  signer,
+                );
+              }
+              const fitItemNow = fits(inner, self.ws);
+              if (deletedCopy !== undefined) {
+                vCap.commit(() => changeItems(inner, self.ws, curV.id, (all) => { if (newer(outItem, all[itemId], fitItemNow)) all[itemId] = outItem; }));
+              }
+              for (const st of reachableAddrs) {
+                if (deletedCopy !== undefined && entries.some((e) => e.station === st.id && e.item.deleted === true)) continue;
+                const putI = yield* Effect.result(ask(inner, st.addr, "PUT", "/vault/items?copy=1", outItem));
+                if (putI._tag === "Failure") {
+                  retryable++;
+                  continue;
+                }
+                const gotI = get(putI.success, "item") as Item | undefined;
+                const okI = isObject(gotI) && gotI.ws === self.ws && gotI.vault === curV.id && gotI.id === itemId && fitItemNow.item(gotI)
+                  && (gotI.deleted === true || (gotI.epoch >= targetEpoch && gotI.version >= nextVer));
+                if (!okI) {
+                  retryable++;
+                  continue;
+                }
+                vCap.commit(() => {
+                  changeItems(inner, self.ws, curV.id, (all) => { if (newer(gotI, all[itemId], fitItemNow)) all[itemId] = gotI; });
+                  change(inner, self.ws, (h) => {
+                    const at = h.on[curV.id]?.[st.id];
+                    if (at !== undefined) holdsItem(at, gotI);
+                  });
+                });
+              }
+            }
+            return { reconciled: true, vault: reconciledVault, key: reconciledKey, retryable };
+          });
         const recordIncompleteFlag = (vaultId: string, incomplete: boolean): void => {
           change(inner, self.ws, (h) => {
             if (incomplete) {
@@ -8772,12 +9019,25 @@ export class Vaults {
           if (reanchor) {
             if (!recordedSuccession) {
               recordedSuccession = true;
-              const succeedRoots = [...verifiedRoots.keys()];
-              if (succeedRoots.length > 0 && myRoot !== null && typeof personal.recordRecovery === "function") {
+              // Prioritize frontier prior roots (roots that directly signed a workspace vault, then maximal/newest
+              // verified roots) so aggregate `recovery_succeeds` never exceeds the 16-root rule limit (Astra R6 P2 #6).
+              const directRoots = new Set<string>();
+              for (const bv of vaultsNow) {
+                if (bv.owner !== who.sub || typeof bv.sig?.key !== "string") continue;
+                for (const [r, anchor] of verifiedRoots.entries()) {
+                  if (rules.vault_ok_js(anchor, null, bv, true, rulesCrypto) === null) directRoots.add(r);
+                }
+              }
+              const curSucCount = (personal.chain(who.sub)?.recoverySucceeds?.[wsTag] ?? []).length;
+              const budget = Math.max(0, 16 - curSucCount);
+              const orderedRoots = [
+                ...directRoots,
+                ...[...verifiedRoots.keys()].filter((r) => !directRoots.has(r)),
+              ].slice(0, budget);
+              if (orderedRoots.length > 0 && myRoot !== null && typeof personal.recordRecovery === "function") {
                 const pubSig = signPersonRecoveryPub(recSign.seed, who.sub, wsTag, myRoot);
-                const succeeds = succeedRoots.map((r) => ({
+                const succeeds = orderedRoots.map((r) => ({
                   root: r,
-                  pub: recSign.pub,
                   sig: signPersonSucceed(recSign.seed, who.sub, wsTag, r, myRoot),
                 }));
                 const recRes = yield* Effect.result(
@@ -8936,8 +9196,8 @@ export class Vaults {
                 && myRoot !== null
                 && /^[0-9a-f]{64}$/.test(myRoot)
               ) {
-                const curPubs = personal.chain(who.sub)?.recoveryPubs?.[wsTag] ?? [];
-                if (!curPubs.includes(recSign.pub)) {
+                const curPub = personal.chain(who.sub)?.recoveryPubs?.[wsTag];
+                if (curPub === undefined) {
                   const pubSig = signPersonRecoveryPub(recSign.seed, who.sub, wsTag, myRoot);
                   yield* queueAndFlushPersonRecovery(inner, self.ws, who.sub, {
                     wsTag,
@@ -8959,22 +9219,29 @@ export class Vaults {
               yield* recordVaultRecovery(inner, who.sub, self.ws, v.id, recoveryPubNow, true);
               inner.runner.fork(self.#flushPendingRecoveryCert(who.sub, recoveryPubNow, v.id));
             }
+            // Reconcile any partitioned losing-branch stations before resuming earlier-epoch items.
+            const partRes = yield* reconcilePartitionedBranches(v, key, myCert, vCap);
+            const activeV = partRes.vault;
+            const activeKey = partRes.key;
+            let branchRetry = partRes.retryable;
             // Resume unfinished items from an interrupted re-anchor or prior failed secondary station read.
-            if (hasResumableReanchor(v)) {
-              const readRes = yield* readAllVaultItems(v.id, false);
+            if (!partRes.reconciled && hasResumableReanchor(activeV)) {
+              const readRes = yield* readAllVaultItems(activeV.id, false);
               if (!readRes.ok) {
-                const pendingCount = Object.values(items(inner, self.ws, v.id)).filter(
-                  (it) => !it.deleted && it.epoch < v.epoch,
+                const pendingCount = Object.values(items(inner, self.ws, activeV.id)).filter(
+                  (it) => !it.deleted && it.epoch < activeV.epoch,
                 ).length;
                 incompleteRemaining += Math.max(1, pendingCount);
                 continue;
               }
-              const mig = yield* migrateEarlierItems(v, key, new Map(), vCap, v.epoch);
+              const mig = yield* migrateEarlierItems(activeV, activeKey, new Map(), vCap, activeV.epoch);
               unrecoverableCount += mig.unrecoverable;
-              const totalRetry = mig.retryable + readRes.failedSecondaries;
-              recordIncompleteFlag(v.id, totalRetry > 0);
-              if (totalRetry > 0) {
-                incompleteRemaining += totalRetry;
+              branchRetry += mig.retryable + readRes.failedSecondaries;
+            }
+            if (partRes.reconciled || hasResumableReanchor(activeV)) {
+              recordIncompleteFlag(activeV.id, branchRetry > 0);
+              if (branchRetry > 0) {
+                incompleteRemaining += branchRetry;
                 continue;
               }
             }
@@ -9020,21 +9287,27 @@ export class Vaults {
             // in-flight stale `BoxCert` on a station is superseded at `at > stale.at`.
             inner.runner.fork(self.#flushPendingRecoveryCert(who.sub, recoveryPubNow, v.id));
           }
-          if (hasResumableReanchor(updated)) {
-            const readRes = yield* readAllVaultItems(updated.id, false);
+          const partRes2 = yield* reconcilePartitionedBranches(updated, key, myCert, vCap);
+          const activeUpdated = partRes2.vault;
+          const activeUpdatedKey = partRes2.key;
+          let branchRetry2 = partRes2.retryable;
+          if (!partRes2.reconciled && hasResumableReanchor(activeUpdated)) {
+            const readRes = yield* readAllVaultItems(activeUpdated.id, false);
             if (!readRes.ok) {
-              const pendingCount = Object.values(items(inner, self.ws, updated.id)).filter(
-                (it) => !it.deleted && it.epoch < updated.epoch,
+              const pendingCount = Object.values(items(inner, self.ws, activeUpdated.id)).filter(
+                (it) => !it.deleted && it.epoch < activeUpdated.epoch,
               ).length;
               incompleteRemaining += Math.max(1, pendingCount);
               continue;
             }
-            const mig = yield* migrateEarlierItems(updated, key, new Map(), vCap, updated.epoch);
+            const mig = yield* migrateEarlierItems(activeUpdated, activeUpdatedKey, new Map(), vCap, activeUpdated.epoch);
             unrecoverableCount += mig.unrecoverable;
-            const totalRetry = mig.retryable + readRes.failedSecondaries;
-            recordIncompleteFlag(updated.id, totalRetry > 0);
-            if (totalRetry > 0) {
-              incompleteRemaining += totalRetry;
+            branchRetry2 += mig.retryable + readRes.failedSecondaries;
+          }
+          if (partRes2.reconciled || hasResumableReanchor(activeUpdated)) {
+            recordIncompleteFlag(activeUpdated.id, branchRetry2 > 0);
+            if (branchRetry2 > 0) {
+              incompleteRemaining += branchRetry2;
               continue;
             }
           }
