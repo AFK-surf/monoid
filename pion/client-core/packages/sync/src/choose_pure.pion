@@ -935,6 +935,19 @@ fn named_account(value : base_codec::Json, option : Option[base_codec::Json], cu
   (kept, None, low, account)
 }
 
+/// `sessionSpeedMarkText`: a chat's agent's speed mark next to the composer, of its session (`current`: the account it
+/// runs on now, null where none is known) and the station's profiles in `overview`.
+fn session_speed_mark_text(session : base_codec::Json, current : base_codec::Json, overview : base_codec::Json) -> Option[String] {
+  let value : Array[(String, base_codec::Json)] = [
+    ("runtime", match cj_get(session, "runtime") { Some(x) => x; None => base_codec::Json::Null }),
+    ("model", match cj_get(session, "model") { Some(x) => x; None => base_codec::Json::Null }),
+    ("speed", match cj_get(session, "speed") { Some(x) => x; None => base_codec::Json::Null }),
+    ("fast", match cj_get(session, "fast") { Some(x) => x; None => base_codec::Json::Null }),
+  ]
+  session_pick_accounts(value, session)
+  speed_mark_text(base_codec::json_obj(value), current, fn(id : String) -> base_codec::Json { overview_profile(overview, id) })
+}
+
 /// `speedMarkText`: Fast or Ultrafast where a control on `value` runs so (as set, else as its account does).
 fn speed_mark_text(value : base_codec::Json, current : base_codec::Json, profile_by_id : (String) -> base_codec::Json, accounts : Array[base_codec::Json] = []) -> Option[String] {
   let runtime = cj_string(value, "runtime")

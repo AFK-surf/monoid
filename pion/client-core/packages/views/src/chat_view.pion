@@ -397,56 +397,6 @@ fn build_message_by(raw : base_codec::Json, author_kind : String, author : Strin
   base_codec::json_obj(out)
 }
 
-fn build_chat_agent(raw : base_codec::Json, lang : String = "zh") -> base_codec::Json {
-  let key = match j_opt_str(raw, "key") {
-    Some(k) => k
-    None => match j_opt_str(raw, "session") {
-      Some(s) => s
-      None => ""
-    }
-  }
-  let rt = match j_opt_str(raw, "runtime") {
-    Some(r) => r
-    None => "claude"
-  }
-  let model_opt = j_opt_str(raw, "model")
-  let effort_opt = j_opt_str(raw, "effort")
-  let agent_text = match j_opt_str(raw, "agentText") {
-    Some(t) => t
-    None => format_agent_label(model_opt, effort_opt, lang=lang)
-  }
-  let status = shown_status(raw)
-  let badge_opt = badge_of_status(status)
-  let sf : Array[(String, base_codec::Json)] = [
-    ("key", base_codec::json_str(key)),
-    ("runtime", base_codec::json_str(rt)),
-    ("agentText", base_codec::json_str(agent_text)),
-  ]
-  match model_opt {
-    Some(m) => {
-      sf.push(("model", base_codec::json_str(m)))
-      sf.push(("modelName", base_codec::json_str(model_display_name(m))))
-      match maker_of_model(m, lang=lang) {
-        Some((mid, _)) => sf.push(("maker", base_codec::json_obj([("id", base_codec::json_str(mid))])))
-        None => ()
-      }
-    }
-    None => ()
-  }
-  push_opt_str(sf, "effort", effort_opt)
-  push_opt_json(sf, "lastTurn", base_codec::json_get(raw, "lastTurn"))
-  let out : Array[(String, base_codec::Json)] = [
-    ("session", base_codec::json_obj(sf)),
-    ("status", base_codec::json_str(status)),
-  ]
-  push_opt_str(out, "badge", badge_opt)
-  match base_codec::json_get(raw, "jobs") {
-    Some(base_codec::Json::Arr(js)) => out.push(("jobs", base_codec::json_arr(js)))
-    _ => ()
-  }
-  base_codec::json_obj(out)
-}
-
 /// Apply `compact` chat projection matching `client/core-ts/src/output.ts compactChat`:
 /// clears `agents[].jobs` to `[]` and sets `agents[].hasJobs = jobs.length > 0`.
 pub fn compact_chat_json(value : base_codec::Json) -> base_codec::Json {
@@ -555,10 +505,16 @@ pub fn project_chat(
   chat_meta : Option[base_codec::Json] = None,
   compact : Bool = false,
   notices : Option[NoticeContext] = None,
+  reads : ChatReads = ChatReads::none(),
 ) -> sql::SqlResult[base_codec::Json] {
   let notice_ctx = match notices {
     Some(c) => c
     None => NoticeContext::none()
+  }
+  // (a chat's agents as its row lists them, whose sessions a message's words sent as a file are read of)
+  let agy_agents = match chat_meta {
+    Some(cm) => j_arr(cm, "agents")
+    None => []
   }
   // 1. Cold open entries + 1-statement md_kept preload (0 SQL writes!).
   let opened = match store::open_chat(md_store, thread, now_ms, rows=rows, at=at) {
@@ -907,7 +863,14 @@ pub fn project_chat(
       Some(s) => s
       None => n.to_string()
     }
-    let atts = sanitize_attachments(raw)
+    // (a message's words sent as a file shown as its words: `#agyWords`)
+    let atts = match agy_words_of(raw, agy_agents, reads) {
+      Some((words, rest)) => {
+        text = words
+        sanitize_attachments(base_codec::json_obj([("attachments", base_codec::json_arr(rest))]))
+      }
+      None => sanitize_attachments(raw)
+    }
     let quotes = j_arr(raw, "quotes")
 
     let mf : Array[(String, base_codec::Json)] = [
@@ -1027,8 +990,9 @@ pub fn project_chat(
   }
   let chat_agents_raw = j_arr(chat_doc, "agents")
   let chat_agents_out : Array[base_codec::Json] = []
+  let row_connect = j_opt_str_any(chat_doc, "connect")
   for ai in 0..<chat_agents_raw.length() {
-    chat_agents_out.push(build_chat_agent(chat_agents_raw[ai], lang=lang))
+    chat_agents_out.push(chat_agent_shown(chat_agents_raw[ai], row_connect, reads, lang=lang))
   }
   // still.fail's notices as the page shows them together (`views.ts` `#shown`'s `blockedUnder`, the turns' marks,
   // `foldNotices`, `drawn`'s `notice.md`).
@@ -1182,6 +1146,7 @@ pub fn project_chat_by_params(
   station_name : String = "",
   chat_meta : Option[base_codec::Json] = None,
   notices : Option[NoticeContext] = None,
+  reads : ChatReads = ChatReads::none(),
 ) -> sql::SqlResult[base_codec::Json] {
   let mut eff_station = station
   let mut eff_thread = thread
@@ -1286,6 +1251,7 @@ pub fn project_chat_by_params(
         chat_meta=eff_meta,
         compact=compact,
         notices=notices,
+        reads=reads,
       ) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(v) => v
@@ -1303,8 +1269,9 @@ pub fn project_chat_by_params(
       }
       let chat_agents_raw = j_arr(chat_doc, "agents")
       let chat_agents_out : Array[base_codec::Json] = []
+      let row_connect = j_opt_str_any(chat_doc, "connect")
       for ai in 0..<chat_agents_raw.length() {
-        chat_agents_out.push(build_chat_agent(chat_agents_raw[ai], lang=lang))
+        chat_agents_out.push(chat_agent_shown(chat_agents_raw[ai], row_connect, reads, lang=lang))
       }
       let title = match j_opt_str(chat_doc, "title") {
         Some(t) => t
@@ -1422,7 +1389,7 @@ pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_
   let ob_fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(ob_id)),
     ("text", base_codec::json_str(j_str(item, "text"))),
-    ("attachments", base_codec::json_arr(sanitize_attachments(item))),
+    ("attachments", base_codec::json_arr(outgoing_files_shown(item, sanitize_attachments(item)))),
     ("quotes", base_codec::json_arr(j_arr(item, "quotes"))),
     ("createdAt", base_codec::json_int64(ob_at)),
     ("state", base_codec::json_str(match j_opt_str(item, "state") { Some(s) => s; None => "sending" })),

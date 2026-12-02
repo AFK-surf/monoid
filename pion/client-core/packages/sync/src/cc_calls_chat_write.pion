@@ -167,6 +167,11 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
         Some(c) => fields.push(("client", c))
         None => ()
       }
+      // (to a chat asked for here as an Antigravity one its words go as a file, `#asFile`)
+      let as_file = self.agy_as_file(text, None, self.agy_target(station, None, Some(session)))
+      for i in 0..<as_file.length() {
+        fields.push(as_file[i])
+      }
       let failed = match self.local_outbox.pending_of(session) {
         Some(op) => op.failed.is_some()
         None => false
@@ -191,6 +196,7 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
       }
     }
   }
+  let as_file = self.agy_as_file(text, None, self.agy_target(station, None, Some(session)))
   match self.local_outbox.send_message(
     self.rt,
     thread,
@@ -202,6 +208,7 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     attachments=Some(attachments),
     quotes=Some(quotes),
     client=client,
+    extra=as_file,
   ) {
     sql::SqlResult::Ok(_) =>
     Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
@@ -348,6 +355,7 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
   }
   let ck = "reply-" + th.to_string() + "-" + seq.to_string() + "-" + base_codec::hex_encode(self.db.shell.random(6))
   let author = if self.viewer_marks.me.length() > 0 { self.viewer_marks.me } else { "me" }
+  let as_file = self.agy_as_file(text, None, self.agy_target(station, Some(th), None))
   match self.local_outbox.send_message(
     self.rt,
     th,
@@ -358,6 +366,7 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
     station=Some(station),
     attachments=Some(base_codec::json_arr(attachments)),
     quotes=Some(base_codec::json_arr(all_quotes)),
+    extra=as_file,
   ) {
     sql::SqlResult::Ok(_) =>
     Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([

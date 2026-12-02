@@ -204,10 +204,13 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
     AuthBoundaryEvent::Global(_, _) => {
       self.drop_lock_drafts(None)
       self.station_presets_forget(None)
+      self.station_memory_forget_kept(None)
     }
     AuthBoundaryEvent::Workspace(ws, _) | AuthBoundaryEvent::WorkspaceAndVault(ws, _, _) => {
       self.drop_lock_drafts(Some(ws))
       self.station_presets_forget(Some(ws))
+      // (the screens and terminals kept of its stations: off the disk, as `clearProtectedMemory` takes them)
+      self.station_memory_forget_kept(Some(ws))
     }
     _ => ()
   }
