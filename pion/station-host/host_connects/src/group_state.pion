@@ -384,9 +384,9 @@ fn GroupWorkerState::to_hub(self : GroupWorkerState, bridge : GroupBridge, e : g
     replied_to_bot ||
     (first_of_topic && self.topic_about_bot(e.space, e.topic))
     let own_files_j = inbound_files_json(e.space, e.body)
-    let parent_opt : Option[GroupSaid] = match replied {
-      Some(r) if r.topic != e.topic => Some(r)
-      _ => if first_of_topic {
+    let raw_parent : Option[GroupSaid] = match replied {
+      Some(r) => Some(r)
+      None => if first_of_topic {
         match self.topics.get(e.space + "/" + e.topic) {
           Some(t) if t.branched_from != "" => self.by_id.get(t.branched_from)
           _ => None
@@ -397,35 +397,16 @@ fn GroupWorkerState::to_hub(self : GroupWorkerState, bridge : GroupBridge, e : g
     }
     let quoted_ts = match replied {
       Some(r) => r.aseq.to_string()
-      None => match parent_opt { Some(o) => o.aseq.to_string(); None => "" }
+      None => match raw_parent { Some(o) => o.aseq.to_string(); None => "" }
+    }
+    // P1-4: include parent text & attachments for any non-deleted, non-bot quoted/branched parent
+    // (including same-topic replies to messages sent before the session existed); group_live.pion
+    // only prepends them when the quoted ts is absent from the thread's SQLite entries (hub.ts:1857, surface.ts:1037).
+    let (quoted_text, quoted_files_j) = match raw_parent {
+      Some(p) if !p.deleted && p.author != self.bot_user_id => (p.text, p.files_json)
+      _ => ("", "")
     }
     let answered = self.answered_card(stream, words)
-    // P1-3: when branching a new topic or quoting across topics, bring in-memory parent text
-    // as a blockquote and prepend parent attachments so the child thread has full context & deferred files (hub.ts:1857,1866).
-    let (final_text, files_j) = match parent_opt {
-      Some(orig) => {
-        let block = if orig.text == "" { "" } else { "> " + orig.text.replace("\n", "\n> ") }
-        let merged_text = if block != "" && answered != "" {
-          block + "\n\n" + answered
-        } else if block != "" {
-          block
-        } else {
-          answered
-        }
-        let merged_files = if orig.files_json == "" {
-          own_files_j
-        } else if own_files_j == "" {
-          orig.files_json
-        } else {
-          let combined : Array[base_codec::Json] = []
-          match base_codec::json_parse(orig.files_json) { Ok(Arr(xs)) => { for x in xs { combined.push(x) } }; _ => () }
-          match base_codec::json_parse(own_files_j) { Ok(Arr(xs)) => { for x in xs { combined.push(x) } }; _ => () }
-          if combined.length() > 0 { base_codec::json_stringify(base_codec::json_arr(combined)) } else { "" }
-        }
-        (merged_text, merged_files)
-      }
-      None => (answered, own_files_j)
-    }
     let _ = bridge.call_rpc(
       self.connect_id,
       GroupRpcKind::InboundMessage(
@@ -436,10 +417,12 @@ fn GroupWorkerState::to_hub(self : GroupWorkerState, bridge : GroupBridge, e : g
         e.topic,
         ts,
         e.author,
-        final_text,
+        answered,
         addressed,
-        files_j,
+        own_files_j,
         quoted_ts,
+        quoted_text,
+        quoted_files_j,
         self.bind_runtime,
         self.bind_profile,
       ),
@@ -487,6 +470,8 @@ fn GroupWorkerState::to_hub(self : GroupWorkerState, bridge : GroupBridge, e : g
         e.author,
         j_str(e.body, "choice"),
         addressed,
+        "",
+        "",
         "",
         "",
         self.bind_runtime,

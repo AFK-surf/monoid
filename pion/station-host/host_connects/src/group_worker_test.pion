@@ -171,12 +171,37 @@ test "group upload_file_nofollow rejects leaf symlinks, parent-dir symlinks, and
   debug_assert(hc_symlink(real_f.as_cstr(), link_f.as_cstr()) == 0, "create leaf symlink")
   debug_assert(hc_symlink(outside.as_cstr(), sym_dir.as_cstr()) == 0, "create parent dir symlink")
   let link = GroupLink::new(GroupShellTransport::new(), Bytes::new(32), "a", [], [])
-  let res_link = upload_file_nofollow(link, "s_1", GroupOutFile::{ root_dir: root, rel_path: "link.txt", name: "link.txt" })
+  let not_cancelled = AtomicInt::new(0)
+  let far_deadline = clock_monotonic_us() / 1000L + 60000L
+  let res_link = upload_file_nofollow(link, "s_1", GroupOutFile::{ root_dir: root, rel_path: "link.txt", name: "link.txt" }, far_deadline, not_cancelled)
   debug_assert(res_link.is_err(), "leaf symlink rejected by O_NOFOLLOW")
-  let res_parent = upload_file_nofollow(link, "s_1", GroupOutFile::{ root_dir: root, rel_path: "symdir/secret.txt", name: "secret.txt" })
+  let res_parent = upload_file_nofollow(link, "s_1", GroupOutFile::{ root_dir: root, rel_path: "symdir/secret.txt", name: "secret.txt" }, far_deadline, not_cancelled)
   debug_assert(res_parent.is_err(), "parent directory symlink rejected by segment-by-segment O_NOFOLLOW")
-  let res_trav = upload_file_nofollow(link, "s_1", GroupOutFile::{ root_dir: root, rel_path: "../secret.txt", name: "evil.txt" })
+  let res_trav = upload_file_nofollow(link, "s_1", GroupOutFile::{ root_dir: root, rel_path: "../secret.txt", name: "evil.txt" }, far_deadline, not_cancelled)
   debug_assert(res_trav.is_err(), "path traversal rejected")
+  let cancelled = AtomicInt::new(1)
+  let res_cancel = upload_file_nofollow(link, "s_1", GroupOutFile::{ root_dir: root, rel_path: "real.txt", name: "real.txt" }, far_deadline, cancelled)
+  debug_assert(res_cancel.is_err(), "cancelled upload aborted before opening file")
+  let past_deadline = clock_monotonic_us() / 1000L - 10L
+  let res_expired = upload_file_nofollow(link, "s_1", GroupOutFile::{ root_dir: root, rel_path: "real.txt", name: "real.txt" }, past_deadline, not_cancelled)
+  debug_assert(res_expired.is_err(), "expired upload aborted before opening file")
+}
+
+test "group open_pinned_uploads_dir atomically pins real dir and rejects symlinked uploads" {
+  let root_ok = make_temp_dir("group_uploads_ok")
+  match open_pinned_uploads_dir(root_ok) {
+    Ok((rfd, ufd)) => {
+      debug_assert(rfd >= 0 && ufd >= 0, "opened root_fd and pinned uploads_fd")
+      let _ = hc_fs_close_root(ufd)
+      let _ = hc_fs_close_root(rfd)
+    }
+    Err(e) => debug_assert(false, "expected ok uploads dir, got: " + e)
+  }
+  let root_bad = make_temp_dir("group_uploads_bad")
+  let outside = make_temp_dir("group_uploads_out")
+  let sym_up = root_bad + "/uploads"
+  debug_assert(hc_symlink(outside.as_cstr(), sym_up.as_cstr()) == 0, "create symlinked uploads")
+  debug_assert(open_pinned_uploads_dir(root_bad).is_err(), "symlinked uploads rejected atomically by O_NOFOLLOW")
 }
 
 test "group bridge pending_delete flag is idempotent for worker exit finalizer" {

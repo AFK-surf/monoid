@@ -95,10 +95,10 @@ pub struct GroupOutFile {
 }
 
 pub enum GroupOutboundCmd {
-  // (workspace, space, topic, text, card_raw, files, reply -> aseq string)
-  Post(String, String, String, String, Option[String], ImmArray[GroupOutFile], Channel[Result[String, String]])
-  // (workspace, space, topic, target_ts_or_id, text, reply)
-  Edit(String, String, String, String, String, Channel[Result[Unit, String]])
+  // (workspace, space, topic, text, card_raw, files, deadline_ms, cancelled, reply -> aseq string)
+  Post(String, String, String, String, Option[String], ImmArray[GroupOutFile], Int64, AtomicInt, Channel[Result[String, String]])
+  // (workspace, space, topic, target_ts_or_id, text, deadline_ms, cancelled, reply)
+  Edit(String, String, String, String, String, Int64, AtomicInt, Channel[Result[Unit, String]])
   // (workspace, space, topic, ts)
   CardEnded(String, String, String, String)
   // (workspace, space, topic, status_text, message_ts_opt)
@@ -108,9 +108,20 @@ pub enum GroupOutboundCmd {
   Disconnect(String)
 }
 
+pub fn group_post_timeout_ms(w : World) -> Int64 {
+  match env_get(w, "STILLFAIL_GROUP_POST_TIMEOUT_MS") {
+    Some(s) => match base_codec::parse_int64_str(s.trim()) { Some(v) if v >= 500L => v; _ => 60000L }
+    None => 60000L
+  }
+}
+
+fn group_op_expired(deadline_ms : Int64, cancelled : AtomicInt) -> Bool {
+  cancelled.load() != 0 || (deadline_ms > 0L && (clock_monotonic_us() / 1000L) >= deadline_ms)
+}
+
 pub enum GroupRpcKind {
-  // (workspace, server, key, space, topic, ts, author, text, addressed, files_json, quoted_ts, bind_runtime, bind_profile)
-  InboundMessage(String, String, String, String, String, String, String, String, Bool, String, String, String, String)
+  // (workspace, server, key, space, topic, ts, author, text, addressed, files_json, quoted_ts, quoted_text, quoted_files_json, bind_runtime, bind_profile)
+  InboundMessage(String, String, String, String, String, String, String, String, Bool, String, String, String, String, String, String)
   // (workspace, server, key, space, topic, ts, text)
   InboundEdited(String, String, String, String, String, String, String)
   // (workspace, server, key, space, topic, ts)

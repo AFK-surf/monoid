@@ -441,7 +441,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
     text_result("station stopping", true)
   } else {
     let post_res : Result[String, String] = if job.is_group {
-      group_post_message(job.group_bridge, job.data, job.session, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt)
+      group_post_message(w, job.group_bridge, job.data, job.session, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt)
     } else if job.is_comma {
       let card_opt = match job.card_raw {
         Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }

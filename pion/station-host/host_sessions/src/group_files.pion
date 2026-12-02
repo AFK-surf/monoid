@@ -82,6 +82,7 @@ fn GroupShellRouter::close_all(self : GroupShellRouter) -> Unit {
 }
 
 fn group_post_message(
+  w : World,
   bridge : host_connects::GroupBridge,
   data : String,
   session : String,
@@ -95,15 +96,21 @@ fn group_post_message(
   edit_ts : Option[String] = None,
 ) -> Result[String, String] {
   let topic = host_connects::group_topic_of_thread(space, thread_ts)
+  let timeout_ms = host_connects::group_post_timeout_ms(w)
   match edit_ts {
     Some(ets) if ets != "" => {
+      let deadline_ms = clock_monotonic_us() / 1000L + timeout_ms
+      let cancelled = AtomicInt::new(0)
       let reply : Channel[Result[Unit, String]] = Channel::new(1)
-      if !bridge.send_outbound(connect_id, host_connects::GroupOutboundCmd::Edit(want_ws, space, topic, ets, text, reply)) {
+      if !bridge.send_outbound(connect_id, host_connects::GroupOutboundCmd::Edit(want_ws, space, topic, ets, text, deadline_ms, cancelled, reply)) {
         return Err("group connect " + connect_id + " is not connected")
       }
-      match reply.recv_timeout(60000L) {
+      match reply.recv_timeout(timeout_ms) {
         Ok(Some(r)) => r?
-        _ => return Err("group worker timed out")
+        _ => {
+          cancelled.store(1)
+          return Err("group worker timed out")
+        }
       }
       return Ok(ets)
     }
@@ -130,13 +137,18 @@ fn group_post_message(
       }
     }
   }
+  let deadline_ms = clock_monotonic_us() / 1000L + timeout_ms
+  let cancelled = AtomicInt::new(0)
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  if !bridge.send_outbound(connect_id, host_connects::GroupOutboundCmd::Post(want_ws, space, topic, text, card_raw, out_files.to_imm(), reply)) {
+  if !bridge.send_outbound(connect_id, host_connects::GroupOutboundCmd::Post(want_ws, space, topic, text, card_raw, out_files.to_imm(), deadline_ms, cancelled, reply)) {
     return Err("group connect " + connect_id + " is not connected")
   }
-  match reply.recv_timeout(60000L) {
+  match reply.recv_timeout(timeout_ms) {
     Ok(Some(r)) => r
-    _ => Err("group worker timed out")
+    _ => {
+      cancelled.store(1)
+      Err("group worker timed out")
+    }
   }
 }
 

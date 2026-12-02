@@ -427,9 +427,12 @@ fn write_nofollow_chunk(root_fd : Int, rel : String, offset : Int64, chunk : Byt
   if rc < 0L { Err("failed to write file safely (symlink or IO error)") } else { Ok(()) }
 }
 
+extern "C" fn hc_fs_open_dir_under(root_fd : Int, rel : Ptr) -> Int
+
 // Opens trusted `file.root_dir`, walks `file.rel_path` segment-by-segment with O_NOFOLLOW,
 // computes SHA-256 incrementally in 1 MiB pieces (O(1 MiB) memory), and uploads chunked or whole.
-fn upload_file_nofollow(link : GroupLink, space : String, file : GroupOutFile) -> Result[base_codec::Json, String] {
+fn upload_file_nofollow(link : GroupLink, space : String, file : GroupOutFile, deadline_ms : Int64, cancelled : AtomicInt) -> Result[base_codec::Json, String] {
+  if group_op_expired(deadline_ms, cancelled) { return Err("group post cancelled/timed out") }
   if file.root_dir == "" || !file.root_dir.starts_with("/") || file.rel_path == "" || file.rel_path.starts_with("/") {
     return Err("invalid file path for " + file.name)
   }
@@ -462,7 +465,9 @@ fn upload_file_nofollow(link : GroupLink, space : String, file : GroupOutFile) -
     let res = read_file_nofollow_range(root_fd, file.rel_path, 0L, size.to_int())
     let _ = hc_fs_close_root(root_fd)
     let (bytes, _) = res?
+    if group_op_expired(deadline_ms, cancelled) { return Err("group post cancelled/timed out") }
     let ans = link.ask_bytes("POST", files_url, Some(bytes), "application/octet-stream")?
+    if group_op_expired(deadline_ms, cancelled) { return Err("group post cancelled/timed out") }
     if ans.status != 200 && ans.status != 201 {
       return Err("anchor rejected file " + file.name + " (" + ans.status.to_string() + ")")
     }
@@ -476,6 +481,7 @@ fn upload_file_nofollow(link : GroupLink, space : String, file : GroupOutFile) -
   let hasher = crypto::Sha256::new()
   let mut off = 0L
   while off < size {
+    if group_op_expired(deadline_ms, cancelled) { let _ = hc_fs_close_root(root_fd); return Err("group post cancelled/timed out") }
     let want = if size - off > GROUP_PIECE.to_int64() { GROUP_PIECE } else { (size - off).to_int() }
     let (chunk, _) = match read_file_nofollow_range(root_fd, file.rel_path, off, want) {
       Ok(v) => v
@@ -485,11 +491,13 @@ fn upload_file_nofollow(link : GroupLink, space : String, file : GroupOutFile) -
     hasher.update(chunk)
     off = off + chunk.length().to_int64()
   }
+  if group_op_expired(deadline_ms, cancelled) { let _ = hc_fs_close_root(root_fd); return Err("group post cancelled/timed out") }
   let sha = hasher.finalize_hex()
   let asked = match link.ask_bytes("GET", "/spaces/" + group_url_encode(space) + "/uploads/" + sha, None, "") {
     Ok(a) => a
     Err(e) => { let _ = hc_fs_close_root(root_fd); return Err(e) }
   }
+  if group_op_expired(deadline_ms, cancelled) { let _ = hc_fs_close_root(root_fd); return Err("group post cancelled/timed out") }
   if asked.status != 200 {
     // Legacy anchor fallback: whole upload capped at 32 MiB (surface.ts:846).
     if size > GROUP_WHOLE_MOST {
@@ -499,7 +507,9 @@ fn upload_file_nofollow(link : GroupLink, space : String, file : GroupOutFile) -
     let whole_res = read_file_nofollow_range(root_fd, file.rel_path, 0L, size.to_int())
     let _ = hc_fs_close_root(root_fd)
     let (whole, _) = whole_res?
+    if group_op_expired(deadline_ms, cancelled) { return Err("group post cancelled/timed out") }
     let ans = link.ask_bytes("POST", files_url, Some(whole), "application/octet-stream")?
+    if group_op_expired(deadline_ms, cancelled) { return Err("group post cancelled/timed out") }
     if ans.status != 200 && ans.status != 201 { return Err("anchor rejected file (" + ans.status.to_string() + ")") }
     let parsed = match base_codec::json_parse(ans.body.to_string()) { Ok(j) => j; Err(e) => return Err(e) }
     return match base_codec::json_get(parsed, "file") { Some(f) => Ok(f); None => Err("anchor returned no file metadata") }
@@ -507,6 +517,7 @@ fn upload_file_nofollow(link : GroupLink, space : String, file : GroupOutFile) -
   let mut have = match base_codec::json_parse(asked.body.to_string()) { Ok(j) => whole_i64(j, "have"); Err(_) => 0L }
   let mut stalled = 0
   while true {
+    if group_op_expired(deadline_ms, cancelled) { let _ = hc_fs_close_root(root_fd); return Err("group post cancelled/timed out") }
     let at = if have < size { have } else { size }
     let want = if size - at > GROUP_PIECE.to_int64() { GROUP_PIECE } else { (size - at).to_int() }
     let (piece, _) = match read_file_nofollow_range(root_fd, file.rel_path, at, want) {
@@ -518,6 +529,7 @@ fn upload_file_nofollow(link : GroupLink, space : String, file : GroupOutFile) -
       Ok(a) => a
       Err(e) => { let _ = hc_fs_close_root(root_fd); return Err(e) }
     }
+    if group_op_expired(deadline_ms, cancelled) { let _ = hc_fs_close_root(root_fd); return Err("group post cancelled/timed out") }
     if ans.status != 202 && ans.status != 409 {
       let _ = hc_fs_close_root(root_fd)
       if ans.status != 200 && ans.status != 201 { return Err("anchor rejected piece (" + ans.status.to_string() + ")") }
@@ -536,7 +548,7 @@ fn upload_file_nofollow(link : GroupLink, space : String, file : GroupOutFile) -
   Err("upload ended unexpectedly")
 }
 
-// Pin `uploads_dir_fd` under trusted `root_dir` via O_NOFOLLOW stat + canonical check (P1-4).
+// Atomically pin `uploads_dir_fd` under trusted `root_fd` via mkdirat + openat(O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) (P1-3).
 fn open_pinned_uploads_dir(root_dir : String) -> Result[(Int, Int), String] {
   let root_fd = hc_fs_open_root(root_dir.as_cstr())
   if root_fd < 0 { return Err("cannot open trusted workspace root directory") }
@@ -545,35 +557,10 @@ fn open_pinned_uploads_dir(root_dir : String) -> Result[(Int, Int), String] {
     let _ = hc_fs_close_root(root_fd)
     return Err("cannot create uploads directory")
   }
-  if hc_fs_stat(root_fd, "uploads".as_cstr(), ptr_null(), ptr_null()) != 2 {
-    let _ = hc_fs_close_root(root_fd)
-    return Err("uploads path is not a safe directory (symlink refused)")
-  }
-  let uploads_path = root_dir + "/uploads"
-  let uploads_fd = hc_fs_open_root(uploads_path.as_cstr())
+  let uploads_fd = hc_fs_open_dir_under(root_fd, "uploads".as_cstr())
   if uploads_fd < 0 {
     let _ = hc_fs_close_root(root_fd)
-    return Err("cannot open uploads directory")
-  }
-  // Verify canonical path of uploads_dir matches `<real(root_dir)>/uploads` (blocks swap race).
-  let r_len = ptr_alloc(4L)
-  let u_len = ptr_alloc(4L)
-  let rp_root = hc_fs_realpath_raw(root_dir.as_cstr(), r_len)
-  let rp_up = hc_fs_realpath_raw(uploads_path.as_cstr(), u_len)
-  let mut canon_ok = false
-  if !ptr_is_null(rp_root) && !ptr_is_null(rp_up) {
-    let rs = bytes_from_ptr(rp_root, ptr_read_i32(r_len, 0L)).to_string()
-    let us = bytes_from_ptr(rp_up, ptr_read_i32(u_len, 0L)).to_string()
-    canon_ok = us == rs + "/uploads"
-  }
-  if !ptr_is_null(rp_root) { ptr_free(rp_root) }
-  if !ptr_is_null(rp_up) { ptr_free(rp_up) }
-  ptr_free(r_len)
-  ptr_free(u_len)
-  if !canon_ok {
-    let _ = hc_fs_close_root(uploads_fd)
-    let _ = hc_fs_close_root(root_fd)
-    return Err("uploads directory canonical check failed (symlink refused)")
+    return Err("uploads path is not a safe directory (symlink refused)")
   }
   Ok((root_fd, uploads_fd))
 }

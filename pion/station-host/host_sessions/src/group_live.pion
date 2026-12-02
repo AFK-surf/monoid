@@ -157,6 +157,8 @@ fn handle_group_inbound_message(
   addressed : Bool,
   files_json : String,
   quoted_ts : String,
+  quoted_text : String,
+  quoted_files_json : String,
   bind_runtime : String,
   bind_profile : String,
 ) -> Result[Bool, String] {
@@ -384,13 +386,37 @@ fn handle_group_inbound_message(
         )?
       }
     }
+    let mut final_text = text
+    let mut final_files_json = files_json
+    if quoted_ts != "" && (quoted_text != "" || quoted_files_json != "") {
+      let has_quoted = t.first(
+        "SELECT 1 FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1",
+        [sql_db::int64_to_json(tid), base_codec::json_str(quoted_ts)],
+      )?
+      if has_quoted.is_none() {
+        if quoted_text != "" {
+          let block = "> " + quoted_text.replace("\n", "\n> ")
+          final_text = if final_text != "" { block + "\n\n" + final_text } else { block }
+        }
+        if quoted_files_json != "" {
+          if final_files_json == "" {
+            final_files_json = quoted_files_json
+          } else {
+            let combined : Array[base_codec::Json] = []
+            match base_codec::json_parse(quoted_files_json) { Ok(Arr(xs)) => { for x in xs { combined.push(x) } }; _ => () }
+            match base_codec::json_parse(final_files_json) { Ok(Arr(xs)) => { for x in xs { combined.push(x) } }; _ => () }
+            if combined.length() > 0 { final_files_json = base_codec::json_stringify(base_codec::json_arr(combined)) }
+          }
+        }
+      }
+    }
     let msg = station_store::NewMessage::{
       thread: tid,
       ts: optional(ts),
       author_kind: "person",
       author: author,
       agent_identity: None,
-      text: Some(text),
+      text: Some(final_text),
       attachments: None,
       quotes: optional(quoted_ts),
       declared: None,
@@ -402,7 +428,7 @@ fn handle_group_inbound_message(
     }
     let targets : Array[String] = if wanted { [target_key] } else { [] }
     let (entry_n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=targets)?
-    insert_group_deferred_files_in_tx(t, tid, entry_n, files_json)?
+    insert_group_deferred_files_in_tx(t, tid, entry_n, final_files_json)?
     Ok(wanted)
   })
   match res {
@@ -421,8 +447,8 @@ fn handle_group_rpc(
   rpc : host_connects::GroupInboundRpc,
 ) -> Unit {
   let out : Result[String, String] = match rpc.kind {
-    InboundMessage(cws, server, key_hex, space, topic, ts, author, text, addressed, files_j, quoted, brt, bprof) => {
-      match handle_group_inbound_message(w, db, data, rpc.connect_id, cws, server, key_hex, space, topic, ts, author, text, addressed, files_j, quoted, brt, bprof) {
+    InboundMessage(cws, server, key_hex, space, topic, ts, author, text, addressed, files_j, quoted, q_text, q_files_j, brt, bprof) => {
+      match handle_group_inbound_message(w, db, data, rpc.connect_id, cws, server, key_hex, space, topic, ts, author, text, addressed, files_j, quoted, q_text, q_files_j, brt, bprof) {
         Ok(delivered) => {
           if delivered {
             match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }

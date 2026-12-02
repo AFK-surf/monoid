@@ -9,6 +9,8 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadMesh } from "../../../../station/src/mesh/native.ts";
+import { door } from "../../../../station/src/mesh/door.ts";
+import { send } from "../../../../station/src/mesh/wire.ts";
 import { ImServer } from "../../../../station/test/group-im.ts";
 
 type Json = any;
@@ -715,6 +717,41 @@ setTimeout(main, 120);
     const afterBackoffDelThreads = JSON.parse(readFileSync(join(data, "group-threads.json"), "utf8"));
     assert.equal("grp-single" in afterBackoffDelThreads, false, "grp-single cursors cleaned after backoff DELETE");
 
+    // P1-4 (R5): same-topic reply to a pre-session message brings in parent blockquote + deferred attachment.
+    const spacePre = server.group("PreSessionRoom", ada, [ada, botMemberId]);
+    const agendaBuf = Buffer.from("Q4 roadmap items\nline 2\n");
+    const agendaRef = server.upload(spacePre, ada, "agenda.txt", "text/plain", agendaBuf);
+    const preMsg = server.say(spacePre, ada, "Initial agenda before bot", { files: [agendaRef.sha256] });
+    server.say(spacePre, ada, "@Claude please open this space");
+    const preSession = await waitFor("pre-session space opened on mention", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const row = db
+        .prepare("SELECT s.key, s.token, s.workspace, t.id AS tid FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.channel=? AND t.surface='group:grp' LIMIT 1")
+        .get(spacePre) as { key: string; token: string; workspace: string; tid: number } | undefined;
+      db.close();
+      return row ?? null;
+    });
+    server.say(spacePre, ada, "Look at this earlier note", { replyTo: preMsg.id });
+    const preReplyEntry = await waitFor("same-topic reply includes pre-session parent text & deferred file", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const e = db
+        .prepare("SELECT text FROM entries WHERE thread=? AND text LIKE '%Look at this earlier note%' LIMIT 1")
+        .get(preSession.tid) as { text: string } | undefined;
+      const df = db
+        .prepare("SELECT file_id, name, upload_name FROM deferred_files WHERE thread=? AND file_id=? LIMIT 1")
+        .get(preSession.tid, agendaRef.sha256) as { file_id: string; name: string; upload_name: string } | undefined;
+      db.close();
+      return e && df ? { text: e.text, df } : null;
+    });
+    assert.ok(preReplyEntry.text.includes("> Initial agenda before bot"), `expected parent blockquote, got: ${preReplyEntry.text}`);
+    const preFetchRes = await mcpCall(host.mcpPort, preSession.token, "chat_history", {
+      to: `${spacePre}/${spacePre}`,
+      fetch: [agendaRef.sha256],
+    });
+    assert.equal(preFetchRes.result?.isError, undefined, `expected agenda.txt fetch ok, got ${JSON.stringify(preFetchRes)}`);
+    const fetchedAgendaPath = join(preSession.workspace, "uploads", preReplyEntry.df.upload_name);
+    assert.equal(readFileSync(fetchedAgendaPath, "utf8"), agendaBuf.toString("utf8"), "pre-session quoted attachment matches byte-for-byte");
+
     // 4. Disable via PUT & Delete via DELETE /admin-api/connects/:id.
     const disableRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp`, {
       method: "PUT",
@@ -734,6 +771,179 @@ setTimeout(main, 120);
     assert.equal(afterDelCfg.connects.some((c: Json) => c.id === "grp"), false, "grp removed from config.json");
     const afterDelThreads = JSON.parse(readFileSync(join(data, "group-threads.json"), "utf8"));
     assert.equal("grp" in afterDelThreads, false, "grp cleaned from group-threads.json");
+
+    // P1-2 + P1-1 (R5): dedicated mock anchor verifying:
+    // (a) reconnect first POST /sync returning 503 drains out_ch fast, auto-reconnects to 200, and restores connected state;
+    // (b) delayed file upload timing out at STILLFAIL_GROUP_POST_TIMEOUT_MS cancels post so 0 ghost POST /events ever land.
+    const r5Dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "pion-group-r5-"));
+    const r5Data = join(r5Dir, "data");
+    mkdirSync(join(r5Data, "mesh"), { recursive: true });
+    const r5Ep = await mesh.bind({
+      secretKey: randomBytes(32),
+      alpns: [Buffer.from("im/2")],
+      relayUrls: [],
+      discovery: false,
+      bindAddr: "127.0.0.1:0",
+    });
+    const r5Id = r5Ep.id();
+    const r5Ips = r5Ep.sockets().filter((s) => s.startsWith("127.0.0.1"));
+    let r5SyncCount = 0;
+    let r5ActiveConn: Json = null;
+    let r5DelayUploadsMs = 0;
+    const r5PostedEvents: string[] = [];
+    let r5AcceptOpen = true;
+    (async () => {
+      while (r5AcceptOpen) {
+        let c: Json;
+        try {
+          c = await r5Ep.accept();
+        } catch {
+          break;
+        }
+        r5ActiveConn = c;
+        door(c, () => ({
+          line: { ok: true, member: "u_r5_bot", name: "Claude", owner: false, joined: true },
+          renew: () => ({ ok: true, member: "u_r5_bot" }),
+          stream: () => async (asked: Json) => {
+            const m = asked.head.method;
+            const p = asked.head.path;
+            const body = await asked.reader.rest();
+            if (m === "GET" && p === "/events") {
+              await asked.stream.write(Buffer.from(JSON.stringify({ status: 200, headers: { "content-type": "text/event-stream" } }) + "\n"));
+              await new Promise(() => {});
+            } else if (m === "GET" && p === "/members") {
+              await send(asked.stream, { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ members: [{ id: "u_r5_bot", name: "Claude" }] })) });
+              await asked.stream.finish().catch(() => {});
+            } else if (m === "POST" && p === "/sync") {
+              r5SyncCount++;
+              if (r5SyncCount === 2) {
+                await send(asked.stream, { status: 503, headers: {}, body: Buffer.from(JSON.stringify({ error: "transient" })) });
+              } else {
+                await send(asked.stream, { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ spaces: [], events: [], more: false })) });
+              }
+              await asked.stream.finish().catch(() => {});
+            } else if (m === "POST" && p.includes("/files")) {
+              if (r5DelayUploadsMs > 0) await new Promise((r) => setTimeout(r, r5DelayUploadsMs));
+              const sha = "a".repeat(64);
+              await send(asked.stream, {
+                status: 200,
+                headers: {},
+                body: Buffer.from(JSON.stringify({ file: { sha256: sha, name: "slow.txt", mime: "text/plain", size: body.length } })),
+              });
+              await asked.stream.finish().catch(() => {});
+            } else if (m === "POST" && p === "/events") {
+              r5PostedEvents.push(body.toString("utf8"));
+              await send(asked.stream, {
+                status: 200,
+                headers: {},
+                body: Buffer.from(JSON.stringify({ results: [{ id: `ev_${r5PostedEvents.length}`, aseq: r5PostedEvents.length }] })),
+              });
+              await asked.stream.finish().catch(() => {});
+            } else {
+              await send(asked.stream, { status: 200, headers: {}, body: Buffer.from("{}") });
+              await asked.stream.finish().catch(() => {});
+            }
+          },
+        })).catch(() => {});
+      }
+    })().catch(() => {});
+
+    writeFileSync(
+      join(r5Data, "mesh", "cloud.json"),
+      JSON.stringify({
+        workspace: "ws_home",
+        workspace_name: "Home WS",
+        station: "st_r5",
+        name: "box-r5",
+        joined: [],
+        peers: [],
+        removed_at: null,
+        rig: null,
+      }),
+    );
+    writeFileSync(
+      join(r5Data, "config.json"),
+      JSON.stringify({
+        language: "zh",
+        profiles: [{ id: "cc", runtime: "claude", home: claudeHome, enabled: true, model: "claude-sonnet-4-6" }],
+        connects: [
+          {
+            id: "grp-r5",
+            kind: "group",
+            enabled: true,
+            workspace: "ws_home",
+            bind: { runtime: "claude", profile: "cc" },
+            group: {
+              server: r5Id,
+              relays: ["https://relay.example"],
+              ips: r5Ips,
+              key: randomBytes(32).toString("hex"),
+              botName: "Claude",
+              memberId: "u_r5_bot",
+              joined: true,
+            },
+          },
+        ],
+      }),
+    );
+    const r5Host = await startHost(bin, r5Data, {
+      PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+      STILLFAIL_GROUP_PING_MS: "2000",
+      STILLFAIL_GROUP_STALE_MS: "5000",
+      STILLFAIL_GROUP_POST_TIMEOUT_MS: "1200",
+    });
+    try {
+      await waitFor("grp-r5 initial connected", async () => {
+        const ov = await (await fetch(`http://127.0.0.1:${r5Host.mcpPort}/admin-api/overview`)).json();
+        return ov.connects?.find((c: Json) => c.id === "grp-r5")?.connection?.state === "connected";
+      });
+      // Seed a session + thread directly in r5Data SQLite so we can invoke MCP chat_post directly against grp-r5.
+      const r5Ws = join(r5Data, "sessions", "grp-r5", "s_r5", "workspace");
+      mkdirSync(r5Ws, { recursive: true });
+      const r5Token = randomBytes(16).toString("hex");
+      const r5Db = new DatabaseSync(join(r5Data, "stillfail.db"));
+      const nowMs = Date.now();
+      r5Db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES('s_r5','grp-r5','thread','sp_r5','ada','claude','cc',NULL,NULL,?,?,?,?,'ws_home')").run(r5Ws, r5Token, nowMs, nowMs);
+      const tRow = r5Db.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('group:grp-r5','sp_r5','sp_r5','sp_r5','ada',?,'s_r5') RETURNING id").get(nowMs) as { id: number };
+      r5Db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,'s_r5','grp-r5',?)").run(tRow.id, nowMs);
+      r5Db.close();
+
+      // (a) Cut connection -> reconnect's first POST /sync returns 503 -> worker must NOT hang, must auto-reconnect to sync #3 (200) -> connected!
+      r5ActiveConn.close(0, "cut-for-503");
+      await waitFor("grp-r5 recovered after 503 sync to syncCount>=3 and connected", async () => {
+        if (r5SyncCount < 3) return false;
+        const ov = await (await fetch(`http://127.0.0.1:${r5Host.mcpPort}/admin-api/overview`)).json();
+        return ov.connects?.find((c: Json) => c.id === "grp-r5")?.connection?.state === "connected";
+      }, 10_000);
+      const okPost = await mcpCall(r5Host.mcpPort, r5Token, "chat_post", {
+        to: "sp_r5/sp_r5",
+        text: "after 503 recovery",
+      });
+      assert.equal(okPost.result?.isError, undefined, `post after 503 recovery must succeed, got ${JSON.stringify(okPost)}`);
+      assert.equal(r5PostedEvents.length, 1, "1 event posted after 503 recovery");
+
+      // (b) P1-1: delayed upload exceeds STILLFAIL_GROUP_POST_TIMEOUT_MS (1200ms) -> caller gets timeout error AND 0 ghost POST /events land after upload finishes!
+      const slowFile = join(r5Ws, "slow.txt");
+      writeFileSync(slowFile, "slow upload payload");
+      r5DelayUploadsMs = 2400;
+      const tSlow = Date.now();
+      const timedOutPost = await mcpCall(r5Host.mcpPort, r5Token, "chat_post", {
+        to: "sp_r5/sp_r5",
+        text: "ghost message must never land",
+        files: [slowFile],
+      });
+      const slowMs = Date.now() - tSlow;
+      assert.equal(timedOutPost.result?.isError, true, `delayed upload must time out, got ${JSON.stringify(timedOutPost)}`);
+      assert.ok(slowMs < 2200, `timeout must return near 1200ms deadline, took ${slowMs}ms`);
+      // Wait for the delayed POST /files response to return to aux worker; verify NO ghost POST /events is ever sent!
+      await new Promise((r) => setTimeout(r, 1800));
+      assert.equal(r5PostedEvents.length, 1, `timed-out post must NOT land ghost message (events=${r5PostedEvents.length})`);
+    } finally {
+      r5AcceptOpen = false;
+      await stopHost(r5Host.child);
+      await r5Ep.close(true);
+      rmSync(r5Dir, { recursive: true, force: true });
+    }
   } finally {
     await stopHost(host.child);
     await server.close();
