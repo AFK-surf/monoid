@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_connects"
 import "host_http"
+import "host_mesh"
 import "host_runtime"
 import "readops_local"
 import "sql_db"
@@ -318,10 +319,36 @@ fn reprice_all_sessions(w : World, data : String) -> Unit {
   db.close()
 }
 
-fn fetch_model_catalog_once(w : World, data : String, last_etag : String) -> String {
+fn encode_uri_component(s : String) -> String {
+  let hex = "0123456789ABCDEF"
+  let bs = s.to_bytes()
+  let sb = StringBuilder()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int() & 255
+    let unreserved =
+    (b >= 65 && b <= 90) ||
+    (b >= 97 && b <= 122) ||
+    (b >= 48 && b <= 57) ||
+    b == 45 || b == 95 || b == 46 || b == 33 || b == 126 || b == 42 || b == 39 || b == 40 || b == 41
+    if unreserved {
+      sb.write_byte(b as Byte)
+    } else {
+      sb.write_byte(37 as Byte)
+      sb.write_byte((hex.code_unit_at((b >> 4) & 15)) as Byte)
+      sb.write_byte((hex.code_unit_at(b & 15)) as Byte)
+    }
+  }
+  sb.to_string()
+}
+
+fn fetch_model_catalog_once(w : World, data : String, last_etag : String, want_etag : Option[String] = None) -> String {
   let origin = cloud_origin(w, data)
   if origin == "" { return last_etag }
-  let (st, body, etag) = match host_connects::http_request("GET", origin + "/v1/models", [], "", 8000) {
+  let url = match want_etag {
+    Some(v) if v != "" => origin + "/v1/models?v=" + encode_uri_component(v)
+    _ => origin + "/v1/models"
+  }
+  let (st, body, etag) = match host_connects::http_request("GET", url, [], "", 8000) {
     Ok(r) => r
     Err(_) => return last_etag
   }
@@ -344,6 +371,141 @@ fn fetch_model_catalog_once(w : World, data : String, last_etag : String) -> Str
   last_etag
 }
 
+fn extract_rig_self(j : base_codec::Json) -> Option[base_codec::Json] {
+  let owner = field(j, "owner").trim()
+  let person = field(j, "person").trim()
+  if owner == "" || person.length() != 64 { return None }
+  Some(base_codec::json_obj([
+    ("owner", base_codec::json_str(owner)),
+    ("owner_email", base_codec::json_str(field(j, "owner_email"))),
+    ("owner_name", base_codec::json_str(field(j, "owner_name"))),
+    ("person", base_codec::json_str(person)),
+  ]))
+}
+
+fn json_obj_remove(fields : Array[(String, base_codec::Json)], key : String) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  for kv in fields {
+    if kv.0 != key { out.push(kv) }
+  }
+  out
+}
+
+// Applies `rig_due` + `rig_pending` in `<data>/mesh/cloud.json` (aligned with station/src/sessions/agents.ts `follow`).
+// Returns true if the station is now rig-only (no full workspace remains) and must yield to the rig process.
+fn apply_rig_due_if_needed(w : World, data : String) -> Bool {
+  let path = data + "/mesh/cloud.json"
+  let raw = match fs_read(w, path) { Ok(s) => s; Err(_) => return false }
+  let doc = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return false }
+  let fields_in = match doc { Obj(fs) => fs; _ => return false }
+  let home_ws = field(doc, "workspace").trim()
+  let due_list : Array[String] = []
+  match base_codec::json_get(doc, "rig_due") {
+    Some(Bool(true)) => if home_ws != "" { due_list.push(home_ws) }
+    Some(Arr(xs)) => {
+      for x in xs {
+        match x { Str(s) if s.trim() != "" => due_list.push(s.trim()); _ => () }
+      }
+    }
+    _ => return false
+  }
+  if due_list.length() == 0 { return false }
+  // Parse rig_pending (legacy single object or map keyed by workspace)
+  let pending_map : Map[String, base_codec::Json] = Map::new()
+  match base_codec::json_get(doc, "rig_pending") {
+    Some(pobj) => match extract_rig_self(pobj) {
+      Some(rs) => if home_ws != "" { pending_map.set(home_ws, rs) }
+      None => match pobj {
+        Obj(pfs) => {
+          for kv in pfs {
+            match extract_rig_self(kv.1) {
+              Some(rs) => pending_map.set(kv.0, rs)
+              None => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  let mut fields : Array[(String, base_codec::Json)] = []
+  for kv in fields_in { fields.push(kv) }
+  let mut joined_arr : Option[Array[base_codec::Json]] = match base_codec::json_get(doc, "joined") {
+    Some(Arr(js)) => {
+      let cp : Array[base_codec::Json] = []
+      for j in js { cp.push(j) }
+      Some(cp)
+    }
+    _ => None
+  }
+  for ws in due_list {
+    match pending_map.get(ws) {
+      Some(rig_self) => {
+        if ws == home_ws {
+          fields = json_obj_remove(fields, "rigs")
+          base_codec::json_obj_set(fields, "rig", rig_self)
+        } else {
+          match joined_arr {
+            Some(js) => {
+              let next_js : Array[base_codec::Json] = []
+              for j in js {
+                if field(j, "workspace").trim() == ws {
+                  match j {
+                    Obj(jfs) => {
+                      let cleaned = json_obj_remove(jfs, "rigs")
+                      base_codec::json_obj_set(cleaned, "rig", rig_self)
+                      next_js.push(base_codec::json_obj(cleaned))
+                    }
+                    _ => next_js.push(j)
+                  }
+                } else {
+                  next_js.push(j)
+                }
+              }
+              joined_arr = Some(next_js)
+            }
+            None => ()
+          }
+        }
+        let _ = pending_map.remove(ws)
+      }
+      None => ()
+    }
+  }
+  match joined_arr {
+    Some(js) => base_codec::json_obj_set(fields, "joined", base_codec::json_arr(js))
+    None => ()
+  }
+  fields = json_obj_remove(fields, "rig_due")
+  if pending_map.length() == 0 {
+    fields = json_obj_remove(fields, "rig_pending")
+  } else {
+    let rem : Array[(String, base_codec::Json)] = []
+    for k in pending_map.keys() {
+      match pending_map.get(k) { Some(v) => rem.push((k, v)); None => () }
+    }
+    base_codec::json_obj_set(fields, "rig_pending", base_codec::json_obj(rem))
+  }
+  let updated = base_codec::json_obj(fields)
+  let _ = station_sys::write_file_atomic(path, (base_codec::json_stringify(updated) + "\n").to_bytes())
+  // Check whether any full (non-rig) workspace remains
+  let home_is_full = home_ws != "" && base_codec::json_get(updated, "rig").is_none()
+  let mut joined_has_full = false
+  match base_codec::json_get(updated, "joined") {
+    Some(Arr(js)) => {
+      for j in js {
+        if field(j, "workspace").trim() != "" && base_codec::json_get(j, "rig").is_none() {
+          joined_has_full = true
+          break
+        }
+      }
+    }
+    _ => ()
+  }
+  !home_is_full && !joined_has_full
+}
+
 fn sleep_watch_ms(w : World, stop : host_runtime::CancelToken, ms : Int) -> Unit {
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
   match opened {
@@ -360,17 +522,50 @@ fn run_catalog_and_feed_watcher(
   data : String,
   on_change : Channel[Bool],
   stop : host_runtime::CancelToken,
+  plane_said : Option[Channel[host_mesh::PlaneSaid]] = None,
+  on_rig_yield : Option[host_runtime::CancelToken] = None,
 ) -> Unit {
   let _ = fetch_release_feed(w, data)
   let mut last_channel = current_update_channel(w, data)
   let mut last_etag = fetch_model_catalog_once(w, data, "")
   let mut last_cfg = fs_read(w, data + "/config.json").unwrap_or("")
   let mut last_cloud = fs_read(w, data + "/mesh/cloud.json").unwrap_or("")
-  let mut tick = 0
+  let mut checked_initial_rig = false
   while !host_runtime::cancelled(stop) {
-    sleep_watch_ms(w, stop, 200)
+    let mut got_said : Array[host_mesh::PlaneSaid] = []
+    match plane_said {
+      Some(ch) => {
+        match ch.recv_timeout(150L) {
+          Ok(Some(ev)) => {
+            got_said.push(ev)
+            while true {
+              match ch.try_recv() {
+                Ok(Some(more)) => got_said.push(more)
+                _ => break
+              }
+            }
+          }
+          Ok(None) => break
+          Err(_) => ()
+        }
+      }
+      None => sleep_watch_ms(w, stop, 150)
+    }
     if host_runtime::cancelled(stop) { break }
-    tick = tick + 1
+    for ev in got_said {
+      match ev {
+        Release => { let _ = fetch_release_feed(w, data) }
+        Models(etag_opt) => { last_etag = fetch_model_catalog_once(w, data, last_etag, want_etag=etag_opt) }
+      }
+    }
+    if !checked_initial_rig && fs_read(w, data + "/run/mcp.json").is_ok() {
+      checked_initial_rig = true
+      if apply_rig_due_if_needed(w, data) {
+        match on_rig_yield { Some(tok) => host_runtime::cancel(tok); None => () }
+        return
+      }
+      last_cloud = fs_read(w, data + "/mesh/cloud.json").unwrap_or("")
+    }
     let ch = current_update_channel(w, data)
     if ch != last_channel {
       last_channel = ch
@@ -379,15 +574,17 @@ fn run_catalog_and_feed_watcher(
     }
     let cfg_now = fs_read(w, data + "/config.json").unwrap_or("")
     let cloud_now = fs_read(w, data + "/mesh/cloud.json").unwrap_or("")
-    if cfg_now != last_cfg || cloud_now != last_cloud {
-      last_cfg = cfg_now
-      last_cloud = cloud_now
+    if cloud_now != last_cloud {
+      if apply_rig_due_if_needed(w, data) {
+        match on_rig_yield { Some(tok) => host_runtime::cancel(tok); None => () }
+        return
+      }
+      last_cloud = fs_read(w, data + "/mesh/cloud.json").unwrap_or("")
       let _ = on_change.send(true)
     }
-    let origin = cloud_origin(w, data)
-    let is_loopback = origin.starts_with("http://127.0.0.1:") || origin.starts_with("http://localhost:")
-    if (is_loopback && tick % 2 == 0) || (!is_loopback && tick % 3000 == 0) {
-      last_etag = fetch_model_catalog_once(w, data, last_etag)
+    if cfg_now != last_cfg {
+      last_cfg = cfg_now
+      let _ = on_change.send(true)
     }
   }
 }

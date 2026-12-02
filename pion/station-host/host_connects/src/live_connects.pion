@@ -341,8 +341,8 @@ pub fn start_live_connects(
       "group" => connects_proto::ConnectKind::Group
       _ => connects_proto::ConnectKind::Comma
     }
-    let tok = if cfg.kind == "slack" { cfg.slack_bot_token } else { cfg.feishu_app_secret }
-    let base = if cfg.kind == "slack" { slack_base_url(w) } else { feishu_base_url(w, cfg.feishu_domain) }
+    let tok = if cfg.kind == "slack" { cfg.slack_bot_token } else if cfg.kind == "feishu" { cfg.feishu_app_secret } else if cfg.kind == "comma" { cfg.comma_token } else { cfg.group_code }
+    let base = if cfg.kind == "slack" { slack_base_url(w) } else if cfg.kind == "feishu" { feishu_base_url(w, cfg.feishu_domain) } else if cfg.kind == "comma" { cfg.comma_server } else { cfg.group_server }
     handle.register_channel(cfg.id, kind_enum, cfg.enabled, tok, base)
     if !cfg.enabled { continue }
     if cfg.kind == "slack" && cfg.slack_app_token != "" && cfg.slack_bot_token != "" {
@@ -356,6 +356,18 @@ pub fn start_live_connects(
       let c = cfg
       spawn(s, fn() -> Unit {
         run_feishu_worker(w, move c, move h, inbound, on_change, stop)
+      })
+    } else if cfg.kind == "comma" && cfg.comma_server != "" && cfg.comma_token != "" {
+      let h = handle.clone()
+      let c = cfg
+      spawn(s, fn() -> Unit {
+        run_comma_worker(w, move c, move h, inbound, on_change, stop)
+      })
+    } else if cfg.kind == "group" && cfg.group_server != "" && cfg.group_key != "" {
+      let h = handle.clone()
+      let c = cfg
+      spawn(s, fn() -> Unit {
+        run_group_worker(w, move c, move h, inbound, on_change, stop)
       })
     }
   }

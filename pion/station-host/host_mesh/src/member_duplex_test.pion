@@ -1,0 +1,80 @@
+import "base_codec"
+
+fn test_viewer(role : String, ws : String, email : String) -> Viewer {
+  Viewer::{
+    sub: "u1",
+    email: email,
+    name: "Lin",
+    role: role,
+    workspace: ws,
+    device: "d1",
+    home: true,
+    lock_base: None,
+    lock_proof: None,
+  }
+}
+
+test "member duplex head classification enforces role, email, and workspace isolation for terminal/phone/rig" {
+  let member = test_viewer("member", "w1", "lin@example.com")
+  let viewer_ro = test_viewer("viewer", "w1", "ro@example.com")
+  let no_ws = test_viewer("member", "", "lin@example.com")
+  let no_email = test_viewer("member", "w1", "")
+
+  let term_head = base_codec::json_obj([("terminal", base_codec::json_obj([("cols", base_codec::json_int(80)), ("rows", base_codec::json_int(24))]))])
+  match classify_duplex_head(term_head, member) {
+    Ok(Some(DuplexKind::Terminal)) => ()
+    _ => panic("member should be admitted for head.terminal")
+  }
+  match classify_duplex_head(term_head, viewer_ro) {
+    Err((403, _)) => ()
+    _ => panic("read-only viewer MUST be refused head.terminal")
+  }
+  match classify_duplex_head(term_head, no_ws) {
+    Err((403, _)) => ()
+    _ => panic("empty workspace MUST be refused head.terminal")
+  }
+
+  let phone_head = base_codec::json_obj([("adb", base_codec::json_obj([("op", base_codec::json_str("share")), ("workspace", base_codec::json_str("w1"))]))])
+  let phone_cross = base_codec::json_obj([("adb", base_codec::json_obj([("op", base_codec::json_str("share")), ("workspace", base_codec::json_str("w2"))]))])
+  match classify_duplex_head(phone_head, member) {
+    Ok(Some(DuplexKind::Phone)) => ()
+    _ => panic("member should be admitted for stillfail/phone/1")
+  }
+  match classify_duplex_head(phone_head, viewer_ro) {
+    Err((403, _)) => ()
+    _ => panic("read-only viewer MUST be refused stillfail/phone/1")
+  }
+  match classify_duplex_head(phone_head, no_email) {
+    Err((403, _)) => ()
+    _ => panic("missing email MUST be refused stillfail/phone/1")
+  }
+  match classify_duplex_head(phone_cross, member) {
+    Err((403, _)) => ()
+    _ => panic("cross-workspace phone share MUST be refused")
+  }
+
+  let rig_head = base_codec::json_obj([("rig", base_codec::json_obj([("rig_id", base_codec::json_str("r1")), ("device_id", base_codec::json_str("dev1")), ("workspace", base_codec::json_str("w1"))]))])
+  let rig_cross = base_codec::json_obj([("rig", base_codec::json_obj([("rig_id", base_codec::json_str("r1")), ("device_id", base_codec::json_str("dev1")), ("workspace", base_codec::json_str("w2"))]))])
+  match classify_duplex_head(rig_head, member) {
+    Ok(Some(DuplexKind::Rig)) => ()
+    _ => panic("member should be admitted for stillfail/rig/1")
+  }
+  match classify_duplex_head(rig_head, viewer_ro) {
+    Err((403, _)) => ()
+    _ => panic("read-only viewer MUST be refused stillfail/rig/1")
+  }
+  match classify_duplex_head(rig_cross, member) {
+    Err((403, _)) => ()
+    _ => panic("cross-workspace rig tunnel MUST be refused")
+  }
+
+  let http_head = base_codec::json_obj([("method", base_codec::json_str("GET")), ("path", base_codec::json_str("/admin/api/overview"))])
+  match classify_duplex_head(http_head, member) {
+    Ok(None) => ()
+    _ => panic("standard HTTP request must not be classified as duplex")
+  }
+
+  debug_assert(duplex_alpn_of(DuplexKind::Terminal) == "stillfail/admin/1", "terminal alpn")
+  debug_assert(duplex_alpn_of(DuplexKind::Phone) == "stillfail/phone/1", "phone alpn")
+  debug_assert(duplex_alpn_of(DuplexKind::Rig) == "stillfail/rig/1", "rig alpn")
+}

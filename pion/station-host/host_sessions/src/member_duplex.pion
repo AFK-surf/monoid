@@ -1,0 +1,150 @@
+import "host_connects"
+import "host_devices"
+import "host_mesh"
+import "host_runtime"
+
+let MAX_MEMBER_DUPLEX : Int = 16
+
+fn open_loopback_pair(w : World) -> Option[(Int, Int)] {
+  let srv = tcp_listen(w, "127.0.0.1", 0)
+  if srv < 0 { return None }
+  let port = tcp_local_port(w, srv)
+  let a = tcp_connect(w, "127.0.0.1", port)
+  if a < 0 { tcp_close(w, srv); return None }
+  let b = tcp_accept(w, srv)
+  tcp_close(w, srv)
+  if b < 0 { tcp_close(w, a); return None }
+  Some((a, b))
+}
+
+fn dispatch_member_duplex(
+  w : World,
+  s : Scope,
+  md : host_mesh::MemberDuplex,
+  devices : Option[host_devices::DevicesService],
+  active : AtomicInt,
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  let prev = active.fetch_add(1)
+  if prev >= MAX_MEMBER_DUPLEX {
+    let _ = active.fetch_add(-1)
+    let _ = md.send("{\"status\":503,\"error\":\"too many active duplex streams\"}\n")
+    md.finish()
+    return
+  }
+  let dev_clone = match devices { Some(d) => Some(d.clone()); None => None }
+  spawn(s, fn() -> Unit {
+    run_member_duplex_session(w, md, move dev_clone, stop)
+    let _ = active.fetch_add(-1)
+  })
+}
+
+fn run_member_duplex_session(
+  w : World,
+  md : host_mesh::MemberDuplex,
+  devices : Option[host_devices::DevicesService],
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  let (bridge_fd, worker_fd) = match open_loopback_pair(w) {
+    Some(pair) => pair
+    None => {
+      let _ = md.send("{\"status\":503,\"error\":\"cannot open duplex bridge\"}\n")
+      md.finish()
+      return
+    }
+  }
+  let local_stop = host_runtime::CancelToken::new()
+  let incoming = md.incoming
+  let head_line = md.head_line
+  let initial_bytes = md.initial_bytes
+  let viewer = md.viewer
+  let kind = md.kind
+  let term_id = "term-mesh-" + md.token().to_string()
+
+  scope(w, fn(inner : Scope) -> Unit {
+    // 1. Pump remote iroh stream -> bridge_fd
+    spawn(inner, fn() -> Unit {
+      while !host_runtime::cancelled(stop) && !host_runtime::cancelled(local_stop) {
+        match incoming.recv_timeout(200L) {
+          Ok(Some(Some(chunk))) => {
+            if chunk.length() > 0 && tcp_write(w, bridge_fd, chunk) <= 0 { break }
+          }
+          Ok(Some(None)) | Ok(None) => break
+          Err(_) => ()
+        }
+      }
+      host_runtime::cancel(local_stop)
+    })
+
+    // 2. Pump bridge_fd -> remote iroh stream
+    spawn(inner, fn() -> Unit {
+      while !host_runtime::cancelled(stop) && !host_runtime::cancelled(local_stop) {
+        let out = tcp_read(w, bridge_fd, 8192)
+        if out == "" { break }
+        if !md.send(out) { break }
+      }
+      md.finish()
+      host_runtime::cancel(local_stop)
+    })
+
+    // 3. Run the duplex protocol handler on worker_fd
+    match kind {
+      Terminal => {
+        let tv = host_connects::TerminalViewer::{
+          name: viewer.name,
+          email: viewer.email,
+          workspace: viewer.workspace,
+          read_only: viewer.read_only(),
+        }
+        let init_all = (head_line + initial_bytes).to_bytes()
+        let _ = host_connects::serve_terminal_duplex(
+          w,
+          worker_fd,
+          tv,
+          "/bin/sh",
+          term_id,
+          local_stop,
+          30000,
+          fn(_id : String, _cwd : String, _c : Int, _r : Int) -> Unit { () },
+          fn(_id : String) -> Unit { () },
+          initial_bytes=init_all,
+        )
+      }
+      Phone => match devices {
+        Some(svc) => {
+          let mv = host_devices::MeshViewer::{
+            sub: viewer.sub,
+            email: viewer.email,
+            name: viewer.name,
+            role: viewer.role,
+            workspace: viewer.workspace,
+            read_only: viewer.read_only(),
+          }
+          let _ = host_devices::serve_phone_mesh_duplex(w, worker_fd, mv, svc, local_stop, initial_line=head_line)
+        }
+        None => {
+          let _ = tcp_write(w, worker_fd, "{\"status\":503,\"error\":\"devices service unavailable\"}\n")
+        }
+      }
+      Rig => match devices {
+        Some(svc) => {
+          let mv = host_devices::MeshViewer::{
+            sub: viewer.sub,
+            email: viewer.email,
+            name: viewer.name,
+            role: viewer.role,
+            workspace: viewer.workspace,
+            read_only: viewer.read_only(),
+          }
+          let _ = host_devices::serve_rig_mesh_duplex(w, worker_fd, mv, svc, local_stop, initial_line=head_line)
+        }
+        None => {
+          let _ = tcp_write(w, worker_fd, "{\"status\":503,\"error\":\"devices service unavailable\"}\n")
+        }
+      }
+    }
+    host_runtime::cancel(local_stop)
+    tcp_close(w, worker_fd)
+    tcp_close(w, bridge_fd)
+  })
+}

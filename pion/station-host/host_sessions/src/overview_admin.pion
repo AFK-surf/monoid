@@ -482,7 +482,16 @@ fn build_move_plan(w : World, db : sql_db::Db, data : String, to_raw : String) -
   }
   // Vault module (owners of vault_plain or vaults in ws)
   let vault_owners : Array[String] = []
-  match db.all("SELECT DISTINCT owner FROM vault_plain WHERE ws=?1 UNION SELECT DISTINCT owner FROM vaults WHERE ws=?1", [base_codec::json_str(ws)]) {
+  match db.all("SELECT DISTINCT owner FROM vault_plain WHERE ws=?1", [base_codec::json_str(ws)]) {
+    Ok(vrows) => {
+      for vr in vrows {
+        let o = text_column(vr, "owner")
+        if o != "" && !vault_owners.contains(o) { vault_owners.push(o) }
+      }
+    }
+    Err(_) => ()
+  }
+  match db.all("SELECT DISTINCT json_extract(body,'$.owner') AS owner FROM vaults WHERE ws=?1", [base_codec::json_str(ws)]) {
     Ok(vrows) => {
       for vr in vrows {
         let o = text_column(vr, "owner")
@@ -529,6 +538,33 @@ fn admin_get_move(w : World, db : sql_db::Db, data : String, to_raw : String) ->
     ("modules", base_codec::json_arr(modules)),
     ("stopped", base_codec::json_arr([])),
   ])))
+}
+
+pub fn prepare_session_chat_scope(data : String, session_key : String) -> Result[Option[Int64], String] {
+  if session_key == "" { return Ok(None) }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Option[Int64], sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO session_chat_scopes(session,scan_after,scan_end,complete) VALUES(?1,NULL,NULL,1) ON CONFLICT(session) DO UPDATE SET complete=1",
+      [base_codec::json_str(session_key)],
+    )?
+    let row = t.first(
+      "SELECT thread FROM thread_sessions WHERE session=?1 ORDER BY joined_at DESC, thread DESC LIMIT 1",
+      [base_codec::json_str(session_key)],
+    )?
+    match row {
+      Some(r) => Ok(Some(row_id(r, "thread")?))
+      None => Ok(None)
+    }
+  })
+  db.close()
+  match res {
+    Ok(v) => Ok(v)
+    Err(e) => Err(e.message)
+  }
 }
 
 fn handle_station_move_mcp(w : World, db : sql_db::Db, data : String, args : base_codec::Json) -> base_codec::Json {

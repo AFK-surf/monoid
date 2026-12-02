@@ -258,7 +258,7 @@ fn Remoting::close(self : Remoting) -> Unit {
   for token in self.asks.keys() { match self.asks.get(token) { Some(done) => done(Err("station stopping")); None => () } }
   self.asks.clear()
   while true { match self.peer_in.try_recv() { Ok(Some(req)) => req.answer(Err("station stopping")); _ => break } }
-  while true { match self.members_in.try_recv() { Ok(Some(Asked(ask))) => ask.answer(503,"application/json","{\"error\":\"the station is stopping\"}"); Ok(Some(Gone(t))) => self.events.gone(t); _ => break } }
+  while true { match self.members_in.try_recv() { Ok(Some(Asked(ask))) => ask.answer(503,"application/json","{\"error\":\"the station is stopping\"}"); Ok(Some(Gone(t))) => self.events.gone(t); Ok(Some(Duplex(d))) => { let _ = d.send("{\"status\":503,\"error\":\"the station is stopping\"}\n"); d.finish() }; _ => break } }
   self.events.hand_over()
   // Tasks' processes go on across a restart, their exits read from their files by the next station.
   for id in self.procs.keys() { self.procs[id].child.close() }

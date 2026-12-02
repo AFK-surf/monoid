@@ -19,7 +19,7 @@ fn register_memory(w : World,routes : host_http::Routes,exporter : AtomicInt,pre
       sth_malloc_trim()
       let pid = exporter.load()
       let programs = if pid>0 && host_pid_rss(pid)>0L { [json::JsonValue::JInt(pid.to_int64())] } else { [] }
-      host_http::Reply::{status:200,body:json::stringify(obj([json::field("programs",json::JsonValue::JArr(programs))]))}
+      host_http::Reply::{status:200,body:json::stringify(obj([json::field("readers",json::JsonValue::JInt(programs.length().to_int64())),json::field("programs",json::JsonValue::JArr(programs))]))}
     })
   }))
 }

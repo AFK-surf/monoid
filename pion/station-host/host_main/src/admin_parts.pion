@@ -4,6 +4,7 @@ import "host_http"
 import "host_runtime"
 import "host_sessions"
 import "host_upkeep"
+import "host_vault"
 import "http"
 import "json"
 import "proc"
@@ -580,6 +581,42 @@ fn register_admin_parts(
   routes.add("POST", "/parts/ask/xshare.reaches", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
       parts_json_ok(base_codec::json_bool(false))
+    })
+  }))
+
+  routes.add("POST", "/parts/peer/move.vault.put", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let from_peer = req.params.get("from").unwrap_or("")
+    host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
+      let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return parts_err(400, "invalid JSON") }
+      match host_vault::move_vault_put(w, data, from_peer, j) {
+        Ok(out) => host_http::Reply::{ status: 200, body: out }
+        Err(e) => parts_err(400, e)
+      }
+    })
+  }))
+
+  routes.add("POST", "/parts/peer/move.vault.back", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let from_peer = req.params.get("from").unwrap_or("")
+    host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
+      let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return parts_err(400, "invalid JSON") }
+      match host_vault::move_vault_back(w, data, from_peer, j) {
+        Ok(out) => host_http::Reply::{ status: 200, body: out }
+        Err(e) => parts_err(400, e)
+      }
+    })
+  }))
+
+  routes.add("POST", "/parts/hub/store.sessionChat", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
+      let sk = match base_codec::json_parse(raw) {
+        Ok(Arr(xs)) if xs.length() >= 1 => match xs[0] { Str(s) => s; _ => "" }
+        _ => ""
+      }
+      match host_sessions::prepare_session_chat_scope(data, sk) {
+        Ok(Some(tid)) => parts_json_ok(base_codec::json_int64(tid))
+        Ok(None) => parts_json_ok(base_codec::json_null())
+        Err(e) => parts_err(500, e)
+      }
     })
   }))
 

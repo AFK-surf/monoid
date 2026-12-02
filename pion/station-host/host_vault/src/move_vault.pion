@@ -1,0 +1,237 @@
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+// Peer vault move staging (`move.vault.put` / `move.vault.back`, matching station/src/move/vault.ts):
+// stores transferred plain secrets, encrypted vaults, and items, tracking only rows newly created
+// by the move in `<data>/move/vaults.json` so `move.vault.back` removes exclusively what arrived.
+
+fn move_vaults_path(data : String) -> String {
+  data + "/move/vaults.json"
+}
+
+fn load_move_vaults(w : World, data : String) -> Array[(String, base_codec::Json)] {
+  match fs_read(w, move_vaults_path(data)) {
+    Ok(raw) => match base_codec::json_parse(raw) {
+      Ok(Obj(fs)) => {
+        let out : Array[(String, base_codec::Json)] = []
+        for kv in fs { out.push(kv) }
+        out
+      }
+      _ => []
+    }
+    Err(_) => []
+  }
+}
+
+fn save_move_vaults(data : String, entries : Array[(String, base_codec::Json)]) -> Result[Unit, String] {
+  let _ = station_sys::mkdir_p(data + "/move")
+  if station_sys::write_file_atomic(move_vaults_path(data), (base_codec::json_stringify(base_codec::json_obj(entries)) + "\n").to_bytes()) {
+    Ok(())
+  } else {
+    Err("cannot write move/vaults.json")
+  }
+}
+
+fn json_str_list(j : base_codec::Json, key : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(j, key) {
+    Some(Arr(xs)) => {
+      for x in xs {
+        match x { Str(s) if s != "" => out.push(s); _ => () }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn json_pair_list(j : base_codec::Json, key : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  match base_codec::json_get(j, key) {
+    Some(Arr(xs)) => {
+      for x in xs {
+        match x {
+          Arr(p) if p.length() >= 2 => match (p[0], p[1]) {
+            (Str(a), Str(b)) => out.push((a, b))
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn encode_put_record(plain : Array[String], vaults : Array[String], items : Array[(String, String)]) -> base_codec::Json {
+  let pa : Array[base_codec::Json] = []
+  for s in plain { pa.push(text(s)) }
+  let va : Array[base_codec::Json] = []
+  for s in vaults { va.push(text(s)) }
+  let ia : Array[base_codec::Json] = []
+  for p in items { ia.push(base_codec::json_arr([text(p.0), text(p.1)])) }
+  base_codec::json_obj([
+    ("plain", base_codec::json_arr(pa)),
+    ("vaults", base_codec::json_arr(va)),
+    ("items", base_codec::json_arr(ia)),
+  ])
+}
+
+pub fn move_vault_put(w : World, data : String, from_peer : String, body : base_codec::Json) -> Result[String, String] {
+  let ws = field(body, "ws").trim()
+  let eff_ws = if ws != "" { ws } else { field(body, "workspace").trim() }
+  let owner = field(body, "owner").trim()
+  if !valid_workspace(eff_ws) || owner == "" { return Err("ws and owner are required") }
+  let key = from_peer + ":" + eff_ws + ":" + owner
+  let entries = load_move_vaults(w, data)
+  let existing = base_codec::json_get(base_codec::json_obj(entries), key).unwrap_or(base_codec::json_obj([]))
+  let put_plain = json_str_list(existing, "plain")
+  let put_vaults = json_str_list(existing, "vaults")
+  let put_items = json_pair_list(existing, "items")
+
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match base_codec::json_get(body, "plain") {
+      Some(Arr(ps)) => {
+        for item in ps {
+          if field(item, "ws") != eff_ws || field(item, "owner") != owner { continue }
+          let id = field(item, "id").trim()
+          if id == "" { continue }
+          let ver = integer(item, "version").unwrap_or(1L)
+          let had = t.first("SELECT version FROM vault_plain WHERE ws=?1 AND id=?2", [text(eff_ws), text(id)])?
+          let should_write = match had {
+            None => {
+              if !put_plain.contains(id) { put_plain.push(id) }
+              true
+            }
+            Some(r) => match r.get("version") {
+              Some(Num(d, _)) => d.to_int64() < ver
+              _ => true
+            }
+          }
+          if should_write {
+            let _ = t.run(
+              "INSERT OR REPLACE INTO vault_plain(ws,id,owner,version,body) VALUES(?1,?2,?3,?4,?5)",
+              [text(eff_ws), text(id), text(owner), base_codec::json_int64(ver), text(base_codec::json_stringify(item))],
+            )?
+          }
+        }
+      }
+      _ => ()
+    }
+    match base_codec::json_get(body, "vault") {
+      Some(Obj(vfs)) => {
+        let v = base_codec::json_obj(vfs)
+        if field(v, "ws") == eff_ws && field(v, "owner") == owner {
+          let vid = field(v, "id").trim()
+          if vid != "" {
+            let seq = integer(v, "seq").unwrap_or(1L)
+            let had = t.first("SELECT seq FROM vaults WHERE ws=?1 AND id=?2", [text(eff_ws), text(vid)])?
+            let should_write = match had {
+              None => {
+                if !put_vaults.contains(vid) { put_vaults.push(vid) }
+                true
+              }
+              Some(r) => match r.get("seq") {
+                Some(Num(d, _)) => d.to_int64() < seq
+                _ => true
+              }
+            }
+            if should_write {
+              let _ = t.run(
+                "INSERT OR REPLACE INTO vaults(ws,id,seq,body) VALUES(?1,?2,?3,?4)",
+                [text(eff_ws), text(vid), base_codec::json_int64(seq), text(base_codec::json_stringify(v))],
+              )?
+            }
+            match base_codec::json_get(body, "items") {
+              Some(Arr(its)) => {
+                for it in its {
+                  if field(it, "ws") != eff_ws || field(it, "vault") != vid { continue }
+                  let iid = field(it, "id").trim()
+                  if iid == "" { continue }
+                  let iver = integer(it, "version").unwrap_or(1L)
+                  let had_i = t.first("SELECT version FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3", [text(eff_ws), text(vid), text(iid)])?
+                  let write_i = match had_i {
+                    None => {
+                      let mut has_pair = false
+                      for p in put_items { if p.0 == vid && p.1 == iid { has_pair = true; break } }
+                      if !has_pair { put_items.push((vid, iid)) }
+                      true
+                    }
+                    Some(r) => match r.get("version") {
+                      Some(Num(d, _)) => d.to_int64() < iver
+                      _ => true
+                    }
+                  }
+                  if write_i {
+                    let _ = t.run(
+                      "INSERT OR REPLACE INTO vault_items(ws,vault,id,version,body) VALUES(?1,?2,?3,?4,?5)",
+                      [text(eff_ws), text(vid), text(iid), base_codec::json_int64(iver), text(base_codec::json_stringify(it))],
+                    )?
+                  }
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+    Ok(())
+  })
+  db.close()
+  match res {
+    Err(e) => return Err(e.message)
+    Ok(_) => ()
+  }
+  base_codec::json_obj_set(entries, key, encode_put_record(put_plain, put_vaults, put_items))
+  save_move_vaults(data, entries)?
+  Ok("{\"ok\":true}")
+}
+
+pub fn move_vault_back(w : World, data : String, from_peer : String, body : base_codec::Json) -> Result[String, String] {
+  let ws = field(body, "ws").trim()
+  let eff_ws = if ws != "" { ws } else { field(body, "workspace").trim() }
+  let owner = field(body, "owner").trim()
+  if !valid_workspace(eff_ws) || owner == "" { return Err("ws and owner are required") }
+  let key = from_peer + ":" + eff_ws + ":" + owner
+  let entries = load_move_vaults(w, data)
+  let existing = base_codec::json_get(base_codec::json_obj(entries), key).unwrap_or(base_codec::json_obj([]))
+  let put_plain = json_str_list(existing, "plain")
+  let put_vaults = json_str_list(existing, "vaults")
+  let put_items = json_pair_list(existing, "items")
+
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for id in put_plain {
+      let _ = t.run("DELETE FROM vault_plain WHERE ws=?1 AND id=?2", [text(eff_ws), text(id)])?
+    }
+    for p in put_items {
+      let _ = t.run("DELETE FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3", [text(eff_ws), text(p.0), text(p.1)])?
+    }
+    for vid in put_vaults {
+      let _ = t.run("DELETE FROM vaults WHERE ws=?1 AND id=?2", [text(eff_ws), text(vid)])?
+    }
+    Ok(())
+  })
+  db.close()
+  match res {
+    Err(e) => return Err(e.message)
+    Ok(_) => ()
+  }
+  let next_entries : Array[(String, base_codec::Json)] = []
+  for kv in entries {
+    if kv.0 != key { next_entries.push(kv) }
+  }
+  save_move_vaults(data, next_entries)?
+  Ok("{\"ok\":true}")
+}

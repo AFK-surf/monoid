@@ -414,7 +414,7 @@ static int hc_ws_verify_handshake(const char *resp, size_t resp_len, const char 
   return has_upgrade && has_conn && has_accept;
 }
 
-int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
+int64_t hc_ws_connect_headers(const char *url, const char *headers_nl, int32_t timeout_ms) {
   if (!url) return 0;
   int use_tls = 0;
   const char *p = NULL;
@@ -549,33 +549,44 @@ int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
   }
 
   unsigned char rand16[16];
-  if (RAND_bytes(rand16, sizeof(rand16)) != 1) {
-    if (ws->ssl) SSL_free(ws->ssl);
-    if (ws->ctx) SSL_CTX_free(ws->ctx);
-    close(fd);
-    free(ws);
-    return 0;
-  }
+  if (RAND_bytes(rand16, sizeof(rand16)) != 1) goto ws_fail;
   unsigned char key_b64[32];
   int klen = EVP_EncodeBlock(key_b64, rand16, 16);
   key_b64[klen] = '\0';
 
-  char req[2048];
+  char extra_hdrs[1024];
+  size_t eoff = 0;
+  extra_hdrs[0] = '\0';
+  if (headers_nl && headers_nl[0]) {
+    const char *hp = headers_nl;
+    while (*hp) {
+      const char *nl = strchr(hp, '\n');
+      size_t hl_len = nl ? (size_t)(nl - hp) : strlen(hp);
+      while (hl_len > 0 && hp[hl_len - 1] == '\r') hl_len--;
+      if (hl_len > 0) {
+        if (memchr(hp, '\r', hl_len) || !memchr(hp, ':', hl_len) || eoff + hl_len + 3 >= sizeof(extra_hdrs)) goto ws_fail;
+        memcpy(extra_hdrs + eoff, hp, hl_len);
+        eoff += hl_len;
+        extra_hdrs[eoff++] = '\r';
+        extra_hdrs[eoff++] = '\n';
+        extra_hdrs[eoff] = '\0';
+      }
+      if (!nl) break;
+      hp = nl + 1;
+    }
+  }
+
+  char req[3072];
   int rlen = snprintf(
     req,
     sizeof(req),
-    "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n",
+    "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n%s\r\n",
     path,
     auth,
-    (const char *)key_b64
+    (const char *)key_b64,
+    extra_hdrs
   );
-  if (rlen <= 0 || rlen >= (int)sizeof(req) || hc_ws_raw_write(ws, (const unsigned char *)req, (size_t)rlen) != 0) {
-    if (ws->ssl) SSL_free(ws->ssl);
-    if (ws->ctx) SSL_CTX_free(ws->ctx);
-    close(fd);
-    free(ws);
-    return 0;
-  }
+  if (rlen <= 0 || rlen >= (int)sizeof(req) || hc_ws_raw_write(ws, (const unsigned char *)req, (size_t)rlen) != 0) goto ws_fail;
 
   // Read HTTP 101 response headers and preserve any leftover bytes in ws->rbuf.
   unsigned char hbuf[8192];
@@ -591,13 +602,7 @@ int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
     if (end_hdr) break;
   }
   size_t hdr_bytes = end_hdr ? (size_t)(end_hdr - (char *)hbuf) + 4 : 0;
-  if (!end_hdr || !hc_ws_verify_handshake((const char *)hbuf, hdr_bytes, (const char *)key_b64)) {
-    if (ws->ssl) SSL_free(ws->ssl);
-    if (ws->ctx) SSL_CTX_free(ws->ctx);
-    close(fd);
-    free(ws);
-    return 0;
-  }
+  if (!end_hdr || !hc_ws_verify_handshake((const char *)hbuf, hdr_bytes, (const char *)key_b64)) goto ws_fail;
   size_t extra = hlen - hdr_bytes;
   if (extra > 0) {
     ws->rbuf = (unsigned char *)malloc(extra > 16384 ? extra : 16384);
@@ -609,6 +614,16 @@ int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
     }
   }
   return (int64_t)(uintptr_t)ws;
+ws_fail:
+  if (ws->ssl) SSL_free(ws->ssl);
+  if (ws->ctx) SSL_CTX_free(ws->ctx);
+  close(fd);
+  free(ws);
+  return 0;
+}
+
+int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
+  return hc_ws_connect_headers(url, NULL, timeout_ms);
 }
 
 int32_t hc_ws_write_frame(int64_t handle, int32_t opcode, const char *data, int32_t len) {

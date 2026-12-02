@@ -721,5 +721,13 @@ pub fn main(w : World) -> Int {
     Ok(_) => io_println(w, "PASS: http_hijack_terminal_e2e")
     Err(e) => return fail(w, e)
   }
+  match test_live_comma_worker_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: live_comma_worker_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_live_group_worker_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: live_group_worker_e2e")
+    Err(e) => return fail(w, e)
+  }
   0
 }

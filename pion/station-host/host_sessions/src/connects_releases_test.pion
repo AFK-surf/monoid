@@ -217,3 +217,38 @@ test "R3 P1-4: connects in different workspaces isolate threads and history for 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data_dir)
 }
+
+test "encode_uri_component encodes quotes for /v1/models?v= and Comma/Group inbound isolate by workspace" {
+  debug_assert(encode_uri_component("\"m-2\"") == "%22m-2%22", "etag quoted percent encoding")
+  let data_dir = "/tmp/sf-comma-group-iso-" + host_shim::wall_ms().to_string()
+  let _ = station_sys::mkdir_p(data_dir)
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "install station_store schema")
+  let ev_comma = host_connects::ConnectInboundEvent::{
+    kind: "comma", connect_id: "cm-w1", workspace: "ws_1", surface: "comma:cm-w1",
+    channel: "task-9", thread_ts: "task-9", message_ts: "1.000000", author: "lin@example.com",
+    text: "COMMA-MSG-W1", is_mention: true, bind_runtime: "claude", bind_profile: "cc",
+  }
+  let ev_group = host_connects::ConnectInboundEvent::{
+    kind: "group", connect_id: "grp-w2", workspace: "ws_2", surface: "group:grp-w2",
+    channel: "sp-1", thread_ts: "general", message_ts: "evhash1", author: "alice",
+    text: "GROUP-MSG-W2", is_mention: true, bind_runtime: "claude", bind_profile: "cc",
+  }
+  debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_1"), 1700002000000L, ev_comma) == Ok(true), "comma inbound stored")
+  debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_1"), 1700002000100L, ev_group) == Ok(true), "group inbound stored")
+  let c_tid = match db.first("SELECT thread FROM thread_sessions WHERE connect='cm-w1' LIMIT 1", []) {
+    Ok(Some(r)) => match r.get("thread") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+    _ => 0L
+  }
+  let g_tid = match db.first("SELECT thread FROM thread_sessions WHERE connect='grp-w2' LIMIT 1", []) {
+    Ok(Some(r)) => match r.get("thread") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+    _ => 0L
+  }
+  debug_assert(c_tid > 0L && g_tid > 0L && c_tid != g_tid, "comma and group got distinct threads")
+  let v1 = host_mesh::Viewer::{ sub: "u1", email: "a@a.test", name: "A", role: "owner", workspace: "ws_1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let v2 = host_mesh::Viewer::{ sub: "u2", email: "b@b.test", name: "B", role: "owner", workspace: "ws_2", device: "d2", home: false, lock_base: None, lock_proof: None }
+  debug_assert(thread_in_workspace(db, v1, c_tid.to_string()) && !thread_in_workspace(db, v1, g_tid.to_string()), "ws_1 sees only comma thread")
+  debug_assert(thread_in_workspace(db, v2, g_tid.to_string()) && !thread_in_workspace(db, v2, c_tid.to_string()), "ws_2 sees only group thread")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data_dir)
+}

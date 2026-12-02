@@ -1,0 +1,102 @@
+import "host_devices"
+import "host_runtime"
+import "rig_proto"
+
+fn test_phone_and_rig_mesh_duplex_e2e(w : World) -> Unit {
+  let db = temp_db_path(w, "mesh_duplex")
+  let tok = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let echo_port = start_echo_server(w, s, tok)
+    let cfg = host_devices::DevicesConfig::{ db_path: db, home_workspace: "ws-dpx", self_pid: host_devices::os_self_pid() }
+    let svc = match host_devices::DevicesService::start(w, s, cfg, tok) {
+      Ok(v) => v
+      Err(e) => { debug_assert(false, "start devices: " + e); return }
+    }
+    let member = host_devices::MeshViewer::{ sub: "u-lin", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws-dpx", read_only: false }
+    let ro = host_devices::MeshViewer::{ sub: "u-ro", email: "ro@example.com", name: "RO", role: "viewer", workspace: "ws-dpx", read_only: true }
+
+    // 1. Phone duplex (`stillfail/phone/1`): read-only viewer MUST be rejected with 403!
+    let (c_ro, s_ro) = loopback_pair(w)
+    let ro_res = host_devices::serve_phone_mesh_duplex(w, s_ro, ro, svc.clone(), tok, initial_line="{\"adb\":{\"op\":\"tunnel\",\"host\":\"127.0.0.1\",\"port\":" + echo_port.to_string() + "}}")
+    tcp_close(w, s_ro)
+    debug_assert(ro_res.is_err(), "read-only viewer rejected for phone duplex")
+    let ro_reply = tcp_read(w, c_ro, 512)
+    debug_assert(ro_reply.contains("\"status\":403"), "phone duplex returns 403 for read-only viewer")
+    tcp_close(w, c_ro)
+
+    // 2. Phone duplex (`stillfail/phone/1`): non-loopback target MUST be rejected with 400!
+    let (c_bad, s_bad) = loopback_pair(w)
+    let bad_res = host_devices::serve_phone_mesh_duplex(w, s_bad, member, svc.clone(), tok, initial_line="{\"adb\":{\"op\":\"tunnel\",\"host\":\"192.0.2.10\",\"port\":5555}}")
+    tcp_close(w, s_bad)
+    debug_assert(bad_res.is_err(), "non-loopback phone tunnel target refused")
+    let bad_reply = tcp_read(w, c_bad, 512)
+    debug_assert(bad_reply.contains("\"status\":400"), "non-loopback returns 400")
+    tcp_close(w, c_bad)
+
+    // 3. Phone duplex (`stillfail/phone/1`): valid loopback tunnel echoes bidirectionally via io_copy_duplex!
+    let (c_ph, s_ph) = loopback_pair(w)
+    let ph_tok = host_runtime::CancelToken::new()
+    let ph_svc = svc.clone()
+    let ph_done : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let head = "{\"adb\":{\"op\":\"tunnel\",\"workspace\":\"ws-dpx\",\"host\":\"127.0.0.1\",\"port\":" + echo_port.to_string() + "}}"
+      let _ = host_devices::serve_phone_mesh_duplex(w, s_ph, member, move ph_svc, ph_tok, initial_line=head)
+      tcp_close(w, s_ph)
+      let _ = ph_done.send(true)
+    })
+    let ph_head = tcp_read(w, c_ph, 512)
+    debug_assert(ph_head.contains("\"status\":200") && ph_head.contains("stillfail/phone/1"), "phone duplex 200 head")
+    let _ = tcp_write(w, c_ph, "PING-PHONE-DUPLEX")
+    let ph_echo = tcp_read(w, c_ph, 64)
+    debug_assert(ph_echo == "PING-PHONE-DUPLEX", "phone duplex echoed payload over io_copy_duplex")
+    host_runtime::cancel(ph_tok)
+    tcp_close(w, c_ph)
+    debug_assert(ph_done.recv_timeout(2000L) == Ok(Some(true)), "phone duplex exited cleanly on cancel")
+
+    // 4. Rig duplex (`stillfail/rig/1`): register Whole-mode rig + echo device, verify echo AND cross-workspace/ro rejection!
+    let person64 = "abababababababababababababababababababababababababababababababab"
+    debug_assert(svc.register_rig("rig-dpx", "ws-dpx", "u-lin", person64, rig_proto::StationMode::Tasks, false).is_ok(), "register rig")
+    debug_assert(svc.attach_rig_device("rig-dpx", rig_proto::RigDeviceSpec::{
+      id: "dev-echo",
+      name: "Echo Rig Dev",
+      kind: "tcp",
+      target: "127.0.0.1:" + echo_port.to_string(),
+      open: true,
+      settings: 0L,
+    }).is_ok(), "attach rig device")
+
+    // 4a. Cross-workspace rig duplex MUST be refused with 403!
+    let (c_rx, s_rx) = loopback_pair(w)
+    let rx_res = host_devices::serve_rig_mesh_duplex(w, s_rx, member, svc.clone(), tok, initial_line="{\"rig\":{\"rig_id\":\"rig-dpx\",\"device_id\":\"dev-echo\",\"workspace\":\"ws-other\"}}")
+    tcp_close(w, s_rx)
+    debug_assert(rx_res.is_err(), "cross-workspace rig duplex refused")
+    let rx_reply = tcp_read(w, c_rx, 512)
+    debug_assert(rx_reply.contains("\"status\":403"), "cross-workspace rig duplex returns 403")
+    tcp_close(w, c_rx)
+
+    // 4b. Valid rig duplex echoes bidirectionally via io_copy_duplex!
+    let (c_rg, s_rg) = loopback_pair(w)
+    let rg_tok = host_runtime::CancelToken::new()
+    let rg_svc = svc.clone()
+    let rg_done : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let head = "{\"rig\":{\"rig_id\":\"rig-dpx\",\"device_id\":\"dev-echo\",\"workspace\":\"ws-dpx\",\"station\":\"st1\",\"session\":\"s1\"}}"
+      let _ = host_devices::serve_rig_mesh_duplex(w, s_rg, member, move rg_svc, rg_tok, initial_line=head)
+      tcp_close(w, s_rg)
+      let _ = rg_done.send(true)
+    })
+    let rg_head = tcp_read(w, c_rg, 512)
+    debug_assert(rg_head.contains("\"status\":200") && rg_head.contains("stillfail/rig/1"), "rig duplex 200 head")
+    let _ = tcp_write(w, c_rg, "PING-RIG-DUPLEX")
+    let rg_echo = tcp_read(w, c_rg, 64)
+    debug_assert(rg_echo == "PING-RIG-DUPLEX", "rig duplex echoed payload over io_copy_duplex")
+    host_runtime::cancel(rg_tok)
+    tcp_close(w, c_rg)
+    debug_assert(rg_done.recv_timeout(2000L) == Ok(Some(true)), "rig duplex exited cleanly on cancel")
+
+    host_runtime::cancel(tok)
+    svc.stop()
+  })
+  cleanup_db(w, db)
+  io_println(w, "PASS 6: stillfail/phone/1 and stillfail/rig/1 mesh duplex E2E + unauthorized rejection")
+}

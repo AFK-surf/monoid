@@ -1,0 +1,220 @@
+import "base_codec"
+import "host_runtime"
+
+// Mesh duplex handlers for `stillfail/phone/1` (`head.adb`) and `stillfail/rig/1` (`head.rig`).
+// Enforces viewer/workspace/role authorization, uses `host_runtime::io_copy_duplex` + `CancelToken`,
+// and guarantees zero fd leaks on all exit paths.
+
+pub let PHONE_ALPN : String = "stillfail/phone/1"
+pub let RIG_ALPN : String = "stillfail/rig/1"
+
+pub struct MeshViewer {
+  pub sub : String
+  pub email : String
+  pub name : String
+  pub role : String
+  pub workspace : String
+  pub read_only : Bool
+}
+
+fn duplex_err_line(status : Int, msg : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("status", base_codec::json_int(status)),
+    ("error", base_codec::json_str(msg)),
+  ])) + "\n"
+}
+
+fn j_str_opt(j : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(j, key) {
+    Some(Str(s)) => s.trim()
+    _ => ""
+  }
+}
+
+fn j_int_opt(j : base_codec::Json, key : String) -> Int {
+  match base_codec::json_get(j, key) {
+    Some(Num(d, _)) => d.to_int()
+    _ => 0
+  }
+}
+
+fn is_loopback_addr(host : String) -> Bool {
+  host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+}
+
+// Serves a `stillfail/phone/1` duplex stream on `client_fd`.
+// Supports `op: "tunnel"` (loopback ADB `io_copy_duplex`) and `op: "share"` (delegates to `DevicesService::share_phone`).
+pub fn serve_phone_mesh_duplex(
+  w : World,
+  client_fd : Int,
+  viewer : MeshViewer,
+  svc : DevicesService,
+  token : host_runtime::CancelToken,
+  initial_line : String = "",
+) -> Result[Unit, String] {
+  if viewer.read_only || viewer.workspace == "" || viewer.email == "" {
+    let _ = write_all_nosig(w, client_fd, duplex_err_line(403, "member identity with write access required for phone duplex"), token, 5000)
+    return Err("unauthorized phone duplex viewer")
+  }
+  let line = if initial_line.trim() != "" {
+    initial_line.trim()
+  } else {
+    match read_ndjson_line(w, client_fd, token, 16384, 15000) {
+      Ok((l, _)) => l.trim()
+      Err(e) => {
+        let _ = write_all_nosig(w, client_fd, duplex_err_line(400, e), token, 5000)
+        return Err(e)
+      }
+    }
+  }
+  let parsed = match base_codec::json_parse(line) {
+    Ok(j) => j
+    Err(e) => {
+      let _ = write_all_nosig(w, client_fd, duplex_err_line(400, "invalid phone head JSON"), token, 5000)
+      return Err("invalid phone head JSON: " + e)
+    }
+  }
+  let adb_obj = match base_codec::json_get(parsed, "adb") {
+    Some(Obj(fs)) => base_codec::json_obj(fs)
+    _ => parsed
+  }
+  let ask_ws = j_str_opt(adb_obj, "workspace")
+  if ask_ws != "" && ask_ws != viewer.workspace {
+    let _ = write_all_nosig(w, client_fd, duplex_err_line(403, "cross-workspace phone duplex refused"), token, 5000)
+    return Err("cross-workspace phone duplex refused")
+  }
+  let op = j_str_opt(adb_obj, "op")
+  if op == "tunnel" {
+    let host = j_str_opt(adb_obj, "host")
+    let port = j_int_opt(adb_obj, "port")
+    if !is_loopback_addr(host) || port <= 0 || port > 65535 {
+      let _ = write_all_nosig(w, client_fd, duplex_err_line(400, "phone tunnel requires loopback host and valid port"), token, 5000)
+      return Err("invalid phone tunnel target")
+    }
+    let target_fd = tcp_connect(w, host, port)
+    if target_fd < 0 {
+      let _ = write_all_nosig(w, client_fd, duplex_err_line(502, "failed to reach phone loopback target"), token, 5000)
+      return Err("phone tunnel dial failed")
+    }
+    let ok_head = base_codec::json_stringify(base_codec::json_obj([
+      ("status", base_codec::json_int(200)),
+      ("ok", base_codec::json_bool(true)),
+      ("alpn", base_codec::json_str(PHONE_ALPN)),
+    ])) + "\n"
+    match write_all_nosig(w, client_fd, ok_head, token, 5000) {
+      Err(e) => {
+        tcp_close(w, target_fd)
+        return Err(e)
+      }
+      Ok(_) => ()
+    }
+    let _ = tcp_set_nonblock(w, client_fd, true)
+    let _ = tcp_set_nonblock(w, target_fd, true)
+    let res = host_runtime::io_copy_duplex(w, token, host_runtime::Stream::new(client_fd), host_runtime::Stream::new(target_fd), 30000)
+    tcp_close(w, target_fd)
+    return match res { Ok(_) => Ok(()); Err(e) => Err(e) }
+  }
+  if op == "share" {
+    let host = j_str_opt(adb_obj, "host")
+    let port = j_int_opt(adb_obj, "port")
+    let eff_host = if host != "" { host } else { "127.0.0.1" }
+    if !is_loopback_addr(eff_host) || port <= 0 || port > 65535 {
+      let _ = write_all_nosig(w, client_fd, duplex_err_line(400, "phone share requires loopback transport endpoint"), token, 5000)
+      return Err("invalid phone share transport")
+    }
+    let phone_key = viewer.workspace + ":" + viewer.email + ":" + port.to_string()
+    match svc.share_phone(client_fd, phone_key, viewer.email, viewer.name, viewer.workspace, eff_host, port) {
+      Ok(_) => return Ok(())
+      Err(e) => {
+        let _ = write_all_nosig(w, client_fd, duplex_err_line(409, e), token, 5000)
+        return Err(e)
+      }
+    }
+  }
+  let _ = write_all_nosig(w, client_fd, duplex_err_line(400, "unsupported phone duplex op: " + op), token, 5000)
+  Err("unsupported phone duplex op: " + op)
+}
+
+// Serves a `stillfail/rig/1` duplex stream on `client_fd`.
+// Enforces viewer/workspace authorization and delegates to `DevicesService::open_rig_tunnel`
+// (which validates Ed25519 grants/held/mode and runs `host_runtime::io_copy_duplex` + `CancelToken`).
+pub fn serve_rig_mesh_duplex(
+  w : World,
+  client_fd : Int,
+  viewer : MeshViewer,
+  svc : DevicesService,
+  token : host_runtime::CancelToken,
+  initial_line : String = "",
+) -> Result[Unit, String] {
+  if viewer.read_only || viewer.workspace == "" || viewer.sub == "" {
+    let _ = write_all_nosig(w, client_fd, duplex_err_line(403, "write-capable workspace member required for rig duplex"), token, 5000)
+    return Err("unauthorized rig duplex viewer")
+  }
+  let line = if initial_line.trim() != "" {
+    initial_line.trim()
+  } else {
+    match read_ndjson_line(w, client_fd, token, 16384, 15000) {
+      Ok((l, _)) => l.trim()
+      Err(e) => {
+        let _ = write_all_nosig(w, client_fd, duplex_err_line(400, e), token, 5000)
+        return Err(e)
+      }
+    }
+  }
+  let parsed = match base_codec::json_parse(line) {
+    Ok(j) => j
+    Err(e) => {
+      let _ = write_all_nosig(w, client_fd, duplex_err_line(400, "invalid rig head JSON"), token, 5000)
+      return Err("invalid rig head JSON: " + e)
+    }
+  }
+  let rig_obj = match base_codec::json_get(parsed, "rig") {
+    Some(Obj(fs)) => base_codec::json_obj(fs)
+    _ => parsed
+  }
+  let ask_ws = j_str_opt(rig_obj, "workspace")
+  if ask_ws != "" && ask_ws != viewer.workspace {
+    let _ = write_all_nosig(w, client_fd, duplex_err_line(403, "cross-workspace rig duplex refused"), token, 5000)
+    return Err("cross-workspace rig duplex refused")
+  }
+  let rig_id = j_str_opt(rig_obj, "rig_id")
+  let device_id = j_str_opt(rig_obj, "device_id")
+  let station = j_str_opt(rig_obj, "station")
+  let session = j_str_opt(rig_obj, "session")
+  if rig_id == "" || device_id == "" {
+    let _ = write_all_nosig(w, client_fd, duplex_err_line(400, "rig_id and device_id are required"), token, 5000)
+    return Err("rig_id and device_id are required")
+  }
+  match svc.prepare_rig_tunnel(viewer.workspace, rig_id, station, session, device_id) {
+    Err(e) => {
+      let _ = write_all_nosig(w, client_fd, duplex_err_line(e.status, e.message), token, 5000)
+      Err(e.message)
+    }
+    Ok((target_host, target_port, _)) => {
+      let target_fd = tcp_connect(w, target_host, target_port)
+      if target_fd < 0 {
+        let _ = write_all_nosig(w, client_fd, duplex_err_line(502, "failed to reach rig device target"), token, 5000)
+        return Err("rig tunnel dial failed")
+      }
+      let ok_head = base_codec::json_stringify(base_codec::json_obj([
+        ("status", base_codec::json_int(200)),
+        ("ok", base_codec::json_bool(true)),
+        ("alpn", base_codec::json_str(RIG_ALPN)),
+        ("rig_id", base_codec::json_str(rig_id)),
+        ("device_id", base_codec::json_str(device_id)),
+      ])) + "\n"
+      match write_all_nosig(w, client_fd, ok_head, token, 5000) {
+        Err(e) => {
+          tcp_close(w, target_fd)
+          return Err(e)
+        }
+        Ok(_) => ()
+      }
+      let _ = tcp_set_nonblock(w, client_fd, true)
+      let _ = tcp_set_nonblock(w, target_fd, true)
+      let res = host_runtime::io_copy_duplex(w, token, host_runtime::Stream::new(client_fd), host_runtime::Stream::new(target_fd), 30000)
+      tcp_close(w, target_fd)
+      match res { Ok(_) => Ok(()); Err(e) => Err(e) }
+    }
+  }
+}

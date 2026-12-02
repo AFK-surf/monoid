@@ -27,6 +27,7 @@ extern "C" fn hc_http_multipart_upload(
 ) -> Ptr
 
 extern "C" fn hc_ws_connect(url : Ptr, timeout_ms : Int) -> Int64
+extern "C" fn hc_ws_connect_headers(url : Ptr, headers_nl : Ptr, timeout_ms : Int) -> Int64
 extern "C" fn hc_ws_write_frame(handle : Int64, opcode : Int, data : Ptr, len : Int) -> Int
 extern "C" fn hc_ws_read_frame(handle : Int64, cancel_fd : Int, timeout_ms : Int, out_opcode : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn hc_ws_close(handle : Int64) -> Unit

@@ -16,7 +16,7 @@ fn reply(status : Int, body : String) -> host_http::Reply {
   host_http::Reply::{status:status,body:body}
 }
 
-pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None) -> Result[Unit,String] {
+pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None) -> Result[Unit,String] {
   let engine = match attach(data,admin) {
     Ok(e) => e
     Err(e) => { let _ = ready.send(false); return Err(e) }
@@ -46,6 +46,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let mut last_auto = 0L
   let connect_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
   let overview_dirty : Channel[Bool] = Channel::new(64)
+  let duplex_active = AtomicInt::new(0)
   scope(w,fn(s : Scope) -> Unit {
     waits.start(w,s,runs)
     grants.start(w,s,runs)
@@ -53,7 +54,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) })
     counter.changed("")
     match upkeep { Some(h) => spawn(s,fn() -> Unit { patrol_rooms(w,data,box,rooms,h.limits,stop) }); None => () }
-    spawn(s, fn() -> Unit { run_catalog_and_feed_watcher(w, data, overview_dirty, stop) })
+    let plane_said : Option[Channel[host_mesh::PlaneSaid]] = match plane {
+      Some(p) => {
+        let ch : Channel[host_mesh::PlaneSaid] = Channel::new(32)
+        let _ = p.watch_said(ch)
+        Some(ch)
+      }
+      None => None
+    }
+    spawn(s, fn() -> Unit { run_catalog_and_feed_watcher(w, data, overview_dirty, stop, plane_said=plane_said, on_rig_yield=on_rig_yield) })
     spawn(s, fn() -> Unit {
       while true {
         match connect_inbound.recv() {
@@ -106,6 +115,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             let ask = match remoting.members_in.try_recv() {
               Ok(Some(Asked(a))) => a
               Ok(Some(Gone(token))) => { remoting.events.gone(token); continue }
+              Ok(Some(Duplex(d))) => { dispatch_member_duplex(w, s, d, devices, duplex_active, stop); continue }
               _ => break
             }
             if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) { remoting.events.open(ask); continue }

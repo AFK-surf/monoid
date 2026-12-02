@@ -9,6 +9,11 @@ import "mesh_door"
 // read from ever being applied to the next connection. Bytes cross threads as
 // a `String`, which carries them as they are (any byte, NUL and invalid UTF-8
 // included), never decoded.
+pub enum PlaneSaid {
+  Release
+  Models(Option[String])
+}
+
 pub enum PlaneMessage {
   Completion(Int64,String,String,Option[String])
   List(Option[String],String,Reply)
@@ -19,12 +24,15 @@ pub enum PlaneMessage {
   Rosters(Reply)
   // Told `{changed: true}` each time the control plane's word on this station's workspaces may have changed.
   Watch(Reply)
+  WatchSaid(Channel[PlaneSaid])
   Forward(String,Reply)
   Members(Channel[MemberNote],Int64)
   Told(Int64,Int,String,String)
   // A member's answer told as it goes: its head and first part; then more of it, the last ending it.
   Streamed(Int64,Int,String,String)
   More(Int64,String,Bool)
+  DuplexWrite(Int64,String)
+  DuplexEnd(Int64)
   // The station's own loopback ports (its doors), never reached by other stations' programs.
   Own(String)
   // The station stops: the endpoint closed, its peers told, before the shell that carries it goes; then `true`.
@@ -119,6 +127,12 @@ pub fn PlaneInbox::watch_rosters(self : PlaneInbox, to : Reply) -> Bool {
   self.input.send(move message)
 }
 
+// `to` receives `PlaneSaid::Release` / `PlaneSaid::Models(etag)` immediately when the control plane pushes them.
+pub fn PlaneInbox::watch_said(self : PlaneInbox, to : Channel[PlaneSaid]) -> Bool {
+  let message=PlaneMessage::WatchSaid(to)
+  self.input.send(move message)
+}
+
 // peer_forward for a session (`{session, station, port}` opens, `{session, close}` closes, `{session}` lists,
 // `{session, archived: true}` closes the session's): the tool's text or view goes to `to`.
 pub fn PlaneInbox::forward_to(self : PlaneInbox, request : base_codec::Json, to : Reply) -> Bool {
@@ -160,6 +174,8 @@ struct Plane {
   said : Array[String]
   // Who is told the workspaces' rosters may have changed.
   watchers : Array[Reply]
+  // Who is told `release` / `models` frames pushed by the control plane.
+  said_watchers : Array[Channel[PlaneSaid]]
 }
 
 fn Plane::rosters_changed(self : Plane) -> Unit {
@@ -258,6 +274,15 @@ fn Plane::completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int
       Ok(Closed(code,why)) => { self.disconnect(code,why,now,secs); return }
       Ok(Text(frame)) => {
         let applied=self.client.on_text_frame(frame,secs)
+        match applied.cloud_said {
+          Some(station_cloud::CloudSaid::Release) => {
+            for ch in self.said_watchers { let _ = ch.send(PlaneSaid::Release) }
+          }
+          Some(station_cloud::CloudSaid::Models(etag)) => {
+            for ch in self.said_watchers { let _ = ch.send(PlaneSaid::Models(etag)) }
+          }
+          None => ()
+        }
         // (a revocation, a role or a membership the frame changed: members' doors as they are now)
         if frame!="pong" { self.members_changed(secs); self.rosters_changed() }
         for f in applied.outbound { self.queued.push(base_codec::json_stringify(f)) }
@@ -272,7 +297,7 @@ fn Plane::completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int
 
 pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
-  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),own:[],inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[]}
+  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),own:[],inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],said_watchers:[]}
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)
   p.front_start()
@@ -319,11 +344,14 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
       Ok(Some(Forward(request,to))) => p.forward(request,to,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
       Ok(Some(Roster(ws,to))) => to.tell(Ok(PeerAnswer::of(p.roster(ws,clock_now_ms(w)/1000L),None)))
       Ok(Some(Watch(to))) => p.watchers.push(to)
+      Ok(Some(WatchSaid(ch))) => p.said_watchers.push(ch)
       Ok(Some(Rosters(to))) => to.tell(Ok(PeerAnswer::of(p.rosters(clock_now_ms(w)/1000L),None)))
       Ok(Some(Members(queue,wake))) => p.members.sink = Some((queue,wake))
       Ok(Some(Told(token,status,kind,body))) => p.member_told(token,status,kind,body)
       Ok(Some(Streamed(token,status,kind,first))) => p.stream_open(token,status,kind,first)
       Ok(Some(More(token,text,end))) => p.stream_more(token,text,end)
+      Ok(Some(DuplexWrite(token,data))) => p.duplex_write(token,data)
+      Ok(Some(DuplexEnd(token))) => p.duplex_end(token)
       Ok(Some(Own(ports))) => { let all : Array[Int]=[]; for t in ports.split(",") { match base_codec::parse_int64_str(t) { Some(n) => all.push(n.to_int()); None => () } }; p.own=all }
     }
   }
