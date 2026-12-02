@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [12bd135dd](https://github.com/AFK-surf/monoid/commit/12bd135dde1eaf9d968c63342fee6f112a5d5c59) feat(mbui/mac): integrate Pion stillfail-updater w | 0 | 0 | 0 | 31.88 |  | 35.95 | 72.67 | 124.6 | 128.11 |
 | [3b2bc68ec](https://github.com/AFK-surf/monoid/commit/3b2bc68ec96061fa5aa9ed32a0ef7b49758a2825) feat(station): add CMFT v2 /v1/connect parity to d | 0 | 0 | 0 | 31.88 |  | 35.81 | 72.65 | 123.98 | 129.53 |
 | [68840ad55](https://github.com/AFK-surf/monoid/commit/68840ad558702d287fa5f6d733de4d1b4439a883) refactor(pion-core): extract stateless packages/pr | 0 | 0 | 0 | 31.88 |  | 35.81 | 72.65 | 123.98 | 129.53 |
 | [c371c806c](https://github.com/AFK-surf/monoid/commit/c371c806c093de0d7c041ad06e9e02f71d8b6244) feat(app): align sub-chat counts and bar pill mark | 0 | 0 | 0 | 31.88 |  | 35.81 | 72.65 | 123.98 | 129.53 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [187446717](https://github.com/AFK-surf/monoid/commit/18744671726d8f17cee5a31114c711d8541903ee) docs(releases): 0.1.12453 stable notes (#9898) | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [658150882](https://github.com/AFK-surf/monoid/commit/6581508820bc00cddcd4d56dafb96fb997d67392) fix(pion/station-host): register all MoveHandle mo | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [0b8825814](https://github.com/AFK-surf/monoid/commit/0b8825814f2b0817bb0eb467622d716dd38d8bb2) feat(pion/client-core): port adb grants, the refre | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
-| [afd99cc9d](https://github.com/AFK-surf/monoid/commit/afd99cc9dedc693e8917c1d979d20610d57f882b) fix(station): list Copilot models via Copilot SDK  | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [12bd135dd](https://github.com/AFK-surf/monoid/commit/12bd135dde1eaf9d968c63342fee6f112a5d5c59) feat(mbui/mac): integrate Pion stillfail-updater w | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.18 |
 | [3b2bc68ec](https://github.com/AFK-surf/monoid/commit/3b2bc68ec96061fa5aa9ed32a0ef7b49758a2825) feat(station): add CMFT v2 /v1/connect parity to d | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.03 |
 | [68840ad55](https://github.com/AFK-surf/monoid/commit/68840ad558702d287fa5f6d733de4d1b4439a883) refactor(pion-core): extract stateless packages/pr | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.03 |
 | [c371c806c](https://github.com/AFK-surf/monoid/commit/c371c806c093de0d7c041ad06e9e02f71d8b6244) feat(app): align sub-chat counts and bar pill mark | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 58.89 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [187446717](https://github.com/AFK-surf/monoid/commit/18744671726d8f17cee5a31114c711d8541903ee) docs(releases): 0.1.12453 stable notes (#9898) | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.13 |
 | [658150882](https://github.com/AFK-surf/monoid/commit/6581508820bc00cddcd4d56dafb96fb997d67392) fix(pion/station-host): register all MoveHandle mo | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.93 |
 | [0b8825814](https://github.com/AFK-surf/monoid/commit/0b8825814f2b0817bb0eb467622d716dd38d8bb2) feat(pion/client-core): port adb grants, the refre | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.1 |
-| [afd99cc9d](https://github.com/AFK-surf/monoid/commit/afd99cc9dedc693e8917c1d979d20610d57f882b) fix(station): list Copilot models via Copilot SDK  | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.28 |
