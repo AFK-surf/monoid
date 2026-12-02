@@ -1005,33 +1005,7 @@ pub fn project_chat(
     if ck.length() > 0 && confirmed_cks.get(ck).is_some() {
       continue
     }
-    let ob_id = match j_opt_str(item, "id") {
-      Some(s) => s
-      None => ck
-    }
-    let ob_at = match j_opt_int64(item, "createdAt") { Some(v) => v; None => now_ms }
-    let ob_fields : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(ob_id)),
-      ("text", base_codec::json_str(j_str(item, "text"))),
-      ("attachments", base_codec::json_arr(sanitize_attachments(item))),
-      ("quotes", base_codec::json_arr(j_arr(item, "quotes"))),
-      ("createdAt", base_codec::json_int64(ob_at)),
-      ("state", base_codec::json_str(match j_opt_str(item, "state") { Some(s) => s; None => "sending" })),
-      (
-        "time",
-        base_codec::json_obj([
-          (
-            "createdAt",
-            base_codec::json_obj([
-              ("ago", base_codec::json_str(format_relative_time(ob_at, now_ms, utc_offset_min, lang))),
-              ("full", base_codec::json_str(format_absolute_time(ob_at, utc_offset_min))),
-            ]),
-          ),
-        ]),
-      ),
-    ]
-    push_opt_str(ob_fields, "error", j_opt_str(item, "error"))
-    outbox_out.push(base_codec::json_obj(ob_fields))
+    outbox_out.push(outgoing_shown(item, ck, now_ms, utc_offset_min, lang))
   }
 
   let chat_doc = match chat_meta {
@@ -1405,4 +1379,36 @@ pub fn project_chat_outline(
     ("of", base_codec::json_int(held)),
     ("whole", base_codec::json_bool(true)),
   ]))
+}
+
+/// A message not gone yet as a chat's page draws it (`Outgoing`): its id (`ck` where it has none), words, files without
+/// their bytes, quotes, state and times in words.
+pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_offset_min : Int, lang : String) -> base_codec::Json {
+  let ob_id = match j_opt_str(item, "id") {
+    Some(s) => s
+    None => ck
+  }
+  let ob_at = match j_opt_int64(item, "createdAt") { Some(v) => v; None => now_ms }
+  let ob_fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(ob_id)),
+    ("text", base_codec::json_str(j_str(item, "text"))),
+    ("attachments", base_codec::json_arr(sanitize_attachments(item))),
+    ("quotes", base_codec::json_arr(j_arr(item, "quotes"))),
+    ("createdAt", base_codec::json_int64(ob_at)),
+    ("state", base_codec::json_str(match j_opt_str(item, "state") { Some(s) => s; None => "sending" })),
+    (
+      "time",
+      base_codec::json_obj([
+        (
+          "createdAt",
+          base_codec::json_obj([
+            ("ago", base_codec::json_str(format_relative_time(ob_at, now_ms, utc_offset_min, lang))),
+            ("full", base_codec::json_str(format_absolute_time(ob_at, utc_offset_min))),
+          ]),
+        ),
+      ]),
+    ),
+  ]
+  push_opt_str(ob_fields, "error", j_opt_str(item, "error"))
+  base_codec::json_obj(ob_fields)
 }

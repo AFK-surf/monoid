@@ -1,0 +1,63 @@
+// `drain_and_emit` refreshing the `chat` topic of a chat asked for here (`new:…`) as it is shown, as a message is
+// queued to it, as its asking fails (`session.new` rolled back) and as its station makes it.
+
+import "base_codec"
+import "sync"
+
+fn dc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+test "runtime: drain refreshes a new: chat's page as it is asked for, a message is queued, its asking fails and it is made" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  dc_must(sess.live_sync_enabled, "live sync started")
+  let station = IT_WS1 + "/" + IT_ST1
+  let key = "new:it-drain"
+  // shown before it is asked for: no such chat yet
+  send(h, sess, "{\"id\":30,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"session\":\"" + key + "\"}}")
+  dc_must(emitted("\"id\":30,\"error\"") == 1, "no such chat yet: " + emitted_text())
+  // asked for: its page shown as pending
+  match sess.core.local_outbox.ask_new_chat(h.rt, key, base_codec::json_obj([("runtime", base_codec::json_str("codex"))]), 1L, station) {
+    Ok(_) => ()
+    Err(e) => panic("asked: " + e)
+  }
+  let _ = drain_and_emit(sess)
+  // the same key on another station of the workspace: no such chat there
+  send(h, sess, "{\"id\":31,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + IT_WS1 + "/" + IT_ST2 + "\",\"session\":\"" + key + "\"}}")
+  dc_must(emitted("\"id\":31,\"error\"") == 1 && emitted("\"id\":31,\"value\"") == 0, "another station's: " + emitted_text())
+  dc_must(emitted("\"id\":30,\"value\"") >= 1 && emitted("\"pending\":true") >= 1, "shown as asked for: " + emitted_text())
+  // a message queued to it: its page's outbox
+  match sess.core.local_outbox.pending_queue(key, base_codec::json_obj([("idem", base_codec::json_str("m-1")), ("text", base_codec::json_str("hello-queued"))]), 2L) {
+    Some(_) => ()
+    None => panic("queued")
+  }
+  dc_must(emitted("hello-queued") == 0, "not before the drain")
+  let _ = drain_and_emit(sess)
+  dc_must(emitted("hello-queued") >= 1, "the queued message shown: " + emitted_text())
+  // its asking refused: said on its page
+  match sess.core.local_outbox.pending_of(key) {
+    Some(op) => op.failed = Some("refused-on-page")
+    None => panic("kept")
+  }
+  sess.core.outbox.tell(sync::CoreEvent::OverlayRolledBack(station, key, "session.new", "pending_failed", "refused-here"))
+  let _ = drain_and_emit(sess)
+  dc_must(emitted("\"failed\":\"refused-on-page\"") >= 1, "the refusal shown on its page: " + emitted_text())
+  // made: its station's chat under the key it gave
+  match sess.core.local_outbox.pending_of(key) {
+    Some(op) => {
+      op.failed = None
+      op.made = Some(("s-made-here", 7))
+      op.queue = []
+    }
+    None => panic("kept")
+  }
+  sess.core.outbox.tell(sync::CoreEvent::OverlayApplied(station, key, "pending_made"))
+  let _ = drain_and_emit(sess)
+  dc_must(emitted("\"key\":\"s-made-here\"") >= 1, "made: " + emitted_text())
+}

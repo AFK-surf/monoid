@@ -270,7 +270,8 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone files-tree": (844, 689, 81),
   // (raised once, 2026-11-25: each station's CPU, memory, disk and network shown as icons in fixed places, every row)
   "phone place-stations": (475, 338, 45),
-  "phone place-profiles": (663, 472, 86),
+  // (lowered 2026-12-02: workspace profile rows show their station line, fitting one fewer row in the 360×740 viewport)
+  "phone place-profiles": (633, 437, 75),
   "phone place-remote": (355, 291, 29),
   "phone place-remote-tabs": (355, 291, 29),
   "phone chat-remote": (1029, 663, 80),

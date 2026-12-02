@@ -1764,14 +1764,18 @@ fn profile_station_rows_node(
   let movable = fn() {
     has_sharing() && !user() && !flag(p(), "machine") && ((shared() && subscription()) || targets().iter().any(fn(x) { flag(Some(x), "online") }))
   }
-  g.show(at_once=true, movable, fn(x) {
-    x.pick(at_once=true, fn() { !moving() && targets().length() > 0 }, fn(r, goes) {
+  let station_name_c = @signals.computed(fn(_) { text(s(), "name") })
+  let has_station_row_c = @signals.computed(fn(_) { !user() && !flag(p(), "machine") && station_name_c.get() != "" })
+  let movable_c = @signals.computed(fn(_) { movable() })
+  let can_move_c = @signals.computed(fn(_) { movable_c.get() && !moving() && targets().length() > 0 })
+  g.show(at_once=true, fn() { has_station_row_c.get() }, fn(x) {
+    x.pick(at_once=true, fn() { can_move_c.get() }, fn(r, goes) {
       @sf.link_row_node(
         r,
         fn() { @sf.t("web-pages.profiles.share.where") },
         fn() { move_dialog(core, @signals.untracked(s), @signals.untracked(p), @signals.untracked(targets)) },
         note=fn() { if goes { @sf.t("web-pages.profiles.share.whereNote") } else { "" } },
-        value=fn() { text(s(), "name") },
+        value=fn() { station_name_c.get() },
         value_cut=true,
         goes~,
         tail=fn(t) { doing_mark_node(t, moving, fn() { failed_of(core, ["profile.move"], on) }) },

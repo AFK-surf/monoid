@@ -168,6 +168,17 @@ priv struct PlaceLine {
 }
 
 ///|
+/// Station identity shown on a workspace profile row in `profiles_side_node`.
+#derive(Eq)
+priv struct ProfileStationInfo {
+  address : String
+  name : String
+  emoji : String
+  icon : String
+  online : Bool
+}
+
+///|
 /// The profiles' sidebar (ProfilesNav) in node `s` as wide as the sidebar, where `at` says the block has it:
 /// three-tier layout — 1. Collection (概览 + 批量管理), 2. 新建动作 (＋ 添加 Profile), 3. Individual accounts grouped by
 /// kind and machine logins offered.
@@ -175,6 +186,27 @@ fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
   place_side_node(s, src, tips, at, "profiles", band_add=false, fn(q, core, w, here, list_at, action) {
     let topic_state = fn() { src.topic("profiles", { "scope": Json::string(w.id) }).get() }
     let topic = fn() { topic_state().value }
+    let stations_map = @signals.computed(
+      fn(_) {
+        let out : Map[String, ProfileStationInfo] = Map([])
+        for st in stations_listed(src, w) {
+          let addr = text(Some(st), "station")
+          let name = text(Some(st), "name")
+          if addr != "" && name != "" {
+            out[addr] = {
+              address: addr,
+              name,
+              emoji: text(Some(st), "emoji"),
+              icon: text(Some(st), "icon"),
+              online: flag(Some(st), "online"),
+            }
+          }
+        }
+        out
+      },
+      same=fn(a, b) { a == b },
+    )
+    let station_of = fn(addr : String) -> ProfileStationInfo? { stations_map.get().get(addr) }
     let sorting_keys : @signals.Signal[Bool] = @signals.signal(false)
     let key_order : @signals.Signal[Array[String]?] = @signals.signal(None)
     let raw_list = fn() { items(topic(), "items") }
@@ -444,6 +476,7 @@ fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
           more,
           lit,
           group_of,
+          station_of,
           quota_room_w,
           is_key_shape=made_as == 8,
           sorting_keys=fn() { sorting_keys.get() },
@@ -620,6 +653,7 @@ fn profile_side_row_node(
   more : () -> Bool,
   lit : (String) -> Bool,
   group_of : (String) -> @sfbase.QuotaCompactGroup,
+  station_of : (String) -> ProfileStationInfo?,
   room_w : () -> Double,
   is_key_shape? : Bool = false,
   sorting_keys~ : () -> Bool,
@@ -703,9 +737,34 @@ fn profile_side_row_node(
       @sfbase.show_chosen()
     })
   }
+  let st_info_c = @signals.computed(fn(_) { station_of(text(e(), "station")) }, same=fn(a, b) { a == b })
+  let st_name = fn() {
+    match st_info_c.get() {
+      Some(st) => st.name
+      None => ""
+    }
+  }
   let row_lines = fn(ls : @view.View) {
-    ls.show(at_once=true, fn() { trouble() != "" }, fn(k) {
-      @sf.list_row_line_node(k, fn(r) { @sf.nav_meta_node(r, trouble, look=fn() { trouble_ink(tone()) }) })
+    ls.show(at_once=true, fn() { st_name() != "" || trouble() != "" }, fn(k) {
+      @sf.list_row_line_node(k, fn(r) {
+        r.show(at_once=true, fn() { st_name() != "" }, fn(st) {
+          @sf.style_node(st, fn() { profile_side_station })
+          st.max_width(Is(Some(profile_side_station_max_w))).shrink(Is(0.0)) |> ignore
+          @sfbase.station_mark_at_node(
+            st,
+            fn() { st_info_c.get().map(fn(info) { info.address }).unwrap_or("") },
+            fn() { st_info_c.get().map(fn(info) { info.emoji }).unwrap_or("") },
+            fn() { st_info_c.get().map(fn(info) { info.icon }).unwrap_or("") },
+            Inline,
+            faint=fn() { st_info_c.get().map(fn(info) { !info.online }).unwrap_or(false) },
+          )
+          @sf.nav_meta_node(st, st_name)
+        })
+        r.show(at_once=true, fn() { trouble() != "" }, fn(tr) {
+          tr.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+          @sf.nav_meta_node(tr, trouble, look=fn() { trouble_ink(tone()) })
+        })
+      })
     })
     ls.show(at_once=true, fn() { sub_line() != "" }, fn(k) {
       @sf.list_row_line_node(k, fn(r) { @sf.nav_meta_node(r, sub_line) })
@@ -1065,3 +1124,12 @@ fn heading_words(d : Json?) -> String {
     _ => ""
   }
 }
+
+///|
+/// Inline station mark + name slot inside a profile sidebar row's meta line.
+// kept across runs: a value (no field of it changes)
+let profile_side_station : @ui.Style = @ui.css("row gap=S1 align=ACenter")
+
+///|
+/// Max width of the station slot in a profile sidebar row's meta line (matching connects.mbt's `cn_station_max_w`).
+let profile_side_station_max_w : Double = 120.0

@@ -293,7 +293,7 @@ test "sharing a Claude subscription asks about requests on the target stations b
   for case in page_cases {
     let (w, platform) = case
     let asked : Array[Json] = []
-    let t = setting_tester(Profile("ws1/st1", "cc"), w, platform~, over=fn(base) {
+    let t = setting_tester(Profile("ws1/st1", "cc"), w, platform~, h=2400.0, over=fn(base) {
       let s = unshared_claude(base)
       { ..s, call: fn(name, params, done) {
         if name == "profile.share" { asked.push(params) }
@@ -1483,6 +1483,7 @@ test "profiles list shows Google Colab as its own group apart from Google and ad
   })
   assert_true(t_list.find("Google") is Some(_), msg="profiles list shows Google group")
   assert_true(t_list.find("Ultra 5x") is Some(_), msg="profiles list shows Antigravity CLI row")
+  scrolled_to(t_list, 1280.0, "Google Colab")
   assert_true(t_list.find("Google Colab") is Some(_), msg="profiles list shows Google Colab tag on Colab row")
   // (its own section's heading and its row's tag: grouped under Google, only the tag would say it)
   assert_true(
@@ -4187,6 +4188,24 @@ test "older station without profileDisabledModels disables model checkboxes and 
   t.frame()
   assert_eq(calls.length(), 0, msg="clicking disabled checkbox on older station sends no call")
   assert_eq(t.audit(), [])
+}
+
+///|
+test "profile detail keeps the header as it was and shows 所在 station read-only when the profile cannot move" {
+  // Single-station unshared API key profile (no online target station to move to): the header carries no station
+  // tag or label, and Settings still says where it is as a read-only row without the move note.
+  for (w, platform) in [(390.0, 2), (1280.0, 0)] {
+    let t = setting_tester(Profile("ws1/st1", "k2"), w, platform~, h=2400.0)
+    let at = "\{w} platform \{platform}"
+    assert_true(t.find("所属 station：") is None, msg="\{at}: header has no station label")
+    assert_true(t.find("所在 station") is Some(_), msg="\{at}: settings keeps 所在 station row")
+    assert_true(t.words().iter().any(fn(x) { x.0 == "Willow" }), msg="\{at}: settings row names the station")
+    assert_true(t.find("将此账号迁移到其他 station") is None, msg="\{at}: unmovable profile omits move note")
+    assert_true(t.query(Button, label="所在 station") is None, msg="\{at}: unmovable row is not a button")
+    assert_eq(t.first_line_faults(), [], msg="\{at}: first_line_faults")
+    assert_eq(t.line_start_faults(), [], msg="\{at}: line_start_faults")
+    assert_eq(t.audit(), [], msg="\{at}: audit")
+  }
 }
 
 ///|

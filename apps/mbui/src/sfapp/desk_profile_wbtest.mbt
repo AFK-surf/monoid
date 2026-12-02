@@ -26,6 +26,8 @@ test "wide: the profile list's rows say an account's name, its plan and its allo
   // (what the rules find of its name and its plan: none)
   let faults = t.audit().filter(fn(f) { f.contains("Ultra") || f.contains("Claude 主账号") })
   assert_true(faults.is_empty(), msg="\{Repr(faults)}")
+  // Each profile row in the sidebar displays its attached station name without returning the old wordy "可用" line.
+  assert_true(side.iter().any(fn(r) { r.text == "Willow" }), msg="sidebar shows profile station: \{Repr(side.map(fn(r) { r.text }))}")
 }
 
 ///|
