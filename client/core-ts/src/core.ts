@@ -564,6 +564,10 @@ export class Core {
           signBase: (bytes) => Effect.flatMap(inner.mesh(), (m) => (typeof m.sign === "function" ? Effect.succeed(hex(m.sign(bytes).signature)) : Effect.fail(new CoreError("personal_no_key", "mesh signer unavailable")))),
           label: () => prefs.deviceName(inner.data) ?? "",
           signKey: () => signerOf(inner),
+          signWithSignKey: (expectedKey, bytes) =>
+            inner.host.appKeys
+              ? Effect.map(Effect.orElseSucceed(Signer.load(inner.host), () => null), (s) => (s !== null && s.id === expectedKey ? s.signBytes(bytes) : null))
+              : Effect.succeed(null),
           makeSignKey: () => (inner.host.appKeys ? Effect.map(Effect.orElseSucceed(Signer.make(inner.host), () => null), (signer) => {
             if (signer) signerKnown(inner, signer.id);
             return signer?.id ?? null;

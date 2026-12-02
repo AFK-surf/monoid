@@ -52,8 +52,101 @@ struct FoldedPerson {
   genesis_at : Int64
   chain : Array[form::Json]
   devices : Array[lock::PersonDevice]
-  signers : Map[String, Bool]
+  verified_sign_keys : Map[String, Bool]
   supersedes : Map[String, Map[String, Bool]]
+}
+
+fn extract_verified_sign_keys(
+  chain : Array[form::Json],
+  sub : String,
+  self_genesis : String,
+  devices : Array[lock::PersonDevice],
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
+) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  let active_keys : Map[String, Bool] = Map::new()
+  let mut di = 0
+  while di < devices.length() {
+    active_keys.set(devices[di].key, true)
+    di = di + 1
+  }
+  let mut ei = 0
+  while ei < chain.length() {
+    let entry = chain[ei]
+    let sig_key = match form::json_field(form::json_field(Some(entry), "sig"), "key") {
+      Some(form::Json::Str(s)) => s
+      _ => ""
+    }
+    if sig_key != "" && active_keys.contains(sig_key) {
+      let kind = match form::json_field(Some(entry), "kind") {
+        Some(form::Json::Str(s)) => s
+        _ => ""
+      }
+      let dev : Option[form::Json] = if kind == "genesis" {
+        form::json_field(form::json_field(Some(entry), "body"), "device")
+      } else if kind == "device" {
+        form::json_field(Some(entry), "body")
+      } else {
+        None
+      }
+      let dev_key = match form::json_field(dev, "key") {
+        Some(form::Json::Str(s)) => s
+        _ => ""
+      }
+      let dev_id = match form::json_field(dev, "id") {
+        Some(form::Json::Str(s)) => s
+        _ => ""
+      }
+      let sign_key = match form::json_field(dev, "sign_key") {
+        Some(form::Json::Str(s)) => s
+        _ => ""
+      }
+      let sign_key_sig = match form::json_field(dev, "sign_key_sig") {
+        Some(form::Json::Str(s)) => s
+        _ => ""
+      }
+      if dev_key == sig_key && dev_id != "" && sign_key != "" && sign_key_sig != "" {
+        let tag = if kind == "genesis" {
+          "stillfail.person.sign_key.genesis.v1"
+        } else {
+          "stillfail.person.sign_key.device.v1"
+        }
+        let payload = if kind == "genesis" {
+          form::Json::Obj([
+            ("id", form::Json::Str(dev_id)),
+            ("key", form::Json::Str(dev_key)),
+            ("sign_key", form::Json::Str(sign_key)),
+            ("sub", form::Json::Str(sub)),
+          ])
+        } else {
+          form::Json::Obj([
+            ("genesis", form::Json::Str(self_genesis)),
+            ("id", form::Json::Str(dev_id)),
+            ("key", form::Json::Str(dev_key)),
+            ("sign_key", form::Json::Str(sign_key)),
+            ("sub", form::Json::Str(sub)),
+          ])
+        }
+        match form::canonical(payload) {
+          Ok(text) => {
+            let digest = station_rules_bridge::sha256_hex_str(text)
+            if station_rules_bridge::tagged_sig_valid_with(
+              sign_key,
+              sign_key_sig,
+              tag,
+              digest,
+              verify_fn,
+            ) {
+              out.set(sign_key, true)
+            }
+          }
+          Err(_) => ()
+        }
+      }
+    }
+    ei = ei + 1
+  }
+  out
 }
 
 fn extract_person_supersedes(
@@ -112,19 +205,6 @@ fn extract_person_supersedes(
   out
 }
 
-fn extract_person_signers(chain : Array[form::Json]) -> Map[String, Bool] {
-  let out : Map[String, Bool] = Map::new()
-  let mut ei = 0
-  while ei < chain.length() {
-    match form::json_field(form::json_field(Some(chain[ei]), "sig"), "key") {
-      Some(form::Json::Str(s)) => if s != "" { out.set(s, true) }
-      _ => ()
-    }
-    ei = ei + 1
-  }
-  out
-}
-
 fn unsuperseded_logs(logs : Array[FoldedPerson]) -> Array[FoldedPerson] {
   let n = logs.length()
   if n <= 1 {
@@ -147,15 +227,15 @@ fn unsuperseded_logs(logs : Array[FoldedPerson]) -> Array[FoldedPerson] {
         if xi.genesis != yj.genesis && yj.devices.length() > 0 {
           match xi.supersedes.get(yj.genesis) {
             Some(attested) => {
-              let mut all_ok = true
+              let mut any_ok = false
               let mut di = 0
               while di < yj.devices.length() {
-                if !attested.contains(yj.devices[di].key) {
-                  all_ok = false
+                if attested.contains(yj.devices[di].key) {
+                  any_ok = true
                 }
                 di = di + 1
               }
-              if all_ok {
+              if any_ok {
                 reach[i * n + j] = true
               }
             }
@@ -259,14 +339,21 @@ fn fold_one_person(
     }
     ei = ei + 1
   }
+  let devices = p.devices.values()
   Some(FoldedPerson::{
     genesis: genesis,
     head: p.head,
     non_removal_at: non_removal_at,
     genesis_at: genesis_at,
     chain: chain,
-    devices: p.devices.values(),
-    signers: extract_person_signers(chain),
+    devices: devices,
+    verified_sign_keys: extract_verified_sign_keys(
+      chain,
+      sub,
+      genesis,
+      devices,
+      verify_fn,
+    ),
     supersedes: extract_person_supersedes(chain, genesis),
   })
 }
@@ -397,67 +484,47 @@ fn cached_lock_of_one(
   }
 }
 
-fn log_signer_attested_by_vault(
-  ws : String,
-  sub : String,
-  f : FoldedPerson,
-  v : VaultRecordSummary,
-  cert_ok : (lock::LockState, BoxCertSummary) -> Bool,
-  locks : Map[String, lock::LockState],
-) -> Bool {
-  let lock = cached_lock_of_one(ws, sub, f, locks)
-  let mut di = 0
-  while di < f.devices.length() {
-    let d = f.devices[di]
-    if f.signers.contains(d.key) {
-      if device_has_key(d, v.sig_key) {
-        return true
-      }
-      let mut ki = 0
-      while ki < v.keys.length() {
-        let kc = v.keys[ki]
-        if kc.device == d.id && cert_ok(lock, kc) {
-          return true
-        }
-        ki = ki + 1
-      }
+fn array_contains_str(arr : Array[String], target : String) -> Bool {
+  let mut i = 0
+  while i < arr.length() {
+    if arr[i] == target {
+      return true
     }
-    di = di + 1
+    i = i + 1
   }
   false
 }
 
-fn log_vault_key_coverage(
+fn cert_sig_key(cert : BoxCertSummary) -> String {
+  match form::json_field(form::json_field(Some(cert.raw), "sig"), "key") {
+    Some(form::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn log_matches_shared_vault(
   ws : String,
   sub : String,
   f : FoldedPerson,
   v : VaultRecordSummary,
+  require_verified : Bool,
   cert_ok : (lock::LockState, BoxCertSummary) -> Bool,
   locks : Map[String, lock::LockState],
-) -> Int {
+) -> Bool {
   let lock = cached_lock_of_one(ws, sub, f, locks)
-  let seen : Map[String, Bool] = Map::new()
-  let mut count = 0
   let mut ki = 0
   while ki < v.keys.length() {
     let kc = v.keys[ki]
-    if !seen.contains(kc.device) && log_has_device(f, kc.device) && cert_ok(lock, kc) {
-      seen.set(kc.device, true)
-      count = count + 1
+    let ok_sig = if require_verified {
+      let sk = cert_sig_key(kc)
+      sk != "" && f.verified_sign_keys.contains(sk)
+    } else {
+      true
     }
-    ki = ki + 1
-  }
-  count
-}
-
-fn log_device_signed(f : FoldedPerson, dev_id : String) -> Bool {
-  let mut di = 0
-  while di < f.devices.length() {
-    let d = f.devices[di]
-    if d.id == dev_id && f.signers.contains(d.key) {
+    if ok_sig && log_has_device(f, kc.device) && cert_ok(lock, kc) {
       return true
     }
-    di = di + 1
+    ki = ki + 1
   }
   false
 }
@@ -469,17 +536,48 @@ fn choose_person_log(
   vaults : Array[VaultRecordSummary],
   boxes : Array[BoxCertSummary],
   cert_ok : (lock::LockState, BoxCertSummary) -> Bool,
-) -> FoldedPerson {
+) -> Option[FoldedPerson] {
   // 0. Drop chains strictly superseded by another candidate.
   let mut pool = unsuperseded_logs(logs)
+  if pool.length() == 0 {
+    return None
+  }
   if pool.length() == 1 {
-    return pool[0]
+    return Some(pool[0])
   }
   let locks : Map[String, lock::LockState] = Map::new()
-  // 1. Narrow by active own vaults of `sub`, breaking shared-signer ties by chain-signer attestation and key coverage.
+
+  // 1a. Active own vaults of `sub`: cryptographic `sign_key_sig` proof first.
+  let mut own_verified_matched = false
   let mut vi = 0
   while vi < vaults.length() {
     let v = vaults[vi]
+    if v.owner == sub && !v.deleted && v.sig_key != "" {
+      let verified : Array[FoldedPerson] = []
+      let mut li = 0
+      while li < pool.length() {
+        if pool[li].verified_sign_keys.contains(v.sig_key) {
+          verified.push(pool[li])
+        }
+        li = li + 1
+      }
+      if verified.length() == 1 {
+        return Some(verified[0])
+      }
+      if verified.length() > 1 {
+        pool = verified
+        own_verified_matched = true
+      }
+    }
+    vi = vi + 1
+  }
+  if own_verified_matched {
+    return None
+  }
+  // 1b. Legacy own-vault fallback without `sign_key_sig`: unique match wins; conflict fails closed.
+  let mut vi2 = 0
+  while vi2 < vaults.length() {
+    let v = vaults[vi2]
     if v.owner == sub && !v.deleted && v.sig_key != "" {
       let by_key : Array[FoldedPerson] = []
       let mut li = 0
@@ -490,108 +588,115 @@ fn choose_person_log(
         li = li + 1
       }
       if by_key.length() == 1 {
-        return by_key[0]
+        return Some(by_key[0])
       }
       if by_key.length() > 1 {
-        pool = by_key
-        let attested : Array[FoldedPerson] = []
-        let mut ai = 0
-        while ai < pool.length() {
-          if log_signer_attested_by_vault(ws, sub, pool[ai], v, cert_ok, locks) {
-            attested.push(pool[ai])
-          }
-          ai = ai + 1
-        }
-        if attested.length() == 1 {
-          return attested[0]
-        }
-        if attested.length() > 1 {
-          pool = attested
-        }
-        let covs : Array[Int] = []
-        let mut max_cov = 0
-        let mut ci = 0
-        while ci < pool.length() {
-          let c = log_vault_key_coverage(ws, sub, pool[ci], v, cert_ok, locks)
-          covs.push(c)
-          if c > max_cov {
-            max_cov = c
-          }
-          ci = ci + 1
-        }
-        if max_cov > 0 {
-          let best_cov : Array[FoldedPerson] = []
-          let mut bi = 0
-          while bi < pool.length() {
-            if covs[bi] == max_cov {
-              best_cov.push(pool[bi])
-            }
-            bi = bi + 1
-          }
-          if best_cov.length() == 1 {
-            return best_cov[0]
-          }
-          if best_cov.length() > 1 {
-            pool = best_cov
-          }
-        }
+        return None
       }
     }
-    vi = vi + 1
+    vi2 = vi2 + 1
   }
-  // 2. Narrow by box certificates (`at` descending), preferring chains where `cert.device` signed on the chain.
-  let sorted_boxes : Array[BoxCertSummary] = []
-  let mut bi = 0
-  while bi < boxes.length() {
-    sorted_boxes.push(boxes[bi])
-    bi = bi + 1
-  }
-  // Insertion sort by `at` descending
-  let mut si = 1
-  while si < sorted_boxes.length() {
-    let cur = sorted_boxes[si]
-    let mut sj = si - 1
-    while sj >= 0 && sorted_boxes[sj].at < cur.at {
-      sorted_boxes[sj + 1] = sorted_boxes[sj]
-      sj = sj - 1
+
+  // 2a. Active shared vaults where `sub` has a keyed cert in `v.keys`: verified `sign_key_sig` first.
+  let mut shared_verified_matched = false
+  let mut si = 0
+  while si < vaults.length() {
+    let v = vaults[si]
+    if v.owner != sub && !v.deleted && array_contains_str(v.members, sub) && v.keys.length() > 0 {
+      let verified : Array[FoldedPerson] = []
+      let mut li = 0
+      while li < pool.length() {
+        if log_matches_shared_vault(ws, sub, pool[li], v, true, cert_ok, locks) {
+          verified.push(pool[li])
+        }
+        li = li + 1
+      }
+      if verified.length() == 1 {
+        return Some(verified[0])
+      }
+      if verified.length() > 1 {
+        pool = verified
+        shared_verified_matched = true
+      }
     }
-    sorted_boxes[sj + 1] = cur
     si = si + 1
   }
-  let mut ci = 0
-  while ci < sorted_boxes.length() {
-    let cert = sorted_boxes[ci]
-    let by_cert : Array[FoldedPerson] = []
-    let mut li = 0
-    while li < pool.length() {
-      if log_has_device(pool[li], cert.device) && cert_ok(cached_lock_of_one(ws, sub, pool[li], locks), cert) {
-        by_cert.push(pool[li])
-      }
-      li = li + 1
-    }
-    if by_cert.length() == 1 {
-      return by_cert[0]
-    }
-    if by_cert.length() > 1 {
-      pool = by_cert
-      let signed_by_cert : Array[FoldedPerson] = []
-      let mut ai = 0
-      while ai < pool.length() {
-        if log_device_signed(pool[ai], cert.device) {
-          signed_by_cert.push(pool[ai])
-        }
-        ai = ai + 1
-      }
-      if signed_by_cert.length() == 1 {
-        return signed_by_cert[0]
-      }
-      if signed_by_cert.length() > 1 {
-        pool = signed_by_cert
-      }
-    }
-    ci = ci + 1
+  if shared_verified_matched {
+    return None
   }
-  // 3. Else pick the newest log by `(non_removal_at, genesis_at, genesis)` descending.
+  // 2b. Legacy shared-vault fallback: unique match wins; conflict fails closed.
+  let mut si2 = 0
+  while si2 < vaults.length() {
+    let v = vaults[si2]
+    if v.owner != sub && !v.deleted && array_contains_str(v.members, sub) && v.keys.length() > 0 {
+      let by_cert : Array[FoldedPerson] = []
+      let mut li = 0
+      while li < pool.length() {
+        if log_matches_shared_vault(ws, sub, pool[li], v, false, cert_ok, locks) {
+          by_cert.push(pool[li])
+        }
+        li = li + 1
+      }
+      if by_cert.length() == 1 {
+        return Some(by_cert[0])
+      }
+      if by_cert.length() > 1 {
+        return None
+      }
+    }
+    si2 = si2 + 1
+  }
+
+  // 3. Box certificates (no vault anchors matched): unique match wins; multi-root box match
+  //    accepts only a single `sign_key_sig`-verified root when all matched certs share one `sig.key`,
+  //    otherwise fails closed (`None`).
+  let cert_matches : Array[FoldedPerson] = []
+  let matched_keys : Array[String] = []
+  let matched_keys_seen : Map[String, Bool] = Map::new()
+  let mut li3 = 0
+  while li3 < pool.length() {
+    let f = pool[li3]
+    let mut hit = false
+    let mut bi = 0
+    while bi < boxes.length() {
+      let cert = boxes[bi]
+      if log_has_device(f, cert.device) && cert_ok(cached_lock_of_one(ws, sub, f, locks), cert) {
+        hit = true
+        let sk = cert_sig_key(cert)
+        if sk != "" && !matched_keys_seen.contains(sk) {
+          matched_keys_seen.set(sk, true)
+          matched_keys.push(sk)
+        }
+      }
+      bi = bi + 1
+    }
+    if hit {
+      cert_matches.push(f)
+    }
+    li3 = li3 + 1
+  }
+  if cert_matches.length() == 1 {
+    return Some(cert_matches[0])
+  }
+  if cert_matches.length() > 1 {
+    if matched_keys.length() == 1 {
+      let only_key = matched_keys[0]
+      let verified : Array[FoldedPerson] = []
+      let mut mi = 0
+      while mi < cert_matches.length() {
+        if cert_matches[mi].verified_sign_keys.contains(only_key) {
+          verified.push(cert_matches[mi])
+        }
+        mi = mi + 1
+      }
+      if verified.length() == 1 {
+        return Some(verified[0])
+      }
+    }
+    return None
+  }
+
+  // 4. Else pick the newest log by `(non_removal_at, genesis_at, genesis)` descending.
   let mut best = pool[0]
   let mut k = 1
   while k < pool.length() {
@@ -604,7 +709,7 @@ fn choose_person_log(
     }
     k = k + 1
   }
-  best
+  Some(best)
 }
 
 fn select_person_logs(
@@ -612,7 +717,8 @@ fn select_person_logs(
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
 ) -> form::OrderedMap[FoldedPerson] {
-  let by_sub : form::OrderedMap[Array[FoldedPerson]] = form::OrderedMap::new()
+  let max_candidates = 32
+  let by_sub : form::OrderedMap[form::OrderedMap[FoldedPerson]] = form::OrderedMap::new()
   let mut i = 0
   while i < sources.chains.length() {
     let (gen, chain) = sources.chains[i]
@@ -621,8 +727,25 @@ fn select_person_logs(
         match fold_one_person(gen, chain, sub, verify_fn) {
           Some(f) => {
             match by_sub.get(sub) {
-              Some(arr) => arr.push(f)
-              None => by_sub.set(sub, [f])
+              Some(by_root) => {
+                match by_root.get(gen) {
+                  Some(existing) => {
+                    if f.chain.length() > existing.chain.length() {
+                      by_root.set(gen, f)
+                    }
+                  }
+                  None => {
+                    if by_root.length() < max_candidates {
+                      by_root.set(gen, f)
+                    }
+                  }
+                }
+              }
+              None => {
+                let by_root : form::OrderedMap[FoldedPerson] = form::OrderedMap::new()
+                by_root.set(gen, f)
+                by_sub.set(sub, by_root)
+              }
             }
           }
           None => ()
@@ -636,9 +759,12 @@ fn select_person_logs(
   let entries = by_sub.entries()
   let mut ei = 0
   while ei < entries.length() {
-    let (sub, logs) = entries[ei]
-    let chosen = choose_person_log(ws, sub, logs, sources.vaults, sources.boxes, sources.cert_ok)
-    picked.set(sub, chosen)
+    let (sub, by_root) = entries[ei]
+    let logs = by_root.values()
+    match choose_person_log(ws, sub, logs, sources.vaults, sources.boxes, sources.cert_ok) {
+      Some(chosen) => picked.set(sub, chosen)
+      None => ()
+    }
     ei = ei + 1
   }
   picked

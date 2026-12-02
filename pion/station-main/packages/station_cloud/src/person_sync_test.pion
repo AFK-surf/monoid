@@ -3,6 +3,7 @@
 // and malicious-cloud adversarial defenses (unpinned genesis, forgery, rollback, fork/aside, vault takeover).
 
 import "base_codec"
+import "crypto"
 import "form"
 import "lock"
 import "station_rules_bridge"
@@ -777,72 +778,149 @@ fn ps_make_device_sup(
   ])
 }
 
-test "person_sync: personal_vault_lock supersession, shared-signer coverage, and anti-Eve signer attestation" {
+fn ps_sign_key_sig(seed_hex : String, tag : String, payload : form::Json) -> String {
+  let text = match form::canonical(payload) {
+    Ok(t) => t
+    Err(_) => return ""
+  }
+  let digest = station_rules_bridge::sha256_hex_str(text)
+  let msg = match station_rules_bridge::tagged_bytes(tag, digest) {
+    Some(b) => b
+    None => return ""
+  }
+  match crypto::ed25519_sign(must_hex(seed_hex), msg) {
+    Ok(s) => crypto::bytes_to_hex(s)
+    Err(_) => ""
+  }
+}
+
+fn ps_make_genesis_verified(
+  sub : String,
+  seed_hex : String,
+  at : Double,
+  label : String,
+  supersedes : Array[String],
+) -> form::Json {
+  let pub_hex = ps_pub_of(seed_hex)
+  let key_id = "ed25519:" + pub_hex
+  let sig_proof = ps_sign_key_sig(
+    seed_hex,
+    "stillfail.person.sign_key.genesis.v1",
+    form::Json::Obj([
+      ("id", form::Json::Str(pub_hex)),
+      ("key", form::Json::Str(key_id)),
+      ("sign_key", form::Json::Str(key_id)),
+      ("sub", form::Json::Str(sub)),
+    ]),
+  )
+  let dev_fields : Array[(String, form::Json)] = [
+    ("key", form::Json::Str(key_id)),
+    ("id", form::Json::Str(pub_hex)),
+    ("label", form::Json::Str(label)),
+    ("sign_key", form::Json::Str(key_id)),
+    ("sign_key_sig", form::Json::Str(sig_proof)),
+  ]
+  if supersedes.length() > 0 {
+    let sup_arr : Array[form::Json] = []
+    let mut i = 0
+    while i < supersedes.length() {
+      sup_arr.push(form::Json::Str(supersedes[i]))
+      i = i + 1
+    }
+    dev_fields.push(("supersedes", form::Json::Arr(sup_arr)))
+  }
+  make_signed_entry(seed_hex, pub_hex, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:" + sub)),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("sub", form::Json::Str(sub)),
+      ("device", form::Json::Obj(dev_fields)),
+    ])),
+  ])
+}
+
+test "person_sync: personal_vault_lock supersession, verified sign_key_sig, and fail-closed anti-Eve defenses" {
   let d1_pub = ps_pub_of(ps_dev1_seed)
   let d2_pub = ps_pub_of(ps_dev2_seed)
   let d3_pub = ps_pub_of(ps_dev3_seed)
   let members : Map[String, String] = Map::new()
   members.set("alice", "alice@example.com")
   let ok_cert = fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { true }
-  let mk_cert = fn(dev : String, at : Int64) -> BoxCertSummary {
-    BoxCertSummary::{ device: dev, at: at, raw: form::Json::Null }
+  let mk_cert = fn(dev : String, sig_key : String, at : Int64) -> BoxCertSummary {
+    BoxCertSummary::{
+      device: dev,
+      at: at,
+      raw: form::Json::Obj([
+        ("sig", form::Json::Obj([("key", form::Json::Str(sig_key))])),
+      ]),
+    }
   }
 
-  // 1. Shared-signer vault coverage: A has [d1], B has [d2, d1, d3], vault signed by d1 and keyed to d1, d2, d3.
-  let a0 = ps_make_genesis("alice", ps_dev1_seed, 1700001000.0, "d1")
-  let g_a = hash_of_entry(a0)
-  let b0 = ps_make_genesis("alice", ps_dev2_seed, 1700001100.0, "d2")
-  let g_b = hash_of_entry(b0)
-  let b1 = ps_make_device_sup("alice", ps_dev2_seed, 1.0, g_b, 1700001101.0, d1_pub, "d1", [])
-  let b2 = ps_make_device_sup("alice", ps_dev2_seed, 2.0, hash_of_entry(b1), 1700001102.0, d3_pub, "d3", [])
-  let shared_vault = VaultRecordSummary::{
-    owner: "alice",
-    deleted: false,
-    sig_key: "ed25519:" + d1_pub,
-    members: [],
-    keys: [mk_cert(d1_pub, 1700001200L), mk_cert(d2_pub, 1700001200L), mk_cert(d3_pub, 1700001200L)],
-  }
-  let vl_ab = personal_vault_lock("ws_s", PersonalLockSources::{
-    ..PersonalLockSources::empty(),
-    chains: [(g_a, [a0]), (g_b, [b0, b1, b2])],
-    member_emails: members,
-    vaults: [shared_vault],
-    cert_ok: ok_cert,
-  })
-  let vl_ba = personal_vault_lock("ws_s", PersonalLockSources::{
-    ..PersonalLockSources::empty(),
-    chains: [(g_b, [b0, b1, b2]), (g_a, [a0])],
-    member_emails: members,
-    vaults: [shared_vault],
-    cert_ok: ok_cert,
-  })
-  assert_true(vl_ab.persons.get("alice") == Some(g_b))
-  assert_true(vl_ba.persons.get("alice") == Some(g_b))
-
-  // 2. Anti-Eve defense: rogue chain E lists [d3 (eve), d1, d2] with newer timestamps, while vault is only
-  //    signed by d1 and keyed to d1, d2 (not d3). Step 1a keeps A because d1 signed on A, not on E.
+  // 1. Unverified shared-signer vault conflict fails closed (`None`); once legitimate root carries valid
+  //    `sign_key_sig`, it wins deterministically regardless of chain order, while Eve forging `sign_key` without
+  //    `sign_key_sig` cannot win.
+  let a0_legacy = ps_make_genesis("alice", ps_dev1_seed, 1700001000.0, "d1")
+  let g_a_legacy = hash_of_entry(a0_legacy)
   let e0 = ps_make_genesis("alice", ps_dev3_seed, 1700009000.0, "eve")
   let g_e = hash_of_entry(e0)
   let e1 = ps_make_device_sup("alice", ps_dev3_seed, 1.0, g_e, 1700009001.0, d1_pub, "d1", [])
-  let e2 = ps_make_device_sup("alice", ps_dev3_seed, 2.0, hash_of_entry(e1), 1700009002.0, d2_pub, "d2", [])
-  let d12_vault = VaultRecordSummary::{
+  let d1_vault = VaultRecordSummary::{
     owner: "alice",
     deleted: false,
     sig_key: "ed25519:" + d1_pub,
     members: [],
-    keys: [mk_cert(d1_pub, 1700001200L), mk_cert(d2_pub, 1700001200L)],
+    keys: [mk_cert(d1_pub, "ed25519:" + d1_pub, 1700001200L)],
   }
-  let vl_eve = personal_vault_lock("ws_s", PersonalLockSources::{
+  let vl_legacy_conflict = personal_vault_lock("ws_s", PersonalLockSources::{
     ..PersonalLockSources::empty(),
-    chains: [(g_e, [e0, e1, e2]), (g_a, [a0])],
+    chains: [(g_e, [e0, e1]), (g_a_legacy, [a0_legacy])],
     member_emails: members,
-    vaults: [d12_vault],
+    vaults: [d1_vault],
     cert_ok: ok_cert,
   })
-  assert_true(vl_eve.persons.get("alice") == Some(g_a))
+  assert_true(vl_legacy_conflict.persons.get("alice") == None)
 
-  // 3. Directed supersession: forged (signed by d3, not d1) is ignored; self-signed on genesis/device drops old root,
-  //    even when old root has an active vault; transitive chain old -> mid -> new selects new.
+  let a0 = ps_make_genesis_verified("alice", ps_dev1_seed, 1700001000.0, "d1", [])
+  let g_a = hash_of_entry(a0)
+  let vl_verified_ab = personal_vault_lock("ws_s", PersonalLockSources::{
+    ..PersonalLockSources::empty(),
+    chains: [(g_a, [a0]), (g_e, [e0, e1])],
+    member_emails: members,
+    vaults: [d1_vault],
+    cert_ok: ok_cert,
+  })
+  let vl_verified_ba = personal_vault_lock("ws_s", PersonalLockSources::{
+    ..PersonalLockSources::empty(),
+    chains: [(g_e, [e0, e1]), (g_a, [a0])],
+    member_emails: members,
+    vaults: [d1_vault],
+    cert_ok: ok_cert,
+  })
+  assert_true(vl_verified_ab.persons.get("alice") == Some(g_a))
+  assert_true(vl_verified_ba.persons.get("alice") == Some(g_a))
+
+  // 2. Unanchored box-cert forgery: Eve uploads a self-signed BoxCert with a future `at` on rogue chain E
+  //    alongside Alice's BoxCert on A -> must fail closed (`None`), never pick Eve.
+  let e_own = ps_make_genesis_verified("alice", ps_dev3_seed, 1700009100.0, "eve", [])
+  let g_e_own = hash_of_entry(e_own)
+  let vl_box_attack = personal_vault_lock("ws_s", PersonalLockSources::{
+    ..PersonalLockSources::empty(),
+    chains: [(g_a, [a0]), (g_e_own, [e_own])],
+    member_emails: members,
+    boxes: [
+      mk_cert(d1_pub, "ed25519:" + d1_pub, 1700001200L),
+      mk_cert(d3_pub, "ed25519:" + d3_pub, 9999999999L),
+    ],
+    cert_ok: ok_cert,
+  })
+  assert_true(vl_box_attack.persons.get("alice") == None)
+
+  // 3. Directed supersession: forged (signed by d3, not active on A) is ignored; single surviving device d1
+  //    superseding multi-device root [d1, d2] drops old root even when d2 was lost; transitive old -> mid -> new.
   let f0 = ps_make_genesis("alice", ps_dev3_seed, 1700002000.0, "eve")
   let g_f = hash_of_entry(f0)
   let f1 = ps_make_device_sup("alice", ps_dev3_seed, 1.0, g_f, 1700002001.0, d1_pub, "d1", [g_a])
@@ -850,22 +928,22 @@ test "person_sync: personal_vault_lock supersession, shared-signer coverage, and
     ..PersonalLockSources::empty(),
     chains: [(g_f, [f0, f1]), (g_a, [a0])],
     member_emails: members,
-    vaults: [d12_vault],
+    vaults: [d1_vault],
     cert_ok: ok_cert,
   })
   assert_true(vl_forged.persons.get("alice") == Some(g_a))
 
-  let mid0 = ps_make_genesis_sup("alice", ps_dev1_seed, 1700003000.0, "d1-mid", [g_a])
+  let a1_d2 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g_a, 1700001001.0, d2_pub, "d2")
+  let mid0 = ps_make_genesis_verified("alice", ps_dev1_seed, 1700003000.0, "d1-mid", [g_a])
   let g_mid = hash_of_entry(mid0)
-  let new0 = ps_make_genesis_sup("alice", ps_dev1_seed, 1700003100.0, "d1-new", [g_mid])
+  let new0 = ps_make_genesis_verified("alice", ps_dev1_seed, 1700003100.0, "d1-new", [g_mid])
   let g_new = hash_of_entry(new0)
   let vl_trans = personal_vault_lock("ws_s", PersonalLockSources::{
     ..PersonalLockSources::empty(),
-    chains: [(g_a, [a0]), (g_mid, [mid0]), (g_new, [new0])],
+    chains: [(g_a, [a0, a1_d2]), (g_mid, [mid0]), (g_new, [new0])],
     member_emails: members,
-    vaults: [d12_vault],
+    vaults: [d1_vault],
     cert_ok: ok_cert,
   })
   assert_true(vl_trans.persons.get("alice") == Some(g_new))
 }
-

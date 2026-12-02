@@ -1964,11 +1964,18 @@ function signedAnyway(inner: Inner, y: Trying, base: string, results: readonly T
     const look = Effect.gen(function* () {
       const within = asked(inner);
       const joins = (unheard ? [...roots] : []).filter(([sub]) => chains[sub] === undefined).map(([sub, of]) =>
-        Effect.map(Effect.orElseSucceed(personal.recoverJoined(sub, of, within, unverifiedIn(inner, sub, y) ? new Set(gone.filter((m) => m.roots?.[sub] !== undefined).map((m) => m.id)) : undefined), () => null), (chain) => {
-          if (chain === null) return;
-          chains[sub] = chain;
-          for (const [ws, o] of inner.workspaces.owned()) if (o === sub && held(inner, ws)?.head != null) approvedHere(inner, ws);
-        }));
+        Effect.flatMap(Effect.orElseSucceed(personal.recoverJoined(sub, of, within, unverifiedIn(inner, sub, y) ? new Set(gone.filter((m) => m.roots?.[sub] !== undefined).map((m) => m.id)) : undefined), () => null), (chain) =>
+          Effect.gen(function* () {
+            if (chain === null) return;
+            chains[sub] = chain;
+            if (personal.supersedeUnsaid(sub).length > 0) {
+              yield* Effect.ignore(
+                personal.attestSupersede(sub, t("core-misc.lock.reason.confirmSigner")),
+                { log: "Unhandled", message: "personal lock: attest superseded root after recovered join" },
+              );
+            }
+            for (const [ws, o] of inner.workspaces.owned()) if (o === sub && held(inner, ws)?.head != null) approvedHere(inner, ws);
+          })));
       yield* Effect.forEach(joins, (e) => e, { concurrency: "unbounded", discard: true });
       const signed = signedIn();
       const reads = places.filter((ws) => !signed.includes(ws)).map((ws) =>
@@ -2021,6 +2028,15 @@ function approvedNow(inner: Inner, y: Trying, by: string | null, approvedIn: rea
       // was typed taken, and only with that device on it, personal-lock.ts `approvers`)
       if (!unverifiedIn(inner, sub, y)) yield* personal.joined(sub, chain);
       else if (by !== null) yield* personal.joined(sub, chain, new Set([by]));
+      // When joining another root leaves a previous root behind, immediately attempt to publish `supersedes` (and
+      // `sign_key_sig`) on the joined chain so stations converge off the old root before reading workspaces/vaults.
+      // Best-effort: if skipped or offline, `supersedeUnsaid` remains queued for `confirmSigner` / `#restate`.
+      if (personal.supersedeUnsaid(sub).length > 0) {
+        yield* Effect.ignore(
+          personal.attestSupersede(sub, t("core-misc.lock.reason.confirmSigner")),
+          { log: "Unhandled", message: "personal lock: attest superseded root after join" },
+        );
+      }
     }
     const theirs = [...inner.workspaces.owned()].filter(([ws, o]) => subs.has(o) && held(inner, ws)?.head != null).map(([ws]) => ws);
     const affected = [...new Set([...approvedIn.filter((w) => !isPerson(w)), ...theirs])];

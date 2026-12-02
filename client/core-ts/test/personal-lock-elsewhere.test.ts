@@ -859,16 +859,103 @@ test("restart writes directed supersedes in genesis; joined + attestSupersede hi
     assert.equal(y.lock.elsewhere(SUB), null);
     assert.deepEqual(since(snap).calls, {});
 
-    // 4. An unpinned device n seeing [chainB2, chainR, chainA] converges on B alone (approversUnverified is false).
+    // 4. An unpinned device n seeing multiple distinct geneses keeps approversUnverified = true even when one
+    //    claims supersession, so an attacker can never suppress the verification warning on a fresh device.
     await n.runner.run(n.lock.makeKey());
     await n.runner.run(n.lock.refresh(SUB));
-    assert.equal(n.lock.approversUnverified(SUB), false);
+    assert.equal(n.lock.approversUnverified(SUB), true);
     assert.deepEqual(new Set(n.lock.approvers(SUB).map((d) => d.id)), new Set([y.id, x.id]));
   } finally {
     x.runner.shutdown();
     y.runner.shutdown();
     n.runner.shutdown();
   }
+});
+
+test("selectMemberChain fails closed on unanchored/unverified teammate root conflicts and honors verified sign_key_sig regardless of order", async () => {
+  const { selectMemberChain } = await import("../src/views/vault.ts");
+  const { Signer } = await import("../src/lock.ts");
+  const { TAG_PERSON_SIGN_KEY_GENESIS, personSignKeyGenesisForm } = await import("../src/lock-form.ts");
+  const { TAG, sign: signVault } = await import("../src/vault/crypto.ts");
+  type Vault = import("../src/vault/crypto.ts").Vault;
+  const { ed25519 } = await import("@noble/curves/ed25519.js");
+  const { sha256 } = await import("@noble/hashes/sha2.js");
+
+  const mkSigner = () => {
+    const priv = ed25519.utils.randomSecretKey();
+    const pub = ed25519.getPublicKey(priv);
+    const id = `ed25519:${hex(pub)}`;
+    return {
+      id,
+      hex: hex(pub),
+      sign: (msg: Uint8Array) => hex(ed25519.sign(msg, priv)),
+    };
+  };
+  const mkEntry = (signer: ReturnType<typeof mkSigner>, seq: number, prev: string | null, at: number, kind: string, body: unknown): Entry => {
+    const e = { v: 1, ws: `person:${SUB}`, seq, prev, at, kind, body } as Omit<Entry, "sig">;
+    const h = entryHash(e as Entry);
+    const msg = new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...Buffer.from(h, "hex")]);
+    return { ...e, sig: { key: signer.id, alg: "Ed25519" as const, sig: signer.sign(msg) } } as Entry;
+  };
+  const signProof = (signer: ReturnType<typeof mkSigner>, tag: string, formText: string) => {
+    const digest = sha256(utf8(formText));
+    const tagBytes = utf8(`${tag}\0`);
+    const msg = new Uint8Array(tagBytes.length + digest.length);
+    msg.set(tagBytes);
+    msg.set(digest, tagBytes.length);
+    return signer.sign(msg);
+  };
+
+  const ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ";
+  const aliceLog = mkSigner(), aliceSign = mkSigner(), eveLog = mkSigner(), eveSign = mkSigner();
+  const aliceDevId = aliceLog.hex;
+  const eveDevId = eveLog.hex;
+  // Verify Signer exists in import check (unused variable suppression not needed)
+  assert.ok(typeof Signer.load === "function");
+
+  const aLegacy: Entry[] = [mkEntry(aliceLog, 0, null, 1000, "genesis", {
+    sub: SUB,
+    device: { key: aliceLog.id, id: aliceDevId, label: "alice", sign_key: aliceSign.id },
+  })];
+  const aVerified: Entry[] = [mkEntry(aliceLog, 0, null, 1000, "genesis", {
+    sub: SUB,
+    device: {
+      key: aliceLog.id, id: aliceDevId, label: "alice", sign_key: aliceSign.id,
+      sign_key_sig: signProof(aliceSign, TAG_PERSON_SIGN_KEY_GENESIS, personSignKeyGenesisForm({
+        sub: SUB, id: aliceDevId, key: aliceLog.id, sign_key: aliceSign.id,
+      })),
+    },
+  })];
+  const eveForged0 = mkEntry(eveLog, 0, null, 9000, "genesis", {
+    sub: SUB,
+    device: { key: eveLog.id, id: eveDevId, label: "eve", sign_key: eveSign.id },
+  });
+  const eveForged1 = mkEntry(eveLog, 1, entryHash(eveForged0), 9001, "device", {
+    key: aliceLog.id, id: aliceDevId, label: "alice", sign_key: aliceSign.id,
+  });
+  const eveForged: Entry[] = [eveForged0, eveForged1];
+
+  const vault: Vault = signVault(
+    {
+      v: 1 as const, ws, id: "v_01HZZZZZZZZZZZZZZZZZZZZZAA", seq: 0, owner: SUB, name: "Personal",
+      members: [SUB], epoch: 0, keys: [], at: 1200,
+    },
+    TAG.vault,
+    { id: aliceSign.id, signBytes: (m: Uint8Array) => aliceSign.sign(m) } as never,
+  );
+  const vaults: Record<string, Vault> = { [vault.id]: vault };
+
+  // 1. Unanchored conflict (no vaults): fails closed (`null`) regardless of order.
+  assert.equal(selectMemberChain([aVerified, eveForged], SUB, ws, {}), null);
+  assert.equal(selectMemberChain([eveForged, aVerified], SUB, ws, {}), null);
+
+  // 2. Own vault conflict without `sign_key_sig` on either chain: fails closed (`null`).
+  assert.equal(selectMemberChain([aLegacy, eveForged], SUB, ws, vaults), null);
+  assert.equal(selectMemberChain([eveForged, aLegacy], SUB, ws, vaults), null);
+
+  // 3. Own vault conflict with valid `sign_key_sig` on Alice's root: selects Alice regardless of order.
+  assert.equal(entryHash(selectMemberChain([aVerified, eveForged], SUB, ws, vaults)![0]!), entryHash(aVerified[0]!));
+  assert.equal(entryHash(selectMemberChain([eveForged, aVerified], SUB, ws, vaults)![0]!), entryHash(aVerified[0]!));
 });
 
 test("when B supersedes A, a device still pinned to A still sees B in elsewhere", async () => {
