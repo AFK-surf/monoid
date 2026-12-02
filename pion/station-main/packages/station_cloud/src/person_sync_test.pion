@@ -713,40 +713,6 @@ test "person_sync: late device.remove on superseded retired root does not displa
   assert_true(!rg_lock.devices.contains(rg_dev2))
 }
 
-fn ps_make_genesis_sup(
-  sub : String,
-  seed_hex : String,
-  at : Double,
-  label : String,
-  supersedes : Array[String],
-) -> form::Json {
-  let pub_hex = ps_pub_of(seed_hex)
-  let sup_arr : Array[form::Json] = []
-  let mut i = 0
-  while i < supersedes.length() {
-    sup_arr.push(form::Json::Str(supersedes[i]))
-    i = i + 1
-  }
-  make_signed_entry(seed_hex, pub_hex, [
-    ("v", form::Json::Num(1.0)),
-    ("ws", form::Json::Str("person:" + sub)),
-    ("seq", form::Json::Num(0.0)),
-    ("prev", form::Json::Null),
-    ("at", form::Json::Num(at)),
-    ("kind", form::Json::Str("genesis")),
-    ("body", form::Json::Obj([
-      ("sub", form::Json::Str(sub)),
-      ("device", form::Json::Obj([
-        ("key", form::Json::Str("ed25519:" + pub_hex)),
-        ("id", form::Json::Str(pub_hex)),
-        ("label", form::Json::Str(label)),
-        ("sign_key", form::Json::Str("ed25519:" + pub_hex)),
-        ("supersedes", form::Json::Arr(sup_arr)),
-      ])),
-    ])),
-  ])
-}
-
 fn ps_make_device_sup(
   sub : String,
   signer_seed : String,
@@ -865,7 +831,7 @@ test "person_sync: personal_vault_lock pure directed supersession, fail-closed c
   assert_true(personal_vault_lock("ws_s", src_ab).persons.get("alice") == None)
   assert_true(personal_vault_lock("ws_s", src_ba).persons.get("alice") == None)
   assert_true(personal_vault_conflicts("ws_s", src_ab) == ["alice"])
-  assert_true(personal_vault_chains("ws_s", src_ab).get("alice") == None)
+  assert_true(!personal_vault_chains("ws_s", src_ab).contains("alice"))
 
   // 2. Forged supersession by Eve (signer d3 is not active on A) is ignored -> stays conflicted (`None`).
   let f0 = ps_make_genesis("alice", ps_dev3_seed, 1700002000.0, "eve")
