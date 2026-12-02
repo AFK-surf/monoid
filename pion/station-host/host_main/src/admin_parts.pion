@@ -280,61 +280,13 @@ fn register_admin_parts(
   parts : Bool,
 ) -> Unit {
   let fp_cache : Mutex[Map[String, String]] = Mutex::new(Map::new())
-  let search_cache : Mutex[Map[String, (Int64, String)]] = Mutex::new(Map::new())
-
-  let run_search_http = fn(query : String, viewer : host_upkeep::UpkeepViewer, kinds_opt : Option[Array[String]], limit : Int, offset : Int, archived : Option[Bool], typist : String, again : Bool) -> host_http::Reply {
-    let only_files = match kinds_opt { Some(ks) if ks.length() == 1 && ks[0] == "file" => true; _ => false }
-    let cache_key = typist + "\n" + query + "\n" + viewer.scopes.to_array().join(",") + "\n" + limit.to_string()
-    let now = clock_now_ms(w)
-    if again && only_files && typist != "" {
-      let m = search_cache.lock()
-      let cached = m.get(cache_key)
-      search_cache.unlock()
-      match cached {
-        Some((ts, body)) if now - ts < 5000L => return host_http::Reply::{ status: 200, body: body }
-        _ => ()
-      }
-    }
-    let qfields : Array[(String, base_codec::Json)] = [
-      ("query", base_codec::json_str(query)),
-      ("limit", base_codec::json_int(limit)),
-    ]
-    match kinds_opt {
-      Some(ks) if ks.length() > 0 => {
-        let arr : Array[base_codec::Json] = []
-        for k in ks { arr.push(base_codec::json_str(k)) }
-        qfields.push(("kinds", base_codec::json_arr(arr)))
-      }
-      _ => ()
-    }
-    match archived { Some(b) => qfields.push(("archived", base_codec::json_bool(b))); None => () }
-    if offset > 0 { qfields.push(("offset", base_codec::json_int(offset))) }
-    let raw = base_codec::json_stringify(base_codec::json_obj(qfields))
-    let res = match sql_db::Db::attach(data + "/stillfail.db") {
-      Ok(db) => {
-        let r = host_upkeep::run_local_search(w, db, data, stop, viewer, raw)
-        db.close()
-        r
-      }
-      Err(e) => Err(e.message)
-    }
-    match res {
-      Ok(body) => {
-        if only_files && typist != "" {
-          let m = search_cache.lock()
-          m.set(cache_key, (now, body))
-          search_cache.unlock()
-        }
-        host_http::Reply::{ status: 200, body: body }
-      }
-      Err(e) => parts_err(400, e)
-    }
-  }
+  let _ = stop
 
   let handle_get_search = fn(req : host_http::Request) -> host_http::Handler {
     let q = req.params.get("q").unwrap_or("").trim()
     let kinds_raw = req.params.get("kinds").unwrap_or("").trim()
-    let kinds_opt : Option[Array[String]] = if kinds_raw == "" { None } else { Some(kinds_raw.split(",")) }
+    let has_kinds = kinds_raw != ""
+    let kinds : ImmArray[String] = if has_kinds { kinds_raw.split(",").to_imm() } else { [] }
     let limit = match req.params.get("limit") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(5L).to_int(); None => 5 }
     let offset = match req.params.get("offset") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L).to_int(); None => 0 }
     let archived : Option[Bool] = match req.params.get("archived") {
@@ -344,7 +296,10 @@ fn register_admin_parts(
     }
     let home = parts_home_ws(w, data)
     let viewer = host_upkeep::UpkeepViewer::{ workspace: home, home: true, scopes: ["write"], email: "", lang: "", manage: true }
-    host_http::Handler::Respond(run_search_http(q, viewer, kinds_opt, limit, offset, archived, "", false))
+    let sreq = AdminSearchReq::{ query: q, viewer: viewer, kinds: kinds, has_kinds: has_kinds, limit: limit, offset: offset, archived: archived, typist: "", again: false }
+    host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
+      submit_or_503(pool, AdminTask::Search(sreq, done), done)
+    })
   }
 
   if local_admin {
@@ -355,8 +310,14 @@ fn register_admin_parts(
   routes.get("/parts/route/search", host_http::Route::Handle(handle_get_search))
 
   routes.add("POST", "/parts/ask/search.query", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
-      let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => return parts_err(400, "invalid search.query args") }
+    host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
+      let arr = match base_codec::json_parse(json::stringify(body)) {
+        Ok(Arr(xs)) => xs
+        _ => {
+          let _ = done.send(parts_err(400, "invalid search.query args"))
+          return
+        }
+      }
       let q = if arr.length() >= 1 { match arr[0] { Str(s) => s; _ => "" } } else { "" }
       let asker = if arr.length() >= 2 { arr[1] } else { base_codec::json_obj([]) }
       let opts = if arr.length() >= 3 { arr[2] } else { base_codec::json_obj([]) }
@@ -369,19 +330,20 @@ fn register_admin_parts(
       }
       let typist = station_common::json_str_field(asker, "typist").unwrap_or("")
       let again = station_common::json_bool_field(asker, "again").unwrap_or(false)
-      let kinds_opt : Option[Array[String]] = match base_codec::json_get(opts, "kinds") {
+      let (has_kinds, kinds) : (Bool, ImmArray[String]) = match base_codec::json_get(opts, "kinds") {
         Some(Arr(xs)) => {
           let ks : Array[String] = []
           for x in xs { match x { Str(s) => ks.push(s); _ => () } }
-          Some(ks)
+          (true, ks.to_imm())
         }
-        _ => None
+        _ => (false, [])
       }
       let limit = match base_codec::json_get(opts, "limit") { Some(Num(d, _)) => d.to_int(); _ => 5 }
       let offset = match base_codec::json_get(opts, "offset") { Some(Num(d, _)) => d.to_int(); _ => 0 }
       let archived = station_common::json_bool_field(opts, "archived")
       let viewer = host_upkeep::UpkeepViewer::{ workspace: ws, home: is_home, scopes: scopes.to_imm(), email: "", lang: "", manage: false }
-      run_search_http(q, viewer, kinds_opt, limit, offset, archived, typist, again)
+      let sreq = AdminSearchReq::{ query: q, viewer: viewer, kinds: kinds, has_kinds: has_kinds, limit: limit, offset: offset, archived: archived, typist: typist, again: again }
+      submit_or_503(pool, AdminTask::Search(sreq, done), done)
     })
   }))
 

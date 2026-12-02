@@ -1,5 +1,8 @@
 // libcurl handles CONNECT authentication, certificate verification and chunked
 // response framing. A CLI request never follows a redirect with its bearer.
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <curl/curl.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -82,10 +85,13 @@ void *host_admin_http(const char *url, const char *bearer, const char *body, int
   return host_cli_http(url, bearer, body, len, NULL);
 }
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/sysinfo.h>
@@ -142,6 +148,86 @@ int host_fd_set_nonblocking(int fd) {
   int flags = fcntl(fd, F_GETFL, 0);
   if (flags < 0) return -1;
   return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+static int64_t host_mono_ms(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+// Non-blocking, cancel-aware loopback TCP connect (127.0.0.1:port).
+// Returns >=0 connected non-blocking fd, -2 if cancelled, -1 on failure/timeout.
+int host_tcp_connect_cancellable(int port, int cancel_fd, int timeout_ms) {
+  if (port <= 0 || port > 65535) return -1;
+  if (cancel_fd >= 0) {
+    struct pollfd cp = { .fd = cancel_fd, .events = POLLIN, .revents = 0 };
+    if (poll(&cp, 1, 0) > 0 && (cp.revents & (POLLIN | POLLHUP | POLLERR))) return -2;
+  }
+#if defined(SOCK_NONBLOCK) && defined(SOCK_CLOEXEC)
+  int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  if (fd < 0) return -1;
+#else
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return -1;
+  if (fcntl(fd, F_SETFD, FD_CLOEXEC) != 0 || host_fd_set_nonblocking(fd) != 0) {
+    close(fd);
+    return -1;
+  }
+#endif
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons((uint16_t)port);
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+  if (rc == 0) return fd;
+  if (errno != EINPROGRESS) {
+    close(fd);
+    return -1;
+  }
+  int64_t deadline = host_mono_ms() + (timeout_ms > 0 ? (int64_t)timeout_ms : 0);
+  for (;;) {
+    int rem = timeout_ms > 0 ? (int)(deadline - host_mono_ms()) : 0;
+    if (timeout_ms > 0 && rem <= 0) {
+      close(fd);
+      return -1;
+    }
+    struct pollfd pfs[2];
+    pfs[0].fd = fd;
+    pfs[0].events = POLLOUT;
+    pfs[0].revents = 0;
+    int nfds = 1;
+    if (cancel_fd >= 0) {
+      pfs[1].fd = cancel_fd;
+      pfs[1].events = POLLIN;
+      pfs[1].revents = 0;
+      nfds = 2;
+    }
+    int pr = poll(pfs, (nfds_t)nfds, rem);
+    if (pr < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      return -1;
+    }
+    if (pr == 0) {
+      close(fd);
+      return -1;
+    }
+    if (nfds == 2 && (pfs[1].revents & (POLLIN | POLLHUP | POLLERR))) {
+      close(fd);
+      return -2;
+    }
+    if (pfs[0].revents & (POLLOUT | POLLERR | POLLHUP)) {
+      int err = 0;
+      socklen_t len = sizeof(err);
+      if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0 || err != 0) {
+        close(fd);
+        return -1;
+      }
+      return fd;
+    }
+  }
 }
 
 // Non-blocking, cancel-aware write. Returns 0 on success, -3 if cancelled, -2 on timeout, -1 on error.

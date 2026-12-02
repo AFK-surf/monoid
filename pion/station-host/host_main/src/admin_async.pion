@@ -6,8 +6,20 @@ import "host_upkeep"
 import "sql_db"
 import "station_common"
 
+struct AdminSearchReq {
+  query : String
+  viewer : host_upkeep::UpkeepViewer
+  kinds : ImmArray[String]
+  has_kinds : Bool
+  limit : Int
+  offset : Int
+  archived : Option[Bool]
+  typist : String
+  again : Bool
+}
+
 // Bounded worker pool for slow admin/parts routes (Git cleanup, upkeep passes,
-// profile HTTP/ACP checks) so the single host_http reactor never blocks.
+// local search, profile HTTP/ACP checks) so the single host_http reactor never blocks.
 enum AdminTask {
   UpkeepPass(Int64, host_http::Pending)
   PruneRepoWorktrees(host_http::Pending)
@@ -19,17 +31,19 @@ enum AdminTask {
   CleanIdleRebuildable(Int64, Int64, Int, Option[Int64], host_http::Pending)
   RunArchiveUpkeepIfDue(Int64, host_http::Pending)
   CheckProfile(String, host_http::Pending)
+  Search(AdminSearchReq, host_http::Pending)
 }
 
 struct AdminPool {
   queue : Channel[AdminTask]
   held : AtomicInt
+  search_cache : Mutex[Map[String, (Int64, String)]]
   threads : Int
   most : Int
 }
 
 fn AdminPool::new(threads : Int, most : Int) -> AdminPool {
-  AdminPool::{ queue: Channel::new(most), held: AtomicInt::new(0), threads: threads, most: most }
+  AdminPool::{ queue: Channel::new(most), held: AtomicInt::new(0), search_cache: Mutex::new(Map::new()), threads: threads, most: most }
 }
 
 fn AdminPool::submit(self : AdminPool, task : AdminTask) -> Bool {
@@ -58,6 +72,7 @@ fn AdminPool::start(
   for _ in 0..<self.threads {
     let queue = self.queue
     let held = self.held
+    let search_cache = self.search_cache
     spawn(s, fn() -> Unit {
       let make_owner = fn() -> host_upkeep::SessionMaintenance {
         host_sessions::session_maintenance_for_box(w, data, sessions)
@@ -69,7 +84,7 @@ fn AdminPool::start(
             if host_runtime::cancelled(stop) {
               reply_admin_task_cancelled(task)
             } else {
-              run_admin_task(w, data, sessions, upkeep, stop, make_owner, task)
+              run_admin_task(w, data, sessions, upkeep, stop, make_owner, search_cache, task)
             }
             let _ = held.fetch_add(-1)
           }
@@ -92,6 +107,7 @@ fn reply_admin_task_cancelled(task : AdminTask) -> Unit {
     CleanIdleRebuildable(_, _, _, _, d) => d
     RunArchiveUpkeepIfDue(_, d) => d
     CheckProfile(_, d) => d
+    Search(_, d) => d
   }
   let _ = done.send(r)
 }
@@ -114,6 +130,7 @@ fn run_admin_task(
   upkeep : host_upkeep::UpkeepHandle,
   stop : host_runtime::CancelToken,
   make_owner : () -> host_upkeep::SessionMaintenance,
+  search_cache : Mutex[Map[String, (Int64, String)]],
   task : AdminTask,
 ) -> Unit {
   match task {
@@ -205,6 +222,66 @@ fn run_admin_task(
     CheckProfile(id, done) => {
       let _ = done.send(execute_profile_check(w, data, id))
     }
+    Search(req, done) => {
+      let _ = done.send(execute_search_http(w, data, stop, search_cache, req))
+    }
+  }
+}
+
+fn search_cache_key(typist : String, query : String, viewer : host_upkeep::UpkeepViewer, limit : Int) -> String {
+  typist + "\n" + viewer.workspace + "\n" + viewer.home.to_string() + "\n" + query + "\n" + viewer.scopes.to_array().join(",") + "\n" + limit.to_string()
+}
+
+fn execute_search_http(
+  w : World,
+  data : String,
+  stop : host_runtime::CancelToken,
+  search_cache : Mutex[Map[String, (Int64, String)]],
+  req : AdminSearchReq,
+) -> host_http::Reply {
+  let ks = req.kinds.to_array()
+  let only_files = req.has_kinds && ks.length() == 1 && ks[0] == "file"
+  let cache_key = search_cache_key(req.typist, req.query, req.viewer, req.limit)
+  let now = clock_now_ms(w)
+  if req.again && only_files && req.typist != "" {
+    let m = search_cache.lock()
+    let cached = m.get(cache_key)
+    search_cache.unlock()
+    match cached {
+      Some((ts, body)) if now - ts < 5000L => return host_http::Reply::{ status: 200, body: body }
+      _ => ()
+    }
+  }
+  let qfields : Array[(String, base_codec::Json)] = [
+    ("query", base_codec::json_str(req.query)),
+    ("limit", base_codec::json_int(req.limit)),
+  ]
+  if req.has_kinds && ks.length() > 0 {
+    let arr : Array[base_codec::Json] = []
+    for k in ks { arr.push(base_codec::json_str(k)) }
+    qfields.push(("kinds", base_codec::json_arr(arr)))
+  }
+  match req.archived { Some(b) => qfields.push(("archived", base_codec::json_bool(b))); None => () }
+  if req.offset > 0 { qfields.push(("offset", base_codec::json_int(req.offset))) }
+  let raw = base_codec::json_stringify(base_codec::json_obj(qfields))
+  let res = match sql_db::Db::attach(data + "/stillfail.db") {
+    Ok(db) => {
+      let r = host_upkeep::run_local_search(w, db, data, stop, req.viewer, raw)
+      db.close()
+      r
+    }
+    Err(e) => Err(e.message)
+  }
+  match res {
+    Ok(body) => {
+      if only_files && req.typist != "" {
+        let m = search_cache.lock()
+        m.set(cache_key, (now, body))
+        search_cache.unlock()
+      }
+      host_http::Reply::{ status: 200, body: body }
+    }
+    Err(e) => parts_err(400, e)
   }
 }
 

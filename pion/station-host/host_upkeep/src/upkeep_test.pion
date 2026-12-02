@@ -1,4 +1,5 @@
 import "base_codec"
+import "sql_db"
 import "station_sys"
 import "upkeep_routes_wire"
 
@@ -71,5 +72,34 @@ test "is_protected_path blocks station data directory and symlink targets into i
   let _ = unlink((data + "/secret.txt").as_cstr())
   let _ = rmdir(data.as_cstr())
   let _ = rmdir(other.as_cstr())
+  let _ = rmdir(base.as_cstr())
+}
+
+test "orphan room pruning preserves room referenced only by another session cwd" {
+  let base = "/tmp/host-upkeep-orphan-cwd-" + clock_monotonic_us().to_string()
+  let room = base + "/sessions/chat/old_room"
+  let sub = room + "/workspace/sub"
+  let other_ws = base + "/sessions/chat/active_room/workspace"
+  debug_assert(station_sys::mkdir_p(sub) && station_sys::mkdir_p(other_ws), "dirs")
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, workspace TEXT, cwd TEXT)")
+  let _ = db.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, state TEXT, port INTEGER, cwd TEXT)")
+  // Active session has its own workspace, but its cwd points inside old_room/workspace/sub
+  let _ = db.run("INSERT INTO sessions(key,workspace,cwd) VALUES('s-active',?,?)", [base_codec::json_str(other_ws), base_codec::json_str(sub)])
+  let (refs1, live1) = match collect_live_room_refs(db) { Ok(v) => v; Err(e) => panic(e) }
+  let real_room = real(room).unwrap_or(room)
+  debug_assert(room_is_referenced(real_room, room, refs1, live1), "room referenced via sessions.cwd must NOT be pruned")
+  // Once sessions.cwd moves away, old_room is no longer referenced
+  let _ = db.run("UPDATE sessions SET cwd=? WHERE key='s-active'", [base_codec::json_str(other_ws)])
+  let (refs2, live2) = match collect_live_room_refs(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(!room_is_referenced(real_room, room, refs2, live2), "unreferenced room becomes prunable")
+  db.close()
+  let _ = rmdir(sub.as_cstr())
+  let _ = rmdir((room + "/workspace").as_cstr())
+  let _ = rmdir(room.as_cstr())
+  let _ = rmdir(other_ws.as_cstr())
+  let _ = rmdir((base + "/sessions/chat/active_room").as_cstr())
+  let _ = rmdir((base + "/sessions/chat").as_cstr())
+  let _ = rmdir((base + "/sessions").as_cstr())
   let _ = rmdir(base.as_cstr())
 }

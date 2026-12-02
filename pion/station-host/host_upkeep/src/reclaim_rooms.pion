@@ -99,44 +99,66 @@ fn collect_worktrees_for_room(w : World, root : String, room_paths : Array[Strin
   out
 }
 
+fn collect_live_room_refs(db : sql_db::Db) -> Result[(Map[String, Bool], Array[String]), String] {
+  let room_refs : Map[String, Bool] = Map::new()
+  let live_paths : Array[String] = []
+  let add_live_path = fn(p : String) -> Unit {
+    if p == "" { return }
+    live_paths.push(p)
+    match real(p) { Some(r) if r != p => live_paths.push(r); _ => () }
+  }
+  let add_ws = fn(ws : String) -> Unit {
+    if ws == "" { return }
+    let r = dirname_posix(ws)
+    room_refs.set(r, true)
+    match real(r) { Some(rr) => room_refs.set(rr, true); None => () }
+    add_live_path(ws)
+  }
+  let mut cursor = ""
+  while true {
+    let rows = match db.all("SELECT key, workspace, cwd FROM sessions WHERE key>? ORDER BY key LIMIT 256", [base_codec::json_str(cursor)]) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+    for row in rows {
+      cursor = match row.get("key") { Some(Str(k)) => k; _ => "" }
+      match row.get("workspace") { Some(Str(ws)) => add_ws(ws); _ => () }
+      match row.get("cwd") { Some(Str(cwd)) => add_live_path(cwd); _ => () }
+    }
+    if rows.length() < 256 { break }
+  }
+  match db.all("SELECT cwd FROM jobs WHERE state='running' OR (state='exited' AND port IS NOT NULL)", []) {
+    Ok(rows) => {
+      for row in rows {
+        match row.get("cwd") {
+          Some(Str(p)) => add_live_path(p)
+          _ => ()
+        }
+      }
+    }
+    Err(e) => return Err(e.message)
+  }
+  Ok((room_refs, live_paths))
+}
+
+fn room_is_referenced(room_path : String, raw_room : String, room_refs : Map[String, Bool], live_paths : Array[String]) -> Bool {
+  if room_refs.contains(room_path) || room_refs.contains(raw_room) { return true }
+  for p in live_paths {
+    if within(p, room_path) || within(p, raw_room) || within(room_path, p) || within(raw_room, p) {
+      return true
+    }
+  }
+  false
+}
+
 pub fn prune_orphan_rooms_now(w : World, t : host_runtime::CancelToken, db : sql_db::Db, data : String, now : Int64) -> Result[Array[String], String] {
   let root = match real(data) { Some(p) => p; None => return Ok([]) }
   if handover_in(w, root) { return Ok([]) }
   let raw_sessions = data + "/sessions"
   let real_sessions = match real(raw_sessions) { Some(p) => p; None => return Ok([]) }
 
-  let room_refs : Map[String, Bool] = Map::new()
-  let add_ws = fn(ws : String) -> Unit {
-    if ws == "" { return }
-    let r = dirname_posix(ws)
-    room_refs.set(r, true)
-    match real(r) { Some(rr) => room_refs.set(rr, true); None => () }
-  }
-  let mut cursor = ""
-  while true {
-    let rows = match db.all("SELECT key, workspace FROM sessions WHERE key>? ORDER BY key LIMIT 256", [base_codec::json_str(cursor)]) {
-      Ok(rs) => rs
-      Err(_) => return Ok([])
-    }
-    for row in rows {
-      cursor = match row.get("key") { Some(Str(k)) => k; _ => "" }
-      match row.get("workspace") { Some(Str(ws)) => add_ws(ws); _ => () }
-    }
-    if rows.length() < 256 { break }
-  }
-  let job_cwds : Array[String] = []
-  match db.all("SELECT cwd FROM jobs WHERE state='running' OR (state='exited' AND port IS NOT NULL)", []) {
-    Ok(rows) => {
-      for row in rows {
-        match row.get("cwd") {
-          Some(Str(p)) if p != "" => {
-            job_cwds.push(p)
-            match real(p) { Some(r) if r != p => job_cwds.push(r); _ => () }
-          }
-          _ => ()
-        }
-      }
-    }
+  let (room_refs, live_paths) = match collect_live_room_refs(db) {
+    Ok(v) => v
     Err(_) => return Ok([])
   }
 
@@ -158,12 +180,7 @@ pub fn prune_orphan_rooms_now(w : World, t : host_runtime::CancelToken, db : sql
       let ws_st = stat(room_path + "/workspace")
       let mtime = if ws_st.kind > 0 && ws_st.mtime > room_st.mtime { ws_st.mtime } else { room_st.mtime }
       if now - mtime < min_age { continue }
-      if room_refs.contains(room_path) || room_refs.contains(raw_room) { continue }
-      let mut job_ref = false
-      for cwd in job_cwds {
-        if within(cwd, room_path) || within(cwd, raw_room) { job_ref = true; break }
-      }
-      if job_ref { continue }
+      if room_is_referenced(room_path, raw_room, room_refs, live_paths) { continue }
       let wts = collect_worktrees_for_room(w, root, [room_path, raw_room])
       match command(w, t, ["rm", "-rf", "--one-file-system", "--", room_path], 60000) {
         Ok(_) => {

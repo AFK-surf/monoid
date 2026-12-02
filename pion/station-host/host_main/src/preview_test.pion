@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
 
 extern "C" fn pipe(fds : Ptr) -> Int
 extern "C" fn write(fd : Int, buf : Ptr, len : Int) -> Int
@@ -66,4 +67,39 @@ test "preview host_fd_pump exits within 1s when CancelToken fires on stalled soc
   ptr_free(up_fds)
   ptr_free(cl_fds)
   ptr_free(ca_fds)
+}
+
+test "preview host_tcp_connect_cancellable aborts immediately on CancelToken and rejects invalid port" {
+  let ca_fds = ptr_alloc(8L)
+  debug_assert(pipe(ca_fds) == 0, "cancel pipe opened")
+  let ca_r = ptr_read_i32(ca_fds, 0L)
+  let ca_w = ptr_read_i32(ca_fds, 4L)
+  // Trigger cancellation before/during connect
+  let b = ptr_alloc(1L)
+  ptr_write_u8(b, 0L, 1)
+  let _ = write(ca_w, b, 1)
+  ptr_free(b)
+  let started = clock_monotonic_us()
+  let rc = host_tcp_connect_cancellable(1, ca_r, 15000)
+  let elapsed_ms = (clock_monotonic_us() - started) / 1000L
+  debug_assert(rc == -2 && elapsed_ms < 1000L, "cancelled connect returns -2 immediately")
+  debug_assert(host_tcp_connect_cancellable(0, -1, 1000) == -1, "port 0 rejected")
+  let _ = close(ca_r)
+  let _ = close(ca_w)
+  ptr_free(ca_fds)
+}
+
+test "search_cache_key isolates workspace and home flag across rapid switches" {
+  let v_home = host_upkeep::UpkeepViewer::{ workspace: "ws-a", home: true, scopes: ["read"], email: "", lang: "", manage: false }
+  let v_other = host_upkeep::UpkeepViewer::{ workspace: "ws-b", home: false, scopes: ["read"], email: "", lang: "", manage: false }
+  let v_same_ws_nonhome = host_upkeep::UpkeepViewer::{ workspace: "ws-a", home: false, scopes: ["read"], email: "", lang: "", manage: false }
+  let k1 = search_cache_key("alice", "report", v_home, 10)
+  let k2 = search_cache_key("alice", "report", v_other, 10)
+  let k3 = search_cache_key("alice", "report", v_same_ws_nonhome, 10)
+  debug_assert(k1 != k2, "different workspace produces distinct cache key")
+  debug_assert(k1 != k3, "different home flag produces distinct cache key")
+  let cache : Map[String, (Int64, String)] = Map::new()
+  cache.set(k1, (1000L, "{\"ws\":\"ws-a\"}"))
+  debug_assert(cache.get(k2).is_none(), "switching to ws-b within 5s must not hit ws-a cache")
+  debug_assert(cache.get(k3).is_none(), "switching home=false within 5s must not hit home=true cache")
 }

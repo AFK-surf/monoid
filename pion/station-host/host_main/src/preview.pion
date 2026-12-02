@@ -6,6 +6,7 @@ import "http1"
 import "station_common"
 
 extern "C" fn host_fd_set_nonblocking(fd : Int) -> Int
+extern "C" fn host_tcp_connect_cancellable(port : Int, cancel_fd : Int, timeout_ms : Int) -> Int
 extern "C" fn host_fd_write_cancellable(fd : Int, buf : Ptr, len : Int, cancel_fd : Int, timeout_ms : Int) -> Int
 extern "C" fn host_fd_read_cancellable(fd : Int, buf : Ptr, cap : Int, cancel_fd : Int, timeout_ms : Int) -> Int
 extern "C" fn host_fd_pump(upstream_fd : Int, client_fd : Int, cancel_fd : Int) -> Int
@@ -288,12 +289,14 @@ fn proxy_one_cancellable(
     send_plain_error(client_fd, "502 Bad Gateway", msg, cfd)
   }
 
-  let up = tcp_connect(w, "127.0.0.1", port)
+  let up = host_tcp_connect_cancellable(port, cfd, 15000)
+  if up == -2 {
+    return
+  }
   if up < 0 {
     send_502()
     return
   }
-  let _ = host_fd_set_nonblocking(up)
 
   let head_text = build_upstream_preview_head(method, upstream_path, port, req_headers, req_body.length())
   if !write_bytes_fd(up, head_text.to_bytes(), cfd, 15000) || (req_body.length() > 0 && !write_bytes_fd(up, req_body, cfd, 15000)) {

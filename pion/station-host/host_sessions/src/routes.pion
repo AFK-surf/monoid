@@ -97,7 +97,9 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     }))
     routes.pattern("DELETE","/admin-api/sessions/:key",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
-      host_http::Handler::Respond(call(box, Command::DeleteSession(key)))
+      host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
+        if box.send(Request::Http(Command::DeleteSession(key), done)) { wake() } else { let _ = done.send(host_http::Reply::{ status: 503, body: "station is stopping" }) }
+      })
     }))
     routes.pattern("PUT","/admin-api/threads/:id/closed-card",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let id = req.path.split("/")[3]
