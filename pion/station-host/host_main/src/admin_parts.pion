@@ -278,6 +278,7 @@ fn register_admin_parts(
   pool : AdminPool,
   local_admin : Bool,
   parts : Bool,
+  share : Option[host_upkeep::ShareHandle] = None,
 ) -> Unit {
   let fp_cache : Mutex[Map[String, String]] = Mutex::new(Map::new())
   let _ = stop
@@ -379,9 +380,18 @@ fn register_admin_parts(
         Err(e) => return parts_err(400, e)
         Ok(_) => ()
       }
-      if !station_sys::write_file_atomic(data + "/config.json", (base_codec::json_stringify(parsed) + "\n").to_bytes()) {
+      // (written whole in config.json's turn: no other writer of this process loses its change meanwhile)
+      let whole = match parsed { Obj(f) => f; _ => return parts_err(400, "invalid config") }
+      let written = host_upkeep::update_config(w, data, fn(cfg : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+        cfg.clear()
+        for kv in whole { cfg.push(kv) }
+        Ok(true)
+      })
+      if written.is_err() {
         return parts_err(500, "cannot write config.json")
       }
+      // (what is shared may have changed with it: the share actor brings it in line)
+      match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Changed) }; None => () }
       parts_json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     })
   }))

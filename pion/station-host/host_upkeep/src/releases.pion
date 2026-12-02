@@ -158,21 +158,25 @@ fn launch_back(w : World, data : String, plan : BackPlan, archive : String, toke
 }
 
 fn hold_auto(w : World,data : String,version : String) -> Result[Bool,String] {
-  let path = data + "/config.json"
-  let fields = read_limits(w,path)?
-  if station_common::json_bool_field(base_codec::json_obj(fields),"autoUpdate") != Some(true) { return Ok(false) }
-  base_codec::json_obj_set(fields,"autoUpdate",base_codec::json_bool(false))
-  base_codec::json_obj_set(fields,"autoUpdateAfter",base_codec::json_str(version))
-  fs_write_atomic_bytes(path,base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())?
-  Ok(true)
+  let held : Array[Bool] = []
+  update_config(w,data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
+    if station_common::json_bool_field(base_codec::json_obj(fields),"autoUpdate") != Some(true) { return Ok(false) }
+    base_codec::json_obj_set(fields,"autoUpdate",base_codec::json_bool(false))
+    base_codec::json_obj_set(fields,"autoUpdateAfter",base_codec::json_str(version))
+    held.push(true)
+    Ok(true)
+  })?
+  Ok(held.length() > 0)
 }
 
 fn undo_hold(w : World,data : String,version : String) -> Result[Unit,String] {
-  let path = data + "/config.json"
-  let fields = read_limits(w,path)?
-  if station_common::json_str_field(base_codec::json_obj(fields),"autoUpdateAfter") != Some(version) { return Ok(()) }
-  let kept : Array[(String,base_codec::Json)] = []
-  for field in fields { let (k,_) = field; if k != "autoUpdateAfter" { kept.push(field) } }
-  base_codec::json_obj_set(kept,"autoUpdate",base_codec::json_bool(true))
-  fs_write_atomic_bytes(path,base_codec::json_stringify(base_codec::json_obj(kept)).to_bytes())
+  update_config(w,data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
+    if station_common::json_str_field(base_codec::json_obj(fields),"autoUpdateAfter") != Some(version) { return Ok(false) }
+    let kept : Array[(String,base_codec::Json)] = []
+    for field in fields { let (k,_) = field; if k != "autoUpdateAfter" { kept.push(field) } }
+    base_codec::json_obj_set(kept,"autoUpdate",base_codec::json_bool(true))
+    fields.clear()
+    for kv in kept { fields.push(kv) }
+    Ok(true)
+  })
 }

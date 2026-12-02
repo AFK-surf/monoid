@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_http"
 import "host_runtime"
+import "host_upkeep"
 import "http"
 import "json"
 
@@ -49,6 +50,8 @@ pub enum Request {
   Read(String,String)
   Declared(String,String,Channel[Bool])
   Ended(String,String,Option[String])
+  // A Codex login of this station's renewed by the Codex running on it ("": done; else why not).
+  Renewed(String,String)
 }
 
 fn call(box : host_runtime::Mailbox[Request], command : Command) -> host_http::Reply {
@@ -60,7 +63,7 @@ fn call(box : host_runtime::Mailbox[Request], command : Command) -> host_http::R
   host_http::Reply::{status:503, body:"station is stopping"}
 }
 
-pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool) -> Unit {
+pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None) -> Unit {
   routes.add("POST","/mcp",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
@@ -139,6 +142,16 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       let ws = req.params.get("ws")
       host_http::Handler::Text(fn(text : String) -> host_http::Reply { call(box, Command::PutDecisionPolicy(ws, text)) })
     }))
+    match share {
+      // Shared with the workspace's other stations, or no longer (accounts.ts `profiles/:id/share`): the share actor's.
+      Some(sh) => routes.pattern("POST","/admin-api/profiles/:id/share",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+        host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
+          if !sh.send(host_upkeep::ShareMsg::Profile(id,json::stringify(body),"",done)) { let _ = done.send(host_http::Reply::{status:503,body:"station is stopping"}) }
+        })
+      }))
+      None => ()
+    }
     routes.get("/admin-api/overview",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let ws = req.params.get("ws")
       host_http::Handler::Respond(call(box, Command::GetOverview(ws)))
