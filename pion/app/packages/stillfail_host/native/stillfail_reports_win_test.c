@@ -2,7 +2,7 @@
 // reports.json, crash-file and watchdog cases (the same port, kept 1:1) plus the borrowed UTF-8 `(ptr, len)` entry's
 // slicing (`sf_utf8_dup`, `sf_utf8_is`). Built and run on any OS, e.g.
 // `cc -Wall -Wextra -Werror -std=c11 pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c`
-// (CI: `pion-app-host-build` on Linux, `pion-app-host-windows` with clang for x86_64-pc-windows-msvc).
+// (CI: `pion-ui-check` on Linux, `pion-app-host-windows` with clang for x86_64-pc-windows-msvc).
 
 #define SF_REPORTS_PURE
 #include "stillfail_reports_win.c"

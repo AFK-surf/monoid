@@ -133,8 +133,10 @@ static char *sf_buf_take(sf_buf *b) {
 // A NUL-terminated copy of the first `len` bytes at `p` ("" for none or a negative length; NULL only when out of
 // memory). Never reads past `len`.
 static char *sf_utf8_dup(const void *p, int64_t len) {
+  // (the length checked as it came, 64-bit, before it is made a size_t: on a 32-bit size_t a length past SIZE_MAX
+  // would wrap to a small one and copy only part of the slice)
+  if (p && len > 0 && (uint64_t)len > (uint64_t)(SIZE_MAX - 1)) return NULL;
   size_t n = (p && len > 0) ? (size_t)len : 0;
-  if (n > SIZE_MAX - 1) return NULL;
   char *out = (char *)malloc(n + 1);
   if (!out) return NULL;
   if (n) memcpy(out, p, n);
