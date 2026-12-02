@@ -2092,21 +2092,22 @@ fn subchats_sheet_group_head_node(
         fn(_) { group.open.set(!group.open.untracked()) },
         expanded=fn() { group.open.get() },
         fn(h) {
-          @sf.style_node(h, fn() { @sf.quiet_row_middle })
+          // (its icon and words where the rows' marks and titles stand: @sfpages.subchat_row_body_node's)
+          @sf.style_node(h, fn() { @sf.quiet_row_middle.then(@sf.list_row_in(Side)) })
           h.radius(Is(@sf.quiet_row_corner)) |> ignore
           @sf.hover_ground_node(h)
           let lit = fn() { @sf.lit_node(h) }
           let hot = fn() { lit() || group.open.get() }
-          h.box(fn(d) {
-            d.width(Is(Some(16.0))).lines_up(Is(Some(Middle))).lies_along(Is(Middle)).shrink(Is(0.0)) |> ignore
-            @sf.icon_node(d, icon, 14.0, By(fn() { if hot() { @sf.theme().p.text } else { @sf.theme().p.muted } })) |> ignore
+          h.box(fn(lead) {
+            lead.grow(Is(1.0)).shrink(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))) |> ignore
+            @sfpages.subchats_fold_lead_node(
+              lead,
+              fn() { icon },
+              fn() { if hot() { @sf.theme().p.text } else { @sf.theme().p.muted } },
+              label,
+              fn() { if hot() { job_name } else { subchats_sec_title } },
+            )
           })
-          |> ignore
-          @sf.words_node(h, label, fn() { if hot() { job_name } else { subchats_sec_title } })
-          .grow(Is(1.0))
-          .shrink(Is(1.0))
-          .basis(Is(Some(0.0)))
-          .min_width(Is(Some(0.0)))
           |> ignore
           h.box(fn(end) {
             @sf.style_node(end, fn() { subchats_fold_left }, in_row=true)
@@ -2144,22 +2145,16 @@ fn subchats_sheet_more_node(b : @view.View, sheet : SubchatsSheet) -> Unit {
   @sf.card_piece_node(b, fn() { @sf.CardFoot }, fn(k) {
     k.box(fn(l) { @sf.style_node(l, fn() { subchats_more_line }) }) |> ignore
     @sf.action_box_node(k, words, fn(_) { (sheet.toggle_more)() }, expanded=sheet.more_now, fn(h) {
-      @sf.style_node(h, fn() { @sf.quiet_row_middle })
+      @sf.style_node(h, fn() { @sf.quiet_row_middle.then(@sf.list_row_in(Side)) })
       h.radius(Is(@sf.quiet_row_corner)) |> ignore
       @sf.hover_ground_node(h)
-      h.box(fn(d) {
-        d.width(Is(Some(16.0))).lines_up(Is(Some(Middle))).lies_along(Is(Middle)).shrink(Is(0.0)) |> ignore
-        @sf.icon_node(
-          d,
-          "",
-          14.0,
-          By(fn() { if @sf.lit_node(h) { @sf.theme().p.text } else { @sf.theme().p.subtle } }),
-          name_now=fn() { if (sheet.more_now)() { "chevron-up" } else { "chevron-down" } },
-        )
-        |> ignore
-      })
-      |> ignore
-      @sf.words_node(h, words, fn() { if @sf.lit_node(h) { subchats_fold_hot } else { subchats_fold_words } }) |> ignore
+      @sfpages.subchats_fold_lead_node(
+        h,
+        fn() { if (sheet.more_now)() { "chevron-up" } else { "chevron-down" } },
+        fn() { if @sf.lit_node(h) { @sf.theme().p.text } else { @sf.theme().p.subtle } },
+        words,
+        fn() { if @sf.lit_node(h) { subchats_fold_hot } else { subchats_fold_words } },
+      )
     })
     |> ignore
   })
@@ -2352,6 +2347,8 @@ fn subchats_sheet_row_node(b : @view.View, row : SubchatSheetRow, sheet : Subcha
 }
 
 ///|
+/// A sub-chat's row on the sheet's card (`k`, a piece of it): pressed, its chat (the sheet closed first); what it says a
+/// chat list's row's (@sfpages.subchat_row_body_node), as far in from the card's sides as the card's other rows' words.
 fn subchat_sheet_item_node(
   k : @view.View,
   item : () -> @sfbase.OpenedChat?,
@@ -2362,23 +2359,6 @@ fn subchat_sheet_item_node(
     match item() {
       Some(o) => o.chat.title
       None => ""
-    }
-  }
-  let state_text = fn() {
-    let ft = found_text()
-    if ft != "" {
-      ft
-    } else {
-      match item() {
-        Some(o) => @sfpages.subchat_row_state_text(o)
-        None => ""
-      }
-    }
-  }
-  let is_archived = fn() {
-    match item() {
-      Some(o) => o.archived
-      None => false
     }
   }
   @sf.quiet_row_node(
@@ -2395,39 +2375,7 @@ fn subchat_sheet_item_node(
       }
     },
     fn(row) {
-      row.box(fn(line) {
-        @sf.style_node(line, fn() { info_more_line }, in_row=true)
-        line.box(fn(d) {
-          d.width(Is(Some(16.0))).lines_up(Is(Some(Middle))) |> ignore
-          @sf.quiet_first_line(d)
-          d.pick(at_once=true, fn() { @sfpages.subchat_mark_kind(item()) }, fn(m, kind) {
-            match kind {
-              0 => @sf.state_dot_node(m, size=8.0, breathes=true, fn() { "live" })
-              1 => @sf.state_dot_node(m, size=8.0, breathes=true, fn() { "restart" })
-              2 => @sf.state_dot_node(m, size=8.0, breathes=false, fn() { "fail" })
-              3 => @sf.icon_node(m, "archive", 14.0, By(fn() { @sf.theme().p.muted })) |> ignore
-              4 => @sf.icon_node(m, "check", 14.0, By(fn() { @sf.theme().p.green_ink })) |> ignore
-              _ => @sf.icon_node(m, "spawned", 14.0, By(fn() { @sf.theme().p.muted })) |> ignore
-            }
-          })
-        })
-        |> ignore
-        line.box(fn(w) {
-          @sf.style_node(w, fn() { subchats_sheet_words }, in_row=true)
-          w.grow(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))) |> ignore
-          @sf.words_node(w, title, fn() { if is_archived() { job_name_off } else { job_name } }).allow_ellipsis(Is(true)) |> ignore
-          w.show(at_once=true, fn() { state_text() != "" }, fn(st) {
-            @sf.words_node(st, state_text, fn() { subchats_sheet_state }).allow_ellipsis(Is(true)) |> ignore
-          })
-        })
-        |> ignore
-        line.box(fn(c) {
-          @sf.quiet_first_line(c)
-          @sf.row_chevron_node(c)
-        })
-        |> ignore
-      })
-      |> ignore
+      row.box(fn(inner) { @sfpages.subchat_row_body_node(inner, item, Side, found=found_text) }) |> ignore
     },
   )
   |> ignore
@@ -2435,15 +2383,7 @@ fn subchat_sheet_item_node(
 
 ///|
 // kept across runs: a value (no field of it changes)
-let subchats_sheet_row_look : @ui.Style = @sf.quiet_row_style.then(@ui.css("py=S2 align=ACenter"))
-
-///|
-// kept across runs: a value (no field of it changes)
-let subchats_sheet_words : @ui.Style = @ui.css("gap=SPx")
-
-///|
-// kept across runs: a value (no field of it changes)
-let subchats_sheet_state : @ui.TextStyle = @ui.text_style(size=Meta, color=Muted, wrap=false, w=Cut)
+let subchats_sheet_row_look : @ui.Style = @ui.css("row w=Full")
 
 ///|
 // kept across runs: a value (no field of it changes)

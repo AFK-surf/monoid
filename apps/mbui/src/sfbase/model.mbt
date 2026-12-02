@@ -28,6 +28,17 @@ pub(all) struct RowAgent {
 }
 
 ///|
+/// An agent of a row from the core's `RowAgent`.
+pub fn row_agent_of(a : Json) -> RowAgent {
+  {
+    key: text(Some(a), "key"),
+    maker: text(field(Some(a), "maker"), "id"),
+    runtime: text(Some(a), "runtime"),
+    text: text(Some(a), "agentText"),
+  }
+}
+
+///|
 /// Someone in a chat, as the core names them.
 #derive(Eq)
 pub(all) struct Person {
@@ -163,19 +174,44 @@ pub(all) struct OpenedChat {
   archived : Bool
   note : String
   led : Bool
+  /// its row's mark as a chat list's says it (ChatItem's `tone`: alert, wait, busy; "" none)
+  tone : String
+  /// a card's line's lead word, drawn bold before the rest (ChatItem's `state_lead_text`)
+  state_lead_text : String
+  /// what follows the lead in its line (ChatItem's `state_rest`)
+  state_rest : String
+  /// its last message's line, for its row's second line where it has no state to say ("" none)
+  last : String
+  /// its station's mark, where its workspace has several (ChatItem's)
+  station_emoji : String
+  station_icon : String
+  /// its agents by their marks (ChatItem's `agents`)
+  agents : Array[RowAgent]
 }
 
 ///|
 /// A single `OpenedChat` object from JSON.
 pub fn opened_item_of(o : Json?) -> OpenedChat {
   {
-    chat: { station: text(o, "station"), session: text(o, "session"), title: text(o, "title"), station_name: "" },
+    chat: {
+      station: text(o, "station"),
+      session: text(o, "session"),
+      title: text(o, "title"),
+      station_name: text(o, "stationName"),
+    },
     mark: text(o, "mark"),
     state_lead: text(o, "stateLead"),
     state_text: text(o, "stateText"),
     archived: flag(o, "archived"),
     note: text(o, "note"),
     led: flag(o, "led"),
+    tone: text(o, "tone"),
+    state_lead_text: text(o, "stateLeadText"),
+    state_rest: text(o, "stateRest"),
+    last: text(field(o, "last"), "preview"),
+    station_emoji: text(o, "stationEmoji"),
+    station_icon: text(o, "stationIcon"),
+    agents: items(o, "agents").map(row_agent_of),
   }
 }
 
@@ -405,14 +441,7 @@ pub fn chat_item(v : Json) -> ChatItem {
     swipe_ask: opt_text(s, "swipeAsk"),
     ago: text(time, "ago"),
     full: text(time, "full"),
-    agents: items(s, "agents").map(fn(a) {
-      {
-        key: text(Some(a), "key"),
-        maker: text(field(Some(a), "maker"), "id"),
-        runtime: text(Some(a), "runtime"),
-        text: text(Some(a), "agentText"),
-      }
-    }),
+    agents: items(s, "agents").map(row_agent_of),
     people: items(s, "people").map(person_of),
     creator: text(field(s, "creator"), "id"),
     pinned: match field(s, "pinned") {

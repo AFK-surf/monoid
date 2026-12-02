@@ -769,10 +769,40 @@ pub fn row_tone(item : ChatItem) -> String {
 }
 
 ///|
+/// What a sub-chat's row says of it (row_tone's, as a chat list's row): the core's `tone` when it says one; else, from
+/// a core before it, of its mark and what leads its line (failed: alert; asking, a card or blocked: wait; at work: busy).
+/// Archived, none: what it said is past. Never `done`: a sub-chat is not unread to its leader.
+pub fn opened_tone(o : OpenedChat) -> String {
+  if o.archived {
+    return ""
+  }
+  match o.tone {
+    "alert" | "busy" | "wait" => o.tone
+    _ =>
+      if o.mark == "failed" {
+        "alert"
+      } else if o.state_lead is ("need" | "decision") || o.mark == "block" {
+        "wait"
+      } else if o.mark == "run" {
+        "busy"
+      } else {
+        ""
+      }
+  }
+}
+
+///|
 /// A row's agents by their mark: those that look the same (one maker's models) once (RowPicture agentGroups).
 pub fn row_agent_groups(item : ChatItem) -> Array[RowAgent] {
+  agent_groups(item.agents)
+}
+
+///|
+/// Agents by their mark: those that look the same (one maker's models) once, the first of each (RowPicture agentGroups):
+/// a chat list's row's, a sub-chat's.
+pub fn agent_groups(agents : Array[RowAgent]) -> Array[RowAgent] {
   let groups : Array[RowAgent] = []
-  for a in item.agents {
+  for a in agents {
     let key = if a.maker != "" { a.maker } else { a.runtime }
     let mut has_group = false
     for g in groups {

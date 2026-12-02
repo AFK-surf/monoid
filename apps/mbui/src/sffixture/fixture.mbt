@@ -586,6 +586,87 @@ fn with_opened(v : Json?) -> Json? {
 }
 
 ///|
+/// The agents a made-up sub-chat is given, by its place in its list: one maker's, two, or more than three (+N), so each
+/// list shows the marks a chat list's row does.
+fn subchat_agents(i : Int) -> Json {
+  let claude = agent_named("anthropic", "claude", "Claude Opus 5.5 · 高")
+  let codex = agent_named("openai", "codex", "GPT-6.2 Astra · 中")
+  let gemini = agent_named("google", "gemini", "Gemini 4 Neon")
+  let sets : Array[Array[Json]] = [
+    [claude],
+    [codex, claude],
+    [gemini],
+    [claude, codex, gemini, agent_named("deepseek", "dsh", "DeepSeek V5"), agent_named("qwen", "dsh", "Qwen 4 Max")],
+    [codex],
+    [claude, gemini],
+  ]
+  Json::array(sets[i % sets.length()])
+}
+
+///|
+fn agent_named(maker : String, runtime : String, text : String) -> Json {
+  match agent(maker, runtime) {
+    Object(a) => {
+      let a = a.copy()
+      a["agentText"] = Json::string(text)
+      Json::object(a)
+    }
+    other => other
+  }
+}
+
+///|
+/// A chat's `opened` as the core gives each of them now (views.ts #openedEntries): its station by name (and its mark, the
+/// workspace having two); one not archived its agents, its tone (present.ts openedState: failed alert, asking or blocked
+/// wait, at work busy), what follows its line's lead, and its last message's line.
+fn subchats_dressed(v : Json?) -> Json? {
+  guard v is Some(Object(m)) else { return v }
+  guard m.get("opened") is Some(Array(list)) else { return v }
+  let out : Array[Json] = []
+  for i, o in list {
+    guard o is Object(x) else {
+      out.push(o)
+      continue
+    }
+    let x = x.copy()
+    let station = text(Some(o), "station")
+    x["stationName"] = Json::string(if station == "ws1/st1" { "Willow" } else { "Maple" })
+    x["stationIcon"] = Json::string(if station == "ws1/st1" { "glyph:desktop" } else { "glyph:laptop:teal" })
+    if !flag(Some(o), "archived") {
+      x["agents"] = subchat_agents(i)
+      let mark = text(Some(o), "mark")
+      let lead = text(Some(o), "stateLead")
+      let tone = if mark == "failed" {
+        "alert"
+      } else if mark == "block" || lead == "need" || lead == "decision" {
+        "wait"
+      } else if mark == "run" {
+        "busy"
+      } else {
+        ""
+      }
+      if tone != "" {
+        x["tone"] = Json::string(tone)
+      }
+      let said = text(Some(o), "stateText")
+      if lead != "" && !x.contains("stateRest") {
+        // (its words after the lead's: 要你帮忙：…'s, 做完了：…'s; what waits or watches whole)
+        let rest = match said.find("：") {
+          Some(k) if lead != "watch" && lead != "wait" => said.exact_view(start=k + "：".length()).to_owned()
+          _ => said
+        }
+        x["stateRest"] = Json::string(rest)
+      }
+      x["last"] = { "seq": Json::number((i + 3).to_double()), "preview": "我先把现状过一遍，有结论了再同步。" }
+    }
+    out.push(Json::object(x))
+  }
+  let m = m.copy()
+  m["opened"] = Json::array(out)
+  Some(Json::object(m))
+}
+
+///|
 /// Rich led sub-chats fixture (chat-subchats-pop, chat-subchats-panel): 4 led sub-chats (running, waiting, done,
 /// archived) plus 1 non-led chat opened for a person (excluded from sub-chats bar entry, popover, panel and sheet).
 fn with_subchats(v : Json?) -> Json? {
@@ -1969,21 +2050,21 @@ fn fixture_answer(f : Fixture, name : String, params : Map[String, Json], versio
     "profile" =>
       @settings.profile_said(fixture_topic_inner(f, "profiles", { "scope": Json::string(text(Some(Json::object(params)), "scope")) }), params)
     "chat" if f.mode == "chat-subchats-tall" && params.get("session") is Some(String("s-c1")) =>
-      fixture_with_tabs(f, params, with_subchats_tall(value))
+      fixture_with_tabs(f, params, subchats_dressed(with_subchats_tall(value)))
     "chat" if f.mode == "chat-subchats-idle" && params.get("session") is Some(String("s-c1")) =>
-      fixture_with_tabs(f, params, with_subchats_idle(value))
+      fixture_with_tabs(f, params, subchats_dressed(with_subchats_idle(value)))
     "chat" if f.mode == "chat-subchats-done-only" && params.get("session") is Some(String("s-c1")) =>
-      fixture_with_tabs(f, params, with_subchats_done_only(value))
+      fixture_with_tabs(f, params, subchats_dressed(with_subchats_done_only(value)))
     "chat" if f.mode == "chat-subchats-done-many" && params.get("session") is Some(String("s-c1")) =>
-      fixture_with_tabs(f, params, with_subchats_done_many(value))
+      fixture_with_tabs(f, params, subchats_dressed(with_subchats_done_many(value)))
     "chat" if f.mode == "chat-subchats-many" && params.get("session") is Some(String("s-c1")) =>
-      fixture_with_tabs(f, params, with_subchats_many(value))
+      fixture_with_tabs(f, params, subchats_dressed(with_subchats_many(value)))
     "chat" if f.mode == "chat-subchats-one" && params.get("session") is Some(String("s-c1")) =>
-      fixture_with_tabs(f, params, with_subchats_one(value))
+      fixture_with_tabs(f, params, subchats_dressed(with_subchats_one(value)))
     "chat" if f.mode == "chat-subchats-one-note" && params.get("session") is Some(String("s-c1")) =>
-      fixture_with_tabs(f, params, with_subchats_one_note(value))
+      fixture_with_tabs(f, params, subchats_dressed(with_subchats_one_note(value)))
     "chat" if f.mode.has_prefix("chat-subchats") && params.get("session") is Some(String("s-c1")) =>
-      fixture_with_tabs(f, params, with_subchats(value))
+      fixture_with_tabs(f, params, subchats_dressed(with_subchats(value)))
     "chat" if f.mode == "chat-lineage-long" && params.get("session") is Some(String("s-c1")) =>
       fixture_with_tabs(f, params, with_lineage_long(value))
     "chat" if f.mode == "chat-lineage" && params.get("session") is Some(String("s-c1")) =>
