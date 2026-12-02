@@ -43,8 +43,8 @@ pub enum CommaRpcKind {
   VerifyTaskWorkspace(String, String)
   // (connect_id, connect_ws, owner_email)
   Capabilities(String, String, String)
-  // (product, tenant_name, group_name) -> persisted via host_upkeep::update_config
-  PersistPeerInfo(Option[String], Option[String], Option[String])
+  // (dial_server, dial_token, product, tenant_name, group_name) -> persisted via host_upkeep::update_config
+  PersistPeerInfo(String, String, Option[String], Option[String], Option[String])
   // (connect_ws, task_ref, after, limit)
   RouterRead(String, String, Int64, Int)
   // (connect_ws, task_ref, seq, file, offset)

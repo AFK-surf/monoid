@@ -64,12 +64,47 @@ test "P0-2/P1-2/P1-3/P1-4: safe fd read_file, symlink refusal, said DB, strict e
   let rf_req = base_codec::json_obj([
     ("readFile", base_codec::json_obj([("thread", base_codec::json_int(10)), ("seq", base_codec::json_int(1)), ("file", base_codec::json_str("note.txt")), ("offset", base_codec::json_int(6))])),
   ])
-  let rf_res = match handle_peer_comma_read_file(None, db, root, "ws_1", rf_req) { Ok(j) => j; Err(e) => panic(e) }
+  let mut rf_out : Option[Result[base_codec::Json, String]] = None
+  handle_peer_comma_read_file(None, db, root, "ws_1", rf_req, fn(r : Result[base_codec::Json, String]) -> Unit { rf_out = Some(r) })
+  let rf_res = match rf_out { Some(Ok(j)) => j; Some(Err(e)) => panic(e); None => panic("no rf callback") }
   debug_assert(field(rf_res, "name") == "note.txt", "file name")
   let decoded = match base_codec::base64_decode(field(rf_res, "data")) { Some(b) => b.to_string(); None => "" }
   debug_assert(decoded == "from-remote-station", "chunk bytes match")
 
-  // 5. P1-2: `SERVED` registers all 3 cross-station Comma peer methods
+  // 5. P1-1: `comma_session_room_of` accepts only `<data>/sessions/<connect>/<session>/workspace`
+  let sess_room = root + "/sessions/chat/s-arch"
+  let ext_dir = root + "/external/workspace"
+  debug_assert((station_jobs::sys_fs().mkdir_p)(sess_room), "mkdir session room")
+  debug_assert((station_jobs::sys_fs().mkdir_p)(ext_dir), "mkdir external workspace")
+  debug_assert(comma_session_room_of(root, sess_room + "/workspace").is_some(), "packed session room accepted")
+  debug_assert(comma_session_room_of(root, ext_dir).is_none(), "external /workspace rejected")
+
+  // 6. P2-2: changing server/token clears learned org identity and blocks stale peer writeback
+  let cfg_fs : Array[(String, base_codec::Json)] = [
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cm")),
+        ("kind", base_codec::json_str("comma")),
+        ("comma", base_codec::json_obj([
+          ("server", base_codec::json_str("https://a.example")),
+          ("token", base_codec::json_str("tok_1")),
+          ("product", base_codec::json_str("cft")),
+          ("tenantName", base_codec::json_str("Acme")),
+          ("groupName", base_codec::json_str("Core")),
+        ])),
+      ]),
+    ])),
+  ]
+  debug_assert(host_connects::apply_connect_config_patch(cfg_fs, "cm", base_codec::json_obj([("comma", base_codec::json_obj([("server", base_codec::json_str("https://a.example"))]))])).is_ok(), "same server patch")
+  let c_kept = match base_codec::json_get(base_codec::json_obj(cfg_fs), "connects") { Some(Arr(xs)) => xs[0]; _ => base_codec::json_null() }
+  debug_assert(field(prop(c_kept, "comma"), "product") == "cft", "same server preserves product")
+  debug_assert(host_connects::apply_connect_config_patch(cfg_fs, "cm", base_codec::json_obj([("comma", base_codec::json_obj([("token", base_codec::json_str("tok_2"))]))])).is_ok(), "new token patch")
+  let c_clr = match base_codec::json_get(base_codec::json_obj(cfg_fs), "connects") { Some(Arr(xs)) => xs[0]; _ => base_codec::json_null() }
+  debug_assert(field(prop(c_clr, "comma"), "product") == "" && field(prop(c_clr, "comma"), "tenantName") == "", "new token clears org identity")
+  let stale_ok = host_connects::apply_comma_peer_info_fields(cfg_fs, "cm", "https://a.example", "tok_1", host_connects::CommaPeerInfo::{ product: Some("cft"), tenant_name: Some("Old"), group_name: None })
+  debug_assert(!stale_ok, "stale dial token cannot overwrite new connection identity")
+
+  // 7. P1-2: `SERVED` registers all 3 cross-station Comma peer methods
   debug_assert(SERVED.contains("outflow.read") && SERVED.contains("comma.say") && SERVED.contains("comma.read_file"), "SERVED includes peer comma methods")
 
   db.close()

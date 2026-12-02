@@ -1,6 +1,7 @@
 import "host_runtime"
 import "host_http"
 import "host_connects"
+import "host_shim"
 import "base_codec"
 import "sql_db"
 import "station_drivers"
@@ -52,6 +53,8 @@ struct TurnOwner {
   borrow : Borrowing
   comma_bridge : host_connects::CommaBridge
   owner_active : Map[String, Int64]
+  tar_waiters : Map[Int64, (host_shim::ShellDone) -> Unit]
+  mut next_tar_id : Int64
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {

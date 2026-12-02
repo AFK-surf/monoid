@@ -217,6 +217,17 @@ fn admin_put_connect(
     Err(e) => return reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
     Ok(_) => ()
   }
+  // P2-1: synchronously clear 401/403 latch on disable or credential/workspace change (no 100 ms supervisor race).
+  let clear_auth = match base_codec::json_get(patch, "enabled") { Some(Bool(false)) => true; _ => false }
+  || match base_codec::json_get(patch, "comma") {
+    Some(Obj(cfs)) => {
+      let co = base_codec::json_obj(cfs)
+      base_codec::json_get(co, "server").is_some() || base_codec::json_get(co, "token").is_some()
+    }
+    _ => false
+  }
+  || base_codec::json_get(patch, "workspace").is_some()
+  if clear_auth { owner.comma_bridge.clear_auth_failed(connect_id) }
   publish_overview(w, db, data, connects, owner, admin, events)
   admin_get_overview_full(w, db, data, None, connects, owner)
 }

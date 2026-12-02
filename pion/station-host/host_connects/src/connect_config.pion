@@ -165,8 +165,28 @@ pub fn apply_connect_config_patch(
     match base_codec::json_get(patch, "comma") {
       Some(Obj(cpatch)) => {
         let cur_c = match base_codec::json_get(base_codec::json_obj(fs), "comma") { Some(Obj(cfs)) => cfs; _ => [] }
-        for pair in cpatch { base_codec::json_obj_set(cur_c, pair.0, pair.1) }
-        base_codec::json_obj_set(fs, "comma", base_codec::json_obj(cur_c))
+        let cur_obj = base_codec::json_obj(cur_c)
+        let prev_server = j_str(cur_obj, "server").trim()
+        let prev_token = j_str(cur_obj, "token").trim()
+        let mut cred_changed = false
+        for pair in cpatch {
+          if pair.0 == "server" {
+            let ns = match pair.1 { Str(s) => s.trim(); _ => "" }
+            if ns != prev_server { cred_changed = true }
+          } else if pair.0 == "token" {
+            let nt = match pair.1 { Str(s) => s.trim(); _ => "" }
+            if nt != prev_token { cred_changed = true }
+          }
+        }
+        let next_c : Array[(String, base_codec::Json)] = []
+        for pair in cur_c {
+          if cred_changed && (pair.0 == "product" || pair.0 == "tenantName" || pair.0 == "groupName") {
+            continue
+          }
+          next_c.push(pair)
+        }
+        for pair in cpatch { base_codec::json_obj_set(next_c, pair.0, pair.1) }
+        base_codec::json_obj_set(fs, "comma", base_codec::json_obj(next_c))
       }
       _ => ()
     }
@@ -349,6 +369,8 @@ pub fn find_connect_cfg(
 pub fn apply_comma_peer_info_fields(
   cfg_fields : Array[(String, base_codec::Json)],
   connect_id : String,
+  expected_server : String,
+  expected_token : String,
   learned : CommaPeerInfo,
 ) -> Bool {
   let connects = match base_codec::json_get(base_codec::json_obj(cfg_fields), "connects") {
@@ -365,6 +387,11 @@ pub fn apply_comma_peer_info_fields(
     let fs = match item { Obj(pairs) => pairs; _ => [] }
     let cfields = match base_codec::json_get(item, "comma") { Some(Obj(cfs)) => cfs; _ => [] }
     let cobj = base_codec::json_obj(cfields)
+    // Guard against late `connected` writeback from a superseded dial after server/token changed.
+    if j_str(cobj, "server").trim() != expected_server.trim() || j_str(cobj, "token").trim() != expected_token.trim() {
+      next_connects.push(item)
+      continue
+    }
     let prev_prod = comma_product_of(j_str(cobj, "product").trim())
     let prev_tenant = { let s = j_str(cobj, "tenantName").trim(); if s != "" { Some(s) } else { None } }
     let prev_group = { let s = j_str(cobj, "groupName").trim(); if s != "" { Some(s) } else { None } }

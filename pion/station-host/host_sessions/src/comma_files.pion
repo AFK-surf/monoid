@@ -2,9 +2,9 @@ import "base_codec"
 import "crypto"
 import "host_connects"
 import "host_runtime"
+import "host_shim"
 import "js_json"
 import "nodepath"
-import "proc"
 import "readops_core"
 import "readops_usage"
 import "sql_db"
@@ -109,64 +109,127 @@ fn comma_said_remember(data : String, eff_ws : String, home_ws : String, key : S
   sdb.close()
 }
 
-// Extracts a single archived member (`uploads/<rel>`) from `<room>/workspace.tar.zst` with a 50 MiB cap.
-fn read_archived_member_bytes(w : World, archive : String, member : String) -> Result[Option[Bytes], String] {
-  if station_sys::stat_raw(archive).is_none() { return Ok(None) }
-  let candidates = [member, "./" + member]
-  for cand in candidates {
-    let mut found : Option[Bytes] = None
-    let out = host_runtime::with_child(
-      w,
-      ["env", "-u", "TAR_OPTIONS", "tar", "--zstd", "-xOf", archive, cand],
-      proc::spawn_options(),
-      fn(child : proc::Child) -> Result[Unit, String] {
-        let chunks : Array[Bytes] = []
-        let mut total = 0L
-        let mut too_large = false
-        while true {
-          match proc::child_read_stdout_timeout(w, child, 65536, 5000) {
-            Ok(Data(b)) if b.length() > 0 => {
-              total = total + b.length().to_int64()
-              if total > COMMA_READ_FILE_MAX_BYTES {
-                too_large = true
-                break
-              }
-              chunks.push(b)
-            }
-            Ok(Eof) => break
-            Ok(_) => break
-            Err(_) => break
-          }
-        }
-        if too_large {
-          let _ = proc::child_kill_tree(w, child)
-          let _ = proc::child_wait(w, child)
-          return Err("file too large")
-        }
-        let ok_exit = match proc::child_wait(w, child) { Ok(Exited(0)) => true; _ => false }
-        if !ok_exit { return Ok(()) }
-        let combined = Bytes::new(total.to_int())
-        let mut pos = 0
-        for c in chunks {
-          for i in 0..<c.length() { combined[pos + i] = c[i] }
-          pos = pos + c.length()
-        }
-        found = Some(combined)
-        Ok(())
-      },
-    )
-    match out {
-      Err(e) => if e == "file too large" { return Err(e) }
-      Ok(_) => match found { Some(b) => return Ok(Some(b)); None => () }
+// Aligned 1:1 with `Files::room_of` (`pion/station/packages/builders_replica/src/values.pion:1611-1648`):
+// returns the canonical session room `<sessions>/<connect>/<session>` only when `workspace` resolves to
+// `<sessions>/<connect>/<session>/workspace` under `<data>/sessions` (never external folders ending in `/workspace`).
+fn comma_session_room_of(data : String, workspace : String) -> Option[String] {
+  let sessions = match station_sys::realpath(data + "/sessions") {
+    Some(s) => s
+    None => return None
+  }
+  let mut ws = workspace.trim()
+  while ws.ends_with("/") && ws.length() > 1 { ws = ws.slice(0, ws.length() - 1) }
+  let canon = match station_sys::realpath(ws) {
+    Some(p) => Some(p)
+    None => if ws.ends_with("/workspace") {
+      match station_sys::realpath(ws.slice(0, ws.length() - 10)) {
+        Some(parent) => Some(parent + "/workspace")
+        None => None
+      }
+    } else {
+      None
     }
   }
-  Ok(None)
+  let p = match canon { Some(v) => v; None => return None }
+  let rel = match relative_under_dir(p, sessions) { Some(r) => r; None => return None }
+  let segs = match nodepath::relative_parts("/", rel) { Some(xs) => xs; None => return None }
+  if segs.length() != 3 || segs[2] != "workspace" { return None }
+  Some(sessions + "/" + segs[0] + "/" + segs[1])
+}
+
+fn read_ro_file_chunk(ro : station_sys::ReadOnlyFile, file_name : String, offset : Int64) -> Result[String, String] {
+  let total = ro.size
+  if total > COMMA_READ_FILE_MAX_BYTES {
+    let _ = ro.close()
+    return Ok("{\"missing\":\"file too large\"}")
+  }
+  if offset > total {
+    let _ = ro.close()
+    return Ok("{\"missing\":\"offset past end\"}")
+  }
+  let rem = total - offset
+  let take = if rem > COMMA_READ_FILE_PART { COMMA_READ_FILE_PART } else { rem }
+  let part = if take > 0L {
+    match ro.pread(offset, take) {
+      Ok(b) => b
+      Err(_) => {
+        let _ = ro.close()
+        return Ok("{\"missing\":\"no longer on its station\"}")
+      }
+    }
+  } else {
+    Bytes::new(0)
+  }
+  let _ = ro.close()
+  Ok(base_codec::json_stringify(base_codec::json_obj([
+    ("name", base_codec::json_str(file_name)),
+    ("size", base_codec::json_num(total.to_double())),
+    ("offset", base_codec::json_num(offset.to_double())),
+    ("data", base_codec::json_str(base_codec::base64_encode(part))),
+  ])))
+}
+
+// Reads a single archived member (`uploads/<rel>`) from `<room>/workspace.tar.zst` via in-process
+// `libstillfail_shell.a` `tar.file` (matching `station/src/sessions/archive.ts:665-679`),
+// distinguishing genuine member absence (`found: false` -> missing) from runtime/decompression errors (`Err`).
+fn read_archived_member_async(
+  owner : TurnOwner,
+  room : String,
+  rel : String,
+  file_name : String,
+  offset : Int64,
+  on_done : (Result[String, String]) -> Unit,
+) -> Unit {
+  let archive = room + "/workspace.tar.zst"
+  if station_sys::stat_raw(archive).is_none() {
+    on_done(Ok("{\"missing\":\"no longer on its station\"}"))
+    return
+  }
+  let parts = match nodepath::relative_parts("/", rel) {
+    Some(xs) if xs.length() > 0 => xs
+    _ => { on_done(Ok("{\"missing\":\"no such file\"}")); return }
+  }
+  let wanted : Array[base_codec::Json] = [base_codec::json_str("uploads")]
+  for seg in parts { wanted.push(base_codec::json_str(seg)) }
+  let id = owner.next_tar_id
+  owner.next_tar_id = id + 1L
+  let tag = station_sys::random_hex(8).unwrap_or(id.to_string())
+  let out_name = "workspace.tar.zst.reading-" + tag
+  let out_path = room + "/" + out_name
+  owner.tar_waiters.set(id, fn(d : host_shim::ShellDone) -> Unit {
+    if d.error != "" {
+      let _ = station_sys::unlink(out_path)
+      on_done(Err(d.error))
+      return
+    }
+    let found = match base_codec::json_parse(d.json) {
+      Ok(j) => match base_codec::json_get(j, "found") { Some(Bool(true)) => true; _ => false }
+      Err(_) => false
+    }
+    if !found {
+      let _ = station_sys::unlink(out_path)
+      on_done(Ok("{\"missing\":\"no longer on its station\"}"))
+      return
+    }
+    let res = match station_sys::file_open_ro_under_nofollow(room, out_name) {
+      Ok(ro) => read_ro_file_chunk(ro, file_name, offset)
+      Err(rc) => Err("failed to open extracted archive member (rc=" + rc.to_string() + ")")
+    }
+    let _ = station_sys::unlink(out_path)
+    on_done(res)
+  })
+  let args = base_codec::json_stringify(base_codec::json_obj([
+    ("path", base_codec::json_str(archive)),
+    ("wanted", base_codec::json_arr(wanted)),
+    ("out", base_codec::json_str(out_path)),
+  ]))
+  host_shim::shell_call(id, "tar.file", args, None)
 }
 
 // Local `task.read_file` handler (station/src/comma/chats.ts:120-208):
-// uses O_NOFOLLOW directory-relative fd, fstat size cap, bounded single pread, and archived tar.zst fallback.
-fn comma_read_file_local(
-  w_opt : Option[World],
+// uses O_NOFOLLOW directory-relative fd, fstat size cap, bounded single pread, and in-process `tar.file` archive fallback.
+fn comma_read_file_local_async(
+  owner_opt : Option[TurnOwner],
   db : sql_db::Db,
   data : String,
   eff_ws : String,
@@ -174,32 +237,33 @@ fn comma_read_file_local(
   seq : Int64,
   file_name : String,
   offset : Int64,
-) -> Result[String, String] {
-  if tid <= 0L { return Err("no such chat") }
-  if seq <= 0L { return Err("seq must be a positive integer") }
-  if file_name.trim() == "" { return Err("file is required") }
-  if offset < 0L { return Err("offset must be a non-negative integer") }
+  on_done : (Result[String, String]) -> Unit,
+) -> Unit {
+  if tid <= 0L { on_done(Err("no such chat")); return }
+  if seq <= 0L { on_done(Err("seq must be a positive integer")); return }
+  if file_name.trim() == "" { on_done(Err("file is required")); return }
+  if offset < 0L { on_done(Err("offset must be a non-negative integer")); return }
   let home_ws = home_ws_from_disk(data)
   let th_ok = match db.first("SELECT 1 FROM threads WHERE id=?1 AND COALESCE(hidden_by,'')!='manual' LIMIT 1", [sql_db::int64_to_json(tid)]) {
     Ok(Some(_)) => true
     Ok(None) => false
-    Err(e) => return Err(e.message)
+    Err(e) => { on_done(Err(e.message)); return }
   }
-  if !th_ok { return Err("no such chat of the workspace") }
+  if !th_ok { on_done(Err("no such chat of the workspace")); return }
   let mrows = match db.all(
     "SELECT s.key AS skey, s.ws, s.workspace FROM thread_sessions m LEFT JOIN sessions s ON s.key=m.session WHERE m.thread=?1",
     [sql_db::int64_to_json(tid)],
   ) {
     Ok(xs) => xs
-    Err(e) => return Err(e.message)
+    Err(e) => { on_done(Err(e.message)); return }
   }
-  if mrows.length() == 0 { return Err("no such chat of the workspace") }
+  if mrows.length() == 0 { on_done(Err("no such chat of the workspace")); return }
   let session_dirs : Array[(String, String)] = []
   for r in mrows {
-    if text_column(r, "skey") == "" { return Err("no such chat of the workspace") }
+    if text_column(r, "skey") == "" { on_done(Err("no such chat of the workspace")); return }
     let sws = text_column(r, "ws")
     let mws = if sws != "" { sws } else { home_ws }
-    if mws != eff_ws { return Err("no such chat of the workspace") }
+    if mws != eff_ws { on_done(Err("no such chat of the workspace")); return }
     let wd = text_column(r, "workspace").trim()
     if wd != "" { session_dirs.push((wd, wd + "/uploads")) }
   }
@@ -208,11 +272,11 @@ fn comma_read_file_local(
     [sql_db::int64_to_json(tid), sql_db::int64_to_json(seq)],
   ) {
     Ok(r) => r
-    Err(e) => return Err(e.message)
+    Err(e) => { on_done(Err(e.message)); return }
   }
   let raw_att = match att_row { Some(r) => text_column(r, "attachments"); None => "" }
-  if raw_att == "" { return Ok("{\"missing\":\"no such file\"}") }
-  let items = match base_codec::json_parse(raw_att) { Ok(Arr(xs)) => xs; _ => return Ok("{\"missing\":\"no such file\"}") }
+  if raw_att == "" { on_done(Ok("{\"missing\":\"no such file\"}")); return }
+  let items = match base_codec::json_parse(raw_att) { Ok(Arr(xs)) => xs; _ => { on_done(Ok("{\"missing\":\"no such file\"}")); return } }
   let mut found_path = ""
   for it in items {
     if field(it, "name") == file_name {
@@ -220,7 +284,7 @@ fn comma_read_file_local(
       if p != "" { found_path = p; break }
     }
   }
-  if found_path == "" { return Ok("{\"missing\":\"no such file\"}") }
+  if found_path == "" { on_done(Ok("{\"missing\":\"no such file\"}")); return }
   let mut owner_match : Option[(String, String, String)] = None
   for pair in session_dirs {
     let (ws_dir, upload_root) = pair
@@ -231,80 +295,26 @@ fn comma_read_file_local(
   }
   let (owner_ws, upload_root, rel) = match owner_match {
     Some(v) => v
-    None => return Ok("{\"missing\":\"no such file\"}")
+    None => { on_done(Ok("{\"missing\":\"no such file\"}")); return }
   }
-  // P1-3: when hot `upload_root` exists, enforce O_NOFOLLOW (never fall back to archive for symlink escapes);
-  // when hot `upload_root` has been packed & removed, fall through to `<room>/workspace.tar.zst`.
+  // When hot `upload_root` exists, enforce O_NOFOLLOW (never fall back to archive for symlink escapes);
+  // when hot `upload_root` has been packed & removed, fall through to trusted `<room>/workspace.tar.zst`.
   if station_sys::stat_raw(upload_root).is_some() {
     match station_sys::file_open_ro_under_nofollow(upload_root, rel) {
-      Ok(ro) => {
-        let total = ro.size
-        if total > COMMA_READ_FILE_MAX_BYTES {
-          let _ = ro.close()
-          return Ok("{\"missing\":\"file too large\"}")
-        }
-        if offset > total {
-          let _ = ro.close()
-          return Ok("{\"missing\":\"offset past end\"}")
-        }
-        let rem = total - offset
-        let take = if rem > COMMA_READ_FILE_PART { COMMA_READ_FILE_PART } else { rem }
-        let part = if take > 0L {
-          match ro.pread(offset, take) {
-            Ok(b) => b
-            Err(_) => {
-              let _ = ro.close()
-              return Ok("{\"missing\":\"no longer on its station\"}")
-            }
-          }
-        } else {
-          Bytes::new(0)
-        }
-        let _ = ro.close()
-        return Ok(base_codec::json_stringify(base_codec::json_obj([
-          ("name", base_codec::json_str(file_name)),
-          ("size", base_codec::json_num(total.to_double())),
-          ("offset", base_codec::json_num(offset.to_double())),
-          ("data", base_codec::json_str(base_codec::base64_encode(part))),
-        ])))
-      }
+      Ok(ro) => { on_done(read_ro_file_chunk(ro, file_name, offset)); return }
       Err(rc) => {
-        // Symlink / traversal / non-regular refusal (`-5` in station_sys): never fall back to archive.
         if rc == -5 || rc == -1001 || rc == -40 || rc == -62 {
-          return Ok("{\"missing\":\"no such file\"}")
+          on_done(Ok("{\"missing\":\"no such file\"}"))
+          return
         }
       }
     }
   }
-  // P1-5: fallback to archived `<room>/workspace.tar.zst` when workspace has been packed.
-  match w_opt {
-    Some(w) if owner_ws.ends_with("/workspace") => {
-      let room = owner_ws.slice(0, owner_ws.length() - 10)
-      let archive = room + "/workspace.tar.zst"
-      match read_archived_member_bytes(w, archive, "uploads/" + rel) {
-        Err(_) => return Ok("{\"missing\":\"file too large\"}")
-        Ok(Some(bytes)) => {
-          let total = bytes.length().to_int64()
-          if total > COMMA_READ_FILE_MAX_BYTES { return Ok("{\"missing\":\"file too large\"}") }
-          if offset > total { return Ok("{\"missing\":\"offset past end\"}") }
-          let off_i = offset.to_int()
-          let rem = bytes.length() - off_i
-          let take = if rem > COMMA_READ_FILE_PART.to_int() { COMMA_READ_FILE_PART.to_int() } else { rem }
-          let part = Bytes::new(take)
-          for i in 0..<take { part[i] = bytes[off_i + i] }
-          return Ok(base_codec::json_stringify(base_codec::json_obj([
-            ("name", base_codec::json_str(file_name)),
-            ("size", base_codec::json_num(total.to_double())),
-            ("offset", base_codec::json_num(offset.to_double())),
-            ("data", base_codec::json_str(base_codec::base64_encode(part))),
-          ])))
-        }
-        Ok(None) => ()
-      }
-    }
-    _ => ()
+  // P1-1 & P1-2: only fall back to `<room>/workspace.tar.zst` for verified `<data>/sessions/<connect>/<session>/workspace`.
+  match (owner_opt, comma_session_room_of(data, owner_ws)) {
+    (Some(owner), Some(room)) => read_archived_member_async(owner, room, rel, file_name, offset, on_done)
+    _ => on_done(Ok("{\"missing\":\"no longer on its station\"}"))
   }
-  Ok("{\"missing\":\"no longer on its station\"}")
 }
 
 // Handles `task.read_file` locally or forwards via `remoting.ask` (`comma.read_file`).
@@ -312,6 +322,7 @@ fn handle_comma_router_read_file(
   w : World,
   db : sql_db::Db,
   data : String,
+  owner : TurnOwner,
   remoting : Remoting,
   connect_id : String,
   connect_ws : String,
@@ -353,7 +364,9 @@ fn handle_comma_router_read_file(
     }
     _ => ()
   }
-  let _ = reply_ch.send(comma_read_file_local(Some(w), db, data, eff_ws, tid, seq, file_name, offset))
+  comma_read_file_local_async(Some(owner), db, data, eff_ws, tid, seq, file_name, offset, fn(res : Result[String, String]) -> Unit {
+    let _ = reply_ch.send(res)
+  })
 }
 
 // Inbound peer handler for `outflow.read` (`op == "outflowMessages"`) in `remote.pion`.
@@ -430,20 +443,25 @@ fn handle_peer_outflow_read(
 
 // Inbound peer handler for `comma.read_file` in `remote.pion`.
 fn handle_peer_comma_read_file(
-  w_opt : Option[World],
+  owner_opt : Option[TurnOwner],
   db : sql_db::Db,
   data : String,
   workspace : String,
   request : base_codec::Json,
-) -> Result[base_codec::Json, String] {
-  if workspace.trim() == "" { return Err("which workspace is not known") }
-  let rf = match base_codec::json_get(request, "readFile") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => return Err("readFile is required") }
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+) -> Unit {
+  if workspace.trim() == "" { on_done(Err("which workspace is not known")); return }
+  let rf = match base_codec::json_get(request, "readFile") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => { on_done(Err("readFile is required")); return } }
   let tid = match base_codec::json_get(rf, "thread") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
   let seq = match base_codec::json_get(rf, "seq") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
   let file_name = field(rf, "file")
   let offset = match base_codec::json_get(rf, "offset") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
-  let raw = comma_read_file_local(w_opt, db, data, workspace, tid, seq, file_name, offset)?
-  match base_codec::json_parse(raw) { Ok(j) => Ok(j); Err(e) => Err(e) }
+  comma_read_file_local_async(owner_opt, db, data, workspace, tid, seq, file_name, offset, fn(res : Result[String, String]) -> Unit {
+    match res {
+      Ok(raw) => match base_codec::json_parse(raw) { Ok(j) => on_done(Ok(j)); Err(e) => on_done(Err(e)) }
+      Err(e) => on_done(Err(e))
+    }
+  })
 }
 
 // Downloads requested inbound Comma attachments via `task.file` into `<session_workspace>/uploads/`.

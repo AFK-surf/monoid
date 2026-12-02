@@ -508,7 +508,7 @@ fn handle_comma_rpc(
       return
     }
     RouterReadFile(cws, tref, seq, file_name, offset) => {
-      handle_comma_router_read_file(w, db, data, remoting, rpc.connect_id, cws, tref, seq, file_name, offset, rpc.reply)
+      handle_comma_router_read_file(w, db, data, owner, remoting, rpc.connect_id, cws, tref, seq, file_name, offset, rpc.reply)
       return
     }
     RouterSay(cws, tref, text, key, req, close_card, exp_seq, req_email) => {
@@ -535,10 +535,10 @@ fn handle_comma_rpc(
       }
       Ok(base_codec::json_stringify(base_codec::json_obj(fields)))
     }
-    PersistPeerInfo(prod, tenant, group) => {
+    PersistPeerInfo(dial_server, dial_token, prod, tenant, group) => {
       let learned = host_connects::CommaPeerInfo::{ product: prod, tenant_name: tenant, group_name: group }
       match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
-        Ok(host_connects::apply_comma_peer_info_fields(fields, rpc.connect_id, learned))
+        Ok(host_connects::apply_comma_peer_info_fields(fields, rpc.connect_id, dial_server, dial_token, learned))
       }) {
         Ok(_) => Ok("{}")
         Err(e) => Err(e)

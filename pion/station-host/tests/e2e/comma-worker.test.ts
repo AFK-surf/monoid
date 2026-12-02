@@ -1,7 +1,7 @@
 // Black-box E2E parity suite for the pure-Pion Comma real-time WS Worker against
 // the real `stillfail-station-host` ELF, using exact Node `station/src/comma` wire fixtures.
 import assert from "node:assert/strict";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -10,6 +10,17 @@ import { arch, platform, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { zstdCompressSync } from "node:zlib";
+
+function tarZstdSingle(name: string, body: Buffer): Buffer {
+  const h = Buffer.alloc(512);
+  h.write(name, 0, 100, "utf8"); h.write("0000644\0", 100, "ascii"); h.write("0000000\0", 108, "ascii");
+  h.write("0000000\0", 116, "ascii"); h.write(body.length.toString(8).padStart(11, "0") + "\0", 124, "ascii");
+  h.write("00000000000\0", 136, "ascii"); h.fill(0x20, 148, 156); h[156] = 0x30; h.write("ustar\0" + "00", 257, "ascii");
+  let s = 0; for (let i = 0; i < 512; i++) s += h[i];
+  h.write(s.toString(8).padStart(6, "0") + "\0 ", 148, "ascii");
+  return zstdCompressSync(Buffer.concat([h, body, Buffer.alloc(((512 - (body.length % 512)) % 512) + 1024)]));
+}
 
 type Json = any;
 
@@ -638,16 +649,30 @@ setTimeout(main, 120);
     writeFileSync(rfPath, "012345router-file-ok"); writeFileSync(outsideSecret, "TOP_SECRET"); symlinkSync(outsideSecret, symEscape);
     const rfN = (db.prepare("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?").get(thRow.id) as any).n;
     db.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?,?,'message','agent',?,'attached',?,102)").run(
-      thRow.id, rfN, key1, JSON.stringify([{ id: "rf1", name: "rf.txt", size: 20, path: rfPath }, { id: "rf2", name: "escape.txt", size: 10, path: symEscape }]),
+      thRow.id, rfN, key1, JSON.stringify([
+        { id: "rf1", name: "rf.txt", size: 20, path: rfPath }, { id: "rf2", name: "escape.txt", size: 10, path: symEscape },
+        { id: "rf3", name: "nope.txt", size: 4, path: join(rfUploads, "nope.txt") },
+      ]),
     );
     const rfRes = await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "rf.txt", offset: 6 });
     assert.equal(Buffer.from(rfRes.result.data, "base64").toString("utf8"), "router-file-ok");
-    const rfEsc = await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "escape.txt", offset: 0 });
-    assert.equal(rfEsc.result.missing, "no such file", "P0-2: symlink escape must be refused");
-    execFileSync("tar", ["--zstd", "-C", sessRow.workspace, "-cf", join(dirname(sessRow.workspace), "workspace.tar.zst"), "uploads/rf.txt"]);
+    assert.equal((await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "escape.txt", offset: 0 })).result.missing, "no such file");
+    const sessArchive = join(dirname(sessRow.workspace), "workspace.tar.zst");
+    writeFileSync(sessArchive, tarZstdSingle("uploads/rf.txt", Buffer.from("012345router-file-ok")));
     rmSync(rfUploads, { recursive: true, force: true });
     const rfArch = await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "rf.txt", offset: 6 });
-    assert.equal(Buffer.from(rfArch.result.data, "base64").toString("utf8"), "router-file-ok", "P1-3: archived workspace.tar.zst fallback");
+    assert.equal(Buffer.from(rfArch.result.data, "base64").toString("utf8"), "router-file-ok", "P1-2: in-process tar.file archive fallback");
+    assert.equal((await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "nope.txt", offset: 0 })).result.missing, "no longer on its station");
+    writeFileSync(sessArchive, Buffer.from("corrupt-not-zstd"));
+    assert.equal((await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "rf.txt", offset: 0 })).type, "error", "P1-2: corrupt archive must return error, not missing");
+    // P1-1 negative: external /tmp/.../workspace with adjacent workspace.tar.zst must NEVER be read as a session archive
+    const extWs = join(dir, "ext", "workspace"); mkdirSync(extWs, { recursive: true });
+    writeFileSync(join(dir, "ext", "workspace.tar.zst"), tarZstdSingle("uploads/ext.txt", Buffer.from("EXT_SECRET")));
+    const extTh = db.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT','777.000001','Ext','u',1,'ext_s') RETURNING id").get() as any;
+    db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('ext_s','chat','ext_s','Ext','u','claude','cc',?,'tok_ext',1,1,'ws_1')").run(extWs);
+    db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,'ext_s','chat',1)").run(extTh.id);
+    db.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?,1,'message','agent','ext_s','ext',?,103)").run(extTh.id, JSON.stringify([{ id: "e1", name: "ext.txt", size: 10, path: join(extWs, "uploads", "ext.txt") }]));
+    assert.equal((await fake.request("task.read_file", { task: String(extTh.id), seq: 1, file: "ext.txt", offset: 0 })).result.missing, "no longer on its station", "P1-1: external /workspace archive must be ignored");
 
     // P1-1: pre-seed 8-day-old Node comma-stats.db `said` entry (must survive 31-day pruning after normal task.say)
     const statsDb = new DatabaseSync(join(data, "comma-stats.db"));
@@ -718,43 +743,30 @@ setTimeout(main, 120);
     const hellosBeforeSwitch = fake.asked.filter((f) => f.method === "task.hello").length;
     writeConfig("ws_2");
     await waitFor("reconnect on workspace A->B switch", () =>
-      fake.connectCount > countBeforeSwitch &&
-      fake.dialUrl.includes("stillfail_workspace=ws_2") &&
-      fake.asked.filter((f) => f.method === "task.hello").length > hellosBeforeSwitch,
+      fake.connectCount > countBeforeSwitch && fake.dialUrl.includes("stillfail_workspace=ws_2") && fake.asked.filter((f) => f.method === "task.hello").length > hellosBeforeSwitch,
     );
     const helloWs2 = fake.asked.filter((f) => f.method === "task.hello").at(-1);
-    assert.ok(
-      !helloWs2.params.tasks.some((t: Json) => t.task === preTask || t.task === "cnv_1" || t.task === "cnv_bind"),
-      `P0: ws_2 task.hello must not include ws_1 or legacy unscoped tasks, got ${JSON.stringify(helloWs2.params.tasks)}`,
-    );
-    const crossPut = await fake.request("task.put", { task: "cnv_1", messages: [] });
-    assert.deepEqual(crossPut.result, { unknown: true, gone: true }, "P0: ws_1 task must be unknown/gone on ws_2");
+    assert.ok(!helloWs2.params.tasks.some((t: Json) => t.task === preTask || t.task === "cnv_1" || t.task === "cnv_bind"), `P0: ws_2 task.hello leak ${JSON.stringify(helloWs2.params.tasks)}`);
+    assert.deepEqual((await fake.request("task.put", { task: "cnv_1", messages: [] })).result, { unknown: true, gone: true }, "P0: ws_1 task must be unknown/gone on ws_2");
     assert.equal((await fake.request("task.status", { task: preTask })).result.state, "gone", "P0: legacy preTask status must be gone on ws_2");
-    const crossInv = await fake.request("task.invite", { task: preTask, start: { requester: "u_b", runtime: "claude" } });
-    assert.equal(crossInv.type, "error", "P0-1: invite on unverified legacy preTask must fail");
+    assert.equal((await fake.request("task.invite", { task: preTask, start: { requester: "u_b", runtime: "claude" } })).type, "error", "P0-1: invite on unverified legacy preTask must fail");
     await fake.request("task.leave", { task: preTask });
-    const tasksAfterCrossLeave = JSON.parse(readFileSync(join(data, "comma-tasks.json"), "utf8"));
-    assert.notEqual(tasksAfterCrossLeave.cm[preTask].left, true, "P0: ws_2 leave must not mark legacy preTask left");
+    assert.notEqual(JSON.parse(readFileSync(join(data, "comma-tasks.json"), "utf8")).cm[preTask].left, true, "P0: ws_2 leave must not mark legacy preTask left");
 
-    // 8b. P1-1 & P1-6: 401 auth failure stops without spin-reconnecting -> PutConnect with new token respawns & connects
+    // 8b. P1-1, P2-1 & P2-2: 401 stops without spin; token replace clears org identity; fast disable->enable retries immediately
     fake.requiredToken = "salix_new_tok";
-    const badTokRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/cm`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ comma: { token: "salix_bad_tok" } }),
-    });
-    assert.equal(badTokRes.status, 200);
+    const putCm = (body: Json) => fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/cm`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    assert.equal((await putCm({ comma: { token: "salix_bad_tok" } })).status, 200);
+    assert.equal(JSON.parse(readFileSync(join(data, "config.json"), "utf8")).connects[0].comma.product, undefined, "P2-2: token change clears org identity");
     await waitFor("401 auth failure stops worker", () => fake.rejected401Count >= 1 && fake.socket === null);
     const rejAfterStop = fake.rejected401Count;
     await new Promise((r) => setTimeout(r, 450));
     assert.equal(fake.rejected401Count, rejAfterStop, "P1-1: must not spin-reconnect after 401 with unchanged config");
+    assert.equal((await putCm({ enabled: false })).status, 200);
+    assert.equal((await putCm({ enabled: true })).status, 200);
+    await waitFor("P2-1: fast disable->enable clears auth_failed latch and retries", () => fake.rejected401Count > rejAfterStop);
     const countBeforeFixTok = fake.connectCount;
-    const goodTokRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/cm`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ comma: { token: "salix_new_tok" } }),
-    });
-    assert.equal(goodTokRes.status, 200);
+    assert.equal((await putCm({ comma: { token: "salix_new_tok" } })).status, 200);
     await waitFor("worker respawned after PutConnect token fix", () => fake.connectCount > countBeforeFixTok && fake.auth === "Bearer salix_new_tok");
     fake.requiredToken = "";
 
@@ -770,10 +782,7 @@ setTimeout(main, 120);
     writeCloud({ workspace: "ws_1", workspace_name: "Alpha", station: "st_1", name: "box-1", peers: [] });
     writeConfig();
     const countBeforeStale = fake.connectCount;
-    host = await startHost(bin, data, {
-      PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
-      STILLFAIL_COMMA_STALE_MS: "500",
-    });
+    host = await startHost(bin, data, { PATH: `${fakeBin}:${process.env.PATH ?? ""}`, STILLFAIL_COMMA_STALE_MS: "500" });
     await waitFor("first stale-test connect", () => fake.connectCount >= countBeforeStale + 1);
     await waitFor("stale half-open socket auto-reconnect", () => fake.connectCount >= countBeforeStale + 2, 5000);
   } finally {

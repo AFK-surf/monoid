@@ -560,7 +560,7 @@ pub fn run_comma_worker(
       if mtype == "connected" {
         bridge.clear_auth_failed(cfg.id)
         let learned = comma_peer_from_frame(msg)
-        let _ = bridge.call_rpc(cfg.id, CommaRpcKind::PersistPeerInfo(learned.product, learned.tenant_name, learned.group_name))
+        let _ = bridge.call_rpc(cfg.id, CommaRpcKind::PersistPeerInfo(cfg.comma_server, cfg.comma_token, learned.product, learned.tenant_name, learned.group_name))
         // Fail-closed: never send an empty/incomplete task.hello if comma-tasks.json or legacy verification fails.
         let store_path = data + "/comma-tasks.json"
         let mut hello_verify_err : Option[String] = None
