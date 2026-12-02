@@ -1,5 +1,5 @@
 // Station transports: mesh attach and admission, member-credential refresh, dropped-workspace cleanup,
-// and `station.connect` / `station.disconnect`.
+// and `station.connect` / `station.disconnect` (stations linked as the cloud lists them: `station_autodial.pion`).
 
 import "base_codec"
 import "effect"
@@ -79,11 +79,14 @@ fn runtime_attach_mesh_station(
       None => ck(effect::Exit::Failed(effect::EffectError::Custom("missing cloud client for credential")))
     }
   }
+  let (theirs, off) = workspace_ways(sess, target_ws)
   let cfg = sync::MeshStationConfig::new(
     target_ws,
     peer_id,
     relays,
     get_cred,
+    theirs=Some(theirs),
+    off=Some(off),
     on_admission=Some(fn(adm : sync::MeshAdmission) -> Unit {
       if core_ref.absorb_mesh_admission_lock(target_ws, adm) {
         emit_topic_refresh(sess, "lock")
@@ -225,6 +228,8 @@ fn handle_station_disconnect_call(sess : RuntimeSession, id : Int64, params : ba
   let lookup_st = if sess.mesh_transports.get(target_st).is_some() { target_st } else { raw_target_st }
   sess.desired_mesh_stations.remove(lookup_st)
   sess.desired_mesh_stations.remove(target_st)
+  g_autodialed[0].remove(lookup_st)
+  g_autodialed[0].remove(target_st)
   match sess.mesh_transports.get(lookup_st) {
     Some(ctrl) => {
       sess.core.detach_station_transport(lookup_st)
@@ -245,6 +250,8 @@ fn handle_station_disconnect_call(sess : RuntimeSession, id : Int64, params : ba
 fn forget_dropped_stations(sess : RuntimeSession, stations : Array[String]) -> Unit {
   for i in 0..<stations.length() {
     let st = stations[i]
+    g_autodialed[0].remove(st)
+    sess.desired_mesh_stations.remove(st)
     match sess.mesh_transports.get(st) {
       Some(ctrl) => {
         sess.mesh_transports.remove(st)

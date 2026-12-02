@@ -1,5 +1,6 @@
 // `CloudSync` wiring: commit hooks and the `/v1/events` socket of the live account, the OAuth
-// refresh host (`AccountRefreshCoordinator`), `cloud.sync`, and rebinding the cloud client to a mounted account.
+// refresh host (`AccountRefreshCoordinator`), `cloud.sync`, and rebinding the cloud client to a mounted account;
+// each commit of the account's lists links their stations (`station_autodial.pion`).
 
 import "base_codec"
 import "effect"
@@ -55,6 +56,7 @@ fn wire_live_cloud_sync(
           emit_topic_refresh(sess, "workspace")
           emit_topic_refresh(sess, "stations")
           emit_topic_refresh(sess, "chats")
+          let _ = reconcile_station_autodial(sess)
         }
         Err(msg) => if msg == "reentrant_membership_commit" {
           schedule_deferred_me_reconcile(sess, cs)
@@ -73,6 +75,7 @@ fn wire_live_cloud_sync(
           emit_topic_refresh(sess, "workspace")
           emit_topic_refresh(sess, "stations")
           emit_topic_refresh(sess, "chats")
+          let _ = reconcile_station_autodial(sess)
         }
         Ok(false) => {
           if needs_workspace_cloud_confirm(sess, ws.id) || sess.pending_live_ws_replay_seq.get(ws.id).is_some() {
@@ -465,6 +468,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                 ]), None)
                 emit_reply(ok_ev)
                 emit_topic_refresh(sess, "workspaces")
+                let _ = reconcile_station_autodial(sess)
                 fk(effect::Exit::Succeeded(()))
               }
               Some(wid) => {
@@ -534,6 +538,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                             emit_topic_refresh(sess, "workspace")
                             emit_topic_refresh(sess, "stations")
                             emit_topic_refresh(sess, "chats")
+                            let _ = reconcile_station_autodial(sess)
                           }
                         }
                       }

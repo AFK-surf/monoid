@@ -1,0 +1,131 @@
+// Stations linked as the cloud lists them (`client/core-ts/src/station/link.ts` `Links.reconcile`): after each
+// `/v1/me` or `/v1/workspaces/<ws>` commit, at start from the cached lists, and as workspaces are dropped,
+// every station of `sess.core.autodial_targets()` not linked yet is dialled once over the mesh, and every
+// station this dialled that is no longer listed (taken out, its workspace left or revoked) is let go.
+// Stations a host connected itself (`station.connect`) are never let go here. Off on a loopback test cloud
+// (no mesh there) and while `g_autodial_on` says so.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+/// Whether stations are dialled as the cloud lists them (tests turn it off).
+let g_autodial_on : Array[Bool] = [true]
+
+/// The addresses this dialled itself, by the session generation it dialled them in.
+let g_autodialed : Array[Map[String, Int64]] = [Map::new()]
+
+fn autodial_enabled(sess : RuntimeSession) -> Bool {
+  g_autodial_on[0] && !sess.stopped && !is_loopback_http_url(sess.origin)
+}
+
+/// The addresses this dialled itself (`station.connect`'s are not among them).
+fn autodialed_addresses() -> Array[String] {
+  g_autodialed[0].keys()
+}
+
+/// Forget what this dialled (a session stopped, or its account let go): its links were closed with it.
+fn forget_autodialed() -> Unit {
+  g_autodialed[0].clear()
+}
+
+fn let_go_autodialed(sess : RuntimeSession, addr : String) -> Unit {
+  g_autodialed[0].remove(addr)
+  sess.desired_mesh_stations.remove(addr)
+  match sess.mesh_transports.get(addr) {
+    Some(ctrl) => {
+      sess.core.detach_station_transport(addr)
+      sess.mesh_transports.remove(addr)
+      ctrl.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
+    }
+    None => ()
+  }
+}
+
+/// Link every station the cloud lists that is not linked yet, and let go of those this linked that it no
+/// longer lists. Returns how many it dialled.
+fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
+  // (what an earlier session dialled went with it: its transports were closed on stop or switch)
+  let stale = autodialed_addresses()
+  for i in 0..<stale.length() {
+    match g_autodialed[0].get(stale[i]) {
+      Some(g) => if g != sess.session_gen { g_autodialed[0].remove(stale[i]) }
+      None => ()
+    }
+  }
+  if !autodial_enabled(sess) {
+    return 0
+  }
+  let targets = sess.core.autodial_targets()
+  let wanted : Map[String, Bool] = Map::new()
+  for i in 0..<targets.length() {
+    wanted.set(targets[i].address, true)
+  }
+  let mine = autodialed_addresses()
+  for i in 0..<mine.length() {
+    if wanted.get(mine[i]).is_none() {
+      let_go_autodialed(sess, mine[i])
+    }
+  }
+  let mut dialled = 0
+  for i in 0..<targets.length() {
+    let t = targets[i]
+    if sess.mesh_transports.get(t.address).is_some() {
+      continue
+    }
+    let canon = match sess.core.membership.bind_station_checked(t.workspace, t.address) {
+      Ok(c) => c
+      Err(_) => continue
+    }
+    if sess.mesh_transports.get(canon).is_some() {
+      continue
+    }
+    sess.desired_mesh_stations.set(canon, DesiredMeshStation::{
+      workspace: t.workspace,
+      peer_id: t.peer_id,
+      relays: t.relays,
+    })
+    runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays)
+    g_autodialed[0].set(canon, sess.session_gen)
+    dialled += 1
+  }
+  if dialled > 0 {
+    let _ = sess.core.membership.persist_station_bindings(sess.db)
+    sess.desired_live_sync = true
+    if !sess.live_sync_enabled {
+      sess.live_sync_enabled = true
+      sess.core.start()
+    }
+    let _ = drain_and_emit(sess)
+  }
+  dialled
+}
+
+/// A workspace's own relays and the ways it turned off, as its cloud view keeps them (`sync/cloud.ts`
+/// `workspaceRelays`, `workspaceOff`): what a link to one of its stations is dialled with besides the mesh's.
+fn workspace_ways(sess : RuntimeSession, ws : String) -> (Array[String], Array[String]) {
+  let strs = fn(j : base_codec::Json, key : String) -> Array[String] {
+    let out : Array[String] = []
+    match base_codec::json_get(j, key) {
+      Some(base_codec::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          match xs[i] {
+            base_codec::Json::Str(s) => if s.length() > 0 && !out.contains(s) { out.push(s) }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    out
+  }
+  match store::get_workspace(sess.db, ws) {
+    sql::SqlResult::Ok(Some(row)) =>
+    match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) => (strs(j, "relays"), strs(j, "ways_off"))
+      base_codec::JsonParseResult::Err(_) => ([], [])
+    }
+    _ => ([], [])
+  }
+}
