@@ -232,12 +232,11 @@ export class DirectoryMembers {
     this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, target);
     // The credentials it holds name its old role: its stations take none of them from now on (it gets a new one).
     this.#host.revoke(workspace, "sub", target);
-    const kept = this.#host.changed(workspace, false);
+    this.#host.changed(workspace, false);
     if (current!.role === "owner" || role === "owner") this.#host.notifyStationPeers(workspace);
     this.#host.tell([target], LIST);
-    const view = this.#host.view(sub, workspace, kept);
     await this.#host.delivered();
-    return view;
+    return this.#host.view(sub, workspace);
   }
 
   /** Removes a member; anyone may remove themselves (leave). */

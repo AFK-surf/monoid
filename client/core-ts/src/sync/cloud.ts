@@ -2401,7 +2401,10 @@ export class CloudSync {
         // Only its requests to be let in moved (the cloud's, which apps from before ask and drop): nothing this core
         // shows of the workspace says them (its view's `lock_requests` is held as the cloud last gave it, read by none),
         // so nothing is asked; every device of every member read the whole workspace for each.
-      } else if (!this.#changedIn(sub, event.id, event)) core.scheduler.enqueue("cloud", `workspace/${event.id}`, Priority.shown, this.#workspace(event.id));
+      } else if (!this.#changedIn(sub, event.id, event)) {
+        if (event.rev === undefined || (Array.isArray(event.rev) && event.rev[0] === event.rev[1])) core.membershipsHint?.(event.id);
+        core.scheduler.enqueue("cloud", `workspace/${event.id}`, Priority.shown, this.#workspace(event.id));
+      }
     } else if (event.type === "station" && typeof event.workspace === "string" && typeof event.id === "string" && typeof event.online === "boolean") {
       if (core.workspaces.owner(event.workspace) !== sub) return;
       // A station came online or went: in place, no request (unless workspace is pending auth confirmation, in which case force a full reread).
@@ -2446,7 +2449,7 @@ export class CloudSync {
   /// the view held is that version or later (this device's own write answered with it), patched where it is the version
   /// before; false otherwise (none held, none said, a change missed: read whole then).
   #changedIn(sub: string, id: string, event: Record<string, unknown>): boolean {
-    const held = this.#core.data.shared({ topic: "workspace", workspace: id });
+    const held = this.#core.data.held({ topic: "workspace", workspace: id });
     const [before, after] = Array.isArray(event.rev) ? event.rev : [];
     if (this.#core.pendingAuthConfirm.has(id)) return false;
     const owner = this.#core.workspaces.owner(id);
@@ -2455,7 +2458,10 @@ export class CloudSync {
     const base = this.#confirmedBase.get(id);
     if (!base || base.owner !== owner || base.gen !== readGen) return false;
     if (!isObject(held) || typeof before !== "number" || typeof after !== "number") return false;
-    if (typeof held.rev === "number" && held.rev >= after) return true;
+    if (typeof held.rev === "number" && held.rev >= after) {
+      if (before === after) this.#core.membershipsHint?.(id);
+      return true;
+    }
     if (held.rev !== before) return false;
     this.#took(id, patched(held, event, after), readGen);
     return true;

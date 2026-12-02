@@ -212,7 +212,7 @@ export class Store {
   #whenAnswered: (() => void)[] = [];
   #windowOpen = false;
   #soon = false;
-  #held: ((topic: Topic) => unknown) | null = null;
+  #held: ((topic: Topic, forUi?: boolean) => unknown) | null = null;
   #release_: ((topic: Topic) => void) | null = null;
   /// One-shot callback invoked when a non-error `chats` topic value is emitted to an active subscriber;
   /// returning `true` consumes the hook (core.ts filters to the selected startup workspace).
@@ -516,13 +516,13 @@ export class Store {
 
   /// Where the values of the data's topics are read (data.ts): they have no value of their own here. `release` is told
   /// when such a topic goes (what was loaded for it can go).
-  setHeld(held: (topic: Topic) => unknown, release?: (topic: Topic) => void): void {
+  setHeld(held: (topic: Topic, forUi?: boolean) => unknown, release?: (topic: Topic) => void): void {
     this.#held = held;
     this.#release_ = release ?? null;
   }
 
-  #heldValue(topic: Topic): unknown {
-    return this.#held ? this.#held(topic) : undefined;
+  #heldValue(topic: Topic, forUi = false): unknown {
+    return this.#held ? this.#held(topic, forUi) : undefined;
   }
 
   #start(topic: Topic): void {
@@ -1238,7 +1238,7 @@ export class Store {
         for (const [, w] of [...entry.watchers]) w();
         return;
       }
-      const held = authorized ? this.#heldValue(topic) : undefined;
+      const held = authorized ? this.#heldValue(topic, true) : undefined;
       // A direct set after an invalidation is visible immediately; the queued recomputation still follows it.
       if (held === undefined && entry.input.get().mode !== "derived") entry.input.set({ mode: "derived" });
       if (held !== undefined) computed = { ok: held };

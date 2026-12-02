@@ -648,3 +648,76 @@ test("queued station_memberships patch never leaks peer owner email on retry aft
     await h.close();
   }
 });
+
+test("setStationMode builds its HTTP response from live workspace state after delivery wait, never returning former peer owners", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const bobTokens = await h.login("bob");
+    const daveTokens = await h.login("dave");
+    const alice = h.as(aliceTokens);
+    const bob = h.as(bobTokens);
+    const dave = h.as(daveTokens);
+    assert.equal((await h.as(aliceTokens, "admin")("POST", "/v1/admin/users/bob/may-create", { on: true })).status, 200);
+    const home = await create(alice, "Home");
+    const lab = await create(bob, "Lab");
+    assert.equal((await alice("POST", `/v1/workspaces/${home}/members`, { role: "admin", emails: ["dave@example.test"] })).status, 200);
+
+    // Home has two full stations (`y` solo so `x` is not the last full station); `dave` enrolls `x`, then is demoted to member.
+    const x = await key();
+    const y = await key();
+    assert.equal((await enroll(h, y, await token(alice, home, "solo"))).status, 200);
+    assert.equal((await enroll(h, x, await token(dave, home, "willow"))).status, 200);
+    assert.equal((await enroll(h, x, await token(bob, lab, "lab-willow"), true)).status, 200);
+    const sx = await connect(h, x);
+    await sx.told();
+
+    // Case 1: manager `alice` changes `x` to tasks-only; during station delivery wait, `Lab` removes `x` (ending sharing).
+    const dir = await h.object("DIRECTORY", "primary");
+    await dir.holdSend(`station ${x.id}`);
+    const aliceModeReq = alice("PATCH", `/v1/workspaces/${home}/stations/${x.id}`, { mode: "tasks" });
+    await dir.sendHeld();
+
+    const unshareReq1 = bob("DELETE", `/v1/workspaces/${lab}/stations/${x.id}`);
+    // Confirm unshare has committed in Directory before releasing delivery.
+    assert.deepEqual((await view(alice, home)).station_memberships, []);
+    await dir.letSend();
+
+    const aliceModeRes = await aliceModeReq;
+    assert.equal(aliceModeRes.status, 200);
+    const aliceModeBody = (await aliceModeRes.json()) as any;
+    assert.deepEqual(aliceModeBody.station_memberships, [], "mode-change HTTP response must reflect live post-wait state, not pre-wait snapshot");
+    assert.equal(JSON.stringify(aliceModeBody).includes("bob@example.test"), false, "former peer owner email must not appear in HTTP response");
+    assert.equal((await unshareReq1).status, 200);
+
+    // Case 2: restore full mode and sharing, demote `dave` (who originally enrolled `x`) to member.
+    // `dave` starts a mode change to tasks-only while NOT a manager; during the wait, sharing ends AND `dave` is promoted to admin.
+    assert.equal((await alice("PATCH", `/v1/workspaces/${home}/stations/${x.id}`, { mode: "full" })).status, 200);
+    assert.equal((await enroll(h, x, await token(bob, lab, "lab-willow"), true)).status, 200);
+    // Re-enroll `x` by `dave` so `enrolled_by === dave`, then demote `dave` to ordinary member (still allowed to switch his own station to tasks).
+    assert.equal((await enroll(h, x, await token(dave, home, "willow"))).status, 200);
+    assert.equal((await enroll(h, x, await token(bob, lab, "lab-willow"), true)).status, 200);
+    assert.equal((await alice("PATCH", `/v1/workspaces/${home}/members/${daveTokens.subject}`, { role: "member" })).status, 200);
+    await h.settled();
+
+    await dir.holdSend(`station ${x.id}`);
+    const daveModeReq = dave("PATCH", `/v1/workspaces/${home}/stations/${x.id}`, { mode: "tasks" });
+    await dir.sendHeld();
+
+    const unshareReq2 = bob("DELETE", `/v1/workspaces/${lab}/stations/${x.id}`);
+    const promoteReq = alice("PATCH", `/v1/workspaces/${home}/members/${daveTokens.subject}`, { role: "admin" });
+    assert.deepEqual((await view(alice, home)).station_memberships, []);
+    await dir.letSend();
+
+    const daveModeRes = await daveModeReq;
+    assert.equal(daveModeRes.status, 200);
+    const daveModeBody = (await daveModeRes.json()) as any;
+    assert.equal(daveModeBody.role, "admin");
+    assert.deepEqual(daveModeBody.station_memberships, [], "caller promoted while mode-change waited must never see former peer owners");
+    assert.equal(JSON.stringify(daveModeBody).includes("bob@example.test"), false);
+    assert.equal((await unshareReq2).status, 200);
+    assert.equal((await promoteReq).status, 200);
+  } finally {
+    await h.close();
+  }
+});

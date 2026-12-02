@@ -219,8 +219,6 @@ const EMPTY: Record<string, Record<string, string>> = {
   "changelog news": { tabs: ASKED_SO },
   // (a rig's devices', a station that only runs tasks: the workspace has none)
   "devices": { "devices[].requests": NONE },
-  // (station_memberships omits single-workspace stations; the real-size workspace has no shared stations)
-  workspace: { "{}": NONE },
   // (a station's terminals: none open on the workspace of real size)
   "terminals": { terminals: NONE },
   // (names chosen, a tree's folders open, columns widened by hand)

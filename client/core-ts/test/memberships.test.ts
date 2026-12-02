@@ -729,3 +729,268 @@ test("online full station keeps stationWorkspaces with real peer IDs and modes w
 
   s.core.close();
 });
+
+test("open memberships subscription refreshes stationWorkspaces on mode changes (held peer mode flip and no-diff cloud notification) without spurious reads", async () => {
+  let wire: Wire | null = null;
+  let peerIsFull = false;
+  let extIsFull = false;
+  let wsRev = 1;
+  const s = await started(base(), 0, (host) => {
+    wire = new Wire(host);
+    wire.up.add("ws/st1");
+    wire.table["ws/st1 GET /workspaces"] = {
+      workspaces: [
+        { workspace: "ws", workspaceName: "W", name: "Box", home: true, mode: "full" },
+        { workspace: "peer", workspaceName: "Peer", name: "peer-box", home: false, mode: "tasks" },
+        { workspace: "ext", workspaceName: "External", name: "ext-box", home: false, mode: "tasks" },
+      ],
+      canJoin: true,
+    };
+    return wire;
+  }, ({ host }) => {
+    const fetch = host.fetch.bind(host);
+    host.fetch = (req: HttpRequest) => {
+      const path = req.url.replace(ORIGIN, "");
+      if (path === "/v1/me") {
+        return Effect.succeed(jsonResponse(200, {
+          workspaces: [
+            { id: "ws", name: "W", role: "owner" },
+            { id: "peer", name: "Peer", role: "owner" },
+          ],
+          invitations: [],
+          relay_url: null,
+        }));
+      }
+      if (path === "/v1/workspaces/ws") {
+        return Effect.succeed(jsonResponse(200, {
+          id: "ws",
+          name: "W",
+          rev: wsRev,
+          members: [{ sub: "u1", name: "Alice", email: "alice@example.com", role: "owner" }],
+          stations: [{ id: "st1", name: "Box", last_seen: null }],
+          station_memberships: [
+            {
+              id: "st1",
+              workspaces: [
+                { workspace_name: "W", home: true, here: true, owners: [{ name: "Alice", email: "alice@example.com" }] },
+                { workspace_name: "Peer", home: false, owners: [{ name: "Alice", email: "alice@example.com" }] },
+                { workspace_name: "External", home: false, owners: [{ name: "Bob", email: "bob@example.com" }] },
+              ],
+            },
+          ],
+        }));
+      }
+      if (path === "/v1/workspaces/peer") {
+        return Effect.succeed(jsonResponse(200, {
+          id: "peer",
+          name: "Peer",
+          rev: 1,
+          members: [{ sub: "u1", name: "Alice", email: "alice@example.com", role: "owner" }],
+          stations: peerIsFull ? [{ id: "st1", name: "peer-box", last_seen: null, joined: true }] : [],
+          rigs: peerIsFull ? [] : [{ id: "st1", name: "peer-box", owner: "u1", owner_email: "alice@example.com", owner_name: "Alice" }],
+        }));
+      }
+      return fetch(req);
+    };
+  });
+  await s.host.time.pass(500);
+
+  const ui = s.core.connect();
+  const values = new Map<number, unknown>();
+  subscribe(s.core, ui, 1, { topic: "memberships", station: "ws/st1" });
+  await s.host.settle();
+  apply(s.host, values);
+
+  const countReads = () => wire!.asked.filter((a) => a.station === "ws/st1" && a.path === "/workspaces").length;
+  assert.equal(countReads(), 1);
+  assert.deepEqual((v(values, 1) as J).stationWorkspaces.map((w: J) => [w.workspace, w.mode]), [
+    ["ws", "full"],
+    ["peer", "tasks"],
+    ["ext", "tasks"],
+  ]);
+
+  // 1) Unrelated workspace edit (member added in `ws`, rev 1 -> 2): must NOT re-read `GET /workspaces`.
+  wsRev = 2;
+  s.host.socketSend("/v1/events", JSON.stringify({ type: "workspace", id: "ws", rev: [1, 2], put: { members: [{ sub: "u2", name: "Carol", email: "carol@example.com", role: "member" }] } }));
+  await s.host.settle();
+  apply(s.host, values);
+  assert.equal(countReads(), 1, "unrelated workspace diff must not trigger GET /workspaces");
+
+  // 2) Held peer workspace changes st1 from tasks-only to full (membership count stays 3): refreshes stationWorkspaces!
+  peerIsFull = true;
+  wire!.table["ws/st1 GET /workspaces"] = {
+    workspaces: [
+      { workspace: "ws", workspaceName: "W", name: "Box", home: true, mode: "full" },
+      { workspace: "peer", workspaceName: "Peer", name: "peer-box", home: false, mode: "full" },
+      { workspace: "ext", workspaceName: "External", name: "ext-box", home: false, mode: "tasks" },
+    ],
+    canJoin: true,
+  };
+  s.host.socketSend("/v1/events", JSON.stringify({
+    type: "workspace",
+    id: "peer",
+    rev: [1, 2],
+    put: { stations: [{ id: "st1", name: "peer-box", last_seen: null, joined: true }] },
+    gone: { rigs: ["st1"] },
+  }));
+  await s.host.settle();
+  apply(s.host, values);
+  assert.equal(countReads(), 2, "held peer mode change refreshes GET /workspaces even when membership count is unchanged");
+  assert.deepEqual((v(values, 1) as J).stationWorkspaces.map((w: J) => [w.workspace, w.mode]), [
+    ["ws", "full"],
+    ["peer", "full"],
+    ["ext", "tasks"],
+  ]);
+
+  // 3) External peer workspace (viewer not a member) switches from tasks-only to full: cloud notifies `ws` with no-diff rev [2, 2].
+  extIsFull = true;
+  wire!.table["ws/st1 GET /workspaces"] = {
+    workspaces: [
+      { workspace: "ws", workspaceName: "W", name: "Box", home: true, mode: "full" },
+      { workspace: "peer", workspaceName: "Peer", name: "peer-box", home: false, mode: "full" },
+      { workspace: "ext", workspaceName: "External", name: "ext-box", home: false, mode: extIsFull ? "full" : "tasks" },
+    ],
+    canJoin: true,
+  };
+  s.host.socketSend("/v1/events", JSON.stringify({ type: "workspace", id: "ws", rev: [2, 2] }));
+  await s.host.settle();
+  apply(s.host, values);
+  assert.equal(countReads(), 3, "no-diff workspace notification refreshes GET /workspaces for open memberships subscription");
+  assert.deepEqual((v(values, 1) as J).stationWorkspaces.map((w: J) => [w.workspace, w.mode]), [
+    ["ws", "full"],
+    ["peer", "full"],
+    ["ext", "full"],
+  ]);
+
+  s.core.close();
+});
+
+test("full station converted to rig suppresses cached stationWorkspaces (peer IDs/modes) and canJoin until converted back", async () => {
+  let wire: Wire | null = null;
+  let isRig = false;
+  let wsRev = 1;
+  const s = await started(base(), 0, (host) => {
+    wire = new Wire(host);
+    wire.up.add("ws/st1");
+    wire.table["ws/st1 GET /workspaces"] = {
+      workspaces: [
+        { workspace: "ws", workspaceName: "W", name: "Box", home: true, mode: "full" },
+        { workspace: "peer-ws", workspaceName: "External Lab", name: "lab-box", home: false, mode: "full" },
+      ],
+      canJoin: true,
+    };
+    return wire;
+  }, ({ host }) => {
+    const fetch = host.fetch.bind(host);
+    host.fetch = (req: HttpRequest) => {
+      const path = req.url.replace(ORIGIN, "");
+      if (path === "/v1/me") {
+        return Effect.succeed(jsonResponse(200, {
+          workspaces: [{ id: "ws", name: "W", role: "owner" }],
+          invitations: [],
+          relay_url: null,
+        }));
+      }
+      if (path === "/v1/workspaces/ws") {
+        return Effect.succeed(jsonResponse(200, {
+          id: "ws",
+          name: "W",
+          rev: wsRev,
+          members: [{ sub: "u1", name: "Alice", email: "alice@example.com", role: "owner" }],
+          stations: isRig ? [] : [{ id: "st1", name: "Box", last_seen: null }],
+          rigs: isRig ? [{ id: "st1", name: "Box", owner: "u1", owner_email: "alice@example.com", owner_name: "Alice" }] : [],
+          station_memberships: [
+            {
+              id: "st1",
+              workspaces: [
+                { workspace_name: "W", home: !isRig, here: true, owners: [{ name: "Alice", email: "alice@example.com" }] },
+                { workspace_name: "External Lab", home: isRig, owners: [{ name: "Bob", email: "bob@example.com" }] },
+              ],
+            },
+          ],
+        }));
+      }
+      return fetch(req);
+    };
+  });
+  await s.host.time.pass(500);
+
+  const ui = s.core.connect();
+  const values = new Map<number, unknown>();
+  subscribe(s.core, ui, 1, { topic: "memberships", station: "ws/st1" });
+  await s.host.settle();
+  apply(s.host, values);
+
+  const countReads = () => wire!.asked.filter((a) => a.station === "ws/st1" && a.path === "/workspaces").length;
+  assert.equal(countReads(), 1);
+  const fullView = v(values, 1) as J;
+  assert.equal(fullView.canJoin, true);
+  assert.deepEqual(fullView.stationWorkspaces.map((w: J) => [w.workspace, w.mode]), [
+    ["ws", "full"],
+    ["peer-ws", "full"],
+  ]);
+
+  // Convert full station to rig-only in `ws`: cached `held` must NOT keep old peer IDs, modes, or `canJoin: true`.
+  isRig = true;
+  wsRev = 2;
+  s.host.socketSend("/v1/events", JSON.stringify({
+    type: "workspace",
+    id: "ws",
+    rev: [1, 2],
+    gone: { stations: ["st1"] },
+    put: {
+      rigs: [{ id: "st1", name: "Box", owner: "u1", owner_email: "alice@example.com", owner_name: "Alice" }],
+      station_memberships: [
+        {
+          id: "st1",
+          workspaces: [
+            { workspace_name: "External Lab", home: true, owners: [{ name: "Bob", email: "bob@example.com" }] },
+            { workspace_name: "W", home: false, here: true, owners: [{ name: "Alice", email: "alice@example.com" }] },
+          ],
+        },
+      ],
+    },
+  }));
+  await s.host.settle();
+  apply(s.host, values);
+
+  const rigView = v(values, 1) as J;
+  assert.equal(rigView.manages, true);
+  assert.equal(rigView.canJoin, false, "rig-only station must suppress cached canJoin: true");
+  assert.equal(rigView.stationWorkspaces, undefined, "rig-only station must suppress cached stationWorkspaces (old peer IDs/modes)");
+  assert.deepEqual(rigView.workspaces.map((w: J) => [w.workspace, w.name, w.home, w.mode ?? null]), [
+    ["", "External Lab", true, null],
+    ["ws", "W", false, "tasks"],
+  ]);
+  assert.equal(countReads(), 1, "must not dial GET /workspaces while station is rig-only");
+
+  // Convert back to full: refreshes stationWorkspaces from station.
+  isRig = false;
+  wsRev = 3;
+  wire!.table["ws/st1 GET /workspaces"] = {
+    workspaces: [
+      { workspace: "peer-ws", workspaceName: "External Lab", name: "lab-box", home: true, mode: "full" },
+      { workspace: "ws", workspaceName: "W", name: "Box", home: false, mode: "full" },
+    ],
+    canJoin: true,
+  };
+  s.host.socketSend("/v1/events", JSON.stringify({
+    type: "workspace",
+    id: "ws",
+    rev: [2, 3],
+    gone: { rigs: ["st1"] },
+    put: { stations: [{ id: "st1", name: "Box", last_seen: null, joined: true }] },
+  }));
+  await s.host.settle();
+  apply(s.host, values);
+
+  const restoredView = v(values, 1) as J;
+  assert.ok(countReads() >= 2, "converting rig back to full refreshes GET /workspaces");
+  assert.equal(restoredView.canJoin, true);
+  assert.deepEqual(restoredView.stationWorkspaces.map((w: J) => [w.workspace, w.home, w.mode]), [
+    ["peer-ws", true, "full"],
+    ["ws", false, "full"],
+  ]);
+
+  s.core.close();
+});

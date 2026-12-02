@@ -262,8 +262,10 @@ function cloudMembershipsOf(inner: Inner, address: string): J[] | null {
   const workspace = address.slice(0, at);
   const id = address.slice(at + 1);
   const v = inner.data.shared({ topic: "workspace", workspace });
-  if (!isObject(v) || !Array.isArray(v.station_memberships)) return null;
-  const entry = v.station_memberships.find((e) => isObject(e) && get(e, "id") === id);
+  if (!isObject(v)) return null;
+  const sm = inner.data.workspaceMemberships(workspace) ?? v.station_memberships;
+  if (!Array.isArray(sm)) return null;
+  const entry = sm.find((e) => isObject(e) && get(e, "id") === id);
   if (isObject(entry) && Array.isArray(entry.workspaces) && entry.workspaces.length > 0) {
     return entry.workspaces;
   }
@@ -351,9 +353,10 @@ export function memberships(inner: Inner, address: string): J {
   const none = { manages: false, loading: false, canJoin: false, workspaces: [] };
   if (!manages(inner, address, all)) return none;
   const here = address.slice(0, address.indexOf("/"));
+  const rigOnly = isRigOnly(inner, address);
   const cloudWs = cloudMembershipsOf(inner, address);
   const held = inner.data.record(RECORD, address) as Held | undefined;
-  const stationWorkspaces = stationWorkspacesOf(all, here, held);
+  const stationWorkspaces = rigOnly ? undefined : stationWorkspacesOf(all, here, held);
   const error = failed(inner).get(address);
   if (cloudWs !== null) {
     const workspaces = cloudWs.flatMap((w) => {
@@ -361,7 +364,7 @@ export function memberships(inner: Inner, address: string): J {
       return m === null ? [] : [m];
     });
     workspaces.sort((a, b) => Number(b.home) - Number(a.home));
-    const canJoin = held === undefined ? !isRigOnly(inner, address) : "old" in held ? false : held.canJoin;
+    const canJoin = rigOnly ? false : held === undefined ? true : "old" in held ? false : held.canJoin;
     return {
       manages: true,
       loading: false,
@@ -377,7 +380,7 @@ export function memberships(inner: Inner, address: string): J {
   // Older cloud without authoritative `station_memberships`: explicitly mark full membership unavailable
   // rather than showing a partial or station-reported list as complete (and never fabricate a rig list).
   const unavailable = t("core-views.memberships.unavailable");
-  if (isRigOnly(inner, address)) {
+  if (rigOnly) {
     return { manages: true, loading: false, canJoin: false, unavailable, workspaces: [] };
   }
   if (held === undefined) {
@@ -504,24 +507,45 @@ function shouldReadStation(inner: Inner, address: string): boolean {
   return cloudMembershipsOf(inner, address) === null || inner.stations.online(address);
 }
 
+/// Fingerprint of a station's cloud memberships and per-workspace full/rig mode across held workspaces.
+/// Changes on join/leave, home transfer, peer workspace rename, or mode transitions (full <-> tasks) in any
+/// workspace the viewer holds, without firing on unrelated workspace edits.
+function membershipFingerprint(inner: Inner, address: string): string {
+  const at = address.indexOf("/");
+  if (at < 0) return "";
+  const id = address.slice(at + 1);
+  const cw = cloudMembershipsOf(inner, address);
+  const cloudPart = cw === null
+    ? "none"
+    : cw.map((w) => `${str(get(w, "workspace_name")) ?? str(get(w, "workspaceName")) ?? ""}|${get(w, "home") === true ? "1" : "0"}|${get(w, "here") === true ? "1" : "0"}`).join(";");
+  const modesPart = places(inner)
+    .map((p) => {
+      const inStations = stationsOf(inner, p.id)?.some((s) => get(s, "id") === id) === true;
+      const inRigs = rigsOf(inner, p.id)?.some((r) => get(r, "id") === id) === true;
+      return inStations || inRigs ? `${p.id}:${inStations ? "f" : ""}${inRigs ? "r" : ""}` : "";
+    })
+    .filter(Boolean)
+    .join(";");
+  return `${cloudPart}##${modesPart}`;
+}
+
 export function install(inner: Inner): void {
   handlers.stationJoin = (_inner, call, _progress, _at, ctx) => join(inner, call as Of, ctx);
   // The stations whose workspaces a page shows.
   const live = new Set<string>();
-  // Last seen cloud membership count per live station, so joining/leaving a workspace refreshes `stationWorkspaces`
-  // on an online station without re-reading on unrelated workspace updates.
-  const cloudCount = new Map<string, number>();
+  // Last seen membership/mode fingerprint per live station, so joining, leaving, home transfer, or mode changes
+  // refresh `stationWorkspaces` on an online station without re-reading on unrelated workspace updates.
+  const fingerprints = new Map<string, string>();
   // What is listed in each workspace changed: who manages which (one shown that was not known to be managed is read
   // now). What shows the workspaces reads them as it is made.
   inner.data.onChange((topic) => {
     if (topic.topic !== "workspace") return;
     for (const address of live) {
       invalidate(inner, address);
-      const cw = cloudMembershipsOf(inner, address);
-      const count = cw?.length ?? -1;
-      const changed = cloudCount.get(address) !== count;
-      if (changed) cloudCount.set(address, count);
-      if (shouldReadStation(inner, address) && ((inner.data.record(RECORD, address) === undefined && !failed(inner).has(address)) || (cw !== null && changed))) {
+      const fp = membershipFingerprint(inner, address);
+      const changed = fingerprints.get(address) !== fp;
+      if (changed) fingerprints.set(address, fp);
+      if (shouldReadStation(inner, address) && ((inner.data.record(RECORD, address) === undefined && !failed(inner).has(address)) || changed)) {
         readSoon(inner, address);
       }
     }
@@ -530,18 +554,24 @@ export function install(inner: Inner): void {
     if (!live.has(address)) return;
     if (shouldReadStation(inner, address)) readSoon(inner, address);
   };
-  inner.router.owners.push(owner(inner, live, cloudCount));
+  inner.membershipsHint = (workspace: string) => {
+    for (const address of live) {
+      if (address.startsWith(`${workspace}/`) && shouldReadStation(inner, address)) {
+        readSoon(inner, address);
+      }
+    }
+  };
+  inner.router.owners.push(owner(inner, live, fingerprints));
 }
 
-function owner(inner: Inner, live: Set<string>, cloudCount: Map<string, number>): Owner {
+function owner(inner: Inner, live: Set<string>, fingerprints: Map<string, string>): Owner {
   return {
     owns: (t: Topic) => t.topic === "joinable" || t.topic === "memberships",
     start: (t: Topic) => {
       if (t.topic !== "memberships") return;
       const address = t.station as string;
       live.add(address);
-      const cw = cloudMembershipsOf(inner, address);
-      cloudCount.set(address, cw?.length ?? -1);
+      fingerprints.set(address, membershipFingerprint(inner, address));
       if (shouldReadStation(inner, address)) {
         readSoon(inner, address);
       }
@@ -550,7 +580,7 @@ function owner(inner: Inner, live: Set<string>, cloudCount: Map<string, number>)
       if (t.topic === "memberships") {
         const address = t.station as string;
         live.delete(address);
-        cloudCount.delete(address);
+        fingerprints.delete(address);
       }
     },
     compute: (t: Topic) => (t.topic === "joinable" ? { ok: joinable(inner, t.workspace as string) } : { ok: memberships(inner, t.station as string) }),

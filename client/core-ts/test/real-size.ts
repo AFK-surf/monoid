@@ -938,11 +938,26 @@ export function resourcesOf(now: number, station: number, more = 0): J {
 /// the chat with the last `chat` of its messages read.
 /// The workspace as still.fail cloud lists it (`/v1/workspaces/:id`): its stations and members.
 function workspaceOf(now: number): J {
+  const ownOwner = { name: PEOPLE[0].name, email: PEOPLE[0].email };
+  const peerOwners = [
+    { name: PEOPLE[1].name, email: PEOPLE[1].email },
+    { name: PEOPLE[2].name, email: PEOPLE[2].email },
+  ];
+  // Two stations per copy (`willow`, `studio`) are shared with peer workspaces so `station_memberships` and repeated
+  // owner lists are weighed in `topic-bytes.test.ts` and `topic-work.test.ts` (single-workspace stations are omitted).
+  const shared = STATIONS.filter((s) => s.id.startsWith("willow") || s.id.startsWith("studio"));
   return {
     id: "ws", name: "Acme", role: "owner",
     stations: STATIONS.map((s, i) => ({ id: s.id, name: s.name, last_seen: Math.trunc(now / 1000) - (i < UP_COUNT ? 5 : 3 * 86400), version: "0.1.7018", ...(s.emoji ? { emoji: s.emoji } : {}) })),
     members: PEOPLE.map((p, i) => ({ sub: p.sub, email: p.email, name: p.name, role: i === 0 ? "owner" : i < 3 ? "admin" : "member", picture: i % 2 === 0 ? slackPicture(i) : "" })),
-    station_memberships: [],
+    station_memberships: shared.map((s, i) => ({
+      id: s.id,
+      workspaces: [
+        { workspace_name: "Acme", home: true, here: true, owners: [ownOwner] },
+        { workspace_name: OTHER_WORKSPACE.name, home: false, owners: [ownOwner] },
+        ...(i % 2 === 0 ? [{ workspace_name: "周末项目", home: false, owners: peerOwners }] : []),
+      ],
+    })),
   };
 }
 
