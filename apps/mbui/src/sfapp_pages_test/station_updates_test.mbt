@@ -307,3 +307,43 @@ test "全部更新 waits for station updates already started from individual row
   t.frame()
   assert_true(t.update_asked().contains("apply"), msg="\{Repr(t.update_asked())}")
 }
+
+///|
+test "station update rows place version changes on their own line below the name and show leading station and app marks" {
+  for win in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let (w, h, platform) = win
+    let at = "\{w}"
+    new_run()
+    let src = fixture("station-updates-app")
+    open_fixture_over("station-updates-app", src)
+    let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w~, h~, platform~)
+    t.run_for(@ui.move_most_ms)
+    let (app_x, app_y, _, app_h) = t.rect_of("当前客户端").unwrap()
+    let (willow_x, willow_y, _, willow_h) = t.rect_of("Willow").unwrap()
+    let (maple_x, maple_y, _, maple_h) = t.rect_of("Maple").unwrap()
+    let (cedar_x, cedar_y, _, cedar_h) = t.rect_of("Cedar").unwrap()
+    // All row titles share the same left edge past the leading icon gutter.
+    assert_true((willow_x - app_x).abs() < 1.0, msg="\{at}: Willow x=\{willow_x} vs app x=\{app_x}")
+    assert_true((maple_x - willow_x).abs() < 1.0, msg="\{at}: Maple x=\{maple_x} vs Willow x=\{willow_x}")
+    assert_true((cedar_x - willow_x).abs() < 1.0, msg="\{at}: Cedar x=\{cedar_x} vs Willow x=\{willow_x}")
+    // Leading marks sit directly to the left of each row's first line.
+    let app_mark = t.sources_at(app_x - 20.0, app_y + app_h / 2.0)
+    assert_true(app_mark.contains("station_updates.mbt"), msg="\{at}: app mark at left of 当前客户端: \{app_mark}")
+    for row in [("Willow", willow_x, willow_y, willow_h), ("Maple", maple_x, maple_y, maple_h), ("Cedar", cedar_x, cedar_y, cedar_h)] {
+      let (name, nx, ny, nh) = row
+      let mark_src = t.sources_at(nx - 20.0, ny + nh / 2.0)
+      assert_true(mark_src.contains("station_mark_at.mbt"), msg="\{at}: \{name} mark missing: \{mark_src}")
+    }
+    // Every station's version change sits on its own line below its station name, aligned with the name.
+    let versions = t.words().filter(fn(x) { x.0 == "0.1.4765 → 0.1.4800" && x.5 > 0.5 })
+    assert_eq(versions.length(), 3, msg="\{at}: expected 3 visible version lines, got \{Repr(versions)}")
+    versions.sort_by(fn(a, b) { a.2.compare(b.2) })
+    let names = [(willow_x, willow_y, willow_h), (maple_x, maple_y, maple_h), (cedar_x, cedar_y, cedar_h)]
+    for i in 0..<3 {
+      let (_, vx, vy, _, _, _) = versions[i]
+      let (nx, ny, nh) = names[i]
+      assert_true(vy >= ny + nh - 1.0, msg="\{at}: version line \{i} y=\{vy} should be below name y=\{ny} h=\{nh}")
+      assert_true((vx - nx).abs() < 1.0, msg="\{at}: version line \{i} x=\{vx} should align with name x=\{nx}")
+    }
+  }
+}

@@ -150,12 +150,13 @@ pub fn station_updates_dialog(src : @sfbase.Source, core : Core, ws : String) ->
         }
       })
       // (its rows straight under the title, no card of their own: nothing in them stands in a corner to be concentric with)
+      let marks = fn() { @sfbase.station_marks(src, ws) }
       v.box(fn(g) {
         @sf.style_node(g, fn() { station_updates_block })
         // (the app's own newer build first, where one is offered too: one dialog for both)
         g.show(fn() { @sfbase.update_as_row() is Some(_) }, fn(r) { app_update_row_node(r, src) })
         g.each(listed, fn(it) { text(Some(it), "station") }, fn(row, it) {
-          station_update_row_node(row, core, fn() { Some(it.get()) })
+          station_update_row_node(row, core, fn() { Some(it.get()) }, marks)
         })
       })
       |> ignore
@@ -188,29 +189,55 @@ pub fn station_updates_dialog(src : @sfbase.Source, core : Core, ws : String) ->
 }
 
 ///|
-/// A station of the dialog in `row`, `it` as the core lists it (StationUpdate): its name and what runs and what is out
-/// on one line (under it, under way where it is; failed, what it said, or why the press failed here); at its end 更新 (重试 once failed),
-/// under way how far where its station says. Not pressed again while its update is asked.
-fn station_update_row_node(row : @view.View, core : Core, it : () -> Json?) -> Unit {
+/// A station of the dialog in `row`, `it` as the core lists it (StationUpdate): its station mark leading on the first
+/// line, its name, what runs and what is out on its own line below (under it, under way where it is; failed, what it
+/// said, or why the press failed here); at its end aligned to the first line 更新 (重试 once failed), under way how far
+/// where its station says. Not pressed again while its update is asked.
+fn station_update_row_node(
+  row : @view.View,
+  core : Core,
+  it : () -> Json?,
+  marks : () -> Array[@sfbase.Station],
+) -> Unit {
   let station = text(@signals.untracked(it), "station")
   let busy = fn() { is_doing(core, ["software.update"], [("station", station), ("id", "station")]) }
   let update = fn() { station_update_call(core, station) }
+  let mark = fn() { @sfbase.station_mark_in(marks(), station) }
+  let has_end = fn() { text(it(), "state") != "updating" || field(it(), "percent") is Some(Number(_, ..)) }
   @sf.item_row_node(row, fn(r) {
-    @sf.row_lines_node(
-      r,
-      fn(h) {
-        h.box(fn(n) {
-          @sf.style_node(n, fn() { sw_name_line.then(sw_name_grow).then(su_name_baseline) }, in_row=true)
-          n.min_width(Is(Some(0.0))) |> ignore
-          @sf.words_node(n, fn() { text(it(), "name") }, fn() { sw_name }) |> ignore
-          // (what runs and what is out on the same line: dense, the user, 2026-11-14 「信息密度有点低」)
-          @sf.words_node(n, fn() { text(it(), "versionText") }, fn() { su_version }) |> ignore
-        })
+    r.lines_up(Is(Some(Start))) |> ignore
+    @sf.first_line_node(r, Ui, leading=L6, fn(m) {
+      m.width(Is(Some(su_mark_side))) |> ignore
+      @sfbase.station_mark_at_node(m, fn() { station }, fn() { mark().0 }, fn() { mark().1 }, @sfbase.StationMarkAt::Row)
+    })
+    |> ignore
+    r.box(fn(col) {
+      col.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))).gap(Is(su_lines_gap)) |> ignore
+      @sf.words_node(col, fn() { text(it(), "name") }, fn() { su_name }) |> ignore
+      col.show(fn() { text(it(), "versionText") != "" }, fn(v) {
+        @sf.words_node(v, fn() { text(it(), "versionText") }, fn() { su_version }) |> ignore
+      })
+      col.show(fn() { text(it(), "detail") != "" || software_failed.get(station) is Some(_) }, fn(w) {
+        @sf.words_node(
+          w,
+          fn() {
+            match software_failed.get(station) {
+              Some(why) => why
+              None => text(it(), "detail")
+            }
+          },
+          fn() { if text(it(), "state") == "failed" || software_failed.get(station) is Some(_) { su_failed_line } else { sw_note } },
+        )
         |> ignore
-        h.pick(fn() { text(it(), "state") }, fn(e, state) {
-          @sf.style_node(e, fn() { sw_rest })
-          match state {
-            "updating" =>
+      })
+    })
+    |> ignore
+    r.show(has_end, fn(end) {
+      end.pick(fn() { text(it(), "state") }, fn(act, state) {
+        match state {
+          "updating" =>
+            @sf.first_line_node(act, Ui, leading=L6, fn(e) {
+              @sf.style_node(e, fn() { sw_rest })
               e.show(fn() { field(it(), "percent") is Some(Number(_, ..)) }, fn(bar) {
                 bar.width(Is(Some(sw_progress_w))) |> ignore
                 @sf.progress_node(bar, fn() { Some(number(it(), "percent") / 100.0) }, fn() { @ui.tree_theme().line }, fn() {
@@ -218,33 +245,23 @@ fn station_update_row_node(row : @view.View, core : Core, it : () -> Json?) -> U
                 })
                 |> ignore
               })
-            "failed" =>
-              @sf.button_node(e, fn() { @sf.t("common.retry") }, update, disabled=fn() { busy() || !flag(it(), "canUpdate") })
-              |> ignore
-            _ =>
-              @sf.button_node(e, fn() { @sf.t("web-main.versions.update") }, update, tone=Primary, disabled=fn() {
-                busy() || !flag(it(), "canUpdate")
-              })
-              |> ignore
+            })
+            |> ignore
+          "failed" => {
+            su_end_button_box(act)
+            @sf.button_node(act, fn() { @sf.t("common.retry") }, update, disabled=fn() { busy() || !flag(it(), "canUpdate") })
+            |> ignore
           }
-        })
-      },
-      fn(u) {
-        u.show(fn() { text(it(), "detail") != "" || software_failed.get(station) is Some(_) }, fn(w) {
-          @sf.words_node(
-            w,
-            fn() {
-              match software_failed.get(station) {
-                Some(why) => why
-                None => text(it(), "detail")
-              }
-            },
-            fn() { if text(it(), "state") == "failed" || software_failed.get(station) is Some(_) { sw_failed_line } else { sw_note } },
-          )
-          |> ignore
-        })
-      },
-    )
+          _ => {
+            su_end_button_box(act)
+            @sf.button_node(act, fn() { @sf.t("web-main.versions.update") }, update, tone=Primary, disabled=fn() {
+              busy() || !flag(it(), "canUpdate")
+            })
+            |> ignore
+          }
+        }
+      })
+    })
   })
 }
 
@@ -255,33 +272,46 @@ fn station_update_row_node(row : @view.View, core : Core, it : () -> Json?) -> U
 let station_updates_block : @ui.Style = @ui.style(pt=S3_5, mx=@sf.room_of(-@sf.text_in))
 
 ///|
-/// The app's own newer build as a row of the dialog in `row` (sfbase's update_as_row): 当前客户端 (the user,
-/// 2026-11-14: 「你直接叫当前客户端不行么」); at its end what the person's word does
-/// (更新, 重启更新: update_go), while it comes how far; how it stands under it.
+/// The app's own newer build as a row of the dialog in `row` (sfbase's update_as_row): its app mark leading on the
+/// first line, 当前客户端 (the user, 2026-11-14: 「你直接叫当前客户端不行么」); at its end aligned to the first line
+/// what the person's word does (更新, 重启更新: update_go), while it comes how far; how it stands under it.
 fn app_update_row_node(row : @view.View, src : @sfbase.Source) -> Unit {
   let now = fn() { @sfbase.update_as_row().unwrap_or(("", None, "")) }
+  let has_end = fn() { now().2 != "" || now().1 is Some(_) }
   @sf.item_row_node(row, fn(r) {
-    @sf.row_lines_node(
-      r,
-      fn(h) {
-        h.box(fn(n) {
-          @sf.style_node(n, fn() { sw_name_line.then(sw_name_grow) }, in_row=true)
-          n.min_width(Is(Some(0.0))) |> ignore
-          @sf.words_node(n, fn() { @sf.t("web-pages.stationUpdates.app") }, fn() { sw_name }) |> ignore
-        })
-        |> ignore
-        h.pick(fn() { now().2 != "" }, fn(e, pressed) {
-          @sf.style_node(e, fn() { sw_rest })
-          if pressed {
-            @sf.button_node(
-              e,
-              fn() { now().2 },
-              fn() { run_app_update(src) },
-              tone=Primary,
-              disabled=fn() { station_updates_app_queued.get() || @sfbase.update.checking.get() },
-            )
-            |> ignore
-          } else {
+    r.lines_up(Is(Some(Start))) |> ignore
+    @sf.first_line_node(r, Ui, leading=L6, fn(m) {
+      m.width(Is(Some(su_mark_side))) |> ignore
+      m.pick(fn() { @sf.theme().dark }, fn(k, dark) {
+        @sf.drawable_node(k, if dark { "stillfail_mark_dark" } else { "stillfail_mark" }, su_mark_side) |> ignore
+      })
+    })
+    |> ignore
+    r.box(fn(col) {
+      col.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))).gap(Is(su_lines_gap)) |> ignore
+      @sf.words_node(col, fn() { @sf.t("web-pages.stationUpdates.app") }, fn() { su_name }) |> ignore
+      // (how it stands on a line of its own under its name, as a station's under way: whole however long, wrapping
+      // where the row is narrow)
+      col.show(fn() { now().0 != "" }, fn(u) {
+        @sf.words_node(u, fn() { now().0 }, fn() { sw_note }) |> ignore
+      })
+    })
+    |> ignore
+    r.show(has_end, fn(end) {
+      end.pick(fn() { now().2 != "" }, fn(act, pressed) {
+        if pressed {
+          su_end_button_box(act)
+          @sf.button_node(
+            act,
+            fn() { now().2 },
+            fn() { run_app_update(src) },
+            tone=Primary,
+            disabled=fn() { station_updates_app_queued.get() || @sfbase.update.checking.get() },
+          )
+          |> ignore
+        } else {
+          @sf.first_line_node(act, Ui, leading=L6, fn(e) {
+            @sf.style_node(e, fn() { sw_rest })
             e.show(fn() { now().1 is Some(_) }, fn(bar) {
               bar.width(Is(Some(sw_progress_w))) |> ignore
               @sf.progress_node(bar, fn() { now().1.unwrap_or(None) }, fn() { @ui.tree_theme().line }, fn() {
@@ -289,23 +319,55 @@ fn app_update_row_node(row : @view.View, src : @sfbase.Source) -> Unit {
               })
               |> ignore
             })
-          }
-        })
-      },
-      // (how it stands on a line of its own under its name, as a station's under way: whole however long, wrapping
-      // where the row is narrow)
-      fn(u) { @sf.words_node(u, fn() { now().0 }, fn() { sw_note }) |> ignore },
-    )
+          })
+          |> ignore
+        }
+      })
+    })
   })
 }
 
 ///|
-/// What runs and what is out, beside a row's name: muted, cut short where the row has not the room.
-// kept across runs: a value (no field of it changes)
-let su_version : @ui.TextStyle = sw_version.then(@ui.text_style(w=Cut))
+/// Align a trailing action button vertically to the row's first line (`Ui` / `L6`) without fixing a shorter box height
+/// around it (which would trip `fixed_outgrown` against its label on narrow screens).
+fn su_end_button_box(act : @view.View) -> Unit {
+  @sf.style_node(act, fn() { sw_rest })
+  act
+  .shrink(Is(0.0))
+  .margin(By(fn() {
+    act.words_redone() |> ignore
+    let th = @ui.tree_theme()
+    let line = th.leading(L6).unwrap_or(th.text_size(Ui).1) * act.words_scale()
+    (0.0, (line - @sf.button_height()) / 2.0, 0.0, 0.0)
+  }))
+  |> ignore
+}
 
 ///|
-/// A row's name and its versions (a smaller size) on one baseline, not centred on each other's heights: digits beside a
-/// bolder, larger name stood high when centred.
+/// Leading mark width for each row in the station updates dialog (matches `StationMarkAt::Row`).
+let su_mark_side : Double = 16.0
+
+///|
+/// Gap between a row's name, version change, and status/error line.
+let su_lines_gap : Double = 2.0
+
+///|
+/// A row's title (station name or current client): bold, single line, cut short where the row is narrow.
 // kept across runs: a value (no field of it changes)
-let su_name_baseline : @ui.Style = @ui.css("align=ABaseline")
+let su_name : @ui.TextStyle = sw_name.then(@ui.text_style(w=Cut))
+
+///|
+/// What runs and what is out, on its own line under a station's name: muted, wrapping only where narrow.
+// kept across runs: a value (no field of it changes)
+let su_version : @ui.TextStyle = sw_note
+
+///|
+/// Why a station's update failed, on its own line under its version: metadata size, danger ink.
+// kept across runs: a value (no field of it changes)
+let su_failed_line : @ui.TextStyle = @ui.text_style(
+  size=Meta,
+  leading=L5,
+  color=Danger,
+  dark=@ui.text_patch(color=Over(Danger, A(Fg, O25))),
+  w=Full,
+)
