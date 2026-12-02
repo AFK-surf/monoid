@@ -946,7 +946,7 @@ test "person_sync: personal_vault_lock pure directed supersession, fail-closed c
     _ => assert_true(false)
   }
 
-  // 5. >32 distinct roots overflow fails closed as conflict (never a false singleton even when first 32 form a chain).
+  // 5. >32 distinct roots overflow fails closed as conflict + explicit incomplete marker (never a false singleton even when first 32 form a chain).
   let over_chains : Array[(String, Array[form::Json])] = []
   let mut prev_g = ""
   let mut oi = 0
@@ -958,12 +958,39 @@ test "person_sync: personal_vault_lock pure directed supersession, fail-closed c
     prev_g = oh
     oi = oi + 1
   }
+  let ok32_chains : Array[(String, Array[form::Json])] = []
+  let mut k32 = 0
+  while k32 < 32 {
+    ok32_chains.push(over_chains[k32])
+    k32 = k32 + 1
+  }
+  let src_ok32 = PersonalLockSources::{
+    ..PersonalLockSources::empty(),
+    chains: ok32_chains,
+    member_emails: members,
+  }
+  assert_true(personal_vault_lock("ws_s", src_ok32).persons.get("alice") == Some(ok32_chains[31].0))
+  match personal_vault_incomplete("ws_s", src_ok32) {
+    form::Json::Arr(subs) => assert_true(subs.length() == 0)
+    _ => assert_true(false)
+  }
+
   let src_over = PersonalLockSources::{
     ..PersonalLockSources::empty(),
     chains: over_chains,
     member_emails: members,
   }
   assert_true(personal_vault_lock("ws_s", src_over).persons.get("alice") == None)
+  match personal_vault_incomplete("ws_s", src_over) {
+    form::Json::Arr(subs) => {
+      assert_true(subs.length() == 1)
+      match subs[0] {
+        form::Json::Str(s) => assert_true(s == "alice")
+        _ => assert_true(false)
+      }
+    }
+    _ => assert_true(false)
+  }
   match personal_vault_conflicts("ws_s", src_over) {
     form::Json::Obj(entries) => assert_true(entries.length() == 1)
     _ => assert_true(false)

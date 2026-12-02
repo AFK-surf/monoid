@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { type Entry, LockRefusal, admit, endpointBytes, entryHash, genesis as makeGenesis, memberWithEmail, signedBytes as lockBytes } from "../../shared/lock.ts";
-import { personalVaultChains, personalVaultConflicts, personalVaultLock, personalVaultSuperseded } from "../src/cloud/vault-lock.ts";
+import { personalVaultChains, personalVaultConflicts, personalVaultIncomplete, personalVaultLock, personalVaultSuperseded } from "../src/cloud/vault-lock.ts";
 import { Cloud, personChainsOf, seenDevicesOf, writeState } from "../src/cloud/state.ts";
 import { routes as requestRoutes } from "../src/api/routes/vault-requests.ts";
 import { routes as vaultRoutes } from "../src/api/routes/vault.ts";
@@ -1017,6 +1017,8 @@ test("personalVaultLock: pure directed supersession, fail-closed conflicts, GET 
       lock: () => choose(currentChains),
       chains: () => personalVaultChains(WS, mkSources(currentChains)),
       conflicts: () => personalVaultConflicts(WS, mkSources(currentChains)),
+      superseded: () => personalVaultSuperseded(WS, mkSources(currentChains)),
+      incomplete: () => personalVaultIncomplete(WS, mkSources(currentChains)),
       boxed: () => {},
     }).find((r) => r.method === "GET" && r.pattern.test("/vault/boxes"))!;
     const req = { method: "GET", path: "/vault/boxes", query: [], headers: {}, body: Buffer.alloc(0), viewer: { sub: "bob", workspace: WS, email: "bob@x.com", name: "Bob", role: "member", device: d1.base.hex }, lang: "en" } as never;
@@ -1025,12 +1027,14 @@ test("personalVaultLock: pure directed supersession, fail-closed conflicts, GET 
     const conflicted = JSON.parse(String(conflictedAns.body)) as {
       chains?: Record<string, unknown[]>;
       conflicts?: Record<string, Entry[][]>;
+      incomplete?: string[];
     };
     assert.deepEqual(
       (conflicted.conflicts?.alice ?? []).map((c) => entryHash(c[0]!)),
       [gA, gE].sort(),
     );
     assert.equal(conflicted.chains?.alice, undefined);
+    assert.equal(conflicted.incomplete, undefined);
 
     currentChains = [[gA2, a2Chain], [gP, pChain]];
     const resolvedAns = await getBoxes.handle(req, []);
@@ -1038,9 +1042,44 @@ test("personalVaultLock: pure directed supersession, fail-closed conflicts, GET 
     const resolved = JSON.parse(String(resolvedAns.body)) as {
       chains?: Record<string, unknown[]>;
       conflicts?: Record<string, Entry[][]>;
+      incomplete?: string[];
     };
     assert.deepEqual(resolved.conflicts, {});
     assert.equal(entryHash((resolved.chains?.alice as Entry[])[0]!), gP);
+    assert.equal(resolved.incomplete, undefined);
+
+    // 7. Round 6 P1 #3: 32-root linear supersession chain selects R31 with empty `incomplete`;
+    //    33-root linear chain overflows cap -> fails closed (`chains.alice` omitted, `incomplete: ["alice"]` emitted
+    //    even though the retained 32-root prefix itself has a linear winner).
+    const linear33: [string, Entry[]][] = [];
+    let prevRoot = "";
+    for (let i = 0; i < 33; i++) {
+      const ge = mkGenesis(d1, 20000 + i, prevRoot === "" ? {} : { supersedes: [prevRoot] });
+      const gh = entryHash(ge);
+      linear33.push([gh, [ge]]);
+      prevRoot = gh;
+    }
+    currentChains = linear33.slice(0, 32);
+    assert.equal(choose(currentChains).persons.get("alice"), linear33[31]![0]);
+    assert.deepEqual(personalVaultIncomplete(WS, mkSources(currentChains)), []);
+    const ok32 = JSON.parse(String((await getBoxes.handle(req, [])).body)) as {
+      chains?: Record<string, unknown[]>;
+      incomplete?: string[];
+    };
+    assert.equal(entryHash((ok32.chains?.alice as Entry[])[0]!), linear33[31]![0]);
+    assert.equal(ok32.incomplete, undefined);
+
+    currentChains = linear33;
+    assert.equal(choose(currentChains).persons.get("alice"), undefined);
+    assert.deepEqual(personalVaultIncomplete(WS, mkSources(currentChains)), ["alice"]);
+    const over33 = JSON.parse(String((await getBoxes.handle(req, [])).body)) as {
+      chains?: Record<string, unknown[]>;
+      conflicts?: Record<string, Entry[][]>;
+      incomplete?: string[];
+    };
+    assert.equal(over33.chains?.alice, undefined, "overflowed 33-root chain must omit chains.alice");
+    assert.deepEqual(over33.incomplete, ["alice"], "GET /vault/boxes must emit explicit incomplete: ['alice']");
+    assert.ok((over33.conflicts?.alice ?? []).length > 0, "conflicts.alice still exported for older clients");
   } finally {
     db.close();
   }

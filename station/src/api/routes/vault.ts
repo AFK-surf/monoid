@@ -29,6 +29,8 @@ export type VaultDeps = {
   conflicts?(workspace: string): Record<string, unknown[][]>;
   /// Superseded witness chains for selected members outside security mode (`personalVaultSuperseded`).
   superseded?(workspace: string): Record<string, unknown[][]>;
+  /// Members whose candidate set could not be evaluated in full outside security mode (`personalVaultIncomplete`).
+  incomplete?(workspace: string): string[];
   events?: Events;
   /// Wait for an older station's writes to stop; undefined means the handover is already complete.
   beforeWrite?(): false | Promise<boolean> | undefined;
@@ -122,7 +124,7 @@ function workspaceCheckLock(l: LockState, prev: Vault | null, next: Vault): Lock
   return members === null ? l : { ...l, members };
 }
 
-export const routes = ({ vaults, lock, chains, conflicts, superseded, events, boxed, beforeWrite }: VaultDeps): Route[] => {
+export const routes = ({ vaults, lock, chains, conflicts, superseded, incomplete, events, boxed, beforeWrite }: VaultDeps): Route[] => {
   /// The lock of the viewer's workspace, or the refusal.
   const locked = (r: Request): LockState | Answer => lock(r.viewer.workspace, r.viewer) ?? NEEDS_LOCK();
   const isAnswer = (v: LockState | Answer): v is Answer => "status" in v;
@@ -397,12 +399,14 @@ export const routes = ({ vaults, lock, chains, conflicts, superseded, events, bo
             const list = rawSuperseded[sub];
             if (l.members.has(sub) && Array.isArray(list) && list.length > 0) memberSuperseded[sub] = list;
           }
+          const memberIncomplete = [...new Set((incomplete?.(l.ws) ?? []).filter((sub) => l.members.has(sub)))].sort();
           return json(200, JSON.stringify({
             boxes: kept,
             chains: memberChains,
             roles,
             conflicts: memberConflicts,
             ...(Object.keys(memberSuperseded).length > 0 ? { superseded: memberSuperseded } : {}),
+            ...(memberIncomplete.length > 0 ? { incomplete: memberIncomplete } : {}),
           }));
         }
         return json(200, JSON.stringify({ boxes: kept }));

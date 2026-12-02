@@ -41,9 +41,19 @@ function lockEntry(e: ReturnType<typeof next>, by: ReturnType<typeof edKey>): En
 }
 
 /// Builds a valid 1-entry personal lock chain for `sub` with one app device (`devId`, `signKey`).
-function makePersonalChain(sub: string, devId: string, personalSeed: Uint8Array, signKeyId: string, at = 1000): Entry[] {
+function makePersonalChain(
+  sub: string,
+  devId: string,
+  personalSeed: Uint8Array,
+  signKeyId: string,
+  at = 1000,
+  supersedes?: string[],
+): Entry[] {
   const pk = edKey(personalSeed);
-  const body = { sub, device: { key: pk.id, id: devId, label: `${sub}-dev`, sign_key: signKeyId } };
+  const device = supersedes && supersedes.length > 0
+    ? { key: pk.id, id: devId, label: `${sub}-dev`, sign_key: signKeyId, supersedes }
+    : { key: pk.id, id: devId, label: `${sub}-dev`, sign_key: signKeyId };
+  const body = { sub, device };
   const e = next(`person:${sub}`, null, at, "genesis", body);
   return [lockEntry(e, pk)];
 }
@@ -77,6 +87,7 @@ function sharedStation(opts: {
   conflicts?: Record<string, Entry[][]>;
   rawConflicts?: unknown;
   superseded?: Record<string, Entry[][]>;
+  incomplete?: string[];
   omitConflicts?: boolean;
   lockEntries?: Entry[];
   rejectUnknownMembers?: boolean;
@@ -88,6 +99,7 @@ function sharedStation(opts: {
   const requests: Request[] = [];
   const plain = new Map<string, any>();
   const saves: unknown[] = [];
+  const latestPosted: Vault[][] = [];
   let putVaultsCount = 0;
   let offline = false;
 
@@ -115,6 +127,7 @@ function sharedStation(opts: {
       case "GET /vault/vaults":
         return { vaults: [...vaults.values()].filter((v) => v.members.includes(viewerSub)) };
       case "POST /vault/vaults/latest":
+        latestPosted.push([...(body.held as Vault[])]);
         return { vaults: (body.held as Vault[]).map((h) => vaults.get(h.id)).filter((v): v is Vault => v !== undefined) };
       case "PUT /vault/vaults": {
         const prev = vaults.get(body.id);
@@ -161,6 +174,7 @@ function sharedStation(opts: {
                 roles: { ...opts.roles },
                 conflicts: opts.rawConflicts !== undefined ? opts.rawConflicts : { ...(opts.conflicts ?? {}) },
                 ...(opts.superseded && Object.keys(opts.superseded).length > 0 ? { superseded: { ...opts.superseded } } : {}),
+                ...(opts.incomplete && opts.incomplete.length > 0 ? { incomplete: [...opts.incomplete] } : {}),
               };
       case "PUT /vault/boxes":
         if (!signedOk(body, TAG.box)) return status(400, { error: "signature", code: "vault_invalid" });
@@ -179,7 +193,7 @@ function sharedStation(opts: {
   };
 
   return {
-    ws, vaults, items, boxes, requests, plain, saves, replyFor,
+    ws, vaults, items, boxes, requests, plain, saves, latestPosted, replyFor,
     opts,
     setOffline: (v: boolean) => { offline = v; },
     get putVaultsCount() { return putVaultsCount; },
@@ -916,6 +930,7 @@ test("Round 4 E2E: member conflict warning + supersedes resolution, setMembers l
     );
     st.opts.chains = { alice: aliceChain, bob: [bobChainA[0]!, addB, supB] };
     st.opts.conflicts = {};
+    st.opts.superseded = { bob: [bobChainB] };
     await alice.sync();
     const view2 = vaultsView(alice.core.inner, "ws") as any;
     assert.equal(view2.memberConflicts?.bob, undefined, "authorized supersedes clears memberConflicts.bob");
@@ -1240,5 +1255,168 @@ test("Round 5 E2E: spread v1-receipt/v2-stale-key guard, #putVault safe-mode-tog
     assert.equal(obsErr.code, "vault_member_conflict");
   } finally {
     aliceObs.core.close();
+  }
+});
+
+test("Round 6: unified mayPublish gates askLatest/spread across conflict, box rotation, mixed-rollout, safe-mode switch, and explicit incomplete overflow", async () => {
+  const aliceDev = "a6".repeat(32);
+  const bobDev = "b6".repeat(32);
+  const eveDev = "e6".repeat(32);
+  const aliceSeed = fill(161), alicePSeed = fill(171);
+  const bobSeed = fill(162), bobPSeed = fill(172);
+  const eveSeed = fill(163), evePSeed = fill(173);
+  const aliceKey = edKey(aliceSeed), bobKey = edKey(bobSeed), eveKey = edKey(eveSeed);
+  const aliceChain = makePersonalChain("alice", aliceDev, alicePSeed, aliceKey.id, 1000);
+  const bobChainA = makePersonalChain("bob", bobDev, bobPSeed, bobKey.id, 1000);
+  const rootBobA = entryHash(bobChainA[0]!);
+  const bobChainB = makePersonalChain("bob", bobDev, bobPSeed, bobKey.id, 2000, [rootBobA]);
+  const rootBobB = entryHash(bobChainB[0]!);
+  const bobChainC = makePersonalChain("bob", bobDev, bobPSeed, bobKey.id, 3000, [rootBobB]);
+  const eveChain = makePersonalChain("bob", eveDev, evePSeed, eveKey.id, 1500);
+  const wsMembers = [
+    { sub: "alice", email: "alice@x.com", name: "Alice", role: "owner" },
+    { sub: "bob", email: "bob@x.com", name: "Bob", role: "member" },
+  ];
+
+  // 1. P1 #2: `askLatest` (`POST /vault/vaults/latest`) refuses to send unpublished `v2` after teammate conflict!
+  const stAsk = sharedStation({
+    safeMode: false,
+    roles: { alice: "owner", bob: "member" },
+    chains: { alice: aliceChain, bob: bobChainA },
+  });
+  const aliceAsk = await makeMemberDevice({ sub: "alice", email: "alice@x.com", devId: aliceDev, signerSeed: aliceSeed, personalSeed: alicePSeed, st: stAsk, wsMembers, safeMode: false, personalChain: aliceChain });
+  const bobAsk = await makeMemberDevice({ sub: "bob", email: "bob@x.com", devId: bobDev, signerSeed: bobSeed, personalSeed: bobPSeed, st: stAsk, wsMembers, safeMode: false, personalChain: bobChainA });
+  try {
+    await aliceAsk.ask("vault.setup", {});
+    await bobAsk.ask("vault.setup", {});
+    await aliceAsk.sync();
+    // Create shared vault `v` on station (confirmed seq=0), then go offline and add Bob (unpublished seq=1).
+    const created = await aliceAsk.ask("vault.create", { name: "AskLatestGate", scope: "workspace", members: ["alice"] });
+    stAsk.setOffline(true);
+    await aliceAsk.ask("vault.addMember", { vault: created.id, sub: "bob" });
+    // Before station returns, Bob enters an unattested conflict on station.
+    delete stAsk.opts.chains!.bob;
+    stAsk.opts.conflicts = { bob: [bobChainA, eveChain] };
+    stAsk.latestPosted.length = 0;
+    const putsBefore = stAsk.putVaultsCount;
+    stAsk.setOffline(false);
+    await aliceAsk.sync();
+    assert.equal(stAsk.putVaultsCount, putsBefore, "spread must not PUT unpublished v2 while Bob is conflicted");
+    const leakedLatest = stAsk.latestPosted.some((batch) => batch.some((v) => v.id === created.id && v.seq === 1));
+    assert.equal(leakedLatest, false, "POST /vault/vaults/latest must NEVER transmit unpublished v2 while Bob is conflicted");
+  } finally {
+    aliceAsk.core.close();
+    bobAsk.core.close();
+  }
+
+  // 2. P1 #4a: `spread` blocks unpublished offline grant in mixed-rollout when only a legacy station remains!
+  const stLegacy = sharedStation({
+    safeMode: false,
+    roles: { alice: "owner", bob: "member" },
+    chains: { alice: aliceChain, bob: bobChainA },
+  });
+  const aliceLeg = await makeMemberDevice({ sub: "alice", email: "alice@x.com", devId: aliceDev, signerSeed: aliceSeed, personalSeed: alicePSeed, st: stLegacy, wsMembers, safeMode: false, personalChain: aliceChain });
+  const bobLeg = await makeMemberDevice({ sub: "bob", email: "bob@x.com", devId: bobDev, signerSeed: bobSeed, personalSeed: bobPSeed, st: stLegacy, wsMembers, safeMode: false, personalChain: bobChainA });
+  try {
+    await aliceLeg.ask("vault.setup", {});
+    await bobLeg.ask("vault.setup", {});
+    await aliceLeg.sync();
+    const created = await aliceLeg.ask("vault.create", { name: "MixedSpreadGate", scope: "workspace", members: ["alice"] });
+    stLegacy.setOffline(true);
+    await aliceLeg.ask("vault.addMember", { vault: created.id, sub: "bob" });
+    // Station downgrades / only legacy station (omits `conflicts`) is reachable when reconnecting:
+    stLegacy.opts.omitConflicts = true;
+    const putsBefore = stLegacy.putVaultsCount;
+    stLegacy.latestPosted.length = 0;
+    stLegacy.setOffline(false);
+    await aliceLeg.sync();
+    assert.equal(stLegacy.putVaultsCount, putsBefore, "spread must not PUT unpublished v2 when upgraded attestation is lost");
+    assert.equal(
+      stLegacy.latestPosted.some((b) => b.some((v) => v.id === created.id && v.seq === 1)),
+      false,
+      "askLatest must not transmit unpublished v2 when upgraded attestation is lost",
+    );
+  } finally {
+    aliceLeg.core.close();
+    bobLeg.core.close();
+  }
+
+  // 3. P1 #4b: `spread` blocks unpublished offline vault signed in non-safe mode once safe mode turns on!
+  const stSafe = sharedStation({
+    safeMode: false,
+    roles: { alice: "owner", bob: "member" },
+    chains: { alice: aliceChain, bob: bobChainA },
+  });
+  const aliceSafe = await makeMemberDevice({ sub: "alice", email: "alice@x.com", devId: aliceDev, signerSeed: aliceSeed, personalSeed: alicePSeed, st: stSafe, wsMembers, safeMode: false, personalChain: aliceChain });
+  const bobSafe = await makeMemberDevice({ sub: "bob", email: "bob@x.com", devId: bobDev, signerSeed: bobSeed, personalSeed: bobPSeed, st: stSafe, wsMembers, safeMode: false, personalChain: bobChainA });
+  try {
+    await aliceSafe.ask("vault.setup", {});
+    await bobSafe.ask("vault.setup", {});
+    await aliceSafe.sync();
+    const created = await aliceSafe.ask("vault.create", { name: "SafeModeSpreadGate", scope: "workspace", members: ["alice"] });
+    stSafe.setOffline(true);
+    await aliceSafe.ask("vault.addMember", { vault: created.id, sub: "bob" });
+    // Safe mode turns on (workspace lock gets a real non-empty genesis) before station comes back:
+    const wsLock = makeWorkspaceLock(
+      "ws",
+      "alice",
+      aliceKey,
+      [
+        { sub: "alice", email: "alice@x.com", role: "owner" },
+        { sub: "bob", email: "bob@x.com", role: "member" },
+      ],
+      [
+        { id: aliceDev, sub: "alice", sign_key: aliceKey.id, label: "alice-dev" },
+        { id: bobDev, sub: "bob", sign_key: bobKey.id, label: "bob-dev" },
+      ],
+    );
+    stSafe.opts.safeMode = true;
+    stSafe.opts.lockEntries = wsLock;
+    const prevRec = (aliceSafe.core.inner.data.record("lock", "ws") as Record<string, unknown>) ?? {};
+    aliceSafe.core.inner.data.put("lock", "ws", {
+      ...prevRec,
+      chain: wsLock,
+      head: { seq: wsLock[0]!.seq, hash: entryHash(wsLock[0]!), genesis: entryHash(wsLock[0]!) },
+    });
+    const putsBefore = stSafe.putVaultsCount;
+    stSafe.latestPosted.length = 0;
+    stSafe.setOffline(false);
+    await aliceSafe.sync();
+    assert.equal(stSafe.putVaultsCount, putsBefore, "spread must not PUT non-safe-mode unpublished v2 after safe mode turns on");
+    assert.equal(
+      stSafe.latestPosted.some((b) => b.some((v) => v.id === created.id && v.seq === 1)),
+      false,
+      "askLatest must not transmit non-safe-mode unpublished v2 after safe mode turns on",
+    );
+  } finally {
+    aliceSafe.core.close();
+    bobSafe.core.close();
+  }
+
+  // 4. P1 #1 + P1 #3 E2E: `GET /vault/boxes` `incomplete: ["bob"]` fails closed even when `chains.bob` is present,
+  //    and stays sticky fail-closed across an unrelated rotation after `incomplete` clears!
+  const stInc = sharedStation({
+    safeMode: false,
+    roles: { alice: "owner", bob: "member" },
+    chains: { alice: aliceChain, bob: bobChainA },
+    incomplete: ["bob"],
+  });
+  const aliceInc = await makeMemberDevice({ sub: "alice", email: "alice@x.com", devId: aliceDev, signerSeed: aliceSeed, personalSeed: alicePSeed, st: stInc, wsMembers, safeMode: false, personalChain: aliceChain });
+  try {
+    await aliceInc.ask("vault.setup", {});
+    await aliceInc.sync();
+    assert.ok((vaultsView(aliceInc.core.inner, "ws") as any).memberConflicts?.bob, "incomplete: ['bob'] must fail closed");
+    const err1 = await aliceInc.askErr("vault.create", { name: "IncBlocked1", scope: "workspace", members: ["alice", "bob"] });
+    assert.equal(err1.code, "vault_member_conflict");
+    // Station drops `incomplete` and emits an unrelated B -> C rotation (not proving unseen >32nd root):
+    stInc.opts.incomplete = [];
+    stInc.opts.chains!.bob = bobChainC;
+    stInc.opts.superseded = { bob: [bobChainB] };
+    await aliceInc.sync();
+    assert.ok((vaultsView(aliceInc.core.inner, "ws") as any).memberConflicts?.bob, "sticky incomplete conflict must not auto-clear on unrelated rotation");
+    const err2 = await aliceInc.askErr("vault.create", { name: "IncBlocked2", scope: "workspace", members: ["alice", "bob"] });
+    assert.equal(err2.code, "vault_member_conflict");
+  } finally {
+    aliceInc.core.close();
   }
 });

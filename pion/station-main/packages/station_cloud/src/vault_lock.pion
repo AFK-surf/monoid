@@ -293,7 +293,7 @@ fn choose_person_log(logs : Array[FoldedPerson]) -> (Option[FoldedPerson], Array
 fn select_person_logs(
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
-) -> (form::OrderedMap[FoldedPerson], form::OrderedMap[Array[FoldedPerson]], form::OrderedMap[Array[FoldedPerson]]) {
+) -> (form::OrderedMap[FoldedPerson], form::OrderedMap[Array[FoldedPerson]], form::OrderedMap[Array[FoldedPerson]], Array[String]) {
   let max_candidates = 32
   let by_sub : form::OrderedMap[form::OrderedMap[FoldedPerson]] = form::OrderedMap::new()
   let overflowed : Map[String, Bool] = Map::new()
@@ -339,12 +339,14 @@ fn select_person_logs(
   let picked : form::OrderedMap[FoldedPerson] = form::OrderedMap::new()
   let conflicts : form::OrderedMap[Array[FoldedPerson]] = form::OrderedMap::new()
   let superseded : form::OrderedMap[Array[FoldedPerson]] = form::OrderedMap::new()
+  let incomplete : Array[String] = []
   let entries = by_sub.entries()
   let mut ei = 0
   while ei < entries.length() {
     let (sub, by_root) = entries[ei]
     let logs = by_root.values()
     if overflowed.get(sub).unwrap_or(false) {
+      incomplete.push(sub)
       conflicts.set(sub, sort_folded_by_genesis(logs))
       ei = ei + 1
       continue
@@ -371,7 +373,7 @@ fn select_person_logs(
     }
     ei = ei + 1
   }
-  (picked, conflicts, superseded)
+  (picked, conflicts, superseded, sort_str_array(incomplete))
 }
 
 fn normalize_role(r : Option[String]) -> String {
@@ -415,7 +417,7 @@ pub fn personal_vault_lock(
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
 ) -> lock::LockState {
-  let (picked, _, _) = select_person_logs(sources, verify_fn)
+  let (picked, _, _, _) = select_person_logs(sources, verify_fn)
   let members : form::OrderedMap[lock::Member] = form::OrderedMap::new()
   let ensure_member = fn(sub : String) -> Unit {
     if !members.contains(sub) {
@@ -520,7 +522,7 @@ pub fn personal_vault_chains(
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
 ) -> Map[String, Array[form::Json]] {
-  let (picked, _, _) = select_person_logs(sources, verify_fn)
+  let (picked, _, _, _) = select_person_logs(sources, verify_fn)
   let out : Map[String, Array[form::Json]] = Map::new()
   let entries = picked.entries()
   let mut i = 0
@@ -539,7 +541,7 @@ pub fn personal_vault_conflicts(
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
 ) -> form::Json {
-  let (_, conflicts, _) = select_person_logs(sources, verify_fn)
+  let (_, conflicts, _, _) = select_person_logs(sources, verify_fn)
   let subs = sort_str_array(conflicts.keys())
   let fields : Array[(String, form::Json)] = []
   let mut i = 0
@@ -569,7 +571,7 @@ pub fn personal_vault_superseded(
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
 ) -> form::Json {
-  let (_, _, superseded) = select_person_logs(sources, verify_fn)
+  let (_, _, superseded, _) = select_person_logs(sources, verify_fn)
   let subs = sort_str_array(superseded.keys())
   let fields : Array[(String, form::Json)] = []
   let mut i = 0
@@ -590,4 +592,21 @@ pub fn personal_vault_superseded(
     i = i + 1
   }
   form::Json::Obj(fields)
+}
+
+/// Sorted list of members whose candidate set could not be evaluated in full on this station outside security mode
+/// (e.g., >32 distinct roots), exported as `incomplete` on GET /vault/boxes, 1:1 with `personalVaultIncomplete`.
+pub fn personal_vault_incomplete(
+  _ws : String,
+  sources : PersonalLockSources,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> form::Json {
+  let (_, _, _, incomplete) = select_person_logs(sources, verify_fn)
+  let items : Array[form::Json] = []
+  let mut i = 0
+  while i < incomplete.length() {
+    items.push(form::Json::Str(incomplete[i]))
+    i = i + 1
+  }
+  form::Json::Arr(items)
 }

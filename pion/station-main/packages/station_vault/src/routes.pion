@@ -1672,6 +1672,7 @@ pub fn handle_get_boxes(
   chains_fn : Option[(String) -> form::Json] = None,
   conflicts_fn : Option[(String) -> form::Json] = None,
   superseded_fn : Option[(String) -> form::Json] = None,
+  incomplete_fn : Option[(String) -> form::Json] = None,
 ) -> VaultRouteResponse {
   let l = match locked_for(ctx, viewer) {
     Ok(x) => x
@@ -1757,6 +1758,30 @@ pub fn handle_get_boxes(
       }
       None => ()
     }
+    let incomplete_subs : Array[String] = []
+    let seen_incomplete : Map[String, Bool] = Map::new()
+    match incomplete_fn {
+      Some(f) => match f(l.ws) {
+        form::Json::Arr(items) => {
+          for i in 0..<items.length() {
+            match items[i] {
+              form::Json::Str(sub) => if l.members.contains(sub) && !seen_incomplete.contains(sub) {
+                seen_incomplete.set(sub, true)
+                incomplete_subs.push(sub)
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    incomplete_subs.sort()
+    let incomplete_items : Array[form::Json] = []
+    for i in 0..<incomplete_subs.length() {
+      incomplete_items.push(form::Json::Str(incomplete_subs[i]))
+    }
     let fields : Array[(String, form::Json)] = [
       ("boxes", form::Json::Arr(kept)),
       ("chains", form::Json::Obj(chain_fields)),
@@ -1765,6 +1790,9 @@ pub fn handle_get_boxes(
     ]
     if superseded_fields.length() > 0 {
       fields.push(("superseded", form::Json::Obj(superseded_fields)))
+    }
+    if incomplete_items.length() > 0 {
+      fields.push(("incomplete", form::Json::Arr(incomplete_items)))
     }
     return route_ok(form::Json::Obj(fields))
   }

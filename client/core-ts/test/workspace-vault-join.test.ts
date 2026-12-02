@@ -798,7 +798,8 @@ test("Stage 2 non-safe-mode fork choice & genesis re-open + >8-page dismiss pagi
     { sub: "bob", email: "bob@x.com", name: "Bob", role: "member" },
   ];
   const chains: Record<string, Entry[]> = { alice: aliceChain, bob: canonicalBobChain };
-  const st = joinStation({ roles: { alice: "owner", bob: "member" }, chains, dismissPageSize: 1 });
+  const superseded: Record<string, Entry[][]> = {};
+  const st = joinStation({ roles: { alice: "owner", bob: "member" }, chains, superseded, dismissPageSize: 1 });
   const alice = await started(undefined, 0, undefined, (x) => {
     x.host.appKeys = true;
     x.host.store(STORAGE_KEY, [account("alice", "alice@x.com", "", "tok", "r0", Math.floor(x.host.nowMs() / 1000) + 3600)]);
@@ -890,6 +891,7 @@ test("Stage 2 non-safe-mode fork choice & genesis re-open + >8-page dismiss pagi
       bobKey1,
     );
     chains.bob = [bobReopenChain[0]!, bobReopenWithD1, bobReopenSup];
+    superseded.bob = [canonicalBobChain];
     await syncAlice();
     const viewAccepted = vaultsView(alice.core.inner, "ws") as any;
     assert.equal(viewAccepted.memberConflicts, undefined, "authorized supersedes must clear memberConflicts");
@@ -989,9 +991,9 @@ test("Round 5 P2 #2: readJoins forwards superseded witness chains so transitive 
     for (const a of alice.core.inner.stations.also) alice.core.inner.runner.fork(Effect.ignore(a.read("ws/st")));
     await alice.host.time.pass(400);
 
-    // Bob transitively advances A -> B -> C and requests join from device C; station delivers chains={bob: C} + superseded={bob: [B]}.
+    // Bob transitively advances A -> B -> C and requests join from device C; upgraded station delivers chains={bob: C} + superseded={bob: [A, B]}.
     chains.bob = bobChainC;
-    superseded.bob = [bobChainB];
+    superseded.bob = [bobChainA, bobChainB];
     const bobCPub = boxPublic(fill(63));
     st.boxes.set(bobDevC, sign({ v: 1 as const, ws: "ws", device: bobDevC, box: bobCPub, at: 7000 }, TAG.box, bobKeyC));
     st.joins.set(`${wsVaultId}/bob`, {

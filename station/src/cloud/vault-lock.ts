@@ -106,7 +106,7 @@ function selectLogs(
   from: PersonalSources,
   held?: VaultsHeld,
   knownSubs?: ReadonlySet<string>,
-): { vaults: Vault[] | null; picked: Map<string, Folded>; conflicts: Map<string, Folded[]>; superseded: Map<string, Folded[]> } {
+): { vaults: Vault[] | null; picked: Map<string, Folded>; conflicts: Map<string, Folded[]>; superseded: Map<string, Folded[]>; incomplete: Set<string> } {
   // Scope personal logs to members of `ws` (seen members, known roles, active vaults in `ws`) or logs explicitly heard
   // in `ws`: never let another workspace's personal chain leak into `ws` or overwrite a shared device's owner.
   const vaults = held === undefined ? null : held.vaults(ws);
@@ -147,8 +147,10 @@ function selectLogs(
   const picked = new Map<string, Folded>();
   const conflicts = new Map<string, Folded[]>();
   const superseded = new Map<string, Folded[]>();
+  const incomplete = new Set<string>();
   for (const [sub, byRoot] of logs) {
     if (overflowedSubs.has(sub)) {
+      incomplete.add(sub);
       conflicts.set(sub, [...byRoot.values()].sort((a, b) => a.genesis.localeCompare(b.genesis)));
       continue;
     }
@@ -167,7 +169,7 @@ function selectLogs(
       conflicts.set(sub, conflicting);
     }
   }
-  return { vaults, picked, conflicts, superseded };
+  return { vaults, picked, conflicts, superseded, incomplete };
 }
 
 /// The personal chain selected for each member in `personalVaultLock` (for GET /vault/boxes outside security mode).
@@ -198,6 +200,14 @@ export function personalVaultSuperseded(ws: string, from: PersonalSources, held?
     out[sub] = superseded.get(sub)!.map((f) => f.chain);
   }
   return out;
+}
+
+/// Sorted list of members whose candidate set could not be evaluated in full on this station (e.g., more than
+/// `PERSON_CHAIN_CANDIDATES_MAX` distinct roots), exported as `incomplete` on GET /vault/boxes outside security mode
+/// so clients always fail closed rather than inferring a winner from a truncated prefix.
+export function personalVaultIncomplete(ws: string, from: PersonalSources, held?: VaultsHeld): string[] {
+  const { incomplete } = selectLogs(ws, from, held);
+  return [...incomplete].sort();
 }
 
 function makeLock(ws: string, from: PersonalSources, held?: VaultsHeld): LockState {
