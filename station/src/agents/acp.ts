@@ -201,6 +201,8 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   model: string | null = null;
   /// The transcript the station keeps of it (null: the runtime's own is read).
   protected readonly transcript: KeptTranscript | null;
+  /// When true, every runtime permission request is cancelled instead of granted.
+  textOnly = false;
 
   constructor(driver: AcpDriver<any>, events: Events, transcript: KeptTranscript | null = null) {
     super(driver, "", { busy: false, aborting: false, closed: false, owner: null, steering: [] }, events);
@@ -440,6 +442,10 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   /// A permission it asks: granted for this call, as the other runtimes run without approvals here, and only for it
   /// (nothing of it is kept in the runtime's settings); refused when it offers no way to allow just this call.
   private permit(id: Json, options: Json) {
+    if (this.textOnly) {
+      this.proc.write(JSON.stringify({ jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } }));
+      return;
+    }
     const offered: Json[] = Array.isArray(options) ? options : [];
     const chosen = offered.find((o) => o?.kind === "allow_once");
     const result = chosen ? { outcome: { outcome: "selected", optionId: chosen.optionId } } : { outcome: { outcome: "cancelled" } };
@@ -616,6 +622,7 @@ export abstract class AcpDriver<S extends AcpSession> extends OwnProcessDriver<S
       if (!failed) events(event);
     }, start);
     session.toolsUrl = options.mcpUrl;
+    session.textOnly = options.textOnly === true;
     await this.start(session, options, start.command, start.args, start.env);
     const signal = options.signal;
     // Given up while it opens: what it waits on fails at once, and its process is ended below.

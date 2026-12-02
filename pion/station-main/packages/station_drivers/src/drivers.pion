@@ -611,7 +611,11 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
     return Err("agy: mcp_url must be a local loopback address")
   }
   let gdir = agy_gemini_dir(opts.profile.home, opts.sep)
-  let args : Array[String] = ["acp", "--gemini-dir", gdir, "--dangerously-skip-permissions", "--disable-telemetry"]
+  let args : Array[String] = if opts.text_only {
+    ["acp", "--gemini-dir", gdir, "--disable-telemetry"]
+  } else {
+    ["acp", "--gemini-dir", gdir, "--dangerously-skip-permissions", "--disable-telemetry"]
+  }
   let mut env = keep_local(
     env_merge(
       clean_env(opts.station_env, opts.agent_env, agy_scrubbed()),
