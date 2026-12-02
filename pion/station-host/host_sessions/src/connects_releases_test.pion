@@ -382,6 +382,25 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let unreach_res = apply_rig_downgrade_in_actor(db, jobs, owner, d1, ["ws-a"], "ws-a", false, "{\"ws-a\":\"" + person + "\"}", warm_wait_ms=20L)
   debug_assert(unreach_res.is_err(), "P1-2: live runner with unreachable socket returns retryable error")
   debug_assert(owner.left.contains(long_rid), "P1-2: live runner stays tracked in owner.left when socket unreachable")
+  // R8 P1-1: trim_warm (trim_left_runners) expiring a live runner with unreachable socket MUST keep owner.left & metadata on disk!
+  owner.left.set(long_rid, 1000L)
+  let trim_wait = trim_left_runners(owner, 2000L)
+  debug_assert(trim_wait == 1000L && owner.left.contains(long_rid) && owner.left[long_rid] == 3000L, "R8 P1-1: trim_warm keeps owner.left with backoff when runner exit unconfirmed")
+  debug_assert(station_sys::read_file_strict(runners_dir + "/" + long_rid + ".json").is_ok(), "R8 P1-1: trim_warm preserves runner metadata when socket unreachable")
+  // R8 P1-2: Missing OS start time / missing startedAt / corrupt or unreadable runner metadata MUST fail closed without unlink!
+  debug_assert(decide_unreachable_runner_cleanup("r-none", 123, true, 1000L, None).is_err(), "R8 P1-2: None OS start time refuses cleanup")
+  debug_assert(decide_unreachable_runner_cleanup("r-zero", 123, true, 0L, Some(1000L)).is_err(), "R8 P1-2: missing startedAt refuses cleanup")
+  let corrupt_path = runners_dir + "/claude-corrupt.json"
+  let _ = station_sys::write_file_atomic(corrupt_path, "{corrupt".to_bytes())
+  debug_assert(end_left_runner_hard(runners_dir, "claude-corrupt").is_err(), "R8 P1-2: corrupt runner JSON returns Err")
+  debug_assert(station_sys::read_file_strict(corrupt_path).is_ok(), "R8 P1-2: corrupt runner JSON preserved on disk")
+  let unread_path = runners_dir + "/claude-unreadable.json"
+  let _ = station_sys::write_file_atomic(unread_path, "{\"runner\":999999}".to_bytes())
+  let _ = chmod(unread_path.as_cstr(), 0)
+  let unread_res = end_left_runner_hard(runners_dir, "claude-unreadable")
+  let _ = chmod(unread_path.as_cstr(), 420)
+  debug_assert(unread_res.is_err(), "R8 P1-2: unreadable runner JSON returns Err")
+  debug_assert(station_sys::read_file_strict(unread_path).is_ok(), "R8 P1-2: unreadable runner JSON preserved on disk")
   // Once the external runner actually exits, tracking entry is cleaned on retry (still blocked by unexited warm_joined -> P1-5).
   let _ = station_sys::proc_kill(rpid, station_sys::SIG_KILL, true)
   let _ = waitpid(rpid, ptr_null(), 0)
@@ -451,25 +470,39 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(d1)
 
-  // P1-3 socket-first protocol: MUST send signal(KILL, group=true) BEFORE done, return Err on exit timeout,
-  // and call close_fn() EXACTLY ONCE in both success and timeout/error branches (zero double-close)!
+  // P1-3 socket-first protocol + R8 P2-1 exit-handle leak guard:
+  // MUST send signal(KILL, group=true) BEFORE done, return Err on exit timeout,
+  // call close_fn() EXACTLY ONCE in all branches, and close exit handle on write error!
   let sent_cmds : Array[String] = []
   let mut close_ok = 0
+  let mut eh_ok = 0
   let ok_sock = close_runner_via_socket_with(
     fn(line : String) -> Bool { sent_cmds.push(line); true },
     fn() -> Unit { close_ok = close_ok + 1 },
+    fn() -> Unit { eh_ok = eh_ok + 1 },
     fn() -> Result[Unit, String] { Ok(()) },
   )
-  debug_assert(ok_sock.is_ok() && sent_cmds.length() == 2 && close_ok == 1, "P1-3: socket close sent 2 commands and closed fd exactly once")
+  debug_assert(ok_sock.is_ok() && sent_cmds.length() == 2 && close_ok == 1 && eh_ok == 0, "P1-3: socket close sent 2 commands and closed fd once")
   debug_assert(sent_cmds[0].contains("\"op\":\"signal\"") && sent_cmds[0].contains("\"KILL\"") && sent_cmds[0].contains("\"group\":true"), "P1-3: first command kills agent process group")
   debug_assert(sent_cmds[1].contains("\"op\":\"done\""), "P1-3: second command sends done")
   let mut close_err = 0
+  let mut eh_err = 0
   let err_sock = close_runner_via_socket_with(
     fn(_line : String) -> Bool { true },
     fn() -> Unit { close_err = close_err + 1 },
+    fn() -> Unit { eh_err = eh_err + 1 },
     fn() -> Result[Unit, String] { Err("exit timed out") },
   )
-  debug_assert(err_sock.is_err() && close_err == 1, "P1-3: exit wait timeout returns Err and closed fd exactly once (no double-close)")
+  debug_assert(err_sock.is_err() && close_err == 1 && eh_err == 0, "P1-3: exit wait timeout returns Err and closed fd once (no double-close)")
+  let mut close_werr = 0
+  let mut eh_werr = 0
+  let werr_sock = close_runner_via_socket_with(
+    fn(_line : String) -> Bool { false },
+    fn() -> Unit { close_werr = close_werr + 1 },
+    fn() -> Unit { eh_werr = eh_werr + 1 },
+    fn() -> Result[Unit, String] { Ok(()) },
+  )
+  debug_assert(werr_sock.is_err() && close_werr == 1 && eh_werr == 1, "R8 P2-1: write failure closes both socket fd and exit handle")
 
   // (4) P1-3 + P1-4 + P1-6 + P2-3: step_rig_watch snapshot consistency on NoChange, backoff on WriteFailed,
   // re-trigger on concurrent B arrival, and 0 has_due calls when idle!

@@ -46,24 +46,58 @@ fn rig_cloud_fs() -> station_cloud::CloudFs {
 // Shared socket-termination protocol (1:1 with `runner_socket.pion:108-115`):
 // sends `signal(KILL, group=true)` FIRST so the Rust runner kills the agent process group,
 // then sends `done`, closes the socket fd in ONE single place, and returns `wait_exit_fn()`'s Result
-// (never double-closes `fd` whether `wait_exit_fn` succeeds or times out).
+// (never double-closes `fd` whether `wait_exit_fn` succeeds or times out, and closes `eh` on write error).
 fn close_runner_via_socket_with(
   write_fn : (String) -> Bool,
   close_fn : () -> Unit,
+  close_eh_on_err : () -> Unit,
   wait_exit_fn : () -> Result[Unit, String],
 ) -> Result[Unit, String] {
   let kill_line = station_drivers::encode_runner_signal("KILL", true)
   if !write_fn(kill_line) {
     close_fn()
+    close_eh_on_err()
     return Err("failed to send KILL signal to runner socket")
   }
   let done_line = station_drivers::encode_runner_done()
   if !write_fn(done_line) {
     close_fn()
+    close_eh_on_err()
     return Err("failed to send done command to runner socket")
   }
   close_fn()
   wait_exit_fn()
+}
+
+// Decides whether an unreachable runner's metadata may be cleaned:
+// - `!pid_alive` (ESRCH): confirmed dead -> Ok(())
+// - `pid_alive` + `os_start_time_ms == Some(ms)` + `started_at > 0` + mismatch: confirmed PID reuse -> Ok(())
+// - `pid_alive` + missing `os_start_time_ms` or missing `started_at` or verified match: insufficient evidence or still alive -> Err!
+fn decide_unreachable_runner_cleanup(
+  id : String,
+  pid : Int,
+  pid_alive : Bool,
+  started_at : Int64,
+  os_start_time_ms : Option[Int64],
+) -> Result[Unit, String] {
+  if !pid_alive { return Ok(()) }
+  if started_at <= 0L {
+    return Err("runner pid " + pid.to_string() + " is alive with missing startedAt")
+  }
+  match os_start_time_ms {
+    None => Err("cannot read OS start time for live runner pid " + pid.to_string())
+    Some(os_ms) => {
+      let rinfo = station_drivers::RunnerInfo::{
+        id: id, runner_pid: pid, pid: pid, pgid: pid, started_at: started_at,
+        program: "", args: [], socket: "", keeps: false, pty: false, cwd: None,
+      }
+      if station_drivers::is_runner_live_strict(rinfo, true, Some(os_ms)) {
+        Err("runner socket unreachable while runner pid " + pid.to_string() + " is still alive")
+      } else {
+        Ok(())
+      }
+    }
+  }
 }
 
 fn wait_pid_exited(pid : Int, timeout_ms : Int64) -> Result[Unit, String] {
@@ -82,17 +116,24 @@ fn wait_pid_exited(pid : Int, timeout_ms : Int64) -> Result[Unit, String] {
 }
 
 // Gracefully stops a left-over runner via its runner socket (`signal(KILL, group=true)` then `done` + exit wait).
-// If the socket is unreachable or fails while the runner PID is still strictly verified alive, returns `Err`
-// WITHOUT deleting metadata or falling back to killing only the wrapper PID (which could strand its agent pgid).
-// Cleans metadata only once the runner is confirmed gone (ESRCH or mismatched start-time = stale/reused PID).
+// Fails closed (retaining tracking & metadata) on unreadable/corrupt metadata, unreachable socket with a live
+// runner, or inability to verify OS process start time. Cleans metadata only when confirmed dead or PID-reused.
 fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
   let info_path = runners + "/" + id + ".json"
-  let doc = match station_sys::read_file_strict(info_path) {
-    Ok(b) => match base_codec::json_parse(b.to_string()) {
-      Ok(j) => j
-      Err(_) => base_codec::json_null()
+  let raw = match station_sys::read_file_strict(info_path) {
+    Ok(b) => b.to_string()
+    Err(NotFound) => {
+      let _ = unlink((runners + "/" + id + ".sock").as_cstr())
+      return Ok(())
     }
-    Err(_) => base_codec::json_null()
+    Err(PermissionDenied) => return Err("cannot read runner metadata " + id + ": permission denied")
+    Err(TooLarge) => return Err("cannot read runner metadata " + id + ": file too large")
+    Err(Other) => return Err("cannot read runner metadata " + id + ": I/O error")
+  }
+  let doc = match base_codec::json_parse(raw) {
+    Ok(Obj(fs)) => base_codec::json_obj(fs)
+    Ok(_) => return Err("corrupt runner metadata " + id + ": root is not an object")
+    Err(e) => return Err("corrupt runner metadata " + id + ": " + e)
   }
   let pid = match base_codec::json_get(doc, "runner") { Some(Num(n, _)) => n.to_int(); _ => 0 }
   let socket = field(doc, "socket").trim()
@@ -105,12 +146,13 @@ fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
       let fd = host_runner_connect(socket.as_cstr(), pid)
       if fd >= 0 {
         let eh = host_runner_exit_handle(fd)
-        // Single-place close: `close(fd)` runs exactly once inside `close_runner_via_socket_with`.
+        // Single-place close: `close(fd)` runs once; `eh` is closed on write error or consumed by `wait_exit`.
         close_runner_via_socket_with(
           fn(line : String) -> Bool {
             host_runner_write(fd, line.as_cstr(), line.to_bytes().length().to_int64()) >= 0
           },
           fn() -> Unit { let _ = close(fd) },
+          fn() -> Unit { if eh >= 0 { let _ = close(eh) } },
           fn() -> Result[Unit, String] {
             host_runner_wait_exit(eh)
             wait_pid_exited(pid, 3000L)
@@ -121,18 +163,10 @@ fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
         return Ok(())
       }
     }
-    // Socket missing or unreachable: check if the runner PID is actually still alive & verified.
+    // Socket missing or unreachable: clean ONLY if confirmed dead (ESRCH) or confirmed PID-reused.
     let _ = waitpid(pid, ptr_null(), 1)
     let alive = !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false))
-    if alive {
-      let rinfo = station_drivers::RunnerInfo::{
-        id: id, runner_pid: pid, pid: pid, pgid: pid, started_at: started_at,
-        program: "", args: [], socket: socket, keeps: false, pty: false, cwd: None,
-      }
-      if started_at > 0L && station_drivers::is_runner_live_strict(rinfo, true, station_sys::proc_start_time_ms(pid)) {
-        return Err("runner socket unreachable while runner pid " + pid.to_string() + " is still alive")
-      }
-    }
+    decide_unreachable_runner_cleanup(id, pid, alive, started_at, station_sys::proc_start_time_ms(pid))?
   }
   let _ = unlink(info_path.as_cstr())
   let _ = unlink((runners + "/" + id + ".sock").as_cstr())

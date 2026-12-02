@@ -3,16 +3,15 @@ import "sql_db"
 import "station_sys"
 import "station_vault"
 
-// Peer vault move staging (`move.vault.put` / `move.vault.back`, matching station/src/move/vault.ts):
+// Peer vault move staging (`move.vault.put` / `move.vault.back`, 1:1 with station/src/move/vault.ts):
 // - Single source of truth for rollback tracking: `<data>/move/vaults.json` under key `ws + "\u0000" + owner`
-//   (no parallel SQLite undo tables, eliminating dual-store split-brain across Pion <-> Node handovers).
+//   with pure Node `{ plain, vaults, items }` schema (no parallel SQLite undo tables).
 // - Process-wide `MOVE_VAULT_LOCK` serializes concurrent local `/parts/peer/move.vault.*` and mesh RPC callers.
-// - `put` writes `move/vaults.json` (with Node-compatible `plain`/`vaults`/`items` plus optional version guards
-//   `plainVersions`/`itemVersions`) atomically BEFORE SQLite COMMIT (JSON write failure rolls back `db.tx`).
+// - `put` writes `move/vaults.json` atomically BEFORE SQLite COMMIT (JSON write failure rolls back `db.tx`).
 // - `back` strictly parses `move/vaults.json` (corrupt/unreadable fails closed with original file untouched);
-//   missing `key` is a strict no-op; deletes plain/item rows with `AND version = ?` when version-guarded,
-//   clears whole vaults via `station_vault::VaultStore::forget_vault`, commits `db.tx`, and then rewrites
-//   `move/vaults.json` without `key` (propagating any write error).
+//   missing `key` is a strict no-op; deletes plain/item rows by ID, clears whole vaults via
+//   `station_vault::VaultStore::forget_vault`, commits `db.tx`, and then rewrites `move/vaults.json`
+//   without `key` (propagating any write error).
 
 let MOVE_VAULT_PAGE : Int = 200
 let MOVE_VAULT_LOCK : Mutex[Int] = Mutex::new(0)

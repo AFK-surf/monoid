@@ -29,13 +29,27 @@ fn warm_policy(w : World, data : String) -> (Int,Int64) {
   (count,grace)
 }
 
-fn trim_warm(w : World, owner : TurnOwner) -> Int64 {
-  let now = clock_monotonic_us()/1000L
+fn trim_left_runners(owner : TurnOwner, now : Int64) -> Int64 {
   let mut soonest = -1L
   for id in owner.left.keys() {
     let due = owner.left[id]
-    if due <= now { let _ = owner.left.remove(id); end_left(w,station_drivers::runners_dir(owner.data,"/"),id) } else if soonest < 0L || due - now < soonest { soonest = due - now }
+    if due <= now {
+      if end_left_runner_hard(station_drivers::runners_dir(owner.data,"/"),id).is_ok() {
+        let _ = owner.left.remove(id)
+      } else {
+        owner.left.set(id, now + 1000L)
+        if soonest < 0L || 1000L < soonest { soonest = 1000L }
+      }
+    } else if soonest < 0L || due - now < soonest {
+      soonest = due - now
+    }
   }
+  soonest
+}
+
+fn trim_warm(w : World, owner : TurnOwner) -> Int64 {
+  let now = clock_monotonic_us()/1000L
+  let soonest = trim_left_runners(owner, now)
   let warm = trim_warm_runners(w,owner,now)
   if soonest >= 0L && (warm < 0L || soonest < warm) { soonest } else { warm }
 }
@@ -144,13 +158,8 @@ fn runs_as(w : World, runners : String, id : String, spec : station_drivers::Dri
 }
 
 // A runner left by the process before that nothing took up: ended with its agent.
-fn end_left(w : World, runners : String, id : String) -> Unit {
-  let info = match disk_json(w,runners + "/" + id + ".json") { Ok(j) => j; Err(_) => return }
-  let pid = match prop(info,"runner") { Num(n,_) => n.to_int(); _ => 0 }
-  match runner_link(w,field(info,"socket"),pid,host_runtime::CancelToken::new()) {
-    Ok(link) => link.close(w)
-    Err(_) => forget_runner(w,runners,id)
-  }
+fn end_left(_w : World, runners : String, id : String) -> Unit {
+  let _ = end_left_runner_hard(runners, id)
 }
 
 // A runner of `id` still serving, which no warm runner of this process holds (`unheld`): left by the process before
