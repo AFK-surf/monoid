@@ -11,6 +11,8 @@ import "form"
 import "i18n"
 import "lock"
 import "protocol"
+import "sql"
+import "store"
 
 /// The cloud's keys a lock trusts for its grants (`/.well-known/stillfail-grant-keys`).
 let GRANT_KEYS_PATH : String = "/.well-known/stillfail-grant-keys"
@@ -162,6 +164,8 @@ fn ClientCore::lock_open_k(self : ClientCore, fence : LockFence, k : (Result[bas
       }
     }
     let go = fn() -> Unit {
+      // (the draft as read now: one let go of meanwhile, its authorization changed, is no draft to sign of)
+      let serial = self.lock_draft_of(ws).serial
       match self.fence_broken(fence) {
         Some(e) => {
           k(Err(e))
@@ -179,7 +183,7 @@ fn ClientCore::lock_open_k(self : ClientCore, fence : LockFence, k : (Result[bas
         }
         match step {
           CloudLockStep::Refused(e, _, _) => k(Err(e))
-          CloudLockStep::Done(keys) => self.lock_open_signed_k(fence, key, base, codec_to_form(keys), k)
+          CloudLockStep::Done(keys) => self.lock_open_signed_k(fence, key, base, codec_to_form(keys), serial, k)
         }
       })
     }
@@ -194,11 +198,16 @@ fn ClientCore::lock_open_signed_k(
   key : String,
   base : String,
   cloud_keys : form::Json,
+  serial : Int,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
 ) -> Unit {
   let ws = fence.ws
   let sub = fence.sub
   let d = self.lock_draft_of(ws)
+  if d.serial != serial || d.devices.is_none() {
+    k(Err(lock_err("lock_refused", i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", ws)]))))
+    return
+  }
   let view = match self.lock_workspace_view(ws) {
     Some(v) => v
     None => {
@@ -306,10 +315,10 @@ fn ClientCore::lock_open_signed_k(
       finish(Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid"))))
       return
     }
-    self.commit_genesis_k(fence, genesis, gh, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    self.commit_genesis_k(fence, genesis, gh, fn(r : Result[Array[form::Json], protocol::CoreError]) -> Unit {
       match r {
         Err(e) => finish(Err(e))
-        Ok(_) => self.bring_genesis_k(fence, genesis, gh, stations, devices.length(), members.length(), finish)
+        Ok(chain) => self.bring_genesis_k(fence, chain, gh, stations, devices.length(), members.length(), finish)
       }
     })
   })
@@ -317,8 +326,16 @@ fn ClientCore::lock_open_signed_k(
 
 /// The genesis committed to the cloud's CAS first (`#commitToCloud`, `seq == 0`), CLOUD_WRITE_MS in all: a refusal
 /// for a lock there already (or any conflict) is the call's, the cloud's chain neither held nor deleted; a lost answer
-/// read back once, taken where the cloud's checked chain begins with this very genesis.
-fn ClientCore::commit_genesis_k(self : ClientCore, fence : LockFence, genesis : form::Json, gh : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+/// read back once, taken where the cloud's checked chain begins with this very genesis. Answers the chain committed:
+/// the genesis, or the whole checked chain read back (entries another device signed after it since kept, never let
+/// go, `verifyCommitted`'s `hold`).
+fn ClientCore::commit_genesis_k(
+  self : ClientCore,
+  fence : LockFence,
+  genesis : form::Json,
+  gh : String,
+  k : (Result[Array[form::Json], protocol::CoreError]) -> Unit,
+) -> Unit {
   let ws = fence.ws
   let path = workspace_lock_path(ws)
   let deadline : Int64 = self.rt.now() + CLOUD_WRITE_MS.to_int64()
@@ -333,7 +350,7 @@ fn ClientCore::commit_genesis_k(self : ClientCore, fence : LockFence, genesis : 
       None => ()
     }
     match step {
-      CloudLockStep::Done(_) => k(Ok(()))
+      CloudLockStep::Done(_) => k(Ok([genesis]))
       CloudLockStep::Refused(err, status, _) =>
       if is_workspace_lock_conflict(err.code) || status == 409 {
         k(Err(err))
@@ -350,14 +367,22 @@ fn ClientCore::commit_genesis_k(self : ClientCore, fence : LockFence, genesis : 
             }
             None => ()
           }
-          let committed = match got {
+          let committed : Option[Array[form::Json]] = match got {
             CloudLockStep::Done(j) => match cloud_lock_entries_of(j) {
-              Some(es) => es.length() > 0 && lock_entry_hash(es[0], native_lock_crypto()) == gh && verified_workspace_chain(ws, es, self.rt.now().to_double() / 1000.0) == Some(gh)
-              None => false
+              Some(es) =>
+              if es.length() > 0 && lock_entry_hash(es[0], native_lock_crypto()) == gh && verified_workspace_chain(ws, es, self.rt.now().to_double() / 1000.0) == Some(gh) {
+                Some(es)
+              } else {
+                None
+              }
+              None => None
             }
-            CloudLockStep::Refused(_, _, _) => false
+            CloudLockStep::Refused(_, _, _) => None
           }
-          if committed { k(Ok(())) } else { k(Err(err)) }
+          match committed {
+            Some(es) => k(Ok(es))
+            None => k(Err(err))
+          }
         })
       }
     }
@@ -419,7 +444,7 @@ fn is_hex64(s : String) -> Bool {
 fn ClientCore::bring_genesis_k(
   self : ClientCore,
   fence : LockFence,
-  genesis : form::Json,
+  chain : Array[form::Json],
   gh : String,
   stations : Array[(String, String)],
   n_devices : Int,
@@ -438,8 +463,12 @@ fn ClientCore::bring_genesis_k(
         ("pinned", match pinned.get(id) { Some(p) => p; None => base_codec::json_null() }),
       ]))
     }
+    let head = match self.held_lock_state(ws) {
+      Some(st) => if st.genesis == gh { lock_head_json(st.seq.to_int(), st.head, gh) } else { lock_head_json(0, gh, gh) }
+      None => lock_head_json(0, gh, gh)
+    }
     base_codec::json_obj([
-      ("head", lock_head_json(0, gh, gh)),
+      ("head", head),
       ("stations", base_codec::json_arr(out)),
       ("devices", base_codec::json_int(n_devices)),
       ("members", base_codec::json_int(n_members)),
@@ -450,12 +479,12 @@ fn ClientCore::bring_genesis_k(
       Some((g, _, _, _)) => if g == gh { return Ok(()) }
       None => ()
     }
-    match self.apply_lock_chain_for_workspace(ws, [genesis], gh, emit_rejected=false) {
+    match self.apply_lock_chain_for_workspace(ws, chain, gh, emit_rejected=false) {
       Ok(_) => Ok(())
       Err(why) => Err(lock_err("lock_invalid", why))
     }
   }
-  let taken = fn() -> Unit {
+  let taken = fn(cloud_only : Bool) -> Unit {
     match self.open_fence_broken(fence, gh) {
       Some(e) => {
         k(Err(e))
@@ -466,6 +495,10 @@ fn ClientCore::bring_genesis_k(
     match hold() {
       Err(e) => k(Err(e))
       Ok(_) => {
+        // (held as the cloud keeps it alone where no station is named, `cloudOnly`, until a station says it keeps it)
+        if cloud_only {
+          self.set_lock_cloud_only(ws, gh, true)
+        }
         self.lock_draft_of(ws).excluded.clear()
         self.lock_writes.draft_touched = true
         k(Ok(answer()))
@@ -473,15 +506,42 @@ fn ClientCore::bring_genesis_k(
     }
   }
   if stations.length() == 0 {
-    taken()
+    taken(true)
     return
   }
   // (sent to a station without knowing whether it took it: never deleted from the cloud by this device, `uncertainOpens`)
-  let was_uncertain = self.lock_writes.uncertain_opens.get(gh).is_some()
-  self.lock_writes.uncertain_opens.set(gh, true)
-  let payload = base_codec::json_stringify(base_codec::json_obj([("entries", base_codec::json_arr([form_to_codec(genesis)]))])).to_bytes()
+  // (sent to a station without knowing whether it took it: never deleted from the cloud by this device, `uncertainOpens`,
+  // kept on disk before anything is sent, so a restart meanwhile deletes nothing either; one that cannot be read or
+  // kept sends nothing)
+  let was_uncertain = match self.uncertain_open(ws, gh) {
+    Ok(x) => x
+    Err(e) => {
+      k(Err(lock_err("storage", e)))
+      return
+    }
+  }
+  match self.mark_uncertain_open(ws, gh) {
+    Ok(_) => ()
+    Err(e) => {
+      k(Err(lock_err("storage", e)))
+      return
+    }
+  }
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<chain.length() {
+    arr.push(form_to_codec(chain[i]))
+  }
+  let payload = base_codec::json_stringify(base_codec::json_obj([("entries", base_codec::json_arr(arr))])).to_bytes()
   let outcomes : Map[String, GenesisSaid] = Map::new()
   let probe_all = fn() -> Unit {
+    // (an account, its access or the authorization changed meanwhile: no station is asked anything more for it)
+    match self.open_fence_broken(fence, gh) {
+      Some(e) => {
+        k(Err(e))
+        return
+      }
+      None => ()
+    }
     let mut all_known = true
     let mut all_refused = true
     for i in 0..<stations.length() {
@@ -515,15 +575,15 @@ fn ClientCore::bring_genesis_k(
       }
       if confirmed {
         if !was_uncertain && all_known {
-          self.lock_writes.uncertain_opens.remove(gh)
+          self.clear_uncertain_open(ws, gh)
         }
-        taken()
+        taken(false)
         return
       }
       if !was_uncertain && all_refused && none_or_other {
         // every station refused it for good and keeps none or another: this genesis taken off the cloud (by its
         // genesis and head, so one another device signed after it stays), and the call refused
-        self.lock_writes.uncertain_opens.remove(gh)
+        self.clear_uncertain_open(ws, gh)
         let path = workspace_lock_path(ws) + "?genesis=" + gh + "&head=" + gh
         self.cloud_lock_req_k(fence.sub, "DELETE", path, None, LOCK_ASKED_MS, fn() -> Bool { self.account_epoch == fence.epoch }, fn(_ : CloudLockStep) -> Unit {
           k(Err(lock_err("lock_station_refused", "no station accepted the new workspace lock")))
@@ -592,9 +652,9 @@ fn ClientCore::bring_genesis_k(
       }
       if any {
         if !was_uncertain && all_known {
-          self.lock_writes.uncertain_opens.remove(gh)
+          self.clear_uncertain_open(ws, gh)
         }
-        taken()
+        taken(false)
       } else {
         probe_all()
       }
@@ -732,4 +792,158 @@ fn ClientCore::lock_join_station_k(self : ClientCore, fence : LockFence, station
       }
     })
   })
+}
+
+/// What this device keeps beside a workspace's lock of its own geneses (`workspace_pref(ws, "lockServes")`, the
+/// TypeScript core's `lockServes` record): `{}` where nothing is kept, an error where it could not be read.
+fn ClientCore::lock_serves(self : ClientCore, ws : String) -> Result[base_codec::Json, String] {
+  match store::get_workspace_pref(self.db, ws, "lockServes") {
+    sql::SqlResult::Ok(None) => Ok(base_codec::json_obj([]))
+    sql::SqlResult::Ok(Some(raw)) =>
+    if raw.length() == 0 {
+      Ok(base_codec::json_obj([]))
+    } else {
+      match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(j) =>
+        match j {
+          base_codec::Json::Obj(_) => Ok(j)
+          base_codec::Json::Null => Ok(base_codec::json_obj([]))
+          _ => Err("lockServes is not an object")
+        }
+        base_codec::JsonParseResult::Err(e) => Err("lockServes unreadable: " + e)
+      }
+    }
+    sql::SqlResult::Err(e) => Err("lockServes not read: " + e.to_string())
+  }
+}
+
+/// Whether `genesis` was sent to a station of `ws` with its answer not known (`isUncertainOpen`); an error where that
+/// could not be read (taken as not known by the caller: nothing deleted).
+fn ClientCore::uncertain_open(self : ClientCore, ws : String, genesis : String) -> Result[Bool, String] {
+  match self.lock_serves(ws) {
+    Ok(j) => Ok(json_str_list(j, "uncertainOpens").contains(genesis))
+    Err(e) => Err(e)
+  }
+}
+
+/// `lockServes` of `ws` with `field` set to `value` (None: taken out), the rest as it was.
+fn with_field(j : base_codec::Json, field : String, value : Option[base_codec::Json]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  match j {
+    base_codec::Json::Obj(fs) => {
+      for i in 0..<fs.length() {
+        if fs[i].0 != field {
+          out.push(fs[i])
+        }
+      }
+    }
+    _ => ()
+  }
+  match value {
+    Some(v) => out.push((field, v))
+    None => ()
+  }
+  base_codec::json_obj(out)
+}
+
+fn ClientCore::put_lock_serves(self : ClientCore, ws : String, j : base_codec::Json) -> Result[Unit, String] {
+  match store::put_workspace_pref(self.db, ws, "lockServes", base_codec::json_stringify(j)) {
+    sql::SqlResult::Ok(_) => Ok(())
+    sql::SqlResult::Err(e) => Err("lockServes not kept: " + e.to_string())
+  }
+}
+
+/// `genesis` kept as sent without its answer known (`markUncertainOpen`), on disk before any station is sent it: the
+/// last 64 kept, and a cleanup this device was let do of that same genesis (`resetGenesis`) let go of.
+fn ClientCore::mark_uncertain_open(self : ClientCore, ws : String, genesis : String) -> Result[Unit, String] {
+  let j = match self.lock_serves(ws) {
+    Ok(x) => x
+    Err(e) => return Err(e)
+  }
+  let prev = json_str_list(j, "uncertainOpens")
+  let drop_reset = match base_codec::json_get(j, "resetGenesis") {
+    Some(r) => j_str(r, "genesis") == genesis
+    None => false
+  }
+  if prev.contains(genesis) && !drop_reset {
+    return Ok(())
+  }
+  let next : Array[base_codec::Json] = []
+  let from = if prev.length() > 63 { prev.length() - 63 } else { 0 }
+  for i in from..<prev.length() {
+    if prev[i] != genesis {
+      next.push(base_codec::json_str(prev[i]))
+    }
+  }
+  next.push(base_codec::json_str(genesis))
+  let with_list = with_field(j, "uncertainOpens", Some(base_codec::json_arr(next)))
+  self.put_lock_serves(ws, if drop_reset { with_field(with_list, "resetGenesis", None) } else { with_list })
+}
+
+/// `genesis` known taken or refused for good by every station sent it (`clearUncertainOpen`).
+fn ClientCore::clear_uncertain_open(self : ClientCore, ws : String, genesis : String) -> Unit {
+  let j = match self.lock_serves(ws) {
+    Ok(x) => x
+    Err(_) => return
+  }
+  let prev = json_str_list(j, "uncertainOpens")
+  if !prev.contains(genesis) {
+    return
+  }
+  let next : Array[base_codec::Json] = []
+  for i in 0..<prev.length() {
+    if prev[i] != genesis {
+      next.push(base_codec::json_str(prev[i]))
+    }
+  }
+  let _ = self.put_lock_serves(ws, with_field(j, "uncertainOpens", if next.length() > 0 { Some(base_codec::json_arr(next)) } else { None }))
+}
+
+/// The lock of `ws` held as of genesis `genesis` marked as the cloud keeps it alone (`cloudOnly`: no station said it
+/// keeps it yet), or that mark taken off; nothing where the lock held is of another genesis.
+fn ClientCore::set_lock_cloud_only(self : ClientCore, ws : String, genesis : String, on : Bool) -> Unit {
+  if !on && !self.lock_cloud_only_marked(ws) {
+    return
+  }
+  let raw = match store::get_workspace_pref(self.db, ws, "lock") {
+    sql::SqlResult::Ok(Some(r)) => r
+    _ => return
+  }
+  let j = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(x) => x
+    base_codec::JsonParseResult::Err(_) => return
+  }
+  let g = match base_codec::json_get(j, "head") {
+    Some(h) => j_str(h, "genesis")
+    None => ""
+  }
+  if g != genesis {
+    return
+  }
+  let had = match base_codec::json_get(j, "cloudOnly") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  if had == on {
+    return
+  }
+  match store::put_workspace_pref(self.db, ws, "lock", base_codec::json_stringify(with_field(j, "cloudOnly", if on { Some(base_codec::json_bool(true)) } else { None }))) {
+    sql::SqlResult::Ok(_) => self.lock_writes.cloud_only.set(ws, on)
+    sql::SqlResult::Err(_) => self.lock_writes.cloud_only.remove(ws)
+  }
+}
+
+/// Whether the lock kept of `ws` is marked as the cloud's alone (`cloudOnly`): read once, then as written here.
+fn ClientCore::lock_cloud_only_marked(self : ClientCore, ws : String) -> Bool {
+  match self.lock_writes.cloud_only.get(ws) {
+    Some(b) => b
+    None => {
+      let b = match store::get_workspace_pref(self.db, ws, "lock") {
+        sql::SqlResult::Ok(Some(raw)) => raw.contains("\"cloudOnly\":true")
+        _ => false
+      }
+      self.lock_writes.cloud_only.set(ws, b)
+      b
+    }
+  }
 }

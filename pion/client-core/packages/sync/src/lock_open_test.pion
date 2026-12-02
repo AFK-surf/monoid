@@ -91,6 +91,15 @@ fn lo_core(rt : effect::Runtime, name : String, k : LwKeys, sign : Option[Bytes]
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic("open: " + e.to_string())
   }
+  lo_core_with(rt, db, k, sign, st, stations)
+}
+
+/// `lo_core` on the database `db` (one kept across a restart), its key in hand.
+fn lo_core_on(rt : effect::Runtime, db : sql::Sql, k : LwKeys, st : LoStation, stations : String) -> ClientCore {
+  lo_core_with(rt, db, k, Some(k.a1_sign), st, stations)
+}
+
+fn lo_core_with(rt : effect::Runtime, db : sql::Sql, k : LwKeys, sign : Option[Bytes], st : LoStation, stations : String) -> ClientCore {
   let core = ClientCore::new(LW_WS, LW_WS + "/" + LW_ST, rt, db, st.transport(), fn() -> Unit {})
   let _ = core.set_db_account_sub("u-alice")
   core.set_viewer("alice@example.com", sub="u-alice", role="owner")
@@ -515,7 +524,7 @@ test "lock open: refused by every station and kept by none, the genesis is taken
   cloud3.reply(200, base_codec::json_obj([]))
   lw_must(lw_seq(core3) == 0, "held: the read showed it pinned")
   let _ = lo_frame_ok(core3, 3)
-  lw_must(core3.lock_writes.uncertain_opens.get(h3).is_some(), "an answer not known: kept never to be deleted")
+  lw_must(core3.uncertain_open(LW_WS, h3) == Ok(true), "an answer not known: kept never to be deleted")
   LW_NOW.clear()
 }
 
@@ -650,5 +659,186 @@ test "lock handOver and confirmSigner: no call before its time; moved, done; els
   }
   let _ = lw_call(core2, 4, "lock.handOver", "{\"workspace\":\"" + LW_WS + "\"}")
   lw_must(lw_ok(lw_frame(lw_frames(core2), 4)), "moved already: done")
+  LW_NOW.clear()
+}
+
+test "lock open R2: a genesis sent without its answer known is kept on disk, and the same genesis after a restart is never deleted" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let silent = fn(m : String, p : String, _b : String) -> Option[(Int, String)] {
+    if m == "GET" && p == "/lock" { Some((200, "{\"head\":null,\"serves\":[\"devices\"]}")) } else if p == "/lock/devices" { Some((200, "{\"devices\":[]}")) } else { None }
+  }
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "lo-restart") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open: " + e.to_string())
+  }
+  let core = lo_core_on(rt, db, k, LoStation::new(silent), LO_VIEW_STATIONS)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  lo_open(core, 1)
+  cloud.reply(200, lo_keys_answer())
+  let gh = lw_hash(lo_genesis_of(cloud, 1))
+  cloud.reply(200, base_codec::json_obj([]))
+  rt.advance(LOCK_ASKED_MS)
+  rt.advance(LOCK_ASKED_MS)
+  lw_must(lw_err(lw_frame(lw_frames(core), 1)) == "lock_station_offline", "offline")
+  match store::get_workspace_pref(db, LW_WS, "lockServes") {
+    sql::SqlResult::Ok(Some(raw)) => lw_must(raw.contains("\"uncertainOpens\"") && raw.contains(gh), "kept on disk: " + raw)
+    _ => panic("lockServes not kept")
+  }
+  // the app started again on the same database, the same genesis made (same clock, same draft): every station refusing
+  // it now and keeping none, it is still not deleted, its first sending's answer never known
+  let refusing = fn(m : String, p : String, _b : String) -> Option[(Int, String)] {
+    if m == "GET" && p == "/lock" {
+      Some((200, "{\"head\":null,\"serves\":[\"devices\"]}"))
+    } else if p == "/lock/devices" {
+      Some((200, "{\"devices\":[]}"))
+    } else if m == "POST" {
+      Some((403, "{\"error\":\"no\",\"code\":\"forbidden\"}"))
+    } else {
+      Some((200, "{\"head\":null}"))
+    }
+  }
+  let rt2 = effect::Runtime::new()
+  let core2 = lo_core_on(rt2, db, k, LoStation::new(refusing), LO_VIEW_STATIONS)
+  let cloud2 = LwCloud::new(rt2)
+  cloud2.wire(core2)
+  lo_open(core2, 2)
+  cloud2.reply(200, lo_keys_answer())
+  lw_must(lw_hash(lo_genesis_of(cloud2, 1)) == gh, "the same genesis")
+  cloud2.reply(200, base_codec::json_obj([]))
+  lw_must(lw_err(lw_frame(lw_frames(core2), 2)) == "lock_station_offline", "said offline, not refused")
+  lw_must(cloud2.asked.length() == 2, "no DELETE")
+  // the record unreadable: nothing is sent to a station at all
+  let _ = store::put_workspace_pref(db, LW_WS, "lockServes", "{not json")
+  let rt3 = effect::Runtime::new()
+  let st3 = LoStation::new(refusing)
+  let core3 = lo_core_on(rt3, db, k, st3, LO_VIEW_STATIONS)
+  let cloud3 = LwCloud::new(rt3)
+  cloud3.wire(core3)
+  lo_open(core3, 3)
+  cloud3.reply(200, lo_keys_answer())
+  cloud3.reply(200, base_codec::json_obj([]))
+  lw_must(lw_err(lw_frame(lw_frames(core3), 3)) == "storage" && st3.count("POST /lock") == 0, "unreadable: nothing sent")
+  LW_NOW.clear()
+}
+
+test "lock open R2: a lost answer read back with entries after the genesis keeps them, brought and held whole" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st = LoStation::new(lo_station_ok("{\"devices\":[]}"))
+  let core = lo_core(rt, "lo-lost-more", k, Some(k.a1_sign), st, LO_VIEW_STATIONS)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  lo_open(core, 1)
+  cloud.reply(200, lo_keys_answer())
+  let g = lo_genesis_of(cloud, 1)
+  let gh = lw_hash(g)
+  let e1 = lw_entry(k.a1_sign, LW_WS, 1, Some(gh), 1.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  cloud.fail("network")
+  cloud.reply(200, lw_chain_json([g, e1]))
+  lw_must(st.count("POST /lock") == 1, "brought")
+  let mut posted = ""
+  for i in 0..<st.seen.length() {
+    if st.seen[i].starts_with("POST /lock ") {
+      posted = st.seen[i].slice(11, st.seen[i].length())
+    }
+  }
+  lw_must(lw_posted_entries(posted).length() == 2, "the whole chain brought: " + posted.length().to_string())
+  lw_must(lw_seq(core) == 1, "held whole")
+  let v = lo_frame_ok(core, 1)
+  match base_codec::json_get(v, "head") {
+    Some(h) => lw_must(j_str(h, "hash") == lw_hash(e1) && j_str(h, "genesis") == gh, "its head the chain's")
+    None => panic("no head")
+  }
+  LW_NOW.clear()
+}
+
+test "lock open R2: a station's 2xx that says nothing plainly is no answer; no station asked once the account went" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let cases : Array[String] = ["not json", "{}", "{\"head\":{\"seq\":\"x\"}}"]
+  for i in 0..<cases.length() {
+    let body = cases[i]
+    let st = LoStation::new(fn(m : String, p : String, _b : String) -> Option[(Int, String)] {
+      if m == "GET" && p == "/lock" { Some((200, body)) } else { None }
+    })
+    let core = lo_core(rt, "lo-bad-" + i.to_string(), k, Some(k.a1_sign), st, LO_VIEW_STATIONS)
+    let _ = core.evaluate_lock_draft_topic(1L, protocol::Topic::{ name: "lockDraft", params: [("workspace", base_codec::json_str(LW_WS))] })
+    let _ = rt.run_ready()
+    lw_must(core.lock_draft_of(LW_WS).probes.get(LW_ST) == Some("offline"), "not ok: " + body)
+  }
+  // the genesis sent, no station answering it; the account let go of before they are read again: none is asked
+  let st = LoStation::new(fn(m : String, p : String, _b : String) -> Option[(Int, String)] {
+    if m == "GET" && p == "/lock" { Some((200, "{\"head\":null,\"serves\":[\"devices\"]}")) } else if p == "/lock/devices" { Some((200, "{\"devices\":[]}")) } else { None }
+  })
+  let core = lo_core(rt, "lo-probe-fence", k, Some(k.a1_sign), st, LO_VIEW_STATIONS)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  lo_open(core, 2)
+  cloud.reply(200, lo_keys_answer())
+  cloud.reply(200, base_codec::json_obj([]))
+  lw_must(st.count("POST /lock") == 1, "sent")
+  core.clear_account_scoped_runtime_state()
+  rt.advance(LOCK_ASKED_MS)
+  lw_must(st.count("GET /lock?after=") == 0, "no station asked for the account gone")
+  lw_must(lw_err(lw_frame(lw_frames(core), 2)) == "signed_out", "signed out")
+  LW_NOW.clear()
+}
+
+test "lock open R2: a lock no station keeps is marked the cloud's alone until a station says it keeps it" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lo_core(rt, "lo-cloud-only", k, Some(k.a1_sign), LoStation::new(lo_station_ok("{\"devices\":[]}")), "[]")
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  lo_open(core, 1)
+  cloud.reply(200, base_codec::json_obj([("devices", base_codec::json_arr([]))]))
+  cloud.reply(200, lo_keys_answer())
+  let g = lo_genesis_of(cloud, 2)
+  cloud.reply(200, base_codec::json_obj([]))
+  let _ = lo_frame_ok(core, 1)
+  let marked = fn() -> Bool {
+    match store::get_workspace_pref(core.db, LW_WS, "lock") {
+      sql::SqlResult::Ok(Some(raw)) => raw.contains("\"cloudOnly\":true")
+      _ => false
+    }
+  }
+  lw_must(marked(), "cloudOnly kept")
+  // a station's word of the same lock takes the mark off
+  let _ = core.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([g]))]))
+  lw_must(!marked(), "a station keeps it: no longer the cloud's alone")
+  match core.held_lock_of(LW_WS) {
+    Some((root, _, _, _)) => lw_must(root == lw_hash(g), "still pinned")
+    None => panic("not held")
+  }
+  LW_NOW.clear()
+}
+
+test "lockDraft R2: nothing shown while the workspace's permissions are confirmed again; a draft read under an authorization since moved is let go" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st = LoStation::new(lo_station_ok("{\"devices\":[]}"))
+  let core = lo_core(rt, "lo-draft-gate", k, Some(k.a1_sign), st, LO_VIEW_STATIONS)
+  let topic = protocol::Topic::{ name: "lockDraft", params: [("workspace", base_codec::json_str(LW_WS))] }
+  let _ = core.evaluate_lock_draft_topic(1L, topic)
+  let _ = rt.run_ready()
+  lw_must(core.lock_draft_of(LW_WS).devices.is_some(), "read")
+  let _ = lw_call(core, 2, "lock.toggle", "{\"workspace\":\"" + LW_WS + "\",\"id\":\"" + LW_ST + "\"}")
+  let g0 = core.auth.workspace_auth_gen(LW_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(LW_WS, g0, 1L)
+  match core.evaluate_lock_draft_topic(3L, topic) {
+    Some(protocol::CoreEvent::Waiting(_)) => ()
+    _ => panic("shown while the permissions are confirmed again")
+  }
+  let _ = core.membership.clear_pending_auth_confirm(LW_WS)
+  let _ = core.auth.bump_workspace(LW_WS)
+  lw_must(core.lock_writes.drafts.get(LW_WS).is_none(), "the draft let go of")
   LW_NOW.clear()
 }

@@ -10,11 +10,13 @@ import "protocol"
 import "sql"
 import "store"
 
-/// Set the host's cloud executor: `(sub, method, path, body, k)` runs one cloud operation as account `sub`
-/// (its token, a refresh and one retry on `401`, the session fence) and calls `k` once with its answer.
+/// Set the host's cloud executor: `(sub, method, path, body, may_send, k)` runs one cloud operation as account
+/// `sub` (its token, a refresh and one retry on `401`, the session fence) and calls `k` once with its answer.
+/// `may_send` is asked just before each request goes out (the first, and one sent again after a refresh): false,
+/// nothing goes (what it was asked under changed, or its deadline passed, while a token was refreshed).
 pub fn ClientCore::set_cloud_op_executor(
   self : ClientCore,
-  exec : (String, String, String, Option[base_codec::Json], (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
+  exec : (String, String, String, Option[base_codec::Json], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
 ) -> Unit {
   self.cloud_op_exec = Some(exec)
 }
@@ -114,7 +116,7 @@ fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, 
     None => ()
   }
   let epoch = self.account_epoch
-  exec(sub, req.method, req.path, req.body, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  exec(sub, req.method, req.path, req.body, fn() -> Bool { self.account_epoch == epoch }, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     // An answer for an account the core has since let go of goes nowhere a later account sees.
     if self.account_epoch != epoch {
       self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))

@@ -606,7 +606,11 @@ fn ClientCore::handle_lock_event_for_workspace(
     return Err("missing lock root")
   }
   match self.apply_lock_chain_for_workspace(target_ws, form_entries, root, emit_rejected=emit_rejected) {
-    Ok(_) => Ok(())
+    Ok(_) => {
+      // (a station said it keeps the lock held: no longer the cloud's alone, `cloudOnly` taken off)
+      self.set_lock_cloud_only(target_ws, root, false)
+      Ok(())
+    }
     Err(msg) => Err(msg)
   }
 }

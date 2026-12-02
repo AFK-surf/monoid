@@ -15,17 +15,19 @@ import "views"
 struct LrOps {
   rt : effect::Runtime
   asked : Array[String]
+  may : Array[() -> Bool]
   held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit]
   mut next : Int
 }
 
 fn LrOps::new(rt : effect::Runtime) -> LrOps {
-  LrOps::{ rt: rt, asked: [], held: [], next: 0 }
+  LrOps::{ rt: rt, asked: [], may: [], held: [], next: 0 }
 }
 
 fn LrOps::wire(self : LrOps, core : ClientCore) -> Unit {
-  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     self.asked.push(sub + " " + m + " " + p + match b { Some(j) => " " + base_codec::json_stringify(j); None => "" })
+    self.may.push(may)
     self.held.push(k)
   })
 }
@@ -84,7 +86,7 @@ fn lr_entry_kind(cloud : LwCloud, i : Int) -> String {
   }
 }
 
-test "roster: a member taken out is signed into the lock and committed before the cloud is asked" {
+test "roster: a station taken out is signed and committed before the cloud is asked; a member on the lock is refused until the vaults are keyed anew" {
   LW_NOW.clear()
   let rt = effect::Runtime::new()
   let k = lw_keys()
@@ -94,22 +96,33 @@ test "roster: a member taken out is signed into the lock and committed before th
   cloud.wire(core)
   let ops = LrOps::new(rt)
   ops.wire(core)
-  lw_must(lr_op(core, 1, "workspace.removeMember", ",\"member\":\"u-bob\"").is_none(), "answered later")
-  lw_must(cloud.asked.length() == 1 && lr_entry_kind(cloud, 0) == "member.remove", "member.remove signed first")
-  lw_must(cloud.asked[0].3.contains("\"sub\":\"u-bob\""), "of bob")
+  lw_must(lr_op(core, 1, "workspace.removeStation", ",\"station\":\"" + LW_ST + "\"").is_none(), "answered later")
+  lw_must(cloud.asked.length() == 1 && lr_entry_kind(cloud, 0) == "station.remove", "station.remove signed first")
   lw_must(ops.asked.length() == 0, "the cloud's roster not asked before the lock says it")
   cloud.reply(200, base_codec::json_obj([]))
   lw_must(lw_seq(core) == 1, "held")
   match core.current_lock() {
-    Some(s) => lw_must(s.members.get("u-bob").is_none(), "bob out of the lock")
+    Some(s) => lw_must(s.stations.get(LW_ST).is_none(), "out of the lock")
     None => panic("lock gone")
   }
-  lw_must(st.posts() == 1, "brought to the lock's station")
-  lw_must(ops.asked.length() == 0, "still not asked while the station's taking is waited for")
+  lw_must(st.posts() == 1, "brought to the station taken out too")
+  lw_must(ops.asked.length() == 0, "still not asked while the stations' taking is waited for")
   st.reply(200, "{\"head\":{\"seq\":1,\"hash\":\"" + lw_hash(lw_posted_entries(cloud.asked[0].3)[0]) + "\"}}")
-  lw_must(ops.asked == ["u-alice DELETE /v1/workspaces/" + LW_WS + "/members/u-bob"], "then the cloud: " + ops.asked.length().to_string())
+  rt.advance(LOCK_ASKED_MS)
+  lw_must(ops.asked == ["u-alice DELETE /v1/workspaces/" + LW_WS + "/stations/" + LW_ST], "then the cloud: " + ops.asked.length().to_string())
   ops.reply(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
   lw_must(lw_ok(lw_frame(lw_frames(core), 1)), "answered")
+  // a member on the lock may hold the vaults' keys: refused, nothing signed, the cloud not asked
+  let _ = lr_op(core, 2, "workspace.removeMember", ",\"member\":\"u-bob\"")
+  lw_must(lw_err(lw_frame(lw_frames(core), 2)) == "unknown_call", "refused until the vaults are keyed anew")
+  lw_must(cloud.asked.length() == 1 && ops.asked.length() == 1, "nothing more asked")
+  match core.current_lock() {
+    Some(s) => lw_must(s.members.get("u-bob").is_some(), "bob still on the lock")
+    None => panic("lock gone")
+  }
+  // one the lock does not have: the cloud's word alone
+  let _ = lr_op(core, 3, "workspace.removeMember", ",\"member\":\"u-carol\"")
+  lw_must(cloud.asked.length() == 1 && ops.asked.length() == 2, "carol, not on the lock: the cloud alone")
   LW_NOW.clear()
 }
 
@@ -249,7 +262,7 @@ test "roster: the lock's write failing, or the account let go of meanwhile, neve
   let (cl1, op1) = (LwCloud::new(rt), LrOps::new(rt))
   cl1.wire(c1)
   op1.wire(c1)
-  let _ = lr_op(c1, 1, "workspace.removeMember", ",\"member\":\"u-bob\"")
+  let _ = lr_op(c1, 1, "workspace.removeStation", ",\"station\":\"" + LW_ST + "\"")
   cl1.reply(403, base_codec::json_obj([("error", base_codec::json_str("forbidden"))]))
   lw_must(lw_err(lw_frame(lw_frames(c1), 1)) == "forbidden", "the lock's refusal")
   lw_must(op1.asked.length() == 0 && lw_seq(c1) == 0, "nothing else")
@@ -258,7 +271,7 @@ test "roster: the lock's write failing, or the account let go of meanwhile, neve
   let (cl2, op2) = (LwCloud::new(rt), LrOps::new(rt))
   cl2.wire(c2)
   op2.wire(c2)
-  let _ = lr_op(c2, 2, "workspace.removeMember", ",\"member\":\"u-bob\"")
+  let _ = lr_op(c2, 2, "workspace.removeStation", ",\"station\":\"" + LW_ST + "\"")
   c2.clear_account_scoped_runtime_state()
   cl2.reply(200, base_codec::json_obj([]))
   lw_must(lw_err(lw_frame(lw_frames(c2), 2)) == "signed_out", "signed out")
@@ -269,7 +282,7 @@ test "roster: the lock's write failing, or the account let go of meanwhile, neve
   let (cl3, op3) = (LwCloud::new(rt), LrOps::new(rt))
   cl3.wire(c3)
   op3.wire(c3)
-  let _ = lr_op(c3, 3, "workspace.removeMember", ",\"member\":\"u-bob\"")
+  let _ = lr_op(c3, 3, "workspace.removeStation", ",\"station\":\"" + LW_ST + "\"")
   let _ = c3.auth.bump_workspace(LW_WS)
   cl3.reply(200, base_codec::json_obj([]))
   lw_must(lw_err(lw_frame(lw_frames(c3), 3)) == "lock_refused" && op3.asked.length() == 0, "refused, the roster not asked")
@@ -278,7 +291,7 @@ test "roster: the lock's write failing, or the account let go of meanwhile, neve
   let (cl4, op4) = (LwCloud::new(rt), LrOps::new(rt))
   cl4.wire(c4)
   op4.wire(c4)
-  let _ = lr_op(c4, 4, "workspace.removeMember", ",\"member\":\"u-bob\"")
+  let _ = lr_op(c4, 4, "workspace.removeStation", ",\"station\":\"" + LW_ST + "\"")
   cl4.reply(200, base_codec::json_obj([]))
   rt.advance(LOCK_ASKED_MS)
   lw_must(op4.asked.length() == 1, "asked after")
@@ -289,16 +302,35 @@ test "roster: the lock's write failing, or the account let go of meanwhile, neve
   let (cl5, op5) = (LwCloud::new(rt), LrOps::new(rt))
   cl5.wire(c5)
   op5.wire(c5)
-  let _ = lr_op(c5, 5, "workspace.removeMember", ",\"member\":\"u-bob\"")
+  let _ = lr_op(c5, 5, "workspace.removeStation", ",\"station\":\"" + LW_ST + "\"")
   cl5.reply(200, base_codec::json_obj([]))
   rt.advance(LOCK_ASKED_MS)
   lw_must(op5.asked.length() == 1, "asked")
+  lw_must(op5.may[0](), "may go while it stands")
   rt.advance(CLOUD_WRITE_MS)
   lw_must(lw_err(lw_frame(lw_frames(c5), 5)) == "cloud_silent", "cloud_silent")
+  lw_must(!op5.may[0](), "past its deadline: a request sent again after a refresh never goes")
+  // the workspace's authorization moved while the cloud's write waits on a token: it never goes, its answer not taken
+  let c6 = lr_core(rt, "lr-cloud-moved", k, LwStation::new(rt))
+  let (cl6, op6) = (LwCloud::new(rt), LrOps::new(rt))
+  cl6.wire(c6)
+  op6.wire(c6)
+  let _ = lr_op(c6, 6, "workspace.setRole", ",\"member\":\"u-bob\",\"role\":\"admin\"")
+  cl6.reply(200, base_codec::json_obj([]))
+  rt.advance(LOCK_ASKED_MS)
+  lw_must(op6.asked.length() == 1 && op6.may[0](), "asked, may go")
+  let _ = c6.auth.bump_workspace(LW_WS)
+  lw_must(!op6.may[0](), "the authorization moved: nothing goes")
+  op6.reply(Ok(base_codec::json_obj([])))
+  lw_must(lw_err(lw_frame(lw_frames(c6), 6)) == "lock_refused", "the answer not taken")
   LW_NOW.clear()
 }
 
-test "roster: people added are signed in after the cloud's answer; an enrollment's commands name the lock's head" {
+fn lr_add(core : ClientCore, id : Int, emails : String, role : String) -> Option[String] {
+  lr_op(core, id, "workspace.addMembers", ",\"role\":\"" + role + "\",\"emails\":" + emails)
+}
+
+test "roster: people added are signed in after the cloud's answer, only those asked for; an enrollment's commands name the lock's head" {
   LW_NOW.clear()
   let rt = effect::Runtime::new()
   let k = lw_keys()
@@ -307,21 +339,15 @@ test "roster: people added are signed in after the cloud's answer; an enrollment
   cloud.wire(core)
   let ops = LrOps::new(rt)
   ops.wire(core)
-  let req = OpRequest::{
-    target: OpTarget::Cloud("u-alice"),
-    method: "POST",
-    path: "/v1/workspaces/" + LW_WS + "/members",
-    body: Some(base_codec::json_obj([("emails", base_codec::json_arr([])), ("role", base_codec::json_str("admin"))])),
-    fallback: None,
-    effect: OpEffect::None,
-  }
-  lw_must(core.call_cloud_op(9L, "workspace.addMembers", req, "u-alice").is_none(), "answered later")
+  lw_must(lr_add(core, 9, "[\"carol@example.com\",\"Bob@Example.com\",\"erin@example.com\"]", "admin").is_none(), "answered later")
   lw_must(ops.asked.length() == 1 && cloud.asked.length() == 0, "the cloud's roster first, nothing signed before")
+  lw_must(ops.asked[0].contains("POST /v1/workspaces/" + LW_WS + "/members") && ops.asked[0].contains("\"lang\":"), "the operation as ops.ts makes it: " + ops.asked[0])
+  // (the cloud names mallory and zed too, whom nobody here asked for: never signed in)
   let answer = base_codec::json_obj([
-    ("joined", base_codec::json_arr([base_codec::json_str("Carol@example.com")])),
+    ("joined", base_codec::json_arr([base_codec::json_str("Carol@example.com"), base_codec::json_str("mallory@example.com")])),
     ("already", base_codec::json_arr([base_codec::json_str("bob@example.com")])),
-    ("added", base_codec::json_arr([base_codec::json_str("erin@example.com")])),
-    ("view", lr_parse(LR_VIEW)),
+    ("added", base_codec::json_arr([base_codec::json_str("erin@example.com"), base_codec::json_str("zed@example.com")])),
+    ("view", lr_parse("{\"id\":\"" + LW_WS + "\",\"members\":[{\"sub\":\"u-carol\",\"email\":\"carol@example.com\",\"role\":\"admin\"},{\"sub\":\"u-mallory\",\"email\":\"mallory@example.com\",\"role\":\"admin\"},{\"sub\":\"u-bob\",\"email\":\"bob@example.com\",\"role\":\"member\"}]}")),
   ])
   ops.reply(Ok(answer))
   lw_must(cloud.asked.length() == 1 && cloud.asked[0].3.contains("u-carol") && cloud.asked[0].3.contains("\"role\":\"admin\""), "carol, joined, signed in as an admin")
@@ -331,16 +357,32 @@ test "roster: people added are signed in after the cloud's answer; an enrollment
   lw_must(cloud.asked.length() == 2 && cloud.asked[1].3.contains("pending:erin@example.com"), "erin held under her email")
   cloud.reply(200, base_codec::json_obj([]))
   rt.advance(LOCK_ASKED_MS)
-  lw_must(cloud.asked.length() == 2, "bob not signed again")
-  let fr = lw_frames(core)
-  lw_must(lw_ok(lw_frame(fr, 9)), "answered")
+  lw_must(cloud.asked.length() == 2, "nobody else signed: not bob again, never mallory or zed")
+  for i in 0..<cloud.asked.length() {
+    lw_must(!cloud.asked[i].3.contains("mallory") && !cloud.asked[i].3.contains("zed"), "none not asked for")
+  }
+  lw_must(lw_ok(lw_frame(lw_frames(core), 9)), "answered")
+  // one added by email taken out again: not signed in yet, no key of theirs, signed out of the lock first
+  let _ = lr_op(core, 12, "workspace.removeAdded", ",\"email\":\" Erin@Example.com\"")
+  lw_must(cloud.asked.length() == 3 && lr_entry_kind(cloud, 2) == "member.remove" && cloud.asked[2].3.contains("pending:erin@example.com"), "pending:erin taken out")
+  cloud.reply(200, base_codec::json_obj([]))
+  rt.advance(LOCK_ASKED_MS)
+  lw_must(ops.asked.length() == 2 && ops.asked[1].contains("DELETE /v1/workspaces/" + LW_WS + "/added/"), "then the cloud")
+  ops.reply(Ok(base_codec::json_obj([])))
+  // an email the view gives to two people: whom was added is not known, nothing signed
+  let _ = lr_add(core, 13, "[\"dup@example.com\"]", "admin")
+  ops.reply(Ok(base_codec::json_obj([
+    ("joined", base_codec::json_arr([base_codec::json_str("dup@example.com")])),
+    ("view", lr_parse("{\"id\":\"" + LW_WS + "\",\"members\":[{\"sub\":\"u-d1\",\"email\":\"dup@example.com\",\"role\":\"admin\"},{\"sub\":\"u-d2\",\"email\":\"DUP@example.com\",\"role\":\"admin\"}]}")),
+  ])))
+  lw_must(lw_err(lw_frame(lw_frames(core), 13)) == "forbidden" && cloud.asked.length() == 3, "refused, nothing signed")
   // an enrollment: its commands name the head held
   let head = match core.current_lock() {
     Some(s) => s.head
     None => panic("no lock")
   }
   let _ = lr_op(core, 10, "workspace.enroll", ",\"name\":\"New\"")
-  lw_must(ops.asked.length() == 2 && cloud.asked.length() == 2, "the cloud asked, nothing signed")
+  lw_must(ops.asked.length() == 4 && cloud.asked.length() == 3, "the cloud asked, nothing signed")
   ops.reply(Ok(base_codec::json_obj([("install", base_codec::json_str("curl x | sh -s --")), ("command", base_codec::json_str("stillfail join abc"))])))
   match lw_frame(lw_frames(core), 10) {
     Some(f) => match base_codec::json_get(f, "ok") {
@@ -353,22 +395,38 @@ test "roster: people added are signed in after the cloud's answer; an enrollment
     }
     None => panic("no answer")
   }
-  // an owner made by an admin's device: the cloud's word alone, nothing signed
-  let core2 = lr_core(rt, "lr-added-owner", k, LwStation::new(rt))
-  let cloud2 = LwCloud::new(rt)
-  cloud2.wire(core2)
-  let ops2 = LrOps::new(rt)
-  ops2.wire(core2)
-  let req2 = OpRequest::{
-    target: OpTarget::Cloud("u-alice"),
-    method: "POST",
-    path: "/v1/workspaces/" + LW_WS + "/members",
-    body: Some(base_codec::json_obj([("role", base_codec::json_str("owner"))])),
-    fallback: None,
-    effect: OpEffect::None,
+  LW_NOW.clear()
+}
+
+test "roster: an enrollment's commands get a head only of the lock held, turned on, or of the view where none is held, and only a hash" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let made = base_codec::json_obj([("install", base_codec::json_str("curl x | sh -s --")), ("command", base_codec::json_str("stillfail join abc"))])
+  let bad_view = "{\"id\":\"" + LW_WS + "\",\"locked\":true,\"lock\":{\"seq\":1,\"hash\":\"x; rm -rf ~\",\"genesis\":\"g\"},\"members\":[]}"
+  // the lock held turned off: the commands as they were, whatever the view says
+  let core = lr_core(rt, "lr-enroll-off", k, LwStation::new(rt))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  core.set_lock_ask_person(fn(_r : String, ak : (Result[Unit, String]) -> Unit) -> Unit { ak(Ok(())) })
+  let _ = lw_call(core, 1, "lock.disable", "{\"workspace\":\"" + LW_WS + "\"}")
+  cloud.reply(200, base_codec::json_obj([]))
+  match core.current_lock() {
+    Some(s) => lw_must(s.disabled, "off")
+    None => panic("lock gone")
   }
-  let _ = core2.call_cloud_op(11L, "workspace.addMembers", req2, "u-alice")
-  ops2.reply(Ok(answer))
-  lw_must(cloud2.asked.length() == 1, "an owner's device makes an owner")
+  let _ = store::upsert_workspace(core.db, LW_WS, bad_view)
+  let out = core.enrolled_with_head(LW_WS, made)
+  lw_must(j_str(out, "command") == "stillfail join abc" && base_codec::json_get(out, "lock").is_none(), "off: as they were")
+  // none held, the view's head no hash: as they were
+  let core2 = lo_core(rt, "lr-enroll-none", k, Some(k.a1_sign), LoStation::new(fn(_m : String, _p : String, _b : String) -> Option[(Int, String)] { None }), "[]")
+  let _ = store::upsert_workspace(core2.db, LW_WS, bad_view)
+  let out2 = core2.enrolled_with_head(LW_WS, made)
+  lw_must(j_str(out2, "command") == "stillfail join abc" && base_codec::json_get(out2, "lock").is_none(), "no hash: as they were")
+  // none held, the view's head a hash: named
+  let h = lo_rep("a")
+  let _ = store::upsert_workspace(core2.db, LW_WS, "{\"id\":\"" + LW_WS + "\",\"locked\":true,\"lock\":{\"seq\":1,\"hash\":\"" + h + "\",\"genesis\":\"" + h + "\"},\"members\":[]}")
+  let out3 = core2.enrolled_with_head(LW_WS, made)
+  lw_must(j_str(out3, "command") == "stillfail join abc --lock " + h, "the view's hash")
   LW_NOW.clear()
 }

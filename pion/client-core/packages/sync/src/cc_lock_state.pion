@@ -121,9 +121,28 @@ fn ClientCore::persist_lock_state_for_workspace(
   kept_aside : Array[form::Json],
   seen : Option[base_codec::Json],
 ) -> Result[Unit, String] {
-  let raw = match serialize_lock_pref_json(state, root, kept_entries, kept_aside, seen) {
+  let raw0 = match serialize_lock_pref_json(state, root, kept_entries, kept_aside, seen) {
     Some(s) => s
     None => return Ok(())
+  }
+  // (a lock the cloud keeps alone so far stays marked so as it moves on, `cloudOnly`, until a station says it keeps it)
+  let raw = match (root, if self.lock_cloud_only_marked(target_ws) { store::get_workspace_pref(self.db, target_ws, "lock") } else { sql::SqlResult::Ok(None) }) {
+    (Some(g), sql::SqlResult::Ok(Some(old))) =>
+    match base_codec::json_parse(old) {
+      base_codec::JsonParseResult::Ok(oj) => {
+        let og = match base_codec::json_get(oj, "head") {
+          Some(h) => match base_codec::json_get(h, "genesis") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+          None => ""
+        }
+        match (base_codec::json_get(oj, "cloudOnly"), base_codec::json_parse(raw0)) {
+          (Some(base_codec::Json::Bool(true)), base_codec::JsonParseResult::Ok(nj)) =>
+          if og == g { base_codec::json_stringify(with_field(nj, "cloudOnly", Some(base_codec::json_bool(true)))) } else { raw0 }
+          _ => raw0
+        }
+      }
+      base_codec::JsonParseResult::Err(_) => raw0
+    }
+    _ => raw0
   }
   match store::put_workspace_pref(self.db, target_ws, "lock", raw) {
     sql::SqlResult::Ok(_) => Ok(())

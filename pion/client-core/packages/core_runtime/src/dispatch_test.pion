@@ -23,7 +23,7 @@ test "dispatch: refresh cascades keep their order" {
   debug_assert(call_refresh_followers("accounts") == ["workspaces"], "accounts")
   debug_assert(call_refresh_followers("settings").length() == 0, "settings")
   debug_assert(
-    confirmed_key_topics("workspace:W") == ["workspace", "settings", "vaults", "vaultItems", "vaultUses", "fleet", "usage"],
+    confirmed_key_topics("workspace:W") == ["workspace", "settings", "vaults", "vaultItems", "vaultUses", "fleet", "usage", "lockDraft"],
     "workspace:",
   )
   debug_assert(confirmed_key_topics("stations:W") == ["stations"], "stations:")

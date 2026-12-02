@@ -326,6 +326,11 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/invitations", Some(p_pick(params, ["role", "email"])))
   }
+  // (in the person's language, which the caller puts in: the cloud mails each one added in it, `api.ts` `mailAdded`)
+  if op == "workspace.addMembers" {
+    let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/members", Some(p_pick(params, ["role", "emails", "lang"])))
+  }
   if op == "workspace.removeAdded" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let em = match p_at(params, "email") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }

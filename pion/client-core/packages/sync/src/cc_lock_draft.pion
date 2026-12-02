@@ -14,6 +14,8 @@ import "views"
 /// One workspace's draft (`part(ws)`): each station asked (`ok`, `other`, `old`, `offline`), the devices that came to
 /// them (None: not read yet), what is left out, and the read under way with those waiting on it.
 struct LockDraft {
+  // which draft this is (`LockWrites.draft_serial` as it was made): one let go of and made again is another
+  serial : Int
   probes : Map[String, String]
   mut devices : Option[Array[base_codec::Json]]
   excluded : Map[String, Bool]
@@ -53,11 +55,21 @@ pub fn ClientCore::take_lock_draft_touched(self : ClientCore) -> Bool {
   t
 }
 
+/// The drafts of `ws` (all, for `None`) let go of: what they were read under changed (`handle_auth_boundary`).
+fn ClientCore::drop_lock_drafts(self : ClientCore, ws : Option[String]) -> Unit {
+  match ws {
+    Some(w) => self.lock_writes.drafts.remove(w)
+    None => self.lock_writes.drafts.clear()
+  }
+  self.lock_writes.draft_touched = true
+}
+
 fn ClientCore::lock_draft_of(self : ClientCore, ws : String) -> LockDraft {
   match self.lock_writes.drafts.get(ws) {
     Some(d) => d
     None => {
-      let d = LockDraft::{ probes: Map::new(), devices: None, excluded: Map::new(), reading: false, waiting: [] }
+      self.lock_writes.draft_serial += 1
+      let d = LockDraft::{ serial: self.lock_writes.draft_serial, probes: Map::new(), devices: None, excluded: Map::new(), reading: false, waiting: [] }
       self.lock_writes.drafts.set(ws, d)
       d
     }
@@ -108,11 +120,16 @@ fn ClientCore::lock_station_ask_k(self : ClientCore, ws : String, id : String, m
       deadline.interrupt()
       match ex {
         effect::Exit::Succeeded(reply) => {
-          let data = match base_codec::json_parse(bytes_to_str(reply.body)) {
-            base_codec::JsonParseResult::Ok(j) => j
-            base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+          // (a 2xx that is no JSON is no answer: never read as one saying nothing; a refusal's words may be plain)
+          match base_codec::json_parse(bytes_to_str(reply.body)) {
+            base_codec::JsonParseResult::Ok(j) => once(StationSaid::Answered(reply.status, j))
+            base_codec::JsonParseResult::Err(_) =>
+            if reply.status >= 200 && reply.status < 300 {
+              once(StationSaid::NoAnswer("not an answer"))
+            } else {
+              once(StationSaid::Answered(reply.status, base_codec::json_obj([("error", base_codec::json_str(bytes_to_str(reply.body)))])))
+            }
           }
-          once(StationSaid::Answered(reply.status, data))
         }
         effect::Exit::Failed(e) => once(StationSaid::NoAnswer(effect_error_text(e)))
         effect::Exit::Interrupted => once(StationSaid::NoAnswer("interrupted"))
@@ -192,12 +209,19 @@ fn ClientCore::read_lock_draft_k(self : ClientCore, ws : String, sub : String, k
       match said {
         StationSaid::Answered(status, data) =>
         if status >= 200 && status < 300 {
-          // one that answers with a lock of its own keeps another (turned on before, not off there): reset first
-          let none = match base_codec::json_get(data, "head") {
-            Some(base_codec::Json::Null) | None => true
-            Some(h) => lock_head_of(h).is_none()
+          // one that answers with a lock of its own keeps another (turned on before, not off there): reset first; an
+          // answer that says neither, plainly, is no answer
+          let probe = match base_codec::json_get(data, "head") {
+            Some(base_codec::Json::Null) => "ok"
+            Some(h) => if lock_head_of(h).is_some() { "other" } else { "offline" }
+            None => "offline"
           }
-          d.probes.set(id, if none { "ok" } else { "other" })
+          d.probes.set(id, probe)
+          if probe == "offline" {
+            self.lock_writes.draft_touched = true
+            one_done()
+            return
+          }
           self.lock_writes.draft_touched = true
           if !json_str_list(data, "serves").contains("devices") {
             one_done()
@@ -463,6 +487,10 @@ fn ClientCore::evaluate_lock_draft_topic(self : ClientCore, id : Int64, topic : 
   }
   if ws.length() == 0 || self.membership.is_unauthenticated() || !self.can_read_workspace(ws) || self.membership.role_of(ws).is_none() {
     return Some(protocol::CoreEvent::Value(id, lock_no_draft(), None))
+  }
+  // (its roster and devices are the workspace's: none shown while its permissions are confirmed again)
+  if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
+    return Some(protocol::CoreEvent::Waiting(id))
   }
   let d = self.lock_draft_of(ws)
   if d.devices.is_none() && !d.reading {

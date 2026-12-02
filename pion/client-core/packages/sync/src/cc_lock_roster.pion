@@ -115,20 +115,26 @@ fn ClientCore::call_cloud_op_signed(
   req : OpRequest,
   sub : String,
   ws : String,
-  exec : (String, String, String, Option[base_codec::Json], (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
+  exec : (String, String, String, Option[base_codec::Json], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
 ) -> Option[protocol::CoreEvent] {
   let (st, role) = match self.roster_managed(sub, ws) {
     Ok(x) => x
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
   let fence = self.lock_fence(ws, sub)
+  // (every answer taken only under what it was asked under: an account, its access or the workspace's authorization
+  // changed meanwhile answers that, never what came for before)
   let reply = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     if self.account_epoch != fence.epoch {
       self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
       return
     }
     match r {
-      Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
+      Ok(v) =>
+      match self.fence_broken(fence) {
+        Some(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+        None => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
+      }
       Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
     }
   }
@@ -144,7 +150,14 @@ fn ClientCore::call_cloud_op_signed(
       }
       None => ()
     }
-    self.cloud_op_bounded_k(sub, req, exec, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    self.cloud_op_bounded_k(fence, req, exec, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      match self.fence_broken(fence) {
+        Some(e) => {
+          reply(Err(e))
+          return
+        }
+        None => ()
+      }
       match r {
         Err(e) => reply(Err(e))
         Ok(answer) =>
@@ -156,7 +169,7 @@ fn ClientCore::call_cloud_op_signed(
             }
             None => "member"
           }
-          self.roster_added_k(fence, role, r0, answer, fn(r2 : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+          self.roster_added_k(fence, role, r0, requested_emails(req.body), answer, fn(r2 : Result[base_codec::Json, protocol::CoreError]) -> Unit {
             match r2 {
               Err(e) => reply(Err(e))
               Ok(pending) => reply(Ok(with_pending(answer, pending)))
@@ -178,7 +191,18 @@ fn ClientCore::call_cloud_op_signed(
   let signed : Option[(String, form::Json)] = match act {
     None => None
     Some(RosterAct::StationOut(key)) => if st.stations.get(key).is_some() { Some(("station.remove", form::Json::Obj([("key", form::Json::Str(key))]))) } else { None }
-    Some(RosterAct::MemberOut(m)) => if st.members.get(m).is_some() { Some(("member.remove", form::Json::Obj([("sub", form::Json::Str(m))]))) } else { None }
+    Some(RosterAct::MemberOut(m)) =>
+    if st.members.get(m).is_none() {
+      None
+    } else if m.starts_with("pending:") {
+      // (held under their email, not signed in yet: no device of theirs, no vault key to take back)
+      Some(("member.remove", form::Json::Obj([("sub", form::Json::Str(m))])))
+    } else {
+      // A member on the lock may hold the vaults' keys: taken out, their vaults are read first (`levelVaults`) and keyed
+      // anew without them (`tookOut`), which this core does not do yet. Refused as `lock.removeDevice` is, nothing
+      // signed and the cloud not asked: never a member out of the lock still holding the keys.
+      return Some(protocol::CoreEvent::Err(id, lock_err("unknown_call", i18n::tr(self.lang, "core-misc.call.unknown", [("name", "workspace.removeMember")]))))
+    }
     Some(RosterAct::MemberRole(m, r)) => {
       let had = st.members.get(m)
       match had {
@@ -201,6 +225,24 @@ fn ClientCore::call_cloud_op_signed(
     })
   }
   None
+}
+
+/// The emails a `workspace.addMembers` asked for (its body's `emails`), lower case and trimmed.
+fn requested_emails(body : Option[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  match body {
+    Some(b) => {
+      let xs = json_arr_of(b, "emails")
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(e) => out.push(ascii_lower_trim(e))
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  out
 }
 
 fn member_body(sub : String, email : String, role : String) -> form::Json {
@@ -247,12 +289,12 @@ fn ClientCore::view_member_email(self : ClientCore, ws : String, sub : String) -
 }
 
 /// One cloud operation through `exec`, CLOUD_WRITE_MS at most (`execute.ts`'s bound for roster writes): past it, the
-/// cloud said nothing (`cloudSilent`).
+/// cloud said nothing (`cloudSilent`). Nothing is sent past that deadline or once `fence` stands no more (`may_send`).
 fn ClientCore::cloud_op_bounded_k(
   self : ClientCore,
-  sub : String,
+  fence : LockFence,
   req : OpRequest,
-  exec : (String, String, String, Option[base_codec::Json], (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
+  exec : (String, String, String, Option[base_codec::Json], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
 ) -> Unit {
   let answered = [false]
@@ -274,7 +316,11 @@ fn ClientCore::cloud_op_bounded_k(
       dk(effect::Exit::Succeeded(()))
     })
   })
-  exec(sub, req.method, req.path, req.body, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  // (by the clock too: a request ready to go as its deadline came is past it, whichever ran first; and none goes once
+  // what it was asked under changed, a token refreshed meanwhile or a `401` asked again)
+  let until : Int64 = self.rt.now() + CLOUD_WRITE_MS.to_int64()
+  let may = fn() -> Bool { !answered[0] && self.rt.now() < until && self.fence_broken(fence).is_none() }
+  exec(fence.sub, req.method, req.path, req.body, may, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     deadline.interrupt()
     once(r)
   })
@@ -283,12 +329,15 @@ fn ClientCore::cloud_op_bounded_k(
 /// People added to a locked workspace (`added`): in its lock as well, with the role given (an owner's only by an
 /// owner), by this device's signature: one with an account under their sub as the answer's view names them, one who
 /// has not signed in yet under `pending:` their email (not for a member: their first device approved makes them one).
-/// Each signed in turn; the first pending one's row (`{pending}`), else null. A failure is the call's.
+/// Each signed in turn; the first pending one's row (`{pending}`), else null. A failure is the call's. Only the emails
+/// this device asked to add (`asked`) are taken of the cloud's answer, and one the view gives to more than one person
+/// refuses the whole.
 fn ClientCore::roster_added_k(
   self : ClientCore,
   fence : LockFence,
   my_role : String,
   role : String,
+  asked : Array[String],
   answer : base_codec::Json,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
 ) -> Unit {
@@ -300,12 +349,18 @@ fn ClientCore::roster_added_k(
     Some(v) => json_arr_of(v, "members")
     None => []
   }
+  // (only the people this device asked to add: the cloud naming anyone else signs nothing for them)
   let emails = fn(key : String) -> Array[String] {
     let out : Array[String] = []
     let xs = json_arr_of(answer, key)
     for i in 0..<xs.length() {
       match xs[i] {
-        base_codec::Json::Str(e) => out.push(ascii_lower_trim(e))
+        base_codec::Json::Str(e) => {
+          let x = ascii_lower_trim(e)
+          if asked.contains(x) && !out.contains(x) {
+            out.push(x)
+          }
+        }
         _ => ()
       }
     }
@@ -320,6 +375,21 @@ fn ClientCore::roster_added_k(
       }
     }
     out
+  }
+  // One email the view gives to more than one person says nothing of whom was added: refused, nothing signed.
+  let all = emails("joined")
+  let already0 = emails("already")
+  for i in 0..<already0.length() {
+    all.push(already0[i])
+  }
+  for i in 0..<all.length() {
+    let xs = subs_of(all[i])
+    for j in 1..<xs.length() {
+      if xs[j].0 != xs[0].0 {
+        k(Err(lock_err("forbidden", i18n::tr(self.lang, "core-misc.lock.notAllowed"))))
+        return
+      }
+    }
   }
   let known = match self.held_lock_state(fence.ws) {
     Some(st) => st.members
@@ -397,15 +467,12 @@ fn ClientCore::roster_added_k(
 }
 
 /// A station's enrollment in a locked workspace (`enrolled`): its commands name the lock's head, which it pins
-/// (`--lock`): the head held here, of a lock not turned off; else as the workspace's view says it where it says it is
-/// locked; else the commands as they were.
+/// (`--lock`): the head held here, of a lock not turned off (one turned off: the commands as they were); only where
+/// none is held, as the workspace's view says it where it says it is locked; a head that is no 64-hex hash never.
 fn ClientCore::enrolled_with_head(self : ClientCore, ws : String, made : base_codec::Json) -> base_codec::Json {
-  let held = match self.held_lock_state(ws) {
+  // (the lock held decides: turned off, the commands as they were; only where none is held, the view's word)
+  let head = match self.held_lock_state(ws) {
     Some(st) => if st.disabled { None } else { Some(st.head) }
-    None => None
-  }
-  let head = match held {
-    Some(h) => Some(h)
     None => match self.lock_workspace_view(ws) {
       Some(v) => match base_codec::json_get(v, "locked") {
         Some(base_codec::Json::Bool(true)) => match base_codec::json_get(v, "lock") {
@@ -420,8 +487,9 @@ fn ClientCore::enrolled_with_head(self : ClientCore, ws : String, made : base_co
       None => None
     }
   }
+  // (a head is a hash: anything else never goes into a command a person runs)
   let hash = match head {
-    Some(h) => h
+    Some(h) => if is_hex64(h) { h } else { return made }
     None => return made
   }
   let fields = match made {
