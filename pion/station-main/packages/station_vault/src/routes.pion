@@ -929,11 +929,12 @@ pub fn handle_put_box(
     Some(d) => d
     None => ""
   }
-  if caller_dev != cert_dev {
+  if caller_dev != cert_dev || !has_str(cert_owners(lv, cert, verify_fn=ctx.verify_fn), viewer.sub) {
     return route_refuse(403, "vault_not_device", "a device publishes its own box certificate")
   }
+  let signer_key = sig_key_of(cert)
   for _attempt in 0..<3 {
-    let held = match ctx.store.box_snapshot(l.ws, cert_dev) {
+    let held = match ctx.store.box_snapshot(l.ws, cert_dev, signer=Some(signer_key)) {
       Ok(h) => h
       Err(e) => return route_refuse(500, "vault_error", e)
     }
@@ -969,7 +970,7 @@ pub fn handle_put_box(
       VaultRouteEvent::{
         event: "vault-box",
         data: cert,
-        dedupe_key: "vault-box\x00" + cert_dev,
+        dedupe_key: "vault-box\x00" + cert_dev + "\x00" + signer_key,
         target: VaultEventTarget::{ workspace: l.ws, subs: None, vault: None },
       },
     )
@@ -1091,9 +1092,10 @@ pub fn handle_put_ask(
     Some(d) => d
     None => ""
   }
-  if caller_dev != next_dev {
+  if caller_dev != next_dev || !has_str(ask_owners(lv, next, verify_fn=ctx.verify_fn), viewer.sub) {
     return route_refuse(403, "vault_not_device", "a device publishes its own key ask")
   }
+  let signer_key = sig_key_of(next)
   let next_vault = json_str_f(next, "vault")
   let next_box = json_str_f(next, "box")
   let next_at = json_i64_f(next, "at")
@@ -1112,7 +1114,7 @@ pub fn handle_put_ask(
     if vault_has_wrapped_key(v, next_dev, next_box) {
       return route_ok(form::Json::Obj([("ask", next)]))
     }
-    let held = match ctx.store.ask_snapshot(l.ws, next_vault, next_dev) {
+    let held = match ctx.store.ask_snapshot(l.ws, next_vault, next_dev, signer=Some(signer_key)) {
       Ok(h) => h
       Err(e) => return route_refuse(500, "vault_error", e)
     }
@@ -1135,7 +1137,7 @@ pub fn handle_put_ask(
       VaultRouteEvent::{
         event: "vault-ask",
         data: next,
-        dedupe_key: "vault-ask\x00" + next_vault + "\x00" + next_dev,
+        dedupe_key: "vault-ask\x00" + next_vault + "\x00" + next_dev + "\x00" + signer_key,
         target: VaultEventTarget::{ workspace: l.ws, subs: Some(vault_members_of(v)), vault: Some(next_vault) },
       },
     )
@@ -1390,13 +1392,17 @@ pub fn handle_put_join(
       return route_ok(form::Json::Obj([("join", next), ("alreadyMember", form::Json::Bool(true))]))
     }
     if next_state == "pending" {
-      let held_box = match ctx.store.box_cert(l.ws, next_dev) {
-        Ok(b) => b
+      let held_boxes = match ctx.store.boxes_for(l.ws, [next_dev]) {
+        Ok(bs) => bs
         Err(e) => return route_refuse(500, "vault_error", e)
       }
-      let box_ok = match held_box {
-        Some(hb) => json_str_f(hb, "box") == next_box && (vault::cert_ok(lv, Some(hb), false, vc) is None)
-        None => false
+      let mut box_ok = false
+      for bi in 0..<held_boxes.length() {
+        let hb = held_boxes[bi]
+        if json_str_f(hb, "box") == next_box && has_str(cert_owners(lv, hb, verify_fn=ctx.verify_fn), next_sub) {
+          box_ok = true
+          break
+        }
       }
       if !box_ok {
         return route_refuse(409, "vault_box_missing", "publish this device's box certificate before requesting to join")

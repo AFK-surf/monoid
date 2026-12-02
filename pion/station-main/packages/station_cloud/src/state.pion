@@ -1855,7 +1855,7 @@ pub fn compute_moved_state_word(on : String, st : lock::LockState) -> Option[Str
       None => ()
     }
   }
-  let dev_rows : Array[String] = []
+  let dev_rows : Array[(String, form::Json)] = []
   let d_keys = st.devices.keys()
   for i in 0..<d_keys.length() {
     let k = d_keys[i]
@@ -1887,7 +1887,7 @@ pub fn compute_moved_state_word(on : String, st : lock::LockState) -> Option[Str
           exp_j,
         ])
         match form::canonical(row) {
-          Ok(cs) => dev_rows.push(cs)
+          Ok(cs) => dev_rows.push((cs, row))
           Err(_) => ()
         }
       }
@@ -1919,14 +1919,22 @@ pub fn compute_moved_state_word(on : String, st : lock::LockState) -> Option[Str
       exp_j,
     ])
     match form::canonical(row) {
-      Ok(cs) => dev_rows.push(cs)
+      Ok(cs) => dev_rows.push((cs, row))
       Err(_) => ()
     }
   }
-  let sorted_dev_rows = sort_str_array(dev_rows)
+  for i in 1..<dev_rows.length() {
+    let cur = dev_rows[i]
+    let mut j = i
+    while j > 0 && dev_rows[j - 1].0 > cur.0 {
+      dev_rows[j] = dev_rows[j - 1]
+      j = j - 1
+    }
+    dev_rows[j] = cur
+  }
   let d_arr : Array[form::Json] = []
-  for i in 0..<sorted_dev_rows.length() {
-    d_arr.push(form::Json::Str(sorted_dev_rows[i]))
+  for i in 0..<dev_rows.length() {
+    d_arr.push(dev_rows[i].1)
   }
   let s_keys = sort_str_array(st.stations.keys())
   let s_arr : Array[form::Json] = []

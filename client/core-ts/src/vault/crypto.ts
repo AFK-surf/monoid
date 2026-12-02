@@ -154,6 +154,21 @@ export function askOk(lock: AskLockView, raw: unknown, ever = false): string | n
   return null;
 }
 
+/// Every member `sub` whose app device on `lock` owns a valid `KeyAsk` (`[]` when invalid).
+export function askOwners(lock: AskLockView, raw: unknown, ever = false): string[] {
+  if (askOk(lock, raw, ever) !== null) return [];
+  const a = raw as KeyAsk;
+  const out: string[] = [];
+  for (const e of askEntriesFor(lock, a.device)) {
+    if (e.device.kind !== "app" || !lock.members.has(e.device.sub)) continue;
+    if (!ever && !e.device.own) continue;
+    if (e.device.sign_key === a.sig.key || (ever && e.signKeys.includes(a.sig.key))) {
+      if (!out.includes(e.device.sub)) out.push(e.device.sub);
+    }
+  }
+  return out;
+}
+
 /// Why a standalone workspace-vault join ask record is invalid for `lock`, or null when valid.
 export function joinAskOk(lock: AskLockView, raw: unknown, ever = false): string | null {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return "a join ask is an object";

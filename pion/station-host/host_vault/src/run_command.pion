@@ -210,10 +210,26 @@ fn VaultDoor::active(self : VaultDoor,w : World,caller : Caller,home : String,gr
   if grant.locked {
     let state = match workspace_lock(w,self.data,self.station,caller.workspace) { Some(st) => st; None => return false }
     if !state.members.contains(grant.signer) { return false }
-    match state.devices.get(grant.device) {
-      Some(d) if d.sub == grant.signer && d.sign_key == Some(grant.sign_key) && d.kind == "app" && d.own => ()
-      _ => return false
+    let mut dev_ok = match state.devices.get(grant.device) {
+      Some(d) if d.sub == grant.signer && d.kind == "app" && d.own => {
+        let sk_ok = d.sign_key == Some(grant.sign_key) || match state.sign_keys.get(grant.device) {
+          Some(sks) => sks.contains(grant.sign_key)
+          None => false
+        }
+        sk_ok
+      }
+      _ => false
     }
+    if !dev_ok {
+      for ei in 0..<state.extra_devices.length() {
+        let (d, sks) = state.extra_devices[ei]
+        if d.id == grant.device && d.sub == grant.signer && d.kind == "app" && d.own && (d.sign_key == Some(grant.sign_key) || sks.contains(grant.sign_key)) {
+          dev_ok = true
+          break
+        }
+      }
+    }
+    if !dev_ok { return false }
     return self.actor.locked_active(caller,home,grant,clock_now_ms(w)/1000L)
   }
   let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return false }

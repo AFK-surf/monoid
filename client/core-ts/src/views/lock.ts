@@ -3486,7 +3486,8 @@ export function lockView(inner: Inner, ws: string): J {
   // Made its person's only trusted device here (`lock.restartOwn`) while the workspace binds the lock of before
   // (`reboundIn`): the stations let it in by that lock alone, so an entry of its own in this one confirms nothing.
   const reboundHere = locked && !waits && reboundIn(inner, ws);
-  const mine = off || reboundHere || reopened ? undefined : base ? (live(f.devices.get(base), at) ?? (onBoundPerson(inner, ws) ? { id: base, sub: inner.workspaces.owner(ws), kind: "app" } : undefined)) : undefined;
+  const ownDev = base ? allFoldedDevices(f).find((d) => d.id === base && (sub === null || d.sub === sub) && live(d, at) !== undefined) : undefined;
+  const mine = off || reboundHere || reopened ? undefined : base ? (ownDev ?? (onBoundPerson(inner, ws) ? { id: base, sub: inner.workspaces.owner(ws), kind: "app" } : undefined)) : undefined;
   const role = str(get(v, "role")) ?? "member";
   const manages = role === "owner" || role === "admin";
   const signs = mine !== undefined && typeof mine.sign_key === "string" && mine.sign_key === signer;
@@ -3595,7 +3596,7 @@ export function lockView(inner: Inner, ws: string): J {
   });
   // (those added who have not signed in yet are the workspace page's, `added`: no one here to show devices of)
   const members = [...f.members].filter(([s]) => !isPending(s)).map(([s, m]) => {
-    const theirs = [...f.devices.values()].filter((d) => d.sub === s).map(device);
+    const theirs = allFoldedDevices(f).filter((d) => d.sub === s).map(device);
     const picture = str(get(people.get(s), "picture"));
     return {
       sub: s, email: m.email, name: str(get(people.get(s), "name")) ?? "", role: m.role, you: s === sub,
@@ -3663,7 +3664,9 @@ export function lockView(inner: Inner, ws: string): J {
         // (one on its person's own lock alone, which the state here does not name, as that lock says it: a moved
         // workspace's state is given no device not let in, and a device lost stays on their lock)
         const on = sub === null ? undefined : pairs.dialled(inner, sub).find((x) => x.id === a.id);
-        const d = f.devices.get(a.id) ?? (on === undefined ? undefined : { id: a.id, sub, kind: "app", label: on.label });
+        const d = allFoldedDevices(f).find((x) => x.id === a.id && (x.sub === sub || f.members.get(x.sub)?.role === "owner" || f.members.get(x.sub)?.role === "admin"))
+          ?? f.devices.get(a.id)
+          ?? (on === undefined ? undefined : { id: a.id, sub, kind: "app", label: on.label });
         const v = d === undefined ? null : device(d);
         const { group } = prefs.deviceParts(v?.label ?? "");
         const ownerPerson = d !== undefined && d.sub !== sub ? people.get(d.sub) : undefined;
@@ -3738,7 +3741,7 @@ export function lockView(inner: Inner, ws: string): J {
       // On its person's own lock without its signer said there: why it does not sign, and the press that says it.
       ...(confirmSigner ? { stateText: t("core-misc.lock.signerUnsaid"), confirmText: t("core-misc.vault.confirm") } : {}),
     },
-    signers: [...f.devices.values()].filter((d) => typeof d.sign_key === "string").length,
+    signers: allFoldedDevices(f).filter((d) => typeof d.sign_key === "string").length,
     members,
     stations,
     protected: stations.filter((s) => s.protected).length,

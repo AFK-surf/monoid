@@ -5,6 +5,7 @@ import "lock"
 import "sql_db"
 import "station_rules_bridge"
 import "station_vault"
+import "vault"
 
 // secret_save / secret_describe / secret_delete request creation for both
 // plain library and security-mode encrypted vaults (aligned with
@@ -221,6 +222,12 @@ fn require_security_lock_owner(
       _ => ()
     }
   }
+  for ei in 0..<st.extra_devices.length() {
+    let dev = st.extra_devices[ei].0
+    if dev.sub == sub && dev.kind == "app" && !devs.contains(dev.id) {
+      devs.push(dev.id)
+    }
+  }
   Ok((st, sub, devs))
 }
 
@@ -268,26 +275,52 @@ fn seal_save_for_devices(
   req_id : String,
   staged_fields : base_codec::Json,
   lock_state : lock::LockState,
+  owner_sub : String,
   allowed_devices : Array[String],
 ) -> Result[Array[base_codec::Json], GrantError] {
   if allowed_devices.length() == 0 {
     return Err(Refused(409, "no app device is registered for this owner in the workspace lock"))
   }
-  let rows = match tx.all("SELECT device, body FROM vault_boxes WHERE ws=? ORDER BY device", [text(ws)]) {
-    Ok(rs) => rs
-    Err(_) => return Err(Refused(409, "no device encryption key (vault_boxes) is set up for this workspace in security mode"))
+  let rows : Array[sql_db::Row] = []
+  match tx.all("SELECT device, body FROM vault_box_signers WHERE ws=? ORDER BY device, signer", [text(ws)]) {
+    Ok(rs) => for r in rs { rows.push(r) }
+    Err(_) => ()
+  }
+  match tx.all("SELECT device, body FROM vault_boxes WHERE ws=? ORDER BY device", [text(ws)]) {
+    Ok(rs) => for r in rs { rows.push(r) }
+    Err(_) => if rows.length() == 0 {
+      return Err(Refused(409, "no device encryption key (vault_boxes) is set up for this workspace in security mode"))
+    }
   }
   let aad = "stillfail-vault-save/1\x00" + ws + "\x00" + req_id
   let plain = base_codec::json_stringify(staged_fields).to_bytes()
   let sealed : Array[base_codec::Json] = []
+  let seen_pairs : Array[String] = []
   for r in rows {
     let dev = row_text(r, "device")
     if !allowed_devices.contains(dev) { continue }
     let body = match base_codec::json_parse(row_text(r, "body")) { Ok(j) => j; Err(_) => continue }
     if field(body, "ws") != ws || field(body, "device") != dev { continue }
-    if !station_vault::cert_ok_for_lock(lock_state, station_rules_bridge::base_to_form(body)) { continue }
+    let form_body = station_rules_bridge::base_to_form(body)
+    if !station_vault::cert_ok_for_lock(lock_state, form_body) { continue }
+    let sig_key = match base_codec::json_get(body, "sig") {
+      Some(s) => field(s, "key")
+      None => ""
+    }
+    let signers = vault::signers_of(station_vault::lock_view_of(lock_state), sig_key)
+    let mut owns_dev = false
+    for si in 0..<signers.length() {
+      if signers[si].0 == owner_sub && signers[si].1 == dev {
+        owns_dev = true
+        break
+      }
+    }
+    if !owns_dev { continue }
     let box_key = field(body, "box")
     if !box_key.starts_with("x25519:") { continue }
+    let dedup = dev + "\x00" + box_key
+    if seen_pairs.contains(dedup) { continue }
+    seen_pairs.push(dedup)
     let ct = seal_to_box(box_key, aad, plain)?
     sealed.push(base_codec::json_obj([
       ("device", text(dev)),
@@ -374,7 +407,7 @@ pub fn request_save_in_db(
       let (st, owner_sub, owner_devs) = require_security_lock_owner(lock_state, caller.workspace, starter)?
       let vid = resolve_encrypted_vault_id(tx, caller.workspace, field(args, "vault").trim(), owner_sub)?
       let sealed = if !is_typed {
-        Some(seal_save_for_devices(tx, caller.workspace, req_id, staged_fields, st, owner_devs)?)
+        Some(seal_save_for_devices(tx, caller.workspace, req_id, staged_fields, st, owner_sub, owner_devs)?)
       } else {
         None
       }

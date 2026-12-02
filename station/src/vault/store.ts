@@ -35,6 +35,13 @@ CREATE TABLE IF NOT EXISTS vault_boxes (
   body TEXT NOT NULL,
   PRIMARY KEY (ws, device)
 );
+CREATE TABLE IF NOT EXISTS vault_box_signers (
+  ws TEXT NOT NULL,
+  device TEXT NOT NULL,
+  signer TEXT NOT NULL,
+  body TEXT NOT NULL,
+  PRIMARY KEY (ws, device, signer)
+) WITHOUT ROWID;
 -- Active workspace vault discovery index: vaults holds one row per vault (typically tens of rows per workspace, not an
 -- append-only log), so creating this partial index is sub-millisecond and guarantees 0 temp B-trees on discovery.
 CREATE INDEX IF NOT EXISTS vaults_workspace_active ON vaults (ws, id DESC)
@@ -49,6 +56,17 @@ CREATE TABLE IF NOT EXISTS vault_asks (
   PRIMARY KEY (ws, vault, device)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS vault_asks_vault_at ON vault_asks (ws, vault, at DESC, device);
+CREATE TABLE IF NOT EXISTS vault_ask_signers (
+  ws TEXT NOT NULL,
+  vault TEXT NOT NULL,
+  device TEXT NOT NULL,
+  signer TEXT NOT NULL,
+  box TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  PRIMARY KEY (ws, vault, device, signer)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS vault_ask_signers_vault_at ON vault_ask_signers (ws, vault, at DESC, device, signer);
 CREATE TABLE IF NOT EXISTS vault_joins (
   ws TEXT NOT NULL,
   vault TEXT NOT NULL,
@@ -96,6 +114,12 @@ CREATE TRIGGER IF NOT EXISTS vault_deleted_asks_insert AFTER INSERT ON vaults
 CREATE TRIGGER IF NOT EXISTS vault_deleted_asks_update AFTER UPDATE OF body ON vaults
   WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END
   BEGIN DELETE FROM vault_asks WHERE ws = NEW.ws AND vault = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS vault_deleted_ask_signers_insert AFTER INSERT ON vaults
+  WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END
+  BEGIN DELETE FROM vault_ask_signers WHERE ws = NEW.ws AND vault = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS vault_deleted_ask_signers_update AFTER UPDATE OF body ON vaults
+  WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END
+  BEGIN DELETE FROM vault_ask_signers WHERE ws = NEW.ws AND vault = NEW.id; END;
 CREATE TRIGGER IF NOT EXISTS vault_deleted_joins_insert AFTER INSERT ON vaults
   WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END
   BEGIN DELETE FROM vault_joins WHERE ws = NEW.ws AND vault = NEW.id; END;
@@ -226,6 +250,7 @@ export class VaultStore {
       save.run(v.ws, v.id, v.seq, JSON.stringify(v));
       this.#db.prepare("DELETE FROM vault_items WHERE ws = ? AND vault = ?").run(v.ws, v.id);
       this.#db.prepare("DELETE FROM vault_asks WHERE ws = ? AND vault = ?").run(v.ws, v.id);
+      this.#db.prepare("DELETE FROM vault_ask_signers WHERE ws = ? AND vault = ?").run(v.ws, v.id);
       this.#db.prepare("DELETE FROM vault_joins WHERE ws = ? AND vault = ?").run(v.ws, v.id);
       this.#db.exec("RELEASE vault_delete");
     } catch (error) {
@@ -303,6 +328,7 @@ export class VaultStore {
       if (v.deleted) {
         this.#db.prepare("DELETE FROM vault_items WHERE ws = ? AND vault = ?").run(v.ws, v.id);
         this.#db.prepare("DELETE FROM vault_asks WHERE ws = ? AND vault = ?").run(v.ws, v.id);
+        this.#db.prepare("DELETE FROM vault_ask_signers WHERE ws = ? AND vault = ?").run(v.ws, v.id);
         this.#db.prepare("DELETE FROM vault_joins WHERE ws = ? AND vault = ?").run(v.ws, v.id);
       } else if (opts?.addedSubs && opts.addedSubs.length > 0) {
         const bump = this.#db.prepare(
@@ -349,6 +375,7 @@ export class VaultStore {
     this.#version++;
     this.#db.prepare("DELETE FROM vault_items WHERE ws = ? AND vault = ?").run(ws, id);
     this.#db.prepare("DELETE FROM vault_asks WHERE ws = ? AND vault = ?").run(ws, id);
+    this.#db.prepare("DELETE FROM vault_ask_signers WHERE ws = ? AND vault = ?").run(ws, id);
     this.#db.prepare("DELETE FROM vault_joins WHERE ws = ? AND vault = ?").run(ws, id);
     this.#db.prepare("DELETE FROM vaults WHERE ws = ? AND id = ?").run(ws, id);
   }
@@ -372,47 +399,130 @@ export class VaultStore {
       .run(i.version, body, i.ws, i.vault, i.id, previous, i.ws, i.vault, vaultBody).changes > 0;
   }
 
-  /// The box certificates published in a workspace, one per device (its latest).
+  /// The box certificates published in a workspace, isolated per `(device, sig.key)` while reading legacy `vault_boxes` rows too.
   boxes(ws: string): BoxCert[] {
-    return parse(this.#db.prepare("SELECT body FROM vault_boxes WHERE ws = ? ORDER BY device").all(ws));
+    const signerRows = parse<BoxCert>(this.#db.prepare("SELECT body FROM vault_box_signers WHERE ws = ? ORDER BY device, signer").all(ws));
+    const legacyRows = parse<BoxCert>(this.#db.prepare("SELECT body FROM vault_boxes WHERE ws = ? ORDER BY device").all(ws));
+    return mergeBoxCerts(signerRows, legacyRows);
   }
 
   /// The certificates held for these device ids, in the same order as the workspace's full list.
   boxesFor(ws: string, devices: readonly string[]): BoxCert[] {
     if (devices.length === 0) return [];
-    return parse(this.#db.prepare("SELECT body FROM vault_boxes WHERE ws = ? AND device IN (SELECT value FROM json_each(?)) ORDER BY device")
-      .all(ws, JSON.stringify(devices)));
+    const devJson = JSON.stringify(devices);
+    const signerRows = parse<BoxCert>(this.#db.prepare("SELECT body FROM vault_box_signers WHERE ws = ? AND device IN (SELECT value FROM json_each(?)) ORDER BY device, signer")
+      .all(ws, devJson));
+    const legacyRows = parse<BoxCert>(this.#db.prepare("SELECT body FROM vault_boxes WHERE ws = ? AND device IN (SELECT value FROM json_each(?)) ORDER BY device")
+      .all(ws, devJson));
+    return mergeBoxCerts(signerRows, legacyRows);
   }
 
-  box(ws: string, device: string): BoxCert | null {
-    return this.boxSnapshot(ws, device)?.value ?? null;
+  box(ws: string, device: string, signer?: string): BoxCert | null {
+    return this.boxSnapshot(ws, device, signer)?.value ?? null;
   }
 
-  boxSnapshot(ws: string, device: string): { value: BoxCert; body: string } | null {
-    const row = this.#db.prepare("SELECT body FROM vault_boxes WHERE ws = ? AND device = ?").get(ws, device) as { body: string } | undefined;
-    return row ? { value: JSON.parse(row.body) as BoxCert, body: row.body } : null;
+  boxSnapshot(ws: string, device: string, signer?: string): { value: BoxCert; body: string } | null {
+    if (signer !== undefined) {
+      const sRow = this.#db.prepare("SELECT body FROM vault_box_signers WHERE ws = ? AND device = ? AND signer = ?").get(ws, device, signer) as { body: string } | undefined;
+      const lRow = this.#db.prepare("SELECT body FROM vault_boxes WHERE ws = ? AND device = ?").get(ws, device) as { body: string } | undefined;
+      const sSnap = sRow ? { value: JSON.parse(sRow.body) as BoxCert, body: sRow.body } : null;
+      let lSnap: { value: BoxCert; body: string } | null = null;
+      if (lRow) {
+        const parsed = JSON.parse(lRow.body) as BoxCert;
+        if (signerKeyOf(parsed) === signer) lSnap = { value: parsed, body: lRow.body };
+      }
+      if (sSnap && lSnap) return (lSnap.value.at ?? 0) > (sSnap.value.at ?? 0) ? lSnap : sSnap;
+      return sSnap ?? lSnap;
+    }
+    const lRow = this.#db.prepare("SELECT body FROM vault_boxes WHERE ws = ? AND device = ?").get(ws, device) as { body: string } | undefined;
+    const sRows = this.#db.prepare("SELECT body FROM vault_box_signers WHERE ws = ? AND device = ? ORDER BY signer").all(ws, device) as { body: string }[];
+    let best: { value: BoxCert; body: string } | null = lRow ? { value: JSON.parse(lRow.body) as BoxCert, body: lRow.body } : null;
+    for (const r of sRows) {
+      const cand = { value: JSON.parse(r.body) as BoxCert, body: r.body };
+      if (best === null || (cand.value.at ?? 0) > (best.value.at ?? 0)) best = cand;
+    }
+    return best;
   }
 
   putBox(cert: BoxCert): void {
     this.#version++;
-    this.#db.prepare("INSERT INTO vault_boxes (ws, device, body) VALUES (?, ?, ?) ON CONFLICT (ws, device) DO UPDATE SET body = excluded.body").run(cert.ws, cert.device, JSON.stringify(cert));
+    const body = JSON.stringify(cert);
+    const signer = signerKeyOf(cert);
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      this.#db.prepare("INSERT INTO vault_box_signers (ws, device, signer, body) VALUES (?, ?, ?, ?) ON CONFLICT (ws, device, signer) DO UPDATE SET body = excluded.body")
+        .run(cert.ws, cert.device, signer, body);
+      this.#db.prepare(`INSERT INTO vault_boxes (ws, device, body) VALUES (?, ?, ?)
+        ON CONFLICT (ws, device) DO UPDATE SET body = excluded.body
+        WHERE NOT json_valid(vault_boxes.body) OR COALESCE(json_extract(vault_boxes.body, '$.sig.key'), '') = ?`)
+        .run(cert.ws, cert.device, body, signer);
+      this.#db.exec("COMMIT");
+    } catch (error) {
+      try { this.#db.exec("ROLLBACK"); } catch { /* SQLite may already have rolled back. */ }
+      throw error;
+    }
   }
 
-  /// Do not replace a certificate written after the caller checked the one held.
+  /// Do not replace a certificate written after the caller checked the one held (isolated per `(device, sig.key)`).
   putBoxIf(cert: BoxCert, previous: string | null): boolean {
     this.#version++;
     const body = JSON.stringify(cert);
-    if (previous === null) return this.#db.prepare(`INSERT INTO vault_boxes (ws, device, body)
-      SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM vault_boxes WHERE ws = ? AND device = ?)`)
-      .run(cert.ws, cert.device, body, cert.ws, cert.device).changes > 0;
-    return this.#db.prepare("UPDATE vault_boxes SET body = ? WHERE ws = ? AND device = ? AND body = ?")
-      .run(body, cert.ws, cert.device, previous).changes > 0;
+    const signer = signerKeyOf(cert);
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      if (previous === null) {
+        const inserted = this.#db.prepare(`INSERT INTO vault_box_signers (ws, device, signer, body)
+          SELECT ?, ?, ?, ?
+          WHERE NOT EXISTS (SELECT 1 FROM vault_box_signers WHERE ws = ? AND device = ? AND signer = ?)
+            AND NOT EXISTS (SELECT 1 FROM vault_boxes WHERE ws = ? AND device = ?
+              AND CASE WHEN json_valid(body) THEN COALESCE(json_extract(body, '$.sig.key'), '') ELSE '' END = ?)`)
+          .run(cert.ws, cert.device, signer, body, cert.ws, cert.device, signer, cert.ws, cert.device, signer).changes > 0;
+        if (!inserted) {
+          this.#db.exec("ROLLBACK");
+          return false;
+        }
+        this.#db.prepare(`INSERT INTO vault_boxes (ws, device, body) VALUES (?, ?, ?)
+          ON CONFLICT (ws, device) DO UPDATE SET body = excluded.body
+          WHERE NOT json_valid(vault_boxes.body) OR COALESCE(json_extract(vault_boxes.body, '$.sig.key'), '') = ?`)
+          .run(cert.ws, cert.device, body, signer);
+        this.#db.exec("COMMIT");
+        return true;
+      }
+      let updated = this.#db.prepare("UPDATE vault_box_signers SET body = ? WHERE ws = ? AND device = ? AND signer = ? AND body = ?")
+        .run(body, cert.ws, cert.device, signer, previous).changes > 0;
+      if (!updated) {
+        // Legacy-row migration or rolling-handover update where `previous` came from `vault_boxes`.
+        updated = this.#db.prepare(`INSERT INTO vault_box_signers (ws, device, signer, body)
+          SELECT ?, ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM vault_boxes WHERE ws = ? AND device = ? AND body = ?)
+          ON CONFLICT (ws, device, signer) DO UPDATE SET body = excluded.body`)
+          .run(cert.ws, cert.device, signer, body, cert.ws, cert.device, previous).changes > 0;
+      }
+      if (!updated) {
+        this.#db.exec("ROLLBACK");
+        return false;
+      }
+      const mirrored = this.#db.prepare("UPDATE vault_boxes SET body = ? WHERE ws = ? AND device = ? AND body = ?")
+        .run(body, cert.ws, cert.device, previous).changes > 0;
+      if (!mirrored) {
+        this.#db.prepare(`INSERT INTO vault_boxes (ws, device, body) VALUES (?, ?, ?)
+          ON CONFLICT (ws, device) DO UPDATE SET body = excluded.body
+          WHERE NOT json_valid(vault_boxes.body) OR COALESCE(json_extract(vault_boxes.body, '$.sig.key'), '') = ?`)
+          .run(cert.ws, cert.device, body, signer);
+      }
+      this.#db.exec("COMMIT");
+      return true;
+    } catch (error) {
+      try { this.#db.exec("ROLLBACK"); } catch { /* SQLite may already have rolled back. */ }
+      throw error;
+    }
   }
 
   /// Explicit per-vault key asks for these vaults, newest first per vault.
-  /// When active lock devices are supplied (any count), probes the PRIMARY KEY `(ws, vault, device)` in bounded
-  /// batches of 256 so thousands of historical revoked-device asks are never scanned (O(activeDevices * log N),
-  /// independent of revoked history). When `devices` is omitted, uses a split-range keyset cursor on `vault_asks_vault_at`.
+  /// When active lock devices are supplied (any count), probes the PRIMARY KEY in bounded batches of 256 across both
+  /// `vault_ask_signers` (signer-isolated) and legacy `vault_asks` so thousands of historical revoked-device asks are
+  /// never scanned (O(activeDevices * log N), independent of revoked history). When `devices` is omitted, uses a
+  /// split-range keyset cursor on `vault_ask_signers_vault_at` + legacy `vault_asks_vault_at`.
   asksForVaults(
     ws: string,
     vaultIds: readonly string[],
@@ -430,7 +540,10 @@ export class VaultStore {
     if (devices !== undefined) {
       // Batched PK point-lookup per active device: O(activeDevices * log N), completely bypassing revoked-device rows
       // at any active-device count (no cliff at 257+ active devices).
-      const pkStmt = this.#db.prepare(
+      const pkSignerStmt = this.#db.prepare(
+        "SELECT at, device, signer, body FROM vault_ask_signers WHERE ws = ? AND vault = ? AND device IN (SELECT value FROM json_each(?))",
+      );
+      const pkLegacyStmt = this.#db.prepare(
         "SELECT at, device, body FROM vault_asks WHERE ws = ? AND vault = ? AND device IN (SELECT value FROM json_each(?))",
       );
       const maxDevices = Math.max(256, opts?.maxDevices ?? 2048);
@@ -443,61 +556,98 @@ export class VaultStore {
       for (const vault of vaultIds) {
         if (out.length >= limit || totalScanned >= maxScan) break;
         const want = Math.min(perVault, limit - out.length);
-        const matched: { at: number; device: string; body: string }[] = [];
+        const bySlot = new Map<string, { at: number; device: string; signer: string; value: KeyAsk }>();
         let vaultScanned = 0;
         for (const chunkJson of chunks) {
           if (vaultScanned >= perVaultScan || totalScanned >= maxScan) break;
-          const rows = pkStmt.all(ws, vault, chunkJson) as { at: number; device: string; body: string }[];
-          if (rows.length === 0) continue;
-          const takeRows = Math.min(rows.length, perVaultScan - vaultScanned, maxScan - totalScanned);
-          for (let i = 0; i < takeRows; i++) matched.push(rows[i]!);
-          vaultScanned += takeRows;
-          totalScanned += takeRows;
+          const sRows = pkSignerStmt.all(ws, vault, chunkJson) as { at: number; device: string; signer: string; body: string }[];
+          const lRows = pkLegacyStmt.all(ws, vault, chunkJson) as { at: number; device: string; body: string }[];
+          const takeS = Math.min(sRows.length, perVaultScan - vaultScanned, maxScan - totalScanned);
+          for (let i = 0; i < takeS; i++) {
+            const r = sRows[i]!;
+            const value = JSON.parse(r.body) as KeyAsk;
+            const slot = `${r.device}\0${r.signer}`;
+            const cur = bySlot.get(slot);
+            if (cur === undefined || r.at >= cur.at) bySlot.set(slot, { at: r.at, device: r.device, signer: r.signer, value });
+          }
+          vaultScanned += takeS;
+          totalScanned += takeS;
+          for (let i = 0; i < lRows.length; i++) {
+            const r = lRows[i]!;
+            const value = JSON.parse(r.body) as KeyAsk;
+            const signer = signerKeyOf(value);
+            const slot = `${r.device}\0${signer}`;
+            const cur = bySlot.get(slot);
+            if (cur !== undefined) {
+              if (r.at > cur.at) bySlot.set(slot, { at: r.at, device: r.device, signer, value });
+              continue;
+            }
+            if (vaultScanned >= perVaultScan || totalScanned >= maxScan) break;
+            bySlot.set(slot, { at: r.at, device: r.device, signer, value });
+            vaultScanned++;
+            totalScanned++;
+          }
         }
-        if (matched.length === 0) continue;
-        matched.sort((a, b) => (b.at - a.at) || (a.device < b.device ? -1 : a.device > b.device ? 1 : 0));
+        if (bySlot.size === 0) continue;
+        const matched = [...bySlot.values()];
+        matched.sort((a, b) => (b.at - a.at) || cmpStr(a.device, b.device) || cmpStr(a.signer, b.signer));
         let taken = 0;
         for (const r of matched) {
-          const a = JSON.parse(r.body) as KeyAsk;
-          if (accept !== undefined && !accept(a)) continue;
-          out.push(a);
+          if (accept !== undefined && !accept(r.value)) continue;
+          out.push(r.value);
           taken++;
           if (taken >= want || out.length >= limit) break;
         }
       }
       return out;
     }
-    const firstStmt = this.#db.prepare(
+    const firstSignerStmt = this.#db.prepare(
+      "SELECT at, device, signer, body FROM vault_ask_signers WHERE ws = ? AND vault = ? ORDER BY at DESC, device ASC, signer ASC LIMIT ?",
+    );
+    const sameSignerStmt = this.#db.prepare(
+      "SELECT at, device, signer, body FROM vault_ask_signers INDEXED BY vault_ask_signers_vault_at WHERE ws = ? AND vault = ? AND at = ? AND device = ? AND signer > ? ORDER BY at DESC, device ASC, signer ASC LIMIT ?",
+    );
+    const sameAtLaterDevSignerStmt = this.#db.prepare(
+      "SELECT at, device, signer, body FROM vault_ask_signers INDEXED BY vault_ask_signers_vault_at WHERE ws = ? AND vault = ? AND at = ? AND device > ? ORDER BY at DESC, device ASC, signer ASC LIMIT ?",
+    );
+    const olderSignerStmt = this.#db.prepare(
+      "SELECT at, device, signer, body FROM vault_ask_signers WHERE ws = ? AND vault = ? AND at < ? ORDER BY at DESC, device ASC, signer ASC LIMIT ?",
+    );
+    const firstLegacyStmt = this.#db.prepare(
       "SELECT at, device, body FROM vault_asks WHERE ws = ? AND vault = ? ORDER BY at DESC, device ASC LIMIT ?",
     );
-    const sameAtStmt = this.#db.prepare(
+    const sameAtLegacyStmt = this.#db.prepare(
       "SELECT at, device, body FROM vault_asks INDEXED BY vault_asks_vault_at WHERE ws = ? AND vault = ? AND at = ? AND device > ? ORDER BY at DESC, device ASC LIMIT ?",
     );
-    const olderStmt = this.#db.prepare(
+    const olderLegacyStmt = this.#db.prepare(
       "SELECT at, device, body FROM vault_asks WHERE ws = ? AND vault = ? AND at < ? ORDER BY at DESC, device ASC LIMIT ?",
     );
     let totalScanned = 0;
     for (const vault of vaultIds) {
       if (out.length >= limit || totalScanned >= maxScan) break;
       const want = Math.min(perVault, limit - out.length);
-      let taken = 0;
+      const bySlot = new Map<string, { at: number; device: string; signer: string; value: KeyAsk }>();
+      const acceptedSlots = new Set<string>();
       let vaultScanned = 0;
       let cursorAt: number | null = null;
       let cursorDev = "";
-      while (taken < want && vaultScanned < perVaultScan && totalScanned < maxScan) {
-        const batch = Math.min(want - taken, perVaultScan - vaultScanned, maxScan - totalScanned);
+      let cursorSigner = "";
+      while (acceptedSlots.size < want && vaultScanned < perVaultScan && totalScanned < maxScan) {
+        const batch = Math.min(want - acceptedSlots.size, perVaultScan - vaultScanned, maxScan - totalScanned);
         if (batch <= 0) break;
-        let rows: { at: number; device: string; body: string }[];
+        let rows: { at: number; device: string; signer: string; body: string }[];
         if (cursorAt === null) {
-          rows = firstStmt.all(ws, vault, batch) as { at: number; device: string; body: string }[];
+          rows = firstSignerStmt.all(ws, vault, batch) as { at: number; device: string; signer: string; body: string }[];
         } else {
-          const sameRows = sameAtStmt.all(ws, vault, cursorAt, cursorDev, batch) as { at: number; device: string; body: string }[];
-          if (sameRows.length < batch) {
-            const rem = batch - sameRows.length;
-            const olderRows = olderStmt.all(ws, vault, cursorAt, rem) as { at: number; device: string; body: string }[];
-            rows = sameRows.length === 0 ? olderRows : [...sameRows, ...olderRows];
-          } else {
-            rows = sameRows;
+          const r1 = sameSignerStmt.all(ws, vault, cursorAt, cursorDev, cursorSigner, batch) as { at: number; device: string; signer: string; body: string }[];
+          rows = [...r1];
+          if (rows.length < batch) {
+            const r2 = sameAtLaterDevSignerStmt.all(ws, vault, cursorAt, cursorDev, batch - rows.length) as { at: number; device: string; signer: string; body: string }[];
+            rows.push(...r2);
+          }
+          if (rows.length < batch) {
+            const r3 = olderSignerStmt.all(ws, vault, cursorAt, batch - rows.length) as { at: number; device: string; signer: string; body: string }[];
+            rows.push(...r3);
           }
         }
         if (rows.length === 0) break;
@@ -506,14 +656,69 @@ export class VaultStore {
         const last = rows[rows.length - 1]!;
         cursorAt = last.at;
         cursorDev = last.device;
+        cursorSigner = last.signer;
         for (const r of rows) {
-          const a = JSON.parse(r.body) as KeyAsk;
-          if (accept !== undefined && !accept(a)) continue;
-          out.push(a);
-          taken++;
-          if (taken >= want || out.length >= limit) break;
+          const value = JSON.parse(r.body) as KeyAsk;
+          const slot = `${r.device}\0${r.signer}`;
+          bySlot.set(slot, { at: r.at, device: r.device, signer: r.signer, value });
+          if (accept === undefined || accept(value)) acceptedSlots.add(slot);
         }
         if (rows.length < batch) break;
+      }
+      // Also scan legacy `vault_asks` rows not already covered by `vault_ask_signers` (bounded by remaining scan budget).
+      let lAt: number | null = null;
+      let lDev = "";
+      let legacyExtra = 0;
+      while (legacyExtra < want && vaultScanned < perVaultScan && totalScanned < maxScan) {
+        const batch = Math.min(want - legacyExtra, perVaultScan - vaultScanned, maxScan - totalScanned);
+        if (batch <= 0) break;
+        let rows: { at: number; device: string; body: string }[];
+        if (lAt === null) {
+          rows = firstLegacyStmt.all(ws, vault, batch) as { at: number; device: string; body: string }[];
+        } else {
+          const sameRows = sameAtLegacyStmt.all(ws, vault, lAt, lDev, batch) as { at: number; device: string; body: string }[];
+          if (sameRows.length < batch) {
+            const olderRows = olderLegacyStmt.all(ws, vault, lAt, batch - sameRows.length) as { at: number; device: string; body: string }[];
+            rows = sameRows.length === 0 ? olderRows : [...sameRows, ...olderRows];
+          } else {
+            rows = sameRows;
+          }
+        }
+        if (rows.length === 0) break;
+        const last = rows[rows.length - 1]!;
+        lAt = last.at;
+        lDev = last.device;
+        let newInBatch = 0;
+        for (const r of rows) {
+          const value = JSON.parse(r.body) as KeyAsk;
+          const signer = signerKeyOf(value);
+          const slot = `${r.device}\0${signer}`;
+          const cur = bySlot.get(slot);
+          if (cur !== undefined) {
+            if (r.at > cur.at) bySlot.set(slot, { at: r.at, device: r.device, signer, value });
+            continue;
+          }
+          bySlot.set(slot, { at: r.at, device: r.device, signer, value });
+          newInBatch++;
+          vaultScanned++;
+          totalScanned++;
+          if (accept === undefined || accept(value)) legacyExtra++;
+          if (vaultScanned >= perVaultScan || totalScanned >= maxScan) break;
+        }
+        if (newInBatch === 0 && rows.length === batch) {
+          // Ensure progress against scan budget even when every legacy row is a duplicate mirror.
+          vaultScanned += rows.length;
+          totalScanned += rows.length;
+        }
+        if (rows.length < batch) break;
+      }
+      const merged = [...bySlot.values()].sort((a, b) => (b.at - a.at) || cmpStr(a.device, b.device) || cmpStr(a.signer, b.signer));
+      let taken = 0;
+      for (const r of merged) {
+        if (accept !== undefined && !accept(r.value)) continue;
+        out.push(r.value);
+        taken++;
+        if (taken >= want || out.length >= limit) break;
       }
     }
     return out;
@@ -831,43 +1036,150 @@ export class VaultStore {
     return { joins, dismisses };
   }
 
-  askSnapshot(ws: string, vault: string, device: string): { value: KeyAsk; body: string } | null {
-    const row = this.#db.prepare("SELECT body FROM vault_asks WHERE ws = ? AND vault = ? AND device = ?").get(ws, vault, device) as { body: string } | undefined;
-    return row ? { value: JSON.parse(row.body) as KeyAsk, body: row.body } : null;
+  askSnapshot(ws: string, vault: string, device: string, signer?: string): { value: KeyAsk; body: string } | null {
+    if (signer !== undefined) {
+      const sRow = this.#db.prepare("SELECT body FROM vault_ask_signers WHERE ws = ? AND vault = ? AND device = ? AND signer = ?").get(ws, vault, device, signer) as { body: string } | undefined;
+      const lRow = this.#db.prepare("SELECT body FROM vault_asks WHERE ws = ? AND vault = ? AND device = ?").get(ws, vault, device) as { body: string } | undefined;
+      const sSnap = sRow ? { value: JSON.parse(sRow.body) as KeyAsk, body: sRow.body } : null;
+      let lSnap: { value: KeyAsk; body: string } | null = null;
+      if (lRow) {
+        const parsed = JSON.parse(lRow.body) as KeyAsk;
+        if (signerKeyOf(parsed) === signer) lSnap = { value: parsed, body: lRow.body };
+      }
+      if (sSnap && lSnap) return (lSnap.value.at ?? 0) > (sSnap.value.at ?? 0) ? lSnap : sSnap;
+      return sSnap ?? lSnap;
+    }
+    const lRow = this.#db.prepare("SELECT body FROM vault_asks WHERE ws = ? AND vault = ? AND device = ?").get(ws, vault, device) as { body: string } | undefined;
+    const sRow = this.#db.prepare("SELECT body FROM vault_ask_signers WHERE ws = ? AND vault = ? AND device = ? ORDER BY at DESC, signer ASC LIMIT 1").get(ws, vault, device) as { body: string } | undefined;
+    const lSnap = lRow ? { value: JSON.parse(lRow.body) as KeyAsk, body: lRow.body } : null;
+    const sSnap = sRow ? { value: JSON.parse(sRow.body) as KeyAsk, body: sRow.body } : null;
+    if (sSnap && lSnap) return (sSnap.value.at ?? 0) > (lSnap.value.at ?? 0) ? sSnap : lSnap;
+    return lSnap ?? sSnap;
   }
 
   putAsk(ask: KeyAsk): void {
-    this.#db.prepare(
-      "INSERT INTO vault_asks (ws, vault, device, box, at, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (ws, vault, device) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body",
-    ).run(ask.ws, ask.vault, ask.device, ask.box, ask.at, JSON.stringify(ask));
+    const body = JSON.stringify(ask);
+    const signer = signerKeyOf(ask);
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      this.#db.prepare(
+        "INSERT INTO vault_ask_signers (ws, vault, device, signer, box, at, body) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (ws, vault, device, signer) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body",
+      ).run(ask.ws, ask.vault, ask.device, signer, ask.box, ask.at, body);
+      this.#db.prepare(`INSERT INTO vault_asks (ws, vault, device, box, at, body) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (ws, vault, device) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body
+        WHERE NOT json_valid(vault_asks.body) OR COALESCE(json_extract(vault_asks.body, '$.sig.key'), '') = ?`,
+      ).run(ask.ws, ask.vault, ask.device, ask.box, ask.at, body, signer);
+      this.#db.exec("COMMIT");
+    } catch (error) {
+      try { this.#db.exec("ROLLBACK"); } catch { /* SQLite may already have rolled back. */ }
+      throw error;
+    }
   }
 
-  /// Save a key ask only if the parent vault and the previous ask are still the exact bodies the caller checked.
+  /// Save a key ask only if the parent vault and the previous ask are still the exact bodies the caller checked
+  /// (isolated per `(vault, device, sig.key)`).
   putAskIf(ask: KeyAsk, vaultBody: string, previous: string | null): boolean {
     const body = JSON.stringify(ask);
-    if (previous === null) {
-      return this.#db.prepare(`INSERT INTO vault_asks (ws, vault, device, box, at, body)
-        SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND body = ?)
-          AND NOT EXISTS (SELECT 1 FROM vault_asks WHERE ws = ? AND vault = ? AND device = ?)`)
-        .run(ask.ws, ask.vault, ask.device, ask.box, ask.at, body, ask.ws, ask.vault, vaultBody, ask.ws, ask.vault, ask.device).changes > 0;
+    const signer = signerKeyOf(ask);
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      if (previous === null) {
+        const inserted = this.#db.prepare(`INSERT INTO vault_ask_signers (ws, vault, device, signer, box, at, body)
+          SELECT ?, ?, ?, ?, ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND body = ?)
+            AND NOT EXISTS (SELECT 1 FROM vault_ask_signers WHERE ws = ? AND vault = ? AND device = ? AND signer = ?)
+            AND NOT EXISTS (SELECT 1 FROM vault_asks WHERE ws = ? AND vault = ? AND device = ?
+              AND CASE WHEN json_valid(body) THEN COALESCE(json_extract(body, '$.sig.key'), '') ELSE '' END = ?)`)
+          .run(ask.ws, ask.vault, ask.device, signer, ask.box, ask.at, body, ask.ws, ask.vault, vaultBody, ask.ws, ask.vault, ask.device, signer, ask.ws, ask.vault, ask.device, signer).changes > 0;
+        if (!inserted) {
+          this.#db.exec("ROLLBACK");
+          return false;
+        }
+        this.#db.prepare(`INSERT INTO vault_asks (ws, vault, device, box, at, body) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT (ws, vault, device) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body
+          WHERE NOT json_valid(vault_asks.body) OR COALESCE(json_extract(vault_asks.body, '$.sig.key'), '') = ?`,
+        ).run(ask.ws, ask.vault, ask.device, ask.box, ask.at, body, signer);
+        this.#db.exec("COMMIT");
+        return true;
+      }
+      let updated = this.#db.prepare(`UPDATE vault_ask_signers SET box = ?, at = ?, body = ?
+        WHERE ws = ? AND vault = ? AND device = ? AND signer = ? AND body = ?
+          AND EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND body = ?)`)
+        .run(ask.box, ask.at, body, ask.ws, ask.vault, ask.device, signer, previous, ask.ws, ask.vault, vaultBody).changes > 0;
+      if (!updated) {
+        updated = this.#db.prepare(`INSERT INTO vault_ask_signers (ws, vault, device, signer, box, at, body)
+          SELECT ?, ?, ?, ?, ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND body = ?)
+            AND EXISTS (SELECT 1 FROM vault_asks WHERE ws = ? AND vault = ? AND device = ? AND body = ?)
+          ON CONFLICT (ws, vault, device, signer) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body`)
+          .run(ask.ws, ask.vault, ask.device, signer, ask.box, ask.at, body, ask.ws, ask.vault, vaultBody, ask.ws, ask.vault, ask.device, previous).changes > 0;
+      }
+      if (!updated) {
+        this.#db.exec("ROLLBACK");
+        return false;
+      }
+      const mirrored = this.#db.prepare("UPDATE vault_asks SET box = ?, at = ?, body = ? WHERE ws = ? AND vault = ? AND device = ? AND body = ?")
+        .run(ask.box, ask.at, body, ask.ws, ask.vault, ask.device, previous).changes > 0;
+      if (!mirrored) {
+        this.#db.prepare(`INSERT INTO vault_asks (ws, vault, device, box, at, body) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT (ws, vault, device) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body
+          WHERE NOT json_valid(vault_asks.body) OR COALESCE(json_extract(vault_asks.body, '$.sig.key'), '') = ?`,
+        ).run(ask.ws, ask.vault, ask.device, ask.box, ask.at, body, signer);
+      }
+      this.#db.exec("COMMIT");
+      return true;
+    } catch (error) {
+      try { this.#db.exec("ROLLBACK"); } catch { /* SQLite may already have rolled back. */ }
+      throw error;
     }
-    return this.#db.prepare(`UPDATE vault_asks SET box = ?, at = ?, body = ?
-      WHERE ws = ? AND vault = ? AND device = ? AND body = ?
-        AND EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND body = ?)`)
-      .run(ask.box, ask.at, body, ask.ws, ask.vault, ask.device, previous, ask.ws, ask.vault, vaultBody).changes > 0;
   }
 
   /// Remove stored asks that are now satisfied by `keys` (matching `device` and `box`) or belong to removed devices.
   pruneAsks(ws: string, vault: string, keys: readonly { cert: { device: string; box: string } }[], removedDevices: readonly string[] = []): void {
     if (keys.length > 0) {
       const del = this.#db.prepare("DELETE FROM vault_asks WHERE ws = ? AND vault = ? AND device = ? AND box = ?");
-      for (const k of keys) del.run(ws, vault, k.cert.device, k.cert.box);
+      const delS = this.#db.prepare("DELETE FROM vault_ask_signers WHERE ws = ? AND vault = ? AND device = ? AND box = ?");
+      for (const k of keys) {
+        del.run(ws, vault, k.cert.device, k.cert.box);
+        delS.run(ws, vault, k.cert.device, k.cert.box);
+      }
     }
     if (removedDevices.length > 0) {
       const delDev = this.#db.prepare("DELETE FROM vault_asks WHERE ws = ? AND vault = ? AND device = ?");
-      for (const d of removedDevices) delDev.run(ws, vault, d);
+      const delDevS = this.#db.prepare("DELETE FROM vault_ask_signers WHERE ws = ? AND vault = ? AND device = ?");
+      for (const d of removedDevices) {
+        delDev.run(ws, vault, d);
+        delDevS.run(ws, vault, d);
+      }
     }
   }
+}
+
+function cmpStr(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function signerKeyOf(rec: { sig?: { key?: unknown } } | null | undefined): string {
+  return typeof rec?.sig?.key === "string" ? rec.sig.key : "";
+}
+
+function mergeBoxCerts(signerRows: BoxCert[], legacyRows: BoxCert[]): BoxCert[] {
+  const bySlot = new Map<string, { device: string; signer: string; value: BoxCert }>();
+  for (const c of signerRows) {
+    const signer = signerKeyOf(c);
+    bySlot.set(`${c.device}\0${signer}`, { device: c.device, signer, value: c });
+  }
+  for (const c of legacyRows) {
+    const signer = signerKeyOf(c);
+    const slot = `${c.device}\0${signer}`;
+    const cur = bySlot.get(slot);
+    if (cur === undefined || (c.at ?? 0) > (cur.value.at ?? 0)) {
+      bySlot.set(slot, { device: c.device, signer, value: c });
+    }
+  }
+  return [...bySlot.values()]
+    .sort((a, b) => cmpStr(a.device, b.device) || cmpStr(a.signer, b.signer))
+    .map((e) => e.value);
 }
 
 const made = new WeakMap<DatabaseSync, VaultStore>();

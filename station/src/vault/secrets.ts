@@ -278,7 +278,7 @@ export class Secrets {
   readonly #carriedSaves = new Set<string>();
   #carriedSavesWaiting = false;
   /// Certificate writes can succeed even if a competing request write delays reboxing. Retry while the fields live here.
-  readonly #reboxPending = new Map<string, { ws: string; device: string; delay: number }>();
+  readonly #reboxPending = new Map<string, { ws: string; device: string; signer: string; delay: number }>();
   #reboxFibers: Fibers | null = null;
   #reboxScheduled = false;
   /// Commands sent to other stations, by the id they say how they ended under (`vault.done`).
@@ -1862,11 +1862,10 @@ export class Secrets {
 
   /// `sub`'s devices set up for the vault: their box certificates, checked against the lock.
   #certsOf(lock: LockState, sub: string): BoxCert[] {
-    // Keep the store's device order, but read certificates only for this person's lock devices.
-    return [...devicesFor(lock, sub)].sort().flatMap((id) => {
-      const cert = this.#d.vaults.box(lock.ws, id);
-      return cert !== null && certOwners(lock, cert).includes(sub) ? [cert] : [];
-    });
+    // Keep the store's device order, reading all signer slots for this person's lock devices so colliding device IDs
+    // belonging to other members never hide `sub`'s certificate.
+    const ids = [...devicesFor(lock, sub)].sort();
+    return this.#d.vaults.boxesFor(lock.ws, ids).filter((cert) => certOwners(lock, cert).includes(sub));
   }
 
   /// The vault a secret kept for `sub` is meant for: one of theirs keyed to a device of theirs, their own first; empty
@@ -2147,20 +2146,21 @@ export class Secrets {
   /// A device's box key published (PUT vault/boxes, checked): the secrets waiting to be kept for its person sealed to
   /// it too, so that they may approve them from it.
   boxed(lock: LockState, cert: BoxCert): boolean {
+    const signer = typeof cert.sig?.key === "string" ? cert.sig.key : "";
     try {
       const complete = this.#boxed(lock, cert);
-      if (!complete) this.#queueRebox(lock.ws, cert.device);
+      if (!complete) this.#queueRebox(lock.ws, cert.device, signer);
       return complete;
     } catch (error) {
-      this.#queueRebox(lock.ws, cert.device);
+      this.#queueRebox(lock.ws, cert.device, signer);
       throw error;
     }
   }
 
-  #queueRebox(ws: string, device: string) {
+  #queueRebox(ws: string, device: string, signer: string) {
     if (this.#restoreClosed) return;
-    const key = `${ws}\0${device}`;
-    if (!this.#reboxPending.has(key)) this.#reboxPending.set(key, { ws, device, delay: 250 });
+    const key = `${ws}\0${device}\0${signer}`;
+    if (!this.#reboxPending.has(key)) this.#reboxPending.set(key, { ws, device, signer, delay: 250 });
     this.#scheduleRebox(0);
   }
 
@@ -2177,21 +2177,21 @@ export class Secrets {
     const next = this.#reboxPending.entries().next().value;
     if (next === undefined) return;
     const [key, pending] = next;
-    const { ws, device } = pending;
+    const { ws, device, signer } = pending;
     this.#reboxPending.delete(key);
     let retry = false, delay = pending.delay;
     try {
       const lock = this.#d.lock(ws);
       if (lock === null) { retry = true; delay = Math.max(delay, 5_000); }
       else {
-        const cert = this.#d.vaults.box(ws, device);
+        const cert = this.#d.vaults.box(ws, device, signer);
         if (cert !== null && cert.ws === ws && cert.device === device && certOk(lock, cert) === null) retry = !this.#boxed(lock, cert);
       }
     } catch (error) {
       retry = true;
       log.warn("vault", "a certificate could not rebox its pending saves", { error: (error as Error).message });
     }
-    if (retry && !this.#reboxPending.has(key)) this.#reboxPending.set(key, { ws, device, delay: Math.min(delay * 2, 30_000) });
+    if (retry && !this.#reboxPending.has(key)) this.#reboxPending.set(key, { ws, device, signer, delay: Math.min(delay * 2, 30_000) });
     this.#scheduleRebox(retry ? delay : 0);
   }
 
@@ -2221,17 +2221,21 @@ export class Secrets {
     // Request ids are ASCII ULIDs: retain the old workspace scan's primary-key order for notifications.
     const requests = [...(this.#savesByOwner.get(lock.ws)?.get(email) ?? [])].sort();
     if (requests.length === 0) return true;
+    const signer = typeof cert.sig?.key === "string" ? cert.sig.key : "";
     const read = this.#d.db.prepare("SELECT body, thread, card_ts FROM vault_requests WHERE ws = ? AND id = ? AND status = 'pending'");
     const write = this.#d.db.prepare(`UPDATE vault_requests SET body = ?
       WHERE ws = ? AND id = ? AND status = 'pending' AND body = ? AND thread IS ? AND card_ts IS ?
-        AND EXISTS (SELECT 1 FROM vault_boxes WHERE ws = ? AND device = ? AND body = ?)`);
+        AND (
+          EXISTS (SELECT 1 FROM vault_box_signers WHERE ws = ? AND device = ? AND signer = ? AND body = ?)
+          OR EXISTS (SELECT 1 FROM vault_boxes WHERE ws = ? AND device = ? AND body = ?)
+        )`);
     let checked = JSON.stringify(cert), complete = true;
     for (const id of requests) {
       let settled = false;
       for (let attempt = 0; attempt < 3; attempt++) {
         // Another connection may have published a certificate after this callback was scheduled. Only trust that
         // replacement after checking it against the lock, and write a request only while both records are unchanged.
-        const held = this.#d.vaults.boxSnapshot(lock.ws, cert.device);
+        const held = this.#d.vaults.boxSnapshot(lock.ws, cert.device, signer);
         if (held === null) break;
         if (held.body !== checked) {
           if (held.value === null || typeof held.value !== "object" || held.value.ws !== lock.ws || held.value.device !== cert.device || !certOwners(lock, held.value).includes(sub)) break;
@@ -2243,7 +2247,7 @@ export class Secrets {
         if (row === undefined) { settled = true; break; }
         const k: Kept = { request: JSON.parse(row.body), thread: row.thread ?? null, cardTs: row.card_ts ?? null };
         if (!this.#sealSave(k.request, lock, held.value, sub, email)) { settled = true; break; }
-        if (write.run(JSON.stringify(k.request), lock.ws, id, row.body, k.thread, k.cardTs, lock.ws, cert.device, held.body).changes === 0) continue;
+        if (write.run(JSON.stringify(k.request), lock.ws, id, row.body, k.thread, k.cardTs, lock.ws, cert.device, signer, held.body, lock.ws, cert.device, held.body).changes === 0) continue;
         this.#trackSaved(k);
         this.#told(k.request);
         settled = true;

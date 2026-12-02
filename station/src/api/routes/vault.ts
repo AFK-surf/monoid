@@ -11,7 +11,7 @@ import { type LockState, type Member, admit, allDeviceEntries } from "../../../.
 import type { Viewer } from "../../mesh/credential.ts";
 import {
   type BoxCert, type DiscoverableVault, type Item, type JoinAsk, type JoinDismiss, type KeyAsk, type Vault,
-  TAG, askOk, askOwners, certOk, itemOk, itemSupersedes, joinAskOk, joinDismissOk, signedOk, signersOf, usableBoxKey, vaultOk, vaultSupersedes,
+  TAG, askOk, askOwners, certOk, certOwners, itemOk, itemSupersedes, joinAskOk, joinDismissOk, signedOk, signersOf, usableBoxKey, vaultOk, vaultSupersedes,
 } from "../../vault/crypto.ts";
 import { isDeletedVaultWrite, type VaultStore } from "../../vault/store.ts";
 import type { Route } from "../admin.ts";
@@ -404,9 +404,10 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
         if (!usableBoxKey(cert.box)) return refuse(400, "vault_invalid", "a box certificate's box is a canonical usable x25519 key");
         // Published by the device itself, as the lock admits it: a signing key alone (an admin's, who put a device in
         // under someone's name) does not publish a box that the person's secrets would be sealed to.
-        if (deviceOf(l, r) !== cert.device) return refuse(403, "vault_not_device", "a device publishes its own box certificate");
+        if (deviceOf(l, r) !== cert.device || !certOwners(l, cert).includes(r.viewer.sub)) return refuse(403, "vault_not_device", "a device publishes its own box certificate");
+        const signerKey = typeof cert.sig?.key === "string" ? cert.sig.key : "";
         for (let attempt = 0; attempt < 3; attempt++) {
-          const held = vaults.boxSnapshot(l.ws, cert.device), had = held?.value ?? null;
+          const held = vaults.boxSnapshot(l.ws, cert.device, signerKey), had = held?.value ?? null;
           // An older one than held changes nothing, including when it was replaced during this write.
           if (had !== null && had.at > cert.at) {
             // A prior attempt may have stored this newer certificate but been unable to finish reboxing its saves.
@@ -415,7 +416,7 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
             return json(200, JSON.stringify({ box: had }));
           }
           if (!vaults.putBoxIf(cert, held?.body ?? null)) continue;
-          tell("vault-box", cert, `vault-box\0${cert.device}`, { workspace: cert.ws });
+          tell("vault-box", cert, `vault-box\0${cert.device}\0${signerKey}`, { workspace: cert.ws });
           if (boxed?.(l, cert) === false) return refuse(503, "vault_busy", "the box certificate or a pending request changed while it was being reboxed");
           return json(200, JSON.stringify({ box: cert }));
         }
@@ -459,18 +460,19 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
         const next = body(r) as KeyAsk;
         const why = askOk(l, next);
         if (why !== null) return refuse(400, "vault_invalid", why);
-        if (deviceOf(l, r) !== next.device) return refuse(403, "vault_not_device", "a device publishes its own key ask");
+        if (deviceOf(l, r) !== next.device || !askOwners(l, next).includes(r.viewer.sub)) return refuse(403, "vault_not_device", "a device publishes its own key ask");
+        const signerKey = typeof next.sig?.key === "string" ? next.sig.key : "";
         for (let attempt = 0; attempt < 3; attempt++) {
           const heldVault = vaults.vaultSnapshot(l.ws, next.vault), vault = heldVault?.value ?? null;
           if (vault === null || !sees(vault, r.viewer) || vault.deleted) return refuse(404, "vault_unknown", "no such vault here, or not one of yours");
           if (vault.keys.some((k) => k.cert.device === next.device && k.cert.box === next.box)) {
             return json(200, JSON.stringify({ ask: next }));
           }
-          const held = vaults.askSnapshot(l.ws, next.vault, next.device), had = held?.value ?? null;
+          const held = vaults.askSnapshot(l.ws, next.vault, next.device, signerKey), had = held?.value ?? null;
           // An older-or-equal valid ask changes nothing; an invalidated ask (e.g. rotated signing key) is always replaced.
           if (had !== null && had.at >= next.at && askOk(l, had) === null) return json(200, JSON.stringify({ ask: had }));
           if (!vaults.putAskIf(next, heldVault!.body, held?.body ?? null)) continue;
-          tell("vault-ask", next, `vault-ask\0${next.vault}\0${next.device}`, { workspace: vault.ws, subs: vault.members, vault: vault.id });
+          tell("vault-ask", next, `vault-ask\0${next.vault}\0${next.device}\0${signerKey}`, { workspace: vault.ws, subs: vault.members, vault: vault.id });
           return json(200, JSON.stringify({ ask: next }));
         }
         return refuse(503, "vault_busy", "the key ask changed while it was being written");
@@ -586,10 +588,10 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
             return json(200, JSON.stringify({ join: next, alreadyMember: true }));
           }
           if (next.state === "pending") {
-            // Require the station to already hold a verified BoxCert for `(next.device, next.box)` so admin approval
-            // can wrap the vault key immediately without a zero-key gap.
-            const heldBox = vaults.box(l.ws, next.device);
-            if (heldBox === null || heldBox.box !== next.box || certOk(l, heldBox) !== null) {
+            // Require the station to already hold a verified BoxCert for `(next.device, next.box)` owned by `next.sub`
+            // so admin approval can wrap the vault key immediately without a zero-key gap.
+            const hasBox = vaults.boxesFor(l.ws, [next.device]).some((c) => c.box === next.box && certOwners(l, c).includes(next.sub));
+            if (!hasBox) {
               return refuse(409, "vault_box_missing", "publish this device's box certificate before requesting to join");
             }
           }

@@ -414,3 +414,79 @@ test("full rules-fork-check.ts worlds parity (Pion Wasm vs MoonBit JS vs TS mode
     delete globalThis.__PION_RULES_DUAL__;
   }
 });
+
+test("R4 (Astra P1-3) vault_ok_js parity: same-epoch cross-member colliding-device box swap rejected by both MoonBit and Pion", () => {
+  const ws = "ws1";
+  const vid = "v_01HZZZZZZZZZZZZZZZZZZZZZZ1";
+  const aliceDev = "a".repeat(64);
+  const sharedDev = "c".repeat(64);
+  const aliceKey = `ed25519:${"1".repeat(64)}`;
+  const carolKey = `ed25519:${"2".repeat(64)}`;
+  const bobKey = `ed25519:${"3".repeat(64)}`;
+  const lock = {
+    ws,
+    members: new Map([
+      ["alice", { sub: "alice", email: "a@example.com", role: "owner" }],
+      ["bob", { sub: "bob", email: "b@example.com", role: "member" }],
+      ["carol", { sub: "carol", email: "c@example.com", role: "member" }],
+    ]),
+    devices: new Map([
+      [aliceDev, { id: aliceDev, sub: "alice", kind: "app", label: "a", own: true, sign_key: aliceKey }],
+      [sharedDev, { id: sharedDev, sub: "carol", kind: "app", label: "c", own: true, sign_key: carolKey }],
+    ]),
+    extraDevices: [
+      { device: { id: sharedDev, sub: "bob", kind: "app", label: "b", own: true, sign_key: bobKey }, signKeys: new Set() },
+    ],
+    signKeys: new Map(),
+  };
+  const crypto = {
+    verify: () => true,
+    recordSigValid: () => true,
+    sha256Hex: (b) => createHash("sha256").update(b).digest("hex"),
+  };
+  const cert = (device, boxByte, key) => ({
+    v: 1, ws, device, box: `x25519:${boxByte.repeat(64)}`, at: 1000,
+    sig: { key, alg: "Ed25519", sig: "0".repeat(128) },
+  });
+  const aliceCert = cert(aliceDev, "a", aliceKey);
+  const aliceRotCert = cert(aliceDev, "d", aliceKey);
+  const carolCert = cert(sharedDev, "c", carolKey);
+  const bobCert = cert(sharedDev, "b", bobKey);
+  const prev = {
+    v: 1, ws, id: vid, seq: 0, owner: "alice", name: "Team", scope: "workspace",
+    members: ["alice", "bob", "carol"], epoch: 0,
+    keys: [
+      { cert: aliceCert, wrapped: "x".repeat(48) },
+      { cert: carolCert, wrapped: "x".repeat(48) },
+    ],
+    at: 1000,
+    sig: { key: aliceKey, alg: "Ed25519", sig: "0".repeat(128) },
+  };
+  const swapSameEpoch = {
+    ...prev, seq: 1,
+    keys: [
+      { cert: aliceCert, wrapped: "x".repeat(48) },
+      { cert: bobCert, wrapped: "x".repeat(48) },
+    ],
+  };
+  const swapNextEpoch = { ...swapSameEpoch, epoch: 1 };
+  const selfRotateSameEpoch = {
+    ...prev, seq: 1,
+    keys: [
+      { cert: aliceRotCert, wrapped: "x".repeat(48) },
+      { cert: carolCert, wrapped: "x".repeat(48) },
+    ],
+  };
+
+  for (const [label, nextV, expectNull] of [
+    ["swap colliding member box at same epoch", swapSameEpoch, false],
+    ["swap colliding member box at next epoch", swapNextEpoch, true],
+    ["same active member rotate own box at same epoch", selfRotateSameEpoch, true],
+  ]) {
+    const mbRes = mbRules.vault_ok_js(lock, prev, nextV, false, crypto);
+    const piRes = pionRules.vault_ok_js(lock, prev, nextV, false, crypto);
+    assert.equal(piRes, mbRes, `Pion vs MoonBit mismatch on ${label}`);
+    if (expectNull) assert.equal(mbRes, null, `${label} must pass, got: ${mbRes}`);
+    else assert.notEqual(mbRes, null, `${label} must fail`);
+  }
+});

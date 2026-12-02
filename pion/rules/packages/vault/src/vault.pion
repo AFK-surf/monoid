@@ -620,12 +620,6 @@ pub fn vault_ok(lock : LockView, prev : Option[form::Json], next : form::Json, c
       if !history::epoch_ok(false, held_epoch, epoch.to_int64()) {
         return Some("the epoch does not go back")
       }
-      let devices : Array[Option[form::Json]] = []
-      let mut ki = 0
-      while ki < keys.length() {
-        devices.push(field(field(Some(keys[ki]), "cert"), "device"))
-        ki = ki + 1
-      }
       let mut gone = false
       let prev_members = arr_of(field(prev, "members"))
       let mut mi = 0
@@ -644,13 +638,40 @@ pub fn vault_ok(lock : LockView, prev : Option[form::Json], next : form::Json, c
         let prev_keys = arr_of(field(prev, "keys"))
         let mut pki = 0
         while pki < prev_keys.length() {
-          let pd = field(field(Some(prev_keys[pki]), "cert"), "device")
+          let pcert = field(Some(prev_keys[pki]), "cert")
+          let pd = field(pcert, "device")
+          let pbox = field(pcert, "box")
           let mut found = false
           let mut di = 0
-          while di < devices.length() {
-            if form::opt_json_eq(devices[di], pd) {
-              found = true
-              break
+          while di < keys.length() {
+            let ncert = field(Some(keys[di]), "cert")
+            if form::opt_json_eq(field(ncert, "device"), pd) {
+              if form::opt_json_eq(field(ncert, "box"), pbox) {
+                found = true
+                break
+              }
+              match cert_owners_checked(lock, ncert, true, c) {
+                Err(_) => {
+                  found = true
+                  break
+                }
+                Ok(n_owners) => match cert_owners_checked(lock, pcert, true, c) {
+                  Ok(p_owners) => {
+                    let mut oi = 0
+                    while oi < p_owners.length() {
+                      if str_in(members, p_owners[oi]) && str_in(n_owners, p_owners[oi]) {
+                        found = true
+                        break
+                      }
+                      oi = oi + 1
+                    }
+                    if found {
+                      break
+                    }
+                  }
+                  Err(_) => ()
+                }
+              }
             }
             di = di + 1
           }

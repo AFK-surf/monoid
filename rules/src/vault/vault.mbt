@@ -431,10 +431,31 @@ pub fn vault_ok(lock : LockView, prev : Json?, next : Json, copy : Bool, c : &Cr
       if !@history.epoch_ok(false, held_epoch, epoch.to_int64()) {
         return Some("the epoch does not go back")
       }
-      let devices = keys.map(fn(k) { field(field(Some(k), "cert"), "device") })
-      let kept = fn(d : Json?) { devices.iter().any(fn(x) { x == d }) }
+      let kept = fn(pk : Json) -> Bool {
+        let pcert = field(Some(pk), "cert")
+        let pd = field(pcert, "device")
+        let pbox = field(pcert, "box")
+        keys.iter().any(fn(nk) {
+          let ncert = field(Some(nk), "cert")
+          if field(ncert, "device") != pd {
+            return false
+          }
+          if field(ncert, "box") == pbox {
+            return true
+          }
+          match cert_owners_checked(lock, ncert, true, c) {
+            // Invalid `ncert` fails with its own cert error in the `keys` loop below.
+            Err(_) => true
+            Ok(n_owners) => match cert_owners_checked(lock, pcert, true, c) {
+              Ok(p_owners) =>
+                p_owners.iter().any(fn(sub) { members.contains(sub) && n_owners.contains(sub) })
+              Err(_) => false
+            }
+          }
+        })
+      }
       let gone = strings(field(p, "members")).iter().any(fn(m) { !(m is String(s) && members.contains(s)) }) ||
-        strings(field(p, "keys")).iter().any(fn(k) { !kept(field(field(Some(k), "cert"), "device")) })
+        strings(field(p, "keys")).iter().any(fn(k) { !kept(k) })
       if !@history.epoch_ok(gone, held_epoch, epoch.to_int64()) {
         return Some("removing a member or device takes a new epoch (a new vault key)")
       }
