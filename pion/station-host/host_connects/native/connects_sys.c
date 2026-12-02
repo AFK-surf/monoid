@@ -781,6 +781,13 @@ int hc_pid_gone(int pid) {
   return 0;
 }
 
+int hc_kill_runner_pg(int pid) {
+  if (pid <= 1) return -1;
+  int r1 = kill(-pid, SIGKILL);
+  int r2 = kill(pid, SIGKILL);
+  return (r1 == 0 || r2 == 0) ? 0 : -1;
+}
+
 int32_t hc_sock_write_nb(int fd, const char *data, int32_t len) {
   if (fd < 0 || (!data && len > 0)) return -EINVAL;
   if (len <= 0) return 0;

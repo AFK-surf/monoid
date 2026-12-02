@@ -8,9 +8,12 @@ extern "C" fn hc_runner_connect(path : Ptr, runner_pid : Int) -> Int
 extern "C" fn hc_runner_write(fd : Int, data : Ptr, len : Int) -> Int
 extern "C" fn hc_sock_write_nb(fd : Int, data : Ptr, len : Int) -> Int
 extern "C" fn hc_pid_gone(pid : Int) -> Int
+extern "C" fn hc_kill_runner_pg(pid : Int) -> Int
 extern "C" fn hc_exe_dir(out_len : Ptr) -> Ptr
 extern "C" fn hc_mkdir_p(path : Ptr) -> Int
 extern "C" fn hc_wall_ms() -> Int64
+
+let term_max_tx_q_items : Int = 64
 
 enum RunnerTx {
   Write(String)
@@ -324,13 +327,65 @@ fn spawn_term_runner(
   }
   let sock_fd = hc_runner_connect(socket_path.as_cstr(), runner_pid)
   if sock_fd < 0 {
+    if runner_pid > 1 { let _ = hc_kill_runner_pg(runner_pid) }
     return Err("cannot connect to stillfail-runner socket")
   }
   if !runner_send_attach(sock_fd) {
     let _ = hc_fs_close_root(sock_fd)
+    if runner_pid > 1 { let _ = hc_kill_runner_pg(runner_pid) }
     return Err("cannot attach to stillfail-runner")
   }
   Ok((sock_fd, runner_pid))
+}
+
+// Remaining capacity in `tx_q` before hitting `term_max_tx_q_items` pending entries.
+fn tx_q_drain_budget(tx_q_len : Int, tx_head : Int) -> Int {
+  let pending = tx_q_len - tx_head
+  if pending >= term_max_tx_q_items { 0 } else { term_max_tx_q_items - pending }
+}
+
+// Move at most `tx_q_drain_budget(tx_q.length(), tx_head)` items from `tx_box` into `tx_q`
+// so `tx_q` never grows unboundedly and `tx_box` backpressure naturally propagates to Hub.
+// Returns `(closed, kill_cleared_tx)` where `kill_cleared_tx` means `tx_head` & `next_pace_us` must reset to 0.
+fn drain_tx_box_into_q(
+  tx_box : host_runtime::Mailbox[RunnerTx],
+  tx_q : Array[TxItem],
+  tx_head : Int,
+  pending_in : Mutex[Int],
+  out_q : Array[OutRec],
+) -> (Bool, Bool) {
+  let budget = tx_q_drain_budget(tx_q.length(), tx_head)
+  let mut drained = 0
+  while drained < budget {
+    match tx_box.try_recv() {
+      Ok(Some(RunnerTx::Write(data))) => {
+        tx_q.push(TxItem::Write(data, 0, data.length() > 256))
+        drained += 1
+      }
+      Ok(Some(RunnerTx::Resize(cols, rows))) => {
+        tx_q.push(TxItem::RawLine(runner_resize_line(cols, rows)))
+        drained += 1
+      }
+      Ok(Some(RunnerTx::Screen)) => {
+        tx_q.push(TxItem::RawLine(runner_screen_line()))
+        drained += 1
+      }
+      Ok(Some(RunnerTx::Kill)) => {
+        for i in tx_head..<tx_q.length() {
+          match tx_q[i] {
+            TxItem::Write(data, off, _) => release_in_bytes(pending_in, data.length() - off)
+            _ => ()
+          }
+        }
+        tx_q.clear()
+        out_q.push(OutRec::{ wire: runner_kill_lines(), off: 0, credit_raw: 0 })
+        return (false, true)
+      }
+      Ok(None) => return (true, false)
+      Err(_) => break
+    }
+  }
+  (false, false)
 }
 
 // Unified single-threaded per-runner Reactor loop: sole owner of reads, writes, and close of
@@ -377,6 +432,7 @@ fn run_term_runner_io(
   let mut write_blocked_since = 0L
   let mut next_pace_us = 0L
   let mut sock_want_write = false
+  let mut tx_want_read = true
   let mut out_at = 0L
   let mut exit_code : Option[Int] = None
   let mut exit_signal : Option[String] = None
@@ -386,6 +442,18 @@ fn run_term_runner_io(
   let mut eof = false
 
   while !host_runtime::cancelled(stop) && !saw_exit && !eof && !write_err && !detached {
+    // Refill `tx_q` up to `term_max_tx_q_items` if slots freed up after prior backpressure.
+    if tx_q_drain_budget(tx_q.length(), tx_head) > 0 {
+      let (tx_closed, kill_cleared) = drain_tx_box_into_q(tx_box, tx_q, tx_head, pending_in, out_q)
+      if kill_cleared {
+        tx_head = 0
+        next_pace_us = 0L
+      }
+      if tx_closed {
+        if abort_flag.load() != 0 || !host_runtime::cancelled(stop) { write_err = true } else { detached = true }
+        break
+      }
+    }
     // Advance strictly from `tx_q[tx_head]` once `out_q` has drained; paced writes emit at most
     // one 256 B chunk per 3 ms (1/4 of macOS XNU's 1024 B TTYHOG) without ever reordering
     // subsequent Resize/Screen/Write commands behind it.
@@ -477,6 +545,11 @@ fn run_term_runner_io(
       let _ = reactor.interest(w, sock_fd, true, need_write)
       sock_want_write = need_write
     }
+    let want_tx_read = tx_q_drain_budget(tx_q.length(), tx_head) > 0
+    if want_tx_read != tx_want_read {
+      let _ = reactor.interest(w, tx_box.fd, want_tx_read, false)
+      tx_want_read = want_tx_read
+    }
 
     let wait_ms = if tx_head < tx_q.length() && !need_write {
       let rem_us = next_pace_us - clock_monotonic_us()
@@ -498,38 +571,13 @@ fn run_term_runner_io(
         }
         host_runtime::Ready::Timeout => ()
         host_runtime::Ready::Source(2, _) => {
-          let mut drained = 0
-          while drained < 64 {
-            drained += 1
-            match tx_box.try_recv() {
-              Ok(Some(RunnerTx::Write(data))) => {
-                tx_q.push(TxItem::Write(data, 0, data.length() > 256))
-              }
-              Ok(Some(RunnerTx::Resize(cols, rows))) => {
-                tx_q.push(TxItem::RawLine(runner_resize_line(cols, rows)))
-              }
-              Ok(Some(RunnerTx::Screen)) => {
-                tx_q.push(TxItem::RawLine(runner_screen_line()))
-              }
-              Ok(Some(RunnerTx::Kill)) => {
-                // Drop queued un-written input behind Kill and release its reserved bytes.
-                for i in tx_head..<tx_q.length() {
-                  match tx_q[i] {
-                    TxItem::Write(data, off, _) => release_in_bytes(pending_in, data.length() - off)
-                    _ => ()
-                  }
-                }
-                tx_q.clear()
-                tx_head = 0
-                next_pace_us = 0L
-                out_q.push(OutRec::{ wire: runner_kill_lines(), off: 0, credit_raw: 0 })
-              }
-              Ok(None) => {
-                if abort_flag.load() != 0 || !host_runtime::cancelled(stop) { write_err = true } else { detached = true }
-                break
-              }
-              Err(_) => break
-            }
+          let (tx_closed, kill_cleared) = drain_tx_box_into_q(tx_box, tx_q, tx_head, pending_in, out_q)
+          if kill_cleared {
+            tx_head = 0
+            next_pace_us = 0L
+          }
+          if tx_closed {
+            if abort_flag.load() != 0 || !host_runtime::cancelled(stop) { write_err = true } else { detached = true }
           }
         }
         host_runtime::Ready::Source(1, _mask) => {

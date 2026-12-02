@@ -213,6 +213,16 @@ fn refresh_other_screens(t : ManagedTerminal, skip_view : Int) -> Unit {
   }
 }
 
+fn close_terminal_record_in_connects(
+  connects_box : host_runtime::Mailbox[ConnectsCmd],
+  term_id : String,
+) -> Unit {
+  let rch : Channel[Unit] = Channel::new(1)
+  if connects_box.send(ConnectsCmd::CloseTerminalRecord(own_str(term_id), rch)) {
+    let _ = rch.recv_timeout(1000L)
+  }
+}
+
 fn drop_terminal_entry(
   data_dir : String,
   connects_box : host_runtime::Mailbox[ConnectsCmd],
@@ -221,10 +231,7 @@ fn drop_terminal_entry(
 ) -> Unit {
   let _ = terms.remove(term_id)
   remove_terminal_meta(data_dir, term_id)
-  let rch : Channel[Unit] = Channel::new(1)
-  if connects_box.send(ConnectsCmd::CloseTerminalRecord(own_str(term_id), rch)) {
-    let _ = rch.recv_timeout(1000L)
-  }
+  close_terminal_record_in_connects(connects_box, term_id)
 }
 
 fn count_live_terminals(terms : Map[String, ManagedTerminal]) -> Int {
@@ -654,6 +661,9 @@ fn run_terminals_hub_pump(
                 if t.views.length() == 0 {
                   let _ = terms.remove(term_id)
                 }
+                // Deregister from this Hub's Connects active list while preserving
+                // `<data>/run/terminals/<id>.json` on disk for takeover by another Hub.
+                close_terminal_record_in_connects(connects_box, term_id)
               }
               None => ()
             }

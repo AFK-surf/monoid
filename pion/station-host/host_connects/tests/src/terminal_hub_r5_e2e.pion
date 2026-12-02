@@ -7,6 +7,8 @@ import "terminals_proto"
 extern "C" fn setenv(name : Ptr, value : Ptr, overwrite : Int) -> Int
 extern "C" fn unsetenv(name : Ptr) -> Int
 extern "C" fn kill(pid : Int, sig : Int) -> Int
+extern "C" fn atoi(s : Ptr) -> Int
+extern "C" fn hc_pid_gone(pid : Int) -> Int
 extern "C" fn hc_runner_connect(path : Ptr, runner_pid : Int) -> Int
 extern "C" fn hc_runner_write(fd : Int, data : Ptr, len : Int) -> Int
 extern "C" fn hc_fs_close_root(fd : Int) -> Int
@@ -329,11 +331,16 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       let _ = hc_runner_write(probe_fd, attach_line.as_cstr(), attach_line.length())
       sleep_ms(w, 50)
       let _ = hc_fs_close_root(probe_fd)
-      // Detach fd_a (last view leaves Hub 1) and assert metadata file is STILL preserved on disk!
+      // Detach fd_a (last view leaves Hub 1) and assert metadata file is STILL preserved on disk,
+      // while Hub 1's active Connects terminal list no longer exposes the detached terminal (R9 P2-1)!
       tcp_close(w, fd_a)
       sleep_ms(w, 100)
       if !fs_exists(w, data_dir + "/run/terminals/" + live_term_id + ".json") {
         err_msg = Some("R7 P1-2: control socket disconnect deleted metadata of still-live runner!")
+        host_runtime::cancel(http_tok); return
+      }
+      if h.list_terminals("ws-r5").to_json().contains(live_term_id) {
+        err_msg = Some("R9 P2-1: Hub 1 list_terminals still contains detached " + live_term_id)
         host_runtime::cancel(http_tok); return
       }
 
@@ -423,6 +430,71 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
     h_bad.end_all_terminals()
     tcp_close(w, listener)
   })
+  if err_msg.is_some() { return Err(err_msg.unwrap_or("unknown")) }
+
+  // ── (4c) R9 P1-1: spawn_term_runner kills runner_pid when initial socket connect fails ──
+  let bad_conn_dir = base + "/hub_r9_bad_conn"
+  let _ = fs_mkdir_p(w, bad_conn_dir)
+  let mock_runner = bad_conn_dir + "/mock-runner.sh"
+  let pid_file = bad_conn_dir + "/child.pid"
+  let mock_script = "#!/bin/sh\nsleep 30 </dev/null >/dev/null 2>&1 &\np=$!\necho \"$p\" > \"" + pid_file + "\"\nprintf '{\"ready\":true,\"socket\":\"%s/nonexistent.sock\",\"runner\":%d}\\n' \"" + bad_conn_dir + "\" \"$p\"\n"
+  let _ = fs_write(w, mock_runner, mock_script)
+  let _ = chmod(mock_runner.as_cstr(), 493)
+  let prev_runner = env_get(w, "STILLFAIL_RUNNER").unwrap_or("")
+  let _ = setenv("STILLFAIL_RUNNER".as_cstr(), mock_runner.as_cstr(), 1)
+  let _ = host_connects::with_connects(w, bad_conn_dir, "", fn(h_bc : host_connects::ConnectsHandle) -> Unit {
+    let listener = tcp_listen(w, "127.0.0.1", 0)
+    if listener < 0 { err_msg = Some("r9 bad_conn tcp_listen failed"); return }
+    let port = tcp_local_port(w, listener)
+    let inbox_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+    let inbox = match inbox_res {
+      Ok(b) => b
+      Err(e) => { tcp_close(w, listener); err_msg = Some(e); return }
+    }
+    let http_tok = host_runtime::CancelToken::new()
+    let ready : Channel[Bool] = Channel::new(1)
+    let routes = host_http::Routes::new()
+    let viewer_bc = fn(req : host_http::Request) -> host_connects::TerminalViewer { r5_http_viewer(req) }
+    host_connects::ConnectsRoutes::new(h_bc.clone(), viewer_bc)
+    .with_offered(fn() -> Bool { true })
+    .register(routes)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let _ = host_http::serve_routes(w, None, http_tok, listener, host_http::Door::Admin, inbox, fn() -> String { "{}" }, ready, move routes)
+        inbox.stop()
+      })
+      if ready.recv() == Some(true) {
+        let req_bc = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_rw + "\n"
+        match http_req_all(w, port, req_bc) {
+          Ok(resp) => if !resp.contains("503") {
+            err_msg = Some("R9 P1-1: expected 503 on failed runner connect, got: " + resp)
+          }
+          Err(e) => { err_msg = Some("R9 P1-1: http_req_all failed: " + e) }
+        }
+      }
+      host_runtime::cancel(http_tok)
+    })
+    inbox.release(w)
+    h_bc.end_all_terminals()
+    tcp_close(w, listener)
+  })
+  if prev_runner != "" {
+    let _ = setenv("STILLFAIL_RUNNER".as_cstr(), prev_runner.as_cstr(), 1)
+  } else {
+    let _ = unsetenv("STILLFAIL_RUNNER".as_cstr())
+  }
+  let orphan_pid = atoi(fs_read(w, pid_file).unwrap_or("").trim().as_cstr())
+  if orphan_pid <= 1 {
+    return Err("R9 P1-1: mock runner did not record child pid")
+  }
+  let mut killed_ok = false
+  for _ in 0..<25 {
+    if hc_pid_gone(orphan_pid) != 0 { killed_ok = true; break }
+    sleep_ms(w, 10)
+  }
+  if !killed_ok {
+    return Err("R9 P1-1: spawn_term_runner leaked orphan runner_pid=" + orphan_pid.to_string())
+  }
   if err_msg.is_some() { return Err(err_msg.unwrap_or("unknown")) }
 
   // ── (5) P1-3: Restart Hub 2 on same data_dir -> adopts `live_term_id`, rejects `ended_term_id` (404) ──

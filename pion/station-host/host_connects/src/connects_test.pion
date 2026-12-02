@@ -596,3 +596,41 @@ test "http_request_fd aborts immediately when cancel_fd is signalled" {
   let _ = close(wfd)
   ptr_free(fds)
 }
+
+test "R9 P1-2: drain_tx_box_into_q bounds tx_q to 64 items under Resize flood and preserves FIFO" {
+  let box_res : Result[host_runtime::Mailbox[RunnerTx], String] = host_runtime::Mailbox::new(256)
+  let tx_box = match box_res {
+    Ok(b) => b
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let mut sent = 0
+  for i in 1..=200 {
+    if tx_box.try_send(RunnerTx::Resize(80 + i, 24)) { sent += 1 }
+  }
+  debug_assert(sent == 200, "enqueued 200 resize commands")
+  let tx_q : Array[TxItem] = []
+  let out_q : Array[OutRec] = []
+  let pending_in = Mutex::new(0)
+  let (closed1, killed1) = drain_tx_box_into_q(tx_box, tx_q, 0, pending_in, out_q)
+  debug_assert(!closed1 && !killed1, "not closed or killed")
+  debug_assert(tx_q.length() == term_max_tx_q_items, "tx_q capped strictly at 64 items")
+  // Calling drain again while tx_q is full (pending == 64) must pull 0 items.
+  let _ = drain_tx_box_into_q(tx_box, tx_q, 0, pending_in, out_q)
+  debug_assert(tx_q.length() == term_max_tx_q_items, "tx_q stays capped at 64 while full")
+  // Filling the bounded mailbox while tx_q is full must trigger try_send backpressure.
+  let mut extra = 0
+  for _ in 0..<400 {
+    if tx_box.try_send(RunnerTx::Resize(120, 40)) { extra += 1 } else { break }
+  }
+  debug_assert(extra < 400, "bounded mailbox backpressure triggers when tx_q stops draining")
+  // Advance tx_head by 10 -> next drain pulls exactly 10 items in FIFO order (cols 145..154).
+  let _ = drain_tx_box_into_q(tx_box, tx_q, 10, pending_in, out_q)
+  debug_assert(tx_q.length() - 10 == term_max_tx_q_items, "pending stays strictly <= 64")
+  let ok_fifo = match tx_q[64] {
+    TxItem::RawLine(line) => line.contains("\"cols\":145")
+    _ => false
+  }
+  debug_assert(ok_fifo, "FIFO order preserved across bounded drains")
+  tx_box.stop()
+  let _ = close(tx_box.fd)
+}

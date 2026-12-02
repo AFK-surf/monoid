@@ -215,9 +215,10 @@ pub fn ConnectsHandle::serve_terminal_view(
                 commit_ch,
               ))
               if !ok_send {
-                // Hub never received `CommitNew`; caller still owns `sock_fd`.
+                // Hub never received `CommitNew`; caller still owns `sock_fd` and `runner_pid`.
                 let _ = runner_send_kill(sock_fd)
                 let _ = hc_fs_close_root(sock_fd)
+                if runner_pid > 1 { let _ = hc_kill_runner_pg(runner_pid) }
                 open_err = Some((503, "terminals hub stopped"))
               } else {
                 // Once `CommitNew` is enqueued, Hub is the sole owner of `sock_fd`
