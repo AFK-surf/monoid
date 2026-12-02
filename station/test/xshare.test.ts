@@ -60,9 +60,13 @@ class Shares {
   chatShares() {
     return new Map(this.rows);
   }
-  setChatShare(k: string, to: any[], write: boolean, by: string) {
+  setChatShare(k: string, to: any[], write: boolean, by: string, thread: number | null = null) {
     if (to.length === 0) this.rows.delete(k);
-    else this.rows.set(k, { to, write, by, at: 1 });
+    else this.rows.set(k, { to, write, by, at: 1, thread });
+  }
+  // Each chat here goes by its own key alone: the one chat its share gives.
+  shareCandidates(k: string) {
+    return [{ id: k.length, home: k }];
   }
   // Shares lapse in the real store (xshare-hub.test.ts): here none does.
   chatShareLapsed() {

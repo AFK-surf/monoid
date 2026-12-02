@@ -2370,15 +2370,11 @@ export class Store {
   }
 
   /// The one chat a share by key `session` gives: the one kept with it when it was shared (chat_shares.thread), so it
-  /// never moves to another chat as agents come and go; for one shared before that was kept (or none), the chat that
-  /// goes by the key where only one does (shareCandidates), kept with the share from then on; null otherwise.
+  /// never moves to another chat as agents come and go. A share kept from before that was kept gives none: which
+  /// chat it was given for cannot be told, so it is shared again from its page (shares lapse within hours unused).
   shareThread(session: string): ThreadRow | null {
     const r = this.#one("SELECT thread FROM chat_shares WHERE session = ?", session);
-    if (typeof r?.thread === "number") return this.getThread(r.thread);
-    const chats = this.shareCandidates(session);
-    if (chats.length !== 1) return null;
-    if (r !== undefined) this.#run("UPDATE chat_shares SET thread = ? WHERE session = ? AND thread IS NULL", chats[0]!.id, session);
-    return chats[0]!;
+    return typeof r?.thread === "number" ? this.getThread(r.thread) : null;
   }
 
   /// Shares a chat with other workspaces (`to`), or (none) no longer, each from now; its chat's views change.

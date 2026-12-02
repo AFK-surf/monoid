@@ -1201,7 +1201,7 @@ export const OPENED_OF = `${OPENED} WHERE o.parent_station = '' AND o.parent IN 
 /// What each chat shared with other workspaces is shared with now (its shares not lapsed, store/rows.ts), by the
 /// session key its link names (none on a database from before the table): of those `sessions` name alone (a sidebar's
 /// items a change touched, a chat), or of all.
-export function chatShares(s: Store, sessions: string[] | null = null): Map<string, { to: { workspace: string; name: string }[]; write: boolean; by: string; at: number }> {
+export function chatShares(s: Store, sessions: string[] | null = null): Map<string, { to: { workspace: string; name: string }[]; write: boolean; by: string; at: number; thread: number | null }> {
   let rows: Json[];
   try {
     rows = sessions === null ? all(s, "SELECT * FROM chat_shares") : all(s, SHARES_OF, JSON.stringify(sessions));

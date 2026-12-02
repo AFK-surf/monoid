@@ -625,7 +625,8 @@ export const LAPSED = "that chat's share with your workspace lapsed, unused for 
 
 /// A chat shared with other workspaces (chat_shares): each workspace with when its agents last read
 /// it or wrote to it, or it was shared with them (`used`).
-export type ChatShare = { to: { workspace: string; name: string; used: number }[]; write: boolean; by: string; at: number };
+/// `thread`: the one chat it gives (chat_shares.thread; null: shared before it was kept, which gives none).
+export type ChatShare = { to: { workspace: string; name: string; used: number }[]; write: boolean; by: string; at: number; thread: number | null };
 
 /// A chat_shares row as stored: every workspace it names, those whose share lapsed too (one kept from before `used`
 /// was used when it was shared).
@@ -637,7 +638,7 @@ export function toChatShare(r: Json): ChatShare {
   const list = Array.isArray(to)
     ? to.filter((t: Json) => typeof t?.workspace === "string").map((t: Json) => ({ workspace: t.workspace as string, name: String(t.name ?? t.workspace), used: typeof t.used === "number" ? t.used : r.at }))
     : [];
-  return { to: list, write: r.write === 1, by: r.by, at: r.at };
+  return { to: list, write: r.write === 1, by: r.by, at: r.at, thread: typeof r.thread === "number" ? r.thread : null };
 }
 
 /// Whether a workspace's share is still on at `now`: used within XSHARE_IDLE_MS.

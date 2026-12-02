@@ -113,14 +113,14 @@ test("chat_list and chat_read show a session its own workspace's chats; another'
   assert.match(await rig.refused(one, "session_send", { to: linkTwo, text: "hi" }), /not shared with your workspace/);
   assert.match(await rig.refused(two, "chat_read", { chat: "C1/" + one.split(":")[2] }), /no conversation/);
   // Shared with W1 to read: listed there as shared, read by its link, not written to.
-  rig.store.setChatShare(two, [{ workspace: W1, name: "One" }], false, "b@x");
+  rig.store.setChatShare(two, [{ workspace: W1, name: "One" }], false, "b@x", rig.store.shareCandidates(two)[0]?.id ?? null);
   const shared = await rig.call(one, "chat_list", {});
   assert.ok(shared.includes(`${linkTwo} (shared from workspace "Two", read only)`), shared);
   assert.ok(!(await rig.call(two, "chat_list", {})).includes("Shared with this workspace"));
   assert.ok((await rig.call(one, "chat_read", { chat: linkTwo })).startsWith("Conversation"));
   assert.match(await rig.refused(one, "session_send", { to: linkTwo, text: "hi" }), /read only/);
   // To write: sent.
-  rig.store.setChatShare(two, [{ workspace: W1, name: "One" }], true, "b@x");
+  rig.store.setChatShare(two, [{ workspace: W1, name: "One" }], true, "b@x", rig.store.shareCandidates(two)[0]?.id ?? null);
   assert.match(await rig.call(one, "session_send", { to: linkTwo, text: "hi from one" }), /^Sent to/);
   // (a letter: in that chat's own log of them, store/schema.ts LETTERS)
   assert.ok(rig.letters(rig.store.homeChat(two)!.id).at(-1)!.text.endsWith("hi from one"));
@@ -147,7 +147,7 @@ test("a share gives one chat: another workspace reads, writes and fetches the fi
   await rig.call(two, "chat_post", { to: address(three), text: "for W1 too", files: ["public.txt"] });
   const privateFile = rig.said(rig.store.homeChat(two)!.id).at(-1)!.attachments[0]!;
   const publicFile = rig.said(sharedChat.id).at(-1)!.attachments[0]!;
-  rig.store.setChatShare(three, [{ workspace: W1, name: "One" }], false, "b@x");
+  rig.store.setChatShare(three, [{ workspace: W1, name: "One" }], false, "b@x", rig.store.shareCandidates(three)[0]?.id ?? null);
   // By `two`'s link (its own chat, not shared), W1 is refused, though `two` takes part in the shared chat.
   assert.match(await rig.refused(one, "chat_read", { chat: rig.hub.link(two)! }), /not shared with your workspace/);
   // The shared chat reads, and tells nothing of the other chats its agents take part in.
@@ -167,7 +167,7 @@ test("a conversation whose first agent has a chat of its own is not shared by it
   const { rig, one, two } = t;
   // `two` (W2) has its own chat and is the first agent of a conversation of no session's own.
   const other = rig.store.homeChat(two)!;
-  assert.equal(rig.store.shareThread(two)?.id, other.id);
+  assert.equal(rig.store.shareThread(two), null, "no share: no chat");
   rig.store.setChatShare(two, [{ workspace: W1, name: "One" }], false, "b@x", other.id);
   const thread = rig.store.openThread("slack", "C9", "1700.000100", null, "b@x");
   assert.ok(rig.store.joinThread(thread.id, two, "cl"));
@@ -183,7 +183,7 @@ test("a share keeps the chat it was given: a later chat of its agent, or where i
   const { rig, one, two } = t;
   // W1's Slack thread, by its agent `one`, shared with W2 to write in.
   const first = rig.store.homeChat(one) ?? rig.store.sessionThreads(one)[0]!.thread;
-  assert.equal(rig.store.shareThread(one)?.id, first.id);
+  assert.deepEqual(rig.store.shareCandidates(one).map((c) => c.id), [first.id]);
   rig.store.setChatShare(one, [{ workspace: W2, name: "Two" }], true, "a@x", first.id);
   // Later `one` takes part in another conversation (its latest) and gets a page of its own: neither is the share's.
   const later = rig.store.openThread("slack", "C1", "1900.000100", null, "a@x");
@@ -197,7 +197,7 @@ test("a share keeps the chat it was given: a later chat of its agent, or where i
   assert.ok(sent.startsWith("Sent to") && sent.includes(`${first.channel}/${first.threadTs}`) && !sent.includes("1900.000100"), sent);
   assert.ok(rig.letters(first.id).at(-1)!.text.endsWith("for the shared chat"));
   assert.equal(rig.letters(later.id).length, 0);
-  // A share kept with no chat (from a core before it said one) gives none where more than one chat goes by the key.
+  // A share kept with no chat (from before the chat was kept with it) gives none.
   rig.store.setChatShare(one, [], false, "");
   rig.store.setChatShare(one, [{ workspace: W2, name: "Two" }], true, "a@x");
   assert.equal(rig.store.shareThread(one), null);

@@ -637,8 +637,9 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
         done(Err(protocol::CoreError::{ code: "http_404", message: i18n::tr(lang, "core-misc.xshare.oldStation") }))
         return
       }
-      XshareAnswer::Refused(409, _) => {
-        done(Err(protocol::CoreError::{ code: "http_409", message: i18n::tr(lang, "core-misc.xshare.notItself") }))
+      XshareAnswer::Refused(409, e) => {
+        let key = if e.message.contains("another chat of this agent") { "core-misc.xshare.otherShared" } else { "core-misc.xshare.notItself" }
+        done(Err(protocol::CoreError::{ code: "http_409", message: i18n::tr(lang, key) }))
         return
       }
       XshareAnswer::Refused(_, e) | XshareAnswer::Unreached(e) | XshareAnswer::Fenced(e) => {

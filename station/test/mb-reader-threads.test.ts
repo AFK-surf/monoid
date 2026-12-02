@@ -50,7 +50,8 @@ test("the reader reads a session's page and the threads as the worker does", { s
   for (let i = 0; i < 5; i++) say(chat, i % 2 === 0 ? "person" : "agent", i % 2 === 0 ? (i === 4 ? "q@x" : "p@x") : "a1", `m${i}`);
   db.prepare("INSERT INTO reads (viewer, thread, n, at) VALUES ('p@x', ?, 2, 1)").run(chat);
   db.prepare("INSERT INTO letters (thread, n, ts, author_kind, author, text, attachments, at, letter) VALUES (?, 1, 'l1', 'agent', 'a1', 'in', NULL, 5, ?)").run(chat, JSON.stringify({ way: "in", title: "From far" }));
-  db.prepare("INSERT INTO chat_shares(session,shared,write,by,at) VALUES ('a1',?,1,'p@x',?)").run(JSON.stringify([{ workspace: "w2", name: 7, used: now }, { workspace: "w3", used: now }, { workspace: "w4", used: 1 }]), now);
+  // (the chat it gives kept with it: its page shows it, no other chat of `a1` would)
+  db.prepare("INSERT INTO chat_shares(session,shared,write,by,at,thread) VALUES ('a1',?,1,'p@x',?,?)").run(JSON.stringify([{ workspace: "w2", name: 7, used: now }, { workspace: "w3", used: now }, { workspace: "w4", used: 1 }]), now, chat);
   const sub = store.openThread("ember", "CHAT", "sub", "Sub", "p@x").id;
   db.prepare("UPDATE threads SET home = 'sub', hidden_at = 50 WHERE id = ?").run(sub);
   store.joinThread(sub, "sub", "ember");

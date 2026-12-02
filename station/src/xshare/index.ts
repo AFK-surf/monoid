@@ -59,7 +59,7 @@ export type Target = { workspace: string; name: string; stations: Station[] };
 /// `as`: the workspace of this station's it is shared with (absent: the home one, as kept before).
 export type Borrowed = { workspace: string; workspaceName: string; station: string; chat: string; title: string; link: string; write: boolean; version: number; as?: string };
 /// A chat's share as the pages are told it.
-type Shown = Omit<ChatShare, "to"> & { to: { workspace: string; name: string }[] };
+type Shown = Omit<ChatShare, "to" | "thread"> & { to: { workspace: string; name: string }[] };
 type Hosted = { version: number; hash: string; told: Record<string, number>; from?: string; staleFrom?: Record<string, string[]> };
 /// `as`: the workspace of this station's whose member said so (absent: the home one, as kept before).
 type Host = { workspace: string; name: string; stationName: string; as?: string };
@@ -944,7 +944,8 @@ export class ChatShares {
     const state = this.readState();
     const chats: Json[] = [];
     for (const [chat, share] of this.deps.store.chatShares()) {
-      if (!share.to.some((t) => workspaces.includes(t.workspace)) || this.chatWs(chat) !== here) continue;
+      // (a share kept with no chat, from before it was kept, gives none: not listed)
+      if (share.thread === null || !share.to.some((t) => workspaces.includes(t.workspace)) || this.chatWs(chat) !== here) continue;
       const link = this.deps.link(chat);
       if (link === null) continue;
       const hosted = state.hosted[chat];
@@ -1065,7 +1066,11 @@ export class ChatShares {
   // ── the pages ──
 
   /// Shares chat `chat` (by the session key its link names) with workspaces `to` (none: no longer), as `by`.
+  /// `thread`: the one chat it gives (Store.shareThread); none named, the one chat that goes by `chat`, else refused.
   async share(chat: string, to: Target[], write: boolean, by: string, thread: number | null = null): Promise<Shown | null> {
+    const chats = to.length === 0 || thread !== null ? [] : this.deps.store.shareCandidates(chat);
+    if (to.length > 0 && thread === null && chats.length !== 1) throw new Error("say which chat is shared: more than one, or none, goes by its key");
+    if (thread === null && chats.length === 1) thread = chats[0]!.id;
     if (this.home() === null) throw new Error("this station is in no workspace");
     if (to.length > MAX_TO) throw new Error(`at most ${MAX_TO} workspaces`);
     const state = this.readState();
@@ -1080,7 +1085,7 @@ export class ChatShares {
     this.lapseLater();
     void this.reconcile();
     const now = this.deps.store.chatShare(chat);
-    return now === null ? null : { ...now, to: now.to.map(({ workspace, name }) => ({ workspace, name })) };
+    return now === null ? null : { to: now.to.map(({ workspace, name }) => ({ workspace, name })), write: now.write, by: now.by, at: now.at };
   }
 
   /// A member of workspace `as` of this station's (absent: the home one) says it takes chats from `station`, of

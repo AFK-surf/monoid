@@ -10,7 +10,7 @@ import { type Args, jsString, slackWithFiles } from "./args.ts";
 import { attach } from "./conversations.ts";
 import type { Hub } from "./hub.ts";
 import { Refused } from "../jobs/remote.ts";
-import { assertDeliveryTargetAllowed, deliveryOf, fromBefore, linkedStation, named, isSharedWith, resolveDeliveryTarget, resolveHandoverDelivery, scopeOf, sessionThreadOf, shareThreadOf, validateWirePeerRequest } from "./others.ts";
+import { assertDeliveryTargetAllowed, deliveryOf, fromBefore, linkedStation, named, isSharedWith, resolveDeliveryTarget, resolveHandoverDelivery, scopeOf, sessionThreadOf, sessionWorkspace, shareThreadOf, validateWirePeerRequest } from "./others.ts";
 import { claim, sendable, sendAlong } from "./peer-files.ts";
 import { dir as thumbsDir, keep } from "../drive/thumbs.ts";
 
@@ -117,7 +117,7 @@ export async function sessionSend(hub: Hub, key: string, args: Args): Promise<st
     const call = deliveryOf(hub, key);
     if (!call) throw new Error("other stations cannot be reached from this one yet");
     const files = await sendable(hub, key, paths);
-    const request: PeerMessageRequest = { method: METHOD, session: key, to: remote.session, toWorkspace: remote.toWorkspace, text, from: { title, link } };
+    const request: PeerMessageRequest = { method: METHOD, session: key, to: remote.session, toWorkspace: remote.toWorkspace, text, from: { title: headedAs(hub, key, title, remote.toWorkspace), link } };
     let answer: Json;
     try {
       // The files first, the message naming them after (peer-files.ts).
@@ -162,7 +162,7 @@ export async function sessionSend(hub: Hub, key: string, args: Args): Promise<st
   if (hub.store.manuallyArchived(thread.thread.id)) throw new Error(`not sent to ${to}: that chat was archived by hand: it takes no messages until someone restores it`);
   // Kept in the uploads of the session the chat's files are read from (its first agent's).
   const files = paths.length > 0 ? await attach(hub, key, paths, targets[0] ?? key) : [];
-  const place = await postFrom(hub, thread, key, title, link, text, targets, files);
+  const place = await postFrom(hub, thread, key, headedAs(hub, key, title, sessionWorkspace(hub, targets[0] ?? key)), link, text, targets, files);
   // A chat of another workspace is kept and said as the one chat its share gives (sharedTitle), and its agents by how
   // many: an agent's key may name where it began, a chat not shared with this one.
   const guest = what.type === "session" && scope !== null && !hub.inWorkspace(what.key, scope);
@@ -267,6 +267,15 @@ export async function fromPeer(hub: Hub, peer: string, rawRequest: unknown, ws: 
   }
   const [here, at] = chatOf(hub, thread.thread.home ?? target, target);
   return { thread: place, title: here, link: at };
+}
+
+/// How a message of session `key` is headed in a chat of workspace `toWs`: its title (`title`) in its own workspace; in
+/// another, the title of its chat shared with that workspace (sharedTitle), else its key alone, since its title may
+/// come from a chat that workspace is not given.
+function headedAs(hub: Hub, key: string, title: string, toWs: string | null): string {
+  const own = scopeOf(hub, key);
+  if (toWs === null || own === null || toWs === own) return title;
+  return isSharedWith(hub, key, toWs) ? sharedTitle(hub, key) : key;
 }
 
 /// A chat as another workspace a share gives it to sees it named: the title of that one chat (shareThreadOf), never
