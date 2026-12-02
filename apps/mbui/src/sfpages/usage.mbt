@@ -399,6 +399,9 @@ fn wl_one_dec(v : Double) -> String {
   if v <= 0.0 {
     return "0"
   }
+  if v >= 99.95 {
+    return v.round().to_int().to_string()
+  }
   let tenths = (v * 10.0).round().to_int()
   if tenths == 0 {
     return "<0.1"
@@ -410,6 +413,174 @@ fn wl_one_dec(v : Double) -> String {
   } else {
     whole.to_string() + "." + rem.to_string()
   }
+}
+
+///|
+fn wl_tenths_text(tenths : Int) -> String {
+  if tenths <= 0 {
+    return "0"
+  }
+  if tenths >= 1000 {
+    return ((tenths + 5) / 10).to_string()
+  }
+  let whole = tenths / 10
+  let rem = tenths % 10
+  if rem == 0 {
+    whole.to_string()
+  } else {
+    whole.to_string() + "." + rem.to_string()
+  }
+}
+
+///|
+fn wl_parse_b64(s : String) -> Int64? {
+  if s == "" {
+    return None
+  }
+  let mut acc : Int64 = 0L
+  for ch in s {
+    let code = ch.to_int()
+    let d = if code >= 48 && code <= 57 {
+      code - 48
+    } else if code >= 97 && code <= 122 {
+      code - 87
+    } else if code >= 65 && code <= 90 {
+      code - 29
+    } else if code == 45 {
+      62
+    } else if code == 95 {
+      63
+    } else {
+      return None
+    }
+    acc = acc * 64L + d.to_int64()
+  }
+  Some(acc)
+}
+
+///|
+fn wl_nth_csv(s : String, target : Int) -> String {
+  if target < 0 || s == "" {
+    return ""
+  }
+  let mut cur = 0
+  let mut i = 0
+  for part in s.split(",") {
+    if cur == target {
+      return part.to_owned()
+    }
+    cur += 1
+    i += 1
+  }
+  let _ = i
+  ""
+}
+
+///|
+/// Formats `(peak_text, cpu_text, cpu_warn, mem_text, mem_warn)` for station `st_idx` while scrubbing `bucket`.
+fn wl_station_scrub_display(
+  bucket : Json,
+  st_idx : Int,
+  sv : Json?,
+  selected_single : Bool,
+) -> (String, String, Bool, String, Bool) {
+  if !flag(sv, "reported") {
+    return ("—", "—", false, "—", false)
+  }
+  let cpus_opt = wl_opt_number(sv, "cpus")
+  let mem_tot_opt = wl_opt_number(sv, "memTotalKib")
+  let avg_lbl = @sf.t("core-views.usage.workload.avg")
+  if selected_single {
+    let conc_m = @cmp.maximum(0.0, number(Some(bucket), "agent")) +
+      @cmp.maximum(0.0, number(Some(bucket), "job")) +
+      @cmp.maximum(0.0, number(Some(bucket), "task"))
+    let p_txt = avg_lbl + " " + wl_tenths_text(((conc_m + 50.0) / 100.0).to_int())
+    let (c_txt, c_warn) = match wl_opt_number(Some(bucket), "cpu") {
+      None => ("—", false)
+      Some(cm) => {
+        let val_s = wl_one_dec(cm / 1000.0)
+        match cpus_opt {
+          Some(c) if c > 0.0 =>
+            (
+              val_s + " / " + @sf.t("core-views.usage.workload.cores", args=[("n", c.round().to_int().to_string())]),
+              cm >= c * 1000.0 * 0.9,
+            )
+          _ => (@sf.t("core-views.usage.workload.cores", args=[("n", val_s)]), false)
+        }
+      }
+    }
+    let (m_txt, m_warn) = match wl_opt_number(Some(bucket), "mem") {
+      None => ("—", false)
+      Some(mk) => {
+        let val_s = wl_fmt_mem(mk)
+        match mem_tot_opt {
+          Some(tot) if tot > 0.0 => (val_s + " / " + wl_fmt_mem(tot), mk >= tot * 0.9)
+          _ => (val_s, false)
+        }
+      }
+    }
+    return (p_txt, c_txt, c_warn, m_txt, m_warn)
+  }
+  let st_str = text(Some(bucket), "st")
+  if st_str == "" {
+    return (
+      text(sv, "peakText"),
+      text(sv, "cpuText"),
+      flag(sv, "cpuWarn"),
+      text(sv, "memText"),
+      flag(sv, "memWarn"),
+    )
+  }
+  let tok = wl_nth_csv(st_str, st_idx)
+  guard wl_parse_b64(tok) is Some(packed) else {
+    return ("—", "—", false, "—", false)
+  }
+  let m_code = (packed % 6144L).to_int()
+  let rem = packed / 6144L
+  let p_code = (rem % 1600L).to_int()
+  let c_code = (rem / 1600L).to_int()
+  let c_str = if c_code < 1000 { wl_tenths_text(c_code) } else { (c_code - 900).to_string() }
+  let p_txt = avg_lbl + " " + c_str
+  let (c_txt, c_warn) = if p_code <= 0 {
+    ("—", false)
+  } else {
+    let (val_s, cores) = if p_code <= 1000 {
+      let cpu10 = p_code - 1
+      (wl_tenths_text(cpu10), cpu10.to_double() / 10.0)
+    } else {
+      let ci = p_code - 901
+      (ci.to_string(), ci.to_double())
+    }
+    match cpus_opt {
+      Some(c) if c > 0.0 =>
+        (
+          val_s + " / " + @sf.t("core-views.usage.workload.cores", args=[("n", c.round().to_int().to_string())]),
+          cores >= c * 0.9,
+        )
+      _ => (@sf.t("core-views.usage.workload.cores", args=[("n", val_s)]), false)
+    }
+  }
+  let (m_txt, m_warn) = if m_code <= 0 {
+    ("—", false)
+  } else {
+    let (val_s, kib) = if m_code == 1 {
+      ("0 GB", 0.0)
+    } else if m_code <= 1025 {
+      let mib = m_code - 1
+      (mib.to_string() + " MB", mib.to_double() * 1024.0)
+    } else if m_code <= 2015 {
+      let gib10 = m_code - 1016
+      (wl_tenths_text(gib10) + " GB", gib10.to_double() * 104857.6)
+    } else {
+      let gb_int = m_code - 1916
+      (gb_int.to_string() + " GB", gb_int.to_double() * 1048576.0)
+    }
+    match mem_tot_opt {
+      Some(tot) if tot > 0.0 => (val_s + " / " + wl_fmt_mem(tot), kib >= tot * 0.9)
+      _ => (val_s, false)
+    }
+  }
+  (p_txt, c_txt, c_warn, m_txt, m_warn)
 }
 
 ///|
@@ -699,7 +870,7 @@ fn wl_tick_slots(
     return []
   }
   let max_marks = if plot_w > 0.0 {
-    @cmp.maximum(2, (plot_w / (36.0 * @cmp.maximum(1.0, words_scale))).to_int())
+    @cmp.maximum(2, (plot_w / (40.0 * @cmp.maximum(1.0, words_scale))).to_int())
   } else {
     raw_marks.length()
   }
@@ -709,7 +880,7 @@ fn wl_tick_slots(
     let m_len = raw_marks.length()
     let stride = @cmp.maximum(2, (m_len - 1 + max_marks - 2) / (max_marks - 1))
     let thinned : Array[(Int, String)] = []
-    let mut j = 0
+    let mut j = if raw_marks[0].1.contains(":") { 0 } else { (m_len - 1) % stride }
     while j < m_len - 1 {
       if (m_len - 1) - j >= (stride + 1) / 2 {
         thinned.push(raw_marks[j])
@@ -722,6 +893,7 @@ fn wl_tick_slots(
   if marks.length() == 1 {
     return [("t0", 1.0, marks[0].1, 0)]
   }
+  let is_clock = marks[0].1.contains(":")
   // Check if ticks divide the grid into equal spans from 0 (e.g. 7-day 7×12 or single-day 4×24).
   let step0 = marks[1].0 - marks[0].0
   let mut uniform_from_zero = marks[0].0 == 0 && step0 > 0
@@ -737,11 +909,57 @@ fn wl_tick_slots(
     }
   }
   if uniform_from_zero {
-    // Single-day clock ticks ("00:00") sit at bucket start; date ticks ("10/1") center in their day's span.
-    let align_mode = if marks[0].1.contains(":") { 0 } else { 1 }
+    let align_mode = if is_clock { 0 } else { 1 }
     return marks.mapi(fn(j, m) { ("u" + j.to_string(), step0.to_double(), m.1, align_mode) })
   }
-  // General multi-week or thinned layout: midpoint-to-midpoint proportional slots, edge-clamped near ends.
+  if !is_clock {
+    // Rolling multi-day spans: each date label owns its day's bucket span `[start, next_start)`, with edge slots
+    // guaranteed enough room so partial leading/trailing days (e.g. "今天" / "Today" right after midnight) never clip.
+    let m_cnt = marks.length()
+    let ws : Array[Double] = []
+    let aligns : Array[Int] = []
+    for j, m in marks {
+      let s0 = if j == 0 { 0.0 } else { m.0.to_double() }
+      let s1 = if j + 1 < m_cnt { marks[j + 1].0.to_double() } else { n.to_double() }
+      let span = @cmp.maximum(1.0, s1 - s0)
+      ws.push(span)
+      let al = if j == 0 && span < 6.0 {
+        0
+      } else if j == m_cnt - 1 && span < 8.0 {
+        2
+      } else {
+        1
+      }
+      aligns.push(al)
+    }
+    let min_w = if plot_w > 0.0 {
+      @cmp.minimum(
+        n.to_double() / m_cnt.to_double(),
+        38.0 * @cmp.maximum(1.0, words_scale) / plot_w * n.to_double(),
+      )
+    } else {
+      4.0
+    }
+    let last = m_cnt - 1
+    if ws[last] < min_w {
+      let give = @cmp.maximum(0.0, @cmp.minimum(min_w - ws[last], ws[last - 1] - min_w))
+      ws[last - 1] -= give
+      ws[last] += give
+      aligns[last] = 2
+    }
+    if ws[0] < min_w {
+      let give = @cmp.maximum(0.0, @cmp.minimum(min_w - ws[0], ws[1] - min_w))
+      ws[1] -= give
+      ws[0] += give
+      aligns[0] = 0
+    }
+    let out : Array[(String, Double, String, Int)] = []
+    for j, m in marks {
+      out.push(("m" + m.0.to_string(), ws[j], m.1, aligns[j]))
+    }
+    return out
+  }
+  // Clock or point-tick fallback: midpoint-to-midpoint proportional slots, edge-clamped near ends.
   let out : Array[(String, Double, String, Int)] = []
   let centers = marks.map(fn(m) { m.0.to_double() + 0.5 })
   let mut prev_edge = 0.0
