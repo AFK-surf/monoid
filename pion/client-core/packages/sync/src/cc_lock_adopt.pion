@@ -67,8 +67,9 @@ fn ClientCore::adopt_was(self : ClientCore, ws : String) -> Option[(String, Stri
   if !is_hex64(g) || !is_hex64(h) || self.lock_cloud_only_marked(ws) {
     return None
   }
+  // (a chain that moved is not a root this core swaps yet: `lock_moved`, its logs and bodies unread)
   match lock::fold(entries, None, native_lock_crypto()) {
-    Ok(st) => if st.disabled { None } else { Some((g, h)) }
+    Ok(st) => if st.disabled || st.moved.is_some() { None } else { Some((g, h)) }
     Err(_) => None
   }
 }
@@ -204,7 +205,25 @@ fn ClientCore::adopt_probe_k(self : ClientCore, ws : String, old_genesis : Strin
             None => not_reached()
           }
         }
-        StationSaid::NoAnswer(_) => not_reached()
+        // (its link refused this device as the request went: that refusal, as the station said it, is its word)
+        StationSaid::NoAnswer(why) =>
+        if why.contains("lock_unconfirmed") || why.contains("lock_station") {
+          match p.refusals.get(id) {
+            Some(raw) => {
+              p.refusals.remove(id)
+              match adopt_refusal_head(raw) {
+                Some(x) => {
+                  reached(x)
+                  out.push(AdoptProbe::Head(id, x, None))
+                }
+                None => not_reached()
+              }
+            }
+            None => not_reached()
+          }
+        } else {
+          not_reached()
+        }
       }
       one()
     })
@@ -298,6 +317,13 @@ fn ClientCore::adopt_new_root_k(self : ClientCore, ws : String, expected : Strin
   if !is_hex64(expected) {
     k(Err(invalid_params("expectedGenesis must be a 64-character lowercase hex hash")))
     return
+  }
+  match self.held_lock_state(ws) {
+    Some(st) => if st.moved.is_some() {
+      k(Err(lock_moved_err()))
+      return
+    }
+    None => ()
   }
   let (old_genesis, old_hash) = match self.adopt_was(ws) {
     Some(x) => x
@@ -623,7 +649,13 @@ fn ClientCore::adopt_commit_k(self : ClientCore, y : PairTry, ad : PairAdopt, by
     k(Err(self.adopt_mismatch()))
     return
   }
+  // (the try's own, the account's that asked: given up or another mounted meanwhile, the cloud asked nothing)
+  let ended = fn() -> protocol::CoreError { lock_err("pair_ended", i18n::tr(self.lang, "core-misc.lock.pairGone")) }
   self.adopt_probe_k(ws, ad.old_genesis, ad.expected, fn(pr : Result[Array[AdoptProbe], protocol::CoreError]) -> Unit {
+    if !self.pair_current(y) {
+      k(Err(ended()))
+      return
+    }
     let probed = match pr {
       Ok(x) => x
       Err(e) => {
@@ -632,6 +664,10 @@ fn ClientCore::adopt_commit_k(self : ClientCore, y : PairTry, ad : PairAdopt, by
       }
     }
     self.adopt_cloud_k(ws, ad.expected, fn(cr : Result[(LockHeadSaid, Array[form::Json]), protocol::CoreError]) -> Unit {
+      if !self.pair_current(y) {
+        k(Err(ended()))
+        return
+      }
       let (cloud_head, cloud_entries) = match cr {
         Ok(x) => x
         Err(e) => {
@@ -709,7 +745,7 @@ fn ClientCore::adopt_commit_k(self : ClientCore, y : PairTry, ad : PairAdopt, by
       }
       // Nothing changed meanwhile, in the same turn of the clock as it is written.
       if !self.pair_current(y) {
-        k(Err(lock_err("pair_ended", i18n::tr(self.lang, "core-misc.lock.pairGone"))))
+        k(Err(ended()))
         return
       }
       match self.adopt_was(ws) {

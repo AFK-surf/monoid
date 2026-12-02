@@ -528,3 +528,18 @@ test "personal read: an older key of a device let in again not taken off: the ne
   let _ = w.rt.run_ready()
   pr_must(got.length() == 1 && got[0] != "ok", "the removal's refusal told: " + got.join(","))
 }
+
+test "personal read: a station refusing again with no chains says it keeps none now: what it told before let go of" {
+  let pseed = lw_seed(371)
+  let w = pr_world("pr-refused-none", pseed, true)
+  let other = lw_person_genesis(lw_seed(372), "u-alice")
+  let told = fn(person : base_codec::Json) -> Unit {
+    let _ = w.core.absorb_mesh_admission_lock(LW_WS, parse_mesh_admission(base_codec::json_obj([("code", base_codec::json_str("lock_unconfirmed")), ("lock", base_codec::json_null()), ("person", person)])), station=LW_ST)
+    let _ = w.rt.run_ready()
+  }
+  told(base_codec::json_arr([base_codec::json_obj([("genesis", base_codec::json_str(lw_hash(other))), ("entries", base_codec::json_arr([form_to_codec(other)]))])]))
+  let n = fn() -> Int { match w.core.lock_writes.personal.read.refused.get(LW_ST) { Some(cs) => cs.length(); None => -1 } }
+  pr_must(n() == 1, "its chain kept as its word")
+  told(base_codec::json_arr([]))
+  pr_must(n() == 0, "a list of none said over it: " + n().to_string())
+}

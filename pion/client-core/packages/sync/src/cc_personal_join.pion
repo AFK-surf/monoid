@@ -68,18 +68,20 @@ fn ClientCore::personal_dialled(self : ClientCore) -> Array[lock::PersonDevice] 
 /// Whether whom the try dials for the person is the stations' word alone (`unverifiedIn`); with no try of their lock,
 /// whether the devices that would be dialled are (`approversUnverified`).
 fn ClientCore::personal_unverified_in(self : ClientCore) -> Bool {
-  let sub = self.membership.effective_sub()
   match self.pair.trying {
-    Some(y) => if self.pair_current(y) {
-      match y.personal {
-        Some(p) => {
-          if p.elsewhere == Some(sub) || p.unverified.contains(sub) {
-            return true
-          }
-          return false
-        }
-        None => ()
-      }
+    Some(y) => if self.pair_current(y) { self.personal_unverified_of(Some(y)) } else { self.personal_unverified_of(None) }
+    None => self.personal_unverified_of(None)
+  }
+}
+
+/// Whether whom try `y` dials for the person is the stations' word alone (`unverifiedIn`, of that try, never another
+/// begun since); with no try of their lock, whether the devices that would be dialled are.
+fn ClientCore::personal_unverified_of(self : ClientCore, y : Option[PairTry]) -> Bool {
+  let sub = self.membership.effective_sub()
+  match y {
+    Some(t) => match t.personal {
+      Some(p) => return p.elsewhere == Some(sub) || p.unverified.contains(sub)
+      None => ()
     }
     None => ()
   }
@@ -425,7 +427,14 @@ fn ClientCore::personal_joined_k(self : ClientCore, fence : PersonalFence, entri
 /// The lock a device that let this one in put it on, read where its answer was lost (`recoverJoined`): taken only of a
 /// root that device said, with this device's key on it under this device's id (and with `by`, one of those devices on
 /// it), of what the stations keep (the one pinned, the one seen, one kept elsewhere where `by`), else the cloud's.
-fn ClientCore::personal_recover_joined_k(self : ClientCore, fence : PersonalFence, roots : Array[String], by : Option[Array[String]], k : (Option[Array[form::Json]]) -> Unit) -> Unit {
+fn ClientCore::personal_recover_joined_k(
+  self : ClientCore,
+  fence : PersonalFence,
+  roots : Array[String],
+  by : Option[Array[String]],
+  k : (Option[Array[form::Json]]) -> Unit,
+  still : () -> Bool = fn() -> Bool { true },
+) -> Unit {
   let my = match self.personal_key() {
     Some(x) => x
     None => {
@@ -466,6 +475,11 @@ fn ClientCore::personal_recover_joined_k(self : ClientCore, fence : PersonalFenc
     if ok_main && ok_by { Some(entries) } else { None }
   }
   let take = fn(found : Array[form::Json]) -> Unit {
+    // (what it was looked for under gone meanwhile: nothing pinned)
+    if !still() {
+      k(None)
+      return
+    }
     self.personal_joined_k(fence, found, by, fn(j : Result[Unit, protocol::CoreError]) -> Unit {
       // (not joined, or not kept: nothing found, as `joined` failing fails `recoverJoined`)
       match j {
@@ -564,16 +578,17 @@ fn ClientCore::personal_gone_roots(self : ClientCore, y : PairTry, results : Arr
 
 /// Where this device was put on its person's own lock though no approval came, looked for once (`signedAnyway`'s
 /// `joins`): by the roots the devices that went said (`recoverJoined`); found, kept in `chain`.
-fn ClientCore::personal_signed_look_k(self : ClientCore, roots : Array[String], gone : Array[String], chain : Array[Option[Array[form::Json]]], k : () -> Unit) -> Unit {
-  if roots.length() == 0 || chain[0].is_some() {
+fn ClientCore::personal_signed_look_k(self : ClientCore, y : PairTry, roots : Array[String], gone : Array[String], chain : Array[Option[Array[form::Json]]], k : () -> Unit) -> Unit {
+  if roots.length() == 0 || chain[0].is_some() || !self.pair_current(y) {
     k()
     return
   }
-  let by = if self.personal_unverified_in() { Some(gone) } else { None }
+  // (by whom, as that try dialled: never the word of another try begun since)
+  let by = if self.personal_unverified_of(Some(y)) { Some(gone) } else { None }
   self.personal_recover_joined_k(self.personal_fence(), roots, by, fn(c : Option[Array[form::Json]]) -> Unit {
     if c.is_some() {
       chain[0] = c
     }
     k()
-  })
+  }, still=fn() -> Bool { self.pair_current(y) })
 }

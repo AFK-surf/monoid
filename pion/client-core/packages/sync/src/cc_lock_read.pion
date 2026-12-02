@@ -76,6 +76,8 @@ struct LockReadPart {
   forks : Map[String, Bool]
   // (the stations whose last ask came to nothing: their head held says nothing of now, `unreachable`)
   unreachable : Map[String, Bool]
+  // (what each station's link said refusing this device, its latest: a request it failed is read by it, `data.head`)
+  refusals : Map[String, base_codec::Json]
   mut ends : Int
 }
 
@@ -105,7 +107,7 @@ fn ClientCore::lock_read_part(self : ClientCore, ws : String) -> LockReadPart {
   match self.lock_writes.reads.get(ws) {
     Some(p) => p
     None => {
-      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), unreachable: Map::new(), ends: 0 }
+      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), unreachable: Map::new(), refusals: Map::new(), ends: 0 }
       self.lock_writes.reads.set(ws, p)
       p
     }

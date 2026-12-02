@@ -416,6 +416,17 @@ fn ClientCore::personal_remove_device_k(self : ClientCore, fence : PersonalFence
   })
 }
 
+/// Another device of the person's taken off may hold the vaults' keys: its vaults are read first and keyed anew without
+/// it (`tookOff`, `levelVaultsOf`), which this core does not do yet. Until then only this device's own key is taken off;
+/// any other is refused as `lock.removeDevice` is, nothing signed, looked at as it is asked and again in its turn.
+fn ClientCore::personal_remove_refused(self : ClientCore, key : String) -> Option[protocol::CoreError] {
+  if self.personal_key() == Some(key) {
+    None
+  } else {
+    Some(lock_err("unknown_call", i18n::tr(self.lang, "core-misc.call.unknown", [("name", "adb.personalRemove")])))
+  }
+}
+
 /// In the turn: the key and its siblings (other keys under the same id, none of this device's) signed off after the
 /// chain pinned, committed as one to the cloud's CAS, pinned, brought (`#removeDeviceBatchInTurn`, `#signBatchHere`);
 /// the chain moved meanwhile, signed again after it, `AGAIN_MOST` times at most.
@@ -430,6 +441,13 @@ fn ClientCore::personal_remove_batch_k(
   k : (Result[Unit, protocol::CoreError]) -> Unit,
 ) -> Unit {
   let sub = fence.sub
+  match self.personal_remove_refused(key) {
+    Some(e) => {
+      k(Err(e))
+      return
+    }
+    None => ()
+  }
   let pinned = self.personal_pinned()
   if pinned.length() == 0 {
     k(Err(self.personal_outside_err()))

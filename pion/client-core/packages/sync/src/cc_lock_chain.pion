@@ -115,6 +115,9 @@ fn ClientCore::apply_lock_chain_for_workspace(
     }
     None => ()
   }
+  // (the state held before, for what the authorization moves from: never taken as none where one root goes in place of
+  // another, so a lock held in safe mode stays so across it)
+  let held_state = cur_state
   let cur_state = if replacing { None } else { cur_state }
   let cur_kept_entries : Array[form::Json] = if replacing { [] } else { cur_kept_entries }
   let cur_kept_aside : Array[form::Json] = if replacing { [] } else { cur_kept_aside }
@@ -351,7 +354,9 @@ fn ClientCore::apply_lock_chain_for_workspace(
 
       // Persist to SQLite FIRST before mutating in-memory lock state, digests, or bumping authGen/vaultGen.
       // If SQLite fails, memory stays at the prior committed state so retrying the same head succeeds cleanly.
-      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen, cloud_only=next_cloud_only) {
+      // (a root put in place of another: what the TypeScript core keeps of the old one's safe mode let go of in the same
+      // transaction, made again by it of the new, `keepSafe`; neither written where the other is not)
+      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen, cloud_only=next_cloud_only, drop_safe=swapping) {
         Ok(_) => ()
         Err(msg) => return Err(msg)
       }
@@ -399,11 +404,11 @@ fn ClientCore::apply_lock_chain_for_workspace(
       }
       if full_changed {
         // (where the chain moved, by the state in force: `views/lock.ts` `safeMode`, its devices)
-        let prev_safe = lock_safe_in(cur_state, cur_effective)
+        let prev_safe = lock_safe_in(held_state, cur_effective)
         let next_safe = lock_safe_in(Some(v.state), eff_opt)
         let prev_trusted = if self.device_id.length() > 0 {
-          match cur_state {
-            Some(_) => lock_trusts_in(cur_state, cur_effective, self.device_id)
+          match held_state {
+            Some(_) => lock_trusts_in(held_state, cur_effective, self.device_id)
             None => true
           }
         } else {

@@ -159,7 +159,7 @@ test "adopt: a station not reached as the root is committed decides nothing by w
   pa_must(w.fresh.held_genesis_of(PT_WS) == Some(lw_hash(g2)), "the new root held")
 }
 
-test "adopt: the root swapped in one write, what the device saw and its safe mode kept; a write refused keeps the old" {
+test "adopt: the root swapped in one write, the old root's safe mode let go of with it; a write refused keeps both" {
   let (w, g1, g2) = pa_world("pa-swap")
   let _ = store::put_workspace_pref(w.fresh.db, PT_WS, "lockSafe", "{\"safe\":true}")
   pa_to_commit(w, g2)
@@ -186,7 +186,22 @@ test "adopt: the root swapped in one write, what the device saw and its safe mod
   pt_settle(w2.rt)
   pa_must(pt_ok(pt_answer(w2.fresh, 2)), "swapped: " + pt_err(pt_answer(w2.fresh, 2)))
   pa_must(w2.fresh.held_genesis_of(PT_WS) == Some(lw_hash(b)), "the new root held")
-  pa_must((match store::get_workspace_pref(w2.fresh.db, PT_WS, "lockSafe") { sql::SqlResult::Ok(Some(_)) => true; _ => false }), "its safe mode kept across the swap")
+  pa_must((match store::get_workspace_pref(w2.fresh.db, PT_WS, "lockSafe") { sql::SqlResult::Ok(None) => true; _ => false }), "the old root's safe mode let go of, to be made again of the new")
+  // (in safe mode before and after: not taken as entering it, nothing confirmed again)
+  pa_must(!w2.fresh.membership.has_pending_auth_confirm(PT_WS), "safe mode held across the swap, not entered anew")
+  // (the safe mode's record not let go of: the chain not written either)
+  let (w3, c1, c2) = pa_world("pa-swap-safe")
+  let _ = store::put_workspace_pref(w3.fresh.db, PT_WS, "lockSafe", "{\"safe\":true}")
+  let sim3 = match PT_SIMS.get("pa-swap-safe-n") { Some(x) => x; None => panic("no sim") }
+  sim3.fail_pref_key = "lockSafe"
+  match w3.fresh.apply_lock_chain_for_workspace(PT_WS, [c2], lw_hash(c2), from_station=true, swap_from=Some((lw_hash(c1), lw_hash(c1)))) {
+    Ok(_) => panic("swapped though its safe mode's record could not be let go of")
+    Err(_) => ()
+  }
+  sim3.fail_pref_key = ""
+  pa_must(w3.fresh.held_genesis_of(PT_WS) == Some(lw_hash(c1)), "the old root held")
+  let rec3 = match store::get_workspace_pref(w3.fresh.db, PT_WS, "lock") { sql::SqlResult::Ok(Some(x)) => x; _ => "" }
+  pa_must(rec3.contains(lw_hash(c1)) && !rec3.contains(lw_hash(c2)), "its record as it was: one transaction")
   // (never from a head that is not the one held)
   match w.fresh.apply_lock_chain_for_workspace(PT_WS, [g2], lw_hash(g2), from_station=true, swap_from=Some((lw_hash(g2), lw_hash(g2)))) {
     Ok(_) => panic("swapped from a head not held")
@@ -240,4 +255,43 @@ test "adopt: a hello asking a root's confirmation and into a person's own lock a
   pt_settle(w.rt)
   pa_must(pt_any_sent(bx, "\"t\":\"code\""), "a code shown")
   pa_must(pt_any_sent(bx, "\"adoptRoot\":true") && !pt_any_sent(bx, "person:u-alice"), "the root's alone: nothing of her own lock")
+}
+
+test "adopt: a station's link refusing this device as it is probed says the head it holds: that refusal is its word" {
+  let (w, _g1, g2) = pa_world("pa-link-refused")
+  let h = lw_hash(g2)
+  pt_call(w.fresh, 1, "lock.adoptNewRoot", "{\"workspace\":\"" + PT_WS + "\",\"expectedGenesis\":\"" + h + "\"}")
+  pt_settle(w.rt)
+  // (the mesh's refusal as the link opens: told to the core first, then the request fails by it)
+  let _ = w.fresh.absorb_mesh_admission_lock(PT_WS, parse_mesh_admission(base_codec::json_obj([
+    ("code", base_codec::json_str("lock_unconfirmed")),
+    ("error", base_codec::json_str("not confirmed")),
+    ("lock", base_codec::json_obj([("seq", base_codec::json_int(0)), ("hash", base_codec::json_str(h)), ("genesis", base_codec::json_str(h))])),
+  ])), station=PT_ST)
+  let st = w.fresh_station
+  let mut failed = 0
+  for i in 0..<st.seen.length() {
+    if st.seen[i].starts_with("GET /lock") && i < st.held.length() {
+      let k = st.held[i]
+      st.held[i] = fn(_e : effect::Exit[HttpReply]) -> Unit { () }
+      k(effect::Exit::Failed(effect::EffectError::Custom("lock_unconfirmed: not confirmed")))
+      failed += 1
+    }
+  }
+  pt_settle(w.rt)
+  pa_must(failed >= 1, "the probe failed by the refusal")
+  pa_must(w.n_cloud.waiting() == 1, "the refusal's head of the new root counted: the cloud read as a hint")
+  pa_must(!w.fresh.lock_read_part(PT_WS).unreachable.contains(PT_ST), "reached")
+}
+
+test "adopt: a try given up while its stations are probed again asks the cloud nothing and swaps nothing" {
+  let (w, g1, g2) = pa_world("pa-commit-cancel")
+  pa_to_commit(w, g2)
+  let asked_before = w.n_cloud.asked.length()
+  pt_call(w.fresh, 3, "lock.pairCancel", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  let _ = pa_answer(w.fresh_station, "GET /lock", 200, pa_lock_answer(g2))
+  pt_settle(w.rt)
+  pa_must(w.n_cloud.asked.length() == asked_before, "the cloud asked nothing more")
+  pa_must(w.fresh.held_genesis_of(PT_WS) == Some(lw_hash(g1)), "the old root held")
 }
