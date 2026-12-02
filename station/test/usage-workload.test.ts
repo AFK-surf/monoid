@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { wall } from "../src/ops/fibers.ts";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { HOST_QUARTER_MS, HostWorkloadAccumulator, flushHost15m, hasActiveWorkload } from "../src/store/host-15m.ts";
 import { Store } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
@@ -389,7 +389,7 @@ test("Host post-handover beat crossing a 15m quarter boundary resamples memory a
   }
 });
 
-const nativeReaderBinary = mbReaderBinary();
+const nativeReaderBinary = pionBinary();
 
 test(
   "native reader usageWorkload matches TypeScript reference bit-for-bit across viewer visibility modes and edge cases",

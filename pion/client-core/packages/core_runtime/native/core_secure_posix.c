@@ -117,6 +117,41 @@ static int mkdirs(const char *dir) {
   return ok;
 }
 
+// (a test's own fsync, to make one fail: fsync outside tests)
+#ifndef CORE_SECURE_FSYNC
+#define CORE_SECURE_FSYNC(fd) fsync(fd)
+#endif
+
+// `path`'s directory entries made durable (fsync of the directory itself): 0 once done, else errno.
+static int sync_dir(const char *path) {
+  int fd = open(path, O_RDONLY | O_CLOEXEC
+#ifdef O_DIRECTORY
+                          | O_DIRECTORY
+#endif
+  );
+  if (fd < 0) return errno;
+  int e = CORE_SECURE_FSYNC(fd) != 0 ? errno : 0;
+  if (close(fd) != 0 && !e) e = errno;
+  return e;
+}
+
+// `dir`'s parent, malloc'd ("/" or "." where it has none).
+static char *parent_of(const char *dir) {
+  const char *cut = strrchr(dir, '/');
+  char *p;
+  if (!cut || cut == dir) {
+    p = strdup(cut ? "/" : ".");
+    if (!p) abort();
+    return p;
+  }
+  size_t n = (size_t)(cut - dir);
+  p = (char *)malloc(n + 1);
+  if (!p) abort();
+  memcpy(p, dir, n);
+  p[n] = 0;
+  return p;
+}
+
 static int secure_set(const char *dir, const char *key, int user, const uint8_t *bytes, size_t blen, char *why, size_t wl) {
   // kept in the Secret Service by linux_core.c (its marker): not written over in a file here
   char *kr = secure_path(dir, key, user, ".kr");
@@ -135,6 +170,17 @@ static int secure_set(const char *dir, const char *key, int user, const uint8_t 
     snprintf(why, wl, "secure.set: not written (%s)", strerror(errno));
     return 0;
   }
+  // the directory's own entry in its parent made durable first, on every set (as linux_core.c does): a set after one
+  // whose parent sync failed finds the directory there, and must not take it as durable
+  {
+    char *parent = parent_of(dir);
+    int e = sync_dir(parent);
+    free(parent);
+    if (e) {
+      snprintf(why, wl, "secure.set: not written (parent directory not synced: %s)", strerror(e));
+      return 0;
+    }
+  }
   char *path = secure_path(dir, key, user, ""), *tmp = secure_path(dir, key, user, ".new");
   // whole or not at all, readable by this user alone
   int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
@@ -146,10 +192,13 @@ static int secure_set(const char *dir, const char *key, int user, const uint8_t 
     else put += (size_t)w;
   }
   if (fd >= 0) {
-    if (!saved && fsync(fd) != 0) saved = errno;
+    if (!saved && CORE_SECURE_FSYNC(fd) != 0) saved = errno;
     if (close(fd) != 0 && !saved) saved = errno;
   }
   if (!saved && rename(tmp, path) != 0) saved = errno;
+  // the rename made durable before the set is said done: a caller deleting what it moved here (an app's plain key file)
+  // only after this answer never loses both to a power cut
+  if (!saved) saved = sync_dir(dir);
   if (saved) {
     snprintf(why, wl, "secure.set: not written (%s)", strerror(saved));
     remove(tmp);

@@ -91,9 +91,8 @@ pub const FRONT_MISSES: u32 = 3;
 const FRONT_RETRY_MOST: Duration = Duration::from_secs(3600);
 
 /// What the launcher did to recover (a Node or front killed as hung, a crash, a handover given up), a JSON line each in
-/// run/: the station that starts next takes the file and logs each as its own (station/src/ops/launcher-events.ts,
-/// station/mb/src/station_main/launcher_events.mbt), so they reach the station's log upload; else they were only in
-/// stderr. Written whole each time (`write_whole`: never half a line read), the newest EVENTS_KEPT kept.
+/// run/: the station that starts next takes the file and logs each as its own (station/src/ops/launcher-events.ts),
+/// so they reach the station's log upload; else they were only in stderr. Written whole each time (`write_whole`: never half a line read), the newest EVENTS_KEPT kept.
 const EVENTS: &str = "launcher-events.jsonl";
 const EVENTS_KEPT: usize = 50;
 /// The longest `reason` kept of a handover given up (its words are the launcher's own).
@@ -228,14 +227,15 @@ pub trait Process {
 
 /// Outcome of `Os::switch_front_if_needed` before spawning the next Node on a handover.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(windows, allow(dead_code))]
 pub enum FrontSwitch {
-    /// No front engine change was needed.
+    /// No front change was needed.
     NoChange,
     /// A replacement (or newly started) front is now listening.
     Started,
     /// Starting the replacement/new front failed (old front ended if one existed; retry later).
     Failed,
-    /// Front ended with no available binary in the release (e.g. requested engine removed -> Node binds directly; no retry).
+    /// Front ended with no program in the release (it left the release -> Node binds directly; no retry).
     EndedForDirectBind,
 }
 
@@ -245,8 +245,8 @@ pub trait Os {
     fn now(&self) -> Instant;
     /// A new Node.
     fn spawn(&mut self) -> Result<Self::Node>;
-    /// Before spawning a Node in `start()` (e.g. crash restart), reconciles a running front whose own engine binary
-    /// has left the release, without disturbing healthy fronts still in the release.
+    /// Before spawning a Node in `start()` (e.g. crash restart), ends a running front whose program has left the
+    /// release, without disturbing healthy fronts still in the release.
     fn reconcile_front_for_spawn(&mut self) -> FrontSwitch {
         FrontSwitch::NoChange
     }
@@ -256,7 +256,7 @@ pub trait Os {
     fn parent_gone(&mut self) -> bool;
     /// What `spawn` starts, for what is said when it does not.
     fn program(&self) -> String;
-    /// Short engine label for lifecycle logs (`"Node"`, `"Pion"`, `"MoonBit"`).
+    /// Short engine label for lifecycle logs (`"Node"`, `"Pion"`).
     fn engine_label(&self) -> &'static str {
         "Node"
     }
@@ -298,8 +298,8 @@ pub trait Os {
     fn restart_front(&mut self) -> bool {
         false
     }
-    /// Before starting the next Node on a handover (after `renew` did not take over): replaces, starts, or ends the
-    /// front when the desired engine changed.
+    /// Before starting the next Node on a handover (after `renew` did not take over): starts a front where none
+    /// runs and the release has its program, or ends one whose program has left the release.
     fn switch_front_if_needed(&mut self) -> FrontSwitch {
         FrontSwitch::NoChange
     }
@@ -561,10 +561,6 @@ pub struct Lifecycle<O: Os> {
 }
 
 impl<O: Os> Lifecycle<O> {
-    pub fn is_stopping(&self) -> bool {
-        self.stopping.is_some()
-    }
-
     pub fn new(mut os: O, times: Times, run: PathBuf, with_parent: bool) -> Lifecycle<O> {
         let parent_at = with_parent.then(|| os.now() + times.parent);
         let front_probe_at = os.has_front().then(|| os.now() + times.front_probe);
@@ -1885,6 +1881,9 @@ mod tests {
         }
     }
 
+    /// A launcher `renew` asked of the fake: the serving Node's pid, its version, what it served.
+    type Renewed = (u32, String, Vec<(String, u16)>);
+
     /// The test's processes and clock.
     struct Fake {
         dir: PathBuf,
@@ -1896,7 +1895,7 @@ mod tests {
         /// Where the entrances were told to go, in turn.
         routes: Vec<(String, Option<u16>)>,
         /// The Nodes serving when the launcher was asked to become the release's (with their versions and ports).
-        renewed: Vec<(u32, String, Vec<(String, u16)>)>,
+        renewed: Vec<Renewed>,
         takes_place: bool,
         /// When true, `renew()` ends the running front before returning `takes_place` (simulating `end_front_not_in_release`).
         renew_ends_front: bool,

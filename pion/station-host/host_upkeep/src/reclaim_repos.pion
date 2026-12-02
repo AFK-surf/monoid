@@ -551,7 +551,7 @@ pub fn relieve_repos_now(w : World, t : host_runtime::CancelToken, db : sql_db::
       _ => break
     }
     if real(cand.clone.path) != Some(cand.clone.path) || !within(cand.clone.path, real_repos) { continue }
-    match command(w, t, ["rm", "-rf", "--one-file-system", "--", cand.clone.path], 60000) {
+    match remove_tree_under_root_cancellable(w, t, root, cand.clone.path, 60000) {
       Ok(_) => {
         let mut cur = dirname_posix(cand.clone.path)
         while cur != real_repos && within(cur, real_repos) {

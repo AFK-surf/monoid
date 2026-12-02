@@ -885,18 +885,24 @@ export function stationRuntimes(overview: J): string[] {
   return format.RUNTIMES.filter((r) => !LISTED.includes(r) || listed(r));
 }
 
-/// A runtime's subscription: the plan as the picker names it, and who is signed in to, as the steps name it.
-const PLANS: Record<string, { plan: string; provider: string }> = {
-  claude: { plan: "Claude", provider: "Claude" },
-  codex: { plan: "ChatGPT", provider: "ChatGPT" },
-  grok: { plan: "SuperGrok", provider: "Grok" },
-  cursor: { plan: "Cursor", provider: "Cursor" },
-  devin: { plan: "Devin", provider: "Devin" },
-  copilot: { plan: "GitHub Copilot", provider: "GitHub" },
-  kiro: { plan: "Kiro", provider: "Kiro" },
-  agy: { plan: "Google AI", provider: "Google" },
+/// A runtime's subscription as the picker names it (who it signs in to: `present.signInOf`).
+const PLANS: Record<string, string> = {
+  claude: "Claude",
+  codex: "ChatGPT",
+  grok: "SuperGrok",
+  cursor: "Cursor",
+  devin: "Devin",
+  copilot: "GitHub Copilot",
+  kiro: "Kiro",
+  agy: "Google AI",
 };
 const planOf = (runtime: string) => PLANS[runtime] ?? PLANS.claude!;
+/// The sign-in a connect step starts (`FlowSignIn`), its provider and kind as a profile's page says them.
+const signInFor = (runtime: string | undefined, access?: string, service?: string): J => {
+  const { provider, kind } = present.signInOf(runtime ?? "", access, service);
+  const given = { runtime, service, access };
+  return { ...Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined)), provider, kind };
+};
 /// Google's tile signs in a company's Google account too (Gemini Enterprise: `login.new` access agy-enterprise).
 const companyPlan = (tile: J): boolean => tile?.id === "google" && tile.hasPlan === true;
 /// Google's tile offers Vertex AI (service account JSON key, running Antigravity CLI) where the station lists `google-vertex` and runs `agy`.
@@ -904,10 +910,10 @@ const vertexPlan = (tile: J): boolean => tile?.id === "google" && tile.hasVertex
 /// Google's tile signs in a Google Colab compute account where the station advertises `colab` in `profileServices`.
 const colabPlan = (tile: J): boolean => tile?.id === "google" && tile?.service === "colab";
 /// The ways a Kiro account is signed in to, as `kiro-cli login` offers them (its menu also has "Your Organization",
-/// IAM Identity Center, not offered here): the method's id, which is `login.new`'s access too, and who is signed in
-/// with. The same email signed in two ways is two Kiro accounts, so the way is always asked.
-const KIRO_WAYS: [string, string][] = [["kiro-google", "Google"], ["kiro-github", "GitHub"], ["kiro-builder-id", "AWS Builder ID"]];
-const kiroWay = (method: string | null) => KIRO_WAYS.find(([id]) => id === method);
+/// IAM Identity Center, not offered here): the method's id, which is `login.new`'s access too (who it is signed in with:
+/// `present.KIRO_SIGN_IN`). The same email signed in two ways is two Kiro accounts, so the way is always asked.
+const KIRO_WAYS = Object.keys(present.KIRO_SIGN_IN);
+const kiroWay = (method: string | null) => KIRO_WAYS.find((id) => id === method);
 /// Kiro's tile: its plan is signed in to one of `KIRO_WAYS`.
 const kiroPlan = (tile: J): boolean => tile?.id === "kiro" && tile.hasPlan === true;
 /// How many ways a tile is connected by: a key, a plan (Kiro's: each way it is signed in to), Google's company plan,
@@ -1031,11 +1037,11 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
   const opencode = tile.id === "opencode-go";
   const kimi = tile.id === "moonshotai";
   if (method === null) {
-    const plan = opencode ? "OpenCode Go" : kimi ? "Kimi Code" : planOf(runtime).plan;
+    const plan = opencode ? "OpenCode Go" : kimi ? "Kimi Code" : planOf(runtime);
     const claudeToken = runtime === "claude" && !opencode && !kimi && get(overview, "claudeTokenSignIn") === true;
     const planHint = opencode ? "opencode" : kimi ? "kimi" : claudeToken ? "claude_token" : runtime;
     out.step = "method";
-    out.choices = kiroPlan(tile) ? KIRO_WAYS.map(([id]) => ({ id, title: t(`core-views.flow.${id}`), hint: t(`core-views.flow.${id}_hint`) })) : [
+    out.choices = kiroPlan(tile) ? KIRO_WAYS.map((id) => ({ id, title: t(`core-views.flow.${id}`), hint: t(`core-views.flow.${id}_hint`) })) : [
       ...(tile.hasPlan === true ? [{ id: "plan", title: t("core-views.flow.plan", { plan }), hint: t(`core-views.flow.plan_hint.${planHint}`) }] : []),
       ...(companyPlan(tile) ? [{ id: "enterprise", title: t("core-views.flow.enterprise"), hint: t("core-views.flow.enterprise_hint") }] : []),
       ...(vertexPlan(tile) ? [{ id: "vertex", title: t("core-views.flow.vertex"), hint: t("core-views.flow.vertex_hint") }] : []),
@@ -1057,7 +1063,7 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
   }
   if (method === "colab" && colabPlan(tile)) {
     out.title = t("core-views.flow.connect", { name: "Google Colab" });
-    out.signIn = { service: "colab", provider: "Google Colab" };
+    out.signIn = signInFor(undefined, undefined, "colab");
     out.usesLine = t("core-views.flow.uses_colab");
     return out;
   }
@@ -1065,7 +1071,7 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
     out.usesLine = t("core-views.flow.uses", { uses: runtimeName(runtime) });
     const install = present.installView(runtime, arr(get(overview, "updates")), manages);
     if (install !== null && install.state !== "installed") out.install = install;
-    else out.signIn = { runtime, access: "agy-enterprise", provider: planOf(runtime).provider };
+    else out.signIn = signInFor(runtime, "agy-enterprise");
     return out;
   }
   const kiro = kiroPlan(tile) ? kiroWay(method) : undefined;
@@ -1073,17 +1079,17 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
     out.usesLine = t("core-views.flow.uses", { uses: runtimeName(runtime) });
     const install = present.installView(runtime, arr(get(overview, "updates")), manages);
     if (install !== null && install.state !== "installed") out.install = install;
-    else out.signIn = { runtime, access: kiro[0], provider: kiro[1] };
+    else out.signIn = signInFor(runtime, kiro);
     return out;
   }
   if (method === "plan") {
     if (opencode) {
-      out.signIn = { runtime: "claude", access: "opencode-go", provider: "OpenCode" };
+      out.signIn = signInFor("claude", "opencode-go");
       out.usesLine = t("core-views.flow.uses", { uses: usesTextOf(arr(tile.uses).filter((u: unknown) => u !== "decision")) });
       return out;
     }
     if (kimi) {
-      out.signIn = { runtime: "claude", access: "kimi-code", provider: "Kimi" };
+      out.signIn = signInFor("claude", "kimi-code");
       out.usesLine = t("core-views.flow.uses", { uses: runtimeName("claude") });
       return out;
     }
@@ -1091,7 +1097,7 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
     // Signed in with the runtime's own command: one the station does not have is installed first, the sign-in after.
     const install = present.installView(runtime, arr(get(overview, "updates")), manages);
     if (install !== null && install.state !== "installed") out.install = install;
-    else out.signIn = { runtime, provider: planOf(runtime).provider };
+    else out.signIn = signInFor(runtime);
     return out;
   }
   if (kind === "env") {
@@ -1187,7 +1193,7 @@ export class ProfileFlows {
         }
       }
       if (typeof patch.method === "string") {
-        if (!["", "plan", "key", "enterprise", "vertex", "colab", ...KIRO_WAYS.map(([id]) => id)].includes(patch.method)) throw CoreError.invalid(t("core-views.flow.unknown_provider"));
+        if (!["", "plan", "key", "enterprise", "vertex", "colab", ...KIRO_WAYS].includes(patch.method)) throw CoreError.invalid(t("core-views.flow.unknown_provider"));
         // (Kiro's plan alone is no way to sign in: kept unchosen, so its ways are asked and back leaves them at once)
         const tile = typeof d.value.provider === "string" ? findTile(gs, d.value.provider) : undefined;
         d.value.method = tile !== undefined && kiroPlan(tile) && kiroWay(patch.method) === undefined ? "" : patch.method;

@@ -1,4 +1,4 @@
-// What the export is told and says (replica/AGENTS.md). The export is the MoonBit program's (station/mb src/replica,
+// What the export is told and says (replica/AGENTS.md). The export is the reader's (stillfail-pion,
 // started by runner.ts `exportThread`); the TypeScript it is held to is the tests' (test/reference/replica-export.ts).
 import type { Head, Row } from "./format.ts";
 

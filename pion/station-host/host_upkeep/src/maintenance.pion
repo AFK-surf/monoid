@@ -92,7 +92,8 @@ pub fn ArchiveCadence::pack_unfinished_archived_limit(self : ArchiveCadence,w : 
 // A full walk recognizes producer-owned build directories using Station's
 // footprint library. A partial walk, an outside path, or a lost lease retains
 // the workspace. Session documents, uploads and transcripts stay in place.
-pub fn reclaim_rebuildable(w : World,t : host_runtime::CancelToken,data : String,ws : String) -> Result[Int,String] {
+pub fn reclaim_rebuildable(w : World,t : host_runtime::CancelToken,data : String,workspace : String) -> Result[Int,String] {
+  let ws = archive_path(data,workspace)
   let room = match room_for(data,ws) { Some(s) => s; None => return Err("not a station workspace") }
   if ws != room + "/workspace" || real(ws) != Some(ws) { return Err("workspace changed") }
   let ask = FootprintAsk::{path:ws,stop_after:9223372036854775807L,max_entries:1000000,max_duration_ms:60000}.to_json_value()
@@ -102,6 +103,7 @@ pub fn reclaim_rebuildable(w : World,t : host_runtime::CancelToken,data : String
   let result = footprint::answer(base_codec::json_stringify(base_codec::json_obj(fields)),"/")
   if !station_common::json_bool_field(result,"complete").unwrap_or(false) { return Err("incomplete workspace measurement") }
   let found = match base_codec::json_get(result,"rebuild") { Some(Arr(xs)) => xs; _ => return Err("missing rebuildable directories") }
+  let real_data = real(data).unwrap_or(data)
   let mut removed = 0
   for item in found {
     if host_runtime::cancelled(t) { return Err("workspace reclaim cancelled") }
@@ -110,7 +112,7 @@ pub fn reclaim_rebuildable(w : World,t : host_runtime::CancelToken,data : String
     let path = match pair[0] { Str(p) => p; _ => continue }
     if path == ws || !within(path,ws) || real(path) != Some(path) || stat(path).kind != 1 { continue }
     check_mounts(w,t,path)?
-    let _ = command(w,t,["rm","-rf","--one-file-system","--",path],60000)?
+    remove_tree_under_root_cancellable(w,t,real_data,path,60000)?
     removed += 1
   }
   Ok(removed)

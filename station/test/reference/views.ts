@@ -1,4 +1,4 @@
-// The TypeScript reads the station answered before its reader moved to the MoonBit program, kept for the tests
+// The TypeScript reads the station answered before its reader moved to the reader, kept for the tests
 // to compare the program with; what the station itself still runs of it is station/src/read/views.ts's.
 //
 // What the pages read: the sidebar (GET /chats) and thread entries (GET /threads/:id/entries), ported from
@@ -209,7 +209,7 @@ function cardView(api: Api, thread: number, dismissed: Set<string>, names: Names
 }
 
 /// What thread `thread` asks and waits on: its system cards still waiting, the latest first, then its latest
-/// conversational card while it waits, by their numbers (station/mb cards.mbt `asks_waiting`).
+/// conversational card while it waits, by their numbers (stillfail-pion `asks_waiting`).
 function asksWaiting(s: Store, thread: number): number[] {
   const out = store.all(s, SYSTEM_CARDS_WAITING, thread).map((r: Json) => Number(r.n));
   const latest = store.one(s, CONVERSATION_CARD_LATEST, thread) as Json;
@@ -220,7 +220,7 @@ function asksWaiting(s: Store, thread: number): number[] {
 }
 
 /// The card a viewer's marks show of a thread (`shown`, the one its row shows): where it is not asked of them by name
-/// and another waiting there is, that one (station/mb chatmarks.mbt `mine_first`).
+/// and another waiting there is, that one (stillfail-pion `mine_first`).
 function mineFirst(api: Api, thread: number, dismissed: Set<string>, names: Names, email: string, shown: Json | null): Json | null {
   if (shown === null || email === "") return shown;
   const mine = (card: Json) => typeof field(card, "assignee") === "string" && (field(card, "assignee") as string).toLowerCase() === email.toLowerCase();

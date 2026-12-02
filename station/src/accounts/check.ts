@@ -214,10 +214,8 @@ export function checkConfig(raw: any, _data: string, services: ServiceRegistry =
   const decisions = raw.automaticDecisions;
   if (decisions !== undefined && decisions !== null) checkAutomaticDecisions(decisions);
 
-  // `raw.readers` (src/read/reader-select.ts) is intentionally left unchecked here so invalid values,
-  // unknown mode keys, or non-object shapes never block `ConfigFile.update` on unrelated settings
-  // (language, channel, connects, etc.); `resolveReaderEngine` safely ignores unknown keys and
-  // falls back to `"mb"` with a deduplicated warning on invalid values.
+  // `raw.readers` is an old key that chose the reader's engine: nothing reads it any more, and it is left unchecked so
+  // a config.json that still has it (`{"*": "mb"}` and the like) starts as any other.
 }
 
 /// decision.rs `AutomaticDecisions` as serde reads it: `{completion?: {enabled?: bool, model?: string|null}}`, nothing

@@ -11,7 +11,7 @@
 //   is in blobs/ by hash, a file's recent ones too (what a merge reads as the version both were made from).
 // - An edit here is found by the station looking at the files (a watch, settled a moment) and made a record of its own.
 //   A version from another station that comes after this one's is written over it; one made beside it is merged
-//   (station/mb src/memory, the MoonBit program's: memory-mb.ts), each station computing the same from the same two, so
+//   (stillfail-pion, the reader's: memory-mb.ts), each station computing the same from the same two, so
 //   they come to one with no station to decide. The files are read, hashed and kept in blobs/ there too, none of their
 //   bytes on the station's thread but those it writes or sends.
 // - No station is the one to follow: a station off keeps its copy, and is brought level when it is back. What a station
@@ -32,7 +32,6 @@ import { PROJECTS_INFO_FILE, PROJECTS_INFO_MAX_BYTES, withProjectsFileLock } fro
 import { portableName } from "../ops/paths.ts";
 import { BUILTIN_SKILLS, FEEDBACK_SKILL, RETIRED_SKILLS, workspaceAgentHome } from "../sessions/agent-home.ts";
 import { MemoryProgram } from "./memory-mb.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 
 type Json = any;
 
@@ -100,19 +99,19 @@ const history = (r: Rec) => [r.hash, ...r.prev].filter((h) => h !== "");
 /// names versions by their content, which comes back (a file made again as it was, an edit undone), so `b`'s version
 /// in `a.prev` may be one before `b`: only a clock past `b`'s says `a` came after `b` itself (each record is made past
 /// the one it follows: `#tick`, a merge's `at`). A deletion is followed by what names the version it deleted.
-/// Same as `station/mb/src/memory/decide.mbt` `descends`.
+/// Same as stillfail-pion's `descends` (`pion/station/packages/memory`).
 export const descends = (a: Rec, b: Rec): boolean => {
   const head = b.hash !== "" ? b.hash : (b.prev[0] ?? "");
   return a.at > b.at && head !== "" && a.prev.includes(head);
 };
 const after = (r: Rec, prev: string[]) => [...new Set([r.hash, ...prev, ...r.prev].filter((h) => h !== ""))].slice(0, PREV_MOST);
 
-/// What one station's record of a file and another's make, as the program decides it (mb/src/memory decide.mbt): the
+/// What one station's record of a file and another's make, as the program decides it (stillfail-pion): the
 /// one that comes after the other, or, made beside each other, a merge both stations compute alike (its content kept in
 /// blobs/ by then; `beside`: the other's version kept beside it, where it could not be merged).
 type Outcome = { kind: "keep" } | { kind: "take"; content: boolean } | { kind: "merge"; rec: Rec; beside: { path: string; rec: Rec } | null };
 
-/// What the program found of a file of the memory (mb/src/memory files.mbt `scan`): its content's hash (kept in
+/// What the program found of a file of the memory (stillfail-pion `scan`): its content's hash (kept in
 /// blobs/ where it changed), size, shared mode and mtime; `empty`: a MEMORY.md of nothing yet, not kept.
 type Found = { path: string; hash: string; size: number; mode: number; mtime: number; empty?: true };
 
@@ -129,10 +128,8 @@ export type MemoryDeps = {
   still?: boolean;
   /// Tests: a directory's watch (ops/follow.ts).
   watch?: Watch;
-  /// Tests: the MoonBit program (readerBinary's where none is given).
+  /// Tests: the reader (readerBinary's where none is given).
   binary?: string;
-  /// Live `config.json` `readers` snapshot getter for `--builder memory`.
-  readers?: () => ReaderSelectConfig;
   /// Called whenever `PROJECTS.jsonl` changes locally or is updated from a peer in workspace `ws`.
   onProjectsChanged?: (ws: string) => void;
 };
@@ -155,7 +152,7 @@ export function memoryFollowed(rel: string): boolean {
   return parts.slice(i + 1).every((n) => portableName(n) && !SKIPPED.has(n));
 }
 
-/// Same ordering as `station/mb/src/memory/decide.mbt` `newer` (and `pion/station/packages/memory/src/decide.pion` `rec_newer`).
+/// Same ordering as `stillfail-pion` `newer` (and `pion/station/packages/memory/src/decide.pion` `rec_newer`).
 const newer = (a: Rec, b: Rec): boolean =>
   a.at !== b.at ? a.at > b.at : a.by !== b.by ? a.by > b.by : a.hash > b.hash;
 
@@ -194,7 +191,6 @@ export class MemorySync {
     this.#time = new Fibers("memory", deps.clock);
     this.#program = new MemoryProgram(this.#root(), {
       ...(deps.binary === undefined ? {} : { binary: deps.binary }),
-      ...(deps.readers === undefined ? {} : { readers: deps.readers }),
     });
   }
 
@@ -306,7 +302,7 @@ export class MemorySync {
 
   /// The memory's files in `dir` as they are now, in the order they were read, those changed since the station kept
   /// them kept in blobs/, and the skills that are not shared as they are (too large, a link): their records stay as they
-  /// were. Read by the program (mb/src/memory files.mbt `scan`, as test/reference/memory-merge.ts `readMemory`).
+  /// were. Read by the program (stillfail-pion `scan`, as test/reference/memory-merge.ts `readMemory`).
   async #read(dir: string, kept: Record<string, Rec>): Promise<{ files: Map<string, Found>; held: Set<string> }> {
     const answer = await this.#program.ask<{ files: Found[]; held: string[] }>("scan", {
       dir, blobs: join(this.#root(), "blobs"), kept: Object.fromEntries(Object.entries(kept).map(([p, r]) => [p, r.hash])),
@@ -454,7 +450,7 @@ export class MemorySync {
   async #mend(ws: string): Promise<boolean> {
     const kept = this.#kept.get(ws)!;
     // Skills kept apart: `<base>-<tag>` whose front matter names it so and says `[<station>]` of that tag (each
-    // SKILL.md read by the program: mb/src/memory answer.mbt `asides`).
+    // SKILL.md read by the program: stillfail-pion `asides`).
     const skills: { skill: string; hash: string; author: string }[] = [];
     for (const [path, rec] of Object.entries(kept.files)) {
       const m = /^skills\/([^/]+)\/SKILL\.md$/.exec(path);
@@ -589,7 +585,7 @@ export class MemorySync {
     let projectsUpdated = false;
     for (const [path, rec] of Object.entries(theirs)) {
       const mine = kept.files[path];
-      // Short-circuit guaranteed Keep decisions locally (matching decide.mbt `decide`) so syncing workspaces with
+      // Short-circuit guaranteed Keep decisions locally (matching stillfail-pion) so syncing workspaces with
       // hundreds of unchanged skills does not issue a serial stdio IPC round-trip per file.
       if (mine !== undefined && (mine.hash === rec.hash ? !newer(rec, mine) : descends(mine, rec))) continue;
       // What it brought of the versions this decision may read (the rest are blobs/'s), and the stations' names.
@@ -1035,15 +1031,21 @@ export class MemorySync {
     this.#lookAll();
   }
 
+  #stopping: Promise<void> | null = null;
+
   async stop(): Promise<void> {
+    if (this.#stopping !== null) return this.#stopping;
     this.#stopped = true;
-    for (const s of this.#stops) s();
+    for (const s of this.#stops.splice(0)) s();
     this.#tree?.close();
     this.#followRetry?.cancel();
     for (const r of this.#retries.values()) r.cancel();
-    await this.#time.close();
-    await this.written();
-    await this.#program.close();
+    this.#stopping = (async () => {
+      await this.#time.close();
+      await this.written();
+      await this.#program.close();
+    })();
+    return this.#stopping;
   }
 
   /// Each workspace's files looked at and each station of it brought level, one after another (tests); a station that

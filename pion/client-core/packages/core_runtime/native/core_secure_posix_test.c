@@ -1,8 +1,23 @@
 // core_secure_posix.c's own test (Linux, macOS): secure.set → get (the same bytes, a 0600 file named by the key's
-// hex) → get as the person's ({none}) → getMany ({sizes:[n,-1]}) → delete → get ({none}); a value linux_core.c kept
+// hex) → get as the person's ({none}) → getMany ({sizes:[n,-1]}) → delete → get ({none}); a value's file there but not
+// read (a directory, unreadable, its directory not looked into) is an error, never none; a value linux_core.c kept
 // in the Secret Service (its `.kr` marker) is refused, never read as none; an answer to a call made before close is
 // dropped. Each answer taken as the core takes it (pion_core_secure_take, after mb_core_wake).
 // cc -Wall -Wextra -Werror core_secure_posix_test.c -lpthread
+// fsync as core_secure_posix.c makes it, counted, the `fail_fsync`th one failing (EIO) once.
+#include <errno.h>
+#include <unistd.h>
+static int fsyncs, fail_fsync;
+static int test_fsync(int fd) {
+  fsyncs++;
+  if (fail_fsync && fsyncs == fail_fsync) {
+    fail_fsync = 0;
+    errno = EIO;
+    return -1;
+  }
+  return fsync(fd);
+}
+#define CORE_SECURE_FSYNC(fd) test_fsync(fd)
 #include "core_secure_posix.c"
 
 #include <stdio.h>
@@ -69,9 +84,29 @@ int main(void) {
   CHECK(t0.kind == 2 && !strcmp(t0.text, CS_NO_DIR), "delete with no directory: %s", t0.text);
   CHECK(pion_core_secure_open(KEY(root)) == 1, "open");
   const uint8_t value[] = {1, 2, 3, 250, 0, 7};
+  // the parent directory's sync failing (the secure directory just made): the set fails, and the next set, finding the
+  // directory there, syncs its parent again before it is said done (parent, the value, the secure directory)
+  fsyncs = 0;
+  fail_fsync = 1;
+  pion_core_secure_set(102, KEY("parent-sync"), 0, value, sizeof value);
+  t0 = take_one(102);
+  CHECK(t0.kind == 2 && strstr(t0.text, "parent directory not synced") != NULL, "a parent not synced: %d %s", t0.kind, t0.text);
+  fsyncs = 0;
+  pion_core_secure_set(103, KEY("parent-sync"), 0, value, sizeof value);
+  t0 = take_one(103);
+  CHECK(t0.kind == 0 && fsyncs == 3, "the set after it: %d %s, %d fsyncs (parent, value, directory)", t0.kind, t0.text, fsyncs);
+  // the secure directory's sync failing after the rename: not said done
+  fsyncs = 0;
+  fail_fsync = 3;
+  pion_core_secure_set(104, KEY("parent-sync"), 0, value, sizeof value);
+  t0 = take_one(104);
+  CHECK(t0.kind == 2, "a directory not synced after the rename said done: %s", t0.text);
+  pion_core_secure_delete(105, KEY("parent-sync"));
+  t0 = take_one(105);
+  wakes = 0;
   pion_core_secure_set(1, KEY("secure-test"), 0, value, sizeof value);
   taken t = take_one(1);
-  CHECK(t.kind == 0 && !strcmp(t.text, "{}") && wakes == 3, "set: %d %s (%d wakes)", t.kind, t.text, wakes);
+  CHECK(t.kind == 0 && !strcmp(t.text, "{}") && wakes == 1, "set: %d %s (%d wakes)", t.kind, t.text, wakes);
   char path[700];
   snprintf(path, sizeof path, "%s/secure/7365637572652d74657374", root);
   struct stat st;
@@ -129,6 +164,37 @@ int main(void) {
   pion_core_secure_delete(16, "", 0);
   t = take_one(16);
   CHECK(t.kind == 2 && !strcmp(t.text, "secure.delete: no key"), "delete of no key: %s", t.text);
+  // a value's file there but not read (a directory in its place, one not readable) is an error, never none: taken
+  // as none, a caller would make a key anew in place of the person's
+  snprintf(path, sizeof path, "%s/secure/6c6f636b2d7369676e6572", root);
+  CHECK(mkdir(path, 0700) == 0, "a directory in a value's place not made");
+  pion_core_secure_get(17, KEY("lock-signer"), 0, KEY(""));
+  t = take_one(17);
+  CHECK(t.kind == 2, "a directory in a value's place taken as %s", t.text);
+  pion_core_secure_get_many(18, "lock-signer\0", 12, 0, KEY(""));
+  t = take_one(18);
+  CHECK(t.kind == 2, "getMany of a directory in a value's place taken as %s", t.text);
+  rmdir(path);
+  if (geteuid() != 0) {
+    pion_core_secure_set(19, KEY("lock-signer"), 0, value, sizeof value);
+    t = take_one(19);
+    CHECK(t.kind == 0, "set: %s", t.text);
+    chmod(path, 0000);
+    pion_core_secure_get(20, KEY("lock-signer"), 0, KEY(""));
+    t = take_one(20);
+    CHECK(t.kind == 2, "an unreadable value taken as %s", t.text);
+    chmod(path, 0600);
+    remove(path);
+  }
+  // the secure directory not looked into: an error, not none
+  if (geteuid() != 0) {
+    snprintf(path, sizeof path, "%s/secure", root);
+    chmod(path, 0000);
+    pion_core_secure_get(21, KEY("lock-signer"), 0, KEY(""));
+    t = take_one(21);
+    CHECK(t.kind == 2, "a secure directory not looked into taken as %s", t.text);
+    chmod(path, 0700);
+  }
   // answers to calls made before a close are dropped
   uint64_t old = cs_now_gen();
   pion_core_secure_close();

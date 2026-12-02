@@ -86,7 +86,7 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
       Ok(fd) if fd >= 0 => {
         let path = dir + "/status.sock"
         let status = host_status_listener(path.as_cstr())
-        let reader = env_get(w,"STILLFAIL_MB_READER").unwrap_or(opt(args,"--app").unwrap_or(".") + "/station/stillfail-reader")
+        let reader = reader_of(w,opt(args,"--app").unwrap_or("."))
         let served = if status < 0 { Err("cannot open status socket") } else {
           serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader,opt(args,"--app").unwrap_or(".")+"/station")
         }

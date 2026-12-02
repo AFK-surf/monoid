@@ -120,7 +120,20 @@ fn read_reply_chunks_k(
   })
 }
 
-/// Build a `StationTransport` directly on top of a live `mesh::Link`.
+/// A station route as the member door takes it (`client/core-ts/src/station/requests.ts` `#head`:
+/// `/admin/api${path}`; `station/src/mesh/serve.ts` answers 404 to any other path), never prefixed twice.
+pub fn admin_api_path(path : String) -> String {
+  if path == "/admin/api" || path.starts_with("/admin/api/") || path.starts_with("/admin/api?") {
+    path
+  } else if path.starts_with("/") {
+    "/admin/api" + path
+  } else {
+    "/admin/api/" + path
+  }
+}
+
+/// Build a `StationTransport` directly on top of a live `mesh::Link`: every route goes to the member
+/// door under `/admin/api` (`admin_api_path`).
 pub fn StationTransport::from_link(link : mesh::Link) -> StationTransport {
   StationTransport::{
     request_k: fn(
@@ -132,7 +145,7 @@ pub fn StationTransport::from_link(link : mesh::Link) -> StationTransport {
     ) -> Unit {
       link.request_k(
         method_name,
-        path,
+        admin_api_path(path),
         fn(ex : effect::Exit[mesh::Reply]) -> Unit {
           match ex {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -163,7 +176,7 @@ pub fn StationTransport::from_link(link : mesh::Link) -> StationTransport {
     ) -> Unit {
       link.request_k(
         "GET",
-        path,
+        admin_api_path(path),
         fn(ex : effect::Exit[mesh::Reply]) -> Unit {
           match ex {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -761,6 +774,10 @@ pub struct StationEvents {
   mut serving_link_getter : Option[() -> (Int, Int64)]
   mut account_epoch_getter : Option[() -> Int64]
   mut paused_for_admission : Bool
+  // an `overview-patch` came with no overview held to patch: read whole once the batch is in (`sync.ts` `#held`)
+  mut overview_unread : Bool
+  // the stream (`stream_epoch`) whose `GET /overview` is out
+  mut overview_fetch : Option[Int64]
   mut stream_epoch : Int64
   mut stream_fiber : Option[effect::Fiber[Unit]]
   mut active_stream_fiber : Option[effect::Fiber[Unit]]
@@ -818,6 +835,8 @@ pub fn StationEvents::new(
     serving_link_getter: None,
     account_epoch_getter: None,
     paused_for_admission: false,
+    overview_unread: false,
+    overview_fetch: None,
     stream_epoch: 1L,
     stream_fiber: None,
     active_stream_fiber: None,

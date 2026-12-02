@@ -1,7 +1,7 @@
 // What the station still makes of the pages' views on its main thread (views.ts was the sidebar, GET /chats, and thread
 // entries, GET /threads/:id/entries, ported from the Rust station's admin/views.rs with the same JSON, field for field):
 // a chat's title by the core's rule, and entries with their authors' names as the event stream tells them (`said`,
-// services.ts), in the language asked (`spokenIn`). The rest of the pages' views are the MoonBit reader's; the
+// services.ts), in the language asked (`spokenIn`). The rest of the pages' views are the reader's; the
 // TypeScript that answered them is the tests' (test/reference/views.ts).
 import { type Lang, tr as translate } from "../ops/i18n.ts";
 import * as store from "./store.ts";

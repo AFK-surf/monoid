@@ -215,11 +215,11 @@ pub fn prune_orphan_rooms_now(
         if stat(room_path).kind != 1 || real(room_path) != Some(room_path) || !within(room_path, connect_path) { return Ok(()) }
         if !confirm_orphan_unreferenced(db, room_path, raw_room)? { return Ok(()) }
         let wts = collect_worktrees_for_room(w, root, [room_path, raw_room])
-        match command(w, t, ["rm", "-rf", "--one-file-system", "--", room_path], 60000) {
+        match remove_tree_under_root_cancellable(w, t, root, room_path, 60000) {
           Ok(_) => {
             for admin in wts {
               if stat(admin + "/locked").kind == 0 {
-                let _ = command(w, t, ["rm", "-rf", "--one-file-system", "--", admin], 15000)
+                let _ = remove_tree_under_root_cancellable(w, t, root, admin, 15000)
               }
             }
             gone.push(connect + "/" + room)
@@ -341,7 +341,7 @@ pub fn relieve_orphan_transcripts_now(w : World, t : host_runtime::CancelToken, 
           if safe_inside(comp) {
             match dir_newest_mtime(w, comp, 0) {
               Some(newest) if now - newest >= min_age => {
-                let _ = command(w, t, ["rm", "-rf", "--one-file-system", "--", comp], 60000)
+                let _ = remove_tree_under_root_cancellable(w, t, real_data, comp, 60000)
               }
               _ => ()
             }
@@ -361,7 +361,7 @@ pub fn relieve_orphan_transcripts_now(w : World, t : host_runtime::CancelToken, 
         if !safe_inside(path) { continue }
         match dir_newest_mtime(w, path, 0) {
           Some(newest) if now - newest >= min_age => {
-            if command(w, t, ["rm", "-rf", "--one-file-system", "--", path], 60000).is_ok() {
+            if remove_tree_under_root_cancellable(w, t, real_data, path, 60000).is_ok() {
               gone.push(rel_of(path))
             }
           }
@@ -417,15 +417,17 @@ fn keep_newest_files(w : World, dir : String, prefix : String, kept : Int) -> Un
   }
 }
 
-fn remove_stale_entries(w : World, t : host_runtime::CancelToken, dir : String, prefix : String, max_age : Int64, now : Int64) -> Unit {
+fn remove_stale_entries(w : World, t : host_runtime::CancelToken, data : String, dir : String, prefix : String, max_age : Int64, now : Int64) -> Unit {
   if stat(dir).kind != 1 { return }
+  let real_data = real(data).unwrap_or(data)
   for name in fs_list_dir(w, dir) {
     if !name.starts_with(prefix) { continue }
     let p = dir + "/" + name
     let st = stat(p)
     if st.kind <= 0 || now - st.mtime < max_age { continue }
     if st.kind == 1 {
-      let _ = command(w, t, ["rm", "-rf", "--one-file-system", "--", p], 15000)
+      let rm_root = if p.starts_with(real_data + "/") { real_data } else { data }
+      let _ = remove_tree_under_root_cancellable(w, t, rm_root, p, 15000)
     } else {
       let _ = fs_remove(w, p)
     }
@@ -459,9 +461,11 @@ fn safe_entry_name(name : String) -> Bool {
   name != "" && name != "." && name != ".." && !name.contains("/") && !name.contains("\x00")
 }
 
-fn clean_gone_board_files(w : World, t : host_runtime::CancelToken, dir : String, max_age : Int64, now : Int64) -> Unit {
+fn clean_gone_board_files(w : World, t : host_runtime::CancelToken, data : String, dir : String, max_age : Int64, now : Int64) -> Unit {
   if stat(dir).kind != 1 { return }
+  let real_data = real(data).unwrap_or(data)
   let root = match real(dir) { Some(r) => r; None => return }
+  if !within(root, real_data) { return }
   for person in fs_list_dir(w, root) {
     if !safe_entry_name(person) { continue }
     let pdir = root + "/" + person
@@ -482,7 +486,7 @@ fn clean_gone_board_files(w : World, t : host_runtime::CancelToken, dir : String
         if st.kind <= 0 || now - st.mtime < max_age { continue }
         let removed = if st.kind == 1 {
           if real(fp) == Some(fp) && within(fp, ddir) {
-            command(w, t, ["rm", "-rf", "--one-file-system", "--", fp], 15000).is_ok()
+            remove_tree_under_root_cancellable(w, t, real_data, fp, 15000).is_ok()
           } else {
             false
           }
@@ -513,9 +517,9 @@ pub fn run_upkeep_pass(w : World, t : host_runtime::CancelToken, data : String, 
   }
   let _ = prune_expired_repo_bundles(w, data, now)
   keep_newest_files(w, data, "config.json.bak-", 3)
-  remove_stale_entries(w, t, data + "/node", ".part-", 86400000L, now)
+  remove_stale_entries(w, t, data, data + "/node", ".part-", 86400000L, now)
   clean_orphan_marks(w, data + "/transcript-marks")
-  clean_gone_board_files(w, t, data + "/board-files", 86400000L, now)
+  clean_gone_board_files(w, t, data, data + "/board-files", 86400000L, now)
   let (free, total) = disk_space(data).unwrap_or((0L, 0L))
   Ok(base_codec::json_obj([
     ("free", base_codec::json_int64(free)),

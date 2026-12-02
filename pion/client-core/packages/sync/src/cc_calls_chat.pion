@@ -72,6 +72,52 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
   }
 }
 
+/// The card asked at `seq` on the listed chat row of `(station, thread)` (`views/calls.ts` `#pendingCard`:
+/// `decisions.ts` `asked` of `chatOfThread`, its `seq` the one answered); `None` when no listed row asks at `seq`.
+fn ClientCore::row_asked_card(self : ClientCore, station : String, th : Int, seq : Int) -> Result[Option[base_codec::Json], String] {
+  let row = match store::get_chat_by_thread(self.db, station, th) {
+    sql::SqlResult::Ok(Some(rec)) =>
+    match base_codec::json_parse(rec.json) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => return Ok(None)
+    }
+    sql::SqlResult::Ok(None) => return Ok(None)
+    sql::SqlResult::Err(e) => return Err(e.to_string())
+  }
+  match views::asked_of_row(row) {
+    Some(d) => if proto_int(d, "seq") == Some(seq) { Ok(Some(d)) } else { Ok(None) }
+    None => Ok(None)
+  }
+}
+
+/// What a reply to a card quotes (`decisions.ts` `quoteOf`): its message as the agent's, by its author's name (else
+/// `agent`), with its `ts` where it has one; `None` for a card with no message.
+fn card_quote(asked : base_codec::Json) -> Option[base_codec::Json] {
+  let message = match base_codec::json_get(asked, "message") {
+    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => return None
+  }
+  let text = match proto_str(message, "text") {
+    Some(t) => t
+    None => ""
+  }
+  let author = match proto_str(message, "authorName") {
+    Some(a) => if a.length() > 0 { a } else { "agent" }
+    None => "agent"
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("author", base_codec::json_str(author)),
+    ("text", base_codec::json_str(text)),
+    ("comment", base_codec::json_str("")),
+    ("role", base_codec::json_str("agent")),
+  ]
+  match proto_str(message, "ts") {
+    Some(t) => if t.length() > 0 { fields.push(("ts", base_codec::json_str(t))) }
+    None => ()
+  }
+  Some(base_codec::json_obj(fields))
+}
+
 /// `decision.answer`.
 fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let target_st = match proto_str(params, "station") {
@@ -93,46 +139,43 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     Some(o) => o
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing option" }))
   }
-  let action = match proto_str(params, "action") {
-    Some(a) => a
-    None => "reply"
+  // (`core/calls.ts` `decision.answer`: the option trimmed, none refused)
+  let option = option.trim()
+  if option.length() == 0 {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "empty_option", message: i18n::tr(self.lang, "core-misc.params.empty_option") }))
   }
-  let entry = match store::get_entry_json(self.db, target_st, th, seq) {
-    sql::SqlResult::Ok(Some(raw_e)) =>
-    match base_codec::json_parse(raw_e) {
-      base_codec::JsonParseResult::Ok(ej) => Some(ej)
-      base_codec::JsonParseResult::Err(_) => None
-    }
-    _ => None
+  // The card the chat's row asks at `seq` decides the answer, and nothing else does (`views/calls.ts`
+  // `#pendingCard`, `decisions.ts` `asked`): a row that asks none there (answered, cleared, another `seq`, a chat
+  // not listed here) is answered already. An entry kept here, or an `action`, `optionId` or `ts` given, decides
+  // nothing.
+  let asked = match self.row_asked_card(target_st, th, seq) {
+    Ok(Some(d)) => d
+    Ok(None) =>
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "already_answered", message: i18n::tr(self.lang, "core-misc.call.already_answered") }))
+    Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
   }
-  // The option as its card has it, the card being here (`calls.ts` `decision.answer`, `decisions.ts`
-  // `resolveOption`): named by the words shown (in the viewer's language on a station approval card), its own
-  // label or its id. Closing, the station is sent its own label and id; replying, the words shown. An option the
-  // card here does not have (or a card of another type) is refused, never sent as given. Only with no card here
-  // is what was given sent.
-  let card = match entry {
-    Some(ej) => views::entry_card(ej)
-    None => None
-  }
-  let (option, option_id, closes) = match card {
+  let no_option = protocol::CoreError::{ code: "no_option", message: i18n::tr(self.lang, "core-misc.call.no_option") }
+  // The option as the card has it (`decisions.ts` `resolveOption`): named by the words shown (in the viewer's
+  // language on a station approval card), its own label or its id; one it does not have, or a card of another
+  // type (a `need`'s text card), is refused. Closing, the station is sent its own label and id; replying, the
+  // words shown, quoting the card's message (`decisions.ts` `answer`, `quoteOf`).
+  let picked = match base_codec::json_get(asked, "card") {
     Some(c) =>
     match views::resolve_card_option(c, option, lang=self.lang) {
-      // (what the card says decides: an `action` given never sends a reply option down `closed-card`)
-      Some(p) => (if p.closes { p.label } else { p.shown_label }, p.id, p.closes)
-      None =>
-      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "no_option", message: i18n::tr(self.lang, "core-misc.call.no_option") }))
+      Some(p) => p
+      None => return Some(protocol::CoreEvent::Err(id, no_option))
     }
-    None => (option, proto_str(params, "optionId"), action == "close")
+    None => return Some(protocol::CoreEvent::Err(id, no_option))
   }
-  if closes {
+  if picked.closes {
     let close_fields = [
       ("station", base_codec::json_str(target_st)),
       ("thread", base_codec::json_int(th)),
       ("seq", base_codec::json_int(seq)),
-      ("option", base_codec::json_str(option)),
+      ("option", base_codec::json_str(picked.label)),
     ]
-    match option_id {
-      Some(oid) => if oid.length() > 0 { close_fields.push(("optionId", base_codec::json_str(oid))) }
+    match picked.id {
+      Some(oid) => close_fields.push(("optionId", base_codec::json_str(oid)))
       None => ()
     }
     let close_params = base_codec::json_obj(close_fields)
@@ -143,25 +186,18 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
         ("opId", base_codec::json_int(op_id)),
         ("thread", base_codec::json_int(th)),
         ("seq", base_codec::json_int(seq)),
-        ("option", base_codec::json_str(option)),
+        ("option", base_codec::json_str(picked.label)),
         ("action", base_codec::json_str("close")),
       ]), None))
       Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "op_error", message: msg }))
     }
   }
-  // Station `hub.ts:758-776` recognizes a card answer ONLY via `quotes: [{ ts }]`!
-  let card_ts = match proto_str(params, "ts") {
-    Some(s) => if s.length() > 0 { Some(s) } else { None }
-    None =>
-    match entry {
-      Some(ej) => proto_str(ej, "ts")
-      None => None
-    }
+  let quote = match card_quote(asked) {
+    Some(q) => q
+    None => return Some(protocol::CoreEvent::Err(id, no_option))
   }
-  let quotes_opt = match card_ts {
-    Some(ts_s) => Some(base_codec::json_arr([base_codec::json_obj([("ts", base_codec::json_str(ts_s))])]))
-    None => base_codec::json_get(params, "quotes")
-  }
+  let option = picked.shown_label
+  let quotes_opt = Some(base_codec::json_arr([quote]))
   let ck = match proto_str(params, "idem") {
     Some(s) => s
     None => "card-" + th.to_string() + "-" + seq.to_string() + "-" + id.to_string()

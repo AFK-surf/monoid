@@ -1,4 +1,4 @@
-// The readers: processes of the MoonBit program (read/mb-reader.ts, `--data`), each with its own read-only connection,
+// The readers: processes of the reader (read/mb-reader.ts, `--data`), each with its own read-only connection,
 // in lines that share none of them: the store's log written into the database (`log`), the pages of sessions'
 // histories (`pages`), and every other read (`moved`), what devices ask and what the station tells alike. Among them,
 // bulk reads leave room for chat reads. None of these reads holds up writes. They are started when reads come and let
@@ -42,10 +42,7 @@ import { OUTFLOW_CHATS_PENDING } from "./outflow.ts";
 import { LAST_MESSAGE_PENDING, LEGACY_EDITS_PENDING, LEGACY_SAID_PENDING, PAGE_LETTER_PENDING, REMOTE_RUNS_PENDING, SAID_PENDING, TURN_COUNT_PENDING, USAGE_CHATS_PENDING } from "./store.ts";
 import { HttpError } from "./views.ts";
 import { repairMergedEditLookup } from "../store/schema.ts";
-import { EventEmitter } from "node:events";
-import { type Answer, type Ask, type BackfillOptions, MbReader, type ReaderLike, type Ready, type ResolvedReaderSelection, breakerOfSelection, engineOfSelection, fallbackModeOf, mbReaderBinary, pionBinary, resolveReaderSelectionAsync, resolveReaderSelectionOrPending } from "./mb-reader.ts";
-import { type PionBinaryStamp, pionCircuitBreaker } from "./pion-breaker.ts";
-import { resolveReaderEngine } from "./reader-select.ts";
+import { type Answer, type Ask, type BackfillOptions, MbReader, readerBinary, type ReaderLike, type Ready } from "./mb-reader.ts";
 import { type TelemetryEngine, readerTelemetry } from "./reader-telemetry.ts";
 import { wall } from "../ops/fibers.ts";
 import { roots as machineRoots } from "./machine.ts";
@@ -65,76 +62,7 @@ export const READS_PENDING = [LEGACY_EDITS_PENDING, LEGACY_SAID_PENDING, PAGE_LE
 const SLOW_MS = 2_000;
 
 /// `held`: the read it is answering, if any.
-/// `binary`: the resolved binary path spawned for this slot (used to retire idle slots on hot config change).
-type Slot = { worker: ReaderLike; held: Asked | null; idle?: () => void; retiring?: boolean; catalogVersion: number; binary?: string; engine?: TelemetryEngine; spawnedAt?: number; pionStamp?: PionBinaryStamp | null };
-
-/// Deferred `ReaderLike` handle that reserves a pool `Slot` while a cold Pion `--version`
-/// capability probe is in flight, without calling `readerBinary()` synchronously.
-/// Handles `postMessage` queueing, `terminate()` during probe (zero orphan spawn), and probe failure.
-class DeferredMbReader extends EventEmitter implements ReaderLike {
-  #inner: MbReader | null = null;
-  #queued: Ask[] = [];
-  #terminated = false;
-  #exited = false;
-  readonly #onSpawned: (binary: string, engine: TelemetryEngine, spawnedAt: number, pionStamp: PionBinaryStamp | null | undefined) => void;
-
-  constructor(data: string, resolveSelection: () => Promise<ResolvedReaderSelection>, onSpawned: (binary: string, engine: TelemetryEngine, spawnedAt: number, pionStamp: PionBinaryStamp | null | undefined) => void) {
-    super();
-    this.#onSpawned = onSpawned;
-    void resolveSelection().then(
-      (resolved) => {
-        if (this.#terminated || this.#exited) return;
-        let child: MbReader;
-        const engine = engineOfSelection(resolved);
-        const spawnedAt = wall.now();
-        try {
-          child = new MbReader(resolved.primaryBinary, data, { engine, fallbackMode: fallbackModeOf(resolved.selection), breaker: breakerOfSelection(resolved) });
-        } catch (err) {
-          this.#exited = true;
-          this.emit("error", err instanceof Error ? err : new Error(String(err)));
-          this.emit("exit", 1);
-          return;
-        }
-        this.#inner = child;
-        this.#onSpawned(resolved.primaryBinary, child.engine, spawnedAt, resolved.pionStamp);
-        child.on("message", (msg) => this.emit("message", msg));
-        child.on("error", (err) => this.emit("error", err));
-        child.on("exit", (code) => {
-          this.#exited = true;
-          this.emit("exit", code);
-        });
-        for (const ask of this.#queued.splice(0)) child.postMessage(ask);
-      },
-      (err) => {
-        if (this.#terminated || this.#exited) return;
-        this.#exited = true;
-        this.emit("error", err instanceof Error ? err : new Error(String(err)));
-        this.emit("exit", 1);
-      },
-    );
-  }
-
-  postMessage(ask: Ask): void {
-    if (this.#terminated || this.#exited) return;
-    if (this.#inner !== null) this.#inner.postMessage(ask);
-    else this.#queued.push(ask);
-  }
-
-  terminate(): Promise<number> {
-    if (this.#inner !== null) return this.#inner.terminate();
-    this.#terminated = true;
-    this.#queued.length = 0;
-    if (!this.#exited) {
-      this.#exited = true;
-      queueMicrotask(() => this.emit("exit", 0));
-    }
-    return Promise.resolve(0);
-  }
-
-  getHeapStatistics(): Promise<{ used_heap_size: number }> {
-    return this.#inner !== null ? this.#inner.getHeapStatistics() : Promise.resolve({ used_heap_size: 0 });
-  }
-}
+type Slot = { worker: ReaderLike; held: Asked | null; idle?: () => void; retiring?: boolean; catalogVersion: number; engine?: TelemetryEngine; spawnedAt?: number };
 
 /// A read in line or being answered: when it was asked and when a reader took it, and the reader it is best read in (a
 /// session's history, where its reading stands in memory).
@@ -150,7 +78,7 @@ type Asked = {
   reject: (error: Error) => void;
 };
 
-/// A read's answer: its text, or its bytes as the MoonBit reader gave them (never decoded where they are only passed on:
+/// A read's answer: its text, or its bytes as the reader gave them (never decoded where they are only passed on:
 /// `readBytes`).
 type Text = string | Buffer;
 type InFlightRead = { promise: Promise<Text>; controller: AbortController; waiters: number };
@@ -165,7 +93,7 @@ type Line = { told: boolean; size: number; room: boolean; slots: Slot[]; waiting
 const HOMES = 4096;
 /// How long after the store changes its log is written into the database (`checkpointSoon`): at most this often.
 const CHECKPOINT_MS = 2_000;
-/// Writing the store's log into the database (main.mbt `checkpoint`) is no read and waits for no one: it has a reader
+/// Writing the store's log into the database (stillfail-pion `checkpoint`) is no read and waits for no one: it has a reader
 /// of its own (`log`). In line behind reads, a checkpoint may wait as the log grows until the main connection writes it
 /// at its next commit (store.ts WAL_PAGES); on a device reader it can hold up interactive reads while reaching disk.
 const CHECKPOINT = "checkpoint";
@@ -212,15 +140,15 @@ function filling(op: string, args: unknown): boolean {
 /// Reads by the pages' readers (`pages`) in reference mode: a history's pages, read from files on disk rather than
 /// the database (`machineSessions` now runs on `places`).
 const PAGES = new Set(["timeline"]);
-/// A session's history, read by the MoonBit reader (station/mb src/history's transcripts.mbt) where its program is
+/// A session's history, read by the reader (stillfail-pion) where its program is
 /// there, on the pages' readers still: both its pages and where its reading stands (`transcriptState`, its live view's
 /// start), so that each reads on from what the reader it was read in last keeps (`homes`). Live tail reads (`tailRead`)
 /// run on their own `tail` line so they are never queued behind slow history scans.
 const HISTORY = new Set(["timeline", "transcriptState"]);
-/// The reads the MoonBit reader answers itself (station/mb src/readops) on the shared DB line (`moved`): with
+/// The reads the reader answers itself (stillfail-pion) on the shared DB line (`moved`): with
 /// `HISTORY`, `PLACE_OPS`, `TAIL_READ`, and the checkpoint, every read there is.
 const MOVED = new Set(["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "memory", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "changed", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl", "internalJobsEnds", "internalProfileHours"]);
-/// The reads of this machine's own Claude Code and Codex sessions: the MoonBit reader is told where they are kept, from
+/// The reads of this machine's own Claude Code and Codex sessions: the reader is told where they are kept, from
 /// this process's environment (read/machine.ts `roots`).
 const MACHINE = new Set(["machineSessions", "machineSession"]);
 /// A file a session's message names (read/sessions.ts `sessionPlace`): the program is given what only this process
@@ -233,7 +161,7 @@ const placeOf = (args: unknown) => {
     now: wall.now(),
   };
 };
-/// The reads that go by the time of day (a share used lately, a card answered lately): the MoonBit reader's clock is no
+/// The reads that go by the time of day (a share used lately, a card answered lately): the reader's clock is no
 /// wall's, so it is given the time as the read is asked. A device's reads are given no words: what a station would
 /// say there (a chat with no name, the local page and its admin, a refusal) the client says in its own language (the
 /// owner, 2026-11-09; core-ts chat-row.ts `worded`, entries.ts `authorNameOf`). Only what the station says itself is
@@ -267,7 +195,7 @@ export class Readers {
   private told: Line;
   /// The store's log written into the database (CHECKPOINT), by a reader of its own.
   private log: Line;
-  /// The reads the MoonBit reader answers (MOVED), for devices and streams alike.
+  /// The reads the reader answers (MOVED), for devices and streams alike.
   private moved: Line;
   /// The reader each session's history was last read in (`timeline`).
   private homes = new Map<string, Slot>();
@@ -323,7 +251,7 @@ export class Readers {
   /// When set, `start()` ALWAYS spawns `#explicitBinary` and never auto-selects.
   #explicitOverride = false;
   #explicitBinary: string | null = null;
-  /// The MoonBit/Pion reader's program (read/mb-reader.ts); `null` where a test's reference answers instead (`reference`).
+  /// The reader's program (read/mb-reader.ts); `null` where a test's reference answers instead (`reference`).
   /// In auto-selection mode, returns a stable non-null identity `"auto"` with zero disk probes on the main thread.
   get mbReader(): string | null {
     if (this.#explicitOverride) return this.#explicitBinary;
@@ -373,81 +301,12 @@ export class Readers {
     this.minutes.start();
   }
 
-  /// Current synchronous auto-selection state (`bypass` for explicit/reference, `binary`, `pending`, or `unavailable`).
-  #currentAutoSelection():
-    | { kind: "bypass" }
-    | { kind: "pending" }
-    | { kind: "unavailable" }
-    | { kind: "binary"; binary: string } {
-    if (this.#explicitOverride || this.reference !== undefined) return { kind: "bypass" };
-    try {
-      const sel = resolveReaderSelectionOrPending("data", { config: this.backfill.readers, logAt: "readers" });
-      return sel.pending ? { kind: "pending" } : { kind: "binary", binary: sel.primaryBinary };
-    } catch {
-      return { kind: "unavailable" };
-    }
-  }
-
-  /// Retire idle slots (including idle `kept` slots) whose spawned binary no longer matches the current
-  /// live `"data"` reader selection, or ALL idle slots when hot-switched to an unavailable/pending target.
-  /// In-flight slots finish cleanly; once idle they will be retired on the next pump before serving new reads.
-  retireMismatchedIdle(targetLine?: Line): number {
-    if (this.closed || this.#explicitOverride || this.reference !== undefined) return 0;
-    const lines = targetLine !== undefined ? [targetLine] : [this.asked, this.told, this.pages, this.tail, this.places, this.log, this.moved];
-    if (!lines.some((line) => line.slots.some((s) => s.held === null && !s.retiring))) return 0;
-    const config = typeof this.backfill.readers === "function" ? this.backfill.readers() : this.backfill.readers;
-    // Optimistically pass `hasPionBinary: true` to stay disk-free here; if the Pion binary is
-    // actually absent on disk, `pionBin === null` below falls through to `#currentAutoSelection()`.
-    const probe = resolveReaderEngine("data", { config, hasPionBinary: true });
-    const breaker = config?.breaker === null ? null : (config?.breaker ?? pionCircuitBreaker);
-    const mbBin = probe.engine === "mb" ? mbReaderBinary() : undefined;
-    const pionBin = probe.engine === "pion" ? pionBinary() : undefined;
-    let fallbackSelection:
-      | { kind: "bypass" }
-      | { kind: "pending" }
-      | { kind: "unavailable" }
-      | { kind: "binary"; binary: string }
-      | undefined;
-    const currentAuto = () => (fallbackSelection ??= this.#currentAutoSelection());
-    let retired = 0;
-    for (const line of lines) {
-      for (const slot of line.slots.filter((s) => {
-        if (s.held !== null || s.retiring) return false;
-        if (probe.engine === "mb") {
-          return mbBin === null || (s.binary !== undefined && s.binary !== mbBin);
-        }
-        // Steady-state Pion fast path: stay stat-free on the per-read pump hot path (only check
-        // in-memory config/path and breaker state), so warm idle Pion readers do not call `statSync`
-        // on every read nor get retired mid-auto-update while `<app>/` is being swapped.
-        if (probe.engine === "pion" && pionBin !== null && s.engine === "pion" && s.binary === pionBin) {
-          return probe.source === "default" && breaker !== null && breaker.isDemoted("data", s.pionStamp ?? null) && mbReaderBinary() !== null;
-        }
-        const cur = currentAuto();
-        if (cur.kind === "bypass") return false;
-        if (cur.kind === "unavailable") return true;
-        if (cur.kind === "pending") return s.binary !== undefined;
-        return s.binary !== undefined && s.binary !== cur.binary;
-      })) {
-        slot.idle?.();
-        slot.idle = undefined;
-        slot.retiring = true;
-        line.slots = line.slots.filter((s) => s !== slot);
-        void slot.worker.terminate();
-        retired++;
-      }
-    }
-    return retired;
-  }
-
   private start(line: Line): { slot: Slot } | { error: Error } {
     let worker: ReaderLike;
-    let spawnedBinary: string | undefined;
     let spawnedEngine: TelemetryEngine | undefined;
     let spawnedAt: number | undefined;
-    let spawnedStamp: PionBinaryStamp | null | undefined;
     if (this.#explicitOverride) {
       if (this.#explicitBinary !== null) {
-        spawnedBinary = this.#explicitBinary;
         spawnedAt = wall.now();
         const reader = new MbReader(this.#explicitBinary, this.data);
         spawnedEngine = reader.engine;
@@ -461,26 +320,16 @@ export class Readers {
       worker = this.reference(this.data);
     } else {
       try {
-        const sel = resolveReaderSelectionOrPending("data", { config: this.backfill.readers, logAt: "readers" });
-        if (sel.pending) {
-          worker = new DeferredMbReader(
-            this.data,
-            () => resolveReaderSelectionAsync("data", { config: this.backfill.readers, logAt: "readers" }),
-            (bin, eng, at, stamp) => { slot.binary = bin; slot.engine = eng; slot.spawnedAt = at; slot.pionStamp = stamp; },
-          );
-        } else {
-          spawnedBinary = sel.primaryBinary;
-          spawnedAt = wall.now();
-          spawnedStamp = sel.pionStamp;
-          const reader = new MbReader(sel.primaryBinary, this.data, { engine: engineOfSelection(sel), fallbackMode: fallbackModeOf(sel.selection), breaker: breakerOfSelection(sel) });
-          spawnedEngine = reader.engine;
-          worker = reader;
-        }
+        const sel = readerBinary();
+        spawnedAt = wall.now();
+        const reader = new MbReader(sel, this.data);
+        spawnedEngine = reader.engine;
+        worker = reader;
       } catch (err) {
         return { error: err instanceof Error ? err : new Error(String(err)) };
       }
     }
-    const slot: Slot = { worker, held: null, catalogVersion: 0, binary: spawnedBinary, engine: spawnedEngine, spawnedAt, pionStamp: spawnedStamp };
+    const slot: Slot = { worker, held: null, catalogVersion: 0, engine: spawnedEngine, spawnedAt };
     const slotEngine = (): TelemetryEngine | null => slot.engine ?? (slot.worker instanceof MbReader ? slot.worker.engine : null);
     const begun = wall.now();
     worker.on("message", (answer: Answer | Ready) => {
@@ -613,7 +462,7 @@ export class Readers {
     return this.answer(op, args, lang, options).then((text) => typeof text === "string" ? text : text.toString());
   }
 
-  /// A read's answer as bytes, for what only passes it on (a device's request): the MoonBit reader's as it gave them.
+  /// A read's answer as bytes, for what only passes it on (a device's request): the reader's as it gave them.
   readBytes(op: string, args: unknown, lang: Ask["lang"], options: { told?: boolean; background?: boolean; signal?: AbortSignal } = {}): Promise<Buffer> {
     return this.answer(op, args, lang, options).then((text) => typeof text === "string" ? Buffer.from(text) : text);
   }
@@ -771,9 +620,9 @@ export class Readers {
   /// Prepare only the requested chats' last messages in bounded slices for the archive and notices.
   prepareArchiveLast(threads: readonly number[], signal?: AbortSignal): Promise<void> {
     if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
-    // (by the MoonBit builder, station/mb's src/archivelast)
+    // (by the reader's builder, stillfail-pion)
     const path = join(this.data, "stillfail.db");
-    this.archiveLast ??= new RequestedBuilder(this.backfill, { select: { mode: "archive-last", options: { config: this.backfill.readers, logAt: "readers" } }, args: ["--builder", "archive-last", "--db", path] },
+    this.archiveLast ??= new RequestedBuilder(this.backfill, { args: ["--builder", "archive-last", "--db", path] },
       "thread", "archive last message", (thread, cancel) => ({ thread, archiveLast: true, cancel }));
     return this.covered(this.archiveLast.ready(threads, signal), signal);
   }
@@ -781,10 +630,10 @@ export class Readers {
   /// Share the bounded old-edit preparation between notices, and leave a cancelled request unattended.
   prepareLegacyEdits(signal?: AbortSignal): Promise<void> {
     if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
-    // (by the MoonBit builder, station/mb's src/legacy; a store whose merged view must be switched first repaired by
+    // (by the reader's builder, stillfail-pion; a store whose merged view must be switched first repaired by
     // the station's writer, `repairEdits`, and asked again)
     const path = join(this.data, "stillfail.db");
-    this.legacyEdits ??= new RequestedBuilder(this.backfill, { select: { mode: "legacy-edits", options: { config: this.backfill.readers, logAt: "readers" } }, args: ["--builder", "legacy-edits", "--db", path],
+    this.legacyEdits ??= new RequestedBuilder(this.backfill, { args: ["--builder", "legacy-edits", "--db", path],
       repair: () => {
         if (this.repairEdits !== null) return this.repairEdits();
         // (readers given no writer, a test's: a connection of its own for the repair, waiting for no lock)
@@ -822,9 +671,9 @@ export class Readers {
   /// Share the initial old-message scan between pages waiting for it.
   prepareLegacySaid(signal?: AbortSignal): Promise<void> {
     if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
-    // (by the MoonBit builder, station/mb's src/legacy)
+    // (by the reader's builder, stillfail-pion)
     const path = join(this.data, "stillfail.db");
-    this.legacySaid ??= new RequestedBuilder(this.backfill, { select: { mode: "legacy-said", options: { config: this.backfill.readers, logAt: "readers" } }, args: ["--builder", "legacy-said", "--db", path] },
+    this.legacySaid ??= new RequestedBuilder(this.backfill, { args: ["--builder", "legacy-said", "--db", path] },
       "thread", "legacy said", (thread, cancel) => ({ thread, legacySaid: true, cancel }));
     return this.covered(this.legacySaid.ready([0], signal), signal);
   }
@@ -832,7 +681,7 @@ export class Readers {
   prepareJobEndedTime(signal?: AbortSignal): Promise<void> {
     if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
     const path = join(this.data, "stillfail.db");
-    this.jobEndedTime ??= new RequestedBuilder(this.backfill, { select: { mode: "session-backfill", options: { config: this.backfill.readers, logAt: "readers" } }, args: ["--builder", "session-backfill", "--db", path] },
+    this.jobEndedTime ??= new RequestedBuilder(this.backfill, { args: ["--builder", "session-backfill", "--db", path] },
       "thread", "job ended time", (_thread, cancel) => ({ kind: "job-ended-time", cancel }));
     return this.covered(this.jobEndedTime.ready([0], signal), signal);
   }
@@ -840,9 +689,9 @@ export class Readers {
   /// Prepare only the requested old chats' letter-message keys, sharing progress and handover with other readers.
   preparePageLetters(threads: readonly number[], signal?: AbortSignal): Promise<void> {
     if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
-    // (by the MoonBit builder, station/mb's src/letters)
+    // (by the reader's builder, stillfail-pion)
     const path = join(this.data, "stillfail.db");
-    this.pageLetters ??= new RequestedBuilder(this.backfill, { select: { mode: "page-letters", options: { config: this.backfill.readers, logAt: "readers" } }, args: ["--builder", "page-letters", "--db", path] },
+    this.pageLetters ??= new RequestedBuilder(this.backfill, { args: ["--builder", "page-letters", "--db", path] },
       "thread", "old page letters", (thread, cancel) => ({ thread, pageLetters: true, cancel }));
     return this.covered(this.pageLetters.ready(threads, signal), signal);
   }
@@ -1158,7 +1007,6 @@ export class Readers {
   /// read passes a waiting bulk read to the one left.
   private pump(line: Line) {
     if (this.closed) return;
-    this.retireMismatchedIdle(line);
     while (line.waiting.length > 0) {
       const bulkHeld = line.slots.filter((s) => s.held !== null && !interactive(s.held) && !s.held.background).length;
       const limited = line.room && line.size > 1 && bulkHeld >= line.size - 1;
@@ -1219,7 +1067,7 @@ export class Readers {
     asked.ask.names = [...this.names];
     asked.ask.processes = [...this.processes()];
     asked.ask.clientKeys = [...this.clientKeys()];
-    // (the MoonBit reader's prices are the catalog's as well: read/usage.ts `price`)
+    // (the reader's prices are the catalog's as well: read/usage.ts `price`)
     const current = catalog();
     if (slot.catalogVersion !== current.version) {
       asked.ask.catalog = current.models;
@@ -1228,7 +1076,7 @@ export class Readers {
     slot.worker.postMessage(asked.ask);
   }
 
-  /// The store changed: what its log (the WAL) holds is written into the database shortly, by a reader (main.mbt
+  /// The store changed: what its log (the WAL) holds is written into the database shortly, by a reader (stillfail-pion
   /// `checkpoint`), one at a time, at most once a CHECKPOINT_MS. The main thread does not (store.ts): there it held
   /// every device while it reached the disk.
   checkpointSoon() {
@@ -1280,7 +1128,7 @@ export class Readers {
     return trimmed;
   }
 
-  /// The log written into the database waiting a while for the readers, and its file cut (main.mbt `checkpoint`'s
+  /// The log written into the database waiting a while for the readers, and its file cut (stillfail-pion `checkpoint`'s
   /// `hard`): it grew past its bound (ops/storage.ts `walCheckpoint`). What SQLite answered.
   async checkpointHard(): Promise<unknown> {
     return JSON.parse(await this.read(CHECKPOINT, { hard: true }, "en"));

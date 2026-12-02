@@ -6,7 +6,7 @@
 //   message in a still.fail chat, and in a platform's thread (Slack, Feishu, a group) only one handed to a session
 //   (its deliveries), so a colleague's word to someone else there, not mentioning the bot, leaves it waiting. A newer
 //   conversational card replaces it; a system card does not, nor does it replace a system card.
-// What reads a card (the station's store, its reads in station/mb and the reads they are held to in test/reference)
+// What reads a card (the station's store, its reads in stillfail-pion and the reads they are held to in test/reference)
 // goes by these, one text each.
 
 import { STILLFAIL_SURFACE } from "./rows.ts";

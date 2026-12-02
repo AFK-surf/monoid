@@ -9,8 +9,8 @@
 // Antigravity CLI conversation the CLI keeps in a profile's home there (`cliKept`): the station's transcript alone does
 // not take it up.
 //
-// The gathering, the placing and the preview are the MoonBit program's (`--builder replica-carry`, station/mb's
-// src/replica/carry.mbt), a process of its own each, so none of their walking, hashing, git or linking is on the main
+// The gathering, the placing and the preview are the reader's (`--builder replica-carry`,
+// stillfail-pion), a process of its own each, so none of their walking, hashing, git or linking is on the main
 // thread; a cancel ends it at once. The program is built for every system a station runs on: there is no gathering in
 // TypeScript to fall back to (the one it replaced, station/test/carry-reference.ts, is the tests' only, which the
 // program is compared with: station/test/mb-replica-carry.test.ts).
@@ -24,9 +24,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { claudeProject } from "../read/transcript.ts";
 import { HASH } from "./format.ts";
 import { wall } from "../ops/fibers.ts";
-import { MbProcess, type ResolvedReaderSelection, breakerOfSelection, engineOfSelection, fallbackModeOf, mbReaderBinary, pionBinary, resolveReaderSelectionAsync, resolveReaderSelectionOrPending } from "../read/mb-reader.ts";
-import { type ReaderSelectConfig, resolveReaderEngine } from "../read/reader-select.ts";
-import { type TelemetryEngine, readerTelemetry } from "../read/reader-telemetry.ts";
+import { MbProcess, readerBinary } from "../read/mb-reader.ts";
+import { readerTelemetry } from "../read/reader-telemetry.ts";
 import { BUILTIN_SKILLS, FEEDBACK_SKILL, RETIRED_SKILLS } from "../sessions/agent-home.ts";
 
 /// A file that goes along, a line of its session's list: where it is (under the station's data directory), its bytes'
@@ -189,27 +188,26 @@ export const listFile = (scratch: string, key: string) => join(scratch, "lists",
 const OWN_SKILLS = [...BUILTIN_SKILLS, FEEDBACK_SKILL, ...RETIRED_SKILLS];
 
 /// One ask of the program (`--builder replica-carry`): its answer, or its error; ended at once where `signal` says (a
-/// cancel: "called off"). `binary`: the program (mbReaderBinary unless a test says). Settled only once the program has
+/// cancel: "called off"). `binary`: the program (readerBinary unless a test says). Settled only once the program has
 /// ended (it ends as it answers; a cancel kills it): what asked never goes on while it still runs (a test file's end
 /// found one so on Linux, setup-env.mjs's leftover, and failed the file).
-const MISSING_CARRY_BINARY_ERROR = "the station's MoonBit program (stillfail-reader) is not here: its files cannot be gathered or placed";
+const MISSING_CARRY_BINARY_ERROR = "the station's reader (stillfail-pion) is not here: its files cannot be gathered or placed";
 
 export function inProgram<T>(
   asked: Record<string, unknown> & { dataDir: string },
   signal?: AbortSignal,
   binary?: string | null,
-  readers?: ReaderSelectConfig | (() => ReaderSelectConfig),
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error("called off"));
     if (binary === null) return reject(new Error(MISSING_CARRY_BINARY_ERROR));
 
-    const spawnAndRun = (bin: string, engine?: TelemetryEngine, resolved?: ResolvedReaderSelection) => {
+    const spawnAndRun = (bin: string) => {
       if (signal?.aborted) return reject(new Error("called off"));
       const startedAt = wall.now();
       let p: MbProcess;
       try {
-        p = new MbProcess(bin, ["--builder", "replica-carry", "--sep", sep, "--shell-dir", join(asked.dataDir, "shell")], { engine, fallbackMode: resolved !== undefined ? fallbackModeOf(resolved.selection) : undefined, breaker: resolved !== undefined ? breakerOfSelection(resolved) : undefined });
+        p = new MbProcess(bin, ["--builder", "replica-carry", "--sep", sep, "--shell-dir", join(asked.dataDir, "shell")]);
       } catch (e) {
         return reject(e instanceof Error ? e : new Error(String(e)));
       }
@@ -255,37 +253,13 @@ export function inProgram<T>(
       return;
     }
 
-    // Preserve exact missing-binary error message when mb is unavailable and pion isn't selected/present.
-    // Pion-first check matches `usage/counter.ts:96`: when Pion is selected and present, skip `mbReaderBinary()`.
-    const cfg = typeof readers === "function" ? readers() : readers;
-    const intent = resolveReaderEngine("replica-carry", { config: cfg, hasPionBinary: true });
-    const hasPion = intent.engine === "pion" && pionBinary() !== null;
-    if (!hasPion && mbReaderBinary() === null) {
+    let resolved: string;
+    try {
+      resolved = readerBinary();
+    } catch {
       return reject(new Error(MISSING_CARRY_BINARY_ERROR));
     }
-
-    let sync;
-    try {
-      sync = resolveReaderSelectionOrPending("replica-carry", { config: readers, logAt: "replica" });
-    } catch (e) {
-      return reject(e instanceof Error ? e : new Error(String(e)));
-    }
-    if (!sync.pending) {
-      // Synchronous fast path: spawn in the same call stack as `inProgram()` (keeps mb-replica-carry.test.ts:495-502).
-      spawnAndRun(sync.primaryBinary, engineOfSelection(sync), sync);
-      return;
-    }
-
-    resolveReaderSelectionAsync("replica-carry", { config: readers, logAt: "replica" }, signal).then(
-      (resolved) => {
-        try {
-          spawnAndRun(resolved.primaryBinary, engineOfSelection(resolved), resolved);
-        } catch (err) {
-          reject(err instanceof Error ? err : new Error(String(err)));
-        }
-      },
-      (err) => reject(err instanceof Error ? err : new Error(String(err))),
-    );
+    spawnAndRun(resolved);
   });
 }
 
@@ -298,8 +272,7 @@ export const gatherSoon = (
   signal?: AbortSignal,
   agent: string | null = null,
   keys: readonly string[] | null = null,
-  readers?: ReaderSelectConfig | (() => ReaderSelectConfig),
-) => inProgram<Gathered>({ op: "gather", dataDir, db, ws, home, scratch, agent, keys, own: OWN_SKILLS }, signal, undefined, readers);
+) => inProgram<Gathered>({ op: "gather", dataDir, db, ws, home, scratch, agent, keys, own: OWN_SKILLS }, signal);
 
 export type PlaceAuth = {
   allowedRooms?: Record<string, string>;
@@ -316,7 +289,6 @@ export const placeSoon = (
   aside: string | null = null,
   placed: string | null = null,
   projects = false,
-  readers?: ReaderSelectConfig | (() => ReaderSelectConfig),
   auth?: PlaceAuth,
 ) =>
   inProgram<Placed>(
@@ -334,9 +306,6 @@ export const placeSoon = (
       ...(auth?.allowedTranscripts !== undefined ? { allowedTranscripts: [...auth.allowedTranscripts] } : {}),
       ...(auth?.skipUnallowedTranscripts === true ? { skipUnallowedTranscripts: true } : {}),
     },
-    undefined,
-    undefined,
-    readers,
   );
 
 export const sizesSoon = (
@@ -344,16 +313,14 @@ export const sizesSoon = (
   db: string,
   keys: readonly string[],
   sizing: Sizing,
-  readers?: ReaderSelectConfig | (() => ReaderSelectConfig),
-) => inProgram<Sized[]>({ op: "sizes", dataDir, db, keys, sizing, own: OWN_SKILLS }, undefined, undefined, readers);
+) => inProgram<Sized[]>({ op: "sizes", dataDir, db, keys, sizing, own: OWN_SKILLS });
 
 export const previewSoon = (
   dataDir: string,
   db: string,
   ws: string,
   home: boolean,
-  readers?: ReaderSelectConfig | (() => ReaderSelectConfig),
-) => inProgram<Counted>({ op: "preview", dataDir, db, ws, home }, undefined, undefined, readers);
+) => inProgram<Counted>({ op: "preview", dataDir, db, ws, home });
 
 export type RuntimeTranscriptEntry = { key: string; runtime: string; id: string; profile: string | null; oldWorkspace?: string | null };
 

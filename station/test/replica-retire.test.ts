@@ -1,5 +1,5 @@
 // A station retired from a workspace (replica/retire.ts): its chats go on on the station picked, beside that one's own,
-// with their agents' transcripts and their rooms (carry.ts, the MoonBit program's), a linked worktree made again there by git from its
+// with their agents' transcripts and their rooms (carry.ts, the reader's), a linked worktree made again there by git from its
 // remote and its commits no remote has; a thread both stations followed stays the one there; the retired station's
 // connects named as they are there, its accounts moved there first. Each side started again at each step goes on; one
 // that failed is said, not tried again by itself; a cancel calls it off where it can, at once. What goes in one message
@@ -42,7 +42,7 @@ import { Retiring, retiredWs, sessionKey } from "../src/sessions/hub.ts";
 import { WorkspaceConnects } from "../src/connects/workspace.ts";
 import { EVENT, TAKE } from "../src/connects/remote.ts";
 import { Store } from "../src/store/store.ts";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { HOME, ORIGIN, OTHER, chat, dataDir, station } from "./replica-fakes.ts";
 import { Rig, matches, message, reply, settle } from "./hub-fakes.ts";
 
@@ -933,7 +933,7 @@ test("a build's output known by what is in it stays behind outside a checkout, a
     put(join(dir, ".rustc_info.json"), "{}");
     put(join(dir, "debug", "app"), "built\n");
   };
-  // (outside any checkout: a MoonBit module's build and packages, a Cargo target named otherwise)
+  // (outside any checkout: a module's build and packages, a Cargo target named otherwise)
   put(join(ws, "mb", "moon.mod.json"), "{}");
   put(join(ws, "mb", "_build", "wasm-gc", "main.wasm"), "built\n");
   put(join(ws, "mb", ".mooncakes", "lib", "x.mbt"), "fetched\n");
@@ -1141,8 +1141,8 @@ test("a copy put in beside a station's own chats: its threads given ids there, a
   const again = new DatabaseSync(join(to, "stillfail.db"));
   assert.equal((again.prepare("SELECT COUNT(*) AS n FROM entries").get() as Json).n, rows);
   again.close();
-  // the MoonBit program makes the same of it
-  const binary = mbReaderBinary();
+  // the reader makes the same of it
+  const binary = pionBinary();
   if (binary !== null) {
     const copy = join(twin, "restore", "copy");
     mkdirSync(copy, { recursive: true });

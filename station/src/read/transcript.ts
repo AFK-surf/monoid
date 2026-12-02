@@ -1,6 +1,6 @@
 // Where a runtime's own session transcripts are (each runtime's place in a home, the shared place, a session's places
 // and what was learned of where its files went), the shape of an entry of a timeline, and times as transcripts write
-// them. Reading a transcript into entries is the MoonBit program's (mb/src/history: the readers' pages, the live view's
+// them. Reading a transcript into entries is the reader's (stillfail-pion: the readers' pages, the live view's
 // `tailRead`); the TypeScript that read them before is the tests' (test/reference/transcript.ts), which the program is
 // compared with. Nothing here touches the file system: a transcript is looked for by a `Looking`, which
 // read/transcript-soon.ts answers off the station's thread.
@@ -12,7 +12,7 @@ import { runtimeKind, type RuntimeKind } from "../agents/runtime.ts";
 /// `inScript`: a call's result that is in its script's output (said so by the client in its words, its text "").
 export type TimelineEntry = { at: string | null; kind: string; text: string; tool?: string; ok?: boolean; callId?: string; subagent?: boolean; brief?: boolean; inScript?: true };
 
-/// Where a transcript's reading stands (mb/src/history `Tail` `snapshot`): where its next read goes on from and what it
+/// Where a transcript's reading stands (stillfail-pion `Tail` `snapshot`): where its next read goes on from and what it
 /// keeps between reads, without the entries read; a read made from it reads on as the one it was taken of would.
 export type TailState = { path: string; runtime?: RuntimeKind; offset: number; partial: string; count: number; inner: [string, number][]; packedStamp: string | null };
 /// A transcript and the runtime that wrote it. A plain path uses the chain's default runtime.

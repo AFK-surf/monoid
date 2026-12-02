@@ -890,6 +890,7 @@ fn profile_sign_in_node(
           },
           open.copied,
           runtime=fn() { text(p(), "runtime") },
+          kind=fn() { text(p(), "signInKind") },
           in_station=(fn() { text(s(), "name") }, fn() { is_doing(core, ["profile.loginBrowser"], on) }, fn(what) {
             @settings.act(core, what, "profile.loginBrowser", params(), then=fn(v) { (core.open_screen)(address, text(Some(v), "screen")) })
           }),
@@ -1037,12 +1038,12 @@ fn login_code_sent(core : Core, name : String, params : Json, sent : () -> Unit,
 ///|
 /// What the person does in the browser for a sign-in under way (LoginSteps), in node `v`, as its `job` says it now: the
 /// link and the code to paste back (Claude, Devin), the code to enter on the page that opens (DeviceCode: Codex, Grok,
-/// OpenCode, Kimi, Cursor's page alone: copied as it is opened, `copied` saying so); while it is checked or added, said
-/// so. `send`: a code pasted back sent, then `sent` (its field emptied), or `refused` with why (said under the field, the
-/// code kept in it to be mended, till it is edited); `sending` while it is. Where its job says the
-/// station has a browser of its own (`browser`), the same page there (`in_station`: the station's name, whether it is
-/// being opened, and what opens it given what it is called) is a button beside the page's button; copying the link
-/// stays in the ⋯ after them.
+/// OpenCode, Kimi, Copilot, Kiro, Cursor's page alone: copied as it is opened, `copied` saying so); while it is checked
+/// or added, said so. Its words follow its `kind` (sign_in_kind). `send`: a code pasted back sent, then `sent` (its
+/// field emptied), or `refused` with why (said under the field, the code kept in it to be mended, till it is edited);
+/// `sending` while it is. Where its job says the station has a browser of its own (`browser`), the same page there
+/// (`in_station`: the station's name, whether it is being opened, and what opens it given what it is called) is a button
+/// beside the page's button; copying the link stays in the ⋯ after them.
 pub fn login_steps_node(
   v : @view.View,
   core : Core,
@@ -1052,9 +1053,11 @@ pub fn login_steps_node(
   send : (String, () -> Unit, (String) -> Unit) -> Unit,
   copied : @signals.Signal[Bool],
   runtime? : () -> String = fn() { "" },
+  kind? : () -> String = fn() { "" },
   lead? : () -> String = fn() { "" },
   in_station? : (() -> String, () -> Bool, (String) -> Unit),
 ) -> Unit {
+  let sign_in = fn() { sign_in_kind(kind(), provider(), runtime()) }
   let state = fn() { text(job(), "state") }
   let url = fn() { text(job(), "url") }
   // (1 a code to paste back, 2 a device's code, 6 a Google Cloud project to give (a company's Google account with no
@@ -1089,7 +1092,7 @@ pub fn login_steps_node(
                 if text(j, "screen") != "" { "common.login.backToStation" } else { "common.login.openInStation" },
                 args=[("station", @signals.untracked(name))],
               )
-              let claude = @signals.untracked(provider) == "Claude" && text(j, "screen") == ""
+              let claude = @signals.untracked(sign_in) == "claude" && text(j, "screen") == ""
               @settings.confirm_claude_auth(claude, fn() { go(label) })
             },
             tone=Plain,
@@ -1132,15 +1135,14 @@ pub fn login_steps_node(
         q.box(fn(st) {
           @sf.style_node(st, fn() { pf_step })
           @sf.words_node(st, fn() {
-            if provider() == "Devin" {
-              @sf.t("web-pages.profiles.step1Devin", args=[("name", @sf.product())])
-            } else if provider() == "Google Colab" {
-              @sf.t("web-pages.profiles.step1Colab", args=[("name", @sf.product())])
-            } else if provider() == "Google" {
-              @sf.t("web-pages.profiles.step1Google", args=[("name", @sf.product())])
-            } else {
-              @sf.t("web-pages.profiles.step1", args=[("name", @sf.product())])
+            let key = match sign_in() {
+              "claude" => "web-pages.profiles.step1"
+              "devin" => "web-pages.profiles.step1Devin"
+              "colab" => "web-pages.profiles.step1Colab"
+              "google" => "web-pages.profiles.step1Google"
+              _ => "web-pages.profiles.step1Generic"
             }
+            @sf.t(key, args=[("name", @sf.product())])
           }, fn() { pf_words })
           |> ignore
           st.box(fn(r) {
@@ -1148,7 +1150,7 @@ pub fn login_steps_node(
             r.width_share(Is(1.0)).wraps(Is(Some(pf_step_buttons_gap))) |> ignore
             @sf.button_node(r, fn() { @sf.t("web-pages.profiles.openAuth") }, fn() {
               let link = @signals.untracked(url)
-              @settings.confirm_claude_auth(@signals.untracked(provider) == "Claude", fn() { (core.open_link)(link) })
+              @settings.confirm_claude_auth(@signals.untracked(sign_in) == "claude", fn() { (core.open_link)(link) })
             }, tone=Primary, icon="external")
             |> ignore
             station_browser(r)
@@ -1160,7 +1162,7 @@ pub fn login_steps_node(
         typed_step(
           q,
           fn() {
-            if provider() == "Devin" {
+            if sign_in() == "devin" {
               @sf.t("web-pages.profiles.step2Devin")
             } else {
               @sf.t("web-pages.profiles.step2")
@@ -1173,7 +1175,7 @@ pub fn login_steps_node(
       2 => {
         // no code where the page only asks to confirm (Cursor's); OpenCode's and Kimi's carry it in their address
         let code = fn() { text(job(), "userCode") }
-        let filled = fn() { provider() == "OpenCode" || provider() == "Kimi" || code() == "" }
+        let filled = fn() { sign_in() == "opencode" || sign_in() == "kimi" || code() == "" }
         q.box(fn(d) {
           @sf.style_node(d, fn() { pf_device })
           d.show(at_once=true, fn() { lead() != "" }, fn(l) {
@@ -1207,7 +1209,7 @@ pub fn login_steps_node(
                 let link = @signals.untracked(url)
                 let words = @signals.untracked(code)
                 let filled = @signals.untracked(filled)
-                @settings.confirm_claude_auth(@signals.untracked(provider) == "Claude", fn() {
+                @settings.confirm_claude_auth(@signals.untracked(sign_in) == "claude", fn() {
                   if !filled {
                     @ui.clipboard_set(words)
                     copied.set(true)
@@ -1224,18 +1226,15 @@ pub fn login_steps_node(
           })
           |> ignore
           @sf.words_node(d, fn() {
-            if code() == "" {
-              @sf.t("web-pages.profiles.deviceCodeNoteCursor")
-            } else if runtime() == "kiro" {
-              @sf.t("web-pages.profiles.deviceCodeNoteKiro")
-            } else {
-              match provider() {
-                "OpenCode" => @sf.t("web-pages.profiles.deviceCodeNoteOpencode")
-                "Kimi" => @sf.t("web-pages.profiles.deviceCodeNoteKimi")
-                "Kiro" => @sf.t("web-pages.profiles.deviceCodeNoteKiro")
-                "Grok" => @sf.t("web-pages.profiles.deviceCodeNoteGrok")
-                _ => @sf.t("web-pages.profiles.deviceCodeNote", args=[("name", @sf.product())])
-              }
+            match sign_in() {
+              "chatgpt" => @sf.t("web-pages.profiles.deviceCodeNote", args=[("name", @sf.product())])
+              "cursor" => @sf.t("web-pages.profiles.deviceCodeNoteCursor")
+              "opencode" => @sf.t("web-pages.profiles.deviceCodeNoteOpencode")
+              "kimi" => @sf.t("web-pages.profiles.deviceCodeNoteKimi")
+              "kiro" => @sf.t("web-pages.profiles.deviceCodeNoteKiro")
+              "grok" => @sf.t("web-pages.profiles.deviceCodeNoteGrok")
+              "copilot" => @sf.t("web-pages.profiles.deviceCodeNoteCopilot")
+              _ => @sf.t("web-pages.profiles.deviceCodeNoteGeneric")
             }
           }, fn() { pf_muted })
           |> ignore
@@ -1247,6 +1246,31 @@ pub fn login_steps_node(
       _ => waiting(q, fn() { @sf.t("web-pages.profiles.generatingLink", args=[("provider", provider())]) })
     }
   })
+}
+
+///|
+/// Which steps' words a sign-in takes: its `kind` as the core says it (`signInKind`, `FlowSignIn.kind`), else, from a
+/// core of before it, worked out from whom it goes to (`provider`) and its runtime (Kiro's and Copilot's by runtime:
+/// their accounts sign in with Google or GitHub). Empty: none known, the steps' words naming no one. (A compat shim for
+/// older cores: drop all but `kind` 7 days after the core that sends `signInKind` and `FlowSignIn.kind` ships.)
+fn sign_in_kind(kind : String, provider : String, runtime : String) -> String {
+  if kind != "" {
+    return kind
+  }
+  match (runtime, provider) {
+    ("kiro", _) | (_, "Kiro") => "kiro"
+    ("copilot", _) => "copilot"
+    (_, "Claude") => "claude"
+    (_, "ChatGPT") => "chatgpt"
+    (_, "Grok") => "grok"
+    (_, "Cursor") => "cursor"
+    (_, "Devin") => "devin"
+    (_, "Google") => "google"
+    (_, "Google Colab") => "colab"
+    (_, "OpenCode") => "opencode"
+    (_, "Kimi") => "kimi"
+    _ => ""
+  }
 }
 
 ///|

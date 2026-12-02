@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { loadKey } from "./cloud/key.ts";
-import { Cloud, bodiesPath, joinedLockPath, joinedPendingPath, lockPath, meshDir, pendingLockPath, readLock, readState, writeState, type CloudState, type RigSelf } from "./cloud/state.ts";
+import { Cloud, bodiesPath, joinedLockPath, joinedPendingPath, lockPath, meshDir, pendingLockPath, readLock, readState, resetReceiptPath, writeResetReceiptFor, writeState, type CloudState, type RigSelf } from "./cloud/state.ts";
 import { LockBodies } from "./cloud/lock-bodies.ts";
 import { PersonChains, resetsOf, resetsPath, subOf } from "./mesh/person-chains.ts";
 import { nowSecs, writePrivate } from "./ops/files.ts";
@@ -129,6 +129,7 @@ export async function joinWorkspace(
       for (const [from, to] of [
         [lockPath(data), joinedLockPath(data, oldHome)],
         [`${lockPath(data)}.off`, `${joinedLockPath(data, oldHome)}.off`],
+        [resetReceiptPath(lockPath(data)), resetReceiptPath(joinedLockPath(data, oldHome))],
         [pendingLockPath(data), joinedPendingPath(data, oldHome)],
       ] as const) {
         if (existsSync(from)) renameSync(from, to);
@@ -212,7 +213,9 @@ export function nameJoinedLock(data: string, ws: string, hash: string, atMachine
   mkdirSync(dirname(joinedPendingPath(data, ws)), { recursive: true });
   writePrivate(joinedPendingPath(data, ws), JSON.stringify({ hash }));
   if (kept === null) return "pending";
-  renameSync(joinedLockPath(data, ws), `${joinedLockPath(data, ws)}.reset-${nowSecs()}`);
+  const at = nowSecs();
+  writeResetReceiptFor(data, joinedLockPath(data, ws), at);
+  renameSync(joinedLockPath(data, ws), `${joinedLockPath(data, ws)}.reset-${at}`);
   return "set aside";
 }
 
@@ -333,7 +336,11 @@ export function resetPersonChains(data: string, sub: string): number {
 export function resetJoinedLock(data: string, ws: string): boolean {
   const lock = joinedLockPath(data, ws);
   const had = existsSync(lock) || existsSync(joinedPendingPath(data, ws));
-  if (existsSync(lock)) renameSync(lock, `${lock}.reset-${nowSecs()}`);
+  if (existsSync(lock)) {
+    const at = nowSecs();
+    writeResetReceiptFor(data, lock, at);
+    renameSync(lock, `${lock}.reset-${at}`);
+  }
   rmSync(joinedPendingPath(data, ws), { force: true });
   return had;
 }

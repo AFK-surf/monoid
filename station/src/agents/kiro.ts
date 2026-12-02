@@ -596,7 +596,7 @@ export class KiroSession extends AcpSession {
   }
 
   /// Its config options are read here beside what the protocol's own reading makes of the line: in any answer, and in
-  /// a `config_option_update` (the program gives this those lines of a Kiro session: mb/src/acp `kiro_tunes`).
+  /// a `config_option_update` (the program gives this those lines of a Kiro session: stillfail-pion `kiro_tunes`).
   protected heard(line: string) {
     const message = parseLine(this.kind, line);
     if (message !== undefined) {

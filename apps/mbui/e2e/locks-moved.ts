@@ -905,6 +905,47 @@ try {
     }
     log(`  Z (alice) asked in this round: ${zDev.askedWhat(zFrom).join("; ") || "nothing"}`);
   });
+
+  // ── round 21: signed station reset receipts end-to-end on real stations + real Cloud + real Core (Wave 3b) ──
+  // Close inactive devices first so only Z (alice) and Q (frank) drive the reset -> Cloud DELETE -> reopen loop.
+  await within(Promise.all([vDev, pDev, xDev, rDev, sDev, yDev, gDev, tDev, nDev, iDev, jDev, kDev, wDev, mDev, oDev, lDev].map((x) => x.close())), 5000);
+  await must("round 21: real `stillfail lock reset` on both moved stations emits signed receipts, clears Cloud via conditional DELETE, and reopens a fresh genesis", async () => {
+    const hex64 = /^[0-9a-f]{64}$/;
+    const oldGenesis = threeSays("fifth").match(/^GENESIS ([0-9a-f]{64})$/m)?.[1];
+    if (!oldGenesis || !hex64.test(oldGenesis)) throw new Error(`missing 64-hex workspace chain GENESIS before reset: ${threeSays("fifth")}`);
+    // 1. Partial reset: reset only the second station (`sixth`). Live owner Q reading both stations must stay
+    //    fail-closed (locked) and must NOT re-pin `sixth` via bringMoved.
+    stationDo("lock-reset", "second");
+    await whenChanged([sixthData], () => /^LOCK off$/m.test(threeSays("sixth")), 30_000, () => `sixth: ${threeSays("sixth")}`);
+    await qDev.restart();
+    await inThree(qDev, fifthId, (s) => s.state === "online", 60_000);
+    await inThree(qDev, sixthId, (s) => s.state === "online", 60_000);
+    await qDev.lock(three, (l) => l.locked === true, 30_000);
+    if (!/^LOCK off$/m.test(threeSays("sixth"))) throw new Error(`bringMoved re-pinned reset station sixth: ${threeSays("sixth")}`);
+    // 2. Full reset: reset the first station (`fifth`) too. Both stations now serve verified Ed25519 reset receipts
+    //    on GET /lock; Z reads both, sends conditional DELETE with { resets, logs } to real Cloud, and clears safe mode.
+    stationDo("lock-reset");
+    await whenChanged([fifthData], () => /^LOCK off$/m.test(threeSays("fifth")), 30_000, () => `fifth: ${threeSays("fifth")}`);
+    await zDev.restart();
+    for (const id of both()) await inThree(zDev, id, (s) => s.state === "online", 60_000);
+    await zDev.lock(three, (l) => l.locked === false, 90_000);
+    // 3. Reopen safe mode on real Cloud + both real stations -> verify fifth, sixth, and Cloud converge on the exact same fresh genesis !== oldGenesis.
+    await zDev.until({ topic: "lockDraft", workspace: three }, (v) => (v?.ready ? v : undefined), 90_000);
+    await zDev.call("lock.open", { workspace: three });
+    await atBoth("reopened with fresh genesis after signed station reset", (s) => /^LOCK on /m.test(s) && s.match(/^GENESIS (\S+)/m)?.[1] !== oldGenesis);
+    await zDev.lock(three, (l) => l.locked === true && l.signs && l.me?.confirmed, 90_000);
+    const fifthGenesis = threeSays("fifth").match(/^GENESIS ([0-9a-f]{64})$/m)?.[1];
+    const sixthGenesis = threeSays("sixth").match(/^GENESIS ([0-9a-f]{64})$/m)?.[1];
+    const cloudGenesis = await zDev.until(
+      { topic: "workspace", workspace: three },
+      (v) => (typeof v?.lock?.genesis === "string" && hex64.test(v.lock.genesis) && v.lock.genesis !== oldGenesis ? v.lock.genesis : undefined),
+      60_000,
+    );
+    if (!fifthGenesis || !sixthGenesis || fifthGenesis !== sixthGenesis || fifthGenesis !== cloudGenesis || fifthGenesis === oldGenesis) {
+      throw new Error(`reopen genesis mismatch: fifth=${fifthGenesis} sixth=${sixthGenesis} cloud=${cloudGenesis} old=${oldGenesis}`);
+    }
+    log(`  reopened GENESIS converged across fifth, sixth, and Cloud: ${fifthGenesis} (was ${oldGenesis})`);
+  });
 } catch (e) {
   fail("the run", e);
 }

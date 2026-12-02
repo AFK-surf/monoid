@@ -78,8 +78,8 @@ const STATEMENTS = {
   // 98 until #5188 (6810813bf): a session whose model no account enables is kept on its account before each turn, so the
   // pool is not asked to pick and no longer reads each running session's row (hub.ts `running`, `getSession`).
   // 97 until sessions stopped running in sandboxes: a turn no longer reads its session's row to copy its files there.
-  // 96 until the sessions' actors read and wrote their turns, running and sessions' rows themselves, in the MoonBit
-  // program (mb/src/reader/actor_store.mbt): not on this thread. 74 since it marks what it was given delivered there too.
+  // 96 until the sessions' actors read and wrote their turns, running and sessions' rows themselves, in the reader's
+  // program (stillfail-pion): not on this thread. 74 since it marks what it was given delivered there too.
   // 65 since a message that brings its chat back asks whether it is archived by hand (3 each) only of a thread hidden.
   turn: 65,
   toolCall: 4,
@@ -96,7 +96,7 @@ const STATEMENTS = {
   seenTold: 0,
   // 20 before: each tool call asked the session of its token.
   tokenResolved: 0,
-  // None: the MoonBit program reads the transcripts and writes what it found (usage/counter-mb.ts), only told here.
+  // None: the reader reads the transcripts and writes what it found (usage/counter-mb.ts), only told here.
   // (Before it, 16 here: the counter's cursor, the sessions, their runtime sources and one transaction of the calls; and
   // before that a transaction for each transcript, the turns of each part here and a usage record's 11.)
   usageRead: 0,
@@ -104,9 +104,9 @@ const STATEMENTS = {
   // bindings, pin, chats, row, jobs, keeps and work, read here. Now the look is a reader's; here only the archiving of each
   // session it archives: BEGIN, its row and its chat out of the lists, COMMIT, its chats and row for what is told, its
   // last turn as its process is let go (7 each). 24 since what archiving each sets going is counted to its end (its
-  // last turn again as its wait is let go, after a turn of the loop), as where its actor runs in the MoonBit program
+  // last turn again as its wait is let go, after a turn of the loop), as where its actor runs in the reader
   // that all comes after one (sessions/mb-actor.ts): the same work, counted whole, in either.
-  // 21 since the actor reads its last turn and ends its wait in the MoonBit program (actor_store.mbt).
+  // 21 since the actor reads its last turn and ends its wait in the reader.
   autoArchiveLook: 21,
   // The session's thread list, its row and its runtime sessions (afresh.ts `toldResumeLost`): the machine's transcript
   // is looked for by a walk off this thread (read/machine.ts `transcriptOf`), no file of it here.

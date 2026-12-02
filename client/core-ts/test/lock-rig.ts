@@ -6,7 +6,7 @@ import { apply as applyOps } from "../src/delta.ts";
 import { CoreError } from "../src/error.ts";
 import type { HttpRequest } from "../src/host.ts";
 import type { StationWire } from "../src/station/wire.ts";
-import { type Entry, Signer, entryHash, next, shortCode } from "../src/lock.ts";
+import { type Entry, Signer, entryHash, next, parseLockResetReceipt, shortCode, verifyLockResetReceipt } from "../src/lock.ts";
 import { type InForce, bodyHash, inForce, made, wsTag } from "../src/lock-moved.ts";
 import type { FakeHost } from "../src/testing.ts";
 import { base64url as toB64url, hex, utf8 } from "../src/util.ts";
@@ -95,7 +95,17 @@ export function lockCloud() {
       }
       const conditional = genesis !== undefined || wantHead !== undefined;
       if (conditional && cur.length > 0 && cur.at(-1)?.kind === "moved") {
-        return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
+        const curGen = entryHash(cur[0]!);
+        const rawResets = body?.resets;
+        if (!Array.isArray(rawResets) || rawResets.length === 0 || rawResets.length > 64) {
+          return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
+        }
+        for (const item of rawResets) {
+          const parsed = parseLockResetReceipt(item);
+          if (parsed === null || verifyLockResetReceipt(ws, parsed.station, curGen, parsed) === null) {
+            return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
+          }
+        }
       }
       chains.delete(ws);
       return { ok: true };

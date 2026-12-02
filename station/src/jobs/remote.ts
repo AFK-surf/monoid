@@ -51,7 +51,6 @@ import {
   isRescueMutatingAction,
   parseRescueToolArgs,
 } from "../rescue/client.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { COLAB_GPUS, type ColabAccount, type ColabGpu, SANDBOX, SANDBOX_NAME_RE, type Sandbox, ensureIdentity, isColab, parseRemoteSandbox, sandboxDescribed } from "../agents/sandbox.ts";
 
 // The requests between stations are the platform's bus (mesh/bus.ts); its types, here as they always were.
@@ -108,8 +107,6 @@ export type RemoteOptions = {
   acceptAutoChats?: () => boolean;
   /// Active OTLP traces batcher for internal `station.task` spans.
   traces?: () => Traces | null;
-  /// Live `config.json` `readers` snapshot getter for `--builder footprint` workspace size reads.
-  readers?: () => ReaderSelectConfig;
   /// Lazily reads `<data>/rescue/node_id` and signs the domain-separated binding for `describe`.
   rescueBinding?: () => Promise<RescueBinding | null>;
   /// Persisted offline cache of cryptographically verified peer `rescueId` bindings.
@@ -234,11 +231,11 @@ export async function latestIn(path: string, most = LATEST_MOST): Promise<number
 /// free (2026-11-25). The disk's size not known: REMOTE_BUDGET_UNKNOWN.
 export const REMOTE_BUDGET_UNKNOWN = 32 * 1024 ** 3;
 export const remoteBudget = (total: number | null): number => (total === null || !(total > 0) ? REMOTE_BUDGET_UNKNOWN : Math.floor(total * 0.15));
-/// A room used within this stays, over its budget or not (the program's, remote_target.mbt `room_recent_ms`).
+/// A room used within this stays, over its budget or not (the program's `room_recent_ms`).
 export const ROOM_RECENT_MS = 3600_000;
 /// A task done here (remote/incoming/<task>), and one started from here whose end was told (remote/outgoing/<id>.json),
 /// kept this long after: 3,255 of the first on a station of five days (2026-11-15), as a session's tasks were never
-/// swept (the program's sweep leaves them to their room). The program's (remote_target.mbt `tasks_kept_ms`).
+/// swept (the program's sweep leaves them to their room). The program's (stillfail-pion `tasks_kept_ms`).
 export const TASKS_KEPT_MS = 7 * 24 * 3600_000;
 
 /// Path::with_extension: the file name's extension replaced (or added).
@@ -348,8 +345,8 @@ const REMOTE_SANDBOXES_TTL_MS = 30_000;
 const REMOTE_KEY = "#remote";
 
 /// The remote tasks (station_task: tasks of other stations here, this station's sessions' tasks there). What they are
-/// and do runs in the sessions' MoonBit program (station/mb src/reader/remote.mbt, remote_target.mbt,
-/// remote_source.mbt), the pseudo-actor `#remote` of the program the jobs run in. This is what of them is the
+/// and do runs in the sessions' program (stillfail-pion
+/// `--sessions`), the pseudo-actor `#remote` of the program the jobs run in. This is what of them is the
 /// transport's and the machine's, which the program asks for (`asked`): the requests to and from the other stations and
 /// the bytes that go with them (a directory sync's packed requests, the program's), the folders
 /// macOS protects, the load, the cloud's state; and what the station's own parts read at once: a session's shared
@@ -443,7 +440,7 @@ export class Remote {
     this.store = options.store;
     this.workspaceReader = new WorkspaceReader(
       () => this.store.now(),
-      (path, limit, signal) => measuredUpTo(path, limit, signal, MEASURE_UP_TO, true, options.readers),
+      (path, limit, signal) => measuredUpTo(path, limit, signal, MEASURE_UP_TO, true),
     );
     this.jobs = options.jobs;
     this.notify = options.notify;
@@ -490,7 +487,7 @@ export class Remote {
   /// A request of another station's taken in here (`otherwise`): its bytes, if any, kept for the program to have
   /// written where it says (`bytes`); an answer's (a file asked for whole) sent after it. A sync's packed pieces
   /// (`sync.put`, PACKED at most) are landed in a file first, named to the program (`landed`), which unpacks and writes
-  /// them itself (station/mb src/reader/dirsync.mbt `put_blobs`): its thousands of small files' writes, stats and renames
+  /// them itself (stillfail-pion `put_blobs`): its thousands of small files' writes, stats and renames
   /// held this thread for seconds when they were Node's (2026-11-15: 6.0 s and 4.2 s on a station short of memory).
   private async answer(workspace: string, peer: string, request: Json): Promise<Json> {
     let canonicalSandbox: string | null = null;
@@ -647,7 +644,7 @@ export class Remote {
       case "node.resolve":
         return resolve(a);
       case "node.syncPacking": {
-        // Where the program has the shell pack a sync's next request (dirsync_source.mbt `flush_pieces`), which it
+        // Where the program has the shell pack a sync's next request (stillfail-pion `flush_pieces`), which it
         // removes once sent: this process's own, as what lands here is (`answer`).
         await mkdir(this.landing, { recursive: true });
         return join(this.landing, `${++this.bytesNext}.out.zst`);
@@ -786,7 +783,7 @@ export class Remote {
   }
 
   /// Makes a source session's shared directory and notes when it was last used (at most once a minute): `write`, its
-  /// record is to be written saying `now` (the program's: remote.mbt `seen`).
+  /// record is to be written saying `now` (the program's: stillfail-pion `seen`).
   private seen(workspace: string, peer: string, session: string): { work: string; write: boolean; now: number } {
     const room = this.room(workspace, peer, session);
     const now = this.store.now();
@@ -858,7 +855,7 @@ export class Remote {
     return { expired, freed };
   }
 
-  /// remote/sessions held to `budget` (the program's, remote_target.mbt `budget`): the mirrors not in use go first, the
+  /// remote/sessions held to `budget` (the program's `budget`): the mirrors not in use go first, the
   /// longest unused first; then the rooms with no task running there, the longest unused first. One used within
   /// ROOM_RECENT_MS, and anything a task runs in, stays. The bytes freed.
   async budget(now: number, budget: number): Promise<number> {
@@ -866,7 +863,7 @@ export class Remote {
     return typeof freed === "number" ? freed : 0;
   }
 
-  /// Tasks long over let go of (the program's, remote_target.mbt `expire`): remote/incoming/<task> whose job ended
+  /// Tasks long over let go of (the program's `expire`): remote/incoming/<task> whose job ended
   /// TASKS_KEPT_MS ago (or the store no longer has, and unchanged as long), and remote/outgoing/<id>.json told its end
   /// (`delivered`) and unchanged as long. How many.
   async expire(now: number): Promise<number> {
@@ -957,7 +954,7 @@ export class Remote {
   }
 
   /// The source remembers which stations a session ran tasks on, to ask them to clean up when it closes: kept here at
-  /// once, written by the program (remote_source.mbt `record_use`, which a station_task of the program's calls itself).
+  /// once, written by the program (stillfail-pion `record_use`, which a station_task of the program's calls itself).
   recordUse(workspace: string, session: string, station: string): void {
     const path = this.usedPath(session);
     let had: Json | null;
@@ -982,7 +979,7 @@ export class Remote {
   }
 
   /// A session was archived or deleted: its tasks on other stations stop and their directories are removed. Asked until
-  /// each station has answered (30 days at most), across restarts (the program's: remote_source.mbt `close_session`).
+  /// each station has answered (30 days at most), across restarts (the program's: stillfail-pion `close_session`).
   closeSession(session: string): void {
     const path = this.usedPath(session);
     let had: Json | null = null;
@@ -1648,7 +1645,7 @@ export class Remote {
     return out;
   }
 
-  /// What a directory sync of `dir` sends from here (the program's listing: dirsync_source.mbt `list_local`), for the
+  /// What a directory sync of `dir` sends from here (the program's listing: stillfail-pion `list_local`), for the
   /// tests that compare it with what the TypeScript listed (test/dirsync-reference.ts).
   async listLocal(dir: string): Promise<Json> {
     return await this.call("listLocal", [dir]);

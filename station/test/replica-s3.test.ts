@@ -302,7 +302,7 @@ test("SFB1 encryption: empty, small, multi-frame, cross-engine vectors, and tamp
   const salt = Buffer.from("00112233445566778899aabbccddeeff", "hex");
   const ctx = { ws: "W1", origin: sid("a"), logicalPath: "head/lz5x0-0123abcd" };
 
-  // Exact cross-engine vectors verified by station/mb/src/replica_coord/replica_coord_s3_wbtest.mbt
+  // Exact cross-engine vectors verified by stillfail-pion
   const emptySealed = sfb1Seal(key, ctx, Buffer.alloc(0), { salt });
   assert.equal(
     emptySealed.toString("hex"),

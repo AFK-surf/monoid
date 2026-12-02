@@ -1002,8 +1002,17 @@ export interface Profile {
 	kindText?: string;
 	/** The subscription tier as a name (Pro 200, Max); empty when unknown. */
 	planText?: string;
-	/** Who signing it in goes to: OpenCode, Kimi, Claude, Grok, Cursor, Devin, ChatGPT. */
+	/**
+	 * Who signing it in goes to: OpenCode, Kimi, Claude, Grok, Cursor, Devin, ChatGPT, GitHub (Copilot's), Google, Google
+	 * Colab, Kiro.
+	 */
 	signInProvider?: string;
+	/**
+	 * Its kind of sign-in, which steps' words the app shows for it: claude, chatgpt, grok, cursor, devin, copilot,
+	 * kiro, google, colab, opencode, kimi (empty: no subscription to sign in to; absent from a core of before it, whose app
+	 * tells them by `signInProvider`).
+	 */
+	signInKind?: string;
 	/** Its last check in a line: its detail (without the 可用 a working one starts with), or that it has none yet. */
 	checkLine?: string;
 }

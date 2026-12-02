@@ -140,7 +140,7 @@ fn launch_back(w : World, data : String, plan : BackPlan, archive : String, toke
   let held = hold_auto(w,data,current)?
   // The background supervisor owns fd 9 through the last status write.
   // Close it for the installer, which can spawn the next long-lived station.
-  let shell = "set -eu\numask 077\nexec 9>\"$2/update.lock\"\nflock -n 9 || exit 75\n" +
+  let shell = "set -eu\numask 077\nexec 9>\"$2/update.lock\"\nif command -v flock >/dev/null 2>&1; then flock -n 9 || exit 75; else perl -MFcntl=:flock -e 'my $f; open($f, q(>&=), 9) && flock($f, LOCK_EX|LOCK_NB) or exit 75'; fi\n" +
   "test ! -e \"$3/OVERRIDE\" && test \"$(cat \"$3/BUILD\")\" = \"$4\" || exit 76\n" +
   "cp -- \"$1\" \"$2/install.sh.writing\" && mv -f -- \"$2/install.sh.writing\" \"$2/install.sh\"\n" +
   "rm -f -- \"$2/update.exit\" \"$2/update.step\"\nprintf '%s' \"$5\" > \"$2/update.started.writing\" && mv -- \"$2/update.started.writing\" \"$2/update.started\"\n" +
