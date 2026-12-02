@@ -15,6 +15,8 @@ stillfail = { path = "../stillfail" }
 c_sources = [
   "native/stillfail_host_glue.c",
   "native/stillfail_host_apple.m",
+  "native/stillfail_reports_apple.m",
+  "native/stillfail_station_apple.m",
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
@@ -24,7 +26,6 @@ cc_flags = [
   "-O2",
   "-fobjc-arc",
   "-DPION_CORE_IN_PION_APP",
-  "-Inative/compat",
   "-I../../../../apps/mbui/src/host",
   "-I../../../../apps/mbui/src/sfcore",
   "-I../../../../libs/ui/src/host",
@@ -46,6 +47,7 @@ libs = ["iconv", "resolv", "pthread"]
 c_sources = [
   "native/stillfail_host_glue.c",
   "native/stillfail_host_apple.m",
+  "native/stillfail_reports_apple.m",
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
@@ -55,7 +57,6 @@ cc_flags = [
   "-O2",
   "-fobjc-arc",
   "-DPION_CORE_IN_PION_APP",
-  "-Inative/compat",
   "-I../../../../apps/mbui/src/host",
   "-I../../../../apps/mbui/src/sfcore",
   "-I../../../../libs/ui/src/host",
@@ -75,7 +76,7 @@ libs = ["iconv", "resolv", "pthread"]
 [link.linux]
 c_sources = [
   "native/stillfail_host_glue.c",
-  "native/stillfail_host_station_linux.c",
+  "native/stillfail_station_linux.c",
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
@@ -84,7 +85,6 @@ c_sources = [
 cc_flags = [
   "-O2",
   "-DPION_CORE_IN_PION_APP",
-  "-Inative/compat",
   "-I../../../../apps/mbui/src/host",
   "-I../../../../libs/ui/src/host",
   "-I../core/native",
@@ -110,7 +110,7 @@ libs = ["pthread", "dl", "m"]
 [link.windows]
 c_sources = [
   "native/stillfail_host_glue.c",
-  "native/stillfail_host_station_win.c",
+  "native/stillfail_station_win.c",
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
@@ -119,7 +119,8 @@ c_sources = [
 cc_flags = [
   "-O2",
   "-DPION_CORE_IN_PION_APP",
-  "-Inative/compat",
+  # (the MSVC CRT calls getenv, _wgetenv and _snwprintf unsafe; the station and glue use them as their POSIX twins)
+  "-D_CRT_SECURE_NO_WARNINGS",
   "-I../../../../apps/mbui/src/host",
   "-I../../../../libs/ui/src/host",
   "-I../core/native",
@@ -143,3 +144,10 @@ cc_flags = [
   "-I../core/native",
 ]
 libs = ["log", "dl", "m"]
+
+# Test-only probe of the pure-UTF-8 app-call routing (`src/host_parity_test.pion`).
+[link.test.macos]
+c_sources = ["native/stillfail_host_test_shim.c"]
+
+[link.test.linux]
+c_sources = ["native/stillfail_host_test_shim.c"]
