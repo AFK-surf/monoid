@@ -886,7 +886,7 @@ test("cross-station TOCTOU fallback: when host rejects borrowed profile claim as
     assert.equal(r.session(k).profile, "local-free");
     const posts = r.chat.posts.filter(([t]) => t.threadTs === "8000.1");
     assert.equal(posts.some(([, text]) => text.includes("排队中")), false, "no cap pause notice posted when uncapped fallback succeeded");
-    assert.equal(posts.some(([, text]) => text.includes("已切换账号")), true, "normal account switch notice posted after fallback");
+    assert.equal(posts.some(([, text]) => text.includes("已切换账号")), false, "no account switch notice posted before first runtime process ever opened");
   } finally {
     await r.close();
   }
