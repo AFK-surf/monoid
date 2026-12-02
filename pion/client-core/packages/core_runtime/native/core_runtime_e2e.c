@@ -327,7 +327,7 @@ int main(int argc, char **argv) {
     printf("[core_runtime_e2e] #4 chat.draft get -> %s\n", m->json);
     assert(strstr(m->json, "\"id\":4") != NULL && strstr(m->json, "hello draft") != NULL);
 
-    // 3. accounts + account.switch + vault.status + vault.secrets
+    // 3. accounts + account.switch + vault.status, and no plain vault secrets
     send_json("{\"id\":5,\"call\":\"account.switch\",\"params\":{\"account\":\"alice@still.fail\"}}");
     m = wait_for_msg_index(&g_ctx, next_idx++);
     printf("[core_runtime_e2e] #5 account.switch -> %s\n", m->json);
@@ -343,10 +343,16 @@ int main(int argc, char **argv) {
     printf("[core_runtime_e2e] #7 vault.status -> %s\n", m->json);
     assert(strstr(m->json, "\"id\":7") != NULL && strstr(m->json, "\"vaultCount\":0") != NULL);
 
+    // The vault is always encrypted: `vault.secrets` is gone and `account.doc("vault_secrets")` answers null.
     send_json("{\"id\":8,\"call\":\"vault.secrets\",\"params\":{}}");
     m = wait_for_msg_index(&g_ctx, next_idx++);
     printf("[core_runtime_e2e] #8 vault.secrets -> %s\n", m->json);
-    assert(strstr(m->json, "\"secrets\":[]") != NULL);
+    assert(strstr(m->json, "\"id\":8") != NULL && strstr(m->json, "unknown_call") != NULL);
+
+    send_json("{\"id\":81,\"call\":\"account.doc\",\"params\":{\"name\":\"vault_secrets\"}}");
+    m = wait_for_msg_index(&g_ctx, next_idx++);
+    printf("[core_runtime_e2e] #81 account.doc(vault_secrets) -> %s\n", m->json);
+    assert(strstr(m->json, "\"id\":81") != NULL && strstr(m->json, "\"ok\":null") != NULL);
 
     // 4. Real ops.ts calls: chat.send + chat.rename + decision.answer + chat.read
     send_json("{\"id\":9,\"call\":\"chat.send\",\"params\":{\"thread\":42,\"clientKey\":\"ck-e2e-1\",\"author\":\"alice\",\"text\":\"hi from C host\"}}");

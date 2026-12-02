@@ -148,6 +148,8 @@ jobs:
             sh pion/tools/mbt2pion-monoid/regen.sh --assets-only --check
             node pion/tools/mbt2pion-monoid/gen_app_assets.mjs --check
             sh pion/tools/mbt2pion-monoid/check_hygiene.sh
+            node pion/client-core/scripts/check-structure.mjs --self-test
+            node pion/client-core/scripts/check-structure.mjs
             printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c -
             printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c++ -
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
@@ -1223,7 +1225,7 @@ jobs:
               mkdir -p "$RUNNER_TEMP/apt-sources"
               BEST_MIRROR=""
               for m in http://mirrors.edge.kernel.org/ubuntu http://azure.archive.ubuntu.com/ubuntu http://archive.ubuntu.com/ubuntu; do
-                if curl -fsI --max-time 2 "$m/dists/noble/InRelease" >/dev/null 2>&1; then
+                if curl -4 -fsI --max-time 2 "$m/dists/noble/InRelease" >/dev/null 2>&1; then
                   BEST_MIRROR="$m"
                   break
                 fi
@@ -1239,13 +1241,13 @@ jobs:
             # shellcheck disable=SC2086
             sudo DEBIAN_FRONTEND=noninteractive apt-get update -q \
               $APT_SRC_ARGS \
-              -o Acquire::Languages=none \
+              -o Acquire::Languages=none -o Acquire::ForceIPv4=true \
               -o Acquire::http::Pipeline-Depth=10 \
               -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=1 </dev/null
             # shellcheck disable=SC2086
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
               $APT_SRC_ARGS \
-              -o Acquire::Languages=none \
+              -o Acquire::Languages=none -o Acquire::ForceIPv4=true \
               -o Acquire::http::Pipeline-Depth=10 \
               -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2 \
               -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
