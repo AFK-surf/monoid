@@ -10,7 +10,6 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { type Entry as StationEntry, entryHash as stationHash, fold as stationFold } from "../../../shared/lock.ts";
 import { buildOf } from "../src/station/oldest.ts";
-import { HAND_OVER_FROM } from "../src/lock-handover.ts";
 import { type Dev, type Key, Log, dev, ed, signed, viewerOf } from "../../../station/test/lock-moved-world.ts";
 import { d4Diff, d4Old } from "../../../station/test/lock-roster4-model.ts";
 import { key, signed as simSigned } from "../../../station/test/lock-world-sim.ts";
@@ -27,9 +26,8 @@ import { MbLockStation } from "./mb-lock-station.ts";
 import { grant, pipe, rig, withoutMesh } from "./lock-rig.ts";
 import { signIn } from "./helpers.ts";
 
-/// The device's clock as each test begins: thirty days past HAND_OVER_FROM, since when chains are handed over by
-/// themselves (a genesis of before counts its fourteen days from then, `mayHandOver`).
-export const T0 = HAND_OVER_FROM! + 30 * 86400;
+/// Fixed test epoch for handover test suites (30 days past the historical 2026-11-14 handover date).
+export const T0 = 1794614400 + 30 * 86400;
 
 export const MINE = 7001;
 export const seedOf = (n: number) => {
@@ -132,7 +130,7 @@ export async function setUp(o: Opts = {}) {
     // (signed in again then: the account's token runs an hour from when it was signed in)
     if (o.early !== true) host.advance(T0 * 1000 - host.nowMs()), signIn(host);
     host.handOverByTests = o.flag !== false;
-    host.handOverAuto = o.auto === true;
+    host.handOverAuto = o.auto ?? (o.early !== true && o.flag !== false);
     now = Math.floor(host.nowMs() / 1000);
     if (o.mine === "unpinned" || o.noLog === true) return;
     host.storage.set(`personal-lock-${hex(utf8("s1"))}`, utf8(JSON.stringify(myLog)));

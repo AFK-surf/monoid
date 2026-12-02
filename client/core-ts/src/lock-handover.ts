@@ -52,13 +52,13 @@ export type HandOverPlan =
   /// The chain's list at its head (`target`) and the state as if moved (`asIf`), the same: `moved` alone hands it over.
   | { target: Target; asIf: AsIf };
 
-/// From when (unix seconds, by this device's clock) a workspace's chain is handed over by itself (views/lock.ts
-/// `handsOver`): the day this was written (2026-11-14), so on every build from this one. Not a date anyone waits for (the
-/// user, 2026-11-14: 无感迁移, no date, no switch, nobody told to update): what holds a workspace back is what uses it,
-/// each station of its chain saying it serves what a moved chain is made of (no app device is waited for: one on a build
-/// that does not take a moved chain is told to update by its stations as it next asks). It is only
-/// where `mayHandOver`'s fourteen days count from for a chain begun before it.
-export const HAND_OVER_FROM: number | null = 1794614400;
+/// Automatic handover into `moved` (multi-Account-DO personal-log statements + mesh `lock_bodies`) is disabled
+/// (`null`): with Cloud linear CAS coordination (`Directory` DO for workspace locks, `Account` DO for personal locks),
+/// new and unmoved workspaces remain on a single linear `Directory` DO workspace chain (`members`, `stations`,
+/// `persons`, `disable`) so multi-admin workspace edits serialize linearly in one DO without `lock_bodies`, `lacking`,
+/// or grounded-extension conflict resolution. Already-moved workspaces remain fully supported (`movedRoot !== null`),
+/// and legacy handover test suites explicitly opt in via `Host.handOverAuto` / `Host.handOverByTests`.
+export const HAND_OVER_FROM: number | null = null;
 /// How long the person who turned safe mode on has to hand the chain over before another owner's device does (the
 /// owner, 2026-11-14): from `HAND_OVER_FROM` or the genesis, whichever is later.
 export const HAND_OVER_FIRST_SECS = 14 * 86400;

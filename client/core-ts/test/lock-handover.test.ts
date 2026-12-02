@@ -26,7 +26,7 @@ import type { CoreError } from "../src/error.ts";
 import { type Entry, canonical, entryHash, next } from "../src/lock.ts";
 import { hex } from "../src/util.ts";
 import { ownBuild, setOwnBuild } from "../src/station/oldest.ts";
-import { handOver, handOverState, held, inForceOf, lockView, pendingHeld, read } from "../src/views/lock.ts";
+import { Lock, handOver, handOverState, held, inForceOf, lockView, pendingHeld, read } from "../src/views/lock.ts";
 import { serveTrusted, tryOne } from "../src/views/pair.ts";
 import { pipe } from "./lock-rig.ts";
 import { jsonResponse } from "../src/testing.ts";
@@ -161,17 +161,28 @@ test("without the host's flag, the device's clock before HAND_OVER_FROM: lock.ha
   assert.equal((await on.stations.A.chain(null))?.state?.moved, on.gMe, "with it: handed over");
 });
 
-// An app's own host, which says neither `handOverByTests` nor `handOverAuto` (the hold of 2026-11-14 taken out, what the
-// locks' rounds showed a moved workspace doing wrong mended): past HAND_OVER_FROM its chain is handed over by itself as
-// the lock is read, nothing said in anyone's log and nobody asked.
-test("on a host not made for tests, past HAND_OVER_FROM: handed over by itself as the lock is read, nothing said, nobody asked", async () => {
+// On a production host (neither `handOverByTests` nor `handOverAuto`, `HAND_OVER_FROM === null`), new/unmoved
+// workspaces stay on a single linear Directory DO chain instead of auto-converting into `moved`: no `moved` entry is
+// emitted on read, `handOverState` stays null, `lock.handOver` returns `unknown_call`, and subsequent workspace
+// mutations continue serializing linearly on the workspace chain.
+test("on a production host (HAND_OVER_FROM === null): stays on linear workspace chain without auto-handover into moved", async () => {
+  assert.equal(HAND_OVER_FROM, null, "automatic handover into moved is disabled by default");
   const w = await setUp({ flag: false });
   await w.run(read(w.inner, "ws"));
   await w.run(read(w.inner, "ws"));
-  assert.deepEqual(await movedAt(w), [w.gMe, w.gMe], "moved, nobody calling lock.handOver");
-  assert.deepEqual(w.said(), [], "nothing said");
+  assert.deepEqual(await movedAt(w), [null, null], "stays unmoved on stations");
+  assert.equal(w.r.cloud.chains.get("ws")?.at(-1)?.kind !== "moved", true, "stays unmoved on Cloud");
+  assert.deepEqual(w.said(), [], "nothing written to personal log");
   assert.equal(w.asked(), 0, "nobody asked");
-  assert.equal(handOverState(w.inner, "ws"), null, "moved");
+  assert.equal(handOverState(w.inner, "ws"), null, "no upgrade banner");
+  const out = await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.handOver", { workspace: "ws" }), catch: (e) => e as CoreError }));
+  assert.equal(out.error?.code, "unknown_call", "lock.handOver disabled on production hosts");
+  // Linear workspace mutations keep working directly on Directory DO CAS without `moved` or `lock_bodies`.
+  const addedStation = ed().hex;
+  const stRes = await w.run(new Lock(w.inner, "ws", "s1", null).append("station", { key: addedStation, name: "linear-st" }));
+  assert.equal(stRes.error, undefined, `linear workspace mutation succeeds: ${stRes.error?.message}`);
+  assert.equal(w.r.cloud.chains.get("ws")?.at(-1)?.kind, "station", "station entry appended directly on linear workspace chain");
+  assert.equal(inForceOf(w.inner, "ws").f.stations.has(addedStation), true, "new station immediately active on linear workspace chain");
 });
 
 // A member the chain named unbound, after the move (what an unbound member can do: the lead, 2026-11-14): their first
