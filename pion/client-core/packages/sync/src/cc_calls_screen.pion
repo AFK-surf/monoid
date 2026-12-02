@@ -343,7 +343,18 @@ fn ClientCore::call_screen_view(self : ClientCore, id : Int64, params : base_cod
     if watching.length() > 0 {
       parts.push(i18n::tr(lang, "core-views.screen.alsoOn", [("names", views::listed_names(watching, lang))]))
     }
-    let vs = views::screen_views_of(env, match on_views[0] { Some(v) => Some(v); None => base_codec::json_get(item, "views") })
+    // (how long ago each view came, as of now: the view stays open)
+    let env_now = views::ScreensEnv::{
+      control: env.control,
+      device: env.device,
+      my_names: env.my_names,
+      now_ms: self.rt.now(),
+      utc_offset_min: env.utc_offset_min,
+      lang: env.lang,
+      link_of: env.link_of,
+      chat_of: env.chat_of,
+    }
+    let vs = views::screen_views_of(env_now, match on_views[0] { Some(v) => Some(v); None => base_codec::json_get(item, "views") })
     let elsewhere : Array[String] = []
     let other_views : Array[base_codec::Json] = []
     for i in 0..<vs.length() {

@@ -214,6 +214,10 @@ test "station.file: a station with no parts answers the preview whole each time;
   let _ = dl_call(core, 3, "station.file", "{\"station\":\"" + DL_ST + "\",\"key\":\"chat:c-1\",\"name\":\"c.png\",\"keep\":true,\"size\":900000,\"preview\":true}")
   let _ = rt.run_ready()
   sx_must(st.seen.length() == 5 && st.seen[4] == "GET /sessions/chat%3Ac-1/files?name=c.png&thumb=2", "asked whole from then on: " + st.seen.join(" | "))
+  // (what was found of the account's stations goes with the account)
+  sx_must(core.station_files.preview_whole.get(DL_ST).is_some(), "found")
+  core.clear_account_scoped_runtime_state()
+  sx_must(core.station_files.preview_whole.length() == 0, "forgotten with the account")
 }
 
 test "station.file: one sent up from here is answered as it went, never asked of its station" {
@@ -249,4 +253,101 @@ test "station.file: a station not the account's is refused; an answer after the 
   sx_must(a.contains("\"error\"") && b.is_none(), "not given: " + a)
   let missing = dl_call(core, 3, "station.file", "{\"station\":\"" + DL_ST + "\",\"key\":\"k\"}")
   sx_must(missing.contains("\"error\"") && missing.contains("name"), "params: " + missing)
+}
+
+test "station.file R2: a preview's part whose authorization moves mid-read keeps nothing and is refused" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sx = SxStation::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, st, kept)
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS, streams=Some(sx.streams()))
+  let _ = sf_ask(core, 1, sf_params(",\"keep\":true,\"size\":1000000,\"preview\":true"))
+  let _ = rt.run_ready()
+  sx_must(sx.reads.length() == 1 && sx.reads[0].path.ends_with("&thumb=2"), "preview part asked")
+  let r = sx.reads[0]
+  (r.on_head)(200, [("content-type", "image/webp"), ("stillfail-total", "4000"), ("stillfail-preview", "3")])
+  (r.on_piece)(dl_bytes(0L, 1000L))
+  let _ = core.auth.bump_workspace(OPS_WS)
+  (r.k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  let (a, b) = sf_last(sf_said(core, 1))
+  sx_must(a.contains("\"error\"") && b.is_none(), "refused: " + a)
+  sx_must(kept.kept_bytes(preview_kept_id(DL_ST, "chat:c-1", SF_NAME)) == 0L && kept.kept_bytes(chat_kept_id(DL_ST, "chat:c-1", SF_NAME)) == 0L, "nothing kept")
+  sx_must(core.station_files.preview_whole.get(DL_ST).is_none() && sx.reads.length() == 1, "nothing marked, nothing asked again")
+}
+
+test "station.file R2: the account let go of stops a preview's part at once; what comes of it after is taken by nothing" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sx = SxStation::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, st, kept)
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS, streams=Some(sx.streams()))
+  let _ = sf_ask(core, 1, sf_params(",\"keep\":true,\"size\":1000000,\"preview\":true"))
+  let _ = rt.run_ready()
+  let r = sx.reads[0]
+  (r.on_head)(200, [("content-type", "image/webp"), ("stillfail-total", "4000"), ("stillfail-preview", "3")])
+  // (the part out is what its read holds to stop)
+  let held : Array[FileAsk] = []
+  let ks = core.station_files.asks.keys()
+  for i in 0..<ks.length() {
+    match core.station_files.asks.get(ks[i]) {
+      Some(a) => held.push(a)
+      None => ()
+    }
+  }
+  sx_must(held.length() == 1 && held[0].stops.length() == 1, "the part's stop held with its read")
+  let stopped : Array[Bool] = [false]
+  let was = held[0].stops[0]
+  held[0].stops[0] = fn() -> Unit {
+    stopped[0] = true
+    was()
+  }
+  core.clear_account_scoped_runtime_state()
+  sx_must(stopped[0], "stopped as the account was let go of")
+  let (a, _) = sf_last(sf_said(core, 1))
+  sx_must(a.contains("\"error\""), "answered as let go of: " + a)
+  sx_must(core.station_files.asks.length() == 0 && core.station_files.preview_whole.length() == 0, "nothing held")
+  // (the stream stopped: what its station still sends goes nowhere)
+  (r.on_piece)(dl_bytes(0L, 4000L))
+  (r.k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  sx_must(sf_said(core, 1).length() == 0, "nothing said after")
+  sx_must(kept.kept_bytes(preview_kept_id(DL_ST, "chat:c-1", SF_NAME)) == 0L, "nothing kept")
+}
+
+test "station.file R2: a read of the account let go of, landing late, never takes the next one's away" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, st, kept)
+  kept.plant(chat_kept_id(DL_ST, "chat:c-1", SF_NAME), 0L, 20L)
+  kept.hold_gets = true
+  let _ = sf_ask(core, 1, sf_params(",\"keep\":true,\"size\":20"))
+  let _ = rt.run_ready()
+  sx_must(kept.held_gets.length() == 1, "the first read waits on what is kept")
+  core.clear_account_scoped_runtime_state()
+  let (first, _) = sf_last(sf_said(core, 1))
+  sx_must(first.contains("\"error\""), "the first let go of: " + first)
+  let _ = sf_ask(core, 2, sf_params(",\"keep\":true,\"size\":20"))
+  let _ = rt.run_ready()
+  sx_must(kept.held_gets.length() == 2 && core.station_files.asks.length() == 1, "the next one's own read")
+  kept.hold_gets = false
+  kept.release_gets()
+  let _ = rt.run_ready()
+  let evs = core.drain_pending_wire_events()
+  let mut ones = 0
+  let mut twos = ""
+  for i in 0..<evs.length() {
+    if evs[i].0.starts_with("{\"id\":1,") {
+      ones += 1
+    }
+    if evs[i].0.starts_with("{\"id\":2,") {
+      twos = evs[i].0
+    }
+  }
+  sx_must(ones == 0, "the first answered once only")
+  sx_must(twos == "{\"id\":2,\"ok\":{\"type\":\"text/plain\"}}", "the next answered: " + twos)
+  sx_must(core.station_files.asks.length() == 0 && st.seen.length() == 0, "nothing left, nothing asked")
 }

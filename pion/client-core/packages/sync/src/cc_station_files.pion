@@ -30,11 +30,15 @@ struct StationFiles {
   asks : Map[String, FileAsk]
   /// Stations found from before preview parts (`stillfail-preview` not said): their previews read whole.
   preview_whole : Map[String, Bool]
+  /// The reads begun, numbered (`WholeRead.id`, `FileAsk.id`).
+  mut next_id : Int64
 }
 
 /// A whole file on its way: those waiting for it, those told how far it has come (and how far it came last), and what
 /// stops its request.
 struct WholeRead {
+  /// Which read it is (`whole-file.ts` `going.get(key) === made`): one ended takes only its own entry away.
+  id : Int64
   waiting : Array[(Result[(String, Bytes), FileFail]) -> Unit]
   heard : Array[(Int64, Option[Int64]) -> Unit]
   mut last : Option[(Int64, Option[Int64])]
@@ -42,7 +46,7 @@ struct WholeRead {
 }
 
 fn StationFiles::new() -> StationFiles {
-  StationFiles::{ chat_parts: FileRanges::new(), drive_parts: FileRanges::new(), wholes: Map::new(), asks: Map::new(), preview_whole: Map::new() }
+  StationFiles::{ chat_parts: FileRanges::new(), drive_parts: FileRanges::new(), wholes: Map::new(), asks: Map::new(), preview_whole: Map::new(), next_id: 0L }
 }
 
 /// Every read under way let go (the account they were asked for is no longer mounted): each request stopped, each
@@ -74,11 +78,23 @@ fn StationFiles::clear(self : StationFiles, err : FileFail) -> Unit {
     }
   }
   self.asks.clear()
+  // (what was found of the account's stations is the account's)
+  self.preview_whole.clear()
   for i in 0..<asks.length() {
+    let stops = asks[i].stops
+    for j in 0..<stops.length() {
+      (stops[j])()
+    }
+    stops.clear()
     for j in 0..<asks[i].waiting.length() {
       (asks[i].waiting[j])(Err(err))
     }
   }
+}
+
+fn StationFiles::take_id(self : StationFiles) -> Int64 {
+  self.next_id = self.next_id + 1L
+  self.next_id
 }
 
 fn file_fail(e : protocol::CoreError, status : Int) -> FileFail {

@@ -312,3 +312,25 @@ test "screen.view: a refusal for good says why (503 with what the machine lacks)
   let bad = dl_call(core, 92, "screen.view", "{\"station\":\"" + DL_ST + "\",\"screen\":\"s1\",\"view\":\"v92\",\"codecs\":[\"vp9\"]}")
   sx_must(bad.contains("invalid_params"), "no codec: " + bad)
 }
+
+test "screen.view R2: how long ago each other view came is said as of now, the view staying open" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sx = SxStation::new()
+  let core = sx_core(rt, st, sx)
+  let list = "[{\"id\":\"s1\",\"views\":[{\"id\":\"w2\",\"name\":\"lin@example.com\",\"device\":\"d2d2d2d2d2\",\"at\":0}]}]"
+  sv_screens(core, list)
+  sv_open(core, 100, "")
+  let _ = rt.run_ready()
+  let first = sv_last_state(sx_of(sx_said(core), 100))
+  sx_must(first.contains("\"otherViews\":[{\"id\":\"w2\""), "the other view: " + first)
+  rt.advance(600000)
+  let _ = rt.run_ready()
+  sv_screens(core, list)
+  let later = sv_last_state(sx_of(sx_said(core), 100))
+  let ago = fn(s : String) -> String {
+    let i = s.index_of("\"ago\":")
+    if i < 0 { "" } else { s.slice(i, i + 30) }
+  }
+  sx_must(ago(first).length() > 0 && ago(first) != ago(later), "ago moved on: " + ago(first) + " / " + ago(later))
+}

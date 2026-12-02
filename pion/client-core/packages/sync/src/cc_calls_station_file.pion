@@ -35,6 +35,19 @@ struct FileCall {
   thumb : Bool
   keep : Option[Int64]
   preview : Bool
+  /// The account it was asked for (`account_epoch`): another mounted since, nothing more of it is read or kept.
+  epoch : Int64
+  /// What stops its requests that nothing else holds (a preview's parts), stopped as the account is let go of.
+  stops : Array[() -> Unit]
+}
+
+/// Why nothing more of `c` is read, kept or answered (its account no longer mounted), or none.
+fn ClientCore::file_gone(self : ClientCore, c : FileCall) -> Option[FileFail] {
+  if self.account_epoch == c.epoch {
+    None
+  } else {
+    Some(file_fail(protocol::CoreError::{ code: "auth_stale", message: ClientCore::pending_confirm_err().message }, 0))
+  }
 }
 
 fn file_whole_answer(id : Int64, w : FileWhole) -> protocol::CoreEvent {
@@ -73,7 +86,7 @@ fn ClientCore::call_station_file(self : ClientCore, id : Int64, params : base_co
     Some(base_codec::Json::Num(d, _)) => if param_bool(p, "keep") && !thumb { Some(d.to_int64()) } else { None }
     _ => None
   }
-  let c = FileCall::{ st, key: param_str(p, "key"), name: param_str(p, "name"), thumb, keep, preview: param_bool(p, "preview") && keep.is_some() }
+  let c = FileCall::{ st, key: param_str(p, "key"), name: param_str(p, "name"), thumb, keep, preview: param_bool(p, "preview") && keep.is_some(), epoch: self.account_epoch, stops: [] }
   // A thumbnail is kept on the device: a file sent never changes.
   if thumb {
     match self.kept_file(c.st, c.key, c.name, "thumb") {
@@ -153,7 +166,7 @@ fn ClientCore::station_file_once(
     }
     None => ()
   }
-  let ask = FileAsk::{ waiting: [k], heard: [], last: None }
+  let ask = FileAsk::{ id: self.station_files.take_id(), stops: c.stops, waiting: [k], heard: [], last: None }
   match heard {
     Some(f) => ask.heard.push(f)
     None => ()
@@ -166,8 +179,9 @@ fn ClientCore::station_file_once(
     }
   }
   self.station_file_read(c, tell, fn(r : Result[FileWhole, FileFail]) -> Unit {
+    // (only its own entry: one let go of with its account and begun again since is another's)
     match self.station_files.asks.get(akey) {
-      Some(_) => self.station_files.asks.remove(akey)
+      Some(a) => if a.id == ask.id { self.station_files.asks.remove(akey) } else { return }
       None => return
     }
     for i in 0..<ask.waiting.length() {
@@ -185,6 +199,13 @@ fn ClientCore::station_file_read(
   k : (Result[FileWhole, FileFail]) -> Unit,
 ) -> Unit {
   self.drive_kept.held_k(sent_kept_id(c.st, c.name), 0L, FILE_ALL, fn(sent : Option[(KeptBytes, Int64)]) -> Unit {
+    match self.file_gone(c) {
+      Some(f) => {
+        k(Err(f))
+        return
+      }
+      None => ()
+    }
     match sent {
       Some((g, size)) => {
         progress(size, Some(size))
@@ -207,6 +228,13 @@ fn ClientCore::station_file_whole(
   self.whole_file_as_k(c.st, c.key, c.name, mode, Some(progress), fn(r : Result[(String, Bytes), FileFail]) -> Unit {
     match r {
       Ok((type_, bytes)) => {
+        match self.file_gone(c) {
+          Some(f) => {
+            k(Err(f))
+            return
+          }
+          None => ()
+        }
         if c.thumb {
           self.keep_file(c.st, c.key, c.name, "thumb", type_, file_base64(bytes))
         }
@@ -274,6 +302,13 @@ fn ClientCore::station_file_of(
       DOWNLOAD_PART
     }
     self.chat_part_k(c.st, c.key, c.name, from, length, Some(size[0]), false, fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
+      match self.file_gone(c) {
+        Some(f) => {
+          k(Err(f))
+          return
+        }
+        None => ()
+      }
       // (a viewer's read of what is kept ended: what it let go may be brought whole after everything else)
       self.fill_poke()
       match r {
@@ -312,6 +347,13 @@ fn ClientCore::station_file_of(
   }
   let s = size[0]
   self.drive_kept.read_k(id, 0L, s, 0L, s, fn(held : Option[KeptBytes]) -> Unit {
+    match self.file_gone(c) {
+      Some(f) => {
+        k(Err(f))
+        return
+      }
+      None => ()
+    }
     match held {
       Some(g) => {
         progress(s, Some(s))
@@ -337,6 +379,13 @@ fn ClientCore::station_file_preview(
   let id = chat_kept_id(c.st, c.key, c.name)
   let pid = preview_kept_id(c.st, c.key, c.name)
   self.drive_kept.read_k(id, 0L, size, 0L, size, fn(whole : Option[KeptBytes]) -> Unit {
+    match self.file_gone(c) {
+      Some(f) => {
+        k(Err(f))
+        return
+      }
+      None => ()
+    }
     match whole {
       Some(g) => {
         progress(size, Some(size))
@@ -346,6 +395,13 @@ fn ClientCore::station_file_preview(
       None => ()
     }
     self.drive_kept.held_k(pid, 0L, FILE_ALL, fn(held : Option[(KeptBytes, Int64)]) -> Unit {
+      match self.file_gone(c) {
+        Some(f) => {
+          k(Err(f))
+          return
+        }
+        None => ()
+      }
       match held {
         Some((g, n)) => {
           progress(n, Some(n))
@@ -363,6 +419,13 @@ fn ClientCore::station_file_preview(
         None => self.station_file_preview_parts(c, size, -1L, 0L, "", None, progress, k)
         Some((m, n, t)) =>
         self.drive_kept.from_k(pid, m, n, 0L, n, fn(had : Option[KeptBytes]) -> Unit {
+          match self.file_gone(c) {
+            Some(f) => {
+              k(Err(f))
+              return
+            }
+            None => ()
+          }
           self.station_file_preview_parts(c, size, m, n, t, had, progress, k)
         })
       }
@@ -416,7 +479,7 @@ fn ClientCore::station_file_preview_parts(
     } else {
       DOWNLOAD_PART
     }
-    self.preview_part_k(c.st, c.key, c.name, from, length, fn(piece : Bytes) -> Unit {
+    let stop = self.preview_part_k(c.st, c.key, c.name, from, length, fn(piece : Bytes) -> Unit {
       came.push(piece)
       came_bytes[0] = came_bytes[0] + piece.length().to_int64()
       progress(from + came_bytes[0], Some(match head[0] {
@@ -424,6 +487,22 @@ fn ClientCore::station_file_preview_parts(
         None => total[0]
       }))
     }, fn(h : PreviewHead) -> Unit { head[0] = Some(h) }, fn(got : Result[PreviewHead, FileFail]) -> Unit {
+      // What it was asked under moved (its account, the station's readability, its workspace's `authGen`): nothing
+      // of what came is kept or said, nothing asked again.
+      match got {
+        Err(f) => if f.error.code == "auth_stale" {
+          k(Err(f))
+          return
+        }
+        Ok(_) => ()
+      }
+      match self.file_gone(c) {
+        Some(f) => {
+          k(Err(f))
+          return
+        }
+        None => ()
+      }
       let said = match got {
         Ok(h) => Some(h)
         Err(_) => head[0]
@@ -455,6 +534,13 @@ fn ClientCore::station_file_preview_parts(
       match own {
         Some(before) => {
           let then = fn() -> Unit {
+            match self.file_gone(c) {
+              Some(f) => {
+                k(Err(f))
+                return
+              }
+              None => ()
+            }
             if before {
               self.station_files.preview_whole.set(c.st, true)
               // (all of it come so: the image itself, not asked again)
@@ -499,6 +585,13 @@ fn ClientCore::station_file_preview_parts(
       }
       type_[0] = s.type_
       let went_on = fn() -> Unit {
+        match self.file_gone(c) {
+          Some(f) => {
+            k(Err(f))
+            return
+          }
+          None => ()
+        }
         pieces.push(bytes)
         at[0] = at[0] + bytes.length().to_int64()
         match got {
@@ -525,6 +618,9 @@ fn ClientCore::station_file_preview_parts(
         went_on()
       }
     })
+    // (the part out now is what stops with the account)
+    c.stops.clear()
+    c.stops.push(stop)
   }
   (step[0])()
 }
@@ -544,6 +640,13 @@ fn ClientCore::station_file_preview_whole(
     match r {
       Err(f) => k(Err(f))
       Ok((type_, bytes)) => {
+        match self.file_gone(c) {
+          Some(f) => {
+            k(Err(f))
+            return
+          }
+          None => ()
+        }
         let n = bytes.length().to_int64()
         if n == size {
           self.drive_kept.keep_k(id, "chat", 0L, size, type_, 0L, bytes, fn() -> Unit { () })

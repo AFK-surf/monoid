@@ -22,6 +22,10 @@ struct FileWhole {
 /// A `station.file` read under way (`whole-file.ts` `once`): those waiting for its answer, those told how far it has
 /// come, and how far it came last (told to one who asks while it is coming).
 struct FileAsk {
+  /// Which read it is: one ended takes only its own entry away.
+  id : Int64
+  /// What stops the requests it has out now that nothing else holds (a preview's part).
+  stops : Array[() -> Unit]
   waiting : Array[(Result[FileWhole, FileFail]) -> Unit]
   heard : Array[(Int64, Option[Int64]) -> Unit]
   mut last : Option[(Int64, Option[Int64])]
@@ -144,7 +148,7 @@ fn ClientCore::whole_file_as_k(
     Some(f) => heard.push(f)
     None => ()
   }
-  let whole = WholeRead::{ waiting: waiting, heard: heard, last: None, stop: fn() -> Unit { () } }
+  let whole = WholeRead::{ id: self.station_files.take_id(), waiting: waiting, heard: heard, last: None, stop: fn() -> Unit { () } }
   self.station_files.wholes.set(wkey, whole)
   let tell = fn(loaded : Int64, total : Option[Int64]) -> Unit {
     whole.last = Some((loaded, total))
@@ -161,7 +165,10 @@ fn ClientCore::whole_file_as_k(
   })
   let bulk = thumb != "1"
   let done = fn(answer : Result[(String, Bytes), FileFail]) -> Unit {
-    self.station_files.wholes.remove(wkey)
+    match self.station_files.wholes.get(wkey) {
+      Some(w) => if w.id == whole.id { self.station_files.wholes.remove(wkey) } else { return }
+      None => return
+    }
     for i in 0..<waiting.length() {
       (waiting[i])(answer)
     }
@@ -245,10 +252,10 @@ fn ClientCore::preview_part_k(
   take : (Bytes) -> Unit,
   said : (PreviewHead) -> Unit,
   k : (Result[PreviewHead, FileFail]) -> Unit,
-) -> Unit {
+) -> () -> Unit {
   let path = "/sessions/" + encode_uri_component(key) + "/parts?name=" + encode_uri_component(name) + "&offset=" + offset.to_string() + "&length=" + length.to_string() + "&thumb=2"
   let received : Array[Int64] = [0L]
-  let _ = self.station_file_stream(st, "GET", path, "file.preview", fn(status : Int, headers : Array[(String, String)]) -> Unit {
+  self.station_file_stream(st, "GET", path, "file.preview", fn(status : Int, headers : Array[(String, String)]) -> Unit {
     if status != 200 {
       return
     }
