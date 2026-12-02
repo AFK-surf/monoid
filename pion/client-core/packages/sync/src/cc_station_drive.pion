@@ -37,7 +37,7 @@ fn DriveFolders::clear(self : DriveFolders) -> Unit {
   self.gens.clear()
   self.seqs.clear()
   self.order.clear()
-  self.stop_watches(fn(_k : String) -> Bool { true })
+  self.stop_watches(fn(_w : DriveWatch) -> Bool { true })
 }
 
 fn DriveFolders::keep(self : DriveFolders, key : String, value : base_codec::Json, gen : Int) -> Unit {

@@ -74,6 +74,9 @@ struct AdbState {
   old : Map[String, Bool]
   /// What other accounts kept on the device (not mounted here): written back as it was read.
   others : Map[String, base_codec::Json]
+  /// What this account's stations last kept on the device: written back as it was for a station whose grants are not
+  /// held now (let go of at an authorization boundary, read again soon), never dropped for that alone.
+  mine_kept : Map[String, base_codec::Json]
   mut told_n : Int
   told : Array[AdbTold]
   reads_out : Map[Int, Int]
@@ -85,6 +88,10 @@ struct AdbState {
   /// When the wake set is for (none: none set).
   mut wake_at : Option[Int64]
   mut touched : Bool
+  /// A write of what is kept asked before it was read: done once it is (`#keep` never writes over what it did not read).
+  mut dirty : Bool
+  /// The read of what is kept now out: an earlier one landing after it is dropped.
+  mut load_seq : Int
 }
 
 fn AdbState::new() -> AdbState {
@@ -101,6 +108,7 @@ fn AdbState::new() -> AdbState {
     pending_checked: None,
     old: Map::new(),
     others: Map::new(),
+    mine_kept: Map::new(),
     told_n: 0,
     told: [],
     reads_out: Map::new(),
@@ -109,6 +117,8 @@ fn AdbState::new() -> AdbState {
     wake_turn: 0,
     wake_at: None,
     touched: false,
+    dirty: false,
+    load_seq: 0,
   }
 }
 
@@ -120,11 +130,14 @@ fn AdbState::clear_account(self : AdbState) -> Unit {
   self.pending_checked = None
   self.old.clear()
   self.others.clear()
+  self.mine_kept.clear()
   self.told.clear()
   self.reads_out.clear()
   self.wake_turn += 1
   self.wake_at = None
   self.known = false
+  self.dirty = false
+  self.load_seq += 1
   self.touched = true
 }
 

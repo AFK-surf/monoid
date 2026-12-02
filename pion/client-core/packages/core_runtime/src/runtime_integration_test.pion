@@ -312,7 +312,7 @@ fn workspace_json(ws : String, stations : Array[String]) -> String {
 }
 
 /// A session signed in as `u-a` (`s-a`, refresh `ref-a`) on the stood-in shell, wired as `start_runtime` wires one.
-fn signed_in_session(h : Harness) -> RuntimeSession {
+fn signed_in_session(h : Harness, adb_first : Bool = false) -> RuntimeSession {
   pion_rt_test_emitted_clear()
   let db = match sql::Sql::open(h.sh, "account-u-a") {
     sql::SqlResult::Ok(d) => d
@@ -329,6 +329,10 @@ fn signed_in_session(h : Harness) -> RuntimeSession {
     refresh: "ref-a",
     access_expires: 0L,
     session: "s-a",
+  }
+  // (as `startup.pion` wires it: what this phone's adb keeps read before the account is bound)
+  if adb_first {
+    wire_adb_kept(core, h.sh)
   }
   // (`mount_startup_account`, its host reads answered: no pending purges, no person lock)
   let _ = core.set_db_account_sub("u-a", host_purges_shared=false, host_purges_read=Some(sync::HostStorageRead::Absent))
@@ -756,4 +760,21 @@ test "runtime: adbShare and adbCard are the core's, no stand-in: what is kept on
   sess.core.clear_account_scoped_runtime_state()
   emit_account_switch_refresh(sess)
   runtime_integration_must(emitted("{\"id\":50,") >= 1 && emitted("\"id\":\"r1\"") == 0, "told again, nothing of the account before: " + emitted_text())
+}
+
+test "runtime: adbShare as the runtime starts: what this phone's adb keeps read before the account is bound, the account's part shown once it is" {
+  let h = Harness::new()
+  let sess = signed_in_session(h, adb_first=true)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  let other = "{\"" + IT_WS2 + "/" + IT_ST2 + "\":{\"sub\":\"u-b\",\"grants\":[{\"id\":\"o1\",\"status\":\"pending\",\"at\":1}]}"
+  reply_storage(h, "adb-revoked", None)
+  reply_storage(h, "adb-grants", Some((other + ",\"" + st1 + "\":{\"sub\":\"u-a\",\"grants\":[{\"id\":\"r1\",\"chat\":\"c1\",\"reason\":\"look\",\"status\":\"pending\",\"at\":1}]}}").to_bytes()))
+  reply_storage(h, "adb-on", None)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":60,\"subscribe\":{\"topic\":\"adbShare\"}}")
+  runtime_integration_must(emitted("\"id\":60,\"value\"") == 1 && emitted("\"id\":\"r1\"") == 1 && emitted("\"id\":\"o1\"") == 0, "the account's own shown, another's not: " + emitted_text())
+  runtime_integration_must(emitted("\"known\":true") == 1, "known: " + emitted_text())
 }

@@ -30,6 +30,14 @@ pub fn ClientCore::set_adb_host(self : ClientCore, host : KeptHost) -> Unit {
   self.adb_load_kept()
 }
 
+/// An account bound to the database mounted (at start, and as another is switched to, `set_db_account_sub`): what is
+/// kept on the device read again for it.
+fn ClientCore::adb_account_bound(self : ClientCore) -> Unit {
+  if self.adb.host.is_some() {
+    self.adb_load_kept()
+  }
+}
+
 /// Whether what the `adbShare` and `adbCard` topics say changed since they were last told; taken.
 pub fn ClientCore::take_adb_touched(self : ClientCore) -> Bool {
   let t = self.adb.touched
@@ -178,10 +186,17 @@ fn ClientCore::adb_load_revoked(self : ClientCore) -> Unit {
 /// boundary went by stamps nothing with the generation after it, read anew where its account is still the one here.
 fn ClientCore::adb_load_kept(self : ClientCore) -> Unit {
   let boundaries = self.adb.boundaries
+  self.adb.load_seq += 1
+  let seq = self.adb.load_seq
   self.adb_read_json_k(ADB_GRANTS_KEY, fn(kept : Option[base_codec::Json]) -> Unit {
     self.adb_read_json_k(ADB_ON_KEY, fn(on : Option[base_codec::Json]) -> Unit {
+      // (a later read out, or the account let go of since: this one's word is not what is kept now)
+      if self.adb.load_seq != seq {
+        return
+      }
       // (split by the account mounted as it lands: another's kept as it was read)
       self.adb.others.clear()
+      self.adb.mine_kept.clear()
       match kept {
         Some(base_codec::Json::Obj(fields)) => {
           for i in 0..<fields.length() {
@@ -194,10 +209,12 @@ fn ClientCore::adb_load_kept(self : ClientCore) -> Unit {
               Some(base_codec::Json::Arr(xs)) => xs
               _ => continue
             }
-            if sub != self.membership.effective_sub() {
+            let mine = self.membership.effective_sub()
+            if mine.length() == 0 || self.membership.is_unauthenticated() || sub != mine {
               self.adb.others.set(st, raw)
               continue
             }
+            self.adb.mine_kept.set(st, raw)
             self.adb_hydrate(st, sub, list, boundaries)
           }
         }
@@ -215,6 +232,11 @@ fn ClientCore::adb_load_kept(self : ClientCore) -> Unit {
         }
       }
       self.adb.known = true
+      // (what was asked to be written while it was read: written now, over what was read)
+      if self.adb.dirty {
+        self.adb.dirty = false
+        self.adb_keep()
+      }
       self.adb_sync()
     })
   })
@@ -248,6 +270,11 @@ fn ClientCore::adb_hydrate(self : ClientCore, st : String, sub : String, list : 
 /// The grants as they stand kept on the device (`#keep`): the live ones and the requests waiting, each station's under
 /// its account; another account's as it was read.
 fn ClientCore::adb_keep(self : ClientCore) -> Unit {
+  // (what is kept not read yet: never written over, another account's with it)
+  if !self.adb.known {
+    self.adb.dirty = true
+    return
+  }
   let out : Array[(String, base_codec::Json)] = []
   let order : Array[String] = []
   let lists : Map[String, Array[base_codec::Json]] = Map::new()
@@ -290,6 +317,25 @@ fn ClientCore::adb_keep(self : ClientCore) -> Unit {
       ("sub", base_codec::json_str(match subs.get(st) { Some(s) => s; None => "" })),
       ("grants", base_codec::json_arr(match lists.get(st) { Some(l) => l; None => [] })),
     ])))
+  }
+  // (a station of this account's whose grants are not held now: as it was kept; one held and with none live: gone)
+  let mine = self.adb.mine_kept.keys()
+  for i in 0..<mine.length() {
+    let st = mine[i]
+    if lists.contains(st) {
+      continue
+    }
+    if self.adb_bucket(st).is_some() || self.adb_owner_at(st).is_none() {
+      self.adb.mine_kept.remove(st)
+      continue
+    }
+    match self.adb.mine_kept.get(st) {
+      Some(raw) => out.push((st, raw))
+      None => ()
+    }
+  }
+  for i in 0..<out.length() {
+    self.adb.mine_kept.set(out[i].0, out[i].1)
   }
   let others = self.adb.others.keys()
   for i in 0..<others.length() {
@@ -927,14 +973,17 @@ fn ClientCore::adb_on_boundary(self : ClientCore, ev : AuthBoundaryEvent) -> Uni
   for i in 0..<to_refresh.length() {
     self.adb_schedule_refresh(to_refresh[i].0, to_refresh[i].1)
   }
+  // (every authorization moved, as an account is switched to: what is kept read again under it, a read out begun
+  // anew, so the account's grants are shown before its stations are reached)
+  if only.is_none() && self.membership.effective_sub().length() > 0 && !self.membership.is_unauthenticated() {
+    self.adb_account_bound()
+  }
 }
 
-/// The account let go of: its grants and what was held of them; what is kept on the device read again for the next.
+/// The account let go of: its grants and what was held of them, a read of what is kept out dropped; read again for
+/// the next account as it is bound (`adb_account_bound`).
 fn ClientCore::adb_account_cleared(self : ClientCore) -> Unit {
   self.adb.clear_account()
-  if self.adb.host.is_some() {
-    self.adb_load_kept()
-  }
 }
 
 /// A workspace let go of: its stations' grants with it (kept on the device as they were, its account's no more).
@@ -943,6 +992,7 @@ fn ClientCore::adb_workspace_dropped(self : ClientCore, ws : String) -> Unit {
   let mut dropped = false
   for i in 0..<stations.length() {
     if adb_ws_of(stations[i]) == Some(ws) {
+      self.adb.mine_kept.remove(stations[i])
       self.adb.buckets.remove(stations[i])
       self.adb.refreshing.remove(stations[i])
       dropped = true

@@ -213,6 +213,14 @@ fn ClientCore::adb_sign_k(
         finish(Err(signed_out_error(self.lang)))
         return
       }
+      // (taken off the lock, or the lock begun anew elsewhere, while the person was asked: nothing signed)
+      match self.adb_sign_refused(false) {
+        Some(e) => {
+          finish(Err(e))
+          return
+        }
+        None => ()
+      }
       let my = match self.personal_key() {
         Some(x) => x
         None => {

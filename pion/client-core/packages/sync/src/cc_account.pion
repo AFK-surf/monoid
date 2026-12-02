@@ -87,6 +87,8 @@ pub fn ClientCore::set_db_account_sub(
     Err(msg) => Err(msg)
     Ok(_) => {
       self.db_account_sub = Some(sub)
+      // (this phone's adb as kept on the device: the account's part read again for it)
+      self.adb_account_bound()
       Ok(())
     }
   }

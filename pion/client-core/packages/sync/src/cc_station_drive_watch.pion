@@ -23,39 +23,53 @@ struct DriveWatch {
   mut opened : Int
   mut wait : Int
   mut turn : Int
+  /// The `authGen` of its station's workspace its stream was opened in.
+  mut gen : Int
+}
+
+/// `w`'s stream let go of (its task interrupted), the watch kept.
+fn DriveWatch::stop(self : DriveWatch) -> Unit {
+  self.turn += 1
+  match self.fiber {
+    Some(f) => {
+      self.fiber = None
+      f.interrupt()
+    }
+    None => ()
+  }
 }
 
 /// Every watch `which` names let go of (its task interrupted).
-fn DriveFolders::stop_watches(self : DriveFolders, which : (String) -> Bool) -> Unit {
+fn DriveFolders::stop_watches(self : DriveFolders, which : (DriveWatch) -> Bool) -> Unit {
   let keys = self.watches.keys()
   for i in 0..<keys.length() {
-    if !which(keys[i]) {
-      continue
-    }
     match self.watches.get(keys[i]) {
-      Some(w) => {
-        w.turn += 1
-        match w.fiber {
-          Some(f) => {
-            w.fiber = None
-            f.interrupt()
-          }
-          None => ()
-        }
+      Some(w) =>
+      if which(w) {
+        w.stop()
+        self.watches.remove(keys[i])
       }
       None => ()
     }
-    self.watches.remove(keys[i])
   }
 }
 
-/// A folder shown: its watch begun where none is (`topics.ts` `start`'s sampler).
+/// A folder shown: its watch begun where none is (`topics.ts` `start`'s sampler), and begun again where one waits (its
+/// station not to be read when it was shown, its workspace's permissions confirmed again since) or followed a stream of
+/// an authorization before this one.
 fn ClientCore::drive_watch_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   let key = protocol::topic_key(topic)
-  if self.drive_folders.watches.contains(key) {
-    return
+  match self.drive_folders.watches.get(key) {
+    Some(w) => {
+      if w.fiber.is_none() || w.gen != self.station_gen(topic_text(w.topic, "station")) {
+        w.stop()
+        self.drive_watch_open(key, w)
+      }
+      return
+    }
+    None => ()
   }
-  let w = DriveWatch::{ topic, fiber: None, opened: 0, wait: DRIVE_WATCH_AGAIN_MS, turn: 0 }
+  let w = DriveWatch::{ topic, fiber: None, opened: 0, wait: DRIVE_WATCH_AGAIN_MS, turn: 0, gen: 0 }
   self.drive_folders.watches.set(key, w)
   self.drive_watch_open(key, w)
 }
@@ -70,7 +84,7 @@ fn ClientCore::drive_watch_hidden(self : ClientCore, topic : protocol::Topic) ->
       return
     }
   }
-  self.drive_folders.stop_watches(fn(k : String) -> Bool { k == key })
+  self.drive_folders.stop_watches(fn(w : DriveWatch) -> Bool { protocol::topic_key(w.topic) == key })
 }
 
 /// A station's stream opened: its folders' watches that wait for it followed again (`#linkChange`).
@@ -121,6 +135,7 @@ fn ClientCore::drive_watch_open(self : ClientCore, key : String, w : DriveWatch)
   encode_uri_component(topic_text(w.topic, "path"))
   let epoch = self.account_epoch
   let gen = self.station_gen(st)
+  w.gen = gen
   let stands = fn() -> Bool {
     self.drive_watch_current(key, w, turn) && self.account_epoch == epoch && self.station_gen(st) == gen && self.station_read_open(st)
   }

@@ -111,7 +111,7 @@ fn call_refresh_followers(tname : String) -> Array[String] {
     ["workspaceMarks", "chatRow"]
   } else if tname == "prefs" {
     // (the language: a new chat's page, a model control and the forms said again in it)
-    let out = ["chats", "workspaceMarks", "newChat", "pick"]
+    let out = ["chats", "workspaceMarks", "newChat", "pick", "adbShare", "adbCard"]
     let forms = sync::form_topic_names()
     for i in 0..<forms.length() {
       out.push(forms[i])

@@ -143,3 +143,36 @@ test "drive watch: let go of as no longer shown; one for each folder shown" {
   let _ = rt.run_ready()
   dr_must(dw_reads(st) == 4 && dw_opens(st) == 2, "let go of: nothing read or opened for it: " + st.seen.join(" | "))
 }
+
+test "drive watch: shown while permissions are confirmed again, followed once the station confirms them; opened again after a boundary" {
+  let rt = effect::Runtime::new()
+  let st = WatchStation::{ seen: [], held: [], streams: [] }
+  let core = dw_core(rt, st)
+  dt_put_workspace(core)
+  let gen = core.auth.workspace_auth_gen(OPS_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen, 2L)
+  dw_sub(core, 1, "a")
+  dr_must(dw_opens(st) == 0 && dw_reads(st) == 0, "nothing asked while confirmed again: " + st.seen.join(" | "))
+  let _ = core.confirm_cloud_auth_key(OPS_WS, "workspace:" + OPS_WS, gen, captured_cred_epoch=2L)
+  let _ = core.confirm_station_auth_key(OPS_WS, "chats:" + OPS_WS + "/st1", gen, 2L)
+  let _ = rt.run_ready()
+  dr_must(dw_opens(st) == 1, "followed once confirmed: " + st.seen.join(" | "))
+  let (_, tell, _) = st.streams[0]
+  tell("event: changed\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  let reads = dw_reads(st)
+  dr_must(reads >= 2, "a change read: " + st.seen.join(" | "))
+  // the workspace's authorization moves on: its stream of before let go of, opened again under the new one
+  let _ = core.auth.bump_workspace(OPS_WS)
+  let _ = rt.run_ready()
+  dr_must(dw_opens(st) == 2, "opened again after the boundary: " + st.seen.join(" | "))
+  let before_old = dw_reads(st)
+  tell("event: changed\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  let after_old = dw_reads(st)
+  dr_must(after_old == before_old, "the stream of the authorization before reads nothing")
+  let (_, tell2, _) = st.streams[1]
+  tell2(": hi\n\nevent: changed\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  dr_must(dw_reads(st) > after_old, "the new stream's change read: " + st.seen.join(" | "))
+}
