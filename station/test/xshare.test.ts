@@ -454,3 +454,316 @@ test("a multi-workspace host station shares chats from multiple source workspace
 
   await Promise.all([x, p, q, r, s].map((st) => st.xshare.close()));
 });
+
+test("real xshare.changed delivery and real cross-workspace read on multi-workspace host", async () => {
+  const W3 = "01W3";
+  const W4 = "01W4";
+  const W9 = "01W9";
+  type MultiStation = {
+    id: string;
+    workspaces: Map<string, Roster>;
+    chatWs: Map<string, string>;
+    xshare: ChatShares;
+    ask: (to: string, request: any) => Promise<any>;
+    inbox: { peer: string; request: any }[];
+  };
+  const net = new Map<string, MultiStation>();
+  const makeCloud = (id: string, rosters: Roster[]) => {
+    const [home, ...joined] = rosters;
+    return Object.defineProperties(Object.create(Cloud.prototype), Object.getOwnPropertyDescriptors({
+      peersCurrent: true,
+      lock: null,
+      get state() {
+        return {
+          station: id,
+          workspace: home!.workspace,
+          workspace_name: home!.name,
+          peers: home!.stations,
+          revocations: [],
+          joined: joined.map((r) => ({ workspace: r.workspace, workspace_name: r.name, peers: r.stations, revocations: [] })),
+        } as any;
+      },
+      listen: () => () => {},
+    })) as any;
+  };
+  const makeStation = (id: string, rosters: Roster[]): MultiStation => {
+    const dir = mkdtempSync(join(tmpdir(), "xshare-real-"));
+    const store = new Shares();
+    const chatWs = new Map<string, string>();
+    const workspaces = new Map(rosters.map((r) => [r.workspace, r]));
+    const inbox: { peer: string; request: any }[] = [];
+    const me: MultiStation = { id, workspaces, chatWs, xshare: null as any, ask: null as any, inbox };
+    me.ask = async (to, request) => {
+      if (to === id) throw new Error("peer is not another station in this workspace");
+      const other = net.get(to);
+      if (!other) throw new Error("peer unavailable");
+      const ws = typeof request?.workspace === "string" ? request.workspace : rosters[0]!.workspace;
+      const own = workspaces.get(ws);
+      if (own) {
+        if (!own.stations.some((s) => s.id === to) || !other.workspaces.has(ws)) throw new Error("peer is not another station in this workspace");
+        return other.xshare.inside(id, request, ws);
+      }
+      if (!me.xshare.reaches(to, ws)) throw new Error("that station is of another workspace that shares no chat with this one");
+      if (!other.workspaces.has(ws)) throw new Error("station is outside this workspace");
+      try {
+        return await other.xshare.outside(id, request, ws);
+      } catch (e) {
+        throw new Refused((e as Error).message);
+      }
+    };
+    me.xshare = new ChatShares({
+      data: dir,
+      store: store as any,
+      cloud: makeCloud(id, rosters),
+      chatWs: (chat) => chatWs.get(chat) ?? rosters[0]!.workspace,
+      ask: me.ask,
+      link: (chat) => `https://app.still.fail/o/${chatWs.get(chat) ?? rosters[0]!.workspace}/${id}/${chat}`,
+      title: (chat) => `title of ${chat}`,
+      touches: (request) => {
+        const raw = request?.args?.chat ?? request?.chat ?? request?.to;
+        if (typeof raw !== "string") return [];
+        const m = /\/o\/[^/]+\/[^/]+\/([^/?#\s]+)/.exec(raw);
+        return [m ? m[1]! : raw];
+      },
+      inbox: async (peer, request) => {
+        inbox.push({ peer, request });
+        const raw = request?.args?.chat ?? request?.chat ?? "";
+        const m = /\/o\/([^/]+)\/[^/]+\/([^/?#\s]+)/.exec(String(raw));
+        return { ok: true, workspace: m?.[1] ?? "", chat: m?.[2] ?? raw, body: `content:${m?.[1]}:${m?.[2]}` };
+      },
+    });
+    net.set(id, me);
+    return me;
+  };
+
+  const w1 = new Roster(W1, "Alpha", [{ id: X, name: "studio" }]);
+  const w3 = new Roster(W3, "Beta", [{ id: X, name: "studio" }]);
+  const w2 = new Roster(W2, "Target", [{ id: X, name: "studio" }, { id: Q, name: "desk" }]);
+  const w4 = new Roster(W4, "Reader", [{ id: R, name: "remote" }]);
+  const x = makeStation(X, [w1, w3, w2]);
+  const q = makeStation(Q, [w2]);
+  const r = makeStation(R, [w4]);
+  x.chatWs.set("c1", W1);
+  x.chatWs.set("c3", W3);
+  x.chatWs.set("c_priv", W3);
+
+  // 1. Real xshare.changed push delivery: Q never calls trust() or reconcile(); X trusts W3 in W2, shares c3,
+  //    and X's own xshare.changed notification delivers to Q (which verifies via xshare.trusts on X).
+  await x.xshare.trust(W3, "Beta", X, "studio", W2);
+  await x.xshare.share("c3", [{ workspace: W2, name: "Target", stations: w2.stations }], false, "b@x");
+  await x.xshare.reconcile();
+  assert.deepEqual(q.xshare.borrowed(W2).map((b) => [b.chat, b.workspace]), [["c3", W3]]);
+
+  // 2. Real xshare.changed delivery to outsider R, followed by real cross-workspace session.read calls through send().
+  await r.xshare.trust(W1, "Alpha", X, "studio", W4);
+  await r.xshare.trust(W3, "Beta", X, "studio", W4);
+  await x.xshare.share("c1", [{ workspace: W4, name: "Reader", stations: w4.stations }], false, "a@x");
+  await x.xshare.share("c3", [
+    { workspace: W2, name: "Target", stations: w2.stations },
+    { workspace: W4, name: "Reader", stations: w4.stations },
+  ], false, "b@x");
+  await x.xshare.reconcile();
+  assert.deepEqual(r.xshare.borrowed(W4).map((b) => [b.chat, b.workspace]).sort(), [["c1", W1], ["c3", W3]]);
+
+  const link1 = `https://app.still.fail/o/${W1}/${X}/c1`;
+  const link3 = `https://app.still.fail/o/${W3}/${X}/c3`;
+  const linkPriv = `https://app.still.fail/o/${W3}/${X}/c_priv`;
+  const linkBad = `https://app.still.fail/o/${W9}/${X}/evil`;
+
+  const res1 = await r.xshare.send(X, { method: "session.read", tool: "chat_read", args: { chat: link1 } }, (req) => r.ask(X, req));
+  assert.equal(res1.body, `content:${W1}:c1`);
+  const res3 = await r.xshare.send(X, { method: "session.read", tool: "chat_read", args: { chat: link3 } }, (req) => r.ask(X, req));
+  assert.equal(res3.body, `content:${W3}:c3`);
+  assert.equal(x.inbox.length, 2);
+  assert.equal(x.inbox[0]!.request.workspace, W1);
+  assert.equal(x.inbox[1]!.request.workspace, W3);
+
+  await assert.rejects(
+    r.xshare.send(X, { method: "session.read", tool: "chat_read", args: { chat: linkPriv } }, (req) => r.ask(X, req)),
+    /not shared with your workspace/,
+  );
+  await assert.rejects(
+    r.xshare.send(X, { method: "session.read", tool: "chat_read", args: { chat: linkBad } }, (req) => r.ask(X, req)),
+    /not shared with your workspace|shares no chat/,
+  );
+
+  await Promise.all([x, q, r].map((st) => st.xshare.close()));
+});
+
+test("borrowed writes and revocations are bound to source workspace, legacy revocation applies only when unambiguous", async () => {
+  const W3 = "01W3";
+  const w2 = new Roster(W2, "Target", [{ id: P, name: "laptop" }]);
+  const dir = mkdtempSync(join(tmpdir(), "xshare-p12-"));
+  let listReplies: Record<string, any> = {
+    [W1]: { from: W1, fromName: "Alpha", chats: [] },
+    [W3]: { from: W3, fromName: "Beta", chats: [] },
+  };
+  const p = new ChatShares({
+    data: dir,
+    store: new Shares() as any,
+    cloud: w2.cloudFor(P),
+    ask: async (_to, req) => {
+      if (req.method === "xshare.list") return listReplies[req.workspace] ?? { from: req.workspace, fromName: req.workspace, chats: [] };
+      if (req.method === "xshare.roster") return { ok: true };
+      throw new Error("unexpected ask");
+    },
+    link: (c) => `https://app.still.fail/o/${W2}/${P}/${c}`,
+    title: (c) => c,
+    touches: () => [],
+    inbox: async () => ({ ok: true }),
+  });
+
+  await p.trust(W1, "Alpha", X, "studio", W2);
+  await p.trust(W3, "Beta", X, "studio", W2);
+  await p.reconcile();
+
+  // 1. Both W1 and W3 share a chat with the SAME chat id `same-chat`: neither overwrites the other.
+  await p.outside(X, { method: "xshare.changed", chat: "same-chat", from: W3, fromName: "Beta", title: "W3 Chat", link: `https://app.still.fail/o/${W3}/${X}/same-chat`, write: true, version: 2 }, W2);
+  await p.outside(X, { method: "xshare.changed", chat: "same-chat", from: W1, fromName: "Alpha", title: "W1 Chat", link: `https://app.still.fail/o/${W1}/${X}/same-chat`, write: false, version: 1 }, W2);
+  assert.deepEqual(
+    p.borrowed(W2).map((b) => [b.workspace, b.chat, b.title]).sort(),
+    [[W1, "same-chat", "W1 Chat"], [W3, "same-chat", "W3 Chat"]],
+  );
+
+  // 2. Re-listing W1 with `same-chat` does NOT overwrite W3's `same-chat`.
+  listReplies[W1] = {
+    from: W1,
+    fromName: "Alpha",
+    chats: [
+      { chat: "same-chat", title: "W1 Listed", link: `https://app.still.fail/o/${W1}/${X}/same-chat`, write: false, version: 3 },
+      // Spoofed query/fragment links must be rejected by path parsing too.
+      { chat: "spoof-q", title: "Bad", link: `https://app.still.fail/o/01W9/${S}/spoof?next=/o/${W1}/${X}/spoof-q`, write: false, version: 1 },
+      { chat: "spoof-f", title: "Bad", link: `https://app.still.fail/o/01W9/${S}/spoof#/o/${W1}/${X}/spoof-f`, write: false, version: 1 },
+    ],
+  };
+  await p.trust(W1, "Alpha", X, "studio", W2);
+  await p.reconcile();
+  assert.deepEqual(
+    p.borrowed(W2).map((b) => [b.workspace, b.chat, b.title]).sort(),
+    [[W1, "same-chat", "W1 Listed"], [W3, "same-chat", "W3 Chat"]],
+  );
+
+  // 3. Ambiguous legacy revocation (no `from`) when BOTH W1 and W3 have `same-chat` removes NEITHER.
+  await p.outside(X, { method: "xshare.changed", chat: "same-chat", gone: true }, W2);
+  assert.deepEqual(
+    p.borrowed(W2).map((b) => [b.workspace, b.chat]).sort(),
+    [[W1, "same-chat"], [W3, "same-chat"]],
+  );
+
+  // 4. Explicit revocation for W1 removes ONLY W1's row, preserving W3's row.
+  await p.outside(X, { method: "xshare.changed", chat: "same-chat", gone: true, from: W1 }, W2);
+  assert.deepEqual(p.borrowed(W2).map((b) => [b.workspace, b.chat]), [[W3, "same-chat"]]);
+
+  // 5. Conflicting explicit revocation (from: W1) when ONLY W3's row exists does NOT remove W3's row.
+  await p.outside(X, { method: "xshare.changed", chat: "same-chat", gone: true, from: W1 }, W2);
+  assert.deepEqual(p.borrowed(W2).map((b) => [b.workspace, b.chat]), [[W3, "same-chat"]]);
+
+  // 6. Legacy revocation without `from` when ONLY W3's row exists (unambiguous) removes it.
+  await p.outside(X, { method: "xshare.changed", chat: "same-chat", gone: true }, W2);
+  assert.deepEqual(p.borrowed(W2), []);
+
+  await p.close();
+});
+
+test("legacy hosted.told[station] upgrade delivers removal to W2 even after delivering to W4", async () => {
+  const W4 = "01W4";
+  const w1 = new Roster(W1, "Team", [{ id: X, name: "studio" }]);
+  const dir = mkdtempSync(join(tmpdir(), "xshare-legacy-told-"));
+  mkdirSync(join(dir, "xshare"), { recursive: true });
+  writeFileSync(
+    join(dir, "xshare", "state.json"),
+    JSON.stringify({
+      guests: {
+        [W2]: { name: "Two", stations: { [S]: "dual" } },
+        [W4]: { name: "Four", stations: { [S]: "dual" } },
+      },
+      hosted: {
+        c1: { version: 1, hash: "old-hash", told: { [S]: 1 } },
+      },
+    }),
+  );
+  const store = new Shares();
+  store.setChatShare("c1", [{ workspace: W4, name: "Four" }], false, "a@x");
+  const sent: { to: string; workspace: string; gone: boolean; from?: string }[] = [];
+  let failW2 = true;
+  const x = new ChatShares({
+    data: dir,
+    store: store as any,
+    cloud: w1.cloudFor(X),
+    ask: async (to, req) => {
+      if (req.workspace === W2 && failW2) throw new Error("peer unavailable");
+      sent.push({ to, workspace: req.workspace, gone: req.gone === true, from: req.from });
+      return { heard: true };
+    },
+    link: (c) => `https://app.still.fail/o/${W1}/${X}/${c}`,
+    title: (c) => c,
+    touches: () => [],
+    inbox: async () => ({ ok: true }),
+  });
+
+  // First reconcile delivers to W4 while W2 is unreachable; W2's removal must stay pending.
+  await x.reconcile();
+  assert.deepEqual(sent, [{ to: S, workspace: W4, gone: false, from: W1 }]);
+
+  // Once W2 is reachable, the removal is delivered to W2 with `from: W1`.
+  failW2 = false;
+  await x.reconcile();
+  assert.deepEqual(sent, [
+    { to: S, workspace: W4, gone: false, from: W1 },
+    { to: S, workspace: W2, gone: true, from: W1 },
+  ]);
+
+  await x.close();
+});
+
+test("stale xshare.list arriving after a revocation is discarded and re-requested in Node", async () => {
+  const w2 = new Roster(W2, "Target", [{ id: P, name: "laptop" }]);
+  const dir = mkdtempSync(join(tmpdir(), "xshare-stale-list-"));
+  let listCalls = 0;
+  let releaseFirstList!: () => void;
+  let firstListStarted!: () => void;
+  const firstStarted = new Promise<void>((r) => (firstListStarted = r));
+  const firstGate = new Promise<void>((r) => (releaseFirstList = r));
+  const p = new ChatShares({
+    data: dir,
+    store: new Shares() as any,
+    cloud: w2.cloudFor(P),
+    ask: async (_to, req) => {
+      if (req.method === "xshare.list") {
+        listCalls += 1;
+        if (listCalls === 1) {
+          firstListStarted();
+          await firstGate;
+          return {
+            from: W1,
+            fromName: "Alpha",
+            chats: [{ chat: "c1", title: "Stale", link: `https://app.still.fail/o/${W1}/${X}/c1`, write: false, version: 1 }],
+          };
+        }
+        return { from: W1, fromName: "Alpha", chats: [] };
+      }
+      if (req.method === "xshare.roster") return { ok: true };
+      throw new Error("unexpected ask");
+    },
+    link: (c) => `https://app.still.fail/o/${W2}/${P}/${c}`,
+    title: (c) => c,
+    touches: () => [],
+    inbox: async () => ({ ok: true }),
+  });
+
+  // Pre-populate borrowed c1 via trust + initial changed, then trigger a list and revoke while list is in flight.
+  await p.trust(W1, "Alpha", X, "studio", W2);
+  await firstStarted;
+  // While list #1 is in flight, c1 is added and then revoked via xshare.changed.
+  await p.outside(X, { method: "xshare.changed", chat: "c1", from: W1, link: `https://app.still.fail/o/${W1}/${X}/c1`, version: 1 }, W2);
+  await p.outside(X, { method: "xshare.changed", chat: "c1", gone: true, from: W1 }, W2);
+  assert.deepEqual(p.borrowed(W2), []);
+
+  // Release stale list #1 (which still has c1): it must be discarded and list #2 requested, leaving c1 absent.
+  releaseFirstList();
+  await p.reconcile();
+  assert.equal(listCalls, 2);
+  assert.deepEqual(p.borrowed(W2), []);
+
+  await p.close();
+});

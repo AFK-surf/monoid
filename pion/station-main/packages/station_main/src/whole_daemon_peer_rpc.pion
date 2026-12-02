@@ -23,23 +23,26 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
         station_mesh::PeerRouteTarget::BusOutside(_) => true
         _ => false
       }
+      let reply_xshare_outcome = fn(outcome : XsharePeerRpcOutcome) -> Unit {
+        match outcome {
+          XsharePeerRpcOutcome::Reply(res_j) => {
+            let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+            ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+          }
+          XsharePeerRpcOutcome::Refused(msg) => {
+            let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+            ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+          }
+          XsharePeerRpcOutcome::TransientUnavailable(_) => {
+            // Close stream without an application-level `{"error":...}` so Node `peer.ts`
+            // sees a retryable transport EOF rather than `Refused` (which would wipe `borrowed`).
+            ctx.reply_peer_rpc(sid, Bytes::new(0), None, v2_bytes, is_front)
+          }
+        }
+      }
       if is_outside {
         if method == "describe" || method.starts_with("xshare.") {
-          match xshare_handle_peer_rpc(ctx, st, auth.remote_id, ws, req, true) {
-            XsharePeerRpcOutcome::Reply(res_j) => {
-              let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
-              ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
-            }
-            XsharePeerRpcOutcome::Refused(msg) => {
-              let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
-              ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
-            }
-            XsharePeerRpcOutcome::TransientUnavailable(_) => {
-              // Close stream without an application-level `{"error":...}` so Node `peer.ts`
-              // sees a retryable transport EOF rather than `Refused` (which would wipe `borrowed`).
-              ctx.reply_peer_rpc(sid, Bytes::new(0), None, v2_bytes, is_front)
-            }
-          }
+          xshare_handle_peer_rpc_async(ctx, st, auth.remote_id, ws, req, true, reply_xshare_outcome)
         } else {
           let err_b = station_mesh::encode_peer_answer_err(
             method + " is not open to other workspaces: only reading and writing in the chats shared with them",
@@ -50,19 +53,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
         return
       }
       if method.starts_with("xshare.") {
-        match xshare_handle_peer_rpc(ctx, st, auth.remote_id, ws, req, false) {
-          XsharePeerRpcOutcome::Reply(res_j) => {
-            let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
-            ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
-          }
-          XsharePeerRpcOutcome::Refused(msg) => {
-            let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
-            ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
-          }
-          XsharePeerRpcOutcome::TransientUnavailable(_) => {
-            ctx.reply_peer_rpc(sid, Bytes::new(0), None, v2_bytes, is_front)
-          }
-        }
+        xshare_handle_peer_rpc_async(ctx, st, auth.remote_id, ws, req, false, reply_xshare_outcome)
         return
       }
       let now_w = host_shim::wall_ms()

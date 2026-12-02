@@ -52,7 +52,7 @@ export type Target = { workspace: string; name: string; stations: Station[] };
 export type Borrowed = { workspace: string; workspaceName: string; station: string; chat: string; title: string; link: string; write: boolean; version: number; as?: string };
 /// A chat's share as the pages are told it.
 type Shown = Omit<ChatShare, "to"> & { to: { workspace: string; name: string }[] };
-type Hosted = { version: number; hash: string; told: Record<string, number> };
+type Hosted = { version: number; hash: string; told: Record<string, number>; from?: string };
 /// `as`: the workspace of this station's whose member said so (absent: the home one, as kept before).
 type Host = { workspace: string; name: string; stationName: string; as?: string };
 type State = {
@@ -60,7 +60,8 @@ type State = {
   guests: Record<string, { name: string; stations: Record<string, string> }>;
   /// Each chat shared from here: its version, and each `<workspace>/<station>` (legacy `<station>`) told of it at which version.
   hosted: Record<string, Hosted>;
-  /// Chats shared with this station's workspaces, by `<as>/<station>/<chat>` (`<station>/<chat>` kept from before).
+  /// Chats shared with this station's workspaces, by `<as>/<station>/<workspace>/<chat>`
+  /// (`<station>/<chat>` and `<as>/<station>/<chat>` kept from before).
   borrowed: Record<string, Borrowed>;
   /// Stations of other workspaces a member said this workspace takes chats from, by `<as>/<station>/<workspace>`
   /// (`<station>` and `<as>/<station>` kept from before).
@@ -112,8 +113,22 @@ function stationsOf(v: unknown): Station[] {
 
 /// A chat's link as a still.fail link names it: …/o/<workspace>/<station>/<key>.
 function linkParts(link: string): { workspace: string; station: string; chat: string } | null {
-  const m = /\/o\/([^/?#\s]+)\/([^/?#\s]+)\/([^/?#\s]+)/u.exec(link);
-  return m ? { workspace: m[1]!, station: m[2]!, chat: decodeURIComponent(m[3]!) } : null;
+  let path = link;
+  const scheme = path.indexOf("://");
+  if (scheme >= 0 && !/[/?#\s]/u.test(path.slice(0, scheme))) {
+    const slash = path.indexOf("/", scheme + 3);
+    if (slash < 0 || /[?#\s]/u.test(path.slice(scheme + 3, slash))) return null;
+    path = path.slice(slash);
+  }
+  const cut = path.search(/[?#]/u);
+  if (cut >= 0) path = path.slice(0, cut);
+  const m = /\/o\/([^/?#\s]+)\/([^/?#\s]+)\/([^/?#\s]+)/u.exec(path);
+  if (!m) return null;
+  try {
+    return { workspace: m[1]!, station: m[2]!, chat: decodeURIComponent(m[3]!) };
+  } catch {
+    return null;
+  }
 }
 
 export class ChatShares {
@@ -237,8 +252,8 @@ export class ChatShares {
     const linked = ref !== "" ? linkParts(ref) : null;
     if (linked !== null && linked.station === station && this.reachesFor(station, as, linked.workspace)) return linked.workspace;
     if (typeof request?.to === "string" && as !== null) {
-      const borrowed = this.borrowedAt(station, request.to, as);
-      if (borrowed !== null) return borrowed[1].workspace;
+      const matches = this.borrowedMatches(station, request.to, as);
+      if (matches.length === 1) return matches[0]![1].workspace;
     }
     return this.workspaceOf(station, as);
   }
@@ -424,37 +439,36 @@ export class ChatShares {
       const title = this.deps.title(chat);
       const hash = hashOf({ to: share.to.map((t) => t.workspace).sort(), write: share.write, title, link });
       const hosted = (state.hosted[chat] ??= { version: 0, hash: "", told: {} });
+      this.expandLegacyTold(hosted);
       if (hosted.hash !== hash) {
         hosted.version += 1;
         hosted.hash = hash;
       }
-      this.writeState();
-      const audience = this.audience(share);
       // Of the workspace it is in.
       const from = this.chatWs(chat) ?? "";
+      if (from !== "") hosted.from = from;
+      this.writeState();
+      const audience = this.audience(share);
       for (const [key, [workspace, station]] of audience) {
         if (hosted.told[key] === hosted.version) continue;
         const said = { method: "xshare.changed", chat, version: hosted.version, title, link, write: share.write, from, fromName: this.nameOf(from) };
-        if (await tell(station, workspace, said)) {
-          hosted.told[key] = hosted.version;
-          delete hosted.told[station];
-        }
+        if (await tell(station, workspace, said)) hosted.told[key] = hosted.version;
       }
+      const gone = from !== "" ? { method: "xshare.changed", chat, gone: true, from } : { method: "xshare.changed", chat, gone: true };
       for (const key of Object.keys(hosted.told)) {
         if (audience.has(key)) continue;
         const [workspace, station] = this.toldTarget(key);
-        if (!key.includes("/") && workspace !== null && audience.has(`${workspace}/${station}`)) {
-          delete hosted.told[key];
-          continue;
-        }
-        if (workspace === null || (await tell(station, workspace, { method: "xshare.changed", chat, gone: true }))) delete hosted.told[key];
+        if (workspace === null || (await tell(station, workspace, gone))) delete hosted.told[key];
       }
     }
     for (const [chat, hosted] of Object.entries(state.hosted)) {
       if (shares.has(chat)) continue;
+      this.expandLegacyTold(hosted);
+      const from = hosted.from ?? (this.deps.link(chat) !== null ? (this.chatWs(chat) ?? "") : "");
+      const gone = from !== "" ? { method: "xshare.changed", chat, gone: true, from } : { method: "xshare.changed", chat, gone: true };
       for (const key of Object.keys(hosted.told)) {
         const [workspace, station] = this.toldTarget(key);
-        if (workspace === null || (await tell(station, workspace, { method: "xshare.changed", chat, gone: true }))) delete hosted.told[key];
+        if (workspace === null || (await tell(station, workspace, gone))) delete hosted.told[key];
       }
       if (Object.keys(hosted.told).length === 0) delete state.hosted[chat];
     }
@@ -497,11 +511,18 @@ export class ChatShares {
         const mark = this.heard.get(key) ?? 0;
         try {
           const got = await this.deps.ask(host, { method: "xshare.list", workspace, as });
+          if ((this.heard.get(key) ?? 0) !== mark) {
+            this.again = true;
+            continue;
+          }
           this.listed.add(key);
-          this.took(host, workspace, as, got, (this.heard.get(key) ?? 0) === mark);
+          this.took(host, workspace, as, got);
         } catch (e) {
           if (!(e instanceof Refused)) pending = true;
-          else if ((this.heard.get(key) ?? 0) === mark) {
+          else if ((this.heard.get(key) ?? 0) !== mark) {
+            this.again = true;
+            continue;
+          } else {
             // It shares nothing with this workspace (any more).
             this.listed.add(key);
             for (const [k, b] of Object.entries(state.borrowed)) if (ofHost(b)) delete state.borrowed[k];
@@ -529,6 +550,16 @@ export class ChatShares {
         this.retry = null;
         void this.reconcile();
       });
+    }
+  }
+
+  /// Expands legacy `<station>` entries in `hosted.told` to `<workspace>/<station>` across every guest workspace
+  /// containing that station, so delivering to one workspace never drops a pending removal for another.
+  private expandLegacyTold(hosted: Hosted) {
+    for (const key of Object.keys(hosted.told)) {
+      if (key.includes("/")) continue;
+      for (const ws of this.guestsOf(key, undefined)) hosted.told[`${ws}/${key}`] ??= -1;
+      delete hosted.told[key];
     }
   }
 
@@ -563,28 +594,38 @@ export class ChatShares {
     return { stations, hash: hashOf(stations.map((s: Station) => s.id).sort()) };
   }
 
-  /// What a host answered xshare.list with: its chats shared with workspace `as` of this station's, in place of what
-  /// was had from it (`whole`); added to it, the newer of each, when the host said something changed meanwhile.
-  private took(host: string, workspace: string, as: string, got: Json, whole: boolean) {
+  /// Stores a borrowed chat under its source-scoped key without clobbering any colliding legacy key of another source.
+  private putBorrowed(as: string, b: Borrowed) {
     const state = this.readState();
-    if (whole) for (const [k, b] of Object.entries(state.borrowed)) if (b.station === host && b.workspace === workspace && this.asOf(b) === as) delete state.borrowed[k];
+    const key = `${as}/${b.station}/${b.workspace}/${b.chat}`;
+    const prev = state.borrowed[key];
+    if (prev && (prev.station !== b.station || prev.workspace !== b.workspace || prev.chat !== b.chat || this.asOf(prev) !== as)) {
+      state.borrowed[`${this.asOf(prev) ?? as}/${prev.station}/${prev.workspace}/${prev.chat}`] = prev;
+    }
+    state.borrowed[key] = { ...b, as };
+  }
+
+  /// What a host answered xshare.list with: its chats of `workspace` shared with workspace `as` of this station's,
+  /// replacing what was had from `(host, workspace)` for `as`. Stale lists are discarded and re-requested by caller.
+  private took(host: string, workspace: string, as: string, got: Json) {
+    const state = this.readState();
+    for (const [k, b] of Object.entries(state.borrowed)) if (b.station === host && b.workspace === workspace && this.asOf(b) === as) delete state.borrowed[k];
     const chats: Json[] = Array.isArray(got?.chats) ? got.chats : [];
     for (const c of chats) {
       const b = this.borrowedFrom(host, workspace, text(got?.fromName, 80) || workspace, c);
       if (b === null) continue;
-      const had = this.borrowedAt(host, b.chat, as);
-      if (whole || (had?.[1].version ?? -1) < b.version) {
-        if (had) delete state.borrowed[had[0]];
-        state.borrowed[`${as}/${host}/${b.chat}`] = { ...b, as };
-      }
+      this.putBorrowed(as, b);
     }
     this.writeState();
   }
 
-  /// A chat borrowed from `host` for workspace `as`, with its key.
-  private borrowedAt(host: string, chat: string, as: string): [string, Borrowed] | null {
-    for (const [k, b] of Object.entries(this.readState().borrowed)) if (b.station === host && b.chat === chat && this.asOf(b) === as) return [k, b];
-    return null;
+  /// Chats borrowed from `host` for workspace `as` matching `chat` (and `workspace`, when given), with their keys.
+  private borrowedMatches(host: string, chat: string, as: string, workspace?: string): [string, Borrowed][] {
+    const out: [string, Borrowed][] = [];
+    for (const [k, b] of Object.entries(this.readState().borrowed)) {
+      if (b.station === host && b.chat === chat && this.asOf(b) === as && (workspace === undefined || b.workspace === workspace)) out.push([k, b]);
+    }
+    return out;
   }
 
   /// A chat as its host describes it, checked: its link must be of that host and workspace.
@@ -696,35 +737,53 @@ export class ChatShares {
     if (as === null || this.deps.cloud.membership(as) === null) throw new Error("this station is in no workspace");
     const from = String(request?.from ?? "");
     const state = this.readState();
-    let host: Host | undefined;
-    if (request?.gone !== true) {
-      host = (from !== "" ? this.hostOf(peer, as, from) : this.hostOf(peer, as))?.[1];
-      if (!host) {
-        host = (await this.askTrust(peer, as, from !== "" ? from : undefined)) ?? undefined;
-        if (!host) {
-          if (from !== "" && this.hostsOf(peer, as).length > 0) throw new Error("your station is not of the workspace it was said to be");
-          throw new Error("no member of this workspace said to take chats from your station");
-        }
-        for (const [k] of this.hostsOf(peer, as, host.workspace)) delete state.hosts[k];
-        state.hosts[`${as}/${peer}/${host.workspace}`] = { ...host, as };
-      }
-    }
     const chat = text(request?.chat, 200);
-    const had = this.borrowedAt(peer, chat, as);
-    const heardWs = from !== "" ? from : (had?.[1].workspace ?? "");
-    if (heardWs !== "") {
-      const heardKey = `${as}/${peer}/${heardWs}`;
-      this.heard.set(heardKey, (this.heard.get(heardKey) ?? 0) + 1);
-    }
     if (request?.gone === true) {
-      if (had) delete state.borrowed[had[0]];
-    } else {
-      if (from !== host!.workspace) throw new Error("your station is not of the workspace it was said to be");
-      const b = this.borrowedFrom(peer, from, text(request?.fromName, 80) || host!.name, request);
-      if (b === null) throw new Error("a chat's link must be of the station sharing it");
-      if (had) delete state.borrowed[had[0]];
-      state.borrowed[`${as}/${peer}/${chat}`] = { ...b, as };
+      if (chat !== "") {
+        if (from !== "") {
+          const matches = this.borrowedMatches(peer, chat, as, from);
+          if (matches.length > 0 || this.hostOf(peer, as, from) !== null) {
+            const heardKey = `${as}/${peer}/${from}`;
+            this.heard.set(heardKey, (this.heard.get(heardKey) ?? 0) + 1);
+          }
+          for (const [k] of matches) delete state.borrowed[k];
+        } else {
+          const matches = this.borrowedMatches(peer, chat, as);
+          if (matches.length === 1) {
+            const [key, b] = matches[0]!;
+            const heardKey = `${as}/${peer}/${b.workspace}`;
+            this.heard.set(heardKey, (this.heard.get(heardKey) ?? 0) + 1);
+            delete state.borrowed[key];
+          } else if (matches.length === 0) {
+            const hosts = this.hostsOf(peer, as);
+            if (hosts.length === 1) {
+              const heardKey = `${as}/${peer}/${hosts[0]![1].workspace}`;
+              this.heard.set(heardKey, (this.heard.get(heardKey) ?? 0) + 1);
+            }
+          }
+        }
+      }
+      this.writeState();
+      void this.reconcile();
+      return { heard: true };
     }
+    let host = (from !== "" ? this.hostOf(peer, as, from) : this.hostOf(peer, as))?.[1];
+    if (!host) {
+      host = (await this.askTrust(peer, as, from !== "" ? from : undefined)) ?? undefined;
+      if (!host) {
+        if (from !== "" && this.hostsOf(peer, as).length > 0) throw new Error("your station is not of the workspace it was said to be");
+        throw new Error("no member of this workspace said to take chats from your station");
+      }
+      for (const [k] of this.hostsOf(peer, as, host.workspace)) delete state.hosts[k];
+      state.hosts[`${as}/${peer}/${host.workspace}`] = { ...host, as };
+    }
+    if (from !== host.workspace) throw new Error("your station is not of the workspace it was said to be");
+    const b = this.borrowedFrom(peer, from, text(request?.fromName, 80) || host.name, request);
+    if (b === null) throw new Error("a chat's link must be of the station sharing it");
+    const heardKey = `${as}/${peer}/${from}`;
+    this.heard.set(heardKey, (this.heard.get(heardKey) ?? 0) + 1);
+    for (const [k] of this.borrowedMatches(peer, chat, as, from)) delete state.borrowed[k];
+    this.putBorrowed(as, b);
     this.writeState();
     void this.reconcile();
     return { heard: true };

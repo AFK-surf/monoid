@@ -273,7 +273,7 @@ test "wave17e4d: xshare.list result-envelope unwrap, whole replacement, refusal 
     panic("wrapped xshare.list reply should yield has_borrowed=true, should_retry=false")
   }
   let ok_s = base_codec::json_stringify(st_after_ok)
-  if ok_s.contains("chat-old") || !ok_s.contains("ws-1/st-host/chat-new") || !ok_s.contains("ws-1/st-host/chat-other-ws") || !ok_s.contains("ws-1/st-other/chat-keep") {
+  if ok_s.contains("chat-old") || !ok_s.contains("ws-1/st-host/ws-partner/chat-new") || !ok_s.contains("ws-1/st-host/chat-other-ws") || !ok_s.contains("ws-1/st-other/chat-keep") {
     panic("whole replacement failed: " + ok_s)
   }
 
@@ -547,5 +547,285 @@ test "wave17e4d: R4 history.json Node schema, rollback holdAuto guard, Windows a
   }
   if !upd_restore_feed_reply_matches_current("beta", "https://feed-a.example", "beta", Some("https://feed-a.example")) {
     panic("matching (channel, base_url) feed must be accepted")
+  }
+}
+
+test "pr9825 security: P1-1 trust-before-ack/reconcile, P1-2 source-bound borrowed/revocation + unique keys, P2-3 link parser" {
+  // 1. P2-3: link path parser rejects query/fragment/host spoofs and empty chat segments, accepts valid paths
+  match xshare_parse_link_parts("https://app.still.fail/o/ws-w1/st-x/c1") {
+    Some((ws, st, ch)) if ws == "ws-w1" && st == "st-x" && ch == "c1" => ()
+    _ => panic("valid link must parse")
+  }
+  match xshare_parse_link_parts("https://app.still.fail/o/ws-w1/st-x/c1?tab=1#top") {
+    Some((ws, st, ch)) if ws == "ws-w1" && st == "st-x" && ch == "c1" => ()
+    _ => panic("valid link with query/fragment must parse path only")
+  }
+  if xshare_link_matches_host("https://app.still.fail/o/ws-evil/st-evil/c1?q=/o/ws-w1/st-x/c1", "ws-w1", "st-x") {
+    panic("query string /o/ spoof must be rejected")
+  }
+  if xshare_link_matches_host("https://app.still.fail/o/ws-evil/st-evil/c1#/o/ws-w1/st-x/c1", "ws-w1", "st-x") {
+    panic("fragment /o/ spoof must be rejected")
+  }
+  if xshare_link_matches_host("https://app.still.fail/foo?next=/o/ws-w1/st-x/c1", "ws-w1", "st-x") {
+    panic("non-/o/ path with query /o/ must be rejected")
+  }
+  if xshare_link_matches_host("https://app.still.fail/o/ws-w1/st-x/", "ws-w1", "st-x") {
+    panic("empty chat segment must be rejected")
+  }
+  if xshare_link_matches_host("https://app.still.fail/o/ws-w1/st-x/?a=1", "ws-w1", "st-x") {
+    panic("empty chat segment before query must be rejected")
+  }
+  if xshare_link_matches_host("https://o/ws-w1/st-x/c1", "ws-w1", "st-x") {
+    panic("authority hostname 'o' must not match /o/ path")
+  }
+
+  // 2. P1-2: same host + same chat id across two source workspaces (W1 and W3) never collide or emit duplicate keys,
+  //    explicit revocations bind to `from`, and legacy revocations without `from` apply only when unambiguous.
+  let multi_state = base_codec::json_obj([
+    ("borrowed", base_codec::json_obj([
+      ("ws-w2/st-x/same-chat", base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-w3")),
+        ("station", base_codec::json_str("st-x")),
+        ("chat", base_codec::json_str("same-chat")),
+        ("as", base_codec::json_str("ws-w2")),
+      ])),
+    ])),
+    ("hosts", base_codec::json_obj([
+      ("ws-w2/st-x/ws-w1", base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-w1")),
+        ("name", base_codec::json_str("Alpha")),
+        ("stationName", base_codec::json_str("studio")),
+        ("as", base_codec::json_str("ws-w2")),
+      ])),
+      ("ws-w2/st-x/ws-w3", base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-w3")),
+        ("name", base_codec::json_str("Beta")),
+        ("stationName", base_codec::json_str("studio")),
+        ("as", base_codec::json_str("ws-w2")),
+      ])),
+    ])),
+  ])
+  let w1_list = base_codec::json_obj([
+    ("result", base_codec::json_obj([
+      ("from", base_codec::json_str("ws-w1")),
+      ("fromName", base_codec::json_str("Alpha")),
+      ("chats", base_codec::json_arr([
+        base_codec::json_obj([
+          ("chat", base_codec::json_str("same-chat")),
+          ("title", base_codec::json_str("W1 Same")),
+          ("link", base_codec::json_str("https://app.still.fail/o/ws-w1/st-x/same-chat")),
+          ("write", base_codec::json_bool(false)),
+          ("version", base_codec::json_int(1)),
+        ]),
+        base_codec::json_obj([
+          ("chat", base_codec::json_str("bad-link")),
+          ("title", base_codec::json_str("Spoof")),
+          ("link", base_codec::json_str("https://app.still.fail/o/ws-evil/st-evil/bad?x=/o/ws-w1/st-x/bad")),
+          ("write", base_codec::json_bool(false)),
+          ("version", base_codec::json_int(1)),
+        ]),
+      ])),
+    ])),
+  ])
+  let (st_both, has_b, _) = xshare_apply_list_reply(multi_state, "ws-w2", "ws-w2", "st-x", "ws-w1", Ok(w1_list))
+  if !has_b {
+    panic("W1 list with same-chat must add entry")
+  }
+  match base_codec::json_get(st_both, "borrowed") {
+    Some(base_codec::Json::Obj(fs)) => {
+      if fs.length() != 2 {
+        panic("expected 2 borrowed rows (W1 + W3) without bad-link, got " + fs.length().to_string())
+      }
+      let uniq : Map[String, Bool] = Map::new()
+      for i in 0..<fs.length() {
+        if uniq.contains(fs[i].0) {
+          panic("duplicate JSON object key emitted in borrowed: " + fs[i].0)
+        }
+        uniq.set(fs[i].0, true)
+      }
+    }
+    _ => panic("borrowed must be object")
+  }
+  // Ambiguous legacy revocation (no `from`) when BOTH W1 and W3 have `same-chat` must delete NEITHER
+  match xshare_handle_peer_rpc_pure(
+    st_both, "st-x", "ws-w2", "ws-w2",
+    base_codec::json_obj([("method", base_codec::json_str("xshare.changed")), ("chat", base_codec::json_str("same-chat")), ("gone", base_codec::json_bool(true))]),
+    true,
+  ) {
+    Ok((_, None, None)) => ()
+    _ => panic("ambiguous legacy revocation without from must NOT remove either row")
+  }
+  // Explicit revocation for `ws-w1` removes ONLY W1's row, keeping W3's row
+  let st_only_w3 = match xshare_handle_peer_rpc_pure(
+    st_both, "st-x", "ws-w2", "ws-w2",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("xshare.changed")),
+      ("chat", base_codec::json_str("same-chat")),
+      ("from", base_codec::json_str("ws-w1")),
+      ("gone", base_codec::json_bool(true)),
+    ]),
+    true,
+  ) {
+    Ok((_, Some(next_st), None)) => {
+      let ns = base_codec::json_stringify(next_st)
+      if ns.contains("ws-w2/st-x/ws-w1/same-chat") || !ns.contains("ws-w3") {
+        panic("explicit W1 revocation did not remove only W1 row: " + ns)
+      }
+      next_st
+    }
+    _ => panic("explicit W1 revocation must remove W1 row")
+  }
+  // Conflicting explicit revocation (`from: ws-w1`) when ONLY W3's row exists must NOT remove W3's row
+  match xshare_handle_peer_rpc_pure(
+    st_only_w3, "st-x", "ws-w2", "ws-w2",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("xshare.changed")),
+      ("chat", base_codec::json_str("same-chat")),
+      ("from", base_codec::json_str("ws-w1")),
+      ("gone", base_codec::json_bool(true)),
+    ]),
+    true,
+  ) {
+    Ok((_, None, None)) => ()
+    _ => panic("conflicting explicit from revocation must NOT delete W3 row")
+  }
+  // Unambiguous legacy revocation (no `from`) when ONLY W3's row exists removes W3's row
+  match xshare_handle_peer_rpc_pure(
+    st_only_w3, "st-x", "ws-w2", "ws-w2",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("xshare.changed")),
+      ("chat", base_codec::json_str("same-chat")),
+      ("gone", base_codec::json_bool(true)),
+    ]),
+    true,
+  ) {
+    Ok((_, Some(next_st), None)) => {
+      if base_codec::json_stringify(next_st).contains("same-chat") {
+        panic("unambiguous legacy revocation did not remove sole matching row")
+      }
+    }
+    _ => panic("unambiguous legacy revocation must remove sole matching row")
+  }
+
+  // 3. P1-1 Case A: Receiver already reaches (st-x, ws-w3) through ANOTHER workspace ws-w4, and ws-w2 only trusts ws-w1.
+  //    Inbound `xshare.changed` for ws-w2 claiming `from: ws-w3` with no ws-w2 peer vouching MUST be refused BEFORE ack/reconcile!
+  let state_cell : Array[base_codec::Json] = [
+    base_codec::json_obj([
+      ("hosts", base_codec::json_obj([
+        ("ws-w4/st-x/ws-w3", base_codec::json_obj([
+          ("workspace", base_codec::json_str("ws-w3")),
+          ("name", base_codec::json_str("Beta")),
+          ("stationName", base_codec::json_str("studio")),
+          ("as", base_codec::json_str("ws-w4")),
+        ])),
+        ("ws-w2/st-x/ws-w1", base_codec::json_obj([
+          ("workspace", base_codec::json_str("ws-w1")),
+          ("name", base_codec::json_str("Alpha")),
+          ("stationName", base_codec::json_str("studio")),
+          ("as", base_codec::json_str("ws-w2")),
+        ])),
+      ])),
+    ]),
+  ]
+  if xshare_workspace_trusts_or_borrows(state_cell[0], "ws-w2", "ws-w2", "st-x", "ws-w3") {
+    panic("ws-w2 must not inherit ws-w4's host trust for (st-x, ws-w3)")
+  }
+  if !xshare_workspace_trusts_or_borrows(state_cell[0], "ws-w4", "ws-w2", "st-x", "ws-w3") {
+    panic("ws-w4 must trust (st-x, ws-w3)")
+  }
+  let mut writes_a = 0
+  let mut reconciles_a = 0
+  let mut outcome_a = ""
+  let changed_w3_req = base_codec::json_obj([
+    ("method", base_codec::json_str("xshare.changed")),
+    ("chat", base_codec::json_str("c3")),
+    ("from", base_codec::json_str("ws-w3")),
+    ("fromName", base_codec::json_str("Beta")),
+    ("title", base_codec::json_str("W3 Chat")),
+    ("link", base_codec::json_str("https://app.still.fail/o/ws-w3/st-x/c3")),
+    ("write", base_codec::json_bool(true)),
+    ("version", base_codec::json_int(1)),
+  ])
+  xshare_handle_changed_async_with(
+    fn() -> Result[base_codec::Json, String] { Ok(state_cell[0]) },
+    fn(ns : base_codec::Json) -> Result[Unit, String] { writes_a = writes_a + 1; state_cell[0] = ns; Ok(()) },
+    true,
+    true,
+    ["st-w2-peer"],
+    fn(_pid : String, _req : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Int64 {
+      cb(Ok(base_codec::json_obj([("result", base_codec::json_obj([("trusted", base_codec::json_bool(false))]))])))
+      1L
+    },
+    fn(_aid : Int64) -> Unit { () },
+    "st-x",
+    "ws-w2",
+    "ws-w2",
+    changed_w3_req,
+    fn(_hk : String) -> Unit { () },
+    fn() -> Unit { () },
+    fn(_w : String, _h : String, _t : String) -> Unit { reconciles_a = reconciles_a + 1 },
+    fn(o : XsharePeerRpcOutcome) -> Unit {
+      match o {
+        XsharePeerRpcOutcome::Refused(m) => outcome_a = "refused:" + m
+        XsharePeerRpcOutcome::Reply(_) => outcome_a = "reply"
+        XsharePeerRpcOutcome::TransientUnavailable(m) => outcome_a = "transient:" + m
+      }
+    },
+  )
+  if outcome_a != "refused:your station is not of the workspace it was said to be" || writes_a != 0 || reconciles_a != 0 {
+    panic("P1-1 Case A failed: outcome=" + outcome_a + " writes=" + writes_a.to_string() + " reconciles=" + reconciles_a.to_string())
+  }
+
+  // 4. P1-1 Case B: Receiver in ws-w2 never given host locally; another ws-w2 peer vouches via `xshare.trusts(from=ws-w3)`.
+  //    MUST persist `ws-w2/st-x/ws-w3` in `hosts` + `borrowed` BEFORE acking `{heard:true}` and BEFORE reconcile!
+  let empty_cell : Array[base_codec::Json] = [base_codec::json_obj([])]
+  let mut writes_b = 0
+  let mut reconciles_b = 0
+  let mut reaches_at_reconcile = false
+  let mut outcome_b = ""
+  let mut saw_trusts_from = ""
+  xshare_handle_changed_async_with(
+    fn() -> Result[base_codec::Json, String] { Ok(empty_cell[0]) },
+    fn(ns : base_codec::Json) -> Result[Unit, String] { writes_b = writes_b + 1; empty_cell[0] = ns; Ok(()) },
+    true,
+    true,
+    ["st-w2-peer"],
+    fn(_pid : String, req : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Int64 {
+      saw_trusts_from = match live_json_str_f(req, "from") { Some(s) => s, None => "" }
+      cb(Ok(base_codec::json_obj([
+        ("result", base_codec::json_obj([
+          ("trusted", base_codec::json_bool(true)),
+          ("workspace", base_codec::json_str("ws-w3")),
+          ("name", base_codec::json_str("Beta")),
+          ("stationName", base_codec::json_str("studio")),
+        ])),
+      ])))
+      2L
+    },
+    fn(_aid : Int64) -> Unit { () },
+    "st-x",
+    "ws-w2",
+    "ws-w2",
+    changed_w3_req,
+    fn(_hk : String) -> Unit { () },
+    fn() -> Unit { () },
+    fn(own_w : String, h_st : String, t_w : String) -> Unit {
+      reconciles_b = reconciles_b + 1
+      reaches_at_reconcile = own_w == "ws-w2" && h_st == "st-x" && t_w == "ws-w3" && xshare_state_reaches(empty_cell[0], "st-x", "ws-w3") && xshare_workspace_trusts_or_borrows(empty_cell[0], "ws-w2", "ws-w2", "st-x", "ws-w3")
+    },
+    fn(o : XsharePeerRpcOutcome) -> Unit {
+      match o {
+        XsharePeerRpcOutcome::Reply(j) => outcome_b = base_codec::json_stringify(j)
+        XsharePeerRpcOutcome::Refused(m) => outcome_b = "refused:" + m
+        XsharePeerRpcOutcome::TransientUnavailable(m) => outcome_b = "transient:" + m
+      }
+    },
+  )
+  if saw_trusts_from != "ws-w3" || writes_b != 1 || reconciles_b != 1 || !reaches_at_reconcile || !outcome_b.contains("\"heard\":true") {
+    panic("P1-1 Case B askTrust failed: from=" + saw_trusts_from + " writes=" + writes_b.to_string() + " rec=" + reconciles_b.to_string() + " reaches=" + reaches_at_reconcile.to_string() + " out=" + outcome_b)
+  }
+  let persisted_s = base_codec::json_stringify(empty_cell[0])
+  if !persisted_s.contains("ws-w2/st-x/ws-w3/c3") || !persisted_s.contains("\"ws-w2/st-x/ws-w3\"") {
+    panic("P1-1 Case B did not persist host and 4-part borrowed key: " + persisted_s)
   }
 }
