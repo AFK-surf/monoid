@@ -716,6 +716,15 @@ export class Composers {
     void key;
   }
 
+  /// Words sent as a file of their own (agy-file-input.ts), set going up to `station` as a picked file is: kept whole on
+  /// the device until its message is sent (a restart goes on from there), its message's upload.
+  stageInlineText(station: string, name: string, bytes: Uint8Array): { id: string; name: string; size: number } {
+    const id = localId("agi");
+    const blob = new FileSource(bytes.length, "text/plain", (start, end) => Promise.resolve(bytes.slice(start, end).buffer as ArrayBuffer), () => {});
+    this.#upload("", station, { id, name, size: bytes.length, blob });
+    return { id, name, size: bytes.length };
+  }
+
   /// Puts a file whose upload failed because its station went down back into `waits` so it stays sendable and
   /// resumes automatically on `stationBack`.
   #defer(id: string): void {
