@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [658150882](https://github.com/AFK-surf/monoid/commit/6581508820bc00cddcd4d56dafb96fb997d67392) fix(pion/station-host): register all MoveHandle mo | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [0b8825814](https://github.com/AFK-surf/monoid/commit/0b8825814f2b0817bb0eb467622d716dd38d8bb2) feat(pion/client-core): port adb grants, the refre | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [afd99cc9d](https://github.com/AFK-surf/monoid/commit/afd99cc9dedc693e8917c1d979d20610d57f882b) fix(station): list Copilot models via Copilot SDK  | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [83e4fc08f](https://github.com/AFK-surf/monoid/commit/83e4fc08fefcfbc0a6d03ec95284b89ae1d42985) feat(pion/station-host): lend a login with a moved | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [0f591f455](https://github.com/AFK-surf/monoid/commit/0f591f455fd20efc8db22ca0c0d5c3f80df972fd) refactor(pion/client-core): answer chats, chat and | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.3 | 123.86 | 140.3 |
 | [224275b37](https://github.com/AFK-surf/monoid/commit/224275b37d2c18de13e1e85d2ff58a58a959d49d) perf(mbui): reduce allocations and hot-loop overhe | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.67 | 72.49 | 123.77 | 136.47 |
 | [7afa6ca01](https://github.com/AFK-surf/monoid/commit/7afa6ca01b95f95b9b3e781b1efaf8799c7af8f4) fix(station): avoid UAC installer detection on Win | 3.06 | 4.2 | 17.86 | 40.57 | 63.28 | 35.67 | 72.49 | 123.77 | 134.93 |
-| [3488443ed](https://github.com/AFK-surf/monoid/commit/3488443ed9378ae77449aea366e250200deb2e73) fix(mbui): show attached station in profile settin | 3.06 | 4.2 | 17.86 | 40.57 | 63.28 | 35.67 | 72.49 | 123.77 | 134.93 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [658150882](https://github.com/AFK-surf/monoid/commit/6581508820bc00cddcd4d56dafb96fb997d67392) fix(pion/station-host): register all MoveHandle mo | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.93 |
 | [0b8825814](https://github.com/AFK-surf/monoid/commit/0b8825814f2b0817bb0eb467622d716dd38d8bb2) feat(pion/client-core): port adb grants, the refre | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.1 |
 | [afd99cc9d](https://github.com/AFK-surf/monoid/commit/afd99cc9dedc693e8917c1d979d20610d57f882b) fix(station): list Copilot models via Copilot SDK  | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.28 |
 | [83e4fc08f](https://github.com/AFK-surf/monoid/commit/83e4fc08fefcfbc0a6d03ec95284b89ae1d42985) feat(pion/station-host): lend a login with a moved | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.03 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [0f591f455](https://github.com/AFK-surf/monoid/commit/0f591f455fd20efc8db22ca0c0d5c3f80df972fd) refactor(pion/client-core): answer chats, chat and | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.31 |
 | [224275b37](https://github.com/AFK-surf/monoid/commit/224275b37d2c18de13e1e85d2ff58a58a959d49d) perf(mbui): reduce allocations and hot-loop overhe | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.11 |
 | [7afa6ca01](https://github.com/AFK-surf/monoid/commit/7afa6ca01b95f95b9b3e781b1efaf8799c7af8f4) fix(station): avoid UAC installer detection on Win | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.44 |
-| [3488443ed](https://github.com/AFK-surf/monoid/commit/3488443ed9378ae77449aea366e250200deb2e73) fix(mbui): show attached station in profile settin | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.05 |
