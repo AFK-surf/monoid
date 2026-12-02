@@ -1130,7 +1130,7 @@ fn merge_box_rows(signer_rows : Array[form::Json], legacy_rows : Array[form::Jso
     let at = json_i64_f(c, "at")
     let slot = dev + "\x00" + sk
     match by_slot.get(slot) {
-      Some((_, _, cur_at, _)) => if at > cur_at { by_slot.set(slot, (dev, sk, at, c)) }
+      Some((_, _, cur_at, _)) => if at >= cur_at { by_slot.set(slot, (dev, sk, at, c)) }
       None => by_slot.set(slot, (dev, sk, at, c))
     }
   }
@@ -1252,7 +1252,7 @@ fn box_snapshot_for_signer(
     Err(e) => return Err(Ok(e))
   }
   match (s_snap, l_snap) {
-    (Some(s), Some(l)) => Ok(Some(if json_i64_f(l.value, "at") > json_i64_f(s.value, "at") { l } else { s }))
+    (Some(s), Some(l)) => Ok(Some(if json_i64_f(l.value, "at") >= json_i64_f(s.value, "at") { l } else { s }))
     (Some(s), None) => Ok(Some(s))
     (None, Some(l)) => Ok(Some(l))
     (None, None) => Ok(None)
@@ -1449,7 +1449,7 @@ fn ask_snapshot_for_signer(
     Err(e) => return Err(Ok(e))
   }
   match (s_snap, l_snap) {
-    (Some(s), Some(l)) => Ok(Some(if json_i64_f(l.value, "at") > json_i64_f(s.value, "at") { l } else { s }))
+    (Some(s), Some(l)) => Ok(Some(if json_i64_f(l.value, "at") >= json_i64_f(s.value, "at") { l } else { s }))
     (Some(s), None) => Ok(Some(s))
     (None, Some(l)) => Ok(Some(l))
     (None, None) => Ok(None)
@@ -1795,13 +1795,13 @@ pub fn VaultStore::asks_for_vaults(
                   let slot = dev + "\x00" + sk
                   match by_slot.get(slot) {
                     Some((cur_at, _, _, _)) => {
-                      if at > cur_at { by_slot.set(slot, (at, dev, sk, v)) }
+                      if at >= cur_at { by_slot.set(slot, (at, dev, sk, v)) }
                       continue
                     }
                     None => ()
                   }
                   if vault_scanned >= pv_scan || total_scanned >= m_scan {
-                    break
+                    continue
                   }
                   by_slot.set(slot, (at, dev, sk, v))
                   vault_scanned = vault_scanned + 1

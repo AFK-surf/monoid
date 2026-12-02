@@ -7,7 +7,8 @@ import { test } from "node:test";
 import { type Entry, admit, entryHash, genesis, signedBytes as lockBytes } from "../../shared/lock.ts";
 import type { Request } from "../src/api/request.ts";
 import { routes } from "../src/api/routes/vault.ts";
-import { boxPublic, certOk, signedBytes, TAG, type BoxCert } from "../src/vault/crypto.ts";
+import { boxPublic, certOk, grantContext, seal, signedBytes, TAG, type BoxCert, type Grant, type Item, type Request as VaultRequest, type Vault } from "../src/vault/crypto.ts";
+import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
 import { vaultWriteGate } from "../src/vault/write-gate.ts";
 
@@ -36,7 +37,7 @@ function fixture() {
   let oldClosed = false;
   const closeOther = () => { if (!oldClosed) { other.close(); oldClosed = true; } };
   const close = () => { closeOther(); db.close(); rmSync(dir, { recursive: true, force: true }); };
-  return { v, db, other, state, makeCert, vaults, fromOther, request, closeOther, close };
+  return { v, key, db, other, state, makeCert, vaults, fromOther, request, closeOther, close };
 }
 
 test("an older certificate validated before a newer one does not replace it", async () => {
@@ -189,4 +190,82 @@ test("a stale CAS write does not clobber a newer legacy vault_boxes row written 
     assert.deepEqual(JSON.parse((answer.body as Buffer).toString()).box, newer);
     assert.deepEqual(boxed, [newer]);
   } finally { f.close(); }
+});
+
+test("R7 P1-2: same-at legacy vault_boxes overwrite wins consistently across boxSnapshot, signer snapshot, and boxesFor", () => {
+  const f = fixture();
+  try {
+    const first = f.makeCert(1500, 11);
+    const second = f.makeCert(1500, 12);
+    f.vaults.putBox(first);
+    // Older station writes a different box at the exact same `at` ONLY to legacy `vault_boxes`.
+    f.other.prepare("INSERT INTO vault_boxes (ws, device, body) VALUES (?, ?, ?) ON CONFLICT (ws, device) DO UPDATE SET body = excluded.body")
+      .run(second.ws, second.device, JSON.stringify(second));
+    assert.deepEqual(f.vaults.boxSnapshot(f.v.ws, f.v.device.id)?.value, second, "bare boxSnapshot sees second");
+    assert.deepEqual(f.vaults.boxSnapshot(f.v.ws, f.v.device.id, f.v.signer.key)?.value, second, "signer boxSnapshot sees second");
+    assert.deepEqual(f.vaults.boxesFor(f.v.ws, [f.v.device.id]), [second], "boxesFor sees second");
+  } finally { f.close(); }
+});
+
+test("R7 P1-1: Node encrypted grants attribute signer to authenticated viewer and revoke live on member or sign_key removal", async () => {
+  const f = fixture();
+  const memDb = new DatabaseSync(":memory:");
+  const memVaults = new VaultStore(memDb);
+  const nowSec = 2000;
+  const curLock: typeof f.state | null = f.state;
+  const bobDev = "b".repeat(64);
+  f.state.members.set("bob", { sub: "bob", email: "b@x", role: "member" });
+  f.state.extraDevices = [{
+    device: { id: bobDev, sub: "bob", kind: "app", label: "bob", own: true, sign_key: f.v.signer.key },
+    signKeys: [f.v.signer.key],
+  }];
+  const vault: Vault = {
+    v: 1, ws: f.v.ws, id: "v_enc", seq: 0, owner: "alice", name: "Team", members: ["alice", "bob"], epoch: 0,
+    keys: [], at: 1000, sig: f.v.cert.sig,
+  };
+  const item: Item = {
+    v: 1, ws: f.v.ws, vault: "v_enc", id: "i_1", version: 0, epoch: 0, ct: "AA==",
+    listing: { name: "Tok", kind: "token", modes: ["env"], hosts: [] }, at: 1000, sig: f.v.cert.sig,
+  };
+  memVaults.putVault(vault);
+  memVaults.putItem(item);
+  const secrets = new Secrets({
+    db: memDb, data: ".", now: () => nowSec * 1000, home: () => f.v.ws, lock: () => curLock,
+    hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
+    proxy: {} as never, vaults: memVaults, plain: {} as never,
+  });
+  try {
+    const reqPub = secrets.keeper.open("r1");
+    const req: VaultRequest = {
+      ws: f.v.ws, id: "r1", vault: "v_enc", item: "i_1", session: "s1", chat: "c1", mode: "env", hosts: [],
+      reason: "use", at: nowSec, box: reqPub, status: "pending",
+    };
+    const unsignedGrant = {
+      v: 1 as const, ws: f.v.ws, request: "r1", vault: "v_enc", item: "i_1", mode: "env" as const,
+      hosts: [], scope: "hour" as const, exp: nowSec + 3600,
+      secret: seal(reqPub, Buffer.from(JSON.stringify({ kind: "token", name: "Tok", fields: { value: "sk_live" } })), grantContext(f.v.ws, "r1")),
+      at: nowSec,
+    };
+    const grant: Grant = {
+      ...unsignedGrant,
+      sig: { key: f.v.signer.key, alg: "Ed25519", sig: sign(null, signedBytes(unsignedGrant, TAG.grant), f.key).toString("hex") },
+    };
+    assert.equal(secrets.keeper.accept(f.state, vault, item, req, grant, "bob"), null);
+    assert.equal(secrets.keeper.active("s1", "r1"), true, "grant is initially active for bob");
+
+    // Removing alice (not the approving viewer) MUST NOT revoke bob's lease!
+    f.state.devices.delete(f.v.device.id);
+    f.state.members.delete("alice");
+    assert.equal(secrets.keeper.active("s1", "r1"), true, "removing non-approving alice must keep bob's lease active");
+    assert.equal(typeof secrets.keeper.usable("s1", "r1"), "object", "bob's lease stays usable after alice leaves");
+
+    // Removing bob's sign_key / extraDevice MUST IMMEDIATELY revoke bob's lease on both usable() and active()!
+    f.state.extraDevices = [];
+    assert.equal(secrets.keeper.active("s1", "r1"), false, "revoking approving bob's device must immediately revoke lease");
+    assert.equal(typeof secrets.keeper.usable("s1", "r1"), "string", "revoked lease must no longer be usable");
+  } finally {
+    await secrets.close();
+    memDb.close();
+    f.close();
+  }
 });

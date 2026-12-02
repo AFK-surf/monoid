@@ -326,7 +326,18 @@ export class Secrets {
             .run(h.request.ws, h.request.id, h.request.session, JSON.stringify({ request: h.request, grant, uses: h.uses, ...(h.until === undefined ? {} : { until: h.until }) }));
         },
         current: (h) => {
-          if (h.request.vault !== PLAIN) return null;
+          if (h.request.vault !== PLAIN) {
+            if (h.signer === undefined) return null;
+            const lock = d.lock(h.request.ws);
+            if (lock === null || !lock.members.has(h.signer.sub)) return false;
+            const active = signersOf(lock, h.signer.signKey).some((s) => s.sub === h.signer!.sub && s.device === h.signer!.device);
+            if (!active) return false;
+            if (h.request.cross === undefined) {
+              const v = d.vaults.vault(h.request.ws, h.request.vault);
+              if (v === null || v.deleted || !v.members.includes(h.signer.sub)) return false;
+            }
+            return null;
+          }
           const row = d.db.prepare("SELECT body FROM vault_grants WHERE ws = ? AND id = ?").get(h.request.ws, h.request.id) as { body: string } | undefined;
           if (row === undefined) return false;
           const stored = JSON.parse(row.body) as { request: Request; grant: Omit<Grant, "secret">; uses: number; until?: number };
@@ -2275,7 +2286,7 @@ export class Secrets {
     if (item === null || item.deleted || item.listing?.name !== k.request.save.name) return "the item is not in that vault here: bring its copy first";
     // Keeping it lets the chat that asked use it (its app's grant, sealed to this request's box): kept all the same if
     // that grant does not hold.
-    const prepared = d.grant === undefined ? "none sent" : this.keeper.prepareAccept(lock, vault, item, { ...k.request, vault: vault.id }, d.grant as Grant);
+    const prepared = d.grant === undefined ? "none sent" : this.keeper.prepareAccept(lock, vault, item, { ...k.request, vault: vault.id }, d.grant as Grant, sub);
     let why: string | null = null;
     try {
       const settled = this.#settle(k.request, "granted", undefined, vault.id, (current) => {
@@ -2577,7 +2588,7 @@ export class Secrets {
     if (!vault.members.includes(sub)) return "only the vault's members decide its requests";
     const expired = this.#expireIfEnded(k.request);
     if (expired !== null) return expired;
-    const prepared = this.keeper.prepareAccept(lock, vault, item, k.request, grant);
+    const prepared = this.keeper.prepareAccept(lock, vault, item, k.request, grant, sub);
     if (typeof prepared === "string") return prepared;
     try {
       const settled = this.#settle(k.request, "granted", grant.scope, undefined, () => {

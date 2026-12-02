@@ -3324,7 +3324,19 @@ export function pairBoxCerts(inner: Inner, device: string, signer: Signer, subs:
     const box = yield* ensureBoxKey(inner);
     const signed: Record<string, BoxCert> = {};
     for (const ws of handoverWorkspaces(inner, subs, workspaces)) {
-      const at = Math.max(nowS(inner), (held(inner, ws).boxes[device]?.at ?? -1) + 1);
+      const wsSub = inner.workspaces.owner(ws) ?? subs[0] ?? undefined;
+      let prevAt = -1;
+      for (const c of boxesForDevice(held(inner, ws), device)) {
+        if (c.sig?.key === signer.id && typeof c.at === "number" && c.at > prevAt) prevAt = c.at;
+      }
+      const wmKey = lastBoxAtAs(ws, device, wsSub);
+      const wmRaw = yield* Effect.orElseSucceed(inner.host.storageGet(wmKey), () => null);
+      if (wmRaw !== null) {
+        const parsed = Number(new TextDecoder().decode(wmRaw).trim());
+        if (Number.isSafeInteger(parsed) && parsed > prevAt) prevAt = parsed;
+      }
+      const at = Math.max(nowS(inner), prevAt + 1);
+      yield* Effect.ignore(inner.host.storageSet(wmKey, utf8(String(at))));
       signed[ws] = sign({ v: 1 as const, ws, device, box, at }, TAG.box, signer);
     }
     return { box, certs: signed };
@@ -3589,8 +3601,13 @@ const underEarlier = (inner: Inner, ws: string, v: Vault): Item[] => Object.valu
 /// Resolves a device's kind and human-readable label across safe-mode workspace lock, this person's own chain, and
 /// station-cached teammate personal chains (`held.memberChains`). Never throws.
 function deviceLabelOf(inner: Inner, ws: string, deviceId: string, sub: string): { kind: string; label: string } {
-  const d = stateOf(inner, ws).devices.get(deviceId);
-  if (d !== undefined) return { kind: str(d.kind) ?? "app", label: str(d.label) ?? "" };
+  const st = stateOf(inner, ws);
+  const d = st.devices.get(deviceId);
+  if (d !== undefined && (sub === "" || d.sub === sub)) return { kind: str(d.kind) ?? "app", label: str(d.label) ?? "" };
+  if (sub !== "") {
+    const extra = st.extraDevices?.find((e) => e.device.id === deviceId && e.device.sub === sub)?.device;
+    if (extra !== undefined) return { kind: str(extra.kind) ?? "app", label: str(extra.label) ?? "" };
+  }
   try {
     const personal = inner.adb.personal();
     if (typeof personal.signKeys === "function") {
@@ -3621,6 +3638,7 @@ function deviceLabelOf(inner: Inner, ws: string, deviceId: string, sub: string):
       // ignore malformed teammate chain
     }
   }
+  if (d !== undefined) return { kind: str(d.kind) ?? "app", label: str(d.label) ?? "" };
   return { kind: "app", label: "" };
 }
 
@@ -4795,6 +4813,9 @@ export class Vaults {
     const latest = new Map(certs(this.#inner, this.ws, lock).filter((c) => v.members.includes(c.sub)).map((c) => [`${c.device}\0${c.box}`, bare(c)]));
     let freshened = false;
     const keys = v.keys.map((k) => {
+      // Preserve a still-valid certificate so two admins sharing `(device, box)` under different active signers
+      // never oscillate `seq` by overwriting each other's valid cert.
+      if (rules.cert_ok_js(lock, k.cert, false, rulesCrypto) === null) return k;
       const c = latest.get(`${k.cert.device}\0${k.cert.box}`);
       if (c === undefined || c.sig.key === k.cert.sig.key) return k;
       freshened = true;
@@ -6547,11 +6568,13 @@ export class Vaults {
           const ret = get(res, "box");
           if (!isObject(ret)) return Effect.fail(new CoreError("vault_box_unconfirmed", "station omitted box certificate receipt"));
           const retKey = isObject(ret.sig) && typeof ret.sig.key === "string" ? ret.sig.key : "";
+          const retSig = isObject(ret.sig) && typeof ret.sig.sig === "string" ? ret.sig.sig : "";
           const retAt = typeof ret.at === "number" ? ret.at : -1;
           const sameSigner = ret.ws === cert.ws && ret.device === cert.device && retKey === cert.sig.key;
           const sameRecovery = (typeof ret.recovery === "string" ? ret.recovery : "") === (typeof cert.recovery === "string" ? cert.recovery : "");
-          const confirmed = sameSigner && retAt >= cert.at && ret.box === cert.box && sameRecovery;
-          if (!confirmed) return Effect.fail(new CoreError("vault_box_unconfirmed", "station kept a different certificate"));
+          const exactEcho = sameSigner && retAt === cert.at && ret.box === cert.box && sameRecovery && retSig === cert.sig.sig;
+          const newerValid = sameSigner && retAt > cert.at && ret.box === cert.box && sameRecovery && signedOk(ret as BoxCert, TAG.box);
+          if (!exactEcho && !newerValid) return Effect.fail(new CoreError("vault_box_unconfirmed", "station kept a different certificate"));
           kept(inner, self.ws, s.id);
           return Effect.succeed(s.id);
         }),
@@ -6575,10 +6598,12 @@ export class Vaults {
           const ret = get(res, "ask");
           if (!isObject(ret)) return Effect.fail(new CoreError("vault_ask_unconfirmed", "station omitted key ask receipt"));
           const retKey = isObject(ret.sig) && typeof ret.sig.key === "string" ? ret.sig.key : "";
+          const retSig = isObject(ret.sig) && typeof ret.sig.sig === "string" ? ret.sig.sig : "";
           const retAt = typeof ret.at === "number" ? ret.at : -1;
           const sameSigner = ret.ws === record.ws && ret.vault === record.vault && ret.device === record.device && retKey === record.sig.key;
-          const confirmed = sameSigner && retAt >= record.at && ret.box === record.box;
-          if (!confirmed) return Effect.fail(new CoreError("vault_ask_unconfirmed", "station kept a different key ask"));
+          const exactEcho = sameSigner && retAt === record.at && ret.box === record.box && retSig === record.sig.sig;
+          const newerValid = sameSigner && retAt > record.at && ret.box === record.box && signedOk(ret as KeyAsk, TAG.ask);
+          if (!exactEcho && !newerValid) return Effect.fail(new CoreError("vault_ask_unconfirmed", "station kept a different key ask"));
           return Effect.succeed({ id: s.id, ask: ret as KeyAsk });
         }),
       )), tookOrRefused);

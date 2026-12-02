@@ -332,7 +332,7 @@ fn seal_save_for_devices(
     let slot = dev + "\x00" + sig_key
     match best_by_slot.get(slot) {
       Some((cur_at, _, _)) => {
-        if at_val > cur_at {
+        if at_val >= cur_at {
           best_by_slot.set(slot, (at_val, dev, box_key))
         }
       }

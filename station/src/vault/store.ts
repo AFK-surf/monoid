@@ -439,7 +439,7 @@ export class VaultStore {
           // Corrupt legacy row: ignore so the signer table stays authoritative and the mirror can be repaired.
         }
       }
-      if (sSnap && lSnap) return (lSnap.value.at ?? 0) > (sSnap.value.at ?? 0) ? lSnap : sSnap;
+      if (sSnap && lSnap) return (lSnap.value.at ?? 0) >= (sSnap.value.at ?? 0) ? lSnap : sSnap;
       return sSnap ?? lSnap;
     }
     const lRow = this.#db.prepare("SELECT body FROM vault_boxes WHERE ws = ? AND device = ?").get(ws, device) as { body: string } | undefined;
@@ -589,10 +589,10 @@ export class VaultStore {
             const slot = `${r.device}\0${signer}`;
             const cur = bySlot.get(slot);
             if (cur !== undefined) {
-              if (r.at > cur.at) bySlot.set(slot, { at: r.at, device: r.device, signer, value });
+              if (r.at >= cur.at) bySlot.set(slot, { at: r.at, device: r.device, signer, value });
               continue;
             }
-            if (vaultScanned >= perVaultScan || totalScanned >= maxScan) break;
+            if (vaultScanned >= perVaultScan || totalScanned >= maxScan) continue;
             bySlot.set(slot, { at: r.at, device: r.device, signer, value });
             vaultScanned++;
             totalScanned++;
@@ -1060,7 +1060,7 @@ export class VaultStore {
           // Corrupt legacy row: ignore so the signer table stays authoritative and the mirror can be repaired.
         }
       }
-      if (sSnap && lSnap) return (lSnap.value.at ?? 0) > (sSnap.value.at ?? 0) ? lSnap : sSnap;
+      if (sSnap && lSnap) return (lSnap.value.at ?? 0) >= (sSnap.value.at ?? 0) ? lSnap : sSnap;
       return sSnap ?? lSnap;
     }
     const lRow = this.#db.prepare("SELECT body FROM vault_asks WHERE ws = ? AND vault = ? AND device = ?").get(ws, vault, device) as { body: string } | undefined;
@@ -1173,7 +1173,7 @@ function mergeBoxCerts(signerRows: BoxCert[], legacyRows: BoxCert[]): BoxCert[] 
     const signer = signerKeyOf(c);
     const slot = `${c.device}\0${signer}`;
     const cur = bySlot.get(slot);
-    if (cur === undefined || (c.at ?? 0) > (cur.value.at ?? 0)) {
+    if (cur === undefined || (c.at ?? 0) >= (cur.value.at ?? 0)) {
       bySlot.set(slot, { device: c.device, signer, value: c });
     }
   }

@@ -18,7 +18,7 @@ const SLACK = 60;
 /// An item's secret as the app seals it into a grant: its kind, name and fields.
 export type Secret = { kind: string; name: string; fields: Record<string, string> };
 
-export type Held = { request: Request; grant: Grant; secret: Secret; uses: number; until?: number };
+export type Held = { request: Request; grant: Grant; secret: Secret; uses: number; until?: number; signer?: { sub: string; device: string; signKey: string } };
 
 /// What a keeper holds, as it goes over to the next station process at a handover: the boxes of the requests still
 /// waiting (their private halves, base64) and the grants held.
@@ -205,7 +205,7 @@ export class Keeper {
   /// Check and open a grant without changing the keeper. The returned operation takes it once, provided the box
   /// still belongs to this request and the grant has not expired. This lets callers verify the decision's database
   /// state under a write transaction without holding that writer during signature verification and decryption.
-  prepareAccept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant): string | (() => string | null) {
+  prepareAccept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant, expectedSub?: string): string | (() => string | null) {
     const g = grant as any;
     if (g === null || typeof g !== "object" || g.v !== 1) return "a grant is {v: 1, …}";
     if (request.status !== "pending") return `the request is ${request.status}`;
@@ -225,7 +225,10 @@ export class Keeper {
     if (g.mode === "proxy" && g.hosts.length === 0) return "a grant through the proxy names its hosts";
     if (g.mode === "browser" && g.hosts.length === 0) return "a sign-in's grant names its sites (an app from before sign-ins sends none: update it)";
     const by = typeof g.sig?.key === "string" ? signersOf(lock, g.sig.key) : [];
-    if (!by.some((s) => vault.members.includes(s.sub))) return "a grant is signed by a vault member's device in the lock";
+    const matched = expectedSub !== undefined
+      ? (vault.members.includes(expectedSub) ? by.find((s) => s.sub === expectedSub) : undefined)
+      : by.find((s) => vault.members.includes(s.sub));
+    if (matched === undefined) return "a grant is signed by a vault member's device in the lock";
     if (!signedOk(g, TAG.grant)) return "the grant's signature is invalid";
     const box = this.#boxes.get(request.id);
     if (box === undefined) return "this station no longer holds the request's box (it restarted): ask again";
@@ -237,18 +240,19 @@ export class Keeper {
     }
     if (secret === null || typeof secret !== "object" || valueOf(secret) === null) return "the grant's secret has no value to use";
     const checked = structuredClone(grant);
+    const signer = { sub: matched.sub, device: matched.device, signKey: g.sig.key as string };
     return () => {
       if (this.#boxes.get(request.id) !== box) return "this station no longer holds the request's box (it restarted): ask again";
       if (checked.exp <= this.#now()) return "the grant's expiry is out of range for its scope";
       this.#boxes.delete(request.id);
-      this.#hold({ request: { ...request, status: "granted" }, grant: checked, secret, uses: 0 });
+      this.#hold({ request: { ...request, status: "granted" }, grant: checked, secret, uses: 0, signer });
       return null;
     };
   }
 
   /// Takes `grant` for `request` (of `item` in `vault`, as the lock has it now); why not, or null when taken.
-  accept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant): string | null {
-    const prepared = this.prepareAccept(lock, vault, item, request, grant);
+  accept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant, expectedSub?: string): string | null {
+    const prepared = this.prepareAccept(lock, vault, item, request, grant, expectedSub);
     return typeof prepared === "string" ? prepared : prepared();
   }
 
@@ -277,7 +281,8 @@ export class Keeper {
     if (g.mode === "proxy" && g.hosts.length === 0) return "a grant through the proxy names its hosts";
     if (g.mode === "browser" && g.hosts.length === 0) return "a sign-in's grant names its sites (an app from before sign-ins sends none: update it)";
     const by = typeof g.sig?.key === "string" ? signersOf(lock, g.sig.key) : [];
-    if (!by.some((s) => s.sub === expectedSub)) return "a cross-workspace grant is signed by its owner's device in the lock";
+    const matched = by.find((s) => s.sub === expectedSub);
+    if (matched === undefined) return "a cross-workspace grant is signed by its owner's device in the lock";
     if (!signedOk(g, TAG.grant)) return "the grant's signature is invalid";
     const box = this.#boxes.get(request.id);
     if (box === undefined) return "this station no longer holds the request's box (it restarted): ask again";
@@ -289,11 +294,12 @@ export class Keeper {
     }
     if (secret === null || typeof secret !== "object" || valueOf(secret) === null) return "the grant's secret has no value to use";
     const checked = structuredClone(grant);
+    const signer = { sub: matched.sub, device: matched.device, signKey: g.sig.key as string };
     return () => {
       if (this.#boxes.get(request.id) !== box) return "this station no longer holds the request's box (it restarted): ask again";
       if (checked.exp <= this.#now()) return "the grant's expiry is out of range for its scope";
       this.#boxes.delete(request.id);
-      this.#hold({ request: { ...request, status: "granted" }, grant: checked, secret, uses: 0 });
+      this.#hold({ request: { ...request, status: "granted" }, grant: checked, secret, uses: 0, signer });
       return null;
     };
   }
