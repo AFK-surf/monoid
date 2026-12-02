@@ -73,7 +73,7 @@ test "narrow nav: Home -> NewChat rise applies full-bleed depth scrim and 1px to
     .filter(fn(r) { r.2 >= 380.0 && (r.3 - 1.0).abs() < 0.1 && (r.4 >> 8) == 0L && (r.4 & 0xFFL) > 0L })
   assert_true(!top_lines.is_empty(), msg="expected 1px top hairline on rising NewChat")
   t.run_for(@ui.move_most_ms)
-  t.tap_text("取消")
+  t.click(Link, label="取消")
   t.run_for(@ui.move_most_ms)
   assert_eq(app.nav.depth(), 1)
   assert_eq(nav_black_scrims(t), [])

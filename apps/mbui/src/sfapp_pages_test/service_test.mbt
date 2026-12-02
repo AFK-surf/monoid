@@ -18,7 +18,7 @@ test "a service's page: its name and station in the bar, under the page one row 
   let t = service_tester("service")
   t.frame()
   assert_true(t.find("web") is Some(_))
-  assert_true(t.find("对话") is Some(_))
+  assert_true(t.query(Link, label="对话") is Some(_))
   // back, forward, where it is with reload at its end, marking, its ⋯ (its size, how far its resources came): one row
   for key in ["后退", "前进", "刷新", "标注", "更多操作"] {
     assert_true(t.query(Button, label=key) is Some(_), msg=key)
