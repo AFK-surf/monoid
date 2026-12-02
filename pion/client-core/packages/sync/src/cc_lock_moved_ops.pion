@@ -293,7 +293,7 @@ fn ClientCore::protect_again_k(self : ClientCore, ws : String, station : String,
               k(Err(lock_err("lock_station_refused", if why.length() > 0 { why } else { i18n::tr(self.lang, "core-misc.lock.stationOffline", [("name", name)]) })))
             }
           }
-        }, may=may)
+        }, may=Some(fn() -> Bool { self.lock_read_stands(f) && p.ends == ends && self.held_genesis_of(ws) == Some(held.genesis) }))
       }
     }
   }, may=may)

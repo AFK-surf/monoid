@@ -340,6 +340,7 @@ fn ClientCore::lock_read_ask_k(
   id : String,
   transient : () -> Unit,
   k : (Option[LockServed]) -> Unit,
+  given_err : (String) -> Unit = fn(_e : String) -> Unit { () },
 ) -> Unit {
   let ws = f.ws
   let p = self.lock_read_part(ws)
@@ -430,9 +431,17 @@ fn ClientCore::lock_read_ask_k(
         Some(h) => if kept_moved && !was.off && h.genesis == was_genesis && (serves.contains("heads") || (serves.contains("bodies") && serves.contains("logs"))) {
           let mf = self.moved_read_fence(ws, was_genesis)
           self.moved_given_of_k(mf, id, serves.contains("heads"), serves.contains("bodies"), serves.contains("logs"), true, fn(g : MovedGiven) -> Unit {
-            if g.complete {
-              // (a write that failed is asked again by the next read; what this one ends is the decision's)
-              let _ = self.keep_moved_given(mf, g.logs, g.bodies)
+            // (taken only whole; not whole, or not kept, the read's failure, the sync to read again; its head never
+            // counts all the same)
+            if !g.complete {
+              if self.moved_read_stands(mf) {
+                given_err("what the moved chain is made of not read whole of " + id)
+              }
+            } else {
+              match self.keep_moved_given(mf, g.logs, g.bodies) {
+                Err(e) => given_err(e)
+                Ok(_) => ()
+              }
             }
             then()
           })
@@ -634,6 +643,7 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
   let done = [false]
   // (one not answering for now, none answering at all: the sync asks again after a while)
   let failed = [false]
+  let given_failed : Array[Option[String]] = [None]
   let timers : Array[effect::Fiber[Unit]] = []
   let finish = fn() -> Unit {
     if done[0] {
@@ -658,7 +668,11 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
       k(LockReadOut::{ got: false, err: Some("no station answered for now"), cloud: true })
       return
     }
-    self.lock_read_decide_k(f, was, ends, stations, served, k)
+    // (what a station that says no `told` gave of the moved chain held, not read whole or not kept: the read's
+    // failure beside whatever it decides)
+    self.lock_read_decide_k(f, was, ends, stations, served, fn(out : LockReadOut) -> Unit {
+      k(LockReadOut::{ got: out.got, err: if out.err.is_some() { out.err } else { given_failed[0] }, cloud: out.cloud })
+    })
   }
   let timer = fn(ms : Int) -> Unit {
     timers.push(self.rt.fork_quiet_named("lock-read-wait:" + ws, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -676,7 +690,11 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
   let first = [true]
   for i in 0..<stations.length() {
     let at = i
-    self.lock_read_ask_k(f, was, stations[i], fn() -> Unit { failed[0] = true }, fn(s : Option[LockServed]) -> Unit {
+    self.lock_read_ask_k(f, was, stations[i], fn() -> Unit { failed[0] = true }, given_err=fn(e : String) -> Unit {
+      if given_failed[0].is_none() {
+        given_failed[0] = Some(e)
+      }
+    }, fn(s : Option[LockServed]) -> Unit {
       if done[0] {
         return
       }

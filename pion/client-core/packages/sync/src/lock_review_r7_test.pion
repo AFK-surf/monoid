@@ -1,0 +1,115 @@
+// The seventh look: a Pion station's making of the moved chain not kept fails the read, an owner's protecting again
+// sends nothing once a lock ended before it ran, and a lock turned off gives way to the cloud's root.
+
+import "base_codec"
+import "effect"
+import "form"
+import "lock"
+import "mesh"
+import "protocol"
+import "sql"
+
+fn r7_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+test "review r7: what a Pion station gives of the moved chain held, not kept, fails the read; the sync keeps it after; its head never counts" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let fx = mv_fixture(k, [mv_st()])
+  let (sim, db) = r2_sim_db(rt, "r7-pion-given")
+  let st = MhStation::new(rt)
+  let core = mh_core(rt, db, k, st, LW_WS, fx.chain)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let head = lw_hash(fx.chain[fx.chain.length() - 1])
+  let bh = mv_body_hash(fx.open)
+  // (a Pion station: `heads` and `bodies`, no `told`)
+  st.routes.set("GET /lock?after=" + (fx.chain.length() - 1).to_string(), (200, base_codec::json_stringify(mv_lock_answer(fx.chain, "[\"heads\",\"bodies\"]"))))
+  st.routes.set("GET /lock/heads", (200, "{\"bodies\":[\"" + bh + "\"],\"lacking\":[],\"logs\":[[\"" + fx.root + "\",\"" + lw_hash(fx.root_log[fx.root_log.length() - 1]) + "\"]]}"))
+  st.routes.set("POST /lock/given", (200, base_codec::json_stringify(base_codec::json_obj([
+    ("bodies", base_codec::json_arr([form_to_codec(fx.open)])),
+    ("chains", base_codec::json_arr([mv_log_json(fx.root, fx.root_log)])),
+  ]))))
+  sim.fail_pref_key = "lockBodies"
+  core.sync.schedule_lock_refresh(rt)
+  let _ = rt.run_ready()
+  r7_must(st.count("POST /lock/given") == 1, "what it is made of read: " + st.seen.join(" | "))
+  r7_must(!mv_pref(core, "lockBodies").contains("\"kind\":\"open\""), "not kept")
+  sim.fail_pref_key = ""
+  for _i in 0..<6 {
+    rt.advance(60000)
+    let _ = rt.run_ready()
+    if mv_pref(core, "lockBodies").contains("\"kind\":\"open\"") {
+      break
+    }
+  }
+  r7_must(st.count("POST /lock/given") >= 2, "read again by the sync itself")
+  r7_must(mv_pref(core, "lockBodies").contains("\"kind\":\"open\""), "kept: " + mv_pref(core, "lockBodies"))
+  match core.held_lock_of(LW_WS) {
+    Some((_, h, _, _)) => r7_must(h == head, "the head held as it was")
+    None => panic("nothing held")
+  }
+  r7_must(core.pinned_held(LW_WS, lw_hash(fx.chain[0])).get(mv_st()).is_none(), "the Pion station not taken as keeping it")
+}
+
+test "review r7: an owner's protecting a station again sends nothing once a lock ended here before it ran" {
+  let w = mw_world("r7-protect-ended", [mv_st()], [mv_st()])
+  w.st1.holds.set("GET /lock", true)
+  let _ = w.call(1, "lock.joinStation", "\"station\":\"" + mv_st() + "\"")
+  r7_must(w.st1.parked.length() == 1, "asked how it stands: " + w.st1.seen.join(" | "))
+  let (_, k1) = w.st1.parked[0]
+  // (keeping none: brought the chain as it moved; a lock ended here before that ran)
+  k1(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"head\":null,\"entries\":[]}".to_bytes() }))
+  w.core.lock_read_part(LW_WS).ends += 1
+  let _ = w.rt.run_ready()
+  r7_must(w.st1.count("POST /lock ") == 0, "nothing sent: " + w.st1.seen.join(" | "))
+}
+
+/// Another root of `LW_WS` the cloud keeps, signed by alice's device anew.
+fn r7_other_root() -> form::Json {
+  let k = lw_keys()
+  lw_entry(k.a1_sign, LW_WS, 0, None, 5.0, "genesis", match mv_genesis(k, [mv_st(), mv_st2()]) {
+    form::Json::Obj(fs) => match form::json_obj_get(fs, "body") { Some(b) => b; None => form::Json::Null }
+    _ => form::Json::Null
+  })
+}
+
+fn r7_cloud_chain(g : form::Json) -> base_codec::Json {
+  base_codec::json_obj([
+    ("head", base_codec::json_obj([("seq", base_codec::json_int(0)), ("hash", base_codec::json_str(lw_hash(g))), ("genesis", base_codec::json_str(lw_hash(g)))])),
+    ("entries", lw_codec([g])),
+  ])
+}
+
+test "review r7: a lock turned off gives way to the cloud's own root, held as its alone across a restart; one on never does" {
+  let (w, chain, _) = r5_plain("r7-off-cloud")
+  let k = lw_keys()
+  let off = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(chain[0])), 1.0, "disable", form::Json::Obj([]))
+  match w.core.apply_lock_chain([chain[0], off], lw_hash(chain[0])) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let g2 = r7_other_root()
+  w.st1.routes.set("GET /lock?after=-1", (503, "{}"))
+  w.st2.routes.set("GET /lock?after=-1", (503, "{}"))
+  w.core.read_lock_k(LW_WS, fn(_o : LockReadOut) -> Unit { () })
+  let _ = w.rt.run_ready()
+  r7_must(w.asked("GET") == 1, "the cloud read")
+  w.cloud.reply(200, r7_cloud_chain(g2))
+  r7_must(w.core.held_genesis_of(LW_WS) == Some(lw_hash(g2)) && w.core.lock_cloud_only_marked(LW_WS), "the cloud's root held as its alone")
+  let again = mh_core(w.rt, w.core.db, k, MhStation::new(w.rt), LW_WS, [])
+  r7_must(again.held_genesis_of(LW_WS) == Some(lw_hash(g2)) && again.lock_cloud_only_marked(LW_WS), "so after a restart")
+  // a lock on: never the cloud's other root
+  let (w2, chain2, _) = r5_plain("r7-on-cloud")
+  w2.st1.routes.set("GET /lock?after=0", (503, "{}"))
+  w2.st2.routes.set("GET /lock?after=0", (503, "{}"))
+  w2.core.read_lock_k(LW_WS, fn(_o : LockReadOut) -> Unit { () })
+  let _ = w2.rt.run_ready()
+  r7_must(w2.asked("GET") == 1, "the cloud read")
+  w2.cloud.reply(200, r7_cloud_chain(g2))
+  let again2 = mh_core(w2.rt, w2.core.db, k, MhStation::new(w2.rt), LW_WS, [])
+  r7_must(again2.held_genesis_of(LW_WS) == Some(lw_hash(chain2[0])), "the root held kept")
+}

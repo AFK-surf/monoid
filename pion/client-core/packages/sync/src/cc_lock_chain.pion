@@ -88,14 +88,14 @@ fn ClientCore::apply_lock_chain_for_workspace(
   }
   let was_cloud_only = cur_root.is_some() && self.lock_cloud_only_marked(target_ws)
   let next_cloud_only = if from_station { false } else if same_root { was_cloud_only } else { cloud_only }
-  // (a lock turned off, `disable` on its chain, gives way as one the cloud alone kept does: to a station's own chain
-  // of another root that holds by the rules, `views/lock.ts` `chosen`; never to the cloud's)
+  // (`views/lock.ts` `chosen`: a lock turned off, `disable` on its chain, gives way to another root that holds, the
+  // cloud's (held as its alone) or a station's; one the cloud alone kept gives way to a station's own chain only)
   let cur_disabled = match cur_state {
     Some(st) => st.disabled
     None => false
   }
   let replacing = match cur_root {
-    Some(pinned) => if pinned != root_hash { from_station && !cloud_only && (was_cloud_only || cur_disabled) } else { false }
+    Some(pinned) => if pinned != root_hash { cur_disabled || (from_station && !cloud_only && was_cloud_only) } else { false }
     None => false
   }
   match cur_root {

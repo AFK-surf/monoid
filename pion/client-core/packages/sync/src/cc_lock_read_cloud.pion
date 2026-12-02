@@ -35,7 +35,10 @@ fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> 
       k(out)
       return
     }
-    self.read_lock_cloud_k(f, ends, k)
+    // (the stations' failure kept beside the cloud's, the wait it asks for first)
+    self.read_lock_cloud_k(f, ends, fn(cloud : LockReadOut) -> Unit {
+      k(LockReadOut::{ got: cloud.got, err: lock_read_merged_err(out.err, cloud.err), cloud: cloud.cloud })
+    })
   })
 }
 
