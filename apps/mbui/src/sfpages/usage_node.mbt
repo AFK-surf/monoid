@@ -82,7 +82,7 @@ fn ug_row_corner() -> Double {
 /// Four-dimensional spending breakdown card (`对话 | 人 | 模型 | 账号`): people, chats, models and accounts each a full
 /// ranked list with cost, subtitle, share, and progress bar, as the core lists them (the chats no station names any
 /// more one row of the core's, `deleted/all`).
-fn usage_ranks_node(parent : @view.View, core : Core, v : () -> Json?) -> Unit {
+fn usage_ranks_node(parent : @view.View, core : Core, v : () -> Json?, press : UsagePress) -> Unit {
   let rank_keys = ["chats", "people", "models", "profiles"]
   let rank_labels = fn() {
     [
@@ -136,7 +136,7 @@ fn usage_ranks_node(parent : @view.View, core : Core, v : () -> Json?) -> Unit {
             if usage_pick.all.get() { all } else { all.iter().take(ug_first).collect() }
           },
           fn(it) { rk + "/" + text(Some(it), "key") },
-          fn(row, it) { usage_rank_row_node(row, core, fn() { rk }, fn() { Some(it.get()) }) },
+          fn(row, it) { usage_rank_row_node(row, core, fn() { rk }, fn() { Some(it.get()) }, press) },
         )
         rows.show(fn() { all_items().length() > ug_first }, fn(m) {
           let words = fn() {
@@ -164,7 +164,13 @@ fn usage_ranks_node(parent : @view.View, core : Core, v : () -> Json?) -> Unit {
 ///|
 /// A row in the spending breakdown card: first line has title on the left and share + cost on the right; under it the
 /// subtitle whole across the row's width on as many lines as it takes; last the share bar.
-fn usage_rank_row_node(parent : @view.View, core : Core, rank_key : () -> String, it : () -> Json?) -> Unit {
+fn usage_rank_row_node(
+  parent : @view.View,
+  core : Core,
+  rank_key : () -> String,
+  it : () -> Json?,
+  press : UsagePress,
+) -> Unit {
   let chat = fn() { field(it(), "chat") }
   let item_key = fn() { text(it(), "key") }
   // (the chats no station names any more, one row of the core's: nothing to open)
@@ -172,13 +178,14 @@ fn usage_rank_row_node(parent : @view.View, core : Core, rank_key : () -> String
   let opens_chat = fn() { rank_key() == "chats" && !is_deleted() && chat() is Some(Object(_)) }
   let filters_only = fn() { rank_key() != "chats" && item_key() != "" }
   let interactive = fn() { opens_chat() || filters_only() }
-  // (one that only filters the days by it: a button, pressed as a whole; else a link to its chat, or nothing to press)
+  // (one that only filters the days by it: a button, pressed as a whole, switching what the page reads to it as its
+  // days and split do (UsagePress's only); else a link to its chat, or nothing to press)
   @sf.action_box_while_node(parent, filters_only, fn() { text(it(), "title") }, in_pick=true, fn(_) {
     @signals.untracked(fn() {
       let rk = rank_key()
       let ik = item_key()
       let cur = usage_pick.only.get()
-      usage_pick.only.set(if cur == (rk, ik) { ("", "") } else { (rk, ik) })
+      (press.only)(if cur == (rk, ik) { ("", "") } else { (rk, ik) })
     })
   }, fn(r) {
     r
@@ -1555,7 +1562,7 @@ fn usage_body_node(
                 }
               })
             } else {
-              usage_ranks_node(p, core, v)
+              usage_ranks_node(p, core, v, press)
             }
           })
         })
@@ -1820,6 +1827,10 @@ fn ug_grid_row_node(parent : @view.View, make : (@view.View) -> Unit) -> Unit {
 priv struct UsagePress {
   pressed : @signals.Signal[(Int, String)?]
   press : (Int, String) -> Unit
+  /// one of 花费明细's rows pressed to see the days by it alone (its list and key; ("", "") none): what the page reads
+  /// for it switched to whole once answered, as its days and split are, so the overview's figures and, for another
+  /// dimension than the bars are split by, the bars and their legend change in one frame, never stepped in the press's own
+  only : ((String, String)) -> Unit
 }
 
 ///|
@@ -1979,7 +1990,29 @@ pub fn usage_node(
       }
     })
   }
-  let choice : UsagePress = { pressed, press }
+  let only_press = fn(only : (String, String)) {
+    @signals.untracked(fn() {
+      match waiting.val {
+        Some(w) => {
+          waiting.val = None
+          w.give_up()
+        }
+        None => ()
+      }
+      let days = usage_pick.days.get()
+      let split = usage_pick.split.get()
+      let asks = usage_reads(here(), days, split, only, usage_pick.day.get(), usage_pick.station.get())
+      // (the bars' own where it is of another dimension than theirs: chart_shown's, the days whole)
+      if only.0 != "" {
+        asks.push(usage_ask(here(), days, split, only~))
+      }
+      let w = @sfbase.switch_answered(src, asks, usage_shown_at, fn() { usage_pick.only.set(only) })
+      if w.waiting() {
+        waiting.val = Some(w)
+      }
+    })
+  }
+  let choice : UsagePress = { pressed, press, only: only_press }
   let range_labels = fn() {
     [
       @sf.t("web-main.usage.days", args=[("n", "7")]),
