@@ -254,19 +254,25 @@ pub fn ClientCore::set_viewer(
 /// Enforces the single unified `MembershipAuthority` O(1) read gate.
 /// `is_online`, where the host knows its links to the stations, says which are online: a station's `online`, its
 /// offline words (`core-views.station.offline`) and `reconnecting_text` (none) are then the link's, never what an
-/// overview document kept of them.
+/// overview document kept of them. `lang`, where given, is the language those words are said in (the asking
+/// `TopicHost`'s), else the core's.
 pub fn ClientCore::station_briefs_for_scope(
   self : ClientCore,
   ws_scope : String,
   is_online : Option[(String) -> Bool] = None,
+  lang : Option[String] = None,
 ) -> Array[views::StationBrief] {
   let out : Array[views::StationBrief] = []
+  let said_in = match lang {
+    Some(l) => l
+    None => self.lang
+  }
   // A brief's link state: as the host's link says where it knows it, else as kept.
   let link_state = fn(addr : String, name : String, kept_online : Bool, kept_offline : Option[String], kept_reconnecting : Option[String]) -> (Bool, Option[String], Option[String]) {
     match is_online {
       Some(f) => {
         let on = f(addr)
-        (on, if on { None } else { Some(i18n::tr(self.lang, "core-views.station.offline", [("name", name)])) }, None)
+        (on, if on { None } else { Some(i18n::tr(said_in, "core-views.station.offline", [("name", name)])) }, None)
       }
       None => (kept_online, kept_offline, kept_reconnecting)
     }

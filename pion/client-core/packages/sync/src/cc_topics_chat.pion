@@ -26,19 +26,45 @@ pub fn ClientCore::own_topic_host(self : ClientCore) -> TopicHost {
   TopicHost::{ now_ms: self.rt.now(), utc_offset_min: self.utc_offset_min, lang: self.lang, viewer_email: self.viewer_marks.me, is_online: None }
 }
 
-/// The `chats` topic, its rows rebuilt as the stations' events marked them since it was last answered.
+/// The `chats` topic.
 fn ClientCore::evaluate_chats_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let dirty_opt : Option[Array[(String, String)]] = if self.pending_dirty_rows.length() > 0 {
-    let copy : Array[(String, String)] = []
-    for di in 0..<self.pending_dirty_rows.length() {
-      copy.push(self.pending_dirty_rows[di])
-    }
-    self.pending_dirty_rows.clear()
-    Some(copy)
-  } else {
-    None
+  self.answer_chats_topic(id, topic, self.own_topic_host())
+}
+
+/// The rows to rebuild as the `chats` topic is answered: `changed_keys` (all where `None`) and the rows the
+/// stations' marks touched since it was last answered (`mark_row_dirty`), which are taken here whoever answers it
+/// (the core, or a runtime answering it itself with its own changed keys), so none is left stale or kept for ever.
+fn ClientCore::take_dirty_rows(self : ClientCore, changed_keys : Option[Array[(String, String)]]) -> Option[Array[(String, String)]] {
+  if self.pending_dirty_rows.length() == 0 {
+    return changed_keys
   }
-  self.answer_chats_topic(id, topic, self.own_topic_host(), changed_keys=dirty_opt)
+  let dirty : Array[(String, String)] = []
+  for i in 0..<self.pending_dirty_rows.length() {
+    dirty.push(self.pending_dirty_rows[i])
+  }
+  self.pending_dirty_rows.clear()
+  match changed_keys {
+    None => None
+    Some(keys) => {
+      let out : Array[(String, String)] = []
+      for i in 0..<keys.length() {
+        out.push(keys[i])
+      }
+      for i in 0..<dirty.length() {
+        let mut seen = false
+        for j in 0..<out.length() {
+          if out[j].0 == dirty[i].0 && out[j].1 == dirty[i].1 {
+            seen = true
+            break
+          }
+        }
+        if !seen {
+          out.push(dirty[i])
+        }
+      }
+      Some(out)
+    }
+  }
 }
 
 /// The `chats` topic: the workspace's chat list over the stations the viewer may read (`changed_keys`, where
@@ -71,13 +97,14 @@ pub fn ClientCore::answer_chats_topic(
     Some(base_codec::Json::Bool(true)) => 1
     _ => 0
   }
-  let briefs = self.confirmed_station_briefs(ws_scope, is_online=host.is_online)
+  let briefs = self.confirmed_station_briefs(ws_scope, is_online=host.is_online, lang=Some(host.lang))
   if ws_scope.length() > 0 && self.membership.has_pending_auth_confirm(ws_scope) {
     self.ensure_confirmed_workspace_stations_refresh(ws_scope, key_prefix="chats:")
     if briefs.length() == 0 {
       return Some(protocol::CoreEvent::Waiting(id))
     }
   }
+  let changed_keys = self.take_dirty_rows(changed_keys)
   match views::project_chats(
     self.db,
     ws_scope,
@@ -175,7 +202,8 @@ pub fn ClientCore::answer_chat_topic(self : ClientCore, id : Int64, topic : prot
     online=online,
     station_name=if online { "" } else { self.station_name_of(final_st, host) },
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.with_xshare(j, final_st, host.viewer_email), None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
@@ -194,7 +222,7 @@ fn ClientCore::station_name_of(self : ClientCore, station : String, host : Topic
     idx if idx > 0 => station.slice(0, idx)
     _ => self.workspace
   }
-  let briefs = self.confirmed_station_briefs(ws, is_online=host.is_online)
+  let briefs = self.confirmed_station_briefs(ws, is_online=host.is_online, lang=Some(host.lang))
   for i in 0..<briefs.length() {
     if briefs[i].address == station {
       return briefs[i].name
