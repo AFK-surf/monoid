@@ -84,7 +84,7 @@ fn FormsState::drop_workspace(self : FormsState, ws : String, stations : Array[S
 
 /// The form topics.
 fn is_form_topic(name : String) -> Bool {
-  name == "decisionForm" || name == "policyForm" || name == "agentEnvForm" || name == "profileFlow" || name == "connectFlow" || name == "slackTokens"
+  form_topic_names().contains(name)
 }
 
 /// Whether a form changed since its topics were last told; taken.

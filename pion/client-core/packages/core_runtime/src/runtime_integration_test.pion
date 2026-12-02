@@ -727,3 +727,33 @@ test "runtime: the connect wizard and the add-profile pages told again as the wo
   let _ = drain_and_emit(sess)
   runtime_integration_must(emitted("{\"id\":42,") >= 1 && emitted("{\"id\":43,") >= 1, "both told: " + emitted_text())
 }
+
+
+test "runtime: adbShare and adbCard are the core's, no stand-in: what is kept on the device read, the switch kept, told again with the account" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  wire_adb_kept(sess.core, h.sh)
+  let _ = h.rt.run_ready()
+  reply_storage(h, "adb-revoked", None)
+  reply_storage(h, "adb-grants", Some(("{\"" + st1 + "\":{\"sub\":\"u-a\",\"grants\":[{\"id\":\"r1\",\"chat\":\"c1\",\"reason\":\"look\",\"status\":\"pending\",\"at\":1}]}}").to_bytes()))
+  reply_storage(h, "adb-on", None)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":50,\"subscribe\":{\"topic\":\"adbShare\"}}")
+  runtime_integration_must(emitted("\"id\":50,\"value\"") == 1 && emitted("\"id\":\"r1\"") == 1 && emitted("\"known\":true") == 1, "what was kept shown: " + emitted_text())
+  runtime_integration_must(emitted("\"personal\":[{\"sub\":\"u-a\"") == 1, "the account's own lock beside it: " + emitted_text())
+  send(h, sess, "{\"id\":51,\"subscribe\":{\"topic\":\"adbCard\",\"station\":\"" + st1 + "\"}}")
+  runtime_integration_must(emitted("\"id\":51,\"value\"") == 1 && emitted("\"lendable\":false") == 1, "the card: " + emitted_text())
+  send(h, sess, "{\"id\":52,\"call\":\"adb.on\",\"params\":{\"on\":true}}")
+  runtime_integration_must(emitted("\"id\":52,\"error\"") == 1 && emitted("\"code\":\"unsupported\"") == 1, "this core lends nowhere: " + emitted_text())
+  send(h, sess, "{\"id\":53,\"call\":\"adb.on\",\"params\":{\"on\":false}}")
+  runtime_integration_must(emitted("\"id\":53,\"ok\"") == 1 && h.storage_set_text("adb-on") == Some("false"), "the switch kept: " + emitted_text())
+  // the account let go of: the topic told again as the runtime refreshes what an account switch changes
+  pion_rt_test_emitted_clear()
+  sess.core.clear_account_scoped_runtime_state()
+  emit_account_switch_refresh(sess)
+  runtime_integration_must(emitted("{\"id\":50,") >= 1 && emitted("\"id\":\"r1\"") == 0, "told again, nothing of the account before: " + emitted_text())
+}

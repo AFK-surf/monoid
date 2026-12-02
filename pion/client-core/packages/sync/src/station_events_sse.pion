@@ -716,6 +716,13 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
   }
 }
 
+/// The overview read whole again after a write that changed it (`afterWrite`'s `overview`), as where a patch found
+/// none to patch.
+pub fn StationEvents::read_overview_again(self : StationEvents) -> Unit {
+  self.overview_unread = true
+  self.read_overview_unread()
+}
+
 /// The overview read whole (`GET /overview`) where a patch found none to patch, written as `overview` writes it; an
 /// answer that comes after the stream, its workspace's access or its account moved on is dropped.
 fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {

@@ -266,17 +266,7 @@ fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit) -> Unit {
         effect::Exit::Succeeded(Ok(me)) =>
         match sess.core.commit_cloud_me(me, req_seq=me_seq, now_ms=pion_core_wall_now_ms()) {
           Ok(true) => {
-            emit_topic_refresh(sess, "accounts")
-            emit_topic_refresh(sess, "workspaces")
-            emit_topic_refresh(sess, "workspace")
-            emit_topic_refresh(sess, "stations")
-            // (a new chat's page and a model control read the stations: `choose.ts`)
-            emit_topic_refresh(sess, "newChat")
-            emit_topic_refresh(sess, "pick")
-            // (the add-profile pages and the connect wizard read the workspace too: its role, its stations)
-            emit_topic_refresh(sess, "profileFlow")
-            emit_topic_refresh(sess, "connectFlow")
-            emit_topic_refresh(sess, "chats")
+            emit_refresh_for(sess, sync::RefreshCause::MeReread)
             let _ = reconcile_station_autodial(sess)
             read_linked_workspaces(sess)
           }
@@ -319,16 +309,7 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
         match sess.core.commit_cloud_workspace(w, req_seq=ws_seq, now_ms=pion_core_wall_now_ms(), captured_cred_epoch=ws_cred_ep) {
           Ok(true) => {
             clear_ws_confirm_401_state(sess, w.id, committed_req_seq=ws_seq)
-            emit_topic_refresh(sess, "workspaces")
-            emit_topic_refresh(sess, "workspace")
-            emit_topic_refresh(sess, "stations")
-            // (a new chat's page and a model control read the stations: `choose.ts`)
-            emit_topic_refresh(sess, "newChat")
-            emit_topic_refresh(sess, "pick")
-            // (the add-profile pages and the connect wizard read the workspace too: its role, its stations)
-            emit_topic_refresh(sess, "profileFlow")
-            emit_topic_refresh(sess, "connectFlow")
-            emit_topic_refresh(sess, "chats")
+            emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
             let _ = reconcile_station_autodial(sess)
           }
           Ok(false) => if needs_workspace_cloud_confirm(sess, w.id) || sess.pending_live_ws_replay_seq.get(w.id).is_some() {

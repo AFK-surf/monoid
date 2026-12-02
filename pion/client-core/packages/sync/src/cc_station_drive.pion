@@ -2,7 +2,8 @@
 // `driveShown` / `#drive` and `client/core-ts/src/station/topics.ts` (`case "drive"`): read each time it is shown
 // (`GET /drive/list?root=&path=`), what was read last shown meanwhile. Refused (gone, out of its root: 4xx), that is
 // what is shown, what was held of it let go; not answered, what is held stays, and where nothing is, why is said (a
-// station with no link mounted here: offline, in words, rather than a wait until it is back). The folder's watch (`GET /drive/watch`) is not followed here: it is read again as it is shown again.
+// station with no link mounted here: offline, in words, rather than a wait until it is back). While it is shown its
+// station's word of each change in it is followed (`GET /drive/watch`, `cc_station_drive_watch.pion`).
 
 import "base_codec"
 import "i18n"
@@ -22,10 +23,12 @@ struct DriveFolders {
   seqs : Map[String, Int64]
   mut next : Int64
   order : Array[String]
+  /// Each folder shown's watch (`driveWatch`), by its topic's key (`cc_station_drive_watch.pion`).
+  watches : Map[String, DriveWatch]
 }
 
 fn DriveFolders::new() -> DriveFolders {
-  DriveFolders::{ held: Map::new(), refused: Map::new(), gens: Map::new(), seqs: Map::new(), next: 0L, order: [] }
+  DriveFolders::{ held: Map::new(), refused: Map::new(), gens: Map::new(), seqs: Map::new(), next: 0L, order: [], watches: Map::new() }
 }
 
 fn DriveFolders::clear(self : DriveFolders) -> Unit {
@@ -34,6 +37,7 @@ fn DriveFolders::clear(self : DriveFolders) -> Unit {
   self.gens.clear()
   self.seqs.clear()
   self.order.clear()
+  self.stop_watches(fn(_k : String) -> Bool { true })
 }
 
 fn DriveFolders::keep(self : DriveFolders, key : String, value : base_codec::Json, gen : Int) -> Unit {

@@ -47,6 +47,17 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.md_store.clear()
   self.choose.drop_workspace(ws, stations)
   self.forms.drop_workspace(ws, stations)
+  self.adb_workspace_dropped(ws)
+  self.memory_docs.drop_stations(stations)
+  self.projects_info.remove(ws)
+  self.drive_folders.stop_watches(fn(k : String) -> Bool {
+    for i in 0..<stations.length() {
+      if k.contains("\"" + stations[i] + "\"") {
+        return true
+      }
+    }
+    false
+  })
   for i in 0..<stations.length() {
     self.station_presets.remove(stations[i])
   }

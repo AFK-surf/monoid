@@ -83,6 +83,12 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   if is_form_call(call_name) {
     return self.call_form(id, call_name, params)
   }
+  if is_projects_call(call_name) {
+    return self.call_projects(id, call_name, params)
+  }
+  if is_adb_call(call_name) {
+    return self.call_adb(id, call_name, params)
+  }
   if is_lock_call_here(call_name) {
     return self.call_lock(req, id, call_name, params)
   }

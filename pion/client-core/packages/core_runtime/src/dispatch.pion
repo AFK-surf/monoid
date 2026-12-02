@@ -111,7 +111,12 @@ fn call_refresh_followers(tname : String) -> Array[String] {
     ["workspaceMarks", "chatRow"]
   } else if tname == "prefs" {
     // (the language: a new chat's page, a model control and the forms said again in it)
-    ["chats", "workspaceMarks", "newChat", "pick", "decisionForm", "policyForm", "agentEnvForm", "profileFlow", "connectFlow", "slackTokens"]
+    let out = ["chats", "workspaceMarks", "newChat", "pick"]
+    let forms = sync::form_topic_names()
+    for i in 0..<forms.length() {
+      out.push(forms[i])
+    }
+    out
   } else if tname == "composer" {
     ["draft"]
   } else if tname == "draft" {
@@ -198,35 +203,12 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
   }
 }
 
-/// The runtime topics a confirmed `PendingAuthConfirm` resource key unblocks, in refresh order.
-fn confirmed_key_topics(key : String) -> Array[String] {
-  if key.starts_with("workspace:") {
-    ["workspace", "settings", "vaults", "vaultItems", "vaultUses", "fleet", "usage", "lockDraft", "projects", "project", "tags", "driveTransfers", "newChat", "pick", "profileFlow", "connectFlow"]
-  } else if key.starts_with("stations:") {
-    ["stations", "newChat", "pick"]
-  } else if key.starts_with("chats:") {
-    [
-      "chats", "chatRow", "chat", "chatJobs", "longJobs", "archive", "search", "chatSearch", "workspaceMarks",
-      "fleet", "usage", "settings", "projects", "project", "tags", "stationSearch", "screens", "terminals", "drive", "newChat", "pick",
-      "decisionForm", "policyForm", "agentEnvForm", "profileFlow", "connectFlow", "slackTokens",
-    ]
-  } else if key.starts_with("chat:") {
-    ["chat", "chatOutline"]
-  } else if key.starts_with("chatJobs:") {
-    ["chatJobs", "longJobs", "fleet"]
-  } else if key.starts_with("jobs:") {
-    ["longJobs", "fleet"]
-  } else {
-    []
-  }
-}
-
 /// Refresh the runtime topics a confirmed `PendingAuthConfirm` resource key unblocks.
 fn emit_auth_key_confirmed_refresh(sess : RuntimeSession, ws : String, key : String) -> Unit {
   if key.starts_with("workspace:") && ws.length() > 0 {
     clear_ws_confirm_401_counters(sess, ws)
   }
-  let topics = confirmed_key_topics(key)
+  let topics = sync::topics_for_confirmed_key(key)
   for i in 0..<topics.length() {
     emit_topic_refresh(sess, topics[i])
   }
