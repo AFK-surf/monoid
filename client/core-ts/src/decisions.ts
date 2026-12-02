@@ -14,14 +14,69 @@ const get = (v: unknown, k: string): J => getU(v, k);
 const trimmed = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
 const lines = (text: string): string[] => text.split("\n").map((l) => l.replace(/\r$/, "").trim());
 
-/// The answers an options card offers, as shown: labelled ones, the recommended moved last.
-export function optionsShown(options: J): J[] {
+/// Which of the station's own approval cards `card` is (an MCP server change, a station's retirement, moving all of a
+/// station), or null: their options are the station's words, said again here in the viewer's language.
+export function systemCardKind(card: J): "mcpServer" | "retire" | "move" | null {
+  if (isObject(get(card, "mcpServer"))) return "mcpServer";
+  if (isObject(get(card, "retire"))) return "retire";
+  if (isObject(get(card, "move"))) return "move";
+  return null;
+}
+
+/// Which option of a station approval card `rawOpt` is: its id, or on a card from before ids (two closing options, one
+/// recommended) the recommended one confirming. Null for any other card or option.
+export function systemOptionId(card: J, rawOpt: J, allOptions: J[]): "confirm" | "decline" | null {
+  if (systemCardKind(card) === null || get(rawOpt, "action") !== "close") return null;
+  const id = trimmed(get(rawOpt, "id"));
+  if (id === "confirm" || id === "decline") return id;
+  if (id !== null) return null;
+  const closing = allOptions.filter((o) => isObject(o) && get(o, "action") === "close" && trimmed(get(o, "label")) !== null);
+  if (closing.length !== 2 || closing.filter((o) => get(o, "recommended") === true).length !== 1 || !closing.includes(rawOpt)) return null;
+  return get(rawOpt, "recommended") === true ? "confirm" : "decline";
+}
+
+/// A station approval card's option in the viewer's language (the station posted it in its own), or null.
+export function localizeSystemOption(card: J, rawOpt: J, allOptions: J[]): { label: string; detail: string } | null {
+  const id = systemOptionId(card, rawOpt, allOptions);
+  if (id === null) return null;
+  let prefix: string;
+  let declineDetail: string;
+  switch (systemCardKind(card)) {
+    case "mcpServer":
+      prefix = "station.mcp.card";
+      declineDetail = `${prefix}.declineDetail`;
+      break;
+    case "move":
+      prefix = "station.move.card";
+      declineDetail = `${prefix}.declineDetail`;
+      break;
+    case "retire": {
+      const kind = str(get(get(card, "retire"), "kind"));
+      if (kind === "start") prefix = "station.retire.card.start";
+      else if (kind === "hand_over") prefix = "station.retire.card.handOver";
+      else return null;
+      declineDetail = "station.retire.card.declineDetail";
+      break;
+    }
+    default:
+      return null;
+  }
+  return id === "confirm"
+    ? { label: t(`${prefix}.confirm`), detail: t(`${prefix}.confirmDetail`) }
+    : { label: t(`${prefix}.decline`), detail: t(declineDetail) };
+}
+
+/// The answers an options card offers, as shown: labelled ones, the recommended moved last. Given the card, a station
+/// approval card's options are in the viewer's language.
+export function optionsShown(options: J, card?: J): J[] {
+  const raw = arr(options);
   const all: J[] = [];
-  for (const o of arr(options)) {
+  for (const o of raw) {
     const label = trimmed(get(o, "label"));
     if (label === null) continue;
-    const shown: J = { label };
-    const detail = trimmed(get(o, "detail"));
+    const said = card === undefined ? null : localizeSystemOption(card, o, raw);
+    const shown: J = { label: trimmed(said?.label) ?? label };
+    const detail = trimmed(said?.detail) ?? trimmed(get(o, "detail"));
     if (detail !== null) shown.detail = detail;
     if (get(o, "recommended") === true) shown.recommended = true;
     // Answered with, the card closes without a message from the viewer (decision.close): an app has nothing come in for it.
@@ -68,7 +123,7 @@ export function cardShown(card: J): J {
   // An agent's request for a rig of the workspace: which, why, for how long, and once its person decided, how.
   const rig = rigAsk(get(card, "rig"));
   if (rig !== null) v.rigAsk = rig;
-  if (kind(card) === "options") v.options = optionsShown(get(card, "options"));
+  if (kind(card) === "options") v.options = optionsShown(get(card, "options"), card);
   else if (kind(card) === "text") {
     const p = trimmed(get(card, "placeholder"));
     if (p !== null) v.placeholder = p;
@@ -501,18 +556,36 @@ function quoteOf(card: J): J[] | null {
   return [quote];
 }
 
+/// The option of a row's card (`card`, as `ofRow` gives it) a viewer picked, named by the words it was shown in, the
+/// card's own label, or its id: the card's own label (what the station keeps), as shown, its id when it has one, and
+/// whether it closes the card. The words shown win over another option's own label, then the id.
+export function resolveOption(card: J, option: string): { label: string; shownLabel: string; id?: string; closes: boolean } | null {
+  const raw = get(card, "card");
+  if (kind(raw) !== "options") return null;
+  const want = option.trim();
+  if (want === "") return null;
+  const all = arr(get(raw, "options"));
+  const known = all.flatMap((o) => {
+    const label = trimmed(get(o, "label"));
+    if (label === null) return [];
+    const id = systemOptionId(raw, o, all) ?? trimmed(get(o, "id"));
+    const shownLabel = trimmed(localizeSystemOption(raw, o, all)?.label) ?? label;
+    return [{ label, shownLabel, ...(id !== null ? { id } : {}), closes: get(o, "action") === "close" }];
+  });
+  return known.find((o) => o.shownLabel === want) ?? known.find((o) => o.id === want) ?? known.find((o) => o.label === want) ?? null;
+}
+
 /// The text and quote a picked option sends.
 export function answer(card: J, option: string): [string, J[]] | null {
-  if (kind(get(card, "card")) !== "options") return null;
-  const label = optionsShown(get(get(card, "card"), "options")).map((o) => o.label as string).find((l) => l === option.trim());
-  if (label === undefined) return null;
+  const picked = resolveOption(card, option);
+  if (picked === null) return null;
   const q = quoteOf(card);
-  return q === null ? null : [label, q];
+  return q === null ? null : [picked.shownLabel, q];
 }
 
 /// Only an explicit agent-provided action closes silently.
 export function closes(card: J, option: string): boolean {
-  return kind(get(card, "card")) === "options" && arr(get(get(card, "card"), "options")).some((o) => typeof get(o, "label") === "string" && o.label.trim() === option.trim() && get(o, "action") === "close");
+  return resolveOption(card, option)?.closes === true;
 }
 
 export function reply(card: J, text: string, hasExtras: boolean): [string, J[]] | null {

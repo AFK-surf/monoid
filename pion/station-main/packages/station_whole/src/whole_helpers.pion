@@ -12,6 +12,35 @@ fn jstr_trim(obj : base_codec::Json, key : String) -> String {
   station_common::trim_ascii(station_common::json_str_field(obj, key).unwrap_or(""))
 }
 
+/// The closing option of an options card a person chose, as `(label, id)` (Node `store/card-choice.ts`).
+/// A card whose options carry ids is chosen by `option_id` alone, never falling back to a label;
+/// otherwise the label decides. The kept label is the card's own, never the words a device showed.
+fn match_close_card_option(card : base_codec::Json, option : String, option_id : String) -> Option[(String, Option[String])] {
+  let opts = match base_codec::json_get(card, "options") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => return None
+  }
+  let is_closing = fn(o : base_codec::Json) -> Bool {
+    station_common::json_str_field(o, "action").unwrap_or("") == "close" && jstr_trim(o, "label").length() > 0
+  }
+  let mut has_ids = false
+  for o in opts {
+    if is_closing(o) && jstr_trim(o, "id").length() > 0 {
+      has_ids = true
+    }
+  }
+  let by_id = option_id.length() > 0 && has_ids
+  for o in opts {
+    let label = jstr_trim(o, "label")
+    let id = jstr_trim(o, "id")
+    let closing = is_closing(o)
+    if closing && (if by_id { id == option_id } else { label == option }) {
+      return Some((label, if id.length() > 0 { Some(id) } else { None }))
+    }
+  }
+  None
+}
+
 fn jstr_nonempty(obj : base_codec::Json, key : String) -> Option[String] {
   let t = jstr_trim(obj, key)
   if t.length() > 0 { Some(t) } else { None }

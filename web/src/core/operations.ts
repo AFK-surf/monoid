@@ -50,7 +50,7 @@ export interface OperationParams {
   "chat.relayPeople": { thread: number; connect?: string | null | undefined; channel?: string | null | undefined; link?: string | null | undefined };
   "chat.skills": { session?: string | null | undefined; runtime?: string | null | undefined; preset?: string | null | undefined };
   "decision.dismiss": { thread: number; seq: number };
-  "decision.close": { thread: number; seq: number; option: string };
+  "decision.close": { thread: number; seq: number; option: string; optionId?: string | null | undefined };
   "chat.report": { thread: number; seq: number };
   "session.new": { runtime?: string | null | undefined; profile?: string | null | undefined; profiles?: string[] | null | undefined; model?: string | null | undefined; effort?: string | null | undefined; fast?: boolean | null | undefined; speed?: string | null | undefined; tui?: boolean | null | undefined; context?: number | null | undefined; preset?: string | null | undefined };
   "preset.add": { name: string; dirs: unknown; instructions?: string | null | undefined; autoStation?: boolean | null | undefined; stations?: string[] | null | undefined; model?: unknown };

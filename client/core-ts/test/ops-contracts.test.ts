@@ -51,6 +51,13 @@ test("an_accounts_own_picture_is_put_up_and_taken_away_on_still_fail_cloud_as_th
   assert.deepEqual([remove?.target, remove?.method, remove?.path, remove?.body], [{ cloud: "a" }, "DELETE", "/v1/me/picture", null]);
 });
 
+test("a_card_is_closed_with_its_options_id_only_when_one_is_given", () => {
+  const close = (params: Record<string, unknown>) => request("decision.close", { station: "w/s", thread: 3, seq: 4, option: "批准并应用", ...params })?.body;
+  assert.deepEqual(close({ optionId: "confirm" }), { n: 4, option: "批准并应用", optionId: "confirm" });
+  assert.deepEqual(close({}), { n: 4, option: "批准并应用" });
+  assert.deepEqual(close({ optionId: "" }), { n: 4, option: "批准并应用" });
+});
+
 test("a_chat_is_kept_by_put_and_let_go_by_delete", () => {
   const keep = (params: Record<string, unknown>) => request("chat.keep", { station: "w/s", thread: 3, ...params });
   assert.deepEqual([keep({})?.method, keep({})?.path], ["PUT", "/threads/3/keep"]);

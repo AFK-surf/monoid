@@ -14,6 +14,7 @@ import type { CardAt } from "../parts.ts";
 import type { Need } from "../move/module.ts";
 import type { Outcome, Plan, Scheduler, Selection } from "../move/scheduler.ts";
 import type { Tool } from "./mcp.ts";
+import { choiceConfirms } from "../store/card-choice.ts";
 
 type Json = any;
 
@@ -48,7 +49,8 @@ export const MOVE_TOOL = {
 };
 
 /// An all-moving asked, waiting for its card's choice.
-type Ask = { id: string; session: string; ws: string; to: string; toName: string; state: "asked" | "confirmed" | "declined"; thread: number | null; ts: string | null; by: string | null };
+/// `confirm`: the label of the option that confirms it, as its card was posted (in the station's language then).
+type Ask = { id: string; session: string; ws: string; to: string; toName: string; state: "asked" | "confirmed" | "declined"; thread: number | null; ts: string | null; by: string | null; confirm?: string };
 
 export type MoveAsksDeps = {
   data: string;
@@ -233,14 +235,15 @@ export class MoveAsks {
     const card = {
       type: "options",
       options: [
-        { label: confirm, detail: tr(lang, "station.move.card.confirmDetail"), action: "close", recommended: true },
-        { label: tr(lang, "station.move.card.decline"), detail: tr(lang, "station.move.card.declineDetail"), action: "close" },
+        { id: "confirm", label: confirm, detail: tr(lang, "station.move.card.confirmDetail"), action: "close", recommended: true },
+        { id: "decline", label: tr(lang, "station.move.card.decline"), detail: tr(lang, "station.move.card.declineDetail"), action: "close" },
       ],
       move: { ask: a.id, to: to.id, toName: to.name },
     };
     const posted = await this.#d.cards.post(session, tr(lang, "station.move.card.title", { to: to.name, n: String(plan.items.filter((x) => x.state !== "there").length) }), card);
     a.thread = posted?.thread ?? null;
     a.ts = posted?.ts ?? null;
+    a.confirm = confirm;
     this.#asks = [...this.#asks.filter((x) => !(x.session === session && x.state === "asked")), a].slice(-20);
     await this.#save();
     return { ask: a.id, card: "posted", say: `A card is in this chat: an owner or admin of the workspace confirms it (${confirm}) in the still.fail app; nothing moves until then. You are told what came of it. The plan: ${planWords(plan, to.name, false)}` };
@@ -259,11 +262,13 @@ export class MoveAsks {
     return null;
   }
 
-  chosen(viewer: { email: string }, card: Json, option: string, at: CardAt): void {
+  /// Confirmed by the option's id when the card gives one (cards from before ids: by the label it was posted with).
+  chosen(viewer: { email: string }, card: Json, option: string, at: CardAt, optionId?: string): void {
     const a = this.#askAt(card, at);
     if (a === null || a.state !== "asked") return;
     a.by = viewer.email;
-    if (option.trim() !== tr(stationLang(), "station.move.card.confirm")) {
+    const confirmed = choiceConfirms(option, a.confirm ?? tr(stationLang(), "station.move.card.confirm"), optionId);
+    if (!confirmed) {
       a.state = "declined";
       void this.#save();
       this.#d.notify(a.session, `${viewer.email} chose ${option.trim()} on the card: nothing was moved.`);

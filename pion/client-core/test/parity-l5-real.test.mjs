@@ -257,6 +257,8 @@ test("Gate #3: ops.ts request(name, params) 1:1 parity (target, method, path, bo
     // decision.*
     ["decision.dismiss", { station: "ws-1/st-1", thread: 12, seq: 5 }],
     ["decision.close", { station: "ws-1/st-1", thread: 12, seq: 5, option: "不需要部署" }],
+    ["decision.close", { station: "ws-1/st-1", thread: 12, seq: 5, option: "Approve and apply", optionId: "confirm" }],
+    ["decision.close", { station: "ws-1/st-1", thread: 12, seq: 5, option: "Approve and apply", optionId: "" }],
     // job.*
     ["job.get", { station: "ws-1/st-1", id: "job/1" }],
     ["job.log", { station: "ws-1/st-1", id: "job/1", lines: 200 }],
@@ -752,7 +754,7 @@ test("Gate #7b: dual-station (ws-1/st-a vs ws-1/st-b, both thread=1) isolation +
     acct.setThreads(st, [{ id: 1, surface: "chat", last: 5, read: 1, unread: 4, createdAt: 100, sessions: [{ session: "s-1" }] }], 1000);
   }
   acct.putLog("entry", stB, "1", [
-    [2, { n: 2, thread: 1, ts: "1795450000.123000", kind: "message", authorKind: "agent", author: "bot", text: "Pick one", card: { type: "options", options: [{ label: "Ship it" }] } }],
+    [2, { n: 2, thread: 1, ts: "1795450000.123000", kind: "message", authorKind: "agent", author: "bot", text: "Pick one", card: { type: "options", options: [{ label: "Ship it" }, { label: "No deploy", action: "close" }] } }],
   ]);
   acct.commitNow();
 

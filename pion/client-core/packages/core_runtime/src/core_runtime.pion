@@ -6,6 +6,7 @@
 import "base_codec"
 import "core_abi"
 import "effect"
+import "i18n"
 import "protocol"
 import "shell"
 import "shell_native"
@@ -1485,7 +1486,7 @@ fn hand_off_live_ws_replay_to_current_boundary(sess : RuntimeSession, ws_id : St
     return
   }
   let has_demand = sess.pending_live_ws_replay_seq.get(ws_id).is_some() ||
-    needs_workspace_cloud_confirm(sess, ws_id)
+  needs_workspace_cloud_confirm(sess, ws_id)
   if !has_demand {
     return
   }
@@ -1550,8 +1551,8 @@ fn handle_workspace_confirm_401(
       None => ()
     }
     if sess.stopped ||
-      sess.session_gen != orig_session_gen ||
-      sess.core.membership.is_session_invalidated() {
+    sess.session_gen != orig_session_gen ||
+    sess.core.membership.is_session_invalidated() {
       return
     }
     if sess.core.membership.pending_auth_boundary_id(ws_id) != orig_boundary_id {
@@ -1571,7 +1572,7 @@ fn handle_workspace_confirm_401(
         // or permanently lock out `orig_bearer_gen`; schedule bounded backoff retry (<= 2 tries).
         let t_cnt = match sess.ws_confirm_401_transient_count.get(bkey) { Some(c) => c; None => 0 }
         let want_retry = needs_workspace_cloud_confirm(sess, ws_id) ||
-          sess.pending_live_ws_replay_seq.get(ws_id).is_some()
+        sess.pending_live_ws_replay_seq.get(ws_id).is_some()
         if t_cnt < 2 && sess.bearer_gen == orig_bearer_gen && want_retry {
           sess.ws_confirm_401_transient_count.set(bkey, t_cnt + 1)
           let delay_ms = if t_cnt == 0 { 150 } else { 400 }
@@ -1582,13 +1583,13 @@ fn handle_workspace_confirm_401(
                 effect::Exit::Interrupted => rfk(effect::Exit::Interrupted)
                 _ => {
                   if !sess.stopped &&
-                    sess.session_gen == orig_session_gen &&
-                    !sess.core.membership.is_session_invalidated() {
+                  sess.session_gen == orig_session_gen &&
+                  !sess.core.membership.is_session_invalidated() {
                     if sess.core.membership.pending_auth_boundary_id(ws_id) != orig_boundary_id {
                       hand_off_live_ws_replay_to_current_boundary(sess, ws_id)
                     } else {
                       let still_want = needs_workspace_cloud_confirm(sess, ws_id) ||
-                        sess.pending_live_ws_replay_seq.get(ws_id).is_some()
+                      sess.pending_live_ws_replay_seq.get(ws_id).is_some()
                       if sess.bearer_gen == orig_bearer_gen && still_want {
                         trigger_workspace_confirm_fetch(sess, ws_id)
                       }
@@ -1651,9 +1652,9 @@ fn trigger_workspace_confirm_fetch(sess : RuntimeSession, ws_id : String) -> Uni
                   }
                   Ok(false) => {
                     if (needs_workspace_cloud_confirm(sess, ws_id) ||
-                        sess.pending_live_ws_replay_seq.get(ws_id).is_some()) &&
-                      (ws_confirm_base_seq(sess, ws_id) > base_seq ||
-                        sess.core.membership.cred_epoch_of(ws_id) > captured_cred_epoch) {
+                      sess.pending_live_ws_replay_seq.get(ws_id).is_some()) &&
+                    (ws_confirm_base_seq(sess, ws_id) > base_seq ||
+                      sess.core.membership.cred_epoch_of(ws_id) > captured_cred_epoch) {
                       trigger_workspace_confirm_fetch(sess, ws_id)
                     }
                   }
@@ -2028,7 +2029,7 @@ fn runtime_refresh_account_token(
 }
 
 fn sess_lang(sess : RuntimeSession) -> String {
-  if sess.core.lang == "en" { "en" } else { "zh" }
+  i18n::normalize_lang(sess.core.lang)
 }
 
 fn sess_viewer_sub(sess : RuntimeSession) -> String {
@@ -2124,7 +2125,7 @@ fn station_briefs_live(sess : RuntimeSession, ws_scope : String) -> Array[views:
       let off_txt = if is_online {
         None
       } else {
-        Some(if lang == "en" { sname + " offline" } else { sname + " 离线" })
+        Some(i18n::tr(lang, "core-views.station.offline", [("name", sname)]))
       }
       out.push(views::StationBrief::{
         address: addr,
@@ -2165,7 +2166,7 @@ fn station_briefs_live(sess : RuntimeSession, ws_scope : String) -> Array[views:
     let off_txt = if is_online {
       None
     } else {
-      Some(if lang == "en" { sname + " offline" } else { sname + " 离线" })
+      Some(i18n::tr(lang, "core-views.station.offline", [("name", sname)]))
     }
     out.push(views::StationBrief::{
       address: addr,
@@ -2566,7 +2567,7 @@ pub extern "C" fn pion_core_runtime_start(
   }
   match store::get_device_prefs(db) {
     sql::SqlResult::Ok(pj) => match base_codec::json_get(pj, "lang") {
-      Some(base_codec::Json::Str(s)) => { core.lang = if s == "en" { "en" } else { "zh" } }
+      Some(base_codec::Json::Str(s)) => { core.lang = i18n::normalize_lang(s) }
       _ => ()
     }
     _ => ()
@@ -3037,7 +3038,7 @@ fn startup_dir_sync_retry_step(
           }
           match store::get_device_prefs(new_db) {
             sql::SqlResult::Ok(pj) => match base_codec::json_get(pj, "lang") {
-              Some(base_codec::Json::Str(s)) => { sess.core.lang = if s == "en" { "en" } else { "zh" } }
+              Some(base_codec::Json::Str(s)) => { sess.core.lang = i18n::normalize_lang(s) }
               _ => ()
             }
             _ => ()
@@ -3512,7 +3513,7 @@ fn finish_verified_auth_complete_k(
   if sess.login_gen != req_login_gen {
     let ev = protocol::CoreEvent::Err(id, protocol::CoreError::{
       code: "login_expired",
-      message: "登录已过期，请重新登录",
+      message: i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"),
     })
     let (out_j, out_b) = protocol::encode_core_event(ev)
     emit_wire(out_j, payload=out_b)
@@ -3549,7 +3550,7 @@ fn finish_verified_auth_complete_k(
       close_staged_db(staged_opt)
       let ev = protocol::CoreEvent::Err(id, protocol::CoreError::{
         code: "login_expired",
-        message: "登录已过期，请重新登录",
+        message: i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"),
       })
       let (out_j, out_b) = protocol::encode_core_event(ev)
       emit_wire(out_j, payload=out_b)
@@ -3680,7 +3681,7 @@ fn finish_verified_auth_complete_k(
                 }
                 match store::get_device_prefs(new_db) {
                   sql::SqlResult::Ok(pj) => match base_codec::json_get(pj, "lang") {
-                    Some(base_codec::Json::Str(s)) => { sess.core.lang = if s == "en" { "en" } else { "zh" } }
+                    Some(base_codec::Json::Str(s)) => { sess.core.lang = i18n::normalize_lang(s) }
                     _ => ()
                   }
                   _ => ()
@@ -3835,12 +3836,12 @@ fn finish_verified_auth_complete_k(
 /// / `params.access` to bypass Cloud verification!
 fn handle_auth_complete_call(sess : RuntimeSession, id : Int64, params : base_codec::Json) -> Unit {
   let outcome = match opt_str_param(params, "query") {
-    Some(q) => sess.core.login_flow.complete_oauth_query(q)
+    Some(q) => sess.core.login_flow.complete_oauth_query(q, lang=sess_lang(sess))
     None => {
       let cb_state = match opt_str_param(params, "state") { Some(s) => s; None => "" }
       let code = opt_str_param(params, "code")
       let err_opt = opt_str_param(params, "error")
-      sess.core.login_flow.complete_oauth_callback(cb_state, code, err_opt)
+      sess.core.login_flow.complete_oauth_callback(cb_state, code, err_opt, lang=sess_lang(sess))
     }
   }
   if !outcome.ok {
@@ -3856,7 +3857,7 @@ fn handle_auth_complete_call(sess : RuntimeSession, id : Int64, params : base_co
   if outcome.code.length() == 0 || req_origin.length() == 0 {
     let ev = protocol::CoreEvent::Err(id, protocol::CoreError::{
       code: "login_expired",
-      message: "登录已过期，请重新登录",
+      message: i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"),
     })
     let (out_j, out_b) = protocol::encode_core_event(ev)
     emit_wire(out_j, payload=out_b)
@@ -3874,7 +3875,7 @@ fn handle_auth_complete_call(sess : RuntimeSession, id : Int64, params : base_co
         if sess.login_gen != req_login_gen {
           let ev = protocol::CoreEvent::Err(id, protocol::CoreError::{
             code: "login_expired",
-            message: "登录已过期，请重新登录",
+            message: i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"),
           })
           let (out_j, out_b) = protocol::encode_core_event(ev)
           emit_wire(out_j, payload=out_b)
@@ -3886,7 +3887,7 @@ fn handle_auth_complete_call(sess : RuntimeSession, id : Int64, params : base_co
             if tok.subject.length() == 0 || tok.access_token.length() == 0 {
               let ev = protocol::CoreEvent::Err(id, protocol::CoreError::{
                 code: "login_expired",
-                message: "登录已过期，请重新登录",
+                message: i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"),
               })
               let (out_j, out_b) = protocol::encode_core_event(ev)
               emit_wire(out_j, payload=out_b)
@@ -3919,7 +3920,7 @@ fn handle_auth_complete_call(sess : RuntimeSession, id : Int64, params : base_co
           _ => {
             let ev = protocol::CoreEvent::Err(id, protocol::CoreError::{
               code: "login_expired",
-              message: "登录已过期，请重新登录",
+              message: i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"),
             })
             let (out_j, out_b) = protocol::encode_core_event(ev)
             emit_wire(out_j, payload=out_b)
@@ -4106,11 +4107,7 @@ fn evaluate_runtime_topic(
         None => if fallback_name.length() > 0 { fallback_name } else { sid }
       }
       let online = is_station_online(sess, addr)
-      let st_txt = if online {
-        if lang == "en" { "Online" } else { "在线" }
-      } else {
-        if lang == "en" { "Offline" } else { "离线" }
-      }
+      let st_txt = if online { i18n::tr(lang, "core-logic.looks.station.online") } else { i18n::tr(lang, "core-logic.looks.station.offline") }
       let joined = match base_codec::json_get(doc, "joined") { Some(base_codec::Json::Bool(b)) => b; _ => false }
       let mine = match base_codec::json_get(doc, "mine") { Some(base_codec::Json::Bool(b)) => b; _ => false }
       let accept_auto = match base_codec::json_get(doc, "acceptAutoChats") { Some(base_codec::Json::Bool(b)) => b; _ => false }
@@ -4626,8 +4623,8 @@ pub extern "C" fn pion_core_runtime_stop() -> Unit {
         }
       }
       sess.mesh_transports.clear()
-  sess.inflight_ws_confirm.clear()
-  clear_all_ws_confirm_401_state(sess)
+      sess.inflight_ws_confirm.clear()
+      clear_all_ws_confirm_401_state(sess)
       match sess.cloud {
         Some(cs) => cs.stop()
         None => ()
