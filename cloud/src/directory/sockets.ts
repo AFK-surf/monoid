@@ -17,7 +17,7 @@ const PERSON_LOCK_RETRY_MS = [100, 300];
 /** Builds the `person_lock_retry` hint sent back when an Account DO stays unreachable past inline retries. */
 export function personLockRetryFrame(q: PersonLockAsk): string | null {
   const root = q.root ?? q.genesis;
-  if (root === null) return null;
+  if (typeof root !== "string" || root.length === 0) return null;
   return JSON.stringify({
     type: "person_lock_retry",
     sub: q.sub,
@@ -36,7 +36,7 @@ export function personLockReplyFrame(
     sub: q.sub,
     head: state.head,
     entries: state.entries,
-    ...(state.head === null && q.root !== null ? { root: q.root } : {}),
+    ...(state.head === null && typeof q.root === "string" && q.root.length > 0 ? { root: q.root } : {}),
     ...(q.named === null ? {} : { workspace: q.named }),
   });
 }
@@ -595,27 +595,24 @@ export class DirectorySockets {
     } else if (body.type === "person_lock.get") {
       const valid = this.authorizePersonLockAsks(station, message);
       if (valid.length === 0) return;
-      const results = await Promise.allSettled(
+      await Promise.allSettled(
         valid.map(async (q) => {
-          const state = await readPersonalLockWithRetry(this.#db.env.ACCOUNTS, q);
-          send(personLockReplyFrame(q, state));
-        }),
-      );
-      for (let i = 0; i < results.length; i++) {
-        const r = results[i]!;
-        if (r.status === "rejected") {
-          const q = valid[i]!;
-          console.warn(`person_lock.get failed for ${q.sub}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`);
-          const retry = personLockRetryFrame(q);
-          if (retry !== null) {
-            try {
-              send(retry);
-            } catch {
-              // Closing already; station syncs on reconnect.
+          try {
+            const state = await readPersonalLockWithRetry(this.#db.env.ACCOUNTS, q);
+            send(personLockReplyFrame(q, state));
+          } catch (err) {
+            console.warn(`person_lock.get failed for ${q.sub}: ${err instanceof Error ? err.message : String(err)}`);
+            const retry = personLockRetryFrame(q);
+            if (retry !== null) {
+              try {
+                send(retry);
+              } catch {
+                // Closing already; station syncs on reconnect.
+              }
             }
           }
-        }
-      }
+        }),
+      );
     } else if (body.type === "ways.put" && named !== null) {
       this.#waysPut(station, workspace, body as Record<string, unknown>);
     }

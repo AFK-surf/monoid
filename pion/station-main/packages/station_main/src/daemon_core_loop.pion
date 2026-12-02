@@ -1292,7 +1292,7 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
 
   match ws_guard.handle {
     Some(wid) => {
-      if !self.bg_sync.person_lock_retries.is_empty() {
+      if self.bg_sync.person_lock_retries.has_armed() {
         // timer: failure retry backoff for transient Account DO person_lock.get errors
         let retry_frames = self.bg_sync.person_lock_retries.drain_due(
           self.cloud,

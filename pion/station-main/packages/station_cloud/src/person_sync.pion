@@ -29,22 +29,36 @@ pub struct PersonLockRetrySlot {
 /// `{ type: "person_lock_retry", sub, root }` (1:1 with `PersonLockRetries` in `station/src/cloud/person-sync.ts`).
 pub struct PersonLockRetries {
   pub mut entries : Map[String, PersonLockRetrySlot]
+  pub mut armed_count : Int
 }
 
 pub fn PersonLockRetries::new() -> PersonLockRetries {
-  PersonLockRetries::{ entries: Map::new() }
+  PersonLockRetries::{ entries: Map::new(), armed_count: 0 }
 }
 
 pub fn PersonLockRetries::is_empty(self : PersonLockRetries) -> Bool {
   self.entries.length() == 0
 }
 
-pub fn PersonLockRetries::clear(self : PersonLockRetries) -> Unit {
-  self.entries = Map::new()
+pub fn PersonLockRetries::has_armed(self : PersonLockRetries) -> Bool {
+  self.armed_count > 0
 }
 
-pub fn PersonLockRetries::cancel_root(self : PersonLockRetries, root : String) -> Unit {
-  let _ = self.entries.remove(root)
+pub fn PersonLockRetries::clear(self : PersonLockRetries) -> Unit {
+  self.entries = Map::new()
+  self.armed_count = 0
+}
+
+pub fn PersonLockRetries::cancel_root(self : PersonLockRetries, sub : String, root : String) -> Unit {
+  match self.entries.get(root) {
+    Some(slot) if slot.sub == sub => {
+      if slot.armed && self.armed_count > 0 {
+        self.armed_count = self.armed_count - 1
+      }
+      let _ = self.entries.remove(root)
+    }
+    _ => ()
+  }
 }
 
 pub fn PersonLockRetries::cancel_sub(self : PersonLockRetries, sub : String) -> Unit {
@@ -53,6 +67,9 @@ pub fn PersonLockRetries::cancel_sub(self : PersonLockRetries, sub : String) -> 
     let k = keys[i]
     match self.entries.get(k) {
       Some(slot) if slot.sub == sub => {
+        if slot.armed && self.armed_count > 0 {
+          self.armed_count = self.armed_count - 1
+        }
         let _ = self.entries.remove(k)
       }
       _ => ()
@@ -104,15 +121,17 @@ pub fn PersonLockRetries::schedule(
   }
   let attempts = prev_attempts + 1
   if attempts > PERSON_LOCK_RETRY_MAX_ATTEMPTS {
-    self.entries.set(
-      root,
-      PersonLockRetrySlot::{
-        sub,
-        attempts: PERSON_LOCK_RETRY_MAX_ATTEMPTS,
-        armed: false,
-        due_ms: 0L,
-      },
-    )
+    if prev_attempts <= PERSON_LOCK_RETRY_MAX_ATTEMPTS {
+      self.entries.set(
+        root,
+        PersonLockRetrySlot::{
+          sub,
+          attempts: PERSON_LOCK_RETRY_MAX_ATTEMPTS + 1,
+          armed: false,
+          due_ms: 0L,
+        },
+      )
+    }
     return false
   }
   let delay = person_lock_retry_delay_ms(attempts)
@@ -120,6 +139,7 @@ pub fn PersonLockRetries::schedule(
     root,
     PersonLockRetrySlot::{ sub, attempts, armed: true, due_ms: now_ms + delay },
   )
+  self.armed_count = self.armed_count + 1
   true
 }
 
@@ -129,32 +149,43 @@ pub fn PersonLockRetries::drain_due(
   now_ms : Int64,
   now_secs : Double,
 ) -> Array[base_codec::Json] {
-  if self.entries.length() == 0 {
+  if self.armed_count == 0 {
     return []
   }
-  let active = provider_eq(store.provider(), Provider::Stillfail)
-  && store.memberships(now_secs).length() > 0
-  let items : Array[(String, String, Option[String], Int)] = []
+  let due_roots : Array[(String, String)] = []
   let keys = self.entries.keys()
   for i in 0..<keys.length() {
     let root = keys[i]
     match self.entries.get(root) {
       Some(slot) if slot.armed && now_ms >= slot.due_ms => {
         slot.armed = false
-        if !active {
-          let _ = self.entries.remove(root)
-        } else {
-          match person_sync_find_kept(store.person_chains, root) {
-            Some(latest) if latest.length() > 0 && person_sync_sub_of(latest) == Some(slot.sub) => {
-              items.push((slot.sub, root, Some(root), latest.length() - 1))
-            }
-            _ => {
-              let _ = self.entries.remove(root)
-            }
-          }
+        if self.armed_count > 0 {
+          self.armed_count = self.armed_count - 1
         }
+        due_roots.push((slot.sub, root))
       }
       _ => ()
+    }
+  }
+  if due_roots.length() == 0 {
+    return []
+  }
+  let active = provider_eq(store.provider(), Provider::Stillfail)
+  && store.memberships(now_secs).length() > 0
+  let items : Array[(String, String, Option[String], Int)] = []
+  for i in 0..<due_roots.length() {
+    let (sub, root) = due_roots[i]
+    if !active {
+      let _ = self.entries.remove(root)
+    } else {
+      match person_sync_find_kept(store.person_chains, root) {
+        Some(latest) if latest.length() > 0 && person_sync_sub_of(latest) == Some(sub) => {
+          items.push((sub, root, Some(root), latest.length() - 1))
+        }
+        _ => {
+          let _ = self.entries.remove(root)
+        }
+      }
     }
   }
   pack_person_lock_asks(items)
@@ -165,7 +196,7 @@ pub struct PersonLockFrameOutcome {
   pub moved_ws : Array[String]
   pub persist_failed : Bool
   pub wakeup_sub : Option[String]
-  pub reply_root : Option[String]
+  pub reply_root : Option[(String, String)]
 }
 
 fn empty_person_lock_outcome() -> PersonLockFrameOutcome {
@@ -597,10 +628,10 @@ pub fn handle_person_lock_frame(
     _ => None
   }
   if raw_entries.length() == 0 {
-    let reply_root : Option[String] = match head_genesis {
-      Some(g) => Some(g)
+    let reply_root : Option[(String, String)] = match head_genesis {
+      Some(g) => Some((sub, g))
       None => match form::json_field(Some(body), "root") {
-        Some(form::Json::Str(r)) if station_common::is_lower_hex_len(r, 64) => Some(r)
+        Some(form::Json::Str(r)) if station_common::is_lower_hex_len(r, 64) => Some((sub, r))
         _ => None
       }
     }
@@ -673,7 +704,7 @@ pub fn handle_person_lock_frame(
     return empty_person_lock_outcome()
   }
   if took.taken == 0 {
-    return PersonLockFrameOutcome::{ ..empty_person_lock_outcome(), reply_root: Some(genesis) }
+    return PersonLockFrameOutcome::{ ..empty_person_lock_outcome(), reply_root: Some((sub, genesis)) }
   }
 
   let before_moved = moved_workspace_snapshot(store, now_secs)
@@ -693,10 +724,10 @@ pub fn handle_person_lock_frame(
           moved_ws: moved_changed,
           persist_failed: false,
           wakeup_sub: None,
-          reply_root: Some(genesis),
+          reply_root: Some((sub, genesis)),
         }
       } else {
-        PersonLockFrameOutcome::{ ..empty_person_lock_outcome(), reply_root: Some(genesis) }
+        PersonLockFrameOutcome::{ ..empty_person_lock_outcome(), reply_root: Some((sub, genesis)) }
       }
     }
     Err(_) => PersonLockFrameOutcome::{ ..empty_person_lock_outcome(), persist_failed: true }

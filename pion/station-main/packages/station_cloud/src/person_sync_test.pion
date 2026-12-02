@@ -763,9 +763,10 @@ test "person_sync: person_lock_retry bounded backoff (1s..60s, max 8), dedupe, f
     let due = retries.drain_due(store, t, now_secs)
     assert_true(due.length() == 1)
   }
-  // 9th retry is rejected (capped at PERSON_LOCK_RETRY_MAX_ATTEMPTS).
+  // 9th retry is rejected (capped at PERSON_LOCK_RETRY_MAX_ATTEMPTS) and leaves has_armed() false so daemon tick is O(1).
   assert_true(!retries.schedule(store, "alice", g, t, now_secs))
   assert_true(!retries.schedule(store, "alice", g, t + 1000L, now_secs))
+  assert_true(!retries.has_armed())
 
   // 5. Stateless wakeup returns person_wakeup_sub; cancel_sub resets exhausted backoff back to 1000ms.
   let wake = apply_text_frame(
@@ -776,6 +777,10 @@ test "person_sync: person_lock_retry bounded backoff (1s..60s, max 8), dedupe, f
   assert_true(wake.person_wakeup_sub == Some("alice"))
   retries.cancel_sub("alice")
   assert_true(retries.schedule(store, "alice", g, t + 2000L, now_secs))
+  assert_true(retries.has_armed())
+  // Mismatched sub on cancel_root MUST NOT cancel alice's retry slot.
+  retries.cancel_root("mallory", g)
+  assert_true(retries.has_armed())
 
   // 6. Valid reply returns person_reply_root; cancel_root clears pending retry timer.
   let reply = apply_text_frame(
@@ -789,9 +794,10 @@ test "person_sync: person_lock_retry bounded backoff (1s..60s, max 8), dedupe, f
     1700000070L,
   )
   assert_true(reply.person_changed.length() == 1)
-  assert_true(reply.person_reply_root == Some(g))
-  retries.cancel_root(g)
+  assert_true(reply.person_reply_root == Some(("alice", g)))
+  retries.cancel_root("alice", g)
   assert_true(retries.is_empty())
+  assert_true(!retries.has_armed())
 
   // 7. Empty reply with `root` also surfaces person_reply_root; clear() wipes all pending retries on close.
   let empty_reply = apply_text_frame(
@@ -805,10 +811,12 @@ test "person_sync: person_lock_retry bounded backoff (1s..60s, max 8), dedupe, f
     ])),
     1700000080L,
   )
-  assert_true(empty_reply.person_reply_root == Some(g))
+  assert_true(empty_reply.person_reply_root == Some(("alice", g)))
   assert_true(retries.schedule(store, "alice", g, t + 5000L, now_secs))
+  assert_true(retries.has_armed())
   retries.clear()
   assert_true(retries.is_empty())
+  assert_true(!retries.has_armed())
 
   // 8. Comma provider ignores person_lock_retry completely.
   let mem_c = MemCloudFs::new()

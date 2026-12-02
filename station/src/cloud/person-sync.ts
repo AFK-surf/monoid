@@ -30,6 +30,7 @@ type RetrySlot = {
   sub: string;
   attempts: number;
   armed: boolean;
+  gen: number;
   cancel: (() => void) | null;
 };
 
@@ -40,9 +41,17 @@ type RetrySlot = {
 export class PersonLockRetries {
   readonly #after: (ms: number, f: () => void) => () => void;
   readonly #entries = new Map<string, RetrySlot>();
+  #nextGen = 1;
 
   constructor(after: (ms: number, f: () => void) => () => void = wall.after) {
     this.#after = after;
+  }
+
+  /// Snapshot the active retry slot's generation token for `(sub, root)` before an async persistence step so a
+  /// delayed completion of an older reply cannot cancel a newer retry scheduled while persistence was in flight.
+  tokenOf(sub: string, root: string): number | null {
+    const slot = this.#entries.get(root);
+    return slot !== undefined && slot.sub === sub ? slot.gen : null;
   }
 
   schedule(s: CloudState, sub: string, root: string, send: (frame: unknown) => unknown): boolean {
@@ -54,13 +63,13 @@ export class PersonLockRetries {
     const attempts = (prev?.attempts ?? 0) + 1;
     if (attempts > PERSON_LOCK_RETRY_MAX_ATTEMPTS) {
       if (prev === undefined || prev.attempts <= PERSON_LOCK_RETRY_MAX_ATTEMPTS) {
-        this.#entries.set(root, { sub, attempts: PERSON_LOCK_RETRY_MAX_ATTEMPTS + 1, armed: false, cancel: null });
+        this.#entries.set(root, { sub, attempts: PERSON_LOCK_RETRY_MAX_ATTEMPTS + 1, armed: false, gen: this.#nextGen++, cancel: null });
         log.warn("lock", "personal lock retry limit reached; waiting for next wakeup or reconnect", { sub, root });
       }
       return false;
     }
     const delay = Math.min(PERSON_LOCK_RETRY_BASE_MS * (1 << (attempts - 1)), PERSON_LOCK_RETRY_MAX_MS);
-    const slot: RetrySlot = { sub, attempts, armed: true, cancel: null };
+    const slot: RetrySlot = { sub, attempts, armed: true, gen: this.#nextGen++, cancel: null };
     this.#entries.set(root, slot);
     // timer: failure retry backoff for transient Account DO person_lock.get errors
     slot.cancel = this.#after(delay, () => {
@@ -81,9 +90,10 @@ export class PersonLockRetries {
     return true;
   }
 
-  cancelRoot(root: string): void {
+  cancelRoot(sub: string, root: string, expectedGen?: number | null): void {
     const slot = this.#entries.get(root);
-    if (slot === undefined) return;
+    if (slot === undefined || slot.sub !== sub) return;
+    if (expectedGen !== undefined && slot.gen !== expectedGen) return;
     this.#entries.delete(root);
     slot.armed = false;
     slot.cancel?.();
@@ -195,7 +205,7 @@ export async function applyPersonLockFrame(
   const headGenesis = typeof body.head?.genesis === "string" && HEX64.test(body.head.genesis) ? (body.head.genesis as string) : null;
   if (raw.length === 0) {
     const replyRoot = headGenesis ?? (typeof body.root === "string" && HEX64.test(body.root) ? (body.root as string) : null);
-    if (replyRoot !== null) options?.retries?.cancelRoot(replyRoot);
+    if (replyRoot !== null) options?.retries?.cancelRoot(sub, replyRoot);
     return false;
   }
   if (raw.length > CHAIN_MOST) return false;
@@ -231,9 +241,10 @@ export async function applyPersonLockFrame(
     // Untrusted cloud presence only updates already-kept personal chains; never imports unseen geneses.
     return false;
   }
+  const retryToken = options?.retries?.tokenOf(sub, genesis) ?? null;
   try {
     const res = await chains.takeDurable(genesis, sub, valid, null, options?.write);
-    options?.retries?.cancelRoot(genesis);
+    if (res.took.on && retryToken !== null) options?.retries?.cancelRoot(sub, genesis, retryToken);
     return res.took.taken > 0;
   } catch (e) {
     if (e instanceof LockRefusal) {

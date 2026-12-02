@@ -646,6 +646,11 @@ test("real Cloud DOs: regaining shared workspace wakes open station socket for p
     assert.equal(persistReplies.some((f) => f.sub === carolTok.subject), true, "carol still answered under persistent bob outage");
     assert.equal(persistReplies.some((f) => f.sub === bobTok.subject), false, "persistently failing bob omitted after bounded retries");
     assert.deepEqual(retryHints, [{ type: "person_lock_retry", sub: bobTok.subject, root: bLock.gh }], "persistently failing bob emits person_lock_retry hint");
+
+    // 3c. A rootless legacy `person_lock.get` (neither `root` nor `genesis`) omits `person_lock_retry` instead of emitting a rootless hint.
+    socket.send(JSON.stringify({ type: "person_lock.get", sub: bobTok.subject }));
+    const rootlessFrames = await drain();
+    assert.deepEqual(rootlessFrames.filter((f) => f.type === "person_lock_retry"), [], "rootless ask emits no person_lock_retry frame");
     socket.close();
   } finally {
     await h.close();

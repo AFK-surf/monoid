@@ -578,7 +578,7 @@ pub struct ApplyFrameResult {
   pub moved_ws_changed : Array[String]
   pub person_persist_failed : Bool
   pub person_wakeup_sub : Option[String]
-  pub person_reply_root : Option[String]
+  pub person_reply_root : Option[(String, String)]
   pub person_retry : Option[(String, String)]
 }
 

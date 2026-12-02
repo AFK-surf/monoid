@@ -17,7 +17,7 @@ import { type Entry, bodyHash, entryHash, personFold, signedBytes, wsTag } from 
 import { enroll } from "../src/cli.ts";
 import { loadKey } from "../src/cloud/key.ts";
 import { makeControlPlane } from "../src/cloud/plane.ts";
-import { applyPersonLockFrame, personLockAsksAll } from "../src/cloud/person-sync.ts";
+import { PersonLockRetries, applyPersonLockFrame, applyPersonLockRetryFrame, personLockAsksAll } from "../src/cloud/person-sync.ts";
 import { applyState, presence } from "../src/cloud/presence.ts";
 import { Cloud, deviceKeysOf, personChainsOf, seenDevicesOf } from "../src/cloud/state.ts";
 import { personalVaultLock } from "../src/cloud/vault-lock.ts";
@@ -835,4 +835,80 @@ test("person_lock_retry: bounded exponential backoff (1s..60s, max 8), dedupe, f
   sc.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock_retry", sub: "alice", root: alice.genesis }));
   await sc.barrier(1);
   assert.equal(commaScheduled.length, 0, "Comma ignores person_lock_retry");
+});
+
+test("person_lock_retry race: delayed older takeDurable NEVER cancels a newer retry timer; mismatched sub & off-chain reply do not cancel", async (t) => {
+  type Scheduled = { ms: number; fn: () => void; cancelled: boolean };
+  const scheduled: Scheduled[] = [];
+  const retries = new PersonLockRetries((ms, fn) => {
+    const item: Scheduled = { ms, fn, cancelled: false };
+    scheduled.push(item);
+    return () => {
+      item.cancelled = true;
+    };
+  });
+  const liveTimers = () => scheduled.filter((x) => !x.cancelled);
+
+  const s = await makeStation(t, "stillfail");
+  const ws = s.state.home()!;
+  const chains = personChainsOf(s.state);
+  const alice = personal("alice", 1700000000);
+  const dev2 = { key: ed(), base: ed() };
+  chains.take(alice.genesis, "alice", alice.chain, ws);
+  await chains.written();
+  const e1 = alice.add("device", { key: dev2.key.id, id: dev2.base.hex, label: "second" }, alice.first.key, 1700000010);
+  const sent: any[] = [];
+  const send = (frame: unknown) => sent.push(frame);
+
+  // Hold the disk write for older delta e1 in flight while a newer wakeup + person_lock_retry arrives.
+  let releaseWrite!: () => void;
+  let writeStarted!: () => void;
+  const started = new Promise<void>((r) => { writeStarted = r; });
+  const gate = new Promise<void>((r) => { releaseWrite = r; });
+  const delayedWrite = async (path: string, data: string) => {
+    writeStarted();
+    await gate;
+    await writePrivateSoon(path, data);
+  };
+
+  const inFlight = applyPersonLockFrame(
+    s.state,
+    { type: "person_lock", sub: "alice", head: { seq: 1, hash: entryHash(e1), genesis: alice.genesis }, entries: [e1] },
+    send,
+    { retries, write: delayedWrite },
+  );
+  await started;
+
+  // Newer wakeup + Account DO outage schedules a new retry timer while e1's write is still pending.
+  await applyPersonLockFrame(s.state, { type: "person_lock", sub: "alice" }, send, { retries });
+  assert.equal(applyPersonLockRetryFrame(s.state, { type: "person_lock_retry", sub: "alice", root: alice.genesis }, send, retries), true);
+  assert.equal(liveTimers().length, 1, "newer retry timer armed");
+
+  // Older e1 write finishes -> MUST NOT cancel the newer retry timer!
+  releaseWrite();
+  assert.equal(await inFlight, true);
+  assert.equal(liveTimers().length, 1, "older delayed reply MUST NOT cancel newer retry timer");
+
+  // Mismatched sub on empty reply MUST NOT cancel alice's retry timer.
+  await applyPersonLockFrame(s.state, { type: "person_lock", sub: "mallory", head: null, root: alice.genesis, entries: [] }, send, { retries });
+  assert.equal(liveTimers().length, 1, "mismatched sub empty reply does not cancel alice retry");
+
+  // Off-chain / non-following reply (`on: false`) MUST NOT cancel alice's retry timer.
+  const dev3 = { key: ed(), base: ed() };
+  const forkEntry = signed({ v: 1, ws: "person:alice", seq: 1, prev: alice.genesis, at: 1700000015, kind: "device", body: { key: dev3.key.id, id: dev3.base.hex, label: "fork" } }, alice.first.key);
+  await applyPersonLockFrame(
+    s.state,
+    { type: "person_lock", sub: "alice", head: { seq: 1, hash: entryHash(forkEntry), genesis: alice.genesis }, entries: [forkEntry] },
+    send,
+    { retries },
+  );
+  assert.equal(liveTimers().length, 1, "unaccepted fork reply (on: false) does not cancel retry");
+
+  // Firing the preserved retry timer sends a fresh ask at after=1 (reflecting persisted e1).
+  const before = sent.length;
+  liveTimers()[0]!.fn();
+  assert.equal(sent.length, before + 1);
+  assert.equal(sent.at(-1)?.type, "person_lock.get");
+  assert.equal(sent.at(-1)?.after, 1, "preserved retry uses updated durable cursor");
+  retries.clear();
 });

@@ -214,34 +214,31 @@ export class Station extends DurableObject<Env> {
     if (isPersonLockGet) {
       const asks = await this.#directory().stationPersonLockAsks(station, message);
       if (asks.length === 0) return;
-      const results = await Promise.allSettled(
+      await Promise.allSettled(
         asks.map(async (q) => {
-          const state = await readPersonalLockWithRetry(this.env.ACCOUNTS, q);
-          if (ws.readyState !== WebSocket.OPEN || (ws.deserializeAttachment() as Attachment).dropped) return;
           try {
-            ws.send(personLockReplyFrame(q, state));
-          } catch {
-            // Closing already; station syncs on reconnect.
-          }
-        }),
-      );
-      for (let i = 0; i < results.length; i++) {
-        const r = results[i]!;
-        if (r.status === "rejected") {
-          const q = asks[i]!;
-          console.warn(`person_lock.get failed for ${q.sub}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`);
-          if (ws.readyState === WebSocket.OPEN && !(ws.deserializeAttachment() as Attachment).dropped) {
-            const retry = personLockRetryFrame(q);
-            if (retry !== null) {
-              try {
-                ws.send(retry);
-              } catch {
-                // Closing already; station syncs on reconnect.
+            const state = await readPersonalLockWithRetry(this.env.ACCOUNTS, q);
+            if (ws.readyState !== WebSocket.OPEN || (ws.deserializeAttachment() as Attachment).dropped) return;
+            try {
+              ws.send(personLockReplyFrame(q, state));
+            } catch {
+              // Closing already; station syncs on reconnect.
+            }
+          } catch (err) {
+            console.warn(`person_lock.get failed for ${q.sub}: ${err instanceof Error ? err.message : String(err)}`);
+            if (ws.readyState === WebSocket.OPEN && !(ws.deserializeAttachment() as Attachment).dropped) {
+              const retry = personLockRetryFrame(q);
+              if (retry !== null) {
+                try {
+                  ws.send(retry);
+                } catch {
+                  // Closing already; station syncs on reconnect.
+                }
               }
             }
           }
-        }
-      }
+        }),
+      );
       return;
     }
     for (const frame of await this.#directory().stationSaid(station, message)) ws.send(framed(frame, origin));
