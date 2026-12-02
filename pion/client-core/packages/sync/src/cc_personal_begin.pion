@@ -259,19 +259,16 @@ fn ClientCore::personal_sign_genesis_k(
         k(Err(signed_out_error(self.lang)))
         return
       }
-      if b.took == 0 {
-        match (b.full, b.refused) {
-          (Some(err), _) => {
-            k(Err(err))
-            return
-          }
-          (None, Some(err)) => {
+      // (`refusalOf`: a full one first, else a `409`; either is the begin's refusal)
+      match b.refusal() {
+        Some(err) => {
+          if err.code == "lock_refused" {
             st.handled.set(lock_entry_hash(e, c), true)
-            k(Err(err))
-            return
           }
-          _ => ()
+          k(Err(err))
+          return
         }
+        None => ()
       }
       st.cloud_seen = false
       landed()
@@ -373,6 +370,21 @@ fn ClientCore::personal_begin_here_k(
       k(r)
     }
     if st.beginning.is_some() || self.personal_root() != over {
+      done()
+      k(Err(self.personal_begun_err()))
+      return
+    }
+    // (right before it is signed: still outside the lock it goes in place of, nothing kept here holding it back; the
+    // same lock may have let this device in meanwhile, as the person was asked or the base key signed)
+    match self.personal_blocked_err() {
+      Some(e) => {
+        done()
+        k(Err(e))
+        return
+      }
+      None => ()
+    }
+    if self.personal_standing() != "outside" {
       done()
       k(Err(self.personal_begun_err()))
       return
@@ -927,6 +939,11 @@ fn ClientCore::call_personal_lock(self : ClientCore, id : Int64, name : String, 
         return
       }
       None => ()
+    }
+    // (what is kept beside the lock not read: nothing done by a lock not known, read again by the next act)
+    if !self.lock_writes.personal.loaded {
+      answer(Err(personal_err("personal_unknown", i18n::tr(self.lang, "core-misc.personal.unknown"))))
+      return
     }
     // (what is kept here this core does not take up, or a genesis kept that could not be read: nothing done that
     // begins the lock anew or lets go of it, the disk as it is)

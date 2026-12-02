@@ -372,7 +372,7 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
       rk(r)
     })
   }
-  // (each read but the genesis kept and what this core does not take up falls back to none, as `refresh` reads them)
+  // (what is aside and the roots left fall back to none as `refresh` reads them; the rest is checked as it comes)
   let soft = fn(r : Result[Option[base_codec::Json], String]) -> Option[base_codec::Json] {
     match r {
       Ok(v) => v
@@ -391,15 +391,31 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
             read(personal_prereg_key(sub), fn(prereg : Result[Option[base_codec::Json], String]) -> Unit {
               read(personal_tofu_wal_key(sub), fn(wal : Result[Option[base_codec::Json], String]) -> Unit {
                 read(personal_tofu_keep_key(sub), fn(keep : Result[Option[base_codec::Json], String]) -> Unit {
-                  let foreign = match (prereg, wal, keep) {
-                    (Ok(None), Ok(None), Ok(None)) => None
-                    _ => Some("kept by an app from before: a pre-registration or a vault set-up of this lock's")
+                  // (what holds an act back that could not be read, or is no JSON, is not taken as none: nothing is
+                  // taken of this read, the acts waiting are refused, and the next act reads it all again)
+                  let bad = fn(r : Result[Option[base_codec::Json], String]) -> Bool {
+                    match r {
+                      Err(_) => true
+                      Ok(_) => false
+                    }
                   }
-                  self.personal_take_kept(fence, soft(aside), soft(left), soft(pending), genesis)
-                  match foreign {
-                    Some(why) => st.blocked = Some(why)
-                    None => ()
+                  if bad(pending) || bad(genesis) || bad(prereg) || bad(wal) || bad(keep) {
+                    let_go()
+                    return
                   }
+                  let present = fn(r : Result[Option[base_codec::Json], String]) -> Bool {
+                    match r {
+                      Ok(Some(_)) => true
+                      _ => false
+                    }
+                  }
+                  // (decided before anything kept is let go of: while what an app from before keeps holds acts back, the
+                  // disk stays as it is)
+                  let foreign = present(prereg) || present(wal) || present(keep)
+                  if foreign {
+                    st.blocked = Some("kept by an app from before: a pre-registration or a vault set-up of this lock's")
+                  }
+                  self.personal_take_kept(fence, soft(aside), soft(left), soft(pending), genesis, !foreign)
                   self.personal_loaded_now(st)
                 })
               })
@@ -456,6 +472,7 @@ fn ClientCore::personal_take_kept(
   left : Option[base_codec::Json],
   pending : Option[base_codec::Json],
   genesis : Result[Option[base_codec::Json], String],
+  may_write : Bool,
 ) -> Unit {
   let sub = fence.sub
   let st = self.lock_writes.personal
@@ -548,7 +565,7 @@ fn ClientCore::personal_take_kept(
   let keep = pinned_root.length() == 0 || (match rep { Some(r) => r == pinned_root; None => false })
   if keep {
     st.cloud_genesis = Some((rep, form_to_codec(fe)))
-  } else {
+  } else if may_write {
     // (a genesis of this person's for a root no longer pinned: let go of, as `refresh` lets it go)
     self.personal_write(personal_genesis_key(sub), None, fn(_ : Result[Unit, String]) -> Unit { () })
   }
@@ -904,4 +921,22 @@ fn ClientCore::personal_bound_in(self : ClientCore, effective : Option[views::Ef
     Some(g) => g == root
     None => false
   }
+}
+
+/// What is kept beside the mounted account's own lock read once, as a page showing it is first made (a cold start's
+/// `lock` topic or `lock.state`): the `lock` topic told once it is read. Nothing for no account, or once read.
+fn ClientCore::personal_load_shown(self : ClientCore) -> Unit {
+  let st = self.lock_writes.personal
+  if st.loaded || st.loading || self.lock_writes.personal_host.is_none() {
+    return
+  }
+  let fence = self.personal_fence()
+  if self.personal_fence_broken(fence).is_some() {
+    return
+  }
+  self.personal_loaded_k(fence, fn() -> Unit {
+    if self.personal_fence_broken(fence).is_none() {
+      self.pair_told(false, true)
+    }
+  })
 }

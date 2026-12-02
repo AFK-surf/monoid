@@ -876,15 +876,15 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
     }
     k(PersonalBrought::{ took: took[0], full: full[0], refused: refused[0] })
   }
+  // (`answersOf` with `tookOrRefused`: one taking it ends the wait at once; one refusing it, the others OTHERS_MS more)
   let waiting_others = [false]
-  let heard = fn() -> Unit {
-    // (one took or refused it: the others OTHERS_MS more)
+  let refused_heard = fn() -> Unit {
     if waiting_others[0] || done[0] {
       return
     }
     waiting_others[0] = true
     others_timer[0] = Some(self.rt.fork_quiet_named("personal-bring-others", fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      // timer: a deadline on the other stations once one answered (`OTHERS_MS`)
+      // timer: a deadline on the other stations once one refused it (`OTHERS_MS`)
       effect::sleep_k(PERSONAL_OTHERS_MS, fn(ex : effect::Exit[Unit]) -> Unit {
         match ex {
           effect::Exit::Succeeded(_) => finish()
@@ -935,7 +935,7 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
               once(fn() -> Unit {
                 if reply.status >= 200 && reply.status < 300 {
                   took[0] += 1
-                  heard()
+                  finish()
                 } else {
                   let e = station_http_error(self.lang, reply.status, reply.body)
                   if e.code == "person_full" {
@@ -943,12 +943,12 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
                       // (its station named, `bringPerson`)
                       full[0] = Some(personal_err("person_full", i18n::tr_branded(self.lang, "core-misc.personal.full", self.cloud_origin, [("station", self.lock_station_name(ws, id)), ("account", fence.sub)])))
                     }
-                    heard()
+                    refused_heard()
                   } else if reply.status == 409 {
                     if refused[0].is_none() {
                       refused[0] = Some(personal_err("lock_refused", e.message))
                     }
-                    heard()
+                    refused_heard()
                   }
                 }
               })
@@ -961,9 +961,20 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
   }
 }
 
+/// What none of the stations taking it says (`refusalOf`): a full one first, else a `409` (`lock_refused`).
+fn PersonalBrought::refusal(self : PersonalBrought) -> Option[protocol::CoreError] {
+  if self.took > 0 {
+    return None
+  }
+  match self.full {
+    Some(e) => Some(e)
+    None => self.refused
+  }
+}
+
 /// `chain`, committed at the cloud and pinned, brought to the person's stations (`#fastPathStations`): those not
-/// answering are no failure; none taking it while one that heard it refused it (`409`) is the call's refusal, whatever
-/// another said of being full, as a station did not take what it was told.
+/// answering are no failure; none taking it, the refusal as `refusalOf` says it fails the call only where it is a
+/// `409` (`lock_refused`), a full station's being no refusal of what the cloud took and is pinned.
 fn ClientCore::personal_fast_path_k(self : ClientCore, fence : PersonalFence, chain : Array[form::Json], k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
   self.personal_bring_k(fence, chain, fn(b : PersonalBrought) -> Unit {
     match self.personal_fence_broken(fence) {
@@ -973,8 +984,8 @@ fn ClientCore::personal_fast_path_k(self : ClientCore, fence : PersonalFence, ch
       }
       None => ()
     }
-    match b.refused {
-      Some(e) => if b.took == 0 {
+    match b.refusal() {
+      Some(e) => if e.code == "lock_refused" {
         k(Err(e))
         return
       }

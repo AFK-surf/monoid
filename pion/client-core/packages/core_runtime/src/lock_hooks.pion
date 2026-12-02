@@ -58,7 +58,7 @@ fn keep_person_lock(sess : RuntimeSession, sub : String, entries : Array[base_co
 }
 
 /// One JSON record of the person's own lock kept in host storage (`personal-lock.ts` `#read`), in a task of its own:
-/// Ok(None) where none is kept or what is kept is not JSON (as the TypeScript core reads it: `parseJson` of it null).
+/// Ok(None) only where none is kept; what is kept and is no JSON (cut short, spoilt) is Err, never taken as none.
 fn storage_get_json_k(sh : shell::Shell, key : String, k : (Result[Option[base_codec::Json], String]) -> Unit) -> Unit {
   storage_get_k(sh, key, fn(r : Result[Option[Bytes], String]) -> Unit {
     match r {
@@ -67,7 +67,7 @@ fn storage_get_json_k(sh : shell::Shell, key : String, k : (Result[Option[base_c
       Ok(Some(b)) =>
       match base_codec::json_parse(bytes_to_str(b)) {
         base_codec::JsonParseResult::Ok(j) => k(Ok(Some(j)))
-        base_codec::JsonParseResult::Err(_) => k(Ok(None))
+        base_codec::JsonParseResult::Err(_) => k(Err(key + ": kept, and no JSON"))
       }
     }
   })

@@ -305,7 +305,7 @@ test "personal lock R2: a commit read back or held of a 409 whose pin the disk r
   lw_must(cloud2.asked.length() == 1, "nothing signed again")
 }
 
-test "personal lock R2: a station full of a genesis refuses the restart; a 409 beside a full station is the refusal" {
+test "personal lock R2: a station full of a genesis refuses the restart; a full station beside a 409 fails no append" {
   let rt = effect::Runtime::new()
   let h = PlHost::new(lw_seed(291))
   let kept : Array[(String, Int)] = []
@@ -340,10 +340,11 @@ test "personal lock R2: a station full of a genesis refuses the restart; a 409 b
   cloud2.reply(200, base_codec::json_obj([]))
   st1.reply_any(409, "{\"code\":\"person_full\",\"error\":\"full\"}")
   st2.reply_any(409, "{\"code\":\"lock_refused\",\"error\":\"another entry is there\"}")
-  lw_must(pr_err_of(core2, 45) == "lock_refused", "the refusal, never hidden by the full one")
+  // (`refusalOf` says the full one first; an append the cloud took and pinned fails only on a `409`)
+  lw_must(lw_ok(lw_frame(lw_frames(core2), 45)), "taken at the cloud and pinned: a full station is no refusal of it")
 }
 
-test "personal lock R2: the first station taking it answers; one that does not answer is not waited past OTHERS_MS" {
+test "personal lock R2: the first station taking it answers at once; one refusing first waits OTHERS_MS for another" {
   let rt = effect::Runtime::new()
   let pseed = lw_seed(294)
   let h = PlHost::new(pseed)
@@ -361,9 +362,28 @@ test "personal lock R2: the first station taking it answers; one that does not a
   let _ = lw_call(core, 46, "lock.confirmSigner", "{\"workspace\":\"" + LW_WS + "\"}")
   cloud.reply(200, base_codec::json_obj([]))
   st1.reply_any(200, "{}")
-  lw_must(lw_frame(lw_frames(core), 46).is_none(), "the other given OTHERS_MS")
-  rt.advance(PERSONAL_OTHERS_MS)
-  lw_must(lw_ok(lw_frame(lw_frames(core), 46)), "answered with one taking it, before the slow one's deadline")
+  lw_must(lw_ok(lw_frame(lw_frames(core), 46)), "answered as the first took it, at once")
+  // the slow one still brought it; its late answer answers nothing again
+  st2.reply_any(200, "{}")
+  rt.advance(LOCK_ASKED_MS)
+  lw_must(lw_frame(lw_frames(core), 46).is_none(), "answered once")
+
+  // one refusing first: the others OTHERS_MS more, one taking it 500 ms later ends it then
+  let st4 = LwStation::new(rt)
+  let core2 = pl_core(rt, "pr-refused-then-took", h, st4, kept)
+  let st3 = LwStation::new(rt)
+  let _ = core2.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1001L)])
+  core2.attach_station_transport(LW_WS + "/" + LW_ST2, st3.transport(), workspace=LW_WS)
+  let cloud2 = LwCloud::new(rt)
+  cloud2.wire(core2)
+  pl_pin(core2, [pl_genesis(pseed, None)])
+  let _ = lw_call(core2, 47, "lock.confirmSigner", "{\"workspace\":\"" + LW_WS + "\"}")
+  cloud2.reply(200, base_codec::json_obj([]))
+  st4.reply_any(409, "{\"code\":\"lock_refused\",\"error\":\"no\"}")
+  lw_must(lw_frame(lw_frames(core2), 47).is_none(), "the other given OTHERS_MS")
+  rt.advance(500)
+  st3.reply_any(200, "{}")
+  lw_must(lw_ok(lw_frame(lw_frames(core2), 47)), "taken by the other at 500 ms: done then")
 }
 
 test "personal lock R2: a workspace this device does not follow is not asked" {

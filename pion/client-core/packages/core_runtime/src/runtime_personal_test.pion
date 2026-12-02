@@ -218,3 +218,33 @@ test "runtime: a session stopped while the cloud is asked pins nothing, and its 
   runtime_integration_must(h.storage_set_text(sync::person_lock_storage_key("u-a")).is_none(), "nothing written")
   runtime_integration_must(sess.core.person_lock_root() == old_root || sess.core.person_lock_root() == "", "nothing pinned")
 }
+
+test "runtime: a genesis kept cut short is never read as none: restartOwn asks nobody, sends and writes nothing" {
+  let h = Harness::new()
+  let sess = rp_session(h, seed_of_hex(OTHER_SEED))
+  send(h, sess, "{\"id\":42,\"call\":\"lock.restartOwn\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  let hex = base_codec::hex_encode("u-a".to_bytes())
+  let keys = [
+    "personal-lock-aside-" + hex, "personal-lock-left-" + hex, "personal-lock-pending-" + hex, "personal-lock-genesis-" + hex,
+    "personal-prereg-meta-" + hex, "personal-tofu-wal-" + hex, "personal-tofu-rec-keep-" + hex,
+  ]
+  for i in 0..<keys.length() {
+    let _ = drain_and_emit(sess)
+    let _ = h.rt.run_ready()
+    if keys[i].starts_with("personal-lock-genesis-") {
+      reply_storage(h, keys[i], Some("{\"replace\":null,\"entry\":{\"v\":1,\"ws\":\"pers".to_bytes()))
+    } else {
+      reply_storage(h, keys[i], None)
+    }
+  }
+  for _i in 0..<4 {
+    let _ = drain_and_emit(sess)
+    let _ = h.rt.run_ready()
+  }
+  runtime_integration_must(emitted("\"id\":42,") == 1 && emitted("personal_unknown") >= 1, "refused, not known: " + emitted_text())
+  runtime_integration_must(h.storage_set_text(PERSONAL_KEY_ID).is_none(), "no key made")
+  runtime_integration_must(h.fetches_of(IT_ORIGIN + "/v1/me/personal-lock") == 0, "nothing sent")
+  for i in 0..<h.held.length() {
+    runtime_integration_must(h.held[i].op != "storage.set" && h.held[i].op != "storage.delete", "nothing written: " + h.held[i].op)
+  }
+}
