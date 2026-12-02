@@ -537,12 +537,17 @@ fn settings_children_of(
         ("sign-out", @sf.t("android-settings.me.signOutOnly"), Me, "登出 切换账号 logout sign out"),
         ("delete-account", @sf.t("android-settings.me.delete"), Me, "删除账号 销户 delete account"),
       ]
-    "workspace" =>
-      [
+    "workspace" => {
+      let a : Array[(String, String, @settings.Route, String)] = [
         ("name", @sf.t("android-settings.workspace.name"), Workspace, "工作区名称 重命名 图标 emoji rename icon"),
         ("members", @sf.t("android-settings.members.title"), Workspace, "成员 邀请 角色 添加成员 移除 member invite role owner admin"),
         ("relays", @sf.t("android-settings.ways.title"), Workspace, "中继 转发 网络 节点 relay iroh mesh"),
       ]
+      if text(@settings.workspace_view(core, here).value, "role") != "viewer" {
+        a.push(("git-identity", @sf.t("web-pages.workspace.gitIdentity"), Workspace, "git commit author user.name user.email 署名 提交 身份"))
+      }
+      a
+    }
     "security" => {
       let lock = (core.topic)("lock", { "workspace": Json::string(here.workspace) }).get().value
       if flag(lock, "locked") {

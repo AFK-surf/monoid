@@ -3925,6 +3925,7 @@ let zh : Map[String, String] = {
   "core-views.present.profile.disabledHere": "对此 workspace 停用",
   "web-pages.profiles.workspaces.allTitle": "Workspace",
   "web-pages.profiles.workspaces.allLead": "关闭后，对应 workspace 不会使用此账号，其他 workspace 不受影响。",
+  "web-pages.workspace.mySettings": "我的 workspace 设置",
   "web-pages.workspace.gitIdentity": "我的 Git 提交署名",
   "web-pages.workspace.gitIdentityEdit": "设置我的 Git 提交署名",
   "web-pages.workspace.gitIdentityUnset": "未设置 · 使用这个 workspace 各 station 的默认 git 配置",

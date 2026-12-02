@@ -1,12 +1,8 @@
-// Workspace Settings (`workspace_node`) → "我的 Git 提交署名" item (`workspace_git_identity_node`):
-// displays and manages the signed-in person's own Git commit `user.name` and `user.email`
-// scoped strictly to the current workspace (`gitIdentity.setMine`, `gitIdentity.clearMine`,
-// `gitIdentity.retry`), carried to that workspace's stations only.
+// Workspace Settings (`workspace_node`) → self member row ("你") → `ws_self_panel`:
+// displays and manages the signed-in person's own per-workspace settings, currently their Git
+// commit `user.name` and `user.email` (`gitIdentity.setMine`, `gitIdentity.clearMine`,
+// `gitIdentity.retry`), carried to this workspace's stations only.
 // Never shows or edits other members' identities.
-
-///|
-// kept across runs: a value (no field of it changes)
-let st_ws_git_block : @ui.Style = @ui.css("w=Full")
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -111,105 +107,112 @@ fn workspace_git_identity_summary(git_name : String, git_email : String, outdate
 }
 
 ///|
-/// Single "我的 Git 提交署名" item on the workspace's Settings page (`workspace_node`): shows the
-/// signed-in person's own `user.name` / `user.email` for this workspace, warns which older stations
-/// in this workspace need updating (404), and surfaces any sync/refresh error with a Retry button.
-fn workspace_git_identity_node(
-  b : @view.View,
+/// Personal workspace settings panel (`ws_self_panel`), opened from the signed-in person's own
+/// member row ("你") on the workspace page: shows their own `user.name` / `user.email` for this
+/// workspace, warns which older stations in this workspace need updating (404), surfaces any
+/// sync/refresh error with a Retry button, and offers direct edit and clear actions.
+fn ws_self_panel(
   core : Core,
-  ws : () -> String,
-  ways : () -> Json?,
-  editable? : () -> Bool = fn() { true },
+  here : Here,
+  name : String,
+  email : String,
+  from : @sf.Anchor,
 ) -> Unit {
-  let my_git = fn() -> Json? { field(ways(), "gitIdentity") }
-  let git_name = fn() { git_identity_trim(text(my_git(), "gitName")) }
-  let git_email = fn() { git_identity_trim(text(my_git(), "gitEmail")) }
-  let outdated = fn() -> Array[String] {
-    let out : Array[String] = []
-    for item in items(my_git(), "outdated") {
-      match item {
-        String(s) if s != "" => out.push(s)
-        _ => ()
+  let member_label = if email != "" && email != name { name + " · " + email } else { name }
+  @sf.panel_nodes(@sf.t("web-pages.workspace.mySettings"), from~, fn(v, close) {
+    @sf.dialog_facts_card_node(v, [(@sf.t("common.confirmFact.member"), member_label)])
+    let view = fn() { workspace_view(core, here).value }
+    let editable = fn() {
+      match view() {
+        Some(w) => text(Some(w), "role") != "viewer"
+        None => true
       }
     }
-    out
-  }
-  let sync_error = fn() { text(my_git(), "error") }
-  let open_edit = fn() {
-    guard @signals.untracked(editable) else { return }
-    let ws_id = @signals.untracked(ws)
-    guard ws_id != "" else { return }
-    let gn = @signals.untracked(git_name)
-    let ge = @signals.untracked(git_email)
-    open_workspace_git_identity_dialog(core, ws_id, gn, ge, gn != "" || ge != "")
-  }
-  let clear = fn() {
-    guard @signals.untracked(editable) else { return }
-    let ws_id = @signals.untracked(ws)
-    guard ws_id != "" else { return }
-    @sf.confirm(
-      @sf.t("web-pages.workspace.gitIdentityClearTitle"),
-      @sf.t("web-pages.workspace.gitIdentityClearBody"),
-      @sf.t("web-pages.workspace.gitIdentityClear"),
-      fn() {
-        @settings.act(
-          core,
-          @sf.t("web-pages.workspace.gitIdentityClear"),
-          "gitIdentity.clearMine",
-          obj([("workspace", str(ws_id))]),
-          done=@sf.t("web-pages.workspace.gitIdentityCleared"),
-        )
-      },
-      danger=true,
-    )
-  }
-  let retry = fn() {
-    let ws_id = @signals.untracked(ws)
-    guard ws_id != "" else { return }
-    @settings.act(
-      core,
-      @sf.t("web-pages.workspace.gitIdentityRetry"),
-      "gitIdentity.retry",
-      obj([("workspace", str(ws_id))]),
-    )
-  }
+    v.reacts(fn() { view() is Some(_) && !editable() }, fn(denied) { if denied { close() } })
+    let ws = fn() {
+      match text(view(), "id") {
+        "" => here.workspace
+        id => id
+      }
+    }
+    let ways = fn() { (core.topic)("workspaceWays", { "workspace": str(ws()) }).get().value }
+    let my_git = fn() -> Json? { field(ways(), "gitIdentity") }
+    let git_name = fn() { git_identity_trim(text(my_git(), "gitName")) }
+    let git_email = fn() { git_identity_trim(text(my_git(), "gitEmail")) }
+    let is_configured = fn() { git_name() != "" || git_email() != "" }
+    let outdated = fn() -> Array[String] {
+      let out : Array[String] = []
+      for item in items(my_git(), "outdated") {
+        match item {
+          String(s) if s != "" => out.push(s)
+          _ => ()
+        }
+      }
+      out
+    }
+    let sync_error = fn() { text(my_git(), "error") }
+    let retry = fn() {
+      let ws_id = @signals.untracked(ws)
+      guard ws_id != "" else { return }
+      @settings.act(
+        core,
+        @sf.t("web-pages.workspace.gitIdentityRetry"),
+        "gitIdentity.retry",
+        obj([("workspace", str(ws_id))]),
+      )
+    }
 
-  b.box(fn(col) {
-    @sf.style_node(col, fn() { st_ws_git_block })
-    @sf.group_node(col, fn(g) {
-      g.pick(editable, fn(p, can_edit) {
-        // (one set: 编辑 or 清除 from a menu beside the row, focus going there and back as a menu's does
-        // (link_row_opens_node); none yet: straight to the dialog)
-        @sf.link_row_opens_node(
-          p,
-          fn() { @sf.t("web-pages.workspace.gitIdentity") },
-          fn(at) {
-            if @signals.untracked(fn() { git_name() == "" && git_email() == "" }) {
-              open_edit()
-            } else {
-              @sf.menu(
-                [
-                  Some(@sf.menu_item_of(@sf.t("common.edit"), icon="edit", further=true, open_edit)),
-                  Some(@sf.menu_item_of(@sf.t("web-pages.workspace.gitIdentityClear"), icon="trash", danger=true, clear)),
-                ],
-                from=Node(at),
-                along=End,
-              )
-            }
-          },
-          note=fn() { workspace_git_identity_summary(git_name(), git_email(), outdated()) },
-          chevron=can_edit,
-          goes=can_edit,
-        )
-      })
-    })
-    col.show(fn() { sync_error() != "" }, fn(ep) {
-      @sf.style_node(ep, fn() { st_ws_git_err_col })
+    @sf.choice_row_node(
+      v,
+      fn() { @sf.t("web-pages.workspace.gitIdentity") },
+      fn() { false },
+      note=fn() { workspace_git_identity_summary(git_name(), git_email(), outdated()) },
+      trail=fn(e) { @sf.icon_node(e, "chevron-right", @sf.panel_end_icon, By(fn() { @sf.theme().p.subtle })) |> ignore },
+      press=fn() {
+        guard @signals.untracked(editable) else { return }
+        let ws_id = @signals.untracked(ws)
+        guard ws_id != "" else { return }
+        let gn = @signals.untracked(git_name)
+        let ge = @signals.untracked(git_email)
+        close()
+        open_workspace_git_identity_dialog(core, ws_id, gn, ge, gn != "" || ge != "")
+      },
+    )
+    v.show(fn() { sync_error() != "" }, fn(ep) {
+      @sf.style_node(ep, fn() { @sf.panel_words_in_node(ep).then(st_ws_git_err_col) })
       @sf.words_node(ep, sync_error, fn() { st_mcp_err }) |> ignore
       @sf.button_node(ep, fn() { @sf.t("web-pages.workspace.gitIdentityRetry") }, retry, tone=Ghost) |> ignore
     })
+    v.show(is_configured, fn(row) {
+      @sf.choice_row_node(
+        row,
+        fn() { @sf.t("web-pages.workspace.gitIdentityClearTitle") },
+        fn() { false },
+        ink=fn() { @sf.theme().p.red },
+        press=fn() {
+          guard @signals.untracked(editable) else { return }
+          let ws_id = @signals.untracked(ws)
+          guard ws_id != "" else { return }
+          close()
+          @sf.confirm(
+            @sf.t("web-pages.workspace.gitIdentityClearTitle"),
+            @sf.t("web-pages.workspace.gitIdentityClearBody"),
+            @sf.t("web-pages.workspace.gitIdentityClear"),
+            fn() {
+              @settings.act(
+                core,
+                @sf.t("web-pages.workspace.gitIdentityClear"),
+                "gitIdentity.clearMine",
+                obj([("workspace", str(ws_id))]),
+                done=@sf.t("web-pages.workspace.gitIdentityCleared"),
+              )
+            },
+            danger=true,
+          )
+        },
+      )
+    })
   })
-  |> ignore
 }
 
 ///|

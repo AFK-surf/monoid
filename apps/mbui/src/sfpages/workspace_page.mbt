@@ -36,8 +36,8 @@ pub fn workspace_node(
   let ways = fn() { (core.topic)("workspaceWays", { "workspace": str(text(view(), "id")) }).get().value }
   // (every shell already subscribes to the workspace's `lock`; only shows the switch card while a legacy still.fail origin is active)
   let lock = fn() { (core.topic)("lock", { "workspace": str(here().workspace) }).get().value }
-  // (its people each by who they are, and where each is among them: one computed for every row's block)
-  let people = ws_people_at(view, manager)
+  // (its people each by who they are, and where each is among them: one computed for every row's block, with the viewer pinned first)
+  let people = ws_people_at(view, manager, fn() { here().sub })
   @sf.page_node(
     v,
     fn() {
@@ -84,7 +84,6 @@ pub fn workspace_node(
             manager() || strings(w, "relays").length() > 0 || number(ways(), "off") > 0.0,
             auto_chats=items(w, "stations").length() > 0,
             switch_monoid=flag(l, "locked") && text(l, "legacyOrigin") != "",
-            git_identity=text(w, "role") != "viewer",
           )
         }
       }
@@ -96,7 +95,7 @@ pub fn workspace_node(
           b,
           fn(s) {
             let sample = Some(workspace_sample())
-            let sample_people = ws_people_at(fn() { sample }, fn() { false })
+            let sample_people = ws_people_at(fn() { sample }, fn() { false }, fn() { "" })
             for k in ws_block_keys(@signals.untracked(sample_people).0, false) {
               s.box(fn(k_b) { workspace_block_node(k_b, core.quiet(), here, fn() { sample }, fn() { None }, fn() { None }, sample_people, stint, tips, k) }) |> ignore
             }
@@ -197,8 +196,6 @@ fn workspace_block_node(
           }
         })
       })
-    // the signed-in person's own Git commit identity for this workspace only (hidden for read-only viewers)
-    "gitIdentity" => workspace_git_identity_node(b, core, ws, ways, editable=fn() { role() != "viewer" })
     // its people: its heading, then each of them a block, a piece of their list card each (a block is a row)
     "people" =>
       @sf.section_heading_node(b, fn() { @sf.t("android-settings.members.title") }, note=fn() {
@@ -226,7 +223,7 @@ fn workspace_block_node(
       // (as tall as its block, its piece of the card in it as tall: card_piece_node)
       b.grow(Is(1.0)) |> ignore
       @sf.card_piece_node(b, fn() { now().map(fn(n) { n.0 }).unwrap_or(@sf.CardPiece::CardWhole) }, wide_group=true, fn(card) {
-        ws_people_row_node(card, core, here, view, ws, who, fn() { now().map(fn(n) { n.1 }) }, stint, tips)
+        ws_people_row_node(card, core, here, view, ways, ws, who, fn() { now().map(fn(n) { n.1 }) }, stint, tips)
       })
     }
     // workspace-wide automatic assignment allowlist: one row; pressed, its stations in a panel (ws_auto_chats_panel),
@@ -338,14 +335,10 @@ fn ws_block_keys(
   ways : Bool,
   auto_chats? : Bool = false,
   switch_monoid? : Bool = false,
-  git_identity? : Bool = true,
 ) -> Array[String] {
   let out = ["name"]
   if switch_monoid {
     out.push("switch-monoid")
-  }
-  if git_identity {
-    out.push("gitIdentity")
   }
   out.push("people")
   for p in people {
@@ -425,11 +418,11 @@ pub fn switch_monoid_dialog(core : Core, ws : String, ws_name : String, from_ori
 }
 
 ///|
-/// The workspace's people as its view (`view`) says them now (ws_people's, `manager` read as it is now), each by who
-/// they are, and where each is among them: one computed for what each of their blocks reads.
-fn ws_people_at(view : () -> Json?, manager : () -> Bool) -> () -> (Array[(String, Json)], Map[String, Int]) {
+/// The workspace's people as its view (`view`) says them now (ws_people's, `manager` and `my_sub` read as they are
+/// now), each by who they are, and where each is among them: one computed for what each of their blocks reads.
+fn ws_people_at(view : () -> Json?, manager : () -> Bool, my_sub : () -> String) -> () -> (Array[(String, Json)], Map[String, Int]) {
   let c = @signals.computed(fn(_) {
-    let all = ws_people(view(), manager())
+    let all = ws_people(view(), manager(), my_sub())
     let at : Map[String, Int] = Map([])
     for i, p in all {
       at[p.0] = i
@@ -447,6 +440,7 @@ fn ws_people_row_node(
   core : Core,
   here : () -> Here,
   view : () -> Json?,
+  ways : () -> Json?,
   ws : () -> String,
   who : String,
   pv : () -> Json?,
@@ -454,7 +448,7 @@ fn ws_people_row_node(
   tips : @sf.TipLayer?,
 ) -> Unit {
   match who {
-    k if k.has_prefix("m/") => ws_member_row_node(row, core, here, view, pv, stint, tips)
+    k if k.has_prefix("m/") => ws_member_row_node(row, core, here, view, ways, pv, stint, tips)
     k if k.has_prefix("a/") => {
       let email = fn() { text(pv(), "email") }
       let on = fn() { [("workspace", ws()), ("email", email())] }
@@ -508,14 +502,23 @@ fn ws_people_row_node(
 }
 
 ///|
-/// The workspace's people as its view (`v`) says them, each by who it is: those in it ("m/"); its managers' (`manager`)
-/// also those added who have not signed in ("a/") and the invitations out ("i/").
-fn ws_people(v : Json?, manager : Bool) -> Array[(String, Json)] {
+/// The workspace's people as its view (`v`) says them, each by who it is: those in it ("m/", with the signed-in viewer
+/// pinned first so their own row is always reachable at the top); its managers' (`manager`) also those added who have
+/// not signed in ("a/") and the invitations out ("i/").
+fn ws_people(v : Json?, manager : Bool, my_sub : String) -> Array[(String, Json)] {
   let out : Array[(String, Json)] = []
+  let rest : Array[(String, Json)] = []
   for m in items(v, "members") {
     let mv = Some(m)
-    out.push(("m/" + (if text(mv, "sub") != "" { text(mv, "sub") } else { text(mv, "email") }), m))
+    let sub = text(mv, "sub")
+    let entry = ("m/" + (if sub != "" { sub } else { text(mv, "email") }), m)
+    if my_sub != "" && sub == my_sub {
+      out.push(entry)
+    } else {
+      rest.push(entry)
+    }
   }
+  out.append(rest)
   if manager {
     for a in items(v, "added") {
       out.push(("a/" + text(Some(a), "email"), a))
@@ -531,7 +534,7 @@ fn ws_people(v : Json?, manager : Bool) -> Array[(String, Json)] {
 /// A person among the workspace's people, a row of its list card on either width (MemberRow) in `parent`: their
 /// picture (`picture` makes it), their name (`badge` after it while it says one: 你), what is said under them, and at
 /// its end on its first line `value` (their role) or `control` (移除, 撤回); pressed where it `goes` (what can be done
-/// about them, no chevron: it opens beside it), `press` done then. Each as it is said now.
+/// about them), `press` done then. Each as it is said now.
 fn ws_person_node(
   parent : @view.View,
   picture : (@view.View) -> Unit,
@@ -543,6 +546,7 @@ fn ws_person_node(
   control? : (@view.View) -> Unit,
   badge? : () -> String = fn() { "" },
   goes? : Bool = false,
+  chevron? : Bool = false,
   press? : () -> Unit = fn() {  },
 ) -> Unit {
   @sf.link_row_node(
@@ -559,19 +563,21 @@ fn ws_person_node(
     title_after=fn(a) { ws_you_node(a, badge) },
     title_after_shown=fn() { badge() != "" },
     goes~,
-    chevron=false,
+    chevron~,
   )
 }
 
 ///|
 /// A person in the workspace (MemberRow), `m` as it is now: their picture, name (你 for the viewer) and email, their
-/// role at its end; pressed (where the viewer may), what can be done about them: their role (by the owner), moving them
-/// out, asked first (ws_member_panel: a sheet with a finger, a popover with a mouse, beside the row).
+/// role at its end; pressed (where the viewer may), opens their own workspace settings panel (`ws_self_panel`, for
+/// non-viewers) or what a manager can do about another member (`ws_member_panel`: a sheet with a finger, a popover
+/// with a mouse, beside the row).
 fn ws_member_row_node(
   row : @view.View,
   core : Core,
   here : () -> Here,
   view : () -> Json?,
+  ways : () -> Json?,
   m : () -> Json?,
   stint : () -> Int,
   tips : @sf.TipLayer?,
@@ -584,16 +590,37 @@ fn ws_member_row_node(
       x => x
     }
   }
-  let can = fn() {
+  let is_self = fn() { sub() != "" && sub() == here().sub }
+  let can_self = fn() { is_self() && text(view(), "role") != "viewer" }
+  let can_other = fn() {
     let role = text(view(), "role")
     let manager = role == "owner" || role == "admin"
-    sub() != here().sub && manager && (text(m(), "role") != "owner" || role == "owner")
+    !is_self() && manager && (text(m(), "role") != "owner" || role == "owner")
   }
-  let on = fn() { [("workspace", text(view(), "id")), ("member", sub())] }
+  let can = fn() { can_self() || can_other() }
+  let ws_id = fn() { text(view(), "id") }
+  let on = fn() { [("workspace", ws_id()), ("member", sub())] }
   let calls = ["workspace.setRole", "workspace.removeMember"]
-  let busy = fn() { is_doing(core, calls, on()) }
-  let failed = fn() { failed_of(core, calls, on()) }
-  row.pick(can, fn(r, can) {
+  let self_calls = ["gitIdentity.setMine", "gitIdentity.clearMine", "gitIdentity.retry"]
+  let busy = fn() {
+    if is_self() {
+      is_doing(core, self_calls, [("workspace", ws_id())])
+    } else {
+      is_doing(core, calls, on())
+    }
+  }
+  let failed = fn() -> String? {
+    if is_self() {
+      match text(field(ways(), "gitIdentity"), "error") {
+        "" => failed_of(core, self_calls, [("workspace", ws_id())])
+        err => Some(err)
+      }
+    } else {
+      failed_of(core, calls, on())
+    }
+  }
+  row.pick(fn() { (can(), can_self()) }, fn(r, state) {
+    let (goes, show_chevron) = state
     ws_person_node(
       r,
       fn(l) { ws_avatar_node(l, core, email, name, fn() { text(m(), "picture") }, stint) },
@@ -602,12 +629,17 @@ fn ws_member_row_node(
       value=fn() { role_label(text(m(), "role")) },
       tail=fn(e) { doing_mark_node(e, busy, failed, tips?, size=ws_doing_mark) },
       tail_shown=fn() { busy() || failed() is Some(_) },
-      badge=fn() { if sub() == here().sub { @sf.t("android-settings.members.you") } else { "" } },
-      goes=can,
+      badge=fn() { if is_self() { @sf.t("android-settings.members.you") } else { "" } },
+      goes~,
+      chevron=show_chevron,
       press=fn() {
         let (x, y, w, h) = r.placed_window_now()
-        let mv = @signals.untracked(m)
-        ws_member_panel(core, @signals.untracked(here), mv.unwrap_or(Json::null()), @signals.untracked(name), At(x, y, w, h))
+        if @signals.untracked(is_self) {
+          ws_self_panel(core, @signals.untracked(here), @signals.untracked(name), @signals.untracked(email), At(x, y, w, h))
+        } else {
+          let mv = @signals.untracked(m)
+          ws_member_panel(core, @signals.untracked(here), mv.unwrap_or(Json::null()), @signals.untracked(name), At(x, y, w, h))
+        }
       },
     )
   })

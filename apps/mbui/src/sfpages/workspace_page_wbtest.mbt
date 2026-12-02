@@ -546,7 +546,7 @@ test "workspace auto-assign allowlist panel: managers toggle online stations, of
 }
 
 ///|
-test "workspace page shows per-workspace Git commit identity: edit, validation, clear, outdated warning, and retry" {
+test "workspace page pins the signed-in member first and keeps Git commit identity inside their member panel" {
   let ways_with_git = fn(v : Json?, git : Json) -> Json? {
     match v {
       Some(Object(m)) => {
@@ -556,6 +556,14 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
       }
       _ => v
     }
+  }
+  // Even when the server lists other members first, the viewer's own row ("你") is pinned first.
+  let members_me_last = fn(v : Json?) -> Json? {
+    ws_with(v, "members", fn(all) {
+      let others = all.filter(fn(m) { text(Some(m), "sub") != "u1" })
+      let me = all.filter(fn(m) { text(Some(m), "sub") == "u1" })
+      others..append(me)
+    })
   }
   for case in page_cases {
     let (w, platform) = case
@@ -569,12 +577,27 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
       "seq": 1,
     }
     let t = setting_tester(Workspace, w, platform~, h=2400.0, over=fn(s) {
-      ws_changing(s, calls, ways=fn(v) { ways_with_git(v, git_json) })
+      ws_changing(s, calls, workspace=members_me_last, ways=fn(v) { ways_with_git(v, git_json) })
     })
+    // No top-level Git commit identity card on the workspace page itself.
+    assert_true(t.find("我的 Git 提交署名") is None, msg="\{at}: \{t.drawn_text()}")
+    let (_, ly) = t.find("lin@example.com").unwrap()
+    let (_, ay) = t.find("ana@example.com").unwrap()
+    assert_true(ly < ay, msg="\{at}: viewer row (\{ly}) should be pinned above other members (\{ay})")
+    assert_eq(t.first_line_faults(), [], msg=at)
+    assert_eq(t.audit(), [], msg=at)
+
+    // Tapping the viewer's own member row opens the personal workspace settings panel with Git commit identity,
+    // outdated warning, sync error + Retry, and an explicit Clear action.
+    t.tap_text("lin@example.com")
+    t.run_for(@ui.move_most_ms)
+    assert_true(@sf.presenting(), msg=at)
+    assert_true(t.find("我的 workspace 设置") is Some(_), msg="\{at}: \{t.drawn_text()}")
     assert_true(t.find("我的 Git 提交署名") is Some(_), msg="\{at}: \{t.drawn_text()}")
     assert_true(t.find("lin@spark.example.com") is Some(_), msg="\{at}: \{t.drawn_text()}")
     assert_true(t.find("Maple") is Some(_), msg="\{at}: \{t.drawn_text()}")
     assert_true(t.find("重试") is Some(_), msg="\{at}: \{t.drawn_text()}")
+    assert_true(t.find("清除 Git 提交署名") is Some(_), msg="\{at}: \{t.drawn_text()}")
     assert_eq(t.first_line_faults(), [], msg=at)
     assert_eq(t.audit(), [], msg=at)
 
@@ -585,13 +608,9 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
     assert_eq(calls[0].0, "gitIdentity.retry", msg=at)
     assert_eq(text(Some(calls[0].1), "workspace"), "ws1", msg=at)
 
-    // A set identity's row opens a menu of 编辑 and 清除; 编辑 opens the dialog with own name/email fields (no
-    // other-member selector), only 取消 and 保存 at its foot, and submits gitIdentity.setMine with workspace: "ws1".
+    // Tapping 我的 Git 提交署名 inside the panel opens the edit dialog directly (no nested menu),
+    // with only 取消 and 保存 at its foot, and submits gitIdentity.setMine with workspace: "ws1".
     t.tap_text("我的 Git 提交署名")
-    t.run_for(@ui.move_most_ms)
-    assert_true(t.find("编辑") is Some(_), msg=at)
-    assert_true(t.find("清除") is Some(_), msg=at)
-    t.tap_text("编辑")
     t.run_for(@ui.move_most_ms)
     assert_true(@sf.presenting(), msg=at)
     assert_true(t.find("设置我的 Git 提交署名") is Some(_), msg=at)
@@ -607,15 +626,14 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
     assert_eq(text(Some(calls[1].1), "gitEmail"), "lin@spark.example.com", msg=at)
     @sf.presenters_reset()
 
-    // 清除 from the menu asks first, then clears (gitIdentity.clearMine for "ws1").
+    // 清除 Git 提交署名 from the self panel asks first, then clears (gitIdentity.clearMine for "ws1").
     let clear_calls : Array[(String, Json)] = []
     let tc = setting_tester(Workspace, w, platform~, h=2400.0, over=fn(s) {
       ws_changing(s, clear_calls, ways=fn(v) { ways_with_git(v, git_json) })
     })
-    assert_true(tc.find("我的 Git 提交署名") is Some(_), msg=at)
-    tc.tap_text("我的 Git 提交署名")
+    tc.tap_text("lin@example.com")
     tc.run_for(@ui.move_most_ms)
-    tc.tap_text("清除")
+    tc.tap_text("清除 Git 提交署名")
     tc.run_for(@ui.move_most_ms)
     assert_true(tc.find("清除 Git 提交署名") is Some(_), msg=at)
     assert_eq(clear_calls.length(), 0, msg=at)
@@ -632,10 +650,9 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
     let te = setting_tester(Workspace, w, platform~, h=2400.0, over=fn(s) {
       ws_changing(s, empty_calls, ways=fn(v) { ways_with_git(v, git_json) })
     })
-    assert_true(te.find("我的 Git 提交署名") is Some(_), msg=at)
-    te.tap_text("我的 Git 提交署名")
+    te.tap_text("lin@example.com")
     te.run_for(@ui.move_most_ms)
-    te.tap_text("编辑")
+    te.tap_text("我的 Git 提交署名")
     te.run_for(@ui.move_most_ms)
     // (pressed at its end, so each backspace takes a letter before the caret)
     let at_end = fn(label : String) {
@@ -655,13 +672,16 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
     assert_eq(empty_calls.map(fn(c) { c.0 }), ["gitIdentity.clearMine"], msg=at)
     @sf.presenters_reset()
 
-    // Unset workspace: typing an invalid email shows actionable hint and blocks save.
+    // Unset workspace: clear row is hidden; typing an invalid email shows actionable hint and blocks save.
     let unset_calls : Array[(String, Json)] = []
     let unset_git : Json = { "gitName": "", "gitEmail": "", "outdated": [], "error": "", "seq": 1 }
     let tu = setting_tester(Workspace, w, platform~, h=2400.0, over=fn(s) {
       ws_changing(s, unset_calls, ways=fn(v) { ways_with_git(v, unset_git) })
     })
+    tu.tap_text("lin@example.com")
+    tu.run_for(@ui.move_most_ms)
     assert_true(tu.find("未设置 · 使用这个 workspace 各 station 的默认 git 配置") is Some(_), msg=at)
+    assert_true(tu.find("清除 Git 提交署名") is None, msg=at)
     tu.tap_text("我的 Git 提交署名")
     tu.run_for(@ui.move_most_ms)
     ws_press(tu, TextField, "Git 邮箱 (user.email)")
@@ -672,7 +692,7 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
     assert_eq(unset_calls.length(), 0, msg=at)
     @sf.presenters_reset()
 
-    // Read-only viewer: Git commit identity editor row is hidden so viewers never see an editor that would 403.
+    // Read-only viewer: own member row does not open the personal settings panel so viewers never see an editor that would 403.
     let viewer_calls : Array[(String, Json)] = []
     let tv = setting_tester(Workspace, w, platform~, h=2400.0, over=fn(s) {
       ws_changing(
@@ -683,7 +703,38 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
       )
     })
     assert_true(tv.find("我的 Git 提交署名") is None, msg=at)
+    tv.tap_text("lin@example.com")
+    tv.run_for(@ui.move_most_ms)
+    assert_false(@sf.presenting(), msg=at)
     assert_eq(tv.audit(), [], msg=at)
     @sf.presenters_reset()
   }
+}
+
+///|
+test "settings search includes Git commit identity under workspace for non-viewers and hides it for viewers" {
+  @sfbase.reset()
+  @settings.reset()
+  @sffixture.fixture_reset()
+  let base = @sffixture.fixture("settings")
+  let core = @sfbase.settings_core(base, rig_workspace)
+  let here : @settings.Here = { sub: "u1", email: "lin@example.com", person: "Lin", picture: "", workspace: "ws1", name: "星火工作室" }
+  let ws_row : SettingsRow = {
+    route: Workspace,
+    key: "workspace",
+    lead: Space("", ""),
+    title: "星火工作室",
+    line: "",
+    value: "",
+    bad: false,
+    dot: false,
+    words: "",
+  }
+  let owner_children = settings_children_of(ws_row, core, here, true)
+  assert_true(owner_children.iter().any(fn(c) { c.0 == "git-identity" && c.3.contains("git") && c.3.contains("署名") }))
+
+  let viewer_src = ws_changing(base, [], workspace=fn(v) { ws_said(v, "role", Json::string("viewer")) })
+  let viewer_core = @sfbase.settings_core(viewer_src, rig_workspace)
+  let viewer_children = settings_children_of(ws_row, viewer_core, here, true)
+  assert_false(viewer_children.iter().any(fn(c) { c.0 == "git-identity" }))
 }

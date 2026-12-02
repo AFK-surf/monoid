@@ -3957,6 +3957,7 @@ let en : Map[String, String] = {
   "core-views.present.profile.disabledHere": "Disabled in this workspace",
   "web-pages.profiles.workspaces.allTitle": "Workspaces",
   "web-pages.profiles.workspaces.allLead": "Turning one off disables this account in that workspace without affecting others.",
+  "web-pages.workspace.mySettings": "My workspace settings",
   "web-pages.workspace.gitIdentity": "My Git commit identity",
   "web-pages.workspace.gitIdentityEdit": "Set my Git commit identity",
   "web-pages.workspace.gitIdentityUnset": "Not set · uses each station's default git config",
