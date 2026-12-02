@@ -150,6 +150,12 @@ fn fill_station_of(id : String) -> String {
   }
 }
 
+/// Whether all of a chat's file is kept as it went up from this device (`sentKeptId`): what reads it answers from that
+/// (`chat_part_k`), so nothing of it is brought and none of it is kept under its own name.
+fn fill_sent_whole(kept : DriveKept, p : FillPart, size : Int64) -> Bool {
+  p.chat && kept.whole(sent_kept_id(p.station, p.name), size)
+}
+
 /// How sure a file is to be brought (`bounds`): on (`prefs.fillOff` not so) and up to how big (`prefs.fillMax`: 0 none).
 fn ClientCore::fill_bounds(self : ClientCore) -> (Bool, Int64) {
   let prefs = match store::get_device_prefs(self.db) {
@@ -277,6 +283,17 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
   for i in 0..<files.length() {
     let u = files[i]
     let may = u.wanted || (on && from.get(u.id).is_some() && u.size <= most)
+    // (a chat's file that went up from here is read as it went, never brought: one asked to load is here already)
+    let sent = match fill_part_of(u) {
+      Some(p) => fill_sent_whole(self.drive_kept, p, u.size)
+      None => false
+    }
+    if sent {
+      if u.wanted {
+        self.drive_kept.loaded(u.id)
+      }
+      continue
+    }
     if may && f.failed.get(u.id).is_none() && f.stopping.get(u.id).is_none() && !self.downloads_has(u.id) && fill_part_of(u).is_some() {
       list.push(u)
     }
@@ -494,12 +511,17 @@ fn ClientCore::fill_part(self : ClientCore, g : Int, u : Unfinished, p : FillPar
   let held = FileHeld::new()
   let over : Array[Bool] = [false]
   // `Ok(Some(total))`: read through, the station saying the file is `total` long; `Ok(None)`: stopped or given way
+  // (what tells it a request waited on began: let go as it ends whichever way)
+  let begun : Array[Int] = []
   let finish = fn(r : Result[Option[Int64], FileFail]) -> Unit {
     if over[0] {
       return
     }
     over[0] = true
     held.stop()
+    for i in 0..<begun.length() {
+      self.status.waited.off_begun(begun[i])
+    }
     if f.gen != g {
       return
     }
@@ -516,7 +538,7 @@ fn ClientCore::fill_part(self : ClientCore, g : Int, u : Unfinished, p : FillPar
       finish(Ok(None))
       return
     }
-    self.status.waited.on_begun(fn() -> Unit { finish(Ok(None)) })
+    begun.push(self.status.waited.on_begun(fn() -> Unit { finish(Ok(None)) }))
   }
   let heard = fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
     if over[0] {
@@ -525,7 +547,8 @@ fn ClientCore::fill_part(self : ClientCore, g : Int, u : Unfinished, p : FillPar
     match r {
       Ok((head, bytes)) => {
         let n = bytes.length().to_int64()
-        if f.gen == g {
+        // (told only while what it was asked under stands, as what it came to is taken)
+        if self.fill_stands(g, epoch, authgen, st) {
           self.fill_came(id, n)
           self.fill_moved(id, u.have + n, u.size)
         }
@@ -578,7 +601,7 @@ fn ClientCore::fill_ended(
       if u.wanted {
         self.drive_kept.loaded(id)
       }
-    } else if u.wanted && self.drive_kept.whole(id, u.size) {
+    } else if u.wanted && (self.drive_kept.whole(id, u.size) || fill_sent_whole(self.drive_kept, p, u.size)) {
       self.drive_kept.loaded(id)
     }
     Err(e) => {
@@ -609,8 +632,8 @@ pub fn ClientCore::fill_want(self : ClientCore, st : String, key : String, name 
     Some(j) => self.drive_kept.note_from(id, j)
     None => ()
   }
-  // all of it here already: nothing to bring
-  if self.drive_kept.whole(id, size) {
+  // all of it here already (kept as read, or as it went up from here): nothing to bring
+  if self.drive_kept.whole(id, size) || self.drive_kept.whole(sent_kept_id(st, name), size) {
     return
   }
   self.drive_kept.want(id, "chat", size)

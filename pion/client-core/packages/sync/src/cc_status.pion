@@ -26,14 +26,15 @@ pub struct Waited {
   mut n : Int
   /// When the last ended (none yet: long ago).
   mut ended_at : Int64
-  /// Told once, as the next one begins (`begun`).
-  begun : Array[() -> Unit]
+  /// Told once, as the next one begins (`begun`), each by its token (`on_begun`, `off_begun`).
+  begun : Array[(Int, () -> Unit)]
+  mut begun_next : Int
   /// Told once, as none is under way any more (`#ended`).
   ended : Array[() -> Unit]
 }
 
 fn Waited::new() -> Waited {
-  Waited::{ n: 0, ended_at: STATUS_LONG_AGO, begun: [], ended: [] }
+  Waited::{ n: 0, ended_at: STATUS_LONG_AGO, begun: [], begun_next: 0, ended: [] }
 }
 
 /// How many are under way.
@@ -52,9 +53,13 @@ fn take_all(fs : Array[() -> Unit]) -> Array[() -> Unit] {
 
 fn Waited::begin(self : Waited) -> Unit {
   self.n += 1
-  let told = take_all(self.begun)
+  let told : Array[(Int, () -> Unit)] = []
+  for i in 0..<self.begun.length() {
+    told.push(self.begun[i])
+  }
+  self.begun.clear()
   for i in 0..<told.length() {
-    (told[i])()
+    (told[i].1)()
   }
 }
 
@@ -73,8 +78,25 @@ fn Waited::end(self : Waited, now : Int64) -> Unit {
 }
 
 /// `f` once the next one begins (`begun`).
-pub fn Waited::on_begun(self : Waited, f : () -> Unit) -> Unit {
-  self.begun.push(f)
+/// `f` once the next one begins (`begun`); its token lets it go unheard (`off_begun`).
+pub fn Waited::on_begun(self : Waited, f : () -> Unit) -> Int {
+  self.begun_next += 1
+  self.begun.push((self.begun_next, f))
+  self.begun_next
+}
+
+/// What `on_begun` gave `token` no longer told (what waited for it ended another way).
+pub fn Waited::off_begun(self : Waited, token : Int) -> Unit {
+  let keep : Array[(Int, () -> Unit)] = []
+  for i in 0..<self.begun.length() {
+    if self.begun[i].0 != token {
+      keep.push(self.begun[i])
+    }
+  }
+  self.begun.clear()
+  for i in 0..<keep.length() {
+    self.begun.push(keep[i])
+  }
 }
 
 /// `f` once none is under way and none has been for `ms` (`idle`): looked at again as the last ends and as `ms` after
@@ -366,8 +388,11 @@ fn ClientCore::status_reset(self : ClientCore) -> Unit {
   s.received.clear()
   let had = s.waited.n > 0
   s.waited.n = 0
+  // (what waited on the account's waits waited with the account: let go, never told)
+  s.waited.begun.clear()
+  s.waited.ended.clear()
   if had {
-    s.waited.end(self.rt.now())
+    s.waited.ended_at = self.rt.now()
   }
   self.status_waits.clear()
 }

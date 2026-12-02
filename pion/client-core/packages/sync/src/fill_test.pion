@@ -412,3 +412,96 @@ test "status: a station read waited on a while is said, by its station's name, a
   core.clear_account_scoped_runtime_state()
   fl_must(core.waited().count() == 0 && core.status_waits.length() == 0, "let go with the account")
 }
+
+/// A chat's file kept whole as it went up from this device (`sentKeptId`).
+fn fl_plant_sent(kept : KeptSim, name : String, size : Int64) -> Unit {
+  let id = sent_kept_id(DL_ST, name)
+  kept.kept.set(id, [base_codec::json_str("sent"), base_codec::json_int(0), base_codec::json_int64(size), base_codec::json_str("video/mp4"), base_codec::json_int(0)])
+  kept.parts.push(KeptPartRow::{ id: id, at: 0L, length: size, key: "sent-" + name })
+  kept.storage.set("sent-" + name, dl_bytes(0L, size))
+}
+
+test "fill R2: a file that went up from here is here already: asked to load, or written down so before, nothing is asked and nothing spins" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, st, kept)
+  fl_plant_sent(kept, "a.mov", 50L)
+  core.downloads_resume()
+  let _ = rt.run_ready()
+  let id = chat_kept_id(DL_ST, "k2", "a.mov")
+  let asked = dl_call(core, 1, "fill.want", "{\"station\":\"" + DL_ST + "\",\"key\":\"k2\",\"name\":\"a.mov\",\"size\":50}")
+  let _ = rt.run_ready()
+  fl_must(asked.contains("\"ok\":{}") && kept.wanted.get(id).is_none() && st.seen.length() == 0, "here already: nothing written down or asked")
+  // one written down before (a core from before, its copy gone up since): no longer asked to load, never brought
+  kept.wanted.set(id, ("chat", 50L))
+  kept.wanted_order.push(id)
+  let reads = kept.sets
+  core.fill_poke()
+  let _ = rt.run_ready()
+  rt.advance(20000)
+  let _ = rt.run_ready()
+  fl_must(kept.wanted.get(id).is_none() && st.seen.length() == 0 && kept.sets == reads, "let go, nothing asked or kept: " + st.seen.join(" | "))
+  fl_must(dl_list(core, 90).contains("\"keeping\":[]"), "none listed")
+  fl_must(core.fill.going.is_none(), "nothing coming")
+}
+
+test "fill R2: what waits for a request to begin is let go as each part ends, and with the account" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, st, kept)
+  let a = fl_plant(kept, "k1", "v.mp4", 100L, 10L, 0L)
+  let b = fl_plant(kept, "k1", "w.mp4", 100L, 10L, 0L)
+  core.downloads_resume()
+  let _ = rt.run_ready()
+  fl_must(st.seen.length() == 1 && core.status.waited.begun.length() == 1, "one part out, one waiting for a request to begin")
+  st.part(100L, None, dl_bytes(10L, 90L))
+  let _ = rt.run_ready()
+  fl_must(st.seen.length() == 2 && core.status.waited.begun.length() == 1, "the next part's alone: " + core.status.waited.begun.length().to_string())
+  st.part(100L, None, dl_bytes(10L, 90L))
+  let _ = rt.run_ready()
+  fl_must(kept.kept_bytes(a) == 100L && kept.kept_bytes(b) == 100L && core.status.waited.begun.length() == 0, "none left after both: " + core.status.waited.begun.length().to_string())
+  // a request out and something waiting on it: let go with the account
+  let c = fl_plant(kept, "k1", "x.mp4", 100L, 10L, 0L)
+  let _ = c
+  core.fill_poke()
+  let _ = rt.run_ready()
+  fl_must(core.status.waited.begun.length() == 1, "a part out again")
+  let _ = fl_foreground(core, 5, "z.txt")
+  let _ = rt.run_ready()
+  let _ = core.status.waited.on_begun(fn() -> Unit { () })
+  core.clear_account_scoped_runtime_state()
+  fl_must(core.status.waited.begun.length() == 0 && core.status.waited.ended.length() == 0 && core.waited().count() == 0, "let go with the account")
+}
+
+test "fill R2: a part whose answer lands after its workspace's permissions moved tells nothing of how it came" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, st, kept)
+  let id = fl_plant(kept, "k1", "v.mp4", 100L, 10L, 0L)
+  let _ = core.handle_wire("{\"id\":90,\"subscribe\":{\"topic\":\"downloads\"},\"keyed\":true}")
+  core.downloads_resume()
+  let _ = rt.run_ready()
+  fl_must(st.seen.length() == 1, "part out")
+  // its answer taken, kept through the host's storage, held; meanwhile the permissions are confirmed again
+  kept.hold_sets = true
+  st.part(100L, None, dl_bytes(10L, 90L))
+  let _ = rt.run_ready()
+  fl_must(kept.held_sets.length() == 1, "kept through the host, held")
+  let gen = core.auth.workspace_auth_gen(OPS_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen, 2L)
+  let _ = core.drain_pending_wire_events()
+  kept.hold_sets = false
+  kept.release_sets()
+  let _ = rt.run_ready()
+  let told = core.drain_pending_wire_events()
+  for i in 0..<told.length() {
+    fl_must(!told[i].0.contains("100%"), "nothing told of how it came: " + told[i].0)
+  }
+  fl_must(core.fill.flows.get(id).is_none(), "how fast it came not counted")
+  rt.advance(20000)
+  let _ = rt.run_ready()
+  fl_must(st.seen.length() == 1, "nothing more asked while pending")
+}

@@ -41,6 +41,9 @@ struct KeptSim {
   /// Host storage reads held until the test lets them go (`release_gets`).
   mut hold_gets : Bool
   held_gets : Array[() -> Unit]
+  /// Host storage writes held until the test lets them go (`release_sets`).
+  mut hold_sets : Bool
+  held_sets : Array[() -> Unit]
   /// A part's row refused (a disk full, a key taken).
   mut fail_part_put : Bool
 }
@@ -72,6 +75,8 @@ fn KeptSim::new(rt : effect::Runtime) -> KeptSim {
     sets: 0,
     hold_gets: false,
     held_gets: [],
+    hold_sets: false,
+    held_sets: [],
     fail_part_put: false,
   }
   holder.push(sim)
@@ -96,7 +101,11 @@ fn KeptSim::drive_kept(self : KeptSim, rt : effect::Runtime) -> DriveKept {
     set_k: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
       self.sets += 1
       self.storage.set(key, v)
-      k(Ok(()))
+      if self.hold_sets {
+        self.held_sets.push(fn() -> Unit { k(Ok(())) })
+      } else {
+        k(Ok(()))
+      }
     },
     delete_k: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
       self.storage.remove(key)
@@ -1201,4 +1210,16 @@ fn KeptSim::answer_wanted(self : KeptSim, q : String, p : Array[base_codec::Json
     return Some(shell::AskResult::Ok(base_codec::json_int(1)))
   }
   None
+}
+
+/// The host storage writes held, let go in order.
+fn KeptSim::release_sets(self : KeptSim) -> Unit {
+  let sets : Array[() -> Unit] = []
+  for i in 0..<self.held_sets.length() {
+    sets.push(self.held_sets[i])
+  }
+  self.held_sets.clear()
+  for i in 0..<sets.length() {
+    (sets[i])()
+  }
 }
