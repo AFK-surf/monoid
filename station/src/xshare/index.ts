@@ -425,17 +425,13 @@ export class ChatShares {
     return this.time.now() - (state.answered[session]?.[grant] ?? 0) < XSHARE_IDLE_MS;
   }
 
-  /// Whether `station` may answer session `session` here for its workspace `as`: the session wrote to it there, and
-  /// one of them spoke within XSHARE_IDLE_MS (which it does now, from when it goes on).
-  private answers(session: string, station: string, as: string): boolean {
-    if (!this.canAnswer(session, station, as)) return false;
-    // A kept grant goes on from now; one only pending is written once its send returns.
+  /// `station` answered session `session` here for its workspace `as`, and the answer was taken: a kept grant goes on
+  /// from now (one only pending is written once its send returns).
+  private answered(session: string, station: string, as: string) {
     const grant = `${as}/${station}`;
-    if (this.kept(session, grant)) {
-      (this.readState().answered[session] ??= {})[grant] = this.time.now();
-      void this.writeState().catch(() => undefined);
-    }
-    return true;
+    if (!this.kept(session, grant)) return;
+    (this.readState().answered[session] ??= {})[grant] = this.time.now();
+    void this.writeState().catch(() => undefined);
   }
 
   /// What a writer allowed in a chat handed over from here is told: where it is now, and that its shares stayed here.
@@ -885,8 +881,11 @@ export class ChatShares {
         if (handedWs === targetWs && this.canAnswer(to, peer, as)) {
           throw new Error(this.movedError(handed, to));
         }
-      } else if (this.chatWs(to) === targetWs && this.answers(to, peer, as)) {
-        return this.deps.inbox(peer, request, targetWs);
+      } else if (this.chatWs(to) === targetWs && this.canAnswer(to, peer, as)) {
+        // The grant goes on only once the answer is taken (not one refused, as by an archived chat).
+        const taken = await this.deps.inbox(peer, request, targetWs);
+        this.answered(to, peer, as);
+        return taken;
       }
     }
     const guests = this.guestsOf(peer, as);

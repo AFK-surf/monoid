@@ -78,7 +78,7 @@ class Shares {
   }
 }
 
-type Node = { id: string; dir: string; rosters: Roster[]; store: Shares; chatWs: Map<string, string>; inbox: any[]; xshare: ChatShares };
+type Node = { id: string; dir: string; rosters: Roster[]; store: Shares; chatWs: Map<string, string>; inbox: any[]; refusing: string | null; xshare: ChatShares };
 
 /// Stations on one simulated transport, as peer.ts routes: a station of a workspace of the caller's is asked inside it,
 /// another only when the caller reaches it (shares chats with it or from it), and then as an outsider.
@@ -95,7 +95,7 @@ function network(stateOf: Record<string, unknown> = {}) {
       mkdirSync(join(dir, "xshare"), { recursive: true });
       writeFileSync(join(dir, "xshare", "state.json"), JSON.stringify(stateOf[id]));
     }
-    const node: Node = { id, dir, rosters, store: new Shares(), chatWs: new Map(), inbox: [], xshare: null as any };
+    const node: Node = { id, dir, rosters, store: new Shares(), chatWs: new Map(), inbox: [], refusing: null, xshare: null as any };
     node.xshare = new ChatShares({
       data: dir,
       store: node.store as any,
@@ -124,7 +124,11 @@ function network(stateOf: Record<string, unknown> = {}) {
       linkAt: (station, ws, chat) => `https://app.still.fail/o/${ws}/${station}/${chat}`,
       title: (chat) => `title of ${chat}`,
       touches: (request) => [(request.args as { chat?: unknown } | undefined)?.chat ?? request.chat ?? request.to].filter((c): c is string => typeof c === "string"),
-      inbox: async (peer, request, targetWs) => (node.inbox.push({ peer, request, targetWs }), { ok: true }),
+      inbox: async (peer, request, targetWs) => {
+        if (node.refusing !== null) throw new Error(node.refusing);
+        node.inbox.push({ peer, request, targetWs });
+        return { ok: true };
+      },
     });
     nodes.set(id, node);
     return node;
@@ -447,5 +451,29 @@ test("a station started while the one before it still runs reads state.json once
   // X's answer is taken: the grant was read.
   await p.xshare.outside(X, { method: "session.message", session: "c", to: "s1", toWorkspace: W2, as: W1, text: "back" }, W2);
   assert.equal(p.inbox.length, 1);
+  await Promise.all([x.xshare.close(), p.xshare.close()]);
+});
+
+test("an answer the session refuses (an archived chat) does not keep its reply grant going", async () => {
+  const { testClock } = await import("./hub-fakes.ts");
+  const time = testClock();
+  const { x, p, send, answer } = await writer({ clock: time.clock });
+  await send(p, async () => ({ ok: true }));
+  // Five hours on, X answers but s1's chat refuses it: nothing taken, and the grant's six hours do not start again.
+  await time.adjust(5 * 60 * 60_000);
+  p.refusing = "that chat is archived";
+  await assert.rejects(answer(p), /archived/);
+  p.refusing = null;
+  // Two hours more: six hours since s1 last wrote to X, and X's next answer is refused.
+  await time.adjust(2 * 60 * 60_000);
+  await assert.rejects(answer(p), /shares no chat with your workspace/);
+  assert.equal(p.inbox.length, 0);
+  // Written to again, X's answer is taken; a taken answer keeps the grant going.
+  await send(p, async () => ({ ok: true }));
+  await time.adjust(5 * 60 * 60_000);
+  await answer(p);
+  await time.adjust(2 * 60 * 60_000);
+  await answer(p);
+  assert.equal(p.inbox.length, 2);
   await Promise.all([x.xshare.close(), p.xshare.close()]);
 });
