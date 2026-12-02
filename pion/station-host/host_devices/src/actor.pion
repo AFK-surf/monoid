@@ -75,6 +75,7 @@ enum DeviceCommand {
   RegisterRig(String, String, String, String, rig_proto::StationMode, Bool, Channel[Result[Unit, String]])
   SetRigPersonChain(String, String, Channel[Result[Unit, String]])
   AttachRigDevice(String, rig_proto::RigDeviceSpec, Channel[Result[Unit, String]])
+  DetachRigDevice(String, String, Channel[Result[Int, String]])
   SetRigHeld(String, Bool, Channel[Result[Unit, String]])
   ReloadRigGrants(String, Channel[Result[Unit, String]])
   GetRigs(String, Channel[Result[String, String]])
@@ -83,7 +84,7 @@ enum DeviceCommand {
   DecideStationUse(String, String, Channel[Result[String, String]])
   RevokeStationUse(String, String, String, Channel[Result[Int, String]])
   PrepareRigTunnel(String, String, String, String, String, Channel[Result[(String, Int, Int64), RigTunnelError]])
-  AttachRigTunnel(String, String, String, String, String, String, Int, Int64, Int, Int, Int, Channel[Result[Int64, RigTunnelError]])
+  AttachRigTunnel(String, String, String, String, String, String, Int, Int64, Int, Int, Int, Option[host_runtime::CancelToken], Channel[Result[Int64, RigTunnelError]])
   PostMode(rig_proto::ModeSwitchRequest, Channel[Result[String, String]])
 }
 
@@ -371,6 +372,12 @@ pub fn DevicesService::attach_rig_device(self : DevicesService, rig_id : String,
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }
 
+pub fn DevicesService::detach_rig_device(self : DevicesService, rig_id : String, device_id : String) -> Result[Int, String] {
+  let reply : Channel[Result[Int, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::DetachRigDevice(rig_id, device_id, reply)) { return Err("devices actor stopped") }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
 pub fn DevicesService::set_rig_held(self : DevicesService, rig_id : String, held : Bool) -> Result[Unit, String] {
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
   if !self.mailbox.send(DeviceCommand::SetRigHeld(rig_id, held, reply)) { return Err("devices actor stopped") }
@@ -454,6 +461,25 @@ pub fn DevicesService::attach_rig_tunnel(
   target_fd : Int,
   timeout_ms : Int,
 ) -> Result[Int64, RigTunnelError] {
+  self.attach_rig_tunnel_cancellable(w, workspace, rig_id, station, session, device_id, expected_host, expected_port, expected_version, client_fd, target_fd, timeout_ms, None)
+}
+
+pub fn DevicesService::attach_rig_tunnel_cancellable(
+  self : DevicesService,
+  w : World,
+  workspace : String,
+  rig_id : String,
+  station : String,
+  session : String,
+  device_id : String,
+  expected_host : String,
+  expected_port : Int,
+  expected_version : Int64,
+  client_fd : Int,
+  target_fd : Int,
+  timeout_ms : Int,
+  ext_token : Option[host_runtime::CancelToken],
+) -> Result[Int64, RigTunnelError] {
   let attach_reply : Channel[Result[Int64, RigTunnelError]] = Channel::new(1)
   if !self.mailbox.send(
     DeviceCommand::AttachRigTunnel(
@@ -468,6 +494,7 @@ pub fn DevicesService::attach_rig_tunnel(
       client_fd,
       target_fd,
       timeout_ms,
+      ext_token,
       attach_reply,
     ),
   ) {
@@ -555,6 +582,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::RegisterRig(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::SetRigPersonChain(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AttachRigDevice(_, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::DetachRigDevice(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::SetRigHeld(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ReloadRigGrants(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::GetRigs(_, reply) => { let _ = reply.send(Err(reason)) }
@@ -565,7 +593,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::PrepareRigTunnel(_, _, _, _, _, reply) => {
       let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason }))
     }
-    DeviceCommand::AttachRigTunnel(_, _, _, _, _, _, _, _, client_fd, _, _, reply) => {
+    DeviceCommand::AttachRigTunnel(_, _, _, _, _, _, _, _, client_fd, _, _, _, reply) => {
       tcp_close(w, client_fd)
       let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason }))
     }

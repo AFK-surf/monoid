@@ -1,0 +1,103 @@
+import "host_devices"
+import "host_runtime"
+import "rig_proto"
+import "rig_use_proto"
+
+fn test_rig_device_detach_rebind_held_and_linked_cancel(w : World) -> Unit {
+  let db = temp_db_path(w, "rig_detach")
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = 17.to_byte() }
+  let genesis_hash = "0c7b6ddc65633400036f001d57f17c3ffef75226a370574a107323588f798ce4"
+  let key_id = "ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+  let chain_json = "[{\"v\":1,\"ws\":\"person:user-lin\",\"seq\":0,\"prev\":null,\"at\":1700000000,\"kind\":\"genesis\",\"body\":{\"sub\":\"user-lin\",\"device\":{\"key\":\"ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"id\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"label\":\"Lin Phone\"}},\"sig\":{\"key\":\"ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"alg\":\"Ed25519\",\"sig\":\"893362cdf4e6c93e2dea712766329604e1a816d231c433bf5630c5e1be0baa42b7471256f71e6339eebe1726b1b96ed1b66bc0c311e7b841593eda8a74a8c70e\"}}]"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let station_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let dev_id = "0123456789abcdef"
+  let now_secs = clock_now_ms(w) / 1000L
+
+  let token = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let dev_port1 = start_echo_server(w, s, token)
+    let dev_port2 = start_echo_server(w, s, token)
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db, home_workspace: "ws-rig", self_pid: host_devices::os_self_pid() },
+      token,
+    ) {
+      Ok(v) => v
+      Err(e) => { debug_assert(false, e); return }
+    }
+    debug_assert(svc.register_rig(rig_id, "ws-rig", "user-lin", genesis_hash, rig_proto::StationMode::Tasks, false).is_ok(), "register rig")
+    let dev1 = rig_proto::RigDeviceSpec::{ id: dev_id, name: "Lab Pixel", kind: "tcp", target: "127.0.0.1:" + dev_port1.to_string(), open: false, settings: 1L }
+    debug_assert(svc.attach_rig_device(rig_id, dev1).is_ok(), "attach device 1")
+
+    let ask = match svc.ask_station_use(
+      rig_use_proto::StationUseRequest::{ workspace: "ws-rig", station: station_id, session: "sess-1", rig_id: rig_id, device_id: Some(dev_id), reason: "detach test", timeout_secs: 3600L },
+      "user-lin",
+    ) {
+      Ok(r) => r
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let sg = make_signed_rig_grant(seed, key_id, rig_id, station_id, ask.id, Some(dev_id), now_secs)
+    debug_assert(
+      svc.decide_station_use(
+        rig_use_proto::StationUseDecision::{ request_id: ask.id, workspace: "ws-rig", approve: true, exp: Some(now_secs + 3600L), thread: None, card_n: None, viewer: "lin@example.com", signed_grant: Some(sg.to_json_value()), chain_json: Some(chain_json) },
+        "user-lin",
+      ).is_ok(),
+      "approve signed rig grant",
+    )
+
+    // 1. Target rebind (`attach_rig_device` with changed target) immediately cuts active tunnel!
+    let (c1, s1) = loopback_pair(w)
+    debug_assert(svc.open_rig_tunnel(w, "ws-rig", rig_id, station_id, "sess-1", dev_id, s1, 15000).is_ok(), "open rig tunnel 1")
+    debug_assert(tcp_write(w, c1, "ping-1") == 6 && tcp_read(w, c1, 32) == "ping-1", "tunnel 1 live")
+    let dev2 = rig_proto::RigDeviceSpec::{ id: dev_id, name: "Lab Pixel", kind: "tcp", target: "127.0.0.1:" + dev_port2.to_string(), open: false, settings: 2L }
+    debug_assert(svc.attach_rig_device(rig_id, dev2).is_ok(), "rebind device target")
+    debug_assert(tcp_read(w, c1, 32) == "", "tunnel 1 torn down immediately on target rebind")
+    tcp_close(w, c1)
+
+    // 2. `set_rig_held(true)` immediately cuts active tunnel!
+    let (c2, s2) = loopback_pair(w)
+    debug_assert(svc.open_rig_tunnel(w, "ws-rig", rig_id, station_id, "sess-1", dev_id, s2, 15000).is_ok(), "open rig tunnel 2")
+    debug_assert(tcp_write(w, c2, "ping-2") == 6 && tcp_read(w, c2, 32) == "ping-2", "tunnel 2 live")
+    debug_assert(svc.set_rig_held(rig_id, true).is_ok(), "set rig held")
+    debug_assert(tcp_read(w, c2, 32) == "", "tunnel 2 torn down immediately on set_rig_held(true)")
+    tcp_close(w, c2)
+    debug_assert(svc.set_rig_held(rig_id, false).is_ok(), "clear rig held")
+
+    // 3. `attach_rig_tunnel_cancellable` with external CancelToken (member role downgrade) cuts tunnel immediately!
+    let (phost, pport, pver) = match svc.prepare_rig_tunnel("ws-rig", rig_id, station_id, "sess-1", dev_id) {
+      Ok(t) => t
+      Err(e) => { debug_assert(false, e.message); return }
+    }
+    let target_fd = tcp_connect(w, phost, pport)
+    debug_assert(target_fd >= 0, "dial target for cancellable tunnel")
+    let (c3, s3) = loopback_pair(w)
+    let ext_tok = host_runtime::CancelToken::new()
+    debug_assert(svc.attach_rig_tunnel_cancellable(w, "ws-rig", rig_id, station_id, "sess-1", dev_id, phost, pport, pver, s3, target_fd, 15000, Some(ext_tok)).is_ok(), "attach cancellable tunnel")
+    debug_assert(tcp_write(w, c3, "ping-3") == 6 && tcp_read(w, c3, 32) == "ping-3", "tunnel 3 live")
+    host_runtime::cancel(ext_tok)
+    debug_assert(tcp_read(w, c3, 32) == "", "tunnel 3 torn down immediately on external CancelToken")
+    tcp_close(w, c3)
+
+    // 4. `detach_rig_device` immediately cuts active tunnel and rejects subsequent opens with 404!
+    let (c4, s4) = loopback_pair(w)
+    debug_assert(svc.open_rig_tunnel(w, "ws-rig", rig_id, station_id, "sess-1", dev_id, s4, 15000).is_ok(), "open rig tunnel 4")
+    debug_assert(tcp_write(w, c4, "ping-4") == 6 && tcp_read(w, c4, 32) == "ping-4", "tunnel 4 live")
+    match svc.detach_rig_device(rig_id, dev_id) {
+      Ok(cut) => debug_assert(cut == 1, "detach_rig_device must cut 1 active tunnel")
+      Err(e) => debug_assert(false, e)
+    }
+    debug_assert(tcp_read(w, c4, 32) == "", "tunnel 4 torn down immediately on detach_rig_device")
+    tcp_close(w, c4)
+    match svc.prepare_rig_tunnel("ws-rig", rig_id, station_id, "sess-1", dev_id) {
+      Err(e) => debug_assert(e.status == 404, "detached device rejected with 404")
+      Ok(_) => debug_assert(false, "detached device must not prepare")
+    }
+
+    svc.stop()
+  })
+  cleanup_db(w, db)
+  io_println(w, "PASS 6: Rig device detach + target rebind + set_rig_held + external CancelToken immediate teardown")
+}

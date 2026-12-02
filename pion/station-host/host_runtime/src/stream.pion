@@ -2,6 +2,10 @@ import "net"
 
 extern "C" fn host_shutdown_write(fd : Int) -> Int
 
+pub fn shutdown_write(fd : Int) -> Int {
+  host_shutdown_write(fd)
+}
+
 pub struct Stream {
   pub fd : Int
   queue : net::WriteQueue

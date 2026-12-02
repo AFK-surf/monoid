@@ -1,7 +1,11 @@
+import "base_codec"
 import "host_connects"
 import "host_devices"
 import "host_http"
+import "host_mesh"
+import "host_runtime"
 import "json"
+import "station_common"
 
 fn home_workspace_id(w : World, data : String) -> String {
   match state_file(w, data + "/mesh/cloud.json") {
@@ -56,4 +60,188 @@ fn register_devices_connects(
   routes.get("/admin-api/screens", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     host_http::Handler::Respond(parts_json_ok(screens_list_json(connects)))
   }))
+}
+
+fn is_hex64(s : String) -> Bool {
+  if s.length() != 64 { return false }
+  for i in 0..<64 {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
+    if !ok { return false }
+  }
+  true
+}
+
+fn parse_rig_path_ids(path : String) -> (String, String) {
+  let q = path.index_of("?")
+  let clean = if q >= 0 { path.slice(0, q) } else { path }
+  let parts = clean.split("/")
+  // /admin/api/rigs/<rig_id>/devices/<device_id>/tunnel
+  if parts.length() >= 8 && parts[1] == "admin" && parts[2] == "api" && parts[3] == "rigs" && parts[5] == "devices" && parts[7] == "tunnel" {
+    return (parts[4], parts[6])
+  }
+  ("", "")
+}
+
+fn handle_member_duplex_open(
+  w : World,
+  devices : host_devices::DevicesService,
+  connects : host_connects::ConnectsHandle,
+  open : host_mesh::MemberDuplexOpen,
+) -> Unit {
+  match open.kind {
+    host_mesh::MemberDuplexKind::Terminal => {
+      let viewer_name = if open.viewer.name != "" { open.viewer.name } else { open.viewer.email }
+      let term_viewer = host_connects::TerminalViewer::{
+        name: viewer_name,
+        email: open.viewer.email,
+        workspace: open.viewer.workspace,
+        read_only: open.viewer.read_only(),
+      }
+      let (mesh_fd, app_fd) = match host_mesh::open_loopback_pair(w) {
+        Ok(pair) => pair
+        Err(e) => { open.reply_error(w, 503, e); return }
+      }
+      let pty_cmd = env_get(w, "STILLFAIL_TERMINAL_CMD").unwrap_or("/bin/sh")
+      let initial = (open.head_json + "\n" + open.carry).to_bytes()
+      let cancel = open.cancel
+      let c_handle = connects.clone()
+      scope(w, fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit {
+          let _ = (move c_handle).serve_terminal_duplex(w, app_fd, term_viewer, pty_cmd, cancel, 30000, initial_bytes=move initial)
+          tcp_close(w, app_fd)
+        })
+        let _ = open.pump_socket(w, mesh_fd, close_on_app_eof=true)
+        host_runtime::cancel(cancel)
+      })
+    }
+    host_mesh::MemberDuplexKind::Phone => {
+      let head = match base_codec::json_parse(open.head_json) {
+        Ok(v) => v
+        Err(_) => { open.reply_error(w, 400, "invalid adb head"); return }
+      }
+      let adb = base_codec::json_get(head, "adb").unwrap_or(base_codec::json_null())
+      let op = station_common::json_str_field(adb, "op").unwrap_or("")
+      if op == "lasts" {
+        open.reply_json(w, 200, "{\"lasts\":\"chat\"}")
+        return
+      }
+      if op == "revoke" {
+        let req_id = station_common::json_str_field(adb, "request").unwrap_or("")
+        match devices.revoke_phone_grant(req_id, open.viewer.email, open.viewer.workspace) {
+          Ok(_) => { open.reply_json(w, 200, "{\"ok\":true}"); return }
+          Err(e) => { open.reply_error(w, 422, e); return }
+        }
+      }
+      if op != "share" {
+        open.reply_error(w, 400, "unsupported adb op: " + op)
+        return
+      }
+      let phone_id = match station_common::json_str_field(adb, "phone") {
+        Some(p) if is_hex64(p) => p
+        _ => open.viewer.device
+      }
+      let phone_key = open.viewer.sub + "/" + phone_id
+      let (mesh_fd, app_fd) = match host_mesh::open_loopback_pair(w) {
+        Ok(pair) => pair
+        Err(e) => { open.reply_error(w, 503, e); return }
+      }
+      let head_line = open.head_json + "\n"
+      let written = tcp_write(w, mesh_fd, head_line)
+      if written < head_line.length() {
+        tcp_close(w, mesh_fd)
+        tcp_close(w, app_fd)
+        open.reply_error(w, 503, "cannot seed phone share head")
+        return
+      }
+      if open.client_fin && open.carry.length() == 0 {
+        let _ = host_runtime::shutdown_write(mesh_fd)
+      }
+      let owner_name = if open.viewer.name != "" { open.viewer.name } else { open.viewer.email }
+      match devices.share_phone(app_fd, phone_key, open.viewer.email, owner_name, open.viewer.workspace, "", 0) {
+        Err(e) => {
+          tcp_close(w, mesh_fd)
+          open.reply_error(w, 422, e)
+        }
+        Ok(res) => {
+          let _ = open.pump_socket(w, mesh_fd, prefix_to_app=open.carry, close_on_app_eof=true)
+          let _ = devices.notify_phone_transport_closed(phone_key, res.offer_id, 0)
+        }
+      }
+    }
+    host_mesh::MemberDuplexKind::Rig => {
+      let head = match base_codec::json_parse(open.head_json) {
+        Ok(v) => v
+        Err(_) => { open.reply_error(w, 400, "invalid rig head"); return }
+      }
+      let rig_obj = base_codec::json_get(head, "rig").unwrap_or(base_codec::json_null())
+      let (path_rig, path_dev) = parse_rig_path_ids(open.path)
+      let rig_id = station_common::json_str_field(rig_obj, "rig").unwrap_or(path_rig)
+      let device_id = station_common::json_str_field(rig_obj, "device").unwrap_or(path_dev)
+      let station = station_common::json_str_field(rig_obj, "station").unwrap_or(open.viewer.device)
+      let session = station_common::json_str_field(rig_obj, "session").unwrap_or("")
+      let timeout_ms = match base_codec::json_get(rig_obj, "timeoutMs") {
+        Some(Num(n, _)) if n.to_int() > 0 && n.to_int() <= 300000 => n.to_int()
+        _ => 60000
+      }
+      if rig_id == "" || device_id == "" || session == "" {
+        open.reply_error(w, 400, "rig tunnel requires rig, device, and session")
+        return
+      }
+      let (target_host, target_port, spec_ver) = match devices.prepare_rig_tunnel(open.viewer.workspace, rig_id, station, session, device_id) {
+        Ok(triple) => triple
+        Err(e) => { open.reply_error(w, e.status, e.message); return }
+      }
+      if host_runtime::cancelled(open.cancel) {
+        open.reply_error(w, 499, "tunnel cancelled")
+        return
+      }
+      let target_fd = tcp_connect(w, target_host, target_port)
+      if target_fd < 0 {
+        open.reply_error(w, 502, "failed to connect to device target " + target_host + ":" + target_port.to_string())
+        return
+      }
+      let (mesh_fd, app_fd) = match host_mesh::open_loopback_pair(w) {
+        Ok(pair) => pair
+        Err(e) => {
+          tcp_close(w, target_fd)
+          open.reply_error(w, 503, e)
+          return
+        }
+      }
+      match devices.attach_rig_tunnel_cancellable(w, open.viewer.workspace, rig_id, station, session, device_id, target_host, target_port, spec_ver, app_fd, target_fd, timeout_ms, Some(open.cancel)) {
+        Err(e) => {
+          tcp_close(w, mesh_fd)
+          open.reply_error(w, e.status, e.message)
+        }
+        Ok(_) => {
+          let ok_head = "{\"status\":200,\"headers\":{\"content-type\":\"application/octet-stream\"}}\n"
+          let _ = open.pump_socket(w, mesh_fd, prefix_to_app=open.carry, prefix_to_client=ok_head, close_on_app_eof=false)
+          host_runtime::cancel(open.cancel)
+        }
+      }
+    }
+  }
+}
+
+fn run_member_duplex_dispatcher(
+  w : World,
+  devices : host_devices::DevicesService,
+  connects : host_connects::ConnectsHandle,
+  queue : Channel[host_mesh::MemberDuplexOpen],
+) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    while true {
+      match queue.recv() {
+        None => break
+        Some(open) => {
+          let d = devices.clone()
+          let c = connects.clone()
+          spawn(s, fn() -> Unit {
+            handle_member_duplex_open(w, move d, move c, move open)
+          })
+        }
+      }
+    }
+  })
 }

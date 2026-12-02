@@ -196,23 +196,13 @@ fn handle_command(
       }
     }
     DeviceCommand::AttachRigDevice(rig_id, spec, reply) => {
-      match rigs.get(rig_id) {
-        None => { let _ = reply.send(Err("unknown rig: " + rig_id)) }
-        Some(rig) => {
-          rig.attach_device(spec)
-          let _ = reply.send(Ok(()))
-        }
-      }
+      handle_attach_rig_device(rigs, rig_tunnels, now_secs, rig_id, spec, reply)
+    }
+    DeviceCommand::DetachRigDevice(rig_id, device_id, reply) => {
+      handle_detach_rig_device(rigs, rig_tunnels, rig_id, device_id, reply)
     }
     DeviceCommand::SetRigHeld(rig_id, held, reply) => {
-      match rigs.get(rig_id) {
-        None => { let _ = reply.send(Err("unknown rig: " + rig_id)) }
-        Some(rig) => {
-          rig.held = held
-          rig.rev = rig.rev + 1L
-          let _ = reply.send(Ok(()))
-        }
-      }
+      handle_set_rig_held(rigs, rig_tunnels, rig_id, held, reply)
     }
     DeviceCommand::ReloadRigGrants(rig_id, reply) => {
       handle_reload_rig_grants(w, cfg, store, rigs, now_secs, rig_id, reply)
@@ -238,8 +228,8 @@ fn handle_command(
     DeviceCommand::PrepareRigTunnel(workspace, rig_id, station, session, device_id, reply) => {
       handle_prepare_rig_tunnel(store, rigs, now_secs, workspace, rig_id, station, session, device_id, reply)
     }
-    DeviceCommand::AttachRigTunnel(workspace, rig_id, station, session, device_id, exp_host, exp_port, exp_ver, client_fd, target_fd, timeout_ms, reply) => {
-      handle_attach_rig_tunnel(w, s, store, rigs, rig_tunnels, seq, now_secs, workspace, rig_id, station, session, device_id, exp_host, exp_port, exp_ver, client_fd, target_fd, timeout_ms, reply)
+    DeviceCommand::AttachRigTunnel(workspace, rig_id, station, session, device_id, exp_host, exp_port, exp_ver, client_fd, target_fd, timeout_ms, ext_tok, reply) => {
+      handle_attach_rig_tunnel(w, s, store, rigs, rig_tunnels, seq, now_secs, workspace, rig_id, station, session, device_id, exp_host, exp_port, exp_ver, client_fd, target_fd, timeout_ms, ext_tok, reply)
     }
     DeviceCommand::PostMode(req, reply) => {
       handle_post_mode(rigs, rig_tunnels, req, reply)

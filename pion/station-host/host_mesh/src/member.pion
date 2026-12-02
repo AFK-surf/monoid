@@ -98,7 +98,7 @@ struct Door {
   mut sid : String
 }
 
-enum MemberStep { Credentials; CredentialRead; CredentialWrite; NextAsk; AskRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); StreamWrite(Int64); StreamEnd(Int64); Closing }
+enum MemberStep { Credentials; CredentialRead; CredentialWrite; NextAsk; AskRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); StreamWrite(Int64); StreamEnd(Int64); DuplexRead(Int64); DuplexWrite(Int64); DuplexEnd(Int64); Closing }
 
 struct MemberCall {
   conn : Int64
@@ -128,6 +128,9 @@ struct Members {
   joins : Map[Int64,Joining]
   // Answers told as they go, by their request's token.
   streams : Map[Int64,MemberStream]
+  // Full-duplex member streams (Phone / Rig / Terminal), by their token.
+  duplex : Map[Int64,MemberDuplex]
+  mut duplex_sink : Option[Channel[MemberDuplexOpen]]
   mut sink : Option[(Channel[MemberNote],Int64)]
   // A person's own lock was kept anew: every door is checked again as the call that kept it is done.
   mut recheck : Bool
@@ -135,7 +138,7 @@ struct Members {
   quarantined : Map[String,Array[form::Json]]
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),sink:None,recheck:false,quarantined:Map::new()} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,sink:None,recheck:false,quarantined:Map::new()} }
 
 fn Plane::member_issue(self : Plane, conn : Int64, step : MemberStep, call : mesh_door::ShellEnvelope) -> Unit {
   let id = self.issue(call)
@@ -353,6 +356,10 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
   for token in self.members.asked.keys() { if self.members.asked[token].conn == door.conn { let _ = self.members.asked.remove(token) } }
   for sid in self.members.frame_conns.keys() { if self.members.frame_conns[sid] == door.conn { self.drop_frame(sid) } }
   for token in self.members.streams.keys() { if self.members.streams[token].conn == door.conn { self.stream_gone(token) } }
+  for token in self.members.duplex.keys() {
+    let d = match self.members.duplex.get(token) { Some(x) => x; None => continue }
+    if d.conn == door.conn { self.duplex_cut(token, d) }
+  }
   self.member_issue(door.conn,Closing,mesh_door::direct_conn_close(door.conn,code,reason))
 }
 
@@ -411,15 +418,43 @@ fn Plane::member_completed(self : Plane, d : host_shim::ShellDone, now : Int64, 
             self.member_reply(door,sid,413,"application/json","{\"error\":\"request too large, or too many large ones at once: send it again shortly\"}")
             return true
           }
+          match frame.head {
+            Some(head) => {
+              match classify_member_duplex(head) {
+                Some(kind) => {
+                  self.member_duplex_open(door,sid,kind,head,frame,false,secs)
+                  return true
+                }
+                None => ()
+              }
+            }
+            None => ()
+          }
           self.member_issue(door.conn,AskRead(sid),mesh_door::direct_istream_read(sid))
         }
-        None => self.member_ask(door,sid,frame,now)
+        None => {
+          match frame.head {
+            Some(head) => {
+              match classify_member_duplex(head) {
+                Some(kind) => {
+                  self.member_duplex_open(door,sid,kind,head,frame,true,secs)
+                  return true
+                }
+                None => self.member_ask(door,sid,frame,now)
+              }
+            }
+            None => self.member_ask(door,sid,frame,now)
+          }
+        }
       }
     }
     AnswerWrite(sid) => self.member_issue(door.conn,AnswerEnd(sid),mesh_door::direct_istream_finish(sid))
     AnswerEnd(sid) => door.state.finish_request_stream(sid)
     StreamWrite(token) => self.stream_written(door,token,d.error == "")
     StreamEnd(token) => { match self.members.streams.get(token) { Some(st) => door.state.finish_request_stream(st.sid); None => () }; let _ = self.members.streams.remove(token) }
+    DuplexRead(token) => self.duplex_read_done(token,d.bytes,d.error)
+    DuplexWrite(token) => self.duplex_write_done(token,d.error == "")
+    DuplexEnd(token) => self.duplex_end_done(token,d.error == "")
   }
   true
 }

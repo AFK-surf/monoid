@@ -184,6 +184,11 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       sessions.stop()
     })
     if session_ready.recv() == Some(true) {
+      let duplex_queue : Channel[host_mesh::MemberDuplexOpen] = Channel::new(64)
+      let _ = plane.member_duplex(duplex_queue)
+      let duplex_devices = devices.clone()
+      let duplex_connects = connects.clone()
+      spawn(owners, fn() -> Unit { run_member_duplex_dispatcher(w, move duplex_devices, move duplex_connects, duplex_queue) })
       let _ = plane.own_ports([tcp_local_port(w,mcp),tcp_local_port(w,api)])
       spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),move key,plane) })
       scope(w, fn(s : Scope) -> Unit {
@@ -237,7 +242,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           }
           // (the mesh closed while the sessions actor still carries its shell calls: peers told at once)
           plane.stop(3000L)
-        } else { failed.store(1) }
+          duplex_queue.close()
+        } else { duplex_queue.close(); failed.store(1) }
         host_runtime::cancel(session_stop)
         host_sessions::wake()
         host_runtime::cancel(token)

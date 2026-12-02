@@ -67,6 +67,19 @@ pub fn RigState::attach_device(self : RigState, spec : rig_proto::RigDeviceSpec)
   self.rev = self.rev + 1L
 }
 
+pub fn RigState::detach_device(self : RigState, device_id : String) -> Bool {
+  match self.devices.get(device_id) {
+    None => false
+    Some(_) => {
+      let prev_v = self.device_versions.get(device_id).unwrap_or(0L)
+      self.device_versions.set(device_id, prev_v + 1L)
+      let _ = self.devices.remove(device_id)
+      self.rev = self.rev + 1L
+      true
+    }
+  }
+}
+
 pub fn RigState::device_version(self : RigState, device_id : String) -> Int64 {
   self.device_versions.get(device_id).unwrap_or(0L)
 }

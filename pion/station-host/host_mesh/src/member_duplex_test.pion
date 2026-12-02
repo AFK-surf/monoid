@@ -1,0 +1,58 @@
+import "base_codec"
+
+fn duplex_test_viewer(role : String, ws : String) -> Viewer {
+  Viewer::{
+    sub: "alice",
+    email: "alice@example.com",
+    name: "Alice",
+    role: role,
+    workspace: ws,
+    device: "dev-alice-1",
+    home: true,
+    lock_base: None,
+    lock_proof: None,
+  }
+}
+
+test "member duplex: classification and role/path authorization for Phone, Rig, and Terminal" {
+  let parse = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  }
+  debug_assert(classify_member_duplex(parse("{\"method\":\"POST\",\"path\":\"/admin/api/terminals/new/view\",\"terminal\":{\"cols\":80,\"rows\":24}}")) is Some(MemberDuplexKind::Terminal), "terminal classified")
+  debug_assert(classify_member_duplex(parse("{\"method\":\"POST\",\"path\":\"/admin/api/adb\",\"adb\":{\"op\":\"share\"}}")) is Some(MemberDuplexKind::Phone), "phone classified")
+  debug_assert(classify_member_duplex(parse("{\"method\":\"POST\",\"path\":\"/admin/api/rigs/r1/devices/d1/tunnel\",\"rig\":{\"rig\":\"r1\",\"device\":\"d1\"}}")) is Some(MemberDuplexKind::Rig), "rig classified")
+  debug_assert(classify_member_duplex(parse("{\"method\":\"GET\",\"path\":\"/admin/api/sessions\"}")).is_none(), "ordinary request not duplex")
+
+  let rw = duplex_test_viewer("member", "w1")
+  let ro = duplex_test_viewer("viewer", "w1")
+  let no_ws = duplex_test_viewer("member", "")
+
+  debug_assert(authorize_member_duplex(MemberDuplexKind::Phone, rw, "POST", "/admin/api/adb").is_ok(), "rw phone allowed")
+  debug_assert(authorize_member_duplex(MemberDuplexKind::Rig, rw, "POST", "/admin/api/rigs/r1/devices/d1/tunnel").is_ok(), "rw rig allowed")
+  debug_assert(authorize_member_duplex(MemberDuplexKind::Terminal, rw, "POST", "/admin/api/terminals/new/view").is_ok(), "rw terminal allowed")
+
+  match authorize_member_duplex(MemberDuplexKind::Phone, ro, "POST", "/admin/api/adb") {
+    Err((403, _)) => ()
+    _ => panic("read-only phone must be 403")
+  }
+  match authorize_member_duplex(MemberDuplexKind::Rig, ro, "POST", "/admin/api/rigs/r1/devices/d1/tunnel") {
+    Err((403, _)) => ()
+    _ => panic("read-only rig must be 403")
+  }
+  match authorize_member_duplex(MemberDuplexKind::Terminal, ro, "POST", "/admin/api/terminals/new/view") {
+    Err((403, _)) => ()
+    _ => panic("read-only terminal must be 403")
+  }
+  match authorize_member_duplex(MemberDuplexKind::Terminal, rw, "GET", "/admin/api/terminals/new/view") {
+    Err((404, _)) => ()
+    _ => panic("GET terminal view must be 404")
+  }
+  match authorize_member_duplex(MemberDuplexKind::Terminal, rw, "POST", "/admin/api/terminals/../etc/view") {
+    Err((404, _)) => ()
+    _ => panic("path traversal must be 404")
+  }
+  match authorize_member_duplex(MemberDuplexKind::Phone, no_ws, "POST", "/admin/api/adb") {
+    Err((401, _)) => ()
+    _ => panic("empty workspace must be 401")
+  }
+}
