@@ -71,6 +71,8 @@ fn ClientCore::hold_station_memory(self : ClientCore, kind : String, st : String
   self.push_station_memory(kind, st)
   if kind == "terminals" {
     self.open_views_listed(st)
+  } else {
+    self.open_screens_listed(st)
   }
 }
 
@@ -89,6 +91,8 @@ fn ClientCore::read_station_memory(self : ClientCore, kind : String, st : String
           self.push_station_memory(kind, st)
           if kind == "terminals" {
             self.open_views_listed(st)
+          } else {
+            self.open_screens_listed(st)
           }
         } else if self.screens.seqs.get(k) != Some(seq) {
           ()
