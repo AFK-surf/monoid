@@ -102,7 +102,9 @@ fn Sharing::tell_auto(self : Sharing, w : World) -> Unit {
     self.auto_said = text
     self.auto_told.clear()
   }
-  // (each station not told yet: a new one, or one this station never reached, told too)
+  // (one gone from the workspaces forgotten as told, so that it is told again when it comes back; each station not
+  // told yet, a new one too, told)
+  for peer in self.auto_told.keys() { if !self.rosters.of.contains(peer) { let _ = self.auto_told.remove(peer) } }
   for peer in self.rosters.of.keys() { if !self.auto_told.contains(peer) { self.auto_untold.set(peer,true) } }
   for peer in self.auto_untold.keys() {
     if !self.rosters.of.contains(peer) { let _ = self.auto_untold.remove(peer); continue }

@@ -157,9 +157,21 @@ test "a copy taken away goes only once its lent login is out of its home: refuse
   debug_assert(state.borrowed.contains("sh-0123456789"),"kept when not written")
 }
 
-test "only a host not reached lets a borrower use the login lent before; its word on the lend never does" {
-  debug_assert(unreached("peer request timed out") && unreached("the other station did not answer: its connection timed out"),"not reached")
-  for word in [NOT_FOR_IT,HOST_DISABLED,NOT_THERE,AUTO_UNKNOWN,STATIONS_UNKNOWN,NOT_SHARED,"the Codex login here runs out soon and cannot be renewed now","peer membership changed"] {
-    debug_assert(!unreached(word),word)
-  }
+test "a borrower falls back on the login lent before only when the transport says its host was not reached" {
+  let hour = KEEP_LENT_MS
+  let use = fn(r : LendFailed) -> Bool { match r { UseKept => true; _ => false } }
+  // (not admitted here, a lock pending: the plane's own refusal, no transport failure)
+  debug_assert(!use(lend_failed("station has no current admitted peer",false,"codex",false,false,hour)),"not admitted")
+  debug_assert(!use(lend_failed("peer membership changed",false,"codex",false,false,hour)),"membership changed")
+  // (the host's refusal, even worded as a transport failure)
+  debug_assert(!use(lend_failed("peer request timed out",false,"codex",false,false,hour)),"a refusal worded as a timeout")
+  debug_assert(!use(lend_failed(NOT_THERE,false,"codex",false,false,hour)),"not there")
+  match lend_failed(NOT_FOR_IT,false,"codex",false,false,hour) { Withdrawn => (); _ => panic("not for it: withdrawn") }
+  match lend_failed(HOST_DISABLED,false,"codex",false,false,hour) { Withdrawn => (); _ => panic("disabled: withdrawn") }
+  // (the transport's failure: the one lent before, while it lasts, never one left against the host's word)
+  debug_assert(use(lend_failed("the other station could not be reached: connect failed",true,"codex",false,false,hour)),"not reached")
+  debug_assert(!use(lend_failed("x",true,"codex",false,true,hour)),"unclean")
+  debug_assert(!use(lend_failed("x",true,"codex",true,false,hour)),"refused itself")
+  debug_assert(!use(lend_failed("x",true,"codex",false,false,hour - 1L)),"running out")
+  debug_assert(!use(lend_failed("x",true,"claude",false,false,hour)),"a Claude token is never kept")
 }

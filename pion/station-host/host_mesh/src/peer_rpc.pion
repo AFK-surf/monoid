@@ -39,10 +39,13 @@ pub fn PeerAnswer::json(self : PeerAnswer) -> base_codec::Json { decoded(self.re
 
 pub fn PeerAnswer::bytes(self : PeerAnswer) -> Option[Bytes] { match self.raw { Some(s) => Some(s.to_bytes()); None => None } }
 
-// An answer to an ask, told to the actor that asked.
+// An answer to an ask, told to the actor that asked. `unreached`: it failed because the other station could not be
+// reached or its connection failed (dialled, timed out, cut), never because this station did not admit it or that
+// station answered with an error.
 pub struct PeerReply {
   pub token : Int64
   pub result : Result[PeerAnswer,String]
+  pub unreached : Bool
 }
 
 // Where an ask's answer goes: `queue`, with the asker's `token`, then the system event `wake` (0: none).
@@ -52,8 +55,13 @@ pub struct Reply {
   pub wake : Int64
 }
 
-pub fn Reply::tell(self : Reply, result : Result[PeerAnswer,String]) -> Unit {
-  let r=PeerReply::{token:self.token,result:result}
+pub fn Reply::tell(self : Reply, result : Result[PeerAnswer,String]) -> Unit { self.told(result,false) }
+
+// The other station not reached: `why`, told as a failure of the transport.
+pub fn Reply::tell_unreached(self : Reply, why : String) -> Unit { self.told(Err(why),true) }
+
+fn Reply::told(self : Reply, result : Result[PeerAnswer,String], unreached : Bool) -> Unit {
+  let r=PeerReply::{token:self.token,result:result,unreached:unreached}
   let _=self.queue.send(move r)
   if self.wake!=0L { sth_push_sys(self.wake,ptr_null(),0L) }
 }
@@ -194,6 +202,14 @@ fn Plane::end_exchange(self : Plane,q : Exchange,result : Result[PeerAnswer,Stri
 
 fn deliver(reply : Reply,result : Result[PeerAnswer,String]) -> Unit { reply.tell(result) }
 
+// An ask ended because the other station was not reached (its connection failed, timed out, was cut).
+fn Plane::end_unreached(self : Plane,q : Exchange,why : String) -> Unit {
+  if q.connection>=0L {
+    let _=self.issue(mesh_door::direct_conn_close(q.connection,0,"request complete"))
+  }
+  match q.answer { Some(reply) => { q.answer=None; reply.tell_unreached(why) }; None => () }
+}
+
 fn decoded(raw : String) -> base_codec::Json {
   match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
 }
@@ -224,11 +240,11 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
     // A late connect resolves to a new native handle. Retain its slot until
     // completion so the handle is always closed and retries remain bounded.
     if q.stage is Connect && q.connection<0L {
-      match q.answer { Some(reply) => { q.answer=None; deliver(reply,Err("the other station did not answer: its connection timed out")) }; None => () }
+      match q.answer { Some(reply) => { q.answer=None; reply.tell_unreached("the other station did not answer: its connection timed out") }; None => () }
       continue
     }
     let _=net.active.remove(id)
-    self.end_exchange(q,Err("peer request timed out"))
+    self.end_unreached(q,"peer request timed out")
   }
   self.forwards_tick(now)
   self.members_tick(now,clock_now_ms(w)/1000L)
@@ -271,8 +287,8 @@ fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_co
   let store=self.client.store
   let ws=match shared_workspace(store,wanted,id,secs) { Some(ws) => ws; None => { deliver(answer,Err("that station is not another station of this chat's workspace")); return } }
   let peer=match eligible(store,ws,id,secs) { Some(p) => p; None => { deliver(answer,Err("station has no current admitted peer")); return } }
-  if self.net.endpoint<0L { deliver(answer,Err("peer transport unavailable: the station is not on the mesh yet")); return }
-  if self.net.busy()>=MAX_EXCHANGES { deliver(answer,Err("peer transport busy")); return }
+  if self.net.endpoint<0L { answer.tell_unreached("peer transport unavailable: the station is not on the mesh yet"); return }
+  if self.net.busy()>=MAX_EXCHANGES { answer.tell_unreached("peer transport busy"); return }
   let env=station_mesh::PeerRequestEnvelope::{workspace:ws,request:request,has_bytes:body.is_some()}
   let head=match station_mesh::encode_peer_request(env,true) { Ok(b) => b; Err(e) => { deliver(answer,Err(e)); return } }
   let ips : Array[String]=[]
@@ -434,7 +450,7 @@ fn Plane::mesh_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   }
   if q.connection<0L || d.error!="" || q.deadline<=now {
     let why=if q.stage is Connect { "the other station could not be reached: " + (if d.error!="" { d.error } else { "connect failed" }) } else { "the other station's connection was gone: the request got no answer from it" }
-    self.end_exchange(q,Err(why))
+    self.end_unreached(q,why)
     return true
   }
   match q.stage {
@@ -454,7 +470,7 @@ fn Plane::mesh_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       }
       let complete=q.frame.head.is_some() && (q.frame.eof || !q.frame.wants_body())
       if !complete {
-        if q.frame.eof { self.end_exchange(q,Err("the other station answered nothing")); return true }
+        if q.frame.eof { self.end_unreached(q,"the other station answered nothing"); return true }
         self.exchange(q,Read,mesh_door::direct_istream_read(q.stream))
         return true
       }

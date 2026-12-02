@@ -131,7 +131,7 @@ fn Sharing::run(self : Sharing, w : World, h : ShareHandle) -> Unit {
       Err(_) => ()
       Ok(Some(Peer(req))) => self.serve(w,req)
       Ok(Some(Heard(r))) if r.token == 0L => self.pass(w)
-      Ok(Some(Heard(r))) => match self.asks.get(r.token) { Some(a) => { let _ = self.asks.remove(r.token); self.answered(w,a,r.result) }; None => () }
+      Ok(Some(Heard(r))) => match self.asks.get(r.token) { Some(a) => { let _ = self.asks.remove(r.token); self.answered(w,a,r.result,r.unreached) }; None => () }
       Ok(Some(Profile(id,body,by,done))) => { let _ = done.send(self.share_profile(w,id,body,by)) }
       Ok(Some(Lend(id,ws,rejected,to))) => self.borrow_lend(w,id,ws,rejected,to)
       Ok(Some(Renewed(id,why))) => self.renewed(w,id,why)
@@ -385,9 +385,9 @@ fn share_request(method : String, id : String) -> base_codec::Json {
   base_codec::json_obj([("method",base_codec::json_str(method)),("id",base_codec::json_str(id))])
 }
 
-fn Sharing::answered(self : Sharing, w : World, asked : Asked, result : Result[host_mesh::PeerAnswer,String]) -> Unit {
+fn Sharing::answered(self : Sharing, w : World, asked : Asked, result : Result[host_mesh::PeerAnswer,String], unreached : Bool) -> Unit {
   match asked {
-    LendUp(id,host,share,gen,rejected,to) => { self.lent_here(w,id,host,share,gen,rejected,to,result); return }
+    LendUp(id,host,share,gen,rejected,to) => { self.lent_here(w,id,host,share,gen,rejected,to,result,unreached); return }
     Fresh(what) => { self.fresh(w,what,result); return }
     AutoTold(peer) => match result {
       Ok(_) => { let _ = self.auto_untold.remove(peer); self.auto_told.set(peer,true) }

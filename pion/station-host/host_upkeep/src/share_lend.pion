@@ -187,7 +187,7 @@ fn Sharing::borrow_lend(self : Sharing, w : World, id : String, ws : String, rej
   self.ask(host,Some(at),request,LendUp(id,host,share,self.gens.get(share).unwrap_or(0),rejected,to))
 }
 
-fn Sharing::lent_here(self : Sharing, w : World, id : String, host : String, share : String, gen : Int, rejected : Bool, to : host_mesh::Reply, result : Result[host_mesh::PeerAnswer,String]) -> Unit {
+fn Sharing::lent_here(self : Sharing, w : World, id : String, host : String, share : String, gen : Int, rejected : Bool, to : host_mesh::Reply, result : Result[host_mesh::PeerAnswer,String], unreached : Bool) -> Unit {
   // (the copy as it is now: the same host's same share, nothing heard of it since, or nothing is used of the answer)
   let p = match borrowed_of(w,self.data,id) { Some((p,h,s)) if h == host && s == share && self.current(share,host,gen) => p; _ => { to.tell(Err(self.not_lent(w))); return } }
   let home = home_of(self.data,p)
@@ -211,34 +211,49 @@ fn Sharing::lent_here(self : Sharing, w : World, id : String, host : String, sha
       }
     }
     Err(e) => {
-      // The host's own word that this station may not use it (no longer for it, disabled there): nothing lent before
-      // is used, its copy fetched again.
-      if e == NOT_FOR_IT || e == HOST_DISABLED {
-        let clean = unlent(home)
-        if clean != !self.state.unclean.contains(share) {
-          if clean { let _ = self.state.unclean.remove(share) } else { self.state.unclean.set(share,true) }
-          match self.state.save(w,self.data) { Err(err) => io_eprintln(w,"share: " + err); Ok(_) => () }
+      let kept = if jstr(p,"runtime") == "codex" { let (_,at) = codex_auth(w,home + "/auth.json"); at - now } else { 0L }
+      match lend_failed(e,unreached,jstr(p,"runtime"),rejected,self.state.unclean.contains(share),kept) {
+        UseKept => {
+          io_eprintln(w,"share: the host was not reached; the login lent before is used: " + id + ": " + e)
+          to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("expiresAt",base_codec::json_int64(now + kept))]),None)))
         }
-        match self.state.borrowed.get(share) { Some(had) => { base_codec::json_obj_set(had,"stale",base_codec::json_bool(true)); self.bump(share) }; None => () }
-        self.pass(w)
-        io_eprintln(w,"share: its host does not lend it: " + id + ": " + e)
-        to.tell(Err(e))
-        return
-      }
-      // (the Codex login lent before, while it lasts: a host not reached a while does not stop a chat; its word that
-      // this station may not have it now, whatever it is, does)
-      if jstr(p,"runtime") == "codex" && !rejected && !self.state.unclean.contains(share) && unreached(e) {
-        let (_,kept) = codex_auth(w,home + "/auth.json")
-        if kept - now >= KEEP_LENT_MS {
-          io_eprintln(w,"share: the host did not lend a new login; the one lent before is used: " + id + ": " + e)
-          to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("expiresAt",base_codec::json_int64(kept))]),None)))
-          return
+        Withdrawn => {
+          // The host's own word that this station may not use it (no longer for it, disabled there): what was lent
+          // before taken out, its copy fetched again.
+          let clean = unlent(home)
+          if clean != !self.state.unclean.contains(share) {
+            if clean { let _ = self.state.unclean.remove(share) } else { self.state.unclean.set(share,true) }
+            match self.state.save(w,self.data) { Err(err) => io_eprintln(w,"share: " + err); Ok(_) => () }
+          }
+          match self.state.borrowed.get(share) { Some(had) => { base_codec::json_obj_set(had,"stale",base_codec::json_bool(true)); self.bump(share) }; None => () }
+          self.pass(w)
+          io_eprintln(w,"share: its host does not lend it: " + id + ": " + e)
+          to.tell(Err(e))
+        }
+        Refused => {
+          io_eprintln(w,"share: the host did not lend it: " + id + ": " + e)
+          to.tell(Err(if e.contains("the host's login has expired: ") { e } else { self.not_lent(w) }))
         }
       }
-      io_eprintln(w,"share: the host did not lend it: " + id + ": " + e)
-      to.tell(Err(if e.contains("the host's login has expired: ") { e } else { self.not_lent(w) }))
     }
   }
+}
+
+enum LendFailed {
+  // The Codex login lent before goes on (the host was not reached).
+  UseKept
+  // The host's word that this station may not use it: what was lent before taken out.
+  Withdrawn
+  Refused
+}
+
+// What a borrower does when a lend fails (`e`; `unreached`: the transport said the host was not reached, never a
+// word of the host's): the Codex login lent before goes on only while the host is not reached, it lasts KEEP_LENT_MS
+// more (`kept_left`), it was not refused itself and none lent before was left in its home against the host's word.
+fn lend_failed(e : String, unreached : Bool, runtime : String, rejected : Bool, unclean : Bool, kept_left : Int64) -> LendFailed {
+  if !unreached && (e == NOT_FOR_IT || e == HOST_DISABLED) { return Withdrawn }
+  if unreached && runtime == "codex" && !rejected && !unclean && kept_left >= KEEP_LENT_MS { return UseKept }
+  Refused
 }
 
 // `ms` since the epoch as JavaScript's `toISOString` writes it.
@@ -256,12 +271,4 @@ fn iso_ms(ms : Int64) -> String {
   let y = yoe + era * 400L + (if m <= 2L { 1L } else { 0L })
   let pad = fn(n : Int64, width : Int) -> String { let s = n.to_string(); let sb = StringBuilder(); for _ in s.length()..<width { sb.write_char('0') }; sb.write_string(s); sb.to_string() }
   pad(y,4) + "-" + pad(m,2) + "-" + pad(d,2) + "T" + pad(rem / 3600000L,2) + ":" + pad(rem / 60000L % 60L,2) + ":" + pad(rem / 1000L % 60L,2) + "." + pad(rem % 1000L,3) + "Z"
-}
-
-// Whether a lend's failure is the host not reached (the mesh's words), not its word on the lend.
-fn unreached(e : String) -> Bool {
-  for said in ["peer request timed out","the other station did not answer","the other station answered nothing","peer transport","station has no current admitted peer","station mesh stopped","the other station did not take the connection"] {
-    if e.starts_with(said) { return true }
-  }
-  false
 }
