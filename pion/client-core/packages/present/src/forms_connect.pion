@@ -8,7 +8,7 @@ import "i18n"
 import "protocol"
 
 /// A wizard as its page left it (`FlowDraft`): its `generation` (an answer advances only the wizard it was asked for).
-struct FormFlow {
+pub struct FormFlow {
   generation : Int
   mut pending : Bool
   mut value : base_codec::Json
@@ -24,7 +24,7 @@ let FM_COMMA_STEPS : Array[String] = ["commaBind", "commaLine"]
 let FM_GROUP_STEPS : Array[String] = ["groupBind", "groupForm"]
 
 /// `pickOf(station, form)`'s `of`: the model control of the connect being added.
-fn fm_pick_of(form : String) -> String {
+pub fn fm_pick_of(form : String) -> String {
   "connect-new:" + form
 }
 
@@ -231,7 +231,7 @@ fn fm_comma_line_ready(line : String) -> Bool {
 }
 
 /// `initial`: a wizard as it opens (`input`: `resume`, a Slack app made already; `mobile`).
-fn fm_flow_initial(input : base_codec::Json, product_name : String) -> base_codec::Json {
+pub fn fm_flow_initial(input : base_codec::Json, product_name : String) -> base_codec::Json {
   let resume = cj_string(input, "resume").is_some()
   let resume_value = match cj_get(input, "resume") {
     Some(v) => v
@@ -272,7 +272,7 @@ fn fm_flow_initial(input : base_codec::Json, product_name : String) -> base_code
 }
 
 /// `registrationOf`: a registration's state as the station follows it (the overview), else as it was started.
-fn fm_registration_of(overview : base_codec::Json, f : base_codec::Json) -> base_codec::Json {
+pub fn fm_registration_of(overview : base_codec::Json, f : base_codec::Json) -> base_codec::Json {
   let id = match cj_string(f, "registration") {
     Some(i) => i
     None => return base_codec::Json::Null
@@ -410,7 +410,7 @@ fn fm_index_of(xs : Array[String], x : String) -> Int {
 
 /// `ConnectFlows.value`: the wizard as drawn of what it holds, its station's overview (none while not read) and the
 /// model control of the connect being added (`picked`, none while not known).
-fn fm_flow_view(
+pub fn fm_flow_view(
   value : base_codec::Json,
   pending : Bool,
   overview : base_codec::Json,
@@ -640,7 +640,7 @@ fn fm_sorted_keys(v : base_codec::Json) -> Array[String] {
 
 /// `ConnectFlows.edit`: what is typed or picked, each field checked first (a wrong one refused, nothing of it taken
 /// past it).
-fn fm_flow_edit(d : FormFlow, patch : base_codec::Json, lang : String) -> Result[Unit, protocol::CoreError] {
+pub fn fm_flow_edit(d : FormFlow, patch : base_codec::Json, lang : String) -> Result[Unit, protocol::CoreError] {
   if d.pending {
     return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.busy")))
   }
@@ -895,7 +895,7 @@ fn fm_flow_request(v : base_codec::Json, action : String, token_input : base_cod
 
 /// `ConnectFlows.finish`: a step's answer moves the wizard on (or says why not); taken only for the generation it was
 /// asked of. Whether it was.
-fn fm_flow_finish(d : FormFlow, generation : Int, action : String, result : Result[base_codec::Json, protocol::CoreError]) -> Bool {
+pub fn fm_flow_finish(d : FormFlow, generation : Int, action : String, result : Result[base_codec::Json, protocol::CoreError]) -> Bool {
   if d.generation != generation {
     return false
   }
@@ -965,7 +965,7 @@ fn fm_flow_finish(d : FormFlow, generation : Int, action : String, result : Resu
 
 /// `ConnectFlows.go`: the wizard taken to `to` (`back`: where it says back is) where it may go; `{ close: true }` where
 /// it closes.
-fn fm_flow_go(d : FormFlow, view : base_codec::Json, to : String, lang : String) -> Result[base_codec::Json, protocol::CoreError] {
+pub fn fm_flow_go(d : FormFlow, view : base_codec::Json, to : String, lang : String) -> Result[base_codec::Json, protocol::CoreError] {
   let target = if to == "back" {
     match cj_string(view, "back") {
       Some(b) => b
@@ -993,7 +993,7 @@ fn fm_flow_go(d : FormFlow, view : base_codec::Json, to : String, lang : String)
 
 /// `ConnectFlows.begin`: one step's request captured (its operation and params, the station put), the wizard waiting
 /// meanwhile; refused where the step is not ready or one is on its way.
-fn fm_flow_begin(d : FormFlow, view : base_codec::Json, station : String, action : String, token_input : base_codec::Json, verified : Bool, lang : String) -> Result[(String, base_codec::Json), protocol::CoreError] {
+pub fn fm_flow_begin(d : FormFlow, view : base_codec::Json, station : String, action : String, token_input : base_codec::Json, verified : Bool, lang : String) -> Result[(String, base_codec::Json), protocol::CoreError] {
   let (name, params) = match fm_flow_request(view, action, token_input, verified) {
     Some(r) => r
     None => return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.not_ready")))

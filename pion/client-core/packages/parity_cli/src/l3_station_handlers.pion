@@ -1,12 +1,13 @@
-// L3 differential handlers of a station's overview as the clients show it (`sync::present_profile`,
-// `sync::present_connect`, `sync::decorate_overview`, `sync::overview_shown`, `sync::conform_ty`) and of the
+// L3 differential handlers of a station's overview as the clients show it (`present::present_profile`,
+// `present::present_connect`, `present::decorate_overview`, `present::overview_shown`, `present::conform_ty`) and of the
 // `station`, `stationPart` and `chat` topics as a `ClientCore` answers them, for `test/parity-l3.test.mjs` against
 // `client/core-ts/src/present.ts`, `client/core-ts/src/conform.ts` and a TypeScript `Core` fed the same station.
 
 import "base_codec"
 import "sync"
+import "present"
 
-fn psh_clock(args : base_codec::Json) -> sync::PresentClock {
+fn psh_clock(args : base_codec::Json) -> present::PresentClock {
   let now = match base_codec::json_get(args, "now") {
     Some(base_codec::Json::Num(n, _)) => n.to_int64()
     _ => 0L
@@ -15,20 +16,20 @@ fn psh_clock(args : base_codec::Json) -> sync::PresentClock {
     Some(base_codec::Json::Num(n, _)) => n.to_int()
     _ => 0
   }
-  sync::PresentClock::{ now, offset_min: offset, lang: get_str(args, "lang"), origin: "" }
+  present::PresentClock::{ now, offset_min: offset, lang: get_str(args, "lang"), origin: "" }
 }
 
 /// A schema.ts type as the test writes it (`"String"`, `{ "opt": … }`, …).
-fn psh_ty(v : base_codec::Json) -> sync::SchTy {
+fn psh_ty(v : base_codec::Json) -> present::SchTy {
   match v {
-    base_codec::Json::Str(s) => match sync::shape_of(s) { Some(_) => sync::SchTy::Named(s); None => sync::SchTy::Prim(s) }
+    base_codec::Json::Str(s) => match present::shape_of(s) { Some(_) => present::SchTy::Named(s); None => present::SchTy::Prim(s) }
     _ =>
     match base_codec::json_get(v, "opt") {
-      Some(t) => sync::SchTy::Opt(psh_ty(t))
+      Some(t) => present::SchTy::Opt(psh_ty(t))
       None =>
       match base_codec::json_get(v, "vec") {
-        Some(t) => sync::SchTy::Vec(psh_ty(t))
-        None => match base_codec::json_get(v, "map") { Some(t) => sync::SchTy::Map(psh_ty(t)); None => sync::SchTy::Prim("Value") }
+        Some(t) => present::SchTy::Vec(psh_ty(t))
+        None => match base_codec::json_get(v, "map") { Some(t) => present::SchTy::Map(psh_ty(t)); None => present::SchTy::Prim("Value") }
       }
     }
   }
@@ -36,26 +37,26 @@ fn psh_ty(v : base_codec::Json) -> sync::SchTy {
 
 pub fn handle_l3_station_op(op : String, args : base_codec::Json, sess : ParityCoreSession) -> Option[String] {
   if op == "present.profile" {
-    return Some(ok_resp(sync::present_profile(get_json(args, "p"), get_str(args, "lang"))))
+    return Some(ok_resp(present::present_profile(get_json(args, "p"), get_str(args, "lang"))))
   }
   if op == "present.connect" {
-    return Some(ok_resp(sync::present_connect(get_json(args, "c"), get_str(args, "lang"))))
+    return Some(ok_resp(present::present_connect(get_json(args, "c"), get_str(args, "lang"))))
   }
   if op == "present.overview" {
     let c = psh_clock(args)
     let station = get_str(args, "station")
-    let decorated = sync::decorate_overview(get_json(args, "value"), c, Some(station))
-    return Some(ok_resp(base_codec::json_obj([("decorated", decorated), ("shown", sync::overview_shown(get_json(args, "value"), c, station))])))
+    let decorated = present::decorate_overview(get_json(args, "value"), c, Some(station))
+    return Some(ok_resp(base_codec::json_obj([("decorated", decorated), ("shown", present::overview_shown(get_json(args, "value"), c, station))])))
   }
   if op == "present.times" {
-    return Some(ok_resp(sync::present_times(get_json(args, "value"), psh_clock(args))))
+    return Some(ok_resp(present::present_times(get_json(args, "value"), psh_clock(args))))
   }
   if op == "present.agentParts" {
     let connect = match base_codec::json_get(args, "connect") {
       Some(base_codec::Json::Str(c)) => Some(c)
       _ => None
     }
-    let parts = sync::chat_agent_overview_parts(get_json(args, "overview"), get_json(args, "raw"), connect, psh_clock(args))
+    let parts = present::chat_agent_overview_parts(get_json(args, "overview"), get_json(args, "raw"), connect, psh_clock(args))
     return Some(ok_resp(base_codec::json_obj(parts)))
   }
   // A `ClientCore` of workspace `ws` with station `ws/st` as the cloud's view (`view`) lists it, its overview as the
@@ -117,7 +118,7 @@ pub fn handle_l3_station_op(op : String, args : base_codec::Json, sess : ParityC
     return Some(ok_resp(base_codec::json_obj([("station", page), ("parts", base_codec::json_obj(parts))])))
   }
   if op == "conform" {
-    return Some(ok_resp(match sync::conform_ty(psh_ty(get_json(args, "ty")), get_json(args, "value")) {
+    return Some(ok_resp(match present::conform_ty(psh_ty(get_json(args, "ty")), get_json(args, "value")) {
       Some(v) => base_codec::json_obj([("ok", v)])
       None => base_codec::json_obj([("error", base_codec::json_bool(true))])
     }))

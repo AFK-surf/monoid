@@ -7,7 +7,7 @@
 import "base_codec"
 
 /// A field's type, as far as sending it reads it.
-enum ShapeTy {
+pub enum ShapeTy {
   Str
   Bool
   Num
@@ -270,7 +270,7 @@ fn shape_default(ty : ShapeTy) -> base_codec::Json {
 }
 
 /// `fit`: `v` as type `ty` sends it.
-fn shape_fit(v : base_codec::Json, ty : ShapeTy) -> base_codec::Json {
+pub fn shape_fit(v : base_codec::Json, ty : ShapeTy) -> base_codec::Json {
   match ty {
     ShapeTy::Opt(inner) => if cj_none(v) { base_codec::Json::Null } else { shape_fit(v, inner) }
     ShapeTy::Vec(inner) => {

@@ -16,12 +16,12 @@ let CHOOSE_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor
 // ── reading a value as the TypeScript core reads it ──
 
 /// `get(v, k)`: the field, `None` where it is not there (or `v` is no object).
-fn cj_get(v : base_codec::Json, k : String) -> Option[base_codec::Json] {
+pub fn cj_get(v : base_codec::Json, k : String) -> Option[base_codec::Json] {
   base_codec::json_get(v, k)
 }
 
 /// `get(v, k)` or JSON null where it is not there.
-fn cj_at(v : base_codec::Json, k : String) -> base_codec::Json {
+pub fn cj_at(v : base_codec::Json, k : String) -> base_codec::Json {
   match base_codec::json_get(v, k) {
     Some(x) => x
     None => base_codec::Json::Null
@@ -29,7 +29,7 @@ fn cj_at(v : base_codec::Json, k : String) -> base_codec::Json {
 }
 
 /// `text(get(v, k))`: a string that is not empty.
-fn cj_text(v : base_codec::Json, k : String) -> Option[String] {
+pub fn cj_text(v : base_codec::Json, k : String) -> Option[String] {
   match base_codec::json_get(v, k) {
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
     _ => None
@@ -37,7 +37,7 @@ fn cj_text(v : base_codec::Json, k : String) -> Option[String] {
 }
 
 /// `text(v)`.
-fn cj_text_of(v : base_codec::Json) -> Option[String] {
+pub fn cj_text_of(v : base_codec::Json) -> Option[String] {
   match v {
     base_codec::Json::Str(s) => if s.length() > 0 { Some(s) } else { None }
     _ => None
@@ -45,7 +45,7 @@ fn cj_text_of(v : base_codec::Json) -> Option[String] {
 }
 
 /// `typeof get(v, k) === "string"`.
-fn cj_string(v : base_codec::Json, k : String) -> Option[String] {
+pub fn cj_string(v : base_codec::Json, k : String) -> Option[String] {
   match base_codec::json_get(v, k) {
     Some(base_codec::Json::Str(s)) => Some(s)
     _ => None
@@ -53,7 +53,7 @@ fn cj_string(v : base_codec::Json, k : String) -> Option[String] {
 }
 
 /// `arr(get(v, k))`.
-fn cj_arr(v : base_codec::Json, k : String) -> Array[base_codec::Json] {
+pub fn cj_arr(v : base_codec::Json, k : String) -> Array[base_codec::Json] {
   match base_codec::json_get(v, k) {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => []
@@ -61,7 +61,7 @@ fn cj_arr(v : base_codec::Json, k : String) -> Array[base_codec::Json] {
 }
 
 /// `arr(v)`.
-fn cj_arr_of(v : base_codec::Json) -> Array[base_codec::Json] {
+pub fn cj_arr_of(v : base_codec::Json) -> Array[base_codec::Json] {
   match v {
     base_codec::Json::Arr(xs) => xs
     _ => []
@@ -69,7 +69,7 @@ fn cj_arr_of(v : base_codec::Json) -> Array[base_codec::Json] {
 }
 
 /// `get(v, k) === true`.
-fn cj_true(v : base_codec::Json, k : String) -> Bool {
+pub fn cj_true(v : base_codec::Json, k : String) -> Bool {
   match base_codec::json_get(v, k) {
     Some(base_codec::Json::Bool(b)) => b
     _ => false
@@ -77,7 +77,7 @@ fn cj_true(v : base_codec::Json, k : String) -> Bool {
 }
 
 /// `get(v, k) === false`.
-fn cj_false(v : base_codec::Json, k : String) -> Bool {
+pub fn cj_false(v : base_codec::Json, k : String) -> Bool {
   match base_codec::json_get(v, k) {
     Some(base_codec::Json::Bool(b)) => !b
     _ => false
@@ -93,7 +93,7 @@ fn cj_null(v : base_codec::Json, k : String) -> Bool {
 }
 
 /// `typeof get(v, k) === "boolean"`.
-fn cj_bool(v : base_codec::Json, k : String) -> Option[Bool] {
+pub fn cj_bool(v : base_codec::Json, k : String) -> Option[Bool] {
   match base_codec::json_get(v, k) {
     Some(base_codec::Json::Bool(b)) => Some(b)
     _ => None
@@ -101,7 +101,7 @@ fn cj_bool(v : base_codec::Json, k : String) -> Option[Bool] {
 }
 
 /// `typeof get(v, k) === "number"`.
-fn cj_num(v : base_codec::Json, k : String) -> Option[Double] {
+pub fn cj_num(v : base_codec::Json, k : String) -> Option[Double] {
   match base_codec::json_get(v, k) {
     Some(base_codec::Json::Num(n, _)) => Some(n)
     _ => None
@@ -109,7 +109,7 @@ fn cj_num(v : base_codec::Json, k : String) -> Option[Double] {
 }
 
 /// `v === null` (or undefined, as JSON has no undefined).
-fn cj_none(v : base_codec::Json) -> Bool {
+pub fn cj_none(v : base_codec::Json) -> Bool {
   match v {
     base_codec::Json::Null => true
     _ => false
@@ -117,7 +117,7 @@ fn cj_none(v : base_codec::Json) -> Bool {
 }
 
 /// `isObject(v)`.
-fn cj_is_obj(v : base_codec::Json) -> Bool {
+pub fn cj_is_obj(v : base_codec::Json) -> Bool {
   match v {
     base_codec::Json::Obj(_) => true
     _ => false
@@ -125,7 +125,7 @@ fn cj_is_obj(v : base_codec::Json) -> Bool {
 }
 
 /// `"k" in v` of an object.
-fn cj_in(v : base_codec::Json, k : String) -> Bool {
+pub fn cj_in(v : base_codec::Json, k : String) -> Bool {
   match v {
     base_codec::Json::Obj(fs) => {
       for i in 0..<fs.length() {
@@ -140,7 +140,7 @@ fn cj_in(v : base_codec::Json, k : String) -> Bool {
 }
 
 /// `{ ...v, k: x }`: a fresh object with `k` put (in its place where it was, else last).
-fn cj_with(v : base_codec::Json, k : String, x : base_codec::Json) -> base_codec::Json {
+pub fn cj_with(v : base_codec::Json, k : String, x : base_codec::Json) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   let mut put = false
   match v {
@@ -163,7 +163,7 @@ fn cj_with(v : base_codec::Json, k : String, x : base_codec::Json) -> base_codec
 }
 
 /// A fresh object without `k`.
-fn cj_without(v : base_codec::Json, k : String) -> base_codec::Json {
+pub fn cj_without(v : base_codec::Json, k : String) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   match v {
     base_codec::Json::Obj(fs) => {
@@ -179,7 +179,7 @@ fn cj_without(v : base_codec::Json, k : String) -> base_codec::Json {
 }
 
 /// The fields of an object (none of anything else).
-fn cj_fields(v : base_codec::Json) -> Array[(String, base_codec::Json)] {
+pub fn cj_fields(v : base_codec::Json) -> Array[(String, base_codec::Json)] {
   match v {
     base_codec::Json::Obj(fs) => fs
     _ => []
@@ -187,7 +187,7 @@ fn cj_fields(v : base_codec::Json) -> Array[(String, base_codec::Json)] {
 }
 
 /// `{ ...a, ...b }` of two objects.
-fn cj_merge(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json {
+pub fn cj_merge(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   let fa = cj_fields(a)
   for i in 0..<fa.length() {
@@ -201,7 +201,7 @@ fn cj_merge(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json {
 }
 
 /// `equal(a, b)`: alike in value (`util.ts` `equal`).
-fn cj_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
+pub fn cj_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
   match (a, b) {
     (base_codec::Json::Null, base_codec::Json::Null) => true
     (base_codec::Json::Bool(x), base_codec::Json::Bool(y)) => x == y
@@ -235,7 +235,7 @@ fn cj_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
 }
 
 /// A string of `x` (`JSON` null where none).
-fn cj_opt_str(x : Option[String]) -> base_codec::Json {
+pub fn cj_opt_str(x : Option[String]) -> base_codec::Json {
   match x {
     Some(s) => base_codec::json_str(s)
     None => base_codec::Json::Null
@@ -243,7 +243,7 @@ fn cj_opt_str(x : Option[String]) -> base_codec::Json {
 }
 
 /// A number of `x` (`JSON` null where none).
-fn cj_opt_num(x : Option[Double]) -> base_codec::Json {
+pub fn cj_opt_num(x : Option[Double]) -> base_codec::Json {
   match x {
     Some(n) => if n.floor() == n && n < 9007199254740992.0 && n > -9007199254740992.0 { base_codec::json_int64(n.to_int64()) } else { base_codec::json_num(n) }
     None => base_codec::Json::Null
@@ -251,7 +251,7 @@ fn cj_opt_num(x : Option[Double]) -> base_codec::Json {
 }
 
 /// A boolean of `x` (`JSON` null where none).
-fn cj_opt_bool(x : Option[Bool]) -> base_codec::Json {
+pub fn cj_opt_bool(x : Option[Bool]) -> base_codec::Json {
   match x {
     Some(b) => base_codec::json_bool(b)
     None => base_codec::Json::Null
@@ -259,7 +259,7 @@ fn cj_opt_bool(x : Option[Bool]) -> base_codec::Json {
 }
 
 /// `xs.includes(x)` of strings.
-fn ch_has(xs : Array[String], x : String) -> Bool {
+pub fn ch_has(xs : Array[String], x : String) -> Bool {
   for i in 0..<xs.length() {
     if xs[i] == x {
       return true
@@ -269,7 +269,7 @@ fn ch_has(xs : Array[String], x : String) -> Bool {
 }
 
 /// The strings of a list (`filter((x): x is string => ...)`), those empty too where `empty`.
-fn ch_strings(xs : Array[base_codec::Json], empty : Bool = true) -> Array[String] {
+pub fn ch_strings(xs : Array[base_codec::Json], empty : Bool = true) -> Array[String] {
   let out : Array[String] = []
   for i in 0..<xs.length() {
     match xs[i] {
@@ -281,7 +281,7 @@ fn ch_strings(xs : Array[base_codec::Json], empty : Bool = true) -> Array[String
 }
 
 /// A list of strings as JSON.
-fn ch_str_arr(xs : Array[String]) -> base_codec::Json {
+pub fn ch_str_arr(xs : Array[String]) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   for i in 0..<xs.length() {
     out.push(base_codec::json_str(xs[i]))
@@ -299,7 +299,7 @@ fn ch_round(v : Double) -> Int64 {
 }
 
 /// A whole number of `n` (`String(n)` of a JavaScript number that is whole).
-fn ch_num_text(n : Double) -> String {
+pub fn ch_num_text(n : Double) -> String {
   if n.floor() == n && n < 9007199254740992.0 && n > -9007199254740992.0 {
     n.to_int64().to_string()
   } else {
@@ -312,7 +312,7 @@ fn ch_num_text(n : Double) -> String {
 // (`format.ts` `runtimeLabel` is `cc_calls_ops_shape.pion`'s `runtime_label`)
 
 /// `format.ts` `runtimeShort`: the runtimes by their short names (CC, DSH).
-fn runtime_short(runtime : String) -> String {
+pub fn runtime_short(runtime : String) -> String {
   match runtime {
     "claude" => "CC"
     "codex" => "Codex"
@@ -330,7 +330,7 @@ fn runtime_short(runtime : String) -> String {
 }
 
 /// Where `r` comes in `CHOOSE_RUNTIMES` (its length where it is none of them).
-fn runtime_rank(r : String) -> Int {
+pub fn runtime_rank(r : String) -> Int {
   for i in 0..<CHOOSE_RUNTIMES.length() {
     if CHOOSE_RUNTIMES[i] == r {
       return i
@@ -341,7 +341,7 @@ fn runtime_rank(r : String) -> Int {
 
 /// `format.ts` `effortLabel`: how hard a model thinks as the model's picker says it (高, High); one the words do not
 /// know, as it is spelled, its first letter up.
-fn effort_label(effort : String, lang : String) -> String {
+pub fn effort_label(effort : String, lang : String) -> String {
   let key = match effort {
     "high" => "web-main.model.effortLevel.high"
     "low" => "web-main.model.effortLevel.low"
@@ -370,7 +370,7 @@ fn ch_cut(v : Double, unit : String) -> String {
 }
 
 /// `format.ts` `compactNumber`: 950, 1.2K, 3.4M, 2.4B.
-fn compact_number(n : Double) -> String {
+pub fn compact_number(n : Double) -> String {
   if n >= 1000000000.0 {
     return ch_cut(n / 1000000000.0, "B")
   }
@@ -404,7 +404,7 @@ fn time_until(ms : Double, now : Int64, lang : String) -> String {
 // ── reasoning.ts ──
 
 /// `reasoning.ts` `fallback`: a runtime's usual levels (`views::reasoning_fallback`, which the chat's agents say too).
-fn reasoning_fallback(runtime : String) -> Array[String] {
+pub fn reasoning_fallback(runtime : String) -> Array[String] {
   views::reasoning_fallback(runtime)
 }
 
@@ -488,7 +488,7 @@ fn reasoning_common(lists : Array[Array[String]], runtime : String) -> Array[Str
 // ── model-speed.ts ──
 
 /// `model-speed.ts` `modelSpeed`.
-fn model_speed_of(v : Option[base_codec::Json]) -> Option[String] {
+pub fn model_speed_of(v : Option[base_codec::Json]) -> Option[String] {
   match v {
     Some(base_codec::Json::Str(s)) => if s == "standard" || s == "fast" || s == "ultrafast" { Some(s) } else { None }
     _ => None
@@ -529,7 +529,7 @@ fn ultrafast_model(m : Option[String], reported : Option[base_codec::Json]) -> B
 }
 
 /// `model-speed.ts` `speedFields`: `speed` put where `v` says one.
-fn push_speed(out : Array[(String, base_codec::Json)], speed : Option[String]) -> Unit {
+pub fn push_speed(out : Array[(String, base_codec::Json)], speed : Option[String]) -> Unit {
   match speed {
     Some(s) => base_codec::json_obj_set(out, "speed", base_codec::json_str(s))
     None => ()
@@ -546,7 +546,7 @@ fn model_same(a : String, b : String) -> Bool {
 let AGY_LEVELS : Array[String] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 /// `model-key.ts` `splitAgyTier`: an Antigravity tiered id as its model and thinking level.
-fn split_agy_tier(id : String) -> Option[(String, String)] {
+pub fn split_agy_tier(id : String) -> Option[(String, String)] {
   let trimmed = id.trim()
   match mn_trailing_level(trimmed, AGY_LEVELS) {
     Some(e) => Some((trimmed.slice(0, trimmed.length() - e.length() - 1), e))
@@ -555,7 +555,7 @@ fn split_agy_tier(id : String) -> Option[(String, String)] {
 }
 
 /// `model-key.ts` `splitDevinFusion` whole: `(model, lead, side, leadEffort)`.
-fn split_devin_fusion_whole(id : String) -> Option[(String, String, String, Option[String])] {
+pub fn split_devin_fusion_whole(id : String) -> Option[(String, String, String, Option[String])] {
   let trimmed = id.trim()
   if !trimmed.starts_with("fusion-") {
     return None
@@ -588,7 +588,7 @@ let DEVIN_FUSION_SIDES : Array[String] = [
 ]
 
 /// `model.ts` `devinFusionSidesFor`: the sidekicks Devin offers for `lead`; `None` for one not a Fusion lead.
-fn devin_fusion_sides_for(lead : String) -> Option[Array[String]] {
+pub fn devin_fusion_sides_for(lead : String) -> Option[Array[String]] {
   let k = model_key(lead)
   if !ch_has(DEVIN_FUSION_LEADS, k) {
     return None
@@ -740,7 +740,7 @@ fn model_short_name(id : String, lang : String) -> String {
 }
 
 /// `model.ts` `shortIfShorter`: the short name where it is not the name.
-fn short_if_shorter(id : String, lang : String) -> Option[String] {
+pub fn short_if_shorter(id : String, lang : String) -> Option[String] {
   let s = model_short_name(id, lang)
   if s != model_name(id, lang) {
     Some(s)
@@ -761,7 +761,7 @@ fn model_family(id : String, lang : String) -> Option[String] {
 
 /// `present.ts` `maker`: who made a model, as the station's catalog says (`said`: its `modelMakers` entry), else
 /// known by its name; `{ id, name }`, null where not known.
-fn model_maker_said(m : Option[String], said : base_codec::Json, lang : String) -> base_codec::Json {
+pub fn model_maker_said(m : Option[String], said : base_codec::Json, lang : String) -> base_codec::Json {
   let found = match cj_string(said, "maker") {
     Some(lab) => if lab.length() > 0 { Some(views::lab_maker(lab, cj_string(said, "makerName"), lang=lang)) } else { None }
     None => None
@@ -781,7 +781,7 @@ fn model_maker_said(m : Option[String], said : base_codec::Json, lang : String) 
 }
 
 /// `present.ts` `profileName`: its `name`, else a `label` not empty, else its `id`.
-fn profile_name_of(p : base_codec::Json) -> String {
+pub fn profile_name_of(p : base_codec::Json) -> String {
   match cj_string(p, "name") {
     Some(n) => n
     None =>
@@ -843,7 +843,7 @@ fn plan_name(plan : String, runtime : Option[String]) -> String {
 }
 
 /// `present.ts` `profilePlanText`: the subscription tier as the account named it most recently.
-fn profile_plan_text(p : base_codec::Json, lang : String) -> String {
+pub fn profile_plan_text(p : base_codec::Json, lang : String) -> String {
   if cj_text(cj_at(p, "access"), "kind") != Some("subscription") {
     return ""
   }
@@ -1003,7 +1003,7 @@ fn cq_suspended(s : String) -> Bool {
 }
 
 /// `present.ts` `legacyCodexQuota`: a Codex allowance that could not be read, said in the person's words.
-fn legacy_codex_quota(p : base_codec::Json, lang : String) -> base_codec::Json {
+pub fn legacy_codex_quota(p : base_codec::Json, lang : String) -> base_codec::Json {
   let q = cj_at(p, "quota")
   let state = cj_string(q, "state")
   let detail = match cj_string(q, "detail") {
@@ -1033,7 +1033,7 @@ fn legacy_codex_quota(p : base_codec::Json, lang : String) -> base_codec::Json {
 
 /// `profile-scope.ts` `profileServes`: whether a station's profile can run chats of `workspace` (what it says, else,
 /// a station from before, its joined workspaces' list; every one in its home).
-fn profile_serves(p : base_codec::Json, workspace : String, joined : Bool) -> Bool {
+pub fn profile_serves(p : base_codec::Json, workspace : String, joined : Bool) -> Bool {
   match cj_bool(p, "serves") {
     Some(b) => return b
     None => ()
@@ -1049,7 +1049,7 @@ fn profile_serves(p : base_codec::Json, workspace : String, joined : Bool) -> Bo
 
 /// `station-busy.ts` `full`: a station whose CPUs are this busy (or whose load per core is this high) is chosen only
 /// when every one is.
-fn busy_full(cpu : Option[Double]) -> Bool {
+pub fn busy_full(cpu : Option[Double]) -> Bool {
   match cpu {
     Some(c) => c >= 0.9
     None => false
@@ -1057,7 +1057,7 @@ fn busy_full(cpu : Option[Double]) -> Bool {
 }
 
 /// `station-busy.ts` `weight`: an agent running counts one, each quarter of its CPUs busy one more.
-fn busy_weight(agents : Double, cpu : Option[Double]) -> Double {
+pub fn busy_weight(agents : Double, cpu : Option[Double]) -> Double {
   let a = if agents > 0.0 { agents } else { 0.0 }
   let c0 = match cpu {
     Some(c) => c
@@ -1065,4 +1065,21 @@ fn busy_weight(agents : Double, cpu : Option[Double]) -> Double {
   }
   let c = if c0 < 0.0 { 0.0 } else if c0 > 1.0 { 1.0 } else { c0 }
   a + ch_round(c * 4.0).to_double()
+}
+
+/// `format.ts` `runtimeLabel`.
+pub fn runtime_label(runtime : String) -> String {
+  match runtime {
+    "codex" => "Codex"
+    "dsh" => "DeepSeek Harness"
+    "grok" => "Grok Build"
+    "cursor" => "Cursor"
+    "devin" => "Devin"
+    "hermes" => "Hermes Agent"
+    "agy" => "Antigravity CLI"
+    "pi" => "Pi"
+    "copilot" => "GitHub Copilot"
+    "kiro" => "Kiro"
+    _ => "Claude Code"
+  }
 }

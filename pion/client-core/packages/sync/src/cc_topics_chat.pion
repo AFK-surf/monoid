@@ -6,6 +6,7 @@ import "protocol"
 import "sql"
 import "store"
 import "views"
+import "present"
 
 /// What only the host the core runs in knows as it answers `chats`, `chat` and `stations`: its clock and zone, the
 /// viewer's language and email, and which stations it is linked to now. These topics are answered by
@@ -235,12 +236,12 @@ fn ClientCore::notice_context(self : ClientCore, station : String) -> views::Not
 /// model controls say them (`model.ts` `shortIfShorter`), and what the station's `overview` says of each
 /// (`chat_agent_overview_parts`: its connect, profile, account, attention and speed mark); no message's words read of
 /// a file.
-pub fn chat_agent_reads(overview : base_codec::Json, c : PresentClock) -> views::ChatReads {
+pub fn chat_agent_reads(overview : base_codec::Json, c : present::PresentClock) -> views::ChatReads {
   let lang = c.lang
   views::ChatReads::{
-    model_short: fn(id : String) -> Option[String] { short_if_shorter(id, lang) },
+    model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, lang) },
     overview_parts: fn(raw : base_codec::Json, connect : Option[String]) -> Array[(String, base_codec::Json)] {
-      chat_agent_overview_parts(overview, raw, connect, c)
+      present::chat_agent_overview_parts(overview, raw, connect, c)
     },
     agy_text: fn(_ : String) -> Option[String] { None },
     agy_wanted: fn(_ : String, _ : Option[String]) -> Unit { () },
@@ -250,7 +251,7 @@ pub fn chat_agent_reads(overview : base_codec::Json, c : PresentClock) -> views:
 /// What a chat's page of `station` is said with beyond its own records: its agents' (`chat_agent_reads`, of the
 /// station's overview as kept) and the words of messages sent as files (`cc_agy_texts.pion`).
 fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost) -> views::ChatReads {
-  let c = PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
+  let c = present::PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
   let agents = chat_agent_reads(self.choose_overview_or_null(station), c)
   views::ChatReads::{
     model_short: agents.model_short,

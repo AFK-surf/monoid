@@ -9,6 +9,7 @@
 import "base_codec"
 import "i18n"
 import "protocol"
+import "present"
 
 /// A form call's topic and action (`parseCall`'s `flows`: each form's prefix and the actions it takes), none where
 /// `call_name` is no form's.
@@ -52,11 +53,11 @@ fn is_form_call(name : String) -> Bool {
 }
 
 /// The token form of a wizard (`tokensOf(station, form)`): the same key, of `slackTokens`.
-fn ClientCore::forms_tokens_of(self : ClientCore, key : String) -> FormTokens {
+fn ClientCore::forms_tokens_of(self : ClientCore, key : String) -> present::FormTokens {
   match self.forms.tokens.get(key) {
     Some(t) => t
     None => {
-      let t = fm_tokens_new()
+      let t = present::fm_tokens_new()
       self.forms.tokens.set(key, t)
       t
     }
@@ -87,27 +88,27 @@ fn ClientCore::forms_operate(self : ClientCore, station : String, form : String,
     Err(e) => return k(Err(e))
   }
   // (Slack's tokens are the token form's; the Feishu path has none)
-  let slack = !fm_str(view, "step").starts_with("feishu")
+  let slack = !present::fm_str(view, "step").starts_with("feishu")
   let mut input = base_codec::json_obj([])
   let mut verified = false
   if slack {
     let t = self.forms_tokens_of(key)
-    let install = match cj_get(cj_at(view, "made"), "state") {
+    let install = match present::cj_get(present::cj_at(view, "made"), "state") {
       Some(s) => s
       None => base_codec::Json::Null
     }
-    match fm_tokens_edit(t, base_codec::json_obj([("install", install)]), fn() -> Int { self.forms_next_revision() }, lang) {
+    match present::fm_tokens_edit(t, base_codec::json_obj([("install", install)]), fn() -> Int { self.forms_next_revision() }, lang) {
       Ok(_) => ()
       Err(e) => return k(Err(e))
     }
     input = t.input
-    verified = !cj_none(t.verified)
+    verified = !present::cj_none(t.verified)
   }
   let d = match self.forms.flows.get(key) {
     Some(d) => d
-    None => return k(Err(fm_invalid(i18n::tr(lang, "core-misc.connect.closed"))))
+    None => return k(Err(present::fm_invalid(i18n::tr(lang, "core-misc.connect.closed"))))
   }
-  let (name, params) = match fm_flow_begin(d, view, station, action, input, verified, lang) {
+  let (name, params) = match present::fm_flow_begin(d, view, station, action, input, verified, lang) {
     Ok(r) => r
     Err(e) => return k(Err(e))
   }
@@ -116,10 +117,10 @@ fn ClientCore::forms_operate(self : ClientCore, station : String, form : String,
   let mut revision : Option[Int] = None
   if slack && action == "verify" {
     let t = self.forms_tokens_of(key)
-    match fm_tokens_begin(t, lang) {
+    match present::fm_tokens_begin(t, lang) {
       Ok((rev, _, _)) => revision = Some(rev)
       Err(e) => {
-        let _ = fm_flow_finish(d, generation, action, Err(e))
+        let _ = present::fm_flow_finish(d, generation, action, Err(e))
         self.forms_flow_finished(station, form)
         return k(Err(e))
       }
@@ -133,21 +134,21 @@ fn ClientCore::forms_operate(self : ClientCore, station : String, form : String,
     match revision {
       Some(rev) => {
         current = match self.forms.tokens.get(key) {
-          Some(t) => fm_tokens_finish(t, rev, answer)
+          Some(t) => present::fm_tokens_finish(t, rev, answer)
           None => false
         }
         self.forms_changed()
       }
       None => ()
     }
-    let transition = if current { answer } else { Err(fm_invalid(i18n::tr(lang, "core-misc.connect.token_changed"))) }
+    let transition = if current { answer } else { Err(present::fm_invalid(i18n::tr(lang, "core-misc.connect.token_changed"))) }
     let taken = match self.forms.flows.get(key) {
-      Some(now) => fm_flow_finish(now, generation, action, transition)
+      Some(now) => present::fm_flow_finish(now, generation, action, transition)
       None => false
     }
     self.forms_flow_finished(station, form)
     if !taken {
-      return k(Err(fm_invalid(i18n::tr(lang, "core-misc.connect.closed"))))
+      return k(Err(present::fm_invalid(i18n::tr(lang, "core-misc.connect.closed"))))
     }
     k(answer)
   })
@@ -177,7 +178,7 @@ fn ClientCore::call_form(self : ClientCore, id : Int64, call_name : String, raw 
   }
   let ok = fn(v : base_codec::Json) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Ok(id, v, None)) }
   let err = fn(e : protocol::CoreError) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Err(id, e)) }
-  let params = if cj_is_obj(raw) { raw } else { base_codec::json_obj([]) }
+  let params = if present::cj_is_obj(raw) { raw } else { base_codec::json_obj([]) }
   let station = match cj_string(params, "station") {
     Some(s) => s
     None => return err(invalid_params(i18n::tr(lang, "core-misc.params.missing", [("field", "station")])))
@@ -198,7 +199,7 @@ fn ClientCore::call_form(self : ClientCore, id : Int64, call_name : String, raw 
     Err(Some(e)) => return err(e)
     Err(None) => return err(ClientCore::pending_confirm_err())
   }
-  let patch = match cj_get(params, "input") {
+  let patch = match present::cj_get(params, "input") {
     Some(p) => p
     None => base_codec::json_obj([])
   }
@@ -245,32 +246,32 @@ fn ClientCore::call_decision_form(self : ClientCore, _id : Int64, station : Stri
     let d = match self.forms.decisions.get(key) {
       Some(d) => {
         if action == "edit" {
-          let _ = fm_decision_value(d, overview, lang)
+          let _ = present::fm_decision_value(d, overview, lang)
         }
         d
       }
       None => {
-        let d = fm_decision_new(overview)
+        let d = present::fm_decision_new(overview)
         self.forms.decisions.set(key, d)
         d
       }
     }
     if action == "edit" {
-      fm_decision_edit(d, overview, patch, lang)?
+      present::fm_decision_edit(d, overview, patch, lang)?
     }
     self.forms_changed()
     return Ok(d.value)
   }
   let d = match self.forms.decisions.get(key) {
     Some(d) => d
-    None => return Err(fm_invalid(i18n::tr(lang, "core-misc.decisionForm.closed")))
+    None => return Err(present::fm_invalid(i18n::tr(lang, "core-misc.decisionForm.closed")))
   }
-  let input = fm_decision_begin(d, lang)?
+  let input = present::fm_decision_begin(d, lang)?
   self.forms_changed()
   self.forms_perform_k("automaticDecisions.save", base_codec::json_obj([("station", base_codec::json_str(station)), ("input", input)]), fn(current : Bool, r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     if current {
       match self.forms.decisions.get(key) {
-        Some(now) => fm_decision_finish(now, r.is_ok())
+        Some(now) => present::fm_decision_finish(now, r.is_ok())
         None => ()
       }
       self.forms_changed()
@@ -293,27 +294,27 @@ fn ClientCore::call_policy_form(self : ClientCore, _id : Int64, station : String
     let d = match self.forms.policies.get(key) {
       Some(d) => d
       None => {
-        let d = fm_policy_new(overview)
+        let d = present::fm_policy_new(overview)
         self.forms.policies.set(key, d)
         d
       }
     }
     if action == "edit" {
-      fm_policy_edit(d, overview, patch, lang)?
+      present::fm_policy_edit(d, overview, patch, lang)?
     }
     self.forms_changed()
-    return Ok(fm_policy_value(d, overview))
+    return Ok(present::fm_policy_value(d, overview))
   }
   let d = match self.forms.policies.get(key) {
     Some(d) => d
-    None => return Err(fm_invalid(i18n::tr(lang, "core-misc.policy.closed")))
+    None => return Err(present::fm_invalid(i18n::tr(lang, "core-misc.policy.closed")))
   }
-  let input = fm_policy_begin(d, lang)?
+  let input = present::fm_policy_begin(d, lang)?
   self.forms_changed()
   self.forms_perform_k("automaticDecisions.policy", base_codec::json_obj([("station", base_codec::json_str(station)), ("input", input)]), fn(current : Bool, r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     if current {
       match self.forms.policies.get(key) {
-        Some(now) => fm_policy_finish(now, r.is_ok())
+        Some(now) => present::fm_policy_finish(now, r.is_ok())
         None => ()
       }
       self.forms_changed()
@@ -336,27 +337,27 @@ fn ClientCore::call_agent_env_form(self : ClientCore, _id : Int64, station : Str
     let d = match self.forms.envs.get(key) {
       Some(d) => d
       None => {
-        let d = FormEnv::{ text: match fm_env_saved(overview) { Some(s) => s; None => "" }, dirty: false, pending: false, saving: None }
+        let d = present::FormEnv::{ text: match present::fm_env_saved(overview) { Some(s) => s; None => "" }, dirty: false, pending: false, saving: None }
         self.forms.envs.set(key, d)
         d
       }
     }
     if action == "edit" {
-      fm_env_edit(d, overview, patch, lang)?
+      present::fm_env_edit(d, overview, patch, lang)?
     }
     self.forms_changed()
-    return Ok(fm_env_value(d, overview, lang))
+    return Ok(present::fm_env_value(d, overview, lang))
   }
   let d = match self.forms.envs.get(key) {
     Some(d) => d
-    None => return Err(fm_invalid(i18n::tr(lang, "core-misc.agentEnv.closed")))
+    None => return Err(present::fm_invalid(i18n::tr(lang, "core-misc.agentEnv.closed")))
   }
-  let text = fm_env_begin(d, overview, lang)?
+  let text = present::fm_env_begin(d, overview, lang)?
   self.forms_changed()
   self.forms_perform_k("agentEnv.set", base_codec::json_obj([("station", base_codec::json_str(station)), ("text", base_codec::json_str(text))]), fn(current : Bool, r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     if current {
       match self.forms.envs.get(key) {
-        Some(now) => fm_env_finish(now, r.is_ok())
+        Some(now) => present::fm_env_finish(now, r.is_ok())
         None => ()
       }
       self.forms_changed()
@@ -379,13 +380,13 @@ fn ClientCore::call_profile_flow(self : ClientCore, _id : Int64, station : Strin
     let d = match self.forms.profiles.get(key) {
       Some(d) => d
       None => {
-        let d = FormProfile::{ value: fm_profile_blank(), pending: false, rev: 1 }
+        let d = present::FormProfile::{ value: present::fm_profile_blank(), pending: false, rev: 1 }
         self.forms.profiles.set(key, d)
         d
       }
     }
     if action == "edit" {
-      let r = fm_profile_edit(d, overview, patch, lang)?
+      let r = present::fm_profile_edit(d, overview, patch, lang)?
       self.forms_changed()
       return Ok(match r { Some(x) => x; None => base_codec::Json::Null })
     }
@@ -394,14 +395,14 @@ fn ClientCore::call_profile_flow(self : ClientCore, _id : Int64, station : Strin
   }
   let d = match self.forms.profiles.get(key) {
     Some(d) => d
-    None => return Err(fm_invalid(i18n::tr(lang, "core-views.flow.closed")))
+    None => return Err(present::fm_invalid(i18n::tr(lang, "core-views.flow.closed")))
   }
-  let input = fm_profile_begin(d, station, overview, lang)?
+  let input = present::fm_profile_begin(d, station, overview, lang)?
   self.forms_changed()
-  self.forms_perform_k("profile.add", cj_with(input, "station", base_codec::json_str(station)), fn(current : Bool, r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  self.forms_perform_k("profile.add", present::cj_with(input, "station", base_codec::json_str(station)), fn(current : Bool, r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     if current {
       match self.forms.profiles.get(key) {
-        Some(now) => fm_profile_finish(now, match r { Ok(_) => None; Err(e) => Some(e) })
+        Some(now) => present::fm_profile_finish(now, match r { Ok(_) => None; Err(e) => Some(e) })
         None => ()
       }
       self.forms_changed()
@@ -420,10 +421,10 @@ fn ClientCore::call_connect_flow(self : ClientCore, _id : Int64, station : Strin
       if self.forms.flows.get(key).is_none() {
         self.forms.next_generation += 1
         let product = i18n::product_of(self.cloud_origin).name
-        self.forms.flows.set(key, FormFlow::{ generation: self.forms.next_generation, pending: false, value: fm_flow_initial(patch, product) })
+        self.forms.flows.set(key, present::FormFlow::{ generation: self.forms.next_generation, pending: false, value: present::fm_flow_initial(patch, product) })
       }
       let t = self.forms_tokens_of(key)
-      let _ = fm_tokens_edit(t, base_codec::json_obj([]), fn() -> Int { self.forms_next_revision() }, lang)?
+      let _ = present::fm_tokens_edit(t, base_codec::json_obj([]), fn() -> Int { self.forms_next_revision() }, lang)?
       self.forms_changed()
       self.forms_flow_view(station, form)
     }
@@ -431,7 +432,7 @@ fn ClientCore::call_connect_flow(self : ClientCore, _id : Int64, station : Strin
       match self.forms.flows.get(key) {
         Some(_) => {
           self.forms.flows.remove(key)
-          let _ = self.choose_set(station, fm_pick_of(form), base_codec::json_obj([("clear", base_codec::json_bool(true))]))
+          let _ = self.choose_set(station, present::fm_pick_of(form), base_codec::json_obj([("clear", base_codec::json_bool(true))]))
         }
         None => ()
       }
@@ -442,9 +443,9 @@ fn ClientCore::call_connect_flow(self : ClientCore, _id : Int64, station : Strin
     "edit" => {
       let d = match self.forms.flows.get(key) {
         Some(d) => d
-        None => return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.closed")))
+        None => return Err(present::fm_invalid(i18n::tr(lang, "core-misc.connect.closed")))
       }
-      fm_flow_edit(d, patch, lang)?
+      present::fm_flow_edit(d, patch, lang)?
       self.forms_changed()
       self.forms_flow_view(station, form)
     }
@@ -456,9 +457,9 @@ fn ClientCore::call_connect_flow(self : ClientCore, _id : Int64, station : Strin
       let view = self.forms_flow_view(station, form)?
       let d = match self.forms.flows.get(key) {
         Some(d) => d
-        None => return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.closed")))
+        None => return Err(present::fm_invalid(i18n::tr(lang, "core-misc.connect.closed")))
       }
-      let r = fm_flow_go(d, view, to, lang)?
+      let r = present::fm_flow_go(d, view, to, lang)?
       self.forms_changed()
       Ok(r)
     }
@@ -474,28 +475,28 @@ fn ClientCore::call_slack_tokens(self : ClientCore, _id : Int64, station : Strin
   let lang = self.lang
   if action == "edit" {
     let t = self.forms_tokens_of(key)
-    let _ = fm_tokens_edit(t, patch, fn() -> Int { self.forms_next_revision() }, lang)?
+    let _ = present::fm_tokens_edit(t, patch, fn() -> Int { self.forms_next_revision() }, lang)?
     self.forms_changed()
-    return Ok(fm_tokens_shown(t))
+    return Ok(present::fm_tokens_shown(t))
   }
   if action == "drop" {
     self.forms.tokens.remove(key)
     self.forms_changed()
-    return Ok(fm_tokens_blank())
+    return Ok(present::fm_tokens_blank())
   }
   let t = match self.forms.tokens.get(key) {
     Some(t) => t
-    None => return Err(fm_invalid(i18n::tr(lang, "core-misc.token.closed")))
+    None => return Err(present::fm_invalid(i18n::tr(lang, "core-misc.token.closed")))
   }
-  let (revision, input, verified) = fm_tokens_begin(t, lang)?
+  let (revision, input, verified) = present::fm_tokens_begin(t, lang)?
   if verified {
     return Ok(base_codec::json_bool(true))
   }
-  self.forms_perform_k("slack.verify", cj_with(input, "station", base_codec::json_str(station)), fn(current : Bool, r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  self.forms_perform_k("slack.verify", present::cj_with(input, "station", base_codec::json_str(station)), fn(current : Bool, r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     let mut verified_now = false
     if current {
       match self.forms.tokens.get(key) {
-        Some(now) => verified_now = fm_tokens_finish(now, revision, r)
+        Some(now) => verified_now = present::fm_tokens_finish(now, revision, r)
         None => ()
       }
       self.forms_changed()

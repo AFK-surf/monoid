@@ -76,6 +76,7 @@ members = ["."]
 base_codec = { workspace = true }
 effect = { workspace = true }
 outbox = { workspace = true }
+present = { workspace = true }
 shell = { workspace = true }
 sql = { workspace = true }
 store = { workspace = true }
@@ -87,6 +88,7 @@ wire = { workspace = true }
   const mainPion = `import "base_codec"
 import "effect"
 import "outbox"
+import "present"
 import "shell"
 import "sql"
 import "store"
@@ -606,7 +608,7 @@ fn handle(world : World, req : base_codec::Json) -> String {
         base_codec::JsonParseResult::Err(x) => panic(x)
       }
     }
-    let chat_v = match views::project_chat(db, store::MdStore::new(db, st), st, 7, "alice@still.fail", 1795460000000L, lang=jstr(args, "lang"), chat_meta=Some(parse("meta")), reads=sync::chat_agent_reads(parse("overview"), sync::PresentClock::{ now: 1795460000000L, offset_min: 0, lang: jstr(args, "lang"), origin: "" })) {
+    let chat_v = match views::project_chat(db, store::MdStore::new(db, st), st, 7, "alice@still.fail", 1795460000000L, lang=jstr(args, "lang"), chat_meta=Some(parse("meta")), reads=sync::chat_agent_reads(parse("overview"), present::PresentClock::{ now: 1795460000000L, offset_min: 0, lang: jstr(args, "lang"), origin: "" })) {
       sql::SqlResult::Ok(v) => v
       sql::SqlResult::Err(x) => panic(x.message)
     }
