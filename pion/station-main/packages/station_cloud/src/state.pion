@@ -1832,10 +1832,10 @@ pub fn CloudStore::apply_person_resets(self : CloudStore) -> Int {
   n
 }
 
-/// Compute the canonical SHA-256 state word for a moved workspace's effective `LockState`
-/// (1:1 with Node `station/src/cloud/state.ts:993-998`). Includes `on`, `origins`, `rp_id`,
-/// `cloud_keys`, `members`, `persons`, `devices` (including `dev.sign_key`!), and `stations`.
-/// Returns `None` if canonical serialization fails (never falls back to `st.head`).
+/// Compute a station-local canonical SHA-256 change-detection digest for a moved workspace's effective `LockState`
+/// (analogous to Node `station/src/cloud/state.ts:stateWord`, used only locally on this station to detect lock changes).
+/// Includes `on`, `head`, `origins`, `rp_id`, `cloud_keys`, `members`, `persons`, `devices` (including `extra_devices`
+/// and `dev.sign_key`), and `stations`. Returns `None` if canonical serialization fails (never falls back to `st.head`).
 pub fn compute_moved_state_word(on : String, st : lock::LockState) -> Option[String] {
   let m_keys = sort_str_array(st.members.keys())
   let m_arr : Array[form::Json] = []

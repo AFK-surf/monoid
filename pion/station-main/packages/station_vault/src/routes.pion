@@ -1025,9 +1025,20 @@ pub fn handle_get_asks(
     return route_refuse(404, "vault_unknown", "no such vault here, or not one of yours")
   }
   let active_devices : Array[String] = []
+  let active_signers : Array[String] = []
   let d_entries = l.devices.entries()
   for i in 0..<d_entries.length() {
     active_devices.push(d_entries[i].0)
+    match d_entries[i].1.sign_key {
+      Some(sk) => if !has_str(active_signers, sk) { active_signers.push(sk) }
+      None => ()
+    }
+  }
+  for ei in 0..<l.extra_devices.length() {
+    match l.extra_devices[ei].0.sign_key {
+      Some(sk) => if !has_str(active_signers, sk) { active_signers.push(sk) }
+      None => ()
+    }
   }
   let lv = lock_view_of(l)
   let kept = match ctx.store.asks_for_vaults(
@@ -1035,6 +1046,7 @@ pub fn handle_get_asks(
     seen_ids,
     256,
     devices=Some(active_devices),
+    signers=Some(active_signers),
     per_vault=64,
     accept=Some(fn(a : form::Json) -> Bool {
       let owners = ask_owners(lv, a, verify_fn=ctx.verify_fn)

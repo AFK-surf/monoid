@@ -435,8 +435,12 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
         if (of !== undefined && seen.length === 0) return refuse(404, "vault_unknown", "no such vault here, or not one of yours");
         const byId = new Map(seen.map((v) => [v.id, v]));
         const activeDevices = [...l.devices.keys()];
+        const activeSigners = new Set<string>();
+        for (const d of l.devices.values()) if (d.sign_key) activeSigners.add(d.sign_key);
+        for (const extra of l.extraDevices ?? []) if (extra.device.sign_key) activeSigners.add(extra.device.sign_key);
         const kept = vaults.asksForVaults(l.ws, [...byId.keys()], 256, {
           devices: activeDevices,
+          signers: [...activeSigners],
           perVault: 64,
           accept: (a) => {
             const owners = askOwners(l, a);

@@ -1047,9 +1047,10 @@ test("R4 (Astra P1-1/P1-2/P1-5/P1-7): colliding members converge without seq osc
   ];
 
   const chains: Record<string, Entry[]> = { bob: bobChain, alice: [...aliceChainInitial] };
+  const roles: Record<string, string> = { alice: "owner", bob: "member" };
   const st = sharedStation({
     safeMode: false,
-    roles: { alice: "owner", bob: "member" },
+    roles,
     chains,
   });
 
@@ -1090,6 +1091,29 @@ test("R4 (Astra P1-1/P1-2/P1-5/P1-7): colliding members converge without seq osc
     await alice.sync();
     assert.equal(st.vaults.get(teamVault.id)!.seq, seqAfterFirst, "colliding members' differing boxes on sharedDev must NOT cause #missing seq oscillation");
 
+    // R5 P1-5: explicit addDevice on an already-keyed colliding device ID MUST fail with `vault_device_id_conflict`
+    // (never silently return `{ added: 0 }`), and per-member `hidePrompt` MUST keep colliding members independent.
+    const conflictTarget = await alice.askErr("vault.addDevice", { vault: teamVault.id, device: sharedDev, sub: "bob", box: bobHighCert.box });
+    assert.equal(conflictTarget.code, "vault_device_id_conflict", "explicit addDevice targeting Bob on a device ID already occupied by Alice must fail with vault_device_id_conflict");
+    const conflictBare = await alice.askErr("vault.addDevice", { vault: teamVault.id, device: sharedDev });
+    assert.equal(conflictBare.code, "vault_device_id_conflict", "bare addDevice on an occupied colliding device ID must fail with vault_device_id_conflict instead of returning { added: 0 }");
+    // Open `workspaces` view so `vault.prompts` (`vaultAsks`) enumerates `"ws"`.
+    const wsClient = alice.core.connect();
+    subscribe(alice.core, wsClient, 901, { topic: "workspaces" });
+    await alice.host.time.pass(200);
+    const promptsBeforeHide = (await alice.ask("vault.prompts", {})).asks as { vault: string; device: string; sub: string; box: string; at: number }[];
+    const bobPrompt = promptsBeforeHide.find((p) => p.vault === teamVault.id && p.device === sharedDev && p.sub === "bob");
+    assert.ok(bobPrompt, "Bob's colliding prompt must include sub and box identity");
+    assert.equal(bobPrompt!.box, bobHighCert.box);
+    // Hiding Alice's sub must NOT hide Bob's prompt on the same colliding `(vault, device)`.
+    await alice.ask("vault.hidePrompt", { vault: teamVault.id, device: sharedDev, sub: "alice", at: 999_999_999 });
+    const promptsAfterAliceHide = (await alice.ask("vault.prompts", {})).asks as { vault: string; device: string; sub: string }[];
+    assert.ok(promptsAfterAliceHide.some((p) => p.vault === teamVault.id && p.device === sharedDev && p.sub === "bob"), "hiding Alice's sub must not hide Bob's colliding prompt");
+    await alice.ask("vault.hidePrompt", { vault: teamVault.id, device: sharedDev, sub: "bob", at: bobPrompt!.at });
+    const promptsAfterBobHide = (await alice.ask("vault.prompts", {})).asks as { vault: string; device: string; sub: string }[];
+    assert.equal(promptsAfterBobHide.some((p) => p.vault === teamVault.id && p.device === sharedDev && p.sub === "bob"), false, "hiding Bob's sub hides Bob's prompt");
+    alice.core.disconnect(wsClient);
+
     // P1-7: Alice's personal vault (`setupA.made`, `members: ["alice"]`) is keyed to BOTH `sharedDev` and `aliceDev2`.
     const personalId = setupA.made as string;
     const personalBefore = st.vaults.get(personalId)!;
@@ -1125,6 +1149,52 @@ test("R4 (Astra P1-1/P1-2/P1-5/P1-7): colliding members converge without seq osc
     } finally {
       aliceCold.core.close();
     }
+
+    // R5 P1-4: when primary holder (Bob) leaves workspace and colliding member's second device (`aliceDev2`) rotates
+    // its box, `mergeBox` must evict Alice's older entry from `extraBoxes[aliceDev2]` when promoting Alice's newer
+    // cert to primary `boxes[aliceDev2]`, so `#missing` / `#give` is NOT blocked by the stale `extraBoxes` entry!
+    await alice.ask("vault.removeMember", { vault: teamVault.id, sub: "bob" });
+    wsMembers.splice(wsMembers.findIndex((m) => m.sub === "bob"), 1);
+    delete chains.bob;
+    delete roles.bob;
+    const heldBeforeProm = structuredClone(alice.core.inner.data.record("vault", "ws")) as {
+      boxes: Record<string, BoxCert>;
+      extraBoxes?: Record<string, Record<string, BoxCert>>;
+      memberChains?: Record<string, Entry[]>;
+      memberRoles?: Record<string, string>;
+    };
+    if (heldBeforeProm.memberChains) delete heldBeforeProm.memberChains.bob;
+    if (heldBeforeProm.memberRoles) delete heldBeforeProm.memberRoles.bob;
+    // Place Bob's now-revoked cert in primary `boxes[aliceDev2]` and Alice's old `alice2Cert` in `extraBoxes[aliceDev2]`
+    // (the exact state Astra R4 P1-4 identified right before a colliding member leaves).
+    heldBeforeProm.boxes[aliceDev2] = { ...bobHighCert, device: aliceDev2 };
+    (heldBeforeProm.extraBoxes ??= {})[aliceDev2] = { [aliceKey2.id]: alice2Cert };
+    alice.core.inner.data.put("vault", "ws", heldBeforeProm);
+
+    const alice2RotatedBox = boxPublic(fill(77));
+    const alice2RotatedCert = sign(
+      { v: 1 as const, ws: "ws", device: aliceDev2, box: alice2RotatedBox, at: alice2Cert.at + 100 },
+      TAG.box,
+      { id: aliceKey2.id, signBytes: aliceKey2.signBytes } as unknown as Signer,
+    );
+    st.boxes.delete(`${sharedDev}\0${bobKey.id}`);
+    st.boxes.set(`${aliceDev2}\0${aliceKey2.id}`, alice2RotatedCert);
+    await alice.sync();
+    // Promotion invariant: `alice2RotatedCert` promoted to primary `boxes[aliceDev2]` AND stale `extraBoxes` entry evicted!
+    const heldAfterProm = alice.core.inner.data.record("vault", "ws") as { boxes: Record<string, BoxCert>; extraBoxes?: Record<string, Record<string, BoxCert>> };
+    assert.equal(heldAfterProm.boxes[aliceDev2]?.box, alice2RotatedBox, "Alice's rotated cert must promote into primary boxes[aliceDev2]");
+    assert.equal(heldAfterProm.extraBoxes?.[aliceDev2]?.[aliceKey2.id], undefined, "stale extraBoxes entry for Alice's sig.key must be evicted on promotion");
+    // And `teamVault` (which held `alice2Cert.box` from creation) must now advance cleanly to `alice2RotatedBox`!
+    const keyAfterProm = st.vaults.get(teamVault.id)!.keys.find((k) => k.cert.device === aliceDev2)?.cert.box;
+    if (keyAfterProm !== alice2RotatedBox) {
+      const resRot = await alice.ask("vault.addDevice", { vault: teamVault.id, device: aliceDev2, sub: "alice", box: alice2RotatedBox }) as { added: number };
+      assert.equal(resRot.added, 1, "rotated box after primary member removal must not be blocked by stale extraBoxes");
+    }
+    assert.equal(
+      st.vaults.get(teamVault.id)!.keys.find((k) => k.cert.device === aliceDev2)?.cert.box,
+      alice2RotatedBox,
+      "teamVault key on aliceDev2 must advance to alice2RotatedBox",
+    );
   } finally {
     alice.core.close();
   }

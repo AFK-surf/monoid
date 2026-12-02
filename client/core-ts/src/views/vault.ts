@@ -1042,20 +1042,26 @@ function nextBoxCertAt(
 
 /// All cached standalone `KeyAsk`s for `(vaultId, device)` across primary `h.asks` and signer-isolated `h.extraAsks`.
 function asksForVaultDevice(h: Held, vaultId: string, device: string): KeyAsk[] {
-  const out: KeyAsk[] = [];
+  const byKey = new Map<string, KeyAsk>();
+  const add = (a: KeyAsk | undefined) => {
+    if (a === undefined) return;
+    const sk = typeof a.sig?.key === "string" ? a.sig.key : "";
+    const cur = byKey.get(sk);
+    if (cur === undefined || a.at > cur.at) byKey.set(sk, a);
+  };
   const byVault = h.asks;
   if (isObject(byVault) && Object.prototype.hasOwnProperty.call(byVault, vaultId)) {
     const map = byVault[vaultId];
-    if (isObject(map) && Object.prototype.hasOwnProperty.call(map, device) && map[device] !== undefined) out.push(map[device]!);
+    if (isObject(map) && Object.prototype.hasOwnProperty.call(map, device)) add(map[device]);
   }
   const extraByVault = h.extraAsks;
   if (isObject(extraByVault) && Object.prototype.hasOwnProperty.call(extraByVault, vaultId)) {
     const devMap = extraByVault[vaultId];
     if (isObject(devMap) && Object.prototype.hasOwnProperty.call(devMap, device) && isObject(devMap[device])) {
-      for (const a of Object.values(devMap[device]!)) if (a !== undefined) out.push(a);
+      for (const a of Object.values(devMap[device]!)) add(a);
     }
   }
-  return out;
+  return [...byKey.values()];
 }
 
 /// Verified previous `at` of `(vaultId, device)` in `h.asks`/`h.extraAsks`, accepting both current and historical signing
@@ -1501,27 +1507,41 @@ function me(lock: Checked, signer: string | null | undefined): { device: string;
   return d ? { device: d.id, sub: d.sub } : null;
 }
 
-/// Every cached BoxCert across primary `h.boxes` and signer-isolated `h.extraBoxes`.
+/// Every cached BoxCert across primary `h.boxes` and signer-isolated `h.extraBoxes`, deduplicated per `(device, sig.key)`.
 function allBoxes(h: Held): BoxCert[] {
-  const out: BoxCert[] = Object.values(h.boxes);
+  const bySlot = new Map<string, BoxCert>();
+  const add = (c: BoxCert | undefined) => {
+    if (c === undefined) return;
+    const sk = typeof c.sig?.key === "string" ? c.sig.key : "";
+    const slot = `${c.device}\0${sk}`;
+    const cur = bySlot.get(slot);
+    if (cur === undefined || c.at > cur.at) bySlot.set(slot, c);
+  };
+  for (const c of Object.values(h.boxes)) add(c);
   if (isObject(h.extraBoxes)) {
     for (const byKey of Object.values(h.extraBoxes)) {
       if (!isObject(byKey)) continue;
-      for (const c of Object.values(byKey)) out.push(c);
+      for (const c of Object.values(byKey)) add(c);
     }
   }
-  return out;
+  return [...bySlot.values()];
 }
 
-/// Every cached BoxCert for `device` across primary `h.boxes` and `h.extraBoxes`.
+/// Every cached BoxCert for `device` across primary `h.boxes` and `h.extraBoxes`, deduplicated per `sig.key`.
 function boxesForDevice(h: Held, device: string): BoxCert[] {
-  const out: BoxCert[] = [];
-  if (Object.prototype.hasOwnProperty.call(h.boxes, device) && h.boxes[device] !== undefined) out.push(h.boxes[device]!);
+  const byKey = new Map<string, BoxCert>();
+  const add = (c: BoxCert | undefined) => {
+    if (c === undefined) return;
+    const sk = typeof c.sig?.key === "string" ? c.sig.key : "";
+    const cur = byKey.get(sk);
+    if (cur === undefined || c.at > cur.at) byKey.set(sk, c);
+  };
+  if (Object.prototype.hasOwnProperty.call(h.boxes, device)) add(h.boxes[device]);
   const extras = isObject(h.extraBoxes) && Object.prototype.hasOwnProperty.call(h.extraBoxes, device) ? h.extraBoxes[device] : undefined;
   if (isObject(extras)) {
-    for (const c of Object.values(extras)) out.push(c);
+    for (const c of Object.values(extras)) add(c);
   }
-  return out;
+  return [...byKey.values()];
 }
 
 /// Latest valid BoxCert for `(device, sub)` under `lock` across `h.boxes` and `h.extraBoxes`.
@@ -2102,21 +2122,30 @@ const newer = (i: Item, had: Item | undefined, fit: Fits) =>
 const heldOver = (had: BoxCert | undefined, c: BoxCert, fit: Fits) => had === undefined || over(fit.cert(c), () => fit.cert(had), had.at <= c.at);
 
 /// Merge `c` into `h.boxes`/`h.extraBoxes`, isolating certificates signed by different `sig.key`s on the same
-/// `device` ID so a newer certificate from one member (or an untrusted station) can never evict another member's
-/// valid certificate on a colliding device ID.
+/// `device` ID while keeping at most ONE cached certificate per `(device, sig.key)` across both primary and extra
+/// slots (evicting any older duplicate from `extraBoxes` when a signer promotes to primary).
 function mergeBox(h: Held, c: BoxCert, fit: Fits): void {
   if (!isObject(c) || typeof c.device !== "string") return;
   const primary = Object.prototype.hasOwnProperty.call(h.boxes, c.device) ? h.boxes[c.device] : undefined;
   const cKey = typeof c.sig?.key === "string" ? c.sig.key : "";
   const pKey = typeof primary?.sig?.key === "string" ? primary.sig.key : "";
-  if (primary === undefined || pKey === cKey || (!fit.cert(primary) && fit.cert(c))) {
-    if (heldOver(primary, c, fit)) h.boxes[c.device] = c;
+  const extrasMap = isObject(h.extraBoxes) && Object.prototype.hasOwnProperty.call(h.extraBoxes, c.device) ? h.extraBoxes[c.device] : undefined;
+  const extraHad = isObject(extrasMap) && Object.prototype.hasOwnProperty.call(extrasMap, cKey) ? extrasMap[cKey] : undefined;
+  const prevForKey = pKey === cKey ? primary : extraHad;
+  const bestForKey = heldOver(prevForKey, c, fit) ? c : prevForKey!;
+  if (primary === undefined || pKey === cKey || (!fit.cert(primary) && fit.cert(bestForKey))) {
+    if (heldOver(primary, bestForKey, fit)) {
+      h.boxes[c.device] = bestForKey;
+      if (isObject(extrasMap) && Object.prototype.hasOwnProperty.call(extrasMap, cKey)) {
+        delete extrasMap[cKey];
+        if (Object.keys(extrasMap).length === 0) delete h.extraBoxes![c.device];
+      }
+    }
     return;
   }
-  if (!fit.cert(c)) return;
+  if (!fit.cert(bestForKey)) return;
   const extras = ((h.extraBoxes ??= {})[c.device] ??= {});
-  const had = Object.prototype.hasOwnProperty.call(extras, cKey) ? extras[cKey] : undefined;
-  if (heldOver(had, c, fit)) extras[cKey] = c;
+  extras[cKey] = bestForKey;
 }
 
 /// Whether standalone key ask `a` is kept over `had`: only verified asks are ever accepted, and a verified ask
@@ -2130,13 +2159,23 @@ function mergeAsk(h: Held, a: KeyAsk, fit: Fits): void {
   const primary = byVault && Object.prototype.hasOwnProperty.call(byVault, a.device) ? byVault[a.device] : undefined;
   const aKey = typeof a.sig?.key === "string" ? a.sig.key : "";
   const pKey = typeof primary?.sig?.key === "string" ? primary.sig.key : "";
+  const extraByVault = h.extraAsks?.[a.vault];
+  const extrasMap = isObject(extraByVault) && Object.prototype.hasOwnProperty.call(extraByVault, a.device) ? extraByVault[a.device] : undefined;
+  const extraHad = isObject(extrasMap) && Object.prototype.hasOwnProperty.call(extrasMap, aKey) ? extrasMap[aKey] : undefined;
+  const prevForKey = pKey === aKey ? primary : extraHad;
+  const bestForKey = heldAskOver(prevForKey, a, fit) ? a : prevForKey!;
   if (primary === undefined || pKey === aKey || !fit.ask(primary)) {
-    if (heldAskOver(primary, a, fit)) ((h.asks ??= {})[a.vault] ??= {})[a.device] = a;
+    if (heldAskOver(primary, bestForKey, fit)) {
+      ((h.asks ??= {})[a.vault] ??= {})[a.device] = bestForKey;
+      if (isObject(extrasMap) && Object.prototype.hasOwnProperty.call(extrasMap, aKey)) {
+        delete extrasMap[aKey];
+        if (Object.keys(extrasMap).length === 0) delete extraByVault![a.device];
+      }
+    }
     return;
   }
   const extras = (((h.extraAsks ??= {})[a.vault] ??= {})[a.device] ??= {});
-  const had = Object.prototype.hasOwnProperty.call(extras, aKey) ? extras[aKey] : undefined;
-  if (heldAskOver(had, a, fit)) extras[aKey] = a;
+  extras[aKey] = bestForKey;
 }
 
 /// That `at` (a station's holding) holds item `i` at its version.
@@ -3598,7 +3637,8 @@ function memberInfoOf(inner: Inner, ws: string): (sub: string) => { ownerName: s
   };
 }
 
-const hideKey = (vault: string, device: string) => `${vault}/${device}`;
+const hideKey = (vault: string, device: string, sub?: string | null) =>
+  sub ? `${vault}/${device}/${sub}` : `${vault}/${device}`;
 
 /// Verified standalone `KeyAsk` timestamp for `(vaultId, c.device, c.box)`, or null if never explicitly asked.
 function vaultAskedAt(lock: Checked, h: Held, ws: string, vaultId: string, c: BoxCert & { sub?: string }): number | null {
@@ -3639,7 +3679,7 @@ export function vaultAsks(inner: Inner): J[] {
     if (self === null) continue;
     const h = held(inner, ws);
     const vouched = certs(inner, ws, lock);
-    const mine = vouched.find((c) => c.device === self.device);
+    const mine = vouched.find((c) => c.device === self.device && c.sub === self.sub);
     if (mine === undefined) continue;
     const safe = safeMode(inner, ws);
     const memberOf = memberInfoOf(inner, ws);
@@ -3655,7 +3695,9 @@ export function vaultAsks(inner: Inner): J[] {
         const askedAt = vaultAskedAt(lock, h, ws, v.id, c);
         if (askedAt === null || !v.members.includes(c.sub) || keyed.get(c.device) === c.box) continue;
         const hiddenAt = Math.max(
+          Object.prototype.hasOwnProperty.call(h.hidden, hideKey(v.id, c.device, c.sub)) ? h.hidden[hideKey(v.id, c.device, c.sub)]! : -1,
           Object.prototype.hasOwnProperty.call(h.hidden, hideKey(v.id, c.device)) ? h.hidden[hideKey(v.id, c.device)]! : -1,
+          Object.prototype.hasOwnProperty.call(h.hidden, `${c.device}/${c.sub}`) ? h.hidden[`${c.device}/${c.sub}`]! : -1,
           Object.prototype.hasOwnProperty.call(h.hidden, c.device) ? h.hidden[c.device]! : -1,
         );
         if (hiddenAt >= askedAt) continue;
@@ -3670,6 +3712,7 @@ export function vaultAsks(inner: Inner): J[] {
           sortAt: future ? 0 : askedAt,
           row: {
             workspace: ws, workspaceName: workspaceName(inner, ws), vault: v.id, vaultName: v.name, device: c.device,
+            sub: c.sub, box: c.box,
             deviceText: deviceText(dev),
             ...(code ? { deviceCode: code } : {}),
             ownerName: info.ownerName,
@@ -4249,7 +4292,10 @@ function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknow
     case "delete":
       return v.delete(p("vault"));
     case "addDevice":
-      return v.addDevice(p("vault"), str(c.params.device));
+      return v.addDevice(p("vault"), str(c.params.device), {
+        ...(str(c.params.sub) ? { sub: str(c.params.sub)! } : {}),
+        ...(str(c.params.box) ? { box: str(c.params.box)! } : {}),
+      });
     case "setMembers":
       return v.setMembers(p("vault"), arr(c.params.members).filter((x): x is string => typeof x === "string"));
     case "addMember": {
@@ -4276,7 +4322,12 @@ function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknow
       return v.ask(str(c.params.vault));
     }
     case "hidePrompt":
-      return v.hidePrompt(p("device"), typeof c.params.at === "number" ? c.params.at : null, str(c.params.vault) || null);
+      return v.hidePrompt(
+        p("device"),
+        typeof c.params.at === "number" ? c.params.at : null,
+        str(c.params.vault) || null,
+        str(c.params.sub) || null,
+      );
     case "prompts":
       return Effect.succeed({ asks: vaultAsks(inner) });
     case "putItem":
@@ -4575,15 +4626,18 @@ export class Vaults {
   }
 
   /// The members' devices set up (their box certificates the lock vouches for) that vault `v` has no key for (or
-  /// `device` alone). When `v.keys` already holds a key for `device` whose `box` still matches a current valid
-  /// member cert, keep it (never oscillate between two colliding members' boxes on the same device ID); when an
-  /// existing `device`'s `box` rotated, only update it for a cert sharing a vault-member owner with the existing key.
-  #missing(lock: Checked, v: Vault, device: string | null): Vouched[] {
+  /// `device` alone, optionally narrowed to `target.sub` / `target.box`). When `v.keys` already holds a key for
+  /// `device` whose `box` still matches a current valid member cert, keep it (never oscillate between two colliding
+  /// members' boxes on the same device ID); when an existing `device`'s `box` rotated, only update it for a cert
+  /// sharing a vault-member owner with the existing key.
+  #missing(lock: Checked, v: Vault, device: string | null, target?: { sub?: string; box?: string }): Vouched[] {
     const memberCerts = certs(this.#inner, this.ws, lock).filter((c) => v.members.includes(c.sub));
     const existingByDev = new Map(v.keys.map((k) => [k.cert.device, k.cert]));
     const candidates: Vouched[] = [];
     for (const c of memberCerts) {
       if (device !== null && c.device !== device) continue;
+      if (target?.sub !== undefined && c.sub !== target.sub) continue;
+      if (target?.box !== undefined && c.box !== target.box) continue;
       const existing = existingByDev.get(c.device);
       if (existing === undefined) {
         candidates.push(c);
@@ -4594,8 +4648,8 @@ export class Vaults {
       // sharing a device ID never oscillate `#give`.
       if (memberCerts.some((m) => m.device === c.device && m.box === existing.box)) continue;
       // Box rotation on an already-keyed device: only replace when the new cert shares a vault-member owner with the
-      // existing key (matches `rules/src/vault/vault.mbt` same-epoch replacement rule).
-      if (certOwners(lock, existing, false).some((sub) => v.members.includes(sub) && sub === c.sub)) {
+      // existing key (matches `rules/src/vault/vault.mbt` same-epoch replacement rule with `ever = true`).
+      if (certOwners(lock, existing, true).some((sub) => v.members.includes(sub) && sub === c.sub)) {
         candidates.push(c);
       }
     }
@@ -4610,6 +4664,7 @@ export class Vaults {
     key: Uint8Array,
     device: string | null,
     cap: VaultCapability,
+    target?: { sub?: string; box?: string },
   ): Effect.Effect<number, CoreError> {
     const self = this;
     // One giving of a vault at a time (two would write the same seq, the second refused), each after the one before,
@@ -4628,7 +4683,7 @@ export class Vaults {
         const v = yield* self.#vault(lock, id);
         if (!cap.isValid()) return 0;
         if (!canManage(lock, v, who.sub) || v.epoch !== epoch) return 0;
-        const add = self.#missing(lock, v, device);
+        const add = self.#missing(lock, v, device, target);
         const { keys: kept, freshened } = self.#freshened(lock, v);
         if (add.length === 0 && !freshened) return 0;
         const context = keyContext(self.ws, v.id, v.epoch);
@@ -6481,9 +6536,21 @@ export class Vaults {
       if (stations.length === 0) return [];
       // (done once one took it: a station gone silent is not waited on, the others still told it; lock.ts answersOf. Each
       // that takes it keeps vaults, a later one than the first too: one refused before, since updated, is no more.)
+      // Verify the returned receipt when present so a legacy single-slot station that kept another member's higher-at
+      // cert under the same device ID is never misreported as having stored ours.
       const published = yield* answersOf(inner, stations.map((s) => self.#station(s.id, "PUT", "/vault/boxes", cert).pipe(
-        Effect.tap(() => Effect.sync(() => kept(inner, self.ws, s.id))),
-        Effect.as(s.id),
+        Effect.flatMap((res) => {
+          const ret = get(res, "box");
+          if (isObject(ret)) {
+            const retKey = isObject(ret.sig) && typeof ret.sig.key === "string" ? ret.sig.key : "";
+            const retAt = typeof ret.at === "number" ? ret.at : -1;
+            const sameSigner = ret.ws === cert.ws && ret.device === cert.device && retKey === cert.sig.key;
+            const coversOurs = sameSigner && (retAt > cert.at || (retAt === cert.at && ret.box === cert.box));
+            if (!coversOurs) return Effect.fail(new CoreError("vault_box_unconfirmed", "station kept a different certificate"));
+          }
+          kept(inner, self.ws, s.id);
+          return Effect.succeed(s.id);
+        }),
       )), tookOrRefused);
       return published.flatMap((r) => (r._tag === "Success" ? [r.success] : []));
     });
@@ -6500,7 +6567,18 @@ export class Vaults {
       const stations = stationsOf(inner, self.ws);
       if (stations.length === 0) return yield* fail("vault_ask_unsent", t("core-misc.vault.askNoStation"));
       const published = yield* answersOf(inner, stations.map((s) => self.#station(s.id, "PUT", "/vault/asks", record).pipe(
-        Effect.map((res) => ({ id: s.id, ask: (get(res, "ask") as KeyAsk | undefined) ?? record })),
+        Effect.flatMap((res) => {
+          const ret = get(res, "ask");
+          if (isObject(ret)) {
+            const retKey = isObject(ret.sig) && typeof ret.sig.key === "string" ? ret.sig.key : "";
+            const retAt = typeof ret.at === "number" ? ret.at : -1;
+            const sameSigner = ret.ws === record.ws && ret.vault === record.vault && ret.device === record.device && retKey === record.sig.key;
+            const coversOurs = sameSigner && (retAt > record.at || (retAt === record.at && ret.box === record.box));
+            if (!coversOurs) return Effect.fail(new CoreError("vault_ask_unconfirmed", "station kept a different key ask"));
+            return Effect.succeed({ id: s.id, ask: ret as KeyAsk });
+          }
+          return Effect.succeed({ id: s.id, ask: record });
+        }),
       )), tookOrRefused);
       const ok = published.flatMap((r) => (r._tag === "Success" ? [r.success] : []));
       if (ok.length === 0) {
@@ -6633,15 +6711,18 @@ export class Vaults {
   }
 
   /// A device's prompt for a vault key put away on this device, until it asks for that vault again (dated later than
-  /// the one shown, `at`: not one that came while the prompt was up). Scoped to `(vault, device)` when `vault` is
-  /// passed, falling back to per-device for legacy callers.
-  hidePrompt(device: string, at: number | null, vault: string | null = null): Effect.Effect<unknown, CoreError> {
+  /// the one shown, `at`: not one that came while the prompt was up). Scoped to `(vault, device, sub)` when `sub` is
+  /// passed (so two members sharing a device ID keep independent hide watermarks), falling back to `(vault, device)`
+  /// or per-device for legacy callers.
+  hidePrompt(device: string, at: number | null, vault: string | null = null, sub: string | null = null): Effect.Effect<unknown, CoreError> {
     const inner = this.#inner;
     const h = held(inner, this.ws);
-    const boxes = boxesForDevice(h, device);
+    const maybeLock = sub !== null ? lockOf(inner, this.ws) : null;
+    const lock = maybeLock instanceof CoreError ? null : maybeLock;
+    const boxes = boxesForDevice(h, device).filter((b) => sub === null || lock === null || certOwners(lock, b).includes(sub));
     let latest = boxes.reduce((m, b) => (b.at > m ? b.at : m), -1);
     if (vault !== null) {
-      const asks = asksForVaultDevice(h, vault, device);
+      const asks = asksForVaultDevice(h, vault, device).filter((a) => sub === null || lock === null || askOwners(lock, a).includes(sub));
       let askMax = -1;
       for (const a of asks) if (typeof a.at === "number" && Number.isSafeInteger(a.at) && a.at > askMax) askMax = a.at;
       if (askMax >= 0) latest = askMax;
@@ -6649,13 +6730,14 @@ export class Vaults {
     } else {
       for (const vaultId of new Set([...Object.keys(h.asks ?? {}), ...Object.keys(h.extraAsks ?? {})])) {
         for (const a of asksForVaultDevice(h, vaultId, device)) {
+          if (sub !== null && lock !== null && !askOwners(lock, a).includes(sub)) continue;
           if (typeof a.at === "number" && Number.isSafeInteger(a.at) && a.at > latest) latest = a.at;
         }
       }
       if (latest < 0) return Effect.fail(CoreError.invalid("device"));
     }
     const hid = at !== null && Number.isFinite(at) && at >= 0 && at < latest ? at : latest;
-    const key = vault !== null ? hideKey(vault, device) : device;
+    const key = vault !== null ? hideKey(vault, device, sub) : (sub ? `${device}/${sub}` : device);
     change(inner, this.ws, (h) => void (h.hidden[key] = Math.max(h.hidden[key] ?? -1, hid)));
     return Effect.succeed(null);
   }
@@ -7490,18 +7572,47 @@ export class Vaults {
     });
   }
 
-  /// The vault's key sealed for members' devices set up since it was keyed (or `device` alone): its owner signs. (Done
-  /// by itself whenever the owner's device unseals the key: this for when it has not been since.)
-  addDevice(id: string, device: string | null): Effect.Effect<unknown, CoreError> {
+  /// The vault's key sealed for members' devices set up since it was keyed (or `device` alone, optionally narrowed
+  /// to `target.sub` / `target.box`): its owner signs. When a specific `device` is requested and another vault member
+  /// already occupies that device ID slot in `v.keys` (or multiple members collide on that device ID without an
+  /// unambiguous recipient), fail explicitly with `vault_device_id_conflict` instead of silently returning `{ added: 0 }`
+  /// or picking an arbitrary member.
+  addDevice(id: string, device: string | null, target?: { sub?: string; box?: string }): Effect.Effect<unknown, CoreError> {
     const self = this;
     return Effect.gen(function* () {
+      const inner = self.#inner;
       const cap = self.#vaultCap(id);
       const { lock, self: who } = yield* self.#ready();
       const v = yield* self.#vault(lock, id);
       if (!canManage(lock, v, who.sub)) return yield* fail("vault_not_owner", t("core-misc.vault.notOwner"));
-      if (self.#missing(lock, v, device).length === 0) return { added: 0 };
+      let effectiveTarget = target;
+      if (device !== null) {
+        const memberCerts = certs(inner, self.ws, lock).filter((c) => v.members.includes(c.sub) && c.device === device);
+        const existing = v.keys.find((k) => k.cert.device === device)?.cert;
+        const existingHeldByMember = existing !== undefined && memberCerts.some((m) => m.box === existing.box);
+        const matching = memberCerts.filter((c) =>
+          (effectiveTarget?.sub === undefined || c.sub === effectiveTarget.sub)
+          && (effectiveTarget?.box === undefined || c.box === effectiveTarget.box)
+          && (existing === undefined || c.box !== existing.box),
+        );
+        if (existingHeldByMember && matching.length > 0) {
+          return yield* fail("vault_device_id_conflict", "another vault member already holds a key on this device ID");
+        }
+        if (matching.length > 1) {
+          // Multiple vault members share this device ID and caller did not pass `sub`/`box`: only disambiguate when
+          // exactly one of them has an active verified KeyAsk for this vault; otherwise refuse explicitly.
+          const h = held(inner, self.ws);
+          const asking = matching.filter((c) => vaultAskedAt(lock, h, self.ws, v.id, c) !== null);
+          if (asking.length === 1) {
+            effectiveTarget = { sub: asking[0]!.sub, box: asking[0]!.box };
+          } else {
+            return yield* fail("vault_device_id_conflict", "multiple vault members share this device ID; specify sub or box");
+          }
+        }
+      }
+      if (self.#missing(lock, v, device, effectiveTarget).length === 0) return { added: 0 };
       const key = yield* self.#key(v, who, false, t("core-misc.vault.reason.unlock", { name: v.name }), false, undefined, cap);
-      return { added: yield* self.#give(v.id, v.epoch, key, device, cap) };
+      return { added: yield* self.#give(v.id, v.epoch, key, device, cap, effectiveTarget) };
     });
   }
 

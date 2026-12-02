@@ -253,11 +253,15 @@ fn vr_test_1() -> Unit {
   ])
   vr_assert(station_vault::handle_put_ask(ctx, v_bob, bad_float).status == 400, "#9017:L253")
 
-  // 4b. Invalidated higher-at ask (rotated signing key) filtered out by GET and replaced by lower-at compliant ask.
+  // 4b. Invalidated higher-at ask (rotated signing key) does not displace Bob's existing valid ask,
+  // is filtered out by GET even when alone, and does not block a lower-at compliant ask.
   let old_signer = make_test_signer(99)
   let stale_high = make_ask(v1_id, 9999.0, old_signer, station_vault::TAG_ASK)
   vr_assert(store.put_ask(stale_high) is Ok(_), "#9017:L258")
-  vr_assert(form_arr_len(station_vault::handle_get_asks(ctx, v_alice).body, "asks") == 0, "#9017:L259")
+  vr_assert(form_arr_len(station_vault::handle_get_asks(ctx, v_alice).body, "asks") == 1, "#9017:L259a")
+  vr_assert(store.prune_asks_for_devices(ws, v1_id, [bob.device_id]) is Ok(_), "#9017:L259b")
+  vr_assert(store.put_ask(stale_high) is Ok(_), "#9017:L259c")
+  vr_assert(form_arr_len(station_vault::handle_get_asks(ctx, v_alice).body, "asks") == 0, "#9017:L259d")
   let clean_lower = make_ask(v1_id, 1550.0, bob, station_vault::TAG_ASK)
   vr_assert(station_vault::handle_put_ask(ctx, v_bob, clean_lower).status == 200, "#9017:L261")
   vr_assert(form_arr_len(station_vault::handle_get_asks(ctx, v_alice).body, "asks") == 1, "#9017:L262")

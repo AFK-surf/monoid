@@ -323,10 +323,10 @@ fn vault_certs_of(
     i = i + 1
   }
   let out : Array[(String, String)] = []
-  for k in 0..<dev_ids.length() {
-    let did = dev_ids[k]
-    match vstore.box_cert(l.ws, did) {
-      Ok(Some(cert_f)) => {
+  match vstore.boxes_for(l.ws, dev_ids) {
+    Ok(certs) => {
+      for k in 0..<certs.length() {
+        let cert_f = certs[k]
         let owners = station_vault::cert_owners(lv, cert_f, verify_fn=verify_fn)
         if station_common::str_array_contains(owners, sub) {
           let c_dev = match form::json_field(Some(cert_f), "device") {
@@ -342,8 +342,8 @@ fn vault_certs_of(
           }
         }
       }
-      _ => ()
     }
+    Err(_) => ()
   }
   out
 }

@@ -183,6 +183,27 @@ test("GET /vault/asks scans only the viewer's vaults via vault_asks_vault_at ind
     assert.ok(answerBig.body.asks.some((a: KeyAsk) => a.vault === bigVaultId && a.device === f.myAsk.device));
     // Total inspected rows across ALL vaults (1 + 5 + 69 + 1 = 76) — NONE of the 2,500 revoked asks were touched!
     assert.ok(answerBig.inspected < 100, `expected batched PK probes to skip all 2,500 revoked asks, but inspected ${answerBig.inspected} rows`);
+
+    // R5 P2-3: 130 historical rotated-signer asks on the SAME active device ID must NOT crowd out the current valid ask!
+    const rotVaultId = "v_01HZZZZZZZZZZZZZZZZZZZZZZ5";
+    f.vaults.putVault({
+      v: 1, ws: f.myAsk.ws, id: rotVaultId, seq: 0, owner: "alice", name: "Rotated", members: ["alice"], epoch: 0,
+      keys: [], at: 1000, sig: f.myAsk.sig,
+    });
+    for (let i = 0; i < 130; i++) {
+      const oldKey = `ed25519:${i.toString(16).padStart(64, "0")}`;
+      const stale = { ...f.signAsk(rotVaultId, f.myAsk.device, 30000 + i), sig: { key: oldKey, alg: "Ed25519" as const, sig: "00".repeat(64) } };
+      f.vaults.putAsk(stale);
+    }
+    const validAfter130 = f.signAsk(rotVaultId, f.myAsk.device, 1100);
+    f.vaults.putAsk(validAfter130);
+    const answerRot = await f.read();
+    assert.equal(answerRot.status, 200);
+    assert.deepEqual(
+      answerRot.body.asks.filter((a: KeyAsk) => a.vault === rotVaultId),
+      [validAfter130],
+      "130 historical rotated-signer asks on one device must not crowd out the active signer's ask",
+    );
   } finally {
     f.db.close();
   }

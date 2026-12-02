@@ -1217,6 +1217,48 @@ pub fn VaultStore::box_cert(
   }
 }
 
+fn box_snapshot_for_signer(
+  db : VaultDbPort,
+  ws : String,
+  device : String,
+  sk : String,
+) -> Result[Option[JsonSnapshot], Result[sql_db::SqlError, String]] {
+  let s_snap : Option[JsonSnapshot] = match (db.first)(
+    "SELECT body FROM vault_box_signers WHERE ws = ? AND device = ? AND signer = ?",
+    [base_codec::json_str(ws), base_codec::json_str(device), base_codec::json_str(sk)],
+  ) {
+    Ok(Some(row)) => match row_str(row, "body") {
+      Some(b) => match parse_form_json(b) {
+        Some(v) => Some(JsonSnapshot::{ value: v, body: b })
+        None => return Err(Err("corrupt box cert json"))
+      }
+      None => None
+    }
+    Ok(None) => None
+    Err(e) => return Err(Ok(e))
+  }
+  let l_snap : Option[JsonSnapshot] = match (db.first)(
+    "SELECT body FROM vault_boxes WHERE ws = ? AND device = ?",
+    [base_codec::json_str(ws), base_codec::json_str(device)],
+  ) {
+    Ok(Some(row)) => match row_str(row, "body") {
+      Some(b) => match parse_form_json(b) {
+        Some(v) => if sig_key_of(v) == sk { Some(JsonSnapshot::{ value: v, body: b }) } else { None }
+        None => None
+      }
+      None => None
+    }
+    Ok(None) => None
+    Err(e) => return Err(Ok(e))
+  }
+  match (s_snap, l_snap) {
+    (Some(s), Some(l)) => Ok(Some(if json_i64_f(l.value, "at") > json_i64_f(s.value, "at") { l } else { s }))
+    (Some(s), None) => Ok(Some(s))
+    (None, Some(l)) => Ok(Some(l))
+    (None, None) => Ok(None)
+  }
+}
+
 pub fn VaultStore::box_snapshot(
   self : VaultStore,
   ws : String,
@@ -1225,41 +1267,10 @@ pub fn VaultStore::box_snapshot(
 ) -> Result[Option[JsonSnapshot], String] {
   let db = self.db
   match signer {
-    Some(sk) => {
-      let s_snap : Option[JsonSnapshot] = match (db.first)(
-        "SELECT body FROM vault_box_signers WHERE ws = ? AND device = ? AND signer = ?",
-        [base_codec::json_str(ws), base_codec::json_str(device), base_codec::json_str(sk)],
-      ) {
-        Ok(Some(row)) => match row_str(row, "body") {
-          Some(b) => match parse_form_json(b) {
-            Some(v) => Some(JsonSnapshot::{ value: v, body: b })
-            None => return Err("corrupt box cert json")
-          }
-          None => None
-        }
-        Ok(None) => None
-        Err(e) => return Err(e.message)
-      }
-      let l_snap : Option[JsonSnapshot] = match (db.first)(
-        "SELECT body FROM vault_boxes WHERE ws = ? AND device = ?",
-        [base_codec::json_str(ws), base_codec::json_str(device)],
-      ) {
-        Ok(Some(row)) => match row_str(row, "body") {
-          Some(b) => match parse_form_json(b) {
-            Some(v) => if sig_key_of(v) == sk { Some(JsonSnapshot::{ value: v, body: b }) } else { None }
-            None => return Err("corrupt box cert json")
-          }
-          None => None
-        }
-        Ok(None) => None
-        Err(e) => return Err(e.message)
-      }
-      match (s_snap, l_snap) {
-        (Some(s), Some(l)) => Ok(Some(if json_i64_f(l.value, "at") > json_i64_f(s.value, "at") { l } else { s }))
-        (Some(s), None) => Ok(Some(s))
-        (None, Some(l)) => Ok(Some(l))
-        (None, None) => Ok(None)
-      }
+    Some(sk) => match box_snapshot_for_signer(db, ws, device, sk) {
+      Ok(snap) => Ok(snap)
+      Err(Ok(e)) => Err(e.message)
+      Err(Err(msg)) => Err(msg)
     }
     None => {
       let mut best : Option[JsonSnapshot] = match (db.first)(
@@ -1337,83 +1348,93 @@ pub fn VaultStore::put_box_if(self : VaultStore, cert : form::Json, previous : O
   self.ver = self.ver + 1L
   let db = self.db
   let mut saved = false
+  let mut parse_err : Option[String] = None
   match (db.tx)(fn(txdb : VaultDbPort) -> Result[Unit, sql_db::SqlError] {
-    match previous {
-      None => {
-        let n = match (txdb.run)(
-          "INSERT INTO vault_box_signers (ws, device, signer, body) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM vault_box_signers WHERE ws = ? AND device = ? AND signer = ?) AND NOT EXISTS (SELECT 1 FROM vault_boxes WHERE ws = ? AND device = ? AND CASE WHEN json_valid(body) THEN COALESCE(json_extract(body, '$.sig.key'), '') ELSE '' END = ?)",
-          [
-            base_codec::json_str(ws), base_codec::json_str(device), base_codec::json_str(signer), base_codec::json_str(body),
-            base_codec::json_str(ws), base_codec::json_str(device), base_codec::json_str(signer),
-            base_codec::json_str(ws), base_codec::json_str(device), base_codec::json_str(signer),
-          ],
-        ) {
-          Ok(c) => c
-          Err(e) => return Err(e)
-        }
-        if n == 0 {
-          return Ok(())
-        }
-        match (txdb.run)(
-          "INSERT INTO vault_boxes (ws, device, body) VALUES (?, ?, ?) ON CONFLICT (ws, device) DO UPDATE SET body = excluded.body WHERE NOT json_valid(vault_boxes.body) OR COALESCE(json_extract(vault_boxes.body, '$.sig.key'), '') = ?",
-          [base_codec::json_str(ws), base_codec::json_str(device), base_codec::json_str(body), base_codec::json_str(signer)],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-        saved = true
-        Ok(())
-      }
-      Some(prev) => {
-        let mut updated = match (txdb.run)(
-          "UPDATE vault_box_signers SET body = ? WHERE ws = ? AND device = ? AND signer = ? AND body = ?",
-          [base_codec::json_str(body), base_codec::json_str(ws), base_codec::json_str(device), base_codec::json_str(signer), base_codec::json_str(prev)],
-        ) {
-          Ok(c) => c > 0
-          Err(e) => return Err(e)
-        }
-        if !updated {
-          updated = match (txdb.run)(
-            "INSERT INTO vault_box_signers (ws, device, signer, body) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM vault_boxes WHERE ws = ? AND device = ? AND body = ?) ON CONFLICT (ws, device, signer) DO UPDATE SET body = excluded.body",
-            [
-              base_codec::json_str(ws), base_codec::json_str(device), base_codec::json_str(signer), base_codec::json_str(body),
-              base_codec::json_str(ws), base_codec::json_str(device), base_codec::json_str(prev),
-            ],
-          ) {
-            Ok(c) => c > 0
-            Err(e) => return Err(e)
-          }
-        }
-        if !updated {
-          return Ok(())
-        }
-        let mirrored = match (txdb.run)(
-          "UPDATE vault_boxes SET body = ? WHERE ws = ? AND device = ? AND body = ?",
-          [base_codec::json_str(body), base_codec::json_str(ws), base_codec::json_str(device), base_codec::json_str(prev)],
-        ) {
-          Ok(c) => c > 0
-          Err(e) => return Err(e)
-        }
-        if !mirrored {
-          match (txdb.run)(
-            "INSERT INTO vault_boxes (ws, device, body) VALUES (?, ?, ?) ON CONFLICT (ws, device) DO UPDATE SET body = excluded.body WHERE NOT json_valid(vault_boxes.body) OR COALESCE(json_extract(vault_boxes.body, '$.sig.key'), '') = ?",
-            [base_codec::json_str(ws), base_codec::json_str(device), base_codec::json_str(body), base_codec::json_str(signer)],
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
-        }
-        saved = true
-        Ok(())
+    let cur = match box_snapshot_for_signer(txdb, ws, device, signer) {
+      Ok(snap) => snap
+      Err(Ok(e)) => return Err(e)
+      Err(Err(msg)) => {
+        parse_err = Some(msg)
+        return Ok(())
       }
     }
+    let matched = match (cur, previous) {
+      (None, None) => true
+      (Some(s), Some(prev)) => s.body == prev
+      _ => false
+    }
+    if !matched {
+      return Ok(())
+    }
+    match (txdb.run)(
+      "INSERT INTO vault_box_signers (ws, device, signer, body) VALUES (?, ?, ?, ?) ON CONFLICT (ws, device, signer) DO UPDATE SET body = excluded.body",
+      [base_codec::json_str(ws), base_codec::json_str(device), base_codec::json_str(signer), base_codec::json_str(body)],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    match (txdb.run)(
+      "INSERT INTO vault_boxes (ws, device, body) VALUES (?, ?, ?) ON CONFLICT (ws, device) DO UPDATE SET body = excluded.body WHERE NOT json_valid(vault_boxes.body) OR COALESCE(json_extract(vault_boxes.body, '$.sig.key'), '') = ?",
+      [base_codec::json_str(ws), base_codec::json_str(device), base_codec::json_str(body), base_codec::json_str(signer)],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    saved = true
+    Ok(())
   }) {
-    Ok(_) => Ok(saved)
+    Ok(_) => match parse_err {
+      Some(msg) => Err(msg)
+      None => Ok(saved)
+    }
     Err(e) => Err(e.message)
   }
 }
 
 // ── Per-vault KeyAsks (#9017 + #9083 batched PK & split-range cursor, isolated per signer) ──
+
+fn ask_snapshot_for_signer(
+  db : VaultDbPort,
+  ws : String,
+  vault : String,
+  device : String,
+  sk : String,
+) -> Result[Option[JsonSnapshot], Result[sql_db::SqlError, String]] {
+  let s_snap : Option[JsonSnapshot] = match (db.first)(
+    "SELECT body FROM vault_ask_signers WHERE ws = ? AND vault = ? AND device = ? AND signer = ?",
+    [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device), base_codec::json_str(sk)],
+  ) {
+    Ok(Some(row)) => match row_str(row, "body") {
+      Some(b) => match parse_form_json(b) {
+        Some(v) => Some(JsonSnapshot::{ value: v, body: b })
+        None => return Err(Err("corrupt key ask json"))
+      }
+      None => None
+    }
+    Ok(None) => None
+    Err(e) => return Err(Ok(e))
+  }
+  let l_snap : Option[JsonSnapshot] = match (db.first)(
+    "SELECT body FROM vault_asks WHERE ws = ? AND vault = ? AND device = ?",
+    [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device)],
+  ) {
+    Ok(Some(row)) => match row_str(row, "body") {
+      Some(b) => match parse_form_json(b) {
+        Some(v) => if sig_key_of(v) == sk { Some(JsonSnapshot::{ value: v, body: b }) } else { None }
+        None => None
+      }
+      None => None
+    }
+    Ok(None) => None
+    Err(e) => return Err(Ok(e))
+  }
+  match (s_snap, l_snap) {
+    (Some(s), Some(l)) => Ok(Some(if json_i64_f(l.value, "at") > json_i64_f(s.value, "at") { l } else { s }))
+    (Some(s), None) => Ok(Some(s))
+    (None, Some(l)) => Ok(Some(l))
+    (None, None) => Ok(None)
+  }
+}
 
 pub fn VaultStore::ask_snapshot(
   self : VaultStore,
@@ -1424,41 +1445,10 @@ pub fn VaultStore::ask_snapshot(
 ) -> Result[Option[JsonSnapshot], String] {
   let db = self.db
   match signer {
-    Some(sk) => {
-      let s_snap : Option[JsonSnapshot] = match (db.first)(
-        "SELECT body FROM vault_ask_signers WHERE ws = ? AND vault = ? AND device = ? AND signer = ?",
-        [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device), base_codec::json_str(sk)],
-      ) {
-        Ok(Some(row)) => match row_str(row, "body") {
-          Some(b) => match parse_form_json(b) {
-            Some(v) => Some(JsonSnapshot::{ value: v, body: b })
-            None => return Err("corrupt key ask json")
-          }
-          None => None
-        }
-        Ok(None) => None
-        Err(e) => return Err(e.message)
-      }
-      let l_snap : Option[JsonSnapshot] = match (db.first)(
-        "SELECT body FROM vault_asks WHERE ws = ? AND vault = ? AND device = ?",
-        [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device)],
-      ) {
-        Ok(Some(row)) => match row_str(row, "body") {
-          Some(b) => match parse_form_json(b) {
-            Some(v) => if sig_key_of(v) == sk { Some(JsonSnapshot::{ value: v, body: b }) } else { None }
-            None => return Err("corrupt key ask json")
-          }
-          None => None
-        }
-        Ok(None) => None
-        Err(e) => return Err(e.message)
-      }
-      match (s_snap, l_snap) {
-        (Some(s), Some(l)) => Ok(Some(if json_i64_f(l.value, "at") > json_i64_f(s.value, "at") { l } else { s }))
-        (Some(s), None) => Ok(Some(s))
-        (None, Some(l)) => Ok(Some(l))
-        (None, None) => Ok(None)
-      }
+    Some(sk) => match ask_snapshot_for_signer(db, ws, vault, device, sk) {
+      Ok(snap) => Ok(snap)
+      Err(Ok(e)) => Err(e.message)
+      Err(Err(msg)) => Err(msg)
     }
     None => {
       let l_snap : Option[JsonSnapshot] = match (db.first)(
@@ -1544,86 +1534,85 @@ pub fn VaultStore::put_ask_if(
   let body = form_to_json_string(ask)
   let db = self.db
   let mut saved = false
+  let mut parse_err : Option[String] = None
   match (db.tx)(fn(txdb : VaultDbPort) -> Result[Unit, sql_db::SqlError] {
-    match previous {
-      None => {
-        let n = match (txdb.run)(
-          "INSERT INTO vault_ask_signers (ws, vault, device, signer, box, at, body) SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND body = ?) AND NOT EXISTS (SELECT 1 FROM vault_ask_signers WHERE ws = ? AND vault = ? AND device = ? AND signer = ?) AND NOT EXISTS (SELECT 1 FROM vault_asks WHERE ws = ? AND vault = ? AND device = ? AND CASE WHEN json_valid(body) THEN COALESCE(json_extract(body, '$.sig.key'), '') ELSE '' END = ?)",
-          [
-            base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device), base_codec::json_str(signer),
-            base_codec::json_str(box_k), base_codec::json_int64(at), base_codec::json_str(body),
-            base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(vault_body),
-            base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device), base_codec::json_str(signer),
-            base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device), base_codec::json_str(signer),
-          ],
-        ) {
-          Ok(c) => c
-          Err(e) => return Err(e)
-        }
-        if n == 0 {
-          return Ok(())
-        }
-        match (txdb.run)(
-          "INSERT INTO vault_asks (ws, vault, device, box, at, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (ws, vault, device) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body WHERE NOT json_valid(vault_asks.body) OR COALESCE(json_extract(vault_asks.body, '$.sig.key'), '') = ?",
-          [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device), base_codec::json_str(box_k), base_codec::json_int64(at), base_codec::json_str(body), base_codec::json_str(signer)],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-        saved = true
-        Ok(())
-      }
-      Some(prev) => {
-        let mut updated = match (txdb.run)(
-          "UPDATE vault_ask_signers SET box = ?, at = ?, body = ? WHERE ws = ? AND vault = ? AND device = ? AND signer = ? AND body = ? AND EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND body = ?)",
-          [
-            base_codec::json_str(box_k), base_codec::json_int64(at), base_codec::json_str(body),
-            base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device), base_codec::json_str(signer), base_codec::json_str(prev),
-            base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(vault_body),
-          ],
-        ) {
-          Ok(c) => c > 0
-          Err(e) => return Err(e)
-        }
-        if !updated {
-          updated = match (txdb.run)(
-            "INSERT INTO vault_ask_signers (ws, vault, device, signer, box, at, body) SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND body = ?) AND EXISTS (SELECT 1 FROM vault_asks WHERE ws = ? AND vault = ? AND device = ? AND body = ?) ON CONFLICT (ws, vault, device, signer) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body",
-            [
-              base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device), base_codec::json_str(signer),
-              base_codec::json_str(box_k), base_codec::json_int64(at), base_codec::json_str(body),
-              base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(vault_body),
-              base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device), base_codec::json_str(prev),
-            ],
-          ) {
-            Ok(c) => c > 0
-            Err(e) => return Err(e)
-          }
-        }
-        if !updated {
-          return Ok(())
-        }
-        let mirrored = match (txdb.run)(
-          "UPDATE vault_asks SET box = ?, at = ?, body = ? WHERE ws = ? AND vault = ? AND device = ? AND body = ?",
-          [base_codec::json_str(box_k), base_codec::json_int64(at), base_codec::json_str(body), base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device), base_codec::json_str(prev)],
-        ) {
-          Ok(c) => c > 0
-          Err(e) => return Err(e)
-        }
-        if !mirrored {
-          match (txdb.run)(
-            "INSERT INTO vault_asks (ws, vault, device, box, at, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (ws, vault, device) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body WHERE NOT json_valid(vault_asks.body) OR COALESCE(json_extract(vault_asks.body, '$.sig.key'), '') = ?",
-            [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device), base_codec::json_str(box_k), base_codec::json_int64(at), base_codec::json_str(body), base_codec::json_str(signer)],
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
-        }
-        saved = true
-        Ok(())
+    let has_vault = match (txdb.first)(
+      "SELECT 1 AS ok FROM vaults WHERE ws = ? AND id = ? AND body = ?",
+      [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(vault_body)],
+    ) {
+      Ok(Some(_)) => true
+      Ok(None) => false
+      Err(e) => return Err(e)
+    }
+    if !has_vault {
+      return Ok(())
+    }
+    let cur = match ask_snapshot_for_signer(txdb, ws, vault, device, signer) {
+      Ok(snap) => snap
+      Err(Ok(e)) => return Err(e)
+      Err(Err(msg)) => {
+        parse_err = Some(msg)
+        return Ok(())
       }
     }
+    let matched = match (cur, previous) {
+      (None, None) => true
+      (Some(s), Some(prev)) => s.body == prev
+      _ => false
+    }
+    if !matched {
+      return Ok(())
+    }
+    match (txdb.run)(
+      "INSERT INTO vault_ask_signers (ws, vault, device, signer, box, at, body) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (ws, vault, device, signer) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body",
+      [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device), base_codec::json_str(signer), base_codec::json_str(box_k), base_codec::json_int64(at), base_codec::json_str(body)],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    match (txdb.run)(
+      "INSERT INTO vault_asks (ws, vault, device, box, at, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (ws, vault, device) DO UPDATE SET box = excluded.box, at = excluded.at, body = excluded.body WHERE NOT json_valid(vault_asks.body) OR COALESCE(json_extract(vault_asks.body, '$.sig.key'), '') = ?",
+      [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(device), base_codec::json_str(box_k), base_codec::json_int64(at), base_codec::json_str(body), base_codec::json_str(signer)],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    saved = true
+    Ok(())
   }) {
-    Ok(_) => Ok(saved)
+    Ok(_) => match parse_err {
+      Some(msg) => Err(msg)
+      None => Ok(saved)
+    }
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn VaultStore::prune_asks_for_devices(
+  self : VaultStore,
+  ws : String,
+  vault : String,
+  devices : Array[String],
+) -> Result[Unit, String] {
+  if devices.length() == 0 {
+    return Ok(())
+  }
+  let db = self.db
+  match (db.tx)(fn(txdb : VaultDbPort) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<devices.length() {
+      let p = [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(devices[i])]
+      match (txdb.run)("DELETE FROM vault_asks WHERE ws = ? AND vault = ? AND device = ?", p) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      match (txdb.run)("DELETE FROM vault_ask_signers WHERE ws = ? AND vault = ? AND device = ?", p) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    Ok(())
+  }) {
+    Ok(_) => Ok(())
     Err(e) => Err(e.message)
   }
 }
@@ -1638,6 +1627,7 @@ pub fn VaultStore::asks_for_vaults(
   vault_ids : Array[String],
   limit : Int,
   devices : Option[Array[String]] = None,
+  signers : Option[Array[String]] = None,
   per_vault : Int = 64,
   per_vault_scan : Int = 128,
   max_scan : Int = 512,
@@ -1658,6 +1648,20 @@ pub fn VaultStore::asks_for_vaults(
         return Ok([])
       }
       let cap_devs = if max_devices > 256 { max_devices } else { 256 }
+      let signers_json : Option[String] = match signers {
+        Some(sks) => {
+          if sks.length() == 0 {
+            return Ok([])
+          }
+          let sk_lim = if sks.length() < cap_devs { sks.length() } else { cap_devs }
+          let sk_arr : Array[base_codec::Json] = []
+          for si in 0..<sk_lim {
+            sk_arr.push(base_codec::json_str(sks[si]))
+          }
+          Some(base_codec::json_stringify(base_codec::json_arr(sk_arr)))
+        }
+        None => None
+      }
       let dev_limit = if devs.length() < cap_devs { devs.length() } else { cap_devs }
       let chunks : Array[String] = []
       let mut ci = 0
@@ -1686,12 +1690,21 @@ pub fn VaultStore::asks_for_vaults(
           if vault_scanned >= pv_scan || total_scanned >= m_scan {
             break
           }
-          let s_rows = match (db.all)(
-            "SELECT at, device, signer, body FROM vault_ask_signers WHERE ws = ? AND vault = ? AND device IN (SELECT value FROM json_each(?))",
-            [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(chunks[ch_i])],
-          ) {
-            Ok(rs) => rs
-            Err(e) => return Err(e.message)
+          let s_rows = match signers_json {
+            Some(sj) => match (db.all)(
+              "SELECT at, device, signer, body FROM vault_ask_signers WHERE ws = ? AND vault = ? AND device IN (SELECT value FROM json_each(?)) AND signer IN (SELECT value FROM json_each(?))",
+              [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(chunks[ch_i]), base_codec::json_str(sj)],
+            ) {
+              Ok(rs) => rs
+              Err(e) => return Err(e.message)
+            }
+            None => match (db.all)(
+              "SELECT at, device, signer, body FROM vault_ask_signers WHERE ws = ? AND vault = ? AND device IN (SELECT value FROM json_each(?))",
+              [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(chunks[ch_i])],
+            ) {
+              Ok(rs) => rs
+              Err(e) => return Err(e.message)
+            }
           }
           let l_rows = match (db.all)(
             "SELECT at, device, body FROM vault_asks WHERE ws = ? AND vault = ? AND device IN (SELECT value FROM json_each(?))",

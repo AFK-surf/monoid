@@ -556,5 +556,92 @@ test "R4 P1-1 & P1-2: client cardShown contract on save/describe/remove cards an
   let _ = test_unlink((db_path + "-shm").as_cstr())
 }
 
+test "R5 P1: grant_device_active requires current sign_key across primary and extra_devices" {
+  let station_id = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let owner_seed = test_seed32(41)
+  let (lock_st, _, dev_id, alice_cur_key) = test_make_signed_genesis("w1", "sub_alice", "alice@example.com", station_id, owner_seed)
+  let alice_old_key = "ed25519:1111111111111111111111111111111111111111111111111111111111111111"
+  let bob_cur_key = "ed25519:2222222222222222222222222222222222222222222222222222222222222222"
+  let bob_old_key = "ed25519:3333333333333333333333333333333333333333333333333333333333333333"
+  lock_st.sign_keys.set(dev_id, [alice_old_key, alice_cur_key])
+  lock_st.members.set("sub_bob", lock::Member::{ sub: "sub_bob", email: "bob@example.com", role: "member" })
+  lock_st.extra_devices.push((
+    lock::Device::{
+      id: dev_id,
+      sub: "sub_bob",
+      kind: "app",
+      label: "BobApp",
+      sign_key: Some(bob_cur_key),
+      endpoints: None,
+      exp: None,
+      by: None,
+      own: true,
+    },
+    [bob_old_key, bob_cur_key],
+  ))
+
+  let mk_grant = fn(signer : String, device : String, sign_key : String) -> RunGrant {
+    RunGrant::{
+      id: "g1", mode: "env", hosts: ([] : Array[String]).to_imm(), secret: "v",
+      signer: signer, device: device, sign_key: sign_key,
+      filename: "", variable: "TOK", username: "", version: "", locked: true,
+      until: 0L, run_on: "", run_on_name: "", secret_json: "", timeout_json: "",
+    }
+  }
+
+  debug_assert(grant_device_active(lock_st, mk_grant("sub_alice", dev_id, alice_cur_key)), "primary device current sign_key stays active")
+  debug_assert(!grant_device_active(lock_st, mk_grant("sub_alice", dev_id, alice_old_key)), "primary device rotated-out sign_key is rejected")
+  debug_assert(grant_device_active(lock_st, mk_grant("sub_bob", dev_id, bob_cur_key)), "extra_devices current sign_key stays active")
+  debug_assert(!grant_device_active(lock_st, mk_grant("sub_bob", dev_id, bob_old_key)), "extra_devices rotated-out sign_key is rejected")
+  debug_assert(!grant_device_active(lock_st, mk_grant("sub_alice", dev_id, bob_cur_key)), "cross-member sign_key mismatch is rejected")
+  debug_assert(!grant_device_active(lock_st, mk_grant("sub_charlie", dev_id, bob_cur_key)), "non-member signer is rejected")
+}
+
+test "R5 P1-3: seal_save_for_devices merges vault_box_signers and vault_boxes by (device, sig.key) taking latest at" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE vault_boxes (ws TEXT, device TEXT, body TEXT)")
+  let _ = db.exec("CREATE TABLE vault_box_signers (ws TEXT, device TEXT, signer TEXT, body TEXT)")
+  let station_id = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  let owner_seed = test_seed32(61)
+  let bob_seed = test_seed32(62)
+  let (lock_st, _, dev_id, alice_key) = test_make_signed_genesis("w1", "sub_alice", "alice@example.com", station_id, owner_seed)
+  let bob_pk = match crypto::ed25519_public_key(bob_seed) { Ok(k) => k; Err(_) => panic("bob pk") }
+  let bob_key = "ed25519:" + base_codec::hex_encode(bob_pk)
+  lock_st.members.set("sub_bob", lock::Member::{ sub: "sub_bob", email: "bob@example.com", role: "member" })
+  lock_st.extra_devices.push((
+    lock::Device::{
+      id: dev_id, sub: "sub_bob", kind: "app", label: "BobApp",
+      sign_key: Some(bob_key), endpoints: None, exp: None, by: None, own: true,
+    },
+    [bob_key],
+  ))
+  let make_cert_at = fn(box_seed : Int, at : Double, seed : Bytes) -> (String, base_codec::Json) {
+    let priv = test_seed32(box_seed)
+    let pub_b = match crypto::x25519_public_key(priv) { Ok(b) => b; Err(_) => panic("x25519") }
+    let box_k = "x25519:" + crypto::bytes_to_hex(pub_b)
+    let obj = form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("w1")),
+      ("device", form::Json::Str(dev_id)), ("box", form::Json::Str(box_k)), ("at", form::Json::Num(at)),
+    ])
+    (box_k, test_sign_vault_record(obj, station_vault::TAG_BOX, seed))
+  }
+  // Older signer-table cert for Alice (at=100), newer legacy vault_boxes cert for Alice (at=200, rotated box), plus colliding Bob cert (at=300).
+  let (old_box, old_cert) = make_cert_at(71, 100.0, owner_seed)
+  let (new_box, new_cert) = make_cert_at(72, 200.0, owner_seed)
+  let (_, bob_cert) = make_cert_at(73, 300.0, bob_seed)
+  let _ = db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w1',?,?,?)", [text(dev_id), text(alice_key), text(base_codec::json_stringify(old_cert))])
+  let _ = db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w1',?,?,?)", [text(dev_id), text(bob_key), text(base_codec::json_stringify(bob_cert))])
+  let _ = db.run("INSERT INTO vault_boxes(ws,device,body) VALUES('w1',?,?)", [text(dev_id), text(base_codec::json_stringify(new_cert))])
+
+  let staged = base_codec::json_obj([("value", text("sk_test_merged"))])
+  let sealed = match seal_save_for_devices(db, "w1", "req1", staged, lock_st, "sub_alice", [dev_id]) {
+    Ok(xs) => xs
+    Err(e) => panic("seal_save_for_devices failed: " + grant_error(e))
+  }
+  debug_assert(sealed.length() == 1, "must seal ONLY to Alice's latest rotated box, never old_box or Bob's colliding box")
+  debug_assert(field(sealed[0], "box") == new_box && field(sealed[0], "box") != old_box, "winning box is Alice's newer at=200 cert")
+  db.close()
+}
+
 extern "C" fn unlink(path : Ptr) -> Int
 fn test_unlink(path : Ptr) -> Int { unlink(path) }

@@ -159,3 +159,34 @@ test("a reboxing conflict asks the device to retry and can finish with a newer c
     assert.deepEqual(boxed, [first, newer]);
   } finally { f.close(); }
 });
+
+test("a stale CAS write does not clobber a newer legacy vault_boxes row written during rolling handover", async () => {
+  const f = fixture();
+  try {
+    const stale = f.makeCert(1100, 4), newer = f.makeCert(1200, 5);
+    f.vaults.putBox(f.v.cert);
+    let raced = false;
+    const oldWrite = f.other.prepare("INSERT INTO vault_boxes (ws, device, body) VALUES (?, ?, ?) ON CONFLICT (ws, device) DO UPDATE SET body = excluded.body");
+    const interleaved = new Proxy(f.vaults, { get(target, property) {
+      if (property === "putBoxIf") return (cert: BoxCert, previous: string | null) => {
+        if (!raced) {
+          raced = true;
+          // Simulate an older station writing only to legacy `vault_boxes` after our snapshot read.
+          oldWrite.run(newer.ws, newer.device, JSON.stringify(newer));
+        }
+        return target.putBoxIf(cert, previous);
+      };
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    } });
+    const boxed: BoxCert[] = [];
+    const put = routes({ vaults: interleaved, lock: () => f.state, boxed: (_lock, cert) => { boxed.push(cert); } })
+      .find((r) => r.method === "PUT" && r.pattern.test("/vault/boxes"))!;
+    const answer = await put.handle(f.request(stale), []);
+    assert.equal(raced, true);
+    assert.equal(answer.status, 200);
+    assert.deepEqual(f.vaults.box(f.v.ws, f.v.device.id, f.v.signer.key), newer);
+    assert.deepEqual(JSON.parse((answer.body as Buffer).toString()).box, newer);
+    assert.deepEqual(boxed, [newer]);
+  } finally { f.close(); }
+});
