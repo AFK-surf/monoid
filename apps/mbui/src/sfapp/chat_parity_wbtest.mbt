@@ -929,3 +929,76 @@ test "touch long-pressing links in a message offers per-type menus for service, 
   assert_true(t.find(@sf.t("common.link.copy")) is Some(_), msg="touch hold external offers common.link.copy")
   assert_true(t.find("打开服务") is None && t.find("打开对话") is None, msg="touch hold external has no in-app items")
 }
+
+///|
+test "a web service capsule wider than a phone's line: its title cut with an ellipsis, its status and port kept, within the line" {
+  let calls : Array[Made] = []
+  let svc_url = "https://app.still.fail/o/ws1/st1/s-c1?service=j-web"
+  let name = "订单结算与对账服务生产环境华东二区灰度发布监控面板"
+  let md : Json = [
+    [
+      "p",
+      [
+        "服务名很长时：",
+        ["a", [name], { "href": Json::string(svc_url), "to": { "card": "service", "station": "ws1/st1", "job": "j-web" } }],
+        " 已经起来了。",
+      ],
+    ],
+  ]
+  let t = edited_core(
+    calls,
+    "chat",
+    fn(topic, v) {
+      if topic == "chat" {
+        let msg : Json = {
+          "seq": 1,
+          "ts": "t-long",
+          "at": 1700000000000.0,
+          "outgoing": false,
+          "by": { "agent": "a1", "name": "Claude · Opus 5.5" },
+          "text": Json::string("服务名很长时：[\{name}](\{svc_url}) 已经起来了。"),
+          "md": md,
+          "attachments": [],
+        }
+        with_fields(v, [("messages", [msg])])
+      } else if topic == "job" {
+        { "id": "j-web", "session": "s-c1", "name": "x", "port": 8443, "open": true, "word": "在线" }
+      } else {
+        v
+      }
+    },
+    platform=0,
+  )
+  assert_true(t.find(":8443") is Some(_), msg="the port kept")
+  let (rl, _, _) = t.rich_of("服务名很长时").unwrap()
+  // (the capsule's runs: its globe, its title, the divider, the dot and the status, after the words before it)
+  let k_title = {
+    let mut k = -1
+    for j in 0..<rl.run_c0.length() {
+      if rl.run_c1[j] - rl.run_c0[j] == name.length() {
+        k = j
+      }
+    }
+    k
+  }
+  assert_true(k_title > 0, msg="the title's run")
+  let mut cut = 0
+  for c in rl.run_c0[k_title]..<rl.run_c1[k_title] {
+    if rl.keys[c] < 0 {
+      cut += 1
+    }
+  }
+  assert_true(cut > 0, msg="its title cut")
+  let c0 = rl.run_c0[k_title - 1]
+  let c1 = rl.run_c1[k_title + 3]
+  assert_eq(rl.line_of[c0], rl.line_of[c1 - 1], msg="the capsule on one line")
+  for c in rl.run_c0[k_title + 3]..<c1 {
+    assert_true(rl.keys[c] >= 0 && rl.adv[c] > 0.0, msg="status cluster \{c} drawn")
+  }
+  // (the capsule no wider than the phone's line it is on: its words' column, inside the 390 window)
+  let mut w = 0.0
+  for c in c0..<c1 {
+    w = w + rl.adv[c]
+  }
+  assert_true(w <= rl.w + 0.01 && rl.w < 390.0, msg="capsule \{w} in a line of \{rl.w}")
+}

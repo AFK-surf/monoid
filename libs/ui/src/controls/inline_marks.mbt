@@ -39,6 +39,12 @@ fn segment_pts(x0 : Double, y0 : Double, x1 : Double, y1 : Double, half_w : Doub
 }
 
 ///|
+/// Where a capsule's marks (globe, divider, dot) sit on the line, in ems from their top: their middle (0.44 em down)
+/// at `@ui.pill_mid_em` over the baseline, the height the capsule's ground and its words are centred on.
+// kept across runs: a value
+let pill_mark_baseline : Double = 0.44 + @ui.pill_mid_em
+
+///|
 fn build_service_globe() -> @ui.InlineDrawing {
   let cx = 0.42
   let cy = 0.44
@@ -50,7 +56,7 @@ fn build_service_globe() -> @ui.InlineDrawing {
   {
     width: 1.14,
     height: 0.90,
-    baseline: 0.76,
+    baseline: pill_mark_baseline,
     paths: [[(outer_ring, true), (inner_ring, true)], [(outer_meridian, true), (inner_meridian, true)], [(equator, true)]],
     words: [],
   }
@@ -61,7 +67,7 @@ fn build_service_sep() -> @ui.InlineDrawing {
   {
     width: 0.56,
     height: 0.90,
-    baseline: 0.76,
+    baseline: pill_mark_baseline,
     paths: [[(rect_pts(0.255, 0.17, 0.305, 0.71), true)]],
     words: [],
   }
@@ -72,7 +78,7 @@ fn build_service_dot() -> @ui.InlineDrawing {
   {
     width: 0.54,
     height: 0.90,
-    baseline: 0.76,
+    baseline: pill_mark_baseline,
     paths: [[(oval_pts(0.18, 0.44, 0.145, 0.145, 16, false), true)]],
     words: [],
   }
