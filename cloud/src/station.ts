@@ -6,7 +6,7 @@ import { DurableObject } from "cloudflare:workers";
 import { nowSeconds } from "./auth";
 import { header } from "./compat";
 import { CLOSE, SILENT_MS, sockets, type Delivery } from "./directory";
-import { readPersonalLockWithRetry } from "./directory/sockets";
+import { personLockReplyFrame, personLockRetryFrame, readPersonalLockWithRetry } from "./directory/sockets";
 import type { Env } from "./env";
 
 /** How long a station's socket opening is taken as noted (`fetch`): one replacing it meanwhile, same version, only reads its state. */
@@ -214,23 +214,31 @@ export class Station extends DurableObject<Env> {
     if (isPersonLockGet) {
       const asks = await this.#directory().stationPersonLockAsks(station, message);
       if (asks.length === 0) return;
-      const results = await Promise.allSettled(
+      await Promise.allSettled(
         asks.map(async (q) => {
-          const state = await readPersonalLockWithRetry(this.env.ACCOUNTS, q);
-          if (ws.readyState !== WebSocket.OPEN || (ws.deserializeAttachment() as Attachment).dropped) return;
           try {
-            ws.send(JSON.stringify({ type: "person_lock", sub: q.sub, head: state.head, entries: state.entries, ...(q.named === null ? {} : { workspace: q.named }) }));
-          } catch {
-            // Closing already; station syncs on reconnect.
+            const state = await readPersonalLockWithRetry(this.env.ACCOUNTS, q);
+            if (ws.readyState !== WebSocket.OPEN || (ws.deserializeAttachment() as Attachment).dropped) return;
+            try {
+              ws.send(personLockReplyFrame(q, state));
+            } catch {
+              // Closing already; station syncs on reconnect.
+            }
+          } catch (err) {
+            console.warn(`person_lock.get failed for ${q.sub}: ${err instanceof Error ? err.message : String(err)}`);
+            if (ws.readyState === WebSocket.OPEN && !(ws.deserializeAttachment() as Attachment).dropped) {
+              const retry = personLockRetryFrame(q);
+              if (retry !== null) {
+                try {
+                  ws.send(retry);
+                } catch {
+                  // Closing already; station syncs on reconnect.
+                }
+              }
+            }
           }
         }),
       );
-      for (let i = 0; i < results.length; i++) {
-        const r = results[i]!;
-        if (r.status === "rejected") {
-          console.warn(`person_lock.get failed for ${asks[i]!.sub}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`);
-        }
-      }
       return;
     }
     for (const frame of await this.#directory().stationSaid(station, message)) ws.send(framed(frame, origin));

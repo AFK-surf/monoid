@@ -14,6 +14,33 @@ import { CLOSE, EVENTS_PROTOCOLS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, 
 const STALE_LIVE_BATCH = 64;
 const PERSON_LOCK_RETRY_MS = [100, 300];
 
+/** Builds the `person_lock_retry` hint sent back when an Account DO stays unreachable past inline retries. */
+export function personLockRetryFrame(q: PersonLockAsk): string | null {
+  const root = q.root ?? q.genesis;
+  if (typeof root !== "string" || root.length === 0) return null;
+  return JSON.stringify({
+    type: "person_lock_retry",
+    sub: q.sub,
+    root,
+    ...(q.named === null ? {} : { workspace: q.named }),
+  });
+}
+
+/** Builds the `person_lock` reply frame for one `person_lock.get` ask. */
+export function personLockReplyFrame(
+  q: PersonLockAsk,
+  state: { head: ReturnType<typeof personalHead>; entries: PersonalEntry[] },
+): string {
+  return JSON.stringify({
+    type: "person_lock",
+    sub: q.sub,
+    head: state.head,
+    entries: state.entries,
+    ...(state.head === null && typeof q.root === "string" && q.root.length > 0 ? { root: q.root } : {}),
+    ...(q.named === null ? {} : { workspace: q.named }),
+  });
+}
+
 /** Reads one root's personal lock from its Account DO with bounded backoff retries (never closes the station socket). */
 export async function readPersonalLockWithRetry(
   accounts: Env["ACCOUNTS"],
@@ -568,18 +595,24 @@ export class DirectorySockets {
     } else if (body.type === "person_lock.get") {
       const valid = this.authorizePersonLockAsks(station, message);
       if (valid.length === 0) return;
-      const results = await Promise.allSettled(
+      await Promise.allSettled(
         valid.map(async (q) => {
-          const state = await readPersonalLockWithRetry(this.#db.env.ACCOUNTS, q);
-          send(JSON.stringify({ type: "person_lock", sub: q.sub, head: state.head, entries: state.entries, ...(q.named === null ? {} : { workspace: q.named }) }));
+          try {
+            const state = await readPersonalLockWithRetry(this.#db.env.ACCOUNTS, q);
+            send(personLockReplyFrame(q, state));
+          } catch (err) {
+            console.warn(`person_lock.get failed for ${q.sub}: ${err instanceof Error ? err.message : String(err)}`);
+            const retry = personLockRetryFrame(q);
+            if (retry !== null) {
+              try {
+                send(retry);
+              } catch {
+                // Closing already; station syncs on reconnect.
+              }
+            }
+          }
         }),
       );
-      for (let i = 0; i < results.length; i++) {
-        const r = results[i]!;
-        if (r.status === "rejected") {
-          console.warn(`person_lock.get failed for ${valid[i]!.sub}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`);
-        }
-      }
     } else if (body.type === "ways.put" && named !== null) {
       this.#waysPut(station, workspace, body as Record<string, unknown>);
     }
