@@ -56,6 +56,8 @@ fn handle_connect_inbound(w : World, db : sql_db::Db, data : String, ev : host_c
   let now = clock_now_ms(w)
   let home_ws = home_workspace(w, data)
   let target_ws = if ev.workspace != "" { Some(ev.workspace) } else { home_ws }
+  let home_ws_str = home_ws.unwrap_or("")
+  let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let existing = t.first(
@@ -64,14 +66,56 @@ fn handle_connect_inbound(w : World, db : sql_db::Db, data : String, ev : host_c
     )?
     let mut tid = 0L
     let mut target_key = key
+    let ensure_session_in_tx = fn() -> Result[Bool, sql_db::SqlError] {
+      match t.first("SELECT archived_by, connect, COALESCE(ws, ?2) AS eff_ws FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(home_ws_str)])? {
+        Some(sr) => {
+          if text_column(sr, "archived_by") == "manual" { return Ok(false) }
+          if text_column(sr, "connect") != ev.connect_id || (target_ws_str != "" && text_column(sr, "eff_ws") != target_ws_str) {
+            return Ok(false)
+          }
+          Ok(true)
+        }
+        None => {
+          let (rt, prof, model_opt) = resolve_connect_profile(w, data, ev.bind_runtime, ev.bind_profile)
+          let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
+          let wd = data + "/sessions/" + sanitize_path_segment(ev.connect_id) + "/" + sanitize_path_segment(key) + "/workspace"
+          if !fs_mkdir_p(w, wd) { return Err(reject("could not create connect workspace")) }
+          let mval = match model_opt { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
+          let at = sql_db::int64_to_json(now)
+          let _ = t.run(
+            "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES(?1,?2,?1,?3,?4,?5,?6,?7,NULL,?8,?9,?10,?10,?11)",
+            [
+              base_codec::json_str(key),
+              base_codec::json_str(ev.connect_id),
+              base_codec::json_str(ev.channel),
+              base_codec::json_str(ev.author),
+              base_codec::json_str(rt),
+              base_codec::json_str(prof),
+              mval,
+              base_codec::json_str(wd),
+              base_codec::json_str(token),
+              at,
+              ws_json,
+            ],
+          )?
+          Ok(true)
+        }
+      }
+    }
     match existing {
       Some(th_row) => {
         if text_column(th_row, "hidden_by") == "manual" { return Ok(false) }
         tid = row_id(th_row, "id")?
-        // Check if session exists for this thread (active or left or manually archived).
+        // Strictly scope existing session lookup to BOTH (m.connect, session workspace)
+        // so inbound messages never cross connects or workspaces.
         let joined = t.first(
-          "SELECT m.session, m.left_at, s.archived_by, s.archived_at FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 ORDER BY m.joined_at DESC LIMIT 1",
-          [sql_db::int64_to_json(tid)],
+          "SELECT m.session, m.left_at, s.archived_by, s.archived_at FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.connect=?2 AND (?3='' OR COALESCE(s.ws,?4)=?3) ORDER BY m.joined_at DESC LIMIT 1",
+          [
+            sql_db::int64_to_json(tid),
+            base_codec::json_str(ev.connect_id),
+            base_codec::json_str(target_ws_str),
+            base_codec::json_str(home_ws_str),
+          ],
         )?
         match joined {
           Some(jrow) => {
@@ -84,40 +128,17 @@ fn handle_connect_inbound(w : World, db : sql_db::Db, data : String, ev : host_c
           }
           None => {
             if !ev.is_mention { return Ok(false) }
+            if !ensure_session_in_tx()? { return Ok(false) }
+            let _ = t.run(
+              "INSERT OR IGNORE INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,?4)",
+              [sql_db::int64_to_json(tid), base_codec::json_str(key), base_codec::json_str(ev.connect_id), sql_db::int64_to_json(now)],
+            )?
           }
         }
       }
       None => {
         if !ev.is_mention { return Ok(false) }
-        // Check if session already exists and was manually archived.
-        match t.first("SELECT archived_by FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key)])? {
-          Some(sr) if text_column(sr, "archived_by") == "manual" => return Ok(false)
-          Some(_) => ()
-          None => {
-            let (rt, prof, model_opt) = resolve_connect_profile(w, data, ev.bind_runtime, ev.bind_profile)
-            let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
-            let wd = data + "/sessions/" + sanitize_path_segment(ev.connect_id) + "/" + sanitize_path_segment(key) + "/workspace"
-            if !fs_mkdir_p(w, wd) { return Err(reject("could not create connect workspace")) }
-            let mval = match model_opt { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
-            let at = sql_db::int64_to_json(now)
-            let _ = t.run(
-              "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES(?1,?2,?1,?3,?4,?5,?6,?7,NULL,?8,?9,?10,?10,?11)",
-              [
-                base_codec::json_str(key),
-                base_codec::json_str(ev.connect_id),
-                base_codec::json_str(ev.channel),
-                base_codec::json_str(ev.author),
-                base_codec::json_str(rt),
-                base_codec::json_str(prof),
-                mval,
-                base_codec::json_str(wd),
-                base_codec::json_str(token),
-                at,
-                ws_json,
-              ],
-            )?
-          }
-        }
+        if !ensure_session_in_tx()? { return Ok(false) }
         let at = sql_db::int64_to_json(now)
         let inserted = match t.first(
           "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES(?1,?2,?3,?4,?5,?6,?7) RETURNING id",
@@ -282,22 +303,36 @@ fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec
   let root = if job.slack_thread_ts != "" { job.slack_thread_ts } else { result_ts }
   if root == "" { return }
   let where_ch = if job.slack_thread_ts == "" && result_ch != "" { result_ch } else { job.slack_channel }
+  // Resolve Slack team_id-backed surface so outbound threads match inbound `slack:<team_id>` routing.
+  let mut resolved_surf = ""
   let wdb = match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return }
+  match wdb.first(
+    "SELECT t.surface FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.connect=?1 AND t.surface LIKE 'slack:%' ORDER BY t.id DESC LIMIT 1",
+    [base_codec::json_str(job.connect_id)],
+  ) {
+    Ok(Some(sr)) => resolved_surf = text_column(sr, "surface")
+    _ => ()
+  }
+  if resolved_surf == "" {
+    resolved_surf = match host_connects::slack_auth_team_id(w, job.data, job.connect_id, job.want_ws, job.home_ws) {
+      Some(tid) => "slack:" + tid
+      None => "slack:" + job.connect_id
+    }
+  }
   let now = clock_now_ms(w)
   let _ = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let existing = t.first(
-      "SELECT id FROM threads WHERE surface LIKE 'slack:%' AND channel=?1 AND thread_ts=?2 ORDER BY id DESC LIMIT 1",
-      [base_codec::json_str(where_ch), base_codec::json_str(root)],
+      "SELECT id FROM threads WHERE surface=?1 AND channel=?2 AND thread_ts=?3 ORDER BY id DESC LIMIT 1",
+      [base_codec::json_str(resolved_surf), base_codec::json_str(where_ch), base_codec::json_str(root)],
     )?
     let tid = match existing {
       Some(r) => row_id(r, "id")?
       None => {
-        let surf = "slack:" + job.connect_id
         let at = sql_db::int64_to_json(now)
         match t.first(
           "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES(?1,?2,?3,?4,?5,?6,?7) RETURNING id",
           [
-            base_codec::json_str(surf),
+            base_codec::json_str(resolved_surf),
             base_codec::json_str(where_ch),
             base_codec::json_str(root),
             base_codec::json_str(where_ch),

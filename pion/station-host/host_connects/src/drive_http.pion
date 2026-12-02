@@ -207,6 +207,15 @@ fn parse_conflict_map(body : base_codec::Json) -> Map[String, drive_transfer_pro
   out
 }
 
+fn is_cross_station_transfer(body : base_codec::Json) -> Bool {
+  let from_obj = base_codec::json_get(body, "from").unwrap_or(base_codec::json_null())
+  let to_obj = base_codec::json_get(body, "to").unwrap_or(base_codec::json_null())
+  let from_station = station_common::json_str_field(from_obj, "station").unwrap_or("").trim()
+  let from_grant = station_common::json_str_field(from_obj, "grant").unwrap_or("").trim()
+  let to_station = station_common::json_str_field(to_obj, "station").unwrap_or("").trim()
+  from_station != "" || from_grant != "" || to_station != ""
+}
+
 fn execute_drive_transfer_with_prot(
   data : String,
   prot : Array[String],
@@ -221,6 +230,9 @@ fn execute_drive_transfer_with_prot(
     rec
   }
   let body = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return fail("invalid JSON") }
+  if is_cross_station_transfer(body) {
+    return fail("cross-station drive transfers are not supported yet")
+  }
   let move_files = station_common::json_bool_field(body, "move").unwrap_or(false)
   let from_obj = base_codec::json_get(body, "from").unwrap_or(base_codec::json_null())
   let to_obj = base_codec::json_get(body, "to").unwrap_or(base_codec::json_null())
@@ -549,11 +561,16 @@ pub fn execute_drive_http(
       }
     }
     "transfers_post" => {
-      let tid = "tr-" + state.next_id.fetch_add(1).to_string()
-      let running = DriveTransferRecord::{ id: tid, state: "running", count: 0, done: 0, total: 0L, copied: 0L, error: None }
-      state.set_transfer(running)
-      let cur = execute_drive_transfer(w, data, viewer, state, tid, body_raw)
-      json_ok_reply(base_codec::json_obj([("transfer", transfer_record_json(cur))]))
+      let parsed_tr = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+      if is_cross_station_transfer(parsed_tr) {
+        reply_drive_err(d_err(501, "not_implemented", "cross-station drive transfers are not supported yet"))
+      } else {
+        let tid = "tr-" + state.next_id.fetch_add(1).to_string()
+        let running = DriveTransferRecord::{ id: tid, state: "running", count: 0, done: 0, total: 0L, copied: 0L, error: None }
+        state.set_transfer(running)
+        let cur = execute_drive_transfer(w, data, viewer, state, tid, body_raw)
+        json_ok_reply(base_codec::json_obj([("transfer", transfer_record_json(cur))]))
+      }
     }
     _ => reply_drive_err(d_err(404, "not_found", "unknown drive action"))
   }

@@ -39,6 +39,7 @@ pub enum Command {
   Evict(String)
   Archive(String)
   Message(String, String)
+  SignInAction(String, String, String, String)
 }
 
 pub enum Request {
@@ -187,6 +188,15 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.get("/admin-api/move",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let to_peer = req.params.get("to").unwrap_or("")
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::GetMove(to_peer), done) })
+    }))
+    routes.pattern("POST","/admin-api/browser/sign-ins/:id/:action",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let parts = req.path.split("/")
+      let sid = if parts.length() >= 5 { http::url_decode(parts[4].replace("+","%2B")) } else { "" }
+      let act = if parts.length() >= 6 { parts[5] } else { "" }
+      let viewer_email = req.head.header("stillfail-viewer-email").unwrap_or("")
+      host_http::Handler::LaterText(fn(raw : String, done : host_http::Pending) -> Unit {
+        dispatch_later(box, Command::SignInAction(sid, act, viewer_email, raw), done)
+      })
     }))
   }
 }

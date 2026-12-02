@@ -73,5 +73,59 @@ test "P1-2: check_slack_write_owner refuses writing to another session's Slack t
   debug_assert(check_slack_write_owner(db, "sess-owner", "sl-1", "chat.postMessage", write_params).is_ok(), "owner session write allowed")
   // Read method IS allowed
   debug_assert(check_slack_write_owner(db, "sess-other", "sl-1", "conversations.replies", write_params).is_ok(), "read method allowed")
+  // R2 P1-3: SLACK_WRITES parity (chat.scheduleMessage, chat.meMessage, pins.add, pins.remove, assistant.threads.*)
+  for m in ["chat.scheduleMessage", "chat.meMessage", "pins.add", "pins.remove", "assistant.threads.setTitle", "files.completeUploadExternal"] {
+    debug_assert(check_slack_write_owner(db, "sess-other", "sl-1", m, write_params).is_err(), "SLACK_WRITES method refused for other session: " + m)
+  }
+  db.close()
+}
+
+test "R2 P2: release version accepts any 0.<digits>.<build> minor and rejects non-0 major or malformed minor" {
+  debug_assert(is_valid_release_version("0.1.999", 999L), "0.1.999 valid")
+  debug_assert(is_valid_release_version("0.2.999", 999L), "0.2.999 valid")
+  debug_assert(is_valid_release_version("0.12.999", 999L), "0.12.999 valid")
+  debug_assert(!is_valid_release_version("1.0.999", 999L), "1.0.999 rejected")
+  debug_assert(!is_valid_release_version("0..999", 999L), "empty minor rejected")
+  debug_assert(!is_valid_release_version("0.x.999", 999L), "non-digit minor rejected")
+  debug_assert(!is_valid_release_version("0.2.998", 999L), "wrong build rejected")
+}
+
+test "R2 P1-6: signin_asks state machine enforces single-tx pending/person transitions and card outcome" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE signin_asks (id TEXT PRIMARY KEY, owner TEXT, status TEXT, body TEXT)")
+  let _ = db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, ts TEXT, author_kind TEXT, author TEXT, text TEXT, at INTEGER, target INTEGER, card TEXT)")
+  let _ = db.exec("CREATE TABLE closed_cards (thread INTEGER, n INTEGER, viewer TEXT, at INTEGER, PRIMARY KEY(thread, n, viewer))")
+  let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,target,card) VALUES(7,1,'message','1700.001','agent','bot','sign in',1700000,NULL,'{\"type\":\"signin\",\"signin\":{\"id\":\"si_1\"}}')", [])
+  let _ = db.run("INSERT INTO signin_asks(id,owner,status,body) VALUES('si_1','alice@example.com','pending','{\"id\":\"si_1\",\"status\":\"pending\",\"thread\":7,\"cardTs\":\"1700.001\"}')", [])
+
+  // Wrong owner refused
+  let r_owner = handle_signin_action_in_db(db, 1700001L, "si_1", "self", "bob@example.com", "{}")
+  debug_assert(r_owner.status == 409, "wrong owner refused")
+
+  // First self takeover (done=false): pending -> person succeeds
+  let r_take = handle_signin_action_in_db(db, 1700002L, "si_1", "self", "alice@example.com", "{}")
+  debug_assert(r_take.status == 200, "first self takeover succeeds")
+
+  // Second self takeover (done=false) while already person MUST be refused (409)
+  let r_take2 = handle_signin_action_in_db(db, 1700003L, "si_1", "self", "alice@example.com", "{}")
+  debug_assert(r_take2.status == 409, "repeat self takeover refused")
+
+  // fill while person MUST be refused (409), not 501
+  let r_fill = handle_signin_action_in_db(db, 1700004L, "si_1", "fill", "alice@example.com", "{}")
+  debug_assert(r_fill.status == 409, "fill refused once not pending")
+
+  // self(done=true): person -> left succeeds and writes card outcome + closed_cards in same tx
+  let r_done = handle_signin_action_in_db(db, 1700005L, "si_1", "self", "alice@example.com", "{\"done\":true}")
+  debug_assert(r_done.status == 200, "self done=true succeeds from person")
+
+  // After terminal 'left', both self and deny MUST be refused (409)
+  debug_assert(handle_signin_action_in_db(db, 1700006L, "si_1", "self", "alice@example.com", "{}").status == 409, "self after left refused")
+  debug_assert(handle_signin_action_in_db(db, 1700007L, "si_1", "deny", "alice@example.com", "{}").status == 409, "deny after left refused")
+
+  let edit_card = match db.first("SELECT card FROM entries WHERE thread=7 AND kind='edit' LIMIT 1", []) {
+    Ok(Some(r)) => match r.get("card") { Some(Str(s)) => s; _ => "" }
+    _ => ""
+  }
+  debug_assert(edit_card.contains("\"status\":\"left\""), "card edit records outcome.status=left")
   db.close()
 }

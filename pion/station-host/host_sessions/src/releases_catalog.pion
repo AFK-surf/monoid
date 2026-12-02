@@ -88,6 +88,19 @@ fn trusted_release_key_map(w : World) -> Map[String, Bytes] {
   out
 }
 
+fn is_valid_release_version(ver : String, build_n : Int64) -> Bool {
+  if build_n < 0L || !ver.starts_with("0.") { return false }
+  let suffix = "." + build_n.to_string()
+  if !ver.ends_with(suffix) { return false }
+  let mid_end = ver.length() - suffix.length()
+  if mid_end <= 2 { return false }
+  for i in 2..<mid_end {
+    let c = ver.code_unit_at(i)
+    if c < 48 || c > 57 { return false }
+  }
+  true
+}
+
 // Fail-closed Ed25519 release feed verification; returns ONLY the verified inner payload.
 fn verify_and_extract_release_feed(trusted : Map[String, Bytes], doc : base_codec::Json) -> Option[base_codec::Json] {
   let rel_b64 = field(doc, "release").trim()
@@ -102,7 +115,7 @@ fn verify_and_extract_release_feed(trusted : Map[String, Bytes], doc : base_code
   if field(inner, "kind") != "stillfail-station-release" { return None }
   let ver = field(inner, "version").trim()
   let build_n = match base_codec::json_get(inner, "build") { Some(Num(d, _)) => d.to_int64(); _ => -1L }
-  if ver == "" || build_n < 0L || ver != "0.1." + build_n.to_string() { return None }
+  if !is_valid_release_version(ver, build_n) { return None }
   let outer_ver = field(doc, "version").trim()
   if outer_ver != "" && outer_ver != ver { return None }
   match base_codec::json_get(inner, "builds") {

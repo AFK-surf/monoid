@@ -5,9 +5,9 @@ import "station_rules_bridge"
 import "station_vault"
 import "vault"
 
-fn open_secret(private_key : Bytes, g : base_codec::Json) -> Result[station_vault::VaultSecret, GrantError] {
-  let bad = GrantError::Refused(409, "the grant's secret does not open")
-  let raw = match base_codec::base64url_decode(field(g, "secret")) {
+fn open_sealed_bytes(private_key : Bytes, aad : String, encoded : String) -> Result[Bytes, GrantError] {
+  let bad = GrantError::Refused(409, "the sealed payload does not open")
+  let raw = match base_codec::base64url_decode(encoded) {
     Some(b) => b
     None => return Err(bad)
   }
@@ -26,10 +26,40 @@ fn open_secret(private_key : Bytes, g : base_codec::Json) -> Result[station_vaul
     Ok(b) => b
     _ => return Err(bad)
   }
-  let aad = station_vault::TAG_GRANT + "\x00" + field(g, "ws") + "\x00" + field(g, "request")
-  let plain = match crypto::chacha20_poly1305_open(key, Bytes::new(12), aad.to_bytes(), raw.slice(32, raw.length())) {
-    Ok(b) => b
+  match crypto::chacha20_poly1305_open(key, Bytes::new(12), aad.to_bytes(), raw.slice(32, raw.length())) {
+    Ok(b) => Ok(b)
+    _ => Err(bad)
+  }
+}
+
+fn seal_to_box(box_str : String, aad : String, plain : Bytes) -> Result[String, GrantError] {
+  let bad = GrantError::Refused(400, "invalid recipient device box key")
+  if !box_str.starts_with("x25519:") { return Err(bad) }
+  let rec_pub = match crypto::hex_to_bytes(box_str.slice(7, box_str.length())) {
+    Some(b) if b.length() == 32 => b
     _ => return Err(bad)
+  }
+  let eph_priv = match entropy(32) { Ok(b) => b; Err(_) => return Err(Storage) }
+  let eph_pub = match crypto::x25519_public_key(eph_priv) { Ok(b) => b; Err(_) => return Err(Storage) }
+  let shared = match crypto::x25519(eph_priv, rec_pub) { Ok(b) => b; Err(_) => return Err(bad) }
+  let salt = station_common::bytes_concat_all([eph_pub, rec_pub])
+  let key = match crypto::hkdf_sha256(salt, shared, "stillfail-vault-seal/1".to_bytes(), 32) {
+    Ok(b) => b
+    Err(_) => return Err(Storage)
+  }
+  let ct = match crypto::chacha20_poly1305_seal(key, Bytes::new(12), aad.to_bytes(), plain) {
+    Ok(b) => b
+    Err(_) => return Err(Storage)
+  }
+  Ok(base_codec::base64url_encode(station_common::bytes_concat_all([eph_pub, ct])))
+}
+
+fn open_secret(private_key : Bytes, g : base_codec::Json) -> Result[station_vault::VaultSecret, GrantError] {
+  let bad = GrantError::Refused(409, "the grant's secret does not open")
+  let aad = station_vault::TAG_GRANT + "\x00" + field(g, "ws") + "\x00" + field(g, "request")
+  let plain = match open_sealed_bytes(private_key, aad, field(g, "secret")) {
+    Ok(b) => b
+    Err(_) => return Err(bad)
   }
   let payload = match base_codec::json_parse(plain.to_string()) {
     Ok(j) => j

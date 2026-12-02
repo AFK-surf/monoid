@@ -18,12 +18,12 @@ pub struct ConnectInboundEvent {
   pub bind_profile : String
 }
 
-fn ws_read_once(handle : Int64, timeout_ms : Int) -> (Int, Bytes) {
+fn ws_read_once(handle : Int64, cancel_fd : Int, timeout_ms : Int) -> (Int, Bytes) {
   let op_ptr = ptr_alloc(4L)
   let len_ptr = ptr_alloc(4L)
   ptr_write_i32(op_ptr, 0L, -2)
   ptr_write_i32(len_ptr, 0L, 0)
-  let raw = hc_ws_read_frame(handle, -1, timeout_ms, op_ptr, len_ptr)
+  let raw = hc_ws_read_frame(handle, cancel_fd, timeout_ms, op_ptr, len_ptr)
   let op = ptr_read_i32(op_ptr, 0L)
   let n = ptr_read_i32(len_ptr, 0L)
   ptr_free(op_ptr)
@@ -128,8 +128,9 @@ fn run_slack_worker(
       continue
     }
     backoff = 500L
+    let cancel_fd = host_runtime::subscribe(stop)
     while !host_runtime::cancelled(stop) {
-      let (op, data) = ws_read_once(ws, 100)
+      let (op, data) = ws_read_once(ws, cancel_fd, 5000)
       if op == -1 { continue }
       if op < 0 || op == 8 { break }
       if op != 1 { continue }
@@ -184,6 +185,7 @@ fn run_slack_worker(
         Err(_) => ()
       }
     }
+    if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
     hc_ws_close(ws)
     if !host_runtime::cancelled(stop) {
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
@@ -249,8 +251,9 @@ fn run_feishu_worker(
     backoff = 500L
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(cfg.feishu_app_id))
     let _ = on_change.send(true)
+    let cancel_fd = host_runtime::subscribe(stop)
     while !host_runtime::cancelled(stop) {
-      let (op, data) = ws_read_once(ws, 100)
+      let (op, data) = ws_read_once(ws, cancel_fd, 5000)
       if op == -1 { continue }
       if op < 0 || op == 8 { break }
       if op != 2 { continue }
@@ -311,6 +314,7 @@ fn run_feishu_worker(
         Err(_) => ()
       }
     }
+    if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
     hc_ws_close(ws)
     if !host_runtime::cancelled(stop) {
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))

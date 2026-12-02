@@ -313,7 +313,13 @@ static int hc_ws_fill(hc_ws_t *ws, int cancel_fd, int timeout_ms) {
   return 1;
 }
 
-static int hc_ws_read_exact(hc_ws_t *ws, unsigned char *dst, size_t n, int cancel_fd, int timeout_ms) {
+static int64_t hc_now_ms(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static int hc_ws_read_exact(hc_ws_t *ws, unsigned char *dst, size_t n, int cancel_fd, int64_t deadline_ms) {
   size_t got = 0;
   while (got < n) {
     if (ws->rpos < ws->rlen) {
@@ -324,9 +330,16 @@ static int hc_ws_read_exact(hc_ws_t *ws, unsigned char *dst, size_t n, int cance
       got += take;
       continue;
     }
-    int rc = hc_ws_fill(ws, cancel_fd, timeout_ms);
+    int rem = 0;
+    if (deadline_ms > 0) {
+      int64_t left = deadline_ms - hc_now_ms();
+      if (left <= 0) return got == 0 ? 0 : -1;
+      rem = left > 60000 ? 60000 : (int)left;
+    }
+    int rc = hc_ws_fill(ws, cancel_fd, rem);
     if (rc == 0) {
       if (got == 0) return 0;
+      if (deadline_ms > 0 && hc_now_ms() >= deadline_ms) return -1;
       continue;
     }
     if (rc < 0) return rc;
@@ -651,9 +664,10 @@ char *hc_ws_read_frame(
   size_t acc_len = 0;
   int msg_opcode = 0;
 
+  int64_t total_deadline = timeout_ms > 0 ? hc_now_ms() + (int64_t)timeout_ms : 0;
   for (;;) {
     unsigned char h2[2];
-    int rc = hc_ws_read_exact(ws, h2, 2, cancel_fd, timeout_ms);
+    int rc = hc_ws_read_exact(ws, h2, 2, cancel_fd, total_deadline);
     if (rc == 0) {
       free(acc);
       if (out_opcode) *out_opcode = -1;
@@ -664,17 +678,19 @@ char *hc_ws_read_frame(
       if (out_opcode) *out_opcode = -2;
       return NULL;
     }
+    int64_t body_deadline = total_deadline > 0 ? total_deadline : hc_now_ms() + 5000;
+    if (body_deadline < hc_now_ms() + 5000) body_deadline = hc_now_ms() + 5000;
     int fin = (h2[0] & 0x80) != 0;
     int op = h2[0] & 0x0f;
     int masked = (h2[1] & 0x80) != 0;
     uint64_t plen = (uint64_t)(h2[1] & 0x7f);
     if (plen == 126) {
       unsigned char ext[2];
-      if (hc_ws_read_exact(ws, ext, 2, cancel_fd, 5000) <= 0) { free(acc); return NULL; }
+      if (hc_ws_read_exact(ws, ext, 2, cancel_fd, body_deadline) <= 0) { free(acc); return NULL; }
       plen = ((uint64_t)ext[0] << 8) | (uint64_t)ext[1];
     } else if (plen == 127) {
       unsigned char ext[8];
-      if (hc_ws_read_exact(ws, ext, 8, cancel_fd, 5000) <= 0) { free(acc); return NULL; }
+      if (hc_ws_read_exact(ws, ext, 8, cancel_fd, body_deadline) <= 0) { free(acc); return NULL; }
       plen = 0;
       for (int i = 0; i < 8; i++) plen = (plen << 8) | (uint64_t)ext[i];
     }
@@ -684,11 +700,11 @@ char *hc_ws_read_frame(
     }
     unsigned char mask[4] = { 0, 0, 0, 0 };
     if (masked) {
-      if (hc_ws_read_exact(ws, mask, 4, cancel_fd, 5000) <= 0) { free(acc); return NULL; }
+      if (hc_ws_read_exact(ws, mask, 4, cancel_fd, body_deadline) <= 0) { free(acc); return NULL; }
     }
     unsigned char *payload = (unsigned char *)malloc((size_t)plen + 1);
     if (!payload) { free(acc); return NULL; }
-    if (plen > 0 && hc_ws_read_exact(ws, payload, (size_t)plen, cancel_fd, 5000) <= 0) {
+    if (plen > 0 && hc_ws_read_exact(ws, payload, (size_t)plen, cancel_fd, body_deadline) <= 0) {
       free(payload);
       free(acc);
       return NULL;

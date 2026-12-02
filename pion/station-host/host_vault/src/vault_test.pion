@@ -1,5 +1,6 @@
-import "sql_db"
 import "base_codec"
+import "crypto"
+import "sql_db"
 
 extern "C" fn vault_test_generate_rsa_pem(out_len : Ptr) -> Ptr
 
@@ -238,4 +239,106 @@ test "production SSH grant pre-check accepts RSA PEM keys via inspect_ssh_pem an
   ptr_free(sig)
   vault_ssh_free(k)
   debug_assert(sig_str.contains("rsa-sha2-256"), "signature encodes rsa-sha2-256 algorithm name")
+}
+
+test "R2 P1-4: security-mode secret_save seals to device vault_boxes or fails closed; describe/delete search vault_items" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER)")
+  let _ = db.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT)")
+  let _ = db.exec("CREATE TABLE thread_sessions (thread INTEGER, session TEXT)")
+  let _ = db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, at INTEGER)")
+  let _ = db.exec("CREATE TABLE vaults (ws TEXT, id TEXT, body TEXT)")
+  let _ = db.exec("CREATE TABLE vault_items (ws TEXT, vault TEXT, id TEXT, body TEXT)")
+  let _ = db.exec("CREATE TABLE vault_boxes (ws TEXT, device TEXT, body TEXT)")
+  let _ = db.exec("CREATE TABLE vault_plain (ws TEXT, id TEXT, owner TEXT, body TEXT, PRIMARY KEY(ws, id))")
+  let _ = db.exec("CREATE TABLE vault_plain_lasts (ws TEXT, owner TEXT, lasts TEXT)")
+  match ensure_vault_use_index_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s1','w1','tok1','alice@example.com',NULL)", [])
+  let _ = db.run("INSERT INTO vaults(ws,id,body) VALUES('w1','v_enc','{\"epoch\":1,\"members\":[\"sub_alice\"]}')", [])
+  let caller = Caller::{ token: "tok1", workspace: "w1" }
+  let now_ms = 1700001000000L
+  let unsaved : Mutex[Map[String, String]] = Mutex::new(Map::new())
+
+  // 1. Safe-mode secret_save with a value and NO vault_boxes fails closed (409) and writes NO vault_requests row.
+  let staged_args = base_codec::json_obj([
+    ("kind", text("token")),
+    ("name", text("Prod Token")),
+    ("about", text("Production API key")),
+    ("reason", text("Store prod token")),
+    ("value", text("sk_live_secret_42")),
+  ])
+  let no_box_res = request_save_in_db(db, caller, "w1", staged_args, now_ms, false, Some(unsaved), owner_sub="sub_alice", allowed_devices=Some(["dev1"]))
+  match no_box_res {
+    Err(Refused(code, _)) => debug_assert(code == 409, "missing vault_boxes returns 409")
+    _ => panic("safe-mode save with value and no device boxes MUST fail closed")
+  }
+  let cnt_after_fail = match db.first("SELECT COUNT(*) AS c FROM vault_requests WHERE ws='w1'", []) {
+    Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }
+    _ => -1
+  }
+  debug_assert(cnt_after_fail == 0, "failed safe-mode save must not leave an unapprovable vault_requests row")
+
+  // 2. Register a real X25519 device box key -> safe-mode save succeeds, emits real sealed ciphertext, zero plaintext in SQLite,
+  //    and device private key decrypts exact staged fields JSON with saveContext AAD.
+  let dev_priv = Bytes::new(32)
+  for i in 0..<32 { dev_priv[i] = (i + 11) as Byte }
+  let dev_pub = match crypto::x25519_public_key(dev_priv) { Ok(b) => b; Err(_) => panic("x25519_public_key failed") }
+  let box_key = "x25519:" + crypto::bytes_to_hex(dev_pub)
+  let box_body = base_codec::json_stringify(base_codec::json_obj([("device", text("dev1")), ("box", text(box_key))]))
+  let _ = db.run("INSERT INTO vault_boxes(ws,device,body) VALUES('w1','dev1',?)", [text(box_body)])
+
+  let saved = match request_save_in_db(db, caller, "w1", staged_args, now_ms + 100L, false, Some(unsaved), owner_sub="sub_alice", allowed_devices=Some(["dev1"])) {
+    Ok(c) => c
+    Err(e) => panic("safe-mode save with vault_box failed: " + grant_error(e))
+  }
+  let req_raw = match db.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?", [text(saved.request_id)]) {
+    Ok(Some(r)) => row_text(r, "body")
+    _ => panic("missing safe-mode vault_requests row")
+  }
+  debug_assert(!req_raw.contains("sk_live_secret_42"), "plaintext MUST NOT appear in SQLite body")
+  let req_j = match base_codec::json_parse(req_raw) { Ok(j) => j; Err(_) => panic("bad request JSON") }
+  let sealed_ct = match base_codec::json_get(req_j, "sealed") {
+    Some(Arr(xs)) if xs.length() == 1 => {
+      debug_assert(field(xs[0], "device") == "dev1" && field(xs[0], "box") == box_key, "sealed entry matches device & box")
+      field(xs[0], "secret")
+    }
+    _ => panic("expected 1 sealed entry in vault_requests.body")
+  }
+  let aad = "stillfail-vault-save/1\x00w1\x00" + saved.request_id
+  let opened = match open_sealed_bytes(dev_priv, aad, sealed_ct) {
+    Ok(b) => b.to_string()
+    Err(e) => panic("device failed to decrypt sealed save: " + grant_error(e))
+  }
+  debug_assert(opened.contains("\"value\":\"sk_live_secret_42\""), "decrypted sealed payload matches staged fields")
+
+  // 3. Safe-mode secret_describe & secret_delete resolve items from encrypted vault_items JOIN vaults (never vault_plain).
+  let item_body = "{\"epoch\":1,\"listing\":{\"name\":\"Encrypted Key\",\"about\":\"Old desc\",\"kind\":\"token\",\"modes\":[\"env\"]}}"
+  let _ = db.run("INSERT INTO vault_items(ws,vault,id,body) VALUES('w1','v_enc','i_enc_1',?)", [text(item_body)])
+  let desc_args = base_codec::json_obj([
+    ("item", text("Encrypted Key")),
+    ("name", text("Encrypted Key V2")),
+    ("about", text("New desc")),
+    ("reason", text("Rename encrypted item")),
+  ])
+  let desc_card = match request_describe_in_db(db, caller, "w1", desc_args, now_ms + 200L, is_plain=false, owner_sub="sub_alice") {
+    Ok(c) => c
+    Err(e) => panic("safe-mode describe failed: " + grant_error(e))
+  }
+  let desc_body = match db.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?", [text(desc_card.request_id)]) {
+    Ok(Some(r)) => row_text(r, "body")
+    _ => panic("missing describe request")
+  }
+  debug_assert(desc_body.contains("\"vault\":\"v_enc\"") && desc_body.contains("\"item\":\"i_enc_1\""), "describe targets encrypted vault v_enc")
+
+  let del_args = base_codec::json_obj([("item", text("Encrypted Key")), ("reason", text("Retire encrypted key"))])
+  let del_card = match request_delete_in_db(db, caller, "w1", del_args, now_ms + 300L, is_plain=false, owner_sub="sub_alice") {
+    Ok(c) => c
+    Err(e) => panic("safe-mode delete failed: " + grant_error(e))
+  }
+  let del_body = match db.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?", [text(del_card.request_id)]) {
+    Ok(Some(r)) => row_text(r, "body")
+    _ => panic("missing delete request")
+  }
+  debug_assert(del_body.contains("\"vault\":\"v_enc\"") && del_body.contains("\"item\":\"i_enc_1\""), "delete targets encrypted vault v_enc")
+  db.close()
 }

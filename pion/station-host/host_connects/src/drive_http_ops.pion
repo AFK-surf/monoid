@@ -257,6 +257,13 @@ fn is_protected_candidate(candidate : String, prot : Array[String]) -> Bool {
   false
 }
 
+fn is_protected_or_ancestor(candidate : String, prot : Array[String]) -> Bool {
+  for p in prot {
+    if path_within(candidate, p) || path_within(p, candidate) { return true }
+  }
+  false
+}
+
 fn resolve_drive_root_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, anywhere : Bool) -> Result[String, DriveErr] {
   let trimmed = root.trim()
   if trimmed == "" { return Err(d_err(400, "invalid_request", "root is required")) }
@@ -557,6 +564,7 @@ pub fn drive_op_upload(
   let parent = drive_parent_dir(full)
   let tmp = parent + "/.stillfail-up-" + safe_upload_id(id)
   let cur_have : Int64 = match stat_nofollow(tmp) {
+    Ok(st) if st.is_symlink || st.is_dir => return Err(d_err(403, "path_escape", "upload temp path is not a regular file"))
     Ok(st) => st.size
     Err(_) => 0L
   }
@@ -573,6 +581,7 @@ pub fn drive_op_upload(
     let rc = hc_path_write_at(tmp.as_cstr(), offset, cs.as_cstr(), chunk.length(), if offset == 0L { 1 } else { 0 }, sz_p)
     let sz = ptr_read_i64(sz_p, 0L)
     ptr_free(sz_p)
+    if rc == -1001 { return Err(d_err(403, "path_escape", "upload temp path refused (symlink or non-regular file)")) }
     if rc < 0 { return Err(d_err(500, "io_error", "cannot write upload chunk")) }
     if sz > cur_have { sz } else { cur_have }
   }
@@ -618,20 +627,30 @@ pub fn drive_op_rename(w : World, data : String, viewer : DriveViewer, root : St
   Ok(entry_json(drive_base_name(dst_full), dst_clean, st))
 }
 
-fn remove_path_tree_strict(full : String) -> Result[Unit, DriveErr] {
+fn remove_path_tree_strict(full : String, prot : Array[String]) -> Result[Unit, DriveErr] {
   match stat_nofollow(full) {
     Ok(st) if st.is_dir && !st.is_symlink => {
+      let real = path_realpath_opt(full).unwrap_or(full)
+      if is_protected_or_ancestor(real, prot) || is_protected_or_ancestor(full, prot) {
+        return Err(d_err(403, "protected", "cannot remove protected station directory or its ancestor"))
+      }
       let xs = match read_dir_names(full) {
         Some(entries) => entries
         None => return Err(d_err(500, "io_error", "cannot read directory for removal"))
       }
       for name in xs {
-        remove_path_tree_strict(full + "/" + name)?
+        remove_path_tree_strict(full + "/" + name, prot)?
       }
       if hc_path_rmdir(full.as_cstr()) != 0 { return Err(d_err(500, "io_error", "cannot remove directory")) }
       Ok(())
     }
-    Ok(_) => {
+    Ok(st) => {
+      if !st.is_symlink {
+        let real = path_realpath_opt(full).unwrap_or(full)
+        if is_protected_candidate(real, prot) {
+          return Err(d_err(403, "protected", "cannot remove protected station file"))
+        }
+      }
       if hc_path_unlink(full.as_cstr()) != 0 { return Err(d_err(500, "io_error", "cannot unlink file")) }
       Ok(())
     }
@@ -639,9 +658,17 @@ fn remove_path_tree_strict(full : String) -> Result[Unit, DriveErr] {
   }
 }
 
-pub fn drive_op_remove(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
-  let (_, clean_rel, full) = resolve_drive_target(w, data, viewer, root, rel, anywhere, true)?
+fn drive_op_remove_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
+  let (_, clean_rel, full) = resolve_drive_target_with_prot(data, prot, viewer, root, rel, anywhere, true)?
   if clean_rel == "" { return Err(d_err(403, "protected", "cannot remove root")) }
-  remove_path_tree_strict(full)?
+  let real = path_realpath_opt(full).unwrap_or(full)
+  if is_protected_or_ancestor(real, prot) || is_protected_or_ancestor(full, prot) {
+    return Err(d_err(403, "protected", "cannot remove protected station directory or its ancestor"))
+  }
+  remove_path_tree_strict(full, prot)?
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+}
+
+pub fn drive_op_remove(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
+  drive_op_remove_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere)
 }

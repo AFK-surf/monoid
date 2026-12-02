@@ -258,6 +258,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 _ => reply(400,"invalid settings")
               }
               Message(id,body) => message(w,db,id,body,"local")
+              SignInAction(sid,act,viewer_email,raw) => handle_signin_action_in_db(db,clock_now_ms(w),sid,act,viewer_email,raw)
             }
             let _ = done.send(r)
             for key in owner.archived { remoting.archived(key) }

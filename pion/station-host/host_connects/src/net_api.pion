@@ -186,15 +186,48 @@ fn trim_trailing_slash(s : String) -> String {
   out
 }
 
+// Aligned 1:1 with station/src/tools/mcp.ts SLACK_WRITES + isSlackWrite.
 pub fn is_slack_write_method(m : String) -> Bool {
   m == "chat.postMessage" ||
+  m == "chat.postEphemeral" ||
+  m == "chat.scheduleMessage" ||
   m == "chat.update" ||
   m == "chat.delete" ||
-  m == "chat.postEphemeral" ||
+  m == "chat.meMessage" ||
   m == "reactions.add" ||
   m == "reactions.remove" ||
+  m == "pins.add" ||
+  m == "pins.remove" ||
+  m == "files.completeUploadExternal" ||
   m == "files.upload" ||
-  m == "files.completeUploadExternal"
+  m.starts_with("assistant.threads.")
+}
+
+pub fn slack_auth_team_id(w : World, data : String, connect_id : String, want_ws : String, home_ws : String) -> Option[String] {
+  let cfg = match find_connect_cfg(w, data, "slack", connect_id, want_ws, home_ws) {
+    Ok(c) => c
+    Err(_) => return None
+  }
+  if cfg.slack_bot_token == "" { return None }
+  match http_request(
+    "POST",
+    slack_base_url(w) + "/auth.test",
+    [
+      ("Authorization", "Bearer " + cfg.slack_bot_token),
+      ("Content-Type", "application/x-www-form-urlencoded"),
+    ],
+    "",
+    10000,
+  ) {
+    Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) if j_bool(j, "ok", false) => {
+        let tid = j_str(j, "team_id").trim()
+        if tid != "" { Some(tid) } else { None }
+      }
+      _ => None
+    }
+    _ => None
+  }
 }
 
 fn slack_base_url(w : World) -> String {

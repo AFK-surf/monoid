@@ -93,9 +93,14 @@ char *hc_path_read_range(const char *path, int64_t offset, int64_t length, int32
 
 int hc_path_write_at(const char *path, int64_t offset, const char *data, int32_t len, int create_flag, int64_t *out_size) {
   if (!path || offset < 0 || len < 0) return -EINVAL;
-  int flags = O_RDWR | O_CLOEXEC | (create_flag ? O_CREAT : 0);
+  int flags = O_RDWR | O_NOFOLLOW | O_CLOEXEC | (create_flag ? O_CREAT : 0);
   int fd = open(path, flags, 0644);
-  if (fd < 0) return -errno;
+  if (fd < 0) return (errno == ELOOP) ? -1001 : -errno;
+  struct stat st;
+  if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    return -1001;
+  }
   int32_t done = 0;
   while (done < len) {
     ssize_t n = pwrite(fd, data + done, (size_t)(len - done), (off_t)(offset + done));
@@ -107,7 +112,6 @@ int hc_path_write_at(const char *path, int64_t offset, const char *data, int32_t
     }
     done += (int32_t)n;
   }
-  struct stat st;
   if (fstat(fd, &st) == 0 && out_size) *out_size = (int64_t)st.st_size;
   close(fd);
   return 0;

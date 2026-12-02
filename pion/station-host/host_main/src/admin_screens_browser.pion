@@ -3,11 +3,9 @@ import "host_connects"
 import "host_http"
 import "http"
 import "json"
-import "sql_db"
 import "station_common"
-import "station_store"
 
-// Screens, Permissions, Browser WS door, and Browser Sign-ins Admin API routes.
+// Screens and Browser WS door Admin API routes (thin wiring; sign-in mutations live in `host_sessions/src/signin_admin.pion`).
 
 fn screens_list_json(connects : host_connects::ConnectsHandle) -> base_codec::Json {
   let out : Array[base_codec::Json] = [
@@ -46,141 +44,10 @@ fn is_valid_user_screen_id(id : String) -> Bool {
   true
 }
 
-fn signin_refused(msg : String) -> host_http::Reply {
-  host_http::Reply::{
-    status: 409,
-    body: base_codec::json_stringify(base_codec::json_obj([
-      ("code", base_codec::json_str("signin_refused")),
-      ("error", base_codec::json_str(msg)),
-    ])),
-  }
-}
-
-fn write_signin_card_outcome(w : World, db : sql_db::Db, thread_id : Int64, card_ts : String, outcome_status : String) -> Unit {
-  if thread_id <= 0L || card_ts == "" { return }
-  let now = clock_now_ms(w)
-  let _ = db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let row = match tx.first(
-      "SELECT n, author, text, card FROM entries WHERE thread=?1 AND kind='message' AND ts=?2 LIMIT 1",
-      [base_codec::json_int64(thread_id), base_codec::json_str(card_ts)],
-    )? {
-      Some(r) => r
-      None => return Ok(())
-    }
-    let target_n = match row.get("n") {
-      Some(Num(d, repr)) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64())
-      _ => return Ok(())
-    }
-    let author = match row.get("author") { Some(Str(s)) => s; _ => "" }
-    let orig_text = match row.get("text") { Some(Str(s)) => s; _ => "sign in" }
-    let orig_card_str = match row.get("card") { Some(Str(s)) => s; _ => "{}" }
-    let _ = tx.run(
-      "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,'',?3)",
-      [base_codec::json_int64(thread_id), base_codec::json_int64(target_n), base_codec::json_int64(now)],
-    )?
-    // Update card JSON to attach signin.outcome = { status: outcome_status }
-    let mut card_fields : Array[(String, base_codec::Json)] = []
-    match base_codec::json_parse(orig_card_str) {
-      Ok(Obj(fs)) => { for kv in fs { card_fields.push(kv) } }
-      _ => ()
-    }
-    let mut signin_fields : Array[(String, base_codec::Json)] = []
-    match base_codec::json_get(base_codec::json_obj(card_fields), "signin") {
-      Some(Obj(sfs)) => { for kv in sfs { signin_fields.push(kv) } }
-      _ => ()
-    }
-    base_codec::json_obj_set(signin_fields, "outcome", base_codec::json_obj([("status", base_codec::json_str(outcome_status))]))
-    base_codec::json_obj_set(card_fields, "signin", base_codec::json_obj(signin_fields))
-    let updated_card = base_codec::json_stringify(base_codec::json_obj(card_fields))
-    let next_n = match tx.first("SELECT COALESCE(MAX(n),0)+1 AS next_n FROM entries WHERE thread=?1", [base_codec::json_int64(thread_id)])? {
-      Some(r) => match r.get("next_n") { Some(Num(d, repr)) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64()); _ => target_n + 1L }
-      None => target_n + 1L
-    }
-    let edit_ts = station_store::format_message_ts(now, next_n)
-    let _ = tx.run(
-      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,target,card) VALUES(?1,?2,'edit',?3,'agent',?4,?5,?6,?7,?8)",
-      [
-        base_codec::json_int64(thread_id),
-        base_codec::json_int64(next_n),
-        base_codec::json_str(edit_ts),
-        base_codec::json_str(author),
-        base_codec::json_str(orig_text),
-        base_codec::json_int64(now),
-        base_codec::json_int64(target_n),
-        base_codec::json_str(updated_card),
-      ],
-    )?
-    Ok(())
-  })
-}
-
-fn handle_signin_action(w : World, data : String, id : String, action : String, viewer_email : String, body_raw : String) -> host_http::Reply {
-  let db = match sql_db::Db::attach(data + "/stillfail.db") {
-    Ok(d) => d
-    Err(_) => return signin_refused("database unavailable")
-  }
-  let row = match db.first("SELECT owner, status, body FROM signin_asks WHERE id=?1 LIMIT 1", [base_codec::json_str(id)]) {
-    Ok(Some(r)) => r
-    _ => { db.close(); return signin_refused("no such sign-in: " + id) }
-  }
-  let owner = match row.get("owner") { Some(Str(s)) => s.trim(); _ => "" }
-  let status = match row.get("status") { Some(Str(s)) => s; _ => "" }
-  let body_s = match row.get("body") { Some(Str(s)) => s; _ => "{}" }
-  if owner != "" && http::ascii_lower(owner) != http::ascii_lower(viewer_email.trim()) {
-    db.close()
-    return signin_refused("sign-in belongs to another owner")
-  }
-  let parsed_body = parse_json_or(body_s, base_codec::json_obj([]))
-  let thread_id = station_common::json_int64_field(parsed_body, "thread").unwrap_or(0L)
-  let card_ts = station_common::json_str_field(parsed_body, "cardTs").unwrap_or("")
-  if action == "deny" {
-    if status == "denied" { db.close(); return signin_refused("sign-in denied already") }
-    if status != "pending" && status != "person" { db.close(); return signin_refused("sign-in already finished (" + status + ")") }
-    let _ = db.run("UPDATE signin_asks SET status='denied', body=json_set(body,'$.status','denied') WHERE id=?1", [base_codec::json_str(id)])
-    write_signin_card_outcome(w, db, thread_id, card_ts, "denied")
-    db.close()
-    return parts_json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
-  }
-  if action == "self" {
-    let req_j = parse_json_or(body_raw, base_codec::json_obj([]))
-    let is_done = station_common::json_bool_field(req_j, "done").unwrap_or(false)
-    let next_st = if is_done { "left" } else { "person" }
-    let _ = db.run(
-      "UPDATE signin_asks SET status=?1, body=json_set(body,'$.status',?1) WHERE id=?2",
-      [base_codec::json_str(next_st), base_codec::json_str(id)],
-    )
-    if is_done {
-      write_signin_card_outcome(w, db, thread_id, card_ts, "left")
-    }
-    db.close()
-    return parts_json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
-  }
-  if action == "fill" {
-    if status != "pending" { db.close(); return signin_refused("sign-in already " + status) }
-    db.close()
-    return parts_err(501, "browser sign-in autofill requires a running browser tab")
-  }
-  db.close()
-  signin_refused("unknown sign-in action: " + action)
-}
-
-fn read_signin_ask(data : String, id : String) -> Option[base_codec::Json] {
-  let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(_) => return None }
-  let res = match db.first("SELECT body FROM signin_asks WHERE id=?1 LIMIT 1", [base_codec::json_str(id)]) {
-    Ok(Some(r)) => match r.get("body") {
-      Some(Str(s)) => match base_codec::json_parse(s) { Ok(v) => Some(v); Err(_) => None }
-      _ => None
-    }
-    _ => None
-  }
-  db.close()
-  res
-}
-
 fn register_screens_browser_routes(
-  w : World,
+  _w : World,
   routes : host_http::Routes,
-  data : String,
+  _data : String,
   connects : host_connects::ConnectsHandle,
   local_admin : Bool,
 ) -> Unit {
@@ -224,15 +91,5 @@ fn register_screens_browser_routes(
       return host_http::Handler::Respond(parts_err(404, "no screen " + sid))
     }
     host_http::Handler::Respond(parts_err(503, "screen control unavailable on headless Linux"))
-  }))
-
-  routes.pattern("POST", "/admin-api/browser/sign-ins/:id/:action", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-    let parts = req.path.split("/")
-    let sid = if parts.length() >= 5 { http::url_decode(parts[4].replace("+", "%2B")) } else { "" }
-    let act = if parts.length() >= 6 { parts[5] } else { "" }
-    let viewer_email = req.head.header("stillfail-viewer-email").unwrap_or("")
-    host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
-      handle_signin_action(w, data, sid, act, viewer_email, raw)
-    })
   }))
 }

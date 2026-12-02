@@ -1,11 +1,12 @@
 import "base_codec"
 import "jscase"
+import "lock"
 import "sql_db"
 import "station_vault"
 
-// Complete secret_save / secret_describe / secret_delete request creation and
-// member approval/denial lifecycle (aligned with station/src/vault/secrets.ts
-// and station/src/api/routes/vault-requests.ts).
+// secret_save / secret_describe / secret_delete request creation for both
+// plain library and security-mode encrypted vaults (aligned with
+// station/src/vault/secrets.ts and client/core-ts/src/views/vault.ts).
 
 pub struct MutationCard {
   pub request_id : String
@@ -97,23 +98,58 @@ fn merge_fields(staged : base_codec::Json, given : base_codec::Json) -> base_cod
   base_codec::json_obj(pairs)
 }
 
-fn resolve_plain_item(db : sql_db::Db, ws : String, owner : String, wanted : String) -> Result[(String, base_codec::Json), GrantError] {
+// Resolves an existing item for secret_describe / secret_delete across BOTH
+// plain library (`vault_plain`) and security-mode encrypted vaults (`vault_items` JOIN `vaults`).
+// Returns (vault_id, item_id, current_name, current_about).
+fn resolve_item_for_mutation(
+  db : sql_db::Db,
+  ws : String,
+  owner : String,
+  owner_sub : String,
+  wanted : String,
+  is_plain : Bool,
+) -> Result[(String, String, String, String), GrantError] {
+  if is_plain {
+    let rows = match db.all(
+      "SELECT id, body FROM vault_plain WHERE ws=? AND owner<>'' AND LOWER(owner)=? AND COALESCE(json_extract(body,'$.deleted'),0)=0 ORDER BY id",
+      [text(ws), text(jscase::lower(owner))],
+    ) {
+      Ok(rs) => rs
+      Err(_) => return Err(Storage)
+    }
+    for r in rows {
+      let id = row_text(r, "id")
+      let body = from_row(r, "body")?
+      let listing = base_codec::json_get(body, "listing").unwrap_or(base_codec::json_null())
+      let nm = match field(body, "name") { "" => field(listing, "name"); s => s }
+      let ab = match field(body, "about") { "" => field(listing, "about"); s => s }
+      if id == wanted || nm == wanted || field(listing, "name") == wanted {
+        return Ok(("plain", id, nm, ab))
+      }
+    }
+    return Err(Refused(404, "No secret named \"" + wanted + "\" found in your library."))
+  }
   let rows = match db.all(
-    "SELECT id, body FROM vault_plain WHERE ws=? AND owner<>'' AND LOWER(owner)=? AND COALESCE(json_extract(body,'$.deleted'),0)=0 ORDER BY id",
-    [text(ws), text(jscase::lower(owner))],
+    "SELECT i.id, v.id AS vault_id, i.body AS item_body, v.body AS vault_body FROM vault_items i JOIN vaults v ON v.ws=i.ws AND v.id=i.vault WHERE i.ws=? AND NOT COALESCE(json_extract(i.body,'$.deleted'),0) AND NOT COALESCE(json_extract(v.body,'$.deleted'),0) AND COALESCE(json_extract(i.body,'$.epoch'),0)=COALESCE(json_extract(v.body,'$.epoch'),0) ORDER BY v.id, i.id",
+    [text(ws)],
   ) {
     Ok(rs) => rs
     Err(_) => return Err(Storage)
   }
   for r in rows {
+    let vbody = from_row(r, "vault_body")?
+    if owner_sub != "" && !arr(vbody, "members").contains(owner_sub) { continue }
+    let ibody = from_row(r, "item_body")?
     let id = row_text(r, "id")
-    let body = from_row(r, "body")?
-    let listing = base_codec::json_get(body, "listing").unwrap_or(base_codec::json_null())
-    if id == wanted || field(body, "name") == wanted || field(listing, "name") == wanted {
-      return Ok((id, body))
+    let vid = row_text(r, "vault_id")
+    let listing = base_codec::json_get(ibody, "listing").unwrap_or(base_codec::json_null())
+    let nm = match field(listing, "name") { "" => field(ibody, "name"); s => s }
+    let ab = match field(listing, "about") { "" => field(ibody, "about"); s => s }
+    if id == wanted || nm == wanted {
+      return Ok((vid, id, nm, ab))
     }
   }
-  Err(Refused(404, "No secret named \"" + wanted + "\" found in your library."))
+  Err(Refused(404, "No secret named \"" + wanted + "\" found in your encrypted vaults."))
 }
 
 fn unsaved_key(ws : String, req_id : String) -> String { ws + "\n" + req_id }
@@ -146,19 +182,89 @@ fn has_staged_value(kind : String, staged : base_codec::Json) -> Bool {
   }
 }
 
-fn resolve_encrypted_vault_id(tx : sql_db::Db, ws : String, wanted : String) -> Result[String, GrantError] {
+fn owner_lock_info(state : Option[lock::LockState], owner_email : String) -> (String, Option[Array[String]]) {
+  let lc = jscase::lower(owner_email.trim())
+  match state {
+    Some(st) if lc != "" => {
+      let mut sub = ""
+      for s in st.members.keys() {
+        match st.members.get(s) {
+          Some(m) if jscase::lower(m.email) == lc => { sub = s; break }
+          _ => ()
+        }
+      }
+      if sub == "" { return ("", Some([])) }
+      let devs : Array[String] = []
+      for d in st.devices.keys() {
+        match st.devices.get(d) {
+          Some(dev) if dev.sub == sub && dev.kind == "app" => devs.push(d)
+          _ => ()
+        }
+      }
+      (sub, Some(devs))
+    }
+    _ => ("", None)
+  }
+}
+
+fn resolve_encrypted_vault_id(tx : sql_db::Db, ws : String, wanted : String, owner_sub : String) -> Result[String, GrantError] {
   if wanted == "plain" {
     return Err(Refused(403, "secrets now go into the encrypted vault"))
   }
   if wanted != "" { return Ok(wanted) }
-  match tx.first(
-    "SELECT id FROM vaults WHERE ws=? AND COALESCE(json_extract(body,'$.deleted'),0)=0 ORDER BY id LIMIT 1",
+  let rows = match tx.all(
+    "SELECT id, body FROM vaults WHERE ws=? AND COALESCE(json_extract(body,'$.deleted'),0)=0 ORDER BY id",
     [text(ws)],
   ) {
-    Ok(Some(row)) => Ok(row_text(row, "id"))
-    Ok(None) => Ok("")
-    Err(_) => Ok("")
+    Ok(rs) => rs
+    Err(_) => return Ok("")
   }
+  for r in rows {
+    let body = match base_codec::json_parse(row_text(r, "body")) { Ok(j) => j; Err(_) => continue }
+    if owner_sub == "" || arr(body, "members").contains(owner_sub) {
+      return Ok(row_text(r, "id"))
+    }
+  }
+  Ok("")
+}
+
+// Seals staged plaintext fields to all eligible device box certs for security-mode saves
+// (aligned with station/src/vault/secrets.ts `#sealTo` + `saveContext`).
+// Fails closed if no eligible device box key exists (never emits an unapprovable vault_no_key card).
+fn seal_save_for_devices(
+  tx : sql_db::Db,
+  ws : String,
+  req_id : String,
+  staged_fields : base_codec::Json,
+  allowed_devices : Option[Array[String]],
+) -> Result[Array[base_codec::Json], GrantError] {
+  let rows = match tx.all("SELECT device, body FROM vault_boxes WHERE ws=? ORDER BY device", [text(ws)]) {
+    Ok(rs) => rs
+    Err(_) => return Err(Refused(409, "no device encryption key (vault_boxes) is set up for this workspace in security mode"))
+  }
+  let aad = "stillfail-vault-save/1\x00" + ws + "\x00" + req_id
+  let plain = base_codec::json_stringify(staged_fields).to_bytes()
+  let sealed : Array[base_codec::Json] = []
+  for r in rows {
+    let dev = row_text(r, "device")
+    match allowed_devices {
+      Some(devs) if !devs.contains(dev) => continue
+      _ => ()
+    }
+    let body = match base_codec::json_parse(row_text(r, "body")) { Ok(j) => j; Err(_) => continue }
+    let box_key = field(body, "box")
+    if !box_key.starts_with("x25519:") { continue }
+    let ct = seal_to_box(box_key, aad, plain)?
+    sealed.push(base_codec::json_obj([
+      ("device", text(dev)),
+      ("box", text(box_key)),
+      ("secret", text(ct)),
+    ]))
+  }
+  if sealed.length() == 0 {
+    return Err(Refused(409, "no device encryption key is registered for this owner in security mode; set up a device box key or call secret_save without a value so they can type it in"))
+  }
+  Ok(sealed)
 }
 
 pub fn request_save_in_db(
@@ -169,6 +275,8 @@ pub fn request_save_in_db(
   now_ms : Int64,
   is_plain : Bool,
   unsaved : Option[Mutex[Map[String, String]]],
+  owner_sub : String = "",
+  allowed_devices : Option[Array[String]] = None,
 ) -> Result[MutationCard, GrantError] {
   let kind = match normalize_secret_kind(field(args, "kind")) {
     Some(k) => k
@@ -218,7 +326,12 @@ pub fn request_save_in_db(
       return Err(Refused(403, "No one started this chat who could keep a credential."))
     }
     let vault_id = if is_plain { "plain" } else {
-      resolve_encrypted_vault_id(tx, caller.workspace, field(args, "vault").trim())?
+      resolve_encrypted_vault_id(tx, caller.workspace, field(args, "vault").trim(), owner_sub)?
+    }
+    let sealed_opt : Option[Array[base_codec::Json]] = if !is_plain && !is_typed {
+      Some(seal_save_for_devices(tx, caller.workspace, req_id, staged_fields, allowed_devices)?)
+    } else {
+      None
     }
     // Plaintext secret fields are NEVER written to SQLite (kept in memory `unsaved` only).
     let save_pairs : Array[(String, base_codec::Json)] = [
@@ -234,7 +347,7 @@ pub fn request_save_in_db(
     if filename != "" { save_pairs.push(("filename", text(filename))) }
     if is_typed { save_pairs.push(("typed", base_codec::json_bool(true))) }
     let save_obj = base_codec::json_obj(save_pairs)
-    let body_obj = base_codec::json_obj([
+    let body_pairs : Array[(String, base_codec::Json)] = [
       ("id", text(req_id)),
       ("ws", text(caller.workspace)),
       ("session", text(session)),
@@ -247,9 +360,13 @@ pub fn request_save_in_db(
       ("reason", text(reason)),
       ("at", base_codec::json_int64(now)),
       ("status", text("pending")),
-    ])
+    ]
+    match sealed_opt {
+      Some(xs) => body_pairs.push(("sealed", base_codec::json_arr(xs)))
+      None => ()
+    }
     let sql = "INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?1,?2,?3,'pending',?4)"
-    match write_request(tx, sql, [text(caller.workspace), text(req_id), text(session), text(base_codec::json_stringify(body_obj))]) {
+    match write_request(tx, sql, [text(caller.workspace), text(req_id), text(session), text(base_codec::json_stringify(base_codec::json_obj(body_pairs)))]) {
       Ok(1) => Ok(starter)
       _ => Err(Storage)
     }
@@ -286,6 +403,8 @@ pub fn request_describe_in_db(
   home : String,
   args : base_codec::Json,
   now_ms : Int64,
+  is_plain : Bool = true,
+  owner_sub : String = "",
 ) -> Result[MutationCard, GrantError] {
   let wanted = field(args, "item").trim()
   let new_name = field(args, "name").trim()
@@ -301,18 +420,17 @@ pub fn request_describe_in_db(
     let session = authenticate(tx, caller, home)?
     let starter = listing_owner(tx, session, "")?
     if starter == "" { return Err(Refused(403, "No one started this chat who owns secrets.")) }
-    let (iid, item_body) = resolve_plain_item(tx, caller.workspace, starter, wanted)?
-    let cname = field(item_body, "name")
+    let (vault_id, iid, cname, cabout) = resolve_item_for_mutation(tx, caller.workspace, starter, owner_sub, wanted, is_plain)?
     let desc_obj = base_codec::json_obj([
       ("name", text(if new_name != "" { new_name } else { cname })),
-      ("about", text(if new_about != "" { new_about } else { field(item_body, "about") })),
+      ("about", text(if new_about != "" { new_about } else { cabout })),
     ])
     let body_obj = base_codec::json_obj([
       ("id", text(req_id)),
       ("ws", text(caller.workspace)),
       ("session", text(session)),
       ("chat", text(session)),
-      ("vault", text("plain")),
+      ("vault", text(vault_id)),
       ("owner", text(starter)),
       ("item", text(iid)),
       ("describe", desc_obj),
@@ -353,6 +471,8 @@ pub fn request_delete_in_db(
   home : String,
   args : base_codec::Json,
   now_ms : Int64,
+  is_plain : Bool = true,
+  owner_sub : String = "",
 ) -> Result[MutationCard, GrantError] {
   let wanted = field(args, "item").trim()
   let reason = field(args, "reason").trim()
@@ -365,14 +485,13 @@ pub fn request_delete_in_db(
     let session = authenticate(tx, caller, home)?
     let starter = listing_owner(tx, session, "")?
     if starter == "" { return Err(Refused(403, "No one started this chat who owns secrets.")) }
-    let (iid, item_body) = resolve_plain_item(tx, caller.workspace, starter, wanted)?
-    let cname = field(item_body, "name")
+    let (vault_id, iid, cname, _) = resolve_item_for_mutation(tx, caller.workspace, starter, owner_sub, wanted, is_plain)?
     let body_obj = base_codec::json_obj([
       ("id", text(req_id)),
       ("ws", text(caller.workspace)),
       ("session", text(session)),
       ("chat", text(session)),
-      ("vault", text("plain")),
+      ("vault", text(vault_id)),
       ("owner", text(starter)),
       ("item", text(iid)),
       ("remove", base_codec::json_obj([("name", text(cname))])),
@@ -406,376 +525,39 @@ pub fn request_delete_in_db(
   })
 }
 
-// ── Member Approval & Denial Handlers (plain library & locked vault) ──
-
-pub fn approve_plain_save(
-  db : sql_db::Db,
-  ws : String,
-  home : String,
-  member_email : String,
-  req_id : String,
-  extra_fields : base_codec::Json,
-  now : Int64,
-  plain_allowed : () -> Bool,
-  unsaved : Option[Mutex[Map[String, String]]],
-) -> Result[String, GrantError] {
-  if !valid_workspace(ws) { return Err(Refused(400, "invalid workspace")) }
-  if member_email == "" { return Err(Refused(403, "member email required")) }
-  if !plain_allowed() { return Err(Refused(403, "secrets now go into the encrypted vault")) }
-  let email_lc = jscase::lower(member_email)
-  let res = db.tx_err(fn(tx : sql_db::Db) -> Result[String, GrantError] {
-    let row = match tx.first(
-      "SELECT r.body,r.session FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=? AND r.id=? AND r.status='pending' AND s.archived_at IS NULL AND COALESCE(s.ws,?)=r.ws",
-      [text(ws), text(req_id), text(home)],
-    ) {
-      Ok(Some(r)) => r
-      Ok(None) => return Err(Refused(409, "request is no longer pending"))
-      Err(_) => return Err(Storage)
-    }
-    let r = from_row(row, "body")?
-    let session = row_text(row, "session")
-    if field(r, "vault") != "plain" || jscase::lower(field(r, "owner")) != email_lc {
-      return Err(Refused(403, "only the owner can approve this save"))
-    }
-    if integer(r, "at").unwrap_or(0L) + 86400L <= now {
-      unsaved_drop(unsaved, ws, req_id)
-      return Err(Refused(409, "request expired"))
-    }
-    let save = match base_codec::json_get(r, "save") {
-      Some(Obj(fs)) => base_codec::json_obj(fs)
-      _ => return Err(Refused(400, "request is not a secret_save"))
-    }
-    let kind = field(save, "kind")
-    let name = field(save, "name")
-    let about = field(save, "about")
-    let item_id = match field(save, "item") { "" => "i_" + ulid(now * 1000L); x => x }
-    let modes = arr(save, "modes")
-    let hosts = arr(save, "hosts")
-    let env_name = field(save, "env")
-    let is_typed = match base_codec::json_get(save, "typed") { Some(Bool(true)) => true; _ => false }
-    let base_fields = if is_typed {
-      let meta : Array[(String, base_codec::Json)] = []
-      if field(save, "username") != "" { meta.push(("username", text(field(save, "username")))) }
-      if field(save, "filename") != "" { meta.push(("filename", text(field(save, "filename")))) }
-      merge_fields(base_codec::json_obj(meta), extra_fields)
-    } else {
-      match unsaved_get(unsaved, ws, req_id) {
-        Some(raw_staged) => match base_codec::json_parse(raw_staged) {
-          Ok(sf) => merge_fields(sf, extra_fields)
-          Err(_) => return Err(Refused(409, "the secret is gone (the station restarted): the agent asks again"))
-        }
-        None => return Err(Refused(409, "the secret is gone (the station restarted): the agent asks again"))
-      }
-    }
-    let vf = match value_field(kind) { Some(v) => v; None => return Err(Refused(400, "unknown item kind")) }
-    if field(base_fields, vf) == "" {
-      return Err(Refused(400, "this secret is typed in on its card, and sent with its fields"))
-    }
-    let listing_pairs : Array[(String, base_codec::Json)] = [
-      ("name", text(name)),
-      ("kind", text(kind)),
-      ("about", text(about)),
-      ("modes", strings(modes)),
-      ("hosts", strings(hosts)),
-    ]
-    if env_name != "" { listing_pairs.push(("env", text(env_name))) }
-    let item_body = base_codec::json_obj([
-      ("id", text(item_id)),
-      ("owner", text(email_lc)),
-      ("kind", text(kind)),
-      ("name", text(name)),
-      ("about", text(about)),
-      ("fields", base_fields),
-      ("listing", base_codec::json_obj(listing_pairs)),
-      ("at", base_codec::json_int64(now)),
-    ])
-    match write_request(
-      tx,
-      "UPDATE vault_requests SET status='granted',body=json_set(body,'$.status','granted') WHERE ws=? AND id=? AND status='pending'",
-      [text(ws), text(req_id)],
-    ) {
-      Ok(1) => ()
-      _ => return Err(Storage)
-    }
-    match tx.run(
-      "INSERT OR REPLACE INTO vault_plain(ws,id,owner,body) VALUES(?1,?2,?3,?4)",
-      [text(ws), text(item_id), text(email_lc), text(base_codec::json_stringify(item_body))],
-    ) {
-      Ok(_) => ()
-      Err(_) => return Err(Storage)
-    }
-    // Immediate grant scope matches station/src/vault/secrets.ts:2307-2309 (`hour` idle 3600s when lasts allows hour, else `once` without timeout).
-    let lasts = match tx.first("SELECT lasts FROM vault_plain_lasts WHERE ws=? AND LOWER(owner)=? LIMIT 1", [text(ws), text(email_lc)]) {
-      Ok(Some(lr)) => row_text(lr, "lasts")
-      _ => ""
-    }
-    let grant_scope = if lasts == "" || scope_rank(lasts) >= 2 { "hour" } else { "once" }
-    let mode = if modes.length() > 0 { modes[0] } else { "env" }
-    let grant_hosts = if mode == "proxy" || mode == "browser" { hosts } else { [] }
-    let grant_pairs : Array[(String, base_codec::Json)] = [
-      ("v", base_codec::json_int(1)),
-      ("ws", text(ws)),
-      ("request", text(req_id)),
-      ("vault", text("plain")),
-      ("item", text(item_id)),
-      ("mode", text(mode)),
-      ("hosts", strings(grant_hosts)),
-      ("scope", text(grant_scope)),
-      ("at", base_codec::json_int64(now)),
-      ("exp", base_codec::json_int64(now + 3600L)),
-    ]
-    if grant_scope == "hour" {
-      grant_pairs.push(("timeout", base_codec::json_obj([("kind", text("idle")), ("seconds", base_codec::json_int(3600))])))
-    }
-    let grant_row = base_codec::json_obj([
-      ("request", r),
-      ("grant", base_codec::json_obj(grant_pairs)),
-      ("uses", base_codec::json_int(0)),
-    ])
-    let _ = tx.run(
-      "INSERT OR REPLACE INTO vault_grants(ws,id,session,body) VALUES(?1,?2,?3,?4)",
-      [text(ws), text(req_id), text(session), text(base_codec::json_stringify(grant_row))],
-    )
-    Ok(base_codec::json_stringify(base_codec::json_obj([
-      ("ok", base_codec::json_bool(true)),
-      ("item", text(item_id)),
-      ("grant", text(req_id)),
-    ])))
-  }, storage)
-  if res.is_ok() { unsaved_drop(unsaved, ws, req_id) }
-  res
-}
-
-pub fn approve_plain_describe(
-  db : sql_db::Db,
-  ws : String,
-  home : String,
-  member_email : String,
-  req_id : String,
-  now : Int64,
-  plain_allowed : () -> Bool,
-) -> Result[String, GrantError] {
-  if !valid_workspace(ws) { return Err(Refused(400, "invalid workspace")) }
-  if member_email == "" { return Err(Refused(403, "member email required")) }
-  if !plain_allowed() { return Err(Refused(403, "plain library unavailable")) }
-  let email_lc = jscase::lower(member_email)
-  db.tx_err(fn(tx : sql_db::Db) -> Result[String, GrantError] {
-    let row = match tx.first(
-      "SELECT r.body FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=? AND r.id=? AND r.status='pending' AND s.archived_at IS NULL AND COALESCE(s.ws,?)=r.ws",
-      [text(ws), text(req_id), text(home)],
-    ) {
-      Ok(Some(r)) => r
-      Ok(None) => return Err(Refused(409, "request is no longer pending"))
-      Err(_) => return Err(Storage)
-    }
-    let r = from_row(row, "body")?
-    if field(r, "vault") != "plain" || jscase::lower(field(r, "owner")) != email_lc {
-      return Err(Refused(403, "only the owner can approve this describe"))
-    }
-    if integer(r, "at").unwrap_or(0L) + 86400L <= now { return Err(Refused(409, "request expired")) }
-    let desc = match base_codec::json_get(r, "describe") {
-      Some(Obj(fs)) => base_codec::json_obj(fs)
-      _ => return Err(Refused(400, "request is not a secret_describe"))
-    }
-    let item_id = field(r, "item")
-    let cur_row = match tx.first("SELECT body FROM vault_plain WHERE ws=? AND id=? AND LOWER(owner)=?", [text(ws), text(item_id), text(email_lc)]) {
-      Ok(Some(ir)) => ir
-      Ok(None) => return Err(Refused(404, "item no longer exists"))
-      Err(_) => return Err(Storage)
-    }
-    let mut item_body = from_row(cur_row, "body")?
-    let new_name = field(desc, "name")
-    let new_about = field(desc, "about")
-    let updated_listing = match base_codec::json_get(item_body, "listing") {
-      Some(Obj(lfs)) => {
-        let copy : Array[(String, base_codec::Json)] = []
-        for kv in lfs { copy.push(kv) }
-        if new_name != "" { base_codec::json_obj_set(copy, "name", text(new_name)) }
-        if new_about != "" { base_codec::json_obj_set(copy, "about", text(new_about)) }
-        base_codec::json_obj(copy)
-      }
-      _ => base_codec::json_obj([("name", text(new_name)), ("about", text(new_about))])
-    }
-    match item_body {
-      Obj(bfs) => {
-        let copy : Array[(String, base_codec::Json)] = []
-        for kv in bfs { copy.push(kv) }
-        if new_name != "" { base_codec::json_obj_set(copy, "name", text(new_name)) }
-        if new_about != "" { base_codec::json_obj_set(copy, "about", text(new_about)) }
-        base_codec::json_obj_set(copy, "listing", updated_listing)
-        item_body = base_codec::json_obj(copy)
-      }
-      _ => return Err(Storage)
-    }
-    match write_request(
-      tx,
-      "UPDATE vault_requests SET status='granted',body=json_set(body,'$.status','granted') WHERE ws=? AND id=? AND status='pending'",
-      [text(ws), text(req_id)],
-    ) {
-      Ok(1) => ()
-      _ => return Err(Storage)
-    }
-    match tx.run("UPDATE vault_plain SET body=? WHERE ws=? AND id=? AND LOWER(owner)=?", [text(base_codec::json_stringify(item_body)), text(ws), text(item_id), text(email_lc)]) {
-      Ok(1) => Ok("{\"ok\":true}")
-      _ => Err(Storage)
-    }
-  }, storage)
-}
-
-pub fn approve_plain_delete(
-  db : sql_db::Db,
-  ws : String,
-  home : String,
-  member_email : String,
-  req_id : String,
-  now : Int64,
-  plain_allowed : () -> Bool,
-) -> Result[String, GrantError] {
-  if !valid_workspace(ws) { return Err(Refused(400, "invalid workspace")) }
-  if member_email == "" { return Err(Refused(403, "member email required")) }
-  if !plain_allowed() { return Err(Refused(403, "plain library unavailable")) }
-  let email_lc = jscase::lower(member_email)
-  db.tx_err(fn(tx : sql_db::Db) -> Result[String, GrantError] {
-    let row = match tx.first(
-      "SELECT r.body FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=? AND r.id=? AND r.status='pending' AND s.archived_at IS NULL AND COALESCE(s.ws,?)=r.ws",
-      [text(ws), text(req_id), text(home)],
-    ) {
-      Ok(Some(r)) => r
-      Ok(None) => return Err(Refused(409, "request is no longer pending"))
-      Err(_) => return Err(Storage)
-    }
-    let r = from_row(row, "body")?
-    if field(r, "vault") != "plain" || jscase::lower(field(r, "owner")) != email_lc {
-      return Err(Refused(403, "only the owner can approve this deletion"))
-    }
-    if integer(r, "at").unwrap_or(0L) + 86400L <= now { return Err(Refused(409, "request expired")) }
-    match base_codec::json_get(r, "remove") {
-      Some(Obj(_)) => ()
-      _ => return Err(Refused(400, "request is not a secret_delete"))
-    }
-    let item_id = field(r, "item")
-    match write_request(
-      tx,
-      "UPDATE vault_requests SET status='granted',body=json_set(body,'$.status','granted') WHERE ws=? AND id=? AND status='pending'",
-      [text(ws), text(req_id)],
-    ) {
-      Ok(1) => ()
-      _ => return Err(Storage)
-    }
-    let _ = tx.run(
-      "UPDATE vault_plain SET body=json_set(body,'$.deleted',json('true')) WHERE ws=? AND id=? AND LOWER(owner)=?",
-      [text(ws), text(item_id), text(email_lc)],
-    )
-    let _ = tx.run(
-      "DELETE FROM vault_grants WHERE ws=? AND json_extract(body,'$.grant.item')=?",
-      [text(ws), text(item_id)],
-    )
-    Ok("{\"ok\":true}")
-  }, storage)
-}
-
-pub fn deny_plain_any(
-  db : sql_db::Db,
-  ws : String,
-  home : String,
-  member_email : String,
-  req_id : String,
-  unsaved : Option[Mutex[Map[String, String]]],
-) -> Result[String, GrantError] {
-  if !valid_workspace(ws) { return Err(Refused(400, "invalid workspace")) }
-  if member_email == "" { return Err(Refused(403, "member email required")) }
-  let email_lc = jscase::lower(member_email)
-  let res = db.tx_err(fn(tx : sql_db::Db) -> Result[String, GrantError] {
-    let row = match tx.first(
-      "SELECT r.body FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=? AND r.id=? AND r.status='pending' AND s.archived_at IS NULL AND COALESCE(s.ws,?)=r.ws",
-      [text(ws), text(req_id), text(home)],
-    ) {
-      Ok(Some(r)) => r
-      Ok(None) => return Err(Refused(409, "request is no longer pending"))
-      Err(_) => return Err(Storage)
-    }
-    let r = from_row(row, "body")?
-    if field(r, "vault") != "plain" || jscase::lower(field(r, "owner")) != email_lc {
-      return Err(Refused(403, "only the owner can deny this request"))
-    }
-    match write_request(
-      tx,
-      "UPDATE vault_requests SET status='denied',body=json_set(body,'$.status','denied') WHERE ws=? AND id=? AND status='pending'",
-      [text(ws), text(req_id)],
-    ) {
-      Ok(1) => Ok("{\"ok\":true}")
-      _ => Err(Storage)
-    }
-  }, storage)
-  if res.is_ok() { unsaved_drop(unsaved, ws, req_id) }
-  res
+fn door_owner_context(self : VaultDoor, w : World, db : sql_db::Db, caller : Caller, home : String, is_plain : Bool) -> (String, Option[Array[String]]) {
+  if is_plain { return ("", None) }
+  let state = workspace_lock(w, self.data, self.station, caller.workspace)
+  let starter = match authenticate(db, caller, home) {
+    Ok(sess) => listing_owner(db, sess, "").unwrap_or("")
+    Err(_) => ""
+  }
+  owner_lock_info(state, starter)
 }
 
 pub fn VaultDoor::save(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[MutationCard, String] {
   let is_plain = plain_library(w, self.data, caller.workspace)
   let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let res = request_save_in_db(db, caller, home, args, clock_now_ms(w), is_plain, Some(self.actor.unsaved))
+  let (owner_sub, devs) = door_owner_context(self, w, db, caller, home, is_plain)
+  let res = request_save_in_db(db, caller, home, args, clock_now_ms(w), is_plain, Some(self.actor.unsaved), owner_sub=owner_sub, allowed_devices=devs)
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
 }
 
 pub fn VaultDoor::describe(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[MutationCard, String] {
+  let is_plain = plain_library(w, self.data, caller.workspace)
   let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let res = request_describe_in_db(db, caller, home, args, clock_now_ms(w))
+  let (owner_sub, _) = door_owner_context(self, w, db, caller, home, is_plain)
+  let res = request_describe_in_db(db, caller, home, args, clock_now_ms(w), is_plain=is_plain, owner_sub=owner_sub)
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
 }
 
 pub fn VaultDoor::delete(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[MutationCard, String] {
+  let is_plain = plain_library(w, self.data, caller.workspace)
   let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let res = request_delete_in_db(db, caller, home, args, clock_now_ms(w))
+  let (owner_sub, _) = door_owner_context(self, w, db, caller, home, is_plain)
+  let res = request_delete_in_db(db, caller, home, args, clock_now_ms(w), is_plain=is_plain, owner_sub=owner_sub)
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
-}
-
-pub fn plain_items_for_owner(db : sql_db::Db, ws : String, owner : String) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  match db.all(
-    "SELECT id, body FROM vault_plain WHERE ws=? AND owner<>'' AND LOWER(owner)=? AND COALESCE(json_extract(body,'$.deleted'),0)=0 ORDER BY id",
-    [text(ws), text(jscase::lower(owner))],
-  ) {
-    Ok(rows) => {
-      for r in rows {
-        match base_codec::json_parse(row_text(r, "body")) {
-          Ok(body) => {
-            let listing = base_codec::json_get(body, "listing").unwrap_or(base_codec::json_obj([]))
-            out.push(base_codec::json_obj([
-              ("id", text(row_text(r, "id"))),
-              ("kind", text(field(body, "kind"))),
-              ("name", text(field(body, "name"))),
-              ("about", text(field(body, "about"))),
-              ("listing", listing),
-            ]))
-          }
-          Err(_) => ()
-        }
-      }
-    }
-    Err(_) => ()
-  }
-  out
-}
-
-pub fn VaultDoor::plain_items_json(self : VaultDoor, ws : String, owner : String) -> String {
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return "[]" }
-  let items = plain_items_for_owner(db, ws, owner)
-  db.close()
-  base_codec::json_stringify(base_codec::json_arr(items))
-}
-
-pub fn VaultDoor::lock_head_json(self : VaultDoor, w : World, ws : String) -> Option[String] {
-  let target_ws = if ws == "" { station_cloud_home(w, self.data).unwrap_or("") } else { ws }
-  if target_ws == "" { return None }
-  match workspace_lock(w, self.data, self.station, target_ws) {
-    Some(l) => Some(base_codec::json_stringify(base_codec::json_obj([
-      ("ws", text(l.ws)),
-      ("head", text(l.head)),
-    ])))
-    None => None
-  }
 }

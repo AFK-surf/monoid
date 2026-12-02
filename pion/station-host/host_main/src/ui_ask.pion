@@ -3,6 +3,7 @@ import "host_connects"
 import "host_devices"
 import "host_http"
 import "host_runtime"
+import "host_sessions"
 import "host_vault"
 import "json"
 import "station_common"
@@ -203,7 +204,7 @@ fn execute_ui_ask(
     }
     "signIns.get" => {
       let id = ui_str(args, 0)
-      match read_signin_ask(ctx.data, id) {
+      match host_sessions::read_signin_ask(ctx.data, id) {
         Some(v) => ui_ok(v)
         None => ui_ok(base_codec::json_null())
       }
