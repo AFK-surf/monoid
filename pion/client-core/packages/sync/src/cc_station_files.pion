@@ -26,16 +26,27 @@ struct StationFiles {
   chat_parts : FileRanges
   drive_parts : FileRanges
   wholes : Map[String, WholeRead]
+  /// `station.file` asked of one file at once, answered once for all (`whole-file.ts` `once`).
+  asks : Map[String, FileAsk]
+  /// Stations found from before preview parts (`stillfail-preview` not said): their previews read whole.
+  preview_whole : Map[String, Bool]
+  /// The reads begun, numbered (`WholeRead.id`, `FileAsk.id`).
+  mut next_id : Int64
 }
 
-/// A whole file on its way: those waiting for it, and what stops its request.
+/// A whole file on its way: those waiting for it, those told how far it has come (and how far it came last), and what
+/// stops its request.
 struct WholeRead {
+  /// Which read it is (`whole-file.ts` `going.get(key) === made`): one ended takes only its own entry away.
+  id : Int64
   waiting : Array[(Result[(String, Bytes), FileFail]) -> Unit]
+  heard : Array[(Int64, Option[Int64]) -> Unit]
+  mut last : Option[(Int64, Option[Int64])]
   mut stop : () -> Unit
 }
 
 fn StationFiles::new() -> StationFiles {
-  StationFiles::{ chat_parts: FileRanges::new(), drive_parts: FileRanges::new(), wholes: Map::new() }
+  StationFiles::{ chat_parts: FileRanges::new(), drive_parts: FileRanges::new(), wholes: Map::new(), asks: Map::new(), preview_whole: Map::new(), next_id: 0L }
 }
 
 /// Every read under way let go (the account they were asked for is no longer mounted): each request stopped, each
@@ -58,6 +69,32 @@ fn StationFiles::clear(self : StationFiles, err : FileFail) -> Unit {
       (reads[i].waiting[j])(Err(err))
     }
   }
+  let ask_keys = self.asks.keys()
+  let asks : Array[FileAsk] = []
+  for i in 0..<ask_keys.length() {
+    match self.asks.get(ask_keys[i]) {
+      Some(a) => asks.push(a)
+      None => ()
+    }
+  }
+  self.asks.clear()
+  // (what was found of the account's stations is the account's)
+  self.preview_whole.clear()
+  for i in 0..<asks.length() {
+    let stops = asks[i].stops
+    for j in 0..<stops.length() {
+      (stops[j])()
+    }
+    stops.clear()
+    for j in 0..<asks[i].waiting.length() {
+      (asks[i].waiting[j])(Err(err))
+    }
+  }
+}
+
+fn StationFiles::take_id(self : StationFiles) -> Int64 {
+  self.next_id = self.next_id + 1L
+  self.next_id
 }
 
 fn file_fail(e : protocol::CoreError, status : Int) -> FileFail {
@@ -476,38 +513,6 @@ fn ClientCore::drive_read_k(
     },
   }
   self.station_files.drive_parts.read(rkey, offset, length, fetch, no_hedge, self.lang, k, heard=heard, sink=sink, said=said)
-}
-
-/// A chat's file whole (`requests.ts` `file`, through `whole-file.ts` `wholeFile`/`once`): one read for every asker of it
-/// at once, the rest waiting for it. Its type and bytes.
-fn ClientCore::whole_file_k(self : ClientCore, st : String, key : String, name : String, k : (Result[(String, Bytes), FileFail]) -> Unit) -> Unit {
-  let wkey = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str("whole"), base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(name), base_codec::json_bool(false)]))
-  match self.station_files.wholes.get(wkey) {
-    Some(w) => {
-      w.waiting.push(k)
-      return
-    }
-    None => ()
-  }
-  let waiting : Array[(Result[(String, Bytes), FileFail]) -> Unit] = [k]
-  let whole = WholeRead::{ waiting: waiting, stop: fn() -> Unit { () } }
-  self.station_files.wholes.set(wkey, whole)
-  let path = "/sessions/" + encode_uri_component(key) + "/files?name=" + encode_uri_component(name)
-  whole.stop = self.station_file_request(st, "GET", path, Bytes::new(0), "file.whole", fn(r : Result[HttpReply, FileFail]) -> Unit {
-    self.station_files.wholes.remove(wkey)
-    let answer : Result[(String, Bytes), FileFail] = match r {
-      Err(f) => Err(f)
-      Ok(reply) =>
-      if reply.status != 200 {
-        Err(file_fail(protocol::CoreError::{ code: "http_" + reply.status.to_string(), message: i18n::tr(self.lang, "station.core.fileUnreadable", []) }, reply.status))
-      } else {
-        Ok((reply_header(reply, "content-type").unwrap_or(""), reply.body))
-      }
-    }
-    for i in 0..<waiting.length() {
-      (waiting[i])(answer)
-    }
-  })
 }
 
 fn join_pieces(pieces : Array[Bytes]) -> Bytes {
