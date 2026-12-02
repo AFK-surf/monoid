@@ -80,6 +80,7 @@ pub fn VaultDoor::cancel_request(
   }
   let res = cancel_request_in_db(db, caller, home, request_id)
   db.close()
+  if res.is_ok() { unsaved_drop(Some(self.actor.unsaved), caller.workspace, request_id.trim()) }
   res
 }
 

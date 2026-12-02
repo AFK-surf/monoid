@@ -297,6 +297,22 @@ test("D68 bulk readops matches TS reference 0-diff across all edge cases", { ski
   }
 });
 
+test("the sidebar seeks the latest queued letter and its timestamp by primary key", () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-letter-plan-"));
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  try {
+    const sql = parseSharedSqlConst("latest_letter_task_at_sql");
+    const plan = store.db.prepare(`EXPLAIN QUERY PLAN SELECT ${sql} FROM threads t WHERE id = 1`).all()
+      .map((row) => row.detail).join("\n");
+    assert.match(plan, /SEARCH d USING COVERING INDEX sqlite_autoindex_letter_deliveries_1 \(thread=\?\)/);
+    assert.match(plan, /SEARCH l USING INDEX sqlite_autoindex_letters_1 \(thread=\? AND n=\?\)/);
+    assert.doesNotMatch(plan, /TEMP B-TREE/);
+  } finally {
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
 test("D68 bulk SQL constants from shared_sql.pion avoid full entries scans on standard and legacy-edits stores", () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-d68-plan-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));

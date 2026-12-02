@@ -765,3 +765,143 @@ test "w17j: WholeCore startup reconciles zombie small tasks via SQLite jobs tabl
     panic("new small:true task must start immediately with state=running, not blocked by zombies")
   }
 }
+
+test "whole_peer_tasks: low disk refuses write methods, advertises diskLow in describe, and keeps reads/cleanup open" {
+  // 1. Verify write-method classification covers all task/mirror/upload writes and allows read/stop/cleanup.
+  let writes = ["task.prepare", "task.start", "sync.begin", "sync.put", "sync.commit", "file.put"]
+  for i in 0..<writes.length() {
+    if !station_jobs::is_remote_disk_write_method(writes[i]) {
+      panic("expected write method to be gated: " + writes[i])
+    }
+  }
+  let allowed = ["describe", "task.get", "task.gets", "task.log", "task.list", "task.mirrors", "task.stop", "task.clean", "task.collected", "task.release", "file.get", "session.size", "session.close"]
+  for i in 0..<allowed.length() {
+    if station_jobs::is_remote_disk_write_method(allowed[i]) {
+      panic("expected read/stop/cleanup method to stay allowed: " + allowed[i])
+    }
+  }
+
+  // 2. End-to-end WholeCore::handle_peer_rpc low-disk refusal + describe advertisement + recovery.
+  let now_ref = [10000L]
+  let job_fs = mem_job_fs_port(fn() -> Int64 { now_ref[0] })
+  let fake_proc = w17f1_fake_proc_backend()
+  let core = w17f1_make_core(now_ref, job_fs, fake_proc)
+  let cur_tier : Array[station_ops::DiskTier] = [station_ops::DiskTier::Ok]
+  let gate_mono_ms : Array[Int64] = [10000L]
+  let probes : Array[Int] = [0]
+  core.remote_disk_gate = station_ops::DiskLowGate::new(
+    fn() -> station_ops::DiskTier {
+      probes[0] = probes[0] + 1
+      cur_tier[0]
+    },
+    fn() -> Int64 { gate_mono_ms[0] },
+    cache_ms=1000L,
+  )
+
+  // Healthy describe omits diskLow (callers pass wall-clock timestamps; gate uses its own monotonic clock)
+  let wall_base = 1796180000000L
+  let desc_ok = match core.handle_peer_rpc("peer-a", "ws-main", "describe", form::Json::Obj([]), wall_base) {
+    Ok(v) => v
+    Err(e) => panic("healthy describe failed: " + e)
+  }
+  match desc_ok {
+    form::Json::Obj(es) => match form::json_obj_get(es, "diskLow") {
+      Some(_) => panic("healthy describe must omit diskLow")
+      None => ()
+    }
+    _ => panic("expected describe Obj")
+  }
+  if probes[0] != 1 {
+    panic("expected 1 probe after initial describe")
+  }
+
+  // Interleaving wall-clock RPC calls with monotonic-clock direct checks must hit the same cache
+  // within TTL and expire once the internal monotonic clock advances past cache_ms.
+  cur_tier[0] = station_ops::DiskTier::Low
+  gate_mono_ms[0] = 10500L
+  if core.remote_disk_gate.is_paused() {
+    panic("expected monotonic-path cache hit within TTL after wall-clock describe")
+  }
+  let desc_cached = match core.handle_peer_rpc("peer-a", "ws-main", "describe", form::Json::Obj([]), wall_base + 50000L) {
+    Ok(v) => v
+    Err(e) => panic("cached describe failed: " + e)
+  }
+  match desc_cached {
+    form::Json::Obj(es) => match form::json_obj_get(es, "diskLow") {
+      Some(_) => panic("describe within internal monotonic TTL must hit cache even when caller wall clock jumps")
+      None => ()
+    }
+    _ => panic("expected describe Obj")
+  }
+  if probes[0] != 1 {
+    panic("expected zero extra probes while internal monotonic clock is within TTL")
+  }
+
+  // Enter Low disk tier once internal monotonic clock crosses TTL -> describe advertises diskLow=true
+  gate_mono_ms[0] = 12000L
+  let desc_low = match core.handle_peer_rpc("peer-a", "ws-main", "describe", form::Json::Obj([]), wall_base + 50001L) {
+    Ok(v) => v
+    Err(e) => panic("low-disk describe failed: " + e)
+  }
+  match desc_low {
+    form::Json::Obj(es) => match form::json_obj_get(es, "diskLow") {
+      Some(form::Json::Bool(true)) => ()
+      _ => panic("low-disk describe must advertise diskLow=true")
+    }
+    _ => panic("expected describe Obj")
+  }
+  if probes[0] != 2 {
+    panic("expected 2 probes after TTL expiry")
+  }
+
+  // task.prepare & task.start are refused with REMOTE_DISK_LOW_REFUSAL (hitting cache without re-probing,
+  // even when called with a monotonic-scale RPC timestamp)
+  let prep_params = form::Json::Obj([
+    ("session", form::Json::Str("sess-low")),
+    ("key", form::Json::Str("k-low-1")),
+    ("spec", form::Json::Obj([("command", form::Json::Str("echo hi"))])),
+  ])
+  match core.handle_peer_rpc("peer-a", "ws-main", "task.prepare", prep_params, 50000L) {
+    Err(e) => if e != station_jobs::REMOTE_DISK_LOW_REFUSAL { panic("unexpected prepare err: " + e) }
+    Ok(_) => panic("task.prepare must be refused on low disk")
+  }
+  let start_params = form::Json::Obj([
+    ("session", form::Json::Str("sess-low")),
+    ("key", form::Json::Str("k-low-1")),
+  ])
+  match core.handle_peer_rpc("peer-a", "ws-main", "task.start", start_params, 50001L) {
+    Err(e) => if e != station_jobs::REMOTE_DISK_LOW_REFUSAL { panic("unexpected start err: " + e) }
+    Ok(_) => panic("task.start must be refused on low disk")
+  }
+  if probes[0] != 2 {
+    panic("expected task.prepare/task.start within TTL to hit cache without re-probing")
+  }
+
+  // Read/list stays open while disk is low
+  match core.handle_peer_rpc("peer-a", "ws-main", "task.list", form::Json::Obj([("session", form::Json::Str("sess-low"))]), wall_base + 50002L) {
+    Ok(_) => ()
+    Err(e) => panic("task.list must remain open on low disk: " + e)
+  }
+
+  // Hysteresis: Soft still refuses after TTL expiry
+  cur_tier[0] = station_ops::DiskTier::Soft
+  gate_mono_ms[0] = 14000L
+  match core.handle_peer_rpc("peer-a", "ws-main", "task.prepare", prep_params, wall_base + 50003L) {
+    Err(e) => if e != station_jobs::REMOTE_DISK_LOW_REFUSAL { panic("unexpected soft err: " + e) }
+    Ok(_) => panic("task.prepare must stay refused across soft band (hysteresis)")
+  }
+  if probes[0] != 3 {
+    panic("expected 3 probes on soft re-check")
+  }
+
+  // Recovery to Ok clears refusal and allows task.prepare again
+  cur_tier[0] = station_ops::DiskTier::Ok
+  gate_mono_ms[0] = 16000L
+  match core.handle_peer_rpc("peer-a", "ws-main", "task.prepare", prep_params, wall_base + 50004L) {
+    Ok(_) => ()
+    Err(e) => panic("task.prepare must succeed after disk recovers to Ok: " + e)
+  }
+  if probes[0] != 4 {
+    panic("expected 4 probes on ok recovery")
+  }
+}

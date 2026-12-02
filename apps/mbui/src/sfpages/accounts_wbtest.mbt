@@ -4203,7 +4203,7 @@ test "profileWithheld station manages all full workspaces in the disable modal a
   })
   assert_true(t.find("可用 workspace") is Some(_), msg="available workspaces row shown in settings")
   assert_true(t.find("全部") is Some(_), msg="summary shows all when every workspace is enabled")
-  assert_true(t.find("此 workspace 已停用") is None, msg="no disabledHere pill while enabled")
+  assert_true(t.find("对此 workspace 停用") is None, msg="no disabledHere pill while enabled")
   assert_true(t.query(Switch, label="星火工作室") is None, msg="duplicate bottom workspace section is removed on profileWithheld stations")
   // Open disable management modal from the settings row.
   t.tap_text("可用 workspace")
@@ -4227,7 +4227,7 @@ test "profileWithheld station manages all full workspaces in the disable modal a
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="home workspace re-enabled")
   t.click(Button, label="完成")
   t.run_for(@motion.presence_out_ms)
-  assert_true(t.find("此 workspace 已停用") is None, msg="disabledHere pill cleared")
+  assert_true(t.find("对此 workspace 停用") is None, msg="disabledHere pill cleared")
   assert_eq(t.audit(), [])
 }
 
@@ -4244,7 +4244,7 @@ test "borrowed profile has no workspace switches or available workspaces row" {
 ///|
 test "a withheld home workspace keeps its modal row when the other workspace only runs tasks" {
   let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces-off-home-only")
-  assert_true(t.find("此 workspace 已停用") is Some(_))
+  assert_true(t.find("对此 workspace 停用") is Some(_))
   assert_true(t.find("可用 workspace") is Some(_))
   t.tap_text("可用 workspace")
   presented_in(t)
@@ -4254,7 +4254,7 @@ test "a withheld home workspace keeps its modal row when the other workspace onl
   t.frame()
   t.click(Button, label="完成")
   t.run_for(@motion.presence_out_ms)
-  assert_true(t.find("此 workspace 已停用") is None)
+  assert_true(t.find("对此 workspace 停用") is None)
   assert_true(t.find("可用 workspace") is None)
   assert_eq(t.audit(), [])
 }
@@ -4301,7 +4301,7 @@ test "workspace switches and global disable stay synchronized in the disable man
   assert_false(t.get(Button, label="全部停用").disabled)
   t.click(Button, label="完成")
   t.run_for(@motion.presence_out_ms)
-  assert_true(t.find("此 workspace 已停用") is None)
+  assert_true(t.find("对此 workspace 停用") is None)
   assert_eq(t.audit(), [])
 }
 

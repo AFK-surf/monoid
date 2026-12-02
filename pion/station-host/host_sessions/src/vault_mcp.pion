@@ -65,6 +65,8 @@ enum GrantJob {
   Incoming(String,String,String,String)
   // secret_use: the caller, home workspace, arguments.
   Ask(host_vault::Caller,String,String,String,host_http::Pending)
+  // secret_save / secret_describe / secret_delete persisted via host_vault + card posted in chat.
+  Mutate(String,String,host_vault::Caller,String,String,String,host_http::Pending)
   // secret_cancel persisted via host_vault.
   Cancel(host_vault::Caller,String,String,String,host_http::Pending)
   // A member's request of the vault's routes (`rest` after `/vault`, its query).
@@ -76,6 +78,7 @@ fn GrantJob::refuse(self : GrantJob, why : String) -> Unit {
     List(_,_,_,rid,done) => answer(rid,Err(why),done)
     Run(_,rid,done) => answer(rid,Err(why),done)
     Ask(_,_,_,rid,done) => answer(rid,Err(why),done)
+    Mutate(_,_,_,_,_,rid,done) => answer(rid,Err(why),done)
     Cancel(_,_,_,rid,done) => answer(rid,Err(why),done)
     Member(ask,_,_) => ask.answer(503,"application/json",base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(why))])))
     Incoming(_,_,_,_) => ()
@@ -96,6 +99,32 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
     }
     Incoming(peer,ws,request,work) => self.incoming(w,peer,ws,request,work)
     Ask(caller,home,args,rid,done) => answer(rid,self.door.ask(w,caller,home,match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() }),done)
+    Mutate(op,session,caller,home,args,rid,done) => {
+      let parsed = match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() }
+      let res = match op {
+        "secret_save" => self.door.save(w, caller, home, parsed)
+        "secret_describe" => self.door.describe(w, caller, home, parsed)
+        "secret_delete" => self.door.delete(w, caller, home, parsed)
+        _ => Err("unknown vault tool: " + op)
+      }
+      let out = match res {
+        Err(e) => Err(e)
+        Ok(card) => {
+          match sql_db::Db::attach(self.door.data + "/stillfail.db") {
+            Ok(db) => {
+              let posted = post_system_card(w, db, session, card.text, card.card_json)
+              db.close()
+              match posted {
+                Ok(_) => Ok(card.reply_text)
+                Err(e) => Err(e)
+              }
+            }
+            Err(e) => Err(e.message)
+          }
+        }
+      }
+      answer(rid, out, done)
+    }
     Cancel(caller,home,request_id,rid,done) => answer(rid, self.door.cancel_request(caller, home, request_id), done)
     Member(ask,rest,query) => {
       let v = ask.viewer
@@ -357,6 +386,12 @@ fn vault_command(w : World,waits : WaitPool,pool : WaitPool,rooms : RoomUses,nam
     let req_id = field(args, "request").trim()
     if req_id == "" { return Err("request is required") }
     if !waits.submit(Grant(Cancel(caller,home,req_id,rid,done))) {
+      return Err("the station is busy with grant commands; ask again shortly")
+    }
+    return Ok(())
+  }
+  if name == "secret_save" || name == "secret_describe" || name == "secret_delete" {
+    if !waits.submit(Grant(Mutate(name,session,caller,home,base_codec::json_stringify(args),rid,done))) {
       return Err("the station is busy with grant commands; ask again shortly")
     }
     return Ok(())

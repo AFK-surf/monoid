@@ -29,6 +29,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     cfg,
     thumb_port=thumb_port,
     verify_fn=verify_fn,
+    mono_clock_ms=Some(fn() -> Int64 { host_shim::now_ms() }),
     config_file_override=Some(ctx.config_file),
   )
   core.load_sampler = Some(

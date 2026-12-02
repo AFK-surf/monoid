@@ -49,6 +49,7 @@ struct RigRuntimeState {
   job_mgr : station_jobs::JobManager
   remote_mgr : station_jobs::RemoteManager
   storage_upkeep : DaemonStorageUpkeep
+  remote_disk_gate : station_ops::DiskLowGate
   remote_dedup : RemoteDedupController
   incoming_vault : station_vault::IncomingRegistry
   vault_grants : station_vault::GrantStore
@@ -867,12 +868,14 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
 
       let now0 = host_shim::now_ms()
       let storage_upkeep = DaemonStorageUpkeep::new(ctx.data, host_shim::pid(), job_mgr.fs, station_jobs::sys_dedicated_cache_ports(), now0)
+      let remote_disk_gate = station_ops::DiskLowGate::for_path(ctx.data, fn() -> Int64 { host_shim::now_ms() })
       let remote_dedup = RemoteDedupController::new(sys_remote_dedup_hooks())
       state_opt = Some(RigRuntimeState::{
         store: store,
         job_mgr: job_mgr,
         remote_mgr: remote_mgr,
         storage_upkeep: storage_upkeep,
+        remote_disk_gate: remote_disk_gate,
         remote_dedup: remote_dedup,
         incoming_vault: incoming_vault,
         vault_grants: vault_grants,
@@ -944,6 +947,12 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
       let remote_id = auth.remote_id
       match state_opt {
         Some(st) => {
+          let rpc_method = station_common::json_str_field(auth.env.request, "method").unwrap_or("")
+          if station_jobs::is_remote_disk_write_method(rpc_method) && st.remote_disk_gate.is_paused() {
+            let err_b = station_mesh::encode_peer_answer_err(station_jobs::REMOTE_DISK_LOW_REFUSAL, v2_bytes)
+            ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+            return
+          }
           st.remote_dedup.preempt_for_rpc_line(line)
           match extract_zstd_sync_put(line, bin_opt) {
             Some(zbytes) => {
@@ -964,6 +973,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
                       st.load_json_fn,
                       st.dispatch_hooks,
                       rig_adds=Some(ctx.rig_adds),
+                      disk_low=st.remote_disk_gate.is_paused(),
                     )
                     ctx.reply_peer_rpc(sid, reply_bytes, to_daemon_file_plan(stream_plan), v2_bytes, is_front)
                     if st.peer_http.proxy_streams.length() > 0 {
@@ -992,6 +1002,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
                 st.load_json_fn,
                 st.dispatch_hooks,
                 rig_adds=Some(ctx.rig_adds),
+                disk_low=st.remote_disk_gate.is_paused(),
               )
               ctx.reply_peer_rpc(sid, reply_bytes, to_daemon_file_plan(stream_plan), v2_bytes, is_front)
               if st.peer_http.proxy_streams.length() > 0 {
@@ -1017,6 +1028,9 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             _ => false
           }
           if is_sync_put {
+            if st.remote_disk_gate.is_paused() {
+              return StreamStartAction::Reject(station_jobs::REMOTE_DISK_LOW_REFUSAL)
+            }
             return StreamStartAction::BufferBinary(station_jobs::DIRSYNC_PACKED_MAX + 65536)
           }
           if !ctx.is_role_ready() {
@@ -1028,6 +1042,9 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
           }
           if !is_file_put {
             return StreamStartAction::BufferBinary(station_jobs::REMOTE_CHUNK + 65536)
+          }
+          if st.remote_disk_gate.is_paused() {
+            return StreamStartAction::Reject(station_jobs::REMOTE_DISK_LOW_REFUSAL)
           }
           let now_ms = host_shim::wall_ms()
           let roster = build_cloud_roster(ctx.cloud, (now_ms / 1000L).to_double(), ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
@@ -1302,6 +1319,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
               let _ = st.remote_mgr.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total), disk_still_low=if low_disk { Some(fn() -> Bool { station_ops::is_disk_low(ctx.data) }) } else { None })
             },
             on_runners=Some(fn(w_ms : Int64) -> Unit { if ctx.is_role_ready() { let _ = sweep_dead_runner_files_only(ctx, w_ms) } }),
+            on_disk_tier=Some(fn(tier : station_ops::DiskTier) -> Unit { let _ = st.remote_disk_gate.update(tier) }),
           )
           if now >= st.next_upkeep_ms {
             let _ = st.job_mgr.upkeep(wall)
@@ -1451,6 +1469,7 @@ fn handle_peer_rpc_line(
   load_json_fn : () -> base_codec::Json,
   hooks : RigDispatchHooks,
   rig_adds : Option[station_rig::RigAdds] = None,
+  disk_low~ : Bool = false,
 ) -> (Bytes, Option[StreamFilePlan]) {
   let parsed = match base_codec::json_parse(line) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -1477,6 +1496,7 @@ fn handle_peer_rpc_line(
     load_json_fn,
     hooks,
     now_ms,
+    disk_low=disk_low,
   ) {
     Ok(rep) => {
       match rep.stream_file {

@@ -16,7 +16,7 @@ import { HEDGE } from "../src/host.ts";
 import { loadAddon, nodeIroh } from "../src/hosts/node-iroh.ts";
 import { holdLanguage, t } from "../src/i18n.ts";
 import type { BindOptions, Iroh, IrohConnection } from "../src/iroh.ts";
-import { onARelay, ONTO_MAX_MS, ADDRESSES_KEY, BULK_SLOW_BPS, clearlyBetter, CONNECT_TIMEOUT_MS, cost, DEVICE_KEY, DIRECT, DIRECT_HOLD_MAX_MS, EXPLORE_MS, FALLBACK_ONTO_GRACE_MS, fencedOf, HANDSHAKE_RESCUE_COOLDOWN_MS, HEDGE_DIAL_MS, HEDGE_FLOOR_MS, HEDGE_MAX_MS, HOT_RELAYS, HOT_SETTLE_MS, IDLE_HOT_RELAYS, IDLE_TICK_MS, KEEP_WAYS, LAN, lossPenaltyMs, MAIN_RECOVER_MS, Mesh, MIN_STAY_MS, PING_TIMEOUT_MS, PROBE_MS, RACE_GRACE_MS, REBIND_MS, REDIAL_MAIN_MS, RELAY_QUALITY_KEY, RENEW_MS, RETIRE_MS, SPEED_CRAWL_MIN_BYTES, SPEED_FRESH_MS, SPEED_KEPT_MS, SPEED_MIN_BYTES, SPEED_SAID_MS, SPEED_SLOW_KEPT_MS, SPEED_SLOW_MIN_BYTES, SPEED_SLOW_MIN_MS, TAILNET, TALLY_EVERY_MS, TICK_MS, type CredentialSource, type Link } from "../src/mesh.ts";
+import { onARelay, ONTO_MAX_MS, ADDRESSES_KEY, BULK_SLOW_BPS, clearlyBetter, CONNECT_TIMEOUT_MS, cost, DEVICE_KEY, DIRECT, DIRECT_HOLD_MAX_MS, EXPLORE_MS, FALLBACK_ONTO_GRACE_MS, fencedOf, HANDSHAKE_RESCUE_COOLDOWN_MS, HEDGE_DIAL_MS, HEDGE_FLOOR_MS, HEDGE_MAX_MS, HOT_RELAYS, HOT_SETTLE_MS, IDLE_HOT_RELAYS, IDLE_TICK_MS, KEEP_WAYS, LAN, lossPenaltyMs, MAIN_RECOVER_MS, Mesh, MIN_STAY_MS, PING_TIMEOUT_MS, PROBE_MS, RACE_GRACE_MS, REBIND_MS, REDIAL_MAIN_MS, RELAY_QUALITY_KEY, RENEW_MS, RETIRE_MS, SPEED_CRAWL_MIN_BYTES, SPEED_FRESH_MS, SPEED_KEPT_MS, SPEED_MIN_BYTES, SPEED_SAID_MS, SPEED_SLOW_KEPT_MS, SPEED_SLOW_MIN_BYTES, SPEED_SLOW_MIN_MS, TAILNET, TALLY_EVERY_MS, TICK_MS, WAKE_HEDGE_DIAL_MS, WOKEN_ANSWER_MIN_MS, type CredentialSource, type Link } from "../src/mesh.ts";
 import { claimBy, lockClaim } from "../src/lock.ts";
 import { TRACES } from "../src/route.ts";
 import { keptFirst } from "../src/station/calls.ts";
@@ -6342,6 +6342,389 @@ sim("repeated_wakes_coalesce_pending_pinned_networkChange_and_skip_removed_endpo
     Deferred.doneUnsafe(releasePinned, Effect.void);
     await close(s, st1, mesh);
     await st2.close();
+  }
+});
+
+sim("wake_race_uses_short_wake_hedge_and_avoids_suspect_relay_subnet", async (s) => {
+  // Fallback is relays[0]; `fastA` is the station's proven best relay (rank 0) on subnet 203.0.x.x,
+  // while `altB` (192.0.x.x) and `altC` (198.18.x.x) are healthy relays on distinct /16 subnets.
+  const fallback = s.relay("https://198.51.100.1/", { device: { ms: 120 }, station: { ms: 120 } });
+  const fastA = s.relay("https://203.0.113.1/", { device: { ms: 20 }, station: { ms: 20 } });
+  const altB = s.relay("https://192.0.2.1/", { device: { ms: 40 }, station: { ms: 40 } });
+  const altC = s.relay("https://198.18.0.1/", { device: { ms: 50 }, station: { ms: 50 } });
+  const st = await s.stationOn(fallback, [fastA, altB, altC]);
+  const id = `w/${st.id()}`;
+
+  const pinnedTargets: string[] = [];
+  const baseIroh = s.iroh;
+  const spyIroh: Iroh = {
+    bind: (o) =>
+      Effect.map(baseIroh.bind(o), (ep) => ({
+        ...ep,
+        connect: (addr, alpn, extra, givenUp) => {
+          if (o.relayOnly === true && o.relayUrls.length === 1) pinnedTargets.push(o.relayUrls[0]!);
+          return ep.connect(addr, alpn, extra, givenUp);
+        },
+      })),
+  };
+
+  const mesh = await s.run(Mesh.make({ ...env(s), iroh: spyIroh }, [fallback, fastA, altB, altC]));
+  const wire = wireOf(s, mesh);
+  const addr = StationAddr.parse(id);
+  const getOverview: RequestHead = { method: "GET", path: "/admin/api/overview", headers: [] };
+  const ask = () =>
+    s.runner.run(Effect.scoped(Effect.flatMap(wire.request(addr, getOverview, new Uint8Array()), (r) => Effect.map(readAll(r.body), () => r.status))));
+  try {
+    const first = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000);
+    assert.equal(await s.settle(ask(), 20_000), 200);
+    // Let a steer tick record `fastA` as the station's best relay.
+    await s.time.pass(TICK_MS);
+    assert.equal(first.via(), fastA);
+
+    // Scenario A1: long background wake (`away = 60s`) with old link dead and `fastA` blackholed.
+    // Must hedge after WAKE_HEDGE_DIAL_MS (1s) instead of HEDGE_DIAL_MS (3s) and avoid suspect `fastA`.
+    pinnedTargets.length = 0;
+    st.deadBelow = st.conns.length;
+    s.net.down(fastA, 60_000);
+    const woken = s.time.now();
+    s.wakes.wake(new Wake(woken, 60_000, false, false));
+    await s.until(() => mesh.current(id) !== first && mesh.current(id) !== null, 20_000);
+    const switchMs = s.time.now() - woken;
+    assert.equal(await s.settle(ask(), 20_000), 200);
+    const requestMs = s.time.now() - woken;
+
+    assert.ok(
+      switchMs >= WAKE_HEDGE_DIAL_MS && switchMs < HEDGE_DIAL_MS - 1_000,
+      `expected wake race hedge in ~1s + RTT (< 2000ms), got ${switchMs} ms`,
+    );
+    assert.ok(requestMs < HEDGE_DIAL_MS - 500, `expected first post-wake request < 2500ms, got ${requestMs} ms`);
+    assert.ok(
+      pinnedTargets.length > 0 && !pinnedTargets.includes(fastA),
+      `expected wake hedge to prioritize alternate-subnet relays over suspect ${fastA}, got ${pinnedTargets.join(", ")}`,
+    );
+    assert.ok(pinnedTargets.includes(altB) && pinnedTargets.includes(altC), `expected altB and altC hedged, got ${pinnedTargets.join(", ")}`);
+
+    // Scenario A2: fresh `mesh.link()` opened right after a wake (within WAKE_HEDGE_WINDOW_MS) also uses WAKE_HEDGE_DIAL_MS.
+    mesh.dropLink(id);
+    await s.time.pass(100);
+    const redialWake = s.time.now();
+    s.wakes.wake(new Wake(redialWake, 60_000, false, false));
+    await s.time.pass(50);
+    const redialStart = s.time.now();
+    const fresh = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000);
+    const redialMs = s.time.now() - redialStart;
+    assert.equal(fresh.usable(), true);
+    assert.ok(
+      redialMs >= WAKE_HEDGE_DIAL_MS && redialMs < HEDGE_DIAL_MS - 1_000,
+      `expected recent-wake fresh dial hedge in ~1s + RTT (< 2000ms), got ${redialMs} ms`,
+    );
+  } finally {
+    await close(s, st, mesh);
+  }
+});
+
+sim("wake_prioritizes_active_station_and_unblocks_dialMain_from_serial_relay_sync", async (s) => {
+  const relays = [
+    s.relay("https://198.51.100.1/", { device: { ms: 15 }, station: { ms: 15 } }),
+    s.relay("https://203.0.113.1/", { device: { ms: 25 }, station: { ms: 25 } }),
+    s.relay("https://192.0.2.1/", { device: { ms: 35 }, station: { ms: 35 } }),
+    s.relay("https://198.18.0.1/", { device: { ms: 45 }, station: { ms: 45 } }),
+    s.relay("https://198.18.1.1/", { device: { ms: 55 }, station: { ms: 55 } }),
+    s.relay("https://198.18.2.1/", { device: { ms: 65 }, station: { ms: 65 } }),
+  ];
+  const idleStations = [];
+  for (let i = 0; i < 4; i++) idleStations.push(await s.stationOn(relays[0]!, relays.slice(1)));
+  const focusStation = await s.stationOn(relays[0]!, relays.slice(1));
+  const idleAddrs = idleStations.map((st) => `w/${st.id()}`);
+  const focusAddr = `w/${focusStation.id()}`;
+  const idleSet = new Set(idleAddrs);
+
+  let bridgeDelayMs = 0;
+  let wakeStart = -1;
+  const setDisabledOrder: { id: string; atMs: number }[] = [];
+  const connectOrder: { id: string; atMs: number }[] = [];
+  const baseIroh = s.net.iroh({ relayControls: true });
+  const delayedIroh: Iroh = {
+    bind: (o) =>
+      Effect.map(baseIroh.bind(o), (ep) => {
+        const origSetDisabled = ep.setDisabledRelays!.bind(ep);
+        const origInsert = ep.insertRelay!.bind(ep);
+        const origConnect = ep.connect.bind(ep);
+        return {
+          ...ep,
+          setDisabledRelays: (remote, list) =>
+            Effect.gen(function* () {
+              if (wakeStart >= 0) setDisabledOrder.push({ id: remote, atMs: s.time.now() - wakeStart });
+              if (bridgeDelayMs > 0) yield* Effect.sleep(bridgeDelayMs);
+              return yield* origSetDisabled(remote, list);
+            }),
+          insertRelay: (url) =>
+            Effect.gen(function* () {
+              if (bridgeDelayMs > 0) yield* Effect.sleep(bridgeDelayMs);
+              return yield* origInsert(url);
+            }),
+          connect: (addr, alpn, extra, givenUp) =>
+            Effect.gen(function* () {
+              if (wakeStart >= 0 && o.relayOnly !== true) connectOrder.push({ id: addr.id, atMs: s.time.now() - wakeStart });
+              return yield* origConnect(addr, alpn, extra, givenUp);
+            }),
+        };
+      }),
+  };
+
+  const mesh = await s.run(
+    Mesh.make(
+      {
+        ...env(s),
+        iroh: delayedIroh,
+        hotRelays: HOT_RELAYS,
+        idleHotRelays: IDLE_HOT_RELAYS,
+        idle: (a) => idleSet.has(a),
+      },
+      relays,
+    ),
+  );
+  try {
+    // Link all 4 idle stations BEFORE the focused station so the focused station is last in Map insertion order.
+    for (const a of idleAddrs) await s.run(mesh.link(a, grants("ok", { n: 0 })), 20_000);
+    const focusFirst = await s.run(mesh.link(focusAddr, grants("ok", { n: 0 })), 20_000);
+    await s.time.pass(HOT_SETTLE_MS + 2 * TICK_MS);
+
+    // Confirm narrowed state: endpoint dropped the 4 cold relays (only 2 hot relays remain).
+    assert.equal(mesh.endpoint().relayStatus().length, HOT_RELAYS);
+
+    // Inject 100ms bridge delay per relay-control call, kill stale links, and fire a 60s wake.
+    // Previously serial `#syncRelaysNow` took 5*100ms (setDisabledRelays) + 4*100ms (insertRelay) = 900ms before connect().
+    bridgeDelayMs = 100;
+    for (const st of [...idleStations, focusStation]) st.deadBelow = st.conns.length;
+    wakeStart = s.time.now();
+    s.wakes.wake(new Wake(wakeStart, 60_000, false, false));
+
+    await s.until(() => mesh.current(focusAddr) !== focusFirst && mesh.current(focusAddr) !== null, 20_000);
+    const focusSwitchMs = s.time.now() - wakeStart;
+    const focusConnect = connectOrder.find((x) => x.id === focusStation.id());
+    assert.ok(focusConnect !== undefined, "focused station must call connect()");
+    assert.equal(connectOrder[0]?.id, focusStation.id(), "focused station must start connect() ahead of idle stations");
+    assert.equal(setDisabledOrder[0]?.id, focusStation.id(), "focused station must run setDisabledRelays ahead of idle stations");
+    assert.ok(focusConnect.atMs <= 200, `focused station connect() should not wait for serial full sync (expected <= 200ms, got ${focusConnect.atMs} ms)`);
+    assert.ok(focusSwitchMs < 400, `focused station should switch quickly (expected < 400ms, got ${focusSwitchMs} ms)`);
+
+    // Background sync still restores all 6 relays on `#endpoint`.
+    await s.until(() => mesh.endpoint().relayStatus().length === relays.length, 5_000);
+    assert.equal(mesh.endpoint().relayStatus().length, relays.length);
+  } finally {
+    await s.run(mesh.close(), 20_000);
+    for (const st of [...idleStations, focusStation]) await st.close();
+  }
+});
+
+sim("short_away_checkWoken_timeout_relaxes_notifies_once_and_uses_fast_wake_hedge", async (s) => {
+  const r0 = s.relay("https://198.51.100.1/", { device: { ms: 20 }, station: { ms: 20 } });
+  const r1 = s.relay("https://203.0.113.1/", { device: { ms: 35 }, station: { ms: 35 } });
+  const r2 = s.relay("https://192.0.2.1/", { device: { ms: 50 }, station: { ms: 50 } });
+  const r3 = s.relay("https://198.18.0.1/", { device: { ms: 65 }, station: { ms: 65 } });
+  const st1 = await s.stationOn(r0, [r1, r2, r3]);
+  const st2 = await s.stationOn(r0, [r1, r2, r3]);
+  const addr1 = `w/${st1.id()}`;
+  const addr2 = `w/${st2.id()}`;
+
+  // Part 1: narrowed hot relay `r0` dies during a 10s short away (`checksConnections()`) AND main socket goes stale
+  // until `networkChange()` runs. Both stations time out `#checkWoken` -> relax + single deduplicated `networkChange()`
+  // -> fast main recovery without waiting out HEDGE_DIAL_MS.
+  let staleMainSocket = false;
+  let mainNetChanges = 0;
+  const baseIroh = s.net.iroh({ relayControls: true });
+  const spyIroh: Iroh = {
+    bind: (o) =>
+      Effect.map(baseIroh.bind(o), (ep) => ({
+        ...ep,
+        networkChange: () =>
+          Effect.andThen(
+            Effect.sync(() => {
+              if (o.relayOnly !== true) {
+                mainNetChanges++;
+                staleMainSocket = false;
+              }
+            }),
+            ep.networkChange(),
+          ),
+        connect: (addr, alpn, extra, givenUp) => {
+          if (o.relayOnly !== true && staleMainSocket) return Effect.never;
+          return ep.connect(addr, alpn, extra, givenUp);
+        },
+      })),
+  };
+
+  const mesh1 = await s.run(
+    Mesh.make(
+      {
+        ...env(s),
+        iroh: spyIroh,
+        hotRelays: HOT_RELAYS,
+        idleHotRelays: IDLE_HOT_RELAYS,
+        idle: () => true,
+      },
+      [r0, r1, r2, r3],
+    ),
+  );
+  try {
+    const l1 = await s.run(mesh1.link(addr1, grants("ok", { n: 0 })), 20_000);
+    const l2 = await s.run(mesh1.link(addr2, grants("ok", { n: 0 })), 20_000);
+    await s.time.pass(HOT_SETTLE_MS + 2 * TICK_MS);
+    assert.equal(mesh1.endpoint().relayStatus().length, IDLE_HOT_RELAYS);
+
+    s.net.down(r0, 60_000);
+    staleMainSocket = true;
+    mainNetChanges = 0;
+    const woken1 = s.time.now();
+    s.wakes.wake(new Wake(woken1, 10_000, false, false));
+    await s.until(
+      () => mesh1.current(addr1) !== l1 && mesh1.current(addr1) !== null && mesh1.current(addr2) !== l2 && mesh1.current(addr2) !== null,
+      20_000,
+    );
+    const elapsed1 = s.time.now() - woken1;
+    assert.equal(mainNetChanges, 1, "multi-station short-wake timeout must deduplicate networkChange() to once per wakeGen");
+    assert.equal(mesh1.current(addr1)?.pinned, null, "station 1 should recover on main endpoint after relax + networkChange");
+    assert.equal(mesh1.current(addr2)?.pinned, null, "station 2 should recover on main endpoint after relax + networkChange");
+    assert.ok(elapsed1 < 1_500, `expected fast short-away recovery after relax + networkChange (< 1500ms), got ${elapsed1} ms`);
+    assert.equal(mesh1.endpoint().relayStatus().length, 4, "all 4 relays must be relaxed back onto main endpoint");
+  } finally {
+    await s.run(mesh1.close(), 20_000);
+  }
+
+  // Part 2: even when main `connect()` stays blackholed after `networkChange()`, `#checkWoken` -> `#race` uses
+  // `WAKE_HEDGE_DIAL_MS` (1s) instead of `HEDGE_DIAL_MS` (3s).
+  s.net.up(r0);
+  let stallMain = false;
+  const spyIroh2: Iroh = {
+    bind: (o) =>
+      Effect.map(baseIroh.bind(o), (ep) => ({
+        ...ep,
+        connect: (addr, alpn, extra, givenUp) => {
+          if (o.relayOnly !== true && stallMain) return Effect.never;
+          return ep.connect(addr, alpn, extra, givenUp);
+        },
+      })),
+  };
+  const mesh2 = await s.run(
+    Mesh.make(
+      {
+        ...env(s),
+        iroh: spyIroh2,
+        hotRelays: HOT_RELAYS,
+        idleHotRelays: IDLE_HOT_RELAYS,
+        idle: () => true,
+      },
+      [r0, r1, r2, r3],
+    ),
+  );
+  try {
+    const l = await s.run(mesh2.link(addr1, grants("ok", { n: 0 })), 20_000);
+    await s.time.pass(HOT_SETTLE_MS + 2 * TICK_MS);
+    assert.equal(mesh2.endpoint().relayStatus().length, IDLE_HOT_RELAYS);
+
+    s.net.down(r0, 60_000);
+    stallMain = true;
+    const woken2 = s.time.now();
+    s.wakes.wake(new Wake(woken2, 10_000, false, false));
+    await s.until(() => mesh2.current(addr1) !== l && mesh2.current(addr1) !== null, 20_000);
+    const elapsed2 = s.time.now() - woken2;
+    assert.ok(
+      elapsed2 >= WOKEN_ANSWER_MIN_MS + WAKE_HEDGE_DIAL_MS && elapsed2 < HEDGE_DIAL_MS - 500,
+      `expected short-away blackhole wake hedge in ~1.3s–2.0s (< 2500ms), got ${elapsed2} ms`,
+    );
+    assert.notEqual(mesh2.current(addr1)?.pinned, null);
+  } finally {
+    await close(s, st1, mesh2);
+    await st2.close();
+  }
+});
+
+sim("wake_hedge_guards_skip_pinned_dials_on_healthy_links_and_os_freeze_jumps", async (s) => {
+  const r0 = s.relay("https://198.51.100.1/", { device: { ms: 20 }, station: { ms: 20 } });
+  const r1 = s.relay("https://203.0.113.1/", { device: { ms: 35 }, station: { ms: 35 } });
+  const r2 = s.relay("https://192.0.2.1/", { device: { ms: 50 }, station: { ms: 50 } });
+  const st = await s.stationOn(r0, [r1, r2]);
+  const id = `w/${st.id()}`;
+
+  let pinnedBinds = 0;
+  let mainNetChanges = 0;
+  let stallMain = false;
+  let mainConnectDelayMs = 0;
+  const baseIroh = s.net.iroh({ relayControls: true });
+  const spyIroh: Iroh = {
+    bind: (o) => {
+      if (o.relayOnly === true && o.relayUrls.length === 1) pinnedBinds++;
+      return Effect.map(baseIroh.bind(o), (ep) => ({
+        ...ep,
+        networkChange: () =>
+          Effect.andThen(
+            Effect.sync(() => {
+              if (o.relayOnly !== true) mainNetChanges++;
+            }),
+            ep.networkChange(),
+          ),
+        connect: (addr, alpn, extra, givenUp) => {
+          if (o.relayOnly !== true && stallMain) return Effect.never;
+          if (o.relayOnly !== true && mainConnectDelayMs > 0) {
+            return Effect.andThen(Effect.sleep(mainConnectDelayMs), ep.connect(addr, alpn, extra, givenUp));
+          }
+          return ep.connect(addr, alpn, extra, givenUp);
+        },
+      }));
+    },
+  };
+
+  const mesh = await s.run(
+    Mesh.make(
+      {
+        ...env(s),
+        iroh: spyIroh,
+        hotRelays: HOT_RELAYS,
+        idleHotRelays: IDLE_HOT_RELAYS,
+        idle: () => true,
+      },
+      [r0, r1, r2],
+    ),
+  );
+  try {
+    const link = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000);
+    await s.time.pass(HOT_SETTLE_MS + 2 * TICK_MS);
+    assert.equal(mesh.endpoint().relayStatus().length, IDLE_HOT_RELAYS);
+
+    // Guard 1: Healthy link on short wake (away = 10s) answers in 1 RTT -> 0 pinned dials, 0 networkChange, stays narrowed.
+    const connsBefore = st.conns.length;
+    pinnedBinds = 0;
+    mainNetChanges = 0;
+    s.wakes.wake(new Wake(s.time.now(), 10_000, false, false));
+    await s.time.pass(1_500);
+    assert.equal(mesh.current(id), link, "healthy link must stay current on short wake");
+    assert.equal(st.conns.length, connsBefore, "healthy link must open zero new connections on short wake");
+    assert.equal(pinnedBinds, 0, "healthy link must trigger zero pinned binds on short wake");
+    assert.equal(mainNetChanges, 0, "healthy short wake must not call networkChange()");
+    assert.equal(mesh.endpoint().relayStatus().length, IDLE_HOT_RELAYS, "healthy short wake must preserve hot-relay narrowing");
+
+    // Guard 2: Healthy link on long wake (away = 60s) answers `#race` probe in 1 RTT (< WAKE_HEDGE_DIAL_MS) -> old link wins, 0 pinned dials.
+    pinnedBinds = 0;
+    mainConnectDelayMs = 200;
+    s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
+    await s.time.pass(2_000);
+    mainConnectDelayMs = 0;
+    assert.equal(mesh.current(id), link, "healthy link answering in 1 RTT must win #race");
+    assert.equal(pinnedBinds, 0, "healthy long wake must trigger zero pinned binds");
+
+    // Guard 3: OS freeze jump during WAKE_HEDGE_DIAL_MS grace suppresses spurious pinned hedge (`hedgeFrozen`).
+    pinnedBinds = 0;
+    st.deadBelow = st.conns.length;
+    stallMain = true;
+    s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
+    await s.time.pass(500);
+    // Simulate a 10s OS suspension jump (> WAKE_HEDGE_DIAL_MS + 3_000) before the 1s timer fires.
+    s.host.advance(10_000);
+    await s.time.pass(1_000);
+    assert.equal(pinnedBinds, 0, "OS freeze jump during WAKE_HEDGE_DIAL_MS must suppress spurious pinned hedge");
+  } finally {
+    await close(s, st, mesh);
   }
 });
 

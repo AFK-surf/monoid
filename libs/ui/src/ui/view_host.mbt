@@ -3403,6 +3403,7 @@ fn Ctx::view_drawn(
   // (drawn bigger or smaller than laid out, what holds it with it: about where it is drawn, as a look's scale is; its
   // glyphs set on the pixels where they would be were nothing grown or shrunk, as an old view's are painted where they
   // are laid out and then its looks)
+  let mag = tree.magnifies_of(c.id)
   self.view_blit(
     c.id,
     block,
@@ -3413,15 +3414,14 @@ fn Ctx::view_drawn(
     uy,
     ground=ground_drawn,
     adaptive_ink=c.adaptive_ink,
-    can_cull=can_cull && plain_glyphs && tree.magnifies_of(c.id) is None && tree.words_edge_of(c.id).0 <= 0.0,
+    can_cull=can_cull && plain_glyphs && mag is None && tree.words_edge_of(c.id).0 <= 0.0,
   )
   if s != 1.0 {
-    let (outer, outer_r, outer_s) = clip_at(clip_top())
-    self.transform_insts(i0, self.ninst, x, y, s, s, 0.0, 0.0, outer, outer_r, outer_s)
+    self.transform_insts_clip(i0, self.ninst, x, y, s, s, 0.0, 0.0, clip_top())
   }
   // (what the frame drew before it round where it says, larger, over its ground: View::magnifies; drawn anew each
   // frame, as a field is: no row it is in kept, nor a list drawn whole as one it is in)
-  match tree.magnifies_of(c.id) {
+  match mag {
     Some(m) => {
       ride_spoil()
       list_drawn_anew()
@@ -3493,7 +3493,6 @@ fn Ctx::view_drawn(
   let r = turn
   if r != 0.0 {
     let about_drawn = tree.turns_about_drawn(c.id)
-    let (outer, _, _) = clip_at(clip_top())
     // (where it turns about, in the window: its middle, the middle of what its block draws, or, with a picture, of
     // what it drew this frame, its picture as far as it drew one)
     let (px, py) = if !about_drawn {
@@ -3503,7 +3502,7 @@ fn Ctx::view_drawn(
     } else {
       (x + block.drawn_mid.0 * s, y + block.drawn_mid.1 * s)
     }
-    turn_insts(self.inst, i0, self.ninst, r, px, py, outer)
+    turn_insts_clip(self.inst, i0, self.ninst, r, px, py, clip_top())
   }
   view_paint_work.copied = view_paint_work.copied + 1
   if block.ring_at >= 0 {

@@ -26,7 +26,8 @@ const get = (v: unknown, k: string): J => getU(v, k);
 export const WORKLOAD_QUARTER_MS = 900_000;
 const TWO_HOURS_MS = 7_200_000;
 const SIX_HOURS_MS = 21_600_000;
-const STATIONS_SHOWN_MAX = 24;
+const DAY_MS = 86_400_000;
+const STATIONS_SHOWN_MAX = 12;
 
 export type WorkloadWindow = {
   from: number;
@@ -81,11 +82,57 @@ export function workloadWindow(
     return { from, to, stepMs: WORKLOAD_QUARTER_MS, days, dayPicked: true };
   }
   const [ty, tm, td] = format.local(now, offsetAt(now));
-  const from = localMidnightUtc(ty, tm, td - (days - 1), offsetAt);
   const stepMs = days === 30 ? SIX_HOURS_MS : TWO_HOURS_MS;
-  let to = localMidnightUtc(ty, tm, td + 1, offsetAt);
+  const today0 = localMidnightUtc(ty, tm, td, offsetAt);
+  const tomorrow0 = localMidnightUtc(ty, tm, td + 1, offsetAt);
+  const elapsed = Math.max(0, now - today0);
+  const stepsStarted = Math.floor(elapsed / stepMs) + 1;
+  let to = today0 + stepsStarted * stepMs;
+  if (tomorrow0 > today0 && to > tomorrow0) to = tomorrow0;
+  const from = to - days * DAY_MS;
   if (to <= from) to = from + days * 96 * WORKLOAD_QUARTER_MS;
   return { from, to, stepMs, days, dayPicked: false };
+}
+
+const B64_CHARS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_";
+
+function toBase64Int(vIn: number): string {
+  if (vIn <= 0) return "0";
+  let out = "";
+  let v = vIn;
+  while (v > 0) {
+    out = B64_CHARS[v % 64]! + out;
+    v = Math.floor(v / 64);
+  }
+  return out;
+}
+
+function encodeStationBucket(concMilli: number, cpuMilli: number | null, memKib: number | null): string {
+  const posConc = Math.max(0, concMilli);
+  const c10 = Math.trunc((posConc + 50) / 100);
+  const cCode =
+    c10 < 1000 ? c10 : 1000 + Math.min(899, Math.max(0, Math.trunc((posConc + 500) / 1000) - 100));
+  let pCode = 0;
+  if (cpuMilli !== null) {
+    const posCpu = Math.max(0, cpuMilli);
+    const p10 = Math.trunc((posCpu + 50) / 100);
+    pCode = p10 < 1000 ? 1 + p10 : 1001 + Math.min(598, Math.max(0, Math.trunc((posCpu + 500) / 1000) - 100));
+  }
+  let mCode = 0;
+  if (memKib !== null) {
+    if (memKib <= 0) {
+      mCode = 1;
+    } else if (memKib < 1_048_576) {
+      mCode = 1 + Math.min(1024, Math.max(1, Math.trunc((memKib + 512) / 1024)));
+    } else {
+      const gib10 = Math.trunc((memKib * 10 + 524_288) / 1_048_576);
+      mCode =
+        gib10 < 1000
+          ? 1026 + Math.max(0, gib10 - 10)
+          : 2016 + Math.min(4127, Math.max(0, Math.trunc((memKib + 524_288) / 1_048_576) - 100));
+    }
+  }
+  return toBase64Int((cCode * 1600 + pCode) * 6144 + mCode);
 }
 
 function trimDecimal(n: number): string {
@@ -317,15 +364,88 @@ export function usageWorkloadView(
   for (const d of bucketDays) {
     if (uniqueDays.length === 0 || uniqueDays[uniqueDays.length - 1] !== d) uniqueDays.push(d);
   }
+  let firstDayBuckets = 0;
+  if (uniqueDays.length > 0) {
+    const firstD = uniqueDays[0]!;
+    while (firstDayBuckets < bucketDays.length && bucketDays[firstDayBuckets] === firstD) firstDayBuckets++;
+  }
+  const minLeadBuckets = Math.max(1, Math.floor(DAY_MS / win.stepMs / 2));
   const manyDays = uniqueDays.length > 10;
   const labeledDays = new Set<string>();
   if (!win.dayPicked) {
     for (let i = 0; i < uniqueDays.length; i++) {
+      if (i === 0 && uniqueDays.length > 1 && firstDayBuckets < minLeadBuckets) continue;
       const fromEnd = uniqueDays.length - 1 - i;
       if (!manyDays || fromEnd === 0 || fromEnd % 7 === 0) {
         labeledDays.add(uniqueDays[i]!);
       }
     }
+  }
+
+  // Compute time-weighted window averages per station across recorded buckets (`g.at < now && g.at < asOf`).
+  type StationAvg = {
+    station: ParsedStation;
+    avgConcMilli: number;
+    avgCpuMilli: number | null;
+    avgMemKib: number | null;
+  };
+  const stationAvgs: StationAvg[] = parsed.map((p) => {
+    if (!p.reported) {
+      return { station: p, avgConcMilli: 0, avgCpuMilli: null, avgMemKib: null };
+    }
+    let stConcSum = 0;
+    let stConcDur = 0;
+    let stCpuSum = 0;
+    let stCpuDur = 0;
+    let stMemSum = 0;
+    let stMemDur = 0;
+    for (let idx = 0; idx < grid.length; idx++) {
+      const g = grid[idx]!;
+      if (g.at >= now) continue;
+      if (p.asOf !== null && g.at >= p.asOf) continue;
+      const eff = p.asOf !== null ? Math.min(g.end, now, p.asOf) : Math.min(g.end, now);
+      const dur = Math.max(0, eff - g.at);
+      if (dur <= 0) continue;
+      const pb = p.byAt.get(g.at);
+      const cm = pb !== undefined ? pb.agentAvgMilli + pb.jobAvgMilli + pb.taskAvgMilli : 0;
+      stConcSum += cm * dur;
+      stConcDur += dur;
+      if (pb !== undefined && pb.cpuAvgMilli !== null) {
+        stCpuSum += pb.cpuAvgMilli * dur;
+        stCpuDur += dur;
+      }
+      if (pb !== undefined && pb.memAvgKib !== null) {
+        stMemSum += pb.memAvgKib * dur;
+        stMemDur += dur;
+      }
+    }
+    return {
+      station: p,
+      avgConcMilli: stConcDur > 0 ? Math.floor(stConcSum / stConcDur + 0.5) : 0,
+      avgCpuMilli: stCpuDur > 0 ? Math.floor(stCpuSum / stCpuDur + 0.5) : null,
+      avgMemKib: stMemDur > 0 ? Math.floor(stMemSum / stMemDur + 0.5) : null,
+    };
+  });
+
+  // Per-station breakdown rows (always across all workspace stations so clicking toggles filter cleanly).
+  const orderedStations = [...stationAvgs].sort((a, b) => {
+    if (a.station.reported !== b.station.reported) return a.station.reported ? -1 : 1;
+    if (a.avgConcMilli !== b.avgConcMilli) return b.avgConcMilli - a.avgConcMilli;
+    const ac = a.avgCpuMilli ?? -1;
+    const bc = b.avgCpuMilli ?? -1;
+    if (ac !== bc) return bc - ac;
+    if (a.station.maxTotalPeak !== b.station.maxTotalPeak) return b.station.maxTotalPeak - a.station.maxTotalPeak;
+    return a.station.source.name < b.station.source.name ? -1 : a.station.source.name > b.station.source.name ? 1 : 0;
+  });
+
+  const shownStations = orderedStations.slice(0, STATIONS_SHOWN_MAX);
+  if (
+    single !== null &&
+    !shownStations.some((s) => s.station.source.address === single.source.address) &&
+    shownStations.length > 0
+  ) {
+    const singleAvg = stationAvgs.find((s) => s.station.source.address === single.source.address);
+    if (singleAvg !== undefined) shownStations[shownStations.length - 1] = singleAvg;
   }
 
   const bucketsOut: Record<string, unknown>[] = [];
@@ -381,6 +501,7 @@ export function usageWorkloadView(
     let cpuPeakMilli: number | undefined = undefined;
     let memKib: number | undefined = undefined;
     let memPeakKib: number | undefined = undefined;
+    let stPacked: string | undefined = undefined;
 
     if (started) {
       let anyBucketStation = false;
@@ -491,6 +612,22 @@ export function usageWorkloadView(
             }
           }
         }
+        if (shownStations.length > 0) {
+          const parts: string[] = [];
+          for (let si = 0; si < shownStations.length; si++) {
+            const sp = shownStations[si]!.station;
+            if (!sp.reported || (sp.asOf !== null && g.at >= sp.asOf)) {
+              parts.push("");
+              continue;
+            }
+            const pb = sp.byAt.get(g.at);
+            const scMilli = pb !== undefined ? pb.agentAvgMilli + pb.jobAvgMilli + pb.taskAvgMilli : 0;
+            const spCpu = !pendingLiveRollover && pb !== undefined ? pb.cpuAvgMilli : null;
+            const spMem = !pendingLiveRollover && pb !== undefined ? pb.memAvgKib : null;
+            parts.push(encodeStationBucket(scMilli, spCpu, spMem));
+          }
+          stPacked = parts.join(",");
+        }
       }
     }
 
@@ -506,6 +643,7 @@ export function usageWorkloadView(
       ...(cpuPeakMilli !== undefined ? { cpuPeak: cpuPeakMilli } : {}),
       ...(memKib !== undefined ? { mem: memKib } : {}),
       ...(memPeakKib !== undefined ? { memPeak: memPeakKib } : {}),
+      ...(stPacked !== undefined ? { st: stPacked } : {}),
     });
   }
 
@@ -573,46 +711,33 @@ export function usageWorkloadView(
     empty: !anyMem,
   };
 
-  // Per-station breakdown rows (always across all workspace stations so clicking toggles filter cleanly).
-  const orderedStations = [...parsed].sort((a, b) => {
-    if (a.reported !== b.reported) return a.reported ? -1 : 1;
-    if (a.maxTotalPeak !== b.maxTotalPeak) return b.maxTotalPeak - a.maxTotalPeak;
-    const ac = a.maxCpuPeakMilli ?? -1;
-    const bc = b.maxCpuPeakMilli ?? -1;
-    if (ac !== bc) return bc - ac;
-    return a.source.name < b.source.name ? -1 : a.source.name > b.source.name ? 1 : 0;
-  });
-
-  const shownStations = orderedStations.slice(0, STATIONS_SHOWN_MAX);
-  if (single !== null && !shownStations.some((p) => p.source.address === single.source.address) && shownStations.length > 0) {
-    shownStations[shownStations.length - 1] = single;
-  }
-  const stationRows: Record<string, unknown>[] = shownStations.map((p) => {
-    const peakText = p.reported ? `${peakWord} ${p.maxTotalPeak}` : "—";
+  const stationRows: Record<string, unknown>[] = shownStations.map((entry) => {
+    const p = entry.station;
+    const peakText = p.reported ? `${avgWord} ${formatConcurrency(entry.avgConcMilli)}` : "—";
     const cpuText =
-      p.reported && p.maxCpuPeakMilli !== null
+      p.reported && entry.avgCpuMilli !== null
         ? p.cpus !== null
-          ? `${trimDecimal(p.maxCpuPeakMilli / 1000)} / ${formatCores(p.cpus * 1000, true)}`
-          : formatCores(p.maxCpuPeakMilli)
+          ? `${trimDecimal(entry.avgCpuMilli / 1000)} / ${formatCores(p.cpus * 1000, true)}`
+          : formatCores(entry.avgCpuMilli)
         : "—";
     const cpuWarn =
       p.reported &&
-      p.maxCpuPeakMilli !== null &&
+      entry.avgCpuMilli !== null &&
       p.cpus !== null &&
       p.cpus > 0 &&
-      p.maxCpuPeakMilli >= p.cpus * 1000 * 0.9;
+      entry.avgCpuMilli >= p.cpus * 1000 * 0.9;
     const memText =
-      p.reported && p.maxMemPeakKib !== null
+      p.reported && entry.avgMemKib !== null
         ? p.memTotalKib !== null
-          ? `${formatMemKib(p.maxMemPeakKib)} / ${formatMemKib(p.memTotalKib)}`
-          : formatMemKib(p.maxMemPeakKib)
+          ? `${formatMemKib(entry.avgMemKib)} / ${formatMemKib(p.memTotalKib)}`
+          : formatMemKib(entry.avgMemKib)
         : "—";
     const memWarn =
       p.reported &&
-      p.maxMemPeakKib !== null &&
+      entry.avgMemKib !== null &&
       p.memTotalKib !== null &&
       p.memTotalKib > 0 &&
-      p.maxMemPeakKib >= p.memTotalKib * 0.9;
+      entry.avgMemKib >= p.memTotalKib * 0.9;
     return {
       id: p.source.address,
       name: p.source.name,
@@ -623,6 +748,8 @@ export function usageWorkloadView(
       cpuWarn,
       memText,
       memWarn,
+      ...(p.reported && p.cpus !== null ? { cpus: p.cpus } : {}),
+      ...(p.reported && p.memTotalKib !== null ? { memTotalKib: p.memTotalKib } : {}),
     };
   });
 

@@ -27,6 +27,8 @@ function json(reply:Reply):Effect.Effect<unknown,CoreError> {
 type State={link:Link;endpoint:IrohEndpoint;config:LeafConfig|null;done:Deferred.Deferred<void>;abort:Deferred.Deferred<void>;aborted:boolean;stalled:boolean;gen:number};
 type HandoverPolicy={scope:string;policy:readonly number[];targets:Set<string>};
 type PendingDetach={scope:string;target:string;attachmentId:number[]};
+type InFlightPost={epoch:number;done:Deferred.Deferred<string|"retry",CoreError>};
+type PostJob={entry:InFlightPost;epoch:number;epochAbort:Deferred.Deferred<void>;scope:string;descriptor:IrohMeshDescriptor};
 type WorkspaceSlot={
   endpoint:IrohEndpoint;
   workspace:string;
@@ -34,6 +36,9 @@ type WorkspaceSlot={
   lockHolder:string|null;
   owner:State|null;
   ownerGen:number;
+  configEpoch:number;
+  epochAbort:Deferred.Deferred<void>;
+  inFlight:Map<string,InFlightPost>;
   waiters:number;
   activeLinks:number;
   removing:Deferred.Deferred<void>|null;
@@ -47,6 +52,14 @@ type WorkspaceSlot={
 const detachKey=(scope:string,id:readonly number[])=>`${scope}:${hex(new Uint8Array(id))}`;
 const abortState=(state:State)=>{if(state.aborted)return;state.aborted=true;Deferred.doneUnsafe(state.abort,Effect.void);};
 const notifySlot=(slot:WorkspaceSlot)=>{const prev=slot.ownerChanged;slot.ownerChanged=Deferred.makeUnsafe();Deferred.doneUnsafe(prev,Effect.void);};
+const advanceEpoch=(slot:WorkspaceSlot)=>{
+  slot.configEpoch++;
+  const prev=slot.epochAbort;
+  slot.epochAbort=Deferred.makeUnsafe();
+  Deferred.doneUnsafe(prev,Effect.void);
+  for(const entry of slot.inFlight.values())Deferred.doneUnsafe(entry.done,Effect.succeed("retry"));
+  slot.inFlight.clear();
+};
 function activePolicyTargets(config:LeafConfig,ingress:string,descriptor:IrohMeshDescriptor|null):HandoverPolicy|null{
   const issuer=config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===ingress);
   if(!issuer?.binding.transit)return null;
@@ -65,7 +78,7 @@ export class LeafLinks {
     if(!byWs){if(!create)return undefined;byWs=new Map();this.#slots.set(endpoint,byWs);}
     let slot=byWs.get(workspace);
     if(!slot && create){
-      slot={endpoint,workspace,lock:Semaphore.makeUnsafe(1),lockHolder:null,owner:null,ownerGen:0,waiters:0,activeLinks:0,removing:null,ownerChanged:Deferred.makeUnsafe(),scope:null,descriptor:null,attachments:new Map(),pendingDetach:new Map(),handoverPolicy:null};
+      slot={endpoint,workspace,lock:Semaphore.makeUnsafe(1),lockHolder:null,owner:null,ownerGen:0,configEpoch:0,epochAbort:Deferred.makeUnsafe(),inFlight:new Map(),waiters:0,activeLinks:0,removing:null,ownerChanged:Deferred.makeUnsafe(),scope:null,descriptor:null,attachments:new Map(),pendingDetach:new Map(),handoverPolicy:null};
       byWs.set(workspace,slot);
     }
     return slot;
@@ -127,49 +140,85 @@ export class LeafLinks {
         return undefined;
       }
       knownActiveLane=true;
-      const lockAt=trace?.now();
-      if(trace){trace.stage="lock";if(slot.lockHolder)trace.heldBy=slot.lockHolder;}
-      const outcome=yield* slot.lock.withPermits(1)(Effect.gen({self:this},function*(){
-        if(trace&&lockAt!==undefined)trace.lockMs=Math.max(0,trace.now()-lockAt);
-        slot.lockHolder=`prepare:${target.slice(0,8)}`;
-        if(slot.owner!==state || state.aborted || !state.config || state.link.closed()!==null){
-          return {retry:true as const};
-        }
-        // Binding opens relay sockets. Keep an unused workspace's policy alone
-        // until a descriptor-bearing peer needs its authenticated inner route.
-        if(!slot.descriptor || slot.scope!==state.config.scope){
-          if(slot.scope && slot.scope!==state.config.scope && slot.descriptor){
-            yield* native(slot.endpoint.meshRemove!(slot.scope));
-            slot.descriptor=null;
-            slot.scope=null;
-            slot.attachments.clear();
-            slot.pendingDetach.clear();
+      let ownedJob:PostJob|null=null;
+      const stepOutcome=yield* Effect.gen({self:this},function*(){
+        const lockAt=trace?.now();
+        if(trace){trace.stage="lock";if(slot.lockHolder)trace.heldBy=slot.lockHolder;}
+        type Step=
+          | {retry:true}
+          | {done:string|undefined}
+          | {join:{entry:InFlightPost;epochAbort:Deferred.Deferred<void>}}
+          | {post:PostJob};
+        const step:Step=yield* slot.lock.withPermits(1)(Effect.gen({self:this},function*(){
+          if(trace&&lockAt!==undefined)trace.lockMs=(trace.lockMs??0)+Math.max(0,trace.now()-lockAt);
+          slot.lockHolder=`prepare:${target.slice(0,8)}`;
+          if(slot.owner!==state || state.aborted || !state.config || state.link.closed()!==null){
+            return {retry:true as const};
           }
-          const cfgAt=trace?.now();
-          if(trace)trace.stage="configure";
-          slot.descriptor=yield* native(slot.endpoint.meshConfigure!({...state.config,transit:false}));
-          slot.scope=state.config.scope;
-          if(trace&&cfgAt!==undefined)trace.configureMs=Math.max(0,trace.now()-cfgAt);
+          // Binding opens relay sockets. Keep an unused workspace's policy alone
+          // until a descriptor-bearing peer needs its authenticated inner route.
+          if(!slot.descriptor || slot.scope!==state.config.scope){
+            advanceEpoch(slot);
+            if(slot.scope && slot.scope!==state.config.scope && slot.descriptor){
+              yield* native(slot.endpoint.meshRemove!(slot.scope));
+              slot.descriptor=null;
+              slot.scope=null;
+              slot.attachments.clear();
+              slot.pendingDetach.clear();
+            }
+            const cfgAt=trace?.now();
+            if(trace)trace.stage="configure";
+            slot.descriptor=yield* native(slot.endpoint.meshConfigure!({...state.config,transit:false}));
+            slot.scope=state.config.scope;
+            if(trace&&cfgAt!==undefined)trace.configureMs=Math.max(0,trace.now()-cfgAt);
+          }
+          yield* this.#drainDetaches(slot);
+          if(slot.owner!==state || state.aborted || !state.config || !slot.descriptor || state.link.closed()!==null){
+            return {retry:true as const};
+          }
+          const latestPeer=state.config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===target);
+          if(!latestPeer){if(trace)trace.stage="skip:no-peer";return {done:undefined as string|undefined};}
+          const latestIssuer=state.config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===ingress);
+          if(!latestIssuer?.binding.transit
+            || !sameBytes(latestIssuer.binding.policy,slot.descriptor.binding.policy)
+            || !sameBytes(latestPeer.binding.policy,slot.descriptor.binding.policy)){
+            if(trace)trace.stage="skip:policy-lane";
+            return {done:undefined as string|undefined};
+          }
+          if(slot.attachments.has(target)){
+            if(trace){trace.stage="cached";trace.doneMs=trace.now();}
+            return {done:state.config.scope};
+          }
+          const existing=slot.inFlight.get(target);
+          if(existing && existing.epoch===slot.configEpoch){
+            return {join:{entry:existing,epochAbort:slot.epochAbort}};
+          }
+          const remaining=deadline-(yield* Clock.currentTimeMillis);
+          // Budget exhausted while queued on slot.lock before sending a POST: fail this dial only without aborting a healthy owner.
+          if(remaining<=0){if(trace)trace.stage="lock-timeout";return yield* Effect.fail(error("leaf attach timed out"));}
+          const entry:InFlightPost={epoch:slot.configEpoch,done:Deferred.makeUnsafe()};
+          const job:PostJob={entry,epoch:slot.configEpoch,epochAbort:slot.epochAbort,scope:state.config.scope,descriptor:slot.descriptor};
+          slot.inFlight.set(target,entry);
+          ownedJob=job;
+          return {post:job};
+        }).pipe(Effect.ensuring(Effect.sync(()=>{slot.lockHolder=null;}))));
+        if("done" in step)return {done:step.done};
+        if("join" in step){
+          const joined=yield* this.#awaitInFlight(state,step.join.entry,step.join.epochAbort,deadline,trace);
+          if(joined!=="retry")return {done:joined};
+        } else if("post" in step){
+          const attached=yield* this.#postAndCommit(slot,state,target,step.post,deadline,trace);
+          if(attached!=="retry")return {done:attached};
         }
-        yield* this.#drainDetaches(slot);
-        if(slot.owner!==state || state.aborted || !state.config || state.link.closed()!==null){
-          return {retry:true as const};
-        }
-        const latestPeer=state.config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===target);
-        if(!latestPeer){if(trace)trace.stage="skip:no-peer";return {done:undefined as string|undefined};}
-        const latestIssuer=state.config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===ingress);
-        if(!latestIssuer?.binding.transit
-          || !sameBytes(latestIssuer.binding.policy,slot.descriptor.binding.policy)
-          || !sameBytes(latestPeer.binding.policy,slot.descriptor.binding.policy)){
-          if(trace)trace.stage="skip:policy-lane";
-          return {done:undefined as string|undefined};
-        }
-        const attached=yield* this.#attach(slot,state,target,deadline,trace);
-        if(attached==="retry")return {retry:true as const};
-        return {done:attached};
-      }).pipe(Effect.ensuring(Effect.sync(()=>{slot.lockHolder=null;}))));
-      if("done" in outcome)return outcome.done;
-      // Current ingress retired/stalled/disconnected: retry on replacement ingress if one is taking over, else fail retryably.
+        return {retry:true as const};
+      }).pipe(Effect.ensuring(Effect.sync(()=>{
+        if(!ownedJob)return;
+        if(slot.inFlight.get(target)===ownedJob.entry)slot.inFlight.delete(target);
+        Deferred.doneUnsafe(ownedJob.entry.done,Effect.succeed("retry"));
+        ownedJob=null;
+      })));
+      if("done" in stepOutcome)return stepOutcome.done;
+      // Current ingress retired/stalled/disconnected or config epoch advanced: retry on replacement/new epoch, else fail retryably.
       if(slot.owner===null && slot.activeLinks===0 && slot.removing===null){
         if(trace)trace.stage="no-ingress";
         return yield* Effect.fail(error("leaf ingress unavailable"));
@@ -188,18 +237,71 @@ export class LeafLinks {
       }
     });
   }
-  #attach(slot:WorkspaceSlot,state:State,target:string,deadline:number,trace?:PrepareTrace):Effect.Effect<string|"retry",CoreError>{
+  #awaitInFlight(
+    state:State,
+    entry:InFlightPost,
+    epochAbort:Deferred.Deferred<void>,
+    deadline:number,
+    trace?:PrepareTrace,
+  ):Effect.Effect<string|"retry",CoreError>{
     return Effect.gen(function*(){
-      if(slot.owner!==state || state.aborted || !state.config || !slot.descriptor || state.link.closed()!==null)return "retry";
-      if(slot.attachments.has(target)){if(trace){trace.stage="cached";trace.doneMs=trace.now();}return state.config.scope;}
       const remaining=deadline-(yield* Clock.currentTimeMillis);
-      // Budget exhausted while queued on slot.lock before sending a POST: fail this dial only without aborting a healthy owner.
       if(remaining<=0){if(trace)trace.stage="lock-timeout";return yield* Effect.fail(error("leaf attach timed out"));}
+      const waitAt=trace?.now();
+      if(trace)trace.stage="post-head";
+      const settled=yield* Effect.raceFirst(
+        Effect.map(Effect.result(Deferred.await(entry.done)),(r)=>({done:r}) as const),
+        Effect.raceFirst(
+          Effect.as(Deferred.await(state.abort),"aborted" as const),
+          Effect.raceFirst(
+            Effect.as(Deferred.await(epochAbort),"aborted" as const),
+            Effect.as(Effect.sleep(remaining),"timeout" as const), // timer: bound waiting on a coalesced in-flight leaf attach POST
+          ),
+        ),
+      );
+      if(settled==="aborted")return "retry";
+      if(settled==="timeout"){
+        if(trace)trace.stage="post-timeout";
+        return "retry";
+      }
+      if(settled.done._tag==="Failure")return yield* Effect.fail(settled.done.failure);
+      if(settled.done.success==="retry")return "retry";
+      if(trace){
+        if(waitAt!==undefined)trace.postHeadMs=Math.max(0,trace.now()-waitAt);
+        trace.stage="done";
+        trace.doneMs=trace.now();
+      }
+      return settled.done.success;
+    });
+  }
+  #postAndCommit(
+    slot:WorkspaceSlot,
+    state:State,
+    target:string,
+    job:PostJob,
+    deadline:number,
+    trace?:PrepareTrace,
+  ):Effect.Effect<string|"retry",CoreError>{
+    const finish=(exit:Effect.Effect<string|"retry",CoreError>)=>{
+      if(slot.inFlight.get(target)===job.entry)slot.inFlight.delete(target);
+      Deferred.doneUnsafe(job.entry.done,exit);
+    };
+    return Effect.gen(function*(){
+      if(slot.owner!==state || state.aborted || slot.configEpoch!==job.epoch || state.link.closed()!==null){
+        finish(Effect.succeed("retry"));
+        return "retry" as const;
+      }
+      const remaining=deadline-(yield* Clock.currentTimeMillis);
+      if(remaining<=0){
+        if(trace)trace.stage="lock-timeout";
+        finish(Effect.succeed("retry"));
+        return yield* Effect.fail(error("leaf attach timed out"));
+      }
       const postStarted=yield* Clock.currentTimeMillis;
       const post=Effect.gen(function*(){
         const headAt=trace?.now();
         if(trace)trace.stage="post-head";
-        const reply=yield* state.link.request(head("POST",""),utf8(JSON.stringify({target,descriptor:slot.descriptor})));
+        const reply=yield* state.link.request(head("POST",""),utf8(JSON.stringify({target,descriptor:job.descriptor})));
         if(trace&&headAt!==undefined)trace.postHeadMs=Math.max(0,trace.now()-headAt);
         const bodyAt=trace?.now();
         if(trace)trace.stage="post-body";
@@ -211,10 +313,16 @@ export class LeafLinks {
         Effect.map(Effect.result(post),(r)=>({done:r}) as const),
         Effect.raceFirst(
           Effect.as(Deferred.await(state.abort),"aborted" as const),
-          Effect.as(Effect.sleep(remaining),"timeout" as const), // timer: bound a stalled ingress POST so it yields ownership instead of blocking all workspace dials
+          Effect.raceFirst(
+            Effect.as(Deferred.await(job.epochAbort),"aborted" as const),
+            Effect.as(Effect.sleep(remaining),"timeout" as const), // timer: bound a stalled ingress POST so it yields ownership instead of blocking all workspace dials
+          ),
         ),
       );
-      if(settled==="aborted")return "retry";
+      if(settled==="aborted"){
+        finish(Effect.succeed("retry"));
+        return "retry" as const;
+      }
       if(settled==="timeout"){
         const postElapsed=(yield* Clock.currentTimeMillis)-postStarted;
         if(postElapsed>=ATTACH_TIMEOUT_MS){
@@ -223,24 +331,50 @@ export class LeafLinks {
           if(slot.waiters>0)abortState(state);
         }
         if(trace)trace.stage="post-timeout";
-        return "retry";
+        finish(Effect.succeed("retry"));
+        return "retry" as const;
       }
       if(settled.done._tag==="Failure"){
-        if(state.aborted || state.link.closed()!==null){abortState(state);return "retry";}
+        if(state.aborted || state.link.closed()!==null){
+          abortState(state);
+          finish(Effect.succeed("retry"));
+          return "retry" as const;
+        }
+        finish(Effect.fail(settled.done.failure));
         return yield* Effect.fail(settled.done.failure);
       }
       state.stalled=false;
       const value=settled.done.success;
-      if(!value?.attachment || hex(new Uint8Array(value.attachment.target))!==target)return yield* Effect.fail(error("leaf attachment has another target"));
-      if(slot.owner!==state || state.aborted || !state.config || state.link.closed()!==null)return "retry";
-      const useAt=trace?.now();
-      if(trace)trace.stage="use";
-      yield* native(slot.endpoint.meshUseLeaf!({scope:state.config.scope,attachment:value.attachment}));
-      if(trace&&useAt!==undefined)trace.useMs=Math.max(0,trace.now()-useAt);
-      slot.attachments.set(target,value.attachment);
-      if(trace){trace.stage="done";trace.doneMs=trace.now();}
-      return state.config.scope;
-    });
+      if(!value?.attachment || hex(new Uint8Array(value.attachment.target))!==target){
+        const err=error("leaf attachment has another target");
+        finish(Effect.fail(err));
+        return yield* Effect.fail(err);
+      }
+      const commitLockAt=trace?.now();
+      const committed=yield* slot.lock.withPermits(1)(Effect.gen(function*(){
+        if(trace&&commitLockAt!==undefined)trace.lockMs=(trace.lockMs??0)+Math.max(0,trace.now()-commitLockAt);
+        slot.lockHolder=`use:${target.slice(0,8)}`;
+        if(slot.owner!==state || state.aborted || !state.config || slot.configEpoch!==job.epoch || slot.scope!==job.scope || state.link.closed()!==null){
+          return "retry" as const;
+        }
+        if(slot.attachments.has(target)){
+          if(trace){trace.stage="cached";trace.doneMs=trace.now();}
+          return job.scope;
+        }
+        const useAt=trace?.now();
+        if(trace)trace.stage="use";
+        yield* native(slot.endpoint.meshUseLeaf!({scope:job.scope,attachment:value.attachment}));
+        if(trace&&useAt!==undefined)trace.useMs=Math.max(0,trace.now()-useAt);
+        slot.attachments.set(target,value.attachment);
+        if(trace){trace.stage="done";trace.doneMs=trace.now();}
+        return job.scope;
+      }).pipe(Effect.ensuring(Effect.sync(()=>{slot.lockHolder=null;}))));
+      finish(Effect.succeed(committed));
+      return committed;
+    }).pipe(Effect.ensuring(Effect.sync(()=>{
+      if(slot.inFlight.get(target)===job.entry)slot.inFlight.delete(target);
+      Deferred.doneUnsafe(job.entry.done,Effect.succeed("retry"));
+    })));
   }
   readonly linked:NonNullable<MeshEnv["linked"]>=(address,link,endpoint)=>Effect.gen({self:this},function*(){
     if(!endpoint.meshConfigure || !endpoint.meshRemove || !endpoint.meshUseLeaf || !endpoint.meshDetachLeaf || !(link.answer as {meshLeaf?:boolean}|null)?.meshLeaf)return;
@@ -271,6 +405,7 @@ export class LeafLinks {
         const gen=++slot.ownerGen;
         state={link,endpoint,config:null,done:Deferred.makeUnsafe(),abort:Deferred.makeUnsafe(),aborted:false,stalled:false,gen};
         slot.owner=state;
+        advanceEpoch(slot);
         notifySlot(slot);
         const stop=Effect.andThen(Deferred.await(state.abort),()=>Effect.fail(error("leaf ingress aborted")));
         yield* Effect.raceFirst(this.#follow(slot,state),stop);
@@ -291,6 +426,7 @@ export class LeafLinks {
               if(hp)slot.handoverPolicy=hp;
             }
             slot.owner=null;
+            advanceEpoch(slot);
           }
           owned.config=null;
         }).pipe(Effect.ensuring(Effect.sync(()=>{slot.lockHolder=null;}))));
@@ -322,6 +458,7 @@ export class LeafLinks {
             // retain the cleanup ledger on this WeakMap-scoped slot so a successor reconciles/retries before reusing.
             if(removed){
               slot.scope=null;slot.descriptor=null;slot.attachments.clear();slot.pendingDetach.clear();
+              advanceEpoch(slot);
               // If a replacement link arrived while async meshRemove was running, preserve slot and handoverPolicy for it.
               if(slot.activeLinks===0){
                 slot.handoverPolicy=null;
@@ -359,57 +496,77 @@ export class LeafLinks {
                 || p.binding.policy.some(b=>!Number.isInteger(b) || b<0 || b>255))
               || !Array.isArray(config.relayUrls) || config.relayUrls.length>32 || config.relayUrls.some(url=>typeof url!=="string"))return yield* Effect.fail(error("invalid leaf config"));
             if(config.stations!==undefined && (!Array.isArray(config.stations) || config.stations.length>256 || config.stations.some(n=>typeof n!=="string" || !/^[0-9a-f]{64}$/.test(n))))return yield* Effect.fail(error("invalid leaf station roster"));
-            yield* slot.lock.withPermits(1)(Effect.gen({self:this},function*(){
-              if(slot.owner!==state || state.aborted)return;
-              slot.lockHolder="follow:configure";
-              const previousScope=slot.scope;
-              const configured=slot.descriptor!==null;
-              const prior=[...slot.attachments];
-              if(previousScope && previousScope!==config.scope && configured){
-                yield* native(slot.endpoint.meshRemove!(previousScope));
-                slot.descriptor=null;
-                slot.scope=null;
-                slot.attachments.clear();
-                slot.pendingDetach.clear();
-              }
-              const descriptor=configured?yield* native(slot.endpoint.meshConfigure!({...config,transit:false})):null;
-              state.config=config;
-              if(descriptor){slot.descriptor=descriptor;slot.scope=config.scope;}
-              slot.handoverPolicy=activePolicyTargets(config,state.link.conn.remoteId(),slot.descriptor);
-              notifySlot(slot);
-              if(!descriptor)return;
-              const ownerIngress=state.link.conn.remoteId();
-              const reattach:string[]=[];
-              // Phase 1a: invalidate every stale cache entry and record pending same-scope detaches on the slot before any async detach or POST.
-              for(const [target,attachment] of prior){
-                const issuer=config.peers.find(p=>sameBytes(p.binding.endpoint,attachment.issuer.endpoint))?.binding;
-                const ownerIssuer=config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===ownerIngress)?.binding;
-                const targetPeer=config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===target)?.binding;
-                const sameOwner=hex(new Uint8Array(attachment.issuer.endpoint))===ownerIngress;
-                const inLane=!!ownerIssuer?.transit && !!targetPeer
-                  && sameBytes(ownerIssuer.policy,descriptor.binding.policy)
-                  && sameBytes(targetPeer.policy,descriptor.binding.policy);
-                const valid=previousScope===config.scope && sameOwner && sameBytes(attachment.policy,descriptor.binding.policy)
-                  && !!issuer?.transit && inLane
-                  && issuer.generation===attachment.issuer.generation && sameBytes(issuer.neighbor,attachment.issuer.neighbor)
-                  && (config.credentialExpiresUnixMs===undefined || config.credentialExpiresUnixMs===attachment.expires_unix_ms);
-                if(valid)continue;
-                slot.attachments.delete(target);
-                if(previousScope && previousScope===config.scope){
-                  slot.pendingDetach.set(detachKey(previousScope,attachment.id),{scope:previousScope,target,attachmentId:attachment.id});
+            let ownedPlan:{target:string;job:PostJob}[]|null=null;
+            yield* Effect.gen({self:this},function*(){
+              const reattachPlan=yield* slot.lock.withPermits(1)(Effect.gen({self:this},function*(){
+                if(slot.owner!==state || state.aborted)return null;
+                slot.lockHolder="follow:configure";
+                advanceEpoch(slot);
+                const previousScope=slot.scope;
+                const configured=slot.descriptor!==null;
+                const prior=[...slot.attachments];
+                if(previousScope && previousScope!==config.scope && configured){
+                  yield* native(slot.endpoint.meshRemove!(previousScope));
+                  slot.descriptor=null;
+                  slot.scope=null;
+                  slot.attachments.clear();
+                  slot.pendingDetach.clear();
                 }
-                if(inLane && target!==ownerIngress)reattach.push(target);
-              }
-              // Phase 1b: drain all pending same-scope detaches (including any carried over from an interrupted handover) before any re-attach POST.
-              yield* this.#drainDetaches(slot);
-              // Phase 2: proactively re-attach invalidated in-lane targets; a timeout leaves no stale cache entries behind.
-              for(const target of reattach){
-                slot.lockHolder=`follow:attach:${target.slice(0,8)}`;
+                const descriptor=configured?yield* native(slot.endpoint.meshConfigure!({...config,transit:false})):null;
+                state.config=config;
+                if(descriptor){slot.descriptor=descriptor;slot.scope=config.scope;}
+                slot.handoverPolicy=activePolicyTargets(config,state.link.conn.remoteId(),slot.descriptor);
+                notifySlot(slot);
+                if(!descriptor)return null;
+                const ownerIngress=state.link.conn.remoteId();
+                const reattach:string[]=[];
+                // Phase 1a: invalidate every stale cache entry and record pending same-scope detaches on the slot before any async detach or POST.
+                for(const [target,attachment] of prior){
+                  const issuer=config.peers.find(p=>sameBytes(p.binding.endpoint,attachment.issuer.endpoint))?.binding;
+                  const ownerIssuer=config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===ownerIngress)?.binding;
+                  const targetPeer=config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===target)?.binding;
+                  const sameOwner=hex(new Uint8Array(attachment.issuer.endpoint))===ownerIngress;
+                  const inLane=!!ownerIssuer?.transit && !!targetPeer
+                    && sameBytes(ownerIssuer.policy,descriptor.binding.policy)
+                    && sameBytes(targetPeer.policy,descriptor.binding.policy);
+                  const valid=previousScope===config.scope && sameOwner && sameBytes(attachment.policy,descriptor.binding.policy)
+                    && !!issuer?.transit && inLane
+                    && issuer.generation===attachment.issuer.generation && sameBytes(issuer.neighbor,attachment.issuer.neighbor)
+                    && (config.credentialExpiresUnixMs===undefined || config.credentialExpiresUnixMs===attachment.expires_unix_ms);
+                  if(valid)continue;
+                  slot.attachments.delete(target);
+                  if(previousScope && previousScope===config.scope){
+                    slot.pendingDetach.set(detachKey(previousScope,attachment.id),{scope:previousScope,target,attachmentId:attachment.id});
+                  }
+                  if(inLane && target!==ownerIngress)reattach.push(target);
+                }
+                // Phase 1b: drain all pending same-scope detaches (including any carried over from an interrupted handover) before any re-attach POST.
+                yield* this.#drainDetaches(slot);
+                if(reattach.length===0 || slot.owner!==state || state.aborted || !slot.descriptor)return null;
+                const plan=reattach.map(target=>{
+                  const entry:InFlightPost={epoch:slot.configEpoch,done:Deferred.makeUnsafe()};
+                  slot.inFlight.set(target,entry);
+                  return {target,job:{entry,epoch:slot.configEpoch,epochAbort:slot.epochAbort,scope:config.scope,descriptor:slot.descriptor!} satisfies PostJob};
+                });
+                ownedPlan=plan;
+                return plan;
+              }).pipe(Effect.ensuring(Effect.sync(()=>{slot.lockHolder=null;}))));
+              // Phase 2: proactively re-attach invalidated in-lane targets concurrently outside slot.lock so cached and independent prepares are never blocked.
+              if(reattachPlan){
                 const deadline=(yield* Clock.currentTimeMillis)+ATTACH_TIMEOUT_MS;
-                const res=yield* this.#attach(slot,state,target,deadline);
-                if(res==="retry")return;
+                yield* Effect.all(
+                  reattachPlan.map(({target,job})=>this.#postAndCommit(slot,state,target,job,deadline)),
+                  {concurrency:"unbounded"},
+                );
               }
-            }).pipe(Effect.ensuring(Effect.sync(()=>{slot.lockHolder=null;}))));
+            }).pipe(Effect.ensuring(Effect.sync(()=>{
+              if(!ownedPlan)return;
+              for(const {target,job} of ownedPlan){
+                if(slot.inFlight.get(target)===job.entry)slot.inFlight.delete(target);
+                Deferred.doneUnsafe(job.entry.done,Effect.succeed("retry"));
+              }
+              ownedPlan=null;
+            })));
           }
         }
       }).pipe(Effect.ensuring(Effect.sync(()=>reply.cancel())));

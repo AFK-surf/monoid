@@ -374,11 +374,21 @@ fn ClientCore::apply_lock_chain_for_workspace(
           // BEFORE bumping `authGen` so all confirmed keys are preserved across the boundary!
           let _ = self.membership.reanchor_pending_auth_confirm(target_ws, next_ag)
         }
+        let gen_from = self.auth.workspace_auth_gen(target_ws)
         if sec_changed {
           let _ = self.auth.bump_workspace_and_vault(target_ws)
         } else {
           let _ = self.auth.bump_workspace(target_ws)
         }
+        // (the exact move this holding made, and the entries it put on the chain: a write of one of them stands
+        // across it, `fence_broken`; one that took this device out of trust or into safe mode moves no write on)
+        let newly : Array[String] = []
+        for i in 0..<v.chain.hashes.length() {
+          if kept_hashes.get(v.chain.hashes[i]).is_none() {
+            newly.push(v.chain.hashes[i])
+          }
+        }
+        self.note_lock_gen_move(target_ws, gen_from, self.auth.workspace_auth_gen(target_ws), enter_safe, newly)
         if enter_safe {
           self.pause_workspace_streams_if_unadmitted(target_ws)
           match self.on_credential_refresh {

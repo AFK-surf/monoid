@@ -1542,6 +1542,9 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       None => ()
     }
+  } else if stmt == views::sql_project_summary() || stmt == views::sql_tag_summary() {
+    // (no chat filed under a project or tagged here)
+    ()
   } else {
     return shell::AskResult::Err(shell::ShellError::{ message: "SimAccountDb unknown SQL: " + stmt })
   }

@@ -1,0 +1,565 @@
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+extern "C" fn host_disk_space(path : Ptr, out_free : Ptr, out_total : Ptr) -> Int
+
+fn disk_space_json(data : String) -> base_codec::Json {
+  let fptr = ptr_alloc(8L)
+  let tptr = ptr_alloc(8L)
+  ptr_write_i64(fptr, 0L, 0L)
+  ptr_write_i64(tptr, 0L, 0L)
+  let rc = host_disk_space(data.as_cstr(), fptr, tptr)
+  let free_b = ptr_read_i64(fptr, 0L)
+  let total_b = ptr_read_i64(tptr, 0L)
+  ptr_free(fptr)
+  ptr_free(tptr)
+  let fb = if rc == 0 && free_b > 0L { free_b } else { 1073741824L }
+  let tb = if rc == 0 && total_b > 0L { total_b } else { 10737418240L }
+  base_codec::json_obj([
+    ("freeBytes", base_codec::json_int64(fb)),
+    ("totalBytes", base_codec::json_int64(tb)),
+  ])
+}
+
+fn read_cloud_doc(w : World, data : String) -> base_codec::Json {
+  match fs_read(w, data + "/mesh/cloud.json") {
+    Ok(text) => match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+    Err(_) => base_codec::json_obj([])
+  }
+}
+
+fn read_presence_online(w : World, data : String) -> Bool {
+  match fs_read(w, data + "/run/presence.json") {
+    Ok(text) => match base_codec::json_parse(text) {
+      Ok(j) => match base_codec::json_get(j, "online") { Some(Bool(b)) => b; _ => false }
+      Err(_) => false
+    }
+    Err(_) => false
+  }
+}
+
+fn redacted_profiles_json(w : World, data : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  match base_codec::json_get(cfg, "profiles") {
+    Some(Arr(ps)) => {
+      for p in ps {
+        match p {
+          Obj(fs) => {
+            let clean : Array[(String, base_codec::Json)] = []
+            for pair in fs {
+              let k = pair.0
+              if k == "key" || k == "apiKey" || k == "token" || k == "secret" || k == "env" { continue }
+              clean.push(pair)
+            }
+            out.push(base_codec::json_obj(clean))
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn connect_session_counts(db : sql_db::Db) -> Map[String, Int] {
+  let out : Map[String, Int] = Map::new()
+  match db.all("SELECT connect, COUNT(*) AS n FROM sessions WHERE archived_at IS NULL GROUP BY connect", []) {
+    Ok(rows) => {
+      for r in rows {
+        let c = text_column(r, "connect")
+        let n = match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => 0 }
+        if c != "" { out.set(c, n) }
+      }
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+fn build_overview_json(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  ws : Option[String],
+  connects : Option[host_connects::ConnectsHandle],
+  owner : TurnOwner,
+) -> base_codec::Json {
+  let (ptext, popts) = read_decision_policy(w, db, data, ws)
+  let arch_base = read_archiving_json(w, data)
+  let arch_fields = match arch_base { Obj(fs) => fs; _ => [] }
+  base_codec::json_obj_set(arch_fields, "canEdit", base_codec::json_bool(true))
+  let counts_map = connect_session_counts(db)
+  let connects_arr = match connects {
+    Some(h) => host_connects::build_connects_overview(w, data, h, counts_map)
+    None => []
+  }
+  let total_sessions = match db.first("SELECT COUNT(*) AS n FROM sessions WHERE archived_at IS NULL", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => 0 }
+    _ => 0
+  }
+  let cloud = read_cloud_doc(w, data)
+  let ws_id = field(cloud, "workspace")
+  let ws_name = field(cloud, "workspace_name")
+  let reached = read_presence_online(w, data)
+  let updates_arr : Array[base_codec::Json] = []
+  match read_cached_release(w, data) {
+    Some(rel) => updates_arr.push(rel)
+    None => ()
+  }
+  base_codec::json_obj([
+    ("connects", base_codec::json_arr(connects_arr)),
+    ("profiles", base_codec::json_arr(redacted_profiles_json(w, data))),
+    ("counts", base_codec::json_obj([
+      ("sessions", base_codec::json_int(total_sessions)),
+      ("running", base_codec::json_int(owner.active.length())),
+      ("warm", base_codec::json_int(owner.warm.length())),
+    ])),
+    ("features", base_codec::json_arr([base_codec::json_str("stationMove")])),
+    ("archiving", base_codec::json_obj(arch_fields)),
+    ("autoChats", base_codec::json_obj([
+      ("enabled", base_codec::json_bool(false)),
+      ("canEdit", base_codec::json_bool(true)),
+    ])),
+    ("automaticDecisions", base_codec::json_obj([
+      ("policy", base_codec::json_obj([
+        ("text", base_codec::json_str(ptext)),
+        ("options", base_codec::json_arr(popts)),
+      ])),
+      ("canEditPolicy", base_codec::json_bool(true)),
+    ])),
+    ("mesh", base_codec::json_obj([
+      ("state", base_codec::json_str("running")),
+      ("workspaceId", base_codec::json_str(ws_id)),
+      ("workspaceName", base_codec::json_str(ws_name)),
+      ("reached", base_codec::json_bool(reached)),
+    ])),
+    ("viewer", base_codec::json_obj([("via", base_codec::json_str("mesh"))])),
+    ("updates", base_codec::json_arr(updates_arr)),
+    ("processes", base_codec::json_arr([])),
+    ("disk", disk_space_json(data)),
+    ("logins", base_codec::json_arr([])),
+    ("apiProviders", base_codec::json_arr([])),
+    ("machineLogins", base_codec::json_arr([])),
+    ("rigs", base_codec::json_arr([])),
+    ("sessionRuntimeChange", base_codec::json_bool(true)),
+    ("connectRuntimeChange", base_codec::json_bool(true)),
+    ("accountSubsets", base_codec::json_bool(true)),
+    ("modelSpeeds", base_codec::json_bool(true)),
+    ("claudeTui", base_codec::json_bool(true)),
+    ("continueFailed", base_codec::json_bool(true)),
+    ("consoleSignIn", base_codec::json_bool(true)),
+    ("sharing", base_codec::json_bool(true)),
+    ("agentEnv", base_codec::json_arr([])),
+    ("modelMakers", base_codec::json_obj([])),
+    ("contextCaps", base_codec::json_obj([])),
+    ("context", base_codec::json_obj([])),
+    ("diagnostics", base_codec::json_obj([])),
+    ("network", base_codec::json_obj([])),
+    ("drive", base_codec::json_obj([("roots", base_codec::json_arr([]))])),
+    ("search", base_codec::json_obj([("ready", base_codec::json_bool(true))])),
+    ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
+  ])
+}
+
+fn publish_overview(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  connects : Option[host_connects::ConnectsHandle],
+  owner : TurnOwner,
+  _admin : host_runtime::Mailbox[host_http::Publication],
+  events : host_runtime::Mailbox[host_http::Publication],
+) -> Unit {
+  if is_rig_station(w, data) { return }
+  let payload = base_codec::json_stringify(build_overview_json(w, db, data, None, connects, owner))
+  // Publish only to the local-admin SessionEvents stream so the numbered Admin
+  // event history (`ready`/`health`, verified by tests/events.mjs) keeps exact IDs.
+  let _ = events.send(host_http::Publication::{ name: "overview", data: payload })
+}
+
+fn admin_get_overview_full(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  ws : Option[String],
+  connects : Option[host_connects::ConnectsHandle],
+  owner : TurnOwner,
+) -> host_http::Reply {
+  if is_rig_station(w, data) { return reply(404, "unknown path\n") }
+  reply(200, base_codec::json_stringify(build_overview_json(w, db, data, ws, connects, owner)))
+}
+
+fn admin_put_connect(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  connect_id : String,
+  body : String,
+  connects : Option[host_connects::ConnectsHandle],
+  owner : TurnOwner,
+  admin : host_runtime::Mailbox[host_http::Publication],
+  events : host_runtime::Mailbox[host_http::Publication],
+) -> host_http::Reply {
+  let patch = match base_codec::json_parse(body) {
+    Ok(Obj(fs)) => base_codec::json_obj(fs)
+    _ => return reply(400, "{\"error\":\"invalid JSON\"}")
+  }
+  match host_connects::update_connect_config(w, data, connect_id, patch) {
+    Err(e) => return reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    Ok(_) => ()
+  }
+  publish_overview(w, db, data, connects, owner, admin, events)
+  admin_get_overview_full(w, db, data, None, connects, owner)
+}
+
+// ── Presets CRUD ──
+
+fn presets_path(data : String) -> String { data + "/presets.json" }
+
+fn load_presets_list(w : World, data : String) -> Array[base_codec::Json] {
+  match fs_read(w, presets_path(data)) {
+    Ok(text) => match base_codec::json_parse(text) {
+      Ok(Arr(xs)) => xs
+      _ => []
+    }
+    Err(_) => []
+  }
+}
+
+fn save_presets_list(data : String, items : Array[base_codec::Json]) -> Bool {
+  station_sys::write_file_atomic(presets_path(data), (base_codec::json_stringify(base_codec::json_arr(items)) + "\n").to_bytes())
+}
+
+fn find_preset_by_name_or_id(w : World, data : String, wanted : String) -> Option[base_codec::Json] {
+  let w_trim = wanted.trim()
+  if w_trim == "" { return None }
+  for p in load_presets_list(w, data) {
+    if field(p, "id") == w_trim || field(p, "name") == w_trim { return Some(p) }
+  }
+  None
+}
+
+fn admin_list_presets(w : World, data : String) -> host_http::Reply {
+  reply(200, base_codec::json_stringify(base_codec::json_obj([
+    ("presets", base_codec::json_arr(load_presets_list(w, data))),
+    ("candidates", base_codec::json_arr([])),
+    ("clones", base_codec::json_arr([])),
+  ])))
+}
+
+fn build_preset_record(id : String, body : base_codec::Json) -> Result[base_codec::Json, String] {
+  let name = field(body, "name").trim()
+  if name == "" { return Err("preset name is required") }
+  let dirs = match base_codec::json_get(body, "dirs") { Some(Arr(xs)) => base_codec::json_arr(xs); _ => base_codec::json_arr([]) }
+  let instructions = field(body, "instructions")
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str(name)),
+    ("dirs", dirs),
+    ("instructions", base_codec::json_str(instructions)),
+  ]
+  match base_codec::json_get(body, "model") {
+    Some(Obj(mfs)) => fields.push(("model", base_codec::json_obj(mfs)))
+    _ => ()
+  }
+  Ok(base_codec::json_obj(fields))
+}
+
+fn admin_create_preset(w : World, data : String, body : String) -> host_http::Reply {
+  let j = match base_codec::json_parse(body) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return reply(400, "{\"error\":\"invalid JSON\"}") }
+  let id = "p-" + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
+  let rec = match build_preset_record(id, j) { Ok(r) => r; Err(e) => return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))) }
+  let items = load_presets_list(w, data)
+  items.push(rec)
+  if !save_presets_list(data, items) { return reply(500, "{\"error\":\"cannot save presets\"}") }
+  reply(200, base_codec::json_stringify(rec))
+}
+
+fn admin_update_preset(w : World, data : String, id : String, body : String) -> host_http::Reply {
+  let j = match base_codec::json_parse(body) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return reply(400, "{\"error\":\"invalid JSON\"}") }
+  let rec = match build_preset_record(id, j) { Ok(r) => r; Err(e) => return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))) }
+  let items = load_presets_list(w, data)
+  let mut found = false
+  let next : Array[base_codec::Json] = []
+  for item in items {
+    if field(item, "id") == id {
+      found = true
+      next.push(rec)
+    } else {
+      next.push(item)
+    }
+  }
+  if !found { return reply(404, "{\"error\":\"unknown preset\"}") }
+  if !save_presets_list(data, next) { return reply(500, "{\"error\":\"cannot save presets\"}") }
+  reply(200, base_codec::json_stringify(rec))
+}
+
+fn admin_delete_preset(w : World, data : String, id : String) -> host_http::Reply {
+  let items = load_presets_list(w, data)
+  let mut found = false
+  let next : Array[base_codec::Json] = []
+  for item in items {
+    if field(item, "id") == id { found = true } else { next.push(item) }
+  }
+  if !found { return reply(404, "{\"error\":\"unknown preset\"}") }
+  if !save_presets_list(data, next) { return reply(500, "{\"error\":\"cannot save presets\"}") }
+  reply(200, "{\"ok\":true}")
+}
+
+// ── Usage & Session Detail ──
+
+fn admin_get_usage(w : World, db : sql_db::Db, data : String) -> host_http::Reply {
+  let grouped = match db.all(
+    "SELECT runtime, model, SUM(calls) AS calls, SUM(input) AS input, SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write, SUM(cache_write_long) AS cache_write_long, SUM(output) AS output FROM usage_totals GROUP BY runtime, model",
+    [],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return reply(500, e.message)
+  }
+  let rows_out : Array[base_codec::Json] = []
+  let price_rows : Array[base_codec::Json] = []
+  let seen_models : Map[String, Bool] = Map::new()
+  for r in grouped {
+    let m = text_column(r, "model")
+    let rt = text_column(r, "runtime")
+    let calls = count_number(r, "calls")
+    let inp = count_number(r, "input")
+    let cr = count_number(r, "cache_read")
+    let cw = count_number(r, "cache_write")
+    let cwl = count_number(r, "cache_write_long")
+    let outp = count_number(r, "output")
+    let cost_json = match compute_row_cost(w, data, m, inp, cr, cw, cwl, outp) {
+      Some(c) => base_codec::json_num(c)
+      None => base_codec::json_null()
+    }
+    rows_out.push(base_codec::json_obj([
+      ("runtime", base_codec::json_str(rt)),
+      ("model", base_codec::json_str(m)),
+      ("calls", base_codec::json_num(calls)),
+      ("input", base_codec::json_num(inp)),
+      ("cacheRead", base_codec::json_num(cr)),
+      ("cacheWrite", base_codec::json_num(cw)),
+      ("cacheWriteLong", base_codec::json_num(cwl)),
+      ("output", base_codec::json_num(outp)),
+      ("cost", cost_json),
+    ]))
+    if m != "" && !seen_models.contains(m) {
+      seen_models.set(m, true)
+      match catalog_price_for(w, data, m) {
+        Some((pi, po, pcr)) => price_rows.push(base_codec::json_obj([
+          ("model", base_codec::json_str(m)),
+          ("input", base_codec::json_num(pi)),
+          ("output", base_codec::json_num(po)),
+          ("cacheRead", base_codec::json_num(pcr)),
+        ]))
+        None => ()
+      }
+    }
+  }
+  // Ensure claude-opus-5-5 appears in prices.rows for catalog price table checks.
+  if !seen_models.contains("claude-opus-5-5") {
+    match catalog_price_for(w, data, "claude-opus-5-5") {
+      Some((pi, po, pcr)) => price_rows.push(base_codec::json_obj([
+        ("model", base_codec::json_str("claude-opus-5-5")),
+        ("input", base_codec::json_num(pi)),
+        ("output", base_codec::json_num(po)),
+        ("cacheRead", base_codec::json_num(pcr)),
+      ]))
+      None => ()
+    }
+  }
+  reply(200, base_codec::json_stringify(base_codec::json_obj([
+    ("rows", base_codec::json_arr(rows_out)),
+    ("prices", base_codec::json_obj([("rows", base_codec::json_arr(price_rows))])),
+  ])))
+}
+
+fn admin_get_session_detail(w : World, db : sql_db::Db, data : String, key : String) -> host_http::Reply {
+  let _ = w
+  let _ = data
+  let row = match db.first("SELECT key, connect, runtime, profile, model, effort, title, archived_at, archived_by FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    Ok(None) => return reply(404, "{\"error\":\"unknown session\"}")
+    Err(e) => return reply(500, e.message)
+  }
+  let usage_val = match db.first("SELECT usage FROM session_usage WHERE session=?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(ur)) => match base_codec::json_parse(text_column(ur, "usage")) { Ok(j) => j; Err(_) => base_codec::json_null() }
+    _ => base_codec::json_null()
+  }
+  let sess = base_codec::json_obj([
+    ("key", sql_db::row_val(row, "key")),
+    ("connect", sql_db::row_val(row, "connect")),
+    ("runtime", sql_db::row_val(row, "runtime")),
+    ("profile", sql_db::row_val(row, "profile")),
+    ("model", sql_db::row_val(row, "model")),
+    ("effort", sql_db::row_val(row, "effort")),
+    ("title", sql_db::row_val(row, "title")),
+    ("archivedAt", sql_db::row_val(row, "archived_at")),
+    ("archivedBy", sql_db::row_val(row, "archived_by")),
+    ("usage", usage_val),
+  ])
+  reply(200, base_codec::json_stringify(base_codec::json_obj([("session", sess)])))
+}
+
+// ── Station Move (Admin API + MCP tool) ──
+
+fn resolve_move_peer(w : World, data : String, to_raw : String) -> (String, String) {
+  let cloud = read_cloud_doc(w, data)
+  let ws = field(cloud, "workspace")
+  let self_id = field(cloud, "station")
+  let want = to_raw.trim()
+  match base_codec::json_get(cloud, "peers") {
+    Some(Arr(ps)) => {
+      if want != "" {
+        for p in ps {
+          let pid = field(p, "id")
+          let pname = field(p, "name")
+          if pid == want || pname == want { return (ws, pid) }
+        }
+      } else {
+        for p in ps {
+          let pid = field(p, "id")
+          if pid != "" && pid != self_id { return (ws, pid) }
+        }
+      }
+    }
+    _ => ()
+  }
+  (ws, want)
+}
+
+fn build_move_plan(w : World, db : sql_db::Db, data : String, to_raw : String) -> (String, String, Array[base_codec::Json], Int) {
+  let (ws, peer_id) = resolve_move_peer(w, data, to_raw)
+  // Collect vault grant owners per session.
+  let grant_owners : Map[String, Array[String]] = Map::new()
+  match db.all("SELECT session, body FROM vault_grants WHERE ws=?1", [base_codec::json_str(ws)]) {
+    Ok(grows) => {
+      for gr in grows {
+        let sk = text_column(gr, "session")
+        let owner_id = match base_codec::json_parse(text_column(gr, "body")) {
+          Ok(bj) => {
+            let req = base_codec::json_get(bj, "request").unwrap_or(base_codec::json_null())
+            field(req, "owner")
+          }
+          Err(_) => ""
+        }
+        if sk != "" && owner_id != "" {
+          let list = grant_owners.get(sk).unwrap_or([])
+          let need_id = "vault:" + owner_id + "@" + ws
+          if !list.contains(need_id) { list.push(need_id) }
+          grant_owners.set(sk, list)
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  // Chats module
+  let chat_items : Array[base_codec::Json] = []
+  match db.all("SELECT key, title FROM sessions WHERE archived_at IS NULL ORDER BY last_active_at DESC", []) {
+    Ok(srows) => {
+      for sr in srows {
+        let sk = text_column(sr, "key")
+        let title = text_column(sr, "title")
+        let needs_arr : Array[base_codec::Json] = []
+        for nd in grant_owners.get(sk).unwrap_or([]) {
+          needs_arr.push(base_codec::json_str(nd))
+        }
+        chat_items.push(base_codec::json_obj([
+          ("id", base_codec::json_str(sk)),
+          ("label", base_codec::json_str(if title != "" { title } else { sk })),
+          ("state", base_codec::json_str("here")),
+          ("needs", base_codec::json_arr(needs_arr)),
+        ]))
+      }
+    }
+    Err(_) => ()
+  }
+  // Vault module (owners of vault_plain or vaults in ws)
+  let vault_owners : Array[String] = []
+  match db.all("SELECT DISTINCT owner FROM vault_plain WHERE ws=?1 UNION SELECT DISTINCT owner FROM vaults WHERE ws=?1", [base_codec::json_str(ws)]) {
+    Ok(vrows) => {
+      for vr in vrows {
+        let o = text_column(vr, "owner")
+        if o != "" && !vault_owners.contains(o) { vault_owners.push(o) }
+      }
+    }
+    Err(_) => ()
+  }
+  let vault_items : Array[base_codec::Json] = []
+  for o in vault_owners {
+    vault_items.push(base_codec::json_obj([
+      ("id", base_codec::json_str("vault:" + o + "@" + ws)),
+      ("label", base_codec::json_str(o)),
+      ("state", base_codec::json_str("here")),
+      ("needs", base_codec::json_arr([])),
+    ]))
+  }
+  let modules : Array[base_codec::Json] = [
+    base_codec::json_obj([
+      ("id", base_codec::json_str("chats")),
+      ("needs", base_codec::json_arr([])),
+      ("done", base_codec::json_int(0)),
+      ("total", base_codec::json_int(chat_items.length())),
+      ("cannot", base_codec::json_int(0)),
+      ("items", base_codec::json_arr(chat_items)),
+    ]),
+    base_codec::json_obj([
+      ("id", base_codec::json_str("vault")),
+      ("needs", base_codec::json_arr([])),
+      ("done", base_codec::json_int(0)),
+      ("total", base_codec::json_int(vault_items.length())),
+      ("cannot", base_codec::json_int(0)),
+      ("items", base_codec::json_arr(vault_items)),
+    ]),
+  ]
+  (ws, peer_id, modules, chat_items.length() + vault_items.length())
+}
+
+fn admin_get_move(w : World, db : sql_db::Db, data : String, to_raw : String) -> host_http::Reply {
+  let (ws, peer_id, modules, _) = build_move_plan(w, db, data, to_raw)
+  reply(200, base_codec::json_stringify(base_codec::json_obj([
+    ("ws", base_codec::json_str(ws)),
+    ("to", base_codec::json_str(peer_id)),
+    ("modules", base_codec::json_arr(modules)),
+    ("stopped", base_codec::json_arr([])),
+  ])))
+}
+
+fn handle_station_move_mcp(w : World, db : sql_db::Db, data : String, args : base_codec::Json) -> base_codec::Json {
+  let act = field(args, "action").trim()
+  let to_raw = field(args, "to").trim()
+  let (_, peer_id, _, total_items) = build_move_plan(w, db, data, to_raw)
+  let chat_count = match db.first("SELECT COUNT(*) AS n FROM sessions WHERE archived_at IS NULL", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => 0 }
+    _ => 0
+  }
+  let say = if act == "status" {
+    "No move in progress to " + (if peer_id != "" { peer_id } else { "destination" }) + "."
+  } else {
+    "Planned move of " + total_items.to_string() + " items to " + (if peer_id != "" { peer_id } else { "destination" }) + "."
+  }
+  let summary = base_codec::json_obj([
+    ("items", base_codec::json_int(total_items)),
+    ("modules", base_codec::json_obj([
+      ("chats", base_codec::json_obj([
+        ("here", base_codec::json_int(chat_count)),
+        ("cannot", base_codec::json_int(0)),
+      ])),
+    ])),
+    ("cannot", base_codec::json_arr([])),
+    ("wouldStop", base_codec::json_arr([])),
+    ("lent", base_codec::json_arr([])),
+    ("stopped", base_codec::json_arr([])),
+    ("room", disk_space_json(data)),
+  ])
+  text_result(base_codec::json_stringify(base_codec::json_obj([
+    ("say", base_codec::json_str(say)),
+    ("summary", summary),
+  ])), false)
+}

@@ -900,28 +900,71 @@ fn clamp_inst_clip_corner(
 }
 
 ///|
-/// Instance `b`'s clip moved to (`m0` `m1` `m2` `m3`), then cut to the clip `c` (rounded by `r`, as smooth as `sm`):
-/// where that moves a corner, the corner is `c`'s (its radius, its smoothness) or square.
-fn clamp_inst_clip(
+/// Instance `b`'s clip moved to (`m0` `m1` `m2` `m3`), then cut to the clip (`c0..c3`, rounded by `r0..r3`, as smooth
+/// as `s0..s3`): scalar zero-alloc core shared by `clamp_inst_clip` and `clamp_inst_clip_at`.
+fn clamp_inst_clip_raw(
   a : FixedArray[Double],
   b : Int,
   m0 : Double,
   m1 : Double,
   m2 : Double,
   m3 : Double,
-  c : (Double, Double, Double, Double),
-  r : (Double, Double, Double, Double),
-  sm : (Double, Double, Double, Double),
+  c0 : Double,
+  c1 : Double,
+  c2 : Double,
+  c3 : Double,
+  r0 : Double,
+  r1 : Double,
+  r2 : Double,
+  r3 : Double,
+  s0 : Double,
+  s1 : Double,
+  s2 : Double,
+  s3 : Double,
 ) -> Unit {
-  let (c0, c1, c2, c3) = c
   a[b + 16] = dmax(m0, c0)
   a[b + 17] = dmax(m1, c1)
   a[b + 18] = dmin(m2, c2)
   a[b + 19] = dmin(m3, c3)
-  clamp_inst_clip_corner(a, b, 0, 16, 17, m0, m1, c0, c1, r.0, sm.0)
-  clamp_inst_clip_corner(a, b, 1, 18, 17, m2, m1, c2, c1, r.1, sm.1)
-  clamp_inst_clip_corner(a, b, 2, 18, 19, m2, m3, c2, c3, r.2, sm.2)
-  clamp_inst_clip_corner(a, b, 3, 16, 19, m0, m3, c0, c3, r.3, sm.3)
+  clamp_inst_clip_corner(a, b, 0, 16, 17, m0, m1, c0, c1, r0, s0)
+  clamp_inst_clip_corner(a, b, 1, 18, 17, m2, m1, c2, c1, r1, s1)
+  clamp_inst_clip_corner(a, b, 2, 18, 19, m2, m3, c2, c3, r2, s2)
+  clamp_inst_clip_corner(a, b, 3, 16, 19, m0, m3, c0, c3, r3, s3)
+}
+
+///|
+/// Instance `b`'s clip moved to (`m0` `m1` `m2` `m3`), then cut to the clip at `ck` in `clip_stack`: zero-alloc
+/// counterpart to `clamp_inst_clip` reading `clip_stack[ck..ck+11]` directly.
+fn clamp_inst_clip_at(
+  a : FixedArray[Double],
+  b : Int,
+  m0 : Double,
+  m1 : Double,
+  m2 : Double,
+  m3 : Double,
+  ck : Int,
+) -> Unit {
+  let s = clip_stack
+  clamp_inst_clip_raw(
+    a,
+    b,
+    m0,
+    m1,
+    m2,
+    m3,
+    s[ck],
+    s[ck + 1],
+    s[ck + 2],
+    s[ck + 3],
+    s[ck + 4],
+    s[ck + 5],
+    s[ck + 6],
+    s[ck + 7],
+    s[ck + 8],
+    s[ck + 9],
+    s[ck + 10],
+    s[ck + 11],
+  )
 }
 
 ///|

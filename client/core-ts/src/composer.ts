@@ -73,6 +73,9 @@ const named = (f: ComposerFile) => f.ref?.mode === "path" || f.link !== undefine
 /// A new chat's draft: where it runs is known only as its first message goes, so its files wait for that.
 const fresh = (key: string) => key.startsWith("new:");
 
+/// Whether an upload failed because its station was not reached, not for what it sent.
+const unreachedCode = (error: CoreError) => error.status === undefined && (error.code === "host" || error.code === "mesh" || error.code === "timeout");
+
 /// Not waiting any more: going up.
 const going = ({ waits: _, ...f }: ComposerFile): ComposerFile => f;
 
@@ -508,12 +511,21 @@ export class Composers {
     return this.#changed(key, s, true, false);
   }
 
+  /// Whether files added to `key` for `station` wait locally instead of uploading immediately: new chats wait until
+  /// sent (the target station may still change), and existing chats wait while their station is down (offline or
+  /// updating) so they upload once it reconnects.
+  #waitsFor(key: string, station: string): boolean {
+    return fresh(key) || this.#inner.stations.down(station);
+  }
+
   /// Files picked, pasted or dropped: each goes up to `station` at once, and waits there in no chat until a message
-  /// takes it; a new chat's waits here, to go up with its message (`#wait`). Too big, it says so and does not go.
+  /// takes it; a new chat's or a down station's waits here, to go up once the station is reached or with its message
+  /// (`#wait`). Too big, it says so and does not go.
   add(key: string, station: string, files: FileIn[]): number {
     const s = this.#state(key);
+    const wait = this.#waitsFor(key, station);
     for (let f of files) {
-      if (fresh(key)) {
+      if (wait) {
         // (one of a station's drive: of the one it was dragged from, whichever the message goes to)
         if (f.drive && f.drive.station === undefined) f = { ...f, drive: { ...f.drive, station } };
         this.#sources.set(f.id, f);
@@ -527,17 +539,17 @@ export class Composers {
       }
       const tooBig = f.size > MAX_FILE;
       const quote = f.quote !== undefined && s.quotes.some((q) => q.id === f.quote) ? { quote: f.quote } : {};
-      const waits = !tooBig && fresh(key) ? { waits: true as const } : {};
+      const waits = !tooBig && wait ? { waits: true as const } : {};
       s.files = [...s.files, { id: f.id, name: f.name, size: f.size, done: null, error: tooBig ? t("core-misc.composer.too_big") : null, ...waits, ...(f.pasted ? { pasted: f.pasted } : {}), ...(ref ? { ref } : {}), ...quote }];
       if (tooBig) { if (f.blob instanceof FileSource) f.blob.close(); }
-      else if (fresh(key)) this.#wait(f);
+      else if (wait) this.#wait(f, fresh(key) ? "" : station);
       else this.#upload(key, station, f);
     }
     return this.#changed(key, s);
   }
 
   /// A file dragged in, named by its path or sent: switched to a file, it goes up (once: back to a path and to a file
-  /// again, what went up is taken); a new chat's waits to go with its message.
+  /// again, what went up is taken); a new chat's or a down station's waits here until sent or reconnected.
   mode(key: string, id: string, mode: "path" | "file"): number {
     const s = this.#state(key);
     const f = s.files.find((x) => x.id === id);
@@ -548,9 +560,11 @@ export class Composers {
     if (mode === "file" && !this.#uploads.has(id)) {
       if (!held) s.files = s.files.map((x) => (x.id === id ? { ...x, error: t("core-misc.composer.upload_missing", { name: x.name }) } : x));
       else if (f.size > MAX_FILE) s.files = s.files.map((x) => (x.id === id ? { ...x, error: t("core-misc.composer.too_big") } : x));
-      else if (fresh(key)) {
+      else if (this.#waitsFor(key, held.station)) {
+        const source = this.#sources.get(id) ?? held.file;
+        this.#sources.set(id, source);
         s.files = s.files.map((x) => (x.id === id ? { ...x, waits: true } : x));
-        this.#wait(this.#sources.get(id) ?? held.file);
+        this.#wait(source, fresh(key) ? "" : held.station);
       } else this.#upload(key, held.station, held.file);
     }
     return this.#changed(key, s);
@@ -599,6 +613,19 @@ export class Composers {
       change({ sent });
       inner.views.local.uploadChanged(f.id, { sent });
     };
+    const onFailure = (e: CoreError) => {
+      upload.error = true;
+      if (!replaced() && unreachedCode(e) && inner.stations.down(station)) {
+        if (!this.#sources.has(f.id)) this.#sources.set(f.id, f);
+        this.#sent.delete(f.id);
+        this.#defer(f.id);
+        Deferred.doneUnsafe(upload.done, Effect.fail(e));
+        if (this.#uploads.get(f.id) === upload) this.#uploads.delete(f.id);
+        return;
+      }
+      change({ error: e.message || t("core-misc.composer.upload_failed") });
+      Deferred.doneUnsafe(upload.done, Effect.fail(e));
+    };
     // An image's or a film's size, read while it goes up: every page holds its place from the first (the outbox's row
     // too, before it is up, even when it was sent before its size was read), and it travels with the file.
     // Another station's file: read from there a part at a time, as a picked one is read from the page.
@@ -610,7 +637,7 @@ export class Composers {
         Effect.flatMap(Effect.try({ try: () => StationAddr.parse(station), catch: asCoreError }), (addr) => inner.stations.requests.driveStage(addr, drive.root, drive.path, null, f.ref?.dir === true)).pipe(
           Effect.match({
             onSuccess: (done) => { upload.file = null; change({ sent: f.size, done }); Deferred.doneUnsafe(upload.done, Effect.succeed(done)); },
-            onFailure: (e) => { upload.error = true; change({ error: e.message || t("core-misc.composer.upload_failed") }); Deferred.doneUnsafe(upload.done, Effect.fail(e)); },
+            onFailure,
           }),
         ),
       );
@@ -622,7 +649,7 @@ export class Composers {
     // is that; no more once it is up or let go.
     const noted = { station, name: f.name, size: f.size, type: f.blob?.type ?? "" };
     const keeping = f.blob !== undefined && f.kept !== true && f.size > 0 && f.size <= KEEP_OUTBOX_MOST;
-    if (keeping) this.#keepWhole(f, noted, () => this.#uploads.get(f.id) === upload && upload.file !== null);
+    if (keeping) this.#keepWhole(f, noted, () => (this.#uploads.get(f.id) === upload && upload.file !== null) || this.#sources.get(f.id)?.blob === f.blob);
     const kept = keeping || f.kept === true;
     // (read once: a new chat's was as it was added)
     const sizing: Promise<{ width: number; height: number } | null> = this.#sizes.has(f.id) ? Promise.resolve(this.#sizes.get(f.id)!)
@@ -679,11 +706,7 @@ export class Composers {
             change({ done });
             Deferred.doneUnsafe(upload.done, Effect.succeed(done));
           },
-          onFailure: (e) => {
-            upload.error = true;
-            change({ error: e.message || t("core-misc.composer.upload_failed") });
-            Deferred.doneUnsafe(upload.done, Effect.fail(e));
-          },
+          onFailure,
         }),
         // A failed upload retains its source for the outbox's retry; a new chat's file, until it leaves the draft.
         // Success or interruption releases it.
@@ -691,6 +714,44 @@ export class Composers {
       ),
     );
     void key;
+  }
+
+  /// Puts a file whose upload failed because its station went down back into `waits` so it stays sendable and
+  /// resumes automatically on `stationBack`.
+  #defer(id: string): void {
+    const clear = (x: ComposerFile): ComposerFile => {
+      if (x.id !== id) return x;
+      const { sent: _, ...rest } = x;
+      return { ...rest, error: null, waits: true };
+    };
+    for (const [k, s] of this.#all) {
+      if (s.db !== this.#db(k)) continue;
+      if (s.taken?.files.some((x) => x.id === id)) s.taken.files = s.taken.files.map(clear);
+      if (!s.files.some((x) => x.id === id)) continue;
+      s.files = s.files.map(clear);
+      this.#changed(k, s, true, false);
+    }
+  }
+
+  /// The station is reached again: files waiting in its existing chats' drafts begin uploading now.
+  stationBack(station: string): void {
+    for (const [key, s] of this.#all) {
+      if (fresh(key) || s.db !== this.#db(key)) continue;
+      const at = this.#at(key);
+      if (!at || at[0] !== station) continue;
+      if (!s.files.some((f) => f.waits && !f.done && !f.error && !named(f))) continue;
+      s.files = s.files.map((f) => {
+        if (!f.waits || f.done || f.error || named(f)) return f;
+        const existing = this.#uploads.get(f.id);
+        if (!existing || existing.error) {
+          const source = this.#sources.get(f.id);
+          if (source) this.#upload(key, station, { ...source, kept: source.blob !== undefined && source.size > 0 && source.size <= KEEP_OUTBOX_MOST });
+          else this.#inner.runner.fork(Effect.ignore(this.#fromKept(station, f), { log: "Unhandled", message: "draft file read back" }));
+        }
+        return going(f);
+      });
+      this.#changed(key, s, true, false);
+    }
   }
 
   /// What is said of a file, in whichever composer it is in by then (and in what was taken of it, to be put back).
@@ -742,12 +803,12 @@ export class Composers {
     }));
   }
 
-  /// A new chat's file waiting for its message: kept whole on the device while it is in the draft, for no station yet
-  /// (its draft comes back with it should the app end; one too big to keep is added again), its size read.
-  #wait(f: FileIn): void {
+  /// A file waiting for its station or message: kept whole on the device while it is in the draft (its draft comes back
+  /// with it should the app end; one too big to keep is added again), its size read.
+  #wait(f: FileIn, station = ""): void {
     const blob = f.blob;
     if (!blob) return;
-    if (f.size > 0 && f.size <= KEEP_OUTBOX_MOST) this.#keepWhole(f, { station: "", name: f.name, size: f.size, type: blob.type }, () => this.#sources.get(f.id)?.blob === blob);
+    if (f.size > 0 && f.size <= KEEP_OUTBOX_MOST) this.#keepWhole(f, { station, name: f.name, size: f.size, type: blob.type }, () => this.#sources.get(f.id)?.blob === blob);
     void this.#measure(f.id, blob);
   }
 
@@ -919,6 +980,7 @@ export class Composers {
     if (named(f)) return f;
     const kept = this.#sources.get(f.id);
     if (f.waits) {
+      if (this.#inner.stations.down(station)) return f;
       if (kept) this.#upload("", station, { ...kept, kept: true });
       else this.#inner.runner.fork(Effect.ignore(this.#fromKept(station, f), { log: "Unhandled", message: "draft file read back" }));
       return going(f);

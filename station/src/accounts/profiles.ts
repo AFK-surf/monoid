@@ -634,6 +634,13 @@ async function checkApi(source: Source, at: Endpoints, key: string, lang: Lang, 
     if (probe.status === 401 || probe.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: probe.status }), null);
     if (probe.status >= 500) return check("unknown", t("station.profile.noModelList", { provider: source.name }), null);
   }
+  // OpenRouter lists its models to anyone too: its key is read at `/key` (401 "User not found" for one revoked), or a
+  // dead key passed every check and the pool sent chats to it again and again (checked 2026-12-02).
+  if (source.id === "openrouter") {
+    const probe = await get(`${listAt}/key`, headers);
+    if (probe.status === 401 || probe.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: probe.status }), null);
+    if (!probe.ok) return check("unknown", t("station.profile.noModelList", { provider: source.name }), null);
+  }
   const response = await get(`${listAt}/models`, headers);
   if (response.status === 401 || response.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: response.status }), null);
   if (!response.ok) return check("unknown", t("station.profile.noModelList", { provider: source.name }), null);

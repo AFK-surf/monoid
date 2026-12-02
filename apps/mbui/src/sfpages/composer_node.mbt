@@ -279,7 +279,6 @@ fn composer_node_of(
       None => head().map(fn(h) { h.moving is Some(_) }).unwrap_or(false)
     }
   }
-  let offline = fn() { locked() || head().map(fn(h) { h.offline }).unwrap_or(false) }
   // (what it says before send: each thread it is copied to, as its head says)
   let note = fn() {
     match head() {
@@ -331,7 +330,7 @@ fn composer_node_of(
   // (a new chat held with no station yet: what was given its draft left waiting till its station is known and
   // new_composer_place_node makes it anew for that station, as the old new_chat.mbt's Held("") did)
   if r.station != "" {
-    take_in_node(v, src, r, w, offline, before=before_take_in)
+    take_in_node(v, src, r, w, locked, before=before_take_in)
   }
   // (its send asking the viewer where what it refers to must be shared (sfbase's outside.mbt): put up as it opens,
   // taken down as it is decided, as the asking says, whenever that changes)
@@ -637,7 +636,7 @@ fn composer_node_of(
       tips,
       head,
       note,
-      offline,
+      locked,
       stand,
       foot_shift,
       fn(f) {
@@ -2268,11 +2267,7 @@ fn composer_field_node(
     files=fn(files) {
       if @signals.untracked(no_files) {
         let why = if @signals.untracked(locked) {
-          match @signals.untracked(fn() { @sfbase.chat_view_now(src, r) }) {
-            // (a chat going to another station: that, as its composer says it)
-            Some({ moving: Some((_, said)), .. }) => said
-            _ => @sf.t("web-main.composer.filesLocked")
-          }
+          no_files_reason(src, r)
         } else {
           @sf.t("web-main.composer.filesOffline")
         }
@@ -3464,6 +3459,16 @@ fn attach_open_node(plus : @view.View, src : Source, key : String) -> Unit {
 }
 
 ///|
+/// Why files are refused when the composer is locked (moving to another station, or a new chat with no station yet).
+fn no_files_reason(src : Source, r : ChatRef) -> String {
+  match @signals.untracked(fn() { @sfbase.chat_view_now(src, r) }) {
+    // (a chat going to another station: that, as its composer says it)
+    Some({ moving: Some((_, said)), .. }) => said
+    _ => @sf.t("web-main.composer.filesLocked")
+  }
+}
+
+///|
 /// What is put into draft `w` from outside its field taken in as it is given, at its moment (take_in's, a node's: sfbase's
 /// draft_taker while it shows; take_given), the cursor in its field after words a visualization asked to send; none of
 /// what holds files while no file is taken in (`no_files`).
@@ -3499,10 +3504,9 @@ fn take_in_node(
     if !dropped.is_empty() && !off_files {
       writing_drop(src, w, r.station, dropped.map(dropped_of), drops_as_files(src, w.key))
     }
-    // (files not taken in where none goes up now, its station not reached: said why, and what to do, never let go of
-    // with nothing said, as the old composer says it)
+    // (files not taken in while the composer is locked: said why, and what to do, never let go of with nothing said)
     if refused {
-      toast_later(@sf.t("web-main.composer.filesOffline"))
+      toast_later(no_files_reason(src, r))
     }
   }
   let off = @sfbase.draft_taker(w.key, take)

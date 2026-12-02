@@ -1547,9 +1547,10 @@ for spec in APP_SPECS:
                 f'zip = {{ path = "{os.path.join(invar_pkgs_dir, "zip")}" }}\n'
             )
             wired_extra_pkgs["sfapp_assets_native"] = w_app_assets
+        # (the *_assets_native registrations only tests import: `[dev-dependencies]`, as the package's own pion.toml)
         if extra_dep in wired_extra_pkgs and extra_dep not in seen_w:
             seen_w.add(extra_dep)
-            w_toml.append(f'{extra_dep} = {{ path = "{wired_extra_pkgs[extra_dep]}" }}')
+            dev_w.append(f'{extra_dep} = {{ path = "{wired_extra_pkgs[extra_dep]}" }}')
     if dev_w:
         w_toml.append("\n[dev-dependencies]")
         w_toml.extend(dev_w)

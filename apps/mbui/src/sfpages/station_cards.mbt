@@ -95,11 +95,12 @@ let software_failed : @sf.LiveMap[String, String] = @sf.LiveMap::new()
 ///|
 fn station_cards_reset() -> Unit {
   software_failed.clear()
+  station_updates_reset()
 }
 
 ///|
 /// A software call (`software.update`, `.check`, `.channel`, `.auto`), what went wrong said under the list.
-fn software_call(core : Core, station : String, name : String, params : Array[(String, Json)]) -> Unit {
+fn software_call(core : Core, station : String, name : String, params : Array[(String, Json)], after? : () -> Unit = fn() {  }) -> Unit {
   software_failed.remove(station)
   let p = [("station", str(station))]
   p.append(params)
@@ -113,6 +114,7 @@ fn software_call(core : Core, station : String, name : String, params : Array[(S
           error_text(e)
         }
     }
+    after()
   })
 }
 

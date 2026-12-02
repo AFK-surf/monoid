@@ -464,6 +464,7 @@ export function noticeFailure(said: string): FailureReason | null {
   if (lower.startsWith(AGY_UNAUTHENTICATED)) return "auth";
   if (lower.startsWith(AGY_VERIFICATION_REQUIRED)) return "auth";
   if (AGY_QUOTA_REACHED.some((prefix) => lower.startsWith(prefix))) return classifyFailure(last);
+  if (lower.startsWith("⚠") && lower.includes(AGY_LOCATION_REFUSED)) return "refused";
   if (!text.startsWith("⚠") || text.includes("\n")) return null;
   if (lower.startsWith(AGY_PERMISSION_DENIED) && lower.includes("denied")) return "auth";
   if (lower.startsWith(AGY_UNABLE_TO_SUBMIT)) return "other";
@@ -480,6 +481,10 @@ const AGY_VERIFICATION_REQUIRED = "⚠ verification required";
 /// ended a turn as finished, the session kept the spent account, and the process stopped answering; 2026-11-30:
 /// "⚠ Third-party quota reached. … Resets in 51h30m25s." for Claude models via agy).
 const AGY_QUOTA_REACHED = ["⚠ individual quota reached", "⚠ third-party quota reached"];
+/// Google turning away where the station's requests come from, even after the turn's own text (2026-12-02: "⚠
+/// FAILED_PRECONDITION (code 400): User location is not supported for the API use." read as a process missing the
+/// station's tools, every agy account passed over).
+const AGY_LOCATION_REFUSED = "user location is not supported";
 const AGY_PERMISSION_DENIED = "⚠ permission '";
 const AGY_UNABLE_TO_SUBMIT = "⚠ unable to submit request";
 
