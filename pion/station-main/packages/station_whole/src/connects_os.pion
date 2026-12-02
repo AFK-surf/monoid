@@ -1262,6 +1262,29 @@ pub fn ConnectsOsRuntime::comma_send_notification(
   }
 }
 
+pub fn ConnectsOsRuntime::comma_rebuild_if_unread(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+) -> Bool {
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Comma(c)) => c.unread_retry.rebuild_if_unread()
+    _ => false
+  }
+}
+
+pub fn ConnectsOsRuntime::comma_send_metadata_force(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+) -> Bool {
+  if self.stopped || self.read_only_handover {
+    return false
+  }
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Comma(c)) => c.send_metadata(self.bridge.transport(async_ws_writes=true), force=true)
+    _ => false
+  }
+}
+
 pub fn ConnectsOsRuntime::comma_set_capabilities(
   self : ConnectsOsRuntime,
   connect_id : String,
@@ -2018,10 +2041,11 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
       c.defer_connected_metadata = self.on_comma_connected is Some(_)
       match c.handle_frame(tr, frame) {
         station_connects::CommaStep::Connected(_) => {
-          let _ = c.unread_retry.rebuild_if_unread()
           match self.on_comma_connected {
             Some(cb) => cb(connect_id)
-            None => ()
+            None => {
+              let _ = c.unread_retry.rebuild_if_unread()
+            }
           }
           true
         }

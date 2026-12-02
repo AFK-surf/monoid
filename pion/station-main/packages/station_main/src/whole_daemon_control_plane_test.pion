@@ -274,3 +274,39 @@ test "cmft_v2: cmft_extract_preview_from_live_event extracts text blocks and blo
     "delta after end ignored",
   )
 }
+
+test "cmft_v2 P1-1: saw_live_events permanently disables line fallback across batches and blocks subagent parent_tool_use_id" {
+  let blocks : Map[String, Bool] = Map::new()
+  let saw_live : Array[Bool] = [false]
+  // Batch 1: Claude stream_event -> live start + delta "AB"
+  let b1 = cmft_extract_preview_from_batch(
+    [],
+    [
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"b1\",\"step\":\"text\"}}"),
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"b1\",\"field\":\"text\",\"text\":\"AB\"}}"),
+    ],
+    blocks,
+    saw_live,
+  )
+  cp_t_assert(b1 == "AB", "batch 1 extracts AB")
+  cp_t_assert(saw_live[0], "saw_live latched true")
+
+  // Batch 2: content_block_stop (live end) + full assistant raw line carrying "AB" again must NOT duplicate!
+  let b2 = cmft_extract_preview_from_batch(
+    ["{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"AB\"}]}}"],
+    [cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"b1\"}}")],
+    blocks,
+    saw_live,
+  )
+  cp_t_assert(b2 == "", "batch 2 must NOT fall back to assistant raw line after live events seen")
+
+  // Raw-line fallback (no live events seen) still rejects subagent assistant lines with parent_tool_use_id
+  let saw_none : Array[Bool] = [false]
+  let sub = cmft_extract_preview_from_batch(
+    ["{\"type\":\"assistant\",\"parent_tool_use_id\":\"tu_sub_1\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"SUBAGENT_LEAK\"}]}}"],
+    [],
+    Map::new(),
+    saw_none,
+  )
+  cp_t_assert(sub == "", "parent_tool_use_id subagent raw line blocked")
+}
