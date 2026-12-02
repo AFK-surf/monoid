@@ -337,6 +337,7 @@ fn rich_pill_cut(
   k : Int,
   k_end : Int,
   max_w : Double,
+  least? : Bool = false,
 ) -> Array[(Int, Double, Double, Int)]? {
   let c0 = p.run_c0[k]
   let c1 = p.run_c1[k_end]
@@ -344,7 +345,7 @@ fn rich_pill_cut(
   for c in c0..<c1 {
     w = w + p.adv[c]
   }
-  if w <= max_w + 0.01 {
+  if !least && w <= max_w + 0.01 {
     return None
   }
   let mut t = -1
@@ -370,11 +371,11 @@ fn rich_pill_cut(
     let ell = s.adv[0] + after
     let mut e = tc1
     let mut freed = 0.0
-    while e > tc0 + 1 && width - freed + ell > room + 0.01 {
+    while e > tc0 + 1 && (least || width - freed + ell > room + 0.01) {
       e = e - 1
       freed = freed + p.adv[e]
     }
-    if width - freed + ell > room + 0.01 {
+    if !least && width - freed + ell > room + 0.01 {
       return None
     }
     // (no blank left before the dots)
@@ -387,10 +388,13 @@ fn rich_pill_cut(
     }
     Some(out)
   }
-  // 1. the title cut, all the rest kept (the title's own end room on the ellipsis where nothing follows it)
-  match cut_title(w, max_w, if t == k_end { end_room } else { 0.0 }) {
-    Some(out) => return Some(out)
-    None => ()
+  // 1. the title cut, all the rest kept (the title's own end room on the ellipsis where nothing follows it); as
+  // narrow as it can be (`least`, rich_least_w's): only where nothing follows its title
+  if !least || t == k_end {
+    match cut_title(w, max_w, if t == k_end { end_room } else { 0.0 }) {
+      Some(out) => return Some(out)
+      None => ()
+    }
   }
   guard t < k_end else { return None }
   // 2. what follows the title gone, the capsule's end room on the title's end
@@ -401,7 +405,7 @@ fn rich_pill_cut(
     out.push((c, 0.0, 0.0, -1))
   }
   let w2 = w - tail + end_room
-  if w2 <= max_w + 0.01 {
+  if w2 <= max_w + 0.01 || (least && !(ell_ok && tc1 - tc0 >= 2)) {
     out.push((tc1 - 1, p.adv[tc1 - 1] + end_room, p.pre[tc1 - 1], p.keys[tc1 - 1]))
     return Some(out)
   }
@@ -618,7 +622,7 @@ fn rich_least_w(r : Rich) -> Double {
     while k < r.runs.length() {
       let k_end = r.pill_end(k)
       if k_end > k {
-        match rich_pill_cut(r, p, k, k_end, 0.0) {
+        match rich_pill_cut(r, p, k, k_end, 0.0, least=true) {
           Some(edits) => {
             let arr = match cut {
               Some(arr) => arr
