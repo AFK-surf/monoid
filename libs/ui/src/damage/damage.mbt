@@ -54,6 +54,22 @@ fn Rect::none() -> Rect {
 }
 
 ///|
+// kept across runs: non-reentrant scratch rect cleared before reach/reach_of in Damage::group_set (never stored in self.groups)
+let dmg_r : Rect = Rect::none()
+
+///|
+// kept across runs: non-reentrant scratch rect cleared before every use in Damage::moved and Damage::changed (via Damage::next)
+let dmg_was : Rect = Rect::none()
+
+///|
+// kept across runs: non-reentrant scratch rect cleared before every use in Damage::moved and Damage::changed (via Damage::next)
+let dmg_now : Rect = Rect::none()
+
+///|
+// kept across runs: non-reentrant scratch window rect overwritten at entry of Damage::moved
+let dmg_win : Rect = Rect::none()
+
+///|
 /// Made empty again (as Rect::none).
 fn Rect::clear(self : Rect) -> Unit {
   self.x0 = 1.0e18
@@ -333,7 +349,8 @@ pub fn Damage::group_set(self : Damage, id : Int, inst : FixedArray[Double], n :
   guard n >= 0 && n * inst_size <= inst.length() else {
     @halt.saying("damage: group_set out of bounds")
   }
-  let r = Rect::none()
+  let r = dmg_r
+  r.clear()
   let mut rx0 = 1.0e18
   let mut ry0 = 1.0e18
   let mut rx1 = -1.0e18
@@ -427,11 +444,15 @@ pub fn Damage::group_set(self : Damage, id : Int, inst : FixedArray[Double], n :
     }
     o = o + inst_size
   }
-  r.x0 = rx0
-  r.y0 = ry0
-  r.x1 = rx1
-  r.y1 = ry1
-  self.groups[id] = r
+  match self.groups.get(id) {
+    Some(g) => {
+      g.x0 = rx0
+      g.y0 = ry0
+      g.x1 = rx1
+      g.y1 = ry1
+    }
+    None => self.groups[id] = { x0: rx0, y0: ry0, x1: rx1, y1: ry1 }
+  }
   self.group_reads[id] = (glass, heads)
   // (what a header of it hides or reads under it otherwise: the next frame's occluded whole)
   self.occ_ok = false
@@ -554,7 +575,11 @@ pub fn Damage::moved(
   self.step_far = 0.0
   self.step_ink = 0.0
   self.step_known = track_step && known.is_empty()
-  let window = { x0: 0.0, y0: 0.0, x1: w, y1: h }
+  let window = dmg_win
+  window.x0 = 0.0
+  window.y0 = 0.0
+  window.x1 = w
+  window.y1 = h
   let parts : Array[Rect] = []
   let most_area = whole_share * w * h
   for kr in known {
@@ -563,8 +588,10 @@ pub fn Damage::moved(
     p.cut_to(window)
     add_part(parts, p) |> ignore
   }
-  let was = Rect::none()
-  let now = Rect::none()
+  let was = dmg_was
+  let now = dmg_now
+  was.clear()
+  now.clear()
   for i, k in moved {
     let u = units[i]
     let diff = same_pair_diff(prev, u, inst, k)
@@ -1239,8 +1266,12 @@ fn same_pieces(
 }
 
 ///|
-/// An instance's numbers as one (8-way unrolled 4-lane FNV-1a over their bits, identical hash to the 4-way loop):
-/// equal where they are, nearly never where not (a match is checked whole: same_pair).
+/// Fast unrolled 4-lane FNV-1a fingerprint over an instance's 24 core slots (`0..23`: rect, radius, kind,
+/// style/border/glyphs, fill color, border/atlas/band slots, main clip rect, texture/ink). Used by `Damage::changed`
+/// when `seg != seg_old` for `having()` pre-filtering, `unmatched()`'s `most_edits` check, and `match_between()`
+/// pairing; instances whose mutation is confined to tail slots `24..59` pair through Myers instead of dropping as
+/// unmatched, and every matched pair `(ko, kn)` is still unconditionally verified across all 60 slots (and band
+/// pieces) by `same_diff(ko, kn)` so damage coverage stays sound.
 fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
   let o = k * inst_size
   guard k >= 0 && o + inst_size <= a.length() else { @halt.saying("damage: an instance past its frame") }
@@ -1249,31 +1280,30 @@ fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
   let mut h1 = -3750763034362895579L ^ 0x9e3779b97f4a7c15L
   let mut h2 = -3750763034362895579L ^ 0x517cc1b727220a95L
   let mut h3 = -3750763034362895579L ^ 0x2545f4914f6cdd1dL
-  let end = o + inst_size
-  let end8 = end - 7
-  let mut p = o
-  while p < end8 {
-    h0 = (h0 ^ a.unsafe_get(p).reinterpret_as_int64()) * prime
-    h1 = (h1 ^ a.unsafe_get(p + 1).reinterpret_as_int64()) * prime
-    h2 = (h2 ^ a.unsafe_get(p + 2).reinterpret_as_int64()) * prime
-    h3 = (h3 ^ a.unsafe_get(p + 3).reinterpret_as_int64()) * prime
-    h0 = (h0 ^ a.unsafe_get(p + 4).reinterpret_as_int64()) * prime
-    h1 = (h1 ^ a.unsafe_get(p + 5).reinterpret_as_int64()) * prime
-    h2 = (h2 ^ a.unsafe_get(p + 6).reinterpret_as_int64()) * prime
-    h3 = (h3 ^ a.unsafe_get(p + 7).reinterpret_as_int64()) * prime
-    p = p + 8
-  }
-  if p + 3 < end {
-    h0 = (h0 ^ a.unsafe_get(p).reinterpret_as_int64()) * prime
-    h1 = (h1 ^ a.unsafe_get(p + 1).reinterpret_as_int64()) * prime
-    h2 = (h2 ^ a.unsafe_get(p + 2).reinterpret_as_int64()) * prime
-    h3 = (h3 ^ a.unsafe_get(p + 3).reinterpret_as_int64()) * prime
-    p = p + 4
-  }
-  while p < end {
-    h0 = (h0 ^ a.unsafe_get(p).reinterpret_as_int64()) * prime
-    p = p + 1
-  }
+  h0 = (h0 ^ a.unsafe_get(o).reinterpret_as_int64()) * prime
+  h1 = (h1 ^ a.unsafe_get(o + 1).reinterpret_as_int64()) * prime
+  h2 = (h2 ^ a.unsafe_get(o + 2).reinterpret_as_int64()) * prime
+  h3 = (h3 ^ a.unsafe_get(o + 3).reinterpret_as_int64()) * prime
+  h0 = (h0 ^ a.unsafe_get(o + 4).reinterpret_as_int64()) * prime
+  h1 = (h1 ^ a.unsafe_get(o + 5).reinterpret_as_int64()) * prime
+  h2 = (h2 ^ a.unsafe_get(o + 6).reinterpret_as_int64()) * prime
+  h3 = (h3 ^ a.unsafe_get(o + 7).reinterpret_as_int64()) * prime
+  h0 = (h0 ^ a.unsafe_get(o + 8).reinterpret_as_int64()) * prime
+  h1 = (h1 ^ a.unsafe_get(o + 9).reinterpret_as_int64()) * prime
+  h2 = (h2 ^ a.unsafe_get(o + 10).reinterpret_as_int64()) * prime
+  h3 = (h3 ^ a.unsafe_get(o + 11).reinterpret_as_int64()) * prime
+  h0 = (h0 ^ a.unsafe_get(o + 12).reinterpret_as_int64()) * prime
+  h1 = (h1 ^ a.unsafe_get(o + 13).reinterpret_as_int64()) * prime
+  h2 = (h2 ^ a.unsafe_get(o + 14).reinterpret_as_int64()) * prime
+  h3 = (h3 ^ a.unsafe_get(o + 15).reinterpret_as_int64()) * prime
+  h0 = (h0 ^ a.unsafe_get(o + 16).reinterpret_as_int64()) * prime
+  h1 = (h1 ^ a.unsafe_get(o + 17).reinterpret_as_int64()) * prime
+  h2 = (h2 ^ a.unsafe_get(o + 18).reinterpret_as_int64()) * prime
+  h3 = (h3 ^ a.unsafe_get(o + 19).reinterpret_as_int64()) * prime
+  h0 = (h0 ^ a.unsafe_get(o + 20).reinterpret_as_int64()) * prime
+  h1 = (h1 ^ a.unsafe_get(o + 21).reinterpret_as_int64()) * prime
+  h2 = (h2 ^ a.unsafe_get(o + 22).reinterpret_as_int64()) * prime
+  h3 = (h3 ^ a.unsafe_get(o + 23).reinterpret_as_int64()) * prime
   let mut h = (h0 ^ h1) * prime
   h = (h ^ h2) * prime
   (h ^ h3) * prime
@@ -1694,8 +1724,10 @@ fn Damage::changed(
   // one that changed: where it was and where it is, in the window, each a part (one near the other, moved a little
   // or the same place: one, as two would be merged; far: two); -1 none. (Worked out in the same two rects for each:
   // a list scrolled changes every instance in it, and a part is made only where one adds to what the parts cover.)
-  let was = Rect::none()
-  let now = Rect::none()
+  let was = dmg_was
+  let now = dmg_now
+  was.clear()
+  now.clear()
   let changed = fn(k_old : Int, k : Int, diff : Int) {
     if self.telling && self.seen.length() < 400 && k >= 0 {
       self.seen.push("#\{k} kind \{inst[k * inst_size + 5]} at \{inst[k * inst_size]},\{inst[k * inst_size + 1]}")

@@ -234,7 +234,7 @@ final class Push {
             Host.log("push: the core did not say; shown unless the app is in front");
             JSONObject said = new JSONObject();
             try {
-                said.put("show", !Host.resumed);
+                said.put("show", !Host.isResumed());
             } catch (Exception ignored) {
             }
             return said;
@@ -250,7 +250,7 @@ final class Push {
             if (workspace == null || station == null || session == null) return;
             long start = SystemClock.elapsedRealtime();
             try {
-                long hidden = MainActivity.hiddenAt;
+                long hidden = MainActivity.hiddenAt();
                 if (hidden != 0) {
                     long since = Math.max(hidden, woke != 0 ? woke : hidden);
                     woke = start;

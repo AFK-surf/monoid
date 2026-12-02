@@ -1,10 +1,11 @@
 // The workspace lock's calls (`lock.<name>` with `workspace`, `client/core-ts/src/core/calls.ts` `LOCK_CALLS`,
 // `client/core-ts/src/views/lock.ts` `run`) this core answers: `state`, `dismiss`, `pendingDismiss`, `toggle` (the
 // draft's), `open` (a genesis, `cc_lock_open.pion`), the changes this device signs on a chain that has not moved
-// (`renew`, `disable`, `addStation`, `joinStation`), and `handOver` / `confirmSigner` as far as this core goes without a
-// person's own lock in hand (`handOver` as the TypeScript core answers it before its time; on a moved chain answered
-// as done; else refused as a change not allowed, as for a device not on its person's own lock; `confirmSigner` refused
-// as for such a device). The others (`removeDevice`, `pair*`, `restartOwn`, `forgetOwn`, `switchToMonoid`) and every
+// (`renew`, `disable`, `addStation`, `joinStation`), approving a new device face to face (`pair`, `pairCode`,
+// `pairCancel` and the `lockPrompt.*` calls, `cc_lock_pair.pion`), and `handOver` / `confirmSigner` as far as this core
+// goes without a moved workspace's state in hand (`handOver` as the TypeScript core answers it before its time; on a
+// moved chain answered as done; else refused as a change not allowed), the person's own lock's `confirmSigner`,
+// `restartOwn` and `forgetOwn` (`cc_personal_begin.pion`). The others (`removeDevice`, `switchToMonoid`) and every
 // change of a moved workspace or one that goes through a person's own lock are not answered yet: they fall through to
 // the router's `unknown_call`, or are refused (`lock_moved`), never a weaker path. (`removeDevice` waits for the
 // vaults' keying anew of what the device held, `tookOut`: answered without it, the device taken out would still open
@@ -21,7 +22,9 @@ import "protocol"
 pub fn is_lock_call_here(name : String) -> Bool {
   name == "lock.state" || name == "lock.dismiss" || name == "lock.pendingDismiss" || name == "lock.renew" ||
   name == "lock.disable" || name == "lock.addStation" || name == "lock.toggle" || name == "lock.open" || name == "lock.joinStation" ||
-  name == "lock.handOver" || name == "lock.confirmSigner"
+  name == "lock.handOver" || name == "lock.confirmSigner" || name == "lock.restartOwn" || name == "lock.forgetOwn" ||
+  name == "lock.pair" || name == "lock.pairCode" ||
+  name == "lock.pairCancel" || name == "lockPrompt.deny" || name == "lockPrompt.hide" || name == "lockPrompt.state"
 }
 
 /// From when (unix seconds) a workspace's chain is handed over by itself (`client/core-ts/src/lock-handover.ts`
@@ -54,8 +57,33 @@ fn ClientCore::lock_call_done(self : ClientCore, id : Int64, fence : LockFence, 
   }
 }
 
+/// A call's one answer given by `start`: returned where it came at once, else sent as it comes (`reply_later`).
+fn ClientCore::answer_once(self : ClientCore, start : ((protocol::CoreEvent) -> Unit) -> Unit) -> Option[protocol::CoreEvent] {
+  let now : Array[protocol::CoreEvent] = []
+  let late = [false]
+  start(fn(ev : protocol::CoreEvent) -> Unit {
+    if late[0] {
+      self.reply_later(ev)
+    } else {
+      now.push(ev)
+    }
+  })
+  if now.length() > 0 {
+    return Some(now[0])
+  }
+  late[0] = true
+  None
+}
+
 /// A `lock.*` call (`run`).
 fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  // (on a new device showing this one's code, wherever the person is: no workspace of its own)
+  if call_name.starts_with("lockPrompt.") {
+    if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
+      return Some(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+    }
+    return self.call_lock_prompt(id, call_name, params)
+  }
   let ws = match proto_str(params, "workspace") {
     Some(w) => w
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "workspace: expected a string" }))
@@ -79,10 +107,31 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
       if ws == self.workspace {
         self.sync.schedule_lock_refresh(self.rt)
       }
-      return match self.evaluate_lock_topic(id, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws))] }) {
-        Some(protocol::CoreEvent::Value(i, v, _)) => Some(protocol::CoreEvent::Ok(i, v, None))
-        other => other
+      let state_now = fn() -> Option[protocol::CoreEvent] {
+        match self.evaluate_lock_topic(id, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws))] }) {
+          Some(protocol::CoreEvent::Value(i, v, _)) => Some(protocol::CoreEvent::Ok(i, v, None))
+          other => other
+        }
       }
+      if self.lock_writes.personal_host.is_none() || self.lock_writes.personal.loaded {
+        return state_now()
+      }
+      // (what is kept beside the person's own lock read first, so that a cold start's first answer shows it)
+      let fence = self.personal_fence()
+      return self.answer_once(fn(answer) {
+        self.personal_loaded_k(fence, fn() -> Unit {
+          match self.personal_fence_broken(fence) {
+            Some(e) => answer(protocol::CoreEvent::Err(id, e))
+            // (not read: no page of a lock not known, read again by the next ask)
+            None if !self.lock_writes.personal.loaded =>
+            answer(protocol::CoreEvent::Err(id, personal_err("personal_unknown", i18n::tr(self.lang, "core-misc.personal.unknown"))))
+            None => match state_now() {
+              Some(ev) => answer(ev)
+              None => answer(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "not a workspace of the signed-in accounts" }))
+            }
+          }
+        })
+      })
     }
     // The notice that the lock is off, closed for good on this device (prefs `lockNotice`).
     "lock.dismiss" => {
@@ -92,10 +141,20 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
         _ => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
       }
     }
-    // A failed pending change, read: dropped (a waiting one stays). One of the person's own lock is not kept here.
+    // A failed pending change, read: dropped (a waiting one stays), of the person's own lock where its id says so.
     "lock.pendingDismiss" => {
       let pid = param("id")
-      if ws == self.workspace && !pid.starts_with("own:") {
+      // (one of the person's own lock, as this topic shows it: dropped of that lock)
+      if pid.starts_with("own:") {
+        return self.answer_once(fn(answer) {
+          self.personal_dismiss_failed(pid.slice(4, pid.length()), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+            match r {
+              Ok(_) => answer(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+              Err(e) => answer(protocol::CoreEvent::Err(id, e))
+            }
+          })
+        })
+      } else if ws == self.workspace {
         let _ = self.lock_pending.dismiss_failed(pid)
       }
       return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
@@ -142,10 +201,12 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
       }
       return Some(protocol::CoreEvent::Err(id, lock_err("forbidden", i18n::tr(self.lang, "core-misc.lock.notAllowed"))))
     }
-    // This device's signer said on its person's own log (`personal-lock.ts` `confirmSigner`): only a device on that
-    // log says it, which this core does not hold (`personal_outside`).
-    "lock.confirmSigner" =>
-    return Some(protocol::CoreEvent::Err(id, lock_err("personal_outside", i18n::tr(self.lang, "core-misc.personal.outside"))))
+    // The person's own lock (`cc_personal_begin.pion`): this device's signer said on it (`confirmSigner`), begun anew
+    // here as their only trusted device (`restartOwn`, 我的其它设备都不在了), or let go of for one begun anew elsewhere
+    // (`forgetOwn`).
+    "lock.confirmSigner" | "lock.restartOwn" | "lock.forgetOwn" => return self.call_personal_lock(id, call_name, ws)
+    // Approved face to face (`cc_lock_pair.pion`): asked, the code typed, given up.
+    "lock.pair" | "lock.pairCode" | "lock.pairCancel" => return self.call_lock_pair(id, call_name, ws, params)
     _ => ()
   }
   // The changes signed on the chain: none where it moved, none here where it goes through a person's own lock.

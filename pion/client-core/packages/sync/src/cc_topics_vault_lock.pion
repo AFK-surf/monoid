@@ -24,6 +24,7 @@ fn ClientCore::evaluate_lock_topic(self : ClientCore, id : Int64, topic : protoc
       device_kind: "app",
       device_sign_key: None,
       personal_standing: "",
+      personal_unbound: false,
       signer_unsaid: false,
       no_device_answered: false,
       rebound_admins: [],
@@ -35,7 +36,8 @@ fn ClientCore::evaluate_lock_topic(self : ClientCore, id : Int64, topic : protoc
     return Some(protocol::CoreEvent::Value(id, sm.to_json(), None))
   }
   let sm = self.safe_mode_view_for(req_ws)
-  return Some(protocol::CoreEvent::Value(id, sm.to_json(), None))
+  // (with this device's try to be approved face to face, where it waits there: `cc_lock_pair.pion`)
+  return Some(protocol::CoreEvent::Value(id, self.pair_in_lock_view(req_ws, sm.to_json()), None))
   None
 }
 
@@ -57,6 +59,7 @@ fn ClientCore::evaluate_vaults_topic(self : ClientCore, id : Int64, topic : prot
       device_kind: "app",
       device_sign_key: None,
       personal_standing: "",
+      personal_unbound: false,
       signer_unsaid: false,
       no_device_answered: false,
       rebound_admins: [],
@@ -112,16 +115,19 @@ fn ClientCore::evaluate_vault_items_topic(self : ClientCore, id : Int64, topic :
 
 /// The `status` topic.
 fn ClientCore::evaluate_status_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let now = self.rt.now()
+  let (recent, window) = self.status_recent(now)
   let j = views::project_status(
     self.status_waits,
     self.status_downs,
     self.status_db_notes,
-    0L,
-    views::status_rate_window_ms(),
-    self.rt.now(),
+    recent,
+    window,
+    now,
     lang=self.lang,
     cloud_origin=self.cloud_origin,
   )
+  self.status_look_again(now)
   return Some(protocol::CoreEvent::Value(id, j, None))
   None
 }

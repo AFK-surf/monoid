@@ -2,11 +2,11 @@
 // source: <package-init-order>
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 89c54a2c10e0d68bf3f588f09d371c7e82d777d9c18f1c10b311269c042c7f5f
+// abi-sha256: c5b2493cc1709523941e4730f53a25365cc3248b73d8bbefe700de5b23860319
 
 import "mbt_compat"
 import "motion"
@@ -1201,43 +1201,43 @@ let composer_departed : mbt_compat::Ref[Option[(Bool, (Double, Double, Double, D
 // origin: composer_node.mbt:239:1:83:95
 let composer_floats_drop_lent : view::Lent[mbt_compat::Ref[(view::View, Double) -> Double]] = view::Lent::new()
 
-// origin: composer_node.mbt:666:1:35:35
+// origin: composer_node.mbt:665:1:35:35
 let composer_seam_fade : Double = 52.0
 
-// origin: composer_node.mbt:670:1:39:39
+// origin: composer_node.mbt:669:1:39:39
 let composer_backdrop_over : Double = 16.0
 
-// origin: composer_node.mbt:679:1:39:39
+// origin: composer_node.mbt:678:1:39:39
 let composer_backdrop_fade : Double = 64.0
 
-// origin: composer_node.mbt:682:5:44:44
+// origin: composer_node.mbt:681:5:44:44
 pub let composer_backdrop_in_ms : Double = 220.0
 
-// origin: composer_node.mbt:685:5:45:45
+// origin: composer_node.mbt:684:5:45:45
 pub let composer_backdrop_out_ms : Double = 200.0
 
-// origin: composer_node.mbt:870:1:30:30
+// origin: composer_node.mbt:869:1:30:30
 let composer_over : Double = 12.0
 
-// origin: composer_node.mbt:875:1:35:35
+// origin: composer_node.mbt:874:1:35:35
 let composer_open_blur : Double = 4.0
 
-// origin: composer_node.mbt:2101:1:44:63
+// origin: composer_node.mbt:2100:1:44:63
 let comment_rows_live : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
 
-// origin: composer_node.mbt:3516:1:52:52
+// origin: composer_node.mbt:3520:1:52:52
 let draft_sent_counts : sf::LiveMap[String, Int] = sf::LiveMap::new()
 
-// origin: composer_node.mbt:3549:1:53:72
+// origin: composer_node.mbt:3553:1:53:72
 let composer_sent_holds : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
 
-// origin: composer_node.mbt:3556:1:53:72
+// origin: composer_node.mbt:3560:1:53:72
 let composer_sent_parts : mbt_compat::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
 
-// origin: composer_node.mbt:4100:1:96:115
+// origin: composer_node.mbt:4104:1:96:115
 let composer_nodes : mbt_compat::OrderedMap[String, (view::View, view::View, motion::NodeWay, motion::NodeWay)] = mbt_compat::ordered_map_new()
 
-// origin: composer_node.mbt:4105:1:58:77
+// origin: composer_node.mbt:4109:1:58:77
 let composer_extra_heights : mbt_compat::OrderedMap[String, () -> Double] = mbt_compat::ordered_map_new()
 
 // origin: composer_ref.mbt:119:1:33:33
@@ -13362,100 +13362,100 @@ let sa_look_main : ui::Style = ui::style(w=sf::grow, gap=.S2)
 // origin: station_cards.mbt:93:1:53:53
 let software_failed : sf::LiveMap[String, String] = sf::LiveMap::new()
 
-// origin: station_cards.mbt:122:1:52:52
+// origin: station_cards.mbt:124:1:52:52
 let st_logins_open : sf::LiveMap[String, String] = sf::LiveMap::new()
 
-// origin: station_cards.mbt:130:1:34:34
+// origin: station_cards.mbt:132:1:34:34
 let st_made_of : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=ui::Len::Full)
 
-// origin: station_cards.mbt:135:1:32:32
+// origin: station_cards.mbt:137:1:32:32
 let hd_label : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Subtle, wrap=false)
 
-// origin: station_cards.mbt:138:1:25:25
+// origin: station_cards.mbt:140:1:25:25
 let sw_glyph : Double = 16.0
 
-// origin: station_cards.mbt:143:1:30:30
+// origin: station_cards.mbt:145:1:30:30
 let sw_line_least : Double = 44.0
 
-// origin: station_cards.mbt:148:1:35:35
+// origin: station_cards.mbt:150:1:35:35
 let sw_name_version : ui::Style = ui::css("row gap=S2 align=ABaseline")
 
-// origin: station_cards.mbt:153:1:31:31
+// origin: station_cards.mbt:155:1:31:31
 let sw_end_line : ui::Style = ui::css("row gap=S2_5 align=ACenter")
 
-// origin: station_cards.mbt:156:1:30:30
+// origin: station_cards.mbt:158:1:30:30
 let sw_progress_w : Double = 60.0
 
-// origin: station_cards.mbt:160:1:32:32
+// origin: station_cards.mbt:162:1:32:32
 let sw_name_line : ui::Style = ui::css("row gap=S1_5 align=ACenter")
 
-// origin: station_cards.mbt:165:1:32:32
+// origin: station_cards.mbt:167:1:32:32
 let sw_name_grow : ui::Style = ui::style(w=sf::grow)
 
-// origin: station_cards.mbt:170:1:34:34
+// origin: station_cards.mbt:172:1:34:34
 let sw_version : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
 
-// origin: station_cards.mbt:174:1:31:31
+// origin: station_cards.mbt:176:1:31:31
 let sw_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=ui::Len::Full)
 
-// origin: station_cards.mbt:179:1:27:27
+// origin: station_cards.mbt:181:1:27:27
 let sw_beta : ui::Style = ui::css("px=S1_5 radius=Full bg=AccentBg")
 
-// origin: station_cards.mbt:183:1:37:37
+// origin: station_cards.mbt:185:1:37:37
 let sw_beta_words : ui::TextStyle = ui::text_style(size=.Caption, leading=.L4, weight=.Medium, color=.AccentText, wrap=false)
 
-// origin: station_cards.mbt:188:1:38:38
+// origin: station_cards.mbt:190:1:38:38
 let sw_switch_word : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, wrap=false)
 
-// origin: station_cards.mbt:192:1:31:31
+// origin: station_cards.mbt:194:1:31:31
 let sw_switches : ui::Style = ui::css("row pt=S1_5 gap=S4 align=ACenter")
 
-// origin: station_cards.mbt:196:1:34:34
+// origin: station_cards.mbt:198:1:34:34
 let sw_switches_lines : Double = 8.0
 
-// origin: station_cards.mbt:200:1:34:34
+// origin: station_cards.mbt:202:1:34:34
 let sw_switch_line : ui::Style = ui::css("row gap=S2 align=ACenter")
 
-// origin: station_cards.mbt:204:1:27:27
+// origin: station_cards.mbt:206:1:27:27
 let sw_rest : ui::Style = ui::css("row gap=S2_5 align=ACenter")
 
-// origin: station_cards.mbt:208:1:32:32
+// origin: station_cards.mbt:210:1:32:32
 let sw_newer : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, wrap=false)
 
-// origin: station_cards.mbt:212:1:33:33
+// origin: station_cards.mbt:214:1:33:33
 let sw_failed : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Danger, dark=ui::text_patch(color=.Over(.Danger, .A(.Fg, .O25))), wrap=false)
 
-// origin: station_cards.mbt:223:1:38:38
+// origin: station_cards.mbt:225:1:38:38
 let sw_failed_line : ui::TextStyle = sw_failed.then(ui::text_style(wrap=true, w=ui::Len::Full))
 
-// origin: station_cards.mbt:228:1:27:27
+// origin: station_cards.mbt:230:1:27:27
 let sw_foot : ui::Style = ui::css("row w=Full px=S3 pt=S2 gap=S3 align=ACenter")
 
-// origin: station_cards.mbt:232:1:37:37
+// origin: station_cards.mbt:234:1:37:37
 let sw_foot_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
 
-// origin: station_cards.mbt:236:1:28:28
+// origin: station_cards.mbt:238:1:28:28
 let sw_check : ui::Style = ui::css("px=S1")
 
-// origin: station_cards.mbt:240:1:38:38
+// origin: station_cards.mbt:242:1:38:38
 let sw_check_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.AccentText, wrap=false)
 
-// origin: station_cards.mbt:244:1:36:36
+// origin: station_cards.mbt:246:1:36:36
 let sw_check_lit : ui::TextStyle = sw_check_words.then(ui::text_style(color=.Fg))
 
-// origin: station_cards.mbt:249:1:28:28
+// origin: station_cards.mbt:251:1:28:28
 let lg_cards : ui::Style = ui::css("w=Full gap=S3 pb=S3")
 
-// origin: station_cards.mbt:254:1:30:30
+// origin: station_cards.mbt:256:1:30:30
 let lg_no_mark : ui::Style = ui::css("w=S6")
 
-// origin: station_cards.mbt:260:1:27:27
+// origin: station_cards.mbt:262:1:27:27
 let lg_mark : ui::Style = ui::css("w=S6 h=S6 align=ACenter justify=JCenter")
 
-// origin: station_cards.mbt:265:1:32:32
+// origin: station_cards.mbt:267:1:32:32
 let lg_count : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
 
-// origin: station_cards.mbt:269:1:31:31
+// origin: station_cards.mbt:271:1:31:31
 let sw_name : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Semibold, color=.Fg, wrap=false)
 
 // origin: station_copies_node.mbt:8:1:37:37
@@ -13866,13 +13866,22 @@ let __mbt_init_station_terminals_node_mbt_1 : Unit = {
   sfbase::terminals_capable_fn.v = terminals_here
 }
 
-// origin: station_updates.mbt:131:1:41:41
-let station_updates_block : ui::Style = ui::style(pt=.S3_5, pb=.S4, mx=sf::room_of(-sf::text_in))
+// origin: station_updates.mbt:26:1:56:56
+let station_updates_in_flight : signals::Signal[Int] = signals::signal(0)
 
-// origin: station_updates.mbt:180:1:34:34
+// origin: station_updates.mbt:31:1:58:58
+let station_updates_app_queued : signals::Signal[Bool] = signals::signal(false)
+
+// origin: station_updates.mbt:35:1:47:76
+let station_updates_watch_core : mbt_compat::Ref[Option[settings::Core]] = mbt_compat::ref_new(Option::None)
+
+// origin: station_updates.mbt:255:1:41:41
+let station_updates_block : ui::Style = ui::style(pt=.S3_5, mx=sf::room_of(-sf::text_in))
+
+// origin: station_updates.mbt:305:1:34:34
 let su_version : ui::TextStyle = sw_version.then(ui::text_style(w=.Cut))
 
-// origin: station_updates.mbt:186:1:36:36
+// origin: station_updates.mbt:311:1:36:36
 let su_name_baseline : ui::Style = ui::css("align=ABaseline")
 
 // origin: stations_list.mbt:308:1:37:52
@@ -14269,7 +14278,7 @@ let terminal_asked : mbt_compat::Ref[String] = mbt_compat::ref_new("")
 // origin-probes: mbt_val_set_probe=170:20,171:20
 let __mbt_init_terminal_view_node_mbt_1 : Unit = {
   ui::on_reset(fn() {
-    { let __mbt_mit_14253 = mbt_compat::ordered_map_iter_lazy(terminal_sessions); while true { match (__mbt_mit_14253.next)() { Some((_, sess)) => {
+    { let __mbt_mit_14262 = mbt_compat::ordered_map_iter_lazy(terminal_sessions); while true { match (__mbt_mit_14262.next)() { Some((_, sess)) => {
       sess.close()
     }, None => break } } }
     terminal_sessions.clear()

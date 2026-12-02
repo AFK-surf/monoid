@@ -76,6 +76,8 @@ export const SearchLive = Layer.effectDiscard(
             .map((e: any) => ({ id: e.id, name: typeof e.name === "string" ? e.name : e.id, here: e.id === station }));
         },
         ask: (station, request) => bus.ask(station, request),
+        connected: (station) => bus.connected(station),
+        onPeerHeard: (cb) => bus.heard(cb),
       }),
     );
   }),

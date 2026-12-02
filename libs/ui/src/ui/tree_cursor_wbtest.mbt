@@ -99,6 +99,41 @@ test "a still pointer over a node: its shape said anew, and the node taking pres
 }
 
 ///|
+test "window drag area shows the arrow over selectable text beneath it" {
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=200.0)
+  t.check_looks(false)
+  set_view_app(fn(root) {
+    words_picked(root)
+    root.box(fn(text) {
+      text
+      .width(Is(Some(300.0)))
+      .words_runs(Is(picked_runs), ink=0x333333FFL, look={ size: 15.0, weight: 400, line: 22.0, wrap: true, tracking: @view.letters_own, balance: false, max_lines: 0 })
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(bar) {
+      bar.over(Is(true)).width(Is(Some(50.0))).height(Is(Some(44.0))).presses(Is(true)).moves_window(Is(true)) |> ignore
+      bar.box(fn(button) {
+        button.width(Is(Some(20.0))).height(Is(Some(22.0))).on_press(fn() {  }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  t.move_to(60.0, 11.0)
+  assert_eq(t.cursor(), IBeam)
+  t.move_to(10.0, 11.0)
+  assert_eq(t.cursor(), Hand)
+  t.move_to(40.0, 11.0)
+  assert_true(t.drags_window_at(40.0, 11.0))
+  assert_eq(t.cursor(), Arrow)
+  t.press_at(40.0, 11.0)
+  t.release(40.0, 11.0)
+  assert_eq(t.window_drags(), 1)
+}
+
+///|
 test "a press held on an edge: its shape kept as the pointer goes off it over a button, and once let go, the button's" {
   let on = fn(v : Bool) { @signals.signal(v, same=fn(a, b) { a == b }) }
   let edge : @signals.Signal[Cursor?] = @signals.signal(Some(ResizeX), same=fn(a, b) { a == b })

@@ -2,7 +2,7 @@
 // source: vault_prompts_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -22,43 +22,43 @@ import "ui"
 test "a device waiting on this one for a vault's key: its panel over the page, which device and vault; 授权 gives it" {
   let t = settings_tester("home", mode="settings-vault-prompt", shows="settings-vault-prompt", platform=2)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29535 = sf::presenting(); let __mbt_aa_29536 : String = "its sheet up over the page"; if !(__mbt_aa_29535) { panic("assertion failed at vault_prompts_wbtest.mbt:9: " + __mbt_aa_29536) } }
-  { let __mbt_aa_29537 = t.find("授权密钥库钥匙") is Some(_); if !(__mbt_aa_29537) { panic("assertion failed at vault_prompts_wbtest.mbt:10: expected true") } }
-  { let __mbt_aa_29538 = t.find("Pixel 9") is Some(_); if !(__mbt_aa_29538) { panic("assertion failed at vault_prompts_wbtest.mbt:11: expected true") } }
-  { let __mbt_aa_29539 = t.find("星火工作室 · 林的库") is Some(_); if !(__mbt_aa_29539) { panic("assertion failed at vault_prompts_wbtest.mbt:12: expected true") } }
+  { let __mbt_aa_29565 = sf::presenting(); let __mbt_aa_29566 : String = "its sheet up over the page"; if !(__mbt_aa_29565) { panic("assertion failed at vault_prompts_wbtest.mbt:9: " + __mbt_aa_29566) } }
+  { let __mbt_aa_29567 = t.find("授权密钥库钥匙") is Some(_); if !(__mbt_aa_29567) { panic("assertion failed at vault_prompts_wbtest.mbt:10: expected true") } }
+  { let __mbt_aa_29568 = t.find("Pixel 9") is Some(_); if !(__mbt_aa_29568) { panic("assertion failed at vault_prompts_wbtest.mbt:11: expected true") } }
+  { let __mbt_aa_29569 = t.find("星火工作室 · 林的库") is Some(_); if !(__mbt_aa_29569) { panic("assertion failed at vault_prompts_wbtest.mbt:12: expected true") } }
   // (the button: the last words with 授权 in them, the lead says it too)
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("授权"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
   // given: gone, and not put up again
-  { let __mbt_aa_29540 = sf::presenting(); if __mbt_aa_29540 { panic("assertion failed at vault_prompts_wbtest.mbt:18: expected false") } }
-  { let __mbt_aa_29541 = t.find("授权密钥库钥匙") is Option::None; if !(__mbt_aa_29541) { panic("assertion failed at vault_prompts_wbtest.mbt:19: expected true") } }
-  { let __mbt_aa_29542 = settings::fixture_key_ask_ended(); let __mbt_aa_29543 = "give"; if !(__mbt_aa_29542 == __mbt_aa_29543) { panic("assert_eq failed at vault_prompts_wbtest.mbt:20") } }
+  { let __mbt_aa_29570 = sf::presenting(); if __mbt_aa_29570 { panic("assertion failed at vault_prompts_wbtest.mbt:18: expected false") } }
+  { let __mbt_aa_29571 = t.find("授权密钥库钥匙") is Option::None; if !(__mbt_aa_29571) { panic("assertion failed at vault_prompts_wbtest.mbt:19: expected true") } }
+  { let __mbt_aa_29572 = settings::fixture_key_ask_ended(); let __mbt_aa_29573 = "give"; if !(__mbt_aa_29572 == __mbt_aa_29573) { panic("assert_eq failed at vault_prompts_wbtest.mbt:20") } }
 }
 
 ///|
 test "稍后: put away (shown again only once that device asks again)" {
   let t = settings_tester("home", mode="settings-vault-prompt", shows="settings-vault-prompt", platform=2)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29544 = sf::presenting(); if !(__mbt_aa_29544) { panic("assertion failed at vault_prompts_wbtest.mbt:27: expected true") } }
+  { let __mbt_aa_29574 = sf::presenting(); if !(__mbt_aa_29574) { panic("assertion failed at vault_prompts_wbtest.mbt:27: expected true") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("稍后"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29545 = sf::presenting(); if __mbt_aa_29545 { panic("assertion failed at vault_prompts_wbtest.mbt:31: expected false") } }
-  { let __mbt_aa_29546 = t.find("授权密钥库钥匙") is Option::None; if !(__mbt_aa_29546) { panic("assertion failed at vault_prompts_wbtest.mbt:32: expected true") } }
-  { let __mbt_aa_29547 = settings::fixture_key_ask_ended(); let __mbt_aa_29548 = "hide"; if !(__mbt_aa_29547 == __mbt_aa_29548) { panic("assert_eq failed at vault_prompts_wbtest.mbt:33") } }
+  { let __mbt_aa_29575 = sf::presenting(); if __mbt_aa_29575 { panic("assertion failed at vault_prompts_wbtest.mbt:31: expected false") } }
+  { let __mbt_aa_29576 = t.find("授权密钥库钥匙") is Option::None; if !(__mbt_aa_29576) { panic("assertion failed at vault_prompts_wbtest.mbt:32: expected true") } }
+  { let __mbt_aa_29577 = settings::fixture_key_ask_ended(); let __mbt_aa_29578 = "hide"; if !(__mbt_aa_29577 == __mbt_aa_29578) { panic("assert_eq failed at vault_prompts_wbtest.mbt:33") } }
 }
 
 ///|
 test "the panel closed by hand: put away too" {
   let t = settings_tester("home", mode="settings-vault-prompt", shows="settings-vault-prompt", platform=2)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29549 = sf::presenting(); if !(__mbt_aa_29549) { panic("assertion failed at vault_prompts_wbtest.mbt:40: expected true") } }
+  { let __mbt_aa_29579 = sf::presenting(); if !(__mbt_aa_29579) { panic("assertion failed at vault_prompts_wbtest.mbt:40: expected true") } }
   // a tap on the page beside it
   t.tap(195.0, 60.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29550 = sf::presenting(); if __mbt_aa_29550 { panic("assertion failed at vault_prompts_wbtest.mbt:44: expected false") } }
-  { let __mbt_aa_29551 = settings::fixture_key_ask_ended(); let __mbt_aa_29552 = "hide"; if !(__mbt_aa_29551 == __mbt_aa_29552) { panic("assert_eq failed at vault_prompts_wbtest.mbt:45") } }
+  { let __mbt_aa_29580 = sf::presenting(); if __mbt_aa_29580 { panic("assertion failed at vault_prompts_wbtest.mbt:44: expected false") } }
+  { let __mbt_aa_29581 = settings::fixture_key_ask_ended(); let __mbt_aa_29582 = "hide"; if !(__mbt_aa_29581 == __mbt_aa_29582) { panic("assert_eq failed at vault_prompts_wbtest.mbt:45") } }
 }
 
 // With keyboard and mouse, on a wide window (a dialog in the middle there), the key given or the ask put away on
@@ -112,61 +112,61 @@ fn prompt_word(t : ui::Tester, words : String) -> (Double, Double, Double, Doubl
 test "the key given or the ask put away on another device: its panel goes by itself, nothing asked of the core" {
   for screen in [(2, false), (0, false), (0, true)] {
     let t = key_asked(platform=screen.0, wide=screen.1)
-    { let __mbt_aa_29553 = t.find("授权密钥库钥匙") is Some(_); if !(__mbt_aa_29553) { panic("assertion failed at vault_prompts_wbtest.mbt:89: expected true") } }
+    { let __mbt_aa_29583 = t.find("授权密钥库钥匙") is Some(_); if !(__mbt_aa_29583) { panic("assertion failed at vault_prompts_wbtest.mbt:89: expected true") } }
     settings::fixture_prompts_now(pairing=false, key_ask=false)
     t.draw()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_29554 = sf::presenting(); let __mbt_aa_29555 : String = "platform \{screen.0}, wide \{screen.1}"; if __mbt_aa_29554 { panic("assertion failed at vault_prompts_wbtest.mbt:93: " + __mbt_aa_29555) } }
-    { let __mbt_aa_29556 = t.find("授权密钥库钥匙") is Option::None; if !(__mbt_aa_29556) { panic("assertion failed at vault_prompts_wbtest.mbt:94: expected true") } }
-    { let __mbt_aa_29557 = settings::fixture_key_ask_ended(); let __mbt_aa_29558 = ""; if !(__mbt_aa_29557 == __mbt_aa_29558) { panic("assert_eq failed at vault_prompts_wbtest.mbt:95") } }
+    { let __mbt_aa_29584 = sf::presenting(); let __mbt_aa_29585 : String = "platform \{screen.0}, wide \{screen.1}"; if __mbt_aa_29584 { panic("assertion failed at vault_prompts_wbtest.mbt:93: " + __mbt_aa_29585) } }
+    { let __mbt_aa_29586 = t.find("授权密钥库钥匙") is Option::None; if !(__mbt_aa_29586) { panic("assertion failed at vault_prompts_wbtest.mbt:94: expected true") } }
+    { let __mbt_aa_29587 = settings::fixture_key_ask_ended(); let __mbt_aa_29588 = ""; if !(__mbt_aa_29587 == __mbt_aa_29588) { panic("assert_eq failed at vault_prompts_wbtest.mbt:95") } }
   }
 }
 
 ///|
 test "with keyboard and mouse on a small window: 授权 gives it the key, 稍后 puts it away" {
   let t = key_asked(platform=0)
-  { let __mbt_aa_29559 = sf::presenting(); if !(__mbt_aa_29559) { panic("assertion failed at vault_prompts_wbtest.mbt:102: expected true") } }
+  { let __mbt_aa_29589 = sf::presenting(); if !(__mbt_aa_29589) { panic("assertion failed at vault_prompts_wbtest.mbt:102: expected true") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("授权"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29560 = sf::presenting(); if __mbt_aa_29560 { panic("assertion failed at vault_prompts_wbtest.mbt:106: expected false") } }
-  { let __mbt_aa_29561 = settings::fixture_key_ask_ended(); let __mbt_aa_29562 = "give"; if !(__mbt_aa_29561 == __mbt_aa_29562) { panic("assert_eq failed at vault_prompts_wbtest.mbt:107") } }
+  { let __mbt_aa_29590 = sf::presenting(); if __mbt_aa_29590 { panic("assertion failed at vault_prompts_wbtest.mbt:106: expected false") } }
+  { let __mbt_aa_29591 = settings::fixture_key_ask_ended(); let __mbt_aa_29592 = "give"; if !(__mbt_aa_29591 == __mbt_aa_29592) { panic("assert_eq failed at vault_prompts_wbtest.mbt:107") } }
   let t = key_asked(platform=0)
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("稍后"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29563 = sf::presenting(); if __mbt_aa_29563 { panic("assertion failed at vault_prompts_wbtest.mbt:112: expected false") } }
-  { let __mbt_aa_29564 = settings::fixture_key_ask_ended(); let __mbt_aa_29565 = "hide"; if !(__mbt_aa_29564 == __mbt_aa_29565) { panic("assert_eq failed at vault_prompts_wbtest.mbt:113") } }
+  { let __mbt_aa_29593 = sf::presenting(); if __mbt_aa_29593 { panic("assertion failed at vault_prompts_wbtest.mbt:112: expected false") } }
+  { let __mbt_aa_29594 = settings::fixture_key_ask_ended(); let __mbt_aa_29595 = "hide"; if !(__mbt_aa_29594 == __mbt_aa_29595) { panic("assert_eq failed at vault_prompts_wbtest.mbt:113") } }
 }
 
 ///|
 test "on a wide window: a dialog in the middle; 授权 gives it the key; 稍后, Escape and a press outside put it away" {
   let t = key_asked(platform=0, wide=true)
   let (x, y, _, _) = mbt_compat::opt_unwrap(t.rect_of("授权密钥库钥匙"))
-  { let __mbt_aa_29566 = x > 200.0 && x < 800.0 && y > 150.0 && y < 500.0; let __mbt_aa_29567 : String = "its title at \{mbt_compat::double_to_string(x)},\{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_29566) { panic("assertion failed at vault_prompts_wbtest.mbt:120: " + __mbt_aa_29567) } }
+  { let __mbt_aa_29596 = x > 200.0 && x < 800.0 && y > 150.0 && y < 500.0; let __mbt_aa_29597 : String = "its title at \{mbt_compat::double_to_string(x)},\{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_29596) { panic("assertion failed at vault_prompts_wbtest.mbt:120: " + __mbt_aa_29597) } }
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("授权"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29568 = sf::presenting(); if __mbt_aa_29568 { panic("assertion failed at vault_prompts_wbtest.mbt:124: expected false") } }
-  { let __mbt_aa_29569 = settings::fixture_key_ask_ended(); let __mbt_aa_29570 = "give"; if !(__mbt_aa_29569 == __mbt_aa_29570) { panic("assert_eq failed at vault_prompts_wbtest.mbt:125") } }
+  { let __mbt_aa_29598 = sf::presenting(); if __mbt_aa_29598 { panic("assertion failed at vault_prompts_wbtest.mbt:124: expected false") } }
+  { let __mbt_aa_29599 = settings::fixture_key_ask_ended(); let __mbt_aa_29600 = "give"; if !(__mbt_aa_29599 == __mbt_aa_29600) { panic("assert_eq failed at vault_prompts_wbtest.mbt:125") } }
   let t = key_asked(platform=0, wide=true)
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("稍后"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29571 = sf::presenting(); if __mbt_aa_29571 { panic("assertion failed at vault_prompts_wbtest.mbt:130: expected false") } }
-  { let __mbt_aa_29572 = settings::fixture_key_ask_ended(); let __mbt_aa_29573 = "hide"; if !(__mbt_aa_29572 == __mbt_aa_29573) { panic("assert_eq failed at vault_prompts_wbtest.mbt:131") } }
+  { let __mbt_aa_29601 = sf::presenting(); if __mbt_aa_29601 { panic("assertion failed at vault_prompts_wbtest.mbt:130: expected false") } }
+  { let __mbt_aa_29602 = settings::fixture_key_ask_ended(); let __mbt_aa_29603 = "hide"; if !(__mbt_aa_29602 == __mbt_aa_29603) { panic("assert_eq failed at vault_prompts_wbtest.mbt:131") } }
   let t = key_asked(platform=0, wide=true)
   t.key(ui::key_escape)
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29574 = sf::presenting(); if __mbt_aa_29574 { panic("assertion failed at vault_prompts_wbtest.mbt:136: expected false") } }
-  { let __mbt_aa_29575 = settings::fixture_key_ask_ended(); let __mbt_aa_29576 = "hide"; if !(__mbt_aa_29575 == __mbt_aa_29576) { panic("assert_eq failed at vault_prompts_wbtest.mbt:137") } }
+  { let __mbt_aa_29604 = sf::presenting(); if __mbt_aa_29604 { panic("assertion failed at vault_prompts_wbtest.mbt:136: expected false") } }
+  { let __mbt_aa_29605 = settings::fixture_key_ask_ended(); let __mbt_aa_29606 = "hide"; if !(__mbt_aa_29605 == __mbt_aa_29606) { panic("assert_eq failed at vault_prompts_wbtest.mbt:137") } }
   let t = key_asked(platform=0, wide=true)
   t.tap(20.0, 780.0)
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29577 = sf::presenting(); if __mbt_aa_29577 { panic("assertion failed at vault_prompts_wbtest.mbt:142: expected false") } }
-  { let __mbt_aa_29578 = settings::fixture_key_ask_ended(); let __mbt_aa_29579 = "hide"; if !(__mbt_aa_29578 == __mbt_aa_29579) { panic("assert_eq failed at vault_prompts_wbtest.mbt:143") } }
+  { let __mbt_aa_29607 = sf::presenting(); if __mbt_aa_29607 { panic("assertion failed at vault_prompts_wbtest.mbt:142: expected false") } }
+  { let __mbt_aa_29608 = settings::fixture_key_ask_ended(); let __mbt_aa_29609 = "hide"; if !(__mbt_aa_29608 == __mbt_aa_29609) { panic("assert_eq failed at vault_prompts_wbtest.mbt:143") } }
 }
 
 ///|
@@ -176,18 +176,18 @@ test "while the key is being given: 授权 turning, neither it nor 稍后 presse
   let t = prompt_asked(fn() { settings::fixture_prompts_now(pairing=false, key_ask=true, giving=true) })
   // (turning: its spinner before its words, which stand off the middle by half of it and the gap)
   let (give, later) = (prompt_word(t, "授权"), prompt_word(t, "稍后"))
-  { let __mbt_aa_29580 = give.0 > later.0 + 5.0; let __mbt_aa_29581 : String = "授权 \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = give; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, 稍后 \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = later; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29580) { panic("assertion failed at vault_prompts_wbtest.mbt:153: " + __mbt_aa_29581) } }
+  { let __mbt_aa_29610 = give.0 > later.0 + 5.0; let __mbt_aa_29611 : String = "授权 \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = give; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, 稍后 \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = later; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29610) { panic("assertion failed at vault_prompts_wbtest.mbt:153: " + __mbt_aa_29611) } }
   for words in ["授权", "稍后"] {
     let (x, y) = mbt_compat::opt_unwrap(t.find_last(words))
     t.tap(x, y)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_29582 = sf::presenting(); let __mbt_aa_29583 : String = "\{words} pressed while it gives"; if !(__mbt_aa_29582) { panic("assertion failed at vault_prompts_wbtest.mbt:158: " + __mbt_aa_29583) } }
-    { let __mbt_aa_29584 = settings::fixture_key_ask_ended(); let __mbt_aa_29585 = ""; if !(__mbt_aa_29584 == __mbt_aa_29585) { panic("assert_eq failed at vault_prompts_wbtest.mbt:159") } }
+    { let __mbt_aa_29612 = sf::presenting(); let __mbt_aa_29613 : String = "\{words} pressed while it gives"; if !(__mbt_aa_29612) { panic("assertion failed at vault_prompts_wbtest.mbt:158: " + __mbt_aa_29613) } }
+    { let __mbt_aa_29614 = settings::fixture_key_ask_ended(); let __mbt_aa_29615 = ""; if !(__mbt_aa_29614 == __mbt_aa_29615) { panic("assert_eq failed at vault_prompts_wbtest.mbt:159") } }
   }
   settings::fixture_prompts_now(pairing=false, key_ask=false)
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29586 = sf::presenting(); if __mbt_aa_29586 { panic("assertion failed at vault_prompts_wbtest.mbt:164: expected false") } }
+  { let __mbt_aa_29616 = sf::presenting(); if __mbt_aa_29616 { panic("assertion failed at vault_prompts_wbtest.mbt:164: expected false") } }
 }
 
 ///|
@@ -203,22 +203,22 @@ test "where its words stand on each screen: the title, what it asks, whose vault
     let give = t.get(.Button, label="授权").rect
     let later = t.get(.Button, label="稍后").rect
     // (one under another, in this order: fixed short title, prominent device card, explanation, vault scope, then foot)
-    { let __mbt_aa_29587 = title.1 + title.3 <= device.1 && device.1 + device.3 <= body.1 && body.1 + body.3 <= place.1 && place.1 + place.3 <= give.1; let __mbt_aa_29588 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = title; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = device; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = body; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = place; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = give; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29587) { panic("assertion failed at vault_prompts_wbtest.mbt:180: " + __mbt_aa_29588) } }
-    { let __mbt_aa_29589 = (body.0 - place.0).abs() < 1.0; let __mbt_aa_29590 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = body; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = place; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29589) { panic("assertion failed at vault_prompts_wbtest.mbt:181: " + __mbt_aa_29590) } }
+    { let __mbt_aa_29617 = title.1 + title.3 <= device.1 && device.1 + device.3 <= body.1 && body.1 + body.3 <= place.1 && place.1 + place.3 <= give.1; let __mbt_aa_29618 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = title; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = device; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = body; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = place; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = give; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29617) { panic("assertion failed at vault_prompts_wbtest.mbt:180: " + __mbt_aa_29618) } }
+    { let __mbt_aa_29619 = (body.0 - place.0).abs() < 1.0; let __mbt_aa_29620 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = body; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = place; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29619) { panic("assertion failed at vault_prompts_wbtest.mbt:181: " + __mbt_aa_29620) } }
     if screen.1 {
-      { let __mbt_aa_29591 = (title.0 - body.0).abs() < 1.0; let __mbt_aa_29592 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = title; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = body; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29591) { panic("assertion failed at vault_prompts_wbtest.mbt:183: " + __mbt_aa_29592) } }
+      { let __mbt_aa_29621 = (title.0 - body.0).abs() < 1.0; let __mbt_aa_29622 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = title; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = body; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29621) { panic("assertion failed at vault_prompts_wbtest.mbt:183: " + __mbt_aa_29622) } }
     }
-    { let __mbt_aa_29593 = (give.1 - later.1).abs() < 1.0 && later.0 + later.2 <= give.0; let __mbt_aa_29594 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = later; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = give; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29593) { panic("assertion failed at vault_prompts_wbtest.mbt:185: " + __mbt_aa_29594) } }
+    { let __mbt_aa_29623 = (give.1 - later.1).abs() < 1.0 && later.0 + later.2 <= give.0; let __mbt_aa_29624 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = later; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = give; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29623) { panic("assertion failed at vault_prompts_wbtest.mbt:185: " + __mbt_aa_29624) } }
     let middle = body.0 + body.2 / 2.0
     if screen.1 {
       // (a dialog's: as wide as their words, at its end, in its corner)
-      { let __mbt_aa_29595 = later.0 > middle; let __mbt_aa_29596 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = later; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} not at the end of \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = body; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29595) { panic("assertion failed at vault_prompts_wbtest.mbt:189: " + __mbt_aa_29596) } }
-      { let __mbt_aa_29597 = t.audit(); if !(__mbt_aa_29597 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:190") } }
-      { let __mbt_aa_29598 = t.corner_faults(); if !(__mbt_aa_29598 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:191") } }
+      { let __mbt_aa_29625 = later.0 > middle; let __mbt_aa_29626 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = later; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} not at the end of \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = body; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29625) { panic("assertion failed at vault_prompts_wbtest.mbt:189: " + __mbt_aa_29626) } }
+      { let __mbt_aa_29627 = t.audit(); if !(__mbt_aa_29627 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:190") } }
+      { let __mbt_aa_29628 = t.corner_faults(); if !(__mbt_aa_29628 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:191") } }
     } else {
       // (a sheet's: the foot shared between them, as wide as each other, about the sheet's middle)
-      { let __mbt_aa_29599 = (give.2 - later.2).abs() < 1.0; let __mbt_aa_29600 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = later; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = give; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29599) { panic("assertion failed at vault_prompts_wbtest.mbt:194: " + __mbt_aa_29600) } }
-      { let __mbt_aa_29601 = ((later.0 + give.0 + give.2) / 2.0 - middle).abs() < 1.0; let __mbt_aa_29602 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = later; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = give; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = body; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29601) { panic("assertion failed at vault_prompts_wbtest.mbt:195: " + __mbt_aa_29602) } }
+      { let __mbt_aa_29629 = (give.2 - later.2).abs() < 1.0; let __mbt_aa_29630 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = later; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = give; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29629) { panic("assertion failed at vault_prompts_wbtest.mbt:194: " + __mbt_aa_29630) } }
+      { let __mbt_aa_29631 = ((later.0 + give.0 + give.2) / 2.0 - middle).abs() < 1.0; let __mbt_aa_29632 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = later; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = give; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = body; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29631) { panic("assertion failed at vault_prompts_wbtest.mbt:195: " + __mbt_aa_29632) } }
     }
   }
 }
@@ -273,23 +273,23 @@ test "the key's prompt in every window of the sweeps, in Chinese and English, an
     mbt_compat::arr_append(wrong, key_ask_added("phone-\{lang} at \{mbt_compat::double_to_string(words_large_scale)}", corner_windows[0], lang, large, scale=words_large_scale))
 
   }
-  { let __mbt_aa_29603 = wrong; if !(__mbt_aa_29603 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:268") } }
+  { let __mbt_aa_29633 = wrong; if !(__mbt_aa_29633 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:268") } }
 }
 
 ///|
 test "vault key prompt shows device code, owner, scope with item count, and accurate non-safe-mode copy" {
   // safeMode = true: device code, owner, scope & item count
   let t = key_asked(platform=0, wide=true)
-  { let __mbt_aa_29604 = t.find("K7M-4PX") is Some(_); if !(__mbt_aa_29604) { panic("assertion failed at vault_prompts_wbtest.mbt:275: expected true") } }
-  { let __mbt_aa_29605 = t.find("林（本人）") is Some(_); if !(__mbt_aa_29605) { panic("assertion failed at vault_prompts_wbtest.mbt:276: expected true") } }
-  { let __mbt_aa_29606 = t.find("个人密钥库 · 共 3 条密钥") is Some(_); if !(__mbt_aa_29606) { panic("assertion failed at vault_prompts_wbtest.mbt:277: expected true") } }
-  { let __mbt_aa_29607 = t.audit(); if !(__mbt_aa_29607 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:278") } }
+  { let __mbt_aa_29634 = t.find("K7M-4PX") is Some(_); if !(__mbt_aa_29634) { panic("assertion failed at vault_prompts_wbtest.mbt:275: expected true") } }
+  { let __mbt_aa_29635 = t.find("林（本人）") is Some(_); if !(__mbt_aa_29635) { panic("assertion failed at vault_prompts_wbtest.mbt:276: expected true") } }
+  { let __mbt_aa_29636 = t.find("个人密钥库 · 共 3 条密钥") is Some(_); if !(__mbt_aa_29636) { panic("assertion failed at vault_prompts_wbtest.mbt:277: expected true") } }
+  { let __mbt_aa_29637 = t.audit(); if !(__mbt_aa_29637 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:278") } }
   // safeMode = false: does not claim "安全模式的锁"
   let t2 = prompt_asked(fn() { settings::fixture_prompts_now(pairing=false, key_ask=true, safe_mode=false) }, platform=0, wide=true)
-  { let __mbt_aa_29608 = t2.find("此设备已在你的受信任列表中") is Some(_); if !(__mbt_aa_29608) { panic("assertion failed at vault_prompts_wbtest.mbt:281: expected true") } }
-  { let __mbt_aa_29609 = t2.find("安全模式") is Option::None; if !(__mbt_aa_29609) { panic("assertion failed at vault_prompts_wbtest.mbt:282: expected true") } }
-  { let __mbt_aa_29610 = t2.find("K7M-4PX") is Some(_); if !(__mbt_aa_29610) { panic("assertion failed at vault_prompts_wbtest.mbt:283: expected true") } }
-  { let __mbt_aa_29611 = t2.audit(); if !(__mbt_aa_29611 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:284") } }
+  { let __mbt_aa_29638 = t2.find("此设备已在你的受信任列表中") is Some(_); if !(__mbt_aa_29638) { panic("assertion failed at vault_prompts_wbtest.mbt:281: expected true") } }
+  { let __mbt_aa_29639 = t2.find("安全模式") is Option::None; if !(__mbt_aa_29639) { panic("assertion failed at vault_prompts_wbtest.mbt:282: expected true") } }
+  { let __mbt_aa_29640 = t2.find("K7M-4PX") is Some(_); if !(__mbt_aa_29640) { panic("assertion failed at vault_prompts_wbtest.mbt:283: expected true") } }
+  { let __mbt_aa_29641 = t2.audit(); if !(__mbt_aa_29641 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:284") } }
 }
 
 ///|
@@ -297,39 +297,39 @@ test "a teammate's device asking for the workspace vault's key: said to be their
   for screen in [(2, false), (0, false), (0, true)] {
     let about = "platform \{screen.0}, wide \{screen.1}"
     let t = prompt_asked(fn() { settings::fixture_prompts_now(pairing=false, key_ask=true, safe_mode=false, theirs=true) }, platform=screen.0, wide=screen.1)
-    { let __mbt_aa_29612 = t.find("授权密钥库钥匙") is Some(_); let __mbt_aa_29613 : String = about; if !(__mbt_aa_29612) { panic("assertion failed at vault_prompts_wbtest.mbt:296: " + __mbt_aa_29613) } }
-    { let __mbt_aa_29614 = t.find("Ana 的 MacBook Air · still.fail") is Some(_); let __mbt_aa_29615 : String = about; if !(__mbt_aa_29614) { panic("assertion failed at vault_prompts_wbtest.mbt:297: " + __mbt_aa_29615) } }
-    { let __mbt_aa_29616 = t.find("这是 Ana 的设备，请先与 Ana 核对设备核对码后再授权。") is Some(_); let __mbt_aa_29617 : String = about; if !(__mbt_aa_29616) { panic("assertion failed at vault_prompts_wbtest.mbt:298: " + __mbt_aa_29617) } }
-    { let __mbt_aa_29618 = t.find("你的受信任设备") is Option::None; let __mbt_aa_29619 : String = about; if !(__mbt_aa_29618) { panic("assertion failed at vault_prompts_wbtest.mbt:302: " + __mbt_aa_29619) } }
-    { let __mbt_aa_29620 = t.find("（本人）") is Option::None; let __mbt_aa_29621 : String = about; if !(__mbt_aa_29620) { panic("assertion failed at vault_prompts_wbtest.mbt:303: " + __mbt_aa_29621) } }
-    { let __mbt_aa_29622 = t.find("M5J-TK5") is Some(_); let __mbt_aa_29623 : String = about; if !(__mbt_aa_29622) { panic("assertion failed at vault_prompts_wbtest.mbt:304: " + __mbt_aa_29623) } }
-    { let __mbt_aa_29624 = t.find("团队共享密钥库 · 共 0 条密钥") is Some(_); let __mbt_aa_29625 : String = about; if !(__mbt_aa_29624) { panic("assertion failed at vault_prompts_wbtest.mbt:305: " + __mbt_aa_29625) } }
-    { let __mbt_aa_29626 = t.audit(); let __mbt_aa_29627 : String = about; if !(__mbt_aa_29626 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:306" + ": " + __mbt_aa_29627) } }
+    { let __mbt_aa_29642 = t.find("授权密钥库钥匙") is Some(_); let __mbt_aa_29643 : String = about; if !(__mbt_aa_29642) { panic("assertion failed at vault_prompts_wbtest.mbt:296: " + __mbt_aa_29643) } }
+    { let __mbt_aa_29644 = t.find("Ana 的 MacBook Air · still.fail") is Some(_); let __mbt_aa_29645 : String = about; if !(__mbt_aa_29644) { panic("assertion failed at vault_prompts_wbtest.mbt:297: " + __mbt_aa_29645) } }
+    { let __mbt_aa_29646 = t.find("这是 Ana 的设备，请先与 Ana 核对设备核对码后再授权。") is Some(_); let __mbt_aa_29647 : String = about; if !(__mbt_aa_29646) { panic("assertion failed at vault_prompts_wbtest.mbt:298: " + __mbt_aa_29647) } }
+    { let __mbt_aa_29648 = t.find("你的受信任设备") is Option::None; let __mbt_aa_29649 : String = about; if !(__mbt_aa_29648) { panic("assertion failed at vault_prompts_wbtest.mbt:302: " + __mbt_aa_29649) } }
+    { let __mbt_aa_29650 = t.find("（本人）") is Option::None; let __mbt_aa_29651 : String = about; if !(__mbt_aa_29650) { panic("assertion failed at vault_prompts_wbtest.mbt:303: " + __mbt_aa_29651) } }
+    { let __mbt_aa_29652 = t.find("M5J-TK5") is Some(_); let __mbt_aa_29653 : String = about; if !(__mbt_aa_29652) { panic("assertion failed at vault_prompts_wbtest.mbt:304: " + __mbt_aa_29653) } }
+    { let __mbt_aa_29654 = t.find("团队共享密钥库 · 共 0 条密钥") is Some(_); let __mbt_aa_29655 : String = about; if !(__mbt_aa_29654) { panic("assertion failed at vault_prompts_wbtest.mbt:305: " + __mbt_aa_29655) } }
+    { let __mbt_aa_29656 = t.audit(); let __mbt_aa_29657 : String = about; if !(__mbt_aa_29656 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:306" + ": " + __mbt_aa_29657) } }
     let (x, y) = mbt_compat::opt_unwrap(t.find_last("授权"))
     t.tap(x, y)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_29628 = sf::presenting(); let __mbt_aa_29629 : String = about; if __mbt_aa_29628 { panic("assertion failed at vault_prompts_wbtest.mbt:310: " + __mbt_aa_29629) } }
-    { let __mbt_aa_29630 = settings::fixture_key_ask_ended(); let __mbt_aa_29631 = "give"; let __mbt_aa_29632 : String = about; if !(__mbt_aa_29630 == __mbt_aa_29631) { panic("assert_eq failed at vault_prompts_wbtest.mbt:311" + ": " + __mbt_aa_29632) } }
+    { let __mbt_aa_29658 = sf::presenting(); let __mbt_aa_29659 : String = about; if __mbt_aa_29658 { panic("assertion failed at vault_prompts_wbtest.mbt:310: " + __mbt_aa_29659) } }
+    { let __mbt_aa_29660 = settings::fixture_key_ask_ended(); let __mbt_aa_29661 = "give"; let __mbt_aa_29662 : String = about; if !(__mbt_aa_29660 == __mbt_aa_29661) { panic("assert_eq failed at vault_prompts_wbtest.mbt:311" + ": " + __mbt_aa_29662) } }
   }
   // 稍后 passes the specific vault id and full-precision timestamp (> Int32 max) to vault.hidePrompt.
   let t_hide = prompt_asked(fn() { settings::fixture_prompts_now(pairing=false, key_ask=true, safe_mode=false, theirs=true, at=5000000000.0) }, platform=0, wide=true)
   let (lx, ly) = mbt_compat::opt_unwrap(t_hide.find_last("稍后"))
   t_hide.tap(lx, ly)
   t_hide.run_for(ui::move_most_ms)
-  { let __mbt_aa_29633 = sf::presenting(); if __mbt_aa_29633 { panic("assertion failed at vault_prompts_wbtest.mbt:322: expected false") } }
-  { let __mbt_aa_29634 = settings::fixture_key_ask_ended(); let __mbt_aa_29635 = "hide"; if !(__mbt_aa_29634 == __mbt_aa_29635) { panic("assert_eq failed at vault_prompts_wbtest.mbt:323") } }
-  { let __mbt_aa_29636 = settings::fixture_key_ask_hidden_vault(); let __mbt_aa_29637 = "v-ws"; if !(__mbt_aa_29636 == __mbt_aa_29637) { panic("assert_eq failed at vault_prompts_wbtest.mbt:324") } }
-  { let __mbt_aa_29638 = settings::fixture_key_ask_hidden_at(); let __mbt_aa_29639 = 5000000000.0; if !(__mbt_aa_29638 == __mbt_aa_29639) { panic("assert_eq failed at vault_prompts_wbtest.mbt:325") } }
+  { let __mbt_aa_29663 = sf::presenting(); if __mbt_aa_29663 { panic("assertion failed at vault_prompts_wbtest.mbt:322: expected false") } }
+  { let __mbt_aa_29664 = settings::fixture_key_ask_ended(); let __mbt_aa_29665 = "hide"; if !(__mbt_aa_29664 == __mbt_aa_29665) { panic("assert_eq failed at vault_prompts_wbtest.mbt:323") } }
+  { let __mbt_aa_29666 = settings::fixture_key_ask_hidden_vault(); let __mbt_aa_29667 = "v-ws"; if !(__mbt_aa_29666 == __mbt_aa_29667) { panic("assert_eq failed at vault_prompts_wbtest.mbt:324") } }
+  { let __mbt_aa_29668 = settings::fixture_key_ask_hidden_at(); let __mbt_aa_29669 = 5000000000.0; if !(__mbt_aa_29668 == __mbt_aa_29669) { panic("assert_eq failed at vault_prompts_wbtest.mbt:325") } }
   // Empty ownerName falls back to ownerEmail, never to "你的受信任设备".
   let t_email = prompt_asked(fn() { settings::fixture_prompts_now(pairing=false, key_ask=true, safe_mode=false, theirs=true, theirs_owner=1) }, platform=0, wide=true)
-  { let __mbt_aa_29640 = t_email.find("这是 ana@example.com 的设备，请先与 ana@example.com 核对设备核对码后再授权。") is Some(_); if !(__mbt_aa_29640) { panic("assertion failed at vault_prompts_wbtest.mbt:332: expected true") } }
-  { let __mbt_aa_29641 = t_email.find("你的受信任") is Option::None; if !(__mbt_aa_29641) { panic("assertion failed at vault_prompts_wbtest.mbt:333: expected true") } }
-  { let __mbt_aa_29642 = t_email.audit(); if !(__mbt_aa_29642 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:334") } }
+  { let __mbt_aa_29670 = t_email.find("这是 ana@example.com 的设备，请先与 ana@example.com 核对设备核对码后再授权。") is Some(_); if !(__mbt_aa_29670) { panic("assertion failed at vault_prompts_wbtest.mbt:332: expected true") } }
+  { let __mbt_aa_29671 = t_email.find("你的受信任") is Option::None; if !(__mbt_aa_29671) { panic("assertion failed at vault_prompts_wbtest.mbt:333: expected true") } }
+  { let __mbt_aa_29672 = t_email.audit(); if !(__mbt_aa_29672 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:334") } }
   // Both ownerName and ownerEmail empty: generic non-self fallback, never "你的受信任设备".
   let t_unknown = prompt_asked(fn() { settings::fixture_prompts_now(pairing=false, key_ask=true, safe_mode=false, theirs=true, theirs_owner=2) }, platform=0, wide=true)
-  { let __mbt_aa_29643 = t_unknown.find("这是其他成员的设备，请先与对方核对设备核对码后再授权。") is Some(_); if !(__mbt_aa_29643) { panic("assertion failed at vault_prompts_wbtest.mbt:341: expected true") } }
-  { let __mbt_aa_29644 = t_unknown.find("你的受信任设备") is Option::None; if !(__mbt_aa_29644) { panic("assertion failed at vault_prompts_wbtest.mbt:342: expected true") } }
-  { let __mbt_aa_29645 = t_unknown.audit(); if !(__mbt_aa_29645 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:343") } }
+  { let __mbt_aa_29673 = t_unknown.find("这是其他成员的设备，请先与对方核对设备核对码后再授权。") is Some(_); if !(__mbt_aa_29673) { panic("assertion failed at vault_prompts_wbtest.mbt:341: expected true") } }
+  { let __mbt_aa_29674 = t_unknown.find("你的受信任设备") is Option::None; if !(__mbt_aa_29674) { panic("assertion failed at vault_prompts_wbtest.mbt:342: expected true") } }
+  { let __mbt_aa_29675 = t_unknown.audit(); if !(__mbt_aa_29675 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:343") } }
 }
 
 ///|
@@ -342,19 +342,19 @@ test "pairing prompt with clarity metadata shows device code, build, willSign, a
     t.frame()
     t.run_for(ui::move_most_ms)
     let at = "\{mbt_compat::double_to_string(w)}×\{mbt_compat::double_to_string(h)} p=\{platform}"
-    { let __mbt_aa_29646 = sf::presenting(); let __mbt_aa_29647 : String = at; if !(__mbt_aa_29646) { panic("assertion failed at vault_prompts_wbtest.mbt:356: " + __mbt_aa_29647) } }
+    { let __mbt_aa_29676 = sf::presenting(); let __mbt_aa_29677 : String = at; if !(__mbt_aa_29676) { panic("assertion failed at vault_prompts_wbtest.mbt:356: " + __mbt_aa_29677) } }
     for words in ["K7M-4PX", "客户端版本 0.1.10587", "批准后将授予", "申请的设备将成为受信任设备", "个人密钥库「林的库」", "团队共享密钥库「Workspace 密钥库」"] {
-      { let __mbt_aa_29648 = t.find(words) is Some(_); let __mbt_aa_29649 : String = "\{at}: missing \{words}"; if !(__mbt_aa_29648) { panic("assertion failed at vault_prompts_wbtest.mbt:358: " + __mbt_aa_29649) } }
+      { let __mbt_aa_29678 = t.find(words) is Some(_); let __mbt_aa_29679 : String = "\{at}: missing \{words}"; if !(__mbt_aa_29678) { panic("assertion failed at vault_prompts_wbtest.mbt:358: " + __mbt_aa_29679) } }
     }
     let faults = t.audit()
-    { let __mbt_aa_29650 = faults.is_empty(); let __mbt_aa_29651 : String = "\{at}: " + faults.join(" | "); if !(__mbt_aa_29650) { panic("assertion failed at vault_prompts_wbtest.mbt:361: " + __mbt_aa_29651) } }
+    { let __mbt_aa_29680 = faults.is_empty(); let __mbt_aa_29681 : String = "\{at}: " + faults.join(" | "); if !(__mbt_aa_29680) { panic("assertion failed at vault_prompts_wbtest.mbt:361: " + __mbt_aa_29681) } }
   }
   new_run()
   let own = settings_tester("home", mode="settings-pair-prompt-own", shows="settings-pair-prompt-own", platform=2)
   own.resize(390.0, 844.0)
   own.frame()
   own.run_for(ui::move_most_ms)
-  { let __mbt_aa_29652 = own.find("你的新设备将成为受信任设备") is Some(_); if !(__mbt_aa_29652) { panic("assertion failed at vault_prompts_wbtest.mbt:368: expected true") } }
+  { let __mbt_aa_29682 = own.find("你的新设备将成为受信任设备") is Some(_); if !(__mbt_aa_29682) { panic("assertion failed at vault_prompts_wbtest.mbt:368: expected true") } }
   // 1.3x font scale on phone in Chinese and English: 0 added faults over underlying settings-home
   let large : Array[(String, (ui::Tester) -> Array[String])] = [("outgrown", fn(t) { t.fixed_outgrown() }), ("squeeze", fn(t) { t.squeeze_faults() }), ("words over words", fn(t) { t.words_over_now() })]
   let wrong : Array[String] = []
@@ -369,5 +369,5 @@ test "pairing prompt with clarity metadata shows device code, build, willSign, a
       }
     }
   }
-  { let __mbt_aa_29653 = wrong; if !(__mbt_aa_29653 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:387") } }
+  { let __mbt_aa_29683 = wrong; if !(__mbt_aa_29683 == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:387") } }
 }

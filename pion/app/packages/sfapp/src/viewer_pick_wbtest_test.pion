@@ -2,7 +2,7 @@
 // source: viewer_pick_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -42,8 +42,8 @@ fn picture_closed(t : ui::Tester) -> Unit {
 /// Where the chat's picture is drawn now (the chat as wide as it is with the panel or without it).
 fn picture_at(t : ui::Tester) -> (Double, Double) {
   match t.locate("img:compare.png") {
-    __mbt_ap_30989 if __mbt_ap_30989.length() >= 1 && (match __mbt_ap_30989[0] { p => true, _ => false }) => match __mbt_ap_30989[0] { p => p, _ => panic("unreachable") }
-    __mbt_ap_30991 if __mbt_ap_30991.length() == 0 => { let __mbt_aa_30990 = "the picture not on the screen"; panic("abort: fail at viewer_pick_wbtest.mbt:29: " + __mbt_aa_30990) }
+    __mbt_ap_31019 if __mbt_ap_31019.length() >= 1 && (match __mbt_ap_31019[0] { p => true, _ => false }) => match __mbt_ap_31019[0] { p => p, _ => panic("unreachable") }
+    __mbt_ap_31021 if __mbt_ap_31021.length() == 0 => { let __mbt_aa_31020 = "the picture not on the screen"; panic("abort: fail at viewer_pick_wbtest.mbt:29: " + __mbt_aa_31020) }
     _ => panic("unreachable")
   }
 }
@@ -60,36 +60,36 @@ test "touch wide: words picked, then a picture in the chat tapped: the tap lets 
     tries += 1
   }
   let (px, py) = match t.locate("img:compare.png") {
-    __mbt_ap_30992 if __mbt_ap_30992.length() >= 1 && (match __mbt_ap_30992[0] { p => true, _ => false }) => match __mbt_ap_30992[0] { p => p, _ => panic("unreachable") }
-    __mbt_ap_30994 if __mbt_ap_30994.length() == 0 => { let __mbt_aa_30993 = "the picture never on the screen"; panic("abort: fail at viewer_pick_wbtest.mbt:46: " + __mbt_aa_30993) }
+    __mbt_ap_31022 if __mbt_ap_31022.length() >= 1 && (match __mbt_ap_31022[0] { p => true, _ => false }) => match __mbt_ap_31022[0] { p => p, _ => panic("unreachable") }
+    __mbt_ap_31024 if __mbt_ap_31024.length() == 0 => { let __mbt_aa_31023 = "the picture never on the screen"; panic("abort: fail at viewer_pick_wbtest.mbt:46: " + __mbt_aa_31023) }
     _ => panic("unreachable")
   }
   let page = (sfbase::app.nav.top(), sfbase::app.nav.depth())
   // (nothing picked: the picture opens, back closes it)
   t.tap(px, py)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_30995 = sfbase::viewer.get() is Some(_); let __mbt_aa_30996 : String = "the picture there opens over the whole window"; if !(__mbt_aa_30995) { panic("assertion failed at viewer_pick_wbtest.mbt:52: " + __mbt_aa_30996) } }
+  { let __mbt_aa_31025 = sfbase::viewer.get() is Some(_); let __mbt_aa_31026 : String = "the picture there opens over the whole window"; if !(__mbt_aa_31025) { panic("assertion failed at viewer_pick_wbtest.mbt:52: " + __mbt_aa_31026) } }
   picture_closed(t)
-  { let __mbt_aa_30997 = !picture_open(t); let __mbt_aa_30998 : String = "closed"; if !(__mbt_aa_30997) { panic("assertion failed at viewer_pick_wbtest.mbt:54: " + __mbt_aa_30998) } }
+  { let __mbt_aa_31027 = !picture_open(t); let __mbt_aa_31028 : String = "closed"; if !(__mbt_aa_31027) { panic("assertion failed at viewer_pick_wbtest.mbt:54: " + __mbt_aa_31028) } }
   let (px, py) = picture_at(t)
   // (words picked, then the picture tapped)
   hold_on(t, "改好后的样子") |> ignore
   t.draw()
-  { let __mbt_aa_30999 = t.picking() is Some(_); let __mbt_aa_31000 : String = "the words picked"; if !(__mbt_aa_30999) { panic("assertion failed at viewer_pick_wbtest.mbt:59: " + __mbt_aa_31000) } }
+  { let __mbt_aa_31029 = t.picking() is Some(_); let __mbt_aa_31030 : String = "the words picked"; if !(__mbt_aa_31029) { panic("assertion failed at viewer_pick_wbtest.mbt:59: " + __mbt_aa_31030) } }
   t.tap(px, py)
   t.run_for(ui::move_most_ms)
   let opened = picture_open(t) || sfbase::viewer.get() is Some(_)
   mbt_compat::mbt_println(("words picked, the picture tapped: picked \{t.picking() is Some(_)}, the picture \{if opened { "open" } else { "not opened" }}").to_string())
   // (the tap the pick's: let go of, nothing else; never both at once)
-  { let __mbt_aa_31001 = t.picking() is Option::None; let __mbt_aa_31002 : String = "the tap let go of what was picked"; if !(__mbt_aa_31001) { panic("assertion failed at viewer_pick_wbtest.mbt:65: " + __mbt_aa_31002) } }
-  { let __mbt_aa_31003 = !opened; let __mbt_aa_31004 : String = "that tap opened nothing"; if !(__mbt_aa_31003) { panic("assertion failed at viewer_pick_wbtest.mbt:66: " + __mbt_aa_31004) } }
+  { let __mbt_aa_31031 = t.picking() is Option::None; let __mbt_aa_31032 : String = "the tap let go of what was picked"; if !(__mbt_aa_31031) { panic("assertion failed at viewer_pick_wbtest.mbt:65: " + __mbt_aa_31032) } }
+  { let __mbt_aa_31033 = !opened; let __mbt_aa_31034 : String = "that tap opened nothing"; if !(__mbt_aa_31033) { panic("assertion failed at viewer_pick_wbtest.mbt:66: " + __mbt_aa_31034) } }
   // (the next tap the picture's, back closes it)
   t.tap(px, py)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31005 = picture_open(t); let __mbt_aa_31006 : String = "the next tap opens the picture"; if !(__mbt_aa_31005) { panic("assertion failed at viewer_pick_wbtest.mbt:70: " + __mbt_aa_31006) } }
+  { let __mbt_aa_31035 = picture_open(t); let __mbt_aa_31036 : String = "the next tap opens the picture"; if !(__mbt_aa_31035) { panic("assertion failed at viewer_pick_wbtest.mbt:70: " + __mbt_aa_31036) } }
   picture_closed(t)
-  { let __mbt_aa_31007 = !picture_open(t) && sfbase::viewer.get() is Option::None; let __mbt_aa_31008 : String = "the picture closed"; if !(__mbt_aa_31007) { panic("assertion failed at viewer_pick_wbtest.mbt:72: " + __mbt_aa_31008) } }
-  { let __mbt_aa_31009 = (sfbase::app.nav.top(), sfbase::app.nav.depth()) == page; let __mbt_aa_31010 : String = "the chat as it was"; if !(__mbt_aa_31009) { panic("assertion failed at viewer_pick_wbtest.mbt:73: " + __mbt_aa_31010) } }
+  { let __mbt_aa_31037 = !picture_open(t) && sfbase::viewer.get() is Option::None; let __mbt_aa_31038 : String = "the picture closed"; if !(__mbt_aa_31037) { panic("assertion failed at viewer_pick_wbtest.mbt:72: " + __mbt_aa_31038) } }
+  { let __mbt_aa_31039 = (sfbase::app.nav.top(), sfbase::app.nav.depth()) == page; let __mbt_aa_31040 : String = "the chat as it was"; if !(__mbt_aa_31039) { panic("assertion failed at viewer_pick_wbtest.mbt:73: " + __mbt_aa_31040) } }
 }
 
 ///|
@@ -99,29 +99,29 @@ test "touch wide, a tall window: a link held (its menu up), then a picture in th
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=860.0, h=2400.0, platform=2, loc="src/sfapp/viewer_pick_wbtest.mbt:81:11-81:101@stillfail")
   let log = t.drive("system {\"size_class\":{\"width\":\"regular\",\"height\":\"regular\"}}\nuntil 发消息\n")
-  { let __mbt_aa_31011 = log.contains("EXIT 0"); let __mbt_aa_31012 : String = log.join("\n"); if !(__mbt_aa_31011) { panic("assertion failed at viewer_pick_wbtest.mbt:83: " + __mbt_aa_31012) } }
+  { let __mbt_aa_31041 = log.contains("EXIT 0"); let __mbt_aa_31042 : String = log.join("\n"); if !(__mbt_aa_31041) { panic("assertion failed at viewer_pick_wbtest.mbt:83: " + __mbt_aa_31042) } }
   t.run_for(ui::move_most_ms)
   let link = match t.run_rects("example.com/bench/list") {
-    __mbt_ap_31013 if __mbt_ap_31013.length() >= 1 && (match __mbt_ap_31013[0] { r => true, _ => false }) => match __mbt_ap_31013[0] { r => r, _ => panic("unreachable") }
-    __mbt_ap_31015 if __mbt_ap_31015.length() == 0 => { let __mbt_aa_31014 = "the link not on the screen"; panic("abort: fail at viewer_pick_wbtest.mbt:87: " + __mbt_aa_31014) }
+    __mbt_ap_31043 if __mbt_ap_31043.length() >= 1 && (match __mbt_ap_31043[0] { r => true, _ => false }) => match __mbt_ap_31043[0] { r => r, _ => panic("unreachable") }
+    __mbt_ap_31045 if __mbt_ap_31045.length() == 0 => { let __mbt_aa_31044 = "the link not on the screen"; panic("abort: fail at viewer_pick_wbtest.mbt:87: " + __mbt_aa_31044) }
     _ => panic("unreachable")
   }
   let (px, py) = match t.locate("img:compare.png") {
-    __mbt_ap_31016 if __mbt_ap_31016.length() >= 1 && (match __mbt_ap_31016[0] { p => true, _ => false }) => match __mbt_ap_31016[0] { p => p, _ => panic("unreachable") }
-    __mbt_ap_31018 if __mbt_ap_31018.length() == 0 => { let __mbt_aa_31017 = "the picture not on the screen with the link: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = link; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; panic("abort: fail at viewer_pick_wbtest.mbt:91: " + __mbt_aa_31017) }
+    __mbt_ap_31046 if __mbt_ap_31046.length() >= 1 && (match __mbt_ap_31046[0] { p => true, _ => false }) => match __mbt_ap_31046[0] { p => p, _ => panic("unreachable") }
+    __mbt_ap_31048 if __mbt_ap_31048.length() == 0 => { let __mbt_aa_31047 = "the picture not on the screen with the link: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = link; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; panic("abort: fail at viewer_pick_wbtest.mbt:91: " + __mbt_aa_31047) }
     _ => panic("unreachable")
   }
   let page = (sfbase::app.nav.top(), sfbase::app.nav.depth())
   // (nothing over it: the picture opens, back closes it)
   t.tap(px, py)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31019 = sfbase::viewer.get() is Some(_); let __mbt_aa_31020 : String = "the picture there opens over the whole window"; if !(__mbt_aa_31019) { panic("assertion failed at viewer_pick_wbtest.mbt:97: " + __mbt_aa_31020) } }
+  { let __mbt_aa_31049 = sfbase::viewer.get() is Some(_); let __mbt_aa_31050 : String = "the picture there opens over the whole window"; if !(__mbt_aa_31049) { panic("assertion failed at viewer_pick_wbtest.mbt:97: " + __mbt_aa_31050) } }
   picture_closed(t)
-  { let __mbt_aa_31021 = !picture_open(t); let __mbt_aa_31022 : String = "closed"; if !(__mbt_aa_31021) { panic("assertion failed at viewer_pick_wbtest.mbt:99: " + __mbt_aa_31022) } }
+  { let __mbt_aa_31051 = !picture_open(t); let __mbt_aa_31052 : String = "closed"; if !(__mbt_aa_31051) { panic("assertion failed at viewer_pick_wbtest.mbt:99: " + __mbt_aa_31052) } }
   let (px, py) = picture_at(t)
   let link = match t.run_rects("example.com/bench/list") {
-    __mbt_ap_31023 if __mbt_ap_31023.length() >= 1 && (match __mbt_ap_31023[0] { r => true, _ => false }) => match __mbt_ap_31023[0] { r => r, _ => panic("unreachable") }
-    __mbt_ap_31025 if __mbt_ap_31025.length() == 0 => { let __mbt_aa_31024 = "the link not on the screen"; panic("abort: fail at viewer_pick_wbtest.mbt:103: " + __mbt_aa_31024) }
+    __mbt_ap_31053 if __mbt_ap_31053.length() >= 1 && (match __mbt_ap_31053[0] { r => true, _ => false }) => match __mbt_ap_31053[0] { r => r, _ => panic("unreachable") }
+    __mbt_ap_31055 if __mbt_ap_31055.length() == 0 => { let __mbt_aa_31054 = "the link not on the screen"; panic("abort: fail at viewer_pick_wbtest.mbt:103: " + __mbt_aa_31054) }
     _ => panic("unreachable")
   }
   // (the link held: its menu)
@@ -130,7 +130,7 @@ test "touch wide, a tall window: a link held (its menu up), then a picture in th
   t.run_for(long_press_ms)
   t.release(x + w / 2.0, y + h / 2.0)
   t.run_for(sf::presented_rest() - t.time())
-  { let __mbt_aa_31026 = t.find("打开链接") is Some(_); let __mbt_aa_31027 : String = "its menu"; if !(__mbt_aa_31026) { panic("assertion failed at viewer_pick_wbtest.mbt:111: " + __mbt_aa_31027) } }
+  { let __mbt_aa_31056 = t.find("打开链接") is Some(_); let __mbt_aa_31057 : String = "its menu"; if !(__mbt_aa_31056) { panic("assertion failed at viewer_pick_wbtest.mbt:111: " + __mbt_aa_31057) } }
   // (the picture tapped where it was)
   t.tap(px, py)
   t.run_for(sf::presented_rest() - t.time())
@@ -139,13 +139,13 @@ test "touch wide, a tall window: a link held (its menu up), then a picture in th
   let opened = picture_open(t) || sfbase::viewer.get() is Some(_)
   mbt_compat::mbt_println(("a link's menu up, the picture tapped: the menu \{if menu { "up" } else { "gone" }}, the picture \{if opened { "open" } else { "not opened" }}").to_string())
   // (the tap the menu's: gone, nothing else opened; never both at once)
-  { let __mbt_aa_31028 = !menu; let __mbt_aa_31029 : String = "that tap closed the menu"; if !(__mbt_aa_31028) { panic("assertion failed at viewer_pick_wbtest.mbt:120: " + __mbt_aa_31029) } }
-  { let __mbt_aa_31030 = !opened; let __mbt_aa_31031 : String = "that tap opened nothing"; if !(__mbt_aa_31030) { panic("assertion failed at viewer_pick_wbtest.mbt:121: " + __mbt_aa_31031) } }
+  { let __mbt_aa_31058 = !menu; let __mbt_aa_31059 : String = "that tap closed the menu"; if !(__mbt_aa_31058) { panic("assertion failed at viewer_pick_wbtest.mbt:120: " + __mbt_aa_31059) } }
+  { let __mbt_aa_31060 = !opened; let __mbt_aa_31061 : String = "that tap opened nothing"; if !(__mbt_aa_31060) { panic("assertion failed at viewer_pick_wbtest.mbt:121: " + __mbt_aa_31061) } }
   // (the next tap the picture's, back closes it)
   t.tap(px, py)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31032 = picture_open(t); let __mbt_aa_31033 : String = "the next tap opens the picture"; if !(__mbt_aa_31032) { panic("assertion failed at viewer_pick_wbtest.mbt:125: " + __mbt_aa_31033) } }
+  { let __mbt_aa_31062 = picture_open(t); let __mbt_aa_31063 : String = "the next tap opens the picture"; if !(__mbt_aa_31062) { panic("assertion failed at viewer_pick_wbtest.mbt:125: " + __mbt_aa_31063) } }
   picture_closed(t)
-  { let __mbt_aa_31034 = !picture_open(t) && sfbase::viewer.get() is Option::None; let __mbt_aa_31035 : String = "the picture closed"; if !(__mbt_aa_31034) { panic("assertion failed at viewer_pick_wbtest.mbt:127: " + __mbt_aa_31035) } }
-  { let __mbt_aa_31036 = (sfbase::app.nav.top(), sfbase::app.nav.depth()) == page; let __mbt_aa_31037 : String = "the chat as it was"; if !(__mbt_aa_31036) { panic("assertion failed at viewer_pick_wbtest.mbt:128: " + __mbt_aa_31037) } }
+  { let __mbt_aa_31064 = !picture_open(t) && sfbase::viewer.get() is Option::None; let __mbt_aa_31065 : String = "the picture closed"; if !(__mbt_aa_31064) { panic("assertion failed at viewer_pick_wbtest.mbt:127: " + __mbt_aa_31065) } }
+  { let __mbt_aa_31066 = (sfbase::app.nav.top(), sfbase::app.nav.depth()) == page; let __mbt_aa_31067 : String = "the chat as it was"; if !(__mbt_aa_31066) { panic("assertion failed at viewer_pick_wbtest.mbt:128: " + __mbt_aa_31067) } }
 }

@@ -691,6 +691,9 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     ask_peer_rpc_v2_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : (Result[base_codec::Json, String]) -> Unit, a4 : Int64) -> Int64 { lp.ask_peer_rpc_v2(a0, a1, a2, a3, a4) },
     ask_peer_rpc_with_bytes_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : Bytes, a4 : (Result[base_codec::Json, String]) -> Unit, a5 : Int64) -> Int64 { lp.ask_peer_rpc_with_bytes(a0, a1, a2, a3, a4, a5) },
     cancel_peer_rpc_fn: fn(a0 : Int64) -> Bool { lp.cancel_peer_rpc(a0) },
+    has_peer_conn_fn: fn(pid : String) -> Bool {
+      lp.peer_out_pool.peer_out_conns.contains(pid) || lp.peer_out_pool.peer_out_conns.contains(pid + "|v2")
+    },
     reply_peer_rpc_fn: fn(a0 : Int64, a1 : Bytes, a2 : Option[DaemonFileStreamPlan], a3 : Bool, a4 : Bool) -> Unit { lp.write_peer_reply_to_stream(a0, a1, a2, a3, a4) },
     unpack_zstd_fn: fn(a0 : Int64, a1 : Bytes, a2 : Int, a3 : (Result[Bytes, String]) -> Unit) -> Unit { lp.unpack_zstd_async(a0, a1, a2, a3) },
     write_peer_http_chunk_fn: fn(a0 : Int64, a1 : Bytes) -> Unit { lp.write_peer_http_chunk_impl(a0, a1) },

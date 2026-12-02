@@ -338,7 +338,7 @@ pub fn settings_row_of(r : @settings.Route) -> @settings.Route {
     VaultItems | VaultItem(_, _) => Vault
     AdbShare(_) => AdbShare("")
     Plugin(_) => Plugins
-    Station(_) | StationMove(_) => Stations
+    Station(_) | StationMove(_) | StationsOverview => Stations
     Profile(_, _) | NewProfile(_) | ProfileAccount(_) | ProfilesOverview | ProfilesManage(_) => Profiles("")
     Connects(_) | Connect(_, _) => Connects("")
     Memory(_) | MemoryDoc(_, _, _) => Memories
@@ -888,10 +888,10 @@ pub fn settings_side_rows_node(
   at : @sf.ListAt,
 ) -> () -> Array[SettingsRow] {
   let query = fn() { settings_search_field.text().trim(chars=" \t\n\r\u{3000}").to_owned().to_lower() }
-  // (no bottom bar beside a sidebar: a medium or large screen's, except an iPhone Duo's, where the system's tab
-  // bar is the bar; what is kept asked of the core as it is asked to be read again, as the page's list asks it)
+  // (no bottom bar setting beside a sidebar, including iPhone Duo which uses the fixed default native tabs; what is
+  // kept asked of the core as it is asked to be read again, as the page's list asks it)
   let parts = @signals.computed(fn(_) {
-    settings_found(settings_parts_of(core, here(), bars=@sf.native_on(), kept=@settings.kept_told()), core, here(), query(), true)
+    settings_found(settings_parts_of(core, here(), bars=false, kept=@settings.kept_told()), core, here(), query(), true)
   })
   let searching = fn() { query() != "" }
   // (while the search finds: the one row lit, by its key (settings_side_rows_node's order of them); none at all with

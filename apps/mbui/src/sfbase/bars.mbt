@@ -57,9 +57,13 @@ fn bars_of(v : Json?) -> (Array[Array[String]], Int) {
 pub let bars_picked : @signals.Signal[(Array[Array[String]], Int)?] = @signals.signal(None)
 
 ///|
-/// The bars of workspace `ws`: switched here, else its own as the prefs keep them (`barsBy`), else everyone's
-/// (`bars`), else the default bars (`default_bars_for`).
+/// The bars of workspace `ws`: on iPhone Duo (`@sf.native_on()`), always the fixed default bars (`default_bars_for`,
+/// ignoring any saved `barsBy`/`bars` preference); otherwise switched here, else its own as the prefs keep them
+/// (`barsBy`), else everyone's (`bars`), else the default bars (`default_bars_for`).
 pub fn bars_in(src : Source, ws : String) -> (Array[Array[String]], Int) {
+  if @sf.native_on() {
+    return default_bars_for(@signals.untracked(fn() { (src.asks_terminals)() }))
+  }
   match bars_picked.get() {
     Some(b) => b
     None => {

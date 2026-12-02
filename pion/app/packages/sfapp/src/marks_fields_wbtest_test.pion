@@ -2,7 +2,7 @@
 // source: marks_fields_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -30,7 +30,7 @@ fn words_begun() -> (ui::Tester, Double, Double) {
   t.touch(0, px, py)
   t.touch(2, px, py)
   t.draw()
-  { let __mbt_aa_16213 = sfbase::marking.writing is Some(_); let __mbt_aa_16214 : String = "words begun"; if !(__mbt_aa_16213) { panic("assertion failed at marks_fields_wbtest.mbt:19: " + __mbt_aa_16214) } }
+  { let __mbt_aa_16232 = sfbase::marking.writing is Some(_); let __mbt_aa_16233 : String = "words begun"; if !(__mbt_aa_16232) { panic("assertion failed at marks_fields_wbtest.mbt:19: " + __mbt_aa_16233) } }
   (t, px, py)
 }
 
@@ -38,13 +38,13 @@ fn words_begun() -> (ui::Tester, Double, Double) {
 test "marks' fields: words typed on the picture drawn there; the keyboard told them, its caret after them inside their field" {
   let (t, px, py) = words_begun()
   t.type_text("标注")
-  { let __mbt_aa_16215 = mbt_compat::arr_iter(t.text_runs()).any(fn(r) { r.text.contains("标注") }); let __mbt_aa_16216 : String = "the words typed drawn: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.text_runs(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16215) { panic("assertion failed at marks_fields_wbtest.mbt:27: " + __mbt_aa_16216) } }
-  { let __mbt_aa_16217 = t.ime(); let __mbt_aa_16218 = (true, "标注", 2, 2); let __mbt_aa_16219 : String = "the keyboard told the words, the caret after them"; if !(__mbt_aa_16217 == __mbt_aa_16218) { panic("assert_eq failed at marks_fields_wbtest.mbt:28" + ": " + __mbt_aa_16219) } }
+  { let __mbt_aa_16234 = mbt_compat::arr_iter(t.text_runs()).any(fn(r) { r.text.contains("标注") }); let __mbt_aa_16235 : String = "the words typed drawn: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.text_runs(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16234) { panic("assertion failed at marks_fields_wbtest.mbt:27: " + __mbt_aa_16235) } }
+  { let __mbt_aa_16236 = t.ime(); let __mbt_aa_16237 = (true, "标注", 2, 2); let __mbt_aa_16238 : String = "the keyboard told the words, the caret after them"; if !(__mbt_aa_16236 == __mbt_aa_16237) { panic("assert_eq failed at marks_fields_wbtest.mbt:28" + ": " + __mbt_aa_16238) } }
   let (fx, fy, fw, fh) = t.get(.TextField, label=sfbase::pv("android-chat.marks.write")).rect
   let (x, y, _, h) = t.ime_rect()
-  { let __mbt_aa_16220 = x > fx && x <= fx + fw && y >= fy && y + h <= fy + fh + 0.5; let __mbt_aa_16221 : String = "the caret told inside its field: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y, h); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })} in \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (fx, fy, fw, fh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_16220) { panic("assertion failed at marks_fields_wbtest.mbt:31: " + __mbt_aa_16221) } }
+  { let __mbt_aa_16239 = x > fx && x <= fx + fw && y >= fy && y + h <= fy + fh + 0.5; let __mbt_aa_16240 : String = "the caret told inside its field: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y, h); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })} in \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (fx, fy, fw, fh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_16239) { panic("assertion failed at marks_fields_wbtest.mbt:31: " + __mbt_aa_16240) } }
   // (words begun with their line's middle where the finger lifts: their top 0.65 of their size over it)
-  { let __mbt_aa_16222 = (fx - px).abs() < 0.5 && (fy - (py - 0.65 * sfbase::mark_text)).abs() < 0.5; let __mbt_aa_16223 : String = "its field where the words were begun: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (fx, fy); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (px, py); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_16222) { panic("assertion failed at marks_fields_wbtest.mbt:33: " + __mbt_aa_16223) } }
+  { let __mbt_aa_16241 = (fx - px).abs() < 0.5 && (fy - (py - 0.65 * sfbase::mark_text)).abs() < 0.5; let __mbt_aa_16242 : String = "its field where the words were begun: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (fx, fy); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (px, py); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_16241) { panic("assertion failed at marks_fields_wbtest.mbt:33: " + __mbt_aa_16242) } }
   sfbase::marks_leave()
 }
 
@@ -56,7 +56,7 @@ test "marks' fields: words on the picture, a press at their start: the caret put
   t.touch(0, fx + 1.0, fy + fh / 2.0)
   t.touch(2, fx + 1.0, fy + fh / 2.0)
   t.draw()
-  { let __mbt_aa_16224 = t.ime(); let __mbt_aa_16225 = (true, "abcd", 0, 0); let __mbt_aa_16226 : String = "the caret at their start: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if !(__mbt_aa_16224 == __mbt_aa_16225) { panic("assert_eq failed at marks_fields_wbtest.mbt:48" + ": " + __mbt_aa_16226) } }
+  { let __mbt_aa_16243 = t.ime(); let __mbt_aa_16244 = (true, "abcd", 0, 0); let __mbt_aa_16245 : String = "the caret at their start: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if !(__mbt_aa_16243 == __mbt_aa_16244) { panic("assert_eq failed at marks_fields_wbtest.mbt:48" + ": " + __mbt_aa_16245) } }
   sfbase::marks_leave()
 }
 
@@ -65,9 +65,9 @@ test "marks' fields: words on the picture, Enter: put down as a mark of those wo
   let (t, _, _) = words_begun()
   t.type_text("标注")
   t.enter()
-  { let __mbt_aa_16227 = sfbase::marking.writing is Option::None; let __mbt_aa_16228 : String = "no longer written"; if !(__mbt_aa_16227) { panic("assertion failed at marks_fields_wbtest.mbt:57: " + __mbt_aa_16228) } }
-  { let __mbt_aa_16229 = mbt_compat::arr_iter(sfbase::marking.shapes).any(fn(s) { s.kind == "words" && s.text == "标注" }); let __mbt_aa_16230 : String = "a mark of the words"; if !(__mbt_aa_16229) { panic("assertion failed at marks_fields_wbtest.mbt:58: " + __mbt_aa_16230) } }
-  { let __mbt_aa_16231 = !t.ime().0; let __mbt_aa_16232 : String = "the keyboard let go"; if !(__mbt_aa_16231) { panic("assertion failed at marks_fields_wbtest.mbt:59: " + __mbt_aa_16232) } }
+  { let __mbt_aa_16246 = sfbase::marking.writing is Option::None; let __mbt_aa_16247 : String = "no longer written"; if !(__mbt_aa_16246) { panic("assertion failed at marks_fields_wbtest.mbt:57: " + __mbt_aa_16247) } }
+  { let __mbt_aa_16248 = mbt_compat::arr_iter(sfbase::marking.shapes).any(fn(s) { s.kind == "words" && s.text == "标注" }); let __mbt_aa_16249 : String = "a mark of the words"; if !(__mbt_aa_16248) { panic("assertion failed at marks_fields_wbtest.mbt:58: " + __mbt_aa_16249) } }
+  { let __mbt_aa_16250 = !t.ime().0; let __mbt_aa_16251 : String = "the keyboard let go"; if !(__mbt_aa_16250) { panic("assertion failed at marks_fields_wbtest.mbt:59: " + __mbt_aa_16251) } }
   sfbase::marks_leave()
 }
 
@@ -76,7 +76,7 @@ test "marks' fields: words on the picture, the keyboard put away by the person: 
   let (t, _, _) = words_begun()
   t.type_text("标注")
   t.keyboard_gone()
-  { let __mbt_aa_16233 = !t.ime().0; let __mbt_aa_16234 : String = "the keyboard told no field has it"; if !(__mbt_aa_16233) { panic("assertion failed at marks_fields_wbtest.mbt:68: " + __mbt_aa_16234) } }
+  { let __mbt_aa_16252 = !t.ime().0; let __mbt_aa_16253 : String = "the keyboard told no field has it"; if !(__mbt_aa_16252) { panic("assertion failed at marks_fields_wbtest.mbt:68: " + __mbt_aa_16253) } }
   sfbase::marks_leave()
 }
 
@@ -91,13 +91,13 @@ test "marks' fields: a box's note, a line written and Enter: a new line in it, t
   let (_, y1, _, _) = t.ime_rect()
   t.enter()
   t.type_text("二")
-  { let __mbt_aa_16235 = sfbase::marking.note_field.text(); let __mbt_aa_16236 = "一\n二"; let __mbt_aa_16237 : String = "a new line, not done"; if !(__mbt_aa_16235 == __mbt_aa_16236) { panic("assert_eq failed at marks_fields_wbtest.mbt:83" + ": " + __mbt_aa_16237) } }
+  { let __mbt_aa_16254 = sfbase::marking.note_field.text(); let __mbt_aa_16255 = "一\n二"; let __mbt_aa_16256 : String = "a new line, not done"; if !(__mbt_aa_16254 == __mbt_aa_16255) { panic("assert_eq failed at marks_fields_wbtest.mbt:83" + ": " + __mbt_aa_16256) } }
   let (_, fy2, _, h2) = t.get(.TextField, label=label).rect
   let (_, y2, _, _) = t.ime_rect()
   // (in the field: it grows up from its foot, its top higher as the caret goes a line down in it)
-  { let __mbt_aa_16238 = y2 - fy2 >= y1 - fy1 + 20.0; let __mbt_aa_16239 : String = "the caret told a line lower in it: \{mbt_compat::double_to_string(y1 - fy1)} then \{mbt_compat::double_to_string(y2 - fy2)}"; if !(__mbt_aa_16238) { panic("assertion failed at marks_fields_wbtest.mbt:87: " + __mbt_aa_16239) } }
-  { let __mbt_aa_16240 = h2 >= h1 + 20.0; let __mbt_aa_16241 : String = "the field a line taller: \{mbt_compat::double_to_string(h1)} then \{mbt_compat::double_to_string(h2)}"; if !(__mbt_aa_16240) { panic("assertion failed at marks_fields_wbtest.mbt:88: " + __mbt_aa_16241) } }
-  { let __mbt_aa_16242 = mbt_compat::arr_iter(t.text_runs()).any(fn(r) { r.text == "二" }); let __mbt_aa_16243 : String = "the second line drawn: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.text_runs(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16242) { panic("assertion failed at marks_fields_wbtest.mbt:89: " + __mbt_aa_16243) } }
+  { let __mbt_aa_16257 = y2 - fy2 >= y1 - fy1 + 20.0; let __mbt_aa_16258 : String = "the caret told a line lower in it: \{mbt_compat::double_to_string(y1 - fy1)} then \{mbt_compat::double_to_string(y2 - fy2)}"; if !(__mbt_aa_16257) { panic("assertion failed at marks_fields_wbtest.mbt:87: " + __mbt_aa_16258) } }
+  { let __mbt_aa_16259 = h2 >= h1 + 20.0; let __mbt_aa_16260 : String = "the field a line taller: \{mbt_compat::double_to_string(h1)} then \{mbt_compat::double_to_string(h2)}"; if !(__mbt_aa_16259) { panic("assertion failed at marks_fields_wbtest.mbt:88: " + __mbt_aa_16260) } }
+  { let __mbt_aa_16261 = mbt_compat::arr_iter(t.text_runs()).any(fn(r) { r.text == "二" }); let __mbt_aa_16262 : String = "the second line drawn: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.text_runs(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16261) { panic("assertion failed at marks_fields_wbtest.mbt:89: " + __mbt_aa_16262) } }
   sfbase::marks_leave()
 }
 
@@ -111,6 +111,6 @@ test "marks' fields: a box's note, a press at its start: the caret put there, to
   t.touch(0, fx + 1.0, fy + fh / 2.0)
   t.touch(2, fx + 1.0, fy + fh / 2.0)
   t.draw()
-  { let __mbt_aa_16244 = t.ime(); let __mbt_aa_16245 = (true, "abcd", 0, 0); let __mbt_aa_16246 : String = "the caret at its start: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}, pressed at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (fx + 1.0, fy + fh / 2.0); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_16244 == __mbt_aa_16245) { panic("assert_eq failed at marks_fields_wbtest.mbt:103" + ": " + __mbt_aa_16246) } }
+  { let __mbt_aa_16263 = t.ime(); let __mbt_aa_16264 = (true, "abcd", 0, 0); let __mbt_aa_16265 : String = "the caret at its start: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}, pressed at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (fx + 1.0, fy + fh / 2.0); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_16263 == __mbt_aa_16264) { panic("assert_eq failed at marks_fields_wbtest.mbt:103" + ": " + __mbt_aa_16265) } }
   sfbase::marks_leave()
 }

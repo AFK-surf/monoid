@@ -758,6 +758,10 @@ test "an away station's 概览 shows diagnostics card with copy and cached resou
     let at = "\{w} platform \{platform}"
     assert_true(t.find("连接诊断") is Some(_), msg="diag title: \{at}")
     assert_true(t.find("复制诊断") is Some(_), msg="copy button: \{at}")
+    assert_true(t.find("本机") is Some(_), msg="diag chain local node: \{at}")
+    assert_true(t.find("中继 7/8") is Some(_), msg="diag chain relay node: \{at}")
+    assert_true(t.find("本机已连上中继 · 中继无法连上 Willow") is Some(_), msg="diag chain summary: \{at}")
+    assert_true(t.find("最近拨号") is Some(_), msg="diag ways heading: \{at}")
     assert_true(t.find("无法连接：可能已离线，或受中继、防火墙影响") is Some(_), msg="head warning: \{at}")
     assert_true(t.find("连接超时，未收到 station 响应") is Some(_), msg="diag detail: \{at}")
     assert_true(t.find("已连续失败 5 次 · 下次重试 15:52:10（每 10 分钟）") is Some(_), msg="diag retry: \{at}")
@@ -790,11 +794,21 @@ test "an away station's 概览 shows diagnostics card with copy and cached resou
     @sf.set_language(Some("en"))
     t.run_for(@ui.move_most_ms)
     assert_true(t.find("Diagnostics") is Some(_), msg="en diag title: \{at}")
+    assert_true(t.find("This device") is Some(_), msg="en diag local node: \{at}")
+    assert_true(t.find("Recent attempts") is Some(_), msg="en diag ways heading: \{at}")
     let ea = t.audit()
     let es = t.squeeze_faults()
     assert_eq(ea, [], msg="en audit \{at}: \{Repr(ea)}")
     assert_eq(es, [], msg="en squeeze \{at}: \{Repr(es)}")
     @sf.set_language(None)
+  }
+  for mode in ["settings-station-away-relays", "settings-station-away-network"] {
+    let t = setting_tester(Station("ws1/st1"), 390.0, platform=2, mode~, h=2400.0)
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("本机中继连接") is Some(_), msg="local relays heading: \{mode}")
+    assert_true(t.find("本机未连上") is Some(_), msg="local relay down text: \{mode}")
+    assert_eq(t.audit(), [], msg="audit \{mode}: \{Repr(t.audit())}")
+    assert_eq(t.squeeze_faults(), [], msg="squeeze \{mode}: \{Repr(t.squeeze_faults())}")
   }
 }
 

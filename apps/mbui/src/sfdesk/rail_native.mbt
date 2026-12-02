@@ -765,9 +765,8 @@ fn rail_nav(src : Source, w : Workspace, _all : Array[Workspace], card : Array[@
 }
 
 ///|
-/// The places the system's tabs hold, laid out as the phone's own bar lays its out (@sfbase.bar_slots: this device's
-/// bars for the workspace, 下方栏, every place of them in their order; the first three a tab each, the rest the last
-/// tab's menu, that tab the one of them shown now or last).
+/// The places the system's tabs hold, always using the fixed default bars (@sfbase.bars_in ignores saved barsBy/bars on
+/// iPhone Duo): the first three a tab each, the rest the last tab's overflow menu.
 fn native_slots(src : Source, ws : String) -> @sfbase.BarSlots {
   let flat = @sfbase.bars_flat(@sfbase.bars_in(src, ws).0)
   @sfbase.bar_slots_of(flat, ws, Some(native_place_shown(flat)))

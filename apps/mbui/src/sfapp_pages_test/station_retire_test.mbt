@@ -260,10 +260,12 @@ test "an account not shared, a subscription or a key: the station it is on, move
     assert_true(!retire_said(t, "所在 station"), msg=mode)
     assert_true(t.find("已移到 Maple") is Some(_), msg="\{mode}: " + t.words().map(fn(x) { x.0 }).join("|"))
   }
-  // no other station up: no row to move it
+  // no other station up: the row still says where it is, read-only, with nothing to move it
   let calls : Array[Made] = []
   let t = retire_tester(calls, "settings-profile-key")
   t.wheel(195.0, 500.0, 3000.0)
   t.run_for(@ui.move_most_ms)
-  assert_true(!retire_said(t, "所在 station"))
+  assert_true(retire_said(t, "所在 station"))
+  assert_true(t.query(Button, label="所在 station") is None)
+  assert_true(t.find("将此账号迁移到其他 station") is None)
 }

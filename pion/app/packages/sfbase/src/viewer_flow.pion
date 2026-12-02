@@ -2,11 +2,11 @@
 // source: viewer_flow.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "codec"
 import "mbt_compat"
@@ -180,7 +180,7 @@ pub fn Flow::take(self : Flow, bytes : Bytes) -> Unit {
     b.to_bytes()
   }
   let end = if self.whole() { all.length() } else { utf8_whole(all) }
-  self.carry = ({ let __mbt_sl_1468 = all; mbt_compat::bytes_slice(__mbt_sl_1468, end, __mbt_sl_1468.length()) })
+  self.carry = ({ let __mbt_sl_1469 = all; mbt_compat::bytes_slice(__mbt_sl_1469, end, __mbt_sl_1469.length()) })
   let words = self.tail + codec::utf8_text(mbt_compat::bytes_slice(all, 0, end), end)
   let parts = mbt_compat::arr_to_array(mbt_compat::arr_map(words.split("\n"), fn(s) { s }))
   self.tail = parts.pop().unwrap_or("")
@@ -193,7 +193,7 @@ pub fn Flow::take(self : Flow, bytes : Bytes) -> Unit {
     self.tail = ""
   }
   if self.lines.length() > from {
-    let words = ({ let __mbt_sl_1469 = self.lines; mbt_compat::arr_iter(mbt_compat::array_slice_clamp(__mbt_sl_1469, from, __mbt_sl_1469.length())) }).collect().join("\n")
+    let words = ({ let __mbt_sl_1470 = self.lines; mbt_compat::arr_iter(mbt_compat::array_slice_clamp(__mbt_sl_1470, from, __mbt_sl_1470.length())) }).collect().join("\n")
     self.pieces.push(FlowPiece::{ from: from, to: self.lines.length(), words: words, done: false })
   }
   while self.colored.length() < self.lines.length() {

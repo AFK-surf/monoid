@@ -47,6 +47,9 @@ struct LockWrites {
   mut draft_touched : Bool
   // the host's way to make this device's lock key where none is kept (`Signer.make`): the key's id, or why not
   mut make_signer : Option[((Result[String, String]) -> Unit) -> Unit]
+  // the person's own lock: the host's key and stores for it, and the mounted account's state (`cc_personal.pion`)
+  mut personal_host : Option[PersonalHost]
+  mut personal : PersonalState
 }
 
 fn LockWrites::new() -> LockWrites {
@@ -67,6 +70,8 @@ fn LockWrites::new() -> LockWrites {
     cloud_only: Map::new(),
     draft_touched: false,
     make_signer: None,
+    personal_host: None,
+    personal: PersonalState::new(),
   }
 }
 
@@ -81,6 +86,7 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.drafts.clear()
   self.draft_touched = true
   self.cloud_only.clear()
+  self.personal = PersonalState::new()
 }
 
 /// A lock held moved the workspace's authorization from `from` to `to` (`apply_lock_chain_for_workspace`), putting
@@ -96,6 +102,11 @@ struct PersonWrite {
   mut writing : Bool
   mut again : Bool
   mut kept : Bool
+  // who waits for the latest to be written (`#pin`'s own write): told once a write of it, or of one pinned after it,
+  // ends
+  waiting : Array[(Bool) -> Unit]
+  // the latest is the lock let go of (`forget`), written as none: a disk read after it never pins what it kept again
+  mut deleting : Bool
 }
 
 /// What a lock write was asked under: the account (`epoch`, `sub`) and the workspace's authorization as it stood

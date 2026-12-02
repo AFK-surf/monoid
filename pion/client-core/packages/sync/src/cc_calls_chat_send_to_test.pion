@@ -171,3 +171,21 @@ test "chat.send to a chat whose asking failed: kept as failed, the chat asked fo
   st_must(gone.contains("invalid_params"), "no such chat: " + gone)
   st_must(st.of("POST /threads/").length() == 0, "nothing ever sent to a thread")
 }
+
+test "chat.send with thread null and a session: sent by its session, as one with no thread" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = BodyStation::new()
+  let core = st_core(rt, sim_db, st, "acct-send-to-null")
+  let station = OPS_WS + "/st1"
+  let key = cw_key_of(cw_now(core, 1, "chat.create", "{\"station\":\"" + station + "\",\"runtime\":\"codex\"}"))
+  let _ = rt.run_ready()
+  let txt = cw_now(core, 2, "chat.send", "{\"station\":\"" + station + "\",\"thread\":null,\"session\":\"" + key + "\",\"text\":\"hello\"}")
+  st_must(!txt.contains("missing thread") && !txt.contains("\"error\""), "not refused for its thread: " + txt)
+  let id = st_ok_id(txt)
+  let q = st_queue(sim_db, station, key)
+  st_must(id.length() > 0 && q.length() == 1 && cw_field(q[0], "text") == "\"hello\"", "kept with its chat: " + txt)
+  // no session and a null thread: still refused, never sent
+  let bad = cw_now(core, 3, "chat.send", "{\"station\":\"" + station + "\",\"thread\":null}")
+  st_must(bad.contains("\"error\""), "neither a thread nor a session: " + bad)
+}

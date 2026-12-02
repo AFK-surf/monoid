@@ -237,10 +237,10 @@ test "the workspace's first station made one that only runs tasks: its page stay
 }
 
 ///|
-test "Station settings page shows Workspace section with mixed-mode tasks-only line" {
+test "Station overview page shows Workspace section with mixed-mode tasks-only line and owners" {
   let calls : Array[Made] = []
-  let t = wide_tester(calls, mode="settings-station-env")
-  @settings.fixture_page("settings-station-env") |> ignore
+  let t = wide_tester(calls, mode="settings-station")
+  @settings.fixture_page("settings-station") |> ignore
   app.nav.replace(Setting(@settings.Route::Station("ws1/st1")))
   t.run_for(@ui.move_most_ms)
   t.wheel(700.0, 400.0, 2500.0)
@@ -248,11 +248,11 @@ test "Station settings page shows Workspace section with mixed-mode tasks-only l
   t.wheel(700.0, 400.0, 2500.0)
   t.run_for(@ui.move_most_ms)
   assert_true(t.find("Workspace") is Some(_))
-  assert_true(t.find("此 station 已加入以下 workspace；完整模式下的管理员可管理它，只执行任务模式下仅按批准运行任务。") is Some(_))
+  assert_true(t.find("此 station 属于以下 workspace；完整模式下的管理员可管理它，只执行任务模式下仅按批准运行任务") is Some(_))
   assert_true(t.find("星火工作室") is Some(_))
-  assert_true(t.find("主 workspace") is Some(_))
+  assert_true(t.find("主 workspace · 当前 · Owner: 林深 (lin@spark.test)") is Some(_))
   assert_true(t.find("个人") is Some(_))
-  assert_true(t.find("加入的 workspace · 只执行任务") is Some(_))
+  assert_true(t.find("加入的 workspace · Owner: 周宁 (zhou@lab.test)") is Some(_))
   assert_eq(t.audit().filter(fn(f) { !f.contains("edge_node.mbt") }), [])
 }
 

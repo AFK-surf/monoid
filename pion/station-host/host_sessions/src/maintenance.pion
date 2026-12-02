@@ -94,6 +94,15 @@ fn lease_room(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,
   owner.rooms.start(key,true)
 }
 
+// A chat held while it is handed over (sessions/hub.ts `holdChat`): not in a turn, its warm runner ended, then leased as
+// an idle room is, so no turn starts until it is let go.
+fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String) -> Bool {
+  if owner.active.contains(key) { return false }
+  detach_warm_for_retry(owner,key)
+  let at = match db.first("SELECT last_active_at FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => match sql_db::row_val(r,"last_active_at") { Num(d,_) => d.to_int64(); _ => return false }; _ => return false }
+  lease_room(db,jobs,owner,key,at,false)
+}
+
 fn exclusive_paths(db : sql_db::Db,key : String) -> Bool {
   let ws = match db.first("SELECT workspace FROM sessions WHERE key=?",[base_codec::json_str(key)]) {
     Ok(Some(row)) => match station_sys::realpath(text_column(row,"workspace")) { Some(p) => p; None => return false }

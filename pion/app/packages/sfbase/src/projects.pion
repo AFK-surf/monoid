@@ -2,11 +2,11 @@
 // source: projects.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "mbt_compat"
 import "settings"
@@ -452,7 +452,7 @@ fn normalize_collapse_state(def : Bool, raw_exc : Array[String]) -> CollapseStat
     }
   }
   let kept = if uniq.length() > group_collapsed_kept {
-    ({ let __mbt_sl_733 = uniq; mbt_compat::array_slice_clamp(__mbt_sl_733, uniq.length() - group_collapsed_kept, __mbt_sl_733.length()) })
+    ({ let __mbt_sl_734 = uniq; mbt_compat::array_slice_clamp(__mbt_sl_734, uniq.length() - group_collapsed_kept, __mbt_sl_734.length()) })
   } else {
     uniq
   }
@@ -1026,8 +1026,8 @@ fn ProjectListChain::plan(self : ProjectListChain, src : Source) -> ChainAction 
       missing.push(cur)
     }
     let ts = src.topic("projects", self.page_params(cur)).get()
-    { let __mbt_scrut_734 = (ts.value); match __mbt_scrut_734 {
-      Option::Some(_) => { let v = __mbt_scrut_734; {
+    { let __mbt_scrut_735 = (ts.value); match __mbt_scrut_735 {
+      Option::Some(_) => { let v = __mbt_scrut_735; {
         if settings::flag(v, "staleCursor") {
           return ChainAction::Reset
         }
@@ -1114,9 +1114,9 @@ pub fn ProjectListChain::read(self : ProjectListChain, src : Source) -> Projects
       Some(e) => if error is Option::None { error = Some(settings::text(Some(e), "message")) }
       None => ()
     }
-    { let __mbt_scrut_735 = (ts.value); match __mbt_scrut_735 {
+    { let __mbt_scrut_736 = (ts.value); match __mbt_scrut_736 {
       None => loading = true
-      Option::Some(_) => { let v = __mbt_scrut_735; {
+      Option::Some(_) => { let v = __mbt_scrut_736; {
         if settings::flag(v, "staleCursor") {
           stale = true
           break
@@ -1274,8 +1274,8 @@ fn TagListChain::plan(self : TagListChain, src : Source) -> ChainAction {
       missing.push(cur)
     }
     let ts = src.topic("tags", self.page_params(cur)).get()
-    { let __mbt_scrut_736 = (ts.value); match __mbt_scrut_736 {
-      Option::Some(_) => { let v = __mbt_scrut_736; {
+    { let __mbt_scrut_737 = (ts.value); match __mbt_scrut_737 {
+      Option::Some(_) => { let v = __mbt_scrut_737; {
         if settings::flag(v, "staleCursor") {
           return ChainAction::Reset
         }
@@ -1358,9 +1358,9 @@ pub fn TagListChain::read(self : TagListChain, src : Source) -> TagsSnapshot {
       Some(e) => if error is Option::None { error = Some(settings::text(Some(e), "message")) }
       None => ()
     }
-    { let __mbt_scrut_737 = (ts.value); match __mbt_scrut_737 {
+    { let __mbt_scrut_738 = (ts.value); match __mbt_scrut_738 {
       None => loading = true
-      Option::Some(_) => { let v = __mbt_scrut_737; {
+      Option::Some(_) => { let v = __mbt_scrut_738; {
         if settings::flag(v, "staleCursor") {
           stale = true
           break
@@ -1529,9 +1529,9 @@ fn ProjectDetailChain::plan(self : ProjectDetailChain, src : Source) -> ChainAct
     if ts.error is Some(_) {
       has_error = true
     }
-    { let __mbt_scrut_738 = (ts.value); match __mbt_scrut_738 {
+    { let __mbt_scrut_739 = (ts.value); match __mbt_scrut_739 {
       None => loading = true
-      Option::Some(_) => { let v = __mbt_scrut_738; {
+      Option::Some(_) => { let v = __mbt_scrut_739; {
         let rev = settings::text(v, "infoRevision")
         if i == 0 {
           first_rev = rev
@@ -1662,9 +1662,9 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
       Some(e) => if error is Option::None { error = Some(settings::text(Some(e), "message")) }
       None => ()
     }
-    { let __mbt_scrut_739 = (ts.value); match __mbt_scrut_739 {
+    { let __mbt_scrut_740 = (ts.value); match __mbt_scrut_740 {
       None => loading = true
-      Option::Some(_) => { let v = __mbt_scrut_739; {
+      Option::Some(_) => { let v = __mbt_scrut_740; {
         let rev = settings::text(v, "infoRevision")
         if i == 0 {
           first_rev = rev

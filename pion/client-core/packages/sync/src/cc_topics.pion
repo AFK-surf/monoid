@@ -50,6 +50,11 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     "projects" => self.evaluate_projects_topic(id, topic)
     "project" => self.evaluate_project_topic(id, topic)
     "tags" => self.evaluate_tags_topic(id, topic)
+    "stationSearch" => self.evaluate_station_search_topic(id, topic)
+    "driveTransfers" => self.evaluate_drive_transfers_topic(id, topic)
+    "screens" => self.evaluate_station_memory_topic(id, topic)
+    "terminals" => self.evaluate_station_memory_topic(id, topic)
+    "drive" => self.evaluate_drive_topic(id, topic)
     _ => None
   }
 }

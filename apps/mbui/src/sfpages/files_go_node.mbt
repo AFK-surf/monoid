@@ -468,6 +468,7 @@ fn station_switch_node(
       @sf.pick(@sf.t("web-pages.files.switchNote"), choices, at.station, picked, from=Node(b))
       switching.set(@sf.last_presented())
   }, fn(b) {
+    @sf.menu_drag_button(b, count=fn() { drive_stations(src, ws).0.unwrap_or([]).length() }, search=true) |> ignore
     @sf.style_node(b, fn() { switch_button }, in_row=true)
     @sf.hover_ground_node(b)
     b.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore

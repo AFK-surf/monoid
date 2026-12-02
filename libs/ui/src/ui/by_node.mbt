@@ -13,12 +13,16 @@ fn[V] ByNode::new() -> ByNode[V] {
 }
 
 ///|
-fn[V] ByNode::get(self : ByNode[V], id : @view.NodeId) -> V? {
-  let at = id.at
-  if at < 0 || at >= self.gens.length() {
+fn[V] ByNode::is_empty(self : ByNode[V]) -> Bool {
+  self.count == 0
+}
+
+///|
+fn[V] ByNode::get_at(self : ByNode[V], at : Int, gen : Int) -> V? {
+  if self.count == 0 || at < 0 || at >= self.gens.length() {
     return None
   }
-  if self.gens.unsafe_get(at) == id.gen {
+  if self.gens.unsafe_get(at) == gen {
     self.vals.unsafe_get(at)
   } else {
     None
@@ -26,9 +30,18 @@ fn[V] ByNode::get(self : ByNode[V], id : @view.NodeId) -> V? {
 }
 
 ///|
+fn[V] ByNode::get(self : ByNode[V], id : @view.NodeId) -> V? {
+  self.get_at(id.at, id.gen)
+}
+
+///|
+fn[V] ByNode::contains_at(self : ByNode[V], at : Int, gen : Int) -> Bool {
+  self.count != 0 && at >= 0 && at < self.gens.length() && self.gens.unsafe_get(at) == gen
+}
+
+///|
 fn[V] ByNode::contains(self : ByNode[V], id : @view.NodeId) -> Bool {
-  let at = id.at
-  at >= 0 && at < self.gens.length() && self.gens.unsafe_get(at) == id.gen
+  self.contains_at(id.at, id.gen)
 }
 
 ///|
@@ -49,16 +62,20 @@ fn[V] ByNode::put(self : ByNode[V], id : @view.NodeId, v : V) -> Unit {
 }
 
 ///|
-fn[V] ByNode::remove(self : ByNode[V], id : @view.NodeId) -> Unit {
+fn[V] ByNode::remove_at(self : ByNode[V], at : Int, gen : Int) -> Unit {
   if self.count == 0 {
     return
   }
-  let at = id.at
-  if at >= 0 && at < self.gens.length() && self.gens.unsafe_get(at) == id.gen {
+  if at >= 0 && at < self.gens.length() && self.gens.unsafe_get(at) == gen {
     self.gens.unsafe_set(at, -1)
     self.vals.unsafe_set(at, None)
     self.count = self.count - 1
   }
+}
+
+///|
+fn[V] ByNode::remove(self : ByNode[V], id : @view.NodeId) -> Unit {
+  self.remove_at(id.at, id.gen)
 }
 
 ///|
@@ -80,6 +97,24 @@ fn[V] ByNode::keys(self : ByNode[V]) -> Array[@view.NodeId] {
     }
   }
   out
+}
+
+///|
+/// Call `f` for each live `(id, value)` pair stored in index order.
+fn[V] ByNode::each(self : ByNode[V], f : (@view.NodeId, V) -> Unit) -> Unit {
+  if self.count == 0 {
+    return
+  }
+  let len = self.gens.length()
+  for at = 0; at < len; at = at + 1 {
+    let gen = self.gens.unsafe_get(at)
+    if gen >= 0 {
+      match self.vals.unsafe_get(at) {
+        Some(v) => f(({ at, gen } : @view.NodeId), v)
+        None => ()
+      }
+    }
+  }
 }
 
 ///|

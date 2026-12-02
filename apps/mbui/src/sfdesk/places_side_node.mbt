@@ -29,8 +29,8 @@ fn stations_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
         then?=@sfbase.route_open_then(src, w, route),
       )
     }
-    // (its lines in their order: the stations, those that only run tasks under their heading, the devices under
-    // theirs)
+    // (its lines in their order: overview when any station/rig exists, the stations, those that only run tasks under
+    // their heading, the devices under theirs)
     let lines = fn() -> Array[PlaceLine] {
       let out = []
       // Display this machine's station first (matching small-screen `stations_list.mbt`) without changing
@@ -43,6 +43,9 @@ fn stations_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
         here_st + raw.filter(fn(st) { !@settings.is_this_machine(Some(st)) })
       }
       let rigs = @settings.rigs_listed(core, here())
+      if listed.length() > 0 || rigs.length() > 0 {
+        out.push({ key: "ov", data: None, more: false })
+      }
       for i, st in listed {
         let prefix = if @settings.is_this_machine(Some(st)) { "m/" } else { "s/" }
         out.push({ key: prefix + text(Some(st), "station"), data: Some(st), more: i + 1 < listed.length() })
@@ -66,6 +69,7 @@ fn stations_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
     // (worked out once as the list changes, told on only as it comes out otherwise)
     let chosen = @signals.computed(fn(_) {
       match place_route(src, w, "stations") {
+        Some(StationsOverview) => Some("ov")
         Some(Station(a)) => Some(a)
         _ => None
       }
@@ -83,7 +87,34 @@ fn stations_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
       }
       // (its make, which never changes for a block: stations_line_shape's)
       let made_as = stations_line_shape(@signals.untracked(key))
-      if made_as == 0 {
+      if made_as == 6 {
+        let summed = @signals.computed(fn(_) {
+          @sfpages.stations_overview_summary(
+            stations_listed(src, w),
+            @settings.rigs_listed(core, here()),
+            ws_view=src.topic("workspace", { "workspace": Json::string(w.id) }).get().value,
+          )
+        })
+        let ov_label = fn() { @sf.t("web-pages.stations.overview.title") }
+        @sf.nav_item_node(
+          line,
+          list_at,
+          fn() { lit("ov") },
+          ov_label,
+          fn(_) {
+            place_pick[place_key(w.id, "stations")] = Route::StationsOverview
+            @sfbase.show_chosen()
+          },
+          fn(m) { @sf.icon_node(m, "chart", @sf.nav_mark_side, By(fn() { @sf.theme().p.text })) |> ignore },
+          fn(t) { @sf.nav_title_node(t, ov_label) },
+          lines=fn(ls) {
+            ls.show(fn() { summed.get() != "" }, fn(k) {
+              @sf.list_row_line_node(k, fn(r) { @sf.nav_meta_node(r, fn() { summed.get() }) })
+            })
+          },
+          more~,
+        )
+      } else if made_as == 0 {
         @sf.list_heading_node(line, fn() { @sf.t("web-pages.devices.title") }, list_at)
       } else if made_as == 4 {
         @sf.list_heading_node(line, fn() { @sf.t("web-pages.rigs.mode.tasks") }, list_at)
@@ -168,6 +199,17 @@ priv struct PlaceLine {
 }
 
 ///|
+/// Station identity shown on a workspace profile row in `profiles_side_node`.
+#derive(Eq)
+priv struct ProfileStationInfo {
+  address : String
+  name : String
+  emoji : String
+  icon : String
+  online : Bool
+}
+
+///|
 /// The profiles' sidebar (ProfilesNav) in node `s` as wide as the sidebar, where `at` says the block has it:
 /// three-tier layout — 1. Collection (概览 + 批量管理), 2. 新建动作 (＋ 添加 Profile), 3. Individual accounts grouped by
 /// kind and machine logins offered.
@@ -175,6 +217,27 @@ fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
   place_side_node(s, src, tips, at, "profiles", band_add=false, fn(q, core, w, here, list_at, action) {
     let topic_state = fn() { src.topic("profiles", { "scope": Json::string(w.id) }).get() }
     let topic = fn() { topic_state().value }
+    let stations_map = @signals.computed(
+      fn(_) {
+        let out : Map[String, ProfileStationInfo] = Map([])
+        for st in stations_listed(src, w) {
+          let addr = text(Some(st), "station")
+          let name = text(Some(st), "name")
+          if addr != "" && name != "" {
+            out[addr] = {
+              address: addr,
+              name,
+              emoji: text(Some(st), "emoji"),
+              icon: text(Some(st), "icon"),
+              online: flag(Some(st), "online"),
+            }
+          }
+        }
+        out
+      },
+      same=fn(a, b) { a == b },
+    )
+    let station_of = fn(addr : String) -> ProfileStationInfo? { stations_map.get().get(addr) }
     let sorting_keys : @signals.Signal[Bool] = @signals.signal(false)
     let key_order : @signals.Signal[Array[String]?] = @signals.signal(None)
     let raw_list = fn() { items(topic(), "items") }
@@ -444,6 +507,7 @@ fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
           more,
           lit,
           group_of,
+          station_of,
           quota_room_w,
           is_key_shape=made_as == 8,
           sorting_keys=fn() { sorting_keys.get() },
@@ -462,7 +526,9 @@ fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
 /// Which block of the stations' sidebar a line takes as it comes to show (place_list_node's `shape`, by its key): the
 /// devices' heading, a station, a rig, a device, each its own make.
 fn stations_line_shape(key : String) -> Int {
-  if key == "dh" {
+  if key == "ov" {
+    6
+  } else if key == "dh" {
     0
   } else if key == "rh" {
     4
@@ -620,6 +686,7 @@ fn profile_side_row_node(
   more : () -> Bool,
   lit : (String) -> Bool,
   group_of : (String) -> @sfbase.QuotaCompactGroup,
+  station_of : (String) -> ProfileStationInfo?,
   room_w : () -> Double,
   is_key_shape? : Bool = false,
   sorting_keys~ : () -> Bool,
@@ -703,9 +770,34 @@ fn profile_side_row_node(
       @sfbase.show_chosen()
     })
   }
+  let st_info_c = @signals.computed(fn(_) { station_of(text(e(), "station")) }, same=fn(a, b) { a == b })
+  let st_name = fn() {
+    match st_info_c.get() {
+      Some(st) => st.name
+      None => ""
+    }
+  }
   let row_lines = fn(ls : @view.View) {
-    ls.show(at_once=true, fn() { trouble() != "" }, fn(k) {
-      @sf.list_row_line_node(k, fn(r) { @sf.nav_meta_node(r, trouble, look=fn() { trouble_ink(tone()) }) })
+    ls.show(at_once=true, fn() { st_name() != "" || trouble() != "" }, fn(k) {
+      @sf.list_row_line_node(k, fn(r) {
+        r.show(at_once=true, fn() { st_name() != "" }, fn(st) {
+          @sf.style_node(st, fn() { profile_side_station })
+          st.max_width(Is(Some(profile_side_station_max_w))).shrink(Is(0.0)) |> ignore
+          @sfbase.station_mark_at_node(
+            st,
+            fn() { st_info_c.get().map(fn(info) { info.address }).unwrap_or("") },
+            fn() { st_info_c.get().map(fn(info) { info.emoji }).unwrap_or("") },
+            fn() { st_info_c.get().map(fn(info) { info.icon }).unwrap_or("") },
+            Inline,
+            faint=fn() { st_info_c.get().map(fn(info) { !info.online }).unwrap_or(false) },
+          )
+          @sf.nav_meta_node(st, st_name)
+        })
+        r.show(at_once=true, fn() { trouble() != "" }, fn(tr) {
+          tr.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+          @sf.nav_meta_node(tr, trouble, look=fn() { trouble_ink(tone()) })
+        })
+      })
     })
     ls.show(at_once=true, fn() { sub_line() != "" }, fn(k) {
       @sf.list_row_line_node(k, fn(r) { @sf.nav_meta_node(r, sub_line) })
@@ -1065,3 +1157,12 @@ fn heading_words(d : Json?) -> String {
     _ => ""
   }
 }
+
+///|
+/// Inline station mark + name slot inside a profile sidebar row's meta line.
+// kept across runs: a value (no field of it changes)
+let profile_side_station : @ui.Style = @ui.css("row gap=S1 align=ACenter")
+
+///|
+/// Max width of the station slot in a profile sidebar row's meta line (matching connects.mbt's `cn_station_max_w`).
+let profile_side_station_max_w : Double = 120.0

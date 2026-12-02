@@ -104,6 +104,9 @@ pub fn main(w : World) -> Int {
       Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 }
     }
   }
+  if args.length() == 4 && args[1] == "handover" {
+    match handover_case(w,args[2],args[3]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
   if args.length() == 4 && args[1] == "pack-cancel-retry" {
     // Seed a stale leftover workspace.verify from an interrupted prior run and cancel before pack completes.
     let room = args[3].slice(0,args[3].length() - "/workspace".length())
