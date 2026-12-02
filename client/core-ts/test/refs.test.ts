@@ -188,7 +188,7 @@ test("expand_and_marked_keep_latest_title_across_legacy_and_many_mark_lookups", 
 });
 
 test("the mention picker ranks literal titles, syllable prefixes, initials and previews before applying its limit", () => {
-  const rows = [
+  let rows = [
     { id: "preview", title: "Notes", last: { preview: "lx" } },
     { id: "initials", title: "旅行清单" },
     { id: "literal", title: "LX tracker" },
@@ -196,13 +196,13 @@ test("the mention picker ranks literal titles, syllable prefixes, initials and p
   ];
   const find = (q: string, limit = 8) => search({ days: [{ items: rows }] }, q, null, null, limit, [], true).items.map((i: { id: string }) => i.id);
   assert.deepEqual(find("LX", 2), ["literal", "initials"]);
-  for (const q of ["lvxing", "qingd", "lxqd", "旅行 qd"]) assert.deepEqual(find(q), ["initials", "full"]);
+  for (const q of ["lvxing", "LÜxing", "qingd", "lxqd", "旅行 qd", "清单 旅行"]) assert.deepEqual(find(q), ["initials", "full"]);
   assert.deepEqual(find("ingdan"), []);
-  rows[3]!.title = "重庆银行";
+  rows = rows.map((row, i) => i === 3 ? { ...row, title: "重庆银行" } : row);
   for (const q of ["chongqing", "yinhang", "cqyh"]) assert.deepEqual(find(q), ["full"]);
   assert.deepEqual(find("zhongqing"), []);
   assert.deepEqual(find("lvxing"), ["initials"]);
-  rows[1]!.title = "旅 / 行";
+  rows = rows.map((row, i) => i === 1 ? { ...row, title: "旅 / 行" } : row);
   assert.deepEqual(find("lvxing"), []);
 });
 
@@ -215,4 +215,22 @@ test("a literal wins over a full spelling, then initials and a preview", () => {
   ];
   const found = search({ days: [{ items }] }, "an", null, null, 4, [], true);
   assert.deepEqual(found.items.map((i: { title: string }) => i.title), ["AN", "安", "爱宁", "Elsewhere"]);
+});
+
+test("mention prefixes reuse readings and skip unrelated rows in a large day", () => {
+  let reads = 0;
+  const items = Array.from({ length: 3000 }, (_, id) => ({
+    id,
+    get title() { reads++; return id === 100 ? "API 旅行清单" : `调试长期弹窗 ${id}`; },
+  }));
+  const chats = { days: [{ items }] };
+  const find = (q: string) => search(chats, q, null, null, 5, [], true).items.map((r: { id: number }) => r.id);
+  assert.deepEqual(find(""), [0, 1, 2, 3, 4]);
+  assert.deepEqual(find("x"), []);
+  reads = 0;
+  for (const q of ["q", "d", "lv", "lvx", "lvxi", "lvxing", "API lüxing"]) {
+    assert.deepEqual(find(q), q.length === 1 ? [] : [100]);
+  }
+  assert.ok(reads < 100, `unrelated titles read on successive keystrokes: ${reads}`);
+  for (const q of ["tiaoshi", "changqi", "tanchuang"]) assert.deepEqual(find(q), [0, 1, 2, 3, 4]);
 });

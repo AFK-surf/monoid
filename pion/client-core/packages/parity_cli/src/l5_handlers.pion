@@ -13,6 +13,7 @@ import "sql"
 import "store"
 import "sync"
 import "wire"
+import "views"
 
 fn make_real_sqlite_shell(rt : effect::Runtime, world : World) -> shell::Shell {
   shell::Shell::stood_in(
@@ -435,6 +436,21 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
   }
 
   // ── P0-1 Dual-order DB open: Pion creates/migrates DB + ensures shared_sidecar/shared_mark/shared_meta ──
+  if op == "l5real.mentionSearch" {
+    let sh = make_real_sqlite_shell(effect::Runtime::new(), world)
+    let db = match sql::Sql::open(sh, "real") {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) => return Some(err_resp(e.to_string()))
+    }
+    let st = j_s(args, "station")
+    let brief = views::StationBrief::{ address: st, id: st, name: st, emoji: None, icon: None, online: true,
+      updating: false, offline_text: None, reconnecting_text: None, running: 0 }
+    match views::project_chat_search(db, "", [brief], j_s(args, "query"), mentions=true, limit=3) {
+      sql::SqlResult::Ok(v) => return Some(ok_resp(v))
+      sql::SqlResult::Err(e) => return Some(err_resp(e.to_string()))
+    }
+  }
+
   if op == "l5real.initPionDb" {
     let rt = effect::Runtime::new()
     let sh = make_real_sqlite_shell(rt, world)

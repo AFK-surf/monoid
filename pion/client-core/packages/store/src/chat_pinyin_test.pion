@@ -1,72 +1,7 @@
-import "base_codec"
-import "effect"
-import "shell"
-import "sql"
-
-test "chat title reading starts at syllables and breaks on punctuation" {
-  let cache = TitleReadings::new()
-  let cases : Array[(String, String, Int)] = [
-    ("旅行清单", "lvxing", 1),
-    ("旅行清单", "qingd", 1),
-    ("旅行清单", "lxqd", 2),
-    ("旅行清单", "ingdan", 3),
-    ("旅行清单", "清单", 0),
-    ("重庆银行", "chongqing", 1),
-    ("重庆银行", "yinhang", 1),
-    ("重庆银行", "cqyh", 2),
-    ("重庆银行", "zhongqing", 3),
-    ("旅 / 行", "lvxing", 3),
-    ("🧳旅行", "lvxing", 1),
-  ]
-  for c in cases {
-    if cache.rank(c.0, [c.1]) != c.2 { panic("wrong title match: " + c.0 + " / " + c.1) }
+test "title readings preserve syllable boundaries and end a run at punctuation" {
+  let py = read_title("旅行 / 重庆银行")
+  if py.full != "lvxing chongqingyinhang" || py.initials != "lx cqyh" || py.starts[2] != 7 {
+    panic("incorrect title readings")
   }
-}
-
-test "mention search ranks title keys across pages before loading complete rows" {
-  let seen : Array[String] = []
-  let sh = shell::Shell::stood_in(
-    effect::Runtime::new(),
-    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
-    fn(op, args) {
-      if op == "sql.open" {
-        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
-      }
-      let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => panic(op) }
-      let params = match base_codec::json_get(args, "params") { Some(base_codec::Json::Arr(a)) => a; _ => panic(op) }
-      let rows : Array[base_codec::Json] = []
-      if stmt == sql_search_chats() {
-        seen.push("literal")
-        rows.push(base_codec::json_arr([base_codec::json_str("s"), base_codec::json_int(0), base_codec::json_str("raw"),
-          base_codec::json_null(), base_codec::json_int(1), base_codec::json_str("{}")]))
-      } else if stmt.starts_with("SELECT id, lower(") {
-        if sql::col_text(params, 0) != "s" { panic("wrong station") }
-        let cursor = sql::col_text(params, 1)
-        seen.push(cursor)
-        let count = if cursor == "" { 128 } else { 1 }
-        for i in 0..<count {
-          let id = if cursor == "" { "initial-" + i.to_string() } else { "full" }
-          let title = if cursor == "" { "爱宁" } else { "安" }
-          rows.push(base_codec::json_arr([base_codec::json_str(id), base_codec::json_str(title),
-            base_codec::json_null(), base_codec::json_int(i)]))
-        }
-      } else {
-        let keys = sql::col_text(params, 0)
-        if keys != "[[\"s\",\"full\"],[\"s\",\"initial-127\"]]" { panic("wrong keys: " + keys) }
-        seen.push("selected")
-        for id in ["full", "initial-127"] {
-          rows.push(base_codec::json_arr([base_codec::json_str("s"), base_codec::json_int(0), base_codec::json_str(id),
-            base_codec::json_null(), base_codec::json_int(1), base_codec::json_str("{}")]))
-        }
-      }
-      shell::AskResult::Ok(base_codec::json_arr(rows))
-    },
-    fn(n : Int) -> Bytes { Bytes::new(n) },
-  )
-  let db = unwrap_s(sql::Sql::open(sh, "acct"))
-  let hits = unwrap_s(search_chat_titles(db, ["s"], "an", ["an"], TitleReadings::new(), 3))
-  if hits.length() != 3 || hits[0].id != "raw" || hits[1].id != "full" || hits[2].id != "initial-127" {
-    panic("expected literal, full spelling, then initials")
-  }
-  if seen.length() != 4 || seen[2] != "initial-127" { panic("expected two pages and one read of the winning rows") }
+  if roman_mention("x") != "" || roman_mention("lüxing") != "lvxing" { panic("incorrect phonetic query") }
 }

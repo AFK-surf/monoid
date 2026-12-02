@@ -220,11 +220,19 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
   }
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   let briefs = self.confirmed_station_briefs(ws_scope)
-  let readings = match topic.param("elsewhere") {
-    Some(base_codec::Json::Bool(true)) => Some(self.rows_memo.title_readings)
+  let mentions = match topic.param("elsewhere") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  let exclude = match topic.param("exclude") {
+    Some(base_codec::Json::Str(key)) => Some(key)
     _ => None
   }
-  match views::project_chat_search(self.db, ws_scope, briefs, q, limit=lim, title_readings=readings, include_workspace_doc=scope_ok, lang=self.lang) {
+  let include_messages = match topic.param("messages") {
+    Some(base_codec::Json::Num(n, _)) => n > 0.0
+    _ => false
+  }
+  match views::project_chat_search(self.db, ws_scope, briefs, q, limit=lim, mentions=mentions, exclude=exclude, include_messages=include_messages, include_workspace_doc=scope_ok, lang=self.lang) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }

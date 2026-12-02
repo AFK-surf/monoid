@@ -2380,7 +2380,7 @@ export class Views implements Owner {
         const elsewhere = view.elsewhere === true && String(view.query ?? "").trim() !== "";
         // The chats opened on this device first, the latest first, then the rest by when they were last active (refs.ts).
         const opened = refs.openedIn(this.#core.data, view.scope as string);
-        const found = foundOn(rows, refs.search(rows, view.query as string, view.station as string | undefined, view.exclude as string | undefined, elsewhere ? undefined : (view.limit as number | undefined), opened, elsewhere));
+        const found = foundOn(rows, refs.search(rows, view.query as string, view.station as string | undefined, view.exclude as string | undefined, view.limit as number | undefined, opened, elsewhere));
         // With something typed (`elsewhere`, the `@` menu), those of the viewer's other workspaces whose title has it
         // too, each saying whose, ranked so as not to crowd this workspace's (refs.ts withOutside).
         if (elsewhere) {
@@ -2390,7 +2390,7 @@ export class Views implements Owner {
             const theirs = this.#chatsWhole(place.id, false, false, "all");
             if (theirs === undefined || !("ok" in theirs)) continue;
             const theirRows = wholeRows(theirs.ok);
-            for (const item of arr(foundOn(theirRows, refs.search(theirRows, view.query as string, undefined, undefined, undefined, refs.openedIn(this.#core.data, place.id), true)).items)) others.push({ ...item, outside: place.name, ...xshare.markOf(place, "outside") });
+            for (const item of arr(foundOn(theirRows, refs.search(theirRows, view.query as string, undefined, undefined, refs.OUTSIDE_SHOWN, refs.openedIn(this.#core.data, place.id), true, view.scope as string)).items)) others.push({ ...item, outside: place.name, ...xshare.markOf(place, "outside") });
           }
           found.items = refs.withOutside(arr(found.items), others, view.query as string, view.scope as string, view.limit as number | undefined);
         }

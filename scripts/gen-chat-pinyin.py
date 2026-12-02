@@ -34,6 +34,8 @@ packed = "".join(chr(65 + indices[s] // 32) + chr(65 + indices[s] % 32) for s in
 pages = [packed[i:i + 512] for i in range(0, len(packed), 512)]
 # Store only the contextual readings. Avoid enumerating every pronunciation of a character.
 phrases = {
+    "调试": "tiao shi", "調試": "tiao shi", "长期": "chang qi", "長期": "chang qi",
+    "弹窗": "tan chuang", "彈窗": "tan chuang",
     "重庆": "chong qing", "重慶": "chong qing", "重复": "chong fu", "重複": "chong fu",
     "重启": "chong qi", "重啟": "chong qi", "重试": "chong shi", "重試": "chong shi",
     "重构": "chong gou", "重構": "chong gou", "重置": "chong zhi", "重新": "chong xin",

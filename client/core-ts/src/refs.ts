@@ -7,7 +7,7 @@
 // latest 50 of each workspace), then the rest by when they were last active, pinned or not: the owner found the order
 // before, the pinned chats always first and the rest by whichever an agent last touched, useless (the user,
 // 2026-11-10: 「现在引用对话…到底是什么排序」).
-import { titleMatch } from "./chat-pinyin.ts";
+import { reading, roman, titleMatch, type Reading } from "./chat-pinyin.ts";
 import type { Data } from "./data.ts";
 import { t } from "./i18n.ts";
 import { encode } from "./ops.ts";
@@ -170,13 +170,81 @@ export function opened(data: Data, station: string, key: string): void {
   data.put(TABLE, at, kept.slice(Math.max(kept.length - OPENED_KEPT, 0)));
 }
 
+// The list reuses immutable rows and day arrays. Each row owns its readings for its lifetime.
+const mentionReadings = new WeakMap<object, Reading>();
+function rowReading(row: J): Reading | undefined {
+  const title = get(row, "title");
+  if (typeof title !== "string") return undefined;
+  const kept = mentionReadings.get(row);
+  if (kept) return kept;
+  const value = reading(title);
+  mentionReadings.set(row, value);
+  return value;
+}
+
+function searchText(row: J): string {
+  return [get(row, "title"), ...arr(get(row, "agents")).map((a) => get(a, "agentText")),
+    get(row, "stationName"), get(row, "originText"), get(get(row, "last"), "preview")]
+    .filter((s) => typeof s === "string" && s !== "").join("\n").toLowerCase();
+}
+
+// The first three characters select postings. Check the complete query only on those rows.
+// Shorter keys also cover one-letter literal searches and two-letter initials.
+const mentionDays = new WeakMap<J[], Map<string, number[]>>();
+function mentionRows(items: J[], words: readonly string[]): J[] {
+  if (!words.length) return items;
+  let index = mentionDays.get(items);
+  if (!index) {
+    index = new Map();
+    for (const [i, row] of items.entries()) {
+      if (get(row, "pending") === true) continue;
+      const keys = new Set<string>();
+      const add = (text: string, at: number, min: number, kind: string) => {
+        for (let len = min; len <= 3 && at + len <= text.length; len++) {
+          keys.add(kind + text.slice(at, at + len));
+        }
+      };
+      const text = searchText(row);
+      for (let at = 0; at < text.length; at++) add(text, at, 1, "t");
+      const py = rowReading(row);
+      if (py) {
+        for (const at of py.starts) add(py.full, at, 2, "p");
+        for (let at = 0; at < py.initials.length; at++) add(py.initials, at, 2, "p");
+      }
+      for (const key of keys) {
+        const found = index.get(key);
+        if (found) found.push(i);
+        else index.set(key, [i]);
+      }
+    }
+    mentionDays.set(items, index);
+  }
+  // Pick the least common word as the seed. Restore row order for ties between the two postings.
+  let best: number[] | undefined;
+  for (const word of words) {
+    const py = roman(word);
+    const literal = index.get("t" + word.slice(0, 3)) ?? [];
+    const phonetic = py ? index.get("p" + py.slice(0, 3)) ?? [] : [];
+    if (!literal.length && !phonetic.length) return [];
+    if (!best || literal.length + phonetic.length < best.length) {
+      if (!phonetic.length) best = literal;
+      else if (!literal.length) best = phonetic;
+      else best = [...new Set([...literal, ...phonetic])].sort((a, b) => a - b);
+    }
+  }
+  return best!.map((i) => items[i]);
+}
+
 /// What `query` finds among a `chats` view's rows, on every station of theirs: written on `station`, those of the others
 /// say so (`otherStation`), as an agent reads a chat of any. Those whose title has it first, then those it finds only
 /// in what else they say; each in the order the menu has them: those `opened` (`[station, key]`, the latest first),
 /// then the rest by when they were last active, the latest first, pinned chats as any other.
-export function search(chats: J, query: string, station: string | null | undefined, exclude: string | null | undefined, limit: number | null | undefined, opened: readonly (readonly [string, string])[] = [], pinyin = false): J {
+export function search(chats: J, query: string, station: string | null | undefined, exclude: string | null | undefined, limit: number | null | undefined, opened: readonly (readonly [string, string])[] = [], pinyin = false, outsideFor?: string): J {
   const words = terms(query);
-  const rows = arr(get(chats, "days")).flatMap((d) => arr(get(d, "items")));
+  const rows = arr(get(chats, "days")).flatMap((d) => {
+    const items = arr(get(d, "items"));
+    return pinyin ? mentionRows(items, words) : items;
+  });
   // Each opened's place, looked up once: a row by its id and by its key, the lower place.
   const places = new Map<string, number>();
   opened.forEach(([s, k], at) => {
@@ -204,28 +272,16 @@ export function search(chats: J, query: string, station: string | null | undefin
   const active = (i: J): number => (typeof get(i, "lastActiveAt") === "number" ? (get(i, "lastActiveAt") as number) : 0);
   // (only what it finds is ranked, cut to `limit` and copied: a letter typed in the `@` menu walked every chat of the
   // workspace's and its others' whole, each copied, 2026-11-17)
-  const restOf = (i: J) => {
-    if (words.length === 0) return false;
-    const parts: string[] = [];
-    const add = (v: unknown) => {
-      if (typeof v === "string" && v !== "") parts.push(v);
-    };
-    add(get(i, "title"));
-    for (const a of arr(get(i, "agents"))) add(get(a, "agentText"));
-    add(get(i, "stationName"));
-    add(get(i, "originText"));
-    add(get(get(i, "last"), "preview"));
-    if (parts.length === 0) return false;
-    const combined = parts.join("\n").toLowerCase();
-    return words.every((w) => combined.includes(w));
-  };
   const found: { row: J; index: number; match: number; rank: number; active: number }[] = [];
   rows.forEach((row, index) => {
     if (get(row, "pending") === true || matchesExclude(row)) return;
-    const match = titleMatch(get(row, "title"), words, pinyin);
-    if (match < 3 || restOf(row)) found.push({ row, index, match, rank: rank(row), active: active(row) });
+    const match = titleMatch(get(row, "title"), words, pinyin && words.length ? rowReading(row) : undefined);
+    if (outsideFor !== undefined && match === 3) return;
+    const text = match < 3 ? "" : searchText(row);
+    if (match < 3 || words.every((w) => text.includes(w))) found.push({ row, index, match, rank: rank(row), active: active(row) });
   });
-  found.sort((a, b) => a.match - b.match || a.rank - b.rank || b.active - a.active || a.index - b.index);
+  const shared = (row: J) => Number(outsideFor !== undefined && arr(get(get(row, "xshare"), "to")).includes(outsideFor));
+  found.sort((a, b) => shared(b.row) - shared(a.row) || a.match - b.match || a.rank - b.rank || b.active - a.active || a.index - b.index);
   return { items: found.slice(0, limit ?? Infinity).map(({ row: i }) => (station != null && get(i, "station") !== station ? { ...i, otherStation: true } : i)) };
 }
 
@@ -239,7 +295,7 @@ export const OUTSIDE_SHOWN = 3;
 export function withOutside(local: J[], outside: J[], query: string, scope: string, limit: number | null | undefined): J[] {
   const words = terms(query);
   if (words.length === 0) return local;
-  const titled = (i: J) => titleMatch(get(i, "title"), words, true) < 3;
+  const titled = (i: J) => titleMatch(get(i, "title"), words, rowReading(i)) < 3;
   const shared = (i: J) => arr(get(get(i, "xshare"), "to")).includes(scope);
   const theirs = outside.filter(titled);
   const offered = [...theirs.filter(shared), ...theirs.filter((i) => !shared(i))].slice(0, OUTSIDE_SHOWN);

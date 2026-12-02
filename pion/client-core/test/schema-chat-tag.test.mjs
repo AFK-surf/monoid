@@ -69,16 +69,20 @@ class Pion {
   }
 
   // `store::open_account_db` on `sql`; the statements it ran.
-  async open(sql) {
+  async call(sql, op, args) {
     this.sql = sql;
     this.ran = [];
     const resp = await new Promise((resolve) => {
       this.waiting.push(resolve);
-      this.proc.stdin.write(`${JSON.stringify({ op: "l5real.initPionDb", args: {} })}\n`);
+      this.proc.stdin.write(`${JSON.stringify({ op, args })}\n`);
     });
     this.sql = null;
     if ("err" in resp) throw new Error(resp.err);
-    assert.equal(resp.ok.readOnly, false);
+    return resp.ok;
+  }
+
+  async open(sql) {
+    assert.equal((await this.call(sql, "l5real.initPionDb", {})).readOnly, false);
     return this.ran;
   }
 
@@ -197,5 +201,48 @@ test("the triggers keep chat_tag and the columns made of the JSON as Pion and sc
   ensureChatColumns(sql, derive);
   assert.deepEqual(madeOf(sql), before);
   assert.deepEqual(sql.all("SELECT project, made FROM chat WHERE id = 'c2'").map((r) => r.map(num)), [["R", 3]]);
+  sql.close();
+});
+
+test("mention search uses indexed candidates and exact chat keys at 3,000 chats", async () => {
+  const sql = nodeSql(":memory:");
+  await pion.open(sql);
+  sql.exec("BEGIN");
+  for (let i = 0; i < 3000; i++) putChat(sql, String(i), { title: `调试长期弹窗 ${i}` });
+  putChat(sql, "trip", { title: "API 旅行清单" });
+  putChat(sql, "raw", { title: "LX" });
+  putChat(sql, "notes", { title: "Notes", last: { preview: "lx" } });
+  sql.exec("UPDATE chat SET thread=37 WHERE id='trip'; INSERT INTO log_use(kind,station,id,opened) VALUES('entry','ws/st','37',100); UPDATE chat SET pinned_at=100,last_active=101 WHERE id='notes'; COMMIT");
+  const find = async (query, station = "ws/st") => (await pion.call(sql, "l5real.mentionSearch", { query, station })).items.map(r => r.id);
+  assert.deepEqual(await find("lx"), ["raw", "trip", "notes"]);
+  for (const q of ["lv", "lvx", "lüxing", "LÜXING", "清单 旅行", "API lxqd"]) {
+    assert.deepEqual(await find(q), ["trip"]);
+    assert.equal(pion.ran.filter(s => !/^(SELECT|WITH)/.test(s)).length, 0, "warm keystrokes only read the index");
+  }
+  const query = pion.ran.find(s => s.startsWith("WITH needles"));
+  const plan = sql.all("EXPLAIN QUERY PLAN " + query, ['["ws/st"]', '[[0,1,"lvxing"]]', 1, 3, null]).map(r => r[3]).join("\n");
+  assert.match(plan, /SEARCH p USING PRIMARY KEY .*station=\? AND kind=\? AND head>/);
+  assert.equal((plan.match(/SEARCH c USING INDEX sqlite_autoindex_chat_1 \(station=\? AND archived=\? AND id=\?\)/g) ?? []).length, 1, plan);
+  assert.doesNotMatch(plan, /SCAN c\b|chat_recent/);
+  assert.deepEqual(await find("x"), ["raw", "notes"]);
+  assert.deepEqual(await find("q"), []);
+  assert.deepEqual(await find(""), ["trip", "notes", "0"]);
+  for (const q of ["tiaoshi", "changqi", "tanchuang"]) assert.equal((await find(q)).length, 3);
+  assert.deepEqual(await find("lvxing", "other/st"), []);
+  sql.exec("BEGIN");
+  putChat(sql, "trip", { title: "开发" });
+  assert.deepEqual(await find("kaifa"), ["trip"]);
+  sql.exec("ROLLBACK");
+  assert.deepEqual(await find("kaifa"), []);
+  assert.deepEqual(await find("lvxing"), ["trip"]);
+  putChat(sql, "trip", { title: "重庆银行" });
+  assert.deepEqual(await find("lvxing"), []);
+  assert.deepEqual(await find("cqyh"), ["trip"]);
+  sql.run("UPDATE chat SET archived=1 WHERE id='trip'");
+  assert.deepEqual(await find("cqyh"), []);
+  sql.run("UPDATE chat SET archived=0 WHERE id='trip'");
+  assert.deepEqual(await find("cqyh"), ["trip"]);
+  sql.run("DELETE FROM chat WHERE id='trip'");
+  assert.deepEqual(await find("cqyh"), []);
   sql.close();
 });

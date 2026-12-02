@@ -528,6 +528,18 @@ export const pages = [
 ];
 export const phrases: Readonly<Record<string, string>> = {
   // non-ui: pronunciation for title matching
+  "调试": "tiao shi",
+  // non-ui: pronunciation for title matching
+  "調試": "tiao shi",
+  // non-ui: pronunciation for title matching
+  "长期": "chang qi",
+  // non-ui: pronunciation for title matching
+  "長期": "chang qi",
+  // non-ui: pronunciation for title matching
+  "弹窗": "tan chuang",
+  // non-ui: pronunciation for title matching
+  "彈窗": "tan chuang",
+  // non-ui: pronunciation for title matching
   "重庆": "chong qing",
   // non-ui: pronunciation for title matching
   "重慶": "chong qing",
