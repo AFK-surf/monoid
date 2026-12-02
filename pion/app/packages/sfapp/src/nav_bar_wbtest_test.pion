@@ -2,7 +2,7 @@
 // source: nav_bar_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -67,17 +67,17 @@ test "nav bar: back, title and what is at its end on one line (settings' pages)"
       // the standard head: single-row floating bar with circular back, centered inline title, and trailing glass actions on one line
       Some(title) => {
         if mids.length() < 1 || hi - lo > 0.25 || !mbt_compat::arr_iter(mids).any(fn(m) { m.0.contains("设置") }) {
-          { let __mbt_aa_16706 = "\{mode}: the head's line holds \{said}"; panic("abort: fail at nav_bar_wbtest.mbt:52: " + __mbt_aa_16706) }
+          { let __mbt_aa_16725 = "\{mode}: the head's line holds \{said}"; panic("abort: fail at nav_bar_wbtest.mbt:52: " + __mbt_aa_16725) }
         }
         let drawn = mbt_compat::opt_unwrap(ui::view_tree()).drawn()
         match mbt_compat::arr_search_by(drawn, fn(d) { d.words == title }) {
           Some(i) if (drawn[i].y + drawn[i].h / 2.0 - hi).abs() <= 2.0 => ()
-          at => { let __mbt_aa_16707 = "\{mode}: its inline title \{title} at \{mbt_compat::mbt_debug_render(match (at) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf((__mbt_dbg_o_0).to_string())), None => mbt_compat::mbt_debug_none() })}, the head's line at \{mbt_compat::double_to_string(hi)}"; panic("abort: fail at nav_bar_wbtest.mbt:57: " + __mbt_aa_16707) }
+          at => { let __mbt_aa_16726 = "\{mode}: its inline title \{title} at \{mbt_compat::mbt_debug_render(match (at) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf((__mbt_dbg_o_0).to_string())), None => mbt_compat::mbt_debug_none() })}, the head's line at \{mbt_compat::double_to_string(hi)}"; panic("abort: fail at nav_bar_wbtest.mbt:57: " + __mbt_aa_16726) }
         }
       }
       Option::None =>
       if mids.length() < 2 || hi - lo > 0.25 {
-        { let __mbt_aa_16708 = "\{mode}: the bar's line holds \{said}"; panic("abort: fail at nav_bar_wbtest.mbt:62: " + __mbt_aa_16708) }
+        { let __mbt_aa_16727 = "\{mode}: the bar's line holds \{said}"; panic("abort: fail at nav_bar_wbtest.mbt:62: " + __mbt_aa_16727) }
       }
     }
   }
@@ -116,7 +116,7 @@ test "nav bar: under the status bar on the pages that go back a step of their ow
     let least = if standard_head(mode) is Some(_) { 1 } else { 2 }
     let back_there = standard_head(mode) is Option::None || mbt_compat::arr_iter(mids).any(fn(m) { m.0.contains("设置") })
     if mids.length() < least || !back_there || mbt_compat::arr_iter(mids).any(fn(m) { m.1 < 24.0 }) {
-      { let __mbt_aa_16709 = "\{mode}: the bar's line under a 24 status bar holds \{said}"; panic("abort: fail at nav_bar_wbtest.mbt:101: " + __mbt_aa_16709) }
+      { let __mbt_aa_16728 = "\{mode}: the bar's line under a 24 status bar holds \{said}"; panic("abort: fail at nav_bar_wbtest.mbt:101: " + __mbt_aa_16728) }
     }
   }
 }
@@ -162,10 +162,10 @@ test "nav bar: the standard head's back on the same line on every page made once
     let said = mbt_compat::arr_map(at, fn(m) { m.0 + "@" + mbt_compat::double_to_string(m.1) }).join(", ")
     mbt_compat::mbt_println(("standard head under \{mbt_compat::double_to_string(top)}: \{said}; none on the line: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = missing; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}").to_string())
     if !missing.is_empty() {
-      { let __mbt_aa_16710 = "no back on the head's line under a \{mbt_compat::double_to_string(top)} status bar: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = missing; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at nav_bar_wbtest.mbt:147: " + __mbt_aa_16710) }
+      { let __mbt_aa_16729 = "no back on the head's line under a \{mbt_compat::double_to_string(top)} status bar: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = missing; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at nav_bar_wbtest.mbt:147: " + __mbt_aa_16729) }
     }
     if mbt_compat::arr_iter(at).any(fn(m) { m.1 != at[0].1 }) {
-      { let __mbt_aa_16711 = "the standard head's back not on one line under a \{mbt_compat::double_to_string(top)} status bar: \{said}"; panic("abort: fail at nav_bar_wbtest.mbt:150: " + __mbt_aa_16711) }
+      { let __mbt_aa_16730 = "the standard head's back not on one line under a \{mbt_compat::double_to_string(top)} status bar: \{said}"; panic("abort: fail at nav_bar_wbtest.mbt:150: " + __mbt_aa_16730) }
     }
   }
 }

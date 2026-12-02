@@ -515,8 +515,6 @@ jobs:
             pion/base
             pion/rules
             pion/tools/mbt2pion-monoid
-            apps/mbui/e2e/traces
-            apps/mbui/screens
 
       - name: Read pinned mbt2pion commit from manifest.toml
         id: pin
@@ -599,7 +597,6 @@ jobs:
       - name: Build the stillfail_web wasm32 bundle and run test-stillfail-web.mjs
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/apps/mbui"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           # (peak RSS of the cold wasm32 build: pion#273's streamed per-function compile keeps it far under the runner's 7 GB)

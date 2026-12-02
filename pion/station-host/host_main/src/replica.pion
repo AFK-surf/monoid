@@ -3,6 +3,29 @@ import "proc"
 import "host_http"
 import "host_runtime"
 
+enum ExporterCmd {
+  Trim(Channel[Int])
+  Ensure(Channel[Result[Int, String]])
+  Stop(Channel[Result[Unit, String]])
+}
+
+// Tracks whether the replica exporter actor is active (only when a reader binary exists).
+// When `enabled == 0`, `ensure_exporter_running` and `trim_exporter_idle` return immediately
+// without ever sending to an unconsumed channel.
+struct ExporterHandle {
+  enabled : AtomicInt
+  pid : AtomicInt
+  cmds : Channel[ExporterCmd]
+}
+
+fn ExporterHandle::new(enabled : Bool) -> ExporterHandle {
+  ExporterHandle::{
+    enabled: AtomicInt::new(if enabled { 1 } else { 0 }),
+    pid: AtomicInt::new(0),
+    cmds: Channel::new(4),
+  }
+}
+
 fn exporter_ask(w : World, worker : proc::Child, message : json::JsonValue, id : Int64) -> Result[Unit,String] {
   let line = json::stringify(replace_field(replace_field(message,"id",json::JsonValue::JInt(id)),"now",json::JsonValue::JInt(clock_now_ms(w)))) + "\n"
   if proc::child_write_stdin_str(w,worker,line)? != line.length() { return Err("replica exporter input closed") }
@@ -28,31 +51,168 @@ fn exporter_ask(w : World, worker : proc::Child, message : json::JsonValue, id :
   Err("replica exporter disconnected")
 }
 
-fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, pid : AtomicInt) -> Result[Unit,String] {
-  if !fs_exists(w,reader) {
-    return supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events)
-  }
-  let state = state_file(w,data + "/mesh/cloud.json")?
-  let argv = [reader,"--builder","replica-export","--db",data + "/stillfail.db","--replica",data + "/replica","--data-dir",data,"--origin",string_field(state,"station"),"--sep","/","--compact-heads"]
-  let worker = proc::child_spawn(w,argv,proc::spawn_options())?
-  pid.store(proc::child_pid(worker))
-  // The mesh actor will supply admitted memberships. A cloud.json entry alone
-  // cannot authorize exporting a workspace (removed stations and rigs have one).
-  let places = obj([json::field("home",json::JsonValue::JNull),json::field("workspaces",json::JsonValue::JArr([]))])
-  let init = exporter_ask(w,worker,obj([json::field("type",json::JsonValue::JStr("places")),json::field("places",places)]),1L)
-  let result = match init {
-    Ok(_) => supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events)
-    Err(e) => Err(e)
-  }
+fn close_exporter_child(w : World, worker : proc::Child, pid : AtomicInt) -> Result[Unit,String] {
   io_eprintln(w,"stopping replica exporter")
-  host_runtime::cancel(token)
   let closed = exporter_ask(w,worker,obj([json::field("type",json::JsonValue::JStr("close"))]),2L)
   proc::child_close_stdin(w,worker)
   if closed.is_err() { let _ = proc::child_kill_tree(w,worker) }
   pid.store(0)
   let exit = proc::child_wait(w,worker)
   proc::child_close(w,worker)
-  result?
   closed?
   match exit? { Exited(0) => Ok(()); _ => Err("replica exporter exited with an error") }
+}
+
+fn spawn_exporter_child(w : World, argv : Array[String], pid : AtomicInt) -> Result[proc::Child, String] {
+  let worker = proc::child_spawn(w, argv, proc::spawn_options())?
+  pid.store(proc::child_pid(worker))
+  let places = obj([json::field("home", json::JsonValue::JNull), json::field("workspaces", json::JsonValue::JArr([]))])
+  match exporter_ask(w, worker, obj([json::field("type", json::JsonValue::JStr("places")), json::field("places", places)]), 1L) {
+    Ok(_) => Ok(worker)
+    Err(e) => {
+      let _ = close_exporter_child(w, worker, pid)
+      Err(e)
+    }
+  }
+}
+
+fn ensure_exporter_running(exporter : ExporterHandle) -> Result[Int, String] {
+  if exporter.enabled.load() == 0 {
+    return Err("replica exporter unavailable")
+  }
+  let reply : Channel[Result[Int, String]] = Channel::new(1)
+  if !exporter.cmds.send(ExporterCmd::Ensure(reply)) { return Err("replica exporter actor stopped") }
+  match reply.recv_timeout(5000L) {
+    Ok(Some(r)) => r
+    Ok(None) => Err("replica exporter actor stopped")
+    Err(_) => Err("replica exporter ensure timed out")
+  }
+}
+
+// Single-step state transition for the exporter actor (shared by production `run_exporter_actor` and unit tests).
+// Returns `(next_alive, keep_running)`.
+fn step_exporter_cmd[T](
+  cmd : ExporterCmd,
+  alive : Option[T],
+  pid_of : (T) -> Int,
+  is_alive : (T) -> Bool,
+  spawn_fn : () -> Result[T, String],
+  close_fn : (T) -> Result[Unit, String],
+) -> (Option[T], Bool) {
+  match cmd {
+    Trim(reply) => match alive {
+      Some(ch) => {
+        let _ = close_fn(ch)
+        let _ = reply.send(1)
+        (None, true)
+      }
+      None => {
+        let _ = reply.send(0)
+        (None, true)
+      }
+    }
+    Ensure(reply) => {
+      let mut current = alive
+      match current {
+        Some(ch) => if !is_alive(ch) {
+          let _ = close_fn(ch)
+          current = None
+        }
+        None => ()
+      }
+      match current {
+        Some(ch) => {
+          let _ = reply.send(Ok(pid_of(ch)))
+          (Some(ch), true)
+        }
+        None => match spawn_fn() {
+          Ok(ch) => {
+            let p = pid_of(ch)
+            let _ = reply.send(Ok(p))
+            (Some(ch), true)
+          }
+          Err(e) => {
+            let _ = reply.send(Err(e))
+            (None, true)
+          }
+        }
+      }
+    }
+    Stop(reply) => {
+      let sr = match alive {
+        Some(ch) => close_fn(ch)
+        None => Ok(())
+      }
+      let _ = reply.send(sr)
+      (None, false)
+    }
+  }
+}
+
+fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, cmds : Channel[ExporterCmd], ready : Channel[Result[Unit, String]]) -> Unit {
+  let first = match spawn_exporter_child(w, argv, pid) {
+    Ok(ch) => { let _ = ready.send(Ok(())); ch }
+    Err(e) => { let _ = ready.send(Err(e)); return }
+  }
+  let mut alive : Option[proc::Child] = Some(first)
+  while true {
+    match cmds.recv() {
+      Some(cmd) => {
+        let (next_alive, keep) = step_exporter_cmd(
+          cmd,
+          alive,
+          fn(ch : proc::Child) -> Int { proc::child_pid(ch) },
+          fn(ch : proc::Child) -> Bool { match proc::child_try_wait(w, ch) { Ok(None) => true; _ => false } },
+          fn() -> Result[proc::Child, String] { spawn_exporter_child(w, argv, pid) },
+          fn(ch : proc::Child) -> Result[Unit, String] { close_exporter_child(w, ch, pid) },
+        )
+        alive = next_alive
+        if !keep { break }
+      }
+      None => {
+        match alive {
+          Some(ch) => { alive = None; let _ = close_exporter_child(w, ch, pid) }
+          None => ()
+        }
+        break
+      }
+    }
+  }
+}
+
+fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle) -> Result[Unit,String] {
+  if !fs_exists(w,reader) {
+    exporter.enabled.store(0)
+    return supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events)
+  }
+  exporter.enabled.store(1)
+  let pid = exporter.pid
+  let cmds = exporter.cmds
+  let state = state_file(w,data + "/mesh/cloud.json")?
+  let argv = [reader,"--builder","replica-export","--db",data + "/stillfail.db","--replica",data + "/replica","--data-dir",data,"--origin",string_field(state,"station"),"--sep","/","--compact-heads"]
+  let mut result : Result[Unit,String] = Ok(())
+  let mut stop_res : Result[Unit,String] = Ok(())
+  let ready : Channel[Result[Unit,String]] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { run_exporter_actor(w, move argv, pid, cmds, ready) })
+    match ready.recv() {
+      Some(Ok(_)) => {
+        result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events)
+        host_runtime::cancel(token)
+        let done : Channel[Result[Unit,String]] = Channel::new(1)
+        let _ = cmds.send(ExporterCmd::Stop(done))
+        stop_res = match done.recv() { Some(r) => r; None => Ok(()) }
+      }
+      Some(Err(e)) => {
+        host_runtime::cancel(token)
+        result = Err(e)
+      }
+      None => {
+        host_runtime::cancel(token)
+        result = Err("replica exporter startup aborted")
+      }
+    }
+  })
+  result?
+  stop_res
 }

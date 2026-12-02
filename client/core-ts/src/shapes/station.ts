@@ -597,11 +597,16 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["path", "String", { said: true, doc: "直连, 北京中继 (the relay's name, or 中继 host), or 正在选路." }],
     ["via", opt("NetVia"), { doc: "The same as a word to tell apart (a chat's bar marks it with a dot)." }],
   ], { doc: "How this device reaches a station, without its figures: what changes seldom, for the places that name it." }),
+  DiagHop: struct([
+    ["kind", "String", { doc: "local_relay | relay_station" }],
+    ["status", "String", { doc: "ok | error | warn | wait | unknown" }],
+    ["label", "String", { said: true, doc: "Short segment status word." }],
+  ], { doc: "One segment of the three-node connection chain (this device -> relay/cloud -> station)." }),
   DiagWay: struct([
     ["name", "String", { said: true }],
     ["status", "String", { doc: "ok | timeout | refused | error | down" }],
     ["resultText", "String", { said: true }],
-  ], { doc: "One route tried when dialling a station (or a relay's status when no dial attempt is recorded yet)." }),
+  ], { doc: "One route tried when dialling a station (or this device's status to a relay when no dial attempt is recorded yet)." }),
   StationDiag: struct([
     ["cause", "String", { doc: "network | unreached | station | lock | updating | error | silent" }],
     ["summary", "String", { said: true }],
@@ -611,6 +616,10 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["retryText", opt("String"), { said: true }],
     ["lastNetText", opt("String"), { said: true }],
     ["addresses", vec("String"), { default: true }],
+    ["relayNodeText", opt("String"), { said: true, doc: "Middle node label in the connection chain (e.g. Relays 7/8, Cloud & Relays)." }],
+    ["hopsSummary", opt("String"), { said: true, doc: "One-line fault-isolation summary under the connection chain." }],
+    ["hops", vec("DiagHop"), { default: true, doc: "Two segments: [this device -> relay/cloud, relay/cloud -> station]." }],
+    ["waysKind", opt("String"), { doc: "attempts | relays: what `ways` lists." }],
     ["ways", vec("DiagWay"), { default: true }],
     ["copyText", "String"],
   ], { doc: "Local connection diagnostics for an offline or silent station (`stationDiag`)." }),

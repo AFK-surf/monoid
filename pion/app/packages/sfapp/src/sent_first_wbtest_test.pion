@@ -2,7 +2,7 @@
 // source: sent_first_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -33,7 +33,7 @@ test "words sent from a window short of the chat's end: its latest page asked fo
       Some(mbt_compat::MbtJson::Object(m)) => {
         let o = m.copy()
         o.set("newer", mbt_compat::MbtJson::True)
-        { let __mbt_su_b_25269 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_25269.error, version: tp.version + 1 } }
+        { let __mbt_su_b_25299 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_25299.error, version: tp.version + 1 } }
       }
       _ => tp
     }
@@ -41,15 +41,15 @@ test "words sent from a window short of the chat's end: its latest page asked fo
   t.tap_text("发消息")
   t.type_text("先上屏")
   tap_send(t)
-  { let __mbt_aa_25270 = named(calls, "chat.latest").length(); let __mbt_aa_25271 = 1; if !(__mbt_aa_25270 == __mbt_aa_25271) { panic("assert_eq failed at sent_first_wbtest.mbt:30") } }
+  { let __mbt_aa_25300 = named(calls, "chat.latest").length(); let __mbt_aa_25301 = 1; if !(__mbt_aa_25300 == __mbt_aa_25301) { panic("assert_eq failed at sent_first_wbtest.mbt:30") } }
   // read up there meanwhile; the latest page comes: the list at its end
   t.move_to(195.0, 400.0)
   t.wheel(195.0, 400.0, -900.0)
-  { let __mbt_aa_25272 = !t.at_end(); if !(__mbt_aa_25272) { panic("assertion failed at sent_first_wbtest.mbt:34: expected true") } }
+  { let __mbt_aa_25302 = !t.at_end(); if !(__mbt_aa_25302) { panic("assertion failed at sent_first_wbtest.mbt:34: expected true") } }
   short.set(false)
   t.draw()
   t.draw()
-  { let __mbt_aa_25273 = t.at_end(); if !(__mbt_aa_25273) { panic("assertion failed at sent_first_wbtest.mbt:38: expected true") } }
+  { let __mbt_aa_25303 = t.at_end(); if !(__mbt_aa_25303) { panic("assertion failed at sent_first_wbtest.mbt:38: expected true") } }
 }
 
 ///|
@@ -59,14 +59,14 @@ test "refused by the core: what was sent leaves the list, the words back in the 
   t.tap_text("发消息")
   t.type_text("先上屏")
   tap_send(t)
-  { let __mbt_aa_25274 = sent_rows(); let __mbt_aa_25275 = ["o:local:1"]; if !(__mbt_aa_25274 == __mbt_aa_25275) { panic("assert_eq failed at sent_first_wbtest.mbt:48") } }
+  { let __mbt_aa_25304 = sent_rows(); let __mbt_aa_25305 = ["o:local:1"]; if !(__mbt_aa_25304 == __mbt_aa_25305) { panic("assert_eq failed at sent_first_wbtest.mbt:48") } }
   (named(calls, "chat.send")[0].done)(
     Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("invalid_params")), ("message", mbt_compat::MbtJson::String("太长了"))]))),
   )
   t.draw()
-  { let __mbt_aa_25276 = sent_rows(); if !(__mbt_aa_25276 == []) { panic("assert_eq failed at sent_first_wbtest.mbt:53") } }
+  { let __mbt_aa_25306 = sent_rows(); if !(__mbt_aa_25306 == []) { panic("assert_eq failed at sent_first_wbtest.mbt:53") } }
   let (_, words, _, _) = t.ime()
-  { let __mbt_aa_25277 = words; let __mbt_aa_25278 = "先上屏"; if !(__mbt_aa_25277 == __mbt_aa_25278) { panic("assert_eq failed at sent_first_wbtest.mbt:55") } }
+  { let __mbt_aa_25307 = words; let __mbt_aa_25308 = "先上屏"; if !(__mbt_aa_25307 == __mbt_aa_25308) { panic("assert_eq failed at sent_first_wbtest.mbt:55") } }
 }
 
 ///|

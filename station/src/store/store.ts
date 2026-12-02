@@ -5372,14 +5372,14 @@ export class Store {
     });
   }
 
-  /// The session was stopped while it waited: its latest turn, if it ended waiting, is recorded as stopped instead
-  /// (aborted, no longer waiting). Whether it was.
+  /// The session was stopped while it waited (or while paused at its account's concurrency cap): its latest turn, if it
+  /// ended waiting or cap-paused, is recorded as stopped instead (aborted, no longer waiting). Whether it was.
   stopWait(session: string, refill = false): boolean {
     return this.#with((changes) => {
       const n = this.#run(
         `UPDATE turns SET outcome = 'aborted', declared = NULL, wait_seconds = NULL, detail = 'other: stopped while waiting'
          WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL
-           AND (declared = 'waiting' OR (?2 AND outcome = 'failed' AND detail LIKE 'rate_limit:%'))`,
+           AND (declared = 'waiting' OR (outcome = 'failed' AND detail = 'other: session_cap') OR (?2 AND outcome = 'failed' AND detail LIKE 'rate_limit:%'))`,
         session, refill ? 1 : 0,
       );
       if (n > 0) changes.push({ type: "session", key: session });

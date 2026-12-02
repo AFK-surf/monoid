@@ -574,6 +574,70 @@ let st_problem_bad : @ui.TextStyle = st_problem.then(@ui.text_style(color=Danger
 
 ///|
 // kept across runs: a value (no field of it changes)
+let st_diag_chain : @ui.Style = @ui.css("w=Full pt=S1 pb=S1 gap=S2")
+
+///|
+// kept across runs: a value (no field of it changes)
+let st_diag_chain_sep : @ui.Style = @ui.css("w=Full h=SPx bg=Line")
+
+///|
+// kept across runs: a value (no field of it changes)
+let st_diag_chain_row : @ui.Style = @ui.css("row w=Full px=S1 align=ACenter")
+
+///|
+// kept across runs: a value (no field of it changes)
+let st_diag_chain_node : @ui.Style = @ui.css("w=S8 h=S8 radius=Full align=ACenter justify=JCenter")
+
+///|
+// kept across runs: a value (no field of it changes)
+let st_diag_chain_link : @ui.Style = @ui.style(row=true, w=@sf.grow, align=ACenter)
+
+///|
+// kept across runs: a value (no field of it changes)
+let st_diag_chain_bar : @ui.Style = @ui.style(w=@sf.grow, h=S0_5)
+
+///|
+// kept across runs: a value (no field of it changes)
+let st_diag_chain_badge : @ui.Style = @ui.css("w=S5 h=S5 radius=Full align=ACenter justify=JCenter")
+
+///|
+// kept across runs: a value (no field of it changes)
+let st_diag_chain_labels : @ui.Style = @ui.css("row w=Full gap=S2 align=AStart")
+
+///|
+// kept across runs: a value (no field of it changes)
+let st_diag_chain_col_start : @ui.Style = @ui.style(w=@sf.grow, align=AStart)
+
+///|
+// kept across runs: a value (no field of it changes)
+let st_diag_chain_col_center : @ui.Style = @ui.style(w=@sf.grow, align=ACenter)
+
+///|
+// kept across runs: a value (no field of it changes)
+let st_diag_chain_col_end : @ui.Style = @ui.style(w=@sf.grow, align=AEnd)
+
+///|
+// kept across runs: a value (no field of it changes)
+let st_diag_node_label : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, weight=Medium, color=Fg, wrap=false, w=Cut)
+
+///|
+// kept across runs: a value (no field of it changes)
+let st_diag_node_center : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, weight=Medium, color=Fg, center=true, wrap=false, w=Cut)
+
+///|
+// kept across runs: a value (no field of it changes)
+let st_diag_chain_note : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, weight=Medium, color=Muted, w=Full)
+
+///|
+// kept across runs: a value (no field of it changes)
+let st_diag_chain_note_bad : @ui.TextStyle = st_diag_chain_note.then(@ui.text_style(color=Danger))
+
+///|
+// kept across runs: a value (no field of it changes)
+let st_diag_chain_note_warn : @ui.TextStyle = st_diag_chain_note.then(@ui.text_style(color=WarnInk))
+
+///|
+// kept across runs: a value (no field of it changes)
 let st_diag_head : @ui.Style = @ui.css("w=Full gap=S1")
 
 ///|

@@ -2,7 +2,7 @@
 // source: menu_bar_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -22,24 +22,24 @@ test "the menu bar: the system's menus, the pages' actions with their keys here,
   // (the app's words, as it says them as it starts)
   sf::set_words(sfbase::fill)
   let zh = sfbase::menu_bar_json(prefs(mbt_compat::ordered_map_new()), false)
-  { let __mbt_aa_16388 = zh.contains("{\"title\":\"退出 {app}\",\"role\":\"quit\"}"); if !(__mbt_aa_16388) { panic("assertion failed at menu_bar_wbtest.mbt:8: expected true") } }
-  { let __mbt_aa_16389 = zh.contains("{\"title\":\"检查更新…\",\"action\":\"update.check\"}"); if !(__mbt_aa_16389) { panic("assertion failed at menu_bar_wbtest.mbt:9: expected true") } }
-  { let __mbt_aa_16390 = zh.contains("\"title\":\"窗口\""); if !(__mbt_aa_16390) { panic("assertion failed at menu_bar_wbtest.mbt:10: expected true") } }
-  { let __mbt_aa_16391 = zh.contains("\"role\":\"window\""); if !(__mbt_aa_16391) { panic("assertion failed at menu_bar_wbtest.mbt:11: expected true") } }
+  { let __mbt_aa_16407 = zh.contains("{\"title\":\"退出 {app}\",\"role\":\"quit\"}"); if !(__mbt_aa_16407) { panic("assertion failed at menu_bar_wbtest.mbt:8: expected true") } }
+  { let __mbt_aa_16408 = zh.contains("{\"title\":\"检查更新…\",\"action\":\"update.check\"}"); if !(__mbt_aa_16408) { panic("assertion failed at menu_bar_wbtest.mbt:9: expected true") } }
+  { let __mbt_aa_16409 = zh.contains("\"title\":\"窗口\""); if !(__mbt_aa_16409) { panic("assertion failed at menu_bar_wbtest.mbt:10: expected true") } }
+  { let __mbt_aa_16410 = zh.contains("\"role\":\"window\""); if !(__mbt_aa_16410) { panic("assertion failed at menu_bar_wbtest.mbt:11: expected true") } }
   // the menu of the app's icon in Windows' notification area: back, or quit
-  { let __mbt_aa_16392 = zh.contains("{\"title\":\"打开 {app}\",\"items\":[{\"title\":\"打开 {app}\",\"role\":\"show\"},{\"separator\":true},{\"title\":\"退出 {app}\",\"role\":\"quit\"}],\"role\":\"tray\"}"); if !(__mbt_aa_16392) { panic("assertion failed at menu_bar_wbtest.mbt:13: expected true") } }
+  { let __mbt_aa_16411 = zh.contains("{\"title\":\"打开 {app}\",\"items\":[{\"title\":\"打开 {app}\",\"role\":\"show\"},{\"separator\":true},{\"title\":\"退出 {app}\",\"role\":\"quit\"}],\"role\":\"tray\"}"); if !(__mbt_aa_16411) { panic("assertion failed at menu_bar_wbtest.mbt:13: expected true") } }
   // the pages' own: their keys, those of a chat only with one open
-  { let __mbt_aa_16393 = zh.contains("{\"title\":\"新建对话\",\"action\":\"chat.new\",\"enabled\":true,\"keys\":\"Mod+N\"}"); if !(__mbt_aa_16393) { panic("assertion failed at menu_bar_wbtest.mbt:19: expected true") } }
-  { let __mbt_aa_16394 = zh.contains("{\"title\":\"归档对话\",\"action\":\"chat.archive\",\"enabled\":false,\"keys\":\"Shift+Mod+E\"}"); if !(__mbt_aa_16394) { panic("assertion failed at menu_bar_wbtest.mbt:20: expected true") } }
-  { let __mbt_aa_16395 = sfbase::menu_bar_json(prefs(mbt_compat::ordered_map_new()), true).contains("{\"title\":\"归档对话\",\"action\":\"chat.archive\",\"enabled\":true"); if !(__mbt_aa_16395) { panic("assertion failed at menu_bar_wbtest.mbt:21: expected true") } }
+  { let __mbt_aa_16412 = zh.contains("{\"title\":\"新建对话\",\"action\":\"chat.new\",\"enabled\":true,\"keys\":\"Mod+N\"}"); if !(__mbt_aa_16412) { panic("assertion failed at menu_bar_wbtest.mbt:19: expected true") } }
+  { let __mbt_aa_16413 = zh.contains("{\"title\":\"归档对话\",\"action\":\"chat.archive\",\"enabled\":false,\"keys\":\"Shift+Mod+E\"}"); if !(__mbt_aa_16413) { panic("assertion failed at menu_bar_wbtest.mbt:20: expected true") } }
+  { let __mbt_aa_16414 = sfbase::menu_bar_json(prefs(mbt_compat::ordered_map_new()), true).contains("{\"title\":\"归档对话\",\"action\":\"chat.archive\",\"enabled\":true"); if !(__mbt_aa_16414) { panic("assertion failed at menu_bar_wbtest.mbt:21: expected true") } }
   // keys changed in 快捷键: those
-  { let __mbt_aa_16396 = sfbase::menu_bar_json(prefs(({ let __mbt_pairs_26_25 : Array[(String, Array[String])] = [("chat.new", ["Alt+Mod+N"])]; mbt_compat::ordered_map_from_array(__mbt_pairs_26_25) })), false).contains("\"action\":\"chat.new\",\"enabled\":true,\"keys\":\"Alt+Mod+N\""); if !(__mbt_aa_16396) { panic("assertion failed at menu_bar_wbtest.mbt:25: expected true") } }
+  { let __mbt_aa_16415 = sfbase::menu_bar_json(prefs(({ let __mbt_pairs_26_25 : Array[(String, Array[String])] = [("chat.new", ["Alt+Mod+N"])]; mbt_compat::ordered_map_from_array(__mbt_pairs_26_25) })), false).contains("\"action\":\"chat.new\",\"enabled\":true,\"keys\":\"Alt+Mod+N\""); if !(__mbt_aa_16415) { panic("assertion failed at menu_bar_wbtest.mbt:25: expected true") } }
   sf::set_language(Some("en"))
   let en = sfbase::menu_bar_json(prefs(mbt_compat::ordered_map_new()), false)
   sf::set_language(Option::None)
-  { let __mbt_aa_16397 = en.contains("{\"title\":\"Quit {app}\",\"role\":\"quit\"}"); if !(__mbt_aa_16397) { panic("assertion failed at menu_bar_wbtest.mbt:33: expected true") } }
-  { let __mbt_aa_16398 = en.contains("{\"title\":\"Paste\",\"role\":\"paste\"}"); if !(__mbt_aa_16398) { panic("assertion failed at menu_bar_wbtest.mbt:34: expected true") } }
-  { let __mbt_aa_16399 = en.contains("{\"title\":\"Open {app}\",\"role\":\"show\"}"); if !(__mbt_aa_16399) { panic("assertion failed at menu_bar_wbtest.mbt:35: expected true") } }
+  { let __mbt_aa_16416 = en.contains("{\"title\":\"Quit {app}\",\"role\":\"quit\"}"); if !(__mbt_aa_16416) { panic("assertion failed at menu_bar_wbtest.mbt:33: expected true") } }
+  { let __mbt_aa_16417 = en.contains("{\"title\":\"Paste\",\"role\":\"paste\"}"); if !(__mbt_aa_16417) { panic("assertion failed at menu_bar_wbtest.mbt:34: expected true") } }
+  { let __mbt_aa_16418 = en.contains("{\"title\":\"Open {app}\",\"role\":\"show\"}"); if !(__mbt_aa_16418) { panic("assertion failed at menu_bar_wbtest.mbt:35: expected true") } }
 }
 
 ///|
@@ -49,8 +49,8 @@ test "the menu bar's items are their keys: 收起/展开侧边栏 chosen folds t
   let before = sfdesk::wide.folded.get()
   t.post(hostapi::system_channel, "{\"menu\":\"sidebar.toggle\"}")
   t.frame()
-  { let __mbt_aa_16400 = sfdesk::wide.folded.get(); let __mbt_aa_16401 = !before; if !(__mbt_aa_16400 == __mbt_aa_16401) { panic("assert_eq failed at menu_bar_wbtest.mbt:45") } }
+  { let __mbt_aa_16419 = sfdesk::wide.folded.get(); let __mbt_aa_16420 = !before; if !(__mbt_aa_16419 == __mbt_aa_16420) { panic("assert_eq failed at menu_bar_wbtest.mbt:45") } }
   // done once: the frame after does nothing more
   t.frame()
-  { let __mbt_aa_16402 = sfdesk::wide.folded.get(); let __mbt_aa_16403 = !before; if !(__mbt_aa_16402 == __mbt_aa_16403) { panic("assert_eq failed at menu_bar_wbtest.mbt:48") } }
+  { let __mbt_aa_16421 = sfdesk::wide.folded.get(); let __mbt_aa_16422 = !before; if !(__mbt_aa_16421 == __mbt_aa_16422) { panic("assert_eq failed at menu_bar_wbtest.mbt:48") } }
 }

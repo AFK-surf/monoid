@@ -2,7 +2,7 @@
 // source: scope_told_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -48,16 +48,16 @@ fn scope_dismissed(how : (ui::Tester) -> Unit) -> Array[Bool] {
       seen.push(open())
       t.draw()
       seen.push(open())
-      { let __mbt_aa_24879 = shown; let __mbt_aa_24880 : String = "its lengths shown: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24879) { panic("assertion failed at scope_told_wbtest.mbt:36: " + __mbt_aa_24880) } }
+      { let __mbt_aa_24909 = shown; let __mbt_aa_24910 : String = "its lengths shown: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24909) { panic("assertion failed at scope_told_wbtest.mbt:36: " + __mbt_aa_24910) } }
       seen
     }
-    _ => { { let __mbt_aa_24878 = "no 本对话内"; panic("abort: fail at scope_told_wbtest.mbt:20: " + __mbt_aa_24878) } }
+    _ => { { let __mbt_aa_24908 = "no 本对话内"; panic("abort: fail at scope_told_wbtest.mbt:20: " + __mbt_aa_24908) } }
   }
 }
 
 ///|
 test "a request's length menu dismissed by Escape: closed as the key is taken; the frame after closes nothing more, opened again its own" {
-  { let __mbt_aa_24881 = scope_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_24882 = [true, false, false, true, true]; if !(__mbt_aa_24881 == __mbt_aa_24882) { panic("assert_eq failed at scope_told_wbtest.mbt:42") } }
+  { let __mbt_aa_24911 = scope_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_24912 = [true, false, false, true, true]; if !(__mbt_aa_24911 == __mbt_aa_24912) { panic("assert_eq failed at scope_told_wbtest.mbt:42") } }
 }
 
 ///|
@@ -68,7 +68,7 @@ test "a request's length menu dismissed by a press on the page: closed as it goe
     down.push(t.takes_back())
     t.touch_at(2, 880.0, 680.0, t.time())
   })
-  { let __mbt_aa_24883 = (down, seen); let __mbt_aa_24884 = ([false], [true, false, false, true, true]); if !(__mbt_aa_24883 == __mbt_aa_24884) { panic("assert_eq failed at scope_told_wbtest.mbt:53") } }
+  { let __mbt_aa_24913 = (down, seen); let __mbt_aa_24914 = ([false], [true, false, false, true, true]); if !(__mbt_aa_24913 == __mbt_aa_24914) { panic("assert_eq failed at scope_told_wbtest.mbt:53") } }
 }
 
 ///|
@@ -77,5 +77,5 @@ test "a request's 本对话内 pressed again with its menu open, then Escape at 
     let t = scope_tester()
     button_then_escape(t, "本对话内", fn() { t.takes_back() }, frames)
   }
-  { let __mbt_aa_24885 = (run(false), run(true)); let __mbt_aa_24886 = ([false, false, false], [false, false, false]); if !(__mbt_aa_24885 == __mbt_aa_24886) { panic("assert_eq failed at scope_told_wbtest.mbt:62") } }
+  { let __mbt_aa_24915 = (run(false), run(true)); let __mbt_aa_24916 = ([false, false, false], [false, false, false]); if !(__mbt_aa_24915 == __mbt_aa_24916) { panic("assert_eq failed at scope_told_wbtest.mbt:62") } }
 }

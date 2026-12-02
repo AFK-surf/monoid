@@ -2,7 +2,7 @@
 // source: row_hand_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -44,12 +44,12 @@ test "a row swiped left a little: what it uncovers past its end on the chip's gr
   t.hold_drag(300.0, y, 240.0, y)
   let chip = sf::theme().p.chip
   let under = mbt_compat::arr_filter(row_band_rects(t, y), fn(e) { (e.1).4 == chip })
-  { let __mbt_aa_24733 = mbt_compat::arr_iter(under).any(fn(e) { (e.1).0 <= 390.0 - 60.0 + 1.0 && (e.1).0 >= 390.0 - 60.0 - 1.0 && (e.1).0 + (e.1).2 >= 390.0 }); let __mbt_aa_24734 : String = "the chip's ground from where the row ends to the window's: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = row_band_rects(t, y); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_12.4).to_string())]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24733) { panic("assertion failed at row_hand_wbtest.mbt:33: " + __mbt_aa_24734) } }
+  { let __mbt_aa_24763 = mbt_compat::arr_iter(under).any(fn(e) { (e.1).0 <= 390.0 - 60.0 + 1.0 && (e.1).0 >= 390.0 - 60.0 - 1.0 && (e.1).0 + (e.1).2 >= 390.0 }); let __mbt_aa_24764 : String = "the chip's ground from where the row ends to the window's: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = row_band_rects(t, y); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_12.4).to_string())]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24763) { panic("assertion failed at row_hand_wbtest.mbt:33: " + __mbt_aa_24764) } }
   let (wx, _) = mbt_compat::opt_unwrap(t.find("归档"))
-  { let __mbt_aa_24735 = wx > 390.0 - 60.0 && wx < 390.0; let __mbt_aa_24736 : String = "归档 where the row has uncovered: \{mbt_compat::double_to_string(wx)}"; if !(__mbt_aa_24735) { panic("assertion failed at row_hand_wbtest.mbt:38: " + __mbt_aa_24736) } }
+  { let __mbt_aa_24765 = wx > 390.0 - 60.0 && wx < 390.0; let __mbt_aa_24766 : String = "归档 where the row has uncovered: \{mbt_compat::double_to_string(wx)}"; if !(__mbt_aa_24765) { panic("assertion failed at row_hand_wbtest.mbt:38: " + __mbt_aa_24766) } }
   t.release(240.0, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24737 = named(calls, "chat.archive").length(); let __mbt_aa_24738 = 0; if !(__mbt_aa_24737 == __mbt_aa_24738) { panic("assert_eq failed at row_hand_wbtest.mbt:41") } }
+  { let __mbt_aa_24767 = named(calls, "chat.archive").length(); let __mbt_aa_24768 = 0; if !(__mbt_aa_24767 == __mbt_aa_24768) { panic("assert_eq failed at row_hand_wbtest.mbt:41") } }
 }
 
 ///|
@@ -65,7 +65,7 @@ test "a row swiped left less than 归档 is wide: of 归档 only what the row ha
   let words = mbt_compat::arr_filter(t
     .glyph_clips(), fn(e) { (e.0 .0 + e.0 .2) / 2.0 > 320.0 && e.0 .1 < wy && e.0 .3 > wy })
 
-  { let __mbt_aa_24739 = mbt_compat::arr_iter(words).all(fn(e) { sf::dmin(e.0 .2, e.1 .2) <= sf::dmax(e.0 .0, e.1 .0) || sf::dmax(e.0 .0, e.1 .0) >= 390.0 - 20.0 - 0.5 }); let __mbt_aa_24740 : String = "of 归档 only what is past where the row ends shows: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = words; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_11 = __mbt_dbg_t_1.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_11.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_11.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_11.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_11.3))]) }, { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24739) { panic("assertion failed at row_hand_wbtest.mbt:57: " + __mbt_aa_24740) } }
+  { let __mbt_aa_24769 = mbt_compat::arr_iter(words).all(fn(e) { sf::dmin(e.0 .2, e.1 .2) <= sf::dmax(e.0 .0, e.1 .0) || sf::dmax(e.0 .0, e.1 .0) >= 390.0 - 20.0 - 0.5 }); let __mbt_aa_24770 : String = "of 归档 only what is past where the row ends shows: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = words; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_11 = __mbt_dbg_t_1.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_11.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_11.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_11.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_11.3))]) }, { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24769) { panic("assertion failed at row_hand_wbtest.mbt:57: " + __mbt_aa_24770) } }
   t.release(280.0, y)
   t.run_for(ui::move_most_ms)
 }
@@ -78,7 +78,7 @@ test "a row swiped left past the line letting go archives at: what it uncovers i
   t.hold_drag(340.0, y, 140.0, y)
   t.run_for(ui::move_most_ms)
   let ink = sf::theme().p.text
-  { let __mbt_aa_24741 = mbt_compat::arr_iter(row_band_rects(t, y)).any(fn(e) { (e.1).4 == ink && (e.1).0 + (e.1).2 >= 390.0 && (e.1).0 <= 390.0 - 199.0 }); let __mbt_aa_24742 : String = "the ink's ground past the row's end: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = row_band_rects(t, y); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_12.4).to_string())]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24741) { panic("assertion failed at row_hand_wbtest.mbt:73: " + __mbt_aa_24742) } }
+  { let __mbt_aa_24771 = mbt_compat::arr_iter(row_band_rects(t, y)).any(fn(e) { (e.1).4 == ink && (e.1).0 + (e.1).2 >= 390.0 && (e.1).0 <= 390.0 - 199.0 }); let __mbt_aa_24772 : String = "the ink's ground past the row's end: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = row_band_rects(t, y); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_12.4).to_string())]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24771) { panic("assertion failed at row_hand_wbtest.mbt:73: " + __mbt_aa_24772) } }
   t.release(140.0, y)
 }
 
@@ -89,7 +89,7 @@ test "a row held for its menu: lifted over the menu's scrim, a card of the raise
   let (_, y) = mbt_compat::opt_unwrap(t.find("盯着 CI，绿了告诉我"))
   hold_row(t, "盯着 CI，绿了告诉我")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24743 = t.find("重命名") is Some(_); let __mbt_aa_24744 : String = "its menu up"; if !(__mbt_aa_24743) { panic("assertion failed at row_hand_wbtest.mbt:87: " + __mbt_aa_24744) } }
+  { let __mbt_aa_24773 = t.find("重命名") is Some(_); let __mbt_aa_24774 : String = "its menu up"; if !(__mbt_aa_24773) { panic("assertion failed at row_hand_wbtest.mbt:87: " + __mbt_aa_24774) } }
   let order = t.drawn_order()
   // (the scrim: the whole window's)
   let mut scrim : Option[Int] = Option::None
@@ -112,16 +112,16 @@ test "a row held for its menu: lifted over the menu's scrim, a card of the raise
     mbt_compat::arr_map(mbt_compat::arr_filter(row_band_rects(t, y), fn(e) { (e.1).4 == raised && (e.1).2 > 300.0 }), fn(e) { (e.0, ((e.1).0, (e.1).1, (e.1).2, (e.1).3)) })
 
   }
-  { let __mbt_aa_24745 = cards.length() == 1; let __mbt_aa_24746 : String = "one lifted card (liquid glass or solid raised): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = cards; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24745) { panic("assertion failed at row_hand_wbtest.mbt:110: " + __mbt_aa_24746) } }
-  let (k, __mbt_tup_24747) = cards[0]; let (cx, _, cw, _) = __mbt_tup_24747
+  { let __mbt_aa_24775 = cards.length() == 1; let __mbt_aa_24776 : String = "one lifted card (liquid glass or solid raised): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = cards; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24775) { panic("assertion failed at row_hand_wbtest.mbt:110: " + __mbt_aa_24776) } }
+  let (k, __mbt_tup_24777) = cards[0]; let (cx, _, cw, _) = __mbt_tup_24777
   // drawn in from the screen's sides
-  { let __mbt_aa_24748 = cx > 1.0 && cx + cw < 389.0; let __mbt_aa_24749 : String = "drawn in: \{mbt_compat::double_to_string(cx)} \{mbt_compat::double_to_string(cw)}"; if !(__mbt_aa_24748) { panic("assertion failed at row_hand_wbtest.mbt:113: " + __mbt_aa_24749) } }
+  { let __mbt_aa_24778 = cx > 1.0 && cx + cw < 389.0; let __mbt_aa_24779 : String = "drawn in: \{mbt_compat::double_to_string(cx)} \{mbt_compat::double_to_string(cw)}"; if !(__mbt_aa_24778) { panic("assertion failed at row_hand_wbtest.mbt:113: " + __mbt_aa_24779) } }
   match scrim {
-    Some(s) => { let __mbt_aa_24750 = k > s; let __mbt_aa_24751 : String = "the card \{k} over the scrim \{s}"; if !(__mbt_aa_24750) { panic("assertion failed at row_hand_wbtest.mbt:115: " + __mbt_aa_24751) } }
-    Option::None => { let __mbt_aa_24752 = "no scrim drawn"; panic("abort: fail at row_hand_wbtest.mbt:116: " + __mbt_aa_24752) }
+    Some(s) => { let __mbt_aa_24780 = k > s; let __mbt_aa_24781 : String = "the card \{k} over the scrim \{s}"; if !(__mbt_aa_24780) { panic("assertion failed at row_hand_wbtest.mbt:115: " + __mbt_aa_24781) } }
+    Option::None => { let __mbt_aa_24782 = "no scrim drawn"; panic("abort: fail at row_hand_wbtest.mbt:116: " + __mbt_aa_24782) }
   }
   // its shadow under it
-  { let __mbt_aa_24753 = mbt_compat::arr_iter(t.drawn_shadows()).any(fn(s) { s.1 < y && s.1 + s.3 > y && s.2 > 300.0 }); let __mbt_aa_24754 : String = "its shadow"; if !(__mbt_aa_24753) { panic("assertion failed at row_hand_wbtest.mbt:119: " + __mbt_aa_24754) } }
+  { let __mbt_aa_24783 = mbt_compat::arr_iter(t.drawn_shadows()).any(fn(s) { s.1 < y && s.1 + s.3 > y && s.2 > 300.0 }); let __mbt_aa_24784 : String = "its shadow"; if !(__mbt_aa_24783) { panic("assertion failed at row_hand_wbtest.mbt:119: " + __mbt_aa_24784) } }
   // its menu gone, it is let down: no card left
   t.tap(200.0, 60.0)
   t.run_for(ui::move_most_ms * 2.0)
@@ -129,7 +129,7 @@ test "a row held for its menu: lifted over the menu's scrim, a card of the raise
   let down_glass = mbt_compat::arr_iter(t
     .drawn_order())
   .any(fn(o) { o.0 == 6 && o.2 < y && o.2 + o.4 > y && o.3 > 300.0 && o.4 < 120.0 })
-  { let __mbt_aa_24755 = mbt_compat::arr_iter(row_band_rects(t, y)).all(fn(e) { (e.1).4 != raised }) && !down_glass; let __mbt_aa_24756 : String = "let down"; if !(__mbt_aa_24755) { panic("assertion failed at row_hand_wbtest.mbt:127: " + __mbt_aa_24756) } }
+  { let __mbt_aa_24785 = mbt_compat::arr_iter(row_band_rects(t, y)).all(fn(e) { (e.1).4 != raised }) && !down_glass; let __mbt_aa_24786 : String = "let down"; if !(__mbt_aa_24785) { panic("assertion failed at row_hand_wbtest.mbt:127: " + __mbt_aa_24786) } }
 }
 
 ///|
@@ -140,7 +140,7 @@ test "a row low in the list held for its menu: lifted clear of the sheet its men
   hold_row(t, "把旧的截图都换成新的")
   t.run_for(ui::move_most_ms)
   let (_, menu_y, _, _) = mbt_compat::opt_unwrap(t.rect_of("重命名"))
-  { let __mbt_aa_24757 = y > menu_y - 40.0; let __mbt_aa_24758 : String = "the row where the sheet comes up: \{mbt_compat::double_to_string(y)} against \{mbt_compat::double_to_string(menu_y)}"; if !(__mbt_aa_24757) { panic("assertion failed at row_hand_wbtest.mbt:138: " + __mbt_aa_24758) } }
+  { let __mbt_aa_24787 = y > menu_y - 40.0; let __mbt_aa_24788 : String = "the row where the sheet comes up: \{mbt_compat::double_to_string(y)} against \{mbt_compat::double_to_string(menu_y)}"; if !(__mbt_aa_24787) { panic("assertion failed at row_hand_wbtest.mbt:138: " + __mbt_aa_24788) } }
   let raised = sf::theme().p.raised
 
   let glass_cards = mbt_compat::arr_map(mbt_compat::arr_filter(t
@@ -154,7 +154,7 @@ test "a row low in the list held for its menu: lifted clear of the sheet its men
       .drawn_rects(), fn(r) { r.4 == raised && r.2 > 300.0 && r.3 < 120.0 }), fn(r) { (r.0, r.1, r.2, r.3) })
 
   }
-  { let __mbt_aa_24759 = cards.length() == 1; let __mbt_aa_24760 : String = "its card: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = cards; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24759) { panic("assertion failed at row_hand_wbtest.mbt:152: " + __mbt_aa_24760) } }
+  { let __mbt_aa_24789 = cards.length() == 1; let __mbt_aa_24790 : String = "its card: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = cards; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24789) { panic("assertion failed at row_hand_wbtest.mbt:152: " + __mbt_aa_24790) } }
   let (_, cy, _, ch) = cards[0]
-  { let __mbt_aa_24761 = cy + ch + 12.0 <= menu_y; let __mbt_aa_24762 : String = "clear of the sheet: card \{mbt_compat::double_to_string(cy)}+\{mbt_compat::double_to_string(ch)}, its menu at \{mbt_compat::double_to_string(menu_y)}"; if !(__mbt_aa_24761) { panic("assertion failed at row_hand_wbtest.mbt:154: " + __mbt_aa_24762) } }
+  { let __mbt_aa_24791 = cy + ch + 12.0 <= menu_y; let __mbt_aa_24792 : String = "clear of the sheet: card \{mbt_compat::double_to_string(cy)}+\{mbt_compat::double_to_string(ch)}, its menu at \{mbt_compat::double_to_string(menu_y)}"; if !(__mbt_aa_24791) { panic("assertion failed at row_hand_wbtest.mbt:154: " + __mbt_aa_24792) } }
 }

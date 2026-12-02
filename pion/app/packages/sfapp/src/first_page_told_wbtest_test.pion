@@ -2,7 +2,7 @@
 // source: first_page_told_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -24,12 +24,12 @@ fn first_told_src(out : signals::Signal[Bool], failed? : signals::Signal[Bool]) 
   let failed = match failed { Some(__mbt_v) => __mbt_v, None => signals::signal(false) }
 
   let base = sffixture::fixture("home")
-  { let __mbt_su_b_13643 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_13662 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "accounts" && out.get() {
       return sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array([])), error: Option::None, version: 1 }
     }
     base.topic(name, params).get().snapshot()
-  }, topic_key: __mbt_su_b_13643.topic_key, topic_keyed: __mbt_su_b_13643.topic_keyed, topic_scope: __mbt_su_b_13643.topic_scope, topic_alive: __mbt_su_b_13643.topic_alive, topic_lease_own: __mbt_su_b_13643.topic_lease_own, waits: __mbt_su_b_13643.waits, generation: __mbt_su_b_13643.generation, call: __mbt_su_b_13643.call, call_bytes: __mbt_su_b_13643.call_bytes, read_bytes: __mbt_su_b_13643.read_bytes, read_going: __mbt_su_b_13643.read_going, stream: __mbt_su_b_13643.stream, cancel: __mbt_su_b_13643.cancel, sign_in: __mbt_su_b_13643.sign_in, signing_in: __mbt_su_b_13643.signing_in, sign_in_step: __mbt_su_b_13643.sign_in_step, picture: __mbt_su_b_13643.picture, picture_waits: __mbt_su_b_13643.picture_waits, fatal: fn() { if failed.get() { Some("the core failed") } else { (base.fatal)() } }, file: __mbt_su_b_13643.file, poster: __mbt_su_b_13643.poster, draft_picture: __mbt_su_b_13643.draft_picture, images: __mbt_su_b_13643.images, now: __mbt_su_b_13643.now, leave: __mbt_su_b_13643.leave, release: __mbt_su_b_13643.release, refresh: __mbt_su_b_13643.refresh, read_only: __mbt_su_b_13643.read_only, reads_ahead: __mbt_su_b_13643.reads_ahead, asks_devices: __mbt_su_b_13643.asks_devices, asks_outline: __mbt_su_b_13643.asks_outline, switches_ahead: __mbt_su_b_13643.switches_ahead, asks_station_updates: __mbt_su_b_13643.asks_station_updates, asks_station_move: __mbt_su_b_13643.asks_station_move, asks_station_workspaces: __mbt_su_b_13643.asks_station_workspaces, asks_terminals: __mbt_su_b_13643.asks_terminals, asks_agent_rates: __mbt_su_b_13643.asks_agent_rates, swr_views: __mbt_su_b_13643.swr_views, gates_opens: __mbt_su_b_13643.gates_opens } }
+  }, topic_key: __mbt_su_b_13662.topic_key, topic_keyed: __mbt_su_b_13662.topic_keyed, topic_scope: __mbt_su_b_13662.topic_scope, topic_alive: __mbt_su_b_13662.topic_alive, topic_lease_own: __mbt_su_b_13662.topic_lease_own, waits: __mbt_su_b_13662.waits, generation: __mbt_su_b_13662.generation, call: __mbt_su_b_13662.call, call_bytes: __mbt_su_b_13662.call_bytes, read_bytes: __mbt_su_b_13662.read_bytes, read_going: __mbt_su_b_13662.read_going, stream: __mbt_su_b_13662.stream, cancel: __mbt_su_b_13662.cancel, sign_in: __mbt_su_b_13662.sign_in, signing_in: __mbt_su_b_13662.signing_in, sign_in_step: __mbt_su_b_13662.sign_in_step, picture: __mbt_su_b_13662.picture, picture_waits: __mbt_su_b_13662.picture_waits, fatal: fn() { if failed.get() { Some("the core failed") } else { (base.fatal)() } }, file: __mbt_su_b_13662.file, poster: __mbt_su_b_13662.poster, draft_picture: __mbt_su_b_13662.draft_picture, images: __mbt_su_b_13662.images, now: __mbt_su_b_13662.now, leave: __mbt_su_b_13662.leave, release: __mbt_su_b_13662.release, refresh: __mbt_su_b_13662.refresh, read_only: __mbt_su_b_13662.read_only, reads_ahead: __mbt_su_b_13662.reads_ahead, asks_devices: __mbt_su_b_13662.asks_devices, asks_outline: __mbt_su_b_13662.asks_outline, switches_ahead: __mbt_su_b_13662.switches_ahead, asks_station_updates: __mbt_su_b_13662.asks_station_updates, asks_station_move: __mbt_su_b_13662.asks_station_move, asks_station_workspaces: __mbt_su_b_13662.asks_station_workspaces, asks_terminals: __mbt_su_b_13662.asks_terminals, asks_agent_rates: __mbt_su_b_13662.asks_agent_rates, swr_views: __mbt_su_b_13662.swr_views, gates_opens: __mbt_su_b_13662.gates_opens } }
 }
 
 ///|
@@ -48,13 +48,13 @@ test "the first page's time told once: not again as it is built anew, the core f
   let src = first_told_src(signals::signal(false), failed=failed)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_told_wbtest.mbt:35:11-35:100@stillfail")
   t.run_for(first_page_ms + 100.0)
-  { let __mbt_aa_13644 = first_shown.get(); let __mbt_aa_13645 : String = "shown"; if !(__mbt_aa_13644) { panic("assertion failed at first_page_told_wbtest.mbt:37: " + __mbt_aa_13645) } }
-  { let __mbt_aa_13646 = told.length(); let __mbt_aa_13647 = 1; if !(__mbt_aa_13646 == __mbt_aa_13647) { panic("assert_eq failed at first_page_told_wbtest.mbt:38") } }
+  { let __mbt_aa_13663 = first_shown.get(); let __mbt_aa_13664 : String = "shown"; if !(__mbt_aa_13663) { panic("assertion failed at first_page_told_wbtest.mbt:37: " + __mbt_aa_13664) } }
+  { let __mbt_aa_13665 = told.length(); let __mbt_aa_13666 = 1; if !(__mbt_aa_13665 == __mbt_aa_13666) { panic("assert_eq failed at first_page_told_wbtest.mbt:38") } }
   failed.set(true)
   t.run_for(first_told_away_ms)
   failed.set(false)
   t.run_for(first_page_ms + 100.0)
-  { let __mbt_aa_13648 = told.length(); let __mbt_aa_13649 = 1; if !(__mbt_aa_13648 == __mbt_aa_13649) { panic("assert_eq failed at first_page_told_wbtest.mbt:43") } }
+  { let __mbt_aa_13667 = told.length(); let __mbt_aa_13668 = 1; if !(__mbt_aa_13667 == __mbt_aa_13668) { panic("assert_eq failed at first_page_told_wbtest.mbt:43") } }
 }
 
 ///|
@@ -68,13 +68,13 @@ test "the first page's time told once: not again as it is built anew, signed out
   let src = first_told_src(out)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_told_wbtest.mbt:55:11-55:100@stillfail")
   t.run_for(first_page_ms + 100.0)
-  { let __mbt_aa_13650 = first_shown.get(); let __mbt_aa_13651 : String = "shown"; if !(__mbt_aa_13650) { panic("assertion failed at first_page_told_wbtest.mbt:57: " + __mbt_aa_13651) } }
-  { let __mbt_aa_13652 = told.length(); let __mbt_aa_13653 = 1; if !(__mbt_aa_13652 == __mbt_aa_13653) { panic("assert_eq failed at first_page_told_wbtest.mbt:58") } }
+  { let __mbt_aa_13669 = first_shown.get(); let __mbt_aa_13670 : String = "shown"; if !(__mbt_aa_13669) { panic("assertion failed at first_page_told_wbtest.mbt:57: " + __mbt_aa_13670) } }
+  { let __mbt_aa_13671 = told.length(); let __mbt_aa_13672 = 1; if !(__mbt_aa_13671 == __mbt_aa_13672) { panic("assert_eq failed at first_page_told_wbtest.mbt:58") } }
   out.set(true)
   t.run_for(first_told_away_ms)
   out.set(false)
   t.run_for(first_page_ms + 100.0)
-  { let __mbt_aa_13654 = told.length(); let __mbt_aa_13655 = 1; if !(__mbt_aa_13654 == __mbt_aa_13655) { panic("assert_eq failed at first_page_told_wbtest.mbt:63") } }
+  { let __mbt_aa_13673 = told.length(); let __mbt_aa_13674 = 1; if !(__mbt_aa_13673 == __mbt_aa_13674) { panic("assert_eq failed at first_page_told_wbtest.mbt:63") } }
 }
 
 ///|
@@ -89,6 +89,6 @@ test "a first page come after signing in: its time not told, the person's signin
   t.run_for(first_told_away_ms)
   out.set(false)
   t.run_for(first_page_ms + 100.0)
-  { let __mbt_aa_13656 = first_shown.get(); let __mbt_aa_13657 : String = "shown"; if !(__mbt_aa_13656) { panic("assertion failed at first_page_told_wbtest.mbt:78: " + __mbt_aa_13657) } }
-  { let __mbt_aa_13658 = told.length(); let __mbt_aa_13659 = 0; if !(__mbt_aa_13658 == __mbt_aa_13659) { panic("assert_eq failed at first_page_told_wbtest.mbt:79") } }
+  { let __mbt_aa_13675 = first_shown.get(); let __mbt_aa_13676 : String = "shown"; if !(__mbt_aa_13675) { panic("assertion failed at first_page_told_wbtest.mbt:78: " + __mbt_aa_13676) } }
+  { let __mbt_aa_13677 = told.length(); let __mbt_aa_13678 = 0; if !(__mbt_aa_13677 == __mbt_aa_13678) { panic("assert_eq failed at first_page_told_wbtest.mbt:79") } }
 }

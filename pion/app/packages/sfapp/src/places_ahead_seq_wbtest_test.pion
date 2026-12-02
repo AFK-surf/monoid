@@ -2,7 +2,7 @@
 // source: places_ahead_seq_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -51,7 +51,7 @@ fn ahead_phone(ms : Double, said : Array[String]) -> ui::Tester {
       _ => ()
     }
   }
-  let src = { let __mbt_su_b_20771 : sfbase::Source = sffixture::round_trip_again(sffixture::fixture("home"), ms, heard=heard); sfbase::Source::{ topic_read: __mbt_su_b_20771.topic_read, topic_key: __mbt_su_b_20771.topic_key, topic_keyed: __mbt_su_b_20771.topic_keyed, topic_scope: __mbt_su_b_20771.topic_scope, topic_alive: __mbt_su_b_20771.topic_alive, topic_lease_own: __mbt_su_b_20771.topic_lease_own, waits: __mbt_su_b_20771.waits, generation: __mbt_su_b_20771.generation, call: __mbt_su_b_20771.call, call_bytes: __mbt_su_b_20771.call_bytes, read_bytes: __mbt_su_b_20771.read_bytes, read_going: __mbt_su_b_20771.read_going, stream: __mbt_su_b_20771.stream, cancel: __mbt_su_b_20771.cancel, sign_in: __mbt_su_b_20771.sign_in, signing_in: __mbt_su_b_20771.signing_in, sign_in_step: __mbt_su_b_20771.sign_in_step, picture: __mbt_su_b_20771.picture, picture_waits: __mbt_su_b_20771.picture_waits, fatal: __mbt_su_b_20771.fatal, file: __mbt_su_b_20771.file, poster: __mbt_su_b_20771.poster, draft_picture: __mbt_su_b_20771.draft_picture, images: __mbt_su_b_20771.images, now: __mbt_su_b_20771.now, leave: __mbt_su_b_20771.leave, release: __mbt_su_b_20771.release, refresh: __mbt_su_b_20771.refresh, read_only: __mbt_su_b_20771.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_20771.asks_devices, asks_outline: __mbt_su_b_20771.asks_outline, switches_ahead: __mbt_su_b_20771.switches_ahead, asks_station_updates: __mbt_su_b_20771.asks_station_updates, asks_station_move: __mbt_su_b_20771.asks_station_move, asks_station_workspaces: __mbt_su_b_20771.asks_station_workspaces, asks_terminals: __mbt_su_b_20771.asks_terminals, asks_agent_rates: __mbt_su_b_20771.asks_agent_rates, swr_views: __mbt_su_b_20771.swr_views, gates_opens: __mbt_su_b_20771.gates_opens } }
+  let src = { let __mbt_su_b_20790 : sfbase::Source = sffixture::round_trip_again(sffixture::fixture("home"), ms, heard=heard); sfbase::Source::{ topic_read: __mbt_su_b_20790.topic_read, topic_key: __mbt_su_b_20790.topic_key, topic_keyed: __mbt_su_b_20790.topic_keyed, topic_scope: __mbt_su_b_20790.topic_scope, topic_alive: __mbt_su_b_20790.topic_alive, topic_lease_own: __mbt_su_b_20790.topic_lease_own, waits: __mbt_su_b_20790.waits, generation: __mbt_su_b_20790.generation, call: __mbt_su_b_20790.call, call_bytes: __mbt_su_b_20790.call_bytes, read_bytes: __mbt_su_b_20790.read_bytes, read_going: __mbt_su_b_20790.read_going, stream: __mbt_su_b_20790.stream, cancel: __mbt_su_b_20790.cancel, sign_in: __mbt_su_b_20790.sign_in, signing_in: __mbt_su_b_20790.signing_in, sign_in_step: __mbt_su_b_20790.sign_in_step, picture: __mbt_su_b_20790.picture, picture_waits: __mbt_su_b_20790.picture_waits, fatal: __mbt_su_b_20790.fatal, file: __mbt_su_b_20790.file, poster: __mbt_su_b_20790.poster, draft_picture: __mbt_su_b_20790.draft_picture, images: __mbt_su_b_20790.images, now: __mbt_su_b_20790.now, leave: __mbt_su_b_20790.leave, release: __mbt_su_b_20790.release, refresh: __mbt_su_b_20790.refresh, read_only: __mbt_su_b_20790.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_20790.asks_devices, asks_outline: __mbt_su_b_20790.asks_outline, switches_ahead: __mbt_su_b_20790.switches_ahead, asks_station_updates: __mbt_su_b_20790.asks_station_updates, asks_station_move: __mbt_su_b_20790.asks_station_move, asks_station_workspaces: __mbt_su_b_20790.asks_station_workspaces, asks_terminals: __mbt_su_b_20790.asks_terminals, asks_agent_rates: __mbt_su_b_20790.asks_agent_rates, swr_views: __mbt_su_b_20790.swr_views, gates_opens: __mbt_su_b_20790.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, loc="src/sfapp/places_ahead_seq_wbtest.mbt:39:11-39:88@stillfail")
   t.draw()
   t.run_for(ms * 8.0)
@@ -89,11 +89,11 @@ fn home_settings_back(ms : Double) -> (Array[String], Array[String], Array[Strin
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
   t.run_for(ms * 4.0)
-  let pushed = ({ let __mbt_sl_20772 = ahead_said(said); mbt_compat::array_slice_clamp(__mbt_sl_20772, start.length(), __mbt_sl_20772.length()) })
+  let pushed = ({ let __mbt_sl_20791 = ahead_said(said); mbt_compat::array_slice_clamp(__mbt_sl_20791, start.length(), __mbt_sl_20791.length()) })
   t.back()
   t.run_for(ui::move_most_ms)
   t.run_for(ms * 4.0)
-  let back = ({ let __mbt_sl_20773 = ahead_said(said); mbt_compat::array_slice_clamp(__mbt_sl_20773, start.length() + pushed.length(), __mbt_sl_20773.length()) })
+  let back = ({ let __mbt_sl_20792 = ahead_said(said); mbt_compat::array_slice_clamp(__mbt_sl_20792, start.length() + pushed.length(), __mbt_sl_20792.length()) })
   (start, pushed, back)
 }
 
@@ -101,7 +101,7 @@ fn home_settings_back(ms : Double) -> (Array[String], Array[String], Array[Strin
 test "Home, then 设置 pressed and come in, then back: the bar's places held as Home came, let go of once Home is gone from view (once, as the slide is over), taken again as it comes back; the same however late the core answers, at every rate" {
   let soon = home_settings_back(place_core_soon_ms)
   let late = home_settings_back(place_core_late_ms)
-  { let __mbt_aa_20774 = soon; let __mbt_aa_20775 = (
+  { let __mbt_aa_20793 = soon; let __mbt_aa_20794 = (
     // (Home's bar: Profile's, Station's, 文件's, the stations' rows asked once for both; nothing a station is asked
     // for or sampled)
     ["sub profiles", "sub stations", "sub workspace"],
@@ -109,9 +109,9 @@ test "Home, then 设置 pressed and come in, then back: the bar's places held as
     ["sub connects {\"mine\":false}", "sub vaults"],
     // (the bar back with Home, then 设置's gone)
     ["unsub vaults", "unsub connects {\"mine\":false}"],
-  ); if !(__mbt_aa_20774 == __mbt_aa_20775) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:88") } }
-  { let __mbt_aa_20776 = late; let __mbt_aa_20777 = soon; if !(__mbt_aa_20776 == __mbt_aa_20777) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:100") } }
-  { let __mbt_aa_20778 = sfbase::places_ahead_in_build(); let __mbt_aa_20779 = 0; if !(__mbt_aa_20778 == __mbt_aa_20779) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:101") } }
+  ); if !(__mbt_aa_20793 == __mbt_aa_20794) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:88") } }
+  { let __mbt_aa_20795 = late; let __mbt_aa_20796 = soon; if !(__mbt_aa_20795 == __mbt_aa_20796) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:100") } }
+  { let __mbt_aa_20797 = sfbase::places_ahead_in_build(); let __mbt_aa_20798 = 0; if !(__mbt_aa_20797 == __mbt_aa_20798) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:101") } }
 }
 
 ///|
@@ -129,14 +129,14 @@ test "Home under 设置, then a page pushed over 设置 (安全) and back off it
   t.back()
   t.run_for(ui::move_most_ms)
   t.run_for(place_core_soon_ms * 4.0)
-  let over = ({ let __mbt_sl_20780 = ahead_said(said); mbt_compat::array_slice_clamp(__mbt_sl_20780, under, __mbt_sl_20780.length()) })
+  let over = ({ let __mbt_sl_20799 = ahead_said(said); mbt_compat::array_slice_clamp(__mbt_sl_20799, under, __mbt_sl_20799.length()) })
   let before_back = said.length()
   t.back()
   // (at the back itself, Home beside the page going: no frame of the slide run yet)
-  let at_back = ahead_said(({ let __mbt_sl_20781 = said; mbt_compat::array_slice_clamp(__mbt_sl_20781, before_back, __mbt_sl_20781.length()) }))
+  let at_back = ahead_said(({ let __mbt_sl_20800 = said; mbt_compat::array_slice_clamp(__mbt_sl_20800, before_back, __mbt_sl_20800.length()) }))
   t.run_for(ui::move_most_ms)
   // (设置 reads all the bar's places read, the stations' rows one ask for all: nothing to subscribe again at the back)
-  { let __mbt_aa_20782 = (over, at_back); if !(__mbt_aa_20782 == ([], [])) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:126") } }
+  { let __mbt_aa_20801 = (over, at_back); if !(__mbt_aa_20801 == ([], [])) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:126") } }
 }
 
 ///|
@@ -145,7 +145,7 @@ test "Home kept in view a while: nothing a station is asked for or sampled read 
   let t = ahead_phone(place_core_late_ms, said)
   t.run_for(place_core_late_ms * 16.0)
   let asked = mbt_compat::arr_filter(said, fn(s) { s.contains("stationNet") || s.contains("usage") || s.contains("archive") })
-  { let __mbt_aa_20783 = asked; if !(__mbt_aa_20783 == []) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:135") } }
+  { let __mbt_aa_20802 = asked; if !(__mbt_aa_20802 == []) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:135") } }
 }
 
 ///|
@@ -187,16 +187,16 @@ test "the bar's menu opened and closed again: its places' own subscribed as it o
   let t = ahead_phone(place_core_soon_ms, said)
   let before = ahead_said(said).length()
   menu_opened(t, place_core_soon_ms)
-  let opened = ({ let __mbt_sl_20784 = ahead_said(said); mbt_compat::array_slice_clamp(__mbt_sl_20784, before, __mbt_sl_20784.length()) })
-  { let __mbt_aa_20785 = opened; let __mbt_aa_20786 = ["sub connects {\"mine\":false}", "sub vaults"]; if !(__mbt_aa_20785 == __mbt_aa_20786) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:178") } }
+  let opened = ({ let __mbt_sl_20803 = ahead_said(said); mbt_compat::array_slice_clamp(__mbt_sl_20803, before, __mbt_sl_20803.length()) })
+  { let __mbt_aa_20804 = opened; let __mbt_aa_20805 = ["sub connects {\"mine\":false}", "sub vaults"]; if !(__mbt_aa_20804 == __mbt_aa_20805) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:178") } }
   let top = sfbase::app.nav.top()
   let mid = said.length()
   // (a tap off the menu: closed, nothing chosen)
   t.tap(195.0, 200.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20787 = sfbase::app.nav.top() == top; if !(__mbt_aa_20787) { panic("assertion failed at places_ahead_seq_wbtest.mbt:184: expected true") } }
-  { let __mbt_aa_20789 = ahead_said(({ let __mbt_sl_20788 = said; mbt_compat::array_slice_clamp(__mbt_sl_20788, mid, __mbt_sl_20788.length()) })); let __mbt_aa_20790 = ["unsub connects {\"mine\":false}", "unsub vaults"]; if !(__mbt_aa_20789 == __mbt_aa_20790) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:185") } }
-  { let __mbt_aa_20791 = sfbase::places_ahead_in_build(); let __mbt_aa_20792 = 0; if !(__mbt_aa_20791 == __mbt_aa_20792) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:186") } }
+  { let __mbt_aa_20806 = sfbase::app.nav.top() == top; if !(__mbt_aa_20806) { panic("assertion failed at places_ahead_seq_wbtest.mbt:184: expected true") } }
+  { let __mbt_aa_20808 = ahead_said(({ let __mbt_sl_20807 = said; mbt_compat::array_slice_clamp(__mbt_sl_20807, mid, __mbt_sl_20807.length()) })); let __mbt_aa_20809 = ["unsub connects {\"mine\":false}", "unsub vaults"]; if !(__mbt_aa_20808 == __mbt_aa_20809) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:185") } }
+  { let __mbt_aa_20810 = sfbase::places_ahead_in_build(); let __mbt_aa_20811 = 0; if !(__mbt_aa_20810 == __mbt_aa_20811) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:186") } }
 }
 
 ///|
@@ -208,9 +208,9 @@ test "Station's row of the menu pressed and let go there: Station's ways reached
   tab_press(t, "Station", place_tap_ms, false)
   t.run_for(ui::move_most_ms)
   t.run_for(place_core_soon_ms * 4.0)
-  { let __mbt_aa_20793 = sfbase::app.nav.top() == sfbase::place_page("stations"); if !(__mbt_aa_20793) { panic("assertion failed at places_ahead_seq_wbtest.mbt:198: expected true") } }
-  { let __mbt_aa_20795 = ahead_said(({ let __mbt_sl_20794 = said; mbt_compat::array_slice_clamp(__mbt_sl_20794, before, __mbt_sl_20794.length()) })); let __mbt_aa_20796 = ["sub stationNet", "unsub connects {\"mine\":false}", "unsub vaults"]; if !(__mbt_aa_20795 == __mbt_aa_20796) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:199") } }
-  { let __mbt_aa_20797 = sfbase::places_ahead_in_build(); let __mbt_aa_20798 = 0; if !(__mbt_aa_20797 == __mbt_aa_20798) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:200") } }
+  { let __mbt_aa_20812 = sfbase::app.nav.top() == sfbase::place_page("stations"); if !(__mbt_aa_20812) { panic("assertion failed at places_ahead_seq_wbtest.mbt:198: expected true") } }
+  { let __mbt_aa_20814 = ahead_said(({ let __mbt_sl_20813 = said; mbt_compat::array_slice_clamp(__mbt_sl_20813, before, __mbt_sl_20813.length()) })); let __mbt_aa_20815 = ["sub stationNet", "unsub connects {\"mine\":false}", "unsub vaults"]; if !(__mbt_aa_20814 == __mbt_aa_20815) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:199") } }
+  { let __mbt_aa_20816 = sfbase::places_ahead_in_build(); let __mbt_aa_20817 = 0; if !(__mbt_aa_20816 == __mbt_aa_20817) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:200") } }
 }
 
 ///|
@@ -222,8 +222,8 @@ test "Station's row pressed, the finger moved off the menu: Station's ways reach
   let top = sfbase::app.nav.top()
   tab_press(t, "Station", place_tap_ms, true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20799 = sfbase::app.nav.top() == top; if !(__mbt_aa_20799) { panic("assertion failed at places_ahead_seq_wbtest.mbt:212: expected true") } }
-  { let __mbt_aa_20801 = ahead_said(({ let __mbt_sl_20800 = said; mbt_compat::array_slice_clamp(__mbt_sl_20800, before, __mbt_sl_20800.length()) })); let __mbt_aa_20802 = ["sub stationNet", "unsub stationNet", "unsub connects {\"mine\":false}", "unsub vaults"]; if !(__mbt_aa_20801 == __mbt_aa_20802) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:213") } }
+  { let __mbt_aa_20818 = sfbase::app.nav.top() == top; if !(__mbt_aa_20818) { panic("assertion failed at places_ahead_seq_wbtest.mbt:212: expected true") } }
+  { let __mbt_aa_20820 = ahead_said(({ let __mbt_sl_20819 = said; mbt_compat::array_slice_clamp(__mbt_sl_20819, before, __mbt_sl_20819.length()) })); let __mbt_aa_20821 = ["sub stationNet", "unsub stationNet", "unsub connects {\"mine\":false}", "unsub vaults"]; if !(__mbt_aa_20820 == __mbt_aa_20821) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:213") } }
 }
 
 ///|
@@ -235,6 +235,6 @@ test "用量's row pressed, the finger moved off the menu: 用量 read from the 
   let top = sfbase::app.nav.top()
   tab_press(t, "用量", place_tap_ms, true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20803 = sfbase::app.nav.top() == top; if !(__mbt_aa_20803) { panic("assertion failed at places_ahead_seq_wbtest.mbt:228: expected true") } }
-  { let __mbt_aa_20805 = ahead_said(({ let __mbt_sl_20804 = said; mbt_compat::array_slice_clamp(__mbt_sl_20804, before, __mbt_sl_20804.length()) })); let __mbt_aa_20806 = ["sub usage {\"days\":7}", "unsub usage {\"days\":7}", "unsub connects {\"mine\":false}", "unsub vaults"]; if !(__mbt_aa_20805 == __mbt_aa_20806) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:229") } }
+  { let __mbt_aa_20822 = sfbase::app.nav.top() == top; if !(__mbt_aa_20822) { panic("assertion failed at places_ahead_seq_wbtest.mbt:228: expected true") } }
+  { let __mbt_aa_20824 = ahead_said(({ let __mbt_sl_20823 = said; mbt_compat::array_slice_clamp(__mbt_sl_20823, before, __mbt_sl_20823.length()) })); let __mbt_aa_20825 = ["sub usage {\"days\":7}", "unsub usage {\"days\":7}", "unsub connects {\"mine\":false}", "unsub vaults"]; if !(__mbt_aa_20824 == __mbt_aa_20825) { panic("assert_eq failed at places_ahead_seq_wbtest.mbt:229") } }
 }
