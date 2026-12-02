@@ -47,7 +47,7 @@ fn find_tool_decl(name : String) -> Option[station_tools::ToolDecl] {
   None
 }
 
-fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], done : host_http::Pending) -> Option[host_http::Reply] {
+fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], done : host_http::Pending) -> Option[host_http::Reply] {
   let token = station_tools::extract_bearer_token(Some(auth))
   let unauthorized = reply(401,"{\"error\":\"unknown session token\"}")
   if token == "" || token.starts_with("revoked:") { return Some(unauthorized) }
@@ -126,6 +126,15 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         match station_tools::check_call_guard(ctx,call_name,false,coerced) {
           Some(why) => text_result(why,true)
           None => match call_name {
+            "chat_read" if moves.is_some() && handed_to(db,field(coerced,"chat").trim()).is_some() => {
+              // (a chat handed from here is read where it is now: others.ts `readAfar`)
+              let (station,ws) = handed_to(db,field(coerced,"chat").trim()).unwrap_or(("",""))
+              let given : Array[(String,base_codec::Json)] = []
+              for k in ["chat","before","limit","max_chars"] { match base_codec::json_get(coerced,k) { Some(v) => given.push((k,v)); None => () } }
+              let request = base_codec::json_obj([("method",base_codec::json_str("session.read")),("session",base_codec::json_str(session)),("tool",base_codec::json_str("chat_read")),("args",base_codec::json_obj(given))])
+              match moves { Some(m) => m.send_later(true,station,ws,base_codec::json_stringify(request),base_codec::json_stringify(id),done); None => () }
+              return None
+            }
             "chat_create" | "chat_read" | "chat_history" | "chat_list" | "chat_archive" | "chat_leave" => {
               let result = match call_name {
                 "chat_create" => create_chat(w,db,owner.data,session,coerced)
@@ -218,11 +227,23 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             "chat_state" => post_state(w,db,owner,session,coerced,false)
             "session_send" => match Letter::from_json_value(coerced) {
               Err(e) => text_result(e,true)
-              Ok(letter) => send_letter(w,db,session,letter)
+              Ok(letter) => match (moves,handed_to(db,letter.to)) {
+                // (a chat handed from here goes on where it is now: written to there, as the sender would have)
+                (Some(m),Some(at)) => {
+                  let (station,ws) = at
+                  let request = base_codec::json_obj([("method",base_codec::json_str("session.message")),("session",base_codec::json_str(session)),("to",base_codec::json_str(letter.to)),("text",base_codec::json_str(letter.text)),("from",base_codec::json_obj([("title",base_codec::json_str(session)),("link",base_codec::json_null())]))])
+                  m.send_later(false,station,ws,base_codec::json_stringify(request),base_codec::json_stringify(id),done)
+                  return None
+                }
+                _ => send_letter(w,db,session,letter)
+              }
             }
             "archive_policy" => mcp_archive_policy(w, db, owner.data, session, workspace, coerced)
             "station_version" => handle_station_version_mcp(w, owner.data, coerced)
-            "station_move" => handle_station_move_mcp(w, db, owner.data, coerced)
+            "station_move" => match moves {
+              Some(m) => { m.tool_later(base_codec::json_stringify(coerced),base_codec::json_stringify(id),done); return None }
+              None => text_result("moving chats is not available on this station",true)
+            }
             _ => match call_devices_or_connects_tool(w,workers,stop,connect_pool,db,owner.data,session,workspace,id,call_name,coerced,devices,connects,done) {
               Some(Some(res)) => res
               Some(None) => return None

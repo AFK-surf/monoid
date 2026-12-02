@@ -57,7 +57,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e) }
     ("POST",4) if key != "" && parts[3] == "settings" => match configure(w,db,key,None,ask.json()) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => said(400,e.message) }
     ("GET",4) if thread != "" && parts[3] == "entries" => entries(db,thread)
-    ("POST",4) if thread != "" && parts[3] == "messages" => message(w,db,thread,ask.body,author)
+    ("POST",4) if thread != "" && parts[3] == "messages" => message(w,db,owner.data,thread,ask.body,author)
     ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author)
     ("GET",3) if parts[1] == "tools" && parts[2] == "access" => {
       // (how far the control plane's device tools may go here, tools.ts: config.json `tools.access`)

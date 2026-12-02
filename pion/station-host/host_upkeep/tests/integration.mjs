@@ -132,8 +132,13 @@ test("archive can be restored and idle cleanup preserves the checkout", async (t
   await writeFile(join(ws,"source.txt"),"original\n");
   assert.equal((await run(data,"reclaim",data,ws)).stdout.trim(),"1");
   assert.equal(await exists(join(ws,"node_modules")),false);
-  await run(data,"pack-cancel-retry",data,ws);
-  assert.equal(await exists(join(room,"workspace.verify")),false);
+  // (macOS checks an archive against an extracted copy in workspace.verify; GNU tar on Linux verifies in place)
+  if (process.platform === "darwin") {
+    await run(data,"pack-cancel-retry",data,ws);
+    assert.equal(await exists(join(room,"workspace.verify")),false);
+  } else {
+    await run(data,"pack",data,ws);
+  }
   assert.equal(await exists(join(ws,"source.txt")),false);
   const dest = join(data,"restored");
   await mkdir(dest);
@@ -147,6 +152,23 @@ test("sixteen concurrent handoffs change one row and restart recovers it", async
   const data = await sandbox(t);
   await run(data,"actors",data);
 });
+
+// A chat handed between two data directories, each request through the receiving station's own entry for what the
+// mesh admitted (host_upkeep handover_in.pion `answer_from`): shown there whole and once; cut in the middle or refused
+// there for want of a writable inbox, nothing of it kept there and the chat in sight here; forged requests refused.
+for (const [name, what] of [
+  ["ok", "a chat handed over is shown there once, its files there, said gone and out of sight here"],
+  ["replay", "a rows page asked again after its answer was lost is not put in twice"],
+  ["rows-cut", "a hand-over cut while its rows go leaves nothing there and the chat here"],
+  ["counts-cut", "a hand-over cut before it was counted there leaves nothing there and the chat here"],
+  ["full", "a station that cannot write what comes in refuses it whole"],
+  ["forged", "a hand-over request is admitted only for the station and workspace the mesh says"],
+]) {
+  test(`handover: ${what}`, async (t) => {
+    const data = await sandbox(t);
+    await run(data,"handover",data,name);
+  });
+}
 
 test("disk quota reminders persist and recovery keeps remote station limits", async (t) => {
   const data = await sandbox(t);

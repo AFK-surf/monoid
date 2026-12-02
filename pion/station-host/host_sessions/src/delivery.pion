@@ -1,4 +1,6 @@
 import "base_codec"
+import "host_mesh"
+import "station_ops"
 import "host_http"
 import "sql_db"
 import "station_store"
@@ -24,10 +26,15 @@ fn recipients(db : sql_db::Db, thread : base_codec::Json, workspace : Option[bas
   Ok(keys)
 }
 
-fn message(w : World, db : sql_db::Db, id : String, body : String, author : String) -> host_http::Reply {
+fn message(w : World, db : sql_db::Db, data : String, id : String, body : String, author : String) -> host_http::Reply {
   let thread = match sql_db::parse_int64_strict(id) { Some(i) if i > 0L => i; _ => return reply(400,"invalid thread") }
   let text = match IncomingMessage::from_json(body) { Ok(v) => v.text.trim(); _ => "" }
   if text == "" { return reply(400,"a message needs text") }
+  // (a chat handed to another station and shown there: said where it went, run nothing here)
+  match moved_from_thread(db,thread) {
+    Some(m) => return reply(409,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(host_upkeep::config_lang(w,data).tr("station.move.movedThere",[]))),("moved",m)])))
+    None => ()
+  }
   let result = db.tx(fn(t : sql_db::Db) -> Result[Int64,sql_db::SqlError] {
     let tid = sql_db::int64_to_json(thread)
     let row = match t.first("SELECT hidden_by,created_by FROM threads WHERE id=?1",[tid])? { Some(r) => r; None => return Err(reject("unknown thread")) }
@@ -76,4 +83,47 @@ fn send_letter(w : World, db : sql_db::Db, sender : String, request : Letter) ->
     Ok(())
   })
   match result { Ok(_) => text_result("Sent to " + request.to + ".",false); Err(e) => text_result(e.message,true) }
+}
+
+// A letter another station's session sends to a chat here (sessions/messages.ts `fromPeer`): in the chat's home
+// thread, from that station's session by its station and key, for its sessions to take; only in the workspace the
+// request was admitted in.
+fn letter_from_peer(w : World, data : String, home : String, req : host_mesh::PeerRequest) -> Result[base_codec::Json,String] {
+  let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => return Err("not a message") }
+  let text = field(request,"text").trim()
+  let target = field(request,"to")
+  let from = field(request,"session")
+  if text == "" || target == "" || from == "" { return Err("a message needs to, session and text") }
+  let title = match base_codec::json_get(request,"from") { Some(f) if field(f,"title").trim() != "" => field(f,"title"); _ => from }
+  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let result = db.tx(fn(t : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
+    let row = match t.first("SELECT th.id,th.hidden_by,s.archived_by,COALESCE(th.title,s.title,s.key) title FROM sessions s JOIN thread_sessions target ON target.session=s.key AND target.left_at IS NULL JOIN threads th ON th.id=target.thread WHERE s.key=?1 AND s.archived_at IS NULL AND COALESCE(s.ws,?2)=?3 ORDER BY (th.home=s.key) DESC,th.id DESC LIMIT 1",[base_codec::json_str(target),base_codec::json_str(home),base_codec::json_str(req.workspace)])? {
+      Some(r) => r
+      None => return Err(reject("no session " + target + " on this station (it may have been deleted)"))
+    }
+    if text_column(row,"hidden_by") == "manual" || text_column(row,"archived_by") == "manual" { return Err(reject("that chat was archived by hand")) }
+    let tid = sql_db::row_val(row,"id")
+    let targets = recipients(t,tid,None)?
+    let n = append_letter(t,tid,req.peer + "/" + from,"From " + title + " (" + from + ")\n\n" + text,"in",title,clock_now_ms(w))?
+    for key in targets { let _ = t.run("INSERT INTO letter_deliveries(thread,n,session) VALUES(?1,?2,?3)",[tid,n,base_codec::json_str(key)])? }
+    Ok(base_codec::json_obj([("thread",base_codec::json_str(text_column(row,"title"))),("title",base_codec::json_str(text_column(row,"title")))]))
+  })
+  db.close()
+  match result { Ok(v) => Ok(v); Err(e) => Err(e.message) }
+}
+
+// Where the chat thread `id` takes part in was handed, once shown there (store.ts `goneTo`, api 409 `moved`).
+fn moved_from_thread(db : sql_db::Db, thread : Int64) -> Option[base_codec::Json] {
+  match db.first("SELECT h.session,h.station,h.thread,h.there FROM thread_sessions m JOIN handed_over h ON h.session=m.session JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND s.ws LIKE 'handed:%' ORDER BY h.session LIMIT 1",[sql_db::int64_to_json(thread)]) {
+    Ok(Some(r)) => Some(base_codec::json_obj([("session",sql_db::row_val(r,"session")),("station",sql_db::row_val(r,"station")),("thread",sql_db::row_val(r,"thread")),("there",sql_db::row_val(r,"there"))]))
+    _ => None
+  }
+}
+
+// Where chat `key` was handed and its workspace there, once shown there.
+fn handed_to(db : sql_db::Db, key : String) -> Option[(String,String)] {
+  match db.first("SELECT h.station,s.ws FROM handed_over h JOIN sessions s ON s.key=h.session WHERE h.session=?1 AND s.ws LIKE 'handed:%'",[base_codec::json_str(key)]) {
+    Ok(Some(r)) => { let ws = text_column(r,"ws"); Some((text_column(r,"station"),ws.slice(7,ws.length()))) }
+    _ => None
+  }
 }

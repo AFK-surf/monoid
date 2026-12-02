@@ -173,10 +173,11 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   scope(w, fn(owners : Scope) -> Unit {
     admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token)
     let share = host_upkeep::ShareHandle::start(w,owners,data,plane)
+    let moves = host_sessions::MoveHandle::start(w,owners,data,plane,sessions)
     let sess_devices = devices.clone()
     let sess_connects = connects.clone()
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share)) {
+      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -200,7 +201,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             }
             let routes = host_http::Routes::new()
             if i == 0 {
-              host_sessions::register(routes,sessions,local_admin,share=Some(share))
+              host_sessions::register(routes,sessions,local_admin,share=Some(share),moves=Some(moves))
               host_mesh::register_peer_door(routes,plane)
               register_preview(w,routes,data,local_admin)
               register_host_routes(w,routes,data,local_admin,parts)
@@ -244,6 +245,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     } else { failed.store(1) }
     plane.input.close()
     share.stop()
+    moves.stop()
     admin_pool.stop()
     host_runtime::cancel(session_stop)
     host_sessions::wake()
