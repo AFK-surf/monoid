@@ -25,7 +25,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 893
+pub let CATALOG_COUNT : Int = 895
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -797,6 +797,8 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.vault.count" => Some(LangEntries::{ zh: CatalogEntry::Plural(Some("{n} 条"), "{n} 条"), zh_tw: CatalogEntry::Plural(Some("{n} 筆"), "{n} 筆"), en: CatalogEntry::Plural(Some("{n} item"), "{n} items"), ja: CatalogEntry::Plural(Some("{n} 件"), "{n} 件"), ko: CatalogEntry::Plural(Some("{n}개"), "{n}개") })
     "core-views.vault.off" => Some(LangEntries::{ zh: CatalogEntry::Plain("未开启"), zh_tw: CatalogEntry::Plain("未開啟"), en: CatalogEntry::Plain("Off"), ja: CatalogEntry::Plain("オフ"), ko: CatalogEntry::Plain("꺼짐") })
     "core-views.vault.waiting" => Some(LangEntries::{ zh: CatalogEntry::Plural(Some("{n} 个待批准"), "{n} 个待批准"), zh_tw: CatalogEntry::Plural(Some("{n} 個待核准"), "{n} 個待核准"), en: CatalogEntry::Plural(Some("{n} waiting for you"), "{n} waiting for you"), ja: CatalogEntry::Plural(Some("{n} 件の承認待ち"), "{n} 件の承認待ち"), ko: CatalogEntry::Plural(Some("{n}개 승인 대기"), "{n}개 승인 대기") })
+    "core-views.ways.all_on" => Some(LangEntries::{ zh: CatalogEntry::Plain("全部开启"), zh_tw: CatalogEntry::Plain("全部開啟"), en: CatalogEntry::Plain("All on"), ja: CatalogEntry::Plain("すべてオン"), ko: CatalogEntry::Plain("모두 켜짐") })
+    "core-views.ways.some_off" => Some(LangEntries::{ zh: CatalogEntry::Plain("已关闭 {n} 项"), zh_tw: CatalogEntry::Plain("已關閉 {n} 項"), en: CatalogEntry::Plain("{n} off"), ja: CatalogEntry::Plain("{n} 件オフ"), ko: CatalogEntry::Plain("{n}개 꺼짐") })
     "core-views.xshare.none" => Some(LangEntries::{ zh: CatalogEntry::Plain("未分享"), zh_tw: CatalogEntry::Plain("未分享"), en: CatalogEntry::Plain("Not shared"), ja: CatalogEntry::Plain("未共有"), ko: CatalogEntry::Plain("공유 안 됨") })
     "core-views.xshare.read" => Some(LangEntries::{ zh: CatalogEntry::Plain("只读"), zh_tw: CatalogEntry::Plain("唯讀"), en: CatalogEntry::Plain("read only"), ja: CatalogEntry::Plain("閲覧のみ"), ko: CatalogEntry::Plain("읽기 전용") })
     "core-views.xshare.write" => Some(LangEntries::{ zh: CatalogEntry::Plain("可发消息"), zh_tw: CatalogEntry::Plain("可傳送訊息"), en: CatalogEntry::Plain("can send"), ja: CatalogEntry::Plain("メッセージ送信可"), ko: CatalogEntry::Plain("메시지 전송 가능") })

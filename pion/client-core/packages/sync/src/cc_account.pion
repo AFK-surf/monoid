@@ -111,6 +111,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.drive_transfers.clear()
   self.screens.clear()
   self.ws_settings_read.clear()
+  self.ways_let_go()
   self.agy_texts.clear()
   self.memory_docs.clear()
   self.projects_info.clear()

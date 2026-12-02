@@ -29,6 +29,8 @@ import { FakeHost, jsonResponse } from "../../../client/core-ts/src/testing.ts";
 import { STORAGE_KEY } from "../../../client/core-ts/src/accounts.ts";
 import { holdLanguage, setCurrent } from "../../../client/core-ts/src/i18n.ts";
 import { usageWorkloadView, workloadWindow } from "../../../client/core-ts/src/views/usage-workload.ts";
+import { waysView } from "../../../client/core-ts/src/views/ways.ts";
+import { keptOf } from "../../../client/core-ts/src/views/ways-stations.ts";
 import { ed25519 } from "../../../client/core-ts/node_modules/@noble/curves/ed25519.js";
 
 holdLanguage();
@@ -114,6 +116,7 @@ const counts = {
   suite2Lock: 0,
   suite3Shapes: 0,
   suite4Core: 0,
+  suite6Ways: 0,
 };
 
 before(() => {
@@ -1109,4 +1112,75 @@ test("Sub-suite 5: usageWorkloadView TS vs Pion head-to-head parity across rigs,
     }
   }
   setCurrent("zh");
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 6: a workspace's ways (`waysView`, `keptOf`) and the `workspaceWays` / `releases` topics
+// ---------------------------------------------------------------------------
+test("Sub-suite 6: waysView / keptOf TS vs Pion head-to-head (fixed + 300 fuzz, all 5 languages) and workspaceWays / releases strict TOPIC_SHAPES", async () => {
+  const urls = [
+    "https://tokyo.relay.example.com", "https://tokyo.relay.example.com/", "https://TOKYO.relay.example.com:443/",
+    "https://fra.relay.example.com:8443", "https://fra.relay.example.com:08443/", "http://fra.relay.example.com:80",
+    "wss://own.example.net/path/", "https://user@own.example.net/x?y#z", "https://own.example.net",
+    "https://user@own.example.net", "https://user:pw@own.example.net/", "https://own.example.net:65536",
+    "https://own.example.net:65535/", "https://own example.net", " https://own.example.net\t/ ",
+    "not a url", "relay/", "ours", "lan", "",
+  ];
+  const fixed = [
+    { relays: ["https://a.example.com/", "https://A.example.com:443"], names: { "https://a.example.com": "Tokyo" }, own: ["https://own.example.net/"], off: ["tailnet"], by: { "https://own.example.net": "Ash" } },
+    { relays: ["https://a.example.com"], names: {}, own: ["https://a.example.com/", "https://b.example.com"], off: ["ours", "https://b.example.com/"], by: {} },
+    { relays: [], names: {}, own: [], off: ["lan", "tailnet", "direct"], by: {} },
+    { relays: ["not a url", "relay/"], names: { relay: "R" }, own: ["relay"], off: ["not a url"], by: { relay: "" } },
+  ];
+  const rng = makeRng(0x5eed6);
+  const pickSome = (n) => Array.from({ length: rng.int(0, n) }, () => rng.pick(urls));
+  const cases = [...fixed];
+  for (let i = 0; i < 300; i++) {
+    const names = Object.fromEntries(pickSome(3).map((u) => [u, rng.pick(["", "东京", "Frankfurt", 3])]));
+    const by = Object.fromEntries(pickSome(2).map((u) => [u, rng.pick(["", "Ash", "lin@example.com"])]));
+    cases.push({ relays: pickSome(4), names, own: pickSome(3), off: pickSome(4), by });
+  }
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (const c of cases) {
+      const ts = waysView(c.relays, c.names, c.own, c.off, Object.fromEntries(Object.entries(c.by).filter(([, v]) => typeof v === "string")));
+      const pi = await rpc.call("views.waysView", { ...c, lang });
+      assert.deepEqual(pi, JSON.parse(JSON.stringify(ts)), `waysView mismatch lang=${lang} ${JSON.stringify(c)}`);
+      counts.suite6Ways++;
+    }
+  }
+  setCurrent("zh");
+  const keptCases = [
+    { relays: [{ url: "https://own.example.net", by: "Ash" }, { url: "https://two.example.net", by: "" }, { nourl: 1 }, "x"], off: ["lan", 3], at: 1700, station: "st2" },
+    { relays: [], at: 0, station: "" },
+    { relays: [], off: "lan", at: 1.5, station: "s" },
+    { relays: {}, at: 1, station: "s" },
+    { relays: [], station: "s" },
+    { relays: [], at: "1", station: "s" },
+    { relays: [], at: 1 },
+    null, [], "ways",
+  ];
+  for (const raw of keptCases) {
+    assert.deepEqual(await rpc.call("views.keptWays", { raw }), keptOf(raw), `keptOf mismatch ${JSON.stringify(raw)}`);
+    counts.suite6Ways++;
+  }
+
+  // The topics as a seeded core answers them: strictly as TOPIC_SHAPES says, and as waysView makes them.
+  await rpc.call("core.reset", { workspace: "ws1", station: "ws1/s1", seedDefault: true, nowMs: 1795442000000 });
+  const me = {
+    sub: "user-alice", email: "alice@example.com",
+    relay_urls: ["https://tokyo.relay.example.com/", "https://fra.relay.example.com"],
+    relay_names: { "https://tokyo.relay.example.com": "东京" },
+    workspaces: [{ id: "ws1", name: "Acme Lab", role: "owner", relays: ["https://own.example.net:8443/"], ways_off: ["lan"] }],
+  };
+  const kept = { relays: [{ url: "https://team.example.org", by: "Ash" }], off: ["ours", "direct"], at: 2000, station: "s1" };
+  const got = await rpc.call("core.waysTopics", { me, kept });
+  const expectOf = (relays, own, off, by) => ({ ...JSON.parse(JSON.stringify(waysView(relays, me.relay_names, own, off, by))), agyFileInput: false });
+  assert.deepEqual(got.ofMe, expectOf(me.relay_urls, me.workspaces[0].relays, me.workspaces[0].ways_off, {}), "workspaceWays of /v1/me");
+  assert.deepEqual(got.kept, expectOf(me.relay_urls, ["https://team.example.org"], kept.off, { "https://team.example.org": "Ash" }), "workspaceWays of the kept ways");
+  assertConformsStrict("workspaceWays", got.ofMe);
+  assertConformsStrict("workspaceWays", got.kept);
+  assert.deepEqual(got.releases, { told: 2 }, "releases told twice");
+  assertConformsStrict("releases", got.releases);
+  counts.suite6Ways += 5;
 });

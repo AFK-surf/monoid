@@ -152,7 +152,7 @@ fn start_runtime(dir : String, origin : String) -> Int {
     Some(cs) => {
       wire_live_cloud_sync(sess, cs, active_sub, active_session)
       if !is_unauth && active_access.length() > 0 {
-        cs.start_events_ws(fn(ev : sync::CloudEvent) -> Unit { runtime_cloud_event(sess, active_sub, ev) })
+        cs.start_events_ws(fn(ev : sync::CloudEvent) -> Unit { runtime_cloud_event(sess, active_sub, ev) }, on_reconnect=Some(fn() -> Unit { runtime_cloud_opened(sess) }))
       }
     }
     None => ()
