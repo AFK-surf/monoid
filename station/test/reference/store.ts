@@ -1201,7 +1201,7 @@ export const OPENED_OF = `${OPENED} WHERE o.parent_station = '' AND o.parent IN 
 /// What each chat shared with other workspaces is shared with now (its shares not lapsed, store/rows.ts), by the
 /// session key its link names (none on a database from before the table): of those `sessions` name alone (a sidebar's
 /// items a change touched, a chat), or of all.
-export function chatShares(s: Store, sessions: string[] | null = null): Map<string, { to: { workspace: string; name: string }[]; write: boolean; by: string; at: number }> {
+export function chatShares(s: Store, sessions: string[] | null = null): Map<string, { to: { workspace: string; name: string }[]; write: boolean; by: string; at: number; thread: number | null }> {
   let rows: Json[];
   try {
     rows = sessions === null ? all(s, "SELECT * FROM chat_shares") : all(s, SHARES_OF, JSON.stringify(sessions));
@@ -1211,10 +1211,18 @@ export function chatShares(s: Store, sessions: string[] | null = null): Map<stri
   const now = nowMs();
   return new Map(
     rows.flatMap((r) => {
-      const share = liveShare(toChatShare(r), now);
+      // (a share kept with no chat, from before the chat was kept with it, gives none)
+      const share = typeof r.thread === "number" ? liveShare(toChatShare(r), now) : null;
       return share === null ? [] : [[r.session, { ...share, to: share.to.map(({ workspace, name }) => ({ workspace, name })) }] as const];
     }),
   );
+}
+
+/// chatShares as a chat's row shows them: only where the share is kept with the key's own chat (its chat on the pages,
+/// else, with none, the conversation it was shared from), never another chat that goes by the key.
+export function rowChatShares(s: Store, sessions: string[] | null = null): ReturnType<typeof chatShares> {
+  const own = (thread: number | null, key: string) => thread !== null && one(s, "SELECT 1 AS x FROM threads t WHERE t.id = ?1 AND (t.home = ?2 OR (t.home IS NULL AND NOT EXISTS (SELECT 1 FROM threads h WHERE h.home = ?2)))", thread, key) !== undefined;
+  return new Map([...chatShares(s, sessions)].filter(([key, share]) => own(share.thread, key)));
 }
 
 // ── chats an agent opened (opened_chats) ──

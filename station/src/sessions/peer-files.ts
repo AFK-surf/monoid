@@ -17,7 +17,7 @@ import { roomOfSoon } from "./footprint.ts";
 import type { PackedProgram } from "./packed-mb.ts";
 import type { Hub } from "./hub.ts";
 import { shownFactsSoon } from "./image-size.ts";
-import { assertDeliveryTargetAllowed, type DeliverySender, type DeliveryTarget, fromBefore, named, resolveHandoverDelivery, sessionWorkspace, validateWirePeerRequest } from "./others.ts";
+import { assertDeliveryTargetAllowed, type DeliverySender, type DeliveryTarget, fromBefore, named, resolveHandoverDelivery, sessionWorkspace, shareThreadOf, validateWirePeerRequest } from "./others.ts";
 import { copyAttachment } from "./attachment-copy.ts";
 
 type Json = any;
@@ -104,11 +104,16 @@ export async function fileForPeer(hub: Hub, request: Json, ws: string | null = n
   const offset = typeof request?.offset === "number" && Number.isSafeInteger(request.offset) && request.offset >= 0 ? request.offset : 0;
   if (chat.trim() === "" || given === "") throw new Error("chat and path are required");
   const what = named(hub, chat, ws);
-  const sessions = what.type === "session" ? [what.key] : hub.store.threadSessions(what.thread.id).map((m) => m.session);
+  // One of another workspace fetches only what is attached in the chat a share gives it (shareThreadOf), never the
+  // other files of the sessions of that chat.
+  const shared = what.type === "session" && ws !== null && !hub.inWorkspace(what.key, ws) ? shareThreadOf(hub, what.key) : undefined;
+  if (shared === null) throw new Error(`${given} is not a file of that chat`);
+  const sessions = shared !== undefined ? hub.store.threadSessions(shared.id).map((m) => m.session) : what.type === "session" ? [what.key] : hub.store.threadSessions(what.thread.id).map((m) => m.session);
   const path = clean(given);
   const base = basename(path);
   const row = sessions.map((k) => hub.store.getSession(k)).find((s) => s !== null && samePath(clean(join(s.workspace, "uploads")), dirname(path)));
   if (!row || base === "" || base === "." || base === "..") throw new Error(`${given} is not a file of that chat`);
+  if (shared !== undefined && !hub.store.threadHasAttachment(shared.id, given) && !hub.store.threadHasAttachment(shared.id, path)) throw new Error(`${given} is not a file of that chat`);
   const whole = request?.whole === true;
   if ((await statOf(path)) !== null) return chunkOf(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK, offset, whole, () => new Error(`${given} is not a file of that chat`));
   // Packed with its archived workspace: read out of the archive once, under its lock (as the pages read it), and kept

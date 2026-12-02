@@ -25,7 +25,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 855
+pub let CATALOG_COUNT : Int = 857
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -478,8 +478,10 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.token.not_text" => Some(LangEntries::{ zh: CatalogEntry::Plain("token 参数应为文字"), zh_tw: CatalogEntry::Plain("token 參數應為文字"), en: CatalogEntry::Plain("Token must be text"), ja: CatalogEntry::Plain("トークンはテキストで指定してください"), ko: CatalogEntry::Plain("토큰은 텍스트여야 합니다") })
     "core-misc.vault.confirm" => Some(LangEntries::{ zh: CatalogEntry::Plain("验证"), zh_tw: CatalogEntry::Plain("驗證"), en: CatalogEntry::Plain("Verify"), ja: CatalogEntry::Plain("検証"), ko: CatalogEntry::Plain("인증") })
     "core-misc.xshare.noStation" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name} 没有在线的 station"), zh_tw: CatalogEntry::Plain("{name} 沒有在線上的 station"), en: CatalogEntry::Plain("{name} has no station online"), ja: CatalogEntry::Plain("{name} にオンラインの station がありません"), ko: CatalogEntry::Plain("{name}에 온라인 상태인 station이 없습니다") })
+    "core-misc.xshare.notItself" => Some(LangEntries::{ zh: CatalogEntry::Plain("这个对话不能单独分享：它的第一个 agent 有自己的对话，分享会给出那个对话。请分享那个对话，或为这件事新开一个对话再分享"), zh_tw: CatalogEntry::Plain("這個對話不能單獨分享：它的第一個 agent 有自己的對話，分享會給出那個對話。請分享那個對話，或為這件事新開一個對話再分享"), en: CatalogEntry::Plain("This conversation can't be shared by itself: its first agent has a chat of its own, which sharing would give instead. Share that chat, or start a chat for this work and share it"), ja: CatalogEntry::Plain("この会話は単独では共有できません。最初の agent に専用のチャットがあり、共有するとそちらが渡されます。そのチャットを共有するか、この作業用に新しいチャットを始めて共有してください"), ko: CatalogEntry::Plain("이 대화는 단독으로 공유할 수 없습니다. 첫 agent에게 자체 채팅이 있어 공유하면 그 채팅이 대신 공유됩니다. 그 채팅을 공유하거나 이 작업용 새 채팅을 시작해 공유하세요") })
     "core-misc.xshare.notRead" => Some(LangEntries::{ zh: CatalogEntry::Plain("尚未加载 {name} 的 station"), zh_tw: CatalogEntry::Plain("尚未載入 {name} 的 station"), en: CatalogEntry::Plain("{name}'s stations aren't loaded yet"), ja: CatalogEntry::Plain("{name} の station はまだ読み込まれていません"), ko: CatalogEntry::Plain("{name}의 station을 아직 불러오지 못했습니다") })
     "core-misc.xshare.oldStation" => Some(LangEntries::{ zh: CatalogEntry::Plain("此 station 需要更新"), zh_tw: CatalogEntry::Plain("此 station 需要更新"), en: CatalogEntry::Plain("This station needs an update"), ja: CatalogEntry::Plain("この station はアップデートが必要です"), ko: CatalogEntry::Plain("이 station은 업데이트가 필요합니다") })
+    "core-misc.xshare.otherShared" => Some(LangEntries::{ zh: CatalogEntry::Plain("这个 agent 的另一个对话已经在分享中，请先停止分享那个对话"), zh_tw: CatalogEntry::Plain("這個 agent 的另一個對話已在分享中，請先停止分享那個對話"), en: CatalogEntry::Plain("Another chat of this agent is already shared. Stop sharing that one first"), ja: CatalogEntry::Plain("この agent の別のチャットがすでに共有されています。先にそちらの共有を停止してください"), ko: CatalogEntry::Plain("이 agent의 다른 채팅이 이미 공유 중입니다. 먼저 그 채팅의 공유를 중지하세요") })
     "core-misc.xshare.workspace" => Some(LangEntries::{ zh: CatalogEntry::Plain("workspace 与 station 不匹配"), zh_tw: CatalogEntry::Plain("workspace 與 station 不相符"), en: CatalogEntry::Plain("The workspace and station don't match"), ja: CatalogEntry::Plain("ワークスペースと station が一致しません"), ko: CatalogEntry::Plain("워크스페이스와 station이 일치하지 않습니다") })
     "core-views.adb.card.title" => Some(LangEntries::{ zh: CatalogEntry::Plain("共享调试"), zh_tw: CatalogEntry::Plain("共享偵錯"), en: CatalogEntry::Plain("Debug sharing"), ja: CatalogEntry::Plain("デバッグ共有"), ko: CatalogEntry::Plain("디버그 공유") })
     "core-views.archive.auto" => Some(LangEntries::{ zh: CatalogEntry::Plain("空闲后自动归档"), zh_tw: CatalogEntry::Plain("閒置後自動封存"), en: CatalogEntry::Plain("Auto-archived when idle"), ja: CatalogEntry::Plain("アイドル後に自動アーカイブ"), ko: CatalogEntry::Plain("유휴 시 자동 보관됨") })
