@@ -21,6 +21,12 @@ Members' devices reach the station only through host_mesh's member door: a busin
 viewer's workspace. MCP calls that block (a grant's command, a station looked up, an answer another actor gives)
 run on host_sessions' fixed pools (`WaitPool`), refused once full, never a thread a call.
 
+host_sessions serves members' event streams (`member_events.pion`, the log in host_http's `event_log.pion`) and keeps
+the `<data>/run/events.json` handover in Node's format both ways: what it does not make (overviews, the chat list as told) is
+handed on as it came. It runs the machine's logins (`logins.pion`, the `login` tool and `login.call`/`login.told`
+between stations). At a handover it leaves agents' runners running and takes up those it finds (`warm.pion`
+`left_runner`), and adopts jobs the store lists as running.
+
 Sessions drives the SessionsApp's `#remote` and `#jobs` programs (station_task,
 station_file) through station_sessions_host's hosts; their asks are answered in
 host_sessions over host_mesh and the station's `JobManager` records.

@@ -52,6 +52,17 @@ fn peer_target(raw : String) -> Option[PeerTarget] {
   Some(PeerTarget::{ given: given, station: http::url_decode(given), port: port, path: path })
 }
 
+// What the request's Connection headers name, every one of them (a request may say it more than once), in lower case.
+fn connection_named(headers : Array[(String,String)]) -> Array[String] {
+  let named : Array[String] = []
+  for h in headers {
+    let (name,value) = h
+    if station_common::ascii_lower(name) != "connection" { continue }
+    for t in value.split(",") { named.push(station_common::ascii_lower(t.trim())) }
+  }
+  named
+}
+
 // Headers that are the door's connection's own, not the request's.
 fn hop(name : String) -> Bool {
   match station_common::ascii_lower(name) {
@@ -78,8 +89,9 @@ pub fn register_peer_door(routes : host_http::Routes, inbox : PlaneInbox) -> Uni
     let head = StringBuilder::new()
     head.write_string(req.head.method + " " + t.path + " HTTP/1.1\r\nhost: 127.0.0.1:" + t.port.to_string() + "\r\n")
     // (and those its Connection header names: they are the door's hop too, but an upgrade's own)
-    let named : Array[String] = []
-    for t in req.head.header("connection").unwrap_or("").split(",") { named.push(station_common::ascii_lower(t.trim())) }
+    let pairs : Array[(String,String)] = []
+    for h in req.head.headers { pairs.push((h.name,h.value)) }
+    let named = connection_named(pairs)
     // (a body's length is never the door's to drop: such a request is refused whole)
     if named.contains("content-length") || named.contains("transfer-encoding") { return host_http::HijackDecision::Reject(host_http::Reply::{ status: 400, body: "Connection may not name the body's length\n" }) }
     for h in req.head.headers {

@@ -10,6 +10,7 @@ import "host_runtime"
 import "host_shim"
 import "sql_db"
 import "station_store"
+import "station_drivers"
 
 fn reply(status : Int, body : String) -> host_http::Reply {
   host_http::Reply::{status:status,body:body}
@@ -24,10 +25,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let schedule = JobSchedule::{adopted:Map::new(),stop_waiters:Map::new(),next_check:0L,through:-1L}
   let jobs = open_jobs(w,data,port,db,schedule)
   let remoting = open_remoting(engine,data,db,jobs,plane,box,admin)
+  // (what the process before handed over of its sessions: their runners are taken up as they are found running,
+  // warm.pion `left_runner`; a snapshot left here would name agents gone since to the process after this one)
+  let _ = station_sys::unlink(data + "/run/handover.json")
   let _ = ready.send(true)
   let (count,grace) = warm_policy(w,data)
   let rooms = RoomUses::{counts:Mutex::new(Map::new())}
-  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[]}
+  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[]}
+  take_up_left(w,db,owner,grace)
   let counter = UsageCounter::new()
   let started = clock_now_ms(w)
   let waits = WaitPool::new(4,16)
@@ -66,8 +71,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         Some(Sys(id, _)) if id == MESH_WAKE => {
           remoting.drain(w)
           while true {
-            let ask = match remoting.members_in.try_recv() { Ok(Some(a)) => a; _ => break }
-            let r = match member_request(w,s,engine,db,jobs,owner,waits,ask) { Some(r) => r; None => continue }
+            let ask = match remoting.members_in.try_recv() {
+              Ok(Some(Asked(a))) => a
+              Ok(Some(Gone(token))) => { remoting.events.gone(token); continue }
+              _ => break
+            }
+            if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) { remoting.events.open(ask); continue }
+            let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,ask) { Some(r) => r; None => continue }
             ask.answer(r.status,"application/json",r.body)
             for key in owner.archived { remoting.archived(key) }
             owner.archived.clear()
@@ -224,7 +234,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             // After a progress post, the CLI must reaffirm completion or a request for help.
             // Its last durable declaration remains available across a restart.
             let progress = match owner.active.get(key) { Some(r) if r.turn==turn => r.progress_post; _ => false }
-            let ended = match row { Ok(Some(r)) => match text_column(r,"declared") { "" => false; "final" | "block" => !progress; _ => true }; _ => true }
+            let ended = match row { Ok(Some(r)) => match text_column(r,"declared") { "" => false; "all_done" | "need_help" | "final" | "block" => !progress; _ => true }; _ => true }
             let _ = ch.send(ended)
           }
           Some(Ended(key,turn,error)) => {
@@ -254,7 +264,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     match runs { Some(r) => r.stop(); None => () }
     waits.stop()
     grants.stop()
-    for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].stop) }
+    for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].leave); host_runtime::cancel(owner.warm[key].stop) }
     host_runtime::cancel(stop)
     counter.wake.close()
     counter.done.close()

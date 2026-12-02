@@ -35,6 +35,8 @@ struct TurnOwner {
   failed_input : Map[String,String]
   quota_generation : Map[String,String]
   warm : Map[String,WarmRunner]
+  // The runners the process before left running, by id: when each is ended unless its session went on first.
+  left : Map[String,Int64]
   warm_count : Int
   warm_grace : Int64
   accounts : Map[String,AccountRunner]

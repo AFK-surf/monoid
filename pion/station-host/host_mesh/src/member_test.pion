@@ -1,6 +1,9 @@
 import "base_codec"
 import "crypto"
 import "station_cloud"
+import "lock"
+import "form"
+import "station_rules_bridge"
 
 // The member door's credential check against forged, foreign and stale credentials (credential.ts `verifyMember`).
 
@@ -86,10 +89,10 @@ test "a home workspace whose lock is named and not here yet lets nobody in by th
   fs.files.set(station_cloud::state_path("/d"), "{\"origin\":\"http://127.0.0.1:9\",\"station\":\"" + times("a", 64) + "\",\"workspace\":\"w1\",\"workspace_name\":\"Team\",\"name\":\"here\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]}")
   let viewer = Viewer::{ sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
   let open = station_cloud::CloudStore::open("/d", fs.as_fs())
-  match lock_role_in(open, viewer, "owner", 1800000000L) { Ok(r) => debug_assert(r == "owner", "no lock: the credential's role"); Err((why, _)) => panic("refused without a lock: " + why) }
+  match lock_role_in(open, viewer, "owner", None, person_kept(Map::new()), 1800000000L) { Ok(r) => debug_assert(r == "owner", "no lock: the credential's role"); Err((why, _)) => panic("refused without a lock: " + why) }
   fs.files.set(station_cloud::pending_lock_path("/d"), "{\"hash\":\"" + times("b", 64) + "\"}")
   let pending = station_cloud::CloudStore::open("/d", fs.as_fs())
-  match lock_role_in(pending, viewer, "owner", 1800000000L) {
+  match lock_role_in(pending, viewer, "owner", None, person_kept(Map::new()), 1800000000L) {
     Ok(_) => panic("a pending lock let a member in by the cloud's role")
     Err((_, reason)) => debug_assert(reason == "lock_station", "refused as waiting for the lock")
   }
@@ -100,4 +103,155 @@ test "another station's programs never reach this station's own ports or the por
   debug_assert(reserved_port(4200, [4100, 4200], false).is_some(), "the admin port")
   debug_assert(reserved_port(5000, [4100], true).is_some(), "a forwarded port")
   debug_assert(reserved_port(8080, [4100, 4200], false).is_none(), "a service's port")
+}
+
+test "a pending lock file that cannot be read, or does not read as one, still lets nobody in by the control plane's word" {
+  let fs = MemFs::{ files: Map::new() }
+  fs.files.set(station_cloud::state_path("/d"), "{\"origin\":\"http://127.0.0.1:9\",\"station\":\"" + times("a", 64) + "\",\"workspace\":\"w1\",\"workspace_name\":\"Team\",\"name\":\"here\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]}")
+  let viewer = Viewer::{ sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  fs.files.set(station_cloud::pending_lock_path("/d"), "{\"hash\":\"not hex")
+  match lock_role_in(station_cloud::CloudStore::open("/d", fs.as_fs()), viewer, "owner", None, person_kept(Map::new()), 1800000000L) {
+    Ok(_) => panic("a corrupt pending lock let a member in")
+    Err((_, reason)) => debug_assert(reason == "lock_station", "corrupt: waiting for the lock")
+  }
+  let unreadable = station_cloud::CloudFs::{ ..fs.as_fs(), read_text: fn(p : String) -> Result[Option[String], String] { if p == station_cloud::pending_lock_path("/d") { Err("EACCES") } else { Ok(fs.files.get(p)) } } }
+  match lock_role_in(station_cloud::CloudStore::open("/d", unreadable), viewer, "owner", None, person_kept(Map::new()), 1800000000L) {
+    Ok(_) => panic("an unreadable pending lock let a member in")
+    Err((_, reason)) => debug_assert(reason == "lock_station", "unreadable: waiting for the lock")
+  }
+}
+
+test "a member bound to a lock of their own is let in by none of what a hello may bring that is not their lock" {
+  let g = match make_signed_genesis("w1", "alice", "alice@example.com", [hex64("a")], test_seed(7)) { Ok(e) => e; Err(e) => panic(e) }
+  let entry = match base_codec::json_parse(g.raw_json) { Ok(j) => station_rules_bridge::base_to_form(j); Err(_) => panic("genesis json") }
+  let state = match lock::fold([entry], None, mesh_lock_crypto()) { Ok(s) => s; Err(_) => panic("genesis folds") }
+  let fs = MemFs::{ files: Map::new() }
+  let store = station_cloud::CloudStore::open("/d", fs.as_fs())
+  let viewer = Viewer::{ sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: hex64("d"), home: true, lock_base: Some(hex64("b")), lock_proof: None }
+  let refused = fn(hello : Option[base_codec::Json], what : String) {
+    match personal_role(store, state, viewer, "owner", hello, person_kept(Map::new()), 1800000000L) {
+      Ok(_) => panic("let in: " + what)
+      Err((_, reason)) => debug_assert(reason == "lock_unconfirmed", what)
+    }
+  }
+  refused(None, "not bound: no lock of their own to go by")
+  state.persons.set("alice", hex64("e"))
+  refused(None, "bound, none kept and none brought")
+  let brought = fn(person : base_codec::Json) -> Option[base_codec::Json] { Some(base_codec::json_obj([("lock", base_codec::json_obj([("person", person)]))])) }
+  refused(brought(base_codec::json_str("chain")), "a lock that is no list")
+  refused(brought(base_codec::json_arr([])), "an empty lock")
+  let many : Array[base_codec::Json] = []
+  for _ in 0..<65 { many.push(base_codec::json_obj([])) }
+  refused(brought(base_codec::json_arr(many)), "more than a hello may bring")
+  refused(brought(base_codec::json_arr([match base_codec::json_parse(g.raw_json) { Ok(j) => j; Err(_) => base_codec::json_null() }])), "the workspace's genesis is no person's lock")
+  debug_assert(store.person_chains.length() == 0, "nothing refused is kept")
+}
+
+test "/peer reads every Connection header a request says, not the first alone" {
+  let named = connection_named([("Host", "x"), ("Connection", "keep-alive"), ("connection", "Upgrade, X-Secret")])
+  debug_assert(named.contains("keep-alive") && named.contains("upgrade") && named.contains("x-secret"), "each one's names, in lower case")
+  debug_assert(connection_named([("Connection", "close"), ("CONNECTION", "Content-Length")]).contains("content-length"), "a body's length named by a later one is seen")
+}
+
+fn person_entry(seq : Int64, prev : Option[String], kind : String, body : String, seed : Bytes) -> (String, base_codec::Json) {
+  let (h, raw) = match sign_lock_entry_json("person:alice", seq, prev, kind, body, seed) { Ok(x) => x; Err(e) => panic(e) }
+  (h, match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => panic("entry json") })
+}
+
+fn device_of(seed : Bytes) -> (String, String) {
+  let pk = match crypto::ed25519_public_key(seed) { Ok(k) => base_codec::hex_encode(k); Err(_) => panic("key") }
+  ("ed25519:" + pk, pk)
+}
+
+test "a device on its person's own lock is let in by it, one taken off that lock is not, and a lock not kept lets nobody in" {
+  let g = match make_signed_genesis("w1", "alice", "alice@example.com", [hex64("a")], test_seed(7)) { Ok(e) => e; Err(e) => panic(e) }
+  let state = match lock::fold([match base_codec::json_parse(g.raw_json) { Ok(j) => station_rules_bridge::base_to_form(j); Err(_) => panic("json") }], None, mesh_lock_crypto()) { Ok(s) => s; Err(_) => panic("folds") }
+  let (s1, s2) = (test_seed(11), test_seed(12))
+  let (k1, b1) = device_of(s1)
+  let (k2, b2) = device_of(s2)
+  let (h0, e0) = person_entry(0L, None, "genesis", "{\"sub\":\"alice\",\"device\":{\"key\":\"" + k1 + "\",\"id\":\"" + b1 + "\",\"label\":\"Phone\"}}", s1)
+  let (h1, e1) = person_entry(1L, Some(h0), "device", "{\"key\":\"" + k2 + "\",\"id\":\"" + b2 + "\",\"label\":\"Laptop\"}", s1)
+  let (_, e2) = person_entry(2L, Some(h1), "device.remove", "{\"key\":\"" + k1 + "\"}", s2)
+  state.persons.set("alice", h0)
+  let proof = fn(seed : Bytes, endpoint : String) -> String { match crypto::ed25519_sign(seed, endpoint_signed_bytes("w1", endpoint)) { Ok(s) => base_codec::hex_encode(s); Err(_) => panic("sign") } }
+  let on = fn(seed : Bytes, base : String) -> Viewer { Viewer::{ sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: "ep-" + base.slice(0, 8), home: true, lock_base: Some(base), lock_proof: Some(proof(seed, "ep-" + base.slice(0, 8))) } }
+  let hello = fn(entries : Array[base_codec::Json]) -> Option[base_codec::Json] { Some(base_codec::json_obj([("lock", base_codec::json_obj([("person", base_codec::json_arr(entries))]))])) }
+  let fs = MemFs::{ files: Map::new() }
+  let store = station_cloud::CloudStore::open("/d", fs.as_fs())
+  let kept = person_kept(Map::new())
+  match personal_role(store, state, on(s1, b1), "member", hello([e0]), kept, 1800000000L) {
+    Ok(role) => debug_assert(role == "member", "the lower of the lock's role and the credential's")
+    Err((why, _)) => panic("a device on its person's lock refused: " + why)
+  }
+  debug_assert(kept.anew && store.person_chains.length() == 1, "the lock it brought kept, and the doors told to look again")
+  match personal_role(store, state, on(s1, b1), "owner", hello([e0, e1, e2]), person_kept(Map::new()), 1800000000L) {
+    Ok(_) => panic("a device its person took off their lock let in")
+    Err((_, reason)) => debug_assert(reason == "lock_unconfirmed", "taken off: refused")
+  }
+  match personal_role(store, state, on(s2, b2), "owner", hello([e0, e1, e2]), person_kept(Map::new()), 1800000000L) {
+    Ok(_) => ()
+    Err((why, _)) => panic("the device it added let in, bringing the lock as it is now: " + why)
+  }
+  match personal_role(store, state, on(s1, b1), "owner", None, person_kept(Map::new()), 1800000000L) {
+    Ok(_) => panic("a device taken off let in by the lock as it was kept since, without a hello")
+    Err(_) => ()
+  }
+  // Kept on disk as it was, then a lock brought that cannot be kept: none of the person's devices let in until one is.
+  let files = MemFs::{ files: Map::new() }
+  let fail : Map[String, Bool] = Map::new()
+  let flaky = station_cloud::CloudFs::{ ..files.as_fs(), write_private_text: fn(p : String, text : String) -> Result[Unit, String] { if fail.contains("on") { Err("EIO") } else { files.files.set(p, text); Ok(()) } } }
+  let q : Map[String, Array[form::Json]] = Map::new()
+  let disk = station_cloud::CloudStore::open("/e", flaky)
+  match personal_role(disk, state, on(s1, b1), "owner", hello([e0]), person_kept(q), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("kept at first: " + why) }
+  fail.set("on", true)
+  let tried = person_kept(q)
+  match personal_role(disk, state, on(s2, b2), "owner", hello([e0, e1, e2]), tried, 1800000000L) {
+    Ok(_) => panic("let in by a lock that could not be kept")
+    Err(_) => debug_assert(tried.anew && q.contains(h0), "the lock set apart, every door checked again")
+  }
+  for d in [(s1, b1), (s2, b2)] {
+    let (seed, base) = d
+    match personal_role(disk, state, on(seed, base), "owner", None, person_kept(q), 1800000000L) { Ok(_) => panic("a device let in while its person's lock is not kept"); Err(_) => () }
+  }
+  match personal_role(disk, state, on(s1, b1), "owner", hello([e0]), person_kept(q), 1800000000L) { Ok(_) => panic("the device taken off let in, bringing the lock as it was"); Err(_) => () }
+  fail.remove("on")
+  // The same person's lock of another workspace (another genesis), kept: the first lock stays set apart.
+  let g2 = match make_signed_genesis("w2", "alice", "alice@example.com", [hex64("a")], test_seed(8)) { Ok(e) => e; Err(e) => panic(e) }
+  let state2 = match lock::fold([match base_codec::json_parse(g2.raw_json) { Ok(j) => station_rules_bridge::base_to_form(j); Err(_) => panic("json") }], None, mesh_lock_crypto()) { Ok(s) => s; Err(_) => panic("folds") }
+  let s5 = test_seed(15)
+  let (k5, b5) = device_of(s5)
+  let (h0b, f0) = person_entry(0L, None, "genesis", "{\"sub\":\"alice\",\"device\":{\"key\":\"" + k5 + "\",\"id\":\"" + b5 + "\",\"label\":\"Work phone\"}}", s5)
+  state2.persons.set("alice", h0b)
+  let in_w2 = Viewer::{ sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w2", device: "ep-w2", home: false, lock_base: Some(b5), lock_proof: Some(match crypto::ed25519_sign(s5, endpoint_signed_bytes("w2", "ep-w2")) { Ok(sig) => base_codec::hex_encode(sig); Err(_) => panic("sign") }) }
+  match personal_role(disk, state2, in_w2, "owner", hello([f0]), person_kept(q), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("the other workspace's lock kept: " + why) }
+  debug_assert(q.contains(h0) && !q.contains(h0b), "the first lock still set apart, the other's never")
+  match personal_role(disk, state, on(s1, b1), "owner", None, person_kept(q), 1800000000L) { Ok(_) => panic("the device taken off let in once another of the person's locks was kept"); Err(_) => () }
+  match personal_role(disk, state, on(s1, b1), "owner", hello([e0]), person_kept(q), 1800000000L) { Ok(_) => panic("the device taken off let in, the disk writable again, bringing the lock from before"); Err(_) => () }
+  debug_assert(match q.get(h0) { Some(apart) => apart.length() == 3; None => false }, "still set apart: a lock from before does not end it")
+  // A branch as long, from before the taking off, that keeps the device taken off: weighed against the one set apart.
+  let (k3, b3) = device_of(test_seed(13))
+  let (k4, b4) = device_of(test_seed(14))
+  let (h1b, e1b) = person_entry(1L, Some(h0), "device", "{\"key\":\"" + k3 + "\",\"id\":\"" + b3 + "\",\"label\":\"Tablet\"}", s1)
+  let (_, e2b) = person_entry(2L, Some(h1b), "device", "{\"key\":\"" + k4 + "\",\"id\":\"" + b4 + "\",\"label\":\"Watch\"}", s1)
+  let f = fn(es : Array[base_codec::Json]) -> Array[form::Json] { let out : Array[form::Json] = []; for e in es { out.push(station_rules_bridge::base_to_form(e)) }; out }
+  match lock::person_chain(f([e0, e1b, e2b, e0, e1, e2]), h0, mesh_lock_crypto()) {
+    Ok(ch) => debug_assert(ch.entries.length() == 3 && base_codec::json_stringify(station_rules_bridge::form_to_base(ch.entries[2])) == base_codec::json_stringify(e2), "the rules choose the branch that took the device off")
+    Err(_) => panic("the two branches weighed")
+  }
+  match personal_role(disk, state, on(s1, b1), "owner", hello([e0, e1b, e2b]), person_kept(q), 1800000000L) { Ok(_) => panic("a branch as long that kept the device taken off let it in"); Err(_) => () }
+  debug_assert(match q.get(h0) { Some(apart) => apart.length() == 3 && base_codec::json_stringify(station_rules_bridge::form_to_base(apart[2])) == base_codec::json_stringify(e2); None => false }, "still set apart by the taking off: the other branch ends nothing")
+  match personal_role(disk, state, on(s2, b2), "owner", hello([e0, e1, e2]), person_kept(q), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("kept at last: " + why) }
+  debug_assert(!q.contains(h0), "kept on disk: no longer set apart")
+  let again = station_cloud::CloudStore::open("/e", flaky)
+  match personal_role(again, state, on(s2, b2), "owner", None, person_kept(Map::new()), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("the next process lets in the device added: " + why) }
+  match personal_role(again, state, on(s1, b1), "owner", None, person_kept(Map::new()), 1800000000L) { Ok(_) => panic("the next process lets in the device taken off"); Err(_) => () }
+}
+
+test "a stream told as it goes is its viewer's as they were: another workspace, role or person is another one" {
+  let v = Viewer::{ sub: "alice", email: "alice@example.com", name: "", role: "member", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  debug_assert(viewer_key(v) == viewer_key(Viewer::{ ..v, device: "d2", lock_proof: Some("p") }), "the same member, renewed")
+  debug_assert(viewer_key(v) != viewer_key(Viewer::{ ..v, workspace: "w2", home: false }), "another workspace")
+  debug_assert(viewer_key(v) != viewer_key(Viewer::{ ..v, role: "viewer" }), "a role lowered")
+  debug_assert(viewer_key(v) != viewer_key(Viewer::{ ..v, sub: "bob", email: "bob@example.com" }), "another person")
+  debug_assert(viewer_key(v) != viewer_key(Viewer::{ ..v, home: false }), "a home that became a joined workspace")
 }
