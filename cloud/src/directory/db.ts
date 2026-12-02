@@ -205,9 +205,9 @@ export interface DirectoryHost {
   setMayCreate(sub: string, on: boolean): { sub: string; may_create: boolean };
   inviteCodes(): InviteCodeView[];
   keepCounts(force?: boolean): void;
-  changed(workspace: string, list: boolean, also?: Iterable<string>, only?: "lock" | "requests" | null, stations?: "all" | "full" | "none"): ChangedView | null;
+  changed(workspace: string, list: boolean, also?: Iterable<string>, only?: "lock" | "requests" | null, stations?: "all" | "full" | "none", membershipsChanged?: boolean): ChangedView | null;
   notifyStationPeers(workspace: string, skip?: Iterable<string>): void;
-  view(sub: string, id: string, kept?: ChangedView | null): WorkspaceView;
+  view(sub: string, id: string, kept?: ChangedView | null, includeMemberships?: boolean): WorkspaceView;
   removeWorkspace(id: string): void;
   standard(sub: string): boolean;
   memberCap(workspace: string): number;
@@ -217,7 +217,7 @@ export interface DirectoryHost {
   forgetMailRetry(workspace: string, email: string): void;
   enrollment(sub: string, workspace: string, name: unknown, rig?: boolean): Promise<{ token: string; expires_at: number }>;
   left(station: string, home: string): void;
-  rigsGone(workspace: string, sub: string): void;
+  rigsGone(workspace: string, sub: string): boolean;
   isStation(station: string): boolean;
   revoke(workspace: string, kind: "sub" | "sid", id: string): void;
   meshRelays(): MeshRelay[];

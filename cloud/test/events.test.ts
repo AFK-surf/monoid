@@ -484,7 +484,7 @@ test("a request to be let in asked or dropped says so in its event: nothing a de
 function patched(held: any, e: any): any {
   const next = { ...held, ...(e.set ?? {}), rev: e.rev[1] };
   for (const k of e.unset ?? []) delete next[k];
-  for (const [list, key] of Object.entries({ members: "sub", stations: "id", rigs: "id", station_memberships: "id", invitations: "id", added: "email" })) {
+  for (const [list, key] of Object.entries({ members: "sub", stations: "id", rigs: "id", invitations: "id", added: "email" })) {
     const put: any[] = e.put?.[list] ?? [];
     const gone = new Set(e.gone?.[list] ?? []);
     if (put.length === 0 && gone.size === 0) continue;

@@ -4,7 +4,7 @@ import type { Lang } from "../i18n.ts";
 import { isIconUrl } from "../icons";
 import type { Shows } from "../noticeText";
 import { parseRelays } from "../relays";
-import type { AccountEvent, FeedbackReply, RigView, Role, StationMembershipsEntry, ViewTold, WorkspaceView } from "../types";
+import type { AccountEvent, FeedbackReply, RigView, Role, ViewTold, WorkspaceView } from "../types";
 
 export type { Role };
 
@@ -211,28 +211,29 @@ export function cleanPicture(value: unknown, origins: string[]): string | null {
   return typeof value === "string" && origins.some((origin) => isIconUrl(origin, value)) ? value : null;
 }
 
-/** What a workspace's view says alike to every member (directory.ts `#alike`), as kept to be told against. */
-export type AlikeView = Omit<WorkspaceView, "role" | "rev" | "rigs" | "lock_requests" | "station_memberships"> & { rigs: RigView[]; station_memberships: StationMembershipsEntry[] };
+/** What a workspace's view says alike to every member (directory.ts `#alike`), as kept to be told against.
+ * `station_memberships` is deliberately excluded so it is never stored in `told`, diffed into pushed frames, or returned by mutations. */
+export type AlikeView = Omit<WorkspaceView, "role" | "rev" | "rigs" | "lock_requests" | "station_memberships"> & { rigs: RigView[] };
 
 /** Updated alike snapshot and told revision returned by `changed()` so callers can reuse them in `view()`. */
 export type ChangedView = { now: AlikeView; rev: number };
 
 /** A view's lists, each by the key of its entries (what a device patches by). */
-const KEYED = { members: "sub", stations: "id", rigs: "id", station_memberships: "id", invitations: "id", added: "email" } as const;
+const KEYED = { members: "sub", stations: "id", rigs: "id", invitations: "id", added: "email" } as const;
 
-/** What changed from `before` to `now`, told so (AccountEvent `workspace`): a manager's with the invitations,
- * added, and station_memberships, anyone else's without, as their views are. */
+/** What changed from `before` to `now`, told so (AccountEvent `workspace`): a manager's with the invitations and
+ * added, anyone else's without, as their views are (`station_memberships` is never pushed). */
 export function viewTold(before: AlikeView, now: AlikeView, manager: boolean): ViewTold {
   const told: Required<ViewTold> = { set: {}, unset: [], put: {}, gone: {} };
   const was = before as unknown as Record<string, unknown>;
   const is = now as unknown as Record<string, unknown>;
   for (const key of new Set([...Object.keys(was), ...Object.keys(is)])) {
-    if (key in KEYED) continue;
+    if (key === "station_memberships" || key in KEYED) continue;
     if (!(key in is)) told.unset.push(key);
     else if (JSON.stringify(was[key]) !== JSON.stringify(is[key])) told.set[key] = is[key];
   }
   for (const [list, key] of Object.entries(KEYED)) {
-    if (!manager && (list === "invitations" || list === "added" || list === "station_memberships")) continue;
+    if (!manager && (list === "invitations" || list === "added")) continue;
     const entries = (v: unknown) => (Array.isArray(v) ? (v as Record<string, unknown>[]) : []);
     const held = new Map(entries(was[list]).map((e) => [e[key], JSON.stringify(e)]));
     const put = entries(is[list]).filter((e) => held.get(e[key]) !== JSON.stringify(e));

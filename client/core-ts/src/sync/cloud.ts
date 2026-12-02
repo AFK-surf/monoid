@@ -149,6 +149,8 @@ export class CloudSync {
   readonly #shownSessions = new Map<string, string>();
   /// Workspace id currently applying a full authoritative `GET /v1/workspaces/<id>` response in `#took`.
   #takingFullRead: string | null = null;
+  /// Workspaces whose next authoritative `GET /v1/workspaces/<id>` should trigger `membershipsHint` once applied.
+  readonly #pendingMembershipsHint = new Set<string>();
 
   constructor(core: Inner) {
     this.#core = core;
@@ -1449,21 +1451,47 @@ export class CloudSync {
     });
   }
 
+  /// The owning account's role in `id` as listed in its `/v1/me` entry, or null when unknown.
+  #roleIn(id: string): string | null {
+    const owner = this.#core.workspaces.owner(id);
+    if (owner === null) return null;
+    const me = this.#meOf(owner);
+    const entry = (isObject(me) && Array.isArray(me.workspaces) ? me.workspaces : []).find((w) => isObject(w) && w.id === id);
+    return isObject(entry) && typeof entry.role === "string" ? entry.role : null;
+  }
+
   /// A workspace's view as the cloud gave it (its read, or a write of this device's answered with it), held.
-  #took(id: string, view: unknown, readGen: number, fullRead = false): void {
+  /// Returns true if applied, or false if rejected (authGen changed or stale revision older than held).
+  #took(id: string, view: unknown, readGen: number, fullRead = false): boolean {
     const core = this.#core;
-    if (core.store.authGen.workspaceAuthGen(id) !== readGen) return;
+    if (core.store.authGen.workspaceAuthGen(id) !== readGen) return false;
     const topic: Topic = { topic: "workspace", workspace: id };
+    const was = core.data.shared(topic);
+    const heldRev = isObject(was) && typeof was.rev === "number" ? was.rev : null;
+    const nextRev = isObject(view) && typeof view.rev === "number" ? view.rev : null;
+    if (heldRev !== null && nextRev !== null && nextRev < heldRev) return false;
+    // Mutation responses and pushed delta frames never supply `station_memberships` (computed live on GET alone):
+    // strip any field on non-GET writes and preserve previously cached memberships while the viewer remains a manager,
+    // while authoritative GET responses (`fullRead`) replace or clear `station_memberships` directly.
+    let nextView = view;
+    if (!fullRead && isObject(view)) {
+      const { station_memberships: _, ...rest } = view;
+      const role = typeof view.role === "string"
+        ? view.role
+        : (isObject(was) && typeof was.role === "string" ? was.role : this.#roleIn(id));
+      const isManager = role === "owner" || role === "admin";
+      const prevSm = isManager ? core.data.workspaceMemberships(id) : undefined;
+      nextView = prevSm !== undefined ? { ...rest, station_memberships: prevSm } : rest;
+    }
     this.errors.delete(id);
-    this.forgetGoneStations(id, view);
+    this.forgetGoneStations(id, nextView);
     // Stations it said were not online and now says are (their `station` event went by while the socket was down):
     // tried now, as when the event says so.
-    const was = core.data.shared(topic);
     const offline = new Set((isObject(was) && Array.isArray(was.stations) ? was.stations : []).flatMap((s) => (isObject(s) && typeof s.id === "string" && s.online === false ? [s.id] : [])));
     // (its stations' names and marks as the stations keep them laid over the cloud's list: station-marks-kept.ts)
     if (fullRead) this.#takingFullRead = id;
     try {
-      core.data.set(topic, overlaid(view, keptMarks(core.data, id)));
+      core.data.set(topic, overlaid(nextView, keptMarks(core.data, id)));
       // Run `syncWorkspaceAuth` synchronously while `#takingFullRead` is active so any role downgrade
       // in this authoritative `fullRead` bumps `authGen` immediately (no 1-tick window before `data.onChange`)
       // and avoids scheduling a redundant second `GET /v1/workspaces/<id>`.
@@ -1480,10 +1508,11 @@ export class CloudSync {
       const owner = core.workspaces.owner(id);
       if (owner !== null) this.#confirmedBase.set(id, { owner, gen: confirmGen });
     }
-    for (const s of isObject(view) && Array.isArray(view.stations) ? view.stations : []) {
+    for (const s of isObject(nextView) && Array.isArray(nextView.stations) ? nextView.stations : []) {
       if (isObject(s) && typeof s.id === "string" && s.online === true && offline.has(s.id)) core.stations?.cameOnline(`${id}/${s.id}`);
     }
     this.onReach?.();
+    return true;
   }
 
   #workspace(id: string): Effect.Effect<void, CoreError> {
@@ -1508,12 +1537,14 @@ export class CloudSync {
           }
           if (core.store.readGen(topic).authGen !== gen.authGen) return;
           if (answer._tag === "Success") {
-            this.#took(id, answer.success, gen.authGen, true);
+            const applied = this.#took(id, answer.success, gen.authGen, true);
+            if (applied && this.#pendingMembershipsHint.delete(id)) core.membershipsHint?.(id);
             ok = true;
           } else {
             const error = answer.failure;
             // Gone (deleted, or the account left it): what is held of it goes.
             if (error.status === 404 || error.status === 403) {
+              this.#pendingMembershipsHint.delete(id);
               core.data.dropWorkspace(id);
               this.errors.set(id, error);
             } else if (core.data.get(topic) === undefined) this.errors.set(id, error);
@@ -2402,7 +2433,7 @@ export class CloudSync {
         // shows of the workspace says them (its view's `lock_requests` is held as the cloud last gave it, read by none),
         // so nothing is asked; every device of every member read the whole workspace for each.
       } else if (!this.#changedIn(sub, event.id, event)) {
-        if (event.rev === undefined || (Array.isArray(event.rev) && event.rev[0] === event.rev[1])) core.membershipsHint?.(event.id);
+        if (event.rev === undefined || (Array.isArray(event.rev) && event.rev[0] === event.rev[1])) this.#pendingMembershipsHint.add(event.id);
         core.scheduler.enqueue("cloud", `workspace/${event.id}`, Priority.shown, this.#workspace(event.id));
       }
     } else if (event.type === "station" && typeof event.workspace === "string" && typeof event.id === "string" && typeof event.online === "boolean") {
@@ -2599,15 +2630,22 @@ function viewIn(v: unknown): Record<string, unknown> | null {
   return isObject(v) && typeof v.id === "string" && Array.isArray(v.members) ? v : null;
 }
 
-/// A view's lists, each by the key of its entries.
-const KEYED: Record<string, string> = { members: "sub", stations: "id", rigs: "id", station_memberships: "id", invitations: "id", added: "email" };
+/// A view's lists, each by the key of its entries (`station_memberships` is never patched via pushed events).
+const KEYED: Record<string, string> = { members: "sub", stations: "id", rigs: "id", invitations: "id", added: "email" };
 
 /// A view held made the version `after` by what its event said: `set` its fields put, `unset` those gone, `put` its
 /// lists' entries put (over the one held of the same key, what the device knows of it besides staying: a station's
 /// `online`), `gone` their keys taken out. A new object; the view held is shared, never written.
 function patched(held: Record<string, unknown>, event: Record<string, unknown>, after: number): Record<string, unknown> {
-  const next: Record<string, unknown> = { ...held, ...(isObject(event.set) ? event.set : {}), rev: after };
-  for (const k of Array.isArray(event.unset) ? event.unset : []) if (typeof k === "string") delete next[k];
+  const next: Record<string, unknown> = { ...held, rev: after };
+  if (isObject(event.set)) {
+    for (const [k, v] of Object.entries(event.set)) {
+      if (k !== "station_memberships") next[k] = v;
+    }
+  }
+  for (const k of Array.isArray(event.unset) ? event.unset : []) {
+    if (typeof k === "string" && k !== "station_memberships") delete next[k];
+  }
   for (const [list, key] of Object.entries(KEYED)) {
     const put = isObject(event.put) && Array.isArray(event.put[list]) ? event.put[list].filter(isObject) : [];
     const gone = new Set(isObject(event.gone) && Array.isArray(event.gone[list]) ? event.gone[list] : []);
