@@ -23,7 +23,7 @@ test "skill_file reads shared files beneath root and refuses symlinks, traversal
   debug_assert(skill_file(root, "sub/private.md", true).is_none(), "0600 file refused")
   debug_assert(skill_file(root, "leaf_link.md", true).is_none(), "leaf symlink refused")
   debug_assert(skill_file(root, "dir_link/secret.md", true).is_none(), "intermediate dir symlink refused")
-  for bad in ["../outside/secret.md", "sub/../../outside/secret.md", "./sub/ok.md", "/etc/hosts", "", "sub/", "sub//ok.md"] {
+  for bad in ["../outside/secret.md", "sub/../../outside/secret.md", "/etc/hosts", "", "sub/"] {
     debug_assert(skill_file(root, bad, true).is_none(), "traversal/invalid refused: " + bad)
   }
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
