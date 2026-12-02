@@ -1707,6 +1707,7 @@ pub fn dispatch_cross_station_deferred_mcp(
 
   // 10) `cross_search`
   if intent.tool == "cross_search" {
+    let is_one = intent.action == "one"
     let req_gen = mcp_pending.register(
       intent.conn_id,
       intent.rpc_id,
@@ -1714,12 +1715,12 @@ pub fn dispatch_cross_station_deferred_mcp(
       intent.caller_ws,
       "search",
       now_mono,
-      timeout_ms=25000L,
+      timeout_ms=if is_one { 25000L } else { 10000L },
     )
     let query = csm_str(intent.args, "query")
     let kinds_j = match base_codec::json_get(intent.args, "kinds") { Some(k) => k, None => base_codec::json_arr([]) }
     let limit = match dm_json_int(intent.args, "limit") { Some(n) => n, None => 5 }
-    if intent.action == "one" {
+    if is_one {
       let pname = match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=true) {
         Err(e) => {
           complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
@@ -1728,23 +1729,25 @@ pub fn dispatch_cross_station_deferred_mcp(
         Ok(n) => n
       }
       let rpc_req = build_cross_search_rpc(intent.caller_ws, intent.session, query, kinds_j, limit)
-      let aid = ctx.ask_peer_rpc_cancellable(
+      let aid = ctx.ask_peer_rpc_outcome(
         intent.peer_id,
         intent.caller_ws,
         rpc_req,
-        fn(res : Result[base_codec::Json, String]) -> Unit {
+        fn(outcome : PeerAskOutcome) -> Unit {
           if !mcp_pending.is_active(intent.conn_id, req_gen) {
             return
           }
-          let sec = match res {
-            Err(e) => "## " + pname + "\nNot searched: " + e
-            Ok(ans) => {
+          let sec = match outcome {
+            PeerAskOutcome::Ok(ans) => {
+              mcp_pending.clear_search_unreachable(intent.peer_id)
               let groups = match base_codec::json_get(ans, "groups") {
                 Some(base_codec::Json::Arr(xs)) => xs
                 _ => []
               }
               station_whole::cs_format_search_station_section(pname, groups, intent.peer_id)
             }
+            PeerAskOutcome::Refused(e) => "## " + pname + "\nNot searched: " + e
+            PeerAskOutcome::Transport(e) => "## " + pname + "\nNot searched: " + e
           }
           let body = "Search for \"" + query + "\":\n\n" + sec
           complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(body))
@@ -1754,7 +1757,7 @@ pub fn dispatch_cross_station_deferred_mcp(
       mcp_pending.set_ask_id(intent.conn_id, req_gen, aid)
       return true
     }
-    // Fan-out across all workspace stations
+    // Fan-out across all workspace stations (shorter per-peer deadline + unreachable cooldown)
     let local_section = csm_str(intent.args, "localSection")
     let verified_peers : Array[(String, String)] = []
     match base_codec::json_get(intent.args, "peers") {
@@ -1774,28 +1777,70 @@ pub fn dispatch_cross_station_deferred_mcp(
       complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(body))
       return true
     }
-    let collector = CrossFanoutCollector::new(1 + verified_peers.length(), verified_peers.length())
-    collector.set_fixed(0, local_section)
+    let active_peers : Array[(Int, String, String)] = []
+    let skipped_slots : Array[(Int, String)] = []
     for i in 0..<verified_peers.length() {
       let (pid, pname) = verified_peers[i]
       let slot_idx = i + 1
+      if ctx.has_peer_conn(pid) {
+        mcp_pending.clear_search_unreachable(pid)
+        active_peers.push((slot_idx, pid, pname))
+      } else if mcp_pending.is_search_unreachable(pid, now_mono) {
+        skipped_slots.push((slot_idx, "## " + pname + "\nNot searched: unreachable recently; ask this station alone to retry"))
+      } else {
+        active_peers.push((slot_idx, pid, pname))
+      }
+    }
+    if active_peers.length() == 0 {
+      let parts : Array[String] = [local_section]
+      for i in 0..<skipped_slots.length() {
+        parts.push(skipped_slots[i].1)
+      }
+      let body = "Search for \"" + query + "\":\n\n" + parts.join("\n\n")
+      complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(body))
+      return true
+    }
+    let collector = CrossFanoutCollector::new(1 + verified_peers.length(), active_peers.length())
+    collector.set_fixed(0, local_section)
+    for i in 0..<skipped_slots.length() {
+      let (slot_idx, sec) = skipped_slots[i]
+      collector.set_fixed(slot_idx, sec)
+    }
+    let fanout_secs = (station_whole::CROSS_SEARCH_FANOUT_TIMEOUT_MS / 1000L).to_string()
+    for i in 0..<active_peers.length() {
+      let (slot_idx, pid, pname) = active_peers[i]
       let rpc_req = build_cross_search_rpc(intent.caller_ws, intent.session, query, kinds_j, limit)
-      let aid = ctx.ask_peer_rpc_cancellable(
+      let aid = ctx.ask_peer_rpc_outcome(
         pid,
         intent.caller_ws,
         rpc_req,
-        fn(res : Result[base_codec::Json, String]) -> Unit {
+        fn(outcome : PeerAskOutcome) -> Unit {
           if !mcp_pending.is_active(intent.conn_id, req_gen) {
             return
           }
-          let sec = match res {
-            Err(e) => "## " + pname + "\nNot searched: " + e
-            Ok(ans) => {
+          let sec = match outcome {
+            PeerAskOutcome::Ok(ans) => {
+              mcp_pending.clear_search_unreachable(pid)
               let groups = match base_codec::json_get(ans, "groups") {
                 Some(base_codec::Json::Arr(xs)) => xs
                 _ => []
               }
               station_whole::cs_format_search_station_section(pname, groups, pid)
+            }
+            PeerAskOutcome::Refused(e) => "## " + pname + "\nNot searched: " + e
+            PeerAskOutcome::Transport(e) => {
+              if !ctx.has_peer_conn(pid) {
+                mcp_pending.mark_search_unreachable(
+                  pid,
+                  host_shim::now_ms() + station_whole::CROSS_SEARCH_UNREACHABLE_COOLDOWN_MS,
+                )
+              }
+              let msg = if e.contains("timed out") {
+                "did not answer within " + fanout_secs + " s; ask this station alone"
+              } else {
+                e
+              }
+              "## " + pname + "\nNot searched: " + msg
             }
           }
           match collector.finish_slot(slot_idx, sec) {
@@ -1806,7 +1851,7 @@ pub fn dispatch_cross_station_deferred_mcp(
             None => ()
           }
         },
-        timeout_ms=station_whole::CROSS_PEER_TIMEOUT_MS,
+        timeout_ms=station_whole::CROSS_SEARCH_FANOUT_TIMEOUT_MS,
       )
       mcp_pending.add_ask_id(intent.conn_id, req_gen, aid)
     }

@@ -314,6 +314,16 @@ test("where there is no Spotlight, the home is walked as a search comes: names a
   // Out of time: what was reached, and more said to be there.
   const late = await walk([top], ["plan"], { skip: [], most: 10, ms: -1, now: () => 0 });
   assert.deepEqual(late, { paths: [], left: true });
+  // Lossless early stop: once enough name matches exist at a shallow depth, finish that depth without descending deeper.
+  mkdirSync(join(top, "a/deep/nested"), { recursive: true });
+  writeFileSync(join(top, "plan-1.txt"), "x");
+  writeFileSync(join(top, "plan-2.txt"), "x");
+  writeFileSync(join(top, "plan-3.txt"), "x");
+  writeFileSync(join(top, "a/deep/nested/plan-deep.txt"), "x");
+  const early = await walk([top], ["plan"], { skip: [join(top, "data")], most: 100, ms: 3_000, now: () => 0, enoughNamed: 3 });
+  assert.equal(early.left, true);
+  assert.ok(early.paths.includes(join(top, "plan-1.txt")) && early.paths.includes(join(top, "plan-2.txt")) && early.paths.includes(join(top, "plan-3.txt")));
+  assert.equal(early.paths.includes(join(top, "a/deep/nested/plan-deep.txt")), false);
 });
 
 test("Documents, Desktop and Downloads are searched through still.fail Helper, only where it holds their grant", async () => {

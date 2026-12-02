@@ -4,13 +4,20 @@
 import type { Asker, Group, Hit } from "./match.ts";
 import type { Search } from "./search.ts";
 import type { Tool } from "../tools/mcp.ts";
+import { Refused } from "../mesh/bus.ts";
 import { skillTools } from "./skills.ts";
 import { wall } from "../ops/fibers.ts";
 
 /// What another station is asked.
 export const SEARCH = "search.query";
-/// How long another station has to answer before it is said not to have.
-const WAIT_MS = 20_000;
+/// How long an explicitly named station has to answer before it is said not to have.
+export const WAIT_MS = 20_000;
+/// How long each peer has to answer during an all-station fan-out before it is skipped so offline or stalled peers do
+/// not block every workspace search for 20 s; callers can still ask any skipped station alone for the full WAIT_MS.
+export const FANOUT_WAIT_MS = 6_000;
+/// How long an unreachable peer (no active mesh connection when fan-out fails) is skipped on subsequent all-station
+/// fan-outs, avoiding repeated multi-second dials on back-to-back searches. Cleared on inbound traffic or direct retry.
+export const UNREACHABLE_COOLDOWN_MS = 60_000;
 /// What is said of each kind at most, and of each hit.
 const SHOWN = 5;
 const TEXT_CHARS = 200;
@@ -30,6 +37,16 @@ export type SearchDeps = {
   /// The other stations of the workspace, by id and name.
   stations(workspace: string): Promise<{ id: string; name: string; here: boolean }[]>;
   ask(station: string, request: Record<string, unknown>): Promise<any>;
+  /// Whether this station currently holds a live connection to `station` (optional; distinguishes slow live peers from
+  /// unreachable/offline ones when deciding fan-out cooldown).
+  connected?(station: string): boolean;
+  /// Subscribe to inbound traffic from peers so a newly reachable peer leaves fan-out cooldown immediately.
+  onPeerHeard?(cb: (station: string) => void): void;
+  /// Test clock override (defaults to `wall.now`).
+  now?(): number;
+  waitMs?: number;
+  fanoutWaitMs?: number;
+  unreachableCooldownMs?: number;
 };
 
 /// Each hit with the link of its chat, where it is in one.
@@ -79,6 +96,25 @@ function said(name: string, groups: Group[], station: string): string {
 }
 
 export function searchTools(deps: SearchDeps): Tool[] {
+  const now = deps.now ?? (() => wall.now());
+  const singleWaitMs = deps.waitMs ?? WAIT_MS;
+  const fanoutWaitMs = deps.fanoutWaitMs ?? FANOUT_WAIT_MS;
+  const cooldownMs = deps.unreachableCooldownMs ?? UNREACHABLE_COOLDOWN_MS;
+  /// Peer ids that failed to connect during an all-station fan-out, skipped on further fan-outs until `until`.
+  const unreachableUntil = new Map<string, number>();
+  deps.onPeerHeard?.((peer) => {
+    unreachableUntil.delete(peer);
+  });
+  const isConnected = (stationId: string) => deps.connected?.(stationId) === true;
+  const inCooldown = (stationId: string, at: number): boolean => {
+    const until = unreachableUntil.get(stationId);
+    if (until === undefined) return false;
+    if (until <= at || isConnected(stationId)) {
+      unreachableUntil.delete(stationId);
+      return false;
+    }
+    return true;
+  };
   return [
     ...skillTools(deps),
     {
@@ -120,6 +156,11 @@ export function searchTools(deps: SearchDeps): Tool[] {
             ? stations.filter((s) => s.here)
             : stations;
         if (chosen.length === 0) throw new Error(`no station ${JSON.stringify(args.station)} in this workspace`);
+        const isFanout = only === "";
+        const peerTimeoutMs = isFanout ? fanoutWaitMs : singleWaitMs;
+        const timeoutMsg = isFanout
+          ? `did not answer within ${Math.round(peerTimeoutMs / 1000)} s; ask this station alone`
+          : `did not answer within ${Math.round(peerTimeoutMs / 1000)} s`;
         const parts = await Promise.all(
           chosen.map(async (s) => {
             const name = s.here ? `${s.name} (this station)` : s.name;
@@ -128,9 +169,16 @@ export function searchTools(deps: SearchDeps): Tool[] {
                 const found = await deps.search.query(query, { ...place, scopes: ["write"] }, { kinds, limit });
                 return said(name, linked(found.groups, deps.link), s.id || s.name);
               }
-              const answer = await wall.within(WAIT_MS, deps.ask(s.id, { method: SEARCH, session, workspace: place.workspace, query, kinds: remoteKinds, limit }), `did not answer within ${WAIT_MS / 1000} s`);
+              if (isFanout && inCooldown(s.id, now())) {
+                return `## ${name}\nNot searched: unreachable recently; ask this station alone to retry`;
+              }
+              const answer = await wall.within(peerTimeoutMs, deps.ask(s.id, { method: SEARCH, session, workspace: place.workspace, query, kinds: remoteKinds, limit }), timeoutMsg);
+              unreachableUntil.delete(s.id);
               return said(name, Array.isArray(answer?.groups) ? answer.groups : [], s.id);
             } catch (error) {
+              if (isFanout && cooldownMs > 0 && !(error instanceof Refused) && !isConnected(s.id)) {
+                unreachableUntil.set(s.id, now() + cooldownMs);
+              }
               return `## ${name}\nNot searched: ${(error as Error).message}`;
             }
           }),

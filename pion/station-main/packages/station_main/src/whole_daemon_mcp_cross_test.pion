@@ -192,3 +192,27 @@ test "b2a_daemon: R5 detached session_send upload preserves FD for completion wh
     None => panic("expected non-detached pending req")
   }
 }
+
+test "b2a_daemon: search fan-out unreachable cooldown and skipped collector slots" {
+  let tbl = station_whole::McpPendingTable::new()
+  b2ad_assert(!tbl.is_search_unreachable("peer-a", 1000L), "initially reachable")
+  tbl.mark_search_unreachable("peer-a", 61000L)
+  b2ad_assert(tbl.is_search_unreachable("peer-a", 1000L), "in cooldown at start")
+  b2ad_assert(tbl.is_search_unreachable("peer-a", 60999L), "still in cooldown before expiry")
+  b2ad_assert(!tbl.is_search_unreachable("peer-a", 61000L), "expired at deadline")
+  tbl.mark_search_unreachable("peer-b", 61000L)
+  tbl.clear_search_unreachable("peer-b")
+  b2ad_assert(!tbl.is_search_unreachable("peer-b", 1000L), "cleared immediately on recovery")
+
+  // Collector with 1 local fixed slot + 1 skipped cooldown slot + 1 active peer slot resolves on 1 finish_slot.
+  let col = CrossFanoutCollector::new(3, 1)
+  col.set_fixed(0, "## local (this station)\nNothing found.")
+  col.set_fixed(2, "## offline\nNot searched: unreachable recently; ask this station alone to retry")
+  match col.finish_slot(1, "## online\n### chat\n- Hit") {
+    Some(parts) => {
+      b2ad_assert(parts.length() == 3, "all 3 sections in order")
+      b2ad_assert(parts[1].contains("Hit") && parts[2].contains("unreachable recently"), "skipped slot preserved")
+    }
+    None => panic("expected collector completion")
+  }
+}

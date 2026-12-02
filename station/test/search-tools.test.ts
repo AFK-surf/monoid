@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { searchTools, type SearchDeps } from "../src/search/tool.ts";
+import { Refused } from "../src/mesh/bus.ts";
 import { formatSkillFromCatalog, type SkillCatalog, skillForPeer, SKILL_READ } from "../src/search/skills.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { memory } from "./reference/memory.ts";
@@ -142,4 +143,92 @@ test("skill_read and skill.read read the catalog through the readers, as the ref
     const why = await before.run("session", args).then(() => "", (e: Error) => e.message);
     await assert.rejects(read.run("session", args), { message: why });
   }
+});
+
+test("search fan-out cools down unreachable peers without skipping connected, refused, or explicitly named stations", async (t) => {
+  const data = fixture(t);
+  let clock = 1_000;
+  let heardCb: ((peer: string) => void) | undefined;
+  let connectedPeers = new Set<string>();
+  const asked: string[] = [];
+  let mode: "fail" | "refuse" | "ok" = "fail";
+
+  const d: SearchDeps = {
+    ...deps(data),
+    now: () => clock,
+    fanoutWaitMs: 2_000,
+    waitMs: 20_000,
+    unreachableCooldownMs: 60_000,
+    connected: (id) => connectedPeers.has(id),
+    onPeerHeard: (cb) => { heardCb = cb; },
+    stations: async () => [
+      { id: "local", name: "orchard", here: true },
+      { id: "remote", name: "cedar", here: false },
+    ],
+    ask: async (station) => {
+      asked.push(station);
+      if (mode === "fail") throw new Error("peer unavailable");
+      if (mode === "refuse") throw new Refused("workspace locked");
+      return { groups: [{ kind: "chat", more: false, hits: [{ key: "c:1", kind: "chat", title: "Found", text: "needle", at: null }] }] };
+    },
+  };
+  const search = tool(d, "search");
+
+  // 1) First fan-out tries remote, fails with no live connection -> enters 60s cooldown.
+  const first = await search.run("session", { query: "needle", kinds: ["chat"] });
+  assert.match(first, /## cedar\nNot searched: peer unavailable/);
+  assert.equal(asked.length, 1);
+
+  // 2) Second fan-out within cooldown skips remote immediately (0 RPCs).
+  clock += 5_000;
+  const second = await search.run("session", { query: "needle", kinds: ["chat"] });
+  assert.match(second, /## cedar\nNot searched: unreachable recently; ask this station alone to retry/);
+  assert.equal(asked.length, 1);
+
+  // 3) Explicit single-station search bypasses cooldown and clears it on success.
+  mode = "ok";
+  const direct = await search.run("session", { query: "needle", kinds: ["chat"], station: "cedar" });
+  assert.match(direct, /## cedar\n### chat/);
+  assert.equal(asked.length, 2);
+
+  // 4) Next fan-out queries remote again because direct retry cleared cooldown.
+  const third = await search.run("session", { query: "needle", kinds: ["chat"] });
+  assert.match(third, /## cedar\n### chat/);
+  assert.equal(asked.length, 3);
+
+  // 5) Connected peer that fails transiently is NOT put into cooldown.
+  connectedPeers.add("remote");
+  mode = "fail";
+  await search.run("session", { query: "needle", kinds: ["chat"] });
+  assert.equal(asked.length, 4);
+  await search.run("session", { query: "needle", kinds: ["chat"] });
+  assert.equal(asked.length, 5);
+
+  // 6) Refused error on disconnected peer does NOT put it into cooldown.
+  connectedPeers.clear();
+  mode = "refuse";
+  await search.run("session", { query: "needle", kinds: ["chat"] });
+  assert.equal(asked.length, 6);
+  await search.run("session", { query: "needle", kinds: ["chat"] });
+  assert.equal(asked.length, 7);
+
+  // 7) Inbound traffic via `onPeerHeard` clears cooldown immediately.
+  mode = "fail";
+  await search.run("session", { query: "needle", kinds: ["chat"] });
+  assert.equal(asked.length, 8);
+  heardCb?.("remote");
+  mode = "ok";
+  const afterHeard = await search.run("session", { query: "needle", kinds: ["chat"] });
+  assert.match(afterHeard, /## cedar\n### chat/);
+  assert.equal(asked.length, 9);
+
+  // 8) Cooldown expires after `unreachableCooldownMs`.
+  mode = "fail";
+  await search.run("session", { query: "needle", kinds: ["chat"] });
+  assert.equal(asked.length, 10);
+  clock += 60_000;
+  mode = "ok";
+  const afterExpiry = await search.run("session", { query: "needle", kinds: ["chat"] });
+  assert.match(afterExpiry, /## cedar\n### chat/);
+  assert.equal(asked.length, 11);
 });
