@@ -139,24 +139,27 @@ function readResetReceipt(path: string): LockResetReceipt | null {
   }
 }
 
-/// Best-effort signed station reset receipt written right BEFORE `lockFile` is renamed aside by `stillfail lock reset`,
-/// so any daemon file-watch reload immediately observes the receipt once `lock.json` disappears. Never fails reset if
-/// `lockFile` is corrupt or `<data>/mesh/secret.key` is absent.
+/// Signed station reset receipt written right BEFORE `lockFile` is renamed aside by `stillfail lock reset`,
+/// so any daemon file-watch reload immediately observes the receipt once `lock.json` disappears. Corrupt `lock.json`
+/// or absent `<data>/mesh/secret.key` still allows renaming the broken file aside, while a write failure on a valid
+/// lock propagates so the original lock is preserved and the operator can retry `stillfail lock reset`.
 export function writeResetReceiptFor(data: string, lockFile: string, at: number): void {
+  let receipt: LockResetReceipt | null = null;
   try {
     const keyFile = join(meshDir(data), "secret.key");
     if (!existsSync(keyFile) || !existsSync(lockFile)) return; // sync: CLI lock reset atomic step
     const raw = JSON.parse(readFileSync(lockFile, "utf8")); // sync: CLI lock reset atomic step
     const e0 = Array.isArray(raw?.entries) ? asEntry(raw.entries[0]) : null;
-    if (e0 === null || e0.seq !== 0 || e0.ws.length === 0 || e0.ws.includes(":")) return;
+    if (e0 === null || e0.seq !== 0 || e0.ws.length === 0 || e0.ws.length > 128 || e0.ws.includes(":")) return;
     const genesis = entryHash(e0);
     const key = loadKey(data);
     const sig = key.sign(lockResetMessage(e0.ws, key.id, genesis, at));
-    const receipt: LockResetReceipt = { ws: e0.ws, station: key.id, genesis, at, sig };
-    writePrivate(resetReceiptPath(lockFile), JSON.stringify(receipt));
+    receipt = { ws: e0.ws, station: key.id, genesis, at, sig };
   } catch {
     // Corrupt lock.json or unreadable key: still allow `stillfail lock reset` to rename the broken file aside.
+    return;
   }
+  writePrivate(resetReceiptPath(lockFile), JSON.stringify(receipt));
 }
 /// How far ahead of this station's clock a web device's `at` may be and still count (rules/src/lock/state4.mbt
 /// `web_skew_secs`).

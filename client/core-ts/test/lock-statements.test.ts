@@ -619,7 +619,7 @@ test("a role lowered, then the app closed and s1's log moved off its statements 
 // 2026-11-14, the root's person gone (station/test/lock-root-gone-ways.test.ts holds the stations' side): what the way
 // out lock_root_only names does on this device, every station of the workspace reset on its machine. What is so, held as
 // found: nothing here is a design.
-test("the root's person gone: another owner told lock_root_only names `stillfail lock reset`; moved lock stays fail-closed on empty station reads until station reset receipts land", async () => {
+test("the root's person gone: another owner told lock_root_only names `stillfail lock reset`; unsigned empty reads stay fail-closed without signed reset receipts", async () => {
   const o = await setUp({ root: "alice" });
   const beforeHead = held(o.inner, "ws")?.head?.hash;
   assert.ok(beforeHead, "moved lock confirmed before reset");
@@ -632,7 +632,7 @@ test("the root's person gone: another owner told lock_root_only names `stillfail
   const deletes = () => o.r.host.requests.filter((q) => q.method === "DELETE" && /\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(q.url)).length;
   const beforeDeletes = deletes();
   await o.run(read(o.inner, "ws"));
-  assert.equal(held(o.inner, "ws")?.head?.hash, beforeHead, "moved lock preserved locally until station reset receipts land");
+  assert.equal(held(o.inner, "ws")?.head?.hash, beforeHead, "moved lock preserved locally without signed station reset receipts");
   assert.equal(held(o.inner, "ws")?.cloudOnly ?? false, false);
   assert.equal(movedHere(o.inner, "ws"), true);
   assert.equal(safeMode(o.inner, "ws"), true);
@@ -693,7 +693,7 @@ test("the root's person's app begun anew, approved by another owner: the removal
 /// The requests to station `id` of `ws` for its lock (GET and POST /lock, the rest as the rig answers), as `keeps`
 /// says: none (reset on its machine, `stillfail lock reset`) until a POST /lock brings it one, `other` another lock's
 /// head, `down` not reached. What was POSTed to it, by what it brought.
-function resetStation(w: { inner: any }, id: string) {
+function resetStation(w: { inner: any }, id: string, serves: readonly string[] = ["person", "devices", "told", "forks", "bodies", "logs"]) {
   const s = { keeps: "none" as "none" | "other" | "rig", down: false, posts: [] as Entry[][], reset: null as LockResetReceipt | null };
   const through = w.inner.stations.requests.call.bind(w.inner.stations.requests);
   const other = { seq: 0, hash: "ee".repeat(32), genesis: "ee".repeat(32) };
@@ -714,7 +714,7 @@ function resetStation(w: { inner: any }, id: string) {
           entries: [],
           ...(s.keeps === "none" && s.reset !== null ? { reset: s.reset } : {}),
           takes: ["person"],
-          serves: ["person", "devices", "told", "forks", "bodies", "logs"],
+          serves: [...serves],
         });
       }
       if (method === "GET" && path === "/lock/logs") return Effect.succeed({ chains: [] });
@@ -762,8 +762,8 @@ test("a station reset on its machine after the move: never brought the lock agai
   assert.equal(s.posts.length, 0);
 });
 
-// A workspace upgraded on A whose stations since are C alone (A taken out, retired): while station reset receipts are
-// pending Wave 3, neither a removed station nor in-force stations returning empty auto-drops a moved lock.
+// A workspace upgraded on A whose stations since are C alone (A taken out, retired): without signed station reset
+// receipts, neither a removed station nor in-force stations returning empty auto-drops a moved lock.
 test("moved workspace stays fail-closed on empty station reads (neither removed nor in-force stations auto-drop local or cloud moved lock)", async () => {
   const w = await setUp();
   const beforeHead = held(w.inner, "ws")?.head?.hash;
@@ -779,7 +779,7 @@ test("moved workspace stays fail-closed on empty station reads (neither removed 
   a.keeps = "none";
   await w.run(read(w.inner, "ws"));
   assert.equal(held(w.inner, "ws")?.head?.hash, beforeHead, "held: a station gone keeping none says nothing of the lock");
-  // Even when C also reports none and A is retired, moved lock stays preserved locally and on Cloud until station reset receipts land.
+  // Even when C also reports none and A is retired, moved lock stays preserved locally and on Cloud without signed receipts.
   a.down = true;
   w.inner.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({ ...v, stations: [{ id: C, name: "studio 2", online: true, last_seen: null }] }));
   c.down = false;
@@ -788,13 +788,13 @@ test("moved workspace stays fail-closed on empty station reads (neither removed 
   const before = deletes();
   await w.run(read(w.inner, "ws"));
   await w.r.host.time.pass(1000);
-  assert.equal(held(w.inner, "ws")?.head?.hash, beforeHead, "moved lock preserved locally until station reset receipts land");
+  assert.equal(held(w.inner, "ws")?.head?.hash, beforeHead, "moved lock preserved locally without signed station reset receipts");
   assert.equal(held(w.inner, "ws")?.cloudOnly ?? false, false);
   assert.equal(deletes() - before, 0, "no automatic cloud DELETE for moved lock");
   assert.equal(w.r.cloud.chains.get("ws")?.length, 2, "cloud moved chain preserved");
 });
 
-// While station reset receipts are pending Wave 3, a moved lock on Cloud is never auto-deleted by `open()` on 409.
+// Without signed station reset receipts, a moved lock on Cloud is never auto-deleted by `open()` on 409.
 test("moved lock kept on cloud while stations report empty: open() refuses lock_exists with no automatic DELETE", async () => {
   const o = await setUp({ root: "alice" });
   const staleChain = [...(o.r.cloud.chains.get("ws") ?? [])];
@@ -916,16 +916,161 @@ test("moved workspace with verified Ed25519 station reset receipts clears local 
   assert.equal(deleteBodies.length, 1);
   assert.equal((deleteBodies[0] as { resets?: unknown[] })?.resets?.length, 2, "DELETE sent both signed receipts");
 
-  // 4. Cloud recovers -> read() completes conditional DELETE with { resets }, drops moved lock, and lock.open reopens cleanly!
+  // 4. Cloud recovers -> calling public `lock.open` DIRECTLY (WITHOUT a second read()!) completes conditional DELETE
+  // with { resets }, drops the old moved lock, commits a brand new genesis on Cloud, and pins it on stations!
   failDelete = false;
-  await w.run(read(w.inner, "ws"));
-  assert.equal(held(w.inner, "ws")?.head, null, "verified receipts + Cloud DELETE clear local moved lock");
-  assert.equal(w.r.cloud.chains.has("ws"), false, "cloud moved chain cleared after verified receipts");
-
   const reopened = await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.open", { workspace: "ws" }), catch: (e) => e as CoreError }));
-  assert.equal(reopened.error, undefined, `reopen after verified moved reset succeeds: ${reopened.error?.message}`);
+  assert.equal(reopened.error, undefined, `direct lock.open after 503 recovery succeeds: ${reopened.error?.message}`);
+  assert.equal(deleteBodies.length, 2, "lock.open retried conditional DELETE with receipts");
+  assert.equal((deleteBodies[1] as { resets?: unknown[] })?.resets?.length, 2);
   const newChain = w.r.cloud.chains.get("ws");
   assert.ok(newChain && newChain.length >= 1 && newChain[0]!.kind === "genesis" && entryHash(newChain[0]!) !== movedGenesis, "new genesis committed on Cloud");
   assert.equal(held(w.inner, "ws")?.head?.genesis, entryHash(newChain[0]!), "core pinned new genesis after reopen");
   assert.equal(entryHash(st1.posts.at(-1)![0]!), entryHash(newChain[0]!), "station received new genesis");
+});
+
+test("moved workspace reset receipts: Pion serves (without `told`), bringMoved never re-pins reset station on fresh device, and in-flight roster growth stays fail-closed", async () => {
+  const PION_SERVES = ["person", "device-keys", "devices", "forks", "bodies", "heads"] as const;
+  const s1Seed = seedOf(8201);
+  const s2Seed = seedOf(8202);
+  const s3Seed = seedOf(8203);
+  const s1Id = hex(ed25519.getPublicKey(s1Seed));
+  const s2Id = hex(ed25519.getPublicKey(s2Seed));
+  const s3Id = hex(ed25519.getPublicKey(s3Seed));
+  const signReceipt = (seed: Uint8Array, stId: string, ws: string, gen: string, at = T + 200): LockResetReceipt => ({
+    ws,
+    station: stId,
+    genesis: gen,
+    at,
+    sig: hex(ed25519.sign(utf8(lockResetMessage(ws, stId, gen, at)), seed)),
+  });
+
+  const w = await setUp();
+  const movedGenesis = held(w.inner, "ws")?.head?.genesis;
+  const beforeHead = held(w.inner, "ws")?.head?.hash;
+  assert.ok(movedGenesis && beforeHead);
+
+  w.inner.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({
+    ...v,
+    members: [{ sub: "s1", email: "a@x.com", role: "owner" }],
+    stations: [
+      { id: A, name: "studio", online: true, last_seen: null },
+      { id: s1Id, name: "pion-1", online: true, last_seen: null },
+      { id: s2Id, name: "pion-2", online: true, last_seen: null },
+    ],
+  }));
+  // Both reset stations advertise Pion's actual capability list (NO `"told"`).
+  const st1 = resetStation(w, s1Id, PION_SERVES);
+  const st2 = resetStation(w, s2Id, PION_SERVES);
+  const chainNow = [...(w.r.cloud.chains.get("ws") ?? [])];
+  assert.equal((await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.joinStation", { workspace: "ws", station: s1Id }), catch: (e) => e as CoreError }))).error, undefined);
+  assert.equal((await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.joinStation", { workspace: "ws", station: s2Id }), catch: (e) => e as CoreError }))).error, undefined);
+  assert.equal((await w.run(roster(w.inner, "s1", "ws", { station: A }))).error, undefined);
+  w.inner.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({
+    ...v,
+    members: [{ sub: "s1", email: "a@x.com", role: "owner" }],
+    stations: [
+      { id: s1Id, name: "pion-1", online: true, last_seen: null },
+      { id: s2Id, name: "pion-2", online: true, last_seen: null },
+    ],
+  }));
+
+  // Simulate another owner device that NEVER saw s1Id/s2Id pin the moved lock (empty `pinnedHeld` for this genesis).
+  const servesRec = w.inner.data.record("lockServes", "ws") as Record<string, unknown> | null;
+  if (servesRec && typeof servesRec === "object") {
+    const { pinned: _, ...rest } = servesRec;
+    w.inner.data.put("lockServes", "ws", rest);
+  }
+  const throughPinned = w.inner.stations.requests.call.bind(w.inner.stations.requests);
+  w.inner.stations.requests.call = ((addr, method, path, body, ...rest) => {
+    if (addr.toString().endsWith(`/${s2Id}`) && method === "GET" && (path === "/lock" || path.startsWith("/lock?"))) {
+      if (st2.keeps === "rig") {
+        return Effect.succeed({
+          head: { seq: chainNow.length - 1, hash: beforeHead, genesis: movedGenesis },
+          entries: chainNow,
+          takes: ["person"],
+          serves: ["person", "devices", "told", "forks", "bodies", "logs"],
+        });
+      }
+    }
+    return throughPinned(addr, method, path, body, ...rest);
+  }) as typeof w.inner.stations.requests.call;
+
+  // 1. Only s1Id reset (with Pion serves + verified receipt), s2Id still pinned:
+  //    `bringMoved` MUST NOT re-POST the old lock back to s1Id (which would erase its reset receipt)!
+  st1.keeps = "none";
+  st1.reset = signReceipt(s1Seed, s1Id, "ws", movedGenesis);
+  st1.posts.length = 0;
+  st2.keeps = "rig";
+  await w.run(read(w.inner, "ws"));
+  await w.r.host.time.pass(500);
+  assert.equal(st1.posts.length, 0, "bringMoved must not re-pin a station presenting a verified reset receipt");
+  assert.equal(st1.keeps, "none", "reset station stays unpinned");
+  assert.equal(held(w.inner, "ws")?.head?.hash, beforeHead, "partial reset keeps lock");
+
+  // 2. Both Pion stations (no `"told"`) present verified receipts, even on a device with empty `pinnedHeld`:
+  //    Simulate in-flight roster growth adding s3Id DURING Cloud DELETE -> local confirmed lock stays preserved!
+  st2.keeps = "none";
+  st2.reset = signReceipt(s2Seed, s2Id, "ws", movedGenesis);
+  let injectNewStation = true;
+  let deleteCalls = 0;
+  const grantKeys = grant().keys;
+  stationReplies(w.r.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return grantKeys;
+    return w.r.cloud.reply(req);
+  });
+  stationLater(w.r.host, (req) => {
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      return (async () => {
+        deleteCalls += 1;
+        if (injectNewStation) {
+          injectNewStation = false;
+          // Simulate a newly added station statement arriving into s1's personal log + lockBodies while Cloud DELETE is in flight.
+          const ownLog = [...w.inner.adb.personal().entries("s1")];
+          const ownGen = entryHash(ownLog[0]!);
+          const tag = wsTag("ws", ownGen);
+          const lastOwn = ownLog.at(-1)!;
+          const lastOwnWs = [...ownLog].reverse().find((e) => e.kind === "ws" && (e.body as { t?: string })?.t === tag);
+          const prevHash = (lastOwnWs?.body as { h?: string } | undefined)?.h ?? null;
+          const addBody = { ws: "ws", kind: "station", key: s3Id, prev: prevHash, salt: "deadbeef".repeat(4) };
+          const addEntry = signed(
+            { v: 1, ws: "person:s1", seq: ownLog.length, prev: stationHash(lastOwn as unknown as StationEntry), at: T + 300, kind: "ws", body: { t: tag, h: bodyHash(addBody)! } } as Omit<StationEntry, "sig">,
+            key(MINE),
+          ) as unknown as Entry;
+          const nextOwn = [...ownLog, addEntry];
+          await Effect.runPromise(w.inner.adb.personal().heardFrom("s1", [nextOwn]));
+          const prevBodies = ((w.inner.data.record("lockBodies", "ws") as { bodies?: unknown[] } | null)?.bodies ?? []) as Record<string, unknown>[];
+          w.inner.data.put("lockBodies", "ws", { bodies: [...prevBodies, addBody] });
+          assert.equal(inForceOf(w.inner, "ws").f.stations.has(s3Id), true, "s3Id genuinely entered inForce during in-flight DELETE");
+        }
+        const rep = w.r.cloud.reply(req);
+        if (rep instanceof Status) return jsonResponse(rep.code, rep.body);
+        return jsonResponse(200, rep);
+      })();
+    }
+    return undefined;
+  });
+  await w.run(read(w.inner, "ws"));
+  assert.equal(deleteCalls, 1, "Pion stations without `told` produced a real conditional DELETE");
+  assert.equal(held(w.inner, "ws")?.head?.hash, beforeHead, "in-flight roster growth adding s3Id preserves local confirmed lock");
+
+  // 3. Once s3Id also resets with a verified Pion receipt, cleanup finishes cleanly even without prior `pinnedHeld`!
+  const st3 = resetStation(w, s3Id, PION_SERVES);
+  st3.keeps = "none";
+  st3.reset = signReceipt(s3Seed, s3Id, "ws", movedGenesis);
+  w.inner.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({
+    ...v,
+    members: [{ sub: "s1", email: "a@x.com", role: "owner" }],
+    stations: [
+      { id: s1Id, name: "pion-1", online: true, last_seen: null },
+      { id: s2Id, name: "pion-2", online: true, last_seen: null },
+      { id: s3Id, name: "pion-3", online: true, last_seen: null },
+    ],
+  }));
+  // Re-seed cloud chain so DELETE verifies all 3 receipts end-to-end.
+  w.r.cloud.chains.set("ws", [...chainNow]);
+  await w.run(read(w.inner, "ws"));
+  assert.equal(deleteCalls, 2, "DELETE sent with all 3 verified Pion receipts");
+  assert.equal(held(w.inner, "ws")?.head, null, "local moved lock cleared once all 3 stations verified");
+  assert.equal(w.r.cloud.chains.has("ws"), false, "cloud moved lock cleared");
 });

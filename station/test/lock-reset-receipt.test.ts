@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { entryHash, lockResetMessage, parseLockResetReceipt, type Entry } from "../../shared/lock.ts";
 import { loadKey } from "../src/cloud/key.ts";
 import { Cloud, joinedLockPath, lockPath, meshDir, resetReceiptPath, writeState } from "../src/cloud/state.ts";
-import { resetJoinedLock } from "../src/cli.ts";
+import { nameJoinedLock, resetJoinedLock } from "../src/cli.ts";
 import { lockRoute } from "../src/mesh/serve.ts";
 import { key as simKey, signed as simSigned } from "./lock-world-sim.ts";
 
@@ -147,6 +147,26 @@ test("stillfail lock reset emits signed reset receipt for home & joined locks, s
     assert.equal(Cloud.resetLock(data), true);
     assert.equal(existsSync(lockPath(data)), false);
     assert.equal(existsSync(resetReceiptPath(lockPath(data))), false);
+    cloud.reloadLock();
+
+    // Valid lock whose receipt path cannot be written (e.g. colliding directory) aborts reset and preserves lock.json for retry.
+    const gRetry = makeGenesis("ws_join", stKey.id, 9104);
+    cloud.takeLock([gRetry], null);
+    mkdirSync(resetReceiptPath(lockPath(data)), { recursive: true });
+    assert.throws(() => Cloud.resetLock(data));
+    assert.equal(existsSync(lockPath(data)), true, "valid lock.json preserved when receipt write fails");
+    rmSync(resetReceiptPath(lockPath(data)), { recursive: true, force: true });
+    assert.equal(Cloud.resetLock(data), true, "retry succeeds once write error clears");
+    assert.equal(existsSync(resetReceiptPath(lockPath(data))), true);
+
+    // atMachine `nameJoinedLock` setting aside an existing joined lock also emits a signed reset receipt.
+    const gJoinedOld = makeGenesis("ws_home", stKey.id, 9105);
+    const gJoinedNew = makeGenesis("ws_home", stKey.id, 9106);
+    cloud.takeLock([gJoinedOld], "ws_home");
+    assert.equal(nameJoinedLock(data, "ws_home", entryHash(gJoinedNew), true), "set aside");
+    const asideReceipt = parseLockResetReceipt(JSON.parse(readFileSync(resetReceiptPath(joinedLockPath(data, "ws_home")), "utf8")));
+    assert.ok(asideReceipt !== null && asideReceipt.ws === "ws_home" && asideReceipt.genesis === entryHash(gJoinedOld));
+    assert.equal(verifyEd25519Hex(stKey.id, asideReceipt.sig, lockResetMessage("ws_home", stKey.id, asideReceipt.genesis, asideReceipt.at)), true);
 
     cloud.close();
   } finally {

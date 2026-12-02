@@ -225,8 +225,54 @@ pub fn lock_reset_receipt_to_json(r : LockResetReceipt) -> form::Json {
   ])
 }
 
-/// Best-effort signed station reset receipt written right BEFORE `lock_file` is renamed aside by `stillfail lock reset`.
-/// Never blocks reset if `lock_file` is corrupt or `<data>/mesh/secret.key` is absent.
+/// Signed station reset receipt written right BEFORE `lock_file` is renamed aside.
+/// Returns `Ok(())` when `lock_file` is missing or corrupt (preserving manual reset of broken files),
+/// and propagates `Err` if persisting the receipt for a valid lock fails so the original lock stays intact for retry.
+pub fn write_lock_reset_receipt_with_key(
+  lock_file : String,
+  at : Int64,
+  fs : CloudFs,
+  key : StationKey,
+) -> Result[Unit, String] {
+  if !(fs.exists)(lock_file) {
+    return Ok(())
+  }
+  let raw_text = match (fs.read_text)(lock_file) {
+    Ok(Some(t)) => t
+    _ => return Ok(())
+  }
+  let raw = match form::parse_json(raw_text) {
+    Ok(j) => j
+    Err(_) => return Ok(())
+  }
+  let e0 = match form::json_field(Some(raw), "entries") {
+    Some(form::Json::Arr(arr)) if arr.length() > 0 => match station_rules_bridge::as_entry(arr[0]) {
+      Some(e) => e
+      None => return Ok(())
+    }
+    _ => return Ok(())
+  }
+  if entry_seq(e0) != 0L {
+    return Ok(())
+  }
+  let ws = entry_ws(e0)
+  if ws.length() == 0 || ws.length() > 128 || station_common::str_contains(ws, ":") {
+    return Ok(())
+  }
+  let genesis = hash_of_entry(e0)
+  if !station_common::is_lower_hex_len(genesis, 64) {
+    return Ok(())
+  }
+  let sig = match key.sign(lock_reset_message(ws, key.id, genesis, at)) {
+    Ok(s) => s
+    Err(_) => return Ok(())
+  }
+  let receipt = LockResetReceipt::{ ws: ws, station: key.id, genesis: genesis, at: at, sig: sig }
+  (fs.write_private_text)(reset_receipt_path(lock_file), form::json_stringify(lock_reset_receipt_to_json(receipt)))
+}
+
+/// Signed station reset receipt written right BEFORE `lock_file` is renamed aside by `stillfail lock reset`.
+/// Returns `Ok(())` when `lock_file` is corrupt or `<data>/mesh/secret.key` is absent, and propagates `Err` on receipt write failure.
 pub fn write_lock_reset_receipt_for(
   data : String,
   lock_file : String,
@@ -234,52 +280,21 @@ pub fn write_lock_reset_receipt_for(
   fs : CloudFs,
   key_fs : KeyFs,
   sep : String = "/",
-) -> Unit {
+) -> Result[Unit, String] {
   let kp = key_path(data, sep=sep)
   if !(fs.exists)(lock_file) {
-    return
+    return Ok(())
   }
   // Only sign if `<data>/mesh/secret.key` already exists (never mint a fresh key during reset).
   let seed = match (key_fs.read_bytes)(kp) {
     Ok(Some(b)) if b.length() == 32 => b
-    _ => return
+    _ => return Ok(())
   }
   let key = match StationKey::from_seed(seed) {
     Ok(k) => k
-    Err(_) => return
+    Err(_) => return Ok(())
   }
-  let raw_text = match (fs.read_text)(lock_file) {
-    Ok(Some(t)) => t
-    _ => return
-  }
-  let raw = match form::parse_json(raw_text) {
-    Ok(j) => j
-    Err(_) => return
-  }
-  let e0 = match form::json_field(Some(raw), "entries") {
-    Some(form::Json::Arr(arr)) if arr.length() > 0 => match station_rules_bridge::as_entry(arr[0]) {
-      Some(e) => e
-      None => return
-    }
-    _ => return
-  }
-  if entry_seq(e0) != 0L {
-    return
-  }
-  let ws = entry_ws(e0)
-  if ws.length() == 0 || ws.length() > 128 || station_common::str_contains(ws, ":") {
-    return
-  }
-  let genesis = hash_of_entry(e0)
-  if !station_common::is_lower_hex_len(genesis, 64) {
-    return
-  }
-  let sig = match key.sign(lock_reset_message(ws, key.id, genesis, at)) {
-    Ok(s) => s
-    Err(_) => return
-  }
-  let receipt = LockResetReceipt::{ ws: ws, station: key.id, genesis: genesis, at: at, sig: sig }
-  let _ = (fs.write_private_text)(reset_receipt_path(lock_file), form::json_stringify(lock_reset_receipt_to_json(receipt)))
+  write_lock_reset_receipt_with_key(lock_file, at, fs, key)
 }
 
 pub fn rig_grants_path(data : String, sep : String = "/") -> String {
@@ -3425,7 +3440,10 @@ pub fn reset_lock(
     return false
   }
   match key_fs {
-    Some(kf) => write_lock_reset_receipt_for(data, p, now_secs, fs, kf, sep=sep)
+    Some(kf) => match write_lock_reset_receipt_for(data, p, now_secs, fs, kf, sep=sep) {
+      Ok(_) => ()
+      Err(_) => return false
+    }
     None => ()
   }
   match (fs.rename_file)(p, p + ".reset-" + now_secs.to_string()) {
@@ -3445,6 +3463,7 @@ pub fn name_joined_lock(
   now_secs : Int64,
   sep : String = "/",
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+  key : Option[StationKey] = None,
 ) -> Result[String, String] {
   let kept = read_lock(data, fs, ws=Some(ws), sep=sep, verify_fn=verify_fn)
   match kept {
@@ -3473,6 +3492,10 @@ pub fn name_joined_lock(
     None => Ok("pending")
     Some(_) => {
       let jp = joined_lock_path(data, ws, sep=sep)
+      match key {
+        Some(k) => write_lock_reset_receipt_with_key(jp, now_secs, fs, k)?
+        None => ()
+      }
       match (fs.rename_file)(jp, jp + ".reset-" + now_secs.to_string()) {
         Ok(_) => Ok("set aside")
         Err(e) => Err(e)
@@ -3616,6 +3639,7 @@ pub fn apply_join_workspace_response(
   rig_person_hash : Option[String] = None,
   expected_workspace : Option[String] = None,
   sep : String = "/",
+  key : Option[StationKey] = None,
 ) -> Result[JoinWorkspaceResult, String] {
   let state = prep.state
   let plane = prep.plane
@@ -3809,7 +3833,7 @@ pub fn apply_join_workspace_response(
   let named = match lock_hash {
     Some(h) => {
       if joined_ws != state.workspace {
-        name_joined_lock(data, fs, joined_ws, h, at_machine, now_secs, sep=sep, verify_fn=eff_vf)?
+        name_joined_lock(data, fs, joined_ws, h, at_machine, now_secs, sep=sep, verify_fn=eff_vf, key=key)?
       } else {
         "pending"
       }
@@ -4017,5 +4041,6 @@ pub fn join_workspace(
     rig_person_hash=rig_person_hash,
     expected_workspace=expected_workspace,
     sep=sep,
+    key=Some(key),
   )
 }

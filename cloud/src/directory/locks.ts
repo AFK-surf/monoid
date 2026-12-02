@@ -328,7 +328,7 @@ export class DirectoryLocks {
         const ok = await Promise.all(
           parsed.map((r) => verifyKeySignature(r.station, r.sig, lockResetMessage(workspace, r.station, curGenesis, r.at))),
         );
-        if (!ok.every(Boolean)) return conflict();
+        if (ok.includes(false)) return conflict();
         verifiedForGenesis = curGenesis;
         for (const r of parsed) verifiedStations.add(r.station);
       }
