@@ -2,9 +2,11 @@
  * A person's own lock and how a workspace's lock takes it, apart from lock.spthy: put in there, it
  * left that theory's lemmas searching past their minute. The adversary holds the network (including the untrusted
  * cloud CAS coordinator for `/v1/me/personal-lock` and `person_lock.get` presence sync) and any device it takes.
- * Cloud coordination prevents accidental concurrent forks via linear CAS and explicit `replace`, while safety
- * relies solely on device signatures and monotonic station pinning proved below (a malicious cloud cannot forge
- * entries, replay approvals across roots, or hijack a station's bound root without a member device's signed `Bind`).
+ * What this theory proves under that adversary is signature origin, bound-root origin, and abstract cross-root
+ * `pdevice` non-replay (using the first device's public key as the symbolic `root`). Chain `seq`/`prev`/revocation
+ * validation, monotonic head pinning, and kept-roots-only station presence admission are NOT modeled here (they are
+ * enforced by `rules/src/lock/person.mbt`, `station/src/cloud/person-sync.ts`,
+ * `pion/station-main/packages/station_cloud/src/person_sync.pion`, and their test suites).
  *
  * What is modelled:
  *   - a device begins a lock of its own, and a device on it, given a new device's code face to face, signs it in,
