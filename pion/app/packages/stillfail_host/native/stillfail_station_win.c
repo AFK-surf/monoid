@@ -492,5 +492,4 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
   free(a);
 }
 
-
 void stillfail_host_station_win_init(void) { sf_app_calls_use(); }

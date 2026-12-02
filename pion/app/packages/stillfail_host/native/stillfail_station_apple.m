@@ -553,6 +553,5 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
   }
 }
 
-
 void stillfail_host_station_apple_init(void) { sf_app_calls_use(); }
 #endif
