@@ -523,6 +523,11 @@ fn sheet_node(
           None => @signals.untracked(fn() { sheet_declared_float_t(top()) })
         },
       )
+      // (where the glass rests or is going (float_way's end), what the shown page's insets are laid out at: the glass's
+      // way between floating and docked is drawn only (sheet_float_drawn), never laid out a frame at a time, which
+      // rewrapped what the page holds as its insets went and jumped its height mid-morph; a finger's drag is laid out
+      // as it goes (sheet_float_t))
+      let float_rest = @signals.signal(float_way.target())
       let rest_own_now = fn() -> (Double, Double) {
         match sheet_box.val {
           Some(b) if b.alive() => {
@@ -554,6 +559,7 @@ fn sheet_node(
         }
         page_resolved[pg.n] = true
         page_floats[pg.n] = target
+        float_rest.set(target)
         let cur = float_way.value_at(layer.cause_at())
         if animate_ms > 0.0 && (cur - target).abs() > 0.001 {
           float_way.go_ms(layer, target, animate_ms)
@@ -733,6 +739,7 @@ fn sheet_node(
             None => tall.value_at(at)
           }
           float_way.put(sheet_drag_float_t(cur_h, wh))
+          float_rest.set(float_way.target())
         }
         page_floats[showed] = float_way.value_at(at)
         drag_band.val = (sheet_morph_lo, sheet_morph_hi)
@@ -1272,14 +1279,27 @@ fn sheet_node(
                   let own_height = !capped
                   page
                   .over(By(fn() { !shows() }), from_top=true)
+                  // (laid out at the insets of where the glass rests or is going, as wide all the way: insets that
+                  // went with the glass a frame at a time rewrapped what the page holds mid-morph, its height jumping
+                  // a line; moved across with the glass's edge as it goes, so what it holds keeps its gap to it; a
+                  // finger's drag laid out as it goes)
                   .padding(By(fn() {
-                    let ft = if shows() {
+                    let ft = if tall_held.get() is Some(_) || sized.get() {
                       sheet_float_t(page)
+                    } else if shows() {
+                      float_rest.get()
                     } else {
                       page_floats.get(k).unwrap_or(sheet_declared_float_t(pg))
                     }
                     let inset = sheet_float_inset * ft
                     (inset, sheet_stack_over, inset, 0.0)
+                  }))
+                  .offset(By(fn() {
+                    if shows() && tall_held.get() is None && !sized.get() {
+                      (sheet_float_inset * (sheet_float_t(page) - float_rest.get()), 0.0)
+                    } else {
+                      (0.0, 0.0)
+                    }
                   }))
                   .height(By(fn() {
                     if capped && !shows() {
@@ -1541,11 +1561,19 @@ fn sheet_node(
                           } else {
                             page_floats.get(k).unwrap_or(sheet_declared_float_t(pg))
                           }
-                          if ft > 0.001 {
+                          // (across, where the glass rests or is going: the foot's buttons wrap to its width, and a width
+                          // that went with the glass a frame at a time wrapped them onto another line mid-morph, the
+                          // sheet's height jumping a line; down, with the glass as it goes)
+                          let ft_x = if tall_held.get() is Some(_) || sized.get() || !shows() {
+                            ft
+                          } else {
+                            float_rest.get()
+                          }
+                          if ft > 0.001 || ft_x > 0.001 {
                             let at = @ui.capsule_in(dialog_r, button_height())
                             let base_px = 20.0
                             let base_pb = if x.ruled { 16.0 } else { 24.0 }
-                            let px = base_px + (at - base_px) * ft
+                            let px = base_px + (at - base_px) * ft_x
                             let pb = base_pb + (at - base_pb) * ft
                             base.then(@ui.style(px=room(px), pb=room(pb)))
                           } else {
