@@ -1,0 +1,395 @@
+import "base_codec"
+import "host_connects"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// Comma workspace metadata builder, owner activity quantization, Router `task.read`/`task.say`,
+// and inbound `task.file` attachment download wiring.
+
+let COMMA_MAX_WORKSPACE_STATIONS : Int = 100
+let COMMA_OWNER_ACTIVE_BUCKET_MS : Int64 = 30000L
+
+fn quantize_owner_active_ms(at_ms : Int64) -> Option[Int64] {
+  if at_ms <= 0L { return None }
+  let bucket = (at_ms / COMMA_OWNER_ACTIVE_BUCKET_MS) * COMMA_OWNER_ACTIVE_BUCKET_MS
+  if bucket > 0L { Some(bucket) } else { None }
+}
+
+// Builds `capabilities.stillfail_workspace` object `{ id, name, station, emoji?, icon?, stations }`
+// aligned 1:1 with `workspaceMetaOf` in `station/src/comma/surface.ts:214-248`.
+fn comma_workspace_meta_json(w : World, data : String, connect_ws : String) -> Option[base_codec::Json] {
+  let cloud = match disk_json(w, data + "/mesh/cloud.json") {
+    Ok(j) => j
+    Err(_) => return None
+  }
+  let home = field(cloud, "workspace").trim()
+  if home == "" || !matches_null(prop(cloud, "removed_at")) { return None }
+  let target_ws = if connect_ws != "" { connect_ws } else { home }
+  let self_id = field(cloud, "station").trim()
+  let fallback_host = station_sys::hostname()
+  let mut ws_obj = cloud
+  if target_ws != home {
+    let mut found = false
+    match prop(cloud, "joined") {
+      Arr(members) => {
+        for m in members {
+          if field(m, "workspace").trim() == target_ws {
+            ws_obj = m
+            found = true
+            break
+          }
+        }
+      }
+      _ => ()
+    }
+    if !found { return None }
+  }
+  let raw_self = field(ws_obj, "name").trim()
+  let self_name = if raw_self != "" { raw_self } else if fallback_host != "" { fallback_host } else { "stillfail" }
+  let ws_name = field(ws_obj, "workspace_name").trim()
+  let ws_emoji = field(ws_obj, "workspace_emoji").trim()
+  let ws_icon = field(ws_obj, "workspace_icon").trim()
+  let seen : Map[String, Int] = Map::new()
+  let stations : Array[(String, String)] = []
+  match prop(ws_obj, "peers") {
+    Arr(peers) => {
+      for p in peers {
+        let pid = field(p, "id").trim()
+        if pid == "" || seen.get(pid).is_some() { continue }
+        let pname = field(p, "name").trim()
+        seen.set(pid, stations.length())
+        stations.push((pid, if pname != "" { pname } else { pid }))
+      }
+    }
+    _ => ()
+  }
+  if self_id != "" {
+    match seen.get(self_id) {
+      Some(idx) => { stations[idx] = (self_id, self_name) }
+      None => stations.push((self_id, self_name))
+    }
+  }
+  let final_stations : Array[base_codec::Json] = []
+  let cap = if stations.length() > COMMA_MAX_WORKSPACE_STATIONS { COMMA_MAX_WORKSPACE_STATIONS } else { stations.length() }
+  let mut has_self = false
+  for i in 0..<cap {
+    let pair = stations[i]
+    if pair.0 == self_id { has_self = true }
+    final_stations.push(base_codec::json_obj([
+      ("id", base_codec::json_str(pair.0)),
+      ("name", base_codec::json_str(pair.1)),
+    ]))
+  }
+  if self_id != "" && !has_self && final_stations.length() == COMMA_MAX_WORKSPACE_STATIONS {
+    final_stations[COMMA_MAX_WORKSPACE_STATIONS - 1] = base_codec::json_obj([
+      ("id", base_codec::json_str(self_id)),
+      ("name", base_codec::json_str(self_name)),
+    ])
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(target_ws)),
+    ("name", base_codec::json_str(ws_name)),
+    ("station", base_codec::json_str(self_name)),
+  ]
+  if ws_emoji != "" { fields.push(("emoji", base_codec::json_str(ws_emoji))) }
+  if ws_icon != "" { fields.push(("icon", base_codec::json_str(ws_icon))) }
+  fields.push(("stations", base_codec::json_arr(final_stations)))
+  Some(base_codec::json_obj(fields))
+}
+
+fn parse_chat_ref(ref_str : String) -> Option[(Int64, Option[String])] {
+  let s = ref_str.trim()
+  if s == "" { return None }
+  let at_idx = s.index_of("@")
+  let (num_str, st_opt) = if at_idx >= 0 {
+    let st = s.slice(at_idx + 1, s.length()).trim()
+    (s.slice(0, at_idx), if st != "" { Some(st) } else { None })
+  } else {
+    (s, None)
+  }
+  match base_codec::parse_int64_str(num_str) {
+    Some(tid) if tid > 0L => Some((tid, st_opt))
+    _ => None
+  }
+}
+
+fn self_station_id(w : World, data : String) -> String {
+  match disk_json(w, data + "/mesh/cloud.json") {
+    Ok(cloud) => field(cloud, "station").trim()
+    Err(_) => ""
+  }
+}
+
+fn handle_comma_router_read(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  connect_id : String,
+  connect_ws : String,
+  task_ref : String,
+  after : Int64,
+  limit : Int,
+) -> Result[String, String] {
+  let target_ws = verify_comma_connect_scope(w, data, connect_id, connect_ws)?
+  let (tid, st_opt) = match parse_chat_ref(task_ref) {
+    Some(v) => v
+    None => return Err("no such chat")
+  }
+  match st_opt {
+    Some(st) if st != self_station_id(w, data) => return Err("remote station read not supported")
+    _ => ()
+  }
+  let home_ws = home_workspace(w, data).unwrap_or("")
+  let eff_ws = target_ws.unwrap_or(home_ws)
+  let th_row = match db.first(
+    "SELECT t.id, t.title FROM threads t JOIN sessions s ON s.key=t.home WHERE t.id=?1 AND COALESCE(s.ws,?2)=?3 AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",
+    [sql_db::int64_to_json(tid), base_codec::json_str(home_ws), base_codec::json_str(eff_ws)],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err("no such chat of the workspace")
+    Err(e) => return Err(e.message)
+  }
+  let title = text_column(th_row, "title")
+  let rows = match db.all(
+    "SELECT n, author_kind, author, text, at, card, attachments FROM entries WHERE thread=?1 AND kind='message' AND n>?2 ORDER BY n ASC LIMIT ?3",
+    [sql_db::int64_to_json(tid), sql_db::int64_to_json(after), base_codec::json_int(limit)],
+  ) {
+    Ok(xs) => xs
+    Err(e) => return Err(e.message)
+  }
+  let last_n = match db.first(
+    "SELECT COALESCE(MAX(n), 0) AS last_n FROM entries WHERE thread=?1",
+    [sql_db::int64_to_json(tid)],
+  ) {
+    Ok(Some(r)) => match sql_db::row_val(r, "last_n") { Num(d, _) => d.to_int64(); _ => 0L }
+    _ => 0L
+  }
+  let msgs : Array[base_codec::Json] = []
+  for r in rows {
+    let n = match sql_db::row_val(r, "n") { Num(d, _) => d.to_int64(); _ => 0L }
+    let at_val = match sql_db::row_val(r, "at") { Num(d, _) => d.to_int64(); _ => 0L }
+    let mf : Array[(String, base_codec::Json)] = [
+      ("seq", base_codec::json_num(n.to_double())),
+      ("author_kind", base_codec::json_str(text_column(r, "author_kind"))),
+      ("author", base_codec::json_str(text_column(r, "author"))),
+      ("text", base_codec::json_str(text_column(r, "text"))),
+      ("at", base_codec::json_num(at_val.to_double())),
+    ]
+    let card_s = text_column(r, "card")
+    if card_s != "" {
+      match base_codec::json_parse(card_s) {
+        Ok(Obj(cfs)) => mf.push(("card", base_codec::json_obj(cfs)))
+        _ => ()
+      }
+    }
+    let att_s = text_column(r, "attachments")
+    if att_s != "" {
+      match base_codec::json_parse(att_s) {
+        Ok(Arr(afs)) if afs.length() > 0 => mf.push(("files", base_codec::json_arr(afs)))
+        _ => ()
+      }
+    }
+    msgs.push(base_codec::json_obj(mf))
+  }
+  Ok(base_codec::json_stringify(base_codec::json_obj([
+    ("title", if title != "" { base_codec::json_str(title) } else { base_codec::json_null() }),
+    ("messages", base_codec::json_arr(msgs)),
+    ("through", base_codec::json_num(last_n.to_double())),
+  ])))
+}
+
+fn handle_comma_router_say(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  data : String,
+  owner : TurnOwner,
+  connect_id : String,
+  connect_ws : String,
+  task_ref : String,
+  text : String,
+  key : String,
+  requester : String,
+  close_card : Bool,
+  expected_card_seq : Option[Int64],
+  _requester_email : String,
+) -> Result[String, String] {
+  let target_ws = verify_comma_connect_scope(w, data, connect_id, connect_ws)?
+  let (tid, st_opt) = match parse_chat_ref(task_ref) {
+    Some(v) => v
+    None => return Err("no such chat")
+  }
+  match st_opt {
+    Some(st) if st != self_station_id(w, data) => return Err("remote station write not supported")
+    _ => ()
+  }
+  let home_ws = home_workspace(w, data).unwrap_or("")
+  let eff_ws = target_ws.unwrap_or(home_ws)
+  let now = clock_now_ms(w)
+  let mut inserted_new = false
+  let seq_res = db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    if key != "" {
+      match t.first("SELECT thread, n FROM comma_router_once WHERE key=?1 LIMIT 1", [base_codec::json_str(key)])? {
+        Some(prev) => {
+          let prev_tid = row_id(prev, "thread")?
+          let prev_n = row_id(prev, "n")?
+          if prev_tid != tid { return Err(reject("Router key already used on another chat")) }
+          return Ok(prev_n)
+        }
+        None => ()
+      }
+    }
+    let th_row = match t.first(
+      "SELECT t.id FROM threads t JOIN sessions s ON s.key=t.home WHERE t.id=?1 AND COALESCE(s.ws,?2)=?3 AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",
+      [sql_db::int64_to_json(tid), base_codec::json_str(home_ws), base_codec::json_str(eff_ws)],
+    )? {
+      Some(r) => r
+      None => return Err(reject("no such chat of the workspace"))
+    }
+    let _ = th_row
+    match expected_card_seq {
+      Some(want_seq) => {
+        let card_row = t.first(
+          "SELECT n FROM entries WHERE thread=?1 AND card IS NOT NULL ORDER BY n DESC LIMIT 1",
+          [sql_db::int64_to_json(tid)],
+        )?
+        let got_seq = match card_row { Some(cr) => row_id(cr, "n")?; None => 0L }
+        if got_seq != want_seq { return Err(reject("card state changed; retry")) }
+      }
+      None => ()
+    }
+    let members = t.all(
+      "SELECT m.session FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.left_at IS NULL AND s.archived_at IS NULL ORDER BY m.joined_at ASC",
+      [sql_db::int64_to_json(tid)],
+    )?
+    let deliver : Array[String] = []
+    for m in members { deliver.push(text_column(m, "session")) }
+    let msg = station_store::NewMessage::{
+      thread: tid,
+      ts: None,
+      author_kind: "person",
+      author: requester,
+      agent_identity: None,
+      text: Some(text),
+      attachments: None,
+      quotes: None,
+      declared: None,
+      client: if key != "" { Some("comma-router:" + key) } else { None },
+      card: None,
+      options: None,
+      proposal: None,
+      at: now,
+    }
+    let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver)?
+    if close_card {
+      let _ = t.run("UPDATE threads SET closed_card_n=?1 WHERE id=?2", [sql_db::int64_to_json(n), sql_db::int64_to_json(tid)])?
+    }
+    if key != "" {
+      let _ = t.run(
+        "INSERT INTO comma_router_once(key, thread, n, at, pending) VALUES(?1, ?2, ?3, ?4, 0)",
+        [base_codec::json_str(key), sql_db::int64_to_json(tid), sql_db::int64_to_json(n), sql_db::int64_to_json(now)],
+      )?
+    }
+    inserted_new = true
+    Ok(n)
+  })
+  let n = match seq_res {
+    Ok(v) => v
+    Err(e) => return Err(e.message)
+  }
+  if inserted_new {
+    match deliver_pending(w, s, engine, db, owner) {
+      Err(e) => io_eprintln(w, "comma router_say deliver_pending error: " + e)
+      Ok(_) => ()
+    }
+  }
+  Ok(base_codec::json_stringify(base_codec::json_obj([
+    ("seq", base_codec::json_num(n.to_double())),
+  ])))
+}
+
+// Downloads requested inbound Comma attachments via `task.file` into `<session_workspace>/uploads/`.
+fn comma_download_inbound_files(
+  _w : World,
+  bridge : host_connects::CommaBridge,
+  data : String,
+  session : String,
+  to_thread : String,
+  file_ids : Array[String],
+) -> Result[Array[String], String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let th_row = match db.first(
+    "SELECT t.id, t.surface, s.workspace FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND t.channel||'/'||t.thread_ts=?2 AND t.surface LIKE 'comma:%' LIMIT 1",
+    [base_codec::json_str(session), base_codec::json_str(to_thread)],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => { db.close(); return Err("unknown comma thread: " + to_thread) }
+    Err(e) => { db.close(); return Err(e.message) }
+  }
+  let tid = match sql_db::row_val(th_row, "id") { Num(d, _) => d.to_int64(); _ => 0L }
+  let surf = text_column(th_row, "surface")
+  let connect_id = surf.slice(6, surf.length())
+  let ws_dir = text_column(th_row, "workspace")
+  let rows = match db.all(
+    "SELECT attachments FROM entries WHERE thread=?1 AND attachments IS NOT NULL ORDER BY n DESC LIMIT 200",
+    [sql_db::int64_to_json(tid)],
+  ) {
+    Ok(xs) => xs
+    Err(e) => { db.close(); return Err(e.message) }
+  }
+  db.close()
+  let upload_dir = ws_dir + "/uploads"
+  if !station_sys::mkdir_p(upload_dir) { return Err("cannot create uploads directory") }
+  let out_paths : Array[String] = []
+  for fid in file_ids {
+    let mut found : Option[(String, String, Int64)] = None
+    for r in rows {
+      let raw = text_column(r, "attachments")
+      match base_codec::json_parse(raw) {
+        Ok(Arr(items)) => {
+          for it in items {
+            if field(it, "id") == fid {
+              let url = field(it, "url")
+              let name = field(it, "name")
+              let sz = match base_codec::json_get(it, "size") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+              found = Some((url, if name != "" { name } else { "file" }, sz))
+              break
+            }
+          }
+        }
+        _ => ()
+      }
+      if found.is_some() { break }
+    }
+    let (url, fname, fsize) = match found {
+      Some(v) => v
+      None => return Err("no such file of the Task: " + fid)
+    }
+    if !url.starts_with("comma:") { return Err("not a Comma file reference: " + fid) }
+    let loc = match base_codec::json_parse(url.slice(6, url.length())) {
+      Ok(j) => j
+      Err(_) => return Err("malformed Comma file location")
+    }
+    let task = field(loc, "task")
+    let sess = field(loc, "session")
+    let seq = match base_codec::json_get(loc, "seq") { Some(Num(d, _)) => d.to_int64(); _ => -1L }
+    let index = match base_codec::json_get(loc, "index") { Some(Num(d, _)) => d.to_int(); _ => -1 }
+    let msg_id_opt = optional(field(loc, "id"))
+    if task == "" || sess == "" || seq < 0L || index < 0 { return Err("incomplete Comma file location") }
+    let dest = upload_dir + "/" + sanitize_path_segment(fid) + "-" + sanitize_path_segment(fname)
+    let reply_ch : Channel[Result[Unit, String]] = Channel::new(1)
+    let cmd = host_connects::CommaOutboundCmd::DownloadFile(task, sess, seq, msg_id_opt, index, fsize, dest, reply_ch)
+    bridge.send_outbound(connect_id, move cmd)?
+    match reply_ch.recv() {
+      Some(Ok(_)) => out_paths.push(dest)
+      Some(Err(e)) => return Err(e)
+      None => return Err("comma worker stopped while downloading file")
+    }
+  }
+  Ok(out_paths)
+}

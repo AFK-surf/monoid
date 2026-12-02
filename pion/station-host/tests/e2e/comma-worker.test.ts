@@ -1,443 +1,655 @@
-// End-to-end protocol parity tests for the pure-Pion Comma real-time WS worker
-// (`stillfail-station-host`) against a fake Comma WS server, mirroring `station/test/comma.test.ts`.
+// Black-box E2E parity suite for the pure-Pion Comma real-time WS Worker against
+// the real `stillfail-station-host` ELF, using exact Node `station/src/comma` wire fixtures.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer as httpServer, type IncomingMessage } from "node:http";
-import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo, Socket } from "node:net";
+import { arch, platform, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { after, test } from "node:test";
-import type { WebSocket } from "ws";
-const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
-import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
+import { test } from "node:test";
 
-const binary = mbStationBinary();
-const skip =
-  binary === null
-    ? "stillfail-station-host binary is not built here"
-    : process.platform === "win32"
-      ? "Unix sockets required"
-      : false;
+type Json = any;
 
-const dirs: string[] = [];
-const fresh = (tag: string) => {
-  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), `sfcw-${tag}-`));
-  dirs.push(dir);
-  return dir;
-};
-after(() => {
-  for (const d of dirs) {
-    try { rmSync(d, { recursive: true, force: true }); } catch {}
+function encodeWsText(text: string): Buffer {
+  const payload = Buffer.from(text, "utf8");
+  const len = payload.length;
+  if (len < 126) return Buffer.concat([Buffer.from([0x81, len]), payload]);
+  if (len < 65536) {
+    const hdr = Buffer.alloc(4);
+    hdr[0] = 0x81;
+    hdr[1] = 126;
+    hdr.writeUInt16BE(len, 2);
+    return Buffer.concat([hdr, payload]);
   }
-});
+  const hdr = Buffer.alloc(10);
+  hdr[0] = 0x81;
+  hdr[1] = 127;
+  hdr.writeBigUInt64BE(BigInt(len), 2);
+  return Buffer.concat([hdr, payload]);
+}
 
-function nodeThreadTsOf(task: string): string {
+function decodeWsFrames(buf: Buffer): { frames: { op: number; payload: Buffer }[]; rest: Buffer } {
+  const frames: { op: number; payload: Buffer }[] = [];
+  let off = 0;
+  while (off + 2 <= buf.length) {
+    const op = buf[off]! & 0x0f;
+    const masked = (buf[off + 1]! & 0x80) !== 0;
+    let len = buf[off + 1]! & 0x7f;
+    let hdrLen = 2;
+    if (len === 126) {
+      if (off + 4 > buf.length) break;
+      len = buf.readUInt16BE(off + 2);
+      hdrLen = 4;
+    } else if (len === 127) {
+      if (off + 10 > buf.length) break;
+      len = Number(buf.readBigUInt64BE(off + 2));
+      hdrLen = 10;
+    }
+    const maskLen = masked ? 4 : 0;
+    if (off + hdrLen + maskLen + len > buf.length) break;
+    const payload = Buffer.alloc(len);
+    if (masked) {
+      const mask = buf.subarray(off + hdrLen, off + hdrLen + 4);
+      for (let i = 0; i < len; i++) payload[i] = buf[off + hdrLen + 4 + i]! ^ mask[i % 4]!;
+    } else {
+      buf.copy(payload, 0, off + hdrLen, off + hdrLen + len);
+    }
+    frames.push({ op, payload });
+    off += hdrLen + maskLen + len;
+  }
+  return { frames, rest: buf.subarray(off) };
+}
+
+function threadTsOf(task: string): string {
   const h = createHash("sha256").update(task).digest();
   return `${h.readUInt32BE(0)}.${String(h.readUInt32BE(4) % 1_000_000).padStart(6, "0")}`;
 }
 
-async function waitFor<T>(fn: () => Promise<T | null | undefined | false> | T | null | undefined | false, timeoutMs = 15_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const v = await fn();
-    if (v) return v;
-    await new Promise((r) => setTimeout(r, 40));
+async function waitFor<T>(label: string, fn: () => T | Promise<T>, timeoutMs = 15_000): Promise<T> {
+  const end = Date.now() + timeoutMs;
+  let lastErr: unknown = null;
+  while (Date.now() < end) {
+    try {
+      const v = await fn();
+      if (v) return v;
+    } catch (e) {
+      lastErr = e;
+    }
+    await new Promise((r) => setTimeout(r, 50));
   }
-  throw new Error(`waitFor timed out after ${timeoutMs}ms`);
+  throw new Error(`timed out waiting for ${label}${lastErr ? `: ${String(lastErr)}` : ""}`);
 }
 
-interface FakeCommaServer {
-  url: string;
-  connections: Array<{ ws: WebSocket; url: string; headers: IncomingMessage["headers"] }>;
-  metadata: Array<Record<string, unknown>>;
-  heartbeats: number;
-  hellos: Array<Record<string, unknown>>;
-  posts: Array<Record<string, unknown>>;
-  onPost: ((params: Record<string, unknown>, askStation: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>) => Promise<Record<string, unknown>>) | null;
-  ask: (method: string, params: Record<string, unknown>) => Promise<{ ok: true; result: Record<string, unknown> } | { ok: false; error: string }>;
-  close: () => Promise<void>;
-}
-
-async function startFakeComma(): Promise<FakeCommaServer> {
-  const server = httpServer((_, res) => {
-    res.writeHead(404);
-    res.end();
-  });
-  const wss = new WebSocketServer({ noServer: true });
-  let nextReq = 1;
-  const pending = new Map<string, (r: { ok: true; result: Record<string, unknown> } | { ok: false; error: string }) => void>();
-
-  const state: FakeCommaServer = {
-    url: "",
-    connections: [],
-    metadata: [],
-    heartbeats: 0,
-    hellos: [],
-    posts: [],
-    onPost: null,
-    ask(method, params) {
-      const conn = state.connections[state.connections.length - 1];
-      if (!conn || conn.ws.readyState !== 1) return Promise.reject(new Error("no active comma ws"));
-      const id = `srv-${nextReq++}`;
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          pending.delete(id);
-          reject(new Error(`station did not answer ${method} within 10s`));
-        }, 10_000);
-        pending.set(id, (res) => {
-          clearTimeout(timer);
-          resolve(res);
-        });
-        conn.ws.send(JSON.stringify({ type: "request", id, method, params }));
-      });
-    },
-    async close() {
-      for (const c of state.connections) {
-        try { c.ws.terminate(); } catch {}
-      }
-      await new Promise<void>((resolve) => wss.close(() => server.close(() => resolve())));
-    },
+class FakeCommaServer {
+  readonly server: Server;
+  base = "";
+  socket: Socket | null = null;
+  private allSockets = new Set<Socket>();
+  connectCount = 0;
+  auth = "";
+  dialUrl = "";
+  userAgent = "";
+  frames: Json[] = [];
+  asked: Json[] = [];
+  connectedFrame: Json = {
+    type: "connected",
+    connector_run_id: "run_1",
+    device_id: "dev_1",
+    owner_user_id: null,
+    product: "cft",
+    tenant_name: "Acme Org",
+    group_name: "Core Swarm",
   };
+  answer: (req: Json) => Json | Promise<Json> = () => ({});
+  private replies = new Map<string, Json>();
+  private reqSeq = 0;
 
-  server.on("upgrade", (req, socket, head) => {
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      state.connections.push({ ws, url: req.url ?? "", headers: req.headers });
-      ws.send(JSON.stringify({ type: "connected", product: "comma", tenant_name: "acme", group_name: "eng" }));
-      ws.on("message", async (raw) => {
-        const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
-        if (msg.type === "metadata") {
-          state.metadata.push(msg);
-          return;
-        }
-        if (msg.type === "heartbeat") {
-          state.heartbeats++;
-          return;
-        }
-        if (msg.type === "response" || msg.type === "error") {
-          const cb = pending.get(String(msg.id ?? ""));
-          if (cb) {
-            pending.delete(String(msg.id ?? ""));
-            if (msg.type === "response") cb({ ok: true, result: (msg.result as Record<string, unknown>) ?? {} });
-            else cb({ ok: false, error: String(msg.error ?? "error") });
+  constructor() {
+    this.server = createServer((_req, res) => res.writeHead(404).end());
+    this.server.on("upgrade", (req, socket, head) => {
+      this.auth = String(req.headers.authorization ?? "");
+      this.dialUrl = String(req.url ?? "");
+      this.userAgent = String(req.headers["user-agent"] ?? "");
+      const key = String(req.headers["sec-websocket-key"] ?? "");
+      const accept = createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+      socket.write(
+        "HTTP/1.1 101 Switching Protocols\r\n" +
+        "Upgrade: websocket\r\n" +
+        "Connection: Upgrade\r\n" +
+        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
+      this.connectCount++;
+      this.socket = socket;
+      this.allSockets.add(socket);
+      let buf = head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
+      socket.on("end", () => {
+        socket.end();
+      });
+      socket.on("close", () => {
+        this.allSockets.delete(socket);
+        if (this.socket === socket) this.socket = null;
+      });
+      socket.on("data", (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        const dec = decodeWsFrames(buf);
+        buf = dec.rest;
+        for (const fr of dec.frames) {
+          if (fr.op === 8) { socket.end(); return; }
+          if (fr.op !== 1) continue;
+          const f = JSON.parse(fr.payload.toString("utf8"));
+          this.frames.push(f);
+          if (f.type === "request") {
+            this.asked.push(f);
+            void Promise.resolve(this.answer(f)).then(
+              (result) => socket.write(encodeWsText(JSON.stringify({ id: f.id, type: "response", result }))),
+              (err) => socket.write(encodeWsText(JSON.stringify({ id: f.id, type: "error", error: (err as Error).message }))),
+            );
+          } else if (f.type === "response" || f.type === "error") {
+            this.replies.set(String(f.id), f);
           }
-          return;
-        }
-        if (msg.type === "request") {
-          const id = String(msg.id ?? "");
-          const method = String(msg.method ?? "");
-          const params = (msg.params as Record<string, unknown>) ?? {};
-          if (method === "task.hello") {
-            state.hellos.push(params);
-            ws.send(JSON.stringify({ type: "response", id, result: {} }));
-            return;
-          }
-          if (method === "task.post") {
-            state.posts.push(params);
-            try {
-              const res = state.onPost
-                ? await state.onPost(params, async (m, p) => {
-                    const ans = await state.ask(m, p);
-                    if (!ans.ok) throw new Error(ans.error);
-                    return ans.result;
-                  })
-                : { seq: 10 + state.posts.length };
-              ws.send(JSON.stringify({ type: "response", id, result: res }));
-            } catch (err) {
-              ws.send(JSON.stringify({ type: "error", id, error: err instanceof Error ? err.message : String(err) }));
-            }
-            return;
-          }
-          ws.send(JSON.stringify({ type: "error", id, error: `unexpected method ${method}` }));
         }
       });
+      socket.write(encodeWsText(JSON.stringify(this.connectedFrame)));
     });
-  });
+  }
 
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-  const { port } = server.address() as AddressInfo;
-  state.url = `http://127.0.0.1:${port}`;
-  return state;
+  static async start(): Promise<FakeCommaServer> {
+    const fake = new FakeCommaServer();
+    await new Promise<void>((r) => fake.server.listen(0, "127.0.0.1", r));
+    fake.base = `http://127.0.0.1:${(fake.server.address() as AddressInfo).port}`;
+    return fake;
+  }
+
+  sendJson(obj: Json) {
+    assert.ok(this.socket, "expected open Comma socket");
+    this.socket.write(encodeWsText(JSON.stringify(obj)));
+  }
+
+  async request(method: string, params: Json): Promise<Json> {
+    const id = `req-${++this.reqSeq}`;
+    this.sendJson({ id, type: "request", method, params });
+    return await waitFor(`reply ${method}`, () => this.replies.get(id));
+  }
+
+  posts(): Json[] {
+    return this.asked.filter((f) => f.method === "task.post").map((f) => f.params);
+  }
+
+  async close() {
+    for (const s of this.allSockets) s.destroy();
+    this.allSockets.clear();
+    this.socket?.destroy();
+    this.server.closeAllConnections();
+    await new Promise<void>((r) => this.server.close(() => r()));
+  }
 }
 
-interface StartedHost {
-  data: string;
-  mcpPort: number;
-  apiPort: number;
-  proc: ChildProcess;
-  stop: () => Promise<void>;
-}
-
-async function startHost(data: string): Promise<StartedHost> {
-  const proc = spawn(binary!, ["run", "--data", data], {
-    env: {
-      ...process.env,
-      STILLFAIL_LOCAL_ADMIN: "1",
-    },
+async function startHost(
+  bin: string,
+  data: string,
+  extraEnv: Record<string, string> = {},
+): Promise<{ child: ChildProcess; adminPort: number; mcpPort: number; stderr: () => string }> {
+  let errBuf = "";
+  const child = spawn(bin, ["run", "--data", data], {
+    env: { ...process.env, STILLFAIL_NO_BROWSER: "1", STILLFAIL_LOCAL_ADMIN: "1", ...extraEnv },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  let stderr = "";
-  proc.stderr?.on("data", (d) => { stderr += d.toString(); });
-  const portsFile = join(data, "run", "ports.json");
-  const mcpFile = join(data, "run", "mcp.json");
-  const ports = await waitFor(() => {
-    if (proc.exitCode !== null) throw new Error(`station exited early (${proc.exitCode}): ${stderr}`);
-    if (!existsSync(portsFile) || !existsSync(mcpFile)) return null;
-    try {
-      const p = JSON.parse(readFileSync(portsFile, "utf8")) as { admin?: number };
-      const m = JSON.parse(readFileSync(mcpFile, "utf8")) as { port?: number };
-      return p.admin && m.port ? { api: p.admin, mcp: m.port } : null;
-    } catch {
-      return null;
-    }
-  }, 15_000);
-  return {
-    data,
-    mcpPort: ports.mcp!,
-    apiPort: ports.api!,
-    proc,
-    async stop() {
-      if (proc.exitCode === null) {
-        proc.kill("SIGTERM");
-        await new Promise<void>((resolve) => {
-          const t = setTimeout(() => { try { proc.kill("SIGKILL"); } catch {}; resolve(); }, 4000);
-          proc.once("exit", () => { clearTimeout(t); resolve(); });
-        });
-      }
-    },
-  };
+  child.stderr?.on("data", (d) => { errBuf += String(d); });
+  const ports = await waitFor("ports.json + mcp.json", () => {
+    const p1 = join(data, "run", "ports.json");
+    const p2 = join(data, "run", "mcp.json");
+    if (!existsSync(p1) || !existsSync(p2)) return null;
+    const j1 = JSON.parse(readFileSync(p1, "utf8"));
+    const j2 = JSON.parse(readFileSync(p2, "utf8"));
+    return j1.admin && j2.port ? { adminPort: j1.admin as number, mcpPort: j2.port as number } : null;
+  });
+  return { child, ...ports, stderr: () => errBuf };
 }
 
-test("Comma worker 1:1 protocol parity: handshake, capabilities, invite/put/dedup, MCP card+file post, reconnect hello, leave/gone, disable", { skip, timeout: 45_000 }, async () => {
-  const data = fresh("parity");
-  const fake = await startFakeComma();
-  const cfgPath = join(data, "config.json");
-  const baseConfig = {
-    profiles: [
-      { id: "cc", runtime: "claude", model: "claude-sonnet-4-6" },
-      { id: "cx", runtime: "codex", model: "gpt-5.4" },
-    ],
-    connects: [
-      {
-        id: "cm",
-        name: "Comma Box",
-        kind: "comma",
-        enabled: true,
-        workspace: "ws-comma-1",
-        createdBy: { id: "ada@example.test" },
-        bind: { runtime: "claude", profile: "cc" },
-        comma: { server: fake.url, token: "cm_secret_token" },
-      },
-    ],
-  };
-  writeFileSync(cfgPath, JSON.stringify(baseConfig, null, 2));
+async function stopHost(child: ChildProcess) {
+  if (child.exitCode !== null) return;
+  child.kill("SIGTERM");
+  await new Promise<void>((r) => {
+    const t = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} r(); }, 5000);
+    child.once("exit", () => { clearTimeout(t); r(); });
+  });
+}
+
+async function mcpCall(mcpPort: number, token: string, name: string, args: Json): Promise<Json> {
+  const res = await fetch(`http://127.0.0.1:${mcpPort}/mcp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+  });
+  return await res.json();
+}
+
+test("Comma WS Worker full Node parity on real Pion ELF (handshake, cursors, memory/links, files, leave/reinvite, router, declared, workspace exit/switch, stale reconnect)", async () => {
+  const bin = resolve(process.env.STILLFAIL_HOST_BIN || "/tmp/stillfail-station-host-comma-test");
+  assert.ok(existsSync(bin), `STILLFAIL_HOST_BIN not found at ${bin}`);
+
+  const dir = mkdtempSync(join(tmpdir(), "pion-comma-e2e-"));
+  const data = join(dir, "data");
+  const fakeBin = join(dir, "fakebin");
+  const claudeHome = join(dir, "claude-home");
+  const codexHome = join(dir, "codex-home");
+  const capturedArgsFile = join(dir, "captured-claude-args.json");
   mkdirSync(join(data, "mesh"), { recursive: true });
-  writeFileSync(join(data, "mesh", "cloud.json"), JSON.stringify({
-    origin: "http://127.0.0.1:1",
-    station: "0".repeat(64),
-    workspace: "ws-comma-1",
-    workspace_name: "Test WS",
-    name: "Comma Box",
-    relay_url: "",
-    relay_urls: [],
-    grant_keys: null,
-    peers: [],
-    revocations: [],
-  }));
+  mkdirSync(join(data, "agent", "skills", "machines"), { recursive: true });
+  mkdirSync(join(data, "agent", "skills", "people"), { recursive: true });
+  mkdirSync(fakeBin, { recursive: true });
+  mkdirSync(claudeHome, { recursive: true });
+  mkdirSync(codexHome, { recursive: true });
 
-  const host = await startHost(data);
-  try {
-    // 1. Handshake, headers, metadata capabilities, initial task.hello, heartbeat, unknown method refusal
-    await waitFor(() => fake.metadata.length >= 1 && fake.hellos.length >= 1);
-    const conn0 = fake.connections[0]!;
-    assert.match(conn0.url, /^\/v1\/connect\?/);
-    assert.ok(conn0.url.includes("stillfail_workspace=ws-comma-1"), `expected workspace in url: ${conn0.url}`);
-    assert.equal(conn0.headers.authorization, "Bearer cm_secret_token");
-    assert.ok(typeof conn0.headers["x-salix-connector-instance-id"] === "string" && conn0.headers["x-salix-connector-instance-id"].length > 0);
+  // Host memory & machine memory (must stay visible read-only); person memory (must be skipped in Comma Task).
+  writeFileSync(join(data, "agent", "MEMORY.md"), "# host\n- HOST_SAFETY_RULE\n");
+  writeFileSync(join(data, "agent", "skills", "machines", "box-1.md"), "HOST_MACHINE_MEM\n");
+  writeFileSync(join(data, "agent", "skills", "people", "ada@example.test.md"), "HOST_PERSON_MEM\n");
 
-    const caps = (fake.metadata[0]!.capabilities ?? {}) as Record<string, unknown>;
-    assert.equal(caps.tasks, 2);
-    assert.equal(caps.comma_memory, 2);
-    assert.equal(caps.execution_boundary, "stillfail-connect");
-    assert.equal(caps.stillfail_owner_email, "ada@example.test");
-    assert.equal(caps.stillfail_workspace, "ws-comma-1");
-    assert.deepEqual(caps.task_models, { claude: ["claude-sonnet-4-6"], codex: ["gpt-5.4"] });
-    assert.deepEqual(fake.hellos[0], { tasks: [] });
-
-    // Heartbeat echo
-    conn0.ws.send(JSON.stringify({ type: "heartbeat" }));
-    await waitFor(() => fake.heartbeats >= 1);
-
-    // Unknown method refusal
-    const execAns = await fake.ask("exec", { cmd: "id" });
-    assert.equal(execAns.ok, false);
-    if (!execAns.ok) assert.match(execAns.error, /exec is not something a still\.fail station does/);
-
-    // 2. task.invite: unsupported runtime & replace rejected; valid invite returns exact Node session key
-    const badRt = await fake.ask("task.invite", {
-      task: "task-bad-rt",
-      start: { requester: "ada@example.test", title: "Bad", runtime: "grok" },
-    });
-    assert.equal(badRt.ok, false);
-    if (!badRt.ok) assert.match(badRt.error, /grok/);
-
-    const badReplace = await fake.ask("task.invite", {
-      task: "task-1",
-      replace: true,
-      start: { requester: "ada@example.test", title: "Replace" },
-    });
-    assert.equal(badReplace.ok, false);
-
-    const expectedTs = nodeThreadTsOf("task-1");
-    const inv = await fake.ask("task.invite", {
-      task: "task-1",
-      answered: 1,
-      start: { requester: "ada@example.test", title: "Ship feature", runtime: "codex", model: "unknown-model-xyz", memory: "prefer small diffs" },
-      links: [{ title: "Spec", url: "https://example.test/spec" }],
-    });
-    assert.equal(inv.ok, true);
-    if (inv.ok) {
-      assert.equal(inv.result.session, `cm:TASK:${expectedTs}`);
-      assert.equal(inv.result.thread, `TASK/${expectedTs}`);
+  // Scripted fake `claude` CLI: captures argv (including --append-system-prompt), posts a done reply via MCP, and exits 0.
+  const fakeClaude = join(fakeBin, "claude");
+  writeFileSync(
+    fakeClaude,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(capturedArgsFile)}, JSON.stringify(process.argv.slice(2)));
+// Read one line from stdin and emit a minimal Claude stream-json result after calling chat_state all_done if MCP config exists.
+let cfgPath = "";
+for (let i = 0; i < process.argv.length - 1; i++) {
+  if (process.argv[i] === "--mcp-config") cfgPath = process.argv[i + 1];
+}
+async function main() {
+  if (cfgPath) {
+    const cfg = cfgPath.trim().startsWith("{") ? JSON.parse(cfgPath) : (fs.existsSync(cfgPath) ? JSON.parse(fs.readFileSync(cfgPath, "utf8")) : null);
+    const srv = cfg && cfg.mcpServers && cfg.mcpServers.stillfail;
+    let authHdr = srv && srv.headers && (srv.headers.Authorization || srv.headers.authorization);
+    if (typeof authHdr === "string") {
+      authHdr = authHdr.replace(/\\$\\{([^}]+)\\}/g, (_, k) => process.env[k] || "");
     }
+    if (srv && srv.url && authHdr) {
+      await fetch(srv.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: authHdr },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 99, method: "tools/call",
+          params: { name: "chat_state", arguments: { kind: "all_done", done: "Turn finished cleanly" } },
+        }),
+      }).catch(() => {});
+    }
+  }
+  process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "rs_1" }) + "\\n");
+  process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "ok" }) + "\\n");
+  process.exit(0);
+}
+setTimeout(main, 120);
+`,
+  );
+  chmodSync(fakeClaude, 0o755);
 
-    // 3. task.put: out-of-order, own-session echo & seq <= answered skipped; unknown model falls back to null
-    const put1 = await fake.ask("task.put", {
-      task: "task-1",
-      messages: [
-        { seq: 3, text: "please check logs", author: { kind: "person", id: "ada@example.test" } },
-        { seq: 2, text: "own echo", author: { kind: "agent", id: "bot", session: `cm:TASK:${expectedTs}` } },
-        { seq: 1, text: "already answered", author: { kind: "person", id: "ada@example.test" } },
+  const fake = await FakeCommaServer.start();
+  let seq = 10;
+  let forceMissingSeq = false;
+  let fetchedPostedFile = "";
+  const inboundFileBytes = Buffer.from("hello-comma", "utf8");
+  const fileRequests: Json[] = [];
+
+  fake.answer = async (req) => {
+    if (req.method === "task.post") {
+      if (forceMissingSeq) return {};
+      if (Array.isArray(req.params?.files) && req.params.files.length > 0) {
+        const pf = await fake.request("task.posted_file", {
+          task: req.params.task,
+          key: req.params.key,
+          index: 0,
+          offset: 0,
+        });
+        fetchedPostedFile = Buffer.from(String(pf.result?.data ?? ""), "base64").toString("utf8");
+      }
+      return { seq: ++seq };
+    }
+    if (req.method === "task.file") {
+      fileRequests.push(req.params);
+      const off = Number(req.params?.offset ?? 0);
+      const chunk = inboundFileBytes.subarray(off, off + 5);
+      return {
+        name: "spec.txt",
+        size: inboundFileBytes.length,
+        offset: off,
+        data: chunk.toString("base64"),
+      };
+    }
+    return {};
+  };
+
+  // Seed cloud.json with home workspace ws_1 + joined workspace ws_2
+  const writeCloud = (obj: Json) => writeFileSync(join(data, "mesh", "cloud.json"), JSON.stringify(obj));
+  writeCloud({
+    workspace: "ws_1",
+    workspace_name: "Alpha",
+    workspace_emoji: "🚀",
+    station: "st_1",
+    name: "box-1",
+    peers: [{ id: "st_2", name: "peer-2" }],
+    joined: [{ workspace: "ws_2", workspace_name: "Beta", name: "box-1", peers: [] }],
+  });
+
+  // Seed config.json: connect server has a subpath (/subpath/) to verify P2-2 root /v1/connect stripping,
+  // and bind.runtime = "codex" to verify P1-8 omitted-runtime fallback.
+  const writeConfig = (connectWs?: string) =>
+    writeFileSync(
+      join(data, "config.json"),
+      JSON.stringify({
+        profiles: [
+          { id: "cc", runtime: "claude", home: claudeHome, models: ["claude-sonnet-4-5"], enabled: true },
+          { id: "cx", runtime: "codex", home: codexHome, models: ["gpt-6-astra"], enabled: true },
+        ],
+        connects: [
+          {
+            id: "cm",
+            kind: "comma",
+            enabled: true,
+            ...(connectWs ? { workspace: connectWs } : {}),
+            bind: { runtime: "codex", profile: "cx" },
+            comma: { server: `${fake.base}/subpath/ignored/`, token: "salix_conn_test123" },
+            createdBy: { id: "  Ada@Example.Test ", name: "Ada" },
+          },
+        ],
+      }),
+    );
+  writeConfig();
+
+  // Seed Node-format comma-tasks.json with unknown extraField to test P1-3 preservation across restarts.
+  const preTask = "cnv_pre";
+  const preTs = threadTsOf(preTask);
+  writeFileSync(
+    join(data, "comma-tasks.json"),
+    JSON.stringify({
+      cm: {
+        [preTask]: {
+          task: preTask,
+          threadTs: preTs,
+          start: {
+            requester: "u_pre",
+            title: "Pre Task",
+            runtime: "claude",
+            model: "claude-sonnet-4-5",
+            memory: { mode: "comma", content: "Pre Node Memory" },
+            extraStart: "keep_start",
+          },
+          fetched: 7,
+          answered: 5,
+          links: { web: "https://app.comma.surf/#/t/pre", app: "comma://task?t=pre" },
+          extraField: "keep_me",
+        },
+      },
+    }),
+  );
+
+  let host = await startHost(bin, data, {
+    PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+    STILLFAIL_VERSION: "1.2.3-test",
+  });
+
+  try {
+    // 1. Handshake, real host info, stripped URL subpath, CFT identity persistence, and capabilities.stillfail_workspace object (P1-7, P2-2)
+    await waitFor("task.hello", () => fake.asked.some((f) => f.method === "task.hello"));
+    assert.equal(fake.auth, "Bearer salix_conn_test123");
+    assert.ok(fake.dialUrl.startsWith("/v1/connect?"), `expected root /v1/connect, got ${fake.dialUrl}`);
+    assert.equal(fake.userAgent, "stillfail-station/1.2.3-test");
+    const dialParams = new URL(`http://x${fake.dialUrl}`).searchParams;
+    assert.equal(dialParams.get("stillfail_workspace"), "ws_1");
+    assert.equal(dialParams.get("os"), platform());
+    assert.equal(dialParams.get("arch"), arch());
+
+    const meta = fake.frames.find((f) => f.type === "metadata");
+    assert.equal(meta.capabilities.tasks, 2);
+    assert.equal(meta.capabilities.comma_memory, 2);
+    assert.equal(meta.capabilities.task_say_cas, 1);
+    assert.equal(meta.capabilities.stillfail_owner_email, "ada@example.test");
+    assert.deepEqual(meta.capabilities.stillfail_workspace, {
+      id: "ws_1",
+      name: "Alpha",
+      station: "box-1",
+      emoji: "🚀",
+      stations: [
+        { id: "st_2", name: "peer-2" },
+        { id: "st_1", name: "box-1" },
       ],
     });
-    assert.equal(put1.ok, true);
-    if (put1.ok) assert.equal(put1.result.through, 3);
+    assert.equal(meta.system_info.os, platform());
+    assert.equal(meta.system_info.arch, arch());
 
-    // Inspect SQLite and comma-tasks.json single source of truth
-    const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
-    const sessRow = db.prepare("SELECT key, runtime, model, token FROM sessions WHERE key = ?").get(`cm:TASK:${expectedTs}`) as { key: string; runtime: string; model: string | null; token: string } | undefined;
-    if (!sessRow) throw new Error("session row created");
-    assert.equal(sessRow.runtime, "codex");
-    assert.equal(sessRow.model, null, "unknown requested model falls back to runtime default");
-    const entries = db.prepare("SELECT ts, author, text FROM entries e JOIN threads t ON t.id = e.thread WHERE t.surface = 'comma:cm' AND t.thread_ts = ? AND e.author_kind != 'station' ORDER BY e.n").all(expectedTs) as Array<{ ts: string; author: string; text: string }>;
-    assert.equal(entries.length, 1, "only seq 3 inserted (seq 1 <= answered and seq 2 own-session skipped)");
-    assert.equal(entries[0]!.ts, "3.000000");
-    assert.equal(entries[0]!.text, "please check logs");
+    // Verify task.hello reported pre-seeded Node task cursor fetched=7
+    const hello = fake.asked.find((f) => f.method === "task.hello");
+    assert.deepEqual(hello.params.tasks, [{ task: preTask, fetched: 7 }]);
+
+    // Verify CFT identity persisted to config.json and exposed in /admin-api/overview
+    await waitFor("CFT persisted in config.json", () => {
+      const cfg = JSON.parse(readFileSync(join(data, "config.json"), "utf8"));
+      return cfg.connects[0].comma.product === "cft";
+    });
+    const ov = await (await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/overview`)).json();
+    const cmOv = ov.connects.find((c: Json) => c.id === "cm");
+    assert.equal(cmOv.name, "Comma for Teams");
+    assert.equal(cmOv.team, "Acme Org / Core Swarm");
+    assert.equal(cmOv.comma.product, "cft");
+    assert.equal(cmOv.comma.token, "••••t123");
+
+    // Heartbeat echoed
+    fake.sendJson({ type: "heartbeat" });
+    await waitFor("heartbeat echo", () => fake.frames.some((f) => f.type === "heartbeat"));
+
+    // Owner activity pushes updated metadata on the same open socket without reconnecting (P1-7)
+    const sockCountBeforeActivity = fake.connectCount;
+    await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/chats`);
+    await waitFor("owner_active_at metadata push", () =>
+      fake.frames.filter((f) => f.type === "metadata").some((f) => typeof f.capabilities?.stillfail_owner_active_at === "number"),
+    );
+    assert.equal(fake.connectCount, sockCountBeforeActivity, "metadata push stayed on same socket");
+
+    // 2. task.invite: explicit runtime, unconfigured runtime refusal, replace refusal, active duplicate preservation, omitted-runtime bind fallback (P1-8)
+    const inv1 = await fake.request("task.invite", {
+      task: "cnv_1",
+      start: { requester: "u_ada", title: "Login Bug", runtime: "claude", model: "claude-sonnet-4-5", memory: { mode: "comma", content: "Comma fact A" } },
+      links: { web: "https://app.comma.surf/#/t/1", app: "comma://task?t=1" },
+    });
+    const ts1 = threadTsOf("cnv_1");
+    const key1 = `cm:TASK:${ts1}`;
+    assert.deepEqual(inv1.result, { session: key1, thread: `TASK/${ts1}` });
+
+    const invBadRt = await fake.request("task.invite", { task: "cnv_bad", start: { requester: "u_ada", runtime: "dsh" } });
+    assert.equal(invBadRt.type, "error");
+    assert.match(invBadRt.error, /dsh/);
+
+    const invReplace = await fake.request("task.invite", { task: "cnv_1", replace: true, start: { requester: "u_ada" } });
+    assert.equal(invReplace.type, "error");
+
+    // Duplicate invite on active task preserves original start (runtime=claude)
+    await fake.request("task.invite", {
+      task: "cnv_1",
+      answered: 99,
+      start: { requester: "u_other", title: "Hijack", runtime: "codex" },
+    });
+    const persistedAfterDup = JSON.parse(readFileSync(join(data, "comma-tasks.json"), "utf8"));
+    assert.equal(persistedAfterDup.cm.cnv_1.start.runtime, "claude");
+    assert.equal(persistedAfterDup.cm.cnv_1.answered, 0);
+    assert.equal(persistedAfterDup.cm[preTask].extraField, "keep_me", "unknown field preserved on unrelated task");
+
+    // Invite without runtime uses connect bind.runtime ("codex")
+    const invBind = await fake.request("task.invite", { task: "cnv_bind", start: { requester: "u_ada", title: "Bind Test" } });
+    const tsBind = threadTsOf("cnv_bind");
+    const keyBind = `cm:TASK:${tsBind}`;
+    assert.deepEqual(invBind.result, { session: keyBind, thread: `TASK/${tsBind}` });
+    await fake.request("task.put", {
+      task: "cnv_bind",
+      through: 1,
+      messages: [{ seq: 1, author: { kind: "person", id: "u_ada" }, text: "hi codex" }],
+    });
+
+    // 3. task.put cursor semantics (P1-2) + inbound message + real runner turn (P1-3 memory overlay + P2-3 declared)
+    const put1 = await fake.request("task.put", {
+      task: "cnv_1",
+      through: 2,
+      messages: [
+        { seq: 1, author: { kind: "agent", id: "router", name: "Router" }, text: "请看下登录页" },
+        { seq: 2, author: { kind: "person", id: "u_ada", name: "Ada" }, text: "顺便截个图", id: "msg_f1", files: [{ index: 0, name: "spec.txt", size: inboundFileBytes.length }] },
+      ],
+    });
+    assert.deepEqual(put1.result, { through: 2 });
+
+    // Empty page with through=42 advances fetched to 42; page without through keeps 42 and returns through=null
+    const putEmpty = await fake.request("task.put", { task: "cnv_1", through: 42, messages: [] });
+    assert.deepEqual(putEmpty.result, { through: 42 });
+    const putNoThrough = await fake.request("task.put", {
+      task: "cnv_1",
+      messages: [{ seq: 50, author: { kind: "person", id: "u_ada" }, text: "no through" }],
+    });
+    assert.deepEqual(putNoThrough.result, { through: null });
+    const tasksAfterPut = JSON.parse(readFileSync(join(data, "comma-tasks.json"), "utf8"));
+    assert.equal(tasksAfterPut.cm.cnv_1.fetched, 42);
+
+    // Wait for fake claude runner to run, verify P1-3 read-only Comma memory overlay AND P2-3 real turn end `declared: "all_done"`!
+    await waitFor("fake claude captured args", () => existsSync(capturedArgsFile));
+    const claudeArgv = JSON.parse(readFileSync(capturedArgsFile, "utf8")) as string[];
+    const promptFileIdx = claudeArgv.indexOf("--append-system-prompt-file");
+    const promptInlineIdx = claudeArgv.indexOf("--append-system-prompt");
+    assert.ok(promptFileIdx >= 0 || promptInlineIdx >= 0, `expected --append-system-prompt(-file) in ${JSON.stringify(claudeArgv)}`);
+    const instr = promptFileIdx >= 0 ? readFileSync(claudeArgv[promptFileIdx + 1]!, "utf8") : (claudeArgv[promptInlineIdx + 1] ?? "");
+    assert.ok(instr.includes("HOST_SAFETY_RULE"), "host MEMORY.md present");
+    assert.ok(instr.includes("HOST_MACHINE_MEM"), "<station-memory> present");
+    assert.ok(!instr.includes("HOST_PERSON_MEM"), "<person-memory> skipped in Comma Task");
+    assert.ok(instr.includes("<comma-memory>\nComma fact A\n</comma-memory>"), "<comma-memory> injected");
+    assert.ok(instr.includes("strictly read-only in a Comma Task"), "read-only Comma rule present");
+    assert.ok(!instr.includes("Route memory into four layers"), "four-layer write rules omitted");
+
+    await waitFor("declared all_done from real turn end", () =>
+      fake.posts().some((p) => p.task === "cnv_1" && p.declared === "all_done"),
+      4000,
+    ).catch((e) => {
+      const dbgDb = new DatabaseSync(join(data, "stillfail.db"));
+      const tsRows = dbgDb.prepare("SELECT * FROM turns").all();
+      dbgDb.close();
+      throw new Error(`${e.message}\nposts=${JSON.stringify(fake.posts())}\nturns=${JSON.stringify(tsRows)}\nstderr=${host.stderr()}`);
+    });
+
+    // Verify SQLite state: codex bind respected, links saved on threads, session token fetched
+    const db = new DatabaseSync(join(data, "stillfail.db"));
+    const bindRow = db.prepare("SELECT runtime, profile FROM sessions WHERE key=?").get(keyBind) as any;
+    assert.equal(bindRow.runtime, "codex");
+    assert.equal(bindRow.profile, "cx");
+
+    const sessRow = db.prepare("SELECT token, workspace FROM sessions WHERE key=?").get(key1) as any;
+    const thRow = db.prepare("SELECT id, links FROM threads WHERE surface='comma:cm' AND channel='TASK' AND thread_ts=?").get(ts1) as any;
+    assert.deepEqual(JSON.parse(thRow.links), { web: "https://app.comma.surf/#/t/1", app: "comma://task?t=1" });
+
+    // 4. Outbound chat_post: question card + attachment upload (task.posted_file) + missing seq rejection (P2-1)
+    const uploadPath = join(dir, "report.txt");
+    writeFileSync(uploadPath, "upload-body-123");
+    const postResp = await mcpCall(host.mcpPort, sessRow.token, "chat_post", {
+      to: `TASK/${ts1}`,
+      text: "用哪个分支？",
+      files: [uploadPath],
+      card: { type: "options", options: [{ label: "main" }, { label: "dev", recommended: true }] },
+    });
+    assert.notEqual(postResp.result.isError, true, JSON.stringify(postResp));
+    assert.equal(fetchedPostedFile, "upload-body-123");
+    const lastPost = fake.posts().at(-1);
+    assert.deepEqual(lastPost.question.choices.map((c: Json) => c.label), ["main", "dev"]);
+
+    forceMissingSeq = true;
+    const badSeqResp = await mcpCall(host.mcpPort, sessRow.token, "chat_post", { to: `TASK/${ts1}`, text: "missing seq" });
+    forceMissingSeq = false;
+    assert.equal(badSeqResp.result.isError, true);
+    assert.match(badSeqResp.result.content[0].text, /without the Message's seq/);
+
+    // 5. Inbound attachment download end-to-end via chat_history { fetch } -> task.file (P1-5)
+    const fetchResp = await mcpCall(host.mcpPort, sessRow.token, "chat_history", {
+      to: `TASK/${ts1}`,
+      fetch: ["cnv_1:2-0"],
+    });
+    assert.notEqual(fetchResp.result.isError, true, JSON.stringify(fetchResp));
+    assert.ok(fileRequests.length >= 2, `expected multi-chunk task.file requests, got ${fileRequests.length}`);
+    assert.equal(fileRequests[0].task, "cnv_1");
+    assert.equal(fileRequests[0].session, key1);
+    assert.equal(fileRequests[0].seq, 2);
+    assert.equal(fileRequests[0].id, "msg_f1");
+    assert.equal(fileRequests[0].index, 0);
+    const savedLine = String(fetchResp.result.content[0].text).split("\n")[1]!.trim();
+    assert.equal(readFileSync(savedLine, "utf8"), "hello-comma");
+
+    // 6. Router task.read & task.say with caller key idempotency (P1-9)
+    const rRead = await fake.request("task.read", { task: String(thRow.id), after: 0, limit: 50 });
+    assert.equal(rRead.type, "response");
+    assert.ok(Array.isArray(rRead.result.messages) && rRead.result.messages.length >= 2);
+    const rSay1 = await fake.request("task.say", { task: String(thRow.id), text: "Router hello", key: "rk-idem-1", requester_name: "Router" });
+    assert.equal(rSay1.type, "response");
+    const rSay2 = await fake.request("task.say", { task: String(thRow.id), text: "Router hello", key: "rk-idem-1", requester_name: "Router" });
+    assert.equal(rSay2.type, "response");
+    assert.equal(rSay2.result.seq, rSay1.result.seq, "idempotent key must return same seq");
+    const sayCount = db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread=? AND text='Router hello'").get(thRow.id) as any;
+    assert.equal(sayCount.n, 1, "idempotent task.say must not insert duplicate entry");
+
+    // 7. Leave scoped ONLY to current thread + Re-invite clears left_at and delivers new messages (P1-4)
+    const otherTh = db.prepare(
+      "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT','999.000001','Other','u',1,?) RETURNING id",
+    ).get(key1) as any;
+    db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,?,?,1)").run(otherTh.id, key1, "chat");
+
+    await fake.request("task.leave", { task: "cnv_1" });
+    const leftComma = db.prepare("SELECT left_at FROM thread_sessions WHERE thread=? AND session=?").get(thRow.id, key1) as any;
+    const leftOther = db.prepare("SELECT left_at FROM thread_sessions WHERE thread=? AND session=?").get(otherTh.id, key1) as any;
+    assert.ok(leftComma.left_at !== null, "Comma task thread marked left");
+    assert.equal(leftOther.left_at, null, "Other thread of same session MUST NOT be marked left");
+    assert.equal((await fake.request("task.status", { task: "cnv_1" })).result.state, "gone");
+    assert.deepEqual((await fake.request("task.put", { task: "cnv_1", messages: [] })).result, { gone: true });
+
+    // Re-invite cnv_1 and send a new message -> left_at cleared and message delivered!
+    await fake.request("task.invite", { task: "cnv_1", start: { requester: "u_ada", runtime: "claude" } });
+    await fake.request("task.put", {
+      task: "cnv_1",
+      through: 60,
+      messages: [{ seq: 60, author: { kind: "person", id: "u_ada" }, text: "after reinvite" }],
+    });
+    const rejoined = db.prepare("SELECT left_at FROM thread_sessions WHERE thread=? AND session=?").get(thRow.id, key1) as any;
+    assert.equal(rejoined.left_at, null, "re-invite must clear left_at");
+    const reinviteMsg = db.prepare("SELECT text FROM entries WHERE thread=? AND ts='60.000000'").get(thRow.id) as any;
+    assert.equal(reinviteMsg?.text, "after reinvite");
+
+    // Unknown method refused
+    const unknownRes = await fake.request("exec", { cmd: "ls" });
+    assert.equal(unknownRes.type, "error");
+    assert.match(unknownRes.error, /not something a still\.fail station does/);
     db.close();
 
-    const tasksDisk = JSON.parse(readFileSync(join(data, "comma-tasks.json"), "utf8")) as Record<string, Record<string, { fetched: number; answered: number }>>;
-    assert.equal(tasksDisk.cm!["task-1"]!.fetched, 3);
-    assert.equal(tasksDisk.cm!["task-1"]!.answered, 1);
+    // 8. P0: Workspace A -> B switch disconnects old socket and reconnects with stillfail_workspace=ws_2
+    const countBeforeSwitch = fake.connectCount;
+    writeConfig("ws_2");
+    await waitFor("reconnect on workspace A->B switch", () => fake.connectCount > countBeforeSwitch && fake.dialUrl.includes("stillfail_workspace=ws_2"));
 
-    // task.status
-    const st1 = await fake.ask("task.status", { task: "task-1" });
-    assert.equal(st1.ok, true);
-    if (st1.ok) {
-      assert.equal(st1.result.state, "idle");
-      assert.equal(typeof st1.result.pending, "number");
-    }
-    const stUnknown = await fake.ask("task.status", { task: "no-such-task" });
-    assert.equal(stUnknown.ok, true);
-    if (stUnknown.ok) assert.equal(stUnknown.result.state, "gone");
+    // 9. P0: Workspace exit (removed_at set in cloud.json) immediately disconnects and refuses reconnection
+    writeCloud({ workspace: "ws_1", removed_at: Date.now() });
+    await waitFor("socket closed on workspace exit", () => fake.socket === null);
+    const countAfterExit = fake.connectCount;
+    await new Promise((r) => setTimeout(r, 600));
+    assert.equal(fake.connectCount, countAfterExit, "must not reconnect while out of workspace");
 
-    // 4. Outbound MCP chat_post with options card + attachment -> task.post + task.posted_file
-    const attachPath = join(data, "report.txt");
-    const attachContent = "comma-attachment-payload-12345";
-    writeFileSync(attachPath, attachContent);
-    let fetchedFileBytes = "";
-    fake.onPost = async (params, askStation) => {
-      const files = params.files as Array<{ index: number; name: string; size: number }>;
-      assert.equal(files.length, 1);
-      assert.equal(files[0]!.name, "report.txt");
-      assert.equal(files[0]!.size, attachContent.length);
-      const chunkRes = await askStation("task.posted_file", {
-        key: String(params.key),
-        task: String(params.task),
-        index: 0,
-        offset: 0,
-      });
-      fetchedFileBytes = Buffer.from(String(chunkRes.data ?? ""), "base64").toString("utf8");
-      return { seq: 11 };
-    };
-
-    const mcpResp = await fetch(`http://127.0.0.1:${host.mcpPort}/mcp`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${sessRow.token}`,
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: {
-          name: "chat_post",
-          arguments: {
-            to: `TASK/${expectedTs}`,
-            text: "Ready to deploy?",
-            files: [attachPath],
-            card: {
-              type: "options",
-              assignee: "ada@example.test",
-              options: [
-                { label: "Deploy now", detail: "Push to prod", recommended: true },
-                { label: "Hold" },
-              ],
-            },
-          },
-        },
-      }),
+    // 10. P1-6: Stale half-open socket detection (STILLFAIL_COMMA_STALE_MS=500) reconnects when silent
+    await stopHost(host.child);
+    writeCloud({ workspace: "ws_1", workspace_name: "Alpha", station: "st_1", name: "box-1", peers: [] });
+    writeConfig();
+    const countBeforeStale = fake.connectCount;
+    host = await startHost(bin, data, {
+      PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+      STILLFAIL_COMMA_STALE_MS: "500",
     });
-    assert.equal(mcpResp.status, 200);
-    const mcpJson = (await mcpResp.json()) as { result?: { isError?: boolean; content?: Array<{ text?: string }> } };
-    assert.notEqual(mcpJson.result?.isError, true, `unexpected MCP error: ${JSON.stringify(mcpJson)}`);
-    assert.equal(fetchedFileBytes, attachContent, "task.posted_file returned exact attachment bytes");
-    assert.equal(fake.posts.length, 1);
-    const post0 = fake.posts[0]!;
-    assert.equal(post0.task, "task-1");
-    assert.equal(post0.session, `cm:TASK:${expectedTs}`);
-    assert.equal(post0.text, "Ready to deploy?");
-    assert.equal(post0.declared, null);
-    assert.ok(typeof post0.key === "string" && post0.key.length > 0);
-    assert.deepEqual(post0.question, {
-      type: "question",
-      prompt: "Ready to deploy?",
-      choices: [
-        { id: "o1", label: "Deploy now", description: "Push to prod", recommended: true },
-        { id: "o2", label: "Hold" },
-      ],
-      multi_select: false,
-      allow_other: true,
-    });
-
-    // 5. Reconnect sends task.hello with persisted fetched cursor from comma-tasks.json
-    conn0.ws.send(JSON.stringify({ type: "close" }));
-    await waitFor(() => fake.hellos.length >= 2);
-    assert.deepEqual(fake.hellos[1], { tasks: [{ task: "task-1", fetched: 3 }] });
-
-    // 6. task.leave -> subsequent task.put and task.status report gone
-    const leaveAns = await fake.ask("task.leave", { task: "task-1" });
-    assert.equal(leaveAns.ok, true);
-    const putGone = await fake.ask("task.put", { task: "task-1", messages: [{ seq: 4, text: "too late", author: { kind: "person", id: "ada@example.test" } }] });
-    assert.equal(putGone.ok, true);
-    if (putGone.ok) assert.equal(putGone.result.gone, true);
-    const stGone = await fake.ask("task.status", { task: "task-1" });
-    assert.equal(stGone.ok, true);
-    if (stGone.ok) assert.equal(stGone.result.state, "gone");
-
-    // 7. Disabling connect in config.json cleanly closes WS without reconnecting
-    const disabledCfg = { ...baseConfig, connects: [{ ...baseConfig.connects[0]!, enabled: false }] };
-    writeFileSync(cfgPath, JSON.stringify(disabledCfg, null, 2));
-    const conn1 = fake.connections[fake.connections.length - 1]!;
-    await waitFor(() => conn1.ws.readyState === 3);
-    const countAfterDisable = fake.connections.length;
-    await new Promise((r) => setTimeout(r, 1500));
-    assert.equal(fake.connections.length, countAfterDisable, "disabled connect must not reconnect");
+    await waitFor("first stale-test connect", () => fake.connectCount >= countBeforeStale + 1);
+    await waitFor("stale half-open socket auto-reconnect", () => fake.connectCount >= countBeforeStale + 2, 5000);
   } finally {
-    await host.stop();
+    await stopHost(host.child);
     await fake.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

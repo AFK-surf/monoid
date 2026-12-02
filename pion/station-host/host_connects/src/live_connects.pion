@@ -341,6 +341,7 @@ pub fn start_live_connects(
   on_change : Channel[Bool],
   stop : host_runtime::CancelToken,
   comma_bridge : Option[CommaBridge] = None,
+  comma_host : Option[CommaHostInfo] = None,
 ) -> Unit {
   let configs = read_connects_config(w, data)
   for cfg in configs {
@@ -384,8 +385,9 @@ pub fn start_live_connects(
           let h = handle.clone()
           let c = cfg
           let b = bridge.clone()
+          let hi = comma_host.unwrap_or(CommaHostInfo::default())
           spawn(s, fn() -> Unit {
-            run_comma_worker(w, data, move c, move h, move b, on_change, stop)
+            run_comma_worker(w, data, move c, move hi, move h, move b, on_change, stop)
           })
         }
         None => ()

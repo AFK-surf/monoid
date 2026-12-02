@@ -2,109 +2,18 @@ import "base_codec"
 import "connects_proto"
 import "host_runtime"
 
-// Real-time bidirectional Comma WebSocket worker and bridge to `host_sessions`.
-// Aligned 1:1 with `station/src/comma/surface.ts` and `station/src/comma/index.ts`.
+// Real-time bidirectional Comma WebSocket worker loop, outbound queue, stale-socket detection,
+// and workspace-scoped reconnection. Paired with `comma_proto_io.pion`.
 
 let COMMA_INITIAL_BACKOFF_MS : Int64 = 1000L
 let COMMA_MAX_BACKOFF_MS : Int64 = 60000L
-let COMMA_ASK_TIMEOUT_MS : Int64 = 30000L
-let COMMA_FILE_CHUNK_BYTES : Int64 = 262144L
-
-pub enum CommaConnState {
-  Disconnected
-  Connecting
-  Handshaking
-  Connected
-  Reconnecting(Int, Int64)
-  Stopped(String)
-}
-
-pub enum CommaRpcKind {
-  Invite(String, String, String, String, Option[String], Option[String], Option[String], String)
-  Put(String, String, String, String, String, String, Int64)
-  Status(String, String)
-  Leave(String, String)
-  Capabilities(String)
-}
-
-pub struct CommaInboundRpc {
-  pub connect_id : String
-  pub kind : CommaRpcKind
-  pub reply : Channel[Result[String, String]]
-}
-
-pub struct CommaOutFile {
-  pub index : Int
-  pub name : String
-  pub path : String
-  pub size : Int64
-}
-
-pub enum CommaOutboundCmd {
-  PostTask(String, String, String, String, Option[String], Option[String], ImmArray[CommaOutFile], Channel[Result[String, String]])
-  DownloadFile(String, String, String, Channel[Result[Unit, String]])
-  PushMetadata
-  Disconnect(String)
-}
-
-pub struct CommaBridge {
-  pub rpc_in : Channel[CommaInboundRpc]
-  workers : Mutex[Map[String, Channel[CommaOutboundCmd]]]
-}
-
-pub fn CommaBridge::new() -> CommaBridge {
-  CommaBridge::{
-    rpc_in: Channel::new(64),
-    workers: Mutex::new(Map::new()),
-  }
-}
-
-pub fn CommaBridge::clone(self : CommaBridge) -> CommaBridge {
-  CommaBridge::{ rpc_in: self.rpc_in, workers: self.workers }
-}
-
-pub fn CommaBridge::register_worker(self : CommaBridge, connect_id : String, ch : Channel[CommaOutboundCmd]) -> Unit {
-  let m = self.workers.lock()
-  m.set(connect_id, ch)
-  self.workers.unlock()
-}
-
-pub fn CommaBridge::unregister_worker(self : CommaBridge, connect_id : String) -> Unit {
-  let m = self.workers.lock()
-  let _ = m.remove(connect_id)
-  self.workers.unlock()
-}
-
-pub fn CommaBridge::send_outbound(self : CommaBridge, connect_id : String, cmd : CommaOutboundCmd) -> Result[Unit, String] {
-  let m = self.workers.lock()
-  let ch_opt = m.get(connect_id)
-  self.workers.unlock()
-  match ch_opt {
-    Some(ch) => if ch.send(move cmd) { Ok(()) } else { Err("comma connect " + connect_id + " is closed") }
-    None => Err("comma connect " + connect_id + " is not connected")
-  }
-}
-
-pub fn CommaBridge::disconnect(self : CommaBridge, connect_id : String, reason : String) -> Unit {
-  let _ = self.send_outbound(connect_id, CommaOutboundCmd::Disconnect(reason))
-}
-
-pub fn CommaBridge::call_rpc(self : CommaBridge, connect_id : String, kind : CommaRpcKind) -> Result[String, String] {
-  let reply : Channel[Result[String, String]] = Channel::new(1)
-  let rpc = CommaInboundRpc::{ connect_id: connect_id, kind: move kind, reply: reply }
-  if !self.rpc_in.send(move rpc) {
-    return Err("sessions actor unavailable")
-  }
-  match reply.recv() {
-    Some(r) => r
-    None => Err("sessions actor closed")
-  }
-}
+let COMMA_DEFAULT_STALE_MS : Int64 = 45000L
 
 enum PendingKind {
   Hello
   Post(String, Channel[Result[String, String]])
-  FileChunk(String, String, String, Int64, Channel[Result[Unit, String]])
+  // (task, session, seq, msg_id_opt, index, expected_size, dest_path, offset, reply)
+  FileChunk(String, String, Int64, Option[String], Int, Int64, String, Int64, Channel[Result[Unit, String]])
 }
 
 struct PendingAsk {
@@ -112,85 +21,74 @@ struct PendingAsk {
   kind : PendingKind
 }
 
-struct PostingEntry {
-  task : String
-  files : ImmArray[CommaOutFile]
+struct QueuedOutbound {
+  deadline_ms : Int64
+  cmd : CommaOutboundCmd
 }
 
-fn ws_send_json(ws : Int64, j : base_codec::Json) -> Bool {
-  let raw = base_codec::json_stringify(j)
-  ws_write_bytes(ws, 1, raw.to_bytes())
+fn stale_timeout_ms(w : World) -> Int64 {
+  match env_get(w, "STILLFAIL_COMMA_STALE_MS") {
+    Some(s) => match base_codec::parse_int64_str(s.trim()) {
+      Some(v) if v >= 200L => v
+      _ => COMMA_DEFAULT_STALE_MS
+    }
+    None => COMMA_DEFAULT_STALE_MS
+  }
 }
 
-fn ws_send_response(ws : Int64, id : String, result : base_codec::Json) -> Unit {
-  let _ = ws_send_json(ws, base_codec::json_obj([
-    ("type", base_codec::json_str("response")),
-    ("id", base_codec::json_str(id)),
-    ("result", result),
-  ]))
+fn cmd_timeout_ms(cmd : CommaOutboundCmd) -> Int64 {
+  match cmd {
+    PostTask(_, _, _, _, _, _, files, _) => if files.length() > 0 { COMMA_FILE_POST_TIMEOUT_MS } else { COMMA_ASK_TIMEOUT_MS }
+    DownloadFile(_, _, _, _, _, _, _, _) => COMMA_ASK_TIMEOUT_MS
+    PushMetadata | Disconnect(_) => COMMA_ASK_TIMEOUT_MS
+  }
 }
 
-fn ws_send_error(ws : Int64, id : String, message : String) -> Unit {
-  let _ = ws_send_json(ws, base_codec::json_obj([
-    ("type", base_codec::json_str("error")),
-    ("id", base_codec::json_str(id)),
-    ("error", base_codec::json_str(message)),
-  ]))
+fn reject_cmd(cmd : CommaOutboundCmd, reason : String) -> Unit {
+  match cmd {
+    PostTask(_, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DownloadFile(_, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    PushMetadata | Disconnect(_) => ()
+  }
 }
 
-fn build_metadata_frame(
-  cfg : LiveConnectConfig,
-  caps_json_str : String,
-) -> base_codec::Json {
-  let caps_info = match base_codec::json_parse(caps_json_str) {
-    Ok(j) => j
-    Err(_) => base_codec::json_obj([])
-  }
-  let task_models = match base_codec::json_get(caps_info, "task_models") {
-    Some(Obj(fs)) => base_codec::json_obj(fs)
-    _ => base_codec::json_obj([])
-  }
-  let cfields : Array[(String, base_codec::Json)] = [
-    ("scope", base_codec::json_str("")),
-    ("persistent_processes", base_codec::json_bool(false)),
-    ("computer_use_tool", base_codec::json_bool(false)),
-    ("host_access_required", base_codec::json_bool(false)),
-    ("execution_boundary", base_codec::json_str("stillfail-connect")),
-    ("runtime_probe", base_codec::json_bool(false)),
-    ("tasks", base_codec::json_int(2)),
-    ("comma_memory", base_codec::json_int(2)),
-    ("task_models", task_models),
-  ]
-  if cfg.owner_email != "" {
-    cfields.push(("stillfail_owner_email", base_codec::json_str(cfg.owner_email)))
-  }
-  let ws_id = if cfg.workspace != "" { cfg.workspace } else { j_str(caps_info, "stillfail_workspace") }
-  if ws_id != "" {
-    cfields.push(("stillfail_workspace", base_codec::json_str(ws_id)))
-  }
-  match base_codec::json_get(caps_info, "stillfail_owner_active_at") {
-    Some(Num(d, _)) => cfields.push(("stillfail_owner_active_at", base_codec::json_num(d)))
-    _ => ()
-  }
-  base_codec::json_obj([
-    ("type", base_codec::json_str("metadata")),
-    ("capabilities", base_codec::json_obj(cfields)),
-    ("skills", base_codec::json_arr([])),
-    ("system_info", base_codec::json_obj([
-      ("os", base_codec::json_str("linux")),
-      ("arch", base_codec::json_str("x64")),
-      ("hostname", base_codec::json_str("stillfail")),
-    ])),
-  ])
-}
-
-fn find_live_comma_cfg(w : World, data : String, id : String) -> Option[LiveConnectConfig] {
-  for c in read_connects_config(w, data) {
-    if c.id == id && c.kind == "comma" {
-      return Some(c)
+fn drain_to_queue(now_ms : Int64, out_ch : Channel[CommaOutboundCmd], queued : Array[QueuedOutbound]) -> Unit {
+  while true {
+    match out_ch.try_recv() {
+      Ok(Some(cmd)) => {
+        let dl = now_ms + cmd_timeout_ms(cmd)
+        queued.push(QueuedOutbound::{ deadline_ms: dl, cmd: move cmd })
+      }
+      _ => break
     }
   }
-  None
+}
+
+fn expire_queued(now_ms : Int64, queued : Array[QueuedOutbound]) -> Unit {
+  let kept : Array[QueuedOutbound] = []
+  for item in queued {
+    match item.cmd {
+      PushMetadata | Disconnect(_) => kept.push(item)
+      _ => if now_ms >= item.deadline_ms {
+        reject_cmd(item.cmd, "comma request timed out")
+      } else {
+        kept.push(item)
+      }
+    }
+  }
+  queued.clear()
+  for item in kept { queued.push(item) }
+}
+
+fn fail_all_queued(queued : Array[QueuedOutbound], out_ch : Channel[CommaOutboundCmd], reason : String) -> Unit {
+  for item in queued { reject_cmd(item.cmd, reason) }
+  queued.clear()
+  while true {
+    match out_ch.try_recv() {
+      Ok(Some(cmd)) => reject_cmd(cmd, reason)
+      _ => break
+    }
+  }
 }
 
 fn fail_all_pending(pending : Map[String, PendingAsk], posting : Map[String, PostingEntry], reason : String) -> Unit {
@@ -201,7 +99,7 @@ fn fail_all_pending(pending : Map[String, PendingAsk], posting : Map[String, Pos
           let _ = posting.remove(pkey)
           let _ = ch.send(Err(reason))
         }
-        FileChunk(_, _, _, _, ch) => { let _ = ch.send(Err(reason)) }
+        FileChunk(_, _, _, _, _, _, _, _, ch) => { let _ = ch.send(Err(reason)) }
         Hello => ()
       }
       None => ()
@@ -226,7 +124,7 @@ fn expire_pending(now_ms : Int64, pending : Map[String, PendingAsk], posting : M
           let _ = posting.remove(pkey)
           let _ = ch.send(Err("comma request timed out"))
         }
-        FileChunk(_, _, _, _, ch) => { let _ = ch.send(Err("comma file download timed out")) }
+        FileChunk(_, _, _, _, _, _, _, _, ch) => { let _ = ch.send(Err("comma file download timed out")) }
         Hello => ()
       }
       None => ()
@@ -235,255 +133,61 @@ fn expire_pending(now_ms : Int64, pending : Map[String, PendingAsk], posting : M
   }
 }
 
-fn handle_comma_request(
+fn sleep_queue_aware(
   w : World,
-  data : String,
-  ws : Int64,
-  cfg : LiveConnectConfig,
-  bridge : CommaBridge,
-  posting : Map[String, PostingEntry],
-  req_id : String,
-  method : String,
-  params : base_codec::Json,
-) -> Unit {
-  let store_path = data + "/comma-tasks.json"
-  if method == "task.invite" {
-    let task = j_str(params, "task").trim()
-    if task == "" { ws_send_error(ws, req_id, "task is required"); return }
-    if j_bool(params, "replace", false) { ws_send_error(ws, req_id, "still.fail does not replace a running task session"); return }
-    let start_j = match base_codec::json_get(params, "start") {
-      Some(Obj(fs)) => base_codec::json_obj(fs)
-      _ => { ws_send_error(ws, req_id, "start is required"); return }
+  stop : host_runtime::CancelToken,
+  ms : Int64,
+  out_ch : Channel[CommaOutboundCmd],
+  queued : Array[QueuedOutbound],
+) -> Bool {
+  let end = clock_monotonic_us() + ms * 1000L
+  while !host_runtime::cancelled(stop) && clock_monotonic_us() < end {
+    let now_ms = clock_now_ms(w)
+    drain_to_queue(now_ms, out_ch, queued)
+    expire_queued(now_ms, queued)
+    for item in queued {
+      match item.cmd { Disconnect(_) => return true; _ => () }
     }
-    let requester = j_str(start_j, "requester").trim()
-    let title = j_str(start_j, "title").trim()
-    let runtime = match base_codec::json_get(start_j, "runtime") { Some(Str(s)) if s.trim() != "" => Some(s.trim()); _ => None }
-    let model = match base_codec::json_get(start_j, "model") { Some(Str(s)) if s.trim() != "" => Some(s.trim()); _ => None }
-    let memory = match base_codec::json_get(start_j, "memory") { Some(v) => comma_valid_memory(v); None => None }
-    let answered = match base_codec::json_get(params, "answered") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
-    let links_opt = match base_codec::json_get(params, "links") { Some(v) => comma_valid_links(v); None => None }
-    let links_json = match links_opt {
-      Some(ls) => {
-        let arr : Array[base_codec::Json] = []
-        for l in ls { arr.push(base_codec::json_obj([("title", base_codec::json_str(l.title)), ("url", base_codec::json_str(l.url))])) }
-        base_codec::json_stringify(base_codec::json_arr(arr))
-      }
-      None => ""
-    }
-    let tts = comma_thread_ts_of(task)
-    match bridge.call_rpc(cfg.id, CommaRpcKind::Invite(task, tts, requester, title, runtime, model, memory, links_json)) {
-      Err(e) => { ws_send_error(ws, req_id, e); return }
-      Ok(_) => ()
-    }
-    let store = match CommaTasksStore::load_strict(w, store_path) {
-      Ok(st) => st
-      Err(e) => { ws_send_error(ws, req_id, e); return }
-    }
-    let start = CommaTaskStart::{ requester: requester, title: title, runtime: runtime, model: model, memory: memory }
-    match store.invited(cfg.id, task, start, answered, links_opt) {
-      Ok(rec) => ws_send_response(ws, req_id, base_codec::json_obj([
-        ("session", base_codec::json_str(cfg.id + ":TASK:" + rec.thread_ts)),
-        ("thread", base_codec::json_str("TASK/" + rec.thread_ts)),
-      ]))
-      Err(e) => ws_send_error(ws, req_id, e)
-    }
-    return
+    let left = (end - clock_monotonic_us()) / 1000L
+    let wait = if left > 100L { 100L } else if left < 10L { 10L } else { left }
+    sleep_cancellable(w, stop, wait)
   }
-
-  if method == "task.put" {
-    let task = j_str(params, "task").trim()
-    if task == "" {
-      ws_send_error(ws, req_id, "task is required")
-      return
-    }
-    let store = match CommaTasksStore::load_strict(w, store_path) {
-      Ok(st) => st
-      Err(e) => {
-        ws_send_error(ws, req_id, e)
-        return
-      }
-    }
-    let rec = match store.get(cfg.id, task) {
-      Some(r) => r
-      None => {
-        ws_send_response(ws, req_id, base_codec::json_obj([
-          ("unknown", base_codec::json_bool(true)),
-          ("gone", base_codec::json_bool(true)),
-        ]))
-        return
-      }
-    }
-    if rec.left {
-      ws_send_response(ws, req_id, base_codec::json_obj([("gone", base_codec::json_bool(true))]))
-      return
-    }
-    let param_answered = match base_codec::json_get(params, "answered") {
-      Some(Num(d, _)) => Some(d.to_int64())
-      _ => None
-    }
-    let eff_answered = match param_answered {
-      Some(a) if a > rec.answered => a
-      _ => rec.answered
-    }
-    let links_opt = match base_codec::json_get(params, "links") {
-      Some(v) => comma_valid_links(v)
-      None => None
-    }
-    let links_json = match links_opt {
-      Some(ls) => {
-        let arr : Array[base_codec::Json] = []
-        for l in ls {
-          arr.push(base_codec::json_obj([("title", base_codec::json_str(l.title)), ("url", base_codec::json_str(l.url))]))
-        }
-        base_codec::json_stringify(base_codec::json_arr(arr))
-      }
-      None => ""
-    }
-    let msgs_json = match base_codec::json_get(params, "messages") {
-      Some(Arr(xs)) => base_codec::json_stringify(base_codec::json_arr(xs))
-      _ => "[]"
-    }
-    let sfields : Array[(String, base_codec::Json)] = [
-      ("requester", base_codec::json_str(rec.start.requester)),
-      ("title", base_codec::json_str(rec.start.title)),
-    ]
-    match rec.start.runtime { Some(v) => sfields.push(("runtime", base_codec::json_str(v))); None => () }
-    match rec.start.model { Some(v) => sfields.push(("model", base_codec::json_str(v))); None => () }
-    match rec.start.memory { Some(v) => sfields.push(("memory", base_codec::json_str(v))); None => () }
-    let start_json = base_codec::json_stringify(base_codec::json_obj(sfields))
-    match bridge.call_rpc(cfg.id, CommaRpcKind::Put(task, rec.thread_ts, cfg.workspace, start_json, msgs_json, links_json, eff_answered)) {
-      Err(e) => ws_send_error(ws, req_id, e)
-      Ok(raw) => {
-        let through = match base_codec::json_parse(raw) {
-          Ok(j) => match base_codec::json_get(j, "through") {
-            Some(Num(d, _)) => d.to_int64()
-            _ => rec.fetched
-          }
-          Err(_) => rec.fetched
-        }
-        let _ = store.given(cfg.id, task, through, param_answered, links_opt)
-        ws_send_response(ws, req_id, base_codec::json_obj([
-          ("through", base_codec::json_num(through.to_double())),
-        ]))
-      }
-    }
-    return
-  }
-
-  if method == "task.status" {
-    let task = j_str(params, "task").trim()
-    let store = match CommaTasksStore::load_strict(w, store_path) {
-      Ok(st) => st
-      Err(e) => {
-        ws_send_error(ws, req_id, e)
-        return
-      }
-    }
-    let rec = match store.get(cfg.id, task) {
-      Some(r) if !r.left => r
-      _ => {
-        ws_send_response(ws, req_id, base_codec::json_obj([
-          ("state", base_codec::json_str("gone")),
-          ("pending", base_codec::json_int(0)),
-          ("for_ms", base_codec::json_null()),
-          ("last_failure", base_codec::json_null()),
-        ]))
-        return
-      }
-    }
-    match bridge.call_rpc(cfg.id, CommaRpcKind::Status(task, rec.thread_ts)) {
-      Ok(raw) => match base_codec::json_parse(raw) {
-        Ok(j) => ws_send_response(ws, req_id, j)
-        Err(e) => ws_send_error(ws, req_id, e)
-      }
-      Err(e) => ws_send_error(ws, req_id, e)
-    }
-    return
-  }
-
-  if method == "task.leave" {
-    let task = j_str(params, "task").trim()
-    let store = match CommaTasksStore::load_strict(w, store_path) {
-      Ok(st) => st
-      Err(e) => {
-        ws_send_error(ws, req_id, e)
-        return
-      }
-    }
-    match store.get(cfg.id, task) {
-      Some(rec) => {
-        if store.mark_left(cfg.id, task).is_err() {
-          ws_send_error(ws, req_id, "failed to persist task.leave")
-          return
-        }
-        let _ = bridge.call_rpc(cfg.id, CommaRpcKind::Leave(task, rec.thread_ts))
-      }
-      None => ()
-    }
-    ws_send_response(ws, req_id, base_codec::json_obj([]))
-    return
-  }
-
-  if method == "task.posted_file" {
-    let key = j_str(params, "key")
-    let task = j_str(params, "task")
-    let index = match base_codec::json_get(params, "index") { Some(Num(d, _)) => d.to_int(); _ => -1 }
-    let offset = match base_codec::json_get(params, "offset") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
-    let entry = match posting.get(key) {
-      Some(e) if e.task == task => e
-      _ => {
-        ws_send_response(ws, req_id, base_codec::json_obj([("missing", base_codec::json_str("upload is no longer active"))]))
-        return
-      }
-    }
-    let mut found_file : Option[CommaOutFile] = None
-    for f in entry.files {
-      if f.index == index {
-        found_file = Some(f)
-        break
-      }
-    }
-    let f = match found_file {
-      Some(v) => v
-      None => {
-        ws_send_response(ws, req_id, base_codec::json_obj([("missing", base_codec::json_str("file index not found"))]))
-        return
-      }
-    }
-    match read_range_path(f.path, offset, COMMA_FILE_CHUNK_BYTES) {
-      Ok((chunk, total, _)) => {
-        let b64 = base_codec::base64_encode(chunk)
-        ws_send_response(ws, req_id, base_codec::json_obj([
-          ("name", base_codec::json_str(f.name)),
-          ("size", base_codec::json_num(total.to_double())),
-          ("offset", base_codec::json_num(offset.to_double())),
-          ("data", base_codec::json_str(b64)),
-        ]))
-      }
-      Err(_) => ws_send_response(ws, req_id, base_codec::json_obj([("missing", base_codec::json_str("cannot read file"))]))
-    }
-    return
-  }
-
-  ws_send_error(ws, req_id, method + " is not something a still.fail station does")
+  false
 }
 
-fn dispatch_outbound_cmd(
+fn build_file_req_params(task : String, session : String, seq : Int64, msg_id_opt : Option[String], index : Int, offset : Int64) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("task", base_codec::json_str(task)),
+    ("session", base_codec::json_str(session)),
+    ("seq", base_codec::json_num(seq.to_double())),
+    ("index", base_codec::json_int(index)),
+    ("offset", base_codec::json_num(offset.to_double())),
+  ]
+  match msg_id_opt { Some(mid) if mid != "" => fields.push(("id", base_codec::json_str(mid))); _ => () }
+  base_codec::json_obj(fields)
+}
+
+// Returns `(next_req_id, close_ws, permanent_stop, next_last_meta)`.
+fn dispatch_outbound_item(
   ws : Int64,
   cfg : LiveConnectConfig,
+  host : CommaHostInfo,
   bridge : CommaBridge,
   pending : Map[String, PendingAsk],
   posting : Map[String, PostingEntry],
   next_req_id : Int,
-  now_ms : Int64,
-  cmd : CommaOutboundCmd,
-) -> (Int, Bool) {
-  match cmd {
-    Disconnect(_) => (next_req_id, true)
+  last_meta : String,
+  item : QueuedOutbound,
+) -> (Int, Bool, Bool, String) {
+  match item.cmd {
+    Disconnect(_) => (next_req_id, true, true, last_meta)
     PushMetadata => {
-      let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id)).unwrap_or("{}")
-      let _ = ws_send_json(ws, build_metadata_frame(cfg, caps))
-      (next_req_id, false)
+      let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, cfg.workspace)).unwrap_or("{}")
+      let frame = build_metadata_frame(cfg, host, caps)
+      let meta_json = base_codec::json_stringify(frame)
+      if meta_json == last_meta { return (next_req_id, false, false, last_meta) }
+      if !ws_send_json(ws, frame) { return (next_req_id, true, false, last_meta) }
+      (next_req_id, false, false, meta_json)
     }
     PostTask(task, session, text, key, declared, question_raw, files, reply) => {
       let rid = "st-" + next_req_id.to_string()
@@ -495,10 +199,7 @@ fn dispatch_outbound_cmd(
         ("declared", match declared { Some(d) => base_codec::json_str(d); None => base_codec::json_null() }),
       ]
       match question_raw {
-        Some(qraw) => match base_codec::json_parse(qraw) {
-          Ok(qj) => pfields.push(("question", qj))
-          Err(_) => ()
-        }
+        Some(qraw) => match base_codec::json_parse(qraw) { Ok(qj) => pfields.push(("question", qj)); Err(_) => () }
         None => ()
       }
       if files.length() > 0 {
@@ -522,35 +223,115 @@ fn dispatch_outbound_cmd(
       if !ws_send_json(ws, frame) {
         let _ = posting.remove(key)
         let _ = reply.send(Err("comma websocket write failed"))
-        return (next_req_id + 1, true)
+        return (next_req_id + 1, true, false, last_meta)
       }
-      pending.set(rid, PendingAsk::{
-        deadline_ms: now_ms + COMMA_ASK_TIMEOUT_MS,
-        kind: PendingKind::Post(key, reply),
-      })
-      (next_req_id + 1, false)
+      pending.set(rid, PendingAsk::{ deadline_ms: item.deadline_ms, kind: PendingKind::Post(key, reply) })
+      (next_req_id + 1, false, false, last_meta)
     }
-    DownloadFile(task, file_id, dest_path, reply) => {
+    DownloadFile(task, session, seq, msg_id_opt, index, expected_size, dest_path, reply) => {
+      if expected_size <= 0L {
+        if write_atomic_bytes(dest_path, Bytes::new(0)) { let _ = reply.send(Ok(())) }
+        else { let _ = reply.send(Err("cannot write downloaded comma file")) }
+        return (next_req_id, false, false, last_meta)
+      }
       let rid = "st-" + next_req_id.to_string()
       let frame = base_codec::json_obj([
         ("type", base_codec::json_str("request")),
         ("id", base_codec::json_str(rid)),
         ("method", base_codec::json_str("task.file")),
-        ("params", base_codec::json_obj([
-          ("task", base_codec::json_str(task)),
-          ("file", base_codec::json_str(file_id)),
-          ("offset", base_codec::json_int(0)),
-        ])),
+        ("params", build_file_req_params(task, session, seq, msg_id_opt, index, 0L)),
       ])
       if !ws_send_json(ws, frame) {
         let _ = reply.send(Err("comma websocket write failed"))
-        return (next_req_id + 1, true)
+        return (next_req_id + 1, true, false, last_meta)
       }
       pending.set(rid, PendingAsk::{
-        deadline_ms: now_ms + COMMA_ASK_TIMEOUT_MS,
-        kind: PendingKind::FileChunk(task, file_id, dest_path, 0L, reply),
+        deadline_ms: item.deadline_ms,
+        kind: PendingKind::FileChunk(task, session, seq, msg_id_opt, index, expected_size, dest_path, 0L, reply),
       })
-      (next_req_id + 1, false)
+      (next_req_id + 1, false, false, last_meta)
+    }
+  }
+}
+
+fn handle_pending_reply(
+  w : World,
+  ws : Int64,
+  pending : Map[String, PendingAsk],
+  posting : Map[String, PostingEntry],
+  next_req_id : Int,
+  mtype : String,
+  msg : base_codec::Json,
+) -> (Int, Bool) {
+  let rid = j_str(msg, "id")
+  let p = match pending.get(rid) { Some(v) => v; None => return (next_req_id, false) }
+  let _ = pending.remove(rid)
+  match p.kind {
+    Hello => (next_req_id, false)
+    Post(pkey, ch) => {
+      let _ = posting.remove(pkey)
+      if mtype == "error" {
+        let err = j_str(msg, "error")
+        let _ = ch.send(Err(if err != "" { err } else { "comma task.post failed" }))
+      } else {
+        let res = base_codec::json_get(msg, "result").unwrap_or(base_codec::json_obj([]))
+        match json_non_neg_i64(res, "seq") {
+          Some(_) => { let _ = ch.send(Ok(base_codec::json_stringify(res))) }
+          None => { let _ = ch.send(Err("Comma answered without the Message's seq")) }
+        }
+      }
+      (next_req_id, false)
+    }
+    FileChunk(task, session, seq, msg_id_opt, index, expected_size, dest_path, offset, ch) => {
+      if mtype == "error" {
+        let err = j_str(msg, "error")
+        let _ = ch.send(Err(if err != "" { err } else { "comma task.file failed" }))
+        return (next_req_id, false)
+      }
+      let res = base_codec::json_get(msg, "result").unwrap_or(base_codec::json_obj([]))
+      let missing = j_str(res, "missing")
+      if missing != "" { let _ = ch.send(Err(missing)); return (next_req_id, false) }
+      let got_off = json_non_neg_i64(res, "offset")
+      let chunk = match base_codec::base64_decode(j_str(res, "data")) {
+        Some(b) => b
+        None => { let _ = ch.send(Err("invalid base64 in task.file")); return (next_req_id, false) }
+      }
+      if got_off != Some(offset) || chunk.length() == 0 || offset + chunk.length().to_int64() > expected_size {
+        let _ = ch.send(Err("Comma gave a wrong part of file at " + offset.to_string()))
+        return (next_req_id, false)
+      }
+      let prev = if offset > 0L { match read_file_bytes(dest_path) { Ok(b) => b; Err(_) => Bytes::new(0) } } else { Bytes::new(0) }
+      let next_bytes = if prev.length() > 0 {
+        let combined = Bytes::new(prev.length() + chunk.length())
+        for i in 0..<prev.length() { combined[i] = prev[i] }
+        for i in 0..<chunk.length() { combined[prev.length() + i] = chunk[i] }
+        combined
+      } else { chunk }
+      if !write_atomic_bytes(dest_path, next_bytes) {
+        let _ = ch.send(Err("cannot write downloaded comma file"))
+        return (next_req_id, false)
+      }
+      let next_off = offset + chunk.length().to_int64()
+      if next_off < expected_size {
+        let nrid = "st-" + next_req_id.to_string()
+        let frame = base_codec::json_obj([
+          ("type", base_codec::json_str("request")),
+          ("id", base_codec::json_str(nrid)),
+          ("method", base_codec::json_str("task.file")),
+          ("params", build_file_req_params(task, session, seq, msg_id_opt, index, next_off)),
+        ])
+        if !ws_send_json(ws, frame) {
+          let _ = ch.send(Err("comma websocket write failed"))
+          return (next_req_id + 1, true)
+        }
+        pending.set(nrid, PendingAsk::{
+          deadline_ms: clock_now_ms(w) + COMMA_ASK_TIMEOUT_MS,
+          kind: PendingKind::FileChunk(task, session, seq, msg_id_opt, index, expected_size, dest_path, next_off, ch),
+        })
+        return (next_req_id + 1, false)
+      }
+      let _ = ch.send(Ok(()))
+      (next_req_id, false)
     }
   }
 }
@@ -559,6 +340,7 @@ pub fn run_comma_worker(
   w : World,
   data : String,
   initial_cfg : LiveConnectConfig,
+  host : CommaHostInfo,
   handle : ConnectsHandle,
   bridge : CommaBridge,
   on_change : Channel[Bool],
@@ -566,12 +348,17 @@ pub fn run_comma_worker(
 ) -> Unit {
   let instance_id = random_hex_str(16)
   let out_ch : Channel[CommaOutboundCmd] = Channel::new(64)
+  let queued : Array[QueuedOutbound] = []
   bridge.register_worker(initial_cfg.id, out_ch)
   let mut state = CommaConnState::Disconnected
   let mut backoff = COMMA_INITIAL_BACKOFF_MS
   let mut attempt = 0
   let mut next_req_id = 1
+  let stale_ms = stale_timeout_ms(w)
   while !host_runtime::cancelled(stop) {
+    let now_outer = clock_now_ms(w)
+    drain_to_queue(now_outer, out_ch, queued)
+    expire_queued(now_outer, queued)
     let cfg = match find_live_comma_cfg(w, data, initial_cfg.id) {
       Some(c) if c.enabled && c.comma_server != "" && c.comma_token != "" => c
       _ => {
@@ -581,8 +368,18 @@ pub fn run_comma_worker(
         break
       }
     }
+    let (in_scope, eff_ws) = comma_workspace_in_scope(data, cfg.workspace)
+    if !in_scope {
+      state = CommaConnState::Disconnected
+      let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("out of workspace"))
+      let _ = on_change.send(true)
+      if sleep_queue_aware(w, stop, 250L, out_ch, queued) { break }
+      continue
+    }
+    let scope_sig = comma_scope_signature(data, cfg)
     state = CommaConnState::Connecting
-    let ws_url = match comma_connect_url(cfg.comma_server, cfg.name, cfg.workspace, "linux", "x64") {
+    let dial_name = if cfg.name != "" && cfg.name != cfg.id { cfg.name } else { host.hostname }
+    let ws_url = match comma_connect_url(cfg.comma_server, dial_name, eff_ws, host.os, host.arch) {
       Ok(u) => u
       Err(e) => {
         state = CommaConnState::Stopped(e)
@@ -594,7 +391,7 @@ pub fn run_comma_worker(
     let headers : Array[(String, String)] = [
       ("Authorization", "Bearer " + cfg.comma_token),
       ("x-salix-connector-instance-id", instance_id),
-      ("User-Agent", "stillfail-station/0.1.0"),
+      ("User-Agent", "stillfail-station/" + host.version),
     ]
     let ws = match ws_connect_headers(ws_url, headers, 15000) {
       Ok(h) => h
@@ -610,7 +407,7 @@ pub fn run_comma_worker(
         state = CommaConnState::Reconnecting(attempt, backoff)
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(err_msg))
         let _ = on_change.send(true)
-        sleep_cancellable(w, stop, backoff)
+        if sleep_queue_aware(w, stop, backoff, out_ch, queued) { break }
         backoff = if backoff * 2L <= COMMA_MAX_BACKOFF_MS { backoff * 2L } else { COMMA_MAX_BACKOFF_MS }
         continue
       }
@@ -621,143 +418,96 @@ pub fn run_comma_worker(
     let cancel_fd = host_runtime::subscribe(stop)
     let mut should_stop = false
     let mut last_cfg_check = clock_now_ms(w)
+    let mut last_rx_ms = last_cfg_check
+    let mut last_meta_json = ""
     while !host_runtime::cancelled(stop) {
-      // Drain outbound commands when connected
-      if state is Connected {
-        let mut disconnect_now = false
-        while true {
-          match out_ch.try_recv() {
-            Ok(Some(cmd)) => {
-              let (nid, close_ws) = dispatch_outbound_cmd(ws, cfg, bridge, pending, posting, next_req_id, clock_now_ms(w), cmd)
-              next_req_id = nid
-              if close_ws {
-                disconnect_now = true
-                should_stop = true
-                break
-              }
-            }
-            _ => break
-          }
-        }
-        if disconnect_now { break }
-      }
       let now_ms = clock_now_ms(w)
-      expire_pending(now_ms, pending, posting)
-      if now_ms - last_cfg_check >= 1000L {
-        last_cfg_check = now_ms
-        match find_live_comma_cfg(w, data, cfg.id) {
-          Some(c) if c.enabled && c.comma_server == cfg.comma_server && c.comma_token == cfg.comma_token => ()
-          _ => {
-            should_stop = true
+      drain_to_queue(now_ms, out_ch, queued)
+      expire_queued(now_ms, queued)
+      if state is Connected && queued.length() > 0 {
+        let batch : Array[QueuedOutbound] = []
+        for item in queued { batch.push(item) }
+        queued.clear()
+        let mut close_now = false
+        let mut bi = 0
+        while bi < batch.length() {
+          let (nid, close_ws, perm_stop, next_meta) = dispatch_outbound_item(
+            ws, cfg, host, bridge, pending, posting, next_req_id, last_meta_json, batch[bi],
+          )
+          next_req_id = nid
+          last_meta_json = next_meta
+          bi = bi + 1
+          if close_ws {
+            if perm_stop { should_stop = true }
+            close_now = true
+            while bi < batch.length() { queued.push(batch[bi]); bi = bi + 1 }
             break
           }
+        }
+        if close_now { break }
+      }
+      expire_pending(now_ms, pending, posting)
+      if now_ms - last_rx_ms >= stale_ms { break }
+      if now_ms - last_cfg_check >= 200L {
+        last_cfg_check = now_ms
+        match find_live_comma_cfg(w, data, cfg.id) {
+          Some(c) if c.enabled && comma_scope_signature(data, c) == scope_sig => ()
+          Some(c) if c.enabled => break // scope or credentials changed: close & reconcile
+          _ => { should_stop = true; break }
         }
       }
       let (op, raw_bytes) = ws_read_once(ws, cancel_fd, 50)
       if op == -1 { continue }
       if op < 0 || op == 8 { break }
+      last_rx_ms = clock_now_ms(w)
       if op != 1 { continue }
-      let msg = match base_codec::json_parse(raw_bytes.to_string()) {
-        Ok(j) => j
-        Err(_) => continue
-      }
+      let msg = match base_codec::json_parse(raw_bytes.to_string()) { Ok(j) => j; Err(_) => continue }
       let mtype = j_str(msg, "type")
       if mtype == "connected" {
+        let learned = comma_peer_from_frame(msg)
+        let _ = persist_comma_peer_info(w, data, cfg.id, learned)
+        // Fail-closed: never send an empty task.hello if comma-tasks.json is unreadable/corrupt.
+        let taking_tasks = match CommaTasksStore::load_strict(w, data + "/comma-tasks.json") {
+          Ok(st) => st.taking(cfg.id)
+          Err(e) => {
+            let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(e))
+            let _ = on_change.send(true)
+            break
+          }
+        }
         state = CommaConnState::Connected
         backoff = COMMA_INITIAL_BACKOFF_MS
         attempt = 0
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened("stillfail:" + cfg.id))
         let _ = on_change.send(true)
-        let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id)).unwrap_or("{}")
-        let _ = ws_send_json(ws, build_metadata_frame(cfg, caps))
-        // Send task.hello with all non-left tasks from comma-tasks.json
+        let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, cfg.workspace)).unwrap_or("{}")
+        let meta_frame = build_metadata_frame(cfg, host, caps)
+        last_meta_json = base_codec::json_stringify(meta_frame)
+        if !ws_send_json(ws, meta_frame) { break }
         let task_arr : Array[base_codec::Json] = []
-        match CommaTasksStore::load_strict(w, data + "/comma-tasks.json") {
-          Ok(st) => {
-            for rec in st.taking(cfg.id) {
-              task_arr.push(base_codec::json_obj([
-                ("task", base_codec::json_str(rec.task)),
-                ("fetched", base_codec::json_num(rec.fetched.to_double())),
-              ]))
-            }
-          }
-          Err(_) => ()
+        for rec in taking_tasks {
+          task_arr.push(base_codec::json_obj([
+            ("task", base_codec::json_str(rec.task)),
+            ("fetched", base_codec::json_num(rec.fetched.to_double())),
+          ]))
         }
         let hid = "st-" + next_req_id.to_string()
         next_req_id = next_req_id + 1
-        let _ = ws_send_json(ws, base_codec::json_obj([
+        if !ws_send_json(ws, base_codec::json_obj([
           ("type", base_codec::json_str("request")),
           ("id", base_codec::json_str(hid)),
           ("method", base_codec::json_str("task.hello")),
           ("params", base_codec::json_obj([("tasks", base_codec::json_arr(task_arr))])),
-        ]))
+        ])) { break }
         pending.set(hid, PendingAsk::{ deadline_ms: clock_now_ms(w) + COMMA_ASK_TIMEOUT_MS, kind: PendingKind::Hello })
       } else if mtype == "heartbeat" {
-        let _ = ws_send_json(ws, base_codec::json_obj([("type", base_codec::json_str("heartbeat"))]))
+        if !ws_send_json(ws, base_codec::json_obj([("type", base_codec::json_str("heartbeat"))])) { break }
       } else if mtype == "close" {
         break
       } else if mtype == "response" || mtype == "error" {
-        let rid = j_str(msg, "id")
-        match pending.get(rid) {
-          Some(p) => {
-            let _ = pending.remove(rid)
-            match p.kind {
-              Hello => ()
-              Post(pkey, ch) => {
-                let _ = posting.remove(pkey)
-                if mtype == "error" {
-                  let err = j_str(msg, "error")
-                  let _ = ch.send(Err(if err != "" { err } else { "comma task.post failed" }))
-                } else {
-                  let res = base_codec::json_get(msg, "result").unwrap_or(base_codec::json_obj([]))
-                  let _ = ch.send(Ok(base_codec::json_stringify(res)))
-                }
-              }
-              FileChunk(task, file_id, dest_path, offset, ch) => {
-                if mtype == "error" {
-                  let _ = ch.send(Err(j_str(msg, "error")))
-                } else {
-                  let res = base_codec::json_get(msg, "result").unwrap_or(base_codec::json_obj([]))
-                  let missing = j_str(res, "missing")
-                  if missing != "" {
-                    let _ = ch.send(Err(missing))
-                  } else {
-                    let total = match base_codec::json_get(res, "size") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
-                    match base_codec::base64_decode(j_str(res, "data")) {
-                      None => { let _ = ch.send(Err("invalid base64 in task.file")) }
-                      Some(chunk) => {
-                        let prev = if offset > 0L { match read_file_bytes(dest_path) { Ok(b) => b; Err(_) => Bytes::new(0) } } else { Bytes::new(0) }
-                        let next_bytes = if prev.length() > 0 {
-                          let combined = Bytes::new(prev.length() + chunk.length())
-                          for i in 0..<prev.length() { combined[i] = prev[i] }
-                          for i in 0..<chunk.length() { combined[prev.length() + i] = chunk[i] }
-                          combined
-                        } else { chunk }
-                        if !write_atomic_bytes(dest_path, next_bytes) {
-                          let _ = ch.send(Err("cannot write downloaded comma file"))
-                        } else {
-                          let next_off = offset + chunk.length().to_int64()
-                          if next_off < total && chunk.length() > 0 {
-                            let nrid = "st-" + next_req_id.to_string()
-                            next_req_id = next_req_id + 1
-                            let _ = ws_send_json(ws, base_codec::json_obj([
-                              ("type", base_codec::json_str("request")),
-                              ("id", base_codec::json_str(nrid)),
-                              ("method", base_codec::json_str("task.file")),
-                              ("params", base_codec::json_obj([("task", base_codec::json_str(task)), ("file", base_codec::json_str(file_id)), ("offset", base_codec::json_num(next_off.to_double()))])),
-                            ]))
-                            pending.set(nrid, PendingAsk::{ deadline_ms: clock_now_ms(w) + COMMA_ASK_TIMEOUT_MS, kind: PendingKind::FileChunk(task, file_id, dest_path, next_off, ch) })
-                          } else { let _ = ch.send(Ok(())) }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-          None => ()
-        }
+        let (nid, close_ws) = handle_pending_reply(w, ws, pending, posting, next_req_id, mtype, msg)
+        next_req_id = nid
+        if close_ws { break }
       } else if mtype == "request" {
         let rid = j_str(msg, "id")
         let method = j_str(msg, "method")
@@ -773,13 +523,23 @@ pub fn run_comma_worker(
       let _ = on_change.send(true)
       break
     }
-    attempt = attempt + 1
-    state = CommaConnState::Reconnecting(attempt, backoff)
+    // Re-check scope immediately: if scope changed cleanly, reconnect without unnecessary backoff.
+    let scope_changed = match find_live_comma_cfg(w, data, cfg.id) {
+      Some(c) if c.enabled => comma_scope_signature(data, c) != scope_sig
+      _ => false
+    }
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
     let _ = on_change.send(true)
-    sleep_cancellable(w, stop, backoff)
+    if scope_changed {
+      backoff = COMMA_INITIAL_BACKOFF_MS
+      continue
+    }
+    attempt = attempt + 1
+    state = CommaConnState::Reconnecting(attempt, backoff)
+    if sleep_queue_aware(w, stop, backoff, out_ch, queued) { break }
     backoff = if backoff * 2L <= COMMA_MAX_BACKOFF_MS { backoff * 2L } else { COMMA_MAX_BACKOFF_MS }
   }
   bridge.unregister_worker(initial_cfg.id)
+  fail_all_queued(queued, out_ch, "comma worker stopped")
   out_ch.close()
 }

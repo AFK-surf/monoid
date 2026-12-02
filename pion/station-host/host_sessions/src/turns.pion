@@ -51,6 +51,7 @@ struct TurnOwner {
   // The logins other stations lend for profiles of theirs (borrow.pion).
   borrow : Borrowing
   comma_bridge : host_connects::CommaBridge
+  mut owner_active_at : Int64
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
@@ -64,7 +65,7 @@ fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_c
 fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], comma_bridge : Option[host_connects::CommaBridge] = None, data : String = "") -> Result[Unit,String] {
   e.app.gen().counters.now = clock_now_ms(w).to_double()
   let id = base_codec::json_str(turn)
-  let row = match db.first("SELECT declared,need,wait_seconds FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
+  let row = match db.first("SELECT declared,need,wait_seconds,about_thread FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(())
     Err(err) => return Err(err.message)
@@ -75,8 +76,12 @@ fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : St
   e.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)])?
   let decl = text_column(row,"declared")
   if error.is_some() || decl == "" { return Ok(()) }
+  let about_tid : Option[Int64] = match sql_db::row_val(row, "about_thread") {
+    Num(d, _) if d > 0.0 => Some(d.to_int64())
+    _ => None
+  }
   match comma_bridge {
-    Some(cb) if data != "" => comma_stands_at(w, cb, data, db, key, decl, text_column(row, "need"))
+    Some(cb) if data != "" => comma_stands_at(w, cb, data, db, key, about_tid, decl, text_column(row, "need"))
     _ => ()
   }
   let notified = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {

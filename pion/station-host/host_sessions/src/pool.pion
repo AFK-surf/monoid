@@ -103,6 +103,7 @@ enum Job {
   Grant(GrantJob)
   ConnectApi(ConnectApiJob)
   ConnectPost(ConnectPostJob)
+  ConnectFetch(ConnectFetchJob)
   MoveAsked(MemberMove)
 }
 
@@ -172,6 +173,17 @@ struct ConnectPostJob {
   done : host_http::Pending
 }
 
+struct ConnectFetchJob {
+  stop : host_runtime::CancelToken
+  data : String
+  comma_bridge : host_connects::CommaBridge
+  session : String
+  to_thread : String
+  file_ids : ImmArray[String]
+  rid : String
+  done : host_http::Pending
+}
+
 struct WaitPool {
   queue : Channel[Job]
   held : AtomicInt
@@ -202,6 +214,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
           Some(ConnectApi(job)) => run_connect_api_job(w, job)
           Some(ConnectPost(job)) => run_connect_post_job(w, job)
+          Some(ConnectFetch(job)) => run_connect_fetch_job(w, job)
           Some(MoveAsked(job)) => job.run()
         }
         let _ = held.fetch_add(-1)

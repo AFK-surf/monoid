@@ -445,7 +445,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
         Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
         None => None
       }
-      comma_post_message(w, job.comma_bridge, job.data, job.connect_id, job.reply_ts_opt.unwrap_or(""), job.session, job.text, card_opt, job.files.to_array())
+      comma_post_message(w, job.comma_bridge, job.data, job.connect_id, job.want_ws, job.reply_ts_opt.unwrap_or(""), job.session, job.text, card_opt, job.files.to_array())
     } else if job.is_slack {
       host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text)
     } else {
@@ -676,4 +676,21 @@ fn try_post_connect_async(
     return Some(None)
   }
   Some(Some(text_result("connect outbound pool busy; retry shortly", true)))
+}
+
+fn run_connect_fetch_job(w : World, job : ConnectFetchJob) -> Unit {
+  let body = if host_runtime::cancelled(job.stop) {
+    text_result("station stopping", true)
+  } else {
+    match comma_download_inbound_files(w, job.comma_bridge, job.data, job.session, job.to_thread, job.file_ids.to_array()) {
+      Ok(paths) => text_result("Fetched files:\n" + paths.join("\n"), false)
+      Err(e) => text_result(e, true)
+    }
+  }
+  let rpc = RpcResult::{
+    jsonrpc: "2.0",
+    id: match base_codec::json_parse(job.rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
+    result: body,
+  }
+  let _ = job.done.send(reply(200, rpc.to_json()))
 }

@@ -32,7 +32,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let (count,grace) = warm_policy(w,data)
   let rooms = RoomUses::{counts:Mutex::new(Map::new())}
   let comma_bridge = host_connects::CommaBridge::new()
-  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone()}
+  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),owner_active_at:0L}
   take_up_left(w,db,owner,grace)
   let counter = UsageCounter::new()
   let started = clock_now_ms(w)
@@ -86,8 +86,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
       }
     })
+    let comma_host = host_connects::CommaHostInfo::{
+      os: station_sys::os_name(),
+      arch: station_sys::arch_name(),
+      hostname: station_sys::hostname(),
+      version: env_get(w, "STILLFAIL_VERSION").unwrap_or("0.1.0"),
+    }
     match connects {
-      Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, comma_bridge=Some(comma_bridge.clone()))
+      Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host))
       None => ()
     }
     while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
@@ -165,6 +171,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
           Some(PublishOverview) => {
             publish_overview(w, db, data, connects, owner, admin, events)
+            owner.comma_bridge.push_metadata_all()
           }
           Some(Http(command,done)) => {
             owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
@@ -250,11 +257,22 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               ListJobs => admin_list_jobs(w,db,jobs)
               GetJob(id) => admin_get_job(w,db,jobs,id)
               JobLog(id,lines) => admin_job_log(jobs,id,lines)
-              ListChats => admin_list_chats(w,db,jobs)
+              ListChats => {
+                let now_a = clock_now_ms(w)
+                if quantize_owner_active_ms(now_a) != quantize_owner_active_ms(owner.owner_active_at) {
+                  owner.owner_active_at = now_a
+                  owner.comma_bridge.push_metadata_all()
+                }
+                admin_list_chats(w,db,jobs)
+              }
               PutArchiving(body) => admin_put_archiving(w,data,body)
               PutDecisionPolicy(ws, body) => admin_put_decision_policy(w,db,data,ws,body)
               GetOverview(ws) => admin_get_overview_full(w,db,data,ws,connects,owner)
-              PutConnect(cid, body) => admin_put_connect(w,db,data,cid,body,connects,owner,admin,events)
+              PutConnect(cid, body) => {
+                let res = admin_put_connect(w,db,data,cid,body,connects,owner,admin,events)
+                owner.comma_bridge.push_metadata_all()
+                res
+              }
               ListPresets => admin_list_presets(w,data)
               CreatePreset(body) => admin_create_preset(w,data,body)
               UpdatePreset(pid, body) => admin_update_preset(w,data,pid,body)
@@ -274,7 +292,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Archive(key) => match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => reply(409,e.message) }
               Open(body) => open_local(w,db,owner,body,"local",None)
-              Entries(id) => entries(db,id)
+              Entries(id) => {
+                let now_a = clock_now_ms(w)
+                if quantize_owner_active_ms(now_a) != quantize_owner_active_ms(owner.owner_active_at) {
+                  owner.owner_active_at = now_a
+                  owner.comma_bridge.push_metadata_all()
+                }
+                entries(db,id)
+              }
               CloseCard(id,body) => close_card(w,db,id,body,"local")
               Settings(key,body) => match base_codec::json_parse(body) {
                 Ok(args) => match configure(w,db,key,None,args) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => reply(400,e.message) }
@@ -298,7 +323,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             Some(r) if r.turn == turn => { let _ = engine.store("setRuntimeSessionId",[base_codec::json_str(key),base_codec::json_str(id)]) }
             _ => ()
           }
-          Some(Background(key,turn)) => match owner.active.get(key) { Some(r) if r.turn==turn => { let _ = finish(w,engine,db,key,turn,None) }; _ => () }
+          Some(Background(key,turn)) => match owner.active.get(key) { Some(r) if r.turn==turn => { let _ = finish(w,engine,db,key,turn,None,comma_bridge=Some(owner.comma_bridge.clone()),data=data) }; _ => () }
           Some(Written(key,turn)) => match owner.active.get(key) {
             Some(r) if r.turn==turn => match acknowledge(w,db,key,r) { Err(err) => io_eprintln(w,err.message); _ => { let _=owner.failed_input.remove(key) } }
             _ => ()
