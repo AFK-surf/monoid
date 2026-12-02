@@ -183,6 +183,9 @@ export const CHANGES_RETRY_MS = 3_600_000;
 /// How much of a station's history one batch asks (POST /batch, #history): each a page of entries or a session's detail.
 /// Transcripts are never in it: an agent's history is read only while something shows it (`#transcriptSpared`).
 export const HISTORY_BATCH = 40;
+/// A batch of the rest of it, asked while the lane is idle (`#history` `idle`): smaller, so what a person asks waits
+/// behind less of it, and less of it is thrown away when it gives way.
+export const HISTORY_IDLE_BATCH = 10;
 /// The chats the sync brings onto the device first (`#historyReads`, what it catches up on: `#tally`): a station's latest
 /// this many, and every one with something unread; and the details of its sessions at work last, this many. A count,
 /// not a time: a station of hundreds of chats said in this week still has its first screen at once. Every other is
@@ -299,8 +302,6 @@ export class StationsSync {
   readonly #searches = new Map<string, Topic>();
   /// A usage preparation can take many bounded batches; it has its own cancellable stream, outside the sync lane.
   readonly #usageReading = new Map<string, { link: Link; fiber: Fiber.Fiber<void, never> | null }>();
-  /// The stations whose history is to be swept as they are next reached (`roomAgain`).
-  readonly #sweepOwed = new Set<string>();
   /// What the station topics want of a stream beyond what the sync wants (host samples, logs, logins, open sessions, rates).
   wanted: (address: string) => { host: boolean; logs: [string, number][]; logins?: string[]; open?: string[]; rates?: boolean } = () => ({ host: false, logs: [] });
   /// What a station holds beyond the records (link, live views, host, logs), as its readers see it change.
@@ -363,7 +364,6 @@ export class StationsSync {
         this.seen.touch(address, "rates");
       },
       gone: (address) => {
-        this.#sweepOwed.delete(address);
         this.channels.forget(address);
       },
       links: (workspace) => this.linksWorkspace(workspace),
@@ -516,13 +516,13 @@ export class StationsSync {
     this.reconcile();
   }
 
-  /// A database has room again (data.ts `onRoomAgain`): the transcripts of the stations kept in it that were left as
-  /// they were while it had none are read again, as on leaving a cellular network.
+  /// A database has room again (data.ts `onRoomAgain`): the histories shown of the stations kept in it, left as they
+  /// were while it had none, are read up to date. No other transcript is read (`#transcriptSpared`); a station not
+  /// reached reads those shown as its stream comes back (`#catchUpShown`).
   roomAgain(kept: (station: string) => boolean): void {
-    for (const link of this.#links.values()) {
-      if (!kept(link.address)) continue;
-      if (this.reachable(link.address)) this.#historyStart(link.address);
-      else this.#sweepOwed.add(link.address);
+    for (const topic of this.#core.store.liveTopics()) {
+      if (topic.topic !== "live" || typeof topic.station !== "string" || !kept(topic.station) || !this.#core.store.watched(topic)) continue;
+      if (this.#links.has(topic.station) && this.reachable(topic.station)) this.channels.bring(transcriptOf(topic.station, String(topic.key)), Priority.shown, "latest");
     }
   }
 
@@ -589,9 +589,7 @@ export class StationsSync {
         this.#enqueue(address, "shared", Priority.shown, this.#sharedWhole(address));
       }
     }
-    // (owed since its database had room again while it was not reached: `roomAgain`)
-    const owed = this.#sweepOwed.delete(address);
-    if (how.restored || owed) this.#historyStart(address);
+    if (how.restored) this.#historyStart(address);
   }
 
   // ── reading what a station holds ──
@@ -2149,32 +2147,43 @@ export class StationsSync {
       link.historyAsked.clear();
       link.history = reads.first;
       link.idleHistory = reads.rest;
-      this.#enqueue(address, "history", Priority.background, this.#history(address, 0));
-      this.#enqueue(address, "history-idle", Priority.idle, this.#history(address, 0, true));
+      this.#enqueue(address, "history", Priority.background, this.#history(address, sweep, 0));
     }));
   }
 
-  /// A batch of a station's history (`idle`: of the rest, `#historyReads`), asking itself again while there is more.
-  /// One of the rest runs only once the lane has nothing else (scheduler.ts Priority.idle): by then what is caught up on
-  /// is all asked (`#lull`), and anything asked meanwhile (a page shown, a message sent) stops it at once, what did not
-  /// come put back to be asked when the lane is idle again.
-  #history(address: string, attempt: number, idle = false): Effect.Effect<void, CoreError> {
+  /// What is caught up on is all asked (the first of a sweep, `#historyReads`): over, whatever is still behind (`#lull`),
+  /// and the rest of the sweep asked once the lane is idle. Not before: a first batch waiting to be asked again after a
+  /// failure leaves the lane empty a while, and the rest would take that for being caught up.
+  #historyRest(address: string, sweep: number): void {
+    const link = this.#links.get(address);
+    if (!link || link.historySweep !== sweep) return;
+    this.#lull(address);
+    if (link.idleHistory.length > 0) this.#enqueue(address, "history-idle", Priority.idle, this.#history(address, sweep, 0, true));
+  }
+
+  /// A batch of a station's history of sweep `sweep` (`idle`: of the rest, `#historyReads`), asking itself again while
+  /// there is more; one of a sweep after it does nothing. One of the rest runs only once the lane has nothing else
+  /// (scheduler.ts Priority.idle), smaller (HISTORY_IDLE_BATCH), and anything asked meanwhile (a page shown, a message
+  /// sent) stops it at once: what came stays, what did not is put back, asked when the lane is idle again.
+  #history(address: string, sweep: number, attempt: number, idle = false): Effect.Effect<void, CoreError> {
     const task = idle ? "history-idle" : "history";
     const priority = idle ? Priority.idle : Priority.background;
     return this.#asked((asked) => Effect.gen({ self: this }, function* () {
       const link = this.#links.get(address);
-      if (!link || !this.reachable(address)) return;
-      if (idle) this.#lull(address);
+      if (!link || !this.reachable(address) || link.historySweep !== sweep) return;
       if (link.batchRefused !== null && this.#core.host.nowMs() - link.batchRefused < CHANGES_RETRY_MS) return idle ? undefined : yield* this.#historyEach(address);
       const queue = idle ? link.idleHistory : link.history;
       const batch: HistoryRead[] = [];
-      while (queue.length > 0 && batch.length < HISTORY_BATCH) {
+      while (queue.length > 0 && batch.length < (idle ? HISTORY_IDLE_BATCH : HISTORY_BATCH)) {
         const next = queue.shift()!;
         if (link.historyAsked.has(next.path)) continue;
         link.historyAsked.add(next.path);
         batch.push(next);
       }
-      if (batch.length === 0) return;
+      if (batch.length === 0) {
+        if (!idle) this.#historyRest(address, sweep);
+        return;
+      }
       // Each answer put in as it comes (a station that streams them), a slice at a time: what came before a cut stays,
       // and only what did not come is asked again.
       let applied = 0;
@@ -2183,6 +2192,7 @@ export class StationsSync {
       const left = new CoreError("gone", "");
       const ws = ofAddress(address);
       const batchReadGen = this.#core.store.authGen.workspaceAuthGen(ws);
+      const current = () => this.#links.get(address) === link && link.historySweep === sweep;
       const onItem = (i: number, item: { status: number; body: unknown }) => Effect.gen({ self: this }, function* () {
         // A link may have been let go while another task ran between answers.
         if (this.#links.get(address) !== link || this.#core.store.authGen.workspaceAuthGen(ws) !== batchReadGen) {
@@ -2191,7 +2201,7 @@ export class StationsSync {
         const read = batch[i]!;
         const after = read.apply(item, batchReadGen);
         applied = i + 1;
-        if (after !== null && !link.historyAsked.has(after.path)) queue.push(after);
+        if (after !== null && current() && !link.historyAsked.has(after.path)) queue.push(after);
         sliced++;
         // A stream may have said something newer while the batch was away or between answers. Put it back before a
         // view can see this answer; later answers may overlap it too.
@@ -2208,6 +2218,9 @@ export class StationsSync {
         ? yield* Effect.raceFirst(Effect.map(Effect.result(read), (r) => r as typeof r | null), Effect.as(this.#core.scheduler.preempted(address), null))
         : yield* Effect.result(read);
       if (this.#links.get(address) !== link) return;
+      // What came of it is put back over what the stream told meanwhile, however it ended.
+      if (applied > 0) this.#retell(address, asked);
+      if (link.historySweep !== sweep) return;
       const putBack = () => {
         const rest = batch.slice(applied);
         for (const r of rest) link.historyAsked.delete(r.path);
@@ -2215,7 +2228,7 @@ export class StationsSync {
       };
       if (answered === null) {
         putBack();
-        this.#enqueue(address, task, priority, this.#history(address, attempt, idle));
+        this.#enqueue(address, task, priority, this.#history(address, sweep, attempt, idle));
         return;
       }
       if (answered._tag === "Failure") {
@@ -2227,14 +2240,15 @@ export class StationsSync {
         }
         // Not answered (its link went, say): asked again a little later, a few times.
         if ((e.status === undefined || e.status >= 500) && attempt < READ_RETRIES) {
-          const again = Effect.sleep(READ_RETRY_MS * 2 ** attempt).pipe(Effect.andThen(Effect.sync(() => void this.#enqueue(address, task, priority, this.#history(address, attempt + 1, idle))))); // timer: a retry after a failure, with a backoff
+          const again = Effect.sleep(READ_RETRY_MS * 2 ** attempt).pipe(Effect.andThen(Effect.sync(() => void this.#enqueue(address, task, priority, this.#history(address, sweep, attempt + 1, idle))))); // timer: a retry after a failure, with a backoff
           this.#core.runner.fork(again, link.scoped);
-        }
+        } else if (!idle) this.#historyRest(address, sweep);
         return;
       }
-      this.#retell(address, asked);
-      // More to bring: asked again, behind what is more urgent.
-      if (queue.length > 0) this.#enqueue(address, task, priority, this.#history(address, 0, idle));
+      if (applied < batch.length) this.#retell(address, asked);
+      // More to bring: asked again, behind what is more urgent; the first all asked, the rest.
+      if (queue.length > 0) this.#enqueue(address, task, priority, this.#history(address, sweep, 0, idle));
+      else if (!idle) this.#historyRest(address, sweep);
     }));
   }
 
@@ -2256,10 +2270,14 @@ export class StationsSync {
           sliced = 0;
         }
       });
+      // (which layer each is in, taken at once: taken one after the other, a chat moving between them meanwhile would be
+      // in neither)
+      const threads = [data.threadIds(address, PRIORITY_THREADS), data.threadIds(address, PRIORITY_THREADS, true)];
+      const sessionKeys = [data.sessionKeys(address, PRIORITY_SESSIONS), data.sessionKeys(address, PRIORITY_SESSIONS, true)];
       const layer = (older: boolean) => Effect.gen({ self: this }, function* () {
         const reads: HistoryRead[] = [];
         let visited = 0;
-        for (const id of data.threadIds(address, PRIORITY_THREADS, older)) {
+        for (const id of threads[older ? 1 : 0]!) {
           if (gone()) return null;
           const read = this.#channelRead(entriesOf(address, id));
           if (read !== null) reads.push(read);
@@ -2267,7 +2285,7 @@ export class StationsSync {
           // every other chat's index to be read first.
           yield* slice(visited++ === 0);
         }
-        const keys = data.sessionKeys(address, PRIORITY_SESSIONS, older);
+        const keys = sessionKeys[older ? 1 : 0]!;
         for (let at = 0; at < keys.length; at += HISTORY_SESSION_GROUP) {
           if (gone()) return null;
           for (const [key, again] of data.sessionsToRead(address, keys.slice(at, at + HISTORY_SESSION_GROUP))) {
@@ -2354,12 +2372,15 @@ export class StationsSync {
       const data = this.#core.data;
       let at = this.#core.host.monotonicMs();
       let sliced = 0;
-      // What is caught up on first, in the background; the rest once the lane is idle (PRIORITY_THREADS).
+      // What is caught up on first, in the background; the rest once the lane is idle (PRIORITY_THREADS), which layer
+      // each is in taken at once (`#historyReads`).
+      const threadIds = [data.threadIds(address, PRIORITY_THREADS), data.threadIds(address, PRIORITY_THREADS, true)];
+      const sessionKeys = [data.sessionKeys(address, PRIORITY_SESSIONS), data.sessionKeys(address, PRIORITY_SESSIONS, true)];
       for (const older of [false, true]) {
         const threads = older ? Priority.idle : Priority.background;
         const sessions = older ? Priority.idle : Priority.background - 1;
         let visited = 0;
-        for (const id of data.threadIds(address, PRIORITY_THREADS, older)) {
+        for (const id of threadIds[older ? 1 : 0]!) {
           if (this.#links.get(address) !== link || link.historySweep !== sweep) return;
           this.channels.bring(entriesOf(address, id), threads);
           sliced++;
@@ -2369,7 +2390,7 @@ export class StationsSync {
             sliced = 0;
           }
         }
-        const keys = data.sessionKeys(address, PRIORITY_SESSIONS, older);
+        const keys = sessionKeys[older ? 1 : 0]!;
         for (let start = 0; start < keys.length; start += HISTORY_SESSION_GROUP) {
           if (this.#links.get(address) !== link || link.historySweep !== sweep) return;
           for (const [key, again] of data.sessionsToRead(address, keys.slice(start, start + HISTORY_SESSION_GROUP))) {
@@ -3467,6 +3488,11 @@ export class StationsSync {
     const id = u64(get(view, "id"));
     const last = u64(get(view, "last"));
     if (id !== null && last !== null) this.channels.goesTo(entriesOf(address, id), last);
+    // One the sync brings first that none of is held (said in, it became one of the latest): its latest page now, not
+    // with the next sweep.
+    if (id !== null && this.#core.data.logSpan("entry", address, String(id)) === null && this.#core.data.threadFirst(address, id, PRIORITY_THREADS)) {
+      this.channels.bring(entriesOf(address, id), Priority.background, "latest");
+    }
     // (its letters' own log, as far as it goes: read if the device holds some of it and is behind)
     const letters = u64(get(view, "lettersLast"));
     if (id !== null && letters !== null) this.channels.goesTo(lettersOf(address, id), letters);

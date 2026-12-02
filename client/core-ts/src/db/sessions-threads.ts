@@ -5,9 +5,9 @@ import { type DbEnv, type J, K, OWN_IN, frozen, get, membersOf, num, parse, plac
 import { type SchemaSnapshot, ensureSessionDetail } from "./schema.ts";
 
 /// A thread the sync brings first (`threadIds`; `?`: the station, then how many): one of the station's latest listed
-/// threads, or one with something unread. Every other is brought while its station's lane is idle (station/sync.ts
-/// `#history`).
-const FIRST = "(COALESCE(unread, 0) > 0 OR id IN (SELECT id FROM thread WHERE station = ? AND listed = 1 ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT ?))";
+/// threads, one with something unread, or one pinned to the top of the list (its chat's `pinned_at`). Every other is
+/// brought while its station's lane is idle (station/sync.ts `#history`).
+const FIRST = "(COALESCE(unread, 0) > 0 OR id IN (SELECT id FROM thread WHERE station = ? AND listed = 1 ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT ?) OR EXISTS (SELECT 1 FROM chat c WHERE c.station = thread.station AND c.thread = thread.id AND c.archived = 0 AND c.pinned_at IS NOT NULL))";
 
 export type SessionsThreadsHooks = {
   summaryCame(station: string, key: string, summary: J): void;

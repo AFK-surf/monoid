@@ -21,6 +21,7 @@ import { t } from "../i18n.ts";
 import { Priority } from "../sync/scheduler.ts";
 import type { SpanContext } from "../trace.ts";
 import * as fill from "./fill.ts";
+import { lowerBound } from "../ordered.ts";
 import { timed } from "../spent.ts";
 
 export type { Read } from "./fill.ts";
@@ -181,7 +182,26 @@ export class Channels {
   /// a hole. What is before all that is held is not that (brought in the background, or as asked), nor is a channel
   /// none of which is held (brought when a UI shows it, or in the background).
   behind(c: Channel): boolean {
-    return (c.kind.whole || this.#holes(c)) && !this.#held.letGo(c) && fill.behind(this.#held.numbers(c), this.#held.head(c));
+    if (this.#held.letGo(c)) return false;
+    if (c.kind.whole || this.#holes(c)) return fill.behind(this.#held.numbers(c), this.#held.head(c));
+    // Not kept whole from what is held (an agent's card): its latest page alone, a hole in it (a stream that came back
+    // past an item) and what came after it, never what is before it (`#window`).
+    const held = this.#held.numbers(c);
+    if (held.length === 0) return false;
+    const head = Math.max(this.#held.head(c), held[held.length - 1]!);
+    const window = this.#window(c, held, head);
+    return window.length === 0 || fill.behind(window, head);
+  }
+
+  /// What is held of a channel not kept whole from what is held, in its latest page (from `head` back a page), as
+  /// `fill` reads it: where something before the page is held too, the item just before the page stands in for it, so
+  /// what is missing from the page's start counts as a hole, and nothing before it does. None of the page held: empty
+  /// (its latest page is read whole).
+  #window(c: Channel, held: readonly number[], head: number): readonly number[] {
+    const from = Math.max(c.kind.first, head - c.kind.page + 1);
+    const at = lowerBound(held, from);
+    const window = held.slice(at);
+    return at > 0 && window.length > 0 && window[0] !== from ? [from - 1, ...window] : window;
   }
 
   /// A channel the device is behind on is read until it is not: the one rule, for whatever said how far it goes.
@@ -205,8 +225,14 @@ export class Channels {
     const held = this.#held.numbers(c);
     if (!c.kind.whole) {
       if (held.length === 0) return { latest: true };
-      // Not kept whole from what is held (an agent's card): its latest page where it goes further, nothing between.
-      if (!this.#holes(c)) return this.#held.head(c) > held[held.length - 1]! ? { latest: true } : null;
+      // Not kept whole from what is held (an agent's card): its latest page, then a hole in it, never before it.
+      if (!this.#holes(c)) {
+        // (as far as it goes: what its station said, or what is held past that)
+        const head = Math.max(this.#held.head(c), held[held.length - 1]!);
+        const window = this.#window(c, held, head);
+        if (window.length === 0) return { latest: true };
+        return fill.behind(window, head) ? fill.next(window, head, c.kind.page) : null;
+      }
       // What came after what is held, a hole in it; what is before all that is held only while it is brought whole
       // (else gone back to as asked): the page before it, down to its first.
       const read = fill.next(held, this.#held.head(c), c.kind.page);

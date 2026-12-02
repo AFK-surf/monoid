@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { transcriptOf } from "../src/station/channel-kinds.ts";
-import type { FakeHost } from "../src/testing.ts";
+import { type FakeHost, jsonResponse } from "../src/testing.ts";
 import { apply, subscribe, v } from "./helpers.ts";
 import { base, entries, session, started, stationLater, stationReplies, status, threadView } from "./station-fixture.ts";
 
@@ -300,7 +300,80 @@ test("the_rest_brought_while_the_lane_is_idle_holds_no_catching_up_back_gives_wa
   }
 });
 
-test("a_chat_not_brought_yet_is_read_whole_as_it_opens_and_an_agents_detail_as_it_shows", async () => {
+test("a_chat_pinned_to_the_top_comes_first_whenever_it_was_said_in", async () => {
+  const answers = manyChats();
+  // (the station's one chat row, of chat 2, pinned)
+  answers["GET /chats?shared=1"] = [{ ...(answers["GET /chats?shared=1"] as J[])[0], thread: 2 }];
+  answers["GET /chats?marks=1"] = { ...answers["GET /chats?marks=1"], pins: { k1: 9 } };
+  const s = await started(answers);
+  try {
+    await s.host.time.pass(2_000, 40);
+    const all = batchGets(s.host).flat();
+    const at = all.findIndex((g) => g.startsWith("/sessions/"));
+    assert.ok(threadsOf(all.slice(0, at)).includes(2), JSON.stringify(threadsOf(all)));
+    assert.deepEqual(threadsOf(all.slice(at)), [5, 4, 3, 1]);
+  } finally {
+    s.core.close();
+  }
+});
+
+test("the_rest_waits_for_what_is_caught_up_on_though_its_first_batch_is_asked_again_after_a_failure", async () => {
+  let failed = 0;
+  const s = await started(manyChats(), 0, undefined, (f) => {
+    stationLater(f.host, (req) => {
+      if (failed > 0 || !req.url.endsWith("/admin/api/batch") || !new TextDecoder().decode(req.body!).includes("/threads/25/")) return undefined;
+      failed++;
+      return Promise.resolve(jsonResponse(502, { error: "bad gateway" }));
+    });
+  });
+  try {
+    // The first batch failed, asked again after a while: meanwhile the lane is empty, and the rest is not asked.
+    await s.host.time.pass(300, 10);
+    assert.equal(failed, 1);
+    assert.deepEqual(batchGets(s.host).filter((b) => b.some((g) => g.startsWith("/threads/5/"))), []);
+    await s.host.time.pass(10_000, 200);
+    assert.ok(Array.from({ length: 26 }, (_, i) => s.core.inner.data.logNumbers("entry", S, String(i + 1)).length).every((n) => n === 2));
+    assert.equal(s.core.inner.stations.link(S)?.catching ?? null, null);
+  } finally {
+    s.core.close();
+  }
+});
+
+test("an_agents_card_reads_a_hole_its_stream_left_in_its_latest_page_and_nothing_before_it", async () => {
+  const answers = threeSessions();
+  const far = { ...session("k2"), transcriptLength: 5001 };
+  answers["GET /sessions"] = [far];
+  answers["GET /sessions/k2"] = { session: far, threads: [], turns: [], jobs: [] };
+  const step = (i: number) => ({ kind: "step", text: `k2-${i}` });
+  const s = await started(answers, 0, undefined, (f) => {
+    stationReplies(f.host, (req) => {
+      const url = new URL(req.url);
+      if (!url.pathname.endsWith("/sessions/k2/timeline")) return undefined;
+      const q = (k: string) => url.searchParams.get(k);
+      const from = q("from") !== null ? Number(q("from")) : q("after") !== null ? Number(q("after")) + 1 : 4801;
+      const to = q("to") !== null ? Number(q("to")) + 1 : 5001;
+      return { start: from, end: 5001, entries: Array.from({ length: Math.max(0, to - from) }, (_, i) => step(from + i)) };
+    });
+  });
+  const ui = s.core.connect();
+  try {
+    await s.host.time.pass(500, 10);
+    subscribe(s.core, ui, 1, { topic: "agentCard", station: S, key: "k2" });
+    await s.host.time.pass(1_000, 20);
+    assert.equal(s.core.inner.data.logSpan("transcript", S, "k2")?.max, 5000);
+    const asked = timelines(s.host).length;
+    // Its stream comes back past 5001: told 5002 alone.
+    s.push("live", { key: "k2", type: "timeline", start: 5002, entries: [step(5002)] });
+    await s.host.time.pass(1_000, 20);
+    assert.equal(s.core.inner.data.logCount("transcript", S, "k2", 5001, 5001), 1, "the hole in its latest page is read");
+    assert.ok(timelines(s.host).slice(asked).every((p) => !p.includes("before=4801") && !p.includes("from=4") && !p.includes("from=3")), JSON.stringify(timelines(s.host).slice(asked)));
+    assert.equal(s.core.inner.data.logSpan("transcript", S, "k2")?.min, 4801, "nothing before its latest page");
+  } finally {
+    s.core.close();
+  }
+});
+
+test("a_chat_not_brought_yet_is_read_as_it_opens_and_an_agents_detail_as_it_shows", async () => {
   let held = true;
   const s = await started(manyChats(), 0, undefined, (f) => {
     // (the rest never comes on its own here)

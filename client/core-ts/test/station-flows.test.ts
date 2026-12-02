@@ -1218,10 +1218,10 @@ const batchesIn = (host: FakeHost, from = 0) => host.requests.slice(from).filter
 test("a_stations_history_comes_in_batches", async () => {
   const { host, core } = await started(manyChats(60, 3));
   // 60 chats' entries and the session's detail in batches of what was 61 requests, nothing read alone: the 20 latest
-  // chats' messages first, the agent's detail after them; the other 40 once the lane is idle; and no transcript (one is
-  // read as it is shown).
+  // chats' messages first, the agent's detail after them; the other 40 once the lane is idle, ten at a time; and no
+  // transcript (one is read as it is shown).
   const batches = batchesIn(host).map((r) => JSON.parse(new TextDecoder().decode(r.body!)).gets as string[]);
-  assert.deepEqual(batches.map((b) => b.length), [21, 40]);
+  assert.deepEqual(batches.map((b) => b.length), [21, 10, 10, 10, 10]);
   assert.deepEqual(batches[0]!.slice(0, 2), ["/threads/60/entries?limit=50", "/threads/59/entries?limit=50"], "the latest chats first");
   assert.deepEqual(batches[0]!.at(-1), "/sessions/k1?turns=0&jobs=now", "the agent's detail after the chats' messages");
   assert.deepEqual(batches[1]![0], "/threads/40/entries?limit=50", "the rest once the lane is idle");

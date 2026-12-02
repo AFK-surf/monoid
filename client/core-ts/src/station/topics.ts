@@ -14,12 +14,11 @@ import { terms } from "../refs.ts";
 import type { Owner } from "../core/routing.ts";
 import type { Value } from "../store.ts";
 import { Priority } from "../sync/scheduler.ts";
-import type { Channel } from "../channels/channels.ts";
 import { equal, get, isObject, parseJson } from "../util.ts";
 import { ofAddress } from "../workspace.ts";
 import { StationAddr } from "./addr.ts";
 import { PAGE, TRANSCRIPT_PAGE, entriesOf, lettersOf, transcriptOf } from "./channel-kinds.ts";
-import { PRIORITY_THREADS, type StationsSync, retryAfter, stepShown } from "./sync.ts";
+import { type StationsSync, retryAfter, stepShown } from "./sync.ts";
 import type { LinkNet } from "./wire.ts";
 import { screenCard, screensChanged, screensView } from "../screens.ts";
 import { terminalCard, terminalsChanged, terminalsView } from "../terminals.ts";
@@ -211,15 +210,13 @@ export class StationTopics implements Owner {
       const entries = entriesOf(station, id);
       const known = this.summary(station, id) !== null;
       const openingBring = !evicted && known ? this.#opening(station, id).bring : null;
-      let latest: Deferred.Deferred<void, CoreError> | null = null;
       if (evicted || !known) this.#sync.channels.bring(entries, Priority.shown);
       // Its latest not on the device yet: that page alone, at once. What is before it comes with the station's history,
       // in batches behind (sync.ts #history), or as it is scrolled back to.
       // Not where it opens to be read itself (#opening's `bring`, read at once by #thread): that read goes alone.
-      else if (this.#sync.channels.latestMissing(entries) && openingBring === null) latest = this.#sync.channels.bring(entries, Priority.shown, "latest");
-      // One the sync does not bring first (not among the latest, nothing unread: sync.ts PRIORITY_THREADS): all of it,
-      // behind what is shown, not waiting for the lane to be idle.
-      if (known && !evicted && !this.#core.data.threadFirst(station, id, PRIORITY_THREADS)) this.#wholeEntries(entries, latest);
+      // One the sync has not brought yet (sync.ts PRIORITY_THREADS): what it opens to the same way, what is before as it
+      // is scrolled back to, the rest of it while the lane is idle.
+      else if (this.#sync.channels.latestMissing(entries) && openingBring === null) this.#sync.channels.bring(entries, Priority.shown, "latest");
       // No summary held: the chat waits on it (views.ts `#chat`), read with its entries.
       if (!known) this.#sync.summaryOf(station, id);
       // Opened while the station is catching up: prioritize its summary and bounded continuation pages on the existing
@@ -754,15 +751,6 @@ export class StationTopics implements Owner {
   /// A history page shown (views.ts `#historyShown`): its latest first, then all before it (`#wholeHistory`).
   historyShown(station: string, key: string): void {
     this.#wholeHistory(station, key, this.#sync.channels.bring(transcriptOf(station, key), Priority.shown, "latest"));
-  }
-
-  /// A chat opened that the sync does not keep current by itself: its entries brought whole in the background, down to
-  /// its first, after `after` (its latest, asked for under the same task: asked for while that one waits, this would be
-  /// it).
-  #wholeEntries(entries: Channel, after: Deferred.Deferred<void, CoreError> | null): void {
-    const whole = () => void this.#sync.channels.bring(entries, Priority.background, "whole");
-    if (after === null) whole();
-    else this.#core.runner.fork(Effect.ignore(Deferred.await(after)).pipe(Effect.andThen(Effect.sync(whole))));
   }
 
   summary(station: string, id: number): unknown {
