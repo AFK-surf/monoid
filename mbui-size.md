@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [8edda3f40](https://github.com/AFK-surf/monoid/commit/8edda3f4050770391030f54b45478a72bc161d19) feat(pion/client-core): sign workspace lock entrie | 3.06 | 4.19 | 17.83 | 40.49 | 63.15 | 35.6 | 72.39 | 123.78 | 135.45 |
 | [8216f655d](https://github.com/AFK-surf/monoid/commit/8216f655d8dcfe0ea7b3db73c741d28307f6b801) feat(pion): port pair.ts CPace to Pion and add lib | 3.06 | 4.19 | 17.83 | 40.48 | 63.14 | 35.59 | 72.39 | 123.7 | 139.37 |
 | [65c00f8e1](https://github.com/AFK-surf/monoid/commit/65c00f8e194d29f09747986995402de90b69543d) feat(pion): pin pion@1cc3770752 + invar@22dd1d0310 | 3.06 | 4.19 | 17.83 | 40.48 | 63.14 | 35.59 | 72.39 | 123.7 | 139.37 |
 | [bf726c40d](https://github.com/AFK-surf/monoid/commit/bf726c40d6f0a64220d54b2aefb8e7259e838b3d) fix(core-ts): preserve live QUIC across freeze idl | 3.06 | 4.19 | 17.83 | 40.48 | 63.14 | 35.59 | 72.39 | 123.67 | 128.51 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f1a93e1ff](https://github.com/AFK-surf/monoid/commit/f1a93e1fff87a33af08cdcf473b27b543c6daf7a) feat(i18n,station,core,pion): add card option IDs  | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
 | [a5f34d8e5](https://github.com/AFK-surf/monoid/commit/a5f34d8e56929409f58110f8cb3f4719d058e49e) feat(station): sync personal locks over cloud pres | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
 | [17f646401](https://github.com/AFK-surf/monoid/commit/17f64640191f2158d2f6c1e0e8eadf9d7e342eda) test(station): eliminate startup sweep_hourly race | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
-| [57def8ffe](https://github.com/AFK-surf/monoid/commit/57def8ffe361e337dcf82cc4ffda2286fffd36b8) feat(pion): pin invar@a0e686d4ef and pion@865e6352 | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [8edda3f40](https://github.com/AFK-surf/monoid/commit/8edda3f4050770391030f54b45478a72bc161d19) feat(pion/client-core): sign workspace lock entrie | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.23 |
 | [8216f655d](https://github.com/AFK-surf/monoid/commit/8216f655d8dcfe0ea7b3db73c741d28307f6b801) feat(pion): port pair.ts CPace to Pion and add lib | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.97 |
 | [65c00f8e1](https://github.com/AFK-surf/monoid/commit/65c00f8e194d29f09747986995402de90b69543d) feat(pion): pin pion@1cc3770752 + invar@22dd1d0310 | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.11 |
 | [bf726c40d](https://github.com/AFK-surf/monoid/commit/bf726c40d6f0a64220d54b2aefb8e7259e838b3d) fix(core-ts): preserve live QUIC across freeze idl | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f1a93e1ff](https://github.com/AFK-surf/monoid/commit/f1a93e1fff87a33af08cdcf473b27b543c6daf7a) feat(i18n,station,core,pion): add card option IDs  | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.13 |
 | [a5f34d8e5](https://github.com/AFK-surf/monoid/commit/a5f34d8e56929409f58110f8cb3f4719d058e49e) feat(station): sync personal locks over cloud pres | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.15 |
 | [17f646401](https://github.com/AFK-surf/monoid/commit/17f64640191f2158d2f6c1e0e8eadf9d7e342eda) test(station): eliminate startup sweep_hourly race | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.15 |
-| [57def8ffe](https://github.com/AFK-surf/monoid/commit/57def8ffe361e337dcf82cc4ffda2286fffd36b8) feat(pion): pin invar@a0e686d4ef and pion@865e6352 | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.13 |
