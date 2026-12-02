@@ -147,6 +147,9 @@ pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
   self.turns.close()
 }
 
+// Methods of other stations' requests the mover answers (kept explicit so `move.vault.*` stays routed to `remote.pion`).
+let MOVE_SERVED : Array[String] = ["handover.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.unused", "session.message", "session.read"]
+
 pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None) -> MoveHandle {
   let h = MoveHandle::{asks:Channel::new(64),peers:Channel::new(64),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s)}
   match fs_read(w,data + "/move/turn.json") { Ok(t) => { let m = h.state.lock(); m.set("last",t); h.state.unlock() }; Err(_) => () }
@@ -197,7 +200,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
       }
     }
   })
-  let _ = plane.serve(["handover.","move.open","move.back","session.message","session.read"],base_codec::json_obj([("move",base_codec::json_int(1))]),h.peers,0L)
+  let _ = plane.serve(MOVE_SERVED,base_codec::json_obj([("move",base_codec::json_int(1))]),h.peers,0L)
   h
 }
 

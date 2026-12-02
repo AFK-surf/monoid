@@ -53,3 +53,14 @@ test "a chat said gone takes no letter here, from this station or another" {
   debug_assert(can_accept_letter(db,"home-chat").is_err(),"one said gone does not, shown there or not yet")
   db.close()
 }
+
+test "MoveHandle peer route list covers every handled move.* method without overlapping remote SERVED" {
+  for m in ["move.open","move.arrived","move.accounts","move.uses","move.setting.values","move.chats.live","move.back","move.told","move.unused"] {
+    debug_assert(MOVE_SERVED.contains(m),"MoveHandle must register " + m)
+  }
+  debug_assert(!MOVE_SERVED.contains("move."),"MoveHandle must not claim broad move. prefix")
+  for m in MOVE_SERVED {
+    debug_assert(!SERVED.contains(m),"MOVE_SERVED must not collide with remote SERVED: " + m)
+    debug_assert(!m.starts_with("move.vault."),"MOVE_SERVED must not overlap move.vault.*: " + m)
+  }
+}
