@@ -840,6 +840,7 @@ pub struct ManagedMcpRuntime {
   delete_mux_calls : Map[Int64, Bool]
   mut exposed : Array[ExposedManagedTool]
   session_exposed : Map[String, Array[ExposedManagedTool]]
+  session_shadowed : Map[String, Map[String, Bool]]
   pub mut sign_request_fn : Option[(String, String, String, Int64) -> Result[Array[(String, String)], String]]
 }
 
@@ -860,6 +861,7 @@ pub fn ManagedMcpRuntime::new(io : ManagedMcpIo) -> ManagedMcpRuntime {
     delete_mux_calls: Map::new(),
     exposed: [],
     session_exposed: Map::new(),
+    session_shadowed: Map::new(),
     sign_request_fn: None,
   }
 }
@@ -1207,11 +1209,19 @@ fn ManagedMcpRuntime::rebuild_exposed(self : ManagedMcpRuntime) -> Unit {
   }
   self.exposed = build_exposed_for_servers(global_list)
   self.session_exposed.clear()
+  self.session_shadowed.clear()
   let sks = by_session.keys()
   for i in 0..<sks.length() {
     let sk = sks[i]
     match by_session.get(sk) {
       Some(arr) => {
+        let shadowed : Map[String, Bool] = Map::new()
+        for j in 0..<arr.length() {
+          shadowed.set(arr[j].name, true)
+        }
+        if shadowed.length() > 0 {
+          self.session_shadowed.set(sk, shadowed)
+        }
         let built = build_exposed_for_servers(arr)
         if built.length() > 0 {
           self.session_exposed.set(sk, built)
@@ -1988,24 +1998,18 @@ pub fn ManagedMcpRuntime::exposed_tool_decls(self : ManagedMcpRuntime) -> Array[
   out
 }
 
-/// Returns all MCP server names mounted strictly for `session_key` (including servers still
-/// connecting or returning 0 tools) so same-named global servers (e.g. L4ES global `"cft"`)
-/// are completely shadowed and NEVER leak extra tools into that session.
-fn ManagedMcpRuntime::session_shadowed_server_names(
+/// O(1) lookup against the precomputed `self.session_shadowed` index: returns `true` when
+/// `session_key` has mounted a session-scoped MCP server named `server_name` (including servers
+/// still connecting or returning 0 tools) so same-named global servers are completely shadowed.
+fn ManagedMcpRuntime::is_server_shadowed_for_session(
   self : ManagedMcpRuntime,
   session_key : String,
-) -> Map[String, Bool] {
-  let shadowed : Map[String, Bool] = Map::new()
-  let sk = session_key.trim()
-  if sk.length() == 0 { return shadowed }
-  let keys = self.servers.keys()
-  for i in 0..<keys.length() {
-    match self.servers.get(keys[i]) {
-      Some(s) if s.session_key == Some(sk) => shadowed.set(s.name, true)
-      _ => ()
-    }
+  server_name : String,
+) -> Bool {
+  match self.session_shadowed.get(session_key) {
+    Some(shadowed) => shadowed.contains(server_name)
+    None => false
   }
-  shadowed
 }
 
 /// Exposed `ToolDecl`s visible strictly to `session_key` (that session's own session-scoped MCP
@@ -2017,7 +2021,6 @@ pub fn ManagedMcpRuntime::exposed_tool_decls_for_session(
 ) -> Array[station_tools::ToolDecl] {
   let out : Array[station_tools::ToolDecl] = []
   let seen : Map[String, Bool] = Map::new()
-  let shadowed = self.session_shadowed_server_names(session_key)
   match self.session_exposed.get(session_key) {
     Some(slist) => {
       for i in 0..<slist.length() {
@@ -2030,7 +2033,7 @@ pub fn ManagedMcpRuntime::exposed_tool_decls_for_session(
   }
   for i in 0..<self.exposed.length() {
     let item = self.exposed[i]
-    if shadowed.contains(item.server) { continue }
+    if self.is_server_shadowed_for_session(session_key, item.server) { continue }
     let d = item.decl
     if !seen.contains(d.name) {
       out.push(d)
@@ -2065,10 +2068,9 @@ pub fn ManagedMcpRuntime::lookup_exposed_tool_for_session(
     }
     None => ()
   }
-  let shadowed = self.session_shadowed_server_names(session_key)
   for i in 0..<self.exposed.length() {
     let item = self.exposed[i]
-    if shadowed.contains(item.server) { continue }
+    if self.is_server_shadowed_for_session(session_key, item.server) { continue }
     if item.exported_name == exported_name {
       return Some((item.server_key, item.original_name, false))
     }
@@ -2100,10 +2102,9 @@ pub fn ManagedMcpRuntime::lookup_exposed_decl_for_session(
     }
     None => ()
   }
-  let shadowed = self.session_shadowed_server_names(session_key)
   for i in 0..<self.exposed.length() {
     let item = self.exposed[i]
-    if shadowed.contains(item.server) { continue }
+    if self.is_server_shadowed_for_session(session_key, item.server) { continue }
     if item.exported_name == exported_name {
       return Some(item.decl)
     }
@@ -2976,6 +2977,7 @@ pub fn ManagedMcpRuntime::shutdown(self : ManagedMcpRuntime, now_ms : Int64) -> 
   self.server_by_ev.clear()
   self.exposed = []
   self.session_exposed.clear()
+  self.session_shadowed.clear()
 }
 
 /// Returns `true` when every enabled session-scoped MCP server for `session_key` has finished

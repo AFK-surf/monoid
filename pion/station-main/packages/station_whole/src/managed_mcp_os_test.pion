@@ -1497,9 +1497,13 @@ test "cmft_v2: server-name shadowing hides global cft from worker, ed25519 x-cmf
     Ok(_) => ()
     Err(e) => panic("worker sync_session_servers failed: " + e)
   }
-  // While still handshaking: NOT settled, AND global `cft` is ALREADY shadowed (0 cft__* tools leaked!)
+  // While still handshaking: NOT settled, precomputed `session_shadowed` already indexes `"cft"`,
+  // AND global `cft` is ALREADY shadowed (0 cft__* tools leaked!)
   if rt.session_servers_settled(worker_sess) {
     panic("worker session_mcp must NOT report settled while connecting")
+  }
+  if !rt.is_server_shadowed_for_session(worker_sess, "cft") {
+    panic("session_shadowed must precompute cft immediately on sync_session_servers")
   }
   let mid_decls = rt.exposed_tool_decls_for_session(worker_sess)
   for i in 0..<mid_decls.length() {
@@ -1570,9 +1574,21 @@ test "cmft_v2: server-name shadowing hides global cft from worker, ed25519 x-cmf
     panic("worker tool call after refresh must send w-tok-2 + Ed25519 sig: " + w_call.1)
   }
 
-  // Archive/delete cleanup removes session-scoped servers cleanly
+  // Archive/delete cleanup removes session-scoped servers cleanly (including precomputed `session_shadowed`)
   rt.remove_session_servers(worker_sess, 1080L)
   if rt.session_exposed.get(worker_sess).is_some() {
     panic("remove_session_servers must clear session_exposed for worker")
+  }
+  if rt.is_server_shadowed_for_session(worker_sess, "cft") {
+    panic("remove_session_servers must clear session_shadowed for worker")
+  }
+  // Shutdown also clears `session_shadowed`
+  let _ = rt.sync_session_servers(worker_sess, worker_mcp_v1, 1090L)
+  if !rt.is_server_shadowed_for_session(worker_sess, "cft") {
+    panic("re-mounted worker must restore session_shadowed")
+  }
+  rt.shutdown(1100L)
+  if rt.session_shadowed.length() != 0 {
+    panic("shutdown must clear session_shadowed")
   }
 }

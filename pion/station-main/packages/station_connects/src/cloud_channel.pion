@@ -335,9 +335,9 @@ fn cc_escape_attr(raw : String) -> String {
   s
 }
 
-/// Neutralize case-insensitive `<cmft-event` / `</cmft-event` / `cmft-body-` tokens inside
-/// untrusted user text, attachment labels, or knowledge payloads so external content can never
-/// break out of or spoof the trusted `<cmft-event>` envelope.
+/// Neutralize case-insensitive `<cmft-event` / `</cmft-event` / `--- cmft-body-` / `--- /cmft-body-`
+/// tokens inside untrusted user text, attachment labels, or knowledge payloads so external content
+/// can never break out of or spoof the trusted `<cmft-event>` envelope or body boundary.
 pub fn cc_escape_cmft_tags(raw : String) -> String {
   let lower = station_common::ascii_lower(raw)
   let raw_b = raw.to_bytes()
@@ -346,6 +346,8 @@ pub fn cc_escape_cmft_tags(raw : String) -> String {
   if n == 0 || low_b.length() != n { return raw }
   let open_pat = "<cmft-event".to_bytes()
   let close_pat = "</cmft-event".to_bytes()
+  let body_open_pat = "--- cmft-body-".to_bytes()
+  let body_close_pat = "--- /cmft-body-".to_bytes()
   let sb = StringBuilder::new()
   let mut i = 0
   while i < n {
@@ -370,6 +372,29 @@ pub fn cc_escape_cmft_tags(raw : String) -> String {
         if ok {
           sb.write_string("&lt;/cmft-event")
           i = i + close_pat.length()
+          matched = true
+        }
+      }
+    } else if raw_b[i] == 45.to_byte() {
+      if i + body_open_pat.length() <= n {
+        let mut ok = true
+        for j in 0..<body_open_pat.length() {
+          if low_b[i + j] != body_open_pat[j] { ok = false; break }
+        }
+        if ok {
+          sb.write_string("-- - cmft-body-")
+          i = i + body_open_pat.length()
+          matched = true
+        }
+      }
+      if !matched && i + body_close_pat.length() <= n {
+        let mut ok = true
+        for j in 0..<body_close_pat.length() {
+          if low_b[i + j] != body_close_pat[j] { ok = false; break }
+        }
+        if ok {
+          sb.write_string("-- - /cmft-body-")
+          i = i + body_close_pat.length()
           matched = true
         }
       }

@@ -104,7 +104,7 @@ Worker threads for blocking reads.
 - `--smoke-pool` runs it on real threads against the real shell.
 - The whole daemon starts, in the `scope` that `run_daemon` holds around the main loop (`DaemonRoleHooks::start_threads`/`stop_threads`, doorbells through `on_pool_event`):
   - interactive read workers (`STILLFAIL_READ_THREADS`, default the cores less two, clamped to 2..4; `0` keeps interactive device reads on the main loop), each with its own read-only (`query_only`) connection, opened once the primary store is open and again whenever it opens anew;
-  - one `read_pool` bulk worker for replica upload planning (`ReplicaBulkWorker`).
+  - one `read_pool` bulk worker for replica upload planning (`ReplicaBulkWorker`) and CMFT turn usage counting (`CmftUsageBulkWorker` via `builders_usage::Counter`).
 
 Device reads over `stillfail/admin/1` go to the read workers (`packages/station_whole/src/whole_read_offload.pion`):
 

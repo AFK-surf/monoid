@@ -1,16 +1,27 @@
 // CMFT v2 turn usage & draft reporting over `/v1/station` (`cmft_turn_usage`, `cmft_draft`)
 // and `/v1/connect` (JSON-RPC notifications `cmft.usage`, `cmft.draft`).
-// Token usage is read exclusively as per-turn deltas from the station's authoritative
-// `usage_totals` SQLite table (no duplicate line-level usage parsing).
+// Token usage is populated off the main event loop by `CmftUsageBulkWorker` running
+// `builders_usage::Counter` into SQLite `usage` -> `usage_totals`, then emitted as exact
+// monotonic per-turn deltas (zero duplicate line-level usage parsing, zero double-counting).
 
 import "base_codec"
+import "builders_core"
+import "builders_usage"
+import "host_shim"
+import "nodepath"
 import "sql_db"
 import "station_common"
 import "station_connects"
+import "station_pool"
 import "station_sessions_host"
+import "station_store"
+import "station_whole"
+
+pub let CMFT_POOL_OP_COUNT_USAGE : String = "cmft.count_usage"
 
 let CMFT_DRAFT_THROTTLE_MS : Int64 = 1000L
 let CMFT_PREVIEW_MAX_BYTES : Int = 500
+let CMFT_USAGE_BULK_TIMEOUT_MS : Int64 = 15000L
 
 struct CmftActiveTurn {
   chat_key : String
@@ -25,15 +36,20 @@ struct CmftActiveTurn {
   runtime : String
   mut model : String
   started_at_ms : Int64
-  batch_since_ms : Int64
+  prev_delivered_at : Int64
+  prev_delivered_rowid : Int64
   mut mcp_tool_calls : Int
   mut preview : String
   mut last_sent_preview : String
   mut last_draft_sent_ms : Int64
-  base_input : Int64
-  base_output : Int64
-  base_cache_read : Int64
-  base_cache_write : Int64
+  mut base_input : Int64
+  mut base_output : Int64
+  mut base_cache_read : Int64
+  mut base_cache_write : Int64
+}
+
+fn cmft_max_i64(a : Int64, b : Int64) -> Int64 {
+  if a >= b { a } else { b }
 }
 
 /// Extract assistant preview text delta from a raw runner stdout JSON line
@@ -114,7 +130,96 @@ pub fn cmft_clamp_delta(end_val : Int64, base_val : Int64) -> Int64 {
   if end_val > base_val { end_val - base_val } else { 0L }
 }
 
-fn cp_read_session_usage_totals(db : sql_db::Db, chat_key : String) -> (Int64, Int64, Int64, Int64) {
+/// Idempotently ensure `usage_counter` (starting at `since = 0` so fresh Pion stations never skip
+/// early turns) and `usage_files` counter columns exist before invoking `builders_usage::Counter`.
+pub fn cp_ensure_usage_counter_schema(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+  if db.first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_counter'", [])?.is_some() &&
+  station_store::has_column(db, "usage_files", "speed")? &&
+  station_store::has_column(db, "usage_files", "counter_cutoff")? &&
+  station_store::has_column(db, "usage_files", "counter_anchor")? {
+    return Ok(())
+  }
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    t.exec("CREATE TABLE IF NOT EXISTS usage_counter (id INTEGER PRIMARY KEY CHECK(id=1), since INTEGER NOT NULL, through INTEGER NOT NULL)")?
+    let _ = t.run("INSERT OR IGNORE INTO usage_counter VALUES(1, 0, ?1)", [sql_db::int64_to_json(now_ms)])?
+    let _ = station_store::add_column_if_missing(t, "usage_files", "counter_cutoff", "INTEGER")?
+    let _ = station_store::add_column_if_missing(t, "usage_files", "counter_anchor", "TEXT")?
+    let _ = station_store::add_column_if_missing(t, "usage_files", "speed", "TEXT")?
+    Ok(())
+  })
+}
+
+/// Collect deduplicated absolute home directories for `builders_usage::Counter` transcript lookup:
+/// all configured profile homes (including managed profiles) plus optional process `$HOME`.
+pub fn cmft_extract_profile_homes(
+  cfg_raw : base_codec::Json,
+  data_dir : String,
+  sep : String,
+  env_home : Option[String],
+) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add_home = fn(raw : String) -> Unit {
+    let h = raw.trim()
+    if h.length() > 0 && !seen.contains(h) {
+      seen.set(h, true)
+      out.push(h)
+    }
+  }
+  let profiles = station_whole::parse_profiles_from_config(cfg_raw, data_dir, sep)
+  for i in 0..<profiles.length() {
+    add_home(profiles[i].home)
+  }
+  match env_home {
+    Some(eh) => {
+      let trimmed = eh.trim()
+      if trimmed.length() > 0 {
+        add_home(nodepath::join(sep, [trimmed, ".claude"]))
+        add_home(nodepath::join(sep, [trimmed, ".codex"]))
+        add_home(trimmed)
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+/// Build the `builders_usage::Counter::read` ask JSON for one CMFT session.
+pub fn cmft_usage_build_ask_json(
+  data_dir : String,
+  chat_key : String,
+  wall_ms : Int64,
+  homes : Array[String],
+) -> String {
+  let homes_j : Array[base_codec::Json] = []
+  for i in 0..<homes.length() {
+    homes_j.push(base_codec::json_str(homes[i]))
+  }
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("dataDir", base_codec::json_str(data_dir)),
+      ("started", base_codec::json_int64(wall_ms)),
+      ("homes", base_codec::json_arr(homes_j)),
+      ("only", base_codec::json_arr([base_codec::json_str(chat_key)])),
+    ]),
+  )
+}
+
+/// Parse the JSON payload returned by `CmftUsageBulkWorker::try_run`.
+pub fn cmft_parse_bulk_usage_result(body : String) -> Option[(Int64, Int64, Int64, Int64, String)] {
+  let j = match base_codec::json_parse(body) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => return None
+  }
+  let inp = station_common::json_int64_field(j, "input").unwrap_or(0L)
+  let outp = station_common::json_int64_field(j, "output").unwrap_or(0L)
+  let cr = station_common::json_int64_field(j, "cache_read").unwrap_or(0L)
+  let cw = station_common::json_int64_field(j, "cache_write").unwrap_or(0L)
+  let mdl = station_common::json_str_field(j, "model").unwrap_or("").trim()
+  Some((inp, outp, cr, cw, mdl))
+}
+
+pub fn cp_read_session_usage_totals(db : sql_db::Db, chat_key : String) -> (Int64, Int64, Int64, Int64) {
   match db.first(
     "SELECT COALESCE(SUM(input), 0) AS inp, COALESCE(SUM(output), 0) AS outp, COALESCE(SUM(cache_read), 0) AS cr, COALESCE(SUM(cache_write + cache_write_long), 0) AS cw FROM usage_totals WHERE session = ?1",
     [base_codec::json_str(chat_key)],
@@ -129,21 +234,167 @@ fn cp_read_session_usage_totals(db : sql_db::Db, chat_key : String) -> (Int64, I
   }
 }
 
-fn cp_read_session_latest_delivered_at(db : sql_db::Db, chat_key : String) -> Int64 {
+fn cp_read_session_latest_usage_model(db : sql_db::Db, chat_key : String) -> String {
   match db.first(
-    "SELECT MAX(delivered_at) AS max_d FROM deliveries WHERE session = ?1 AND delivered_at IS NOT NULL",
+    "SELECT model FROM usage_totals WHERE session = ?1 AND model != '' ORDER BY calls DESC LIMIT 1",
     [base_codec::json_str(chat_key)],
   ) {
-    Ok(Some(row)) => match row.get("max_d") {
-      Some(base_codec::Json::Num(n, _)) => n.to_int64()
-      _ => 0L
+    Ok(Some(row)) => match row.get("model") {
+      Some(base_codec::Json::Str(m)) if m.trim().length() > 0 => return m.trim()
+      _ => ()
     }
-    _ => 0L
+    _ => ()
+  }
+  match db.first("SELECT model FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(chat_key)]) {
+    Ok(Some(row)) => match row.get("model") {
+      Some(base_codec::Json::Str(m)) if m.trim().length() > 0 => return m.trim()
+      _ => ()
+    }
+    _ => ()
+  }
+  ""
+}
+
+fn cp_read_session_delivery_watermark(db : sql_db::Db, chat_key : String) -> (Int64, Int64) {
+  match db.first(
+    "SELECT delivered_at, rowid AS rid FROM deliveries WHERE session = ?1 AND delivered_at IS NOT NULL ORDER BY delivered_at DESC, rowid DESC LIMIT 1",
+    [base_codec::json_str(chat_key)],
+  ) {
+    Ok(Some(row)) => {
+      let d_at = match row.get("delivered_at") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int64()
+        _ => 0L
+      }
+      let rid = match row.get("rid") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int64()
+        _ => 0L
+      }
+      (d_at, rid)
+    }
+    _ => (0L, 0L)
   }
 }
 
-fn cp_send_cmft_frame(
-  st : WholeRuntimeState,
+/// Bulk-pool worker that runs `builders_usage::Counter` off the main event loop to populate
+/// SQLite `usage` -> `usage_totals` for a completed CMFT turn before reporting `cmft_turn_usage`.
+pub struct CmftUsageBulkWorker {
+  db_path : String
+  data_dir : String
+  sep : String
+  mut gen : Int
+  mut db : Option[sql_db::Db]
+  mut counter : Option[builders_usage::Counter]
+}
+
+pub fn CmftUsageBulkWorker::new(db_path : String, data_dir : String, sep : String) -> CmftUsageBulkWorker {
+  CmftUsageBulkWorker::{
+    db_path: db_path,
+    data_dir: data_dir,
+    sep: sep,
+    gen: 0,
+    db: None,
+    counter: None,
+  }
+}
+
+pub fn CmftUsageBulkWorker::close(self : CmftUsageBulkWorker) -> Unit {
+  self.counter = None
+  match self.db {
+    Some(d) => {
+      d.close()
+      self.db = None
+    }
+    None => ()
+  }
+  self.gen = 0
+}
+
+fn CmftUsageBulkWorker::ensure_ready(
+  self : CmftUsageBulkWorker,
+  opened : Int,
+) -> Option[(sql_db::Db, builders_usage::Counter)] {
+  if opened <= 0 {
+    self.close()
+    return None
+  }
+  if self.gen != opened {
+    self.close()
+  }
+  match (self.db, self.counter) {
+    (Some(d), Some(c)) => return Some((d, c))
+    _ => ()
+  }
+  let d = match sql_db::Db::attach(self.db_path, wait_ms=5000) {
+    Ok(conn) => conn
+    Err(_) => return None
+  }
+  let _ = d.exec("PRAGMA synchronous = NORMAL")
+  // Pass an explicit `routed` callback so async shell ops (`zstd.*`) NEVER call `host_shim::wait`
+  // from a worker thread (the main event loop owns `host_shim::wait`). All live `.jsonl` reads use
+  // thread-safe `host_shim::shell_sync` inside `builders_usage`.
+  let client = builders_core::ShellClient::new(
+    routed=Some(
+      fn(op : String, _raw : String, _payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
+        Err(builders_core::shell_error("async shell unsupported in bulk worker: " + op))
+      },
+    ),
+  )
+  let c = builders_usage::Counter::new(client, d, self.sep)
+  self.gen = opened
+  self.db = Some(d)
+  self.counter = Some(c)
+  Some((d, c))
+}
+
+pub fn CmftUsageBulkWorker::try_run(
+  self : CmftUsageBulkWorker,
+  opened : Int,
+  job : station_pool::Job,
+) -> Option[station_pool::Done] {
+  if job.op != CMFT_POOL_OP_COUNT_USAGE {
+    return None
+  }
+  if job.cancel.load() != 0 {
+    return Some(station_pool::Done::{ id: job.id, ok: false, body: "cancelled" })
+  }
+  let ask_j = match base_codec::json_parse(job.args) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => return Some(station_pool::Done::{ id: job.id, ok: false, body: "invalid ask json" })
+  }
+  let chat_key = match base_codec::json_get(ask_j, "only") {
+    Some(base_codec::Json::Arr(arr)) if arr.length() > 0 => match arr[0] {
+      base_codec::Json::Str(s) => s.trim()
+      _ => ""
+    }
+    _ => ""
+  }
+  if chat_key.length() == 0 {
+    return Some(station_pool::Done::{ id: job.id, ok: false, body: "missing chat_key" })
+  }
+  let wall_ms = station_common::json_int64_field(ask_j, "started").unwrap_or(0L)
+  let (db, counter) = match self.ensure_ready(opened) {
+    Some(pair) => pair
+    None => return Some(station_pool::Done::{ id: job.id, ok: false, body: "db not open" })
+  }
+  let _ = cp_ensure_usage_counter_schema(db, wall_ms)
+  let _ = counter.read(ask_j)
+  let (inp, outp, cr, cw) = cp_read_session_usage_totals(db, chat_key)
+  let mdl = cp_read_session_latest_usage_model(db, chat_key)
+  let body = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("input", base_codec::json_int64(inp)),
+      ("output", base_codec::json_int64(outp)),
+      ("cache_read", base_codec::json_int64(cr)),
+      ("cache_write", base_codec::json_int64(cw)),
+      ("model", base_codec::json_str(mdl)),
+    ]),
+  )
+  Some(station_pool::Done::{ id: job.id, ok: true, body: body })
+}
+
+fn cp_send_cmft_frame_leaf(
+  connects : station_whole::ConnectsOsRuntime,
+  send_presence_ws : Option[(String) -> Bool],
   transport : String,
   connect_id : String,
   station_frame : String,
@@ -152,9 +403,9 @@ fn cp_send_cmft_frame(
 ) -> Bool {
   if transport == "connect" {
     if connect_id.length() == 0 { return false }
-    st.connects.comma_send_notification(connect_id, connect_method, connect_params)
+    connects.comma_send_notification(connect_id, connect_method, connect_params)
   } else {
-    match st.control_plane.send_presence_ws {
+    match send_presence_ws {
       Some(send_ws) => send_ws(station_frame)
       None => false
     }
@@ -179,13 +430,82 @@ fn cp_emit_cmft_draft(
     preview: preview,
     at_ms: wall_ms,
   }
-  let _ = cp_send_cmft_frame(
-    st,
+  let _ = cp_send_cmft_frame_leaf(
+    st.connects,
+    st.control_plane.send_presence_ws,
     turn.transport,
     turn.connect_id,
     station_connects::encode_cmft_station_draft_frame(upd),
     "cmft.draft",
     station_connects::build_cmft_draft_payload(upd),
+  )
+}
+
+fn cmft_emit_turn_usage_and_advance(
+  connects : station_whole::ConnectsOsRuntime,
+  send_presence_ws : Option[(String) -> Bool],
+  active_turns : Map[String, CmftActiveTurn],
+  last_reported_usage : Map[String, (Int64, Int64, Int64, Int64)],
+  turn : CmftActiveTurn,
+  end_in : Int64,
+  end_out : Int64,
+  end_cr : Int64,
+  end_cw : Int64,
+  end_model : String,
+  wall_ms : Int64,
+) -> Unit {
+  let inp = cmft_clamp_delta(end_in, turn.base_input)
+  let outp = cmft_clamp_delta(end_out, turn.base_output)
+  let cr = cmft_clamp_delta(end_cr, turn.base_cache_read)
+  let cw = cmft_clamp_delta(end_cw, turn.base_cache_write)
+  let (prev_in, prev_out, prev_cr, prev_cw) = match last_reported_usage.get(turn.chat_key) {
+    Some(p) => p
+    None => (0L, 0L, 0L, 0L)
+  }
+  let next_in = cmft_max_i64(prev_in, end_in)
+  let next_out = cmft_max_i64(prev_out, end_out)
+  let next_cr = cmft_max_i64(prev_cr, end_cr)
+  let next_cw = cmft_max_i64(prev_cw, end_cw)
+  last_reported_usage.set(turn.chat_key, (next_in, next_out, next_cr, next_cw))
+  // If a subsequent turn started before this async count completed, advance its baseline
+  // monotonically so tokens reported for this turn can never be double-counted into the next turn.
+  match active_turns.get(turn.chat_key) {
+    Some(next_turn) => {
+      next_turn.base_input = cmft_max_i64(next_turn.base_input, next_in)
+      next_turn.base_output = cmft_max_i64(next_turn.base_output, next_out)
+      next_turn.base_cache_read = cmft_max_i64(next_turn.base_cache_read, next_cr)
+      next_turn.base_cache_write = cmft_max_i64(next_turn.base_cache_write, next_cw)
+    }
+    None => ()
+  }
+  let mdl = if end_model.trim().length() > 0 { end_model.trim() } else { turn.model }
+  let dur = if wall_ms > turn.started_at_ms { wall_ms - turn.started_at_ms } else { 0L }
+  let usage = station_connects::CmftTurnUsage::{
+    id: "cmftu-" + station_whole::os_next_uuid(),
+    thread_key: turn.thread_key,
+    chat_key: turn.chat_key,
+    project_id: turn.project_id,
+    agent_id: turn.agent_id,
+    cft_session_id: turn.cft_session_id,
+    role: turn.role,
+    runtime: turn.runtime,
+    model: mdl,
+    input_tokens: inp,
+    output_tokens: outp,
+    cache_read_tokens: cr,
+    cache_write_tokens: cw,
+    duration_ms: dur,
+    tool_calls: turn.mcp_tool_calls,
+    at_ms: wall_ms,
+  }
+  let _ = cp_send_cmft_frame_leaf(
+    connects,
+    send_presence_ws,
+    turn.transport,
+    turn.connect_id,
+    station_connects::encode_cmft_station_usage_frame(usage),
+    "cmft.usage",
+    station_connects::build_cmft_usage_payload(usage),
   )
 }
 
@@ -212,8 +532,12 @@ fn control_plane_on_cmft_turn_started(
     Ok(Some(sr)) => (sr.runtime, sr.model.unwrap_or(""))
     _ => ("", "")
   }
-  let (b_in, b_out, b_cr, b_cw) = cp_read_session_usage_totals(st_db.db, chat_key)
-  let batch_since = cp_read_session_latest_delivered_at(st_db.db, chat_key)
+  let (db_in, db_out, db_cr, db_cw) = cp_read_session_usage_totals(st_db.db, chat_key)
+  let (lr_in, lr_out, lr_cr, lr_cw) = match st.control_plane.last_reported_usage.get(chat_key) {
+    Some(p) => p
+    None => (0L, 0L, 0L, 0L)
+  }
+  let (prev_del_at, prev_del_rid) = cp_read_session_delivery_watermark(st_db.db, chat_key)
   let turn = CmftActiveTurn::{
     chat_key: chat_key,
     thread_key: tk,
@@ -227,15 +551,16 @@ fn control_plane_on_cmft_turn_started(
     runtime: rt,
     model: mdl,
     started_at_ms: wall_ms,
-    batch_since_ms: batch_since,
+    prev_delivered_at: prev_del_at,
+    prev_delivered_rowid: prev_del_rid,
     mcp_tool_calls: 0,
     preview: "",
     last_sent_preview: "",
     last_draft_sent_ms: 0L,
-    base_input: b_in,
-    base_output: b_out,
-    base_cache_read: b_cr,
-    base_cache_write: b_cw,
+    base_input: cmft_max_i64(db_in, lr_in),
+    base_output: cmft_max_i64(db_out, lr_out),
+    base_cache_read: cmft_max_i64(db_cr, lr_cr),
+    base_cache_write: cmft_max_i64(db_cw, lr_cw),
   }
   st.control_plane.active_turns.set(chat_key, turn)
   cp_emit_cmft_draft(st, turn, "working", "", wall_ms)
@@ -275,7 +600,45 @@ fn control_plane_on_cmft_runner_batch(
   }
 }
 
+fn cmft_emit_turn_usage_sync_fallback(
+  st : WholeRuntimeState,
+  turn : CmftActiveTurn,
+  wall_ms : Int64,
+) -> Unit {
+  let mut c_in = turn.base_input
+  let mut c_out = turn.base_output
+  let mut c_cr = turn.base_cache_read
+  let mut c_cw = turn.base_cache_write
+  let mut mdl = turn.model
+  match st.core.store.require_open() {
+    Ok(st_db) => {
+      let (u_in, u_out, u_cr, u_cw) = cp_read_session_usage_totals(st_db.db, turn.chat_key)
+      c_in = u_in
+      c_out = u_out
+      c_cr = u_cr
+      c_cw = u_cw
+      let m = cp_read_session_latest_usage_model(st_db.db, turn.chat_key)
+      if m.length() > 0 { mdl = m }
+    }
+    Err(_) => ()
+  }
+  cmft_emit_turn_usage_and_advance(
+    st.connects,
+    st.control_plane.send_presence_ws,
+    st.control_plane.active_turns,
+    st.control_plane.last_reported_usage,
+    turn,
+    c_in,
+    c_out,
+    c_cr,
+    c_cw,
+    mdl,
+    wall_ms,
+  )
+}
+
 fn control_plane_on_cmft_turn_ended(
+  ctx : DaemonCtx,
   st : WholeRuntimeState,
   chat_key : String,
   wall_ms : Int64,
@@ -285,58 +648,53 @@ fn control_plane_on_cmft_turn_ended(
     None => return
   }
   st.control_plane.active_turns.remove(chat_key)
-  let mut inp = 0L
-  let mut outp = 0L
-  let mut cr = 0L
-  let mut cw = 0L
-  let mut mdl = turn.model
-  match st.core.store.require_open() {
-    Ok(st_db) => {
-      let (c_in, c_out, c_cr, c_cw) = cp_read_session_usage_totals(st_db.db, chat_key)
-      inp = cmft_clamp_delta(c_in, turn.base_input)
-      outp = cmft_clamp_delta(c_out, turn.base_output)
-      cr = cmft_clamp_delta(c_cr, turn.base_cache_read)
-      cw = cmft_clamp_delta(c_cw, turn.base_cache_write)
-      match st_db.get_session(chat_key) {
-        Ok(Some(sr)) => match sr.model {
-          Some(m) if m.trim().length() > 0 => mdl = m.trim()
-          _ => ()
-        }
-        _ => ()
-      }
-    }
-    Err(_) => ()
-  }
-  let dur = if wall_ms > turn.started_at_ms { wall_ms - turn.started_at_ms } else { 0L }
-  let usage = station_connects::CmftTurnUsage::{
-    id: "cmftu-" + station_whole::os_next_uuid(),
-    thread_key: turn.thread_key,
-    chat_key: turn.chat_key,
-    project_id: turn.project_id,
-    agent_id: turn.agent_id,
-    cft_session_id: turn.cft_session_id,
-    role: turn.role,
-    runtime: turn.runtime,
-    model: mdl,
-    input_tokens: inp,
-    output_tokens: outp,
-    cache_read_tokens: cr,
-    cache_write_tokens: cw,
-    duration_ms: dur,
-    tool_calls: turn.mcp_tool_calls,
-    at_ms: wall_ms,
-  }
-  let _ = cp_send_cmft_frame(
-    st,
-    turn.transport,
-    turn.connect_id,
-    station_connects::encode_cmft_station_usage_frame(usage),
-    "cmft.usage",
-    station_connects::build_cmft_usage_payload(usage),
-  )
-  // Flush any latest preview buffered within the throttle window before switching to `idle`.
+  // Flush any latest preview buffered within the throttle window and transition to `idle` immediately.
   if turn.preview.length() > 0 && turn.preview != turn.last_sent_preview {
     cp_emit_cmft_draft(st, turn, "working", turn.preview, wall_ms)
   }
   cp_emit_cmft_draft(st, turn, "idle", "", wall_ms)
+  match st.control_plane.bulk_submit {
+    Some(submit) => {
+      let homes = cmft_extract_profile_homes(
+        live_config_raw(st.core, ctx.cfg_raw),
+        st.control_plane.data_dir,
+        st.control_plane.sep,
+        sr_getenv("HOME"),
+      )
+      let ask_json = cmft_usage_build_ask_json(st.control_plane.data_dir, chat_key, wall_ms, homes)
+      // Capture only leaf references (zero `WholeRuntimeState` capture -> zero RC cycles).
+      let connects = st.connects
+      let send_ws = st.control_plane.send_presence_ws
+      let active_turns = st.control_plane.active_turns
+      let last_reported = st.control_plane.last_reported_usage
+      let deadline = host_shim::now_ms() + CMFT_USAGE_BULK_TIMEOUT_MS
+      let submitted = submit(CMFT_POOL_OP_COUNT_USAGE, ask_json, deadline, fn(done : station_pool::Done) -> Unit {
+        let (e_in, e_out, e_cr, e_cw, e_mdl) = if done.ok {
+          match cmft_parse_bulk_usage_result(done.body) {
+            Some(parsed) => parsed
+            None => (turn.base_input, turn.base_output, turn.base_cache_read, turn.base_cache_write, turn.model)
+          }
+        } else {
+          (turn.base_input, turn.base_output, turn.base_cache_read, turn.base_cache_write, turn.model)
+        }
+        cmft_emit_turn_usage_and_advance(
+          connects,
+          send_ws,
+          active_turns,
+          last_reported,
+          turn,
+          e_in,
+          e_out,
+          e_cr,
+          e_cw,
+          e_mdl,
+          wall_ms,
+        )
+      })
+      if submitted.is_none() {
+        cmft_emit_turn_usage_sync_fallback(st, turn, wall_ms)
+      }
+    }
+    None => cmft_emit_turn_usage_sync_fallback(st, turn, wall_ms)
+  }
 }

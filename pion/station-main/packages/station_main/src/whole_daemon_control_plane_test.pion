@@ -4,6 +4,7 @@
 // - `managed_mcp` config preservation across config.json hot-reloads
 
 import "base_codec"
+import "builders_usage"
 import "station_cloud"
 import "station_common"
 import "station_tools"
@@ -169,4 +170,44 @@ test "control_plane: CMFT v2 preview extraction, usage delta, non-monotonic cont
   cp_t_assert(!cp_should_fire_pending_wake(false, 2000L, 6000L), "unsettled before deadline waits")
   cp_t_assert(cp_should_fire_pending_wake(true, 2000L, 6000L), "settled fires immediately")
   cp_t_assert(cp_should_fire_pending_wake(false, 6000L, 6000L), "deadline fires fail-open")
+
+  // Profile home extraction deduplicates configured homes and adds machine-default .claude/.codex homes
+  let homes_cfg = cp_t_json("{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"home\":\"homes/p1\"},{\"id\":\"p2\",\"runtime\":\"codex\",\"home\":\"/opt/codex-home\"}]}")
+  let homes = cmft_extract_profile_homes(homes_cfg, "/var/data", "/", Some("/home/tester"))
+  cp_t_assert(homes.length() == 5, "expected 5 deduplicated homes, got " + homes.length().to_string())
+  cp_t_assert(homes[0] == "/var/data/homes/p1", "relative profile home resolved")
+  cp_t_assert(homes[1] == "/opt/codex-home", "absolute profile home kept")
+  cp_t_assert(homes[2] == "/home/tester/.claude", "machine default .claude home included")
+  cp_t_assert(homes[3] == "/home/tester/.codex", "machine default .codex home included")
+  cp_t_assert(homes[4] == "/home/tester", "env HOME included")
+
+  // Bulk worker ask JSON & result JSON roundtrip
+  let ask_raw = cmft_usage_build_ask_json("/var/data", "channel:cmft:router:p1", 1796180006000L, homes)
+  let ask_j = cp_t_json(ask_raw)
+  cp_t_assert(station_common::json_str_field(ask_j, "dataDir") == Some("/var/data"), "ask dataDir")
+  cp_t_assert(station_common::json_int64_field(ask_j, "started") == Some(1796180006000L), "ask started")
+  match base_codec::json_get(ask_j, "only") {
+    Some(base_codec::Json::Arr(xs)) if xs.length() == 1 => match xs[0] {
+      base_codec::Json::Str(s) => cp_t_assert(s == "channel:cmft:router:p1", "ask only targets chat_key")
+      _ => panic("ask only[0] must be string")
+    }
+    _ => panic("ask missing only array")
+  }
+  match cmft_parse_bulk_usage_result("{\"input\":1200,\"output\":340,\"cache_read\":500,\"cache_write\":200,\"model\":\"claude-sonnet-4-5\"}") {
+    Some((i, o, cr, cw, mdl)) => {
+      cp_t_assert(i == 1200L && o == 340L && cr == 500L && cw == 200L && mdl == "claude-sonnet-4-5", "bulk usage parse exact")
+    }
+    None => panic("bulk usage parse failed")
+  }
+  cp_t_assert(cmft_parse_bulk_usage_result("not-json").is_none(), "invalid bulk usage json returns None")
+
+  // `builders_usage::calls_of` collapses multi-block Claude JSONL sharing message.id into 1 deduplicated call with grown output_tokens
+  let claude_jsonl =
+  "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"check status\"},\"timestamp\":\"2026-12-02T05:00:00.000Z\"}\n" +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-12-02T05:00:01.000Z\",\"message\":{\"id\":\"msg_turn1_dup\",\"model\":\"claude-sonnet-4-5\",\"content\":[{\"type\":\"text\",\"text\":\"Checking...\"}],\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":500,\"cache_creation_input_tokens\":200,\"output_tokens\":110}}}\n" +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-12-02T05:00:02.000Z\",\"message\":{\"id\":\"msg_turn1_dup\",\"model\":\"claude-sonnet-4-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"cft__im_api_send\",\"input\":{}}],\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":500,\"cache_creation_input_tokens\":200,\"output_tokens\":340}}}\n"
+  let st_c = builders_usage::CallState::{ model: None, codex_id: None, window: None, speed: builders_usage::no_speed() }
+  let cs = builders_usage::calls_of("claude", claude_jsonl.to_bytes(), false, st_c)
+  cp_t_assert(cs.length() == 1 && cs[0].id == "msg_turn1_dup", "multi-block Claude deduplicates by message.id to 1 call")
+  cp_t_assert(cs[0].input == 1200.0 && cs[0].output == 340.0 && cs[0].cache_read == 500.0 && cs[0].cache_write == 200.0, "deduplicated call carries final grown output tokens without double-counting")
 }

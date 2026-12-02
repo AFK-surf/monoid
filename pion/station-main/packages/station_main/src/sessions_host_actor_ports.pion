@@ -76,7 +76,7 @@ fn build_actor_dispatch_ports(
             if running {
               control_plane_on_cmft_turn_started(st, key, host_shim::wall_ms())
             } else {
-              control_plane_on_cmft_turn_ended(st, key, host_shim::wall_ms())
+              control_plane_on_cmft_turn_ended(ctx, st, key, host_shim::wall_ms())
             }
             reply(Ok(base_codec::json_bool(changed)))
           }

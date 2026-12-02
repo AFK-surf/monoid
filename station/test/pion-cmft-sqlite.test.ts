@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,6 +15,14 @@ const CLOUD_CHANNEL_SRC = readFileSync(
 );
 const CONTROL_PLANE_SRC = readFileSync(
   join(ROOT, "pion/station-main/packages/station_main/src/whole_daemon_control_plane.pion"),
+  "utf8",
+);
+const TELEMETRY_SRC = readFileSync(
+  join(ROOT, "pion/station-main/packages/station_main/src/whole_daemon_cmft_telemetry.pion"),
+  "utf8",
+);
+const RUNTIME_SRC = readFileSync(
+  join(ROOT, "pion/station-main/packages/station_main/src/whole_daemon_runtime.pion"),
   "utf8",
 );
 
@@ -136,39 +147,52 @@ test("pion CMFT SQLite: mcp_only trigger skips outbox while channel_outbound and
   );
 });
 
-test("pion CMFT SQLite: mid-turn steer provenance union preserves earlier turn message IDs and excludes prior turns", () => {
+test("pion CMFT SQLite: mid-turn steer provenance union uses strict (delivered_at, rowid) watermark to exclude prior turns even within the same ms", () => {
   const db = openMockStationDb();
   installCloudChannelSchema(db);
   const ck = "channel:c:conn-1:cmft:router:p1";
   db.exec(`
     INSERT INTO threads(id, home) VALUES (1, '${ck}');
     INSERT INTO cloud_channel_inbound(id, chat_key, thread_key, metadata_json, at) VALUES
-      ('m-prev', '${ck}', 'cmft:router:p1', '{"source_message_id":"src-prev","project_id":"p1"}', 900),
+      ('m-prev', '${ck}', 'cmft:router:p1', '{"source_message_id":"src-prev","project_id":"p1"}', 1000),
       ('m-1',    '${ck}', 'cmft:router:p1', '{"source_message_id":"src-1","project_id":"p1"}', 1000),
       ('m-2',    '${ck}', 'cmft:router:p1', '{"source_message_id":"src-2","project_id":"p1"}', 1050),
       ('m-pend', '${ck}', 'cmft:router:p1', '{"source_message_id":"src-undelivered","project_id":"p1"}', 1090);
     INSERT INTO entries(thread, n, ts, kind, author_kind, text, at) VALUES
-      (1, 1, 'm-prev', 'message', 'person', 'old', 900),
+      (1, 1, 'm-prev', 'message', 'person', 'old', 1000),
       (1, 2, 'm-1',    'message', 'person', 'turn start', 1000),
       (1, 3, 'm-2',    'message', 'person', 'mid-turn steer', 1050),
       (1, 4, 'm-pend', 'message', 'person', 'not yet delivered', 1090);
     INSERT INTO deliveries(thread, n, session, delivered_at) VALUES
-      (1, 1, '${ck}', 910),
-      (1, 2, '${ck}', 1010),
-      (1, 3, '${ck}', 1060),
+      (1, 1, '${ck}', 1000);
+  `);
+
+  // Snapshot watermark at `setRunning(true)` BEFORE Turn 2's `markDelivered` runs!
+  const wm = db
+    .prepare(
+      "SELECT delivered_at, rowid AS rid FROM deliveries WHERE session = ? AND delivered_at IS NOT NULL ORDER BY delivered_at DESC, rowid DESC LIMIT 1",
+    )
+    .get(ck) as { delivered_at: number; rid: number };
+  assert.equal(wm.delivered_at, 1000);
+
+  // Deliver m-1 at the EXACT SAME millisecond (1000), then steer m-2 at 1050, leave m-pend NULL.
+  db.exec(`
+    INSERT INTO deliveries(thread, n, session, delivered_at) VALUES
+      (1, 2, '${ck}', 1000),
+      (1, 3, '${ck}', 1050),
       (1, 4, '${ck}', NULL);
   `);
 
-  // Turn started when m-1 was delivered (batch_since_ms = 1010), then m-2 steered in at 1060.
   const unionRows = db
     .prepare(
       "SELECT c.metadata_json FROM entries e " +
         "JOIN deliveries d ON d.thread = e.thread AND d.n = e.n " +
         "JOIN cloud_channel_inbound c ON c.id = e.ts " +
-        "WHERE d.session = ? AND d.delivered_at IS NOT NULL AND d.delivered_at >= ? " +
+        "WHERE d.session = ? AND d.delivered_at IS NOT NULL " +
+        "AND (d.delivered_at > ? OR (d.delivered_at = ? AND d.rowid > ?)) " +
         "ORDER BY e.n ASC",
     )
-    .all(ck, 1010) as Array<{ metadata_json: string }>;
+    .all(ck, wm.delivered_at, wm.delivered_at, wm.rid) as Array<{ metadata_json: string }>;
   const ids = unionRows.map((r) => (JSON.parse(r.metadata_json) as { source_message_id: string }).source_message_id);
   assert.deepEqual(ids, ["src-1", "src-2"]);
 });
@@ -207,7 +231,7 @@ test("pion CMFT SQLite: startup hydrate skips stations without table and skips t
   );
 });
 
-test("pion CMFT SQLite: production source enforces dedupe-before-upsert and sqlite_master guard", () => {
+test("pion CMFT SQLite: production source enforces dedupe-before-upsert, sqlite_master guard, and bulk builders_usage wiring", () => {
   const dedupeIdx = CONTROL_PLANE_SRC.indexOf(
     'SELECT chat_key FROM cloud_channel_inbound WHERE id = ?1 LIMIT 1',
     CONTROL_PLANE_SRC.indexOf("st_db.db.tx("),
@@ -221,4 +245,332 @@ test("pion CMFT SQLite: production source enforces dedupe-before-upsert and sqli
     CONTROL_PLANE_SRC.includes("WHERE type = 'table' AND name = 'cloud_channel_sessions'"),
     "hydrate must probe sqlite_master before ensuring tables",
   );
+  assert.ok(
+    TELEMETRY_SRC.includes("builders_usage::Counter::new") && TELEMETRY_SRC.includes("counter.read(ask_j)"),
+    "CMFT telemetry must populate usage_totals via builders_usage::Counter",
+  );
+  assert.ok(
+    RUNTIME_SRC.includes("CmftUsageBulkWorker::new") && RUNTIME_SRC.includes("usage_worker.try_run"),
+    "whole_daemon_runtime bulk worker must mount CmftUsageBulkWorker",
+  );
 });
+
+function resolvePionReaderBinary(): string | null {
+  const candidates = [
+    process.env.STILLFAIL_PION_READER,
+    join(ROOT, "pion/station/_build/stillfail-pion"),
+    join(ROOT, "pion/station/_build/stillfail-pion.exe"),
+  ].filter((p): p is string => Boolean(p && p.trim().length > 0));
+  for (const c of candidates) {
+    if (existsSync(c)) return c;
+  }
+  return null;
+}
+
+const PION_READER = resolvePionReaderBinary();
+
+test(
+  "pion CMFT SQLite: real builders_usage::Counter populates usage_totals from Claude transcript with non-zero tokens and zero double-counting",
+  { skip: PION_READER === null ? "STILLFAIL_PION_READER not set and pion/station/_build/stillfail-pion absent" : false },
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "sf-cmft-usage-"));
+    let child: ReturnType<typeof spawn> | null = null;
+    let db: DatabaseSync | null = null;
+    try {
+      const dataDir = join(root, "data");
+      const homeDir = join(root, "home");
+      const wsDir = join(root, "ws");
+      const claudeHome = join(homeDir, ".claude");
+      const slug = wsDir.replace(/[^A-Za-z0-9]/g, "-");
+      const projDir = join(claudeHome, "projects", slug);
+      mkdirSync(dataDir, { recursive: true });
+      mkdirSync(wsDir, { recursive: true });
+      mkdirSync(projDir, { recursive: true });
+
+      const dbPath = join(dataDir, "stillfail.db");
+      db = new DatabaseSync(dbPath);
+      db.exec(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE sessions (
+          key TEXT PRIMARY KEY,
+          connect TEXT NOT NULL DEFAULT 'channel',
+          scope TEXT NOT NULL DEFAULT 'channel',
+          title TEXT,
+          created_by TEXT,
+          runtime TEXT NOT NULL,
+          original_runtime TEXT,
+          profile TEXT NOT NULL,
+          model TEXT,
+          workspace TEXT NOT NULL,
+          cwd TEXT,
+          runtime_session_id TEXT,
+          running INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          last_active_at INTEGER NOT NULL DEFAULT 0,
+          archived_at INTEGER,
+          ws TEXT
+        );
+        CREATE TABLE threads (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          surface TEXT NOT NULL DEFAULT 'channel',
+          channel TEXT NOT NULL DEFAULT 'channel',
+          thread_ts TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL DEFAULT 0,
+          home TEXT
+        );
+        CREATE TABLE entries (
+          thread INTEGER NOT NULL,
+          n INTEGER NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'message',
+          ts TEXT,
+          author_kind TEXT NOT NULL DEFAULT 'person',
+          author TEXT NOT NULL DEFAULT '',
+          text TEXT,
+          at INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (thread, n)
+        );
+        CREATE TABLE deliveries (
+          thread INTEGER NOT NULL,
+          n INTEGER NOT NULL,
+          session TEXT NOT NULL,
+          delivered_at INTEGER
+        );
+        CREATE TABLE thread_sessions (
+          thread INTEGER NOT NULL,
+          session TEXT NOT NULL,
+          connect TEXT NOT NULL,
+          joined_at INTEGER NOT NULL,
+          left_at INTEGER,
+          PRIMARY KEY (thread, session)
+        );
+        CREATE TABLE runtime_sessions (
+          session_key TEXT NOT NULL,
+          id TEXT NOT NULL,
+          profile TEXT,
+          at INTEGER NOT NULL,
+          runtime TEXT,
+          PRIMARY KEY (session_key, id)
+        );
+        CREATE TABLE turns (
+          id TEXT PRIMARY KEY,
+          session_key TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          started_at INTEGER NOT NULL,
+          ended_at INTEGER,
+          profile TEXT,
+          person TEXT,
+          thread INTEGER
+        );
+        CREATE INDEX turns_by_session ON turns (session_key, started_at);
+        CREATE INDEX turns_ended ON turns (ended_at);
+        CREATE TABLE usage (
+          id TEXT PRIMARY KEY,
+          at INTEGER NOT NULL,
+          session TEXT NOT NULL,
+          turn TEXT,
+          thread INTEGER,
+          person TEXT,
+          profile TEXT,
+          runtime TEXT NOT NULL,
+          model TEXT,
+          subagent INTEGER NOT NULL DEFAULT 0,
+          fast INTEGER NOT NULL DEFAULT 0,
+          input INTEGER NOT NULL,
+          cache_read INTEGER NOT NULL,
+          cache_write INTEGER NOT NULL,
+          cache_write_long INTEGER NOT NULL,
+          output INTEGER NOT NULL,
+          calls INTEGER NOT NULL DEFAULT 1,
+          context INTEGER,
+          context_window INTEGER,
+          gen_ms INTEGER NOT NULL DEFAULT 0,
+          gen_output INTEGER NOT NULL DEFAULT 0,
+          rollup_counted INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE usage_files (
+          path TEXT PRIMARY KEY,
+          session TEXT,
+          offset INTEGER NOT NULL,
+          model TEXT,
+          counter_cutoff INTEGER,
+          counter_anchor TEXT,
+          speed TEXT
+        );
+        CREATE TABLE usage_counter (
+          id INTEGER PRIMARY KEY CHECK(id=1),
+          since INTEGER NOT NULL,
+          through INTEGER NOT NULL
+        );
+        CREATE TABLE usage_totals (
+          session TEXT NOT NULL,
+          runtime TEXT NOT NULL,
+          model TEXT NOT NULL,
+          fast INTEGER NOT NULL,
+          calls INTEGER NOT NULL,
+          input INTEGER NOT NULL,
+          cache_read INTEGER NOT NULL,
+          cache_write INTEGER NOT NULL,
+          cache_write_long INTEGER NOT NULL,
+          output INTEGER NOT NULL,
+          PRIMARY KEY (session, runtime, model, fast)
+        ) WITHOUT ROWID;
+        CREATE TRIGGER usage_totals_add AFTER INSERT ON usage BEGIN
+          INSERT INTO usage_totals (session, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output)
+          VALUES (NEW.session, NEW.runtime, COALESCE(NEW.model, ''), NEW.fast, NEW.calls, NEW.input, NEW.cache_read, NEW.cache_write, NEW.cache_write_long, NEW.output)
+          ON CONFLICT (session, runtime, model, fast) DO UPDATE SET
+            calls = calls + excluded.calls,
+            input = input + excluded.input,
+            cache_read = cache_read + excluded.cache_read,
+            cache_write = cache_write + excluded.cache_write,
+            cache_write_long = cache_write_long + excluded.cache_write_long,
+            output = output + excluded.output;
+        END;
+        CREATE TRIGGER usage_totals_drop AFTER DELETE ON usage BEGIN
+          UPDATE usage_totals SET
+            calls = calls - OLD.calls,
+            input = input - OLD.input,
+            cache_read = cache_read - OLD.cache_read,
+            cache_write = cache_write - OLD.cache_write,
+            cache_write_long = cache_write_long - OLD.cache_write_long,
+            output = output - OLD.output
+          WHERE session = OLD.session AND runtime = OLD.runtime AND model = COALESCE(OLD.model, '') AND fast = OLD.fast;
+        END;
+        CREATE TRIGGER usage_totals_grow AFTER UPDATE OF output ON usage WHEN NEW.output <> OLD.output BEGIN
+          UPDATE usage_totals SET output = output + NEW.output - OLD.output
+          WHERE session = NEW.session AND runtime = NEW.runtime AND model = COALESCE(NEW.model, '') AND fast = NEW.fast;
+        END;
+      `);
+
+      const ck = "channel:cmft:router:p1";
+      const sid = "claude-sid-cmft-e2e";
+      db.prepare(
+        "INSERT INTO usage_counter(id, since, through) VALUES (1, 0, ?)",
+      ).run(1796180000000);
+      db.prepare(
+        "INSERT INTO sessions(key, runtime, profile, model, workspace, cwd, runtime_session_id, running, created_at) VALUES (?, 'claude', 'p1', 'claude-sonnet-4-5', ?, ?, ?, 0, ?)",
+      ).run(ck, wsDir, wsDir, sid, 1796180000000);
+      db.prepare(
+        "INSERT INTO runtime_sessions(session_key, id, profile, at, runtime) VALUES (?, ?, 'p1', ?, 'claude')",
+      ).run(ck, sid, 1796180000000);
+      db.prepare(
+        "INSERT INTO turns(id, session_key, kind, started_at, ended_at, profile) VALUES ('t-1', ?, 'user', ?, ?, 'p1')",
+      ).run(ck, 1796180000000, 1796180005000);
+
+      // Write real Claude JSONL with TWO streaming assistant blocks sharing the SAME `message.id`!
+      const trPath = join(projDir, `${sid}.jsonl`);
+      writeFileSync(
+        trPath,
+        [
+          JSON.stringify({ type: "user", message: { role: "user", content: "check status" }, timestamp: "2026-12-02T05:00:00.000Z" }),
+          JSON.stringify({
+            type: "assistant",
+            timestamp: "2026-12-02T05:00:01.000Z",
+            message: {
+              id: "msg_turn1_dup",
+              model: "claude-sonnet-4-5",
+              content: [{ type: "text", text: "Checking..." }],
+              usage: { input_tokens: 1200, cache_read_input_tokens: 500, cache_creation_input_tokens: 200, output_tokens: 110 },
+            },
+          }),
+          JSON.stringify({
+            type: "assistant",
+            timestamp: "2026-12-02T05:00:02.000Z",
+            message: {
+              id: "msg_turn1_dup",
+              model: "claude-sonnet-4-5",
+              content: [{ type: "tool_use", id: "tu_1", name: "cft__im_api_send", input: {} }],
+              usage: { input_tokens: 1200, cache_read_input_tokens: 500, cache_creation_input_tokens: 200, output_tokens: 340 },
+            },
+          }),
+        ].join("\n") + "\n",
+      );
+
+      child = spawn(PION_READER!, ["--builder", "usage-counter", "--db", dbPath], {
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      const rl = createInterface({ input: child.stdout! });
+      const nextAnswer = () =>
+        new Promise<Record<string, unknown>>((resolveAnswer, rejectAnswer) => {
+          rl.once("line", (line) => {
+            try {
+              resolveAnswer(JSON.parse(line) as Record<string, unknown>);
+            } catch (err) {
+              rejectAnswer(err);
+            }
+          });
+          child.once("error", rejectAnswer);
+        });
+
+      const readTotals = () =>
+        db
+          .prepare(
+            "SELECT COALESCE(SUM(input), 0) AS inp, COALESCE(SUM(output), 0) AS outp, COALESCE(SUM(cache_read), 0) AS cr, COALESCE(SUM(cache_write + cache_write_long), 0) AS cw FROM usage_totals WHERE session = ?",
+          )
+          .get(ck) as { inp: number; outp: number; cr: number; cw: number };
+
+      // Turn 1 count (exact same ask shape as `cmft_usage_build_ask_json`)
+      const p1 = nextAnswer();
+      child.stdin!.write(
+        JSON.stringify({
+          id: 1,
+          dataDir,
+          started: 1796180006000,
+          homes: [claudeHome],
+          only: [ck],
+        }) + "\n",
+      );
+      const ans1 = await p1;
+      assert.equal(ans1.error, undefined, `usage-counter error: ${JSON.stringify(ans1)}`);
+      assert.ok(Number(ans1.added) >= 1, `expected added >= 1, got ${JSON.stringify(ans1)}`);
+
+      const t1 = readTotals();
+      // Strictly non-zero AND zero double-counting across two blocks with the same message.id!
+      assert.deepEqual(
+        [t1.inp, t1.outp, t1.cr, t1.cw],
+        [1200, 340, 500, 200],
+      );
+
+      // Turn 2: append new assistant message, run counter again, verify exact incremental delta
+      appendFileSync(
+        trPath,
+        JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-12-02T05:00:10.000Z",
+          message: {
+            id: "msg_turn2",
+            model: "claude-sonnet-4-5",
+            content: [{ type: "text", text: "Done." }],
+            usage: { input_tokens: 800, cache_read_input_tokens: 100, cache_creation_input_tokens: 50, output_tokens: 160 },
+          },
+        }) + "\n",
+      );
+      const p2 = nextAnswer();
+      child.stdin!.write(
+        JSON.stringify({
+          id: 2,
+          dataDir,
+          started: 1796180015000,
+          homes: [claudeHome],
+          only: [ck],
+        }) + "\n",
+      );
+      const ans2 = await p2;
+      assert.equal(ans2.error, undefined);
+      const t2 = readTotals();
+      assert.deepEqual(
+        [t2.inp - t1.inp, t2.outp - t1.outp, t2.cr - t1.cr, t2.cw - t1.cw],
+        [800, 160, 100, 50],
+      );
+
+      child.stdin!.end();
+      await new Promise<void>((r) => child!.once("close", () => r()));
+      child = null;
+      db.close();
+      db = null;
+    } finally {
+      try { child?.kill(); } catch {}
+      try { db?.close(); } catch {}
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

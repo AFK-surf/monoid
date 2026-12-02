@@ -12,6 +12,7 @@ import "station_cloud"
 import "station_common"
 import "station_connects"
 import "station_drivers"
+import "station_pool"
 import "station_store"
 import "station_sys"
 import "station_tools"
@@ -47,8 +48,10 @@ struct ControlPlaneState {
   mut next_outbox_retry_ms : Int64
   inflight_outbound : Map[String, Int64]
   active_turns : Map[String, CmftActiveTurn]
+  last_reported_usage : Map[String, (Int64, Int64, Int64, Int64)]
   pending_cmft_wakes : Map[String, PendingCmftWake]
   mut send_presence_ws : Option[(String) -> Bool]
+  mut bulk_submit : Option[(String, String, Int64, (station_pool::Done) -> Unit) -> Option[Int64]]
 }
 
 fn ControlPlaneState::new(data_dir : String, sep : String, send_ws : (String) -> Bool) -> ControlPlaneState {
@@ -62,8 +65,10 @@ fn ControlPlaneState::new(data_dir : String, sep : String, send_ws : (String) ->
     next_outbox_retry_ms: 0L,
     inflight_outbound: Map::new(),
     active_turns: Map::new(),
+    last_reported_usage: Map::new(),
     pending_cmft_wakes: Map::new(),
     send_presence_ws: Some(send_ws),
+    bulk_submit: None,
   }
 }
 
@@ -475,23 +480,34 @@ pub fn control_plane_sign_mcp_request(
 
 /// Look up active-turn batch metadata and ALL distinct non-empty `source_message_id`s for `session_key`:
 /// - Never falls back to undelivered messages (`delivered_at IS NULL` -> returns `None`).
-/// - When `batch_since_ms > 0` (active turn in progress), unions provenance across ALL messages
-///   delivered since `batch_since_ms` (including mid-turn steered messages) without losing earlier
-///   messages from the same turn.
-/// - Otherwise falls back to the latest delivered batch (`delivered_at = MAX(delivered_at)`).
+/// - When `prev_delivered_at >= 0` (active turn watermark snapshotted at `setRunning(true)` BEFORE
+///   the new turn's `markDelivered`), selects ONLY rows strictly after `(prev_delivered_at, prev_delivered_rowid)`
+///   so prior-turn messages are excluded even within the same millisecond while mid-turn steered
+///   messages are all included.
+/// - Otherwise (or if 0 rows match, e.g., resumed turns), falls back to the latest delivered batch
+///   (`delivered_at = MAX(delivered_at)`).
 pub fn cp_lookup_active_channel_batch_meta(
   db : sql_db::Db,
   session_key : String,
-  batch_since_ms~ : Int64 = 0L,
+  prev_delivered_at~ : Int64 = -1L,
+  prev_delivered_rowid~ : Int64 = 0L,
 ) -> Option[station_connects::ChannelBatchMeta] {
-  let rows = if batch_since_ms > 0L {
+  let rows = if prev_delivered_at >= 0L {
     let union_sql =
     "SELECT c.metadata_json FROM entries e " +
     "JOIN deliveries d ON d.thread = e.thread AND d.n = e.n " +
     "JOIN cloud_channel_inbound c ON c.id = e.ts " +
-    "WHERE d.session = ?1 AND d.delivered_at IS NOT NULL AND d.delivered_at >= ?2 " +
+    "WHERE d.session = ?1 AND d.delivered_at IS NOT NULL " +
+    "AND (d.delivered_at > ?2 OR (d.delivered_at = ?2 AND d.rowid > ?3)) " +
     "ORDER BY e.n ASC"
-    match db.all(union_sql, [base_codec::json_str(session_key), sql_db::int64_to_json(batch_since_ms)]) {
+    match db.all(
+      union_sql,
+      [
+        base_codec::json_str(session_key),
+        sql_db::int64_to_json(prev_delivered_at),
+        sql_db::int64_to_json(prev_delivered_rowid),
+      ],
+    ) {
       Ok(rs) if rs.length() > 0 => rs
       _ => []
     }
@@ -559,9 +575,9 @@ pub fn control_plane_mcp_call_guard_and_meta(
     Err(_) => return Err("managed MCP tool access denied: store unavailable")
   }
   let _ = cp_ensure_channel_tables(st.control_plane, st_db.db)
-  let active_since = match st.control_plane.active_turns.get(session_key) {
-    Some(t) => t.batch_since_ms
-    None => 0L
+  let (prev_del_at, prev_del_rid) = match st.control_plane.active_turns.get(session_key) {
+    Some(t) => (t.prev_delivered_at, t.prev_delivered_rowid)
+    None => (-1L, 0L)
   }
   if is_session_scoped {
     let fallback_tk = match station_connects::cloud_channel_thread_key(session_key) {
@@ -591,7 +607,12 @@ pub fn control_plane_mcp_call_guard_and_meta(
         return Err("managed MCP tool access denied: session workspace does not match home workspace")
       }
     }
-    match cp_lookup_active_channel_batch_meta(st_db.db, session_key, batch_since_ms=active_since) {
+    match cp_lookup_active_channel_batch_meta(
+      st_db.db,
+      session_key,
+      prev_delivered_at=prev_del_at,
+      prev_delivered_rowid=prev_del_rid,
+    ) {
       Some(bm) => return Ok(Some(station_connects::build_channel_mcp_meta(tk, bm.latest_metadata, source_message_ids=bm.source_message_ids)))
       None => return Err("managed MCP tool access denied: undelivered channel origin")
     }
@@ -615,7 +636,12 @@ pub fn control_plane_mcp_call_guard_and_meta(
         Some(sr) if sr.thread_key.length() > 0 => sr.thread_key
         _ => fallback_tk
       }
-      match cp_lookup_active_channel_batch_meta(st_db.db, session_key, batch_since_ms=active_since) {
+      match cp_lookup_active_channel_batch_meta(
+        st_db.db,
+        session_key,
+        prev_delivered_at=prev_del_at,
+        prev_delivered_rowid=prev_del_rid,
+      ) {
         Some(bm) => Ok(Some(station_connects::build_channel_mcp_meta(tk, bm.latest_metadata, source_message_ids=bm.source_message_ids)))
         None => Err("managed MCP tool access denied: undelivered channel origin")
       }
