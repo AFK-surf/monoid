@@ -45,7 +45,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
   cc -std=c11 -O2 -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys_posix.c" -o "$work/updater_sys_posix.o"
   cc -O2 -fobjc-arc -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys_mac.m" -o "$work/updater_sys_mac.o"
   cc -std=c11 -O2 -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys_test.c" -o "$work/updater_sys_test.o"
-  cc -O2 -o "$work/updater_sys_test" "$work/updater_sys.o" "$work/updater_sys_posix.o" "$work/updater_sys_mac.o" "$work/updater_sys_test.o" -framework Foundation -framework Security -lobjc
+  cc -O2 -o "$work/updater_sys_test" "$work/updater_sys.o" "$work/updater_sys_posix.o" "$work/updater_sys_mac.o" "$work/updater_sys_test.o" -framework AppKit -framework Foundation -framework Security -lobjc
 else
   cc -std=c11 -O2 -Wall -Wextra -Werror -o "$work/updater_sys_test" \
     "$SYS_NATIVE/updater_sys.c" "$SYS_NATIVE/updater_sys_posix.c" "$SYS_NATIVE/updater_sys_test.c" -lpthread
@@ -115,24 +115,25 @@ done
 grep -q 'OLD-200' "$T2/launched.log"
 echo "E2E 4b PASS: crashed new build reaped fast, rolled back, quarantined 201, and relaunched OLD-200"
 
-# 4c. Full TS release-sign.ts -> verify-manifest (desktop + station) -> stage -> launch-slot -> commit-health + GC
+# 4c. Full TS release-sign.ts -> verify-manifest (desktop + station) -> stage --slot-root -> launch-slot -> commit-health + GC
+# NOTE: releases/301 is NOT pre-created; `stage --slot-root` itself verifies the signed tar.gz and extracts it atomically!
 T3="$work/e2e-slot-ok"
-mkdir -p "$T3/releases/298" "$T3/releases/300" "$T3/releases/301" "$T3/state" "$T3/dist"
+mkdir -p "$T3/releases/298" "$T3/releases/300" "$T3/src-301" "$T3/state" "$T3/dist"
 cat > "$T3/releases/300/app" <<EOF
 #!/bin/sh
 echo "boot-300" > "$T3/boot300.txt"
 EOF
-cat > "$T3/releases/301/app" <<EOF
+cat > "$T3/src-301/app" <<EOF
 #!/bin/sh
 "$BIN" commit-health --state-dir "$T3/state" --build 301
 echo "ran-301" > "$T3/ran.txt"
-sleep 1
+while [ ! -f "$T3/done" ]; do sleep 0.05; done
 EOF
-chmod +x "$T3/releases/300/app" "$T3/releases/301/app"
+chmod +x "$T3/releases/300/app" "$T3/src-301/app"
 if command -v node >/dev/null 2>&1 && [ -f "$ROOT/scripts/release-sign.ts" ]; then
-  PUB_KEY="$(node "$ROOT/scripts/release-sign.ts" keygen "$T3/test-key.pem" | awk '{print $1}' | tr -d '\r\n')"
-  tar -czf "$T3/dist/stillfail-mbui-301-x64-linux.tar.gz" -C "$T3/releases/301" app
-  RELEASE_SIGNING_KEY="$(cat "$T3/test-key.pem")" node "$ROOT/scripts/release-sign.ts" file \
+  PUB_KEY="$(env -u CI node "$ROOT/scripts/release-sign.ts" keygen "$T3/test-key.pem" | awk '{print $1}' | tr -d '\r\n')"
+  tar -czf "$T3/dist/stillfail-mbui-301-x64-linux.tar.gz" -C "$T3/src-301" app
+  env -u CI RELEASE_SIGNING_KEY="$(cat "$T3/test-key.pem")" node "$ROOT/scripts/release-sign.ts" file \
     "$T3/dist/stillfail-mbui-301-x64-linux.tar.gz" \
     --kind stillfail-desktop-linux --build 301 --expires 1999999999 --raw-archive
   ART_SHA="$(node -e 'const c=require("crypto"),f=require("fs");console.log(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$T3/dist/stillfail-mbui-301-x64-linux.tar.gz")"
@@ -142,25 +143,32 @@ if command -v node >/dev/null 2>&1 && [ -f "$ROOT/scripts/release-sign.ts" ]; th
     "$ART_SHA" "$ART_SIZE" "$SIG_JSON" > "$T3/latest.json"
 
   # Verify station manifest interop too (release-sign.ts station -> verify-manifest --kind stillfail-station-release)
-  RELEASE_SIGNING_KEY="$(cat "$T3/test-key.pem")" node "$ROOT/scripts/release-sign.ts" station \
+  env -u CI RELEASE_SIGNING_KEY="$(cat "$T3/test-key.pem")" node "$ROOT/scripts/release-sign.ts" station \
     "$T3/station.json" --build 301 --commit deadbeef1234 "linux-x64=$T3/dist/stillfail-mbui-301-x64-linux.tar.gz"
   "$BIN" verify-manifest --manifest "$T3/station.json" --kind stillfail-station-release \
     --platform linux-x64 --current-build 300 --keys "$PUB_KEY" | grep -q '"build":301'
 
-  # Full chain with ZERO hand-written state.json: initial launch 300 -> stage 301 -> launch-slot 301 -> commit-health -> GC 298
+  # Full chain with ZERO hand-written state.json and ZERO pre-created releases/301!
   "$BIN" launch-slot --root "$T3" --state-dir "$T3/state" --exe app --initial-build 300
+  [ ! -d "$T3/releases/301" ]
   "$BIN" stage --manifest "$T3/latest.json" --kind stillfail-desktop-linux \
     --state-dir "$T3/state" --artifact "$T3/dist/stillfail-mbui-301-x64-linux.tar.gz" \
-    --staged-path "$T3/releases/301" --keys "$PUB_KEY" | grep -q '"build":301'
+    --slot-root "$T3" --keys "$PUB_KEY" | grep -q '"build":301'
+  [ -d "$T3/releases/301" ]
+  [ -f "$T3/releases/301/.updater-slot-verified" ]
 else
+  cp -a "$T3/src-301" "$T3/releases/301"
   printf '{"schemaVersion":1,"phase":"staged","currentBuild":300,"previousBuild":298,"pendingBuild":301,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' > "$T3/state/state.json"
 fi
 "$BIN" launch-slot --root "$T3" --state-dir "$T3/state" --exe app --health-timeout-ms 4000
+touch "$T3/done"
 grep -q '"phase":"committed"' "$T3/state/state.json"
 grep -q '"currentBuild":301' "$T3/state/state.json"
 grep -q '"build":301' "$T3/state/lkg.json"
-[ -d "$T3/releases/301" ] && [ -d "$T3/releases/300" ] && [ ! -d "$T3/releases/298" ]
-echo "E2E 4c PASS: TS release-sign.ts (desktop+station) -> verify-manifest -> stage -> launch-slot -> commit-health + GC"
+[ -d "$T3/releases/301" ]
+[ -d "$T3/releases/300" ]
+[ ! -d "$T3/releases/298" ]
+echo "E2E 4c PASS: TS release-sign.ts (desktop+station) -> verify-manifest -> stage --slot-root -> launch-slot -> commit-health + GC"
 
 # 4d. Immutable slots launcher: (1) immediate crash fast reap + rollback; (2) hung child terminated before rollback
 T4="$work/e2e-slot-rollback"
@@ -329,5 +337,54 @@ printf '{CORRUPT JSON' > "$T11/state/state.json"
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T11/booted.txt" ] && break; sleep 0.05; done
 [ "$(cat "$T11/booted.txt")" = "booted-lkg-900" ]
 echo "E2E 4k PASS: corrupt state.json booted lkg.json build 900 instead of unverified highest slot 901"
+
+# 4l. (R7 + Astra #6/#7) Quit-time update preserved by recover, ambiguous missing-target rejected, missing state.json consults lkg.json
+T12="$work/e2e-quit-recover"
+mkdir -p "$T12/target" "$T12/staged" "$T12/state"
+printf 'OLD-1000' > "$T12/target/version.txt"
+printf 'NEW-1001' > "$T12/staged/version.txt"
+"$BIN" apply-mac --target "$T12/target" --staged "$T12/staged" --state-dir "$T12/state" \
+  --build 1001 --prev-build 1000 --reopen 0 --skip-mac-bundle-check 1
+# Running recover before cold launch MUST NOT roll back or quarantine 1001!
+"$BIN" recover --state-dir "$T12/state"
+[ "$(cat "$T12/target/version.txt")" = "NEW-1001" ]
+grep -q '"phase":"trial"' "$T12/state/state.json"
+grep -q '"badBuilds":\[\]' "$T12/state/state.json"
+# Cold launch commit-health with --allow-cold-commit commits cleanly
+"$BIN" commit-health --state-dir "$T12/state" --build 1001 --allow-cold-commit
+grep -q '"phase":"committed"' "$T12/state/state.json"
+grep -q '"currentBuild":1001' "$T12/state/state.json"
+
+# Ambiguous missing-target where ONLY candidate B sits in staged MUST fail recover (never rename B into target!)
+T13="$work/e2e-ambiguous-missing-target"
+mkdir -p "$T13/staged" "$T13/state"
+printf 'BAD-1051' > "$T13/staged/version.txt"
+printf '1051\n' > "$T13/staged/.updater-build"
+printf '{"schemaVersion":1,"phase":"swapping","currentBuild":1050,"previousBuild":1050,"pendingBuild":1051,"trialBuild":1051,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$T13/staged" "$T13/state/backup/1050/backup.app" "$T13/target" > "$T13/state/state.json"
+if "$BIN" recover --state-dir "$T13/state" 2>/dev/null; then
+  echo "FAIL: recover must reject ambiguous missing-target with only candidate B in staged" >&2
+  exit 1
+fi
+[ ! -e "$T13/target" ]
+grep -q '"phase":"swapping"' "$T13/state/state.json"
+
+# Missing state.json with existing lkg.json MUST boot LKG 1100 (NOT higher unverified slot 1101!)
+T14="$work/e2e-missing-state-lkg"
+mkdir -p "$T14/releases/1100" "$T14/releases/1101" "$T14/state"
+cat > "$T14/releases/1100/app" <<EOF
+#!/bin/sh
+echo "booted-lkg-1100" > "$T14/booted.txt"
+EOF
+cat > "$T14/releases/1101/app" <<EOF
+#!/bin/sh
+echo "booted-unverified-1101" > "$T14/booted.txt"
+EOF
+chmod +x "$T14/releases/1100/app" "$T14/releases/1101/app"
+printf '{"build":1100,"updatedAt":1}\n' > "$T14/state/lkg.json"
+"$BIN" launch-slot --root "$T14" --state-dir "$T14/state" --exe app
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T14/booted.txt" ] && break; sleep 0.05; done
+[ "$(cat "$T14/booted.txt")" = "booted-lkg-1100" ]
+echo "E2E 4l PASS: quit-time recover guard, ambiguous missing-target refusal, and missing-state LKG fallback verified"
 
 echo "ALL pion/updater TESTS PASSED"

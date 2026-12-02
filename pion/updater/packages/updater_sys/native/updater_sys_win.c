@@ -17,6 +17,7 @@
 
 #include <windows.h>
 #include <bcrypt.h>
+#include <tlhelp32.h>
 #include <userenv.h>
 #include <winhttp.h>
 #include <stdio.h>
@@ -61,8 +62,23 @@ int64_t up_pid(void) {
 }
 
 int64_t up_ppid(void) {
-  // Windows callers pass explicit --pid (or STILLFAIL_UPDATER_TARGET_PID); return 0 so we never fall back to self pid.
-  return 0;
+  DWORD self = GetCurrentProcessId();
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return 0;
+  PROCESSENTRY32W pe;
+  memset(&pe, 0, sizeof pe);
+  pe.dwSize = sizeof pe;
+  int64_t parent = 0;
+  if (Process32FirstW(snap, &pe)) {
+    do {
+      if (pe.th32ProcessID == self) {
+        parent = (int64_t)pe.th32ParentProcessID;
+        break;
+      }
+    } while (Process32NextW(snap, &pe));
+  }
+  CloseHandle(snap);
+  return parent;
 }
 
 int64_t up_mono_ms(void) {
@@ -766,8 +782,14 @@ int32_t up_mac_verify_bundle(
   return -1;
 }
 
-int32_t up_mac_open_app(const char *app_path, char *err_buf, int64_t err_cap) {
-  (void)app_path;
+int64_t up_mac_open_app(
+    const char *app_path,
+    const char *nonce,
+    int64_t build,
+    const char *state_dir,
+    char *err_buf,
+    int64_t err_cap) {
+  (void)app_path; (void)nonce; (void)build; (void)state_dir;
   win_set_err(err_buf, err_cap, "mac open is only available on macOS");
   return -1;
 }

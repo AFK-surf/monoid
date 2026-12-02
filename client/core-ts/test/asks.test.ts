@@ -527,4 +527,14 @@ test("signed macOS and Linux feeds bind deltas strictly to signed raw and respec
   assert.equal(withRaw.versionCode, 70001);
   assert.equal(withRaw.delta.makesSha256, sha("c"));
   assert.equal(withRaw.delta.makesSize, 40_000);
+
+  // 5. Stripped-signature unsigned macOS/Linux feeds >= SIGNED_DESKTOP_FROM_BUILD MUST be rejected
+  const { signed: _drop, ...unsignedMac } = served;
+  served = unsignedMac;
+  assert.deepEqual(await run(asks.update("mac", 70000, false, false, [key])), withRaw); // still cached valid release
+  await assert.rejects(run(asks.update("mac", 70000, true, false, [key])), /签名校验/);
+  const linuxAsks = new Asks(host, nothing);
+  served = { versionCode: 70002, versionName: "0.1.70002", file: "linux/stillfail-mbui-70002-x64-linux.tar.gz", sha256: sha("a"), size: 9000 };
+  assert.equal(await run(linuxAsks.update("linux", 70000, false, false, [key])), null);
+  await assert.rejects(run(linuxAsks.update("linux", 70000, true, false, [key])), /签名校验/);
 });

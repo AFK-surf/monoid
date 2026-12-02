@@ -752,8 +752,14 @@ int32_t up_mac_verify_bundle(
   return -ENOTSUP;
 }
 
-int32_t up_mac_open_app(const char *app_path, char *err_buf, int64_t err_cap) {
-  (void)app_path;
+int64_t up_mac_open_app(
+    const char *app_path,
+    const char *nonce,
+    int64_t build,
+    const char *state_dir,
+    char *err_buf,
+    int64_t err_cap) {
+  (void)app_path; (void)nonce; (void)build; (void)state_dir;
   set_err(err_buf, err_cap, "mac open is only available on macOS");
   return -ENOTSUP;
 }

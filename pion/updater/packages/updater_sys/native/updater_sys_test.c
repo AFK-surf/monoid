@@ -23,6 +23,15 @@ static void check(int cond, const char *msg) {
   }
 }
 
+#ifdef __APPLE__
+static void check_err(int cond, const char *msg, const char *err) {
+  if (!cond) {
+    fprintf(stderr, "FAIL: %s (err=%s)\n", msg, (err && err[0]) ? err : "<empty>");
+    exit(1);
+  }
+}
+#endif
+
 int main(void) {
   char root[512];
   snprintf(root, sizeof root, "/tmp/updater-sys-test-%lld", (long long)up_pid());
@@ -199,20 +208,24 @@ int main(void) {
         "valid staged bundle passes verification");
   check(up_strip_quarantine(appNew) == 0, "strip_quarantine succeeds");
 
-  // Real Security.framework ad-hoc codesign test (require_signed=1) + post-sign tamper rejection!
+  // Real Security.framework codesign tests (require_signed=1) — never silently skipped!
   char sign_cmd[1600];
   snprintf(sign_cmd, sizeof sign_cmd, "codesign --force --deep -s - '%s' >/dev/null 2>&1 && codesign --force --deep -s - '%s' >/dev/null 2>&1", appOld, appNew);
-  if (system(sign_cmd) == 0) {
-    err[0] = '\0';
-    check(up_mac_verify_bundle(appNew, appOld, 101, 100, 1, err, sizeof err) == 0,
-          "ad-hoc signed bundle passes SecStaticCodeCheckValidity (require_signed=1)");
-    // Tamper executable after signing -> Security.framework MUST reject!
-    check(up_write_file_atomic(exeNew, "#!/bin/sh\n# tampered\nexit 0\n", 28) == 0, "tamper signed exe");
-    chmod(exeNew, 0755);
-    err[0] = '\0';
-    check(up_mac_verify_bundle(appNew, appOld, 101, 100, 1, err, sizeof err) < 0,
-          "tampered signed bundle rejected by SecStaticCodeCheckValidity");
-  }
+  check(system(sign_cmd) == 0, "codesign ad-hoc test fixtures succeeded");
+  // 1. Ad-hoc signed New.app passes strict + nested SecStaticCodeCheckValidity against its own signature
+  err[0] = '\0';
+  check_err(up_mac_verify_bundle(appNew, NULL, 101, 100, 1, err, sizeof err) == 0,
+            "ad-hoc signed bundle passes SecStaticCodeCheckValidity (require_signed=1)", err);
+  // 2. Different ad-hoc cdhash between Old.app and New.app MUST be rejected by target Designated Requirement check
+  err[0] = '\0';
+  check_err(up_mac_verify_bundle(appNew, appOld, 101, 100, 1, err, sizeof err) < 0,
+            "mismatched target designated requirement rejects different ad-hoc signer", err);
+  // 3. Tamper executable after signing -> Security.framework MUST reject!
+  check(up_write_file_atomic(exeNew, "#!/bin/sh\n# tampered\nexit 0\n", 28) == 0, "tamper signed exe");
+  chmod(exeNew, 0755);
+  err[0] = '\0';
+  check_err(up_mac_verify_bundle(appNew, NULL, 101, 100, 1, err, sizeof err) < 0,
+            "tampered signed bundle rejected by SecStaticCodeCheckValidity", err);
 #endif
 
   check(up_rm_rf(root) == 0, "cleanup root");

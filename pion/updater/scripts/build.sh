@@ -110,7 +110,7 @@ case "$target" in
     qbe_target="arm64_apple"
     cc=(cc -arch arm64 "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET")
     cc_extra=(-ffunction-sections -fdata-sections)
-    libs=(-framework Foundation -framework Security -lobjc -Wl,-dead_strip)
+    libs=(-framework AppKit -framework Foundation -framework Security -lobjc -Wl,-dead_strip)
     ;;
   linux-x64)
     qbe_target="amd64_sysv"

@@ -136,8 +136,16 @@ int32_t up_mac_verify_bundle(
     char *err_buf,
     int64_t err_cap);
 
-// Open a macOS .app bundle via /usr/bin/open (or spawn directly on non-macOS).
-int32_t up_mac_open_app(const char *app_path, char *err_buf, int64_t err_cap);
+// Open a macOS .app bundle via NSWorkspace with explicit trial environment variables
+// (STILLFAIL_UPDATER_NONCE, STILLFAIL_UPDATER_BUILD, STILLFAIL_UPDATER_STATE_DIR) and
+// createsNewApplicationInstance = YES. Returns the launched process PID (> 0) on success, < 0 on failure.
+int64_t up_mac_open_app(
+    const char *app_path,
+    const char *nonce,
+    int64_t build,
+    const char *state_dir,
+    char *err_buf,
+    int64_t err_cap);
 
 // Read integer CFBundleVersion from a macOS .app bundle's Contents/Info.plist (returns > 0 on success, -1 otherwise).
 int64_t up_mac_bundle_build(const char *app_path);

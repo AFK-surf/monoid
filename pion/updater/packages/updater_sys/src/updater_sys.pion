@@ -76,7 +76,14 @@ extern "C" fn up_mac_verify_bundle(
   err_buf : Ptr,
   err_cap : Int64,
 ) -> Int
-extern "C" fn up_mac_open_app(app_path : Ptr, err_buf : Ptr, err_cap : Int64) -> Int
+extern "C" fn up_mac_open_app(
+  app_path : Ptr,
+  nonce : Ptr,
+  build : Int64,
+  state_dir : Ptr,
+  err_buf : Ptr,
+  err_cap : Int64,
+) -> Int64
 extern "C" fn up_mac_bundle_build(app_path : Ptr) -> Int64
 
 fn take_owned_bytes(p : Ptr, n : Int64) -> Option[Bytes] {
@@ -491,19 +498,33 @@ pub fn mac_verify_bundle(
   }
 }
 
-pub fn mac_open_app(app_path : String) -> Result[Unit, String] {
+pub fn mac_open_app(
+  app_path : String,
+  nonce : String = "",
+  build : Int64 = 0L,
+  state_dir : String = "",
+) -> Result[Int64, String] {
   let err_cap = 256
   let err_buf = ptr_alloc(err_cap.to_int64())
   ptr_write_i64(err_buf, 0L, 0L)
-  let rc = up_mac_open_app(app_path.as_cstr(), err_buf, err_cap.to_int64())
+  let cpid = up_mac_open_app(
+    app_path.as_cstr(),
+    nonce.as_cstr(),
+    build,
+    state_dir.as_cstr(),
+    err_buf,
+    err_cap.to_int64(),
+  )
   let _ = app_path.length()
-  if rc != 0 {
+  let _ = nonce.length()
+  let _ = state_dir.length()
+  if cpid <= 0L {
     let msg = read_cstr(err_buf, err_cap)
     up_free(err_buf)
     Err(if msg.length() > 0 { msg } else { "mac_open_app failed" })
   } else {
     up_free(err_buf)
-    Ok(())
+    Ok(cpid)
   }
 }
 

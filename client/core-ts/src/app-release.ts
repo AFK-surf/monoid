@@ -24,6 +24,12 @@ export function keyIdOf(raw: Uint8Array): string {
 
 export type DesktopReleaseKind = "stillfail-desktop-win" | "stillfail-desktop-mac" | "stillfail-desktop-linux";
 
+/// First build from which macOS and Linux desktop feeds MUST carry a verified Ed25519 manifest
+/// (Windows feeds are always required to be signed regardless of build number). Prevents
+/// signature-stripping downgrade attacks on all builds published after unified signing landed,
+/// while preserving compatibility with historical pre-cutover builds.
+export const SIGNED_DESKTOP_FROM_BUILD = 12674;
+
 const KIND_LABELS: Record<DesktopReleaseKind, string> = {
   "stillfail-desktop-win": "Windows",
   "stillfail-desktop-mac": "macOS",

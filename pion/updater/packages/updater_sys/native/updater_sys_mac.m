@@ -9,6 +9,7 @@
 // - `/usr/bin/open` launch (zero shell interpolation)
 #ifdef __APPLE__
 
+#import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #include "updater_sys.h"
@@ -332,29 +333,63 @@ int32_t up_mac_verify_bundle(
   }
 }
 
-int32_t up_mac_open_app(const char *app_path, char *err_buf, int64_t err_cap) {
+int64_t up_mac_open_app(
+    const char *app_path,
+    const char *nonce,
+    int64_t build,
+    const char *state_dir,
+    char *err_buf,
+    int64_t err_cap) {
   if (!app_path || !*app_path) {
     mac_set_err(err_buf, err_cap, "empty app path");
     return -EINVAL;
   }
-  const char *args[] = {"/usr/bin/open", app_path};
-  size_t total = strlen(args[0]) + 1 + strlen(args[1]) + 1;
-  char *nul = (char *)malloc(total);
-  if (!nul) {
-    mac_set_err(err_buf, err_cap, "out of memory");
-    return -ENOMEM;
+  @autoreleasepool {
+    NSURL *appURL = [NSURL fileURLWithPath:@(app_path)];
+    NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+    cfg.createsNewApplicationInstance = YES;
+    cfg.activates = YES;
+    NSMutableDictionary<NSString *, NSString *> *env =
+        [NSProcessInfo.processInfo.environment mutableCopy];
+    if (!env) env = [NSMutableDictionary dictionary];
+    if (nonce && *nonce) {
+      env[@"STILLFAIL_UPDATER_NONCE"] = @(nonce);
+    } else {
+      [env removeObjectForKey:@"STILLFAIL_UPDATER_NONCE"];
+    }
+    if (build > 0) {
+      env[@"STILLFAIL_UPDATER_BUILD"] = [NSString stringWithFormat:@"%lld", (long long)build];
+    }
+    if (state_dir && *state_dir) {
+      env[@"STILLFAIL_UPDATER_STATE_DIR"] = @(state_dir);
+    }
+    cfg.environment = env;
+
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block int64_t launchedPid = -EIO;
+    __block NSString *errMsg = nil;
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:appURL
+                                        configuration:cfg
+                                    completionHandler:^(NSRunningApplication *app, NSError *error) {
+      if (error || !app || app.processIdentifier <= 0) {
+        errMsg = error ? error.localizedDescription : @"NSWorkspace returned no running application PID";
+        launchedPid = -EIO;
+      } else {
+        launchedPid = (int64_t)app.processIdentifier;
+      }
+      dispatch_semaphore_signal(sem);
+    }];
+    dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15LL * NSEC_PER_SEC));
+    if (dispatch_semaphore_wait(sem, timeout) != 0) {
+      mac_set_err(err_buf, err_cap, "NSWorkspace openApplicationAtURL timed out");
+      return -ETIMEDOUT;
+    }
+    if (launchedPid <= 0) {
+      mac_set_err(err_buf, err_cap, errMsg ? errMsg.UTF8String : "NSWorkspace launch failed");
+      return launchedPid < 0 ? launchedPid : -EIO;
+    }
+    return launchedPid;
   }
-  size_t n0 = strlen(args[0]) + 1;
-  memcpy(nul, args[0], n0);
-  memcpy(nul + n0, args[1], strlen(args[1]) + 1);
-  int32_t exit_code = -1;
-  int32_t rc = up_spawn_wait("/usr/bin/open", nul, (int64_t)total, NULL, 30000, &exit_code, err_buf, err_cap);
-  free(nul);
-  if (rc != 0 || exit_code != 0) {
-    if (err_buf && !err_buf[0]) snprintf(err_buf, (size_t)err_cap, "/usr/bin/open failed (%d)", exit_code);
-    return -EIO;
-  }
-  return 0;
 }
 
 // ---- Native NSURLSession resumable Range download ----

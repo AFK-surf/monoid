@@ -331,6 +331,9 @@ pub fn confirm_health(
   if receipt.pid <= 0L {
     return Err("health receipt pid must be positive")
   }
+  if s.trial_pid > 0L && receipt.pid != s.trial_pid {
+    return Err("health receipt pid mismatch")
+  }
   Ok(UpdaterState::{
     schema_version: s.schema_version,
     phase: Phase::Committed,

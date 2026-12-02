@@ -29,15 +29,18 @@ test "happy path: idle -> staged -> swapping -> trial -> committed and GC never 
   let gc_trial = gc_deletable_builds(s3, [12630L, 12640L, 12646L])
   debug_assert(gc_trial.length() == 0, "no GC during Trial")
 
-  // Wrong nonce / wrong build must be refused
+  // Wrong nonce / wrong build / wrong trial_pid must be refused
+  let s3_pid = set_trial_pid(s3, 4242L)
   let bad_nonce = HealthReceipt::{ build: 12646L, pid: 4242L, nonce: "wrong", recorded_at: 1035L }
-  debug_assert(confirm_health(s3, bad_nonce, 1035L).is_err(), "wrong nonce refused")
+  debug_assert(confirm_health(s3_pid, bad_nonce, 1035L).is_err(), "wrong nonce refused")
   let bad_build = HealthReceipt::{ build: 12640L, pid: 4242L, nonce: "nonce-abc-123", recorded_at: 1035L }
-  debug_assert(confirm_health(s3, bad_build, 1035L).is_err(), "wrong build refused")
+  debug_assert(confirm_health(s3_pid, bad_build, 1035L).is_err(), "wrong build refused")
+  let bad_pid = HealthReceipt::{ build: 12646L, pid: 9999L, nonce: "nonce-abc-123", recorded_at: 1035L }
+  debug_assert(confirm_health(s3_pid, bad_pid, 1035L).is_err(), "wrong pid refused")
 
   // Valid health receipt commits the update
   let ok_receipt = HealthReceipt::{ build: 12646L, pid: 4242L, nonce: "nonce-abc-123", recorded_at: 1036L }
-  let s4 = match confirm_health(s3, ok_receipt, 1036L) {
+  let s4 = match confirm_health(s3_pid, ok_receipt, 1036L) {
     Ok(s) => s
     Err(e) => panic("confirm_health failed: " + e)
   }
