@@ -749,10 +749,12 @@ fn ClientCore::personal_sign_here_k(
         }
         k(Err(err))
       }
-      PersonalCommit::Conflict(err) => {
+      // (what was kept for it left while it is signed again, `restated` finding it; what no entry kept since says let
+      // go of after, `#lost` done)
+      PersonalCommit::Conflict(err) => self.personal_lost_k(fence, handle, e, once, tries, err, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
         let_go()
-        self.personal_lost_k(fence, handle, e, once, tries, err, k, stands=stands)
-      }
+        k(r)
+      }, stands=stands_now)
       PersonalCommit::Committed =>
       self.personal_landed_k(fence, handle, e, chain, once, tries, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
         match r {
@@ -768,7 +770,7 @@ fn ClientCore::personal_sign_here_k(
             None => self.personal_fast_path_k(fence, self.personal_pinned(), k)
           }
         }
-      }, stands=stands)
+      }, stands=stands_now)
     }
   })
 }

@@ -168,7 +168,7 @@ fn ClientCore::fence_broken(self : ClientCore, f : LockFence) -> Option[protocol
 /// the authorization to only where it moved it from what the write stood on and did not enter safe mode.
 fn ClientCore::hold_cloud_chain_for(self : ClientCore, f : LockFence, entries : Array[form::Json]) -> Unit {
   let before = self.auth.workspace_auth_gen(f.ws)
-  self.hold_cloud_chain(f.ws, entries)
+  let _ = self.hold_cloud_chain(f.ws, entries)
   let after = self.auth.workspace_auth_gen(f.ws)
   if after == before {
     return

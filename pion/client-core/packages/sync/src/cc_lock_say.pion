@@ -58,9 +58,7 @@ fn ClientCore::personal_keep_stated(self : ClientCore, sub : String, said : Arra
   }
   let key = personal_stated_key(sub)
   let write_now : Array[() -> Unit] = [fn() -> Unit { () }]
-  write_now[0] = fn() -> Unit {
-    st.stated_writing = true
-    st.stated_again = false
+  let write_list = fn(done : () -> Unit) -> Unit {
     let arr : Array[base_codec::Json] = []
     for i in 0..<st.stated_order.length() {
       let (h, act, name, role) = st.stated_order[i]
@@ -70,11 +68,55 @@ fn ClientCore::personal_keep_stated(self : ClientCore, sub : String, said : Arra
       }
       arr.push(base_codec::json_arr([base_codec::json_str(h), base_codec::json_obj(fs)]))
     }
-    (host.write)(key, Some(base_codec::json_arr(arr)), fn(_ : Result[Unit, String]) -> Unit {
+    (host.write)(key, Some(base_codec::json_arr(arr)), fn(_ : Result[Unit, String]) -> Unit { done() })
+  }
+  write_now[0] = fn() -> Unit {
+    st.stated_writing = true
+    st.stated_again = false
+    let after = fn() -> Unit {
       st.stated_writing = false
       if st.stated_again {
         write_now[0]()
       }
+    }
+    if st.stated_loaded {
+      write_list(after)
+      return
+    }
+    // (what is kept not read whole at the start: read again and put before what was said since, or nothing written over
+    // it; the next statement reads it again)
+    (host.read)(key, fn(r : Result[Option[base_codec::Json], String]) -> Unit {
+      let mine = st.stated_order
+      let disk = PersonalState::new()
+      personal_take_stated(disk, r)
+      if !disk.stated_loaded {
+        st.stated_writing = false
+        st.stated_again = false
+        return
+      }
+      let merged : Array[(String, String, String, String)] = []
+      let seen : Map[String, Bool] = Map::new()
+      for i in 0..<disk.stated_order.length() {
+        let (h, act, name, role) = disk.stated_order[i]
+        if st.stated.get(h).is_none() {
+          st.stated.set(h, (act, name, role))
+        }
+        seen.set(h, true)
+        merged.push(disk.stated_order[i])
+      }
+      for i in 0..<mine.length() {
+        if seen.get(mine[i].0).is_none() {
+          merged.push(mine[i])
+        }
+      }
+      let from = if merged.length() > STATED_KEPT { merged.length() - STATED_KEPT } else { 0 }
+      let last : Array[(String, String, String, String)] = []
+      for i in from..<merged.length() {
+        last.push(merged[i])
+      }
+      st.stated_order = last
+      st.stated_loaded = true
+      write_list(after)
     })
   }
   write_now[0]()

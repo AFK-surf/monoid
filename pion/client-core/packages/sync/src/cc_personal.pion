@@ -84,6 +84,8 @@ struct PersonalState {
   /// `statedAs` being written, and a newer list to write after it.
   mut stated_writing : Bool
   mut stated_again : Bool
+  /// `statedAs` read whole from the disk (none or a list): until it is, nothing is written over it.
+  mut stated_loaded : Bool
   /// The failed rows the person read of statements the chain pinned left (`#dismissed`, by id).
   dismissed : Map[String, Bool]
 }
@@ -113,6 +115,7 @@ fn PersonalState::new() -> PersonalState {
     stated_order: [],
     stated_writing: false,
     stated_again: false,
+    stated_loaded: false,
     dismissed: Map::new(),
   }
 }
@@ -458,7 +461,7 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                     }
                     self.personal_take_kept(fence, soft(aside), soft(left), rows, gen, !foreign)
                     // (what statements showed, as kept: what is not of that shape is let be, as the TypeScript core does)
-                    personal_take_stated(st, soft(stated))
+                    personal_take_stated(st, stated)
                     self.personal_loaded_now(st)
                   })
                 })
@@ -472,11 +475,18 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
 }
 
 /// What statements showed, as kept (`statedAs`: `[hash, {act, name, role?}]` each), the last `STATED_KEPT`.
-fn personal_take_stated(st : PersonalState, v : Option[base_codec::Json]) -> Unit {
-  let xs = match v {
-    Some(base_codec::Json::Arr(xs)) => xs
+/// Read whole (none kept, or a list) is `stated_loaded`; one not read, or of another shape, leaves it unread, never
+/// written over (`personal_keep_stated` reads it again first).
+fn personal_take_stated(st : PersonalState, r : Result[Option[base_codec::Json], String]) -> Unit {
+  let xs = match r {
+    Ok(None) => {
+      st.stated_loaded = true
+      return
+    }
+    Ok(Some(base_codec::Json::Arr(xs))) => xs
     _ => return
   }
+  st.stated_loaded = true
   let from = if xs.length() > STATED_KEPT { xs.length() - STATED_KEPT } else { 0 }
   let order : Array[(String, String, String, String)] = []
   for i in from..<xs.length() {

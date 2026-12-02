@@ -381,13 +381,18 @@ fn ClientCore::lock_read_decide_k(
   }
   // (what a moved chain held only now is made of, read of those that named it before it was held, waited for: one
   // not read or not kept is the read's failure too)
+  let held_g = self.held_genesis_of(ws)
   self.lock_read_given_later_k(ws, served, fn(later : Option[String]) -> Unit {
     if kept_err[0].is_none() {
       kept_err[0] = later
     }
-    self.lock_carry(ws, served)
-    self.lock_carry_bodies(ws, served)
-    self.lock_bring_moved(ws, served)
+    // (brought only while what the read was asked under stands, no lock ended here since and the root it held held
+    // still: a workspace let go of and joined again meanwhile is another's to bring to)
+    if self.lock_read_stands(f) && self.lock_read_part(ws).ends == ends && self.held_genesis_of(ws) == held_g {
+      self.lock_carry(f, served)
+      self.lock_carry_bodies(f, served)
+      self.lock_bring_moved(f, served)
+    }
     k(LockReadOut::{ got: true, err: kept_err[0], cloud: false })
   })
 }
@@ -627,13 +632,10 @@ fn ClientCore::lock_read_given_later_k(self : ClientCore, ws : String, served : 
         left[0] += 1
         self.moved_given_of_k(mf, a.id, serves.contains("heads"), serves.contains("bodies"), serves.contains("logs"), true, fn(g : MovedGiven) -> Unit {
           if self.moved_read_stands(mf) {
-            let why = if !g.answered {
-              Some("what the moved chain is made of not read of " + a.id)
-            } else {
-              match self.keep_moved_given(mf, g.logs, g.bodies) {
-                Err(e) => Some(e)
-                Ok(_) => None
-              }
+            // (what was read kept even where not all of it came; one not read whole is a failure all the same)
+            let why = match self.keep_moved_given(mf, g.logs, g.bodies) {
+              Err(e) => Some(e)
+              Ok(_) => if !g.complete { Some("what the moved chain is made of not read whole of " + a.id) } else { None }
             }
             if failed[0].is_none() {
               failed[0] = why

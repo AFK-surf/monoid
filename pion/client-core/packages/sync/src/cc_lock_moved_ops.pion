@@ -160,7 +160,7 @@ fn ClientCore::station_moved_k(self : ClientCore, ws : String, station : String,
     match r {
       Ok(v) => {
         // (brought the chain as it moved, as a station keeping no lock is; refused or not reached, as it is next read)
-        self.lock_bring_moved(ws, [LockServed::{
+        self.lock_bring_moved(self.lock_read_fence(ws), [LockServed::{
           id: station,
           head: None,
           entries: Some([]),

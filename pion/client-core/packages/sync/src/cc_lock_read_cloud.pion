@@ -23,7 +23,9 @@ fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> 
       // device that committed by the cloud's CAS): that head pulled of the cloud and checked here; never another
       // root, never a lock ended or off)
       if self.lock_cloud_ahead(ws) {
-        self.read_lock_cloud_k(f, ends, fn(_ : LockReadOut) -> Unit { k(out) })
+        self.read_lock_cloud_k(f, ends, fn(cloud : LockReadOut) -> Unit {
+          k(LockReadOut::{ got: out.got, err: if out.err.is_some() { out.err } else { cloud.err }, cloud: out.cloud })
+        })
       } else {
         k(out)
       }
@@ -106,8 +108,9 @@ fn ClientCore::read_lock_cloud_k(self : ClientCore, f : LockReadFence, ends : In
     }
     let j = match step {
       CloudLockStep::Done(j) => j
-      CloudLockStep::Refused(_, _, _) => {
-        k(nothing)
+      // (refused or not answered: the read's failure, so whoever asked reads again)
+      CloudLockStep::Refused(err, _, _) => {
+        k(LockReadOut::{ got: false, err: Some(err.code), cloud: false })
         return
       }
     }
@@ -154,8 +157,10 @@ fn ClientCore::read_lock_cloud_k(self : ClientCore, f : LockReadFence, ends : In
       }
     }
     if active {
-      self.hold_cloud_chain(ws, entries)
-      k(LockReadOut::{ got: true, err: None, cloud: false })
+      match self.hold_cloud_chain(ws, entries) {
+        Ok(_) => k(LockReadOut::{ got: true, err: None, cloud: false })
+        Err(msg) => k(LockReadOut::{ got: false, err: Some(msg), cloud: false })
+      }
       return
     }
     match self.apply_lock_chain_for_workspace(ws, entries, head.genesis, emit_rejected=false, cloud_only=true, from_station=false) {

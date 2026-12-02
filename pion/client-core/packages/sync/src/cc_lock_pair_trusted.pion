@@ -992,7 +992,7 @@ fn ClientCore::pair_read_lock_k(self : ClientCore, sub : String, ws : String, k 
     match step {
       CloudLockStep::Done(j) =>
       match cloud_lock_entries_of(j) {
-        Some(entries) => self.hold_cloud_chain(ws, entries)
+        Some(entries) => { let _ = self.hold_cloud_chain(ws, entries) }
         None => ()
       }
       CloudLockStep::Refused(_, _, _) => ()

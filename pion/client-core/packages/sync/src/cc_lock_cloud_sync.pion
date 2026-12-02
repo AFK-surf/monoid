@@ -93,7 +93,7 @@ fn ClientCore::pull_workspace_lock(self : ClientCore, sub : String, ws : String)
     match step {
       CloudLockStep::Done(j) =>
       match cloud_lock_entries_of(j) {
-        Some(entries) => self.hold_cloud_chain(ws, entries)
+        Some(entries) => { let _ = self.hold_cloud_chain(ws, entries) }
         None => ()
       }
       CloudLockStep::Refused(_, _, _) => ()
