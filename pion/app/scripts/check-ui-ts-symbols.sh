@@ -48,5 +48,11 @@ if [ -n "$extra" ]; then
 fi
 [ -n "$core" ] || { echo "check-ui-ts-symbols.sh: $LIB asks nothing of a core (not the UI library?)" >&2; exit 1; }
 echo "OK: $(basename "$LIB") leaves for its core only: $(printf '%s' "$core" | tr '\n' ' ')"
-echo "OK: 0 mb_core_* defined (beyond the weak $(grep -cE "$WEAK_FALLBACKS" "$TMP/defined" | tr -d ' ') Apple fallbacks)"
+# (`grep -c` ends 1 on no match, which a caller's `pipefail` would take for a failure: none off Apple)
+weak_n="$(grep -cE "$WEAK_FALLBACKS" "$TMP/defined" || true)"
+if [ "${weak_n:-0}" -gt 0 ]; then
+  echo "OK: 0 mb_core_* defined (beyond the weak $weak_n Apple fallbacks)"
+else
+  echo "OK: 0 mb_core_* defined"
+fi
 echo "OK: 0 pion_core_runtime_* / pion_core_secure_* / sf_shell_* / bsh_* symbols defined or referenced ($(wc -l < "$TMP/defined" | tr -d ' ') global defined, $(wc -l < "$TMP/external" | tr -d ' ') external)"

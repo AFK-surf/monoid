@@ -1,11 +1,12 @@
 // Android reporting for pure-Pion `stillfail_host` (`packages/stillfail`'s `host_tell`, set by
 // `pion_stillfail_set_tell_fn`). A 1:1 port of `apps/mbui/src/host/android_reports.c`: what the app tells handed to
-// `dev.mbui.Reports.tell(what, a, b, n, m)` (`apps/mbui/android/app/src/main/java/dev/mbui/Reports.java`), on the UI's
-// (GL) thread it is called from, whose class loader finds the app's classes (`invar/packages/host`'s
-// `Java_dev_invar_Native_start` runs the app there). Its entry, `pion_sf_android_tell`, takes the Pion strings as
+// `dev.invar.Reports.tell(what, a, b, n, m)` (`apps/mbui/android/app/src/main/java/dev/mbui/Reports.java`, which an app
+// on `invar/packages/host` builds into invar's package beside its host's classes, as `apps/mbui/scripts/android.sh`
+// does for `STILLFAIL_UI=pion`: `Reports` reaches them package-private), on the UI's (GL) thread it is called from,
+// whose class loader finds the app's classes (`invar/packages/host`'s `Java_dev_invar_Native_start` runs the app there). Its entry, `pion_sf_android_tell`, takes the Pion strings as
 // borrowed UTF-8 `(ptr, len)` (not NUL-terminated) straight into `java.lang.String(byte[], "UTF-8")` instead of
 // round-tripping them through UTF-16 (`NewStringUTF` takes modified UTF-8, which an emoji is not, and a NUL-terminated
-// string). An app package without `dev.mbui.Reports` answers 0 to everything, as upstream's. Change both together
+// string). An app package without `dev.invar.Reports` answers 0 to everything, as upstream's. Change both together
 // until `apps/mbui` is deleted.
 //
 // Its JNI is reached through `invar/packages/host`'s `mb_android_vm` (`native/android_host.c`), as upstream's
@@ -71,7 +72,7 @@ static jstring reports_string(JNIEnv *env, const void *p, int64_t len) {
   return s;
 }
 
-// `dev.mbui.Reports.tell` and `String(byte[], String)`, found once: 1, else 0 (looked for again next time).
+// `dev.invar.Reports.tell` and `String(byte[], String)`, found once: 1, else 0 (looked for again next time).
 static int reports_ready(JNIEnv *env) {
   if (reports_tell) return 1;
   if (!string_init) {
@@ -98,7 +99,7 @@ static int reports_ready(JNIEnv *env) {
     utf8_name = gname;
     string_init = init;
   }
-  jclass c = (*env)->FindClass(env, "dev/mbui/Reports");
+  jclass c = (*env)->FindClass(env, "dev/invar/Reports");
   if (reports_cleared(env) || !c) return 0;
   jmethodID tell = (*env)->GetStaticMethodID(env, c, "tell", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;II)I");
   if (reports_cleared(env) || !tell) {

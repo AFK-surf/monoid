@@ -1369,6 +1369,15 @@ jobs:
           sh pion/app/scripts/check-ui-ts-symbols.sh "$RUNNER_TEMP/libstillfail_ui_ts_linux.a"
           "$PIONC" test --release --json pion/app/packages/stillfail_host_ts
           echo "Phase STILLFAIL_CORE=ts UI staticlib, symbols and closed loop: $(( $(date +%s) - TT0 ))s"
+          # STILLFAIL_UI=pion's Linux link (apps/mbui/scripts/linux.sh): that library made a program by the app's own
+          # link, scripts/link-stillfail-ts.sh (its system libraries read from the packages' [link.linux]), over a
+          # stand-in core_api.h core: no symbol left unresolved.
+          TL0="$(date +%s)"
+          mkdir -p "$RUNNER_TEMP/ui-ts-link"
+          cc -O2 -c pion/app/packages/stillfail_host_ts/native/core_api_stub_test.c -o "$RUNNER_TEMP/ui-ts-link/core_api_stub.o"
+          STILLFAIL_UI_LIB="$RUNNER_TEMP/libstillfail_ui_ts_linux.a" \
+            sh pion/app/scripts/link-stillfail-ts.sh linux "$RUNNER_TEMP/ui-ts-link/stillfail" "$RUNNER_TEMP/ui-ts-link/core_api_stub.o"
+          echo "Phase STILLFAIL_UI=pion Linux link: $(( $(date +%s) - TL0 ))s"
           # The Android gate started with the toolchain step.
           while [ ! -f "$RUNNER_TEMP/android.rc" ]; do sleep 1; done
           cat "$RUNNER_TEMP/android.log"
@@ -1591,11 +1600,26 @@ jobs:
           export CC=clang CXX=clang++ AR=llvm-ar PIONC_JOBS=4
           RC_HOST=0
           sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows" || RC_HOST=$?
+          # STILLFAIL_UI=pion's Windows link (apps/mbui/scripts/win.sh): the STILLFAIL_CORE=ts UI library made a
+          # stillfail.exe by the app's own link, scripts/link-stillfail-ts.sh (its system libraries and WebView2's
+          # loader read from the packages' [link.windows]), over a stand-in core_api.h core: lld-link leaves no symbol
+          # unresolved. (Pion's runtime built by this clang from PION_RT_SRC, not the MinGW toolchain's PION_RT_LIB.)
+          RC_TS=0
+          (
+            set -euo pipefail
+            TW0="$(date +%s)"
+            mkdir -p "$RUNNER_TEMP/ui-ts"
+            STILLFAIL_CORE=ts sh pion/app/scripts/build-stillfail.sh windows "$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_x64.a"
+            clang -O2 -c pion/app/packages/stillfail_host_ts/native/core_api_stub_test.c -o "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
+            PION_RT_LIB= STILLFAIL_UI_LIB="$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_x64.a" \
+              sh pion/app/scripts/link-stillfail-ts.sh windows "$RUNNER_TEMP/ui-ts/stillfail.exe" "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
+            echo "Phase STILLFAIL_UI=pion Windows UI library and link: $(( $(date +%s) - TW0 ))s"
+          ) || RC_TS=$?
           RC_NATIVE_TESTS=0
           wait "$PID_NATIVE_TESTS" || RC_NATIVE_TESTS=$?
           cat "$RUNNER_TEMP/win_native_tests.log"
-          if [ "$RC_HOST" -ne 0 ] || [ "$RC_NATIVE_TESTS" -ne 0 ]; then
-            echo "::error::Windows host gate failed (check-native-host=$RC_HOST, native C tests=$RC_NATIVE_TESTS)"
+          if [ "$RC_HOST" -ne 0 ] || [ "$RC_TS" -ne 0 ] || [ "$RC_NATIVE_TESTS" -ne 0 ]; then
+            echo "::error::Windows host gate failed (check-native-host=$RC_HOST, STILLFAIL_UI=pion link=$RC_TS, native C tests=$RC_NATIVE_TESTS)"
             exit 1
           fi
           echo "Phase Windows x64 gate: $(( $(date +%s) - T0 ))s"
