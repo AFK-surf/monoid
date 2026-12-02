@@ -27,6 +27,9 @@ import { glanced } from "./work.ts";
 export { frozen };
 export type { ListKind, RowChange };
 
+/// Memoizes `{ ...workspace, station_memberships }` by `(workspace, station_memberships)` identity for `Data.held`.
+const workspaceHeldCache = new WeakMap<object, { sm: unknown; value: unknown }>();
+
 /// Between the parts of a key: sorts before every character a part can hold.
 export const SEP = "\u0001";
 
@@ -1425,9 +1428,28 @@ export class Data {
     return undefined;
   }
 
+  /// A held topic's value as sent directly to a subscribed UI (`Store.setHeld`): for `workspace`, reattaches
+  /// `station_memberships` kept beside it so internal views reading `shared` never pay to read repeated peer owner lists.
+  held(topic: Topic): unknown {
+    const v = this.shared(topic);
+    if (topic.topic !== "workspace" || !isObject(v) || "station_memberships" in v) return v;
+    const sm = this.workspaceMemberships(String(topic.workspace));
+    if (sm === undefined) return v;
+    const hit = workspaceHeldCache.get(v);
+    if (hit && hit.sm === sm) return hit.value;
+    const value = frozen({ ...v, station_memberships: sm });
+    workspaceHeldCache.set(v, { sm, value });
+    return value;
+  }
+
+  /// Cross-workspace `station_memberships` stored beside `workspace` (`db/docs.ts` `workspaceMemberships`).
+  workspaceMemberships(workspace: string): unknown {
+    return this.#ofWorkspace(workspace)?.workspaceMemberships(workspace);
+  }
+
   /// A held topic's value, a copy to change.
   get(topic: Topic): unknown {
-    const v = topic.topic === "overview" ? this.#rawOverview(topic) : this.shared(topic);
+    const v = topic.topic === "overview" ? this.#rawOverview(topic) : this.held(topic);
     return v === undefined ? undefined : structuredClone(v);
   }
 

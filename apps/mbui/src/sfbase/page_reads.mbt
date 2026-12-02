@@ -169,7 +169,7 @@ pub fn route_reads(src : Source, ws : String, r : @settings.Route) -> OpenReads 
     Vault => reads_of([("vaults", { "workspace": of })])
     // (how each station up is reached, sampled, is asked by its card alone; the workspace's devices are listed under
     // the stations, a block made as it comes into view: neither waited for)
-    Stations => reads_of([stations, ("workspace", { "workspace": of })])
+    Stations | StationsOverview => reads_of([stations, ("workspace", { "workspace": of })])
     // (its station whole, then what its part shown reads as it is first drawn: sfpages' station_open_more)
     Station(address) => {
       let ask = station_ask(ws, address)

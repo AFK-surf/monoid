@@ -118,12 +118,16 @@ pub fn stations_list_node(
         Some(a) => {
           // (a block each station, by its address, so the page's list makes only the rows in sight and near it
           // (View::scrolls_window), not all of them as it opens)
-          let out : Array[String] = if a.length() == 0 {
+          let rigs = rig_ids_now.get()
+          let out : Array[String] = if a.length() == 0 && rigs.is_empty() {
             ["first"]
           } else {
-            station_keys.get().map(fn(addr) { "station/" + addr })
+            let xs : Array[String] = ["overview"]
+            for addr in station_keys.get() {
+              xs.push("station/" + addr)
+            }
+            xs
           }
-          let rigs = rig_ids_now.get()
           if !rigs.is_empty() {
             out.push("rigs")
           }
@@ -170,6 +174,20 @@ pub fn stations_list_node(
             },
           )
         "first" => sl_first_node(b, core, here, add, adding)
+        "overview" => {
+          let summed = @signals.computed(fn(_) {
+            stations_overview_summary(stations().unwrap_or([]), rigs_now.get(), ws_view=workspace_view(core, here()).value)
+          })
+          @sf.group_node(b, fn(g) {
+            @sf.link_row_node(
+              g,
+              fn() { @sf.t("web-pages.stations.overview.title") },
+              fn() { (core.push)(StationsOverview) },
+              note=fn() { summed.get() },
+              lead=LeadLine(fn(l) { @sf.icon_node(l, "chart", st_row_glyph, By(fn() { @sf.theme().p.text })) |> ignore }),
+            )
+          })
+        }
         "rigs" => @sf.section_heading_node(b, fn() { @sf.t("web-pages.rigs.mode.tasks") })
         "devices" => @sf.section_heading_node(b, fn() { @sf.t("web-pages.devices.title") })
         k if k.has_prefix("station/") => {

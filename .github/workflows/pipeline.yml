@@ -1644,8 +1644,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          node scripts/native.ts ensure shell-apple-station:darwin-arm64
-          SHELL_DIR="$(node scripts/native.ts path shell-apple-station darwin-arm64)"
+          SHELL_DIR="$(node scripts/native.ts fetch shell-apple-station darwin-arm64)"
           missing=""
           OPENSSL_PREFIX="$(brew --prefix openssl@3 2>/dev/null || true)"
           [ -n "$OPENSSL_PREFIX" ] && [ -d "$OPENSSL_PREFIX/include" ] || missing="$missing openssl@3"
