@@ -197,7 +197,13 @@ def visit(d):
         return
     seen_dirs.add(d)
     order.append(d)
-    for name, v in toml(os.path.join(d, 'pion.toml')).get('dependencies', {}).items():
+    secs = toml(os.path.join(d, 'pion.toml'))
+    deps = list(secs.get('dependencies', {}).items())
+    # (a `[dependencies.<name>]` table says the same as `<name> = { ... }` under `[dependencies]`)
+    for sec, kv in secs.items():
+        if sec.startswith('dependencies.'):
+            deps.append((sec[len('dependencies.'):].strip().strip('"'), ' '.join('%s = %s' % kv_ for kv_ in kv.items())))
+    for name, v in deps:
         m = re.search(r'\bpath\s*=\s*"([^"]*)"', v)
         if m:
             visit(os.path.join(d, m.group(1)))
@@ -208,7 +214,7 @@ def visit(d):
 
 
 def add(*args):
-    if args not in seen_args:
+    if args and args not in seen_args:
         seen_args.add(args)
         out.extend(args)
 
@@ -236,8 +242,8 @@ for d in order:
     for k in ('rpaths', 'rpath'):
         for p in strings(link.get(k, '')):
             add('-Wl,-rpath,' + p)
-    for fl in strings(link.get('flags', '')):
-        add(fl)
+    # (the flags of a package go in whole, never one word at a time: `-Xlinker a -Xlinker b` keeps its pairs)
+    add(*strings(link.get('flags', '')))
 for a in out:
     print(a)
 PY

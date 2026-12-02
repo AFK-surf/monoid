@@ -22,6 +22,9 @@ D="$(cd "$(dirname "$0")" && pwd)"
 . "$D/env.sh"
 cd "$A"
 export VARIANT=${VARIANT:-debug}
+# (mbui's tools it runs, scripts/apk among them, built in this module's out/mbui-tools where mbui has none built from
+# these sources: mbui left as it is, as its scripts/android.sh does for an app of another module)
+export MBUI_TOOLS_OUT=${MBUI_TOOLS_OUT:-$A/out/mbui-tools}
 SDK=${ANDROID_HOME:-$HOME/Library/Android/sdk}
 NDK=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-$SDK/ndk/28.2.13676358}}
 [ -d "$NDK" ] || NDK=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1)
