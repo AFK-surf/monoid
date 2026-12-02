@@ -349,6 +349,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/acquire-shell-station.sh linux-x64 70
+      - name: Acquire launcher/mesh/runner:linux-x64 from same-SHA pipeline natives when missing
+        if: ${{ github.ref != 'refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          missing="$(node scripts/native.ts missing launcher:linux-x64 mesh:linux-x64 runner:linux-x64)"
+          [ -z "$missing" ] && exit 0
+          echo "missing linux-x64 other natives ($missing); restoring from same-SHA pipeline"
+          inbox="${STILLFAIL_NATIVE_INBOX:-${RUNNER_TEMP:-/tmp}/natives}"
+          mkdir -p "$inbox"
+          art="natives-linux-x64-other-$GITHUB_SHA"
+          run=""
+          for _ in $(seq 1 24); do
+            [ -n "$run" ] || run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].id // empty' || true)"
+            if [ -n "$run" ]; then
+              found="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" --jq '[.artifacts[] | select((.expired | not) and .name == "'"$art"'") | .name][0] // empty' || true)"
+              if [ -n "$found" ]; then
+                gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$art" -D "$inbox"
+                node scripts/native-handoff.mjs get "$inbox" "$GITHUB_SHA" --targets linux-x64
+                exit 0
+              fi
+            fi
+            sleep 5
+          done
+          echo "::warning::same-SHA artifact $art not found in pipeline run ${run:-none}"
       - name: Build the host and hand stations between the engines
         env:
           GH_TOKEN: ${{ github.token }}
