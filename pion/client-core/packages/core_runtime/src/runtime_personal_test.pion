@@ -75,6 +75,8 @@ fn rp_person_genesis(seed : Bytes) -> base_codec::Json {
 /// A signed-in session with its workspace read, this device's keys read at start (a base key, no lock signer, no key
 /// on its person's own lock yet), and `u-a`'s own lock pinned as another device of theirs began it.
 fn rp_session(h : Harness, other : Bytes) -> RuntimeSession {
+  // (the stood-in `secure.*` keeps one value for the whole run: whatever another test kept, no seed is kept here)
+  keep_sealed("rp-nothing", Bytes::new(0))
   let sess = signed_in_session(h)
   read_me(h, sess)
   answer_me(h, [IT_WS1])
@@ -101,6 +103,24 @@ fn rp_session(h : Harness, other : Bytes) -> RuntimeSession {
 }
 
 /// What is kept beside the person's own lock read once as the first act needs it (each none).
+/// The core run on, the workspace lock's signer it reads meanwhile for the genesis (`sign_key`) answered as none kept:
+/// what the stood-in `secure.*` keeps is left by other tests, so the plain file is asked whatever it is.
+fn rp_settle(h : Harness, sess : RuntimeSession) -> Unit {
+  for _i in 0..<4 {
+    let _ = drain_and_emit(sess)
+    let _ = h.rt.run_ready()
+    while true {
+      match h.take_storage_get(SIGNER_KEY) {
+        Some(c) => {
+          h.sh.answer(c.id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+          let _ = h.rt.run_ready()
+        }
+        None => break
+      }
+    }
+  }
+}
+
 fn rp_kept_read(h : Harness, sess : RuntimeSession) -> Unit {
   let hex = base_codec::hex_encode("u-a".to_bytes())
   let keys = [
@@ -134,10 +154,7 @@ test "runtime: restartOwn sent outside any task makes the key in DeviceIdentity,
     None => panic("no identity")
   }
   // (no workspace signer made here: the stood-in `secure.*` keeps one value; the genesis says none)
-  for _i in 0..<4 {
-    let _ = drain_and_emit(sess)
-    let _ = h.rt.run_ready()
-  }
+  rp_settle(h, sess)
   let hex = base_codec::hex_encode("u-a".to_bytes())
   let gkey = "personal-lock-genesis-" + hex
   let kept_genesis = match h.storage_set_text(gkey) {
@@ -184,10 +201,7 @@ test "runtime: a session stopped while the cloud is asked pins nothing, and its 
   let _ = drain_and_emit(sess)
   let _ = h.rt.run_ready()
   runtime_integration_must(h.answer_storage("storage.set", PERSONAL_KEY_ID), "the key's id kept")
-  for _i in 0..<4 {
-    let _ = drain_and_emit(sess)
-    let _ = h.rt.run_ready()
-  }
+  rp_settle(h, sess)
   let hex = base_codec::hex_encode("u-a".to_bytes())
   runtime_integration_must(h.answer_storage("storage.set", "personal-lock-genesis-" + hex), "kept")
   let post = match h.take_fetch(IT_ORIGIN + "/v1/me/personal-lock") {
