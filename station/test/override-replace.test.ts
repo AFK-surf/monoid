@@ -507,9 +507,9 @@ test("prepareReplace and setWaitConfig helpers work directly", async () => {
     writeFileSync(reader, "#!/bin/sh\n# new reader\n");
     rmSync(stage, { recursive: true, force: true });
     await prepareReplace({ app, data, stage, reader, note: "unit" });
-    const named = platform.os === "windows" ? "stillfail-pion.exe" : "stillfail-pion";
+    const named = process.platform === "win32" ? "stillfail-pion.exe" : "stillfail-pion";
     assert.equal(readFileSync(join(stage, "station", named), "utf8"), "#!/bin/sh\n# new reader\n");
-    assert.equal(existsSync(join(stage, "station", platform.os === "windows" ? "stillfail-reader.exe" : "stillfail-reader")), false);
+    assert.equal(existsSync(join(stage, "station", process.platform === "win32" ? "stillfail-reader.exe" : "stillfail-reader")), false);
 
     await setWaitConfig(data, [parseWaitSpec("pr:1234")], { app: stage });
     const raw = JSON.parse(readFileSync(join(data, "config.json"), "utf8"));
