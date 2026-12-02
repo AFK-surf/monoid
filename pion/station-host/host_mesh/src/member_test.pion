@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "station_cloud"
 import "lock"
+import "form"
 import "station_rules_bridge"
 
 // The member door's credential check against forged, foreign and stale credentials (credential.ts `verifyMember`).
@@ -199,7 +200,7 @@ test "a device on its person's own lock is let in by it, one taken off that lock
   let files = MemFs::{ files: Map::new() }
   let fail : Map[String, Bool] = Map::new()
   let flaky = station_cloud::CloudFs::{ ..files.as_fs(), write_private_text: fn(p : String, text : String) -> Result[Unit, String] { if fail.contains("on") { Err("EIO") } else { files.files.set(p, text); Ok(()) } } }
-  let q : Map[String, Int] = Map::new()
+  let q : Map[String, Array[form::Json]] = Map::new()
   let disk = station_cloud::CloudStore::open("/e", flaky)
   match personal_role(disk, state, on(s1, b1), "owner", hello([e0]), person_kept(q), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("kept at first: " + why) }
   fail.set("on", true)
@@ -215,7 +216,19 @@ test "a device on its person's own lock is let in by it, one taken off that lock
   match personal_role(disk, state, on(s1, b1), "owner", hello([e0]), person_kept(q), 1800000000L) { Ok(_) => panic("the device taken off let in, bringing the lock as it was"); Err(_) => () }
   fail.remove("on")
   match personal_role(disk, state, on(s1, b1), "owner", hello([e0]), person_kept(q), 1800000000L) { Ok(_) => panic("the device taken off let in, the disk writable again, bringing the lock from before"); Err(_) => () }
-  debug_assert(q.get("alice") == Some(3), "still set apart: a lock from before does not end it")
+  debug_assert(match q.get("alice") { Some(apart) => apart.length() == 3; None => false }, "still set apart: a lock from before does not end it")
+  // A branch as long, from before the taking off, that keeps the device taken off: weighed against the one set apart.
+  let (k3, b3) = device_of(test_seed(13))
+  let (k4, b4) = device_of(test_seed(14))
+  let (h1b, e1b) = person_entry(1L, Some(h0), "device", "{\"key\":\"" + k3 + "\",\"id\":\"" + b3 + "\",\"label\":\"Tablet\"}", s1)
+  let (_, e2b) = person_entry(2L, Some(h1b), "device", "{\"key\":\"" + k4 + "\",\"id\":\"" + b4 + "\",\"label\":\"Watch\"}", s1)
+  let f = fn(es : Array[base_codec::Json]) -> Array[form::Json] { let out : Array[form::Json] = []; for e in es { out.push(station_rules_bridge::base_to_form(e)) }; out }
+  match lock::person_chain(f([e0, e1b, e2b, e0, e1, e2]), h0, mesh_lock_crypto()) {
+    Ok(ch) => debug_assert(ch.entries.length() == 3 && base_codec::json_stringify(station_rules_bridge::form_to_base(ch.entries[2])) == base_codec::json_stringify(e2), "the rules choose the branch that took the device off")
+    Err(_) => panic("the two branches weighed")
+  }
+  match personal_role(disk, state, on(s1, b1), "owner", hello([e0, e1b, e2b]), person_kept(q), 1800000000L) { Ok(_) => panic("a branch as long that kept the device taken off let it in"); Err(_) => () }
+  debug_assert(match q.get("alice") { Some(apart) => apart.length() == 3 && base_codec::json_stringify(station_rules_bridge::form_to_base(apart[2])) == base_codec::json_stringify(e2); None => false }, "still set apart by the taking off: the other branch ends nothing")
   match personal_role(disk, state, on(s2, b2), "owner", hello([e0, e1, e2]), person_kept(q), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("kept at last: " + why) }
   debug_assert(!q.contains("alice"), "kept on disk: no longer set apart")
   let again = station_cloud::CloudStore::open("/e", flaky)

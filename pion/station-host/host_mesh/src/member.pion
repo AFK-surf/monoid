@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_shim"
 import "lock"
+import "form"
 import "mesh_door"
 import "mesh_wire"
 import "station_cloud"
@@ -131,7 +132,7 @@ struct Members {
   // A person's own lock was kept anew: every door is checked again as the call that kept it is done.
   mut recheck : Bool
   // The people whose own lock could not be kept on disk (member_person.pion `PersonKept`).
-  quarantined : Map[String,Int]
+  quarantined : Map[String,Array[form::Json]]
 }
 
 fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),sink:None,recheck:false,quarantined:Map::new()} }
