@@ -1241,8 +1241,13 @@ jobs:
     steps:
       - if: runner.environment != 'self-hosted'
         run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
-      - uses: actions/checkout@v5
-        with: { fetch-depth: 0, filter: "${{ (github.ref != 'refs/heads/main' || vars.MINI1 == 'off') && 'blob:none' || '' }}" }
+      - if: runner.environment == 'self-hosted'
+        uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - if: runner.environment != 'self-hosted'
+        uses: actions/checkout@v5
+      - if: runner.environment != 'self-hosted'
+        run: bash scripts/git-history.sh main
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       # (GitHub's: the pinned Node, and rustup's Rust the image has, in a target of the job's own; no sccache there)
