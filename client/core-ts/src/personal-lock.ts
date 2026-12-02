@@ -1654,6 +1654,13 @@ export class PersonalLock {
     });
   }
 
+  /// Active personal signer key for `sub` when this device is currently a member of `sub`'s pinned personal lock
+  /// (including TOFU-claimed per-account keys). Used when rejoining another root so the approving device adds the
+  /// exact key that can later sign a `supersedes` attestation for the old root.
+  activeKey(sub: string): string | null {
+    return this.standing(sub) === "member" ? this.#keyOf(sub) : null;
+  }
+
   /// Chain-derived active personal signer key for `sub`: chooses from `{ claimedPreReg(sub), #myKey }` whichever is on
   /// `sub`'s currently pinned chain (newest entry if both appear on the chain). Never returns an unclaimed pre-reg key.
   #keyOf(sub: string): string | null {
@@ -1787,11 +1794,15 @@ export class PersonalLock {
   }
 
   /// Record roots this device was an active signer on that must still be attested via `supersedes` on the pinned chain.
-  #markSupersedeDue(sub: string, roots: readonly string[]): Effect.Effect<void, CoreError> {
+  #markSupersedeDue(
+    sub: string,
+    roots: readonly string[],
+    target?: { genesis: string; entries: readonly Entry[]; key: string | null },
+  ): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
-      const pinned = this.#pinned.get(sub);
-      const selfGenesis = pinned && pinned.length > 0 ? entryHash(pinned[0]!) : null;
-      const myKey = this.#keyOf(sub);
+      const pinned = target?.entries ?? this.#pinned.get(sub);
+      const selfGenesis = target?.genesis ?? (pinned && pinned.length > 0 ? entryHash(pinned[0]!) : null);
+      const myKey = target !== undefined ? target.key : this.#keyOf(sub);
       const said = selfGenesis !== null && pinned !== undefined ? personSupersedes(pinned, selfGenesis) : new Map<string, Set<string>>();
       const had = this.#supersedeDue.get(sub) ?? new Set<string>();
       const next = new Set<string>();
@@ -3806,12 +3817,18 @@ export class PersonalLock {
           }
         }
       }
+      const targetGenesis = entryHash(entries[0]!);
+      if (dueBefore.length > 0) {
+        // Persist due supersessions BEFORE pinning the replacement root so a crash between `#pin` and `#leave`
+        // cannot lose the obligation to supersede `before`.
+        yield* this.#markSupersedeDue(sub, dueBefore, { genesis: targetGenesis, entries, key: beforeKey });
+      }
       yield* this.#pin(sub, entries);
       this.#putSeen(sub, null);
       this.#candidates.delete(sub);
       // (`#leave` never keeps the root pinned now as left: the one joined is taken out where it was)
       yield* this.#leave(sub, by !== undefined && other ? [before!] : []);
-      yield* this.#markSupersedeDue(sub, dueBefore);
+      if (dueBefore.length === 0) yield* this.#markSupersedeDue(sub, []);
       this.#env.changed();
     });
   }

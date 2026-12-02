@@ -403,7 +403,18 @@ test "person_sync: leaving wsA while staying in unlocked wsB still refreshes kep
   let vl1 = personal_vault_lock("ws_b", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: [(old_g, [old_e0, old_e1]), (new_g, [new_e0])], member_emails: members })
   assert_true(vl1.persons.get("bob") == None)
   let conf1 = personal_vault_conflicts("ws_b", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: [(old_g, [old_e0, old_e1]), (new_g, [new_e0])], member_emails: members })
-  assert_true(conf1 == ["bob"])
+  match conf1 {
+    form::Json::Obj(entries) => {
+      assert_true(entries.length() == 1)
+      let (sub, val) = entries[0]
+      assert_true(sub == "bob")
+      match val {
+        form::Json::Arr(chains) => assert_true(chains.length() == 2)
+        _ => assert_true(false)
+      }
+    }
+    _ => assert_true(false)
+  }
 
   // 3. Equal-timestamp competing roots also fail closed deterministically regardless of insertion order.
   let eq_a0 = ps_make_genesis("carol", ps_dev1_seed, 1700001000.0, "ca")
@@ -830,7 +841,18 @@ test "person_sync: personal_vault_lock pure directed supersession, fail-closed c
   let src_ba = PersonalLockSources::{ ..src_ab, chains: [(g_e, [e0, e1]), (g_a, [a0])] }
   assert_true(personal_vault_lock("ws_s", src_ab).persons.get("alice") == None)
   assert_true(personal_vault_lock("ws_s", src_ba).persons.get("alice") == None)
-  assert_true(personal_vault_conflicts("ws_s", src_ab) == ["alice"])
+  match personal_vault_conflicts("ws_s", src_ab) {
+    form::Json::Obj(entries) => {
+      assert_true(entries.length() == 1)
+      let (sub, val) = entries[0]
+      assert_true(sub == "alice")
+      match val {
+        form::Json::Arr(chains) => assert_true(chains.length() == 2)
+        _ => assert_true(false)
+      }
+    }
+    _ => assert_true(false)
+  }
   assert_true(!personal_vault_chains("ws_s", src_ab).contains("alice"))
 
   // 2. Forged supersession by Eve (signer d3 is not active on A) is ignored -> stays conflicted (`None`).
@@ -843,7 +865,18 @@ test "person_sync: personal_vault_lock pure directed supersession, fail-closed c
     member_emails: members,
   }
   assert_true(personal_vault_lock("ws_s", src_forged).persons.get("alice") == None)
-  assert_true(personal_vault_conflicts("ws_s", src_forged) == ["alice"])
+  match personal_vault_conflicts("ws_s", src_forged) {
+    form::Json::Obj(entries) => {
+      assert_true(entries.length() == 1)
+      let (sub, val) = entries[0]
+      assert_true(sub == "alice")
+      match val {
+        form::Json::Arr(chains) => assert_true(chains.length() == 2)
+        _ => assert_true(false)
+      }
+    }
+    _ => assert_true(false)
+  }
 
   // 3. Single surviving device d1 of multi-device root [d1, d2] supersedes old root; transitive old -> mid -> new.
   let a1_d2 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g_a, 1700001001.0, d2_pub, "d2")
@@ -859,7 +892,10 @@ test "person_sync: personal_vault_lock pure directed supersession, fail-closed c
     cert_ok: ok_cert,
   }
   assert_true(personal_vault_lock("ws_s", src_trans).persons.get("alice") == Some(g_new))
-  assert_true(personal_vault_conflicts("ws_s", src_trans).length() == 0)
+  match personal_vault_conflicts("ws_s", src_trans) {
+    form::Json::Obj(entries) => assert_true(entries.length() == 0)
+    _ => assert_true(false)
+  }
 
   // 4. Mutual cycle (c1 <-> c2): neither is strictly dropped -> fails closed (`None`, conflict reported).
   let c1_0 = ps_make_genesis("alice", ps_dev1_seed, 1700004000.0, "c1")
@@ -873,5 +909,16 @@ test "person_sync: personal_vault_lock pure directed supersession, fail-closed c
     member_emails: members,
   }
   assert_true(personal_vault_lock("ws_s", src_cycle).persons.get("alice") == None)
-  assert_true(personal_vault_conflicts("ws_s", src_cycle) == ["alice"])
+  match personal_vault_conflicts("ws_s", src_cycle) {
+    form::Json::Obj(entries) => {
+      assert_true(entries.length() == 1)
+      let (sub, val) = entries[0]
+      assert_true(sub == "alice")
+      match val {
+        form::Json::Arr(chains) => assert_true(chains.length() == 2)
+        _ => assert_true(false)
+      }
+    }
+    _ => assert_true(false)
+  }
 }

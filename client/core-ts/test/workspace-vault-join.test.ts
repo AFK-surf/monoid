@@ -157,7 +157,7 @@ function joinStation(opts: { roles: Record<string, string>; chains?: Record<stri
         return { item: body };
       }
       case "GET /vault/boxes":
-        return opts.chains ? { boxes: [...boxes.values()], chains: opts.chains, roles: opts.roles } : { boxes: [...boxes.values()] };
+        return opts.chains ? { boxes: [...boxes.values()], chains: opts.chains, roles: opts.roles, conflicts: {} } : { boxes: [...boxes.values()] };
       case "PUT /vault/boxes":
         if (!signedOk(body, TAG.box)) return status(400, { error: "signature", code: "vault_invalid" });
         boxes.set(body.device, body);

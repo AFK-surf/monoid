@@ -2169,13 +2169,13 @@ function laterHello(subs: readonly string[]): J {
 export function personalBegin(inner: Inner, subs: string[], elsewhere?: readonly Device[]): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
     const personal = inner.adb.personal();
-    const key = yield* personal.makeKey();
+    const asks = elsewhere === undefined ? subs : subs.slice(0, 1);
+    const key = (asks.length === 1 ? personal.activeKey(asks[0]!) : null) ?? (yield* personal.makeKey());
     // (the key it signs the workspaces' locks with, made now as `begin` makes it: a new device has none yet, and
     // without one the device that approves it puts it in none of them)
     const signer = yield* Effect.mapError(Signer.make(inner.host), (e) => CoreError.plainly("lock_key", e, t("core-misc.lock.keyNotKept", { error: asCoreError(e).message })));
     signerKnown(inner, signer.id);
     const base = (yield* inner.mesh()).deviceId();
-    const asks = elsewhere === undefined ? subs : subs.slice(0, 1);
     const boxed = inner.host.appKeys === true ? yield* Effect.orElseSucceed(pairBoxCerts(inner, base, signer, asks, []), () => null) : null;
     const before = tryings.get(inner);
     if (before) drop(before);

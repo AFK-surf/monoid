@@ -83,5 +83,14 @@ plantp "B confirms compared root without verifying B's approval entry on that ro
   "In(<'pdevice', pk(sa), pk(~k), pk(~w), pk(sa), sign(<'pdevice', pk(sa), pk(~k), pk(~w)>, sa)>)," "In(<'pdevice', pk(sa), pk(~k), pk(~w), pk(sa)>),"
 plantp "a station accepts a pdevice entry across roots (cross-root replay by malicious cloud)" each_key_as_its_signer_approved \
   "sign(<'pdevice', root, pkNew, wk>, s)" "sign(<'pdevice', otherRoot, pkNew, wk>, s)"
+plantp "a station accepts a supersession unsigned" supersession_as_its_signer_said \
+  "In(<'supersedes', oldRoot, newRoot, pk(s), sign(<'supersedes', oldRoot, newRoot>, s)>)" \
+  "In(<'supersedes', oldRoot, newRoot, pk(s)>)"
+plantp "a station accepts a supersession across old roots (cross-root replay)" supersession_as_its_signer_said \
+  "sign(<'supersedes', oldRoot, newRoot>, s)" "sign(<'supersedes', otherOld, newRoot>, s)"
+plantp "a station accepts a supersession with swapped target root" supersession_as_its_signer_said \
+  "sign(<'supersedes', oldRoot, newRoot>, s)" "sign(<'supersedes', oldRoot, otherNew>, s)"
+plantp "a station accepts a supersession reusing a pdevice signature tag" supersession_as_its_signer_said \
+  "sign(<'supersedes', oldRoot, newRoot>, s)" "sign(<'pdevice', oldRoot, newRoot, otherWk>, s)"
 rm -rf "$work"
 exit $bad

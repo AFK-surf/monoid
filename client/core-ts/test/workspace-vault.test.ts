@@ -71,6 +71,8 @@ function sharedStation(opts: {
   safeMode: boolean;
   roles: Record<string, string>;
   chains?: Record<string, Entry[]>;
+  conflicts?: Record<string, Entry[][]>;
+  omitConflicts?: boolean;
   lockEntries?: Entry[];
   rejectUnknownMembers?: boolean;
 }) {
@@ -81,6 +83,7 @@ function sharedStation(opts: {
   const requests: Request[] = [];
   const plain = new Map<string, any>();
   const saves: unknown[] = [];
+  let putVaultsCount = 0;
 
   const replyFor = (viewerSub: string) => (req: HttpRequest): unknown => {
     const path = req.url.replace("https://stillfail.test/admin/api", "");
@@ -122,6 +125,7 @@ function sharedStation(opts: {
           if (!signedOk(key.cert, TAG.box) || "sub" in key.cert || "own" in key.cert) return status(400, { error: "bad cert", code: "vault_invalid" });
         }
         vaults.set(body.id, body);
+        putVaultsCount++;
         return { vault: body };
       }
       case "GET /vault/items": {
@@ -142,7 +146,9 @@ function sharedStation(opts: {
       case "GET /vault/boxes":
         return opts.safeMode
           ? { boxes: [...boxes.values()] }
-          : { boxes: [...boxes.values()], chains: { ...(opts.chains ?? {}) }, roles: { ...opts.roles } };
+          : opts.omitConflicts
+            ? { boxes: [...boxes.values()], chains: { ...(opts.chains ?? {}) }, roles: { ...opts.roles } }
+            : { boxes: [...boxes.values()], chains: { ...(opts.chains ?? {}) }, roles: { ...opts.roles }, conflicts: { ...(opts.conflicts ?? {}) } };
       case "PUT /vault/boxes":
         if (!signedOk(body, TAG.box)) return status(400, { error: "signature", code: "vault_invalid" });
         boxes.set(body.device, body);
@@ -159,7 +165,11 @@ function sharedStation(opts: {
     }
   };
 
-  return { ws, vaults, items, boxes, requests, plain, saves, replyFor };
+  return {
+    ws, vaults, items, boxes, requests, plain, saves, replyFor,
+    opts,
+    get putVaultsCount() { return putVaultsCount; },
+  };
 }
 
 let memberDeviceSeq = 0;
@@ -813,5 +823,163 @@ test("non-safe-mode unseen cloud member: creates with all members on new station
     assert.ok(!setErr.message.includes("is not in the lock"), `expected localized error, got: ${setErr.message}`);
   } finally {
     aliceOld.core.close();
+  }
+});
+
+test("Round 3 E2E: structured member conflict UI view, vault.acceptMemberLock + 3rd-root re-trigger, legacy auto-grant guard, and mid-write TOCTOU abort", async () => {
+  const aliceSeed = fill(121), alicePSeed = fill(131);
+  const bobASeed = fill(122), bobAPSeed = fill(132);
+  const bobBSeed = fill(123), bobBPSeed = fill(133);
+  const bobCSeed = fill(124), bobCPSeed = fill(134);
+  const aliceDev = "a1".repeat(32), bobDevA = "b1".repeat(32), bobDevB = "b2".repeat(32), bobDevC = "b3".repeat(32);
+  const aliceKey = edKey(aliceSeed), bobKeyA = edKey(bobASeed), bobKeyB = edKey(bobBSeed), bobKeyC = edKey(bobCSeed);
+  const wsMembers = [
+    { sub: "alice", email: "alice@x.com", name: "Alice", role: "owner" },
+    { sub: "bob", email: "bob@x.com", name: "Bob", role: "member" },
+  ];
+  const aliceChain = makePersonalChain("alice", aliceDev, alicePSeed, aliceKey.id);
+  const bobChainA = makePersonalChain("bob", bobDevA, bobAPSeed, bobKeyA.id);
+  const bobChainB = makePersonalChain("bob", bobDevB, bobBPSeed, bobKeyB.id);
+  const bobChainC = makePersonalChain("bob", bobDevC, bobCPSeed, bobKeyC.id);
+  const rootBobA = entryHash(bobChainA[0]!);
+  const rootBobB = entryHash(bobChainB[0]!);
+  const rootBobC = entryHash(bobChainC[0]!);
+
+  // 1. Upgraded station reports structured conflict for Bob (`bobChainA` vs `bobChainB`).
+  const st = sharedStation({
+    safeMode: false,
+    roles: { alice: "owner", bob: "member" },
+    chains: { alice: aliceChain },
+    conflicts: { bob: [bobChainA, bobChainB] },
+  });
+  const alice = await makeMemberDevice({ sub: "alice", email: "alice@x.com", devId: aliceDev, signerSeed: aliceSeed, personalSeed: alicePSeed, st, wsMembers, safeMode: false, personalChain: aliceChain });
+  const bobA = await makeMemberDevice({ sub: "bob", email: "bob@x.com", devId: bobDevA, signerSeed: bobASeed, personalSeed: bobAPSeed, st, wsMembers, safeMode: false, personalChain: bobChainA });
+  try {
+    await alice.ask("vault.setup", {});
+    await bobA.ask("vault.setup", {});
+    await alice.sync();
+
+    // vaultsView surfaces memberConflicts.bob with 2 candidate roots, 16-char lock codes, and device names.
+    const view1 = vaultsView(alice.core.inner, "ws") as any;
+    const conflict1 = view1.memberConflicts?.bob;
+    assert.ok(conflict1, "vaultsView must expose memberConflicts.bob");
+    assert.deepEqual(new Set(conflict1.candidates.map((c: any) => c.genesis)), new Set([rootBobA, rootBobB]));
+    for (const cand of conflict1.candidates) {
+      assert.equal(cand.code.replace(/-/g, "").length, 16, "candidate lock code must be 16 chars (grouped)");
+      assert.ok(Array.isArray(cand.devices) && cand.devices.length >= 1, "candidate lists device names");
+    }
+
+    // Explicit vault.create with conflicted Bob fails with vault_member_conflict.
+    const createErr = await alice.askErr("vault.create", { name: "Blocked", scope: "workspace", members: ["alice", "bob"] });
+    assert.equal(createErr.code, "vault_member_conflict");
+
+    // Default vault.create (no explicit members) skips conflicted Bob and creates vault for Alice only.
+    const team = await alice.ask("vault.create", { name: "Team", scope: "workspace" });
+    assert.deepEqual(st.vaults.get(team.id)!.members, ["alice"]);
+
+    // addMember / setMembers for conflicted Bob fail with vault_member_conflict.
+    const addErr = await alice.askErr("vault.addMember", { vault: team.id, sub: "bob" });
+    assert.equal(addErr.code, "vault_member_conflict");
+    const setErr = await alice.askErr("vault.setMembers", { vault: team.id, members: ["alice", "bob"] });
+    assert.equal(setErr.code, "vault_member_conflict");
+
+    // Alice explicitly accepts Bob's rootBobA via vault.acceptMemberLock -> resolves conflict and stays resolved across re-sync!
+    await alice.ask("vault.acceptMemberLock", { sub: "bob", genesis: rootBobA });
+    await alice.sync();
+    const view2 = vaultsView(alice.core.inner, "ws") as any;
+    assert.equal(view2.memberConflicts?.bob, undefined, "accepted root clears memberConflicts.bob even when lagging station still lists A and B");
+
+    // Now Alice can add Bob and wrap to bobDevA!
+    await alice.ask("vault.addMember", { vault: team.id, sub: "bob" });
+    const vAfterAdd = st.vaults.get(team.id)!;
+    assert.deepEqual([...vAfterAdd.members].sort(), ["alice", "bob"]);
+    assert.ok(vAfterAdd.keys.some((k) => k.cert.device === bobDevA), "bobDevA received wrapped vault key after acceptMemberLock");
+
+    // A brand-new unseen 3rd root (`bobChainC`) arrives -> conflict MUST re-trigger immediately!
+    st.opts.conflicts = { bob: [bobChainA, bobChainB, bobChainC] };
+    await alice.sync();
+    const view3 = vaultsView(alice.core.inner, "ws") as any;
+    assert.ok(view3.memberConflicts?.bob, "unseen 3rd root must re-trigger memberConflicts.bob");
+    assert.ok(view3.memberConflicts.bob.roots.includes(rootBobC));
+  } finally {
+    alice.core.close();
+    bobA.core.close();
+  }
+
+  // 2. Legacy station (`omitConflicts: true`): default vault.create MUST NOT auto-wrap Bob's key,
+  //    whereas once the station upgrades (`omitConflicts: false`), automatic wrapping includes Bob!
+  const stLeg = sharedStation({
+    safeMode: false,
+    roles: { alice: "owner", bob: "member" },
+    chains: { alice: aliceChain, bob: bobChainA },
+    omitConflicts: true,
+  });
+  const aliceLeg = await makeMemberDevice({ sub: "alice", email: "alice@x.com", devId: aliceDev, signerSeed: aliceSeed, personalSeed: alicePSeed, st: stLeg, wsMembers, safeMode: false, personalChain: aliceChain });
+  const bobLeg = await makeMemberDevice({ sub: "bob", email: "bob@x.com", devId: bobDevA, signerSeed: bobASeed, personalSeed: bobAPSeed, st: stLeg, wsMembers, safeMode: false, personalChain: bobChainA });
+  try {
+    await aliceLeg.ask("vault.setup", {});
+    await bobLeg.ask("vault.setup", {});
+    await aliceLeg.sync();
+    const legVault = await aliceLeg.ask("vault.create", { name: "LegTeam", scope: "workspace" });
+    assert.equal(stLeg.vaults.get(legVault.id)!.keys.some((k) => k.cert.device === bobDevA), false, "legacy-only station must not auto-wrap teammate device");
+
+    // Station upgrades (starts sending `conflicts: {}`) -> next sync attests Bob's chain and `#missing` auto-wraps bobDevA!
+    stLeg.opts.omitConflicts = false;
+    await aliceLeg.sync();
+    await aliceLeg.host.time.pass(500);
+    assert.equal(stLeg.vaults.get(legVault.id)!.keys.some((k) => k.cert.device === bobDevA), true, "upgraded station attestation enables automatic wrapping via #missing");
+  } finally {
+    aliceLeg.core.close();
+    bobLeg.core.close();
+  }
+
+  // 3. Mid-write TOCTOU abort: Bob is clean before unlock; while unlock (`secureAsk`) pauses, a background sync
+  //    receives a conflict for Bob -> addMember aborts with `vault_member_conflict` and NEVER sends PUT /vault/vaults!
+  const stToc = sharedStation({
+    safeMode: false,
+    roles: { alice: "owner", bob: "member" },
+    chains: { alice: aliceChain, bob: bobChainA },
+  });
+  const aliceToc = await makeMemberDevice({ sub: "alice", email: "alice@x.com", devId: aliceDev, signerSeed: aliceSeed, personalSeed: alicePSeed, st: stToc, wsMembers, safeMode: false, personalChain: aliceChain });
+  const bobToc = await makeMemberDevice({ sub: "bob", email: "bob@x.com", devId: bobDevA, signerSeed: bobASeed, personalSeed: bobAPSeed, st: stToc, wsMembers, safeMode: false, personalChain: bobChainA });
+  try {
+    await aliceToc.ask("vault.setup", {});
+    await bobToc.ask("vault.setup", {});
+    await aliceToc.sync();
+    const tocVault = await aliceToc.ask("vault.create", { name: "TocTeam", scope: "workspace", members: ["alice"] });
+    // Expire Alice's cached unlock so addMember must re-invoke `secureGet("vault-box")` (which opens the TOCTOU window).
+    await aliceToc.host.time.pass(6 * 60_000);
+    const putsBefore = stToc.putVaultsCount;
+    const origGet = aliceToc.host.secureGet!.bind(aliceToc.host);
+    let releaseUnlock!: () => void;
+    let hooked = false;
+    const unlockReached = new Promise<void>((resolve) => {
+      aliceToc.host.secureGet = (k: string, opts: { user: boolean; prompt?: string; reason?: string }) => {
+        if (!hooked && k === "vault-box") {
+          hooked = true;
+          return Effect.flatMap(
+            Effect.promise(async () => {
+              resolve();
+              await new Promise<void>((r) => { releaseUnlock = r; });
+            }),
+            () => origGet(k, opts),
+          );
+        }
+        return origGet(k, opts);
+      };
+    });
+    const addPromise = aliceToc.askErr("vault.addMember", { vault: tocVault.id, sub: "bob" });
+    await unlockReached;
+    // While Alice is paused at biometric unlock, Bob's conflict arrives on the station and syncs!
+    stToc.opts.chains = { alice: aliceChain };
+    stToc.opts.conflicts = { bob: [bobChainA, bobChainB] };
+    await aliceToc.sync();
+    releaseUnlock();
+    const tocErr = await addPromise;
+    assert.equal(tocErr.code, "vault_member_conflict", "mid-write TOCTOU conflict must abort addMember");
+    assert.equal(stToc.putVaultsCount, putsBefore, "aborted TOCTOU addMember must NEVER send PUT /vault/vaults");
+  } finally {
+    aliceToc.core.close();
+    bobToc.core.close();
   }
 });

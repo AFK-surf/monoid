@@ -800,10 +800,10 @@ export class Cloud {
   }
 
   /// Members with unresolved multi-root personal-lock conflicts outside security mode (GET /vault/boxes `conflicts`).
-  vaultConflicts(ws?: string | null, held?: VaultsHeld): string[] {
+  vaultConflicts(ws?: string | null, held?: VaultsHeld): Record<string, unknown[][]> {
     const at = ws === undefined || ws === null || ws === this.home() ? null : ws;
     const id = this.idOf(at);
-    if (id === "" || this.locked(at) !== null) return [];
+    if (id === "" || this.locked(at) !== null) return {};
     return personalVaultConflicts(id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held);
   }
 

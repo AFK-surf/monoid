@@ -256,20 +256,44 @@ fn bare_lock_state(
   }
 }
 
-/// Pure directed-supersession selection: returns `(Some(winner), false)` when 1 unsuperseded root remains,
-/// `(None, true)` on explicit multi-root conflict (`>= 2` unsuperseded roots), and `(None, false)` when empty.
-fn choose_person_log(logs : Array[FoldedPerson]) -> (Option[FoldedPerson], Bool) {
+fn sort_folded_by_genesis(xs : Array[FoldedPerson]) -> Array[FoldedPerson] {
+  let out : Array[FoldedPerson] = []
+  let mut i = 0
+  while i < xs.length() {
+    out.push(xs[i])
+    i = i + 1
+  }
+  let mut a = 1
+  while a < out.length() {
+    let cur = out[a]
+    let mut b = a
+    while b > 0 && out[b - 1].genesis > cur.genesis {
+      out[b] = out[b - 1]
+      b = b - 1
+    }
+    out[b] = cur
+    a = a + 1
+  }
+  out
+}
+
+/// Pure directed-supersession selection: returns `(Some(winner), [])` when 1 unsuperseded root remains,
+/// `(None, sorted_candidates)` on explicit multi-root conflict (`>= 2` unsuperseded roots), and `(None, [])` when empty.
+fn choose_person_log(logs : Array[FoldedPerson]) -> (Option[FoldedPerson], Array[FoldedPerson]) {
   let pool = unsuperseded_logs(logs)
   if pool.length() == 1 {
-    return (Some(pool[0]), false)
+    return (Some(pool[0]), [])
   }
-  (None, pool.length() > 1)
+  if pool.length() > 1 {
+    return (None, sort_folded_by_genesis(pool))
+  }
+  (None, [])
 }
 
 fn select_person_logs(
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
-) -> (form::OrderedMap[FoldedPerson], Array[String]) {
+) -> (form::OrderedMap[FoldedPerson], form::OrderedMap[Array[FoldedPerson]]) {
   let max_candidates = 32
   let by_sub : form::OrderedMap[form::OrderedMap[FoldedPerson]] = form::OrderedMap::new()
   let mut i = 0
@@ -309,20 +333,20 @@ fn select_person_logs(
     i = i + 1
   }
   let picked : form::OrderedMap[FoldedPerson] = form::OrderedMap::new()
-  let conflicts : Array[String] = []
+  let conflicts : form::OrderedMap[Array[FoldedPerson]] = form::OrderedMap::new()
   let entries = by_sub.entries()
   let mut ei = 0
   while ei < entries.length() {
     let (sub, by_root) = entries[ei]
     let logs = by_root.values()
-    let (chosen, is_conflict) = choose_person_log(logs)
+    let (chosen, conflicting) = choose_person_log(logs)
     match chosen {
       Some(winner) => picked.set(sub, winner)
-      None => if is_conflict { conflicts.push(sub) }
+      None => if conflicting.length() > 1 { conflicts.set(sub, conflicting) }
     }
     ei = ei + 1
   }
-  (picked, sort_str_array(conflicts))
+  (picked, conflicts)
 }
 
 fn normalize_role(r : Option[String]) -> String {
@@ -466,12 +490,32 @@ pub fn personal_vault_chains(
   out
 }
 
-/// Members with >= 2 unsuperseded personal-lock roots on this station outside security mode (sorted).
+/// Conflicting unsuperseded personal-lock candidate chains per member on this station outside security mode
+/// (keyed by sorted `sub`, each member's chains sorted by `genesis`).
 pub fn personal_vault_conflicts(
   _ws : String,
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
-) -> Array[String] {
+) -> form::Json {
   let (_, conflicts) = select_person_logs(sources, verify_fn)
-  conflicts
+  let subs = sort_str_array(conflicts.keys())
+  let fields : Array[(String, form::Json)] = []
+  let mut i = 0
+  while i < subs.length() {
+    let sub = subs[i]
+    match conflicts.get(sub) {
+      Some(list) => {
+        let chains_json : Array[form::Json] = []
+        let mut j = 0
+        while j < list.length() {
+          chains_json.push(form::Json::Arr(list[j].chain))
+          j = j + 1
+        }
+        fields.push((sub, form::Json::Arr(chains_json)))
+      }
+      None => ()
+    }
+    i = i + 1
+  }
+  form::Json::Obj(fields)
 }

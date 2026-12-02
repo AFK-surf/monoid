@@ -230,6 +230,99 @@ fn vault_pending_recovery_node(b : @view.View, core : Core, ws : () -> String, v
   })
 }
 
+fn vault_member_conflict_subs(v : Json?) -> Array[String] {
+  match field(v, "memberConflicts") {
+    Some(Object(o)) => {
+      let subs : Array[String] = []
+      for sub, _ in o {
+        if sub != "" {
+          subs.push(sub)
+        }
+      }
+      subs.sort()
+      subs
+    }
+    _ => []
+  }
+}
+
+fn vault_member_conflict_node(
+  b : @view.View,
+  core : Core,
+  ws : () -> String,
+  v : () -> Json?,
+  sub : String,
+) -> Unit {
+  let entry = fn() { field(field(v(), "memberConflicts"), sub) }
+  let name = fn() {
+    let n = text(entry(), "name")
+    if n != "" { n } else { sub }
+  }
+  let cands = fn() { items(entry(), "candidates") }
+  @sf.page_card_node(b, fn(k) {
+    @sf.card_lines_node(
+      k,
+      fn() { @sf.t("web-pages.vault.memberConflict.title") },
+      words=fn() { @sf.t("web-pages.vault.memberConflict.words", args=[("name", name())]) },
+      note=fn() { @sf.t("web-pages.vault.memberConflict.note") },
+    )
+    k.box(fn(list) {
+      @sf.style_node(list, fn() { vt_tofu_body })
+      list.each(cands, fn(c) { text(Some(c), "genesis") }, fn(row, c) {
+        let cv = fn() { Some(c.get()) }
+        let code = fn() { text(cv(), "code") }
+        let devices = fn() {
+          items(cv(), "devices")
+          .filter_map(fn(d) {
+            match d {
+              String(s) if s != "" => Some(s)
+              _ => None
+            }
+          })
+          .join(" · ")
+        }
+        @sf.style_node(row, fn() { vt_code_box })
+        row
+        .words_runs(
+          By(fn() {
+            [
+              @ui.span(@sf.t("web-pages.vault.memberConflict.codeLabel"), color=@sf.theme().p.muted),
+              @ui.span(code(), mono=true, bold=true, color=@sf.theme().p.text),
+            ]
+          }),
+          look=@ui.style_words(@sf.meta.then(@sf.full_words)),
+        )
+        |> ignore
+        row.show(fn() { devices() != "" }, fn(d) {
+          @sf.words_node(d, devices, fn() { @sf.meta.then(@sf.full_words) }) |> ignore
+        })
+        @sf.button_node(
+          row,
+          fn() { @sf.t("web-pages.vault.memberConflict.accept") },
+          fn() {
+            let genesis = text(@signals.untracked(cv), "genesis")
+            if genesis != "" {
+              vault_act(
+                core,
+                @signals.untracked(ws),
+                "acceptMemberLock",
+                [("sub", str(sub)), ("genesis", str(genesis))],
+                @sf.t("web-pages.vault.memberConflict.acceptWhat"),
+                done=@sf.t("web-pages.vault.memberConflict.accepted"),
+              )
+            }
+          },
+          tone=Primary,
+          busy=fn() { is_doing(core, ["vault.acceptMemberLock"], [("workspace", ws()), ("sub", sub)]) },
+          card_words=true,
+        )
+        |> ignore
+      })
+    })
+    |> ignore
+  })
+}
+
 fn vault_library_keys(v : Json?) -> Array[String] {
   let plain = flag(v, "plain")
   let vaults = items(v, "vaults")
@@ -239,6 +332,11 @@ fn vault_library_keys(v : Json?) -> Array[String] {
   }
   if !plain && flag(v, "recoveryLost") {
     out.push("recovery-lost")
+  }
+  if !plain {
+    for sub in vault_member_conflict_subs(v) {
+      out.push("member-conflict/" + sub)
+    }
   }
   if items(v, "requests").length() > 0 {
     out.push("requests")
@@ -304,6 +402,10 @@ fn vault_library_block(
   match key {
     "pending-recovery" => vault_pending_recovery_node(b, core, ws, v)
     "recovery-lost" => @sf.page_card_node(b, fn(k) { @sf.card_lines_node(k, fn() { @sf.t("web-pages.vault.recoveryLost") }) })
+    k if k.has_prefix("member-conflict/") => {
+      let sub = k.exact_view(start=16).to_owned()
+      vault_member_conflict_node(b, core, ws, v, sub)
+    }
     "requests" => {
       let requests = fn() { items(v(), "requests") }
       // (how many beside its title: sec_section's, 待批准 · 1 narrow, the accent's count beside it wide)

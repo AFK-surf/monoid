@@ -88,11 +88,17 @@ function bare(ws: string, members: Map<string, Member>, devices: Map<string, Dev
 
 /// Picks one personal-lock chain for `sub` using pure directed supersession (`unsupersededPersonChains`):
 /// - 1 unsuperseded root -> unambiguous winner.
-/// - >= 2 unsuperseded roots -> explicit conflict (fail closed: `selected: null, conflict: true`).
-function chosen(logs: Folded[]): { selected: Folded | null; conflict: boolean } {
+/// - >= 2 unsuperseded roots -> explicit conflict (fail closed: `selected: null` + sorted candidate chains).
+function chosen(logs: Folded[]): { selected: Folded | null; conflicting: Folded[] } {
   const pool = unsupersededPersonChains(logs);
-  if (pool.length === 1) return { selected: pool[0]!, conflict: false };
-  return { selected: null, conflict: pool.length > 1 };
+  if (pool.length === 1) return { selected: pool[0]!, conflicting: [] };
+  if (pool.length > 1) {
+    return {
+      selected: null,
+      conflicting: [...pool].sort((a, b) => (a.genesis < b.genesis ? -1 : a.genesis > b.genesis ? 1 : 0)),
+    };
+  }
+  return { selected: null, conflicting: [] };
 }
 
 function selectLogs(
@@ -100,7 +106,7 @@ function selectLogs(
   from: PersonalSources,
   held?: VaultsHeld,
   knownSubs?: ReadonlySet<string>,
-): { vaults: Vault[] | null; picked: Map<string, Folded>; conflicts: Set<string> } {
+): { vaults: Vault[] | null; picked: Map<string, Folded>; conflicts: Map<string, Folded[]> } {
   // Scope personal logs to members of `ws` (seen members, known roles, active vaults in `ws`) or logs explicitly heard
   // in `ws`: never let another workspace's personal chain leak into `ws` or overwrite a shared device's owner.
   const vaults = held === undefined ? null : held.vaults(ws);
@@ -135,11 +141,11 @@ function selectLogs(
     }
   }
   const picked = new Map<string, Folded>();
-  const conflicts = new Set<string>();
+  const conflicts = new Map<string, Folded[]>();
   for (const [sub, byRoot] of logs) {
-    const { selected, conflict } = chosen([...byRoot.values()]);
+    const { selected, conflicting } = chosen([...byRoot.values()]);
     if (selected !== null) picked.set(sub, selected);
-    else if (conflict) conflicts.add(sub);
+    else if (conflicting.length > 1) conflicts.set(sub, conflicting);
   }
   return { vaults, picked, conflicts };
 }
@@ -152,11 +158,15 @@ export function personalVaultChains(ws: string, from: PersonalSources, held?: Va
   return out;
 }
 
-/// Members with >= 2 unsuperseded personal-lock roots on this station (for GET /vault/boxes `conflicts` outside
-/// security mode), sorted deterministically.
-export function personalVaultConflicts(ws: string, from: PersonalSources, held?: VaultsHeld): string[] {
+/// Conflicting unsuperseded personal-lock candidate chains per member on this station (for GET /vault/boxes
+/// `conflicts` outside security mode), keyed by sorted `sub` with each member's chains sorted by `genesis`.
+export function personalVaultConflicts(ws: string, from: PersonalSources, held?: VaultsHeld): Record<string, unknown[][]> {
   const { conflicts } = selectLogs(ws, from, held);
-  return [...conflicts].sort();
+  const out: Record<string, unknown[][]> = {};
+  for (const sub of [...conflicts.keys()].sort()) {
+    out[sub] = conflicts.get(sub)!.map((f) => f.chain);
+  }
+  return out;
 }
 
 function makeLock(ws: string, from: PersonalSources, held?: VaultsHeld): LockState {

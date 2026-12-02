@@ -25,8 +25,8 @@ export type VaultDeps = {
   lock(workspace: string, viewer?: Viewer): LockState | null;
   /// The personal chains selected for each member outside security mode (cloud/vault-lock.ts `personalVaultChains`).
   chains?(workspace: string): Record<string, unknown[]>;
-  /// Members with unresolved multi-root personal-lock conflicts outside security mode (`personalVaultConflicts`).
-  conflicts?(workspace: string): string[];
+  /// Conflicting unsuperseded personal-lock candidate chains per member outside security mode (`personalVaultConflicts`).
+  conflicts?(workspace: string): Record<string, unknown[][]>;
   events?: Events;
   /// Wait for an older station's writes to stop; undefined means the handover is already complete.
   beforeWrite?(): false | Promise<boolean> | undefined;
@@ -383,11 +383,13 @@ export const routes = ({ vaults, lock, chains, conflicts, events, boxed, beforeW
           const rawChains = chains?.(l.ws) ?? {};
           const memberChains: Record<string, unknown[]> = {};
           for (const [sub, ch] of Object.entries(rawChains)) if (l.members.has(sub)) memberChains[sub] = ch;
-          const memberConflicts = (conflicts?.(l.ws) ?? []).filter((sub) => l.members.has(sub)).sort();
-          const payload = memberConflicts.length > 0
-            ? { boxes: kept, chains: memberChains, roles, conflicts: memberConflicts }
-            : { boxes: kept, chains: memberChains, roles };
-          return json(200, JSON.stringify(payload));
+          const rawConflicts = conflicts?.(l.ws) ?? {};
+          const memberConflicts: Record<string, unknown[][]> = {};
+          for (const sub of Object.keys(rawConflicts).sort()) {
+            const list = rawConflicts[sub];
+            if (l.members.has(sub) && Array.isArray(list) && list.length > 0) memberConflicts[sub] = list;
+          }
+          return json(200, JSON.stringify({ boxes: kept, chains: memberChains, roles, conflicts: memberConflicts }));
         }
         return json(200, JSON.stringify({ boxes: kept }));
       },

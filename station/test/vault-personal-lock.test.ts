@@ -89,9 +89,12 @@ test("of a person's two unsuperseded logs, neither is chosen (fails closed with 
   const later = { ...person("alice", 2000) };
   const s = sources([first, later], { alice: "alice@x.com" });
   const devicesOf = (l: ReturnType<typeof personalVaultLock>) => [...l.devices.keys()];
-  // Neither supersedes the other: fails closed (`devices` empty, `alice` reported in conflicts).
+  // Neither supersedes the other: fails closed (`devices` empty, `alice` reported in conflicts with both candidate chains).
   assert.deepEqual(devicesOf(personalVaultLock({}, WS, s)), []);
-  assert.deepEqual(personalVaultConflicts(WS, s), ["alice"]);
+  assert.deepEqual(
+    (personalVaultConflicts(WS, s).alice ?? []).map((c) => entryHash(c[0] as Entry)),
+    [first.genesis, later.genesis].sort(),
+  );
   assert.equal(personalVaultChains(WS, s).alice, undefined);
   // Box certificates and vaults do NOT override an unattested root conflict.
   assert.deepEqual(devicesOf(personalVaultLock({}, WS, s, held([], [first.cert()]))), []);
@@ -100,7 +103,10 @@ test("of a person's two unsuperseded logs, neither is chosen (fails closed with 
     TAG.vault, first.signer,
   );
   assert.deepEqual(devicesOf(personalVaultLock({}, WS, s, held([vault], [later.cert(3000)]))), []);
-  assert.deepEqual(personalVaultConflicts(WS, s, held([vault], [later.cert(3000)])), ["alice"]);
+  assert.deepEqual(
+    (personalVaultConflicts(WS, s, held([vault], [later.cert(3000)])).alice ?? []).map((c) => entryHash(c[0] as Entry)),
+    [first.genesis, later.genesis].sort(),
+  );
 });
 
 test("its devices let in by their own proof alone: a person's app device on their own lock; another's, a key not on it, or a proof that does not hold, not", () => {
@@ -860,7 +866,10 @@ test("personalVaultLock: pure directed supersession, fail-closed conflicts, GET 
   );
   assert.equal(choose([[gE, [e0, e1, e2]], [gA, [a0]]], [vaultShared, teamVault], [certOf(d1, 1000), certOf(eve, 9_999_999_999)]).persons.get("alice"), undefined);
   assert.equal(choose([[gA, [a0]], [gE, [e0, e1, e2]]], [vaultShared, teamVault], [certOf(d1, 1000), certOf(eve, 9_999_999_999)]).persons.get("alice"), undefined);
-  assert.deepEqual(personalVaultConflicts(WS, mkSources([[gA, [a0]], [gE, [e0, e1, e2]]])), ["alice"]);
+  assert.deepEqual(
+    (personalVaultConflicts(WS, mkSources([[gA, [a0]], [gE, [e0, e1, e2]]])).alice ?? []).map((c) => entryHash(c[0] as Entry)),
+    [gA, gE].sort(),
+  );
   assert.equal(personalVaultChains(WS, mkSources([[gA, [a0]], [gE, [e0, e1, e2]]])).alice, undefined);
 
   // 2. Forged supersession by Eve (signer eve.log is NOT active on A2, and body.key !== sig.key) is ignored -> fails closed.
@@ -871,7 +880,10 @@ test("personalVaultLock: pure directed supersession, fail-closed conflicts, GET 
   const f0 = mkGenesis(eve, 2500);
   const f1 = mkEntry(eve.log, 1, entryHash(f0), 2501, "device", devBody(d1, { supersedes: [gA2] }));
   assert.equal(choose([[entryHash(f0), [f0, f1]], [gA2, a2Chain]]).persons.get("alice"), undefined);
-  assert.deepEqual(personalVaultConflicts(WS, mkSources([[entryHash(f0), [f0, f1]], [gA2, a2Chain]])), ["alice"]);
+  assert.deepEqual(
+    (personalVaultConflicts(WS, mkSources([[entryHash(f0), [f0, f1]], [gA2, a2Chain]])).alice ?? []).map((c) => entryHash(c[0] as Entry)),
+    [entryHash(f0), gA2].sort(),
+  );
 
   // 3. Single surviving device d1 of multi-device root [d1, d2] (when d2 was lost) joins new chain P (begun by d3)
   //    and self-signs `supersedes: [gA2]` -> P strictly supersedes A2 regardless of order, clearing conflicts.
@@ -882,7 +894,7 @@ test("personalVaultLock: pure directed supersession, fail-closed conflicts, GET 
   const pChain = [p0, p1, p2];
   assert.equal(choose([[gA2, a2Chain], [gP, pChain]]).persons.get("alice"), gP);
   assert.equal(choose([[gP, pChain], [gA2, a2Chain]]).persons.get("alice"), gP);
-  assert.deepEqual(personalVaultConflicts(WS, mkSources([[gA2, a2Chain], [gP, pChain]])), []);
+  assert.deepEqual(personalVaultConflicts(WS, mkSources([[gA2, a2Chain], [gP, pChain]])), {});
 
   // 4. restart() key reuse non-reversal and transitivity: oldR -> midR -> newR selects newR regardless of order.
   const oldR = [mkGenesis(d1, 3000)];
@@ -893,7 +905,7 @@ test("personalVaultLock: pure directed supersession, fail-closed conflicts, GET 
   const gNewR = entryHash(newR[0]!);
   assert.equal(choose([[gOldR, oldR], [gMidR, midR], [gNewR, newR]]).persons.get("alice"), gNewR);
   assert.equal(choose([[gNewR, newR], [gOldR, oldR], [gMidR, midR]]).persons.get("alice"), gNewR);
-  assert.deepEqual(personalVaultConflicts(WS, mkSources([[gOldR, oldR], [gMidR, midR], [gNewR, newR]])), []);
+  assert.deepEqual(personalVaultConflicts(WS, mkSources([[gOldR, oldR], [gMidR, midR], [gNewR, newR]])), {});
 
   // 5. Mutual cycle (c1 <-> c2): neither is strictly dropped -> fails closed (`undefined`, conflict reported).
   const c1_0 = mkGenesis(d1, 4000);
@@ -902,9 +914,13 @@ test("personalVaultLock: pure directed supersession, fail-closed conflicts, GET 
   const gC2 = entryHash(c2_0);
   const c1_1 = mkEntry(d1.log, 1, gC1, 4050, "device", devBody(d1, { supersedes: [gC2] }));
   assert.equal(choose([[gC1, [c1_0, c1_1]], [gC2, [c2_0]]]).persons.get("alice"), undefined);
-  assert.deepEqual(personalVaultConflicts(WS, mkSources([[gC1, [c1_0, c1_1]], [gC2, [c2_0]]])), ["alice"]);
+  assert.deepEqual(
+    (personalVaultConflicts(WS, mkSources([[gC1, [c1_0, c1_1]], [gC2, [c2_0]]])).alice ?? []).map((c) => entryHash(c[0] as Entry)),
+    [gC1, gC2].sort(),
+  );
 
-  // 6. GET /vault/boxes surfaces `conflicts` when a member has unsuperseded competing roots and omits it once resolved.
+  // 6. GET /vault/boxes surfaces full conflicting candidate chains in `conflicts` and always includes `conflicts: {}`
+  //    once resolved (distinguishing upgraded zero-conflict stations from legacy stations that omit `conflicts`).
   const db = new DatabaseSync(":memory:");
   try {
     const vaults = new VaultStore(db);
@@ -921,9 +937,12 @@ test("personalVaultLock: pure directed supersession, fail-closed conflicts, GET 
     assert.equal(conflictedAns.status, 200);
     const conflicted = JSON.parse(String(conflictedAns.body)) as {
       chains?: Record<string, unknown[]>;
-      conflicts?: string[];
+      conflicts?: Record<string, Entry[][]>;
     };
-    assert.deepEqual(conflicted.conflicts, ["alice"]);
+    assert.deepEqual(
+      (conflicted.conflicts?.alice ?? []).map((c) => entryHash(c[0]!)),
+      [gA, gE].sort(),
+    );
     assert.equal(conflicted.chains?.alice, undefined);
 
     currentChains = [[gA2, a2Chain], [gP, pChain]];
@@ -931,9 +950,9 @@ test("personalVaultLock: pure directed supersession, fail-closed conflicts, GET 
     assert.equal(resolvedAns.status, 200);
     const resolved = JSON.parse(String(resolvedAns.body)) as {
       chains?: Record<string, unknown[]>;
-      conflicts?: string[];
+      conflicts?: Record<string, Entry[][]>;
     };
-    assert.equal(resolved.conflicts, undefined);
+    assert.deepEqual(resolved.conflicts, {});
     assert.equal(entryHash((resolved.chains?.alice as Entry[])[0]!), gP);
   } finally {
     db.close();
