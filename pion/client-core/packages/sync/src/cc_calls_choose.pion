@@ -817,6 +817,7 @@ fn ClientCore::choose_like(self : ClientCore, station : String, m : String, like
     Some(f) => f(scope_ws)
     None => ()
   }
+  self.carry_all_stars(scope_ws)
   self.choose_changed()
   Ok(())
 }

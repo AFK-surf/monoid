@@ -130,7 +130,7 @@ fn ClientCore::topic_held_now(self : ClientCore, key : String) -> Bool {
 
 /// The topics a station answers itself, read here as they are shown (not kept in the database).
 fn is_station_read_topic(name : String) -> Bool {
-  name == "stationSearch" || name == "screens" || name == "terminals" || name == "drive" || name == "driveTransfers"
+  name == "stationSearch" || name == "screens" || name == "terminals" || name == "drive" || name == "driveTransfers" || name == "presets"
 }
 
 /// Whether `topic`, refreshed as `resource_key` of `ws` is confirmed, is one whose station is asked as it is shown,
@@ -153,6 +153,12 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     self.station_memory_shown(topic)
   } else if topic.name == "drive" {
     self.drive_shown(topic)
+  } else if topic.name == "presets" {
+    // (read each time shown: the folders offered move as chats work)
+    let st = topic_text(topic, "station")
+    if st.length() > 0 {
+      self.read_station_presets(st)
+    }
   }
 }
 
@@ -164,6 +170,7 @@ fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
   self.read_drive_transfers(st)
   self.read_station_memory("screens", st)
   self.read_station_memory("terminals", st)
+  self.station_choices_opened(st)
 }
 
 /// What a station told of what it holds in memory alone (`station/sync.ts` `#event`).
@@ -175,6 +182,14 @@ fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String
     }
   } else if name == "screens" || name == "terminals" {
     self.station_memory_said(name, st, data)
+  } else if name == "presets" {
+    // (the presets, or the folders offered for one, changed: read again where shown or held)
+    self.station_presets_again(st)
+  } else if name == "stars" {
+    // (its person's stars of this workspace changed: `views/presets.ts` takes it only where it names the workspace)
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
+      self.carry_stars(st)
+    }
   }
 }
 

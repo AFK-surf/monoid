@@ -46,6 +46,7 @@ fn ClientCore::collect_stations_to_purge(self : ClientCore, ws : String) -> Arra
 fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations : Array[String]) -> Unit {
   self.md_store.clear()
   self.choose.drop_workspace(ws, stations)
+  self.forms.drop_workspace(ws, stations)
   for i in 0..<stations.length() {
     self.station_presets.remove(stations[i])
   }

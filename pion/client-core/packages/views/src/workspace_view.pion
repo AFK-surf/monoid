@@ -210,6 +210,17 @@ fn project_host_row(host : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj(out)
 }
 
+/// Whether a station's overview (as merged into its row, or its own) says it takes chats assigned automatically.
+fn overview_auto_chats(j : base_codec::Json) -> Bool {
+  let of = fn(v : base_codec::Json) -> Bool {
+    match base_codec::json_get(v, "autoChats") {
+      Some(a) => j_bool(a, "enabled")
+      None => false
+    }
+  }
+  of(j) || (match base_codec::json_get(j, "overview") { Some(ov) => of(ov); None => false })
+}
+
 fn project_overview_row(ov : base_codec::Json) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   match base_codec::json_get(ov, "viewer") {
@@ -226,6 +237,10 @@ fn project_overview_row(ov : base_codec::Json) -> base_codec::Json {
   }
   push_opt_json(out, "disk", base_codec::json_get(ov, "disk"))
   push_opt_json(out, "drive", base_codec::json_get(ov, "drive"))
+  match base_codec::json_get(ov, "features") {
+    Some(base_codec::Json::Arr(fs)) => out.push(("features", base_codec::json_arr(fs)))
+    _ => ()
+  }
   base_codec::json_obj(out)
 }
 
@@ -296,7 +311,9 @@ pub fn project_stations(
       ("problems", base_codec::json_arr(j_arr(j, "problems"))),
       ("joined", base_codec::json_bool(j_bool(j, "joined"))),
       ("mine", base_codec::json_bool(j_bool(j, "mine"))),
-      ("acceptAutoChats", base_codec::json_bool(j_bool(j, "acceptAutoChats"))),
+      // (taking chats assigned automatically: as its row says, else as its overview's `autoChats.enabled` does,
+      // `views.ts` `#stationsOf`)
+      ("acceptAutoChats", base_codec::json_bool(j_bool(j, "acceptAutoChats") || overview_auto_chats(j))),
     ]
     push_opt_str(sf, "emoji", j_opt_str(j, "emoji"))
     push_opt_str(sf, "icon", j_opt_str(j, "icon"))
@@ -316,13 +333,19 @@ pub fn project_stations(
       }
       None => ()
     }
+    // (its overview's row once its overview is read: a document of its own, else the overview merged into it, which
+    // says its `counts`)
     match base_codec::json_get(j, "overview") {
       Some(ov) =>
       match ov {
         base_codec::Json::Obj(_) => sf.push(("overview", project_overview_row(ov)))
         _ => ()
       }
-      None => ()
+      None =>
+      match base_codec::json_get(j, "counts") {
+        Some(base_codec::Json::Obj(_)) => sf.push(("overview", project_overview_row(j)))
+        _ => ()
+      }
     }
     out.push(base_codec::json_obj(sf))
   }

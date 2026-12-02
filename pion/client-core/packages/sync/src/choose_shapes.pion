@@ -240,7 +240,7 @@ fn choose_shape(name : String) -> Array[(String, ShapeTy, Bool, Bool)] {
       ("allowed", ShapeTy::Bool, false, false),
       ("why", ShapeTy::Opt(ShapeTy::Str), false, false),
     ]
-    _ => []
+    _ => forms_shape(name)
   }
 }
 
