@@ -668,7 +668,7 @@ test "workspace profiles list: long station name with long creditsText at 320pt 
 }
 
 ///|
-test "workspace profiles list: station name uses available row width and keeps credits intact beside detail" {
+test "workspace profiles list: station name uses available row width and credits with detail sit on line 3" {
   let st_studio : Json = {
     "station": "ws1/studio",
     "name": "mac-studio-east-01",
@@ -854,4 +854,11 @@ test "workspace profiles list: long station + long credits + detail at 320pt 1.3
   })
   t.draw()
   assert_eq(t.audit(), [], msg="audit failed at 320pt 1.3x with detail: " + t.audit().join("; "))
+  let st = t.words().iter().find_first(fn(x) { x.0.has_prefix("prod") })
+  let cr = t.words().iter().find_first(fn(x) { x.0.has_prefix("US$") })
+  assert_true(st is Some(_) && cr is Some(_), msg="expected long station and long credits words: \{Repr(t.words())}")
+  match (st, cr) {
+    (Some(s), Some(c)) => assert_true(c.2 > s.2, msg="long credits line sits below long station line: \{Repr(c)} vs \{Repr(s)}")
+    _ => ()
+  }
 }
