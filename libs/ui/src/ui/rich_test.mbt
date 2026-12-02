@@ -636,9 +636,13 @@ test "cut_rich drops dangling zero-length drawings at the cut offset before elli
     h=300.0,
   )
   let (rl, _, _) = t.rich_of("Panel").unwrap()
-  assert_eq(rl.text, "Panel…")
-  let kept_drawings = rl.drawings.filter(fn(d) { d is Some(_) }).length()
-  assert_eq(kept_drawings, 1, msg="only the leading globe drawing should remain, not dangling sep/dot")
+  // (wrapped: the capsule fits its line without its divider, dot and status (rich_pill_cut), its title whole; no
+  // divider or dot left drawn before the end of it)
+  let drawn_marks = Array::makei(rl.keys.length(), fn(c) { c }).filter(fn(c) { rl.keys[c] == -2 }).length()
+  assert_eq(drawn_marks, 1, msg="only the leading globe drawing should remain, not dangling sep/dot")
+  for c in rl.run_c0[1]..<rl.run_c1[1] {
+    assert_true(rl.keys[c] >= 0, msg="its title whole")
+  }
   // Also when truncating right before a capsule's leading globe: no dangling globe before "…".
   let runs2 = [
     @ui.plain("Hello "),
@@ -763,7 +767,7 @@ test "a capsule's ground is centred on its words' ink middle and drawn within it
   let l = rl.line_of[rl.run_c0[2]]
   let base = rl.line_y[l] + rl.line_base[l]
   assert_true(((gy + gh / 2.0) - (base - @ui.ink_middle("Panel", 10.0))).abs() < 0.01, msg="centre \{gy + gh / 2.0}, base \{base}")
-  assert_eq(gh, 16.0)
+  assert_true(gh > 0.0 && gh <= 16.0, msg="no taller than its ground's 1.6 em: \{gh}")
   assert_true(gy >= rl.line_y[l] - 0.01 && gy + gh <= rl.line_y[l] + rl.line_h[l] + 0.01, msg="ground \{gy}+\{gh} in line \{rl.line_y[l]}+\{rl.line_h[l]}")
 }
 
@@ -772,4 +776,145 @@ test "ink_middle: CJK words by the em box's centre, others by half a cap height,
   assert_true((@ui.ink_middle("集群监控", 10.0) - 3.8).abs() < 1.0e-9)
   assert_true((@ui.ink_middle(":5173", 10.0) - 3.575).abs() < 1.0e-9)
   assert_true((@ui.ink_middle("", 20.0) - 7.15).abs() < 1.0e-9)
+}
+
+///|
+test "a right to left capsule with no status cut to its line: no cluster narrower than nothing, none drawn over another" {
+  let pill : @ui.Ground = { room: 0.5, height: 1.6, corner: 0.8, after: 0.0 }
+  let href = "https://app.example.com/o/ws/st/c-1?service=job_1"
+  let t = rich_view(
+    [
+      @ui.plain("see "),
+      @ui.span("", drawing=Some(trailing_mark()), link=href, bg=0x224488FFL, ground=Some(pill)),
+      @ui.span("שלוםשלוםשלוםשלום", link=href, bg=0x224488FFL, ground=Some(pill)),
+    ],
+    50.0,
+  )
+  let (rl, _, _) = t.rich_of("see").unwrap()
+  let c0 = rl.run_c0[1]
+  let c1 = rl.run_c1[2]
+  let mut hidden = 0
+  for c in c0..<c1 {
+    assert_true(rl.adv[c] >= 0.0, msg="cluster \{c}'s advance \{rl.adv[c]}")
+    if rl.keys[c] < 0 {
+      hidden += 1
+    }
+  }
+  assert_true(hidden >= 1, msg="its title cut")
+  // (the clusters drawn, in their visual order: each where the one before it ends, or after)
+  let shown : Array[Int] = []
+  for c in c0..<c1 {
+    if rl.adv[c] > 0.0 {
+      shown.push(c)
+    }
+  }
+  shown.sort_by(fn(a, b) { rl.xs[a].compare(rl.xs[b]) })
+  for i in 1..<shown.length() {
+    let (p, c) = (shown[i - 1], shown[i])
+    assert_true(rl.xs[p] + rl.adv[p] <= rl.xs[c] + 0.01, msg="\{p} over \{c}")
+  }
+  let grounds = t.drawn_rects().filter(fn(r) { r.4 == 0x224488FFL })
+  assert_eq(grounds.length(), 1)
+  assert_true(grounds[0].2 <= 50.0 + 0.01, msg="the capsule (\{grounds[0].2}) within the line's 50")
+}
+
+///|
+test "max_lines over a capsule rich_lines cut: the capsule kept as it was cut, one ellipsis, its status kept" {
+  let ell = {
+    let e = rich_view([@ui.plain("…")], 100.0)
+    let (el, _, _) = e.rich_of("…").unwrap()
+    el.keys[0]
+  }
+  let drawn = fn(t : @ui.Tester, s : String) -> (Int, Int, Int) {
+    let (rl, _, _) = t.rich_of(s).unwrap()
+    let mut dots = 0
+    let mut letters = 0
+    let mut digits = 0
+    for c in 0..<rl.keys.length() {
+      if rl.keys[c] == ell {
+        dots += 1
+      } else if rl.keys[c] >= 0 && rl.cu[c] >= 97 && rl.cu[c] <= 122 {
+        letters += 1
+      } else if rl.keys[c] >= 0 && rl.cu[c] >= 48 && rl.cu[c] <= 57 {
+        digits += 1
+      }
+    }
+    (dots, letters, digits)
+  }
+  let para = fn(runs : Array[@ui.Run]) {
+    @ui.Tester::new(
+      fn(c) {
+        c.column(w=Px(70.0), fn() { c.rich(runs, size=10.0, max_lines=1) |> ignore }) |> ignore
+      },
+      w=300.0,
+      h=300.0,
+    )
+  }
+  // (the cut capsule starts its line, words after it: kept as rich_lines cut it, its status with it, no second
+  // ellipsis after it)
+  let t = para(capsule_runs("Panelpanelpanel", ":8080") + [@ui.plain(" and more words after it")])
+  let (dots, letters, digits) = drawn(t, "Panel")
+  assert_eq(dots, 1, msg="one ellipsis drawn, the capsule's own")
+  assert_true(letters < "anelpanelpanel".length(), msg="the title not drawn whole: \{letters} letters")
+  assert_eq(digits, 4, msg="its status kept")
+  // (words before it on the line: cut before it, one ellipsis)
+  let t2 = para([@ui.plain("see ")] + capsule_runs("Panelpanelpanel", ":8080") + [@ui.plain(" and more")])
+  let (dots2, letters2, _) = drawn(t2, "see")
+  assert_eq(dots2, 1, msg="one ellipsis drawn")
+  assert_true(letters2 < 3 + "anelpanelpanel".length(), msg="the title not drawn whole: \{letters2} letters")
+}
+
+///|
+test "a line with a capsule is as high as one of words alone: the capsule fits in it, never grows it" {
+  let plain = rich_view([@ui.plain("see Panel")], 200.0)
+  let (pl, _, _) = plain.rich_of("see").unwrap()
+  let t = rich_view([@ui.plain("see ")] + capsule_runs("Panel", ":80"), 200.0)
+  let (rl, _, _) = t.rich_of("see").unwrap()
+  assert_eq(rl.line_h.length(), 1)
+  assert_eq(rl.line_h[0], pl.line_h[0])
+  assert_eq(rl.line_base[0], pl.line_base[0])
+  let grounds = t.drawn_rects().filter(fn(r) { r.4 == 0x224488FFL })
+  assert_eq(grounds.length(), 1)
+  let (_, gy, _, gh, _) = grounds[0]
+  assert_true(gy >= rl.line_y[0] - 0.01 && gy + gh <= rl.line_y[0] + rl.line_h[0] + 0.01, msg="ground \{gy}+\{gh}")
+}
+
+///|
+test "a capsule too narrow for its title's first cluster and an ellipsis with its status: the status goes, not torn" {
+  // the capsule: 5 of room, a mark 10, "Panelpanel" 50, a mark 10, ":8080" 20, 5 of room = 100; in 40 not even
+  // room, mark, "P", "…" and the rest (65) fit: without its divider and status, room, mark, "P…" and room (30) do
+  let t = rich_view(capsule_runs("Panelpanel", ":8080"), 40.0)
+  let (rl, _, _) = t.rich_of("Panelpanel").unwrap()
+  let grounds = t.drawn_rects().filter(fn(r) { r.4 == 0x224488FFL })
+  assert_eq(grounds.length(), 1, msg="one ground, not torn")
+  assert_true(grounds[0].2 <= 40.0 + 0.01, msg="within the line's 40: \{grounds[0].2}")
+  for c in rl.run_c0[2]..<rl.run_c1[3] {
+    assert_true(rl.keys[c] < 0 && rl.adv[c] == 0.0, msg="divider and status cluster \{c} gone")
+  }
+  assert_true(rl.keys[rl.run_c0[1]] >= 0 && rl.adv[rl.run_c0[1]] > 0.0, msg="the title's first cluster kept")
+  for c in rl.run_c0[0]..<rl.run_c1[3] {
+    assert_eq(rl.line_of[c], 0)
+  }
+}
+
+///|
+test "a struck status raised in its capsule: its line struck through where its glyphs are, raised with them" {
+  let pill : @ui.Ground = { room: 0.5, height: 1.6, corner: 0.8, after: 0.0 }
+  let href = "https://app.example.com/o/ws/st/c-1?service=job_1"
+  let t = rich_view(
+    [
+      @ui.span("", drawing=Some(trailing_mark()), link=href, bg=0x224488FFL, ground=Some(pill)),
+      @ui.span("Panel", link=href, bg=0x224488FFL, ground=Some(pill)),
+      @ui.span(":80", scale=0.8, strike=true, color=0x0A0B0CFFL, link=href, bg=0x224488FFL, ground=Some(pill)),
+      @ui.plain(" "),
+      @ui.span(":80", scale=0.8, strike=true, color=0x0D0E0FFFL),
+    ],
+    300.0,
+  )
+  let raised = t.drawn_rects().filter(fn(r) { r.4 == 0x0A0B0CFFL })
+  let flat = t.drawn_rects().filter(fn(r) { r.4 == 0x0D0E0FFFL })
+  assert_eq(raised.length(), 1)
+  assert_eq(flat.length(), 1)
+  let rise = @ui.ink_middle("Panel", 10.0) - @ui.ink_middle(":80", 8.0)
+  assert_true(((flat[0].1 - raised[0].1) - rise).abs() < 0.51, msg="raised by \{flat[0].1 - raised[0].1}, its glyphs by \{rise}")
 }
