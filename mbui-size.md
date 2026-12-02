@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [0f591f455](https://github.com/AFK-surf/monoid/commit/0f591f455fd20efc8db22ca0c0d5c3f80df972fd) refactor(pion/client-core): answer chats, chat and | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.3 | 123.86 | 140.3 |
 | [224275b37](https://github.com/AFK-surf/monoid/commit/224275b37d2c18de13e1e85d2ff58a58a959d49d) perf(mbui): reduce allocations and hot-loop overhe | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.67 | 72.49 | 123.77 | 136.47 |
 | [7afa6ca01](https://github.com/AFK-surf/monoid/commit/7afa6ca01b95f95b9b3e781b1efaf8799c7af8f4) fix(station): avoid UAC installer detection on Win | 3.06 | 4.2 | 17.86 | 40.57 | 63.28 | 35.67 | 72.49 | 123.77 | 134.93 |
 | [3488443ed](https://github.com/AFK-surf/monoid/commit/3488443ed9378ae77449aea366e250200deb2e73) fix(mbui): show attached station in profile settin | 3.06 | 4.2 | 17.86 | 40.57 | 63.28 | 35.67 | 72.49 | 123.77 | 134.93 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [9d8d20918](https://github.com/AFK-surf/monoid/commit/9d8d20918a336dff93a0522766358dbee8ef95c4) fix(station): make the free-room floor a reminder  | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.67 | 143.38 |
 | [63238546b](https://github.com/AFK-surf/monoid/commit/63238546b9c8fd78ce0208a9a5fac0110d8e1c67) feat(lock): add bounded per-root backoff retry for | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.67 | 143.38 |
 | [21a5e89b1](https://github.com/AFK-surf/monoid/commit/21a5e89b1456350bdfdfd58e8d2f9e6520586c75) feat(pion/client-core): shape station reads, add c | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.67 | 143.38 |
-| [6d21aa593](https://github.com/AFK-surf/monoid/commit/6d21aa593819347b36fa03d54658d16b5700aeef) feat(pion): opt-in STILLFAIL_UI=pion packaging on  | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.67 | 143.38 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [0f591f455](https://github.com/AFK-surf/monoid/commit/0f591f455fd20efc8db22ca0c0d5c3f80df972fd) refactor(pion/client-core): answer chats, chat and | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.31 |
 | [224275b37](https://github.com/AFK-surf/monoid/commit/224275b37d2c18de13e1e85d2ff58a58a959d49d) perf(mbui): reduce allocations and hot-loop overhe | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.11 |
 | [7afa6ca01](https://github.com/AFK-surf/monoid/commit/7afa6ca01b95f95b9b3e781b1efaf8799c7af8f4) fix(station): avoid UAC installer detection on Win | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.44 |
 | [3488443ed](https://github.com/AFK-surf/monoid/commit/3488443ed9378ae77449aea366e250200deb2e73) fix(mbui): show attached station in profile settin | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.05 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [9d8d20918](https://github.com/AFK-surf/monoid/commit/9d8d20918a336dff93a0522766358dbee8ef95c4) fix(station): make the free-room floor a reminder  | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.1 |
 | [63238546b](https://github.com/AFK-surf/monoid/commit/63238546b9c8fd78ce0208a9a5fac0110d8e1c67) feat(lock): add bounded per-root backoff retry for | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.11 |
 | [21a5e89b1](https://github.com/AFK-surf/monoid/commit/21a5e89b1456350bdfdfd58e8d2f9e6520586c75) feat(pion/client-core): shape station reads, add c | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.03 |
-| [6d21aa593](https://github.com/AFK-surf/monoid/commit/6d21aa593819347b36fa03d54658d16b5700aeef) feat(pion): opt-in STILLFAIL_UI=pion packaging on  | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.03 |
