@@ -261,6 +261,10 @@ pub fn dispatch_core_route(
   if m == "GET" && n == 1 && segs[0] == "memory" {
     return Some(call_read(host, "memory", r, base_codec::json_obj([])))
   }
+  // PUT /memory: a person's edit of a file of the memory (`{path, text, baseHash?}`)
+  if m == "PUT" && n == 1 && segs[0] == "memory" {
+    return Some(call_with_json(host, "memory.put", r, []))
+  }
   if n == 1 && segs[0] == "git-identities" {
     if m == "GET" {
       return Some(call_with_json(host, "git_identities.get", r, []))

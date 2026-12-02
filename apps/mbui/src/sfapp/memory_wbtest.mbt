@@ -120,3 +120,105 @@ test "关于 as a place of the bottom bar become 版本 in its place (another of
     assert_true(t.find(place_label("about")) is None, msg="the old name gone")
   }
 }
+
+///|
+/// The global memory's page open in the whole app at `w` (`platform`): its settings first, then the page over them.
+fn memory_doc_open(w : Double, h : Double, platform : Int) -> @ui.Tester {
+  new_run()
+  let src = fixture("settings")
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w~, h~, platform~)
+  t.draw()
+  @sfbase.open_page(Settings)
+  t.run_for(@ui.move_most_ms)
+  @sfbase.open_page(Setting(MemoryDoc("ws1/st1", "", 0)))
+  t.run_for(@ui.move_most_ms)
+  // (on the tape, the page brought over, as choosing it in the sidebar does)
+  if @sfdesk.wide.tape.get() {
+    @sfdesk.wide.tape_ask.set(Some(@sfdesk.TapePane::Page))
+    t.run_for(@ui.move_most_ms)
+  }
+  t
+}
+
+///|
+test "a memory page on every screen, the tape's (中屏, its title in the frame's bar) too: 编辑 there and editing" {
+  for win in [(390.0, 844.0, 2), (800.0, 800.0, 0), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = win
+    let t = memory_doc_open(w, h, platform)
+    let at = "\{w}"
+    assert_true(t.query(Button, label="编辑") is Some(_), msg="\{at}: 编辑")
+    t.click(Button, label="编辑")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("MEMORY.md ·") is Some(_), msg="\{at}: editing: \{t.drawn_text()}")
+  }
+}
+
+///|
+/// The global memory's page being edited, a change not saved, at `w` (memory_doc_open's).
+fn memory_doc_dirty(w : Double, h : Double, platform : Int) -> @ui.Tester {
+  let t = memory_doc_open(w, h, platform)
+  t.click(Button, label="编辑")
+  t.run_for(@ui.move_most_ms)
+  t.click(TextField, label="全局记忆")
+  t.type_text("x")
+  t
+}
+
+///|
+test "back while a memory page has changes not saved, the system's (a key, Android's gesture, the edge's swipe) and the shell's: asked first, the page kept till it is let go" {
+  let doc : Page = Setting(MemoryDoc("ws1/st1", "", 0))
+  for win in [(390.0, 844.0, 2), (800.0, 800.0, 0), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = win
+    let at = "\{w}"
+    // the system's back, as a key or a back button asks it
+    let t = memory_doc_dirty(w, h, platform)
+    t.back()
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("放弃修改？") is Some(_), msg="\{at}: back asked first")
+    assert_true(app.nav.top() == doc, msg="\{at}: back: the page kept")
+    t.click(Button, label="放弃修改")
+    t.run_for(@ui.move_most_ms)
+    assert_true(app.nav.top() != doc, msg="\{at}: back: gone once let go")
+    // the system's back gesture, gone through
+    let t = memory_doc_dirty(w, h, platform)
+    t.back_gesture(w * 0.6, true)
+    t.run_for(@ui.move_most_ms)
+    assert_true(app.nav.top() == doc, msg="\{at}: gesture: the page kept")
+    assert_true(t.find("放弃修改？") is Some(_), msg="\{at}: gesture asked first")
+    // the shell's back (its bar, ⌘[)
+    let t = memory_doc_dirty(w, h, platform)
+    match @sfbase.back_step() {
+      Some(go) => go()
+      None => fail("\{at}: no back")
+    }
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("放弃修改？") is Some(_) && app.nav.top() == doc, msg="\{at}: shell's back asked first")
+    // nothing changed: back at once, nothing asked
+    let t = memory_doc_open(w, h, platform)
+    t.click(Button, label="编辑")
+    t.run_for(@ui.move_most_ms)
+    t.back()
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("放弃修改？") is None && app.nav.top() != doc, msg="\{at}: unchanged, gone at once")
+  }
+}
+
+///|
+test "a memory page's changes not saved stay as the window turns 中屏 from 小屏 (390 to 800): still editing, the same words, and they save" {
+  let t = memory_doc_dirty(390.0, 844.0, 2)
+  let typed = t.field_words()
+  assert_true(typed.contains("x"), msg="typed: \{typed}")
+  t.resize(800.0, 844.0)
+  t.run_for(@ui.move_most_ms)
+  if @sfdesk.wide.tape.get() {
+    @sfdesk.wide.tape_ask.set(Some(@sfdesk.TapePane::Page))
+    t.run_for(@ui.move_most_ms)
+  }
+  assert_true(t.find("MEMORY.md ·") is Some(_), msg="still editing: \{t.drawn_text()}")
+  t.click(TextField, label="全局记忆")
+  assert_eq(t.field_words(), typed)
+  t.click(Button, label="保存")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("MEMORY.md ·") is None, msg="saved: \{t.drawn_text()}")
+  assert_true(t.find("放弃修改？") is None)
+}

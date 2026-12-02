@@ -205,11 +205,13 @@ pub fn route_reads(src : Source, ws : String, r : @settings.Route) -> OpenReads 
           { "scope": Json::string(account_scope(ws, address)), "station": Json::string(address), "id": Json::string(id) },
         ),
       ])
-    // (each station's memory is its row's, as it comes: never waited for)
-    Memories => reads_of([stations])
+    // (each station's memory is its row's, as it comes: never waited for; whether the viewer may write it, the
+    // workspace's role and the station's being online: sfpages memory_writable)
+    Memories => reads_of([stations, ("workspace", { "workspace": of })])
     McpServers => reads_of([stations])
-    Memory(address) => reads_of([stations, ("memory", { "station": Json::string(address) })])
-    MemoryDoc(address, _, _) => reads_of([("memory", { "station": Json::string(address) })])
+    Memory(address) => reads_of([stations, ("workspace", { "workspace": of }), ("memory", { "station": Json::string(address) })])
+    MemoryDoc(address, _, _) =>
+      reads_of([stations, ("workspace", { "workspace": of }), ("memory", { "station": Json::string(address) })])
     // (as it opens with nothing chosen in it: sfpages usage_ask's seven days)
     Usage => reads_of([("usage", { "scope": of, "days": Json::number(7.0) })])
     UsagePrices(days) => reads_of([("usage", { "scope": of, "days": Json::number(days.to_double()) })])

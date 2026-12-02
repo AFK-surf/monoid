@@ -425,6 +425,40 @@ pub fn[P] Nav::set_kept_left_limits(
 }
 
 ///|
+// kept across runs: per-Nav side table saying whether the page in view holds back itself now (Nav::set_back_held)
+let nav_back_helds : Ref[Array[(@signals.Signal[Int], () -> Bool)]] = Ref([])
+
+///|
+fn nav_back_held(said : @signals.Signal[Int]) -> Bool {
+  for entry in nav_back_helds.val {
+    if physical_equal(entry.0, said) {
+      return (entry.1)()
+    }
+  }
+  false
+}
+
+///|
+/// What says whether the page on top of `self` holds back itself now (a page's changes not saved: `None` none does):
+/// while it does, the stack follows neither back nor the swipe from its edge, the page's own back (View::takes_back)
+/// taking it.
+pub fn[P] Nav::set_back_held(self : Nav[P], held : (() -> Bool)?) -> Unit {
+  match nav_back_helds.val.search_by(fn(e) { physical_equal(e.0, self.said) }) {
+    Some(i) => {
+      nav_back_helds.val.remove(i) |> ignore
+      if nav_back_helds.val.is_empty() {
+        nav_back_helds.val = []
+      }
+    }
+    None => ()
+  }
+  match held {
+    Some(f) => nav_back_helds.val.push((self.said, f))
+    None => ()
+  }
+}
+
+///|
 /// Restrict which `made` page kinds may enter `self`'s root `shelf` (`None` clears the filter).
 pub fn[P] Nav::set_shelf_kind_filter(self : Nav[P], allow : ((String) -> Bool)?) -> Unit {
   match nav_shelf_kind_filters.val.search_by(fn(e) { physical_equal(e.0, self.said) }) {

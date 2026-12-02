@@ -687,6 +687,12 @@ let side_over_rail : Double = 3.0
 /// workspace's, a page under it), else the stack's top popped, but for the new chat beside the chats alone: the page
 /// there is never empty (land: popped, a new chat would come again), so nothing to go back to.
 pub fn wide_back(src : Source) -> (() -> Unit)? {
+  // (a page holding back asked first: sfbase's hold_back)
+  @sfbase.held_back(wide_back_unheld(src))
+}
+
+///|
+fn wide_back_unheld(src : Source) -> (() -> Unit)? {
   let over_all = app.nav.top() is (@sfbase.Page::Screen(_) | @sfbase.Page::Terminal(_) | DriveRead(_) | DrivePlay(_))
   if wide.tape.get() && !over_all {
     match tape_back_to() {

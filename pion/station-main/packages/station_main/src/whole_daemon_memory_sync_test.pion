@@ -1025,3 +1025,104 @@ fn WholeMemorySyncManager::watched_dir_count(self : WholeMemorySyncManager) -> I
 fn WholeMemorySyncManager::inflight_count(self : WholeMemorySyncManager) -> Int {
   self.going.length()
 }
+
+test "PUT /memory: a person's edit is recorded in <ws>.json before it answers, a station alone too, and brought to a peer" {
+  let net = SimNet::new()
+  // a station alone in its workspace: its record made at once, no peer to wait for
+  let solo = net.add_node("edit-solo", "ws-solo", [])
+  solo.fs.put("/data-edit-solo/agent/MEMORY.md", "- old\n")
+  net.start_node(solo)
+  let body = base_codec::json_obj([
+    ("path", base_codec::json_str("MEMORY.md")),
+    ("text", base_codec::json_str("- old\n- mine\n")),
+    ("baseHash", base_codec::json_str(crypto::sha256_hex("- old\n".to_bytes()))),
+  ])
+  match solo.mgr.edit_with(solo.cfg, solo.fs.as_ops(), solo.cloud, "ws-solo", body, fn() -> Unit { () }, net.clock.wall_ms) {
+    Ok(_) => ()
+    Err(e) => panic("edit refused: " + e.message)
+  }
+  let kept = match solo.fs.get_text("/data-edit-solo/share/memory/ws-solo.json") {
+    Some(t) => t
+    None => panic("no <ws>.json")
+  }
+  ms_assert(kept.contains(crypto::sha256_hex("- old\n- mine\n".to_bytes())), "the edit's hash recorded before the answer")
+  ms_assert(kept.contains(solo.id), "recorded as this station's")
+
+  // two stations: the edit reaches the other on the next tick, without the watch
+  let id_a = crypto::sha256_hex("edit-a".to_bytes())
+  let id_b = crypto::sha256_hex("edit-b".to_bytes())
+  let a = net.add_node("edit-a", "ws-1", [(id_b, "edit-b")])
+  let b = net.add_node("edit-b", "ws-1", [(id_a, "edit-a")])
+  a.fs.put("/data-edit-a/agent/MEMORY.md", "- shared\n")
+  net.start_node(a)
+  net.start_node(b)
+  net.drain()
+  let edit = base_codec::json_obj([("path", base_codec::json_str("MEMORY.md")), ("text", base_codec::json_str("- shared\n- by hand\n"))])
+  match a.mgr.edit_with(a.cfg, a.fs.as_ops(), a.cloud, "ws-1", edit, fn() -> Unit { () }, net.clock.wall_ms) {
+    Ok(_) => ()
+    Err(e) => panic("edit refused: " + e.message)
+  }
+  net.clock.now_ms = net.clock.now_ms + 100L
+  net.tick_node(a)
+  net.drain()
+  ms_assert(b.fs.get_text("/data-edit-b/agent/MEMORY.md") == Some("- shared\n- by hand\n"), "brought to the peer on the next tick")
+}
+
+test "PUT /memory: refused before the station is started, and written where the files now are after the home workspace changed" {
+  let net = SimNet::new()
+  let solo = net.add_node("edit-move", "ws-1", [])
+  solo.fs.put("/data-edit-move/agent/MEMORY.md", "- ws-1's\n")
+  let body = base_codec::json_obj([("path", base_codec::json_str("MEMORY.md")), ("text", base_codec::json_str("- by hand\n"))])
+  match solo.mgr.edit_with(solo.cfg, solo.fs.as_ops(), solo.cloud, "ws-1", body, fn() -> Unit { () }, net.clock.wall_ms) {
+    Err(e) => ms_assert(e.status == 503, "not started: 503")
+    Ok(_) => panic("written before start")
+  }
+  ms_assert(solo.fs.get_text("/data-edit-move/agent/MEMORY.md") == Some("- ws-1's\n"), "nothing written before start")
+  net.start_node(solo)
+  // (enrolled anew into ws-2: ws-1's files are workspaces/ws-1's now, not yet looked at there)
+  let moved = station_whole::MemFsConfig::{ ..solo.cfg, home_workspace: "ws-2", allowed_workspaces: ["ws-1", "ws-2"] }
+  let edit = base_codec::json_obj([("path", base_codec::json_str("MEMORY.md")), ("text", base_codec::json_str("- ws-1's, by hand\n"))])
+  match solo.mgr.edit_with(moved, solo.fs.as_ops(), solo.cloud, "ws-1", edit, fn() -> Unit { () }, net.clock.wall_ms) {
+    Ok(_) => ()
+    Err(e) => panic("edit refused: " + e.message)
+  }
+  ms_assert(solo.fs.get_text("/data-edit-move/agent/workspaces/ws-1/MEMORY.md") == Some("- ws-1's, by hand\n"), "written where ws-1's files now are")
+  match station_whole::mem_scan_workspace_with(moved, solo.fs.as_ops(), "ws-1", net.clock.wall_ms + 10L) {
+    Ok(_) => ()
+    Err(e) => panic("scan failed: " + e)
+  }
+  ms_assert(solo.fs.get_text("/data-edit-move/agent/workspaces/ws-1/MEMORY.md") == Some("- ws-1's, by hand\n"), "not moved aside by a later look")
+}
+
+test "PUT /memory: a look at the workspace's files that fails before the write writes nothing and says so" {
+  let net = SimNet::new()
+  let solo = net.add_node("edit-bad", "ws-1", [])
+  solo.fs.put("/data-edit-bad/agent/MEMORY.md", "- kept\n")
+  net.start_node(solo)
+  // (the workspace's records not to be read: the look fails closed)
+  solo.fs.put("/data-edit-bad/share/memory/ws-1.json", "{not json")
+  let body = base_codec::json_obj([("path", base_codec::json_str("MEMORY.md")), ("text", base_codec::json_str("- by hand\n"))])
+  match solo.mgr.edit_with(solo.cfg, solo.fs.as_ops(), solo.cloud, "ws-1", body, fn() -> Unit { () }, net.clock.wall_ms) {
+    Err(e) => ms_assert(e.status == 500, "500: " + e.status.to_string())
+    Ok(_) => panic("written though its look failed")
+  }
+  ms_assert(solo.fs.get_text("/data-edit-bad/agent/MEMORY.md") == Some("- kept\n"), "nothing written")
+}
+
+test "PUT /memory: a joined workspace's directory through a link is refused before its files are looked at" {
+  let net = SimNet::new()
+  let solo = net.add_node("edit-link", "ws-1", [])
+  solo.fs.put("/data-edit-link/agent/workspaces/ws-2/MEMORY.md", "- ws-2's\n")
+  net.start_node(solo)
+  let joined = station_whole::MemFsConfig::{ ..solo.cfg, allowed_workspaces: ["ws-1", "ws-2"] }
+  let before = solo.fs.get_text("/data-edit-link/share/memory/ws-2.json")
+  // (the joined workspaces' directory a link now: nothing is looked at, nor recorded, through it)
+  solo.fs.links.set("/data-edit-link/agent/workspaces", true)
+  let body = base_codec::json_obj([("path", base_codec::json_str("MEMORY.md")), ("text", base_codec::json_str("- by hand\n"))])
+  match solo.mgr.edit_with(joined, solo.fs.as_ops(), solo.cloud, "ws-2", body, fn() -> Unit { () }, net.clock.wall_ms) {
+    Err(e) => ms_assert(e.status == 403, "403: " + e.status.to_string())
+    Ok(_) => panic("written through a link")
+  }
+  ms_assert(solo.fs.get_text("/data-edit-link/share/memory/ws-2.json") == before, "<ws>.json unchanged")
+  ms_assert(solo.fs.get_text("/data-edit-link/agent/workspaces/ws-2/MEMORY.md") == Some("- ws-2's\n"), "nothing written")
+}
