@@ -201,7 +201,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
 /// The runtime topics a confirmed `PendingAuthConfirm` resource key unblocks, in refresh order.
 fn confirmed_key_topics(key : String) -> Array[String] {
   if key.starts_with("workspace:") {
-    ["workspace", "settings", "vaults", "vaultItems", "vaultUses", "fleet", "usage", "lockDraft", "projects", "project", "tags", "driveTransfers", "newChat", "pick", "profileFlow"]
+    ["workspace", "settings", "vaults", "vaultItems", "vaultUses", "fleet", "usage", "lockDraft", "projects", "project", "tags", "driveTransfers", "newChat", "pick", "profileFlow", "connectFlow"]
   } else if key.starts_with("stations:") {
     ["stations", "newChat", "pick"]
   } else if key.starts_with("chats:") {

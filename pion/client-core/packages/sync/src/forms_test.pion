@@ -299,7 +299,12 @@ test "pick.like: the stars carried to the workspace's stations reached, owed to 
   let _ = rt.run_ready()
   let held = ch_pref(core, "presetRecords")
   ch_must(held.contains("\"metStars\":[\"st1\"]") && !core.stars_owed_to(ch_st("st1")) && core.stars_owed_to(ch_st("st2")), "Maple met, owed nothing: " + held)
+  // (told of another workspace's stars, or of none named: nothing carried)
   core.station_memory_told(ch_st("st1"), "stars", base_codec::json_obj([]))
+  core.station_memory_told(ch_st("st1"), "stars", base_codec::json_obj([("workspace", base_codec::json_str("01CZZZZZZZZZZZZZZZZZZZZZZZ"))]))
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/stars") == 1, "not carried for another workspace's word")
+  core.station_memory_told(ch_st("st1"), "stars", base_codec::json_obj([("workspace", base_codec::json_str(CH_WS))]))
   let _ = rt.run_ready()
   ch_must(st1.count("GET", "/stars") == 2, "carried again as told")
   // a station from before (no route): met, owed nothing
@@ -327,4 +332,31 @@ test "stations: each row takes chats assigned automatically as its overview says
   }
   ch_must(ch_s(elm, "acceptAutoChats") == "true" && ch_text(elm, ["overview", "counts", "running"]) == "1" && ch_text(elm, ["overview", "features"]) == "[\"projects\"]", "Elm: " + base_codec::json_stringify(elm))
   ch_must(ch_s(oak, "acceptAutoChats") == "false" && ch_s(oak, "overview") == "absent", "Oak, not read: " + base_codec::json_stringify(oak))
+}
+
+test "connect.flow and profile.flow: told again as the workspace's permissions are confirmed after its station's" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let _ = ch_ok(core, 1, "connect.flow.open", fm_form_params("w", "{}"))
+  let gen = core.auth.workspace_auth_gen(CH_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(CH_WS, gen, 2L)
+  let _ = core.confirm_station_auth_key(CH_WS, "chats:" + ch_st("st1"), gen, 2L)
+  let _ = ch_ok(core, 3, "profile.flow.open", fm_form_params("w", "{}"))
+  ch_must(ch_s(fm_form_topic(core, 2, "connectFlow", "w"), "step") == "team", "shown once its station's are confirmed")
+  ch_must(ch_s(fm_form_topic(core, 4, "profileFlow", "w"), "step") == "pick", "the add-profile pages shown")
+  let _ = core.drain_pending_wire_events()
+  let _ = core.confirm_cloud_auth_key(CH_WS, "workspace:" + CH_WS, gen, captured_cred_epoch=2L)
+  let evs = core.drain_pending_wire_events()
+  let mut wizard = false
+  let mut pages = false
+  for i in 0..<evs.length() {
+    if evs[i].0.contains("\"id\":2,") {
+      wizard = true
+    }
+    if evs[i].0.contains("\"id\":4,") {
+      pages = true
+    }
+  }
+  ch_must(wizard && pages, "both told as the workspace's are confirmed: " + evs.length().to_string())
 }

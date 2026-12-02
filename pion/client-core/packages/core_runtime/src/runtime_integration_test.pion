@@ -700,3 +700,30 @@ test "runtime: the forms are the core's: opened and edited through the host's se
   send(h, sess, "{\"id\":34,\"subscribe\":{\"topic\":\"agentEnvForm\"," + form + "}}")
   runtime_integration_must(emitted("\"id\":34,\"value\":null") == 1, "none held for the account after: " + emitted_text())
 }
+
+test "runtime: the connect wizard and the add-profile pages told again as the workspace's permissions are confirmed after its station's" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  h.overviews.set(st1, "{\"comma\":true,\"feishuRegistrations\":[],\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"check\":{\"state\":\"ok\"}}]}")
+  sess.station_online.set(st1, true)
+  let form = "\"station\":\"" + st1 + "\",\"form\":\"w\""
+  send(h, sess, "{\"id\":40,\"call\":\"connect.flow.open\",\"params\":{" + form + "}}")
+  send(h, sess, "{\"id\":41,\"call\":\"profile.flow.open\",\"params\":{" + form + "}}")
+  // the workspace's permissions confirmed again; its station's confirmed first
+  let gen = sess.core.auth.workspace_auth_gen(IT_WS1).to_int64()
+  let _ = sess.core.membership.install_pending_auth_confirm(IT_WS1, gen, 2L)
+  let _ = sess.core.confirm_station_auth_key(IT_WS1, "chats:" + st1, gen, 2L)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":42,\"subscribe\":{\"topic\":\"connectFlow\"," + form + "}}")
+  send(h, sess, "{\"id\":43,\"subscribe\":{\"topic\":\"profileFlow\"," + form + "}}")
+  runtime_integration_must(emitted("\"id\":42,\"value\"") == 1 && emitted("\"id\":43,\"value\"") == 1, "shown once its station's are confirmed: " + emitted_text())
+  // then the workspace's: both told again
+  pion_rt_test_emitted_clear()
+  let _ = sess.core.confirm_cloud_auth_key(IT_WS1, "workspace:" + IT_WS1, gen, captured_cred_epoch=2L)
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(emitted("{\"id\":42,") >= 1 && emitted("{\"id\":43,") >= 1, "both told: " + emitted_text())
+}

@@ -186,7 +186,10 @@ fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String
     // (the presets, or the folders offered for one, changed: read again where shown or held)
     self.station_presets_again(st)
   } else if name == "stars" {
-    self.carry_stars(st)
+    // (its person's stars of this workspace changed: `views/presets.ts` takes it only where it names the workspace)
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
+      self.carry_stars(st)
+    }
   }
 }
 
