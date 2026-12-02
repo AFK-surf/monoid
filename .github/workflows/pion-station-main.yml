@@ -814,7 +814,7 @@ jobs:
       - name: Acquire shell-station:linux-x64 (wait for same-SHA pipeline natives when missing)
         env:
           GH_TOKEN: ${{ github.token }}
-        # Leave >= 55 s for R2 restore (~6 s), build.sh + smoke (~26 s, capped at JOB_END-15), and cache save (~2 s).
+        # Leave >= 55 s for R2 restore (~6 s), build.sh + smoke (~26 s, capped at JOB_END-24 for pion-cas reserve=20), and cache save (~7 s).
         run: bash scripts/acquire-shell-station.sh linux-x64 55
 
       - id: build
@@ -825,7 +825,7 @@ jobs:
         run: |
           set -euo pipefail
           BIN="$RUNNER_TEMP/stillfail-station-pion-linux-x64"
-          bash scripts/with-timeout.sh @$((JOB_END - 15)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-main/scripts/build.sh linux-x64 "$BIN"
+          bash scripts/with-timeout.sh @$((JOB_END - 24)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-main/scripts/build.sh linux-x64 "$BIN"
           ls -lh "$BIN"
           ldd "$BIN"
           objdump_out="$(objdump -T "$BIN")"
@@ -1027,7 +1027,7 @@ jobs:
       - name: Acquire shell-station:linux-arm64 (wait for same-SHA pipeline natives when missing)
         env:
           GH_TOKEN: ${{ github.token }}
-        # Leave >= 75 s for R2 restore (~6 s), build.sh cross-build (~45 s, capped at JOB_END-15), and cache save (~7 s).
+        # Leave >= 75 s for R2 restore (~6 s), build.sh cross-build (~45 s, capped at JOB_END-24 for pion-cas reserve=20), and cache save (~7 s).
         run: bash scripts/acquire-shell-station.sh linux-arm64 75
 
       - id: build
@@ -1038,7 +1038,7 @@ jobs:
         run: |
           set -euo pipefail
           BIN="$RUNNER_TEMP/stillfail-station-pion-linux-arm64"
-          bash scripts/with-timeout.sh @$((JOB_END - 15)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-main/scripts/build.sh linux-arm64 "$BIN"
+          bash scripts/with-timeout.sh @$((JOB_END - 24)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-main/scripts/build.sh linux-arm64 "$BIN"
           ls -lh "$BIN"
           file "$BIN" | grep -E 'ELF 64-bit.*ARM aarch64'
 
@@ -1137,7 +1137,7 @@ jobs:
       - name: Acquire shell-station:win32-x64 (wait for same-SHA pipeline natives when missing)
         env:
           GH_TOKEN: ${{ github.token }}
-        # Leave >= 55 s for R2 restore (~6 s), build.sh cross-build (~26 s, capped at JOB_END-15), and cache save (~7 s).
+        # Leave >= 55 s for R2 restore (~6 s), build.sh cross-build (~26 s, capped at JOB_END-24 for pion-cas reserve=20), and cache save (~7 s).
         run: bash scripts/acquire-shell-station.sh win32-x64 55
 
       - id: build
@@ -1148,7 +1148,7 @@ jobs:
         run: |
           set -euo pipefail
           BIN="$RUNNER_TEMP/stillfail-station-pion-win32-x64.exe"
-          bash scripts/with-timeout.sh @$((JOB_END - 15)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-main/scripts/build.sh win32-x64 "$BIN"
+          bash scripts/with-timeout.sh @$((JOB_END - 24)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-main/scripts/build.sh win32-x64 "$BIN"
           ls -lh "$BIN"
           file "$BIN" | grep -E 'PE32\+ executable.*x86-64'
 
