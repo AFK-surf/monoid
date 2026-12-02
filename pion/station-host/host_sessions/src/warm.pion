@@ -113,22 +113,21 @@ fn forget_runner(w : World, runners : String, id : String) -> Unit {
 
 // The agents' runners the process before left running (`claude-…`, never a person's terminal's): each taken up as its
 // session goes on, or ended once it was not for as long as an idle one is kept (hub.ts `endOrphans`, `warmMs`).
-fn left_runners(w : World, runners : String) -> Array[String] {
+fn left_runners_sys(runners : String) -> Array[String] {
   let out : Array[String] = []
   for name in station_sys::read_dir(runners).unwrap_or([]) {
     if !name.starts_with("claude-") || !name.ends_with(".json") { continue }
     let id = name.slice(0,name.length()-5)
-    let info = match disk_json(w,runners + "/" + name) { Ok(j) => j; Err(_) => continue }
+    let raw = match station_sys::read_file_strict(runners + "/" + name) { Ok(b) => b.to_string(); Err(_) => continue }
+    let info = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => continue }
     match prop(info,"runner") { Num(n,_) if n.to_int() > 1 && kill(n.to_int(),0) == 0 => out.push(id); _ => () }
   }
   out
 }
 
-// The runners left running as the process before stopped: a session's kept for it as an idle one is kept, one whose
-// session is gone (archived, deleted, moved away) ended at once.
-fn take_up_left(w : World, db : sql_db::Db, owner : TurnOwner, keep : Int64) -> Unit {
+fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int64) -> Unit {
   let runners = station_drivers::runners_dir(owner.data,"/")
-  let left = left_runners(w,runners)
+  let left = left_runners_sys(runners)
   if left.length() == 0 { return }
   let held : Map[String,Bool] = Map::new()
   match db.all("SELECT key FROM sessions WHERE runtime='claude' AND archived_at IS NULL",[]) {
@@ -136,8 +135,21 @@ fn take_up_left(w : World, db : sql_db::Db, owner : TurnOwner, keep : Int64) -> 
     // (not read: none ended, each kept for its time)
     Err(_) => { for id in left { held.set(id,true) } }
   }
-  let until = clock_monotonic_us()/1000L+keep
-  for id in left { if held.contains(id) { owner.left.set(id,until) } else { end_left(w,runners,id) } }
+  let until = now+keep
+  for id in left {
+    if held.contains(id) {
+      owner.left.set(id,until)
+    } else if end_left_runner_hard(runners,id).is_err() {
+      // Stop failed at startup: keep tracked in owner.left so trim_warm and rig_downgrade retry it.
+      owner.left.set(id,now)
+    }
+  }
+}
+
+// The runners left running as the process before stopped: a session's kept for it as an idle one is kept, one whose
+// session is gone (archived, deleted, moved away) ended at once.
+fn take_up_left(_w : World, db : sql_db::Db, owner : TurnOwner, keep : Int64) -> Unit {
+  take_up_left_from(db,owner,keep,clock_monotonic_us()/1000L)
 }
 
 // Whether the agent a runner left by the process before keeps runs as this session's would now: in its directory,
@@ -158,8 +170,8 @@ fn runs_as(w : World, runners : String, id : String, spec : station_drivers::Dri
 }
 
 // A runner left by the process before that nothing took up: ended with its agent.
-fn end_left(_w : World, runners : String, id : String) -> Unit {
-  let _ = end_left_runner_hard(runners, id)
+fn end_left(_w : World, runners : String, id : String) -> Result[Unit,String] {
+  end_left_runner_hard(runners, id)
 }
 
 // A runner of `id` still serving, which no warm runner of this process holds (`unheld`): left by the process before
@@ -194,10 +206,22 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   let runners = station_drivers::runners_dir(owner.data,"/")
   let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude,key)
   let left = match left_runner(w,runners,id,previous.is_none()) {
-    Some((socket,pid)) => if runs_as(w,runners,id,spec) { Some((socket,pid)) } else { end_left(w,runners,id); None }
-    None => None
+    Some((socket,pid)) => if runs_as(w,runners,id,spec) {
+      let _ = owner.left.remove(id)
+      Some((socket,pid))
+    } else {
+      if end_left(w,runners,id).is_ok() {
+        let _ = owner.left.remove(id)
+      } else {
+        owner.left.set(id,clock_monotonic_us()/1000L)
+      }
+      None
+    }
+    None => {
+      let _ = owner.left.remove(id)
+      None
+    }
   }
-  let _ = owner.left.remove(id)
   let argv = [binary,"--dir",runners,"--id",id,"--cwd",spec.cwd,"--",spec.program]
   for arg in spec.args { argv.push(arg) }
   let env : Map[String,String] = Map::new()

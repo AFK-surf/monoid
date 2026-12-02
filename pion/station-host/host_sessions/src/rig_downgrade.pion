@@ -136,38 +136,39 @@ fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
     Err(e) => return Err("corrupt runner metadata " + id + ": " + e)
   }
   let pid = match base_codec::json_get(doc, "runner") { Some(Num(n, _)) => n.to_int(); _ => 0 }
+  if pid <= 1 {
+    return Err("corrupt runner metadata " + id + ": missing or invalid runner pid")
+  }
   let socket = field(doc, "socket").trim()
   let started_at = {
     let s1 = json_int64_field(doc, "startedAt")
     if s1 > 0L { s1 } else { json_int64_field(doc, "started_at") }
   }
-  if pid > 1 {
-    if socket != "" {
-      let fd = host_runner_connect(socket.as_cstr(), pid)
-      if fd >= 0 {
-        let eh = host_runner_exit_handle(fd)
-        // Single-place close: `close(fd)` runs once; `eh` is closed on write error or consumed by `wait_exit`.
-        close_runner_via_socket_with(
-          fn(line : String) -> Bool {
-            host_runner_write(fd, line.as_cstr(), line.to_bytes().length().to_int64()) >= 0
-          },
-          fn() -> Unit { let _ = close(fd) },
-          fn() -> Unit { if eh >= 0 { let _ = close(eh) } },
-          fn() -> Result[Unit, String] {
-            host_runner_wait_exit(eh)
-            wait_pid_exited(pid, 3000L)
-          },
-        )?
-        let _ = unlink(info_path.as_cstr())
-        let _ = unlink((runners + "/" + id + ".sock").as_cstr())
-        return Ok(())
-      }
+  if socket != "" {
+    let fd = host_runner_connect(socket.as_cstr(), pid)
+    if fd >= 0 {
+      let eh = host_runner_exit_handle(fd)
+      // Single-place close: `close(fd)` runs once; `eh` is closed on write error or consumed by `wait_exit`.
+      close_runner_via_socket_with(
+        fn(line : String) -> Bool {
+          host_runner_write(fd, line.as_cstr(), line.to_bytes().length().to_int64()) >= 0
+        },
+        fn() -> Unit { let _ = close(fd) },
+        fn() -> Unit { if eh >= 0 { let _ = close(eh) } },
+        fn() -> Result[Unit, String] {
+          host_runner_wait_exit(eh)
+          wait_pid_exited(pid, 3000L)
+        },
+      )?
+      let _ = unlink(info_path.as_cstr())
+      let _ = unlink((runners + "/" + id + ".sock").as_cstr())
+      return Ok(())
     }
-    // Socket missing or unreachable: clean ONLY if confirmed dead (ESRCH) or confirmed PID-reused.
-    let _ = waitpid(pid, ptr_null(), 1)
-    let alive = !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false))
-    decide_unreachable_runner_cleanup(id, pid, alive, started_at, station_sys::proc_start_time_ms(pid))?
   }
+  // Socket missing or unreachable: clean ONLY if confirmed dead (ESRCH) or confirmed PID-reused.
+  let _ = waitpid(pid, ptr_null(), 1)
+  let alive = !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false))
+  decide_unreachable_runner_cleanup(id, pid, alive, started_at, station_sys::proc_start_time_ms(pid))?
   let _ = unlink(info_path.as_cstr())
   let _ = unlink((runners + "/" + id + ".sock").as_cstr())
   Ok(())

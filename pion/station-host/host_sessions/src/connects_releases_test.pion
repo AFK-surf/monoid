@@ -401,6 +401,19 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let _ = chmod(unread_path.as_cstr(), 420)
   debug_assert(unread_res.is_err(), "R8 P1-2: unreadable runner JSON returns Err")
   debug_assert(station_sys::read_file_strict(unread_path).is_ok(), "R8 P1-2: unreadable runner JSON preserved on disk")
+  // R9 P2-1: valid JSON object missing positive `runner` PID MUST fail closed without unlinking!
+  let nopid_path = runners_dir + "/claude-nopid.json"
+  let _ = station_sys::write_file_atomic(nopid_path, "{\"socket\":\"/tmp/x.sock\"}".to_bytes())
+  debug_assert(end_left_runner_hard(runners_dir, "claude-nopid").is_err(), "R9 P2-1: JSON missing runner pid returns Err")
+  debug_assert(station_sys::read_file_strict(nopid_path).is_ok(), "R9 P2-1: JSON missing runner pid preserved on disk")
+  let zeropid_path = runners_dir + "/claude-zeropid.json"
+  let _ = station_sys::write_file_atomic(zeropid_path, "{\"runner\":0}".to_bytes())
+  debug_assert(end_left_runner_hard(runners_dir, "claude-zeropid").is_err(), "R9 P2-1: JSON with runner<=1 returns Err")
+  debug_assert(station_sys::read_file_strict(zeropid_path).is_ok(), "R9 P2-1: JSON with runner<=1 preserved on disk")
+  let _ = unlink(corrupt_path.as_cstr())
+  let _ = unlink(unread_path.as_cstr())
+  let _ = unlink(nopid_path.as_cstr())
+  let _ = unlink(zeropid_path.as_cstr())
   // Once the external runner actually exits, tracking entry is cleaned on retry (still blocked by unexited warm_joined -> P1-5).
   let _ = station_sys::proc_kill(rpid, station_sys::SIG_KILL, true)
   let _ = waitpid(rpid, ptr_null(), 0)
@@ -458,6 +471,26 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   debug_assert(apply_rig_downgrade_in_actor(db, jobs, owner, d1, ["ws-b"], "ws-a", true, "{\"ws-b\":\"p2\"}").is_ok(), "rig_only downgrade ok")
   debug_assert(host_runtime::cancelled(stop_b), "rig_only cancelled remaining active session")
   debug_assert(station_sys::proc_kill_is_esrch(station_sys::proc_kill(jpgid, station_sys::SIG_PROBE, true)), "P1-1: live job process group actually exited")
+
+  // (2b) R9 P1: Startup take_up_left discovers a live runner for an ARCHIVED session -> initial stop fails (unreachable socket)
+  // -> MUST retain ID in owner.left -> whole-station rig_downgrade returns retryable Err until process exits -> succeeds after exit!
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,archived_at,ws) VALUES('s-archived','chat','s','claude','cc','m','/tmp','tok-arch',0,1000,1000,2000,'ws-b')", []).is_ok(), "insert archived session")
+  let arch_job = match jobs.start(station_jobs::JobStartRequest::{ session: "s-arch-runner", name: "archived-runner", command: "sleep 30", cwd: d1, port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false }, host_shim::wall_ms()) {
+    Ok(j) => j
+    Err(e) => panic("spawn archived runner failed: " + e)
+  }
+  let arch_pid = match arch_job.pgid { Some(p) => p; None => panic("expected arch pid") }
+  let arch_start = match station_sys::proc_start_time_ms(arch_pid) { Some(ms) => ms; None => panic("expected arch start time") }
+  let arch_rid = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-archived")
+  let _ = station_sys::write_file_atomic(runners_dir + "/" + arch_rid + ".json", ("{\"runner\":" + arch_pid.to_string() + ",\"startedAt\":" + arch_start.to_string() + "}").to_bytes())
+  take_up_left_from(db, owner, 60000L, 1000L)
+  debug_assert(owner.left.contains(arch_rid), "R9 P1: take_up_left retains archived session's live runner in owner.left when stop fails")
+  debug_assert(apply_rig_downgrade_in_actor(db, jobs, owner, d1, ["ws-b"], "ws-a", true, "{\"ws-b\":\"p2\"}").is_err(), "R9 P1: whole-station rig_downgrade returns retryable Err while archived runner is still alive")
+  debug_assert(owner.left.contains(arch_rid), "R9 P1: owner.left keeps archived runner until exit confirmed")
+  let _ = station_sys::proc_kill(arch_pid, station_sys::SIG_KILL, true)
+  let _ = waitpid(arch_pid, ptr_null(), 0)
+  debug_assert(apply_rig_downgrade_in_actor(db, jobs, owner, d1, ["ws-b"], "ws-a", true, "{\"ws-b\":\"p2\"}").is_ok(), "R9 P1: whole-station rig_downgrade succeeds once archived runner exits")
+  debug_assert(!owner.left.contains(arch_rid), "R9 P1: archived runner removed from owner.left after confirmed exit")
 
   // (3) P1-1: Corrupt/unreadable rig/grants.json MUST fail closed (NOT silently succeed as empty!)
   let _ = station_sys::write_file_atomic(d1 + "/rig/grants.json", "{corrupt".to_bytes())
