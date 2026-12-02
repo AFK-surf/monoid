@@ -21,11 +21,12 @@ pub enum RefreshCause {
   WaysChanged
 }
 
-/// The topics a workspace's view is read in: its page, its stations, a new chat's page and a model control (`choose.ts`),
+/// The topics a workspace's view is read in: its page, its stations and each one's page and parts, a new chat's page and a
+/// model control (`choose.ts`),
 /// the add-profile pages and the connect wizard (its role, its stations), and its ways (`/v1/me`'s relays and those it
 /// turned off, said only while the workspace is readable).
 fn workspace_view_topics() -> Array[String] {
-  ["workspace", "stations", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag", "workspaceWays"]
+  ["workspace", "stations", "station", "stationPart", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag", "workspaceWays"]
 }
 
 /// The topics read again as `cause` comes.
@@ -82,7 +83,7 @@ pub fn topics_for_confirmed_key(key : String) -> Array[String] {
     [
       "chats", "chatRow", "chatPeek", "chat", "chatJobs", "longJobs", "archive", "search", "chatSearch", "workspaceMarks",
       "profiles", "profilesOverview", "stationUpdates", "fleet", "usage", "usageWorkload", "agentRates", "settings",
-      "projects", "project", "tags",
+      "projects", "project", "tags", "station", "stationPart",
     ]
   } else if key.starts_with("chat:") {
     ["chat", "chatOutline"]
