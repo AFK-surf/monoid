@@ -74,6 +74,8 @@ struct PersonalState {
   /// Why what is kept here holds back what begins this lock anew or lets go of it (a genesis kept that could not be
   /// read, what an app from before keeps that this core does not take up), None where nothing does.
   mut blocked : Option[String]
+  /// A page showing the lock asked what is kept beside it to be read (`personal_load_shown`), once.
+  mut shown_read : Bool
 }
 
 fn PersonalState::new() -> PersonalState {
@@ -96,6 +98,7 @@ fn PersonalState::new() -> PersonalState {
     pending: [],
     pins: 0,
     blocked: None,
+    shown_read: false,
   }
 }
 
@@ -927,15 +930,18 @@ fn ClientCore::personal_bound_in(self : ClientCore, effective : Option[views::Ef
 /// `lock` topic or `lock.state`): the `lock` topic told once it is read. Nothing for no account, or once read.
 fn ClientCore::personal_load_shown(self : ClientCore) -> Unit {
   let st = self.lock_writes.personal
-  if st.loaded || st.loading || self.lock_writes.personal_host.is_none() {
+  // (once a page asked it: a read that failed is read again by the next act, never by the page it would tell again)
+  if st.loaded || st.loading || st.shown_read || self.lock_writes.personal_host.is_none() {
     return
   }
   let fence = self.personal_fence()
   if self.personal_fence_broken(fence).is_some() {
     return
   }
+  st.shown_read = true
   self.personal_loaded_k(fence, fn() -> Unit {
-    if self.personal_fence_broken(fence).is_none() {
+    // (told only where it was read: a failed read tells nothing, and nothing makes the page ask again)
+    if self.personal_fence_broken(fence).is_none() && self.lock_writes.personal.loaded {
       self.pair_told(false, true)
     }
   })

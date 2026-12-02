@@ -32,6 +32,8 @@ struct PlHost {
   fail_writes : Array[String]
   // (keys whose read fails)
   fail_reads : Array[String]
+  // (how many reads were asked)
+  mut reads : Int
   // (the chain's write, `keptAs`, fails while set)
   mut fail_keep : Bool
   // (keys whose writes are held until `release`, and the base key's signing while `hold_base`)
@@ -57,6 +59,7 @@ fn PlHost::new(seed : Bytes) -> PlHost {
     id_waiting: [],
     fail_writes: [],
     fail_reads: [],
+    reads: 0,
     fail_keep: false,
     hold: [],
     held: [],
@@ -130,6 +133,7 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
       }
     },
     read: fn(key : String, k : (Result[Option[base_codec::Json], String]) -> Unit) -> Unit {
+      self.reads += 1
       if self.fail_reads.contains(key) {
         k(Err("unreadable"))
         return
