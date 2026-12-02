@@ -107,7 +107,12 @@ test "P0-2/P1-2/P1-3/P1-4: safe fd read_file, symlink refusal, said DB, strict e
   let stale_ok = host_connects::apply_comma_peer_info_fields(cfg_fs, "cm", "https://a.example", "tok_1", host_connects::CommaPeerInfo::{ product: Some("cft"), tenant_name: Some("Old"), group_name: None })
   debug_assert(!stale_ok, "stale dial token cannot overwrite new connection identity")
 
-  // 7. P1-2: `SERVED` registers all 3 cross-station Comma peer methods
+  // 7. P1-3: `readops_usage::outflow_text` projects quotes-only entries and preserves plain text
+  let q_json = base_codec::json_str("[{\"author\":\"agent\",\"text\":\"release pending\",\"comment\":\"please review\"}]")
+  let q_out = readops_usage::outflow_text(base_codec::json_str(""), q_json)
+  debug_assert(match q_out { Str(s) => s == "> release pending\n\nplease review"; _ => false }, "quotes-only projection")
+
+  // 8. P1-2: `SERVED` registers all 3 cross-station Comma peer methods
   debug_assert(SERVED.contains("outflow.read") && SERVED.contains("comma.say") && SERVED.contains("comma.read_file"), "SERVED includes peer comma methods")
 
   db.close()
