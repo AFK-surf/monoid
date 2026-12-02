@@ -8,7 +8,8 @@ pub fn led_subchats(opened : Array[@sfbase.OpenedChat]) -> Array[@sfbase.OpenedC
 }
 
 ///|
-/// Highest-priority status tone across led sub-chats for the bar entry dot: `"fail"` > `"need"` > `"run"` > `""`.
+/// Highest-priority status tone across led sub-chats for the bar entry mark: `"fail"` > `"need"` > `"run"` > `""`,
+/// following each row's own `opened_tone` so bar marks and row marks always agree.
 pub fn opened_summary_tone(opened : Array[@sfbase.OpenedChat]) -> String {
   let mut has_need = false
   let mut has_run = false
@@ -16,13 +17,11 @@ pub fn opened_summary_tone(opened : Array[@sfbase.OpenedChat]) -> String {
     if !o.led || o.archived {
       continue
     }
-    if o.mark == "failed" {
-      return "fail"
-    }
-    if o.state_lead is ("need" | "decision") || o.mark == "block" {
-      has_need = true
-    } else if o.mark == "run" {
-      has_run = true
+    match @sfbase.opened_tone(o) {
+      "alert" => return "fail"
+      "wait" => has_need = true
+      "busy" => has_run = true
+      _ => ()
     }
   }
   if has_need {
@@ -35,11 +34,11 @@ pub fn opened_summary_tone(opened : Array[@sfbase.OpenedChat]) -> String {
 }
 
 ///|
-/// Count of active led sub-chats currently running (`mark == "run"`).
+/// Count of active led sub-chats currently running (`opened_tone == "busy"`).
 pub fn subchats_running_count(subchats : Array[@sfbase.OpenedChat]) -> Int {
   let mut n = 0
   for o in subchats {
-    if !o.archived && o.mark == "run" {
+    if !o.archived && @sfbase.opened_tone(o) == "busy" {
       n += 1
     }
   }
@@ -47,11 +46,11 @@ pub fn subchats_running_count(subchats : Array[@sfbase.OpenedChat]) -> Int {
 }
 
 ///|
-/// Count of active led sub-chats waiting on a person or blocked (`state_lead` is `"need"`/`"decision"` or `mark == "block"`).
+/// Count of active led sub-chats waiting on a person or blocked (`opened_tone == "wait"`).
 pub fn subchats_need_count(subchats : Array[@sfbase.OpenedChat]) -> Int {
   let mut n = 0
   for o in subchats {
-    if !o.archived && (o.state_lead is ("need" | "decision") || o.mark == "block") {
+    if !o.archived && @sfbase.opened_tone(o) == "wait" {
       n += 1
     }
   }
@@ -223,7 +222,43 @@ pub fn subchats_search_results(
 }
 
 ///|
-/// Live running / waiting counts as separate nodes (never `·`-joined), shared by the popover header and Small sheet `head_end`.
+/// Summary status mark on a chat's sub-chats composer pill (`chat_bar_wide_node`, Small `chat_bar_node`), matching
+/// `chat_mark_node`, collapsed sidebar headers, and project rows: `"fail"` -> red dot, `"need"` -> blue dot,
+/// `"run"` -> yellow spokes, `""` -> nothing.
+pub fn subchats_summary_mark_node(parent : @view.View, tone : () -> String) -> Unit {
+  parent.show(at_once=true, fn() { tone() != "" }, fn(m) {
+    m.shrink(Is(0.0)).lines_up(Is(Some(Middle))).lies_along(Is(Middle)) |> ignore
+    m.pick(at_once=true, fn() {
+      match tone() {
+        "fail" => 1
+        "need" => 2
+        "run" => 3
+        _ => 0
+      }
+    }, fn(d, which) {
+      match which {
+        1 | 2 =>
+          d
+          .width(Is(Some(6.0)))
+          .height(Is(Some(6.0)))
+          .radius(Is(1.0e6))
+          .ground(By(fn() { @ui.tree_theme().color(if which == 1 { @sf.mark_red } else { @sf.mark_blue }) }))
+          .shrink(Is(0.0))
+          |> ignore
+        3 => {
+          d.shrink(Is(0.0)) |> ignore
+          @sf.spokes_node(d, 10.0, @sf.mark_yellow) |> ignore
+        }
+        _ => ()
+      }
+    })
+  })
+}
+
+///|
+/// Live running / waiting counts as separate nodes (never `·`-joined), shared by the popover header, side panel, and
+/// Small sheet `head_end`. Uses the top-level chat mark palette's contrast-safe inks (`warn_ink` for busy/yellow,
+/// `blue` for wait/blue) so counts match the row marks below them.
 pub fn subchats_counts_node(parent : @view.View, opened : () -> Array[@sfbase.OpenedChat]) -> Unit {
   let subchats = fn() { led_subchats(opened()) }
   let running_count = fn() { subchats_running_count(subchats()) }
@@ -236,7 +271,7 @@ pub fn subchats_counts_node(parent : @view.View, opened : () -> Array[@sfbase.Op
         fn() { @sf.t("web-pages.chat.subchatsRunning", args=[("n", running_count().to_string())]) },
         fn() { subchats_count_words },
       )
-      .ink(By(fn() { @sf.theme().p.green_ink }))
+      .ink(By(fn() { @sf.theme().p.warn_ink }))
       |> ignore
     })
     // (none at work, the list not empty: said so, quietly, so a look tells nothing runs)
@@ -251,7 +286,7 @@ pub fn subchats_counts_node(parent : @view.View, opened : () -> Array[@sfbase.Op
         fn() { @sf.t("web-pages.chat.subchatsNeed", args=[("n", need_count().to_string())]) },
         fn() { subchats_count_words },
       )
-      .ink(By(fn() { @sf.theme().p.warn_ink }))
+      .ink(By(fn() { @sf.theme().p.blue }))
       |> ignore
     })
   })
