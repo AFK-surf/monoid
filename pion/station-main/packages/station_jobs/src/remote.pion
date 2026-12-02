@@ -323,6 +323,8 @@ pub struct RemoteManager {
   pub mut can_start : Option[(String, String, String) -> Bool]
   mut tombstone_seq : Int64
   mut sync_entries_cache : Array[SyncEntriesCacheItem]
+  /// The clock as `drain_queue` last saw it, for `queue_info` (which is given none): 0 until then.
+  mut seen_now_ms : Int64
 }
 
 pub fn RemoteManager::new(
@@ -355,6 +357,7 @@ pub fn RemoteManager::new(
     can_start: None,
     tombstone_seq: 0.to_int64(),
     sync_entries_cache: [],
+    seen_now_ms: 0L,
   }
 }
 
