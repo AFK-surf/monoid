@@ -754,6 +754,9 @@ export class Accounts {
     if (givenWorkspaces !== undefined && givenWithheld !== undefined) throw new Refusal(400, "cannot specify both withheld and workspaces");
     const wsIdOk = (w: unknown): w is string => typeof w === "string" && /^[0-9A-Za-z_-]{1,128}$/.test(w);
     if ((givenWorkspaces !== undefined || givenWithheld !== undefined) && !manages(viewer)) throw new Refusal(403, tr(lang, "station.share.managersOnly"));
+    // Whether it is used at all is the managers' to say too, as where is (turning it off and on again clears
+    // `withheld`), as on the Pion station (whole_api_admin_ops.pion accounts.profiles.put).
+    if (given.enabled !== undefined && !manages(viewer)) throw new Refusal(403, tr(lang, "station.context.managersOnly"));
     if (givenWorkspaces !== undefined && givenWorkspaces !== null && (!Array.isArray(givenWorkspaces) || !givenWorkspaces.every(wsIdOk))) {
       throw new Refusal(400, "workspaces must be workspace ids");
     }
@@ -943,8 +946,10 @@ export class Accounts {
             enabled = false;
             withheld = [];
           } else {
+            // Turned back on with no word of where: on everywhere (a stale `withheld` kept while it was off is dropped).
+            const wasOff = existing?.enabled === false;
             enabled = true;
-            if (allWithheld) withheld = [];
+            if (allWithheld || (wasOff && givenWithheld === undefined && givenWorkspaces === undefined)) withheld = [];
           }
         } else if (enabled && (givenWithheld !== undefined || givenWorkspaces !== undefined) && allWithheld) {
           enabled = false;
@@ -1010,7 +1015,7 @@ export class Accounts {
         this.deps.loginBack?.(id);
         if (this.quotaFn) this.background.spawn(() => this.readQuota(id, false).catch(() => undefined));
       }
-      if ((givenWithheld !== undefined || givenWorkspaces !== undefined) && nowEnabled) {
+      if ((givenWithheld !== undefined || givenWorkspaces !== undefined) && wasEnabled && nowEnabled) {
         const prevSet = new Set(before?.withheld ?? []);
         const newlyWithheld = (after?.withheld ?? []).filter((w) => !prevSet.has(w));
         if (newlyWithheld.length > 0) {

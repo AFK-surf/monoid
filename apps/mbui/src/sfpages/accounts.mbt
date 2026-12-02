@@ -34,6 +34,7 @@ priv struct ProfileWsSync {
   desired : @signals.Signal[ProfileWsState?]
   mut in_flight : Bool
   mut dirty : Bool
+  mut awaiting : ProfileWsState?
   mut pending_what : String
   mut pending_done : String
   mut pending_machine : Bool
@@ -42,9 +43,10 @@ priv struct ProfileWsSync {
 ///|
 fn profile_ws_sync() -> ProfileWsSync {
   {
-    desired: @signals.signal(None),
+    desired: @signals.signal(None, same=fn(_, _) { false }),
     in_flight: false,
     dirty: false,
+    awaiting: None,
     pending_what: "",
     pending_done: "",
     pending_machine: false,
@@ -58,6 +60,7 @@ priv struct ProfileLegacyWsSync {
   desired : @signals.Signal[Array[String]?]
   mut in_flight : Bool
   mut dirty : Bool
+  mut awaiting : Array[String]?
   mut pending_what : String
   mut pending_done : String
 }
@@ -65,9 +68,10 @@ priv struct ProfileLegacyWsSync {
 ///|
 fn profile_legacy_ws_sync() -> ProfileLegacyWsSync {
   {
-    desired: @signals.signal(None),
+    desired: @signals.signal(None, same=fn(_, _) { false }),
     in_flight: false,
     dirty: false,
+    awaiting: None,
     pending_what: "",
     pending_done: "",
   }
@@ -628,7 +632,7 @@ fn profile_more_node(
   open : ProfileOpen,
   stint : () -> Int,
 ) -> Unit {
-  a.show(at_once=true, fn() { !profile_copy(p()) || profile_pausable(p()) }, fn(m) {
+  a.show(at_once=true, fn() { !profile_copy(p()) || (profile_pausable(p()) && profile_manages(core, here(), address)) }, fn(m) {
     // (beside itself, as it is pressed)
     @sf.icon_action_opens_node(m, "more", fn() { @sf.t("common.more") }, fn(at) {
       let (x, y, w, h) = at.placed_window_now()
@@ -638,6 +642,18 @@ fn profile_more_node(
     })
     |> ignore
   })
+}
+
+///|
+/// Whether the viewer manages `address` (owner/admin of the workspace): only managers may toggle `enabled` or `withheld`.
+fn profile_manages(core : Core, here : Here, address : String) -> Bool {
+  if @settings.manager_of(core, here) == Some(false) {
+    return false
+  }
+  match (core.topic)("memberships", { "station": str(address) }).get().value {
+    Some(_) as m => flag(m, "manages")
+    None => @settings.manager_of(core, here) == Some(true)
+  }
 }
 
 ///|
@@ -671,19 +687,34 @@ fn ws_state_from_profile(p : Json?) -> ProfileWsState {
 }
 
 ///|
-fn ProfileWsSync::state(self : ProfileWsSync, p : Json?) -> ProfileWsState {
-  match self.desired.get() {
-    Some(d) => d
-    None => ws_state_from_profile(p)
+fn ProfileWsSync::resolve(self : ProfileWsSync, p : Json?, d : ProfileWsState?) -> ProfileWsState {
+  let srv = ws_state_from_profile(p)
+  match d {
+    Some(want) =>
+      if self.in_flight {
+        want
+      } else if self.awaiting is Some(expected) {
+        if ws_state_same(srv, expected) {
+          self.awaiting = None
+          srv
+        } else {
+          want
+        }
+      } else {
+        srv
+      }
+    None => srv
   }
 }
 
 ///|
+fn ProfileWsSync::state(self : ProfileWsSync, p : Json?) -> ProfileWsState {
+  self.resolve(p, self.desired.get())
+}
+
+///|
 fn ProfileWsSync::current_untracked(self : ProfileWsSync, p : Json?) -> ProfileWsState {
-  match @signals.untracked(fn() { self.desired.get() }) {
-    Some(d) => d
-    None => ws_state_from_profile(p)
-  }
+  self.resolve(p, @signals.untracked(fn() { self.desired.get() }))
 }
 
 ///|
@@ -737,6 +768,7 @@ fn ProfileWsSync::dispatch(
   core : Core,
   address : String,
   id : String,
+  now : () -> Json?,
   prev_enabled : Bool,
   target : ProfileWsState,
 ) -> Unit {
@@ -754,7 +786,7 @@ fn ProfileWsSync::dispatch(
         self.dirty = false
         match latest {
           Some(next_target) if !ws_state_same(sent, next_target) => {
-            self.dispatch(core, address, id, sent.enabled, next_target)
+            self.dispatch(core, address, id, now, sent.enabled, next_target)
             return
           }
           _ => ()
@@ -762,7 +794,15 @@ fn ProfileWsSync::dispatch(
       }
       self.in_flight = false
       self.dirty = false
-      self.desired.set(None)
+      if ws_state_same(ws_state_from_profile(@signals.untracked(now)), sent) {
+        self.awaiting = None
+        self.desired.set(None)
+      } else {
+        // Station returned without updating overview yet (e.g. Pion returns `{id, profile}` until SSE arrives):
+        // hold `desired` until overview reflects `sent` so switches do not flick back.
+        self.awaiting = Some(sent)
+        self.desired.set(Some(sent))
+      }
       let done_msg = self.pending_done
       self.pending_done = ""
       if @settings.pending_said(answer) == "" && done_msg != "" {
@@ -773,6 +813,7 @@ fn ProfileWsSync::dispatch(
     failed=fn() {
       self.in_flight = false
       self.dirty = false
+      self.awaiting = None
       self.pending_done = ""
       self.desired.set(None)
     },
@@ -785,6 +826,7 @@ fn ProfileWsSync::submit(
   core : Core,
   address : String,
   id : String,
+  now : () -> Json?,
   server_p : Json?,
   target : ProfileWsState,
   machine : Bool,
@@ -800,32 +842,51 @@ fn ProfileWsSync::submit(
     self.pending_done = if bulk { done } else { "" }
     return
   }
-  let server_state = ws_state_from_profile(server_p)
-  if ws_state_same(server_state, target) {
-    self.desired.set(None)
+  let cur = self.current_untracked(server_p)
+  if ws_state_same(cur, target) {
+    if ws_state_same(ws_state_from_profile(server_p), target) {
+      self.awaiting = None
+      self.desired.set(None)
+    }
     return
   }
+  self.awaiting = None
   self.desired.set(Some(target))
   self.in_flight = true
   self.dirty = false
   self.pending_done = done
-  self.dispatch(core, address, id, server_state.enabled, target)
+  self.dispatch(core, address, id, now, cur.enabled, target)
+}
+
+///|
+fn ProfileLegacyWsSync::resolve(self : ProfileLegacyWsSync, p : Json?, d : Array[String]?) -> Array[String] {
+  let srv = strings(p, "workspaces")
+  match d {
+    Some(want) =>
+      if self.in_flight {
+        want
+      } else if self.awaiting is Some(expected) {
+        if ws_list_same(srv, expected) {
+          self.awaiting = None
+          srv
+        } else {
+          want
+        }
+      } else {
+        srv
+      }
+    None => srv
+  }
 }
 
 ///|
 fn ProfileLegacyWsSync::workspaces(self : ProfileLegacyWsSync, p : Json?) -> Array[String] {
-  match self.desired.get() {
-    Some(list) => list
-    None => strings(p, "workspaces")
-  }
+  self.resolve(p, self.desired.get())
 }
 
 ///|
 fn ProfileLegacyWsSync::current_untracked(self : ProfileLegacyWsSync, p : Json?) -> Array[String] {
-  match @signals.untracked(fn() { self.desired.get() }) {
-    Some(list) => list
-    None => strings(p, "workspaces")
-  }
+  self.resolve(p, @signals.untracked(fn() { self.desired.get() }))
 }
 
 ///|
@@ -834,6 +895,7 @@ fn ProfileLegacyWsSync::dispatch(
   core : Core,
   address : String,
   id : String,
+  now : () -> Json?,
   target : Array[String],
 ) -> Unit {
   let sent = target
@@ -849,7 +911,7 @@ fn ProfileLegacyWsSync::dispatch(
         self.dirty = false
         match latest {
           Some(next_target) if !ws_list_same(sent, next_target) => {
-            self.dispatch(core, address, id, next_target)
+            self.dispatch(core, address, id, now, next_target)
             return
           }
           _ => ()
@@ -857,7 +919,13 @@ fn ProfileLegacyWsSync::dispatch(
       }
       self.in_flight = false
       self.dirty = false
-      self.desired.set(None)
+      if ws_list_same(strings(@signals.untracked(now), "workspaces"), sent) {
+        self.awaiting = None
+        self.desired.set(None)
+      } else {
+        self.awaiting = Some(sent)
+        self.desired.set(Some(sent))
+      }
       let done_msg = self.pending_done
       self.pending_done = ""
       if @settings.pending_said(answer) == "" && done_msg != "" {
@@ -868,6 +936,7 @@ fn ProfileLegacyWsSync::dispatch(
     failed=fn() {
       self.in_flight = false
       self.dirty = false
+      self.awaiting = None
       self.pending_done = ""
       self.desired.set(None)
     },
@@ -880,6 +949,7 @@ fn ProfileLegacyWsSync::submit(
   core : Core,
   address : String,
   id : String,
+  now : () -> Json?,
   server_p : Json?,
   target : Array[String],
   what : String,
@@ -892,16 +962,20 @@ fn ProfileLegacyWsSync::submit(
     self.pending_done = ""
     return
   }
-  let server_list = strings(server_p, "workspaces")
-  if ws_list_same(server_list, target) {
-    self.desired.set(None)
+  let cur = self.current_untracked(server_p)
+  if ws_list_same(cur, target) {
+    if ws_list_same(strings(server_p, "workspaces"), target) {
+      self.awaiting = None
+      self.desired.set(None)
+    }
     return
   }
+  self.awaiting = None
   self.desired.set(Some(target))
   self.in_flight = true
   self.dirty = false
   self.pending_done = done
-  self.dispatch(core, address, id, target)
+  self.dispatch(core, address, id, now, target)
 }
 
 ///|
@@ -964,6 +1038,7 @@ fn open_profile_disable_modal(
                   core,
                   address,
                   id,
+                  now,
                   pv,
                   target,
                   machine,
@@ -994,6 +1069,7 @@ fn open_profile_disable_modal(
               core,
               address,
               id,
+              now,
               pv,
               { enabled: true, withheld: [] },
               false,
@@ -1034,6 +1110,7 @@ fn open_profile_disable_modal(
                   core,
                   address,
                   id,
+                  now,
                   @signals.untracked(now),
                   { enabled: false, withheld: [] },
                   false,
@@ -1076,7 +1153,8 @@ fn profile_menu(
   let copy = profile_copy(p)
   let access = field(p, "access")
   let keyed = ["api-provider", "anthropic-api", "opencode-go"].contains(text(access, "kind")) && !flag(access, "login")
-  let can_disable = (!machine && !copy && has(p, "enabled")) || profile_pausable(p)
+  let manages = @signals.untracked(fn() { profile_manages(core, here, address) })
+  let can_disable = manages && ((!machine && !copy && has(p, "enabled")) || profile_pausable(p))
   let item = if machine { @sf.t("web-pages.profiles.disable") } else { @sf.t("web-pages.profiles.delete") }
   let remove = fn() {
     let (title, words) = if machine {
@@ -2833,10 +2911,7 @@ fn profile_workspaces_section_node(
           let name = fn() { text(wv(), "name") }
           let emoji = fn() { text(wv(), "emoji") }
           let icon = fn() { text(wv(), "icon") }
-          let on_ws = fn() {
-            let profile_on = !(has(p(), "enabled") && !flag(p(), "enabled"))
-            profile_on && legacy_sync.workspaces(p()).contains(ws)
-          }
+          let on_ws = fn() { legacy_sync.workspaces(p()).contains(ws) }
           r.pick(at_once=true, fn() { @sf.has_station_mark(emoji(), icon()) }, fn(y, marked) {
             @sf.switch_row_node(
               y,
@@ -2854,6 +2929,7 @@ fn profile_workspaces_section_node(
                   core,
                   address,
                   id,
+                  p,
                   pv,
                   list,
                   @signals.untracked(title),

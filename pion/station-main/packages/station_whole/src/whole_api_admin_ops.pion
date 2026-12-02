@@ -390,6 +390,7 @@ fn dispatch_accounts_op(
   hooks : WholeApiRuntimeHooks,
   port : WholeApiRuntimePort,
   now_ms : Int64,
+  home_ws : String,
 ) -> Option[Result[base_codec::Json, station_api::ApiError]] {
   if !op.starts_with("accounts.") {
     return None
@@ -410,6 +411,7 @@ fn dispatch_accounts_op(
       }
       let mut entry = cur[idx]
       let borrowed = is_borrowed_profile(entry)
+      let was_enabled = station_common::json_bool_field(entry, "enabled") != Some(false)
       if profile_put_refusal(entry, body, borrowed) is Some(err) { return Err(err) }
       match base_codec::json_get(body, "name") {
         None => ()
@@ -473,7 +475,15 @@ fn dispatch_accounts_op(
       }
       if !borrowed {
         let all_ws = match hooks.full_workspaces { Some(f) => f(), None => [] }
-        entry = normalize_owned_profile_availability(entry, body, all_ws)
+        // Older clients' legacy `workspaces` (refused beside `withheld`: profile_put_refusal).
+        if base_codec::json_get(body, "workspaces") is Some(value) {
+          let prev_wh = station_common::json_str_list(entry, "withheld")
+          match profile_withheld_of_workspaces(value, prev_wh, all_ws, home_ws) {
+            Ok(withheld) => entry = json_obj_set(entry, "withheld", withheld)
+            Err(err) => return Err(err)
+          }
+        }
+        entry = normalize_owned_profile_availability(entry, body, all_ws, was_enabled)
       }
       for mf in ["models", "disabledModels"] {
         match base_codec::json_get(body, mf) {
@@ -2880,7 +2890,7 @@ pub fn dispatch_admin_ops(
     Some(r) => return Some(r)
     None => ()
   }
-  match dispatch_accounts_op(op, req, params, body, whole_store, agents, cfg_opt, cfg_open_err, hooks, port, now_ms) {
+  match dispatch_accounts_op(op, req, params, body, whole_store, agents, cfg_opt, cfg_open_err, hooks, port, now_ms, auth_policy.home_workspace) {
     Some(r) => return Some(r)
     None => ()
   }
