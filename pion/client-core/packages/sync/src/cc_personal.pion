@@ -406,6 +406,28 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                     let_go()
                     return
                   }
+                  // (nor is one that was read and is not what it should be: a row of what waits that is no row, a
+                  // genesis kept that is no genesis of this person's; the disk stays as it is, the next act reads again)
+                  let rows = match pending {
+                    Ok(Some(v)) => match personal_pending_kept(v) {
+                      Some(xs) => xs
+                      None => {
+                        let_go()
+                        return
+                      }
+                    }
+                    _ => []
+                  }
+                  let gen = match genesis {
+                    Ok(Some(g)) => match personal_genesis_kept(g, sub) {
+                      Some(x) => Some(x)
+                      None => {
+                        let_go()
+                        return
+                      }
+                    }
+                    _ => None
+                  }
                   let present = fn(r : Result[Option[base_codec::Json], String]) -> Bool {
                     match r {
                       Ok(Some(_)) => true
@@ -418,7 +440,7 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                   if foreign {
                     st.blocked = Some("kept by an app from before: a pre-registration or a vault set-up of this lock's")
                   }
-                  self.personal_take_kept(fence, soft(aside), soft(left), soft(pending), genesis, !foreign)
+                  self.personal_take_kept(fence, soft(aside), soft(left), rows, gen, !foreign)
                   self.personal_loaded_now(st)
                 })
               })
@@ -428,6 +450,48 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
       })
     })
   })
+}
+
+/// The rows kept of what this device signed that waits (`pendingAs`), each one whole (an id, an entry, `waiting` or
+/// `failed`); None where any is not, so that none is let go of unseen.
+fn personal_pending_kept(v : base_codec::Json) -> Option[Array[base_codec::Json]] {
+  let xs = match v {
+    base_codec::Json::Arr(xs) => xs
+    _ => return None
+  }
+  let out : Array[base_codec::Json] = []
+  for i in 0..<xs.length() {
+    let whole = match (base_codec::json_get(xs[i], "id"), base_codec::json_get(xs[i], "entry"), base_codec::json_get(xs[i], "state")) {
+      (Some(base_codec::Json::Str(_)), Some(base_codec::Json::Obj(_)), Some(base_codec::Json::Str(st))) => st == "waiting" || st == "failed"
+      _ => false
+    }
+    if !whole {
+      return None
+    }
+    out.push(xs[i])
+  }
+  Some(out)
+}
+
+/// The genesis kept (`genesisAs`): what it goes in place of (`replace`, a root or none) and a genesis of this person's
+/// that holds; None where it is not that.
+fn personal_genesis_kept(g : base_codec::Json, sub : String) -> Option[(Option[String], form::Json)] {
+  let replace = match base_codec::json_get(g, "replace") {
+    Some(base_codec::Json::Str(r)) => Some(r)
+    Some(base_codec::Json::Null) => None
+    _ => return None
+  }
+  let fe = match base_codec::json_get(g, "entry") {
+    Some(x) => match x {
+      base_codec::Json::Obj(_) => codec_to_form(x)
+      _ => return None
+    }
+    None => return None
+  }
+  if lock_entry_seq(fe) != 0 || form_str(fe, "kind") != Some("genesis") || personal_check([fe], sub).is_none() {
+    return None
+  }
+  Some((replace, fe))
 }
 
 fn ClientCore::personal_loaded_now(self : ClientCore, st : PersonalState) -> Unit {
@@ -465,16 +529,16 @@ fn personal_aside_holds(e : form::Json, sub : String, below : Map[String, Bool])
   }
 }
 
-/// What was read of what is kept beside the chain, taken as `refresh` takes it. A genesis kept that could not be read,
-/// or that is no genesis of this person's, is never taken as none: nothing begins the lock anew over it, and it stays on
-/// the disk as it is (`blocked`).
+/// What was read of what is kept beside the chain, taken as `refresh` takes it: the rows of what waits and the genesis
+/// kept as `personal_pending_kept` and `personal_genesis_kept` read them (what is neither is never taken as none: the
+/// read is not taken at all).
 fn ClientCore::personal_take_kept(
   self : ClientCore,
   fence : PersonalFence,
   aside : Option[base_codec::Json],
   left : Option[base_codec::Json],
-  pending : Option[base_codec::Json],
-  genesis : Result[Option[base_codec::Json], String],
+  pending : Array[base_codec::Json],
+  genesis : Option[(Option[String], form::Json)],
   may_write : Bool,
 ) -> Unit {
   let sub = fence.sub
@@ -522,48 +586,13 @@ fn ClientCore::personal_take_kept(
     }
     _ => ()
   }
-  match pending {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        match (base_codec::json_get(xs[i], "id"), base_codec::json_get(xs[i], "entry")) {
-          (Some(base_codec::Json::Str(_)), Some(base_codec::Json::Obj(_))) => st.pending.push(xs[i])
-          _ => ()
-        }
-      }
-    }
-    _ => ()
+  for i in 0..<pending.length() {
+    st.pending.push(pending[i])
   }
   let pinned_root = personal_root_of(pinned)
-  let g = match genesis {
-    Err(_) => {
-      st.blocked = Some("a genesis kept here could not be read")
-      return
-    }
-    Ok(None) => return
-    Ok(Some(g)) => g
-  }
-  let entry = base_codec::json_get(g, "entry")
-  let replace = match base_codec::json_get(g, "replace") {
-    Some(base_codec::Json::Str(r)) => Some(Some(r))
-    Some(base_codec::Json::Null) => Some(None)
-    _ => None
-  }
-  let fe = match entry {
-    Some(base_codec::Json::Obj(_)) =>
-    match entry {
-      Some(x) => codec_to_form(x)
-      None => form::Json::Null
-    }
-    _ => form::Json::Null
-  }
-  let valid = replace.is_some() && lock_entry_seq(fe) == 0 && form_str(fe, "kind") == Some("genesis") && personal_check([fe], sub).is_some()
-  if !valid {
-    st.blocked = Some("a genesis kept here is no genesis of this person's")
-    return
-  }
-  let rep = match replace {
-    Some(r) => r
-    None => None
+  let (rep, fe) = match genesis {
+    Some(x) => x
+    None => return
   }
   let keep = pinned_root.length() == 0 || (match rep { Some(r) => r == pinned_root; None => false })
   if keep {

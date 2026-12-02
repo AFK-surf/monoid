@@ -903,7 +903,10 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
   for i in 0..<stations.length() {
     let (ws, id) = stations[i]
     match self.lock_station_transport(ws, id) {
-      None => one()
+      None => {
+        refused_heard()
+        one()
+      }
       Some(tr) => {
         let answered = [false]
         let once = fn(f : () -> Unit) -> Unit {
@@ -943,16 +946,16 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
                       // (its station named, `bringPerson`)
                       full[0] = Some(personal_err("person_full", i18n::tr_branded(self.lang, "core-misc.personal.full", self.cloud_origin, [("station", self.lock_station_name(ws, id)), ("account", fence.sub)])))
                     }
-                    refused_heard()
                   } else if reply.status == 409 {
                     if refused[0].is_none() {
                       refused[0] = Some(personal_err("lock_refused", e.message))
                     }
-                    refused_heard()
                   }
+                  // (any station not taking it, a refusal or not, has the others waited for: `tookOrRefused`)
+                  refused_heard()
                 }
               })
-              _ => once(fn() -> Unit { () })
+              _ => once(fn() -> Unit { refused_heard() })
             }
           })
         })

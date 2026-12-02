@@ -34,6 +34,8 @@ struct PlHost {
   fail_reads : Array[String]
   // (how many reads were asked)
   mut reads : Int
+  // (keys whose read is held in `held` until let go of)
+  hold_reads : Array[String]
   // (the chain's write, `keptAs`, fails while set)
   mut fail_keep : Bool
   // (keys whose writes are held until `release`, and the base key's signing while `hold_base`)
@@ -60,6 +62,7 @@ fn PlHost::new(seed : Bytes) -> PlHost {
     fail_writes: [],
     fail_reads: [],
     reads: 0,
+    hold_reads: [],
     fail_keep: false,
     hold: [],
     held: [],
@@ -134,6 +137,19 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
     },
     read: fn(key : String, k : (Result[Option[base_codec::Json], String]) -> Unit) -> Unit {
       self.reads += 1
+      if self.hold_reads.contains(key) {
+        self.held.push(fn() -> Unit {
+          match self.kv.get(key) {
+            Some(t) =>
+            match base_codec::json_parse(t) {
+              base_codec::JsonParseResult::Ok(j) => k(Ok(Some(j)))
+              base_codec::JsonParseResult::Err(_) => k(Err("no JSON"))
+            }
+            None => k(Ok(None))
+          }
+        })
+        return
+      }
       if self.fail_reads.contains(key) {
         k(Err("unreadable"))
         return
@@ -577,6 +593,7 @@ fn PlHost::let_id_answer(self : PlHost) -> Unit {
 /// Let every held write and signing answer, in order.
 fn PlHost::release(self : PlHost) -> Unit {
   self.hold.clear()
+  self.hold_reads.clear()
   self.hold_base = false
   let fs = self.held.copy()
   self.held.clear()

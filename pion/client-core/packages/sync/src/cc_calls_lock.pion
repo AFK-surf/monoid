@@ -57,6 +57,24 @@ fn ClientCore::lock_call_done(self : ClientCore, id : Int64, fence : LockFence, 
   }
 }
 
+/// A call's one answer given by `start`: returned where it came at once, else sent as it comes (`reply_later`).
+fn ClientCore::answer_once(self : ClientCore, start : ((protocol::CoreEvent) -> Unit) -> Unit) -> Option[protocol::CoreEvent] {
+  let now : Array[protocol::CoreEvent] = []
+  let late = [false]
+  start(fn(ev : protocol::CoreEvent) -> Unit {
+    if late[0] {
+      self.reply_later(ev)
+    } else {
+      now.push(ev)
+    }
+  })
+  if now.length() > 0 {
+    return Some(now[0])
+  }
+  late[0] = true
+  None
+}
+
 /// A `lock.*` call (`run`).
 fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   // (on a new device showing this one's code, wherever the person is: no workspace of its own)
@@ -89,10 +107,28 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
       if ws == self.workspace {
         self.sync.schedule_lock_refresh(self.rt)
       }
-      return match self.evaluate_lock_topic(id, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws))] }) {
-        Some(protocol::CoreEvent::Value(i, v, _)) => Some(protocol::CoreEvent::Ok(i, v, None))
-        other => other
+      let state_now = fn() -> Option[protocol::CoreEvent] {
+        match self.evaluate_lock_topic(id, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws))] }) {
+          Some(protocol::CoreEvent::Value(i, v, _)) => Some(protocol::CoreEvent::Ok(i, v, None))
+          other => other
+        }
       }
+      if self.lock_writes.personal_host.is_none() || self.lock_writes.personal.loaded {
+        return state_now()
+      }
+      // (what is kept beside the person's own lock read first, so that a cold start's first answer shows it)
+      let fence = self.personal_fence()
+      return self.answer_once(fn(answer) {
+        self.personal_loaded_k(fence, fn() -> Unit {
+          match self.personal_fence_broken(fence) {
+            Some(e) => answer(protocol::CoreEvent::Err(id, e))
+            None => match state_now() {
+              Some(ev) => answer(ev)
+              None => answer(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "not a workspace of the signed-in accounts" }))
+            }
+          }
+        })
+      })
     }
     // The notice that the lock is off, closed for good on this device (prefs `lockNotice`).
     "lock.dismiss" => {
@@ -107,7 +143,14 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
       let pid = param("id")
       // (one of the person's own lock, as this topic shows it: dropped of that lock)
       if pid.starts_with("own:") {
-        self.personal_dismiss_failed(pid.slice(4, pid.length()))
+        return self.answer_once(fn(answer) {
+          self.personal_dismiss_failed(pid.slice(4, pid.length()), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+            match r {
+              Ok(_) => answer(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+              Err(e) => answer(protocol::CoreEvent::Err(id, e))
+            }
+          })
+        })
       } else if ws == self.workspace {
         let _ = self.lock_pending.dismiss_failed(pid)
       }

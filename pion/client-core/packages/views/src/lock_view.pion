@@ -1098,7 +1098,9 @@ pub fn project_safe_mode(
       let mut rebound_text : Option[String] = None
 
       if locked && !confirmed {
-        if inp.personal_standing == "replaced" {
+        // (where the workspace binds no person's own lock, a device not let in here waits as any does: `lock.ts`
+        // `replaced` is a bound lock's (`own`) or a device trusted here)
+        if inp.personal_standing == "replaced" && !inp.personal_unbound {
           replaced_title_text = Some(i18n::tr(lang, "android-misc.personal.replaced"))
           replaced_note_text = Some(i18n::tr(lang, "android-misc.personal.replaced.note"))
           forget_text = Some(i18n::tr(lang, "android-misc.personal.forget"))
