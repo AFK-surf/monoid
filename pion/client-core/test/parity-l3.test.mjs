@@ -1122,6 +1122,8 @@ test("Sub-suite 6: waysView / keptOf TS vs Pion head-to-head (fixed + 300 fuzz, 
     "https://tokyo.relay.example.com", "https://tokyo.relay.example.com/", "https://TOKYO.relay.example.com:443/",
     "https://fra.relay.example.com:8443", "https://fra.relay.example.com:08443/", "http://fra.relay.example.com:80",
     "wss://own.example.net/path/", "https://user@own.example.net/x?y#z", "https://own.example.net",
+    "https://user@own.example.net", "https://user:pw@own.example.net/", "https://own.example.net:65536",
+    "https://own.example.net:65535/", "https://own example.net", " https://own.example.net\t/ ",
     "not a url", "relay/", "ours", "lan", "",
   ];
   const fixed = [

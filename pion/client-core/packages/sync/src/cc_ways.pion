@@ -81,13 +81,14 @@ pub fn ClientCore::ways_keep(self : ClientCore, ws : String, said : views::KeptW
   }
 }
 
-/// `readStation`: station `address`'s ways read and kept; one from before keeps none (404): nothing.
-fn ClientCore::ways_read_station(self : ClientCore, address : String) -> Unit {
+/// `readStation`: station `address`'s ways read and kept; one from before keeps none (404): nothing. Whether it was
+/// asked (reached, and the request sent: not while its workspace's permissions are confirmed again).
+fn ClientCore::ways_read_station(self : ClientCore, address : String) -> Bool {
   if !self.stars_reached(address) {
-    return
+    return false
   }
   let ws = choose_scope_of(address)
-  let _ = self.station_get_k(address, "/ways", "ways", fn(got : StationGot) -> Unit {
+  self.station_get_k(address, "/ways", "ways", fn(got : StationGot) -> Unit {
     match got {
       StationGot::NotAnswered(_) => ()
       StationGot::Answered(status, said) =>
@@ -104,21 +105,22 @@ fn ClientCore::ways_read_station(self : ClientCore, address : String) -> Unit {
   })
 }
 
-/// A station's stream opened: read the first time this run (`read`), and after that only where nothing is kept for
-/// its workspace and it has not answered this run (`resumed`).
+/// A station's stream opened: read the first time this run it could be asked (`read`), and after that only where
+/// nothing is kept for its workspace and it has not answered this run (`resumed`).
 fn ClientCore::ways_opened(self : ClientCore, address : String) -> Unit {
   if self.ways.opened.get(address).is_none() {
-    self.ways.opened.set(address, true)
-    self.ways_read_station(address)
+    if self.ways_read_station(address) {
+      self.ways.opened.set(address, true)
+    }
   } else if self.kept_ways(choose_scope_of(address)).is_none() && self.ways.answered.get(address).is_none() {
-    self.ways_read_station(address)
+    let _ = self.ways_read_station(address)
   }
 }
 
 /// What a station told (`ways` naming its own workspace): read again.
 fn ClientCore::ways_told(self : ClientCore, address : String, data : base_codec::Json) -> Unit {
   match base_codec::json_get(data, "workspace") {
-    Some(base_codec::Json::Str(w)) => if w == choose_scope_of(address) { self.ways_read_station(address) }
+    Some(base_codec::Json::Str(w)) => if w == choose_scope_of(address) { let _ = self.ways_read_station(address) }
     _ => ()
   }
 }

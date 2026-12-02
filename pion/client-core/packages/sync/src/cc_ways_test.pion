@@ -184,6 +184,23 @@ test "kept ways: the account's own workspace's alone, let go of with the account
   wy_must(core.ways.opened.length() == 0 && core.ways.answered.length() == 0 && core.take_ways_touched(), "the workspace's let go of")
 }
 
+test "kept ways: a stream opening while the workspace's permissions are confirmed again asks nothing and leaves the first read for the next" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  // (something kept already: were the first opening spent, the next would not read)
+  core.ways_keep(CH_WS, views::KeptWays::{ relays: [], off: [], at: 1.0, station: "st2" })
+  let gen = core.auth.workspace_auth_gen(CH_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(CH_WS, gen, 2L)
+  core.ways_opened(ch_st("st1"))
+  let _ = rt.run_ready()
+  wy_must(st1.count("GET", "/ways") == 0 && core.ways.opened.get(ch_st("st1")).is_none(), "nothing asked, the first read not spent")
+  let _ = core.membership.clear_pending_auth_confirm(CH_WS)
+  core.ways_opened(ch_st("st1"))
+  let _ = rt.run_ready()
+  wy_must(st1.count("GET", "/ways") == 1 && core.ways.opened.get(ch_st("st1")).is_some(), "read as it opens again")
+}
+
 test "releases: told as still.fail says a release is out or the events socket opens again, kept across accounts" {
   let rt = effect::Runtime::new()
   let core = ch_core(rt, ChStation::new())

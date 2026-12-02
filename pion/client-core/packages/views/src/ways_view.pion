@@ -114,9 +114,31 @@ fn wv_last(s : String, ch : Int) -> Int {
   -1
 }
 
-/// A URL of a special scheme (`http`, `https`, `ws`, `wss`) taken apart as `new URL` reads it: its scheme, its host
-/// (with a port but the scheme's own) and the rest; none where `URL.canParse` would refuse it.
-fn wv_url_parts(u : String) -> Option[(String, String, String)] {
+/// A URL as `new URL` takes it in: leading and trailing C0 controls and spaces cut, tabs and line breaks dropped.
+fn wv_cleaned(u : String) -> String {
+  let mut from = 0
+  let mut to = u.length()
+  while from < to && u.code_unit_at(from) <= 32 {
+    from += 1
+  }
+  while to > from && u.code_unit_at(to - 1) <= 32 {
+    to -= 1
+  }
+  let sb = StringBuilder::new()
+  for i in from..<to {
+    let c = u.code_unit_at(i)
+    if c != 9 && c != 10 && c != 13 {
+      sb.write_byte(c as Byte)
+    }
+  }
+  sb.to_string()
+}
+
+/// A URL of a special scheme (`http`, `https`, `ws`, `wss`) taken apart as `new URL` reads it: its scheme, its
+/// userinfo (with its `@`, as `href` keeps it), its host (with a port but the scheme's own) and the rest; none where
+/// `URL.canParse` would refuse it (a host with a forbidden code point, a port past 65535).
+fn wv_url_parts(raw : String) -> Option[(String, String, String, String)] {
+  let u = wv_cleaned(raw)
   let colon = u.index_of(":")
   if colon < 0 {
     return None
@@ -143,6 +165,7 @@ fn wv_url_parts(u : String) -> Option[(String, String, String)] {
   let mut authority = rest.slice(0, end)
   let tail = rest.slice(end, rest.length())
   let at = wv_last(authority, 64)
+  let userinfo = if at >= 0 { authority.slice(0, at + 1) } else { "" }
   if at >= 0 {
     authority = authority.slice(at + 1, authority.length())
   }
@@ -150,7 +173,7 @@ fn wv_url_parts(u : String) -> Option[(String, String, String)] {
     return None
   }
   let mut host = wv_lower(authority)
-  // (a port the scheme's own is no port; an empty one neither)
+  // (a port the scheme's own is no port; an empty one neither; one past 65535 no URL)
   let i = wv_last(host, 58)
   if i >= 0 && !host.slice(i, host.length()).contains("]") {
     let port = host.slice(i + 1, host.length())
@@ -164,18 +187,28 @@ fn wv_url_parts(u : String) -> Option[(String, String, String)] {
     while p.length() > 1 && p.starts_with("0") {
       p = p.slice(1, p.length())
     }
+    if p.length() > 5 || (p.length() == 5 && p > "65535") {
+      return None
+    }
     host = if p.length() == 0 || p == default_port { host.slice(0, i) } else { host.slice(0, i + 1) + p }
   }
   if host.length() == 0 {
     return None
   }
-  Some((scheme, host, tail))
+  // (a forbidden host code point: a space, a control, `<`, `>`, `^`, `|`, `%`)
+  for j in 0..<host.length() {
+    let c = host.code_unit_at(j)
+    if c <= 32 || c == 127 || c == 60 || c == 62 || c == 94 || c == 124 || c == 37 {
+      return None
+    }
+  }
+  Some((scheme, userinfo, host, tail))
 }
 
 /// `same`: two URLs the same once read as URLs (`href`) and stripped of trailing slashes.
 fn wv_norm(u : String) -> String {
   let href = match wv_url_parts(u) {
-    Some((scheme, host, tail)) => scheme + "://" + host + (if tail.length() == 0 || !tail.starts_with("/") { "/" + tail } else { tail })
+    Some((scheme, userinfo, host, tail)) => scheme + "://" + userinfo + host + (if tail.length() == 0 || !tail.starts_with("/") { "/" + tail } else { tail })
     None => u
   }
   let mut out = href
@@ -192,7 +225,7 @@ pub fn ways_same(a : String, b : String) -> Bool {
 /// `host`: a URL's host (with its port), else the URL as it is.
 pub fn ways_host(url : String) -> String {
   match wv_url_parts(url) {
-    Some((_, host, _)) => host
+    Some((_, _, host, _)) => host
     None => url
   }
 }
