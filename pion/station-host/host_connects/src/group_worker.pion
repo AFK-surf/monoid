@@ -310,15 +310,6 @@ pub fn run_group_worker(
     st.joined = true
     st.bot_user_id = me.member
     st.bot_name = me.name
-    if cfg.group_bot_name != "" && cfg.group_bot_name != me.name {
-      let body = base_codec::json_obj([("name", base_codec::json_str(cfg.group_bot_name))])
-      match link.ask_json("POST", "/me/name", Some(body)) {
-        Ok(ans) if ans.status == 200 => { st.bot_name = cfg.group_bot_name }
-        _ => ()
-      }
-    }
-    let used_hash = if cfg.group_code != "" { group_code_hash(cfg.group_code) } else { "" }
-    let _ = bridge.call_rpc(cfg.id, GroupRpcKind::PersistJoined(cfg.group_server, cfg.group_key, st.bot_user_id, st.bot_name, used_hash))
 
     let conn_stop = host_runtime::CancelToken::new()
     let sse_ch : Channel[GroupSseMsg] = Channel::new(128)
@@ -332,8 +323,9 @@ pub fn run_group_worker(
     let conn_id_val = link.conn_id
     let ctrl_id_val = link.control_stream
     let server_val = cfg.group_server
-    // Shared 2-slot watchdog deadlines: [0]=ping/init_sync, [1]=sync Post/Edit (P1-5/P1-6).
-    let inflight_since : Mutex[Array[Int64]] = Mutex::new([clock_monotonic_us() / 1000L, 0L])
+    // Shared 3-slot watchdog deadlines: [0]=ping/init/me-name/sse-sync, [1]=sync Post/Edit, [2]=aux file/live (P1-6).
+    let inflight_since : Mutex[Array[Int64]] = Mutex::new([clock_monotonic_us() / 1000L, 0L, 0L])
+    let file_stale_iv = match env_get(w, "STILLFAIL_GROUP_STALE_MS") { Some(_) => stale_iv; None => GROUP_FILE_TIMEOUT_MS }
     let mut auth_refused = false
     let mut permanent_stop = false
     let mut opened_ev_stream = -1L
@@ -348,11 +340,13 @@ pub fn run_group_worker(
           let arr = inflight_since.lock()
           let s0 = arr[0]
           let s1 = arr[1]
+          let s2 = arr[2]
           inflight_since.unlock()
           let stale0 = s0 > 0L && now_ms - s0 >= stale_iv
           let stale1 = s1 > 0L && now_ms - s1 >= stale_iv
-          if stale0 || stale1 || host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) {
-            if stale0 || stale1 { let _ = ping_ch.send(GroupPingMsg::Dead("deadline timeout")) }
+          let stale2 = s2 > 0L && now_ms - s2 >= file_stale_iv
+          if stale0 || stale1 || stale2 || host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) {
+            if stale0 || stale1 || stale2 { let _ = ping_ch.send(GroupPingMsg::Dead("deadline timeout")) }
             host_runtime::cancel(conn_stop)
             let _ = watch_tr.call("conn.close", base_codec::json_obj([
               ("id", base_codec::json_int64(conn_id_val)),
@@ -363,6 +357,17 @@ pub fn run_group_worker(
           }
         }
       })
+
+      // POST /me/name + PersistJoined + /events + /members + /sync all run under the watchdog deadline (P1-6)!
+      if cfg.group_bot_name != "" && cfg.group_bot_name != me.name {
+        let body = base_codec::json_obj([("name", base_codec::json_str(cfg.group_bot_name))])
+        match link.ask_json("POST", "/me/name", Some(body)) {
+          Ok(ans) if ans.status == 200 => { st.bot_name = cfg.group_bot_name }
+          _ => ()
+        }
+      }
+      let used_hash = if cfg.group_code != "" { group_code_hash(cfg.group_code) } else { "" }
+      let _ = bridge.call_rpc(cfg.id, GroupRpcKind::PersistJoined(cfg.group_server, cfg.group_key, st.bot_user_id, st.bot_name, used_hash))
 
       // Initial /events open + /members + /sync now run under the watchdog deadline!
       let (ev_status, ev_stream, ev_carry) = match link.open_request("GET", "/events", None, "") {
@@ -482,6 +487,7 @@ pub fn run_group_worker(
           match aux_in.recv() {
             None => break
             Some(UploadAndPost(_, space, topic, text, card_raw, files, reply)) => {
+              let a_aux = inflight_since.lock(); a_aux[2] = clock_monotonic_us() / 1000L; inflight_since.unlock()
               let refs : Array[base_codec::Json] = []
               let mut upload_err : Option[String] = None
               for f in files.to_array() {
@@ -490,6 +496,7 @@ pub fn run_group_worker(
                   Err(e) => { upload_err = Some(e); break }
                 }
               }
+              let a_aux2 = inflight_since.lock(); a_aux2[2] = 0L; inflight_since.unlock()
               match upload_err {
                 Some(e) => { let _ = reply.send(Err(e)) }
                 None => {
@@ -501,10 +508,15 @@ pub fn run_group_worker(
               }
             }
             Some(Download(space, sha256, root_dir, upload_name, reply)) => {
-              let _ = reply.send(download_file_nofollow(flink, space, sha256, root_dir, upload_name))
+              let a_aux = inflight_since.lock(); a_aux[2] = clock_monotonic_us() / 1000L; inflight_since.unlock()
+              let dl_res = download_file_nofollow(flink, space, sha256, root_dir, upload_name)
+              let a_aux2 = inflight_since.lock(); a_aux2[2] = 0L; inflight_since.unlock()
+              let _ = reply.send(dl_res)
             }
             Some(Live(space, topic, status_text, mts)) => {
+              let a_aux = inflight_since.lock(); a_aux[2] = clock_monotonic_us() / 1000L; inflight_since.unlock()
               post_group_live(flink, space, topic, status_text, mts)
+              let a_aux2 = inflight_since.lock(); a_aux2[2] = 0L; inflight_since.unlock()
             }
           }
         }
@@ -518,7 +530,10 @@ pub fn run_group_worker(
           match sse_ch.try_recv() {
             Ok(Some(GroupSseMsg::Event(ev, ev_data))) => {
               did_work = true
-              if st.take_sse(link, bridge, ev, ev_data).is_err() {
+              let a_sse = inflight_since.lock(); a_sse[1] = clock_monotonic_us() / 1000L; inflight_since.unlock()
+              let sse_res = st.take_sse(link, bridge, ev, ev_data)
+              let a_sse2 = inflight_since.lock(); a_sse2[1] = 0L; inflight_since.unlock()
+              if sse_res.is_err() {
                 host_runtime::cancel(conn_stop)
                 break
               }
@@ -720,6 +735,8 @@ pub fn run_group_worker(
     sleep_cancellable(w, stop, backoff)
     backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
   }
+  // P1-6: atomic unregister + close channel -> drain all queued callers -> signal worker ended.
+  bridge.close_and_unregister_worker(initial_cfg.id)
   drain_fail_group_out(out_ch, "group worker stopped")
-  bridge.unregister_worker(initial_cfg.id)
+  bridge.signal_worker_ended(initial_cfg.id)
 }

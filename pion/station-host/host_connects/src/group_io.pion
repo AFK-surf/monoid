@@ -200,9 +200,18 @@ pub fn GroupBridge::register_worker(
   let me = self.worker_ended.lock(); me.set(connect_id, ended); self.worker_ended.unlock()
 }
 
-pub fn GroupBridge::unregister_worker(self : GroupBridge, connect_id : String) -> Unit {
-  let m = self.workers.lock(); let _ = m.remove(connect_id); self.workers.unlock()
+// P1-6: atomically remove worker from registry and close its outbound channel under the same lock
+// so no caller can enqueue onto a closing worker before drain_fail_group_out runs.
+pub fn GroupBridge::close_and_unregister_worker(self : GroupBridge, connect_id : String) -> Unit {
+  let m = self.workers.lock()
+  let ch_opt = m.get(connect_id)
+  let _ = m.remove(connect_id)
+  match ch_opt { Some(ch) => ch.close(); None => () }
+  self.workers.unlock()
   let ms = self.worker_stops.lock(); let _ = ms.remove(connect_id); self.worker_stops.unlock()
+}
+
+pub fn GroupBridge::signal_worker_ended(self : GroupBridge, connect_id : String) -> Unit {
   let me = self.worker_ended.lock()
   let ended_opt = me.get(connect_id)
   let _ = me.remove(connect_id)
@@ -211,6 +220,17 @@ pub fn GroupBridge::unregister_worker(self : GroupBridge, connect_id : String) -
     Some(ch) => { let _ = ch.send(true) }
     None => ()
   }
+}
+
+pub fn GroupBridge::begin_disconnect(self : GroupBridge, connect_id : String) -> Option[Channel[Bool]] {
+  let ms = self.worker_stops.lock()
+  let st_opt = ms.get(connect_id)
+  self.worker_stops.unlock()
+  let me = self.worker_ended.lock()
+  let ended_opt = me.get(connect_id)
+  self.worker_ended.unlock()
+  match st_opt { Some(st) => host_runtime::cancel(st); None => () }
+  ended_opt
 }
 
 pub fn GroupBridge::has_worker(self : GroupBridge, connect_id : String) -> Bool {
@@ -303,30 +323,7 @@ pub fn GroupBridge::drain_cards(self : GroupBridge, connect_id : String) -> Arra
 }
 
 pub fn GroupBridge::disconnect_worker(self : GroupBridge, connect_id : String, _reason : String) -> Unit {
-  let ms = self.worker_stops.lock()
-  let st_opt = ms.get(connect_id)
-  self.worker_stops.unlock()
-  match st_opt {
-    Some(st) => host_runtime::cancel(st)
-    None => ()
-  }
-}
-
-pub fn GroupBridge::disconnect_and_wait(self : GroupBridge, connect_id : String, _reason : String, timeout_ms : Int64) -> Bool {
-  let ms = self.worker_stops.lock()
-  let st_opt = ms.get(connect_id)
-  self.worker_stops.unlock()
-  let me = self.worker_ended.lock()
-  let ended_opt = me.get(connect_id)
-  self.worker_ended.unlock()
-  match st_opt { Some(st) => host_runtime::cancel(st); None => () }
-  match ended_opt {
-    Some(ch) => match ch.recv_timeout(timeout_ms) {
-      Ok(Some(_)) => true
-      _ => !self.has_worker(connect_id)
-    }
-    None => true
-  }
+  let _ = self.begin_disconnect(connect_id)
 }
 
 pub fn GroupBridge::call_rpc(self : GroupBridge, connect_id : String, kind : GroupRpcKind) -> Result[String, String] {

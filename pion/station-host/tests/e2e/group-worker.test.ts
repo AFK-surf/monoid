@@ -144,7 +144,7 @@ setTimeout(main, 120);
       workspace_name: "Home WS",
       station: "st_group_1",
       name: "box-grp",
-      joined: [],
+      joined: [{ workspace: "ws_second", workspace_name: "Second WS" }],
       peers: [],
       removed_at: null,
       rig: null,
@@ -346,17 +346,18 @@ setTimeout(main, 120);
     const inboundBytes2 = Buffer.from("hello-from-group-file-2", "utf8");
     const inboundFile = server.upload(spaceId, ada, "brief.txt", "text/plain", inboundBytes1);
     const inboundFile2 = server.upload(spaceId, ada, "brief.txt", "text/plain", inboundBytes2);
-    server.say(spaceId, ada, "Hey @Claude please review this", { files: [inboundFile.sha256, inboundFile2.sha256] });
+    const mentionStamped = server.say(spaceId, ada, "Hey @Claude please review this", { files: [inboundFile.sha256, inboundFile2.sha256] });
 
     const sessInfo = await waitFor("grp session created from @Claude mention", () => {
       const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
       const row = db
-        .prepare("SELECT key, token, workspace, ws FROM sessions WHERE connect='grp' AND key=? LIMIT 1")
-        .get(`grp:${spaceId}:${spaceId}`) as { key: string; token: string; workspace: string; ws: string } | undefined;
+        .prepare("SELECT key, token, workspace, ws, scope FROM sessions WHERE connect='grp' AND key=? LIMIT 1")
+        .get(`grp:${spaceId}:${spaceId}`) as { key: string; token: string; workspace: string; ws: string; scope: string } | undefined;
       db.close();
       return row ?? null;
     });
     assert.equal(sessInfo.ws, "ws_home");
+    assert.equal(sessInfo.scope, "thread", "normal thread session must persist scope='thread' (P2-1)");
 
     // Verify P1-1 (`surface = 'group:grp'`) and P1-4 (`deferred_files` populated with distinct upload_name).
     const dbCheck1 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
@@ -586,6 +587,64 @@ setTimeout(main, 120);
     });
     assert.notEqual(fetchAgain.result?.isError, true, `second fetch must reuse local copy: ${JSON.stringify(fetchAgain)}`);
 
+    // P1-3: text-only edit after attachment resolution MUST preserve both resolved attachments in `merged` view.
+    server.edit(spaceId, ada, mentionStamped.id, "Hey @Claude edited caption");
+    await waitFor("edited caption preserves resolved attachments in merged view", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const row = db
+        .prepare("SELECT text, attachments FROM merged WHERE thread=? AND text='Hey @Claude edited caption' LIMIT 1")
+        .get(threadRow!.id) as { text: string; attachments: string | null } | undefined;
+      db.close();
+      return Boolean(
+        row?.attachments &&
+          row.attachments.includes(defRows[0].upload_name) &&
+          row.attachments.includes(defRows[1].upload_name),
+      );
+    });
+
+    // P1-1: switching `grp-single` (single-session) to another joined workspace creates a new bound session there.
+    const moveSingleRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp-single`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workspace: "ws_second" }),
+    });
+    assert.equal(moveSingleRes.status, 200);
+    await waitFor("grp-single reconnected in ws_second", async () => {
+      const cfg = JSON.parse(readFileSync(join(data, "config.json"), "utf8"));
+      const cg = cfg.connects?.find((x: Json) => x.id === "grp-single");
+      if (cg?.workspace !== "ws_second") return false;
+      const res = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/overview`);
+      const ov = await res.json();
+      return ov.connects?.find((x: Json) => x.id === "grp-single")?.connection?.state === "connected";
+    });
+    const spSingleWs2 = server.group("SingleWs2", ada, [ada, singleMemberId]);
+    await new Promise((r) => setTimeout(r, 150));
+    server.say(spSingleWs2, ada, "hello after workspace switch");
+    await waitFor("grp-single created new bound session in ws_second and recorded message", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const b = db
+        .prepare("SELECT b.session_key, s.ws FROM bindings b JOIN sessions s ON s.key=b.session_key WHERE b.connect='grp-single'")
+        .get() as { session_key: string; ws: string } | undefined;
+      if (!b || b.ws !== "ws_second") { db.close(); return false; }
+      const e = db.prepare("SELECT 1 FROM entries WHERE text='hello after workspace switch' LIMIT 1").get();
+      db.close();
+      return Boolean(e);
+    });
+
+    // P1-2: deleting an ONLINE Group connect (`grp-auth`) must NOT block Sessions actor (completes << 5s, concurrent overview unblocked).
+    const tDelStart = Date.now();
+    const [delAuthRes, concOvRes] = await Promise.all([
+      fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp-auth`, { method: "DELETE" }),
+      fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/overview`),
+    ]);
+    const delElapsedMs = Date.now() - tDelStart;
+    assert.equal(delAuthRes.status, 200, "online DELETE grp-auth returned 200");
+    assert.equal(concOvRes.status, 200, "concurrent GET /overview unblocked");
+    assert.ok(delElapsedMs < 1500, `online DELETE must not self-deadlock (took ${delElapsedMs}ms)`);
+    const afterAuthDelThreads = JSON.parse(readFileSync(join(data, "group-threads.json"), "utf8"));
+    assert.equal("grp-auth" in afterAuthDelThreads, false, "grp-auth cleaned from group-threads.json after worker exit");
+    assert.equal("grp" in afterAuthDelThreads, true, "deleting grp-auth preserves grp in group-threads.json");
+
     // 4. Disable via PUT & Delete via DELETE /admin-api/connects/:id.
     const disableRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp`, {
       method: "PUT",
@@ -605,7 +664,6 @@ setTimeout(main, 120);
     assert.equal(afterDelCfg.connects.some((c: Json) => c.id === "grp"), false, "grp removed from config.json");
     const afterDelThreads = JSON.parse(readFileSync(join(data, "group-threads.json"), "utf8"));
     assert.equal("grp" in afterDelThreads, false, "grp cleaned from group-threads.json");
-    assert.equal("grp-auth" in afterDelThreads, true, "deleting grp must preserve grp-auth in group-threads.json");
   } finally {
     await stopHost(host.child);
     await server.close();

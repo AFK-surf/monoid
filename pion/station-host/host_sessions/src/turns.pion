@@ -28,6 +28,8 @@ struct Running {
   mut next_held : Int
   stop : host_runtime::CancelToken
   turn : String
+  mut thread_id : Int64
+  mut trigger_ts : String
 }
 
 struct TarInflight {
@@ -168,12 +170,14 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       None => match start_runner(w,s,e,db,owner,row,key,turn,prompt,false) {
         Err(err) => { owner.failed_input.set(key,newest); finish(w,e,db,key,turn,Some(err),group_bridge=Some(owner.group_bridge.clone()),data=owner.data)? }
         Ok(_) => {
-          owner.active[key].pending = Some(pending)
           let tid_live = match thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
           let trig_ts : Option[String] = match db.first("SELECT ts FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [thread, sql_db::row_val(row, "n")]) {
             Ok(Some(tr)) => optional(text_column(tr, "ts"))
             _ => None
           }
+          owner.active[key].pending = Some(pending)
+          owner.active[key].thread_id = tid_live
+          owner.active[key].trigger_ts = trig_ts.unwrap_or("")
           group_notify_live(owner.group_bridge, db, home_workspace(w, owner.data).unwrap_or(""), key, tid_live, "working", trigger_ts=trig_ts)
         }
       }
@@ -191,7 +195,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   let profile_id = text_column(row,"profile")
   prior.push(profile_id)
-  let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:prompt,steerable:!compact && spec.runtime is Claude,stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0}
+  let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:prompt,steerable:!compact && spec.runtime is Claude,stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0,thread_id:0L,trigger_ts:""}
   let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:text_column(row,"model"),resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn}
   if spec.runtime is Claude {
     match runner_binary(w,owner.assets) {

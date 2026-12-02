@@ -1,6 +1,8 @@
 import "base_codec"
 import "crypto"
 
+extern "C" fn renameat(olddirfd : Int, oldpath : Ptr, newdirfd : Int, newpath : Ptr) -> Int
+
 // ── iroh `im/2` Link Client (`station/src/group/link.ts`) ──
 
 pub struct GroupLetIn {
@@ -562,6 +564,8 @@ fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, roo
     }
   }
   let rel_dest = "uploads/" + upload_name
+  let rel_tmp = "uploads/.part-" + clock_monotonic_us().to_string() + "-" + sid.to_string()
+  let hasher = crypto::Sha256::new()
   let mut total = 0L
   let mut first = true
   if carry.length() > 0 {
@@ -571,7 +575,8 @@ fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, roo
       let _ = hc_fs_close_root(root_fd)
       return Err("downloaded file exceeds 512 MiB limit")
     }
-    match write_nofollow_chunk(root_fd, rel_dest, 0L, carry, true) {
+    hasher.update(carry)
+    match write_nofollow_chunk(root_fd, rel_tmp, 0L, carry, true) {
       Ok(_) => { first = false }
       Err(e) => { link.reset_stream(sid); let _ = hc_fs_close_root(root_fd); return Err(e) }
     }
@@ -580,7 +585,7 @@ fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, roo
     let (chunk, ended) = match link.read_stream_chunk(sid) {
       Ok(v) => v
       Err(e) => {
-        if !first { let _ = hc_fs_unlink(root_fd, rel_dest.as_cstr(), 0) }
+        if !first { let _ = hc_fs_unlink(root_fd, rel_tmp.as_cstr(), 0) }
         let _ = hc_fs_close_root(root_fd)
         return Err(e)
       }
@@ -589,15 +594,16 @@ fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, roo
       let next_total = total + chunk.length().to_int64()
       if next_total > GROUP_FILE_MOST {
         link.reset_stream(sid)
-        if !first { let _ = hc_fs_unlink(root_fd, rel_dest.as_cstr(), 0) }
+        if !first { let _ = hc_fs_unlink(root_fd, rel_tmp.as_cstr(), 0) }
         let _ = hc_fs_close_root(root_fd)
         return Err("downloaded file exceeds 512 MiB limit")
       }
-      match write_nofollow_chunk(root_fd, rel_dest, total, chunk, first) {
+      hasher.update(chunk)
+      match write_nofollow_chunk(root_fd, rel_tmp, total, chunk, first) {
         Ok(_) => { total = next_total; first = false }
         Err(e) => {
           link.reset_stream(sid)
-          if !first { let _ = hc_fs_unlink(root_fd, rel_dest.as_cstr(), 0) }
+          if !first { let _ = hc_fs_unlink(root_fd, rel_tmp.as_cstr(), 0) }
           let _ = hc_fs_close_root(root_fd)
           return Err(e)
         }
@@ -606,10 +612,31 @@ fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, roo
     if ended { break }
   }
   if first {
-    match write_nofollow_chunk(root_fd, rel_dest, 0L, Bytes::new(0), true) {
+    match write_nofollow_chunk(root_fd, rel_tmp, 0L, Bytes::new(0), true) {
       Ok(_) => ()
       Err(e) => { let _ = hc_fs_close_root(root_fd); return Err(e) }
     }
+  }
+  if crypto::bytes_to_hex(hasher.finalize()) != sha256 {
+    let _ = hc_fs_unlink(root_fd, rel_tmp.as_cstr(), 0)
+    let _ = hc_fs_close_root(root_fd)
+    return Err("downloaded file sha256 mismatch")
+  }
+  if hc_fs_stat(root_fd, "uploads".as_cstr(), ptr_null(), ptr_null()) != 2 {
+    let _ = hc_fs_unlink(root_fd, rel_tmp.as_cstr(), 0)
+    let _ = hc_fs_close_root(root_fd)
+    return Err("uploads path is not a safe directory")
+  }
+  let dst_st = hc_fs_stat(root_fd, rel_dest.as_cstr(), ptr_null(), ptr_null())
+  if dst_st == 2 || dst_st == 3 {
+    let _ = hc_fs_unlink(root_fd, rel_tmp.as_cstr(), 0)
+    let _ = hc_fs_close_root(root_fd)
+    return Err("refusing to overwrite directory or symlink at download destination")
+  }
+  if renameat(root_fd, rel_tmp.as_cstr(), root_fd, rel_dest.as_cstr()) != 0 {
+    let _ = hc_fs_unlink(root_fd, rel_tmp.as_cstr(), 0)
+    let _ = hc_fs_close_root(root_fd)
+    return Err("failed to atomically publish downloaded file")
   }
   let _ = hc_fs_close_root(root_fd)
   Ok(root_dir + "/" + rel_dest)

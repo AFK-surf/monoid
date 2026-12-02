@@ -253,29 +253,24 @@ fn admin_put_connect(
   admin_get_overview_full(w, db, data, None, connects, owner)
 }
 
-fn admin_delete_connect(
+fn admin_delete_connect_begin(
   w : World,
-  db : sql_db::Db,
   data : String,
   connect_id : String,
   connects : Option[host_connects::ConnectsHandle],
   owner : TurnOwner,
-  admin : host_runtime::Mailbox[host_http::Publication],
-  events : host_runtime::Mailbox[host_http::Publication],
-) -> host_http::Reply {
+) -> Result[Option[Channel[Bool]], host_http::Reply] {
   match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     host_connects::delete_connect_config_fields(fields, connect_id)
   }) {
-    Err(e) => return reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    Err(e) => return Err(reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
     Ok(_) => ()
   }
   owner.comma_bridge.clear_auth_failed(connect_id)
   owner.group_bridge.clear_auth_failed(connect_id)
-  let _ = owner.group_bridge.disconnect_and_wait(connect_id, "connect deleted", 5000L)
-  host_connects::drop_group_threads_for(owner.group_bridge, data, connect_id)
+  let grp_ended = owner.group_bridge.begin_disconnect(connect_id)
   match connects { Some(h) => h.unregister_channel(connect_id); None => () }
-  publish_overview(w, db, data, connects, owner, admin, events)
-  admin_get_overview_full(w, db, data, None, connects, owner)
+  Ok(grp_ended)
 }
 
 // ── Presets CRUD ──
