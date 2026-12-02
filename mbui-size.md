@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cf9ceadb9](https://github.com/AFK-surf/monoid/commit/cf9ceadb995617ac424a280444e7c40717d6003b) feat(ios): drag to select in form select fields (# | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
 | [f047a1745](https://github.com/AFK-surf/monoid/commit/f047a174512e9b0b58b145be7988267b199fc33d) feat(pion/client-core): turn workspace locks on, t | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
 | [46b08989a](https://github.com/AFK-surf/monoid/commit/46b08989aef0b6a0f02631d1fe33aa7efdd4d6ac) fix(station): bump chats when they receive a task  | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
 | [2b8933375](https://github.com/AFK-surf/monoid/commit/2b8933375df70fb9c362d7a98b426e66f74e7733) fix(ci): harden native-handoff timeouts and CLI ex | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [6f0275442](https://github.com/AFK-surf/monoid/commit/6f02754429f5cc82bcaf96f14c3cb9546b147f5b) verify(protocol): model signed station reset recei | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
 | [cb230320b](https://github.com/AFK-surf/monoid/commit/cb230320b22e14878d907cebd9f7cca6a1e8b8d7) fix(core,mbui): name the sign-in provider and step | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
 | [79ac0f3c6](https://github.com/AFK-surf/monoid/commit/79ac0f3c6617422e1a2ec3c561c17e30f7a7b271) feat(pion/client-core): send cloud ops and station | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
-| [c9053bb00](https://github.com/AFK-surf/monoid/commit/c9053bb000ae73528b583f5403d05ccbfd607b91) feat(station-host): add macOS arm64 link manifests | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cf9ceadb9](https://github.com/AFK-surf/monoid/commit/cf9ceadb995617ac424a280444e7c40717d6003b) feat(ios): drag to select in form select fields (# | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.23 |
 | [f047a1745](https://github.com/AFK-surf/monoid/commit/f047a174512e9b0b58b145be7988267b199fc33d) feat(pion/client-core): turn workspace locks on, t | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.1 |
 | [46b08989a](https://github.com/AFK-surf/monoid/commit/46b08989aef0b6a0f02631d1fe33aa7efdd4d6ac) fix(station): bump chats when they receive a task  | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.13 |
 | [2b8933375](https://github.com/AFK-surf/monoid/commit/2b8933375df70fb9c362d7a98b426e66f74e7733) fix(ci): harden native-handoff timeouts and CLI ex | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.07 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [6f0275442](https://github.com/AFK-surf/monoid/commit/6f02754429f5cc82bcaf96f14c3cb9546b147f5b) verify(protocol): model signed station reset recei | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.15 |
 | [cb230320b](https://github.com/AFK-surf/monoid/commit/cb230320b22e14878d907cebd9f7cca6a1e8b8d7) fix(core,mbui): name the sign-in provider and step | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.92 |
 | [79ac0f3c6](https://github.com/AFK-surf/monoid/commit/79ac0f3c6617422e1a2ec3c561c17e30f7a7b271) feat(pion/client-core): send cloud ops and station | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.03 |
-| [c9053bb00](https://github.com/AFK-surf/monoid/commit/c9053bb000ae73528b583f5403d05ccbfd607b91) feat(station-host): add macOS arm64 link manifests | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.15 |
