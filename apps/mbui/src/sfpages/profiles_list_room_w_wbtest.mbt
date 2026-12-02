@@ -780,8 +780,17 @@ test "workspace profiles list: station name uses available row width and keeps c
     let studio_full = t.words().filter(fn(x) { x.0 == "mac-studio-east-01" })
     assert_eq(studio_full.length(), 2, msg="mac-studio-east-01 must not truncate on Gemini or Colab rows at w=\{w} scale=\{scale}: \{Repr(t.words())}")
     assert_true(t.words().iter().any(fn(x) { x.0 == "2,500 CU" }), msg="2,500 CU shown in full at w=\{w} scale=\{scale}")
-    assert_true(t.words().iter().any(fn(x) { x.0 == "Office-Host-2" }), msg="Office-Host-2 shown in full beside credits + detail at w=\{w} scale=\{scale}")
-    assert_true(t.words().iter().any(fn(x) { x.0 == "2,438.85 CU" }), msg="2,438.85 CU kept intact beside detail at w=\{w} scale=\{scale}: \{Repr(t.words())}")
+    let office_st = t.words().iter().find_first(fn(x) { x.0 == "Office-Host-2" })
+    let office_cu = t.words().iter().find_first(fn(x) { x.0 == "2,438.85 CU" })
+    assert_true(office_st is Some(_), msg="Office-Host-2 shown in full at w=\{w} scale=\{scale}")
+    assert_true(office_cu is Some(_), msg="2,438.85 CU shown in full on its own line at w=\{w} scale=\{scale}: \{Repr(t.words())}")
+    match (office_st, office_cu) {
+      (Some(st), Some(cu)) => assert_true(cu.2 > st.2, msg="credits line sits below station line at w=\{w} scale=\{scale}: \{Repr(cu)} vs \{Repr(st)}")
+      _ => ()
+    }
+    if scale == 1.0 {
+      assert_true(t.words().iter().any(fn(x) { x.0 == "1 台运行中 · 2.34 CU/h" }), msg="Colab detail shown in full on its own line at w=\{w}: \{Repr(t.words())}")
+    }
   }
 }
 
