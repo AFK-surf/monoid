@@ -198,6 +198,9 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     // (a new chat's page and a model control read the stations, their overviews and the lock: `choose.ts`)
     if refresh_stations || refresh_lock || all_chats_dirty {
       emit_topic_refresh(sess, "newChat")
+    }
+    // (a chat's control reads its chat's row: one chat changed is enough)
+    if refresh_stations || refresh_lock || refresh_chats {
       emit_topic_refresh(sess, "pick")
     }
     if refresh_marks {

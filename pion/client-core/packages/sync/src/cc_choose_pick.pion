@@ -23,7 +23,7 @@ struct ChooseNow {
 /// `views.ts` `agent` of chat `key` on `station` as a model's choice reads it (`session`, `account`, `choices`,
 /// `profiles`), of the chat's row (`#rowAgent`); `None` where it is none here or not readable now.
 fn ClientCore::choose_agent(self : ClientCore, station : String, key : String) -> Option[base_codec::Json] {
-  if self.write_refused(station).is_some() {
+  if !self.can_read_station_key(station, "chats:" + station) {
     return None
   }
   let row = match store::get_chat_by_session(self.db, station, key) {
@@ -583,8 +583,7 @@ fn ClientCore::evaluate_pick_topic(self : ClientCore, id : Int64, topic : protoc
   if station.length() == 0 || !self.can_read_station(station) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
-  let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if !self.can_read_station_key(station, "chats:" + station) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
   match self.choose_pick_view(station, of_name) {

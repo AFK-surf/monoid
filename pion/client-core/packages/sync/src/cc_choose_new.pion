@@ -804,5 +804,12 @@ fn ClientCore::evaluate_new_chat_topic(self : ClientCore, id : Int64, topic : pr
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return Some(protocol::CoreEvent::Waiting(id))
   }
+  // (a workspace not the account's to read: none of it read, nothing of its page made, no key drawn for it)
+  if !self.choose_ws_held(scope_ws) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  if !self.can_read_confirmed_key(scope_ws, "workspace:" + scope_ws) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
   Some(protocol::CoreEvent::Value(id, shape_fit(self.choose_new_chat(scope_ws), ShapeTy::Of("NewChatView")), None))
 }

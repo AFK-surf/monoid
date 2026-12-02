@@ -639,3 +639,33 @@ test "runtime: newChat and pick are the core's, no stand-in: through the host's 
     None => runtime_integration_must(false, "counted among those used most")
   }
 }
+
+test "runtime: newChat and pick told again as the workspace is read again, a chat's row changes and the language changes" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(st1, true)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":20,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + IT_WS1 + "\"}}")
+  runtime_integration_must(emitted("\"id\":20,\"value\"") == 1 && emitted("正在读取 S0 的 Profile") == 1, "its profiles being read: " + emitted_text())
+  // the workspace read again, a station more: the page told
+  sess.station_online.set(IT_WS1 + "/" + IT_ST2, true)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  runtime_integration_must(emitted("{\"id\":20,\"delta\"") >= 1 && emitted(IT_ST2) >= 1, "told of the second station: " + emitted_text())
+  // a control asked before its station's overview came: told once a chat's row changes, nothing else said
+  send(h, sess, "{\"id\":21,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
+  runtime_integration_must(emitted("\"id\":21,\"waiting\":true") == 1, "waits for the overview: " + emitted_text())
+  h.overviews.set(st1, "{\"sessionRuntimeChange\":true,\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"],\"check\":{\"state\":\"ok\"}}]}")
+  sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(st1, ["s-1"]))
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(emitted("\"id\":21,\"value\"") == 1, "the panel told: " + emitted_text())
+  // the language changed: both said again in it
+  send(h, sess, "{\"id\":22,\"call\":\"prefs.set\",\"params\":{\"language\":\"en\"}}")
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(emitted("[\"saveText\"],\"set\":\"No change\"") == 1 && emitted("[\"station\",\"summary\"],\"set\":\"Online\"") == 1, "the panel in English: " + emitted_text())
+}

@@ -504,8 +504,7 @@ test "permissions confirmed again, access revoked, a workspace taken away: nothi
   // confirmed again: the page shows no station or model; the panel waits; calls refused, nothing written
   let gen = core.auth.workspace_auth_gen(CH_WS).to_int64()
   let _ = core.membership.install_pending_auth_confirm(CH_WS, gen, 2L)
-  let v = ch_new_chat(core, 2)
-  ch_must(ch_s(v, "station") == "null" && ch_s(v, "model") == "null" && ch_s(v, "stations") == "null", "nothing of its stations: " + base_codec::json_stringify(v))
+  ch_must(base_codec::json_stringify(ch_new_chat(core, 2)) == "\"waiting\"", "the page waits, nothing of its stations")
   ch_must(base_codec::json_stringify(ch_pick(core, 3, ch_st("st1"), "new")) == "\"waiting\"", "the panel waits")
   let (code, _) = ch_refused(core, 4, "pick.save", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\"}")
   ch_must(code == "auth_confirm_pending", "refused while confirmed again: " + code)
@@ -542,4 +541,103 @@ test "an answer coming after the account changed writes nothing of the next acco
   let _ = rt.run_ready()
   let key = choose_pick_key(ch_st("st1"), "session:s-1")
   ch_must(core.choose.drafts.get(key).is_some() && core.choose.saving.get(key).is_none(), "its draft stands, nothing settled of the account before")
+}
+
+let CH_WS_B : String = "01BX5ZZKBKACTAV9WEVGEMMVRZ"
+
+/// `ch_core` with a second workspace (Beta) whose station is named `st1` too.
+fn ch_core_two(rt : effect::Runtime, st1 : ChStation) -> ClientCore {
+  let core = ch_core(rt, st1)
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner"), (CH_WS_B, "Beta", "member")]), req_seq=2L) {
+    Ok(true) => ()
+    _ => ch_must(false, "me committed again")
+  }
+  let raw = "{\"id\":\"" + CH_WS_B + "\",\"name\":\"Beta\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"Birch\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS_B), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  core
+}
+
+test "newChat.pick names its workspace and a station's bare id: another workspace's station of the same name picked there, apart from this one's permissions" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core_two(rt, st1)
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS_B + "\",\"station\":\"st1\"}")
+  let kept = match store::get_workspace_pref(core.db, CH_WS_B, "choice:last") {
+    sql::SqlResult::Ok(Some(x)) => x
+    _ => "none"
+  }
+  ch_must(kept == "\"st1\"" && ch_pref(core, "choice:last") == "none", "kept in Beta alone: " + kept)
+  // Core's permissions confirmed again: Beta's page and picks go on; Core's refused
+  let gen = core.auth.workspace_auth_gen(CH_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(CH_WS, gen, 2L)
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS_B + "\",\"station\":\"st1\",\"model\":\"claude-opus-5-5\"}")
+  let (code, _) = ch_refused(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
+  ch_must(code == "auth_confirm_pending", "Core's refused: " + code)
+  let b = ch_topic(core, 4, "{\"topic\":\"newChat\",\"scope\":\"" + CH_WS_B + "\"}")
+  ch_must(ch_s(b, "kept") == "st1" && ch_text(b, ["station", "station"]) == CH_WS_B + "/st1", "Beta's page: " + base_codec::json_stringify(b))
+  // a workspace not the account's: refused, nothing drawn for it
+  let other = "01CZZZZZZZZZZZZZZZZZZZZZZZ"
+  let (gone, _) = ch_refused(core, 5, "newChat.pick", "{\"scope\":\"" + other + "\",\"station\":\"st1\"}")
+  ch_must(gone == "access_revoked", "not the account's: " + gone)
+  ch_must(base_codec::json_stringify(ch_topic(core, 6, "{\"topic\":\"newChat\",\"scope\":\"" + other + "\"}")).contains("access_revoked") && core.choose.next.get(other).is_none(), "its page refused, no key drawn")
+  // migrate names no station
+  let _ = ch_ok(core, 7, "newChat.migrate", "{\"last\":\"st1\"}")
+}
+
+test "permissions confirmed again, then confirmed: newChat and pick told at once" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let gen = core.auth.workspace_auth_gen(CH_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(CH_WS, gen, 2L)
+  ch_must(base_codec::json_stringify(ch_new_chat(core, 1)) == "\"waiting\"", "the page waits")
+  ch_must(base_codec::json_stringify(ch_pick(core, 2, ch_st("st1"), "new")) == "\"waiting\"", "the panel waits")
+  let _ = core.drain_pending_wire_events()
+  let _ = core.confirm_cloud_auth_key(CH_WS, "workspace:" + CH_WS, gen, captured_cred_epoch=2L)
+  let _ = core.confirm_cloud_auth_key(CH_WS, "stations:" + CH_WS, gen, captured_cred_epoch=2L)
+  let mid = core.drain_pending_wire_events()
+  let mut listed = false
+  for i in 0..<mid.length() {
+    if mid[i].0.contains("\"id\":1,") && mid[i].0.contains("\"stations\":[{\"station\":\"" + ch_st("st1") + "\"") {
+      listed = true
+    }
+  }
+  ch_must(listed, "the page told its stations as the workspace's are confirmed, before any station's")
+  let _ = core.confirm_station_auth_key(CH_WS, "chats:" + ch_st("st1"), gen, 2L)
+  let _ = rt.run_ready()
+  ch_must(core.can_read_confirmed_key(CH_WS, "workspace:" + CH_WS) && core.can_read_station_key(ch_st("st1"), "chats:" + ch_st("st1")), "confirmed")
+  let evs = core.drain_pending_wire_events()
+  let mut page = false
+  let mut panel = false
+  for i in 0..<evs.length() {
+    let t = evs[i].0
+    if t.contains("\"id\":1,") && t.contains("\"value\"") && t.contains("\"model\":{\"model\":\"claude-opus-5-5\"") {
+      page = true
+    }
+    if t.contains("\"id\":2,") && t.contains("\"value\"") && t.contains("\"options\"") {
+      panel = true
+    }
+  }
+  let heads : Array[String] = []
+  for i in 0..<evs.length() {
+    heads.push(if evs[i].0.length() > 300 { evs[i].0.slice(0, 300) } else { evs[i].0 })
+  }
+  ch_must(page && panel, "both told: " + heads.join(" || "))
+}
+
+test "pick.borrow taken after the workspace's permissions are confirmed again: nothing borrowed kept" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let st2 = ChStation::new()
+  core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  ch_overview(core, "st2", "{\"sharing\":true,\"profiles\":[{\"id\":\"g1\",\"name\":\"Gem\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
+  let _ = ch_ok(core, 1, "pick.set", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"otherStations\":true,\"model\":\"gemini-4-neon\"}")
+  let _ = ch_call(core, 2, "pick.borrow", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\"}")
+  let _ = rt.run_ready()
+  let gen = core.auth.workspace_auth_gen(CH_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(CH_WS, gen, 2L)
+  st2.answer("POST", "/profiles/g1/share", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(!core.choose_lent_on(ch_st("st1")) && core.choose.lent_keys.length() == 0, "nothing kept of it")
 }

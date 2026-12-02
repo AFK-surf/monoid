@@ -222,6 +222,17 @@ fn choose_record_at(key : String) -> Option[(String, String)] {
   }
 }
 
+/// Whether `ws` is a workspace of the account's own (`Data.#ofWorkspace`: its database holds it) and may be read.
+fn ClientCore::choose_ws_held(self : ClientCore, ws : String) -> Bool {
+  if ws.length() == 0 || !self.can_read_workspace(ws) {
+    return false
+  }
+  match store::get_workspace(self.db, ws) {
+    sql::SqlResult::Ok(Some(_)) => true
+    _ => false
+  }
+}
+
 /// `#record`: a `choice` record (`None` where none is kept, or its workspace is not the account's to read).
 fn ClientCore::choose_record(self : ClientCore, key : String) -> Option[base_codec::Json] {
   match choose_record_at(key) {
@@ -262,7 +273,7 @@ fn ClientCore::choose_put(self : ClientCore, key : String, value : Option[base_c
       }
     }
     Some((ws, name)) => {
-      if ws.length() == 0 || !self.can_read_workspace(ws) {
+      if !self.choose_ws_held(ws) {
         return
       }
       let _ = match value {
@@ -278,11 +289,7 @@ fn ClientCore::choose_put(self : ClientCore, key : String, value : Option[base_c
 /// `store.get({ topic: "overview", station })`: a station's overview as kept, none while not read, not readable here,
 /// or its workspace's permissions are being confirmed again.
 fn ClientCore::choose_overview(self : ClientCore, station : String) -> Option[base_codec::Json] {
-  if station.length() == 0 || !self.can_read_station(station) {
-    return None
-  }
-  let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
     return None
   }
   match store::get_station_doc(self.db, station, kind="overview") {
@@ -306,7 +313,7 @@ fn ClientCore::choose_overview_or_null(self : ClientCore, station : String) -> b
 /// The workspace's record as the cloud said it (`store.value({ topic: "workspace" })`): none where it is not the
 /// account's to read.
 fn ClientCore::choose_workspace(self : ClientCore, ws : String) -> Option[base_codec::Json] {
-  if ws.length() == 0 || !self.can_read_workspace(ws) {
+  if ws.length() == 0 || !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return None
   }
   match store::get_workspace(self.db, ws) {
@@ -573,7 +580,7 @@ fn held_record(records : Array[(String, base_codec::Json)], id : String) -> Opti
 /// The presets station `address` lists (its `presets` topic, as it said them last): held of what its events and
 /// reads told (`set_station_presets`), none of a station not readable here.
 fn ClientCore::choose_station_presets(self : ClientCore, address : String) -> base_codec::Json {
-  if !self.can_read_station(address) {
+  if !self.can_read_station_key(address, "chats:" + address) {
     return base_codec::Json::Null
   }
   match self.station_presets.get(address) {

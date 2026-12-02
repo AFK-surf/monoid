@@ -786,9 +786,24 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       None => ""
     }
   }
-  // (a station named is the account's own, read and written only while its workspace's permissions stand)
+  // (a station named is the account's own, read and written only while its workspace's permissions stand: an address
+  // for `newChat.create` and `pick.*`; `newChat.pick` names its workspace and, of it, a station's bare id)
   let station = field("station")
-  if station.length() > 0 {
+  if call_name == "newChat.pick" {
+    let scope_ws = field("scope")
+    if !self.choose_ws_held(scope_ws) {
+      return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+    }
+    if self.membership.has_pending_auth_confirm(scope_ws) {
+      return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
+    }
+    if station.length() > 0 && station != AUTO_STATION {
+      match self.write_refused(choose_address(scope_ws, station)) {
+        Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+        None => ()
+      }
+    }
+  } else if call_name != "newChat.migrate" {
     match self.write_refused(station) {
       Some(e) => return Some(protocol::CoreEvent::Err(id, e))
       None => ()
@@ -799,9 +814,6 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
   match call_name {
     "newChat.pick" => {
       let scope_ws = field("scope")
-      if !self.can_read_workspace(scope_ws) {
-        return err(self.gate_err())
-      }
       match self.choose_pick_new(scope_ws, params) {
         Ok(_) => ok(base_codec::Json::Null)
         Err(e) => err(e)
@@ -884,7 +896,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       self.choose_perform_k("profile.share", op_params, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
         match res {
           Ok(_) => {
-            if self.account_epoch == epoch {
+            if self.account_epoch == epoch && self.write_refused(station).is_none() {
               self.choose_lent(station, of_name, picks)
               self.choose_lent_now_run(station)
             }
