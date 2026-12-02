@@ -11,6 +11,7 @@ import { kiroAuthFromKv, kiroQuota, parseKiroQuota } from "../src/accounts/kiro-
 import { claudeOAuthToken, RefreshLock } from "../src/accounts/oauth.ts";
 import { readClaudeCredentials } from "../src/agents/machine-logins.ts";
 import { URLS } from "../src/accounts/profiles.ts";
+import { overageCredits } from "../src/sessions/pool.ts";
 import { at, checkQuota, claudeUsage, claudeWithRefresh, codexQuota, codexUsage, codexWindows, copilotQuotaOf, grokQuotaOf, kimiWindows, machineUsage, windowKind, windowLabel } from "../src/accounts/quota.ts";
 import { AGY_FILE_TOKENS, SESSIONS, agyAccountFile, agyConversations, agyHome, agyKeychain, agyToken, geminiDir } from "../src/agents/agy.ts";
 import { kiroAccountFile, kiroData } from "../src/agents/kiro.ts";
@@ -1488,5 +1489,16 @@ describe("what each window is and whose, beside its label for cores from before"
     const en = copilotQuotaOf(body, "en");
     assert.deepEqual(en.windows.map((w) => [w.label, w.kind, w.usedPercent]), [["Premium requests", "premium", 28]]);
     assert.equal(copilotQuotaOf({ quota_snapshots: {} }, "en").state, "unsupported");
+  });
+
+  test("Copilot's additional budget keeps a used-up premium window usable; without it the window stops the profile", () => {
+    const spent = { percent_remaining: 0, quota_remaining: 0, entitlement: 300, unlimited: false };
+    const on = copilotQuotaOf({ quota_snapshots: { premium_interactions: { ...spent, overage_permitted: true, overage_count: 12 } } }, "en");
+    assert.deepEqual(on.credits, { hasCredits: true, unlimited: false, balance: "0 / 300", overage: true });
+    assert.deepEqual(on.windows.map((w) => w.usedPercent), [100]);
+    assert.equal(overageCredits(on), true);
+    const off = copilotQuotaOf({ quota_snapshots: { premium_interactions: { ...spent, overage_permitted: false } } }, "en");
+    assert.deepEqual(off.credits, { hasCredits: false, unlimited: false, balance: "0 / 300" });
+    assert.equal(overageCredits(off), false);
   });
 });

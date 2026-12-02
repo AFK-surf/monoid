@@ -412,7 +412,7 @@ export function overageCredits(quota: J): boolean {
   if (get(quota, "state") !== "ok") return false;
   const c = get(quota, "credits");
   if (c === null || typeof c !== "object" || Array.isArray(c) || get(c, "hasCredits") !== true) return false;
-  if (get(c, "unlimited") === true) return true;
+  if (get(c, "unlimited") === true || get(c, "overage") === true) return true;
   const bal = get(c, "balance");
   if (typeof bal !== "string" || bal.includes("/")) return false;
   const cleaned = bal.trim().replace(/^\$/, "");

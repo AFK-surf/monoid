@@ -1695,7 +1695,7 @@ test "subscription overage credits keep 100% window usable after included subscr
       windows: [full_win],
       scoped: [],
       resets: [],
-      credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("60822.8163200000") }),
+      credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("60822.8163200000"), overage: false }),
       extra_usage: None,
       detail: None,
       checked_at: 100L,
@@ -1711,13 +1711,27 @@ test "subscription overage credits keep 100% window usable after included subscr
       windows: [full_win],
       scoped: [],
       resets: [],
-      credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("5 / 300") }),
+      credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("5 / 300"), overage: false }),
       extra_usage: None,
       detail: None,
       checked_at: 100L,
     }),
   }
   expect(!profile_usable(copilot_health, 1000L), "Copilot remaining/entitlement counter is not overage credits")
+  let copilot_budget_health = ProfileHealth::{
+    ..over_health,
+    quota: Some(ProfileQuota::{
+      state: "ok",
+      windows: [full_win],
+      scoped: [],
+      resets: [],
+      credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("0 / 300"), overage: true }),
+      extra_usage: None,
+      detail: None,
+      checked_at: 100L,
+    }),
+  }
+  expect(profile_usable(copilot_budget_health, 1000L), "Copilot additional budget (overage) keeps a 100% window usable")
 
   let inc_full_health = ProfileHealth::ok([full_win])
   let inc_ok_health = ProfileHealth::ok([inc_win])
