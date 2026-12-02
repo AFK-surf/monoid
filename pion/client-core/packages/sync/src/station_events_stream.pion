@@ -405,6 +405,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         let cb = self.on_workload_changed
         cb()
       }
+      self.read_overview_unread()
       if removed_peek_sessions.length() > 0 || removed_peek_threads.length() > 0 {
         let cb = self.on_chat_peek_invalidate
         cb(removed_peek_sessions, removed_peek_threads, true)

@@ -143,6 +143,21 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
             _ => { all_chats_dirty = true }
           }
         }
+        // a chat asked for here shown, made or not made; a window moved; a message not gone taken back or refused
+        sync::CoreEvent::OverlayApplied(_, _, kind) =>
+        if kind == "chat_window" {
+          refresh_chat = true
+        } else if kind == "pending_chat" || kind == "pending_made" {
+          refresh_chats = true
+          all_chats_dirty = true
+        }
+        sync::CoreEvent::OverlayRolledBack(_, _, kind, _, _) =>
+        if kind == "session.new" {
+          refresh_chats = true
+          all_chats_dirty = true
+        } else if kind == "chat.send" {
+          refresh_chat = true
+        }
         sync::CoreEvent::JobChanged(_, _, _) => {
           refresh_jobs = true
         }

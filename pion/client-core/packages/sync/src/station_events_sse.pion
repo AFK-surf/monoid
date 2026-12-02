@@ -1,6 +1,7 @@
 // `StationEvents` SSE events applied one at a time (`thread`, `pin`, sessions, jobs).
 
 import "base_codec"
+import "effect"
 import "sql"
 import "store"
 import "views"
@@ -625,6 +626,9 @@ fn StationEvents::apply_one_sse_event(
     }
     return sql::SqlResult::Ok(0)
   }
+  if ev_name == "overview-patch" {
+    return self.apply_overview_patch(b, payload)
+  }
   if ev_name == "overview" {
     let raw = base_codec::json_stringify(payload)
     match b.run(sql_station_overview_upsert(), params=[
@@ -636,4 +640,107 @@ fn StationEvents::apply_one_sse_event(
     }
   }
   sql::SqlResult::Ok(0)
+}
+
+/// `overview-patch` (`client/core-ts/src/station/sync.ts` `#held`, `data.ts` `patchOverview`): its `set` fields put on
+/// the overview held and its `del` ones taken off it; none held, it is read whole once the batch is in.
+fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, payload : base_codec::Json) -> sql::SqlResult[Int] {
+  let prev = match b.all(store::sql_station_doc_one(), params=[base_codec::json_str(self.station), base_codec::json_str("overview")]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) =>
+    if rows.length() > 0 {
+      match base_codec::json_parse(sql::col_text(rows[0], 2)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => Some(fs)
+        _ => None
+      }
+    } else {
+      None
+    }
+  }
+  let fields = match prev {
+    Some(fs) => fs
+    None => {
+      self.overview_unread = true
+      return sql::SqlResult::Ok(0)
+    }
+  }
+  let next : Array[(String, base_codec::Json)] = []
+  for i in 0..<fields.length() {
+    next.push(fields[i])
+  }
+  match base_codec::json_get(payload, "set") {
+    Some(base_codec::Json::Obj(set)) => {
+      for i in 0..<set.length() {
+        base_codec::json_obj_set(next, set[i].0, set[i].1)
+      }
+    }
+    _ => ()
+  }
+  let dropped : Map[String, Bool] = Map::new()
+  match base_codec::json_get(payload, "del") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(k) => dropped.set(k, true)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let kept : Array[(String, base_codec::Json)] = []
+  for i in 0..<next.length() {
+    if dropped.get(next[i].0).is_none() {
+      kept.push(next[i])
+    }
+  }
+  match b.run(sql_station_overview_upsert(), params=[
+    base_codec::json_str(self.station),
+    base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(kept))),
+  ]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(1)
+  }
+}
+
+/// The overview read whole (`GET /overview`) where a patch found none to patch, written as `overview` writes it; an
+/// answer that comes after the stream, its workspace's access or its account moved on is dropped.
+fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
+  if !self.overview_unread || self.stopped {
+    return
+  }
+  self.overview_unread = false
+  let epoch = self.stream_epoch
+  let gen = match self.auth {
+    Some(t) => t.workspace_auth_gen(self.workspace)
+    None => 0
+  }
+  let req_fn = self.transport.request_k
+  req_fn("GET", "/overview", [("accept", "application/json")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+    let gen_now = match self.auth {
+      Some(t) => t.workspace_auth_gen(self.workspace)
+      None => 0
+    }
+    if self.stopped || self.stream_epoch != epoch || gen_now != gen {
+      return
+    }
+    match ex {
+      effect::Exit::Succeeded(reply) =>
+      if reply.status >= 200 && reply.status < 300 {
+        match base_codec::json_parse(bytes_to_str(reply.body)) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+            let burst = sql::Burst::new(self.db)
+            let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+              b.run(sql_station_overview_upsert(), params=[
+                base_codec::json_str(self.station),
+                base_codec::json_str(base_codec::json_stringify(base_codec::Json::Obj(fs))),
+              ])
+            })
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  })
 }

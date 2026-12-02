@@ -222,6 +222,17 @@ pub fn DeviceIdentity::base_id(self : DeviceIdentity) -> String {
   self.base_id
 }
 
+/// The id the mesh gives this device once it made or read its base key (`Mesh::device_id`, as `src/mesh.ts` makes it
+/// on first start where none is kept): taken as the base key's id from then on, so a first start's device is known in
+/// the same run. Answers whether it changed the id read (never once forgotten).
+pub fn DeviceIdentity::note_mesh_device_id(self : DeviceIdentity, id : String) -> Bool {
+  if self.closed || id.length() == 0 || id == self.base_id {
+    return false
+  }
+  self.base_id = id
+  true
+}
+
 /// Read the base key (`device`, the mesh's): its id, "" where none is kept yet or it is no 32-byte seed (the mesh
 /// makes it anew then, as src/mesh.ts does), Err where it could not be read.
 pub fn DeviceIdentity::read_base_k(self : DeviceIdentity, k : (Result[String, String]) -> Unit) -> Unit {
@@ -640,6 +651,20 @@ fn tell_device_identity(sess : RuntimeSession, identity : DeviceIdentity) -> Uni
   if sess.core.set_device_identity(identity.base_id(), identity.signer_id()) {
     emit_topic_refresh(sess, "lock")
     emit_topic_refresh(sess, "vaults")
+  }
+}
+
+/// The mesh bound with this device's id (`dev_id`, `Mesh::device_id`): handed to the core as its base key's id, the
+/// `lock` and `vaults` topics told at once where it changed (a first start makes the base key only as the mesh binds).
+fn publish_mesh_device_id(sess : RuntimeSession, dev_id : String) -> Unit {
+  if sess.stopped {
+    return
+  }
+  match sess.identity {
+    Some(identity) => if identity.note_mesh_device_id(dev_id) {
+      tell_device_identity(sess, identity)
+    }
+    None => ()
   }
 }
 

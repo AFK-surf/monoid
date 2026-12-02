@@ -774,6 +774,8 @@ pub struct StationEvents {
   mut serving_link_getter : Option[() -> (Int, Int64)]
   mut account_epoch_getter : Option[() -> Int64]
   mut paused_for_admission : Bool
+  // an `overview-patch` came with no overview held to patch: read whole once the batch is in (`sync.ts` `#held`)
+  mut overview_unread : Bool
   mut stream_epoch : Int64
   mut stream_fiber : Option[effect::Fiber[Unit]]
   mut active_stream_fiber : Option[effect::Fiber[Unit]]
@@ -831,6 +833,7 @@ pub fn StationEvents::new(
     serving_link_getter: None,
     account_epoch_getter: None,
     paused_for_admission: false,
+    overview_unread: false,
     stream_epoch: 1L,
     stream_fiber: None,
     active_stream_fiber: None,
