@@ -533,3 +533,129 @@ test "an RTL title inside a multi-run capsule keeps its padding on the visual ou
   assert_true((max_w - min_w).abs() < 0.01, msg="interior glyph advances uniform: min=\{min_w} max=\{max_w}")
   assert_true(rl.adv[v_last] >= max_w + 9.5, msg="right outer padding on visual last cluster: \{rl.adv[v_last]} vs \{max_w}")
 }
+
+///|
+test "bidi selection rects include trailing external arrow with the link and exclude it from following text" {
+  let href = "https://example.com/docs"
+  // "مرحبا " (0..6), "docs" (6..10), trailing mark (starts=10, lens=0), " cc" (10..13)
+  let t = rich_view(
+    [
+      @ui.plain("مرحبا "),
+      @ui.span("docs", link=href),
+      @ui.span("", drawing=Some(trailing_mark()), link=href),
+      @ui.plain(" cc"),
+    ],
+    200.0,
+  )
+  let (rl, _, _) = t.rich_of("docs").unwrap()
+  assert_true(rl.lv.length() > 0)
+  let mark = rl.run_c0[2]
+  let docs_x0 = rl.xs[rl.run_c0[1]]
+  let mark_x1 = rl.xs[mark] + rl.adv[mark]
+  // Selecting "docs" [6, 10) covers both "docs" and its trailing mark.
+  let docs_rects = rl.rects(6, 10)
+  assert_eq(docs_rects.length(), 1)
+  assert_eq(docs_rects[0].0, docs_x0)
+  assert_eq(docs_rects[0].0 + docs_rects[0].2, mark_x1)
+  // Selecting " cc" [10, 13) starts after the trailing mark and excludes it.
+  let after_rects = rl.rects(10, 13)
+  assert_eq(after_rects.length(), 1)
+  assert_eq(after_rects[0].0, mark_x1)
+  assert_eq(after_rects[0].2, 15.0)
+  // Also verify with RTL text following the link ("مرحبا [docs](…) عالم").
+  let t2 = rich_view(
+    [
+      @ui.plain("مرحبا "),
+      @ui.span("docs", link=href),
+      @ui.span("", drawing=Some(trailing_mark()), link=href),
+      @ui.plain(" عالم"),
+    ],
+    200.0,
+  )
+  let (rl2, _, _) = t2.rich_of("docs").unwrap()
+  let mark2 = rl2.run_c0[2]
+  let docs2_rects = rl2.rects(6, 10)
+  assert_eq(docs2_rects.length(), 1)
+  assert_eq(docs2_rects[0].0 + docs2_rects[0].2, rl2.xs[mark2] + rl2.adv[mark2])
+  let after2_rects = rl2.rects(10, 15)
+  assert_eq(after2_rects.length(), 1)
+  assert_true(after2_rects[0].0 + after2_rects[0].2 <= rl2.xs[rl2.run_c0[1]] + 0.01)
+}
+
+///|
+test "RTL capsule leading globe stays non-trailing after bidi padding shift so caret and selection include it" {
+  let g : @ui.Ground = { height: 1.5, corner: 0.75, room: 1.0, after: 0.0 }
+  let href = "https://app.example.com/o/w/s/c?service=j1"
+  // Full RTL paragraph: "مرحبا " (0..6) + [globe] (starts=6, lens=0) + "שלום" (6..10)
+  let t = rich_view(
+    [
+      @ui.plain("مرحبا "),
+      @ui.span("", drawing=Some(trailing_mark()), link=href, bg=0x224488FFL, ground=Some(g)),
+      @ui.span("שלום", link=href, bg=0x224488FFL, ground=Some(g)),
+    ],
+    200.0,
+  )
+  let (rl, _, _) = t.rich_of("שלום").unwrap()
+  let globe = rl.run_c0[1]
+  // Confirm bidi padding shift actually moved left_room off the leading globe (zeroing pre[globe]).
+  assert_eq(rl.pre[globe], 0.0)
+  assert_true(rl.lv[globe] % 2 == 1)
+  // Caret at offset 6 (capsule start) must sit BEFORE the leading globe (its RTL right edge), not skip past it.
+  assert_eq(rl.caret(6).0, rl.xs[globe] + rl.adv[globe])
+  // Selecting "مرحبا " [0, 6) excludes the leading globe; selecting "שלום" [6, 10) includes the whole capsule with globe.
+  let before_rects = rl.rects(0, 6)
+  assert_eq(before_rects.length(), 1)
+  assert_true(before_rects[0].0 >= rl.xs[globe] + rl.adv[globe] - 0.01)
+  let cap_rects = rl.rects(6, 10)
+  assert_eq(cap_rects.length(), 1)
+  assert_eq(cap_rects[0].0 + cap_rects[0].2, rl.xs[globe] + rl.adv[globe])
+}
+
+///|
+test "cut_rich drops dangling zero-length drawings at the cut offset before ellipsis" {
+  let g : @ui.Ground = { height: 1.5, corner: 0.75, room: 0.5, after: 0.0 }
+  let href = "https://app.example.com/o/w/s/c?service=j1"
+  let runs = [
+    @ui.span("", drawing=Some(trailing_mark()), link=href, bg=0x224488FFL, ground=Some(g)),
+    @ui.span("Panel", link=href, bg=0x224488FFL, ground=Some(g)),
+    @ui.span("", drawing=Some(trailing_mark()), link=href, bg=0x224488FFL, ground=Some(g)),
+    @ui.span("", drawing=Some(trailing_mark()), link=href, bg=0x224488FFL, ground=Some(g)),
+    @ui.span(":8080", link=href, bg=0x224488FFL, ground=Some(g)),
+  ]
+  // Capsule width: 5 (left room) + 10 (globe) + 25 (Panel) + 10 (sep) + 10 (dot) + 25 (:8080) + 5 (right room) = 90.
+  // At max_w = 70 (fits globe + Panel + sep + dot + "…", not ":8080"), truncation right after "Panel" must drop the
+  // dangling divider and dot drawings so only the leading globe remains.
+  let t = @ui.Tester::new(
+    fn(c) {
+      c.column(w=Px(70.0), fn() {
+        c.rich(runs, size=10.0, max_lines=1) |> ignore
+      })
+      |> ignore
+    },
+    w=300.0,
+    h=300.0,
+  )
+  let (rl, _, _) = t.rich_of("Panel").unwrap()
+  assert_eq(rl.text, "Panel…")
+  let kept_drawings = rl.drawings.filter(fn(d) { d is Some(_) }).length()
+  assert_eq(kept_drawings, 1, msg="only the leading globe drawing should remain, not dangling sep/dot")
+  // Also when truncating right before a capsule's leading globe: no dangling globe before "…".
+  let runs2 = [
+    @ui.plain("Hello "),
+    @ui.span("", drawing=Some(trailing_mark()), link=href, bg=0x224488FFL, ground=Some(g)),
+    @ui.span("Panel", link=href, bg=0x224488FFL, ground=Some(g)),
+  ]
+  let t2 = @ui.Tester::new(
+    fn(c) {
+      c.column(w=Px(55.0), fn() {
+        c.rich(runs2, size=10.0, max_lines=1) |> ignore
+      })
+      |> ignore
+    },
+    w=300.0,
+    h=300.0,
+  )
+  let (rl2, _, _) = t2.rich_of("Hello").unwrap()
+  assert_eq(rl2.text, "Hello…")
+  assert_eq(rl2.drawings.filter(fn(d) { d is Some(_) }).length(), 0)
+}

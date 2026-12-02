@@ -235,8 +235,8 @@ pub fn service_card_of(src : Source, to : @sf.LinkTo) -> (String, String, Bool) 
 
 ///|
 /// Live inline state of a web service link (`job` topic): its name (used when bare), short status tag (`:port` or
-/// `word` when running, `word` when stopped; empty while loading), and whether it is stopped (or not to be had: its
-/// topic failed with nothing said, its station offline or the job gone, quieter as a stopped one).
+/// `word` when running, `word` when stopped; empty while loading or errored), and whether it is stopped (or not to be
+/// had: its topic failed with or without a cached value, its station offline or the job gone, quieter as a stopped one).
 pub fn service_inline_of(src : Source, to : @sf.LinkTo) -> @sf.ServiceInline? {
   guard to.card == "service" && link_card_ask(to) is Some((name, params)) else { return None }
   let said = src.topic(name, params).get()
@@ -245,11 +245,14 @@ pub fn service_inline_of(src : Source, to : @sf.LinkTo) -> @sf.ServiceInline? {
     "" => @sf.t("android-chat.preview.service")
     n => n
   }
-  guard j is Some(Object(_)) else { return Some({ title, status: "", stopped: said.error is Some(_) }) }
-  let open = flag(j, "open")
+  let errored = said.error is Some(_)
+  guard j is Some(Object(_)) else { return Some({ title, status: "", stopped: errored }) }
+  let open = flag(j, "open") && !errored
   let port = number(j, "port").to_int()
   let word = text(j, "word")
-  let status = if !open {
+  let status = if errored {
+    ""
+  } else if !open {
     word
   } else if port > 0 {
     ":" + port.to_string()

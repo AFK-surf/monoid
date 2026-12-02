@@ -156,6 +156,9 @@ pub struct RichLayout {
   run_extra : Array[Double]
   /// Inline drawings scaled once when laid out, never rescaled for each painted frame.
   drawings : Array[InlineDrawing?]
+  /// Per-run flag (empty when none): whether a zero-length drawing run trails the cluster before it (e.g. a link's ↗,
+  /// a capsule's divider/dot), distinct from a leading drawing (e.g. a capsule's globe) even after bidi padding shifts.
+  run_trails : Array[Bool]
   starts : Array[Int]
   lens : Array[Int]
   adv : Array[Double]
@@ -453,16 +456,16 @@ fn rich_within_ground(r : Rich, p : RichPrep, i : Int) -> Bool {
   if i > p.run_c0[k] && p.run_c1[k] - p.run_c0[k] >= 2 && run.ground is Some(_) && r.run_bg(run) != 0L {
     return true
   }
-  (i == p.run_c0[k] && k > 0 && r.same_pill(r.runs[k - 1], run)) || rich_trails(p.lens, p.pre, p.drawings, p.run_of, i)
+  (i == p.run_c0[k] && k > 0 && r.same_pill(r.runs[k - 1], run)) || rich_trails(p.run_trails, p.run_of, i)
 }
 
 ///|
 /// Whether cluster `c` is an inline drawing of no text of its own that trails the cluster before it (a link's ↗, a
 /// capsule's divider or dot): no line breaks before it, and a caret or a selection at its offset (which it shares with
-/// what comes after it) takes it with what is before it. One that leads a ground (a capsule's globe: room before it)
-/// leads what follows instead.
-fn rich_trails(lens : Array[Int], pre : Array[Double], drawings : Array[InlineDrawing?], run_of : Array[Int], c : Int) -> Bool {
-  c > 0 && c < lens.length() && lens[c] == 0 && pre[c] == 0.0 && drawings[run_of[c]] is Some(_)
+/// what comes after it) takes it with what is before it. Recorded at prep time (`run_trails`) rather than inferred
+/// from `pre`, so bidi pill-padding shifts that zero a leading globe's `pre` never misclassify it as trailing.
+fn rich_trails(run_trails : Array[Bool], run_of : Array[Int], c : Int) -> Bool {
+  c > 0 && c < run_of.length() && !run_trails.is_empty() && run_trails[run_of[c]]
 }
 
 ///|
@@ -480,6 +483,7 @@ priv struct RichPrep {
   run_ldesc : Array[Double]
   run_extra : Array[Double]
   drawings : Array[InlineDrawing?]
+  run_trails : Array[Bool]
   starts : Array[Int]
   lens : Array[Int]
   adv : Array[Double]
@@ -515,7 +519,7 @@ fn RichPrep::breaks(self : RichPrep) -> Array[Int] {
         let b = @text.line_breaks(self.text)
         for i in 1..<n {
           // (a mark of no text trailing a link (its ↗) shares its offset with what follows it: never a line's start)
-          arr[i] = if rich_trails(self.lens, self.pre, self.drawings, self.run_of, i) { 0 } else { b[self.starts[i]] }
+          arr[i] = if rich_trails(self.run_trails, self.run_of, i) { 0 } else { b[self.starts[i]] }
         }
       }
       arr
@@ -869,6 +873,7 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
   let run_ldesc = Array(capacity=total_runs)
   let run_extra = Array(capacity=total_runs)
   let drawings = Array(capacity=total_runs)
+  let run_trails : Array[Bool] = []
   let starts = Array(capacity=est_clusters)
   let lens = Array(capacity=est_clusters)
   let adv = Array(capacity=est_clusters)
@@ -1020,6 +1025,18 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
         run_ldesc.push(dmax(base_desc, (d.height - d.baseline) * size))
         run_extra.push(0.0)
         let (left_room, right_room) = r.run_pill_edges(k, size)
+        let starts_pill = run.ground is Some(_) && r.run_bg(run) != 0L && (k == 0 || !r.same_pill(r.runs[k - 1], run))
+        if run.text.length() == 0 &&
+          starts.length() > 0 &&
+          !starts_pill &&
+          (run.link == "" || (k > 0 && r.runs[k - 1].link == run.link)) {
+          if run_trails.is_empty() {
+            for _ in 0..<total_runs {
+              run_trails.push(false)
+            }
+          }
+          run_trails[k] = true
+        }
         run_c0.push(starts.length())
         starts.push(off)
         lens.push(run.text.length())
@@ -1214,6 +1231,7 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
     run_ldesc,
     run_extra,
     drawings,
+    run_trails,
     starts,
     lens,
     adv,
@@ -1287,6 +1305,7 @@ fn rich_prep_one(
     run_ldesc: [l - lasc],
     run_extra: [if fit { rx } else { 0.0 }],
     drawings: [None],
+    run_trails: [],
     starts: s.starts,
     lens: s.lens,
     adv,
@@ -1381,6 +1400,7 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
     run_ldesc,
     run_extra,
     drawings,
+    run_trails: p.run_trails,
     starts,
     lens,
     adv,
@@ -1500,8 +1520,8 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
       let mut b = if !whole.is_empty() && whole[b] > ls { whole[b] } else { b }
       // (a mark of no text trailing a link (its ↗) never starts a wrapped line alone: pull the cluster before it onto
       // the next line with it, or leave it on this line if that cluster is the line's only one)
-      if b > ls && rich_trails(lens, pre, drawings, run_of, b) {
-        while b > ls && rich_trails(lens, pre, drawings, run_of, b) {
+      if b > ls && rich_trails(p.run_trails, run_of, b) {
+        while b > ls && rich_trails(p.run_trails, run_of, b) {
           b = b - 1
         }
         if b <= ls {
@@ -1754,7 +1774,7 @@ pub fn RichLayout::caret(self : RichLayout, off : Int) -> (Double, Double, Doubl
   // (a mark trailing what is before it (a link's ↗) stays before a caret at its offset)
   while c < n &&
         (self.starts[c] < off ||
-        (self.starts[c] == off && rich_trails(self.lens, self.pre, self.drawings, self.run_of, c))) {
+        (self.starts[c] == off && rich_trails(self.run_trails, self.run_of, c))) {
     c = c + 1
   }
   if c >= n {
@@ -1781,13 +1801,26 @@ pub fn RichLayout::rects(
 ) -> Array[(Double, Double, Double, Double)] {
   let out = []
   if self.lv.length() > 0 {
+    // (a mark trailing what is before it (a link's ↗) belongs to the text before its offset, not after it:
+    // shifting its selection offset by -1 maps `s > a && s <= b` onto `visual_selection_spans`'s `[a, b)`)
+    let sel_starts = if self.run_trails.is_empty() {
+      self.starts
+    } else {
+      Array::makei(self.starts.length(), fn(c) {
+        if rich_trails(self.run_trails, self.run_of, c) {
+          self.starts[c] - 1
+        } else {
+          self.starts[c]
+        }
+      })
+    }
     for l in 0..<self.line_start.length() {
       let (la, lb) = self.line_range(l)
       if la >= b || lb <= a {
         continue
       }
       let spans = @text.visual_selection_spans(
-        self.starts,
+        sel_starts,
         self.adv,
         self.xs,
         self.lv,
@@ -1810,7 +1843,7 @@ pub fn RichLayout::rects(
   for c in 0..<n {
     let s = self.starts[c]
     // (a mark trailing what is before it (a link's ↗) is in the text before its offset, not after it)
-    let trails = rich_trails(self.lens, self.pre, self.drawings, self.run_of, c)
+    let trails = rich_trails(self.run_trails, self.run_of, c)
     if (if trails { s <= a || s > b } else { s < a || s >= b }) || is_nl(self.cu[c]) {
       continue
     }
@@ -2164,10 +2197,17 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double) -> Rich {
     x = x + lay.adv[end]
     end = end + 1
   }
-  // no space left before the dots
-  while end > a && lay.cu[end - 1] == 32 {
-    end = end - 1
+  // no space or dangling zero-length drawing (e.g. a capsule's divider/dot) left before the dots
+  let trim_end = fn(e : Int) -> Int {
+    let mut e = e
+    while e > a &&
+          (lay.cu[e - 1] == 32 ||
+          (lay.lens[e - 1] == 0 && lay.drawings[lay.run_of[e - 1]] is Some(_))) {
+      e = e - 1
+    }
+    e
   }
+  end = trim_end(end)
   let cut_at = fn(end : Int) -> Rich {
     let cut = if end < count { lay.starts[end] } else { lay.len }
     let last = style_of(if end > a { end - 1 } else { a })
@@ -2175,7 +2215,13 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double) -> Rich {
     let mut off = 0
     for run in r.runs {
       let n = run.text.length()
-      if off + n <= cut {
+      if n == 0 {
+        // (drop zero-length drawings at `off == cut`, e.g. a capsule's divider/dot after the kept title or a leading
+        // globe of a cut capsule, so truncation never leaves dangling marks before `…`)
+        if off < cut {
+          runs.push(run)
+        }
+      } else if off + n <= cut {
         runs.push(run)
       } else if off < cut {
         runs.push({ ..run, text: run.text.clamped_view(end=cut - off).to_owned() })
@@ -2196,10 +2242,7 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double) -> Rich {
     if !over {
       break
     }
-    end = end - 1
-    while end > a && lay.cu[end - 1] == 32 {
-      end = end - 1
-    }
+    end = trim_end(end - 1)
     out = cut_at(end)
   }
   out

@@ -4182,6 +4182,60 @@ fn sent_words(w : Writing) -> String {
 }
 
 ///|
+/// Whether a shared `url` is an external web link (mirroring core `linkTo` + `is_external_web_link`: http(s) URL that
+/// is not a still.fail chat, service, screen, terminal, or adb link), so optimistic `sent_runs` adds its trailing ↗
+/// from frame 0 without misclassifying internal `/o/...`, `/chats/...`, or `/w/<ws>/s/<st>/screen|terminal|adb` links.
+fn sent_link_is_external(url : String) -> Bool {
+  let rest = if url.has_prefix("https://") {
+    url.exact_view(start=8)
+  } else if url.has_prefix("http://") {
+    url.exact_view(start=7)
+  } else {
+    return false
+  }
+  let path_start = match rest.find("/") {
+    Some(0) => return false
+    Some(i) => i
+    None => return rest.length() > 0
+  }
+  let after_host = rest.exact_view(start=path_start)
+  let path_end = match (after_host.find("?"), after_host.find("#")) {
+    (Some(q), Some(h)) => if q < h { q } else { h }
+    (Some(q), None) => q
+    (None, Some(h)) => h
+    (None, None) => after_host.length()
+  }
+  let no_query_hash = path_end == after_host.length()
+  let mut path = after_host.exact_view(end=path_end).to_owned()
+  if path.length() > 1 && path.has_suffix("/") {
+    path = path.exact_view(end=path.length() - 1).to_owned()
+  }
+  if path.length() <= 1 {
+    return true
+  }
+  let segs = path.exact_view(start=1).split("/").map(fn(s) { s.to_owned() }).collect()
+  let non_empty = segs.iter().all(fn(s) { s != "" })
+  // /o/<workspace>/<station>/<chat> (chat link or ?service=<job>)
+  if non_empty && segs.length() == 4 && segs[0] == "o" {
+    return false
+  }
+  // …/chats/<id>
+  if segs.length() >= 2 && segs[segs.length() - 2] == "chats" && segs[segs.length() - 1] != "" {
+    return false
+  }
+  // /w/<workspace>/s/<station>/screen/<id>, /terminal/<id>, or /adb
+  if no_query_hash && non_empty && segs[0] == "w" && segs.length() >= 5 && segs[2] == "s" {
+    if segs.length() == 6 && (segs[4] == "screen" || segs[4] == "terminal") {
+      return false
+    }
+    if segs.length() == 5 && segs[4] == "adb" {
+      return false
+    }
+  }
+  true
+}
+
+///|
 /// The runs words sent from draft `w` are drawn in until the core's row has them (`sent_words`'s companion): the typed
 /// field's runs (`refs_sent_runs`), followed by each shared link's title and bare URL (marked with `link` when an
 /// external http(s) URL so its trailing ↗ is present from frame 0 and the right-aligned bubble does not jump in width
@@ -4223,10 +4277,7 @@ fn sent_runs(w : Writing, words : String) -> Json? {
         if prefix != "" {
           out.push({ "text": Json::string(prefix) })
         }
-        let external = (url.has_prefix("https://") || url.has_prefix("http://")) &&
-          !url.contains("/o/") &&
-          !url.contains("/chats/")
-        if external {
+        if sent_link_is_external(url) {
           out.push({ "text": Json::string(url), "link": Json::string(url) })
         } else {
           out.push({ "text": Json::string(url) })

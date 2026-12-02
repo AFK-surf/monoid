@@ -811,6 +811,53 @@ test "service link new-window menu is gated on the job topic's own session and e
   tb.right_click(bx + bw / 2.0, by + bh / 2.0)
   tb.run_for(@sf.presented_rest() - tb.time())
   assert_true(tb.find("在新窗口打开") is Some(_), msg="new-window item offered once service session is known")
+  // Case C: job topic has BOTH a stale cached running value AND an error (station went offline):
+  // capsule must render muted (neutral_bg, not blue_bg) and not show the stale :9090 running status.
+  new_run()
+  let base_c = fixture("chat")
+  let src_c : Source = {
+    ..base_c,
+    topic_read: fn(name, params) {
+      let t = base_c.topic(name, params).get().snapshot()
+      if name == "chat" {
+        match t.value {
+          Some(v) => {
+            let msg : Json = {
+              "seq": 1,
+              "ts": "t-stale-err",
+              "at": 1700000000000.0,
+              "outgoing": false,
+              "by": { "agent": "a1", "name": "Claude · Opus 5.5" },
+              "text": Json::string(words),
+              "md": md,
+              "attachments": [],
+            }
+            { ..t, value: Some(with_fields(v, [("messages", [msg])])) }
+          }
+          None => t
+        }
+      } else if name == "job" {
+        {
+          ..t,
+          value: Some({ "id": "j-remote", "session": "s-other", "name": "远端监控", "port": 9090, "open": true, "word": "在线" }),
+          error: Some({ "code": "offline", "message": "offline" }),
+        }
+      } else {
+        t
+      }
+    },
+  }
+  let inline_c = @sfbase.service_inline_of(src_c, { ..@sf.no_link_to, card: "service", station: "ws1/st1", job: "j-remote" })
+  match inline_c {
+    Some(s) => assert_eq((s.title, s.status, s.stopped), ("远端监控", "", true))
+    None => fail("expected Some(ServiceInline)")
+  }
+  open_fixture_over("chat", src_c)
+  let tc = @ui.Tester::new(fn(c) { view(c, src_c) }, tree=app_tree(src_c), w=390.0, h=844.0, platform=0)
+  tc.run_for(@ui.move_most_ms)
+  assert_true(tc.drawn_rects().iter().any(fn(r) { r.4 == p.neutral_bg }), msg="stale-cached errored job capsule renders muted neutral_bg")
+  assert_false(tc.drawn_rects().iter().any(fn(r) { r.4 == p.blue_bg }), msg="stale-cached errored job capsule must not stay running blue_bg")
+  assert_false(tc.words().iter().any(fn(w) { w.0.contains(":9090") }), msg="stale-cached errored job capsule must not show stale :9090")
 }
 
 ///|

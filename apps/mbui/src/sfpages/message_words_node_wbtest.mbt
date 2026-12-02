@@ -815,6 +815,28 @@ test "mine_said_node keeps single file external via pic.file in share/publish pi
 }
 
 ///|
+test "sent_link_is_external excludes internal /w/.../screen|terminal|adb, /o/..., and /chats/... links" {
+  // External web links (including sites like Wikipedia whose paths contain /w/)
+  assert_true(sent_link_is_external("https://example.com/docs"))
+  assert_true(sent_link_is_external("http://example.com"))
+  assert_true(sent_link_is_external("https://en.wikipedia.org/w/index.php?title=Test"))
+  assert_true(sent_link_is_external("https://github.com/org/repo/pull/42"))
+  // Internal still.fail links: chat, service, screen, terminal, adb
+  assert_false(sent_link_is_external("https://app.still.fail/o/ws1/st1/s-c1"))
+  assert_false(sent_link_is_external("https://app.still.fail/o/ws1/st1/s-c1?service=j-web"))
+  assert_false(sent_link_is_external("https://app.still.fail/chats/s-c1"))
+  assert_false(sent_link_is_external("https://app.still.fail/w/ws1/s/st1/chats/s-c1"))
+  assert_false(sent_link_is_external("https://app.still.fail/w/ws1/s/st1/screen/desktop"))
+  assert_false(sent_link_is_external("https://app.still.fail/w/ws1/s/st1/screen/desktop/"))
+  assert_false(sent_link_is_external("https://app.still.fail/w/ws1/s/st1/terminal/term-1"))
+  assert_false(sent_link_is_external("https://app.still.fail/w/ws1/s/st1/adb"))
+  assert_false(sent_link_is_external("https://app.still.fail/w/ws1/s/st1/adb/"))
+  // Non-http schemes
+  assert_false(sent_link_is_external("mailto:test@example.com"))
+  assert_false(sent_link_is_external("/w/ws1/s/st1/adb"))
+}
+
+///|
 /// The viewer's bubbles drawn (x, y, w, h, tail slot 23): opaque rects 18 round in the neutral bubble's colour.
 fn mine_grounds(t : @ui.Tester) -> Array[(Double, Double, Double, Double, Double)] {
   let ground = @glass.neutral_bubble_glass(outgoing=true).solid
