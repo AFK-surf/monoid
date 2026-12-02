@@ -487,7 +487,7 @@ fn native_tabs(t : @ui.Tester) -> (Array[Json], Json, Array[Json]) raise {
 }
 
 ///|
-test "an iPhone Duo: the bar's first three places a tab each, the rest the rows of the next tab's menu (each with its dot), that tab the menu's place shown last" {
+test "an iPhone Duo: the bar's first three places a tab each, the rest plus settings in the 4th tab's overflow menu (4 tabs total)" {
   let t = native_chat(951.0, 669.0, true, side=84.0)
   let tap = fn(id : String) {
     t.post(@hostapi.system_channel, "{\"nav\":\"\{id}\"}")
@@ -498,37 +498,46 @@ test "an iPhone Duo: the bar's first three places a tab each, the rest the rows 
     text(Some(Json::object(bar)), "selected")
   }
   let (tabs, more, rows) = native_tabs(t)
-  // (the three fixed tabs, then the menu's: the tab the first of its rows till another is shown)
-  assert_eq([0, 1, 2, 3].map(fn(i) { text(Some(tabs[i]), "id") }), [
+  // (3 fixed tabs + 1 overflow tab = 4 tabs total; no separate 5th settings tab)
+  let tab_ids = tabs.map(fn(i) { text(Some(i), "id") }).filter(fn(id) { !id.has_prefix("act/") && !id.has_prefix("lead/") })
+  assert_eq(tab_ids, [
     "place/chats",
     "place/profiles",
     "place/stations",
     text(Some(rows[0]), "id"),
   ])
   assert_eq(text(Some(rows[0]), "id"), "place/files")
+  assert_eq(text(Some(rows[rows.length() - 1]), "id"), "settings")
   assert_eq(text(Some(more), "id"), text(Some(rows[0]), "id"))
   assert_eq(text(Some(more), "title"), text(Some(rows[0]), "title"))
   assert_true(rows.length() >= 2, msg=t.nav_said())
   for r in rows {
-    assert_true(text(Some(r), "id").has_prefix("place/"), msg=t.nav_said())
+    let rid = text(Some(r), "id")
+    assert_true(rid.has_prefix("place/") || rid == "settings", msg=t.nav_said())
     assert_true(text(Some(r), "title") != "", msg=t.nav_said())
     // (no fixed tab's place among the rows; every row says whether a dot is beside it, and whether it is shown)
-    assert_false(["place/chats", "place/profiles", "place/stations"].contains(text(Some(r), "id")))
+    assert_false(["place/chats", "place/profiles", "place/stations"].contains(rid))
     assert_true(field(Some(r), "dot") is Some(True | False), msg=t.nav_said())
     assert_true(field(Some(r), "checked") is Some(False), msg=t.nav_said())
   }
   assert_eq(selected(), "place/chats")
-  // (the menu's last row chosen: its place shown, the tab standing for it and lit, its row ticked alone)
-  let last = text(Some(rows[rows.length() - 1]), "id")
-  tap(last)
+  // (an overflow place chosen: its place shown, the 4th tab standing for it and lit, its row ticked alone)
+  let last_place = text(Some(rows[rows.length() - 2]), "id")
+  tap(last_place)
   let (_, more, rows) = native_tabs(t)
-  assert_eq(text(Some(more), "id"), last)
-  assert_eq(selected(), last)
-  assert_eq(rows.filter(fn(r) { field(Some(r), "checked") is Some(True) }).map(fn(r) { text(Some(r), "id") }), [last])
-  // (a fixed tab chosen: the last tab still stands for the place shown from its menu last, no row ticked)
+  assert_eq(text(Some(more), "id"), last_place)
+  assert_eq(selected(), last_place)
+  assert_eq(rows.filter(fn(r) { field(Some(r), "checked") is Some(True) }).map(fn(r) { text(Some(r), "id") }), [last_place])
+  // (settings chosen from the 4th tab's menu: settings shown, the 4th tab standing for settings and lit, settings ticked)
+  tap("settings")
+  let (_, more, rows) = native_tabs(t)
+  assert_eq(text(Some(more), "id"), "settings")
+  assert_eq(selected(), "settings")
+  assert_eq(rows.filter(fn(r) { field(Some(r), "checked") is Some(True) }).map(fn(r) { text(Some(r), "id") }), ["settings"])
+  // (a fixed tab chosen: the 4th tab falls back to the last overflow place, no row ticked)
   tap("place/profiles")
   let (_, more, rows) = native_tabs(t)
-  assert_eq(text(Some(more), "id"), last)
+  assert_eq(text(Some(more), "id"), last_place)
   assert_eq(selected(), "place/profiles")
   assert_eq(rows.filter(fn(r) { field(Some(r), "checked") is Some(True) }).length(), 0)
 }
@@ -1826,6 +1835,7 @@ test "an iPhone Duo: always uses the fixed default tabs + 4th-slot overflow menu
       "place/archive",
       "place/usage",
       "place/connects",
+      "settings",
     ])
   }
   check_default_tabs()
