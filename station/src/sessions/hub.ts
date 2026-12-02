@@ -1167,17 +1167,10 @@ export class Hub {
 
   /// Hands the sessions to the next station: turns held, in-flight runtime opens aborted, every queue run out, optional
   /// `beforeFreeze` (closing the `/mcp` door after actors drain), each actor's snapshot written to
-  /// `<data>/run/handover.json`, and the drivers let go of their processes (the runners keep them). Until the snapshot
-  /// is taken it can fail (the queues did not settle within `limitMs`): by default turns are released again, or with
-  /// `keepDrainOnFail: true` the drain hold stays in place for an immediate `abandonHandover()`.
-  async handOver(
-    limitMs = 30_000,
-    options?: (() => Promise<void>) | { beforeFreeze?: () => Promise<void>; keepDrainOnFail?: boolean },
-  ): Promise<Handover> {
-    const beforeFreeze = typeof options === "function" ? options : options?.beforeFreeze;
-    const keepDrainOnFail = typeof options === "function" ? false : options?.keepDrainOnFail === true;
-    const wasHoldsRunners = this.holdsRunners;
-    const wasDrained = this.holds("drain");
+  /// `<data>/run/handover.json`, and the drivers let go of their processes (the runners keep them). Once started,
+  /// handover drain stays held; if settling, `beforeFreeze`, or freezing fails, the caller tears down with
+  /// `abandonHandover()`.
+  async handOver(limitMs = 30_000, beforeFreeze?: () => Promise<void>): Promise<Handover> {
     this.hold("drain");
     // (what its drivers let go is the next station's)
     this.holdsRunners = false;
@@ -1196,44 +1189,17 @@ export class Hub {
         settledSpentMs += Math.max(0, this.now() - start);
       }
     };
-    const cancelDrain = (thawFrozen: AgentDriver[] = []) => {
-      if (keepDrainOnFail) return;
-      for (const d of thawFrozen) d.thaw?.();
-      this.#drainingForHandover = false;
-      for (const actor of this.actors.values()) actor.cancelHandover();
-      this.holdsRunners = wasHoldsRunners;
-      if (!wasDrained) this.release("drain");
-      const aborted = [...this.abortedHandoverOpens];
-      this.abortedHandoverOpens.clear();
-      for (const key of aborted) {
-        const row = this.store.getSession(key);
-        if (!row || row.archivedAt !== null || row.running || this.store.hasPending(key)) continue;
-        const actor = this.actors.get(key);
-        if (actor && (actor.processState() !== "cold" || actor.holdsState())) continue;
-        if (this.online(row)) void this.actor(row).recover();
-      }
-    };
-    try {
+    await settleWithinBudget();
+    if (beforeFreeze) {
+      await beforeFreeze();
       await settleWithinBudget();
-      if (beforeFreeze) {
-        await beforeFreeze();
-        await settleWithinBudget();
-      }
-    } catch (error) {
-      cancelDrain();
-      throw error;
     }
     // What the reader reads of the processes (agents/mb-agents.ts) held from here: what it said before is
     // taken in too, and the snapshots say where each stands then.
     const frozen = [...this.drivers.values()].filter((d) => d.freeze !== undefined);
     if (frozen.length > 0) {
-      try {
-        await Promise.all(frozen.map((d) => d.freeze!()));
-        await settleWithinBudget();
-      } catch (error) {
-        cancelDrain(frozen);
-        throw error;
-      }
+      await Promise.all(frozen.map((d) => d.freeze!()));
+      await settleWithinBudget();
     }
     // Settled: leave incoming events waiting for old preparation unacknowledged for the next station.
     this.incoming.abort();
@@ -1300,12 +1266,6 @@ export class Hub {
     this.incoming.abort();
     this.stopTimers();
     this.unlistenRunning();
-    for (const key of this.abortedHandoverOpens) {
-      const row = this.store.getSession(key);
-      if (!row || row.archivedAt !== null || row.running || this.store.hasPending(key)) continue;
-      this.store.setRunning(key, true);
-    }
-    this.abortedHandoverOpens.clear();
     for (const actor of this.actors.values()) actor.close();
     try {
       const keptSends = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
@@ -1318,6 +1278,13 @@ export class Hub {
       log.warn("hub", "kept sends not written while abandoning handover", { error: (error as Error).message });
     }
     await this.actorsProgram?.close().catch(() => {});
+    // Restore after actorsProgram closes so a late set_running(false) from an aborted open cannot overwrite it.
+    for (const key of this.abortedHandoverOpens) {
+      const row = this.store.getSession(key);
+      if (!row || row.archivedAt !== null || row.running || this.store.hasPending(key)) continue;
+      this.store.setRunning(key, true);
+    }
+    this.abortedHandoverOpens.clear();
     for (const driver of this.drivers.values()) driver.detach();
     await within(this.clock, leftLimitMs, allLeft(), () => new Error("runner detach timed out")).catch(() => {});
     await this.live.close().catch(() => {});

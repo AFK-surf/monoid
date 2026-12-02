@@ -137,7 +137,7 @@ export function listingFor(runtime: RuntimeKind, tui: boolean): Listing | undefi
 /// How often the old sandbox-name lookup is looked for, to take it down (hub.ts `sweepSandboxes`).
 const SWEEP_MS = 3 * 60_000;
 /// Handover shutdown budgets fitted inside the launcher's 30 s `times.exit` window (`station/native/launcher/src/lifecycle.rs`):
-/// `hub.handOver(HANDOVER_SETTLE_MS, { beforeFreeze, keepDrainOnFail: true })` aborts in-flight `node.open` calls and
+/// `hub.handOver(HANDOVER_SETTLE_MS, closeDoor)` aborts in-flight `node.open` calls and
 /// drains actors before closing the MCP door, with three explicitly bounded steps: `hub.handOver` settling
 /// (`HANDOVER_SETTLE_MS`, 10 s shared across pre- and post-freeze settles), `door.close(DOOR_CLOSE_MS)` (8 s), and
 /// `managedMcp.close()` (<= 3 s stdio / 2 s HTTP DELETE in parallel), totaling 21 s worst case. On handover failure,
@@ -1357,7 +1357,7 @@ export const AgentsLive = (control: Control) =>
             await step("workload", () => host.flushWorkload());
           };
           try {
-            await step("handOver", () => hub.handOver(HANDOVER_SETTLE_MS, { beforeFreeze: closeDoor, keepDrainOnFail: true }));
+            await step("handOver", () => hub.handOver(HANDOVER_SETTLE_MS, closeDoor));
           } catch (error) {
             log.warn("hub", "sessions not handed over; detaching runners for cold takeup", { error: (error as Error).message });
             await closeDoor();

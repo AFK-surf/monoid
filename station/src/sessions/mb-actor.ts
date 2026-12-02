@@ -910,12 +910,6 @@ export class MbActor {
     }
   }
 
-  /// Handover failed before snapshotting and is rolling back: allow `node.open` again.
-  cancelHandover() {
-    this.#draining = false;
-    this.#onHandoverOpenAborted = null;
-  }
-
   /// Gives up every runtime session being opened for it (`open`), as `why` (the program's `openAbort`).
   #abortOpens(why = "closed") {
     const opening = [...this.#openAborts.values()];

@@ -23,7 +23,7 @@ test("handOver aborts an in-flight user-message open, drains before beforeFreeze
     settledBeforeDoorClose = [...first.hub.actors.values()].every((a) => a.settled());
   };
 
-  const handing = first.hub.handOver(5_000, { beforeFreeze, keepDrainOnFail: true });
+  const handing = first.hub.handOver(5_000, beforeFreeze);
   const handed = await handing;
   assert.equal(settledBeforeDoorClose, true, "actors must settle before beforeFreeze closes the MCP door");
   assert.ok(existsSync(handoverFile(first.dir)), "handover.json written");
@@ -83,7 +83,7 @@ test("handOver aborts a non-input recovery open and keeps running=true so the ne
   await opened.promise;
 
   // Another handover arrives mid-open: aborts the open and preserves running=true for the third station.
-  await second.handOver(5_000, { keepDrainOnFail: true });
+  await second.handOver(5_000);
   assert.equal(first.store.getSession(key)!.running, true, "non-input aborted turn stays running=true for next station");
   gate.resolve();
   await settle();
@@ -129,7 +129,7 @@ test("handOver aborting a speculative warm open does not mark an idle session ru
   const warming = first.hub.actor(first.store.getSession(key)!).warm();
   await opened.promise;
 
-  await first.hub.handOver(5_000, { keepDrainOnFail: true });
+  await first.hub.handOver(5_000);
   gate.resolve();
   await warming.catch(() => {});
   await settle();
@@ -138,35 +138,41 @@ test("handOver aborting a speculative warm open does not mark an idle session ru
   await first.close();
 });
 
-test("handOver rollback releases drain when keepDrainOnFail is false, and keeps drain when true", async () => {
-  // Case 1: keepDrainOnFail=false rolls back drain on beforeFreeze failure.
-  {
-    const r = new Rig();
-    const m = message();
-    await r.accept(m);
-    await settle();
-    await assert.rejects(
-      () => r.hub.handOver(5_000, async () => { throw new Error("door failed"); }),
-      /door failed/,
-    );
-    assert.equal(r.hub.holds("drain"), false, "drain released on rollback");
-    await r.close();
-  }
+test("failed handOver keeps drain held and abandonHandover restores aborted recovery opens", async () => {
+  const first = new Rig();
+  const m = message({ text: "<@UBOT> start turn" });
+  await first.accept(m);
+  await settle();
+  const key = sessionKey("cl", "C1", m.threadTs);
+  await first.hub.shutdown();
 
-  // Case 2: keepDrainOnFail=true keeps drain held so a dying station does not start new turns before abandonHandover.
-  {
-    const r = new Rig();
-    const m = message();
-    await r.accept(m);
-    await settle();
-    await assert.rejects(
-      () => r.hub.handOver(5_000, { beforeFreeze: async () => { throw new Error("door failed"); }, keepDrainOnFail: true }),
-      /door failed/,
-    );
-    assert.equal(r.hub.holds("drain"), true, "drain stays held when keepDrainOnFail is true");
-    await r.hub.abandonHandover();
-    await r.close();
-  }
+  const gate = Promise.withResolvers<void>();
+  const opened = Promise.withResolvers<void>();
+  const claude2 = new FakeDriver("claude");
+  claude2.openGate = async () => {
+    opened.resolve();
+    await gate.promise;
+  };
+  const second = first.newHub({
+    chats: (id) => (id === "cl" ? first.chat : undefined),
+    drivers: [claude2, new FakeDriver("codex")],
+    internal: false,
+    handedOver: () => true,
+  });
+  await second.takeUp();
+  second.recover();
+  await opened.promise;
+
+  await assert.rejects(
+    () => second.handOver(5_000, async () => { throw new Error("door failed"); }),
+    /door failed/,
+  );
+  assert.equal(second.holds("drain"), true, "drain stays held after handOver failure");
+  await second.abandonHandover();
+  assert.equal(first.store.getSession(key)!.running, true, "aborted recovery open restored after actorsProgram closes");
+  gate.resolve();
+  await settle();
+  await first.close();
 });
 
 test("abandonHandover detaches live drivers without killing runners and preserves kept sends", async () => {
@@ -191,10 +197,7 @@ test("abandonHandover detaches live drivers without killing runners and preserve
 
   // Force handOver to fail via beforeFreeze error (simulating any handover timeout/failure during shutdown).
   await assert.rejects(
-    () => first.hub.handOver(5_000, {
-      beforeFreeze: async () => { throw new Error("sessions did not settle within 10 s"); },
-      keepDrainOnFail: true,
-    }),
+    () => first.hub.handOver(5_000, async () => { throw new Error("sessions did not settle within 10 s"); }),
     /sessions did not settle/,
   );
 
