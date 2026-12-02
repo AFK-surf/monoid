@@ -112,3 +112,16 @@ int host_move_admin_history(const char *old, const char *dest) {
   if (n < 0) return -1;
   return n == 1 && first == '[' ? rename(old, dest) : 0;
 }
+
+int host_exec_builder(const char *bin, const char *nul_args, int count) {
+  if (!bin || !nul_args || count <= 0 || count > 128) return -1;
+  char *argv[129];
+  const char *p = nul_args;
+  for (int i = 0; i < count; ++i) {
+    argv[i] = (char *)p;
+    p += strlen(p) + 1;
+  }
+  argv[count] = NULL;
+  execv(bin, argv);
+  return -1;
+}

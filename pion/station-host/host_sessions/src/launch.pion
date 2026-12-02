@@ -106,6 +106,26 @@ fn setup_access(w : World,login : base_codec::Json) -> Result[Option[String],Str
   match optional(field(login,"accessToken")) { Some(token) => Ok(Some(token)); None => Err("missing session credential") }
 }
 
+fn program_on_path(w : World, prog : String) -> Bool {
+  if prog == "" { return false }
+  if prog.contains("/") { return fs_exists(w, prog) }
+  let path = env_get(w, "PATH").unwrap_or("")
+  for dir in path.split(":") {
+    if dir != "" && fs_exists(w, dir + "/" + prog) { return true }
+  }
+  false
+}
+
+fn missing_runtime_error(runtime : String, prog : String) -> String {
+  let label = match runtime {
+    "claude" => "Claude Code"
+    "codex" => "Codex"
+    "agy" => "Antigravity"
+    _ => prog
+  }
+  "⚠️ 无法启动 agent：此 station 尚未安装 " + label
+}
+
 fn plan(w : World, data : String, assets : String, port : Int, row : Map[String,base_codec::Json]) -> Result[(station_drivers::DriverLaunchSpec,String),String] {
   let runtime = text_column(row,"runtime")
   let profile = profile_config(w,data,text_column(row,"profile"),runtime)?
@@ -119,6 +139,7 @@ fn plan(w : World, data : String, assets : String, port : Int, row : Map[String,
   let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
   if runtime=="agy" { install_agy_hook(w,assets,profile.home)? }
   let spec = station_drivers::build_driver_launch(kind,station_drivers::OpenOptions::{..opts,assets_dir:assets,data_dir:data,station_env:station_environment(),model:optional(text_column(row,"model")),effort:optional(text_column(row,"effort")),fast:fast,speed:optional(text_column(row,"speed")),resume:optional(text_column(row,"runtime_session_id")),external_token:external})?
+  if !program_on_path(w, spec.program) { return Err(missing_runtime_error(runtime, spec.program)) }
   Ok((spec,profile.home))
 }
 
