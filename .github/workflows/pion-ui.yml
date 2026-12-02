@@ -1491,6 +1491,12 @@ jobs:
                   pids="$pids $!"
                 done
                 for pid in $pids; do wait "$pid"; done
+                # invar's Windows host includes WebView2's SDK from its own checkout: fetch it here, beside the
+                # toolchain build, rather than in series before the host build (check-native-host.sh then finds it kept).
+                for rev in $(awk -v u="\"$url\"" '/^git = /{g=$3} /^rev = /{if (g == u) print $3}' pion/app/pion.lock | tr -d '"' | sort -u); do
+                  f="$GIT_ROOT/checkouts/$rev/packages/host/tools/fetch-webview2.sh"
+                  if [ -f "$f" ]; then sh "$f"; fi
+                done
               ) &
               CHECKOUT_PIDS="$CHECKOUT_PIDS $!"
             done
