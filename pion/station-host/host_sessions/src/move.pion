@@ -316,11 +316,12 @@ fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, h
   // (the logins lent for what went, as routes.ts says them: by their names)
   if lent.length() > 0 { fields.push(("lent",station_common::json_str_arr(lent))) }
   let last = base_codec::json_obj(fields)
-  self.set("last",last)
-  self.set("moving",base_codec::json_null())
   let _ = fs_mkdir_p(w,data + "/move")
   match host_upkeep::write_private(data + "/move/turn.json",base_codec::json_stringify(last)) { Err(e) => io_eprintln(w,"move: " + e); Ok(_) => () }
+  // (its end, nothing under way and the turn free, in one step: a page that says it ended finds a turn to take)
   let m = self.state.lock()
+  m.set("last",base_codec::json_stringify(last))
+  m.set("moving",base_codec::json_stringify(base_codec::json_null()))
   let _ = m.remove("busy")
   self.state.unlock()
 }
@@ -419,11 +420,11 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         let mut failed = if whole { whole_refusal(w,data,plane,ws) } else { base_codec::json_null() }
         // (a whole move's routed connects stop taking what their platforms say first, what they took in the store:
         // nothing comes here for a chat as it goes; their platforms say it again to the station they go to)
-        let moving = match failed { Null if whole => match self.pause_connects(w,data,plane,box,ws) { Ok(ids) => ids; Err(e) => { failed = e; [] } }; _ => [] }
+        let moving = match failed { Null if whole => match self.pause_connects(w,data,plane,box,ws) { Ok(ids) => ids; Err(e) => { failed = e; Map::new() } }; _ => Map::new() }
         // (the chats of a whole move as they are once its connects took all they will: a chat of a platform's thread
         // among them, nothing goes)
         let chats = match failed { Null => if item != "" { [item] } else { chats_here(data,home,ws) }; _ => [] }
-        if whole && (match failed { Null => true; _ => false }) { failed = platform_refusal(data,home,ws) }
+        if whole && (match failed { Null => true; _ => false }) { failed = platform_refusal(w,data,here_of(plane).0,home,ws,to) }
         let chats = match failed { Null => chats; _ => [] }
         for key in chats {
           // (this workspace's chat, here, checked before anything is lent for it)
@@ -452,7 +453,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
             Err(e) => { failed = base_codec::json_obj([("item",named(key)),("error",base_codec::json_str(e))]); break }
           }
         }
-        if whole && (match failed { Null => true; _ => false }) { failed = self.move_rest(w,data,plane,box,to,ws,done) }
+        if whole && (match failed { Null => true; _ => false }) { failed = self.move_rest(w,data,plane,box,to,ws,moving,done) }
         // (those stopped run again as config.json says: here still, or gone with the rest)
         if moving.length() > 0 && box.send(Request::ConnectsResume) { wake() }
         self.ended(w,data,ws,"move",to,by,done,failed,lent)

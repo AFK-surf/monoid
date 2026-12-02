@@ -2,7 +2,8 @@
 // restored retirement suite holds: a station with a chat of a Feishu thread is refused before anything goes, its
 // connect still hearing that thread (this host hands no connect's messages on between stations); a Feishu connect goes
 // bound to its login as the station it goes to names it, its socket here let go; a workspace's service account goes
-// with the rest, its sign-in file across, the move page planning it. Under scripts/native.ts run (mesh runner
+// with the rest, its sign-in file across, the move page planning it; an archived Feishu chat refuses it before any login
+// goes; one asked again after a refused connect binds it to the login it moved before. Under scripts/native.ts run (mesh runner
 // archive-rs reader launcher), as fault-replica-retire-move.test.ts.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -96,3 +97,65 @@ test("a whole move plans and carries a workspace's service account, its sign-in 
   assert.equal(existsSync(file(a.data)), false);
   await Promise.all([source.stop(), dest.stop()]);
 });
+
+test("a whole move with an archived chat of a Feishu thread is refused before any login goes", { skip, timeout: 120_000 }, async () => {
+  const feishu = await FakeFeishu.start();
+  closers.push(() => void feishu.close());
+  const profile = { id: "p", name: "P", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "fixture-only" }, models: ["claude-opus-5-5"] };
+  const connect = { id: "f1", kind: "feishu", enabled: true, name: "test", bind: { runtime: "claude", profile: "p" }, feishu: { appId: "cli_test", appSecret: "fixture", domain: "feishu" } };
+  const { a, b, stations: [source, dest] } = await pair(["source", "dest"], [{ language: "en", profiles: [profile], connects: [connect], maxNudges: 0 }, { language: "en", profiles: [], maxNudges: 0 }], [{ STILLFAIL_FEISHU_API: feishu.base }, { STILLFAIL_FEISHU_API: feishu.base }]);
+  const log = () => `${source.err().slice(-600)}\n${dest.err().slice(-600)}`;
+  await given("Feishu connected", () => feishu.sockets.some((s) => s.readyState === 1), log);
+  feishu.message({ id: "om_first", chat: "oc_fixture", at: true, text: "hi" });
+  const chat = await given("the Feishu chat here", () => rows<{ key: string }>(a.data, "SELECT key FROM sessions WHERE connect = 'f1'")[0], log);
+  const archived = await http(source.door, "/admin-api/sessions/" + encodeURIComponent(chat.key) + "/archive", {body:{}});
+  assert.equal(archived.status, 200, archived.text);
+  assert.ok(rows(a.data, "SELECT key FROM sessions WHERE archived_at IS NOT NULL AND key=?", chat.key)[0]);
+  const moved = await http(source.door, "/admin-api/move", { body: { to: b.id, all: true } });
+  assert.equal(moved.status, 202, moved.text);
+  const last = await given("the whole move ended", ended(source.door, b.id), log, 90_000);
+  assert.deepEqual(last.done, [], "archived platform route must be refused before account transfer");
+  assert.match(String(last.failed?.item), /^chats /);
+  await Promise.all([source.stop(), dest.stop()]);
+});
+
+test("a whole move asked again after a refused connect binds it to the login moved before, as the station it went to names it", { skip, timeout: 120_000 }, async () => {
+  const feishu = await FakeFeishu.start();
+  closers.push(() => void feishu.close());
+  const login = (name: string) => ({ id: "p", name, runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: `${name}-fixture` }, models: ["claude-opus-5-5"] });
+  const connect = { id: "f1", kind: "feishu", enabled: true, bind: { runtime: "claude", profile: "p" }, feishu: { appId: "cli_test", appSecret: "fixture", domain: "feishu" } };
+  const { a, b, stations: [source, dest] } = await pair(["source", "dest"], [{ language: "en", profiles: [login("source")], connects: [connect], maxNudges: 0 }, { language: "en", profiles: [login("target")], maxNudges: 0 }], [{ STILLFAIL_FEISHU_API: feishu.base }, { STILLFAIL_FEISHU_API: feishu.base }]);
+  const log = () => `${source.err().slice(-600)}\n${dest.err().slice(-600)}`;
+  await given("Feishu connected here", () => feishu.sockets.some((s) => s.readyState === 1), log);
+  const targetPath = b.data + "/config.json";
+  const initial = readJson(targetPath);
+  writeFileSync(targetPath, JSON.stringify({...initial, connects:[{...connect,id:"f1@"+a.id, enabled:false}]}));
+  const first = await http(source.door, "/admin-api/move", {body:{to:b.id,all:true}});
+  assert.equal(first.status, 202);
+  const partial = await given("first refusal",ended(source.door,b.id),log);
+  assert.match(String(partial.failed?.error),/already/);
+  assert.ok(partial.done.some((x:string)=>x.startsWith("accounts ")));
+  const afterFirst = readJson(targetPath);
+  writeFileSync(targetPath, JSON.stringify({...afterFirst,connects:[]}));
+  const moved = await http(source.door, "/admin-api/move", { body: { to: b.id, all: true } });
+  assert.equal(moved.status, 202, moved.text);
+  const last = await given("the whole move ended", async () => { const next = await ended(source.door,b.id)(); return next && next.at !== partial.at && next; }, log, 90_000);
+  assert.equal(last.failed, null, JSON.stringify(last));
+  // the source's login there under an id of its own, the connect bound to it
+  const theirs = readJson(`${b.data}/config.json`);
+  const sourceLogin = theirs.profiles.find((p: any) => p.access?.key === "source-fixture");
+  assert.ok(sourceLogin && sourceLogin.id !== "p" && sourceLogin.share?.borrowed !== true, JSON.stringify(theirs.profiles));
+  assert.equal(theirs.connects[0].bind.profile, sourceLogin.id);
+
+  // nothing of it listed here any more
+  assert.deepEqual(readJson(`${a.data}/config.json`).connects ?? [], []);
+  const listed = await http(source.door, "/admin-api/connects");
+  assert.deepEqual((listed.json?.connects ?? []).map((c: any) => c.id), [], listed.text);
+  // a chat a mention begins there runs on the source's login
+  await given("its socket there", () => feishu.sockets.filter((s) => s.readyState === 1).length > 0, log, 30_000);
+  feishu.message({ id: "om_fresh", chat: "oc_room", at: true, text: "marker_new_thread" });
+  const fresh = await given("the new chat there", () => rows<{ profile: string }>(b.data, "SELECT s.profile FROM sessions s JOIN thread_sessions m ON m.session = s.key JOIN entries e ON e.thread = m.thread WHERE e.text = 'marker_new_thread'")[0], log, 30_000);
+  assert.equal(fresh.profile, sourceLogin.id);
+  await Promise.all([source.stop(), dest.stop()]);
+});
+

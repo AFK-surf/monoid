@@ -135,27 +135,28 @@ fn text_of(r : Map[String,base_codec::Json], k : String) -> String { match sql_d
 // Connect `id` of this station's (of `ws`) moved to station `to` (workspace.ts `move`), asked by `ask`; `others`: the
 // workspace's other stations, told where it went by `tell`. Not taken there: it stays here (refused), or, not answered,
 // its move stays kept and is settled as that station is heard (`settle_connect_moves`).
-// `profiles`: the logins moved there with it, by their ids here and there: one it is bound to (`bind.profile`) named as
-// that station names it.
-pub fn connect_move(w : World, data : String, here : String, home : String, id : String, to : String, profiles : Map[String,String], ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : Array[String]) -> Result[Unit,String] {
+// `profiles`: the logins moved there, by their ids here and there (`mapped_of`): the one it is bound to (`bind.profile`)
+// named as that station names it; one neither here nor known there stops it. `drained`: the secret it had as this
+// station stopped it taking messages (`connect_fingerprint`), the one it must still have to be taken as drained.
+pub fn connect_move(w : World, data : String, here : String, home : String, id : String, to : String, profiles : Map[String,String], drained : Option[String], ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : Array[String]) -> Result[Unit,String] {
   let entry = match entry_of(w,data,id)? { Some(e) => e; None => return Err("unknown connect " + id) }
   let ws = connect_ws(entry,home)
   let m = ConnectMoving::{id:id,to:to,ws:ws,locals_to:here}
-  let holds = fn() -> Result[Bool,PeerFail] {
-    let a = ask(holds_request(ws,id,here,entry))?
-    Ok(match base_codec::json_get(a,"holds") { Some(Bool(true)) => true; _ => false })
-  }
+  let holds = fn() -> Result[Held,PeerFail] { Ok(held_of(ask(holds_request(ws,id,here,entry))?)) }
   // (one whose move is not settled yet: to another station, it goes nowhere else meanwhile (two could take it); to
   // this one, settled first: taken there already, its end here done again, never asked again)
   for k in moves_kept(w,data,"") {
     if k.id != id { continue }
     if k.to != to { return Err("this connect's move to another station is not settled yet: it goes once that station answers") }
     match holds() {
-      Ok(true) => return handed_off(w,data,here,k,tell,others)
-      Ok(false) => done_moving(w,data,id)
+      Ok(Yes) => return handed_off(w,data,here,k,tell,others)
+      Ok(No) => done_moving(w,data,id)
+      Ok(Unproven) => return Err("the station it went to does not say it holds this very connect: its move stays under way")
       Err(e) => return Err(e.words())
     }
   }
+  // (stopped as it is now, or not taken as drained: one added or changed since the pause would hand on what it took)
+  if drained != Some(fingerprint_of(entry)) { return Err("this connect changed since it was stopped taking messages: move the station again") }
   let threads = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => { let t = threads_of(db,id,here,to); db.close(); t? }
     Err(e) => return Err(e.message)
@@ -165,10 +166,11 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
   for kv in fields {
     let (k,v) = kv
     if k == "workspace" { continue }
-    if k == "bind" {
+    if k == "bind" && jstr(v,"profile") != "" {
       match profiles.get(jstr(v,"profile")) {
         Some(there) => { let b : Array[(String,base_codec::Json)] = []; for x in obj_fields(v) { b.push(x) }; base_codec::json_obj_set(b,"profile",base_codec::json_str(there)); given.push((k,base_codec::json_obj(b))); continue }
-        None => ()
+        // (its login moved without its id there known, or gone: it would run on another account there)
+        None => if !own_here(w,data,jstr(v,"profile")) { return Err("the login this connect is bound to is not here and its id there is not known: move it with the station again") }
       }
     }
     given.push(kv)
@@ -211,6 +213,61 @@ fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell :
   Ok(())
 }
 
+// How a station answers whether it holds a connect: it does, this very one (by its secret and workspace, `verified`); it
+// does not; it says it holds one of the id only (a station from before), never taken as this one.
+enum Held {
+  Yes
+  No
+  Unproven
+}
+
+fn held_of(a : base_codec::Json) -> Held {
+  match (base_codec::json_get(a,"holds"),base_codec::json_get(a,"verified")) {
+    (Some(Bool(true)),Some(Bool(true))) => Yes
+    (Some(Bool(true)),_) => Unproven
+    _ => No
+  }
+}
+
+// Whether profile `pid` is this station's own here (not a copy).
+fn own_here(w : World, data : String, pid : String) -> Bool {
+  match profile_by_id(w,data,pid) { Some(p) => !borrowed_profile(p) && !jtrue(p,"machine"); None => false }
+}
+
+// The secret connect `id` here runs with, hashed (`fingerprint_of`; "": none, or not here).
+pub fn connect_fingerprint(w : World, data : String, id : String) -> String {
+  match entry_of(w,data,id) { Ok(Some(e)) => fingerprint_of(e); _ => "" }
+}
+
+// The logins a whole move of workspace `ws` moved to `to`, by their ids here and there (`<data>/move/accounts-mapped.json`),
+// kept till the move is done, so that a connect it moves after, asked again, is bound to the right one there.
+fn mapped_all(w : World, data : String) -> Result[Array[(String,base_codec::Json)],String] {
+  match read_json(w,data + "/move/accounts-mapped.json")? { Obj(f) => Ok(f); _ => Ok([]) }
+}
+
+pub fn mapped_of(w : World, data : String, ws : String, to : String) -> Result[Map[String,String],String] {
+  let out : Map[String,String] = Map::new()
+  let at = ws + "\n" + to + "\n"
+  for kv in mapped_all(w,data)? { let (k,v) = kv; match v { Str(id) if k.starts_with(at) => out.set(k.slice(at.length(),k.length()),id); _ => () } }
+  Ok(out)
+}
+
+pub fn mapped_set(w : World, data : String, ws : String, to : String, pid : String, there : String) -> Result[Unit,String] {
+  let all = mapped_all(w,data)?
+  base_codec::json_obj_set(all,ws + "\n" + to + "\n" + pid,base_codec::json_str(there))
+  if !fs_mkdir_p(w,data + "/move") { return Err("cannot make " + data + "/move") }
+  write_private(data + "/move/accounts-mapped.json",base_codec::json_stringify(base_codec::json_obj(all)))
+}
+
+// The move of `ws` to `to` done: what it kept of its logins' ids there let go.
+pub fn mapped_clear(w : World, data : String, ws : String, to : String) -> Result[Unit,String] {
+  let at = ws + "\n" + to + "\n"
+  let rest : Array[(String,base_codec::Json)] = []
+  for kv in mapped_all(w,data)? { let (k,_) = kv; if !k.starts_with(at) { rest.push(kv) } }
+  if !fs_exists(w,data + "/move/accounts-mapped.json") { return Ok(()) }
+  write_private(data + "/move/accounts-mapped.json",base_codec::json_stringify(base_codec::json_obj(rest)))
+}
+
 // `connect.holds` of connect `id` of workspace `ws` as this station has it (`entry`): by the secret it runs with too, so
 // that another connect of the same id there is never taken for this one.
 fn holds_request(ws : String, id : String, here : String, entry : base_codec::Json) -> base_codec::Json {
@@ -229,21 +286,31 @@ fn fingerprint_of(entry : base_codec::Json) -> String {
 // The moves under way to `peer` ("": all) settled by asking that station whether it holds the connect (workspace.ts
 // `settleMoving`): it does, the move ends here as it would have (what of its end a stop cut short done again); it does
 // not, it never moved; not answered, kept.
-// True: a connect of this station's went.
+// True: one was settled (gone, or here again to run).
 pub fn settle_connect_moves(w : World, data : String, here : String, peer : String, ask : (String,String,base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : (String) -> Array[String]) -> Bool {
   let mut went = false
   for m in moves_kept(w,data,peer) {
     let entry = match entry_of(w,data,m.id) { Ok(Some(e)) => e; Ok(None) => base_codec::json_obj([]); Err(_) => continue }
     let holds = match ask(m.to,m.ws,holds_request(m.ws,m.id,here,entry)) {
-      Ok(a) => match base_codec::json_get(a,"holds") { Some(Bool(true)) => true; _ => false }
+      Ok(a) => match held_of(a) { Yes => true; No => false; Unproven => continue }
       Err(_) => continue
     }
     // (held there: its end here done, again where a stop cut it short (each step done once); not: it never moved)
     if holds {
       match handed_off(w,data,here,m,tell,others(m.ws)) { Ok(_) => went = true; Err(e) => io_eprintln(w,"connects: a move under way not settled yet: " + e) }
-    } else { done_moving(w,data,m.id) }
+    } else { done_moving(w,data,m.id); went = true }
   }
   went
+}
+
+// How many threads of connect `id` a move of it to `to` would route elsewhere (`threads_of`, archived chats' too): the
+// one set a whole move checks before anything goes and the receiver refuses by.
+pub fn threads_elsewhere(w : World, data : String, here : String, id : String, to : String) -> Result[Int,String] {
+  let _ = w
+  match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
+    Ok(db) => { let t = threads_of(db,id,here,to); db.close(); Ok(t?.length()) }
+    Err(e) => Err(e.message)
+  }
 }
 
 // `connect.take` (workspace.ts `take`), asked by station `peer` of workspace `ws` (the mesh's word): its entry, kept
@@ -284,7 +351,8 @@ pub fn connect_take(w : World, data : String, here : String, home : String, peer
 }
 
 // `connect.holds` (workspace.ts) from a station of workspace `ws`: whether the connect asked of runs on this station, in
-// that workspace (`home`: the one a connect of none is of) and, where asked by it, by the same secret.
+// that workspace (`home`: the one a connect of none is of) and, where asked by it, by the same secret; `verified` says
+// it checked so (a station from before says `holds` alone, by the id).
 pub fn connect_holds(w : World, data : String, here : String, home : String, ws : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
   let id = local_of(jget(request,"connect"),here)
   if id == "" { return Err("no such connect") }
@@ -292,7 +360,7 @@ pub fn connect_holds(w : World, data : String, here : String, home : String, ws 
     Some(e) => connect_ws(e,home) == ws && (jstr(request,"fingerprint") == "" || fingerprint_of(e) == jstr(request,"fingerprint"))
     None => false
   }
-  Ok(base_codec::json_obj([("holds",base_codec::json_bool(holds))]))
+  Ok(base_codec::json_obj([("holds",base_codec::json_bool(holds)),("verified",base_codec::json_bool(holds))]))
 }
 
 // Where connect item `item` (`<id>@<origin>`) runs, as far as this station knows: here while config.json has it.

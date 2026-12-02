@@ -57,16 +57,19 @@ station_ops' process-wide cells, which other threads cannot read.
 
 A whole station's move (`all`, `move_station.pion`) first stops the workspace's connects taking what their platforms
 say (each worker ended, what it took in the store: the sessions actor says so), then takes its plan: a chat of a
-platform's thread among its chats refuses the whole move before anything goes, since this host hands no connect's
+platform's thread among its chats (archived ones too), or a thread its connects' move would route elsewhere, refuses the
+whole move before anything goes, since this host hands no connect's
 messages on between stations (that and remote connects are a track of their own). Else it hands every chat (their
 logins lent first), then moves the hosts of the logins of one plan (`whole_accounts`, the move page's and the retire
 preview's too: those its chats run on, its connects are bound to, its service accounts; the share actor's
 `share_take.pion`: `share.take` with every sign-in file of the login, refused whole for one it does not know; each move
 kept in `<data>/move/hosts-moving.json` till all of it is done and asked again the same; a share the move made kept in
 `<data>/move/accounts-shared.json` and undone as it comes home, unless a person opened it further), then its connects,
-each bound to its login as the station it goes to names it (host_upkeep `connects_move.pion`: `connect.take` with
-`drained`, the only kind this host takes, `connect.holds` by workspace and secret; the move kept in
-`<data>/replica/connects-moving/` until either answer settles it, settled before it is asked again), and runs its
+each bound to its login as the station it goes to names it (`<data>/move/accounts-mapped.json`, kept till the move is
+done) (host_upkeep `connects_move.pion`: `connect.take` with `drained`, sent only for one as it was stopped, the only
+kind this host takes; `connect.holds` by workspace and secret, `verified`, a bare word of a station from before never
+taken as holding it; the move kept in `<data>/replica/connects-moving/` until either answer settles it, settled before
+it is asked again, the connect taking nothing here meanwhile), and runs its
 connects again as config.json says (one gone let go from the registry too). It takes no connect that is not routed
 (Comma, single-session) nor one whose threads are routed to chats on other stations. `POST /retire` stays refused
 (replica/module.ts `RETIRE_STARTS`). Each profile home's transcript directories (every runtime it runs) are links to

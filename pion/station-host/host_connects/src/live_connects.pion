@@ -425,6 +425,21 @@ fn drained_event(kind : String, token : String) -> ConnectInboundEvent {
   ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",is_mention:false,bind_runtime:"",bind_profile:""}
 }
 
+// The connects of this station's whose move to another is under way (host_upkeep `connects_move.pion`, its records in
+// `<data>/replica/connects-moving/`), by id.
+fn moving_away(w : World, data : String) -> Array[String] {
+  let out : Array[String] = []
+  let dir = data + "/replica/connects-moving"
+  for name in fs_list_dir(w, dir) {
+    if !name.ends_with(".json") { continue }
+    match fs_read(w, dir + "/" + name) {
+      Ok(t) => match base_codec::json_parse(t) { Ok(j) => { let id = j_str(j, "id"); if id != "" { out.push(id) } }; Err(_) => () }
+      Err(_) => ()
+    }
+  }
+  out
+}
+
 // The connects of config.json not run yet (`running`) nor paused registered, and a worker started for each enabled one.
 fn run_connects(
   w : World,
@@ -437,8 +452,10 @@ fn run_connects(
   paused : Map[String, Bool],
 ) -> Unit {
   let configs = read_connects_config(w, data)
+  let away = moving_away(w, data)
   for cfg in configs {
-    if running.contains(cfg.id) || paused.contains(cfg.id) { continue }
+    // (one whose move to another station is not settled yet takes nothing here: that one may hold it already)
+    if running.contains(cfg.id) || paused.contains(cfg.id) || away.contains(cfg.id) { continue }
     let kind_enum = match cfg.kind {
       "slack" => connects_proto::ConnectKind::Slack
       "feishu" => connects_proto::ConnectKind::Feishu
