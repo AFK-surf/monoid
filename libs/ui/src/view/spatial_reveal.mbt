@@ -74,6 +74,7 @@ pub fn View::spatial_reveal(
     let (start, salt) = t
     if !(start >= 0.0) {
       tree.reveals.remove(at)
+      tree.paint_map_clear(at, PAINT_MAP_REVEAL)
       return
     }
     tree.reveals[at] = (
@@ -91,10 +92,14 @@ pub fn View::spatial_reveal(
         span,
       },
     )
+    tree.paint_map_set(at, PAINT_MAP_REVEAL)
   })
   self.owns(fn() {
     match tree.reveals.get(at) {
-      Some((g, _)) if g == gen => tree.reveals.remove(at)
+      Some((g, _)) if g == gen => {
+        tree.reveals.remove(at)
+        tree.paint_map_clear(at, PAINT_MAP_REVEAL)
+      }
       _ => ()
     }
   })

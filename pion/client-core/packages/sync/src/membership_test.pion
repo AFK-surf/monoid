@@ -217,7 +217,7 @@ test "Slice 2B-1 Invariant 1: unauthenticated isolation, atomic switch_account_d
   mt_expect_err_code(mt_call(core, 4L, "workspace.get", base_codec::json_obj([("workspace", base_codec::json_str(ULID_WS1))])), "unauthenticated", "unauth workspace.get")
   mt_expect_err_code(mt_call(core, 5L, "chat.open", base_codec::json_obj([("station", base_codec::json_str(ULID_WS1 + "/st-1")), ("thread", base_codec::json_int(1))])), "unauthenticated", "unauth chat.open")
   mt_expect_err_code(mt_call(core, 6L, "draft.put", base_codec::json_obj([("key", base_codec::json_str("new:" + ULID_WS1)), ("value", base_codec::json_obj([("text", base_codec::json_str("hi"))]))])), "unauthenticated", "unauth draft.put")
-  mt_expect_err_code(mt_call(core, 7L, "vault.secrets", base_codec::json_obj([])), "unauthenticated", "unauth vault.secrets")
+  mt_expect_err_code(mt_call(core, 7L, "vault.secrets", base_codec::json_obj([])), "unknown_call", "vault.secrets is gone")
   mt_expect_err_code(mt_call(core, 8L, "chat.send", base_codec::json_obj([("station", base_codec::json_str(ULID_WS1 + "/st-1")), ("thread", base_codec::json_int(1)), ("text", base_codec::json_str("no"))])), "unauthenticated", "unauth chat.send")
   match core.commit_cloud_me(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "owner")]), req_seq=1L) {
     Err(m) => debug_assert(m == "unauthenticated", "unauth commit_cloud_me refused")
@@ -888,9 +888,15 @@ test "Slice 2B-1 Invariant 5: strict ws/st, permanent ambiguous bare quarantine,
   debug_assert(mt_is_waiting(mt_sub(core, 32L, "vaultItems", [("workspace", base_codec::json_str(ULID_WS1))])), "revoked vaultItems topic Waiting")
   debug_assert(mt_is_waiting(mt_sub(core, 33L, "composer", [("key", base_codec::json_str("new:" + ULID_WS1))])), "revoked new:WS1 composer Waiting")
   debug_assert(mt_is_waiting(mt_sub(core, 34L, "draft", [("station", base_codec::json_str(ULID_WS1)), ("chat", base_codec::json_str("new"))])), "revoked new:WS1 draft Waiting")
-  // Readable WS2 `vaultItems` & `vaultSecrets` MUST project directly as Value (NEVER stuck Waiting!).
+  // Readable WS2 `vaultItems` MUST project directly as Value (NEVER stuck Waiting!), and never from the
+  // plain `vault_secrets` document planted above: the vault is always encrypted.
   let vi2 = mt_expect_val_json(mt_sub(core, 35L, "vaultItems", [("workspace", base_codec::json_str(ULID_WS2)), ("vault", base_codec::json_str("v2"))]), "readable WS2 vaultItems")
-  debug_assert(base_codec::json_stringify(vi2).contains("S2") && !base_codec::json_stringify(vi2).contains("S1"), "readable WS2 vaultItems projects S2 only")
+  let vi2_str = base_codec::json_stringify(vi2)
+  debug_assert(!vi2_str.contains("S2") && !vi2_str.contains("S1") && !vi2_str.contains("P1"), "vaultItems never lists plain secrets")
+  match base_codec::json_get(vi2, "items") {
+    Some(base_codec::Json::Arr(xs)) => debug_assert(xs.length() == 0, "vaultItems items empty without the encrypted vault")
+    _ => panic("vaultItems must carry items")
+  }
 
   // Direct-read RPCs:
   mt_expect_err_code(mt_call(core, 40L, "workspace.get", base_codec::json_obj([("workspace", base_codec::json_str(ULID_WS1))])), "access_revoked", "revoked workspace.get")
@@ -907,13 +913,13 @@ test "Slice 2B-1 Invariant 5: strict ws/st, permanent ambiguous bare quarantine,
     "access_revoked",
     "moved chat to revoked station blocked",
   )
-  // `vault.secrets` & `account.doc("vault_secrets")` MUST filter out revoked WS1 AND unowned records, keeping WS2 & personal!
-  let vs_rpc = mt_expect_ok_json(mt_call(core, 45L, "vault.secrets", base_codec::json_obj([])), "vault.secrets filtered")
-  let vs_str = base_codec::json_stringify(vs_rpc)
-  debug_assert(vs_str.contains("S2") && vs_str.contains("P1") && !vs_str.contains("S1") && !vs_str.contains("UNOWNED"), "vault.secrets filters revoked + unowned")
-  let vs_doc = mt_expect_ok_json(mt_call(core, 46L, "account.doc", base_codec::json_obj([("name", base_codec::json_str("vault_secrets"))])), "account.doc(vault_secrets) filtered")
-  let vsd_str = base_codec::json_stringify(vs_doc)
-  debug_assert(vsd_str.contains("S2") && vsd_str.contains("P1") && !vsd_str.contains("S1") && !vsd_str.contains("UNOWNED"), "account.doc(vault_secrets) filters revoked + unowned")
+  // Red line: `vault.secrets` is gone and `account.doc("vault_secrets")` answers null, so no record of the
+  // planted plain document (readable WS2, personal, revoked WS1 or unowned) ever leaves the core.
+  mt_expect_err_code(mt_call(core, 45L, "vault.secrets", base_codec::json_obj([])), "unknown_call", "vault.secrets is gone")
+  match mt_expect_ok_json(mt_call(core, 46L, "account.doc", base_codec::json_obj([("name", base_codec::json_str("vault_secrets"))])), "account.doc(vault_secrets)") {
+    base_codec::Json::Null => ()
+    _ => panic("account.doc(vault_secrets) must be null")
+  }
   // `account.doc("usage:<revoked>")` & `account.doc("vaults:<revoked>")` return null!
   match mt_expect_ok_json(mt_call(core, 47L, "account.doc", base_codec::json_obj([("name", base_codec::json_str("usage:" + ULID_WS1))])), "usage revoked") {
     base_codec::Json::Null => ()

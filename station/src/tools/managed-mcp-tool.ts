@@ -9,6 +9,7 @@ import type { ConfigFile } from "../ops/config.ts";
 import type { ManagedMcp } from "./managed-mcp.ts";
 import { managedMcpConfig, mergeManagedMcpPatch } from "./managed-mcp-config.ts";
 import type { Tool } from "./mcp.ts";
+import { choiceConfirms } from "../store/card-choice.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
@@ -189,8 +190,8 @@ export class ManagedMcpAsks {
     const card = {
       type: "options",
       options: [
-        { label: confirmLabel, detail: tr(lang, "station.mcp.card.confirmDetail"), action: "close", recommended: true },
-        { label: tr(lang, "station.mcp.card.decline"), detail: tr(lang, "station.mcp.card.declineDetail"), action: "close" },
+        { id: "confirm", label: confirmLabel, detail: tr(lang, "station.mcp.card.confirmDetail"), action: "close", recommended: true },
+        { id: "decline", label: tr(lang, "station.mcp.card.decline"), detail: tr(lang, "station.mcp.card.declineDetail"), action: "close" },
       ],
       mcpServer: { ask: a.id, action, name },
     };
@@ -218,12 +219,13 @@ export class ManagedMcpAsks {
     return null;
   }
 
-  chosen(viewer: { email: string }, card: Json, option: string, at: CardAt): void {
+  /// Confirmed by the option's id when the card gives one (cards from before ids: by the label it was posted with).
+  chosen(viewer: { email: string }, card: Json, option: string, at: CardAt, optionId?: string): void {
     const a = this.#askAt(card, at);
     if (a === null || a.state !== "asked") return;
     a.by = viewer.email;
-    const picked = option.trim();
-    if (picked !== a.confirmLabel) {
+    const confirmed = choiceConfirms(option, a.confirmLabel, optionId);
+    if (!confirmed) {
       a.state = "declined";
       this.#d.notify(a.session, `${viewer.email} declined the MCP server change (${a.action}${a.name ? ` ${a.name}` : ""}): nothing was changed.`);
       return;

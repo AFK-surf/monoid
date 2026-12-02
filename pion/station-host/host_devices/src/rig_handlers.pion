@@ -223,7 +223,7 @@ fn handle_decide_station_use(
   now_ms : Int64,
   now_secs : Int64,
   dec : rig_use_proto::StationUseDecision,
-  _owner : String,
+  owner : String,
   reply : Channel[Result[String, String]],
 ) -> Unit {
   let existing = match store.get_rig_request(dec.request_id) {
@@ -237,6 +237,11 @@ fn handle_decide_station_use(
   }
   if existing.ws != dec.workspace {
     let _ = reply.send(Err("cross-workspace station_use decision denied"))
+    return
+  }
+  // (only the rig's person decides who uses it, a refusal too: requests.ts `decide`)
+  if existing.owner != owner {
+    let _ = reply.send(Err("only the rig's owner decides who uses it"))
     return
   }
   let mut chain_val : Option[base_codec::Json] = None
@@ -287,6 +292,11 @@ fn handle_decide_station_use(
     }
     if sg.body.request != existing.id {
       let _ = reply.send(Err("signed grant request id mismatch"))
+      return
+    }
+    // (signed for this request and nothing else: its person, workspace, rig, chat and device)
+    if sg.body.sub != owner || sg.body.ws != existing.ws || sg.body.rig != existing.rig || sg.body.session != existing.session || sg.body.device != existing.device {
+      let _ = reply.send(Err("signed for something else than this request"))
       return
     }
     let rig = match rigs.get(existing.rig) {

@@ -5,6 +5,7 @@
 // and `client/core-ts/src/station/rows-made.ts` (`RowsMemo`).
 
 import "base_codec"
+import "i18n"
 import "sql"
 import "store"
 
@@ -129,25 +130,13 @@ fn local_day_index(ms : Int64, tz_offset_ms : Int64) -> Int64 {
   local_day(ms, offset_min)
 }
 
-fn day_bucket_label(days_ago : Int64) -> String {
-  if days_ago == -1.to_int64() {
-    "已固定"
-  } else if days_ago <= 0.to_int64() {
-    "今天"
-  } else if days_ago == 1.to_int64() {
-    "昨天"
-  } else {
-    days_ago.to_string() + " 天前"
-  }
-}
-
 fn day_bucket_label_at(days_ago : Int64, bucket_at : Int64, now_ms : Int64, utc_offset_min : Int, lang : String) -> String {
   if days_ago == -1L {
-    if lang == "en" { "Pinned" } else { "已固定" }
+    i18n::tr(lang, "core-views.pinned")
   } else if days_ago <= 0L {
-    if lang == "en" { "Today" } else { "今天" }
+    i18n::tr(lang, "core-logic.format.day.today")
   } else if days_ago == 1L {
-    if lang == "en" { "Yesterday" } else { "昨天" }
+    i18n::tr(lang, "core-logic.format.day.yesterday")
   } else {
     format_day_label(bucket_at, now_ms, utc_offset_min, lang)
   }
@@ -590,8 +579,8 @@ fn build_listed_chat(
   let title = match overlay.rename_title {
     Some(t) => t
     None => match j_opt_str_any(raw, "title") {
-      Some(t) => if t.length() > 0 { t } else if lang == "en" { "New chat" } else { "新对话" }
-      None => if lang == "en" { "New chat" } else { "新对话" }
+      Some(t) => if t.length() > 0 { t } else { i18n::tr(lang, "core-views.new_chat") }
+      None => i18n::tr(lang, "core-views.new_chat")
     }
   }
 
@@ -734,7 +723,7 @@ fn build_listed_chat(
         }
         let cleaned = plain_text_preview(raw_text, lang=lang)
         let preview = if cleaned.length() == 0 {
-          if lang == "en" { "(File)" } else { "（文件）" }
+          i18n::tr(lang, "core-views.file")
         } else {
           cleaned
         }
@@ -867,13 +856,13 @@ fn build_listed_chat(
       }
     }
     if has_pending_card {
-      let word = if lang == "en" { "Needs input" } else { "待处理" }
+      let word = i18n::tr(lang, "core-logic.decisions.line.empty")
       state_text_out = Some(word)
       state_lead_out = Some("decision")
       state_lead_text_out = Some(word)
       state_rest_out = Some("")
     } else if all_done_ending && state_opt.is_none() {
-      let done_word = if lang == "en" { "Done" } else { "已完成" }
+      let done_word = i18n::tr(lang, "core-views.present.done")
       state_text_out = Some(done_word)
       state_lead_out = Some("done")
       state_rest_out = Some("")
@@ -1278,8 +1267,8 @@ pub fn project_chats(
       }
       let pj = parse_json_or_null(pr.json)
       let p_title = match j_opt_str_any(pj, "title") {
-        Some(t) => if t.length() > 0 { t } else { "新对话" }
-        None => "新对话"
+        Some(t) => if t.length() > 0 { t } else { i18n::tr(lang, "core-views.new_chat") }
+        None => i18n::tr(lang, "core-views.new_chat")
       }
       let p_at = match j_opt_int64(pj, "createdAt") {
         Some(v) => v
@@ -1376,7 +1365,7 @@ pub fn project_chats(
       dim_n += 1
       let off_txt = match st.offline_text {
         Some(t) => t
-        None => st.name + " 离线"
+        None => i18n::tr(lang, "core-views.station.offline", args=[("name", st.name)])
       }
       sf.push(("offline", base_codec::json_str(off_txt)))
       if st.updating {
@@ -1399,8 +1388,8 @@ pub fn project_chats(
     ("failing", base_codec::json_int(0)),
     ("working", base_codec::json_int(working_n)),
     ("running", base_codec::json_int(running_n)),
-    ("summary", base_codec::json_str(online_n.to_string() + " 台在线")),
-    ("label", base_codec::json_str(if running_n > 0 { running_n.to_string() + " 个 agent 正在运行" } else { "暂无 agent 在运行" })),
+    ("summary", base_codec::json_str(i18n::tr(lang, "core-logic.looks.online", args=[("n", online_n.to_string())]))),
+    ("label", base_codec::json_str(if running_n > 0 { i18n::tr(lang, "core-views.station.running_agents", args=[("n", running_n.to_string())]) } else { i18n::tr(lang, "core-logic.looks.none_running") })),
   ])
 
   let view_fields : Array[(String, base_codec::Json)] = [
@@ -1952,8 +1941,8 @@ pub fn board_stage_of(
   "done"
 }
 
-/// `chat-stage.ts subchatsLabel(row)` (zh-CN catalog, matching `holdLanguage()`).
-pub fn subchats_label(row : base_codec::Json) -> Option[String] {
+/// `chat-stage.ts subchatsLabel(row)`.
+pub fn subchats_label(row : base_codec::Json, lang : String = "zh") -> Option[String] {
   let opened = j_arr(row, "opened")
   let mut active_n = 0
   let mut asking_n = 0
@@ -1970,14 +1959,14 @@ pub fn subchats_label(row : base_codec::Json) -> Option[String] {
   }
   if asking_n > 0 {
     if asking_n == 1 {
-      Some("1 个子会话在等它处理")
+      Some(i18n::tr(lang, "core-views.subchats_asking_one"))
     } else {
-      Some(asking_n.to_string() + " 个子会话在等它处理")
+      Some(i18n::tr(lang, "core-views.subchats_asking", args=[("n", asking_n.to_string())]))
     }
   } else if active_n == 1 {
-    Some("1 个子会话进行中")
+    Some(i18n::tr(lang, "core-views.subchats_running_one"))
   } else {
-    Some(active_n.to_string() + " 个子会话进行中")
+    Some(i18n::tr(lang, "core-views.subchats_running", args=[("n", active_n.to_string())]))
   }
 }
 
@@ -1988,13 +1977,14 @@ pub fn stage_fields(
   gone : Option[Array[String]] = None,
   failure_id : Option[String] = None,
   unsent_opt : Option[Bool] = None,
+  lang : String = "zh",
 ) -> base_codec::Json {
   let stage = board_stage_of(row, me, gone=gone, failure_id=failure_id, unsent_opt=unsent_opt)
   let out : Array[(String, base_codec::Json)] = []
   if stage != "done" {
     out.push(("stage", base_codec::json_str(stage)))
   }
-  match subchats_label(row) {
+  match subchats_label(row, lang=lang) {
     Some(s) => out.push(("subchats", base_codec::json_str(s)))
     None => ()
   }

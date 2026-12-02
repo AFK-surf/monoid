@@ -171,7 +171,7 @@ export const CopiesLive = Layer.effectDiscard(
       starts: RETIRE_STARTS,
     });
     const asked = asks;
-    parts.cardChoice("retire", { may: (viewer, card, at) => asked.may(viewer, card, at), chosen: (viewer, card, option, at) => asked.chosen(viewer, card, option, at) });
+    parts.cardChoice("retire", { may: (viewer, card, at) => asked.may(viewer, card, at), chosen: (viewer, card, option, at, optionId) => asked.chosen(viewer, card, option, at, optionId) });
     parts.tools(retireTools(asked));
     yield* Effect.addFinalizer(() => Effect.promise(() => copies.close()));
     bus.on("retire.", retire.answers((peer, ws) => copies.inWorkspace(peer, ws)));

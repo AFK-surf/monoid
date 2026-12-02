@@ -71,12 +71,29 @@ fn archive_chat(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, own
     match owner.warm.get(archived) { Some(run) => host_runtime::cancel(run.stop); None => () }
     match owner.active.get(archived) { Some(run) => host_runtime::cancel(run.stop); None => () }
     for j in jobs.list(Some(archived)) {
-      if station_jobs::job_state_is_up(j.state) {
-        match jobs.stop(j.id,clock_now_ms(w),true) { Err(e) => return Err(reject(e)); _ => () }
+      if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
+        match jobs.stop(j.id,clock_now_ms(w),true) {
+          Ok(_) => {
+            let _ = station_sys::write_file_mode(j.log_path, "\n[still.fail] stopped: its chat ended\n".to_bytes(), 384, true)
+          }
+          Err(e) => return Err(reject(e))
+        }
       }
     }
   }
   Ok("Archived "+key)
+}
+
+fn leave_chat(w : World, db : sql_db::Db, session : String, args : base_codec::Json) -> Result[String,sql_db::SqlError] {
+  let to = field(args, "to").trim()
+  if to == "" { return Err(reject("give the thread to leave (CHANNEL/THREAD_TS)")) }
+  let now = clock_now_ms(w)
+  let updated = db.run(
+    "UPDATE thread_sessions SET left_at=?1 WHERE session=?2 AND left_at IS NULL AND thread IN (SELECT id FROM threads WHERE channel||'/'||thread_ts=?3)",
+    [sql_db::int64_to_json(now), base_codec::json_str(session), base_codec::json_str(to)],
+  )?
+  if updated == 0 { return Err(reject("not following thread " + to)) }
+  Ok("Left " + to + ".")
 }
 
 fn new_chat(w : World, t : sql_db::Db, data : String, title_text : String, creator : base_codec::Json, runtime : base_codec::Json, profile : base_codec::Json, model : base_codec::Json, effort : base_codec::Json, workspace : base_codec::Json, now : Int64) -> Result[(String,Int64),sql_db::SqlError] {

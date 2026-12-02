@@ -4,13 +4,18 @@ import "host_devices"
 import "host_http"
 import "host_runtime"
 import "sql_db"
+import "station_common"
 
 fn is_devices_tool(name : String) -> Bool {
   name == "device_list" || name == "device_use" || name == "phone_send" || name == "station_use"
 }
 
+fn is_hidden_devices_tool(name : String) -> Bool {
+  name == "phone_use" || name == "adb_devices"
+}
+
 fn is_connects_tool(name : String) -> Bool {
-  name == "browser" || name == "sign_in"
+  name == "browser" || name == "sign_in" || name == "slack_api" || name == "feishu_api"
 }
 
 // Always force-overwrite `session` from the verified MCP bearer token;
@@ -60,7 +65,7 @@ fn call_devices_or_connects_tool(
   connects : Option[host_connects::ConnectsHandle],
   done : host_http::Pending,
 ) -> Option[Option[base_codec::Json]] {
-  if is_devices_tool(name) {
+  if is_devices_tool(name) || is_hidden_devices_tool(name) {
     let svc = match devices {
       Some(s) => s
       None => return Some(Some(text_result(name + " unavailable", true)))
@@ -68,6 +73,26 @@ fn call_devices_or_connects_tool(
     let ws = workspace.unwrap_or(home_workspace(w, data).unwrap_or(""))
     if ws == "" || ws == "*" {
       return Some(Some(text_result("workspace required", true)))
+    }
+    if name == "phone_use" {
+      let reason = field(args, "reason").trim()
+      let assignee = session_created_by(db, session)
+      let adb_obj = base_codec::json_obj([
+        ("reason", base_codec::json_str(reason)),
+        ("status", base_codec::json_str("pending")),
+      ])
+      let card = base_codec::json_obj([
+        ("type", base_codec::json_str("adb")),
+        ("adb", adb_obj),
+        ("assignee", base_codec::json_str(assignee)),
+      ])
+      return Some(Some(match post_system_card(w, db, session, if reason != "" { reason } else { "Request phone access" }, base_codec::json_stringify(card)) {
+        Ok(ts) => text_result("{\"ts\":" + base_codec::json_stringify(base_codec::json_str(ts)) + ",\"status\":\"pending\"}", false)
+        Err(e) => text_result(e, true)
+      }))
+    }
+    if name == "adb_devices" {
+      return Some(Some(text_result(svc.list_phones_for_workspace_json(ws), false)))
     }
     if name == "phone_send" {
       let path = field(args, "path").trim()
@@ -158,6 +183,30 @@ fn call_devices_or_connects_tool(
       "sign_in" => match svc.handle_sign_in_json(force_session_field(args, session)) {
         Ok(v) => text_result(v, false)
         Err(e) => text_result(e, true)
+      }
+      "slack_api" | "feishu_api" => {
+        let want_kind = if name == "slack_api" { "slack" } else { "feishu" }
+        let wanted_id = field(args, "connect").trim()
+        let overviews = svc.overviews_json()
+        let mut matched_id = ""
+        match base_codec::json_parse(overviews) {
+          Ok(Arr(items)) => {
+            for item in items {
+              let k = station_common::ascii_lower(field(item, "kind"))
+              let cid = field(item, "id")
+              if k == want_kind && (wanted_id == "" || cid == wanted_id) {
+                matched_id = cid
+                break
+              }
+            }
+          }
+          _ => ()
+        }
+        if matched_id == "" {
+          text_result("no matching " + name + " connect configured on this station", true)
+        } else {
+          text_result(name + " HTTP execution is not yet wired on connect " + matched_id, true)
+        }
       }
       _ => text_result("unknown connects tool: " + name, true)
     }))

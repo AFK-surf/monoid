@@ -493,7 +493,7 @@ test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(_) => panic("agentRates failed")
   }
-  assert(base_codec::json_stringify(rates_j).contains("125 tok/s"))
+  assert(base_codec::json_stringify(rates_j).contains("≈ 125 token/s"))
 
   let cj = match project_chat_jobs(db, "ws-1/st-1", 7, open_jobs, now_ms) {
     sql::SqlResult::Ok(v) => v

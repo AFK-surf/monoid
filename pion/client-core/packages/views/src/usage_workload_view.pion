@@ -3,6 +3,7 @@
 // `client/core-ts/src/views/usage-workload.ts` and `client/core-ts/src/shapes/usage.ts` (`UsageWorkloadView`).
 
 import "base_codec"
+import "i18n"
 import "sql"
 import "store"
 
@@ -198,15 +199,7 @@ fn uw_format_cores(milli : Double, exact_int : Bool, lang : String) -> String {
   } else {
     uw_trim_decimal(milli / 1000.0)
   }
-  if lang == "en" {
-    if n_str == "1" { "1 core" } else { n_str + " cores" }
-  } else if lang == "ja" {
-    n_str + " コア"
-  } else if lang == "ko" {
-    n_str + "코어"
-  } else {
-    n_str + " 核"
-  }
+  i18n::tr(lang, "core-views.usage.workload.cores", [("n", n_str)])
 }
 
 fn uw_format_mem_kib(kib : Double) -> String {
@@ -461,73 +454,17 @@ pub fn project_usage_workload(
     }
   }
 
-  let is_en = lang == "en"
-  let is_tw = lang == "zh-TW"
-  let is_ja = lang == "ja"
-  let is_ko = lang == "ko"
   let today_str = uw_local_day_str(now_ms, utc_offset_min)
-  let today_word = if is_en {
-    "Today"
-  } else if is_ja {
-    "今日"
-  } else if is_ko {
-    "오늘"
-  } else {
-    "今天"
-  }
+  let today_word = i18n::tr(lang, "core-views.usage.today")
   let busiest_word = if win.day_picked {
-    if is_en {
-      "Busiest 15m"
-    } else if is_tw {
-      "最忙 15 分鐘"
-    } else if is_ja {
-      "最大負荷の 15分"
-    } else if is_ko {
-      "가장 바쁜 15분"
-    } else {
-      "最忙 15 分钟"
-    }
+    i18n::tr(lang, "core-views.usage.workload.busiest_15m")
   } else if win.days == 30 {
-    if is_en {
-      "Busiest 6h"
-    } else if is_tw {
-      "最忙 6 小時"
-    } else if is_ja {
-      "最大負荷の 6時間"
-    } else if is_ko {
-      "가장 바쁜 6시간"
-    } else {
-      "最忙 6 小时"
-    }
+    i18n::tr(lang, "core-views.usage.workload.busiest_6h")
   } else {
-    if is_en {
-      "Busiest 2h"
-    } else if is_tw {
-      "最忙 2 小時"
-    } else if is_ja {
-      "最大負荷の 2時間"
-    } else if is_ko {
-      "가장 바쁜 2시간"
-    } else {
-      "最忙 2 小时"
-    }
+    i18n::tr(lang, "core-views.usage.workload.busiest_2h")
   }
-  let avg_word = if is_en {
-    "Avg"
-  } else if is_ko {
-    "평균"
-  } else {
-    "平均"
-  }
-  let peak_word = if is_en {
-    "Peak"
-  } else if is_ja {
-    "ピーク"
-  } else if is_ko {
-    "최대"
-  } else {
-    "峰值"
-  }
+  let avg_word = i18n::tr(lang, "core-views.usage.workload.avg")
+  let peak_word = i18n::tr(lang, "core-views.usage.workload.peak")
 
   let grid : Array[(Int64, Int64)] = []
   let step_i64 = win.step_ms.to_int64()
@@ -807,17 +744,7 @@ pub fn project_usage_workload(
   let conc_units = if conc_scale_max > 1000.0 { conc_scale_max / 1000.0 } else { 1.0 }
   let conc_top = uw_scale_top(conc_units) * 1000.0
   let conc_avg = if conc_weight_ms > 0.0 { conc_weighted_sum / conc_weight_ms } else { 0.0 }
-  let conc_title = if is_en {
-    "Concurrent work"
-  } else if is_tw {
-    "並行任務"
-  } else if is_ja {
-    "並列タスク"
-  } else if is_ko {
-    "동시 작업"
-  } else {
-    "并行任务"
-  }
+  let conc_title = i18n::tr(lang, "core-views.usage.workload.concurrent")
   let conc_summary = base_codec::json_obj([
     ("title", base_codec::json_str(conc_title)),
     ("peakLabel", base_codec::json_str(if is_single { peak_word } else { busiest_word })),
@@ -865,17 +792,7 @@ pub fn project_usage_workload(
   let cpu_cores_in = if cpu_target_milli > 1000.0 { cpu_target_milli / 1000.0 } else { 1.0 }
   let cpu_top = uw_scale_top(cpu_cores_in) * 1000.0
   let cpu_avg = if cpu_weight_ms > 0.0 { cpu_weighted_sum / cpu_weight_ms } else { 0.0 }
-  let cpu_title = if is_en {
-    "Machine CPU"
-  } else if is_tw {
-    "整機 CPU"
-  } else if is_ja {
-    "マシン CPU"
-  } else if is_ko {
-    "기기 CPU"
-  } else {
-    "整机 CPU"
-  }
+  let cpu_title = i18n::tr(lang, "core-views.usage.workload.cpu")
   let cpu_fields : Array[(String, base_codec::Json)] = [
     ("title", base_codec::json_str(cpu_title)),
     ("peakLabel", base_codec::json_str(if is_single { peak_word } else { busiest_word })),
@@ -931,17 +848,7 @@ pub fn project_usage_workload(
   let mem_gib_in = if mem_target_kib > 1024.0 * 1024.0 { mem_target_kib / (1024.0 * 1024.0) } else { 1.0 }
   let mem_top = uw_scale_top(mem_gib_in) * 1024.0 * 1024.0
   let mem_avg = if mem_weight_ms > 0.0 { mem_weighted_sum / mem_weight_ms } else { 0.0 }
-  let mem_title = if is_en {
-    "Machine memory"
-  } else if is_tw {
-    "整機記憶體"
-  } else if is_ja {
-    "マシンメモリ"
-  } else if is_ko {
-    "기기 메모리"
-  } else {
-    "整机内存"
-  }
+  let mem_title = i18n::tr(lang, "core-views.usage.workload.memory")
   let mem_fields : Array[(String, base_codec::Json)] = [
     ("title", base_codec::json_str(mem_title)),
     ("peakLabel", base_codec::json_str(if is_single { peak_word } else { busiest_word })),
@@ -1085,17 +992,7 @@ pub fn project_usage_workload(
   if !is_single && parsed.length() > 1 && total_reported < parsed.length() {
     let n_s = total_reported.to_string()
     let m_s = parsed.length().to_string()
-    let rep_s = if is_en {
-      n_s + "/" + m_s + " stations reported"
-    } else if is_tw {
-      n_s + "/" + m_s + " 台裝置有紀錄"
-    } else if is_ja {
-      n_s + "/" + m_s + " 台の station に記録あり"
-    } else if is_ko {
-      "station " + n_s + "/" + m_s + "대 기록됨"
-    } else {
-      n_s + "/" + m_s + " 台设备有记录"
-    }
+    let rep_s = i18n::tr(lang, "core-views.usage.workload.reported", [("n", n_s), ("m", m_s)])
     notes_out.push(base_codec::json_str(rep_s))
   }
   let mut standing_total : Int64 = 0L
@@ -1113,89 +1010,23 @@ pub fn project_usage_workload(
   }
   if standing_total > 0L {
     let st_n = standing_total.to_string()
-    let st_s = if is_en {
-      if standing_total == 1L {
-        "Excludes 1 standing watch/service"
-      } else {
-        "Excludes " + st_n + " standing watches/services"
-      }
-    } else if is_tw {
-      "不含 " + st_n + " 個常駐監控/服務"
-    } else if is_ja {
-      "常駐監視・サービス " + st_n + " 件を除く"
-    } else if is_ko {
-      "상주 감시/서비스 " + st_n + "개 제외"
-    } else {
-      "不含 " + st_n + " 个常驻监控/服务"
-    }
+    let st_s = i18n::tr(lang, "core-views.usage.workload.standing", [("n", st_n)])
     notes_out.push(base_codec::json_str(st_s))
   }
   match host_since_min {
     Some(hs) => if hs > win.from_ms {
       let (_, m, d, _, _, _) = local_parts(hs, utc_offset_min)
       let md_s = format_month_day(m, d, lang)
-      let hs_s = if is_en {
-        "Machine resources recorded since " + md_s
-      } else if is_tw {
-        "整機資源自 " + md_s + " 起記錄"
-      } else if is_ja {
-        "マシンリソースは " + md_s + " から記録"
-      } else if is_ko {
-        md_s + "부터 기기 리소스 기록됨"
-      } else {
-        "整机资源自 " + md_s + " 起记录"
-      }
+      let hs_s = i18n::tr(lang, "core-views.usage.workload.host_since", [("date", md_s)])
       notes_out.push(base_codec::json_str(hs_s))
     }
     None => ()
   }
-  notes_out.push(base_codec::json_str(
-    if is_en {
-      "Concurrency reconstructed from retained records; CPU and memory are whole-machine readings"
-    } else if is_tw {
-      "並行數依留存工作階段與任務紀錄還原，CPU 與記憶體為裝置整機讀數"
-    } else if is_ja {
-      "並列数は保持されたセッションとタスク記録から算出。CPU とメモリはマシン全体の計測値です"
-    } else if is_ko {
-      "동시 작업 수는 보관된 세션 및 작업 기록을 바탕으로 재구성되며, CPU 및 메모리는 기기 전체 측정값입니다"
-    } else {
-      "并行数按留存会话与任务记录还原，CPU 与内存为设备整机读数"
-    }
-  ))
+  notes_out.push(base_codec::json_str(i18n::tr(lang, "core-views.usage.workload.basis")))
 
-  let card_title = if is_en {
-    "Concurrency & machine resources"
-  } else if is_tw {
-    "並行與整機資源"
-  } else if is_ja {
-    "並列処理とマシンリソース"
-  } else if is_ko {
-    "동시 작업 및 기기 리소스"
-  } else {
-    "并行与整机资源"
-  }
-  let jobs_label = if is_en {
-    "Background jobs"
-  } else if is_tw {
-    "背景任務"
-  } else if is_ja {
-    "バックグラウンドジョブ"
-  } else if is_ko {
-    "백그라운드 작업"
-  } else {
-    "后台任务"
-  }
-  let tasks_label = if is_en {
-    "Cross-station tasks"
-  } else if is_tw {
-    "跨站任務"
-  } else if is_ja {
-    "Station 間タスク"
-  } else if is_ko {
-    "Station 간 작업"
-  } else {
-    "跨站任务"
-  }
+  let card_title = i18n::tr(lang, "core-views.usage.workload.title")
+  let jobs_label = i18n::tr(lang, "core-views.usage.workload.jobs")
+  let tasks_label = i18n::tr(lang, "core-views.usage.workload.tasks")
   let station_name = if is_single { parsed[single_idx].name } else { "" }
   sql::SqlResult::Ok(base_codec::json_obj([
     ("title", base_codec::json_str(card_title)),
@@ -1207,7 +1038,7 @@ pub fn project_usage_workload(
     ("cpu", cpu_summary),
     ("memory", mem_summary),
     ("series", base_codec::json_arr([
-      base_codec::json_str(if is_en { "Agents" } else { "Agent" }),
+      base_codec::json_str(i18n::tr(lang, "core-views.usage.workload.agents")),
       base_codec::json_str(jobs_label),
       base_codec::json_str(tasks_label),
     ])),

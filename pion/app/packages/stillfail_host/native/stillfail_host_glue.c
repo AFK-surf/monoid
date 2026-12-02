@@ -36,7 +36,17 @@
 extern void pion_enter_mt(void);
 
 /* Exported by `pion/app/packages/stillfail/native/pion_stillfail_stub.c`. */
+typedef int64_t (*pion_stillfail_tell_fn)(
+    const void *what,
+    int64_t what_len,
+    const void *a,
+    int64_t a_len,
+    const void *b,
+    int64_t b_len,
+    int64_t n,
+    int64_t m);
 extern void pion_stillfail_set_core_linked(int64_t linked);
+extern void pion_stillfail_set_tell_fn(pion_stillfail_tell_fn fn);
 
 /* Exported by `invar/packages/host` (`native/post_api.h`). */
 extern void mb_post(
@@ -57,11 +67,33 @@ extern int mb_stream_route_take(
     const uint8_t *bytes,
     size_t len);
 extern void mb_stream_route_acks(int (*ack)(double route, double ts));
+extern void mb_stream_route_acks_wait(int (*ack)(double route, double ts, uint32_t wait_us));
+#endif
+/* `stillfail_station_win.c` / `stillfail_station_linux.c` (pure-UTF-8 `local_station` / `local_station_act`). */
+#if defined(_WIN32)
+extern void stillfail_host_station_win_init(void);
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
+extern void stillfail_host_station_linux_init(void);
 #endif
 
 #if defined(__APPLE__)
 extern const char *stillfail_host_apple_data_dir(void);
 extern void stillfail_host_apple_init_env(void);
+#if !TARGET_OS_IPHONE
+/* `stillfail_station_apple.m` (pure-UTF-8 `local_station` / `local_station_act`). */
+extern void stillfail_host_station_apple_init(void);
+#endif
+/* `stillfail_reports_apple.m` (pure-UTF-8 `host_tell`). */
+extern int64_t pion_sf_apple_tell(
+    const void *what,
+    int64_t what_len,
+    const void *a,
+    int64_t a_len,
+    const void *b,
+    int64_t b_len,
+    int64_t n,
+    int64_t m);
 #if TARGET_OS_IPHONE
 extern void stillfail_host_apple_web_auth(
     const char *url,
@@ -256,8 +288,20 @@ void pion_stillfail_host_attach(void) {
 
     pion_stillfail_set_core_linked(1);
 
+#if defined(__APPLE__)
+    pion_stillfail_set_tell_fn(pion_sf_apple_tell);
+#if !TARGET_OS_IPHONE
+    stillfail_host_station_apple_init();
+#endif
+#elif defined(__linux__) && !defined(__ANDROID__)
+    stillfail_host_station_linux_init();
+#elif defined(_WIN32)
+    stillfail_host_station_win_init();
+#endif
+
 #if defined(__APPLE__) || defined(_WIN32) || defined(__ANDROID__)
     mb_core_route_media(mb_stream_route_take);
     mb_stream_route_acks(mb_core_screen_ack);
+    mb_stream_route_acks_wait(mb_core_screen_ack_wait);
 #endif
 }

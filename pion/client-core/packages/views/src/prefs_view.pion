@@ -4,15 +4,15 @@
 // and projects normalized `reader`, `bars`, `badgeKinds`, `device`, and `railView`.
 
 import "base_codec"
+import "i18n"
 import "sql"
 import "store"
 
 pub fn build_rail_view(lang : String) -> base_codec::Json {
-  let en = lang == "en"
-  let place_j = fn(id : String, zh_label : String, en_label : String, kind : String, list_opt : Option[String]) -> base_codec::Json {
+  let place_j = fn(id : String, name : String, key : String, kind : String, list_opt : Option[String]) -> base_codec::Json {
     let fs : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(id)),
-      ("label", base_codec::json_str(if en { en_label } else { zh_label })),
+      ("label", base_codec::json_str(if key.length() > 0 { i18n::tr(lang, key) } else { name })),
       ("kind", base_codec::json_str(kind)),
     ]
     match list_opt {
@@ -22,18 +22,18 @@ pub fn build_rail_view(lang : String) -> base_codec::Json {
     base_codec::json_obj(fs)
   }
   let places = base_codec::json_arr([
-    place_j("chats", "对话", "Chats", "lists", Some("all")),
-    place_j("mine", "我参与的", "Mine", "lists", Some("mine")),
-    place_j("watching", "监控中", "Watching", "lists", Some("watching")),
-    place_j("hidden", "已隐藏", "Hidden", "lists", Some("hidden")),
-    place_j("archive", "已归档", "Archived", "lists", Some("archive")),
-    place_j("attention", "待处理", "Attention", "attention", None),
-    place_j("files", "文件", "Files", "places", None),
-    place_j("remote", "远程", "Remote", "places", None),
-    place_j("stations", "Station", "Station", "places", None),
-    place_j("profiles", "Profile", "Profile", "places", None),
-    place_j("connects", "连接", "Connects", "places", None),
-    place_j("usage", "用量", "Usage", "places", None),
+    place_j("chats", "", "web-main.rail.chats", "lists", Some("all")),
+    place_j("mine", "", "web-main.filter.chats.mine", "lists", Some("mine")),
+    place_j("watching", "", "web-main.filter.watching", "lists", Some("watching")),
+    place_j("hidden", "", "web-main.filter.hidden", "lists", Some("hidden")),
+    place_j("archive", "", "web-main.filter.archived", "lists", Some("archive")),
+    place_j("attention", "", "web-main.attention.entry", "attention", None),
+    place_j("files", "", "web-pages.drive.title", "places", None),
+    place_j("remote", "", "web-main.rail.remote", "places", None),
+    place_j("stations", "Station", "", "places", None),
+    place_j("profiles", "Profile", "", "places", None),
+    place_j("connects", "", "web-pages.settings.nav.connects", "places", None),
+    place_j("usage", "", "web-pages.settings.nav.usage", "places", None),
   ])
   let strs = fn(xs : Array[String]) -> base_codec::Json {
     let arr : Array[base_codec::Json] = []
@@ -45,17 +45,17 @@ pub fn build_rail_view(lang : String) -> base_codec::Json {
   let groups = base_codec::json_arr([
     base_codec::json_obj([
       ("kind", base_codec::json_str("places")),
-      ("label", base_codec::json_str(if en { "Pages" } else { "页面" })),
+      ("label", base_codec::json_str(i18n::tr(lang, "web-main.rail.kind.places"))),
       ("places", strs(["files", "remote", "stations", "profiles", "connects", "usage"])),
     ]),
     base_codec::json_obj([
       ("kind", base_codec::json_str("lists")),
-      ("label", base_codec::json_str(if en { "Chat lists" } else { "对话列表" })),
+      ("label", base_codec::json_str(i18n::tr(lang, "web-main.rail.kind.lists"))),
       ("places", strs(["chats", "mine", "watching", "hidden", "archive"])),
     ]),
     base_codec::json_obj([
       ("kind", base_codec::json_str("attention")),
-      ("label", base_codec::json_str(if en { "Attention" } else { "待处理" })),
+      ("label", base_codec::json_str(i18n::tr(lang, "web-main.rail.kind.attention"))),
       ("places", strs(["attention"])),
     ]),
   ])

@@ -409,3 +409,44 @@ fn push_lock_to_peers(ctx : DaemonCtx, ws : String, now_d : Double) -> Unit {
     None => ()
   }
 }
+
+/// Broadcast `person` (and only changed moved-workspace `lock`) SSE events and reconcile TOFU `device_keys`
+/// when presence `person_lock` sync advances a kept personal chain.
+fn emit_presence_person_lock_changes(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  changes : Array[(String, String, Int)],
+  moved_ws_changed : Array[String],
+  now_w : Int64,
+) -> Unit {
+  let _ = reconcile_device_keys_with_person_chains(
+    ctx.cloud,
+    st.device_keys,
+    ctx.ops_fs,
+    st.device_keys_path,
+    ctx.self_pid,
+    ctx.sep,
+  )
+  for i in 0..<changes.length() {
+    let (sub, genesis, len) = changes[i]
+    let _ = st.core.api.events.emit(
+      "person",
+      base_codec::json_obj([("genesis", base_codec::json_str(genesis)), ("length", base_codec::json_int(len))]),
+      station_api::EventTarget::{ ..station_api::EventTarget::everyone(), subs: Some([sub]) },
+      now_w,
+      Some("person\u{0}" + genesis),
+    )
+  }
+  for mi in 0..<moved_ws_changed.length() {
+    let mws = moved_ws_changed[mi]
+    let ws_opt = lock_http_joined_ws(ctx.cloud, mws)
+    let head_j = station_rules_bridge::form_to_base(lock_http_head_json(ctx.cloud, ws_opt))
+    let _ = st.core.api.events.emit(
+      "lock",
+      base_codec::json_obj([("workspace", base_codec::json_str(mws)), ("head", head_j)]),
+      station_api::EventTarget::{ ..station_api::EventTarget::everyone(), workspace: Some(mws) },
+      now_w,
+      Some("lock\u{0}" + mws),
+    )
+  }
+}

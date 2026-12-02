@@ -3,6 +3,7 @@
 // with their exact error string until dismissed or retried.
 
 import "base_codec"
+import "i18n"
 
 /// How long a failure stays visible where it was asked (`doing.ts FAILED_SHOWN_MS`).
 pub fn doing_failed_shown_ms() -> Int {
@@ -160,7 +161,7 @@ pub fn DoingTracker::entries_snapshot(self : DoingTracker) -> Array[DoingEntry] 
 pub fn DoingTracker::value(
   self : DoingTracker,
   rechecking : (Array[(String, String)]) -> Bool,
-  rechecking_note : String = "station 未响应，等待其恢复后确认操作是否成功",
+  lang : String = "zh",
 ) -> base_codec::Json {
   let items : Array[base_codec::Json] = []
   for i in 0..<self.entries.length() {
@@ -180,7 +181,7 @@ pub fn DoingTracker::value(
       ("stage", base_codec::json_str(stage)),
     ]
     if stage == "rechecking" {
-      fields.push(("note", base_codec::json_str(rechecking_note)))
+      fields.push(("note", base_codec::json_str(i18n::tr(lang, "core-misc.doing.rechecking"))))
     }
     match e.failed {
       Some(err) => fields.push(("error", base_codec::json_str(err)))
@@ -221,7 +222,7 @@ test "DoingTracker matches doing.ts lifecycle, primitive filtering, rechecking n
   })
   let raw_recheck = base_codec::json_stringify(v_recheck)
   debug_assert(raw_recheck.contains("\"stage\":\"rechecking\""), "rechecking stage emitted")
-  debug_assert(raw_recheck.contains("station 未响应，等待其恢复后确认操作是否成功"), "rechecking note matches i18n")
+  debug_assert(raw_recheck.contains(i18n::tr("zh", "core-misc.doing.rechecking")), "rechecking note matches i18n")
   debug_assert(!raw_recheck.contains("nested"), "non-primitive params omitted")
 
   tr.fail(id1, "403 forbidden")

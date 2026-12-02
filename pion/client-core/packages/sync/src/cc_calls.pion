@@ -1,0 +1,171 @@
+// Call routing (`handle_request`): local reads, station operations, local calls, router.
+
+import "base_codec"
+import "protocol"
+
+/// Handle a `protocol::CoreRequest` across both Slice 1 read-only queries and Slice 2 sync/outbox commands.
+/// Enforces the single unified `MembershipAuthority` O(1) read gate on ALL direct-read and mutation RPCs.
+pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest) -> Option[protocol::CoreEvent] {
+  match req {
+    protocol::CoreRequest::Call(id, call_name, params, bytes) => self.handle_call(req, id, call_name, params, bytes)
+    protocol::CoreRequest::Subscribe(id, topic, _keyed, _from, _have) => {
+      // Rule 4: subscribing NEVER starts a network request; only reads local SQLite.
+      // If subscribing to a specific chat thread, only raises priority without opening a new fetch.
+      self.drop_chat_sub_snapshot(id)
+      if topic.name == "chat" {
+        match topic.param("thread") {
+          Some(base_codec::Json::Num(n, _)) => self.sync.focus_thread(Some(n.to_int()))
+          _ => ()
+        }
+      }
+      self.router.handle(req)
+    }
+    protocol::CoreRequest::Unsubscribe(id, _, _) => {
+      let ev = self.router.handle(req)
+      self.close_chat_sub_snapshot(id)
+      ev
+    }
+    _ => self.router.handle(req)
+  }
+}
+
+/// Answers a call: local reads first, then station operations queued in the outbox, then the
+/// rest of the local calls, then the router. Each call has its own function, grouped by domain
+/// in the `cc_calls_*.pion` files.
+fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes]) -> Option[protocol::CoreEvent] {
+  if call_name.starts_with("composer.") {
+    match self.composer_call_gate(id, call_name, params) {
+      Some(ev) => return Some(ev)
+      None => ()
+    }
+  }
+  match call_name {
+    "workspace.get" => return self.call_workspace_get(req, id, call_name, params)
+    "workspaces.list" => return self.call_workspaces_list(req, id, call_name, params)
+    "chat.open" => return self.call_chat_open(req, id, call_name, params)
+    "chats.window" => return self.call_chats_window(req, id, call_name, params, bytes)
+    "stations.list" => return self.call_stations_list(req, id, call_name, params)
+    "account.doc" => return self.call_account_doc(req, id, call_name, params)
+    "chat.draft" => return self.call_chat_draft(req, id, call_name, params)
+    "settings.get" => return self.call_settings(req, id, call_name, params)
+    "settings.set" => return self.call_settings(req, id, call_name, params)
+    "search.chats" => return self.call_search_chats(req, id, call_name, params, bytes)
+    "search.messages" => return self.call_search_messages(req, id, call_name, params)
+    "client.focus" => return self.call_client_focus(req, id, call_name, params)
+    "chat.send" => return self.call_chat_send(req, id, call_name, params)
+    "decision.answer" => return self.call_decision_answer(req, id, call_name, params)
+    "chat.read" => return self.call_chat_read(req, id, call_name, params)
+    _ => ()
+  }
+  match self.call_station_op(id, call_name, params) {
+    Some(ev) => return Some(ev)
+    None => ()
+  }
+  match call_name {
+    "lock.status" => self.call_lock_status(req, id, params)
+    "sessions.list" => self.call_sessions_list(req, id)
+    "jobs.open" => self.call_jobs_open(req, id)
+    "auth.begin" => self.call_auth_begin(req, id, params)
+    "auth.complete" => self.call_auth_complete(req, id, params)
+    "auth.cancel" => self.call_auth_cancel(req, id)
+    "vault.approve" => self.call_vault_approve(req, id, params)
+    "vault.deny" => self.call_vault_deny(req, id, params)
+    "vault.withdraw" => self.call_vault_withdraw(req, id, params)
+    "preset.copy" => self.call_preset_copy(req, id, params)
+    "download.join" => self.call_download_join(req, id, params)
+    "download.leave" => self.call_download_leave(req, id, params)
+    "prefs.get" => self.call_prefs_get(req, id)
+    "prefs.set" => self.call_prefs_set(req, id, params)
+    "client.device" => self.call_client_device(req, id, params)
+    "notify.permission" => self.call_notify_permission(req, id, params)
+    "notify.set" => self.call_notify_set(req, id, params)
+    "chat.place" => self.call_chat_place(req, id, params)
+    "chat.window" => self.call_chat_window(req, id, params)
+    "draft.get" => self.call_draft_get(req, id, params)
+    "draft.put" => self.call_draft_put(req, id, params)
+    "markdown" => self.call_markdown(req, id, params)
+    "link.parse" => self.call_link_parse(req, id, params)
+    "composer.text" => self.call_composer_text(req, id, params)
+    "composer.append" => self.call_composer_append(req, id, params)
+    "composer.take" => self.call_composer_take(req, id, params)
+    "composer.add" => self.call_composer_add(req, id, params, bytes)
+    "composer.mode" => self.call_composer_mode(req, id, params)
+    "composer.quote" => self.call_composer_quote(req, id, params)
+    "composer.comment" => self.call_composer_comment(req, id, params)
+    "composer.unquote" => self.call_composer_unquote(req, id, params)
+    "composer.focused" => self.call_composer_focused(req, id, params)
+    "composer.error" => self.call_composer_error(req, id, params)
+    "composer.remove" => self.call_composer_remove(req, id, params)
+    "composer.restore" => self.call_composer_restore(req, id, params)
+    "composer.carry" => self.call_composer_carry(req, id, params)
+    "composer.starting" => self.call_composer_starting(req, id, params)
+    "account.switch" => self.call_account_switch(req, id, params)
+    _ => self.router.handle(req)
+  }
+}
+
+/// A call no local reader answered that names a station operation (`ops_request`) is queued in the
+/// local outbox at once (Rule 5); `None` when it names none.
+fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let op_probe = {
+    let enriched = match base_codec::json_get(params, "station") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { params } else { j_set_field(params, "station", base_codec::json_str(self.station)) }
+      _ => j_set_field(params, "station", base_codec::json_str(self.station))
+    }
+    ops_request(call_name, enriched)
+  }
+  match op_probe {
+    OpResult::Invalid(msg) =>
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: msg }))
+    OpResult::Ok(req) => {
+      match req.target {
+        OpTarget::Cloud(acc) =>
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+          code: "cloud_transport_required",
+          message: "cloud_op_requires_cloud_transport: " + call_name + " (account=" + acc + ")",
+        }))
+        OpTarget::Station(st_target) => {
+          if !self.can_read_station(st_target) {
+            return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+          }
+        }
+      }
+      if req.method == "GET" {
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+          code: "read_op_not_mutation",
+          message: "read-only GET op cannot be queued in local_outbox: " + call_name,
+        }))
+      }
+      let chat_id = match proto_str(params, "session") {
+        Some(s) => s
+        None =>
+        match proto_str(params, "key") {
+          Some(s) => s
+          None =>
+          match proto_str(params, "id") {
+            Some(s) => s
+            None =>
+            match proto_int(params, "thread") {
+              Some(th) => "thread:" + th.to_string()
+              None => ""
+            }
+          }
+        }
+      }
+      match self.perform_op(call_name, params, chat_id=chat_id) {
+        Ok(op_id) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("opId", base_codec::json_int(op_id))]), None))
+        Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: msg }))
+      }
+    }
+    OpResult::Unknown => ()
+  }
+  None
+}
+
+/// Where a local read falls through: a station operation, else the router.
+fn ClientCore::call_station_op_or_router(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  match self.call_station_op(id, call_name, params) {
+    Some(ev) => Some(ev)
+    None => self.router.handle(req)
+  }
+}
