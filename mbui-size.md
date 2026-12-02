@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c413d71fe](https://github.com/AFK-surf/monoid/commit/c413d71fe58ca81c8d3546eaea545530d3b66dd5) feat(pion/client-core): read a moved workspace's l | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [d92c28e43](https://github.com/AFK-surf/monoid/commit/d92c28e43da50495340507f8823479ca70c72606) feat(pion): hotfix Android Beta (invar@44baa89c0d  | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 123.86 | 124.86 |
 | [5e5d82cf1](https://github.com/AFK-surf/monoid/commit/5e5d82cf19e9971b7f5f1a9a9bd9e19d2b8bbe59) fix(station): keep auto-update handovers from stop | 3.07 | 4.21 | 17.94 | 31.82 |  | 35.71 | 72.54 | 124.16 | 129.51 |
 | [59ef6a918](https://github.com/AFK-surf/monoid/commit/59ef6a9187a72b36a1a4f91d543e82ae0b8b3cda) fix(usage): link legend costs, calls subtitle, and | 3.07 | 4.21 | 17.94 | 31.82 |  | 35.71 | 72.54 | 124.16 | 129.51 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [e0cf3cdc3](https://github.com/AFK-surf/monoid/commit/e0cf3cdc370b19a4002201207490c50f89587fcd) feat(station): add stillfail cpu-profile command f | 3.06 | 4.19 | 17.85 | 40.56 | 63.23 | 35.66 | 72.45 | 124.13 | 136.62 |
 | [6bbc7e980](https://github.com/AFK-surf/monoid/commit/6bbc7e980d1eb4bbe6b2d11f58e854dd8550e998) feat(pion/client-core): answer stationSearch, driv | 3.06 | 4.19 | 17.85 | 40.52 | 63.22 | 35.63 | 72.45 | 123.62 | 137.77 |
 | [01eaa71ed](https://github.com/AFK-surf/monoid/commit/01eaa71ede8b598f9e8a485d8ad5495096dfdc1e) feat(ios): drag to select in the automatic decisio | 3.06 | 4.19 | 17.85 | 40.52 | 63.22 | 35.63 | 72.45 | 123.62 | 137.77 |
-| [0dcf1dbd6](https://github.com/AFK-surf/monoid/commit/0dcf1dbd66bc0c29247139fe4390e6a5cb316265) feat(lock): PAKE-anchored offline new-root recover | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 120.77 | 131.21 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c413d71fe](https://github.com/AFK-surf/monoid/commit/c413d71fe58ca81c8d3546eaea545530d3b66dd5) feat(pion/client-core): read a moved workspace's l | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.18 |
 | [d92c28e43](https://github.com/AFK-surf/monoid/commit/d92c28e43da50495340507f8823479ca70c72606) feat(pion): hotfix Android Beta (invar@44baa89c0d  | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.98 |
 | [5e5d82cf1](https://github.com/AFK-surf/monoid/commit/5e5d82cf19e9971b7f5f1a9a9bd9e19d2b8bbe59) fix(station): keep auto-update handovers from stop | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59 |
 | [59ef6a918](https://github.com/AFK-surf/monoid/commit/59ef6a9187a72b36a1a4f91d543e82ae0b8b3cda) fix(usage): link legend costs, calls subtitle, and | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.9 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [e0cf3cdc3](https://github.com/AFK-surf/monoid/commit/e0cf3cdc370b19a4002201207490c50f89587fcd) feat(station): add stillfail cpu-profile command f | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.15 |
 | [6bbc7e980](https://github.com/AFK-surf/monoid/commit/6bbc7e980d1eb4bbe6b2d11f58e854dd8550e998) feat(pion/client-core): answer stationSearch, driv | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.15 |
 | [01eaa71ed](https://github.com/AFK-surf/monoid/commit/01eaa71ede8b598f9e8a485d8ad5495096dfdc1e) feat(ios): drag to select in the automatic decisio | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.41 |
-| [0dcf1dbd6](https://github.com/AFK-surf/monoid/commit/0dcf1dbd66bc0c29247139fe4390e6a5cb316265) feat(lock): PAKE-anchored offline new-root recover | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.29 |
