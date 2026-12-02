@@ -4691,6 +4691,7 @@ test "disable modal keeps optimistic switch state after put succeeds until SSE o
       _ => v
     }
   }
+  let srv_ver = @signals.signal(1)
   let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
     {
       ..s,
@@ -4701,7 +4702,7 @@ test "disable modal keeps optimistic switch state after put succeeds until SSE o
         let r = s.topic(name, params).get().snapshot()
         let en = srv_enabled.get()
         let wh = srv_withheld.get()
-        { ..r, value: r.value.map(fn(v) { patch_cc(v, en, wh) }) }
+        { ..r, version: r.version + srv_ver.get(), value: r.value.map(fn(v) { patch_cc(v, en, wh) }) }
       },
       call: fn(name, params, done) {
         if name == "profile.put" {
@@ -4741,22 +4742,26 @@ test "disable modal keeps optimistic switch state after put succeeds until SSE o
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On))
   assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
 
-  // 4. Stale intermediate SSE (disabled) does not knock switches off; matching SSE settles `awaiting`,
-  //    and a later remote SSE update IS reflected cleanly.
+  // 4. Fail open on coalesced remote SSE: another device disables the profile so overview never matches
+  //    our sent `{enabled: true, withheld: ["ws2"]}`. The next overview update clears `awaiting` immediately.
   srv_enabled.set(false)
   srv_withheld.set([])
+  srv_ver.set(2)
   t.frame()
-  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="stale intermediate SSE does not flicker switch back")
-  srv_enabled.set(true)
-  srv_withheld.set(["ws2"])
-  t.frame()
-  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On))
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off), msg="coalesced remote SSE clears awaiting and applies")
   assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
-  // Now awaiting is settled; a subsequent remote SSE turning all workspaces on is reflected immediately.
+
+  // 5. Fail open when a workspace leaves and `profilesView` filters it out: overview version advances even
+  //    though the profile's `(enabled, withheld)` matches the pre-put snapshot, clearing `awaiting`.
   srv_enabled.set(true)
   srv_withheld.set([])
+  srv_ver.set(3)
   t.frame()
-  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On))
-  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On), msg="subsequent remote SSE applies once awaiting settles")
+  t.click(Switch, label="星火工作室")
+  t.frame()
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off), msg="holds optimistic Off until next overview arrives")
+  srv_ver.set(4)
+  t.frame()
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="next overview update clears awaiting even if filtered profile state matches pre-put snapshot")
   assert_eq(t.audit(), [])
 }

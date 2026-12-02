@@ -34,7 +34,7 @@ priv struct ProfileWsSync {
   desired : @signals.Signal[ProfileWsState?]
   mut in_flight : Bool
   mut dirty : Bool
-  mut awaiting : ProfileWsState?
+  mut awaiting : (Int, Json?)?
   mut pending_what : String
   mut pending_done : String
   mut pending_machine : Bool
@@ -60,7 +60,7 @@ priv struct ProfileLegacyWsSync {
   desired : @signals.Signal[Array[String]?]
   mut in_flight : Bool
   mut dirty : Bool
-  mut awaiting : Array[String]?
+  mut awaiting : (Int, Json?)?
   mut pending_what : String
   mut pending_done : String
 }
@@ -687,14 +687,19 @@ fn ws_state_from_profile(p : Json?) -> ProfileWsState {
 }
 
 ///|
-fn ProfileWsSync::resolve(self : ProfileWsSync, p : Json?, d : ProfileWsState?) -> ProfileWsState {
+fn ProfileWsSync::resolve(
+  self : ProfileWsSync,
+  p : Json?,
+  ov_ver : () -> Int,
+  d : ProfileWsState?,
+) -> ProfileWsState {
   let srv = ws_state_from_profile(p)
   match d {
     Some(want) =>
       if self.in_flight {
         want
-      } else if self.awaiting is Some(expected) {
-        if ws_state_same(srv, expected) {
+      } else if self.awaiting is Some((settled_ver, settled_p)) {
+        if ov_ver() != settled_ver || !json_opt_same(p, settled_p) {
           self.awaiting = None
           srv
         } else {
@@ -708,13 +713,13 @@ fn ProfileWsSync::resolve(self : ProfileWsSync, p : Json?, d : ProfileWsState?) 
 }
 
 ///|
-fn ProfileWsSync::state(self : ProfileWsSync, p : Json?) -> ProfileWsState {
-  self.resolve(p, self.desired.get())
+fn ProfileWsSync::state(self : ProfileWsSync, p : Json?, ov_ver : () -> Int) -> ProfileWsState {
+  self.resolve(p, ov_ver, self.desired.get())
 }
 
 ///|
-fn ProfileWsSync::current_untracked(self : ProfileWsSync, p : Json?) -> ProfileWsState {
-  self.resolve(p, @signals.untracked(fn() { self.desired.get() }))
+fn ProfileWsSync::current_untracked(self : ProfileWsSync, p : Json?, ov_ver : () -> Int) -> ProfileWsState {
+  self.resolve(p, fn() { @signals.untracked(ov_ver) }, @signals.untracked(fn() { self.desired.get() }))
 }
 
 ///|
@@ -769,6 +774,7 @@ fn ProfileWsSync::dispatch(
   address : String,
   id : String,
   now : () -> Json?,
+  ov_ver : () -> Int,
   prev_enabled : Bool,
   target : ProfileWsState,
 ) -> Unit {
@@ -786,7 +792,7 @@ fn ProfileWsSync::dispatch(
         self.dirty = false
         match latest {
           Some(next_target) if !ws_state_same(sent, next_target) => {
-            self.dispatch(core, address, id, now, sent.enabled, next_target)
+            self.dispatch(core, address, id, now, ov_ver, sent.enabled, next_target)
             return
           }
           _ => ()
@@ -794,13 +800,15 @@ fn ProfileWsSync::dispatch(
       }
       self.in_flight = false
       self.dirty = false
-      if ws_state_same(ws_state_from_profile(@signals.untracked(now)), sent) {
+      let cur_p = @signals.untracked(now)
+      if ws_state_same(ws_state_from_profile(cur_p), sent) {
         self.awaiting = None
         self.desired.set(None)
       } else {
         // Station returned without updating overview yet (e.g. Pion returns `{id, profile}` until SSE arrives):
-        // hold `desired` until overview reflects `sent` so switches do not flick back.
-        self.awaiting = Some(sent)
+        // hold `desired` until the next overview update arrives (matched or not), so switches do not flick back
+        // yet fail open if another device coalesced past our state or a workspace left and was filtered out.
+        self.awaiting = Some((@signals.untracked(ov_ver), cur_p))
         self.desired.set(Some(sent))
       }
       let done_msg = self.pending_done
@@ -827,6 +835,7 @@ fn ProfileWsSync::submit(
   address : String,
   id : String,
   now : () -> Json?,
+  ov_ver : () -> Int,
   server_p : Json?,
   target : ProfileWsState,
   machine : Bool,
@@ -842,7 +851,7 @@ fn ProfileWsSync::submit(
     self.pending_done = if bulk { done } else { "" }
     return
   }
-  let cur = self.current_untracked(server_p)
+  let cur = self.current_untracked(server_p, ov_ver)
   if ws_state_same(cur, target) {
     if ws_state_same(ws_state_from_profile(server_p), target) {
       self.awaiting = None
@@ -855,18 +864,23 @@ fn ProfileWsSync::submit(
   self.in_flight = true
   self.dirty = false
   self.pending_done = done
-  self.dispatch(core, address, id, now, cur.enabled, target)
+  self.dispatch(core, address, id, now, ov_ver, cur.enabled, target)
 }
 
 ///|
-fn ProfileLegacyWsSync::resolve(self : ProfileLegacyWsSync, p : Json?, d : Array[String]?) -> Array[String] {
+fn ProfileLegacyWsSync::resolve(
+  self : ProfileLegacyWsSync,
+  p : Json?,
+  ov_ver : () -> Int,
+  d : Array[String]?,
+) -> Array[String] {
   let srv = strings(p, "workspaces")
   match d {
     Some(want) =>
       if self.in_flight {
         want
-      } else if self.awaiting is Some(expected) {
-        if ws_list_same(srv, expected) {
+      } else if self.awaiting is Some((settled_ver, settled_p)) {
+        if ov_ver() != settled_ver || !json_opt_same(p, settled_p) {
           self.awaiting = None
           srv
         } else {
@@ -880,13 +894,13 @@ fn ProfileLegacyWsSync::resolve(self : ProfileLegacyWsSync, p : Json?, d : Array
 }
 
 ///|
-fn ProfileLegacyWsSync::workspaces(self : ProfileLegacyWsSync, p : Json?) -> Array[String] {
-  self.resolve(p, self.desired.get())
+fn ProfileLegacyWsSync::workspaces(self : ProfileLegacyWsSync, p : Json?, ov_ver : () -> Int) -> Array[String] {
+  self.resolve(p, ov_ver, self.desired.get())
 }
 
 ///|
-fn ProfileLegacyWsSync::current_untracked(self : ProfileLegacyWsSync, p : Json?) -> Array[String] {
-  self.resolve(p, @signals.untracked(fn() { self.desired.get() }))
+fn ProfileLegacyWsSync::current_untracked(self : ProfileLegacyWsSync, p : Json?, ov_ver : () -> Int) -> Array[String] {
+  self.resolve(p, fn() { @signals.untracked(ov_ver) }, @signals.untracked(fn() { self.desired.get() }))
 }
 
 ///|
@@ -896,6 +910,7 @@ fn ProfileLegacyWsSync::dispatch(
   address : String,
   id : String,
   now : () -> Json?,
+  ov_ver : () -> Int,
   target : Array[String],
 ) -> Unit {
   let sent = target
@@ -911,7 +926,7 @@ fn ProfileLegacyWsSync::dispatch(
         self.dirty = false
         match latest {
           Some(next_target) if !ws_list_same(sent, next_target) => {
-            self.dispatch(core, address, id, now, next_target)
+            self.dispatch(core, address, id, now, ov_ver, next_target)
             return
           }
           _ => ()
@@ -919,11 +934,12 @@ fn ProfileLegacyWsSync::dispatch(
       }
       self.in_flight = false
       self.dirty = false
-      if ws_list_same(strings(@signals.untracked(now), "workspaces"), sent) {
+      let cur_p = @signals.untracked(now)
+      if ws_list_same(strings(cur_p, "workspaces"), sent) {
         self.awaiting = None
         self.desired.set(None)
       } else {
-        self.awaiting = Some(sent)
+        self.awaiting = Some((@signals.untracked(ov_ver), cur_p))
         self.desired.set(Some(sent))
       }
       let done_msg = self.pending_done
@@ -950,6 +966,7 @@ fn ProfileLegacyWsSync::submit(
   address : String,
   id : String,
   now : () -> Json?,
+  ov_ver : () -> Int,
   server_p : Json?,
   target : Array[String],
   what : String,
@@ -962,7 +979,7 @@ fn ProfileLegacyWsSync::submit(
     self.pending_done = ""
     return
   }
-  let cur = self.current_untracked(server_p)
+  let cur = self.current_untracked(server_p, ov_ver)
   if ws_list_same(cur, target) {
     if ws_list_same(strings(server_p, "workspaces"), target) {
       self.awaiting = None
@@ -975,7 +992,7 @@ fn ProfileLegacyWsSync::submit(
   self.in_flight = true
   self.dirty = false
   self.pending_done = done
-  self.dispatch(core, address, id, now, target)
+  self.dispatch(core, address, id, now, ov_ver, target)
 }
 
 ///|
@@ -988,6 +1005,7 @@ fn open_profile_disable_modal(
   ws_sync : ProfileWsSync,
   stint : () -> Int,
 ) -> Unit {
+  let ov_ver = fn() { @settings.station_read(core, here, address).version }
   let ov = fn() { field(@settings.station_of(core, here, address), "overview") }
   let now = fn() {
     let listed = items(ov(), "profiles")
@@ -997,7 +1015,7 @@ fn open_profile_disable_modal(
     }
   }
   let rows = fn() -> Array[Json] { profile_full_workspaces(core, address, ov(), now()) }
-  let ws_state = fn() -> ProfileWsState { ws_sync.state(now()) }
+  let ws_state = fn() -> ProfileWsState { ws_sync.state(now(), ov_ver) }
   let active_rows = fn() -> Array[Json] {
     let st = ws_state()
     if !st.enabled {
@@ -1031,7 +1049,7 @@ fn open_profile_disable_modal(
                 let pv = @signals.untracked(now)
                 let named = @signals.untracked(name)
                 let full_ids = @signals.untracked(rows).map(fn(x) { text(Some(x), "workspace") })
-                let cur = ws_sync.current_untracked(pv)
+                let cur = ws_sync.current_untracked(pv, ov_ver)
                 let machine = flag(pv, "machine")
                 let target = profile_ws_next_state(cur, machine, full_ids, ws, next)
                 ws_sync.submit(
@@ -1039,6 +1057,7 @@ fn open_profile_disable_modal(
                   address,
                   id,
                   now,
+                  ov_ver,
                   pv,
                   target,
                   machine,
@@ -1070,6 +1089,7 @@ fn open_profile_disable_modal(
               address,
               id,
               now,
+              ov_ver,
               pv,
               { enabled: true, withheld: [] },
               false,
@@ -1111,6 +1131,7 @@ fn open_profile_disable_modal(
                   address,
                   id,
                   now,
+                  ov_ver,
                   @signals.untracked(now),
                   { enabled: false, withheld: [] },
                   false,
@@ -2587,6 +2608,7 @@ fn profile_settings_node(
   stint : () -> Int,
   tips : @sf.TipLayer?,
 ) -> Unit {
+  let ov_ver = fn() { @settings.station_read(core, here(), address).version }
   let on = [("station", address), ("id", id)]
   let access = fn() { field(p(), "access") }
   let kind = fn() { text(access(), "kind") }
@@ -2621,7 +2643,7 @@ fn profile_settings_node(
             profile_station_rows_node(g, core, address, id, s, o, p, entry)
             let ws_rows = fn() -> Array[Json] {
               let full = profile_full_workspaces(core, address, o(), p())
-              let st = open.ws_sync.state(p())
+              let st = open.ws_sync.state(p(), ov_ver)
               if full.length() > 1 || full.iter().any(fn(w) { !flag(Some(w), "home") || st.withheld.contains(text(Some(w), "workspace")) }) {
                 full
               } else {
@@ -2636,7 +2658,7 @@ fn profile_settings_node(
                 note=fn() { @sf.t("web-pages.profiles.availableWorkspacesNote") },
                 value=fn() {
                   let all_ws = ws_rows()
-                  let st = open.ws_sync.state(p())
+                  let st = open.ws_sync.state(p(), ov_ver)
                   if !st.enabled {
                     @sf.t("web-pages.profiles.disabled")
                   } else {
@@ -2875,7 +2897,7 @@ fn profile_settings_node(
       )
     }
   })
-  profile_workspaces_section_node(b, core, address, id, o, p, open.legacy_ws_sync, stint)
+  profile_workspaces_section_node(b, core, address, id, o, p, ov_ver, open.legacy_ws_sync, stint)
 }
 
 ///|
@@ -2888,6 +2910,7 @@ fn profile_workspaces_section_node(
   id : String,
   o : () -> Json?,
   p : () -> Json?,
+  ov_ver : () -> Int,
   legacy_sync : ProfileLegacyWsSync,
   stint : () -> Int,
 ) -> Unit {
@@ -2911,7 +2934,7 @@ fn profile_workspaces_section_node(
           let name = fn() { text(wv(), "name") }
           let emoji = fn() { text(wv(), "emoji") }
           let icon = fn() { text(wv(), "icon") }
-          let on_ws = fn() { legacy_sync.workspaces(p()).contains(ws) }
+          let on_ws = fn() { legacy_sync.workspaces(p(), ov_ver).contains(ws) }
           r.pick(at_once=true, fn() { @sf.has_station_mark(emoji(), icon()) }, fn(y, marked) {
             @sf.switch_row_node(
               y,
@@ -2920,7 +2943,7 @@ fn profile_workspaces_section_node(
               fn(next) {
                 let pv = @signals.untracked(p)
                 let named = @signals.untracked(name)
-                let cur = legacy_sync.current_untracked(pv)
+                let cur = legacy_sync.current_untracked(pv, ov_ver)
                 let list = if next { cur.copy() } else { cur.filter(fn(k) { k != ws }) }
                 if next && !list.contains(ws) {
                   list.push(ws)
@@ -2930,6 +2953,7 @@ fn profile_workspaces_section_node(
                   address,
                   id,
                   p,
+                  ov_ver,
                   pv,
                   list,
                   @signals.untracked(title),
