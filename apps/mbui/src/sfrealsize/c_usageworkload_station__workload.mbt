@@ -5,6 +5,6 @@ fn init {
   let asked =
     #|{"topic":"usageWorkload","scope":"ws","days":30,"station":"ws/maple"}
   let messages =
-    #|[[{"path":["buckets"],"key":["at"],"patch":1791266400000,"ops":[{"path":["agent"],"set":2700},{"path":["cpu"],"set":5250},{"path":["cpuPeak"],"set":7050},{"path":["mem"],"set":72068628},{"path":["peak"],"set":5}]}]]
+    #|[[{"path":["buckets"],"key":["at"],"patch":1791266400000,"ops":[{"path":["agent"],"set":3660},{"path":["cpu"],"set":7200},{"path":["cpuPeak"],"set":9000},{"path":["mem"],"set":86161490},{"path":["peak"],"set":6}]},{"path":["cpu","avgValue"],"set":"4.5 核"},{"path":["stations"],"key":["id"],"patch":"ws/maple","ops":[{"path":["cpuText"],"set":"4.5 / 16 核"}]}]]
   put_changes(asked, "workload", messages)
 }

@@ -733,13 +733,14 @@ function personalLockOf(inner: Inner, ws: string): Checked | CoreError {
     }
     return `${k}:${ch.length}:${h}`;
   }).join(",");
+  const mySigner = signerShown(inner);
   const roleSig = Object.keys(memberRoles).sort().map((k) => `${k}:${memberRoles[k]!}`).join(",");
-  const at = `${standing}/${sub}/${entries.length}/${last === undefined ? "" : entryHash(last)}|${chainSig}|${roleSig}`;
+  const at = `${standing}/${sub}/${entries.length}/${last === undefined ? "" : entryHash(last)}|${chainSig}|${roleSig}|${mySigner ?? ""}`;
   let of = personalLocks.get(inner);
   if (of === undefined) personalLocks.set(inner, (of = new Map()));
   const had = of.get(ws);
   if (had?.at === at) return had.lock;
-  const lock = personalChecked(ws, sub, entries, memberChains, memberRoles);
+  const lock = personalChecked(ws, sub, entries, memberChains, memberRoles, mySigner);
   of.set(ws, { at, lock });
   return lock;
 }
@@ -819,6 +820,7 @@ function personalChecked(
   entries: readonly Entry[],
   memberChains?: Record<string, readonly Entry[]>,
   memberRoles?: Record<string, string>,
+  mySigner: string | null = null,
 ): Checked | CoreError {
   const ownRole = memberRoles?.[sub] ?? "owner";
   const members = new Map<string, string>([[sub, ownRole]]);
@@ -837,9 +839,18 @@ function personalChecked(
     head = String(out.head);
     const ds = out.devices as { id: string; sign_key?: string; sign_keys?: string[] }[];
     for (const d of ds) {
+      const had = devices.get(d.id);
       const prev = signKeys.get(d.id) ?? [];
       const next = Array.isArray(d.sign_keys) ? d.sign_keys : [];
-      devices.set(d.id, { id: d.id, sub, kind: "app" as const, ...(typeof d.sign_key === "string" ? { sign_key: d.sign_key } : {}), own: true });
+      const signKey =
+        typeof d.sign_key === "string" && mySigner !== null && d.sign_key === mySigner
+          ? d.sign_key
+          : had?.sign_key !== undefined && mySigner !== null && had.sign_key === mySigner
+            ? had.sign_key
+            : typeof d.sign_key === "string"
+              ? d.sign_key
+              : had?.sign_key;
+      devices.set(d.id, { id: d.id, sub, kind: "app" as const, ...(signKey !== undefined ? { sign_key: signKey } : {}), own: true });
       signKeys.set(d.id, prev.length === 0 ? next : [...new Set([...prev, ...next])]);
     }
   }

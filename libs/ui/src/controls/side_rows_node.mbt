@@ -84,12 +84,11 @@ let nav_cut_faint : @ui.TextStyle = @ui.text_style(w=Cut, color=Muted)
 
 ///|
 /// An update in a bar as a node (update_key's, the settings' sidebar's band): `side` across, round, the pointer's ground
-/// on it while it can be pressed; its mark `mark` across: offered (`offered()`), a download mark; ready, the update's
-/// arrow up in a ring; being put in place
-/// (`busy()`), that arrow going up (updating_node); while it comes (`coming()`: Some of a known part or of None for an
-/// unknown one), its progress in the mark's place, the two marks faded between each other over a control's ease (dur_ms)
-/// without moving the key. Read out a button named `label()`, unable to be pressed while busy; `why()` its tip where it
-/// says one (in `tips`); pressed while not busy, `press`.
+/// on it while it can be pressed; its mark `mark` across: the update's arrow up in a ring while offered or ready; being
+/// put in place (`busy()`), that arrow going up (updating_node); while it comes (`coming()`: Some of a known part or of
+/// None for an unknown one), its progress in the mark's place, the two marks faded between each other over a control's
+/// ease (dur_ms) without moving the key. Read out a button named `label()`, unable to be pressed while busy; `why()` its
+/// tip where it says one (in `tips`); pressed while not busy, `press`.
 #callsite(autofill(loc))
 pub fn update_key_node(
   parent : @view.View,
@@ -101,7 +100,6 @@ pub fn update_key_node(
   busy : () -> Bool,
   coming : () -> Double??,
   press : () -> Unit,
-  offered? : () -> Bool = fn() { false },
   loc~ : SourceLoc,
 ) -> Unit {
   // (its tip on what holds it: said while busy too, the key taking no press then, as the pointer rests on it)
@@ -146,7 +144,6 @@ pub fn update_key_node(
           fn() { theme().p.text },
           busy,
           coming,
-          offered~,
         )
       })
       |> ignore
@@ -165,10 +162,10 @@ pub fn update_key_node(
 }
 
 ///|
-/// An update's three-stage mark as a node in `parent`, `size` across in `color()`: offered (`offered()`), a download
-/// mark; ready, the update's arrow up in a ring; being put in place (`busy()`), that arrow going up (`updating_node`);
-/// while it comes (`coming()`: Some of a known part or of None for an unknown one), its progress (`coming_node`) faded
-/// in and out over a control's ease (`dur_ms`) without moving the mark.
+/// An update's mark as a node in `parent`, `size` across in `color()`: the update's arrow up in a ring while offered or
+/// ready; being put in place (`busy()`), that arrow going up (`updating_node`); while it comes (`coming()`: Some of a
+/// known part or of None for an unknown one), its progress (`coming_node`) faded in and out over a control's ease
+/// (`dur_ms`) without moving the mark.
 #callsite(autofill(loc))
 pub fn update_mark_node(
   parent : @view.View,
@@ -176,28 +173,18 @@ pub fn update_mark_node(
   color : () -> Int64,
   busy : () -> Bool,
   coming : () -> Double??,
-  offered? : () -> Bool = fn() { false },
   loc~ : SourceLoc,
 ) -> Unit {
   let progress = @motion.NodeWay::new(if @signals.untracked(coming) is Some(_) { 1.0 } else { 0.0 })
   parent.reacts(fn() { coming() is Some(_) }, fn(on) { progress.go_ms(parent, if on { 1.0 } else { 0.0 }, dur_ms) })
   parent.width(Is(Some(size))).height(Is(Some(size))) |> ignore
-  // (0: offered download mark, 1: ready arrow-in-ring, 2: busy rising arrow)
-  let stage = fn() {
-    if busy() {
-      2
-    } else if offered() {
-      0
-    } else {
-      1
-    }
-  }
-  parent.pick(stage, fn(r, st) {
+  // (false: arrow-in-ring while offered or ready, true: rising arrow while busy)
+  parent.pick(busy, fn(r, is_busy) {
     r.over(Is(true)).alpha(By(fn() { 1.0 - progress.shown(r) })) |> ignore
-    match st {
-      2 => updating_node(r, size, color, loc~)
-      0 => icon_node(r, "download", size, By(color), loc~) |> ignore
-      _ => icon_node(r, "update", size, By(color), loc~) |> ignore
+    if is_busy {
+      updating_node(r, size, color, loc~)
+    } else {
+      icon_node(r, "update", size, By(color), loc~) |> ignore
     }
   }, loc~)
   // (coming: how far, in the mark's place, faded in as it starts)

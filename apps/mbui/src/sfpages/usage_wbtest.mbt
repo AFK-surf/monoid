@@ -595,33 +595,52 @@ test "用量 · 并行与整机资源: synchronized 3-row scrub without layout s
       t.drawn_words_found().iter().any(fn(d) { d.3.contains(@sf.t("core-views.usage.workload.avg")) }),
       msg="\{at}: avg shown in drawn row header",
     )
-    // Record row header Y coordinates before scrubbing: scrubbing must never shift vertical layout.
+    // Record Willow's resting average CPU text before scrubbing, then drag across the 3-row chart:
+    // scrub cursor updates time span (`at` timestamp), all 3 rows, AND per-station breakdown rows with zero layout shift.
+    let willow_rest_cpu = t
+      .words()
+      .iter()
+      .find_first(fn(wd) { wd.0.contains("/ 24 核") })
+      .unwrap()
+      .0
     let (_, conc_y0, _, _) = t.rect_of("并行任务").unwrap()
     let (_, cpu_y0, _, _) = t.rect_of("整机 CPU").unwrap()
     let (_, mem_y0, _, _) = t.rect_of("整机内存").unwrap()
     let chart_reg = t.get(Region, label="并行与整机资源")
     let (rx, ry, rw, rh) = chart_reg.rect
-    // Drag horizontally across the 3-row chart: scrub cursor updates time span (`at` timestamp) & all 3 rows with zero layout shift.
-    t.drag(rx + rw * 0.35, ry + rh * 0.4, rx + rw * 0.72, ry + rh * 0.4)
+    t.drag(rx + rw * 0.12, ry + rh * 0.4, rx + rw * 0.56, ry + rh * 0.4)
     t.draw()
     assert_true(usage_pick.scrub.get() >= 0.0, msg="\{at}: scrub pinned by bucket timestamp")
+    let willow_scrub_cpu = t
+      .words()
+      .iter()
+      .find_first(fn(wd) { wd.0.contains("/ 24 核") })
+      .unwrap()
+      .0
+    assert_true(
+      willow_scrub_cpu != willow_rest_cpu,
+      msg="\{at}: scrubbing bucket updates Willow station row CPU from resting avg (\{willow_rest_cpu}) to bucket value (\{willow_scrub_cpu})",
+    )
     let (_, conc_y1, _, _) = t.rect_of("并行任务").unwrap()
     let (_, cpu_y1, _, _) = t.rect_of("整机 CPU").unwrap()
     let (_, mem_y1, _, _) = t.rect_of("整机内存").unwrap()
     assert_true((conc_y1 - conc_y0).abs() < 0.01 && (cpu_y1 - cpu_y0).abs() < 0.01 && (mem_y1 - mem_y0).abs() < 0.01, msg="\{at}: zero vertical shift on scrub")
-    // Click station row to filter to single station (matching Willow's exact computed peak), verify header == row peak, then clear via chip.
+    // Click station row to filter to single station (matching Willow's exact computed window average), verify header contains row avg, then clear via chip.
     let willow_btn = t
       .semantics()
       .iter()
       .find_first(fn(s) { s.role == Button && s.label.has_prefix(@sf.t("web-main.usage.only", args=[("name", "Willow")]) + " ") })
       .unwrap()
-    let willow_pk_suffix = willow_btn.label.replace(old=@sf.t("web-main.usage.only", args=[("name", "Willow")]) + " ", new="")
+    let willow_avg_suffix = willow_btn.label.replace(old=@sf.t("web-main.usage.only", args=[("name", "Willow")]) + " ", new="")
     let off_willow = @sf.t("web-main.usage.onlyOff", args=[("name", "Willow")])
     t.click(Button, label=willow_btn.label)
     t.run_for(@ui.move_most_ms)
     assert_eq(usage_pick.station.get(), "ws/willow", msg=at)
     assert_true(t.query(Button, label=off_willow) is Some(_), msg=at)
-    assert_true(t.words().iter().any(fn(wd) { wd.0.has_prefix(willow_pk_suffix) }), msg="\{at}: single-station chart peak matches station row \{willow_pk_suffix}")
+    assert_true(
+      t.words().iter().any(fn(wd) { wd.0.contains("峰值") && wd.0.contains(willow_avg_suffix) }),
+      msg="\{at}: single-station chart header avg matches station row \{willow_avg_suffix}",
+    )
     t.click(Button, label=off_willow)
     t.run_for(@ui.move_most_ms)
     assert_eq(usage_pick.station.get(), "", msg=at)

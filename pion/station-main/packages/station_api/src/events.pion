@@ -789,7 +789,7 @@ pub struct EventsHub {
   mut host_told_at : Int64
   mut last_host_key : String
   mut shared_rows : Option[Map[String, String]]
-  pub mut shared_read : Option[() -> Option[base_codec::Json]]
+  pub mut shared_read : Option[(Option[Int64]) -> Option[base_codec::Json]]
   mut shared_initialized : Bool
   mut handed : Bool
   mut last_opened : Option[EventsOpenResult]

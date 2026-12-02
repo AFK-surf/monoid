@@ -1191,6 +1191,13 @@ test "wide: the update's three stages in the sidebar, the same key in the same p
   t.run_for(@ui.move_most_ms)
   let offered = t.query(Button, label="有新版本 0.1.9999")
   assert_true(offered is Some(_), msg="the offered update in the sidebar")
+  let offered_icons = match @ui.view_tree() {
+    Some(tree) =>
+      tree.drawn().filter(fn(d) { d.alpha > 0.0 && tree.drawn_name(d.id).contains("icon/") }).map(fn(d) { tree.drawn_name(d.id) })
+    None => []
+  }
+  assert_true(offered_icons.iter().any(fn(m) { m.contains("icon/update") }), msg="offered update uses update icon: \{Repr(offered_icons)}")
+  assert_true(!offered_icons.iter().any(fn(m) { m.contains("icon/download") }), msg="offered update must not use download icon: \{Repr(offered_icons)}")
   let at = offered.unwrap().rect
   t.click(Button, label="有新版本 0.1.9999")
   assert_eq(t.update_asked().filter(fn(a) { a.has_suffix(" true") }).length(), 1)
@@ -1270,6 +1277,13 @@ test "wide: update key stacks cleanly with transfers in the rail above ＋, and 
   // 2) Station updates alone: in the rail above ＋, stays visible on files sidebar and when folded
   let ts = wide_tester([], mode="home-station-updates")
   ts.run_for(@ui.move_most_ms)
+  let station_icons = match @ui.view_tree() {
+    Some(tree) =>
+      tree.drawn().filter(fn(d) { d.alpha > 0.0 && tree.drawn_name(d.id).contains("icon/") }).map(fn(d) { tree.drawn_name(d.id) })
+    None => []
+  }
+  assert_true(station_icons.iter().any(fn(m) { m.contains("icon/update") }), msg="rail station update uses update icon: \{Repr(station_icons)}")
+  assert_true(!station_icons.iter().any(fn(m) { m.contains("icon/download") }), msg="rail station update must not use download icon: \{Repr(station_icons)}")
   let (sx, sy, sw, sh) = ts.query(Button, has="台 station 有新版本").unwrap().rect
   let (spx, spy, spw, _) = ts.query(Button, label="新建 workspace、添加账号").unwrap().rect
   assert_true((sx + sw / 2.0 - (spx + spw / 2.0)).abs() < 0.5, msg="station update aligned with ＋")
@@ -1281,6 +1295,18 @@ test "wide: update key stacks cleanly with transfers in the rail above ＋, and 
   ts.move_to(1000.0, 400.0)
   ts.run_for(@ui.move_most_ms)
   assert_true(ts.query(Button, has="台 station 有新版本") is Some(_), msg="station update stays in closed rail when folded")
+
+  // 3) Small screen top bar station updates button also uses the update icon, not download
+  let small_ts = wide_tester([], mode="home-station-updates", w=390.0, h=844.0, platform=2)
+  small_ts.run_for(@ui.move_most_ms)
+  assert_true(small_ts.query(Button, has="台 station 有新版本") is Some(_), msg="station update button on Small top bar")
+  let small_icons = match @ui.view_tree() {
+    Some(tree) =>
+      tree.drawn().filter(fn(d) { d.alpha > 0.0 && tree.drawn_name(d.id).contains("icon/") }).map(fn(d) { tree.drawn_name(d.id) })
+    None => []
+  }
+  assert_true(small_icons.iter().any(fn(m) { m.contains("icon/update") }), msg="small station update uses update icon: \{Repr(small_icons)}")
+  assert_true(!small_icons.iter().any(fn(m) { m.contains("icon/download") }), msg="small station update must not use download icon: \{Repr(small_icons)}")
 }
 
 ///|

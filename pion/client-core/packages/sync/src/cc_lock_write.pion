@@ -37,6 +37,16 @@ struct LockWrites {
   // it entered safe mode, and the hashes of the entries it put on the chain (only the last can ever match a write's
   // fence: any later move takes the authorization past it)
   last_gen_move : Map[String, (Int, Int, Bool, Array[String])]
+  // what turning each workspace's lock on would sign (`part(ws)`'s draft: `probes`, `devices`, `excluded`), the
+  // account's alone
+  drafts : Map[String, LockDraft]
+  mut draft_serial : Int
+  // whether the lock held of each workspace is marked as the cloud's alone (`cloudOnly`), as last read or written
+  cloud_only : Map[String, Bool]
+  // a draft changed since the `lockDraft` topic was last told (`lockSeen.touch("draft …")`)
+  mut draft_touched : Bool
+  // the host's way to make this device's lock key where none is kept (`Signer.make`): the key's id, or why not
+  mut make_signer : Option[((Result[String, String]) -> Unit) -> Unit]
 }
 
 fn LockWrites::new() -> LockWrites {
@@ -52,6 +62,11 @@ fn LockWrites::new() -> LockWrites {
     ws_pulling: Map::new(),
     ws_again: Map::new(),
     last_gen_move: Map::new(),
+    drafts: Map::new(),
+    draft_serial: 0,
+    cloud_only: Map::new(),
+    draft_touched: false,
+    make_signer: None,
   }
 }
 
@@ -63,6 +78,9 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.ws_pulling.clear()
   self.ws_again.clear()
   self.last_gen_move.clear()
+  self.drafts.clear()
+  self.draft_touched = true
+  self.cloud_only.clear()
 }
 
 /// A lock held moved the workspace's authorization from `from` to `to` (`apply_lock_chain_for_workspace`), putting
@@ -683,30 +701,58 @@ fn ClientCore::lock_bring_and_confirm_k(
     }
   }
   if waited.length() == 0 {
-    self.bring_lock_k(fence, latest, others, fn(said : Array[(String, base_codec::Json)]) -> Unit {
-      self.taken_by_any_k(fence, said, entry, 0, fn(took : Bool) -> Unit {
-        match self.fence_broken(fence) {
-          Some(e) => {
-            k(Err(e))
-            return
-          }
-          None => ()
-        }
-        if took {
-          k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
+    // (`#firstTaken`: the first station to take it answers the call; the rest are brought it still, each on its own)
+    let finished = [false]
+    let checked = [0]
+    let said_all : Array[(String, base_codec::Json)] = []
+    let finish = fn(took : Bool) -> Unit {
+      finished[0] = true
+      match self.fence_broken(fence) {
+        Some(e) => {
+          k(Err(e))
           return
         }
-        match lock_station_refusal(said) {
-          Some(words) => {
-            if ws == self.workspace {
-              self.sync.schedule_lock_refresh(self.rt)
-            }
-            k(Err(lock_err("lock_refused", words)))
-          }
-          None => k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
+        None => ()
+      }
+      if took {
+        match self.held_as_station_said(ws) {
+          Err(e) => k(Err(e))
+          Ok(_) => k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
         }
-      })
-    })
+        return
+      }
+      match lock_station_refusal(said_all) {
+        Some(words) => {
+          if ws == self.workspace {
+            self.sync.schedule_lock_refresh(self.rt)
+          }
+          k(Err(lock_err("lock_refused", words)))
+        }
+        None => k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
+      }
+    }
+    if others.length() == 0 || self.fence_broken(fence).is_some() {
+      finish(false)
+      return
+    }
+    self.bring_lock_k(
+      fence,
+      latest,
+      others,
+      fn(_ : Array[(String, base_codec::Json)]) -> Unit { () },
+      each=Some(fn(id : String, v : base_codec::Json) -> Unit {
+        said_all.push((id, v))
+        self.taken_by_any_k(fence, [(id, v)], entry, 0, fn(took : Bool) -> Unit {
+          checked[0] += 1
+          if finished[0] {
+            return
+          }
+          if took || self.fence_broken(fence).is_some() || checked[0] == others.length() {
+            finish(took)
+          }
+        })
+      }),
+    )
     return
   }
   self.bring_lock_k(fence, latest, others, fn(_ : Array[(String, base_codec::Json)]) -> Unit { () })
@@ -724,7 +770,10 @@ fn ClientCore::lock_bring_and_confirm_k(
         None => ()
       }
       if took {
-        k(Ok(self.lock_write_answer(ws, base_codec::json_obj(pinned))))
+        match self.held_as_station_said(ws) {
+          Err(e) => k(Err(e))
+          Ok(_) => k(Ok(self.lock_write_answer(ws, base_codec::json_obj(pinned))))
+        }
         return
       }
       let mut why = ""
@@ -741,6 +790,19 @@ fn ClientCore::lock_bring_and_confirm_k(
       k(Err(lock_err("lock_station_refused", why)))
     })
   })
+}
+
+/// A station took the lock held of `ws`: what is held is a station's word now (`from_station`), so a lock the cloud
+/// alone kept (`cloudOnly`) is no longer, written with it; that write failing is the call's.
+fn ClientCore::held_as_station_said(self : ClientCore, ws : String) -> Result[Unit, protocol::CoreError] {
+  match self.held_lock_of(ws) {
+    Some((g, _, held, _)) =>
+    match self.apply_lock_chain_for_workspace(ws, held, g, emit_rejected=false, from_station=true) {
+      Ok(_) => Ok(())
+      Err(why) => Err(lock_err("storage", why))
+    }
+    None => Ok(())
+  }
 }
 
 /// The words of a station's refusal of entries brought to it on this lock (`#refusedBy`: its `409`, not one refusing
@@ -805,13 +867,15 @@ fn ClientCore::lock_station_transport(self : ClientCore, ws : String, id : Strin
 }
 
 /// `entries` brought to each of `stations` (`#bring`: `POST /lock { entries }`), each on its own, LOCK_ASKED_MS at
-/// most: what each said (its `head`, or `{ error }`), once all did. A station with no transport mounted is offline.
+/// most: what each said (its `head`, or `{ error }`), told `each` as it comes and `k` once all did. A station with no
+/// transport mounted is offline.
 fn ClientCore::bring_lock_k(
   self : ClientCore,
   fence : LockFence,
   entries : Array[form::Json],
   stations : Array[String],
   k : (Array[(String, base_codec::Json)]) -> Unit,
+  each : Option[(String, base_codec::Json) -> Unit] = None,
 ) -> Unit {
   let ws = fence.ws
   let said : Array[(String, base_codec::Json)] = []
@@ -828,6 +892,10 @@ fn ClientCore::bring_lock_k(
   let left = [stations.length()]
   let one_said = fn(id : String, v : base_codec::Json) -> Unit {
     said.push((id, v))
+    match each {
+      Some(f) => f(id, v)
+      None => ()
+    }
     left[0] -= 1
     if left[0] == 0 {
       k(said)

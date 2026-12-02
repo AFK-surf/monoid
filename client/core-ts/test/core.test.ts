@@ -710,6 +710,27 @@ async function stationCore() {
   return { host, core };
 }
 
+test("workspace order survives a restart and a malformed patch leaves it intact", async () => {
+  const { host, core } = await stationCore();
+  const ui = core.connect();
+  const order = ["w2", "w1"];
+  call(core, ui, 1, "prefs.set", { workspaceOrder: order });
+  await host.settle();
+  call(core, ui, 2, "prefs.set", { workspaceOrder: ["w1", 1] });
+  await host.settle();
+  assert.ok(host.emitted.some(([, m]) => "id" in m && m.id === 2 && "error" in m));
+  await run(core.inner.data.written);
+  core.close();
+  const reopened = await Core.create(host, { clock: host.time.clock, sample: 0 });
+  const ui2 = reopened.connect();
+  subscribe(reopened, ui2, 3, { topic: "prefs" });
+  await host.settle();
+  const values = new Map();
+  apply(host, values);
+  assert.deepEqual(v(values, 3).workspaceOrder, order);
+  reopened.close();
+});
+
 test("removed legacy shortcuts are kept per workspace on the device", async () => {
   const { host, core } = await stationCore();
   const ui = core.connect();

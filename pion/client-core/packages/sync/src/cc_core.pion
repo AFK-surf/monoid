@@ -61,6 +61,8 @@ pub struct ClientCore {
   pub auth : AuthGenTracker
   pub membership : MembershipAuthority
   pub doing : DoingTracker
+  // The orders the `projects` and `tags` topics' first pages were made in (`views/projects.ts` `pageSnapshots`).
+  pub project_pages : views::ProjectPages
   pub composers : ComposerManager
   extra_events : Map[String, StationEvents]
   extra_sync : Map[String, SyncScheduler]
@@ -88,7 +90,7 @@ pub struct ClientCore {
   mut on_workspace_dropped : Option[(String, Array[String]) -> Unit]
   mut on_accounts_persisted : Option[(base_codec::Json) -> Result[Unit, String]]
   mut on_session_invalidated : Option[(String) -> Unit]
-  mut cloud_op_exec : Option[(String, String, String, Option[base_codec::Json], (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit]
+  mut cloud_op_exec : Option[(String, String, String, Option[base_codec::Json], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit]
   pub lock_pending : views::LockPendingQueue
   lock_writes : LockWrites
   pub auth_store : views::AccountStore
@@ -205,6 +207,7 @@ pub fn ClientCore::new(
     auth: auth,
     membership: membership,
     doing: DoingTracker::new(),
+    project_pages: views::ProjectPages::new(),
     composers: ComposerManager::new(db),
     extra_events: Map::new(),
     extra_sync: Map::new(),
