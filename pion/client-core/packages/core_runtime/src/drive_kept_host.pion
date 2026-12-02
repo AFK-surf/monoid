@@ -75,3 +75,14 @@ fn wire_drive_kept(core : sync::ClientCore, sh : shell::Shell) -> Unit {
     random: fn(n : Int) -> Bytes { sh.random(n) },
   }, fn() -> Int64 { pion_core_wall_now_ms() })
 }
+
+/// What this phone's adb keeps on the device (`adb.ts` `GRANTS_KEY`, `ON_KEY`, `REVOKED_KEY`), in the host's storage.
+fn wire_adb_kept(core : sync::ClientCore, sh : shell::Shell) -> Unit {
+  core.set_adb_host(sync::KeptHost::{
+    get_k: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { kept_storage_get_k(sh, key, k) },
+    set_k: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit { kept_storage_set_k(sh, key, v, k) },
+    delete_k: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit { kept_storage_delete_k(sh, key, k) },
+    saved_read_k: None,
+    random: fn(n : Int) -> Bytes { sh.random(n) },
+  })
+}

@@ -76,6 +76,10 @@ pub struct ClientCore {
   drive_transfers : DriveTransfersStore
   // what each station said of its screens and terminals (`screens`, `terminals`, cc_station_screens.pion)
   screens : ScreensStore
+  // what each station said of its agents' memory (`memory`, cc_station_memory_doc.pion)
+  memory_docs : MemoryDocs
+  // each workspace's `PROJECTS.jsonl` info as its stations said it (`cc_projects_info.pion`)
+  projects_info : Map[String, ProjectsInfoWs]
   // the folders of stations' drives read as shown (`drive`, cc_station_drive.pion)
   drive_folders : DriveFolders
   marks_wanted : Map[String, MarksWanted]
@@ -114,6 +118,8 @@ pub struct ClientCore {
   choose : ChooseState
   /// The forms a page fills in (`cc_forms.pion`).
   forms : FormsState
+  /// This phone's adb (`cc_adb.pion`).
+  adb : AdbState
   /// What each station's `presets` topic said last (`{ presets, candidates }`), by address.
   station_presets : Map[String, base_codec::Json]
   /// Where a star changed in a workspace is carried to its stations (`views/presets.ts` `carryAll(…, "stars")`).
@@ -250,6 +256,8 @@ pub fn ClientCore::new(
     station_searches: StationSearches::new(),
     drive_transfers: DriveTransfersStore::new(),
     screens: ScreensStore::new(),
+    memory_docs: MemoryDocs::new(),
+    projects_info: Map::new(),
     drive_folders: DriveFolders::new(),
     marks_wanted: Map::new(),
     live: false,
@@ -285,6 +293,7 @@ pub fn ClientCore::new(
     board_drafts_held: [],
     choose: ChooseState::new(),
     forms: FormsState::new(),
+    adb: AdbState::new(),
     station_presets: Map::new(),
     on_stars_changed: None,
     drive_kept: DriveKept::none(fn() -> Int64 { rt.now() }),

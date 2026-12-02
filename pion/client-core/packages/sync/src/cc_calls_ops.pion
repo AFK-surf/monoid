@@ -260,6 +260,13 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
       }
     }
     self.reply_later(ev)
+    // (a file of the memory written, or refused for a version that moved on: the memory read again, `afterWrite`)
+    if call_name == "memory.put" {
+      match ex {
+        effect::Exit::Succeeded(reply) => if (reply.status >= 200 && reply.status < 300) || reply.status == 409 { self.memory_doc_written(st) }
+        _ => ()
+      }
+    }
     fk(effect::Exit::Succeeded(()))
   }
   // (a write asked at once rather than queued, `memory.put`: its body as JSON)

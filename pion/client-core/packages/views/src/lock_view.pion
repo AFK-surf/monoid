@@ -1196,36 +1196,7 @@ pub fn project_safe_mode(
       let pending_rows : Array[base_codec::Json] = []
       let station_label = stations_text(waiting_station_names, lang)
       for i in 0..<inp.pending.items.length() {
-        let p = inp.pending.items[i]
-        let pf : Array[(String, base_codec::Json)] = [
-          ("id", base_codec::json_str(p.id)),
-          ("state", base_codec::json_str(p.state)),
-        ]
-        if p.state == "waiting" {
-          let action = pending_act_text(p.act, p.name, p.role, lang)
-          pf.push(("text", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.waiting", [("action", action), ("stations", station_label)]))))
-          let st_arr : Array[base_codec::Json] = []
-          let lim = if waiting_station_names.length() < 3 { waiting_station_names.length() } else { 3 }
-          for j in 0..<lim {
-            st_arr.push(base_codec::json_str(waiting_station_names[j]))
-          }
-          pf.push(("stations", base_codec::json_arr(st_arr)))
-        } else {
-          let action = pending_act_text(p.act, p.name, p.role, lang)
-          match p.why {
-            Some(w) => {
-              pf.push(("text", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.failedWhy", [("action", action)]))))
-              pf.push(("stations", base_codec::json_arr([])))
-              pf.push(("why", base_codec::json_str(w)))
-            }
-            None => {
-              pf.push(("text", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.failed", [("action", action), ("what", p.name)]))))
-              pf.push(("stations", base_codec::json_arr([])))
-            }
-          }
-          pf.push(("dismissText", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.dismiss"))))
-        }
-        pending_rows.push(base_codec::json_obj(pf))
+        pending_rows.push(pending_row_json(inp.pending.items[i], waiting_station_names, station_label, lang))
       }
 
       // Build members list
