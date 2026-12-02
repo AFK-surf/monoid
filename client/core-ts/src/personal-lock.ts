@@ -497,8 +497,9 @@ export class PersonalLock {
   readonly #loaded = new Set<string>();
   readonly #loads = new Map<string, Deferred.Deferred<void>>();
   /// The refusals told before what is kept of a person was read (`heardFrom`): one for each person, the latest chains
-  /// of each station that told them, by its address, all taken once it is read as a refusal told after is.
-  readonly #refusedEarly = new Map<string, Map<string, Entry[][]>>();
+  /// of each station that told them, by its address, with the `#heardNo` allocated when told, all taken once it is read
+  /// as a single refusal batch.
+  readonly #refusedEarly = new Map<string, { by: Map<string, Entry[][]>; n: number }>();
   /// Each person's `forget`s, counted as one begins and as it ends (odd: one under way): what was read of them before
   /// or during one is of the lock it let go of (`#forgotSince`).
   readonly #forgets = new Map<string, number>();
@@ -1150,12 +1151,13 @@ export class PersonalLock {
     if (!this.#loaded.has(sub)) {
       const had = this.#refusedEarly.get(sub);
       if (had !== undefined) {
-        if (chains.length > 0) had.set(from, chains);
-        else had.delete(from);
+        if (chains.length > 0) had.by.set(from, chains);
+        else had.by.delete(from);
+        had.n = this.#nextHeard(sub);
         return Effect.void;
       }
       if (chains.length === 0) return Effect.void;
-      this.#refusedEarly.set(sub, new Map([[from, chains]]));
+      this.#refusedEarly.set(sub, { by: new Map([[from, chains]]), n: this.#nextHeard(sub) });
       return Effect.andThen(this.whenLoaded(sub), Effect.suspend(() => this.#heardEarly(sub)));
     }
     if (chains.length === 0) return Effect.void;
@@ -1171,20 +1173,26 @@ export class PersonalLock {
     });
   }
 
-  /// The refusals told before what is kept of `sub` was read, each station's heard on its own, so that what one told
-  /// that does not hold keeps no other's from being taken. One of them pinning a lock here, those heard before it are
-  /// heard again: a removal one station told first is then chosen by fork choice over the older chain another told
-  /// after, never left only seen.
+  /// The refusals told before what is kept of `sub` was read: validate each station's chains on its own (so one
+  /// malformed chain never discards another station's valid chains), then put all valid chains through `#recordCandidates`
+  /// and a single `#best` → `#heard` decision together, as one post-load refusal batch.
   #heardEarly(sub: string): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
       const early = this.#refusedEarly.get(sub);
       if (early === undefined) return;
       this.#refusedEarly.delete(sub);
-      const n = this.#nextHeard(sub);
-      const hear = Effect.forEach([...early.values()], (chains) => Effect.ignoreCause(this.#heardTold(sub, chains, n), { log: "Unhandled", message: "personal lock heard of a refusal" }), { discard: true });
-      const pinnedNone = (this.#pinned.get(sub)?.length ?? 0) === 0;
-      yield* hear;
-      if (pinnedNone && (this.#pinned.get(sub)?.length ?? 0) > 0) yield* hear;
+      const valid: Entry[][] = [];
+      for (const chains of early.by.values()) {
+        for (const c of chains) {
+          try {
+            if (c.length > 0 && checkChain(c, sub) !== null) valid.push(c);
+          } catch {
+            // drop a malformed chain from one station without discarding other stations' valid chains
+          }
+        }
+      }
+      if (valid.length === 0) return;
+      yield* Effect.ignoreCause(this.#heardTold(sub, valid, early.n), { log: "Unhandled", message: "personal lock heard of a refusal" });
     });
   }
 
@@ -1300,6 +1308,14 @@ export class PersonalLock {
     }
     if (mine.length > 0) return { chain: best ?? [], more: mine.filter((c) => c !== best).flat() };
     for (const c of chains) if (c.length > 0 && !this.#isLeft(sub, c) && checkChain(c, sub) !== null) best = c;
+    if (best !== null) {
+      const g = entryHash(best[0]!);
+      for (const c of chains) {
+        if (c !== best && c.length > 0 && !this.#isLeft(sub, c) && entryHash(c[0]!) === g && checkChain(c, sub) !== null) {
+          best = this.#mergeSameRoot(sub, g, best, c);
+        }
+      }
+    }
     return { chain: best ?? [], more: [] };
   }
 

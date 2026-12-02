@@ -997,7 +997,9 @@ function reopened(d: ReturnType<typeof device>, said: [string, Entry[][]][], ove
     at.telling++;
     runner.fork(Effect.ensuring(Effect.ignore(lock.heardFrom(SUB, chains, from)), Effect.sync(() => void at.telling--)));
   };
-  const settle = () => d.host.time.passUntil(1_000, () => at.loaded && at.telling === 0);
+  const settle = async () => {
+    assert.equal(await d.host.time.passUntil(1_000, () => at.loaded && at.telling === 0), true);
+  };
   return { runner, lock, open, tell, settle, refresh, telling: () => at.telling };
 }
 
@@ -1117,22 +1119,73 @@ test("pinned, one station telling a chain that does not hold before another tell
   }
 });
 
-test("nothing pinned, vouched for, a station telling the removal of this device before another tells the older chain with it on: the older is not what it goes by", async () => {
-  const { x, d, withD, removal, xKey } = await takenOff(false);
-  assert.equal(d.lock.standing(SUB), "none");
-  const r = reopened(d, [["ws/stA", [removal]], ["ws/stB", [withD]]], { vouchers: () => new Set([xKey]) });
+test("nothing pinned, vouched for, a station telling the removal of this device and another the older chain with it on: older prefix never reaches disk in either order", async () => {
+  for (const order of ["removal-first", "prefix-first"] as const) {
+    const { x, d, withD, removal, xKey } = await takenOff(false);
+    assert.equal(d.lock.standing(SUB), "none");
+    const writes: string[] = [];
+    const origSet = d.host.storageSet.bind(d.host);
+    d.host.storageSet = (key: string, value: Uint8Array) => {
+      writes.push(key);
+      return origSet(key, value);
+    };
+    const r = reopened(d, [["ws/stA", [removal]], ["ws/stB", [withD]]], { vouchers: () => new Set([xKey]) });
+    try {
+      if (order === "removal-first") {
+        r.tell("ws/stA", [removal]);
+        r.tell("ws/stB", [withD]);
+      } else {
+        r.tell("ws/stB", [withD]);
+        r.tell("ws/stA", [removal]);
+      }
+      r.open();
+      await r.settle();
+      assert.equal(writes.includes(`personal-lock-${hex(utf8(SUB))}`), false, `${order}: keptAs must never be written`);
+      assert.equal(r.lock.root(SUB), null, `${order}: must not pin`);
+      assert.equal(r.lock.pinnedOf(SUB).length, 0, `${order}: pinnedOf must stay empty`);
+      assert.equal(r.lock.standing(SUB), "outside", `${order}: standing must be outside`);
+    } finally {
+      r.runner.shutdown();
+      d.runner.shutdown();
+      x.runner.shutdown();
+    }
+  }
+});
+
+test("pending WAL with a station telling the WAL root and another a competing genesis before the load: recovery does not confirm or advance WAL", async () => {
+  const { a, b } = await twoGeneses();
+  const n = device("n");
+  const rootA = entryHash(a[0]!);
+  const walKey = `personal-tofu-wal-${hex(utf8(SUB))}`;
+  const keptKey = `personal-lock-${hex(utf8(SUB))}`;
+  await n.runner.run(n.host.storageSet(walKey, utf8(JSON.stringify({
+    v: 1,
+    sub: SUB,
+    ws: "ws1",
+    root: rootA,
+    chain: a,
+    stage: "publishing",
+    startedAt: 1,
+  }))));
+  const writes: string[] = [];
+  const origSet = n.host.storageSet.bind(n.host);
+  n.host.storageSet = (key: string, value: Uint8Array) => {
+    writes.push(key);
+    return origSet(key, value);
+  };
+  const r = reopened(n, [["ws/stA", [a]], ["ws/stB", [b]]]);
   try {
-    r.tell("ws/stA", [removal]);
-    r.tell("ws/stB", [withD]);
+    r.tell("ws/stA", [a]);
+    r.tell("ws/stB", [b]);
     r.open();
     await r.settle();
-    assert.equal(r.lock.root(SUB), entryHash(removal[0]!));
-    assert.equal(r.lock.pinnedOf(SUB).length, removal.length);
-    assert.equal(r.lock.standing(SUB), "outside");
+    assert.equal(writes.includes(keptKey), false, "keptAs must never be written when a competing root is buffered");
+    assert.equal(r.lock.root(SUB), null);
+    assert.equal(r.lock.pinnedOf(SUB).length, 0);
+    assert.equal(r.lock.tofuWal(SUB)?.stage, "publishing");
   } finally {
     r.runner.shutdown();
-    d.runner.shutdown();
-    x.runner.shutdown();
+    n.runner.shutdown();
   }
 });
 
@@ -1195,7 +1248,7 @@ test("a refusal told before the load, behind on the chain pinned: the chain is b
     r.runner.fork(Effect.andThen(r.lock.whenLoaded(SUB), Effect.sync(() => void (woke = true))));
     r.tell("st1", [prefix]);
     r.open();
-    await x.host.time.passUntil(1_000, () => woke && brought);
+    assert.equal(await x.host.time.passUntil(1_000, () => woke && brought), true);
   } finally {
     Deferred.doneUnsafe(bringing, Effect.succeed(0));
     r.runner.shutdown();
