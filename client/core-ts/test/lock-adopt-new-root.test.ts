@@ -8,12 +8,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect } from "effect";
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { Core } from "../src/core.ts";
 import { CoreError, HostError } from "../src/error.ts";
 import { hooks } from "../src/core/execute.ts";
-import { type Entry, type Head, Signer, entryHash, next, signedBytes } from "../src/lock.ts";
+import { type Entry, type Head, Signer, entryHash, next, shortCode, signedBytes } from "../src/lock.ts";
 import { bodyHash, wsTag } from "../src/lock-moved.ts";
+import { HostWire } from "../src/station/wire.ts";
 import { hex } from "../src/util.ts";
-import { held, inForceOf, movedHere, movedRootHeads, read, refusedAgain, safeNow } from "../src/views/lock.ts";
+import { approvedHere, held, inForceOf, movedHere, movedRootHeads, read, refusedAgain, safeNow } from "../src/views/lock.ts";
 import { dialer, serveTrusted } from "../src/views/pair.ts";
 import { ME, PHONE, genesis as wsGenesis, grant, pipe, rig } from "./lock-rig.ts";
 
@@ -1352,42 +1354,65 @@ test("security (Astra R4 P1 #2): moved unadmitted device persists adoptFloor acr
     assert.equal(persistedLock.adoptFloor?.roots?.[fullLog.genesis], entryHash(fullLog.entries[fullLog.entries.length - 1]!));
     assert.equal(inForceOf(c.rB.core.inner, "ws").said, "waiting");
 
-    // Simulate COLD RESTART into a brand-new Core initialized from the persisted `"lock"` record alone!
-    const rRestart = await rig(() => ({}), undefined, [S1]);
-    rRestart.core.inner.mesh = () => meshWithSign(ME);
-    rRestart.core.inner.data.put("lock", "ws", persistedLock);
+    // Real cold restart: shut down Core B and reopen a fresh Core directly on `c.rB.host`'s real SQLite database!
+    c.rB.core.inner.runner.shutdown();
+    const reopened = await Core.create(c.rB.host, { clock: c.rB.host.time.clock, sample: 0, wire: () => new HostWire(c.rB.host) });
+    reopened.inner.mesh = () => meshWithSign(ME);
+    await c.rB.host.time.pass(200);
     const stationsR = new Map<string, FakeStationMode>();
-    installStationInterceptor(rRestart, stationsR);
+    installStationInterceptor({ core: reopened } as any, stationsR);
     const runReadR = async () => {
       let done = false;
       let failed: unknown;
-      rRestart.core.inner.runner.fork(Effect.match(read(rRestart.core.inner, "ws"), { onSuccess: () => { done = true; }, onFailure: (e) => { failed = e; done = true; } }));
-      await rRestart.host.time.passUntil(10_000, () => done);
+      reopened.inner.runner.fork(Effect.match(read(reopened.inner, "ws"), { onSuccess: () => { done = true; }, onFailure: (e) => { failed = e; done = true; } }));
+      await c.rB.host.time.passUntil(10_000, () => done);
       assert.ok(done, "restarted Core read timed out");
       if (failed !== undefined) throw failed;
-      await rRestart.host.time.pass(50);
+      await c.rB.host.time.pass(50);
     };
 
-    // 1. After cold restart, malicious Pion station serves ROLLED-BACK logs (missing committed head!) -> MUST stay `"waiting"`!
+    // Reloaded directly from SQLite: `adoptFloor` survived real persistence and `inForceOf` stays `"waiting"`.
+    assert.equal(held(reopened.inner, "ws")?.head?.genesis, c.newGenesis);
+    assert.equal((reopened.inner.data.record("lock", "ws") as any)?.adoptFloor?.by, DEV_A);
+    assert.equal(inForceOf(reopened.inner, "ws").said, "waiting");
+
+    // 1. After real cold restart, malicious Pion station serves ROLLED-BACK logs (missing committed head!) -> MUST stay `"waiting"`!
     const rolledBackLogs = [{ genesis: fullLog.genesis, entries: fullLog.entries.slice(0, 2) }];
     stationsR.set(S1, { kind: "admit", chain: [...c.newChain], pion: true, logs: rolledBackLogs, bodies: c.newMovedBodies!.slice(0, 1) });
     await runReadR();
-    assert.equal(inForceOf(rRestart.core.inner, "ws").said, "waiting", "rolled-back Pion log MUST NOT satisfy adoptFloor after cold restart");
-    assert.ok((rRestart.core.inner.data.record("lock", "ws") as any)?.adoptFloor !== undefined, "adoptFloor MUST remain persisted while unsatisfied");
+    assert.equal(inForceOf(reopened.inner, "ws").said, "waiting", "rolled-back Pion log MUST NOT satisfy adoptFloor after cold restart");
+    assert.ok((reopened.inner.data.record("lock", "ws") as any)?.adoptFloor !== undefined, "adoptFloor MUST remain persisted while unsatisfied");
 
-    // 2. Same with malicious Node station serving rolled-back logs -> MUST STILL stay `"waiting"`!
+    // 2. Shut down and reopen a SECOND time on the same SQLite DB (with rolled-back `lockLogs`/`lockBodies` persisted on disk):
+    //    MUST STILL load as `"waiting"`, and malicious Node station serving rolled-back logs MUST STILL stay `"waiting"`!
+    reopened.inner.runner.shutdown();
+    const reopened2 = await Core.create(c.rB.host, { clock: c.rB.host.time.clock, sample: 0, wire: () => new HostWire(c.rB.host) });
+    reopened2.inner.mesh = () => meshWithSign(ME);
+    await c.rB.host.time.pass(200);
+    assert.equal(inForceOf(reopened2.inner, "ws").said, "waiting", "reopened SQLite with rolled-back lockLogs/lockBodies stays waiting");
+    installStationInterceptor({ core: reopened2 } as any, stationsR);
+    const runReadR2 = async () => {
+      let done = false;
+      let failed: unknown;
+      reopened2.inner.runner.fork(Effect.match(read(reopened2.inner, "ws"), { onSuccess: () => { done = true; }, onFailure: (e) => { failed = e; done = true; } }));
+      await c.rB.host.time.passUntil(10_000, () => done);
+      assert.ok(done, "second restarted Core read timed out");
+      if (failed !== undefined) throw failed;
+      await c.rB.host.time.pass(50);
+    };
     stationsR.set(S1, { kind: "admit", chain: [...c.newChain], pion: false, logs: rolledBackLogs, bodies: c.newMovedBodies!.slice(0, 1) });
-    await runReadR();
-    assert.equal(inForceOf(rRestart.core.inner, "ws").said, "waiting", "rolled-back Node log MUST NOT satisfy adoptFloor");
+    await runReadR2();
+    assert.equal(inForceOf(reopened2.inner, "ws").said, "waiting", "rolled-back Node log MUST NOT satisfy adoptFloor");
 
     // 3. Honest station serves FULL logs + bodies (extending `movedRoots` with `DEV_A` verified) -> transitions to `"on"` and clears `adoptFloor`!
     stationsR.set(S1, { kind: "admit", chain: [...c.newChain], pion: true, logs: c.newMovedLogs, bodies: c.newMovedBodies });
-    await runReadR();
-    const effAfter = inForceOf(rRestart.core.inner, "ws");
+    await runReadR2();
+    const effAfter = inForceOf(reopened2.inner, "ws");
     assert.equal(effAfter.said, "on", "honest full logs + bodies satisfy adoptFloor and activate moved workspace");
     assert.equal(effAfter.f.members.get("s2")?.role, "admin");
-    await rRestart.host.time.pass(50);
-    assert.equal((rRestart.core.inner.data.record("lock", "ws") as any)?.adoptFloor, undefined, "adoptFloor cleared once satisfied");
+    await c.rB.host.time.pass(50);
+    assert.equal((reopened2.inner.data.record("lock", "ws") as any)?.adoptFloor, undefined, "adoptFloor cleared once satisfied");
+    reopened2.inner.runner.shutdown();
   } finally {
     c.cleanup();
   }
@@ -1431,6 +1456,144 @@ test("reliability (Astra R4 P1 #3): departed member's stale cached log on approv
     assert.equal(ok.error, undefined, ok.error?.message);
     assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.newGenesis);
     assert.equal(inForceOf(c.rB.core.inner, "ws").said, "on");
+  } finally {
+    c.cleanup();
+  }
+});
+
+test("liveness (Opus R5 P1 & Astra R5 P1 #1): member removed/replaced AFTER adoptNewRoot never deadlocks adoptFloor, approvedHere narrows to root floor, and same-root re-confirm works", async () => {
+  const s2Signer = makeSigner(0x72);
+  const s2p0 = signEntry(s2Signer, next("person:s2", null, 1000, "genesis", {
+    sub: "s2",
+    device: { key: s2Signer.id, id: "72".repeat(32), label: "S2 Phone" },
+  }));
+  const s2Genesis = entryHash(s2p0);
+  const c = await setupTwoCoreCluster({
+    stationIds: [S1],
+    listedIds: [S1],
+    moved: true,
+    newIncludesB: false,
+    extraMembers: [{ sub: "s2", email: "b@example.com", lock: s2Genesis, role: "member" }],
+  });
+  try {
+    // Device A caches active bound member `s2`'s log (`s2Genesis`) when approving `adoptNewRoot`, so `adoptFloor.roots`
+    // includes BOTH `newPersonalRoot` AND `s2Genesis`!
+    const logsA = ((c.rA.core.inner.data.record("lockLogs", "ws") as any)?.logs ?? []) as { genesis: string; entries: Entry[] }[];
+    c.rA.core.inner.data.put("lockLogs", "ws", { logs: [...logsA, { genesis: s2Genesis, entries: [s2p0] }] });
+
+    c.stationsB.set(S1, { kind: "refuse", head: headOf(c.newChain), left: { approvers: [DEV_A], apps: true, first: false, v: 2 } });
+    const started = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(started.error, undefined, started.error?.message);
+    let code = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { code = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(code, /^[0-9]{6}$/);
+    const ok = await askB(c, "lock.pairCode", { workspace: "ws", code });
+    assert.equal(ok.error, undefined, ok.error?.message);
+    const floorAfterAdopt = (c.rB.core.inner.data.record("lock", "ws") as any)?.adoptFloor;
+    assert.ok(floorAfterAdopt?.roots?.[s2Genesis] !== undefined, "adoptFloor captured s2Genesis at approval time");
+    assert.ok(floorAfterAdopt?.roots?.[c.newPersonalRoot] !== undefined);
+
+    // 1. Same-root `lock.adoptNewRoot` while `adoptFloor` is pending MUST NOT return `{ adopted: false }` no-op!
+    const reConfirm = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(reConfirm.error, undefined, reConfirm.error?.message);
+    assert.equal(reConfirm.ok?.started, true, "same-root re-confirm allowed while adoptFloor is pending");
+    await askB(c, "lock.pairCancel", { workspace: "ws" });
+
+    // 2. Now `s2` is REMOVED (`member.remove`) AFTER approval -> stations stop serving `s2Genesis`!
+    const prevBody = c.newMovedBodies![c.newMovedBodies!.length - 1]!;
+    const removeS2Body = {
+      ws: "ws",
+      kind: "member.remove",
+      sub: "s2",
+      cancels: [bodyHash(prevBody)!],
+      prev: bodyHash(prevBody)!,
+      salt: "de".repeat(16),
+    };
+    const rootEntries = c.newMovedLogs![0]!.entries;
+    const removeS2Entry = signEntry(c.newRootSigner, next("person:s1", headOf(rootEntries), 1040, "ws", {
+      t: wsTag("ws", c.newPersonalRoot),
+      h: bodyHash(removeS2Body)!,
+    }));
+    const updatedRootLogs = [{ genesis: c.newPersonalRoot, entries: [...rootEntries, removeS2Entry] }];
+    const updatedBodies = [...c.newMovedBodies!, removeS2Body];
+
+    // Stations serve ONLY `updatedRootLogs` (NO `s2Genesis` at all!).
+    c.stationsB.set(S1, { kind: "admit", chain: [...c.newChain], pion: true, logs: updatedRootLogs, bodies: updatedBodies });
+    refusedAgain(c.rB.core.inner, "ws");
+    await c.runReadB();
+    const eff = inForceOf(c.rB.core.inner, "ws");
+    assert.equal(eff.said, "on", "departed member s2 log missing MUST NOT deadlock adoptFloor once root carries removal");
+    assert.equal(eff.f.members.has("s2"), false, "s2 removal is in effect");
+    await c.rB.host.time.pass(50);
+    assert.equal((c.rB.core.inner.data.record("lock", "ws") as any)?.adoptFloor, undefined, "adoptFloor cleared");
+
+    // 3. Verify `approvedHere` narrows any pending `adoptFloor` to `{ roots: { [mRoot]: rootMin }, by: null }`
+    //    (so replacing the original approver's personal lock before `lock.pair` can NEVER deadlock while still keeping mRoot's floor).
+    const curLock = c.rB.core.inner.data.record("lock", "ws") as Record<string, any>;
+    c.rB.core.inner.data.put("lock", "ws", {
+      ...curLock,
+      adoptFloor: { roots: { [c.newPersonalRoot]: floorAfterAdopt.roots[c.newPersonalRoot], [s2Genesis]: floorAfterAdopt.roots[s2Genesis] }, by: "aa".repeat(32) },
+    });
+    approvedHere(c.rB.core.inner, "ws");
+    const narrowed = (c.rB.core.inner.data.record("lock", "ws") as any)?.adoptFloor;
+    assert.deepEqual(narrowed, { roots: { [c.newPersonalRoot]: floorAfterAdopt.roots[c.newPersonalRoot] }, by: null });
+  } finally {
+    c.cleanup();
+  }
+});
+
+test("security (Astra R5 P1 #2): moved workspace writes (e.g. lock.addStation) are blocked fail-closed while adoptFloor is pending with zero personal-log/pending/body mutations", async () => {
+  const c = await setupTwoCoreCluster({ stationIds: [S1], listedIds: [S1, S3], moved: true, newIncludesB: true });
+  try {
+    // Refuse during `adoptNewRoot` so `adoptFloor` is persisted on `newGenesis`.
+    c.stationsB.set(S1, { kind: "refuse", head: headOf(c.newChain), left: { approvers: [DEV_A], apps: true, first: false, v: 2 } });
+    const started = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(started.error, undefined, started.error?.message);
+    let code = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { code = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(code, /^[0-9]{6}$/);
+    const ok = await askB(c, "lock.pairCode", { workspace: "ws", code });
+    assert.equal(ok.error, undefined, ok.error?.message);
+    assert.ok((c.rB.core.inner.data.record("lock", "ws") as any)?.adoptFloor !== undefined);
+
+    // Even if Device B has a trusted personal signer and partial logs/bodies locally while `adoptFloor` is STILL pending,
+    // `lock.addStation` MUST fail closed with ZERO calls to `personal.say`, ZERO `lockPending`, and ZERO `lockBodies`!
+    const realPersonalB = c.rB.core.inner.adb.personal();
+    let sayCalls = 0;
+    const rootEntries = c.newMovedLogs![0]!.entries;
+    const partialOwn = rootEntries.slice(0, 2);
+    const proxyB = new Proxy(realPersonalB, {
+      get: (t, p) => {
+        if (p === "root") return (sub: string) => (sub === "s1" ? c.newPersonalRoot : (t as any).root(sub));
+        if (p === "standing") return (sub: string) => (sub === "s1" ? "member" : (t as any).standing(sub));
+        if (p === "keyId") return (sub: string) => (sub === "s1" ? (partialOwn[1]!.body as any).key : (t as any).keyId(sub));
+        if (p === "pinnedOf" || p === "entries" || p === "entriesWithPending") return (sub: string) => (sub === "s1" ? partialOwn : (t as any)[p](sub));
+        if (p === "say") {
+          return (...args: unknown[]) => {
+            sayCalls++;
+            return (t as any).say(...args);
+          };
+        }
+        return typeof (t as any)[p] === "function" ? (t as any)[p].bind(t) : (t as any)[p];
+      },
+    });
+    c.rB.core.inner.adb.personal = () => proxyB as never;
+
+    const addRes = await askB(c, "lock.addStation", { workspace: "ws", station: S3, code: shortCode(S3) });
+    assert.equal(addRes.error?.code, "lock_moved", "addStation MUST fail closed while adoptFloor is pending");
+    assert.equal(sayCalls, 0, "personal.say MUST NOT be invoked while adoptFloor is pending");
+    assert.equal(c.rB.core.inner.data.record("lockPending", "ws"), undefined, "zero lockPending rows written");
+    assert.equal(c.rB.core.inner.data.record("lockBodies", "ws"), undefined, "zero lockBodies rows written");
   } finally {
     c.cleanup();
   }
