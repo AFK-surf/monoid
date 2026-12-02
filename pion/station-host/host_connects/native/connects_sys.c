@@ -765,8 +765,20 @@ int hc_runner_connect(const char *path, int runner_pid) {
 
 int hc_pid_gone(int pid) {
   if (pid <= 1) return 1;
-  if (kill(pid, 0) == 0) return 0;
-  return errno == ESRCH ? 1 : 0;
+  if (kill(pid, 0) < 0) return errno == ESRCH ? 1 : 0;
+#ifndef __APPLE__
+  char p[64];
+  snprintf(p, sizeof(p), "/proc/%d/stat", pid);
+  FILE *f = fopen(p, "r");
+  if (!f) return 1;
+  char buf[512];
+  size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+  fclose(f);
+  buf[n] = '\0';
+  char *rp = strrchr(buf, ')');
+  if (rp && rp[1] == ' ' && (rp[2] == 'Z' || rp[2] == 'X')) return 1;
+#endif
+  return 0;
 }
 
 int32_t hc_sock_write_nb(int fd, const char *data, int32_t len) {

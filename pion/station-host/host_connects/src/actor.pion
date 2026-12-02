@@ -49,7 +49,8 @@ pub struct ConnectsRoutes {
   pub viewer_of : (host_http::Request) -> TerminalViewer
   pub pty_cmd : String
   pub offered : () -> Bool
-  pub chat_dir : (String) -> Option[String]
+  pub chat_dir_key : String
+  pub chat_dir_val : String
 }
 
 pub fn ConnectsRoutes::new(
@@ -61,20 +62,42 @@ pub fn ConnectsRoutes::new(
     viewer_of: viewer_of,
     pty_cmd: "/bin/sh",
     offered: fn() -> Bool { false },
-    chat_dir: fn(_cid : String) -> Option[String] { None },
+    chat_dir_key: "",
+    chat_dir_val: "",
   }
 }
 
 pub fn ConnectsRoutes::with_pty_cmd(self : ConnectsRoutes, cmd : String) -> ConnectsRoutes {
-  ConnectsRoutes::{ handle: self.handle, viewer_of: self.viewer_of, pty_cmd: cmd, offered: self.offered, chat_dir: self.chat_dir }
+  ConnectsRoutes::{
+    handle: self.handle,
+    viewer_of: self.viewer_of,
+    pty_cmd: cmd,
+    offered: self.offered,
+    chat_dir_key: self.chat_dir_key,
+    chat_dir_val: self.chat_dir_val,
+  }
 }
 
 pub fn ConnectsRoutes::with_offered(self : ConnectsRoutes, offered : () -> Bool) -> ConnectsRoutes {
-  ConnectsRoutes::{ handle: self.handle, viewer_of: self.viewer_of, pty_cmd: self.pty_cmd, offered: offered, chat_dir: self.chat_dir }
+  ConnectsRoutes::{
+    handle: self.handle,
+    viewer_of: self.viewer_of,
+    pty_cmd: self.pty_cmd,
+    offered: offered,
+    chat_dir_key: self.chat_dir_key,
+    chat_dir_val: self.chat_dir_val,
+  }
 }
 
-pub fn ConnectsRoutes::with_chat_dir(self : ConnectsRoutes, chat_dir : (String) -> Option[String]) -> ConnectsRoutes {
-  ConnectsRoutes::{ handle: self.handle, viewer_of: self.viewer_of, pty_cmd: self.pty_cmd, offered: self.offered, chat_dir: chat_dir }
+pub fn ConnectsRoutes::with_chat_dir_entry(self : ConnectsRoutes, chat_key : String, dir : String) -> ConnectsRoutes {
+  ConnectsRoutes::{
+    handle: self.handle,
+    viewer_of: self.viewer_of,
+    pty_cmd: self.pty_cmd,
+    offered: self.offered,
+    chat_dir_key: chat_key,
+    chat_dir_val: dir,
+  }
 }
 
 fn caller_for_viewer(v : TerminalViewer) -> DriveCaller {
@@ -198,7 +221,8 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
   }))
   let pty_cmd = self.pty_cmd
   let offered_fn = self.offered
-  let chat_dir_fn = self.chat_dir
+  let cd_key = self.chat_dir_key
+  let cd_val = self.chat_dir_val
   routes.pattern("POST", "/admin/api/terminals/:id/view", host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
     let viewer = viewer_of(req)
     let prefix = "/admin/api/terminals/"
@@ -229,8 +253,12 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
     }
     let h_conn = h.clone()
     let cmd = pty_cmd
-    let cdir = chat_dir_fn
+    let k_copy = own_str(cd_key)
+    let v_copy = own_str(cd_val)
     host_http::HijackDecision::Accept(fn(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken) -> Unit {
+      let cdir = fn(cid : String) -> Option[String] {
+        if k_copy != "" && cid == k_copy { Some(v_copy) } else { None }
+      }
       let _ = (move h_conn).serve_terminal_view(
         w, fd, term_id, viewer, cmd, token, 15000, offered=is_offered, initial_bytes=move initial, chat_dir=cdir,
       )

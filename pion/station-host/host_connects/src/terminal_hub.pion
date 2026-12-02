@@ -6,6 +6,8 @@ import "terminals_proto"
 let TERM_VIEW_MAILBOX_CAP : Int = 1024
 let TERM_VIEW_MAX_BYTES : Int = 1048576
 let TERM_VIEW_PENDING_MAX : Int = 512
+pub let MAX_TERM_PENDING_IN_BYTES : Int = 262144
+let TERM_PENDING_IN_LOW_WATER : Int = 131072
 
 struct TermView {
   id : Int
@@ -25,6 +27,7 @@ struct ManagedTerminal {
   tx_box : host_runtime::Mailbox[RunnerTx]
   reader_stop : host_runtime::CancelToken
   abort_flag : AtomicInt
+  pending_in_bytes : AtomicInt
   mut detached : Bool
   mut cols : Int
   mut rows : Int
@@ -41,8 +44,8 @@ struct ManagedTerminal {
 pub enum HubCmd {
   ReserveNew(Channel[Result[String, (Int, String)]])
   CancelReserve(String)
-  CommitNew(String, String, String, String, String, Option[String], Int, Int, Bool, Bool, Int, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(Int, String), (Int, String)]])
-  Attach(String, String, Int, Int, Bool, Bool, Bool, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(Int, String), (Int, String)]])
+  CommitNew(String, String, String, String, String, Option[String], Int, Int, Bool, Bool, Int, Int, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(Int, String, AtomicInt), (Int, String)]])
+  Attach(String, String, Int, Int, Bool, Bool, Bool, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(Int, String, AtomicInt), (Int, String)]])
   Detach(String, Int, Channel[Unit])
   WritePty(String, Int, String, Channel[Bool])
   Resize(String, Int, Int, Int, Channel[Unit])
@@ -50,6 +53,7 @@ pub enum HubCmd {
   EndTerminal(String, String, Channel[Bool])
   KillAll(Channel[Int])
   LiveCount(Channel[Int])
+  PendingInBytes(String, Channel[Int])
   RunnerOut(String, Int64, String)
   RunnerScreen(String, Int64, String, Int, Int)
   RunnerScreenErr(String, String)
@@ -210,13 +214,15 @@ fn spawn_runner_io(
   cmds : Channel[HubCmd],
   r_stop : host_runtime::CancelToken,
   abort_flag : AtomicInt,
+  pending_in_bytes : AtomicInt,
   id : String,
   sock_fd : Int,
+  runner_pid : Int,
   tx_box : host_runtime::Mailbox[RunnerTx],
 ) -> Unit {
   let r_id = own_str(id)
   spawn(s, fn() -> Unit {
-    run_term_runner_io(w, cmds, r_stop, abort_flag, r_id, sock_fd, tx_box)
+    run_term_runner_io(w, cmds, r_stop, abort_flag, pending_in_bytes, r_id, sock_fd, runner_pid, tx_box)
   })
 }
 
@@ -244,6 +250,7 @@ fn run_terminals_hub_pump(
       }
       let r_stop = host_runtime::CancelToken::new()
       let abort_flag = AtomicInt::new(0)
+      let pending_in_bytes = AtomicInt::new(0)
       let t = ManagedTerminal::{
         id: own_str(ar.id),
         workspace: own_str(ar.workspace),
@@ -251,6 +258,7 @@ fn run_terminals_hub_pump(
         tx_box: tx_box,
         reader_stop: r_stop,
         abort_flag: abort_flag,
+        pending_in_bytes: pending_in_bytes,
         detached: false,
         cols: ar.cols,
         rows: ar.rows,
@@ -270,7 +278,7 @@ fn run_terminals_hub_pump(
       )) {
         let _ = reg_ch.recv_timeout(1000L)
       }
-      spawn_runner_io(w, s, hub_cmds, r_stop, abort_flag, ar.id, ar.sock_fd, tx_box)
+      spawn_runner_io(w, s, hub_cmds, r_stop, abort_flag, pending_in_bytes, ar.id, ar.sock_fd, ar.runner_pid, tx_box)
     }
     let _ = hub_ready.send(())
 
@@ -320,7 +328,7 @@ fn run_terminals_hub_pump(
           HubCmd::CancelReserve(id) => {
             let _ = reserved.remove(id)
           }
-          HubCmd::CommitNew(id, workspace, by, by_email, cwd, chat, cols, rows, ask_control, read_only, sock_fd, out_box, queued_bytes, evict_tok, reply) => {
+          HubCmd::CommitNew(id, workspace, by, by_email, cwd, chat, cols, rows, ask_control, read_only, sock_fd, runner_pid, out_box, queued_bytes, evict_tok, reply) => {
             let _ = reserved.remove(id)
             match save_terminal_meta(data_dir, id, workspace, by, by_email, cwd, chat, hc_wall_ms()) {
               Err(e) => {
@@ -353,6 +361,7 @@ fn run_terminals_hub_pump(
                     }
                     let r_stop = host_runtime::CancelToken::new()
                     let abort_flag = AtomicInt::new(0)
+                    let pending_in_bytes = AtomicInt::new(0)
                     let t = ManagedTerminal::{
                       id: own_str(id),
                       workspace: own_str(workspace),
@@ -360,6 +369,7 @@ fn run_terminals_hub_pump(
                       tx_box: tx_box,
                       reader_stop: r_stop,
                       abort_flag: abort_flag,
+                      pending_in_bytes: pending_in_bytes,
                       detached: false,
                       cols: cols,
                       rows: rows,
@@ -374,8 +384,8 @@ fn run_terminals_hub_pump(
                     }
                     let init_state = state_frame_for(t, view_id)
                     terms.set(id, t)
-                    let _ = reply.send(Ok((view_id, init_state)))
-                    spawn_runner_io(w, s, hub_cmds, r_stop, abort_flag, id, sock_fd, tx_box)
+                    let _ = reply.send(Ok((view_id, init_state, pending_in_bytes)))
+                    spawn_runner_io(w, s, hub_cmds, r_stop, abort_flag, pending_in_bytes, id, sock_fd, runner_pid, tx_box)
                   }
                 }
               }
@@ -410,7 +420,7 @@ fn run_terminals_hub_pump(
                   refresh_other_screens(t, view_id)
                 }
                 request_screen_for(t, new_view)
-                let _ = reply.send(Ok((view_id, init_state)))
+                let _ = reply.send(Ok((view_id, init_state, t.pending_in_bytes)))
               }
               _ => {
                 let _ = reply.send(Err((404, "no such terminal: it ended, or the station was set up anew")))
@@ -427,6 +437,10 @@ fn run_terminals_hub_pump(
                 if t.typing_view == view_id { t.typing_view = 0 }
                 if t.ended && t.views.length() == 0 {
                   drop_terminal_entry(data_dir, connects_box, terms, term_id)
+                } else if t.detached && t.views.length() == 0 {
+                  // Control socket detached while runner stays alive: drop in-memory entry
+                  // without deleting `<data>/run/terminals/<id>.json` so re-adoption works.
+                  let _ = terms.remove(term_id)
                 } else {
                   broadcast_state(t)
                 }
@@ -438,7 +452,14 @@ fn run_terminals_hub_pump(
           HubCmd::WritePty(term_id, view_id, data, reply) => {
             let ok = match terms.get(term_id) {
               Some(t) if !t.ended && !t.detached && t.typing_view == view_id => {
-                send_runner_tx(t, RunnerTx::Write(own_str(data)))
+                let dlen = data.length()
+                let _ = t.pending_in_bytes.fetch_add(dlen)
+                if send_runner_tx(t, RunnerTx::Write(own_str(data))) {
+                  true
+                } else {
+                  let _ = t.pending_in_bytes.fetch_add(0 - dlen)
+                  false
+                }
               }
               _ => false
             }
@@ -505,6 +526,13 @@ fn run_terminals_hub_pump(
           }
           HubCmd::LiveCount(reply) => {
             let _ = reply.send(count_live_terminals(terms))
+          }
+          HubCmd::PendingInBytes(term_id, reply) => {
+            let n = match terms.get(term_id) {
+              Some(t) => t.pending_in_bytes.load()
+              None => 0
+            }
+            let _ = reply.send(n)
           }
           HubCmd::RunnerOut(term_id, at, data) => {
             match terms.get(term_id) {
@@ -596,7 +624,13 @@ fn run_terminals_hub_pump(
           }
           HubCmd::RunnerDetached(term_id, ack) => {
             match terms.get(term_id) {
-              Some(t) => { t.detached = true }
+              Some(t) => {
+                t.detached = true
+                for v in t.views { send_view_nb(v, "") }
+                if t.views.length() == 0 {
+                  let _ = terms.remove(term_id)
+                }
+              }
               None => ()
             }
             let _ = ack.send(())

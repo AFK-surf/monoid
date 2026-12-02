@@ -361,8 +361,11 @@ jobs:
           inbox="${STILLFAIL_NATIVE_INBOX:-${RUNNER_TEMP:-/tmp}/natives}"
           mkdir -p "$inbox"
           art="natives-linux-x64-other-$GITHUB_SHA"
+          # Share the exact same wall-clock deadline (`JOB_END - 70`) with `acquire-shell-station.sh`
+          # so the two waits never stack past the 3-minute job budget.
+          deadline=$(( JOB_END - 70 ))
           run=""
-          for _ in $(seq 1 24); do
+          while [ "$(date +%s)" -lt "$deadline" ]; do
             [ -n "$run" ] || run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].id // empty' || true)"
             if [ -n "$run" ]; then
               found="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" --jq '[.artifacts[] | select((.expired | not) and .name == "'"$art"'") | .name][0] // empty' || true)"
@@ -374,7 +377,7 @@ jobs:
             fi
             sleep 5
           done
-          echo "::warning::same-SHA artifact $art not found in pipeline run ${run:-none}"
+          echo "::warning::same-SHA artifact $art not found before shared deadline (run=${run:-none})"
       - name: Build the host and hand stations between the engines
         env:
           GH_TOKEN: ${{ github.token }}

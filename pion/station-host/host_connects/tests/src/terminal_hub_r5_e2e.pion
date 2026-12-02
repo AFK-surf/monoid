@@ -7,6 +7,36 @@ import "terminals_proto"
 extern "C" fn setenv(name : Ptr, value : Ptr, overwrite : Int) -> Int
 extern "C" fn unsetenv(name : Ptr) -> Int
 extern "C" fn kill(pid : Int, sig : Int) -> Int
+extern "C" fn hc_runner_connect(path : Ptr, runner_pid : Int) -> Int
+extern "C" fn hc_runner_write(fd : Int, data : Ptr, len : Int) -> Int
+extern "C" fn hc_fs_close_root(fd : Int) -> Int
+
+fn r5_write_all_nb(w : World, fd : Int, data : String, timeout_ms : Int) -> Bool {
+  let mut off = 0
+  let total = data.length()
+  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  while off < total && clock_monotonic_us() < deadline {
+    let chunk = if off == 0 { data } else { data.slice(off, total) }
+    let n = tcp_write(w, fd, chunk)
+    if n > 0 {
+      off += n
+    } else {
+      sleep_ms(w, 2)
+    }
+  }
+  off >= total
+}
+
+fn r5_extract_json_str(raw : String, key : String) -> String {
+  let pat = "\"" + key + "\":\""
+  let idx = raw.index_of(pat)
+  if idx < 0 { return "" }
+  let start = idx + pat.length()
+  let rest = raw.slice(start, raw.length())
+  let end = rest.index_of("\"")
+  if end < 0 { return "" }
+  rest.slice(0, end)
+}
 
 fn r5_http_viewer(req : host_http::Request) -> host_connects::TerminalViewer {
   let role = req.head.header("x-test-role").unwrap_or("rw")
@@ -59,13 +89,10 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
     let ready : Channel[Bool] = Channel::new(1)
     let routes = host_http::Routes::new()
     let viewer_of = fn(req : host_http::Request) -> host_connects::TerminalViewer { r5_http_viewer(req) }
-    let chat_dir_cb = fn(cid : String) -> Option[String] {
-      if cid == "c-r5-test" { Some(chat_ws) } else { None }
-    }
     host_connects::ConnectsRoutes::new(h.clone(), viewer_of)
     .with_pty_cmd("")
     .with_offered(fn() -> Bool { true })
-    .with_chat_dir(chat_dir_cb)
+    .with_chat_dir_entry("c-r5-test", chat_ws)
     .register(routes)
 
     scope(w, fn(s : Scope) -> Unit {
@@ -140,6 +167,37 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       }
       if !r4_read_until_fast(w, fd_a, "PASTE_DONE", 8000) {
         err_msg = Some("P1-2: Terminal A 64KiB paste did not finish")
+        tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
+      }
+      // ── (2a) R7 P1-3: Sustained 320 KiB burst enforces pending_in_bytes <= 256 KiB + 64 KiB & resumes cleanly ──
+      let _ = tcp_write(w, fd_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "cat >/dev/null <<'R7_EOF'\n"))
+      let _ = hub_read_until(w, fd_a, "R7_EOF", 10)
+      let frame64 = host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, paste64)
+      let tail_r7 = host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "R7_EOF\nprintf '%s%s\\n' R7_PASTE_ OK\n")
+      let mut peak_pending = 0
+      let limit_pending = host_connects::MAX_TERM_PENDING_IN_BYTES + 65536
+      for _ in 0..<5 {
+        if !r5_write_all_nb(w, fd_a, frame64, 5000) {
+          err_msg = Some("R7 P1-3: failed writing 64KiB frame under backpressure")
+          tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
+        }
+        let cur = h.terminal_pending_in_bytes(live_term_id)
+        if cur > peak_pending { peak_pending = cur }
+        if cur > limit_pending {
+          err_msg = Some("R7 P1-3: pending_in_bytes exceeded bound: " + cur.to_string() + " > " + limit_pending.to_string())
+          tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
+        }
+      }
+      if !r5_write_all_nb(w, fd_a, tail_r7, 5000) {
+        err_msg = Some("R7 P1-3: failed writing R7_EOF tail under backpressure")
+        tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
+      }
+      if !r4_read_until_fast(w, fd_a, "R7_PASTE_OK", 15000) {
+        err_msg = Some("R7 P1-3: 320KiB backpressured paste did not resume and finish")
+        tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
+      }
+      if h.terminal_pending_in_bytes(live_term_id) != 0 {
+        err_msg = Some("R7 P1-3: pending_in_bytes did not drain to 0 after paste")
         tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
       }
       // Exit Terminal B cleanly so after restart its ID returns 404.
@@ -246,8 +304,31 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
         tcp_close(w, fd_spec); tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
       }
       tcp_close(w, fd_spec)
-      // Detach fd_a WITHOUT killing live_term_id so Hub 2 can adopt it!
+      // ── (3b) R7 P1-2: Control socket replacement/EOF while runner stays alive must preserve metadata! ──
+      let live_manifest = fs_read(w, data_dir + "/run/runners/" + live_term_id + ".json").unwrap_or("")
+      let live_sock_path = r5_extract_json_str(live_manifest, "socket")
+      if live_sock_path == "" {
+        err_msg = Some("R7 P1-2: could not parse socket from manifest: " + live_manifest)
+        tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
+      }
+      // Attaching a second direct socket to the runner replaces & EOFs Hub 1's control socket
+      // while the runner process and shell remain alive.
+      let probe_fd = hc_runner_connect(live_sock_path.as_cstr(), 0)
+      if probe_fd < 0 {
+        err_msg = Some("R7 P1-2: probe connect to live runner socket failed")
+        tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
+      }
+      let attach_line = "{\"op\":\"attach\"}\n"
+      let _ = hc_runner_write(probe_fd, attach_line.as_cstr(), attach_line.length())
+      sleep_ms(w, 50)
+      let _ = hc_fs_close_root(probe_fd)
+      // Detach fd_a (last view leaves Hub 1) and assert metadata file is STILL preserved on disk!
       tcp_close(w, fd_a)
+      sleep_ms(w, 100)
+      if !fs_exists(w, data_dir + "/run/terminals/" + live_term_id + ".json") {
+        err_msg = Some("R7 P1-2: control socket disconnect deleted metadata of still-live runner!")
+        host_runtime::cancel(http_tok); return
+      }
 
       // ── (4) P2-3: Default cwd = head.cwd ?? chat_dir(chat) ?? $HOME ──
       let head_chat = terminals_proto::TerminalHead::{
@@ -293,6 +374,48 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
     tcp_close(w, listener)
   })
   let _ = unsetenv("STILLFAIL_MESH_FRONT".as_cstr())
+  if err_msg.is_some() { return Err(err_msg.unwrap_or("unknown")) }
+
+  // ── (4b) R7 P1-1: CommitNew metadata persist failure fails closed (503) & closes sock_fd once ──
+  let bad_dir = base + "/hub_r7_bad_meta"
+  let _ = fs_mkdir_p(w, bad_dir + "/run")
+  let _ = fs_write(w, bad_dir + "/run/terminals", "not-a-dir")
+  let _ = host_connects::with_connects(w, bad_dir, "", fn(h_bad : host_connects::ConnectsHandle) -> Unit {
+    let listener = tcp_listen(w, "127.0.0.1", 0)
+    if listener < 0 { err_msg = Some("r7 bad_meta tcp_listen failed"); return }
+    let port = tcp_local_port(w, listener)
+    let inbox_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+    let inbox = match inbox_res {
+      Ok(b) => b
+      Err(e) => { tcp_close(w, listener); err_msg = Some(e); return }
+    }
+    let http_tok = host_runtime::CancelToken::new()
+    let ready : Channel[Bool] = Channel::new(1)
+    let routes = host_http::Routes::new()
+    let viewer_bad = fn(req : host_http::Request) -> host_connects::TerminalViewer { r5_http_viewer(req) }
+    host_connects::ConnectsRoutes::new(h_bad.clone(), viewer_bad)
+    .with_offered(fn() -> Bool { true })
+    .register(routes)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let _ = host_http::serve_routes(w, None, http_tok, listener, host_http::Door::Admin, inbox, fn() -> String { "{}" }, ready, move routes)
+        inbox.stop()
+      })
+      if ready.recv() == Some(true) {
+        let req_bad = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_rw + "\n"
+        match http_req_all(w, port, req_bad) {
+          Ok(resp) => if !resp.contains("503") {
+            err_msg = Some("R7 P1-1: expected 503 on metadata persist failure, got: " + resp)
+          }
+          Err(e) => { err_msg = Some("R7 P1-1: http_req_all failed: " + e) }
+        }
+      }
+      host_runtime::cancel(http_tok)
+    })
+    inbox.release(w)
+    h_bad.end_all_terminals()
+    tcp_close(w, listener)
+  })
   if err_msg.is_some() { return Err(err_msg.unwrap_or("unknown")) }
 
   // ── (5) P1-3: Restart Hub 2 on same data_dir -> adopts `live_term_id`, rejects `ended_term_id` (404) ──

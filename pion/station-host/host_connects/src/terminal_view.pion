@@ -172,6 +172,7 @@ pub fn ConnectsHandle::serve_terminal_view(
   let ws_owned = own_str(viewer.workspace)
   let mut view_id = 0
   let mut init_state = ""
+  let mut in_pending = AtomicInt::new(0)
   let mut open_err : Option[(Int, String)] = None
 
   if is_new {
@@ -193,8 +194,8 @@ pub fn ConnectsHandle::serve_terminal_view(
               let _ = self.hub_cmds.send(HubCmd::CancelReserve(own_str(new_id)))
               open_err = Some((503, e))
             }
-            Ok(sock_fd) => {
-              let commit_ch : Channel[Result[(Int, String), (Int, String)]] = Channel::new(1)
+            Ok((sock_fd, runner_pid)) => {
+              let commit_ch : Channel[Result[(Int, String, AtomicInt), (Int, String)]] = Channel::new(1)
               let ok_send = self.hub_cmds.send(HubCmd::CommitNew(
                 own_str(new_id),
                 own_str(ws_owned),
@@ -207,31 +208,32 @@ pub fn ConnectsHandle::serve_terminal_view(
                 ask_control,
                 viewer.read_only,
                 sock_fd,
+                runner_pid,
                 out_box,
                 queued_bytes,
                 evict_tok,
                 commit_ch,
               ))
               if !ok_send {
+                // Hub never received `CommitNew`; caller still owns `sock_fd`.
                 let _ = runner_send_kill(sock_fd)
                 let _ = hc_fs_close_root(sock_fd)
                 open_err = Some((503, "terminals hub stopped"))
               } else {
+                // Once `CommitNew` is enqueued, Hub is the sole owner of `sock_fd`
+                // and kills/closes it on any error path; never double-close here.
                 match commit_ch.recv() {
-                  Some(Ok((vid, st_frame))) => {
+                  Some(Ok((vid, st_frame, pending_ctr))) => {
                     active_id = own_str(new_id)
                     view_id = vid
                     init_state = st_frame
+                    in_pending = pending_ctr
                     self.register_terminal_record(own_str(active_id), own_str(ws_owned), own_str(viewer.name), own_str(cwd), cols, rows)
                   }
                   Some(Err(e)) => {
-                    let _ = runner_send_kill(sock_fd)
-                    let _ = hc_fs_close_root(sock_fd)
                     open_err = Some(e)
                   }
                   None => {
-                    let _ = runner_send_kill(sock_fd)
-                    let _ = hc_fs_close_root(sock_fd)
                     open_err = Some((503, "terminals hub stopped"))
                   }
                 }
@@ -244,14 +246,15 @@ pub fn ConnectsHandle::serve_terminal_view(
       }
     }
   } else {
-    let ch : Channel[Result[(Int, String), (Int, String)]] = Channel::new(1)
+    let ch : Channel[Result[(Int, String, AtomicInt), (Int, String)]] = Channel::new(1)
     if !self.hub_cmds.send(HubCmd::Attach(own_str(active_id), ws_owned, cols, rows, ask_control, ask_taken, viewer.read_only, out_box, queued_bytes, evict_tok, ch)) {
       open_err = Some((503, "terminals hub stopped"))
     } else {
       match ch.recv() {
-        Some(Ok((vid, st_frame))) => {
+        Some(Ok((vid, st_frame, pending_ctr))) => {
           view_id = vid
           init_state = st_frame
+          in_pending = pending_ctr
         }
         Some(Err(e)) => { open_err = Some(e) }
         None => { open_err = Some((503, "terminals hub stopped")) }
@@ -281,12 +284,20 @@ pub fn ConnectsHandle::serve_terminal_view(
   let mut client_overflow = resp_head + init_state
   let mut in_buf = carry
   let mut pty_ended = false
+  let mut in_paused = false
   let mut running = true
 
   while running && !host_runtime::cancelled(token) && !host_runtime::cancelled(evict_tok) {
+    let cur_pending = in_pending.load()
+    if !in_paused && cur_pending >= MAX_TERM_PENDING_IN_BYTES {
+      in_paused = true
+    } else if in_paused && cur_pending < TERM_PENDING_IN_LOW_WATER {
+      in_paused = false
+    }
     // Strictly preserve arrival order of INPUT, RESIZE, and CONTROL frames
-    // (1:1 with station/src/terminals/terminals.ts:301-343).
-    while running && !pty_ended {
+    // (1:1 with station/src/terminals/terminals.ts:301-343), pausing client intake
+    // when runner pending input reaches `MAX_TERM_PENDING_IN_BYTES`.
+    while running && !pty_ended && !in_paused {
       match decode_terminal_frame(in_buf) {
         Ok(Some((kind, payload, rest))) => {
           in_buf = rest
@@ -294,6 +305,9 @@ pub fn ConnectsHandle::serve_terminal_view(
             let wch : Channel[Bool] = Channel::new(1)
             if self.hub_cmds.send(HubCmd::WritePty(own_str(active_id), view_id, own_str(payload), wch)) {
               let _ = wch.recv()
+            }
+            if in_pending.load() >= MAX_TERM_PENDING_IN_BYTES {
+              in_paused = true
             }
           } else if kind == TERM_KIND_RESIZE && !viewer.read_only {
             match terminals_proto::TerminalSize::from_json(payload) {
@@ -343,10 +357,11 @@ pub fn ConnectsHandle::serve_terminal_view(
       break
     }
     let want_write = client.pending() > 0 || client_overflow.length() > 0
-    let want_read = !pty_ended && in_buf.length() < TERM_MAX_FRAME_WIRE
+    let want_read = !pty_ended && !in_paused && in_buf.length() < TERM_MAX_FRAME_WIRE
     let _ = reactor.interest(w, client.fd, want_read, want_write)
     let _ = reactor.interest(w, out_box.fd, client_overflow.length() < TERM_MAX_PTY_TX && !pty_ended, false)
-    let batch = match reactor.wait(w, 200) {
+    let wait_ms = if in_paused { 5 } else { 200 }
+    let batch = match reactor.wait(w, wait_ms) {
       Ok(xs) => xs
       Err(_) => break
     }
@@ -409,6 +424,12 @@ fn ConnectsHandle::detach_terminal_view(
   }
   out_box.stop()
   out_box.release(w)
+}
+
+pub fn ConnectsHandle::terminal_pending_in_bytes(self : ConnectsHandle, term_id : String) -> Int {
+  let ch : Channel[Int] = Channel::new(1)
+  if !self.hub_cmds.send(HubCmd::PendingInBytes(own_str(term_id), ch)) { return 0 }
+  ch.recv().unwrap_or(0)
 }
 
 pub fn ConnectsHandle::end_terminal(self : ConnectsHandle, term_id : String, workspace : String) -> Bool {
