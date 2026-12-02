@@ -168,6 +168,10 @@ int32_t up_mac_pid_in_bundle(int64_t pid, const char *app_path);
 // Read integer CFBundleVersion from a macOS .app bundle's Contents/Info.plist (returns > 0 on success, -1 otherwise).
 int64_t up_mac_bundle_build(const char *app_path);
 
+// Count running processes (excluding self) whose executable path lies inside `app_path/` on macOS.
+// Returns >= 0 on complete enumeration, -1 on enumeration/allocation failure (0 on non-macOS).
+int32_t up_mac_bundle_running_count(const char *app_path);
+
 #ifdef __cplusplus
 }
 #endif

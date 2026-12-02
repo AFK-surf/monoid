@@ -623,6 +623,7 @@ fn main {
     out
   })
   @ui.perf_also("screens", @sfpages.screens_perf)
+  let boot_ready_sent : Ref[Bool] = Ref::new(false)
   @ui.run_legacy_ctx(
     run_title(),
     fn(c) {
@@ -633,6 +634,10 @@ fn main {
       report_signed_in(c, accounts)
       report_bar_tick()
       @sfapp.view(c, core_source)
+      if !boot_ready_sent.val {
+        boot_ready_sent.val = true
+        host_tell("boot_ready", "", "", 1, 0) |> ignore
+      }
     },
     tree=@sfapp.app_tree(core_source),
   )

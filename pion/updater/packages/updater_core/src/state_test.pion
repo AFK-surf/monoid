@@ -176,3 +176,41 @@ test "bad_builds ring caps at MAX_BAD_BUILDS and deduplicates" {
   debug_assert(arr[0] == 9L, "oldest entries evicted FIFO")
   debug_assert(arr[arr.length() - 1] == 40L, "latest preserved without duplicate")
 }
+
+test "confirm_health rejects unverified negative trial_pid" {
+  let s0 = initial_state(1000L, now_unix=100L)
+  let s1 = match mark_staged(s0, 1001L, "/staged", 101L) {
+    Ok(s) => s
+    Err(e) => {
+      debug_assert(false, "mark_staged failed: " + e)
+      s0
+    }
+  }
+  let s2 = match begin_swap(s1, "/Applications/App.app", "/backup", 102L) {
+    Ok(s) => s
+    Err(e) => {
+      debug_assert(false, "begin_swap failed: " + e)
+      s1
+    }
+  }
+  let s3 = match enter_trial(s2, "nonce-neg", 103L) {
+    Ok(s) => s
+    Err(e) => {
+      debug_assert(false, "enter_trial failed: " + e)
+      s2
+    }
+  }
+  let s_pending = set_trial_pid(s3, -1L)
+  let r = HealthReceipt::{ build: 1001L, pid: 5555L, nonce: "nonce-neg", recorded_at: 104L }
+  let neg_rejected = match confirm_health(s_pending, r, 104L) {
+    Ok(_) => false
+    Err(_) => true
+  }
+  debug_assert(neg_rejected, "negative trial_pid must be rejected until verified")
+  let s_bound = set_trial_pid(s_pending, 5555L)
+  let bound_ok = match confirm_health(s_bound, r, 104L) {
+    Ok(_) => true
+    Err(_) => false
+  }
+  debug_assert(bound_ok, "bound trial_pid succeeds")
+}

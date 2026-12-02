@@ -827,4 +827,9 @@ int64_t up_mac_bundle_build(const char *app_path) {
   return -1;
 }
 
+int32_t up_mac_bundle_running_count(const char *app_path) {
+  (void)app_path;
+  return 0;
+}
+
 #endif // _WIN32

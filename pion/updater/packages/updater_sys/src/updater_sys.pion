@@ -88,6 +88,7 @@ extern "C" fn up_mac_open_app(
 extern "C" fn up_mac_terminate_bundle(app_path : Ptr, grace_ms : Int64) -> Int
 extern "C" fn up_mac_pid_in_bundle(pid : Int64, app_path : Ptr) -> Int
 extern "C" fn up_mac_bundle_build(app_path : Ptr) -> Int64
+extern "C" fn up_mac_bundle_running_count(app_path : Ptr) -> Int
 
 fn take_owned_bytes(p : Ptr, n : Int64) -> Option[Bytes] {
   if ptr_is_null(p) {
@@ -549,6 +550,12 @@ pub fn mac_bundle_build(app_path : String) -> Option[Int64] {
   let v = up_mac_bundle_build(app_path.as_cstr())
   let _ = app_path.length()
   if v > 0L { Some(v) } else { None }
+}
+
+pub fn mac_bundle_running_count(app_path : String) -> Int {
+  let r = up_mac_bundle_running_count(app_path.as_cstr())
+  let _ = app_path.length()
+  r
 }
 
 pub fn setenv(name : String, value : String) -> Bool {

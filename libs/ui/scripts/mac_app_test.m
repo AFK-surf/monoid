@@ -129,11 +129,30 @@ static BOOL test_updater_spawn(NSString *exe, NSArray<NSString *> *args, BOOL de
   }
   return YES;
 }
+static BOOL updater_accept_should_reject;
+static BOOL test_updater_spawn_accept(NSString *exe, NSArray<NSString *> *args, NSString *acceptPath, NSString **why) {
+  @synchronized(updater_spawn_calls) {
+    if (!updater_spawn_calls) updater_spawn_calls = [NSMutableArray array];
+    [updater_spawn_calls addObject:@{
+      @"exe" : exe ?: @"",
+      @"args" : args ?: @[],
+      @"detached" : @(YES),
+      @"acceptPath" : acceptPath ?: @"",
+    }];
+  }
+  if (updater_spawn_sem) dispatch_semaphore_signal(updater_spawn_sem);
+  if (updater_spawn_should_fail || updater_accept_should_reject) {
+    if (why) *why = updater_accept_should_reject ? @"simulated preflight rejection" : @"simulated spawn error";
+    return NO;
+  }
+  return YES;
+}
 #define MB_MAC_APP_VERSION() (fake_app_ver)
 #define MB_MAC_UPDATER_STATE_DIR() (fake_updater_state_dir ?: NSTemporaryDirectory())
 #define MB_MAC_UPDATER_HELPER() (fake_updater_helper ?: @"")
 #define MB_MAC_UPDATER_HOME() (fake_updater_home ?: [NSURL fileURLWithPath:@"/Applications/Test.app"])
 #define MB_MAC_UPDATER_SPAWN(exe, args, detached, why) test_updater_spawn((exe), (args), (detached), (why))
+#define MB_MAC_UPDATER_SPAWN_ACCEPT(exe, args, accept_path, why) test_updater_spawn_accept((exe), (args), (accept_path), (why))
 #define MB_MAC_TERMINATE() (updater_terminate_calls++)
 
 #import "mac_app.m"
@@ -1192,9 +1211,9 @@ int main(void) {
     CHECK(mb_host_notice_state(2) == 1);
     CHECK(mb_host_notice_state(2) == -1);
   }
-  // 14. Crash-safe updater delegation: startup recovery/cold-launch watchdog, first-frame commit-health,
-  //     applicationWillTerminate quit-time apply, NSWorkspaceWillPowerOffNotification shutdown guard,
-  //     and mb_host_update_apply deduplication.
+  // 14. Crash-safe updater delegation: startup recovery/handoff, deferred next-launch quit-time update,
+  //     boot-ready gated first-frame commit-health, bundle-path & child-window guards, badBuilds filtering,
+  //     staged GC, preflight accept-file handshake, and NSWorkspaceWillPowerOffNotification reset.
   @autoreleasepool {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *tmpRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:
@@ -1202,7 +1221,9 @@ int main(void) {
     CHECK([fm createDirectoryAtPath:tmpRoot withIntermediateDirectories:YES attributes:nil error:NULL]);
     NSString *stateDir = [tmpRoot stringByAppendingPathComponent:@"state"];
     NSString *srcHelper = [tmpRoot stringByAppendingPathComponent:@"fake-helper"];
+    NSString *stagedApp = [tmpRoot stringByAppendingPathComponent:@"Staged.app"];
     CHECK([fm createDirectoryAtPath:stateDir withIntermediateDirectories:YES attributes:nil error:NULL]);
+    CHECK([fm createDirectoryAtPath:stagedApp withIntermediateDirectories:YES attributes:nil error:NULL]);
     CHECK([@"#!/bin/sh\nexit 0\n" writeToFile:srcHelper atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     chmod(srcHelper.fileSystemRepresentation, 0755);
 
@@ -1213,50 +1234,115 @@ int main(void) {
     updater_spawn_calls = [NSMutableArray array];
     updater_terminate_calls = 0;
     updater_spawn_should_fail = NO;
+    updater_accept_should_reject = NO;
     system_powering_off = NO;
+    system_powering_off_at = 0;
     update_applying_now = NO;
+    update_app_ready = NO;
     update_health_sent = NO;
+    unsetenv("MBUI_WINDOW");
+    unsetenv("MBUI_WINDOW_OF");
 
     NSString *journalPath = [stateDir stringByAppendingPathComponent:@"state.json"];
+    NSString *targetPath = fake_updater_home.path;
 
-    // 14a. Startup check: no journal or committed journal spawns nothing.
-    update_startup_check();
+    // 14a. Startup check: idle/committed spawns nothing and garbage-collects orphaned `stage-*` dirs.
+    NSString *stageRoot = update_stage_root(fake_updater_home);
+    NSString *orphanStage = [stageRoot stringByAppendingPathComponent:@"stage-999-orphan"];
+    CHECK([fm createDirectoryAtPath:orphanStage withIntermediateDirectories:YES attributes:nil error:NULL]);
+    CHECK(!update_startup_check());
     CHECK(updater_spawn_calls.count == 0);
+    CHECK(![fm fileExistsAtPath:orphanStage]);
+
     CHECK([@"{\"phase\":\"committed\",\"currentBuild\":1200,\"trialBuild\":0,\"trialPid\":0}"
            writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
-    update_startup_check();
+    CHECK(!update_startup_check());
     CHECK(updater_spawn_calls.count == 0);
 
-    // Quit-time cold launch (`phase=trial`, `trialPid=0`, `trialBuild=cur`) spawns detached cold watchdog.
-    CHECK([@"{\"phase\":\"trial\",\"currentBuild\":1199,\"trialBuild\":1200,\"trialPid\":0}"
-           writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
-    update_startup_check();
-    CHECK(updater_spawn_calls.count == 1);
-    NSArray<NSString *> *coldArgs = updater_spawn_calls[0][@"args"];
-    CHECK([updater_spawn_calls[0][@"detached"] boolValue]);
-    CHECK(coldArgs.count >= 6 && [coldArgs[0] isEqualToString:@"recover"] && [coldArgs containsObject:@"--watch-cold-pid"]);
-    // Helper must have been copied outside source into `<state_dir>/bin/updater-1200`.
-    CHECK([updater_spawn_calls[0][@"exe"] hasPrefix:[stateDir stringByAppendingPathComponent:@"bin/updater-1200"]]);
+    // Active watched trial for THIS process (`trialBuild == cur && trialPid == getpid()`) MUST NOT spawn recover!
+    NSString *activeTrialJson = [NSString stringWithFormat:
+                                 @"{\"phase\":\"trial\",\"currentBuild\":1199,\"trialBuild\":1200,\"trialPid\":%d,\"targetPath\":\"%@\"}",
+                                 (int)getpid(), targetPath];
+    CHECK([activeTrialJson writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    CHECK(!update_startup_check());
+    CHECK(updater_spawn_calls.count == 0);
 
-    // Interrupted `swapping` spawns detached `recover`.
+    // Interrupted `swapping`: spawns `recover --caller-pid --reopen 1 --accept-file`; exits cleanly when handoff accepted.
     [updater_spawn_calls removeAllObjects];
+    updater_terminate_calls = 0;
+    updater_accept_should_reject = NO;
     CHECK([@"{\"phase\":\"swapping\",\"currentBuild\":1200,\"trialBuild\":1201,\"trialPid\":0}"
            writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
-    update_startup_check();
+    CHECK(update_startup_check());
     CHECK(updater_spawn_calls.count == 1);
-    CHECK([updater_spawn_calls[0][@"args"][0] isEqualToString:@"recover"]);
-    CHECK(![updater_spawn_calls[0][@"args"] containsObject:@"--watch-cold-pid"]);
+    CHECK(updater_terminate_calls == 1);
+    NSArray<NSString *> *recArgs = updater_spawn_calls[0][@"args"];
+    CHECK([recArgs[0] isEqualToString:@"recover"] && [recArgs containsObject:@"--caller-pid"] &&
+          [recArgs containsObject:@"--accept-file"]);
+    CHECK([updater_spawn_calls[0][@"exe"] hasPrefix:[stateDir stringByAppendingPathComponent:@"bin/updater-1200"]]);
 
-    // 14b. First-frame commit-health fires once for active trial and skips committed journal.
+    // When recover cleans in-place (does not signal handoff), startup continues without terminating.
     [updater_spawn_calls removeAllObjects];
+    updater_terminate_calls = 0;
+    updater_accept_should_reject = YES;
+    CHECK(!update_startup_check());
+    CHECK(updater_spawn_calls.count == 1);
+    CHECK(updater_terminate_calls == 0);
+    updater_accept_should_reject = NO;
+
+    // 14b. Quit-time update writes `pending-apply.json` without touching target; next startup hands off to `apply-mac --reopen 1`.
+    [updater_spawn_calls removeAllObjects];
+    updater_terminate_calls = 0;
     CHECK([@"{\"phase\":\"committed\",\"currentBuild\":1200,\"trialBuild\":0,\"trialPid\":0}"
            writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    update_applying_now = NO;
+    system_powering_off = NO;
+    update_phase = @"ready";
+    update_staged = [NSURL fileURLWithPath:stagedApp];
+    update_staged_build = 1205;
+    MBAppDelegate *del = [MBAppDelegate new];
+    [del applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification object:nil]];
+    // Quit-time update MUST NOT spawn helper during quit; it persists `pending-apply.json`.
+    CHECK(updater_spawn_calls.count == 0);
+    CHECK([fm fileExistsAtPath:update_pending_apply_path()]);
+    // Next launch consumes `pending-apply.json` and hands off to `apply-mac --reopen 1 --accept-file`.
+    update_applying_now = NO;
+    CHECK(update_startup_check());
+    CHECK(![fm fileExistsAtPath:update_pending_apply_path()]);
+    CHECK(updater_spawn_calls.count == 1);
+    CHECK(updater_terminate_calls == 1);
+    NSArray<NSString *> *deferArgs = updater_spawn_calls[0][@"args"];
+    CHECK([deferArgs[0] isEqualToString:@"apply-mac"] && [deferArgs containsObject:@"--accept-file"]);
+    NSUInteger deferReopenIdx = [deferArgs indexOfObject:@"--reopen"];
+    CHECK(deferReopenIdx != NSNotFound && deferReopenIdx + 1 < deferArgs.count &&
+          [deferArgs[deferReopenIdx + 1] isEqualToString:@"1"]);
+
+    // 14c. First-frame commit-health: blocked until `mb_host_update_mark_ready()`, blocked on mismatched targetPath,
+    //      blocked in child windows (`MBUI_WINDOW`), and fires once when ready + matching target.
+    [updater_spawn_calls removeAllObjects];
+    NSString *wrongTargetJson = @"{\"phase\":\"trial\",\"currentBuild\":1199,\"trialBuild\":1200,\"trialPid\":0,\"targetPath\":\"/Elsewhere/Other.app\"}";
+    CHECK([wrongTargetJson writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    // Error page rendered (`update_app_ready == NO`) MUST NOT commit health!
+    update_app_ready = NO;
     update_health_sent = NO;
     update_commit_health_once();
-    CHECK(update_health_sent && updater_spawn_calls.count == 0);
+    CHECK(!update_health_sent && updater_spawn_calls.count == 0);
 
-    CHECK([@"{\"phase\":\"trial\",\"currentBuild\":1199,\"trialBuild\":1200,\"trialPid\":0}"
-           writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    // Even once app is ready, a copy at a different bundle path MUST NOT commit health for another target!
+    mb_host_update_mark_ready();
+    update_health_sent = NO;
+    update_commit_health_once();
+    CHECK(updater_spawn_calls.count == 0);
+
+    // Child window (`MBUI_WINDOW=1`) MUST NOT commit health!
+    CHECK([activeTrialJson writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    setenv("MBUI_WINDOW", "1", 1);
+    update_health_sent = NO;
+    update_commit_health_once();
+    CHECK(!update_health_sent && updater_spawn_calls.count == 0);
+    unsetenv("MBUI_WINDOW");
+
+    // Normal ready window at matching targetPath commits health once with `--bundle-path` (no `--allow-cold-commit`).
     update_health_sent = NO;
     updater_spawn_sem = dispatch_semaphore_create(0);
     update_commit_health_once();
@@ -1265,63 +1351,85 @@ int main(void) {
     CHECK(updater_spawn_calls.count == 1);
     NSArray<NSString *> *healthArgs = updater_spawn_calls[0][@"args"];
     CHECK(![updater_spawn_calls[0][@"detached"] boolValue]);
-    CHECK([healthArgs[0] isEqualToString:@"commit-health"] && [healthArgs containsObject:@"--allow-cold-commit"]);
+    CHECK([healthArgs[0] isEqualToString:@"commit-health"] && [healthArgs containsObject:@"--bundle-path"] &&
+          ![healthArgs containsObject:@"--allow-cold-commit"]);
     // Second frame call must be a no-op.
     update_commit_health_once();
     CHECK(updater_spawn_calls.count == 1);
 
-    // 14c. Quit-time update via applicationWillTerminate delegates detached `apply-mac --reopen 0`.
+    // 14d. Quarantined builds in `badBuilds` are skipped before download AND blocked in `mb_host_update_apply`.
     [updater_spawn_calls removeAllObjects];
-    update_applying_now = NO;
-    system_powering_off = NO;
-    update_phase = @"ready";
-    update_staged = [NSURL fileURLWithPath:[tmpRoot stringByAppendingPathComponent:@"Staged.app"]];
-    update_staged_build = 1205;
-    MBAppDelegate *del = [MBAppDelegate new];
-    [del applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification object:nil]];
-    CHECK(updater_spawn_calls.count == 1);
-    NSArray<NSString *> *quitArgs = updater_spawn_calls[0][@"args"];
-    CHECK([updater_spawn_calls[0][@"detached"] boolValue]);
-    CHECK([quitArgs[0] isEqualToString:@"apply-mac"] && [quitArgs containsObject:@"--reopen"]);
-    NSUInteger reopenIdx = [quitArgs indexOfObject:@"--reopen"];
-    CHECK(reopenIdx != NSNotFound && reopenIdx + 1 < quitArgs.count && [quitArgs[reopenIdx + 1] isEqualToString:@"0"]);
+    CHECK([@"{\"phase\":\"idle\",\"currentBuild\":1200,\"badBuilds\":[1209]}"
+           writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    update_working = NO;
+    update_phase = @"idle";
+    mb_host_update_fetch(mb_string_from_ns(@"https://example.invalid/app-0.1.1209-arm64-mac.zip"),
+                         mb_string_from_ns(@"0"), 1024.0,
+                         mb_string_from_ns(@"app-0.1.1209-arm64-mac.zip"), 0, mb_string_from_ns(@""));
+    CHECK([update_phase isEqualToString:@"failed"] && !update_working);
+    CHECK([update_error containsString:@"quarantined"]);
 
-    // 14d. NSWorkspaceWillPowerOffNotification blocks both quit-time apply and mb_host_update_apply.
+    // 14e. NSWorkspaceWillPowerOffNotification blocks apply/quit, and clears after timeout if shutdown was cancelled.
     [updater_spawn_calls removeAllObjects];
     update_applying_now = NO;
     update_phase = @"ready";
-    update_staged = [NSURL fileURLWithPath:[tmpRoot stringByAppendingPathComponent:@"Staged.app"]];
+    update_staged = [NSURL fileURLWithPath:stagedApp];
     update_staged_build = 1206;
     [NSWorkspace.sharedWorkspace.notificationCenter postNotificationName:NSWorkspaceWillPowerOffNotification
                                                                   object:NSWorkspace.sharedWorkspace];
     CHECK(system_powering_off == YES);
     [del applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification object:nil]];
-    CHECK(updater_spawn_calls.count == 0);
+    CHECK(![fm fileExistsAtPath:update_pending_apply_path()]);
     mb_host_update_apply(mb_string_from_ns(@""));
     CHECK(updater_spawn_calls.count == 0);
+    // Simulate >30s elapsed after cancelled shutdown -> guard auto-clears.
+    system_powering_off_at = mb_now_ms() - 31000.0;
+    CHECK(!update_powering_off_now());
 
-    // 14e. mb_host_update_apply launches detached `apply-mac --reopen 1`, terminates app, and suppresses duplicate quit apply.
-    system_powering_off = NO;
+    // 14f. mb_host_update_apply preflight rejection keeps app open; acceptance terminates app & suppresses quit-apply.
+    [updater_spawn_calls removeAllObjects];
+    updater_terminate_calls = 0;
+    updater_accept_should_reject = YES;
     update_applying_now = NO;
     update_phase = @"ready";
-    update_staged = [NSURL fileURLWithPath:[tmpRoot stringByAppendingPathComponent:@"Staged.app"]];
+    update_staged = [NSURL fileURLWithPath:stagedApp];
     update_staged_build = 1207;
     updater_spawn_sem = dispatch_semaphore_create(0);
     mb_host_update_apply(mb_string_from_ns(@""));
     CHECK(dispatch_semaphore_wait(updater_spawn_sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
     updater_spawn_sem = nil;
+    // Drain main queue so failure handler runs.
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
     CHECK(updater_spawn_calls.count == 1);
-    NSArray<NSString *> *applyArgs = updater_spawn_calls[0][@"args"];
-    CHECK([applyArgs[0] isEqualToString:@"apply-mac"]);
-    NSUInteger applyReopenIdx = [applyArgs indexOfObject:@"--reopen"];
-    CHECK(applyReopenIdx != NSNotFound && [applyArgs[applyReopenIdx + 1] isEqualToString:@"1"]);
-    // Calling applicationWillTerminate afterwards must NOT spawn a second helper.
-    [del applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification object:nil]];
-    CHECK(updater_spawn_calls.count == 1);
+    CHECK(updater_terminate_calls == 0);
+    CHECK(!update_applying_now && [update_phase isEqualToString:@"failed"]);
 
-    // 14f. OS minimum version check.
+    // Now helper accepts preflight -> app terminates and subsequent quit does NOT write pending-apply.json.
+    [updater_spawn_calls removeAllObjects];
+    updater_terminate_calls = 0;
+    updater_accept_should_reject = NO;
+    update_applying_now = NO;
+    update_phase = @"ready";
+    update_staged = [NSURL fileURLWithPath:stagedApp];
+    update_staged_build = 1208;
+    updater_spawn_sem = dispatch_semaphore_create(0);
+    mb_host_update_apply(mb_string_from_ns(@""));
+    CHECK(dispatch_semaphore_wait(updater_spawn_sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
+    updater_spawn_sem = nil;
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    CHECK(updater_spawn_calls.count == 1);
+    CHECK(updater_terminate_calls == 1);
+    NSArray<NSString *> *applyArgs = updater_spawn_calls[0][@"args"];
+    CHECK([applyArgs[0] isEqualToString:@"apply-mac"] && [applyArgs containsObject:@"--accept-file"]);
+    [del applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification object:nil]];
+    CHECK(![fm fileExistsAtPath:update_pending_apply_path()]);
+
+    // 14g. OS minimum version check & release filename build parser.
     CHECK(update_os_satisfies(@"12.0"));
     CHECK(!update_os_satisfies(@"99.0"));
+    CHECK(update_build_from_filename(@"app-0.1.12684-arm64-mac.zip") == 12684);
+    CHECK(update_build_from_filename(@"app-beta-12684-arm64-mac.zip") == 12684);
+    CHECK(update_build_from_filename(@"custom.zip") == 0);
 
     fake_app_ver = 0;
     [fm removeItemAtPath:tmpRoot error:NULL];

@@ -412,16 +412,74 @@ cat > "$T12B/relaunch.sh" <<EOF
 cat "$T12B/target/version.txt" > "$T12B/relaunched.txt"
 EOF
 chmod +x "$T12B/relaunch.sh"
-sh -c 'sleep 0.1; exit 1' &
+sh -c 'exit 1' &
 COLD_PID=$!
+wait "$COLD_PID" || true
 "$BIN" recover --state-dir "$T12B/state" --watch-cold-pid "$COLD_PID" --health-timeout-ms 3000 --launch-cmd "$T12B/relaunch.sh"
 [ "$(cat "$T12B/target/version.txt")" = "OLD-1020" ]
 grep -q '"currentBuild":1020' "$T12B/state/state.json"
 grep -q '"badBuilds":\[1021\]' "$T12B/state/state.json"
-for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T12B/relaunched.txt" ] && break; sleep 0.1; done
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -f "$T12B/relaunched.txt" ] && break; sleep 0.05; done
 [ "$(cat "$T12B/relaunched.txt")" = "OLD-1020" ]
 
 echo "E2E 4l PASS: quit-time recover guard, cold-launch watchdog, ambiguous missing-target refusal, missing-state LKG fallback, and unverified slot rejection verified"
+
+# 4n. Preflight --accept-file handshake, badBuilds rejection, commit-health --bundle-path binding, and recover caller handoff + reopen
+T16="$work/e2e-handshake-recover"
+mkdir -p "$T16/apps/target" "$T16/staged" "$T16/state"
+printf 'OLD-1300' > "$T16/apps/target/version.txt"
+printf 'NEW-1301' > "$T16/staged/version.txt"
+printf '{"schemaVersion":1,"phase":"idle","currentBuild":1300,"previousBuild":0,"pendingBuild":0,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","backupPath":"","targetPath":"","badBuilds":[1301],"lastError":"","updatedAt":1}\n' > "$T16/state/state.json"
+# Quarantined build MUST NOT create --accept-file and must fail preflight cleanly!
+if "$BIN" apply-mac --target "$T16/apps/target" --staged "$T16/staged" --state-dir "$T16/state" \
+  --build 1301 --prev-build 1300 --reopen 1 --skip-mac-bundle-check 1 --accept-file "$T16/accept-bad" 2>/dev/null; then
+  echo "FAIL: apply-mac must reject quarantined build 1301" >&2
+  exit 1
+fi
+[ ! -f "$T16/accept-bad" ]
+# Build 1302 passes preflight -> writes --accept-file BEFORE waiting on --wait-pid, swaps, commits!
+cat > "$T16/launch1302.sh" <<EOF
+#!/bin/sh
+"$BIN" commit-health --state-dir "$T16/state" --build 1302 --bundle-path "$T16/apps/target" --skip-mac-bundle-check 1
+sleep 1
+EOF
+chmod +x "$T16/launch1302.sh"
+"$BIN" apply-mac --target "$T16/apps/target" --staged "$T16/staged" --state-dir "$T16/state" \
+  --build 1302 --prev-build 1300 --reopen 1 --skip-mac-bundle-check 1 \
+  --accept-file "$T16/accept-ok" --launch-cmd "$T16/launch1302.sh"
+[ -f "$T16/accept-ok" ]
+grep -q '"phase":"committed"' "$T16/state/state.json"
+# Mismatched --bundle-path MUST be rejected by commit-health during Trial!
+printf '{"schemaVersion":1,"phase":"trial","currentBuild":1302,"previousBuild":1302,"pendingBuild":0,"trialBuild":1303,"trialNonce":"n-1303","trialPid":0,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$T16/apps/target" > "$T16/state/state.json"
+if "$BIN" commit-health --state-dir "$T16/state" --build 1303 --nonce "n-1303" --bundle-path "$T16/other-copy" --skip-mac-bundle-check 1 2>/dev/null; then
+  echo "FAIL: commit-health must reject mismatched --bundle-path" >&2
+  exit 1
+fi
+# Interrupted Swapping with candidate on disk + caller-pid handoff -> writes accept-file, restores OLD, relaunches OLD!
+T16R="$work/e2e-recover-handoff"
+mkdir -p "$T16R/target" "$T16R/staged" "$T16R/state"
+printf 'CAND-1401' > "$T16R/target/version.txt"
+printf '1401\n' > "$T16R/target/.updater-build"
+printf 'GOOD-1400' > "$T16R/staged/version.txt"
+printf '1400\n' > "$T16R/staged/.updater-build"
+printf '{"schemaVersion":1,"phase":"swapping","currentBuild":1400,"previousBuild":1400,"pendingBuild":1401,"trialBuild":1401,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$T16R/staged" "$T16R/state/backup/1400/backup.app" "$T16R/target" > "$T16R/state/state.json"
+cat > "$T16R/reopen.sh" <<EOF
+#!/bin/sh
+cat "$T16R/target/version.txt" > "$T16R/reopened.txt"
+EOF
+chmod +x "$T16R/reopen.sh"
+sh -c 'while [ ! -f "'"$T16R"'/rec-accept" ]; do sleep 0.02; done; exit 0' &
+CALLER_PID=$!
+"$BIN" recover --state-dir "$T16R/state" --caller-pid "$CALLER_PID" --reopen 1 \
+  --accept-file "$T16R/rec-accept" --skip-mac-bundle-check 1 --launch-cmd "$T16R/reopen.sh"
+wait "$CALLER_PID" || true
+[ -f "$T16R/rec-accept" ]
+[ "$(cat "$T16R/target/version.txt")" = "GOOD-1400" ]
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -f "$T16R/reopened.txt" ] && break; sleep 0.05; done
+[ "$(cat "$T16R/reopened.txt")" = "GOOD-1400" ]
+echo "E2E 4n PASS: accept-file preflight handshake, bundle-path binding, and recover caller handoff + reopen verified"
 
 # 4m. macOS real NSWorkspace production path (no --launch-cmd): pre-check-in commit AND pre-check-in hang termination + rollback
 if [ "$(uname -s)" = "Darwin" ] && [ "$(launchctl managername 2>/dev/null || true)" = "Aqua" ]; then

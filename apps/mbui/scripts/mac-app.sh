@@ -256,23 +256,35 @@ else
   # Only the copies in the app are trimmed, before signing: the build keeps its symbols for diagnostics.
   strip -S -x "$APPDIR/Contents/MacOS/$EXE"
   # Bundled crash-safe Pion updater helper (pion/updater -> Contents/Helpers/stillfail-updater), cached by input hash.
-  UPDATER_HASH=$({
-    printf '%s\n' "$MACOSX_DEPLOYMENT_TARGET"
-    cat "$SF_SRC/pion/station/TOOLCHAIN" "$SF_SRC/pion/updater/pion.lock" \
-      "$SF_SRC/pion/updater/scripts/build.sh" \
-      "$SF_SRC/pion/updater/packages/updater_core/src"/*.pion \
-      "$SF_SRC/pion/updater/packages/updater_sys/src"/*.pion \
-      "$SF_SRC/pion/updater/packages/updater_sys/native"/*.h \
-      "$SF_SRC/pion/updater/packages/updater_sys/native"/*.c \
-      "$SF_SRC/pion/updater/packages/updater_sys/native"/*.m \
-      "$SF_SRC/pion/updater/packages/updater_cli/src"/*.pion
-  } | shasum -a 256 | cut -c1-12)
-  UPDATER_BIN="$OUT/stillfail-updater-$UPDATER_HASH"
-  if [ ! -x "$UPDATER_BIN" ]; then
-    bash "$SF_SRC/pion/updater/scripts/build.sh" darwin-arm64 "$UPDATER_BIN.tmp" > "$OUT/updater-build.log" 2>&1 \
-      || { tail -40 "$OUT/updater-build.log" >&2; rm -f "$UPDATER_BIN.tmp"; exit 1; }
-    strip -S -x "$UPDATER_BIN.tmp"
-    mv "$UPDATER_BIN.tmp" "$UPDATER_BIN"
+  # CI can prebuild the helper in a dedicated parallel job (`desktop-updater-mac`) and pass `MBUI_UPDATER_BIN` so
+  # `desktop-build` stays well within its 5-minute budget even on cold cache misses.
+  if [ -n "${MBUI_UPDATER_BIN:-}" ] && [ -x "$MBUI_UPDATER_BIN" ]; then
+    UPDATER_BIN="$MBUI_UPDATER_BIN"
+  else
+    UPDATER_HASH=$({
+      printf '%s\n' "$MACOSX_DEPLOYMENT_TARGET"
+      cat "$SF_SRC/pion/station/TOOLCHAIN" \
+        "$SF_SRC/pion/updater/pion.toml" "$SF_SRC/pion/updater/pion.lock" \
+        "$SF_SRC/pion/updater/scripts/build.sh" \
+        "$SF_SRC/pion/updater/packages/updater_core/pion.toml" \
+        "$SF_SRC/pion/updater/packages/updater_sys/pion.toml" \
+        "$SF_SRC/pion/updater/packages/updater_cli/pion.toml" \
+        "$SF_SRC/pion/base/packages/base_codec/pion.toml" \
+        "$SF_SRC/pion/base/packages/base_codec/src"/*.pion \
+        "$SF_SRC/pion/updater/packages/updater_core/src"/*.pion \
+        "$SF_SRC/pion/updater/packages/updater_sys/src"/*.pion \
+        "$SF_SRC/pion/updater/packages/updater_sys/native"/*.h \
+        "$SF_SRC/pion/updater/packages/updater_sys/native"/*.c \
+        "$SF_SRC/pion/updater/packages/updater_sys/native"/*.m \
+        "$SF_SRC/pion/updater/packages/updater_cli/src"/*.pion
+    } | shasum -a 256 | cut -c1-12)
+    UPDATER_BIN="$OUT/stillfail-updater-$UPDATER_HASH"
+    if [ ! -x "$UPDATER_BIN" ]; then
+      bash "$SF_SRC/pion/updater/scripts/build.sh" darwin-arm64 "$UPDATER_BIN.tmp" > "$OUT/updater-build.log" 2>&1 \
+        || { tail -40 "$OUT/updater-build.log" >&2; rm -f "$UPDATER_BIN.tmp"; exit 1; }
+      strip -S -x "$UPDATER_BIN.tmp"
+      mv "$UPDATER_BIN.tmp" "$UPDATER_BIN"
+    fi
   fi
   UPDATER_MINOS=$(otool -l "$UPDATER_BIN" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
   [ "$UPDATER_MINOS" = "$MACOSX_DEPLOYMENT_TARGET" ] || {
