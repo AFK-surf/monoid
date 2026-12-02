@@ -529,8 +529,11 @@ fn ClientCore::handle_lock_event_for_workspace(
     // (a read of a station that answered with no entry after the head held, `GET /lock?after=`: of a moved chain, which
     // grows no more, what its state is made of read of it, `givenOf`; never read again for it, which would only come
     // back the same)
+    // (one keeping the lock held as it is held here confirms it, a lock the cloud alone kept no longer so,
+    // `station_confirms`, as a station's chain does)
     match base_codec::json_get(payload, "head") {
       Some(base_codec::Json::Obj(_)) => if mv_strings(base_codec::json_get(payload, "serves")).length() > 0 {
+        self.station_confirms(target_ws, payload)
         self.moved_station_read(target_ws, station, payload)
         return Ok(())
       }
@@ -552,15 +555,18 @@ fn ClientCore::handle_lock_event_for_workspace(
   }
   // (a station's answer naming a head that is not whole holds nothing: never applied, nor a lock the cloud alone kept
   // taken as a station's for it)
-  match base_codec::json_get(payload, "head") {
-    Some(base_codec::Json::Obj(fs)) => if !lock_head_whole(base_codec::Json::Obj(fs)) {
-      let msg = "lock head malformed"
-      if emit_rejected {
-        self.outbox.tell(CoreEvent::LockRejected(target_ws, msg))
-      }
-      return Err(msg)
+  // (`classifyLockHead`: entries come only under a head whole with its genesis, or with none said at all; `null`, a
+  // string or any other value under entries holds nothing)
+  let head_ok = match base_codec::json_get(payload, "head") {
+    None => true
+    Some(h) => lock_head_whole(h) && base_codec::json_get(h, "genesis").is_some()
+  }
+  if !head_ok {
+    let msg = "lock head malformed"
+    if emit_rejected {
+      self.outbox.tell(CoreEvent::LockRejected(target_ws, msg))
     }
-    _ => ()
+    return Err(msg)
   }
   let form_entries : Array[form::Json] = []
   for i in 0..<raw_entries.length() {

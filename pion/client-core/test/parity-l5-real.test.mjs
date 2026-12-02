@@ -1155,6 +1155,7 @@ test("Moved lock records: a real SQLite file's lockLogs/lockBodies/lockSafe writ
       const sql = makeNodeSql(dbPath);
       const acct = new AccountDb("sub-1", "moved-ts-write", sql, new Runner(time.clock), makeDummyDerive());
       acct.putWorkspacePref(ws, "lockLogs", { logs: [fx.rootLog] });
+      acct.putWorkspacePref(ws, "lockBodies", { bodies: [fx.open] });
       acct.putWorkspacePref(ws, "lockSafe", { on: true, stations: [], keys: [], moved: false });
       acct.commitNow();
       acct.close();
@@ -1163,12 +1164,12 @@ test("Moved lock records: a real SQLite file's lockLogs/lockBodies/lockSafe writ
     // commits to, and holds the workspace's moved chain.
     {
       const sql = makeNodeSql(dbPath);
-      const res = await rpc.call("l5real.movedKeep", { ws, logs: [fx.otherLog, fx.rootLog], bodies: [fx.open], chain: fx.chain }, { sql });
+      const res = await rpc.call("l5real.movedKeep", { ws, logs: [fx.otherLog, fx.rootLog], bodies: [fx.open, fx.station], chain: fx.chain }, { sql });
       sql.close();
       assert.equal(res.heldLogs, 1, "Pion reads the log TS wrote");
-      assert.equal(res.heldBodies, 0, "no body kept yet");
+      assert.equal(res.heldBodies, 1, "Pion reads the body TS wrote");
       assert.equal(res.kept, true, "Pion keeps the new log");
-      assert.equal(res.bodiesKept, true, "Pion keeps the body its root log commits to");
+      assert.equal(res.bodiesKept, true, "Pion keeps the other body its root log commits to");
       assert.equal(res.on, "on", "the state in force said");
     }
     // TS reopens the file: both logs, the body whole, and its own word on safe mode let go of to be made again.
@@ -1181,7 +1182,7 @@ test("Moved lock records: a real SQLite file's lockLogs/lockBodies/lockSafe writ
       assert.equal(logs.logs[1].genesis, fx.otherLog.genesis, "Pion's log by its genesis");
       assert.deepEqual(logs.logs[1].entries, fx.otherLog.entries, "Pion's log's entries");
       assert.equal("aside" in logs.logs[1], false, "nothing aside written as none");
-      assert.deepEqual(acct.workspacePref(ws, "lockBodies"), { bodies: [fx.open] }, "the body Pion kept, field for field");
+      assert.deepEqual(acct.workspacePref(ws, "lockBodies"), { bodies: [fx.open, fx.station] }, "the body TS wrote and the one Pion kept, field for field");
       assert.equal(acct.workspacePref(ws, "lockSafe") ?? null, null, "lockSafe let go of as the chain moved");
       acct.close();
     }

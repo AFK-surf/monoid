@@ -885,6 +885,19 @@ fn moved_fixture_json(ws : String) -> base_codec::Json {
     Err(_) => panic("body hash")
   }
   let we = moved_entry(a, "person:u-a", 1, Some(root), "ws", form::Json::Obj([("t", form::Json::Str(lock::ws_tag(ws, root, c))), ("h", form::Json::Str(bh))]))
+  // (a second statement of the root's: a station stated after the `open`)
+  let station = form::Json::Obj([
+    ("ws", form::Json::Str(ws)),
+    ("kind", form::Json::Str("station")),
+    ("key", form::Json::Str(base_codec::hex_encode(moved_seed(91)))),
+    ("prev", form::Json::Str(bh)),
+    ("salt", form::Json::Str("62626262626262626262626262626262")),
+  ])
+  let sh = match lock::body_hash(station, c) {
+    Ok(h) => h
+    Err(_) => panic("body hash")
+  }
+  let we2 = moved_entry(a, "person:u-a", 2, Some(moved_hash(we)), "ws", form::Json::Obj([("t", form::Json::Str(lock::ws_tag(ws, root, c))), ("h", form::Json::Str(sh))]))
   let pb = person(moved_seed(53), "u-b")
   let log = fn(g : String, es : Array[form::Json]) -> base_codec::Json {
     let arr : Array[base_codec::Json] = []
@@ -911,7 +924,8 @@ fn moved_fixture_json(ws : String) -> base_codec::Json {
   let chain : Array[base_codec::Json] = [sync::form_to_codec(g), sync::form_to_codec(mv)]
   base_codec::json_obj([
     ("chain", base_codec::json_arr(chain)),
-    ("rootLog", log(root, [pg, we])),
+    ("rootLog", log(root, [pg, we, we2])),
+    ("station", sync::form_to_codec(station)),
     ("otherLog", log(moved_hash(pb), [pb])),
     ("open", sync::form_to_codec(open)),
   ])

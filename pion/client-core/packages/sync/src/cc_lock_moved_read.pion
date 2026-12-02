@@ -219,24 +219,54 @@ fn ClientCore::keep_moved_given(self : ClientCore, f : MovedReadFence, logs : Ar
   if !self.moved_read_stands(f) {
     return false
   }
-  let logs_kept = match self.keep_moved_logs(f.ws, logs) {
+  let ws = f.ws
+  let refused = fn(msg : String) -> Bool {
+    self.outbox.tell(CoreEvent::LockRejected(ws, msg))
+    false
+  }
+  // (the logs, then the bodies against them, made first; written with `lockSafe` let go of in one transaction, so a
+  // state in force never stands on what was written without the TypeScript core's word on it gone: where any of it
+  // cannot be written, nothing is, and the next read asks for it again)
+  let next_logs = match self.moved_logs_next(ws, logs) {
+    Ok(l) => l
+    Err(msg) => return refused(msg)
+  }
+  let next_bodies = match self.moved_bodies_next(ws, bodies, next_logs) {
     Ok(b) => b
-    Err(msg) => {
-      self.outbox.tell(CoreEvent::LockRejected(f.ws, msg))
-      false
+    Err(msg) => return refused(msg)
+  }
+  if next_logs.is_none() && next_bodies.is_none() {
+    return false
+  }
+  let wrote = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match next_logs {
+      Some(l) =>
+      match b.run(store::sql_pref_put(), params=[base_codec::json_str(ws), base_codec::json_str("lockLogs"), base_codec::json_str(mv_logs_json(l))]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      None => ()
     }
-  }
-  let bodies_kept = match self.keep_moved_bodies(f.ws, bodies) {
-    Ok(b) => b
-    Err(msg) => {
-      self.outbox.tell(CoreEvent::LockRejected(f.ws, msg))
-      false
+    match next_bodies {
+      Some(bs) =>
+      match b.run(store::sql_pref_put(), params=[base_codec::json_str(ws), base_codec::json_str("lockBodies"), base_codec::json_str(mv_bodies_json(bs))]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      None => ()
     }
+    match b.run(store::sql_pref_delete(), params=[base_codec::json_str(ws), base_codec::json_str("lockSafe")]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      _ => sql::SqlResult::Ok(())
+    }
+  })
+  match wrote {
+    sql::SqlResult::Ok(_) => {
+      self.refresh_moved_effective(ws)
+      true
+    }
+    sql::SqlResult::Err(e) => refused("failed to persist lock state: " + e.to_string())
   }
-  if logs_kept || bodies_kept {
-    self.refresh_moved_effective(f.ws)
-  }
-  logs_kept || bodies_kept
 }
 
 fn mv_station_id(station : String) -> String {
@@ -347,7 +377,19 @@ fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : Stri
     }
   }
   let unpinned = if base_codec::json_get(was, "pinned").is_some() { with_field(was, "pinned", None) } else { was }
-  let keeps_reset = reset_kept && mv_hex64(genesis) && mv_hex64(head) && self.uncertain_open(ws, genesis) == Ok(false)
+  // (of what was read, never read again: an open of this genesis not known kept, nothing recorded for it; what it
+  // keeps not read, nothing ended)
+  let keeps_reset = if reset_kept && mv_hex64(genesis) && mv_hex64(head) {
+    match uncertain_list(was) {
+      Ok(list) => !list.contains(genesis)
+      Err(msg) => {
+        self.outbox.tell(CoreEvent::LockRejected(ws, msg))
+        return false
+      }
+    }
+  } else {
+    false
+  }
   let next = if keeps_reset {
     with_field(unpinned, "resetGenesis", Some(base_codec::json_obj([("genesis", base_codec::json_str(genesis)), ("head", base_codec::json_str(head))])))
   } else {
@@ -447,7 +489,10 @@ fn ClientCore::moved_reset_receipts_k(
             Some(r) => receipts.set(id, r)
             None => ()
           }
-          _ => all_none[0] = false
+          _ => {
+            all_none[0] = false
+            self.station_confirms(ws, j)
+          }
         }
         None => all_none[0] = false
       }
@@ -615,4 +660,34 @@ fn lock_head_whole(h : base_codec::Json) -> Bool {
     Some(_) => false
   }
   seq_ok && hash_ok && genesis_ok
+}
+
+/// A station's answer keeping the lock held of `ws` as it is held here (a head whole of its genesis whose `hash`, or
+/// the `after_hash` it answers after, is the head held) confirms it: a lock the cloud alone kept is a station's word
+/// now (`held_as_station_said`), as a station's chain makes it (`hold`'s `!cloudOnly && said.genesis === head.genesis`),
+/// whatever read asked it.
+fn ClientCore::station_confirms(self : ClientCore, ws : String, said : base_codec::Json) -> Unit {
+  let h = match base_codec::json_get(said, "head") {
+    Some(x) => x
+    None => return
+  }
+  if !lock_head_whole(h) {
+    return
+  }
+  let cloud_only = match self.lock_writes.cloud_only.get(ws) {
+    Some(b) => b
+    None => false
+  }
+  if !cloud_only {
+    return
+  }
+  match self.held_lock_of(ws) {
+    Some((g, head, _, _)) => {
+      let same = proto_str(h, "genesis") == Some(g) && (proto_str(h, "hash") == Some(head) || proto_str(said, "after_hash") == Some(head))
+      if same {
+        let _ = self.held_as_station_said(ws)
+      }
+    }
+    None => ()
+  }
 }

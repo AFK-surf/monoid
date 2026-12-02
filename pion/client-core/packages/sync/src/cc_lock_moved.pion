@@ -143,10 +143,14 @@ pub fn ClientCore::moved_bodies_held(self : ClientCore, ws : String) -> Result[A
 /// Each person log held of `ws` by its genesis hash, in the order kept, its own person's the chain pinned here
 /// (`logsOf`): `stored`, everything kept of each (its chain and what is aside), else its chain.
 fn ClientCore::moved_logs_of(self : ClientCore, ws : String, stored : Bool) -> Result[Array[(String, Array[form::Json])], String] {
-  let held = match self.moved_logs_held(ws) {
-    Ok(h) => h
-    Err(e) => return Err(e)
+  match self.moved_logs_held(ws) {
+    Ok(h) => Ok(self.moved_logs_with(h, stored))
+    Err(e) => Err(e)
   }
+}
+
+/// `held` by genesis hash with the person's own pinned log (`logsOf` of logs not written yet).
+fn ClientCore::moved_logs_with(self : ClientCore, held : Array[MovedLog], stored : Bool) -> Array[(String, Array[form::Json])] {
   let out : Array[(String, Array[form::Json])] = []
   let at : Map[String, Int] = Map::new()
   let put = fn(g : String, es : Array[form::Json]) -> Unit {
@@ -177,7 +181,7 @@ fn ClientCore::moved_logs_of(self : ClientCore, ws : String, stored : Bool) -> R
   if own.length() > 0 {
     put(lock_entry_hash(own[0], native_lock_crypto()), own)
   }
-  Ok(out)
+  out
 }
 
 fn mv_logs_json(logs : Array[MovedLog]) -> String {
@@ -215,8 +219,21 @@ fn mv_bodies_json(bodies : Array[form::Json]) -> String {
 /// first entry is not the genesis it is named by. Whether any changed; Err where what is kept could not be read or the
 /// write failed (nothing written over a record not read).
 pub fn ClientCore::keep_moved_logs(self : ClientCore, ws : String, chains : Array[base_codec::Json]) -> Result[Bool, String] {
+  match self.moved_logs_next(ws, chains) {
+    Ok(Some(logs)) =>
+    match store::put_workspace_pref(self.db, ws, "lockLogs", mv_logs_json(logs)) {
+      sql::SqlResult::Ok(_) => Ok(true)
+      sql::SqlResult::Err(e) => Err("lockLogs not written: " + e.to_string())
+    }
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+/// The logs kept of `ws` with `chains` taken (`keepLogs`), None where none changed; nothing written.
+fn ClientCore::moved_logs_next(self : ClientCore, ws : String, chains : Array[base_codec::Json]) -> Result[Option[Array[MovedLog]], String] {
   if chains.length() == 0 {
-    return Ok(false)
+    return Ok(None)
   }
   let c = native_lock_crypto()
   let own = self.personal_root()
@@ -272,13 +289,7 @@ pub fn ClientCore::keep_moved_logs(self : ClientCore, ws : String, chains : Arra
     }
     changed = true
   }
-  if !changed {
-    return Ok(false)
-  }
-  match store::put_workspace_pref(self.db, ws, "lockLogs", mv_logs_json(logs)) {
-    sql::SqlResult::Ok(_) => Ok(true)
-    sql::SqlResult::Err(e) => Err("lockLogs not written: " + e.to_string())
-  }
+  if changed { Ok(Some(logs)) } else { Ok(None) }
 }
 
 /// Every `ws` entry kept of a log in `logs` that commits to body hash `h`, each with its log from the genesis to it
@@ -356,17 +367,35 @@ fn mv_body_refused(ws : String, body : form::Json, logs : Array[(String, Array[f
 /// The bodies stations of `ws` gave taken (`keepBodies`), each only where an entry of a log kept here commits to it
 /// under the workspace's tag and its hash is that entry's (`bodyRefused`); none let go. Whether any was.
 pub fn ClientCore::keep_moved_bodies(self : ClientCore, ws : String, given : Array[base_codec::Json]) -> Result[Bool, String] {
+  match self.moved_bodies_next(ws, given, None) {
+    Ok(Some(all)) =>
+    match store::put_workspace_pref(self.db, ws, "lockBodies", mv_bodies_json(all)) {
+      sql::SqlResult::Ok(_) => Ok(true)
+      sql::SqlResult::Err(e) => Err("lockBodies not written: " + e.to_string())
+    }
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+/// The bodies kept of `ws` with `given` taken (`keepBodies`) against the logs kept, or `logs` where they are about to
+/// be (taken in the same write), None where none was taken; nothing written.
+fn ClientCore::moved_bodies_next(self : ClientCore, ws : String, given : Array[base_codec::Json], logs : Option[Array[MovedLog]]) -> Result[Option[Array[form::Json]], String] {
   if given.length() == 0 {
-    return Ok(false)
+    return Ok(None)
   }
   let c = native_lock_crypto()
   let kept = match self.moved_bodies_held(ws) {
     Ok(b) => b
     Err(e) => return Err(e)
   }
-  let stored = match self.moved_logs_of(ws, true) {
-    Ok(l) => l
-    Err(e) => return Err(e)
+  let stored = match logs {
+    Some(l) => self.moved_logs_with(l, true)
+    None =>
+    match self.moved_logs_of(ws, true) {
+      Ok(l) => l
+      Err(e) => return Err(e)
+    }
   }
   let have : Map[String, Bool] = Map::new()
   for i in 0..<kept.length() {
@@ -393,13 +422,7 @@ pub fn ClientCore::keep_moved_bodies(self : ClientCore, ws : String, given : Arr
       _ => ()
     }
   }
-  if taken == 0 {
-    return Ok(false)
-  }
-  match store::put_workspace_pref(self.db, ws, "lockBodies", mv_bodies_json(all)) {
-    sql::SqlResult::Ok(_) => Ok(true)
-    sql::SqlResult::Err(e) => Err("lockBodies not written: " + e.to_string())
-  }
+  if taken == 0 { Ok(None) } else { Ok(Some(all)) }
 }
 
 /// The statements of `ws` on the chains of `chains` whose body is not kept, by the body's hash (`lackingOf`).
@@ -905,6 +928,8 @@ fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String) -> Unit {
   match self.forget_lock_safe(ws) {
     Ok(_) => ()
     Err(msg) => {
+      // (nothing changed here: made again at the next read, as one not read is)
+      self.moved_unread.set(ws, true)
       self.outbox.tell(CoreEvent::LockRejected(ws, msg))
       return
     }
@@ -958,9 +983,9 @@ fn ClientCore::forget_lock_safe(self : ClientCore, ws : String) -> Result[Unit, 
     sql::SqlResult::Ok(Some(_)) =>
     match store::delete_workspace_pref(self.db, ws, "lockSafe") {
       sql::SqlResult::Ok(_) => Ok(())
-      sql::SqlResult::Err(e) => Err("lockSafe not let go of: " + e.to_string())
+      sql::SqlResult::Err(e) => Err("failed to persist lock state: lockSafe not let go of: " + e.to_string())
     }
-    sql::SqlResult::Err(e) => Err("lockSafe not read: " + e.to_string())
+    sql::SqlResult::Err(e) => Err("failed to persist lock state: lockSafe not read: " + e.to_string())
   }
 }
 
