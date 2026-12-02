@@ -35,6 +35,7 @@ jobs:
           - { target: linux-x64, slot: shell, part: shell-station, family: client, lockfile: client/Cargo.lock }
           - { target: linux-arm64, slot: shell, part: shell-station, family: client, lockfile: client/Cargo.lock }
           - { target: win32-x64, slot: shell, part: shell-station, family: client, lockfile: client/Cargo.lock }
+          - { target: android-arm64, slot: shell, part: shell, family: client, lockfile: client/Cargo.lock }
           - { target: linux-x64, slot: mesh, part: mesh, family: mesh, lockfile: station/native/mesh/Cargo.lock }
           - { target: linux-arm64, slot: mesh, part: mesh, family: mesh, lockfile: station/native/mesh/Cargo.lock }
           - { target: win32-x64, slot: mesh, part: mesh, family: mesh, lockfile: station/native/mesh/Cargo.lock }
@@ -53,7 +54,7 @@ jobs:
           restore-keys: |
             native-cargo-reg-v2-${{ matrix.family }}-
             check-rust-ubuntu-24.04-${{ matrix.family }}-
-      - if: matrix.slot == 'shell'
+      - if: matrix.slot == 'shell' && matrix.target != 'android-arm64'
         uses: actions/cache@v4
         with:
           path: ~/.cache/zig
@@ -61,7 +62,7 @@ jobs:
           restore-keys: |
             native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
-      - if: matrix.slot != 'shell'
+      - if: matrix.slot != 'shell' && matrix.target != 'android-arm64'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/zig
