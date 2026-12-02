@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [07eca8a05](https://github.com/AFK-surf/monoid/commit/07eca8a0556f2b6295823cf0af553be43d9c2148) ci(stable): build the MoonBit reader for releases  | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [bf9fef426](https://github.com/AFK-surf/monoid/commit/bf9fef426d6a56f7bdd5ddba8270608bf805e427) feat(pion/client-core): read station parts as they | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [c99c59f72](https://github.com/AFK-surf/monoid/commit/c99c59f725f6be85c9e5b770fe0299dceb474d39) fix(station): allow multi-workspace hosts in cross | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [187446717](https://github.com/AFK-surf/monoid/commit/18744671726d8f17cee5a31114c711d8541903ee) docs(releases): 0.1.12453 stable notes (#9898) | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [2db704c59](https://github.com/AFK-surf/monoid/commit/2db704c594ca89dc686b65793c92c039a3dc492c) fix(mesh): prevent local unix backlog ECONNREFUSED | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.29 | 123.95 | 142.97 |
 | [58c7d2f17](https://github.com/AFK-surf/monoid/commit/58c7d2f1748e23b2706d95e162439807169cb5ab) feat(pion/client-core): approve a new device face  | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.3 | 123.82 | 142.99 |
 | [7ae958ded](https://github.com/AFK-surf/monoid/commit/7ae958dede5e2157ca7f7a994ed8bfc11cb5c074) fix(ui): show the arrow in the window drag area (# | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.3 | 123.82 | 142.99 |
-| [e7f6befb9](https://github.com/AFK-surf/monoid/commit/e7f6befb9a0e7ee24a4e40302cd5bc66290b20cd) fix(station): do not revoke healthy subscriptions  | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.3 | 123.86 | 140.3 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [07eca8a05](https://github.com/AFK-surf/monoid/commit/07eca8a0556f2b6295823cf0af553be43d9c2148) ci(stable): build the MoonBit reader for releases  | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.84 |
 | [bf9fef426](https://github.com/AFK-surf/monoid/commit/bf9fef426d6a56f7bdd5ddba8270608bf805e427) feat(pion/client-core): read station parts as they | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.05 |
 | [c99c59f72](https://github.com/AFK-surf/monoid/commit/c99c59f725f6be85c9e5b770fe0299dceb474d39) fix(station): allow multi-workspace hosts in cross | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 77.55 |
 | [187446717](https://github.com/AFK-surf/monoid/commit/18744671726d8f17cee5a31114c711d8541903ee) docs(releases): 0.1.12453 stable notes (#9898) | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.13 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [2db704c59](https://github.com/AFK-surf/monoid/commit/2db704c594ca89dc686b65793c92c039a3dc492c) fix(mesh): prevent local unix backlog ECONNREFUSED | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.03 |
 | [58c7d2f17](https://github.com/AFK-surf/monoid/commit/58c7d2f1748e23b2706d95e162439807169cb5ab) feat(pion/client-core): approve a new device face  | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.08 |
 | [7ae958ded](https://github.com/AFK-surf/monoid/commit/7ae958dede5e2157ca7f7a994ed8bfc11cb5c074) fix(ui): show the arrow in the window drag area (# | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.2 |
-| [e7f6befb9](https://github.com/AFK-surf/monoid/commit/e7f6befb9a0e7ee24a4e40302cd5bc66290b20cd) fix(station): do not revoke healthy subscriptions  | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.18 |
