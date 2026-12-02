@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [abba31d03](https://github.com/AFK-surf/monoid/commit/abba31d0332e81ae622de8f95f13603967b31b4d) feat(memory): edit the workspace memory by hand (# | 3.07 | 4.21 | 17.91 | 31.82 |  | 35.69 | 72.47 | 124 | 193.04 |
 | [550441638](https://github.com/AFK-surf/monoid/commit/55044163896ea32f7ae16896c3ec37ad1b11412d) feat(profiles): unify global disable and per-works | 3.07 | 4.21 | 17.91 | 31.82 |  | 35.69 | 72.47 | 124 | 193.04 |
 | [5318c94e8](https://github.com/AFK-surf/monoid/commit/5318c94e871ba1ef77fef730502968178ca50120) feat(pion/client-core): port choose: the newChat p | 3.07 | 4.2 | 17.89 | 31.82 |  | 35.68 | 72.42 | 123.75 | 125.7 |
 | [22159b60b](https://github.com/AFK-surf/monoid/commit/22159b60b7efb677bd5cc802b9c93fa006ba5abe) perf(ui): specialize ride_put, eliminate per-node  | 3.07 | 4.2 | 17.89 | 31.82 |  | 35.68 | 72.42 | 123.75 | 125.7 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [46b08989a](https://github.com/AFK-surf/monoid/commit/46b08989aef0b6a0f02631d1fe33aa7efdd4d6ac) fix(station): bump chats when they receive a task  | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
 | [2b8933375](https://github.com/AFK-surf/monoid/commit/2b8933375df70fb9c362d7a98b426e66f74e7733) fix(ci): harden native-handoff timeouts and CLI ex | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
 | [a531cc970](https://github.com/AFK-surf/monoid/commit/a531cc9703d9c18743561ec37916907ec1f2fde3) fix(station): eliminate dirsync stop-collect and h | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 123.75 | 223.48 |
-| [119eefa9d](https://github.com/AFK-surf/monoid/commit/119eefa9d49623c0dc1cd0222918ad2f48b92e36) fix(ui,mbui): use update icon instead of download  | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 123.75 | 223.48 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [abba31d03](https://github.com/AFK-surf/monoid/commit/abba31d0332e81ae622de8f95f13603967b31b4d) feat(memory): edit the workspace memory by hand (# | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.02 |
 | [550441638](https://github.com/AFK-surf/monoid/commit/55044163896ea32f7ae16896c3ec37ad1b11412d) feat(profiles): unify global disable and per-works | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.89 |
 | [5318c94e8](https://github.com/AFK-surf/monoid/commit/5318c94e871ba1ef77fef730502968178ca50120) feat(pion/client-core): port choose: the newChat p | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.9 |
 | [22159b60b](https://github.com/AFK-surf/monoid/commit/22159b60b7efb677bd5cc802b9c93fa006ba5abe) perf(ui): specialize ride_put, eliminate per-node  | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.92 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [46b08989a](https://github.com/AFK-surf/monoid/commit/46b08989aef0b6a0f02631d1fe33aa7efdd4d6ac) fix(station): bump chats when they receive a task  | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.13 |
 | [2b8933375](https://github.com/AFK-surf/monoid/commit/2b8933375df70fb9c362d7a98b426e66f74e7733) fix(ci): harden native-handoff timeouts and CLI ex | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.07 |
 | [a531cc970](https://github.com/AFK-surf/monoid/commit/a531cc9703d9c18743561ec37916907ec1f2fde3) fix(station): eliminate dirsync stop-collect and h | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.07 |
-| [119eefa9d](https://github.com/AFK-surf/monoid/commit/119eefa9d49623c0dc1cd0222918ad2f48b92e36) fix(ui,mbui): use update icon instead of download  | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.29 |
