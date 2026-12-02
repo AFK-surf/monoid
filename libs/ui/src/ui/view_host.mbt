@@ -4413,37 +4413,41 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
     } else {
       None
     }
-    if self.segs.length() == seg_start {
-      let mut seg_off = 0
-      for k, s in shapes {
-        let piece_from = self.ninst
-        if s.fill != 0L {
+    let use_bands_segs = self.segs.length() == seg_start
+    let mut seg_off = 0
+    for k, s in shapes {
+      let piece_from = self.ninst
+      if s.fill != 0L {
+        if use_bands_segs {
           seg_off = self.emit_bands_at(0.0, 0.0, bands.fills[k], 0.0, ink(k, s.fill), 1.0, seg_off, ink_center~)
-        }
-        if s.stroke != 0L && s.width > 0.0 {
-          seg_off = self.emit_bands_at(0.0, 0.0, bands.strokes[k], s.width / 2.0, ink(k, s.stroke), 1.0, seg_off, ink_center~)
-        }
-        // (an icon or a line by the whole shape its pieces are of, not by a piece, nor by what else its node draws)
-        let (sw, sh) = shape_extent(s)
-        let is_icon = sw <= icon_most && sh <= icon_most && (s.fill != 0L || (c.w <= icon_most && c.h <= icon_most))
-        shape_marks.push((piece_from - start, self.ninst - start, if is_icon { 1 } else { 2 }))
-      }
-      reuse_segs = Some(bands.segs)
-      reuse_pack = Some(bands.pack)
-    } else {
-      for k, s in shapes {
-        let piece_from = self.ninst
-        if s.fill != 0L {
+        } else {
           self.emit_bands(0.0, 0.0, bands.fills[k], 0.0, ink(k, s.fill), 1.0, ink_center~)
         }
-        if s.stroke != 0L && s.width > 0.0 {
+      }
+      if s.stroke != 0L && s.width > 0.0 {
+        if use_bands_segs {
+          seg_off = self.emit_bands_at(
+            0.0,
+            0.0,
+            bands.strokes[k],
+            s.width / 2.0,
+            ink(k, s.stroke),
+            1.0,
+            seg_off,
+            ink_center~,
+          )
+        } else {
           self.emit_bands(0.0, 0.0, bands.strokes[k], s.width / 2.0, ink(k, s.stroke), 1.0, ink_center~)
         }
-        // (an icon or a line by the whole shape its pieces are of, not by a piece, nor by what else its node draws)
-        let (sw, sh) = shape_extent(s)
-        let is_icon = sw <= icon_most && sh <= icon_most && (s.fill != 0L || (c.w <= icon_most && c.h <= icon_most))
-        shape_marks.push((piece_from - start, self.ninst - start, if is_icon { 1 } else { 2 }))
       }
+      // (an icon or a line by the whole shape its pieces are of, not by a piece, nor by what else its node draws)
+      let (sw, sh) = shape_extent(s)
+      let is_icon = sw <= icon_most && sh <= icon_most && (s.fill != 0L || (c.w <= icon_most && c.h <= icon_most))
+      shape_marks.push((piece_from - start, self.ninst - start, if is_icon { 1 } else { 2 }))
+    }
+    if use_bands_segs {
+      reuse_segs = Some(bands.segs)
+      reuse_pack = Some(bands.pack)
     }
   } else {
     // (none drawn now: the bands of those it drew before let go)
@@ -4455,7 +4459,12 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
   }
   // (every band it drew, its words' grounds' and its shapes', by its own pieces)
   let (segs, pack) = match (reuse_segs, reuse_pack) {
-    (Some(s), Some(p)) if self.segs.length() == seg_start => (s, p)
+    (Some(s), Some(p)) => {
+      guard self.segs.length() == seg_start else {
+        @halt.saying("view_made: unexpected segs appended after ShapeBands reuse")
+      }
+      (s, p)
+    }
     _ => {
       let base = (seg_start / 4).to_double()
       if self.segs.length() > seg_start {

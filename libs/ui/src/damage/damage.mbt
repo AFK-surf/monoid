@@ -720,7 +720,7 @@ fn Damage::keep(
 /// against the same one before it: how far any of their pixels went at most (points), and how much any of their colours
 /// or opacities changed at most (0 to 1). None where a change was none such: an instance come or gone, a picture or a
 /// shape's pieces changed under it, a header moved (a list's rows), a part known drawn anew, the frame drawn whole or
-/// not compared. What moves on by
+/// not compared, or step tracking was skipped (`track_step=false`). What moves on by
 /// the clock is drawn as often as that asks (src/ui/frame_pace.mbt), not by what it is.
 pub fn Damage::step(self : Damage) -> (Double, Double)? {
   if self.step_known {
@@ -735,6 +735,19 @@ pub fn Damage::step(self : Damage) -> (Double, Double)? {
 /// and how much its colours changed, added to the frame's (Damage::step), or the step not known where it is another
 /// thing drawn. `first_diff` is the 8-slot chunk offset (`0, 8, 16, ..., 56`) from `same_pair_diff` where the first
 /// numeric difference occurred (`-1` when all 60 numbers matched, e.g., a band whose pieces changed).
+///
+/// Slot classification (keep in sync with `src/ui/scene.mbt` and `perf88_ref_slot_is`):
+///   0 = length or place (points; `|v| > 1e6` clip sentinel invalidates step)
+///   1 = colour, opacity, or 0..1 share (`ink`)
+///   2 = computed separately (rect `0..3`, line endpoints `12..15` when `kind == 10`, turn `32`)
+///   3 = identity / flag change (invalidates step: `step_known = false`)
+///   - `0..3`: 2 (rect)             - `4`: 0                 - `5`: 3 (kind)
+///   - `6`: 3 if `kind == 11` else 0  - `7`: 0               - `8..11`: 1 (RGBA)
+///   - `12..15`: `kind==0` => 1; `kind==2` => 0; `kind==10` => 2; `_` => 3
+///   - `16..19`: 0 (clip)           - `20`: 3 (tex)          - `21..23`: `0|5|6` => 0; `4` => `22` is 3, `21,23` are 1; `_` => 3
+///   - `24..27`: 0 (clip radii)     - `28..31`: 1 (clip soft) - `32`: 2 (turn)
+///   - `33..34, 36..39`: 0          - `35`: 3 (flag)         - `40..47`: 0 (outer clip)
+///   - `48..51`: 1 (colour2)        - `52..59`: 0 (tail / shadow / extra)
 fn Damage::pair_step_from(
   self : Damage,
   a : FixedArray[Double],

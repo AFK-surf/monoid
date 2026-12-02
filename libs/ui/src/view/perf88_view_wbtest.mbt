@@ -74,8 +74,66 @@ test "perf88: exact-range slot release helpers preserve order, length, and remov
   assert_eq(bs.length(), 2)
   assert_eq(bs[0].at, 1)
   assert_eq(bs[1].at, 4)
+  // Vacated slots [2..5) must hold `bound_gone` so no stale closures are retained past `length()`.
+  for i in 2..<5 {
+    assert_true(physical_equal(bs.unsafe_get(i), bound_gone), msg="compact vacated slot \{i}")
+  }
   clear_bounds(bs)
   assert_eq(bs.length(), 0)
+  for i in 0..<5 {
+    assert_true(physical_equal(bs.unsafe_get(i), bound_gone), msg="clear vacated slot \{i}")
+  }
+}
+
+///|
+test "perf88: room_bindings_run clears vacated bindings_due slots to bound_gone" {
+  let target_at = Ref(-1)
+  let other_at = Ref(-1)
+  let tree = Tree::new(fn(root) {
+    root.box(fn(a) {
+      target_at.val = a.at
+      a.width(Is(Some(100.0))).height(Is(Some(40.0))) |> ignore
+    })
+    |> ignore
+    root.box(fn(b) {
+      other_at.val = b.at
+      b.width(Is(Some(100.0))).height(Is(Some(40.0))) |> ignore
+    })
+    |> ignore
+  })
+  tree.laid_out(200.0)
+  let ran : Array[Int] = []
+  let mk_queued = fn(at : Int, tag : Int) -> Bound {
+    {
+      at,
+      moves_hits: false,
+      may_draw: false,
+      pointer_pass: 0,
+      queued: true,
+      marked: false,
+      live: true,
+      told_at: -1.0,
+      by_clock: false,
+      answered: false,
+      moved: None,
+      watch: None,
+      run: fn() { ran.push(tag) },
+    }
+  }
+  tree.bindings_due.push(mk_queued(target_at.val, 1))
+  tree.bindings_due.push(mk_queued(other_at.val, 2))
+  tree.bindings_due.push(mk_queued(target_at.val, 3))
+  tree.rooming = target_at.val
+  tree.room_bindings_run()
+  tree.rooming = -1
+  assert_eq(ran, [1, 3])
+  assert_eq(tree.bindings_due.length(), 1)
+  assert_eq(tree.bindings_due[0].at, other_at.val)
+  // Vacated slots [1, 2] past new length must hold `bound_gone`.
+  assert_true(physical_equal(tree.bindings_due.unsafe_get(1), bound_gone))
+  assert_true(physical_equal(tree.bindings_due.unsafe_get(2), bound_gone))
+  clear_bounds(tree.bindings_due)
+  tree.dispose()
 }
 
 ///|

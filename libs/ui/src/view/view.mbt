@@ -1831,7 +1831,7 @@ let let_go_kids_gen : Array[Int] = []
 
 ///|
 /// Scratch stack for draining `Node.props` and `Node.drops` callbacks without per-node array allocation.
-// kept across runs: truncated back to base and cleared with `release_unused(placeholder=run_gone)` on exit
+// kept across runs: truncated back to base with `truncate_runs` (vacated slots cleared to `run_gone`) on exit
 let stop_scratch : Array[() -> Unit] = []
 
 ///|

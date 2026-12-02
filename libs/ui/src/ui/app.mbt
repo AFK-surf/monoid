@@ -330,7 +330,9 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   let c3 = work_thread_cpu()
   let frame_notes = journal_take_notes()
   // Read tree clock/cycle state once so `h_present` (`Damage::pair_step` gating) and `view_frame_end` share it
-  // without walking `cycle_readers` twice per frame.
+  // without walking `cycle_readers` twice per frame. Invariant: calls between here and `view_frame_end`
+  // (`h_present`, `hold_under`, `nav_views_framed`, `shots_after_present`) must not mutate the tree's clock/due
+  // queues or set `c.cycling`.
   let (tree_clock, tree_cycle) = match view_app.val {
     Some(tree) => (tree.clock_read(), tree.cycle_read())
     None => (false, false)
