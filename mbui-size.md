@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e63960ccb](https://github.com/AFK-surf/monoid/commit/e63960ccb62d039888f5a03d01c2976d226cc8fa) fix(ci): avoid unretried promisor checkouts in pip | 0 | 0 | 0 | 31.88 |  | 35.95 | 72.67 | 124.6 | 128.62 |
 | [d1dc48e44](https://github.com/AFK-surf/monoid/commit/d1dc48e448d37a1709eca3b7bd17140a99d47ffd) feat(ui): unify touch menu drag-to-select across A | 0 | 0 | 0 | 31.88 |  | 35.95 | 72.67 | 124.6 | 128.62 |
 | [12bd135dd](https://github.com/AFK-surf/monoid/commit/12bd135dde1eaf9d968c63342fee6f112a5d5c59) feat(mbui/mac): integrate Pion stillfail-updater w | 0 | 0 | 0 | 31.88 |  | 35.95 | 72.67 | 124.6 | 128.11 |
 | [3b2bc68ec](https://github.com/AFK-surf/monoid/commit/3b2bc68ec96061fa5aa9ed32a0ef7b49758a2825) feat(station): add CMFT v2 /v1/connect parity to d | 0 | 0 | 0 | 31.88 |  | 35.81 | 72.65 | 123.98 | 129.53 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [bf9fef426](https://github.com/AFK-surf/monoid/commit/bf9fef426d6a56f7bdd5ddba8270608bf805e427) feat(pion/client-core): read station parts as they | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [c99c59f72](https://github.com/AFK-surf/monoid/commit/c99c59f725f6be85c9e5b770fe0299dceb474d39) fix(station): allow multi-workspace hosts in cross | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [187446717](https://github.com/AFK-surf/monoid/commit/18744671726d8f17cee5a31114c711d8541903ee) docs(releases): 0.1.12453 stable notes (#9898) | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
-| [658150882](https://github.com/AFK-surf/monoid/commit/6581508820bc00cddcd4d56dafb96fb997d67392) fix(pion/station-host): register all MoveHandle mo | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e63960ccb](https://github.com/AFK-surf/monoid/commit/e63960ccb62d039888f5a03d01c2976d226cc8fa) fix(ci): avoid unretried promisor checkouts in pip | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.07 |
 | [d1dc48e44](https://github.com/AFK-surf/monoid/commit/d1dc48e448d37a1709eca3b7bd17140a99d47ffd) feat(ui): unify touch menu drag-to-select across A | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.15 |
 | [12bd135dd](https://github.com/AFK-surf/monoid/commit/12bd135dde1eaf9d968c63342fee6f112a5d5c59) feat(mbui/mac): integrate Pion stillfail-updater w | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.18 |
 | [3b2bc68ec](https://github.com/AFK-surf/monoid/commit/3b2bc68ec96061fa5aa9ed32a0ef7b49758a2825) feat(station): add CMFT v2 /v1/connect parity to d | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.03 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [bf9fef426](https://github.com/AFK-surf/monoid/commit/bf9fef426d6a56f7bdd5ddba8270608bf805e427) feat(pion/client-core): read station parts as they | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.05 |
 | [c99c59f72](https://github.com/AFK-surf/monoid/commit/c99c59f725f6be85c9e5b770fe0299dceb474d39) fix(station): allow multi-workspace hosts in cross | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 77.55 |
 | [187446717](https://github.com/AFK-surf/monoid/commit/18744671726d8f17cee5a31114c711d8541903ee) docs(releases): 0.1.12453 stable notes (#9898) | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.13 |
-| [658150882](https://github.com/AFK-surf/monoid/commit/6581508820bc00cddcd4d56dafb96fb997d67392) fix(pion/station-host): register all MoveHandle mo | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.93 |
