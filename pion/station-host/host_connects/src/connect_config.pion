@@ -123,13 +123,12 @@ pub fn read_connects_config(_w : World, data : String) -> Array[LiveConnectConfi
   read_connects_config_path(data)
 }
 
-pub fn update_connect_config(w : World, data : String, connect_id : String, patch : base_codec::Json) -> Result[Unit, String] {
-  let path = data + "/config.json"
-  let text = match fs_read(w, path) { Ok(t) => t; Err(_) => "{}" }
-  let cfg_fields = match base_codec::json_parse(text) {
-    Ok(Obj(fs)) => fs
-    _ => []
-  }
+// Pure config patch transform for `host_upkeep::update_config` (no direct config.json I/O here).
+pub fn apply_connect_config_patch(
+  cfg_fields : Array[(String, base_codec::Json)],
+  connect_id : String,
+  patch : base_codec::Json,
+) -> Result[Bool, String] {
   let connects = match base_codec::json_get(base_codec::json_obj(cfg_fields), "connects") {
     Some(Arr(xs)) => xs
     _ => return Err("unknown connect: " + connect_id)
@@ -195,13 +194,7 @@ pub fn update_connect_config(w : World, data : String, connect_id : String, patc
   }
   if !found { return Err("unknown connect: " + connect_id) }
   base_codec::json_obj_set(cfg_fields, "connects", base_codec::json_arr(next_connects))
-  let out = base_codec::json_stringify(base_codec::json_obj(cfg_fields)) + "\n"
-  let tmp = path + ".tmp." + clock_now_ms(w).to_string()
-  if fs_write(w, tmp, out).is_err() || !fs_rename(w, tmp, path) {
-    let _ = fs_remove(w, tmp)
-    return Err("cannot write config.json")
-  }
-  Ok(())
+  Ok(true)
 }
 
 pub fn build_connects_overview(

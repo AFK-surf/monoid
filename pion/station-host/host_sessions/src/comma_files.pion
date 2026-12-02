@@ -1,0 +1,348 @@
+import "base_codec"
+import "host_connects"
+import "nodepath"
+import "readops_core"
+import "readops_usage"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// Router `task.read_file`, outbound `outflow.read` projection (`chats.ts:64-108`),
+// and inbound cross-station peer handlers (`outflow.read`, `comma.say`, `comma.read_file`).
+
+let COMMA_READ_FILE_PART : Int = 262144
+let COMMA_READ_FILE_MAX_BYTES : Int64 = 52428800L
+
+fn path_within_dir(target : String, root : String) -> Bool {
+  if target == "" || root == "" { return false }
+  let mut r = root
+  while r.ends_with("/") && r.length() > 1 { r = r.slice(0, r.length() - 1) }
+  let prefix = r + "/"
+  if !target.starts_with(prefix) { return false }
+  let rel = target.slice(prefix.length(), target.length())
+  match nodepath::relative_parts("/", rel) {
+    Some(parts) => parts.length() > 0
+    None => false
+  }
+}
+
+fn home_ws_from_disk(data : String) -> String {
+  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(j) => field(j, "workspace").trim()
+      Err(_) => ""
+    }
+    Err(_) => ""
+  }
+}
+
+// Local `task.read_file` handler (station/src/comma/chats.ts:120-208).
+fn comma_read_file_local(
+  db : sql_db::Db,
+  data : String,
+  eff_ws : String,
+  tid : Int64,
+  seq : Int64,
+  file_name : String,
+  offset : Int64,
+) -> Result[String, String] {
+  if tid <= 0L { return Err("no such chat") }
+  if seq <= 0L { return Err("seq must be a positive integer") }
+  if file_name.trim() == "" { return Err("file is required") }
+  if offset < 0L { return Err("offset must be a non-negative integer") }
+  let home_ws = home_ws_from_disk(data)
+  let th_ok = match db.first("SELECT 1 FROM threads WHERE id=?1 AND COALESCE(hidden_by,'')!='manual' LIMIT 1", [sql_db::int64_to_json(tid)]) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => return Err(e.message)
+  }
+  if !th_ok { return Err("no such chat of the workspace") }
+  let mrows = match db.all(
+    "SELECT s.key AS skey, s.ws, s.workspace FROM thread_sessions m LEFT JOIN sessions s ON s.key=m.session WHERE m.thread=?1",
+    [sql_db::int64_to_json(tid)],
+  ) {
+    Ok(xs) => xs
+    Err(e) => return Err(e.message)
+  }
+  if mrows.length() == 0 { return Err("no such chat of the workspace") }
+  let upload_roots : Array[String] = []
+  for r in mrows {
+    if text_column(r, "skey") == "" { return Err("no such chat of the workspace") }
+    let sws = text_column(r, "ws")
+    let mws = if sws != "" { sws } else { home_ws }
+    if mws != eff_ws { return Err("no such chat of the workspace") }
+    let wd = text_column(r, "workspace").trim()
+    if wd != "" { upload_roots.push(wd + "/uploads") }
+  }
+  let att_row = match db.first(
+    "SELECT attachments FROM entries WHERE thread=?1 AND ((n=?2 AND kind='message') OR (target=?2 AND kind='edit')) ORDER BY n DESC LIMIT 1",
+    [sql_db::int64_to_json(tid), sql_db::int64_to_json(seq)],
+  ) {
+    Ok(r) => r
+    Err(e) => return Err(e.message)
+  }
+  let raw_att = match att_row { Some(r) => text_column(r, "attachments"); None => "" }
+  if raw_att == "" { return Ok("{\"missing\":\"no such file\"}") }
+  let items = match base_codec::json_parse(raw_att) { Ok(Arr(xs)) => xs; _ => return Ok("{\"missing\":\"no such file\"}") }
+  let mut found_path = ""
+  for it in items {
+    if field(it, "name") == file_name {
+      let p = field(it, "path").trim()
+      if p != "" { found_path = p; break }
+    }
+  }
+  if found_path == "" { return Ok("{\"missing\":\"no such file\"}") }
+  let mut allowed = false
+  for root in upload_roots {
+    if path_within_dir(found_path, root) { allowed = true; break }
+  }
+  if !allowed { return Ok("{\"missing\":\"no such file\"}") }
+  let bytes = match station_sys::read_file_strict(found_path) {
+    Ok(b) => b
+    Err(_) => return Ok("{\"missing\":\"no longer on its station\"}")
+  }
+  let total = bytes.length().to_int64()
+  if total > COMMA_READ_FILE_MAX_BYTES { return Ok("{\"missing\":\"file too large\"}") }
+  if offset > total { return Ok("{\"missing\":\"offset past end\"}") }
+  let off_i = offset.to_int()
+  let rem = bytes.length() - off_i
+  let take = if rem > COMMA_READ_FILE_PART { COMMA_READ_FILE_PART } else { rem }
+  let part = Bytes::new(take)
+  for i in 0..<take { part[i] = bytes[off_i + i] }
+  Ok(base_codec::json_stringify(base_codec::json_obj([
+    ("name", base_codec::json_str(file_name)),
+    ("size", base_codec::json_num(total.to_double())),
+    ("offset", base_codec::json_num(offset.to_double())),
+    ("data", base_codec::json_str(base_codec::base64_encode(part))),
+  ])))
+}
+
+// Handles `task.read_file` locally or forwards via `remoting.ask` (`comma.read_file`).
+fn handle_comma_router_read_file(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  remoting : Remoting,
+  connect_id : String,
+  connect_ws : String,
+  task_ref : String,
+  seq : Int64,
+  file_name : String,
+  offset : Int64,
+  reply_ch : Channel[Result[String, String]],
+) -> Unit {
+  let target_ws = match verify_comma_connect_scope(w, data, connect_id, connect_ws) {
+    Ok(v) => v
+    Err(e) => { let _ = reply_ch.send(Err(e)); return }
+  }
+  let (tid, st_opt) = match parse_chat_ref(task_ref) {
+    Some(v) => v
+    None => { let _ = reply_ch.send(Err("no such chat")); return }
+  }
+  let home_ws = home_workspace(w, data).unwrap_or("")
+  let eff_ws = target_ws.unwrap_or(home_ws)
+  match st_opt {
+    Some(st) if st != self_station_id(w, data) => {
+      let req = base_codec::json_obj([
+        ("method", base_codec::json_str("comma.read_file")),
+        ("workspace", base_codec::json_str(eff_ws)),
+        ("readFile", base_codec::json_obj([
+          ("thread", base_codec::json_num(tid.to_double())),
+          ("seq", base_codec::json_num(seq.to_double())),
+          ("file", base_codec::json_str(file_name)),
+          ("offset", base_codec::json_num(offset.to_double())),
+        ])),
+      ])
+      remoting.ask(Some(eff_ws), st, req, None, fn(ans : Result[host_mesh::PeerAnswer, String]) -> Unit {
+        match ans {
+          Ok(pa) => { let _ = reply_ch.send(Ok(pa.result)) }
+          Err(e) => { let _ = reply_ch.send(Err(e)) }
+        }
+      })
+      return
+    }
+    _ => ()
+  }
+  let _ = reply_ch.send(comma_read_file_local(db, data, eff_ws, tid, seq, file_name, offset))
+}
+
+// Projects peer `outflowMessages` (`{ messages: [{ n, authorKind, ... }], last }`) into external Comma format
+// (`{ title, messages: [{ seq, author_kind, ... }], through }`) aligned with `station/src/comma/chats.ts:64-108`.
+fn project_outflow_messages_to_comma(raw : String, limit : Int) -> Result[String, String] {
+  let got = match base_codec::json_parse(raw) {
+    Ok(Null) => return Err("no such chat of the workspace")
+    Ok(Obj(fs)) => base_codec::json_obj(fs)
+    _ => return Err("that station's message answer is incomplete")
+  }
+  let raw_msgs = match base_codec::json_get(got, "messages") {
+    Some(Arr(xs)) => xs
+    _ => return Err("that station's message answer is incomplete")
+  }
+  let last_n = match base_codec::json_get(got, "last") {
+    Some(Num(d, _)) if d >= 0.0 && d.to_int64().to_double() == d => d.to_int64()
+    _ => return Err("that station's message answer is incomplete")
+  }
+  let out_msgs : Array[base_codec::Json] = []
+  for entry in raw_msgs {
+    if out_msgs.length() >= limit { break }
+    let kind = field(entry, "kind")
+    if kind != "" && kind != "message" { continue }
+    let n = match base_codec::json_get(entry, "n") {
+      Some(Num(d, _)) if d >= 0.0 && d.to_int64().to_double() == d => d.to_int64()
+      _ => return Err("that station's message answer is incomplete")
+    }
+    let ak = field(entry, "authorKind")
+    let author_kind = if ak != "" { ak } else { field(entry, "author_kind") }
+    let person_name = match base_codec::json_get(entry, "person") {
+      Some(Obj(pfs)) => {
+        let po = base_codec::json_obj(pfs)
+        let nm = field(po, "name").trim()
+        if nm != "" { nm } else { field(po, "email").trim() }
+      }
+      _ => ""
+    }
+    let author = if person_name != "" { person_name } else { field(entry, "author") }
+    let at_val = match base_codec::json_get(entry, "at") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+    let mf : Array[(String, base_codec::Json)] = [
+      ("seq", base_codec::json_num(n.to_double())),
+      ("author_kind", base_codec::json_str(author_kind)),
+      ("author", base_codec::json_str(author)),
+      ("text", base_codec::json_str(field(entry, "text"))),
+      ("at", base_codec::json_num(at_val.to_double())),
+    ]
+    match base_codec::json_get(entry, "card") {
+      Some(Obj(cfs)) => mf.push(("card", base_codec::json_obj(cfs)))
+      _ => ()
+    }
+    match base_codec::json_get(entry, "files") {
+      Some(Arr(fs)) if fs.length() > 0 => mf.push(("files", base_codec::json_arr(fs)))
+      _ => ()
+    }
+    out_msgs.push(base_codec::json_obj(mf))
+  }
+  let title_v = match base_codec::json_get(got, "title") { Some(Str(s)) if s != "" => base_codec::json_str(s); _ => base_codec::json_null() }
+  Ok(base_codec::json_stringify(base_codec::json_obj([
+    ("title", title_v),
+    ("messages", base_codec::json_arr(out_msgs)),
+    ("through", base_codec::json_num(last_n.to_double())),
+  ])))
+}
+
+// Inbound peer handler for `outflow.read` (`op == "outflowMessages"`) in `remote.pion`.
+fn handle_peer_outflow_read(
+  db : sql_db::Db,
+  data : String,
+  workspace : String,
+  request : base_codec::Json,
+) -> Result[(base_codec::Json, Option[Bytes]), String] {
+  let op = field(request, "op")
+  if op != "outflowMessages" { return Err("no such read") }
+  if workspace.trim() == "" { return Err("which workspace is not known") }
+  let args = match base_codec::json_get(request, "args") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
+  let tid = match base_codec::json_get(args, "thread") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+  let after = match base_codec::json_get(args, "after") { Some(Num(d, _)) if d >= 0.0 => d.to_int64(); _ => 0L }
+  let limit_raw = match base_codec::json_get(args, "limit") { Some(Num(d, _)) if d >= 1.0 => d.to_int(); _ => 100 }
+  let limit = if limit_raw > 500 { 500 } else { limit_raw }
+  let home_ws = home_ws_from_disk(data)
+  let th_ok = match db.first(
+    "SELECT t.id, t.title FROM threads t JOIN sessions s ON s.key=t.home WHERE t.id=?1 AND COALESCE(s.ws,?2)=?3 AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",
+    [sql_db::int64_to_json(tid), base_codec::json_str(home_ws), base_codec::json_str(workspace)],
+  ) {
+    Ok(Some(r)) => Some(r)
+    Ok(None) => None
+    Err(e) => return Err(e.message)
+  }
+  if th_ok.is_none() {
+    return Ok((base_codec::json_obj([]), Some("null".to_bytes())))
+  }
+  let rows = match db.all(
+    "SELECT n, author_kind, author, text, at, card, options, attachments FROM entries WHERE thread=?1 AND kind='message' AND n>?2 ORDER BY n ASC LIMIT ?3",
+    [sql_db::int64_to_json(tid), sql_db::int64_to_json(after), base_codec::json_int(limit + 1)],
+  ) {
+    Ok(xs) => xs
+    Err(e) => return Err(e.message)
+  }
+  let more = rows.length() > limit
+  let take = if more { limit } else { rows.length() }
+  let last_n = match db.first("SELECT COALESCE(MAX(n), 0) AS last_n FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "last_n") { Num(d, _) => d.to_int64(); _ => 0L }
+    _ => 0L
+  }
+  let msgs : Array[base_codec::Json] = []
+  for i in 0..<take {
+    let r = rows[i]
+    let n = match sql_db::row_val(r, "n") { Num(d, _) => d.to_int64(); _ => 0L }
+    let at_val = match sql_db::row_val(r, "at") { Num(d, _) => d.to_int64(); _ => 0L }
+    let mf : Array[(String, base_codec::Json)] = [
+      ("n", base_codec::json_num(n.to_double())),
+      ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str(text_column(r, "author_kind"))),
+      ("author", base_codec::json_str(text_column(r, "author"))),
+      ("text", base_codec::json_str(text_column(r, "text"))),
+      ("at", base_codec::json_num(at_val.to_double())),
+    ]
+    match comma_project_card(db, tid, n, sql_db::row_val(r, "card"), sql_db::row_val(r, "options")) {
+      Some(c) => mf.push(("card", c))
+      None => ()
+    }
+    match comma_outflow_files(sql_db::row_val(r, "attachments")) {
+      Some(fs) => mf.push(("files", fs))
+      None => ()
+    }
+    msgs.push(base_codec::json_obj(mf))
+  }
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("messages", base_codec::json_arr(msgs)),
+    ("last", base_codec::json_num(last_n.to_double())),
+    ("more", base_codec::json_bool(more)),
+    ("messagesOnly", base_codec::json_bool(true)),
+  ]))
+  Ok((base_codec::json_obj([]), Some(body.to_bytes())))
+}
+
+// Inbound peer handler for `comma.say` in `remote.pion`; returns `(json_result, should_deliver)`.
+fn handle_peer_comma_say(
+  db : sql_db::Db,
+  data : String,
+  peer_station : String,
+  workspace : String,
+  request : base_codec::Json,
+  now_ms : Int64,
+) -> Result[(base_codec::Json, Bool), String] {
+  if workspace.trim() == "" { return Err("which workspace is not known") }
+  let say = match base_codec::json_get(request, "say") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => return Err("say is required") }
+  let tid = match base_codec::json_get(say, "thread") { Some(Num(d, _)) => d.to_int64(); _ => return Err("no such chat") }
+  let text = field(say, "text")
+  if text.trim() == "" { return Err("text is required") }
+  let scoped_key = field(say, "key").trim()
+  let connect_id = field(say, "connect").trim()
+  let requester = { let s = field(say, "requester").trim(); if s != "" { s } else { "Router" } }
+  let close_card = match base_codec::json_get(say, "closeCard") { Some(Bool(true)) => true; _ => false }
+  let expected_card_seq : Option[Int64] = match base_codec::json_get(say, "expectedCardSeq") {
+    Some(Num(d, _)) if d >= 1.0 && d.to_int64().to_double() == d => Some(d.to_int64())
+    _ => None
+  }
+  let req_email = field(say, "requesterEmail")
+  let scope_key = if peer_station != "" { peer_station + "/" + connect_id } else { connect_id }
+  let (n, should_deliver, _once_id) = comma_router_say_in_db(
+    db, data, workspace, tid, connect_id, scope_key, text, scoped_key, requester, close_card, expected_card_seq, req_email, now_ms,
+  )?
+  Ok((base_codec::json_obj([("seq", base_codec::json_num(n.to_double()))]), should_deliver))
+}
+
+// Inbound peer handler for `comma.read_file` in `remote.pion`.
+fn handle_peer_comma_read_file(
+  db : sql_db::Db,
+  data : String,
+  workspace : String,
+  request : base_codec::Json,
+) -> Result[base_codec::Json, String] {
+  if workspace.trim() == "" { return Err("which workspace is not known") }
+  let rf = match base_codec::json_get(request, "readFile") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => return Err("readFile is required") }
+  let tid = match base_codec::json_get(rf, "thread") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+  let seq = match base_codec::json_get(rf, "seq") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+  let file_name = field(rf, "file")
+  let offset = match base_codec::json_get(rf, "offset") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+  let raw = comma_read_file_local(db, data, workspace, tid, seq, file_name, offset)?
+  match base_codec::json_parse(raw) { Ok(j) => Ok(j); Err(e) => Err(e) }
+}

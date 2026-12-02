@@ -28,15 +28,19 @@ struct QueuedOutbound {
   cmd : CommaOutboundCmd
 }
 
-fn write_chunk_at(path : String, offset : Int64, data : Bytes, create : Bool) -> Bool {
+// Writes chunk at `offset`; for `offset == 0L`, creates exclusively (`O_CREAT | O_EXCL`, 0600).
+// Returns real `fstat` file size on success.
+fn write_chunk_at(path : String, offset : Int64, data : Bytes, create_excl : Bool) -> Option[Int64] {
   let len = data.length()
   let buf = ptr_alloc(if len > 0 { len.to_int64() } else { 1L })
   for i in 0..<len { ptr_write_u8(buf, i.to_int64(), data[i].to_int()) }
   let out_sz = ptr_alloc(8L)
-  let rc = hc_path_write_at(path.as_cstr(), offset, buf, len, if create { 1 } else { 0 }, out_sz)
+  ptr_write_i64(out_sz, 0L, -1L)
+  let rc = hc_path_write_at(path.as_cstr(), offset, buf, len, if create_excl { 2 } else { 0 }, out_sz)
+  let real_sz = ptr_read_i64(out_sz, 0L)
   ptr_free(out_sz)
   ptr_free(buf)
-  rc == 0
+  if rc == 0 { Some(real_sz) } else { None }
 }
 
 fn stale_timeout_ms(w : World) -> Int64 {
@@ -369,10 +373,13 @@ fn handle_pending_reply(
         let _ = ch.send(Err("Comma gave a wrong part of file at " + offset.to_string()))
         return (next_req_id, false)
       }
-      if !write_chunk_at(tmp_path, offset, chunk, offset == 0L) {
-        let _ = hc_path_unlink(tmp_path.as_cstr())
-        let _ = ch.send(Err("cannot write downloaded comma temp file"))
-        return (next_req_id, false)
+      let real_sz = match write_chunk_at(tmp_path, offset, chunk, offset == 0L) {
+        Some(sz) => sz
+        None => {
+          let _ = hc_path_unlink(tmp_path.as_cstr())
+          let _ = ch.send(Err("cannot write downloaded comma temp file"))
+          return (next_req_id, false)
+        }
       }
       let next_off = offset + chunk.length().to_int64()
       if next_off < expected_size {
@@ -394,7 +401,7 @@ fn handle_pending_reply(
         })
         return (next_req_id + 1, false)
       }
-      if next_off != expected_size || hc_path_rename(tmp_path.as_cstr(), dest_path.as_cstr()) < 0 {
+      if next_off != expected_size || real_sz != expected_size || hc_path_rename(tmp_path.as_cstr(), dest_path.as_cstr()) < 0 {
         let _ = hc_path_unlink(tmp_path.as_cstr())
         let _ = ch.send(Err("cannot publish downloaded comma file"))
         return (next_req_id, false)
@@ -551,9 +558,19 @@ pub fn run_comma_worker(
       if mtype == "connected" {
         let learned = comma_peer_from_frame(msg)
         let _ = bridge.call_rpc(cfg.id, CommaRpcKind::PersistPeerInfo(learned.product, learned.tenant_name, learned.group_name))
-        // Fail-closed: never send an empty task.hello if comma-tasks.json is unreadable/corrupt.
-        let taking_tasks = match CommaTasksStore::load_strict(w, data + "/comma-tasks.json") {
-          Ok(st) => st.taking(cfg.id, workspace=eff_ws)
+        // Fail-closed: never send an empty task.hello if comma-tasks.json is unreadable/corrupt;
+        // legacy unscoped Node records (`workspace == ""`) are verified against SQLite before announcement.
+        let store_path = data + "/comma-tasks.json"
+        let taking_tasks = match CommaTasksStore::load_strict(w, store_path) {
+          Ok(st) => {
+            let verified = st.taking(cfg.id, workspace=eff_ws)
+            for legacy in st.legacy_unscoped(cfg.id) {
+              if record_belongs_to_workspace(store_path, cfg, eff_ws, bridge, legacy) {
+                verified.push(legacy)
+              }
+            }
+            verified
+          }
           Err(e) => {
             let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(e))
             let _ = on_change.send(true)
@@ -630,6 +647,8 @@ pub fn run_comma_worker(
     backoff = if backoff * 2L <= COMMA_MAX_BACKOFF_MS { backoff * 2L } else { COMMA_MAX_BACKOFF_MS }
   }
   bridge.unregister_worker(initial_cfg.id)
+  // P1-5: wake supervisor after unregister so a concurrent PutConnect re-enable can never be missed.
+  bridge.reconcile_connects()
   fail_all_queued(queued, out_ch, "comma worker stopped")
   out_ch.close()
 }

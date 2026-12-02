@@ -1,6 +1,7 @@
 import "base_codec"
 import "connects_proto"
 import "host_runtime"
+import "http"
 
 // Comma protocol types, workspace scope guards, metadata framing, and inbound RPC dispatch.
 // Split from `comma_worker.pion` to keep each file focused and <= 650 lines.
@@ -34,14 +35,20 @@ pub enum CommaRpcKind {
   Invite(String, String, String, String, String, Option[String], Option[String], String, String, String)
   // (task, thread_ts, connect_ws, start_json, msgs_json, links_json, bind_runtime, bind_profile, answered)
   Put(String, String, String, String, String, String, String, String, Int64)
-  Status(String, String)
-  Leave(String, String)
+  // (task, thread_ts, connect_ws)
+  Status(String, String, String)
+  // (task, thread_ts, connect_ws)
+  Leave(String, String, String)
+  // (thread_ts, connect_ws) -> "1" iff existing SQLite session belongs to connect_ws
+  VerifyTaskWorkspace(String, String)
   // (connect_id, connect_ws, owner_email)
   Capabilities(String, String, String)
   // (product, tenant_name, group_name) -> persisted via host_upkeep::update_config
   PersistPeerInfo(Option[String], Option[String], Option[String])
   // (connect_ws, task_ref, after, limit)
   RouterRead(String, String, Int64, Int)
+  // (connect_ws, task_ref, seq, file, offset)
+  RouterReadFile(String, String, Int64, String, Int64)
   // (connect_ws, task_ref, text, key, requester, close_card, expected_card_seq, requester_email)
   RouterSay(String, String, String, String, String, Bool, Option[Int64], String)
 }
@@ -252,6 +259,7 @@ fn build_metadata_frame(
     ("comma_memory", base_codec::json_int(2)),
     ("task_models", task_models),
     ("task_say_cas", base_codec::json_int(1)),
+    ("task_read_file", base_codec::json_int(1)),
   ]
   if cfg.owner_email != "" {
     cfields.push(("stillfail_owner_email", base_codec::json_str(cfg.owner_email)))
@@ -293,6 +301,26 @@ fn check_live_in_scope(w : World, data : String, cfg : LiveConnectConfig) -> Boo
   }
   let (in_scope, _) = comma_workspace_in_scope(data, now.workspace)
   in_scope
+}
+
+// Strict workspace ownership check: legacy Node records (`workspace == ""`) MUST be verified
+// against their existing SQLite session/thread before being allowed; never wildcard.
+fn record_belongs_to_workspace(
+  store_path : String,
+  cfg : LiveConnectConfig,
+  eff_ws : String,
+  bridge : CommaBridge,
+  rec : CommaTaskRecord,
+) -> Bool {
+  if eff_ws == "" { return false }
+  if rec.workspace != "" { return rec.workspace == eff_ws }
+  match bridge.call_rpc(cfg.id, CommaRpcKind::VerifyTaskWorkspace(rec.thread_ts, cfg.workspace)) {
+    Ok("1") => {
+      let _ = comma_tasks_bind_workspace(store_path, cfg.id, rec.task, eff_ws)
+      true
+    }
+    _ => false
+  }
 }
 
 struct PostingEntry {
@@ -355,7 +383,7 @@ fn handle_comma_request(
     let rec = match CommaTasksStore::load_strict(w, store_path) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
       Ok(st) => match st.get(cfg.id, task) {
-        Some(r) if r.workspace == "" || eff_ws == "" || r.workspace == eff_ws => r
+        Some(r) if record_belongs_to_workspace(store_path, cfg, eff_ws, bridge, r) => r
         _ => {
           ws_send_response(ws, req_id, base_codec::json_obj([
             ("unknown", base_codec::json_bool(true)),
@@ -403,7 +431,7 @@ fn handle_comma_request(
     let rec = match CommaTasksStore::load_strict(w, store_path) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
       Ok(st) => match st.get(cfg.id, task) {
-        Some(r) if !r.left && (r.workspace == "" || eff_ws == "" || r.workspace == eff_ws) => r
+        Some(r) if !r.left && record_belongs_to_workspace(store_path, cfg, eff_ws, bridge, r) => r
         _ => {
           ws_send_response(ws, req_id, base_codec::json_obj([
             ("state", base_codec::json_str("gone")),
@@ -415,7 +443,7 @@ fn handle_comma_request(
         }
       }
     }
-    match bridge.call_rpc(cfg.id, CommaRpcKind::Status(task, rec.thread_ts)) {
+    match bridge.call_rpc(cfg.id, CommaRpcKind::Status(task, rec.thread_ts, cfg.workspace)) {
       Ok(raw) => match base_codec::json_parse(raw) {
         Ok(j) => ws_send_response(ws, req_id, j)
         Err(e) => ws_send_error(ws, req_id, e)
@@ -430,14 +458,14 @@ fn handle_comma_request(
     let belongs = match CommaTasksStore::load_strict(w, store_path) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
       Ok(st) => match st.get(cfg.id, task) {
-        Some(r) => r.workspace == "" || eff_ws == "" || r.workspace == eff_ws
+        Some(r) => record_belongs_to_workspace(store_path, cfg, eff_ws, bridge, r)
         None => false
       }
     }
     if belongs {
       match comma_tasks_mark_left(store_path, cfg.id, task) {
         Err(e) => { ws_send_error(ws, req_id, e); return }
-        Ok(Some(rec)) => match bridge.call_rpc(cfg.id, CommaRpcKind::Leave(task, rec.thread_ts)) {
+        Ok(Some(rec)) => match bridge.call_rpc(cfg.id, CommaRpcKind::Leave(task, rec.thread_ts, cfg.workspace)) {
           Err(e) => { ws_send_error(ws, req_id, e); return }
           Ok(_) => ()
         }
@@ -498,6 +526,35 @@ fn handle_comma_request(
     return
   }
 
+  if method == "task.read_file" {
+    let task_ref = j_str(params, "task").trim()
+    let seq = match base_codec::json_get(params, "seq") {
+      Some(Num(d, _)) if d >= 1.0 && d.to_int64().to_double() == d => d.to_int64()
+      _ => { ws_send_error(ws, req_id, "seq must be a positive integer"); return }
+    }
+    let file = j_str(params, "file")
+    if file.trim() == "" { ws_send_error(ws, req_id, "file is required"); return }
+    let offset = match base_codec::json_get(params, "offset") {
+      None | Some(Null) => 0L
+      Some(Num(d, _)) if d >= 0.0 && d.to_int64().to_double() == d => d.to_int64()
+      _ => { ws_send_error(ws, req_id, "offset must be a non-negative integer"); return }
+    }
+    match bridge.call_rpc(cfg.id, CommaRpcKind::RouterReadFile(cfg.workspace, task_ref, seq, file, offset)) {
+      Err(e) => ws_send_error(ws, req_id, e)
+      Ok(raw) => {
+        if !check_live_in_scope(w, data, cfg) {
+          ws_send_error(ws, req_id, "the workspace changed while reading")
+          return
+        }
+        match base_codec::json_parse(raw) {
+          Ok(j) => ws_send_response(ws, req_id, j)
+          Err(e) => ws_send_error(ws, req_id, e)
+        }
+      }
+    }
+    return
+  }
+
   if method == "task.say" {
     let said = j_str(params, "text").trim()
     if said == "" { ws_send_error(ws, req_id, "text is required"); return }
@@ -530,4 +587,77 @@ fn handle_comma_request(
   }
 
   ws_send_error(ws, req_id, method + " is not something a still.fail station does")
+}
+
+// Comma peer identity helpers (station/src/comma/identity.ts).
+pub fn comma_product_of(v : String) -> Option[String] {
+  if v == "cft" { Some("cft") }
+  else if v == "personal" || v == "comma" { Some("personal") }
+  else { None }
+}
+
+pub fn comma_peer_from_frame(frame : base_codec::Json) -> CommaPeerInfo {
+  let explicit = comma_product_of(j_str(frame, "product").trim())
+  let product = match explicit {
+    Some(p) => Some(p)
+    None => match base_codec::json_get(frame, "owner_user_id") {
+      Some(Str(s)) if s.trim() != "" => Some("personal")
+      Some(Null) => Some("cft")
+      _ => None
+    }
+  }
+  let tn = j_str(frame, "tenant_name").trim()
+  let gn = j_str(frame, "group_name").trim()
+  CommaPeerInfo::{
+    product: product,
+    tenant_name: if tn != "" { Some(tn) } else { None },
+    group_name: if gn != "" { Some(gn) } else { None },
+  }
+}
+
+pub fn comma_display_name(product : Option[String]) -> String {
+  match product {
+    Some("cft") => "Comma for Teams"
+    Some("personal") => "Personal Comma"
+    _ => "Comma"
+  }
+}
+
+pub fn comma_team_label(
+  product : Option[String],
+  tenant_name : Option[String],
+  group_name : Option[String],
+) -> Option[String] {
+  let t = match tenant_name { Some(s) if s.trim() != "" => Some(s.trim()); _ => None }
+  let g = match group_name { Some(s) if s.trim() != "" => Some(s.trim()); _ => None }
+  match product {
+    Some("cft") => match (t, g) {
+      (Some(tv), Some(gv)) if http::ascii_lower(tv) != http::ascii_lower(gv) => Some(tv + " / " + gv)
+      (_, Some(gv)) => Some(gv)
+      (Some(tv), None) => Some(tv)
+      (None, None) => None
+    }
+    Some("personal") => {
+      let ct = match t { Some(tv) if http::ascii_lower(tv) != "comma" => Some(tv); _ => None }
+      let cg = match g { Some(gv) if http::ascii_lower(gv) != "default" && http::ascii_lower(gv) != "comma" => Some(gv); _ => None }
+      match (ct, cg) {
+        (Some(tv), Some(gv)) if http::ascii_lower(tv) != http::ascii_lower(gv) => Some(tv + " / " + gv)
+        (Some(tv), _) => Some(tv)
+        (None, Some(gv)) => Some(gv)
+        (None, None) => None
+      }
+    }
+    _ => match (t, g) {
+      (Some(tv), Some(gv)) if http::ascii_lower(tv) != http::ascii_lower(gv) => Some(tv + " / " + gv)
+      (Some(tv), _) => Some(tv)
+      (None, Some(gv)) => Some(gv)
+      (None, None) => None
+    }
+  }
+}
+
+pub fn mask_comma_token(s : String) -> String {
+  if s == "" { return "" }
+  if s.length() <= 4 { return "••••" }
+  "••••" + s.slice(s.length() - 4, s.length())
 }

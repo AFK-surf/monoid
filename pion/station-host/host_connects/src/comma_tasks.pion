@@ -276,78 +276,7 @@ pub fn comma_question_of(card : base_codec::Json, prompt : String) -> Option[bas
   ]))
 }
 
-// Comma peer identity helpers (station/src/comma/identity.ts).
-pub fn comma_product_of(v : String) -> Option[String] {
-  if v == "cft" { Some("cft") }
-  else if v == "personal" || v == "comma" { Some("personal") }
-  else { None }
-}
-
-pub fn comma_peer_from_frame(frame : base_codec::Json) -> CommaPeerInfo {
-  let explicit = comma_product_of(j_str(frame, "product").trim())
-  let product = match explicit {
-    Some(p) => Some(p)
-    None => match base_codec::json_get(frame, "owner_user_id") {
-      Some(Str(s)) if s.trim() != "" => Some("personal")
-      Some(Null) => Some("cft")
-      _ => None
-    }
-  }
-  let tn = j_str(frame, "tenant_name").trim()
-  let gn = j_str(frame, "group_name").trim()
-  CommaPeerInfo::{
-    product: product,
-    tenant_name: if tn != "" { Some(tn) } else { None },
-    group_name: if gn != "" { Some(gn) } else { None },
-  }
-}
-
-pub fn comma_display_name(product : Option[String]) -> String {
-  match product {
-    Some("cft") => "Comma for Teams"
-    Some("personal") => "Personal Comma"
-    _ => "Comma"
-  }
-}
-
-pub fn comma_team_label(
-  product : Option[String],
-  tenant_name : Option[String],
-  group_name : Option[String],
-) -> Option[String] {
-  let t = match tenant_name { Some(s) if s.trim() != "" => Some(s.trim()); _ => None }
-  let g = match group_name { Some(s) if s.trim() != "" => Some(s.trim()); _ => None }
-  match product {
-    Some("cft") => match (t, g) {
-      (Some(tv), Some(gv)) if http::ascii_lower(tv) != http::ascii_lower(gv) => Some(tv + " / " + gv)
-      (_, Some(gv)) => Some(gv)
-      (Some(tv), None) => Some(tv)
-      (None, None) => None
-    }
-    Some("personal") => {
-      let ct = match t { Some(tv) if http::ascii_lower(tv) != "comma" => Some(tv); _ => None }
-      let cg = match g { Some(gv) if http::ascii_lower(gv) != "default" && http::ascii_lower(gv) != "comma" => Some(gv); _ => None }
-      match (ct, cg) {
-        (Some(tv), Some(gv)) if http::ascii_lower(tv) != http::ascii_lower(gv) => Some(tv + " / " + gv)
-        (Some(tv), _) => Some(tv)
-        (None, Some(gv)) => Some(gv)
-        (None, None) => None
-      }
-    }
-    _ => match (t, g) {
-      (Some(tv), Some(gv)) if http::ascii_lower(tv) != http::ascii_lower(gv) => Some(tv + " / " + gv)
-      (Some(tv), _) => Some(tv)
-      (None, Some(gv)) => Some(gv)
-      (None, None) => None
-    }
-  }
-}
-
-pub fn mask_comma_token(s : String) -> String {
-  if s == "" { return "" }
-  if s.length() <= 4 { return "••••" }
-  "••••" + s.slice(s.length() - 4, s.length())
-}
+// (Comma peer identity helpers live in `comma_proto_io.pion`.)
 
 fn j_opt_str(obj : base_codec::Json, key : String) -> Option[String] {
   match base_codec::json_get(obj, key) {
@@ -551,13 +480,14 @@ pub fn CommaTasksStore::by_thread(self : CommaTasksStore, connect_id : String, t
   }
 }
 
+// Strict workspace match: legacy records with `workspace == ""` NEVER wildcard any workspace.
 pub fn CommaTasksStore::taking(self : CommaTasksStore, connect_id : String, workspace : String = "") -> Array[CommaTaskRecord] {
   let out : Array[CommaTaskRecord] = []
   match self.by_connect.get(connect_id) {
     Some(cmap) => {
       for tid in cmap.keys() {
         let rec = cmap[tid]
-        if !rec.left && (workspace == "" || rec.workspace == "" || rec.workspace == workspace) {
+        if !rec.left && (workspace == "" || rec.workspace == workspace) {
           out.push(rec)
         }
       }
@@ -565,6 +495,47 @@ pub fn CommaTasksStore::taking(self : CommaTasksStore, connect_id : String, work
     None => ()
   }
   out
+}
+
+// Legacy Node records without a persisted `workspace` field (must be verified against SQLite before use).
+pub fn CommaTasksStore::legacy_unscoped(self : CommaTasksStore, connect_id : String) -> Array[CommaTaskRecord] {
+  let out : Array[CommaTaskRecord] = []
+  match self.by_connect.get(connect_id) {
+    Some(cmap) => {
+      for tid in cmap.keys() {
+        let rec = cmap[tid]
+        if !rec.left && rec.workspace == "" { out.push(rec) }
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+// Persists a verified workspace onto a legacy unscoped task record (single serialized writer).
+pub fn comma_tasks_bind_workspace(path : String, connect_id : String, task : String, workspace : String) -> Result[Unit, String] {
+  let eff_ws = workspace.trim()
+  if eff_ws == "" { return Ok(()) }
+  let _ = COMMA_TASKS_LOCK.lock()
+  let res = match load_strict_unlocked(path) {
+    Err(e) => Err(e)
+    Ok(st) => match st.by_connect.get(connect_id) {
+      Some(cmap) => match cmap.get(task) {
+        Some(old) if old.workspace == "" => {
+          cmap.set(task, CommaTaskRecord::{
+            task: old.task, thread_ts: old.thread_ts, workspace: eff_ws,
+            start: old.start, fetched: old.fetched, answered: old.answered,
+            left: old.left, links: old.links, extra: old.extra,
+          })
+          save_atomic_unlocked(st)
+        }
+        _ => Ok(())
+      }
+      None => Ok(())
+    }
+  }
+  COMMA_TASKS_LOCK.unlock()
+  res
 }
 
 // Comma-managed memory for a session key (`<connect>:TASK:<threadTs>`), or None for non-Comma sessions.

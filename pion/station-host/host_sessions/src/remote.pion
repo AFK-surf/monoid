@@ -11,8 +11,8 @@ import "station_sys"
 // SessionsApp's `#remote` and `#jobs` programs (jobs/remote.ts's), their asks answered by the hosts of
 // station_sessions_host over the ports below, requests between stations carried by host_mesh.
 
-// Methods of other stations' requests the remote tasks answer (jobs/remote.ts `answer`).
-let SERVED : Array[String] = ["task.", "sync.", "file.put", "file.get", "session.size", "session.close", "vault.", "login."]
+// Methods of other stations' requests the remote tasks answer (jobs/remote.ts `answer` + comma/peer.ts).
+let SERVED : Array[String] = ["task.", "sync.", "file.put", "file.get", "session.size", "session.close", "vault.", "login.", "outflow.read", "comma.say", "comma.read_file"]
 // The system event telling this actor the mesh queued a request or an answer for it.
 let MESH_WAKE : Int64 = 2L
 // Event ids of the processes of tasks run here.
@@ -184,6 +184,30 @@ fn Remoting::serve(self : Remoting, w : World, req : host_mesh::PeerRequest) -> 
     return
   }
   if req.method().starts_with("login.") { self.login_request(req,request); return }
+  if req.method() == "outflow.read" {
+    req.answer(match handle_peer_outflow_read(self.db, self.data, req.workspace, request) {
+      Ok((head, raw)) => Ok(host_mesh::PeerAnswer::of(head, raw))
+      Err(e) => Err(e)
+    })
+    return
+  }
+  if req.method() == "comma.say" {
+    req.answer(match handle_peer_comma_say(self.db, self.data, req.peer, req.workspace, request, clock_now_ms(w)) {
+      Ok((head, deliver)) => {
+        if deliver { self.notified = true }
+        Ok(host_mesh::PeerAnswer::of(head, None))
+      }
+      Err(e) => Err(e)
+    })
+    return
+  }
+  if req.method() == "comma.read_file" {
+    req.answer(match handle_peer_comma_read_file(self.db, self.data, req.workspace, request) {
+      Ok(head) => Ok(host_mesh::PeerAnswer::of(head, None))
+      Err(e) => Err(e)
+    })
+    return
+  }
   if req.method()=="task.changed" {
     hosts.remote.changed_there(req.workspace,request,fn(r : Result[base_codec::Json,String]) -> Unit {
       req.answer(match r { Ok(v) => Ok(host_mesh::PeerAnswer::of(v,None)); Err(e) => Err(e) })

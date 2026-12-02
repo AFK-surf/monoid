@@ -412,6 +412,7 @@ setTimeout(main, 120);
     assert.equal(meta.capabilities.tasks, 2);
     assert.equal(meta.capabilities.comma_memory, 2);
     assert.equal(meta.capabilities.task_say_cas, 1);
+    assert.equal(meta.capabilities.task_read_file, 1);
     assert.equal(meta.capabilities.stillfail_owner_email, "ada@example.test");
     assert.deepEqual(meta.capabilities.stillfail_workspace, {
       id: "ws_1",
@@ -426,9 +427,9 @@ setTimeout(main, 120);
     assert.equal(meta.system_info.os, platform());
     assert.equal(meta.system_info.arch, arch());
 
-    // Verify task.hello reported pre-seeded Node task cursor fetched=7
+    // P0: Legacy unscoped Node task without a verified SQLite session MUST NOT wildcard-announce in task.hello
     const hello = fake.asked.find((f) => f.method === "task.hello");
-    assert.deepEqual(hello.params.tasks, [{ task: preTask, fetched: 7 }]);
+    assert.deepEqual(hello.params.tasks, []);
 
     // Verify CFT identity persisted to config.json and exposed in /admin-api/overview
     await waitFor("CFT persisted in config.json", () => {
@@ -622,16 +623,39 @@ setTimeout(main, 120);
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread=?").get(thRow.id) as any).n, entriesBeforeClose, "silent close must not insert entry");
     assert.ok(db.prepare("SELECT 1 FROM closed_cards WHERE thread=? AND n=?").get(thRow.id, optCardN), "closed_cards row written");
     assert.equal((db.prepare("SELECT option FROM card_choices WHERE thread=? AND n=?").get(thRow.id, optCardN) as any)?.option, "Skip");
+    // P1-1: same key retries silent close idempotently returning original seq; new key gets stale_card
+    const retrySameKeyClose = await fake.request("task.say", {
+      task: String(thRow.id), text: "Skip", key: "rk-close", requester_name: "Router", close_card: true, expected_card_seq: optCardN,
+    });
+    assert.equal(retrySameKeyClose.type, "response", JSON.stringify(retrySameKeyClose));
+    assert.equal(retrySameKeyClose.result.seq, optCardN, "same-key retry of silent close must return original seq");
     const repeatClose = await fake.request("task.say", {
       task: String(thRow.id), text: "Skip", key: "rk-close-2", requester_name: "Router", close_card: true, expected_card_seq: optCardN,
     });
-    assert.equal(repeatClose.type, "error", "already-closed card must reject CAS");
+    assert.equal(repeatClose.type, "error", "new key on already-closed card must reject CAS");
+    assert.match(repeatClose.error, /stale_card/);
     const rReadClosed = await fake.request("task.read", { task: String(thRow.id), after: optCardN - 1, limit: 10 });
     const closedCardMsg = rReadClosed.result.messages.find((m: Json) => m.seq === optCardN);
     assert.equal(closedCardMsg.card.closed, true);
     assert.equal(closedCardMsg.card.choice, "Skip");
 
-    // P1-2: namespaced key, requester_email in comma_task_participants, comma_router_connects
+    // P1-6: Router task.read_file serves attachment chunk inside session uploads/ and strips outside paths
+    const rfUploads = join(sessRow.workspace, "uploads");
+    mkdirSync(rfUploads, { recursive: true });
+    const rfPath = join(rfUploads, "rf.txt");
+    writeFileSync(rfPath, "012345router-file-ok");
+    const rfN = (db.prepare("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?").get(thRow.id) as any).n;
+    db.prepare(
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?,?,'message','agent',?,'attached',?,102)",
+    ).run(thRow.id, rfN, key1, JSON.stringify([{ id: "rf1", name: "rf.txt", size: 20, path: rfPath }]));
+    const rfRes = await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "rf.txt", offset: 6 });
+    assert.equal(rfRes.type, "response", JSON.stringify(rfRes));
+    assert.equal(rfRes.result.name, "rf.txt");
+    assert.equal(rfRes.result.size, 20);
+    assert.equal(rfRes.result.offset, 6);
+    assert.equal(Buffer.from(rfRes.result.data, "base64").toString("utf8"), "router-file-ok");
+
+    // P1-2 & P1-3: namespaced key, requester_email in comma_task_participants, station/connect scope key
     const rSay1 = await fake.request("task.say", {
       task: String(thRow.id), text: "Router hello", key: "rk-idem-1", requester_name: "Router", requester_email: "Bob@Example.Test",
     });
@@ -644,8 +668,10 @@ setTimeout(main, 120);
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread=? AND text='Router hello'").get(thRow.id) as any).n, 1);
     const onceRow = db.prepare("SELECT key, pending FROM comma_router_once WHERE key='cm:rk-idem-1'").get() as any;
     assert.equal(onceRow?.pending, 0, "P1-2: key must be connect-namespaced and completed (pending=0)");
-    assert.ok(db.prepare("SELECT 1 FROM comma_router_connects WHERE thread=?").get(thRow.id));
-    assert.ok(db.prepare("SELECT 1 FROM comma_task_participants WHERE thread=? AND email='bob@example.test'").get(thRow.id));
+    const rcRow = db.prepare("SELECT connect FROM comma_router_connects WHERE thread=?").get(thRow.id) as any;
+    assert.equal(rcRow?.connect, "st_1/cm", "P1-3: comma_router_connects must use station/connect");
+    const tpRow = db.prepare("SELECT connect FROM comma_task_participants WHERE thread=? AND email='bob@example.test'").get(thRow.id) as any;
+    assert.equal(tpRow?.connect, "st_1/cm", "P1-3: comma_task_participants must use station/connect");
 
     // P0-3: multi-member thread with one ws_2 member must be rejected by ws_1 task.say
     const crossTh = db.prepare(
@@ -704,11 +730,15 @@ setTimeout(main, 120);
     );
     const helloWs2 = fake.asked.filter((f) => f.method === "task.hello").at(-1);
     assert.ok(
-      !helloWs2.params.tasks.some((t: Json) => t.task === "cnv_1" || t.task === "cnv_bind"),
-      `P0-1: ws_2 task.hello must not include ws_1 tasks, got ${JSON.stringify(helloWs2.params.tasks)}`,
+      !helloWs2.params.tasks.some((t: Json) => t.task === preTask || t.task === "cnv_1" || t.task === "cnv_bind"),
+      `P0: ws_2 task.hello must not include ws_1 or legacy unscoped tasks, got ${JSON.stringify(helloWs2.params.tasks)}`,
     );
     const crossPut = await fake.request("task.put", { task: "cnv_1", messages: [] });
-    assert.deepEqual(crossPut.result, { unknown: true, gone: true }, "P0-1: ws_1 task must be unknown/gone on ws_2");
+    assert.deepEqual(crossPut.result, { unknown: true, gone: true }, "P0: ws_1 task must be unknown/gone on ws_2");
+    assert.equal((await fake.request("task.status", { task: preTask })).result.state, "gone", "P0: legacy preTask status must be gone on ws_2");
+    await fake.request("task.leave", { task: preTask });
+    const tasksAfterCrossLeave = JSON.parse(readFileSync(join(data, "comma-tasks.json"), "utf8"));
+    assert.notEqual(tasksAfterCrossLeave.cm[preTask].left, true, "P0: ws_2 leave must not mark legacy preTask left");
 
     // 8b. P1-6: Disable connect via PutConnect (worker exits), then re-enable via PutConnect -> worker respawns & reconnects
     const disRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/cm`, {
