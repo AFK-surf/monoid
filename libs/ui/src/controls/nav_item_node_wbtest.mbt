@@ -100,8 +100,8 @@ test "a sidebar row stays lit as the pointer goes from its words onto a chip tha
 ///|
 test "nav_title_node aligns bare row_tag_node on first-line baseline across web_lines, font scales, and shown toggles" {
   for web in [true, false] {
-    @ui.set_web_lines(web)
     for scale in [1.0, 1.3] {
+      @ui.set_web_lines(web)
       let shown = @signals.signal(true)
       let t = @ui.Tester::tree(w=320.0, h=120.0, platform=if web { 0 } else { 2 }, theme=fn() { ui_theme() }, fn(root) {
         root.box(fn(list) {
@@ -130,26 +130,27 @@ test "nav_title_node aligns bare row_tag_node on first-line baseline across web_
       }
       t.draw()
       let runs = t.text_runs()
+      shown.set(false)
+      t.run_for(dur_ms * 2.0)
+      let hidden_count = t.text_runs().filter(fn(r) { r.text == "Max 20x" }).length()
+      shown.set(true)
+      t.run_for(dur_ms * 2.0)
+      let runs2 = t.text_runs()
+      t.set_font_scale(1.0)
+      @ui.set_web_lines(false)
       let title = runs.filter(fn(r) { r.text == "Claude 主账号" })[0]
       let tag = runs.filter(fn(r) { r.text == "Max 20x" })[0]
       assert_true(
         (title.base - tag.base).abs() < 0.05,
         msg="web=\{web} scale=\{scale}: base \{title.base} vs \{tag.base}",
       )
-      shown.set(false)
-      t.run_for(dur_ms * 2.0)
-      assert_eq(t.text_runs().filter(fn(r) { r.text == "Max 20x" }).length(), 0, msg="tag hidden")
-      shown.set(true)
-      t.run_for(dur_ms * 2.0)
-      let runs2 = t.text_runs()
+      assert_eq(hidden_count, 0, msg="tag hidden")
       let title2 = runs2.filter(fn(r) { r.text == "Claude 主账号" })[0]
       let tag2 = runs2.filter(fn(r) { r.text == "Max 20x" })[0]
       assert_true(
         (title2.base - tag2.base).abs() < 0.05,
         msg="web=\{web} scale=\{scale} after toggle: base \{title2.base} vs \{tag2.base}",
       )
-      t.set_font_scale(1.0)
     }
   }
-  @ui.set_web_lines(false)
 }

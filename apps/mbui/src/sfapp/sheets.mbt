@@ -771,7 +771,7 @@ fn allowance_node(v : @view.View, quota : () -> Json?) -> Unit {
 /// subtle, 8 after, as a profile row's title_after), the words cut short before the tag gives way.
 fn tagged_words_node(w : @view.View, value : () -> String, look : () -> @ui.TextStyle, tag : () -> String) -> Unit {
   w.box(fn(line) {
-    line.row(Is(true)).lines_up_baseline(By(fn() { tag() != "" })).min_width(Is(Some(0.0))) |> ignore
+    line.row(Is(true)).lines_up_baseline(Is(true)).min_width(Is(Some(0.0))) |> ignore
     @sf.words_node(line, value, look).cuts(Is(true)).min_width(Is(Some(0.0))).allow_ellipsis(Is(true)) |> ignore
     line.show(fn() { tag() != "" }, fn(a) {
       a.margin(Is((8.0, 0.0, 0.0, 0.0))) |> ignore

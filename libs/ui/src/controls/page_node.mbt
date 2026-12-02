@@ -1337,7 +1337,6 @@ pub fn link_row_node(
   note_own_width? : Bool = false,
   title_after? : (@view.View) -> Unit,
   title_after_shown? : () -> Bool = fn() { true },
-  title_after_baseline? : Bool = false,
   folds? : () -> Bool,
   tail? : (@view.View) -> Unit,
   tail_shown? : () -> Bool = fn() { true },
@@ -1381,7 +1380,6 @@ pub fn link_row_node(
     note_own_width~,
     title_after?,
     title_after_shown~,
-    title_after_baseline~,
     folds?,
     tail?,
     tail_shown~,
@@ -1431,7 +1429,6 @@ pub fn link_row_opens_node(
   note_own_width? : Bool = false,
   title_after? : (@view.View) -> Unit,
   title_after_shown? : () -> Bool = fn() { true },
-  title_after_baseline? : Bool = false,
   folds? : () -> Bool,
   tail? : (@view.View) -> Unit,
   tail_shown? : () -> Bool = fn() { true },
@@ -1472,7 +1469,6 @@ pub fn link_row_opens_node(
     note_own_width~,
     title_after?,
     title_after_shown~,
-    title_after_baseline~,
     folds?,
     tail?,
     tail_shown~,
@@ -1709,7 +1705,7 @@ fn link_row_made(
               // cut short where the line leaves it less, link_row's title_line)
               let after_now = fn() { title_after is Some(_) && title_after_shown() }
               if title_after_baseline && title_after is Some(_) {
-                t.row(Is(true)).lines_up_baseline(By(after_now)).fits(Is(true)) |> ignore
+                t.row(Is(true)).lines_up_baseline(Is(true)).fits(Is(true)) |> ignore
               } else {
                 t.row(Is(true)).lines_up(Is(Some(Middle))).fits(Is(title_after is Some(_))) |> ignore
               }

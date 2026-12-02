@@ -887,9 +887,8 @@ fn wide_link_row_node(
             // (what follows its title on its line while it is said, 8 apart: bare-text tags share the title's first-line
             // baseline where `title_after_baseline` says, filled pills stay centred across the row's middle; the title
             // cut short where the line leaves it less, link_row's title_line)
-            let after_now = fn() { title_after is Some(_) && title_after_shown() }
             if title_after_baseline && title_after is Some(_) {
-              t.row(Is(true)).lines_up_baseline(By(after_now)).fits(Is(true)) |> ignore
+              t.row(Is(true)).lines_up_baseline(Is(true)).fits(Is(true)) |> ignore
             } else {
               t.row(Is(true)).lines_up(Is(Some(Middle))).fits(Is(title_after is Some(_))) |> ignore
             }

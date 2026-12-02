@@ -3829,11 +3829,13 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
     !known(n.style.content_share) &&
     !known(n.style.come_now) &&
     n.style.rows_grid == 0.0 &&
-    !n.holds_gone {
+    !n.holds_gone &&
+    !n.style.fits {
     let c = n.children[0]
     if c.children.length() == 0 &&
       c.measure is Some(_) &&
       !c.room &&
+      c.style.drop == 0 &&
       c.style.position != Absolute &&
       c.style.display != DisplayNone &&
       c.style.margin_top_kind() != LEN_AUTO &&
