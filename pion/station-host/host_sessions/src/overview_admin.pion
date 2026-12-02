@@ -231,6 +231,35 @@ fn admin_put_connect(
   }
   || base_codec::json_get(patch, "workspace").is_some()
   if clear_auth { owner.comma_bridge.clear_auth_failed(connect_id) }
+  let clear_group_auth = match base_codec::json_get(patch, "enabled") { Some(Bool(false)) => true; _ => false }
+  || base_codec::json_get(patch, "group").is_some()
+  || base_codec::json_get(patch, "workspace").is_some()
+  if clear_group_auth { owner.group_bridge.clear_auth_failed(connect_id) }
+  publish_overview(w, db, data, connects, owner, admin, events)
+  admin_get_overview_full(w, db, data, None, connects, owner)
+}
+
+fn admin_delete_connect(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  connect_id : String,
+  connects : Option[host_connects::ConnectsHandle],
+  owner : TurnOwner,
+  admin : host_runtime::Mailbox[host_http::Publication],
+  events : host_runtime::Mailbox[host_http::Publication],
+) -> host_http::Reply {
+  match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    host_connects::delete_connect_config_fields(fields, connect_id)
+  }) {
+    Err(e) => return reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    Ok(_) => ()
+  }
+  owner.comma_bridge.clear_auth_failed(connect_id)
+  owner.group_bridge.clear_auth_failed(connect_id)
+  owner.group_bridge.disconnect_worker(connect_id, "connect deleted")
+  host_connects::drop_group_threads_for(data, connect_id)
+  match connects { Some(h) => h.unregister_channel(connect_id); None => () }
   publish_overview(w, db, data, connects, owner, admin, events)
   admin_get_overview_full(w, db, data, None, connects, owner)
 }

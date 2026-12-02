@@ -1,0 +1,399 @@
+// Black-box E2E parity suite for the pure-Pion Group iroh `im/2` real-time Worker
+// against the real `stillfail-station-host` ELF and real `ImServer` over real iroh `im/2`.
+import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { loadMesh } from "../../../../station/src/mesh/native.ts";
+import { ImServer } from "../../../../station/test/group-im.ts";
+
+type Json = any;
+
+async function waitFor<T>(label: string, fn: () => T | Promise<T>, timeoutMs = 20_000): Promise<T> {
+  const end = Date.now() + timeoutMs;
+  let lastErr: unknown = null;
+  while (Date.now() < end) {
+    try {
+      const v = await fn();
+      if (v) return v;
+    } catch (e) {
+      lastErr = e;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`timed out waiting for ${label}${lastErr ? `: ${String(lastErr)}` : ""}`);
+}
+
+async function startHost(
+  bin: string,
+  data: string,
+  extraEnv: Record<string, string> = {},
+): Promise<{ child: ChildProcess; adminPort: number; mcpPort: number; stderr: () => string }> {
+  let errBuf = "";
+  const child = spawn(bin, ["run", "--data", data], {
+    env: { ...process.env, STILLFAIL_NO_BROWSER: "1", STILLFAIL_LOCAL_ADMIN: "1", ...extraEnv },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stderr?.on("data", (d) => { errBuf += String(d); });
+  const ports = await waitFor("ports.json + mcp.json", () => {
+    const p1 = join(data, "run", "ports.json");
+    const p2 = join(data, "run", "mcp.json");
+    if (!existsSync(p1) || !existsSync(p2)) return null;
+    const j1 = JSON.parse(readFileSync(p1, "utf8"));
+    const j2 = JSON.parse(readFileSync(p2, "utf8"));
+    return j1.admin && j2.port ? { adminPort: j1.admin as number, mcpPort: j2.port as number } : null;
+  });
+  return { child, ...ports, stderr: () => errBuf };
+}
+
+async function stopHost(child: ChildProcess) {
+  if (child.exitCode !== null) return;
+  child.kill("SIGTERM");
+  await new Promise<void>((r) => {
+    const t = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} r(); }, 5000);
+    child.once("exit", () => { clearTimeout(t); r(); });
+  });
+}
+
+async function mcpCall(mcpPort: number, token: string, name: string, args: Json): Promise<Json> {
+  const res = await fetch(`http://127.0.0.1:${mcpPort}/mcp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+  });
+  return await res.json();
+}
+
+test("Group iroh im/2 Worker full E2E on real Pion ELF (handshake, mention/thread, post/edit/card, files/O_NOFOLLOW, auth refusal+recover, disable/delete, workspace isolation)", { timeout: 90_000 }, async () => {
+  const bin = resolve(
+    process.env.STILLFAIL_MB_STATION_BIN ||
+      process.env.STILLFAIL_HOST_BIN ||
+      "/tmp/stillfail-station-host-linux-x64",
+  );
+  assert.ok(existsSync(bin), `STILLFAIL_MB_STATION_BIN not found at ${bin}`);
+
+  const mesh = loadMesh();
+  const server = new ImServer(
+    await mesh.bind({
+      secretKey: randomBytes(32),
+      alpns: [Buffer.from("im/2")],
+      relayUrls: [],
+      discovery: false,
+      bindAddr: "127.0.0.1:0",
+    }),
+  );
+  const serverId = server.endpoint.id();
+  const serverIps = server.endpoint.sockets().filter((s) => s.startsWith("127.0.0.1"));
+  assert.ok(serverIps.length > 0, "ImServer bound loopback socket");
+
+  const ada = server.member("Ada", true);
+  const validCode = server.code();
+  const recoverCode = server.code();
+
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "pion-group-e2e-"));
+  const data = join(dir, "data");
+  const fakeBin = join(dir, "fakebin");
+  const claudeHome = join(dir, "claude-home");
+  mkdirSync(join(data, "mesh"), { recursive: true });
+  mkdirSync(fakeBin, { recursive: true });
+  mkdirSync(claudeHome, { recursive: true });
+
+  const fakeClaude = join(fakeBin, "claude");
+  writeFileSync(
+    fakeClaude,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+let cfgPath = "";
+for (let i = 0; i < process.argv.length - 1; i++) {
+  if (process.argv[i] === "--mcp-config") cfgPath = process.argv[i + 1];
+}
+async function main() {
+  if (cfgPath) {
+    const cfg = cfgPath.trim().startsWith("{") ? JSON.parse(cfgPath) : (fs.existsSync(cfgPath) ? JSON.parse(fs.readFileSync(cfgPath, "utf8")) : null);
+    const srv = cfg && cfg.mcpServers && cfg.mcpServers.stillfail;
+    let authHdr = srv && srv.headers && (srv.headers.Authorization || srv.headers.authorization);
+    if (typeof authHdr === "string") authHdr = authHdr.replace(/\\$\\{([^}]+)\\}/g, (_, k) => process.env[k] || "");
+    if (srv && srv.url && authHdr) {
+      await fetch(srv.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: authHdr },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 99, method: "tools/call",
+          params: { name: "chat_state", arguments: { kind: "all_done", done: "ok" } },
+        }),
+      }).catch(() => {});
+    }
+  }
+  process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "rs_grp_1" }) + "\\n");
+  process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "ok" }) + "\\n");
+  process.exit(0);
+}
+setTimeout(main, 120);
+`,
+  );
+  chmodSync(fakeClaude, 0o755);
+
+  writeFileSync(
+    join(data, "mesh", "cloud.json"),
+    JSON.stringify({
+      workspace: "ws_home",
+      workspace_name: "Home WS",
+      station: "st_group_1",
+      name: "box-grp",
+      joined: [],
+      peers: [],
+      removed_at: null,
+      rig: null,
+    }),
+  );
+
+  const keyMain = randomBytes(32).toString("hex");
+  const keyAuth = randomBytes(32).toString("hex");
+  const keyOtherWs = randomBytes(32).toString("hex");
+
+  writeFileSync(
+    join(data, "config.json"),
+    JSON.stringify({
+      profiles: [{ id: "cc", runtime: "claude", home: claudeHome, enabled: true, model: "claude-sonnet-4-6" }],
+      connects: [
+        {
+          id: "grp",
+          kind: "group",
+          enabled: true,
+          workspace: "ws_home",
+          bind: { runtime: "claude", profile: "cc" },
+          group: {
+            server: serverId,
+            relays: [],
+            ips: serverIps,
+            key: keyMain,
+            code: validCode,
+            botName: "Claude",
+          },
+        },
+        {
+          id: "grp-auth",
+          kind: "group",
+          enabled: true,
+          workspace: "ws_home",
+          bind: { runtime: "claude", profile: "cc" },
+          group: {
+            server: serverId,
+            relays: [],
+            ips: serverIps,
+            key: keyAuth,
+            code: "ZZZZ-ZZZZ-ZZZZ-ZZZZ",
+            botName: "AuthBot",
+          },
+        },
+        {
+          id: "grp-other-ws",
+          kind: "group",
+          enabled: true,
+          workspace: "ws_foreign",
+          bind: { runtime: "claude", profile: "cc" },
+          group: {
+            server: serverId,
+            relays: [],
+            ips: serverIps,
+            key: keyOtherWs,
+            code: server.code(),
+            botName: "ForeignBot",
+          },
+        },
+      ],
+    }),
+  );
+
+  const host = await startHost(bin, data, {
+    PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+    STILLFAIL_GROUP_PING_MS: "1500",
+    STILLFAIL_GROUP_STALE_MS: "5000",
+  });
+
+  try {
+    // 1. Handshake & join: `grp` connects, persists memberId/bound & removes code; `grp-auth` stops on refusal; `grp-other-ws` stays out of scope.
+    const botMemberId = await waitFor("grp connected + memberId persisted", async () => {
+      const cfg = JSON.parse(readFileSync(join(data, "config.json"), "utf8"));
+      const g = cfg.connects.find((c: Json) => c.id === "grp")?.group;
+      if (!g?.memberId || g?.code) return null;
+      const ovRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/overview`);
+      const ov = await ovRes.json();
+      const entry = ov.connects?.find((c: Json) => c.id === "grp");
+      return entry?.connection?.state === "connected" ? (g.memberId as string) : null;
+    });
+    assert.equal(server.members.get(botMemberId)?.name, "Claude");
+
+    // Verify `grp-auth` hit auth_stopped (error) and does NOT spin-loop.
+    await waitFor("grp-auth stopped on refusal", async () => {
+      const res = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/overview`);
+      const ov = await res.json();
+      const entry = ov.connects?.find((c: Json) => c.id === "grp-auth");
+      return entry?.connection?.state === "error";
+    });
+    const refusedHellosBefore = server.hellos.filter((h) => h.credential === "ZZZZ-ZZZZ-ZZZZ-ZZZZ").length;
+    assert.equal(refusedHellosBefore, 1, "refused code must not spin-loop");
+    await new Promise((r) => setTimeout(r, 350));
+    const refusedHellosAfter = server.hellos.filter((h) => h.credential === "ZZZZ-ZZZZ-ZZZZ-ZZZZ").length;
+    assert.equal(refusedHellosAfter, 1, "still halted after wait");
+
+    // Verify cross-workspace `grp-other-ws` never dialled the server.
+    assert.equal(server.hellos.filter((h) => h.name === "ForeignBot").length, 0, "foreign workspace connect must not dial");
+
+    // Recover `grp-auth` by updating its code via PUT /admin-api/connects/grp-auth.
+    const putAuth = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp-auth`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ group: { code: recoverCode } }),
+    });
+    assert.equal(putAuth.status, 200);
+    await waitFor("grp-auth reconnected after code update", async () => {
+      const res = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/overview`);
+      const ov = await res.json();
+      return ov.connects?.find((c: Json) => c.id === "grp-auth")?.connection?.state === "connected";
+    });
+
+    // 2. Group space: non-mention ignored; @Claude mention creates session; follow-up without mention continues same thread.
+    const spaceId = server.group("Eng", ada, [ada, botMemberId]);
+    server.say(spaceId, ada, "just chatting without mention");
+    await new Promise((r) => setTimeout(r, 250));
+    const dbCheck0 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const preRows = dbCheck0.prepare("SELECT key FROM sessions WHERE connect='grp'").all();
+    dbCheck0.close();
+    assert.equal(preRows.length, 0, "non-mention before session must not open a session");
+
+    // Upload an inbound file from Ada and mention @Claude.
+    const inboundBytes = Buffer.from("hello-from-group-file", "utf8");
+    const inboundFile = server.upload(spaceId, ada, "brief.txt", "text/plain", inboundBytes);
+    server.say(spaceId, ada, "Hey @Claude please review this", { files: [inboundFile.sha256] });
+
+    const sessInfo = await waitFor("grp session created from @Claude mention", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const row = db
+        .prepare("SELECT key, token, workspace, ws FROM sessions WHERE connect='grp' AND key=? LIMIT 1")
+        .get(`grp:${spaceId}:${spaceId}`) as { key: string; token: string; workspace: string; ws: string } | undefined;
+      db.close();
+      return row ?? null;
+    });
+    assert.equal(sessInfo.ws, "ws_home");
+
+    // Follow-up in same thread without @mention routes to the same session.
+    server.say(spaceId, ada, "follow-up detail without mention");
+    await waitFor("follow-up message recorded in same thread", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const rows = db
+        .prepare("SELECT text FROM entries e JOIN threads t ON t.id=e.thread WHERE t.channel=? AND t.thread_ts=? ORDER BY e.n ASC")
+        .all(spaceId, spaceId) as { text: string }[];
+      db.close();
+      return rows.some((r) => r.text === "follow-up detail without mention");
+    });
+
+    // 3. Outbound chat_post, edit, card (decision.ask + decision.resolve), file upload & O_NOFOLLOW symlink rejection, inbound file fetch.
+    const toThread = `${spaceId}/${spaceId}`;
+    const postRes = await mcpCall(host.mcpPort, sessInfo.token, "chat_post", {
+      to: toThread,
+      text: "Initial reply from Pion",
+    });
+    assert.notEqual(postRes.result?.isError, true, `chat_post failed: ${JSON.stringify(postRes)}`);
+
+    const postedMsg = await waitFor("bot reply on ImServer", () =>
+      server.messages(spaceId).find((m) => m.author === botMemberId && m.text === "Initial reply from Pion"),
+    );
+
+    // Edit the bot's message via chat_post(edit=ts).
+    const editRes = await mcpCall(host.mcpPort, sessInfo.token, "chat_post", {
+      to: toThread,
+      edit: String(postedMsg.aseq),
+      text: "Edited reply from Pion",
+    });
+    assert.notEqual(editRes.result?.isError, true, `chat_post edit failed: ${JSON.stringify(editRes)}`);
+    await waitFor("edited text on ImServer", () =>
+      server.messages(spaceId).find((m) => m.id === postedMsg.id && m.text === "Edited reply from Pion"),
+    );
+
+    // Post a native options card (decision.ask) and resolve it from Ada.
+    const cardRes = await mcpCall(host.mcpPort, sessInfo.token, "chat_post", {
+      to: toThread,
+      text: "Ship release?",
+      card: { type: "options", options: [{ label: "Ship", recommended: true }, { label: "Hold" }] },
+    });
+    assert.notEqual(cardRes.result?.isError, true, `card post failed: ${JSON.stringify(cardRes)}`);
+    const askMsg = await waitFor("decision.ask on ImServer", () =>
+      server.messages(spaceId).find((m) => m.kind === "decision.ask" && m.text === "Ship release?"),
+    );
+    const resolved = server.resolve(spaceId, ada, askMsg.id, "Ship");
+    assert.ok(typeof resolved.aseq === "number", "decision.resolve accepted");
+    await waitFor("decision choice delivered to session", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const rows = db
+        .prepare("SELECT text FROM entries e JOIN threads t ON t.id=e.thread WHERE t.channel=? AND t.thread_ts=?")
+        .all(spaceId, spaceId) as { text: string }[];
+      db.close();
+      return rows.some((r) => r.text === "Ship");
+    });
+
+    // Outbound file upload + symlink O_NOFOLLOW refusal.
+    const outFile = join(sessInfo.workspace, "report.txt");
+    writeFileSync(outFile, "group-outbound-payload");
+    const uploadRes = await mcpCall(host.mcpPort, sessInfo.token, "chat_post", {
+      to: toThread,
+      text: "Here is the report",
+      files: [outFile],
+    });
+    assert.notEqual(uploadRes.result?.isError, true, `file upload failed: ${JSON.stringify(uploadRes)}`);
+    const withFile = await waitFor("uploaded file message on ImServer", () =>
+      server.messages(spaceId).find((m) => m.author === botMemberId && m.text === "Here is the report" && m.files.length === 1),
+    );
+    const storedFile = server.spaces.get(spaceId)?.files.get(withFile.files[0].sha256);
+    assert.equal(storedFile?.bytes.toString("utf8"), "group-outbound-payload");
+
+    const symTarget = join(dir, "outside.secret");
+    writeFileSync(symTarget, "TOP_SECRET");
+    const symFile = join(sessInfo.workspace, "escape.txt");
+    symlinkSync(symTarget, symFile);
+    const symRes = await mcpCall(host.mcpPort, sessInfo.token, "chat_post", {
+      to: toThread,
+      text: "Should be refused",
+      files: [symFile],
+    });
+    assert.equal(symRes.result?.isError, true, "symlink upload must be refused by O_NOFOLLOW");
+
+    // Inbound file download via chat_history(fetch=[sha256]).
+    const fetchRes = await mcpCall(host.mcpPort, sessInfo.token, "chat_history", {
+      to: toThread,
+      fetch: [inboundFile.sha256],
+    });
+    assert.notEqual(fetchRes.result?.isError, true, `chat_history fetch failed: ${JSON.stringify(fetchRes)}`);
+    const fetchedPath = join(sessInfo.workspace, "uploads", "brief.txt");
+    assert.ok(existsSync(fetchedPath), "downloaded inbound file exists in uploads/");
+    assert.equal(readFileSync(fetchedPath, "utf8"), "hello-from-group-file");
+
+    // 4. Disable via PUT & Delete via DELETE /admin-api/connects/:id.
+    const disableRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(disableRes.status, 200);
+    await waitFor("grp disabled in overview", async () => {
+      const res = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/overview`);
+      const ov = await res.json();
+      return ov.connects?.find((c: Json) => c.id === "grp")?.connection?.state === "disabled";
+    });
+
+    const delRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp`, { method: "DELETE" });
+    assert.equal(delRes.status, 200);
+    const afterDelCfg = JSON.parse(readFileSync(join(data, "config.json"), "utf8"));
+    assert.equal(afterDelCfg.connects.some((c: Json) => c.id === "grp"), false, "grp removed from config.json");
+    const afterDelThreads = JSON.parse(readFileSync(join(data, "group-threads.json"), "utf8"));
+    assert.equal("grp" in afterDelThreads, false, "grp cleaned from group-threads.json");
+  } finally {
+    await stopHost(host.child);
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,664 @@
+import "base_codec"
+import "connects_proto"
+import "crypto"
+import "host_runtime"
+
+extern "C" fn hc_mkdir_p(path : Ptr) -> Int
+
+// ── O_NOFOLLOW File Upload & Download (runs off the SSE loop) ──
+
+fn split_parent_leaf(abs_path : String) -> Option[(String, String)] {
+  if !abs_path.starts_with("/") || abs_path.length() < 2 { return None }
+  let parts = abs_path.split("/")
+  if parts.length() < 2 { return None }
+  let leaf = parts[parts.length() - 1]
+  if leaf == "" || leaf == "." || leaf == ".." { return None }
+  for p in parts {
+    if p == ".." { return None }
+  }
+  let parent = abs_path.slice(0, abs_path.length() - leaf.length() - 1)
+  Some((if parent == "" { "/" } else { parent }, leaf))
+}
+
+fn read_file_nofollow_range(root_fd : Int, rel : String, offset : Int64, length : Int) -> Result[(Bytes, Int64), String] {
+  let out_len = ptr_alloc(4L)
+  let out_total = ptr_alloc(8L)
+  ptr_write_i32(out_len, 0L, 0)
+  ptr_write_i64(out_total, 0L, 0L)
+  let raw = hc_fs_read_at(root_fd, rel.as_cstr(), offset, length, out_len, out_total)
+  let n = ptr_read_i32(out_len, 0L)
+  let total = ptr_read_i64(out_total, 0L)
+  ptr_free(out_len)
+  ptr_free(out_total)
+  if ptr_is_null(raw) {
+    if n == 0 && offset >= total { return Ok((Bytes::new(0), total)) }
+    return Err("refused or unreadable file (symlink or IO error)")
+  }
+  let b = if n > 0 { bytes_from_ptr(raw, n) } else { Bytes::new(0) }
+  ptr_free(raw)
+  Ok((b, total))
+}
+
+fn upload_file_nofollow(link : GroupLink, space : String, file : GroupOutFile) -> Result[base_codec::Json, String] {
+  let (parent, leaf) = match split_parent_leaf(file.path) {
+    Some(v) => v
+    None => return Err("invalid file path: " + file.path)
+  }
+  let root_fd = hc_fs_open_root(parent.as_cstr())
+  if root_fd < 0 { return Err("cannot open parent directory for " + file.name) }
+  let sz_ptr = ptr_alloc(8L)
+  let mt_ptr = ptr_alloc(8L)
+  let st_rc = hc_fs_stat(root_fd, leaf.as_cstr(), sz_ptr, mt_ptr)
+  let size = ptr_read_i64(sz_ptr, 0L)
+  ptr_free(sz_ptr)
+  ptr_free(mt_ptr)
+  if st_rc != 1 {
+    let _ = hc_fs_close_root(root_fd)
+    return Err("file refused (must be a regular non-symlink file): " + file.name)
+  }
+  if size > GROUP_FILE_MOST {
+    let _ = hc_fs_close_root(root_fd)
+    return Err(file.name + " exceeds 512 MiB limit")
+  }
+  let files_url = "/spaces/" + group_url_encode(space) + "/files?name=" + group_url_encode(file.name) + "&mime=" + group_url_encode(group_mime_of(file.name))
+  if size <= GROUP_PIECE.to_int64() {
+    let res = read_file_nofollow_range(root_fd, leaf, 0L, size.to_int())
+    let _ = hc_fs_close_root(root_fd)
+    let (bytes, _) = res?
+    let ans = link.ask_bytes("POST", files_url, Some(bytes), "application/octet-stream")?
+    if ans.status != 200 && ans.status != 201 {
+      return Err("anchor rejected file " + file.name + " (" + ans.status.to_string() + ")")
+    }
+    let parsed = match base_codec::json_parse(ans.body.to_string()) { Ok(j) => j; Err(e) => return Err(e) }
+    return match base_codec::json_get(parsed, "file") {
+      Some(f) => Ok(f)
+      None => Err("anchor returned no file metadata")
+    }
+  }
+  // Multi-piece upload (> 1 MiB): compute SHA-256 over whole file, then chunked POST.
+  let mut whole = Bytes::new(0)
+  let mut off = 0L
+  while off < size {
+    let want = if size - off > GROUP_PIECE.to_int64() { GROUP_PIECE } else { (size - off).to_int() }
+    let (chunk, _) = match read_file_nofollow_range(root_fd, leaf, off, want) {
+      Ok(v) => v
+      Err(e) => { let _ = hc_fs_close_root(root_fd); return Err(e) }
+    }
+    if chunk.length() == 0 { let _ = hc_fs_close_root(root_fd); return Err("file changed while reading") }
+    whole = concat_bytes(whole, chunk)
+    off = off + chunk.length().to_int64()
+  }
+  let _ = hc_fs_close_root(root_fd)
+  let sha = crypto::sha256_hex(whole)
+  let asked = link.ask_bytes("GET", "/spaces/" + group_url_encode(space) + "/uploads/" + sha, None, "")?
+  if asked.status != 200 {
+    if size > GROUP_WHOLE_MOST { return Err(file.name + " exceeds 32 MiB whole-upload limit") }
+    let ans = link.ask_bytes("POST", files_url, Some(whole), "application/octet-stream")?
+    if ans.status != 200 && ans.status != 201 { return Err("anchor rejected file (" + ans.status.to_string() + ")") }
+    let parsed = match base_codec::json_parse(ans.body.to_string()) { Ok(j) => j; Err(e) => return Err(e) }
+    return match base_codec::json_get(parsed, "file") { Some(f) => Ok(f); None => Err("anchor returned no file metadata") }
+  }
+  let mut have = match base_codec::json_parse(asked.body.to_string()) { Ok(j) => whole_i64(j, "have"); Err(_) => 0L }
+  let mut stalled = 0
+  while true {
+    let at = if have < size { have } else { size }
+    let end = if at + GROUP_PIECE.to_int64() < size { at + GROUP_PIECE.to_int64() } else { size }
+    let piece = bytes_slice(whole, at.to_int(), end.to_int())
+    let url = files_url + "&sha256=" + sha + "&size=" + size.to_string() + "&from=" + at.to_string()
+    let ans = link.ask_bytes("POST", url, Some(piece), "application/octet-stream")?
+    if ans.status != 202 && ans.status != 409 {
+      if ans.status != 200 && ans.status != 201 { return Err("anchor rejected piece (" + ans.status.to_string() + ")") }
+      let parsed = match base_codec::json_parse(ans.body.to_string()) { Ok(j) => j; Err(e) => return Err(e) }
+      return match base_codec::json_get(parsed, "file") { Some(f) => Ok(f); None => Err("anchor returned no file metadata") }
+    }
+    let now_have = match base_codec::json_parse(ans.body.to_string()) { Ok(j) => whole_i64(j, "have"); Err(_) => 0L }
+    stalled = if now_have == have { stalled + 1 } else { 0 }
+    if stalled > 3 { return Err("upload stalled for " + file.name) }
+    have = now_have
+  }
+  Err("upload ended unexpectedly")
+}
+
+fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, dest_dir : String, file_name : String) -> Result[String, String] {
+  if sha256.length() != 64 { return Err("invalid file sha256") }
+  let ans = link.ask_bytes("GET", "/spaces/" + group_url_encode(space) + "/files/" + group_url_encode(sha256), None, "")?
+  if ans.status != 200 { return Err("anchor answered " + ans.status.to_string() + " for file") }
+  if ans.body.length().to_int64() > GROUP_FILE_MOST { return Err("downloaded file exceeds size limit") }
+  let _ = hc_mkdir_p(dest_dir.as_cstr())
+  let root_fd = hc_fs_open_root(dest_dir.as_cstr())
+  if root_fd < 0 { return Err("cannot open upload destination directory") }
+  let safe_name = sanitize_group_filename(if file_name != "" { file_name } else { sha256 })
+  let buf = ptr_alloc(if ans.body.length() > 0 { ans.body.length().to_int64() } else { 1L })
+  for i in 0..<ans.body.length() { ptr_write_u8(buf, i.to_int64(), ans.body[i].to_int()) }
+  let rc = hc_fs_write_at(root_fd, safe_name.as_cstr(), 0L, buf, ans.body.length(), 1, 1)
+  ptr_free(buf)
+  let _ = hc_fs_close_root(root_fd)
+  if rc < 0L { return Err("failed to write downloaded file safely (symlink or IO error)") }
+  Ok(dest_dir + "/" + safe_name)
+}
+
+fn sanitize_group_filename(name : String) -> String {
+  let sb = StringBuilder()
+  for i in 0..<name.length() {
+    let c = name.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46
+    sb.write_byte((if ok { c } else { 95 }) as Byte)
+  }
+  let out = sb.to_string()
+  if out == "" || out == "." || out == ".." { "file" } else { out }
+}
+
+// ── Async Worker Channels & Supervisor Loop ──
+
+enum GroupSseMsg {
+  Event(String, String)
+  Ended(String)
+}
+
+enum GroupPingMsg {
+  Refused(String, String)
+  Dead(String)
+}
+
+enum GroupFileTask {
+  UploadAndPost(String, String, String, String, Option[String], ImmArray[GroupOutFile], Channel[Result[String, String]])
+  Download(String, String, String, String, Channel[Result[String, String]])
+}
+
+enum GroupFileDone {
+  Uploaded(String, String, String, Option[String], String, Channel[Result[String, String]])
+}
+
+fn group_ping_ms(w : World) -> Int64 {
+  match env_get(w, "STILLFAIL_GROUP_PING_MS") {
+    Some(s) => match base_codec::parse_int64_str(s.trim()) { Some(v) if v >= 100L => v; _ => GROUP_DEFAULT_PING_MS }
+    None => GROUP_DEFAULT_PING_MS
+  }
+}
+
+fn group_stale_ms(w : World) -> Int64 {
+  match env_get(w, "STILLFAIL_GROUP_STALE_MS") {
+    Some(s) => match base_codec::parse_int64_str(s.trim()) { Some(v) if v >= 200L => v; _ => GROUP_DEFAULT_STALE_MS }
+    None => GROUP_DEFAULT_STALE_MS
+  }
+}
+
+fn find_live_group_cfg(data : String, id : String) -> Option[LiveConnectConfig] {
+  for c in read_connects_config_path(data) {
+    if c.id == id && c.kind == "group" { return Some(c) }
+  }
+  None
+}
+
+fn fail_group_cmd(cmd : GroupOutboundCmd, reason : String) -> Unit {
+  match cmd {
+    Post(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    Edit(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DownloadFile(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    CardEnded(_, _, _, _) | Disconnect(_) => ()
+  }
+}
+
+fn drain_fail_group_out(ch : Channel[GroupOutboundCmd], reason : String) -> Unit {
+  while true {
+    match ch.try_recv() {
+      Ok(Some(cmd)) => fail_group_cmd(cmd, reason)
+      _ => break
+    }
+  }
+}
+
+fn execute_post_with_refs(
+  w : World,
+  st : GroupWorkerState,
+  link : GroupLink,
+  bridge : GroupBridge,
+  space : String,
+  topic : String,
+  text : String,
+  card_raw : Option[String],
+  refs : Array[base_codec::Json],
+) -> Result[String, String] {
+  let stream = group_stream_key(space, topic)
+  let card_opt = match card_raw {
+    Some(cr) => match base_codec::json_parse(cr) {
+      Ok(j) if j_str(j, "type") == "options" || j_str(j, "type") == "text" => Some(j)
+      _ => None
+    }
+    None => None
+  }
+  if card_opt.is_some() {
+    match st.asked.get(stream) {
+      Some(was) => { st.close_decision(was.id); let _ = st.asked.remove(stream) }
+      None => ()
+    }
+  }
+  let parts = if text == "" { [""] } else { group_split_text(text, GROUP_CHARS_MOST) }
+  let mut extra = GROUP_FILES_MOST
+  while extra < refs.length() { parts.push(""); extra = extra + GROUP_FILES_MOST }
+  let mut first_ts = ""
+  for i in 0..<parts.length() {
+    let carried : Array[base_codec::Json] = []
+    let start_f = i * GROUP_FILES_MOST
+    let mut end_f = start_f + GROUP_FILES_MOST
+    if end_f > refs.length() { end_f = refs.length() }
+    for fi in start_f..<end_f { carried.push(refs[fi]) }
+    if i == 0 {
+      match card_opt {
+        Some(card) => {
+          let (dbody, labels) = group_decision_body(parts[i], card, carried)
+          match st.say(w, link, bridge, space, topic, "decision.ask", dbody)? {
+            Taken(ev_id, aseq) => {
+              let ts_s = aseq.to_string()
+              st.asks.set(ev_id, (stream, ts_s))
+              st.asked.set(stream, GroupAsked::{ ts: ts_s, id: ev_id, options: labels })
+              if first_ts == "" { first_ts = ts_s }
+              continue
+            }
+            Refused(_) => {
+              let (words, wlabels) = group_card_words(parts[i], card)
+              let wbody = base_codec::json_obj([("text", base_codec::json_str(words)), ("files", base_codec::json_arr(carried))])
+              match st.say(w, link, bridge, space, topic, "msg.post", wbody)? {
+                Taken(ev_id, aseq) => {
+                  let ts_s = aseq.to_string()
+                  if wlabels.length() > 0 { st.asked.set(stream, GroupAsked::{ ts: ts_s, id: ev_id, options: wlabels }) }
+                  if first_ts == "" { first_ts = ts_s }
+                  continue
+                }
+                Refused(why) => return Err("the anchor did not take the message (" + why + ")")
+              }
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    let mbody = base_codec::json_obj([("text", base_codec::json_str(parts[i])), ("files", base_codec::json_arr(carried))])
+    match st.say(w, link, bridge, space, topic, "msg.post", mbody)? {
+      Taken(ev_id, aseq) => {
+        let ts_s = aseq.to_string()
+        let said_rec = GroupSaid::{ id: ev_id, space: space, topic: topic, aseq: aseq, author: st.bot_user_id, text: parts[i], reply_to: "", deleted: false }
+        st.by_id.set(ev_id, said_rec)
+        st.by_aseq.set(space + "#" + ts_s, said_rec)
+        if first_ts == "" { first_ts = ts_s }
+      }
+      Refused(why) => return Err("the anchor did not take the message (" + why + ")")
+    }
+  }
+  if first_ts == "" { Err("nothing to post") } else { Ok(first_ts) }
+}
+
+pub fn run_group_worker(
+  w : World,
+  data : String,
+  initial_cfg : LiveConnectConfig,
+  handle : ConnectsHandle,
+  bridge : GroupBridge,
+  transport : GroupShellTransport,
+  on_change : Channel[Bool],
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  let out_ch : Channel[GroupOutboundCmd] = Channel::new(64)
+  bridge.register_worker(initial_cfg.id, out_ch)
+  let mut backoff = INITIAL_BACKOFF_MS
+  let ping_iv = group_ping_ms(w)
+  let stale_iv = group_stale_ms(w)
+  while !host_runtime::cancelled(stop) {
+    let cfg = match find_live_group_cfg(data, initial_cfg.id) {
+      Some(c) if c.enabled && group_has_credentials(c) => c
+      _ => break
+    }
+    let sig = group_scope_signature(data, cfg)
+    if bridge.is_auth_failed(cfg.id, sig) { break }
+    let (in_scope, eff_ws) = comma_workspace_in_scope(data, cfg.workspace)
+    if !in_scope {
+      drain_fail_group_out(out_ch, "station is not a member of the connect workspace")
+      let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("workspace out of scope"))
+      let _ = on_change.send(true)
+      sleep_cancellable(w, stop, 1000L)
+      continue
+    }
+    let seed = match decode_hex_bytes(cfg.group_key) {
+      Ok(b) if b.length() == 32 => b
+      _ => {
+        let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed("invalid_auth"))
+        bridge.set_auth_failed(cfg.id, sig)
+        let _ = on_change.send(true)
+        break
+      }
+    }
+    let device_id = match group_device_of_key(cfg.group_key) { Some(d) => d; None => break }
+    let link = GroupLink::new(transport.clone(), seed, cfg.group_server, cfg.group_relays, cfg.group_ips)
+    let st = GroupWorkerState::new(data, cfg, eff_ws, seed, device_id)
+    let use_code = !st.joined && cfg.group_code != ""
+    let cred = if use_code { cfg.group_code } else { "" }
+    let want_name = if use_code && cfg.group_bot_name != "" { Some(cfg.group_bot_name) } else { None }
+    let me = match link.connect(cred, want_name) {
+      Admitted(m) => m
+      Refused(why, err_msg) => {
+        link.close()
+        bridge.set_auth_failed(cfg.id, sig)
+        let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed(why))
+        let _ = on_change.send(true)
+        drain_fail_group_out(out_ch, "group auth refused: " + err_msg)
+        break
+      }
+      Unreached(err_msg) => {
+        link.close()
+        let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(err_msg))
+        let _ = on_change.send(true)
+        drain_fail_group_out(out_ch, "group server unreachable: " + err_msg)
+        sleep_cancellable(w, stop, backoff)
+        backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
+        continue
+      }
+    }
+    st.joined = true
+    st.bot_user_id = me.member
+    st.bot_name = me.name
+    if cfg.group_bot_name != "" && cfg.group_bot_name != me.name {
+      let body = base_codec::json_obj([("name", base_codec::json_str(cfg.group_bot_name))])
+      match link.ask_json("POST", "/me/name", Some(body)) {
+        Ok(ans) if ans.status == 200 => { st.bot_name = cfg.group_bot_name }
+        _ => ()
+      }
+    }
+    let used_hash = if cfg.group_code != "" { group_code_hash(cfg.group_code) } else { "" }
+    let _ = bridge.call_rpc(cfg.id, GroupRpcKind::PersistJoined(cfg.group_server, cfg.group_key, st.bot_user_id, st.bot_name, used_hash))
+    let (ev_status, ev_stream, ev_carry) = match link.open_request("GET", "/events", None, "") {
+      Ok(v) => v
+      Err(e) => {
+        link.close()
+        let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(e))
+        let _ = on_change.send(true)
+        sleep_cancellable(w, stop, backoff)
+        backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
+        continue
+      }
+    }
+    if ev_status != 200 {
+      link.reset_stream(ev_stream)
+      link.close()
+      let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("events stream status " + ev_status.to_string()))
+      let _ = on_change.send(true)
+      sleep_cancellable(w, stop, backoff)
+      backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
+      continue
+    }
+    match link.ask_json("GET", "/members", None) {
+      Ok(ans) if ans.status == 200 => match base_codec::json_parse(ans.body.to_string()) {
+        Ok(j) => match base_codec::json_get(j, "members") {
+          Some(Arr(ms)) => { for m in ms { st.heard_member(m) } }
+          _ => ()
+        }
+        Err(_) => ()
+      }
+      _ => ()
+    }
+    st.provisional.clear()
+    if st.sync(link, bridge, true).is_err() {
+      link.reset_stream(ev_stream)
+      link.close()
+      let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("initial sync failed"))
+      let _ = on_change.send(true)
+      sleep_cancellable(w, stop, backoff)
+      backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
+      continue
+    }
+    backoff = INITIAL_BACKOFF_MS
+    let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(st.bot_user_id))
+    let _ = on_change.send(true)
+
+    let conn_stop = host_runtime::CancelToken::new()
+    let sse_ch : Channel[GroupSseMsg] = Channel::new(128)
+    let ping_ch : Channel[GroupPingMsg] = Channel::new(8)
+    let file_in : Channel[GroupFileTask] = Channel::new(16)
+    let file_out : Channel[GroupFileDone] = Channel::new(16)
+    let sse_tr = transport.clone()
+    let ping_tr = transport.clone()
+    let file_tr = transport.clone()
+    let conn_id_val = link.conn_id
+    let ctrl_id_val = link.control_stream
+    let server_val = cfg.group_server
+    let init_carry_str = ev_carry.to_string()
+    let mut auth_refused = false
+    let mut permanent_stop = false
+    scope(w, fn(cs : Scope) -> Unit {
+      spawn(cs, fn() -> Unit {
+        let parser = GroupSseParser::new()
+        if init_carry_str != "" {
+          for pair in parser.feed(init_carry_str) {
+            let _ = sse_ch.send(GroupSseMsg::Event(pair.0, pair.1))
+          }
+        }
+        while !host_runtime::cancelled(conn_stop) && !host_runtime::cancelled(stop) {
+          match sse_tr.call("istream.read", base_codec::json_obj([("id", base_codec::json_int64(ev_stream))]), None) {
+            Err(e) => { let _ = sse_ch.send(GroupSseMsg::Ended(e)); break }
+            Ok((j_opt, chunk_opt)) => {
+              match chunk_opt {
+                Some(ch) if ch.length() > 0 => {
+                  for pair in parser.feed(ch.to_string()) {
+                    let _ = sse_ch.send(GroupSseMsg::Event(pair.0, pair.1))
+                  }
+                }
+                _ => ()
+              }
+              let ended = match j_opt { Some(j) => j_bool(j, "end", false); None => false }
+              if ended { let _ = sse_ch.send(GroupSseMsg::Ended("stream ended")); break }
+            }
+          }
+        }
+      })
+      spawn(cs, fn() -> Unit {
+        let plink = GroupLink::{
+          transport: ping_tr,
+          secret_key: Bytes::new(0),
+          server: server_val,
+          relays: [],
+          ips: [],
+          endpoint_id: -1L,
+          conn_id: conn_id_val,
+          control_stream: ctrl_id_val,
+          control_carry: Bytes::new(0),
+          closed: false,
+        }
+        while !host_runtime::cancelled(conn_stop) && !host_runtime::cancelled(stop) {
+          sleep_cancellable(w, conn_stop, ping_iv)
+          if host_runtime::cancelled(conn_stop) || host_runtime::cancelled(stop) { break }
+          let started_us = clock_monotonic_us()
+          match plink.ping() {
+            Admitted(_) => {
+              let elapsed_ms = (clock_monotonic_us() - started_us) / 1000L
+              if elapsed_ms > stale_iv {
+                let _ = ping_ch.send(GroupPingMsg::Dead("ping exceeded stale timeout"))
+                break
+              }
+            }
+            Refused(why, err_msg) => {
+              let _ = ping_ch.send(GroupPingMsg::Refused(why, err_msg))
+              break
+            }
+            Unreached(err_msg) => {
+              let _ = ping_ch.send(GroupPingMsg::Dead(err_msg))
+              break
+            }
+          }
+        }
+      })
+      spawn(cs, fn() -> Unit {
+        let flink = GroupLink::{
+          transport: file_tr,
+          secret_key: Bytes::new(0),
+          server: server_val,
+          relays: [],
+          ips: [],
+          endpoint_id: -1L,
+          conn_id: conn_id_val,
+          control_stream: ctrl_id_val,
+          control_carry: Bytes::new(0),
+          closed: false,
+        }
+        while true {
+          match file_in.recv() {
+            None => break
+            Some(UploadAndPost(_, space, topic, text, card_raw, files, reply)) => {
+              let refs : Array[base_codec::Json] = []
+              let mut upload_err : Option[String] = None
+              for f in files.to_array() {
+                match upload_file_nofollow(flink, space, f) {
+                  Ok(fref) => refs.push(fref)
+                  Err(e) => { upload_err = Some(e); break }
+                }
+              }
+              match upload_err {
+                Some(e) => { let _ = reply.send(Err(e)) }
+                None => {
+                  let refs_json = base_codec::json_stringify(base_codec::json_arr(refs))
+                  let _ = file_out.send(GroupFileDone::Uploaded(space, topic, text, card_raw, refs_json, reply))
+                }
+              }
+            }
+            Some(Download(space, sha256, dest_dir, fname, reply)) => {
+              let _ = reply.send(download_file_nofollow(flink, space, sha256, dest_dir, fname))
+            }
+          }
+        }
+      })
+
+      let mut last_cfg_check = clock_monotonic_us()
+      while !host_runtime::cancelled(stop) && !host_runtime::cancelled(conn_stop) {
+        let mut did_work = false
+        while true {
+          match sse_ch.try_recv() {
+            Ok(Some(GroupSseMsg::Event(ev, ev_data))) => {
+              did_work = true
+              if st.take_sse(link, bridge, ev, ev_data).is_err() {
+                host_runtime::cancel(conn_stop)
+                break
+              }
+            }
+            Ok(Some(GroupSseMsg::Ended(_))) => {
+              host_runtime::cancel(conn_stop)
+              break
+            }
+            _ => break
+          }
+        }
+        if host_runtime::cancelled(conn_stop) { break }
+        match ping_ch.try_recv() {
+          Ok(Some(GroupPingMsg::Refused(why, err_msg))) => {
+            auth_refused = true
+            bridge.set_auth_failed(cfg.id, sig)
+            let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed(why))
+            let _ = on_change.send(true)
+            drain_fail_group_out(out_ch, "group auth refused: " + err_msg)
+            host_runtime::cancel(conn_stop)
+            break
+          }
+          Ok(Some(GroupPingMsg::Dead(_))) => {
+            host_runtime::cancel(conn_stop)
+            break
+          }
+          _ => ()
+        }
+        while true {
+          match file_out.try_recv() {
+            Ok(Some(GroupFileDone::Uploaded(space, topic, text, card_raw, refs_json, reply))) => {
+              did_work = true
+              let refs = match base_codec::json_parse(refs_json) { Ok(Arr(xs)) => xs; _ => [] }
+              let _ = reply.send(execute_post_with_refs(w, st, link, bridge, space, topic, text, card_raw, refs))
+            }
+            _ => break
+          }
+        }
+        while true {
+          match out_ch.try_recv() {
+            Ok(Some(cmd)) => {
+              did_work = true
+              match cmd {
+                Disconnect(_) => {
+                  permanent_stop = true
+                  host_runtime::cancel(conn_stop)
+                  break
+                }
+                Post(ws, space, topic, text, card_raw, files, reply) => {
+                  if ws != "" && eff_ws != "" && ws != eff_ws {
+                    let _ = reply.send(Err("group connect workspace mismatch"))
+                  } else if files.length() > 0 {
+                    if !file_in.send(GroupFileTask::UploadAndPost(ws, space, topic, text, card_raw, files, reply)) {
+                      let _ = reply.send(Err("group upload queue busy"))
+                    }
+                  } else {
+                    let _ = reply.send(execute_post_with_refs(w, st, link, bridge, space, topic, text, card_raw, []))
+                  }
+                }
+                Edit(ws, space, topic, target_ts_or_id, text, reply) => {
+                  if ws != "" && eff_ws != "" && ws != eff_ws {
+                    let _ = reply.send(Err("group connect workspace mismatch"))
+                  } else {
+                    let target_id = match st.by_aseq.get(space + "#" + target_ts_or_id) {
+                      Some(m) => m.id
+                      None => target_ts_or_id
+                    }
+                    let ebody = base_codec::json_obj([("target", base_codec::json_str(target_id)), ("text", base_codec::json_str(text))])
+                    match st.say(w, link, bridge, space, topic, "msg.edit", ebody) {
+                      Ok(Taken(_, _)) => { let _ = reply.send(Ok(())) }
+                      Ok(Refused(why)) => { let _ = reply.send(Err("edit refused: " + why)) }
+                      Err(e) => { let _ = reply.send(Err(e)) }
+                    }
+                  }
+                }
+                CardEnded(_, space, topic, ts) => {
+                  let sk = group_stream_key(space, topic)
+                  match st.asked.get(sk) {
+                    Some(waiting) if waiting.ts == ts => {
+                      let _ = st.asked.remove(sk)
+                      st.close_decision(waiting.id)
+                    }
+                    _ => ()
+                  }
+                }
+                DownloadFile(ws, space, sha256, dest_dir, fname, reply) => {
+                  if ws != "" && eff_ws != "" && ws != eff_ws {
+                    let _ = reply.send(Err("group connect workspace mismatch"))
+                  } else if !file_in.send(GroupFileTask::Download(space, sha256, dest_dir, fname, reply)) {
+                    let _ = reply.send(Err("group download queue busy"))
+                  }
+                }
+              }
+            }
+            _ => break
+          }
+        }
+        if host_runtime::cancelled(conn_stop) { break }
+        let now_us = clock_monotonic_us()
+        if now_us - last_cfg_check >= 200000L {
+          last_cfg_check = now_us
+          match find_live_group_cfg(data, cfg.id) {
+            None => { permanent_stop = true; host_runtime::cancel(conn_stop); break }
+            Some(latest) => {
+              if !latest.enabled { permanent_stop = true; host_runtime::cancel(conn_stop); break }
+              let new_sig = group_scope_signature(data, latest)
+              if new_sig != sig { host_runtime::cancel(conn_stop); break }
+              let (cur_in_scope, _) = comma_workspace_in_scope(data, latest.workspace)
+              if !cur_in_scope { host_runtime::cancel(conn_stop); break }
+            }
+          }
+        }
+        if !did_work { sleep_cancellable(w, stop, 20L) }
+      }
+      host_runtime::cancel(conn_stop)
+      file_in.close()
+      link.reset_stream(ev_stream)
+      link.drop("connection ended")
+    })
+    link.close()
+    if auth_refused || permanent_stop || host_runtime::cancelled(stop) { break }
+    let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
+    let _ = on_change.send(true)
+    sleep_cancellable(w, stop, backoff)
+    backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
+  }
+  drain_fail_group_out(out_ch, "group worker stopped")
+  bridge.unregister_worker(initial_cfg.id)
+}

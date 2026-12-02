@@ -57,6 +57,7 @@ struct TurnOwner {
   // The logins other stations lend for profiles of theirs (borrow.pion).
   borrow : Borrowing
   comma_bridge : host_connects::CommaBridge
+  group_bridge : host_connects::GroupBridge
   owner_active : Map[String, Int64]
   tar_waiters : Map[Int64, TarInflight]
   tar_lock_waiters : Map[Int64, (Result[station_sys::FlockHandle, String]) -> Unit]

@@ -1,0 +1,417 @@
+import "base_codec"
+import "host_connects"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// Sessions-side shell router, inbound RPC handler, and outbound/file helpers for Group iroh `im/2` workers.
+
+let GROUP_SHELL_MIN : Int64 = -8999999999999999999L
+let GROUP_SHELL_MAX : Int64 = -8000000000000000000L
+
+struct GroupShellRouter {
+  waiters : Mutex[Map[Int64, Channel[host_connects::GroupShellDone]]]
+  next_seq : AtomicInt
+}
+
+fn GroupShellRouter::new() -> GroupShellRouter {
+  GroupShellRouter::{
+    waiters: Mutex::new(Map::new()),
+    next_seq: AtomicInt::new(0),
+  }
+}
+
+fn GroupShellRouter::clone(self : GroupShellRouter) -> GroupShellRouter {
+  GroupShellRouter::{ waiters: self.waiters, next_seq: self.next_seq }
+}
+
+fn GroupShellRouter::alloc_id(self : GroupShellRouter) -> Int64 {
+  let seq = self.next_seq.fetch_add(1)
+  GROUP_SHELL_MIN + (seq & 0x3fffffff).to_int64()
+}
+
+fn GroupShellRouter::start_forwarder(self : GroupShellRouter, s : Scope, transport : host_connects::GroupShellTransport) -> Unit {
+  let router = self.clone()
+  let rx = transport.req_tx
+  spawn(s, fn() -> Unit {
+    while true {
+      match rx.recv() {
+        None => break
+        Some(req) => {
+          let id = router.alloc_id()
+          let m = router.waiters.lock()
+          m.set(id, req.reply)
+          router.waiters.unlock()
+          let bytes_opt : Option[Bytes] = match req.bytes_b64 {
+            Some(s) => base_codec::base64_decode(s)
+            None => None
+          }
+          host_shim::shell_call(id, req.op, req.args_json, bytes_opt)
+        }
+      }
+    }
+  })
+}
+
+fn GroupShellRouter::complete(self : GroupShellRouter, d : host_shim::ShellDone) -> Unit {
+  let m = self.waiters.lock()
+  let ch_opt = m.get(d.id)
+  let _ = m.remove(d.id)
+  self.waiters.unlock()
+  match ch_opt {
+    Some(ch) => {
+      let b64 = match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }
+      let _ = ch.send(host_connects::GroupShellDone::{ error: optional(d.error), json: optional(d.json), bytes_b64: b64 })
+    }
+    None => ()
+  }
+}
+
+fn GroupShellRouter::close_all(self : GroupShellRouter) -> Unit {
+  let m = self.waiters.lock()
+  for id in m.keys() {
+    match m.get(id) {
+      Some(ch) => {
+        let _ = ch.send(host_connects::GroupShellDone::{ error: Some("station stopping"), json: None, bytes_b64: None })
+      }
+      None => ()
+    }
+  }
+  m.clear()
+  self.waiters.unlock()
+}
+
+fn verify_group_connect_scope(w : World, data : String, connect_id : String, dial_eff_ws : String) -> Result[Option[String], String] {
+  let home_ws = home_workspace(w, data)
+  let home_str = home_ws.unwrap_or("")
+  let live = host_connects::find_connect_cfg(w, data, "group", connect_id, dial_eff_ws, home_str)?
+  let cur_eff_ws = if live.workspace != "" { live.workspace } else { home_str }
+  if cur_eff_ws == "" || (dial_eff_ws != "" && cur_eff_ws != dial_eff_ws) {
+    return Err("group connect workspace changed")
+  }
+  let target_ws = Some(cur_eff_ws)
+  if !session_member(w, data, target_ws) {
+    return Err("station is not a member of the group connect workspace")
+  }
+  Ok(target_ws)
+}
+
+fn handle_group_inbound_message(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  connect_id : String,
+  connect_ws : String,
+  server : String,
+  space : String,
+  topic : String,
+  ts : String,
+  author : String,
+  text : String,
+  addressed : Bool,
+  files_json : String,
+  quoted_ts : String,
+  bind_runtime : String,
+  bind_profile : String,
+) -> Result[Bool, String] {
+  let target_ws = verify_group_connect_scope(w, data, connect_id, connect_ws)?
+  let (channel, thread_ts) = host_connects::group_thread_of(space, topic)
+  let surface = "group:" + server
+  let key = connect_id + ":" + channel + ":" + thread_ts
+  let home_ws_str = home_workspace(w, data).unwrap_or("")
+  let target_ws_str = target_ws.unwrap_or("")
+  let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  let now = clock_now_ms(w)
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let (existing_opt, create_surf) = find_workspace_thread_in_tx(
+      t,
+      surface,
+      channel,
+      thread_ts,
+      target_ws_str,
+      home_ws_str,
+      connect_id,
+    )?
+    let mut tid = 0L
+    let mut target_key = key
+    let ensure_session = fn() -> Result[Bool, sql_db::SqlError] {
+      match t.first("SELECT archived_by, connect, COALESCE(ws, ?2) AS eff_ws FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(home_ws_str)])? {
+        Some(sr) => {
+          if text_column(sr, "archived_by") == "manual" { return Ok(false) }
+          if text_column(sr, "connect") != connect_id || (target_ws_str != "" && text_column(sr, "eff_ws") != target_ws_str) {
+            return Ok(false)
+          }
+          Ok(true)
+        }
+        None => {
+          let (rt, prof, model_opt) = resolve_connect_profile(data, bind_runtime, bind_profile)
+          let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
+          let wd = data + "/sessions/" + sanitize_path_segment(connect_id) + "/" + sanitize_path_segment(key) + "/workspace"
+          if !station_sys::mkdir_p(wd) { return Err(reject("could not create group workspace")) }
+          let mval = match model_opt { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
+          let at = sql_db::int64_to_json(now)
+          let _ = t.run(
+            "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES(?1,?2,?1,?3,?4,?5,?6,?7,NULL,?8,?9,?10,?10,?11)",
+            [
+              base_codec::json_str(key),
+              base_codec::json_str(connect_id),
+              base_codec::json_str(channel),
+              base_codec::json_str(author),
+              base_codec::json_str(rt),
+              base_codec::json_str(prof),
+              mval,
+              base_codec::json_str(wd),
+              base_codec::json_str(token),
+              at,
+              ws_json,
+            ],
+          )?
+          Ok(true)
+        }
+      }
+    }
+    match existing_opt {
+      Some((found_tid, hidden_by)) => {
+        if hidden_by == "manual" { return Ok(false) }
+        tid = found_tid
+        let joined = t.first(
+          "SELECT m.session, m.left_at, s.archived_by FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.connect=?2 AND (?3='' OR COALESCE(s.ws,?4)=?3) ORDER BY m.joined_at DESC LIMIT 1",
+          [
+            sql_db::int64_to_json(tid),
+            base_codec::json_str(connect_id),
+            base_codec::json_str(target_ws_str),
+            base_codec::json_str(home_ws_str),
+          ],
+        )?
+        match joined {
+          Some(jrow) => {
+            target_key = text_column(jrow, "session")
+            if text_column(jrow, "archived_by") == "manual" { return Ok(false) }
+            if !matches_null(sql_db::row_val(jrow, "left_at")) {
+              if !addressed { return Ok(false) }
+              let _ = t.run("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)])?
+            }
+          }
+          None => {
+            if !addressed { return Ok(false) }
+            if !ensure_session()? { return Ok(false) }
+            let _ = t.run(
+              "INSERT OR IGNORE INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,?4)",
+              [sql_db::int64_to_json(tid), base_codec::json_str(key), base_codec::json_str(connect_id), sql_db::int64_to_json(now)],
+            )?
+          }
+        }
+      }
+      None => {
+        if !addressed { return Ok(false) }
+        if !ensure_session()? { return Ok(false) }
+        let at = sql_db::int64_to_json(now)
+        let inserted = match t.first(
+          "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES(?1,?2,?3,?4,?5,?6,?7) RETURNING id",
+          [
+            base_codec::json_str(create_surf),
+            base_codec::json_str(channel),
+            base_codec::json_str(thread_ts),
+            base_codec::json_str(channel),
+            base_codec::json_str(author),
+            at,
+            base_codec::json_str(key),
+          ],
+        )? {
+          Some(r) => r
+          None => return Err(reject("could not open group thread"))
+        }
+        tid = row_id(inserted, "id")?
+        let _ = t.run(
+          "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,?4)",
+          [sql_db::int64_to_json(tid), base_codec::json_str(key), base_codec::json_str(connect_id), at],
+        )?
+      }
+    }
+    let msg = station_store::NewMessage::{
+      thread: tid,
+      ts: optional(ts),
+      author_kind: "person",
+      author: author,
+      agent_identity: None,
+      text: Some(text),
+      attachments: optional(files_json),
+      quotes: optional(quoted_ts),
+      declared: None,
+      client: None,
+      card: None,
+      options: None,
+      proposal: None,
+      at: now,
+    }
+    let _ = station_store::insert_message_in_tx(t, msg, deliver_to=[target_key])?
+    Ok(true)
+  })
+  match res {
+    Ok(v) => Ok(v)
+    Err(e) => Err(e.message)
+  }
+}
+
+fn handle_group_rpc(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  data : String,
+  owner : TurnOwner,
+  rpc : host_connects::GroupInboundRpc,
+) -> Unit {
+  let out : Result[String, String] = match rpc.kind {
+    InboundMessage(cws, server, space, topic, ts, author, text, addressed, files_j, quoted, brt, bprof) => {
+      match handle_group_inbound_message(w, db, data, rpc.connect_id, cws, server, space, topic, ts, author, text, addressed, files_j, quoted, brt, bprof) {
+        Ok(delivered) => {
+          if delivered {
+            match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
+          }
+          Ok("ok")
+        }
+        Err(e) => Err(e)
+      }
+    }
+    InboundEdited(cws, server, space, topic, ts, text) => {
+      match verify_group_connect_scope(w, data, rpc.connect_id, cws) {
+        Err(e) => Err(e)
+        Ok(target_ws) => {
+          let (channel, thread_ts) = host_connects::group_thread_of(space, topic)
+          let home_ws = home_workspace(w, data).unwrap_or("")
+          let tws = target_ws.unwrap_or("")
+          let upd = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+            let (existing_opt, _) = find_workspace_thread_in_tx(t, "group:" + server, channel, thread_ts, tws, home_ws, rpc.connect_id)?
+            match existing_opt {
+              Some((tid, _)) => {
+                let _ = t.run("UPDATE entries SET text=?1 WHERE thread=?2 AND ts=?3", [base_codec::json_str(text), sql_db::int64_to_json(tid), base_codec::json_str(ts)])?
+              }
+              None => ()
+            }
+            Ok(())
+          })
+          match upd { Ok(_) => Ok("ok"); Err(e) => Err(e.message) }
+        }
+      }
+    }
+    InboundStop(cws, _, space, topic, _) => {
+      match verify_group_connect_scope(w, data, rpc.connect_id, cws) {
+        Err(e) => Err(e)
+        Ok(_) => {
+          let (channel, thread_ts) = host_connects::group_thread_of(space, topic)
+          let key = rpc.connect_id + ":" + channel + ":" + thread_ts
+          match owner.active.get(key) {
+            Some(run) => host_runtime::cancel(run.stop)
+            None => ()
+          }
+          Ok("ok")
+        }
+      }
+    }
+    PersistJoined(server, key_hex, member_id, bot_name, used_code_hash) => {
+      match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+        Ok(host_connects::apply_group_joined_fields(fields, rpc.connect_id, server, key_hex, member_id, bot_name, used_code_hash))
+      }) {
+        Ok(_) => Ok("ok")
+        Err(e) => Err(e)
+      }
+    }
+  }
+  let _ = rpc.reply.send(out)
+}
+
+fn group_post_message(
+  bridge : host_connects::GroupBridge,
+  connect_id : String,
+  want_ws : String,
+  space : String,
+  thread_ts : String,
+  text : String,
+  card_raw : Option[String],
+  files : Array[String],
+  edit_ts : Option[String] = None,
+) -> Result[String, String] {
+  let topic = host_connects::group_topic_of_thread(space, thread_ts)
+  match edit_ts {
+    Some(ets) if ets != "" => {
+      let reply : Channel[Result[Unit, String]] = Channel::new(1)
+      if !bridge.send_outbound(connect_id, host_connects::GroupOutboundCmd::Edit(want_ws, space, topic, ets, text, reply)) {
+        return Err("group connect " + connect_id + " is not connected")
+      }
+      reply.recv().unwrap_or(Err("group worker stopped"))?
+      return Ok(ets)
+    }
+    _ => ()
+  }
+  let out_files : Array[host_connects::GroupOutFile] = []
+  for p in files {
+    out_files.push(host_connects::GroupOutFile::{ name: comma_basename(p), path: p })
+  }
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  if !bridge.send_outbound(connect_id, host_connects::GroupOutboundCmd::Post(want_ws, space, topic, text, card_raw, out_files.to_imm(), reply)) {
+    return Err("group connect " + connect_id + " is not connected")
+  }
+  reply.recv().unwrap_or(Err("group worker stopped"))
+}
+
+fn group_download_inbound_files(
+  w : World,
+  bridge : host_connects::GroupBridge,
+  data : String,
+  session : String,
+  to_thread : String,
+  file_ids : Array[String],
+) -> Result[Array[String], String] {
+  let wdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let home_ws = home_workspace(w, data).unwrap_or("")
+  let info = wdb.first(
+    "SELECT t.id, t.channel, m.connect, s.workspace, COALESCE(s.ws, ?3) AS eff_ws FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND t.channel||'/'||t.thread_ts=?2 AND t.surface LIKE 'group:%' LIMIT 1",
+    [base_codec::json_str(session), base_codec::json_str(to_thread), base_codec::json_str(home_ws)],
+  )
+  let row = match info {
+    Ok(Some(r)) => r
+    _ => { wdb.close(); return Err("group thread not found") }
+  }
+  let tid = match sql_db::row_val(row, "id") { Num(d, _) => d.to_int64(); _ => 0L }
+  let space = text_column(row, "channel")
+  let connect_id = text_column(row, "connect")
+  let sess_ws_dir = text_column(row, "workspace")
+  let eff_ws = text_column(row, "eff_ws")
+  let name_by_id : Map[String, String] = Map::new()
+  match wdb.all("SELECT attachments FROM entries WHERE thread=?1 AND attachments IS NOT NULL", [sql_db::int64_to_json(tid)]) {
+    Ok(rows) => {
+      for r in rows {
+        match base_codec::json_parse(text_column(r, "attachments")) {
+          Ok(Arr(xs)) => {
+            for f in xs {
+              let fid = field(f, "id")
+              let fname = field(f, "name")
+              if fid != "" { name_by_id.set(fid, if fname != "" { fname } else { fid }) }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  wdb.close()
+  let dest_dir = sess_ws_dir + "/uploads"
+  let paths : Array[String] = []
+  for fid in file_ids {
+    let fname = name_by_id.get(fid).unwrap_or(fid)
+    let reply : Channel[Result[String, String]] = Channel::new(1)
+    if !bridge.send_outbound(connect_id, host_connects::GroupOutboundCmd::DownloadFile(eff_ws, space, fid, dest_dir, fname, reply)) {
+      return Err("group connect " + connect_id + " is not connected")
+    }
+    let saved = reply.recv().unwrap_or(Err("group worker stopped"))?
+    paths.push(saved)
+  }
+  Ok(paths)
+}

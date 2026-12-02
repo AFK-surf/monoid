@@ -16,6 +16,7 @@ import "terminals_proto"
 enum ConnectsCmd {
   ListOverviews(Channel[String])
   RegisterChannel(String, connects_proto::ConnectKind, Bool, String, String, Channel[Unit])
+  UnregisterChannel(String, Channel[Unit])
   RegisterGroupChannel(String, Bool, String, String, Channel[Result[Unit, String]])
   ApplySocketEvent(String, SocketEvent, Channel[Bool])
   BuildOutbound(String, Channel[Result[String, String]])
@@ -248,6 +249,11 @@ pub fn ConnectsHandle::register_channel(
 ) -> Unit {
   let ch : Channel[Unit] = Channel::new(1)
   if self.box.send(ConnectsCmd::RegisterChannel(id, kind, enabled, bot_token, base_url, ch)) { let _ = ch.recv() }
+}
+
+pub fn ConnectsHandle::unregister_channel(self : ConnectsHandle, id : String) -> Unit {
+  let ch : Channel[Unit] = Channel::new(1)
+  if self.box.send(ConnectsCmd::UnregisterChannel(id, ch)) { let _ = ch.recv() }
 }
 
 pub fn ConnectsHandle::register_group_channel(
@@ -506,6 +512,10 @@ fn dispatch_cmd(
     }
     RegisterChannel(id, kind, enabled, bot_token, base_url, reply) => {
       channels.set(id, ChannelRecord::new(id, kind, enabled, bot_token, base_url))
+      let _ = reply.send(())
+    }
+    UnregisterChannel(id, reply) => {
+      let _ = channels.remove(id)
       let _ = reply.send(())
     }
     RegisterGroupChannel(id, enabled, member, seed_hex, reply) => {

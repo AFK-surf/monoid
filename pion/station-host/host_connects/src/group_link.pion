@@ -1,0 +1,354 @@
+import "base_codec"
+import "crypto"
+
+// ── iroh `im/2` Link Client (`station/src/group/link.ts`) ──
+
+pub struct GroupLetIn {
+  pub member : String
+  pub name : String
+  pub owner : Bool
+  pub joined : Bool
+}
+
+pub enum GroupConnectOutcome {
+  Admitted(GroupLetIn)
+  Refused(String, String)
+  Unreached(String)
+}
+
+pub struct GroupAnswer {
+  pub status : Int
+  pub body : Bytes
+}
+
+fn concat_bytes(a : Bytes, b : Bytes) -> Bytes {
+  if a.length() == 0 { return b }
+  if b.length() == 0 { return a }
+  let total = a.length() + b.length()
+  let p = ptr_alloc(total.to_int64())
+  for i in 0..<a.length() { ptr_write_u8(p, i.to_int64(), a[i].to_int()) }
+  for i in 0..<b.length() { ptr_write_u8(p, (a.length() + i).to_int64(), b[i].to_int()) }
+  let out = bytes_from_ptr(p, total)
+  ptr_free(p)
+  out
+}
+
+fn bytes_slice(b : Bytes, start : Int, end : Int) -> Bytes {
+  let s = if start < 0 { 0 } else if start > b.length() { b.length() } else { start }
+  let e = if end < s { s } else if end > b.length() { b.length() } else { end }
+  let n = e - s
+  if n == 0 { return Bytes::new(0) }
+  let p = ptr_alloc(n.to_int64())
+  for i in 0..<n { ptr_write_u8(p, i.to_int64(), b[s + i].to_int()) }
+  let out = bytes_from_ptr(p, n)
+  ptr_free(p)
+  out
+}
+
+fn find_newline_byte(b : Bytes) -> Int {
+  for i in 0..<b.length() {
+    if b[i].to_int() == 10 { return i }
+  }
+  -1
+}
+
+pub struct GroupLink {
+  pub transport : GroupShellTransport
+  pub secret_key : Bytes
+  pub server : String
+  pub relays : Array[String]
+  pub ips : Array[String]
+  pub mut endpoint_id : Int64
+  pub mut conn_id : Int64
+  pub mut control_stream : Int64
+  mut control_carry : Bytes
+  pub mut closed : Bool
+}
+
+pub fn GroupLink::new(
+  transport : GroupShellTransport,
+  secret_key : Bytes,
+  server : String,
+  relays : Array[String],
+  ips : Array[String],
+) -> GroupLink {
+  GroupLink::{
+    transport: transport,
+    secret_key: secret_key,
+    server: server,
+    relays: relays,
+    ips: ips,
+    endpoint_id: -1L,
+    conn_id: -1L,
+    control_stream: -1L,
+    control_carry: Bytes::new(0),
+    closed: false,
+  }
+}
+
+pub fn GroupLink::is_open(self : GroupLink) -> Bool {
+  !self.closed && self.conn_id >= 0L && self.control_stream >= 0L
+}
+
+fn GroupLink::ensure_bound(self : GroupLink) -> Result[Int64, String] {
+  if self.endpoint_id >= 0L { return Ok(self.endpoint_id) }
+  let relay_arr : Array[base_codec::Json] = []
+  for r in self.relays { relay_arr.push(base_codec::json_str(r)) }
+  let alpn_hex = crypto::bytes_to_hex(GROUP_SECRET_ALPN.to_bytes())
+  let args = base_codec::json_obj([
+    ("alpns", base_codec::json_arr([base_codec::json_str(alpn_hex)])),
+    ("relayUrls", base_codec::json_arr(relay_arr)),
+    ("discovery", base_codec::json_bool(false)),
+    ("dht", base_codec::json_bool(false)),
+    ("congestion", base_codec::json_str("cubic")),
+    ("relayOnly", base_codec::json_bool(false)),
+  ])
+  let (j_opt, _) = self.transport.call("iroh.bind", args, Some(self.secret_key))?
+  let eid = match j_opt {
+    Some(j) => match base_codec::json_get(j, "id") { Some(Num(d, _)) => d.to_int64(); _ => -1L }
+    None => -1L
+  }
+  if eid < 0L { return Err("iroh.bind returned no endpoint id") }
+  self.endpoint_id = eid
+  Ok(eid)
+}
+
+fn GroupLink::read_line_from(self : GroupLink, stream_id : Int64, carry : Bytes) -> Result[(Option[base_codec::Json], Bytes), String] {
+  let mut buf = carry
+  while true {
+    let nl = find_newline_byte(buf)
+    if nl >= 0 {
+      let line_bytes = bytes_slice(buf, 0, nl)
+      let rest = bytes_slice(buf, nl + 1, buf.length())
+      let parsed = match base_codec::json_parse(line_bytes.to_string()) {
+        Ok(j) => j
+        Err(e) => return Err(e)
+      }
+      return Ok((Some(parsed), rest))
+    }
+    let (j_opt, chunk_opt) = self.transport.call("istream.read", base_codec::json_obj([("id", base_codec::json_int64(stream_id))]), None)?
+    let ended = match j_opt { Some(j) => j_bool(j, "end", false); None => false }
+    match chunk_opt {
+      Some(ch) if ch.length() > 0 => { buf = concat_bytes(buf, ch) }
+      _ => if ended { return Ok((None, buf)) }
+    }
+    if ended && find_newline_byte(buf) < 0 {
+      return Ok((None, buf))
+    }
+  }
+  Ok((None, buf))
+}
+
+fn GroupLink::write_json_line(self : GroupLink, stream_id : Int64, j : base_codec::Json) -> Result[Unit, String] {
+  let line = base_codec::json_stringify(j) + "\n"
+  let _ = self.transport.call("istream.write", base_codec::json_obj([("id", base_codec::json_int64(stream_id))]), Some(line.to_bytes()))?
+  Ok(())
+}
+
+pub fn GroupLink::connect(self : GroupLink, credential : String, bot_name : Option[String]) -> GroupConnectOutcome {
+  if self.closed { return GroupConnectOutcome::Unreached("link is closed") }
+  self.drop("dialled again")
+  let eid = match self.ensure_bound() {
+    Ok(id) => id
+    Err(e) => return GroupConnectOutcome::Unreached("bind failed: " + e)
+  }
+  let relay_arr : Array[base_codec::Json] = []
+  for r in self.relays { relay_arr.push(base_codec::json_str(r)) }
+  let ip_arr : Array[base_codec::Json] = []
+  for ip in self.ips { ip_arr.push(base_codec::json_str(ip)) }
+  let cargs = base_codec::json_obj([
+    ("id", base_codec::json_int64(eid)),
+    ("addr", base_codec::json_obj([
+      ("id", base_codec::json_str(self.server)),
+      ("relays", base_codec::json_arr(relay_arr)),
+      ("ips", base_codec::json_arr(ip_arr)),
+    ])),
+    ("additional", base_codec::json_arr([])),
+  ])
+  let conn_id = match self.transport.call("iroh.connect", cargs, Some(GROUP_IM_ALPN.to_bytes())) {
+    Ok((Some(j), _)) => match base_codec::json_get(j, "id") { Some(Num(d, _)) => d.to_int64(); _ => -1L }
+    Ok((None, _)) => -1L
+    Err(e) => return GroupConnectOutcome::Unreached("the server was not reached: " + e)
+  }
+  if conn_id < 0L { return GroupConnectOutcome::Unreached("iroh.connect returned no conn id") }
+  let ctrl = match self.transport.call("conn.openBi", base_codec::json_obj([("id", base_codec::json_int64(conn_id))]), None) {
+    Ok((Some(j), _)) => match base_codec::json_get(j, "id") { Some(Num(d, _)) => d.to_int64(); _ => -1L }
+    _ => -1L
+  }
+  if ctrl < 0L {
+    let _ = self.transport.call("conn.close", base_codec::json_obj([("id", base_codec::json_int64(conn_id)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str("no hello"))]), None)
+    return GroupConnectOutcome::Unreached("openBi failed")
+  }
+  let hfields : Array[(String, base_codec::Json)] = [("credential", base_codec::json_str(credential))]
+  match bot_name { Some(n) if n != "" => hfields.push(("name", base_codec::json_str(n))); _ => () }
+  if self.write_json_line(ctrl, base_codec::json_obj(hfields)).is_err() {
+    let _ = self.transport.call("conn.close", base_codec::json_obj([("id", base_codec::json_int64(conn_id)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str("no hello"))]), None)
+    return GroupConnectOutcome::Unreached("hello write failed")
+  }
+  let (ans_opt, rest) = match self.read_line_from(ctrl, Bytes::new(0)) {
+    Ok(v) => v
+    Err(e) => {
+      let _ = self.transport.call("conn.close", base_codec::json_obj([("id", base_codec::json_int64(conn_id)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str("no hello"))]), None)
+      return GroupConnectOutcome::Unreached("hello read failed: " + e)
+    }
+  }
+  match ans_opt {
+    None => {
+      let _ = self.transport.call("conn.close", base_codec::json_obj([("id", base_codec::json_int64(conn_id)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str("refused"))]), None)
+      GroupConnectOutcome::Unreached("the server did not answer the hello")
+    }
+    Some(ans) => {
+      if !j_bool(ans, "ok", false) {
+        let _ = self.transport.call("conn.close", base_codec::json_obj([("id", base_codec::json_int64(conn_id)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str("refused"))]), None)
+        let why_raw = j_str(ans, "why")
+        let code_raw = j_str(ans, "code")
+        let why = if why_raw != "" { why_raw } else if code_raw != "" { code_raw } else { "refused" }
+        let err_msg = j_str(ans, "error")
+        return GroupConnectOutcome::Refused(why, if err_msg != "" { err_msg } else { why })
+      }
+      self.conn_id = conn_id
+      self.control_stream = ctrl
+      self.control_carry = rest
+      GroupConnectOutcome::Admitted(GroupLetIn::{
+        member: j_str(ans, "member"),
+        name: j_str(ans, "name"),
+        owner: j_bool(ans, "owner", false),
+        joined: j_bool(ans, "joined", false),
+      })
+    }
+  }
+}
+
+pub fn GroupLink::ping(self : GroupLink) -> GroupConnectOutcome {
+  if !self.is_open() { return GroupConnectOutcome::Unreached("not connected") }
+  if self.write_json_line(self.control_stream, base_codec::json_obj([("credential", base_codec::json_str(""))])).is_err() {
+    return GroupConnectOutcome::Unreached("ping write failed")
+  }
+  let (ans_opt, rest) = match self.read_line_from(self.control_stream, self.control_carry) {
+    Ok(v) => v
+    Err(e) => return GroupConnectOutcome::Unreached("ping read failed: " + e)
+  }
+  self.control_carry = rest
+  match ans_opt {
+    None => GroupConnectOutcome::Unreached("the link went")
+    Some(ans) => {
+      if !j_bool(ans, "ok", false) {
+        let err_msg = j_str(ans, "error")
+        if err_msg != "" {
+          let why = j_str(ans, "why")
+          return GroupConnectOutcome::Refused(if why != "" { why } else { "refused" }, err_msg)
+        }
+        return GroupConnectOutcome::Unreached("ping not ok")
+      }
+      GroupConnectOutcome::Admitted(GroupLetIn::{
+        member: j_str(ans, "member"),
+        name: j_str(ans, "name"),
+        owner: j_bool(ans, "owner", false),
+        joined: j_bool(ans, "joined", false),
+      })
+    }
+  }
+}
+
+pub fn GroupLink::open_request(
+  self : GroupLink,
+  method : String,
+  path : String,
+  body : Option[Bytes],
+  content_type : String,
+) -> Result[(Int, Int64, Bytes), String] {
+  if !self.is_open() { return Err("not connected") }
+  let sid = match self.transport.call("conn.openBi", base_codec::json_obj([("id", base_codec::json_int64(self.conn_id))]), None)? {
+    (Some(j), _) => match base_codec::json_get(j, "id") { Some(Num(d, _)) => d.to_int64(); _ => -1L }
+    _ => -1L
+  }
+  if sid < 0L { return Err("openBi failed") }
+  let hdrs = if content_type != "" {
+    base_codec::json_obj([("content-type", base_codec::json_str(content_type))])
+  } else {
+    base_codec::json_obj([])
+  }
+  let head_json = base_codec::json_obj([
+    ("method", base_codec::json_str(method)),
+    ("path", base_codec::json_str(path)),
+    ("headers", hdrs),
+  ])
+  self.write_json_line(sid, head_json)?
+  match body {
+    Some(b) if b.length() > 0 => {
+      let _ = self.transport.call("istream.write", base_codec::json_obj([("id", base_codec::json_int64(sid))]), Some(b))?
+    }
+    _ => ()
+  }
+  let _ = self.transport.call("istream.finish", base_codec::json_obj([("id", base_codec::json_int64(sid))]), None)?
+  let (resp_head_opt, carry) = self.read_line_from(sid, Bytes::new(0))?
+  match resp_head_opt {
+    Some(rh) => {
+      let st = match base_codec::json_get(rh, "status") { Some(Num(d, _)) => d.to_int(); _ => -1 }
+      if st < 0 { return Err("request was not answered with status") }
+      Ok((st, sid, carry))
+    }
+    None => Err("the request was not answered")
+  }
+}
+
+pub fn GroupLink::ask_bytes(
+  self : GroupLink,
+  method : String,
+  path : String,
+  body : Option[Bytes],
+  content_type : String,
+) -> Result[GroupAnswer, String] {
+  let (status, sid, carry) = self.open_request(method, path, body, content_type)?
+  let mut out = carry
+  while true {
+    let (j_opt, chunk_opt) = self.transport.call("istream.read", base_codec::json_obj([("id", base_codec::json_int64(sid))]), None)?
+    let ended = match j_opt { Some(j) => j_bool(j, "end", false); None => false }
+    match chunk_opt {
+      Some(ch) if ch.length() > 0 => { out = concat_bytes(out, ch) }
+      _ => ()
+    }
+    if ended { break }
+  }
+  Ok(GroupAnswer::{ status: status, body: out })
+}
+
+pub fn GroupLink::ask_json(self : GroupLink, method : String, path : String, body : Option[base_codec::Json]) -> Result[GroupAnswer, String] {
+  match body {
+    Some(j) => self.ask_bytes(method, path, Some(base_codec::json_stringify(j).to_bytes()), "application/json")
+    None => self.ask_bytes(method, path, None, "")
+  }
+}
+
+pub fn GroupLink::reset_stream(self : GroupLink, stream_id : Int64) -> Unit {
+  if stream_id >= 0L {
+    let _ = self.transport.call("istream.reset", base_codec::json_obj([("id", base_codec::json_int64(stream_id)), ("code", base_codec::json_int(0))]), None)
+  }
+}
+
+pub fn GroupLink::drop(self : GroupLink, reason : String) -> Unit {
+  let cid = self.conn_id
+  self.conn_id = -1L
+  self.control_stream = -1L
+  self.control_carry = Bytes::new(0)
+  if cid >= 0L {
+    let _ = self.transport.call("conn.close", base_codec::json_obj([
+      ("id", base_codec::json_int64(cid)),
+      ("code", base_codec::json_int(0)),
+      ("reason", base_codec::json_str(reason)),
+    ]), None)
+  }
+}
+
+pub fn GroupLink::close(self : GroupLink) -> Unit {
+  self.closed = true
+  self.drop("connect stopped")
+  let eid = self.endpoint_id
+  self.endpoint_id = -1L
+  if eid >= 0L {
+    let _ = self.transport.call("iroh.close", base_codec::json_obj([
+      ("id", base_codec::json_int64(eid)),
+      ("forget", base_codec::json_bool(true)),
+    ]), None)
+  }
+}

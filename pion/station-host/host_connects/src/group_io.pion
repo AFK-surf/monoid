@@ -1,0 +1,628 @@
+import "base64"
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "http"
+
+// Group iroh `im/2` transport, framing, SSE parser, `<data>/group-threads.json` persistence,
+// bridge types, and pure protocol helpers matching `station/src/group/{link,threads,surface,index}.ts`.
+
+pub let GROUP_LOBBY : String = "lobby"
+pub let GROUP_SECRET_ALPN : String = "im-secret/1"
+pub let GROUP_CHARS_MOST : Int = 10000
+pub let GROUP_FILES_MOST : Int = 10
+pub let GROUP_FILE_MOST : Int64 = 536870912L
+pub let GROUP_PIECE : Int = 1048576
+pub let GROUP_WHOLE_MOST : Int64 = 33554432L
+pub let GROUP_OPTIONS_MOST : Int = 8
+pub let GROUP_OPTION_MOST : Int = 200
+pub let GROUP_TAIL_MOST : Int = 200
+pub let GROUP_DEFAULT_PING_MS : Int64 = 15000L
+pub let GROUP_DEFAULT_STALE_MS : Int64 = 45000L
+pub let GROUP_ASK_TIMEOUT_MS : Int64 = 30000L
+pub let GROUP_FILE_TIMEOUT_MS : Int64 = 1800000L
+
+// ── Cross-Thread Shell Transport (routes through host_sessions -> libstillfail_shell.a) ──
+
+pub struct GroupShellDone {
+  pub error : Option[String]
+  pub json : Option[String]
+  pub bytes_b64 : Option[String]
+}
+
+pub struct GroupShellReq {
+  pub op : String
+  pub args_json : String
+  pub bytes_b64 : Option[String]
+  pub reply : Channel[GroupShellDone]
+}
+
+pub struct GroupShellTransport {
+  pub req_tx : Channel[GroupShellReq]
+}
+
+pub fn GroupShellTransport::new() -> GroupShellTransport {
+  GroupShellTransport::{ req_tx: Channel::new(256) }
+}
+
+pub fn GroupShellTransport::clone(self : GroupShellTransport) -> GroupShellTransport {
+  GroupShellTransport::{ req_tx: self.req_tx }
+}
+
+pub fn GroupShellTransport::call(
+  self : GroupShellTransport,
+  op : String,
+  args : base_codec::Json,
+  bytes : Option[Bytes],
+) -> Result[(Option[base_codec::Json], Option[Bytes]), String] {
+  let reply : Channel[GroupShellDone] = Channel::new(1)
+  let b64 = match bytes { Some(b) => Some(base64::encode(b)); None => None }
+  let req = GroupShellReq::{
+    op: op,
+    args_json: base_codec::json_stringify(args),
+    bytes_b64: b64,
+    reply: reply,
+  }
+  if !self.req_tx.send(move req) {
+    return Err("group shell transport closed")
+  }
+  match reply.recv() {
+    None => Err("group shell transport closed")
+    Some(done) => {
+      match done.error {
+        Some(e) if e != "" => return Err(e)
+        _ => ()
+      }
+      let j = match done.json {
+        Some(s) if s != "" => match base_codec::json_parse(s) { Ok(v) => Some(v); Err(_) => None }
+        _ => None
+      }
+      let b = match done.bytes_b64 {
+        Some(s) => match base64::decode(s) { Ok(raw) => Some(raw); Err(_) => Some(Bytes::new(0)) }
+        None => None
+      }
+      Ok((j, b))
+    }
+  }
+}
+
+// ── Bridge Types (Workers <-> Sessions Actor) ──
+
+pub struct GroupOutFile {
+  pub name : String
+  pub path : String
+}
+
+pub enum GroupOutboundCmd {
+  // (workspace, space, topic, text, card_raw, files, reply -> aseq string)
+  Post(String, String, String, String, Option[String], ImmArray[GroupOutFile], Channel[Result[String, String]])
+  // (workspace, space, topic, target_ts_or_id, text, reply)
+  Edit(String, String, String, String, String, Channel[Result[Unit, String]])
+  // (workspace, space, topic, ts)
+  CardEnded(String, String, String, String)
+  // (workspace, space, sha256, dest_dir, file_name, reply -> local_path)
+  DownloadFile(String, String, String, String, String, Channel[Result[String, String]])
+  Disconnect(String)
+}
+
+pub enum GroupRpcKind {
+  // (workspace, server, space, topic, ts, author, text, addressed, files_json, quoted_ts, bind_runtime, bind_profile)
+  InboundMessage(String, String, String, String, String, String, String, Bool, String, String, String, String)
+  // (workspace, server, space, topic, ts, text)
+  InboundEdited(String, String, String, String, String, String)
+  // (workspace, server, space, topic, ts)
+  InboundStop(String, String, String, String, String)
+  // (server, key, member_id, bot_name, used_code_hash)
+  PersistJoined(String, String, String, String, String)
+}
+
+pub struct GroupInboundRpc {
+  pub connect_id : String
+  pub kind : GroupRpcKind
+  pub reply : Channel[Result[String, String]]
+}
+
+pub struct GroupBridge {
+  pub rpc_in : Channel[GroupInboundRpc]
+  pub reconcile_ver : AtomicInt
+  workers : Mutex[Map[String, Channel[GroupOutboundCmd]]]
+  auth_failed : Mutex[Map[String, String]]
+}
+
+pub fn GroupBridge::new() -> GroupBridge {
+  GroupBridge::{
+    rpc_in: Channel::new(128),
+    reconcile_ver: AtomicInt::new(0),
+    workers: Mutex::new(Map::new()),
+    auth_failed: Mutex::new(Map::new()),
+  }
+}
+
+pub fn GroupBridge::clone(self : GroupBridge) -> GroupBridge {
+  GroupBridge::{
+    rpc_in: self.rpc_in,
+    reconcile_ver: self.reconcile_ver,
+    workers: self.workers,
+    auth_failed: self.auth_failed,
+  }
+}
+
+pub fn GroupBridge::set_auth_failed(self : GroupBridge, connect_id : String, sig : String) -> Unit {
+  let m = self.auth_failed.lock()
+  m.set(connect_id, sig)
+  self.auth_failed.unlock()
+}
+
+pub fn GroupBridge::clear_auth_failed(self : GroupBridge, connect_id : String) -> Unit {
+  let m = self.auth_failed.lock()
+  let _ = m.remove(connect_id)
+  self.auth_failed.unlock()
+}
+
+pub fn GroupBridge::is_auth_failed(self : GroupBridge, connect_id : String, sig : String) -> Bool {
+  let m = self.auth_failed.lock()
+  let matched = match m.get(connect_id) { Some(s) => s == sig; None => false }
+  self.auth_failed.unlock()
+  matched
+}
+
+pub fn GroupBridge::reconcile_connects(self : GroupBridge) -> Unit {
+  let _ = self.reconcile_ver.fetch_add(1)
+}
+
+pub fn GroupBridge::register_worker(self : GroupBridge, connect_id : String, ch : Channel[GroupOutboundCmd]) -> Unit {
+  let m = self.workers.lock()
+  m.set(connect_id, ch)
+  self.workers.unlock()
+}
+
+pub fn GroupBridge::unregister_worker(self : GroupBridge, connect_id : String) -> Unit {
+  let m = self.workers.lock()
+  let _ = m.remove(connect_id)
+  self.workers.unlock()
+}
+
+pub fn GroupBridge::has_worker(self : GroupBridge, connect_id : String) -> Bool {
+  let m = self.workers.lock()
+  let ok = m.get(connect_id).is_some()
+  self.workers.unlock()
+  ok
+}
+
+pub fn GroupBridge::send_outbound(self : GroupBridge, connect_id : String, cmd : GroupOutboundCmd) -> Bool {
+  let m = self.workers.lock()
+  let ch_opt = m.get(connect_id)
+  self.workers.unlock()
+  match ch_opt {
+    Some(ch) => ch.send(move cmd)
+    None => false
+  }
+}
+
+pub fn GroupBridge::disconnect_worker(self : GroupBridge, connect_id : String, reason : String) -> Unit {
+  let _ = self.send_outbound(connect_id, GroupOutboundCmd::Disconnect(reason))
+}
+
+pub fn GroupBridge::call_rpc(self : GroupBridge, connect_id : String, kind : GroupRpcKind) -> Result[String, String] {
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  if !self.rpc_in.send(GroupInboundRpc::{ connect_id: connect_id, kind: move kind, reply: reply }) {
+    return Err("sessions actor stopped")
+  }
+  reply.recv().unwrap_or(Err("sessions actor stopped"))
+}
+
+// ── Pure Protocol Helpers ──
+
+pub fn group_code_hash(code : String) -> String {
+  let sb = StringBuilder()
+  for i in 0..<code.length() {
+    let c = code.code_unit_at(i)
+    if c == 32 || c == 9 || c == 10 || c == 13 || c == 45 { continue }
+    let up = if c >= 97 && c <= 122 { c - 32 } else { c }
+    sb.write_byte(up as Byte)
+  }
+  crypto::sha256_hex(sb.to_string().to_bytes())
+}
+
+pub fn group_device_of_key(key_hex : String) -> Option[String] {
+  if key_hex.length() != 64 { return None }
+  let seed = match decode_hex_bytes(key_hex) { Ok(b) if b.length() == 32 => b; _ => return None }
+  match crypto::ed25519_public_key(seed) {
+    Ok(pk) => Some(crypto::bytes_to_hex(pk))
+    Err(_) => None
+  }
+}
+
+pub fn group_scope_signature(data : String, cfg : LiveConnectConfig) -> String {
+  let (_, eff_ws) = comma_workspace_in_scope(data, cfg.workspace)
+  let code_part = if cfg.group_code != "" { group_code_hash(cfg.group_code) } else { cfg.group_bound }
+  eff_ws + "\n" + cfg.group_server + "\n" + cfg.group_relays.join(" ") + "\n" + cfg.group_ips.join(" ") + "\n" + cfg.group_key + "\n" + code_part
+}
+
+pub fn group_has_credentials(cfg : LiveConnectConfig) -> Bool {
+  if cfg.group_server.length() != 64 || cfg.group_key.length() != 64 { return false }
+  if cfg.group_relays.length() == 0 && cfg.group_ips.length() == 0 { return false }
+  cfg.group_code != "" || cfg.group_bound != "" || cfg.group_member_id != ""
+}
+
+fn is_ascii_word(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+// Exact match for `mentions(text, name)` in `station/src/group/surface.ts:101-104`.
+pub fn group_mentions(text : String, name : String) -> Bool {
+  if name == "" { return false }
+  let lo_text = http::ascii_lower(text)
+  let needle = "@" + http::ascii_lower(name)
+  let nlen = needle.length()
+  let tlen = lo_text.length()
+  let mut pos = 0
+  while pos + nlen <= tlen {
+    let sub = lo_text.slice(pos, tlen)
+    let rel = sub.index_of(needle)
+    if rel < 0 { return false }
+    let idx = pos + rel
+    let before_ok = idx == 0 || !is_ascii_word(lo_text.code_unit_at(idx - 1))
+    let after_idx = idx + nlen
+    let after_ok = after_idx >= tlen || !is_ascii_word(lo_text.code_unit_at(after_idx))
+    if before_ok && after_ok { return true }
+    pos = idx + 1
+  }
+  false
+}
+
+pub fn group_thread_of(space : String, topic : String) -> (String, String) {
+  let tts = if topic == GROUP_LOBBY || topic == "" { space } else { topic }
+  (space, tts)
+}
+
+pub fn group_stream_key(space : String, topic : String) -> String {
+  if topic == GROUP_LOBBY || topic == "" { space } else { space + "/" + topic }
+}
+
+pub fn group_topic_of_thread(space : String, thread_ts : String) -> String {
+  if thread_ts == "" || thread_ts == space { GROUP_LOBBY } else { thread_ts }
+}
+
+fn truncate_str(s : String, max_len : Int) -> String {
+  if s.length() <= max_len { s } else { s.slice(0, max_len) }
+}
+
+// Matches `decisionBody(text, card)` in `station/src/group/surface.ts:121-133`.
+pub fn group_decision_body(text : String, card : base_codec::Json, files : Array[base_codec::Json]) -> (base_codec::Json, Array[String]) {
+  let ctype = j_str(card, "type")
+  if ctype == "text" {
+    let ph = truncate_str(j_str(card, "placeholder"), GROUP_OPTION_MOST)
+    let body = base_codec::json_obj([
+      ("text", base_codec::json_str(text)),
+      ("input", base_codec::json_str("text")),
+      ("options", base_codec::json_arr([])),
+      ("placeholder", base_codec::json_str(ph)),
+      ("files", base_codec::json_arr(files)),
+    ])
+    return (body, [])
+  }
+  let opts_json : Array[base_codec::Json] = []
+  let labels : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  match base_codec::json_get(card, "options") {
+    Some(Arr(xs)) => {
+      for o in xs {
+        if labels.length() >= GROUP_OPTIONS_MOST { break }
+        let raw_label = j_str(o, "label")
+        if raw_label.trim() == "" { continue }
+        let label = truncate_str(raw_label, GROUP_OPTION_MOST)
+        if seen.get(label).is_some() { continue }
+        seen.set(label, true)
+        labels.push(label)
+        let ofields : Array[(String, base_codec::Json)] = [("label", base_codec::json_str(label))]
+        let detail = j_str(o, "detail")
+        if detail != "" { ofields.push(("detail", base_codec::json_str(truncate_str(detail, GROUP_OPTION_MOST)))) }
+        if j_bool(o, "recommended", false) { ofields.push(("recommended", base_codec::json_bool(true))) }
+        opts_json.push(base_codec::json_obj(ofields))
+      }
+    }
+    _ => ()
+  }
+  let body = base_codec::json_obj([
+    ("text", base_codec::json_str(text)),
+    ("input", base_codec::json_str("options")),
+    ("options", base_codec::json_arr(opts_json)),
+    ("files", base_codec::json_arr(files)),
+  ])
+  (body, labels)
+}
+
+// Fallback numbered card words when anchor refuses `decision.ask` (surface.ts:108-117).
+pub fn group_card_words(text : String, card : base_codec::Json) -> (String, Array[String]) {
+  let labels : Array[String] = []
+  let ctype = j_str(card, "type")
+  if ctype == "options" {
+    match base_codec::json_get(card, "options") {
+      Some(Arr(xs)) => {
+        for o in xs {
+          let l = j_str(o, "label")
+          if l != "" { labels.push(l) }
+        }
+      }
+      _ => ()
+    }
+  }
+  let sb = StringBuilder()
+  sb.write_string(text.trim())
+  if labels.length() > 0 {
+    sb.write_string("\n")
+    for i in 0..<labels.length() {
+      sb.write_string("\n" + (i + 1).to_string() + ". " + labels[i])
+    }
+    sb.write_string("\n\nReply with the option number.")
+  } else if ctype == "text" {
+    sb.write_string("\n\nReply with your answer.")
+  }
+  (sb.to_string().trim(), labels)
+}
+
+pub fn group_mime_of(name : String) -> String {
+  let lo = http::ascii_lower(name)
+  if lo.ends_with(".png") { "image/png" }
+  else if lo.ends_with(".jpg") || lo.ends_with(".jpeg") { "image/jpeg" }
+  else if lo.ends_with(".gif") { "image/gif" }
+  else if lo.ends_with(".webp") { "image/webp" }
+  else if lo.ends_with(".svg") { "image/svg+xml" }
+  else if lo.ends_with(".pdf") { "application/pdf" }
+  else if lo.ends_with(".txt") { "text/plain" }
+  else if lo.ends_with(".md") { "text/markdown" }
+  else if lo.ends_with(".json") { "application/json" }
+  else if lo.ends_with(".csv") { "text/csv" }
+  else if lo.ends_with(".html") { "text/html" }
+  else if lo.ends_with(".mp4") { "video/mp4" }
+  else if lo.ends_with(".zip") { "application/zip" }
+  else { "application/octet-stream" }
+}
+
+pub fn group_url_encode(s : String) -> String {
+  let hex = "0123456789ABCDEF"
+  let raw = s.to_bytes()
+  let sb = StringBuilder()
+  for i in 0..<raw.length() {
+    let b = raw[i].to_int()
+    let unreserved = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 126
+    if unreserved {
+      sb.write_byte(b as Byte)
+    } else {
+      sb.write_string("%")
+      sb.write_string(hex.slice(b / 16, b / 16 + 1))
+      sb.write_string(hex.slice(b % 16, b % 16 + 1))
+    }
+  }
+  sb.to_string()
+}
+
+pub fn group_split_text(text : String, max_len : Int) -> Array[String] {
+  if text.length() <= max_len { return [text] }
+  let out : Array[String] = []
+  let mut start = 0
+  while start < text.length() {
+    let end = if start + max_len < text.length() { start + max_len } else { text.length() }
+    out.push(text.slice(start, end))
+    start = end
+  }
+  out
+}
+
+// ── SSE Line Parser (exact match for `SseLines` in `station/src/group/link.ts:222-250`) ──
+
+pub struct GroupSseParser {
+  mut carry : String
+}
+
+pub fn GroupSseParser::new() -> GroupSseParser {
+  GroupSseParser::{ carry: "" }
+}
+
+pub fn GroupSseParser::feed(self : GroupSseParser, chunk : String) -> Array[(String, String)] {
+  self.carry = self.carry + chunk
+  let out : Array[(String, String)] = []
+  while true {
+    let end = self.carry.index_of("\n\n")
+    if end < 0 { break }
+    let block = self.carry.slice(0, end)
+    self.carry = self.carry.slice(end + 2, self.carry.length())
+    let mut ev = ""
+    let data_lines : Array[String] = []
+    for line in block.split("\n") {
+      if line.starts_with(":") { continue }
+      let at = line.index_of(":")
+      let (f, v) = if at < 0 {
+        (line, "")
+      } else {
+        let raw_v = line.slice(at + 1, line.length())
+        let trimmed_v = if raw_v.starts_with(" ") { raw_v.slice(1, raw_v.length()) } else { raw_v }
+        (line.slice(0, at), trimmed_v)
+      }
+      if f == "event" { ev = v }
+      else if f == "data" { data_lines.push(v) }
+    }
+    if ev == "" && data_lines.length() > 0 { ev = "message" }
+    if ev != "" {
+      out.push((ev, data_lines.join("\n")))
+    }
+  }
+  out
+}
+
+// ── `<data>/group-threads.json` Persistence (exact match for `station/src/group/threads.ts`) ──
+
+pub struct GroupSpaceKept {
+  pub mut aseq : Int64
+  pub mut dseq : Int64
+  pub mut prev : String
+}
+
+pub struct GroupConnectKept {
+  pub spaces : Map[String, GroupSpaceKept]
+  pub last : Map[String, Int64]
+}
+
+pub struct GroupThreadsStore {
+  pub path : String
+  kept : Map[String, GroupConnectKept]
+}
+
+fn whole_i64(j : base_codec::Json, key : String) -> Int64 {
+  match base_codec::json_get(j, key) {
+    Some(Num(d, _)) if d >= 0.0 => d.to_int64()
+    _ => 0L
+  }
+}
+
+pub fn GroupThreadsStore::load(path : String) -> GroupThreadsStore {
+  let kept : Map[String, GroupConnectKept] = Map::new()
+  match read_file_bytes(path) {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(Obj(entries)) => {
+        for kv in entries {
+          let cid = kv.0
+          let of = kv.1
+          let ver = whole_i64(of, "v")
+          if ver != 2L { continue }
+          let spaces : Map[String, GroupSpaceKept] = Map::new()
+          match base_codec::json_get(of, "spaces") {
+            Some(Obj(slist)) => {
+              for skv in slist {
+                spaces.set(skv.0, GroupSpaceKept::{
+                  aseq: whole_i64(skv.1, "aseq"),
+                  dseq: whole_i64(skv.1, "dseq"),
+                  prev: j_str(skv.1, "prev"),
+                })
+              }
+            }
+            _ => continue
+          }
+          let last : Map[String, Int64] = Map::new()
+          match base_codec::json_get(of, "last") {
+            Some(Obj(llist)) => {
+              for lkv in llist {
+                match lkv.1 { Num(d, _) if d >= 0.0 => last.set(lkv.0, d.to_int64()); _ => () }
+              }
+            }
+            _ => ()
+          }
+          kept.set(cid, GroupConnectKept::{ spaces: spaces, last: last })
+        }
+      }
+      _ => ()
+    }
+    Err(_) => ()
+  }
+  GroupThreadsStore::{ path: path, kept: kept }
+}
+
+fn GroupThreadsStore::of(self : GroupThreadsStore, connect : String) -> GroupConnectKept {
+  match self.kept.get(connect) {
+    Some(v) => v
+    None => {
+      let v = GroupConnectKept::{ spaces: Map::new(), last: Map::new() }
+      self.kept.set(connect, v)
+      v
+    }
+  }
+}
+
+pub fn GroupThreadsStore::spaces_keys(self : GroupThreadsStore, connect : String) -> Array[String] {
+  match self.kept.get(connect) {
+    Some(v) => v.spaces.keys()
+    None => []
+  }
+}
+
+pub fn GroupThreadsStore::space(self : GroupThreadsStore, connect : String, space : String) -> Option[GroupSpaceKept] {
+  match self.kept.get(connect) {
+    Some(v) => v.spaces.get(space)
+    None => None
+  }
+}
+
+pub fn GroupThreadsStore::took(self : GroupThreadsStore, connect : String, space : String, aseq : Int64, stream : Option[String] = None) -> Unit {
+  let of = self.of(connect)
+  let s = match of.spaces.get(space) {
+    Some(v) => v
+    None => {
+      let v = GroupSpaceKept::{ aseq: 0L, dseq: 0L, prev: "" }
+      of.spaces.set(space, v)
+      v
+    }
+  }
+  let mut changed = false
+  if aseq > s.aseq { s.aseq = aseq; changed = true }
+  match stream {
+    Some(st) if of.last.get(st).unwrap_or(0L) < aseq => { of.last.set(st, aseq); changed = true }
+    _ => ()
+  }
+  if changed { self.save() }
+}
+
+pub fn GroupThreadsStore::said(self : GroupThreadsStore, connect : String, space : String, dseq : Int64, prev : String) -> Unit {
+  let of = self.of(connect)
+  let s = match of.spaces.get(space) {
+    Some(v) => v
+    None => {
+      let v = GroupSpaceKept::{ aseq: 0L, dseq: 0L, prev: "" }
+      of.spaces.set(space, v)
+      v
+    }
+  }
+  if dseq < s.dseq || (dseq == s.dseq && (prev == "" || prev == s.prev)) { return }
+  if prev != "" || dseq > s.dseq { s.prev = prev }
+  s.dseq = dseq
+  self.save()
+}
+
+pub fn GroupThreadsStore::forget(self : GroupThreadsStore, connect : String, space : String) -> Unit {
+  let of = match self.kept.get(connect) { Some(v) => v; None => return }
+  if of.spaces.get(space).is_none() { return }
+  let _ = of.spaces.remove(space)
+  let prefix = space + "/"
+  for k in of.last.keys() {
+    if k == space || k.starts_with(prefix) { let _ = of.last.remove(k) }
+  }
+  self.save()
+}
+
+pub fn GroupThreadsStore::drop(self : GroupThreadsStore, connect : String) -> Unit {
+  if self.kept.get(connect).is_none() { return }
+  let _ = self.kept.remove(connect)
+  self.save()
+}
+
+pub fn GroupThreadsStore::save(self : GroupThreadsStore) -> Unit {
+  let top : Array[(String, base_codec::Json)] = []
+  for cid in self.kept.keys() {
+    let of = self.kept[cid]
+    let sp_arr : Array[(String, base_codec::Json)] = []
+    for sid in of.spaces.keys() {
+      let s = of.spaces[sid]
+      sp_arr.push((sid, base_codec::json_obj([
+        ("aseq", base_codec::json_int64(s.aseq)),
+        ("dseq", base_codec::json_int64(s.dseq)),
+        ("prev", base_codec::json_str(s.prev)),
+      ])))
+    }
+    let last_arr : Array[(String, base_codec::Json)] = []
+    for lk in of.last.keys() {
+      last_arr.push((lk, base_codec::json_int64(of.last[lk])))
+    }
+    top.push((cid, base_codec::json_obj([
+      ("v", base_codec::json_int(2)),
+      ("spaces", base_codec::json_obj(sp_arr)),
+      ("last", base_codec::json_obj(last_arr)),
+    ])))
+  }
+  let raw = base_codec::json_stringify(base_codec::json_obj(top))
+  let _ = hc_path_write_atomic(self.path.as_cstr(), raw.as_cstr(), raw.length())
+}
+
+pub fn drop_group_threads_for(data : String, connect_id : String) -> Unit {
+  let store = GroupThreadsStore::load(data + "/group-threads.json")
+  store.drop(connect_id)
+}
