@@ -41,14 +41,22 @@ export function personalVaultLock(owner: object, ws: string, from: PersonalSourc
 }
 
 /// A person's devices as their log folds them, those of an app only (a web page keeps no vault).
-type Folded = { genesis: string; head: string; at: number; chain: unknown[]; devices: { id: string; label: string; sign_key?: string; sign_keys: string[] }[] };
+type Folded = { genesis: string; head: string; nonRemovalAt: number; genesisAt: number; chain: unknown[]; devices: { id: string; label: string; sign_key?: string; sign_keys: string[] }[] };
 
 function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
   try {
     const p = personFold(chain, sub) as unknown as { head: string; devices: { id: string; label: string; sign_key?: string; sign_keys?: string[] }[] };
-    const last = chain.at(-1) as { at?: unknown } | undefined;
+    const first = chain[0] as { at?: unknown } | undefined;
+    const genesisAt = typeof first?.at === "number" ? first.at : 0;
+    // Track the newest non-`device.remove` entry timestamp so a late revocation pushed onto a retired root cannot
+    // outrank a newer replacement root in the no-vault/no-box fallback.
+    let nonRemovalAt = genesisAt;
+    for (const raw of chain) {
+      const e = raw as { kind?: unknown; at?: unknown } | undefined;
+      if (e?.kind !== "device.remove" && typeof e?.at === "number" && e.at > nonRemovalAt) nonRemovalAt = e.at;
+    }
     return {
-      genesis, head: p.head, at: typeof last?.at === "number" ? last.at : 0, chain,
+      genesis, head: p.head, nonRemovalAt, genesisAt, chain,
       devices: p.devices.map((d) => ({ id: d.id, label: d.label, ...(typeof d.sign_key === "string" ? { sign_key: d.sign_key } : {}), sign_keys: Array.isArray(d.sign_keys) ? d.sign_keys : [] })),
     };
   } catch {
@@ -97,7 +105,7 @@ function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null,
     const by = logs.find((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfOne(ws, sub, l), cert));
     if (by !== undefined) return by;
   }
-  return [...logs].sort((a, b) => a.at - b.at).at(-1)!;
+  return [...logs].sort((a, b) => a.nonRemovalAt - b.nonRemovalAt || a.genesisAt - b.genesisAt || (a.genesis < b.genesis ? -1 : a.genesis > b.genesis ? 1 : 0)).at(-1)!;
 }
 
 function selectLogs(

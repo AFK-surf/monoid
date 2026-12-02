@@ -115,12 +115,14 @@ export type DirectoryLoad = {
   bytes: number;
 };
 
+export type PersonLockAsk = { sub: string; root?: string; genesis?: string; after: number; named: string | null };
+
 /** What each of the directory's calls serves, as its load is counted (adminLoad); "other" for one not listed. */
 export const FAMILIES: Record<string, string> = {
   accountFor: "signin", appleAccount: "signin", linkApple: "signin", upsertUser: "signin", joinBySignIn: "signin", openToSignIn: "admin",
   me: "me", invitationsFor: "me", setOwnPicture: "me", deleteAccount: "me", revokeSessions: "me",
   isBeta: "beta",
-  seen: "sockets", closed: "sockets", stationConnected: "sockets", stationState: "sockets", stationLeft: "sockets", stationSaid: "sockets",
+  seen: "sockets", closed: "sockets", stationConnected: "sockets", stationState: "sockets", stationLeft: "sockets", stationSaid: "sockets", stationPersonLockAsks: "sockets",
   fetch: "sockets", webSocketMessage: "sockets", webSocketClose: "sockets", webSocketError: "sockets",
   enroll: "stations", isStation: "stations", verifyProvisionKey: "stations", createProvisionedEnrollment: "stations", pushTargets: "stations", addFeedback: "stations", fixedForStation: "stations", fixedUntold: "stations", reporterReply: "stations", toldFixed: "stations", markFixed: "stations",
   registerPush: "push", unregisterPush: "push", dropPush: "push", pushApps: "push",

@@ -151,17 +151,38 @@ export class Account extends DurableObject<Env> {
     return this.ctx.storage.kv.get<PersonalEntry[]>("personal-lock") ?? [];
   }
 
-  /** The person's own lock head and entries (or an archived retired root's chain when `root` is requested). */
-  personalLockState(root?: string): { head: LockHead | null; entries: PersonalEntry[] } {
+  /** The person's own lock head and entries (or an archived retired root's chain when `root` is requested).
+   * When `genesis` matches the resolved head and `after >= 0`, returns only entries with `seq > after` so DO RPCs stay small. */
+  personalLockState(root?: string, genesis?: string, after?: number): { head: LockHead | null; entries: PersonalEntry[] } {
     const entries = this.personalLock();
     const head = personalHead(entries);
+    let resolvedHead = head;
+    let resolvedEntries = entries;
     if (typeof root === "string" && root.length > 0) {
-      if (head?.genesis === root) return { head, entries };
-      const archived = this.#getReplacedPersonalLock(root);
-      if (archived !== null) return { head: personalHead(archived), entries: archived };
-      return { head: null, entries: [] };
+      if (head?.genesis === root) {
+        resolvedHead = head;
+        resolvedEntries = entries;
+      } else {
+        const archived = this.#getReplacedPersonalLock(root);
+        if (archived !== null) {
+          resolvedHead = personalHead(archived);
+          resolvedEntries = archived;
+        } else {
+          return { head: null, entries: [] };
+        }
+      }
     }
-    return { head, entries };
+    if (
+      typeof genesis === "string"
+      && resolvedHead !== null
+      && resolvedHead.genesis === genesis
+      && typeof after === "number"
+      && Number.isSafeInteger(after)
+      && after >= 0
+    ) {
+      return { head: resolvedHead, entries: resolvedEntries.filter((e) => e.seq > after) };
+    }
+    return { head: resolvedHead, entries: resolvedEntries };
   }
 
   #getReplacedPersonalLock(root: string): PersonalEntry[] | null {

@@ -494,9 +494,58 @@ try {
     if (r instanceof Error) throw r;
     await atBoth("Y renewed", (s) => Number(s.match(new RegExp(`^DEVICE ${yId.slice(0, 12)} \\S+ web own=\\S+ exp=(\\S+)`, "m"))?.[1] ?? NaN) > was);
   });
-  await check("Y taken off by Q on 设置 › 安全: listed by neither station, refused by both", async () => {
+  await check("Y taken off by Q on 设置 › 安全 while the second station is down: second catches up from Cloud alone (peer frozen & frank devices stopped) and both refuse Y", async () => {
+    const chainOf = (dataDir: string, sub: string): J[] => {
+      try {
+        const doc = JSON.parse(readFileSync(join(dataDir, "mesh", "person-chains.json"), "utf8"));
+        const chains = doc?.chains ?? doc ?? {};
+        for (const ch of Object.values(chains) as J[][]) {
+          if (Array.isArray(ch) && ch[0]?.ws === `person:${sub}`) return ch;
+        }
+      } catch {}
+      return [];
+    };
+    const beforeLen = chainOf(sixthData, qDev.sub).length;
+    stationDo("second-stop");
     await qDev.call("lock.removeDevice", { workspace: three, device: yId });
-    await atBoth("Y off", (s) => !s.includes(`DEVICE ${yId.slice(0, 12)} `));
+    await whenChanged([fifthData], () => !threeSays("fifth").includes(`DEVICE ${yId.slice(0, 12)} `), 60_000, () => threeSays("fifth"));
+    const expectedChain = chainOf(fifthData, qDev.sub);
+    const expectedLen = expectedChain.length;
+    if (expectedLen <= beforeLen) throw new Error(`expected fifth person-chains to advance (${expectedLen} <= ${beforeLen})`);
+    const expectedTailSig = expectedChain.at(-1)?.sig?.sig;
+    // Close frank's devices before freezing the first station so the freeze window stays short, and neither
+    // peer mesh sync nor device push can reach sixth: ONLY Cloud presence (`person_lock.get`) can deliver
+    // the removal entry to sixth on reconnect.
+    await qDev.close();
+    await yDev.close();
+    const frozenAt = Date.now();
+    stationDo("freeze");
+    const secondRestartedAt = Date.now();
+    try {
+      stationDo("second-again");
+      await whenChanged(
+        [sixthData],
+        () => {
+          const ch = chainOf(sixthData, qDev.sub);
+          return ch.length >= expectedLen && ch.at(-1)?.sig?.sig === expectedTailSig && !threeSays("sixth").includes(`DEVICE ${yId.slice(0, 12)} `);
+        },
+        60_000,
+        () => `sixth person-chains len=${chainOf(sixthData, qDev.sub).length} (expected ${expectedLen}); ${threeSays("sixth")}`,
+      );
+    } finally {
+      stationDo("thaw");
+      await qDev.restart();
+      await yDev.restart();
+    }
+    for (const id of both()) await inThree(qDev, id, (s) => s.state === "online");
+    // Both stations were SIGKILL'd & restarted above (`second-stop` + `freeze`/`thaw`); wait until A's core
+    // drops its pre-restart QUIC sockets and completes its reconnect refresh on both new station processes
+    // before the next round writes vault rekeys to them.
+    await vDev.answered(fifthId, "/chats", frozenAt, 60_000, true);
+    await vDev.answered(sixthId, "/chats", secondRestartedAt, 60_000, true);
+    await vDev.answered(fifthId, "/lock/heads", frozenAt, 60_000, true);
+    await vDev.answered(sixthId, "/lock/heads", secondRestartedAt, 60_000, true);
+    for (const id of both()) await inThree(vDev, id, (s) => s.state === "online");
     for (const id of both()) log(`  Y sees ${id === fifthId ? "the first" : "the second"}: ${short(await inThree(yDev, id, (s) => s.state !== "online" && s.state !== "connecting"))}`);
   });
   // (the vault keyed anew without P as part of its removal, the box key read then if it must be, as before a move:

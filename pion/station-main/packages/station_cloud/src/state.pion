@@ -1014,8 +1014,15 @@ pub struct PersonChainsDoc {
   pub granted : Option[form::Json]
 }
 
+fn person_doc_obj_field(parsed : form::Json, has_wrapper : Bool, key : String) -> Option[form::Json] {
+  if !has_wrapper { return None }
+  match form::json_field(Some(parsed), key) {
+    Some(form::Json::Obj(m)) => Some(form::Json::Obj(m))
+    _ => None
+  }
+}
+
 /// Read persisted personal lock chains + `heard` + `aside` from `<data>/mesh/person-chains.json`.
-/// Supports both `{ "chains": { "<genesis>": [...] }, "heard": {...}, "aside": {...} }` and legacy `{ "<genesis>": [...] }`.
 pub fn read_person_chains_doc(
   data : String,
   fs : CloudFs,
@@ -1042,38 +1049,12 @@ pub fn read_person_chains_doc(
     }
   }
   let out : Array[(String, Array[form::Json])] = []
-  let mut i = 0
-  while i < chains_obj.length() {
+  for i in 0..<chains_obj.length() {
     let (genesis, val_json) = chains_obj[i]
     match parse_entry_array(Some(val_json), false) {
       Ok(es) => if es.length() > 0 { out.push((genesis, es)) }
       Err(_) => ()
     }
-    i = i + 1
-  }
-  let heard : Option[form::Json] = if has_chains_wrapper {
-    match form::json_field(Some(parsed), "heard") {
-      Some(form::Json::Obj(m)) => Some(form::Json::Obj(m))
-      _ => None
-    }
-  } else {
-    None
-  }
-  let aside : Option[form::Json] = if has_chains_wrapper {
-    match form::json_field(Some(parsed), "aside") {
-      Some(form::Json::Obj(m)) => Some(form::Json::Obj(m))
-      _ => None
-    }
-  } else {
-    None
-  }
-  let room : Option[form::Json] = if has_chains_wrapper {
-    match form::json_field(Some(parsed), "room") {
-      Some(form::Json::Obj(m)) => Some(form::Json::Obj(m))
-      _ => None
-    }
-  } else {
-    None
   }
   let granted : Option[form::Json] = if has_chains_wrapper {
     match form::json_field(Some(parsed), "granted") {
@@ -1083,7 +1064,13 @@ pub fn read_person_chains_doc(
   } else {
     None
   }
-  PersonChainsDoc::{ chains: out, heard: heard, aside: aside, room: room, granted: granted }
+  PersonChainsDoc::{
+    chains: out,
+    heard: person_doc_obj_field(parsed, has_chains_wrapper, "heard"),
+    aside: person_doc_obj_field(parsed, has_chains_wrapper, "aside"),
+    room: person_doc_obj_field(parsed, has_chains_wrapper, "room"),
+    granted: granted,
+  }
 }
 
 /// Persist personal lock chains along with preserved `heard` and `aside` metadata to `<data>/mesh/person-chains.json`.
@@ -1096,31 +1083,16 @@ pub fn write_person_chains_doc(
   let path = person_chains_path(data, sep=sep)
   let _ = (fs.mkdir_p)(nodepath::dirname(sep, path))?
   let fields : Array[(String, form::Json)] = []
-  let mut i = 0
-  while i < doc.chains.length() {
+  for i in 0..<doc.chains.length() {
     let (g, es) = doc.chains[i]
     fields.push((g, form::Json::Arr(es)))
-    i = i + 1
   }
   let root_fields : Array[(String, form::Json)] = [("chains", form::Json::Obj(fields))]
-  match doc.heard {
-    Some(h) => root_fields.push(("heard", h))
-    None => ()
-  }
-  match doc.aside {
-    Some(a) => root_fields.push(("aside", a))
-    None => ()
-  }
-  match doc.room {
-    Some(r) => root_fields.push(("room", r))
-    None => ()
-  }
-  match doc.granted {
-    Some(g) => root_fields.push(("granted", g))
-    None => ()
-  }
-  let body = form::json_stringify(form::Json::Obj(root_fields))
-  (fs.write_private_text)(path, body)
+  match doc.heard { Some(h) => root_fields.push(("heard", h)); None => () }
+  match doc.aside { Some(a) => root_fields.push(("aside", a)); None => () }
+  match doc.room { Some(r) => root_fields.push(("room", r)); None => () }
+  match doc.granted { Some(g) => root_fields.push(("granted", g)); None => () }
+  (fs.write_private_text)(path, form::json_stringify(form::Json::Obj(root_fields)))
 }
 
 pub fn read_off(path : String, fs : CloudFs) -> OffRecord {
@@ -1268,6 +1240,7 @@ pub struct CloudStore {
   pub mut skipped_rig_frame : Option[base_codec::Json]
   mut last_cloud_raw : Option[String]
   mut last_lock_raw : Option[String]
+  pub mut on_person_chains_saved : Option[() -> Unit]
 }
 
 pub fn CloudStore::open(
@@ -1342,6 +1315,7 @@ pub fn CloudStore::open(
     skipped_rig_frame: None,
     last_cloud_raw: initial_cloud_raw,
     last_lock_raw: initial_lock_raw,
+    on_person_chains_saved: None,
   }
   store
 }
@@ -1897,7 +1871,7 @@ fn compute_web_window(
 }
 
 pub fn CloudStore::save_person_chains(self : CloudStore) -> Result[Unit, String] {
-  write_person_chains_doc(
+  let res = write_person_chains_doc(
     self.data,
     PersonChainsDoc::{
       chains: self.person_chains,
@@ -1909,6 +1883,14 @@ pub fn CloudStore::save_person_chains(self : CloudStore) -> Result[Unit, String]
     self.fs,
     sep=self.sep,
   )
+  match res {
+    Ok(_) => match self.on_person_chains_saved {
+      Some(cb) => cb()
+      None => ()
+    }
+    Err(_) => ()
+  }
+  res
 }
 
 pub fn CloudStore::bodies(self : CloudStore, ws : Option[String] = None) -> LockBodies {

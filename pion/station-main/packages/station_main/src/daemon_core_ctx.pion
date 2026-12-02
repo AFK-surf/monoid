@@ -102,6 +102,7 @@ pub struct DaemonCtx {
   pub bg_sync : BgSyncState
   pub mut on_bg_release_feed : Option[(String, Result[(Int, Bytes), String]) -> Unit]
   pub mut on_bg_model_catalog : Option[(base_codec::Json, Option[String]) -> Unit]
+  pub mut on_person_lock_changed : Option[(DaemonCtx, Array[(String, String, Int)], Array[String], Int64) -> Unit]
 }
 
 pub fn DaemonCtx::log(self : DaemonCtx, msg : String) -> Unit {

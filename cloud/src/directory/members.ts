@@ -81,6 +81,7 @@ export class DirectoryMembers {
   /** addMembers once allowed: each email a member now, or as soon as it first signs in. */
   addEmails(by: string, workspace: string, role: Role, wanted: string[]): { joined: string[]; added: string[]; already: string[]; view: ChangedView | null } {
     const joined: string[] = [];
+    const joinedSubs: string[] = [];
     const added: string[] = [];
     const already: string[] = [];
     const cap = this.#host.memberCap(workspace);
@@ -99,6 +100,7 @@ export class DirectoryMembers {
         const accounts = this.#db.byEmail(email);
         if (accounts.length > 0) {
           for (const account of accounts) {
+            if (!this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", workspace, account)) joinedSubs.push(account);
             this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?) ON CONFLICT (workspace, sub) DO NOTHING", workspace, account, role, nowSeconds());
             this.#db.run("UPDATE users SET admitted = 'invitation' WHERE sub = ? AND admitted IS NULL", account);
           }
@@ -111,6 +113,7 @@ export class DirectoryMembers {
       }
     });
     const view = this.#host.changed(workspace, true, joined.flatMap((e) => this.#db.byEmail(e)));
+    if (joinedSubs.length > 0) this.#host.wakePersonLocks(this.#db.stationsIn(workspace), joinedSubs);
     return { joined, added, already, view };
   }
 
@@ -168,7 +171,9 @@ export class DirectoryMembers {
       if (!existing) this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?)", workspace, sub, row!.role, nowSeconds());
       else if (ROLES.indexOf(row!.role as Role) < ROLES.indexOf(existing.role as Role)) this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", row!.role, workspace, sub);
     });
-    return this.#host.view(sub, workspace, this.#host.changed(workspace, true));
+    const kept = this.#host.changed(workspace, true);
+    if (!existing) this.#host.wakePersonLocks(this.#db.stationsIn(workspace), [sub]);
+    return this.#host.view(sub, workspace, kept);
   }
 
   /** Invitations waiting for this email: what someone sees right after signing in. */
@@ -193,7 +198,9 @@ export class DirectoryMembers {
       // As with the invitation's link, accepting grants its role without lowering one already held.
       else if (ROLES.indexOf(row!.role as Role) < ROLES.indexOf(existing.role as Role)) this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", row!.role, workspace, sub);
     });
-    return this.#host.view(sub, workspace, this.#host.changed(workspace, true));
+    const kept = this.#host.changed(workspace, true);
+    if (!existing) this.#host.wakePersonLocks(this.#db.stationsIn(workspace), [sub]);
+    return this.#host.view(sub, workspace, kept);
   }
 
   declineById(email: string, id: string): void {
