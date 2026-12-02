@@ -222,5 +222,70 @@ for (const burst of [false, true] as const) test(`a ${burst ? "burst-then-trickl
   assert.equal(run.status, 0, run.stderr);
   assert.equal(readFileSync(join(run.stdout.trim(), "libstillfail_shell.a"), "utf8"), "archive");
   assert.deepEqual(JSON.parse(readFileSync(trace, "utf8")), ["store", "github"]);
-  assert.match(run.stderr, burst ? /in last / : /MB in /);
+  if (burst) {
+    assert.match(run.stderr, /in last /);
+  } else {
+    assert.match(run.stderr, /MB in \d+ s\)/);
+    assert.doesNotMatch(run.stderr, /in last /);
+  }
+});
+
+test("a slow store-only download still completes on retryStalled when the release returns 404", (t) => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), "native-slow-retry-404-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin"), cache = join(dir, "cache"), files = join(dir, "files"), archive = join(dir, "asset.tar.gz"), trace = join(dir, "trace.json");
+  mkdirSync(bin); mkdirSync(files);
+  writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(bin, "git"), 0o755);
+  writeFileSync(join(files, "libstillfail_shell.a"), "archive");
+  writeFileSync(join(files, "libstillfail_shell.libs"), "libs");
+  const packed = spawnSync("tar", ["-czf", archive, "-C", files, "."], { encoding: "utf8" });
+  assert.equal(packed.status, 0, packed.stderr);
+  const preload = join(dir, "preload.mjs");
+  writeFileSync(preload, `
+    import { readFileSync, writeFileSync } from 'node:fs';
+    const hits = [];
+    let storeTries = 0;
+    const record = (tag) => { hits.push(tag); writeFileSync(${JSON.stringify(trace)}, JSON.stringify(hits)); };
+    globalThis.fetch = async (at, init = {}) => {
+      const url = new URL(at);
+      if (url.hostname === 'app.still.fail') {
+        storeTries++;
+        record('store:' + storeTries);
+        const data = readFileSync(process.env.NATIVE_TEST_ARCHIVE);
+        // Deliver slowly (5 chunks x 30 ms = 150 ms > SLOW_AFTER_MS=80 ms, rate < SLOWEST_BYTES_PER_S=500000):
+        // Pass 1 fails over to github; after github 404s, retryStalled relaxes minRate and completes cleanly.
+        const step = Math.max(1, Math.ceil(data.length / 5));
+        let offset = 0;
+        return new Response(new ReadableStream({
+          start(c) {
+            const iv = setInterval(() => {
+              if (offset >= data.length) { clearInterval(iv); c.close(); return; }
+              c.enqueue(data.subarray(offset, Math.min(data.length, offset + step)));
+              offset += step;
+            }, 30);
+            init.signal?.addEventListener('abort', () => { clearInterval(iv); c.error(init.signal.reason); }, { once: true });
+          },
+        }), { status: 200 });
+      }
+      if (url.hostname === 'github.com') {
+        record('github');
+        return new Response('', { status: 404 });
+      }
+      throw new Error('unexpected native request: ' + at);
+    };
+  `);
+  const run = spawnSync(process.execPath, ["--import", preload, join(root, "scripts/native.ts"), "fetch", "shell-apple", "darwin-arm64"], {
+    cwd: root, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, NATIVE_TEST_ARCHIVE: archive,
+      STILLFAIL_NATIVE_CACHE: cache, STILLFAIL_NATIVE: "", STILLFAIL_NATIVE_INBOX: "", STILLFAIL_DIRECT_DNS: "",
+      STILLFAIL_NATIVE_STORE: "https://app.still.fail/releases/natives", STILLFAIL_NATIVE_REPO: "AFK-surf/monoid",
+      STILLFAIL_NATIVE_RETRY_MS: "0", STILLFAIL_NATIVE_STALLED_MS: "2000",
+      STILLFAIL_NATIVE_SLOW_AFTER_MS: "80", STILLFAIL_NATIVE_SLOWEST_BYTES_PER_S: "500000",
+      STILLFAIL_NATIVE_RELEASE: "native-artifacts", STILLFAIL_NATIVE_CACHE_MAX_BYTES: "0",
+      GH_TOKEN: "native-test-token", GITHUB_TOKEN: "" },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(readFileSync(join(run.stdout.trim(), "libstillfail_shell.a"), "utf8"), "archive");
+  assert.deepEqual(JSON.parse(readFileSync(trace, "utf8")), ["store:1", "github", "store:2"]);
 });

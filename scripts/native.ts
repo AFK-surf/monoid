@@ -1414,7 +1414,7 @@ const RETRY_MS = Number(process.env.STILLFAIL_NATIVE_RETRY_MS ?? 2_000);
 const passing = (status: number) => status >= 500 || status === 429;
 const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms)); // timer: a retry after a failure, with a backoff
 
-function startDownloadWatch() {
+function startDownloadWatch(minRate: number = SLOWEST_BYTES_PER_S) {
   const stalled = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const moved = () => {
@@ -1426,10 +1426,10 @@ function startDownloadWatch() {
   let got = 0;
   const samples: [number, number][] = [[begun, 0]];
   const checkMs = Math.min(1_000, Math.max(20, Math.floor(SLOW_AFTER_MS / 4)));
-  const slow = setInterval(() => { // timer: a deadline, the download's rate looked at
+  const slow = minRate > 0 ? setInterval(() => { // timer: a deadline, the download's rate looked at
     const now = Date.now();
     const ms = now - begun;
-    if (ms >= SLOW_AFTER_MS && got / (ms / 1000) < SLOWEST_BYTES_PER_S) {
+    if (ms >= SLOW_AFTER_MS && got / (ms / 1000) < minRate) {
       stalled.abort(new Stalled(`${(got / 1e6).toFixed(1)} MB in ${(ms / 1000).toFixed(0)} s`));
       return;
     }
@@ -1442,16 +1442,16 @@ function startDownloadWatch() {
     const head = samples[0];
     if (head) {
       const span = now - head[0];
-      if (span >= SLOW_AFTER_MS && (got - head[1]) / (span / 1000) < SLOWEST_BYTES_PER_S) {
+      if (span >= SLOW_AFTER_MS && (got - head[1]) / (span / 1000) < minRate) {
         stalled.abort(new Stalled(`${((got - head[1]) / 1e6).toFixed(1)} MB in last ${(span / 1000).toFixed(0)} s`));
       }
     }
-  }, checkMs);
+  }, checkMs) : undefined;
   return {
     signal: AbortSignal.any([stalled.signal, AbortSignal.timeout(300_000)]),
     moved,
     add(n: number) { got += n; moved(); },
-    stop() { clearTimeout(timer); clearInterval(slow); },
+    stop() { clearTimeout(timer); if (slow !== undefined) clearInterval(slow); },
   };
 }
 
@@ -1583,11 +1583,11 @@ async function download(part: string, target: Target, k: string): Promise<string
   // One try of a place: its bytes, "next" (a hard 4xx answer: the next place asked), "stalled" (timed out or too slow:
   // the next place asked first, then retried if every fallback misses), or "again" (5xx, 429, a connection or a stream
   // broken off: this place asked again, ATTEMPTS in all).
-  const once = async (at: string, direct: boolean): Promise<Buffer | "next" | "again" | "stalled"> => {
+  const once = async (at: string, direct: boolean, minRate: number = SLOWEST_BYTES_PER_S): Promise<Buffer | "next" | "again" | "stalled"> => {
     let answered = false;
     // (given up on once nothing came for STALLED_MS, the connection's or a byte's, or once it still comes slower than
-    // SLOWEST_BYTES_PER_S after SLOW_AFTER_MS, and the next place asked)
-    const watch = startDownloadWatch();
+    // minRate after SLOW_AFTER_MS, and the next place asked)
+    const watch = startDownloadWatch(minRate);
     try {
       const r = direct ? await fetchNative(at, { redirect: "follow", signal: watch.signal }) : await fetch(at, { redirect: "follow", signal: watch.signal });
       watch.moved();
@@ -1633,13 +1633,14 @@ async function download(part: string, target: Target, k: string): Promise<string
   }
   // If every fallback missed (e.g. Mac natives live only in the store and the GitHub release answers 404), retry any
   // place that stalled on the first pass up to ATTEMPTS tries in all rather than declaring the part unbuilt after one
-  // transient stall (station-host-macos 46858444575). Prefer non-direct routes before STILLFAIL_DIRECT_DNS.
+  // transient stall (station-host-macos 46858444575). Prefer non-direct routes before STILLFAIL_DIRECT_DNS, and relax
+  // the slow-rate cutoff (minRate = 0, keeping STALLED_MS zero-byte detection) so a slow store-only route finishes.
   if (!bytes && stalledPlaces.length > 0) {
     const ordered = [...stalledPlaces.filter(([, d]) => !d), ...stalledPlaces.filter(([, d]) => d)];
     retryStalled: for (const [at, direct, used] of ordered) {
       for (let n = used + 1; n <= ATTEMPTS; n++) {
         await pause(RETRY_MS * (n - 1));
-        const tried = await once(at, direct);
+        const tried = await once(at, direct, 0);
         if (Buffer.isBuffer(tried)) { bytes = tried; url = at; break retryStalled; }
         if (tried === "next") break;
       }
