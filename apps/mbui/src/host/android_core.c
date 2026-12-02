@@ -477,7 +477,7 @@ static void core_start(const char *data_dir, const char *cloud_origin, int beta,
   atomic_store_explicit(&A.on_message, on_message, memory_order_release);
   JNIEnv *env = core_env();
   if (!core_init(env)) {
-    say_fatal("the app has no dev.mbui.CoreHost");
+    say_fatal("the app has no " MB_CORE_CLASS("CoreHost"));
     return;
   }
   jstring name = (*env)->NewStringUTF(env, "core.hbc");
