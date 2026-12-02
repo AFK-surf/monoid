@@ -104,6 +104,17 @@ pub fn main(w : World) -> Int {
       Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 }
     }
   }
+  if args.length() == 4 && args[1] == "pack-cancel-retry" {
+    let cancel_tok = host_runtime::CancelToken::new()
+    let mut first_ready = true
+    let first = host_upkeep::pack_workspace(w,cancel_tok,args[2],args[3],fn() -> Bool {
+      if first_ready { first_ready = false; true } else { host_runtime::cancel(cancel_tok); false }
+    })
+    if first.is_ok() { io_eprintln(w,"expected cancelled pack to fail"); return 1 }
+    match host_upkeep::pack_workspace(w,host_runtime::CancelToken::new(),args[2],args[3],fn() -> Bool { true }) {
+      Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 }
+    }
+  }
   if args.length() == 4 && args[1] == "reclaim" {
     match host_upkeep::reclaim_rebuildable(w,host_runtime::CancelToken::new(),args[2],args[3]) {
       Ok(n) => { io_println(w,n.to_string()); return 0 }; Err(e) => { io_eprintln(w,e); return 1 }

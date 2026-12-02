@@ -51,7 +51,8 @@ fn verify_archive_tree(w : World,t : host_runtime::CancelToken,ws : String,room 
     let _ = command(w,t,["env","-u","TAR_OPTIONS","tar","--zstd","-C",verify_dir,"-xf",archive],600000)?
     compare_trees(w,t,ws,verify_dir,600000)
   }()
-  let _ = remove_tree_one_fs_cancellable(w,t,verify_dir,60000)
+  let cleanup = host_runtime::CancelToken::new()
+  let _ = remove_tree_under_root_cancellable(w,cleanup,room,verify_dir,5000)
   res
 }
 
@@ -105,6 +106,6 @@ fn write_archive(w : World,t : host_runtime::CancelToken,data : String,ws : Stri
   if !fs_mkdir_p(w,ws) { return Err("restore the workspace from workspace.retiring") }
   if upkeep_copy_mode(retiring.as_cstr(),ws.as_cstr()) != 0 { return Err("cannot copy workspace mode") }
   if upkeep_sync(room.as_cstr()) != 0 { return Err("cannot sync the new workspace") }
-  remove_tree_one_fs_cancellable(w,t,retiring,600000)?
+  remove_tree_under_root_cancellable(w,t,room,retiring,600000)?
   Ok(())
 }

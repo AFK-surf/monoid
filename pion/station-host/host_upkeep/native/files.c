@@ -216,11 +216,14 @@ static int upkeep_rm_dir_fd(int dirfd, dev_t allowed_dev, int depth, int wake_fd
     }
     int err = 0;
     struct dirent *ent;
-    while ((ent = readdir(d)) != NULL) {
-        if (upkeep_cancelled_or_expired(wake_fd, deadline_ms)) {
-            err = -2;
+    for (;;) {
+        errno = 0;
+        ent = readdir(d);
+        if (!ent) {
+            if (err == 0 && errno != 0) err = -1;
             break;
         }
+        if (upkeep_cancelled_or_expired(wake_fd, deadline_ms)) { err = -2; break; }
         const char *name = ent->d_name;
         if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) continue;
         struct stat cst;
@@ -280,129 +283,107 @@ static int upkeep_rm_dir_fd(int dirfd, dev_t allowed_dev, int depth, int wake_fd
     return err;
 }
 
-// Parent-fd anchored, (st_dev, st_ino) identity-pinned recursive deletion.
+// Trusted-root step-by-step O_NOFOLLOW + (st_dev, st_ino) identity-pinned deletion.
 // Returns 0 on success (including ENOENT), -2 on cancel/timeout, -1 on error.
-int upkeep_rm_rf_one_fs_checked(const char *path, int64_t require_dev, int wake_fd, int timeout_ms) {
-    if (!path || path[0] != '/' || path[1] == '\0') {
-        errno = EINVAL;
-        return -1;
-    }
+int upkeep_rm_rf_one_fs_checked(const char *trusted_root, const char *path, int64_t require_dev, int wake_fd, int timeout_ms) {
+    if (!trusted_root || trusted_root[0] != '/' || !path || path[0] != '/' || path[1] == '\0') { errno = EINVAL; return -1; }
     int64_t deadline = upkeep_deadline_ms(timeout_ms);
     if (upkeep_cancelled_or_expired(wake_fd, deadline)) return -2;
 
-    size_t len = strlen(path);
-    while (len > 1 && path[len - 1] == '/') len--;
-    if (len <= 1) {
-        errno = EINVAL;
-        return -1;
+    size_t rlen = strlen(trusted_root), plen = strlen(path);
+    while (rlen > 1 && trusted_root[rlen - 1] == '/') rlen--;
+    while (plen > 1 && path[plen - 1] == '/') plen--;
+    if (plen <= rlen) { errno = EINVAL; return -1; }
+    size_t rel_off;
+    if (rlen == 1) {
+        rel_off = 1;
+    } else {
+        if (strncmp(path, trusted_root, rlen) != 0 || path[rlen] != '/') { errno = EINVAL; return -1; }
+        rel_off = rlen + 1;
     }
-    size_t slash = len - 1;
-    while (slash > 0 && path[slash] != '/') slash--;
-    size_t leaf_len = len - slash - 1;
-    if (leaf_len == 0 || (leaf_len == 1 && path[slash + 1] == '.') ||
-        (leaf_len == 2 && path[slash + 1] == '.' && path[slash + 2] == '.')) {
-        errno = EINVAL;
-        return -1;
-    }
-    size_t parent_len = slash == 0 ? 1 : slash;
-    char *parent = (char *)malloc(parent_len + 1);
-    char *leaf = (char *)malloc(leaf_len + 1);
-    if (!parent || !leaf) {
-        free(parent);
-        free(leaf);
-        return -1;
-    }
-    memcpy(parent, path, parent_len);
-    parent[parent_len] = '\0';
-    memcpy(leaf, path + slash + 1, leaf_len);
-    leaf[leaf_len] = '\0';
-
-    int parent_fd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    free(parent);
-    if (parent_fd < 0) {
-        free(leaf);
-        return errno == ENOENT ? 0 : -1;
-    }
+    char *root_copy = (char *)malloc(rlen + 1);
+    if (!root_copy) return -1;
+    memcpy(root_copy, trusted_root, rlen);
+    root_copy[rlen] = '\0';
+    int cur_fd = open(root_copy, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    free(root_copy);
+    if (cur_fd < 0) return errno == ENOENT ? 0 : -1;
     struct stat pst;
-    if (fstat(parent_fd, &pst) != 0) {
-        close(parent_fd);
-        free(leaf);
-        return -1;
-    }
+    if (fstat(cur_fd, &pst) != 0) { close(cur_fd); return -1; }
     dev_t allowed_dev = pst.st_dev;
-    if (require_dev >= 0 && (int64_t)allowed_dev != require_dev) {
-        close(parent_fd);
-        free(leaf);
-        errno = EXDEV;
-        return -1;
+    if (require_dev >= 0 && (int64_t)allowed_dev != require_dev) { close(cur_fd); errno = EXDEV; return -1; }
+
+    // Walk every intermediate segment inside trusted_root with O_NOFOLLOW + st_dev/st_ino pin.
+    size_t pos = rel_off;
+    char *leaf = NULL;
+    while (pos < plen) {
+        if (upkeep_cancelled_or_expired(wake_fd, deadline)) { close(cur_fd); return -2; }
+        size_t end = pos;
+        while (end < plen && path[end] != '/') end++;
+        size_t clen = end - pos;
+        if (clen == 0 || (clen == 1 && path[pos] == '.') || (clen == 2 && path[pos] == '.' && path[pos + 1] == '.')) {
+            close(cur_fd); errno = EINVAL; return -1;
+        }
+        char *comp = (char *)malloc(clen + 1);
+        if (!comp) { close(cur_fd); return -1; }
+        memcpy(comp, path + pos, clen);
+        comp[clen] = '\0';
+        if (end == plen) { leaf = comp; break; }
+        struct stat cst;
+        if (fstatat(cur_fd, comp, &cst, AT_SYMLINK_NOFOLLOW) != 0) {
+            int e = errno; free(comp); close(cur_fd); return e == ENOENT ? 0 : -1;
+        }
+        if (!S_ISDIR(cst.st_mode) || cst.st_dev != allowed_dev) {
+            free(comp); close(cur_fd); errno = EXDEV; return -1;
+        }
+        int next_fd = openat(cur_fd, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        free(comp);
+        if (next_fd < 0) { int e = errno; close(cur_fd); return e == ENOENT ? 0 : -1; }
+        struct stat nst;
+        if (fstat(next_fd, &nst) != 0 || nst.st_dev != allowed_dev || nst.st_ino != cst.st_ino) {
+            close(next_fd); close(cur_fd); errno = EXDEV; return -1;
+        }
+        close(cur_fd);
+        cur_fd = next_fd;
+        pos = end + 1;
     }
+    if (!leaf) { close(cur_fd); errno = EINVAL; return -1; }
 
     struct stat tst;
-    if (fstatat(parent_fd, leaf, &tst, AT_SYMLINK_NOFOLLOW) != 0) {
-        int e = errno;
-        close(parent_fd);
-        free(leaf);
-        return e == ENOENT ? 0 : -1;
+    if (fstatat(cur_fd, leaf, &tst, AT_SYMLINK_NOFOLLOW) != 0) {
+        int e = errno; close(cur_fd); free(leaf); return e == ENOENT ? 0 : -1;
     }
     if (!S_ISDIR(tst.st_mode)) {
-        int rc = (unlinkat(parent_fd, leaf, 0) == 0 || errno == ENOENT) ? 0 : -1;
-        close(parent_fd);
-        free(leaf);
-        return rc;
+        int rc = (unlinkat(cur_fd, leaf, 0) == 0 || errno == ENOENT) ? 0 : -1;
+        close(cur_fd); free(leaf); return rc;
     }
-    // Refuse if the target directory itself is a mount point on a different device.
-    if (tst.st_dev != allowed_dev) {
-        close(parent_fd);
-        free(leaf);
-        errno = EXDEV;
-        return -1;
-    }
-    int fd = openat(parent_fd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) {
-        int e = errno;
-        close(parent_fd);
-        free(leaf);
-        return e == ENOENT ? 0 : -1;
-    }
+    if (tst.st_dev != allowed_dev) { close(cur_fd); free(leaf); errno = EXDEV; return -1; }
+    int fd = openat(cur_fd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) { int e = errno; close(cur_fd); free(leaf); return e == ENOENT ? 0 : -1; }
     struct stat fst;
     if (fstat(fd, &fst) != 0 || fst.st_dev != allowed_dev || fst.st_ino != tst.st_ino) {
-        close(fd);
-        close(parent_fd);
-        free(leaf);
-        errno = EXDEV;
-        return -1;
+        close(fd); close(cur_fd); free(leaf); errno = EXDEV; return -1;
     }
     int rm_rc = upkeep_rm_dir_fd(fd, allowed_dev, 0, wake_fd, deadline);
-    if (rm_rc != 0) {
-        close(parent_fd);
-        free(leaf);
-        return rm_rc;
-    }
+    if (rm_rc != 0) { close(cur_fd); free(leaf); return rm_rc; }
     struct stat post;
-    if (fstatat(parent_fd, leaf, &post, AT_SYMLINK_NOFOLLOW) == 0) {
+    if (fstatat(cur_fd, leaf, &post, AT_SYMLINK_NOFOLLOW) == 0) {
         if (post.st_dev != allowed_dev || post.st_ino != tst.st_ino) {
-            close(parent_fd);
-            free(leaf);
-            errno = EXDEV;
-            return -1;
+            close(cur_fd); free(leaf); errno = EXDEV; return -1;
         }
     } else if (errno == ENOENT) {
-        close(parent_fd);
-        free(leaf);
-        return 0;
+        close(cur_fd); free(leaf); return 0;
     } else {
-        close(parent_fd);
-        free(leaf);
-        return -1;
+        close(cur_fd); free(leaf); return -1;
     }
-    int rc = (unlinkat(parent_fd, leaf, AT_REMOVEDIR) == 0 || errno == ENOENT) ? 0 : -1;
-    close(parent_fd);
+    int rc = (unlinkat(cur_fd, leaf, AT_REMOVEDIR) == 0 || errno == ENOENT) ? 0 : -1;
+    close(cur_fd);
     free(leaf);
     return rc;
 }
 
-int upkeep_rm_rf_one_fs(const char *path, int wake_fd, int timeout_ms) {
-    return upkeep_rm_rf_one_fs_checked(path, -1, wake_fd, timeout_ms);
+int upkeep_rm_rf_one_fs(const char *trusted_root, const char *path, int wake_fd, int timeout_ms) {
+    return upkeep_rm_rf_one_fs_checked(trusted_root, path, -1, wake_fd, timeout_ms);
 }
 
 #define UPKEEP_MANIFEST_MAX_BYTES (8 * 1024 * 1024)
@@ -463,20 +444,25 @@ static int upkeep_manifest_record(upkeep_buf *out, const struct stat *st, char k
     return upkeep_buf_append(out, path, strlen(path) + 1);
 }
 
-static int upkeep_read_sorted_names(int dirfd, char ***names_out, size_t *count_out) {
+static int upkeep_read_sorted_names(int dirfd, char ***names_out, size_t *count_out, int wake_fd, int64_t deadline_ms) {
     DIR *d = fdopendir(dirfd);
-    if (!d) {
-        close(dirfd);
-        return -2;
-    }
+    if (!d) { close(dirfd); return -2; }
     char **names = NULL;
-    size_t count = 0;
-    size_t cap = 0;
+    size_t count = 0, cap = 0, total_bytes = 0;
     int rc = 0;
-    struct dirent *ent;
-    while ((ent = readdir(d)) != NULL) {
+    for (;;) {
+        if (upkeep_cancelled_or_expired(wake_fd, deadline_ms)) { rc = -4; break; }
+        errno = 0;
+        struct dirent *ent = readdir(d);
+        if (!ent) {
+            if (errno != 0) rc = -2;
+            break;
+        }
         const char *name = ent->d_name;
         if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) continue;
+        size_t nlen = strlen(name) + 1;
+        if (nlen > UPKEEP_MANIFEST_MAX_BYTES || total_bytes > UPKEEP_MANIFEST_MAX_BYTES - nlen) { rc = -3; break; }
+        total_bytes += nlen;
         if (count == cap) {
             size_t next = cap ? cap * 2 : 32;
             char **p = (char **)realloc(names, next * sizeof(char *));
@@ -494,9 +480,7 @@ static int upkeep_read_sorted_names(int dirfd, char ***names_out, size_t *count_
         free(names);
         return rc;
     }
-    if (count > 1) {
-        qsort(names, count, sizeof(char *), upkeep_cmp_str);
-    }
+    if (count > 1) qsort(names, count, sizeof(char *), upkeep_cmp_str);
     *names_out = names;
     *count_out = count;
     return 0;
@@ -518,7 +502,7 @@ static int upkeep_manifest_walk(int dirfd, dev_t root_dev, const char *prefix, i
     }
     char **names = NULL;
     size_t count = 0;
-    int rc = upkeep_read_sorted_names(list_fd, &names, &count);
+    int rc = upkeep_read_sorted_names(list_fd, &names, &count, wake_fd, deadline_ms);
     size_t plen = strlen(prefix);
     for (size_t i = 0; rc == 0 && i < count; ++i) {
         if (upkeep_cancelled_or_expired(wake_fd, deadline_ms)) {
@@ -677,9 +661,11 @@ static int upkeep_compare_dir_fd(int fd1, dev_t dev1, int fd2, dev_t dev2, int d
     char **n2 = NULL;
     size_t c1 = 0;
     size_t c2 = 0;
-    int rc = upkeep_read_sorted_names(l1, &n1, &c1);
-    int rc2 = upkeep_read_sorted_names(l2, &n2, &c2);
-    if (rc == 0) rc = rc2;
+    int rc = upkeep_read_sorted_names(l1, &n1, &c1, wake_fd, deadline_ms);
+    int rc2 = upkeep_read_sorted_names(l2, &n2, &c2, wake_fd, deadline_ms);
+    if (rc == -4 || rc2 == -4) rc = -2;
+    else if (rc == 0 && rc2 != 0) rc = -1;
+    else if (rc != 0) rc = -1;
     if (rc == 0 && c1 != c2) rc = -1;
     for (size_t i = 0; rc == 0 && i < c1; ++i) {
         if (upkeep_cancelled_or_expired(wake_fd, deadline_ms)) {
@@ -726,11 +712,19 @@ static int upkeep_compare_dir_fd(int fd1, dev_t dev1, int fd2, dev_t dev2, int d
                 rc = -1;
                 break;
             }
-            int f1 = openat(fd1, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-            int f2 = openat(fd2, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+            int f1 = openat(fd1, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+            int f2 = openat(fd2, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
             if (f1 < 0 || f2 < 0) {
                 if (f1 >= 0) close(f1);
                 if (f2 >= 0) close(f2);
+                rc = -1;
+                break;
+            }
+            struct stat ff1, ff2;
+            if (fstat(f1, &ff1) != 0 || !S_ISREG(ff1.st_mode) || ff1.st_dev != dev1 || ff1.st_ino != s1.st_ino || ff1.st_size != s1.st_size ||
+                fstat(f2, &ff2) != 0 || !S_ISREG(ff2.st_mode) || ff2.st_dev != dev2 || ff2.st_ino != s2.st_ino || ff2.st_size != s2.st_size) {
+                close(f1);
+                close(f2);
                 rc = -1;
                 break;
             }

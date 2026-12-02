@@ -7,8 +7,8 @@ extern "C" fn upkeep_disk_space(path : Ptr, free_out : Ptr, total_out : Ptr) -> 
 extern "C" fn upkeep_is_macos() -> Int
 extern "C" fn upkeep_copy_mode(src : Ptr, dst : Ptr) -> Int
 extern "C" fn upkeep_has_mount_within(path : Ptr) -> Int
-extern "C" fn upkeep_rm_rf_one_fs(path : Ptr, wake : Int, timeout_ms : Int) -> Int
-extern "C" fn upkeep_rm_rf_one_fs_checked(path : Ptr, require_dev : Int64, wake : Int, timeout_ms : Int) -> Int
+extern "C" fn upkeep_rm_rf_one_fs(trusted_root : Ptr, path : Ptr, wake : Int, timeout_ms : Int) -> Int
+extern "C" fn upkeep_rm_rf_one_fs_checked(trusted_root : Ptr, path : Ptr, require_dev : Int64, wake : Int, timeout_ms : Int) -> Int
 extern "C" fn upkeep_workspace_manifest(path : Ptr, length : Ptr, wake : Int, timeout_ms : Int) -> Ptr
 extern "C" fn upkeep_compare_trees(src : Ptr, dst : Ptr, wake : Int, timeout_ms : Int) -> Int
 
@@ -132,7 +132,7 @@ fn prune_worktrees_named(w : World,t : host_runtime::CancelToken,root : String,r
       }
       _ => continue
     }
-    remove_tree_one_fs_cancellable(w,t,admin,15000)?
+    remove_tree_under_root_cancellable(w,t,repo,admin,15000)?
     removed.push(repo_name + "/" + name)
   }
   Ok(removed)
@@ -142,17 +142,25 @@ fn prune_worktrees(w : World,t : host_runtime::CancelToken,root : String,repo : 
   Ok(prune_worktrees_named(w,t,root,repo,"")?.length())
 }
 
-pub fn remove_tree_one_fs(path : String) -> Result[Unit,String] {
-  if !safe_absolute(path) || path == "/" { return Err("refusing to remove invalid path") }
-  if upkeep_rm_rf_one_fs(path.as_cstr(),-1,60000) == 0 { Ok(()) } else { Err("failed to remove " + path) }
+pub fn remove_tree_under_root(root : String,path : String) -> Result[Unit,String] {
+  if !safe_absolute(root) || !safe_absolute(path) || path == "/" || path == root || !within(path,root) {
+    return Err("refusing to remove invalid path")
+  }
+  if upkeep_rm_rf_one_fs(root.as_cstr(),path.as_cstr(),-1,60000) == 0 {
+    Ok(())
+  } else {
+    Err("failed to remove " + path)
+  }
 }
 
-fn remove_tree_one_fs_cancellable(w : World,t : host_runtime::CancelToken,path : String,timeout_ms : Int) -> Result[Unit,String] {
-  if !safe_absolute(path) || path == "/" { return Err("refusing to remove invalid path") }
+fn remove_tree_under_root_cancellable(w : World,t : host_runtime::CancelToken,root : String,path : String,timeout_ms : Int) -> Result[Unit,String] {
+  if !safe_absolute(root) || !safe_absolute(path) || path == "/" || path == root || !within(path,root) {
+    return Err("refusing to remove invalid path")
+  }
   if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
   let wake = host_runtime::subscribe(t)
   if wake < 0 { return Err("cannot subscribe to cancellation") }
-  let rc = upkeep_rm_rf_one_fs(path.as_cstr(),wake,timeout_ms)
+  let rc = upkeep_rm_rf_one_fs(root.as_cstr(),path.as_cstr(),wake,timeout_ms)
   host_runtime::unsubscribe(w,t,wake)
   if host_runtime::cancelled(t) || rc == -2 { return Err("upkeep cancelled") }
   if rc == 0 { Ok(()) } else { Err("failed to remove " + path) }
@@ -189,7 +197,7 @@ fn compare_trees(w : World,t : host_runtime::CancelToken,src : String,dst : Stri
 
 // Device IDs alone do not distinguish a bind mount on the same filesystem.
 // macOS uses getfsstat(MNT_NOWAIT); Linux reads /proc/self/mountinfo.
-fn check_mounts(w : World,t : host_runtime::CancelToken,path : String) -> Result[Unit,String] {
+pub fn check_mounts(w : World,t : host_runtime::CancelToken,path : String) -> Result[Unit,String] {
   let native = upkeep_has_mount_within(path.as_cstr())
   if native == 1 { return Err("workspace contains a mount point") }
   if native == -1 { return Err("invalid mount table") }

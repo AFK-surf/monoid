@@ -132,7 +132,8 @@ test("archive can be restored and idle cleanup preserves the checkout", async (t
   await writeFile(join(ws,"source.txt"),"original\n");
   assert.equal((await run(data,"reclaim",data,ws)).stdout.trim(),"1");
   assert.equal(await exists(join(ws,"node_modules")),false);
-  await run(data,"pack",data,ws);
+  await run(data,"pack-cancel-retry",data,ws);
+  assert.equal(await exists(join(room,"workspace.verify")),false);
   assert.equal(await exists(join(ws,"source.txt")),false);
   const dest = join(data,"restored");
   await mkdir(dest);

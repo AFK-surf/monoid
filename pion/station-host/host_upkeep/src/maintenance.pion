@@ -111,7 +111,7 @@ pub fn reclaim_rebuildable(w : World,t : host_runtime::CancelToken,data : String
     let path = match pair[0] { Str(p) => p; _ => continue }
     if path == ws || !within(path,ws) || real(path) != Some(path) || stat(path).kind != 1 { continue }
     check_mounts(w,t,path)?
-    remove_tree_one_fs_cancellable(w,t,path,60000)?
+    remove_tree_under_root_cancellable(w,t,ws,path,60000)?
     removed += 1
   }
   Ok(removed)
