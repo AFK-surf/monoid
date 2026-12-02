@@ -434,6 +434,7 @@ fn ClientCore::personal_recover_joined_k(
   by : Option[Array[String]],
   k : (Option[Array[form::Json]]) -> Unit,
   still : () -> Bool = fn() -> Bool { true },
+  taking : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
   let my = match self.personal_key() {
     Some(x) => x
@@ -480,6 +481,8 @@ fn ClientCore::personal_recover_joined_k(
       k(None)
       return
     }
+    // (from here it is taken, its write waited for: what asked is answered once it is kept or not)
+    taking()
     self.personal_joined_k(fence, found, by, fn(j : Result[Unit, protocol::CoreError]) -> Unit {
       // (not joined, or not kept: nothing found, as `joined` failing fails `recoverJoined`)
       match j {
@@ -586,6 +589,7 @@ fn ClientCore::personal_signed_look_k(
   chain : Array[Option[Array[form::Json]]],
   k : () -> Unit,
   waited : () -> Bool = fn() -> Bool { true },
+  taking : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
   // (only while that try is the one going and still waits for it: a look landing after its wait ended pins nothing)
   let still = fn() -> Bool { waited() && self.pair_current(y) }
@@ -600,5 +604,5 @@ fn ClientCore::personal_signed_look_k(
       chain[0] = c
     }
     k()
-  }, still=still)
+  }, still=still, taking=taking)
 }

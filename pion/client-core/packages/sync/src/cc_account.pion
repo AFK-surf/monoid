@@ -572,8 +572,6 @@ pub fn ClientCore::absorb_mesh_admission_lock(
   // (that station's own word of the person's lock, as a read of it hears it: what a device let in nowhere knows,
   // `heardRefused`; a list of none is its word too, said over what it told before)
   if station.length() > 0 {
-    // (the refusal itself kept, its latest, for the request it failed to read by: the head that station holds)
-    self.lock_read_part(ws).refusals.set(station, adm.raw)
     let told = match base_codec::json_get(adm.raw, "person") {
       Some(base_codec::Json::Arr(xs)) => Some(base_codec::Json::Arr(xs))
       _ => match base_codec::json_get(adm.raw, "lock") {

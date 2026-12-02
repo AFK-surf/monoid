@@ -1311,23 +1311,6 @@ fn ClientCore::pair_conclude_k(
   self.pair_signed_anyway_k(y, results, finish)
 }
 
-/// Each of `wss`' locks read again of the cloud, all at once; `k` once every read ended.
-fn ClientCore::pair_read_all_k(self : ClientCore, sub : String, wss : Array[String], k : () -> Unit) -> Unit {
-  if wss.length() == 0 {
-    k()
-    return
-  }
-  let left = [wss.length()]
-  for i in 0..<wss.length() {
-    self.pair_read_lock_k(sub, wss[i], fn() -> Unit {
-      left[0] -= 1
-      if left[0] == 0 {
-        k()
-      }
-    })
-  }
-}
-
 /// Where this device is signed in though no approval came (`signedAnyway`), as an approval would say it, or None:
 /// the workspaces it waits in whose lock, as read again, names it. A trusted device that had the confirmation and went
 /// without a word may sign after it: then what tells this device is waited for (its lock told to have moved), and the
@@ -1404,10 +1387,26 @@ fn ClientCore::pair_signed_anyway_k(
     y.on_signed = None
     k(found())
   }
+  // (the wait ended, `expired`, takes no lock found after it; one being taken as it ends, `taking`, is waited for, so
+  // what is answered is what is kept: never a failure said of a lock pinned)
+  let expired = [false]
+  let taking = [false]
+  let deadline = fn() -> Unit {
+    expired[0] = true
+    if !taking[0] {
+      answer()
+    }
+  }
   // (each lock of the person's not found yet looked for first, then each place not signed in yet read)
   let look = fn(lk : () -> Unit) -> Unit {
     let joins = if unheard { roots } else { [] }
-    self.personal_signed_look_k(y, joins, gone, chain, waited=fn() -> Bool { !answered[0] }, fn() -> Unit {
+    self.personal_signed_look_k(y, joins, gone, chain, waited=fn() -> Bool { !answered[0] && !expired[0] }, taking=fn() -> Unit { taking[0] = true }, fn() -> Unit {
+      if taking[0] {
+        taking[0] = false
+        if expired[0] {
+          answer()
+        }
+      }
       let inn = signed_in()
       let unread : Array[String] = []
       for i in 0..<places.length() {
@@ -1424,7 +1423,7 @@ fn ClientCore::pair_signed_anyway_k(
         answer()
       }
     })
-    self.pair_after(PAIR_SIGNED_MS, "pair signed", answer)
+    self.pair_after(PAIR_SIGNED_MS, "pair signed", deadline)
   }
   look(fn() -> Unit {
     if found().is_some() || !unheard {
@@ -1432,32 +1431,6 @@ fn ClientCore::pair_signed_anyway_k(
       return
     }
     self.pair_look_again(0, look, found, answer, answered)
-  })
-}
-
-fn ClientCore::pair_look_again(
-  self : ClientCore,
-  n : Int,
-  look : (() -> Unit) -> Unit,
-  found : () -> Option[base_codec::Json],
-  answer : () -> Unit,
-  answered : Array[Bool],
-) -> Unit {
-  if n >= PAIR_SIGNED_AGAIN.length() || answered[0] {
-    return
-  }
-  // timer: a retry after a failure (its answer lost), with a backoff, within PAIR_SIGNED_MS
-  self.pair_after(PAIR_SIGNED_AGAIN[n], "pair signed again", fn() -> Unit {
-    if answered[0] {
-      return
-    }
-    look(fn() -> Unit {
-      if found().is_some() {
-        answer()
-      } else {
-        self.pair_look_again(n + 1, look, found, answer, answered)
-      }
-    })
   })
 }
 

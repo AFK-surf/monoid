@@ -792,3 +792,46 @@ fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec:
   }
   base_codec::json_obj(out)
 }
+
+/// Each of `wss`' locks read again of the cloud, all at once; `k` once every read ended.
+fn ClientCore::pair_read_all_k(self : ClientCore, sub : String, wss : Array[String], k : () -> Unit) -> Unit {
+  if wss.length() == 0 {
+    k()
+    return
+  }
+  let left = [wss.length()]
+  for i in 0..<wss.length() {
+    self.pair_read_lock_k(sub, wss[i], fn() -> Unit {
+      left[0] -= 1
+      if left[0] == 0 {
+        k()
+      }
+    })
+  }
+}
+
+fn ClientCore::pair_look_again(
+  self : ClientCore,
+  n : Int,
+  look : (() -> Unit) -> Unit,
+  found : () -> Option[base_codec::Json],
+  answer : () -> Unit,
+  answered : Array[Bool],
+) -> Unit {
+  if n >= PAIR_SIGNED_AGAIN.length() || answered[0] {
+    return
+  }
+  // timer: a retry after a failure (its answer lost), with a backoff, within PAIR_SIGNED_MS
+  self.pair_after(PAIR_SIGNED_AGAIN[n], "pair signed again", fn() -> Unit {
+    if answered[0] {
+      return
+    }
+    look(fn() -> Unit {
+      if found().is_some() {
+        answer()
+      } else {
+        self.pair_look_again(n + 1, look, found, answer, answered)
+      }
+    })
+  })
+}
