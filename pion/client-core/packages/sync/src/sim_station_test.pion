@@ -3239,23 +3239,31 @@ test "E2E 13: Batch 2 & Batch 3 wiring in ClientCore (auth.begin, accounts, pres
   let (pd_json, _) = protocol::encode_core_event(p_deltas[0])
   sim_station_must(pd_json.length() <= 4096 && (pd_json.contains("\"put\"") || pd_json.contains("\"append\"")) && pd_json.contains("pr-mine-1"), "presets delta <= 4KB")
 
-  // 4. downloads + download.join / download.leave
+  // 4. downloads + download.start / download.cancel (the station's file asked as it is fetched, the list told by key)
   match core.handle_wire("{\"id\":203,\"subscribe\":{\"topic\":\"downloads\"},\"keyed\":true}") {
     Some((txt, _)) => sim_station_must(txt.contains("\"downloads\":[]"), "initial downloads")
     None => sim_station_must(false, "expected downloads")
   }
-  match core.handle_wire("{\"id\":5,\"call\":\"download.join\",\"params\":{\"reader\":\"r1\",\"fileKey\":\"f1\",\"version\":\"v1\",\"start\":0,\"end\":1024,\"name\":\"report.pdf\"}}") {
-    Some((txt, _)) => sim_station_must(txt.contains("\"readerId\":\"r1\"") && txt.contains("\"newRequests\""), "download.join")
-    None => sim_station_must(false, "expected download.join")
+  let _ = core.drain_pending_wire_events()
+  // (a download is of a workspace the account holds)
+  let _ = store::upsert_workspace(core.db, core.workspace, "{\"id\":\"" + core.workspace + "\",\"name\":\"B3\",\"rev\":1}", confirmed=Some(1L))
+  match core.handle_wire("{\"id\":5,\"call\":\"download.start\",\"params\":{\"station\":\"" + core.station + "\",\"key\":\"chat:c-live-1\",\"name\":\"report.pdf\",\"size\":1024}}") {
+    Some((txt, _)) => sim_station_must(txt.contains("\"download\":{") && txt.contains("\"state\":\"going\"") && txt.contains("report.pdf"), "download.start: " + txt)
+    None => sim_station_must(false, "expected download.start")
   }
-  let dl_deltas = core.refresh_topic("downloads")
-  sim_station_must(dl_deltas.length() == 1, "downloads delta emitted")
-  let (dl_json, _) = protocol::encode_core_event(dl_deltas[0])
-  sim_station_must(dl_json.length() <= 4096 && dl_json.contains("report.pdf"), "downloads keyed delta <= 4KB")
-  match core.handle_wire("{\"id\":6,\"call\":\"download.leave\",\"params\":{\"reader\":\"r1\"}}") {
-    Some((txt, _)) => sim_station_must(txt.contains("\"cancelledReqIds\""), "download.leave")
-    None => sim_station_must(false, "expected download.leave")
+  let told = core.drain_pending_wire_events()
+  let mut put = ""
+  for i in 0..<told.length() {
+    if told[i].0.contains("\"id\":203") {
+      put = told[i].0
+    }
   }
+  sim_station_must(put.length() > 0 && put.length() <= 4096 && put.contains("\"delta\"") && put.contains("report.pdf"), "downloads keyed delta <= 4KB: " + put)
+  match core.handle_wire("{\"id\":6,\"call\":\"download.cancel\",\"params\":{\"id\":\"chat\\n" + core.station + "\\nchat:c-live-1\\nreport.pdf\"}}") {
+    Some((txt, _)) => sim_station_must(txt.contains("\"ok\":{}"), "download.cancel: " + txt)
+    None => sim_station_must(false, "expected download.cancel")
+  }
+  sim_station_must(core.downloads.held.length() == 0, "cancelled out of the list")
 
   // 5. vault.approve
   match core.handle_wire("{\"id\":7,\"call\":\"vault.approve\",\"params\":{\"request\":\"vr-1\",\"scope\":\"once\"}}") {

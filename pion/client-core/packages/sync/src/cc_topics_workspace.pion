@@ -115,15 +115,6 @@ fn ClientCore::evaluate_board_drafts_topic(self : ClientCore, id : Int64, topic 
   None
 }
 
-/// The `downloads` topic.
-fn ClientCore::evaluate_downloads_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
-    return Some(protocol::CoreEvent::Value(id, views::project_downloads([], lang=self.lang), None))
-  }
-  return Some(protocol::CoreEvent::Value(id, views::project_downloads(self.downloads_held, lang=self.lang), None))
-  None
-}
-
 /// The `profiles` topic.
 fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws_scope = match topic.param("scope") {
