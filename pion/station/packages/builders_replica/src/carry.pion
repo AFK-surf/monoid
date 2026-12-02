@@ -1574,16 +1574,13 @@ fn carry_place_body(
         return Ok(())
       }
       match there {
-        Some((kind, tsize, _, tmtime)) => {
+        Some((kind, tsize, _, _)) => {
           if kind == "file" && tsize == size {
-            let same_mtime = js_json::js_trunc(tmtime) == js_json::js_trunc(mtime)
-            let same_hash = if same_mtime {
-              true
-            } else {
-              match files.hash(safe_path) {
-                Ok(Some(h)) => h == hash
-                _ => false
-              }
+            // (the same size and time are no proof of the same bytes: a file kept as it is only once its hash is
+            // the copy's)
+            let same_hash = match files.hash(safe_path) {
+              Ok(Some(h)) => h == hash
+              _ => false
             }
             if same_hash {
               match p.now(safe_path, same) {

@@ -197,6 +197,22 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     debug_assert(ins.answer_from(w,"A","w1",begin_of("h-f"),None).is_err(),"another workspace's chat of that key")
     return Ok(())
   }
+  if case == "old-runtime" {
+    // (a runtime session it went on from, kept before runtimes were kept with it: its transcript goes too)
+    match sql_db::Db::attach(a + "/stillfail.db") { Ok(db) => { let _ = db.exec("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('" + KEY + "','rs-old','cc',1,NULL)"); db.close() }; Err(e) => return Err(e.message) }
+    let ta = a + "/transcripts/claude/" + claude_dir(a + "/sessions/chat/c-1/workspace")
+    if !fs_mkdir_p(w,ta) { return Err("transcripts") }
+    fs_write(w,ta + "/rs-old.jsonl","{\"older\":1}\n")?
+    hand(w,a,b,"",false)?
+    debug_assert(fs_read(w,b + "/transcripts/claude/" + claude_dir(b + "/sessions/chat/c-1/workspace") + "/rs-old.jsonl").unwrap_or("") == "{\"older\":1}\n","its older transcript there byte for byte")
+    return Ok(())
+  }
+  if case == "same-stamp" {
+    // (a file there of the same size and time as the copy's, other bytes: the copy's put in, the other set aside)
+    hand(w,a,b,"",false)?
+    debug_assert(fs_read(w,b + "/sessions/chat/c-1/workspace/same.txt").unwrap_or("") == "new-123","the copy's bytes, not the ones there")
+    return Ok(())
+  }
   if case == "shared-runtime" {
     // (a runtime session another chat there goes on: its files there are that chat's, never pruned by this one)
     match sql_db::Db::attach(a + "/stillfail.db") { Ok(db) => { let _ = db.exec("UPDATE sessions SET runtime='codex', runtime_session_id='rs-9' WHERE key='" + KEY + "'"); db.close() }; Err(e) => return Err(e.message) }

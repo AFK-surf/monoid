@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { execFile } from "node:child_process";
 import { watch } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as tcpServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -176,6 +176,8 @@ for (const [name, what] of [
   ["tail-late", "a hand-over's last pages still go a day on, its record let go only once its sender says all came"],
   ["shared-runtime", "a runtime session another chat there goes on keeps its transcripts there"],
   ["done-lost", "a hand-over done there with its answer lost stays done, is not shown again nor dropped"],
+  ["old-runtime", "a runtime session kept before runtimes were kept with it still carries its transcript"],
+  ["same-stamp", "a file there of the same size and time but other bytes is replaced by the copy's"],
 ]) {
   test(`handover: ${what}`, async (t) => {
     // (as the station names it, links resolved: macOS's temporary directory is under a link, and Claude names a
@@ -191,6 +193,16 @@ for (const [name, what] of [
       await writeFile(join(ws,"local.env"),"SECRET=here\n");
       await git("add",".gitignore");
       await git("commit","-qm","base");
+    }
+    if (name === "same-stamp") {
+      // (one file each side, seven bytes, the same time to the millisecond)
+      const at = new Date(1700000000123);
+      for (const [station, text] of [["alpha", "new-123"], ["beta", "old-123"]]) {
+        const ws = join(data,station,"sessions","chat","c-1","workspace");
+        await mkdir(ws,{recursive:true});
+        await writeFile(join(ws,"same.txt"),text);
+        await utimes(join(ws,"same.txt"),at,at);
+      }
     }
     await run(data,"handover",data,name);
   });

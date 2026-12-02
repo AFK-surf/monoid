@@ -85,9 +85,10 @@ fn runtime_sessions_of(db : sql_db::Db, keys : Array[String]) -> Result[base_cod
     // (every one it ran on, a page at a time: a transcript left out would not be placed there)
     let mut after = ""
     while true {
-      let rows = match db.all("SELECT id, runtime, profile FROM runtime_sessions WHERE session_key=?1 AND id>?2 ORDER BY id LIMIT 200",[base_codec::json_str(k),base_codec::json_str(after)]) { Ok(r) => r; Err(e) => return Err(e.message) }
+      let rows = match db.all("SELECT rs.id, COALESCE(rs.runtime, s.runtime) AS runtime, rs.profile FROM runtime_sessions rs JOIN sessions s ON s.key=rs.session_key WHERE rs.session_key=?1 AND rs.id>?2 ORDER BY rs.id LIMIT 200",[base_codec::json_str(k),base_codec::json_str(after)]) { Ok(r) => r; Err(e) => return Err(e.message) }
       for r in rows {
         out.push(base_codec::json_obj([("key",base_codec::json_str(k)),("runtime",sql_db::row_val(r,"runtime")),("id",sql_db::row_val(r,"id")),("profile",sql_db::row_val(r,"profile"))]))
+        // (a row from before runtimes were kept with it runs on its session's: carry.pion takes it so)
         after = match sql_db::row_val(r,"id") { Str(x) => x; _ => after }
       }
       if rows.length() < 200 { break }

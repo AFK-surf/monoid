@@ -706,7 +706,8 @@ function placeAll(index: CarryIndex, dataDir: string, from: string, fresh: (path
         placed++;
         continue;
       }
-      if (there !== null && there.isFile() && there.size === f.size && (Math.trunc(there.mtimeMs) === Math.trunc(f.mtimeMs) || hashFile(path) === f.hash)) {
+      // (the same size and time are no proof of the same bytes: kept only once its hash is the copy's)
+      if (there !== null && there.isFile() && there.size === f.size && hashFile(path) === f.hash) {
         seen?.now(path, f);
         kept++;
         continue;
