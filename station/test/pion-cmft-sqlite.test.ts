@@ -288,7 +288,8 @@ test(
       mkdirSync(projDir, { recursive: true });
 
       const dbPath = join(dataDir, "stillfail.db");
-      db = new DatabaseSync(dbPath);
+      const openedDb = new DatabaseSync(dbPath);
+      db = openedDb;
       db.exec(`
         PRAGMA journal_mode = WAL;
         CREATE TABLE sessions (
@@ -485,10 +486,11 @@ test(
         ].join("\n") + "\n",
       );
 
-      child = spawn(PION_READER!, ["--builder", "usage-counter", "--db", dbPath], {
+      const proc = spawn(PION_READER!, ["--builder", "usage-counter", "--db", dbPath], {
         stdio: ["pipe", "pipe", "pipe"],
       });
-      const rl = createInterface({ input: child.stdout! });
+      child = proc;
+      const rl = createInterface({ input: proc.stdout! });
       const nextAnswer = () =>
         new Promise<Record<string, unknown>>((resolveAnswer, rejectAnswer) => {
           rl.once("line", (line) => {
@@ -498,11 +500,11 @@ test(
               rejectAnswer(err);
             }
           });
-          child.once("error", rejectAnswer);
+          proc.once("error", rejectAnswer);
         });
 
       const readTotals = () =>
-        db
+        openedDb
           .prepare(
             "SELECT COALESCE(SUM(input), 0) AS inp, COALESCE(SUM(output), 0) AS outp, COALESCE(SUM(cache_read), 0) AS cr, COALESCE(SUM(cache_write + cache_write_long), 0) AS cw FROM usage_totals WHERE session = ?",
           )
