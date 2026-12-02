@@ -941,9 +941,9 @@ fn fix_combos() -> Json {
   if n.station_models { return Json::array([]) }
   let effort_word = fn(e : String) {
     match e {
-      "low" => "低"
-      "medium" => "中"
-      "high" => "高"
+      "low" => "Low"
+      "medium" => "Medium"
+      "high" => "High"
       _ => "默认深度"
     }
   }
@@ -1197,9 +1197,9 @@ fn fix_pick_options(all : Array[Json]) -> Json {
   let n = new_fix
   let effort_word = fn(e : String) {
     match e {
-      "low" => "低"
-      "medium" => "中"
-      "high" => "高"
+      "low" => "Low"
+      "medium" => "Medium"
+      "high" => "High"
       "max" => "最高"
       _ => ""
     }

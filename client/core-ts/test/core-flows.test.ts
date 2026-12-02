@@ -1341,10 +1341,10 @@ test("the_model_control_keeps_the_configurations_used_most_near_and_each_model_a
   apply(host, values);
   // the used most first, another workspace's not at all; each said as it runs
   assert.deepEqual(v(values, 1).combos.map(combo), [["gpt-6-astra", "codex", "medium", null, null], ["claude-sonnet-5", "claude", null, null, null]]);
-  assert.deepEqual(v(values, 1).combos.map((c: J) => [c.name, c.text]), [["GPT-6 Astra", "Codex · 中"], ["Sonnet 5", "CC · 默认深度"]]);
+  assert.deepEqual(v(values, 1).combos.map((c: J) => [c.name, c.text]), [["GPT-6 Astra", "Codex · Medium"], ["Sonnet 5", "CC · 默认深度"]]);
   assert.equal(option(1, "gpt-6-astra").uses, undefined);
   assert.deepEqual(ran(option(1, "gpt-6-astra")), ["codex", "medium", null]);
-  assert.equal(option(1, "gpt-6-astra").usualText, "Codex · 中");
+  assert.equal(option(1, "gpt-6-astra").usualText, "Codex · Medium");
   // a chat's whose runtime is fixed: of its runtime alone
   assert.deepEqual(v(values, 2).combos.map(combo), [["claude-sonnet-5", "claude", null, null, null]]);
   // the same model run another way: another, counted on its own
@@ -1398,7 +1398,7 @@ test("the_configurations_used_most_keep_their_context_each_on_its_own", async ()
   core.inner.choose.used("ws/st", { ...opus, context: 400_000 });
   await host.settle();
   apply(host, values);
-  assert.deepEqual(v(values, 1).combos.map((c: J) => [c.model, c.context ?? null, c.text]), [["claude-opus-5-5", 300_000, "CC · 高 · 300K"], ["claude-opus-5-5", null, "CC · 高"]]);
+  assert.deepEqual(v(values, 1).combos.map((c: J) => [c.model, c.context ?? null, c.text]), [["claude-opus-5-5", 300_000, "CC · High · 300K"], ["claude-opus-5-5", null, "CC · High"]]);
   // pressed: all of it made what it runs on, picked exactly
   await ask(host, core, ui, 2, "pick.save", { station: "ws/st", of: "new", ...opus, fast: null, context: 300_000 });
   apply(host, values);
@@ -1464,9 +1464,9 @@ test("a_model_never_run_here_takes_what_is_set_by_hand_in_its_panel_and_one_that
   const effort = () => (core.inner.store.get({ topic: "newChat", scope: "ws" }) as J).effort;
   assert.equal(effort(), "high");
   assert.equal(option("gpt-6-astra").usual.effort, "medium", "one that ran here keeps its own");
-  assert.equal(option("gpt-6-astra").usualText, "Codex · 中");
+  assert.equal(option("gpt-6-astra").usualText, "Codex · Medium");
   assert.equal(option("claude-sonnet-5").usual.effort, "high", "one that never did takes it");
-  assert.equal(option("claude-sonnet-5").usualText, "CC · 高");
+  assert.equal(option("claude-sonnet-5").usualText, "CC · High");
   // opened again: nothing set by hand in it yet
   await ask(host, core, ui, 5, "pick.set", { station: "ws/st", of: "new", open: true });
   apply(host, values);
@@ -1509,11 +1509,11 @@ test("merged_models_across_devin_and_agy_name_their_available_runtimes_and_singl
     await ask(host, core, ui, 3, "pick.save", { station: "ws/st", of: "new", model: "swe-2", runtime: "devin", effort: "high" });
     apply(host, values);
     assert.equal(opt("gemini-4-carbon").usualText, "Devin · AGY");
-    // Save gemini-4-carbon on agy + high, then view it from swe-2: shows "AGY / Devin · 高"
+    // Save gemini-4-carbon on agy + high, then view it from swe-2: shows "AGY / Devin · High"
     await ask(host, core, ui, 4, "pick.save", { station: "ws/st", of: "new", model: "gemini-4-carbon", runtime: "agy", effort: "high" });
     await ask(host, core, ui, 5, "pick.save", { station: "ws/st", of: "new", model: "swe-2", runtime: "devin", effort: "high" });
     apply(host, values);
-    assert.equal(opt("gemini-4-carbon").usualText, "AGY / Devin · 高");
+    assert.equal(opt("gemini-4-carbon").usualText, "AGY / Devin · High");
   } finally {
     core.close();
   }
@@ -4217,7 +4217,7 @@ test("profile_fusion_is_asked_on_demand_and_legacy_tiered_agy_picks_resolve_to_b
   assert.deepEqual(got, {
     fusion: {
       leads: [{ id: "gpt-6-sol", name: "GPT-6 Sol", maker: { id: "openai", name: "OpenAI" }, sides: [0] }],
-      sides: [{ id: "swe-2-medium", name: "SWE-2 · 中", maker: { id: "devin", name: "Cognition" } }],
+      sides: [{ id: "swe-2-medium", name: "SWE-2 · Medium", maker: { id: "devin", name: "Cognition" } }],
     },
   });
 
@@ -4246,13 +4246,13 @@ test("profile_fusion_is_asked_on_demand_and_legacy_tiered_agy_picks_resolve_to_b
   assert.deepEqual([newPick.value.model, newPick.value.runtime, newPick.value.effort], ["gemini-4-carbon", "agy", "medium"]);
   assert.deepEqual(newPick.sidekicks.slice(0, 2), [
     { id: "", text: "无", model: "gemini-4-carbon" },
-    { id: "swe-2-medium", text: "SWE-2 · 中", model: "fusion-gemini-4-carbon-sidekick-swe-2-medium", maker: { id: "devin" } },
+    { id: "swe-2-medium", text: "SWE-2 · Medium", model: "fusion-gemini-4-carbon-sidekick-swe-2-medium", maker: { id: "devin" } },
   ]);
   assert.deepEqual(newPick.liked, ["gemini-4-carbon", "gpt-oss-120b"]);
   assert.deepEqual(
     newPick.combos.map((c: J) => [c.model, c.runtime, c.effort, c.text]),
     [
-      ["gemini-4-carbon", "agy", "medium", "AGY · 中"],
+      ["gemini-4-carbon", "agy", "medium", "AGY · Medium"],
       ["gpt-oss-120b", "agy", undefined, "AGY · 默认深度"],
     ],
   );

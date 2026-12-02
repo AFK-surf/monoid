@@ -1638,7 +1638,7 @@ test "大屏/中屏输入框上方胶囊：Gemini 4 Neon · 高 宽屏完整展�
   let t = wide_bar_at(calls, w=1280.0, over=wide_bar_neon_over(with_subchats=true, with_jobs=true))
   let wide_words = bar_texts(t)
   assert_true(wide_words.contains("Gemini 4 Neon"), msg="1280: full model name: \{Repr(wide_words)}")
-  assert_true(wide_words.contains("· 高"), msg="1280: effort shown: \{Repr(wide_words)}")
+  assert_true(wide_words.contains("· High"), msg="1280: effort shown: \{Repr(wide_words)}")
   assert_true(wide_words.iter().all(fn(s) { !s.contains("…") }), msg="1280: zero ellipsis: \{Repr(wide_words)}")
   assert_eq(t.audit().filter(fn(f) { f.contains("chat_bar_wide_node") || f.contains("model_segments_node") }), [], msg="1280 audit")
   // 2) Crowded Medium screen (600) with 3 agents + subchats + jobs: all agents step down to "Neon" without ellipsis
@@ -1653,7 +1653,7 @@ test "大屏/中屏输入框上方胶囊：Gemini 4 Neon · 高 宽屏完整展�
   t2.run_for(@ui.move_most_ms)
   let back_words = bar_texts(t2)
   assert_true(back_words.contains("Gemini 4 Neon"), msg="widened back: full restored: \{Repr(back_words)}")
-  assert_true(back_words.contains("· 高"), msg="widened back: effort restored: \{Repr(back_words)}")
+  assert_true(back_words.contains("· High"), msg="widened back: effort restored: \{Repr(back_words)}")
 }
 
 ///|

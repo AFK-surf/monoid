@@ -144,7 +144,7 @@ test "a model panel with none of this station's says so, and still shows those a
 test "wide, short names: the model's panel as wide as what it holds, not as wide as it may be" {
   let t = model_pop("newchat-model")
   let (px, _, pw, _) = t.get(@ui.Role::Dialog).rect
-  let effort = t.get(Radio, label="高").rect
+  let effort = t.get(Radio, label="High").rect
   // (what it holds narrow, its foot the widest of it: far narrower than the most it may be)
   assert_true(pw < 2.0 * @sfpages.triple_models_least, msg="\{Repr(t.get(@ui.Role::Dialog).rect)}")
   assert_true(effort.0 + effort.2 <= px + pw - @sf.panel_pad, msg="\{Repr(t.get(@ui.Role::Dialog).rect)} \{Repr(effort)}")
@@ -172,7 +172,7 @@ test "choosing a frequent model fades the model words with the panel" {
   let before = t.drawn_glyphs().filter(in_heading)
   assert_true(!before.is_empty(), msg="those used most are titled")
   let ink = before.last().unwrap().2
-  t.click(Button, label="GPT-6 Astra · 中")
+  t.click(Button, label="GPT-6 Astra · Medium")
   t.run_for(@motion.pop_out_ms / 2.0)
   let faded = t.drawn_instances().filter(fn(a) {
     a.length() > 15 && a[5] == 6.0 &&
@@ -205,7 +205,7 @@ test "a model choice shows the speed fallback reported by the core" {
   }
   let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
   t.run_for(squeeze_opening)
-  t.click(Button, label="GPT-6 Astra · 中")
+  t.click(Button, label="GPT-6 Astra · Medium")
   t.run_for(squeeze_opening)
   assert_true(t.find("Ultrafast 不可用，已改用标准速度。") is Some(_))
 }
@@ -219,7 +219,7 @@ test "a frequent model with a different runtime is applied as its panel leaves w
   let row = words("SWE-2")
   let other = words("DeepSeek V4.1 Flash")
   assert_true(t.find("DeepSeek Harness") is Some(_))
-  t.click(Button, label="GPT-6 Astra · 中")
+  t.click(Button, label="GPT-6 Astra · Medium")
   assert_eq(new_fix.model, "gpt-6-astra")
   assert_eq(t.find("常用搭配"), Some(before), msg="the model rows stay where they were as the panel starts to close")
   assert_true(t.find("DeepSeek Harness") is Some(_), msg="the leaving panel keeps the runtime that was shown")
@@ -331,11 +331,11 @@ test "wide, crowded, the panel gone up from its control: the configuration used 
   let calls = []
   let t = model_pop_calls("newchat-crowded-model", calls)
   t.run_for(@ui.move_most_ms)
-  let first = t.get(Button, label="GPT-6 Astra · 中").rect
+  let first = t.get(Button, label="GPT-6 Astra · Medium").rect
   let foot = t.get(Button, label="DeepSeek Harness").rect
   assert_true(wholly_in_view(t, first), msg="\{Repr(first)}")
   assert_true(first.1 + first.3 <= foot.1, msg="\{Repr(first)} over the foot's \{Repr(foot)}")
-  t.click(Button, label="GPT-6 Astra · 中")
+  t.click(Button, label="GPT-6 Astra · Medium")
   t.run_for(@motion.presence_in_ms)
   let saves = calls.filter(fn(c) { c.0 == "pick.save" })
   assert_eq(saves.length(), 1, msg="\{Repr(saves)}")
@@ -410,9 +410,9 @@ test "wide, few models: the configurations used most under 常用搭配, one mod
   let calls = []
   let t = model_pop_calls("newchat-model", calls, liked=["claude-sonnet-5"])
   let head = t.find("常用搭配").unwrap()
-  let combos = ["Opus 5.5 · 高", "GPT-6 · 中", "Opus 5.5 · 高 · 300K", "Sonnet 5 · 低"].map(fn(l) { (l, t.get(Button, label=l).rect) })
+  let combos = ["Opus 5.5 · High", "GPT-6 · Medium", "Opus 5.5 · High · 300K", "Sonnet 5 · Low"].map(fn(l) { (l, t.get(Button, label=l).rect) })
   let models = ["Opus 5.5", "GPT-6", "Sonnet 5"].map(fn(l) { (l, t.get(Button, label=l).rect) })
-  let effort = t.get(Radio, label="高").rect
+  let effort = t.get(Radio, label="High").rect
   // (three models: no way to all of them a step further)
   assert_true(t.query(Button, label="全部模型") is None)
   for c in combos {
@@ -434,9 +434,9 @@ test "wide, few models: the configurations used most under 常用搭配, one mod
   let weight = fn(r) { words_in(t, r, "Opus 5.5").map(fn(b) { b.weight }).unwrap_or(0) }
   assert_true(weight(on) > weight(off), msg="\{weight(on)} \{weight(off)}")
   // how it runs in its capsule after its name
-  assert_true(words_in(t, off, "高 · 300K") is Some(_), msg="Opus 5.5's 高 · 300K")
+  assert_true(words_in(t, off, "High · 300K") is Some(_), msg="Opus 5.5's High · 300K")
   // pressed: all of it made what it runs on in one save, the panel closed
-  t.click(Button, label="Opus 5.5 · 高 · 300K")
+  t.click(Button, label="Opus 5.5 · High · 300K")
   t.run_for(@motion.presence_in_ms)
   assert_true(t.query(@ui.Role::Dialog) is None, msg="its panel closed")
   let saves = calls.filter(fn(c) { c.0 == "pick.save" })
@@ -456,7 +456,7 @@ test "wide, few models: each configuration used most has what takes it out where
   let held = page_faults("newchat")
   let calls = []
   let t = model_pop_calls("newchat-model", calls, liked=["claude-sonnet-5"])
-  let combos = ["Opus 5.5 · 高", "GPT-6 · 中", "Opus 5.5 · 高 · 300K", "Sonnet 5 · 低"]
+  let combos = ["Opus 5.5 · High", "GPT-6 · Medium", "Opus 5.5 · High · 300K", "Sonnet 5 · Low"]
   let rects = combos.map(fn(l) { t.get(Button, label=l).rect })
   for i, l in combos {
     let forget = t.get(Button, label="从常用搭配移除 " + l).rect
@@ -467,7 +467,7 @@ test "wide, few models: each configuration used most has what takes it out where
     )
   }
   assert_eq(t.audit().filter(fn(f) { !held.contains(f) }), [])
-  t.click(Button, label="从常用搭配移除 GPT-6 · 中")
+  t.click(Button, label="从常用搭配移除 GPT-6 · Medium")
   t.run_for(@ui.move_most_ms)
   let forgets = calls.filter(fn(c) { c.0 == "pick.forget" })
   assert_eq(forgets.length(), 1, msg="\{Repr(forgets)}")
@@ -476,8 +476,8 @@ test "wide, few models: each configuration used most has what takes it out where
   assert_eq((field(p, "fast"), field(p, "context")), (Some(Json::null()), Some(Json::null())))
   assert_true(t.query(@ui.Role::Dialog) is Some(_), msg="the panel closed")
   // (taken out: gone from the panel, its words too, the next used most come in its place, the rest there)
-  assert_true(t.query(Button, label="从常用搭配移除 GPT-6 · 中") is None && t.query(Button, label="GPT-6 · 中") is None)
-  assert_true(t.query(Button, label="GPT-6 · 高") is Some(_), msg="none in its place")
+  assert_true(t.query(Button, label="从常用搭配移除 GPT-6 · Medium") is None && t.query(Button, label="GPT-6 · Medium") is None)
+  assert_true(t.query(Button, label="GPT-6 · High") is Some(_), msg="none in its place")
   for i, l in combos {
     if i != 1 {
       assert_true(t.query(Button, label=l) is Some(_), msg="\{l} gone")
@@ -486,13 +486,13 @@ test "wide, few models: each configuration used most has what takes it out where
   assert_true(t.query(Button, label="喜欢 Sonnet 5") is Some(_))
   assert_eq(t.audit().filter(fn(f) { !held.contains(f) }), [])
   // the rest taken out: no configuration, nor their name, the panel still open; the starred and the rest there
-  for l in ["Opus 5.5 · 高", "Opus 5.5 · 高 · 300K", "Sonnet 5 · 低", "GPT-6 · 高"] {
+  for l in ["Opus 5.5 · High", "Opus 5.5 · High · 300K", "Sonnet 5 · Low", "GPT-6 · High"] {
     t.click(Button, label="从常用搭配移除 " + l)
     t.run_for(@ui.move_most_ms)
   }
   assert_true(t.query(@ui.Role::Dialog) is Some(_), msg="the panel closed")
   assert_true(t.find("常用搭配") is None, msg="常用搭配 with none under it")
-  for l in [..combos, "GPT-6 · 高"] {
+  for l in [..combos, "GPT-6 · High"] {
     assert_true(t.query(Button, label=l) is None, msg="\{l} still there")
   }
   assert_true(t.query(Button, label="Sonnet 5") is Some(_) && t.query(Button, label="喜欢 Sonnet 5") is Some(_))
@@ -503,12 +503,12 @@ test "wide, few models: the configuration it runs on pressed sends nothing; anot
   let held = page_faults("newchat")
   let calls = []
   let t = model_pop_calls("newchat-model", calls)
-  t.click(Button, label="Opus 5.5 · 高")
+  t.click(Button, label="Opus 5.5 · High")
   t.run_for(@motion.presence_in_ms)
   assert_true(t.query(@ui.Role::Dialog) is None, msg="its panel closed")
   assert_eq(calls.filter(fn(c) { c.0 == "pick.save" }).length(), 0, msg="\{Repr(calls)}")
   let t = model_pop_calls("newchat-model", calls)
-  t.click(Button, label="GPT-6 · 中")
+  t.click(Button, label="GPT-6 · Medium")
   t.run_for(@motion.presence_in_ms)
   assert_eq((new_fix.model, new_fix.runtime, new_fix.effort, new_fix.context), ("gpt-6", "codex", "medium", ""))
   let p = Some(calls.filter(fn(c) { c.0 == "pick.save" })[0].1)
@@ -569,7 +569,7 @@ test "wide, all models: the open panel makes room for a model and how it runs on
   let panel = t.get(@ui.Role::Dialog).rect
   let model = t.get(Button, label="GPT-6 Astra").rect
   let name = words_whole(t, "GPT-6 Astra", model)
-  let runtime = words_whole(t, "Codex · 中 · Ultrafast · 1.1M", model)
+  let runtime = words_whole(t, "Codex · Medium · Ultrafast · 1.1M", model)
   assert_true(name is Some(n) && runtime is Some(r) && (n.1 - r.1).abs() < 4.0, msg="\{Repr((model, name, runtime))}")
   assert_true(panel.0 >= 0.0 && panel.0 + panel.2 <= 1280.0 && panel.2 < 960.0, msg="\{Repr(panel)}")
 }
@@ -581,7 +581,7 @@ test "wide, many models and Codex's efforts and speeds: the models, how hard it 
   let all = t.get(Button, label="SWE-2").rect
   // how hard it thinks, its levels one under another at the panel's right, beside the models (2026-11-02 用户「思考深度
   // 放在整个面板的右边」「模型跟思考深度的并排的」)
-  let levels = ["最低", "低", "中", "高", "很高", "最高", "Ultra"].map(fn(l) { t.get(Radio, label=l).rect })
+  let levels = ["Minimal", "Low", "Medium", "High", "Extra high", "Max", "Ultra"].map(fn(l) { t.get(Radio, label=l).rect })
   for i, r in levels {
     assert_true(r.0 == levels[0].0 && r.0 >= all.0 + all.2, msg="\{Repr(levels)}, beside \{Repr(all)}")
     assert_true(i == 0 || r.1 > levels[i - 1].1, msg="\{Repr(levels)}")
@@ -604,7 +604,7 @@ test "wide, many models and Codex's efforts and speeds: the models, how hard it 
 test "wide: how hard it thinks picked in the panel is made what it runs on at once, the panel open as wide as it opened" {
   let t = model_pop("newchat-crowded-model")
   let opened = t.get(@ui.Role::Dialog).rect
-  for (label, effort) in [("低", "low"), ("最高", "max")] {
+  for (label, effort) in [("Low", "low"), ("Max", "max")] {
     t.click(Radio, label~)
     t.run_for(squeeze_opening)
     assert_eq(new_fix.effort, effort)
@@ -617,7 +617,7 @@ test "wide: how hard it thinks picked in the panel is made what it runs on at on
 test "wide: how much context sits in the right column under effort; one click applies it at once" {
   let t = model_pop("newchat-model")
   let (px, py, pw, ph) = t.get(@ui.Role::Dialog).rect
-  let high = t.get(Radio, label="高").rect
+  let high = t.get(Radio, label="High").rect
   let context = t.get(Radio, label="完整 · 1M").rect
   assert_true(context.0 == high.0 && context.1 > high.1 + high.3 && context.1 + context.3 <= py + ph && context.0 + context.2 <= px + pw, msg="\{Repr(context)}, effort \{Repr(high)}, the panel \{Repr((px, py, pw, ph))}")
   assert_true(t.words().iter().any(fn(w) { w.0 == "上下文" }), msg="no name before it")
@@ -644,8 +644,8 @@ test "wide: Devin's sidekick at the foot opens a secondary model-by-effort panel
             let m = o.copy()
             m["sidekicks"] = [
               { "id": "", "text": "无", "model": "claude-opus-5-5" },
-              { "id": "swe-2-medium", "text": "SWE-2 · 中", "model": "fusion-claude-opus-5-5-sidekick-swe-2-medium", "maker": { "id": "devin", "name": "Cognition" } },
-              { "id": "swe-2-high", "text": "SWE-2 · 高", "model": "fusion-claude-opus-5-5-sidekick-swe-2-high", "maker": { "id": "devin", "name": "Cognition" } },
+              { "id": "swe-2-medium", "text": "SWE-2 · Medium", "model": "fusion-claude-opus-5-5-sidekick-swe-2-medium", "maker": { "id": "devin", "name": "Cognition" } },
+              { "id": "swe-2-high", "text": "SWE-2 · High", "model": "fusion-claude-opus-5-5-sidekick-swe-2-high", "maker": { "id": "devin", "name": "Cognition" } },
             ]
             m["sidekickNow"] = Json::string(
               if new_fix.model == "fusion-claude-opus-5-5-sidekick-swe-2-medium" {
@@ -668,7 +668,7 @@ test "wide: Devin's sidekick at the foot opens a secondary model-by-effort panel
   let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
   t.run_for(squeeze_opening)
   let (px, py, pw, ph) = t.get(@ui.Role::Dialog).rect
-  let high = t.get(Radio, label="高").rect
+  let high = t.get(Radio, label="High").rect
   let sidekick = t.get(Button, label="无").rect
   assert_true(sidekick.1 > high.1 + high.3 && sidekick.1 + sidekick.3 <= py + ph && sidekick.0 + sidekick.2 <= px + pw, msg="\{Repr(sidekick)}, the panel \{Repr((px, py, pw, ph))}")
   assert_true(t.words().iter().any(fn(w) { w.0 == "副模型" }), msg="no name before it")
@@ -679,15 +679,15 @@ test "wide: Devin's sidekick at the foot opens a secondary model-by-effort panel
   t.click(Button, label="SWE-2")
   t.run_for(squeeze_opening)
   assert_eq((new_fix.model, new_fix.runtime), ("fusion-claude-opus-5-5-sidekick-swe-2-medium", "devin"))
-  assert_eq(t.get(Radio, label="中").check, Some(On))
-  assert_eq(t.get(Radio, label="高").check, Some(Off))
-  t.click(Radio, label="高")
+  assert_eq(t.get(Radio, label="Medium").check, Some(On))
+  assert_eq(t.get(Radio, label="High").check, Some(Off))
+  t.click(Radio, label="High")
   t.run_for(squeeze_opening)
   assert_eq((new_fix.model, new_fix.runtime), ("fusion-claude-opus-5-5-sidekick-swe-2-high", "devin"))
-  assert_eq(t.get(Radio, label="高").check, Some(On))
+  assert_eq(t.get(Radio, label="High").check, Some(On))
   t.click(Button, label="副模型")
   t.run_for(squeeze_opening)
-  assert_true(t.query(Button, label="SWE-2 · 高") is Some(_), msg="the foot says the updated sidekick effort")
+  assert_true(t.query(Button, label="SWE-2 · High") is Some(_), msg="the foot says the updated sidekick effort")
 }
 ///|
 test "the model control says its speed on small and large screens with larger words" {
@@ -787,7 +787,7 @@ test "a model row's usualText and a frequent combination's configuration share t
     let flat_runs = flat.text_runs()
     // (opening upward puts the flat model list above 常用搭配: the first GPT-6 is the model row, the last its combo row)
     let gpt = flat_runs.filter(fn(r) { r.text == "GPT-6" })[0]
-    let gpt_usual = flat_runs.filter(fn(r) { r.x0 > gpt.x1 && (r.top - gpt.top).abs() < 10.0 && r.text == "中" })
+    let gpt_usual = flat_runs.filter(fn(r) { r.x0 > gpt.x1 && (r.top - gpt.top).abs() < 10.0 && r.text == "Medium" })
     assert_true(!gpt_usual.is_empty(), msg="missing usualText beside GPT-6 at scale \{scale}: \{Repr(flat_runs)}")
     assert_true(
       (gpt.base - gpt_usual[0].base).abs() < 0.01,
@@ -820,7 +820,7 @@ test "a model row's usualText and a frequent combination's configuration share t
 ///|
 test "wide, first level: when a frequent combination is selected, no duplicate current model row appears above 常用搭配" {
   let t = model_pop("newchat-providers-model")
-  assert_true(t.query(Button, label="DeepSeek V4.1 Flash · DSH · 高") is Some(_))
+  assert_true(t.query(Button, label="DeepSeek V4.1 Flash · DSH · High") is Some(_))
   assert_true(t.query(Button, label="DeepSeek V4.1 Flash") is None, msg="current model duplicated above 常用搭配")
   // natural height: panel stays compact instead of stretching to a fixed 360pt list void
   let (_, _, _, ph) = t.get(@ui.Role::Dialog).rect
