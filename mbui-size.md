@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [712eb87d6](https://github.com/AFK-surf/monoid/commit/712eb87d6ec6de3b8c2e4c81e9ccca75a8e27414) feat(pion/client-core): answer a station's presets | 3.07 | 4.21 | 17.94 | 31.79 |  | 35.71 | 72.54 | 123.96 | 113.26 |
 | [851fed047](https://github.com/AFK-surf/monoid/commit/851fed047200c34c730c26a6006866cb93a0900a) fix(ci): catch slow native downloads via rolling r | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 123.96 | 120.5 |
 | [cc2bfec69](https://github.com/AFK-surf/monoid/commit/cc2bfec69435a718dc3b48dbc89c2a546cfc744c) fix(helper): count home folders as granted when AM | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [07eca8a05](https://github.com/AFK-surf/monoid/commit/07eca8a0556f2b6295823cf0af553be43d9c2148) ci(stable): build the MoonBit reader for releases  | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [59af026fe](https://github.com/AFK-surf/monoid/commit/59af026fe522e6600997fc29833eabe5d9c1b5cc) fix(ci): retry stalled native store downloads and  | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.29 | 123.88 | 144.06 |
 | [72bb7b06b](https://github.com/AFK-surf/monoid/commit/72bb7b06beb6d304c07c36a29657f6dd383d80d3) feat(pion/station-host): move chats between statio | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.29 | 123.88 | 144.06 |
 | [b21d4e316](https://github.com/AFK-surf/monoid/commit/b21d4e3163ba6cc5eb31455c53f109526dd42a9e) fix(mbui): allow horizontal scrolling in file prev | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.29 | 123.95 | 142.97 |
-| [2db704c59](https://github.com/AFK-surf/monoid/commit/2db704c594ca89dc686b65793c92c039a3dc492c) fix(mesh): prevent local unix backlog ECONNREFUSED | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.29 | 123.95 | 142.97 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [712eb87d6](https://github.com/AFK-surf/monoid/commit/712eb87d6ec6de3b8c2e4c81e9ccca75a8e27414) feat(pion/client-core): answer a station's presets | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.31 |
 | [851fed047](https://github.com/AFK-surf/monoid/commit/851fed047200c34c730c26a6006866cb93a0900a) fix(ci): catch slow native downloads via rolling r | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.1 |
 | [cc2bfec69](https://github.com/AFK-surf/monoid/commit/cc2bfec69435a718dc3b48dbc89c2a546cfc744c) fix(helper): count home folders as granted when AM | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.34 |
 | [07eca8a05](https://github.com/AFK-surf/monoid/commit/07eca8a0556f2b6295823cf0af553be43d9c2148) ci(stable): build the MoonBit reader for releases  | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.84 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [59af026fe](https://github.com/AFK-surf/monoid/commit/59af026fe522e6600997fc29833eabe5d9c1b5cc) fix(ci): retry stalled native store downloads and  | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 58.82 |
 | [72bb7b06b](https://github.com/AFK-surf/monoid/commit/72bb7b06beb6d304c07c36a29657f6dd383d80d3) feat(pion/station-host): move chats between statio | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.07 |
 | [b21d4e316](https://github.com/AFK-surf/monoid/commit/b21d4e3163ba6cc5eb31455c53f109526dd42a9e) fix(mbui): allow horizontal scrolling in file prev | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.02 |
-| [2db704c59](https://github.com/AFK-surf/monoid/commit/2db704c594ca89dc686b65793c92c039a3dc492c) fix(mesh): prevent local unix backlog ECONNREFUSED | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.03 |
