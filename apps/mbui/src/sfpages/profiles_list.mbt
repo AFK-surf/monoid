@@ -987,8 +987,9 @@ fn pl_account_row_node(
           }
           2 => {
             rest.row(Is(true)).gap(Is(@ui.Space::S2.px())).lines_up(Is(Some(Middle))).grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
-            @sf.words_node(rest, fn() { text(quota(), "creditsText") }, fn() { pl_meta_muted })
-            .shrink(Is(0.0))
+            @sf.words_node(rest, fn() { text(quota(), "creditsText") }, fn() { pl_meta_muted_cut })
+            .shrink(Is(1.0))
+            .min_width(Is(Some(0.0)))
             |> ignore
             rest.show(at_once=true, fn() { text(quota(), "detail") != "" }, fn(dt) {
               dt.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore

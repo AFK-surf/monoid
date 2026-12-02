@@ -582,3 +582,86 @@ test "profiles_list: workspace rows show each profile's station cleanly at 390pt
     assert_eq(middots, [], msg="unexpected middot at w=\{w} scale=\{scale}: \{Repr(middots)}")
   }
 }
+
+///|
+test "workspace profiles list: long station name with long creditsText at 320pt 1.3x and missing station pass audit" {
+  let st_long : Json = {
+    "address": "ws1/long",
+    "id": "long",
+    "name": "production-workstation-cluster-east-01",
+    "online": true,
+    "emoji": "🖥️",
+    "icon": "",
+  }
+  let items : Array[Json] = [
+    {
+      "key": "c-long",
+      "station": "ws1/long",
+      "group": "claude",
+      "groupTitle": "Claude",
+      "title": "Claude Max",
+      "usable": true,
+      "profile": {
+        "id": "c-long",
+        "name": "Claude Max",
+        "runtime": "claude",
+        "kindText": "Claude",
+        "usesText": "Claude Code",
+        "access": { "kind": "claude" },
+        "quota": {
+          "creditsText": "US$ 12,345.67 / US$ 20,000.00 remaining credits",
+          "detail": "",
+        },
+      },
+    },
+    {
+      "key": "c-missing",
+      "station": "ws1/gone",
+      "group": "claude",
+      "groupTitle": "Claude",
+      "title": "Claude Gone",
+      "usable": true,
+      "state": { "text": "正常", "tone": "ok" },
+      "profile": {
+        "id": "c-missing",
+        "name": "Claude Gone",
+        "runtime": "claude",
+        "kindText": "Claude",
+        "usesText": "Claude Code",
+        "access": { "kind": "claude" },
+      },
+    },
+  ]
+  @sfbase.reset()
+  reset()
+  @settings.reset()
+  @sf.presenters_reset()
+  @sf.set_words(@sfbase.fill)
+  let ws : Workspace = { id: "ws-pl-st-edge", name: "W", emoji: "", icon: "", email: "" }
+  let src = @sfbase.made_source(
+    topic=fn(name, _) {
+      match name {
+        "profiles" => Some({ "items": Json::array(items), "manages": true })
+        "stations" => Some(Json::array([st_long]))
+        _ => None
+      }
+    },
+  )
+  let core = @sfbase.settings_core(src, ws)
+  let here = fn() { @settings.here_of(core, ws.id, ws.name) }
+  let frame = fn() -> PageFrame { { back: None, top: 0.0, foot: 0.0, named: false } }
+  let t = @ui.Tester::new(fn(ctx) { @sf.begin(ctx) |> ignore }, w=320.0, h=844.0, platform=2)
+  t.set_font_scale(1.3)
+  @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(@sf.ui_theme_now)
+    root.box(fn(p) {
+      p.width(Is(Some(320.0))).height(Is(Some(844.0))) |> ignore
+      profiles_list_node(p, core, here, "", on_back=fn() {  }, frame~, width=fn() { 320.0 })
+    })
+    |> ignore
+  })
+  t.draw()
+  assert_eq(t.audit(), [], msg="audit failed at 320pt 1.3x: " + t.audit().join("; "))
+  assert_true(t.words().iter().any(fn(x) { x.0.has_prefix("production-workstation") }), msg="long station shown and truncated")
+  assert_true(t.words().iter().any(fn(x) { x.0 == "Claude Gone" }), msg="missing station profile row still shown cleanly")
+}

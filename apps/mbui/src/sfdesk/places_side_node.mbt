@@ -749,7 +749,7 @@ fn profile_side_row_node(
       @sf.list_row_line_node(k, fn(r) {
         r.show(at_once=true, fn() { st_name() != "" }, fn(st) {
           @sf.style_node(st, fn() { profile_side_station })
-          st.max_width(Is(Some(profile_side_station_max_w))).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+          st.max_width(Is(Some(profile_side_station_max_w))).shrink(Is(0.0)) |> ignore
           @sfbase.station_mark_at_node(
             st,
             fn() { st_info_c.get().map(fn(info) { info.address }).unwrap_or("") },

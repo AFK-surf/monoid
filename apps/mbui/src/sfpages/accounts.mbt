@@ -1774,7 +1774,7 @@ fn profile_station_rows_node(
         r,
         fn() { @sf.t("web-pages.profiles.share.where") },
         fn() { move_dialog(core, @signals.untracked(s), @signals.untracked(p), @signals.untracked(targets)) },
-        note=fn() { if movable_c.get() { @sf.t("web-pages.profiles.share.whereNote") } else { "" } },
+        note=fn() { if goes { @sf.t("web-pages.profiles.share.whereNote") } else { "" } },
         value=fn() { station_name_c.get() },
         value_cut=true,
         goes~,
