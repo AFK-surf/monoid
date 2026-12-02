@@ -36,25 +36,98 @@ extern int mb_core_deliver_media(
     const uint8_t *bytes,
     size_t len);
 
-// SQLite as `libstillfail_shell` bundles it (`libstillfail_shell.a` carries these symbols), to put on the account
-// database what a station would have listed: the e2e runs no station.
-typedef struct sqlite3 sqlite3;
-extern int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs);
-extern int sqlite3_exec(sqlite3 *db, const char *sql, int (*cb)(void *, int, char **, char **), void *arg, char **err);
-extern int sqlite3_close(sqlite3 *db);
-#define E2E_SQLITE_OPEN_READWRITE 0x00000002
+// The Rust shell's own C ABI (`client/shell/src/ffi.rs`, as `pion/base/packages/shell/native/shell_pion.c` binds it):
+// a shell of the e2e's own puts on the account database, through the shell's `sql.*` calls, what a station would
+// have listed (the e2e runs no station).
+typedef void (*e2e_sf_complete)(
+    void *ctx,
+    uint64_t id,
+    const uint8_t *json,
+    size_t json_len,
+    const uint8_t *error,
+    size_t error_len,
+    const uint8_t *bytes,
+    size_t bytes_len,
+    uint8_t has_bytes);
+extern void *sf_shell_start(const char *data_dir, e2e_sf_complete complete, void *ctx);
+extern void sf_shell_stop(void *shell);
+extern uint8_t *sf_shell_call_sync(const void *shell, const char *op, const uint8_t *json, size_t json_len, size_t *out_len);
+extern void sf_free(uint8_t *ptr, size_t len);
 
-// Run `sql` on the database at `path` (the core stopped: a running core holds its database).
-static void e2e_sql(const char *path, const char *sql) {
-    sqlite3 *db = NULL;
-    assert(sqlite3_open_v2(path, &db, E2E_SQLITE_OPEN_READWRITE, NULL) == 0);
-    char *err = NULL;
-    int rc = sqlite3_exec(db, sql, NULL, NULL, &err);
-    if (rc != 0) {
-        fprintf(stderr, "[core_runtime_e2e] sqlite error %d: %s\n", rc, err != NULL ? err : "");
+// (only `sf_shell_call_sync` is used: nothing completes)
+static void e2e_shell_done(
+    void *ctx,
+    uint64_t id,
+    const uint8_t *json,
+    size_t json_len,
+    const uint8_t *error,
+    size_t error_len,
+    const uint8_t *bytes,
+    size_t bytes_len,
+    uint8_t has_bytes) {
+    (void)ctx;
+    (void)id;
+    (void)json;
+    (void)json_len;
+    (void)error;
+    (void)error_len;
+    (void)bytes;
+    (void)bytes_len;
+    (void)has_bytes;
+}
+
+// `op` on `shell`, which answers `{"value":…}` (or `{"error":…}`, failing the e2e); the answer is copied to `out`.
+static void e2e_shell_ask(void *shell, const char *op, const char *json, char *out, size_t out_cap) {
+    size_t n = 0;
+    uint8_t *ans = sf_shell_call_sync(shell, op, (const uint8_t *)json, strlen(json), &n);
+    assert(ans != NULL && n > 0 && n < out_cap);
+    memcpy(out, ans, n);
+    out[n] = '\0';
+    sf_free(ans, n);
+    printf("[core_runtime_e2e] shell %s -> %s\n", op, out);
+    assert(strncmp(out, "{\"value\":", 9) == 0);
+}
+
+// `src` as a JSON string's insides (only `"` and `\` occur in what the e2e writes).
+static void e2e_json_escape(const char *src, char *out, size_t out_cap) {
+    size_t o = 0;
+    for (const char *c = src; *c != '\0'; c++) {
+        if (*c == '"' || *c == '\\') {
+            assert(o + 1 < out_cap);
+            out[o++] = '\\';
+        }
+        assert(o + 1 < out_cap);
+        out[o++] = *c;
     }
-    assert(rc == 0);
-    assert(sqlite3_close(db) == 0);
+    out[o] = '\0';
+}
+
+// The object in `json` that starts at `at` (a `{`), to its matching `}`, copied to `out`.
+static void e2e_object_at(const char *at, char *out, size_t out_cap) {
+    assert(*at == '{');
+    int depth = 0;
+    int in_str = 0;
+    const char *c = at;
+    for (; *c != '\0'; c++) {
+        if (in_str) {
+            if (*c == '\\' && c[1] != '\0') {
+                c++;
+            } else if (*c == '"') {
+                in_str = 0;
+            }
+        } else if (*c == '"') {
+            in_str = 1;
+        } else if (*c == '{') {
+            depth++;
+        } else if (*c == '}' && --depth == 0) {
+            break;
+        }
+    }
+    assert(*c == '}');
+    size_t n = (size_t)(c - at) + 1;
+    assert(n < out_cap);
+    memcpy(out, at, n);
+    out[n] = '\0';
 }
 
 #define MAX_MSGS 256
@@ -637,14 +710,32 @@ int main(int argc, char **argv) {
 
     // `decision.answer` answers only the card the chat's row asks (`views/calls.ts` `#pendingCard`): while the core is
     // stopped (it holds its database), list thread 42 asking an options card at seq 2, as a station would.
-    char acct_db_path[256];
-    snprintf(acct_db_path, sizeof(acct_db_path), "%s/databases/account-u-e2e.db", data_dir);
-    e2e_sql(acct_db_path,
-            "INSERT INTO chat (station, id, archived, ord, thread, last_active, asks, json) VALUES "
-            "('st-local', 'e2e-card-42', 0, -1, 42, 0, 1, '{\"id\":\"e2e-card-42\",\"station\":\"st-local\",\"thread\":42,"
-            "\"title\":\"Card chat\",\"card\":{\"seq\":2,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"Approve\"},"
-            "{\"label\":\"Reject\"}]},\"message\":{\"seq\":2,\"ts\":\"1700000000.000200\",\"text\":\"Ship it?\","
-            "\"authorName\":\"Builder\"}}}')");
+    {
+        void *seed_shell = sf_shell_start(data_dir, e2e_shell_done, NULL);
+        assert(seed_shell != NULL);
+        char ans[512];
+        e2e_shell_ask(seed_shell, "sql.open", "{\"name\":\"account-u-e2e\"}", ans, sizeof(ans));
+        const char *id_at = strstr(ans, "\"id\":");
+        assert(id_at != NULL);
+        long long seed_db = strtoll(id_at + 5, NULL, 10);
+        const char *row =
+            "{\"id\":\"e2e-card-42\",\"station\":\"st-local\",\"thread\":42,\"title\":\"Card chat\","
+            "\"card\":{\"seq\":2,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"Approve\"},{\"label\":\"Reject\"}]},"
+            "\"message\":{\"seq\":2,\"ts\":\"1700000000.000200\",\"text\":\"Ship it?\",\"authorName\":\"Builder\"}}}";
+        char row_str[1024];
+        e2e_json_escape(row, row_str, sizeof(row_str));
+        char run[2048];
+        snprintf(run, sizeof(run),
+                 "{\"id\":%lld,\"sql\":\"INSERT INTO chat (station, id, archived, ord, thread, last_active, asks, json) "
+                 "VALUES (?, ?, 0, -1, ?, 0, 1, ?)\",\"params\":[\"st-local\",\"e2e-card-42\",42,\"%s\"]}",
+                 seed_db, row_str);
+        e2e_shell_ask(seed_shell, "sql.run", run, ans, sizeof(ans));
+        assert(strcmp(ans, "{\"value\":1}") == 0);
+        char close_db[64];
+        snprintf(close_db, sizeof(close_db), "{\"id\":%lld}", seed_db);
+        e2e_shell_ask(seed_shell, "sql.close", close_db, ans, sizeof(ans));
+        sf_shell_stop(seed_shell);
+    }
 
     // Inject a sibling TS field (`capRev:ws-1`) into `device/auth` before restart and prove
     // restart merges `"connSeq":<conn2>` while preserving existing fields!
@@ -719,11 +810,14 @@ int main(int argc, char **argv) {
     m = wait_for_msg_index(&g_ctx, next_idx++);
     printf("[core_runtime_e2e] #113 chat outbox after decision.answer -> %s\n", m->json);
     assert(strstr(m->json, "\"id\":113") != NULL);
-    const char *reply = strstr(m->json, "\"id\":\"card-42-2-11\"");
-    assert(reply != NULL);
+    // (within the `card-42-2-11` outbox item alone)
+    const char *reply_at = strstr(m->json, "{\"id\":\"card-42-2-11\"");
+    assert(reply_at != NULL);
+    char reply[4096];
+    e2e_object_at(reply_at, reply, sizeof(reply));
     assert(strstr(reply, "\"text\":\"Approve\"") != NULL);
-    assert(strstr(reply, "\"author\":\"Builder\"") != NULL && strstr(reply, "\"text\":\"Ship it?\"") != NULL);
-    assert(strstr(reply, "\"role\":\"agent\"") != NULL && strstr(reply, "\"ts\":\"1700000000.000200\"") != NULL);
+    assert(strstr(reply, "\"quotes\":[{\"author\":\"Builder\",\"text\":\"Ship it?\",\"comment\":\"\",\"role\":\"agent\","
+                         "\"ts\":\"1700000000.000200\"}]") != NULL);
     send_json("{\"id\":113,\"unsubscribe\":true}");
 
     // Offline OAuth begin / direct-param bypass rejection / error-query non-leakage checks:
