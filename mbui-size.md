@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [2513f913e](https://github.com/AFK-surf/monoid/commit/2513f913e4bdbd90c85161eec5aa4916d4a98231) feat(station-host): serve members' event streams a | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
 | [bf7eb72b6](https://github.com/AFK-surf/monoid/commit/bf7eb72b625df787d7168f6322544d5219867812) refactor(pion/client-core): split ClientCore by do | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
 | [46e3f3c05](https://github.com/AFK-surf/monoid/commit/46e3f3c0527e20c5799c8e6e019a5d77aa1d1269) refactor(pion/client-core): split core_runtime int | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
 | [bc88eb7e9](https://github.com/AFK-surf/monoid/commit/bc88eb7e96de73fd61eb95a277e44497f4cc83c0) fix(ci): guard Windows preview Post Run cache save | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [6a9e40845](https://github.com/AFK-surf/monoid/commit/6a9e408455dea99670a40e9feb0535ca55a69232) fix(station): keep recreated, reverted and re-home | 3.05 | 4.18 | 17.77 | 40.37 | 63 | 35.5 | 72.26 | 123.37 | 141.96 |
 | [f05b66507](https://github.com/AFK-surf/monoid/commit/f05b66507d02b1cc5dddc67e187e286158dd995c) fix(mbui): align sign-in actions with both card ed | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 | [11f57fe6c](https://github.com/AFK-surf/monoid/commit/11f57fe6c7cf4a5ca7b94f3b61c74789e215548a) feat(station): run vault, mesh and upkeep in the f | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
-| [b52f7695e](https://github.com/AFK-surf/monoid/commit/b52f7695e11d5a058a0b66a39eb29e6d14e59843) fix(screens): keep a reopened view's frames going  | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [2513f913e](https://github.com/AFK-surf/monoid/commit/2513f913e4bdbd90c85161eec5aa4916d4a98231) feat(station-host): serve members' event streams a | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.02 |
 | [bf7eb72b6](https://github.com/AFK-surf/monoid/commit/bf7eb72b625df787d7168f6322544d5219867812) refactor(pion/client-core): split ClientCore by do | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.13 |
 | [46e3f3c05](https://github.com/AFK-surf/monoid/commit/46e3f3c0527e20c5799c8e6e019a5d77aa1d1269) refactor(pion/client-core): split core_runtime int | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.16 |
 | [bc88eb7e9](https://github.com/AFK-surf/monoid/commit/bc88eb7e96de73fd61eb95a277e44497f4cc83c0) fix(ci): guard Windows preview Post Run cache save | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.84 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [6a9e40845](https://github.com/AFK-surf/monoid/commit/6a9e408455dea99670a40e9feb0535ca55a69232) fix(station): keep recreated, reverted and re-home | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.85 |
 | [f05b66507](https://github.com/AFK-surf/monoid/commit/f05b66507d02b1cc5dddc67e187e286158dd995c) fix(mbui): align sign-in actions with both card ed | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59.67 |
 | [11f57fe6c](https://github.com/AFK-surf/monoid/commit/11f57fe6c7cf4a5ca7b94f3b61c74789e215548a) feat(station): run vault, mesh and upkeep in the f | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 59.11 |
-| [b52f7695e](https://github.com/AFK-surf/monoid/commit/b52f7695e11d5a058a0b66a39eb29e6d14e59843) fix(screens): keep a reopened view's frames going  | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.95 |
