@@ -250,11 +250,12 @@ fn ClientCore::call_download_read(self : ClientCore, id : Int64, d : Option[Down
   }
   let epoch = self.account_epoch
   let st = x.station
+  let gen = self.station_gen(st)
   if x.kind == "chat" {
     self.chat_part_k(st, x.key, x.file, offset, length, Some(x.size), false, fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
       match r {
-        Ok((head, bytes)) => self.file_answer_later(epoch, st, part_answer(id, head, bytes, false))
-        Err(f) => self.file_answer_later(epoch, st, protocol::CoreEvent::Err(id, f.error))
+        Ok((head, bytes)) => self.file_answer_later(epoch, gen, st, part_answer(id, head, bytes, false))
+        Err(f) => self.file_answer_later(epoch, gen, st, protocol::CoreEvent::Err(id, f.error))
       }
     })
   } else {
@@ -264,8 +265,8 @@ fn ClientCore::call_download_read(self : ClientCore, id : Int64, d : Option[Down
     }
     self.drive_part_k(st, root, path, offset, length, Some(("file", fmtime, x.size)), false, fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
       match r {
-        Ok((head, bytes)) => self.file_answer_later(epoch, st, part_answer(id, head, bytes, true))
-        Err(f) => self.file_answer_later(epoch, st, protocol::CoreEvent::Err(id, f.error))
+        Ok((head, bytes)) => self.file_answer_later(epoch, gen, st, part_answer(id, head, bytes, true))
+        Err(f) => self.file_answer_later(epoch, gen, st, protocol::CoreEvent::Err(id, f.error))
       }
     })
   }
@@ -281,6 +282,10 @@ fn ClientCore::call_download_saved(self : ClientCore, id : Int64, p : base_codec
   }
   if !self.station_is_accounts(st) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  // (what this device keeps of it is not told while its workspace's permissions are confirmed again)
+  if !self.station_read_open(st) {
+    return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   let size = match base_codec::json_get(p, "size") {
     Some(base_codec::Json::Num(n, _)) => n.to_int64()
@@ -311,11 +316,12 @@ fn ClientCore::call_download_saved(self : ClientCore, id : Int64, p : base_codec
     }
   }
   let epoch = self.account_epoch
+  let gen = self.station_gen(st)
   let answer : Array[String] = []
   let later : Array[Bool] = [false]
   self.drive_kept.saved_at_k(fid, size, mtime, fn(at : String) -> Unit {
     if later[0] {
-      self.file_answer_later(epoch, st, protocol::CoreEvent::Ok(id, base_codec::json_obj([("at", base_codec::json_str(at))]), None))
+      self.file_answer_later(epoch, gen, st, protocol::CoreEvent::Ok(id, base_codec::json_obj([("at", base_codec::json_str(at))]), None))
     } else {
       answer.push(at)
     }

@@ -89,6 +89,7 @@ pub let KEPT_DOWNLOAD_DROP : String = "DELETE FROM download WHERE id = ?"
 pub let KEPT_ORIGIN_PUT : String = "INSERT OR REPLACE INTO origin (id, json) VALUES (?, ?)"
 pub let KEPT_ORIGIN_OF : String = "SELECT json FROM origin WHERE id = ?"
 pub let KEPT_IDS_BETWEEN : String = "SELECT id FROM kept WHERE id > ? AND id < ?"
+pub let KEPT_SAVED_DROP_BETWEEN : String = "DELETE FROM saved WHERE id > ? AND id < ?"
 
 /// A file's own name among those kept: where it is (`keptId`).
 pub fn kept_id(station : String, root : String, path : String) -> String {
@@ -502,7 +503,14 @@ pub fn DriveKept::keep_k(
       None => false
     }
     if !same {
-      kept_run(db, KEPT_PUT, [kj_str(id), kj_str(kind), kj_int(mtime), kj_int(size), kj_str(type_), kj_int(now)])
+      // (not written, a part of it is not either: no bytes in the storage that no row names)
+      match db.run(KEPT_PUT, [kj_str(id), kj_str(kind), kj_int(mtime), kj_int(size), kj_str(type_), kj_int(now)]) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(_) => {
+          k()
+          return
+        }
+      }
     } else {
       match kept {
         Some(r) => if now - r.used >= USED_EVERY_MS { kept_run(db, KEPT_USED, [kj_int(now), kj_str(id)]) }
@@ -516,7 +524,13 @@ pub fn DriveKept::keep_k(
     let name = (self.host.random)(12)
     let key = "drive-kept-" + base_codec::hex_encode(name)
     // Its row first: what is in the storage is always what a row says (a part whose writing stopped is found short).
-    kept_run(db, KEPT_PART_PUT, [kj_str(id), kj_int(offset), kj_int(bytes.length().to_int64()), kj_str(key)])
+    match db.run(KEPT_PART_PUT, [kj_str(id), kj_int(offset), kj_int(bytes.length().to_int64()), kj_str(key)]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(_) => {
+        k()
+        return
+      }
+    }
     self.writing.set(id, self.writing.get(id).unwrap_or(0) + 1)
     self.putting.set(key, bytes)
     (self.host.set_k)(key, bytes, fn(r : Result[Unit, String]) -> Unit {
@@ -822,7 +836,7 @@ pub fn DriveKept::drop_download(self : DriveKept, id : String) -> Unit {
 
 /// What is kept of the files of station `st` let go (its workspace left: none of it is read again here), but what is
 /// being written: its drive's (`keptId`), its chats' (`chatKeptId`) and those sent up to it (`sentKeptId`), each by
-/// their names' common start.
+/// their names' common start, and where any of them was saved (`saved`).
 pub fn DriveKept::forget_station_k(self : DriveKept, st : String, k : () -> Unit) -> Unit {
   let db = match self.sql {
     Some(d) => d
@@ -837,6 +851,7 @@ pub fn DriveKept::forget_station_k(self : DriveKept, st : String, k : () -> Unit
     let from = starts[i]
     // (every name that starts so: up to the start with its last character, "\n", one more)
     let to = from.slice(0, from.length() - 1) + "\u{0b}"
+    kept_run(db, KEPT_SAVED_DROP_BETWEEN, [kj_str(from), kj_str(to)])
     let rows = kept_rows(db, KEPT_IDS_BETWEEN, [kj_str(from), kj_str(to)])
     for j in 0..<rows.length() {
       let id = sql::col_text(rows[j], 0)

@@ -25,11 +25,39 @@ pub let DOWNLOAD_PART : Int64 = 4194304L
 struct StationFiles {
   chat_parts : FileRanges
   drive_parts : FileRanges
-  wholes : Map[String, Array[(Result[(String, Bytes), FileFail]) -> Unit]]
+  wholes : Map[String, WholeRead]
+}
+
+/// A whole file on its way: those waiting for it, and what stops its request.
+struct WholeRead {
+  waiting : Array[(Result[(String, Bytes), FileFail]) -> Unit]
+  mut stop : () -> Unit
 }
 
 fn StationFiles::new() -> StationFiles {
   StationFiles::{ chat_parts: FileRanges::new(), drive_parts: FileRanges::new(), wholes: Map::new() }
+}
+
+/// Every read under way let go (the account they were asked for is no longer mounted): each request stopped, each
+/// asker answered `err`, nothing of them shared with what the next account reads.
+fn StationFiles::clear(self : StationFiles, err : FileFail) -> Unit {
+  self.chat_parts.clear(err)
+  self.drive_parts.clear(err)
+  let keys = self.wholes.keys()
+  let reads : Array[WholeRead] = []
+  for i in 0..<keys.length() {
+    match self.wholes.get(keys[i]) {
+      Some(w) => reads.push(w)
+      None => ()
+    }
+  }
+  self.wholes.clear()
+  for i in 0..<reads.length() {
+    (reads[i].stop)()
+    for j in 0..<reads[i].waiting.length() {
+      (reads[i].waiting[j])(Err(err))
+    }
+  }
 }
 
 fn file_fail(e : protocol::CoreError, status : Int) -> FileFail {
@@ -236,16 +264,17 @@ fn ClientCore::drive_read_k(
 fn ClientCore::whole_file_k(self : ClientCore, st : String, key : String, name : String, k : (Result[(String, Bytes), FileFail]) -> Unit) -> Unit {
   let wkey = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str("whole"), base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(name), base_codec::json_bool(false)]))
   match self.station_files.wholes.get(wkey) {
-    Some(waiting) => {
-      waiting.push(k)
+    Some(w) => {
+      w.waiting.push(k)
       return
     }
     None => ()
   }
   let waiting : Array[(Result[(String, Bytes), FileFail]) -> Unit] = [k]
-  self.station_files.wholes.set(wkey, waiting)
+  let whole = WholeRead::{ waiting: waiting, stop: fn() -> Unit { () } }
+  self.station_files.wholes.set(wkey, whole)
   let path = "/sessions/" + encode_uri_component(key) + "/files?name=" + encode_uri_component(name)
-  let _ = self.station_file_request(st, "GET", path, Bytes::new(0), "file.whole", fn(r : Result[HttpReply, FileFail]) -> Unit {
+  whole.stop = self.station_file_request(st, "GET", path, Bytes::new(0), "file.whole", fn(r : Result[HttpReply, FileFail]) -> Unit {
     self.station_files.wholes.remove(wkey)
     let answer : Result[(String, Bytes), FileFail] = match r {
       Err(f) => Err(f)

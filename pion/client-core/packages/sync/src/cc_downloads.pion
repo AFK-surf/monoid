@@ -834,7 +834,7 @@ pub fn ClientCore::downloads_resume(self : ClientCore) -> Unit {
 pub fn ClientCore::downloads_station_back(self : ClientCore, st : String) -> Unit {
   let all = self.downloads.list()
   for i in 0..<all.length() {
-    if all[i].station == st && all[i].state == "waiting" && self.station_is_accounts(st) {
+    if all[i].station == st && all[i].state == "waiting" && self.station_is_accounts(st) && self.station_read_open(st) {
       self.download_go(all[i])
     }
   }
@@ -869,11 +869,18 @@ fn ClientCore::downloads_drop_workspace(self : ClientCore, stations : Array[Stri
   }
   if stations.length() > 0 {
     let kept = self.drive_kept
+    let sub = self.db_account_sub
     let _ = self.rt.fork_quiet_named("downloads:drop", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       let rows = kept.downloads()
       for i in 0..<rows.length() {
+        // (this account's, or one whose account was not written down; another account's on this device stays its)
+        let mine = match (base_codec::json_get(rows[i], "sub"), sub) {
+          (Some(base_codec::Json::Str(by)), Some(s)) => by == s
+          (Some(_), None) => false
+          _ => true
+        }
         match (base_codec::json_get(rows[i], "id"), base_codec::json_get(rows[i], "station")) {
-          (Some(base_codec::Json::Str(id)), Some(base_codec::Json::Str(st))) => if stations.contains(st) { kept.drop_download(id) }
+          (Some(base_codec::Json::Str(id)), Some(base_codec::Json::Str(st))) => if mine && stations.contains(st) { kept.drop_download(id) }
           _ => ()
         }
       }

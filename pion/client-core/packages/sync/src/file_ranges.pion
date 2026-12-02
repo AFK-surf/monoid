@@ -74,6 +74,45 @@ pub fn FileRanges::new() -> FileRanges {
   FileRanges::{ files: Map::new() }
 }
 
+/// Every range let go at once (the account they were read for no longer mounted): each request stopped, every reader
+/// still waiting on one answered `err`.
+pub fn FileRanges::clear(self : FileRanges, err : FileFail) -> Unit {
+  let keys = self.files.keys()
+  let ranges : Array[FileRange] = []
+  for i in 0..<keys.length() {
+    match self.files.get(keys[i]) {
+      Some(a) => {
+        for j in 0..<a.length() {
+          ranges.push(a[j])
+        }
+      }
+      None => ()
+    }
+  }
+  self.files.clear()
+  for i in 0..<ranges.length() {
+    let r = ranges[i]
+    match r.stop {
+      Some(stop) => {
+        r.stop = None
+        stop()
+      }
+      None => ()
+    }
+    if r.result.is_none() {
+      r.result = Some(Err(err))
+    }
+    let ws : Array[(Result[PartGot, FileFail]) -> Unit] = []
+    for j in 0..<r.waiters.length() {
+      ws.push(r.waiters[j])
+    }
+    r.waiters.clear()
+    for j in 0..<ws.length() {
+      (ws[j])(Err(err))
+    }
+  }
+}
+
 /// How many ranges of `key` are reserved now (tests).
 pub fn FileRanges::active(self : FileRanges, key : String) -> Int {
   match self.files.get(key) {
@@ -205,7 +244,8 @@ pub fn FileRanges::read(
   k : (Result[PartGot, FileFail]) -> Unit,
 ) -> RangeRead {
   let end = at + if length > 0L { length } else { 0L }
-  let slices = if end > at { self.reserve(key, at, end, no_hedge) } else { [] }
+  // (none asked for is asked of the station all the same, as `file-ranges.ts` does: what it says the file is)
+  let slices = self.reserve(key, at, end, no_hedge)
   let handle = RangeRead::{ done: false, leave: fn() -> Unit { () } }
   handle.leave = fn() -> Unit { self.release(key, slices) }
   let pieces : Array[Bytes] = []

@@ -191,16 +191,25 @@ fn ClientCore::file_read_refused(self : ClientCore, st : String) -> Option[proto
   None
 }
 
-/// An answer given later, only while the account it was asked under is the one mounted.
-fn ClientCore::file_answer_later(self : ClientCore, epoch : Int64, st : String, ev : protocol::CoreEvent) -> Unit {
-  if self.account_epoch != epoch || !self.station_is_accounts(st) {
+/// An answer given later, only while what it was asked under stands: the account mounted (`epoch`), the station of
+/// its workspace and readable, its workspace's `authGen` (`gen`) and its permissions not being confirmed again. What
+/// is kept here is read through the host (`storage.get`), so a read of it answers after any of them may have moved.
+fn ClientCore::file_answer_later(self : ClientCore, epoch : Int64, gen : Int, st : String, ev : protocol::CoreEvent) -> Unit {
+  let refused = if self.account_epoch != epoch || !self.station_is_accounts(st) {
+    Some(self.gate_err())
+  } else if self.station_gen(st) != gen || !self.station_read_open(st) {
+    Some(ClientCore::pending_confirm_err())
+  } else {
+    None
+  }
+  match refused {
+    Some(e) =>
     match ev {
-      protocol::CoreEvent::Ok(id, _, _) | protocol::CoreEvent::Err(id, _) => self.reply_later(protocol::CoreEvent::Err(id, self.gate_err()))
+      protocol::CoreEvent::Ok(id, _, _) | protocol::CoreEvent::Err(id, _) => self.reply_later(protocol::CoreEvent::Err(id, e))
       _ => ()
     }
-    return
+    None => self.reply_later(ev)
   }
-  self.reply_later(ev)
 }
 
 /// `station.file.part {station, key, name, offset, length, progress?, stream?, keep?, size?, from?}`.
@@ -243,10 +252,11 @@ fn ClientCore::call_station_file_part(self : ClientCore, id : Int64, params : ba
     _ => ()
   }
   let epoch = self.account_epoch
+  let gen = self.station_gen(st)
   self.chat_part_k(st, key, name, param_num(p, "offset").to_int64(), param_num(p, "length").to_int64(), keep, false, fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
     match r {
-      Ok((head, bytes)) => self.file_answer_later(epoch, st, part_answer(id, head, bytes, false))
-      Err(f) => self.file_answer_later(epoch, st, protocol::CoreEvent::Err(id, f.error))
+      Ok((head, bytes)) => self.file_answer_later(epoch, gen, st, part_answer(id, head, bytes, false))
+      Err(f) => self.file_answer_later(epoch, gen, st, protocol::CoreEvent::Err(id, f.error))
     }
   })
   None
@@ -300,10 +310,11 @@ fn ClientCore::call_drive_read(self : ClientCore, id : Int64, params : base_code
     _ => ()
   }
   let epoch = self.account_epoch
+  let gen = self.station_gen(st)
   self.drive_part_k(st, root, path, param_num(p, "offset").to_int64(), param_num(p, "length").to_int64(), keep, false, fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
     match r {
-      Ok((head, bytes)) => self.file_answer_later(epoch, st, part_answer(id, head, bytes, true))
-      Err(f) => self.file_answer_later(epoch, st, protocol::CoreEvent::Err(id, f.error))
+      Ok((head, bytes)) => self.file_answer_later(epoch, gen, st, part_answer(id, head, bytes, true))
+      Err(f) => self.file_answer_later(epoch, gen, st, protocol::CoreEvent::Err(id, f.error))
     }
   })
   None
