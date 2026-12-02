@@ -272,19 +272,25 @@ test("R7 P1-1: Node encrypted grants attribute signer to authenticated viewer an
   }
 });
 
-test("R8/R9 P1-1..P1-4: production adapter, proactive vault member removal, engine-pinned cleanup, handover resume, and in-flight signIn race", async () => {
+test("R8/R9/R10: production adapter, VaultStore.onChange (HTTP + move), multi-engine + stopped Farview profile cleanup, handover resume, and mid-write signIn/passkeysIn race", async () => {
   const f = fixture();
   const memDb = new DatabaseSync(":memory:");
   const memVaults = new VaultStore(memDb);
-  const bDir = mkdtempSync(join("/tmp", "sf-browsers-r9-"));
+  const bDir = mkdtempSync(join("/tmp", "sf-browsers-r10-"));
   const nowSec = 3000;
   const takenOutRenewal: string[] = [];
-  const fvTakeOuts: { session: string; sites: string[] }[] = [];
   let fvActive = true;
+  let fvRunning = true;
+  let fvOnHostReady: ((session: string) => Promise<void> | void) | null = null;
+  const fvCookies = new Map<string, { name: string; value: string; domain: string }[]>();
+  const fvPasskeys = new Map<string, { id: string; rpId: string }[]>();
+  let putCookiesHook: ((session: string) => Promise<void>) | null = null;
+  let putPasskeysCalls = 0;
+
   // Seed a Chrome sign-in from a previous station process (handover before Chrome resume).
   writeFileSync(join(bDir, "contexts.json"), JSON.stringify({
     ws: "ws://prev-chrome",
-    contexts: { s_handover: "ctx_handover" },
+    contexts: { s_handover: "ctx_handover", s_br: "ctx_br" },
     signedIn: {
       s_handover: [{ request: "r_handover", workspace: f.v.ws, sites: ["handover.example"], until: nowSec + 3600, engine: "chrome" }],
     },
@@ -293,17 +299,28 @@ test("R8/R9 P1-1..P1-4: production adapter, proactive vault member removal, engi
   browsers.onTakenOut((_s, req) => { takenOutRenewal.push(req); });
   browsers.useFarview({
     activeFor: () => fvActive,
+    onHostReady: (cb: (session: string) => Promise<void> | void) => { fvOnHostReady = cb; },
     tabs: () => [],
     form: async () => { throw new Error("unused"); },
-    cookies: async () => [],
-    passkeys: async () => [],
-    putCookies: async () => {},
-    putPasskeys: async () => {},
-    takeOut: async (session: string, sites: string[]) => {
-      fvTakeOuts.push({ session, sites: [...sites] });
-      return { cookies: [{ name: "sid", value: "v", domain: "example.com" }], passkeys: [] };
+    cookies: async (session: string) => fvCookies.get(session) ?? [],
+    passkeys: async (session: string) => fvPasskeys.get(session) ?? [],
+    putCookies: async (session: string, cookies: { name: string; value: string; domain: string }[]) => {
+      if (putCookiesHook) await putCookiesHook(session);
+      fvCookies.set(session, [...(fvCookies.get(session) ?? []), ...cookies]);
     },
-    status: () => ({ running: true }),
+    putPasskeys: async (session: string, passkeys: { id: string; rpId: string }[]) => {
+      putPasskeysCalls++;
+      fvPasskeys.set(session, [...(fvPasskeys.get(session) ?? []), ...passkeys]);
+    },
+    takeOut: async (session: string, _sites: string[]) => {
+      if (!fvRunning) return { cookies: [], passkeys: [], cleared: false };
+      const cookies = fvCookies.get(session) ?? [];
+      const passkeys = fvPasskeys.get(session) ?? [];
+      fvCookies.set(session, []);
+      fvPasskeys.set(session, []);
+      return { cookies, passkeys, cleared: true };
+    },
+    status: () => ({ running: fvRunning }),
   } as never);
   const bobDev = "b".repeat(64);
   const bobKey = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.alloc(32, 7)]), format: "der", type: "pkcs8" });
@@ -327,33 +344,38 @@ test("R8/R9 P1-1..P1-4: production adapter, proactive vault member removal, engi
   };
   memVaults.putVault(vault0);
   memVaults.putItem(item);
-  // P1-1: use the EXACT production `browserSignIns(browsers)` adapter from `vault/module.ts`!
+  // P1-1: use the EXACT production `browserSignIns(browsers)` adapter AND `VaultStore.onChange` wiring from `vault/module.ts`!
   const secrets = new Secrets({
     db: memDb, data: bDir, now: () => nowSec * 1000, home: () => f.v.ws, lock: () => f.state,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
     proxy: {} as never, vaults: memVaults, plain: {} as never, browsers: browserSignIns(browsers),
   });
-  const putVaultRoute = routes({
-    vaults: memVaults,
-    lock: () => f.state,
-    onVaultChanged: (ws) => secrets.recheck(ws),
-  }).find((r) => r.method === "PUT" && r.pattern.test("/vault/vaults"))!;
+  const stopVaults = memVaults.onChange((ws) => secrets.recheck(ws));
+  const putVaultRoute = routes({ vaults: memVaults, lock: () => f.state })
+    .find((r) => r.method === "PUT" && r.pattern.test("/vault/vaults"))!;
   try {
-    // 1. P1-2 & P1-3 (handover before Chrome resume): carrying an unattributed Chrome browser grant drops it in Keeper,
+    // 1. Handover before Chrome resume: carrying an unattributed Chrome browser grant drops it in Keeper,
     // marks it revoked in `contexts.json` while Chrome is not yet resumed, and clears cookies+passkeys on `resume()`!
     let chromeRunning = false;
     const chromeSetCookies: unknown[] = [];
+    const chromePasskeyPuts: unknown[] = [];
     const chromePasskeyTakeOuts: { ctx: string; sites: string[] }[] = [];
     const stAny = browsers.station as unknown as Record<string, unknown>;
     stAny.status = () => ({ running: chromeRunning, ws: "ws://prev-chrome" });
+    stAny.endpoint = async () => ({ running: true, ws: "ws://prev-chrome" });
     stAny.resume = async () => { chromeRunning = true; };
     stAny.send = async (method: string, params: Record<string, unknown>) => {
-      if (method === "Storage.getCookies") return { cookies: [{ name: "c", value: "1", domain: "handover.example" }] };
+      if (method === "Storage.getCookies") {
+        const ctx = params.browserContextId;
+        if (ctx === "ctx_handover") return { cookies: [{ name: "c", value: "1", domain: "handover.example" }] };
+        if (ctx === "ctx_br") return { cookies: [{ name: "c", value: "2", domain: "example.com" }] };
+        return { cookies: [] };
+      }
       if (method === "Storage.setCookies") { chromeSetCookies.push(params); return {}; }
       return {};
     };
     stAny.passkeys = async () => ({
-      put: async () => {},
+      put: async (ctx: string, pks: unknown[]) => { chromePasskeyPuts.push({ ctx, pks }); },
       takeOut: async (ctx: string, sites: string[]) => { chromePasskeyTakeOuts.push({ ctx, sites: [...sites] }); return []; },
     });
     secrets.carry({
@@ -376,9 +398,8 @@ test("R8/R9 P1-1..P1-4: production adapter, proactive vault member removal, engi
     assert.deepEqual(chromePasskeyTakeOuts, [{ ctx: "ctx_handover", sites: ["handover.example"] }], "resuming Chrome must immediately clear revoked handover passkeys");
     assert.deepEqual(takenOutRenewal, [], "handover revocation must not trigger renewal write-back");
 
-    // 2. P1-2 (proactive PUT /vault/vaults member removal) + P1-3 (engine switch Farview -> Chrome):
-    // Bob approves a Farview browser grant; chat later switches to Chrome (`fvActive = false`); then Alice removes Bob
-    // via `PUT /vault/vaults` WITHOUT calling `browserUsed` -> Keeper drops grant AND Farview profile is STILL cleared!
+    // 2. Multi-engine (Farview -> stop Farview -> Chrome `signInAgain`) + proactive `PUT /vault/vaults` member removal
+    // -> Chrome clears immediately while stopped Farview keeps pending revocation and scrubs profile when Farview restarts!
     const reqPub = secrets.keeper.open("r_br");
     const req: VaultRequest = {
       ws: f.v.ws, id: "r_br", vault: vaultId, item: item.id, session: "s_br", chat: "c2", mode: "browser", hosts: ["example.com"],
@@ -387,7 +408,7 @@ test("R8/R9 P1-1..P1-4: production adapter, proactive vault member removal, engi
     const unsignedGrant = {
       v: 1 as const, ws: f.v.ws, request: "r_br", vault: vaultId, item: item.id, mode: "browser" as const,
       hosts: ["example.com"], scope: "hour" as const, exp: nowSec + 3600,
-      secret: seal(reqPub, Buffer.from(JSON.stringify({ kind: "browser", name: "Site", fields: { cookies: JSON.stringify({ cookies: [], passkeys: [] }) } })), grantContext(f.v.ws, "r_br")),
+      secret: seal(reqPub, Buffer.from(JSON.stringify({ kind: "browser", name: "Site", fields: { cookies: JSON.stringify({ cookies: [{ name: "sid", value: "v", domain: "example.com" }], passkeys: [] }) } })), grantContext(f.v.ws, "r_br")),
       at: nowSec,
     };
     const grant: Grant = {
@@ -395,11 +416,15 @@ test("R8/R9 P1-1..P1-4: production adapter, proactive vault member removal, engi
       sig: { key: bobSignKey, alg: "Ed25519", sig: sign(null, signedBytes(unsignedGrant, TAG.grant), bobKey).toString("hex") },
     };
     assert.equal(secrets.keeper.accept(f.state, vault0, item, req, grant, "bob"), null);
-    await browsers.signIn("s_br", { request: "r_br", workspace: f.v.ws, sites: ["example.com"], cookies: JSON.stringify({ cookies: [], passkeys: [] }), until: nowSec + 3600 });
-    assert.equal(secrets.keeper.active("s_br", "r_br"), true);
+    await browsers.signIn("s_br", { request: "r_br", workspace: f.v.ws, sites: ["example.com"], cookies: JSON.stringify({ cookies: [{ name: "sid", value: "v", domain: "example.com" }], passkeys: [] }), until: nowSec + 3600 });
+    assert.equal((fvCookies.get("s_br") ?? []).length, 1, "precondition: Farview profile holds sid cookie");
 
-    // Switch session to Chrome AFTER Farview injection, then remove Bob from the vault via `PUT /vault/vaults`!
+    // Switch chat to Chrome (stopping Farview host while profile stays on disk) and re-inject same request into Chrome!
     fvActive = false;
+    fvRunning = false;
+    await browsers.signIn("s_br", { request: "r_br", workspace: f.v.ws, sites: ["example.com"], cookies: JSON.stringify({ cookies: [{ name: "sid", value: "v", domain: "example.com" }], passkeys: [] }), until: nowSec + 3600 });
+
+    // Remove Bob via `PUT /vault/vaults` (no `browserUsed` call!): VaultStore.onChange triggers `secrets.recheck(ws)`.
     const unsignedVault1 = {
       v: 1 as const, ws: f.v.ws, id: vaultId, seq: 1, owner: "alice", name: "Web", members: ["alice"], epoch: 1,
       keys: [], at: 1001,
@@ -408,34 +433,72 @@ test("R8/R9 P1-1..P1-4: production adapter, proactive vault member removal, engi
       ...unsignedVault1,
       sig: { key: f.v.signer.key, alg: "Ed25519", sig: sign(null, signedBytes(unsignedVault1, TAG.vault), f.key).toString("hex") },
     };
+    const chromeSetBeforeRevoke = chromeSetCookies.length;
     const putAns = await putVaultRoute.handle({
       method: "PUT", path: "/vault/vaults", query: [], headers: {},
       body: Buffer.from(JSON.stringify(vault1)),
       viewer: { sub: "alice", email: "a@x", workspace: f.v.ws, role: "owner", device: f.v.device.id },
     } as unknown as Request, []);
     assert.equal(putAns.status, 200, "PUT /vault/vaults removing Bob must succeed");
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(secrets.keeper.hasGrant("r_br"), false, "vault member removal must proactively drop Bob's grant without browserUsed");
-    assert.ok(fvTakeOuts.some((x) => x.session === "s_br"), "revoking Farview sign-in after switching to Chrome must STILL clear Farview profile");
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(secrets.keeper.hasGrant("r_br"), false, "vault member removal must proactively drop Bob's grant");
+    assert.equal(chromeSetCookies.length, chromeSetBeforeRevoke + 1, "Chrome context must be expired immediately");
+    assert.equal((fvCookies.get("s_br") ?? []).length, 1, "stopped Farview profile still holds cookie until host restarts");
+
+    // Now Farview restarts (`fvOnHostReady` fires before first use) -> MUST clear the pending Farview profile!
+    fvRunning = true;
+    await fvOnHostReady!("s_br");
+    assert.deepEqual(fvCookies.get("s_br"), [], "restarting Farview must immediately clear pending revoked profile cookies");
     assert.deepEqual(takenOutRenewal, [], "revoking a browser grant must not trigger renewal write-back");
 
-    // 3. P1-4: in-flight Chrome `signIn` racing `revokeSignIn` while awaiting `context(session)` MUST NOT inject cookies!
-    let resolveCtx!: (ctx: string) => void;
-    const ctxGate = new Promise<string>((r) => { resolveCtx = r; });
-    const origContext = browsers.context.bind(browsers);
-    (browsers as unknown as { context: (s: string) => Promise<string> }).context = async () => ctxGate;
-    const beforeSetCount = chromeSetCookies.length;
-    const inflight = browsers.signIn("s_race", {
-      request: "r_race", workspace: f.v.ws, sites: ["race.example"],
-      cookies: JSON.stringify({ cookies: [{ name: "tok", value: "secret", domain: "race.example" }], passkeys: [] }),
-      until: nowSec + 3600,
+    // 3. P1-4 (direct VaultStore `forgetVault` as used by `move.vault.back`): revokes active grant immediately!
+    const reqPubMove = secrets.keeper.open("r_move");
+    const reqMove: VaultRequest = {
+      ws: f.v.ws, id: "r_move", vault: vaultId, item: item.id, session: "s_move", chat: "c3", mode: "browser", hosts: ["example.com"],
+      reason: "login", at: nowSec, box: reqPubMove, status: "pending",
+    };
+    const uGrantMove = {
+      v: 1 as const, ws: f.v.ws, request: "r_move", vault: vaultId, item: item.id, mode: "browser" as const,
+      hosts: ["example.com"], scope: "hour" as const, exp: nowSec + 3600,
+      secret: seal(reqPubMove, Buffer.from(JSON.stringify({ kind: "browser", name: "Site", fields: { cookies: JSON.stringify({ cookies: [], passkeys: [] }) } })), grantContext(f.v.ws, "r_move")),
+      at: nowSec,
+    };
+    const grantMove: Grant = {
+      ...uGrantMove,
+      sig: { key: f.v.signer.key, alg: "Ed25519", sig: sign(null, signedBytes(uGrantMove, TAG.grant), f.key).toString("hex") },
+    };
+    assert.equal(secrets.keeper.accept(f.state, vault1, item, reqMove, grantMove, "alice"), null);
+    assert.equal(secrets.keeper.hasGrant("r_move"), true);
+    memVaults.forgetVault(f.v.ws, vaultId);
+    assert.equal(secrets.keeper.hasGrant("r_move"), false, "direct VaultStore.forgetVault (move.vault.back) must proactively revoke active grant");
+
+    // 4. Opus R9 P1 & Astra R9 P1-3: mid-write `putCookies` deferred race + `passkeysIn` race leave ZERO credentials!
+    fvActive = true;
+    fvRunning = true;
+    let releasePutCookies!: () => void;
+    const putCookiesGate = new Promise<void>((r) => { releasePutCookies = r; });
+    putCookiesHook = async () => putCookiesGate;
+    putPasskeysCalls = 0;
+    const samplePasskey = { id: "pk1", rpId: "race.example", userHandle: "u", privateKey: "k", signCount: 0, isResidentCredential: true };
+    const racePayload = JSON.stringify({
+      cookies: [{ name: "tok", value: "secret", domain: "race.example" }],
+      passkeys: [samplePasskey],
     });
-    await browsers.revokeSignIn("s_race", "r_race");
-    resolveCtx("ctx_race");
-    await inflight;
-    (browsers as unknown as { context: (s: string) => Promise<string> }).context = origContext;
-    assert.equal(chromeSetCookies.length, beforeSetCount, "in-flight signIn cancelled by revokeSignIn must never write cookies");
+    const signInP = browsers.signIn("s_mid", {
+      request: "r_mid", workspace: f.v.ws, sites: ["race.example"], cookies: racePayload, until: nowSec + 3600,
+    });
+    // Wait a tick so `signIn` has registered `x` and is paused inside `putCookies`.
+    await new Promise((r) => setTimeout(r, 10));
+    const revokeP = browsers.revokeSignIn("s_mid", "r_mid");
+    const pkRaceP = browsers.passkeysIn("s_mid", { request: "r_mid", sites: ["race.example"], cookies: racePayload });
+    releasePutCookies();
+    await Promise.all([signInP, revokeP, pkRaceP]);
+    putCookiesHook = null;
+    assert.equal(putPasskeysCalls, 0, "revoked mid-write signIn and passkeysIn must not write passkeys after revoke");
+    assert.deepEqual(fvCookies.get("s_mid"), [], "mid-write revoked cookies must be completely cleared after signIn completes");
+    assert.deepEqual(fvPasskeys.get("s_mid") ?? [], [], "mid-write revoked passkeys must remain empty");
   } finally {
+    stopVaults();
     await browsers.close();
     await secrets.close();
     memDb.close();

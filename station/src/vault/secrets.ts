@@ -187,7 +187,7 @@ export type SignIns = {
   /// (`station`: where sign-ins were made before chats had browsers of their own), as JSON; the browser started if need be.
   cookies(session: string, sites: string[], station: boolean): Promise<string>;
   /// The passkeys of a sign-in still granted put into `session`'s chat's browser again (passkeysAgain).
-  passkeysIn?(session: string, d: { sites: string[]; cookies: string }): Promise<void>;
+  passkeysIn?(session: string, d: { request?: string; sites: string[]; cookies: string }): Promise<void>;
   /// Grant `request`'s sign-in put into `session`'s chat's browser until `until` (unix seconds): its cookies of `sites`
   /// set now, taken out again then.
   signIn(session: string, d: { request: string; workspace?: string; sites: string[]; cookies: string; until: number }): Promise<void>;
@@ -2517,7 +2517,7 @@ export class Secrets {
         this.#signIn(h.request);
         continue;
       }
-      void this.#d.browsers.passkeysIn(session, { sites: h.grant.hosts, cookies }).catch((e) =>
+      void this.#d.browsers.passkeysIn(session, { request: h.request.id, sites: h.grant.hosts, cookies }).catch((e) =>
         log.warn("vault", "a sign-in's passkeys could not be put into its chat's browser again", { request: h.request.id, error: (e as Error).message }));
     }
   }

@@ -149,6 +149,7 @@ export class VaultStore {
   readonly #db: DatabaseSync;
   /// Moves on with each vault or box certificate written here (`version`).
   #version = 0;
+  readonly #onChange = new Set<(ws: string) => void>();
 
   constructor(db: DatabaseSync) {
     this.#db = db;
@@ -160,6 +161,16 @@ export class VaultStore {
   /// workspace is not in security mode, cloud/vault-lock.ts) is made again only then.
   version(): number {
     return this.#version;
+  }
+
+  /// Subscribe to committed vault mutations (`putVault`, `putVaultIf`, `putVaultChecked`, `forgetVault`).
+  onChange(f: (ws: string) => void): () => void {
+    this.#onChange.add(f);
+    return () => this.#onChange.delete(f);
+  }
+
+  #emitChange(ws: string) {
+    for (const f of this.#onChange) f(ws);
   }
 
   /// Every vault of a workspace held here, latest versions.
@@ -245,6 +256,7 @@ export class VaultStore {
     const save = this.#db.prepare("INSERT INTO vaults (ws, id, seq, body) VALUES (?, ?, ?, ?) ON CONFLICT (ws, id) DO UPDATE SET seq = excluded.seq, body = excluded.body");
     if (!v.deleted) {
       save.run(v.ws, v.id, v.seq, JSON.stringify(v));
+      this.#emitChange(v.ws);
       return;
     }
     // A failure or interruption while deleting the items must not leave the deleted version beside its old items.
@@ -257,6 +269,7 @@ export class VaultStore {
       this.#db.prepare("DELETE FROM vault_ask_signers WHERE ws = ? AND vault = ?").run(v.ws, v.id);
       this.#db.prepare("DELETE FROM vault_joins WHERE ws = ? AND vault = ?").run(v.ws, v.id);
       this.#db.exec("RELEASE vault_delete");
+      this.#emitChange(v.ws);
     } catch (error) {
       try { this.#db.exec("ROLLBACK TO vault_delete; RELEASE vault_delete"); } catch { /* SQLite may already have rolled back. */ }
       throw error;
@@ -293,7 +306,9 @@ export class VaultStore {
     const needsTx = Boolean(v.deleted) || opts?.approveJoin !== undefined || (opts?.addedSubs !== undefined && opts.addedSubs.length > 0);
     if (!needsTx) {
       this.#version++;
-      return save() ? "saved" : "conflict";
+      const saved = save();
+      if (saved) this.#emitChange(v.ws);
+      return saved ? "saved" : "conflict";
     }
     this.#db.exec("BEGIN IMMEDIATE");
     try {
@@ -341,6 +356,7 @@ export class VaultStore {
         for (const sub of opts.addedSubs) bump.run(v.ws, v.id, sub);
       }
       this.#db.exec("COMMIT");
+      this.#emitChange(v.ws);
       return "saved";
     } catch (error) {
       try { this.#db.exec("ROLLBACK"); } catch { /* SQLite may already have rolled back. */ }
@@ -382,6 +398,7 @@ export class VaultStore {
     this.#db.prepare("DELETE FROM vault_ask_signers WHERE ws = ? AND vault = ?").run(ws, id);
     this.#db.prepare("DELETE FROM vault_joins WHERE ws = ? AND vault = ?").run(ws, id);
     this.#db.prepare("DELETE FROM vaults WHERE ws = ? AND id = ?").run(ws, id);
+    this.#emitChange(ws);
   }
 
   putItem(i: Item): void {

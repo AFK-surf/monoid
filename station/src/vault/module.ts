@@ -82,9 +82,10 @@ export const VaultLive = Layer.effectDiscard(
       browsers: browserSignIns(browsers),
     });
     yield* Effect.addFinalizer(() => Effect.promise(() => secrets.close()));
+    const stopVaults = vaults.onChange((ws) => secrets.recheck(ws));
     const stopCloud = cloud.listen(() => secrets.recheck());
     const stopPersons = personChainsOf(cloud).watch(() => secrets.recheck());
-    yield* Effect.addFinalizer(() => Effect.sync(() => { stopCloud(); stopPersons(); }));
+    yield* Effect.addFinalizer(() => Effect.sync(() => { stopVaults(); stopCloud(); stopPersons(); }));
     // (the use index's program let go with the readers' idle ones when the station is short of memory)
     (yield* Readers).onTrim(() => secrets.trimIdle());
     browsers.onTakenOut((session, request, cookies, workspace) => secrets.renewed(session, request, cookies, workspace));
@@ -160,7 +161,7 @@ export const VaultLive = Layer.effectDiscard(
     }
     void previous.gone.then(came, came);
     parts.routes([
-      ...vaultRoutes({ vaults, lock: (ws, viewer) => lock(ws, viewer), chains: (ws) => cloud.vaultChains(ws, held), events, beforeWrite: () => writes.wait(), boxed: (l, cert) => secrets.boxed(l, cert), onVaultChanged: (ws) => secrets.recheck(ws) }),
+      ...vaultRoutes({ vaults, lock: (ws, viewer) => lock(ws, viewer), chains: (ws) => cloud.vaultChains(ws, held), events, beforeWrite: () => writes.wait(), boxed: (l, cert) => secrets.boxed(l, cert) }),
       ...requestRoutes({ secrets, plain: secrets.plain, lock: (ws, viewer) => lock(ws, viewer), events }),
       ...signInRoutes(signIns),
     ]);

@@ -31,9 +31,6 @@ export type VaultDeps = {
   /// A checked certificate is held: seal its person's waiting saves to it (vault/secrets.ts `boxed`). False says a
   /// conflicting write delayed reboxing; the certificate is already held and its retry is scheduled there.
   boxed?(lock: LockState, cert: BoxCert): boolean | void;
-  /// A vault version was persisted: proactively re-verify held grants whose approver may have been removed or whose
-  /// vault may have been deleted (`vault/secrets.ts` `recheck`).
-  onVaultChanged?(ws: string, vault: Vault): void;
 };
 
 /// A refusal with its code, which the core says as it is.
@@ -120,7 +117,7 @@ function workspaceCheckLock(l: LockState, prev: Vault | null, next: Vault): Lock
   return members === null ? l : { ...l, members };
 }
 
-export const routes = ({ vaults, lock, chains, events, boxed, onVaultChanged, beforeWrite }: VaultDeps): Route[] => {
+export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: VaultDeps): Route[] => {
   /// The lock of the viewer's workspace, or the refusal.
   const locked = (r: Request): LockState | Answer => lock(r.viewer.workspace, r.viewer) ?? NEEDS_LOCK();
   const isAnswer = (v: LockState | Answer): v is Answer => "status" in v;
@@ -293,7 +290,6 @@ export const routes = ({ vaults, lock, chains, events, boxed, onVaultChanged, be
             return refuse(409, "join_cancelled", "that join request was cancelled or superseded before approval");
           }
           if (writeRes === "conflict") continue;
-          onVaultChanged?.(next.ws, next);
           tell("vault", next, `vault\0${next.id}`, members(next));
           const gone = (prev?.members ?? []).filter((m) => !next.members.includes(m));
           let goneDevices: string[] = [];
