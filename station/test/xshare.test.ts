@@ -114,7 +114,7 @@ function station(id: string, roster: Roster): Station {
     },
     link: (chat) => `https://app.still.fail/o/${roster.workspace}/${id}/${chat}`,
     title: (chat) => `title of ${chat}`,
-    touches: (request) => [request?.args?.chat ?? request?.chat ?? request?.to].filter((c) => typeof c === "string"),
+    touches: (request) => [(request.args as { chat?: unknown } | undefined)?.chat ?? request.chat ?? request.to].filter((c): c is string => typeof c === "string"),
     inbox: async (peer, request) => (inbox.push({ peer, request }), { ok: true }),
   });
   all.set(id, me);
@@ -156,7 +156,7 @@ test("a chat shared with another workspace reaches its stations once a member sa
   await outside(p, x, { method: "session.read", tool: "chat_read", args: { chat: "c1" } });
   assert.equal(x.inbox.length, 1);
   await assert.rejects(outside(p, x, { method: "session.read", tool: "chat_read", args: { chat: "c2" } }), /not shared with your workspace/);
-  await assert.rejects(outside(p, x, { method: "session.message", to: "c1", text: "hi" }), /read only/);
+  await assert.rejects(outside(p, x, { method: "session.message", to: "c1", toWorkspace: W1, text: "hi" }), /read only/);
   await assert.rejects(outside(p, x, { method: "task.prepare" }), /not open to other workspaces/);
   await assert.rejects(outside(p, x, { method: "session.create" }), /not open to other workspaces/);
   await assert.rejects(outside(p, x, { method: "session.archive", chat: "c1" }), /not open to other workspaces/);
@@ -169,7 +169,7 @@ test("a chat shared with another workspace reaches its stations once a member sa
   // Written to once allowed.
   await x.xshare.share("c1", [{ workspace: W2, name: "Home", stations: w2.stations }], true, "a@x");
   await settle(x, p, q);
-  await outside(p, x, { method: "session.message", to: "c1", text: "hi" });
+  await outside(p, x, { method: "session.message", to: "c1", toWorkspace: W1, text: "hi" });
   assert.equal(x.inbox.length, 2);
   assert.equal(p.xshare.borrowed()[0]!.write, true);
 
@@ -230,9 +230,17 @@ test("a session that wrote to another workspace may be answered by it, no other"
   // One not taken lets it answer no other.
   await assert.rejects(p.xshare.send(X, { method: "session.message", session: "s2", to: "c1", toWorkspace: W1 }, async () => Promise.reject(new Error("refused"))), /refused/);
   assert.equal(x.xshare.address(P, { method: "session.message", session: "c1", to: "s1", toWorkspace: W2 }).workspace, W2);
-  await outside(x, p, { method: "session.message", session: "c1", to: "s1", text: "answer" });
+  // Missing or empty toWorkspace is refused with an "update this station" error on outside ingress (never defaults to envelope workspace).
+  await assert.rejects(outside(x, p, { method: "session.message", session: "c1", to: "s1", text: "missing tw" }), /update this station/);
+  await assert.rejects(outside(x, p, { method: "session.message", session: "c1", to: "s1", toWorkspace: "", text: "empty tw" }), /update this station/);
+  await assert.rejects(outside(x, p, { method: "session.put", session: "c1", to: "s1", id: "f1", offset: 0, data: "", final: true }), /update this station/);
+  await assert.rejects(outside(x, p, { method: "session.put", session: "c1", to: "s1", toWorkspace: "", id: "f1", offset: 0, data: "", final: true }), /update this station/);
+  await assert.rejects(outside(x, p, { method: "session.message", session: "c1", to: "s1", toWorkspace: 123, text: "bad tw" }), /invalid target workspace/);
+  await assert.rejects(outside(x, p, { method: "session.message", session: "c1", to: "s1", toWorkspace: W2, as: 123, text: "bad as" }), /invalid caller workspace/);
+  assert.equal(p.inbox.length, 0);
+  await outside(x, p, { method: "session.message", session: "c1", to: "s1", toWorkspace: W2, text: "answer" });
   assert.equal(p.inbox.length, 1);
-  await assert.rejects(outside(x, p, { method: "session.message", session: "c1", to: "s2", text: "unasked" }), /shares no chat/);
+  await assert.rejects(outside(x, p, { method: "session.message", session: "c1", to: "s2", toWorkspace: W2, text: "unasked" }), /shares no chat/);
   // A station of this workspace is asked as before: nothing added.
   assert.deepEqual(p.xshare.address(P, { method: "session.read" }), { method: "session.read" });
   // One asking for a workspace of its own it says (`as`) reaches what is shared with that one.
@@ -359,7 +367,7 @@ test("a multi-workspace host station shares chats from multiple source workspace
       },
       link: (chat) => `https://app.still.fail/o/${chatWs.get(chat) ?? rosters[0]!.workspace}/${id}/${chat}`,
       title: (chat) => `title of ${chat}`,
-      touches: (request) => [request?.args?.chat ?? request?.chat ?? request?.to].filter((c) => typeof c === "string"),
+      touches: (request) => [(request.args as { chat?: unknown } | undefined)?.chat ?? request.chat ?? request.to].filter((c): c is string => typeof c === "string"),
       inbox: async () => ({ ok: true }),
     });
     net.set(id, me);
@@ -520,14 +528,14 @@ test("real xshare.changed delivery and real cross-workspace read on multi-worksp
       link: (chat) => `https://app.still.fail/o/${chatWs.get(chat) ?? rosters[0]!.workspace}/${id}/${chat}`,
       title: (chat) => `title of ${chat}`,
       touches: (request) => {
-        const raw = request?.args?.chat ?? request?.chat ?? request?.to;
+        const raw = (request.args as { chat?: unknown } | undefined)?.chat ?? request.chat ?? request.to;
         if (typeof raw !== "string") return [];
         const m = /\/o\/[^/]+\/[^/]+\/([^/?#\s]+)/.exec(raw);
         return [m ? m[1]! : raw];
       },
       inbox: async (peer, request) => {
         inbox.push({ peer, request });
-        const raw = request?.args?.chat ?? request?.chat ?? "";
+        const raw = (request.args as { chat?: unknown } | undefined)?.chat ?? request.chat ?? "";
         const m = /\/o\/([^/]+)\/[^/]+\/([^/?#\s]+)/.exec(String(raw));
         return { ok: true, workspace: m?.[1] ?? "", chat: m?.[2] ?? raw, body: `content:${m?.[1]}:${m?.[2]}` };
       },

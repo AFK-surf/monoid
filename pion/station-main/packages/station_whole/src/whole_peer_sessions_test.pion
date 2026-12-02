@@ -296,11 +296,19 @@ test "w17f2: URL percent encoding, profile share/withheld filter, monotonic ts, 
   wps_assert(l_sse_s.contains("\"thread\":42") && l_sse_s.contains("\"kind\":\"message\"") && l_sse_s.contains("\"target\":null"), "letters SSE view has thread/kind/target: " + l_sse_s)
   wps_assert(l_sse_s.contains("\"attachments\":[{\"name\":\"doc.txt\"") && l_sse_s.contains("\"quotes\":[]") && l_sse_s.contains("\"declared\":null"), "letters SSE view has attachments/quotes/declared: " + l_sse_s)
 
-  // R8 Codex R7-1: `staged_file_name` matches Node `sha256(JSON.stringify([peer, from, id]))` byte-for-byte
-  let expected_staged = crypto::sha256_hex("[\"peer-a\",\"sess-1\",\"f-1\"]".to_bytes())
-  wps_assert(staged_file_name("peer-a", "sess-1", "f-1") == expected_staged, "staged_file_name matches Node JSON.stringify tuple hash")
-  let expected_esc = crypto::sha256_hex("[\"p\\\"1\",\"s\\\\2\",\"id-3\"]".to_bytes())
-  wps_assert(staged_file_name("p\"1", "s\\2", "id-3") == expected_esc, "staged_file_name JSON-escapes quotes and backslashes")
+  // R8 Codex R7-1 + PR #9825 round-5 P2-3: `staged_file_name` matches Node `sha256(JSON.stringify([peer, from, to, destWs, id]))` byte-for-byte
+  let expected_staged = crypto::sha256_hex("[\"peer-a\",\"sess-1\",\"to-1\",\"ws-3\",\"f-1\"]".to_bytes())
+  wps_assert(staged_file_name("peer-a", "sess-1", "to-1", "ws-3", "f-1") == expected_staged, "staged_file_name matches Node JSON.stringify 5-tuple hash")
+  let expected_esc = crypto::sha256_hex("[\"p\\\"1\",\"s\\\\2\",\"t/3\",\"w:4\",\"id-3\"]".to_bytes())
+  wps_assert(staged_file_name("p\"1", "s\\2", "t/3", "w:4", "id-3") == expected_esc, "staged_file_name JSON-escapes quotes and backslashes")
+  wps_assert(
+    staged_file_name("peer-a", "sess-1", "to-1", "ws-3", "f-1") != staged_file_name("peer-a", "sess-1", "to-2", "ws-3", "f-1"),
+    "staged_file_name binds destination session",
+  )
+  wps_assert(
+    staged_file_name("peer-a", "sess-1", "to-1", "ws-3", "f-1") != staged_file_name("peer-a", "sess-1", "to-1", "ws-1", "f-1"),
+    "staged_file_name binds destination workspace",
+  )
 
   // R8 LIVE P1: `ps_format_chat_session_key` formats Node `chat:c-<10hex>`
   wps_assert(ps_format_chat_session_key("0123456789") == "chat:c-0123456789", "session key format is chat:c-<10hex>")
@@ -601,13 +609,74 @@ test "disabledModels blocks all-disabled default pick, unstrict fallback, and Fu
   wps_assert(!station_drivers::profile_serves_model(agy, Some("gemini-4-pro-high")), "profile_serves_model refuses disabled agy tier")
 }
 
-test "pr9825 round-3 P1: ps_target_ws_allowed enforces explicit toWorkspace against actual destination session workspace" {
+test "pr9825 round-3 P1 + round-5 P1-2: ps_write_ws_check and ps_target_ws_allowed refuse cross-workspace caller as != dest and enforce toWorkspace" {
   let no_tw = base_codec::json_obj([("method", base_codec::json_str("session.message"))])
   let match_w2 = base_codec::json_obj([("toWorkspace", base_codec::json_str("W2"))])
   let stale_w3 = base_codec::json_obj([("toWorkspace", base_codec::json_str("W3"))])
-  wps_assert(ps_target_ws_allowed("W2", "W2", no_tw), "matching envelope without toWorkspace allowed")
+  wps_assert(ps_target_ws_allowed("W2", "W2", no_tw), "matching envelope without as/toWorkspace allowed for same-workspace")
   wps_assert(ps_target_ws_allowed("W2", "W2", match_w2), "matching envelope and toWorkspace allowed")
   wps_assert(!ps_target_ws_allowed("W2", "W2", stale_w3), "stale W3 link must not deliver to W2 session")
   wps_assert(!ps_target_ws_allowed("W1", "W2", stale_w3), "moved W1 session must not accept W3 link over W2 envelope")
   wps_assert(!ps_target_ws_allowed("W1", "W2", no_tw), "envelope mismatch rejected")
+
+  // PR #9825 round-5 P1-2: a Node station in W2+W3 sends for its W2 session to a W3 Pion host with `as: W2`
+  // over the W3 local peer route. Both session.message and session.put MUST be refused!
+  let ro_guest_msg = base_codec::json_obj([
+    ("method", base_codec::json_str("session.message")),
+    ("as", base_codec::json_str("W2")),
+    ("toWorkspace", base_codec::json_str("W3")),
+    ("session", base_codec::json_str("s-w2")),
+    ("to", base_codec::json_str("c-w3")),
+    ("text", base_codec::json_str("unauthorized write from read-only guest")),
+  ])
+  let ro_guest_put = base_codec::json_obj([
+    ("method", base_codec::json_str("session.put")),
+    ("as", base_codec::json_str("W2")),
+    ("toWorkspace", base_codec::json_str("W3")),
+    ("session", base_codec::json_str("s-w2")),
+    ("to", base_codec::json_str("c-w3")),
+    ("id", base_codec::json_str("f-1")),
+    ("offset", base_codec::json_int(0)),
+    ("data", base_codec::json_str("")),
+    ("final", base_codec::json_bool(true)),
+  ])
+  wps_assert(!ps_target_ws_allowed("W3", "W3", ro_guest_msg), "W3 chat must refuse session.message with as=W2")
+  wps_assert(!ps_target_ws_allowed("W3", "W3", ro_guest_put), "W3 chat must refuse session.put with as=W2")
+  match ps_write_ws_check("W3", "W3", ro_guest_msg) {
+    Err(msg) => wps_assert(msg.contains("another workspace"), "expected cross-workspace refusal, got: " + msg)
+    Ok(()) => panic("expected refusal for session.message with as=W2")
+  }
+  match ps_write_ws_check("W3", "W3", ro_guest_put) {
+    Err(msg) => wps_assert(msg.contains("another workspace"), "expected cross-workspace refusal, got: " + msg)
+    Ok(()) => panic("expected refusal for session.put with as=W2")
+  }
+
+  // Explicit `as` present with missing or empty `toWorkspace` is refused with an update-this-station error.
+  let as_w3_missing_tw = base_codec::json_obj([
+    ("method", base_codec::json_str("session.message")),
+    ("as", base_codec::json_str("W3")),
+  ])
+  match ps_write_ws_check("W3", "W3", as_w3_missing_tw) {
+    Err(msg) => wps_assert(msg.contains("update this station"), "expected update-this-station refusal, got: " + msg)
+    Ok(()) => panic("expected refusal when as is set without toWorkspace")
+  }
+
+  // Non-string `as` or `toWorkspace` fails closed.
+  let bad_as = base_codec::json_obj([("as", base_codec::json_int(2)), ("toWorkspace", base_codec::json_str("W3"))])
+  let bad_tw = base_codec::json_obj([("toWorkspace", base_codec::json_int(3))])
+  wps_assert(!ps_target_ws_allowed("W3", "W3", bad_as), "non-string as must be rejected")
+  wps_assert(!ps_target_ws_allowed("W3", "W3", bad_tw), "non-string toWorkspace must be rejected")
+
+  // Same-workspace `as: W3` with matching `toWorkspace: W3` and omitted `as` are both accepted.
+  let same_as_w3 = base_codec::json_obj([
+    ("method", base_codec::json_str("session.message")),
+    ("as", base_codec::json_str("W3")),
+    ("toWorkspace", base_codec::json_str("W3")),
+  ])
+  let omitted_as_w3 = base_codec::json_obj([
+    ("method", base_codec::json_str("session.put")),
+    ("toWorkspace", base_codec::json_str("W3")),
+  ])
+  wps_assert(ps_target_ws_allowed("W3", "W3", same_as_w3), "same-workspace as=W3 with toWorkspace=W3 allowed")
+  wps_assert(ps_target_ws_allowed("W3", "W3", omitted_as_w3), "omitted as with matching toWorkspace=W3 allowed")
 }

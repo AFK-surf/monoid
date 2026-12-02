@@ -862,12 +862,14 @@ fn handle_session_file(
   }
 }
 
-/// 1:1 with Node `station/src/sessions/peer-files.ts:250`: `sha256(JSON.stringify([peer, from, id]))`.
-pub fn staged_file_name(peer : String, from : String, id : String) -> String {
+/// 1:1 with Node `station/src/sessions/peer-files.ts`: `sha256(JSON.stringify([peer, from, to, destWs, id]))`.
+pub fn staged_file_name(peer : String, from : String, to : String, dest_ws : String, id : String) -> String {
   let payload = base_codec::json_stringify(
     base_codec::json_arr([
       base_codec::json_str(peer),
       base_codec::json_str(from),
+      base_codec::json_str(to),
+      base_codec::json_str(dest_ws),
       base_codec::json_str(id),
     ]),
   )
@@ -906,15 +908,44 @@ fn sweep_staged_dir(rroot : String, dir : String, sep : String, now_ms : Int64) 
   }
 }
 
-/// Pure destination-workspace check for `session.put` and `session.message`:
-/// the session's actual workspace (`session_ws`) must match the peer envelope's workspace (`envelope_ws`),
-/// and when the sender explicitly selected `req.toWorkspace`, it must match `session_ws` too.
-pub fn ps_target_ws_allowed(session_ws : String, envelope_ws : String, req : base_codec::Json) -> Bool {
-  if session_ws != envelope_ws {
-    return false
+/// Destination- and caller-workspace check for `session.put` and `session.message` writes:
+/// - Until Pion implements outside writes with share checks, refuses any write whose explicit caller
+///   workspace (`as`) is non-string or non-empty and differs from `session_ws` / `envelope_ws`.
+/// - When explicit `as` is non-empty, requires a non-empty `toWorkspace` matching `session_ws`.
+/// - Requires `session_ws == envelope_ws` and, when `toWorkspace` is present, requires it to be a string
+///   matching `session_ws` (or empty when `as` is omitted on a same-workspace call).
+pub fn ps_write_ws_check(session_ws : String, envelope_ws : String, req : base_codec::Json) -> Result[Unit, String] {
+  let caller_as = match base_codec::json_get(req, "as") {
+    Some(base_codec::Json::Null) | None => ""
+    Some(base_codec::Json::Str(s)) => s
+    Some(_) => return Err("invalid caller workspace")
   }
-  let req_target_ws = station_common::json_str_field(req, "toWorkspace").unwrap_or("")
-  req_target_ws.length() == 0 || req_target_ws == session_ws
+  if caller_as.length() > 0 && (caller_as != session_ws || caller_as != envelope_ws) {
+    return Err("that chat is not open to writes from another workspace")
+  }
+  let req_target_ws = match base_codec::json_get(req, "toWorkspace") {
+    Some(base_codec::Json::Null) | None => ""
+    Some(base_codec::Json::Str(s)) => s
+    Some(_) => return Err("invalid target workspace")
+  }
+  if caller_as.length() > 0 && req_target_ws.length() == 0 {
+    return Err("cross-workspace delivery requires a target workspace: update this station and try again")
+  }
+  if session_ws != envelope_ws {
+    return Err("destination workspace mismatch")
+  }
+  if req_target_ws.length() > 0 && req_target_ws != session_ws {
+    return Err("destination workspace mismatch")
+  }
+  Ok(())
+}
+
+/// Pure destination- and caller-workspace check for `session.put` and `session.message`.
+pub fn ps_target_ws_allowed(session_ws : String, envelope_ws : String, req : base_codec::Json) -> Bool {
+  match ps_write_ws_check(session_ws, envelope_ws, req) {
+    Ok(()) => true
+    Err(_) => false
+  }
 }
 
 fn handle_session_put(
@@ -925,6 +956,10 @@ fn handle_session_put(
   bin_opt : Option[Bytes],
   now_ms : Int64,
 ) -> PeerSessionRpcOutcome {
+  match ps_write_ws_check(ws, ws, req) {
+    Ok(()) => ()
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
   let st = match core.store.require_open() {
     Ok(s) => s
     Err(e) => return PeerSessionRpcOutcome::Err(e)
@@ -936,10 +971,16 @@ fn handle_session_put(
     return PeerSessionRpcOutcome::Err("a file needs session, id and offset")
   }
   let home_ws = core.config.home_workspace
-  match session_effective_ws(st, to, home_ws) {
+  let target_ws = match session_effective_ws(st, to, home_ws) {
     Ok(Some(tws)) => {
-      if !ps_target_ws_allowed(tws, ws, req) {
-        return PeerSessionRpcOutcome::Err("no session " + to + " on this station (it may have been deleted)")
+      match ps_write_ws_check(tws, ws, req) {
+        Ok(()) => tws
+        Err(e) => {
+          if e == "destination workspace mismatch" {
+            return PeerSessionRpcOutcome::Err("no session " + to + " on this station (it may have been deleted)")
+          }
+          return PeerSessionRpcOutcome::Err(e)
+        }
       }
     }
     _ => return PeerSessionRpcOutcome::Err("no session " + to + " on this station (it may have been deleted)")
@@ -948,7 +989,7 @@ fn handle_session_put(
   let rroot = remote_root(core)
   let dir = staged_dir(core)
   let _ = station_sys::mkdir_p(dir)
-  let fname = staged_file_name(peer, from, id)
+  let fname = staged_file_name(peer, from, to, target_ws, id)
   let part_name = fname + ".part"
   let part_rel = "staged/" + part_name
   let dst_rel = "staged/" + fname
@@ -1047,6 +1088,10 @@ fn handle_session_message(
   now_ms : Int64,
   hooks : PeerSessionHooks,
 ) -> PeerSessionRpcOutcome {
+  match ps_write_ws_check(ws, ws, req) {
+    Ok(()) => ()
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
   let st = match core.store.require_open() {
     Ok(s) => s
     Err(e) => return PeerSessionRpcOutcome::Err(e)
@@ -1063,8 +1108,14 @@ fn handle_session_message(
     _ => return PeerSessionRpcOutcome::Err("no session " + target + " on this station (it may have been deleted)")
   }
   let target_ws = match target_row.ws { Some(w) => if w.length() > 0 { w } else { home_ws }, None => home_ws }
-  if !ps_target_ws_allowed(target_ws, ws, req) {
-    return PeerSessionRpcOutcome::Err("no session " + target + " on this station (it may have been deleted)")
+  match ps_write_ws_check(target_ws, ws, req) {
+    Ok(()) => ()
+    Err(e) => {
+      if e == "destination workspace mismatch" {
+        return PeerSessionRpcOutcome::Err("no session " + target + " on this station (it may have been deleted)")
+      }
+      return PeerSessionRpcOutcome::Err(e)
+    }
   }
   let (tid, _, ch, tts, _) = match session_home_or_latest_thread(st, target) {
     Ok(t) => t
@@ -1115,7 +1166,7 @@ fn handle_session_message(
         if fid.length() == 0 {
           return PeerSessionRpcOutcome::Err("file " + fname + " did not all arrive: send it again")
         }
-        let sname = staged_file_name(peer, from, fid)
+        let sname = staged_file_name(peer, from, target, target_ws, fid)
         let raw = match station_sys::read_under_nofollow(rroot, "staged/" + sname, 0L, PEER_SESSION_MAX_SENT_BYTES + 1L) {
           Some((b, sz)) => if b.length().to_int64() == sz { b } else { return PeerSessionRpcOutcome::Err("file " + fname + " did not all arrive: send it again") }
           None => return PeerSessionRpcOutcome::Err("file " + fname + " did not all arrive: send it again")
@@ -3396,11 +3447,19 @@ pub fn handle_whole_peer_sessions_rpc(
     if core.api.read_only_handover {
       return PeerSessionRpcOutcome::Err("station is in read-only handover mode")
     }
+    match ps_write_ws_check(ws, ws, req) {
+      Ok(()) => ()
+      Err(e) => return PeerSessionRpcOutcome::Err(e)
+    }
     return handle_session_put(core, peer, ws, req, bin_opt, now_ms)
   }
   if method == "session.message" {
     if core.api.read_only_handover {
       return PeerSessionRpcOutcome::Err("station is in read-only handover mode")
+    }
+    match ps_write_ws_check(ws, ws, req) {
+      Ok(()) => ()
+      Err(e) => return PeerSessionRpcOutcome::Err(e)
     }
     return handle_session_message(core, peer, ws, req, now_ms, hooks)
   }

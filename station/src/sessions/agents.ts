@@ -108,7 +108,7 @@ import { CREATE, CREATE_PRESET, CREATE_SPEED, CREATE_PRESET_SPEED, CREATE_PRESET
 import { ARCHIVE, archiveForPeer } from "./chat-archive.ts";
 import { CONFIGURE, configureForPeer } from "./chat-configure.ts";
 import { PROJECTS_NAMES, THREAD_CLASSIFY, classifyForPeer, projectNamesForPeer } from "./projects.ts";
-import { chatsTouched, forPeer, LIST, listForPeer, READ } from "./others.ts";
+import { chatsTouched, forPeer, LIST, listForPeer, READ, validateWirePeerRequest } from "./others.ts";
 import { FILE, fileForPeer, PUT, putForPeer } from "./peer-files.ts";
 import { reviewUndecided, startReview } from "./review.ts";
 import { readAgentEnvFrom } from "../ops/agent-env.ts";
@@ -551,8 +551,9 @@ export const AgentsLive = (control: Control) =>
       );
       // What other stations' sessions ask of this one's chats: those of the workspace asked in (`ws`; none: any, once
       // xshare checked what is shared). `targetWs`, when given, constrains the destination session's actual workspace.
-      const local = async (peer: string, request: any, ws: string | null = null, targetWs: string | null = null) => {
-        switch (request?.method) {
+      const local = async (peer: string, rawRequest: unknown, ws: string | null = null, targetWs: string | null = null) => {
+        const request = validateWirePeerRequest(rawRequest);
+        switch (request.method) {
           case READ:
             return forPeer(hub, peer, request, ws);
           case FILE:
@@ -570,7 +571,7 @@ export const AgentsLive = (control: Control) =>
           case CONFIGURE:
             return configureForPeer(hub, request, ws, peer);
           case PROJECTS_NAMES:
-            return projectNamesForPeer(hub, ws, typeof request?.check === "string" ? request.check : undefined);
+            return projectNamesForPeer(hub, ws, typeof request.check === "string" ? request.check : undefined);
           case THREAD_CLASSIFY:
             return classifyForPeer(hub, request, ws);
           case LIST:
@@ -583,8 +584,12 @@ export const AgentsLive = (control: Control) =>
       };
       // A station of the workspace asking for a session of another of its workspaces (`as`)
       // reaches what is shared with that one only.
-      const inbox = async (peer: string, request: any, workspace?: string) =>
-        typeof request?.as === "string" && workspace !== undefined && request.as !== workspace ? xshare.outside(peer, request, workspace) : local(peer, request, workspace ?? null);
+      const inbox = async (peer: string, rawRequest: unknown, workspace?: string) => {
+        const request = validateWirePeerRequest(rawRequest);
+        return typeof request.as === "string" && request.as !== "" && workspace !== undefined && request.as !== workspace
+          ? xshare.outside(peer, request, workspace)
+          : local(peer, request, workspace ?? null);
+      };
       remote.setInbox(inbox);
       // Chats shared with other workspaces, and theirs shared with this one: their stations are
       // asked and heard through it, for those chats only.

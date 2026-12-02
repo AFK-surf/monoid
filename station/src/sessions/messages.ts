@@ -10,7 +10,7 @@ import { type Args, jsString, slackWithFiles } from "./args.ts";
 import { attach } from "./conversations.ts";
 import type { Hub } from "./hub.ts";
 import { Refused } from "../jobs/remote.ts";
-import { fromBefore, inTargetWorkspace, linkedStation, named, peersOf, reachable, resolveDeliveryTarget, scopeOf, sessionThreadOf } from "./others.ts";
+import { assertDeliveryTargetAllowed, deliveryOf, fromBefore, linkedStation, named, resolveDeliveryTarget, resolveHandoverTargetWs, scopeOf, sessionThreadOf, validateWirePeerRequest } from "./others.ts";
 import { claim, sendable, sendAlong } from "./peer-files.ts";
 import { dir as thumbsDir, keep } from "../drive/thumbs.ts";
 
@@ -114,7 +114,7 @@ export async function sessionSend(hub: Hub, key: string, args: Args): Promise<st
   const here = link !== null ? linkedStation(link) : null;
   const remote = resolveDeliveryTarget(hub, key, to, here);
   if (remote !== null) {
-    const call = peersOf(hub, key);
+    const call = deliveryOf(hub, key);
     if (!call) throw new Error("other stations cannot be reached from this one yet");
     const files = await sendable(hub, key, paths);
     const request: PeerMessageRequest = { method: METHOD, session: key, to: remote.session, toWorkspace: remote.toWorkspace, text, from: { title, link } };
@@ -164,55 +164,90 @@ export async function sessionSend(hub: Hub, key: string, args: Args): Promise<st
   return `Sent to ${place} (agents there: ${targets.join(", ")}). They answer with session_send to your chat.`;
 }
 
+/// Runtime-validated wire `session.message` request.
+type DecodedPeerMessage = {
+  text: string;
+  target: string;
+  from: string;
+  toWorkspace: string | null;
+  as: string | null;
+  fromTitle: string;
+  fromLink: string | null;
+  files: unknown;
+  opened: boolean;
+};
+
+function decodeWireMessageRequest(raw: unknown): DecodedPeerMessage {
+  const request = validateWirePeerRequest(raw);
+  const text = typeof request.text === "string" ? request.text.trim() : "";
+  const target = typeof request.to === "string" ? request.to : "";
+  const from = typeof request.session === "string" ? request.session : "";
+  if (text === "" || target === "" || from === "" || chars(text) > MAX_TEXT) {
+    throw new Error(`a message needs to, session and text (at most ${MAX_TEXT} characters)`);
+  }
+  const toWorkspace = typeof request.toWorkspace === "string" && request.toWorkspace !== "" ? request.toWorkspace : null;
+  const callerAs = typeof request.as === "string" && request.as !== "" ? request.as : null;
+  const fromObj = request.from !== null && typeof request.from === "object" && !Array.isArray(request.from)
+    ? (request.from as Record<string, unknown>)
+    : null;
+  const fromTitle = typeof fromObj?.title === "string" && fromObj.title.trim() !== "" ? fromObj.title : from;
+  const fromLink = typeof fromObj?.link === "string" && fromObj.link !== "" ? fromObj.link : null;
+  return {
+    text,
+    target,
+    from,
+    toWorkspace,
+    as: callerAs,
+    fromTitle,
+    fromLink,
+    files: request.files,
+    opened: request.opened === true,
+  };
+}
+
 /// A message another station's session sent here (session_send there), from station `peer`. `ws`: the workspace it was
 /// sent in, whose chats (and those shared with it to write in) it reaches (null: any, as xshare/index.ts checked).
 /// `targetWs`: when given (or present as `request.toWorkspace`), the destination session must actually belong to it.
-export async function fromPeer(hub: Hub, peer: string, request: Json, ws: string | null = null, targetWs: string | null = null): Promise<Json> {
-  const text = typeof request?.text === "string" ? request.text.trim() : "";
-  const target = typeof request?.to === "string" ? request.to : "";
-  const from = typeof request?.session === "string" ? request.session : "";
-  if (text === "" || target === "" || from === "" || chars(text) > MAX_TEXT) throw new Error(`a message needs to, session and text (at most ${MAX_TEXT} characters)`);
-  const reqTargetWs = typeof request?.toWorkspace === "string" && request.toWorkspace !== "" ? request.toWorkspace : null;
+export async function fromPeer(hub: Hub, peer: string, rawRequest: unknown, ws: string | null = null, targetWs: string | null = null): Promise<Json> {
+  const decoded = decodeWireMessageRequest(rawRequest);
+  const { text, target, from, toWorkspace: reqTargetWs, as: callerAs } = decoded;
   if (reqTargetWs !== null && targetWs !== null && reqTargetWs !== targetWs) {
     throw new Error(`no session ${target} on this station (it may have been deleted)`);
   }
   const wantWs = reqTargetWs ?? targetWs;
   // (a chat handed from here to another station takes it there, as the sender would have sent it,
-  // preserving its required target workspace)
+  // preserving its required target workspace; never fall through to local delivery for a handed-over chat)
   const handed = hub.store.handedTo(target);
-  if (handed !== null && hub.peers() !== null && handed.station !== peer) {
-    const forwardWs = wantWs ?? handed.ws ?? ws ?? hub.wsOf(null);
-    if (forwardWs === null || forwardWs === "") {
+  if (handed !== null) {
+    if (hub.peers() === null || handed.station === peer) {
       throw new Error(`no session ${target} on this station (it may have been deleted)`);
     }
-    const forwarded: PeerMessageRequest & { workspace?: string; [key: string]: unknown } = {
-      ...request,
+    const forwardWs = resolveHandoverTargetWs(hub, target, handed.ws, ws, wantWs, callerAs);
+    const forwarded: PeerMessageRequest & { workspace?: string } = {
       method: METHOD,
       session: from,
       to: target,
       toWorkspace: forwardWs,
       text,
-      from: {
-        title: typeof request?.from?.title === "string" ? request.from.title : from,
-        link: typeof request?.from?.link === "string" ? request.from.link : null,
-      },
+      from: { title: decoded.fromTitle, link: decoded.fromLink },
+      ...(Array.isArray(decoded.files) ? { files: decoded.files as { id: string; name: string }[] } : {}),
+      ...(decoded.opened ? { opened: true } : {}),
       ...(ws !== null ? { workspace: ws } : {}),
     };
-    return await hub.peers()!(handed.station, forwarded);
+    return await hub.sendDelivery(handed.station, forwarded);
   }
-  if (hub.store.getSession(target) === null || !inTargetWorkspace(hub, target, wantWs) || !reachable(hub, target, ws, true)) {
-    throw new Error(`no session ${target} on this station (it may have been deleted)`);
-  }
+  const destWs = assertDeliveryTargetAllowed(hub, target, ws, wantWs, callerAs);
   const thread = sessionThreadOf(hub, target);
   if (hub.store.manuallyArchived(thread.thread.id)) throw new Error(`that chat was archived by hand: it takes no messages until someone restores it`);
   const targets = hub.store.threadSessions(thread.thread.id).map((m) => m.session);
-  // Files sent ahead of it (session.put), into the uploads of the session the chat's files are read from.
-  const files = await claim(hub, peer, from, targets[0] ?? target, request?.files);
-  const title = typeof request?.from?.title === "string" && request.from.title.trim() !== "" ? request.from.title : from;
-  const link = typeof request?.from?.link === "string" && request.from.link !== "" ? request.from.link : null;
+  // Files sent ahead of it (session.put), into the uploads of the session the chat's files are read from,
+  // bound to the addressed destination session and workspace.
+  const files = await claim(hub, peer, from, targets[0] ?? target, decoded.files, target, destWs);
+  const title = decoded.fromTitle;
+  const link = decoded.fromLink;
   // The first message of a chat that session opened here (chat_create there): headed as its opening.
   const opener = hub.store.openerOf(target);
-  const opened = request?.opened === true && opener !== null && opener.parentStation === peer && opener.parent === from;
+  const opened = decoded.opened && opener !== null && opener.parentStation === peer && opener.parent === from;
   // Not a session of this station: by its station and key, so it is never taken for one.
   const place = await postFrom(hub, thread, `${peer}/${from}`, title, link, text, targets, files, opened);
   // How the sender's chat keeps it: this chat by its title and link.

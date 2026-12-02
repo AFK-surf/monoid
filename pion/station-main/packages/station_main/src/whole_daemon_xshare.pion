@@ -985,6 +985,7 @@ pub fn xshare_reconcile_host_with(
     // Push `xshare.roster` so the host knows our workspace stations for `xshare.changed` pushes.
     if has_borrowed {
       let _ = xshare_push_roster_if_changed_with(
+        xshare,
         read_state,
         write_state,
         workspace_roster,
@@ -1002,8 +1003,11 @@ pub fn xshare_reconcile_host_with(
 /// Push `xshare.roster` to `host_station` when `own_ws` trusts `(host_station, target_ws)`,
 /// has borrowed chats from that tuple, and the current `own_ws` roster hash differs from
 /// `state.roster[list_key]` (1:1 with Node `station/src/xshare/index.ts:562-570`).
+/// Serializes pushes per `(own_ws, host_station, target_ws)` tuple so a join followed by a leave
+/// before the first ack never skips the correcting push or overwrites a newer hash with a stale one.
 /// Returns `true` when an `xshare.roster` RPC was dispatched.
 pub fn xshare_push_roster_if_changed_with(
+  xshare : XshareState,
   read_state : () -> Result[base_codec::Json, String],
   write_state : (base_codec::Json) -> Result[Unit, String],
   workspace_roster : () -> Option[(Array[base_codec::Json], String)],
@@ -1014,6 +1018,11 @@ pub fn xshare_push_roster_if_changed_with(
   host_station : String,
   target_ws : String,
 ) -> Bool {
+  let list_key = own_ws + "/" + host_station + "/" + target_ws
+  if xshare.roster_inflight.contains(list_key) {
+    xshare.roster_recheck.set(list_key, true)
+    return false
+  }
   let cur = match read_state() {
     Ok(j) => j
     Err(_) => return false
@@ -1028,7 +1037,6 @@ pub fn xshare_push_roster_if_changed_with(
     Some(pair) => pair
     None => return false
   }
-  let list_key = own_ws + "/" + host_station + "/" + target_ws
   let prev_hash = match base_codec::json_get(cur, "roster") {
     Some(r_obj) => live_json_str_f(r_obj, list_key)
     None => None
@@ -1036,6 +1044,8 @@ pub fn xshare_push_roster_if_changed_with(
   if prev_hash == Some(r_hash) {
     return false
   }
+  xshare.roster_inflight.set(list_key, true)
+  xshare.roster_recheck.remove(list_key)
   let roster_req = base_codec::json_obj([
     ("method", base_codec::json_str("xshare.roster")),
     ("workspace", base_codec::json_str(target_ws)),
@@ -1044,23 +1054,45 @@ pub fn xshare_push_roster_if_changed_with(
   ])
   ask_host_rpc(host_station, target_ws, roster_req, fn(r_res : Result[base_codec::Json, String]) -> Unit {
     match r_res {
-      Err(e) => if !xshare_is_refusal(e) {
-        on_retry(own_ws, host_station, target_ws)
-      }
-      Ok(_) => match read_state() {
-        Ok(cur_st) => {
-          let cur_r = match base_codec::json_get(cur_st, "roster") {
-            Some(base_codec::Json::Obj(fs)) => fs
-            _ => []
-          }
-          let next_r : Array[(String, base_codec::Json)] = []
-          for i in 0..<cur_r.length() {
-            if cur_r[i].0 != list_key { next_r.push(cur_r[i]) }
-          }
-          next_r.push((list_key, base_codec::json_str(r_hash)))
-          let _ = write_state(xshare_with_field(cur_st, "roster", base_codec::json_obj(next_r)))
+      Err(e) => {
+        xshare.roster_inflight.remove(list_key)
+        xshare.roster_recheck.remove(list_key)
+        if !xshare_is_refusal(e) {
+          on_retry(own_ws, host_station, target_ws)
         }
-        Err(_) => ()
+      }
+      Ok(_) => {
+        match read_state() {
+          Ok(cur_st) => {
+            let cur_r = match base_codec::json_get(cur_st, "roster") {
+              Some(base_codec::Json::Obj(fs)) => fs
+              _ => []
+            }
+            let next_r : Array[(String, base_codec::Json)] = []
+            for i in 0..<cur_r.length() {
+              if cur_r[i].0 != list_key { next_r.push(cur_r[i]) }
+            }
+            next_r.push((list_key, base_codec::json_str(r_hash)))
+            let _ = write_state(xshare_with_field(cur_st, "roster", base_codec::json_obj(next_r)))
+          }
+          Err(_) => ()
+        }
+        xshare.roster_inflight.remove(list_key)
+        xshare.roster_recheck.remove(list_key)
+        // Re-check live roster after ack so any change that happened while this push was in flight
+        // (e.g., join then leave back to the prior hash) immediately sends a correcting push.
+        let _ = xshare_push_roster_if_changed_with(
+          xshare,
+          read_state,
+          write_state,
+          workspace_roster,
+          ask_host_rpc,
+          on_retry,
+          own_ws,
+          home_ws,
+          host_station,
+          target_ws,
+        )
       }
     }
   })
@@ -1804,6 +1836,7 @@ pub fn xshare_reconcile_on_cloud_changed(ctx : DaemonCtx, st : WholeRuntimeState
     },
     fn(own_ws : String, host_st : String, target_ws : String) -> Unit {
       let _ = xshare_push_roster_if_changed_with(
+        st.updates_restore.xshare,
         read_state,
         write_state,
         fn() -> Option[(Array[base_codec::Json], String)] { xshare_workspace_roster(ctx, own_ws) },

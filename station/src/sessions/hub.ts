@@ -88,7 +88,7 @@ import { carrySubagents, goesAfresh, startsAfresh, toldCleared, toldLongChat, to
 import { serves } from "./pool.ts";
 import { archive } from "./lifecycle.ts";
 import { settled } from "./opened.ts";
-import type { CheckedPeerRequest, PeerSender } from "./others.ts";
+import { type PeerDeliveryRequest, type PeerSender, sendDelivery } from "./others.ts";
 import { untitledChat } from "./titles.ts";
 import { type Facts, shownFactsSoon } from "./image-size.ts";
 import { sandboxIndexEnabled } from "../store/sandbox-index.ts";
@@ -911,8 +911,7 @@ export class Hub {
     const call = this.peersHook;
     if (!call) return null;
     const effective = ws ?? this.homeWorkspace();
-    return <R extends Record<string, any>>(station: string, request: CheckedPeerRequest<R>) =>
-      call(station, { ...(effective !== null ? { workspace: effective } : {}), ...request } as CheckedPeerRequest<R & { workspace?: string }>);
+    return (station, request) => call(station, effective !== null ? { workspace: effective, ...request } : request);
   }
 
   /// Triggers a deduplicated background refresh of peer project names for `wsKey` without blocking the caller.
@@ -2598,6 +2597,12 @@ export class Hub {
 
   peers(): PeerSender | null {
     return this.peersHook;
+  }
+
+  /// Sends a typed delivery request (`session.message` / `session.put`) to another station via the registered peer hook.
+  sendDelivery(station: string, request: PeerDeliveryRequest): Promise<Json> {
+    if (!this.peersHook) throw new Error("other stations cannot be reached from this one yet");
+    return sendDelivery(this.peersHook, station, request);
   }
 
   /// Hooks chat_list up to the chats other workspaces share with this one (xshare/index.ts).

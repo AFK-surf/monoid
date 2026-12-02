@@ -12,7 +12,8 @@ import { threadHistory } from "./conversations.ts";
 import { threadsToldOf } from "./afresh.ts";
 import type { Hub } from "./hub.ts";
 import { Refused } from "../jobs/remote.ts";
-import { fetchAttachments, type Listed } from "./peer-files.ts";
+import { fetchAttachments, type Listed, type PeerPutRequest } from "./peer-files.ts";
+import type { PeerMessageRequest } from "./messages.ts";
 import { percentDecode } from "../api/request.ts";
 
 type Json = any;
@@ -26,6 +27,9 @@ const LIST_WAIT_MS = 20_000;
 /// What an agent named: a conversation, or a session (maybe one entry of its execution history).
 export type Named = { type: "thread"; thread: ThreadRow } | { type: "session"; key: string; entry: number | null };
 
+/// Error returned when a cross-workspace delivery (`session.message` / `session.put`) omits `toWorkspace`.
+export const MISSING_TARGET_WORKSPACE = "cross-workspace delivery requires a target workspace: update this station and try again";
+
 /// A remote chat destination resolved from a link or handover record, with its required target workspace.
 /// Keeping `toWorkspace` required from the moment a link or handover is parsed ensures no cross-station
 /// `session.put` or `session.message` path (direct, same-workspace shortcut, or handover) can drop it.
@@ -35,15 +39,96 @@ export type DeliveryTarget = {
   readonly toWorkspace: string;
 };
 
-/// Enforces at compile time that any `session.message` or `session.put` request passed across stations
-/// carries a non-optional `toWorkspace: string`.
-export type CheckedPeerRequest<R> =
-  R extends { method: "session.message" | "session.put" }
-    ? R & { toWorkspace: string }
-    : R;
+/// Cross-station delivery methods, which always require an explicit `toWorkspace`.
+export type DeliveryMethod = "session.message" | "session.put";
 
-/// A cross-station RPC caller that rejects `session.message` / `session.put` requests missing `toWorkspace` at compile time.
-export type PeerSender = <R extends Record<string, any>>(station: string, request: CheckedPeerRequest<R>) => Promise<Json>;
+/// Non-delivery cross-station RPC methods allowed on `PeerSender` (closed union so widened `string` variables
+/// cannot slip past compile-time `toWorkspace` enforcement).
+export type NonDeliveryMethod =
+  | "peers"
+  | "session.read"
+  | "session.file"
+  | "session.list"
+  | "session.create"
+  | "session.create.preset"
+  | "session.create.speed"
+  | "session.create.preset.speed"
+  | "session.create.preset.tui"
+  | "session.notice"
+  | "session.archive"
+  | "session.configure"
+  | "projects.names"
+  | "thread.classify";
+
+/// Strongly typed cross-station delivery request (`session.message` or `session.put`) with required `toWorkspace`.
+export type PeerDeliveryRequest = (PeerMessageRequest | PeerPutRequest) & { workspace?: string; as?: string };
+
+/// Wire envelope for delivery requests accepted by `PeerSender` / `ChatShares.send`.
+export type PeerDeliveryEnvelope = {
+  method: DeliveryMethod;
+  session: string;
+  to: string;
+  toWorkspace: string;
+  workspace?: string;
+  as?: string;
+  [key: string]: any;
+};
+
+/// Non-delivery cross-station RPC request with a closed literal `method`.
+export type PeerControlRequest = {
+  method: NonDeliveryMethod;
+  workspace?: string;
+  as?: string;
+  [key: string]: any;
+};
+
+/// Any cross-station RPC request: delivery methods require `toWorkspace: string`; other methods must be a closed literal
+/// (never a variable widened to `string`).
+export type PeerRequest = PeerDeliveryEnvelope | PeerControlRequest;
+
+/// Enforces at compile time that any `session.message`, `session.put`, or widened-`string` request passed across
+/// stations carries a non-optional `toWorkspace: string`.
+export type CheckedPeerRequest<R extends { method: string }> =
+  R extends { method: DeliveryMethod }
+    ? R & { toWorkspace: string }
+    : string extends R["method"]
+      ? R & { toWorkspace: string }
+      : R;
+
+/// Cross-station RPC caller that rejects delivery requests missing `toWorkspace` and widened-`string` methods at compile time.
+export type PeerSender = (station: string, request: PeerRequest) => Promise<Json>;
+
+/// Dedicated typed delivery entry point for `session.message` and `session.put` requests.
+export type DeliverySender = (station: string, request: PeerDeliveryRequest) => Promise<Json>;
+
+/// Validates a decoded wire peer request at ingress without copying (preserving any attached `[BYTES]` symbol).
+export function validateWirePeerRequest(raw: unknown): Record<string, unknown> {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("invalid peer request");
+  }
+  const req = raw as Record<string, unknown>;
+  if ("method" in req && req.method !== undefined && typeof req.method !== "string") {
+    throw new Error("invalid peer request method");
+  }
+  if ("as" in req && req.as !== undefined && req.as !== null && typeof req.as !== "string") {
+    throw new Error("invalid caller workspace");
+  }
+  if ("toWorkspace" in req && req.toWorkspace !== undefined && req.toWorkspace !== null && typeof req.toWorkspace !== "string") {
+    throw new Error("invalid target workspace");
+  }
+  if ("workspace" in req && req.workspace !== undefined && req.workspace !== null && typeof req.workspace !== "string") {
+    throw new Error("invalid workspace");
+  }
+  return req;
+}
+
+/// Sends a typed delivery request (`session.message` or `session.put`) through `call`, enforcing non-empty `toWorkspace`.
+export function sendDelivery(call: PeerSender, station: string, request: PeerDeliveryRequest): Promise<Json> {
+  if (typeof request.toWorkspace !== "string" || request.toWorkspace.trim() === "") {
+    throw new Error("target workspace is required");
+  }
+  return call(station, request);
+}
 
 /// admin/mod.rs `percent_decode`: %XX a byte, `+` a space, the rest as it is (UTF-8, lossy).
 export { percentDecode };
@@ -146,6 +231,13 @@ const chatKeyOf = (hub: Hub, t: ThreadRow) => t.home ?? hub.store.threadSessions
 /// The chats session `key` is in, by the keys they are shared by.
 const chatsOf = (hub: Hub, key: string) => new Set([key, ...hub.store.sessionThreads(key).map((t) => chatKeyOf(hub, t.thread))]);
 
+/// Effective workspace of session `key` on `hub` (its recorded `ws`, falling back to the hub's home workspace).
+export function sessionWorkspace(hub: Hub, key: string): string {
+  const row = hub.store.getSession(key);
+  if (row !== null && typeof row.ws === "string" && row.ws !== "") return row.ws;
+  return (typeof hub.wsOf === "function" ? hub.wsOf(null) : null) ?? "";
+}
+
 /// Whether session `key` matches an explicit target workspace `targetWs`: when the session row records a workspace
 /// or this hub knows its workspaces, the session's workspace must equal `targetWs`.
 export function inTargetWorkspace(hub: Hub, key: string, targetWs: string | null): boolean {
@@ -155,6 +247,14 @@ export function inTargetWorkspace(hub: Hub, key: string, targetWs: string | null
   if (typeof row.ws === "string" && row.ws !== "") return row.ws === targetWs;
   const home = typeof hub.wsOf === "function" ? hub.wsOf(null) : null;
   return home === null || home === targetWs;
+}
+
+/// Whether session `key`'s chat is shared with workspace `ws` (without extending share TTL).
+export function isSharedWith(hub: Hub, key: string, ws: string, write = false): boolean {
+  return [...chatsOf(hub, key)].some((c) => {
+    const share = hub.store.chatShare(c);
+    return share !== null && share.to.some((t) => t.workspace === ws) && (!write || share.write);
+  });
 }
 
 /// Whether workspace `ws` may reach session `key`'s chat: one of that workspace's, or one
@@ -168,6 +268,75 @@ export function reachable(hub: Hub, key: string, ws: string | null, write = fals
   });
   for (const c of shared) hub.store.usedChatShare(c, [ws]);
   return shared.length > 0;
+}
+
+/// Resolves and validates the target workspace when forwarding a delivery (`session.message` / `session.put`)
+/// for a handed-over session. Refuses cross-workspace deliveries missing `toWorkspace` with an update-station error.
+export function resolveHandoverTargetWs(
+  hub: Hub,
+  target: string,
+  handedWs: string | null,
+  ws: string | null,
+  wantWs: string | null,
+  callerAs: string | null,
+): string {
+  const multiWs = typeof hub.workspaces === "function" && hub.workspaces().length > 1;
+  if (wantWs === null) {
+    if (callerAs !== null || ws === null || (handedWs !== null ? handedWs !== ws : multiWs)) {
+      throw new Error(MISSING_TARGET_WORKSPACE);
+    }
+  }
+  const forwardWs = wantWs ?? handedWs ?? ws ?? (typeof hub.wsOf === "function" ? hub.wsOf(null) : null);
+  if (forwardWs === null || forwardWs === "") {
+    throw new Error(`no session ${target} on this station (it may have been deleted)`);
+  }
+  return forwardWs;
+}
+
+/// Enforces destination workspace and cross-workspace share authorization for a local `session.message` / `session.put`
+/// delivery, returning the destination session's effective workspace. Cross-workspace deliveries (including over the
+/// same-workspace-peer shortcut) MUST carry a non-empty `toWorkspace` or fail closed with `MISSING_TARGET_WORKSPACE`.
+export function assertDeliveryTargetAllowed(
+  hub: Hub,
+  target: string,
+  ws: string | null,
+  wantWs: string | null,
+  callerAs: string | null,
+): string {
+  if (hub.store.getSession(target) === null) {
+    throw new Error(`no session ${target} on this station (it may have been deleted)`);
+  }
+  if (callerAs !== null && wantWs === null) {
+    throw new Error(MISSING_TARGET_WORKSPACE);
+  }
+  if (ws !== null) {
+    if (hub.inWorkspace(target, ws)) {
+      if (!inTargetWorkspace(hub, target, wantWs)) {
+        throw new Error(`no session ${target} on this station (it may have been deleted)`);
+      }
+      return sessionWorkspace(hub, target);
+    }
+    // Cross-workspace delivery over the same-workspace-peer shortcut: refuse unshared targets as not found
+    // (avoiding existence leaks), and require an explicit matching `toWorkspace` before touching share TTL.
+    if (!isSharedWith(hub, target, ws, true)) {
+      throw new Error(`no session ${target} on this station (it may have been deleted)`);
+    }
+    if (wantWs === null) {
+      throw new Error(MISSING_TARGET_WORKSPACE);
+    }
+    if (!inTargetWorkspace(hub, target, wantWs)) {
+      throw new Error(`no session ${target} on this station (it may have been deleted)`);
+    }
+    reachable(hub, target, ws, true);
+    return sessionWorkspace(hub, target);
+  }
+  if (wantWs === null && typeof hub.workspaces === "function" && hub.workspaces().length > 1) {
+    throw new Error(MISSING_TARGET_WORKSPACE);
+  }
+  if (!inTargetWorkspace(hub, target, wantWs)) {
+    throw new Error(`no session ${target} on this station (it may have been deleted)`);
+  }
+  return sessionWorkspace(hub, target);
 }
 
 /// Whether a thread is a chat of workspace `ws` (null: any): its own session's, else its agents'; one without any is
@@ -190,10 +359,14 @@ export function peersOf(hub: Hub, key: string): PeerSender | null {
   const call = hub.peers();
   if (!call) return null;
   const ws = scopeOf(hub, key);
-  return ws === null
-    ? call
-    : <R extends Record<string, any>>(station: string, request: CheckedPeerRequest<R>) =>
-        call(station, { workspace: ws, ...request } as CheckedPeerRequest<R & { workspace: string }>);
+  return ws === null ? call : (station, request) => call(station, { workspace: ws, ...request });
+}
+
+/// Dedicated typed delivery sender scoped to session `key`'s workspace (`session.message` / `session.put`).
+export function deliveryOf(hub: Hub, key: string): DeliverySender | null {
+  const call = peersOf(hub, key);
+  if (!call) return null;
+  return (station, request) => sendDelivery(call, station, request);
 }
 
 /// What another station answers with when it is from before a request (it took it for a task).
@@ -278,7 +451,7 @@ export function chatsTouched(hub: Hub, request: Json): string[] {
       const to = typeof request?.to === "string" ? request.to : "";
       if (hub.store.getSession(to) === null) return [];
       const targetWs = typeof request?.toWorkspace === "string" && request.toWorkspace !== "" ? request.toWorkspace : null;
-      if (targetWs !== null && !inTargetWorkspace(hub, to, targetWs)) return [];
+      if (targetWs === null || !inTargetWorkspace(hub, to, targetWs)) return [];
       return [keyOf(sessionThreadOf(hub, to).thread)];
     }
   }

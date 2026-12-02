@@ -8,8 +8,10 @@ import { test } from "node:test";
 import { Refused } from "../src/jobs/remote.ts";
 import { newSession } from "../src/sessions/lifecycle.ts";
 import { fromPeer, sender } from "../src/sessions/messages.ts";
-import { chatsTouched, forPeer, READ } from "../src/sessions/others.ts";
+import { chatsTouched, type DeliverySender, forPeer, type PeerSender, READ, sendDelivery, validateWirePeerRequest } from "../src/sessions/others.ts";
 import { FILE, fileForPeer, PUT, putForPeer } from "../src/sessions/peer-files.ts";
+import { withBytes } from "../src/mesh/bus.ts";
+import { fileBytes } from "../src/mesh/files.ts";
 import { ChatShares } from "../src/xshare/index.ts";
 import { Cloud } from "../src/cloud/state.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
@@ -645,4 +647,263 @@ test("handover preserves link target workspace for both session.put and session.
     await Promise.all([aXshare.close(), bXshare.close()]);
     await Promise.all([aRig.close(), bRig.close()]);
   }
+});
+
+test("round-5 P1-1: missing or empty toWorkspace is refused on both outside and same-workspace shortcut paths for session.message and session.put", async () => {
+  const scenarios = [
+    { name: "outside ingress", hostInW2: false },
+    { name: "same-workspace shortcut", hostInW2: true },
+  ];
+
+  for (const sc of scenarios) {
+    const farWorkspaces = sc.hostInW2 ? ["W1", "W3", "W2"] : ["W1", "W3"];
+    const farRig = new Rig({ link: true, place: { workspace: "W1", station: "far" }, workspaces: farWorkspaces });
+    const w2Peers = sc.hostInW2
+      ? [{ id: "near", name: "laptop" }, { id: "far", name: "studio" }]
+      : [{ id: "near", name: "laptop" }];
+    const farCloud: any = Object.assign(Object.create(Cloud.prototype), {
+      peersCurrent: true,
+      lock: null,
+      state: {
+        station: "far",
+        workspace: "W1",
+        workspace_name: "One",
+        peers: [{ id: "far", name: "studio" }],
+        revocations: [],
+        joined: [
+          { workspace: "W3", workspace_name: "Three", peers: [{ id: "far", name: "studio" }], revocations: [] },
+          ...(sc.hostInW2 ? [{ workspace: "W2", workspace_name: "Home", peers: w2Peers, revocations: [] }] : []),
+        ],
+      },
+      listen: () => () => {},
+    });
+
+    const farLocal = async (peer: string, rawRequest: unknown, ws: string | null = null, targetWs: string | null = null) => {
+      const request = validateWirePeerRequest(rawRequest);
+      if (request.method === PUT) return putForPeer(farRig.hub, peer, request, ws, targetWs);
+      return fromPeer(farRig.hub, peer, request, ws, targetWs);
+    };
+
+    const farXshare = new ChatShares({
+      data: farRig.dir,
+      store: farRig.store,
+      cloud: farCloud,
+      ask: async () => ({ ok: true }),
+      link: (chat) => farRig.hub.link(chat) ?? null,
+      title: (chat) => sender(farRig.hub, chat)[0],
+      touches: (request) => chatsTouched(farRig.hub, request),
+      inbox: (peer, request, targetWs) => farLocal(peer, request, null, targetWs ?? null),
+      chatWs: (chat) => {
+        const ws = farRig.store.sessionWs(chat);
+        return ws === undefined ? null : (ws ?? farRig.hub.wsOf(null));
+      },
+    });
+
+    const [chatKey] = await newSession(farRig.hub, { runtime: "claude", createdBy: "a@x", ws: "W3", title: "W3 Chat" });
+    await farXshare.share(chatKey, [{ workspace: "W2", name: "Home", stations: w2Peers }], true, "a@x");
+    // Move chat from W3 -> W1 while keeping writable W2 share (simulating the older-sender misdelivery hazard).
+    farRig.store.setSessionsWs("W3", "W1");
+
+    const chatRow = farRig.store.getSession(chatKey)!;
+    const chatThread = farRig.store.homeChat(chatKey)!;
+    const uploadsDir = join(chatRow.workspace, "uploads");
+    const stagedDir = join(farRig.dir, "remote", "staged");
+    const sampleFile = join(farRig.dir, "sample.txt");
+    writeFileSync(sampleFile, "must-not-stage");
+
+    const sendRaw = async (req: Record<string, unknown>) => {
+      if (!sc.hostInW2) return farXshare.outside("near", req, "W1");
+      // Same-workspace shortcut over W2 (no `as`, as an older station in W2 sends to a W2+W1+W3 host).
+      if (typeof req.as === "string" && req.as !== "" && req.as !== "W2") return farXshare.outside("near", req, "W2");
+      return farLocal("near", req, "W2");
+    };
+
+    const badPayloads: Record<string, unknown>[] = [
+      { method: "session.message", session: "s-old", to: chatKey, text: "missing toWorkspace", from: { title: "old", link: null } },
+      { method: "session.message", session: "s-old", to: chatKey, toWorkspace: "", text: "empty toWorkspace", from: { title: "old", link: null } },
+      { method: "session.put", session: "s-old", to: chatKey, id: "f-chunk-1", name: "a.txt", offset: 0, data: Buffer.from("x").toString("base64"), final: true },
+      { method: "session.put", session: "s-old", to: chatKey, toWorkspace: "", id: "f-chunk-2", name: "a.txt", offset: 0, data: Buffer.from("x").toString("base64"), final: true },
+      withBytes({ method: "session.put", session: "s-old", to: chatKey, id: "f-stream-1", name: "a.txt", size: 14 }, fileBytes(sampleFile, 0, 14)),
+      withBytes({ method: "session.put", session: "s-old", to: chatKey, toWorkspace: "", id: "f-stream-2", name: "a.txt", size: 14 }, fileBytes(sampleFile, 0, 14)),
+    ];
+
+    for (const payload of badPayloads) {
+      await assert.rejects(
+        sendRaw(payload),
+        /update this station/,
+        `${sc.name}: ${String(payload.method)} without non-empty toWorkspace must refuse with update-this-station error`,
+      );
+    }
+    assert.equal(farRig.letters(chatThread.id).length, 0, `${sc.name}: zero letters written`);
+    assert.deepEqual(listDirSafe(uploadsDir), [], `${sc.name}: zero files in uploads`);
+    assert.deepEqual(listDirSafe(stagedDir), [], `${sc.name}: zero files in remote/staged`);
+
+    // Explicit non-empty matching toWorkspace="W1" succeeds on both paths.
+    await sendRaw({ method: "session.put", session: "s-new", to: chatKey, toWorkspace: "W1", id: "f-ok", name: "ok.txt", offset: 0, data: Buffer.from("ok").toString("base64"), final: true });
+    await sendRaw({ method: "session.message", session: "s-new", to: chatKey, toWorkspace: "W1", text: "explicit w1 ok", from: { title: "new", link: null }, files: [{ id: "f-ok", name: "ok.txt" }] });
+    assert.equal(farRig.letters(chatThread.id).length, 1);
+    assert.equal(listDirSafe(uploadsDir).length, 1);
+    assert.deepEqual(listDirSafe(stagedDir), []);
+
+    await farXshare.close();
+    await farRig.close();
+  }
+});
+
+test("round-5 P2-1: PeerSender/DeliverySender enforce compile-time delivery types and runtime wire validation", async () => {
+  const seen: { station: string; request: unknown }[] = [];
+  const senderFn: PeerSender = async (station, request) => {
+    seen.push({ station, request });
+    return { ok: true };
+  };
+  const deliverFn: DeliverySender = (station, request) => sendDelivery(senderFn, station, request);
+
+  // Compile-time checks: widened `string` method and missing `toWorkspace` MUST fail typechecking.
+  const compileOnly = (call: PeerSender, deliver: DeliverySender) => {
+    const widened: string = "session.message";
+    // @ts-expect-error widened string method must not bypass toWorkspace enforcement on PeerSender
+    void call("st", { method: widened, session: "s1", to: "c1", text: "hi" });
+    // @ts-expect-error session.message without toWorkspace must fail on PeerSender
+    void call("st", { method: "session.message", session: "s1", to: "c1", text: "hi" });
+    // @ts-expect-error session.put without toWorkspace must fail on PeerSender
+    void call("st", { method: "session.put", session: "s1", to: "c1", id: "f1", name: "a.txt", offset: 0, data: "", final: true });
+    // @ts-expect-error non-delivery method must fail on DeliverySender
+    void deliver("st", { method: "session.read", session: "s1", tool: "chat_read", args: { chat: "c1" } });
+    // @ts-expect-error session.message without toWorkspace must fail on DeliverySender
+    void deliver("st", { method: "session.message", session: "s1", to: "c1", text: "hi", from: { title: "t", link: null } });
+  };
+  assert.equal(typeof compileOnly, "function");
+
+  // Runtime guard on sendDelivery rejects empty toWorkspace.
+  assert.throws(
+    () => deliverFn("st", { method: "session.message", session: "s1", to: "c1", toWorkspace: "", text: "hi", from: { title: "t", link: null } }),
+    /target workspace is required/,
+  );
+  await deliverFn("st", { method: "session.message", session: "s1", to: "c1", toWorkspace: "W1", text: "hi", from: { title: "t", link: null } });
+  assert.equal(seen.length, 1);
+
+  // Runtime wire validation rejects non-object and malformed workspace fields.
+  assert.throws(() => validateWirePeerRequest(null), /invalid peer request/);
+  assert.throws(() => validateWirePeerRequest([]), /invalid peer request/);
+  assert.throws(() => validateWirePeerRequest({ method: 42 }), /invalid peer request method/);
+  assert.throws(() => validateWirePeerRequest({ method: "session.message", as: 42 }), /invalid caller workspace/);
+  assert.throws(() => validateWirePeerRequest({ method: "session.message", toWorkspace: {} }), /invalid target workspace/);
+  assert.throws(() => validateWirePeerRequest({ method: "session.message", workspace: true }), /invalid workspace/);
+});
+
+test("round-5 P2-3: third station uploading to handed-over old owner forwards both streamed and chunked session.put with session.message without local staging", async () => {
+  // Station C (third station in W3) follows an old link to Station A (which handed the W3 chat over to Station B).
+  const aRig = new Rig({ link: true, place: { workspace: "W3", station: "stationA" }, workspaces: ["W3", "W1"] });
+  const bRig = new Rig({ link: true, place: { workspace: "W3", station: "stationB" }, workspaces: ["W3", "W1"] });
+  const cRig = new Rig({ link: true, place: { workspace: "W3", station: "stationC" }, workspaces: ["W3"] });
+
+  const dispatchLocal = (rig: Rig) => async (peer: string, request: any, ws: string | null = null) => {
+    if (request.method === PUT) return putForPeer(rig.hub, peer, request, ws);
+    return fromPeer(rig.hub, peer, request, ws);
+  };
+  const aLocal = dispatchLocal(aRig);
+  const bLocal = dispatchLocal(bRig);
+
+  aRig.hub.onPeer(async (station, request) => {
+    if (station !== "stationB") throw new Error(`unexpected target from A: ${station}`);
+    return bLocal("stationA", request, request.workspace ?? "W3");
+  });
+  cRig.hub.onPeer(async (station, request) => {
+    if (station !== "stationA") throw new Error(`unexpected target from C: ${station}`);
+    return aLocal("stationC", request, request.workspace ?? "W3");
+  });
+
+  const [chatKey] = await newSession(bRig.hub, { runtime: "claude", createdBy: "a@x", ws: "W3", title: "Handed Chat" });
+  const [senderKey] = await newSession(cRig.hub, { runtime: "claude", createdBy: "c@x", ws: "W3", title: "Third Station Sender" });
+
+  // Record handover on stationA BEFORE shownThere (local row still has ws="W3") to verify A never stages locally.
+  aRig.store.insertSession({
+    key: chatKey,
+    connect: "stillfail",
+    runtime: "claude",
+    profile: "cc",
+    workspace: join(aRig.dir, "handed-placeholder"),
+    token: "tok-handed",
+    ws: "W3",
+    createdAt: 1,
+    lastActiveAt: 1,
+  });
+  aRig.store.goneTo([chatKey], "stationB", {});
+
+  const senderRow = cRig.store.getSession(senderKey)!;
+  const chatRow = bRig.store.getSession(chatKey)!;
+  const chatThread = bRig.store.homeChat(chatKey)!;
+  const bUploads = join(chatRow.workspace, "uploads");
+  const aStaged = join(aRig.dir, "remote", "staged");
+  const bStaged = join(bRig.dir, "remote", "staged");
+
+  const oldLinkOnA = `https://app.still.fail/o/W3/stationA/${encodeURIComponent(chatKey)}`;
+  writeFileSync(join(senderRow.workspace, "streamed.txt"), "streamed-via-handover");
+
+  // 1. Streamed session.put + session.message from third station C -> A -> B delivers cleanly, nothing staged on A.
+  await cRig.call(senderKey, "session_send", { to: oldLinkOnA, text: "hello streamed", files: ["streamed.txt"] });
+  assert.equal(bRig.letters(chatThread.id).length, 1);
+  assert.ok(bRig.letters(chatThread.id)[0]!.text.endsWith("hello streamed"));
+  const bFiles1 = listDirSafe(bUploads);
+  assert.equal(bFiles1.length, 1);
+  assert.equal(readFileSync(join(bUploads, bFiles1[0]!), "utf8"), "streamed-via-handover");
+  assert.deepEqual(listDirSafe(aStaged), [], "old owner A must never stage files locally for handed-over chat");
+  assert.deepEqual(listDirSafe(bStaged), [], "new owner B staged dir drained after claim");
+
+  // 2. Chunked session.put + session.message from C -> A -> B also forwards cleanly.
+  await aLocal("stationC", {
+    method: PUT,
+    session: senderKey,
+    to: chatKey,
+    toWorkspace: "W3",
+    id: "chunk-id-1",
+    name: "chunked.txt",
+    offset: 0,
+    data: Buffer.from("chunked-via-handover").toString("base64"),
+    final: true,
+  }, "W3");
+  assert.deepEqual(listDirSafe(aStaged), [], "old owner A must not stage chunked upload locally");
+  await aLocal("stationC", {
+    method: "session.message",
+    session: senderKey,
+    to: chatKey,
+    toWorkspace: "W3",
+    text: "hello chunked",
+    from: { title: "Third Station Sender", link: null },
+    files: [{ id: "chunk-id-1", name: "chunked.txt" }],
+  }, "W3");
+  assert.equal(bRig.letters(chatThread.id).length, 2);
+  const bFiles2 = listDirSafe(bUploads);
+  assert.equal(bFiles2.length, 2);
+  assert.ok(bFiles2.some((f) => readFileSync(join(bUploads, f), "utf8") === "chunked-via-handover"));
+  assert.deepEqual(listDirSafe(bStaged), []);
+
+  // 3. Once the chat on B moves to W1, old W3 link from C -> A -> B is rejected with zero staging on A or B.
+  bRig.store.setSessionsWs("W3", "W1");
+  await assert.rejects(
+    cRig.call(senderKey, "session_send", { to: oldLinkOnA, text: "stale w3 after move", files: ["streamed.txt"] }),
+    /no session/,
+  );
+  assert.equal(bRig.letters(chatThread.id).length, 2);
+  assert.deepEqual(listDirSafe(aStaged), []);
+  assert.deepEqual(listDirSafe(bStaged), []);
+
+  // 4. Loop guard: if stationB itself sends to A for the chat A handed to B, A rejects without staging locally.
+  await assert.rejects(
+    aLocal("stationB", {
+      method: PUT,
+      session: "s-loop",
+      to: chatKey,
+      toWorkspace: "W3",
+      id: "loop-id",
+      name: "loop.txt",
+      offset: 0,
+      data: Buffer.from("x").toString("base64"),
+      final: true,
+    }, "W3"),
+    /no session/,
+  );
+  assert.deepEqual(listDirSafe(aStaged), []);
+
+  await Promise.all([aRig.close(), bRig.close(), cRig.close()]);
 });

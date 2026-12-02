@@ -31,7 +31,7 @@ import { Fibers } from "../ops/fibers.ts";
 import { PrivateFile } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 import { LAPSED, XSHARE_IDLE_MS } from "../store/rows.ts";
-import type { CheckedPeerRequest } from "../sessions/others.ts";
+import { MISSING_TARGET_WORKSPACE, type PeerDeliveryRequest, type PeerRequest, validateWirePeerRequest } from "../sessions/others.ts";
 import type { ChatShare, Store } from "../store/store.ts";
 
 type Json = any;
@@ -89,10 +89,10 @@ export type XshareDeps = {
   link: (chat: string) => string | null;
   title: (chat: string) => string;
   /// The chats (by the session keys their links name) a session.* request of another station reads or writes in.
-  touches: (request: Json) => string[];
+  touches: (request: Record<string, unknown>) => string[];
   /// Where session.* requests go once allowed (as they do from the stations of this workspace, for any of its chats).
   /// `targetWs`: the workspace on this station the sender addressed, when known.
-  inbox: (peer: string, request: Json, targetWs?: string | null) => Promise<Json>;
+  inbox: (peer: string, request: Record<string, unknown>, targetWs?: string | null) => Promise<Json>;
   /// Start or resume the bounded lookup without delaying a share operation.
   prepareIndex?: () => void;
   clock?: Clock.Clock;
@@ -312,13 +312,21 @@ export class ChatShares {
   /// `request.workspace`, when given, is the one of this station's it is asked for (a session's); a station of another
   /// goes the shared way only, saying for which (`as`). Delivery requests (`session.message`, `session.put`) must carry
   /// a required `toWorkspace`.
-  address<R extends Record<string, any>>(station: string, request: CheckedPeerRequest<R>): Json {
+  address(station: string, request: PeerRequest): Json {
     return this.addressOf(station, request).addressed;
+  }
+
+  /// Dedicated typed delivery entry point for `session.message` / `session.put` requests.
+  sendDelivery(station: string, request: PeerDeliveryRequest, send: (request: Json) => Promise<Json>): Promise<Json> {
+    if (typeof request.toWorkspace !== "string" || request.toWorkspace.trim() === "") {
+      throw new Error("target workspace is required");
+    }
+    return this.send(station, request, send);
   }
 
   /// A request to another station as `address` makes it, sent (`send`). A message of a session to another workspace's
   /// lets that station answer it from then; one not taken, no more than before.
-  async send<R extends Record<string, any>>(station: string, request: CheckedPeerRequest<R>, send: (request: Json) => Promise<Json>): Promise<Json> {
+  async send(station: string, request: PeerRequest, send: (request: Json) => Promise<Json>): Promise<Json> {
     const { addressed, outside } = this.addressOf(station, request);
     const session = request?.method === "session.message" && outside && typeof request?.session === "string" ? (request.session as string) : null;
     if (session === null) return send(addressed);
@@ -700,11 +708,12 @@ export class ChatShares {
   /// A request of a station of one of this station's workspaces (`workspace`: which; absent: the home one): whether a
   /// station of another one is one that workspace takes chats from. A station in that other workspace too asks the rest
   /// as a station of it (as another workspace's would).
-  async inside(peer: string, request: Json, workspace?: string): Promise<Json> {
-    const method = String(request?.method ?? "");
+  async inside(peer: string, rawRequest: unknown, workspace?: string): Promise<Json> {
+    const request = validateWirePeerRequest(rawRequest);
+    const method = typeof request.method === "string" ? request.method : "";
     if (method === "xshare.trusts") {
-      const from = typeof request?.from === "string" && request.from !== "" ? request.from : undefined;
-      const host = this.hostOf(String(request?.station ?? ""), workspace ?? this.home(), from);
+      const from = typeof request.from === "string" && request.from !== "" ? request.from : undefined;
+      const host = this.hostOf(String(request.station ?? ""), workspace ?? this.home(), from);
       if (!host) return { trusted: false };
       const { workspace: of, name, stationName } = host[1];
       return { trusted: true, workspace: of, name, stationName };
@@ -715,20 +724,25 @@ export class ChatShares {
 
   /// A request of a station that is not of this workspace (`workspace`: the one of this station's it names; absent:
   /// the home one): only what is shared with its workspace, or an answer to a session here that wrote to it.
-  async outside(peer: string, request: Json, workspace?: string): Promise<Json> {
-    const method = String(request?.method ?? "");
+  async outside(peer: string, rawRequest: unknown, workspace?: string): Promise<Json> {
+    const request = validateWirePeerRequest(rawRequest);
+    const method = typeof request.method === "string" ? request.method : "";
     const here = workspace ?? this.home();
     if (method === "xshare.changed") return this.changed(peer, request, here);
-    const reqToWs = typeof request?.toWorkspace === "string" && request.toWorkspace !== "" ? request.toWorkspace : null;
+    const isDelivery = method === "session.message" || method === "session.put";
+    const reqToWs = typeof request.toWorkspace === "string" && request.toWorkspace !== "" ? request.toWorkspace : null;
+    if (isDelivery && reqToWs === null) {
+      throw new Error(MISSING_TARGET_WORKSPACE);
+    }
     if (reqToWs !== null && here !== null && reqToWs !== here) {
       throw new Error("that chat is not in the workspace you addressed");
     }
-    const targetWs = reqToWs ?? here;
-    const to = typeof request?.to === "string" ? request.to : "";
-    if ((method === "session.message" || method === "session.put") && (targetWs === null || this.chatWs(to) === targetWs) && this.answers(to, peer)) {
+    const targetWs = isDelivery ? reqToWs : (reqToWs ?? here);
+    const to = typeof request.to === "string" ? request.to : "";
+    if (isDelivery && targetWs !== null && this.chatWs(to) === targetWs && this.answers(to, peer)) {
       return this.deps.inbox(peer, request, targetWs);
     }
-    const guests = this.guestsOf(peer, request?.as);
+    const guests = this.guestsOf(peer, request.as);
     if (guests.length === 0) throw new Error("this station shares no chat with your workspace");
     switch (method) {
       case "describe":
@@ -751,7 +765,7 @@ export class ChatShares {
 
   /// Whether a request reads (or writes in) a chat of `targetWs` (when given) shared with one of `workspaces`; throws
   /// why not. Its share goes on from now.
-  private check(workspaces: string[], request: Json, write: boolean, targetWs: string | null = null) {
+  private check(workspaces: string[], request: Record<string, unknown>, write: boolean, targetWs: string | null = null) {
     const store = this.deps.store;
     const chats = this.deps.touches(request);
     const scoped = targetWs === null ? chats : chats.filter((c) => this.chatWs(c) === targetWs);

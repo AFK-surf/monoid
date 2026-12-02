@@ -678,6 +678,8 @@ pub struct XshareState {
   pub heard : Map[String, Int64]
   pub inflight : Map[String, Bool]
   pub dirty : Map[String, (String, String, String)]
+  pub roster_inflight : Map[String, Bool]
+  pub roster_recheck : Map[String, Bool]
   pub mut reconcile_count : Int64
   pub retry_queue : Array[(String, String, String)]
   pub mut retry_at_ms : Int64
@@ -690,6 +692,8 @@ pub fn XshareState::new() -> XshareState {
     heard: Map::new(),
     inflight: Map::new(),
     dirty: Map::new(),
+    roster_inflight: Map::new(),
+    roster_recheck: Map::new(),
     reconcile_count: 0L,
     retry_queue: [],
     retry_at_ms: 0L,
