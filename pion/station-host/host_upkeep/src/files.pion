@@ -132,7 +132,7 @@ fn prune_worktrees_named(w : World,t : host_runtime::CancelToken,root : String,r
       }
       _ => continue
     }
-    remove_tree_under_root_cancellable(w,t,repo,admin,15000)?
+    remove_tree_under_root_cancellable(w,t,root,admin,15000)?
     removed.push(repo_name + "/" + name)
   }
   Ok(removed)

@@ -162,9 +162,15 @@ test "remove_tree_under_root refuses symlinks in intermediate segments, cross-de
   debug_assert(remove_tree_under_root(base, base).is_err(), "must refuse deleting root itself")
   debug_assert(remove_tree_under_root(base, "relative/path").is_err(), "must refuse relative")
   debug_assert(remove_tree_under_root(base, base + "/../victim").is_err(), "must refuse traversal")
-  // Intermediate symlink inside trusted root must be rejected without touching target!
+  // Intermediate symlink inside trusted root (including sessions/chat/k/workspace replaced by symlink) must be rejected!
   debug_assert(remove_tree_under_root(base, hop_link + "/secret.txt").is_err(), "must refuse symlinked intermediate dir")
   debug_assert(stat(target + "/secret.txt").kind == 2, "target preserved after intermediate symlink refusal")
+  let room_dir = base + "/sessions/chat/k"
+  debug_assert(station_sys::mkdir_p(room_dir), "mkdir room")
+  let ws_link = room_dir + "/workspace"
+  debug_assert(station_sys::symlink(target, ws_link), "symlink workspace -> target")
+  debug_assert(remove_tree_under_root(base, ws_link + "/secret.txt").is_err(), "must refuse symlinked workspace under data root")
+  debug_assert(stat(target + "/secret.txt").kind == 2, "outside target preserved when workspace is symlinked")
   // Cross-device rejection: mismatched expected device must refuse without touching victim.
   let wrong_dev = stat(victim).dev + 1L
   debug_assert(upkeep_rm_rf_one_fs_checked(base.as_cstr(), victim.as_cstr(), wrong_dev, -1, 5000) != 0, "must refuse mismatched device")

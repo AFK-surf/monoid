@@ -43,16 +43,18 @@ pub fn pack_workspace(w : World,t : host_runtime::CancelToken,data : String,work
   result
 }
 
-fn verify_archive_tree(w : World,t : host_runtime::CancelToken,ws : String,room : String,archive : String) -> Result[Unit,String] {
+fn verify_archive_tree(w : World,t : host_runtime::CancelToken,trusted_root : String,ws : String,room : String,archive : String) -> Result[Unit,String] {
   let verify_dir = room + "/workspace.verify"
-  if stat(verify_dir).kind != 0 { return Err("unfinished archive verification directory exists") }
+  let cleanup = host_runtime::CancelToken::new()
+  if stat(verify_dir).kind != 0 {
+    remove_tree_under_root_cancellable(w,cleanup,trusted_root,verify_dir,5000)?
+  }
   if !fs_mkdir_p(w,verify_dir) { return Err("cannot create archive verification directory") }
   let res = fn() -> Result[Unit,String] {
     let _ = command(w,t,["env","-u","TAR_OPTIONS","tar","--zstd","-C",verify_dir,"-xf",archive],600000)?
     compare_trees(w,t,ws,verify_dir,600000)
   }()
-  let cleanup = host_runtime::CancelToken::new()
-  let _ = remove_tree_under_root_cancellable(w,cleanup,room,verify_dir,5000)
+  let _ = remove_tree_under_root_cancellable(w,cleanup,trusted_root,verify_dir,5000)
   res
 }
 
@@ -88,11 +90,12 @@ fn write_archive(w : World,t : host_runtime::CancelToken,data : String,ws : Stri
   for path in locks { encoded.push(base_codec::json_str(path)) }
   fs_write_atomic_bytes(room + "/workspace-locks.json",base_codec::json_stringify(base_codec::json_arr(encoded)).to_bytes())?
   if stat(temp).kind != 0 { return Err("workspace archive staging file already exists") }
+  let trusted_root = real(data).unwrap_or(data)
   if upkeep_is_macos() == 1 {
     let tar = ["env","-u","TAR_OPTIONS","tar","--zstd","--one-file-system","-C",ws,"-cf",temp,"."]
     let _ = command(w,t,tar,600000)?
     let _ = command(w,t,["zstd","-q","-t","--",temp],600000)?
-    verify_archive_tree(w,t,ws,room,temp)?
+    verify_archive_tree(w,t,trusted_root,ws,room,temp)?
   } else {
     let tar = ["env","-u","TAR_OPTIONS","tar","--zstd","--format=gnu","--one-file-system","-C",ws,"-cf",temp,"."]
     let _ = command(w,t,tar,600000)?
@@ -106,6 +109,6 @@ fn write_archive(w : World,t : host_runtime::CancelToken,data : String,ws : Stri
   if !fs_mkdir_p(w,ws) { return Err("restore the workspace from workspace.retiring") }
   if upkeep_copy_mode(retiring.as_cstr(),ws.as_cstr()) != 0 { return Err("cannot copy workspace mode") }
   if upkeep_sync(room.as_cstr()) != 0 { return Err("cannot sync the new workspace") }
-  remove_tree_under_root_cancellable(w,t,room,retiring,600000)?
+  remove_tree_under_root_cancellable(w,t,trusted_root,retiring,600000)?
   Ok(())
 }

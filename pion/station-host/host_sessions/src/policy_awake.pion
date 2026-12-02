@@ -312,12 +312,14 @@ fn expire_archived_workspaces(w : World, db : sql_db::Db, jobs : station_jobs::J
           }
           if canonical_ok {
             if fs_exists(w, ws_dir) {
+              let real_data = station_sys::realpath(data).unwrap_or(data)
               let mount_tok = host_runtime::CancelToken::new()
               for entry in fs_list_dir(w, ws_dir) {
                 let target = ws_dir + "/" + entry
+                let rm_root = if target.starts_with(real_data + "/") { real_data } else { data }
                 if host_upkeep::check_mounts(w, mount_tok, target).is_err() {
                   io_eprintln(w, "expire_archived_workspaces: refusing mount point " + target)
-                } else if host_upkeep::remove_tree_under_root(ws_dir, target).is_err() {
+                } else if host_upkeep::remove_tree_under_root(rm_root, target).is_err() {
                   io_eprintln(w, "expire_archived_workspaces: failed to remove " + target)
                 }
               }

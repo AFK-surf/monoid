@@ -103,6 +103,7 @@ pub fn reclaim_rebuildable(w : World,t : host_runtime::CancelToken,data : String
   let result = footprint::answer(base_codec::json_stringify(base_codec::json_obj(fields)),"/")
   if !station_common::json_bool_field(result,"complete").unwrap_or(false) { return Err("incomplete workspace measurement") }
   let found = match base_codec::json_get(result,"rebuild") { Some(Arr(xs)) => xs; _ => return Err("missing rebuildable directories") }
+  let real_data = real(data).unwrap_or(data)
   let mut removed = 0
   for item in found {
     if host_runtime::cancelled(t) { return Err("workspace reclaim cancelled") }
@@ -111,7 +112,7 @@ pub fn reclaim_rebuildable(w : World,t : host_runtime::CancelToken,data : String
     let path = match pair[0] { Str(p) => p; _ => continue }
     if path == ws || !within(path,ws) || real(path) != Some(path) || stat(path).kind != 1 { continue }
     check_mounts(w,t,path)?
-    remove_tree_under_root_cancellable(w,t,ws,path,60000)?
+    remove_tree_under_root_cancellable(w,t,real_data,path,60000)?
     removed += 1
   }
   Ok(removed)
