@@ -548,6 +548,51 @@ jobs:
             fi
           done
 
+      # The release wasm goes through binaryen's wasm-opt -Oz (pionc runs it when it finds one: PION_WASM_OPT) and the
+      # JS glue through esbuild --minify, as invar's own web build ships them (invar#340). The runner has neither:
+      # without wasm-opt the wasm is ~6 MB larger raw, so build-stillfail.sh refuses a release web build lacking one.
+      # Both are pinned release binaries checked by SHA-256 and kept in the Actions cache.
+      - name: Restore web build tools (binaryen wasm-opt, esbuild)
+        id: web-tools-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-web-tools
+          key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
+
+      - name: Install web build tools (cache miss only)
+        run: |
+          set -eu
+          T="$HOME/.cache/pion-web-tools"
+          if [ ! -x "$T/wasm-opt" ] || [ ! -x "$T/esbuild" ]; then
+            mkdir -p "$T"
+            D="$RUNNER_TEMP/web-tools"
+            mkdir -p "$D"
+            curl -fsSL --retry 3 -o "$D/binaryen.tar.gz" \
+              https://github.com/WebAssembly/binaryen/releases/download/version_125/binaryen-version_125-x86_64-linux.tar.gz
+            echo "7c3bc16599c8274a04d34a504fe4be2047884f900e0e2da2f6fb9cd667183be4  $D/binaryen.tar.gz" | sha256sum -c -
+            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_125/bin/wasm-opt
+            curl -fsSL --retry 3 -o "$D/esbuild.tgz" https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.24.2.tgz
+            echo "aa469e907204bade7c37df6376f7ce3562574e937a61984ba8b89db63e03883a  $D/esbuild.tgz" | sha256sum -c -
+            tar -xzf "$D/esbuild.tgz" -C "$D" package/bin/esbuild
+            install -m 755 "$D/binaryen-version_125/bin/wasm-opt" "$T/wasm-opt"
+            install -m 755 "$D/package/bin/esbuild" "$T/esbuild"
+            rm -rf "$D"
+          fi
+          "$T/wasm-opt" --version
+          "$T/esbuild" --version
+          echo "PION_WASM_OPT=$T/wasm-opt" >> "$GITHUB_ENV"
+          echo "ESBUILD=$T/esbuild" >> "$GITHUB_ENV"
+          echo "STILLFAIL_WEB_JS_MINIFY=1" >> "$GITHUB_ENV"
+
+      - name: Save web build tools (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.web-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-web-tools
+          key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
+
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -609,7 +654,13 @@ jobs:
           T1="$(date +%s)"
           node pion/app/scripts/test-stillfail-web.mjs "$RUNNER_TEMP/web"
           T2="$(date +%s)"
-          ls -l "$RUNNER_TEMP/web/stillfail_web.wasm"
+          # What the bundle weighs as served: each file raw and gzip -9, the JS also brotli -11 (index.html aside). The
+          # wasm's brotli -11 takes ~30 s of the job's three minutes on this runner: measure it off CI.
+          ( cd "$RUNNER_TEMP/web" && for f in stillfail_web.wasm *.js *.mjs; do
+              br=-
+              case "$f" in *.wasm) ;; *) if command -v brotli >/dev/null; then br="$(brotli -q 11 -c "$f" | wc -c)"; fi ;; esac
+              printf '%-24s raw %10d  gz9 %10d  br11 %10s\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)" "$br"
+            done )
           echo "Phase build-stillfail.sh web: $((T1 - T0))s, test-stillfail-web.mjs: $((T2 - T1))s"
 
       - name: Check web cache save budget (main / workflow_dispatch)
@@ -1801,9 +1852,11 @@ jobs:
             echo "::warning title=CI duration > 60s::pion-app-host-windows took ${ELAPSED}s (> 60s budget)"
           fi
 
-  # `pion/client-core`'s own checks: format, types, the workspace's tests and `core_runtime`'s (debug builds, as
-  # `pionc test --release` leaves out every `debug_assert`, which is what the tests assert with), the POSIX `secure.*`
-  # natives, the structure gate, and `chat_tag` on real SQLite against `client/core-ts`'s schema.
+  # `pion/client-core`'s and `pion/rules`' own checks: format, types, the workspace's tests, `core_runtime`'s and the
+  # rules' (CPace `pair` among them) as debug builds (older tests assert with `debug_assert`, which `--release` leaves
+  # out) and again as `--release` builds (what ships), the POSIX and Android `secure.*` natives (Android's over a
+  # made-up JavaVM, under ASan and UBSan), the structure gate, and `chat_tag` on real SQLite against `client/core-ts`'s
+  # schema.
   pion-client-core-test:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -1881,7 +1934,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock') }}
+          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock', 'pion/rules/pion.lock') }}
           restore-keys: |
             pion-client-core-git-v1-
 
@@ -1890,11 +1943,11 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock') }}
+          key: pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock', 'pion/rules/pion.lock') }}
           restore-keys: |
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Check and test pion/client-core
+      - name: Check and test pion/client-core and pion/rules
         run: |
           set -euo pipefail
           T0="$(date +%s)"
@@ -1904,20 +1957,30 @@ jobs:
             node pion/client-core/scripts/check-structure.mjs
             cc -O2 -Wall -Wextra -Werror pion/client-core/packages/core_runtime/native/core_secure_posix_test.c -lpthread -o "$RUNNER_TEMP/core_secure_posix_test"
             "$RUNNER_TEMP/core_secure_posix_test"
+            # core_secure_android.c over a made-up JavaVM and CoreHost (the image's JDK jni.h), under ASan and UBSan
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+              pion/client-core/packages/core_runtime/native/core_secure_android_test.c -lpthread -o "$RUNNER_TEMP/core_secure_android_test"
+            "$RUNNER_TEMP/core_secure_android_test"
+            node --test pion/client-core/test/schema-chat-tag.test.mjs
           ) &
           PID_NATIVE=$!
           "$PIONC" fmt --check pion/client-core
+          "$PIONC" fmt --check pion/rules
           "$PIONC" check pion/client-core
           "$PIONC" check pion/client-core/packages/core_runtime
           T1="$(date +%s)"
+          # Debug (debug_assert on, which older client-core tests assert with), then --release (what ships).
           "$PIONC" test pion/client-core
-          T2="$(date +%s)"
           "$PIONC" test pion/client-core/packages/core_runtime
+          "$PIONC" test pion/rules
+          T2="$(date +%s)"
+          "$PIONC" test --release pion/client-core
+          "$PIONC" test --release pion/client-core/packages/core_runtime
+          "$PIONC" test --release pion/rules
           T3="$(date +%s)"
-          node --test pion/client-core/test/schema-chat-tag.test.mjs
-          T4="$(date +%s)"
           wait "$PID_NATIVE"
-          echo "Phase fmt+check: $((T1 - T0))s, client-core tests: $((T2 - T1))s, core_runtime tests: $((T3 - T2))s, chat_tag on SQLite: $((T4 - T3))s"
+          T4="$(date +%s)"
+          echo "Phase fmt+check: $((T1 - T0))s, debug tests (client-core, core_runtime, rules): $((T2 - T1))s, release tests: $((T3 - T2))s, native C + chat_tag tail: $((T4 - T3))s"
 
       - name: Check client-core cache save budget (main / workflow_dispatch)
         id: save-budget
@@ -1939,7 +2002,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock') }}
+          key: pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock', 'pion/rules/pion.lock') }}
 
       - name: Save client-core git checkouts (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
@@ -1948,7 +2011,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/git
-          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock') }}
+          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock', 'pion/rules/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()

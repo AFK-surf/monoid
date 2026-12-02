@@ -564,6 +564,7 @@ fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reaso
     let st = self.lock_writes.personal
     self.person_lock_entries = []
     self.person_lock_aside = []
+    self.refresh_all_moved_effective()
     st.pins += 1
     st.cloud_genesis = None
     st.cloud_seen = false
@@ -913,7 +914,10 @@ fn ClientCore::personal_confirm_signer_k(self : ClientCore, fence : PersonalFenc
 /// `lock.restartOwn`, `lock.forgetOwn` and `lock.confirmSigner`, answered later (`reply_later`), each after what is
 /// kept beside the lock was read (`whenLoaded`). `restartOwn` only where this device stands outside its person's own
 /// lock, `forgetOwn` only where that lock was begun anew elsewhere (`replaced`), each the person's own press.
-fn ClientCore::call_personal_lock(self : ClientCore, id : Int64, name : String, ws : String) -> Option[protocol::CoreEvent] {
+///
+/// `checked` false: as `adb.personalRestart` and `adb.personalForget` (`personal-lock.ts` `restart`, `forget`), asked of
+/// the lock itself, with no look at where this device stands first and no pairing given up.
+fn ClientCore::call_personal_lock(self : ClientCore, id : Int64, name : String, ws : String, checked : Bool = true) -> Option[protocol::CoreEvent] {
   let fence = self.personal_fence()
   let answer = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
     if self.account_epoch != fence.epoch {
@@ -958,16 +962,20 @@ fn ClientCore::call_personal_lock(self : ClientCore, id : Int64, name : String, 
     }
     match name {
       "lock.restartOwn" => {
-        self.pair_cancel()
-        if self.personal_standing() != "outside" {
+        if checked {
+          self.pair_cancel()
+        }
+        if checked && self.personal_standing() != "outside" {
           answer(Err(personal_err("invalid_params", "this device is on its person's own lock, or knows none")))
           return
         }
         self.personal_restart_k(fence, i18n::tr(self.lang, "core-misc.personal.reason.restart"), answer)
       }
       "lock.forgetOwn" => {
-        self.pair_cancel()
-        if self.personal_standing() != "replaced" {
+        if checked {
+          self.pair_cancel()
+        }
+        if checked && self.personal_standing() != "replaced" {
           answer(Err(personal_err("invalid_params", "its person's own lock was not begun anew elsewhere")))
           return
         }

@@ -715,6 +715,8 @@ fn fixture_reset() -> Unit {
   move_fixture_reset()
   devices_fixture_reset()
   fx_many_kept.val = false
+  fx_memory_texts.clear()
+  fx_memory_conflict.val = false
   fx_station_many_profiles.val = false
   fx_station_update_failed.val = false
   fx_station_updated.val = false
@@ -1402,6 +1404,11 @@ pub fn fixture_page(mode : String) -> String {
       fx.profiles_withheld["cc"] = ["ws1"]
       up("", "settings/profile/ws1/st1/cc", 0)
     }
+    "settings-profile-workspaces-disabled" => {
+      fx.profile_withheld = true
+      fx.cc_enabled = false
+      up("", "settings/profile/ws1/st1/cc", 0)
+    }
     "settings-profile-copy-workspaces" => {
       fx.profile_withheld = true
       fx.copy_shown = true
@@ -1697,6 +1704,8 @@ pub fn fixture_page(mode : String) -> String {
     m if m.has_prefix("settings-security-upgrade-") => fx.upgrade = m.unsafe_substring(start=26, end=m.length())
     // 本机缓存 with many chats kept (a card of 200 rows)
     "settings-kept-many" => fx_many_kept.val = true
+    // the global memory edited while an agent changes it: its save refused (409), the agent's version read after it
+    "settings-memory-conflict" => fx_memory_conflict.val = true
     // the fonts page at code's faces
     "settings-fonts-code" => fixture_open.desk = "fonts-code"
     "settings-new-connect-platform" => fx_connect_step.val = "platform"
@@ -1783,7 +1792,8 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-offline" => "station:ws1/st2"
     "settings-memory" => "memory:ws1/st1"
     "settings-memory-doc" => "memory-doc:ws1/st1#发布流程"
-    "settings-profile" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
+    "settings-memory-conflict" => "memory-doc:ws1/st1#"
+    "settings-profile" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
       "profile:ws1/st1#cc"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
     "settings-profile-colab" => "profile:ws1/st1#colab"
@@ -3896,16 +3906,28 @@ fn fx_usage(days : Int, split? : String = "people", only? : String = "", day? : 
   let daily : Array[Json] = []
   for i in 0..<days {
     let cost = (((i * 37 + 11) % 23).to_double() + 4.0) * part
+    let cost_i = cost.to_int()
+    let parts_text : Array[Json] = if split == "profiles" {
+      let p0 = (cost * 0.7).round().to_int()
+      let p1 = if cost_i > p0 { cost_i - p0 } else { 0 }
+      [str("$" + p0.to_string()), str("$" + p1.to_string())]
+    } else {
+      let p0 = (cost * 0.6).round().to_int()
+      let p1 = (cost * 0.3).round().to_int()
+      let p2 = if cost_i > p0 + p1 { cost_i - p0 - p1 } else { 0 }
+      [str("$" + p0.to_string()), str("$" + p1.to_string()), str("$" + p2.to_string())]
+    }
     daily.push(
       obj([
         ("day", str("2026-10-" + (if i + 1 < 10 { "0" } else { "" }) + (i + 1).to_string())),
         ("label", str("10/" + (i + 1).to_string())),
         ("cost", Json::number(cost)),
-        ("costText", str("$" + cost.to_int().to_string())),
+        ("costText", str("$" + cost_i.to_string())),
         // (what the core says of it: views/usage.ts)
         ("name", str(if i == days - 1 { "今天" } else { "10/" + (i + 1).to_string() })),
         ("tick", str(if i == days - 1 { "今天" } else if days <= 10 || (days - 1 - i) % 7 == 0 { "10/" + (i + 1).to_string() } else { "" })),
         ("shares", [Json::number(0.6), Json::number(0.3), Json::number(0.1)]),
+        ("partsText", Json::array(parts_text)),
       ]),
     )
   }
@@ -4485,7 +4507,7 @@ fn fx_memory() -> Json {
       "global",
       obj([
         ("path", str("~/.stillfail/agent/MEMORY.md")),
-        ("text", str("")),
+        ("text", str(fx_memory_text("MEMORY.md"))),
         ("size", str("4 KB")),
         ("whenChanged", str("15 分钟前 · Willow")),
         (
@@ -4517,7 +4539,7 @@ fn fx_memory() -> Json {
           ("description", str("项目记忆：发布新版本时")),
           ("project", Json::boolean(true)),
           ("builtin", Json::boolean(false)),
-          ("text", str("")),
+          ("text", str(fx_memory_text("skills/发布流程/SKILL.md"))),
           ("body", str("## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传")),
           ("about", str("发布新版本时")),
           ("size", str("3 KB")),
@@ -4529,7 +4551,7 @@ fn fx_memory() -> Json {
               [str("+"), str("2. 写更新说明")],
             ],
           ),
-          ("files", [obj([("name", str("checklist.md")), ("text", str("- 签名\n- 截图")), ("label", str("checklist")), ("size", str("1 KB"))])]),
+          ("files", [obj([("name", str("checklist.md")), ("text", str(fx_memory_text("skills/发布流程/checklist.md"))), ("label", str("checklist")), ("size", str("1 KB"))])]),
           // (the core's words of it: looks.ts)
           ("group", str("project")), ("kindText", str("项目记忆")), ("whenText", str("发布新版本时")), ("line", str("发布新版本时")), ("pages", [obj([("key", str("")), ("label", str("总览")), ("text", str("## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传"))]), obj([("key", str("checklist.md")), ("label", str("checklist")), ("size", str("1 KB")), ("text", str("- 签名\n- 截图"))])]),
           (
@@ -4546,7 +4568,7 @@ fn fx_memory() -> Json {
           ("description", str("写周报时用的格式")),
           ("project", Json::boolean(false)),
           ("builtin", Json::boolean(false)),
-          ("text", str("每周五下午写。")),
+          ("text", str(fx_memory_text("skills/周报/SKILL.md"))),
           ("size", str("1 KB")),
           ("whenChanged", str("40 分钟前 · Maple")),
           ("group", str("skill")), ("kindText", str("Skill")), ("whenText", str("写周报时用的格式")), ("line", str("写周报时用的格式")), ("pages", [obj([("key", str("")), ("label", str("总览")), ("text", str("每周五下午写。"))])]),
@@ -4987,8 +5009,8 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ]),
         ]
       } else {
-        // Matches real cloud minimal peer projection: peer row omits workspace ID, mode, alias, and mark.
         [
+          // Matches real cloud minimal peer projection: peer row omits workspace ID, mode, alias, and mark.
           obj([
             ("workspace", str("ws1")),
             ("home", Json::boolean(true)),
@@ -6091,6 +6113,25 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
       fx_changed()
       Some(Ok(obj([])))
     }
+    // the memory as the station has it now (重新加载's), whatever the page read last
+    "memory.get" => Some(Ok(fx_memory()))
+    // a file of the memory as a person wrote it: refused where it changed since it was read (an agent's change made
+    // meanwhile where settings-memory-conflict says so: the station tells nothing of it, the page asks for it), else
+    // kept as written
+    "memory.put" => {
+      let path = text(p, "path")
+      if fx_memory_conflict.val {
+        fx_memory_conflict.val = false
+        fx_memory_texts[path] = fx_memory_text(path) + "- agent 刚补的一条：发版前先跑全量测试\n"
+      }
+      let base = text(p, "baseHash")
+      if base != "" && base != @zip.sha256(@utf8.encode(fx_memory_text(path))) {
+        return Some(Err(obj([("code", str("http_409")), ("status", Json::number(409.0)), ("message", str("the file changed since it was read"))])))
+      }
+      fx_memory_texts[path] = text(p, "text")
+      fx_changed()
+      Some(Ok(obj([("ok", Json::boolean(true))])))
+    }
     // a skill shared with the workspace's other stations, or no longer
     "skill.share" => {
       fx.skills_shared[text(p, "name")] = flag(p, "on")
@@ -6273,8 +6314,12 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
     // ChatGPT 团队's models named by hand, one taken off
     "profile.put" if field(field(p, "input"), "withheld") is Some(Array(_)) => {
       let pid = text(p, "id")
-      let wh = items(field(p, "input"), "withheld").filter_map(fn(w) { if w is String(w) { Some(w) } else { None } })
-      fx.profiles_withheld[pid] = wh
+      let input = field(p, "input")
+      let wh = items(input, "withheld").filter_map(fn(w) { if w is String(w) { Some(w) } else { None } })
+      if pid == "cc" && has(input, "enabled") {
+        fx.cc_enabled = flag(input, "enabled")
+      }
+      fx.profiles_withheld[pid] = if pid == "cc" && !fx.cc_enabled { [] } else { wh }
       fx_changed()
       Some(Ok(obj([])))
     }
@@ -6305,6 +6350,9 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
     }
     "profile.put" if text(p, "id") == "cc" && has(field(p, "input"), "enabled") => {
       fx.cc_enabled = flag(field(p, "input"), "enabled")
+      if !fx.cc_enabled {
+        fx.profiles_withheld["cc"] = []
+      }
       fx_changed()
       Some(Ok(obj([])))
     }
@@ -7272,6 +7320,30 @@ fn fx_profile_flow(hermes? : Bool = false, colab? : Bool = false) -> Json {
     ("submitLabel", str("")),
     ("usesLine", str("")),
   ])
+}
+
+///|
+/// The memory's files as a person saved them (`memory.put`) since the run started, by path: what fx_memory says of them.
+let fx_memory_texts : Map[String, String] = Map([])
+
+///|
+/// Whether a save of the memory is refused as made after an agent's change (MBUI_FIXTURE=settings-memory-conflict).
+let fx_memory_conflict : Ref[Bool] = Ref(false)
+
+///|
+/// What the memory's file at `path` says: as saved here (fx_memory_texts), else as the fixture made it.
+fn fx_memory_text(path : String) -> String {
+  match fx_memory_texts.get(path) {
+    Some(t) => t
+    None =>
+      match path {
+        "MEMORY.md" => "# 记忆\n\n这台机器上的 agent 共用的记忆。\n\n## 习惯\n\n- 提交前先跑测试\n- 说明写成完整的句子\n"
+        "skills/发布流程/SKILL.md" => "---\nname: 发布流程\ndescription: 项目记忆：发布新版本时\n---\n\n## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传\n"
+        "skills/发布流程/checklist.md" => "- 签名\n- 截图"
+        "skills/周报/SKILL.md" => "每周五下午写。"
+        _ => ""
+      }
+  }
 }
 
 ///|

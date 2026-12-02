@@ -63,31 +63,7 @@ fn ClientCore::refresh_subs_for_confirmed_key(
   let subs = self.router.active_subs_snapshot()
   for i in 0..<subs.length() {
     let (sid, topic) = subs[i]
-    let matches = if resource_key == "workspace:" + ws {
-      topic.name == "workspace" || topic.name == "settings" || topic.name == "vaults" ||
-      topic.name == "vaultItems" || topic.name == "vaultUses" || topic.name == "fleet" ||
-      topic.name == "usage" || topic.name == "usageWorkload" || topic.name == "projects" || topic.name == "project" ||
-      topic.name == "tags" || topic.name == "driveTransfers"
-    } else if resource_key == "stations:" + ws {
-      topic.name == "stations"
-    } else if resource_key.starts_with("chats:") {
-      topic.name == "chats" || topic.name == "chatRow" || topic.name == "chatPeek" || topic.name == "chat" ||
-      topic.name == "chatJobs" || topic.name == "longJobs" || topic.name == "archive" ||
-      topic.name == "search" || topic.name == "chatSearch" || topic.name == "workspaceMarks" ||
-      topic.name == "profiles" || topic.name == "profilesOverview" ||
-      topic.name == "stationUpdates" || topic.name == "fleet" || topic.name == "usage" ||
-      topic.name == "usageWorkload" || topic.name == "agentRates" || topic.name == "settings" ||
-      // (what a station answers itself, read once it confirmed this viewer's permissions)
-      is_station_read_topic(topic.name)
-    } else if resource_key.starts_with("chat:") {
-      topic.name == "chat"
-    } else if resource_key.starts_with("chatJobs:") {
-      topic.name == "chatJobs" || topic.name == "longJobs" || topic.name == "fleet"
-    } else if resource_key.starts_with("jobs:") {
-      topic.name == "longJobs" || topic.name == "fleet"
-    } else {
-      false
-    }
+    let matches = confirmed_key_refreshes(ws, resource_key, topic.name)
     if matches {
       self.router.invalidate_sub_cache_by_id(sid)
       match self.router.refresh_sub_force(sid) {

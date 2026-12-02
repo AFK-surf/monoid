@@ -171,15 +171,40 @@ fn Ctx::merge_liquid_layers(self : Ctx, n0 : Int, slots : Array[GlassSlot]) -> U
   if clusters.is_empty() {
     return
   }
-  // 3. Build exact permutation of [n0 ..< self.ninst] moving each cluster to its `anchor_pos` in
-  //    [shadows] -> [strictly adjacent merged glass] -> [member subtree children] order.
-  let total = self.ninst - n0
+  // 3. Restrict permutation to the exact affected span [lo ..< hi] across all clusters (everything outside
+  //    [lo ..< hi] is identity-mapped, avoiding copying/blitting thousands of untouched instances in large frames).
+  let mut lo = self.ninst
+  let mut hi = n0
+  for ci in 0..<clusters.length() {
+    let (list, _, anchor_pos) = clusters[ci]
+    if anchor_pos > hi {
+      hi = anchor_pos
+    }
+    for s in list {
+      if s.sub_start < lo {
+        lo = s.sub_start
+      }
+      if s.sub_end > hi {
+        hi = s.sub_end
+      }
+    }
+  }
+  if lo < n0 {
+    lo = n0
+  }
+  if hi > self.ninst {
+    hi = self.ninst
+  }
+  let total = hi - lo
+  if total <= 0 {
+    return
+  }
   let member_of = Array::make(total, -1)
   for ci in 0..<clusters.length() {
     let (list, _, _) = clusters[ci]
     for s in list {
       for k in s.sub_start..<s.sub_end {
-        member_of[k - n0] = ci
+        member_of[k - lo] = ci
       }
     }
   }
@@ -195,7 +220,7 @@ fn Ctx::merge_liquid_layers(self : Ctx, n0 : Int, slots : Array[GlassSlot]) -> U
     }
     // (b) All liquid glass instances strictly adjacent, highest opacity first so a fading-in trigger pill
     //     never overrides the full-opacity droplet's optical parameters in merged_liquid.
-    let run_from = n0 + perm.length()
+    let run_from = lo + perm.length()
     let ordered = list.copy()
     ordered.sort_by(fn(a, b) {
       let oa = self.inst[a.glass_idx * inst_size + 15]
@@ -211,7 +236,7 @@ fn Ctx::merge_liquid_layers(self : Ctx, n0 : Int, slots : Array[GlassSlot]) -> U
     for s in ordered {
       perm.push(s.glass_idx)
     }
-    let run_to = n0 + perm.length()
+    let run_to = lo + perm.length()
     merged_runs.push((run_from, run_to, m_eff))
     // (c) All remaining subtree instances (icons, text, badges, menu rows) razor-sharp on top.
     for s in list {
@@ -222,42 +247,44 @@ fn Ctx::merge_liquid_layers(self : Ctx, n0 : Int, slots : Array[GlassSlot]) -> U
       }
     }
   }
-  for k in n0..<=self.ninst {
+  for k in lo..<=hi {
     for ci in 0..<clusters.length() {
       if clusters[ci].2 == k {
         emit_cluster(ci)
       }
     }
-    if k < self.ninst && member_of[k - n0] == -1 {
+    if k < hi && member_of[k - lo] == -1 {
       perm.push(k)
     }
   }
   if perm.length() != total {
     return
   }
-  // 4. Apply permutation to `self.inst` and keep `ride_spans` / `list_heads` indices in sync.
-  let saved = inst_copy(self.inst, n0 * inst_size, total * inst_size)
+  // 4. Apply permutation to `self.inst` within [lo ..< hi] and keep `ride_spans` / `list_heads` indices in sync.
+  let saved = inst_copy(self.inst, lo * inst_size, total * inst_size)
   let inv_perm = Array::make(total, 0)
   for dst_rel in 0..<total {
-    let src_rel = perm[dst_rel] - n0
-    inv_perm[src_rel] = n0 + dst_rel
-    saved.blit_to(
-      self.inst,
-      len=inst_size,
-      src_offset=src_rel * inst_size,
-      dst_offset=(n0 + dst_rel) * inst_size,
-    )
+    let src_rel = perm.unsafe_get(dst_rel) - lo
+    inv_perm.unsafe_set(src_rel, lo + dst_rel)
+    if src_rel != dst_rel {
+      saved.blit_to(
+        self.inst,
+        len=inst_size,
+        src_offset=src_rel * inst_size,
+        dst_offset=(lo + dst_rel) * inst_size,
+      )
+    }
   }
   for j in 0..<ride_spans.length() {
     let idx = ride_spans[j]
-    if idx >= n0 && idx < self.ninst {
-      ride_spans[j] = inv_perm[idx - n0]
+    if idx >= lo && idx < hi {
+      ride_spans[j] = inv_perm[idx - lo]
     }
   }
   for j in 0..<list_heads.length() {
     let idx = list_heads[j].at
-    if idx >= n0 && idx < self.ninst {
-      list_heads[j].at = inv_perm[idx - n0]
+    if idx >= lo && idx < hi {
+      list_heads[j].at = inv_perm[idx - lo]
     }
   }
   // 5. Assign one fresh negative capture id & effective merge radius to each merged glass run.
@@ -282,7 +309,7 @@ fn Ctx::merge_liquid_layers(self : Ctx, n0 : Int, slots : Array[GlassSlot]) -> U
     let saved_tr : Array[@view.NodeId?] = Array::make(total, None)
     let saved_mk : Array[Int] = Array::make(total, 0)
     for rel in 0..<total {
-      let k = n0 + rel
+      let k = lo + rel
       if k < o.length() {
         saved_o[rel] = o[k]
       }
@@ -298,18 +325,18 @@ fn Ctx::merge_liquid_layers(self : Ctx, n0 : Int, slots : Array[GlassSlot]) -> U
     }
     let has_bones = !bone_insts.is_empty()
     let saved_bones : Array[Bool] = if has_bones {
-      Array::makei(total, fn(rel) { bone_insts.contains(n0 + rel) })
+      Array::makei(total, fn(rel) { bone_insts.contains(lo + rel) })
     } else {
       []
     }
     if has_bones {
       for rel in 0..<total {
-        bone_insts.remove(n0 + rel)
+        bone_insts.remove(lo + rel)
       }
     }
     for dst_rel in 0..<total {
-      let src_rel = perm[dst_rel] - n0
-      let dst = n0 + dst_rel
+      let src_rel = perm[dst_rel] - lo
+      let dst = lo + dst_rel
       if dst < o.length() {
         o[dst] = saved_o[src_rel]
       }

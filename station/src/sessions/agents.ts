@@ -108,7 +108,7 @@ import { CREATE, CREATE_PRESET, CREATE_SPEED, CREATE_PRESET_SPEED, CREATE_PRESET
 import { ARCHIVE, archiveForPeer } from "./chat-archive.ts";
 import { CONFIGURE, configureForPeer } from "./chat-configure.ts";
 import { PROJECTS_NAMES, THREAD_CLASSIFY, classifyForPeer, projectNamesForPeer } from "./projects.ts";
-import { chatsTouched, forPeer, LIST, listForPeer, READ } from "./others.ts";
+import { chatsTouched, forPeer, LIST, listForPeer, READ, validateWirePeerRequest } from "./others.ts";
 import { FILE, fileForPeer, PUT, putForPeer } from "./peer-files.ts";
 import { reviewUndecided, startReview } from "./review.ts";
 import { readAgentEnvFrom } from "../ops/agent-env.ts";
@@ -137,10 +137,13 @@ export function listingFor(runtime: RuntimeKind, tui: boolean): Listing | undefi
 /// How often the old sandbox-name lookup is looked for, to take it down (hub.ts `sweepSandboxes`).
 const SWEEP_MS = 3 * 60_000;
 /// Handover shutdown budgets fitted inside the launcher's 30 s `times.exit` window (`station/native/launcher/src/lifecycle.rs`):
-/// the three explicitly bounded steps are `door.close(DOOR_CLOSE_MS)` (8 s), `managedMcp.close()` (<= 3 s stdio / 2 s HTTP
-/// DELETE in parallel), and `hub.handOver(HANDOVER_SETTLE_MS)` (10 s shared deadline), totaling 21 s worst case. Other
-/// teardown steps (`memorySync.stop()`, `forwards`, `flushWorkload`, `jobs`, `updates`, `accounts`) have no hard cap and
-/// log `handover shutdown step was slow` at >= `SLOW_SHUTDOWN_STEP_MS` so any future `retiring_killed` names its culprit.
+/// `hub.handOver(HANDOVER_SETTLE_MS, closeDoor)` aborts in-flight `node.open` calls and
+/// drains actors before closing the MCP door, with three explicitly bounded steps: `hub.handOver` settling
+/// (`HANDOVER_SETTLE_MS`, 10 s shared across pre- and post-freeze settles), `door.close(DOOR_CLOSE_MS)` (8 s), and
+/// `managedMcp.close()` (<= 3 s stdio / 2 s HTTP DELETE in parallel), totaling 21 s worst case. On handover failure,
+/// `hub.abandonHandover()` detaches all drivers without killing live runners (bounded 2 s detach wait). Other teardown
+/// steps (`memorySync.stop()`, `forwards`, `flushWorkload`, `jobs`, `updates`, `accounts`) log
+/// `handover shutdown step was slow` at >= `SLOW_SHUTDOWN_STEP_MS` so any future `retiring_killed` names its culprit.
 const DOOR_CLOSE_MS = 8_000;
 const HANDOVER_SETTLE_MS = 10_000;
 const SLOW_SHUTDOWN_STEP_MS = 2_000;
@@ -159,6 +162,8 @@ export type AgentsParts = {
   accounts: Accounts;
   /// What this station shares with the workspace's other stations, and uses of theirs.
   sharing: Sharing;
+  /// The agents' memory, the same on every station of a workspace (share/memory.ts): what a person edits of it.
+  memory: MemorySync;
   /// Chats shared with other workspaces, and theirs shared with this one.
   xshare: ChatShares;
   /// Where the agents' door sends /peer requests: the mesh's way to other stations' web services, once it is up
@@ -346,6 +351,7 @@ export const AgentsLive = (control: Control) =>
         onProjectsChanged: (ws) => events.projectsChanged(ws),
         onPresetProjectsChanged: (ws, sub) => events.tell("presetProjects", { workspace: ws }, `presetProjects\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }),
         taking: () => control.taking(),
+        handedOver: () => control.handedOver?.() === true,
         store,
         previous,
         // The connects' chats (Slack's: slack/module.ts, which says them below); the station's own chat is the hub's.
@@ -382,6 +388,10 @@ export const AgentsLive = (control: Control) =>
         toolsHeard: (session) => mcp.heard(session),
         internal: new InternalChat(),
         link: pageOf,
+        linkAt: (station, ws, key) => {
+          const s = pages(ws);
+          return s ? sessionPage({ ...s, station }, ws, key) : undefined;
+        },
         workspaces: () => cloud.fullMemberships().map((m) => m.workspace),
         station: () => cloud.state?.station ?? null,
         // (a preset's folder on another station told by that station's name: its own mark's, else the roster's)
@@ -550,15 +560,16 @@ export const AgentsLive = (control: Control) =>
         }),
       );
       // What other stations' sessions ask of this one's chats: those of the workspace asked in (`ws`; none: any, once
-      // xshare checked what is shared).
-      const local = async (peer: string, request: any, ws: string | null = null) => {
-        switch (request?.method) {
+      // xshare checked what is shared). `targetWs`, when given, constrains the destination session's actual workspace.
+      const local = async (peer: string, rawRequest: unknown, ws: string | null = null, targetWs: string | null = null, outside = false) => {
+        const request = validateWirePeerRequest(rawRequest);
+        switch (request.method) {
           case READ:
             return forPeer(hub, peer, request, ws);
           case FILE:
             return fileForPeer(hub, request, ws, packed);
           case PUT:
-            return putForPeer(hub, peer, request, ws);
+            return putForPeer(hub, peer, request, ws, targetWs, outside);
           case CREATE:
           case CREATE_PRESET:
           case CREATE_SPEED:
@@ -570,7 +581,7 @@ export const AgentsLive = (control: Control) =>
           case CONFIGURE:
             return configureForPeer(hub, request, ws, peer);
           case PROJECTS_NAMES:
-            return projectNamesForPeer(hub, ws, typeof request?.check === "string" ? request.check : undefined);
+            return projectNamesForPeer(hub, ws, typeof request.check === "string" ? request.check : undefined);
           case THREAD_CLASSIFY:
             return classifyForPeer(hub, request, ws);
           case LIST:
@@ -578,13 +589,17 @@ export const AgentsLive = (control: Control) =>
           case NOTICE:
             return noticeForPeer(hub, peer, request, ws);
           default:
-            return fromPeer(hub, peer, request, ws);
+            return fromPeer(hub, peer, request, ws, targetWs, outside);
         }
       };
       // A station of the workspace asking for a session of another of its workspaces (`as`)
       // reaches what is shared with that one only.
-      const inbox = async (peer: string, request: any, workspace?: string) =>
-        typeof request?.as === "string" && workspace !== undefined && request.as !== workspace ? xshare.outside(peer, request, workspace) : local(peer, request, workspace ?? null);
+      const inbox = async (peer: string, rawRequest: unknown, workspace?: string) => {
+        const request = validateWirePeerRequest(rawRequest);
+        return typeof request.as === "string" && request.as !== "" && workspace !== undefined && request.as !== workspace
+          ? xshare.outside(peer, request, workspace)
+          : local(peer, request, workspace ?? null);
+      };
       remote.setInbox(inbox);
       // Chats shared with other workspaces, and theirs shared with this one: their stations are
       // asked and heard through it, for those chats only.
@@ -593,8 +608,10 @@ export const AgentsLive = (control: Control) =>
       const xshare = new ChatShares({
         data, store, cloud,
         prepareIndex: () => shareIndex.request(),
+        previousGone: previous,
         ask: (station, request) => remote.ask(station, request),
         link: (chat) => hub.link(chat) ?? null,
+        linkAt: (station, ws, chat) => hub.linkAt(station, ws, chat) ?? null,
         // As its messages are headed (sender: as the chat list calls it).
         title: (chat) => {
           try {
@@ -604,8 +621,11 @@ export const AgentsLive = (control: Control) =>
           }
         },
         touches: (request) => chatsTouched(hub, request),
-        inbox: (peer, request) => local(peer, request),
-        chatWs: (chat) => hub.wsOf(chat),
+        inbox: (peer, request, targetWs) => local(peer, request, null, targetWs ?? null, true),
+        chatWs: (chat) => {
+          const ws = store.sessionWs(chat);
+          return ws === undefined ? null : (ws ?? hub.wsOf(null));
+        },
       });
       hub.onPeer((station, request) => xshare.send(station, request, (r) => remote.ask(station, r)));
       hub.onOutsideChats((ws) => xshare.borrowed(ws));
@@ -1320,6 +1340,7 @@ export const AgentsLive = (control: Control) =>
         Effect.promise(async () => {
           if (handing) return;
           handing = true;
+          hub.hold("drain");
           const step = async <T>(name: string, f: () => Promise<T>): Promise<T> => {
             const at = wall.now();
             try {
@@ -1340,15 +1361,21 @@ export const AgentsLive = (control: Control) =>
           await step("xshare", () => xshare.close());
           unlistenRule();
           notifier.close();
-          if (door) await step("door", () => door!.close(DOOR_CLOSE_MS));
-          await step("managedMcp", () => managedMcp.close());
-          await step("forwards", () => forwards.close());
-          await step("workload", () => host.flushWorkload());
+          let doorClosed = false;
+          const closeDoor = async () => {
+            if (doorClosed) return;
+            doorClosed = true;
+            if (door) await step("door", () => door!.close(DOOR_CLOSE_MS));
+            await step("managedMcp", () => managedMcp.close());
+            await step("forwards", () => forwards.close());
+            await step("workload", () => host.flushWorkload());
+          };
           try {
-            await step("handOver", () => hub.handOver(HANDOVER_SETTLE_MS));
+            await step("handOver", () => hub.handOver(HANDOVER_SETTLE_MS, closeDoor));
           } catch (error) {
-            log.warn("hub", "sessions not handed over; they resume the usual way", { error: (error as Error).message });
-            await step("hubShutdown", () => hub.shutdown());
+            log.warn("hub", "sessions not handed over; detaching runners for cold takeup", { error: (error as Error).message });
+            await closeDoor();
+            await step("hubAbandon", () => hub.abandonHandover());
           }
           await step("jobs", () => jobs.shutdown());
           await step("updates", () => updates.close());
@@ -1361,7 +1388,7 @@ export const AgentsLive = (control: Control) =>
           }
         }),
       );
-      const self = Agents.of({ pageOf, pages, previousGone: previous, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own) => connectHeld(ws, kind, own), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, onDiskTier: (fn) => { diskTierListeners.add(fn); return () => void diskTierListeners.delete(fn); }, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
+      const self = Agents.of({ pageOf, pages, previousGone: previous, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, memory: memorySync, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own) => connectHeld(ws, kind, own), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, onDiskTier: (fn) => { diskTierListeners.add(fn); return () => void diskTierListeners.delete(fn); }, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
       // The admin API asks for the agents' side as a request comes (services.ts AgentsSide); its routes are a part.
       const agentsSide = yield* AgentsSide;
       agentsSide.current = self;

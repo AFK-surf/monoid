@@ -2385,3 +2385,41 @@ test "in-process close: late on_shell_done after close() is a safe no-op" {
   mem_tr.inner.on_shell_done(host_shim::ShellDone::{ id: 999L, json: "{}", error: "", bytes: None })
   expect(frames_after_close[0] == 0, "late on_shell_done emitted zero frames after close")
 }
+
+test "cmft_v2: ActorsHost.on_actor_turn_change fires on mirror.turn transitions and clears on close" {
+  let mem_tr = InProcessMemTransport::new()
+  let tr = mem_tr.as_transport()
+  let actors = ActorsHost::new(tr, fn() -> Int64 { 1000L })
+  actors.attach_transport()
+  mem_tr.start()
+  let transitions : Array[String] = []
+  actors.on_actor_turn_change = Some(fn(k : String, prev : Option[String], next : Option[String]) -> Unit {
+    let ps = prev.unwrap_or("none")
+    let ns = next.unwrap_or("none")
+    transitions.push(k + ":" + ps + "->" + ns)
+  })
+  let _ = actors.create_actor("channel:c:c1:cmft:w1", "claude", ActorDispatchPorts::noop())
+  let push_mirror = fn(turn_j : base_codec::Json) -> Unit {
+    actors.on_transport_frame(SaidFrame::{
+      head: base_codec::json_obj([
+        ("active", base_codec::json_int(1)),
+        ("mirror", base_codec::json_str("channel:c:c1:cmft:w1")),
+        ("state", base_codec::json_obj([
+          ("runtime", base_codec::json_str("claude")),
+          ("turn", turn_j),
+          ("seen", base_codec::json_int(1)),
+          ("queued", base_codec::json_int(0)),
+        ])),
+      ]),
+      body: None,
+    })
+  }
+  push_mirror(base_codec::json_str("t1"))
+  push_mirror(base_codec::json_str("t1"))
+  push_mirror(base_codec::json_null())
+  expect(transitions.length() == 2, "expected 2 transitions, got " + transitions.length().to_string())
+  expect(transitions[0] == "channel:c:c1:cmft:w1:none->t1", "start transition")
+  expect(transitions[1] == "channel:c:c1:cmft:w1:t1->none", "end transition")
+  actors.close()
+  expect(actors.on_actor_turn_change is None, "on_actor_turn_change cleared on close")
+}

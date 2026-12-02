@@ -25,7 +25,11 @@
   items and box certificates). `fold_person` keeps the last `sign_key` said and every one said; `state4` names an app
   device by it, never by its `key` (the lead, 2026-11-13: nothing the workspace signer signed checked out against a
   moved state). One whose log says none is listed and signs nothing of the workspace's, but by the signer the chain as
-  it moved names it with (below).
+  it moved names it with (below). When two distinct members' `person:<sub>` logs claim the same device ID or `sign_key`,
+  `state4` isolates the colliding `(sub, id)` entries in `LockState.extra_devices` (omitted from JSON when empty) instead
+  of overwriting `devices` or mixing `sign_keys`, and `lock::admit` / `vault::signers_of` / `cert_ok` / `vault_ok` /
+  `item_ok` evaluate all matching `(sub, id)` entries order-independently across both MoonBit (`rules/`) and Pion
+  (`pion/rules/`).
 - Once a chain moved, the station and the core read it with `state4_moved` and `roster_moved`, as it moved beside the
   logs (the model's D6, the lead's, 2026-11-14): what the logs have not said yet of someone it named, it still says
   (`roster.mbt` `Carried`, `state4.mbt` `carry_of`), so `moved` alone hands it over, nobody waited for or asked. A

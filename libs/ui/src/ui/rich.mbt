@@ -156,6 +156,9 @@ pub struct RichLayout {
   run_extra : Array[Double]
   /// Inline drawings scaled once when laid out, never rescaled for each painted frame.
   drawings : Array[InlineDrawing?]
+  /// Per-run flag (empty when none): whether a zero-length drawing run trails the cluster before it (e.g. a link's ↗,
+  /// a capsule's divider/dot), distinct from a leading drawing (e.g. a capsule's globe) even after bidi padding shifts.
+  run_trails : Array[Bool]
   starts : Array[Int]
   lens : Array[Int]
   adv : Array[Double]
@@ -239,6 +242,219 @@ fn Rich::run_bg(self : Rich, r : Run) -> Int64 {
   } else {
     0L
   }
+}
+
+///|
+/// Whether consecutive runs `a` and `b` share one continuous inline pill ground (same non-empty link, same non-zero
+/// background, and same `Ground`).
+fn Rich::same_pill(self : Rich, a : Run, b : Run) -> Bool {
+  a.link != "" &&
+  a.link == b.link &&
+  a.ground is Some(_) &&
+  a.ground == b.ground &&
+  self.run_bg(a) != 0L &&
+  self.run_bg(a) == self.run_bg(b)
+}
+
+///|
+/// The last run of the capsule run `k` starts (`same_pill` runs after it), `k` itself where it is none.
+fn Rich::pill_end(self : Rich, k : Int) -> Int {
+  let mut e = k
+  while e + 1 < self.runs.length() && self.same_pill(self.runs[e], self.runs[e + 1]) {
+    e = e + 1
+  }
+  e
+}
+
+///|
+/// The run of capsule `k`..=`k_end` whose words it is centred on: its largest run of words (a drawing's only where it
+/// has none), at the sizes `run_size` says.
+fn Rich::pill_ref(self : Rich, run_size : Array[Double], k : Int, k_end : Int) -> Int {
+  let mut best = k
+  let mut got_text = self.runs[k].drawing is None
+  for j in (k + 1)..<=k_end {
+    let is_text = self.runs[j].drawing is None
+    if (is_text && !got_text) || (is_text == got_text && run_size[j] > run_size[best]) {
+      best = j
+      got_text = is_text
+    }
+  }
+  best
+}
+
+///|
+/// Where capsule `k`..=`k_end`'s middle is over its line's baseline: its words' ink middle (ink_middle, by the text and
+/// size of the run it is centred on, Rich::pill_ref), as words in a button or a tag are centred.
+fn Rich::pill_mid(self : Rich, run_size : Array[Double], k : Int, k_end : Int) -> Double {
+  let j = self.pill_ref(run_size, k, k_end)
+  ink_middle(self.runs[j].text, run_size[j])
+}
+
+///|
+/// How far each run's glyphs and drawings are raised off their line's baseline (empty when none is): each run of a
+/// capsule by what puts its own ink middle (ink_middle by its own text and size; a drawing's, as one with no words:
+/// its marks are drawn about that) on the capsule's (Rich::pill_mid). A status in Latin figures beside a Chinese title
+/// is raised by the two rules' difference as well as by its smaller size.
+fn rich_pill_rises(r : Rich, run_size : Array[Double]) -> Array[Double] {
+  let out : Array[Double] = []
+  if run_size.length() != r.runs.length() {
+    return out
+  }
+  let mut k = 0
+  while k < r.runs.length() {
+    let k_end = r.pill_end(k)
+    if k_end > k {
+      let mid = r.pill_mid(run_size, k, k_end)
+      for j in k..<=k_end {
+        let own = ink_middle(if r.runs[j].drawing is None { r.runs[j].text } else { "" }, run_size[j])
+        let rise = mid - own
+        if rise != 0.0 {
+          if out.is_empty() {
+            for _ in 0..<r.runs.length() {
+              out.push(0.0)
+            }
+          }
+          out[j] = rise
+        }
+      }
+    }
+    k = k_end + 1
+  }
+  out
+}
+
+///|
+/// A capsule (runs `k`..=`k_end`) wider than `max_w` (a long service name on a phone), its words cut to fit: its first
+/// run of words (its title) cut at a cluster, an ellipsis in that run's style after what is kept of it, the rest of
+/// the capsule (its marks, its status) whole. Where even one cluster of the title and the ellipsis do not fit with the
+/// rest (or the title is one cluster), what follows the title (its divider, dot and status) goes too, before the
+/// capsule is torn across lines. The cut as each cluster's new (advance, inset, glyph key): the clusters cut drawn as
+/// nothing and as wide as nothing, so every offset of the words stays where it was; the capsule's end room on the last
+/// cluster left. None where it fits, or nothing of it can be cut.
+fn rich_pill_cut(
+  r : Rich,
+  p : RichPrep,
+  k : Int,
+  k_end : Int,
+  max_w : Double,
+  least? : Bool = false,
+) -> Array[(Int, Double, Double, Int)]? {
+  let c0 = p.run_c0[k]
+  let c1 = p.run_c1[k_end]
+  let mut w = 0.0
+  for c in c0..<c1 {
+    w = w + p.adv[c]
+  }
+  if !least && w <= max_w + 0.01 {
+    return None
+  }
+  let mut t = -1
+  for j in k..<=k_end {
+    if r.runs[j].drawing is None && p.run_c1[j] > p.run_c0[j] {
+      t = j
+      break
+    }
+  }
+  guard t >= 0 else { return None }
+  let tc0 = p.run_c0[t]
+  let tc1 = p.run_c1[t]
+  let run = r.runs[t]
+  let size = p.run_size[t]
+  let style = r.run_style(run)
+  let s = shape("…", size, r.run_weight(run), style~, spacing=r.spacing, cjk_override=r.run_cjk_override(run, style))
+  let ell_ok = s.starts.length() == 1 && s.keys[0] >= 0
+  // (the capsule's end room, on its last cluster: on what is left last of it where that goes)
+  let end_room = r.run_pill_edges(k_end, p.run_size[k_end]).1
+  // the title cut to fit `room` with `after` after its ellipsis: the edits, or None where one cluster does not fit
+  let cut_title = fn(width : Double, room : Double, after : Double) -> Array[(Int, Double, Double, Int)]? {
+    guard ell_ok && tc1 - tc0 >= 2 else { return None }
+    let ell = s.adv[0] + after
+    let mut e = tc1
+    let mut freed = 0.0
+    while e > tc0 + 1 && (least || width - freed + ell > room + 0.01) {
+      e = e - 1
+      freed = freed + p.adv[e]
+    }
+    if !least && width - freed + ell > room + 0.01 {
+      return None
+    }
+    // (no blank left before the dots)
+    while e > tc0 + 1 && p.cu[e - 1] == 32 {
+      e = e - 1
+    }
+    let out = [(e, ell, s.pad + s.shift_at(0), s.keys[0])]
+    for c in (e + 1)..<tc1 {
+      out.push((c, 0.0, 0.0, -1))
+    }
+    Some(out)
+  }
+  // 1. the title cut, all the rest kept (the title's own end room on the ellipsis where nothing follows it); as
+  // narrow as it can be (`least`, rich_least_w's): only where nothing follows its title
+  if !least || t == k_end {
+    match cut_title(w, max_w, if t == k_end { end_room } else { 0.0 }) {
+      Some(out) => return Some(out)
+      None => ()
+    }
+  }
+  guard t < k_end else { return None }
+  // 2. what follows the title gone, the capsule's end room on the title's end
+  let out : Array[(Int, Double, Double, Int)] = []
+  let mut tail = 0.0
+  for c in tc1..<c1 {
+    tail = tail + p.adv[c]
+    out.push((c, 0.0, 0.0, -1))
+  }
+  let w2 = w - tail + end_room
+  if w2 <= max_w + 0.01 || (least && !(ell_ok && tc1 - tc0 >= 2)) {
+    out.push((tc1 - 1, p.adv[tc1 - 1] + end_room, p.pre[tc1 - 1], p.keys[tc1 - 1]))
+    return Some(out)
+  }
+  match cut_title(w2 - end_room, max_w, end_room) {
+    Some(more) => {
+      for e in more {
+        out.push(e)
+      }
+      Some(out)
+    }
+    None => None
+  }
+}
+
+///|
+/// The clusters [from, to) of the capsule that cluster `c` is within or right after (from < c <= to), where rich_lines
+/// cut that capsule's title in `lay` (its clusters past the ellipsis as wide as nothing); None where it is in none, at
+/// one's start, or in one laid whole.
+fn rich_pill_span(r : Rich, lay : RichLayout, c : Int) -> (Int, Int)? {
+  guard lay.run_c0.length() == r.runs.length() else { return None }
+  let mut k = 0
+  while k < r.runs.length() {
+    let k_end = r.pill_end(k)
+    let (c0, c1) = (lay.run_c0[k], lay.run_c1[k_end])
+    if k_end > k && c0 < c && c <= c1 {
+      for d in c0..<c1 {
+        if lay.lens[d] > 0 && lay.adv[d] == 0.0 {
+          return Some((c0, c1))
+        }
+      }
+      return None
+    }
+    k = k_end + 1
+  }
+  None
+}
+
+///|
+/// The room run `k` (at `size`) adds before its first cluster and after its last: interior boundaries of a multi-run
+/// pill (`same_pill`) add no padding so the group draws as one capsule.
+fn Rich::run_pill_edges(self : Rich, k : Int, size : Double) -> (Double, Double) {
+  let run = self.runs[k]
+  let (room, after) = self.run_room(run, size)
+  if room == 0.0 && after == 0.0 {
+    return (0.0, 0.0)
+  }
+  let left = if k > 0 && self.same_pill(self.runs[k - 1], run) { 0.0 } else { room }
+  let right = if k + 1 < self.runs.length() && self.same_pill(run, self.runs[k + 1]) { 0.0 } else { room + after }
+  (left, right)
 }
 
 ///|
@@ -399,6 +615,33 @@ fn rich_least_w(r : Rich) -> Double {
   let p = rich_kept_of(r).prep
   let brk = p.breaks()
   let n = p.starts.length()
+  // (a capsule as narrow as its title cut to one cluster and an ellipsis lets it be: rich_pill_cut's, in no width)
+  let adv = if r.wrap {
+    let mut cut : Array[Double]? = None
+    let mut k = 0
+    while k < r.runs.length() {
+      let k_end = r.pill_end(k)
+      if k_end > k {
+        match rich_pill_cut(r, p, k, k_end, 0.0, least=true) {
+          Some(edits) => {
+            let arr = match cut {
+              Some(arr) => arr
+              None => p.adv.copy()
+            }
+            for e in edits {
+              arr[e.0] = e.1
+            }
+            cut = Some(arr)
+          }
+          None => ()
+        }
+      }
+      k = k_end + 1
+    }
+    cut.unwrap_or(p.adv)
+  } else {
+    p.adv
+  }
   let mut widest = 0.0
   let mut w = 0.0
   // (the piece so far without the blanks it ends in)
@@ -409,7 +652,7 @@ fn rich_least_w(r : Rich) -> Double {
       w = 0.0
       inked = 0.0
     }
-    w = w + p.adv[i]
+    w = w + adv[i]
     if p.cu[i] != 32 && !is_nl(p.cu[i]) {
       inked = w
     }
@@ -419,11 +662,33 @@ fn rich_least_w(r : Rich) -> Double {
 
 ///|
 /// Whether cluster `i` is within a run drawn on a ground of its own, not at its start: where rich_lines breaks no line
-/// unless the run is wider than a whole one.
+/// unless the run is wider than a whole one. Also keeps consecutive runs of one multi-run pill (`same_pill`) together,
+/// and a mark of no text that trails what is before it (`rich_trails`: a link's ↗) with that.
 fn rich_within_ground(r : Rich, p : RichPrep, i : Int) -> Bool {
   let k = p.run_of[i]
   let run = r.runs[k]
-  i > p.run_c0[k] && p.run_c1[k] - p.run_c0[k] >= 2 && run.ground is Some(_) && r.run_bg(run) != 0L
+  if i > p.run_c0[k] && p.run_c1[k] - p.run_c0[k] >= 2 && run.ground is Some(_) && r.run_bg(run) != 0L {
+    return true
+  }
+  (i == p.run_c0[k] && k > 0 && r.same_pill(r.runs[k - 1], run)) || rich_trails(p.run_trails, p.run_of, i)
+}
+
+///|
+/// Whether cluster `c` starts a run held to the `@` before it: a mention drawn as a lone `@` run and its words in a
+/// run of the same link (a reference to another chat). UAX #14 breaks before an ideograph, which would leave the `@`
+/// at one line's end and its title on the next. The link is compared, not the words, so two neighbouring links
+/// still break between them.
+fn rich_held(p : RichPrep, c : Int) -> Bool {
+  !p.run_held.is_empty() && c > 0 && c < p.run_of.length() && p.run_held[p.run_of[c]] && p.run_c0[p.run_of[c]] == c
+}
+
+///|
+/// Whether cluster `c` is an inline drawing of no text of its own that trails the cluster before it (a link's ↗, a
+/// capsule's divider or dot): no line breaks before it, and a caret or a selection at its offset (which it shares with
+/// what comes after it) takes it with what is before it. Recorded at prep time (`run_trails`) rather than inferred
+/// from `pre`, so bidi pill-padding shifts that zero a leading globe's `pre` never misclassify it as trailing.
+fn rich_trails(run_trails : Array[Bool], run_of : Array[Int], c : Int) -> Bool {
+  c > 0 && c < run_of.length() && !run_trails.is_empty() && run_trails[run_of[c]]
 }
 
 ///|
@@ -441,6 +706,9 @@ priv struct RichPrep {
   run_ldesc : Array[Double]
   run_extra : Array[Double]
   drawings : Array[InlineDrawing?]
+  run_trails : Array[Bool]
+  // each run no line may break before (empty: none): the words after a mention's lone `@` in the same link
+  run_held : Array[Bool]
   starts : Array[Int]
   lens : Array[Int]
   adv : Array[Double]
@@ -475,7 +743,8 @@ fn RichPrep::breaks(self : RichPrep) -> Array[Int] {
       if n > 1 {
         let b = @text.line_breaks(self.text)
         for i in 1..<n {
-          arr[i] = b[self.starts[i]]
+          // (a mark of no text trailing a link (its ↗) shares its offset with what follows it: never a line's start)
+          arr[i] = if rich_trails(self.run_trails, self.run_of, i) || rich_held(self, i) { 0 } else { b[self.starts[i]] }
         }
       }
       arr
@@ -829,6 +1098,8 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
   let run_ldesc = Array(capacity=total_runs)
   let run_extra = Array(capacity=total_runs)
   let drawings = Array(capacity=total_runs)
+  let run_trails : Array[Bool] = []
+  let run_held : Array[Bool] = []
   let starts = Array(capacity=est_clusters)
   let lens = Array(capacity=est_clusters)
   let adv = Array(capacity=est_clusters)
@@ -893,6 +1164,7 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
     // Leave the context character to its own run (including its font, key and link).
     let n = if count > 0 && s.starts[count - 1] == run.text.length() { count - 1 } else { count }
     let (room, after) = r.run_room(run, size)
+    let (left_room, right_room) = r.run_pill_edges(k, size)
     let bare_code = !spaced && rich_bare_code(r, run)
     let d = starts.length()
     for i in 0..<n {
@@ -901,11 +1173,11 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
       let mut a = s.adv[i]
       let mut p = s.pad + s.shift_at(i)
       if i == 0 {
-        a = a + room
-        p = p + room
+        a = a + left_room
+        p = p + left_room
       }
       if i == n - 1 {
-        a = a + room + after
+        a = a + right_room
       }
       adv.push(a)
       pre.push(p)
@@ -956,6 +1228,18 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
     off = off + run.text.length()
   }
 
+  // (the runs held to a mention's lone `@` before them, rich_held)
+  for k in 1..<total_runs {
+    let run = r.runs[k]
+    if run.link != "" && r.runs[k - 1].link == run.link && r.runs[k - 1].text == "@" {
+      if run_held.is_empty() {
+        for _ in 0..<total_runs {
+          run_held.push(false)
+        }
+      }
+      run_held[k] = true
+    }
+  }
   let mut k = 0
   while k < total_runs {
     let run = r.runs[k]
@@ -978,11 +1262,24 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
         run_lasc.push(dmax(base_asc, d.baseline * size))
         run_ldesc.push(dmax(base_desc, (d.height - d.baseline) * size))
         run_extra.push(0.0)
+        let (left_room, right_room) = r.run_pill_edges(k, size)
+        let starts_pill = run.ground is Some(_) && r.run_bg(run) != 0L && (k == 0 || !r.same_pill(r.runs[k - 1], run))
+        if run.text.length() == 0 &&
+          starts.length() > 0 &&
+          !starts_pill &&
+          (run.link == "" || (k > 0 && r.runs[k - 1].link == run.link)) {
+          if run_trails.is_empty() {
+            for _ in 0..<total_runs {
+              run_trails.push(false)
+            }
+          }
+          run_trails[k] = true
+        }
         run_c0.push(starts.length())
         starts.push(off)
         lens.push(run.text.length())
-        adv.push(d.width * size)
-        pre.push(0.0)
+        adv.push(left_room + d.width * size + right_room)
+        pre.push(left_room)
         keys.push(-2)
         cu.push(0xFFFC)
         run_of.push(k)
@@ -1172,6 +1469,8 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
     run_ldesc,
     run_extra,
     drawings,
+    run_trails,
+    run_held,
     starts,
     lens,
     adv,
@@ -1245,6 +1544,8 @@ fn rich_prep_one(
     run_ldesc: [l - lasc],
     run_extra: [if fit { rx } else { 0.0 }],
     drawings: [None],
+    run_trails: [],
+    run_held: [],
     starts: s.starts,
     lens: s.lens,
     adv,
@@ -1267,6 +1568,37 @@ fn rich_prep_one(
 ///|
 /// Paragraph `r` (what any width shares of it: `p`) laid out in `max_w`.
 fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
+  // (a capsule wider than a whole line: its title cut with an ellipsis to fit it, rich_pill_cut; the cut clusters in
+  // this layout's own advances, insets and keys, copied from what every width shares once one is cut)
+  let mut adv = p.adv
+  let mut pre = p.pre
+  let mut keys = p.keys
+  if r.wrap {
+    let mut cut_own = false
+    let mut k = 0
+    while k < r.runs.length() {
+      let k_end = r.pill_end(k)
+      if k_end > k {
+        match rich_pill_cut(r, p, k, k_end, max_w) {
+          Some(edits) => {
+            if !cut_own {
+              adv = adv.copy()
+              pre = pre.copy()
+              keys = keys.copy()
+              cut_own = true
+            }
+            for e in edits {
+              adv[e.0] = e.1
+              pre[e.0] = e.2
+              keys[e.0] = e.3
+            }
+          }
+          None => ()
+        }
+      }
+      k = k_end + 1
+    }
+  }
   let text = p.text
   let run_start = p.run_start
   let run_c0 = p.run_c0
@@ -1280,9 +1612,6 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
   let drawings = p.drawings
   let starts = p.starts
   let lens = p.lens
-  let adv = p.adv
-  let pre = p.pre
-  let keys = p.keys
   let cu = p.cu
   let n = starts.length()
   // Defer UAX #14 line_breaks until wrapping actually overflows a line (reusing cached p.brk if already populated).
@@ -1294,9 +1623,17 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
   // rather than within it, unless it is wider than a whole line; each cluster in one kept whole: where it starts
   let mut whole : Array[Int] = []
   if r.wrap {
-    for k, run in r.runs {
+    let mut k = 0
+    while k < r.runs.length() {
+      let run = r.runs[k]
+      // (the runs of one capsule (same_pill: a service's globe, title, divider, dot and status) kept whole together)
+      let mut k_end = k
+      while k_end + 1 < r.runs.length() && r.same_pill(r.runs[k_end], r.runs[k_end + 1]) {
+        k_end = k_end + 1
+      }
       let c0 = run_c0[k]
-      let c1 = run_c1[k]
+      let c1 = run_c1[k_end]
+      k = k_end + 1
       if run.ground is None || r.run_bg(run) == 0L || c1 - c0 < 2 {
         continue
       }
@@ -1331,6 +1668,7 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
     run_ldesc,
     run_extra,
     drawings,
+    run_trails: p.run_trails,
     starts,
     lens,
     adv,
@@ -1447,14 +1785,26 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
           e
         }
       }
-      let b = if !whole.is_empty() && whole[b] > ls { whole[b] } else { b }
-      finish(ls, b, true)
-      ls = b
-      i = b
-      x = hang
-      last_break = -1
-      wrapped = true
-      continue
+      let mut b = if !whole.is_empty() && whole[b] > ls { whole[b] } else { b }
+      // (a mark of no text trailing a link (its ↗) never starts a wrapped line alone: pull the cluster before it onto
+      // the next line with it, or leave it on this line if that cluster is the line's only one)
+      if b > ls && rich_trails(p.run_trails, run_of, b) {
+        while b > ls && rich_trails(p.run_trails, run_of, b) {
+          b = b - 1
+        }
+        if b <= ls {
+          b = -1
+        }
+      }
+      if b > ls {
+        finish(ls, b, true)
+        ls = b
+        i = b
+        x = hang
+        last_break = -1
+        wrapped = true
+        continue
+      }
     }
     let ld = if wrapped && i == ls && hang == 0.0 && p.bidi is None { sparse_at(lead, i) } else { 0.0 }
     if ld != 0.0 {
@@ -1487,7 +1837,73 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
         while e > a && (cu[e - 1] == 32 || is_nl(cu[e - 1])) {
           e = e - 1
         }
-        bidi_line(bd, starts, lens, adv, xs, lay.lv, a, e, 0.0)
+        bidi_line(bd, starts, lens, adv_laid, xs, lay.lv, a, e, 0.0)
+        // (a pill's outer room (run_pill_edges) was put on its logical ends before bidi reordering: where an RTL
+        // title moved those clusters inside the capsule, shift the room onto the pill's visual left and right ends)
+        let mut shifted = false
+        let mut k = 0
+        while k < r.runs.length() {
+          let run = r.runs[k]
+          let mut k_end = k
+          while k_end + 1 < r.runs.length() && r.same_pill(r.runs[k_end], r.runs[k_end + 1]) {
+            k_end = k_end + 1
+          }
+          let c_start = run_c0[k]
+          let c_end = run_c1[k_end]
+          let p0 = if c_start > a { c_start } else { a }
+          let p1 = if c_end < e { c_end } else { e }
+          if p0 < p1 && r.run_bg(run) != 0L {
+            let left_room = r.run_pill_edges(k, run_size[k]).0
+            let right_room = r.run_pill_edges(k_end, run_size[k_end]).1
+            if left_room != 0.0 || right_room != 0.0 {
+              let mut v_first = p0
+              let mut v_last = p0
+              for c in (p0 + 1)..<p1 {
+                if xs[c] < xs[v_first] {
+                  v_first = c
+                }
+                if xs[c] + adv_laid[c] > xs[v_last] + adv_laid[v_last] {
+                  v_last = c
+                }
+              }
+              // (the cluster the capsule's end room is on: its last, or its title's ellipsis where its title is cut and
+              // nothing follows it (rich_pill_cut), the cut clusters after it as wide as nothing)
+              let mut c_room = c_end - 1
+              while c_room > c_start && adv_laid[c_room] == 0.0 {
+                c_room = c_room - 1
+              }
+              let move_l = p0 == c_start && left_room != 0.0 && v_first != c_start
+              let move_r = p1 == c_end && right_room != 0.0 && v_last != c_room
+              if move_l || move_r {
+                if !own_adv {
+                  adv_laid = adv.copy()
+                  pre_laid = pre.copy()
+                  own_adv = true
+                }
+                if move_l {
+                  adv_laid[c_start] = adv_laid[c_start] - left_room
+                  pre_laid[c_start] = pre_laid[c_start] - left_room
+                  adv_laid[v_first] = adv_laid[v_first] + left_room
+                  pre_laid[v_first] = pre_laid[v_first] + left_room
+                }
+                if move_r {
+                  adv_laid[c_room] = adv_laid[c_room] - right_room
+                  adv_laid[v_last] = adv_laid[v_last] + right_room
+                }
+                shifted = true
+              }
+            }
+          }
+          k = k_end + 1
+        }
+        if shifted {
+          let levels = Array::makei(e - a, fn(j) { lay.lv[a + j] })
+          let mut x = 0.0
+          for j in @text.visual_order(levels) {
+            xs[a + j] = x
+            x = x + adv_laid[a + j]
+          }
+        }
       }
     }
     None => ()
@@ -1629,7 +2045,10 @@ pub fn RichLayout::caret(self : RichLayout, off : Int) -> (Double, Double, Doubl
     return (0.0, 0.0, if self.line_h.length() > 0 { self.line_h[0] } else { 0.0 })
   }
   let mut c = 0
-  while c < n && self.starts[c] < off {
+  // (a mark trailing what is before it (a link's ↗) stays before a caret at its offset)
+  while c < n &&
+        (self.starts[c] < off ||
+        (self.starts[c] == off && rich_trails(self.run_trails, self.run_of, c))) {
     c = c + 1
   }
   if c >= n {
@@ -1656,13 +2075,26 @@ pub fn RichLayout::rects(
 ) -> Array[(Double, Double, Double, Double)] {
   let out = []
   if self.lv.length() > 0 {
+    // (a mark trailing what is before it (a link's ↗) belongs to the text before its offset, not after it:
+    // shifting its selection offset by -1 maps `s > a && s <= b` onto `visual_selection_spans`'s `[a, b)`)
+    let sel_starts = if self.run_trails.is_empty() {
+      self.starts
+    } else {
+      Array::makei(self.starts.length(), fn(c) {
+        if rich_trails(self.run_trails, self.run_of, c) {
+          self.starts[c] - 1
+        } else {
+          self.starts[c]
+        }
+      })
+    }
     for l in 0..<self.line_start.length() {
       let (la, lb) = self.line_range(l)
       if la >= b || lb <= a {
         continue
       }
       let spans = @text.visual_selection_spans(
-        self.starts,
+        sel_starts,
         self.adv,
         self.xs,
         self.lv,
@@ -1684,7 +2116,9 @@ pub fn RichLayout::rects(
   let mut x1 = 0.0
   for c in 0..<n {
     let s = self.starts[c]
-    if s < a || s >= b || is_nl(self.cu[c]) {
+    // (a mark trailing what is before it (a link's ↗) is in the text before its offset, not after it)
+    let trails = rich_trails(self.run_trails, self.run_of, c)
+    if (if trails { s <= a || s > b } else { s < a || s >= b }) || is_nl(self.cu[c]) {
       continue
     }
     let cl = self.line_of[c]
@@ -2037,28 +2471,65 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double) -> Rich {
     x = x + lay.adv[end]
     end = end + 1
   }
-  // no space left before the dots
-  while end > a && lay.cu[end - 1] == 32 {
-    end = end - 1
+  // no space or dangling zero-length drawing (e.g. a capsule's divider/dot) left before the dots
+  let trim_end = fn(e : Int) -> Int {
+    let mut e = e
+    while e > a &&
+          (lay.cu[e - 1] == 32 ||
+          (lay.lens[e - 1] == 0 && lay.drawings[lay.run_of[e - 1]] is Some(_))) {
+      e = e - 1
+    }
+    e
   }
-  let cut_at = fn(end : Int) -> Rich {
+  // (never within a capsule whose title rich_lines cut, nor right after it: its title is not sliced back to its words
+  // and cut again, nor a second ellipsis put after its own. Cut before it where words are before it on the line; where
+  // it starts the line, it is kept whole, cut as it was, and the words after it go with no ellipsis of their own)
+  let place = fn(e : Int) -> (Int, Bool) {
+    match rich_pill_span(r, lay, e) {
+      Some((c0, c1)) =>
+        if c0 > a {
+          let mut e = c0
+          while e > a && lay.cu[e - 1] == 32 {
+            e = e - 1
+          }
+          (e, true)
+        } else {
+          (c1, false)
+        }
+      None => (e, true)
+    }
+  }
+  let (placed, dots) = place(trim_end(end))
+  end = placed
+  let cut_at = fn(end : Int, dots : Bool) -> Rich {
     let cut = if end < count { lay.starts[end] } else { lay.len }
     let last = style_of(if end > a { end - 1 } else { a })
     let runs : Array[Run] = []
     let mut off = 0
     for run in r.runs {
       let n = run.text.length()
-      if off + n <= cut {
+      if n == 0 {
+        // (drop zero-length drawings at `off == cut`, e.g. a capsule's divider/dot after the kept title or a leading
+        // globe of a cut capsule, so truncation never leaves dangling marks before `…`)
+        if off < cut {
+          runs.push(run)
+        }
+      } else if off + n <= cut {
         runs.push(run)
       } else if off < cut {
         runs.push({ ..run, text: run.text.clamped_view(end=cut - off).to_owned() })
       }
       off = off + n
     }
-    runs.push({ ..last, text: "…", link: "", drawing: None })
+    if dots {
+      runs.push({ ..last, text: "…", link: "", drawing: None })
+    }
     { ..r, runs }
   }
-  let mut out = cut_at(end)
+  let mut out = cut_at(end, dots)
+  if !dots {
+    return out
+  }
   // (its last line wider with the dots than it was measured (a full-width mark set closer before what followed it
   // than before the dots, words_spaced_in): on one line past `w`, or wrapped onto a line more; a cluster fewer until
   // it fits. Laid out as its callers lay it out next, in the width they do: kept, not laid out twice, rich_kept_of)
@@ -2069,11 +2540,12 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double) -> Rich {
     if !over {
       break
     }
-    end = end - 1
-    while end > a && lay.cu[end - 1] == 32 {
-      end = end - 1
+    let (placed, dots) = place(trim_end(end - 1))
+    end = placed
+    out = cut_at(end, dots)
+    if !dots {
+      break
     }
-    out = cut_at(end)
   }
   out
 }
@@ -2101,6 +2573,27 @@ fn rich_zoomed_keys(r : Rich, lay : RichLayout) -> Array[Int]? {
         for c in c0..<c1 {
           keys[c] = -1
         }
+    }
+  }
+  // (a capsule's title cut to fit its line, rich_pill_cut: its cut clusters drawn as nothing, its ellipsis zoomed too)
+  let prep_keys = rich_kept_of(r).prep.keys
+  if !physical_equal(prep_keys, lay.keys) && prep_keys.length() == lay.keys.length() {
+    for c in 0..<lay.keys.length() {
+      if lay.keys[c] != prep_keys[c] {
+        keys[c] = if lay.keys[c] < 0 {
+          -1
+        } else {
+          let k = lay.run_of[c]
+          let run = r.runs[k]
+          let style = r.run_style(run)
+          let cjk_override = r.run_cjk_override(run, style)
+          let s = shape("…", r.run_size(run), r.run_weight(run), style~, spacing=r.spacing, cjk_override~)
+          match zoomed_keys("…", s, r.run_size(run), r.run_weight(run), style, r.spacing, cjk_override~) {
+            Some(big) if big.length() == 1 => big[0]
+            _ => -1
+          }
+        }
+      }
     }
   }
   Some(keys)
@@ -2199,11 +2692,92 @@ fn Ctx::paint_run_grounds(
   piece : (Int, Double, Double, Double, Double) -> Unit,
   center_in? : Double = -1.0,
 ) -> Unit {
-  for k, run in r.runs {
+  let mut k = 0
+  while k < r.runs.length() {
+    let run = r.runs[k]
+    let mut k_end = k
+    while k_end + 1 < r.runs.length() && r.same_pill(r.runs[k_end], r.runs[k_end + 1]) {
+      k_end = k_end + 1
+    }
+    if k_end > k {
+      let mut is_pressed = false
+      for j in k..<=k_end {
+        if pressed(j) {
+          is_pressed = true
+        }
+      }
+      let bg = if is_pressed { r.pressed_bg } else { r.run_bg(run) }
+      let c_start = lay.run_c0[k]
+      let c_end = lay.run_c1[k_end]
+      if bg != 0L && c_start < c_end {
+        let mut ref_a = lay.run_a[k]
+        let mut ref_d = lay.run_d[k]
+        let mut ref_size = lay.run_size[k]
+        let mut got_text = r.runs[k].drawing is None
+        for j in (k + 1)..<=k_end {
+          let is_text = r.runs[j].drawing is None
+          if (is_text && !got_text) || (is_text == got_text && lay.run_size[j] > ref_size) {
+            ref_a = lay.run_a[j]
+            ref_d = lay.run_d[j]
+            ref_size = lay.run_size[j]
+            got_text = is_text
+          }
+        }
+        let tail_after = r.run_room(r.runs[k_end], lay.run_size[k_end]).1
+        let mut c = c_start
+        while c < c_end {
+          let l = lay.line_of[c]
+          let mut ce = c + 1
+          while ce < c_end && lay.line_of[ce] == l {
+            ce = ce + 1
+          }
+          let ox = rich_line_x(lay, l, ox0, center_in)
+          let top = oy + lay.line_y[l]
+          let (sx0, sx1) = lay.span_x(c, ce)
+          let bx0 = ox + sx0
+          let bx1 = ox + sx1 - (if ce == c_end { tail_after } else { 0.0 })
+          let base = top + lay.line_base[l]
+          let from = lay.line_of[c_start] != l
+          let on = lay.line_of[c_end - 1] != l
+          let (by, bh, corner) = match run.ground {
+            None => (base - ref_a - 1.0, ref_a + ref_d + 2.0, dmin(4.0, (ref_a + ref_d) / 2.0))
+            Some(g) => {
+              // (centred on its words' ink middle, Rich::pill_mid, not on their face's ascent and descent; within its
+              // line, every line as high as words alone make it: as much less above and below its middle as the
+              // nearer of the line's edges asks, as a round mark's ground is (mark_round_rect))
+              let mid_y = base - r.pill_mid(lay.run_size, k, k_end)
+              let half = dmax(0.0, dmin(g.height * ref_size / 2.0, dmin(mid_y - top, top + lay.line_h[l] - mid_y)))
+              (mid_y - half, 2.0 * half, dmin(g.corner * ref_size, half))
+            }
+          }
+          if from || on {
+            let tooth = torn_tooth(bh)
+            let gx0 = if from { bx0 - tooth } else { bx0 }
+            let gx1 = if on { bx1 + tooth } else { bx1 }
+            self.emit_shape(gx0, by, [(torn_outline(gx1 - gx0, bh, corner, from, on), true)], true, 0.0, false, bg, alpha)
+          } else {
+            self.emit_rect(bx0, by, bx1 - bx0, bh, corner, bg, 0.0, 0L, alpha)
+          }
+          c = ce
+        }
+      }
+      for j in k..<=k_end {
+        for p in lay.pieces(j) {
+          let (l, c0, c1) = p
+          let ox = rich_line_x(lay, l, ox0, center_in)
+          let top = oy + lay.line_y[l]
+          let (sx0, sx1) = lay.span_x(c0, c1)
+          piece(j, ox + sx0, top, ox + sx1, top + lay.line_h[l])
+        }
+      }
+      k = k_end + 1
+      continue
+    }
     let link = run.link != ""
     let pressed = link && pressed(k)
     let bg = if pressed { r.pressed_bg } else { r.run_bg(run) }
     if bg == 0L && !link {
+      k = k + 1
       continue
     }
     for p in lay.pieces(k) {
@@ -2249,6 +2823,7 @@ fn Ctx::paint_run_grounds(
         piece(k, x0, top, x1, top + lay.line_h[l])
       }
     }
+    k = k + 1
   }
 }
 
@@ -2266,15 +2841,19 @@ fn Ctx::paint_run_lines(
   center_in? : Double = -1.0,
 ) -> Unit {
   let sc = self.scale
+  // (a capsule's runs raised as their glyphs are: rich_pill_rises)
+  let rises = rich_pill_rises(r, lay.run_size)
   for k, run in r.runs {
     if !run.strike && !run.underline {
       continue
     }
+    let rise = if rises.is_empty() { 0.0 } else { rises[k] }
     let size = lay.run_size[k]
     let t = dmax(1.0, (size / 15.0 * sc).round() / sc)
     // a code run's room either side is not under the line, nor a label's after it
-    let (ground_room, after) = r.run_room(run, size)
-    let room = ground_room + r.spacing / 2.0
+    let (left_room, right_room) = r.run_pill_edges(k, size)
+    let room_l = left_room + r.spacing / 2.0
+    let room_r = right_room + r.spacing / 2.0
     // (through Chinese or Japanese words: the middle of their body, as their face's ascent and descent say (a Latin
     // x-height's 0.27 em cuts their lower half); under them, clear of their bottom strokes)
     let cjk = words_cjk(run.text)
@@ -2289,10 +2868,10 @@ fn Ctx::paint_run_lines(
     for p in lay.pieces(k) {
       let (l, c0, c1) = p
       let ox = rich_line_x(lay, l, ox0, center_in)
-      let base = oy + lay.line_y[l] + lay.line_base[l]
+      let base = oy + lay.line_y[l] + lay.line_base[l] - rise
       let (sx0, sx1) = lay.span_x(c0, c1)
-      let x0 = ox + sx0 + (if c0 == lay.run_c0[k] { room } else { 0.0 })
-      let x1 = ox + sx1 - (if c1 == lay.run_c1[k] { room + after } else { 0.0 })
+      let x0 = ox + sx0 + (if c0 == lay.run_c0[k] { room_l } else { 0.0 })
+      let x1 = ox + sx1 - (if c1 == lay.run_c1[k] { room_r } else { 0.0 })
       if run.strike {
         let y = glyph_y(base - strike_up - t / 2.0, sc)
         self.emit_rect(x0, y, x1 - x0, t, 0.0, colors[k], 0.0, 0L, alpha)
@@ -2351,6 +2930,8 @@ fn Ctx::emit_rich_glyphs(
   let sc = self.scale
   let zoom = words_zoom.val
   let zoomed = rich_zoomed_keys(r, lay)
+  // (a capsule's words and marks raised to its middle: rich_pill_rises)
+  let rises = rich_pill_rises(r, lay.run_size)
   let ox0 = ox
   let rn = lay.starts.length()
   if paint_phase.val == 1 &&
@@ -2394,8 +2975,9 @@ fn Ctx::emit_rich_glyphs(
       match lay.drawings[lay.run_of[c]] {
         Some(d) => {
           let l = lay.line_of[c]
-          let x = ox + lay.xs[c]
-          let y = oy + lay.line_y[l] + lay.line_base[l] - d.baseline
+          let x = ox + lay.xs[c] + lay.pre[c]
+          let rise = if rises.is_empty() { 0.0 } else { rises[lay.run_of[c]] }
+          let y = oy + lay.line_y[l] + lay.line_base[l] - d.baseline - rise
           if y > cy1 || y + d.height < cy0 {
             left_out()
             continue
@@ -2448,7 +3030,8 @@ fn Ctx::emit_rich_glyphs(
       continue
     }
     let gx = glyph_x(ox + lay.xs[c] + lay.pre[c], g.ox / z, sc, z~)
-    let gy = glyph_row(oy, lay.line_y[l] + lay.line_base[l], g.oy / z, sc)
+    let rise = if rises.is_empty() { 0.0 } else { rises[lay.run_of[c]] }
+    let gy = glyph_row(oy, lay.line_y[l] + lay.line_base[l] - rise, g.oy / z, sc)
     let (gw, gh) = (g.gw / z, g.gh / z)
     // (the uniform scale is about its ink's middle; an extra horizontal scale is about its advance's middle, so a
     // glyph stays in its place while that place changes width)
@@ -2470,7 +3053,7 @@ fn Ctx::emit_rich_glyphs(
           at: self.ninst,
           x: ox + lay.xs[c] + lay.pre[c],
           ox: g.ox / z,
-          base: top + lay.line_base[l],
+          base: top + lay.line_base[l] - rise,
           oy: g.oy / z,
           own_x: gx - set_x,
           own_y: gy - set_y,
@@ -2502,7 +3085,7 @@ fn Ctx::emit_rich_glyphs(
     if inst_owners_kept() {
       let (x0, x1) = lay.span_x(c, c + 1)
       let k = lay.run_of[c]
-      let room = if c == lay.run_c0[k] { r.run_room(r.runs[k], lay.run_size[k]).0 } else { 0.0 }
+      let room = if c == lay.run_c0[k] { r.run_pill_edges(k, lay.run_size[k]).0 } else { 0.0 }
       inst_cell(self.ninst - 1, gx, gw, ox + x0 + r.spacing / 2.0 + room, ox + x1)
     }
   }

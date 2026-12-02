@@ -60,7 +60,12 @@ struct SimAccountDb {
   meta : Map[String, String]
   mut fail_drop_sql : Bool
   mut fail_sqlite_master : Bool
+  // (a `workspace_pref` key whose writes fail, and what `prefs` was as a transaction began, put back on its rollback)
+  mut fail_pref_key : String
+  mut pref_snapshot : Option[Map[String, String]]
   ran : Array[String]
+  /// `file_kept` (what chats show small): `station\u{1}session\u{1}name\u{1}kind` to its type, size, used and base64.
+  files_kept : Map[String, (String, Int64, Int64, String)]
 }
 
 fn SimAccountDb::new(rt : effect::Runtime) -> SimAccountDb {
@@ -103,7 +108,10 @@ fn SimAccountDb::new(rt : effect::Runtime) -> SimAccountDb {
     meta: Map::new(),
     fail_drop_sql: false,
     fail_sqlite_master: false,
+    fail_pref_key: "",
+    pref_snapshot: None,
     ran: [],
+    files_kept: Map::new(),
   }
   holder.push(db)
   db
@@ -194,7 +202,37 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
   }
   self.ran.push(stmt)
   if op == "sql.exec" {
-    if stmt == "BEGIN IMMEDIATE" || stmt == "COMMIT" || stmt == "ROLLBACK" {
+    if stmt == "BEGIN IMMEDIATE" {
+      let snap : Map[String, String] = Map::new()
+      let ks = self.prefs.keys()
+      for i in 0..<ks.length() {
+        match self.prefs.get(ks[i]) {
+          Some(v) => snap.set(ks[i], v)
+          None => ()
+        }
+      }
+      self.pref_snapshot = Some(snap)
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if stmt == "COMMIT" {
+      self.pref_snapshot = None
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if stmt == "ROLLBACK" {
+      match self.pref_snapshot {
+        Some(snap) => {
+          self.prefs.clear()
+          let ks = snap.keys()
+          for i in 0..<ks.length() {
+            match snap.get(ks[i]) {
+              Some(v) => self.prefs.set(ks[i], v)
+              None => ()
+            }
+          }
+        }
+        None => ()
+      }
+      self.pref_snapshot = None
       return shell::AskResult::Ok(base_codec::json_null())
     }
     return shell::AskResult::Ok(base_codec::json_null())
@@ -746,6 +784,9 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
   } else if stmt == store::sql_chat_set_unread() {
     changed = 1
   } else if stmt == store::sql_pref_put() {
+    if self.fail_pref_key.length() > 0 && p_str(p, 1) == self.fail_pref_key {
+      return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_FULL: injected" })
+    }
     let k = p_str(p, 0) + ":" + p_str(p, 1)
     if self.prefs.get(k).is_none() {
       self.pref_order.push(k)
@@ -753,6 +794,9 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     self.prefs.set(k, p_str(p, 2))
     changed = 1
   } else if stmt == store::sql_pref_delete() {
+    if self.fail_pref_key.length() > 0 && p_str(p, 1) == self.fail_pref_key {
+      return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_FULL: injected" })
+    }
     let k = p_str(p, 0) + ":" + p_str(p, 1)
     if self.prefs.get(k).is_some() {
       self.prefs.remove(k)
@@ -1588,6 +1632,36 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       None => ()
     }
+  } else if stmt == FILE_KEPT_GET {
+    match self.files_kept.get(p_str(p, 0) + "\u{1}" + p_str(p, 1) + "\u{1}" + p_str(p, 2) + "\u{1}" + p_str(p, 3)) {
+      Some((t, _, used, b)) => rows.push(base_codec::json_arr([base_codec::json_str(t), base_codec::json_int64(used), base_codec::json_str(b)]))
+      None => ()
+    }
+  } else if stmt == FILE_KEPT_USED {
+    let k = p_str(p, 1) + "\u{1}" + p_str(p, 2) + "\u{1}" + p_str(p, 3) + "\u{1}" + p_str(p, 4)
+    match self.files_kept.get(k) {
+      Some((t, n, _, b)) => {
+        self.files_kept.set(k, (t, n, p_int64(p, 0), b))
+        changed = 1
+      }
+      None => ()
+    }
+  } else if stmt == FILE_KEPT_PUT {
+    self.files_kept.set(p_str(p, 0) + "\u{1}" + p_str(p, 1) + "\u{1}" + p_str(p, 2) + "\u{1}" + p_str(p, 3), (p_str(p, 4), p_int64(p, 5), p_int64(p, 6), p_str(p, 7)))
+    changed = 1
+  } else if stmt == FILE_KEPT_TOTAL {
+    let mut total = 0L
+    let ks = self.files_kept.keys()
+    for i in 0..<ks.length() {
+      match self.files_kept.get(ks[i]) {
+        Some((_, n, _, _)) => total = total + n
+        None => ()
+      }
+    }
+    rows.push(base_codec::json_arr([base_codec::json_int64(total)]))
+  } else if stmt == FILE_KEPT_OLDEST || stmt == FILE_KEPT_DROP {
+    // (none let go of in these tests: never past FILES_KEPT)
+    ()
   } else if stmt == views::sql_project_summary() || stmt == views::sql_tag_summary() {
     // (no chat filed under a project or tagged here)
     ()
@@ -3225,19 +3299,11 @@ test "E2E 13: Batch 2 & Batch 3 wiring in ClientCore (auth.begin, accounts, pres
     None => sim_station_must(false, "expected accounts")
   }
 
-  // 3. presets + preset.copy -> delta <= 4 KB
-  match core.handle_wire("{\"id\":202,\"subscribe\":{\"topic\":\"presets\",\"station\":\"ws-b3/st-b3\"},\"keyed\":true}") {
-    Some((txt, _)) => sim_station_must(txt.contains("\"presets\":[]"), "initially 0 own presets")
-    None => sim_station_must(false, "expected presets")
-  }
+  // 3. preset.copy (the station's `presets` topic is its own list, read of it: `cc_station_presets_test.pion`)
   match core.handle_wire("{\"id\":4,\"call\":\"preset.copy\",\"params\":{\"id\":\"pr-bob\",\"newId\":\"pr-mine-1\",\"name\":\"My Copy\"}}") {
     Some((txt, _)) => sim_station_must(txt.contains("pr-mine-1") && txt.contains("\"editable\":true"), "preset.copy")
     None => sim_station_must(false, "expected preset.copy")
   }
-  let p_deltas = core.refresh_topic("presets")
-  sim_station_must(p_deltas.length() == 1, "presets delta emitted")
-  let (pd_json, _) = protocol::encode_core_event(p_deltas[0])
-  sim_station_must(pd_json.length() <= 4096 && (pd_json.contains("\"put\"") || pd_json.contains("\"append\"")) && pd_json.contains("pr-mine-1"), "presets delta <= 4KB")
 
   // 4. downloads + download.start / download.cancel (the station's file asked as it is fetched, the list told by key)
   match core.handle_wire("{\"id\":203,\"subscribe\":{\"topic\":\"downloads\"},\"keyed\":true}") {

@@ -504,10 +504,13 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const ranked = [...lists_[split]].sort((a, b) => b[1].sum.cost - a[1].sum.cost || (a[1].title < b[1].title ? -1 : a[1].title > b[1].title ? 1 : 0));
   const top = ranked.slice(0, ranked.length > SERIES + 1 ? SERIES : SERIES + 1).map(([k, i]) => [k, itemLabel(i)] as [string, string]);
   const rest = ranked.length > top.length;
-  // each part's cost over the days, as its legend says it beside its name
+  // each part's cost over the days (or the picked day alone), as its legend says it beside its name
   const partCost = (key: string | null) => {
     let n = 0;
-    for (const [, [, byList]] of byDay) for (const [k, v] of byList[split]) if (key === null ? !top.some(([x]) => x === k) : k === key) n += v;
+    for (const [d, [, byList]] of byDay) {
+      if (dayOnly !== null && d !== dayOnly) continue;
+      for (const [k, v] of byList[split]) if (key === null ? !top.some(([x]) => x === k) : k === key) n += v;
+    }
     return n;
   };
   const series: J[] = top.map(([key, name]) => ({ key, name, costText: money(partCost(key)) }));
@@ -545,7 +548,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const vs = (now_: number, before_: number) => (compared ? change(now_, before_) : { change: null, trend: "" });
   const tiles = [
     { label: t("core-views.usage.tile.cost"), value: total.costText(), sub: t("core-views.usage.tile.cost_sub"), ...(total.unpriced > 0 || earlier.unpriced > 0 ? { change: null, trend: "" } : vs(total.cost, earlier.cost)) },
-    { label: t("core-views.usage.tile.calls"), value: t("core-views.usage.tile.calls_value", { n: count(total.calls) }), sub: t("core-views.usage.tile.calls_sub", { n: count(total.calls / days) }), ...vs(total.calls, earlier.calls) },
+    { label: t("core-views.usage.tile.calls"), value: t("core-views.usage.tile.calls_value", { n: count(total.calls) }), sub: dayOnly !== null || days <= 1 ? null : t("core-views.usage.tile.calls_sub", { n: count(total.calls / days) }), ...vs(total.calls, earlier.calls) },
     { label: t("core-views.usage.tile.input"), value: count(input), sub: t("core-views.usage.tile.input_sub", { percent: percent(total.cacheRead, input) }), ...vs(input, earlier.input + earlier.cacheRead + earlier.cacheWrite) },
     { label: t("core-views.usage.tile.output"), value: count(total.output), sub: t("core-views.usage.tile.output_sub", { n: count(total.calls > 0 ? total.output / total.calls : 0) }), ...vs(total.output, earlier.output) },
   ];

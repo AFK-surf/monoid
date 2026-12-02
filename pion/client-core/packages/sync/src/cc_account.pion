@@ -87,6 +87,8 @@ pub fn ClientCore::set_db_account_sub(
     Err(msg) => Err(msg)
     Ok(_) => {
       self.db_account_sub = Some(sub)
+      // (this phone's adb as kept on the device: the account's part read again for it)
+      self.adb_account_bound()
       Ok(())
     }
   }
@@ -99,6 +101,7 @@ pub fn ClientCore::set_db_account_sub(
 pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit {
   // (approving face to face is the account's: its try given up, the new devices showing its code let go)
   self.pair_let_go()
+  self.classify_let_go()
   self.account_epoch += 1L
   self.lock_writes.reset_account()
   self.station_admitted_epochs.clear()
@@ -107,10 +110,15 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.station_searches.clear()
   self.drive_transfers.clear()
   self.screens.clear()
+  self.memory_docs.clear()
+  self.projects_info.clear()
   self.drive_folders.clear()
   self.sync.reset_admitted_cred_epoch()
   self.outbox.clear()
   self.pending_wire_events.clear()
+  // (what is held open for the page is the account's: let go of under the account's new epoch, its `auth_stale`
+  // said after what was waiting to go out was dropped)
+  self.open_calls_let_go()
   self.rows_memo = views::RowsMemo::new()
   self.project_pages.clear()
   self.pending_dirty_rows.clear()
@@ -125,9 +133,12 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.extra_locks.clear()
   self.lock_digest_by_ws.clear()
   self.lock_sec_digest_by_ws.clear()
+  self.moved_span.clear()
+  self.moved_unread.clear()
   self.lock_state = None
   self.lock_root = None
   self.lock_kept_entries = []
+  self.adb_account_cleared()
   self.lock_kept_aside = []
   self.person_lock_entries = []
   self.person_lock_aside = []
@@ -144,6 +155,12 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.other_presets_held.clear()
   self.stars_held.clear()
   self.board_drafts_held.clear()
+  // (what was chosen, drafted, borrowed or checked is the account's; the device's own records stay)
+  self.choose.clear()
+  self.forms.clear()
+  self.station_presets.clear()
+  self.station_presets_refused.clear()
+  self.station_presets_seqs.clear()
   self.status_reset()
   self.status_downs.clear()
   self.status_db_notes.clear()

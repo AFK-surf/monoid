@@ -284,6 +284,71 @@ describe("the accounts routes", { concurrency: true }, () => {
       assert.equal(gone.length, 2);
       assert.equal(t.accounts.profilesView(joinedAdmin).find((p) => p.id === "sh-cue")?.serves, true);
       assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "sh-cue")?.serves, true);
+      // Turning off the last remaining workspace collapses to global disable (enabled: false, withheld cleared).
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: ["W1", "W2"] }, homeOwner))[0], 200);
+      assert.equal(t.profile("cc")?.enabled, true);
+      assert.deepEqual(t.profile("cc")?.withheld, ["W1", "W2"]);
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: ["W1", "W2", "W3"] }, homeOwner))[0], 200);
+      assert.equal(t.profile("cc")?.enabled, false);
+      assert.equal(t.profile("cc")?.withheld, undefined);
+      assert.deepEqual(gone.at(-1), ["cc", undefined]);
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.withheld, undefined);
+      // Re-enabling a single workspace from global disable atomically restores enabled and withholds the rest; nothing
+      // ran on it while it was off, so no sessions are moved off the workspaces it stays off in.
+      const goneBeforeEnable = gone.length;
+      assert.equal((await t.call("PUT", "/profiles/cc", { enabled: true, withheld: ["W2", "W3"] }, homeOwner))[0], 200);
+      assert.equal(t.profile("cc")?.enabled, true);
+      assert.deepEqual(t.profile("cc")?.withheld, ["W2", "W3"]);
+      assert.equal(gone.length, goneBeforeEnable);
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.serves, true);
+      assert.equal(t.accounts.profilesView(joinedAdmin).find((p) => p.id === "cc")?.serves, false);
+      // Explicit global disable clears withheld to canonical form.
+      assert.equal((await t.call("PUT", "/profiles/cc", { enabled: false }, homeOwner))[0], 200);
+      assert.equal(t.profile("cc")?.enabled, false);
+      assert.equal(t.profile("cc")?.withheld, undefined);
+      // Explicit global enable restores every workspace.
+      assert.equal((await t.call("PUT", "/profiles/cc", { enabled: true, withheld: [] }, homeOwner))[0], 200);
+      assert.equal(t.profile("cc")?.enabled, true);
+      assert.equal(t.profile("cc")?.withheld, undefined);
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.serves, true);
+      assert.equal(t.accounts.profilesView(joinedAdmin).find((p) => p.id === "cc")?.serves, true);
+    } finally { await t.close(); }
+  });
+
+  test("PUT /profiles/:id enabled is the managers' alone, so a member cannot clear a manager's withheld by turning it off and on", async () => {
+    const data = temp("routes");
+    writeFileSync(join(data, "config.json"), JSON.stringify({
+      profiles: [{ id: "cc", runtime: "claude", home: "homes/cc", withheld: ["W2"] }],
+      connects: [],
+    }));
+    const t = await rig({ data, workspaces: ["W1", "W2"] });
+    try {
+      const joinedMember = { ...viewer("mem@example.com", "member"), workspace: "W2", home: false };
+      assert.equal((await t.call("PUT", "/profiles/cc", { enabled: false }, joinedMember))[0], 403);
+      assert.equal((await t.call("PUT", "/profiles/cc", { enabled: true }, joinedMember))[0], 403);
+      assert.equal(t.profile("cc")?.enabled, true);
+      assert.deepEqual(t.profile("cc")?.withheld, ["W2"]);
+      assert.equal(t.accounts.profilesView(joinedMember).find((p) => p.id === "cc")?.serves, false);
+    } finally { await t.close(); }
+  });
+
+  test("PUT /profiles/:id enabled: true on a disabled profile with a stale withheld turns it on everywhere", async () => {
+    const data = temp("routes");
+    // As written before global disable cleared withheld: off, with W1 still withheld underneath.
+    writeFileSync(join(data, "config.json"), JSON.stringify({
+      profiles: [{ id: "cc", runtime: "claude", home: "homes/cc", enabled: false, withheld: ["W1"] }],
+      connects: [],
+    }));
+    const t = await rig({ data, workspaces: ["W1", "W2"] });
+    try {
+      const homeOwner = { ...owner, workspace: "W1", home: true };
+      const joinedAdmin = { ...viewer("guest@example.com", "admin"), workspace: "W2", home: false };
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.withheld, undefined);
+      assert.equal((await t.call("PUT", "/profiles/cc", { enabled: true }, homeOwner))[0], 200);
+      assert.equal(t.profile("cc")?.enabled, true);
+      assert.equal(t.profile("cc")?.withheld, undefined);
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.serves, true);
+      assert.equal(t.accounts.profilesView(joinedAdmin).find((p) => p.id === "cc")?.serves, true);
     } finally { await t.close(); }
   });
 

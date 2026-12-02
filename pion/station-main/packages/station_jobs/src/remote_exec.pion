@@ -484,6 +484,7 @@ pub fn RemoteManager::drain_queue(
   person_present : Bool = false,
 ) -> Array[String] {
   let started_keys : Array[String] = []
+  self.seen_now_ms = now_ms
   let pressure_str = match pressure {
     Some(p) => Some(pressure_to_str(p))
     None => None
@@ -563,7 +564,7 @@ pub fn RemoteManager::drain_queue(
                 running.push(admit::Started::{
                   id: t.task_id,
                   screen: t.screen,
-                  small: t.small,
+                  small: holds_small_slot(t, now_ms),
                 })
               }
             }
@@ -609,6 +610,15 @@ pub fn RemoteManager::drain_queue(
     }
   }
   started_keys
+}
+
+/// Whether a running task holds the small-work slot (`admit::holds_small_slot`), timed from its start.
+fn holds_small_slot(t : RemoteTaskRecord, now_ms : Int64) -> Bool {
+  let ran_at = match t.started_at {
+    Some(s) => s
+    None => t.created_at
+  }
+  admit::holds_small_slot(t.small, ran_at.to_double(), now_ms.to_double())
 }
 
 /// Computes Node/MB-compatible queue position, blocking reason (`why`), optional screen holder,
@@ -670,7 +680,7 @@ pub fn RemoteManager::queue_info(
             running.push(admit::Started::{
               id: t.task_id,
               screen: t.screen,
-              small: t.small,
+              small: holds_small_slot(t, self.seen_now_ms),
             })
           }
         }

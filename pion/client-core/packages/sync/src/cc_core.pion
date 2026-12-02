@@ -76,6 +76,10 @@ pub struct ClientCore {
   drive_transfers : DriveTransfersStore
   // what each station said of its screens and terminals (`screens`, `terminals`, cc_station_screens.pion)
   screens : ScreensStore
+  // what each station said of its agents' memory (`memory`, cc_station_memory_doc.pion)
+  memory_docs : MemoryDocs
+  // each workspace's `PROJECTS.jsonl` info as its stations said it (`cc_projects_info.pion`)
+  projects_info : Map[String, ProjectsInfoWs]
   // the folders of stations' drives read as shown (`drive`, cc_station_drive.pion)
   drive_folders : DriveFolders
   marks_wanted : Map[String, MarksWanted]
@@ -110,10 +114,30 @@ pub struct ClientCore {
   pub other_presets_held : Array[views::PresetRecord]
   pub stars_held : Array[views::StarEntry]
   pub board_drafts_held : Array[views::BoardDraftRecord]
+  /// What a chat runs on, chosen: drafts, borrowings, pending chats' keys (`cc_choose.pion`).
+  choose : ChooseState
+  /// The forms a page fills in (`cc_forms.pion`).
+  forms : FormsState
+  /// This phone's adb (`cc_adb.pion`).
+  adb : AdbState
+  /// What each station's `presets` topic said last (`{ presets, candidates }`), by address.
+  station_presets : Map[String, base_codec::Json]
+  /// What each station refused its `presets` read with where nothing it said is held, and in which `authGen`.
+  station_presets_refused : Map[String, (protocol::CoreError, Int)]
+  /// The latest read or word of each station's `presets` (an older read landing after it is dropped).
+  station_presets_seqs : Map[String, Int64]
+  /// Where a star changed in a workspace is carried to its stations (`views/presets.ts` `carryAll(…, "stars")`).
+  mut on_stars_changed : Option[(String) -> Unit]
   /// Files of stations kept on this device (`drive_kept.pion`; nothing kept until the host gives its database).
   pub mut drive_kept : DriveKept
   /// The reads of stations' files under way (`cc_station_files.pion`).
   station_files : StationFiles
+  /// What each station's transport carries beside whole answers, as it was attached (`station_streams.pion`).
+  station_streams : Map[String, StationStreams]
+  /// The calls that hold something open for the page, which it may cancel (`cc_calls_open.pion`).
+  open_calls : OpenCalls
+  /// Classifications asked from here, by their `changing` id (`cc_calls_classify.pion`).
+  classify_changes : Map[Int, ClassifyChange]
   /// This device's downloads of the account mounted (`cc_downloads.pion`).
   downloads : Downloads
   /// What is opened and let go, brought whole after everything else (`cc_fill.pion`).
@@ -167,6 +191,10 @@ pub struct ClientCore {
   mut lock_seen : Option[base_codec::Json]
   mut lock_corrupt : Bool
   mut lock_read_pending : Bool
+  // (of each moved lock held: the span of the clock its state in force stands for, `goodFor`; and those whose records
+  // could not be read as it was made, made again at the next read)
+  moved_span : Map[String, (Double, Double)]
+  moved_unread : Map[String, Bool]
   mut lock_effective : Option[views::EffectiveLockState]
   mut viewer_sub : String
   mut viewer_role : String
@@ -238,6 +266,8 @@ pub fn ClientCore::new(
     station_searches: StationSearches::new(),
     drive_transfers: DriveTransfersStore::new(),
     screens: ScreensStore::new(),
+    memory_docs: MemoryDocs::new(),
+    projects_info: Map::new(),
     drive_folders: DriveFolders::new(),
     marks_wanted: Map::new(),
     live: false,
@@ -271,8 +301,18 @@ pub fn ClientCore::new(
     other_presets_held: [],
     stars_held: [],
     board_drafts_held: [],
+    choose: ChooseState::new(),
+    forms: FormsState::new(),
+    adb: AdbState::new(),
+    station_presets: Map::new(),
+    station_presets_refused: Map::new(),
+    station_presets_seqs: Map::new(),
+    on_stars_changed: None,
     drive_kept: DriveKept::none(fn() -> Int64 { rt.now() }),
     station_files: StationFiles::new(),
+    station_streams: Map::new(),
+    open_calls: OpenCalls::new(),
+    classify_changes: Map::new(),
     downloads: Downloads::new(),
     fill: Fill::new(),
     status: Status::new(),
@@ -321,6 +361,8 @@ pub fn ClientCore::new(
     lock_seen: None,
     lock_corrupt: false,
     lock_read_pending: false,
+    moved_span: Map::new(),
+    moved_unread: Map::new(),
     lock_effective: None,
     viewer_sub: "",
     viewer_role: "member",

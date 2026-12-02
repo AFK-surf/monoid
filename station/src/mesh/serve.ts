@@ -26,7 +26,7 @@ import { FORK, NOT_GIVEN, deviceKeysOf, meshDir, personChainsOf, seenDevicesOf }
 import { TOFU_MAX_BODY_BYTES } from "../../../shared/tofu-form.ts";
 import { verifyPreRegRecord } from "./device-keys.ts";
 import { hashOf } from "../../../shared/log-keep.ts";
-import { type Entry, LockRefusal, admit, admitPerson, asEntry, endpointProof, fold, lowerRole, personFold } from "../../../shared/lock.ts";
+import { type Entry, LockRefusal, admit, admitPerson, allDeviceEntries, asEntry, deviceEntriesFor, endpointProof, fold, lowerRole, personFold } from "../../../shared/lock.ts";
 import type { Connection, Stream } from "./native.ts";
 import { answerScreen } from "./screens.ts";
 import { pinBrought } from "./moved-pin.ts";
@@ -192,17 +192,18 @@ function leftOf(cloud: Cloud, ws: string | null, device: string, hello: any, sub
   const s = locked.state;
   const proof = lockProof(hello?.lock);
   const ids = [device, ...(proof && endpointProof(ws ?? cloud.home() ?? "", proof.base, device, proof.proof) ? [proof.base] : [])];
-  if (ids.some((id) => s.devices.has(id))) return null;
-  const apps = [...s.devices.values()].some((d) => d.kind === "app" && d.sub === sub);
+  if (ids.some((id) => deviceEntriesFor(s, id).some((e) => e.device.sub === sub))) return null;
+  const allDevs = allDeviceEntries(s).map((e) => e.device);
+  const apps = allDevs.some((d) => d.kind === "app" && d.sub === sub);
   const ownOnly = s.members.has(sub) && (s.persons.has(sub) || apps);
   let approvers: string[];
   if (ownOnly) {
-    approvers = [...s.devices.values()].filter((d) => d.kind === "app" && d.sub === sub).map((d) => d.id).slice(0, APPROVERS_MOST);
+    approvers = allDevs.filter((d) => d.kind === "app" && d.sub === sub).map((d) => d.id).slice(0, APPROVERS_MOST);
   } else {
     const needOwner = s.members.get(sub)?.role === "owner";
     const owners: string[] = [];
     const admins: string[] = [];
-    for (const d of s.devices.values()) {
+    for (const d of allDevs) {
       if (d.kind !== "app") continue;
       const role = s.members.get(d.sub)?.role;
       if (role === "owner") owners.push(d.id);

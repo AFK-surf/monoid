@@ -899,6 +899,10 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
   if op == "memory.get" {
     return make_station_op(params, "GET", "/memory", None, OpEffect::None)
   }
+  // A file of the memory as a person wrote it (`client/core-ts/src/ops.ts` `memory.put`): read again after it.
+  if op == "memory.put" {
+    return make_station_op(params, "PUT", "/memory", Some(p_pick(params, ["path", "text", "baseHash"])), OpEffect::Memory)
+  }
   if op == "process.end" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let pid = match p_u64(params, "pid") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }

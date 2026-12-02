@@ -42,6 +42,11 @@ export function signerOf(lock: LockState, keyId: string): { sub: string; device:
   return rules.signer_of_js(lock, keyId);
 }
 
+/// Every `{sub, device}` pair of own app devices in `lock` whose current `sign_key` is `keyId`.
+export function signersOf(lock: LockState, keyId: string): { sub: string; device: string }[] {
+  return rules.signers_of_js(lock, keyId);
+}
+
 const ED_KEY = /^ed25519:[0-9a-f]{64}$/;
 const ED_SIG = /^[0-9a-f]{128}$/;
 const B64URL = /^[A-Za-z0-9_-]+$/;

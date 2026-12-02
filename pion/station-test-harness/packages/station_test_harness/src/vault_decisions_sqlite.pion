@@ -309,6 +309,7 @@ pub fn run_vault_decisions_sqlite_selftest() -> Result[Unit, String] {
     members: members,
     devices: devices,
     sign_keys: form::OrderedMap::new(),
+    extra_devices: [],
     passkeys: form::OrderedMap::new(),
     signed: form::OrderedMap::new(),
     stations: form::OrderedMap::new(),

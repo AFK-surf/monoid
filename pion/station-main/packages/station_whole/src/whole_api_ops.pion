@@ -2176,6 +2176,26 @@ pub fn dispatch_extra_call_op(
     }
   }
 
+  // 7b. A person's edit of the workspace's memory (`PUT /memory`, `whole_memory_edit.pion`)
+  if op == "memory.put" {
+    if req.viewer.is_read_only() {
+      return Some(Err(api_forbid("read-only members cannot change this station")))
+    }
+    let edit = match hooks.on_memory_edit {
+      Some(f) => f
+      None => return Some(Err(api_unavail("station starting")))
+    }
+    let ws = if req.viewer.home {
+      if auth_policy.home_workspace.length() == 0 {
+        return Some(Err(api_unavail("station not enrolled")))
+      }
+      auth_policy.home_workspace
+    } else {
+      req.viewer.workspace
+    }
+    return Some(edit(ws, body))
+  }
+
   // 8. Per-workspace, per-member Git commit identities (`<data>/git-identities.json`)
   if op == "git_identities.get" || op == "git_identities.put" || op == "git_identities.delete" {
     let raw = match (fs.read_file)(nodepath::join(fs.sep, [data_dir, "git-identities.json"])) {

@@ -48,7 +48,7 @@ import { laterSleep } from "../runtime.ts";
 import { Marks } from "../reactive.ts";
 import { ofAddress } from "../workspace.ts";
 import { type Device as PersonDevice, type PersonalEnv, type Stated, type Statements, checkChain, personOf, personRules } from "../personal-lock.ts";
-import { CHAIN_MOST, type Folded, type InForce, bodyHash, bodyRefused, fold, goodFor, inForce, lackingOf, movedRoot, wsTag } from "../lock-moved.ts";
+import { CHAIN_MOST, type Folded, type InForce, allFoldedDevices, bodyHash, bodyRefused, fold, goodFor, inForce, lackingOf, movedRoot, wsTag } from "../lock-moved.ts";
 import { type Said, bindBytes, bodiesOf, byHash, plan, prevOf, rootOf as rootNamed } from "../lock-statements.ts";
 import { HAND_OVER_FIRST_SECS, HAND_OVER_FROM, type HandOverPlan, type Who, ableBuild, ableLarge, handOverPlan, mayHandOver } from "../lock-handover.ts";
 import { LOGS_BEFORE, MOVED_FROM_BUILD } from "../../../../shared/moved-from.ts";
@@ -516,7 +516,7 @@ export function stateWithOwn(inner: Inner, ws: string, sub: string, ownChain: re
   }
   const chains = new Map(logsOf(inner, ws, false));
   chains.set(own, ownChain);
-  return inForce(ws, h.entries, chains, bodiesHeld(inner, ws), inner.host.nowMs()).f;
+  return inForce(ws, h.entries, chains, bodiesHeld(inner, ws), inner.host.nowMs(), () => undefined, sub).f;
 }
 
 /// Whether the chain held of `ws` moved to its people's logs: nothing is signed on it then (`lockMoved`).
@@ -556,7 +556,7 @@ export function inForceOf(inner: Inner, ws: string, entries: readonly Entry[] = 
   if (was !== null && was.entries === entries && was.logs === logs && was.bodies === bodies && was.own === own && was.listed === listed && at >= was.from && at < was.until) return was.made;
   const chains = logsOf(inner, ws, false);
   const names = arr(listed);
-  const made = inForce(ws, entries, chains, bodiesHeld(inner, ws), inner.host.nowMs(), (key) => str(names.find((s) => s?.id === key)?.name) || undefined);
+  const made = inForce(ws, entries, chains, bodiesHeld(inner, ws), inner.host.nowMs(), (key) => str(names.find((s) => s?.id === key)?.name) || undefined, sub);
   p.force = { entries, logs, bodies, own, listed, ...goodFor(chains.values(), at, entries), made };
   // (the vaults follow the state as it is made anew, whatever made it so: a person's log, a body, the clock; in a turn
   // of their own, never on the read that made it, views/vault.ts vaultCome)
@@ -3486,7 +3486,8 @@ export function lockView(inner: Inner, ws: string): J {
   // Made its person's only trusted device here (`lock.restartOwn`) while the workspace binds the lock of before
   // (`reboundIn`): the stations let it in by that lock alone, so an entry of its own in this one confirms nothing.
   const reboundHere = locked && !waits && reboundIn(inner, ws);
-  const mine = off || reboundHere || reopened ? undefined : base ? (live(f.devices.get(base), at) ?? (onBoundPerson(inner, ws) ? { id: base, sub: inner.workspaces.owner(ws), kind: "app" } : undefined)) : undefined;
+  const ownDev = base ? allFoldedDevices(f).find((d) => d.id === base && (sub === null || d.sub === sub) && live(d, at) !== undefined) : undefined;
+  const mine = off || reboundHere || reopened ? undefined : base ? (ownDev ?? (onBoundPerson(inner, ws) ? { id: base, sub: inner.workspaces.owner(ws), kind: "app" } : undefined)) : undefined;
   const role = str(get(v, "role")) ?? "member";
   const manages = role === "owner" || role === "admin";
   const signs = mine !== undefined && typeof mine.sign_key === "string" && mine.sign_key === signer;
@@ -3595,7 +3596,7 @@ export function lockView(inner: Inner, ws: string): J {
   });
   // (those added who have not signed in yet are the workspace page's, `added`: no one here to show devices of)
   const members = [...f.members].filter(([s]) => !isPending(s)).map(([s, m]) => {
-    const theirs = [...f.devices.values()].filter((d) => d.sub === s).map(device);
+    const theirs = allFoldedDevices(f).filter((d) => d.sub === s).map(device);
     const picture = str(get(people.get(s), "picture"));
     return {
       sub: s, email: m.email, name: str(get(people.get(s), "name")) ?? "", role: m.role, you: s === sub,
@@ -3663,7 +3664,9 @@ export function lockView(inner: Inner, ws: string): J {
         // (one on its person's own lock alone, which the state here does not name, as that lock says it: a moved
         // workspace's state is given no device not let in, and a device lost stays on their lock)
         const on = sub === null ? undefined : pairs.dialled(inner, sub).find((x) => x.id === a.id);
-        const d = f.devices.get(a.id) ?? (on === undefined ? undefined : { id: a.id, sub, kind: "app", label: on.label });
+        const d = allFoldedDevices(f).find((x) => x.id === a.id && (x.sub === sub || f.members.get(x.sub)?.role === "owner" || f.members.get(x.sub)?.role === "admin"))
+          ?? f.devices.get(a.id)
+          ?? (on === undefined ? undefined : { id: a.id, sub, kind: "app", label: on.label });
         const v = d === undefined ? null : device(d);
         const { group } = prefs.deviceParts(v?.label ?? "");
         const ownerPerson = d !== undefined && d.sub !== sub ? people.get(d.sub) : undefined;
@@ -3738,7 +3741,7 @@ export function lockView(inner: Inner, ws: string): J {
       // On its person's own lock without its signer said there: why it does not sign, and the press that says it.
       ...(confirmSigner ? { stateText: t("core-misc.lock.signerUnsaid"), confirmText: t("core-misc.vault.confirm") } : {}),
     },
-    signers: [...f.devices.values()].filter((d) => typeof d.sign_key === "string").length,
+    signers: allFoldedDevices(f).filter((d) => typeof d.sign_key === "string").length,
     members,
     stations,
     protected: stations.filter((s) => s.protected).length,
@@ -4821,7 +4824,7 @@ function adoptNewRoot(inner: Inner, sub: string, ws: string, expectedGenesis: st
         const atHint = now(inner);
         const effHint = inForce(ws, cloudEntries, chainsForHint, bodiesForHint, inner.host.nowMs());
         if (effHint.said === "on") {
-          for (const d of effHint.f.devices.values()) {
+          for (const d of allFoldedDevices(effHint.f)) {
             const liveDev = live(d, atHint);
             if (!liveDev || liveDev.kind !== "app") continue;
             const r = effHint.f.members.get(liveDev.sub)?.role;
@@ -5086,13 +5089,23 @@ export function commitAdoptedRoot(
         if (eff.said !== "on") {
           return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
         }
-        const byDev = live(eff.f.devices.get(approvedBy), atNow);
-        const byRole = byDev ? eff.f.members.get(byDev.sub)?.role : undefined;
-        if (!byDev || byDev.kind !== "app" || (byDev.sub !== sub && byRole !== "owner" && byRole !== "admin")) {
+        const allDevs = allFoldedDevices(eff.f);
+        const byOk = allDevs.some((cand) => {
+          if (cand?.id !== approvedBy) return false;
+          const ld = live(cand, atNow);
+          if (!ld || ld.kind !== "app") return false;
+          const byRole = eff.f.members.get(ld.sub)?.role;
+          return ld.sub === sub || byRole === "owner" || byRole === "admin";
+        });
+        if (!byOk) {
           return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
         }
-        const baseDev = live(eff.f.devices.get(base), atNow);
-        if (baseDev === undefined || baseDev.sub !== sub) {
+        const baseOk = allDevs.some((cand) => {
+          if (cand?.id !== base) return false;
+          const ld = live(cand, atNow);
+          return ld !== undefined && ld.sub === sub;
+        });
+        if (!baseOk) {
           return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
         }
         verifiedMovedLogs = [...mergedLogs.entries()].map(([genesis, l]) => ({
@@ -5108,7 +5121,7 @@ export function commitAdoptedRoot(
         const effOwn = inForce(ws, bestEntries, ownOnly, [], inner.host.nowMs());
         if (
           effOwn.said === "on"
-          && live(effOwn.f.devices.get(base), atNow) !== undefined
+          && allFoldedDevices(effOwn.f).some((cand) => cand?.id === base && live(cand, atNow)?.sub === sub)
           && (Object.keys(movedRoots).some((g) => g !== ownRoot) || lackingOf(ws, ownOnly, () => false).length > 0)
         ) {
           return yield* Effect.fail(new CoreError("lock_station_offline", t("core-misc.lock.adoptStationMissing")));

@@ -3719,6 +3719,9 @@ export class StationsSync {
             current = current.fallback;
             continue;
           }
+          // A file of the memory changed since it was read (`memory.put`'s 409): the memory read again, so the page
+          // offering to read it again has the newer version, the station telling nothing of it otherwise.
+          if (result.failure.status === 409 && current.effect.kind === "memory") yield* Effect.ignore(this.afterWrite(address, current.effect, null, readGen));
           return yield* Effect.fail(result.failure);
         }
         yield* this.afterWrite(address, current.effect, result.success, readGen);

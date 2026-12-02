@@ -97,8 +97,9 @@ one): the system shares the cores. You end `waiting` as for any task; its end is
 
 For a brief offscreen task such as a single picture made with a prebuilt renderer, `station_task` prepare takes
 `small: true`: one such task may run beside the rest even while the memory is under pressure (not when it is about
-to run out). It is told to use one CPU, and waits if another small task is running. Do not use it for builds,
-test suites, video, or work needing the screen. An older target that cannot do this says so at prepare.
+to run out). It is told to use one CPU, and waits while another small task has run for less than 10 minutes (one
+running longer goes on, beside the next). Do not use it for builds, test suites, video, waiting on CI, or work needing
+the screen. An older target that cannot do this says so at prepare.
 
 The screen (windows, GUI tests, simulators, emulators, screenshots of what is on it) is one task's at a time. Run just
 the command that uses it as `stillfail-job screen <command>…`: it waits while another task has the screen, has it while
