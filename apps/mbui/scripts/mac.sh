@@ -28,13 +28,31 @@ apple_native_libs_key() {
     done
   } | sha256_of
 }
+# Subset of apple_native_libs_key() that affects compiling the app's native C/ObjC stubs (excluding pure link-time
+# archives). When Moon already linked a fresh $exe after MBC_PASS_WAIT cleared and this key is unchanged, a second
+# relink pass is redundant even if libstillfail_shell.a or libmbui_core.a changed.
+apple_native_headers_key() {
+  local o=$A/out/core/aarch64-apple-darwin f
+  [ -f "$o/libmbui_core.a" ] || return 0
+  {
+    echo "macos ${MACOSX_DEPLOYMENT_TARGET:-}"
+    echo "cc $(xcrun --sdk macosx clang++ --version 2>/dev/null | head -1)"
+    echo "hermes $(readlink "$A/out/core/hermes" 2>/dev/null)"
+    for f in src/host/apple_collate.h src/host/electron_sealed.h src/host/core_api.h src/host/listen_api.h \
+      out/core/ghostty-vt/include/ghostty/vt.h; do
+      [ ! -f "$A/$f" ] || echo "$f $(sha256_of < "$A/$f")"
+    done
+  } | sha256_of
+}
 # Touch the native stub(s) and return 0 when an existing $exe needs relinking against the current Apple native libs;
 # return 1 when up to date. Shared between pre-build (non-overlapped) and post-build (MBUI_NATIVE_PENDING) paths.
 apple_relink_needed() {
-  local target_exe=$1 key=$2 need=0
+  local target_exe=$1 key=$2 fresh=${3:-0} need=0
   [ -f "$target_exe" ] || return 1
   if ! otool -L "$target_exe" 2>/dev/null | grep -qi hermes; then
     need=1
+  elif [ "$fresh" = 1 ]; then
+    :
   elif [ -n "$key" ] && [ -f "$target_exe.native-libs" ]; then
     [ "$(cat "$target_exe.native-libs")" = "$key" ] || need=1
   elif [ "$A/out/core/aarch64-apple-darwin/libmbui_core.a" -nt "$target_exe" ]; then
@@ -147,7 +165,11 @@ EOF
       # (MBUI_NATIVE_PENDING: the caller overlaps apple-native restoration with Moon's compile; mbc holds native-stub
       # compiles and linking on MBC_PASS_WAIT until that file is gone, and relinking is checked right after.)
       had_exe=0
-      [ ! -f "$exe" ] || had_exe=1
+      exe_before=
+      if [ -f "$exe" ]; then
+        had_exe=1
+        exe_before=$(stat -f '%i:%Fm:%z' "$exe" 2>/dev/null || true)
+      fi
       if [ -z "${MBUI_NATIVE_PENDING:-}" ]; then
         [ "${MBUI_APPLE_NATIVE_READY:-0}" = 1 ] || bash "$D/core.sh" apple-native aarch64-apple-darwin || exit 1
         echo "mac.sh: the core's native parts in $((SECONDS - t0)) s"
@@ -157,6 +179,7 @@ EOF
         # and moon's mbc and link ran again every run, 40-50 s; the engine's mtime only for an app with no such mark.
         # Likewise for libghostty-vt headers: an app without its calls has terminal_ghostty.c touched.)
         native_key=$(apple_native_libs_key)
+        headers_key=$(apple_native_headers_key)
         apple_relink_needed "$exe" "$native_key" || :
       fi
       # (MBUI_PACKAGES_PENDING: a file the caller takes away once its own pnpm install is over, its going waited for before
@@ -197,7 +220,15 @@ if [ -n "${MBUI_NATIVE_PENDING:-}" ] && { [ $code = 0 ] || [ "$had_exe" = 1 ]; }
     code=1
   else
     native_key=$(apple_native_libs_key)
-    if [ "$had_exe" = 1 ] && [ -f "$exe" ] && apple_relink_needed "$exe" "$native_key"; then
+    headers_key=$(apple_native_headers_key)
+    fresh_link=0
+    if [ $code = 0 ] && [ "$had_exe" = 1 ] && [ -f "$exe" ] && [ -n "${exe_before:-}" ]; then
+      exe_after=$(stat -f '%i:%Fm:%z' "$exe" 2>/dev/null || true)
+      if [ -n "$exe_after" ] && [ "$exe_after" != "$exe_before" ] && [ -n "$headers_key" ] && [ -f "$exe.native-headers" ] && [ "$(cat "$exe.native-headers")" = "$headers_key" ]; then
+        fresh_link=1
+      fi
+    fi
+    if [ "$had_exe" = 1 ] && [ -f "$exe" ] && apple_relink_needed "$exe" "$native_key" "$fresh_link"; then
       t0=$SECONDS
       bash "$MBUI_DIR/scripts/mac.sh" "$@"
       code=$?
@@ -212,6 +243,7 @@ if [ $code = 0 ] && [ -n "${exe:-}" ] && [ $APP = stillfail ] && ! nm "$exe" 2>/
 fi
 # (the native parts this app was linked with, for the next build's check above)
 if [ $code = 0 ] && [ -f "$exe" ] && [ -n "${native_key:-}" ]; then printf '%s\n' "$native_key" > "$exe.native-libs"; fi
+if [ $code = 0 ] && [ -f "$exe" ] && [ -n "${headers_key:-}" ]; then printf '%s\n' "$headers_key" > "$exe.native-headers"; fi
 if [ $code != 0 ] && [ -n "${MBUI_PACKAGES_PENDING:-}" ] && [ -e "$MBUI_PACKAGES_PENDING" ]; then
   kill "$hbc" 2>/dev/null || :
   wait "$hbc" 2>/dev/null || :
