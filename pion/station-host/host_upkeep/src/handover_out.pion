@@ -320,6 +320,14 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     match note_out(o,"deciding",sent_fields(sent,usage,letters)) { Err(e) => return undo(e,true); Ok(_) => () }
     let now = base_codec::json_int64(clock_now_ms(w))
     let gone = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+      // (a letter for it that came after its rows went, to a station that does not take letters: it does not go, in
+      // the same step that would say it went; once said, letters to it are refused here until it is there)
+      if !letters {
+        match t.first("SELECT 1 FROM letter_deliveries WHERE session IN (SELECT value FROM json_each(?1)) AND delivered_at IS NULL LIMIT 1",[base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(o.keys)))])? {
+          Some(_) => return Err(sql_db::sql_error(-1,"a letter for it came as it was going, and " + o.to_name + " does not take letters with it: it stays here for the letter"))
+          None => ()
+        }
+      }
       for k in o.keys {
         let home = match t.first("SELECT t.id FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session=?1 AND t.surface IN ('chat','stillfail','ember') ORDER BY t.id LIMIT 1",[base_codec::json_str(k)])? { Some(r) => sql_db::row_val(r,"id"); None => base_codec::json_null() }
         let there = base_codec::json_get(jget(counts,"homes"),k).unwrap_or(base_codec::json_null())
@@ -356,7 +364,7 @@ fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, us
   // (what was taken here since its rows went, after it, and shown again: its input given here only once it is there)
   send_rows(db,o.keys,usage,letters,sent,true,ask)?
   let _ = note_out(o,"gone",sent_fields(sent,usage,letters))
-  let _ = ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr([]))]),None)?
+  let _ = ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr([])),("done",base_codec::json_bool(true))]),None)?
   match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     for k in o.keys {
       let _ = t.run("UPDATE deliveries SET delivered_at=?2 WHERE session=?1 AND delivered_at IS NULL",[base_codec::json_str(k),base_codec::json_int64(clock_now_ms(w))])?

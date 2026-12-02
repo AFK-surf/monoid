@@ -70,6 +70,8 @@ fn send_letter(w : World, db : sql_db::Db, sender : String, request : Letter) ->
     let tid = sql_db::row_val(row,"id")
     let targets = recipients(t,tid,Some(sql_db::row_val(row,"ws")))?
     for key in targets { if key == sender { return Err(reject("use chat_post for your own conversation")) } }
+    // (a chat said gone and not shown where it went yet takes no letter here: it would stay behind)
+    for key in targets { match t.first("SELECT 1 FROM handed_over WHERE session=?1",[base_codec::json_str(key)])? { Some(_) => return Err(reject("that chat is moving to another station: send it again in a moment")); None => () } }
     let now = clock_now_ms(w)
     let title = text_column(row,"sender_title")
     let n = append_letter(t,tid,sender,"From " + title + " (" + sender + ")\n\n" + text,"in",title,now)?

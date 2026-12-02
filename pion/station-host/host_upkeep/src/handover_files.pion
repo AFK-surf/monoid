@@ -212,7 +212,7 @@ fn gb(n : Double) -> String {
 
 // What the rooms of hand-over `id`'s chats have here that its last copy no longer names (handover.ts `#prune`): set
 // aside where its drop puts it back from, let go once it is shown. What is rebuilt by name is left.
-pub fn prune_carried(w : World, data : String, id : String, carry : String, keys : Array[String]) -> Result[base_codec::Json,String] {
+pub fn prune_carried(w : World, data : String, id : String, carry : String, keys : Array[String], runtime_sessions : base_codec::Json) -> Result[base_codec::Json,String] {
   if !valid_hash(carry) { return Ok(base_codec::json_obj([("pruned",base_codec::json_int(0))])) }
   let dir = handover_dir(data) + "/in/" + id
   with_files(data,fn(files : builders_replica::Files) -> Result[base_codec::Json,String] {
@@ -233,6 +233,10 @@ pub fn prune_carried(w : World, data : String, id : String, carry : String, keys
     // (what this station would carry of those chats now, as the sender's gathering decides it: a checkout's files as git
     // lists them, rebuilt ones left; less what the copy names)
     let gone : Array[String] = []
+    // (its own runtime sessions' files are its to prune, a database's -wal beside it too; another chat's never)
+    let workspaces : Map[String,String] = Map::new()
+    for k in keys { match files.session_room_dir_of(data,k) { Some(r) => workspaces.set(k,files.join([r,"workspace"])); None => () } }
+    let allowed = allowed_transcripts(files,data,runtime_sessions,workspaces,fn(_ : String) -> Bool { false })
     let scratch = dir + "/prune"
     if !fs_mkdir_p(w,scratch) { return Err("cannot write " + scratch) }
     let here = jv(builders_replica::carry_gather(files,data,data + "/stillfail.db","",false,scratch,None,Some(keys),[])?)
@@ -240,7 +244,7 @@ pub fn prune_carried(w : World, data : String, id : String, carry : String, keys
     match jget(mine,"sessions") {
       Arr(xs) => { for s in xs {
         files.each_line(jstr(s,"at"),fn(line : String) -> Result[Unit,String] {
-          match base_codec::json_parse(line) { Ok(f) => { let p = jstr(f,"path"); if p != "" && !named.contains(p) && files.carried_place(data,p) && !files.is_transcript_path(data,p) { gone.push(p) } }; Err(_) => () }
+          match base_codec::json_parse(line) { Ok(f) => { let p = jstr(f,"path"); if p != "" && !named.contains(p) && files.carried_place(data,p) && (!files.is_transcript_path(data,p) || files.transcript_path_allowed(data,p,allowed)) { gone.push(p) } }; Err(_) => () }
           Ok(())
         })?
       } }

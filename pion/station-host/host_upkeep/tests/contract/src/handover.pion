@@ -49,7 +49,7 @@ fn hand(w : World, a : String, b : String, cut : String, again : Bool) -> Result
   let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-contract",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a)}
   host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
     let method = match base_codec::json_get(req,"method") { Some(Str(m)) => m; _ => "" }
-    if method == cut { return Err("peer connection lost") }
+    if method == cut || (cut == "done-show" && base_codec::json_stringify(req).contains("\"done\":true")) { return Err("peer connection lost") }
     let text = base_codec::json_stringify(req)
     if again && method == "handover.rows" { let _ = ins.answer_from(w,"A","w1",text,bytes) }
     ins.answer_from(w,"A","w1",text,bytes)
@@ -189,13 +189,60 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     debug_assert(ins.answer_from(w,"A","w1",begin_of("h-f"),None).is_err(),"another workspace's chat of that key")
     return Ok(())
   }
+  if case == "letter-race" {
+    // (the other takes no letters; one comes as it goes, after its rows were sent: it stays here, nothing of it there)
+    let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
+    let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-race",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a)}
+    let r = host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
+      let method = match base_codec::json_get(req,"method") { Some(Str(m)) => m; _ => "" }
+      if method == "handover.counts" {
+        match sql_db::Db::attach(a + "/stillfail.db") { Ok(db) => { let t = said(one(a,"SELECT t.id v FROM threads t WHERE t.home=?1")); let _ = db.exec("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(" + t + ",1,'t1','agent','peer/s','late',1,'{}'); INSERT INTO letter_deliveries(thread,n,session) VALUES(" + t + ",1,'" + KEY + "')"); db.close() }; Err(_) => () }
+      }
+      let answer = ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes)?
+      Ok(if method == "handover.begin" { match answer { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { let (k,_) = x; if k != "letterDeliveries" { c.push(x) } }; base_codec::json_obj(c) }; o2 => o2 } } else { answer })
+    })
+    match r { Ok(_) => return Err("went without the letter that came as it went"); Err(e) => debug_assert(e.contains("goes on here"),e) }
+    debug_assert(said(one(a,"SELECT COUNT(*) v FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL")) == "1","the letter still to be taken here")
+    debug_assert(said(one(a,"SELECT COUNT(*) v FROM handed_over WHERE session=?1")) == "0","not said gone")
+    debug_assert(said(one(b,"SELECT ws v FROM sessions WHERE key=?1")) == "\"<none>\"","nothing of it there")
+    return Ok(())
+  }
+  if case == "tail-late" {
+    // (its last show lost; that station started again a day on: what is left still goes, and only then is let go there)
+    match hand(w,a,b,"done-show",false) { Ok(_) => return Err("a lost last show said done"); Err(_) => () }
+    let id = "h-contract"
+    let m = fs_read(w,b + "/replica/handover/in/" + id + ".json")?
+    debug_assert(m.contains("\"shown\""),"shown there, not done: " + m)
+    fs_write(w,b + "/replica/handover/in/" + id + ".json",m.replace("\"shownAt\":","\"shownAt\":0,\"was\":"))?
+    ins.settle(w)
+    debug_assert(said(one(b,"SELECT COUNT(*) v FROM handover_in WHERE id='h-contract' AND ?1=?1")) == "1","what it put in kept while its tail may come")
+    let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
+    host_upkeep::settle_outs(w,a,"A","",hooks,fn(_ : String, _ : String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String]) {
+      fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes) }
+    })
+    debug_assert(fs_read(w,a + "/replica/handover/out/" + id + ".json").unwrap_or("").contains("\"done\""),"done here")
+    debug_assert(fs_read(w,b + "/replica/handover/in/" + id + ".json").unwrap_or("").contains("\"done\""),"done there")
+    debug_assert(said(one(b,"SELECT COUNT(*) v FROM handover_in WHERE id='h-contract' AND ?1=?1")) == "0","let go together")
+    // (a record it cannot read, or a chat in sight with none: an error, never `held: false`)
+    fs_write(w,b + "/replica/handover/in/h-bad.json","{not json")?
+    debug_assert(ins.answer_from(w,"A","w1",ask_b("h-bad","\"method\":\"handover.held\""),None).is_err(),"an unreadable record is an error")
+    debug_assert(ins.answer_from(w,"A","w1",ask_b("h-none","\"method\":\"handover.held\",\"keys\":[\"" + KEY + "\"]"),None).is_err(),"a chat in sight with no record is an error")
+    return Ok(())
+  }
   if case == "foreign-retired" {
     match sql_db::Db::attach(b + "/stillfail.db") { Ok(db) => { let _ = db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('" + KEY + "','chat','thread','claude','cc','/x','t',1,1,'retired:w1')"); db.close() }; Err(e) => return Err(e.message) }
     debug_assert(ins.answer_from(w,"A","w1",begin_of("h-r"),None).is_err(),"a retired chat of that key is not merged into")
     return Ok(())
   }
   if case == "back-prune" {
+    // (its runtime session's files here: a leftover of it is pruned as it comes back, another chat's is not)
+    match sql_db::Db::attach(a + "/stillfail.db") { Ok(db) => { let _ = db.exec("UPDATE sessions SET runtime_session_id='rs-1' WHERE key='" + KEY + "'"); db.close() }; Err(e) => return Err(e.message) }
+    let proj = claude_dir(a + "/sessions/chat/c-1/workspace")
     hand(w,a,b,"",false)?
+    let tdir = a + "/transcripts/claude/" + proj
+    if !fs_mkdir_p(w,tdir) { return Err("transcripts") }
+    fs_write(w,tdir + "/rs-1.jsonl","stale\n")?
+    fs_write(w,tdir + "/rs-other.jsonl","another chat's\n")?
     // (removed where it went; moved back, it does not come back from what was left here)
     let _ = fs_remove(w,b + "/sessions/chat/c-1/workspace/notes.md")
     fs_write(w,b + "/sessions/chat/c-1/workspace/new.md","made there\n")?
@@ -209,6 +256,8 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     debug_assert(fs_read(w,a + "/sessions/chat/c-1/workspace/new.md").unwrap_or("") == "made there\n","what was made there comes back")
     debug_assert(said(one(a,"SELECT ws v FROM sessions WHERE key=?1")) == "null","in sight here again")
     debug_assert(said(one(a,"SELECT COUNT(*) v FROM handed_over WHERE session=?1")) == "0","no longer said gone from here")
+    debug_assert(!fs_exists(w,tdir + "/rs-1.jsonl"),"its own runtime session's file the copy no longer has is pruned")
+    debug_assert(fs_read(w,tdir + "/rs-other.jsonl").unwrap_or("") == "another chat's\n","another chat's transcript stays")
     return Ok(())
   }
   if case == "gone-came-back" {
@@ -246,4 +295,16 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     return Ok(())
   }
   Err("unknown case " + case)
+}
+
+// Where Claude keeps a working directory's transcripts (locate `claude_project`): its path, each byte not a letter or
+// digit a dash.
+fn claude_dir(path : String) -> String {
+  let b = path.to_bytes()
+  let out = StringBuilder::new()
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { out.write_byte(b[i]) } else { out.write_string("-") }
+  }
+  out.to_string()
 }
