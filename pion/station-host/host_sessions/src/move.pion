@@ -25,6 +25,8 @@ pub enum MoveAsk {
   // A letter for a chat handed to another station (session_send), or a read of it (chat_read, true): that station,
   // the workspace, the request, the JSON-RPC id it answers.
   Send(Bool,String,String,String,String,host_http::Pending)
+  // GET /retire/preview (false) or POST /retire (true), for a viewer of workspace (second).
+  Retire(Bool,String,host_http::Pending)
 }
 
 pub enum MoveTurn {
@@ -148,7 +150,7 @@ pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
 }
 
 // Methods of other stations' requests the mover answers (kept explicit so `move.vault.*` stays routed to `remote.pion`).
-let MOVE_SERVED : Array[String] = ["handover.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.unused", "session.message", "session.read"]
+let MOVE_SERVED : Array[String] = ["handover.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.unused", "session.message", "session.read", "connect.take", "connect.holds", "connect.moved"]
 
 pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None) -> MoveHandle {
   let h = MoveHandle::{asks:Channel::new(64),peers:Channel::new(64),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s)}
@@ -189,6 +191,8 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
           h.note("unused:" + req.peer + "\n" + share,req.workspace)
           req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None)))
         }
+      } else if method.starts_with("connect.") {
+        match connect_answer(w,data,plane,box,req,method) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
       } else if method == "session.read" {
         let (_,home) = here_of(plane)
         match read_for_peer(data,home,req) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
@@ -215,6 +219,7 @@ fn MoveHandle::front(self : MoveHandle, w : World, data : String, plane : host_m
       Some(Page(ws,q,done)) => { let _ = done.send(self.page(w,lang,data,plane,ws,q)) }
       Some(Start(back,ws,body,by,done)) => { let _ = done.send(self.begin(lang,plane,ws,back,body,by)) }
       Some(MoveAsk::List(ws,q,done)) => { let _ = done.send(moved_list(data,plane,ws,q)) }
+      Some(MoveAsk::Retire(post,ws,done)) => { let _ = done.send(retire_answer(w,lang,data,plane,ws,post)) }
       Some(MoveAsk::Tool(args,session,ws,rid,done)) => answer(rid,self.tool(w,lang,data,plane,session,ws,args),done)
       Some(MoveAsk::Send(read,station,ws,request,rid,done)) => {
         let sent = match base_codec::json_parse(request) { Ok(r) => ask_station(lang,plane,ws,station,r,None); Err(e) => Err(e) }
@@ -283,9 +288,8 @@ fn MoveHandle::begin(self : MoveHandle, lang : host_upkeep::Words, plane : host_
   if to == here { return move_error(400,move_words(lang,"station.move.self",[])) }
   let module = field(b,"module")
   let item = field(b,"item")
-  // (a whole station moves its accounts and connects too, which this station does not move yet: refused before anything)
-  match base_codec::json_get(b,"all") { Some(Bool(true)) => return move_error(409,"moving all of a station is not done by this station yet: move its chats one at a time"); _ => () }
-  let all = false
+  // (a whole station: every chat, then its connects and the logins they run on)
+  let all = match base_codec::json_get(b,"all") { Some(Bool(true)) => !back; _ => false }
   if !all && (module != "chats" || item == "") { return move_error(400,move_words(lang,"station.move.pick",[])) }
   // (a station out of reach, or one that moves nothing: said before anything is held)
   match ask_station(lang,plane,home,to,base_codec::json_obj([("method",base_codec::json_str("move.open")),("workspace",base_codec::json_str(home))]),None) {
@@ -368,6 +372,7 @@ fn settle(w : World, data : String, plane : host_mesh::PlaneInbox, box : host_ru
 
 fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], only : String) -> Unit {
   settle(w,data,plane,box,only)
+  settle_connects(w,data,plane,box,only)
   // (what a stop left of lending put right, the hand-overs settled first: no turn under way)
   match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => { let r = host_upkeep::lent_recover(w,data,db); db.close(); match r { Err(e) => io_eprintln(w,"move: what was being lent not put right: " + e); Ok(_) => () } }
@@ -401,9 +406,16 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
       Some(Go(to,name,ws,item,by,with_needs)) => {
         let (_,home) = here_of(plane)
         let chats = if item != "" { [item] } else { chats_here(data,home,ws) }
+        // (a whole move: what its chats need lent first, the logins' hosts moved after them)
+        let whole = item == ""
+        let used = if whole { profiles_of(data,chats) } else { [] }
+        let with_needs = with_needs || whole
         let done : Array[base_codec::Json] = []
         let lent : Array[String] = []
-        let mut failed = base_codec::json_null()
+        // (a connect that is not routed goes before its chats, keeping what its platform says for them meanwhile, which
+        // this station does not do yet: such a whole move is refused before anything goes)
+        let mut failed = if whole { whole_refusal(w,data,plane,ws) } else { base_codec::json_null() }
+        let chats = match failed { Null => chats; _ => [] }
         for key in chats {
           // (this workspace's chat, here, checked before anything is lent for it)
           let went = match movable(data,home,ws,key) {
@@ -431,6 +443,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
             Err(e) => { failed = base_codec::json_obj([("item",named(key)),("error",base_codec::json_str(e))]); break }
           }
         }
+        if whole && (match failed { Null => true; _ => false }) { failed = self.move_rest(w,data,plane,box,to,ws,used,done) }
         self.ended(w,data,ws,"move",to,by,done,failed,lent)
       }
       Some(Back(from,_,ws,key,by)) => {

@@ -120,6 +120,8 @@ fn MemberMove::run(self : MemberMove) -> Unit {
   let ws = self.ask.viewer.workspace
   let by = if self.ask.viewer.email != "" { self.ask.viewer.email } else { self.ask.viewer.sub }
   if self.path == "/moved" { self.moves.moved_later(ws,self.query,done) }
+  else if self.ask.method == "GET" && self.path == "/retire/preview" { self.moves.retire_later(ws,false,done) }
+  else if self.ask.method == "POST" && self.path == "/retire" { self.moves.retire_later(ws,true,done) }
   else if self.ask.method == "GET" && self.path == "/move" { self.moves.page_later(ws,self.query,done) }
   else if self.ask.method == "POST" { self.moves.start_later(ws,self.path == "/move/back",self.ask.body,by,done) }
   else { let _ = done.send(reply(404,"{\"error\":\"not served\"}")) }

@@ -1,0 +1,122 @@
+import "base_codec"
+import "station_jobs"
+import "station_sys"
+
+// One place for each runtime's transcripts, shared by every home the station keeps (sessions/agent-home.ts
+// `linkTranscripts`, read/transcript.ts `sharedTranscripts`): `<data>/transcripts/<runtime>`. Each profile home's
+// transcript directory is a link there, so a session is the station's, not an account's, and what a hand-over carries
+// (`<data>/transcripts*/`) is every transcript a chat has, whichever home wrote it. A real directory there (a runtime made
+// it before it was linked) of a home under the data directory puts what it holds there and gives way to the link; so does
+// one of a home under `<data>/homes/` that no profile names any more. One outside the data directory is the person's
+// own: left alone. Done as the station starts.
+
+// read/transcript.ts `transcriptDir`.
+fn transcript_dir(runtime : String) -> String {
+  match runtime {
+    "claude" => "projects"
+    "codex" => "sessions"
+    "dsh" => "dsh-sessions"
+    "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" => runtime + "/sessions"
+    _ => "dsh-sessions"
+  }
+}
+
+let RUNTIME_KINDS : Array[String] = ["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro"]
+
+fn kind_of(path : String) -> String {
+  match station_sys::lstat_raw(path) { Some(raw) => match station_jobs::parse_lstat_str(raw) { Some(st) => st.kind; None => "" }; None => "" }
+}
+
+fn real_or(path : String) -> String { station_sys::realpath(path).unwrap_or(path) }
+
+fn within(path : String, dir : String) -> Bool { path == dir || path.starts_with(dir + "/") }
+
+// Every profile home's transcript directories, as config.json (`config`) names them, linked to the shared places
+// (`linkTranscripts`); what is left alone said by `say`.
+pub fn link_transcripts(data : String, config : String, say : (String) -> Unit) -> Unit {
+  let cfg = match base_codec::json_parse(config) { Ok(j) => j; Err(_) => return }
+  let real_data = real_or(data)
+  let named : Array[String] = []
+  match base_codec::json_get(cfg,"profiles") {
+    Some(Arr(ps)) => {
+      for p in ps {
+        let id = field(p,"id")
+        // (this machine's own login keeps the person's own home: never linked from here)
+        if id == "" || (match base_codec::json_get(p,"machine") { Some(Bool(true)) => true; _ => false }) { continue }
+        let h = field(p,"home")
+        let home = if h.starts_with("/") { h } else if h == "" { data + "/homes/" + id } else { data + "/" + h }
+        let _ = station_sys::mkdir_p(home)
+        named.push(real_or(home))
+        let runtime = if field(p,"runtime") != "" { field(p,"runtime") } else { "claude" }
+        share(say,home + "/" + transcript_dir(runtime),data + "/transcripts/" + runtime,within(real_or(home),real_data))
+      }
+    }
+    _ => ()
+  }
+  for name in station_sys::read_dir(data + "/homes").unwrap_or([]) {
+    let home = data + "/homes/" + name
+    if named.contains(real_or(home)) || kind_of(home) != "dir" { continue }
+    for runtime in RUNTIME_KINDS {
+      let dir = home + "/" + transcript_dir(runtime)
+      if kind_of(dir) != "dir" { continue }
+      // (Codex keeps its rollouts by date, in directories; Claude Code's own sessions/ in a home of its holds files only)
+      if runtime == "codex" && !some_dir(dir) { continue }
+      share(say,dir,data + "/transcripts/" + runtime,true)
+    }
+  }
+}
+
+fn some_dir(dir : String) -> Bool {
+  for e in station_sys::read_dir(dir).unwrap_or([]) { if kind_of(dir + "/" + e) == "dir" { return true } }
+  false
+}
+
+// Transcript directory `dir` made a link to the shared place `shared` (agent-home.ts `share`): a real one, where it
+// `gathers`, has what it holds put there and is moved aside for the link, what was written meanwhile gathered too, and
+// what is aside goes unless some of it could not be put there.
+fn share(say : (String) -> Unit, dir : String, shared : String, gathers : Bool) -> Unit {
+  let _ = station_sys::mkdir_p(shared)
+  let mut slash = -1
+  let b = dir.to_bytes()
+  for i in 0..<b.length() { if b[i].to_int() == 47 { slash = i } }
+  if slash > 0 { let _ = station_sys::mkdir_p(dir.slice(0,slash)) }
+  for _ in 0..<3 {
+    let kind = kind_of(dir)
+    if kind == "" { if station_sys::symlink(shared,dir,is_dir=true) { return }; continue }
+    if (kind == "link" || kind == "dir_link") && real_or(dir) == real_or(shared) { return }
+    if !gathers || kind != "dir" { say("agent home: a profile's transcripts are not in the shared place: " + dir); return }
+    let _ = gather(dir,shared)
+    let mut aside = dir + ".unshared"
+    let mut n = 2
+    while kind_of(aside) != "" { aside = dir + ".unshared-" + n.to_string(); n += 1 }
+    if !station_sys::rename(dir,aside) { return }
+    let _ = station_sys::symlink(shared,dir,is_dir=true)
+    if gather(aside,shared) { let _ = station_jobs::remove_tree_bounded(station_jobs::sys_fs(),aside) }
+    return
+  }
+}
+
+// What `from` holds put in `to`, each file moved where `to` has none (one it has already, the same size, is that one):
+// true when all of it was.
+fn gather(from : String, to : String) -> Bool {
+  let mut all = true
+  for e in station_sys::read_dir(from).unwrap_or([]) {
+    let (src,dst) = (from + "/" + e,to + "/" + e)
+    let kind = kind_of(src)
+    if kind == "dir" {
+      let _ = station_sys::mkdir_p(dst)
+      if !gather(src,dst) { all = false }
+    } else if kind == "file" {
+      match kind_of(dst) {
+        "" => if !station_sys::rename(src,dst) { all = false }
+        "file" => if size_of(src) != size_of(dst) { all = false }
+        _ => all = false
+      }
+    }
+  }
+  all
+}
+
+fn size_of(path : String) -> Int64 {
+  match station_sys::lstat_raw(path) { Some(raw) => match station_jobs::parse_lstat_str(raw) { Some(st) => st.size; None => -1L }; None => -1L }
+}

@@ -1,0 +1,261 @@
+import "base_codec"
+import "host_mesh"
+import "station_common"
+
+// A profile's login handed to another station to host (index.ts `moveProfile`, `moveOwn`; a whole station's move,
+// move/accounts.ts), and one handed here (`take`: `takeShared`, `takeOwn`). Its sign-in files go with it and are let go
+// of here only once the other says it has it (written there before it answers), so it is never on neither station.
+// One shared stays usable here as a copy borrowed from its new host; one not shared whose login can be is shared first
+// with the two stations alone, so that this station borrows it after and its chats here go on; one that cannot be is
+// the other's alone.
+
+// What a move of a profile's host keeps while the other is asked: the profile, its share (made for it or not), whether
+// the share was made now, who may use it, where the end is told.
+struct HostMove {
+  to : String
+  profile : String
+  share : String
+  made : Bool
+  allow : base_codec::Json
+  auto : Bool
+  credentials : Array[String]
+  name : String
+  email : String
+  reply : Channel[Result[(String,String),String]]
+}
+
+// The files a profile's login is in, under its home (index.ts `signInFiles`): a subscription's of Claude Code or Codex;
+// a key profile has none (its key is in the profile).
+fn sign_in_files(p : base_codec::Json) -> Array[String] {
+  if !subscription(p) { return [] }
+  match jstr(p,"runtime") { "claude" => [".credentials.json",".claude.json"]; "codex" => ["auth.json"]; _ => [] }
+}
+
+// Whether a profile's login can be handed over by this station: one signed in some other way it does not carry yet.
+fn carried(p : base_codec::Json) -> Bool {
+  let kind = jstr(jget(p,"access"),"kind")
+  kind != "subscription" && kind != "service" || sign_in_files(p).length() > 0
+}
+
+// Profile `profile` handed to station `to` to host (index.ts `moveProfile` with `shareFirst`); told on `reply` its id
+// there and the share it went as ("": none). Refused in words.
+fn Sharing::move_host(self : Sharing, w : World, profile : String, to : String, reply : Channel[Result[(String,String),String]]) -> Unit {
+  let fail = fn(e : String) -> Unit { let _ = reply.send(Err(e)) }
+  let p = match profile_by_id(w,self.data,profile) { Some(p) => p; None => { fail("this station has no such account"); return } }
+  if jtrue(p,"machine") { fail("this machine's own login stays on this machine"); return }
+  if borrowed_profile(p) { fail("this account is borrowed from another station: it moves from the station that has it"); return }
+  if !carried(p) { fail("this station does not hand over a sign-in of " + jstr(p,"runtime") + " yet: sign in to it on the other station"); return }
+  let me = self.rosters.station
+  let ws = match self.reach(p,to) { Some(ws) => ws; None => { fail("the account does not serve a workspace of that station"); return } }
+  let home = home_of(self.data,p)
+  let files : Array[String] = []
+  let credentials : Array[(String,base_codec::Json)] = []
+  for name in sign_in_files(p) {
+    let path = home + "/" + name
+    // (one through a link is not this login's own file: not handed over)
+    if !fs_exists(w,path) || real(path) != Some(real(home).unwrap_or(home) + "/" + name) { continue }
+    match fs_read(w,path) { Ok(t) => { files.push(name); credentials.push((name,base_codec::json_str(base_codec::base64_encode(t.to_bytes())))) }; Err(_) => () }
+  }
+  let email = if subscription(p) { email_of(w,self.data,p).unwrap_or("") } else { "" }
+  let share = jget(p,"share")
+  let sharing = jstr(share,"id") == "" && share_refusal(p).is_none() && me != ""
+  let name = if jstr(p,"name") != "" { jstr(p,"name") } else { profile }
+  let given = obj_fields(share_portable(p))
+  base_codec::json_obj_set(given,"access",jget(p,"access"))
+  let request : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("share.take")),("profileId",base_codec::json_str(profile)),("profile",base_codec::json_obj(given)),("served",station_common::json_str_arr(self.shared_in(p))),("lang",base_codec::json_str(said_lang(w,self.data,"zh","en"))),("email",if email == "" { base_codec::json_null() } else { base_codec::json_str(email) }),("credentials",base_codec::json_obj(credentials))]
+  if jstr(share,"id") == "" && !sharing {
+    request.push(("own",base_codec::json_bool(true)))
+    self.ask(to,Some(ws),base_codec::json_obj(request),TakeAsked(HostMove::{to:to,profile:profile,share:"",made:false,allow:base_codec::json_null(),auto:false,credentials:files,name:name,email:email,reply:reply}))
+    return
+  }
+  let id = if sharing { match new_share_id() { Ok(i) => i; Err(e) => { fail(e); return } } } else { jstr(share,"id") }
+  let auto = !sharing && jtrue(share,"allowAuto")
+  let allow = if sharing { station_common::json_str_arr([me,to]) } else if auto { self.allow_now(p) } else { allow_of(jget(share,"allow")) }
+  if sharing {
+    // (shared with this station and the one it goes to alone: neither every station nor a third gains anything)
+    match update_profiles(w,self.data,fn(list : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
+      for x in list { if jstr(x,"id") == profile { match x { Obj(f) => base_codec::json_obj_set(f,"share",base_codec::json_obj([("id",base_codec::json_str(id)),("allow",allow)])); _ => () } } }
+      Ok(list)
+    }) { Err(e) => { fail(e); return }; Ok(_) => () }
+  }
+  let was = self.state.hosted.get(id)
+  let version = match was { Some(h) => match version_of(h) { Num(n,_) => n.to_int() + 1; _ => 1 }; None => 1 }
+  request.push(("id",base_codec::json_str(id)))
+  request.push(("allow",allow))
+  if auto { request.push(("allowAuto",base_codec::json_bool(true))); request.push(("extra",allow_of(jget(share,"allow")))) }
+  request.push(("version",base_codec::json_int(version)))
+  request.push(("quotaRevision",match was { Some(h) => num_or0(base_codec::json_obj_get(h,"quotaRevision").unwrap_or(base_codec::json_int(0))); None => base_codec::json_int(0) }))
+  request.push(("resetKeys",base_codec::json_arr([])))
+  self.ask(to,Some(ws),base_codec::json_obj(request),TakeAsked(HostMove::{to:to,profile:profile,share:id,made:sharing,allow:allow,auto:auto,credentials:files,name:name,email:email,reply:reply}))
+}
+
+// `share.take` answered (`move_host`): the login let go of here, the profile a copy borrowed from `to` (or gone, one
+// not shared or not for this station); not taken, the share made for it undone, the login here as it was.
+fn Sharing::took(self : Sharing, w : World, m : HostMove, result : Result[host_mesh::PeerAnswer,String]) -> Unit {
+  let to = m.to
+  let answer = match result {
+    Ok(a) => a.json()
+    Err(e) => {
+      if m.made {
+        let _ = update_profiles(w,self.data,fn(list : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
+          for x in list { if jstr(x,"id") == m.profile && jstr(jget(x,"share"),"id") == m.share { match x { Obj(f) => remove_key(f,"share"); _ => () } } }
+          Ok(list)
+        })
+      }
+      let _ = m.reply.send(Err(e))
+      return
+    }
+  }
+  if m.share == "" && (!jtrue(answer,"taken") || jstr(answer,"id") == "") { let _ = m.reply.send(Err("the other station did not take the account")); return }
+  let there = if jstr(answer,"id") != "" { jstr(answer,"id") } else { m.profile }
+  let p = profile_by_id(w,self.data,m.profile)
+  // (the other has it now: the login here goes, so that one station alone renews it)
+  match p { Some(p) => { let home = home_of(self.data,p); for name in m.credentials { let _ = upkeep_remove_file((home + "/" + name).as_cstr()) } }; None => () }
+  let me = self.rosters.station
+  let keeps = m.share != "" && (match m.allow { Arr(_) => station_common::str_array_contains(json_strings(m.allow),me); _ => true })
+  let written = update_profiles(w,self.data,fn(list : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
+    let out : Array[base_codec::Json] = []
+    for x in list {
+      if jstr(x,"id") != m.profile { out.push(x); continue }
+      if !keeps { continue }
+      let share : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(m.share)),("borrowed",base_codec::json_bool(true)),("host",base_codec::json_str(to))]
+      if m.email != "" { share.push(("email",base_codec::json_str(m.email))) }
+      match x { Obj(f) => base_codec::json_obj_set(f,"share",base_codec::json_obj(share)); _ => () }
+      out.push(x)
+    }
+    Ok(out)
+  })
+  match written { Err(e) => io_eprintln(w,"share: an account moved away not let go of here yet: " + e); Ok(_) => () }
+  if m.share != "" {
+    let was = self.state.hosted.get(m.share)
+    let _ = self.state.hosted.remove(m.share)
+    if keeps {
+      let version = match was { Some(h) => match version_of(h) { Num(n,_) => n.to_int() + 1; _ => 1 }; None => 1 }
+      let had : Array[(String,base_codec::Json)] = [("version",base_codec::json_int(version)),("hash",base_codec::json_str("")),("kind",base_codec::json_str("profile")),("name",base_codec::json_str(m.name)),("host",base_codec::json_str(to)),("allow",m.allow)]
+      if m.auto { had.push(("allowAuto",base_codec::json_bool(true))) }
+      had.push(("stale",base_codec::json_bool(true)))
+      self.state.borrowed.set(m.share,had)
+      self.bump(m.share)
+    }
+    let tell : Array[String] = match was { Some(h) => keys_of(told_of(h)); None => [] }
+    let moved = match base_codec::json_obj_get(self.state.rest,"moved") { Some(Obj(f)) => f; _ => { let f : Array[(String,base_codec::Json)] = []; self.state.rest.push(("moved",base_codec::json_obj(f))); f } }
+    base_codec::json_obj_set(moved,m.share,base_codec::json_obj([("to",base_codec::json_str(to)),("tell",station_common::json_str_arr(tell))]))
+    match self.state.save(w,self.data) { Err(e) => io_eprintln(w,"share: " + e); Ok(_) => () }
+  }
+  io_eprintln(w,"share: an account moved to another station: " + m.profile + " to " + short_id(to))
+  let _ = m.reply.send(Ok((there,m.share)))
+  self.pass(w)
+}
+
+// A profile's id here for one handed over as `wanted` there (index.ts `idFor`): that id where it is free, else the
+// next free one of it.
+fn id_for(list : Array[base_codec::Json], wanted : String, fallback : String) -> String {
+  let ok = wanted != "" && wanted.length() <= 64 && share_id_char_ok(wanted)
+  let base = if ok { wanted } else { fallback }
+  let mut id = base
+  let mut n = 2
+  while true {
+    let mut taken = false
+    for p in list { if jstr(p,"id") == id { taken = true } }
+    if !taken { break }
+    id = base + "-" + n.to_string()
+    n += 1
+  }
+  id
+}
+
+fn share_id_char_ok(s : String) -> Bool {
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    let alnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    if !alnum && (i == 0 || (c != 46 && c != 95 && c != 45)) { return false }
+  }
+  true
+}
+
+// The login files handed over with a profile written in its home here (only those its runtime signs in with).
+fn write_sign_ins(w : World, home : String, given : base_codec::Json, credentials : base_codec::Json) -> Result[Unit,String] {
+  if !fs_mkdir_p(w,home) { return Err("cannot make the account's home") }
+  let allowed = sign_in_files(given)
+  for kv in obj_fields(credentials) {
+    let (name,v) = kv
+    if !allowed.contains(name) { continue }
+    let bytes = match v { Str(t) => match base_codec::base64_decode(t) { Some(b) => b; None => continue }; _ => continue }
+    let path = home + "/" + name
+    if fs_exists(w,path) && real(path) != Some(real(home).unwrap_or(home) + "/" + name) { let _ = upkeep_remove_file(path.as_cstr()) }
+    write_private(path,bytes.to_string())?
+  }
+  Ok(())
+}
+
+// The workspaces of this station's a profile handed over is withheld from: those it did not serve where it came from.
+fn Sharing::withheld_for(self : Sharing, served : base_codec::Json) -> Option[Array[String]] {
+  match served {
+    Arr(_) => {
+      let said = json_strings(served)
+      let out : Array[String] = []
+      for ws in self.rosters.workspaces { if !said.contains(ws) { out.push(ws) } }
+      Some(out)
+    }
+    _ => None
+  }
+}
+
+// `share.take` (index.ts `take`) from station `peer`: a profile handed here to host, shared or this station's own.
+fn Sharing::take(self : Sharing, w : World, peer : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
+  let given = match jget(request,"profile") { Obj(f) => base_codec::json_obj(f); _ => return Err("nothing handed over") }
+  let withheld = self.withheld_for(jget(request,"served"))
+  let list = config_profiles(w,self.data)
+  let made = obj_fields(share_portable(given))
+  base_codec::json_obj_set(made,"access",jget(given,"access"))
+  match withheld { Some(ws) if ws.length() > 0 => base_codec::json_obj_set(made,"withheld",station_common::json_str_arr(ws)); _ => () }
+  match base_codec::json_obj_get(made,"env") { Some(Obj(_)) => (); _ => base_codec::json_obj_set(made,"env",base_codec::json_obj([])) }
+  if jtrue(request,"own") {
+    // (taken before, its answer lost: the one taken)
+    let asked = peer + "/" + jstr(request,"profileId")
+    let taken = match base_codec::json_obj_get(self.state.rest,"taken") { Some(Obj(f)) => f; _ => { let f : Array[(String,base_codec::Json)] = []; self.state.rest.push(("taken",base_codec::json_obj(f))); f } }
+    let before = jstr(base_codec::json_obj(taken),asked)
+    if before != "" && profile_by_id(w,self.data,before).is_some() { return Ok(base_codec::json_obj([("taken",base_codec::json_bool(true)),("id",base_codec::json_str(before))])) }
+    let local = id_for(list,jstr(request,"profileId"),"moved-" + new_share_id()?.slice(3,11))
+    write_sign_ins(w,self.data + "/homes/" + local,given,jget(request,"credentials"))?
+    base_codec::json_obj_set(made,"id",base_codec::json_str(local))
+    base_codec::json_obj_set(made,"home",base_codec::json_str("homes/" + local))
+    update_profiles(w,self.data,fn(l : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] { l.push(base_codec::json_obj(made)); Ok(l) })?
+    base_codec::json_obj_set(taken,asked,base_codec::json_str(local))
+    self.state.save(w,self.data)?
+    io_eprintln(w,"share: an account handed over to this station: " + local)
+    return Ok(base_codec::json_obj([("taken",base_codec::json_bool(true)),("id",base_codec::json_str(local))]))
+  }
+  let id = jstr(request,"id")
+  if !share_id_ok(id) { return Err("bad share id") }
+  match self.state.borrowed.get(id) { Some(h) if jstr(base_codec::json_obj(h),"host") != peer => return Err("only the station that has it can hand it over"); _ => () }
+  match self.shares(w).get(id) { Some(p) => return Ok(base_codec::json_obj([("taken",base_codec::json_bool(true)),("id",base_codec::json_str(jstr(p,"id")))])); None => () }
+  // (the copy here keeps its id; else the id it had there, where that is free here)
+  let mut local = ""
+  for p in list { if jstr(jget(p,"share"),"id") == id { local = jstr(p,"id") } }
+  if local == "" { local = id_for(list,jstr(request,"profileId"),id) }
+  write_sign_ins(w,self.data + "/homes/" + local,given,jget(request,"credentials"))?
+  let allow = allow_of(jget(request,"allow"))
+  let auto = jtrue(request,"allowAuto")
+  let extra = json_strings(jget(request,"extra"))
+  base_codec::json_obj_set(made,"id",base_codec::json_str(local))
+  base_codec::json_obj_set(made,"home",base_codec::json_str("homes/" + local))
+  base_codec::json_obj_set(made,"share",if auto { base_codec::json_obj([("id",base_codec::json_str(id)),("allow",if extra.length() > 0 { station_common::json_str_arr(extra) } else { base_codec::json_null() }),("allowAuto",base_codec::json_bool(true))]) } else { base_codec::json_obj([("id",base_codec::json_str(id)),("allow",allow)]) })
+  let hash = profile_hash(w,self.data,base_codec::json_obj(made),self.shared_in(base_codec::json_obj(made)))
+  update_profiles(w,self.data,fn(l : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
+    let out : Array[base_codec::Json] = []
+    let mut put = false
+    for p in l { if jstr(p,"id") == local { out.push(base_codec::json_obj(made)); put = true } else { out.push(p) } }
+    if !put { out.push(base_codec::json_obj(made)) }
+    Ok(out)
+  })?
+  let _ = self.state.borrowed.remove(id)
+  let version = num_or0(jget(request,"version"))
+  self.state.hosted.set(id,[("version",version),("hash",base_codec::json_str(hash)),("kind",base_codec::json_str("profile")),("name",base_codec::json_str(if jstr(given,"name") != "" { jstr(given,"name") } else { local })),("allow",allow),("told",base_codec::json_obj([(peer,version)])),("quotaRevision",num_or0(jget(request,"quotaRevision"))),("resetKeys",base_codec::json_arr([]))])
+  self.bump(id)
+  self.state.save(w,self.data)?
+  io_eprintln(w,"share: a shared account handed over to this station: " + id)
+  self.pass(w)
+  Ok(base_codec::json_obj([("taken",base_codec::json_bool(true)),("id",base_codec::json_str(local))]))
+}

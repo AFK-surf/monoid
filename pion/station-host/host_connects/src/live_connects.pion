@@ -332,6 +332,9 @@ fn run_feishu_worker(
   }
 }
 
+// This station's connects, each run by a worker of its own, and run again as config.json says on `reload`: one added
+// there (a connect moved here, move/connects.ts) started, one gone from it (moved away) stopped and no longer listed.
+// Ends, its workers with it, as the station stops (`stop`) or `reload` is closed.
 pub fn start_live_connects(
   w : World,
   s : Scope,
@@ -340,9 +343,48 @@ pub fn start_live_connects(
   inbound : Channel[ConnectInboundEvent],
   on_change : Channel[Bool],
   stop : host_runtime::CancelToken,
+  reload : Channel[Bool],
+) -> Unit {
+  let running : Map[String, host_runtime::CancelToken] = Map::new()
+  run_connects(w, s, data, handle, inbound, on_change, running)
+  spawn(s, fn() -> Unit {
+    let kept = move running
+    while !host_runtime::cancelled(stop) {
+      match reload.recv() {
+        Some(_) => {
+          if host_runtime::cancelled(stop) { break }
+          let now : Array[String] = []
+          for cfg in read_connects_config(w, data) { now.push(cfg.id) }
+          for id in kept.keys() {
+            if !now.contains(id) {
+              match kept.get(id) { Some(t) => host_runtime::cancel(t); None => () }
+              let _ = kept.remove(id)
+              handle.unregister_channel(id)
+            }
+          }
+          run_connects(w, s, data, handle, inbound, on_change, kept)
+          let _ = on_change.send(true)
+        }
+        None => break
+      }
+    }
+    for id in kept.keys() { match kept.get(id) { Some(t) => host_runtime::cancel(t); None => () } }
+  })
+}
+
+// The connects of config.json not run yet (`running`) registered, and a worker started for each enabled one.
+fn run_connects(
+  w : World,
+  s : Scope,
+  data : String,
+  handle : ConnectsHandle,
+  inbound : Channel[ConnectInboundEvent],
+  on_change : Channel[Bool],
+  running : Map[String, host_runtime::CancelToken],
 ) -> Unit {
   let configs = read_connects_config(w, data)
   for cfg in configs {
+    if running.contains(cfg.id) { continue }
     let kind_enum = match cfg.kind {
       "slack" => connects_proto::ConnectKind::Slack
       "feishu" => connects_proto::ConnectKind::Feishu
@@ -352,18 +394,20 @@ pub fn start_live_connects(
     let tok = if cfg.kind == "slack" { cfg.slack_bot_token } else { cfg.feishu_app_secret }
     let base = if cfg.kind == "slack" { slack_base_url(w) } else { feishu_base_url(w, cfg.feishu_domain) }
     handle.register_channel(cfg.id, kind_enum, cfg.enabled, tok, base)
+    let own = host_runtime::CancelToken::new()
+    running.set(cfg.id, own)
     if !cfg.enabled { continue }
     if cfg.kind == "slack" && cfg.slack_app_token != "" && cfg.slack_bot_token != "" {
       let h = handle.clone()
       let c = cfg
       spawn(s, fn() -> Unit {
-        run_slack_worker(w, move c, move h, inbound, on_change, stop)
+        run_slack_worker(w, move c, move h, inbound, on_change, own)
       })
     } else if cfg.kind == "feishu" && cfg.feishu_app_id != "" && cfg.feishu_app_secret != "" {
       let h = handle.clone()
       let c = cfg
       spawn(s, fn() -> Unit {
-        run_feishu_worker(w, move c, move h, inbound, on_change, stop)
+        run_feishu_worker(w, move c, move h, inbound, on_change, own)
       })
     }
   }

@@ -40,8 +40,10 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   }
   match remoting.login_route(ask,path) { Some(r) => return Some(r); None => () }
   // (moving, for the viewer's own workspace: its owners and admins move, every member reads; move/routes.ts)
-  if path == "/move" || path == "/move/back" || path == "/moved" {
+  if path == "/move" || path == "/move/back" || path == "/moved" || path == "/retire" || path == "/retire/preview" {
     let m = match moves { Some(m) => m; None => return Some(said(404,"moving chats is not available on this station")) }
+    // (what retiring would move, and retiring: the workspace's owners and admins alone, copies.ts)
+    if path.starts_with("/retire") && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,"only the workspace's owners and admins retire a station")) }
     if ask.method == "POST" && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,host_upkeep::config_lang(w,owner.data).tr("station.move.managersOnly",[]))) }
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }

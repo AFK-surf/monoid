@@ -122,3 +122,11 @@ pub fn LentLog::save(self : LentLog, w : World) -> Result[Unit,String] {
   if self.before != "" { let _ = upkeep_remove_file(self.before.as_cstr()); self.before = "" }
   Ok(())
 }
+
+// Share `share` no longer lent (its host moved where it was lent: move/accounts.ts `move`).
+pub fn lent_drop(w : World, data : String, share : String) -> Result[Unit,String] {
+  let l = lent_load(w,data)?
+  if l.base(share).is_none() { return Ok(()) }
+  l.delete(share)
+  l.save(w)
+}

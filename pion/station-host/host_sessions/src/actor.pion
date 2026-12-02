@@ -33,6 +33,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let rooms = RoomUses::{counts:Mutex::new(Map::new())}
   let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share)}
   take_up_left(w,db,owner,grace)
+  // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
+  link_transcripts(data,fs_read(w,data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) })
   let counter = UsageCounter::new()
   let started = clock_now_ms(w)
   let waits = WaitPool::new(4,16)
@@ -46,6 +48,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let mut last_auto = 0L
   let connect_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
   let overview_dirty : Channel[Bool] = Channel::new(64)
+  let connects_reload : Channel[Bool] = Channel::new(8)
   scope(w,fn(s : Scope) -> Unit {
     waits.start(w,s,runs)
     grants.start(w,s,runs)
@@ -83,7 +86,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
     })
     match connects {
-      Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop)
+      Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload)
       None => ()
     }
     while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
@@ -137,6 +140,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             publish_overview(w, db, data, connects, owner, admin, events)
             match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
           }
+          Some(ConnectsChanged) => { let _ = connects_reload.send(true) }
           Some(LeasePath(room_path,ch)) => { let _ = ch.send(lease_orphan_path(jobs,owner,room_path)) }
           Some(Release(key)) => {
             owner.rooms.end(key)
@@ -333,6 +337,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     host_runtime::cancel(stop)
     connect_inbound.close()
     overview_dirty.close()
+    connects_reload.close()
     counter.wake.close()
     counter.done.close()
     awake.release(w)
