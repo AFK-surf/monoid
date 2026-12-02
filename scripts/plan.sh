@@ -25,8 +25,10 @@ decide() {
   # A reviewed stable release gets a fresh, pinned web artifact even when only its notes changed.
   if has '^docs/releases/'; then static+=(web-beta); fi
   # (the app's page, each of the web app's pages: the app and mbui's web host built into it, apps/mbui/scripts/web-app.sh;
-  # the Worker that serves them, cloud/src/web.ts)
-  if has '^(web/|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|moved-from|station-busy|tofu-form|bitwarden-match)\.ts$|apps/mbui/(src|assets)/|libs/ui/(src|web)/|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.web-beta\.jsonc|src/(web|compat)\.ts)$|apps/mbui/scripts/web-app\.sh$|libs/ui/scripts/web\.sh$)' && [ ${#static[@]} = 0 ]; then static+=(web-beta); fi
+  # the Worker that serves them, cloud/src/web.ts. Its UI is the pure-Pion one (STILLFAIL_UI=pion, pipeline.yml's WEB_UI):
+  # pion/app and pion/ui (their packages, their invar pin, the bundle's own JS in pion/app/web) and the pionc it is
+  # built with (manifest.toml's mbt2pion_commit) are what it is made of too)
+  if has '^(web/|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|moved-from|station-busy|tofu-form|bitwarden-match)\.ts$|apps/mbui/(src|assets)/|libs/ui/(src|web)/|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.web-beta\.jsonc|src/(web|compat)\.ts)$|apps/mbui/scripts/web-app\.sh$|libs/ui/scripts/web\.sh$|pion/(app|ui)/(packages/|scripts/|web/|pion\.(toml|lock)$)|pion/tools/mbt2pion-monoid/manifest\.toml$)' && [ ${#static[@]} = 0 ]; then static+=(web-beta); fi
   if has '^(web/|client/|rules/js/|shared/(release-keys|moved-from|station-busy|tofu-form|bitwarden-match)\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.admin\.jsonc)$)'; then static+=(admin); fi
   if has '^cloud/(src/preview\.ts|build-static\.ts|wrangler\.preview\.jsonc)$'; then static+=(preview); fi
   # (the official site, website/, with the legal pages it serves from web/public)

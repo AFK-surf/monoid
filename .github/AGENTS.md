@@ -88,6 +88,10 @@
   as it was. Its native parts come from `station-natives-*`, which build only what neither the release
   `native-artifacts` (10 of a part, hours of main's) nor the store (`natives/`: main's `natives-store`, after its natives
   jobs; readers kept 14 days, `scripts/release-prune.ts`) has.
+- Stable's web is the beta's own build, promoted byte for byte: `.github/stable-plan.py` and `scripts/promote-web.py`
+  take main's `cloud-web-<sha>` (monoid's `monoid-cloud-web-<sha>`) when there is one. A beta-only web (the pure-Pion UI,
+  `pipeline.yml`'s `WEB_UI: pion`) uploads under another name (`cloud-web-pion-<sha>`), so stable builds its own
+  (`stable.yml`'s `mbui-web`, `web=build`); leaving `stable.yml` alone does not keep a beta's web off stable.
 - `desktop-build` waits for `natives-mac` alone (it uses only the Apple parts, not the Mac's reader, which
   `natives-mac-reader` builds beside it) and `desktop` for `desktop-build` alone, never for `natives`' slower Linux build
   nor the reader's. The release's upload jobs (`deltas-*`, `desktop`, `put`, `changelog`) take Node
