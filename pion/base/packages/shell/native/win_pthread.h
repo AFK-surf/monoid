@@ -1,4 +1,4 @@
-// The subset of POSIX threads and clocks that `shell_pion.c`, `core_pion.c` and `core_runtime_bridge.c`
+// The subset of POSIX threads and clocks that `shell_pion.c`, `core_pion.c`, `core_runtime_bridge.c` and `core_secure.h`
 // use, over Win32 SRW locks, condition variables and one-time init, for MSVC-ABI builds
 // (`clang --target=x86_64-pc-windows-msvc`, `cl`), whose C runtime has neither `<pthread.h>` nor
 // `clock_gettime`. MinGW ships both and never includes this header.
@@ -177,6 +177,14 @@ static inline int pthread_join(pthread_t t, void **ret) {
         return EINVAL;
     }
     CloseHandle(t.handle);
+    return 0;
+}
+
+// The thread runs on; only its handle is let go (it is never joined).
+static inline int pthread_detach(pthread_t t) {
+    if (t.handle == NULL || !CloseHandle(t.handle)) {
+        return EINVAL;
+    }
     return 0;
 }
 

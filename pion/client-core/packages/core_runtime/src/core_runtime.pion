@@ -596,7 +596,12 @@ fn runtime_attach_mesh_station(
 
 fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   let captured_epoch = sess.core.account_epoch
-  let next_due = sess.sh.turn()
+  // the shell's answers and `secure.*`'s (src/secure.pion), each taken as it comes
+  let next_due = sess.sh.turn_taking(fn() -> Bool {
+    let shell_took = sess.sh.pump(0L)
+    let secure_took = secure_drain()
+    shell_took || secure_took
+  })
   if sess.core.account_epoch != captured_epoch || sess.core.membership.is_unauthenticated() || sess.core.membership.is_session_invalidated() {
     sess.core.outbox.clear()
     return next_due
@@ -2889,11 +2894,18 @@ pub extern "C" fn pion_core_runtime_start(
     None => ()
   }
   g_session[0] = Some(sess)
+  // `secure.*` (src/secure.pion): values kept under `<dir>/secure` (or the system's store), answered on this thread.
+  if !secure_open(dir) {
+    log_runtime_warn("secure.* unavailable: data directory not named")
+  }
   // Emit authoritative startup handshake `{"id": 0, "auth": {"conn": N, ...}}` via host sink.
   let _ = core.emit_auth_handshake()
   if sess.startup_sync_pending {
     start_startup_dir_sync_retry(sess)
     let _ = sess.core.rt.run_ready()
+  }
+  if secure_test_asked() {
+    secure_self_test(sh.random(48))
   }
   1
 }
@@ -4631,6 +4643,7 @@ pub extern "C" fn pion_core_runtime_stop() -> Unit {
       }
       sess.core.stop()
       sess.db.close()
+      secure_close()
       shell_native::stop()
       pion_core_dir_owner_lock_release(sess.owner_lock_handle)
       g_session[0] = None
