@@ -18,6 +18,18 @@ case "${VARIANT:-debug}" in
   *) export MBUI_APP_ID=${MBUI_APP_ID:-fail.still.android.dev} ;;
 esac
 case $APP in coredemo | stillfail) export MBUI_ANDROID_HOOK=$D/android-core.sh ;; esac
+# STILLFAIL_UI=pion: the pure-Pion UI (pion/app/packages/stillfail_host_ts) on invar's host and this app's core instead
+# of mbui's build: `build` is scripts/android-pion.sh's (out/pion-ui/android/app-$VARIANT.apk), the rest mbui's
+# commands on that APK and invar's activity. mbui (the default): as it always was.
+case ${STILLFAIL_UI:-mbui} in
+  mbui) ;;
+  pion)
+    [ "$APP" = stillfail ] || { echo "android.sh: STILLFAIL_UI=pion builds APP=stillfail alone" >&2; exit 1; }
+    [ "${ABI:-arm64-v8a}" = arm64-v8a ] || { echo "android.sh: STILLFAIL_UI=pion builds arm64-v8a alone" >&2; exit 1; }
+    [ "${1:-build}" != build ] || exec bash "$D/android-pion.sh"
+    export MBUI_ACTIVITY=dev.invar.MainActivity APK=${APK:-$A/out/pion-ui/android/app-${VARIANT:-debug}.apk} ;;
+  *) echo "android.sh: STILLFAIL_UI is mbui or pion, not $STILLFAIL_UI" >&2; exit 1 ;;
+esac
 # (`log`: the core's own lines beside mbui's, src/host/android_core.c)
 export MBUI_LOG_TAGS=${MBUI_LOG_TAGS:-StillFailCore:*}
 exec bash "$MBUI_DIR/scripts/android.sh" "$@"
