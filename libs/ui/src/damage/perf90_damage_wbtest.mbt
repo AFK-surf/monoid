@@ -120,12 +120,13 @@ test "perf90: zero-alloc occlude with outer rounded clip, glass reset, and neste
   d.group_set(20, g20, 1)
   assert_true(d.reads_under(20, 0))
 
-  // Build 4 instances:
-  // 0: small rect behind cover (hidden)
-  // 1: opaque cover with rounded clip + rounded outer clip
-  // 2: small rect behind glass (must NOT be hidden after glass clears covers? No, cover is BEFORE glass, so 0 is hidden by 1)
-  let inst = FixedArray::make(3 * inst_size, 0.0)
-  // Instance 0: rect at (60, 120, 80, 40) fully inside cover 1
+  // Build 4 instances (painted bottom-to-top, scanned top-to-bottom):
+  // 0: small rect beneath glass 1 — must remain visible because glass 1 clears cover 2's covers via cover_logged_clear.
+  // 1: frosted glass (kind 5) between rect 0 and cover 2 — reads under itself, clearing cover 2.
+  // 2: small rect directly beneath cover 3 (and above glass 1) — must be hidden by cover 3.
+  // 3: opaque cover with rounded corners + rounded clip + rounded outer clip.
+  let inst = FixedArray::make(4 * inst_size, 0.0)
+  // Instance 0: rect at (60, 120, 80, 40) behind glass 1
   inst[0] = 60.0
   inst[1] = 120.0
   inst[2] = 80.0
@@ -134,51 +135,84 @@ test "perf90: zero-alloc occlude with outer rounded clip, glass reset, and neste
   inst[11] = 1.0
   inst[18] = 390.0
   inst[19] = 844.0
-  // Instance 1: large opaque cover (0, 0, 390, 600) with rounded corners + rounded outer clip
+  // Instance 1: frosted glass (kind 5) at (20, 20, 100, 40)
   let b1 = inst_size
-  inst[b1 + 0] = 0.0
-  inst[b1 + 1] = 0.0
-  inst[b1 + 2] = 390.0
-  inst[b1 + 3] = 600.0
-  inst[b1 + 5] = 0.0
+  inst[b1 + 0] = 20.0
+  inst[b1 + 1] = 20.0
+  inst[b1 + 2] = 100.0
+  inst[b1 + 3] = 40.0
+  inst[b1 + 5] = 5.0
   inst[b1 + 11] = 1.0
-  inst[b1 + 16] = 0.0
-  inst[b1 + 17] = 0.0
   inst[b1 + 18] = 390.0
-  inst[b1 + 19] = 600.0
-  inst[b1 + 24] = 16.0
-  inst[b1 + 25] = 16.0
-  inst[b1 + 26] = 16.0
-  inst[b1 + 27] = 16.0
-  inst[b1 + 36] = 16.0
-  inst[b1 + 37] = 16.0
-  inst[b1 + 38] = 16.0
-  inst[b1 + 39] = 16.0
-  inst[b1 + 40] = 0.0
-  inst[b1 + 41] = 0.0
-  inst[b1 + 42] = 390.0
-  inst[b1 + 43] = 600.0
-  inst[b1 + 44] = 12.0
-  inst[b1 + 45] = 12.0
-  inst[b1 + 46] = 12.0
-  inst[b1 + 47] = 12.0
-  // Instance 2: frosted glass at top
+  inst[b1 + 19] = 844.0
+  // Instance 2: rect at (60, 120, 80, 40) directly beneath cover 3 (hidden)
   let b2 = 2 * inst_size
-  inst[b2 + 0] = 20.0
-  inst[b2 + 1] = 20.0
-  inst[b2 + 2] = 100.0
+  inst[b2 + 0] = 60.0
+  inst[b2 + 1] = 120.0
+  inst[b2 + 2] = 80.0
   inst[b2 + 3] = 40.0
-  inst[b2 + 5] = 5.0
+  inst[b2 + 5] = 0.0
   inst[b2 + 11] = 1.0
   inst[b2 + 18] = 390.0
   inst[b2 + 19] = 844.0
+  // Instance 3: large opaque cover (0, 0, 390, 600) with rounded corners + rounded outer clip
+  let b3 = 3 * inst_size
+  inst[b3 + 0] = 0.0
+  inst[b3 + 1] = 0.0
+  inst[b3 + 2] = 390.0
+  inst[b3 + 3] = 600.0
+  inst[b3 + 5] = 0.0
+  inst[b3 + 11] = 1.0
+  inst[b3 + 16] = 0.0
+  inst[b3 + 17] = 0.0
+  inst[b3 + 18] = 390.0
+  inst[b3 + 19] = 600.0
+  inst[b3 + 24] = 16.0
+  inst[b3 + 25] = 16.0
+  inst[b3 + 26] = 16.0
+  inst[b3 + 27] = 16.0
+  inst[b3 + 36] = 16.0
+  inst[b3 + 37] = 16.0
+  inst[b3 + 38] = 16.0
+  inst[b3 + 39] = 16.0
+  inst[b3 + 40] = 0.0
+  inst[b3 + 41] = 0.0
+  inst[b3 + 42] = 390.0
+  inst[b3 + 43] = 600.0
+  inst[b3 + 44] = 12.0
+  inst[b3 + 45] = 12.0
+  inst[b3 + 46] = 12.0
+  inst[b3 + 47] = 12.0
 
-  let (_, shown_n) = d.occlude(inst, 3, 390.0, 844.0)
-  // Instance 0 is hidden by cover 1; instances 1 and 2 remain.
-  assert_eq(shown_n, 2)
+  let (shown, shown_n) = d.occlude(inst, 4, 390.0, 844.0)
+  // Instance 2 is hidden by cover 3; instances 0 (protected by glass 1), 1 (glass), and 3 (cover) remain.
+  assert_eq(shown_n, 3)
+  assert_eq(d.hidden[0], false)
+  assert_eq(d.hidden[1], false)
+  assert_eq(d.hidden[2], true)
+  assert_eq(d.hidden[3], false)
+  // Verify exact bit-for-bit output slots for the 3 surviving instances (0, 1, 3) and cover_log replay.
+  let expected_src = [0, 1, 3]
+  for out_i, src_i in expected_src {
+    for f in 0..<inst_size {
+      assert_eq(
+        shown[out_i * inst_size + f].reinterpret_as_int64(),
+        inst[src_i * inst_size + f].reinterpret_as_int64(),
+      )
+    }
+  }
+  // At unit 2 (between cover 3 and glass 1), cover_log replays > 0 covers; at unit 0 (below glass 1), 0 covers.
+  assert_true(d.covers_at(2) > 0)
+  assert_eq(d.covers_at(0), 0)
+  let log_len_1 = d.cover_log.length()
+  assert_true(log_len_1 >= 2)
   // Second call on identical input must remain deterministic (zero scratch bleed).
-  let (_, shown_n2) = d.occlude(inst, 3, 390.0, 844.0)
-  assert_eq(shown_n2, 2)
+  let (shown2, shown_n2) = d.occlude(inst, 4, 390.0, 844.0)
+  assert_eq(shown_n2, 3)
+  assert_eq(d.cover_log.length(), log_len_1)
+  for k in 0..<(3 * inst_size) {
+    assert_eq(shown2[k].reinterpret_as_int64(), shown[k].reinterpret_as_int64())
+  }
 }
 
 ///|

@@ -58,15 +58,15 @@ fn Rect::none() -> Rect {
 let dmg_r : Rect = Rect::none()
 
 ///|
-// kept across runs: non-reentrant scratch rect cleared before every use in Damage::moved/next
+// kept across runs: non-reentrant scratch rect cleared before every use in Damage::moved and Damage::changed (via Damage::next)
 let dmg_was : Rect = Rect::none()
 
 ///|
-// kept across runs: non-reentrant scratch rect cleared before every use in Damage::moved/next
+// kept across runs: non-reentrant scratch rect cleared before every use in Damage::moved and Damage::changed (via Damage::next)
 let dmg_now : Rect = Rect::none()
 
 ///|
-// kept across runs: non-reentrant scratch window rect overwritten at entry of Damage::moved/next
+// kept across runs: non-reentrant scratch window rect overwritten at entry of Damage::moved
 let dmg_win : Rect = Rect::none()
 
 ///|

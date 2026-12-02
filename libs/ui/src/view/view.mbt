@@ -4506,29 +4506,14 @@ fn[T] Tree::queued(
     run: bound_runs_not,
   }
   let w = self.bound_init(b)
+  // Keep stack save/restore order in sync with fused `View::bind`.
   b.run = fn() {
-    b.queued = false
-    b.marked = false
-    // (at rest since it was told: nothing of it worked out again till it wakes, told anew then (View::rests))
-    if !b.live || w.resting() {
-      if b.live {
-        w.touch()
-      }
-      b.moved = None
+    if !self.bound_run_preflight(b, w) {
       return
     }
-    self.work.bindings_run += 1
     let scopes = b.moved
     b.moved = None
-    match scopes {
-      Some(sc) => {
-        for s in sc {
-          transition_scopes.push(s)
-        }
-        transition_depth.val += 1
-      }
-      None => ()
-    }
+    bound_push_scopes(scopes)
     let reading_was = self.binding_reading
     self.binding_reading = at
     let v = if set_looks {
@@ -4558,20 +4543,54 @@ fn[T] Tree::queued(
     self.binding_answered = answered_was
     self.binding_running = self.binding_running - 1
     self.cause_at = was
-    match scopes {
-      Some(sc) => {
-        transition_depth.val -= 1
-        for _ in sc {
-          transition_scopes.unsafe_pop() |> ignore
-        }
-      }
-      None => ()
-    }
+    bound_pop_scopes(scopes)
     self.change_ended()
   }
   (b.run)()
   self.bindings = self.bindings + 1
   self.bound_stop_fn(b)
+}
+
+///|
+fn Tree::bound_run_preflight(self : Tree, b : Bound, w : @signals.Watch) -> Bool {
+  b.queued = false
+  b.marked = false
+  // (at rest since it was told: nothing of it worked out again till it wakes, told anew then (View::rests))
+  if !b.live || w.resting() {
+    if b.live {
+      w.touch()
+    }
+    b.moved = None
+    return false
+  }
+  self.work.bindings_run += 1
+  true
+}
+
+///|
+fn bound_push_scopes(scopes : Array[Int]?) -> Unit {
+  match scopes {
+    Some(sc) => {
+      for s in sc {
+        transition_scopes.push(s)
+      }
+      transition_depth.val += 1
+    }
+    None => ()
+  }
+}
+
+///|
+fn bound_pop_scopes(scopes : Array[Int]?) -> Unit {
+  match scopes {
+    Some(sc) => {
+      transition_depth.val -= 1
+      for _ in sc {
+        transition_scopes.unsafe_pop() |> ignore
+      }
+    }
+    None => ()
+  }
 }
 
 ///|
@@ -4618,18 +4637,18 @@ pub fn Tree::bindings_held(self : Tree) -> Int {
 }
 
 ///|
-/// A structure's binding (what shows, which is picked, which rows): `read` worked out as what it read changes, and
-/// where it came out otherwise, `then` done then (the structure's change committed with the change that caused it, at
-/// that change's moment: what it makes reads the state as it is then, what leaves starts leaving then), what had left
-/// by that moment let go first. Layout, words and paint of what it makes wait for the frame. Run now with the target
-/// it starts at, unless not `at_start` (as of its changes alone). What stops it.
-/// A frame asked for each change, unless not `draws` (what it sets draws nothing: a pointer's shape, View::cursor).
 priv struct StructuredVal[T] {
   mut last : T?
   mut changes : Int
 }
 
 ///|
+/// A structure's binding (what shows, which is picked, which rows): `read` worked out as what it read changes, and
+/// where it came out otherwise, `then` done then (the structure's change committed with the change that caused it, at
+/// that change's moment: what it makes reads the state as it is then, what leaves starts leaving then), what had left
+/// by that moment let go first. Layout, words and paint of what it makes wait for the frame. Run now with the target
+/// it starts at, unless not `at_start` (as of its changes alone). What stops it.
+/// A frame asked for each change, unless not `draws` (what it sets draws nothing: a pointer's shape, View::cursor).
 fn[T : Eq] Tree::structured(
   self : Tree,
   read : () -> T,
@@ -5484,28 +5503,14 @@ fn[T : Eq] View::bind(
         run: bound_runs_not,
       }
       let w = tree.bound_init(b)
+      // Keep stack save/restore order in sync with `Tree::queued`.
       b.run = fn() {
-        b.queued = false
-        b.marked = false
-        if !b.live || w.resting() {
-          if b.live {
-            w.touch()
-          }
-          b.moved = None
+        if !tree.bound_run_preflight(b, w) {
           return
         }
-        tree.work.bindings_run += 1
         let scopes = b.moved
         b.moved = None
-        match scopes {
-          Some(sc) => {
-            for s in sc {
-              transition_scopes.push(s)
-            }
-            transition_depth.val += 1
-          }
-          None => ()
-        }
+        bound_push_scopes(scopes)
         let reading_was = tree.binding_reading
         tree.binding_reading = at
         let looks_was = tree.looks_reading
@@ -5547,15 +5552,7 @@ fn[T : Eq] View::bind(
         tree.binding_answered = answered_was
         tree.binding_running = tree.binding_running - 1
         tree.cause_at = was
-        match scopes {
-          Some(sc) => {
-            transition_depth.val -= 1
-            for _ in sc {
-              transition_scopes.unsafe_pop() |> ignore
-            }
-          }
-          None => ()
-        }
+        bound_pop_scopes(scopes)
         tree.change_ended()
       }
       (b.run)()
