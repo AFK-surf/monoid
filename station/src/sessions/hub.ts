@@ -89,6 +89,7 @@ import { carrySubagents, goesAfresh, startsAfresh, toldCleared, toldLongChat, to
 import { serves } from "./pool.ts";
 import { archive } from "./lifecycle.ts";
 import { settled } from "./opened.ts";
+import { type PeerDeliveryRequest, type PeerSender, sendDelivery } from "./others.ts";
 import { untitledChat } from "./titles.ts";
 import { type Facts, shownFactsSoon } from "./image-size.ts";
 import { sandboxIndexEnabled } from "../store/sandbox-index.ts";
@@ -218,6 +219,8 @@ export type HubOptions = {
   places?: Places;
   /// A session's page in still.fail (its /o/ link), when the station is in a workspace.
   link?: (key: string) => string | undefined;
+  /// A chat's page on another station of workspace `ws` (where one of this station's chats was handed over to).
+  linkAt?: (station: string, ws: string, key: string) => string | undefined;
   /// The workspaces the station is in now, its home one first; none outside any.
   workspaces?: () => string[];
   /// This station's id in its workspaces (null: none yet, outside any).
@@ -444,6 +447,7 @@ export class Hub {
   readonly internal: InternalChat | null;
   readonly drivers: Map<string, AgentDriver>;
   readonly link: (key: string) => string | undefined;
+  readonly linkAt: (station: string, ws: string, key: string) => string | undefined;
   readonly workspaces: () => string[];
   readonly station: () => string | null;
   readonly cold: ColdStorage;
@@ -642,7 +646,7 @@ export class Hub {
   /// Repositories cloned from git into the repository cache, for presets to name (clones.ts).
   readonly clones = new Clones({ reposDir: () => this.reposDir(), now: () => this.now(), index: this.repoIndex });
   private closedHook: ((key: string) => void) | null = null;
-  private peersHook: ((station: string, request: Json) => Promise<Json>) | null = null;
+  private peersHook: PeerSender | null = null;
   private outsideHook: ((ws: string | null) => OutsideChat[]) | null = null;
   private slotCoordinator: SlotCoordinator | null = null;
   /// In-flight turn opens/starts reserving a local concurrency slot before `processState()` becomes `"running"`.
@@ -665,6 +669,7 @@ export class Hub {
     this.internal = options.internal ?? null;
     this.drivers = new Map(options.drivers.map((d) => [d.runtime(), d]));
     this.link = options.link ?? (() => undefined);
+    this.linkAt = options.linkAt ?? (() => undefined);
     this.workspaces = options.workspaces ?? (() => []);
     this.station = options.station ?? (() => null);
     this.cold = options.cold ?? NOTHING_COLD;
@@ -913,11 +918,11 @@ export class Hub {
   }
 
   /// Peer RPC caller scoped to workspace `ws` without requiring a local session key (for `classifyForPeer` & background cache refresh).
-  peersInWorkspace(ws: string | null): ((station: string, request: Json) => Promise<Json>) | null {
+  peersInWorkspace(ws: string | null): PeerSender | null {
     const call = this.peersHook;
     if (!call) return null;
     const effective = ws ?? this.homeWorkspace();
-    return (station, request) => call(station, { ...(effective !== null ? { workspace: effective } : {}), ...request });
+    return (station, request) => call(station, effective !== null ? { workspace: effective, ...request } : request);
   }
 
   /// Triggers a deduplicated background refresh of peer project names for `wsKey` without blocking the caller.
@@ -2654,12 +2659,18 @@ export class Hub {
   }
 
   /// Hooks session_send up to the other stations of the workspace.
-  onPeer(call: (station: string, request: Json) => Promise<Json>) {
+  onPeer(call: PeerSender) {
     this.peersHook = call;
   }
 
-  peers() {
+  peers(): PeerSender | null {
     return this.peersHook;
+  }
+
+  /// Sends a typed delivery request (`session.message` / `session.put`) to another station via the registered peer hook.
+  sendDelivery(station: string, request: PeerDeliveryRequest): Promise<Json> {
+    if (!this.peersHook) throw new Error("other stations cannot be reached from this one yet");
+    return sendDelivery(this.peersHook, station, request);
   }
 
   /// Hooks chat_list up to the chats other workspaces share with this one (xshare/index.ts).
