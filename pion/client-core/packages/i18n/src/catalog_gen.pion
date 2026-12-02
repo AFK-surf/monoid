@@ -25,7 +25,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 262
+pub let CATALOG_COUNT : Int = 276
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -84,6 +84,14 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-logic.format.weekday.4" => Some(LangEntries::{ zh: CatalogEntry::Plain("星期四"), zh_tw: CatalogEntry::Plain("星期四"), en: CatalogEntry::Plain("Thursday"), ja: CatalogEntry::Plain("木曜日"), ko: CatalogEntry::Plain("목요일") })
     "core-logic.format.weekday.5" => Some(LangEntries::{ zh: CatalogEntry::Plain("星期五"), zh_tw: CatalogEntry::Plain("星期五"), en: CatalogEntry::Plain("Friday"), ja: CatalogEntry::Plain("金曜日"), ko: CatalogEntry::Plain("금요일") })
     "core-logic.format.weekday.6" => Some(LangEntries::{ zh: CatalogEntry::Plain("星期六"), zh_tw: CatalogEntry::Plain("星期六"), en: CatalogEntry::Plain("Saturday"), ja: CatalogEntry::Plain("土曜日"), ko: CatalogEntry::Plain("토요일") })
+    "core-logic.format.window.bonus" => Some(LangEntries::{ zh: CatalogEntry::Plain("赠送"), zh_tw: CatalogEntry::Plain("贈送"), en: CatalogEntry::Plain("Bonus"), ja: CatalogEntry::Plain("ボーナス"), ko: CatalogEntry::Plain("보너스") })
+    "core-logic.format.window.days" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 天"), zh_tw: CatalogEntry::Plain("{n} 天"), en: CatalogEntry::Plural(Some("{n} day"), "{n} days"), ja: CatalogEntry::Plain("{n} 日"), ko: CatalogEntry::Plain("{n}일") })
+    "core-logic.format.window.hours" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 小时"), zh_tw: CatalogEntry::Plain("{n} 小時"), en: CatalogEntry::Plural(Some("{n} hour"), "{n} hours"), ja: CatalogEntry::Plain("{n} 時間"), ko: CatalogEntry::Plain("{n}시간") })
+    "core-logic.format.window.limit" => Some(LangEntries::{ zh: CatalogEntry::Plain("限额"), zh_tw: CatalogEntry::Plain("限額"), en: CatalogEntry::Plain("Limit"), ja: CatalogEntry::Plain("上限"), ko: CatalogEntry::Plain("한도") })
+    "core-logic.format.window.monthly" => Some(LangEntries::{ zh: CatalogEntry::Plain("每月"), zh_tw: CatalogEntry::Plain("每月"), en: CatalogEntry::Plain("Monthly"), ja: CatalogEntry::Plain("毎月"), ko: CatalogEntry::Plain("매월") })
+    "core-logic.format.window.premium" => Some(LangEntries::{ zh: CatalogEntry::Plain("高级请求"), zh_tw: CatalogEntry::Plain("進階請求"), en: CatalogEntry::Plain("Premium requests"), ja: CatalogEntry::Plain("プレミアムリクエスト"), ko: CatalogEntry::Plain("프리미엄 요청") })
+    "core-logic.format.window.trial" => Some(LangEntries::{ zh: CatalogEntry::Plain("试用"), zh_tw: CatalogEntry::Plain("試用"), en: CatalogEntry::Plain("Trial"), ja: CatalogEntry::Plain("トライアル"), ko: CatalogEntry::Plain("체험") })
+    "core-logic.format.window.weekly" => Some(LangEntries::{ zh: CatalogEntry::Plain("每周"), zh_tw: CatalogEntry::Plain("每週"), en: CatalogEntry::Plain("Weekly"), ja: CatalogEntry::Plain("毎週"), ko: CatalogEntry::Plain("매주") })
     "core-logic.jobs.all" => Some(LangEntries::{ zh: CatalogEntry::Plain("全部 {n} 个"), zh_tw: CatalogEntry::Plain("全部 {n} 個"), en: CatalogEntry::Plain("All {n}"), ja: CatalogEntry::Plain("全 {n} 件"), ko: CatalogEntry::Plain("전체 {n}개") })
     "core-logic.jobs.list_sep" => Some(LangEntries::{ zh: CatalogEntry::Plain("，"), zh_tw: CatalogEntry::Plain("，"), en: CatalogEntry::Plain(", "), ja: CatalogEntry::Plain("、"), ko: CatalogEntry::Plain(", ") })
     "core-logic.jobs.live_count" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 个运行中"), zh_tw: CatalogEntry::Plain("{n} 個執行中"), en: CatalogEntry::Plain("{n} running"), ja: CatalogEntry::Plain("{n} 件実行中"), ko: CatalogEntry::Plain("{n}개 실행 중") })
@@ -122,6 +130,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-logic.status.times" => Some(LangEntries::{ zh: CatalogEntry::Plain("{text} ×{n}"), zh_tw: CatalogEntry::Plain("{text} ×{n}"), en: CatalogEntry::Plain("{text} ×{n}"), ja: CatalogEntry::Plain("{text} ×{n}"), ko: CatalogEntry::Plain("{text} ×{n}") })
     "core-logic.status.waited" => Some(LangEntries::{ zh: CatalogEntry::Plain("已等待 {secs} 秒"), zh_tw: CatalogEntry::Plain("已等待 {secs} 秒"), en: CatalogEntry::Plain("Waited {secs}s"), ja: CatalogEntry::Plain("{secs} 秒待機"), ko: CatalogEntry::Plain("{secs}초 대기함") })
     "core-logic.status.waited_nothing" => Some(LangEntries::{ zh: CatalogEntry::Plain("已等待 {secs} 秒，尚未收到数据"), zh_tw: CatalogEntry::Plain("已等待 {secs} 秒，尚未收到資料"), en: CatalogEntry::Plain("Waited {secs}s, no data yet"), ja: CatalogEntry::Plain("{secs} 秒待機中（データ未受信）"), ko: CatalogEntry::Plain("{secs}초 대기함, 아직 수신된 데이터 없음") })
+    "core-misc.call.already_answered" => Some(LangEntries::{ zh: CatalogEntry::Plain("已有人回复"), zh_tw: CatalogEntry::Plain("已有人回覆"), en: CatalogEntry::Plain("Already answered"), ja: CatalogEntry::Plain("すでに回答済みです"), ko: CatalogEntry::Plain("이미 응답됨") })
     "core-misc.call.no_option" => Some(LangEntries::{ zh: CatalogEntry::Plain("选项不存在"), zh_tw: CatalogEntry::Plain("選項不存在"), en: CatalogEntry::Plain("No such option"), ja: CatalogEntry::Plain("該当する選択肢がありません"), ko: CatalogEntry::Plain("옵션이 존재하지 않습니다") })
     "core-misc.device.android" => Some(LangEntries::{ zh: CatalogEntry::Plain("{brand} Android{more}"), zh_tw: CatalogEntry::Plain("{brand} Android{more}"), en: CatalogEntry::Plain("{brand} Android{more}"), ja: CatalogEntry::Plain("{brand} Android{more}"), ko: CatalogEntry::Plain("{brand} Android{more}") })
     "core-misc.device.browser" => Some(LangEntries::{ zh: CatalogEntry::Plain("浏览器"), zh_tw: CatalogEntry::Plain("瀏覽器"), en: CatalogEntry::Plain("Browser"), ja: CatalogEntry::Plain("ブラウザ"), ko: CatalogEntry::Plain("브라우저") })
@@ -163,6 +172,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.notice.hidden.failed" => Some(LangEntries::{ zh: CatalogEntry::Plain("出错"), zh_tw: CatalogEntry::Plain("出錯"), en: CatalogEntry::Plain("Something went wrong"), ja: CatalogEntry::Plain("エラーが発生しました"), ko: CatalogEntry::Plain("오류 발생") })
     "core-misc.notice.hidden.message" => Some(LangEntries::{ zh: CatalogEntry::Plain("有新消息"), zh_tw: CatalogEntry::Plain("有新訊息"), en: CatalogEntry::Plain("New message"), ja: CatalogEntry::Plain("新しいメッセージ"), ko: CatalogEntry::Plain("새 메시지") })
     "core-misc.notice.hidden.wait" => Some(LangEntries::{ zh: CatalogEntry::Plain("待你决定"), zh_tw: CatalogEntry::Plain("待你決定"), en: CatalogEntry::Plain("Waiting for you"), ja: CatalogEntry::Plain("確認待ち"), ko: CatalogEntry::Plain("결정 대기 중") })
+    "core-misc.params.empty_option" => Some(LangEntries::{ zh: CatalogEntry::Plain("参数无效：option 为空"), zh_tw: CatalogEntry::Plain("參數無效：option 為空"), en: CatalogEntry::Plain("Invalid params: option is empty"), ja: CatalogEntry::Plain("無効なパラメータ：option が空です"), ko: CatalogEntry::Plain("잘못된 매개변수: option이 비어 있습니다") })
     "core-misc.vault.confirm" => Some(LangEntries::{ zh: CatalogEntry::Plain("验证"), zh_tw: CatalogEntry::Plain("驗證"), en: CatalogEntry::Plain("Verify"), ja: CatalogEntry::Plain("検証"), ko: CatalogEntry::Plain("인증") })
     "core-views.archive.auto" => Some(LangEntries::{ zh: CatalogEntry::Plain("空闲后自动归档"), zh_tw: CatalogEntry::Plain("閒置後自動封存"), en: CatalogEntry::Plain("Auto-archived when idle"), ja: CatalogEntry::Plain("アイドル後に自動アーカイブ"), ko: CatalogEntry::Plain("유휴 시 자동 보관됨") })
     "core-views.archive.empty" => Some(LangEntries::{ zh: CatalogEntry::Plain("暂无已归档的对话"), zh_tw: CatalogEntry::Plain("暫無已封存的對話"), en: CatalogEntry::Plain("No archived chats yet"), ja: CatalogEntry::Plain("アーカイブされたチャットはまだありません"), ko: CatalogEntry::Plain("보관된 대화가 없습니다") })
@@ -289,6 +299,10 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "web-pages.archiving.hintNoReview" => Some(LangEntries::{ zh: CatalogEntry::Plain("现在没有 station 开启归档建议，所以「按模型判断」不会有任何提示；要用它，先在自动决策里开启。"), zh_tw: CatalogEntry::Plain("現在沒有 station 開啟封存建議，所以「按模型判斷」不會有任何提示；要用它，先在自動決策裡開啟。"), en: CatalogEntry::Plain("No station has archive suggestions on, so After review suggests nothing; turn them on in Automatic decisions to use it."), ja: CatalogEntry::Plain("現在アーカイブ提案を有効にしている station がないため、「モデルで判断」を選んでも提案されません。利用するには先に「自動判断」で有効にしてください。"), ko: CatalogEntry::Plain("현재 보관 제안이 켜진 station이 없어 ‘모델 검토 후’를 선택해도 제안되지 않습니다. 사용하려면 먼저 자동 결정에서 켜세요.") })
     "web-pages.archiving.hintSomeReview" => Some(LangEntries::{ zh: CatalogEntry::Plain("只有 {on} 开启了归档建议；{off} 上的 chat 不会提示。"), zh_tw: CatalogEntry::Plain("只有 {on} 開啟了封存建議；{off} 上的 chat 不會提示。"), en: CatalogEntry::Plain("Only {on} has archive suggestions on; chats on {off} are not suggested."), ja: CatalogEntry::Plain("アーカイブ提案が有効なのは {on} のみです。{off} 上のチャットは提案されません。"), ko: CatalogEntry::Plain("{on}에만 보관 제안이 켜져 있으며, {off}의 대화는 제안되지 않습니다.") })
     "web-pages.drive.title" => Some(LangEntries::{ zh: CatalogEntry::Plain("文件"), zh_tw: CatalogEntry::Plain("檔案"), en: CatalogEntry::Plain("Files"), ja: CatalogEntry::Plain("ファイル"), ko: CatalogEntry::Plain("파일") })
+    "web-pages.roles.admin" => Some(LangEntries::{ zh: CatalogEntry::Plain("管理员"), zh_tw: CatalogEntry::Plain("管理員"), en: CatalogEntry::Plain("Admin"), ja: CatalogEntry::Plain("管理者"), ko: CatalogEntry::Plain("관리자") })
+    "web-pages.roles.member" => Some(LangEntries::{ zh: CatalogEntry::Plain("成员"), zh_tw: CatalogEntry::Plain("成員"), en: CatalogEntry::Plain("Member"), ja: CatalogEntry::Plain("メンバー"), ko: CatalogEntry::Plain("멤버") })
+    "web-pages.roles.owner" => Some(LangEntries::{ zh: CatalogEntry::Plain("Owner"), zh_tw: CatalogEntry::Plain("Owner"), en: CatalogEntry::Plain("Owner"), ja: CatalogEntry::Plain("オーナー"), ko: CatalogEntry::Plain("Owner") })
+    "web-pages.security.viewer" => Some(LangEntries::{ zh: CatalogEntry::Plain("只读"), zh_tw: CatalogEntry::Plain("唯讀"), en: CatalogEntry::Plain("Viewer"), ja: CatalogEntry::Plain("閲覧のみ"), ko: CatalogEntry::Plain("읽기 전용") })
     "web-pages.settings.nav.connects" => Some(LangEntries::{ zh: CatalogEntry::Plain("连接"), zh_tw: CatalogEntry::Plain("連線"), en: CatalogEntry::Plain("Connects"), ja: CatalogEntry::Plain("接続"), ko: CatalogEntry::Plain("연결") })
     "web-pages.settings.nav.usage" => Some(LangEntries::{ zh: CatalogEntry::Plain("用量"), zh_tw: CatalogEntry::Plain("用量"), en: CatalogEntry::Plain("Usage"), ja: CatalogEntry::Plain("使用量"), ko: CatalogEntry::Plain("사용량") })
     _ => None

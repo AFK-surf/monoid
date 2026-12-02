@@ -117,7 +117,8 @@ export function loadCatalog(root = ROOT) {
 }
 
 /// Pion source as tokens: string literals (`"…"` and `#|` lines) with their values, identifiers, and single
-/// punctuation characters, each with its line; comments (`//`, `/* */`) and char literals (`'"'`) dropped.
+/// punctuation characters, each with its line; comments (`//`, `///`: Pion has no block comments) and char literals
+/// (`'"'`) dropped.
 export function tokenize(src, file = "<src>") {
   const tokens = [];
   let i = 0;
@@ -130,11 +131,6 @@ export function tokenize(src, file = "<src>") {
       i++;
     } else if (c === "/" && src[i + 1] === "/") {
       while (i < n && src[i] !== "\n") i++;
-    } else if (c === "/" && src[i + 1] === "*") {
-      const end = src.indexOf("*/", i + 2);
-      if (end < 0) throw new Error(`${file}:${line}: unterminated block comment`);
-      for (let k = i; k < end; k++) if (src[k] === "\n") line++;
-      i = end + 2;
     } else if (c === "#" && src[i + 1] === "|") {
       let end = src.indexOf("\n", i);
       if (end < 0) end = n;

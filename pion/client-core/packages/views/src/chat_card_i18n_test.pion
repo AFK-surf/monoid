@@ -132,26 +132,6 @@ test "resolve_card_option names the option by the words shown, then its id, then
   }
 }
 
-test "entry_card reads an entry's card, or its top-level options from before cards" {
-  let carded = card_of("{\"card\":{\"type\":\"text\"},\"options\":[{\"label\":\"x\"}]}")
-  match entry_card(carded) {
-    Some(c) => same_s(j_str(c, "type"), "text")
-    None => panic("the card")
-  }
-  let legacy = card_of("{\"ts\":\"t\",\"options\":[{\"label\":\" Go \"},{\"label\":\"Stop\",\"action\":\"close\"}]}")
-  let card = match entry_card(legacy) {
-    Some(c) => c
-    None => panic("the legacy options as a card")
-  }
-  same_s(j_str(card, "type"), "options")
-  if !choice_is(resolve_card_option(card, "Go"), "Go", "Go", None, false) {
-    panic("a legacy option")
-  }
-  if entry_card(card_of("{\"options\":[]}")) is Some(_) || entry_card(card_of("{\"text\":\"hi\"}")) is Some(_) {
-    panic("no card")
-  }
-}
-
 test "options shown leave out unlabelled options and trim their words" {
   let card = card_of(
     "{\"type\":\"options\",\"options\":[{\"label\":\"  \"},{\"detail\":\"d\"},\"x\",{\"label\":\" A \",\"detail\":\"  \"},{\"label\":\"B\",\"detail\":\" more \"}]}",
@@ -166,4 +146,67 @@ test "options shown leave out unlabelled options and trim their words" {
   }
   same_s(j_str(opts[1], "label"), "B")
   same_s(j_str(opts[1], "detail"), "more")
+}
+
+test "a card that names no type is shown and answered as decisions.ts does: no options card" {
+  let untyped = card_of("{\"options\":[{\"label\":\"Ship it\"}],\"placeholder\":\"…\",\"login\":\"l\"}")
+  // (`cardShown`: type "", no options, no placeholder or login of another kind)
+  let (shown_card, opts) = project_card(untyped, lang="en")
+  same_s(base_codec::json_stringify(shown_card), "{\"type\":\"\"}")
+  if opts is Some(_) {
+    panic("an untyped card shows no options")
+  }
+  // (`resolveOption`: `kind(card) !== "options"`)
+  if resolve_card_option(untyped, "Ship it") is Some(_) {
+    panic("an untyped card answers nothing")
+  }
+  // (`ofMessage`: a message's untyped card is no card; its top-level options from before cards are an options card)
+  if message_card(card_of("{\"card\":{\"options\":[{\"label\":\"x\"}]}}")) is Some(_) {
+    panic("an untyped card is no card of a message")
+  }
+  match message_card(card_of("{\"card\":{\"options\":[]},\"options\":[{\"label\":\"Go\"}]}")) {
+    Some(c) => {
+      let (s, o) = project_card(c, lang="en")
+      same_s(j_str(s, "type"), "options")
+      same_s(o.unwrap_or([]).length().to_string(), "1")
+    }
+    None => panic("the top-level options")
+  }
+  // (`ofRow`: a row's `decision` with no card is an options card)
+  match card_of_row(card_of("{\"decision\":{\"seq\":2,\"options\":[{\"label\":\"Go\"}]}}")) {
+    Some(d) =>
+    match base_codec::json_get(d, "card") {
+      Some(c) => same_s(j_str(c, "type"), "options")
+      None => panic("the decision's card")
+    }
+    None => panic("the decision")
+  }
+  // An options card with no options shows none, as `optionsShown([])`; a text card its placeholder trimmed.
+  let (empty, _) = project_card(card_of("{\"type\":\"options\"}"), lang="en")
+  same_s(base_codec::json_stringify(empty), "{\"type\":\"options\",\"options\":[]}")
+  let (text, _) = project_card(card_of("{\"type\":\"text\",\"placeholder\":\" Why? \",\"options\":[{\"label\":\"x\"}]}"), lang="en")
+  same_s(base_codec::json_stringify(text), "{\"type\":\"text\",\"placeholder\":\"Why?\"}")
+}
+
+test "a password ask with no type is a password card, and a login card shows its login and station alone" {
+  // (`ofMessage`: a card holding a `password` object is a `type: "password"` card)
+  match message_card(card_of("{\"card\":{\"password\":{\"item\":\"github\"},\"assignee\":\"a@x.io\"}}")) {
+    Some(c) => {
+      same_s(j_str(c, "type"), "password")
+      let (s, o) = project_card(c, lang="en")
+      same_s(j_str(s, "type"), "password")
+      same_s(j_str(s, "assignee"), "a@x.io")
+      if o is Some(_) {
+        panic("a password card shows no options")
+      }
+    }
+    None => panic("the password card")
+  }
+  // (`cardShown`: a login card its login and station trimmed, no placeholder; another card no login or station)
+  let (login, _) = project_card(card_of("{\"type\":\"login\",\"login\":\" l-1 \",\"station\":\" st-2 \",\"placeholder\":\"p\"}"), lang="en")
+  same_s(base_codec::json_stringify(login), "{\"type\":\"login\",\"login\":\"l-1\",\"station\":\"st-2\"}")
+  let (text, _) = project_card(card_of("{\"type\":\"text\",\"login\":\"l-1\",\"station\":\"st-2\"}"), lang="en")
+  same_s(base_codec::json_stringify(text), "{\"type\":\"text\"}")
+  let (opts, _) = project_card(card_of("{\"type\":\"options\",\"login\":\"l-1\",\"station\":\"st-2\",\"options\":[{\"label\":\"A\"}]}"), lang="en")
+  same_s(base_codec::json_stringify(opts), "{\"type\":\"options\",\"options\":[{\"label\":\"A\"}]}")
 }
