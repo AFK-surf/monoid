@@ -112,6 +112,7 @@ libs = ["pthread", "dl", "m"]
 [link.windows]
 c_sources = [
   "native/stillfail_host_glue.c",
+  "native/stillfail_reports_win.c",
   "native/stillfail_station_win.c",
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
@@ -128,11 +129,12 @@ cc_flags = [
   "-I../core/native",
   "-I../../../base/packages/shell/native",
 ]
-libs = ["kernel32", "advapi32", "ws2_32", "userenv", "bcrypt", "ntdll", "ole32", "oleaut32", "shell32", "taskschd", "crypt32"]
+libs = ["kernel32", "advapi32", "ws2_32", "userenv", "bcrypt", "ntdll", "ole32", "oleaut32", "shell32", "taskschd", "crypt32", "winhttp", "user32"]
 
 [link.android]
 c_sources = [
   "native/stillfail_host_glue.c",
+  "native/stillfail_reports_android.c",
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
