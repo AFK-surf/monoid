@@ -62,6 +62,14 @@ fn ClientCore::personal_keep_stated(self : ClientCore, sub : String, said : Arra
   })
 }
 
+/// Whether what an act was asked under beside the account (`stands`, a moved workspace's) still stands.
+fn personal_stands(stands : Option[() -> Bool]) -> Bool {
+  match stands {
+    Some(st) => st()
+    None => true
+  }
+}
+
 /// How many times a statement that lost its place is signed again in the same turn (`AGAIN_MOST`).
 let SAY_AGAIN_MOST : Int = 3
 
@@ -82,6 +90,11 @@ fn ClientCore::personal_say_k(
       return
     }
     None => ()
+  }
+  // (the workspace gone before the person is asked: nobody asked, nothing signed)
+  if !personal_stands(stands) {
+    k(Err(self.gate_err()))
+    return
   }
   if self.personal_standing() != "member" {
     k(Err(self.personal_outside_err()))
@@ -112,6 +125,10 @@ fn ClientCore::personal_say_k(
         return
       }
       None => ()
+    }
+    if !personal_stands(stands) {
+      finish(Err(self.gate_err()))
+      return
     }
     // (what lost its place signed again first, `#signAgain`)
     self.personal_sign_again_k(fence, handle, fn() -> Unit {
@@ -243,13 +260,16 @@ fn ClientCore::personal_state_k(
     match out {
       PersonalCommit::Failed(err, uncertain) => {
         // (a refusal known: what was kept for it let go of; an answer lost may have been taken, kept)
-        if !uncertain {
+        // (only while the workspace stands: one let go of, or joined again, is not this act's to clean)
+        if !uncertain && also() {
           self.drop_said_bodies(ws, added)
         }
         k(Err(err))
       }
       PersonalCommit::Conflict(err) => {
-        self.drop_said_bodies(ws, added)
+        if also() {
+          self.drop_said_bodies(ws, added)
+        }
         let now = self.personal_pinned()
         let moved = now.length() != pinned.length() || (now.length() > 0 && lock_entry_hash(now[now.length() - 1], c) != lock_entry_hash(pinned[pinned.length() - 1], c))
         if moved && tries < SAY_AGAIN_MOST {

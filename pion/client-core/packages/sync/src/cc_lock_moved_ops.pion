@@ -430,6 +430,11 @@ fn ClientCore::personal_web_k(
     }
     None => ()
   }
+  // (the workspace gone before the person is asked: nobody asked, nothing signed)
+  if !personal_stands(stands) {
+    k(Err(self.gate_err()))
+    return
+  }
   if self.personal_standing() != "member" {
     k(Err(self.personal_outside_err()))
     return
@@ -459,6 +464,10 @@ fn ClientCore::personal_web_k(
         return
       }
       None => ()
+    }
+    if !personal_stands(stands) {
+      finish(Err(self.gate_err()))
+      return
     }
     self.personal_sign_again_k(fence, handle, fn() -> Unit {
       match self.personal_fence_broken(fence) {

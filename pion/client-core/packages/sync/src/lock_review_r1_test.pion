@@ -335,6 +335,56 @@ test "review r2: a statement or a web page's entry whose workspace went before i
     said.push(match r { Ok(_) => "ok"; Err(e) => e.code })
   }, stands=gone)
   let _ = w.rt.run_ready()
-  r1_must(w.cloud.asked.length() == 0, "nothing sent")
+  r1_must(w.cloud.asked.length() == 0 && w.host.asked.length() == 0, "nothing sent, the person not asked")
   r1_must(said.length() == 2 && said[0] != "ok" && said[1] != "ok", "both refused: " + said.join(","))
+}
+
+test "review r3: a web page's entry that lost its place as its workspace went is signed again never, sent again never" {
+  let web_id = lw_pub_hex(lw_seed(78))
+  let w = mw_world("r3-web-409", [mv_st()], [mv_st()], web=Some(web_id))
+  let _ = w.call(1, "lock.renew", "\"device\":\"" + web_id + "\"")
+  r1_must(w.cloud.asked.length() == 1, "renewed on the log")
+  // another device of alice's put on meanwhile: the entry lost its place, which would sign it again after it
+  let l = w.core.personal_pinned()
+  let other = lw_person_add(lw_keys().a1_sign, "u-alice", l.length(), lw_hash(l[l.length() - 1]), lw_seed(240))
+  let chain = l.copy()
+  chain.push(other)
+  let _ = w.core.membership.bump_workspace_purge_gen(LW_WS)
+  w.cloud.reply(409, lw_conflict("lock_conflict", chain))
+  let _ = w.rt.run_ready()
+  r1_must(w.core.personal_pinned().length() == chain.length(), "the cloud's checked chain pinned")
+  r1_must(w.cloud.asked.length() == 1, "nothing signed again or sent: " + w.cloud.asked.length().to_string())
+  r1_must(lw_err(w.frame(1)).length() > 0, "the act answered with why")
+}
+
+test "review r3: a statement's answer lost as its workspace went is read back and pinned, its body brought nowhere" {
+  let w = mw_world("r3-say-lost", [mv_st()], [mv_st()])
+  let before = w.core.personal_pinned()
+  let _ = w.call(1, "lock.disable", "")
+  r1_must(w.cloud.asked.length() == 1, "asked")
+  let posted = pl_last_post(w.cloud)
+  let _ = w.core.membership.bump_workspace_purge_gen(LW_WS)
+  w.cloud.fail("cloud_silent")
+  r1_must(w.cloud.asked.length() == 2 && w.cloud.asked[1].1 == "GET", "the cloud read back, the workspace gone or not")
+  r1_must(!w.cloud.may[0]() && w.cloud.may[1](), "the write's own sending stopped, the read back still let go")
+  let taken = before.copy()
+  for i in 0..<posted.length() {
+    taken.push(posted[i])
+  }
+  w.cloud.reply(200, base_codec::json_obj([("entries", lw_codec(taken))]))
+  r1_must(w.core.personal_pinned().length() == taken.length(), "what the cloud took pinned")
+  r1_must(w.st1.count("POST /lock/person") == 0 && w.st2.count("POST /lock/person") == 0, "no body brought to the workspace let go of")
+  r1_must(lw_err(w.frame(1)).length() > 0, "the act answered with why")
+}
+
+test "review r3: a statement refused after its workspace went lets go of nothing kept there" {
+  let w = mw_world("r3-say-refused", [mv_st()], [mv_st()])
+  let _ = w.call(1, "lock.disable", "")
+  r1_must(w.cloud.asked.length() == 1, "asked")
+  let kept = w.bodies()
+  r1_must(kept.contains("\"bodies\":[{"), "the body kept before the cloud is asked: " + kept)
+  let _ = w.core.membership.bump_workspace_purge_gen(LW_WS)
+  w.cloud.reply(400, base_codec::json_obj([("error", base_codec::json_str("bad_request"))]))
+  r1_must(w.bodies() == kept, "not this act's to clean: " + w.bodies())
+  r1_must(lw_err(w.frame(1)).length() > 0, "refused")
 }
