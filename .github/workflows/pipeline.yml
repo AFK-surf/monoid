@@ -28,6 +28,9 @@ permissions:
   contents: read
   actions: read # scripts/download-artifact.sh in .github/actions/natives lists and downloads branch receipt artifacts
 env:
+  # Bound stalled Git HTTPS pack transfers so actions/checkout@v5 retries instead of hanging until 5m cancel (46936425596).
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '20'
   # The parts a branch consumes, split between GitHub Linux and the Apple runners.
   BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 pion-reader:linux-x64 iroh-wasm:wasm32 shell:android-arm64 engine:android-arm64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64 mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64
   BRANCH_WIN_READER: pion-reader:win32-x64 station-pion:win32-x64
@@ -1111,7 +1114,7 @@ jobs:
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-        with: { fetch-depth: 0 }
+      - run: bash scripts/git-history.sh main
       - uses: ./.github/actions/setup
       # Use the reader built by natives so this test job does not repeat its cold build.
       - uses: ./.github/actions/natives
@@ -1599,7 +1602,7 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-        with: { fetch-depth: 0 }
+      - run: bash scripts/git-history.sh
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/mbui-moonbit
       - uses: ./.github/actions/natives
@@ -1814,7 +1817,7 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-        with: { fetch-depth: 0 } # the web app's build number (__BUILD__, build.json) is the commits in the history
+      - run: bash scripts/git-history.sh main # __BUILD__/build.json count and website/build.mjs origin/main release notes without full blob history
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
       # (the app's page, each of the web app's pages: the app as mbui-web built it, which deploy.py takes as it is. Asked again once when
@@ -1900,7 +1903,8 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - if: steps.parts.outputs.parts != ''
         uses: actions/checkout@v5
-        with: { fetch-depth: 0 }
+      - if: steps.parts.outputs.parts != ''
+        run: bash scripts/git-history.sh main
       - if: steps.parts.outputs.parts != ''
         uses: ./.github/actions/setup
       - if: steps.parts.outputs.parts != ''
