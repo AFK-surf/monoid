@@ -67,6 +67,8 @@ pub struct DeviceIdentity {
   mut personal_id : Result[Option[String], String]
   personal_seeds : Map[Int, Bytes]
   mut personal_next : Int
+  // (the key made with nobody asked and taken up by nothing yet, `#keyFresh`: only such a key is forgotten)
+  mut personal_fresh : Option[String]
 }
 
 pub fn DeviceIdentity::new(keep : IdentityKeep) -> DeviceIdentity {
@@ -85,6 +87,7 @@ pub fn DeviceIdentity::new(keep : IdentityKeep) -> DeviceIdentity {
     personal_id: Err("not read yet"),
     personal_seeds: Map::new(),
     personal_next: 0,
+    personal_fresh: None,
   }
 }
 

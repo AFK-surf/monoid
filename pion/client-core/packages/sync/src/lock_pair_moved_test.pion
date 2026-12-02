@@ -183,3 +183,111 @@ test "pair moved: an admission re-checked as it is signed: one bound or with an 
     Ok(_) => panic("said")
   }
 }
+
+test "pair moved r2: an admission for an account let go of meanwhile is told signed out, nothing said; a later's build taken" {
+  let core = pm_world("pm-gone")
+  let w = base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("credential", base_codec::json_str(pm_cred("u-dave", "dave@example.com")))])
+  let (_, ad) = match core.pair_moved_place(w, LW_WS, "u-alice", pm_hello("app", w, "u-dave"), pm_peer(), core.device_id, core.pair_now_secs(), false) {
+    Some((c, Some(ad))) => (c, ad)
+    _ => panic("not admitted")
+  }
+  let mk = fn(epoch : Int64, places : Array[PairPlace]) -> PairAsking {
+    PairAsking::{
+      uid: 1, epoch: epoch, account: "u-alice", device: pm_peer(), name: "", email: "dave@example.com", kind: "app", label: "",
+      build: "", sign_key: None, code: "123456", at: 0L, until: 0L, places: places,
+      hidden: false, on_away: fn() -> Unit { () }, on_end: fn() -> Unit { () }, pending: None, personal: None, adopt_root: None, chains: [],
+    }
+  }
+  let a = mk(core.account_epoch - 1L, [PairPlace::{ ws: LW_WS, sub: "u-dave", joins: true, moved: true, admit: Some(ad) }, PairPlace::{ ws: "ws-web", sub: "u-alice", joins: false, moved: true, admit: None }])
+  let done : Array[String] = []
+  let failed : Array[(String, protocol::CoreError)] = []
+  let ended = [false]
+  core.pair_approve_moved_k(a, done, failed, fn() -> Unit { ended[0] = true })
+  pm_must(ended[0] && done.length() == 0 && failed.length() == 2, "both told: " + failed.length().to_string())
+  for i in 0..<failed.length() {
+    pm_must(failed[i].1.code == "signed_out", "signed out: " + failed[i].1.code)
+  }
+  // (a minimal hello's confirmation says its build: taken, 64 at most)
+  let carried = base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str("u-bob"))])
+  let hello = base_codec::json_obj([("t", base_codec::json_str("hello")), ("kind", base_codec::json_str("app")), ("workspaces", base_codec::json_arr([])), ("fallbackWorkspaces", base_codec::json_arr([carried]))])
+  let ad2 = match core.pair_moved_place(carried, LW_WS, "u-alice", hello, pm_peer(), core.device_id, core.pair_now_secs(), true) {
+    Some((_, Some(x))) => x
+    _ => panic("not admitted later")
+  }
+  let a2 = mk(core.account_epoch, [PairPlace::{ ws: LW_WS, sub: "u-bob", joins: true, moved: true, admit: Some(ad2) }])
+  let long = "0123456789012345678901234567890123456789012345678901234567890123456789"
+  let later = base_codec::json_obj([
+    ("credentials", base_codec::json_obj([(LW_WS, base_codec::json_str(pm_cred("u-bob", "bob@example.com")))])),
+    ("log", pm_log("u-bob", pm_peer())),
+    ("build", base_codec::json_str(long)),
+  ])
+  pm_must(core.pair_admit_later_of(a2, Some(later)), "taken")
+  pm_must(a2.build == long.slice(0, 64), "its build, 64 at most: " + a2.build)
+}
+
+test "pair moved r2: a carried member with no log of their own lets their web page in by an act that begins it, never outside" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let c = native_lock_crypto()
+  let aseed = lw_seed(801)
+  let pg = lw_entry(aseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(aseed))), ("id", lw_s(lw_pub_hex(lw_seed(29)))), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(k.a2_sign)))])),
+  ]))
+  let root = lw_hash(pg)
+  let open = form::Json::Obj([
+    ("ws", lw_s(LW_WS)), ("kind", lw_s("open")), ("origins", form::Json::Arr([lw_s("https://app.still.fail")])),
+    ("rp_id", lw_s("app.still.fail")), ("cloud_keys", form::Json::Obj([])), ("email", lw_s("alice@example.com")),
+    ("prev", form::Json::Null), ("salt", lw_s("62626262626262626262626262626262")),
+  ])
+  let we = lw_entry(aseed, "person:u-alice", 1, Some(root), 1.0, "ws", form::Json::Obj([("t", lw_s(lock::ws_tag(LW_WS, root, c))), ("h", lw_s(mv_body_hash(open)))]))
+  let dev = fn(id : String, sub : String, sign : Bytes) -> form::Json {
+    form::Json::Obj([("id", lw_s(id)), ("sub", lw_s(sub)), ("kind", lw_s("app")), ("label", lw_s("App")), ("sign_key", lw_s(ed25519_key_id(sign)))])
+  }
+  let g = lw_entry(k.a2_sign, LW_WS, 0, None, 0.0, "genesis", form::Json::Obj([
+    ("owner", lw_s("u-alice")), ("origins", form::Json::Arr([lw_s("https://app.still.fail")])), ("rp_id", lw_s("app.still.fail")),
+    ("cloud_keys", form::Json::Obj([])),
+    ("members", form::Json::Arr([
+      form::Json::Obj([("sub", lw_s("u-alice")), ("email", lw_s("alice@example.com")), ("role", lw_s("owner"))]),
+      form::Json::Obj([("sub", lw_s("u-bob")), ("email", lw_s("bob@example.com")), ("role", lw_s("member"))]),
+    ])),
+    ("devices", form::Json::Arr([dev(lw_pub_hex(lw_seed(29)), "u-alice", k.a2_sign), dev(lw_pub_hex(k.a1_base), "u-bob", k.a1_sign)])),
+    ("passkeys", form::Json::Arr([])), ("stations", form::Json::Arr([form::Json::Obj([("key", lw_s(mv_st())), ("name", lw_s("S"))])])),
+    ("gateways", form::Json::Arr([])),
+  ]))
+  let mv = lw_entry(k.a2_sign, LW_WS, 1, Some(lw_hash(g)), 2.0, "moved", form::Json::Obj([("root", lw_s(root))]))
+  let db = mv_db(rt, "pm-begins")
+  match store::put_workspace_pref(db, LW_WS, "lockLogs", base_codec::json_stringify(base_codec::json_obj([("logs", base_codec::json_arr([mv_log_json(root, [pg, we])]))]))) { _ => () }
+  match store::put_workspace_pref(db, LW_WS, "lockBodies", base_codec::json_stringify(base_codec::json_obj([("bodies", base_codec::json_arr([form_to_codec(open)]))]))) { _ => () }
+  let st = MvStation::new(rt)
+  let core = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-bob")
+  core.set_viewer("bob@example.com", sub="u-bob", role="member")
+  core.membership.set_role(LW_WS, "member")
+  match core.apply_lock_chain([g, mv], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("chain: " + e)
+  }
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let me = "{\"user\":{\"sub\":\"u-bob\",\"email\":\"bob@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"member\"}]}"
+  let _ = core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+  let h = PlHost::new(lw_seed(802))
+  core.set_personal_host(h.host())
+  let loaded = [false]
+  core.personal_loaded_k(core.personal_fence(), fn() -> Unit { loaded[0] = true })
+  let _ = rt.run_ready()
+  pm_must(core.personal_standing() == "none", "no log of his own: " + core.personal_standing())
+  pm_must(core.personal_begins_for(), "an act of his begins it")
+  let out : Array[Result[Unit, protocol::CoreError]] = []
+  core.personal_web_k(core.personal_fence(), "web", form::Json::Obj([("id", lw_s(lw_pub_hex(lw_seed(83)))), ("label", lw_s("Web")), ("exp", form::Json::Num(99.0))]), "add", fn(r : Result[Unit, protocol::CoreError]) -> Unit { out.push(r) })
+  let _ = rt.run_ready()
+  rt.advance(LOCK_TAKEN_MS + 1)
+  let _ = rt.run_ready()
+  pm_must(out.length() <= 1, "answered once at most")
+  if out.length() == 1 {
+    match out[0] {
+      Err(e) => pm_must(e.code != "personal_outside", "his lock looked for first, never outside at once: " + e.code)
+      Ok(_) => ()
+    }
+  }
+}

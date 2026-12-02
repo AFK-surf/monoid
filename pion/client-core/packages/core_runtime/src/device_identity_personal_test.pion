@@ -143,7 +143,7 @@ test "personal key: a key made with nobody asked and taken up by nothing is forg
       }
       _ => panic("not made")
     }
-  })
+  }, quietly=true)
   dp_must(made.length() == 1 && d.plain.get(PERSONAL_KEY_ID).is_some(), "made, its id kept")
   // (another id: nothing forgotten)
   let other : Array[Bool] = []
@@ -168,4 +168,45 @@ test "personal key: a key made with nobody asked and taken up by nothing is forg
     }
   })
   dp_must(again == [true] && d.asks == 0, "made anew, nobody asked")
+  // (one made not quietly, or taken up since, is never forgotten)
+  let kept_id = match id.personal_id() {
+    Ok(Some(x)) => x
+    _ => panic("no id")
+  }
+  let not_fresh : Array[Bool] = []
+  id.forget_fresh_personal_k(kept_id, fn(g : Bool) -> Unit { not_fresh.push(g) })
+  dp_must(not_fresh == [false] && d.plain.get(PERSONAL_KEY_ID).is_some(), "a key not made quietly is never forgotten")
+  let d2 = DpKeep::new()
+  let id2 = dp_identity(FakeKeep::new(), d2)
+  let q : Array[String] = []
+  id2.make_personal_k(None, fn(r : Result[(String, Option[Int]), String]) -> Unit {
+    match r {
+      Ok((k, Some(h))) => {
+        q.push(k)
+        id2.release_personal(h)
+      }
+      _ => panic("not made")
+    }
+  }, quietly=true)
+  // (taken up: given out again by a make not quiet)
+  id2.make_personal_k(None, fn(_ : Result[(String, Option[Int]), String]) -> Unit { () })
+  let taken : Array[Bool] = []
+  id2.forget_fresh_personal_k(q[0], fn(g : Bool) -> Unit { taken.push(g) })
+  dp_must(taken == [false] && d2.plain.get(PERSONAL_KEY_ID).is_some(), "given out again: kept")
+  let d3 = DpKeep::new()
+  let id3 = dp_identity(FakeKeep::new(), d3)
+  let q3 : Array[String] = []
+  id3.make_personal_k(None, fn(r : Result[(String, Option[Int]), String]) -> Unit {
+    match r {
+      Ok((k, Some(h))) => {
+        q3.push(k)
+        id3.release_personal(h)
+      }
+      _ => panic("not made")
+    }
+  }, quietly=true)
+  id3.keep_fresh_personal(q3[0])
+  let kept3 : Array[Bool] = []
+  id3.forget_fresh_personal_k(q3[0], fn(g : Bool) -> Unit { kept3.push(g) })
+  dp_must(kept3 == [false], "taken up by its begin: kept")
 }

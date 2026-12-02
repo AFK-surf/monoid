@@ -99,7 +99,9 @@ fn DeviceIdentity::personal_id_read_k(self : DeviceIdentity, k : (Result[Option[
 /// one (no handle: reading its seed asks the person); where none is, `reason` asked first (where given), a seed drawn,
 /// sealed for the person, its id kept, and the seed in hand under a handle, so the act that made it signs with no
 /// second ask. Never where the id could not be read.
-pub fn DeviceIdentity::make_personal_k(self : DeviceIdentity, reason : Option[String], k : (Result[(String, Option[Int]), String]) -> Unit) -> Unit {
+/// `quietly`: made for a begin with nobody asked (`beginQuietly`), which may forget it while nothing else takes it up
+/// (`personal_fresh`); one given out again (made, or found kept, not quietly) is no longer its to forget.
+pub fn DeviceIdentity::make_personal_k(self : DeviceIdentity, reason : Option[String], k : (Result[(String, Option[Int]), String]) -> Unit, quietly : Bool = false) -> Unit {
   let keep = match self.personal_keep {
     Some(x) => x
     None => {
@@ -123,6 +125,9 @@ pub fn DeviceIdentity::make_personal_k(self : DeviceIdentity, reason : Option[St
     self.personal_id_read_k(fn(read : Result[Option[String], String]) -> Unit {
       match read {
         Ok(Some(id)) => {
+          if !quietly {
+            self.personal_fresh = None
+          }
           finish(Ok((id, None)))
           return
         }
@@ -171,6 +176,7 @@ pub fn DeviceIdentity::make_personal_k(self : DeviceIdentity, reason : Option[St
                 }
                 Ok(_) => {
                   self.personal_id = Ok(Some(id))
+                  self.personal_fresh = if quietly { Some(id) } else { None }
                   finish(Ok((id, Some(self.keep_personal_seed(seed)))))
                 }
               }
@@ -248,6 +254,8 @@ pub fn DeviceIdentity::unseal_personal_k(self : DeviceIdentity, reason : String,
             }
             match signer_id_of(seed) {
               Some(id) => if id == want {
+                // (unsealed for an act of the person's: taken up, no longer one to forget)
+                self.personal_fresh = None
                 finish(Ok(self.keep_personal_seed(seed)))
               } else {
                 wipe(seed)
@@ -299,6 +307,11 @@ pub fn DeviceIdentity::forget_fresh_personal_k(self : DeviceIdentity, id : Strin
       done()
       k(gone)
     }
+    // (only the key made with nobody asked and taken up by nothing since, still the one kept)
+    if self.personal_fresh != Some(id) {
+      finish(false)
+      return
+    }
     match self.personal_id {
       Ok(Some(had)) => if had != id {
         finish(false)
@@ -315,12 +328,20 @@ pub fn DeviceIdentity::forget_fresh_personal_k(self : DeviceIdentity, id : Strin
           if !self.closed {
             self.personal_id = Ok(None)
           }
+          self.personal_fresh = None
           finish(true)
         }
         Err(_) => finish(false)
       }
     })
   })
+}
+
+/// The key made with nobody asked taken up (`beginQuietly` began its lock): no longer one to forget.
+pub fn DeviceIdentity::keep_fresh_personal(self : DeviceIdentity, id : String) -> Unit {
+  if self.personal_fresh == Some(id) {
+    self.personal_fresh = None
+  }
 }
 
 /// The seed under `handle` let go of, wiped (the act that unsealed it is over).

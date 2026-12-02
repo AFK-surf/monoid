@@ -354,7 +354,7 @@ test "runtime: a key made with nobody asked and taken up by nothing is forgotten
   let made : Array[String] = []
   let gone : Array[Bool] = []
   // (made with nobody asked, then forgotten at once: the forget waits for the making, in its turn, as `#keying` has it)
-  (host.make)(None, fn(r : Result[(String, Option[Int]), String]) -> Unit {
+  (host.make_quiet)(fn(r : Result[(String, Option[Int]), String]) -> Unit {
     match r {
       Ok((k, Some(hd))) => {
         made.push(k)

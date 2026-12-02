@@ -201,6 +201,11 @@ fn ClientCore::pair_admit_of(self : ClientCore, ws : String, account : String, c
   if c.sub == account || (!later && c.email.length() == 0) {
     return None
   }
+  // (worked out on this person's log as what is signed after it: the chain pinned, nothing an app from before left
+  // waiting after it, which holds every statement back as `personal_say_k` does: no code shown that could not be said)
+  if self.personal_waiting_err().is_some() {
+    return None
+  }
   let f = match self.moved_state_with_own(ws, self.personal_pinned()) {
     Some(s) => s
     None => return None
@@ -487,6 +492,10 @@ fn ClientCore::pair_admit_later_of(self : ClientCore, a : PairAsking, later : Op
     Some(s) => a.label = if s.length() > 120 { s.slice(0, 120) } else { s }
     None => ()
   }
+  match pair_jstr(l, "build") {
+    Some(b) => a.build = if b.length() > 64 { b.slice(0, 64) } else { b }
+    None => ()
+  }
   if a.kind == "app" {
     match pair_jstr(l, "sign_key") {
       Some(sk) => a.sign_key = Some(sk)
@@ -519,8 +528,17 @@ fn ClientCore::pair_approve_moved_k(
       None => webs.push(p)
     }
   }
+  // (all of it the account's that showed the code: another mounted meanwhile, what is left told signed out)
+  let gone = fn() -> Bool { self.account_epoch != a.epoch || self.membership.effective_sub() != a.account }
   let web_step = fn() -> Unit {
     if webs.length() == 0 {
+      k()
+      return
+    }
+    if gone() {
+      for i in 0..<webs.length() {
+        failed.push((webs[i].ws, signed_out_error(self.lang)))
+      }
       k()
       return
     }
@@ -558,7 +576,7 @@ fn ClientCore::pair_approve_moved_k(
         return
       }
     }
-    if self.account_epoch != a.epoch {
+    if gone() {
       failed.push((p.ws, signed_out_error(self.lang)))
       (next[0])(i + 1)
       return
@@ -571,7 +589,7 @@ fn ClientCore::pair_approve_moved_k(
         Ok(_) => {
           done.push(p.ws)
           // (what this person noted as they added them here is used: it goes)
-          self.unnote(p.ws, p.sub)
+          self.unnote(p.ws, p.sub, said=Some(ad.email))
         }
         Err(e) => failed.push((p.ws, e))
       }

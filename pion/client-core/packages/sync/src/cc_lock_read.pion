@@ -720,8 +720,12 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
     // (what a station that says no `told` gave of the moved chain held, not read whole or not kept: the read's
     // failure beside whatever it decides)
     self.lock_read_decide_k(f, was, ends, stations, served, fn(out : LockReadOut) -> Unit {
-      // (each lock held: the person's own lock for them looked at, a turn after, `hold`'s `ownLockFor`)
+      // (each lock held: the person's own lock for them looked at, a turn after, `hold`'s `ownLockFor`; known only once
+      // what was decided was read whole and kept, never by a read that failed in part)
       if out.got && self.lock_read_stands(f) {
+        if out.err.is_none() && given_failed[0].is_none() && self.lock_record_sound(ws) {
+          self.lock_read_part(ws).known = true
+        }
         self.own_lock_soon(ws)
       }
       k(LockReadOut::{ got: out.got, err: if out.err.is_some() { out.err } else { given_failed[0] }, cloud: out.cloud })

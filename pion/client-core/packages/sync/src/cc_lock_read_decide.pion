@@ -78,8 +78,6 @@ fn ClientCore::lock_read_decide_k(
     k(LockReadOut::{ got: true, err: None, cloud: false })
     return
   }
-  // (its stations answered: what they keep is known, held or none, `hold`)
-  p.known = true
   let c = native_lock_crypto()
   let off = was.head.is_none() || was.off
   let mut head : Option[LockHeadSaid] = was.head
@@ -461,8 +459,10 @@ fn ClientCore::lock_read_hold(
   Ok(true)
 }
 
-/// The devices that came, as the read says, written beside the lock held where they changed (`hold`'s `seen`).
-fn ClientCore::keep_lock_seen(self : ClientCore, ws : String, seen : Array[base_codec::Json]) -> Unit {
+/// The devices that came, as `read_seen_k` read them, written beside the lock record kept where they changed (`seen`):
+/// a lock held, or a record of none held (`{head: null, entries: []}`, the TypeScript core's) kept as it is but for
+/// its `seen`; no record is made for it. Whether it changed.
+fn ClientCore::keep_lock_seen(self : ClientCore, ws : String, seen : Array[base_codec::Json]) -> Bool {
   let next = base_codec::json_arr(seen)
   let primary = ws == self.workspace
   let (st, root, es, aside, cur) = if primary {
@@ -470,31 +470,49 @@ fn ClientCore::keep_lock_seen(self : ClientCore, ws : String, seen : Array[base_
   } else {
     match self.extra_locks.get(ws) {
       Some(sl) => (sl.lock_state, sl.lock_root, sl.lock_kept_entries, sl.lock_kept_aside, sl.lock_seen)
-      None => return
+      None => return false
     }
-  }
-  if st.is_none() {
-    return
   }
   let was = match cur {
     Some(j) => base_codec::json_stringify(j)
     None => ""
   }
   if was == base_codec::json_stringify(next) {
-    return
+    return false
   }
-  match self.persist_lock_state_for_workspace(ws, st, root, es, aside, Some(next), cloud_only=self.lock_cloud_only_marked(ws)) {
-    Ok(_) =>
-    if primary {
-      self.lock_seen = Some(next)
-    } else {
-      match self.extra_locks.get(ws) {
-        Some(sl) => sl.lock_seen = Some(next)
-        None => ()
+  let wrote = if st.is_some() {
+    self.persist_lock_state_for_workspace(ws, st, root, es, aside, Some(next), cloud_only=self.lock_cloud_only_marked(ws)).is_ok()
+  } else {
+    // (a record of none held: its `seen` alone written, the rest as kept; none kept, nothing made)
+    match store::get_workspace_pref(self.db, ws, "lock") {
+      sql::SqlResult::Ok(Some(raw)) =>
+      match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(doc) =>
+        match base_codec::json_get(doc, "head") {
+          Some(base_codec::Json::Null) =>
+          match store::put_workspace_pref(self.db, ws, "lock", base_codec::json_stringify(with_field(doc, "seen", Some(next)))) {
+            sql::SqlResult::Ok(_) => true
+            sql::SqlResult::Err(_) => false
+          }
+          _ => false
+        }
+        base_codec::JsonParseResult::Err(_) => false
       }
+      _ => false
     }
-    Err(_) => ()
   }
+  if !wrote {
+    return false
+  }
+  if primary {
+    self.lock_seen = Some(next)
+  } else {
+    match self.extra_locks.get(ws) {
+      Some(sl) => sl.lock_seen = Some(next)
+      None => ()
+    }
+  }
+  true
 }
 
 /// The lock held ended once the cloud ended it too (`readLockOnce`'s end): only where every station it names was seen

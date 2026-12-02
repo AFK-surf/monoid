@@ -44,6 +44,8 @@ struct PlHost {
   mut hold_base : Bool
   // (held writes fail as they are let go)
   mut hold_fails : Bool
+  // (the key made with nobody asked, not taken up yet)
+  mut fresh : Option[String]
 }
 
 fn PlHost::new(seed : Bytes) -> PlHost {
@@ -68,6 +70,7 @@ fn PlHost::new(seed : Bytes) -> PlHost {
     held: [],
     hold_base: false,
     hold_fails: false,
+    fresh: None,
   }
 }
 
@@ -128,8 +131,23 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
       }
     },
     release: fn(h : Int) -> Unit { self.seeds.remove(h) },
+    make_quiet: fn(k : (Result[(String, Option[Int]), String]) -> Unit) -> Unit {
+      match self.id {
+        Some(id) => k(Ok((id, None)))
+        None => {
+          let id = ed25519_key_id(self.seed)
+          self.id = Some(id)
+          self.fresh = Some(id)
+          self.next += 1
+          self.seeds.set(self.next, self.seed)
+          k(Ok((id, Some(self.next))))
+        }
+      }
+    },
+    keep_fresh: fn(id : String) -> Unit { if self.fresh == Some(id) { self.fresh = None } },
     forget_fresh: fn(id : String, k : (Bool) -> Unit) -> Unit {
-      if self.id == Some(id) {
+      if self.id == Some(id) && self.fresh == Some(id) {
+        self.fresh = None
         self.id = None
         self.writes.push("forget " + id)
         k(true)

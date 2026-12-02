@@ -33,6 +33,11 @@ pub struct PersonalHost {
   /// The key of that id made with nobody asked (`make(None)`) and taken up by nothing forgotten (`beginQuietly`'s
   /// `#keyFresh`): its id no longer kept, so the next quiet begin makes another; nothing where another id is kept now.
   forget_fresh : (String, (Bool) -> Unit) -> Unit
+  /// This device's key made with nobody asked for a begin of that kind (`#madeKey` `quietly`): one forgotten later
+  /// only while nothing else took it up.
+  make_quiet : ((Result[(String, Option[Int]), String]) -> Unit) -> Unit
+  /// That key taken up (its lock begun): no longer one to forget.
+  keep_fresh : (String) -> Unit
 }
 
 /// Give the core its host for the person's own lock (once, as the session starts).
@@ -83,6 +88,9 @@ struct PersonalState {
   /// A pre-registration of an app from before claimed for a root (`#prereg`'s `claimedRoot` with its code's digest):
   /// a chain of that root is only seen here, its check the vault's.
   mut prereg_claimed : Option[String]
+  /// The seed of a key made with nobody asked whose genesis is kept to be sent again (`#freshSeed`), by its key's id
+  /// and handle: a retry in this run puts on the devices approved elsewhere with it, nobody asked.
+  mut fresh_seed : Option[(String, Int)]
   /// A page showing the lock asked what is kept beside it to be read (`personal_load_shown`), once.
   mut shown_read : Bool
   /// What each statement of a moved workspace this device said showed (`#shown`, kept as `statedAs`): its act, name
@@ -123,6 +131,7 @@ fn PersonalState::new() -> PersonalState {
     blocked: None,
     tofu_wal: None,
     prereg_claimed: None,
+    fresh_seed: None,
     shown_read: false,
     stated: Map::new(),
     stated_order: [],
@@ -380,7 +389,20 @@ fn personal_tofu_wal_key(sub : String) -> String {
 
 /// A set-up's record as an app from before keeps it (`TofuWal`): its root, the batch it signed, its stage (`signed`, an
 /// older one's, read as `publishing`); None where it is not of that shape (it holds the acts back all the same).
-fn personal_tofu_wal_of(w : base_codec::Json, sub : String) -> Option[(String, Array[form::Json], String)] {
+fn personal_tofu_wal_of(w : base_codec::Json, sub : String, keep : Option[base_codec::Json], pinned : Array[form::Json]) -> Option[(String, Array[form::Json], String)] {
+  // (the record of a set-up of this person's alone, of the shape written: `v: 1`, `sub`, `ws`, `root`, `chain`, `stage`)
+  match base_codec::json_get(w, "v") {
+    Some(base_codec::Json::Num(n, _)) => if n != 1.0 { return None }
+    _ => return None
+  }
+  match base_codec::json_get(w, "sub") {
+    Some(base_codec::Json::Str(x)) => if x != sub { return None }
+    _ => return None
+  }
+  match base_codec::json_get(w, "ws") {
+    Some(base_codec::Json::Str(_)) => ()
+    _ => return None
+  }
   let root = match base_codec::json_get(w, "root") {
     Some(base_codec::Json::Str(r)) => if is_hex64(r) { r } else { return None }
     _ => return None
@@ -389,7 +411,30 @@ fn personal_tofu_wal_of(w : base_codec::Json, sub : String) -> Option[(String, A
     Some(base_codec::Json::Str(s)) => s
     _ => return None
   }
+  // (one that committed its vault, or is being let go of, or whose recovery keep took it over: no set-up under way)
   let stage = if raw_stage == "signed" { "publishing" } else { raw_stage }
+  if stage != "prepared" && stage != "publishing" && stage != "chain_taken" && stage != "cert_published" {
+    return None
+  }
+  match (base_codec::json_get(w, "localRecoveryPub"), keep) {
+    (Some(base_codec::Json::Str(pub_)), Some(kj)) => {
+      let ks = match kj {
+        base_codec::Json::Arr(xs) => xs
+        other => [other]
+      }
+      for i in 0..<ks.length() {
+        match base_codec::json_get(ks[i], "localRecoveryPub") {
+          Some(base_codec::Json::Str(x)) => if x == pub_ { return None }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  // (a root pinned since that is another: retired)
+  if pinned.length() > 0 && personal_root_of(pinned) != root {
+    return None
+  }
   let chain : Array[form::Json] = []
   match base_codec::json_get(w, "chain") {
     Some(base_codec::Json::Arr(xs)) => { for i in 0..<xs.length() { chain.push(codec_to_form(xs[i])) } }
@@ -524,7 +569,7 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                         // (what `#heard` coordinates with, read as kept: a set-up's batch, a claimed pre-registration's
                         // root; the disk as it is, nothing of them written or let go of here)
                         st.tofu_wal = match wal {
-                          Ok(Some(w)) => personal_tofu_wal_of(w, sub)
+                          Ok(Some(w)) => personal_tofu_wal_of(w, sub, match keep { Ok(x) => x; Err(_) => None }, self.personal_pinned())
                           _ => None
                         }
                         st.prereg_claimed = match prereg {
@@ -831,12 +876,14 @@ fn ClientCore::personal_pin_k(
     self.personal_put_failed(fence, left_rows)
   }
   self.wake_paused_stations_on_lock_change("")
-  let rollback = match st.cloud_genesis {
+  // (a first pin, of any chain, or a pin of this device's own genesis kept: taken back where its write fails, so this
+  // run never goes by a lock the disk does not keep; the next read or act pins it again)
+  let rollback = was.length() == 0 || (match st.cloud_genesis {
     Some((rep, g)) =>
     entries.length() > 0 && new_root == lock_entry_hash(codec_to_form(g), c) &&
-    (was.length() == 0 || (match rep { Some(r) => r == was_root; None => false }))
+    (match rep { Some(r) => r == was_root; None => false })
     None => false
-  }
+  })
   let mut aside_changed = off.length() != had.length()
   if !aside_changed {
     for i in 0..<off.length() {
@@ -850,6 +897,9 @@ fn ClientCore::personal_pin_k(
       self.person_lock_entries = was
       self.person_lock_aside = had
       self.refresh_all_moved_effective()
+      // (the standing it made told again, as it was before)
+      self.wake_paused_stations_on_lock_change("")
+      self.pair_told(false, true)
     }
   }
   let write_chain = fn() -> Unit {

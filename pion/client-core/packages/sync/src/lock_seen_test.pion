@@ -174,3 +174,53 @@ test "read seen: a read begun with no lock held gives nothing of a lock held as 
   ls_must(out.length() == 1 && out[0].is_none(), "nothing given of a lock held since: " + out.length().to_string() + " " + w.st1.count("GET /lock/devices").to_string() + " " + w.st2.count("GET /lock/devices").to_string())
   ls_must(ls_seen_text(w) == "", "nothing kept beside it")
 }
+
+test "read seen r2: what another standing saw is never merged into a read in part; a record of none held keeps it too" {
+  let (w, chain) = rd_plain("ls-standing")
+  match w.core.apply_lock_chain(chain, lw_hash(chain[0])) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  w.st1.routes.set("GET /lock/devices", (200, ls_devices("dev-one", 10)))
+  w.st2.routes.set("GET /lock/devices", (200, ls_devices("dev-two", 20)))
+  let _ = ls_read_seen(w)
+  ls_must(ls_seen_text(w).contains("dev-two"), "both kept")
+  // (the standing moved: a read in part never brings back what the standing before saw)
+  let _ = w.core.auth.bump_workspace(LW_WS)
+  w.st2.holds.set("GET /lock/devices", true)
+  let out = ls_read_seen(w)
+  w.rt.advance(LOCK_TAKEN_MS + 1)
+  let _ = w.rt.run_ready()
+  ls_must(!ls_seen_text(w).contains("dev-two"), "the standing before's not merged: " + ls_seen_text(w))
+  let _ = out
+  // (a record of none held, as the TypeScript core writes it: its `seen` written, the rest as it was, pages told)
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st1 = MhStation::new(rt)
+  let core = mh_core(rt, mv_db(rt, "ls-none-record"), k, st1, LW_WS, [])
+  let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"stations\":[{\"id\":\"" + mv_st() + "\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  match store::put_workspace_pref(core.db, LW_WS, "lock", "{\"head\":null,\"entries\":[]}") { _ => () }
+  core.restore_lock_state()
+  st1.routes.set("GET /lock/devices", (200, ls_devices("dev-one", 10)))
+  let told = core.outbox.take(most=Some(1000)).length()
+  let _ = told
+  let got : Array[Option[Array[base_codec::Json]]] = []
+  core.read_seen_k(LW_WS, fn(r : Option[Array[base_codec::Json]]) -> Unit { got.push(r) })
+  let _ = rt.run_ready()
+  ls_must(got.length() == 1 && got[0].is_some(), "answered")
+  ls_must(mv_pref(core, "lock").contains("dev-one") && mv_pref(core, "lock").contains("\"head\":null"), "kept beside none held: " + mv_pref(core, "lock"))
+  let evs = core.outbox.take(most=Some(1000))
+  let mut updated = false
+  for i in 0..<evs.length() {
+    match evs[i] {
+      CoreEvent::LockUpdated(ws, _, _, _) => if ws == LW_WS { updated = true }
+      _ => ()
+    }
+  }
+  ls_must(updated, "the lock's pages told")
+  // (the account let go of: its reads end with it)
+  core.read_seen_k(LW_WS, fn(_ : Option[Array[base_codec::Json]]) -> Unit { () })
+  core.lock_writes.reset_account()
+  ls_must(core.lock_writes.seen_reads.length() == 0 && core.lock_writes.seen_of.length() == 0, "let go of with the account")
+}

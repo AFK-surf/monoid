@@ -18,7 +18,7 @@ fn ClientCore::read_seen_k(self : ClientCore, ws : String, k : (Option[Array[bas
   let sub = self.membership.effective_sub()
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
-  let key = ws + "\n" + sub + "\n" + gen.to_string()
+  let key = ws + "\n" + sub + "\n" + gen.to_string() + "\n" + epoch.to_string()
   match self.lock_writes.seen_reads.get(key) {
     Some(ks) => {
       ks.push(k)
@@ -84,9 +84,14 @@ fn ClientCore::read_seen_k(self : ClientCore, ws : String, k : (Option[Array[bas
       finish(None)
       return
     }
-    // (with what was kept where not every station answered: one read alone tells only who came to it)
+    // (with what was kept where not every station answered: one read alone tells only who came to it; only what was
+    // read in this same account and standing, never what another standing saw, an admin's list of everyone's devices)
     let lists : Array[Array[base_codec::Json]] = []
-    if !whole {
+    let same_standing = match self.lock_writes.seen_of.get(ws) {
+      Some((s0, e0, g0)) => s0 == sub && e0 == epoch && g0 == gen
+      None => false
+    }
+    if !whole && same_standing {
       match now.seen {
         Some(base_codec::Json::Arr(xs)) => lists.push(xs)
         _ => ()
@@ -96,8 +101,12 @@ fn ClientCore::read_seen_k(self : ClientCore, ws : String, k : (Option[Array[bas
       lists.push(served[i])
     }
     let seen = lock_merge_seen(lists)
-    if now.head.is_some() {
-      self.keep_lock_seen(ws, seen)
+    if self.keep_lock_seen(ws, seen) {
+      self.lock_writes.seen_of.set(ws, (sub, epoch, gen))
+      // (the pages showing it told: the lock, its draft and the prompts, `lockSeen.touch`)
+      self.outbox.tell(CoreEvent::LockUpdated(ws, match now.head { Some(h) => h.hash; None => "" }, match now.head { Some(h) => h.seq.to_double(); None => 0.0 }, 0))
+      self.lock_writes.draft_touched = true
+      self.pair_told(true, true)
     }
     finish(Some(seen))
   }

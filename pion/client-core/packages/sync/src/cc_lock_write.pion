@@ -64,6 +64,9 @@ struct LockWrites {
   silent : Map[String, Bool]
   // the one read of each workspace's devices that came, by `ws`, account and authGen (`readSeen`'s `seenReads`)
   seen_reads : Map[String, Array[(Option[Array[base_codec::Json]]) -> Unit]]
+  // the account, its run and the authGen the `seen` kept of each workspace was read under (`readSeen`): what another
+  // standing kept is never merged into a read of this one
+  seen_of : Map[String, (String, Int64, Int)]
   // the one try at a time of each person's own lock for them (`ownLockFor`'s `owning`: asked again meanwhile, once
   // more after) and the tries done, by what they were of (`ownTried`)
   owning : Map[String, Bool]
@@ -97,6 +100,7 @@ fn LockWrites::new() -> LockWrites {
     moving: Map::new(),
     silent: Map::new(),
     seen_reads: Map::new(),
+    seen_of: Map::new(),
     owning: Map::new(),
     own_tried: Map::new(),
   }
@@ -113,7 +117,15 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.drafts.clear()
   self.draft_touched = true
   self.cloud_only.clear()
+  // (a quiet begin's seed kept in hand for its retry let go of with the account, `#freshSeed`)
+  match (self.personal.fresh_seed, self.personal_host) {
+    (Some((_, h)), Some(host)) => (host.release)(h)
+    _ => ()
+  }
   self.personal = PersonalState::new()
+  // (the reads of the devices that came under the account before end with it: their answers given to nobody, kept nowhere)
+  self.seen_reads.clear()
+  self.seen_of.clear()
   self.reads.clear()
   self.said_read.clear()
   self.said_again.clear()

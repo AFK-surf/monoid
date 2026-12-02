@@ -168,3 +168,53 @@ test "own lock: a workspace of hers whose lock was never read holds everything b
   ol_must(w2.h.writes.join(" ").contains("forget "), "the fresh key forgotten: " + w2.h.writes.join(" | "))
   ol_must(w2.core.personal_key().is_none(), "no key kept")
 }
+
+test "own lock r2: a workspace whose lock record cannot be read holds the begin back, never skipped" {
+  let w = ol_world("ol-corrupt", false)
+  let _ = w.read()
+  let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\"},{\"id\":\"ws-bad\",\"name\":\"B\",\"role\":\"member\"}]}"
+  let _ = w.core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(2000L)])
+  w.core.membership.set_role("ws-bad", "member")
+  match store::put_workspace_pref(w.core.db, "ws-bad", "lock", "{not json") { _ => () }
+  w.core.lock_read_part("ws-bad").known = true
+  w.core.lock_read_part(LW_WS).known = true
+  ol_must(!w.core.own_lock_known("ws-bad"), "a record that cannot be read is not known, whatever a read said")
+  w.core.own_lock_for(LW_WS)
+  let _ = w.rt.run_ready()
+  ol_must(w.cloud.asked.length() == 0 && w.core.personal_key().is_none(), "nothing begun")
+}
+
+test "own lock r2: a quiet begin whose answer is lost keeps its key and seed for the retry, which puts the approved on" {
+  let w = ol_world("ol-fresh", false)
+  let _ = w.read()
+  let got : Array[Result[Bool, protocol::CoreError]] = []
+  w.core.personal_begin_quietly_k(w.core.personal_fence(), true, None, fn(r : Result[Bool, protocol::CoreError]) -> Unit { got.push(r) })
+  let _ = w.rt.run_ready()
+  ol_must(w.cloud.waiting() == 1, "the genesis to the cloud")
+  // (the answer lost, and lost again as it is read back: the genesis kept to be sent again)
+  let mut n = 0
+  while w.cloud.waiting() > 0 && n < 6 {
+    w.cloud.fail("network")
+    n += 1
+    w.rt.advance(CLOUD_WRITE_MS + 1)
+    let _ = w.rt.run_ready()
+  }
+  ol_must(got.length() == 1, "answered")
+  let key = match w.core.personal_key() {
+    Some(x) => x
+    None => panic("the key forgotten while its genesis may land")
+  }
+  ol_must(!w.h.writes.join(" ").contains("forget "), "not forgotten")
+  match w.core.lock_writes.personal.fresh_seed {
+    Some((kk, _)) => ol_must(kk == key, "its seed kept for the retry")
+    None => panic("no seed kept")
+  }
+  // (a key given out again, not quietly: its seed let go of, the key no longer one to forget)
+  w.core.lock_writes.personal.fresh_seed = None
+  ol_must(w.h.fresh == Some(key), "still fresh until taken up")
+  let host = match w.core.lock_writes.personal_host { Some(h) => h; None => panic("no host") }
+  (host.keep_fresh)(key)
+  let gone : Array[Bool] = []
+  (host.forget_fresh)(key, fn(g : Bool) -> Unit { gone.push(g) })
+  ol_must(gone == [false], "taken up: never forgotten")
+}
