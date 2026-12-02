@@ -1,0 +1,41 @@
+// The `projects`, `project` and `tags` topics through `ClientCore`: answered from the account's database for a
+// workspace this viewer may read, refused for one it may not.
+
+import "base_codec"
+import "effect"
+import "protocol"
+
+fn tp_sub(core : ClientCore, id : Int64, name : String, ws : String) -> protocol::CoreEvent {
+  match core.handle_request(protocol::CoreRequest::Subscribe(id, protocol::Topic::{ name: name, params: [("scope", base_codec::json_str(ws)), ("name", base_codec::json_str("P"))] }, false, None, None)) {
+    Some(ev) => ev
+    None => panic(name + " answered later")
+  }
+}
+
+test "projects, project and tags topics: real values for a readable workspace, refused once it is not" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let core = ops_core(rt, sim_db, HeldStation::new())
+  let names = ["projects", "project", "tags"]
+  for i in 0..<names.length() {
+    match tp_sub(core, (i + 1).to_int64(), names[i], OPS_WS) {
+      protocol::CoreEvent::Value(_, v, _) => {
+        let s = base_codec::json_stringify(v)
+        if names[i] == "project" {
+          if !s.contains("\"name\":\"P\"") || !s.contains("\"infoRevision\"") { panic("project: " + s) }
+        } else if !s.contains("\"items\":[]") || !s.contains("\"total\":0") {
+          panic(names[i] + ": " + s)
+        }
+      }
+      protocol::CoreEvent::Err(_, e) => panic(names[i] + " refused: " + e.code)
+      _ => panic(names[i] + ": no value")
+    }
+  }
+  core.membership.set_unauthenticated(true)
+  for i in 0..<names.length() {
+    match tp_sub(core, (i + 10).to_int64(), names[i], OPS_WS) {
+      protocol::CoreEvent::Err(_, _) => ()
+      _ => panic(names[i] + " answered while signed out")
+    }
+  }
+}

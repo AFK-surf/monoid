@@ -181,6 +181,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         Some(changed_chat_keys)
       }
       emit_topic_refresh(sess, "chats", changed_keys=ck_opt)
+      // (what the chats are filed under and tagged with, counted from them)
+      emit_topic_refresh(sess, "projects")
+      emit_topic_refresh(sess, "project")
+      emit_topic_refresh(sess, "tags")
     }
     if refresh_stations {
       emit_topic_refresh(sess, "stations")
