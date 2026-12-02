@@ -557,3 +557,28 @@ test "roster R5: two emails given one new person refuse the whole; a refusal car
   }
   LW_NOW.clear()
 }
+
+test "roster R6: one email the cloud says both joined and added refuses the whole" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lr_core(rt, "lr-r6", k, LwStation::new(rt))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let ops = LrOps::new(rt)
+  ops.wire(core)
+  let before = lw_seq(core)
+  let _ = lr_add(core, 1, "[\"carol@example.com\"]", "admin")
+  ops.reply(Ok(base_codec::json_obj([
+    ("joined", base_codec::json_arr([base_codec::json_str("carol@example.com")])),
+    ("added", base_codec::json_arr([base_codec::json_str("carol@example.com")])),
+    ("view", lr_parse("{\"id\":\"" + LW_WS + "\",\"members\":[{\"sub\":\"u-carol\",\"email\":\"carol@example.com\",\"role\":\"admin\"}]}")),
+  ])))
+  lw_must(lw_err(lw_frame(lw_frames(core), 1)) == "forbidden", "refused")
+  lw_must(cloud.asked.length() == 0 && lw_seq(core) == before, "no lock write, the roster as it was")
+  match core.current_lock() {
+    Some(s) => lw_must(s.members.get("u-carol").is_none() && s.members.get("pending:carol@example.com").is_none(), "nobody put in")
+    None => panic("lock gone")
+  }
+  LW_NOW.clear()
+}

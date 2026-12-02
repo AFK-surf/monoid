@@ -340,6 +340,14 @@ fn added_sub(t : AddedTarget) -> String {
   }
 }
 
+/// The email `t` stands for, lower case (an account's as asked, one held under their email's own).
+fn added_norm_email(t : AddedTarget) -> String {
+  match t {
+    AddedTarget::Account(_, email) => email
+    AddedTarget::Pending(email) => email
+  }
+}
+
 fn added_email(t : AddedTarget) -> String {
   match t {
     AddedTarget::Account(_, email) => email
@@ -475,10 +483,10 @@ fn ClientCore::roster_added_k(
       return
     }
   }
-  // (two of them the same person: whom each email added is not known, nothing signed)
+  // (two of them the same person, or one email both: whom each email added is not known, nothing signed)
   for i in 0..<targets.length() {
     for j in 0..<i {
-      if added_sub(targets[i]) == added_sub(targets[j]) {
+      if added_sub(targets[i]) == added_sub(targets[j]) || added_norm_email(targets[i]) == added_norm_email(targets[j]) {
         k(Err(refused))
         return
       }
