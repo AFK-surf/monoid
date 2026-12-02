@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [47658df7f](https://github.com/AFK-surf/monoid/commit/47658df7fa08f51216435038ce8c4d0ee71de422) perf(ui): optimize ride scanning, clip reads, rest | 3.06 | 4.19 | 17.83 | 40.48 | 63.14 | 35.59 | 72.39 | 123.67 | 128.51 |
 | [a7d9fffbd](https://github.com/AFK-surf/monoid/commit/a7d9fffbd203064f80dab3f2bf80a90f6ec1b278) fix(mbui): pass -W to adb am start in Android idle | 3.06 | 4.19 | 17.83 | 40.48 | 63.14 | 35.59 | 72.39 | 123.67 | 128.51 |
 | [4a6f98cc0](https://github.com/AFK-surf/monoid/commit/4a6f98cc01316cad62f6ead2db8b438cb57a63f0) feat(mbui): add Update all button to station updat | 3.06 | 4.19 | 17.83 | 40.48 | 63.14 | 35.59 | 72.39 | 123.67 | 128.51 |
 | [4ec93674e](https://github.com/AFK-surf/monoid/commit/4ec93674e3e096e3ad8aff2c3bdd59113838fdfe) fix(station): refuse incoming remote tasks and upl | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.82 | 134.56 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [267be9c80](https://github.com/AFK-surf/monoid/commit/267be9c80ef836713cad00bf9d05ac37a8325ece) feat(pion/app): build, symbol-check and link still | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
 | [3ca6a9640](https://github.com/AFK-surf/monoid/commit/3ca6a96404ae51e5798369ce46cb4af8912f5b5c) feat(pion/app): Wave 5C-1 native host parity (loca | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
 | [7e7cce2f0](https://github.com/AFK-surf/monoid/commit/7e7cce2f00703dcac425d5f08bdb724c461e8174) test(core): align carried-member concurrent admiss | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
-| [aa87d999f](https://github.com/AFK-surf/monoid/commit/aa87d999fad0ba589b8db126ff1738cb2490f1be) feat(station): add same-room CoW blob reuse (3A) a | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.65 | 131.22 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [47658df7f](https://github.com/AFK-surf/monoid/commit/47658df7fa08f51216435038ce8c4d0ee71de422) perf(ui): optimize ride scanning, clip reads, rest | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.18 |
 | [a7d9fffbd](https://github.com/AFK-surf/monoid/commit/a7d9fffbd203064f80dab3f2bf80a90f6ec1b278) fix(mbui): pass -W to adb am start in Android idle | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.97 |
 | [4a6f98cc0](https://github.com/AFK-surf/monoid/commit/4a6f98cc01316cad62f6ead2db8b438cb57a63f0) feat(mbui): add Update all button to station updat | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.18 |
 | [4ec93674e](https://github.com/AFK-surf/monoid/commit/4ec93674e3e096e3ad8aff2c3bdd59113838fdfe) fix(station): refuse incoming remote tasks and upl | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.34 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [267be9c80](https://github.com/AFK-surf/monoid/commit/267be9c80ef836713cad00bf9d05ac37a8325ece) feat(pion/app): build, symbol-check and link still | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.29 |
 | [3ca6a9640](https://github.com/AFK-surf/monoid/commit/3ca6a96404ae51e5798369ce46cb4af8912f5b5c) feat(pion/app): Wave 5C-1 native host parity (loca | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59 |
 | [7e7cce2f0](https://github.com/AFK-surf/monoid/commit/7e7cce2f00703dcac425d5f08bdb724c461e8174) test(core): align carried-member concurrent admiss | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59 |
-| [aa87d999f](https://github.com/AFK-surf/monoid/commit/aa87d999fad0ba589b8db126ff1738cb2490f1be) feat(station): add same-room CoW blob reuse (3A) a | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.95 |
