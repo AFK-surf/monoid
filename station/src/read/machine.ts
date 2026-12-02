@@ -1,6 +1,6 @@
 // Sessions this machine's Claude Code, Codex and Antigravity keep: where they are,
 // and what the station itself still looks up of them. Listing them and reading one (GET /machine-sessions, GET
-// /machine-sessions/:runtime/:id) is the MoonBit readers' (mb/src/readops/machine.mbt); the TypeScript they replaced
+// /machine-sessions/:runtime/:id) is the readers' (stillfail-pion); the TypeScript they replaced
 // is test/reference/machine.ts. What is here runs on the station's thread, so it never reads the disk synchronously:
 // a transcript's path is found by a walk that yields (ops/walk.ts).
 import { opendir, stat } from "node:fs/promises";

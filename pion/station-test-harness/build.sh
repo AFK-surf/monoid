@@ -3,9 +3,10 @@
 # `libstillfail_shell.a`. Test-only binary; never shipped in release bundles.
 #
 # Usage:
-#   bash pion/station-test-harness/build.sh [--readops] [target] [out]
+#   bash pion/station-test-harness/build.sh [--readops | --core] [target] [out]
 #     (default)   builds `packages/station_test_harness` (full station-main + station_sys + carry_fs)
 #     --readops   builds `packages/station_readops_harness` (pion/station packages only; zero station-main)
+#     --core      builds `packages/station_core_harness` (`stillfail-pion-harness`, client/core-ts tests' stand-in station)
 set -euo pipefail
 
 HARNESS_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -16,6 +17,9 @@ STATION_PION_DIR="$ROOT/pion/station"
 mode="full"
 if [ "${1:-}" = "--readops" ]; then
   mode="readops"
+  shift
+elif [ "${1:-}" = "--core" ]; then
+  mode="core"
   shift
 fi
 
@@ -31,6 +35,9 @@ default_ext=""
 if [ "$mode" = "readops" ]; then
   pkg_name="station_readops_harness"
   bin_prefix="stillfail-station-readops-harness"
+elif [ "$mode" = "core" ]; then
+  pkg_name="station_core_harness"
+  bin_prefix="stillfail-pion-harness"
 else
   pkg_name="station_test_harness"
   bin_prefix="stillfail-station-test-harness"

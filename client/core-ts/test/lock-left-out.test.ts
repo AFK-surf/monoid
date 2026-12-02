@@ -24,7 +24,7 @@ import { httpError } from "../src/station/requests.ts";
 import { hex } from "../src/util.ts";
 import { held, inForceOf, leftIn, needsAppIn, read, refusedAgain, reopenedIn, safeMode, signerKnown } from "../src/views/lock.ts";
 import { dialer } from "../src/views/pair.ts";
-import { MbLockStation } from "./mb-lock-station.ts";
+import { LockStation } from "./lock-station.ts";
 import { grant, pipe, rig } from "./lock-rig.ts";
 import { stationReplies } from "./station-fixture.ts";
 
@@ -93,7 +93,7 @@ async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiti
   inner.cloudSync.credential = () => Effect.succeed({ credential: "signed-member", issued_at: 1000, expires_at: 4102444800, relay_url: "https://relay.example" });
   // Station A: the station's own code, the chain pinned and moved, the logs and bodies its members' devices gave it.
   const data = mkdtempSync(join(tmpdir(), "lock-left-out-"));
-  const c = await MbLockStation.create(data, { origin: "https://stillfail.test", station: A, workspace: "ws", workspace_name: "W", name: "a", relay_url: "", relay_urls: [], grant_keys: g.keys, peers: [{ id: A, name: "a" }], revocations: [] }, clock);
+  const c = await LockStation.create(data, { origin: "https://stillfail.test", station: A, workspace: "ws", workspace_name: "W", name: "a", relay_url: "", relay_urls: [], grant_keys: g.keys, peers: [{ id: A, name: "a" }], revocations: [] }, clock);
   await c.takeLock(before);
   await c.takeLock([...before, moved], null, true);
   // (as each member's app device brings them, POST /lock/person)
@@ -205,7 +205,10 @@ async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiti
   // (`unread`: the workspace's lock not read yet, as an app just signed in whose links opened first)
   if (!o.unread) {
     await run(read(inner, "ws"));
-    assert.equal(held(inner, "ws")?.entries.at(-1)?.kind, "moved", "the chain held moved");
+    // (`waiting`: a station not yet given the root's log refuses the hello with no lock head nor entries, #9067,
+    // serve.ts `refusalOf` `lock_station` `waiting`: nothing of the lock leaks to a device not let in, so it holds the
+    // genesis it began with)
+    assert.equal(held(inner, "ws")?.entries.at(-1)?.kind, o.waiting ? "genesis" : "moved", o.waiting ? "the chain held as it began" : "the chain held moved");
   }
   const lock = await r.watch({ topic: "lock", workspace: "ws" });
   /// The page as it stands once what was set going settled.
@@ -442,6 +445,35 @@ test("a station only waiting for the root's log: as today, nothing listed, nothi
   assert.equal(w.st.refusals.some((x) => x.left !== undefined), false, "nobody told left out");
   assert.deepEqual([v.me.confirmed, v.me.waiting, v.me.pair ?? null], [false, false, null]);
   assert.equal(subs(v), "");
+});
+
+// A station waiting for the root's log tells no lock head (#9067, serve.ts `refusalOf` `lock_station` `waiting`): the
+// device, holding the chain as it began, asks nothing while it says so (views/lock.ts `waitingAt`); once the root's log
+// came and the same station tells it it is left out, it is not confirmed and able to ask again, and approved, in.
+test("a station that waited for the root's log, then left this device out: nothing to ask while it waited, then able to ask, approved and in", async () => {
+  const w = await setUp({ waiting: true });
+  const waited = await w.page();
+  assert.deepEqual([waited.me.confirmed, waited.me.waiting, waited.me.pair ?? null, subs(waited)], [false, false, null, ""], "nothing to ask, nothing listed");
+  await w.bring(w.alice);
+  await w.run(read(w.inner, "ws"));
+  const out = await w.page();
+  assert.equal(w.st.refusals.at(-1)?.left !== undefined, true, `told left out (${w.why()})`);
+  assert.deepEqual([out.me.confirmed, out.me.waiting], [false, true], `not confirmed, able to ask (${w.why()})`);
+  w.approvers.set(w.alice.app.base.hex, {
+    where: () => ["ws"],
+    approve: async (hello) => {
+      w.alice.say("member", { sub: "s1", email: "s1@x.com", lock: stationHash(hello.log[0]), role: "member" }, "ws");
+      await w.bring(w.alice);
+      return { t: "approved", workspaces: ["ws"], failed: [] };
+    },
+  });
+  const asked = await w.ask("lock.pair", { workspace: "ws" });
+  assert.equal(asked.error, undefined, asked.error?.message);
+  const done = await w.ask("lock.pairCode", { workspace: "ws", code: CODE });
+  assert.equal(done.error, undefined, done.error?.message);
+  const after = await w.page();
+  assert.deepEqual([after.me.confirmed, after.me.waiting], [true, false], `in (${w.why()})`);
+  assert.equal(subs(after), "r1,r2,s1", "it reads the list");
 });
 
 /// What a web page nobody could approve says (the `lock` topic's `me.needsAppText`, and `lock.pair`'s refusal).

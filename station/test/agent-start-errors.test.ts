@@ -1,5 +1,5 @@
 // What made sessions fail to start on 2026-11-16, and what they lost doing so: a conversation left for a new one when
-// resuming it failed for the network or a borrowing (tokyo-mac-studio-0, as the machine came up), the MoonBit actor's
+// resuming it failed for the network or a borrowing (tokyo-mac-studio-0, as the machine came up), the reader's actor's
 // errors said as their types' names ("station/wire.ShellError.ShellError", Office-VM-1), and a turn a restart cut off
 // left running for ever where its recovery failed.
 import assert from "node:assert/strict";

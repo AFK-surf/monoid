@@ -1147,7 +1147,7 @@ jobs:
           quiet pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
           (cd cloud && quiet pnpm install --frozen-lockfile --prefer-offline)
           (cd station && quiet pnpm install --frozen-lockfile --prefer-offline && quiet pnpm run build:node)
-      # The test station's natives (e2e/win.sh: mesh, runner and reader, win32-x64), by their keys. A change to one of them is in
+      # The test station's natives (e2e/win.sh: mesh, runner and the reader, win32-x64), by their keys. A change to one of them is in
       # no release yet and is built only by the pipeline's natives job (a Mac's cross-build: this machine has no zig):
       # then its end is waited for (an outside wait, its job's own state), and a branch takes what it built (its run's
       # artifact, as the pipeline's own jobs do, .github/actions/natives); main's it published to the release. None
@@ -1157,12 +1157,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          missing=$(node scripts/native.ts missing mesh:win32-x64 runner:win32-x64 reader:win32-x64)
+          missing=$(node scripts/native.ts missing mesh:win32-x64 runner:win32-x64 pion-reader:win32-x64)
           [ -n "$missing" ] || exit 0
           echo "not in the release yet: $(echo $missing); the pipeline's natives job is waited for"
           need_natives=0 need_win_reader=0
           for p in $missing; do
-            if [ "$p" = reader:win32-x64 ]; then need_win_reader=1; else need_natives=1; fi
+            if [ "$p" = pion-reader:win32-x64 ]; then need_win_reader=1; else need_natives=1; fi
           done
           api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
           t0=$SECONDS run="" natives_state="" win_reader_state=""
@@ -1183,7 +1183,7 @@ jobs:
             checked_missing=0
             if main && { [ $((tick % 3)) -eq 0 ] || [ "$natives_state" = "completed success" ] || [ "$win_reader_state" = "completed success" ]; }; then
               checked_missing=1
-              if m="$(node scripts/native.ts missing mesh:win32-x64 runner:win32-x64 reader:win32-x64)" && [ -z "$m" ]; then
+              if m="$(node scripts/native.ts missing mesh:win32-x64 runner:win32-x64 pion-reader:win32-x64)" && [ -z "$m" ]; then
                 echo "(in the release after $((SECONDS - t0)) s)"; break
               fi
             fi
@@ -1193,7 +1193,7 @@ jobs:
               natives_state=$(printf '%s\n' "$jobs" | sed -n 's/^natives=//p' | head -1)
               if main; then
                 win_reader_state=$(printf '%s\n' "$jobs" | sed -n 's/^natives-win-reader-main=//p' | head -1)
-                # (on main, native.ts missing above is the only success exit: reader:win32-x64 is published by
+                # (on main, native.ts missing above is the only success exit: pion-reader:win32-x64 is published by
                 # natives-win-reader-main after natives finishes, so natives succeeding must not break out early;
                 # fail fast only if a needed job itself failed)
                 if [ "$need_natives" = 1 ] && [ "$natives_state" = "completed failure" ]; then
@@ -1207,7 +1207,7 @@ jobs:
                   fi
                 fi
                 if [ "$checked_missing" -eq 0 ] && { [ "$natives_state" = "completed success" ] || [ "$win_reader_state" = "completed success" ]; }; then
-                  if m="$(node scripts/native.ts missing mesh:win32-x64 runner:win32-x64 reader:win32-x64)" && [ -z "$m" ]; then
+                  if m="$(node scripts/native.ts missing mesh:win32-x64 runner:win32-x64 pion-reader:win32-x64)" && [ -z "$m" ]; then
                     echo "(in the release after $((SECONDS - t0)) s)"; break
                   fi
                 fi

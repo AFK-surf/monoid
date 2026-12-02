@@ -1,4 +1,4 @@
-// The TypeScript reads the station answered before its reader moved to the MoonBit program, kept for the tests
+// The TypeScript reads the station answered before its reader moved to the reader, kept for the tests
 // to compare the program with; what the station itself still runs of it is station/src/read/outflow.ts's.
 //
 // The statistics a Comma connect sends of the workspace (comma/stats.ts), as one station reads them of its own: what

@@ -19,7 +19,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { MbLockStation } from "./mb-lock-station.ts";
+import { LockStation } from "./lock-station.ts";
 import type { CoreError } from "../src/error.ts";
 import { lockView, read } from "../src/views/lock.ts";
 import { vaultsView } from "../src/views/vault.ts";
@@ -258,7 +258,7 @@ test("every station of a moved workspace reset on its machine (stillfail lock re
   for (const name of ["A", "B"] as const) {
     const was = w.stations[name];
     const data = mkdtempSync(join(tmpdir(), "lock-reset-"));
-    w.stations[name] = await MbLockStation.create(data, { origin: "https://stillfail.test", station: name === "A" ? w.A : w.B, workspace: "ws", workspace_name: "W", name, relay_url: "", relay_urls: [], grant_keys: w.g.keys, peers: [{ id: w.A, name: "A" }, { id: w.B, name: "B" }], revocations: [] }, () => w.r.host.nowMs());
+    w.stations[name] = await LockStation.create(data, { origin: "https://stillfail.test", station: name === "A" ? w.A : w.B, workspace: "ws", workspace_name: "W", name, relay_url: "", relay_urls: [], grant_keys: w.g.keys, peers: [{ id: w.A, name: "A" }, { id: w.B, name: "B" }], revocations: [] }, () => w.r.host.nowMs());
     void was;
   }
   const reset = await lawfulOwner(w, "every station reset (fail-closed pending Wave 3 reset receipts)");

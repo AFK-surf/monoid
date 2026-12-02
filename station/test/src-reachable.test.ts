@@ -1,5 +1,5 @@
 // Every file in src/ is the station's: reached from the composition root (src/main.ts) and something of it in the
-// bundle, or only types. What only the tests use (a TypeScript reader or builder the MoonBit program replaced, a
+// bundle, or only types. What only the tests use (a TypeScript reader or builder the reader replaced, a
 // constant the tests move their clock by) is in test/, test/reference/ for what the program is compared with.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -38,7 +38,7 @@ test("every file of src/ with code is reached from src/main.ts and kept in its b
   assert.deepEqual(empty, [], "reached but nothing of it bundled (a re-export, or code only the tests call)");
 });
 
-// A step that built an index in TypeScript before a MoonBit builder took it over is the tests' (test/reference/backfill/):
+// A step that built an index in TypeScript before a builder took it over is the tests' (test/reference/backfill/):
 // beside what the station runs of its file (an install, a read), esbuild leaves it out of the bundle and the test above
 // cannot see it there, so none is declared in src/store/ at all.
 test("src/store/ declares no backfill step", async () => {

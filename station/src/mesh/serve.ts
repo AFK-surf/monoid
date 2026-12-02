@@ -343,7 +343,7 @@ export function movedTooOld(cloud: Cloud, viewer: Admitted["viewer"], build: num
 /// The build under which a core of a release is too old in `workspace` here (`movedTooOld`'s rule), the highest that
 /// applies: MOVED_FROM_BUILD where its chain moved, ROOT_OUT_FROM_BUILD where the state in force has the root's person
 /// out of `~root`, LOGS_ANY_FROM_BUILD where that state is made of more than LOGS_BEFORE logs; null where the chain did
-/// not move. Told the MoonBit program of each connection with its member (served.ts), which refuses its
+/// not move. Told the reader of each connection with its member (served.ts), which refuses its
 /// requests by it as Node's routes are refused by `movedTooOld`.
 export function movedFloor(cloud: Cloud, workspace: string): number | null {
   const ws = joinedOf(cloud, workspace);
@@ -852,7 +852,7 @@ export type Members = {
   tailnet?: () => string[];
   /// Told each time a member's device has connected (parts.ts `memberConnected`).
   connected?: () => void;
-  /// The MoonBit program that answers some requests itself (served.ts): told who each connection's member is.
+  /// The reader that answers some requests itself (served.ts): told who each connection's member is.
   served?: Served;
 };
 
@@ -1236,7 +1236,7 @@ async function handledOf(m: Members, method: string, path: string, head: any, bo
   return { handled, headers, rest };
 }
 
-/// A request the MoonBit program gave back (served.ts `fallback`), answered as one on a stream is once its body is in:
+/// A request the reader gave back (served.ts `fallback`), answered as one on a stream is once its body is in:
 /// its body as it comes where it comes so (GET /events), not compressed.
 export async function answerGiven(m: Members, viewer: Admitted["viewer"], head: any, body: Buffer, signal?: AbortSignal): Promise<Answer> {
   const method: string = typeof head?.method === "string" ? head.method.toUpperCase() : "GET";
@@ -1244,7 +1244,7 @@ export async function answerGiven(m: Members, viewer: Admitted["viewer"], head: 
   return (await handledOf(m, method, path, head, body, viewer, signal)).handled;
 }
 
-/// A request the MoonBit program gave back (served.ts `fallback`), answered as one on a stream is once its body is in.
+/// A request the reader gave back (served.ts `fallback`), answered as one on a stream is once its body is in.
 export async function handledGiven(m: Members, viewer: Admitted["viewer"], head: any, body: Buffer): Promise<{ status: number; headers: Record<string, string>; body: Buffer }> {
   const handled = await answerGiven(m, viewer, head, body);
   const parts: Buffer[] = [];

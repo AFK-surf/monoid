@@ -1,4 +1,4 @@
-// The MoonBit station (`stillfail-reader run`, no Node on its PATH) holding a workspace's lock against the faults
+// The full Pion station (`stillfail-station-pion run`, STILLFAIL_MB_STATION_BIN, no Node on its PATH) holding a workspace's lock against the faults
 // around it, on real iroh from real devices: with a lock pinned, a device the lock does not name and a member's new
 // device refused at the hello (`lock_unconfirmed`, closed as refused) and told the chain alone; entries signed by a
 // key not on the lock, tampered after signing, after a parent it does not keep or past its head refused without
@@ -28,7 +28,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { type Entry, bodyHash, endpointBytes, entryHash, signedBytes, wsTag } from "../../shared/lock.ts";
 import { loadMesh, type Connection, type Endpoint, type Stream as MeshStream } from "../src/mesh/native.ts";
 import { Reader } from "../src/mesh/wire.ts";
-import { mbStationBinary } from "./mb-harness.ts";
+import { NO_STATION, mbStationBinary } from "./mb-harness.ts";
 import { GrantKey } from "./fake-control-plane.ts";
 
 const binary = mbStationBinary();
@@ -39,7 +39,7 @@ const addon = (() => {
     return null;
   }
 })();
-const skip = binary === null ? "the MoonBit program (stillfail-reader) is not built here"
+const skip = binary === null ? NO_STATION
   : addon === null ? "the mesh addon is not built here (scripts/native.ts run mesh)"
   : process.platform === "win32" ? "the launcher's descriptors are Unix's"
   : false;
@@ -170,7 +170,7 @@ async function controlPlane(ws: string, peers: () => Peer[]) {
 }
 
 type Launched = { child: ChildProcess; next: (what: string, ok: (m: any) => boolean) => Promise<any>; err: () => string; stop: () => Promise<void> };
-/// `stillfail-reader run` under the test as its launcher (its listeners handed over as descriptors, its channel's lines).
+/// `run` under the test as its launcher (its listeners handed over as descriptors, its channel's lines).
 async function launch(data: string, app: string, env: Record<string, string>): Promise<Launched> {
   const listener = () => new Promise<Server>((resolve) => {
     const s = tcpServer();
@@ -673,9 +673,8 @@ test("two stations of one lock: an entry one takes reaches the other over the re
   for (const s of [a!, b!]) assert.doesNotMatch(s.run.err(), /panic|SQLITE_BUSY|database is locked/i);
 });
 
-const pionOnlySkip = skip || (!process.env.STILLFAIL_MB_STATION_BIN ? "presence person_lock sync runs on Pion station binary only (STILLFAIL_MB_STATION_BIN)" : false);
 
-test("presence person_lock sync on real Pion binary: wakeup-before-import catches up on first save, live wakeup evicts removed device, and reconnect catches up after offline removal", { skip: pionOnlySkip, timeout: 120_000 }, async () => {
+test("presence person_lock sync on real Pion binary: wakeup-before-import catches up on first save, live wakeup evicts removed device, and reconnect catches up after offline removal", { skip, timeout: 120_000 }, async () => {
   const WS = "01HPERSONPRESENCESYNC00004";
   const { plane, grant, stations: [a], restart } = await stations(WS, ["alpha"]);
   const alice = new Log("alice");

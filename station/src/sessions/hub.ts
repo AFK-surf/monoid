@@ -39,7 +39,6 @@ import { samePath } from "../ops/paths.ts";
 import { type UpkeepState, readUpkeepState as defaultReadUpkeepState } from "../ops/upkeep-state.ts";
 import { tr, stationLang } from "../ops/i18n.ts";
 import { iso, sessionPlaces } from "../read/transcript.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
 import { type ArchivedWorkspace, type Attachment, type DeferredFileRow, deferredFileId, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
@@ -203,7 +202,6 @@ export type BilledFallback = { session: string; workspace: string | null; runtim
 export type HubOptions = {
   /// Read on every use, so edits apply to the next decision.
   config: () => HubConfig;
-  readers?: () => ReaderSelectConfig;
   store: Store;
   /// The connected connects by id; configured connects without one are offline.
   chats: (connect: string) => ChatSurface | undefined;
@@ -514,7 +512,7 @@ export class Hub {
   /// Stops following the store's sessions starting and stopping (live.ts `running`).
   private unlistenRunning: () => void = () => {};
   readonly actors = new Map<string, Actor>();
-  /// The MoonBit program its actors run in (mb-actor.ts), where it is built: opened with the first.
+  /// The reader its actors run in (mb-actor.ts), where it is built: opened with the first.
   private actorsProgram: ActorsProgram | null | undefined;
   /// Latest concurrency limit set on this hub (null: read from config() when actorsProgram opens).
   private maxConcurrentTurnsOverride: number | null = null;
@@ -1174,7 +1172,7 @@ export class Hub {
       this.release("drain");
       throw error;
     }
-    // What the MoonBit program reads of the processes (agents/mb-agents.ts) held from here: what it said before is
+    // What the reader reads of the processes (agents/mb-agents.ts) held from here: what it said before is
     // taken in too, and the snapshots say where each stands then.
     const frozen = [...this.drivers.values()].filter((d) => d.freeze !== undefined);
     if (frozen.length > 0) {
@@ -2059,7 +2057,7 @@ export class Hub {
   }
 
   /// The station's tools are open at `url`: a process taken up that was told another address (the station before had
-  /// them elsewhere) starts again, as it can (actor_run.mbt `tools_at`).
+  /// them elsewhere) starts again, as it can (stillfail-pion `tools_at`).
   toolsAt(url: string) {
     for (const actor of this.actors.values()) void actor.toolsAt(url);
   }
@@ -2290,7 +2288,7 @@ export class Hub {
   /// The session-name lookup of runners, whose ids use the session-key part (it served sessions' sandboxes before
   /// sandboxes as station_task's targets took their place: no longer prepared).
   private sandboxNameLookup(): SandboxNameBuilder {
-    return this.sandboxNames ??= new SandboxNameBuilder(this.store, this.options?.previous ?? Promise.resolve(), () => false, undefined, this.options?.readers);
+    return this.sandboxNames ??= new SandboxNameBuilder(this.store, this.options?.previous ?? Promise.resolve(), () => false);
   }
 
   runnerNameSessions(runners: readonly { id: string; part: string }[]): Map<string, string> | "fallback" {
@@ -2298,15 +2296,15 @@ export class Hub {
   }
 
   sessionInDirectory(dir: string) {
-    return (this.sessionDirectories ??= new SessionDirectoryBuilder(this.store, this.options?.previous ?? Promise.resolve(), undefined, this.options?.readers)).find(dir);
+    return (this.sessionDirectories ??= new SessionDirectoryBuilder(this.store, this.options?.previous ?? Promise.resolve())).find(dir);
   }
 
   sessionsInArguments(lines: readonly string[], home: string) {
-    return (this.sessionDirectories ??= new SessionDirectoryBuilder(this.store, this.options?.previous ?? Promise.resolve(), undefined, this.options?.readers)).findArguments(lines, home);
+    return (this.sessionDirectories ??= new SessionDirectoryBuilder(this.store, this.options?.previous ?? Promise.resolve())).findArguments(lines, home);
   }
 
   processJobLookup(): ProcessJobsBuilder {
-    return this.processJobs ??= new ProcessJobsBuilder(this.store, this.options?.previous ?? Promise.resolve(), undefined, this.options?.readers);
+    return this.processJobs ??= new ProcessJobsBuilder(this.store, this.options?.previous ?? Promise.resolve());
   }
 
   /// The lookup of sessions by their sandbox's name a station kept while sessions ran in sandboxes, taken down (its
@@ -3196,7 +3194,7 @@ export class Hub {
     if (!runtime) throw new Error(`session ${row.key} runs an unknown runtime ${row.runtime}`);
     const program = this.program();
     // (the program is built for every system the station runs on: a checkout that did not build it cannot run a session)
-    if (program === null) throw new Error("the station's MoonBit program is not built here (station/mb: build.sh): no session can run");
+    if (program === null) throw new Error("the station's reader is not built here (pion/station/scripts/build.sh): no session can run");
     const actor = program.actor(row.key, runtime, this.deps, () => this.syncActiveSlots(row.key));
     this.actors.set(row.key, actor);
     return actor;

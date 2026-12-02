@@ -1,5 +1,5 @@
-// The agents' memory kept level between the stations of a workspace (src/share/memory.ts, its merges the MoonBit
-// program's: mb/src/memory, test/memory-program.ts): stations
+// The agents' memory kept level between the stations of a workspace (src/share/memory.ts, its merges the reader's
+// program's: pion/station/packages/memory, test/memory-program.ts): stations
 // as directories of their own, a cloud that only lists who is in the workspace, the station transport a direct call.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";

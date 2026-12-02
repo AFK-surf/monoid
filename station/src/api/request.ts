@@ -66,7 +66,7 @@ export const param = (r: Request, name: string) => r.query.find(([k]) => k === n
 
 const JSON_HEADERS = { "content-type": "application/json", "cache-control": "no-store" };
 
-/// (`text` as bytes: a read's as the MoonBit reader gave them, pool.ts `readBytes`)
+/// (`text` as bytes: a read's as the reader gave them, pool.ts `readBytes`)
 export const json = (status: number, text: string | Buffer): Answer => ({ status, headers: { ...JSON_HEADERS }, body: typeof text === "string" ? Buffer.from(text) : text });
 export const error = (status: number, message: string): Answer => json(status, JSON.stringify({ error: message }));
 

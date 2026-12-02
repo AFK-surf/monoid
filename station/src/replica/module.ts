@@ -9,7 +9,7 @@ import { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { restarter } from "../ops/restart.ts";
 import { managesStation } from "../mesh/credential.ts";
-import { ControlPlane, Events, Key, MeshSide, Parts, Paths, Peers, ReaderConfig, Store } from "../services.ts";
+import { ControlPlane, Events, Key, MeshSide, Parts, Paths, Peers, Store } from "../services.ts";
 import { Agents } from "../sessions/agents.ts";
 import { retiredWs } from "../sessions/hub.ts";
 import { Copies } from "./copies.ts";
@@ -41,10 +41,9 @@ export const CopiesLive = Layer.effectDiscard(
     const key = yield* Key;
     const agents = yield* Agents;
     const meshSide = yield* MeshSide;
-    const readerConfig = yield* ReaderConfig;
     const fibers = yield* Effect.acquireRelease(Effect.sync(() => new Fibers("copies")), (f) => Effect.promise(() => f.close()));
     const runner = yield* Effect.acquireRelease(
-      Effect.sync(() => new ProgramRunner({ db: join(data, "stillfail.db"), replica: join(data, "replica"), dataDir: data, origin: key.id, readers: readerConfig })),
+      Effect.sync(() => new ProgramRunner({ db: join(data, "stillfail.db"), replica: join(data, "replica"), dataDir: data, origin: key.id })),
       (r) => Effect.promise(() => r.close()),
     );
     const copies = new Copies({
@@ -65,7 +64,6 @@ export const CopiesLive = Layer.effectDiscard(
       taking: () => retire.takingNow(),
       backup: () => readBackupConfig(agents.config.raw()),
       traces: () => meshSide.traces ?? null,
-      readers: readerConfig,
     });
     // The jobs and services of a workspace's chats up now (what a retirement stops and the preview lists), and this
     // station's own accounts (no copy borrowed, not the machine's login: what may move, share/index.ts moveProfile).
@@ -84,7 +82,6 @@ export const CopiesLive = Layer.effectDiscard(
     const retire: Retire = new Retire({
       data,
       store,
-      readers: readerConfig,
       here: () => key.id,
       home: () => cloud.home(),
       roster: (ws) => {

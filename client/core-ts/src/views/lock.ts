@@ -220,6 +220,10 @@ type Part = {
   /// Of those, whether each said the list names an app device of this device's person (its `apps`; a station from
   /// before says nothing): a web page none of whose person's apps is named can be let in by nobody (`needsAppIn`).
   leftApps: Map<string, boolean>;
+  /// The stations whose refusal said they wait for the workspace's settings (`lock_station` `waiting`: a moved chain
+  /// whose root's log has not come, told with no lock head, station/src/mesh/serve.ts `refusalOf`): as `left`, kept for
+  /// this run by station, let go of as that station refuses otherwise or lets this device in.
+  waitingAt: Set<string>;
   /// Stations asking this carried member to enroll their first app.
   leftFirst: Set<string>;
   /// Where the chain moved: this device's try was approved here this run (views/pair.ts `prove`), so a station that
@@ -382,7 +386,7 @@ export function live<D extends { exp?: unknown }>(d: D | undefined, at: number):
 }
 
 const part = (inner: Inner, ws: string): Part =>
-  inner.workspaces.of(ws).part<Part>("lock", () => ({ force: null, plan: null, shownUntil: -Infinity, refused: new Map(), left: new Map(), leftApps: new Map(), leftFirst: new Set(), approved: false, behind: new Map(), excluded: new Set(), devices: null, probes: new Map(), heads: new Map(), serving: new Set(), base: bases.get(inner) ?? null, reading: null, turn: Semaphore.makeUnsafe(1), forks: new Set(), deviceKeys: new Set(), shown: new Set(), carried: new Set(), handled: new Set(), tries: new Map(), again: new Map(), delivering: { running: false, again: false } }));
+  inner.workspaces.of(ws).part<Part>("lock", () => ({ force: null, plan: null, shownUntil: -Infinity, refused: new Map(), left: new Map(), leftApps: new Map(), waitingAt: new Set(), leftFirst: new Set(), approved: false, behind: new Map(), excluded: new Set(), devices: null, probes: new Map(), heads: new Map(), serving: new Set(), base: bases.get(inner) ?? null, reading: null, turn: Semaphore.makeUnsafe(1), forks: new Set(), deviceKeys: new Set(), shown: new Set(), carried: new Set(), handled: new Set(), tries: new Map(), again: new Map(), delivering: { running: false, again: false } }));
 
 /// Whether `station` in `ws` advertised `"device-keys"` in `GET /lock` `serves`.
 export const servesDeviceKeys = (inner: Inner, ws: string, station: string): boolean => part(inner, ws).deviceKeys.has(station);
@@ -1291,16 +1295,18 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     const newlyOff = forceAfter?.said === "off" && (wasForce === null || wasForce.said !== "off" || wasForce.checked?.head !== forceAfter.checked?.head);
     let leftCleared = false;
     if (newlyOff) {
-      if (p.left.size > 0 || p.leftApps.size > 0 || p.leftFirst.size > 0) leftCleared = true;
+      if (p.left.size > 0 || p.leftApps.size > 0 || p.waitingAt.size > 0 || p.leftFirst.size > 0) leftCleared = true;
       p.left.clear();
       p.leftApps.clear();
+      p.waitingAt.clear();
       p.leftFirst.clear();
     } else if (forceAfter === null || forceAfter.said !== "waiting") {
       for (const a of served) {
         const hadLeft = p.left.delete(a.id);
         const hadApps = p.leftApps.delete(a.id);
+        const hadWaiting = p.waitingAt.delete(a.id);
         const hadFirst = p.leftFirst.delete(a.id);
-        if (hadLeft || hadApps || hadFirst) leftCleared = true;
+        if (hadLeft || hadApps || hadWaiting || hadFirst) leftCleared = true;
       }
     }
     // Record stations observed holding the active genesis (prevents moved locks from re-bringing reset stations).
@@ -1684,9 +1690,18 @@ export function refusedAgain(inner: Inner, ws: string): void {
 
 /// A station refused this device for the lock: noted, not asked again until the lock moves on. What the refusal says
 /// then: which workspace, and where to approve it.
-function refused(inner: Inner, ws: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown }): CoreError | null {
+function refused(inner: Inner, ws: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown; why?: unknown }): CoreError | null {
   if (inner.provider.kind !== "stillfail") return null;
   const p = part(inner, ws);
+  // (waiting for the workspace's settings: nothing of its lock told, nothing this device could do there; its refusal
+  // stands as it is)
+  const waitsThere = told?.why === "waiting";
+  if (waitsThere !== p.waitingAt.has(station)) {
+    if (waitsThere) p.waitingAt.add(station);
+    else p.waitingAt.delete(station);
+    touch(inner, ws);
+  }
+  if (waitsThere) return null;
   heardRefused(inner, ws, told?.person, station);
   heardTail(inner, ws, told?.entries);
   heardOut(inner, ws, told?.out);
@@ -3246,6 +3261,9 @@ export function roleText(role: string): string {
   return key ? t(key) : role;
 }
 
+/// A lock's state naming nobody: what is shown while its stations wait for its settings.
+const NOBODY = fold([]);
+
 /// The `lock` topic.
 export function lockView(inner: Inner, ws: string): J {
   const p = part(inner, ws);
@@ -3254,7 +3272,7 @@ export function lockView(inner: Inner, ws: string): J {
   const h = held(inner, ws);
   const v = view(inner, ws);
   const force = inForceOf(inner, ws, h?.entries ?? []);
-  const f = force.f;
+  let f = force.f;
   // A station's `left` refusal says safe mode is on there and does not name this device: even if this device still
   // holds a cached `off` state from before safe mode was turned back on (`reopened`), let it enter the waiting and
   // approval flow rather than stay stuck showing "off" with no way to ask for approval.
@@ -3265,7 +3283,11 @@ export function lockView(inner: Inner, ws: string): J {
   // pairing: it is not known to be left out). The nearest the topic has to "not read yet": no words of its own.
   // Told by a station that it is left out of the state in force there (`leftIn`): as before a move where it is not
   // confirmed, able to ask, the devices it was told to ask dialled.
-  const waits = force.said === "waiting" && !leftOut;
+  // So too where a station said it waits for the settings (`waitingAt`): it tells no lock head, so the chain held may
+  // not show the move (#9067).
+  const waits = (force.said === "waiting" || p.waitingAt.size > 0) && !leftOut;
+  // (and then the chain held names nobody as in force: its state is the stations' to say)
+  if (waits && force.said !== "waiting") f = NOBODY;
   const sub = inner.workspaces.owner(ws);
   const at = now(inner);
   // (the first moment after `at` that what is made here reads otherwise by the clock alone: `shownUntil`)

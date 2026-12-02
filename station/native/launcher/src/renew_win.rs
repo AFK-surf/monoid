@@ -71,6 +71,7 @@ where
 /// waits for `{"locked":true}`. On any failure, FIRST terminates and waits for the child so its
 /// handle to `station.lock` is closed, then retries re-acquiring `lock`; if re-acquisition still
 /// fails, returns `SenderLockError::LockLost` so the caller fails closed instead of serving lockless.
+#[allow(clippy::too_many_arguments)]
 pub fn complete_sender_lock_transfer<L, FWrite, FRead, FKill, FSleep, FReacquire>(
     confirm_lock: bool,
     lock: &mut Option<L>,
