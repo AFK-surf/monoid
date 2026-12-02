@@ -235,7 +235,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "resources", class: "bounded-ephemeral", what: "resource samples", maxBytes: 64 * MiB },
   { name: "Trash", class: "authoritative", what: "files the drive put in the trash" },
   // Process state and logs.
-  { name: "run", class: "bounded-ephemeral", what: "what runs (runners, pids, sockets, the update's log, macOS Kiro per-profile HOME symlink shims under run/kiro-home)", reclaim: "Upkeep: runner sweep, update.log cut; accounts/index.ts deleteProfile removes run/kiro-home/<hash>" },
+  { name: "run", class: "bounded-ephemeral", what: "what runs (runners, pids, sockets, the update's log, macOS Kiro per-profile HOME symlink shims under run/kiro-home, ephemeral Copilot model-discovery homes under run/copilot-models-*)", reclaim: "Upkeep: runner sweep, update.log cut, stale run/copilot-models-* removeStale; accounts/index.ts deleteProfile removes run/kiro-home/<hash>" },
   { name: "jobs", class: "bounded-ephemeral", what: "jobs' logs and exit files", maxAgeMs: 14 * DAY, reclaim: "jobs/jobs.ts capLogs, collect" },
   { name: "remote", class: "session-bound", what: "other stations' tasks here and tasks started from here", reclaim: "jobs/remote.ts sweep, relieve, budget, expire" },
   { name: "thumbs", class: "bounded-ephemeral", what: "thumbnails of images", maxBytes: THUMBS_CAP, reclaim: "Upkeep capByAge" },
@@ -971,6 +971,7 @@ export class Upkeep {
     if (checkpoint) await this.#step("database log", () => walCheckpoint(join(data, "stillfail.db-wal"), checkpoint));
     await this.#step("thumbs", () => capByAge(join(data, "thumbs"), THUMBS_CAP));
     await this.#step("node parts", () => removeStale(join(data, "node"), ".part-", NODE_PART_MS, now));
+    await this.#step("copilot model homes", () => removeStale(join(data, "run"), "copilot-models-", NODE_PART_MS, now));
     await this.#step("config backups", () => keepNewest(data, "config.json.bak-", CONFIG_BACKUPS_KEPT));
     await this.#step("transcript marks", () => orphanMarks(join(data, "transcript-marks")));
     await this.#step("board files", () => goneBoardFiles(join(data, "board-files"), BOARD_FILES_GONE_MS, now));
