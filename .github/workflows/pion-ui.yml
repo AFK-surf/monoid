@@ -654,10 +654,12 @@ jobs:
           T1="$(date +%s)"
           node pion/app/scripts/test-stillfail-web.mjs "$RUNNER_TEMP/web"
           T2="$(date +%s)"
-          # What the bundle weighs as served: each file raw, gzip -9 and brotli -11 (index.html aside).
+          # What the bundle weighs as served: each file raw and gzip -9, the JS also brotli -11 (index.html aside). The
+          # wasm's brotli -11 takes ~30 s of the job's three minutes on this runner: measure it off CI.
           ( cd "$RUNNER_TEMP/web" && for f in stillfail_web.wasm *.js *.mjs; do
-              printf '%-24s raw %10d  gz9 %10d  br11 %10d\n' "$f" "$(wc -c < "$f")" \
-                "$(gzip -9 -c "$f" | wc -c)" "$(if command -v brotli >/dev/null; then brotli -q 11 -c "$f" | wc -c; else echo 0; fi)"
+              br=-
+              case "$f" in *.wasm) ;; *) if command -v brotli >/dev/null; then br="$(brotli -q 11 -c "$f" | wc -c)"; fi ;; esac
+              printf '%-24s raw %10d  gz9 %10d  br11 %10s\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)" "$br"
             done )
           echo "Phase build-stillfail.sh web: $((T1 - T0))s, test-stillfail-web.mjs: $((T2 - T1))s"
 
