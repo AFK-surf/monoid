@@ -50,6 +50,9 @@ fn said_head_json(h : LockHeadSaid) -> base_codec::Json {
 struct LockReadOut {
   got : Bool
   err : Option[String]
+  // (no station's word counted: none asked, none reached, or none of those answering one of today's, `told`; where
+  // `read` goes on to the cloud, `readOnce`)
+  cloud : Bool
 }
 
 /// Whether a station's failure to answer is one to ask again after a while (no answer at all, `5xx`, `429`); a 2xx
@@ -601,8 +604,12 @@ fn ClientCore::lock_read_ask_k(
 /// The lock read of `stations` once (`readLockOnce`): each asked at once, their answers taken as all came, or
 /// `LOCK_OTHERS_MS` after the first came, `LOCK_TAKEN_MS` at most, then decided once (`lock_read_decide_k`).
 fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array[String], k : (LockReadOut) -> Unit) -> Unit {
-  if stations.length() == 0 || ws.length() == 0 || !self.can_read_workspace(ws) {
-    k(LockReadOut::{ got: false, err: None })
+  if ws.length() == 0 || !self.can_read_workspace(ws) {
+    k(LockReadOut::{ got: false, err: None, cloud: false })
+    return
+  }
+  if stations.length() == 0 {
+    k(LockReadOut::{ got: false, err: None, cloud: true })
     return
   }
   let f = self.lock_read_fence(ws)
@@ -632,7 +639,7 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
       timers[i].interrupt()
     }
     if !self.lock_read_stands(f) {
-      k(LockReadOut::{ got: false, err: None })
+      k(LockReadOut::{ got: false, err: None, cloud: false })
       return
     }
     let served : Array[LockServed] = []
@@ -643,7 +650,7 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
       }
     }
     if served.length() == 0 && failed[0] {
-      k(LockReadOut::{ got: false, err: Some("no station answered for now") })
+      k(LockReadOut::{ got: false, err: Some("no station answered for now"), cloud: true })
       return
     }
     self.lock_read_decide_k(f, was, ends, stations, served, k)

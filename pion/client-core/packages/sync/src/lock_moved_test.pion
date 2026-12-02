@@ -154,7 +154,7 @@ fn mv_read_said(core : ClientCore, routes : Map[String, (Int, String)], payload 
   let _ = core.rt.run_ready()
   match out[0] {
     Some(o) => o
-    None => LockReadOut::{ got: false, err: Some("not answered") }
+    None => LockReadOut::{ got: false, err: Some("not answered"), cloud: false }
   }
 }
 

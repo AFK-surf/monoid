@@ -46,6 +46,7 @@ fn ClientCore::personal_keep_stated(self : ClientCore, sub : String, said : Arra
     }
     for i in 0..<said.length() {
       let (h, act, name, role) = said[i]
+      self.lock_writes.personal.stated.set(h, (act, name, role))
       let fs : Array[(String, base_codec::Json)] = [("act", base_codec::json_str(act)), ("name", base_codec::json_str(name))]
       if role.length() > 0 {
         fs.push(("role", base_codec::json_str(role)))
@@ -73,6 +74,7 @@ fn ClientCore::personal_say_k(
   make : (Array[form::Json]) -> Result[SaidMade, protocol::CoreError],
   reason : String,
   k : (Result[Unit, protocol::CoreError]) -> Unit,
+  stands : Option[() -> Bool] = None,
 ) -> Unit {
   match self.personal_blocked_err() {
     Some(e) => {
@@ -124,7 +126,7 @@ fn ClientCore::personal_say_k(
         self.personal_state_k(fence, handle, ws, make, 0, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
           done()
           finish(r)
-        })
+        }, stands=stands)
       })
     })
   })
@@ -141,6 +143,7 @@ fn ClientCore::personal_state_k(
   make : (Array[form::Json]) -> Result[SaidMade, protocol::CoreError],
   tries : Int,
   k : (Result[Unit, protocol::CoreError]) -> Unit,
+  stands : Option[() -> Bool] = None,
 ) -> Unit {
   match self.personal_fence_broken(fence) {
     Some(e) => {
@@ -148,6 +151,17 @@ fn ClientCore::personal_state_k(
       return
     }
     None => ()
+  }
+  // (what the act was asked under beside the account, the moved workspace's: nothing signed once it went)
+  let also = fn() -> Bool {
+    match stands {
+      Some(st) => st()
+      None => true
+    }
+  }
+  if !also() {
+    k(Err(self.gate_err()))
+    return
   }
   let sub = fence.sub
   let c = native_lock_crypto()
@@ -218,7 +232,7 @@ fn ClientCore::personal_state_k(
       return
     }
   }
-  self.personal_commit_k(fence, chain, entries, false, fn(out : PersonalCommit) -> Unit {
+  self.personal_commit_k(fence, chain, entries, false, stands=stands, fn(out : PersonalCommit) -> Unit {
     match self.personal_fence_broken(fence) {
       Some(e) => {
         k(Err(e))
@@ -239,7 +253,7 @@ fn ClientCore::personal_state_k(
         let now = self.personal_pinned()
         let moved = now.length() != pinned.length() || (now.length() > 0 && lock_entry_hash(now[now.length() - 1], c) != lock_entry_hash(pinned[pinned.length() - 1], c))
         if moved && tries < SAY_AGAIN_MOST {
-          self.personal_state_k(fence, handle, ws, make, tries + 1, k)
+          self.personal_state_k(fence, handle, ws, make, tries + 1, k, stands=stands)
         } else {
           k(Err(err))
         }
@@ -260,7 +274,12 @@ fn ClientCore::personal_state_k(
               }
             }
             self.personal_keep_stated(sub, said)
-            self.bring_said_k(fence, ws, self.personal_pinned(), made.bodies, k)
+            // (taken by the cloud and pinned as it was; its bodies brought only while the workspace stands as asked)
+            if !also() {
+              k(Err(self.gate_err()))
+              return
+            }
+            self.bring_said_k(fence, ws, self.personal_pinned(), made.bodies, k, stands=stands)
           }
         }
       })
@@ -446,7 +465,14 @@ fn ClientCore::bring_said_k(
   chain : Array[form::Json],
   bodies : Array[form::Json],
   k : (Result[Unit, protocol::CoreError]) -> Unit,
+  stands : Option[() -> Bool] = None,
 ) -> Unit {
+  let also = fn() -> Bool {
+    match stands {
+      Some(st) => st()
+      None => true
+    }
+  }
   let ids = self.said_body_stations(ws, bodies)
   let chain_j : Array[base_codec::Json] = []
   for i in 0..<chain.length() {
@@ -520,6 +546,6 @@ fn ClientCore::bring_said_k(
         StationSaid::NoAnswer(_) => ()
       }
       one()
-    }, may=Some(fn() -> Bool { self.personal_fence_broken(fence).is_none() }))
+    }, may=Some(fn() -> Bool { self.personal_fence_broken(fence).is_none() && also() }))
   }
 }

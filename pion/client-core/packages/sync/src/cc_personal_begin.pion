@@ -743,6 +743,14 @@ fn ClientCore::personal_let_be(self : ClientCore, fence : PersonalFence, e : for
   if key == my {
     return
   }
+  // (a statement of a moved workspace: as it showed, `#shownOf`)
+  if form_str(e, "kind") == Some("ws") {
+    match st.stated.get(lock_entry_hash(e, c)) {
+      Some((act, name, role)) => self.personal_not_in_effect(fence, e, act, name, role)
+      None => ()
+    }
+    return
+  }
   let act = match form_str(e, "kind") {
     Some("device.remove") => "removeDevice"
     Some("device") => "approve"

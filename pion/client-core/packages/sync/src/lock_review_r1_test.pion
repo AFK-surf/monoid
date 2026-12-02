@@ -144,7 +144,7 @@ test "review r1: where no station's word counts, the cloud's chain is read and h
   let core2 = mh_core(rt, mv_db(rt, "r1-cloud-forged"), k, MhStation::new(rt), LW_WS, [])
   let cloud2 = LwCloud::new(rt)
   cloud2.wire(core2)
-  core2.read_lock_cloud_k(LW_WS, fn(_o : LockReadOut) -> Unit { () })
+  core2.read_lock_cloud_k(core2.lock_read_fence(LW_WS), core2.lock_read_part(LW_WS).ends, fn(_o : LockReadOut) -> Unit { () })
   let _ = rt.run_ready()
   let forged = lw_entry(k.b_sign, LW_WS, 0, None, 0.0, "genesis", form::Json::Obj([("owner", lw_s("u-eve"))]))
   cloud2.reply(200, base_codec::json_obj([("head", base_codec::json_obj([("seq", base_codec::json_int(0)), ("hash", base_codec::json_str(lw_hash(forged))), ("genesis", base_codec::json_str(lw_hash(forged)))])), ("entries", lw_codec([forged]))]))
@@ -252,6 +252,69 @@ test "review r1: what each statement showed is kept for the person across a rest
     Some(t) => r1_must(t.contains("\"act\":\"disable\"") && t.contains("\"name\":\"Core\""), "kept: " + t)
     None => panic("nothing kept")
   }
+  // a core started anew on the same disk and host reads it back as it reads what is kept beside the lock
+  let pinned = w.core.personal_pinned()
+  let said = lock_entry_hash(pinned[pinned.length() - 1], native_lock_crypto())
+  let k = lw_keys()
+  let again = mh_core(w.rt, w.core.db, k, MhStation::new(w.rt), LW_WS, [])
+  again.set_personal_host(w.host.host())
+  let loaded = [false]
+  again.personal_loaded_k(again.personal_fence(), fn() -> Unit { loaded[0] = true })
+  let _ = w.rt.run_ready()
+  r1_must(loaded[0], "read")
+  match again.lock_writes.personal.stated.get(said) {
+    Some((act, name, _)) => r1_must(act == "disable" && name == "Core", "what it showed: " + act + " " + name)
+    None => panic("not read back")
+  }
+}
+
+test "review r2: a workspace let go of after the cloud took a statement: pinned as taken, its body brought nowhere" {
+  let w = mw_world("r2-purge-after", [mv_st()], [mv_st()])
+  let pinned = w.core.personal_pinned().length()
+  let _ = w.call(1, "lock.disable", "")
+  r1_must(w.cloud.asked.length() == 1, "asked")
+  let _ = w.core.membership.bump_workspace_purge_gen(LW_WS)
+  w.cloud.reply(200, base_codec::json_obj([]))
+  r1_must(w.core.personal_pinned().length() == pinned + 1, "what the cloud took is pinned")
+  r1_must(w.st1.count("POST /lock/person") == 0, "no body brought to the workspace let go of")
+  r1_must(lw_err(w.frame(1)).length() > 0, "the act answered with why")
+}
+
+test "review r2: a cloud read on its way as the lock ended never holds it again" {
+  let w = rd_world("r2-cloud-ended", "owner")
+  w.both_reset()
+  let _ = w.read([mv_st(), mv_st2()])
+  r1_must(w.asked("DELETE") == 1, "the end asked")
+  let f = w.core.lock_read_fence(LW_WS)
+  let ends = w.core.lock_read_part(LW_WS).ends
+  w.core.read_lock_cloud_k(f, ends, fn(_o : LockReadOut) -> Unit { () })
+  let _ = w.rt.run_ready()
+  w.cloud.reply(200, base_codec::json_obj([]))
+  r1_must(!w.held(), "ended")
+  if w.cloud.waiting() > 0 {
+    w.cloud.reply(200, base_codec::json_obj([("head", base_codec::json_obj([("seq", base_codec::json_int(1)), ("hash", base_codec::json_str(w.head())), ("genesis", base_codec::json_str(w.genesis()))])), ("entries", lw_codec(w.fx.chain))]))
+  }
+  r1_must(!w.held() && mv_pref(w.core, "lock") == "{\"head\":null,\"entries\":[]}", "none held, in memory and on the disk")
+}
+
+test "review r2: a cold start with every station unreachable reads the cloud" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let g = mv_genesis(k, [mv_st()])
+  let st = MhStation::new(rt)
+  let db = mv_db(rt, "r2-cold")
+  let core = mh_core(rt, db, k, st, LW_WS, [])
+  // (the view lists the station: it is asked, and does not answer)
+  let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(mw_view([mv_st()])), base_codec::json_int64(1000L)])
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  st.routes.set("GET /lock?after=-1", (503, "{\"error\":\"down\"}"))
+  core.read_lock_k(LW_WS, fn(_o : LockReadOut) -> Unit { () })
+  let _ = rt.run_ready()
+  r1_must(st.count("GET /lock?after=-1") >= 1, "the station asked")
+  r1_must(cloud.asked.length() == 1, "the cloud read: " + cloud.asked.length().to_string())
+  cloud.reply(200, base_codec::json_obj([("head", base_codec::json_obj([("seq", base_codec::json_int(0)), ("hash", base_codec::json_str(lw_hash(g))), ("genesis", base_codec::json_str(lw_hash(g)))])), ("entries", lw_codec([g]))]))
+  r1_must(core.held_genesis_of(LW_WS) == Some(lw_hash(g)) && core.lock_cloud_only_marked(LW_WS), "held as the cloud's alone")
 }
 
 test "review r1: a member out refused for the vaults forgets nothing noted of them" {
@@ -259,4 +322,19 @@ test "review r1: a member out refused for the vaults forgets nothing noted of th
   w.core.note(LW_WS, "u-alice", "u-alice", "admin")
   w.core.roster_moved_k(LW_WS, RosterAct::MemberOut("u-alice"), fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit { () })
   r1_must(mv_pref(w.core, "lockAdded").contains("u-alice"), "the note kept")
+}
+
+test "review r2: a statement or a web page's entry whose workspace went before it was sent asks the cloud nothing" {
+  let w = mw_world("r2-purge-before", [mv_st()], [mv_st()])
+  let gone = Some(fn() -> Bool { false })
+  let said : Array[String] = []
+  w.core.personal_say_k(w.core.personal_fence(), LW_WS, fn(_a : Array[form::Json]) -> Result[SaidMade, protocol::CoreError] {
+    Ok(SaidMade::{ bodies: [], shown: [] })
+  }, "off", fn(r : Result[Unit, protocol::CoreError]) -> Unit { said.push(match r { Ok(_) => "ok"; Err(e) => e.code }) }, stands=gone)
+  w.core.personal_web_k(w.core.personal_fence(), "web.remove", form::Json::Obj([("id", lw_s(lw_pub_hex(lw_seed(78))))]), "remove", fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    said.push(match r { Ok(_) => "ok"; Err(e) => e.code })
+  }, stands=gone)
+  let _ = w.rt.run_ready()
+  r1_must(w.cloud.asked.length() == 0, "nothing sent")
+  r1_must(said.length() == 2 && said[0] != "ok" && said[1] != "ok", "both refused: " + said.join(","))
 }

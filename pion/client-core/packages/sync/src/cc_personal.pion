@@ -76,6 +76,9 @@ struct PersonalState {
   mut blocked : Option[String]
   /// A page showing the lock asked what is kept beside it to be read (`personal_load_shown`), once.
   mut shown_read : Bool
+  /// What each statement of a moved workspace this device said showed (`#shown`, kept as `statedAs`): its act, name
+  /// and role, by the entry's hash.
+  stated : Map[String, (String, String, String)]
 }
 
 fn PersonalState::new() -> PersonalState {
@@ -99,6 +102,7 @@ fn PersonalState::new() -> PersonalState {
     pins: 0,
     blocked: None,
     shown_read: false,
+    stated: Map::new(),
   }
 }
 
@@ -394,54 +398,58 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
             read(personal_prereg_key(sub), fn(prereg : Result[Option[base_codec::Json], String]) -> Unit {
               read(personal_tofu_wal_key(sub), fn(wal : Result[Option[base_codec::Json], String]) -> Unit {
                 read(personal_tofu_keep_key(sub), fn(keep : Result[Option[base_codec::Json], String]) -> Unit {
-                  // (what holds an act back that could not be read, or is no JSON, is not taken as none: nothing is
-                  // taken of this read, the acts waiting are refused, and the next act reads it all again)
-                  let bad = fn(r : Result[Option[base_codec::Json], String]) -> Bool {
-                    match r {
-                      Err(_) => true
-                      Ok(_) => false
-                    }
-                  }
-                  if bad(pending) || bad(genesis) || bad(prereg) || bad(wal) || bad(keep) {
-                    let_go()
-                    return
-                  }
-                  // (nor is one that was read and is not what it should be: a row of what waits that is no row, a
-                  // genesis kept that is no genesis of this person's; the disk stays as it is, the next act reads again)
-                  let rows = match pending {
-                    Ok(Some(v)) => match personal_pending_kept(v) {
-                      Some(xs) => xs
-                      None => {
-                        let_go()
-                        return
+                  read(personal_stated_key(sub), fn(stated : Result[Option[base_codec::Json], String]) -> Unit {
+                    // (what holds an act back that could not be read, or is no JSON, is not taken as none: nothing is
+                    // taken of this read, the acts waiting are refused, and the next act reads it all again)
+                    let bad = fn(r : Result[Option[base_codec::Json], String]) -> Bool {
+                      match r {
+                        Err(_) => true
+                        Ok(_) => false
                       }
                     }
-                    _ => []
-                  }
-                  let gen = match genesis {
-                    Ok(Some(g)) => match personal_genesis_kept(g, sub) {
-                      Some(x) => Some(x)
-                      None => {
-                        let_go()
-                        return
+                    if bad(pending) || bad(genesis) || bad(prereg) || bad(wal) || bad(keep) {
+                      let_go()
+                      return
+                    }
+                    // (nor is one that was read and is not what it should be: a row of what waits that is no row, a
+                    // genesis kept that is no genesis of this person's; the disk stays as it is, the next act reads again)
+                    let rows = match pending {
+                      Ok(Some(v)) => match personal_pending_kept(v) {
+                        Some(xs) => xs
+                        None => {
+                          let_go()
+                          return
+                        }
+                      }
+                      _ => []
+                    }
+                    let gen = match genesis {
+                      Ok(Some(g)) => match personal_genesis_kept(g, sub) {
+                        Some(x) => Some(x)
+                        None => {
+                          let_go()
+                          return
+                        }
+                      }
+                      _ => None
+                    }
+                    let present = fn(r : Result[Option[base_codec::Json], String]) -> Bool {
+                      match r {
+                        Ok(Some(_)) => true
+                        _ => false
                       }
                     }
-                    _ => None
-                  }
-                  let present = fn(r : Result[Option[base_codec::Json], String]) -> Bool {
-                    match r {
-                      Ok(Some(_)) => true
-                      _ => false
+                    // (decided before anything kept is let go of: while what an app from before keeps holds acts back, the
+                    // disk stays as it is)
+                    let foreign = present(prereg) || present(wal) || present(keep)
+                    if foreign {
+                      st.blocked = Some("kept by an app from before: a pre-registration or a vault set-up of this lock's")
                     }
-                  }
-                  // (decided before anything kept is let go of: while what an app from before keeps holds acts back, the
-                  // disk stays as it is)
-                  let foreign = present(prereg) || present(wal) || present(keep)
-                  if foreign {
-                    st.blocked = Some("kept by an app from before: a pre-registration or a vault set-up of this lock's")
-                  }
-                  self.personal_take_kept(fence, soft(aside), soft(left), rows, gen, !foreign)
-                  self.personal_loaded_now(st)
+                    self.personal_take_kept(fence, soft(aside), soft(left), rows, gen, !foreign)
+                    // (what statements showed, as kept: what is not of that shape is let be, as the TypeScript core does)
+                    personal_take_stated(st, soft(stated))
+                    self.personal_loaded_now(st)
+                  })
                 })
               })
             })
@@ -450,6 +458,27 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
       })
     })
   })
+}
+
+/// What statements showed, as kept (`statedAs`: `[hash, {act, name, role?}]` each), the last `STATED_KEPT`.
+fn personal_take_stated(st : PersonalState, v : Option[base_codec::Json]) -> Unit {
+  let xs = match v {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return
+  }
+  let from = if xs.length() > STATED_KEPT { xs.length() - STATED_KEPT } else { 0 }
+  for i in from..<xs.length() {
+    match xs[i] {
+      base_codec::Json::Arr(pair) => if pair.length() == 2 {
+        match (pair[0], proto_str(pair[1], "act"), proto_str(pair[1], "name")) {
+          (base_codec::Json::Str(h), Some(act), Some(name)) =>
+          st.stated.set(h, (act, name, match proto_str(pair[1], "role") { Some(r) => r; None => "" }))
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
 }
 
 /// The rows kept of what this device signed that waits (`pendingAs`), each one whole (an id, an entry, `waiting` or

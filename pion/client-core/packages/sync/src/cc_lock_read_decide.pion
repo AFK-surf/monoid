@@ -69,12 +69,12 @@ fn ClientCore::lock_read_decide_k(
   let ws = f.ws
   let p = self.lock_read_part(ws)
   if served.length() == 0 {
-    k(LockReadOut::{ got: false, err: None })
+    k(LockReadOut::{ got: false, err: None, cloud: true })
     return
   }
   // (a lock ended here since this read began: what it read is of before, and never pins that lock again)
   if p.ends != ends {
-    k(LockReadOut::{ got: true, err: None })
+    k(LockReadOut::{ got: true, err: None, cloud: false })
     return
   }
   let c = native_lock_crypto()
@@ -206,7 +206,7 @@ fn ClientCore::lock_read_decide_k(
     // (what this read brought that could not be kept: no end decided on what is kept without it, the sync to read again)
     match self.keep_moved_given(mf, logs, bodies) {
       Err(e) => {
-        k(LockReadOut::{ got: true, err: Some(e) })
+        k(LockReadOut::{ got: true, err: Some(e), cloud: false })
         return
       }
       Ok(_) => ()
@@ -269,16 +269,16 @@ fn ClientCore::lock_read_decide_k(
   let ended_all = all_none && (was.head.is_none() || (every_named_none && (!is_moved_was || moved_resets.is_some())))
   if ended_all {
     if changed {
-      k(LockReadOut::{ got: true, err: None })
+      k(LockReadOut::{ got: true, err: None, cloud: false })
       return
     }
     if was.head.is_none() {
-      k(LockReadOut::{ got: true, err: None })
+      k(LockReadOut::{ got: true, err: None, cloud: false })
       return
     }
     if was.cloud_only {
       // (a lock the cloud alone kept, every station it names keeping none: let go of here, the cloud's copy kept)
-      k(LockReadOut::{ got: true, err: match self.end_confirmed_lock(ws, was_g, was_h) { Err(e) => Some(e); Ok(_) => None } })
+      k(LockReadOut::{ got: true, err: match self.end_confirmed_lock(ws, was_g, was_h) { Err(e) => Some(e); Ok(_) => None }, cloud: false })
       return
     }
     self.lock_read_end_k(f, was, named, reset_ids, moved_resets, k)
@@ -379,7 +379,7 @@ fn ClientCore::lock_read_decide_k(
   self.lock_carry(ws, served)
   self.lock_carry_bodies(ws, served)
   self.lock_bring_moved(ws, served)
-  k(LockReadOut::{ got: true, err: err })
+  k(LockReadOut::{ got: true, err: err, cloud: false })
 }
 
 /// The chains that go on from the one held, longest first (`on.sort`).
@@ -491,7 +491,7 @@ fn ClientCore::lock_read_end_k(
 ) -> Unit {
   let ws = f.ws
   let failed : Array[Option[String]] = [None]
-  let done = fn() -> Unit { k(LockReadOut::{ got: true, err: failed[0] }) }
+  let done = fn() -> Unit { k(LockReadOut::{ got: true, err: failed[0], cloud: false }) }
   let (genesis, head) = match was.head {
     Some(h) => (h.genesis, h.hash)
     None => {
@@ -570,25 +570,8 @@ fn ClientCore::lock_read_end_k(
             done()
             return
           }
-          // (a refusal: kept, nothing recorded; unless the cloud keeps none already, a DELETE before having taken it
-          // and its answer lost: then ended here too, the cleanup done)
-          self.cloud_lock_req_k(f.sub, "GET", workspace_lock_path(ws), None, LOCK_ASKED_MS, fn() -> Bool { self.lock_read_stands(f) }, fn(again : CloudLockStep) -> Unit {
-            match again {
-              CloudLockStep::Done(j) =>
-              match classify_station_lock_reply(j) {
-                StationLockReply::Empty =>
-                if still() {
-                  end(false)
-                  if failed[0].is_none() {
-                    self.clear_reset_genesis(ws)
-                  }
-                }
-                _ => ()
-              }
-              CloudLockStep::Refused(_, _, _) => ()
-            }
-            done()
-          })
+          // (a refusal: kept, nothing recorded; the cloud's conditional DELETE of a lock it keeps none of answers as done)
+          done()
         }
       }
     })

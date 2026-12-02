@@ -76,7 +76,7 @@ fn RdWorld::read(self : RdWorld, stations : Array[String]) -> LockReadOut {
   let _ = self.rt.run_ready()
   match out[0] {
     Some(o) => o
-    None => LockReadOut::{ got: false, err: Some("not answered") }
+    None => LockReadOut::{ got: false, err: Some("not answered"), cloud: false }
   }
 }
 
@@ -167,8 +167,12 @@ test "read once: the cloud not reached keeps the lock and its cleanup to finish;
   rd_must(w.core.reset_genesis_held(LW_WS) == Some((w.genesis(), w.head(), false)), "the cleanup kept to finish")
   let w2 = rd_world("rd-409", "owner")
   w2.both_reset()
-  let _ = w2.read([mv_st(), mv_st2()])
+  let out : Array[Option[LockReadOut]] = [None]
+  w2.core.read_lock_of_k(LW_WS, [mv_st(), mv_st2()], fn(o : LockReadOut) -> Unit { out[0] = Some(o) })
+  let _ = w2.rt.run_ready()
   w2.cloud.reply(409, base_codec::json_obj([("error", base_codec::json_str("lock_refused"))]))
+  rd_must(out[0].is_some(), "the read ended with the refusal")
+  rd_must(w2.cloud.waiting() == 0 && w2.cloud.asked.length() == 1, "nothing more asked of the cloud")
   rd_must(w2.held() && w2.core.reset_genesis_held(LW_WS).is_none(), "a refusal: kept, nothing recorded")
 }
 

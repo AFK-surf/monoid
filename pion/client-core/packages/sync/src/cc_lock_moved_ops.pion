@@ -361,7 +361,7 @@ fn ClientCore::web_moved_k(self : ClientCore, ws : String, id : String, kind : S
       }
       Err(e) => k(Err(e))
     }
-  })
+  }, stands=Some(fn() -> Bool { self.moved_read_stands(mf) }))
 }
 
 /// Whether the person's own log already took device `id` off (`web.remove`, or `device.remove` of it by id or key).
@@ -414,7 +414,15 @@ fn ClientCore::personal_removed(self : ClientCore, id : String) -> Bool {
 
 /// personal-lock.ts `web`: a web page's entry on the person's own lock, the person asked once, what lost its place
 /// signed again first, in the person's turn.
-fn ClientCore::personal_web_k(self : ClientCore, fence : PersonalFence, kind : String, body : form::Json, reason : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::personal_web_k(
+  self : ClientCore,
+  fence : PersonalFence,
+  kind : String,
+  body : form::Json,
+  reason : String,
+  k : (Result[Unit, protocol::CoreError]) -> Unit,
+  stands : Option[() -> Bool] = None,
+) -> Unit {
   match self.personal_blocked_err() {
     Some(e) => {
       k(Err(e))
@@ -468,7 +476,7 @@ fn ClientCore::personal_web_k(self : ClientCore, fence : PersonalFence, kind : S
         self.personal_sign_here_k(fence, handle, kind, body, false, 0, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
           done()
           finish(r)
-        })
+        }, stands=stands)
       })
     })
   })

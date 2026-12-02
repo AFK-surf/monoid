@@ -7,28 +7,34 @@
 import "base_codec"
 import "form"
 
-/// `read`: the stations, then the cloud where none of them answered.
+/// `read`: the stations, then the cloud where no station's word counted (none asked, none reached, none of today's);
+/// never where what it was asked under went (the account, the workspace theirs, a lock ended here meanwhile), and never
+/// after one answered or what it brought could not be written.
 fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> Unit) -> Unit {
+  let f = self.lock_read_fence(ws)
+  let ends = self.lock_read_part(ws).ends
   self.read_lock_of_k(ws, self.lock_stations(ws), fn(out : LockReadOut) -> Unit {
-    if out.got || out.err.is_some() {
+    if out.got || !out.cloud || !self.lock_read_stands(f) || self.lock_read_part(ws).ends != ends {
       k(out)
       return
     }
-    self.read_lock_cloud_k(ws, k)
+    self.read_lock_cloud_k(f, ends, k)
   })
 }
 
-/// `readOnce`: the cloud's chain of `ws`, checked here (its `ws`, its signatures, its head its own), held where it may
-/// be: as the cloud's alone where none is held or the one held is off, through the one way a chain is held.
-fn ClientCore::read_lock_cloud_k(self : ClientCore, ws : String, k : (LockReadOut) -> Unit) -> Unit {
-  let f = self.lock_read_fence(ws)
-  let nothing = LockReadOut::{ got: false, err: None }
-  if !self.lock_read_stands(f) {
+/// `readOnce`: the cloud's chain of `f.ws`, checked here (its `ws`, its signatures, its head its own), held where it
+/// may be: as the cloud's alone where none is held or the one held is off, through the one way a chain is held; only
+/// while what the read was asked under stands and no lock ended here since it began (`ends`).
+fn ClientCore::read_lock_cloud_k(self : ClientCore, f : LockReadFence, ends : Int, k : (LockReadOut) -> Unit) -> Unit {
+  let ws = f.ws
+  let nothing = LockReadOut::{ got: false, err: None, cloud: false }
+  let stands = fn() -> Bool { self.lock_read_stands(f) && self.lock_read_part(ws).ends == ends }
+  if !stands() {
     k(nothing)
     return
   }
-  self.cloud_lock_req_k(f.sub, "GET", workspace_lock_path(ws), None, LOCK_ASKED_MS, fn() -> Bool { self.lock_read_stands(f) }, fn(step : CloudLockStep) -> Unit {
-    if !self.lock_read_stands(f) {
+  self.cloud_lock_req_k(f.sub, "GET", workspace_lock_path(ws), None, LOCK_ASKED_MS, stands, fn(step : CloudLockStep) -> Unit {
+    if !stands() {
       k(nothing)
       return
     }
@@ -83,14 +89,14 @@ fn ClientCore::read_lock_cloud_k(self : ClientCore, ws : String, k : (LockReadOu
     }
     if active {
       self.hold_cloud_chain(ws, entries)
-      k(LockReadOut::{ got: true, err: None })
+      k(LockReadOut::{ got: true, err: None, cloud: false })
       return
     }
     match self.apply_lock_chain_for_workspace(ws, entries, head.genesis, emit_rejected=false, cloud_only=true, from_station=false) {
-      Ok(_) => k(LockReadOut::{ got: true, err: None })
+      Ok(_) => k(LockReadOut::{ got: true, err: None, cloud: false })
       Err(msg) =>
       if msg.contains("failed to persist lock state") || msg.contains("persisted lock state unreadable") {
-        k(LockReadOut::{ got: false, err: Some(msg) })
+        k(LockReadOut::{ got: false, err: Some(msg), cloud: false })
       } else {
         k(nothing)
       }

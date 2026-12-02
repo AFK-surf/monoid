@@ -282,6 +282,7 @@ fn ClientCore::personal_commit_k(
   adding : Array[form::Json],
   once : Bool,
   k : (PersonalCommit) -> Unit,
+  stands : Option[() -> Bool] = None,
 ) -> Unit {
   let sub = fence.sub
   let c = native_lock_crypto()
@@ -295,8 +296,23 @@ fn ClientCore::personal_commit_k(
     let left = deadline - self.rt.now()
     if left <= 0L { 0 } else if left > CLOUD_WRITE_MS.to_int64() { CLOUD_WRITE_MS } else { left.to_int() }
   }
-  let may = fn() -> Bool { self.rt.now() < deadline && self.personal_fence_broken(fence).is_none() }
+  // (`stands`: what the act was asked under beside the account, a moved workspace's: nothing sent once it went)
+  let also = fn() -> Bool {
+    match stands {
+      Some(st) => st()
+      None => true
+    }
+  }
+  let may = fn() -> Bool { self.rt.now() < deadline && self.personal_fence_broken(fence).is_none() && also() }
+  // (what is sent asks both; what the cloud answered is taken under the account alone: a statement the cloud took is
+  // the person's log, whatever became of the workspace meanwhile)
   let stale = fn() -> Option[protocol::CoreError] { self.personal_fence_broken(fence) }
+  let send_stale = fn() -> Option[protocol::CoreError] {
+    match self.personal_fence_broken(fence) {
+      Some(e) => Some(e)
+      None => if also() { None } else { Some(self.gate_err()) }
+    }
+  }
   let all_present = fn(entries : Array[form::Json], wanted : Array[form::Json]) -> Bool { lock_all_present(entries, wanted, c) }
   // One POST, sent again where the cloud limited it (`rate_limited`), within the deadline, room kept for the read that
   // finds out what a lost answer did.
@@ -313,7 +329,7 @@ fn ClientCore::personal_commit_k(
     let body = base_codec::json_obj(fields)
     let attempt : Array[(Int) -> Unit] = [fn(_t : Int) -> Unit { () }]
     attempt[0] = fn(tries : Int) -> Unit {
-      match stale() {
+      match send_stale() {
         Some(e) => {
           pk(CloudLockStep::Refused(e, 0, base_codec::json_null()))
           return
@@ -601,10 +617,18 @@ fn ClientCore::personal_sign_here_k(
   tries : Int,
   from : Option[String],
   k : (Result[Unit, protocol::CoreError]) -> Unit,
+  stands : Option[() -> Bool] = None,
 ) -> Unit {
   match self.personal_fence_broken(fence) {
     Some(e) => {
       k(Err(e))
+      return
+    }
+    None => ()
+  }
+  match stands {
+    Some(st) => if !st() {
+      k(Err(self.gate_err()))
       return
     }
     None => ()
@@ -654,7 +678,7 @@ fn ClientCore::personal_sign_here_k(
     Some(f) => st.again.set(h, f)
     None => ()
   }
-  self.personal_commit_k(fence, chain, [e], once, fn(out : PersonalCommit) -> Unit {
+  self.personal_commit_k(fence, chain, [e], once, stands=stands, fn(out : PersonalCommit) -> Unit {
     match self.personal_fence_broken(fence) {
       Some(err) => {
         k(Err(err))

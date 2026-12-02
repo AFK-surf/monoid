@@ -423,7 +423,7 @@ fn ClientCore::say_moved_k(
         k(Ok(base_codec::json_null()))
       }
     }
-  })
+  }, stands=Some(fn() -> Bool { self.moved_read_stands(mf) }))
 }
 
 /// `notInEffect`: a statement taken that did not take effect (someone decided otherwise meanwhile), shown as a failed
