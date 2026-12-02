@@ -869,7 +869,7 @@ test "accounts.profiles.priorities batch updates owned profile priorities and re
 }
 
 test "accounts.profiles.put allows workspace edits only on owned profiles" {
-  let (_, _, api, _, mem_fs, _) = make_mem_whole_api_fixture()
+  let (_, _, api, _, mem_fs, hooks) = make_mem_whole_api_fixture()
   let owner = make_test_viewer("owner@example.com", "u-owner", "ws-home", true, "owner")
   let seed = "{\"profiles\":[{\"id\":\"p-own\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"p-bor\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"host\":\"aaaa\",\"workspaces\":[\"ws-home\",\"ws-joined\"]}}]}"
   let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", seed, 384)
@@ -899,5 +899,34 @@ test "accounts.profiles.put allows workspace edits only on owned profiles" {
   match (api.admin.host.call)("accounts.profiles.put", req, ["p-own"], base_codec::json_obj([("withheld", base_codec::json_arr([])), ("workspaces", base_codec::json_arr([]))])) {
     Err(e) => if e.status != 400 { panic("both withheld and workspaces must return 400") }
     Ok(_) => panic("both withheld and workspaces must fail")
+  }
+  // Unified enabled/withheld convergence when full workspaces are known
+  hooks.full_workspaces = Some(fn() -> Array[String] { ["ws-home", "ws-joined"] })
+  match (api.admin.host.call)("accounts.profiles.put", req, ["p-own"], base_codec::json_obj([("withheld", base_codec::json_arr([base_codec::json_str("ws-home"), base_codec::json_str("ws-joined")]))])) {
+    Ok(res) => {
+      let prof = base_codec::json_get(res, "profile").unwrap_or(base_codec::json_obj([]))
+      if station_common::json_bool_field(prof, "enabled") != Some(false) { panic("withholding all workspaces must collapse to enabled=false") }
+      if base_codec::json_get(prof, "withheld").is_some() { panic("global disable must clear withheld") }
+    }
+    Err(e) => panic("all-withheld put failed: " + e.message)
+  }
+  // Re-enabling a single workspace from global disable atomically sets enabled=true and withholds the rest
+  match (api.admin.host.call)("accounts.profiles.put", req, ["p-own"], base_codec::json_obj([("enabled", base_codec::json_bool(true)), ("withheld", base_codec::json_arr([base_codec::json_str("ws-joined")]))])) {
+    Ok(res) => {
+      let prof = base_codec::json_get(res, "profile").unwrap_or(base_codec::json_obj([]))
+      if station_common::json_bool_field(prof, "enabled") == Some(false) { panic("re-enabling one workspace must clear enabled=false") }
+      let wh = station_common::json_str_list(prof, "withheld")
+      if wh.length() != 1 || wh[0] != "ws-joined" { panic("expected only ws-joined withheld") }
+    }
+    Err(e) => panic("re-enable single ws failed: " + e.message)
+  }
+  // Explicit global disable clears withheld
+  match (api.admin.host.call)("accounts.profiles.put", req, ["p-own"], base_codec::json_obj([("enabled", base_codec::json_bool(false))])) {
+    Ok(res) => {
+      let prof = base_codec::json_get(res, "profile").unwrap_or(base_codec::json_obj([]))
+      if station_common::json_bool_field(prof, "enabled") != Some(false) { panic("explicit disable must set enabled=false") }
+      if base_codec::json_get(prof, "withheld").is_some() { panic("explicit disable must clear withheld") }
+    }
+    Err(e) => panic("explicit disable failed: " + e.message)
   }
 }

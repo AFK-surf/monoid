@@ -284,6 +284,31 @@ describe("the accounts routes", { concurrency: true }, () => {
       assert.equal(gone.length, 2);
       assert.equal(t.accounts.profilesView(joinedAdmin).find((p) => p.id === "sh-cue")?.serves, true);
       assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "sh-cue")?.serves, true);
+      // Turning off the last remaining workspace collapses to global disable (enabled: false, withheld cleared).
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: ["W1", "W2"] }, homeOwner))[0], 200);
+      assert.equal(t.profile("cc")?.enabled, true);
+      assert.deepEqual(t.profile("cc")?.withheld, ["W1", "W2"]);
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: ["W1", "W2", "W3"] }, homeOwner))[0], 200);
+      assert.equal(t.profile("cc")?.enabled, false);
+      assert.equal(t.profile("cc")?.withheld, undefined);
+      assert.deepEqual(gone.at(-1), ["cc", undefined]);
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.withheld, undefined);
+      // Re-enabling a single workspace from global disable atomically restores enabled and withholds the rest.
+      assert.equal((await t.call("PUT", "/profiles/cc", { enabled: true, withheld: ["W2", "W3"] }, homeOwner))[0], 200);
+      assert.equal(t.profile("cc")?.enabled, true);
+      assert.deepEqual(t.profile("cc")?.withheld, ["W2", "W3"]);
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.serves, true);
+      assert.equal(t.accounts.profilesView(joinedAdmin).find((p) => p.id === "cc")?.serves, false);
+      // Explicit global disable clears withheld to canonical form.
+      assert.equal((await t.call("PUT", "/profiles/cc", { enabled: false }, homeOwner))[0], 200);
+      assert.equal(t.profile("cc")?.enabled, false);
+      assert.equal(t.profile("cc")?.withheld, undefined);
+      // Explicit global enable restores every workspace.
+      assert.equal((await t.call("PUT", "/profiles/cc", { enabled: true, withheld: [] }, homeOwner))[0], 200);
+      assert.equal(t.profile("cc")?.enabled, true);
+      assert.equal(t.profile("cc")?.withheld, undefined);
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.serves, true);
+      assert.equal(t.accounts.profilesView(joinedAdmin).find((p) => p.id === "cc")?.serves, true);
     } finally { await t.close(); }
   });
 

@@ -4190,7 +4190,7 @@ test "older station without profileDisabledModels disables model checkboxes and 
 }
 
 ///|
-test "profileWithheld station lists all full workspaces (including home) and toggles withheld per workspace" {
+test "profileWithheld station manages all full workspaces in the disable modal and toggles withheld per workspace" {
   let calls : Array[(String, Json)] = []
   let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
     {
@@ -4201,10 +4201,16 @@ test "profileWithheld station lists all full workspaces (including home) and tog
       },
     }
   })
-  assert_true(t.find("Workspace") is Some(_), msg="all-workspaces heading shown")
+  assert_true(t.find("可用 workspace") is Some(_), msg="available workspaces row shown in settings")
+  assert_true(t.find("全部") is Some(_), msg="summary shows all when every workspace is enabled")
+  assert_true(t.find("此 workspace 已停用") is None, msg="no disabledHere pill while enabled")
+  assert_true(t.query(Switch, label="星火工作室") is None, msg="duplicate bottom workspace section is removed on profileWithheld stations")
+  // Open disable management modal from the settings row.
+  t.tap_text("可用 workspace")
+  presented_in(t)
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="home workspace starts enabled")
   assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On), msg="joined workspace starts enabled")
-  assert_true(t.find("此 workspace 已停用") is None, msg="no disabledHere pill while enabled")
+  assert_true(t.find("当前 workspace") is Some(_), msg="current workspace tag shown")
   // Turn off home workspace ws1
   t.click(Switch, label="星火工作室")
   t.frame()
@@ -4213,20 +4219,22 @@ test "profileWithheld station lists all full workspaces (including home) and tog
   assert_eq(field(field(Some(calls[0].1), "input"), "withheld"), Some(Json::array([Json::string("ws1")])))
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off), msg="home workspace toggled off")
   assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On), msg="joined workspace unaffected")
-  assert_true(t.find("此 workspace 已停用") is Some(_), msg="disabledHere pill shown when current workspace is withheld")
   // Turn home workspace ws1 back on
   t.click(Switch, label="星火工作室")
   t.frame()
   assert_eq(calls.length(), 2)
   assert_eq(field(field(Some(calls[1].1), "input"), "withheld"), Some(Json::array([])))
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="home workspace re-enabled")
+  t.click(Button, label="完成")
+  t.run_for(@motion.presence_out_ms)
   assert_true(t.find("此 workspace 已停用") is None, msg="disabledHere pill cleared")
   assert_eq(t.audit(), [])
 }
 
 ///|
-test "borrowed profile has no workspace switches" {
+test "borrowed profile has no workspace switches or available workspaces row" {
   let t = setting_tester(Profile("ws1/st1", "bx"), 1280.0, h=2400.0, mode="settings-profile-copy-workspaces")
+  assert_true(t.find("可用 workspace") is None)
   assert_true(t.find("Workspace") is None)
   assert_true(t.find("星火工作室") is None)
   assert_true(t.find("个人") is None)
@@ -4234,14 +4242,299 @@ test "borrowed profile has no workspace switches" {
 }
 
 ///|
-test "a withheld home workspace keeps its switch when the other workspace only runs tasks" {
+test "a withheld home workspace keeps its modal row when the other workspace only runs tasks" {
   let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces-off-home-only")
   assert_true(t.find("此 workspace 已停用") is Some(_))
+  assert_true(t.find("可用 workspace") is Some(_))
+  t.tap_text("可用 workspace")
+  presented_in(t)
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
-  assert_true(t.find("个人") is None)
+  assert_true(t.query(Switch, label="个人") is None)
   t.click(Switch, label="星火工作室")
   t.frame()
+  t.click(Button, label="完成")
+  t.run_for(@motion.presence_out_ms)
   assert_true(t.find("此 workspace 已停用") is None)
-  assert_true(t.find("Workspace") is None)
+  assert_true(t.find("可用 workspace") is None)
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "workspace switches and global disable stay synchronized in the disable management modal" {
+  let calls : Array[(String, Json)] = []
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
+    {
+      ..s,
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        (s.call)(name, params, done)
+      },
+    }
+  })
+  t.tap_text("可用 workspace")
+  presented_in(t)
+  // Turning off the first workspace withholds it only.
+  t.click(Switch, label="星火工作室")
+  t.frame()
+  assert_eq(calls.length(), 1)
+  assert_eq(field(field(Some(calls[0].1), "input"), "withheld"), Some(Json::array([Json::string("ws1")])))
+  assert_eq(field(field(Some(calls[0].1), "input"), "enabled"), None)
+  // Turning off the last remaining workspace collapses to global disable (enabled: false, withheld: []).
+  t.click(Switch, label="个人")
+  t.frame()
+  assert_eq(calls.length(), 2)
+  assert_eq(field(field(Some(calls[1].1), "input"), "enabled"), Some(Json::boolean(false)))
+  assert_eq(field(field(Some(calls[1].1), "input"), "withheld"), Some(Json::array([])))
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+  assert_false(t.get(Button, label="全部启用").disabled, msg="enable-all button enabled when disabled")
+  assert_true(t.get(Button, label="全部停用").disabled, msg="disable-all button disabled when already disabled")
+  // Turning on one workspace from global disable enables only that workspace.
+  t.click(Switch, label="星火工作室")
+  t.frame()
+  assert_eq(calls.length(), 3)
+  assert_eq(field(field(Some(calls[2].1), "input"), "enabled"), Some(Json::boolean(true)))
+  assert_eq(field(field(Some(calls[2].1), "input"), "withheld"), Some(Json::array([Json::string("ws2")])))
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+  assert_false(t.get(Button, label="全部启用").disabled)
+  assert_false(t.get(Button, label="全部停用").disabled)
+  t.click(Button, label="完成")
+  t.run_for(@motion.presence_out_ms)
+  assert_true(t.find("此 workspace 已停用") is None)
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "multi-workspace profile menu opens disable management modal with bulk disable confirm and enable all" {
+  let calls : Array[(String, Json)] = []
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
+    {
+      ..s,
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        (s.call)(name, params, done)
+      },
+    }
+  })
+  // 1. Header overflow menu has a single "管理启停" item instead of bare "停用".
+  t.click(Button, label="更多")
+  presented_in(t)
+  assert_true(t.query(MenuItem, label="管理启停") is Some(_))
+  assert_true(t.query(MenuItem, label="停用") is None, msg="ambiguous bare Disable item is replaced")
+  t.click(MenuItem, label="管理启停")
+  presented_in(t)
+  // 2. Disable all opens a confirm listing all affected workspaces.
+  t.click(Button, label="全部停用")
+  presented_in(t)
+  assert_true(t.find("星火工作室、个人") is Some(_), msg="confirm lists affected workspaces")
+  let confirms = t.all(Button, label="全部停用")
+  let (cx, cy, cw, ch) = confirms[confirms.length() - 1].rect
+  t.tap(cx + cw / 2.0, cy + ch / 2.0)
+  t.run_for(@motion.presence_out_ms)
+  assert_eq(calls.length(), 1)
+  assert_eq(field(field(Some(calls[0].1), "input"), "enabled"), Some(Json::boolean(false)))
+  assert_eq(field(field(Some(calls[0].1), "input"), "withheld"), Some(Json::array([])))
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+  // 3. Enable all restores every workspace in one request.
+  t.click(Button, label="全部启用")
+  t.frame()
+  assert_eq(calls.length(), 2)
+  assert_eq(field(field(Some(calls[1].1), "input"), "enabled"), Some(Json::boolean(true)))
+  assert_eq(field(field(Some(calls[1].1), "input"), "withheld"), Some(Json::array([])))
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On))
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "disable management modal supports rapid consecutive toggles of different switches while requests are in flight" {
+  let srv_enabled = @signals.signal(true)
+  let srv_withheld : @signals.Signal[Array[String]] = @signals.signal([])
+  let in_flight_doing = @signals.signal(false)
+  let pending : Array[(Json, (Result[Json, Json]) -> Unit)] = []
+  let sent_inputs : Array[Json] = []
+  let memberships_three : Json = {
+    "manages": true,
+    "workspaces": [
+      { "workspace": "ws1", "name": "星火工作室", "home": true, "mode": "full" },
+      { "workspace": "ws2", "name": "个人", "home": false, "mode": "full" },
+      { "workspace": "ws3", "name": "实验室", "home": false, "mode": "full" },
+    ],
+  }
+  fn patch_cc(v : Json, en : Bool, wh : Array[String]) -> Json {
+    match v {
+      Object(o) if o.get("id") == Some(Json::string("cc")) && o.contains("available") => {
+        let p = o.copy()
+        p["enabled"] = Json::boolean(en)
+        p["checkTone"] = Json::string(if en { "green" } else { "neutral" })
+        p["checkText"] = Json::string(if en { "可用" } else { "已停用" })
+        if en && wh.length() > 0 {
+          p["withheld"] = Json::array(wh.map(Json::string))
+        } else {
+          p.remove("withheld")
+        }
+        p["serves"] = Json::boolean(en && !wh.contains("ws1"))
+        Json::object(p)
+      }
+      Object(o) => {
+        let p = o.copy()
+        for k, x in o {
+          p[k] = patch_cc(x, en, wh)
+        }
+        Json::object(p)
+      }
+      Array(a) => Json::array(a.map(fn(x) { patch_cc(x, en, wh) }))
+      _ => v
+    }
+  }
+  fn finish_next(ok : Bool) -> Unit {
+    let (params, done) = pending.remove(0)
+    in_flight_doing.set(pending.length() > 0)
+    if ok {
+      let input = field(Some(params), "input")
+      let next_en = if has(input, "enabled") { flag(input, "enabled") } else { @signals.untracked(fn() { srv_enabled.get() }) }
+      let next_wh = if !next_en {
+        []
+      } else if field(input, "withheld") is Some(Array(_)) {
+        strings(input, "withheld")
+      } else {
+        @signals.untracked(fn() { srv_withheld.get() })
+      }
+      srv_enabled.set(next_en)
+      srv_withheld.set(next_wh)
+      done(Ok(obj([])))
+    } else {
+      done(Err(obj([("message", Json::string("network failed"))])))
+    }
+    in_flight_doing.set(pending.length() > 0)
+  }
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        if name == "memberships" {
+          return { value: Some(memberships_three), version: 1, error: None }
+        }
+        if name == "doing" {
+          let list : Array[Json] = if in_flight_doing.get() {
+            [{ "call": "profile.put", "params": { "station": "ws1/st1", "id": "cc" } }]
+          } else {
+            []
+          }
+          return { value: Some({ "doing": Json::array(list) }), version: 1, error: None }
+        }
+        let r = s.topic(name, params).get().snapshot()
+        let en = srv_enabled.get()
+        let wh = srv_withheld.get()
+        { ..r, value: r.value.map(fn(v) { patch_cc(v, en, wh) }) }
+      },
+      call: fn(name, params, done) {
+        if name == "profile.put" {
+          sent_inputs.push(field(Some(params), "input").unwrap_or(obj([])))
+          pending.push((params, done))
+          in_flight_doing.set(true)
+        } else {
+          (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t.tap_text("可用 workspace")
+  presented_in(t)
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On))
+  assert_eq(t.get(Switch, label="实验室").check, Some(@view.Check::On))
+
+  // 1. Toggle ws1 OFF -> Req 1 in flight, all other switches remain enabled & interactive (no loading lock).
+  t.click(Switch, label="星火工作室")
+  t.frame()
+  assert_eq(sent_inputs.length(), 1)
+  assert_eq(field(Some(sent_inputs[0]), "withheld"), Some(Json::array([Json::string("ws1")])))
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
+  assert_false(t.get(Switch, label="星火工作室").disabled, msg="toggled switch stays interactive")
+  assert_false(t.get(Switch, label="个人").disabled, msg="other switch must not be blocked by loading")
+  assert_false(t.get(Switch, label="实验室").disabled, msg="third switch must not be blocked by loading")
+
+  // 2. While Req 1 is STILL in flight, rapidly toggle ws2 OFF then ws3 OFF.
+  t.click(Switch, label="个人")
+  t.frame()
+  assert_eq(sent_inputs.length(), 1, msg="queued while Req 1 is in flight (no overlapping RPC)")
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="实验室").check, Some(@view.Check::On))
+  t.click(Switch, label="实验室")
+  t.frame()
+  assert_eq(sent_inputs.length(), 1, msg="still serialized behind Req 1")
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="实验室").check, Some(@view.Check::Off))
+  assert_false(t.get(Button, label="全部启用").disabled, msg="optimistic collapse enables enable-all immediately")
+  assert_true(t.get(Button, label="全部停用").disabled, msg="optimistic collapse disables disable-all immediately")
+
+  // 3. Req 1 returns (server only has ws1 withheld): ws2 & ws3 must NOT flicker back on, and Req 2 coalesces ws2+ws3 -> global disable.
+  finish_next(true)
+  t.frame()
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off), msg="ws2 must not flicker back on when Req 1 resolves")
+  assert_eq(t.get(Switch, label="实验室").check, Some(@view.Check::Off), msg="ws3 must not flicker back on when Req 1 resolves")
+  assert_eq(sent_inputs.length(), 2, msg="coalesced follow-up dispatched once Req 1 settled")
+  assert_eq(field(Some(sent_inputs[1]), "enabled"), Some(Json::boolean(false)))
+  assert_eq(field(Some(sent_inputs[1]), "withheld"), Some(Json::array([])))
+  finish_next(true)
+  t.frame()
+  assert_eq(pending.length(), 0)
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="实验室").check, Some(@view.Check::Off))
+
+  // 4. From globally disabled, rapidly turn ON ws1 then ws2 while Req 3 is in flight.
+  t.click(Switch, label="星火工作室")
+  t.frame()
+  assert_eq(sent_inputs.length(), 3)
+  assert_eq(field(Some(sent_inputs[2]), "enabled"), Some(Json::boolean(true)))
+  assert_eq(field(Some(sent_inputs[2]), "withheld"), Some(Json::array([Json::string("ws2"), Json::string("ws3")])))
+  t.click(Switch, label="个人")
+  t.frame()
+  assert_eq(sent_inputs.length(), 3)
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On))
+  assert_eq(t.get(Switch, label="实验室").check, Some(@view.Check::Off))
+  finish_next(true)
+  t.frame()
+  assert_eq(sent_inputs.length(), 4)
+  assert_eq(field(Some(sent_inputs[3]), "enabled"), None, msg="profile is already enabled after Req 3, so Req 4 sends withheld only")
+  assert_eq(field(Some(sent_inputs[3]), "withheld"), Some(Json::array([Json::string("ws3")])))
+  finish_next(true)
+  t.frame()
+  assert_eq(pending.length(), 0)
+
+  // 5. Toggle ws3 ON -> OFF -> ON while Req 5 is in flight: final desired equals Req 5, so no redundant Req 6.
+  t.click(Switch, label="实验室")
+  t.frame()
+  assert_eq(sent_inputs.length(), 5)
+  assert_eq(field(Some(sent_inputs[4]), "withheld"), Some(Json::array([])))
+  t.click(Switch, label="实验室")
+  t.frame()
+  t.click(Switch, label="实验室")
+  t.frame()
+  finish_next(true)
+  t.frame()
+  assert_eq(sent_inputs.length(), 5, msg="no redundant request when desired matches confirmed state")
+  assert_eq(pending.length(), 0)
+
+  // 6. Failure rolls back optimistic switches to confirmed server state and unlocks queue.
+  t.click(Switch, label="星火工作室")
+  t.frame()
+  t.click(Switch, label="个人")
+  t.frame()
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+  assert_eq(sent_inputs.length(), 6)
+  finish_next(false)
+  t.frame()
+  assert_eq(pending.length(), 0)
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="rolls back to confirmed server state on error")
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On), msg="queued switch also rolls back on error")
   assert_eq(t.audit(), [])
 }

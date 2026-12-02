@@ -471,6 +471,10 @@ fn dispatch_accounts_op(
           Err(err) => return Err(err)
         }
       }
+      if !borrowed {
+        let all_ws = match hooks.full_workspaces { Some(f) => f(), None => [] }
+        entry = normalize_owned_profile_availability(entry, body, all_ws)
+      }
       for mf in ["models", "disabledModels"] {
         match base_codec::json_get(body, mf) {
           None => ()
