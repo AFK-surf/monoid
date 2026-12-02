@@ -4,23 +4,26 @@ import "base_codec"
 import "sql"
 
 fn mention_tables() -> String {
+  "CREATE TABLE mention_cursor(station TEXT,archived INTEGER,id TEXT); " +
+  "INSERT INTO mention_cursor VALUES('',-1,''); " +
+  "CREATE TABLE mention_station(scope INTEGER PRIMARY KEY,station TEXT UNIQUE NOT NULL); " +
   "CREATE TABLE mention_reading(token TEXT PRIMARY KEY, first TEXT NOT NULL, second TEXT) WITHOUT ROWID; " +
   "CREATE TABLE mention_case(letter TEXT PRIMARY KEY, folded TEXT NOT NULL) WITHOUT ROWID; " +
   "CREATE TABLE mention_doc(station TEXT, id TEXT, thread INTEGER, session TEXT, agents TEXT NOT NULL, " +
   "  last_active INTEGER NOT NULL, opened INTEGER, PRIMARY KEY(station,id)) WITHOUT ROWID; " +
-  "CREATE INDEX mention_recent_v1 ON mention_doc(station,opened DESC,last_active DESC,id); " +
+  "CREATE INDEX mention_recent_v2 ON mention_doc(station,opened DESC,last_active DESC,id); " +
   "CREATE INDEX mention_thread ON mention_doc(station,thread); " +
   "CREATE TABLE mention_text(station TEXT,id TEXT,kind INTEGER,raw TEXT NOT NULL,PRIMARY KEY(station,id,kind)) WITHOUT ROWID; " +
-  "CREATE TABLE mention_field(station TEXT,id TEXT,kind INTEGER,text TEXT NOT NULL,starts TEXT,PRIMARY KEY(station,id,kind)) WITHOUT ROWID; " +
-  "CREATE TABLE mention_post(station TEXT,kind INTEGER,head TEXT,id TEXT,pos INTEGER,PRIMARY KEY(station,kind,head,id,pos)) WITHOUT ROWID; " +
-  "CREATE INDEX mention_post_doc ON mention_post(station,id,kind); "
+  "CREATE TABLE mention_field(field INTEGER PRIMARY KEY,station TEXT,id TEXT,kind INTEGER,text TEXT NOT NULL,starts TEXT,UNIQUE(station,id,kind)); " +
+  "CREATE TABLE mention_post(scope INTEGER,kind INTEGER,head TEXT,field INTEGER,pos INTEGER,PRIMARY KEY(scope,kind,head,field,pos)) WITHOUT ROWID; " +
+  "CREATE INDEX mention_post_doc ON mention_post(field); "
 }
 
 // Store literal text (0 and 3), full spellings (1) and initials (2). A phrase consumes two Han characters.
 // Carry its second syllable to the next position so both syllables have searchable starts.
 fn mention_index_fields() -> String {
   "CREATE TRIGGER mention_derive AFTER INSERT ON mention_text BEGIN " +
-  "  INSERT INTO mention_field " +
+  "  INSERT INTO mention_field(station,id,kind,text,starts) " +
   "  WITH RECURSIVE chars(pos,ch,reading,carry) AS ( " +
   "    SELECT 0,'','','' UNION ALL " +
   "    SELECT pos+1,coalesce(f.folded,substr(NEW.raw,pos+1,1)), " +
@@ -30,27 +33,27 @@ fn mention_index_fields() -> String {
   "    LEFT JOIN mention_reading pair ON NEW.kind=0 AND pair.token=substr(NEW.raw,pos+1,2) AND pair.second IS NOT NULL " +
   "    LEFT JOIN mention_reading single ON NEW.kind=0 AND single.token=substr(NEW.raw,pos+1,1) " +
   "    WHERE pos<length(NEW.raw)), " +
-  "  letters AS (SELECT ch,reading, " +
+  "  letters AS (SELECT pos,ch,reading, " +
   "    sum(length(reading)) OVER (ORDER BY pos ROWS UNBOUNDED PRECEDING)-length(reading)+1 AS start " +
-  "    FROM chars WHERE pos>0 ORDER BY pos), " +
-  "  fields AS (SELECT coalesce(group_concat(ch,''),'') AS literal, " +
-  "    coalesce(group_concat(reading,''),'') AS full,coalesce(group_concat(substr(reading,1,1),''),'') AS initials, " +
-  "    json_group_array(start) FILTER (WHERE reading<>' ') AS starts FROM letters) " +
+  "    FROM chars WHERE pos>0), " +
+  "  fields AS (SELECT coalesce(group_concat(ch,'' ORDER BY pos),'') AS literal, " +
+  "    coalesce(group_concat(reading,'' ORDER BY pos),'') AS full,coalesce(group_concat(substr(reading,1,1),'' ORDER BY pos),'') AS initials, " +
+  "    json_group_array(start ORDER BY pos) FILTER (WHERE reading<>' ') AS starts FROM letters) " +
   "  SELECT NEW.station,NEW.id,NEW.kind,literal,NULL FROM fields " +
   "  UNION ALL SELECT NEW.station,NEW.id,1,full,starts FROM fields WHERE NEW.kind=0 AND starts<>'[]' " +
   "  UNION ALL SELECT NEW.station,NEW.id,2,initials,NULL FROM fields WHERE NEW.kind=0 AND starts<>'[]'; " +
   "END; " +
-  "CREATE TRIGGER mention_index AFTER INSERT ON mention_field BEGIN " +
+  "CREATE TRIGGER mention_index AFTER INSERT ON mention_field WHEN NEW.kind<>3 BEGIN " +
   "  INSERT INTO mention_post " +
   "  WITH RECURSIVE positions(pos) AS ( " +
   "    SELECT 1 WHERE NEW.kind<>1 AND length(NEW.text)>0 " +
   "    UNION ALL SELECT pos+1 FROM positions WHERE pos<length(NEW.text)) " +
-  "  SELECT NEW.station,NEW.kind,substr(NEW.text,pos,3),NEW.id,pos FROM positions " +
+  "  SELECT (SELECT scope FROM mention_station WHERE station=NEW.station),NEW.kind,substr(NEW.text,pos,3),NEW.field,pos FROM positions " +
   "    WHERE NEW.kind<>2 OR substr(NEW.text,pos,1)<>' ' " +
-  "  UNION ALL SELECT NEW.station,1,substr(NEW.text,value,3),NEW.id,value FROM json_each(NEW.starts); " +
+  "  UNION ALL SELECT (SELECT scope FROM mention_station WHERE station=NEW.station),1,substr(NEW.text,value,3),NEW.field,value FROM json_each(NEW.starts); " +
   "END; " +
   "CREATE TRIGGER mention_drop_field AFTER DELETE ON mention_field BEGIN " +
-  "  DELETE FROM mention_post WHERE station=OLD.station AND id=OLD.id AND kind=OLD.kind; " +
+  "  DELETE FROM mention_post WHERE field=OLD.field; " +
   "END; " +
   "CREATE TRIGGER mention_drop_text AFTER DELETE ON mention_text BEGIN " +
   "  DELETE FROM mention_field WHERE station=OLD.station AND id=OLD.id " +
@@ -63,15 +66,30 @@ fn mention_index_fields() -> String {
 
 // Inserts, replacements and the one-time backfill use the same projection. Change a text field
 // only if its source changed: a new preview, open time or agent list can reuse the title postings.
+fn mention_metadata() -> String {
+  "coalesce(c.json->>'$.last.preview',substr(c.json->>'$.last.text',1,300),'') || char(10) || " +
+  "coalesce(c.json->>'$.originText',trim(CASE WHEN c.json->>'$.connect' IS NOT NULL THEN " +
+  "CASE WHEN c.json->>'$.origin.surface' LIKE 'comma:%' THEN 'Comma' WHEN c.json->>'$.origin.surface' LIKE 'group:%' THEN 'Group' " +
+  "WHEN c.json->>'$.origin.surface' LIKE 'feishu:%' OR c.json->>'$.origin.channel' GLOB 'oc_?*' THEN 'Feishu' ELSE 'Slack' END ELSE '' END || ' ' || " +
+  "coalesce(c.json->>'$.origin.teamName','') || ' ' || coalesce(c.json->>'$.origin.channelName',c.json->>'$.origin.channel',''))) || char(10) || " +
+  "coalesce((SELECT group_concat(coalesce(a.value->>'$.agentText',a.value->>'$.session.agentText'," +
+  "coalesce(a.value->>'$.model',a.value->>'$.session.model','') || ' ' || coalesce(a.value->>'$.effort',a.value->>'$.session.effort','')),' ') " +
+  "FROM json_each(c.json,'$.agents') a WHERE a.type='object'),'')"
+}
+
+fn mention_aliases() -> String {
+  "(SELECT json_group_array(coalesce(a.value->>'$.key',a.value->>'$.session.key')) " +
+  "FROM json_each(c.json,'$.agents') a WHERE a.type='object')"
+}
+
 fn mention_index_chats() -> String {
   "CREATE VIEW mention_source AS SELECT c.station,c.id,c.thread,c.session,c.last_active,o.opened, " +
   "  coalesce(json_extract(c.json,'$.title'),c.id) AS title, " +
-  "  coalesce(json_extract(c.json,'$.last.preview'),substr(json_extract(c.json,'$.last.text'),1,300),'') AS preview, " +
-  "  (SELECT json_group_array(coalesce(a.value->>'$.key',a.value->>'$.session.key')) FROM json_each(c.json,'$.agents') a " +
-  "   WHERE a.type='object') AS agents " +
+  "trim(" + mention_metadata() + ",char(10)) AS preview, " + mention_aliases() + " AS agents " +
   "  FROM chat c LEFT JOIN log_use o ON o.kind='entry' AND o.station=c.station AND o.id=cast(c.thread AS TEXT) " +
   "  WHERE c.archived=0; " +
   "CREATE TRIGGER mention_put INSTEAD OF INSERT ON mention_source BEGIN " +
+  "  INSERT INTO mention_station(station) SELECT NEW.station WHERE NOT EXISTS (SELECT 1 FROM mention_station WHERE station=NEW.station); " +
   "  INSERT INTO mention_doc VALUES(NEW.station,NEW.id,NEW.thread,NEW.session,NEW.agents,NEW.last_active,NEW.opened) " +
   "    ON CONFLICT(station,id) DO UPDATE SET thread=excluded.thread,session=excluded.session, " +
   "    agents=excluded.agents,last_active=excluded.last_active,opened=excluded.opened; " +
@@ -165,9 +183,9 @@ pub fn search_lower(text : String, spaces : Bool = false) -> String {
   out.to_string()
 }
 
-// The migration creates this index and backfills the records in one transaction.
+// The marker and write triggers exist before the first backfill batch.
 fn mention_version_check() -> String {
-  "SELECT 1 FROM sqlite_master WHERE type='index' AND name='mention_recent_v1'"
+  "SELECT 1 FROM sqlite_master WHERE type='index' AND name='mention_recent_v2'"
 }
 
 fn ensure_mention_index(db : sql::Sql) -> sql::SqlResult[Unit] {
@@ -176,6 +194,19 @@ fn ensure_mention_index(db : sql::Sql) -> sql::SqlResult[Unit] {
     sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(()) }
   }
   sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    // v1 was used by pre-release clients of this PR. Its postings are entirely derived.
+    match b.all("SELECT 1 FROM sqlite_master WHERE name='mention_recent_v1'") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 {
+        match b.exec("DROP TRIGGER mention_chat_insert; DROP TRIGGER mention_chat_update; DROP TRIGGER mention_chat_delete; " +
+          "DROP TRIGGER mention_activity; DROP TRIGGER mention_open_insert; DROP TRIGGER mention_open_update; DROP TRIGGER mention_open_delete; " +
+          "DROP VIEW mention_source; DROP TABLE mention_doc; DROP TABLE mention_text; DROP TABLE mention_field; DROP TABLE mention_post; " +
+          "DROP TABLE mention_reading; DROP TABLE mention_case;") {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+    }
     match b.exec(mention_tables() + mention_index_fields() + mention_index_chats()) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
@@ -200,6 +231,48 @@ fn ensure_mention_index(db : sql::Sql) -> sql::SqlResult[Unit] {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-    b.exec("INSERT INTO mention_source SELECT * FROM mention_source")
+    sql::SqlResult::Ok(())
+  })
+}
+
+// Advance by at most 64 primary keys per host turn. Chat writes ahead of the cursor already
+// maintain their own rows. The cursor and postings commit together, including across restarts.
+pub fn backfill_mention_batch(db : sql::Sql) -> sql::SqlResult[Bool] {
+  match db.all("SELECT 1 FROM sqlite_master WHERE name='mention_cursor'") {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => if rows.length() == 0 { return sql::SqlResult::Ok(false) }
+  }
+  let cursor = match db.all("SELECT station,archived,id FROM mention_cursor") {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => if rows.length() == 0 { return sql::SqlResult::Ok(false) } else { rows[0] }
+  }
+  match db.all("PRAGMA query_only") {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 && sql::col_int(rows[0], 0) != 0 { return sql::SqlResult::Ok(false) }
+  }
+  let rows = match db.all("SELECT station,archived,id FROM chat WHERE (station,archived,id)>(?1,?2,?3) " +
+    "ORDER BY station,archived,id LIMIT 64", params=cursor) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    let keys : Array[base_codec::Json] = []
+    for row in rows { if sql::col_int(row, 1) == 0 { keys.push(base_codec::json_arr([row[0], row[2]])) } }
+    if keys.length() > 0 {
+      match b.run("INSERT INTO mention_source SELECT s.* FROM json_each(?1) k CROSS JOIN mention_source s " +
+        "ON s.station=k.value->>0 AND s.id=k.value->>1 WHERE NOT EXISTS (SELECT 1 FROM mention_doc d WHERE d.station=s.station AND d.id=s.id)",
+        params=[json_list_text(keys)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    let more = rows.length() == 64
+    let advanced = if more {
+      b.run("UPDATE mention_cursor SET station=?1,archived=?2,id=?3", params=rows[rows.length()-1])
+    } else { b.run("DELETE FROM mention_cursor") }
+    match advanced {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      _ => sql::SqlResult::Ok(more)
+    }
   })
 }

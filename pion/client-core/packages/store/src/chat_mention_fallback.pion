@@ -1,0 +1,137 @@
+import "base_codec"
+import "sql"
+
+struct TitleReading {
+  full : String
+  initials : String
+  starts : Array[Int]
+}
+
+fn read_title(title : String) -> TitleReading {
+  let units = utf16_code_units(title)
+  let full = StringBuilder::new()
+  let initials = StringBuilder::new()
+  let starts : Array[Int] = []
+  let mut size = 0
+  let mut in_run = false
+  let mut i = 0
+  while i < units.length() {
+    let unit = units[i]
+    i += 1
+    let index = unit - 0x3400
+    let mut reading = ""
+    if index >= 0 && index < 0x6c00 {
+      if i < units.length() {
+        reading = match mention_pair.get((unit << 16) | units[i]) { Some(s) => s; None => "" }
+      }
+      if reading != "" {
+        i += 1
+      } else {
+        let page = pages[index >> 8]
+        let at = (index & 255) * 2
+        reading = syllables[(page.code_unit_at(at) - 65) * 32 + page.code_unit_at(at + 1) - 65]
+      }
+    }
+    if reading == "" {
+      if in_run {
+        full.write_string(" ")
+        initials.write_string(" ")
+        size += 1
+        in_run = false
+      }
+    } else {
+      for syllable in reading.split(" ") {
+        starts.push(size)
+        initials.write_byte(syllable.code_unit_at(0) as Byte)
+        full.write_string(syllable)
+        size += syllable.length()
+      }
+      in_run = true
+    }
+  }
+  TitleReading::{ full: full.to_string(), initials: initials.to_string(), starts }
+}
+
+fn phrase_map() -> Map[Int, String] {
+  let out : Map[Int, String] = Map::new()
+  match base_codec::json_parse(mention_phrases) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(entries)) => {
+      for entry in entries {
+        match entry {
+          base_codec::Json::Arr(parts) => out.set((sql::col_int(parts, 0) << 16) | sql::col_int(parts, 1),
+            sql::col_text(parts, 2) + " " + sql::col_text(parts, 3))
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+let mention_pair : Map[Int, String] = phrase_map()
+
+fn plain_mention_rank(title : String, meta : String, words : Array[String]) -> Int {
+  let mut reading : Option[TitleReading] = None
+  let mut rank = 0
+  let mut literal = true
+  for word in words {
+    if title.contains(word) { continue }
+    if !meta.contains(word) { literal = false }
+    let py = roman_mention(word)
+    let mut matched = 4
+    if py != "" {
+      let r = match reading {
+        Some(value) => value
+        None => { let value = read_title(title); reading = Some(value); value }
+      }
+      for at in r.starts {
+        let end = at + py.length()
+        if end <= r.full.length() && r.full.slice(at,end) == py { matched = 1; break }
+      }
+      if matched > 1 && r.initials.contains(py) { matched = 2 }
+    }
+    if matched > rank { rank = matched }
+  }
+  if rank > 2 && literal { 3 } else { rank }
+}
+
+// Only unindexed records take this read-only path, during migration or on a newer schema.
+// Project the searchable fields in primary-key pages and retain only the best keys.
+fn unindexed_mentions(db : sql::Sql, stations : Array[String], names : Map[String, String], words : Array[String],
+  limit : Int, omitted : base_codec::Json, cursor : Array[base_codec::Json], best : Array[MentionKey]) -> sql::SqlResult[Unit] {
+  let indexed = cursor.length() > 0
+  let indexed_station = sql::col_text(cursor, 0)
+  let opened = match db.all("SELECT 1 FROM sqlite_master WHERE name='log_use'") {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+  }
+  let query = "SELECT c.station,c.id,coalesce(c.json->>'$.title',c.id)," +
+  (if opened { "o.opened" } else { "NULL" }) + ",c.last_active," + mention_metadata() + " FROM chat c " +
+  (if opened { "LEFT JOIN log_use o ON o.kind='entry' AND o.station=c.station AND o.id=cast(c.thread AS TEXT) " } else { "" }) +
+  "WHERE c.station=?1 AND c.archived=0 AND c.id>=?2 AND (?3 OR c.id>?2) " +
+  (if indexed { "AND NOT EXISTS (SELECT 1 FROM mention_doc d WHERE d.station=c.station AND d.id=c.id) " } else { "" }) +
+  "AND (?4 IS NULL OR (c.id<>?4 AND c.session IS NOT ?4 AND NOT EXISTS (SELECT 1 FROM json_each(" +
+  mention_aliases() + ") a WHERE a.value=?4))) ORDER BY c.id LIMIT 64"
+  for station in stations {
+    let name = match names.get(station) { Some(s) => search_lower(s); None => search_lower(station) }
+    if indexed && (station < indexed_station || (station == indexed_station && sql::col_int(cursor, 1) > 0)) { continue }
+    let partly_done = indexed && station == indexed_station && sql::col_int(cursor, 1) == 0
+    let mut after = if partly_done { sql::col_text(cursor, 2) } else { "" }
+    let mut first = !partly_done
+    while true {
+      let page = match db.all(query, params=[base_codec::json_str(station), base_codec::json_str(after), base_codec::json_bool(first), omitted]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => rows
+      }
+      for row in page {
+        let rank = plain_mention_rank(search_lower(sql::col_text(row, 2)), search_lower(sql::col_text(row, 5)) + "\n" + name, words)
+        if rank < 4 { keep_mention(best, mention_key(row, rank), limit) }
+      }
+      if page.length() < 64 { break }
+      after = sql::col_text(page[page.length()-1], 1)
+      first = false
+    }
+  }
+  sql::SqlResult::Ok(())
+}

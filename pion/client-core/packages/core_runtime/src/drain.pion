@@ -213,5 +213,12 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   if sess.core.take_lock_draft_touched() {
     emit_topic_refresh(sess, "lockDraft")
   }
+  if sess.mention_backfill_pending {
+    match store::backfill_mention_batch(sess.db) {
+      sql::SqlResult::Ok(true) => return Some(sess.sh.rt.now())
+      // The stored cursor survives a SQL failure; the next database open resumes it.
+      _ => sess.mention_backfill_pending = false
+    }
+  }
   next_due
 }

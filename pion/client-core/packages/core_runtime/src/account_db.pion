@@ -455,6 +455,7 @@ fn runtime_switch_to_unauth_memory_db(
     Ok(new_mem_db) => {
       let _ = store::put_account_doc(new_mem_db, "conn_seq", sess.device_conn_seq.to_string())
       sess.core.switch_to_unauthenticated_db(new_mem_db)
+      sess.mention_backfill_pending = true
       sess.db = new_mem_db
       old_db.close()
     }
@@ -528,6 +529,7 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
     }
     Ok(_) => ()
   }
+  sess.mention_backfill_pending = true
   sess.db = new_db
   old_db.close()
   match st.person_lock_opt {

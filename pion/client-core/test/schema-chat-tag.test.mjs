@@ -219,6 +219,8 @@ test("mention search uses indexed candidates and exact chat keys at 3,000 chats"
   await pion.open(sql);
   sql.exec("UPDATE chat SET thread=37 WHERE id='trip'; INSERT INTO log_use(kind,station,id,opened) VALUES('entry','ws/st','37',100); UPDATE chat SET pinned_at=100,last_active=101 WHERE id='notes'");
   const find = async (query, station = "ws/st", exclude) => (await pion.call(sql, "l5real.mentionSearch", { query, station, exclude })).items.map(r => r.id);
+  assert.deepEqual(await find("lüxing"), ["trip"]);
+  while ((await pion.call(sql, "l5real.mentionBackfill", {})).more) {}
   const posts = sql.all("SELECT count(*) FROM mention_post")[0][0];
   assert.ok(posts > 3000);
   sql.close();
@@ -228,9 +230,9 @@ test("mention search uses indexed candidates and exact chat keys at 3,000 chats"
   sql.exec("PRAGMA query_only=ON");
   assert.deepEqual(await find("lüxing"), ["trip"]);
   assert.deepEqual(await find(""), ["trip", "notes", "0"]);
-  const recent = pion.ran.find(q => q.startsWith("SELECT c.id FROM mention_doc"));
-  const emptyPlan = sql.all("EXPLAIN QUERY PLAN " + recent, ["ws/st", null, 3]).map(r => r[3]).join("\n");
-  assert.match(emptyPlan, /SEARCH c USING (?:COVERING )?INDEX mention_recent_v1/);
+  const recent = pion.ran.find(q => q.startsWith("SELECT d.station,d.id,0,d.opened"));
+  const emptyPlan = sql.all("EXPLAIN QUERY PLAN " + recent, ["ws/st", "[]", "ws/st", 3, null]).map(r => r[3]).join("\n");
+  assert.match(emptyPlan, /SEARCH d USING (?:COVERING )?INDEX mention_recent_v2/);
   assert.doesNotMatch(emptyPlan, /TEMP B-TREE|SCAN c\b/);
   sql.exec("PRAGMA query_only=OFF");
   assert.equal(sql.all("SELECT count(*) FROM mention_post")[0][0], posts);
@@ -241,8 +243,10 @@ test("mention search uses indexed candidates and exact chat keys at 3,000 chats"
   }
   const query = pion.ran.find(s => s.startsWith("WITH needles"));
   const plan = sql.all("EXPLAIN QUERY PLAN " + query, ['["ws/st"]', '[[0,1,"lvxing"]]', 1, 3, null]).map(r => r[3]).join("\n");
-  assert.match(plan, /SEARCH p USING PRIMARY KEY .*station=\? AND kind=\? AND head>/);
-  assert.equal((plan.match(/SEARCH c USING INDEX sqlite_autoindex_chat_1 \(station=\? AND archived=\? AND id=\?\)/g) ?? []).length, 1, plan);
+  assert.match(plan, /SEARCH p USING PRIMARY KEY .*scope=\? AND kind=\? AND head>/);
+  const hydrate = pion.ran.find(q => q.startsWith("SELECT c.station,c.archived,c.id,c.thread,c.last_active,c.json FROM json_each"));
+  const selected = sql.all("EXPLAIN QUERY PLAN " + hydrate, ['[["ws/st","trip"]]']).map(r => r[3]).join("\n");
+  assert.match(selected, /SEARCH c USING INDEX sqlite_autoindex_chat_1 \(station=\? AND archived=\? AND id=\?\)/);
   assert.doesNotMatch(plan, /SCAN c\b|chat_recent/);
   assert.deepEqual(await find("x"), ["raw", "notes"]);
   assert.deepEqual(await find("q"), []);
@@ -273,40 +277,83 @@ test("mention search uses indexed candidates and exact chat keys at 3,000 chats"
   assert.deepEqual(await find("café", "ws/st", "alias"), []);
   assert.deepEqual(await find("café", "ws/st", "exclude-this"), ["trip"]);
   sql.exec("DROP TRIGGER detect_reindex");
+  putChat(sql, "trip", { title: "CAFÉ", agents: [{ session: { agentText: "Test Agent" } }], originText: "Canal", last: { preview: "Réponse" } });
+  assert.deepEqual(await find("café réponse agent canal"), ["trip"]);
+  putChat(sql, "trip", { title: "CAFÉ", connect: "slack", origin: { teamName: "Atelier", channelName: "planning" },
+    agents: [{ model: "gpt-6-sol", effort: "high" }] });
+  assert.deepEqual(await find("slack atelier planning gpt high"), ["trip"]);
   sql.run("DELETE FROM chat WHERE id='trip'");
   assert.deepEqual(await find("café"), []);
-  assert.deepEqual(sql.all("SELECT id FROM mention_post WHERE station='ws/st' AND id='trip' LIMIT 1"), []);
+  assert.deepEqual(sql.all("SELECT id FROM mention_field WHERE station='ws/st' AND id='trip'"), []);
+  assert.deepEqual(sql.all("SELECT p.field FROM mention_post p LEFT JOIN mention_field f ON f.rowid=p.field WHERE f.rowid IS NULL LIMIT 1"), []);
   sql.close();
 });
 
 test("mention search on a forward-version database never tries to create its missing index", async () => {
   const sql = nodeSql(":memory:");
   migrate(sql);
-  putChat(sql, "a", { title: "Test chat", agents: [{ key: "self" }] });
+  putChat(sql, "a", { title: "Test chat 旅行 ÉTÉ", agents: [{ key: "self", agentText: "Outil" }], originText: "Canal", last: { preview: "Réponse" } });
   sql.exec("PRAGMA user_version=1000; PRAGMA query_only=ON");
   assert.equal((await pion.call(sql, "l5real.initPionDb", {})).readOnly, true);
   const find = async (query, exclude) => (await pion.call(sql, "l5real.mentionSearch", { station: "ws/st", query, exclude })).items.map(r => r.id);
   assert.deepEqual(await find("chat"), ["a"]);
   assert.deepEqual(await find("", "self"), []);
+  for (const q of ["été", "lvxing", "réponse outil", "canal ws/st"]) assert.deepEqual(await find(q), ["a"]);
   assert.deepEqual(sql.all("SELECT name FROM sqlite_master WHERE name LIKE 'mention_%'"), []);
   sql.close();
 });
 
-test("an interrupted mention migration rolls back its version marker and can run again", async () => {
-  const sql = nodeSql(":memory:");
+test("a 3,000-chat backfill resumes in bounded transactions and stores postings only for titles", async () => {
+  const file = path.join(dir, "backfill.db");
+  let sql = nodeSql(file);
   migrate(sql);
-  putChat(sql, "old", { title: "旅行" });
-  const failing = {
-    ...sql,
-    exec(stmt) {
-      if (stmt === "INSERT INTO mention_source SELECT * FROM mention_source") throw new Error("interrupted backfill");
-      sql.exec(stmt);
-    },
-  };
-  await assert.rejects(pion.open(failing), /interrupted backfill/);
-  assert.deepEqual(sql.all("SELECT name FROM sqlite_master WHERE name LIKE 'mention_%'"), []);
+  sql.exec("BEGIN");
+  for (let i = 0; i < 3000; i++) {
+    const title = ["旅行清单", "长期调试", "银行账户", "弹窗设置", "项目开发"][i % 5] + " " + i;
+    const preview = ("出发前请再检查一次行程，确认时间、地点和交通信息。" + i + " ").repeat(3).slice(0, 50);
+    sql.run("INSERT INTO chat (station,id,archived,ord,last_active,mine,json) VALUES ('workstation/laptop',?,0,?,?,1,?)",
+      ["session-" + String(i).padStart(6, "0"), i, i, JSON.stringify({ title, last: { preview } })]);
+  }
+  sql.exec("COMMIT");
+  ensureChatColumns(sql, derive);
   await pion.open(sql);
-  const result = await pion.call(sql, "l5real.mentionSearch", { station: "ws/st", query: "lüxing" });
-  assert.deepEqual(result.items.map(r => r.id), ["old"]);
+  const count = () => sql.all("SELECT count(*) FROM mention_doc")[0][0];
+  const batch = () => pion.call(sql, "l5real.mentionBackfill", {});
+  assert.equal(count(), 0, "opening the account does not backfill chats");
+  const interrupted = { ...sql, run(stmt, params) {
+    if (stmt.startsWith("UPDATE mention_cursor")) throw new Error("interrupted batch");
+    return sql.run(stmt, params);
+  }};
+  await assert.rejects(pion.call(interrupted, "l5real.mentionBackfill", {}), /interrupted batch/);
+  assert.equal(count(), 0, "the rows and the cursor roll back together");
+  assert.equal((await batch()).more, true);
+  assert.equal(count(), 64);
+  const batchPlan = pion.ran.filter(stmt => stmt.startsWith("INSERT INTO mention_source") || stmt.startsWith("SELECT station,archived,id FROM chat"))
+    .map(stmt => sql.all("EXPLAIN QUERY PLAN " + stmt, stmt.startsWith("INSERT") ? ["[]"] : ["", -1, ""]).map(r => r[3]).join("\n"));
+  assert.equal(batchPlan.length, 2);
+  assert.match(batchPlan[0], /SEARCH chat USING COVERING INDEX.*\(station,archived,id\)>/);
+  assert.match(batchPlan[1], /SEARCH c USING INDEX.*station=\? AND archived=\? AND id=\?/);
+  const find = async q => (await pion.call(sql, "l5real.mentionSearch", { station: "workstation/laptop", name: "Atelier", query: q })).items.map(i => i.id);
+  const during = await find("lvxing 2995");
+  assert.deepEqual(during, ["session-002995"], "the unindexed tail remains searchable by pinyin");
+  sql.close();
+  sql = nodeSql(file);
+  await pion.open(sql);
+  assert.equal(count(), 64, "reopening preserves progress");
+  assert.equal((await batch()).more, true);
+  assert.equal(count(), 128);
+  let steps = 2;
+  let more;
+  do {
+    more = (await batch()).more;
+    steps++;
+    assert.ok(steps <= 47);
+  } while (more);
+  assert.equal(steps, 47);
+  assert.deepEqual(await find("lvxing 2995"), during);
+  assert.deepEqual(await find("atelier 旅行清单 2995"), during);
+  assert.equal(count(), 3000);
+  assert.equal(sql.all("SELECT count(*) FROM mention_post WHERE kind=3")[0][0], 0);
+  assert.ok(sql.all("PRAGMA page_count")[0][0] * sql.all("PRAGMA page_size")[0][0] < 10_000_000);
   sql.close();
 });

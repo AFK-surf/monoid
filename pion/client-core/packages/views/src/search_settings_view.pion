@@ -120,7 +120,7 @@ pub fn project_search(
   let mut chats_more = false
   if wants_chat && stations.length() > 0 {
     let hits = if mentions {
-      store::search_chat_titles(db, stations, words, limit, exclude=exclude)
+      store::search_chat_titles(db, stations, station_name_map, words, limit, exclude=exclude)
     } else {
       store::search_chats(db, stations, query, limit=limit + 1)
     }
