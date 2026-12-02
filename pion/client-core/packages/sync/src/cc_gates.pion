@@ -135,6 +135,7 @@ pub fn ClientCore::confirm_station_auth_key(
     // (its downloads waiting on the confirmation go on)
     if resource_key.starts_with("chats:") {
       self.downloads_station_back(resource_key.slice(6, resource_key.length()))
+      self.fill_station_back(resource_key.slice(6, resource_key.length()))
     }
     true
   } else {

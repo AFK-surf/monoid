@@ -71,6 +71,10 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "download.saved" => return self.call_download(id, call_name, params)
     "station.file.part" => return self.call_station_file_part(id, params)
     "drive.read" => return self.call_drive_read(id, params)
+    "fill.want" => return self.call_fill(id, call_name, params)
+    "fill.start" => return self.call_fill(id, call_name, params)
+    "fill.stop" => return self.call_fill(id, call_name, params)
+    "fill.stopAll" => return self.call_fill(id, call_name, params)
     _ => ()
   }
   if is_lock_call_here(call_name) {

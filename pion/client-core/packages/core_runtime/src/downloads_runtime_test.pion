@@ -64,3 +64,25 @@ test "runtime: a download asked through pion_core_runtime_send is written down i
   drt_must(emitted("\"id\":11,\"ok\":{}") == 1, "cancelled: " + emitted_text())
   drt_must(drt_ran(h, "DELETE FROM download WHERE id = ?") >= 1, "its record gone")
 }
+
+test "runtime: fill.want and fill.stopAll through pion_core_runtime_send write and let go what is asked to load in the device's drive-kept database; another's workspace refused, nothing written" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  wire_drive_kept(sess.core, h.sh)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st = IT_WS1 + "/" + IT_ST1
+  send(h, sess, "{\"id\":20,\"call\":\"fill.want\",\"params\":{\"station\":\"" + IT_WS2 + "/" + IT_ST2 + "\",\"key\":\"k\",\"name\":\"a.mov\",\"size\":9}}")
+  drt_must(emitted("\"id\":20,\"error\"") == 1 && drt_ran(h, "INSERT OR REPLACE INTO wanted (id, kind, size) VALUES (?, ?, ?)") == 0, "another's workspace refused: " + emitted_text())
+  send(h, sess, "{\"id\":21,\"call\":\"fill.want\",\"params\":{\"station\":\"" + st + "\",\"key\":\"k\",\"name\":\"a.mov\",\"size\":9,\"from\":{\"session\":\"k\"}}}")
+  drt_must(emitted("\"id\":21,\"ok\":{}") == 1, "answered: " + emitted_text())
+  drt_must(drt_ran(h, "INSERT OR REPLACE INTO wanted (id, kind, size) VALUES (?, ?, ?)") == 1, "written down")
+  drt_must(drt_ran(h, "INSERT OR REPLACE INTO origin (id, json) VALUES (?, ?)") == 1, "where it was asked written down")
+  send(h, sess, "{\"id\":22,\"subscribe\":{\"topic\":\"downloads\"}}")
+  drt_must(emitted("\"id\":22,\"value\":{\"downloads\":[],\"keeping\":[") == 1, "the keeping list told: " + emitted_text())
+  send(h, sess, "{\"id\":23,\"call\":\"fill.stop\",\"params\":{\"id\":\"chat\\n" + st + "\\nk\\na.mov\"}}")
+  drt_must(emitted("\"id\":23,\"ok\":{}") == 1 && drt_ran(h, "DELETE FROM wanted WHERE id = ?") >= 1, "stopped: " + emitted_text())
+  send(h, sess, "{\"id\":24,\"call\":\"fill.stopAll\",\"params\":{}}")
+  drt_must(emitted("\"id\":24,\"ok\":{}") == 1, "all stopped: " + emitted_text())
+}

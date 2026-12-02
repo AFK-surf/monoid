@@ -32,12 +32,18 @@ struct KeptSim {
   download_json : Map[String, String]
   saved : Map[String, Array[base_codec::Json]]
   origin : Map[String, String]
+  /// Asked to load (`wanted`): kind and size, in the order written.
+  wanted : Map[String, (String, Int64)]
+  wanted_order : Array[String]
   storage : Map[String, Bytes]
   unknown : Array[String]
   mut sets : Int
   /// Host storage reads held until the test lets them go (`release_gets`).
   mut hold_gets : Bool
   held_gets : Array[() -> Unit]
+  /// Host storage writes held until the test lets them go (`release_sets`).
+  mut hold_sets : Bool
+  held_sets : Array[() -> Unit]
   /// A part's row refused (a disk full, a key taken).
   mut fail_part_put : Bool
 }
@@ -62,11 +68,15 @@ fn KeptSim::new(rt : effect::Runtime) -> KeptSim {
     download_json: Map::new(),
     saved: Map::new(),
     origin: Map::new(),
+    wanted: Map::new(),
+    wanted_order: [],
     storage: Map::new(),
     unknown: [],
     sets: 0,
     hold_gets: false,
     held_gets: [],
+    hold_sets: false,
+    held_sets: [],
     fail_part_put: false,
   }
   holder.push(sim)
@@ -91,7 +101,11 @@ fn KeptSim::drive_kept(self : KeptSim, rt : effect::Runtime) -> DriveKept {
     set_k: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
       self.sets += 1
       self.storage.set(key, v)
-      k(Ok(()))
+      if self.hold_sets {
+        self.held_sets.push(fn() -> Unit { k(Ok(())) })
+      } else {
+        k(Ok(()))
+      }
     },
     delete_k: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
       self.storage.remove(key)
@@ -196,7 +210,12 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
     return shell::AskResult::Ok(base_codec::json_int(1))
   }
   if q == KEPT_WANTED_DROP {
-    return shell::AskResult::Ok(base_codec::json_int(0))
+    self.wanted.remove(p_str(p, 0))
+    return shell::AskResult::Ok(base_codec::json_int(1))
+  }
+  match self.answer_wanted(q, p) {
+    Some(r) => return r
+    None => ()
   }
   if q == KEPT_SIZE_OF {
     let id = p_str(p, 0)
@@ -1089,4 +1108,118 @@ test "downloads R2: a station's stream opened before its workspace's permissions
     }
   }
   dl_must(reads == 0, "nothing asked")
+}
+
+// ── What is asked to load, and what is left to bring (`drive_kept_wanted.pion`) ──
+
+fn KeptSim::kept_of(self : KeptSim, id : String) -> Option[Array[base_codec::Json]] {
+  self.kept.get(id)
+}
+
+/// The kept files `unfinished` reads of a kind: read since `since`, or asked to load.
+fn KeptSim::those(self : KeptSim, kind : String, since : Int64) -> Array[String] {
+  let out : Array[String] = []
+  let ids = self.kept.keys()
+  for i in 0..<ids.length() {
+    match self.kept_of(ids[i]) {
+      Some(r) =>
+      if base_codec::json_stringify(r[0]) == base_codec::json_stringify(base_codec::json_str(kind)) {
+        let used = match r[4] {
+          base_codec::Json::Num(n, _) => n.to_int64()
+          _ => 0L
+        }
+        if used >= since || self.wanted.get(ids[i]).is_some() {
+          out.push(ids[i])
+        }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+fn KeptSim::answer_wanted(self : KeptSim, q : String, p : Array[base_codec::Json]) -> Option[shell::AskResult] {
+  let none : Array[Array[base_codec::Json]] = []
+  if q == KEPT_WANTED_ALL {
+    let rows : Array[Array[base_codec::Json]] = []
+    for i in 0..<self.wanted_order.length() {
+      match self.wanted.get(self.wanted_order[i]) {
+        Some((kind, size)) => rows.push([base_codec::json_str(self.wanted_order[i]), base_codec::json_str(kind), base_codec::json_int64(size)])
+        None => ()
+      }
+    }
+    return Some(kj_rows(rows))
+  }
+  if q == KEPT_WANTED_PUT {
+    let id = p_str(p, 0)
+    if self.wanted.get(id).is_none() {
+      self.wanted_order.push(id)
+    }
+    self.wanted.set(id, (p_str(p, 1), p_int64(p, 2)))
+    return Some(shell::AskResult::Ok(base_codec::json_int(1)))
+  }
+  if q == KEPT_WANTED_HAS {
+    return Some(if self.wanted.get(p_str(p, 0)).is_some() { kj_rows([[base_codec::json_int(1)]]) } else { kj_rows(none) })
+  }
+  if q == KEPT_UNFINISHED_ROWS {
+    let ids = self.those(p_str(p, 0), p_int64(p, 1))
+    let rows : Array[Array[base_codec::Json]] = []
+    for i in 0..<ids.length() {
+      match self.kept_of(ids[i]) {
+        Some(r) => rows.push([base_codec::json_str(ids[i]), r[1], r[2], r[4]])
+        None => ()
+      }
+    }
+    return Some(kj_rows(rows))
+  }
+  if q == KEPT_UNFINISHED_PARTS {
+    let ids = self.those(p_str(p, 0), p_int64(p, 1))
+    let rows : Array[Array[base_codec::Json]] = []
+    for i in 0..<ids.length() {
+      let ps = self.parts_of(ids[i])
+      for j in 0..<ps.length() {
+        rows.push([base_codec::json_str(ids[i]), base_codec::json_int64(ps[j].at), base_codec::json_int64(ps[j].length)])
+      }
+    }
+    return Some(kj_rows(rows))
+  }
+  if q == KEPT_KIND_BYTES {
+    let ids = self.those(p_str(p, 0), -1L)
+    let mut n = 0L
+    for i in 0..<ids.length() {
+      let ps = self.parts_of(ids[i])
+      for j in 0..<ps.length() {
+        n += ps[j].length
+      }
+    }
+    return Some(kj_rows([[base_codec::json_int64(n)]]))
+  }
+  if q == KEPT_WANTED_DROP_BETWEEN || q == KEPT_ORIGIN_DROP_BETWEEN {
+    let from = p_str(p, 0)
+    let to = p_str(p, 1)
+    let ids = if q == KEPT_WANTED_DROP_BETWEEN { self.wanted.keys() } else { self.origin.keys() }
+    for i in 0..<ids.length() {
+      if ids[i] > from && ids[i] < to {
+        if q == KEPT_WANTED_DROP_BETWEEN {
+          self.wanted.remove(ids[i])
+        } else {
+          self.origin.remove(ids[i])
+        }
+      }
+    }
+    return Some(shell::AskResult::Ok(base_codec::json_int(1)))
+  }
+  None
+}
+
+/// The host storage writes held, let go in order.
+fn KeptSim::release_sets(self : KeptSim) -> Unit {
+  let sets : Array[() -> Unit] = []
+  for i in 0..<self.held_sets.length() {
+    sets.push(self.held_sets[i])
+  }
+  self.held_sets.clear()
+  for i in 0..<sets.length() {
+    (sets[i])()
+  }
 }

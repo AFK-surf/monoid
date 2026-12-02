@@ -836,7 +836,8 @@ pub fn DriveKept::drop_download(self : DriveKept, id : String) -> Unit {
 
 /// What is kept of the files of station `st` let go (its workspace left: none of it is read again here), but what is
 /// being written: its drive's (`keptId`), its chats' (`chatKeptId`) and those sent up to it (`sentKeptId`), each by
-/// their names' common start, and where any of them was saved (`saved`).
+/// their names' common start, where any of them was saved (`saved`) or opened (`origin`), and what of them a person
+/// asked to load (`wanted`), whether any of it is kept yet or not.
 pub fn DriveKept::forget_station_k(self : DriveKept, st : String, k : () -> Unit) -> Unit {
   let db = match self.sql {
     Some(d) => d
@@ -852,6 +853,7 @@ pub fn DriveKept::forget_station_k(self : DriveKept, st : String, k : () -> Unit
     // (every name that starts so: up to the start with its last character, "\n", one more)
     let to = from.slice(0, from.length() - 1) + "\u{0b}"
     kept_run(db, KEPT_SAVED_DROP_BETWEEN, [kj_str(from), kj_str(to)])
+    self.forget_station_wanted(db, from, to)
     let rows = kept_rows(db, KEPT_IDS_BETWEEN, [kj_str(from), kj_str(to)])
     for j in 0..<rows.length() {
       let id = sql::col_text(rows[j], 0)

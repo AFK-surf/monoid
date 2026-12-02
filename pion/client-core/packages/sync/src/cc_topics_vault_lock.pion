@@ -115,16 +115,19 @@ fn ClientCore::evaluate_vault_items_topic(self : ClientCore, id : Int64, topic :
 
 /// The `status` topic.
 fn ClientCore::evaluate_status_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let now = self.rt.now()
+  let (recent, window) = self.status_recent(now)
   let j = views::project_status(
     self.status_waits,
     self.status_downs,
     self.status_db_notes,
-    0L,
-    views::status_rate_window_ms(),
-    self.rt.now(),
+    recent,
+    window,
+    now,
     lang=self.lang,
     cloud_origin=self.cloud_origin,
   )
+  self.status_look_again(now)
   return Some(protocol::CoreEvent::Value(id, j, None))
   None
 }
