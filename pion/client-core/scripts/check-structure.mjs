@@ -20,7 +20,7 @@ const MAX_LINES = 1500;
 // Files still over `MAX_LINES`, each with the most lines it may have until it is split.
 const OVER = {
   // Outside Core Wave 1A's files; split in a later wave, then delete these entries.
-  "packages/views/src/lock_view.pion": 2550,
+  "packages/views/src/lock_view.pion": 2534,
   "packages/views/src/presets_view.pion": 2110,
   "packages/views/src/chats_view.pion": 1995,
   "packages/views/src/format_view.pion": 1512,
