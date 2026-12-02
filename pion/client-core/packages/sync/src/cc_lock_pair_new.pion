@@ -133,6 +133,8 @@ struct PairTry {
   mut on_signed : Option[(String) -> Unit]
   // a try into the person's own lock (`personalBegin`), None for one into workspaces' locks
   mut personal : Option[PairTryPersonal]
+  // a try of a workspace root's confirmation (`lock.adoptNewRoot`, `cc_lock_adopt.pion`)
+  mut adopt : Option[PairAdopt]
 }
 
 fn PairTry::met_list(self : PairTry) -> Array[PairMet] {
@@ -295,6 +297,7 @@ fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[b
     oversized: false,
     on_signed: None,
     personal: None,
+    adopt: None,
   }
   self.pair.trying = Some(y)
   self.pair_changed()
@@ -1019,7 +1022,13 @@ fn ClientCore::pair_try_one_k(
             }
             if t == Some("approved") {
               let n = match base_codec::json_get(pair_or_null(a), "workspaces") {
-                Some(base_codec::Json::Arr(xs)) => xs.length()
+                Some(base_codec::Json::Arr(xs)) => {
+                  // (a root's confirmation: only one naming its workspace is one)
+                  match y.adopt {
+                    Some(ad) => if xs.contains(base_codec::json_str(ad.ws)) { xs.length() } else { 0 }
+                    None => xs.length()
+                  }
+                }
                 _ => 0
               }
               if n > 0 {
@@ -1170,6 +1179,16 @@ fn ClientCore::pair_conclude_k(
           if !inn[i].starts_with("person:") {
             wss.push(inn[i])
           }
+        }
+        // (a root's confirmation: the pin swapped as `commitAdoptedRoot` checks it, nothing else taken of the answer)
+        if y.adopt.is_some() {
+          self.adopt_approved_now_k(y, by, inn, a, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+            match r {
+              Err(e) => k(Err(e))
+              Ok(_) => k(Ok(a))
+            }
+          })
+          return
         }
         self.personal_approved_now_k(y, by, inn, base_codec::json_get(a, "chains"), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
           match r {

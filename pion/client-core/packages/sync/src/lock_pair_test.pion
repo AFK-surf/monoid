@@ -259,6 +259,7 @@ struct PtWorld {
   t_cloud : LwCloud
   t_station : LwStation
   fresh : ClientCore
+  fresh_station : LwStation
   n_cloud : LwCloud
   dials : Array[String]
   ends : Array[(PtEnd, PtEnd)]
@@ -276,7 +277,8 @@ fn pt_world(name : String, who : String, email : String, role : String, chain : 
   let trusted = pt_core(rt, name + "-t", "u-alice", "alice@example.com", "owner", chain, k.a1_base, Some(k.a1_sign), t_station)
   let t_cloud = LwCloud::new(rt)
   t_cloud.wire(trusted)
-  let fresh = pt_core(rt, name + "-n", who, email, role, chain, k.n_base, Some(k.n_sign), LwStation::new(rt))
+  let fresh_station = LwStation::new(rt)
+  let fresh = pt_core(rt, name + "-n", who, email, role, chain, k.n_base, Some(k.n_sign), fresh_station)
   let n_cloud = LwCloud::new(rt)
   n_cloud.wire(fresh)
   let w = PtWorld::{
@@ -286,6 +288,7 @@ fn pt_world(name : String, who : String, email : String, role : String, chain : 
     t_cloud: t_cloud,
     t_station: t_station,
     fresh: fresh,
+    fresh_station: fresh_station,
     n_cloud: n_cloud,
     dials: [],
     ends: [],

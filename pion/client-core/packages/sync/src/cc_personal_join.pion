@@ -203,6 +203,7 @@ fn ClientCore::personal_begin_k(self : ClientCore, elsewhere : Option[Array[lock
         oversized: false,
         on_signed: None,
         personal: Some(p),
+        adopt: None,
       }
       self.pair.trying = Some(y)
       let build = if self.device_build.length() > 0 { self.device_build } else { "0.1.0" }

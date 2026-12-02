@@ -50,6 +50,8 @@ struct PairAsking {
   mut pending : Option[base_codec::Json]
   // asked into the person's own lock too (`personal`), and the chains it was put on, by account (`approve`'s `chains`)
   mut personal : Option[PairAskPersonal]
+  // asked to confirm a workspace's root (`adoptRoot`): the workspace, the genesis and whose it asks for (`reqSub`)
+  mut adopt_root : Option[(String, String, String)]
   chains : Array[(String, Array[base_codec::Json])]
 }
 
@@ -392,8 +394,21 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
     self.pair_serve_over(s)
     return
   }
-  let stale = self.pair_locks_to_read(hello)
-  let (places, who, off) = self.pair_places_for(hello, s.peer, s.me, stale)
+  // A root's confirmation (`adoptRootAsked`): nothing else of the hello taken; one this device cannot confirm said so.
+  let adopt = if base_codec::json_get(hello, "adoptRoot").is_some() {
+    match self.adopt_root_asked(hello, s.me) {
+      Some(x) => Some(x)
+      None => {
+        self.pair_serve_say(s, pair_no("not_here", [("adoptRoot", base_codec::json_bool(true))]))
+        self.pair_serve_over(s)
+        return
+      }
+    }
+  } else {
+    None
+  }
+  let stale = if adopt.is_some() { [] } else { self.pair_locks_to_read(hello) }
+  let (places, who, off) = if adopt.is_some() { ([], Some(PairWho::{ sub: "", email: "", name: "" }), []) } else { self.pair_places_for(hello, s.peer, s.me, stale) }
   // Into the person's own lock, where this device is on it: beside the workspaces that let it in where it asks into
   // both, only for the person those are asked for, so that one code never lets in two people's devices.
   let asked_personal = match self.personal_asked(hello) {
@@ -404,7 +419,7 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
     None => None
   }
   let person = match who {
-    Some(w) => if places.length() > 0 { Some(w) } else { match asked_personal { Some((_, pw)) => Some(pw); None => None } }
+    Some(w) => if places.length() > 0 || adopt.is_some() { Some(w) } else { match asked_personal { Some((_, pw)) => Some(pw); None => None } }
     None => match asked_personal { Some((_, pw)) => Some(pw); None => None }
   }
   let w = match person {
@@ -493,6 +508,7 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
     pending: None,
     personal: match asked_personal { Some((p, _)) => Some(p); None => None },
     chains: [],
+    adopt_root: match adopt { Some((w, g)) => Some((w, g, "")); None => None },
   }
   asking.on_end = fn() -> Unit { self.pair_serve_over(s) }
   asking.on_away = fn() -> Unit {
@@ -508,6 +524,10 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
     if !where.contains(places[i].ws) {
       where.push(places[i].ws)
     }
+  }
+  match adopt {
+    Some((w, _)) => where.push(w)
+    None => ()
   }
   match asking.personal {
     Some(p) => { for i in 0..<p.subs.length() {
@@ -627,6 +647,12 @@ fn ClientCore::pair_served_code(self : ClientCore, s : PairServe, m : Option[bas
       }
       None => ()
     }
+    // (a root's confirmation: whose it asks for, said only now, `adoptRootLaterOf`)
+    if a.adopt_root.is_some() && !self.adopt_root_later_of(a, base_codec::json_get(msg, "later"), s.me) {
+      self.pair_serve_say(s, pair_no("denied", []))
+      self.pair_serve_over(s)
+      return
+    }
     self.pair_serve_approve(s, a, pair_jtrue(msg, "waitAsk"))
     return
   }
@@ -651,6 +677,18 @@ fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAski
   if wait_ask {
     self.pair_serve_say(s, base_codec::json_obj([("t", base_codec::json_str("asking"))]))
     self.pair_beat(s, beat)
+  }
+  // (a root's confirmation: nothing signed anywhere, the head held said, `approve`'s root branch)
+  if a.adopt_root.is_some() {
+    self.adopt_approve_k(a, s.me, fn(answer : base_codec::Json) -> Unit {
+      s.beat += 1
+      if s.phase == 3 {
+        return
+      }
+      self.pair_serve_say(s, answer)
+      self.pair_serve_over(s)
+    })
+    return
   }
   self.pair_approve_personal_k(a, fn(pdone : Array[String], pfailed : Array[(String, protocol::CoreError)]) -> Unit {
     self.pair_approve_k(a, 0, pdone, pfailed, fn(done : Array[String], failed : Array[(String, protocol::CoreError)]) -> Unit {
