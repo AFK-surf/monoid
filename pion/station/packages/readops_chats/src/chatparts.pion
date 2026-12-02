@@ -1697,6 +1697,12 @@ pub fn chat_shares_ordered(
   }
   for i in 0..<rows.length() {
     let r = rows[i]
+    // (a share kept with no chat, from before the chat was kept with it, gives none: no row shows it, so adding a
+    // workspace from a row never carries its workspaces into a share of another chat)
+    match readops_core::field(r, "thread") {
+      base_codec::Json::Num(_, _) => ()
+      _ => continue
+    }
     let to = match readops_core::parsed(readops_core::field(r, "shared")) {
       Some(js_json::JValue::Arr(xs)) => xs
       _ => []

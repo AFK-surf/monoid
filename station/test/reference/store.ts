@@ -1211,7 +1211,8 @@ export function chatShares(s: Store, sessions: string[] | null = null): Map<stri
   const now = nowMs();
   return new Map(
     rows.flatMap((r) => {
-      const share = liveShare(toChatShare(r), now);
+      // (a share kept with no chat, from before the chat was kept with it, gives none)
+      const share = typeof r.thread === "number" ? liveShare(toChatShare(r), now) : null;
       return share === null ? [] : [[r.session, { ...share, to: share.to.map(({ workspace, name }) => ({ workspace, name })) }] as const];
     }),
   );
