@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [0dcf1dbd6](https://github.com/AFK-surf/monoid/commit/0dcf1dbd66bc0c29247139fe4390e6a5cb316265) feat(lock): PAKE-anchored offline new-root recover | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 120.77 | 131.21 |
 | [ab4680cbf](https://github.com/AFK-surf/monoid/commit/ab4680cbf786d6aea66a8328db3d662b0462b693) feat(ios): drag to select in Bitwarden settings (# | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 120.77 | 131.21 |
 | [6a5d886bc](https://github.com/AFK-surf/monoid/commit/6a5d886bcec4dfa49af3ec6271ceceb93b946fda) feat(ios): drag to select in compact choosers (#96 | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 120.77 | 131.21 |
 | [0b2866cb3](https://github.com/AFK-surf/monoid/commit/0b2866cb3eba4ddbac8f4e27419bf3f4d0f1cc55) feat(ios): drag to select in model options (#9692) | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [4d9743bc7](https://github.com/AFK-surf/monoid/commit/4d9743bc759f66265de002f4debb21a1a6bd1ede) chore(station): delete the MoonBit reader and stat | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.67 | 143.38 |
 | [5d1cc38e6](https://github.com/AFK-surf/monoid/commit/5d1cc38e631ef3ded91dcad070c926d77ebde6cb) feat(pion/client-core): read this device's keys th | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.49 | 127.82 |
 | [e4b840a73](https://github.com/AFK-surf/monoid/commit/e4b840a738f8a8caae6b255dbb650e1ffa5f4983) feat(pion): pin pion@c7e6f256f9 + invar@284a4f372b | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.7 | 128.92 |
-| [db14f31b9](https://github.com/AFK-surf/monoid/commit/db14f31b9b9e3cbfd684ceb5ea39bce339369500) fix(pion,i18n): match TS for pending role text, ca | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [0dcf1dbd6](https://github.com/AFK-surf/monoid/commit/0dcf1dbd66bc0c29247139fe4390e6a5cb316265) feat(lock): PAKE-anchored offline new-root recover | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.29 |
 | [ab4680cbf](https://github.com/AFK-surf/monoid/commit/ab4680cbf786d6aea66a8328db3d662b0462b693) feat(ios): drag to select in Bitwarden settings (# | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.79 |
 | [6a5d886bc](https://github.com/AFK-surf/monoid/commit/6a5d886bcec4dfa49af3ec6271ceceb93b946fda) feat(ios): drag to select in compact choosers (#96 | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.39 |
 | [0b2866cb3](https://github.com/AFK-surf/monoid/commit/0b2866cb3eba4ddbac8f4e27419bf3f4d0f1cc55) feat(ios): drag to select in model options (#9692) | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.33 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [4d9743bc7](https://github.com/AFK-surf/monoid/commit/4d9743bc759f66265de002f4debb21a1a6bd1ede) chore(station): delete the MoonBit reader and stat | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.95 |
 | [5d1cc38e6](https://github.com/AFK-surf/monoid/commit/5d1cc38e631ef3ded91dcad070c926d77ebde6cb) feat(pion/client-core): read this device's keys th | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.93 |
 | [e4b840a73](https://github.com/AFK-surf/monoid/commit/e4b840a738f8a8caae6b255dbb650e1ffa5f4983) feat(pion): pin pion@c7e6f256f9 + invar@284a4f372b | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.13 |
-| [db14f31b9](https://github.com/AFK-surf/monoid/commit/db14f31b9b9e3cbfd684ceb5ea39bce339369500) fix(pion,i18n): match TS for pending role text, ca | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.64 |
