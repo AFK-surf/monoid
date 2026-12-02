@@ -1646,3 +1646,103 @@ test("Wave 6C-2 E2E (Astra R10 P1): replace after interrupted old-root rekey kee
     dNew.s.core.close();
   }
 });
+
+test("Wave 6C-2 E2E (Astra R11 P1): another device on root B resumes replacement using returning station's verified old envelope via recovery_succeeds", async () => {
+  const sub = "alice";
+  const email = "alice@example.com";
+  const oldDevId = edKey(fill(171)).hex;
+  const oldSignerSeed = fill(172);
+  const oldPersonalSeed = fill(173);
+  const rootA = makePersonalChain(sub, oldDevId, oldPersonalSeed, edKey(oldSignerSeed).id, 1000);
+
+  const newDevId = edKey(fill(181)).hex;
+  const newSignerSeed = fill(182);
+  const newPersonalSeed = fill(183);
+  const rootB = makePersonalChain(sub, newDevId, newPersonalSeed, edKey(newSignerSeed).id, 2000);
+
+  const peerId = edKey(fill(191)).hex;
+  const peerSigner = fill(192);
+  const peerSeed = fill(193);
+  const body = next(`person:${sub}`, { seq: 0, hash: rootB.genesis, genesis: rootB.genesis }, 2010, "device", {
+    key: edKey(peerSeed).id, id: peerId, label: "second B device", sign_key: edKey(peerSigner).id,
+  });
+  const b = edKey(newPersonalSeed);
+  rootB.entries.push({ ...body, sig: { key: b.id, alg: "Ed25519", sig: b.signBytes(new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...unhex(entryHash(body))])) } });
+
+  const st1 = makeRealNodeStation("ws", sub);
+  const st2 = makeRealNodeStation("ws", sub);
+  st1.addChain(rootA.genesis, rootA.entries);
+  st2.addChain(rootA.genesis, rootA.entries);
+
+  const dOld = await bootDevice({
+    sub, email, devId: oldDevId, signerSeed: oldSignerSeed, personalSeed: oldPersonalSeed, chain: rootA.entries, st: st1,
+  });
+  let vaultId = "";
+  let words = "";
+  let itemIdSt2 = "";
+  try {
+    await dOld.sync();
+    const setupRes = await dOld.ask("vault.setup");
+    vaultId = setupRes.made;
+    words = setupRes.words;
+    const v0 = st1.vaults.vault("ws", vaultId)!;
+    const aChain = st1.getChain(rootA.genesis)!;
+    st2.addChain(rootA.genesis, aChain);
+
+    const dOldSt2 = await bootDevice({
+      sub, email, devId: oldDevId, signerSeed: oldSignerSeed, personalSeed: oldPersonalSeed, chain: aChain, st: st2,
+      persistStorage: new Map(dOld.s.host.storage), persistSecure: new Map(dOld.s.host.secure),
+    });
+    try {
+      for (const bx of st1.vaults.boxes("ws")) {
+        assert.equal((await st2.callRoute("PUT", "/vault/boxes", utf8(JSON.stringify(bx)), oldDevId)).status, 200);
+      }
+      assert.equal((await st2.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(v0)), oldDevId)).status, 200);
+      await dOldSt2.sync();
+      const p3 = await dOldSt2.ask("vault.putItem", {
+        vault: vaultId,
+        plain: { kind: "token", name: "Offline Station Token", fields: { value: "tok_secret_st2" }, domains: ["st2.example.com"], notes: "n3" },
+      });
+      itemIdSt2 = p3.id;
+    } finally {
+      dOldSt2.s.core.close();
+    }
+  } finally {
+    dOld.s.core.close();
+  }
+
+  const dNew = await bootDevice({
+    sub, email, devId: newDevId, signerSeed: newSignerSeed, personalSeed: newPersonalSeed, chain: rootB.entries, st: st1,
+  });
+  let rootBChainSnap!: Entry[];
+  try {
+    await dNew.sync();
+    const first = await dNew.ask("vault.recover", { words });
+    assert.equal(first.recovered, 1);
+    rootBChainSnap = dNew.getCloudChain();
+  } finally {
+    dNew.s.core.close();
+  }
+
+  // Second approved device on root B has its own fresh SQLite DB (no local `reanchorBefore`).
+  st2.addChain(rootB.genesis, rootBChainSnap);
+  assert.equal(st1.vaults.vault("ws", vaultId)!.epoch, 1);
+  assert.equal(st2.vaults.vault("ws", vaultId)!.epoch, 0);
+  const peer = await bootDevice({
+    sub, email, devId: peerId, signerSeed: peerSigner, personalSeed: peerSeed, chain: rootBChainSnap, st: st1,
+    extraStations: [{ id: "st2", st: st2 }],
+  });
+  try {
+    await peer.sync();
+    await peer.ask("vault.setup");
+    await peer.sync();
+    assert.equal((vaultsView(peer.s.core.inner, "ws") as { canRecoverReplaced?: boolean }).canRecoverReplaced, true, "second B device surfaces recovery prompt from verified predecessor envelope");
+    const rec = await peer.ask("vault.recover", { words });
+    assert.equal(rec.recovered, 1);
+    const open = await peer.ask("vault.open", { vault: vaultId, item: itemIdSt2 });
+    assert.equal(open.plain.fields.value, "tok_secret_st2", "second B device decrypts returning station's exclusive item");
+    assert.equal((vaultsView(peer.s.core.inner, "ws") as { canRecoverReplaced?: boolean }).canRecoverReplaced, undefined);
+  } finally {
+    peer.s.core.close();
+  }
+});

@@ -163,9 +163,72 @@ function isReplaceRecoveryCandidate(
   return false;
 }
 
+/// Returns verified pre-replace earlier-epoch vault envelopes for `v`: all entries of `h.reanchorBefore[v.id]` plus
+/// any `h.before[v.id]` envelope cryptographically verified against a predecessor root reachable from `myRoot`'s
+/// `recovery_succeeds[wsTag]` under the same pinned `recovery_pubs[wsTag]` key. This lets a second device on `myRoot`
+/// (without local `reanchorBefore`) resume migration from a returning secondary station while never misclassifying an
+/// ordinary same-root removed-device `before` envelope (Opus P2-R10-A + Astra R11 P1).
+function verifiedPreReplaceEnvelopes(
+  inner: Inner,
+  ws: string,
+  whoSub: string,
+  myRoot: string,
+  h: Held,
+  v: Vault,
+): Record<string, Vault> {
+  const out: Record<string, Vault> = {};
+  for (const [epStr, bv] of Object.entries(h.reanchorBefore?.[v.id] ?? {})) {
+    if (bv.epoch < v.epoch && typeof bv.recovery === "string") out[epStr] = bv;
+  }
+  const beforeMap = h.before?.[v.id];
+  if (!beforeMap) return out;
+  const wsTag = recoveryWsTag(whoSub, ws);
+  const myChain = inner.adb.personal().chain(whoSub);
+  const myPub = myChain?.recoveryPubs?.[wsTag];
+  const sucRoots = new Set((myChain?.recoverySucceeds?.[wsTag] ?? []).map((e) => e.root));
+  if (typeof myPub !== "string" || !myPub.startsWith("ed25519:") || sucRoots.size === 0) return out;
+  const predDevs = new Set<string>();
+  const visited = new Set<string>([myRoot]);
+  const queue = [...sucRoots];
+  while (queue.length > 0) {
+    const r = queue.shift()!;
+    if (visited.has(r)) continue;
+    visited.add(r);
+    const chain = h.ownStationChains?.[r];
+    if (!Array.isArray(chain) || chain.length === 0) continue;
+    try {
+      const folded = timed("vault.personal", () => rules.person_fold_js(chain, whoSub, personCrypto)) as J;
+      if (!isObject(folded) || "error" in folded) continue;
+      const rpub = isObject(folded.recovery_pubs) ? folded.recovery_pubs[wsTag] : undefined;
+      if (rpub !== myPub) continue;
+      if (Array.isArray(folded.devices)) {
+        for (const d of folded.devices as { sign_key?: string; sign_keys?: string[] }[]) {
+          if (!isObject(d)) continue;
+          if (typeof d.sign_key === "string") predDevs.add(d.sign_key);
+          if (Array.isArray(d.sign_keys)) for (const k of d.sign_keys) if (typeof k === "string") predDevs.add(k);
+        }
+      }
+      const nextSuc = isObject(folded.recovery_succeeds) ? folded.recovery_succeeds[wsTag] : undefined;
+      if (Array.isArray(nextSuc)) {
+        for (const s of nextSuc) {
+          if (isObject(s) && typeof s.root === "string" && !visited.has(s.root)) queue.push(s.root);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  if (predDevs.size === 0) return out;
+  for (const [epStr, bv] of Object.entries(beforeMap)) {
+    if (out[epStr] !== undefined || bv.epoch >= v.epoch || typeof bv.recovery !== "string") continue;
+    if (typeof bv.sig?.key === "string" && predDevs.has(bv.sig.key)) out[epStr] = bv;
+  }
+  return out;
+}
+
 /// Whether `v` is an already-re-anchored personal vault on `myRoot` that still has non-deleted pre-replace items
-/// (`it.epoch <= max(reanchorBefore[v.id])` and `< v.epoch`) not marked permanently unrecoverable, or an incomplete
-/// secondary-station read needing retry. Relies strictly on `reanchorBefore` (never inferring from ordinary `before`).
+/// (`it.epoch <= max(verifiedPreReplaceEnvelopes)` and `< v.epoch`) not marked permanently unrecoverable, or an
+/// incomplete secondary-station read needing retry.
 function hasUnfinishedReanchor(
   inner: Inner,
   ws: string,
@@ -187,13 +250,10 @@ function hasUnfinishedReanchor(
     return false;
   }
   if (h.incompleteReanchor?.[v.id] === true) return true;
-  const reanchorMap = h.reanchorBefore?.[v.id];
-  if (!reanchorMap) return false;
+  const reanchorMap = verifiedPreReplaceEnvelopes(inner, ws, whoSub, myRoot, h, v);
   let maxReanchorEpoch = -1;
   for (const bv of Object.values(reanchorMap)) {
-    if (bv.epoch < v.epoch && typeof bv.recovery === "string" && bv.epoch > maxReanchorEpoch) {
-      maxReanchorEpoch = bv.epoch;
-    }
+    if (bv.epoch < v.epoch && bv.epoch > maxReanchorEpoch) maxReanchorEpoch = bv.epoch;
   }
   if (maxReanchorEpoch < 0) return false;
   const skipped = h.unrecoverableReanchor?.[v.id];
@@ -2175,7 +2235,12 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
             ownerSubNow,
             ws,
             currentPersonalRoot(inner, ws, ownerSubNow),
-            [...Object.values(h.vaults), ...(list ?? []), ...Object.values(h.reanchorBefore ?? {}).flatMap((m) => Object.values(m))],
+            [
+              ...Object.values(h.vaults),
+              ...(list ?? []),
+              ...Object.values(h.reanchorBefore ?? {}).flatMap((m) => Object.values(m)),
+              ...Object.values(h.before ?? {}).flatMap((m) => Object.values(m)),
+            ],
           );
           if (mergedOwn !== undefined) h.ownStationChains = mergedOwn;
         }
@@ -2498,7 +2563,11 @@ function readJoins(inner: Inner, address: string): Effect.Effect<void> {
                   ownerSub,
                   ws,
                   currentPersonalRoot(inner, ws, ownerSub),
-                  [...Object.values(h.vaults), ...Object.values(h.reanchorBefore ?? {}).flatMap((m) => Object.values(m))],
+                  [
+                    ...Object.values(h.vaults),
+                    ...Object.values(h.reanchorBefore ?? {}).flatMap((m) => Object.values(m)),
+                    ...Object.values(h.before ?? {}).flatMap((m) => Object.values(m)),
+                  ],
                 );
                 if (mergedOwn !== undefined) h.ownStationChains = mergedOwn;
               }
@@ -8585,17 +8654,14 @@ export class Vaults {
             }
             return { ok: true, failedSecondaries };
           });
-        // True when `vault` is an already-re-anchored personal vault on `myRoot` with persisted `reanchorBefore`
-        // envelopes or an incomplete secondary-station read. Never infers from ordinary `before` (Opus P2-R10-A).
+        // True when `vault` is an already-re-anchored personal vault on `myRoot` with verified pre-replace envelopes
+        // (`reanchorBefore` or `before` verified via `myRoot`'s `recovery_succeeds[wsTag]`) or an incomplete read.
         const hasResumableReanchor = (vault: Vault): boolean => {
           if (safeMode(inner, self.ws) || myRoot === null || vault.scope === "workspace" || vault.owner !== who.sub) return false;
           const hNow = held(inner, self.ws);
           if (hNow.incompleteReanchor?.[vault.id] === true) return true;
-          const reanchorMap = hNow.reanchorBefore?.[vault.id];
-          if (reanchorMap && Object.values(reanchorMap).some((bv) => bv.epoch < vault.epoch && typeof bv.recovery === "string")) {
-            return true;
-          }
-          return false;
+          const reanchorMap = verifiedPreReplaceEnvelopes(inner, self.ws, who.sub, myRoot, hNow, vault);
+          return Object.keys(reanchorMap).length > 0;
         };
         // Migrate non-deleted pre-replace items (`it.epoch <= maxReanchorEpoch` and `< maxEpoch`) under `committed.id`
         // to `committed.epoch`, leaving ordinary post-reanchor rekey epochs (`it.epoch > maxReanchorEpoch`) to
@@ -8615,7 +8681,8 @@ export class Vaults {
               if (ep < maxEpoch && ep > maxReanchorEpoch) maxReanchorEpoch = ep;
             }
             const hCur = held(inner, self.ws);
-            for (const [epStr, bv] of Object.entries(hCur.reanchorBefore?.[committed.id] ?? {})) {
+            const verifiedPre = myRoot !== null ? verifiedPreReplaceEnvelopes(inner, self.ws, who.sub, myRoot, hCur, committed) : {};
+            for (const [epStr, bv] of Object.entries(verifiedPre)) {
               const ep = Number(epStr);
               if (ep >= maxEpoch || !bv.recovery) continue;
               if (ep > maxReanchorEpoch) maxReanchorEpoch = ep;
