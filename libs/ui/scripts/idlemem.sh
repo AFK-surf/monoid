@@ -60,7 +60,10 @@ case $kind in
     for k in $(seq 1 "$COUNT"); do
       "$ADB" shell am force-stop "$pkg"
       "$ADB" shell pm clear "$pkg" >/dev/null
-      "$ADB" shell am start -n "$act" >/dev/null
+      # -W waits for ActivityManager/Zygote to launch the activity before IDLE starts;
+      # without it, a freshly-wiped emulator stalled on background startup can take >IDLE
+      # just to fork the process, making pidof fail before the process even exists.
+      "$ADB" shell am start -W -n "$act" >/dev/null
       sleep "$IDLE" # det-ok(script-wait): the moment measured at, as MyGo's idlemem; no wait for an event
       "$ADB" shell pidof "$pkg" >/dev/null || { echo "idlemem: the app exited after starting" >&2; "$ADB" logcat -d -t 40 >&2; exit 1; }
       "$ADB" shell dumpsys meminfo "$pkg" | tr -d '\r' > "$tmp/m$k"
