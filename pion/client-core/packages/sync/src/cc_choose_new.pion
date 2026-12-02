@@ -808,7 +808,21 @@ fn ClientCore::evaluate_new_chat_topic(self : ClientCore, id : Int64, topic : pr
   if !self.choose_ws_held(scope_ws) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
-  if !self.can_read_confirmed_key(scope_ws, "workspace:" + scope_ws) {
+  // (its own view not read yet, as `/v1/me` lands before `/v1/workspaces/<ws>`: told once it is; the summary
+  // `/v1/me` keeps only counts its stations)
+  let view_held = match store::get_workspace(self.db, scope_ws) {
+    sql::SqlResult::Ok(Some(row)) =>
+    match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) =>
+      match cj_get(j, "stations") {
+        Some(base_codec::Json::Arr(_)) => true
+        _ => false
+      }
+      base_codec::JsonParseResult::Err(_) => false
+    }
+    _ => false
+  }
+  if !self.can_read_confirmed_key(scope_ws, "workspace:" + scope_ws) || !view_held {
     return Some(protocol::CoreEvent::Waiting(id))
   }
   Some(protocol::CoreEvent::Value(id, shape_fit(self.choose_new_chat(scope_ws), ShapeTy::Of("NewChatView")), None))

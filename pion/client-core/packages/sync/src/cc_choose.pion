@@ -227,6 +227,10 @@ fn ClientCore::choose_ws_held(self : ClientCore, ws : String) -> Bool {
   if ws.length() == 0 || !self.can_read_workspace(ws) {
     return false
   }
+  // (named by the account's `/v1/me`, its own view perhaps not read yet; else the view held)
+  if self.membership.role_of(ws).is_some() {
+    return true
+  }
   match store::get_workspace(self.db, ws) {
     sql::SqlResult::Ok(Some(_)) => true
     _ => false
