@@ -105,8 +105,8 @@ pub enum PlaneMessage {
   Own(String)
   // The station stops: the endpoint closed, its peers told, before the shell that carries it goes; then `true`.
   Stop(Channel[Bool])
-  // Commit rig downgrade delta for comma-separated workspaces on the live CloudStore; replies Ok(rig_only).
-  CommitRigDue(String, Channel[Result[Bool, String]])
+  // Commit rig downgrade delta for comma-separated workspaces on the live CloudStore; carries rig_only_cleaned, replies Ok(rig_only).
+  CommitRigDue(String, Bool, Channel[Result[Bool, String]])
 }
 
 pub struct PlaneInbox {
@@ -138,9 +138,9 @@ pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),ga
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.
-pub fn PlaneInbox::commit_rig_due(self : PlaneInbox, due_ws : Array[String]) -> Result[Bool, String] {
+pub fn PlaneInbox::commit_rig_due(self : PlaneInbox, due_ws : Array[String], rig_only_cleaned : Bool) -> Result[Bool, String] {
   let reply : Channel[Result[Bool, String]] = Channel::new(1)
-  let msg = PlaneMessage::CommitRigDue(due_ws.join(","), reply)
+  let msg = PlaneMessage::CommitRigDue(due_ws.join(","), rig_only_cleaned, reply)
   if !self.input.send(move msg) { return Err("plane actor stopped") }
   match reply.recv_timeout(10000L) {
     Ok(Some(r)) => r
@@ -151,12 +151,29 @@ pub fn PlaneInbox::commit_rig_due(self : PlaneInbox, due_ws : Array[String]) -> 
 
 // Applies only the rig-mode delta for `due_ws` directly on `store` (after reloading any newer disk state)
 // and persists via `CloudStore::save_state()`, preserving all concurrent revocations/memberships.
+// Refuses to commit a whole-station `rig_only` yield if `!rig_only_cleaned` (concurrent membership removal
+// escalated mixed-mode into rig-only before full-station job cleanup ran).
 // Returns `Ok(rig_only)` when saved.
-pub fn commit_rig_due_in_store(store : station_cloud::CloudStore, due_ws : Array[String]) -> Result[Bool, String] {
+pub fn commit_rig_due_in_store(store : station_cloud::CloudStore, due_ws : Array[String], rig_only_cleaned : Bool) -> Result[Bool, String] {
   let _ = store.reload_state_if_changed()
   let st = match store.state {
     Some(s) => s
     None => return Err("cloud state not loaded")
+  }
+  // Pre-check whether applying `due_ws` escalates to whole-station rig-only BEFORE mutating `st`.
+  let home_becomes_rig = st.rig.is_some() || (due_ws.contains(st.workspace) && st.rig_pending.contains(st.workspace))
+  let home_will_be_full = st.workspace != "" && !home_becomes_rig
+  let mut joined_will_have_full = false
+  for j in st.joined {
+    let j_becomes_rig = j.rig.is_some() || (due_ws.contains(j.workspace) && st.rig_pending.contains(j.workspace))
+    if j.workspace != "" && !j_becomes_rig {
+      joined_will_have_full = true
+      break
+    }
+  }
+  let becoming_rig_only = !home_will_be_full && !joined_will_have_full
+  if becoming_rig_only && !rig_only_cleaned {
+    return Err("rig downgrade escalated to rig_only before full-station cleanup")
   }
   let mut applied = false
   for raw_ws in due_ws {
@@ -489,10 +506,10 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
       Ok(Some(Streamed(token,status,kind,first))) => p.stream_open(token,status,kind,first)
       Ok(Some(More(token,text,end))) => p.stream_more(token,text,end)
       Ok(Some(Own(ports))) => { let all : Array[Int]=[]; for t in ports.split(",") { match base_codec::parse_int64_str(t) { Some(n) => all.push(n.to_int()); None => () } }; p.own=all }
-      Ok(Some(CommitRigDue(ws_csv, reply))) => {
+      Ok(Some(CommitRigDue(ws_csv, rig_only_cleaned, reply))) => {
         let ws_list : Array[String] = []
         for t in ws_csv.split(",") { if t.trim() != "" { ws_list.push(t.trim()) } }
-        let res = commit_rig_due_in_store(store, ws_list)
+        let res = commit_rig_due_in_store(store, ws_list, rig_only_cleaned)
         if res.is_ok() { p.members_changed(secs); p.rosters_changed() }
         let _ = reply.send(res)
       }

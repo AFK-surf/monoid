@@ -384,16 +384,16 @@ fn stop_warm_runner_hard(owner : TurnOwner, key : String, wait_chs : Array[(Stri
 }
 
 fn wait_warm_runners_exited(owner : TurnOwner, wait_chs : Array[(String, Channel[Bool])], timeout_ms : Int64 = 5000L) -> Result[Unit, String] {
-  let mut timed_out = false
+  let mut unconfirmed = false
   for pair in wait_chs {
     let (key, ch) = pair
     match ch.recv_timeout(timeout_ms) {
-      Ok(_) => { let _ = owner.warm.remove(key) }
-      Err(_) => { timed_out = true }
+      Ok(Some(true)) => { let _ = owner.warm.remove(key) }
+      _ => { unconfirmed = true }
     }
   }
-  if timed_out {
-    return Err("timed out waiting for warm runner process to exit")
+  if unconfirmed {
+    return Err("warm runner process exit unconfirmed or timed out")
   }
   Ok(())
 }
@@ -531,7 +531,7 @@ fn plan_rig_due(data : String) -> Option[RigDowngradePlan] {
 fn apply_rig_due_with_hooks(
   data : String,
   before_commit : (RigDowngradePlan) -> Result[Unit, String],
-  commit_cloud : (Array[String]) -> Result[Bool, String],
+  commit_cloud : (Array[String], Bool) -> Result[Bool, String],
   cloud_snapshot : Option[String] = None,
 ) -> RigApplyOutcome {
   let plan = match cloud_snapshot {
@@ -542,7 +542,7 @@ fn apply_rig_due_with_hooks(
     Err(_) => return RigApplyOutcome::WriteFailed
     Ok(_) => ()
   }
-  match commit_cloud(plan.due_ws) {
+  match commit_cloud(plan.due_ws, plan.rig_only) {
     Ok(true) => RigApplyOutcome::YieldRigOnly
     Ok(false) => RigApplyOutcome::MixedMode
     Err(_) => RigApplyOutcome::WriteFailed
@@ -579,12 +579,12 @@ fn apply_rig_due_via_box(
         }
       }
     },
-    fn(due_ws : Array[String]) -> Result[Bool, String] {
+    fn(due_ws : Array[String], rig_only_cleaned : Bool) -> Result[Bool, String] {
       match plane {
-        Some(p) => p.commit_rig_due(due_ws)
+        Some(p) => p.commit_rig_due(due_ws, rig_only_cleaned)
         None => {
           let store = station_cloud::CloudStore::open(data, rig_cloud_fs())
-          host_mesh::commit_rig_due_in_store(store, due_ws)
+          host_mesh::commit_rig_due_in_store(store, due_ws, rig_only_cleaned)
         }
       }
     },

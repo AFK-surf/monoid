@@ -414,22 +414,33 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let _ = station_sys::write_file_atomic(fracpid_path, "{\"runner\":123.5}".to_bytes())
   debug_assert(end_left_runner_hard(runners_dir, "claude-fracpid").is_err(), "R10 P2-1: fractional runner pid returns Err")
   debug_assert(station_sys::read_file_strict(fracpid_path).is_ok(), "R10 P2-1: fractional runner pid preserved on disk")
-  // R10 P1-2: warm_start adopt failure on a live unreachable runner MUST keep owner.left & metadata and NOT spawn fresh!
-  let adopt_fail : Result[LeftAdopt[Int], String] = resolve_left_runner(
-    owner, runners_dir, long_rid, 4000L, Some(("/nonexistent.sock", rpid)),
+  // R11 P1-1: Production `resolve_left_runner_from` (via `read_left_runner`) MUST fail closed on corrupt JSON and missing socket
+  // WITHOUT unlinking metadata or dropping `owner.left`, and R10 P1-2 attach failure MUST retain `owner.left` & metadata!
+  owner.left.set("claude-corrupt", 4000L)
+  let corrupt_adopt : Result[LeftAdopt[Int], String] = resolve_left_runner_from(
+    owner, runners_dir, "claude-corrupt", 4000L, true, fn() -> Bool { true }, fn(_s : String, _p : Int) -> Result[Int, String] { Ok(1) },
+  )
+  debug_assert(corrupt_adopt.is_err() && owner.left.contains("claude-corrupt") && station_sys::read_file_strict(corrupt_path).is_ok(), "R11 P1-1: corrupt metadata fails closed and stays on disk & in owner.left")
+  let _ = owner.left.remove("claude-corrupt")
+  // `long_rid` currently has valid runner+startedAt but NO `socket`: production lookup MUST fail closed and preserve file & owner.left!
+  let nosock_adopt : Result[LeftAdopt[Int], String] = resolve_left_runner_from(
+    owner, runners_dir, long_rid, 4000L, true, fn() -> Bool { true }, fn(_s : String, _p : Int) -> Result[Int, String] { Ok(1) },
+  )
+  debug_assert(nosock_adopt.is_err() && owner.left.contains(long_rid) && station_sys::read_file_strict(runners_dir + "/" + long_rid + ".json").is_ok(), "R11 P1-1: missing socket fails closed and preserves file & owner.left")
+  // Now write a socket field so production lookup reaches `attach`:
+  let _ = station_sys::write_file_atomic(runners_dir + "/" + long_rid + ".json", ("{\"runner\":" + rpid.to_string() + ",\"startedAt\":" + rstart.to_string() + ",\"socket\":\"/nonexistent.sock\"}").to_bytes())
+  let adopt_fail : Result[LeftAdopt[Int], String] = resolve_left_runner_from(
+    owner, runners_dir, long_rid, 4000L, true,
     fn() -> Bool { true },
     fn(_s : String, _p : Int) -> Result[Int, String] { Err("cannot connect") },
   )
-  debug_assert(adopt_fail.is_err(), "R10 P1-2: attach failure on live runner returns Err instead of spawning fresh")
-  debug_assert(owner.left.contains(long_rid), "R10 P1-2: live runner retained in owner.left after attach failure")
-  debug_assert(station_sys::read_file_strict(runners_dir + "/" + long_rid + ".json").is_ok(), "R10 P1-2: metadata preserved after attach failure")
-  let adopt_ok : Result[LeftAdopt[Int], String] = resolve_left_runner(
-    owner, runners_dir, long_rid, 4000L, Some(("/ok.sock", rpid)),
+  debug_assert(adopt_fail.is_err() && owner.left.contains(long_rid) && station_sys::read_file_strict(runners_dir + "/" + long_rid + ".json").is_ok(), "R10 P1-2: attach failure on live runner retains owner.left & metadata")
+  let adopt_ok : Result[LeftAdopt[Int], String] = resolve_left_runner_from(
+    owner, runners_dir, long_rid, 4000L, true,
     fn() -> Bool { true },
     fn(_s : String, _p : Int) -> Result[Int, String] { Ok(7) },
   )
-  debug_assert(match adopt_ok { Ok(Adopted(7)) => true; _ => false }, "R10 P1-2: successful attach adopts runner")
-  debug_assert(!owner.left.contains(long_rid), "R10 P1-2: successful attach removes runner from owner.left")
+  debug_assert(match adopt_ok { Ok(Adopted(7)) => true; _ => false } && !owner.left.contains(long_rid), "R10 P1-2: successful attach adopts runner and clears owner.left")
   owner.left.set(long_rid, 4000L)
   let _ = unlink(corrupt_path.as_cstr())
   let _ = unlink(unread_path.as_cstr())
@@ -440,12 +451,13 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let _ = station_sys::proc_kill(rpid, station_sys::SIG_KILL, true)
   let _ = waitpid(rpid, ptr_null(), 0)
 
-  // P1-5: Timeout waiting on warm runner MUST preserve tracking entry in owner.warm for retry!
+  // P1-5 + R11 P1-2: Timeout OR `joined=false` (unconfirmed exit / KILL write fail) MUST keep owner.warm and block downgrade commit!
   let timeout_res = apply_rig_downgrade_in_actor(db, jobs, owner, d1, ["ws-a"], "ws-a", false, "{\"ws-a\":\"" + person + "\"}", warm_wait_ms=20L)
-  debug_assert(timeout_res.is_err(), "P1-5: unexited warm runner returns retryable error")
-  debug_assert(owner.warm.contains("s-home"), "P1-5: warm runner stays tracked in owner.warm after timeout")
-  debug_assert(!owner.left.contains(long_rid), "P1-2/P1-4: exited long_key runner cleaned via canonical runner_id")
-  // Now runner finishes exiting -> retry succeeds and removes it from owner.warm!
+  debug_assert(timeout_res.is_err() && owner.warm.contains("s-home") && !owner.left.contains(long_rid), "P1-5: timeout keeps owner.warm; exited long_rid cleaned")
+  let _ = warm_joined.send(false)
+  let unconfirmed_res = apply_rig_downgrade_in_actor(db, jobs, owner, d1, ["ws-a"], "ws-a", false, "{\"ws-a\":\"" + person + "\"}", warm_wait_ms=20L)
+  debug_assert(unconfirmed_res.is_err() && owner.warm.contains("s-home"), "R11 P1-2: joined=false keeps owner.warm and blocks downgrade commit")
+  // Now runner finishes exiting cleanly -> retry succeeds and removes it from owner.warm!
   let _ = warm_joined.send(true)
 
   // (1) Mixed mode: kills runner WITHOUT setting `leave`, waits for real OS exit, preserves concurrent CloudStore revocation!
@@ -465,8 +477,8 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
       }
       Ok(())
     },
-    fn(due_ws : Array[String]) -> Result[Bool, String] {
-      host_mesh::commit_rig_due_in_store(live_store, due_ws)
+    fn(due_ws : Array[String], rig_only_cleaned : Bool) -> Result[Bool, String] {
+      host_mesh::commit_rig_due_in_store(live_store, due_ws, rig_only_cleaned)
     },
   )
   debug_assert(match out1 { MixedMode => true; _ => false }, "mixed mode outcome")
@@ -483,6 +495,18 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let sf_seq = json_int64_field(base_codec::json_get(base_codec::json_get(grants_after_j, "settingsFloors").unwrap_or(base_codec::json_null()), "ws-a").unwrap_or(base_codec::json_null()), person)
   let dsf_seq = json_int64_field(base_codec::json_get(base_codec::json_get(base_codec::json_get(grants_after_j, "deviceSettingsFloors").unwrap_or(base_codec::json_null()), "ws-a").unwrap_or(base_codec::json_null()), person).unwrap_or(base_codec::json_null()), "dev1")
   debug_assert(sf_seq == 7L && dsf_seq == 11L, "settingsFloors and deviceSettingsFloors recorded before clearing ws-a")
+
+  // R11 P1-3: Concurrent removal of ws-b between mixed-mode cleanup (rig_only_cleaned=false) and CommitRigDue MUST refuse direct YieldRigOnly!
+  match live_store.state {
+    Some(st) => {
+      st.joined = []
+      st.rig_due = ["ws-b"]
+      let _ = live_store.save_state()
+    }
+    None => panic("missing store state")
+  }
+  debug_assert(host_mesh::commit_rig_due_in_store(live_store, ["ws-b"], false).is_err(), "R11 P1-3: escalation to rig_only with rig_only_cleaned=false is refused")
+  debug_assert(match host_mesh::commit_rig_due_in_store(live_store, ["ws-b"], true) { Ok(true) => true; _ => false }, "R11 P1-3: commit succeeds with YieldRigOnly once rig_only_cleaned=true")
 
   // (2) Whole-station rig_only: stops live JobManager job AND verifies process group actually exited (not just Stopping!)
   let started_job = match jobs.start(station_jobs::JobStartRequest::{ session: "s-b", name: "sleeper", command: "sleep 30", cwd: d1, port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false }, host_shim::wall_ms()) {

@@ -11,6 +11,7 @@ extern "C" fn host_runner_exit_handle(fd : Int) -> Int
 extern "C" fn host_runner_wait_exit(handle : Int) -> Unit
 
 struct RunnerSocket {
+  pid : Int
   exit_handle : Int
   fd : Int
   reactor : host_runtime::Reactor[Int]
@@ -52,8 +53,8 @@ fn runner_link(w : World, socket : String, pid : Int, stop : host_runtime::Cance
   if fd < 0 { return Err("cannot connect to agent runner") }
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   let reactor = match opened { Ok(r) => r; Err(e) => { tcp_close(w,fd); return Err(e) } }
-  let link = RunnerSocket::{exit_handle:host_runner_exit_handle(fd),fd:fd,reactor:reactor,parts:pieces::Pieces::new(),queue:[],out:0L,err:0L}
-  if !reactor.add(w,fd,1,net::EV_READ) || link.send(RunnerCommand::{op:"attach",signal:None,group:None}.to_json()+"\n").is_err() { link.close(w); return Err("cannot attach to agent runner") }
+  let link = RunnerSocket::{pid:pid,exit_handle:host_runner_exit_handle(fd),fd:fd,reactor:reactor,parts:pieces::Pieces::new(),queue:[],out:0L,err:0L}
+  if !reactor.add(w,fd,1,net::EV_READ) || link.send(RunnerCommand::{op:"attach",signal:None,group:None}.to_json()+"\n").is_err() { let _ = link.close(w); return Err("cannot attach to agent runner") }
   Ok(link)
 }
 
@@ -105,11 +106,16 @@ fn RunnerSocket::leave(self : RunnerSocket, w : World) -> Unit {
   if self.exit_handle >= 0 { tcp_close(w,self.exit_handle) }
 }
 
-fn RunnerSocket::close(self : RunnerSocket, w : World) -> Unit {
+fn RunnerSocket::close(self : RunnerSocket, w : World) -> Bool {
   let signal = RunnerCommand::{op:"signal",signal:Some("KILL"),group:Some(true)}
   let done = RunnerCommand::{op:"done",signal:None,group:None}
-  let _ = self.send(signal.to_json()+"\n"+done.to_json()+"\n")
+  let wrote_ok = self.send(signal.to_json()+"\n"+done.to_json()+"\n").is_ok()
   self.reactor.close(w)
-  host_runner_wait_exit(self.exit_handle)
+  if wrote_ok {
+    host_runner_wait_exit(self.exit_handle)
+  } else if self.exit_handle >= 0 {
+    tcp_close(w,self.exit_handle)
+  }
   tcp_close(w,self.fd)
+  wrote_ok && wait_pid_exited(self.pid, 3000L).is_ok()
 }
