@@ -21,7 +21,7 @@ export type { CarriedFile, CarryIndex, Gathered };
 const denied = (e: unknown) => ["EACCES", "EPERM"].includes((e as NodeJS.ErrnoException)?.code ?? "");
 
 /// A session of the workspace as the gathering reads it.
-type SessionAt = { key: string; workspace: string; cwd: string | null; runtime: string; profile: string; runtime_session_id: string | null; archived_at: number | null };
+type SessionAt = { key: string; workspace: string; cwd: string | null; runtime: string; original_runtime: string | null; profile: string; runtime_session_id: string | null; archived_at: number | null };
 
 const within = (path: string, dir: string) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
 
@@ -109,8 +109,8 @@ const git = (dir: string, args: string[], timeout?: number): string | null => {
 /// station's home workspace, whose sessions say none); `keys`: those sessions alone (a chat handed over, handover.ts),
 /// whatever their `ws`.
 const sessionsIn = (home: boolean, keys: readonly string[] | null = null) => keys !== null
-  ? "SELECT key, workspace, cwd, runtime, profile, runtime_session_id, archived_at FROM sessions WHERE key IN (SELECT value FROM json_each(?)) ORDER BY key"
-  : `SELECT key, workspace, cwd, runtime, profile, runtime_session_id, archived_at FROM sessions WHERE ${home ? "(ws = ? OR ws IS NULL)" : "ws = ?"} ORDER BY key`;
+  ? "SELECT key, workspace, cwd, runtime, original_runtime, profile, runtime_session_id, archived_at FROM sessions WHERE key IN (SELECT value FROM json_each(?)) ORDER BY key"
+  : `SELECT key, workspace, cwd, runtime, original_runtime, profile, runtime_session_id, archived_at FROM sessions WHERE ${home ? "(ws = ? OR ws IS NULL)" : "ws = ?"} ORDER BY key`;
 
 /// A session's room under `dataDir` as its files go along (footprint-reference.ts `roomOf`, said under `dataDir` as given,
 /// `realData` its real path), null where its directory is not the station's own (it stays, `skipped`).
@@ -450,7 +450,7 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
       try {
         // Its transcripts: each runtime session's, where the station keeps them (its shared place), and a Claude one's
         // subagents beside it.
-        const ids = (runs.all(s.key) as { id: string; profile: string | null; runtime: string | null }[]).map((r) => ({ id: r.id, profile: r.profile, runtime: r.runtime ?? s.runtime }));
+        const ids = (runs.all(s.key) as { id: string; profile: string | null; runtime: string | null }[]).map((r) => ({ id: r.id, profile: r.profile, runtime: r.runtime ?? s.original_runtime ?? s.runtime }));
         if (s.runtime_session_id !== null && !ids.some((r) => r.id === s.runtime_session_id)) ids.push({ id: s.runtime_session_id, profile: s.profile, runtime: s.runtime });
         // (looked for first where the runtime resumes it: under the project of the room's real path; another of the same
         // id elsewhere is an older copy)

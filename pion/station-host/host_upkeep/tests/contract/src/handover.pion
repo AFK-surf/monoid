@@ -198,8 +198,9 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     return Ok(())
   }
   if case == "old-runtime" {
-    // (a runtime session it went on from, kept before runtimes were kept with it: its transcript goes too)
-    match sql_db::Db::attach(a + "/stillfail.db") { Ok(db) => { let _ = db.exec("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('" + KEY + "','rs-old','cc',1,NULL)"); db.close() }; Err(e) => return Err(e.message) }
+    // (a runtime session it went on from, kept before runtimes were kept with it, of the runtime it began on (Claude, now
+    // Codex): its transcript goes too, from where Claude keeps it)
+    match sql_db::Db::attach(a + "/stillfail.db") { Ok(db) => { let _ = db.exec("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('" + KEY + "','rs-old','cc',1,NULL); UPDATE sessions SET runtime='codex', original_runtime='claude' WHERE key='" + KEY + "'"); db.close() }; Err(e) => return Err(e.message) }
     let ta = a + "/transcripts/claude/" + claude_dir(a + "/sessions/chat/c-1/workspace")
     if !fs_mkdir_p(w,ta) { return Err("transcripts") }
     fs_write(w,ta + "/rs-old.jsonl","{\"older\":1}\n")?

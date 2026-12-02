@@ -176,7 +176,7 @@ for (const [name, what] of [
   ["tail-late", "a hand-over's last pages still go a day on, its record let go only once its sender says all came"],
   ["shared-runtime", "a runtime session another chat there goes on keeps its transcripts there"],
   ["done-lost", "a hand-over done there with its answer lost stays done, is not shown again nor dropped"],
-  ["old-runtime", "a runtime session kept before runtimes were kept with it still carries its transcript"],
+  ["old-runtime", "a runtime session kept before runtimes were kept, of the runtime the chat began on, still carries its transcript"],
   ["same-stamp", "a file there of the same size and time but other bytes is replaced by the copy's"],
 ]) {
   test(`handover: ${what}`, async (t) => {

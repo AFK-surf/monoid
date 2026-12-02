@@ -806,7 +806,7 @@ fn carry_gather_in(
     }
     g.list = Some(list)
     let ids : Array[locate::Source] = []
-    let r_rows = match db.all("SELECT id, profile, runtime FROM runtime_sessions WHERE session_key = ? ORDER BY at", [base_codec::json_str(key)]) {
+    let r_rows = match db.all("SELECT r.id, r.profile, COALESCE(r.runtime, s.original_runtime, s.runtime) AS runtime FROM runtime_sessions r JOIN sessions s ON s.key = r.session_key WHERE r.session_key = ? ORDER BY r.at", [base_codec::json_str(key)]) {
       Ok(rs) => rs
       Err(e) => {
         list.out.close()
@@ -1175,7 +1175,7 @@ fn carry_sizes_in_db(
     let tplaces : Array[String] = []
     let mut complete = true
     let ids : Array[locate::Source] = []
-    let r_rows = match db.all("SELECT id, profile, runtime FROM runtime_sessions WHERE session_key = ? ORDER BY at", [base_codec::json_str(key)]) {
+    let r_rows = match db.all("SELECT r.id, r.profile, COALESCE(r.runtime, s.original_runtime, s.runtime) AS runtime FROM runtime_sessions r JOIN sessions s ON s.key = r.session_key WHERE r.session_key = ? ORDER BY r.at", [base_codec::json_str(key)]) {
       Ok(rs) => rs
       Err(e) => return Err(e.message)
     }
