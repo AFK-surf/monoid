@@ -787,22 +787,25 @@ test "a station's card in a phone's window, the system's words at 1.3: each way'
 }
 
 ///|
-test "a station's card on a phone while stations has not answered yet: holds its body until stations answers (no corner fault), then shows its name and rows together; an offline note still shows at once" {
-  let ready = @signals.signal(false, same=fn(a, b) { a == b })
+test "a station's card on a phone and wide popover while stations has not answered yet: holds its body until stations answers (no corner fault or footer jump), shows error + reachable rows on stations error, and shows an offline note at once" {
+  // 0 = loading (value: None, error: None), 1 = answered, 2 = error
+  let phase = @signals.signal(0, same=fn(a, b) { a == b })
+  let pushed : Array[@settings.Route] = []
   let here = @signals.signal(false, same=fn(a, b) { a == b })
   let (t, src) = peek_core_later_tester(here)
   let w = workspace_in_view(src).0.unwrap()
   let base = settings_core(src, w)
   let delayed : @settings.Core = {
     ..base,
+    push: fn(r) { pushed.push(r) },
     topic: fn(name, params) {
       if name == "stations" {
         let underlying = (base.topic)(name, params)
         @signals.computed(fn(_) {
-          if ready.get() {
-            underlying.get()
-          } else {
-            { value: None, error: None, version: 0 }
+          match phase.get() {
+            1 => underlying.get()
+            2 => { value: None, error: Some(Json::object({ "message": Json::string("无法连接 station") })), version: 1 }
+            _ => { value: None, error: None, version: 0 }
           }
         })
       } else {
@@ -820,19 +823,60 @@ test "a station's card on a phone while stations has not answered yet: holds its
     t.find("st1") is None && t.find("Willow") is None && t.find("屏幕") is None && t.find("机器详情") is None,
     msg="nothing of the body drawn before stations answers",
   )
-  ready.set(true)
+  phase.set(1)
   t.run_for(@ui.move_most_ms)
   assert_eq(t.corner_faults(), [], msg="no corner fault once stations answers")
   assert_true(t.find("Willow") is Some(_), msg="name shown once stations answers")
-  assert_true(t.find("屏幕") is Some(_) && t.find("机器详情") is Some(_), msg="rows shown once stations answers")
+  assert_true(t.find("屏幕") is Some(_), msg="screen row shown once stations answers")
   assert_true(t.find("直连") is Some(_), msg="network shown once stations answers")
-  // (with an offline note while stations has not answered yet: note renders above the rows with no corner fault)
-  ready.set(false)
+  guard t.find("机器详情") is Some((_, details_y0)) else { fail("机器详情 missing after stations answers") }
+  t.run_for(@ui.move_most_ms)
+  guard t.find("机器详情") is Some((_, details_y1)) else { fail("机器详情 missing after settle") }
+  assert_true((details_y1 - details_y0).abs() < 0.5, msg="footer row must not jump: \{details_y0} -> \{details_y1}")
+  // (when stations fails with error and no value: error note renders above rows, zero corner fault, rows reachable)
+  phase.set(2)
   @sf.close_presented()
   t.run_for(@ui.move_most_ms)
+  @settings.open_station_peek("ws1/st1", from=Unanchored)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(t.corner_faults(), [], msg="no corner fault when stations errors")
+  assert_true(t.find("无法连接 station") is Some(_), msg="error note shown when stations fails")
+  guard t.find("机器详情") is Some((dx, dy)) else { fail("机器详情 unreachable on stations error") }
+  t.tap(dx, dy)
+  t.run_for(@ui.move_most_ms)
+  assert_true(pushed.contains(Station("ws1/st1")), msg="tapping 机器详情 on stations error navigates to station page")
+  // (with an offline note while stations has not answered yet: note renders above the rows with no corner fault)
+  phase.set(0)
   @settings.open_station_peek("ws1/st1", from=Unanchored, offline_note=fn() { "该 station 已离线" })
   t.run_for(@ui.move_most_ms)
   assert_eq(t.corner_faults(), [], msg="no corner fault with offline note before stations answers")
   assert_true(t.find("该 station 已离线") is Some(_), msg="offline note shown immediately")
   assert_true(t.find("屏幕") is Some(_) && t.find("机器详情") is Some(_), msg="rows shown below offline note")
+  // (wide anchored popover path: holds body while loading, settles cleanly with no corner fault or jump)
+  phase.set(0)
+  let tw = @ui.Tester::new(
+    fn(_c) { () },
+    tree=fn(root) {
+      @sf.set_words(fill)
+      @sf.presented_nodes(root)
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    env=[("MBUI_LOCALE", "zh")],
+  )
+  @settings.panels_frame(delayed, w.id)
+  tw.frame()
+  @settings.open_station_peek("ws1/st1", from=At(500.0, 30.0, 80.0, 24.0))
+  tw.run_for(@ui.move_most_ms)
+  assert_eq(tw.corner_faults(), [], msg="wide popover: no corner fault while loading")
+  assert_true(tw.find("机器详情") is None && tw.find("Willow") is None, msg="wide popover: holds body while loading")
+  phase.set(1)
+  tw.run_for(@ui.move_most_ms)
+  assert_eq(tw.corner_faults(), [], msg="wide popover: no corner fault once stations answers")
+  assert_true(tw.find("Willow") is Some(_) && tw.find("屏幕") is Some(_), msg="wide popover: shows name and rows")
+  guard tw.find("机器详情") is Some((_, wy0)) else { fail("wide popover: 机器详情 missing") }
+  tw.run_for(@ui.move_most_ms)
+  guard tw.find("机器详情") is Some((_, wy1)) else { fail("wide popover: 机器详情 missing after settle") }
+  assert_true((wy1 - wy0).abs() < 0.5, msg="wide popover: footer row must not jump: \{wy0} -> \{wy1}")
 }
