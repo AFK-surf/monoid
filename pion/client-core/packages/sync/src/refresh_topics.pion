@@ -7,7 +7,9 @@ pub enum RefreshCause {
   /// A workspace's view committed as its permissions were confirmed again (`/v1/workspaces/<ws>` after a boundary):
   /// what reads that workspace's view.
   WorkspaceView
-  /// `/v1/me` or `/v1/workspaces/<ws>` committed: the list of workspaces besides, and the chats they hold.
+  /// `/v1/me` or `/v1/workspaces/<ws>` committed: the list of workspaces besides, the chats they hold, and the screens
+  /// and terminals kept of their stations (shown as the authorization they were said under is known again:
+  /// `station/sync.ts` `onWorkspaceDigestSeeded`).
   CloudCommit
   /// `/v1/me` read again after a cloud operation: the accounts signed in here besides.
   MeReread
@@ -29,6 +31,8 @@ pub fn topics_for_refresh(cause : RefreshCause) -> Array[String] {
       let out = ["workspaces"]
       push_new(out, workspace_view_topics())
       out.push("chats")
+      out.push("screens")
+      out.push("terminals")
       out
     }
     MeReread => {

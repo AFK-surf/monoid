@@ -61,7 +61,14 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     let st = topic_text(w.topic, "station")
     stations.contains(st) || adb_ws_of(st) == Some(ws)
   })
+  // (what was said of its stations' screens and terminals, held or kept, let go of with it; and the words of the
+  // messages sent to them as files, and which of them carried its settings this run)
+  self.station_memory_forget_kept(Some(ws))
+  self.agy_texts_drop_stations(ws, stations)
   for i in 0..<stations.length() {
+    self.ws_settings_read.remove(stations[i])
+    self.screens.held.remove(screens_key("screens", stations[i]))
+    self.screens.held.remove(screens_key("terminals", stations[i]))
     self.station_presets.remove(stations[i])
     self.station_presets_refused.remove(stations[i])
     self.station_presets_seqs.remove(stations[i])

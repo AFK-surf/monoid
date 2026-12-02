@@ -215,6 +215,7 @@ pub fn ClientCore::answer_chat_topic(self : ClientCore, id : Int64, topic : prot
     online=online,
     station_name=if online { "" } else { self.station_name_of(final_st, host) },
     notices=Some(self.notice_context(final_st)),
+    reads=self.chat_reads(final_st, host.lang),
   ) {
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.with_xshare(j, final_st, host.viewer_email, host.lang), None))
@@ -228,6 +229,30 @@ fn ClientCore::notice_context(self : ClientCore, station : String) -> views::Not
   let overview = self.choose_overview_or_null(station)
   let role = self.choose_role(choose_scope_of(station))
   views::NoticeContext::new(overview, role == "owner" || role == "admin", i18n::product_of(self.cloud_origin).name)
+}
+
+/// What a chat's agents are said with beyond their records (`views::ChatReads`): their models' short names and speed
+/// marks as the model controls say them (`model.ts` `shortIfShorter`, `choose.ts` `sessionSpeedMarkText` of the
+/// profiles in the station's `overview`); no message's words read of a file.
+pub fn chat_agent_reads(overview : base_codec::Json, lang : String) -> views::ChatReads {
+  views::ChatReads::{
+    model_short: fn(id : String) -> Option[String] { short_if_shorter(id, lang) },
+    fast_text: fn(session : base_codec::Json) -> Option[String] { session_speed_mark_text(session, base_codec::json_null(), overview) },
+    agy_text: fn(_ : String) -> Option[String] { None },
+    agy_wanted: fn(_ : String, _ : Option[String]) -> Unit { () },
+  }
+}
+
+/// What a chat's page of `station` is said with beyond its own records: its agents' (`chat_agent_reads`, of the
+/// station's overview as kept) and the words of messages sent as files (`cc_agy_texts.pion`).
+fn ClientCore::chat_reads(self : ClientCore, station : String, lang : String) -> views::ChatReads {
+  let agents = chat_agent_reads(self.choose_overview_or_null(station), lang)
+  views::ChatReads::{
+    model_short: agents.model_short,
+    fast_text: agents.fast_text,
+    agy_text: fn(path : String) -> Option[String] { self.agy_text_of(station, path) },
+    agy_wanted: fn(path : String, key : Option[String]) -> Unit { self.agy_text_wanted(station, path, key) },
+  }
 }
 
 /// Whether the host's link to `station` is up (online where it knows no links).
