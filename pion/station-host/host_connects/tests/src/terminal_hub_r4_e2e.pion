@@ -167,7 +167,8 @@ fn test_terminal_hub_r4_vt_evict_order_and_cleanup(w : World, base : String) -> 
     let http_tok = host_runtime::CancelToken::new()
     let ready : Channel[Bool] = Channel::new(1)
     let routes = host_http::Routes::new()
-    host_connects::ConnectsRoutes::new(h.clone(), r4_http_viewer)
+    let viewer_of = fn(req : host_http::Request) -> host_connects::TerminalViewer { r4_http_viewer(req) }
+    host_connects::ConnectsRoutes::new(h.clone(), viewer_of)
     .with_offered(fn() -> Bool { true })
     .register(routes)
 
@@ -466,7 +467,8 @@ fn test_terminal_hub_r4_vt_evict_order_and_cleanup(w : World, base : String) -> 
     let http_tok = host_runtime::CancelToken::new()
     let ready : Channel[Bool] = Channel::new(1)
     let routes = host_http::Routes::new()
-    host_connects::ConnectsRoutes::new(h2.clone(), r4_http_viewer)
+    let viewer_of2 = fn(req : host_http::Request) -> host_connects::TerminalViewer { r4_http_viewer(req) }
+    host_connects::ConnectsRoutes::new(h2.clone(), viewer_of2)
     .with_offered(fn() -> Bool { true })
     .register(routes)
     scope(w, fn(s : Scope) -> Unit {
