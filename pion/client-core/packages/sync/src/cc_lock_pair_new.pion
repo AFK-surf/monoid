@@ -91,6 +91,8 @@ struct PairMet {
   workspaces : Array[String]
   mut until : Int64
   mut confirmed : Bool
+  // the roots of the person's own locks it said once it proved it knows the code (`Met`'s `roots`), by account
+  mut roots : Option[base_codec::Json]
 }
 
 /// What one trusted device answered a code typed (`tryOne`'s).
@@ -129,6 +131,8 @@ struct PairTry {
   mut hello : Option[base_codec::Json]
   mut oversized : Bool
   mut on_signed : Option[(String) -> Unit]
+  // a try into the person's own lock (`personalBegin`), None for one into workspaces' locks
+  mut personal : Option[PairTryPersonal]
 }
 
 fn PairTry::met_list(self : PairTry) -> Array[PairMet] {
@@ -290,6 +294,7 @@ fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[b
     hello: None,
     oversized: false,
     on_signed: None,
+    personal: None,
   }
   self.pair.trying = Some(y)
   self.pair_changed()
@@ -734,6 +739,7 @@ fn ClientCore::pair_keep(self : ClientCore, y : PairTry, id : String, line : Pai
     workspaces: workspaces,
     until: self.rt.now() + PAIR_WAIT_MS.to_int64(),
     confirmed: false,
+    roots: None,
   }
   y.met.set(id, m)
   if !y.met_order.contains(id) {
@@ -987,11 +993,22 @@ fn ClientCore::pair_try_one_k(
     }
     match proved {
       Some(ks) => {
-        m.line.send(base_codec::json_obj([
+        let confirm : Array[(String, base_codec::Json)] = [
           ("t", base_codec::json_str("confirm")),
           ("mac", base_codec::json_str(base_codec::hex_encode(ks.mine))),
           ("waitAsk", base_codec::json_bool(true)),
-        ]))
+        ]
+        // (what this device says of itself only now, to the device that proved it knows the code: `later`)
+        match y.personal {
+          Some(pp) => match pp.later {
+            Some(l) => confirm.push(("later", l))
+            None => ()
+          }
+          None => ()
+        }
+        m.line.send(base_codec::json_obj(confirm))
+        // (the roots of the person's own locks it said: taken only now, from a device that proved it knows the code)
+        m.roots = personal_roots_said(base_codec::json_get(reply, "roots"))
         m.confirmed = true
         self.pair_next_k(m.line, within(PAIR_PROVE_MS), fn(a0 : Option[base_codec::Json]) -> Unit {
           let asked_until = self.rt.now() + PAIR_ASK_MS.to_int64()
@@ -1017,6 +1034,7 @@ fn ClientCore::pair_try_one_k(
                 Some(base_codec::Json::Num(left, _)) => if left > 0.0 {
                   // (nothing signed there: its confirmation is not taken for one it may have signed)
                   m.confirmed = false
+                  m.roots = None
                   let said = match pair_jstr(pair_or_null(a), "error") {
                     Some(e) => if e.length() > 0 { Some(e) } else { None }
                     None => None
@@ -1092,6 +1110,7 @@ fn ClientCore::pair_conclude_k(
     return
   }
   let mut approved : Option[base_codec::Json] = None
+  let mut by : Option[String] = None
   let mut left = 0
   let mut retry_error : Option[String] = None
   let ends : Array[protocol::CoreError] = []
@@ -1099,7 +1118,10 @@ fn ClientCore::pair_conclude_k(
   for i in 0..<results.length() {
     let (m, r) = results[i]
     match r {
-      PairTried::Approved(a) => approved = Some(a)
+      PairTried::Approved(a) => {
+        approved = Some(a)
+        by = Some(m.id)
+      }
       PairTried::Left(l, e) => {
         if l > left {
           left = l
@@ -1141,8 +1163,20 @@ fn ClientCore::pair_conclude_k(
         }
         y.approved_in = Some(inn)
         self.pair_changed()
-        // (each workspace it was signed in to read again at once, within one call's wait of the cloud)
-        self.pair_read_all_k(y.sub, inn, fn() -> Unit { k(Ok(a)) })
+        // (the person's own locks it was put on pinned first, `approvedNow`; then each workspace it was signed in to
+        // read again at once, within one call's wait of the cloud)
+        let wss : Array[String] = []
+        for i in 0..<inn.length() {
+          if !inn[i].starts_with("person:") {
+            wss.push(inn[i])
+          }
+        }
+        self.personal_approved_now_k(y, by, inn, base_codec::json_get(a, "chains"), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+          match r {
+            Err(e) => k(Err(e))
+            Ok(_) => self.pair_read_all_k(y.sub, wss, fn() -> Unit { k(Ok(a)) })
+          }
+        })
       }
       None => {
         let mut still = false
@@ -1234,7 +1268,17 @@ fn ClientCore::pair_signed_anyway_k(
       _ => ()
     }
   }
-  let places = y.workspaces
+  let places : Array[String] = []
+  for i in 0..<y.workspaces.length() {
+    if !y.workspaces[i].starts_with("person:") {
+      places.push(y.workspaces[i])
+    }
+  }
+  // (the person's own lock it asked into: looked for by the roots the devices that went said, `recoverJoined`)
+  if y.personal.is_some() {
+    self.personal_signed_anyway_k(y, results, k)
+    return
+  }
   unheard = unheard && places.length() > 0
   let signed_in = fn() -> Array[String] {
     let now = self.pair_now_secs()

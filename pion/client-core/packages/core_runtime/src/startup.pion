@@ -174,6 +174,8 @@ fn start_runtime(dir : String, origin : String) -> Int {
   }
   // The stations the cached lists name are linked at once, as the cloud's next lists will keep them.
   let _ = reconcile_station_autodial(sess)
+  // (the person's own lock read as the account is known, `adb.ts` `accountsKnown`)
+  sess.core.personal_read_soon(None)
   1
 }
 

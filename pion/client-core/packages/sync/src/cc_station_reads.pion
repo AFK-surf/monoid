@@ -205,6 +205,8 @@ fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
   self.memberships_station_back(st)
   // (this person's chats' grants of their phone, read whole as the station is reached: `adb.ts` `readGrants`)
   if self.adb_owner_at(st).is_some() {
+    // (the person's own lock read of that station alone as it is reached: `readGrants`' `#readPersonal`)
+    self.personal_read_soon(Some(st))
     self.adb_read_grants_k(st, fn() -> Unit { () })
   }
 }
@@ -233,6 +235,9 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
   } else if name == "ways" {
     // (its workspace's ways changed: `views/ways-stations.ts` reads them again only where it names the workspace)
     self.ways_told(st, data)
+  } else if name == "person" {
+    // (the person's own lock changed on that station: read of it alone, views/lock.ts `event` `person`)
+    self.personal_read_soon(Some(st))
   } else if name == "stars" {
     // (its person's stars of this workspace changed: `views/presets.ts` takes it only where it names the workspace)
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {

@@ -15,9 +15,10 @@
 // `lockPrompt.*` calls, the `lock` topic's `me.pair` and what tells the pages. The trusted device's end is
 // `cc_lock_pair_trusted.pion`, the new device's `cc_lock_pair_new.pion`.
 //
-// Not here yet (Core Wave 5B), refused rather than answered weaker: a moved workspace (its people's own logs let a
-// device in), a person's own lock (`personal` in a hello, `adb.personalJoin`, a workspace binding its person's own
-// lock), and someone's first device where the chain moved (`fallbackWorkspaces`, `admitCheck`).
+// A person's own lock (`personal` in a hello, `adb.personalJoin`) rides the same exchange (`cc_personal_pair.pion`,
+// `cc_personal_join.pion`). Not here yet, refused rather than answered weaker: a moved workspace (its people's own logs
+// let a device in), a workspace binding its person's own lock as a place, and someone's first device where the chain
+// moved (`fallbackWorkspaces`, `admitCheck`).
 
 import "base_codec"
 import "crypto"

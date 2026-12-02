@@ -36,9 +36,9 @@ struct PairAsking {
   name : String
   email : String
   kind : String
-  label : String
+  mut label : String
   build : String
-  sign_key : Option[String]
+  mut sign_key : Option[String]
   code : String
   at : Int64
   until : Int64
@@ -48,6 +48,9 @@ struct PairAsking {
   mut on_end : () -> Unit
   // what of its entries waits on stations, as the first signing that says so said it (`approve`'s `pending`)
   mut pending : Option[base_codec::Json]
+  // asked into the person's own lock too (`personal`), and the chains it was put on, by account (`approve`'s `chains`)
+  mut personal : Option[PairAskPersonal]
+  chains : Array[(String, Array[base_codec::Json])]
 }
 
 /// One connection of a new device's served (`serveTrusted`): where it got (`phase`: 0 waiting for the hello, 1 its
@@ -391,9 +394,18 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
   }
   let stale = self.pair_locks_to_read(hello)
   let (places, who, off) = self.pair_places_for(hello, s.peer, s.me, stale)
-  let person = match who {
-    Some(w) => if places.length() > 0 { Some(w) } else { None }
+  // Into the person's own lock, where this device is on it: beside the workspaces that let it in where it asks into
+  // both, only for the person those are asked for, so that one code never lets in two people's devices.
+  let asked_personal = match self.personal_asked(hello) {
+    Some((p, pw)) => match who {
+      Some(w) => if places.length() == 0 || p.subs.contains(w.sub) { Some((p, pw)) } else { None }
+      None => Some((p, pw))
+    }
     None => None
+  }
+  let person = match who {
+    Some(w) => if places.length() > 0 { Some(w) } else { match asked_personal { Some((_, pw)) => Some(pw); None => None } }
+    None => match asked_personal { Some((_, pw)) => Some(pw); None => None }
   }
   let w = match person {
     Some(w) => w
@@ -479,6 +491,8 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
     on_away: fn() -> Unit { () },
     on_end: fn() -> Unit { () },
     pending: None,
+    personal: match asked_personal { Some((p, _)) => Some(p); None => None },
+    chains: [],
   }
   asking.on_end = fn() -> Unit { self.pair_serve_over(s) }
   asking.on_away = fn() -> Unit {
@@ -494,6 +508,15 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
     if !where.contains(places[i].ws) {
       where.push(places[i].ws)
     }
+  }
+  match asking.personal {
+    Some(p) => { for i in 0..<p.subs.length() {
+      let pw = lock::person_ws(p.subs[i])
+      if !where.contains(pw) {
+        where.push(pw)
+      }
+    } }
+    None => ()
   }
   s.session = pair::pair_session(s.peer, s.me, where)
   self.pair.askings.push(asking)
@@ -571,11 +594,21 @@ fn ClientCore::pair_served_code(self : ClientCore, s : PairServe, m : Option[bas
       }
       Some(k) => {
         s.expect = Some(k.theirs)
-        self.pair_serve_say(s, base_codec::json_obj([
+        let said : Array[(String, base_codec::Json)] = [
           ("t", base_codec::json_str("pake")),
           ("y", base_codec::json_str(base_codec::hex_encode(share))),
           ("mac", base_codec::json_str(base_codec::hex_encode(k.mine))),
-        ]))
+        ]
+        // (asked into the person's own lock: the root it is, which the new device takes a lock read elsewhere by once
+        // its answer is lost, `recoverJoined`; it trusts it only once this MAC checks)
+        match a.personal {
+          Some(p) => match self.personal_roots_of(p.subs) {
+            Some(roots) => said.push(("roots", roots))
+            None => ()
+          }
+          None => ()
+        }
+        self.pair_serve_say(s, base_codec::json_obj(said))
       }
     }
     return
@@ -585,6 +618,15 @@ fn ClientCore::pair_served_code(self : ClientCore, s : PairServe, m : Option[bas
     None => false
   }
   if proved {
+    // (what it said of itself only now, the code proved: its key, name and signer, `laterOf`)
+    match a.personal {
+      Some(p) => if p.later && !personal_later_of(a, base_codec::json_get(msg, "later")) {
+        self.pair_serve_say(s, pair_no("denied", []))
+        self.pair_serve_over(s)
+        return
+      }
+      None => ()
+    }
     self.pair_serve_approve(s, a, pair_jtrue(msg, "waitAsk"))
     return
   }
@@ -610,81 +652,90 @@ fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAski
     self.pair_serve_say(s, base_codec::json_obj([("t", base_codec::json_str("asking"))]))
     self.pair_beat(s, beat)
   }
-  self.pair_approve_k(a, 0, [], [], fn(done : Array[String], failed : Array[(String, protocol::CoreError)]) -> Unit {
-    s.beat += 1
-    if s.phase == 3 {
-      return
-    }
-    // Nothing signed only because the person here did not get through the system's prompt: the code stays good and
-    // that try is not counted, so the same code typed again once they are back signs it in.
-    let mut retryable = wait_ask && done.length() == 0 && failed.length() > 0
-    let mut away = false
-    for i in 0..<failed.length() {
-      let code = failed[i].1.code
-      if code != "user_cancelled" && code != "not_in_front" {
-        retryable = false
-      }
-      if code == "not_in_front" {
-        away = true
-      }
-    }
-    if retryable {
-      s.tries = if s.tries > 0 { s.tries - 1 } else { 0 }
-      s.expect = None
-      let error = if away {
-        i18n::tr_branded(self.lang, "core-misc.lock.pairRetryAway", self.cloud_origin)
-      } else {
-        i18n::tr_branded(self.lang, "core-misc.lock.pairRetryCancelled", self.cloud_origin)
-      }
-      self.pair_serve_say(s, base_codec::json_obj([
-        ("t", base_codec::json_str("retry")),
-        ("left", base_codec::json_int(pair::pair_tries() - s.tries)),
-        ("error", base_codec::json_str(error)),
-      ]))
-      s.phase = 1
-      // (turned away, or too old, meanwhile: so it ends now; else what came meanwhile, in order)
-      if s.away {
-        self.pair_serve_say(s, pair_no("denied", []))
-        self.pair_serve_over(s)
+  self.pair_approve_personal_k(a, fn(pdone : Array[String], pfailed : Array[(String, protocol::CoreError)]) -> Unit {
+    self.pair_approve_k(a, 0, pdone, pfailed, fn(done : Array[String], failed : Array[(String, protocol::CoreError)]) -> Unit {
+      s.beat += 1
+      if s.phase == 3 {
         return
       }
-      if self.rt.now() >= a.until {
-        self.pair_serve_say(s, pair_no("late", []))
-        self.pair_serve_over(s)
+      // Nothing signed only because the person here did not get through the system's prompt: the code stays good and
+      // that try is not counted, so the same code typed again once they are back signs it in.
+      let mut retryable = wait_ask && done.length() == 0 && failed.length() > 0
+      let mut away = false
+      for i in 0..<failed.length() {
+        let code = failed[i].1.code
+        if code != "user_cancelled" && code != "not_in_front" {
+          retryable = false
+        }
+        if code == "not_in_front" {
+          away = true
+        }
+      }
+      if retryable {
+        s.tries = if s.tries > 0 { s.tries - 1 } else { 0 }
+        s.expect = None
+        let error = if away {
+          i18n::tr_branded(self.lang, "core-misc.lock.pairRetryAway", self.cloud_origin)
+        } else {
+          i18n::tr_branded(self.lang, "core-misc.lock.pairRetryCancelled", self.cloud_origin)
+        }
+        self.pair_serve_say(s, base_codec::json_obj([
+          ("t", base_codec::json_str("retry")),
+          ("left", base_codec::json_int(pair::pair_tries() - s.tries)),
+          ("error", base_codec::json_str(error)),
+        ]))
+        s.phase = 1
+        // (turned away, or too old, meanwhile: so it ends now; else what came meanwhile, in order)
+        if s.away {
+          self.pair_serve_say(s, pair_no("denied", []))
+          self.pair_serve_over(s)
+          return
+        }
+        if self.rt.now() >= a.until {
+          self.pair_serve_say(s, pair_no("late", []))
+          self.pair_serve_over(s)
+          return
+        }
+        let held : Array[Option[base_codec::Json]] = []
+        for i in 0..<s.held.length() {
+          held.push(s.held[i])
+        }
+        s.held.clear()
+        for i in 0..<held.length() {
+          self.pair_served(s, held[i])
+        }
         return
       }
-      let held : Array[Option[base_codec::Json]] = []
-      for i in 0..<s.held.length() {
-        held.push(s.held[i])
+      let ws_json : Array[base_codec::Json] = []
+      for i in 0..<done.length() {
+        ws_json.push(base_codec::json_str(done[i]))
       }
-      s.held.clear()
-      for i in 0..<held.length() {
-        self.pair_served(s, held[i])
+      let failed_json : Array[base_codec::Json] = []
+      for i in 0..<failed.length() {
+        failed_json.push(base_codec::json_obj([
+          ("ws", base_codec::json_str(failed[i].0)),
+          ("error", base_codec::json_str(failed[i].1.message)),
+        ]))
       }
-      return
-    }
-    let ws_json : Array[base_codec::Json] = []
-    for i in 0..<done.length() {
-      ws_json.push(base_codec::json_str(done[i]))
-    }
-    let failed_json : Array[base_codec::Json] = []
-    for i in 0..<failed.length() {
-      failed_json.push(base_codec::json_obj([
-        ("ws", base_codec::json_str(failed[i].0)),
-        ("error", base_codec::json_str(failed[i].1.message)),
-      ]))
-    }
-    let approved : Array[(String, base_codec::Json)] = [
-      ("t", base_codec::json_str("approved")),
-      ("workspaces", base_codec::json_arr(ws_json)),
-      ("failed", base_codec::json_arr(failed_json)),
-    ]
-    match a.pending {
-      Some(row) => approved.push(("pending", row))
-      None => ()
-    }
-    self.pair_serve_say(s, base_codec::json_obj(approved))
-    self.pair_serve_over(s)
+      let approved : Array[(String, base_codec::Json)] = [
+        ("t", base_codec::json_str("approved")),
+        ("workspaces", base_codec::json_arr(ws_json)),
+        ("failed", base_codec::json_arr(failed_json)),
+      ]
+      match a.pending {
+        Some(row) => approved.push(("pending", row))
+        None => ()
+      }
+      if a.personal.is_some() {
+        let chains : Array[(String, base_codec::Json)] = []
+        for i in 0..<a.chains.length() {
+          chains.push((a.chains[i].0, base_codec::json_arr(a.chains[i].1)))
+        }
+        approved.push(("chains", base_codec::json_obj(chains)))
+      }
+      self.pair_serve_say(s, base_codec::json_obj(approved))
+      self.pair_serve_over(s)
+    })
   })
 }
 

@@ -4,10 +4,10 @@
 // `signGrants`, `signRevokes`), and what of the person's own lock this core does (`personalPendingDismiss`,
 // `personalForget`, `personalRestart`).
 //
-// Not answered here yet (`unknown_call`), as the person's own lock here does not read their stations for it nor pair
-// into it (`cc_personal.pion`): `adb.personalOpen`, `adb.personalJoin`, `adb.personalCode`, `adb.personalCancel`,
-// `adb.personalRemove`, `adb.personalNotMine`, `adb.personalNotMineUndo`. A lock not known to be none is not begun to
-// sign a grant (`personal_unknown`).
+// The person's own lock turned on here (`adb.personalOpen`, `cc_personal_open.pion`), joined face to face
+// (`adb.personalJoin`, `adb.personalCode`, `adb.personalCancel`, `cc_personal_join.pion`), a device taken off it
+// (`adb.personalRemove`, `cc_personal_pair.pion`), and the locks kept elsewhere said not theirs or taken back
+// (`adb.personalNotMine`, `adb.personalNotMineUndo`, `cc_personal_elsewhere.pion`).
 
 import "base_codec"
 import "i18n"
@@ -17,7 +17,9 @@ import "protocol"
 fn is_adb_call(name : String) -> Bool {
   name == "adb.share" || name == "adb.stop" || name == "adb.pair" || name == "adb.grant" || name == "adb.on" ||
   name == "adb.ports" || name == "adb.decide" || name == "adb.revoke" || name == "adb.personalPendingDismiss" ||
-  name == "adb.personalForget" || name == "adb.personalRestart" || name == "adb.personalConfirm"
+  name == "adb.personalForget" || name == "adb.personalRestart" || name == "adb.personalConfirm" ||
+  name == "adb.personalOpen" || name == "adb.personalJoin" || name == "adb.personalCode" || name == "adb.personalCancel" ||
+  name == "adb.personalRemove" || name == "adb.personalNotMine" || name == "adb.personalNotMineUndo"
 }
 
 fn ClientCore::adb_missing(self : ClientCore, field : String) -> protocol::CoreError {
@@ -139,6 +141,28 @@ fn ClientCore::call_adb(self : ClientCore, id : Int64, name : String, params : b
       }
       let as_lock = if name == "adb.personalForget" { "lock.forgetOwn" } else { "lock.restartOwn" }
       self.call_personal_lock(id, as_lock, self.workspace, checked=false)
+    }
+    "adb.personalOpen" | "adb.personalJoin" | "adb.personalRemove" | "adb.personalNotMine" | "adb.personalNotMineUndo" => {
+      if !self.adb_mounted(adb_text(params, "sub")) {
+        return err(self.adb_no_account())
+      }
+      self.adb_personal_call_k(name, params, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        self.adb.touched = true
+        later(r)
+      })
+      None
+    }
+    "adb.personalCode" => {
+      self.pair_prove_k(adb_text(params, "code"), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        self.adb.touched = true
+        later(match r { Ok(_) => Ok(base_codec::json_null()); Err(e) => Err(e) })
+      })
+      None
+    }
+    "adb.personalCancel" => {
+      self.pair_cancel()
+      self.adb.touched = true
+      ok()
     }
     "adb.personalConfirm" => {
       self.adb_confirm_k(fn(r : Result[Unit, protocol::CoreError]) -> Unit {
@@ -658,5 +682,89 @@ fn ClientCore::adb_confirm_k(self : ClientCore, k : (Result[Unit, protocol::Core
       })
     }
     next[0](0)
+  })
+}
+
+/// The calls of the person's own lock that read it first (`Adb.run`'s `personalOpen`, `personalJoin`, `personalRemove`,
+/// `personalNotMine`, `personalNotMineUndo`), each once what is kept beside it was read.
+fn ClientCore::adb_personal_call_k(self : ClientCore, name : String, params : base_codec::Json, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let fence = self.personal_fence()
+  let done = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    match r {
+      Ok(_) => k(Ok(base_codec::json_null()))
+      Err(e) => k(Err(e))
+    }
+  }
+  self.personal_loaded_k(fence, fn() -> Unit {
+    match self.personal_fence_broken(fence) {
+      Some(e) => {
+        k(Err(e))
+        return
+      }
+      None => ()
+    }
+    match name {
+      "adb.personalOpen" => self.personal_open_k(fence, i18n::tr(self.lang, "core-misc.personal.reason.open"), done)
+      "adb.personalJoin" => self.adb_personal_join_k(fence, match base_codec::json_get(params, "elsewhere") { Some(base_codec::Json::Bool(b)) => b; _ => false }, k)
+      "adb.personalRemove" => {
+        let key = adb_text(params, "key")
+        if key.length() == 0 {
+          k(Err(self.adb_missing("key")))
+          return
+        }
+        self.personal_remove_device_k(fence, key, done)
+      }
+      "adb.personalNotMine" => {
+        let roots : Array[String] = []
+        match base_codec::json_get(params, "roots") {
+          Some(base_codec::Json::Arr(xs)) => { for i in 0..<xs.length() {
+            match xs[i] {
+              base_codec::Json::Str(r) => roots.push(r)
+              _ => ()
+            }
+          } }
+          _ => ()
+        }
+        self.personal_reject_elsewhere_k(fence, roots, done)
+      }
+      _ =>
+      match base_codec::json_get(params, "batch") {
+        Some(base_codec::Json::Num(n, _)) => self.personal_undo_elsewhere_k(fence, n.to_int(), done)
+        _ => k(Err(self.adb_missing("batch")))
+      }
+    }
+  })
+}
+
+/// `adb.personalJoin`: the person's stations read, then this device asks the devices on its person's own lock to show
+/// one code; on its own lock already, it asks to join the one their stations keep beside it, dialling the devices the
+/// read told (`elsewhere`: asked from the notice, where this device is off its own lock now that request ends, and one
+/// told none says so, never its own lock's devices asked instead).
+fn ClientCore::adb_personal_join_k(self : ClientCore, fence : PersonalFence, elsewhere : Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  self.personal_refresh_k(fence, None, fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+    let read = match r {
+      Ok(x) => x
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+    }
+    let standing = self.personal_standing()
+    if elsewhere && standing != "member" {
+      k(Err(personal_err("personal_elsewhere_changed", i18n::tr(self.lang, "core-misc.personal.elsewhereChanged"))))
+      return
+    }
+    if standing == "member" {
+      let told = self.personal_elsewhere_devices(read)
+      if told.length() > 0 {
+        self.personal_begin_k(Some(told), k)
+        return
+      }
+      if elsewhere {
+        k(Err(personal_err("personal_elsewhere_unknown", i18n::tr(self.lang, "core-misc.personal.elsewhereUnknown"))))
+        return
+      }
+    }
+    self.personal_begin_k(None, k)
   })
 }

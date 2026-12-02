@@ -1027,6 +1027,41 @@ fn ClientCore::adb_personal(self : ClientCore) -> Array[base_codec::Json] {
     }
     None => ()
   }
+  // (whom a try dials, as it began, and whether they are the stations' word alone; with no try, as this device would
+  // ask now: `personalApprovers`)
+  let pair = self.personal_pair_state()
+  let approvers : Array[base_codec::Json] = []
+  if self.personal_standing() == "outside" {
+    let showing_ids : Array[String] = []
+    match pair {
+      Some(p) => match base_codec::json_get(p, "approvers") {
+        Some(base_codec::Json::Arr(xs)) => { for i in 0..<xs.length() {
+          match (base_codec::json_get(xs[i], "showing"), base_codec::json_get(xs[i], "id")) {
+            (Some(base_codec::Json::Bool(true)), Some(base_codec::Json::Str(id))) => showing_ids.push(id)
+            _ => ()
+          }
+        } }
+        _ => ()
+      }
+      None => ()
+    }
+    let ds = self.personal_dialled()
+    let seen_ids : Array[String] = []
+    for i in 0..<ds.length() {
+      if seen_ids.contains(ds[i].id) {
+        continue
+      }
+      seen_ids.push(ds[i].id)
+      let low = ascii_lower_trim(ds[i].label)
+      let kind = if low.starts_with("android ") || low.starts_with("ios ") { "phone" } else { "computer" }
+      approvers.push(base_codec::json_obj([
+        ("id", base_codec::json_str(ds[i].id)),
+        ("showing", base_codec::json_bool(showing_ids.contains(ds[i].id))),
+        ("kind", base_codec::json_str(kind)),
+        ("nameText", base_codec::json_str(self.lock_device_text("app", ds[i].label, false))),
+      ]))
+    }
+  }
   let rows : Array[base_codec::Json] = []
   let queue = self.personal_pending_queue(views::LockPendingQueue::new())
   for i in 0..<queue.items.length() {
@@ -1053,10 +1088,16 @@ fn ClientCore::adb_personal(self : ClientCore) -> Array[base_codec::Json] {
     ("email", base_codec::json_str(self.events.viewer_email)),
     ("standing", base_codec::json_str(self.personal_standing())),
     ("devices", base_codec::json_arr(devices)),
-    // (the devices that could let this one in are found by reading the person's stations, not done here yet)
-    ("approvers", base_codec::json_arr([])),
+    ("approvers", base_codec::json_arr(approvers)),
     ("pending", base_codec::json_arr(rows)),
   ]
+  match pair {
+    Some(p) => out.push(("pair", p))
+    None => out.push(("pair", base_codec::json_null()))
+  }
+  if approvers.length() > 0 && self.personal_unverified_in() {
+    out.push(("approversUnverifiedText", base_codec::json_str(i18n::tr(self.lang, "core-misc.personal.elsewhereUnverified"))))
+  }
   if rows.length() > 0 {
     out.push(("pendingText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.pending.header"))))
   }

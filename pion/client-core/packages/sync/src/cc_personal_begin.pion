@@ -53,11 +53,12 @@ fn ClientCore::personal_unheld_err(self : ClientCore) -> protocol::CoreError {
   personal_err("personal_unheld", i18n::tr_branded(self.lang, "core-misc.personal.unheld", self.cloud_origin))
 }
 
-/// The cloud's lock of the person read after a genesis was refused (`#surfaceCloudLock`): what it keeps, where it holds
-/// by its signatures, put where it is seen (`outside`, or `replaced` beside a lock pinned); a genesis of this device's own
-/// the cloud already took kept to be sent again. The refusal to give: begun meanwhile where something holds or this is
-/// the person's restart, else nothing holding, with nobody to ask (`personal_unheld`). (Unlike the TypeScript core, no
-/// station's word is held here to put in place first: what the stations keep is read with the person's own lock's read.)
+/// The cloud's lock of the person read after a genesis was refused (`#surfaceCloudLock` / `#surfaced`): the chains the
+/// stations on the lists now keep that hold (`#stationsKeep`) put in place first, as a read of them all is; none, what
+/// the cloud keeps, where it holds by its signatures, put where it is seen (`outside`, or `replaced` beside a lock
+/// pinned); a genesis of this device's own the cloud already took kept to be sent again. The refusal to give: begun
+/// meanwhile where something holds or this is the person's restart, else nothing holding, with nobody to ask
+/// (`personal_unheld`).
 fn ClientCore::personal_surface_k(self : ClientCore, fence : PersonalFence, restart : Bool, k : (protocol::CoreError) -> Unit) -> Unit {
   let sub = fence.sub
   let st = self.lock_writes.personal
@@ -73,6 +74,23 @@ fn ClientCore::personal_surface_k(self : ClientCore, fence : PersonalFence, rest
       self.pair_told(false, true)
       k(self.personal_unheld_err())
     }
+  }
+  let kept = if restart || self.person_lock_entries.length() > 0 { [] } else { self.personal_stations_keep() }
+  if kept.length() > 0 {
+    // (as `refresh` does with what the stations said, numbered as a read of them all, the latest)
+    let rd = st.read
+    rd.read_no += 1
+    let no = rd.read_no
+    self.personal_record_candidates(kept, false)
+    let (chain, more) = self.personal_best(kept)
+    self.personal_heard_k(fence, chain, more, PersonalHeardFrom::{ chains: Some(kept), n: self.personal_next_heard(), no: Some(no) }, fn() -> Unit {
+      if self.personal_fence_broken(fence).is_none() {
+        let _ = self.personal_heard_of(no, kept, rd.fresh_answered, rd.reached_answered, self.personal_others_in(kept))
+        self.pair_told(false, true)
+      }
+      held(true)
+    })
+    return
   }
   self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH, None, LOCK_ASKED_MS, fn() -> Bool { self.personal_fence_broken(fence).is_none() }, fn(step : CloudLockStep) -> Unit {
     // (an account let go of meanwhile: nothing of what the cloud said put anywhere)
@@ -92,10 +110,6 @@ fn ClientCore::personal_surface_k(self : ClientCore, fence : PersonalFence, rest
         return
       }
     }
-    if self.personal_fence_broken(fence).is_some() {
-      held(false)
-      return
-    }
     let verified = if entries.length() > 0 { personal_check(entries, sub) } else { None }
     if verified.is_none() {
       held(self.person_lock_entries.length() > 0)
@@ -103,34 +117,68 @@ fn ClientCore::personal_surface_k(self : ClientCore, fence : PersonalFence, rest
     }
     let pinned = self.personal_pinned()
     if pinned.length() > 0 && personal_root_of(pinned) == personal_root_of(entries) {
-      st.cloud_seen = false
-      st.seen = []
+      st.cloud_seen = []
+      self.personal_put_seen([], None)
+      self.pair_told(false, true)
       held(true)
       return
     }
-    if pinned.length() == 0 && entries.length() == 1 {
-      // (a genesis signed by this device's own key the cloud took, this device on it: kept to be brought as it is)
-      let mine = match (self.personal_key(), form::json_field(form::json_field(Some(entries[0]), "sig"), "key")) {
-        (Some(my), Some(form::Json::Str(sk))) => my == sk && (match verified { Some(d) => d.contains(my); None => false })
-        _ => false
+    if pinned.length() == 0 {
+      if entries.length() == 1 {
+        // (a genesis signed by this device's own key the cloud took, this device on it: kept to be brought as it is)
+        let mine = match (self.personal_key(), form::json_field(form::json_field(Some(entries[0]), "sig"), "key")) {
+          (Some(my), Some(form::Json::Str(sk))) => my == sk && (match verified { Some(d) => d.contains(my); None => false })
+          _ => false
+        }
+        if mine {
+          self.personal_put_genesis_k(fence, None, entries[0], fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
+            st.cloud_seen = []
+            self.personal_put_seen([], None)
+            self.pair_told(false, true)
+            held(true)
+          })
+          return
+        }
       }
-      if mine {
-        self.personal_put_genesis_k(fence, None, entries[0], fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
-          st.cloud_seen = false
-          st.seen = []
-          held(true)
-        })
-        return
-      }
+      self.personal_record_candidates([entries], false)
     }
-    st.cloud_seen = true
-    st.seen = []
+    // (the stations keep chains of theirs: what this device goes by is theirs to say, the cloud's copy never put in
+    // their place)
+    if !restart && self.person_lock_entries.length() > 0 && self.personal_stations_keep().length() > 0 {
+      held(true)
+      return
+    }
+    st.cloud_seen = []
     for i in 0..<entries.length() {
-      st.seen.push(form_to_codec(entries[i]))
+      st.cloud_seen.push(form_to_codec(entries[i]))
     }
+    self.personal_put_seen(entries, None)
     self.pair_told(false, true)
     held(true)
   })
+}
+
+/// The chains of the person's that the stations on the lists now said they keep, as each one's latest word, those
+/// that hold and none this device left (`#stationsKeep`).
+fn ClientCore::personal_stations_keep(self : ClientCore) -> Array[Array[form::Json]] {
+  let sub = self.membership.effective_sub()
+  let words = self.personal_words()
+  let out : Array[Array[form::Json]] = []
+  let ids = words.said.keys()
+  for i in 0..<ids.length() {
+    if !words.listed.contains(ids[i]) {
+      continue
+    }
+    match words.said.get(ids[i]) {
+      Some(cs) => { for j in 0..<cs.length() {
+        if cs[j].length() > 0 && !self.personal_is_left(cs[j]) && personal_check(cs[j], sub).is_some() {
+          out.push(cs[j])
+        }
+      } }
+      None => ()
+    }
+  }
+  out
 }
 
 /// In the person's turn: a genesis (`body`) signed with the seed under `handle`, kept, committed to the cloud first,
@@ -270,7 +318,7 @@ fn ClientCore::personal_sign_genesis_k(
         }
         None => ()
       }
-      st.cloud_seen = false
+      st.cloud_seen = []
       landed()
     })
   }
@@ -348,6 +396,7 @@ fn ClientCore::personal_begin_here_k(
   over : Option[String],
   replace : Option[String],
   k : (Result[Unit, protocol::CoreError]) -> Unit,
+  decided_on : Option[Int] = None,
 ) -> Unit {
   let st = self.lock_writes.personal
   self.in_personal_turn(fn(done : () -> Unit) -> Unit {
@@ -363,16 +412,48 @@ fn ClientCore::personal_begin_here_k(
     let finish = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       st.beginning = None
       match r {
-        Ok(_) => st.doubted = false
-        Err(_) => st.doubted = true
+        Ok(_) => st.doubted = None
+        // (not pinned, it may land yet: a begin decided on a read begun before is refused, `#doubted`)
+        Err(_) => st.doubted = Some(st.read.read_no)
       }
       done()
       k(r)
     }
-    if st.beginning.is_some() || self.personal_root() != over {
+    // (a begin on a read, none seen as it was decided: one seen now was heard meanwhile)
+    if st.beginning.is_some() || self.personal_root() != over || (decided_on.is_some() && st.seen.length() > 0) {
       done()
       k(Err(self.personal_begun_err()))
       return
+    }
+    match (decided_on, st.doubted) {
+      (Some(d), Some(at)) => if d <= at {
+        done()
+        k(Err(self.personal_not_known_none(None)))
+        return
+      }
+      _ => ()
+    }
+    match decided_on {
+      Some(_) => {
+        // (a begin decided on a read: right before it is signed, nothing kept here holding it back and still none)
+        match self.personal_blocked_err() {
+          Some(e) => {
+            done()
+            k(Err(e))
+            return
+          }
+          None => ()
+        }
+        if self.personal_standing() != "none" {
+          done()
+          k(Err(self.personal_begun_err()))
+          return
+        }
+        st.beginning = Some(over)
+        self.personal_sign_genesis_k(fence, handle, body, false, None, finish)
+        return
+      }
+      None => ()
     }
     // (right before it is signed: still outside the lock it goes in place of, nothing kept here holding it back; the
     // same lock may have let this device in meanwhile, as the person was asked or the base key signed)
@@ -567,7 +648,7 @@ fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reaso
     self.refresh_all_moved_effective()
     st.pins += 1
     st.cloud_genesis = None
-    st.cloud_seen = false
+    st.cloud_seen = []
     self.wake_paused_stations_on_lock_change("")
     self.keep_person_lock_pinned_k(sub, fn(ok : Bool) -> Unit {
       if !ok {
