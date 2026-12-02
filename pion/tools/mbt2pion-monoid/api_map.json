@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "monoid_source_commit": "c8854607cb9aefe77fec5b06e9b52f6bff8b9e01",
-  "invar_target_commit": "44baa89c0d2712e014d3b756fc5b54b1c2e4b77e",
-  "scope": "libs/ui/src/controls (262 production files)",
+  "monoid_source_commit": "138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5",
+  "invar_target_commit": "9af3cd2e52c78dd742e29d83473f1a75bbb7d59b",
+  "scope": "libs/ui/src/controls (263 production files)",
   "pkg_aliases": {
     "glass": "lg",
     "ui": "ui",
@@ -21,13 +21,13 @@
     "halt": "halt"
   },
   "denominators": {
-    "production_files": 262,
-    "production_loc": 74953,
-    "source_reachable_symbols": 539,
-    "source_reachable_calls": 7578,
+    "production_files": 263,
+    "production_loc": 75309,
+    "source_reachable_symbols": 540,
+    "source_reachable_calls": 7601,
     "target_signature_exact_matched": 334,
     "target_signature_diff": 154,
-    "target_missing_source_sig": 6,
+    "target_missing_source_sig": 7,
     "target_missing": 44,
     "excluded_comment_hits": {
       "@kit.*": 25,
@@ -300,13 +300,13 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 8,
+      "call_count": 9,
       "sample_locations": [
         "libs/ui/src/controls/gradient.mbt:47",
         "libs/ui/src/controls/icons.mbt:538",
+        "libs/ui/src/controls/inline_marks.mbt:17",
         "libs/ui/src/controls/marks_node.mbt:41",
-        "libs/ui/src/controls/picture.mbt:284",
-        "libs/ui/src/controls/pointer.mbt:105"
+        "libs/ui/src/controls/picture.mbt:284"
       ]
     },
     {
@@ -424,13 +424,13 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 9,
+      "call_count": 10,
       "sample_locations": [
         "libs/ui/src/controls/gradient.mbt:47",
         "libs/ui/src/controls/icons.mbt:539",
+        "libs/ui/src/controls/inline_marks.mbt:18",
         "libs/ui/src/controls/marks_node.mbt:40",
-        "libs/ui/src/controls/motion.mbt:133",
-        "libs/ui/src/controls/picture.mbt:284"
+        "libs/ui/src/controls/motion.mbt:133"
       ]
     },
     {
@@ -599,10 +599,11 @@
         "struct_fields: mbui=[mx:Double, my:Double, cur_w:Double, cur_h:Double, radius:Double, raw_value:Double, push_dx:Double, push_dy:Double, platter_active:Bool, content_opacity:Double, content_blur:Double, final_dx:Double, final_dy:Double, open_anchor_scale:Double, blob_a_emerge:Double] vs invar=[mx:Double, my:Double, cur_w:Double, cur_h:Double, radius:Double, raw_value:Double, push_dy:Double, platter_active:Bool, content_opacity:Double, content_blur:Double, final_dy:Double, open_anchor_scale:Double, blob_a_emerge:Double]"
       ],
       "ordered_map_boundary": false,
-      "call_count": 2,
+      "call_count": 3,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:56",
-        "libs/ui/src/controls/popover_shell_node.mbt:286"
+        "libs/ui/src/controls/popover_shell_node.mbt:50",
+        "libs/ui/src/controls/popover_shell_node.mbt:65",
+        "libs/ui/src/controls/popover_shell_node.mbt:323"
       ]
     },
     {
@@ -2734,7 +2735,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:218"
+        "libs/ui/src/controls/popover_shell_node.mbt:247"
       ]
     },
     {
@@ -2884,8 +2885,8 @@
       "ordered_map_boundary": false,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:729",
-        "libs/ui/src/controls/popover_shell_node.mbt:779"
+        "libs/ui/src/controls/popover_shell_node.mbt:766",
+        "libs/ui/src/controls/popover_shell_node.mbt:816"
       ]
     },
     {
@@ -4578,11 +4579,11 @@
       "ordered_map_boundary": false,
       "call_count": 5,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:572",
-        "libs/ui/src/controls/popover_shell_node.mbt:573",
-        "libs/ui/src/controls/popover_shell_node.mbt:577",
-        "libs/ui/src/controls/popover_shell_node.mbt:587",
-        "libs/ui/src/controls/popover_shell_node.mbt:588"
+        "libs/ui/src/controls/popover_shell_node.mbt:609",
+        "libs/ui/src/controls/popover_shell_node.mbt:610",
+        "libs/ui/src/controls/popover_shell_node.mbt:614",
+        "libs/ui/src/controls/popover_shell_node.mbt:624",
+        "libs/ui/src/controls/popover_shell_node.mbt:625"
       ]
     },
     {
@@ -4618,8 +4619,8 @@
       "ordered_map_boundary": false,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:380",
-        "libs/ui/src/controls/popover_shell_node.mbt:405"
+        "libs/ui/src/controls/popover_shell_node.mbt:417",
+        "libs/ui/src/controls/popover_shell_node.mbt:442"
       ]
     },
     {
@@ -4655,10 +4656,10 @@
       "ordered_map_boundary": false,
       "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:368",
-        "libs/ui/src/controls/popover_shell_node.mbt:393",
-        "libs/ui/src/controls/popover_shell_node.mbt:465",
-        "libs/ui/src/controls/popover_shell_node.mbt:474"
+        "libs/ui/src/controls/popover_shell_node.mbt:405",
+        "libs/ui/src/controls/popover_shell_node.mbt:430",
+        "libs/ui/src/controls/popover_shell_node.mbt:502",
+        "libs/ui/src/controls/popover_shell_node.mbt:511"
       ]
     },
     {
@@ -4805,7 +4806,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:72"
+        "libs/ui/src/controls/popover_shell_node.mbt:92"
       ]
     },
     {
@@ -4850,7 +4851,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:345"
+        "libs/ui/src/controls/popover_shell_node.mbt:382"
       ]
     },
     {
@@ -4904,11 +4905,11 @@
       "ordered_map_boundary": false,
       "call_count": 12,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:363",
-        "libs/ui/src/controls/popover_shell_node.mbt:364",
-        "libs/ui/src/controls/popover_shell_node.mbt:369",
-        "libs/ui/src/controls/popover_shell_node.mbt:370",
-        "libs/ui/src/controls/popover_shell_node.mbt:380"
+        "libs/ui/src/controls/popover_shell_node.mbt:400",
+        "libs/ui/src/controls/popover_shell_node.mbt:401",
+        "libs/ui/src/controls/popover_shell_node.mbt:406",
+        "libs/ui/src/controls/popover_shell_node.mbt:407",
+        "libs/ui/src/controls/popover_shell_node.mbt:417"
       ]
     },
     {
@@ -4934,11 +4935,11 @@
       "ordered_map_boundary": false,
       "call_count": 5,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:154",
-        "libs/ui/src/controls/popover_shell_node.mbt:173",
-        "libs/ui/src/controls/popover_shell_node.mbt:549",
-        "libs/ui/src/controls/popover_shell_node.mbt:550",
-        "libs/ui/src/controls/popover_shell_node.mbt:558"
+        "libs/ui/src/controls/popover_shell_node.mbt:183",
+        "libs/ui/src/controls/popover_shell_node.mbt:202",
+        "libs/ui/src/controls/popover_shell_node.mbt:586",
+        "libs/ui/src/controls/popover_shell_node.mbt:587",
+        "libs/ui/src/controls/popover_shell_node.mbt:595"
       ]
     },
     {
@@ -4974,10 +4975,10 @@
       "ordered_map_boundary": false,
       "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:362",
-        "libs/ui/src/controls/popover_shell_node.mbt:387",
-        "libs/ui/src/controls/popover_shell_node.mbt:462",
-        "libs/ui/src/controls/popover_shell_node.mbt:471"
+        "libs/ui/src/controls/popover_shell_node.mbt:399",
+        "libs/ui/src/controls/popover_shell_node.mbt:424",
+        "libs/ui/src/controls/popover_shell_node.mbt:499",
+        "libs/ui/src/controls/popover_shell_node.mbt:508"
       ]
     },
     {
@@ -5031,10 +5032,10 @@
       "ordered_map_boundary": false,
       "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:300",
-        "libs/ui/src/controls/popover_shell_node.mbt:307",
-        "libs/ui/src/controls/popover_shell_node.mbt:449",
-        "libs/ui/src/controls/popover_shell_node.mbt:451"
+        "libs/ui/src/controls/popover_shell_node.mbt:337",
+        "libs/ui/src/controls/popover_shell_node.mbt:344",
+        "libs/ui/src/controls/popover_shell_node.mbt:486",
+        "libs/ui/src/controls/popover_shell_node.mbt:488"
       ]
     },
     {
@@ -5602,7 +5603,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/hover_card_node.mbt:128"
+        "libs/ui/src/controls/hover_card_node.mbt:129"
       ]
     },
     {
@@ -5694,7 +5695,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/hover_card_node.mbt:162"
+        "libs/ui/src/controls/hover_card_node.mbt:164"
       ]
     },
     {
@@ -9049,7 +9050,7 @@
       "call_count": 2,
       "sample_locations": [
         "libs/ui/src/controls/grid_table_node.mbt:29",
-        "libs/ui/src/controls/table_node.mbt:557"
+        "libs/ui/src/controls/table_node.mbt:564"
       ]
     },
     {
@@ -10453,8 +10454,8 @@
       "call_count": 5,
       "sample_locations": [
         "libs/ui/src/controls/button_node.mbt:353",
-        "libs/ui/src/controls/hover_card_node.mbt:92",
-        "libs/ui/src/controls/hover_card_node.mbt:564",
+        "libs/ui/src/controls/hover_card_node.mbt:93",
+        "libs/ui/src/controls/hover_card_node.mbt:581",
         "libs/ui/src/controls/player_node.mbt:25",
         "libs/ui/src/controls/popover_shell_node.mbt:37"
       ]
@@ -11373,9 +11374,9 @@
       "ordered_map_boundary": false,
       "call_count": 3,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:577",
-        "libs/ui/src/controls/popover_shell_node.mbt:600",
-        "libs/ui/src/controls/popover_shell_node.mbt:601"
+        "libs/ui/src/controls/popover_shell_node.mbt:614",
+        "libs/ui/src/controls/popover_shell_node.mbt:637",
+        "libs/ui/src/controls/popover_shell_node.mbt:638"
       ]
     },
     {
@@ -11782,7 +11783,7 @@
       "call_count": 6,
       "sample_locations": [
         "libs/ui/src/controls/action_sheet_node.mbt:76",
-        "libs/ui/src/controls/hover_card_node.mbt:29",
+        "libs/ui/src/controls/hover_card_node.mbt:30",
         "libs/ui/src/controls/menu_node.mbt:193",
         "libs/ui/src/controls/offers_node.mbt:298",
         "libs/ui/src/controls/panel_node.mbt:63"
@@ -11841,7 +11842,7 @@
         "libs/ui/src/controls/action_sheet_node.mbt:274",
         "libs/ui/src/controls/beside_panel_node.mbt:96",
         "libs/ui/src/controls/field_bar_node.mbt:143",
-        "libs/ui/src/controls/hover_card_node.mbt:32"
+        "libs/ui/src/controls/hover_card_node.mbt:33"
       ]
     },
     {
@@ -12661,7 +12662,7 @@
       "sample_locations": [
         "libs/ui/src/controls/sheet_node.mbt:596",
         "libs/ui/src/controls/sheet_node.mbt:611",
-        "libs/ui/src/controls/sheet_node.mbt:1637"
+        "libs/ui/src/controls/sheet_node.mbt:1658"
       ]
     },
     {
@@ -13119,7 +13120,7 @@
       "sample_locations": [
         "libs/ui/src/controls/button_node.mbt:256",
         "libs/ui/src/controls/check_node.mbt:120",
-        "libs/ui/src/controls/markdown_node.mbt:1489"
+        "libs/ui/src/controls/markdown_node.mbt:1502"
       ]
     },
     {
@@ -14479,7 +14480,7 @@
       "call_count": 2,
       "sample_locations": [
         "libs/ui/src/controls/sheet_node.mbt:565",
-        "libs/ui/src/controls/sheet_node.mbt:1783"
+        "libs/ui/src/controls/sheet_node.mbt:1804"
       ]
     },
     {
@@ -14565,9 +14566,9 @@
       "sample_locations": [
         "libs/ui/src/controls/parts.mbt:291",
         "libs/ui/src/controls/presenters.mbt:640",
-        "libs/ui/src/controls/presenters.mbt:945",
-        "libs/ui/src/controls/presenters.mbt:1058",
-        "libs/ui/src/controls/presenters.mbt:1617"
+        "libs/ui/src/controls/presenters.mbt:962",
+        "libs/ui/src/controls/presenters.mbt:1075",
+        "libs/ui/src/controls/presenters.mbt:1634"
       ]
     },
     {
@@ -14634,8 +14635,8 @@
       "ordered_map_boundary": false,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:484",
-        "libs/ui/src/controls/popover_shell_node.mbt:521"
+        "libs/ui/src/controls/popover_shell_node.mbt:521",
+        "libs/ui/src/controls/popover_shell_node.mbt:558"
       ]
     },
     {
@@ -14673,8 +14674,8 @@
       "ordered_map_boundary": false,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:327",
-        "libs/ui/src/controls/popover_shell_node.mbt:514"
+        "libs/ui/src/controls/popover_shell_node.mbt:364",
+        "libs/ui/src/controls/popover_shell_node.mbt:551"
       ]
     },
     {
@@ -14772,8 +14773,8 @@
       "ordered_map_boundary": null,
       "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/hover_card_node.mbt:101",
-        "libs/ui/src/controls/hover_card_node.mbt:105",
+        "libs/ui/src/controls/hover_card_node.mbt:102",
+        "libs/ui/src/controls/hover_card_node.mbt:106",
         "libs/ui/src/controls/submenu_row_node.mbt:47",
         "libs/ui/src/controls/submenu_row_node.mbt:93"
       ]
@@ -14843,9 +14844,9 @@
       "sample_locations": [
         "libs/ui/src/controls/parts.mbt:288",
         "libs/ui/src/controls/presenters.mbt:637",
-        "libs/ui/src/controls/presenters.mbt:941",
-        "libs/ui/src/controls/presenters.mbt:1055",
-        "libs/ui/src/controls/presenters.mbt:1598"
+        "libs/ui/src/controls/presenters.mbt:958",
+        "libs/ui/src/controls/presenters.mbt:1072",
+        "libs/ui/src/controls/presenters.mbt:1615"
       ]
     },
     {
@@ -15023,7 +15024,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1999"
+        "libs/ui/src/controls/sheet_node.mbt:2020"
       ]
     },
     {
@@ -15049,7 +15050,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1997"
+        "libs/ui/src/controls/sheet_node.mbt:2018"
       ]
     },
     {
@@ -15135,7 +15136,7 @@
       "ordered_map_boundary": null,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1707"
+        "libs/ui/src/controls/sheet_node.mbt:1728"
       ]
     },
     {
@@ -16311,7 +16312,7 @@
       "ordered_map_boundary": true,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/presenters.mbt:1722",
+        "libs/ui/src/controls/presenters.mbt:1739",
         "libs/ui/src/controls/tokens.mbt:1201"
       ]
     },
@@ -16393,9 +16394,9 @@
       "ordered_map_boundary": false,
       "call_count": 3,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:550",
-        "libs/ui/src/controls/popover_shell_node.mbt:573",
-        "libs/ui/src/controls/popover_shell_node.mbt:588"
+        "libs/ui/src/controls/popover_shell_node.mbt:587",
+        "libs/ui/src/controls/popover_shell_node.mbt:610",
+        "libs/ui/src/controls/popover_shell_node.mbt:625"
       ]
     },
     {
@@ -16595,9 +16596,10 @@
       "status": "missing_layer2_pure_logic",
       "diffs": [],
       "ordered_map_boundary": null,
-      "call_count": 2,
+      "call_count": 3,
       "sample_locations": [
         "libs/ui/src/controls/change_node.mbt:152",
+        "libs/ui/src/controls/inline_marks.mbt:8",
         "libs/ui/src/controls/markdown.mbt:315"
       ]
     },
@@ -16678,11 +16680,13 @@
         "source_sig_missing: symbol not found in pkg.generated.mbti"
       ],
       "ordered_map_boundary": null,
-      "call_count": 3,
+      "call_count": 11,
       "sample_locations": [
-        "libs/ui/src/controls/math.mbt:142",
-        "libs/ui/src/controls/math.mbt:173",
-        "libs/ui/src/controls/math.mbt:214"
+        "libs/ui/src/controls/inline_marks.mbt:49",
+        "libs/ui/src/controls/inline_marks.mbt:67",
+        "libs/ui/src/controls/inline_marks.mbt:78",
+        "libs/ui/src/controls/inline_marks.mbt:89",
+        "libs/ui/src/controls/inline_marks.mbt:110"
       ],
       "note": "Moved from @ui to text::InlineDrawing in invar"
     },
@@ -17041,7 +17045,7 @@
       "status": "missing_layer2_pure_logic",
       "diffs": [],
       "ordered_map_boundary": null,
-      "call_count": 27,
+      "call_count": 31,
       "sample_locations": [
         "libs/ui/src/controls/ask_line_node.mbt:108",
         "libs/ui/src/controls/ask_outcome_node.mbt:10",
@@ -17979,7 +17983,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/table_node.mbt:598"
+        "libs/ui/src/controls/table_node.mbt:605"
       ]
     },
     {
@@ -18005,7 +18009,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/markdown_node.mbt:1585"
+        "libs/ui/src/controls/markdown_node.mbt:1598"
       ]
     },
     {
@@ -18033,7 +18037,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/markdown_node.mbt:766"
+        "libs/ui/src/controls/markdown_node.mbt:768"
       ]
     },
     {
@@ -18061,7 +18065,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/markdown_node.mbt:1310"
+        "libs/ui/src/controls/markdown_node.mbt:1323"
       ]
     },
     {
@@ -18087,7 +18091,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/markdown_node.mbt:793"
+        "libs/ui/src/controls/markdown_node.mbt:795"
       ]
     },
     {
@@ -18172,10 +18176,10 @@
       "ordered_map_boundary": false,
       "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/hover_card_node.mbt:274",
-        "libs/ui/src/controls/presenters.mbt:1314",
-        "libs/ui/src/controls/presenters.mbt:1329",
-        "libs/ui/src/controls/presenters.mbt:1801"
+        "libs/ui/src/controls/hover_card_node.mbt:291",
+        "libs/ui/src/controls/presenters.mbt:1331",
+        "libs/ui/src/controls/presenters.mbt:1346",
+        "libs/ui/src/controls/presenters.mbt:1818"
       ]
     },
     {
@@ -18259,7 +18263,7 @@
       "sample_locations": [
         "libs/ui/src/controls/drawer_node.mbt:104",
         "libs/ui/src/controls/sheet_node.mbt:819",
-        "libs/ui/src/controls/sheet_node.mbt:1584"
+        "libs/ui/src/controls/sheet_node.mbt:1605"
       ]
     },
     {
@@ -18384,9 +18388,9 @@
       "call_count": 4,
       "sample_locations": [
         "libs/ui/src/controls/presented_node.mbt:90",
-        "libs/ui/src/controls/presenters.mbt:1094",
-        "libs/ui/src/controls/presenters.mbt:1107",
-        "libs/ui/src/controls/presenters.mbt:1116"
+        "libs/ui/src/controls/presenters.mbt:1111",
+        "libs/ui/src/controls/presenters.mbt:1124",
+        "libs/ui/src/controls/presenters.mbt:1133"
       ]
     },
     {
@@ -18591,10 +18595,10 @@
       "ordered_map_boundary": false,
       "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/markdown_node.mbt:1600",
-        "libs/ui/src/controls/markdown_node.mbt:1731",
+        "libs/ui/src/controls/markdown_node.mbt:1613",
+        "libs/ui/src/controls/markdown_node.mbt:1744",
         "libs/ui/src/controls/secret_field_node.mbt:148",
-        "libs/ui/src/controls/table_node.mbt:840"
+        "libs/ui/src/controls/table_node.mbt:849"
       ]
     },
     {
@@ -18665,7 +18669,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1773"
+        "libs/ui/src/controls/sheet_node.mbt:1794"
       ]
     },
     {
@@ -18749,8 +18753,8 @@
         "libs/ui/src/controls/panel_steps_node.mbt:72",
         "libs/ui/src/controls/sheet_node.mbt:232",
         "libs/ui/src/controls/sheet_node.mbt:669",
-        "libs/ui/src/controls/sheet_node.mbt:1724",
-        "libs/ui/src/controls/sheet_node.mbt:1729"
+        "libs/ui/src/controls/sheet_node.mbt:1745",
+        "libs/ui/src/controls/sheet_node.mbt:1750"
       ]
     },
     {
@@ -18816,7 +18820,7 @@
         "libs/ui/src/controls/panel_steps_node.mbt:116",
         "libs/ui/src/controls/sheet_node.mbt:241",
         "libs/ui/src/controls/sheet_node.mbt:748",
-        "libs/ui/src/controls/sheet_node.mbt:1832"
+        "libs/ui/src/controls/sheet_node.mbt:1853"
       ]
     },
     {
@@ -19131,7 +19135,7 @@
         "libs/ui/src/controls/presented_node.mbt:85",
         "libs/ui/src/controls/presented_node.mbt:87",
         "libs/ui/src/controls/presenters.mbt:614",
-        "libs/ui/src/controls/presenters.mbt:1085"
+        "libs/ui/src/controls/presenters.mbt:1102"
       ]
     },
     {
@@ -20242,6 +20246,53 @@
     },
     {
       "src_pkg": "ui",
+      "src_name": "ink_middle",
+      "kind": "fn",
+      "target_pkg": "ui",
+      "target_name": "ink_middle",
+      "target_enum": "",
+      "params": [
+        {
+          "name": "text",
+          "ty": "String",
+          "unit": "none",
+          "str_param": "",
+          "map_boundary": "none",
+          "is_optional": false,
+          "has_default": false
+        },
+        {
+          "name": "size",
+          "ty": "Double",
+          "unit": "none",
+          "str_param": "",
+          "map_boundary": "none",
+          "is_optional": false,
+          "has_default": false
+        }
+      ],
+      "ret_ty": "Double",
+      "ret_unit": "none",
+      "ret_map_boundary": "none",
+      "autofill_loc": false,
+      "external_tilde_default": false,
+      "source": "@ui.ink_middle",
+      "source_pkg": "ui/ui",
+      "source_sig": null,
+      "target": "ui::ink_middle",
+      "target_sig": "fn ink_middle(text: String, size: Double) -> Double",
+      "status": "missing_source_sig",
+      "diffs": [
+        "source_sig_missing: symbol not found in pkg.generated.mbti"
+      ],
+      "ordered_map_boundary": null,
+      "call_count": 1,
+      "sample_locations": [
+        "libs/ui/src/controls/inline_marks.mbt:46"
+      ]
+    },
+    {
+      "src_pkg": "ui",
       "src_name": "keeps_field_menu",
       "kind": "fn",
       "target_pkg": "ui",
@@ -20812,8 +20863,8 @@
         "libs/ui/src/controls/button_node.mbt:97",
         "libs/ui/src/controls/edge_node.mbt:105",
         "libs/ui/src/controls/hold_button_node.mbt:60",
-        "libs/ui/src/controls/hover_card_node.mbt:444",
-        "libs/ui/src/controls/hover_card_node.mbt:473"
+        "libs/ui/src/controls/hover_card_node.mbt:461",
+        "libs/ui/src/controls/hover_card_node.mbt:490"
       ]
     },
     {
@@ -21063,7 +21114,7 @@
         "libs/ui/src/controls/panel_steps_node.mbt:75",
         "libs/ui/src/controls/sheet_node.mbt:236",
         "libs/ui/src/controls/sheet_node.mbt:672",
-        "libs/ui/src/controls/sheet_node.mbt:1819"
+        "libs/ui/src/controls/sheet_node.mbt:1840"
       ]
     },
     {
@@ -22048,7 +22099,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/markdown_node.mbt:1193"
+        "libs/ui/src/controls/markdown_node.mbt:1204"
       ]
     },
     {
@@ -22105,7 +22156,7 @@
       "ordered_map_boundary": false,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/markdown_node.mbt:1134",
+        "libs/ui/src/controls/markdown_node.mbt:1145",
         "libs/ui/src/controls/reader_node.mbt:681"
       ]
     },
@@ -22588,7 +22639,7 @@
       "status": "missing_layer2_pure_logic",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 47,
+      "call_count": 53,
       "sample_locations": [
         "libs/ui/src/controls/ask_card_node.mbt:68",
         "libs/ui/src/controls/change_node.mbt:154",
@@ -23252,9 +23303,9 @@
       "sample_locations": [
         "libs/ui/src/controls/player_node.mbt:2991",
         "libs/ui/src/controls/sheet_node.mbt:953",
-        "libs/ui/src/controls/sheet_node.mbt:1290",
-        "libs/ui/src/controls/sheet_node.mbt:1306",
-        "libs/ui/src/controls/sheet_node.mbt:1571"
+        "libs/ui/src/controls/sheet_node.mbt:1303",
+        "libs/ui/src/controls/sheet_node.mbt:1319",
+        "libs/ui/src/controls/sheet_node.mbt:1592"
       ]
     },
     {
@@ -23391,7 +23442,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/table_node.mbt:863"
+        "libs/ui/src/controls/table_node.mbt:872"
       ]
     },
     {
@@ -23485,7 +23536,7 @@
       "sample_locations": [
         "libs/ui/src/controls/agent_stats_node.mbt:153",
         "libs/ui/src/controls/mark_node.mbt:187",
-        "libs/ui/src/controls/markdown_node.mbt:1259",
+        "libs/ui/src/controls/markdown_node.mbt:1272",
         "libs/ui/src/controls/media_badge_node.mbt:62",
         "libs/ui/src/controls/parts.mbt:1027"
       ]
@@ -23858,8 +23909,8 @@
         "libs/ui/src/controls/ask_node.mbt:102",
         "libs/ui/src/controls/beside_panel_node.mbt:56",
         "libs/ui/src/controls/data_table_node.mbt:591",
-        "libs/ui/src/controls/hover_card_node.mbt:413",
-        "libs/ui/src/controls/markdown_node.mbt:857"
+        "libs/ui/src/controls/hover_card_node.mbt:430",
+        "libs/ui/src/controls/markdown_node.mbt:859"
       ]
     },
     {
@@ -23983,7 +24034,7 @@
       "call_count": 2,
       "sample_locations": [
         "libs/ui/src/controls/presented_node.mbt:425",
-        "libs/ui/src/controls/presenters.mbt:2040"
+        "libs/ui/src/controls/presenters.mbt:2057"
       ]
     },
     {
@@ -24617,7 +24668,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/presenters.mbt:1112"
+        "libs/ui/src/controls/presenters.mbt:1129"
       ]
     },
     {
@@ -24653,7 +24704,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/table_node.mbt:597"
+        "libs/ui/src/controls/table_node.mbt:604"
       ]
     },
     {
@@ -24698,11 +24749,11 @@
       "ordered_map_boundary": false,
       "call_count": 5,
       "sample_locations": [
-        "libs/ui/src/controls/markdown_node.mbt:766",
-        "libs/ui/src/controls/markdown_node.mbt:793",
-        "libs/ui/src/controls/markdown_node.mbt:1301",
-        "libs/ui/src/controls/markdown_node.mbt:1585",
-        "libs/ui/src/controls/table_node.mbt:598"
+        "libs/ui/src/controls/markdown_node.mbt:768",
+        "libs/ui/src/controls/markdown_node.mbt:795",
+        "libs/ui/src/controls/markdown_node.mbt:1314",
+        "libs/ui/src/controls/markdown_node.mbt:1598",
+        "libs/ui/src/controls/table_node.mbt:605"
       ]
     },
     {
@@ -24729,9 +24780,9 @@
       "call_count": 5,
       "sample_locations": [
         "libs/ui/src/controls/button_while_node.mbt:30",
-        "libs/ui/src/controls/hover_card_node.mbt:350",
-        "libs/ui/src/controls/hover_card_node.mbt:531",
-        "libs/ui/src/controls/hover_card_node.mbt:543",
+        "libs/ui/src/controls/hover_card_node.mbt:367",
+        "libs/ui/src/controls/hover_card_node.mbt:548",
+        "libs/ui/src/controls/hover_card_node.mbt:560",
         "libs/ui/src/controls/menu_node.mbt:1557"
       ]
     },
@@ -24760,8 +24811,8 @@
       "sample_locations": [
         "libs/ui/src/controls/menu_node.mbt:1561",
         "libs/ui/src/controls/menu_node.mbt:1561",
-        "libs/ui/src/controls/popover_shell_node.mbt:61",
-        "libs/ui/src/controls/popover_shell_node.mbt:695"
+        "libs/ui/src/controls/popover_shell_node.mbt:81",
+        "libs/ui/src/controls/popover_shell_node.mbt:732"
       ]
     },
     {
@@ -24789,8 +24840,8 @@
       "sample_locations": [
         "libs/ui/src/controls/menu_node.mbt:1560",
         "libs/ui/src/controls/menu_node.mbt:1560",
-        "libs/ui/src/controls/popover_shell_node.mbt:62",
-        "libs/ui/src/controls/popover_shell_node.mbt:697"
+        "libs/ui/src/controls/popover_shell_node.mbt:82",
+        "libs/ui/src/controls/popover_shell_node.mbt:734"
       ]
     },
     {
@@ -24818,8 +24869,8 @@
       "sample_locations": [
         "libs/ui/src/controls/menu_node.mbt:1559",
         "libs/ui/src/controls/menu_node.mbt:1559",
-        "libs/ui/src/controls/popover_shell_node.mbt:60",
-        "libs/ui/src/controls/popover_shell_node.mbt:696"
+        "libs/ui/src/controls/popover_shell_node.mbt:80",
+        "libs/ui/src/controls/popover_shell_node.mbt:733"
       ]
     },
     {
@@ -24876,8 +24927,8 @@
       "call_count": 7,
       "sample_locations": [
         "libs/ui/src/controls/chooser_node.mbt:196",
-        "libs/ui/src/controls/hover_card_node.mbt:399",
-        "libs/ui/src/controls/hover_card_node.mbt:680",
+        "libs/ui/src/controls/hover_card_node.mbt:416",
+        "libs/ui/src/controls/hover_card_node.mbt:697",
         "libs/ui/src/controls/player_node.mbt:1415",
         "libs/ui/src/controls/player_node.mbt:2394"
       ]
@@ -24955,7 +25006,7 @@
       "sample_locations": [
         "libs/ui/src/controls/markdown_node.mbt:17",
         "libs/ui/src/controls/markdown_node.mbt:18",
-        "libs/ui/src/controls/markdown_node.mbt:1519",
+        "libs/ui/src/controls/markdown_node.mbt:1532",
         "libs/ui/src/controls/table_node.mbt:163",
         "libs/ui/src/controls/table_node.mbt:164"
       ]
@@ -25036,7 +25087,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/markdown_node.mbt:1215"
+        "libs/ui/src/controls/markdown_node.mbt:1228"
       ]
     },
     {
@@ -25078,7 +25129,7 @@
         "libs/ui/src/controls/edge_node.mbt:56",
         "libs/ui/src/controls/edge_node.mbt:200",
         "libs/ui/src/controls/file_card_node.mbt:152",
-        "libs/ui/src/controls/hover_card_node.mbt:434"
+        "libs/ui/src/controls/hover_card_node.mbt:451"
       ]
     },
     {
@@ -25292,7 +25343,7 @@
       "call_count": 35,
       "sample_locations": [
         "libs/ui/src/controls/button_node.mbt:326",
-        "libs/ui/src/controls/markdown_node.mbt:1945",
+        "libs/ui/src/controls/markdown_node.mbt:1958",
         "libs/ui/src/controls/menu_drag_node.mbt:10",
         "libs/ui/src/controls/offers_node.mbt:23",
         "libs/ui/src/controls/page_node.mbt:459"
@@ -25324,7 +25375,7 @@
       "call_count": 35,
       "sample_locations": [
         "libs/ui/src/controls/button_node.mbt:326",
-        "libs/ui/src/controls/markdown_node.mbt:1945",
+        "libs/ui/src/controls/markdown_node.mbt:1958",
         "libs/ui/src/controls/menu_drag_node.mbt:10",
         "libs/ui/src/controls/offers_node.mbt:23",
         "libs/ui/src/controls/page_node.mbt:459"
@@ -25550,7 +25601,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/hover_card_node.mbt:560"
+        "libs/ui/src/controls/hover_card_node.mbt:577"
       ]
     },
     {
@@ -25745,7 +25796,7 @@
       "ordered_map_boundary": false,
       "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/markdown_node.mbt:1577",
+        "libs/ui/src/controls/markdown_node.mbt:1590",
         "libs/ui/src/controls/panel_parts_node.mbt:784",
         "libs/ui/src/controls/quote_card_node.mbt:250",
         "libs/ui/src/controls/table_node.mbt:165"
@@ -25898,10 +25949,10 @@
       "call_count": 9,
       "sample_locations": [
         "libs/ui/src/controls/markdown_node.mbt:90",
-        "libs/ui/src/controls/markdown_node.mbt:857",
-        "libs/ui/src/controls/markdown_node.mbt:889",
-        "libs/ui/src/controls/markdown_node.mbt:1625",
-        "libs/ui/src/controls/markdown_node.mbt:1693"
+        "libs/ui/src/controls/markdown_node.mbt:859",
+        "libs/ui/src/controls/markdown_node.mbt:891",
+        "libs/ui/src/controls/markdown_node.mbt:1638",
+        "libs/ui/src/controls/markdown_node.mbt:1706"
       ]
     },
     {
@@ -25963,7 +26014,7 @@
       "sample_locations": [
         "libs/ui/src/controls/ask_node.mbt:102",
         "libs/ui/src/controls/beside_panel_node.mbt:49",
-        "libs/ui/src/controls/hover_card_node.mbt:413",
+        "libs/ui/src/controls/hover_card_node.mbt:430",
         "libs/ui/src/controls/menu_node.mbt:649",
         "libs/ui/src/controls/menu_node.mbt:1136"
       ]
@@ -25993,9 +26044,9 @@
       "sample_locations": [
         "libs/ui/src/controls/edge_node.mbt:33",
         "libs/ui/src/controls/field_bar_node.mbt:65",
-        "libs/ui/src/controls/hover_card_node.mbt:349",
-        "libs/ui/src/controls/hover_card_node.mbt:530",
-        "libs/ui/src/controls/hover_card_node.mbt:542"
+        "libs/ui/src/controls/hover_card_node.mbt:366",
+        "libs/ui/src/controls/hover_card_node.mbt:547",
+        "libs/ui/src/controls/hover_card_node.mbt:559"
       ]
     },
     {
@@ -26021,7 +26072,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:691"
+        "libs/ui/src/controls/popover_shell_node.mbt:728"
       ]
     },
     {
@@ -26047,7 +26098,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:692"
+        "libs/ui/src/controls/popover_shell_node.mbt:729"
       ]
     },
     {
@@ -26073,7 +26124,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:692"
+        "libs/ui/src/controls/popover_shell_node.mbt:729"
       ]
     },
     {
@@ -26099,7 +26150,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/popover_shell_node.mbt:691"
+        "libs/ui/src/controls/popover_shell_node.mbt:728"
       ]
     },
     {
@@ -27290,9 +27341,9 @@
       "sample_locations": [
         "libs/ui/src/controls/code_display_node.mbt:73",
         "libs/ui/src/controls/hold_button_node.mbt:107",
-        "libs/ui/src/controls/markdown_node.mbt:1078",
-        "libs/ui/src/controls/markdown_node.mbt:1559",
-        "libs/ui/src/controls/markdown_node.mbt:1805"
+        "libs/ui/src/controls/markdown_node.mbt:1089",
+        "libs/ui/src/controls/markdown_node.mbt:1572",
+        "libs/ui/src/controls/markdown_node.mbt:1818"
       ]
     },
     {
@@ -27468,7 +27519,7 @@
         "libs/ui/src/controls/panel_steps_node.mbt:225",
         "libs/ui/src/controls/panel_steps_node.mbt:243",
         "libs/ui/src/controls/panel_steps_node.mbt:261",
-        "libs/ui/src/controls/popover_shell_node.mbt:526",
+        "libs/ui/src/controls/popover_shell_node.mbt:563",
         "libs/ui/src/controls/sheet_node.mbt:967"
       ]
     },
@@ -27629,8 +27680,8 @@
       "ordered_map_boundary": false,
       "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/markdown_node.mbt:1577",
-        "libs/ui/src/controls/markdown_node.mbt:1578",
+        "libs/ui/src/controls/markdown_node.mbt:1590",
+        "libs/ui/src/controls/markdown_node.mbt:1591",
         "libs/ui/src/controls/panel_parts_node.mbt:784",
         "libs/ui/src/controls/quote_card_node.mbt:250"
       ]

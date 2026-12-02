@@ -117,12 +117,18 @@ fi
 
 wait $LIBS || { cat "$OUT/app-libs.log"; exit 1; }
 cat "$OUT/app-libs.log"
+# (PION_RT_LIB emptied: a libpionrt.a the environment names, the host's or one built without these flags, would be
+# linked in place of the runtime built here for Android with mimalloc)
+rm -f "$OUT/ui/pion_rt.o"
+PION_RT_LIB= \
 PION_RT_CFLAGS="-I$MI/include -DPION_RT_ALLOC_HEADER=\"mimalloc.h\" -DPION_RT_MALLOC=mi_malloc -DPION_RT_CALLOC=mi_calloc -DPION_RT_REALLOC=mi_realloc -DPION_RT_FREE=mi_free" \
 STILLFAIL_UI_WORK=$OUT/ui sh "$SF_SRC/pion/app/scripts/link-stillfail-ts.sh" android "$jni/libinvar_android.so" \
   "$OUT/android_core.o" "$OUT/mimalloc.o" -L"$jni" -lstillfail_hermes
-# (the runtime's calls are mimalloc's: --gc-sections keeps mi_malloc only where something calls it)
-"$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-nm" --defined-only "$jni/libinvar_android.so" | grep -q ' [tT] mi_malloc$' \
-  || { echo "android-pion.sh: libinvar_android.so's Pion runtime does not allocate with mimalloc" >&2; exit 1; }
+# (the runtime itself calls mimalloc: its object asks for mi_malloc. The library's own mi_malloc proves nothing, as
+# mimalloc.o's initializers keep it whether or not the runtime calls it)
+[ -f "$OUT/ui/pion_rt.o" ] || { echo "android-pion.sh: link-stillfail-ts.sh built no runtime at $OUT/ui/pion_rt.o" >&2; exit 1; }
+"$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-nm" --undefined-only "$OUT/ui/pion_rt.o" | grep -q '^ *U mi_malloc$' \
+  || { echo "android-pion.sh: the Pion runtime (pion_rt.o) does not allocate with mimalloc" >&2; exit 1; }
 T1=$(now)
 # (its function symbols, as mbui's scripts/android.sh writes libmbui.so's: read from the library as linked, before the
 # APK's packing strips it; never the build's failure)
