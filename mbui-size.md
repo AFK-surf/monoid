@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d406bc2a1](https://github.com/AFK-surf/monoid/commit/d406bc2a1a843ae18b660e369ca976beb2d40954) fix(ci): reuse cached .github/actions/apt in pion- | 3.08 | 4.23 | 17.99 | 31.8 |  | 35.79 | 72.64 | 124.57 | 121.9 |
 | [b920fa85b](https://github.com/AFK-surf/monoid/commit/b920fa85b6d4bb3ec1789cd99ac2a67674e7fb5b) fix(vault): recover legacy grant signer on rolling | 3.08 | 4.23 | 17.99 | 31.8 |  | 35.79 | 72.64 | 124.57 | 121.9 |
 | [311ebdf90](https://github.com/AFK-surf/monoid/commit/311ebdf902de4547b722bd85bec56d4450cfc4f7) perf(lock): send less lock data at each reconnect  | 3.08 | 4.22 | 17.97 | 31.79 |  | 35.75 | 72.59 | 124.09 | 118.14 |
 | [3b4f6483c](https://github.com/AFK-surf/monoid/commit/3b4f6483c75c2419cbb93721ee696c9985e109f9) feat(pion/client-core): one read of a workspace's  | 3.08 | 4.22 | 17.97 | 31.79 |  | 35.75 | 72.59 | 124.09 | 118.14 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [854b9579c](https://github.com/AFK-surf/monoid/commit/854b9579ca8c7257acbc459bbc40441fe509e3e0) feat(pion/client-core): write a person's own lock  | 3.07 | 4.2 | 17.88 | 40.54 | 63.12 | 35.66 | 72.37 | 124.11 | 140.92 |
 | [38ce8e2be](https://github.com/AFK-surf/monoid/commit/38ce8e2be4d663712692d73290a87ae69c751f98) feat(pion/client-core): port waits and background  | 3.07 | 4.2 | 17.88 | 40.54 | 63.12 | 35.66 | 72.37 | 124.11 | 140.92 |
 | [9a0918b61](https://github.com/AFK-surf/monoid/commit/9a0918b61b7524041b451d566fd93a3f581c7ede) fix(ci): skip redundant Mac app relink after overl | 3.07 | 4.2 | 17.88 | 40.54 | 63.12 | 35.66 | 72.37 | 124.11 | 140.92 |
-| [7a9192460](https://github.com/AFK-surf/monoid/commit/7a919246020764be20bfbc7c5f7ed91bc7707c9e) feat(pion/client-core): port downloads, kept files | 3.07 | 4.2 | 17.88 | 40.54 | 63.12 | 35.66 | 72.37 | 123.83 | 140.92 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d406bc2a1](https://github.com/AFK-surf/monoid/commit/d406bc2a1a843ae18b660e369ca976beb2d40954) fix(ci): reuse cached .github/actions/apt in pion- | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.1 |
 | [b920fa85b](https://github.com/AFK-surf/monoid/commit/b920fa85b6d4bb3ec1789cd99ac2a67674e7fb5b) fix(vault): recover legacy grant signer on rolling | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59 |
 | [311ebdf90](https://github.com/AFK-surf/monoid/commit/311ebdf902de4547b722bd85bec56d4450cfc4f7) perf(lock): send less lock data at each reconnect  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.26 |
 | [3b4f6483c](https://github.com/AFK-surf/monoid/commit/3b4f6483c75c2419cbb93721ee696c9985e109f9) feat(pion/client-core): one read of a workspace's  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 58.98 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [854b9579c](https://github.com/AFK-surf/monoid/commit/854b9579ca8c7257acbc459bbc40441fe509e3e0) feat(pion/client-core): write a person's own lock  | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.07 |
 | [38ce8e2be](https://github.com/AFK-surf/monoid/commit/38ce8e2be4d663712692d73290a87ae69c751f98) feat(pion/client-core): port waits and background  | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 58.8 |
 | [9a0918b61](https://github.com/AFK-surf/monoid/commit/9a0918b61b7524041b451d566fd93a3f581c7ede) fix(ci): skip redundant Mac app relink after overl | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.07 |
-| [7a9192460](https://github.com/AFK-surf/monoid/commit/7a919246020764be20bfbc7c5f7ed91bc7707c9e) feat(pion/client-core): port downloads, kept files | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.33 |
