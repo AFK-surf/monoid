@@ -183,33 +183,6 @@ test "W17H: share.lend host credential reading for claude, codex, agy, copilot" 
     }
     Err(e) => panic("agy lend failed: " + e)
   }
-  // 3b. Agy with 30 min remaining (below AGY_MIN_MS 42m, above SHARE_KEEP_AGY_MS 10m) is still lent;
-  // 5 min remaining (< SHARE_KEEP_AGY_MS) is refused as running out soon.
-  files.set(
-    "/d/homes/p-agy-30m/agy/.gemini/antigravity-cli/antigravity-oauth-token",
-    "{\"token\":{\"access_token\":\"ya29.30m-agy\",\"refresh_token\":\"1//host-secret\",\"expiry\":\"" +
-    js_json::format_iso_ms(now_ms + 30L * 60000L) +
-    "\"},\"id_token_email\":\"dev@example.com\",\"auth_method\":\"consumer\"}",
-  )
-  let p_agy_30m = parse("{\"id\":\"p-agy-30m\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"}}")
-  match share_lend_read_host_credential(fs, "/d", "/home/u", p_agy_30m, "", now_ms) {
-    Ok(v) => {
-      let tok = match base_codec::json_get(v, "token") { Some(t) => t, None => panic("missing 30m agy token") }
-      assert_str_eq(json_str_field(tok, "access_token"), "ya29.30m-agy")
-    }
-    Err(e) => panic("30m agy token should be lent: " + e)
-  }
-  files.set(
-    "/d/homes/p-agy-5m/agy/.gemini/antigravity-cli/antigravity-oauth-token",
-    "{\"token\":{\"access_token\":\"ya29.5m-agy\",\"refresh_token\":\"1//host-secret\",\"expiry\":\"" +
-    js_json::format_iso_ms(now_ms + 5L * 60000L) +
-    "\"},\"id_token_email\":\"dev@example.com\",\"auth_method\":\"consumer\"}",
-  )
-  let p_agy_5m = parse("{\"id\":\"p-agy-5m\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"}}")
-  match share_lend_read_host_credential(fs, "/d", "/home/u", p_agy_5m, "", now_ms) {
-    Err(e) => assert_true(!is_share_login_over(e) && e.index_of("runs out soon") >= 0, "5m agy token must fail as running out soon: " + e)
-    Ok(_) => panic("5m agy token must be refused")
-  }
 
   // 4. Copilot returns exact Node error
   let p_cop = parse("{\"id\":\"p-cop\",\"runtime\":\"copilot\",\"access\":{\"kind\":\"subscription\"}}")

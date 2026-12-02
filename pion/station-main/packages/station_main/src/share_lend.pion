@@ -435,8 +435,7 @@ pub fn share_lend_read_host_credential(
       None => return Err(SHARE_LOGIN_OVER + "no Antigravity CLI sign-in found")
     }
     let expires_at = agy_expiry_in_ms(text)
-    // Match Node `lendAgyHere`: lend an existing Agy token while it still lasts at least `SHARE_KEEP_AGY_MS` (10 min).
-    if expires_at - now_ms < SHARE_KEEP_AGY_MS {
+    if expires_at - now_ms < SHARE_AGY_MIN_MS {
       return Err("the Antigravity CLI sign-in here runs out soon and cannot be renewed now")
     }
     let had = match base_codec::json_parse(text) {

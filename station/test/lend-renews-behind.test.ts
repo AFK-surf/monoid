@@ -348,26 +348,31 @@ test("an Antigravity login right above AGY_MIN_MS whose renewal outlasts the bou
   } finally { await s.a.sharing.close(); await s.b.sharing.close(); }
 });
 
-test("an Antigravity login whose early renewal fails transiently is still lent while >= 10m remain, and refused under 10m or on LOGIN_OVER", async () => {
-  // 30m left + transient failure -> still lent (above KEEP_AGY_MS = 10m).
-  const ok30 = await sharedAgy(30 * 60);
+test("an Antigravity login right above AGY_MIN_MS whose renewal fails transiently within the bound is still lent", async () => {
+  // 42m 05s left at lend start: renewal fails transiently after 6 s (inTime branch, 41m 59s left), must still be lent.
+  const s = await sharedAgy(42 * 60 + 5);
   try {
-    const lent = ok30.b.sharing.lendAgy(ok30.copy);
-    await given(ok30.reached, "30m renewal asked");
-    ok30.renewal.reject(new Error("Command failed: agy models"));
-    const until = await given(lent, "30m token lent after transient renewal failure");
-    assert.ok(until > ok30.startNow + 29 * 60_000);
-  } finally { await ok30.a.sharing.close(); await ok30.b.sharing.close(); }
+    const lent = s.b.sharing.lendAgy(s.copy);
+    await given(s.reached, "its renewal asked");
+    await s.time.adjust(6_000);
+    s.renewal.reject(new Error("Command failed: agy models"));
+    const until = await given(lent, "lent after transient renewal failure within bound");
+    assert.ok(until > s.startNow + 41 * 60_000, "the existing 42m Antigravity login was lent");
+  } finally { await s.a.sharing.close(); await s.b.sharing.close(); }
+});
 
-  // 5m left (< KEEP_AGY_MS = 10m) + transient failure -> refused.
-  const short5 = await sharedAgy(5 * 60);
+test("an Antigravity login below AGY_MIN_MS waits for renewal and is refused when renewal fails (transient or LOGIN_OVER)", async () => {
+  // 30m left (< AGY_MIN_MS = 42m) + transient failure -> waits past LEND_BOUND_MS, then refused.
+  const fail30 = await sharedAgy(30 * 60);
   try {
-    const lent = short5.b.sharing.lendAgy(short5.copy);
+    const lent = fail30.b.sharing.lendAgy(fail30.copy);
     lent.catch(() => {});
-    await given(short5.reached, "5m renewal asked");
-    short5.renewal.reject(new Error("Command failed: agy models"));
+    await given(fail30.reached, "30m renewal asked");
+    await fail30.time.adjust(LEND_BOUND_MS);
+    assert.equal(await answered(lent), false, "no bound below AGY_MIN_MS: waits for renewal");
+    fail30.renewal.reject(new Error("Command failed: agy models"));
     await assert.rejects(lent, /未能借出/);
-  } finally { await short5.a.sharing.close(); await short5.b.sharing.close(); }
+  } finally { await fail30.a.sharing.close(); await fail30.b.sharing.close(); }
 
   // 30m left + permanent LOGIN_OVER -> refused as expired.
   const expired: string[] = [];

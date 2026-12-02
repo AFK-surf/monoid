@@ -1876,25 +1876,29 @@ export class Sharing {
 
   /// An Antigravity CLI sign-in's access token, renewed first when it has less than AGY_LEND_MS left: one that still
   /// lasts AGY_MIN_MS waits for its renewal LEND_BOUND_MS at most and is lent as it is, the renewal going on behind (as
-  /// Codex's). When early renewal outlasts the bound or fails transiently (not LOGIN_OVER), the existing token is still
-  /// lent while it lasts at least KEEP_AGY_MS (matching agents/agy.ts AGY_LENT_LEAST_MS). Its refresh token stays here.
+  /// Codex's). Its refresh token stays here.
   private async lendAgyHere(p: Json): Promise<Json> {
     const file = agyToken(this.home(p));
     let text = await readFile(file, "utf8");
     let expiresAt = agyExpiryIn(text);
     let over: Error | null = null;
-    if (expiresAt - this.time.now() < AGY_LEND_MS) {
+    const startedAt = this.time.now();
+    let bounded = false;
+    if (expiresAt - startedAt < AGY_LEND_MS) {
       const renewed = this.renewOnce(p, "Antigravity CLI", expiresAt, () => {
         if (!this.deps.agyRenew) throw new Error("this station renews no Antigravity CLI sign-in");
         return this.deps.agyRenew(this.home(p));
       });
-      over = expiresAt - this.time.now() >= AGY_MIN_MS ? await this.withinBound(p, "Antigravity CLI", expiresAt, renewed) : await renewed;
+      bounded = expiresAt - startedAt >= AGY_MIN_MS;
+      over = bounded ? await this.withinBound(p, "Antigravity CLI", expiresAt, renewed) : await renewed;
       text = await readFile(file, "utf8");
       expiresAt = agyExpiryIn(text);
     }
     const now = this.time.now();
     if (expiresAt - now < AGY_MIN_MS && over !== null) throw over;
-    if (expiresAt - now < KEEP_AGY_MS) throw new Error("the Antigravity CLI sign-in here runs out soon and cannot be renewed now");
+    // A token that cleared AGY_MIN_MS before waiting in `withinBound` stays lendable after LEND_BOUND_MS elapses.
+    const refNow = bounded ? startedAt : now;
+    if (expiresAt - refNow < AGY_MIN_MS || expiresAt <= now) throw new Error("the Antigravity CLI sign-in here runs out soon and cannot be renewed now");
     const had = JSON.parse(text);
     const { refresh_token: _, ...token } = had.token ?? {};
     // `stored`: the rest of its file (a company's project, region and tier) for the borrower's (agents/agy.ts
