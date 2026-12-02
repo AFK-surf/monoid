@@ -210,6 +210,8 @@ export type SessionDeps = {
   commaMemory?(key: string): CommaMemory | null;
   /// What the deployment adds to every session's instructions (instructions.ts `readSiteInstructions`); none by default.
   siteInstructions?(): string;
+  /// Per-session extra instructions (e.g. CMFT v2 `cloud_channel_sessions.system_instructions`); empty by default.
+  extraInstructions?(key: string): string;
   /// This station's name (what its agents are told they run on); "" where it has none.
   ownName?(): string;
   /// Whether moving to another station is on here (every station's; a test's may say not): its skill named in the instructions.
@@ -496,7 +498,11 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     // continued from a terminal is given still.fail's instructions as a new session is (no cache of its own to keep).
     const wasCleared = row.runtimeSessionId === null && (store.runtimeSessions?.(key).length ?? 0) > 0;
     const cm = deps.commaMemory?.(key) ?? null;
-    if (wasCleared && row.cwd) base.instructions = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, person, cm);
+    const extra = deps.extraInstructions?.(key)?.trim() ?? "";
+    if (wasCleared && row.cwd) {
+      const baseInstr = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, person, cm);
+      base.instructions = extra === "" ? baseInstr : `${baseInstr}\n\n${extra}`;
+    }
     // A runtime started where the station may not read exits at once with nothing to say why (macOS privacy protection
     // on a session continued in ~/Documents): told as it is instead. A directory someone named (one continued from a
     // terminal) is looked at as ops/places.ts does, never on this thread in a folder macOS protects (still.fail Helper
@@ -804,8 +810,9 @@ export async function personOf(row: any, deps: Pick<SessionDeps, "starterEmail">
 }
 
 /// `memory`: its workspace's memory as `linkSkills` gave it. `person`: who it is for (`personOf`).
-export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "reposDir" | "memoryPath" | "siteInstructions" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity">, memory: string, person = ""): Promise<OpenOptions> {
+export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "reposDir" | "memoryPath" | "siteInstructions" | "extraInstructions" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity">, memory: string, person = ""): Promise<OpenOptions> {
   const cm = deps.commaMemory?.(row.key) ?? null;
+  const extra = deps.extraInstructions?.(row.key)?.trim() ?? "";
   const skills = row.cwd ? undefined : join(dirname(deps.memoryPath(row.key)), "skills");
   // The model as this profile spells it (openai/gpt-6-astra on a router for gpt-6-astra).
   const model = row.model ? (profile.spelling?.(row.model) ?? row.model) : undefined;
@@ -813,6 +820,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
   // its workspace already).
   const preset = row.cwd ? null : await presetCopyOf(row.workspace);
   const gitIdentity = person !== "" && deps.gitIdentity ? await deps.gitIdentity(person, row.key) : null;
+  const baseInstructions = row.cwd ? "" : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, person, cm) + (preset ? presetInstructions(preset) : "");
   return {
     key: row.key,
     profile,
@@ -823,7 +831,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
     ...(row.tui ? { tui: true } : {}),
     ...(typeof row.fast === "boolean" ? { fast: row.fast } : {}),
     // A session continued from a terminal keeps the system prompt it began with (its cache holds).
-    instructions: row.cwd ? "" : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, person, cm) + (preset ? presetInstructions(preset) : ""),
+    instructions: extra === "" ? baseInstructions : baseInstructions === "" ? extra : `${baseInstructions}\n\n${extra}`,
     ...(skills !== undefined ? { skills } : {}),
     ...(row.cwd || basename(row.workspace) !== "workspace" ? {} : { tmpDir: sessionTmpDir(row.workspace) }),
     mcpToken: row.token,

@@ -1,0 +1,1493 @@
+// CMFT v2 `/v1/connect` runtime for the default Node station:
+// mirrors `pion/station-main` (#9813) so existing Monoid Workspaces running the default Node engine
+// advertise `cmft_v2: 1` and `session_scoped_mcp: 1`, handle `cmft.dispatch` without requiring
+// `STILLFAIL_MANAGED_PROFILES=1`, isolate per-session MCP servers (with strict same-origin SSRF
+// validation, in-place Bearer token refresh, global server shadowing, and `_meta.source_message_ids`
+// provenance), inject persisted `system_instructions`, and emit `cmft.usage` / `cmft.draft`
+// JSON-RPC notifications over the owning Comma `/v1/connect` socket.
+import { createHash } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { latest as latestNote } from "../agents/migrations.ts";
+import { wall } from "../ops/fibers.ts";
+import { log } from "../ops/log.ts";
+import { type Hub, newToken } from "../sessions/hub.ts";
+import { allowedIn, runtimeNamed } from "../sessions/config.ts";
+import type { LiveMessage } from "../sessions/live.ts";
+import { serves } from "../sessions/pool.ts";
+import { STILLFAIL_SURFACE } from "../store/rows.ts";
+import type { SessionRow, Store } from "../store/store.ts";
+import { type FetchLike, type McpClient, type UpstreamTool, RemoteMcpClient } from "../tools/managed-mcp-client.ts";
+import {
+  MAX_TOOL_NAME_LEN,
+  MOST_ENTRIES,
+  MOST_SERVERS,
+  type RemoteMcpServerConfig,
+  checkServerName,
+  exportedToolNames,
+} from "../tools/managed-mcp-config.ts";
+import type { SessionToolsSnapshot, Tool, ToolReply } from "../tools/mcp.ts";
+
+type Json = any;
+
+export const CLOUD_CHANNEL_PREFIX = "channel:";
+export const CLOUD_CHANNEL_CONNECT_PREFIX = "channel:c:";
+const CMFT_MCP_WAKE_TIMEOUT_MS = 5_000;
+const CMFT_DRAFT_THROTTLE_MS = 1_000;
+const CMFT_DRAFT_MAX_CHARS = 1_024;
+const PROJECT_KNOWLEDGE_MAX_BYTES = 16_384;
+const PRE_DELIVERIES_MAX_BYTES = 32_768;
+const ALLOWED_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const MOST_HEADER_VALUE = 16_384;
+
+const CMFT_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS cloud_channel_sessions (
+  chat_key TEXT PRIMARY KEY,
+  thread_key TEXT NOT NULL DEFAULT '',
+  outbound_mode TEXT NOT NULL,
+  context_rev INTEGER NOT NULL DEFAULT 0,
+  system_instructions TEXT NOT NULL DEFAULT '',
+  session_mcp_json TEXT NOT NULL DEFAULT '{}',
+  meta_json TEXT NOT NULL DEFAULT '{}',
+  transport TEXT NOT NULL DEFAULT 'station',
+  connect_id TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cloud_channel_inbound (
+  id TEXT PRIMARY KEY,
+  chat_key TEXT NOT NULL,
+  thread_key TEXT NOT NULL,
+  metadata_json TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS cloud_channel_inbound_chat ON cloud_channel_inbound (chat_key, at DESC);
+`;
+
+export type CmftInbound = {
+  id: string;
+  workspaceId: string;
+  threadKey: string;
+  channel: string;
+  title: string;
+  sender: string;
+  text: string;
+  outboundMode: "mcp_only" | "channel_outbound";
+  contextRev: number;
+  systemInstructions: string;
+  runtime: string;
+  model: string;
+  effort: string;
+  sessionMcp: Record<string, Json> | null;
+  metadata: Record<string, Json>;
+  attachments: Json[];
+};
+
+export type CmftSessionRow = {
+  chatKey: string;
+  threadKey: string;
+  outboundMode: string;
+  contextRev: number;
+  systemInstructions: string;
+  sessionMcpJson: string;
+  metaJson: string;
+  transport: string;
+  connectId: string;
+  updatedAt: number;
+};
+
+export type ValidatedSessionMcpServer = {
+  name: string;
+  config: RemoteMcpServerConfig;
+  headers: Record<string, string>;
+};
+
+export type CmftTurnUsage = {
+  id: string;
+  threadKey: string;
+  chatKey: string;
+  projectId: string;
+  agentId: string;
+  cftSessionId: string;
+  role: string;
+  runtime: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  durationMs: number;
+  toolCalls: number;
+  atMs: number;
+};
+
+export type CmftDraftUpdate = {
+  threadKey: string;
+  chatKey: string;
+  projectId: string;
+  agentId: string;
+  cftSessionId: string;
+  conversationId: string;
+  status: string;
+  preview: string;
+  atMs: number;
+};
+
+const isPlainObject = (v: unknown): v is Record<string, Json> =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+
+const strField = (obj: Record<string, Json>, key: string): string =>
+  typeof obj[key] === "string" ? obj[key] : "";
+
+export function cmftConnectSessionKey(connectId: string, threadKey: string): string {
+  return `${CLOUD_CHANNEL_CONNECT_PREFIX}${connectId}:${threadKey}`;
+}
+
+export function cmftThreadKeyOf(sessionKey: string): string | null {
+  if (sessionKey.startsWith(CLOUD_CHANNEL_CONNECT_PREFIX)) {
+    const rest = sessionKey.slice(CLOUD_CHANNEL_CONNECT_PREFIX.length);
+    const sep = rest.indexOf(":");
+    if (sep > 0 && sep + 1 < rest.length) return rest.slice(sep + 1);
+    return null;
+  }
+  if (sessionKey.startsWith(CLOUD_CHANNEL_PREFIX) && sessionKey.length > CLOUD_CHANNEL_PREFIX.length) {
+    return sessionKey.slice(CLOUD_CHANNEL_PREFIX.length);
+  }
+  return null;
+}
+
+export function cmftConnectIdOf(sessionKey: string): string | null {
+  if (!sessionKey.startsWith(CLOUD_CHANNEL_CONNECT_PREFIX)) return null;
+  const rest = sessionKey.slice(CLOUD_CHANNEL_CONNECT_PREFIX.length);
+  const sep = rest.indexOf(":");
+  if (sep > 0 && sep + 1 < rest.length) return rest.slice(0, sep);
+  return null;
+}
+
+export function normalizeCmftEffort(raw: string): string | null {
+  const t = raw.trim().toLowerCase();
+  return ALLOWED_EFFORTS.has(t) ? t : null;
+}
+
+/// Strictly normalize an HTTP(S) URL into canonical `scheme://host[:port]` origin form.
+/// Rejects non-HTTP(S) schemes, whitespace/control chars, backslashes, userinfo (`@`),
+/// empty hosts, and invalid ports to prevent SSRF bypasses.
+export function strictUrlOrigin(raw: string): string | null {
+  const u = raw.trim();
+  if (u === "") return null;
+  for (let i = 0; i < u.length; i++) {
+    const c = u.charCodeAt(i);
+    if (c <= 32 || c === 127 || c === 92) return null;
+  }
+  const lower = u.toLowerCase();
+  let scheme: "http" | "https";
+  let rest: string;
+  if (lower.startsWith("https://")) {
+    scheme = "https";
+    rest = lower.slice(8);
+  } else if (lower.startsWith("http://")) {
+    scheme = "http";
+    rest = lower.slice(7);
+  } else {
+    return null;
+  }
+  let end = rest.length;
+  for (let i = 0; i < rest.length; i++) {
+    const c = rest.charCodeAt(i);
+    if (c === 47 || c === 63 || c === 35) {
+      end = i;
+      break;
+    }
+  }
+  const auth = rest.slice(0, end);
+  if (auth === "" || auth.includes("@")) return null;
+  let host: string;
+  let portStr: string | null = null;
+  if (auth.startsWith("[")) {
+    const rb = auth.indexOf("]");
+    if (rb <= 1) return null;
+    host = auth.slice(0, rb + 1);
+    const after = auth.slice(rb + 1);
+    if (after === "") {
+      portStr = null;
+    } else if (after.startsWith(":")) {
+      portStr = after.slice(1);
+    } else {
+      return null;
+    }
+  } else {
+    const colon = auth.indexOf(":");
+    if (colon < 0) {
+      host = auth;
+    } else {
+      host = auth.slice(0, colon);
+      portStr = auth.slice(colon + 1);
+      if (portStr.includes(":")) return null;
+    }
+  }
+  if (host === "") return null;
+  if (portStr === null) return `${scheme}://${host}`;
+  if (portStr === "" || portStr.length > 5 || !/^[0-9]+$/.test(portStr)) return null;
+  const portNum = Number(portStr);
+  if (portNum < 1 || portNum > 65535) return null;
+  const isDefault = (scheme === "https" && portNum === 443) || (scheme === "http" && portNum === 80);
+  return isDefault ? `${scheme}://${host}` : `${scheme}://${host}:${portNum}`;
+}
+
+export function parseCmftInbound(
+  frame: unknown,
+  defaultOutboundMode: "mcp_only" | "channel_outbound" = "mcp_only",
+): CmftInbound {
+  if (!isPlainObject(frame)) throw new Error("channel_inbound: params must be an object");
+  const id = strField(frame, "id").trim();
+  if (id === "") throw new Error("channel_inbound: missing id");
+  const threadKey = strField(frame, "thread_key").trim();
+  if (threadKey === "") throw new Error("channel_inbound: missing thread_key");
+  const workspaceId = strField(frame, "workspace_id").trim();
+  const channel = strField(frame, "channel").trim();
+  const title = strField(frame, "title").trim();
+  const sender = strField(frame, "sender").trim();
+  const text = strField(frame, "text");
+  const rawMode = strField(frame, "outbound_mode").trim();
+  let outboundMode: "mcp_only" | "channel_outbound";
+  if (rawMode === "") {
+    outboundMode = defaultOutboundMode;
+  } else if (rawMode === "mcp_only" || rawMode === "channel_outbound") {
+    outboundMode = rawMode;
+  } else {
+    throw new Error(`channel_inbound: invalid outbound_mode: ${rawMode}`);
+  }
+  const rawRev = frame.context_rev;
+  const contextRev =
+    typeof rawRev === "number" && Number.isSafeInteger(rawRev) && rawRev >= 0 ? rawRev : 0;
+  const systemInstructions = strField(frame, "system_instructions");
+  const runtime = strField(frame, "runtime").trim();
+  const model = strField(frame, "model").trim();
+  const effort = strField(frame, "effort").trim();
+  let sessionMcp: Record<string, Json> | null = null;
+  if (frame.session_mcp !== undefined && frame.session_mcp !== null) {
+    if (!isPlainObject(frame.session_mcp)) throw new Error("channel_inbound: session_mcp must be an object");
+    sessionMcp = frame.session_mcp;
+  }
+  const metadata = isPlainObject(frame.metadata) ? frame.metadata : {};
+  const attachments = Array.isArray(frame.attachments) ? frame.attachments : [];
+  const eventKind = strField(metadata, "event_kind").trim();
+  if (text.trim() === "" && attachments.length === 0 && eventKind === "") {
+    throw new Error("channel_inbound: missing text, attachments, and event_kind");
+  }
+  return {
+    id,
+    workspaceId,
+    threadKey,
+    channel,
+    title,
+    sender,
+    text,
+    outboundMode,
+    contextRev,
+    systemInstructions,
+    runtime,
+    model,
+    effort,
+    sessionMcp,
+    metadata,
+    attachments,
+  };
+}
+
+/// Validates per-session MCP server declarations arriving over `/v1/connect`:
+/// - Strictly HTTP/SSE only (no stdio commands over `/v1/connect`)
+/// - Refuses `auth: "station_ed25519"` (only valid on `/v1/station` managed control-plane)
+/// - Enforces strict same-origin matching against the connect's server URL to prevent SSRF
+/// - Normalizes `auth: "bearer"` + `token` into an `Authorization: Bearer <token>` header
+export function validateConnectSessionMcp(
+  servers: Record<string, Json>,
+  allowedServerUrl: string,
+): ValidatedSessionMcpServer[] {
+  const expectedOrigin = strictUrlOrigin(allowedServerUrl);
+  if (expectedOrigin === null) {
+    throw new Error("session_mcp over /v1/connect requires a valid connect server origin");
+  }
+  const entries = Object.entries(servers);
+  if (entries.length > MOST_SERVERS) {
+    throw new Error(`session_mcp: at most ${MOST_SERVERS} servers`);
+  }
+  const out: ValidatedSessionMcpServer[] = [];
+  for (const [name, entry] of entries) {
+    checkServerName(name);
+    if (!isPlainObject(entry)) {
+      throw new Error(`session_mcp.${name}: must be an object`);
+    }
+    if (entry.enabled === false) continue;
+    const type = typeof entry.type === "string" ? entry.type.trim().toLowerCase() : "";
+    if (type !== "http" && type !== "sse") {
+      throw new Error(`session_mcp.${name}: type must be "http" or "sse"`);
+    }
+    const auth = typeof entry.auth === "string" ? entry.auth.trim().toLowerCase() : "";
+    if (auth === "station_ed25519") {
+      throw new Error(`session_mcp '${name}' over /v1/connect cannot use auth 'station_ed25519'`);
+    }
+    if (auth !== "" && auth !== "bearer" && auth !== "none") {
+      throw new Error(`session_mcp.${name}: unsupported auth '${auth}'`);
+    }
+    const url = typeof entry.url === "string" ? entry.url.trim() : "";
+    const entryOrigin = strictUrlOrigin(url);
+    if (entryOrigin === null || entryOrigin !== expectedOrigin) {
+      throw new Error(`session_mcp '${name}' URL origin must strictly match the connect server origin`);
+    }
+    const headers: Record<string, string> = {};
+    if (entry.headers !== undefined && entry.headers !== null) {
+      if (!isPlainObject(entry.headers)) {
+        throw new Error(`session_mcp.${name}.headers: must be an object`);
+      }
+      const headerEntries = Object.entries(entry.headers);
+      if (headerEntries.length > MOST_ENTRIES) {
+        throw new Error(`session_mcp.${name}.headers: at most ${MOST_ENTRIES} entries`);
+      }
+      for (const [hk, hv] of headerEntries) {
+        if (!HEADER_NAME_RE.test(hk)) {
+          throw new Error(`session_mcp.${name}.headers: invalid header name ${JSON.stringify(hk)}`);
+        }
+        if (typeof hv !== "string" || hv.length > MOST_HEADER_VALUE || /[\0\n\r]/.test(hv)) {
+          throw new Error(`session_mcp.${name}.headers.${hk}: invalid header value`);
+        }
+        headers[hk] = hv;
+      }
+    }
+    if (auth === "bearer") {
+      const token = typeof entry.token === "string" ? entry.token.trim() : "";
+      const hasAuthHeader = Object.keys(headers).some((k) => k.toLowerCase() === "authorization");
+      if (token !== "") {
+        if (token.length > MOST_HEADER_VALUE || /[\0\n\r]/.test(token)) {
+          throw new Error(`session_mcp.${name}.token: invalid bearer token`);
+        }
+        for (const k of Object.keys(headers)) {
+          if (k.toLowerCase() === "authorization") delete headers[k];
+        }
+        headers.Authorization = `Bearer ${token}`;
+      } else if (!hasAuthHeader) {
+        throw new Error(`session_mcp.${name}: bearer auth requires token or Authorization header`);
+      }
+    }
+    out.push({
+      name,
+      config: { type, url, headers },
+      headers,
+    });
+  }
+  return out;
+}
+
+function truncateUtf8(raw: string, maxBytes: number): string {
+  if (Buffer.byteLength(raw, "utf8") <= maxBytes) return raw;
+  let out = raw;
+  while (Buffer.byteLength(out, "utf8") > maxBytes && out.length > 0) {
+    out = out.slice(0, Math.max(0, out.length - Math.ceil((Buffer.byteLength(out, "utf8") - maxBytes) / 2)));
+  }
+  return out;
+}
+
+function sanitizeBoundaryId(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length && out.length < 48; i++) {
+    const c = raw.charCodeAt(i);
+    if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45 || c === 95) {
+      out += raw[i]!;
+    }
+  }
+  return out === "" ? "msg" : out;
+}
+
+function escapeAttr(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll("\n", " ")
+    .replaceAll("\r", " ");
+}
+
+/// Neutralize case-insensitive `<cmft-event` / `</cmft-event` / `--- cmft-body-` / `--- /cmft-body-`
+/// tokens inside untrusted text, attachment labels, or knowledge payloads.
+export function escapeCmftTags(raw: string): string {
+  return raw
+    .replace(/<cmft-event/gi, "&lt;cmft-event")
+    .replace(/<\/cmft-event/gi, "&lt;/cmft-event")
+    .replace(/--- cmft-body-/gi, "-- - cmft-body-")
+    .replace(/--- \/cmft-body-/gi, "-- - /cmft-body-");
+}
+
+export function formatCmftInboundText(msg: CmftInbound): string {
+  const eventKind = strField(msg.metadata, "event_kind").trim();
+  const sourceMsgId = strField(msg.metadata, "source_message_id").trim();
+  const convId = strField(msg.metadata, "conversation_id").trim();
+  const trustedOrigin =
+    isPlainObject(msg.metadata.trusted_origin) && Object.keys(msg.metadata.trusted_origin).length > 0
+      ? msg.metadata.trusted_origin
+      : null;
+  let replyTarget: string | null = null;
+  if (isPlainObject(msg.metadata.reply_target) && Object.keys(msg.metadata.reply_target).length > 0) {
+    replyTarget = JSON.stringify(msg.metadata.reply_target);
+  } else if (typeof msg.metadata.reply_target === "string" && msg.metadata.reply_target.trim() !== "") {
+    replyTarget = msg.metadata.reply_target.trim();
+  }
+  let projectKnowledge: string | null = null;
+  if (typeof msg.metadata.project_knowledge === "string" && msg.metadata.project_knowledge.trim() !== "") {
+    projectKnowledge = truncateUtf8(msg.metadata.project_knowledge.trim(), PROJECT_KNOWLEDGE_MAX_BYTES);
+  } else if (
+    (isPlainObject(msg.metadata.project_knowledge) && Object.keys(msg.metadata.project_knowledge).length > 0) ||
+    (Array.isArray(msg.metadata.project_knowledge) && msg.metadata.project_knowledge.length > 0)
+  ) {
+    projectKnowledge = truncateUtf8(JSON.stringify(msg.metadata.project_knowledge), PROJECT_KNOWLEDGE_MAX_BYTES);
+  }
+  let preDeliveries: string | null = null;
+  if (typeof msg.metadata.pre_deliveries === "string" && msg.metadata.pre_deliveries.trim() !== "") {
+    preDeliveries = truncateUtf8(msg.metadata.pre_deliveries.trim(), PRE_DELIVERIES_MAX_BYTES);
+  } else if (
+    (Array.isArray(msg.metadata.pre_deliveries) && msg.metadata.pre_deliveries.length > 0) ||
+    (isPlainObject(msg.metadata.pre_deliveries) && Object.keys(msg.metadata.pre_deliveries).length > 0)
+  ) {
+    preDeliveries = truncateUtf8(JSON.stringify(msg.metadata.pre_deliveries), PRE_DELIVERIES_MAX_BYTES);
+  }
+  const hasEnvelope =
+    eventKind !== "" ||
+    sourceMsgId !== "" ||
+    convId !== "" ||
+    trustedOrigin !== null ||
+    replyTarget !== null ||
+    projectKnowledge !== null ||
+    preDeliveries !== null ||
+    msg.channel !== "";
+  const bid = sanitizeBoundaryId(msg.id);
+  const parts: string[] = [];
+  if (hasEnvelope) {
+    let head = `<cmft-event id="${bid}"`;
+    if (eventKind !== "") head += ` event_kind="${escapeAttr(eventKind)}"`;
+    if (msg.channel !== "") head += ` channel="${escapeAttr(msg.channel)}"`;
+    if (convId !== "") head += ` conversation_id="${escapeAttr(convId)}"`;
+    if (sourceMsgId !== "") head += ` source_message_id="${escapeAttr(sourceMsgId)}"`;
+    head += ">";
+    const lines = [head];
+    if (trustedOrigin !== null) lines.push(`trusted_origin: ${escapeCmftTags(JSON.stringify(trustedOrigin))}`);
+    if (replyTarget !== null) lines.push(`reply_target: ${escapeCmftTags(replyTarget)}`);
+    if (projectKnowledge !== null) lines.push(`project_knowledge:\n${escapeCmftTags(projectKnowledge)}`);
+    if (preDeliveries !== null) lines.push(`pre_deliveries:\n${escapeCmftTags(preDeliveries)}`);
+    lines.push(`</cmft-event id="${bid}">`);
+    parts.push(lines.join("\n"));
+  }
+  if (msg.text !== "") {
+    const safeText = escapeCmftTags(msg.text);
+    if (hasEnvelope) {
+      parts.push(`--- cmft-body-${bid} ---\n${safeText}\n--- /cmft-body-${bid} ---`);
+    } else {
+      parts.push(safeText);
+    }
+  }
+  for (const a of msg.attachments) {
+    if (!isPlainObject(a)) continue;
+    const name = escapeCmftTags(typeof a.name === "string" && a.name !== "" ? a.name : "attachment");
+    const mime = escapeCmftTags(strField(a, "mime").trim());
+    const vfsPath = escapeCmftTags(strField(a, "vfs_path").trim());
+    const attId = escapeCmftTags(strField(a, "attachment_id").trim());
+    const url = escapeCmftTags(strField(a, "url").trim());
+    const details: string[] = [];
+    if (mime !== "") details.push(`mime=${mime}`);
+    if (attId !== "") details.push(`attachment_id=${attId}`);
+    if (vfsPath !== "") details.push(`vfs_path=${vfsPath}`);
+    const label = details.length > 0 ? `${name} (${details.join(", ")})` : name;
+    parts.push(url !== "" ? `[attachment: ${label}](${url})` : `[attachment: ${label}]`);
+  }
+  return parts.join("\n");
+}
+
+export function resolveChannelInstructions(
+  existing: { contextRev: number; systemInstructions: string } | null,
+  incomingRev: number,
+  incomingInstr: string,
+): { contextRev: number; systemInstructions: string; changed: boolean } {
+  const hasInstr = incomingInstr.trim() !== "";
+  if (existing === null) {
+    return { contextRev: incomingRev, systemInstructions: incomingInstr, changed: hasInstr };
+  }
+  if (hasInstr && (incomingRev !== existing.contextRev || (incomingRev === 0 && incomingInstr !== existing.systemInstructions))) {
+    return { contextRev: incomingRev, systemInstructions: incomingInstr, changed: true };
+  }
+  return { contextRev: existing.contextRev, systemInstructions: existing.systemInstructions, changed: false };
+}
+
+export function mergeSessionMetaJson(prevJson: string, incoming: Record<string, Json>): string {
+  const merged: Record<string, Json> = {};
+  try {
+    const prev = JSON.parse(prevJson);
+    if (isPlainObject(prev)) Object.assign(merged, prev);
+  } catch {}
+  for (const [k, v] of Object.entries(incoming)) {
+    if (v === null || v === undefined) continue;
+    if (typeof v === "string" && v === "") continue;
+    merged[k] = v;
+  }
+  return JSON.stringify(merged);
+}
+
+function collectSourceIds(meta: Record<string, Json>, out: string[], seen: Set<string>): void {
+  const push = (raw: unknown) => {
+    if (typeof raw !== "string") return;
+    const t = raw.trim();
+    if (t !== "" && !seen.has(t)) {
+      seen.add(t);
+      out.push(t);
+    }
+  };
+  push(meta.source_message_id);
+  if (Array.isArray(meta.source_message_ids)) {
+    for (const item of meta.source_message_ids) push(item);
+  }
+}
+
+export function buildChannelMcpMeta(
+  threadKey: string,
+  metadata: Record<string, Json>,
+  sourceMessageIds: readonly string[] = [],
+): Record<string, unknown> {
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of sourceMessageIds) {
+    const t = raw.trim();
+    if (t !== "" && !seen.has(t)) {
+      seen.add(t);
+      ids.push(t);
+    }
+  }
+  if (ids.length === 0) collectSourceIds(metadata, ids, seen);
+  return {
+    thread_key: threadKey,
+    source_message_ids: ids,
+    metadata,
+  };
+}
+
+export function buildCmftUsagePayload(u: CmftTurnUsage): Record<string, unknown> {
+  return {
+    id: u.id,
+    thread_key: u.threadKey,
+    chat_key: u.chatKey,
+    project_id: u.projectId,
+    agent_id: u.agentId,
+    cft_session_id: u.cftSessionId,
+    role: u.role,
+    runtime: u.runtime,
+    model: u.model,
+    input_tokens: u.inputTokens,
+    output_tokens: u.outputTokens,
+    cache_read_tokens: u.cacheReadTokens,
+    cache_write_tokens: u.cacheWriteTokens,
+    duration_ms: u.durationMs,
+    tool_calls: u.toolCalls,
+    at_ms: u.atMs,
+  };
+}
+
+export function buildCmftDraftPayload(d: CmftDraftUpdate): Record<string, unknown> {
+  return {
+    thread_key: d.threadKey,
+    chat_key: d.chatKey,
+    project_id: d.projectId,
+    agent_id: d.agentId,
+    cft_session_id: d.cftSessionId,
+    conversation_id: d.conversationId,
+    status: d.status,
+    preview: d.preview,
+    at_ms: d.atMs,
+  };
+}
+
+class DuplicateInboundError extends Error {
+  readonly sameSession: boolean;
+  constructor(sameSession: boolean) {
+    super(sameSession ? "duplicate inbound" : "channel_inbound: duplicate id belongs to another session");
+    this.sameSession = sameSession;
+  }
+}
+
+type SessionServerEntry = {
+  name: string;
+  type: "http" | "sse";
+  url: string;
+  headers: Record<string, string>;
+  client: McpClient | null;
+  tools: UpstreamTool[];
+  settled: boolean;
+  connectPromise: Promise<void> | null;
+  generation: number;
+};
+
+type UsageTotals = {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  model: string;
+};
+
+type ActiveTurn = {
+  turnSeq: number;
+  chatKey: string;
+  threadKey: string;
+  connectId: string;
+  projectId: string;
+  agentId: string;
+  cftSessionId: string;
+  role: string;
+  conversationId: string;
+  runtime: string;
+  model: string;
+  startedAtMs: number;
+  batchAfterDeliveredAt: number;
+  batchAfterRowid: number;
+  baseUsage: UsageTotals;
+  mcpToolCalls: number;
+  preview: string;
+  lastDraftSentMs: number;
+  lastSentPreview: string;
+  suppressDraft: boolean;
+  textStepIds: Set<string>;
+};
+
+export type CmftRuntimeDeps = {
+  hub: Hub;
+  store: Store;
+  dataDir: string;
+  /// Sends a JSON-RPC notification (`cmft.usage` / `cmft.draft`) over connect `connectId`'s active Comma socket.
+  sendNotification: (connectId: string, method: string, params: Record<string, unknown>) => boolean;
+  /// Injectable MCP client factory for deterministic tests.
+  makeClient?: (name: string, cfg: RemoteMcpServerConfig) => McpClient;
+  fetchImpl?: FetchLike;
+};
+
+function cmftSessionWorkspaceDir(dataDir: string, chatKey: string): string {
+  const hash = createHash("sha256").update(chatKey).digest("hex").slice(0, 24);
+  return join(dataDir, "sessions", "channel", `c-${hash}`, "workspace");
+}
+
+function clampDelta(end: number, start: number): number {
+  const d = end - start;
+  return d > 0 ? d : 0;
+}
+
+export class CmftConnectRuntime {
+  private readonly deps: CmftRuntimeDeps;
+  private tablesReady = false;
+  private closed = false;
+  private turnSeq = 0;
+  private readonly sessionServers = new Map<string, Map<string, SessionServerEntry>>();
+  private readonly instructionsCache = new Map<string, string>();
+  private readonly activeTurns = new Map<string, ActiveTurn>();
+  private readonly lastReportedUsage = new Map<string, UsageTotals>();
+  private readonly runningState = new Map<string, boolean>();
+  private stopStore: (() => void) | null = null;
+  private stopLive: (() => void) | null = null;
+
+  constructor(deps: CmftRuntimeDeps) {
+    this.deps = deps;
+  }
+
+  start(): void {
+    if (this.closed) return;
+    this.stopStore?.();
+    this.stopLive?.();
+    this.stopStore = this.deps.store.subscribe((change) => {
+      if (change.type === "sessionRemoved") {
+        if (change.key.startsWith(CLOUD_CHANNEL_CONNECT_PREFIX)) {
+          this.onSessionClosed(change.key);
+        }
+        return;
+      }
+      if (change.type !== "session" || !change.key.startsWith(CLOUD_CHANNEL_CONNECT_PREFIX)) return;
+      const row = this.deps.store.getSession(change.key);
+      if (row === null || row.archivedAt !== null) {
+        this.onSessionClosed(change.key);
+        return;
+      }
+      const wasRunning = this.runningState.get(change.key) === true;
+      const nowRunning = row.running === true;
+      this.runningState.set(change.key, nowRunning);
+      if (!wasRunning && nowRunning) {
+        this.onTurnStarted(row);
+      } else if (wasRunning && !nowRunning) {
+        this.onTurnEnded(row);
+      }
+    });
+    this.stopLive = this.deps.hub.live.addHeldListener((key, message) => {
+      if (!key.startsWith(CLOUD_CHANNEL_CONNECT_PREFIX)) return;
+      this.onLiveMessage(key, message);
+    });
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    this.stopStore?.();
+    this.stopStore = null;
+    this.stopLive?.();
+    this.stopLive = null;
+    this.activeTurns.clear();
+    this.runningState.clear();
+    this.instructionsCache.clear();
+    const closes: Promise<void>[] = [];
+    for (const map of this.sessionServers.values()) {
+      for (const entry of map.values()) {
+        entry.generation++;
+        if (entry.client) {
+          const c = entry.client;
+          entry.client = null;
+          closes.push(c.close().catch(() => {}));
+        }
+      }
+    }
+    this.sessionServers.clear();
+    await Promise.all(closes);
+  }
+
+  /// Lazily creates `cloud_channel_sessions` and `cloud_channel_inbound` (exact Pion schema).
+  ensureTables(): void {
+    if (this.tablesReady) return;
+    const db = this.deps.store.db;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(CMFT_SCHEMA_SQL);
+      const cols = new Set((db.prepare("PRAGMA table_info(cloud_channel_sessions)").all() as { name: string }[]).map((r) => r.name));
+      if (!cols.has("thread_key")) {
+        db.exec("ALTER TABLE cloud_channel_sessions ADD COLUMN thread_key TEXT NOT NULL DEFAULT ''");
+      }
+      db.exec("COMMIT");
+      this.tablesReady = true;
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {}
+      throw error;
+    }
+  }
+
+  private hasTables(): boolean {
+    if (this.tablesReady) return true;
+    const row = this.deps.store.db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cloud_channel_sessions' LIMIT 1")
+      .get();
+    if (row !== undefined) {
+      this.ensureTables();
+      return true;
+    }
+    return false;
+  }
+
+  private loadSessionRow(db: DatabaseSync, chatKey: string): CmftSessionRow | null {
+    const r = db
+      .prepare(
+        "SELECT chat_key, thread_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at FROM cloud_channel_sessions WHERE chat_key = ?1 LIMIT 1",
+      )
+      .get(chatKey) as Json | undefined;
+    if (!r) return null;
+    return {
+      chatKey: String(r.chat_key ?? ""),
+      threadKey: String(r.thread_key ?? ""),
+      outboundMode: String(r.outbound_mode ?? "mcp_only"),
+      contextRev: Number(r.context_rev ?? 0),
+      systemInstructions: String(r.system_instructions ?? ""),
+      sessionMcpJson: String(r.session_mcp_json ?? "{}"),
+      metaJson: String(r.meta_json ?? "{}"),
+      transport: String(r.transport ?? "station"),
+      connectId: String(r.connect_id ?? ""),
+      updatedAt: Number(r.updated_at ?? 0),
+    };
+  }
+
+  /// Extra system instructions for a CMFT session (`Hub.setExtraInstructions`).
+  extraInstructions(sessionKey: string): string {
+    if (!sessionKey.startsWith(CLOUD_CHANNEL_PREFIX)) return "";
+    const cached = this.instructionsCache.get(sessionKey);
+    if (cached !== undefined) return cached;
+    if (!this.hasTables()) return "";
+    const row = this.loadSessionRow(this.deps.store.db, sessionKey);
+    const instr = row?.systemInstructions ?? "";
+    this.instructionsCache.set(sessionKey, instr);
+    return instr;
+  }
+
+  /// Per-session isolated MCP tools (`McpEndpoint.setSessionTools`).
+  sessionToolsFor(sessionKey: string): SessionToolsSnapshot {
+    const servers = this.sessionServers.get(sessionKey);
+    if (!servers || servers.size === 0) return { tools: [] };
+    const shadowedServers = new Set<string>();
+    const tools: Tool[] = [];
+    for (const [srvName, entry] of servers) {
+      shadowedServers.add(srvName);
+      if (!entry.client || entry.tools.length === 0) continue;
+      const exported = exportedToolNames(
+        srvName,
+        entry.tools.map((t) => t.name),
+      );
+      for (const upstream of entry.tools) {
+        const expName = exported.get(upstream.name);
+        if (!expName || expName.length > MAX_TOOL_NAME_LEN) continue;
+        const origName = upstream.name;
+        tools.push({
+          name: expName,
+          description: upstream.description ? `[${srvName}] ${upstream.description}` : `[${srvName}] ${origName}`,
+          inputSchema: upstream.inputSchema,
+          outward: true,
+          run: async () => {
+            throw new Error("session-scoped MCP tools run via content()");
+          },
+          content: async (callerSession, args, signal): Promise<ToolReply> => {
+            if (callerSession !== sessionKey) {
+              return { content: [{ type: "text", text: "session-scoped MCP tool is isolated to its owning session" }], isError: true };
+            }
+            const current = this.sessionServers.get(sessionKey)?.get(srvName);
+            if (!current || !current.client) {
+              return { content: [{ type: "text", text: `Session MCP server ${srvName} is not connected` }], isError: true };
+            }
+            const turn = this.activeTurns.get(sessionKey);
+            if (turn) turn.mcpToolCalls += 1;
+            const meta = this.buildCallMeta(sessionKey);
+            return await current.client.callTool(origName, args, signal, meta ?? undefined);
+          },
+        });
+      }
+    }
+    return { tools, shadowedServers };
+  }
+
+  private buildCallMeta(sessionKey: string): Record<string, unknown> | null {
+    const threadKey = cmftThreadKeyOf(sessionKey);
+    if (threadKey === null || !this.hasTables()) return null;
+    const db = this.deps.store.db;
+    const turn = this.activeTurns.get(sessionKey);
+    // Collect ALL delivered inbound rows belonging to the active turn (after pre-turn watermark),
+    // unioning `source_message_id`s across steered deliveries in delivery order.
+    let rows: { metadata_json: string }[] = [];
+    if (turn) {
+      rows = db
+        .prepare(
+          `SELECT ci.metadata_json
+           FROM deliveries d
+           JOIN entries e ON e.thread = d.thread AND e.n = d.n
+           JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session
+           WHERE d.session = ?1
+             AND d.delivered_at IS NOT NULL
+             AND (d.delivered_at > ?2 OR (d.delivered_at = ?2 AND d.rowid > ?3))
+           ORDER BY d.delivered_at ASC, d.rowid ASC
+           LIMIT 64`,
+        )
+        .all(sessionKey, turn.batchAfterDeliveredAt, turn.batchAfterRowid) as { metadata_json: string }[];
+    }
+    if (rows.length === 0) {
+      // Fallback to latest delivered inbound row (never undelivered messages).
+      rows = db
+        .prepare(
+          `SELECT ci.metadata_json
+           FROM deliveries d
+           JOIN entries e ON e.thread = d.thread AND e.n = d.n
+           JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session
+           WHERE d.session = ?1 AND d.delivered_at IS NOT NULL
+           ORDER BY d.delivered_at DESC, d.rowid DESC
+           LIMIT 1`,
+        )
+        .all(sessionKey) as { metadata_json: string }[];
+    }
+    if (rows.length === 0) return null;
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    let latest: Record<string, Json> = {};
+    for (const r of rows) {
+      try {
+        const parsed = JSON.parse(r.metadata_json);
+        if (isPlainObject(parsed)) {
+          collectSourceIds(parsed, ids, seen);
+          latest = parsed;
+        }
+      } catch {}
+    }
+    return buildChannelMcpMeta(threadKey, latest, ids);
+  }
+
+  /// Mounts or refreshes per-session MCP servers (isolated from global `config.json`).
+  /// Updates Bearer headers in-place when `type` + `url` are unchanged, and awaits initial
+  /// handshake up to `CMFT_MCP_WAKE_TIMEOUT_MS` (fail-open) so first-turn tools are ready.
+  async syncSessionServers(
+    chatKey: string,
+    validated: readonly ValidatedSessionMcpServer[],
+    waitMs = CMFT_MCP_WAKE_TIMEOUT_MS,
+  ): Promise<void> {
+    let map = this.sessionServers.get(chatKey);
+    if (!map) {
+      map = new Map();
+      this.sessionServers.set(chatKey, map);
+    }
+    const desiredNames = new Set(validated.map((s) => s.name));
+    const closes: Promise<void>[] = [];
+    for (const [existingName, entry] of [...map.entries()]) {
+      if (!desiredNames.has(existingName)) {
+        entry.generation++;
+        map.delete(existingName);
+        if (entry.client) {
+          const c = entry.client;
+          entry.client = null;
+          closes.push(c.close().catch(() => {}));
+        }
+      }
+    }
+    if (closes.length > 0) void Promise.all(closes);
+
+    const pendingConnects: Promise<void>[] = [];
+    for (const srv of validated) {
+      const existing = map.get(srv.name);
+      if (existing && existing.type === srv.config.type && existing.url === srv.config.url && existing.client) {
+        existing.headers = { ...srv.headers };
+        existing.client.updateHeaders?.(existing.headers);
+        if (!existing.settled && existing.connectPromise) {
+          pendingConnects.push(existing.connectPromise);
+        }
+        continue;
+      }
+      if (existing) {
+        existing.generation++;
+        if (existing.client) {
+          const old = existing.client;
+          existing.client = null;
+          void old.close().catch(() => {});
+        }
+      }
+      const entry: SessionServerEntry = {
+        name: srv.name,
+        type: srv.config.type,
+        url: srv.config.url,
+        headers: { ...srv.headers },
+        client: null,
+        tools: [],
+        settled: false,
+        connectPromise: null,
+        generation: (existing?.generation ?? 0) + 1,
+      };
+      const gen = entry.generation;
+      const client: McpClient = this.deps.makeClient
+        ? this.deps.makeClient(srv.name, srv.config)
+        : new RemoteMcpClient(
+            srv.name,
+            srv.config,
+            {
+              onToolsChanged: () => {
+                if (this.closed || entry.generation !== gen || entry.client !== client) return;
+                void client
+                  .listTools()
+                  .then((tools) => {
+                    if (entry.generation === gen && entry.client === client) entry.tools = tools;
+                  })
+                  .catch(() => {});
+              },
+              onExit: () => {
+                if (entry.generation === gen && entry.client === client) {
+                  entry.tools = [];
+                }
+              },
+            },
+            this.deps.fetchImpl,
+          );
+      entry.client = client;
+      const p = client
+        .connect()
+        .then((tools) => {
+          if (this.closed || entry.generation !== gen || entry.client !== client) {
+            void client.close().catch(() => {});
+            return;
+          }
+          entry.tools = tools;
+          entry.settled = true;
+        })
+        .catch((error) => {
+          if (entry.generation === gen) {
+            entry.settled = true;
+            log.warn("comma", "session-scoped MCP handshake failed", {
+              session: chatKey,
+              server: srv.name,
+              error: (error as Error).message,
+            });
+          }
+        });
+      entry.connectPromise = p;
+      map.set(srv.name, entry);
+      pendingConnects.push(p);
+    }
+    if (map.size === 0) this.sessionServers.delete(chatKey);
+    if (pendingConnects.length > 0 && waitMs > 0) {
+      await Promise.race([
+        Promise.all(pendingConnects),
+        wall.sleep(waitMs), // timer: bounded fail-open readiness wait for newly mounted session_mcp servers
+      ]);
+    }
+  }
+
+  removeSessionServers(chatKey: string): void {
+    const map = this.sessionServers.get(chatKey);
+    if (!map) return;
+    this.sessionServers.delete(chatKey);
+    for (const entry of map.values()) {
+      entry.generation++;
+      if (entry.client) {
+        const c = entry.client;
+        entry.client = null;
+        void c.close().catch(() => {});
+      }
+    }
+  }
+
+  private onSessionClosed(chatKey: string): void {
+    this.removeSessionServers(chatKey);
+    this.activeTurns.delete(chatKey);
+    this.runningState.delete(chatKey);
+    this.instructionsCache.delete(chatKey);
+  }
+
+  private pickRuntimeAndProfile(
+    targetWs: string | null,
+    wantRuntime: string,
+    wantModel: string | null,
+  ): { runtime: string; profileId: string; model: string | null } {
+    const config = this.deps.hub.config();
+    const home = this.deps.hub.workspaces()[0] ?? null;
+    const enabled = config.profiles.filter(
+      (p) => p.enabled !== false && allowedIn(p, targetWs, home),
+    );
+    const wantedRt = wantRuntime !== "" ? runtimeNamed(wantRuntime) : null;
+    if (wantedRt !== null) {
+      const fitsModel = enabled.filter((p) => p.runtimes.includes(wantedRt) && serves(p, wantModel));
+      if (fitsModel.length > 0) {
+        const picked = this.deps.hub.accounts.pick(fitsModel, wantModel, false);
+        return { runtime: wantedRt, profileId: picked.id, model: wantModel };
+      }
+      const fitsRt = enabled.filter((p) => p.runtimes.includes(wantedRt));
+      if (fitsRt.length > 0) {
+        const picked = this.deps.hub.accounts.pick(fitsRt, null, false);
+        return { runtime: wantedRt, profileId: picked.id, model: null };
+      }
+    }
+    for (const p of enabled) {
+      const rt = p.runtimes[0];
+      if (rt !== undefined) {
+        const fits = enabled.filter((cand) => cand.runtimes.includes(rt));
+        const picked = this.deps.hub.accounts.pick(fits, null, false);
+        return { runtime: rt, profileId: picked.id, model: null };
+      }
+    }
+    throw new Error("no enabled agent profile is available in this workspace for cmft.dispatch");
+  }
+
+  /// Handles `cmft.dispatch` JSON-RPC requests arriving over a Comma `/v1/connect` socket.
+  /// Never requires `STILLFAIL_MANAGED_PROFILES=1`; reuses the workspace's own accounts/models.
+  async dispatch(
+    connectId: string,
+    serverUrl: string,
+    workspace: string | null,
+    params: unknown,
+  ): Promise<{ ok: true; chat_key: string }> {
+    const cid = connectId.trim();
+    if (cid === "") throw new Error("cmft.dispatch: missing connect_id");
+    const msg = parseCmftInbound(params, "mcp_only");
+    const validatedMcp =
+      msg.sessionMcp !== null ? validateConnectSessionMcp(msg.sessionMcp, serverUrl) : null;
+    const chatKey = cmftConnectSessionKey(cid, msg.threadKey);
+    const homeWs = this.deps.hub.workspaces()[0] ?? "";
+    const baseWs = (workspace ?? "").trim() || homeWs;
+    const targetWs = msg.workspaceId !== "" ? msg.workspaceId : baseWs;
+    if (baseWs !== "" && targetWs !== baseWs) {
+      throw new Error("workspace mismatch");
+    }
+    this.ensureTables();
+    const db = this.deps.store.db;
+    const existingCcRow = this.loadSessionRow(db, chatKey);
+    const existingSrow = this.deps.store.getSession(chatKey);
+
+    // Ownership check BEFORE any mutation: refuse cross-transport, cross-connect, or cross-workspace takeover.
+    if (existingCcRow !== null && (existingCcRow.transport !== "connect" || existingCcRow.connectId !== cid)) {
+      throw new Error("channel session ownership mismatch");
+    }
+    if (existingSrow !== null) {
+      const curWs = (existingSrow.ws ?? "").trim();
+      if (curWs !== "" && targetWs !== "" && curWs !== targetWs) {
+        throw new Error("channel session workspace mismatch");
+      }
+    }
+
+    // Fast pre-check dedupe: replayed frames NEVER mutate session config, instructions, or session_mcp.
+    const dupRow = db
+      .prepare("SELECT chat_key FROM cloud_channel_inbound WHERE id = ?1 LIMIT 1")
+      .get(msg.id) as { chat_key?: string } | undefined;
+    if (dupRow !== undefined) {
+      if (dupRow.chat_key === chatKey) return { ok: true, chat_key: chatKey };
+      throw new Error("channel_inbound: duplicate id belongs to another session");
+    }
+
+    const wantModel = msg.model !== "" ? msg.model : null;
+    const wantEffort = normalizeCmftEffort(msg.effort);
+    const now = this.deps.store.now();
+    const title = msg.title !== "" ? msg.title : msg.threadKey;
+    const author = `channel:${msg.sender !== "" ? msg.sender : "unknown"}`;
+
+    let existedBefore = false;
+    let sessionCfgChanged = false;
+    let threadId = 0;
+
+    if (existingSrow !== null) {
+      existedBefore = true;
+      if (existingSrow.archivedAt !== null) {
+        this.deps.store.setArchived(chatKey, false, "auto");
+      }
+      const wantedRt = msg.runtime !== "" ? runtimeNamed(msg.runtime) : null;
+      const targetRt = wantedRt ?? runtimeNamed(existingSrow.runtime);
+      const nextModel = wantModel ?? existingSrow.model;
+      const nextEffort = wantEffort ?? existingSrow.effort;
+      if (wantedRt !== null && wantedRt !== existingSrow.runtime) {
+        try {
+          const picked = this.pickRuntimeAndProfile(targetWs || null, wantedRt, nextModel);
+          this.deps.store.setSessionRuntime(
+            chatKey,
+            picked.runtime,
+            picked.profileId,
+            false,
+            picked.model,
+            nextEffort,
+            existingSrow.fast,
+            existingSrow.context,
+            null,
+          );
+          sessionCfgChanged = true;
+        } catch {
+          // Requested runtime unavailable in workspace: keep current runtime.
+        }
+      } else if (
+        targetRt !== null &&
+        ((wantModel !== null && wantModel !== existingSrow.model) ||
+          (wantEffort !== null && wantEffort !== existingSrow.effort))
+      ) {
+        this.deps.store.setSessionModel(chatKey, nextModel, nextEffort);
+        sessionCfgChanged = true;
+      }
+      const homeThread =
+        this.deps.store.sessionHomeThread(chatKey)?.thread ??
+        this.deps.store.threadAt(STILLFAIL_SURFACE, "CHAT", chatKey) ??
+        this.deps.store.openThreadOf(STILLFAIL_SURFACE, "CHAT", chatKey, title, author, chatKey);
+      this.deps.store.joinThread(homeThread.id, chatKey, "channel");
+      threadId = homeThread.id;
+    } else {
+      const picked = this.pickRuntimeAndProfile(targetWs || null, msg.runtime, wantModel);
+      const workspaceDir = cmftSessionWorkspaceDir(this.deps.dataDir, chatKey);
+      await Promise.all([
+        mkdir(workspaceDir, { recursive: true }),
+        mkdir(join(this.deps.dataDir, "repos"), { recursive: true }),
+      ]);
+      // Guard against concurrent first-dispatch race for the same chatKey.
+      if (this.deps.store.getSession(chatKey) === null) {
+        this.deps.store.insertSession({
+          key: chatKey,
+          connect: "channel",
+          scope: "all",
+          title,
+          createdBy: author,
+          runtime: picked.runtime,
+          profile: picked.profileId,
+          profilePinned: false,
+          profiles: null,
+          model: picked.model,
+          effort: wantEffort,
+          fast: null,
+          workspace: workspaceDir,
+          cwd: null,
+          runtimeSessionId: null,
+          token: newToken(),
+          createdAt: now,
+          lastActiveAt: now,
+          ws: targetWs !== "" ? targetWs : null,
+          toldNotes: latestNote({ projectsOn: this.deps.hub.projectsOn() }),
+        });
+      }
+      const homeThread = this.deps.store.openThreadOf(STILLFAIL_SURFACE, "CHAT", chatKey, title, author, chatKey);
+      this.deps.store.joinThread(homeThread.id, chatKey, "channel");
+      threadId = homeThread.id;
+    }
+
+    const formattedText = formatCmftInboundText(msg);
+    const metaJson = JSON.stringify(msg.metadata);
+    let instrChanged = false;
+    let nextInstructions = "";
+    let entryN = 0;
+    let inserted = false;
+
+    try {
+      [entryN, inserted] = this.deps.store.insertMessage(
+        {
+          thread: threadId,
+          ts: msg.id,
+          authorKind: "person",
+          author,
+          text: formattedText,
+          attachments: [],
+          quotes: [],
+          declared: null,
+          client: msg.id,
+          at: now,
+        },
+        () => {
+          // Runs inside Store's `BEGIN IMMEDIATE` transaction: dedupe FIRST, then upsert session + inbound row.
+          const inTxDup = db
+            .prepare("SELECT chat_key FROM cloud_channel_inbound WHERE id = ?1 LIMIT 1")
+            .get(msg.id) as { chat_key?: string } | undefined;
+          if (inTxDup !== undefined) {
+            throw new DuplicateInboundError(inTxDup.chat_key === chatKey);
+          }
+          const prev = this.loadSessionRow(db, chatKey);
+          const resolved = resolveChannelInstructions(
+            prev === null ? null : { contextRev: prev.contextRev, systemInstructions: prev.systemInstructions },
+            msg.contextRev,
+            msg.systemInstructions,
+          );
+          instrChanged = resolved.changed;
+          nextInstructions = resolved.systemInstructions;
+          const nextMcpJson =
+            msg.sessionMcp !== null ? JSON.stringify(msg.sessionMcp) : (prev?.sessionMcpJson ?? "{}");
+          const nextMetaJson = mergeSessionMetaJson(prev?.metaJson ?? "{}", msg.metadata);
+          db.prepare(
+            `INSERT INTO cloud_channel_sessions
+               (chat_key, thread_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'connect', ?8, ?9)
+             ON CONFLICT(chat_key) DO UPDATE SET
+               thread_key = excluded.thread_key,
+               outbound_mode = excluded.outbound_mode,
+               context_rev = excluded.context_rev,
+               system_instructions = excluded.system_instructions,
+               session_mcp_json = excluded.session_mcp_json,
+               meta_json = excluded.meta_json,
+               transport = excluded.transport,
+               connect_id = excluded.connect_id,
+               updated_at = excluded.updated_at`,
+          ).run(
+            chatKey,
+            msg.threadKey,
+            msg.outboundMode,
+            resolved.contextRev,
+            resolved.systemInstructions,
+            nextMcpJson,
+            nextMetaJson,
+            cid,
+            now,
+          );
+          db.prepare(
+            "INSERT INTO cloud_channel_inbound (id, chat_key, thread_key, metadata_json, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+          ).run(msg.id, chatKey, msg.threadKey, metaJson, now);
+        },
+      );
+    } catch (error) {
+      if (error instanceof DuplicateInboundError) {
+        if (error.sameSession) return { ok: true, chat_key: chatKey };
+        throw new Error("channel_inbound: duplicate id belongs to another session");
+      }
+      throw error;
+    }
+
+    if (!inserted) return { ok: true, chat_key: chatKey };
+    this.instructionsCache.set(chatKey, nextInstructions);
+
+    // If system_instructions or runtime/model/effort changed on an existing session, mark the live
+    // actor for clean reopen before delivering the new turn.
+    if (existedBefore && (instrChanged || sessionCfgChanged)) {
+      await this.deps.hub.notifySessionChanged(chatKey, true).catch(() => {});
+    }
+
+    // Mount/refresh per-session MCP BEFORE waking the actor so turn 1 has `cft__*` tools ready.
+    if (validatedMcp !== null) {
+      await this.syncSessionServers(chatKey, validatedMcp, CMFT_MCP_WAKE_TIMEOUT_MS);
+    }
+
+    // Deliver into the actor (starts a new turn if idle, or steers if mid-turn).
+    this.deps.hub.deliver(threadId, entryN, [chatKey], formattedText, { workspace: targetWs || null });
+    return { ok: true, chat_key: chatKey };
+  }
+
+  // ── Per-turn usage (`cmft.usage`) & throttled draft (`cmft.draft`) telemetry ───────────────────
+
+  private readSessionUsageTotals(chatKey: string, fallbackModel: string): UsageTotals {
+    const groups = this.deps.store.usageOfSession(chatKey);
+    let input = 0;
+    let output = 0;
+    let cacheRead = 0;
+    let cacheWrite = 0;
+    let model = "";
+    for (const g of groups) {
+      input += g.input ?? 0;
+      output += g.output ?? 0;
+      cacheRead += g.cacheRead ?? 0;
+      cacheWrite += (g.cacheWrite ?? 0) + (g.cacheWriteLong ?? 0);
+      if (g.model) model = g.model;
+    }
+    return { input, output, cacheRead, cacheWrite, model: model || fallbackModel };
+  }
+
+  private readDeliveryWatermark(chatKey: string): { deliveredAt: number; rowid: number } {
+    const r = this.deps.store.db
+      .prepare(
+        "SELECT delivered_at, rowid AS rid FROM deliveries WHERE session = ?1 AND delivered_at IS NOT NULL ORDER BY delivered_at DESC, rowid DESC LIMIT 1",
+      )
+      .get(chatKey) as { delivered_at?: number; rid?: number } | undefined;
+    return {
+      deliveredAt: typeof r?.delivered_at === "number" ? r.delivered_at : 0,
+      rowid: typeof r?.rid === "number" ? r.rid : 0,
+    };
+  }
+
+  private onTurnStarted(row: SessionRow): void {
+    if (!this.hasTables()) return;
+    const cc = this.loadSessionRow(this.deps.store.db, row.key);
+    if (!cc || cc.transport !== "connect" || cc.connectId === "") return;
+    let meta: Record<string, Json> = {};
+    try {
+      const parsed = JSON.parse(cc.metaJson);
+      if (isPlainObject(parsed)) meta = parsed;
+    } catch {}
+    const now = this.deps.store.now();
+    const curUsage = this.readSessionUsageTotals(row.key, row.model ?? "");
+    const prevReported = this.lastReportedUsage.get(row.key);
+    const baseUsage: UsageTotals = {
+      input: Math.max(curUsage.input, prevReported?.input ?? 0),
+      output: Math.max(curUsage.output, prevReported?.output ?? 0),
+      cacheRead: Math.max(curUsage.cacheRead, prevReported?.cacheRead ?? 0),
+      cacheWrite: Math.max(curUsage.cacheWrite, prevReported?.cacheWrite ?? 0),
+      model: curUsage.model,
+    };
+    const wm = this.readDeliveryWatermark(row.key);
+    const role = strField(meta, "role").trim();
+    const turn: ActiveTurn = {
+      turnSeq: ++this.turnSeq,
+      chatKey: row.key,
+      threadKey: cc.threadKey || cmftThreadKeyOf(row.key) || "",
+      connectId: cc.connectId,
+      projectId: strField(meta, "project_id").trim(),
+      agentId: strField(meta, "agent_id").trim(),
+      cftSessionId: strField(meta, "cft_session_id").trim(),
+      role,
+      conversationId: strField(meta, "conversation_id").trim(),
+      runtime: row.runtime,
+      model: row.model ?? "",
+      startedAtMs: now,
+      batchAfterDeliveredAt: wm.deliveredAt,
+      batchAfterRowid: wm.rowid,
+      baseUsage,
+      mcpToolCalls: 0,
+      preview: "",
+      lastDraftSentMs: 0,
+      lastSentPreview: "",
+      suppressDraft: role === "router",
+      textStepIds: new Set(),
+    };
+    this.activeTurns.set(row.key, turn);
+    this.emitDraft(turn, "working", "", now);
+  }
+
+  private onLiveMessage(chatKey: string, message: LiveMessage): void {
+    const turn = this.activeTurns.get(chatKey);
+    if (!turn || turn.suppressDraft) return;
+    if (message.type !== "step") return;
+    const ev = message.event;
+    if (ev.kind === "start" && ev.step === "text" && ev.subagent !== true) {
+      turn.textStepIds.add(ev.id);
+      return;
+    }
+    if (ev.kind === "delta" && ev.field === "text" && ev.text !== "") {
+      if (turn.textStepIds.size > 0 && !turn.textStepIds.has(ev.id)) return;
+      const combined = turn.preview + ev.text;
+      turn.preview = combined.length > CMFT_DRAFT_MAX_CHARS ? combined.slice(-CMFT_DRAFT_MAX_CHARS) : combined;
+      const now = wall.now();
+      if (turn.lastDraftSentMs === 0 || now - turn.lastDraftSentMs >= CMFT_DRAFT_THROTTLE_MS) {
+        turn.lastDraftSentMs = now;
+        turn.lastSentPreview = turn.preview;
+        this.emitDraft(turn, "streaming", turn.preview, now);
+      }
+    }
+  }
+
+  private onTurnEnded(row: SessionRow): void {
+    const turn = this.activeTurns.get(row.key);
+    if (!turn) return;
+    this.activeTurns.delete(row.key);
+    const endMs = this.deps.store.now();
+    // Flush latest buffered preview before `idle` so the final streamed text is never lost to throttle.
+    if (turn.preview !== "" && turn.preview !== turn.lastSentPreview) {
+      this.emitDraft(turn, "streaming", turn.preview, endMs);
+    }
+    this.emitDraft(turn, "idle", "", endMs);
+
+    void this.deps.hub.live
+      .flushUsage(row.key)
+      .catch(() => {})
+      .then(() => {
+        if (this.closed) return;
+        const endUsage = this.readSessionUsageTotals(row.key, row.model ?? turn.model);
+        const inp = clampDelta(endUsage.input, turn.baseUsage.input);
+        const outp = clampDelta(endUsage.output, turn.baseUsage.output);
+        const cr = clampDelta(endUsage.cacheRead, turn.baseUsage.cacheRead);
+        const cw = clampDelta(endUsage.cacheWrite, turn.baseUsage.cacheWrite);
+        const prev = this.lastReportedUsage.get(row.key);
+        const nextReported: UsageTotals = {
+          input: Math.max(prev?.input ?? 0, endUsage.input),
+          output: Math.max(prev?.output ?? 0, endUsage.output),
+          cacheRead: Math.max(prev?.cacheRead ?? 0, endUsage.cacheRead),
+          cacheWrite: Math.max(prev?.cacheWrite ?? 0, endUsage.cacheWrite),
+          model: endUsage.model,
+        };
+        this.lastReportedUsage.set(row.key, nextReported);
+        const nextTurn = this.activeTurns.get(row.key);
+        if (nextTurn) {
+          nextTurn.baseUsage.input = Math.max(nextTurn.baseUsage.input, nextReported.input);
+          nextTurn.baseUsage.output = Math.max(nextTurn.baseUsage.output, nextReported.output);
+          nextTurn.baseUsage.cacheRead = Math.max(nextTurn.baseUsage.cacheRead, nextReported.cacheRead);
+          nextTurn.baseUsage.cacheWrite = Math.max(nextTurn.baseUsage.cacheWrite, nextReported.cacheWrite);
+        }
+        const durationMs = Math.max(0, endMs - turn.startedAtMs);
+        const payload = buildCmftUsagePayload({
+          id: `${turn.chatKey}:${turn.turnSeq}:${endMs}`,
+          threadKey: turn.threadKey,
+          chatKey: turn.chatKey,
+          projectId: turn.projectId,
+          agentId: turn.agentId,
+          cftSessionId: turn.cftSessionId,
+          role: turn.role,
+          runtime: row.runtime || turn.runtime,
+          model: endUsage.model || row.model || turn.model,
+          inputTokens: inp,
+          outputTokens: outp,
+          cacheReadTokens: cr,
+          cacheWriteTokens: cw,
+          durationMs,
+          toolCalls: turn.mcpToolCalls,
+          atMs: endMs,
+        });
+        this.deps.sendNotification(turn.connectId, "cmft.usage", payload);
+      });
+  }
+
+  private emitDraft(turn: ActiveTurn, status: string, preview: string, atMs: number): void {
+    if (turn.suppressDraft) return;
+    const payload = buildCmftDraftPayload({
+      threadKey: turn.threadKey,
+      chatKey: turn.chatKey,
+      projectId: turn.projectId,
+      agentId: turn.agentId,
+      cftSessionId: turn.cftSessionId,
+      conversationId: turn.conversationId,
+      status,
+      preview,
+      atMs,
+    });
+    this.deps.sendNotification(turn.connectId, "cmft.draft", payload);
+  }
+}

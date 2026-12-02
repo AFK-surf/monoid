@@ -560,10 +560,21 @@ export class Hub {
   lastFullRelieveAt: number | null = null;
 
   private taskMemoryReader: ((key: string) => CommaMemory | null) | null = null;
+  private extraInstructionsReader: ((key: string) => string) | null = null;
 
   /// Installs the persistent Comma task-memory lookup (`comma/module.ts`), surviving socket reconnects.
   setTaskMemory(reader: ((key: string) => CommaMemory | null) | null): void {
     this.taskMemoryReader = reader;
+  }
+
+  /// Installs a per-session extra-instructions lookup (e.g. CMFT v2 `system_instructions`).
+  setExtraInstructions(reader: ((key: string) => string) | null): void {
+    this.extraInstructionsReader = reader;
+  }
+
+  /// Signals a live actor that its session configuration or instructions changed (`restart`: reopen process cleanly).
+  notifySessionChanged(key: string, restart = true): Promise<void> {
+    return this.actors.get(key)?.changed(restart) ?? Promise.resolve();
   }
 
   /// Comma-managed memory for session `key` (`task.invite` `start.memory`), or null when the station owns memory.
@@ -3360,6 +3371,7 @@ export class Hub {
       ...(this.options.toolsHeard ? { toolsHeard: this.options.toolsHeard } : {}),
       reposDir: () => this.reposDir(),
       siteInstructions: () => this.options.siteInstructions ?? "",
+      extraInstructions: (key) => this.extraInstructionsReader?.(key) ?? "",
       moveOn: () => this.options.moveOn?.() ?? true,
       projectsOn: () => this.projectsOn(),
       homeWorkspace: () => this.homeWorkspace(),

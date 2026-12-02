@@ -10,7 +10,7 @@ import { NAMES_FILE } from "../connects/keys.ts";
 import type { NameBook } from "../connects/names.ts";
 import { log } from "../ops/log.ts";
 import { type CommaPeerInfo, type CommaProduct, commaDisplayName, commaPeerFromConfig, commaTeamLabel } from "./identity.ts";
-import { type CommaChats, type CommaIndexes, type CommaWorkspaceMeta, CommaSurface } from "./surface.ts";
+import { type CommaChats, type CommaCmftBridge, type CommaIndexes, type CommaWorkspaceMeta, CommaSurface } from "./surface.ts";
 import { CommaTasks } from "./tasks.ts";
 
 type Json = any;
@@ -103,6 +103,8 @@ export type CommaOptions = ConnectsOptions & {
   onModelsChange?: (changed: () => void) => () => void;
   /// This station's id (cloud.state?.station ?? null), used to scope connect-level task.index fields.
   stationId?: () => string | null;
+  /// CMFT v2 `/v1/connect` dispatch bridge.
+  cmft?: CommaCmftBridge | null;
 };
 
 export type CommaParts = ReturnType<typeof makeComma>;
@@ -148,7 +150,8 @@ export function makeComma(options: CommaOptions) {
         onWorkspaceMetaChange: isIn ? options.onWorkspaceMetaChange : undefined,
         ownerActiveAt: isIn && options.ownerActiveAt ? () => options.ownerActiveAt!(c.workspace ?? null, c.resolvedOwnerEmail) : undefined,
         onOwnerActiveChange: isIn ? options.onOwnerActiveChange : undefined,
-        stationId: options.stationId });
+        stationId: options.stationId,
+        cmft: isIn ? (options.cmft ?? null) : null });
     });
   let livePeerOf = (_id: string): CommaPeerInfo | null => null;
   const connects = makeConnects<ScopedConnect>(options, {
@@ -195,6 +198,11 @@ export function makeComma(options: CommaOptions) {
     ...connects,
     close: async () => { closing = true; stopWorkspaces(); stopScope(); await connects.close(); await tasks.written(); },
     tasks,
+    /// Sends a JSON-RPC notification frame (`cmft.usage`, `cmft.draft`, etc.) over connect `id`'s active socket.
+    sendNotification: (id: string, method: string, params: Json): boolean => {
+      const surface = connects.chat(id) as { sendNotification?: (m: string, p: Json) => boolean } | undefined;
+      return typeof surface?.sendNotification === "function" ? surface.sendNotification(method, params) : false;
+    },
     /// What the overview says of a Comma connect besides what all connects say.
     shown: (raw: Json): Record<string, unknown> => {
       const c = raw?.comma ?? {};
