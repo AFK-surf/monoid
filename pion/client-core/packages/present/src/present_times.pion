@@ -26,7 +26,7 @@ fn pt_num(n : Double) -> base_codec::Json {
 }
 
 /// `u64`: a whole number not below 0.
-fn pt_u64(v : Option[base_codec::Json]) -> Option[Double] {
+pub fn pt_u64(v : Option[base_codec::Json]) -> Option[Double] {
   match v {
     Some(base_codec::Json::Num(n, _)) => if n == n.floor() && n >= 0.0 { Some(n) } else { None }
     _ => None

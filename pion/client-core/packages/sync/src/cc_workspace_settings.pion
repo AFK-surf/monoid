@@ -15,6 +15,7 @@ import "protocol"
 import "sql"
 import "store"
 import "views"
+import "present"
 
 let WS_SETTINGS_PREF : String = "workspaceSettings"
 
@@ -126,7 +127,7 @@ fn ClientCore::ws_settings_take(self : ClientCore, ws : String, given : views::W
 fn ClientCore::ws_settings_owed_to(self : ClientCore, address : String) -> Bool {
   match self.ws_settings_held(choose_scope_of(address)) {
     Some(h) => {
-      let id = choose_station_id(address)
+      let id = present::choose_station_id(address)
       h.owed.contains(id) || !h.met.contains(id)
     }
     None => false
@@ -141,7 +142,7 @@ fn ClientCore::carry_workspace_settings(self : ClientCore, address : String) -> 
     return
   }
   let ws = choose_scope_of(address)
-  let id = choose_station_id(address)
+  let id = present::choose_station_id(address)
   let _ = self.station_get_k(address, "/workspace-settings", "workspace-settings", fn(got : StationGot) -> Unit {
     match got {
       StationGot::NotAnswered(_) => self.ws_settings_mark(ws, true, id, true)

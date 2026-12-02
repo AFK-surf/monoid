@@ -571,7 +571,7 @@ if part ts; then
   fi
   # The shapes the Pion client core puts its values through are generated from client/core-ts's schema
   # (pion/client-core/scripts/gen-pion-shapes.mjs).
-  if touches '^client/core-ts/src/shapes/|^pion/client-core/scripts/gen-pion-shapes\.mjs$|^pion/client-core/packages/sync/src/shapes_gen\.pion$'; then
+  if touches '^client/core-ts/src/shapes/|^pion/client-core/scripts/gen-pion-shapes\.mjs$|^pion/client-core/packages/present/src/shapes_gen\.pion$'; then
     step "pion client core shapes generated from client/core-ts's schema" node pion/client-core/scripts/gen-pion-shapes.mjs --check
   fi
   if touches '^scripts/gen-pion-i18n\.mjs$|^test/gen-pion-i18n\.test\.ts$'; then

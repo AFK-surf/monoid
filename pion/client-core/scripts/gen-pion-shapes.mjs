@@ -1,5 +1,5 @@
-// Writes pion/client-core/packages/sync/src/shapes_gen.pion: the shapes of `client/core-ts/src/shapes/schema.ts` that
-// the Pion core puts its values through (`sync`'s `shape_conform.pion`, 1:1 with `client/core-ts/src/conform.ts`), each
+// Writes pion/client-core/packages/present/src/shapes_gen.pion: the shapes of `client/core-ts/src/shapes/schema.ts` that
+// the Pion core puts its values through (`present`'s `shape_conform.pion`, 1:1 with `client/core-ts/src/conform.ts`), each
 // as schema.ts declares it, and only those reached from `ROOTS`. Run after a shape changes
 // (`node pion/client-core/scripts/gen-pion-shapes.mjs`; `--check` says whether the file is current).
 import fs from "node:fs";
@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const OUT = "pion/client-core/packages/sync/src/shapes_gen.pion";
+const OUT = "pion/client-core/packages/present/src/shapes_gen.pion";
 const check = process.argv.includes("--check");
 const { SHAPES } = await import(path.join(root, "client/core-ts/src/shapes/schema.ts"));
 
