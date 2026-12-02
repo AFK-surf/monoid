@@ -77,10 +77,11 @@ test "moved r2: a read's request queued is not sent once the account changed bef
   let st = MhStation::new(rt)
   let core = mh_core(rt, mv_db(rt, "r2-queued"), k, st, LW_WS, fx.chain)
   st.routes.set("GET /lock/heads", (200, "{\"bodies\":[],\"lacking\":[],\"logs\":[]}"))
-  let _ = core.handle_lock_event_for_workspace(LW_WS, mh_answer(fx, false), station=LW_WS + "/" + mv_st())
+  st.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(mh_answer(fx, false))))
+  core.read_lock_of_k(LW_WS, [mv_st()], fn(_o : LockReadOut) -> Unit { () })
   core.clear_account_scoped_runtime_state()
   let _ = rt.run_ready()
-  mv_must(st.count("GET /lock/heads") == 0, "never sent")
+  mv_must(st.count("GET /lock") == 0 && st.count("GET /lock/heads") == 0, "never sent: " + st.seen.join(" | "))
 }
 
 test "moved r2: a station's chain with a head not whole is never applied, nor a cloud-only lock taken as confirmed by it" {

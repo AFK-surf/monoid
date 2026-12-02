@@ -133,7 +133,7 @@ test "moved review: a workspace not in view, its lock not read yet, is read from
     ("bodies", base_codec::json_arr([form_to_codec(fx.open)])),
     ("chains", base_codec::json_arr([mv_log_json(fx.root, fx.root_log)])),
   ]))))
-  let _ = core.handle_lock_event_for_workspace(LW_WS, mh_answer(fx, false), station=LW_WS + "/" + mv_st())
+  let _ = mv_read_said(core, st.routes, mh_answer(fx, false))
   let _ = rt.run_ready()
   mv_must(st.count("POST /lock/given") == 1, "read of its station: " + st.seen.join(" | "))
   mv_must(match core.get_or_restore_extra_lock(LW_WS) { Ok(sl) => match sl.lock_effective { Some(e) => e.on == "on"; None => false }; Err(_) => false }, "its state in force made")
@@ -192,7 +192,7 @@ test "moved review: a read's later requests are not sent, nor what they bring ke
   let core = mh_core(rt, mv_db(rt, "mh-hops"), k, st, LW_WS, fx.chain)
   st.holds.set("GET /lock/heads", true)
   st.routes.set("POST /lock/given", (200, "{\"bodies\":[],\"chains\":[]}"))
-  let _ = core.handle_lock_event_for_workspace(LW_WS, mh_answer(fx, false), station=LW_WS + "/" + mv_st())
+  let _ = mv_read_said(core, st.routes, mh_answer(fx, false))
   let _ = rt.run_ready()
   core.clear_account_scoped_runtime_state()
   st.release("GET /lock/heads", "{\"bodies\":[\"" + mv_body_hash(fx.open) + "\"],\"lacking\":[],\"logs\":[[\"" + fx.root + "\",\"" + lw_hash(fx.root_log[1]) + "\"]]}")
@@ -201,7 +201,7 @@ test "moved review: a read's later requests are not sent, nor what they bring ke
   let core2 = mh_core(rt, mv_db(rt, "mh-purge"), k, MhStation::new(rt), LW_WS, fx.chain)
   let f = core2.moved_read_fence(LW_WS, lw_hash(fx.chain[0]))
   let _ = core2.membership.bump_workspace_purge_gen(LW_WS)
-  mv_must(!core2.keep_moved_given(f, [mv_log_json(fx.root, fx.root_log)], [form_to_codec(fx.open)]), "purged meanwhile: nothing kept")
+  mv_must(!mv_kept_ok(core2.keep_moved_given(f, [mv_log_json(fx.root, fx.root_log)], [form_to_codec(fx.open)])), "purged meanwhile: nothing kept")
 }
 
 test "moved review: a body long in bytes but not in UTF-16 units is a statement; one past them is not" {
@@ -256,7 +256,7 @@ test "moved review: what could not be read is read again by the next read of the
   // the disk reads again (whole now); a station's read that brings nothing new makes the state anew
   match store::put_workspace_pref(db, LW_WS, "lockLogs", base_codec::json_stringify(base_codec::json_obj([("logs", base_codec::json_arr([mv_log_json(fx.root, fx.root_log)]))]))) { _ => () }
   st.routes.set("GET /lock/heads", (200, "{\"bodies\":[],\"lacking\":[],\"logs\":[]}"))
-  let _ = core.handle_lock_event_for_workspace(LW_WS, mh_answer(fx, false), station=LW_WS + "/" + mv_st())
+  let _ = mv_read_said(core, st.routes, mh_answer(fx, false))
   let _ = rt.run_ready()
   mv_must(mv_on(core) == "on", "made anew: " + mv_on(core))
 }
@@ -293,9 +293,9 @@ test "moved review: a head not whole, or a chain that does not hold, reads nothi
       j => j
     }
   }
-  let _ = core.handle_lock_event_for_workspace(LW_WS, bad_head("hash", base_codec::json_str("x")), station=LW_WS + "/" + mv_st())
-  let _ = core.handle_lock_event_for_workspace(LW_WS, bad_head("seq", base_codec::json_num(-1.0)), station=LW_WS + "/" + mv_st())
-  let _ = core.handle_lock_event_for_workspace(LW_WS, bad_head("seq", base_codec::json_num(1.5)), station=LW_WS + "/" + mv_st())
+  let _ = mv_read_said(core, st.routes, bad_head("hash", base_codec::json_str("x")))
+  let _ = mv_read_said(core, st.routes, bad_head("seq", base_codec::json_num(-1.0)))
+  let _ = mv_read_said(core, st.routes, bad_head("seq", base_codec::json_num(1.5)))
   let _ = rt.run_ready()
   mv_must(st.count("GET /lock/heads") == 0, "a head not whole: nothing read")
   // a chain whose new entry another key signed: refused, nothing read
@@ -313,7 +313,7 @@ test "moved review: a head not whole, or a chain that does not hold, reads nothi
   mv_must(core.handle_lock_event_for_workspace(LW_WS, forged_answer, station=LW_WS + "/" + mv_st()).is_err(), "the chain refused")
   let _ = rt.run_ready()
   mv_must(st.count("GET /lock/heads") == 0, "a chain that does not hold: nothing read")
-  let _ = core.handle_lock_event_for_workspace(LW_WS, mh_answer(fx, false), station=LW_WS + "/" + mv_st())
+  let _ = mv_read_said(core, st.routes, mh_answer(fx, false))
   let _ = rt.run_ready()
   mv_must(st.count("GET /lock/heads") == 1, "a head whole: read")
 }

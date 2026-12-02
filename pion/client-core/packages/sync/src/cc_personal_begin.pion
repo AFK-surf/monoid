@@ -616,9 +616,9 @@ fn ClientCore::personal_acts_of(self : ClientCore, e : form::Json) -> Array[Stri
 /// where that still says what was meant (`#signAgain`'s first part), in the order made, each as if made then: what it
 /// signed again of those before it is looked past (`again_of`'s `before`), never another entry of its own. Let be, told
 /// as failed, where someone else said otherwise since (one decided otherwise by this device's own later acts alone
-/// stands as the person last did it) or it was signed again AGAIN_MOST times. A statement of a moved workspace is not
-/// signed again here (its body is not kept by this core, `lock_unkept`): it is left aside as it is, for the core that
-/// keeps it. In the person's turn, one after another.
+/// stands as the person last did it) or it was signed again AGAIN_MOST times. A statement of a moved workspace is signed
+/// again by what its body kept here is about, with that body as `restated` makes it (`#again_`); one whose body is not
+/// kept here is let be (`lock_unkept`). In the person's turn, one after another.
 fn ClientCore::personal_sign_again_k(self : ClientCore, fence : PersonalFence, handle : Int, k : () -> Unit) -> Unit {
   let c = native_lock_crypto()
   let st = self.lock_writes.personal
@@ -640,7 +640,7 @@ fn ClientCore::personal_sign_again_k(self : ClientCore, fence : PersonalFence, h
   lock_sort_by_seq(aside)
   for i in 0..<aside.length() {
     let e = aside[i]
-    if lock_entry_seq(e) > 0 && by_me(e) && form_str(e, "kind") != Some("ws") && !st.handled.contains(lock_entry_hash(e, c)) {
+    if lock_entry_seq(e) > 0 && by_me(e) && !st.handled.contains(lock_entry_hash(e, c)) {
       lost.push(e)
     }
   }
@@ -684,14 +684,14 @@ fn ClientCore::personal_sign_again_k(self : ClientCore, fence : PersonalFence, h
       // (decided otherwise since by this device's own later acts alone: what the person did last stands)
       let others = fn() -> Bool {
         let not_mine = fn(x : form::Json) -> Option[String] {
-          if by_me(x) && lock_entry_hash(x, c) != h { None } else { personal_subject_of(x) }
+          if by_me(x) && lock_entry_hash(x, c) != h { None } else { self.personal_subject(x) }
         }
-        match views::again_of(pinned, aside_now, e, not_mine, 0, c, before=before) {
+        match self.personal_how(pinned, aside_now, e, 0, before=before, subject=Some(not_mine)) {
           views::AgainDecision::Otherwise => true
           _ => false
         }
       }
-      match views::again_of(pinned, aside_now, e, personal_subject_of, tries, c, before=before) {
+      match self.personal_how(pinned, aside_now, e, tries, before=before) {
         views::AgainDecision::ReSign => {
           let body = match form::json_field(Some(e), "body") {
             Some(b) => b
@@ -701,13 +701,14 @@ fn ClientCore::personal_sign_again_k(self : ClientCore, fence : PersonalFence, h
             Some(x) => x
             None => ""
           }
+          // (a statement of a workspace: its body as `restated` makes it after the chain it is signed after, `#again_`)
           self.personal_sign_here_k(fence, handle, kind, body, true, tries + 1, Some(h), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
             match r {
               Ok(_) => ()
               Err(err) => self.personal_let_be(fence, e, if err.message == self.personal_changed_err(e).message || err.code == "lock_unkept" { None } else { Some(err.message) })
             }
             next()
-          })
+          }, restate=if kind == "ws" { Some(e) } else { None })
         }
         views::AgainDecision::Otherwise => {
           if others() {
@@ -741,6 +742,14 @@ fn ClientCore::personal_let_be(self : ClientCore, fence : PersonalFence, e : for
     None => ""
   }
   if key == my {
+    return
+  }
+  // (a statement of a moved workspace: as it showed, `#shownOf`)
+  if form_str(e, "kind") == Some("ws") {
+    match self.personal_shown_of(e) {
+      Some((act, name, role)) => self.personal_not_in_effect(fence, e, act, name, role)
+      None => ()
+    }
     return
   }
   let act = match form_str(e, "kind") {

@@ -125,7 +125,7 @@ fn rp_kept_read(h : Harness, sess : RuntimeSession) -> Unit {
   let hex = base_codec::hex_encode("u-a".to_bytes())
   let keys = [
     "personal-lock-aside-" + hex, "personal-lock-left-" + hex, "personal-lock-pending-" + hex, "personal-lock-genesis-" + hex,
-    "personal-prereg-meta-" + hex, "personal-tofu-wal-" + hex, "personal-tofu-rec-keep-" + hex,
+    "personal-prereg-meta-" + hex, "personal-tofu-wal-" + hex, "personal-tofu-rec-keep-" + hex, "personal-lock-stated-" + hex,
   ]
   for i in 0..<keys.length() {
     let _ = drain_and_emit(sess)
@@ -240,7 +240,7 @@ test "runtime: a genesis kept cut short is never read as none: restartOwn asks n
   let hex = base_codec::hex_encode("u-a".to_bytes())
   let keys = [
     "personal-lock-aside-" + hex, "personal-lock-left-" + hex, "personal-lock-pending-" + hex, "personal-lock-genesis-" + hex,
-    "personal-prereg-meta-" + hex, "personal-tofu-wal-" + hex, "personal-tofu-rec-keep-" + hex,
+    "personal-prereg-meta-" + hex, "personal-tofu-wal-" + hex, "personal-tofu-rec-keep-" + hex, "personal-lock-stated-" + hex,
   ]
   for i in 0..<keys.length() {
     let _ = drain_and_emit(sess)

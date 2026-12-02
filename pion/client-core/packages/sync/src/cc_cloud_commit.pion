@@ -697,6 +697,12 @@ pub fn ClientCore::commit_cloud_workspace(
       None => ()
     }
   }
+  // (the view saying how far the cloud's lock went: read as `read` reads it, `readSaid`, the stations then the cloud)
+  match base_codec::json_get(ws.raw, "lock") {
+    // (`cloudSays`: any `lock` the view has, `null` too, says how far: its hash, else none)
+    Some(l) => self.read_lock_said(ws.id, match proto_str(l, "hash") { Some(h) => h; None => "" })
+    None => ()
+  }
   Ok(true)
 }
 

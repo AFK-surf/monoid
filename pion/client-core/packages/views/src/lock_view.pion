@@ -391,6 +391,7 @@ pub fn again_of(
   tries : Int,
   c : lock::Crypto,
   before : (form::Json) -> Bool = fn(_e : form::Json) -> Bool { false },
+  same : Option[(form::Json, form::Json) -> Bool] = None,
 ) -> AgainDecision {
   let lost_h = entry_hash_or_empty(lost, c)
   let at : Map[String, Int] = Map::new()
@@ -465,7 +466,11 @@ pub fn again_of(
       Ok(s) => s
       Err(_) => ""
     }
-    if ek == lost_kind && eb == lost_body_canon {
+    let says_same = match same {
+      Some(f) => f(e, lost)
+      None => ek == lost_kind && eb == lost_body_canon
+    }
+    if says_same {
       return AgainDecision::Done
     }
   }
@@ -759,6 +764,9 @@ pub struct PendingLockEntry {
   pub mut why : Option[String]
   pub mut cloud_mirrored : Bool
   pub mut tries : Int
+  /// How a failed one is told beside its act (`lock-pending.ts` `Pending.as`): `trusted` (a statement the chain pinned
+  /// left, `failedTrusted`), `off`, or empty.
+  pub shown_as : String
 }
 
 pub struct LockPendingQueue {
@@ -814,6 +822,7 @@ pub fn LockPendingQueue::submit(
     why: None,
     cloud_mirrored: false,
     tries: 0,
+    shown_as: "",
   })
   Ok(id)
 }
