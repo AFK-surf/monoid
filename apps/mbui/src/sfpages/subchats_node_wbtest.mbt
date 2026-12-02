@@ -405,3 +405,43 @@ test "a sub-chat's station mark stands at its first line's end and reads out its
   assert_true(mark.rect.1 < row.1 + row.3 / 2.0, msg="in its first line")
   assert_eq(list_faults(t), [])
 }
+
+///|
+test "opened_summary_tone and subchats_summary_mark_node match top-level chat marks" {
+  let run = subchat_told("r", tone="busy", mark="run")
+  let card_wait = subchat_told("w", tone="wait")
+  let run_with_card = subchat_told("rw", tone="wait", mark="run")
+  let fail = subchat_told("f", tone="alert", mark="failed")
+  assert_eq(opened_summary_tone([run]), "run")
+  assert_eq(opened_summary_tone([run, card_wait]), "need")
+  assert_eq(opened_summary_tone([run, card_wait, fail]), "fail")
+  assert_eq(opened_summary_tone([subchat_told("done", lead="done")]), "")
+  assert_eq(subchats_need_count([run, card_wait]), 1)
+  assert_eq(subchats_running_count([run, card_wait]), 1)
+  // A running sub-chat waiting on a card shows a wait mark, so it counts once under need and not under running.
+  assert_eq(subchats_running_count([run_with_card]), 0)
+  assert_eq(subchats_need_count([run_with_card]), 1)
+
+  let tone : @signals.Signal[String] = @signals.signal("need")
+  let t = @ui.Tester::new(fn(_c) {  }, w=120.0, h=40.0, platform=0)
+  t.check_looks(false)
+  @ui.set_view_app(fn(root) {
+    root.row(Is(true)).lines_up(Is(Some(Middle))) |> ignore
+    subchats_summary_mark_node(root, fn() { tone.get() })
+  })
+  t.draw()
+  t.run_for(@ui.move_most_ms)
+  let blue = @ui.tree_theme().color(@sf.mark_blue)
+  let red = @ui.tree_theme().color(@sf.mark_red)
+  assert_true(t.drawn_rects().iter().any(fn(r) { r.4 == blue }), msg="need mark must use mark_blue")
+  tone.set("fail")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.drawn_rects().iter().any(fn(r) { r.4 == red }), msg="fail mark must use mark_red")
+  tone.set("run")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.drawn_lines().iter().any(fn(l) { l.5 == @sf.mark_yellow() }), msg="run mark must use mark_yellow spokes")
+  tone.set("")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(t.drawn_rects().filter(fn(r) { r.4 == blue || r.4 == red }).length(), 0)
+  assert_eq(t.drawn_lines().filter(fn(l) { l.5 == @sf.mark_yellow() }).length(), 0)
+}

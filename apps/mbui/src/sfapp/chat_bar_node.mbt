@@ -1274,20 +1274,7 @@ fn chat_composer_bar_node(o : @view.View, src : Source, r : ChatRef, shows : () 
           @sf.hover_ground_node(k)
           @sf.icon_node(k, "spawned", 14.0, By(fn() { @sf.theme().p.muted })) |> ignore
           @sf.words_node(k, fn() { led_subchats().length().to_string() }, fn() { small_composer_pill_count }) |> ignore
-          k.show(fn() { tone() != "" }, at_once=true, fn(d) {
-            d
-            .width(Is(Some(6.0)))
-            .height(Is(Some(6.0)))
-            .radius(Is(3.0))
-            .ground(By(fn() {
-              match tone() {
-                "fail" => @sf.theme().p.red
-                "need" => @ui.tree_theme().color(Warn)
-                _ => @sf.theme().p.online
-              }
-            }))
-            |> ignore
-          })
+          @sfpages.subchats_summary_mark_node(k, tone)
         })
         |> ignore
       })
