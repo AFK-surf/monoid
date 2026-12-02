@@ -277,7 +277,7 @@ class Moved extends Refused {
 }
 
 /// What a person's message to thread `thread` is answered where a chat in it was handed to another station (409, with
-/// `moved`), as POST /threads/:id/messages answers it: also the MoonBit program's way to it (admin.ts `claimSay`).
+/// `moved`), as POST /threads/:id/messages answers it: also the reader's way to it (admin.ts `claimSay`).
 export function movedAnswer(s: Store, thread: number, lang: Request["lang"]): Answer | null {
   try {
     movedOf(s, s.threadSessions(thread).map((m) => m.session), { lang } as Request);

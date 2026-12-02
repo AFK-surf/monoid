@@ -42,6 +42,11 @@ struct RuntimeSession {
   md_stores : Map[String, store::MdStore]
   mesh_transports : Map[String, sync::MeshStationTransport]
   desired_mesh_stations : Map[String, DesiredMeshStation]
+  /// The stations linked because the cloud lists them (`station_autodial.pion`), by what they were dialled
+  /// with; `station.connect`'s are in `desired_mesh_stations` instead.
+  autodialed : Map[String, String]
+  /// The workspaces whose `/v1/workspaces/<ws>` is being read after a `/v1/me`, as `<session_gen>|<ws>` (`station_autodial.pion`).
+  ws_detail_inflight : Map[String, Bool]
   inflight_ws_confirm : Map[String, Bool]
   pending_live_ws_replay_seq : Map[String, Int64]
   ws_confirm_401_rotated_count : Map[String, Int]
@@ -64,6 +69,8 @@ struct RuntimeSession {
   mut startup_sync_fiber : Option[effect::Fiber[Unit]]
   mut device_app : String
   mut device_locale : String
+  // this device's own keys (device_identity.pion), read as the core starts
+  mut identity : Option[DeviceIdentity]
 }
 
 let g_session : Array[Option[RuntimeSession]] = [None]
@@ -135,6 +142,8 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
     }
   }
   sess.mesh_transports.clear()
+  sess.autodialed.clear()
+  sess.ws_detail_inflight.clear()
   sess.inflight_ws_confirm.clear()
   clear_all_ws_confirm_401_state(sess)
   let mdks = sess.md_stores.keys()
@@ -227,6 +236,8 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
     }
   }
   sess.mesh_transports.clear()
+  sess.autodialed.clear()
+  sess.ws_detail_inflight.clear()
   sess.inflight_ws_confirm.clear()
   clear_all_ws_confirm_401_state(sess)
   match sess.cloud {
@@ -235,6 +246,10 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   }
   sess.core.stop()
   sess.db.close()
+  match sess.identity {
+    Some(identity) => identity.forget()
+    None => ()
+  }
   secure_close()
   shell_native::stop()
   pion_core_dir_owner_lock_release(sess.owner_lock_handle)
@@ -273,6 +288,8 @@ fn new_runtime_session(
     md_stores: Map::new(),
     mesh_transports: Map::new(),
     desired_mesh_stations: Map::new(),
+    autodialed: Map::new(),
+    ws_detail_inflight: Map::new(),
     inflight_ws_confirm: Map::new(),
     pending_live_ws_replay_seq: Map::new(),
     ws_confirm_401_rotated_count: Map::new(),
@@ -295,6 +312,7 @@ fn new_runtime_session(
     startup_sync_fiber: None,
     device_app: "desktop",
     device_locale: "",
+    identity: None,
   }
 }
 

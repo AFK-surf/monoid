@@ -1,5 +1,5 @@
 // Persistent state for periodic station upkeep (`<data>/upkeep-state.json`), shared between Upkeep and Hub
-// (and byte-compatible with the MoonBit station). Survives frequent restarts so idle rebuildable scanning
+// (and byte-compatible with the Pion station, pion/station-main `upkeep.pion`). Survives frequent restarts so idle rebuildable scanning
 // advances across restarts and daily-once tasks do not re-run on every restart.
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";

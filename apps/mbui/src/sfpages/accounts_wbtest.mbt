@@ -1201,6 +1201,7 @@ test "service profile hides model, fast, and env rows while keeping station cont
     "kindText": "服务账号",
     "planText": "",
     "signInProvider": "",
+    "signInKind": "",
     "checkLine": "连接正常",
   }
   let t = setting_tester(Profile("ws1/st1", "svc-gpu"), 1280.0, over=fn(s) {
@@ -1285,6 +1286,7 @@ test "colab service profile shows CU credits, active VM note, and relogin on exp
     "kindText": "Google Colab",
     "planText": "",
     "signInProvider": "Google Colab",
+    "signInKind": "colab",
     "checkLine": "已登录",
   }
   let t = setting_tester(Profile("ws1/st1", "colab-1"), 1280.0, over=fn(s) {
@@ -1368,6 +1370,7 @@ test "colab service profile shows CU credits, active VM note, and relogin on exp
     "kindText": "Google Colab",
     "planText": "",
     "signInProvider": "Google Colab",
+    "signInKind": "colab",
     "checkLine": "未登录",
   }
   let t2 = setting_tester(Profile("ws1/st1", "colab-exp"), 1280.0, over=fn(s) {
@@ -1556,7 +1559,7 @@ test "profiles list shows Google Colab as its own group apart from Google and ad
     "title": "连接 Google Colab",
     "groups": [],
     "choices": [],
-    "signIn": { "service": "colab", "provider": "Google Colab" },
+    "signIn": { "service": "colab", "provider": "Google Colab", "kind": "colab" },
     "usesLine": "添加后可用于 Google Colab GPU 算力任务",
     "showKey": false,
     "showEndpoint": false,
@@ -3568,7 +3571,7 @@ test "new profile Kiro sign-in keeps fixed title, shows method line above code, 
     "title": "连接 Kiro",
     "groups": [],
     "choices": [],
-    "signIn": { "runtime": "kiro", "access": "kiro-google", "provider": "Google" },
+    "signIn": { "runtime": "kiro", "access": "kiro-google", "provider": "Google", "kind": "kiro" },
     "usesLine": "添加后可用于：Kiro",
     "showKey": false,
     "showEndpoint": false,
@@ -3623,6 +3626,231 @@ test "new profile Kiro sign-in keeps fixed title, shows method line above code, 
     msg="Kiro sign-in must not fall back to OpenAI/ChatGPT device-code note",
   )
   assert_eq(t.audit(), [])
+}
+
+///|
+test "new profile Copilot sign-in shows GitHub's device-code note, from a core that names its kind and one that does not" {
+  // (a core of before `kind` names GitHub alone: told from Kiro's GitHub way by its runtime; that second case exercises
+  // the old-core shim sign_in_kind, dropped with it)
+  let sign_ins : Array[Json] = [
+    { "runtime": "copilot", "provider": "GitHub", "kind": "copilot" },
+    { "runtime": "copilot", "provider": "GitHub" },
+  ]
+  for sign_in in sign_ins {
+    let connect_view : Json = {
+      "step": "connect",
+      "method": "plan",
+      "title": "连接 GitHub Copilot",
+      "groups": [],
+      "choices": [],
+      "signIn": sign_in,
+      "usesLine": "添加后可用于：GitHub Copilot",
+      "showKey": false,
+      "showEndpoint": false,
+      "protocols": [],
+      "regions": [],
+      "canSubmit": false,
+      "pending": false,
+      "error": null,
+    }
+    let job_item : Json = {
+      "id": "job-copilot-1",
+      "job": { "state": "needs_approval", "url": "https://github.com/login/device", "userCode": "WXYZ-1234" },
+    }
+    let t = setting_tester(NewProfile("ws1/st1"), 1280.0, over=fn(s) {
+      {
+        ..s,
+        topic_read: fn(name, params) {
+          if name == "profileFlow" {
+            { value: Some(connect_view), version: 1, error: None }
+          } else if name == "stationPart" && text(Some(Json::object(params)), "part") == "logins" {
+            { value: Some(Json::array([job_item])), version: 1, error: None }
+          } else {
+            s.topic(name, params).get().snapshot()
+          }
+        },
+        call: fn(name, params, done) {
+          if name == "login.new" {
+            done(Ok({ "id": "job-copilot-1" }))
+          } else {
+            (s.call)(name, params, done)
+          }
+        },
+      }
+    })
+    t.frame()
+    assert_true(t.find("WXYZ-1234") is Some(_), msg="device code is shown")
+    assert_true(
+      t.find(@sf.t("web-pages.profiles.deviceCodeNoteCopilot")) is Some(_),
+      msg="Copilot sign-in shows GitHub's device-code note",
+    )
+    assert_true(
+      t.find(@sf.t("web-pages.profiles.deviceCodeNote", args=[("name", @sf.product())])) is None,
+      msg="Copilot sign-in must not fall back to OpenAI/ChatGPT device-code note",
+    )
+    assert_true(t.find(@sf.t("web-pages.profiles.deviceCodeNoteKiro")) is None, msg="nor Kiro's, though both sign in with GitHub")
+    assert_eq(t.audit(), [])
+  }
+}
+
+///|
+test "new profile sign-in steps take the core's kind over whom it names" {
+  let connect_view : Json = {
+    "step": "connect",
+    "method": "plan",
+    "title": "连接 Anthropic",
+    "groups": [],
+    "choices": [],
+    "signIn": { "runtime": "claude", "provider": "Claude", "kind": "mystery" },
+    "usesLine": "添加后可用于：Claude Code",
+    "showKey": false,
+    "showEndpoint": false,
+    "protocols": [],
+    "regions": [],
+    "canSubmit": false,
+    "pending": false,
+    "error": null,
+  }
+  let job_item : Json = {
+    "id": "job-mystery-1",
+    "job": { "state": "needs_code", "url": "https://mystery.example/auth" },
+  }
+  let t = setting_tester(NewProfile("ws1/st1"), 1280.0, over=fn(s) {
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        if name == "profileFlow" {
+          { value: Some(connect_view), version: 1, error: None }
+        } else if name == "stationPart" && text(Some(Json::object(params)), "part") == "logins" {
+          { value: Some(Json::array([job_item])), version: 1, error: None }
+        } else {
+          s.topic(name, params).get().snapshot()
+        }
+      },
+      call: fn(name, params, done) {
+        if name == "login.new" {
+          done(Ok({ "id": "job-mystery-1" }))
+        } else {
+          (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t.frame()
+  assert_true(t.find(@sf.t("web-pages.profiles.step1Generic", args=[("name", @sf.product())])) is Some(_), msg="generic step 1")
+  assert_true(t.find(@sf.t("web-pages.profiles.step1", args=[("name", @sf.product())])) is None, msg="not Claude's")
+  assert_eq(t.audit(), [])
+}
+
+///|
+/// The fixture's Claude subscription (cc) on its page, its sign-in under way, made over as `fields` say, its job as `job`.
+fn signing_in_page(fields : Array[(String, Json)], job : Array[(String, Json)]) -> @ui.Tester {
+  setting_tester(Profile("ws1/st1", "cc"), 1280.0, mode="settings-profile-login", over=fn(s) {
+    fn made_over(v : Json) -> Json {
+      match v {
+        Object(o) => {
+          let copy = o.copy()
+          for k, val in o {
+            copy[k] = made_over(val)
+          }
+          if text(Some(v), "id") == "cc" && o.contains("signInProvider") {
+            for f in fields {
+              copy[f.0] = f.1
+            }
+            let login : Map[String, Json] = { "profile": "cc" }
+            for f in job {
+              login[f.0] = f.1
+            }
+            copy["login"] = Json::object(login)
+          }
+          Json::object(copy)
+        }
+        Array(a) => Json::array(a.map(made_over))
+        _ => v
+      }
+    }
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let r = s.topic(name, params).get().snapshot()
+        { ..r, value: r.value.map(made_over) }
+      },
+    }
+  })
+}
+
+///|
+test "an existing Copilot profile's sign-in card names GitHub and shows GitHub's device-code note" {
+  let t = signing_in_page(
+    [("runtime", "copilot"), ("runtimes", ["copilot"]), ("signInProvider", "GitHub"), ("signInKind", "copilot")],
+    [("state", "needs_approval"), ("url", "https://github.com/login/device"), ("userCode", "WXYZ-1234")],
+  )
+  assert_true(t.find(@sf.t("web-pages.profiles.signingIn", args=[("provider", "GitHub")])) is Some(_), msg="its title names GitHub")
+  assert_true(t.find("WXYZ-1234") is Some(_), msg="device code is shown")
+  assert_true(t.find(@sf.t("web-pages.profiles.deviceCodeNoteCopilot")) is Some(_), msg="GitHub's device-code note")
+  assert_true(
+    t.find(@sf.t("web-pages.profiles.deviceCodeNote", args=[("name", @sf.product())])) is None,
+    msg="not OpenAI/ChatGPT's",
+  )
+  assert_true(t.find(@sf.t("web-pages.profiles.deviceCodeNoteKiro")) is None, msg="nor Kiro's")
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "a sign-in of a kind the app does not know names no vendor in its steps; Cursor's, with no code, opens its page" {
+  let unknown = [("signInProvider", Json::string("Mystery")), ("signInKind", Json::string("mystery"))]
+  // a code to paste back; the core's kind decides over whom it names (Claude: its words had it been asked by name)
+  let over_claude = [("signInProvider", Json::string("Claude")), ("signInKind", Json::string("mystery"))]
+  for fields in [unknown, over_claude] {
+    let t = signing_in_page(fields, [("state", "needs_code"), ("url", "https://mystery.example/auth")])
+    assert_true(t.find(@sf.t("web-pages.profiles.step1Generic", args=[("name", @sf.product())])) is Some(_), msg="generic step 1")
+    assert_true(t.find(@sf.t("web-pages.profiles.step1", args=[("name", @sf.product())])) is None, msg="not Claude's")
+    assert_eq(t.audit(), [])
+  }
+  // a device's code, given or not
+  for code in ["WXYZ-1234", ""] {
+    let t = signing_in_page(unknown, [("state", "needs_approval"), ("url", "https://mystery.example/device"), ("userCode", Json::string(code))])
+    assert_true(t.find(@sf.t("web-pages.profiles.deviceCodeNoteGeneric")) is Some(_), msg="generic note (code \{code})")
+    assert_true(
+      t.find(@sf.t("web-pages.profiles.deviceCodeNote", args=[("name", @sf.product())])) is None,
+      msg="not ChatGPT's (code \{code})",
+    )
+    assert_true(t.find(@sf.t("web-pages.profiles.deviceCodeNoteCursor")) is None, msg="nor Cursor's (code \{code})")
+    assert_eq(t.audit(), [])
+  }
+  // Cursor's page only asks to confirm: nothing to copy, its page opened as it is (an older core naming it alone too:
+  // the second case exercises the old-core shim sign_in_kind, dropped with it)
+  let cursors : Array[Array[(String, Json)]] = [
+    [("runtime", "cursor"), ("signInProvider", "Cursor"), ("signInKind", "cursor")],
+    [("runtime", "cursor"), ("signInProvider", "Cursor"), ("signInKind", "")],
+  ]
+  for fields in cursors {
+    let t = signing_in_page(fields, [("state", "needs_approval"), ("url", "https://cursor.com/loginDeepControl")])
+    assert_true(t.find(@sf.t("web-pages.profiles.deviceCodeNoteCursor")) is Some(_), msg="Cursor's note")
+    assert_true(t.query(Button, label=@sf.t("web-pages.profiles.openAuth")) is Some(_), msg="its page opened as it is")
+    assert_true(t.query(Button, label=@sf.t("web-pages.profiles.copyOpen")) is None, msg="nothing to copy")
+    assert_eq(t.audit(), [])
+  }
+}
+
+///|
+test "sign-in steps' words follow the core's kind, else whom an older core says it goes to" {
+  // (the old-core shim sign_in_kind's own table: dropped with it)
+  // (the core's kind decides, whatever the provider's name)
+  assert_eq(sign_in_kind("copilot", "GitHub", "copilot"), "copilot")
+  assert_eq(sign_in_kind("kiro", "GitHub", "kiro"), "kiro")
+  // an older core: Kiro's ways and Copilot by their runtime, the rest by whom they go to, none known naming no one
+  assert_eq(sign_in_kind("", "GitHub", "kiro"), "kiro")
+  assert_eq(sign_in_kind("", "Google", "kiro"), "kiro")
+  assert_eq(sign_in_kind("", "GitHub", "copilot"), "copilot")
+  assert_eq(sign_in_kind("", "", "copilot"), "copilot")
+  assert_eq(sign_in_kind("", "Google", "agy"), "google")
+  assert_eq(sign_in_kind("", "Claude", "claude"), "claude")
+  assert_eq(sign_in_kind("", "Kimi", "claude"), "kimi")
+  assert_eq(sign_in_kind("", "OpenCode", "claude"), "opencode")
+  assert_eq(sign_in_kind("", "ChatGPT", "codex"), "chatgpt")
+  assert_eq(sign_in_kind("", "Cursor", "cursor"), "cursor")
+  assert_eq(sign_in_kind("", "", "dsh"), "")
 }
 
 ///|

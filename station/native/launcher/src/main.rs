@@ -49,12 +49,6 @@ const NODE_IN_APP: &str = "node/bin/node";
 #[cfg(windows)]
 const NODE_IN_APP: &str = "node/node.exe";
 const MAIN_IN_APP: &str = "station/main.js";
-/// The MoonBit station in the release: the whole station where there is no `MAIN_IN_APP` (and its front either way,
-/// front.rs).
-#[cfg(unix)]
-const READER_IN_APP: &str = "station/stillfail-reader";
-#[cfg(windows)]
-const READER_IN_APP: &str = "station/stillfail-reader.exe";
 /// The Pion full station in the release (`stillfail-station-pion`).
 #[cfg(unix)]
 const PION_STATION_IN_APP: &str = "station/stillfail-station-pion";
@@ -62,7 +56,7 @@ const PION_STATION_IN_APP: &str = "station/stillfail-station-pion";
 const PION_STATION_IN_APP: &str = "station/stillfail-station-pion.exe";
 /// Node to run instead of the release's (tests, development).
 const NODE_VAR: &str = "STILLFAIL_NODE";
-/// Station engine override (`node` | `pion` | `moonbit`).
+/// Station engine override (`node` | `pion`).
 const STATION_ENGINE_VAR: &str = "STILLFAIL_STATION_ENGINE";
 /// Override path to `stillfail-station-pion` binary.
 const STATION_PION_VAR: &str = "STILLFAIL_STATION_PION";
@@ -369,7 +363,6 @@ pub fn main_js(app: &Path) -> PathBuf {
 pub enum StationEngine {
     Node,
     Pion,
-    MoonBit,
 }
 
 /// What runs the station of the release at `app`: its program, engine kind, and (for Node) the script it is given first.
@@ -390,12 +383,11 @@ impl Station {
         command
     }
 
-    /// Short engine label for lifecycle logs (`"Node"`, `"Pion"`, `"MoonBit"`).
+    /// Short engine label for lifecycle logs (`"Node"`, `"Pion"`).
     pub fn engine_label(&self) -> &'static str {
         match self.engine {
             StationEngine::Node => "Node",
             StationEngine::Pion => "Pion",
-            StationEngine::MoonBit => "MoonBit",
         }
     }
 }
@@ -518,18 +510,12 @@ fn station_of_with_now(
         }
     }
 
-    let script = main_js(app);
     match requested.as_str() {
         "node" => Ok(station(app)),
+        // The whole station in MoonBit is gone from the release, but a config.json (or STILLFAIL_STATION_ENGINE) may
+        // still name it: such a station runs Node, said rather than refused (strict too), so it keeps starting.
         "moonbit" => {
-            if script.is_file() {
-                log::info(r#"config.json sets "engine": "moonbit", which is retired; starting Node instead"#);
-                return Ok(Station { program: node(app), script: Some(script), engine: StationEngine::Node });
-            }
-            let reader = app.join(READER_IN_APP);
-            if reader.is_file() {
-                return Ok(Station { program: reader, script: None, engine: StationEngine::MoonBit });
-            }
+            log::info(r#"the station engine "moonbit" is retired; starting Node instead"#);
             Ok(station(app))
         }
         "pion" => {
@@ -617,16 +603,9 @@ fn station_of_with_now(
     }
 }
 
-/// The MoonBit station where the release has it and no Node script; else Node and the script (a release from
-/// before the MoonBit station, rolled back to, and the tests' stand-in), which needs Node in the release.
+/// Node and the station's script in the release.
 pub fn station(app: &Path) -> Station {
-    let script = main_js(app);
-    let reader = app.join(READER_IN_APP);
-    if !script.is_file() && reader.is_file() {
-        Station { program: reader, script: None, engine: StationEngine::MoonBit }
-    } else {
-        Station { program: node(app), script: Some(script), engine: StationEngine::Node }
-    }
+    Station { program: node(app), script: Some(main_js(app)), engine: StationEngine::Node }
 }
 
 fn usage() -> ! {
@@ -673,7 +652,7 @@ fn main() {
         Some("handoff-version") => println!("{HANDOFF_VERSION}"),
         Some(cmd @ ("enroll" | "status" | "id" | "channel" | "update" | "lock" | "heap")) => {
             let app = app.map(PathBuf::from).or_else(app_of_this_binary).unwrap_or_else(|| {
-                eprintln!("the release this binary belongs to (with {PION_STATION_IN_APP}, {READER_IN_APP} or {MAIN_IN_APP}) was not found; give it as --app DIR");
+                eprintln!("the release this binary belongs to (with {PION_STATION_IN_APP} or {MAIN_IN_APP}) was not found; give it as --app DIR");
                 std::process::exit(1);
             });
             let data = data::data_dir(&data::home(), data.or_else(|| data::var("DATA")).map(PathBuf::from));
@@ -702,7 +681,7 @@ fn main() {
 }
 
 /// The release this binary is in, when not given (`stillfail status` gives none): the nearest directory above it that
-/// has the station (Pion station, MoonBit reader, or Node's script).
+/// has the station (Pion station or Node's script).
 fn app_of_this_binary() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     app_above(&exe)
@@ -711,7 +690,7 @@ fn app_of_this_binary() -> Option<PathBuf> {
 fn app_above(exe: &Path) -> Option<PathBuf> {
     exe.ancestors()
         .skip(1)
-        .find(|dir| main_js(dir).is_file() || dir.join(READER_IN_APP).is_file() || dir.join(PION_STATION_IN_APP).is_file())
+        .find(|dir| main_js(dir).is_file() || dir.join(PION_STATION_IN_APP).is_file())
         .map(Path::to_path_buf)
 }
 
@@ -721,6 +700,7 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+    #[cfg(unix)]
     const HEX32: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -796,43 +776,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_release_with_the_moonbit_station_alone_is_found_and_runs_it() {
-        let dir = temp_dir("app-mb");
-        std::fs::create_dir_all(dir.join("mesh/target/release")).unwrap();
-        std::fs::write(dir.join(READER_IN_APP), "").unwrap();
-        assert_eq!(app_above(&dir.join("mesh/target/release/stillfail-station")), Some(dir.clone()));
-        let st = station(&dir);
-        assert_eq!((st.program, st.script), (dir.join(READER_IN_APP), None));
-        std::fs::write(dir.join("station/main.js"), "").unwrap();
-        let st = station(&dir);
-        assert_eq!(st.script, Some(dir.join("station/main.js")));
-        assert_ne!(st.program, dir.join(READER_IN_APP));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_station_with_retired_moonbit_engine_starts_node_when_main_js_exists() {
-        let dir = temp_dir("retired-mb");
+    fn a_station_configured_with_the_retired_engine_starts_node() {
+        let dir = temp_dir("retired-engine");
         let data = dir.join("data");
         std::fs::write(dir.join("station/main.js"), "").unwrap();
-        std::fs::write(dir.join(READER_IN_APP), "").unwrap();
-        assert_eq!(
-            station_of_with(&dir, &data, Invocation::Run, None, None, false, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap().script,
-            Some(dir.join("station/main.js"))
-        );
-        std::fs::write(data.join("config.json"), r#"{"engine":"moonbit"}"#).unwrap();
-        assert_eq!(
-            station_of_with(&dir, &data, Invocation::Run, None, None, false, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap().script,
-            Some(dir.join("station/main.js"))
-        );
-        // Even in strict mode, retired "engine": "moonbit" preserves Node cutover semantics.
-        assert_eq!(
-            station_of_with(&dir, &data, Invocation::Run, None, None, true, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap().script,
-            Some(dir.join("station/main.js"))
-        );
+        let retired = r#"{"engine":"moonbit"}"#;
+        std::fs::write(data.join("config.json"), retired).unwrap();
+        let node_station = Station { program: node(&dir), script: Some(dir.join("station/main.js")), engine: StationEngine::Node };
+        assert_eq!(station_of_with(&dir, &data, Invocation::Run, None, None, false, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap(), node_station);
+        // Strict too: it is said, not refused.
+        assert_eq!(station_of_with(&dir, &data, Invocation::Run, None, None, true, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap(), node_station);
+        // Its commands too, and the same named by the environment instead.
+        assert_eq!(station_of_with(&dir, &data, Invocation::Command("status"), None, None, false, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap(), node_station);
+        std::fs::remove_file(data.join("config.json")).unwrap();
+        assert_eq!(station_of_with(&dir, &data, Invocation::Run, Some(OsStr::new("MoonBit")), None, true, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap(), node_station);
+        // Without main.js it is still Node the launcher runs (nothing else of the station is in a release now).
         std::fs::remove_file(dir.join("station/main.js")).unwrap();
-        let st = station_of_with(&dir, &data, Invocation::Run, None, None, false, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap();
-        assert_eq!((st.program, st.script), (dir.join(READER_IN_APP), None));
+        std::fs::write(data.join("config.json"), retired).unwrap();
+        assert_eq!(station_of_with(&dir, &data, Invocation::Run, None, None, false, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap(), node_station);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

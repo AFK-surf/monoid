@@ -1,4 +1,4 @@
-// Reference TypeScript implementation of `usageWorkload` matching `station/mb/src/readops/usageworkload.mbt`
+// Reference TypeScript implementation of `usageWorkload` matching `stillfail-pion`
 // and `pion/station/packages/readops_local/src/usageworkload.pion` byte-for-byte.
 import { JOB_ENDED_TIME_PENDING, hasJobEndedTime, jobEndedTimeReady } from "../../src/store/job-ended-time.ts";
 import { type InWorkspace, remoteWs, sees } from "../../src/store/rows.ts";

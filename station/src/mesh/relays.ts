@@ -28,7 +28,7 @@ const RELAY_RANK_TIMEOUT_MS = 5_000;
 
 /// The relays the station is kept on: each of its workspaces' (`workspaceRelays`: still.fail's, then its own, but those
 /// its ways turn off), the home one's first; still.fail's where it is in none. What its endpoint is bound with (mesh.ts,
-/// rig/main.ts), so a front's endpoint taken over in a handover is reconciled with all of them (mesh.mbt `bind`).
+/// rig/main.ts), so a front's endpoint taken over in a handover is reconciled with all of them (stillfail-pion `bind`).
 export function wantedRelays(state: Cloud): string[] {
   const ways = waysOf(state);
   const out: string[] = [];

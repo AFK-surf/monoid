@@ -13,7 +13,7 @@ import { build } from "esbuild";
 import type { IrohMeshDescriptor } from "../src/iroh.ts";
 import { loadAddon } from "../src/hosts/node-iroh.ts";
 import { GrantKey } from "../../../station/test/fake-control-plane.ts";
-import { startLeafHarness } from "./mb-leaf-harness.ts";
+import { startLeafHarness } from "./leaf-harness.ts";
 
 const requireRoot=createRequire(new URL("../../../package.json",import.meta.url));
 const {chromium}=requireRoot("playwright-core");

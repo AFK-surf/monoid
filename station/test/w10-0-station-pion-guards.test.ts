@@ -342,6 +342,10 @@ test("scripts/check.sh Pion static guards reject negative mutations and allow co
 
   copy("scripts/check.sh");
   copy("scripts/mesh-base.ts");
+  // check.sh runs the pion station words check on every change to pion/station-main/packages: the real check, with
+  // an empty list (the repository's list names files this fixture does not have).
+  copy("scripts/i18n-words.ts");
+  put("scripts/pion-station-words.allow", "");
   put("scripts/agents-paths.ts", "process.exit(0);\n");
   put("scripts/features-check.ts", "process.exit(0);\n");
   put("scripts/front-generation.ts", "process.exit(0);\n");

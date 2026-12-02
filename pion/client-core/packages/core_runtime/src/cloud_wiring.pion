@@ -1,5 +1,6 @@
 // `CloudSync` wiring: commit hooks and the `/v1/events` socket of the live account, the OAuth
-// refresh host (`AccountRefreshCoordinator`), `cloud.sync`, and rebinding the cloud client to a mounted account.
+// refresh host (`AccountRefreshCoordinator`), `cloud.sync`, and rebinding the cloud client to a mounted account;
+// each commit of the account's lists links their stations (`station_autodial.pion`).
 
 import "base_codec"
 import "effect"
@@ -55,6 +56,8 @@ fn wire_live_cloud_sync(
           emit_topic_refresh(sess, "workspace")
           emit_topic_refresh(sess, "stations")
           emit_topic_refresh(sess, "chats")
+          let _ = reconcile_station_autodial(sess)
+          read_linked_workspaces(sess)
         }
         Err(msg) => if msg == "reentrant_membership_commit" {
           schedule_deferred_me_reconcile(sess, cs)
@@ -73,6 +76,7 @@ fn wire_live_cloud_sync(
           emit_topic_refresh(sess, "workspace")
           emit_topic_refresh(sess, "stations")
           emit_topic_refresh(sess, "chats")
+          let _ = reconcile_station_autodial(sess)
         }
         Ok(false) => {
           if needs_workspace_cloud_confirm(sess, ws.id) || sess.pending_live_ws_replay_seq.get(ws.id).is_some() {
@@ -257,12 +261,28 @@ fn runtime_refresh_account_token(
   sub : String,
   on_done : (Result[String, String]) -> Unit,
 ) -> Unit {
+  runtime_refresh_account_outcome(sess, sub, fn(outcome : sync::AccountRefreshOutcome) -> Unit {
+    match outcome {
+      sync::AccountRefreshOutcome::Ok(access, _) => on_done(Ok(access))
+      sync::AccountRefreshOutcome::InvalidSession(_, msg, _) => on_done(Err(msg))
+      sync::AccountRefreshOutcome::Stale(msg) => on_done(Err(msg))
+      sync::AccountRefreshOutcome::Transient(msg) => on_done(Err(msg))
+    }
+  })
+}
+
+/// `runtime_refresh_account_token` with its whole outcome (a missing origin or refresh token is `Stale`).
+fn runtime_refresh_account_outcome(
+  sess : RuntimeSession,
+  sub : String,
+  on_outcome : (sync::AccountRefreshOutcome) -> Unit,
+) -> Unit {
   let req_origin = match sess.cloud {
     Some(c) => c.origin()
     None => sess.origin
   }
   if req_origin.length() == 0 {
-    on_done(Err("missing cloud origin"))
+    on_outcome(sync::AccountRefreshOutcome::Transient("missing cloud origin"))
     return
   }
   let mut refresh_tok = ""
@@ -273,7 +293,7 @@ fn runtime_refresh_account_token(
     }
   }
   if refresh_tok.length() == 0 {
-    on_done(Err("missing refresh token"))
+    on_outcome(sync::AccountRefreshOutcome::Stale("missing refresh token"))
     return
   }
   let expected_session = match sess.core.account_sessions.get(sub) {
@@ -286,12 +306,7 @@ fn runtime_refresh_account_token(
   let host = runtime_make_refresh_host(sess, sub, req_session_gen, is_active_account, req_origin)
   let _ = sess.core.rt.fork_quiet_named("auth-refresh:" + sub, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     sess.refresh_coord.refresh_k(host, sub, expected_session, refresh_tok, fn(outcome : sync::AccountRefreshOutcome) -> Unit {
-      match outcome {
-        sync::AccountRefreshOutcome::Ok(access, _) => on_done(Ok(access))
-        sync::AccountRefreshOutcome::InvalidSession(_, msg, _) => on_done(Err(msg))
-        sync::AccountRefreshOutcome::Stale(msg) => on_done(Err(msg))
-        sync::AccountRefreshOutcome::Transient(msg) => on_done(Err(msg))
-      }
+      on_outcome(outcome)
       fk(effect::Exit::Succeeded(()))
     })
   })
@@ -451,6 +466,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
               "member"
             }
             sess.core.set_viewer(me.email, sub=me.sub, role=viewer_role)
+            read_linked_workspaces(sess)
             let ws_target : Option[String] = match want_ws {
               Some(w) => if w.length() > 0 { Some(w) } else if me.workspaces.length() > 0 { Some(me.workspaces[0].id) } else { None }
               None => if me.workspaces.length() > 0 { Some(me.workspaces[0].id) } else { None }
@@ -465,6 +481,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                 ]), None)
                 emit_reply(ok_ev)
                 emit_topic_refresh(sess, "workspaces")
+                let _ = reconcile_station_autodial(sess)
                 fk(effect::Exit::Succeeded(()))
               }
               Some(wid) => {
@@ -534,6 +551,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                             emit_topic_refresh(sess, "workspace")
                             emit_topic_refresh(sess, "stations")
                             emit_topic_refresh(sess, "chats")
+                            let _ = reconcile_station_autodial(sess)
                           }
                         }
                       }

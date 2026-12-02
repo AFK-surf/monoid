@@ -4,13 +4,13 @@
 //
 // The files are the Rust's, byte for byte in format, so either station restores what the other packed: a workspace is
 // `workspace.tar.zst` in its room (a GNU tar as the tar crate writes it, zstd level 3 with a checksum), a transcript
-// `<file>.jsonl.zst` beside where it was (since 2026-11 in segments with a table, made and read back by the MoonBit program,
+// `<file>.jsonl.zst` beside where it was (since 2026-11 in segments with a table, made and read back by the reader,
 // sessions/packed-mb.ts, as station/test/reference/packed.ts reads them); the same temporaries (`.writing`, `.restoring`, `workspace.retiring`,
 // `workspace.restored-old`), the same `archive.lock` and `<file>.jsonl.archive-lock`, the same `workspace-locks.json`
 // and the git worktree `locked` files with the same marker.
 //
 // None of their bytes are on the station's thread or in its heap: a transcript is put away and written back by the
-// MoonBit program (sessions/packed-mb.ts, `--builder packed`), and so is a workspace, whose tar the shell writes and reads
+// reader program (sessions/packed-mb.ts, `--builder packed`), and so is a workspace, whose tar the shell writes and reads
 // a block at a time (client/shell `tar.pack`, `tar.unpack`, `tar.file`: what this file did before is
 // station/test/reference/workspace-archive.ts, which station/test/mb-packed.test.ts holds them to). This keeps the locks,
 // the worktrees' and the renames that put what the program made in place.
@@ -28,7 +28,6 @@ import { clean, inside, segments } from "../ops/paths.ts";
 import { walkBounded } from "../ops/walk.ts";
 import { link as symlinkOrStandIn } from "../ops/links.ts";
 import { platform } from "../platform/index.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { PackAborted, type PackedProgram, packedProgram, runPackedOnce } from "./packed-mb.ts";
 
 export type ArchiveProgramOpts = { program?: PackedProgram };
@@ -449,7 +448,7 @@ export async function removeWorktreeRegistrations(adminDirs: readonly string[], 
 
 // ── workspaces ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export const packWorkspace = (room: string, opts?: { readers?: () => ReaderSelectConfig }) => packWorkspaceIf(room, () => true, opts);
+export const packWorkspace = (room: string, opts?: { signal?: AbortSignal }) => packWorkspaceIf(room, () => true, opts);
 
 /// How long moving a whole workspace directory aside waits for a lock to clear (1.55 s in all): on Windows an agent's
 /// process just stopped (`evict`), a scanner or the indexer keeps a handle in it a moment after (0.1.10630: EPERM 90 ms
@@ -459,7 +458,7 @@ export const WORKSPACE_RENAME_BACKOFF = [50, 100, 200, 400, 800] as const;
 export async function packWorkspaceIf(
   room: string,
   ready: () => boolean,
-  opts?: Omit<RenameRetry, "backoff"> & { signal?: AbortSignal; readers?: () => ReaderSelectConfig },
+  opts?: Omit<RenameRetry, "backoff"> & { signal?: AbortSignal },
 ): Promise<void> {
   if (opts?.signal?.aborted) return;
   const archive = workspaceArchive(room);
@@ -493,7 +492,7 @@ export async function packWorkspaceIf(
     // Into `temp`, every entry read back to the end of the zstd stream and its checksum, and the workspace found as it
     // was before (each path's size and modification time) before any original is touched.
     try {
-      await runPackedOnce("workspace.pack", { dir: workspace, out: temp }, { background: true, signal: opts?.signal, readers: opts?.readers });
+      await runPackedOnce("workspace.pack", { dir: workspace, out: temp }, { background: true, signal: opts?.signal });
     } catch (error) {
       await unlockWorktrees(room).catch(() => {});
       if (opts?.signal?.aborted || error instanceof PackAborted) return;

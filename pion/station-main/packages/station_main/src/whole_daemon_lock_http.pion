@@ -558,10 +558,17 @@ pub fn handle_whole_lock_root(
       None => ()
     }
     let entries = cloud.lock_after(after, ws=ws_opt)
+    let head_j = lock_http_head_json(cloud, ws_opt)
     let fields : Array[(String, form::Json)] = [
-      ("head", lock_http_head_json(cloud, ws_opt)),
+      ("head", head_j),
       ("entries", form::Json::Arr(entries)),
     ]
+    if head_j is form::Json::Null {
+      match cloud.lock_reset(ws=ws_opt, self_station_id=self_station_id) {
+        Some(r) => fields.push(("reset", station_cloud::lock_reset_receipt_to_json(r)))
+        None => ()
+      }
+    }
     if after >= 0L {
       let at_list = cloud.lock_after(after - 1L, ws=ws_opt)
       if at_list.length() > 0 && station_cloud::entry_seq(at_list[0]) == after {

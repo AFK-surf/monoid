@@ -29,9 +29,9 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
   }
 }
 
-/// Answers a call: local reads first, then station operations queued in the outbox, then the
-/// rest of the local calls, then the router. Each call has its own function, grouped by domain
-/// in the `cc_calls_*.pion` files.
+/// Answers a call: local reads first, then operations (cloud, station reads, station writes queued in the
+/// outbox), then the rest of the local calls, then the router. Each call has its own function, grouped by
+/// domain in the `cc_calls_*.pion` files.
 fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes]) -> Option[protocol::CoreEvent] {
   if call_name.starts_with("composer.") {
     match self.composer_call_gate(id, call_name, params) {
@@ -58,7 +58,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     _ => ()
   }
   match self.call_station_op(id, call_name, params) {
-    Some(ev) => return Some(ev)
+    Some(answer) => return answer
     None => ()
   }
   match call_name {
@@ -104,9 +104,11 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   }
 }
 
-/// A call no local reader answered that names a station operation (`ops_request`) is queued in the
-/// local outbox at once (Rule 5); `None` when it names none.
-fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+/// A call no local reader answered that names an operation (`ops_request`): a cloud operation goes to the
+/// host's cloud executor (`cc_calls_ops.pion`), a station read (`GET`) goes once over the station's
+/// transport, and a station write is queued in the local outbox at once (Rule 5). `None` when it names none,
+/// else `Some` of what is answered at once (`Some(None)`: answered later, through `emit_wire_out`).
+fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[Option[protocol::CoreEvent]] {
   let op_probe = {
     let enriched = match base_codec::json_get(params, "station") {
       Some(base_codec::Json::Str(s)) => if s.length() > 0 { params } else { j_set_field(params, "station", base_codec::json_str(self.station)) }
@@ -116,25 +118,18 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
   }
   match op_probe {
     OpResult::Invalid(msg) =>
-    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: msg }))
+    return Some(Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: msg })))
     OpResult::Ok(req) => {
       match req.target {
-        OpTarget::Cloud(acc) =>
-        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
-          code: "cloud_transport_required",
-          message: "cloud_op_requires_cloud_transport: " + call_name + " (account=" + acc + ")",
-        }))
+        OpTarget::Cloud(acc) => return Some(self.call_cloud_op(id, call_name, req, acc))
         OpTarget::Station(st_target) => {
           if !self.can_read_station(st_target) {
-            return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+            return Some(Some(protocol::CoreEvent::Err(id, self.gate_err())))
+          }
+          if req.method == "GET" {
+            return Some(self.call_station_read(id, call_name, req, st_target))
           }
         }
-      }
-      if req.method == "GET" {
-        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
-          code: "read_op_not_mutation",
-          message: "read-only GET op cannot be queued in local_outbox: " + call_name,
-        }))
       }
       let chat_id = match proto_str(params, "session") {
         Some(s) => s
@@ -153,8 +148,8 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
         }
       }
       match self.perform_op(call_name, params, chat_id=chat_id) {
-        Ok(op_id) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("opId", base_codec::json_int(op_id))]), None))
-        Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: msg }))
+        Ok(op_id) => return Some(Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("opId", base_codec::json_int(op_id))]), None)))
+        Err(msg) => return Some(Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: msg })))
       }
     }
     OpResult::Unknown => ()
@@ -165,7 +160,7 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
 /// Where a local read falls through: a station operation, else the router.
 fn ClientCore::call_station_op_or_router(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   match self.call_station_op(id, call_name, params) {
-    Some(ev) => Some(ev)
+    Some(answer) => answer
     None => self.router.handle(req)
   }
 }

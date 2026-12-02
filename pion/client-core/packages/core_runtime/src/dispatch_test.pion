@@ -82,3 +82,10 @@ test "accounts: 401-rejected tuples never come back" {
   let empty : Map[String, (String, String)] = Map::new()
   debug_assert(base_codec::json_stringify(filter_rejected_tuples_from_doc(empty, doc)) == base_codec::json_stringify(doc), "nothing rejected")
 }
+
+test "autodial: a link is dialled again only when what it is dialled with changed" {
+  let a = autodial_sig("p", ["r1"], ["own"], [])
+  debug_assert(a == autodial_sig("p", ["r1"], ["own"], []), "same ways, same link")
+  debug_assert(a != autodial_sig("p", ["r1", "r2"], ["own"], []), "a mesh relay added")
+  debug_assert(a != autodial_sig("p", ["r1"], [], ["own"]), "a workspace relay turned off")
+}

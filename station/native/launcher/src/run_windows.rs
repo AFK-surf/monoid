@@ -725,6 +725,7 @@ impl Taken {
         Some(Taken { from, ports, mcp, admin, pid, process, pipe, pending, said, version, served, heartbeats, engine })
     }
 
+    #[allow(clippy::type_complexity)]
     fn into_watched(self, tx: &Sender<Event>) -> (u32, (u16, u16), Entrance, Entrance, Node, Vec<Value>, String, Vec<(String, u16)>, bool, &'static str) {
         let node = Node::watched(self.pid, self.process, self.pipe, tx, true, self.pending);
         (self.from, self.ports, self.mcp, self.admin, node, self.said, self.version, self.served, self.heartbeats, self.engine)

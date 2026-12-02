@@ -101,9 +101,9 @@ export type MeshWireEnv = {
   off?: (workspace: string) => string[];
   status: (workspace: string) => Status;
   /// The workspace lock (views/lock.ts): a station refused this device for it (`theirs`: how far its own lock goes, as
-  /// it said; `told`: the chains of the person's own lock it keeps and the last entries of its lock, as it told them);
-  /// why a station is not asked now.
-  lockRefused?: (workspace: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown }) => CoreError | null;
+  /// it said; `told`: the chains of the person's own lock it keeps and the last entries of its lock, as it told them),
+  /// or took none of the workspace's members (`told.why`, its `lock_station`'s); why a station is not asked now.
+  lockRefused?: (workspace: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown; why?: unknown }) => CoreError | null;
   lockWaiting?: (workspace: string, station: string) => CoreError | null;
 };
 
@@ -157,7 +157,10 @@ export class MeshWire implements StationWire {
     const waits = env.lockWaiting?.(workspace, id);
     if (waits) return Effect.fail(waits);
     // Refused for it: noted (this device asks to be confirmed), and said as the lock has it (which workspace, where).
-    const refusedFor = (e: CoreError) => (e.code === "lock_unconfirmed" ? (env.lockRefused?.(workspace, id, e instanceof LockUnconfirmed ? e.lock : null, e instanceof LockUnconfirmed ? { person: e.person, entries: e.entries, out: e.out, left: e.left } : undefined) ?? e) : e);
+    const refusedFor = (e: CoreError) =>
+      e.code === "lock_unconfirmed" ? (env.lockRefused?.(workspace, id, e instanceof LockUnconfirmed ? e.lock : null, e instanceof LockUnconfirmed ? { person: e.person, entries: e.entries, out: e.out, left: e.left } : undefined) ?? e)
+      : e instanceof LockStation ? (env.lockRefused?.(workspace, id, null, { why: e.why }) ?? e)
+      : e;
     return Effect.mapError(Effect.gen(function* () {
       const status = env.status(workspace);
       const credentials = env.credentials(workspace);
@@ -585,6 +588,16 @@ export class LockUnconfirmed extends CoreError {
   }
 }
 
+/// A station that takes none of a workspace's members for a security mode (its refusal's `lock_station`), and why
+/// (`why`: `waiting`, `pending`, `unpinned`, `home`, or another a newer station says), as the lock view goes by it.
+export class LockStation extends CoreError {
+  readonly why: unknown;
+  constructor(message: string, why: unknown) {
+    super("lock_station", message);
+    this.why = why;
+  }
+}
+
 /// A station's refusal of a link's first line for a workspace's lock, as the mesh asks what a refusal is
 /// (`MeshEnv.refusal`): by its answer's `code`; null for any other (the credential's, which the mesh says).
 export function refusedForLock(answer: J, reason: string): CoreError | null {
@@ -592,7 +605,7 @@ export function refusedForLock(answer: J, reason: string): CoreError | null {
   if (answer.code === "lock_unconfirmed") return new LockUnconfirmed(t("core-logic.mesh.lock_unconfirmed", { reason }), answer.lock ?? null, answer.person, answer.entries, answer.out, answer.left);
   // A station that takes none of this workspace's members for a security mode, its own or this workspace's not
   // brought to it yet (station/src/cloud/state.ts `leftOut`): why, as it said.
-  if (answer.code === "lock_station") return new CoreError("lock_station", lockStationWords(answer.why, reason));
+  if (answer.code === "lock_station") return new LockStation(lockStationWords(answer.why, reason), answer.why);
   return null;
 }
 

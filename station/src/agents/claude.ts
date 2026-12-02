@@ -83,7 +83,7 @@ export function mcpUrlOf(args: string[]): string | null {
 /// What a frame says of the station's tools being out of reach (null: nothing): their server failed to connect as a
 /// turn started, or a call to one of them (`calls`: the ids of those made, noted here as they are) failed as
 /// unreachable. Seen in the field as `ECONNREFUSED: Unable to connect…`, then `MCP server "stillfail" is not connected`.
-/// What the program reads a process by does this (mb/src/claude/frames.mbt); this is what it is held to (tools-reach.test.ts).
+/// What the program reads a process by does this (stillfail-pion); this is what it is held to (tools-reach.test.ts).
 export function toolsLostIn(frame: Json, calls: Set<string>): string | null {
   const kind = frame?.type;
   const content: Json[] = Array.isArray(frame?.message?.content) ? frame.message.content : [];
@@ -167,8 +167,8 @@ export const backgroundOf = (turn: Turn): BackgroundTask[] =>
 /// honours them only for a few entrypoints; claude-desktop changes neither its prompt nor its tools (only the entrypoint
 /// named in its requests), as checked on 2.1.299.
 const RENEWED = { CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH: "1", CLAUDE_CODE_ENTRYPOINT: "claude-desktop" };
-/// A CLI that does not ask (one too old) retries a 401 on its own: past the program's RENEW_ATTEMPTS (mb/src/claude
-/// frames.mbt, 2) it is stopped as before.
+/// A CLI that does not ask (one too old) retries a 401 on its own: past the program's RENEW_ATTEMPTS (stillfail-pion
+/// stillfail-pion, 2) it is stopped as before.
 
 /// What Claude Code reads on a tool of an MCP server's list as "never deferred" (tools/mcp.ts `Listing.loaded`). By
 /// itself it keeps every MCP tool behind its ToolSearch: the first request of a session carries none of the station's
@@ -258,7 +258,7 @@ const SETTINGS = {
   },
 };
 
-/// Its live steps as the program keeps them (mb/src/claude `Live::state`): the message, its blocks, the calls running.
+/// Its live steps as the program keeps them (stillfail-pion `Live::state`): the message, its blocks, the calls running.
 export type ClaudeLiveState = { message: string; blocks: [number, Json][]; tools: string[] };
 
 /// A session as a next station takes it up.
@@ -284,7 +284,7 @@ export type ClaudeDriverOptions = {
   /// A local subscription profile's current token, renewed under one lock by the station so concurrent `claude -p`
   /// processes neither race on a single-use refresh token nor delete `.credentials.json` on failure.
   subscriptionToken?: (profile: Profile, rejected?: string) => Promise<MachineToken>;
-  /// What reads its processes' output off the station's thread (mb-agents.ts): the MoonBit program by default.
+  /// What reads its processes' output off the station's thread (mb-agents.ts): the reader by default.
   agents?: AgentsHost;
   /// Another station's subscription, borrowed (share/index.ts): a token lent by the station signed in on it, handed
   /// to the process as the machine's is.
@@ -488,7 +488,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
   }
 
   /// What the station before had handled (stdout up to where it acknowledged), read again by the program, says where
-  /// the turn stands and its live steps (mb agents_own.mbt `own_replay`: its frames as on_frame and Live::feed read them).
+  /// the turn stands and its live steps (stillfail-pion `own_replay`: its frames as on_frame and Live::feed read them).
   protected crashed(options: OpenOptions, replayed: Replayed, info: RunnerInfo, events: Events) {
     const turn: Turn = { busy: false, aborting: false, authFailure: null, ...(replayed.turn ?? {}), closed: false };
     const flag = info.args.findIndex((a) => a === "--session-id" || a === "--resume");

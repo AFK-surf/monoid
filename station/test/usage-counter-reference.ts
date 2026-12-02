@@ -1,4 +1,4 @@
-// The usage counter as it read in TypeScript before its reads moved to the MoonBit program (station/mb src/usagecount,
+// The usage counter as it read in TypeScript before its reads moved to the reader (stillfail-pion,
 // reader `--builder usage-counter`; src/usage/counter-mb.ts): the transcripts read here in chunks cut at whole lines,
 // each runtime's lines parsed into calls (`callsOf`) and written through the store (store/usage.ts). The station has
 // no counter in TypeScript to fall back to; this is what the program's reads are compared with, row by row, on the
@@ -28,7 +28,7 @@ const ANCHOR = 256;
 /// How many calls are recorded in one transaction before the event loop is let through.
 const WRITE_BATCH = 64;
 /// The sessions run since `?` with a transcript read before its calls were timed, of those that ran a runtime whose
-/// calls are timed (counter.mbt `untimed_sessions`). Kept scoped to `claude`/`codex` legacy NULL rows; `agy` timing
+/// calls are timed (stillfail-pion `untimed_sessions`). Kept scoped to `claude`/`codex` legacy NULL rows; `agy` timing
 /// backfill uses the separate bounded `recentTimingCandidates` path below.
 export const UNTIMED_SESSIONS = `SELECT DISTINCT u.session AS session_key FROM usage_files u JOIN sessions s ON s.key = u.session
   WHERE u.speed IS NULL AND u.offset > 0
@@ -37,7 +37,7 @@ export const UNTIMED_SESSIONS = `SELECT DISTINCT u.session AS session_key FROM u
     AND EXISTS (SELECT 1 FROM turns t INDEXED BY turns_by_session
       WHERE t.session_key = u.session AND (t.ended_at IS NULL OR t.ended_at >= ?))`;
 
-/// Recent timing candidates (counter.mbt `recent_timing_candidates`): distinct sessions with a running turn or a turn
+/// Recent timing candidates (stillfail-pion `recent_timing_candidates`): distinct sessions with a running turn or a turn
 /// ended since `timeFrom`, paged over `turns_ended` for the `agy`-only startup backfill path.
 export const RECENT_TIMING_PAGE = 256;
 export const RECENT_RUNNING_TURNS_SQL = `SELECT rowid, session_key FROM turns INDEXED BY turns_ended
@@ -100,7 +100,7 @@ export type AgyPendingUsage = { id: string; at: number; output: number | null };
 export type AgyToolInterval = { start: number; end: number };
 export type AgySpeed = { turnStart: number | null; invalid: boolean; usages: AgyPendingUsage[]; tools: AgyToolInterval[] };
 
-/// Where a transcript's reading stands of its model's time (mb/src/usagecount/speed.mbt, which the program reads with):
+/// Where a transcript's reading stands of its model's time (stillfail-pion, which the program reads with):
 /// when it was last asked (`since`: a person's message, a tool's result, a request sent), and of the response under
 /// way when it was asked (`openStart`), which (`openId`, Claude Code's message) and when it last wrote (`ended`, Codex).
 export type Speed = { since: number | null; openStart: number | null; openId: string | null; ended: number | null; agy?: AgySpeed | null };
@@ -253,7 +253,7 @@ export function speedText(s: Speed): string | null {
   const n = (v: number | null) => (v === null ? "" : String(v));
   return `${n(s.since)},${n(s.openStart)},${n(s.ended)},${s.openId ?? ""}`;
 }
-/// usage_files.speed as the counter keeps it (speed.mbt `kept_speed`): none known kept as ",,," (speedOf: none), so that
+/// usage_files.speed as the counter keeps it (stillfail-pion `kept_speed`): none known kept as ",,," (speedOf: none), so that
 /// null is only ever a transcript read before calls were timed, timed again as a counter starts.
 export const keptSpeed = (s: Speed): string => speedText(s) ?? ",,,";
 export const keptSpeedFor = (runtime: Runtime, s: Speed): string =>
@@ -310,7 +310,7 @@ const parsed = (line: string): unknown => {
 };
 
 /// calls_of: a transcript's lines read into calls; `state` carries the model, Codex id and window on (the program's
-/// mb/src/usagecount reads them so).
+/// stillfail-pion reads them so).
 export function callsOf(runtime: Runtime, text: string, subagent: boolean, state: CallState): UsageCall[] {
   const out: UsageCall[] = [];
   const atIndex = new Map<string, number>();
@@ -957,7 +957,7 @@ export class ReferenceUsageCounter {
   /// from `timeFrom` on given the time it took (only longer, never a call more), WRITE_BATCH calls a write so that no
   /// write holds the database long, and where its reading of that stands kept with its position (at `path` and at
   /// `wasPath`, where it was read before through another place) in the last. Where its reading stands at `upto`
-  /// (mb/src/usagecount counter.mbt).
+  /// (stillfail-pion).
   async #timedAgain(path: string, wasPath: string, runtime: Runtime, subagent: boolean, session: string, upto: number, cutoff: number, timeFrom: number): Promise<Speed> {
     const state: CallState = { model: null, codexId: runtime === "codex" ? (await codexMeta(path))?.[0] ?? null : null, speed: noSpeed() };
     const timed: [string, number, number][] = [];
@@ -1206,7 +1206,7 @@ export class ReferenceUsageCounter {
       try { size = (await stat(path)).size; } catch { return 0; }
     }
     // Put away and read to its end already, nothing left to write of it: its end is not decompressed again
-    // (usagecount/counter.mbt `read_out`).
+    // (usagecount/stillfail-pion `read_out`).
     const toTime = this.#timeFrom !== null && was !== undefined && was.offset > 0
       && (((was.speed ?? null) === null && !isTimedRuntime(runtime)) || (isTimedRuntime(runtime) && needsTiming(runtime, was.speed)));
     if (archived && was !== undefined && size === was.offset && was.cutoff !== null && was.anchor !== null && was.path === path && !toTime) return 0;

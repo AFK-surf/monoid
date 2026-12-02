@@ -265,6 +265,7 @@ fn trigger_workspace_confirm_fetch(sess : RuntimeSession, ws_id : String) -> Uni
                     clear_ws_confirm_401_state(sess, ws_id, committed_req_seq=req_seq)
                     emit_topic_refresh(sess, "workspace")
                     emit_topic_refresh(sess, "stations")
+                    let _ = reconcile_station_autodial(sess)
                   }
                   Ok(false) => {
                     if (needs_workspace_cloud_confirm(sess, ws_id) ||

@@ -1,6 +1,6 @@
-// Every runtime's processes read by the MoonBit program (station/mb's reader `--sessions`, mb/src/reader/agents.mbt;
-// agents/mb-program.ts), not on the station's thread: Claude Code's, Codex app-servers (agents_codex.mbt), DeepSeek
-// Harness', Cursor's and the ACP runtimes' (agents_own.mbt). The program attaches to each process's runner, reads its
+// Every runtime's processes read by the reader (stillfail-pion `--sessions`, stillfail-pion;
+// agents/mb-program.ts), not on the station's thread: Claude Code's, Codex app-servers, DeepSeek
+// Harness', Cursor's and the ACP runtimes'. The program attaches to each process's runner, reads its
 // output and says what it comes to (the runtime's events, where the turn stands, the lines Node answers, up to where it
 // read), which this hands the session and acknowledges once handed, the line then acknowledged to the runner; what a
 // crash reads again of an output is read there too (`replayOwn`, Codex's `replay`). A process is started and ended here
@@ -17,10 +17,10 @@ import { leave, startRunner, type RunnerInfo } from "./runner.ts";
 type Json = any;
 
 /// What the program says of a process's lines: the events, the turn as it left it, up to where.
-/// `lines`, `marks`, `threads`: a Codex app-server's (`kind` "codex", mb agents_codex.mbt): the lines Node reads, each
+/// `lines`, `marks`, `threads`: a Codex app-server's (`kind` "codex", stillfail-pion): the lines Node reads, each
 /// with where it begins and ends; the turns' starts and ends of threads no session has; each session's thread's events
 /// and live steps as they stand after them, with its batch where the program keeps them for its actor.
-/// `lines` for the others (`kind` "dsh", "cursor", "acp", "pi", mb agents_own.mbt): the lines that answer Node's requests
+/// `lines` for the others (`kind` "dsh", "cursor", "acp", "pi", stillfail-pion): the lines that answer Node's requests
 /// or ask something of it.
 /// `batch`: the events are kept by the program to give the session's actor there once its owner took them (`route`);
 /// `routed`: they are, so the session's owner says it took them (its router) and the program, not Node, acknowledges.
@@ -104,7 +104,7 @@ export class AgentsHost {
   /// The program for `data`'s processes: one for every driver of the station (each taking it, `close` letting it go;
   /// it ends with the last). A checkout that did not build the program runs no Claude Code or Codex session.
   static where(data: string): AgentsHost {
-    if (!sessionsBinaryAvailable(data)) throw new Error("the station's sessions program (stillfail-reader / stillfail-pion) is not built here: every runtime's processes are read by its --sessions");
+    if (!sessionsBinaryAvailable(data)) throw new Error("the station's sessions program (stillfail-pion) is not built here: every runtime's processes are read by its --sessions");
     let host = AgentsHost.#shared.get(data);
     if (host === undefined || host.#closed) AgentsHost.#shared.set(data, (host = new AgentsHost(data)));
     return host;
@@ -220,7 +220,7 @@ export class AgentsHost {
   }
 
   /// What a crash reads again of a Codex app-server's output, given the program a piece at a time (`feed`: each thread's
-  /// notification as what its live steps are made of, mb agents_codex.mbt `replay`): each thread's live steps as it
+  /// notification as what its live steps are made of, stillfail-pion `replay`): each thread's live steps as it
   /// comes to (`done`).
   /// It holds the program from when it is asked: another's end while it is fed lets nothing go. `close` once it is
   /// done with (what was never waited on, or failed on the way, let go).
@@ -249,7 +249,7 @@ export class AgentsHost {
 
   /// What a station that crashed had read of a process's output (its runner's `file`, up to `at`), read again by the
   /// program as `kind` reads it (`flavor`, `kept`, `resume`: an ACP runtime's): the session, its turn and live steps it
-  /// comes to (mb agents_own.mbt `own_replay`).
+  /// comes to (stillfail-pion `own_replay`).
   replayOwn(kind: HostedKind, file: string, at: number, extra: Json = {}): Promise<Json> {
     this.#ensure().hold(this.#user, true);
     const id = this.number();
@@ -609,7 +609,7 @@ export class HostedProcess {
     else this.#host.post({ [what]: this.n });
   }
 
-  /// What an ACP session's owner says of it (`acpSession`, `acpOpened`, `acpPrompt`, `acpInject`: mb agents_own.mbt),
+  /// What an ACP session's owner says of it (`acpSession`, `acpOpened`, `acpPrompt`, `acpInject`: stillfail-pion),
   /// before what goes with it is written.
   say(what: "acpSession" | "acpOpened" | "acpPrompt" | "acpInject", fields: Json = {}) {
     if (this.#frozen) return;

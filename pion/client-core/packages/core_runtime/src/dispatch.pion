@@ -162,6 +162,17 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
     None => ()
   }
   let _ = drain_and_emit(sess)
+  // (the workspaces followed or the one in view changed: their stations linked as they now say,
+  // `core/execute.ts` `prefsSet` -> `stations.reconcile`)
+  match req {
+    protocol::CoreRequest::Call(_, call_name, params, _) => if call_name == "prefs.set" {
+      if base_codec::json_get(params, "otherWorkspaces").is_some() || base_codec::json_get(params, "workspace").is_some() {
+        let _ = reconcile_station_autodial(sess)
+        read_linked_workspaces(sess)
+      }
+    }
+    _ => ()
+  }
   match refresh_info {
     Some((tname, ck)) => {
       emit_topic_refresh(sess, tname, changed_keys=ck)

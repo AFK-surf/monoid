@@ -252,11 +252,12 @@ function resolveNativeTool(envKey: string, name: string, binName: string): strin
   return candidate;
 }
 
-function installReleaseDir(appDir: string, pionBin: string, readerBin: string, runnerBin: string): void {
+function installReleaseDir(appDir: string, pionBin: string, pionReaderBin: string, runnerBin: string): void {
   mkdirSync(join(appDir, "station"), { recursive: true });
   for (const [src, dst] of [
     [pionBin, "stillfail-station-pion"],
-    [readerBin, "stillfail-reader"],
+    // The launcher's mesh front and Node's reader.
+    [pionReaderBin, "stillfail-pion"],
     [runnerBin, "stillfail-runner"],
   ] as const) {
     const target = join(appDir, "station", dst);
@@ -804,6 +805,7 @@ async function startStation(
     stdio: ["ignore", "pipe", "pipe"],
     env: {
       ...process.env,
+      STILLFAIL_PION_READER: join(appDir, "station", "stillfail-pion"),
       STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
       STILLFAIL_NO_DISCOVERY: "1",
       STILLFAIL_NO_DHT: "1",
@@ -1173,12 +1175,12 @@ test(
   async () => {
     const pionBin = resolvePionBinary();
     const launcherBin = resolveNativeTool("STILLFAIL_LAUNCHER", "launcher", "stillfail-station");
-    const readerBin = resolveNativeTool("STILLFAIL_MB_READER", "reader", "stillfail-reader");
+    const pionReaderBin = resolveNativeTool("STILLFAIL_PION_READER", "pion-reader", "stillfail-pion");
     const runnerBin = resolveNativeTool("STILLFAIL_RUNNER", "runner", "stillfail-runner");
 
     const workDir = freshDir("work");
     const appDir = join(workDir, "app");
-    installReleaseDir(appDir, pionBin, readerBin, runnerBin);
+    installReleaseDir(appDir, pionBin, pionReaderBin, runnerBin);
 
     const only = process.env.STILLFAIL_SCALE_ENGINE;
     const nodeMetrics = only === "pion" ? null : await runEngineScaleBaseline("node", appDir, launcherBin);

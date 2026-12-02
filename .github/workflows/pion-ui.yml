@@ -152,11 +152,19 @@ jobs:
             node pion/client-core/scripts/check-structure.mjs
             printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c -
             printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c++ -
+            printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -DSTILLFAIL_CORE_TS -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c -
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfreplay/native/pion_sfreplay_trace.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfscreens/native/pion_sfscreens_text.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/stillfail/native/pion_stillfail_stub.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -DSTILLFAIL_CORE_TS -Iapps/mbui/src/host -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
+            # host_tell reports' borrowed UTF-8 slices: Windows' pure logic, and Android's JNI over a made-up JavaVM (the image's JDK jni.h)
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$RUNNER_TEMP/stillfail_reports_win_test"
+            "$RUNNER_TEMP/stillfail_reports_win_test"
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+              pion/app/packages/stillfail_host/native/stillfail_reports_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_reports_android_test"
+            "$RUNNER_TEMP/stillfail_reports_android_test"
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
             python3 pion/tools/mbt2pion-monoid/check_upstream_test_inventory.py --warn-upstream-drift
           ) &
@@ -1353,6 +1361,13 @@ jobs:
           LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=1 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
           LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=0 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
           echo "OK: verified sffilm_linux link, libstillfail_host_linux.a symbols, and Linux stillfail_host MBUI_READONLY=1/0 tests"
+          # STILLFAIL_CORE=ts: the UI library over an app's own core_api.h core (no pion/client-core, no shell), its
+          # symbols, and its closed loop over a stand-in core_api.h core (no stillfail_shell linked).
+          TT0="$(date +%s)"
+          STILLFAIL_CORE=ts sh pion/app/scripts/build-stillfail.sh linux "$RUNNER_TEMP/libstillfail_ui_ts_linux.a"
+          sh pion/app/scripts/check-ui-ts-symbols.sh "$RUNNER_TEMP/libstillfail_ui_ts_linux.a"
+          "$PIONC" test --release --json pion/app/packages/stillfail_host_ts
+          echo "Phase STILLFAIL_CORE=ts UI staticlib, symbols and closed loop: $(( $(date +%s) - TT0 ))s"
           # The Android gate started with the toolchain step.
           while [ ! -f "$RUNNER_TEMP/android.rc" ]; do sleep 1; done
           cat "$RUNNER_TEMP/android.log"
@@ -1395,10 +1410,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      # pionc runs git through Git's MSYS `env.exe`, whose command-line globbing turns `<rev>^{commit}` into
-      # `<rev>^commit` and makes every locked git dependency look missing.
-      MSYS: noglob
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1495,6 +1506,12 @@ jobs:
                   pids="$pids $!"
                 done
                 for pid in $pids; do wait "$pid"; done
+                # invar's Windows host includes WebView2's SDK from its own checkout: fetch it here, beside the
+                # toolchain build, rather than in series before the host build (check-native-host.sh then finds it kept).
+                for rev in $(awk -v u="\"$url\"" '/^git = /{g=$3} /^rev = /{if (g == u) print $3}' pion/app/pion.lock | tr -d '"' | sort -u); do
+                  f="$GIT_ROOT/checkouts/$rev/packages/host/tools/fetch-webview2.sh"
+                  if [ -f "$f" ]; then sh "$f"; fi
+                done
               ) &
               CHECKOUT_PIDS="$CHECKOUT_PIDS $!"
             done
@@ -1551,17 +1568,35 @@ jobs:
           test -x "$LLVM/clang.exe"
           export PATH="$LLVM:$PATH"
           clang --version | head -n 1
-          # The POSIX threads shim the shell and core bridges use on MSVC builds, run on threads.
-          clang -O2 -Wall -Wextra -Werror pion/base/packages/shell/native/win_pthread_test.c -o "$RUNNER_TEMP/win_pthread_test.exe"
-          "$RUNNER_TEMP/win_pthread_test.exe"
-          # secure.* on Windows (DPAPI, Windows Hello compiled in, Electron's sealed keys taken once and never after
-          # a delete), run against this runner's own DPAPI.
-          clang -O2 -Wall -Wextra -Werror -Iapps/mbui/src/host -Ipion/base/packages/shell/native \
-            pion/client-core/packages/core_runtime/native/core_secure_win_test.c \
-            -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject -o "$RUNNER_TEMP/core_secure_win_test.exe"
-          "$RUNNER_TEMP/core_secure_win_test.exe"
+          # The two native C tests run beside the host build (about 18 s of the job's 3 minutes on a cold cache), in a
+          # fail-fast subshell whose exit code is checked after it.
+          (
+            set -euo pipefail
+            # The POSIX threads shim the shell and core bridges use on MSVC builds, run on threads.
+            clang -O2 -Wall -Wextra -Werror pion/base/packages/shell/native/win_pthread_test.c -o "$RUNNER_TEMP/win_pthread_test.exe"
+            "$RUNNER_TEMP/win_pthread_test.exe"
+            # secure.* on Windows (DPAPI, Windows Hello compiled in, Electron's sealed keys taken once and never after
+            # a delete), run against this runner's own DPAPI.
+            clang -O2 -Wall -Wextra -Werror -Iapps/mbui/src/host -Ipion/base/packages/shell/native \
+              pion/client-core/packages/core_runtime/native/core_secure_win_test.c \
+              -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject -o "$RUNNER_TEMP/core_secure_win_test.exe"
+            "$RUNNER_TEMP/core_secure_win_test.exe"
+            # host_tell reports: the whole file at -Wall -Wextra -Werror (pionc compiles it at -O2 alone), and its pure logic run.
+            clang -O2 -Wall -Wextra -Werror -c pion/app/packages/stillfail_host/native/stillfail_reports_win.c -o "$RUNNER_TEMP/stillfail_reports_win.obj"
+            clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$RUNNER_TEMP/stillfail_reports_win_test.exe"
+            "$RUNNER_TEMP/stillfail_reports_win_test.exe"
+          ) > "$RUNNER_TEMP/win_native_tests.log" 2>&1 &
+          PID_NATIVE_TESTS=$!
           export CC=clang CXX=clang++ AR=llvm-ar PIONC_JOBS=4
-          sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows"
+          RC_HOST=0
+          sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows" || RC_HOST=$?
+          RC_NATIVE_TESTS=0
+          wait "$PID_NATIVE_TESTS" || RC_NATIVE_TESTS=$?
+          cat "$RUNNER_TEMP/win_native_tests.log"
+          if [ "$RC_HOST" -ne 0 ] || [ "$RC_NATIVE_TESTS" -ne 0 ]; then
+            echo "::error::Windows host gate failed (check-native-host=$RC_HOST, native C tests=$RC_NATIVE_TESTS)"
+            exit 1
+          fi
           echo "Phase Windows x64 gate: $(( $(date +%s) - T0 ))s"
 
       - name: Save host-build CAS (main / workflow_dispatch)

@@ -1,4 +1,4 @@
-// The usage counter's reads by the MoonBit program (station/mb src/usagecount, reader `--builder usage-counter`;
+// The usage counter's reads by the reader (stillfail-pion, reader `--builder usage-counter`;
 // src/usage/counter-mb.ts) against the TypeScript reads it replaced (test/usage-counter-reference.ts): the same scenarios
 // on two stores of the same transcripts, one read by the reference, one by the program, and every usage table of both compared row by row, each value as SQLite keeps
 // it (quote(): 1 is not 1.0 is not '1'). Then the program's own life: started at its first read, let go when trimmed,
@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { iso, rememberCodexRollout } from "./reference/transcript-paths.ts";
 import { packFile } from "../src/sessions/archive.ts";
 import { Store } from "../src/store/store.ts";
@@ -22,8 +22,8 @@ import { HOUR_MS } from "../src/store/profile-hours.ts";
 import { keepUsage } from "../src/usage/module.ts";
 import { testClock } from "./hub-fakes.ts";
 
-const binary = mbReaderBinary();
-const skip = binary === null && "no MoonBit reader built (station/mb/build.sh)";
+const binary = pionBinary();
+const skip = binary === null && "stillfail-pion is not built here (pion/station/scripts/build.sh)";
 
 const dirs: string[] = [];
 const cleanup: (() => Promise<void> | void)[] = [];
@@ -695,7 +695,7 @@ test("there is no counter without the program: in memory, or where it was not bu
   dirs.push(data);
   const file = Store.open(join(data, "stillfail.db"), null);
   cleanup.push(() => { try { file.close(); } catch {} });
-  assert.throws(() => new UsageCounter({ store: file, config: () => ({ dataDir: data, profiles: [] }), mb: null }), /MoonBit reader/);
+  assert.throws(() => new UsageCounter({ store: file, config: () => ({ dataDir: data, profiles: [] }), mb: null }), /station.s reader/);
   // Made, it starts nothing before its first read.
   const counter = new UsageCounter({ store: file, config: () => ({ dataDir: data, profiles: [] }), mb: "/bin/true" });
   assert.equal(counter.trimIdle(), 0);

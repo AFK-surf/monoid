@@ -233,7 +233,7 @@ export const mayHaveRun = (error: unknown): boolean =>
   error !== null && typeof error === "object" && (error as { [MAY_HAVE_RUN]?: boolean })[MAY_HAVE_RUN] === true;
 
 /// What a station's connections are closed with as its process stops or hands over to the next (mesh.ts `closing`; the
-/// front's, mb/src/front/mesh.mbt `part`, says the same words).
+/// front's, stillfail-pion `part`, says the same words).
 export const STOPPING = "station stopping";
 
 /// A PeerGone the other station said: its process stopped or handed over to the next as the request waited, closing its

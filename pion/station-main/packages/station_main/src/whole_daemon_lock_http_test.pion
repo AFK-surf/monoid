@@ -559,6 +559,52 @@ test "p0-g1: P0-2 unpinned moved-chain pinBrought rejects forged/non-owner/unlis
   lock_http_test_assert(cloud1.person_chains.length() == 1, "valid moved pinBrought must persist brought person chain")
 }
 
+test "w3b: GET /lock serves signed reset receipt only while unpinned and matching (ws, station)" {
+  let st_seed = Bytes::new(32)
+  for i in 0..<32 { st_seed[i] = (i + 7).to_byte() }
+  let st_key = match station_cloud::StationKey::from_seed(st_seed) {
+    Ok(k) => k
+    Err(_) => panic("station key")
+  }
+  let mem = MemCloudFs::new()
+  let cloud_json = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + st_key.id + "\",\"workspace\":\"ws-r\",\"name\":\"Station R\",\"relay_url\":\"https://r1.example.com\",\"relay_urls\":[\"https://r1.example.com\"],\"grant_keys\":{},\"peers\":[],\"revocations\":[]}"
+  let _ = (mem.as_fs().write_private_text)("/data/mesh/cloud.json", cloud_json)
+  let g_hash = "1111111111111111111111111111111111111111111111111111111111111111"
+  let other_st = "2222222222222222222222222222222222222222222222222222222222222222"
+  let sig = match st_key.sign(station_cloud::lock_reset_message("ws-r", st_key.id, g_hash, 1800000000L)) {
+    Ok(s) => s
+    Err(_) => panic("sign receipt")
+  }
+  let receipt_json = form::json_stringify(station_cloud::lock_reset_receipt_to_json(station_cloud::LockResetReceipt::{
+    ws: "ws-r",
+    station: st_key.id,
+    genesis: g_hash,
+    at: 1800000000L,
+    sig: sig,
+  }))
+  let _ = (mem.as_fs().write_private_text)(station_cloud::reset_receipt_path(station_cloud::lock_path("/data")), receipt_json)
+
+  let cloud = station_cloud::CloudStore::open("/data", mem.as_fs())
+  let dk = station_vault::PreRegDeviceKeys::new()
+  let member = lock_http_test_viewer("ws-r", "sub-mem", "mem@r.test", "member")
+  let now = 1800000005.0
+
+  // Unpinned + matching (ws-r, st_key.id): GET /lock includes `reset`
+  let (r1, _) = handle_whole_lock_root(cloud, dk, "GET", "after=-1", Bytes::new(0), member, now, false, self_station_id=st_key.id)
+  let s1 = r1.body.to_string()
+  lock_http_test_assert(r1.status == 200 && s1.contains("\"head\":null") && s1.contains("\"reset\":{") && s1.contains(g_hash), "GET /lock must include signed reset receipt when unpinned, got: " + s1)
+
+  // Mismatched self_station_id: GET /lock omits `reset`
+  let (r_wrong_st, _) = handle_whole_lock_root(cloud, dk, "GET", "after=-1", Bytes::new(0), member, now, false, self_station_id=other_st)
+  lock_http_test_assert(!r_wrong_st.body.to_string().contains("\"reset\":"), "GET /lock must omit reset receipt when station ID differs")
+
+  // Once pinned, keep_lock removes receipt and GET /lock omits `reset`
+  let gen_ws = lock_http_test_sign_moved_chain(st_key, "ws-r", "sub-owner", st_key.id, g_hash)[0]
+  let _ = cloud.keep_lock([gen_ws], Some(now), ws=None)
+  let (r_pinned, _) = handle_whole_lock_root(cloud, dk, "GET", "after=-1", Bytes::new(0), member, now, false, self_station_id=st_key.id)
+  lock_http_test_assert(!r_pinned.body.to_string().contains("\"reset\":"), "GET /lock must omit reset receipt while pinned")
+}
+
 // Test-only in-memory constructor moved out of `seen_devices.pion`.
 
 fn SeenDevices::new() -> SeenDevices {

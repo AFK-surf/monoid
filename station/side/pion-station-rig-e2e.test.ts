@@ -117,8 +117,9 @@ function readProcCmdline(pid: number): string {
   }
 }
 
-async function assertFrontEngine(data: string, engine: "pion" | "mb"): Promise<number> {
-  const pid = await until(`${engine} front pid`, () => {
+/// The launcher's front (only ever `stillfail-pion --builder mesh` now), its pid.
+async function assertPionFront(data: string): Promise<number> {
+  const pid = await until("pion front pid", () => {
     try {
       const p = Number(readFileSync(join(data, "run/front.pid"), "utf8").trim());
       return Number.isInteger(p) && p > 0 && isAlive(p) ? p : null;
@@ -127,10 +128,9 @@ async function assertFrontEngine(data: string, engine: "pion" | "mb"): Promise<n
     }
   }, 15_000);
   const cmd = readProcCmdline(pid);
-  const wantBin = engine === "pion" ? "stillfail-pion" : "stillfail-reader";
   assert.ok(
-    cmd.includes(wantBin) && cmd.includes("--builder") && cmd.includes("mesh"),
-    `expected ${engine} front (${wantBin} --builder mesh), got pid=${pid} cmdline=${cmd}`,
+    cmd.includes("stillfail-pion") && cmd.includes("--builder") && cmd.includes("mesh"),
+    `expected the Pion front (stillfail-pion --builder mesh), got pid=${pid} cmdline=${cmd}`,
   );
   return pid;
 }
@@ -147,23 +147,6 @@ function resolvePionFrontBinary(): string | null {
       encoding: "utf8",
     }).trim();
     const candidate = join(dir, process.platform === "win32" ? "stillfail-pion.exe" : "stillfail-pion");
-    if (existsSync(candidate)) return candidate;
-  } catch {}
-  return null;
-}
-
-function resolveReaderBinary(): string | null {
-  if (process.env.STILLFAIL_MB_READER && existsSync(process.env.STILLFAIL_MB_READER)) {
-    return process.env.STILLFAIL_MB_READER;
-  }
-  try {
-    const target = process.platform === "darwin" ? "darwin-arm64"
-      : process.arch === "arm64" ? "linux-arm64" : "linux-x64";
-    const dir = execFileSync(process.execPath, [join(root, "scripts/native.ts"), "path", "reader", target], {
-      cwd: root,
-      encoding: "utf8",
-    }).trim();
-    const candidate = join(dir, process.platform === "win32" ? "stillfail-reader.exe" : "stillfail-reader");
     if (existsSync(candidate)) return candidate;
   } catch {}
   return null;
@@ -640,8 +623,6 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
   assert.ok(launcher, "STILLFAIL_LAUNCHER must be available for Gate 12.2b real launcher handover test");
   const pionFrontBin = resolvePionFrontBinary();
   assert.ok(pionFrontBin, "STILLFAIL_PION_READER must be available for Pion Front in Gate 12.2b");
-  const readerBin = resolveReaderBinary();
-  assert.ok(readerBin, "STILLFAIL_MB_READER must be available for Node rig in Gate 12.2b");
   const addon = resolveMeshAddon();
   assert.ok(addon, "mesh native addon must be available");
 
@@ -653,9 +634,6 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
   const installedPionFront = join(app, "station", "stillfail-pion");
   copyFileSync(pionFrontBin, installedPionFront);
   chmodSync(installedPionFront, 0o755);
-  writeFileSync(join(app, "CHANNEL"), "beta\n");
-  copyFileSync(readerBin, join(app, "station", "stillfail-reader"));
-  chmodSync(join(app, "station", "stillfail-reader"), 0o755);
   writeFileSync(
     join(app, "station", "main.js"),
     `import ${JSON.stringify(pathToFileURL(join(root, "station/src/main.ts")).href)};\n`,
@@ -693,8 +671,6 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
       STILLFAIL_NODE: process.execPath,
       STILLFAIL_MESH_NATIVE: process.env.STILLFAIL_MESH_NATIVE ?? "",
       STILLFAIL_PION_READER: installedPionFront,
-      STILLFAIL_READER_MESH: "pion",
-      STILLFAIL_MB_READER: join(app, "station", "stillfail-reader"),
       STILLFAIL_STATION_PION: join(app, "station", "stillfail-station-pion"),
       STILLFAIL_NO_DISCOVERY: "1",
       STILLFAIL_NO_DHT: "1",
@@ -783,7 +759,7 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
   }
   const adminPort = await until("launcher admin port", () => readAdminPort(), 10_000);
   await until("Node /healthz 200", async () => (await httpGet(adminPort, "/healthz")).status === 200, 10_000);
-  const frontPid0 = await assertFrontEngine(data, "pion");
+  const frontPid0 = await assertPionFront(data);
   await verifyMeshStage("node", "req-front-node", "k-front-node");
 
   // Helper: continuous `describe` + `task.list` loop running from BEFORE `SIGUSR2` across handover -> 0 `this rig is stopping` / 0 refused!
@@ -838,7 +814,7 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
     },
   );
   assert.equal((await httpGet(adminPort, "/healthz")).status, 200);
-  const frontPid1 = await assertFrontEngine(data, "pion");
+  const frontPid1 = await assertPionFront(data);
   assert.equal(frontPid1, frontPid0, "Pion Front PID must be preserved across Node -> Pion SIGUSR2 handover");
   // Opus P1 (R7): 0ms zero-disruption handover on `Node -> Pion` via front: 30 serial `task.list` calls immediately succeed (0 refused)!
   for (let i = 0; i < 30; i++) {
@@ -867,7 +843,7 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
     },
   );
   assert.equal((await httpGet(adminPort, "/healthz")).status, 200);
-  const frontPid2 = await assertFrontEngine(data, "pion");
+  const frontPid2 = await assertPionFront(data);
   assert.equal(frontPid2, frontPid0, "Pion Front PID must be preserved across Pion -> Pion SIGUSR2 handover");
   await verifyMeshStage("pion2", "req-front-pion2", "k-front-pion2");
 

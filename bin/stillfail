@@ -690,40 +690,24 @@ PLAN
     echo "stillfail worktree: neither $pion_bin nor Node with station entry in $here/station is available; reinstall still.fail" >&2
     exit 1 ;;
   "admin "*)
-    # Node's admin CLI (station/admin-cli.js in a release, bin/admin-cli.ts in a clone). The reader binary is only
-    # invoked when STILLFAIL_ADMIN_ENGINE=moonbit says so or where Node / admin-cli is absent (note: the slimmed
-    # shipped stillfail-reader hands `admin` back off to Node via station_shim; only older whole-station readers
-    # or stillfail-reader-harness carry the frozen MoonBit port). Both are told the data as $STILLFAIL_DATA
-    # (the reader as --data too); a --data of the person's own, after it, wins in either.
+    # Node's admin CLI (station/admin-cli.js in a release, bin/admin-cli.ts in a clone), told the data as
+    # $STILLFAIL_DATA; a --data of the person's own, after it, wins.
     shift
     cmd=${STILLFAIL_CMD:-$(basename "$0")}
-    reader=${STILLFAIL_MB_READER:-$here/station/stillfail-reader}
-    engine=${STILLFAIL_ADMIN_ENGINE:-}
-    case "$engine" in ""|node|moonbit) ;; *) echo "stillfail admin: STILLFAIL_ADMIN_ENGINE must be node or moonbit, not $engine" >&2; exit 2 ;; esac
-    if [ "$engine" != moonbit ]; then
-      # Node: $STILLFAIL_NODE, else the release's own, else the PATH's.
-      node=""
-      for at in "${STILLFAIL_NODE:-}" "$here/node/bin/node"; do
-        [ -n "$at" ] && [ -x "$at" ] && [ ! -d "$at" ] && { node=$at; break; }
-      done
-      [ -n "$node" ] || node=$(command -v node 2>/dev/null || true)
-      entry=""
-      if [ -f "$here/station/admin-cli.js" ]; then entry=$here/station/admin-cli.js
-      elif [ -f "$here/bin/admin-cli.ts" ]; then entry=$here/bin/admin-cli.ts
-      fi
-      if [ -n "$node" ] && [ -n "$entry" ]; then
-        STILLFAIL_CMD=$cmd STILLFAIL_DATA=$data exec "$node" "$entry" "$@"
-      fi
-      [ "$engine" != node ] || { echo "stillfail admin: STILLFAIL_ADMIN_ENGINE=node, but no Node with admin-cli in $here/station or $here/bin (unset it to use $reader)" >&2; exit 1; }
+    # Node: $STILLFAIL_NODE, else the release's own, else the PATH's.
+    node=""
+    for at in "${STILLFAIL_NODE:-}" "$here/node/bin/node"; do
+      [ -n "$at" ] && [ -x "$at" ] && [ ! -d "$at" ] && { node=$at; break; }
+    done
+    [ -n "$node" ] || node=$(command -v node 2>/dev/null || true)
+    entry=""
+    if [ -f "$here/station/admin-cli.js" ]; then entry=$here/station/admin-cli.js
+    elif [ -f "$here/bin/admin-cli.ts" ]; then entry=$here/bin/admin-cli.ts
     fi
-    if [ -x "$reader" ]; then
-      STILLFAIL_CMD=$cmd STILLFAIL_DATA=$data exec "$reader" admin --data "$data" "$@"
+    if [ -n "$node" ] && [ -n "$entry" ]; then
+      STILLFAIL_CMD=$cmd STILLFAIL_DATA=$data exec "$node" "$entry" "$@"
     fi
-    if [ "$engine" = moonbit ]; then
-      echo "stillfail admin: STILLFAIL_ADMIN_ENGINE=moonbit, but $reader is not there (unset it to use Node's admin-cli)" >&2
-    else
-      echo "stillfail admin: neither Node with admin-cli (in $here/station or $here/bin) nor $reader is here; reinstall still.fail" >&2
-    fi
+    echo "stillfail admin: no Node with admin-cli in $here/station or $here/bin; update ($cmd update) or reinstall still.fail" >&2
     exit 1 ;;
   *) echo "usage: stillfail start [--port N] | stillfail move <folder> | stillfail status | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] [--lock <hash>] [--join | --stay] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail heap | stillfail [-C <repo>] worktree <args> | stillfail admin <command>" >&2; exit 2 ;;
 esac

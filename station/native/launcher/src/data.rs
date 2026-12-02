@@ -112,10 +112,6 @@ pub struct Config {
     pub port: u16,
     pub named: bool,
     pub english: bool,
-    /// Legacy `"engine": "moonbit"` flag in config.json (retired; `crate::station_of` logs and starts Node
-    /// directly whenever `station/main.js` is present, falling back to `stillfail-reader` only on Node-less
-    /// rollback releases or harness test layouts).
-    pub moonbit: bool,
 }
 
 impl Config {
@@ -138,8 +134,7 @@ impl Config {
         };
         // As client/i18n's Lang::from_locale: none, empty or zh… is Chinese, anything else English.
         let english = raw["language"].as_str().map(|l| l.trim().to_ascii_lowercase()).is_some_and(|l| !l.is_empty() && !l.starts_with("zh"));
-        let moonbit = raw["engine"].as_str() == Some("moonbit");
-        Ok(Config { port: port.unwrap_or(4750), named: port.is_some(), english, moonbit })
+        Ok(Config { port: port.unwrap_or(4750), named: port.is_some(), english })
     }
 }
 
@@ -154,7 +149,7 @@ fn json_type_name(v: &Value) -> &'static str {
     }
 }
 
-/// Reads the optional `"engine"` string (`"node"`, `"pion"`, `"moonbit"`, ...) from `$STILLFAIL_CONFIG` or
+/// Reads the optional `"engine"` string (`"node"`, `"pion"`, or a retired one, ...) from `$STILLFAIL_CONFIG` or
 /// `<data>/config.json`, trimmed and lowercased.
 /// Returns `Ok(None)` ONLY when the file does not exist or the top-level JSON object omits the `"engine"` key.
 /// Returns `Err(...)` (naming only path, field, and JSON type — never echoing config contents) on I/O errors,
@@ -235,7 +230,7 @@ pub struct PionIdentity {
 pub enum PionStatus {
     /// Configured engine is `"pion"` and the binary was probed successfully.
     Pion(PionIdentity),
-    /// Configured engine is explicitly non-`"pion"` (`"node"`, `"moonbit"`, or `"engine"` omitted).
+    /// Configured engine is explicitly non-`"pion"` (`"node"`, a retired one, or `"engine"` omitted).
     ConfiguredNonPion,
     /// Config could not be read cleanly or the Pion binary could not be probed right now; never clears breaker.
     Unavailable,
@@ -375,15 +370,11 @@ mod tests {
     #[test]
     fn the_config_names_the_mcp_port_or_leaves_the_usual_one() {
         let of = |s: &str| Config::of(&serde_json::from_str(s).unwrap());
-        assert_eq!(of("null").unwrap(), Config { port: 4750, named: false, english: false, moonbit: false });
+        assert_eq!(of("null").unwrap(), Config { port: 4750, named: false, english: false });
         assert_eq!(
             of(r#"{"http":{"host":"0.0.0.0","port":5000},"language":"en-US"}"#).unwrap(),
-            Config { port: 5000, named: true, english: true, moonbit: false }
+            Config { port: 5000, named: true, english: true }
         );
-        // (the MoonBit station alone, this station's switch: only its own word turns it on)
-        assert!(of(r#"{"engine":"moonbit"}"#).unwrap().moonbit);
-        assert!(!of(r#"{"engine":"node"}"#).unwrap().moonbit);
-        assert!(!of(r#"{"engine":true}"#).unwrap().moonbit);
         assert!(!of(r#"{"language":"zh-CN"}"#).unwrap().english);
         assert!(of(r#"{"http":{"port":70000}}"#).is_err());
 
