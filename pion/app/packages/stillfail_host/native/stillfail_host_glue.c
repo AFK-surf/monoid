@@ -69,6 +69,7 @@ extern int mb_stream_route_take(
 extern void mb_stream_route_acks(int (*ack)(double route, double ts));
 extern void mb_stream_route_acks_wait(int (*ack)(double route, double ts, uint32_t wait_us));
 #endif
+/* `stillfail_station_win.c` / `stillfail_station_linux.c` (pure-UTF-8 `local_station` / `local_station_act`). */
 #if defined(_WIN32)
 extern void stillfail_host_station_win_init(void);
 #endif
@@ -79,8 +80,12 @@ extern void stillfail_host_station_linux_init(void);
 #if defined(__APPLE__)
 extern const char *stillfail_host_apple_data_dir(void);
 extern void stillfail_host_apple_init_env(void);
-extern void stillfail_host_apple_attach(void);
-extern int64_t stillfail_host_apple_tell(
+#if !TARGET_OS_IPHONE
+/* `stillfail_station_apple.m` (pure-UTF-8 `local_station` / `local_station_act`). */
+extern void stillfail_host_station_apple_init(void);
+#endif
+/* `stillfail_reports_apple.m` (pure-UTF-8 `host_tell`). */
+extern int64_t pion_sf_apple_tell(
     const void *what,
     int64_t what_len,
     const void *a,
@@ -284,8 +289,10 @@ void pion_stillfail_host_attach(void) {
     pion_stillfail_set_core_linked(1);
 
 #if defined(__APPLE__)
-    pion_stillfail_set_tell_fn(stillfail_host_apple_tell);
-    stillfail_host_apple_attach();
+    pion_stillfail_set_tell_fn(pion_sf_apple_tell);
+#if !TARGET_OS_IPHONE
+    stillfail_host_station_apple_init();
+#endif
 #elif defined(__linux__) && !defined(__ANDROID__)
     stillfail_host_station_linux_init();
 #elif defined(_WIN32)
