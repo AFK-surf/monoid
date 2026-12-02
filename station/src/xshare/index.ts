@@ -323,9 +323,17 @@ export class ChatShares {
   private addressOf(station: string, request: Json): { addressed: Json; outside: false } | { addressed: OutsideRequest; outside: true } {
     const as = typeof request?.workspace === "string" ? request.workspace : this.home();
     const own = as === null ? null : this.deps.cloud.membership(as);
-    // Out of it (or a station of it): the transport says. Preserve any explicit `toWorkspace` so the receiving host
-    // checks the actual destination workspace even on the same-workspace-peer shortcut.
-    if (as === null || own === null || own.peers.some((p: Json) => p?.id === station)) return { addressed: request, outside: false };
+    // Out of it: the transport says.
+    if (as === null || own === null) return { addressed: request, outside: false };
+    if (own.peers.some((p: Json) => p?.id === station)) {
+      // A station of it too: a message or file for a chat of another of its workspaces goes the shared way when that
+      // one is reachable so (there an answer is taken by its reply grant, as from any other station); else over this
+      // workspace, saying the destination (`toWorkspace`) the receiving station checks.
+      const toWorkspace = typeof request?.toWorkspace === "string" && request.toWorkspace !== "" ? request.toWorkspace : null;
+      const delivery = request?.method === "session.message" || request?.method === "session.put";
+      if (!delivery || toWorkspace === null || toWorkspace === as || !this.reachesFor(station, as, toWorkspace)) return { addressed: request, outside: false };
+      return { addressed: this.outsideRequest(request, toWorkspace, as), outside: true };
+    }
     const workspace = this.targetWorkspaceFor(station, as, request);
     if (workspace === null) return { addressed: request, outside: false };
     return { addressed: this.outsideRequest(request, workspace, as), outside: true };

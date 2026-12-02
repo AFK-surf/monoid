@@ -400,7 +400,7 @@ test("real receiving host enforces target workspace on session.message and sessi
       farRig.store.setSessionsWs("W1", "W2");
       await assert.rejects(
         nearRig.call(senderKey, "session_send", { to: linkW3, text: "stale w3 into w2", files: ["stale-w3.txt"] }),
-        /no session/,
+        /not shared|not in the workspace|no session/,
         `${sc.name}: W3 link must not deliver into W2 chat via same-workspace shortcut`,
       );
       assert.equal(farRig.letters(chatThread.id).length, 2);
@@ -1234,9 +1234,10 @@ test("round-6 P1 + P2-1: old owner never forwards cross-workspace writes across 
     assert.ok(finalUploads.some((f) => readFileSync(join(newUploads, f), "utf8") === "guest-payload"));
     assert.deepEqual(listDirSafe(newStaged), []);
 
-    // 6b. A conversation the guest starts over the W2 peer shortcut (oldOwner is also in W2) goes both ways: the guest's
-    //     W2 session writes to a writable W3 chat, and that chat's answer (sent the shared way, as W3) is taken.
-    if (sc.oldInW2 && !sc.guestInW3) {
+    // 6b. A conversation the guest starts goes both ways where the two stations also share a workspace (oldOwner also
+    //     in W2, or the guest also in W3): the guest's W2 session writes to a writable W3 chat, and that chat's answer
+    //     to the guest's own (unshared) W2 chat is taken by the reply grant the guest's message left.
+    if (sc.oldInW2 || sc.guestInW3) {
       const [convKey] = await newSession(oldRig.hub, { runtime: "claude", createdBy: "a@x", ws: "W3", title: "Two-way W3 Chat" });
       await oldX.share(convKey, [{ workspace: "W2", name: "Two", stations: w2Peers }], true, "a@x");
       const convThread = oldRig.store.homeChat(convKey)!;
@@ -1249,10 +1250,36 @@ test("round-6 P1 + P2-1: old owner never forwards cross-workspace writes across 
       assert.ok(guestRig.letters(guestThread.id).at(-1)!.text.endsWith("hello back"));
     }
 
+    // 6c. The mirror of 6b: a W3 chat (not shared with W2) writes first to the guest's W2 chat (the shared way: the
+    //     guest is no W3 station), and the guest's answer goes the shared way too, though the two share W2: taken by
+    //     the reply grant the W3 chat's message left. Over the W2 peer shortcut nothing is let through by that grant:
+    //     another station, or the guest asking in another workspace, is refused.
+    if (sc.oldInW2 && !sc.guestInW3) {
+      const [askerKey] = await newSession(oldRig.hub, { runtime: "claude", createdBy: "a@x", ws: "W3", title: "Asking W3 Chat" });
+      const askerThread = oldRig.store.homeChat(askerKey)!;
+      const guestThread = guestRig.store.homeChat(guestKey)!;
+      await guestX.share(guestKey, [{ workspace: "W3", name: "Three", stations: w3Peers }], true, "g@x");
+      await oldX.trust("W2", "Two", "guest", "guest", "W3");
+      await Promise.all([oldX.reconcile(), guestX.reconcile()]);
+      const guestBefore = guestRig.letters(guestThread.id).length;
+      await oldRig.call(askerKey, "session_send", { to: `https://app.still.fail/o/W2/guest/${encodeURIComponent(guestKey)}`, text: "question from W3" });
+      assert.equal(guestRig.letters(guestThread.id).length, guestBefore + 1, `${sc.name}: the W3 chat's message reaches the guest`);
+      const askerLink = `https://app.still.fail/o/W3/oldOwner/${encodeURIComponent(askerKey)}`;
+      const askerBefore = oldRig.letters(askerThread.id).length;
+      await guestRig.call(guestKey, "session_send", { to: askerLink, text: "answer back" });
+      assert.equal(oldRig.letters(askerThread.id).length, askerBefore + 1, `${sc.name}: the guest's answer reaches the W3 chat`);
+      assert.ok(oldRig.letters(askerThread.id).at(-1)!.text.endsWith("answer back"));
+      const oldLocal = nodes.get("oldOwner")!.local;
+      const reply = (text: string) => ({ method: "session.message", session: "s-x", to: askerKey, toWorkspace: "W3", text, from: { title: "x", link: null } });
+      await assert.rejects(oldLocal("unauth", reply("from a station the chat never wrote to"), "W2"), /no session/, `${sc.name}: a station without the grant is refused`);
+      await assert.rejects(oldLocal("guest", reply("from the guest asking in W1"), "W1"), /no session/, `${sc.name}: the guest asking in another workspace is refused`);
+      assert.equal(oldRig.letters(askerThread.id).length, askerBefore + 1);
+    }
+
     // 7. Reply-back (`answers`) path across handover: even when oldOwner's chat previously wrote to an outside
     //    station (populating `replies`, which applies when oldOwner and guest share no workspace), an outside reply
     //    hitting the handed-over chat on oldOwner is NEVER forwarded and refuses with "this chat moved to newOwner; send again".
-    if (!sc.oldInW2 && !sc.guestInW3) {
+    {
       const [replyChatKey] = await newSession(oldRig.hub, { runtime: "claude", createdBy: "a@x", ws: "W3", title: "Reply Handed Chat" });
       await nodes.get("guest")!.xshare.share(guestKey, [{ workspace: "W3", name: "Three", stations: w3Peers }], true, "g@x");
       await oldX.trust("W2", "Two", "guest", "guest", "W3");
