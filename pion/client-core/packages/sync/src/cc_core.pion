@@ -116,6 +116,10 @@ pub struct ClientCore {
   station_files : StationFiles
   /// This device's downloads of the account mounted (`cc_downloads.pion`).
   downloads : Downloads
+  /// What is opened and let go, brought whole after everything else (`cc_fill.pion`).
+  fill : Fill
+  /// The requests waited on now (`cc_status.pion`).
+  status : Status
   pub status_waits : Array[views::StatusWaitEntry]
   pub status_downs : Array[views::StatusDownSocket]
   pub status_db_notes : Array[views::StatusDbNote]
@@ -270,6 +274,8 @@ pub fn ClientCore::new(
     drive_kept: DriveKept::none(fn() -> Int64 { rt.now() }),
     station_files: StationFiles::new(),
     downloads: Downloads::new(),
+    fill: Fill::new(),
+    status: Status::new(),
     status_waits: [],
     status_downs: [],
     status_db_notes: [],

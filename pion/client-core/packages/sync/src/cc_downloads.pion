@@ -7,8 +7,8 @@
 // takes it (`download.take`), reads it a part at a time (`download.read`: off the device) and says it is done
 // (`download.done`).
 // Calls: `download.start`, `download.retry`, `download.take`, `download.read`, `download.done`, `download.cancel`,
-// `download.saved`; topic `downloads` (its `keeping`, what fill.ts brings after everything else, is not brought here
-// yet: listed empty).
+// `download.saved`; topic `downloads` (its `keeping`: what `cc_fill.pion` brings after everything else, none a download
+// fetches).
 // A download is the account's: nothing of a station of a workspace the mounted account does not hold, or may not read,
 // is fetched, shown, resumed or read (`station_is_accounts`), and each is written down with the account it was asked
 // under (`sub`), gone on with for that account alone; every request is the station's file reads' (`station_file_request`: never while its
@@ -274,7 +274,7 @@ fn ClientCore::evaluate_downloads_topic(self : ClientCore, id : Int64, topic : p
       rows.push(download_row(all[i]))
     }
   }
-  Some(protocol::CoreEvent::Value(id, views::project_downloads(rows, [], lang=self.lang), None))
+  Some(protocol::CoreEvent::Value(id, views::project_downloads(rows, self.fill_shown(), lang=self.lang), None))
 }
 
 /// The list told again where it is shown, by key (`#invalidate`: a keyed change of what changed).
@@ -755,9 +755,35 @@ pub fn ClientCore::downloads_resume(self : ClientCore) -> Unit {
       (Some(_), None) => continue
       _ => ()
     }
-    // (one only to be kept, written down before fill.ts brought those: fill.ts's, not brought here)
+    // (one only to be kept, written down before fill.ts brought those: brought by it, from what is kept)
     match base_codec::json_get(n, "keep") {
-      Some(base_codec::Json::Bool(true)) => continue
+      Some(base_codec::Json::Bool(true)) => {
+        // (a chat's, by its `from` or, written down before drives were downloaded, its session and name)
+        let chat = match base_codec::json_get(n, "from") {
+          Some(f) =>
+          match (base_codec::json_get(f, "kind"), base_codec::json_get(f, "key"), base_codec::json_get(f, "file")) {
+            (Some(base_codec::Json::Str("chat")), Some(base_codec::Json::Str(k)), Some(base_codec::Json::Str(file))) => Some((k, file))
+            _ => None
+          }
+          None =>
+          match base_codec::json_get(n, "key") {
+            Some(base_codec::Json::Str(k)) => Some((k, name))
+            _ => None
+          }
+        }
+        match chat {
+          Some((k, file)) => {
+            let opened = match base_codec::json_get(n, "opened") {
+              Some(o) => views::conform_kept_from(o)
+              None => None
+            }
+            self.fill_want(station, k, file, size, opened)
+            self.drive_kept.drop_download(id)
+            continue
+          }
+          None => ()
+        }
+      }
       _ => ()
     }
     let s = fn(j : base_codec::Json, k : String) -> String {
@@ -828,6 +854,8 @@ pub fn ClientCore::downloads_resume(self : ClientCore) -> Unit {
     self.downloads.put(d)
     self.download_go(d)
   }
+  // (what was opened and let go goes on coming after everything else, for this account)
+  self.fill_start()
 }
 
 /// Its station reached again (its stream opened, its workspace's permissions confirmed): those waiting for it go on.

@@ -52,6 +52,11 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         }
         None => ()
       }
+      // (what is brought after everything else goes by these two: looked at again only as they change)
+      match (base_codec::json_get(params, "fillOff"), base_codec::json_get(params, "fillMax")) {
+        (None, None) => ()
+        _ => self.fill_poke()
+      }
       match base_codec::json_get(next_prefs, "lang") {
         Some(base_codec::Json::Str(s)) => { self.lang = i18n::normalize_lang(s) }
         _ => ()
