@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
-import { entryHash, signedBytes, type Entry } from "../../shared/lock.ts";
+import { entryHash, lockResetMessage, signedBytes, type Entry } from "../../shared/lock.ts";
 import type { PersonalEntry } from "../src/personal-lock.ts";
 import { harness } from "./harness.ts";
 import { signer } from "./lock-signer.ts";
@@ -103,6 +103,7 @@ async function enrollAndConnectStation(h: Harness, asMember: ReturnType<Harness[
   };
   await next((f) => f.type === "state");
   return {
+    st,
     id: st.id,
     socket,
     next,
@@ -642,6 +643,84 @@ test("real Cloud DOs: regaining shared workspace wakes open station socket for p
     assert.equal(persistReplies.some((f) => f.sub === carolTok.subject), true, "carol still answered under persistent bob outage");
     assert.equal(persistReplies.some((f) => f.sub === bobTok.subject), false, "persistently failing bob omitted after bounded retries");
     socket.close();
+  } finally {
+    await h.close();
+  }
+});
+
+test("moved workspace lock conditional DELETE verifies signed station reset receipts atomically", async () => {
+  const h = await harness();
+  try {
+    const ownerTok = await h.login("owner");
+    const asOwner = h.as(ownerTok);
+    const created = (await (await asOwner("POST", "/v1/workspaces", { name: "MovedReset" })).json()) as { id: string };
+    const wsId = created.id;
+    const { st: st1, socket: ws1 } = await enrollAndConnectStation(h, asOwner, wsId, "st1");
+    const { st: st2, socket: ws2 } = await enrollAndConnectStation(h, asOwner, wsId, "st2");
+    const stranger = await stationKey();
+
+    const s = await signer(ownerTok.subject);
+    const g0 = await s.genesis(wsId, { stations: [{ key: st1.id, name: "st1" }] });
+    const g0Hash = entryHash(g0 as unknown as Entry);
+    const moved = await s.entry(wsId, g0, "moved", { root: "22".repeat(32) });
+    const movedHash = entryHash(moved as unknown as Entry);
+
+    const postRes = await asOwner("POST", `/v1/workspaces/${wsId}/lock`, { entries: [g0, moved], cas: true });
+    assert.equal(postRes.status, 200);
+
+    const delUrl = `/v1/workspaces/${wsId}/lock?genesis=${g0Hash}&head=${movedHash}`;
+    const makeReceipt = async (st: Awaited<ReturnType<typeof stationKey>>, ws = wsId, genesis = g0Hash, at = 1_800_000_000) => ({
+      ws,
+      station: st.id,
+      genesis,
+      at,
+      sig: await st.sign(lockResetMessage(ws, st.id, genesis, at)),
+    });
+
+    // 1. Conditional DELETE without resets body -> 409 lock_exists, chain preserved.
+    const noBody = await asOwner("DELETE", delUrl);
+    assert.equal(noBody.status, 409);
+
+    // 2. Empty resets array -> 409.
+    const emptyResets = await asOwner("DELETE", delUrl, { resets: [] });
+    assert.equal(emptyResets.status, 409);
+
+    // 3. Forged signature -> 409.
+    const valid1 = await makeReceipt(st1);
+    const forged = { ...valid1, sig: "00".repeat(64) };
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [forged] })).status, 409);
+
+    // 4. Receipt from a stranger (not enrolled & not in pre-move lock) -> 409.
+    const strangerReceipt = await makeReceipt(stranger);
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [strangerReceipt] })).status, 409);
+
+    // 5. Wrong workspace or wrong genesis -> 409.
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [await makeReceipt(st1, "01OTHERWS00000000000000000")] })).status, 409);
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [await makeReceipt(st1, wsId, "33".repeat(32))] })).status, 409);
+
+    // 6. Mixed valid + forged receipt -> 409 (fail closed!).
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [valid1, forged] })).status, 409);
+
+    // 7. Stale head with valid receipt -> 409.
+    assert.equal(
+      (await asOwner("DELETE", `/v1/workspaces/${wsId}/lock?genesis=${g0Hash}&head=${"44".repeat(32)}`, { resets: [valid1] })).status,
+      409,
+    );
+
+    // 8. Valid signed receipt(s) from enrolled workspace station(s) (including st2 added post-move) -> 200 & cleared!
+    const valid2 = await makeReceipt(st2);
+    const okDel = await asOwner("DELETE", delUrl, { resets: [valid2] });
+    assert.equal(okDel.status, 200);
+    const afterGet = (await (await asOwner("GET", `/v1/workspaces/${wsId}/lock`)).json()) as { head: unknown; entries: unknown[] };
+    assert.equal(afterGet.head, null);
+    assert.equal(afterGet.entries.length, 0);
+
+    // 9. New genesis succeeds immediately via CAS after moved lock was cleared with verified receipt.
+    const g1 = await s.genesis(wsId, { stations: [{ key: st2.id, name: "st2" }] });
+    assert.equal((await asOwner("POST", `/v1/workspaces/${wsId}/lock`, { entries: [g1], cas: true })).status, 200);
+
+    ws1.close();
+    ws2.close();
   } finally {
     await h.close();
   }

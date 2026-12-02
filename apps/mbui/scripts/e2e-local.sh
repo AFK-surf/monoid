@@ -590,6 +590,7 @@ if (chain.moved !== undefined && !chain.disabled) {
 console.log(s.disabled ? 'LOCK off' : 'LOCK on ' + s.seq);
 for (const [id, d] of s.devices) console.log('DEVICE ' + id.slice(0, 12) + ' ' + d.sub + ' ' + d.kind + ' own=' + d.own + ' exp=' + (d.exp ?? '-') + ' ' + (d.label ?? ''));
 console.log('STATIONS ' + s.stations.size);
+console.log('GENESIS ' + chain.genesis);
 console.log('HEAD ' + s.head);
 console.log('PERSONS ' + s.persons.size);
 for (const [sub, m] of s.members) console.log('MEMBER ' + sub + ' ' + (m?.role ?? m));
@@ -598,6 +599,14 @@ const said = new Map();
 for (const e of (j.entries ?? j)) if (e?.kind === 'device' && typeof e.body?.id === 'string') said.set(e.body.id, typeof e.body.person_key === 'string');
 console.log(['SAID', ...[...said].filter(([, k]) => k).map(([id]) => id.slice(0, 12))].join(' '));
 " "$f")
+}
+
+lock_reset() {
+  local at=$STATION
+  [ -z "${1:-}" ] || [ "${1:-}" = "station" ] || at=$(more_dir "$1")
+  local ws=${2:-}
+  (. $RUN/station-env.sh && export STILLFAIL_DATA=$at/data && \
+    node $E/station/dist/main.js lock reset ${ws:+--workspace "$ws"} --data "$at/data")
 }
 
 # the emulator's screen lock (EMU_PORT): a PIN set, as a person's phone has one (what the vault's box key asks for);
@@ -973,6 +982,7 @@ case "${1:-all}" in
   intruder-refused) shift; intruder_refused "$@" ;;
   android-unlock) android_unlock "$2" ;;
   lock-state) shift; lock_state "$@" ;;
+  lock-reset) shift; lock_reset "$@" ;;
   android-pin) shift; android_pin "$@" ;;
   android-tap) shift; "${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb" -s emulator-${EMU_PORT:-5586} shell input tap "$@" ;;
   sql) shift; sql "$@" ;;

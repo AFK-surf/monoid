@@ -311,9 +311,23 @@ pub fn finalize_promoted_home_locks_with_fs(
         Err(e) => return Err(e)
       }
     }
+    let old_receipt = station_cloud::reset_receipt_path(old_lock)
+    let staged_receipt = station_cloud::reset_receipt_path(staged_lock)
+    if (fs.exists)(old_receipt) && !(fs.exists)(staged_receipt) {
+      let _ = (fs.mkdir_p)(nodepath::dirname(sep, staged_receipt))?
+      match (fs.read_text)(old_receipt) {
+        Ok(Some(content)) => match (fs.write_private_text)(staged_receipt, content) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        Ok(None) => ()
+        Err(e) => return Err(e)
+      }
+    }
   }
   let _ = remove_if_exists(station_cloud::lock_path(data, sep=sep))?
   let _ = remove_if_exists(station_cloud::turned_off_path(station_cloud::lock_path(data, sep=sep)))?
+  let _ = remove_if_exists(station_cloud::reset_receipt_path(station_cloud::lock_path(data, sep=sep)))?
   let _ = remove_if_exists(station_cloud::pending_lock_path(data, sep=sep))?
   match lock_hash {
     Some(h) => {

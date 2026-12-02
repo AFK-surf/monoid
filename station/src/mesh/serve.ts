@@ -416,7 +416,9 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
     // (`heads`: the logs and bodies a device is given read by their heads first, GET /lock/heads, and only those it
     // lacks asked, POST /lock/given: a core hands over a chain binding more than LOGS_BEFORE logs only once each station
     // it names says it, as those of before keep no more)
-    return [200, { head: lockHead(cloud, ws), entries: cloud.lockAfter(from, ws), ...atHash, takes: ["person"], serves: ["person", "devices", "device-keys", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads"], builds: deviceBuildsOf(cloud).of(lockDeviceIds(cloud, ws)) }];
+    const head = lockHead(cloud, ws);
+    const reset = head === null ? cloud.lockReset(ws) : null;
+    return [200, { head, entries: cloud.lockAfter(from, ws), ...atHash, ...(reset !== null ? { reset } : {}), takes: ["person"], serves: ["person", "devices", "device-keys", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads"], builds: deviceBuildsOf(cloud).of(lockDeviceIds(cloud, ws)) }];
   }
   if (method !== "POST") return [405, { error: "GET or POST" }];
   let entries: (Entry | null)[];

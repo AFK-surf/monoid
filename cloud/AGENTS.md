@@ -44,8 +44,16 @@
   `person_lock` wakeup hint to member workspaces' stations (which read authoritative chains from `Account` DO via
   `person_lock.get`). Workspace locks latch into strict linear CAS (`workspaces.lock_strict = 1`) on their first
   `cas: true` write (rejecting `keep: true` forks with 409 `{ head, entries }`), and a new root only restarts an
-  already-persisted `disable` chain (never in the same unverified batch). Plaintext moved-workspace statement bodies
-  never enter `cloud/` (they stay workspace-only per `rules/AGENTS.md`). Once a chain moved (`moved` its last entry)
+  already-persisted `disable` chain (never in the same unverified batch). Conditional `DELETE /v1/workspaces/:id/lock?genesis=...&head=...`
+  on a moved lock (`kind === "moved"`) acts as defense-in-depth against stale/buggy clients (distinct from
+  unconditional owner `DELETE`, with zero new Cloud state and zero hot-path coupling to personal-lock writes): it
+  requires 1..64 Ed25519-verified station reset receipts (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`)
+  from allowed workspace stations (`fullStationsIn` or pre-move lock stations — non-member or rig receipts fail 409)
+  and atomically re-verifies head and station authorization inside SQLite `transactionSync`. Plaintext moved-workspace
+  statement bodies never enter `cloud/` (they stay workspace-only per `rules/AGENTS.md`), so Cloud cannot derive the
+  moved station roster; full moved-roster completeness (`lackingOf === 0`, verified receipts from EVERY in-force
+  `inForce.f.stations` member, post-DELETE re-check) and per-station fail-closed pinning are enforced by Client Core
+  and stations (which also works when the root owner's account has been deleted). Once a chain moved (`moved` its last entry)
   whether it is on is said in its root's log, never here: its `locked` stays true for those from before, and nothing
   here refuses by it as if it knew (`enroll`; the stations and the core go by the lock they hold).
 - One cloud answers as the other product too (`src/guests.ts`; the user, 2026-11-12: still.fail's accounts move into
