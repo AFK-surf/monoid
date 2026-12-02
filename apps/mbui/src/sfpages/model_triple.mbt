@@ -2075,9 +2075,13 @@ fn triple_chip_node(
   mark? : () -> String = fn() { "" },
   maker? : () -> String = fn() { "" },
   look? : () -> @ui.TextStyle = fn() { triple_who_name },
+  option_count? : () -> Int,
   words_min_w? : (@view.View) -> Double,
 ) -> @view.View {
   @sf.action_box_node(parent, words, press, fn(b) {
+    if option_count is Some(count) {
+      @sf.menu_drag_button(b, count~) |> ignore
+    }
     @sf.style_node(b, fn() { triple_who(hot=@sf.lit_node(b)) }, in_row=true)
     b.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
     @sf.words_node(b, fn() { head }, fn() { triple_who_lead }) |> ignore
@@ -2175,6 +2179,7 @@ fn triple_foot_node(
           x,
           head,
           fn() { @settings.runtime_label(now()) },
+          option_count=fn() { items(v(), "runtimes").length() },
           mark=now,
           words_min_w=fn(b) {
             if sheet {
@@ -2275,7 +2280,7 @@ fn triple_foot_node(
             }
           }
         }
-        triple_chip_node(x, head, fn() {
+        triple_chip_node(x, head, option_count=fn() { choices().length() }, fn() {
           let cs = choices()
           let cur = now()
           for i = 0; i < cs.length(); i = i + 1 {
@@ -2302,6 +2307,7 @@ fn triple_foot_node(
           x,
           head,
           now,
+          option_count=fn() { 3 },
           words_min_w=fn(b) {
             if sheet {
               0.0
@@ -2333,7 +2339,7 @@ fn triple_foot_node(
         let head = @sf.t("web-main.model.context")
         let choices = fn() { items(v(), "contexts").map(fn(o) { @sf.choice(text(Some(o), "id"), text(Some(o), "text")) }) }
         let now = fn() { text(v(), "contextNow") }
-        triple_chip_node(x, head, fn() {
+        triple_chip_node(x, head, option_count=fn() { choices().length() }, fn() {
           let cs = choices()
           let cur = now()
           for i = 0; i < cs.length(); i = i + 1 {
