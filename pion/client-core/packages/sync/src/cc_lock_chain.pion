@@ -386,28 +386,6 @@ fn ClientCore::apply_lock_chain_for_workspace(
         } else {
           true
         }
-        let enter_safe = (!prev_safe && next_safe) || (prev_trusted && !next_trusted)
-        let exit_safe = (prev_safe && !next_safe) || (!prev_trusted && next_trusted)
-        let next_ag = (self.auth.workspace_auth_gen(target_ws) + 1).to_int64()
-        let mut keep_pending_on_exit = false
-        if enter_safe {
-          let req_ep = self.membership.bump_cred_epoch(target_ws)
-          let bseq = self.membership.next_cloud_seq()
-          let _ = self.membership.install_pending_auth_confirm(target_ws, next_ag, req_ep, boundary_seq=bseq)
-        } else if exit_safe {
-          // 1:1 `core.ts:1587-1592`: preserve any unconfirmed Cloud downgrade across lock-only Safe Mode exit!
-          keep_pending_on_exit = self.membership.exit_safe_mode_pending_auth(target_ws, next_ag)
-        } else {
-          // Non-downgrade lock change while `PendingAuthConfirm` is active: re-anchor `gen`
-          // BEFORE bumping `authGen` so all confirmed keys are preserved across the boundary!
-          let _ = self.membership.reanchor_pending_auth_confirm(target_ws, next_ag)
-        }
-        let gen_from = self.auth.workspace_auth_gen(target_ws)
-        if sec_changed {
-          let _ = self.auth.bump_workspace_and_vault(target_ws)
-        } else {
-          let _ = self.auth.bump_workspace(target_ws)
-        }
         // (the exact move this holding made, and the entries it put on the chain: a write of one of them stands
         // across it, `fence_broken`; one that took this device out of trust or into safe mode moves no write on)
         let newly : Array[String] = []
@@ -416,28 +394,7 @@ fn ClientCore::apply_lock_chain_for_workspace(
             newly.push(v.chain.hashes[i])
           }
         }
-        self.note_lock_gen_move(target_ws, gen_from, self.auth.workspace_auth_gen(target_ws), enter_safe, newly)
-        if enter_safe {
-          self.pause_workspace_streams_if_unadmitted(target_ws)
-          match self.on_credential_refresh {
-            Some(cb) => cb(target_ws)
-            None => ()
-          }
-          match self.on_workspace_refresh {
-            Some(cb) => cb(target_ws)
-            None => ()
-          }
-        } else if exit_safe {
-          if keep_pending_on_exit {
-            match self.on_workspace_refresh {
-              Some(cb) => cb(target_ws)
-              None => ()
-            }
-            self.refresh_workspace_stations_if_admitted(target_ws)
-          } else {
-            self.resume_workspace_streams(target_ws)
-          }
-        }
+        self.lock_auth_moved(target_ws, prev_safe, next_safe, prev_trusted, next_trusted, sec_changed, newly)
       }
       self.outbox.tell(CoreEvent::LockUpdated(
         target_ws,
@@ -546,8 +503,9 @@ fn ClientCore::handle_lock_event_for_workspace(
   }
   if raw_entries.length() == 0 {
     // (a station keeping no lock that says it was reset: the moved lock held may have ended, `readLockOnce`)
+    // (one saying no head without a receipt, a stream's notice, is read as any notice: `GET /lock` asked)
     match base_codec::json_get(payload, "head") {
-      Some(base_codec::Json::Null) => {
+      Some(base_codec::Json::Null) => if base_codec::json_get(payload, "reset").is_some() {
         self.moved_station_read(target_ws, station, payload)
         return Ok(())
       }
@@ -656,10 +614,74 @@ fn ClientCore::handle_lock_event_for_workspace(
   }
   // (a station's word: a lock the cloud alone kept may give way to it; one it keeps is no longer the cloud's alone)
   let r = self.apply_lock_chain_for_workspace(target_ws, form_entries, root, emit_rejected=emit_rejected, from_station=true)
-  // (where the chain held moved, what its state is made of read of that station too, new entries or none: `givenOf`)
-  self.moved_station_read(target_ws, station, payload)
+  // (where the chain held moved, what its state is made of read of that station too, new entries or none: `givenOf`;
+  // never after a chain that did not hold)
   match r {
-    Ok(_) => Ok(())
+    Ok(_) => {
+      self.moved_station_read(target_ws, station, payload)
+      Ok(())
+    }
     Err(msg) => Err(msg)
+  }
+}
+
+/// The workspace's authorization moved as the lock held there changed what it gives (`full` digest changed): safe
+/// mode entered (a cloud confirmation asked first, `PendingAuthConfirm`, the credential and workspace read again, the
+/// streams paused where this device is not let in), left (an unconfirmed cloud downgrade kept across it: then read
+/// again, never resumed), or neither (re-anchored); `authGen` (and `vaultGen` where `sec_changed`) moved, the move
+/// noted for the writes standing across it (`newly`: the entries the holding put on), and paused stations woken.
+fn ClientCore::lock_auth_moved(
+  self : ClientCore,
+  ws : String,
+  prev_safe : Bool,
+  next_safe : Bool,
+  prev_trusted : Bool,
+  next_trusted : Bool,
+  sec_changed : Bool,
+  newly : Array[String],
+) -> Unit {
+  let enter_safe = (!prev_safe && next_safe) || (prev_trusted && !next_trusted)
+  let exit_safe = (prev_safe && !next_safe) || (!prev_trusted && next_trusted)
+  let next_ag = (self.auth.workspace_auth_gen(ws) + 1).to_int64()
+  let mut keep_pending_on_exit = false
+  if enter_safe {
+    let req_ep = self.membership.bump_cred_epoch(ws)
+    let bseq = self.membership.next_cloud_seq()
+    let _ = self.membership.install_pending_auth_confirm(ws, next_ag, req_ep, boundary_seq=bseq)
+  } else if exit_safe {
+    // 1:1 `core.ts:1587-1592`: preserve any unconfirmed Cloud downgrade across lock-only Safe Mode exit!
+    keep_pending_on_exit = self.membership.exit_safe_mode_pending_auth(ws, next_ag)
+  } else {
+    // Non-downgrade lock change while `PendingAuthConfirm` is active: re-anchor `gen`
+    // BEFORE bumping `authGen` so all confirmed keys are preserved across the boundary!
+    let _ = self.membership.reanchor_pending_auth_confirm(ws, next_ag)
+  }
+  let gen_from = self.auth.workspace_auth_gen(ws)
+  if sec_changed {
+    let _ = self.auth.bump_workspace_and_vault(ws)
+  } else {
+    let _ = self.auth.bump_workspace(ws)
+  }
+  self.note_lock_gen_move(ws, gen_from, self.auth.workspace_auth_gen(ws), enter_safe, newly)
+  if enter_safe {
+    self.pause_workspace_streams_if_unadmitted(ws)
+    match self.on_credential_refresh {
+      Some(cb) => cb(ws)
+      None => ()
+    }
+    match self.on_workspace_refresh {
+      Some(cb) => cb(ws)
+      None => ()
+    }
+  } else if exit_safe {
+    if keep_pending_on_exit {
+      match self.on_workspace_refresh {
+        Some(cb) => cb(ws)
+        None => ()
+      }
+      self.refresh_workspace_stations_if_admitted(ws)
+    } else {
+      self.resume_workspace_streams(ws)
+    }
   }
 }

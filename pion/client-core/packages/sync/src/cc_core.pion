@@ -167,6 +167,10 @@ pub struct ClientCore {
   mut lock_seen : Option[base_codec::Json]
   mut lock_corrupt : Bool
   mut lock_read_pending : Bool
+  // (of each moved lock held: the span of the clock its state in force stands for, `goodFor`; and those whose records
+  // could not be read as it was made, made again at the next read)
+  moved_span : Map[String, (Double, Double)]
+  moved_unread : Map[String, Bool]
   mut lock_effective : Option[views::EffectiveLockState]
   mut viewer_sub : String
   mut viewer_role : String
@@ -321,6 +325,8 @@ pub fn ClientCore::new(
     lock_seen: None,
     lock_corrupt: false,
     lock_read_pending: false,
+    moved_span: Map::new(),
+    moved_unread: Map::new(),
     lock_effective: None,
     viewer_sub: "",
     viewer_role: "member",

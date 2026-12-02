@@ -6,6 +6,8 @@
 
 import "base_codec"
 import "effect"
+import "form"
+import "lock"
 import "outbox"
 import "protocol"
 import "shell"
@@ -435,6 +437,38 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
   }
 
   // ── P0-1 Dual-order DB open: Pion creates/migrates DB + ensures shared_sidecar/shared_mark/shared_meta ──
+  // ── A moved workspace's `lockLogs` / `lockBodies` on a real SQLite file, read and kept by Pion ──
+  if op == "l5real.movedFixture" {
+    return Some(ok_resp(moved_fixture_json(j_s(args, "ws"))))
+  }
+  if op == "l5real.movedKeep" {
+    let rt = effect::Runtime::new()
+    let sh = make_real_sqlite_shell(rt, world)
+    let db = match sql::Sql::open(sh, "real") {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
+    }
+    let ws = j_s(args, "ws")
+    let core = sync::ClientCore::new(ws, ws + "/st", rt, db, make_noop_transport(), fn() -> Unit {})
+    let held_logs = match core.moved_logs_held(ws) {
+      Ok(l) => l.length()
+      Err(e) => return Some(err_resp("logs not read: " + e))
+    }
+    let held_bodies = match core.moved_bodies_held(ws) {
+      Ok(b) => b.length()
+      Err(e) => return Some(err_resp("bodies not read: " + e))
+    }
+    let kept = match core.keep_moved_logs(ws, j_arr_l3(args, "logs")) {
+      Ok(b) => b
+      Err(e) => return Some(err_resp("logs not kept: " + e))
+    }
+    return Some(ok_resp(base_codec::json_obj([
+      ("heldLogs", base_codec::json_int(held_logs)),
+      ("heldBodies", base_codec::json_int(held_bodies)),
+      ("kept", base_codec::json_bool(kept)),
+    ])))
+  }
+
   if op == "l5real.initPionDb" {
     let rt = effect::Runtime::new()
     let sh = make_real_sqlite_shell(rt, world)
@@ -768,4 +802,77 @@ pub fn handle_l5_op(op : String, args : base_codec::Json, _sess : ParityCoreSess
   }
 
   None
+}
+
+fn moved_seed(b : Int) -> Bytes {
+  let s = Bytes::new(32)
+  for i in 0..<32 {
+    s[i] = ((b + i * 7) & 0xFF) as Byte
+  }
+  s
+}
+
+fn moved_entry(seed : Bytes, ws : String, seq : Int, prev : Option[String], kind : String, body : form::Json) -> form::Json {
+  let unsigned = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(seq.to_double())),
+    ("prev", match prev { Some(p) => form::Json::Str(p); None => form::Json::Null }),
+    ("at", form::Json::Num(seq.to_double())),
+    ("kind", form::Json::Str(kind)),
+    ("body", body),
+  ])
+  match sync::sign_lock_entry(seed, unsigned) {
+    Ok(e) => e
+    Err(e) => panic("sign: " + e)
+  }
+}
+
+fn moved_hash(e : form::Json) -> String {
+  match lock::entry_hash(e, sync::native_lock_crypto()) {
+    Ok(h) => h
+    Err(_) => panic("hash")
+  }
+}
+
+/// Two person logs (`u-a`'s committing to an `open` statement of `ws`, `u-b`'s genesis alone) and the `open` body.
+fn moved_fixture_json(ws : String) -> base_codec::Json {
+  let c = sync::native_lock_crypto()
+  let person = fn(seed : Bytes, sub : String) -> form::Json {
+    moved_entry(seed, "person:" + sub, 0, None, "genesis", form::Json::Obj([
+      ("sub", form::Json::Str(sub)),
+      ("device", form::Json::Obj([("key", form::Json::Str(sync::ed25519_key_id(seed))), ("id", form::Json::Str(base_codec::hex_encode(seed))), ("label", form::Json::Str("Mac"))])),
+    ]))
+  }
+  let a = moved_seed(23)
+  let pg = person(a, "u-a")
+  let root = moved_hash(pg)
+  let open = form::Json::Obj([
+    ("ws", form::Json::Str(ws)),
+    ("kind", form::Json::Str("open")),
+    ("origins", form::Json::Arr([form::Json::Str("https://app.example")])),
+    ("rp_id", form::Json::Str("app.example")),
+    ("cloud_keys", form::Json::Obj([])),
+    ("email", form::Json::Str("a@example.com")),
+    ("prev", form::Json::Null),
+    ("salt", form::Json::Str("61616161616161616161616161616161")),
+  ])
+  let bh = match lock::body_hash(open, c) {
+    Ok(h) => h
+    Err(_) => panic("body hash")
+  }
+  let we = moved_entry(a, "person:u-a", 1, Some(root), "ws", form::Json::Obj([("t", form::Json::Str(lock::ws_tag(ws, root, c))), ("h", form::Json::Str(bh))]))
+  let pb = person(moved_seed(53), "u-b")
+  let log = fn(g : String, es : Array[form::Json]) -> base_codec::Json {
+    let arr : Array[base_codec::Json] = []
+    for i in 0..<es.length() {
+      arr.push(sync::form_to_codec(es[i]))
+    }
+    base_codec::json_obj([("genesis", base_codec::json_str(g)), ("entries", base_codec::json_arr(arr))])
+  }
+  base_codec::json_obj([
+    ("rootLog", log(root, [pg, we])),
+    ("otherLog", log(moved_hash(pb), [pb])),
+    ("open", sync::form_to_codec(open)),
+  ])
 }

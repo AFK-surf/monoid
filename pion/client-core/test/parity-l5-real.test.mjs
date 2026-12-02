@@ -1143,3 +1143,60 @@ test("W25b-v3 P1-3: strict single-thread FIFO head-of-line blocking on HTTP 503 
     acct.close();
   }
 });
+
+test("Moved lock records: a real SQLite file's lockLogs/lockBodies written by TS AccountDb, read and kept by Pion, read back by TS after close and reopen", async () => {
+  const ws = "ws-moved";
+  const dbPath = path.join(os.tmpdir(), `pion-moved-lock-${process.pid}.db`);
+  try {
+    const time = new TestTime();
+    const fx = await rpc.call("l5real.movedFixture", { ws });
+    // TS writes the records as views/lock.ts keeps them, then closes the file.
+    {
+      const sql = makeNodeSql(dbPath);
+      const acct = new AccountDb("sub-1", "moved-ts-write", sql, new Runner(time.clock), makeDummyDerive());
+      acct.putWorkspacePref(ws, "lockLogs", { logs: [fx.rootLog] });
+      acct.putWorkspacePref(ws, "lockBodies", { bodies: [fx.open] });
+      acct.commitNow();
+      acct.close();
+    }
+    // Pion opens the same file anew: reads both, keeps another person's log beside them.
+    {
+      const sql = makeNodeSql(dbPath);
+      const res = await rpc.call("l5real.movedKeep", { ws, logs: [fx.otherLog, fx.rootLog] }, { sql });
+      sql.close();
+      assert.equal(res.heldLogs, 1, "Pion reads the log TS wrote");
+      assert.equal(res.heldBodies, 1, "Pion reads the body TS wrote");
+      assert.equal(res.kept, true, "Pion keeps the new log");
+    }
+    // TS reopens the file: both logs as TS reads them, the first untouched, the body as it was.
+    {
+      const sql = makeNodeSql(dbPath);
+      const acct = new AccountDb("sub-1", "moved-ts-read", sql, new Runner(time.clock), makeDummyDerive());
+      const logs = acct.workspacePref(ws, "lockLogs");
+      assert.ok(Array.isArray(logs?.logs) && logs.logs.length === 2, "two logs");
+      assert.deepEqual(logs.logs[0], fx.rootLog, "the log TS wrote, as it was");
+      assert.equal(logs.logs[1].genesis, fx.otherLog.genesis, "Pion's log by its genesis");
+      assert.deepEqual(logs.logs[1].entries, fx.otherLog.entries, "Pion's log's entries");
+      assert.equal("aside" in logs.logs[1], false, "nothing aside written as none");
+      assert.deepEqual(acct.workspacePref(ws, "lockBodies"), { bodies: [fx.open] }, "bodies as they were");
+      acct.close();
+    }
+    // A record TS left in another shape: Pion refuses it and writes nothing over it.
+    {
+      const sql = makeNodeSql(dbPath);
+      const acct = new AccountDb("sub-1", "moved-ts-odd", sql, new Runner(time.clock), makeDummyDerive());
+      acct.putWorkspacePref(ws, "lockLogs", { logs: "corrupt" });
+      acct.commitNow();
+      acct.close();
+      const sql2 = makeNodeSql(dbPath);
+      await assert.rejects(rpc.call("l5real.movedKeep", { ws, logs: [fx.otherLog] }, { sql: sql2 }), /logs not read/);
+      sql2.close();
+      const sql3 = makeNodeSql(dbPath);
+      const acct3 = new AccountDb("sub-1", "moved-ts-odd-read", sql3, new Runner(time.clock), makeDummyDerive());
+      assert.deepEqual(acct3.workspacePref(ws, "lockLogs"), { logs: "corrupt" }, "left as it was");
+      acct3.close();
+    }
+  } finally {
+    for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(dbPath + suffix, { force: true });
+  }
+});

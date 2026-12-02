@@ -14,6 +14,8 @@ pub struct SyncScheduler {
   pub events : StationEvents
   pub mut transport : StationTransport
   mut transport_epoch : Int64
+  // (moved on as the lock held of the workspace ends: a `GET /lock` sent before is never taken after, `endConfirmedLock`)
+  mut lock_gen : Int64
   mut admitted_cred_epoch : Int64
   mut auth : Option[AuthGenTracker]
   pending_refresh : Map[String, Bool]
@@ -52,6 +54,7 @@ pub fn SyncScheduler::new(
     events: events,
     transport: transport,
     transport_epoch: 1L,
+    lock_gen: 0L,
     admitted_cred_epoch: 0L,
     auth: None,
     pending_refresh: Map::new(),
@@ -483,6 +486,7 @@ fn SyncScheduler::fetch_lock_inner_k(
 ) -> Unit {
   let key = self.task_key("lock")
   let enqueue_epoch = self.transport_epoch
+  let enqueue_lock_gen = self.lock_gen
   self.lane.run_k(
     key,
     priority,
@@ -493,6 +497,10 @@ fn SyncScheduler::fetch_lock_inner_k(
       }
       let req_fn = self.transport.request_k
       req_fn("GET", "/lock", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+        if self.lock_gen != enqueue_lock_gen {
+          tk(effect::Exit::Succeeded(LockFetchOutcome::PermanentFail(effect::EffectError::Custom("lock_ended"))))
+          return
+        }
         if self.transport_epoch != enqueue_epoch {
           tk(effect::Exit::Succeeded(LockFetchOutcome::PermanentFail(effect::EffectError::Custom("transport_epoch_changed"))))
           return
@@ -927,4 +935,9 @@ pub fn SyncScheduler::fetch_snapshot_k(
       }
     },
   )
+}
+
+/// The lock held of this scheduler's workspace ended here: a read of the lock sent before is dropped as it lands.
+pub fn SyncScheduler::bump_lock_gen(self : SyncScheduler) -> Unit {
+  self.lock_gen = self.lock_gen + 1L
 }
