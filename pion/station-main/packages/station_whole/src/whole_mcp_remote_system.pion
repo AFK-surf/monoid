@@ -417,6 +417,7 @@ pub struct McpPendingTable {
   by_conn : Map[Int, McpPendingReq]
   ready_starts : Array[DeferredMcpIntent]
   fsync_pending : Map[Int64, PendingFsyncEntry]
+  search_unreachable_until : Map[String, Int64]
 }
 
 pub fn McpPendingTable::count(self : McpPendingTable) -> Int {
@@ -430,6 +431,33 @@ pub fn McpPendingTable::new() -> McpPendingTable {
     by_conn: Map::new(),
     ready_starts: [],
     fsync_pending: Map::new(),
+    search_unreachable_until: Map::new(),
+  }
+}
+
+pub fn McpPendingTable::is_search_unreachable(self : McpPendingTable, peer_id : String, now_mono : Int64) -> Bool {
+  match self.search_unreachable_until.get(peer_id) {
+    Some(until) => {
+      if until > now_mono {
+        true
+      } else {
+        let _ = self.search_unreachable_until.remove(peer_id)
+        false
+      }
+    }
+    None => false
+  }
+}
+
+pub fn McpPendingTable::mark_search_unreachable(self : McpPendingTable, peer_id : String, until_mono : Int64) -> Unit {
+  if peer_id.length() > 0 {
+    self.search_unreachable_until.set(peer_id, until_mono)
+  }
+}
+
+pub fn McpPendingTable::clear_search_unreachable(self : McpPendingTable, peer_id : String) -> Unit {
+  if peer_id.length() > 0 {
+    let _ = self.search_unreachable_until.remove(peer_id)
   }
 }
 
