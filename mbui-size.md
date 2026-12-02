@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [dd3cc373c](https://github.com/AFK-surf/monoid/commit/dd3cc373c0cad25fc4cb2b1aad447fad839cac66) fix(ci): exclude CLAUDE.md from Pion native inputs | 3.06 | 4.19 | 17.83 | 40.49 | 63.15 | 35.6 | 72.39 | 123.9 | 145.3 |
 | [32832ee84](https://github.com/AFK-surf/monoid/commit/32832ee84ba3a4799f9f8a3fedad6698d2e29a80) fix(i18n): clarify Chinese disabled-in-workspace p | 3.06 | 4.19 | 17.83 | 40.49 | 63.15 | 35.6 | 72.39 | 123.9 | 145.3 |
 | [8edda3f40](https://github.com/AFK-surf/monoid/commit/8edda3f4050770391030f54b45478a72bc161d19) feat(pion/client-core): sign workspace lock entrie | 3.06 | 4.19 | 17.83 | 40.49 | 63.15 | 35.6 | 72.39 | 123.78 | 135.45 |
 | [8216f655d](https://github.com/AFK-surf/monoid/commit/8216f655d8dcfe0ea7b3db73c741d28307f6b801) feat(pion): port pair.ts CPace to Pion and add lib | 3.06 | 4.19 | 17.83 | 40.48 | 63.14 | 35.59 | 72.39 | 123.7 | 139.37 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3b36e2af8](https://github.com/AFK-surf/monoid/commit/3b36e2af876caa6b66c427d901b2d1aaf0c6642d) feat(station-host): add local admin/upkeep/jobs/pa | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
 | [c5f5c55f4](https://github.com/AFK-surf/monoid/commit/c5f5c55f4760a483c9f1574d544fe8129231f707) feat(pion/client-core): answer secure.* with the K | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
 | [f1a93e1ff](https://github.com/AFK-surf/monoid/commit/f1a93e1fff87a33af08cdcf473b27b543c6daf7a) feat(i18n,station,core,pion): add card option IDs  | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
-| [a5f34d8e5](https://github.com/AFK-surf/monoid/commit/a5f34d8e56929409f58110f8cb3f4719d058e49e) feat(station): sync personal locks over cloud pres | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [dd3cc373c](https://github.com/AFK-surf/monoid/commit/dd3cc373c0cad25fc4cb2b1aad447fad839cac66) fix(ci): exclude CLAUDE.md from Pion native inputs | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.03 |
 | [32832ee84](https://github.com/AFK-surf/monoid/commit/32832ee84ba3a4799f9f8a3fedad6698d2e29a80) fix(i18n): clarify Chinese disabled-in-workspace p | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.16 |
 | [8edda3f40](https://github.com/AFK-surf/monoid/commit/8edda3f4050770391030f54b45478a72bc161d19) feat(pion/client-core): sign workspace lock entrie | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.23 |
 | [8216f655d](https://github.com/AFK-surf/monoid/commit/8216f655d8dcfe0ea7b3db73c741d28307f6b801) feat(pion): port pair.ts CPace to Pion and add lib | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.97 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3b36e2af8](https://github.com/AFK-surf/monoid/commit/3b36e2af876caa6b66c427d901b2d1aaf0c6642d) feat(station-host): add local admin/upkeep/jobs/pa | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.13 |
 | [c5f5c55f4](https://github.com/AFK-surf/monoid/commit/c5f5c55f4760a483c9f1574d544fe8129231f707) feat(pion/client-core): answer secure.* with the K | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.33 |
 | [f1a93e1ff](https://github.com/AFK-surf/monoid/commit/f1a93e1fff87a33af08cdcf473b27b543c6daf7a) feat(i18n,station,core,pion): add card option IDs  | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.13 |
-| [a5f34d8e5](https://github.com/AFK-surf/monoid/commit/a5f34d8e56929409f58110f8cb3f4719d058e49e) feat(station): sync personal locks over cloud pres | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.15 |
