@@ -5,14 +5,45 @@ import { grantKeys, verifyKeySignature } from "../grants";
 import { watchMessage, watchRequest, type MeshRelayEvents } from "../mesh-relay-events";
 import { personalHead, type PersonalEntry } from "../personal-lock";
 import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, WAY_KINDS, waysOf } from "../relays";
-import type { AccountEvent, StationEvent } from "../types";
+import type { AccountEvent, Role, StationEvent } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { CLOSE, EVENTS_PROTOCOLS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type PersonLockAsk } from "./types";
+import { CLOSE, EVENTS_PROTOCOLS, LIST, MANAGERS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type PersonLockAsk } from "./types";
 
 // ── notifications, deliveries, sockets, and presence ────────────────────
 
 const STALE_LIVE_BATCH = 64;
 const PERSON_LOCK_RETRY_MS = [100, 300];
+const PRIVILEGED_VIEW_KEYS = ["invitations", "added"] as const;
+
+function eventMentionsKey(ev: Record<string, unknown>, key: string): boolean {
+  for (const bag of [ev.put, ev.gone, ev.set]) {
+    if (bag && typeof bag === "object" && !Array.isArray(bag) && key in (bag as Record<string, unknown>)) return true;
+  }
+  return Array.isArray(ev.unset) && ev.unset.includes(key);
+}
+
+/**
+ * Guarantees no pushed account frame ever carries `station_memberships` (defense-in-depth at both enqueue and outbox
+ * dispatch, including legacy queued rows): any `workspace` frame mentioning it is downgraded to a plain refresh hint.
+ */
+function sanitizeAccountFrame(raw: string): string {
+  if (!raw.includes("station_memberships")) return raw;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return raw;
+    const ev = parsed as Record<string, unknown>;
+    if (ev.type === "workspace" && typeof ev.id === "string" && eventMentionsKey(ev, "station_memberships")) {
+      return JSON.stringify({ type: "workspace", id: ev.id });
+    }
+  } catch {
+    // Non-JSON frame; leave untouched.
+  }
+  return raw;
+}
+
+function serializeAccountEvent(event: AccountEvent): string {
+  return sanitizeAccountFrame(JSON.stringify(event));
+}
 
 /** Builds the `person_lock_retry` hint sent back when an Account DO stays unreachable past inline retries. */
 export function personLockRetryFrame(q: PersonLockAsk): string | null {
@@ -105,7 +136,7 @@ export class DirectorySockets {
 
   /** Pushes events to every events socket of these accounts: on their objects, and any held here. */
   tell(subs: Iterable<string>, ...events: AccountEvent[]): void {
-    const frames = events.map((event) => JSON.stringify(event));
+    const frames = events.map(serializeAccountEvent);
     for (const sub of new Set(subs)) {
       this.deliver("account", sub, { frames });
       for (const ws of this.#db.ctx.getWebSockets(`sub:${sub}`)) {
@@ -125,7 +156,7 @@ export class DirectorySockets {
    * the next one or a reconnect makes up for (the cron's `relays`), so it holds nothing behind a write.
    */
   tellEphemeral(subs: Iterable<string>, ...events: AccountEvent[]): void {
-    const frames = events.map((event) => JSON.stringify(event));
+    const frames = events.map(serializeAccountEvent);
     for (const sub of new Set(subs)) {
       for (const ws of this.#db.ctx.getWebSockets(`sub:${sub}`)) {
         for (const frame of frames) {
@@ -218,8 +249,9 @@ export class DirectorySockets {
       const bodies = group.map((r) => JSON.parse(r.body as string) as Delivery);
       const tried = group.some((r) => (r.tries as number) > 0);
       const beta = [...bodies].reverse().find((b) => b.beta !== undefined)?.beta;
+      const rawFrames = bodies.flatMap((b) => b.frames ?? []);
       const body: Delivery = {
-        frames: bodies.flatMap((b) => b.frames ?? []),
+        frames: kind === "account" ? this.#authorizeAccountFrames(key, rawFrames) : rawFrames,
         ...(beta === undefined ? {} : { beta }),
         // Tried again, a station is told its state too: what was told late is then followed by all of it as it is.
         // Made as it is sent, so the station need not ask for it.
@@ -247,6 +279,47 @@ export class DirectorySockets {
         return;
       }
     }
+  }
+
+  /**
+   * Re-checks queued account frames against the account's current workspace role at delivery time so a patch serialized
+   * before a demotion or removal never leaks stale privileged data on retry, and unconditionally strips
+   * `station_memberships` from any frame (including pre-deploy outbox rows) by downgrading to a plain refresh hint.
+   */
+  #authorizeAccountFrames(sub: string, frames: string[]): string[] {
+    if (frames.length === 0) return frames;
+    const roles = new Map<string, Role | null>();
+    const roleIn = (workspace: string): Role | null => {
+      if (roles.has(workspace)) return roles.get(workspace)!;
+      const row = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
+      const role = (row?.role as Role | undefined) ?? null;
+      roles.set(workspace, role);
+      return role;
+    };
+    const hasPrivileged = (ev: Record<string, unknown>): boolean => PRIVILEGED_VIEW_KEYS.some((k) => eventMentionsKey(ev, k));
+    return frames.map((raw) => {
+      const sanitized = sanitizeAccountFrame(raw);
+      let ev: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(sanitized);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return sanitized;
+        ev = parsed as Record<string, unknown>;
+      } catch {
+        return sanitized;
+      }
+      if (ev.type === "workspace" && typeof ev.id === "string") {
+        const role = roleIn(ev.id);
+        if (role === null) return JSON.stringify({ type: "workspace", id: ev.id });
+        if (!MANAGERS.includes(role) && hasPrivileged(ev)) return JSON.stringify({ type: "workspace", id: ev.id });
+      } else if (ev.type === "workspaces" && ev.entry && typeof ev.entry === "object" && !Array.isArray(ev.entry)) {
+        const entry = ev.entry as Record<string, unknown>;
+        if (typeof entry.id === "string") {
+          const role = roleIn(entry.id);
+          if (role === null || role !== entry.role) return JSON.stringify(LIST);
+        }
+      }
+      return sanitized;
+    });
   }
 
   /** The alarm at the next delivery due again, unless it is set sooner. */
@@ -292,7 +365,7 @@ export class DirectorySockets {
    * (a release out) sent once, kept in no outbox (#deliverEphemeral); otherwise delivered until it gets there.
    */
   tellAll(event: AccountEvent, station: StationEvent | null, how: { ephemeral?: boolean } = {}): void {
-    const frames = [JSON.stringify(event), station === null ? null : JSON.stringify(station)];
+    const frames = [serializeAccountEvent(event), station === null ? null : JSON.stringify(station)];
     for (const ws of this.#db.ctx.getWebSockets()) {
       const attachment = ws.deserializeAttachment() as Attachment;
       const frame = "station" in attachment ? frames[1] : frames[0];
@@ -389,7 +462,7 @@ export class DirectorySockets {
 
   /** Sends `event` only to primary-mode `/v1/events` sockets held directly on Directory for `sub`. */
   sendPrimaryAccount(sub: string, event: AccountEvent): void {
-    const frame = JSON.stringify(event);
+    const frame = serializeAccountEvent(event);
     for (const ws of this.#db.ctx.getWebSockets(`sub:${sub}`)) {
       try {
         ws.send(frame);

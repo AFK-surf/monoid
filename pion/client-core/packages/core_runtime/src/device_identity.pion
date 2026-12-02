@@ -696,7 +696,10 @@ fn start_device_identity(sess : RuntimeSession) -> Unit {
     }
     tell_device_identity(sess, identity)
   })
+  // (a new device asking to be approved meanwhile is told to dial again, never turned away)
+  sess.core.set_device_identity_loading(true)
   identity.load_k(fn(r : SignerRead) -> Unit {
+    sess.core.set_device_identity_loading(false)
     match r {
       SignerRead::Unreadable(e) => log_runtime_warn("lock signing key unreadable, none this run: " + e)
       _ => ()

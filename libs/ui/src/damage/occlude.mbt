@@ -25,6 +25,34 @@ let cover_most = 16
 let cover_least = 0.125
 
 ///|
+// kept across runs: non-reentrant scratch rect cleared at entry of Damage::occlude
+let occ_all : Rect = Rect::none()
+
+///|
+// kept across runs: non-reentrant scratch rect cleared before each reach_of in Damage::occlude/occlude_moved
+let occ_r : Rect = Rect::none()
+
+///|
+// kept across runs: non-reentrant 8-double scratch pair of rects overwritten by cross_into/meet_into
+let occ_box : FixedArray[Double] = FixedArray::make(8, 0.0)
+
+///|
+// kept across runs: non-reentrant 8-double scratch pair of rects overwritten by cross_into
+let occ_clip : FixedArray[Double] = FixedArray::make(8, 0.0)
+
+///|
+// kept across runs: non-reentrant 8-double scratch pair of rects overwritten by cross_into
+let occ_out : FixedArray[Double] = FixedArray::make(8, 0.0)
+
+///|
+// kept across runs: non-reentrant 8-double scratch pair of rects overwritten by meet_into
+let occ_res : FixedArray[Double] = FixedArray::make(8, 0.0)
+
+///|
+// kept across runs: non-reentrant 16-double scratch array of 4 candidate rects overwritten by meet_into
+let occ_cand : FixedArray[Double] = FixedArray::make(16, 0.0)
+
+///|
 /// The frame `inst` (`count` instances, a window `w` × `h` points) without what of it cannot be seen, and how many
 /// instances that is: `inst` itself where nothing is hidden, else a copy (kept, made again by the next call).
 pub fn Damage::occlude(
@@ -82,8 +110,10 @@ pub fn Damage::occlude(
   let mut covers = 0
   let mut hid = 0
   // (all the covers lie in: what is not, by its rect, is not looked at more)
-  let all = Rect::none()
-  let r = Rect::none()
+  let all = occ_all
+  all.clear()
+  let r = occ_r
+  r.clear()
   let mut u = last
   while u >= 0 {
     let k = self.unit_at[u]
@@ -117,7 +147,7 @@ pub fn Damage::occlude(
       if covers > 0 {
         covers = 0
         all.clear()
-        self.cover_logged(-1, Rect::none())
+        self.cover_logged_clear()
       }
     } else if kind == 0 {
       let was = self.cover_log.length()
@@ -157,7 +187,8 @@ pub fn Damage::occlude_moved(
 ) -> (FixedArray[Double], Int)? {
   guard self.occ_ok && count == self.occ_count && w == self.occ_w && h == self.occ_h else { return None }
   let mut flipped = false
-  let r = Rect::none()
+  let r = occ_r
+  r.clear()
   for k in moved {
     guard k >= 0 && k < count && kind_at(inst, k) == 13 else { return None }
     guard self.unit_at_k(k) is Some(u) else { return None }
@@ -222,13 +253,18 @@ fn Damage::unit_at_k(self : Damage, k : Int) -> Int? {
 ///|
 /// A cover put at `j` (-1: all let go) as Damage::occlude looks at unit `cover_unit`: what it is asked by from the unit
 /// before it on (Damage::covers_at).
-fn Damage::cover_logged(self : Damage, j : Int, c : Rect) -> Unit {
+fn Damage::cover_logged_raw(self : Damage, j : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
   self.cover_log.push(self.cover_unit.to_double())
   self.cover_log.push(j.to_double())
-  self.cover_log.push(c.x0)
-  self.cover_log.push(c.y0)
-  self.cover_log.push(c.x1)
-  self.cover_log.push(c.y1)
+  self.cover_log.push(x0)
+  self.cover_log.push(y0)
+  self.cover_log.push(x1)
+  self.cover_log.push(y1)
+}
+
+///|
+fn Damage::cover_logged_clear(self : Damage) -> Unit {
+  self.cover_logged_raw(-1, 1.0e18, 1.0e18, -1.0e18, -1.0e18)
 }
 
 ///|
@@ -310,8 +346,17 @@ fn Damage::hideable(self : Damage, a : FixedArray[Double], k : Int, kind : Int) 
 /// not known.
 fn Damage::reads_under(self : Damage, id : Int, depth : Int) -> Bool {
   match self.group_reads.get(id) {
-    Some((glass, heads)) =>
-      glass || depth > 8 || heads.iter().any(fn(g) { self.reads_under(g, depth + 1) })
+    Some((glass, heads)) => {
+      if glass || depth > 8 {
+        return true
+      }
+      for g in heads {
+        if self.reads_under(g, depth + 1) {
+          return true
+        }
+      }
+      false
+    }
     None => true
   }
 }
@@ -350,7 +395,8 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Double], k : Int, w : Double,
   }
   // (a border not wholly opaque: only inside it)
   let border = if a[o + 6] > 0.0 && a[o + 15] != 1.0 { a[o + 6] } else { 0.0 }
-  let box = cross(
+  cross_into(
+    occ_box,
     a[o] + border,
     a[o + 1] + border,
     a[o] + a[o + 2] - border,
@@ -365,7 +411,8 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Double], k : Int, w : Double,
   )
   // its clip: hard at its rect where it has no rounded corner
   let rounded = a[o + 24] > 0.0 || a[o + 25] > 0.0 || a[o + 26] > 0.0 || a[o + 27] > 0.0
-  let clip = cross(
+  cross_into(
+    occ_clip,
     a[o + 16],
     a[o + 17],
     a[o + 18],
@@ -378,10 +425,11 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Double], k : Int, w : Double,
     w,
     h,
   )
-  let mut cores = meet(box, clip)
+  meet_into(occ_res, occ_box, occ_clip)
   // and its outer, where it has one
-  if a[o + 44] > 0.0 || a[o + 45] > 0.0 || a[o + 46] > 0.0 || a[o + 47] > 0.0 {
-    let outer = cross(
+  let cores = if a[o + 44] > 0.0 || a[o + 45] > 0.0 || a[o + 46] > 0.0 || a[o + 47] > 0.0 {
+    cross_into(
+      occ_out,
       a[o + 40],
       a[o + 41],
       a[o + 42],
@@ -394,15 +442,23 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Double], k : Int, w : Double,
       w,
       h,
     )
-    cores = meet(cores, outer)
+    meet_into(occ_box, occ_res, occ_out)
+    occ_box
+  } else {
+    occ_res
   }
   let mut n = n
-  for c in [cores.0, cores.1] {
-    if c.empty() {
+  for idx in 0..<2 {
+    let co = idx * 4
+    let cx0 = cores.unsafe_get(co)
+    let cy0 = cores.unsafe_get(co + 1)
+    let cx1 = cores.unsafe_get(co + 2)
+    let cy1 = cores.unsafe_get(co + 3)
+    if cx1 <= cx0 || cy1 <= cy0 {
       continue
     }
     if n < cover_most {
-      self.cover_put(n, c)
+      self.cover_put_raw(n, cx0, cy0, cx1, cy1)
       n = n + 1
     } else {
       // (full: in the place of the smallest, where it is larger)
@@ -416,8 +472,8 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Double], k : Int, w : Double,
           least = j
         }
       }
-      if c.area() > least_area {
-        self.cover_put(least, c)
+      if (cx1 - cx0) * (cy1 - cy0) > least_area {
+        self.cover_put_raw(least, cx0, cy0, cx1, cy1)
       }
     }
   }
@@ -425,19 +481,20 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Double], k : Int, w : Double,
 }
 
 ///|
-fn Damage::cover_put(self : Damage, j : Int, c : Rect) -> Unit {
-  self.cover_logged(j, c)
-  self.covers[j * 4] = c.x0
-  self.covers[j * 4 + 1] = c.y0
-  self.covers[j * 4 + 2] = c.x1
-  self.covers[j * 4 + 3] = c.y1
+fn Damage::cover_put_raw(self : Damage, j : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
+  self.cover_logged_raw(j, x0, y0, x1, y1)
+  self.covers[j * 4] = x0
+  self.covers[j * 4 + 1] = y0
+  self.covers[j * 4 + 2] = x1
+  self.covers[j * 4 + 3] = y1
 }
 
 ///|
-/// What of the rect x0 y0 x1 y1, its corners `tl` `tr` `br` `bl` round, is wholly inside it, as two rects: across, its
-/// top and foot left where the corners curve, and up, its sides so. Each side `pad` in, except one at or past the
-/// window's edge (`w` × `h`), which has nothing past it.
-fn cross(
+/// What of the rect x0 y0 x1 y1, its corners `tl` `tr` `br` `bl` round, is wholly inside it, written into `out[0..8]`
+/// as two rects: across (`[0..4]`), its top and foot left where the corners curve, and up (`[4..8]`), its sides so.
+/// Each side `pad` in, except one at or past the window's edge (`w` × `h`), which has nothing past it.
+fn cross_into(
+  out : FixedArray[Double],
   x0 : Double,
   y0 : Double,
   x1 : Double,
@@ -449,39 +506,74 @@ fn cross(
   pad : Double,
   w : Double,
   h : Double,
-) -> (Rect, Rect) {
+) -> Unit {
   let left = if x0 <= 0.0 { -1.0e18 } else { x0 + pad }
   let top = if y0 <= 0.0 { -1.0e18 } else { y0 + pad }
   let right = if x1 >= w { 1.0e18 } else { x1 - pad }
   let foot = if y1 >= h { 1.0e18 } else { y1 - pad }
-  // (a smooth corner's curve, or a capsule's end easing into its edge, reaches two radii along it: corner.sl)
-  let across = {
-    x0: left,
-    y0: dmax(top, y0 + 2.0 * dmax(tl, tr) + pad),
-    x1: right,
-    y1: dmin(foot, y1 - 2.0 * dmax(bl, br) - pad),
-  }
-  let up = {
-    x0: dmax(left, x0 + 2.0 * dmax(tl, bl) + pad),
-    y0: top,
-    x1: dmin(right, x1 - 2.0 * dmax(tr, br) - pad),
-    y1: foot,
-  }
   // (no corner: the two the same, one kept)
   if tl <= 0.0 && tr <= 0.0 && br <= 0.0 && bl <= 0.0 {
-    across.x0 = left
-    across.y0 = top
-    across.x1 = right
-    across.y1 = foot
-    up.clear()
+    out.unsafe_set(0, left)
+    out.unsafe_set(1, top)
+    out.unsafe_set(2, right)
+    out.unsafe_set(3, foot)
+    out.unsafe_set(4, 1.0e18)
+    out.unsafe_set(5, 1.0e18)
+    out.unsafe_set(6, -1.0e18)
+    out.unsafe_set(7, -1.0e18)
+    return
   }
-  (across, up)
+  // (a smooth corner's curve, or a capsule's end easing into its edge, reaches two radii along it: corner.sl)
+  out.unsafe_set(0, left)
+  out.unsafe_set(1, dmax(top, y0 + 2.0 * dmax(tl, tr) + pad))
+  out.unsafe_set(2, right)
+  out.unsafe_set(3, dmin(foot, y1 - 2.0 * dmax(bl, br) - pad))
+  out.unsafe_set(4, dmax(left, x0 + 2.0 * dmax(tl, bl) + pad))
+  out.unsafe_set(5, top)
+  out.unsafe_set(6, dmin(right, x1 - 2.0 * dmax(tr, br) - pad))
+  out.unsafe_set(7, foot)
 }
 
 ///|
-/// Where two crosses meet, as two rects: the largest two of where their rects meet.
-fn meet(a : (Rect, Rect), b : (Rect, Rect)) -> (Rect, Rect) {
-  let all = [a.0.within(b.0), a.0.within(b.1), a.1.within(b.0), a.1.within(b.1)]
-  all.sort_by(fn(p, q) { q.area().compare(p.area()) })
-  (all[0], all[1])
+/// Where two crosses `a` and `b` (`8` doubles each) meet, written into `out[0..8]` as the largest two intersections
+/// (preserving index order `0..3` on ties, identical to descending `sort_by`).
+fn meet_into(out : FixedArray[Double], a : FixedArray[Double], b : FixedArray[Double]) -> Unit {
+  let c = occ_cand
+  let mut best0 = 0
+  let mut best0_area = -1.0
+  let mut best1 = 1
+  let mut best1_area = -1.0
+  for p in 0..<4 {
+    let ai = (p >> 1) * 4
+    let bi = (p & 1) * 4
+    let x0 = dmax(a.unsafe_get(ai), b.unsafe_get(bi))
+    let y0 = dmax(a.unsafe_get(ai + 1), b.unsafe_get(bi + 1))
+    let x1 = dmin(a.unsafe_get(ai + 2), b.unsafe_get(bi + 2))
+    let y1 = dmin(a.unsafe_get(ai + 3), b.unsafe_get(bi + 3))
+    let co = p * 4
+    c.unsafe_set(co, x0)
+    c.unsafe_set(co + 1, y0)
+    c.unsafe_set(co + 2, x1)
+    c.unsafe_set(co + 3, y1)
+    let area = if x1 <= x0 || y1 <= y0 { 0.0 } else { (x1 - x0) * (y1 - y0) }
+    if area > best0_area {
+      best1 = best0
+      best1_area = best0_area
+      best0 = p
+      best0_area = area
+    } else if area > best1_area {
+      best1 = p
+      best1_area = area
+    }
+  }
+  let o0 = best0 * 4
+  let o1 = best1 * 4
+  out.unsafe_set(0, c.unsafe_get(o0))
+  out.unsafe_set(1, c.unsafe_get(o0 + 1))
+  out.unsafe_set(2, c.unsafe_get(o0 + 2))
+  out.unsafe_set(3, c.unsafe_get(o0 + 3))
+  out.unsafe_set(4, c.unsafe_get(o1))
+  out.unsafe_set(5, c.unsafe_get(o1 + 1))
+  out.unsafe_set(6, c.unsafe_get(o1 + 2))
+  out.unsafe_set(7, c.unsafe_get(o1 + 3))
 }

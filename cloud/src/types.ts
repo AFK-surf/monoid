@@ -29,8 +29,19 @@ export interface AddedView { email: string; role: Role; added_by: string; added_
 /** What changed of a workspace's view, as its `workspace` event tells it (directory.ts `#told`): its lists by their
  * entries' keys (members by `sub`, stations, rigs and invitations by `id`, added by `email`). */
 export interface ViewTold { set?: Record<string, unknown>; unset?: string[]; put?: Record<string, unknown[]>; gone?: Record<string, unknown[]> }
+/** An owner of a workspace, shown alongside station workspace memberships so managers know who owns each workspace. */
+export interface WorkspaceOwnerView { name: string; email: string }
+/** One workspace a station (full or tasks-only rig) belongs to, as managers see it in `WorkspaceView.station_memberships`. */
+export interface StationMembershipItem {
+  workspace_name: string;
+  home: boolean;
+  here?: true;
+  owners: WorkspaceOwnerView[];
+}
+/** Every workspace a shared station of this workspace belongs to, home first. Single-workspace stations are omitted. */
+export interface StationMembershipsEntry { id: string; workspaces: StationMembershipItem[] }
 /** rev: the version of what the view says alike to every member (directory.ts `#told`), once a change was told so. */
-export interface WorkspaceView { rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }
+export interface WorkspaceView { rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; /** Manager-only, computed live on GET alone (never in mutation responses or pushed events): workspaces each shared station/rig in this workspace belongs to, with each workspace's owners. */ station_memberships?: StationMembershipsEntry[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }
 
 /** How far the workspace's lock goes as the cloud keeps it: null, none. */
 export interface LockHead { seq: number; hash: string; genesis: string }

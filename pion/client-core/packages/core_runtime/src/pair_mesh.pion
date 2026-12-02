@@ -1,0 +1,322 @@
+// Approving a new device face to face over the mesh (`client/core-ts/src/views/pair.ts` `served`, `dialer`): one
+// endpoint of this device's own key (the mesh's `device`, as the stations' links bind) that takes `pair::pair_alpn`
+// connections, each one stream served by the core as the trusted device (`ClientCore::pair_serve`), and through which
+// the new device dials its person's trusted devices by their ids (`PairHost`'s `dial`). Its relays are the account's
+// and its workspaces' (`autodial_targets`), retuned as they change. Bound as the account's stations are linked
+// (`reconcile_station_autodial`), closed with the session.
+
+import "base_codec"
+import "effect"
+import "mesh"
+import "sync"
+
+/// The pairing endpoint of a session: made once (`making`, asks waiting on it in `waiting`), its relays as last bound.
+struct PairMesh {
+  mut mesh : Option[mesh::Mesh]
+  mut making : Bool
+  waiting : Array[(Result[mesh::Mesh, String]) -> Unit]
+  mut relays : Array[String]
+  mut gen : Int64
+}
+
+fn PairMesh::new() -> PairMesh {
+  PairMesh::{ mesh: None, making: false, waiting: [], relays: [], gen: 0L }
+}
+
+/// The relays the pairing endpoint homes on: those of every station the account's workspaces list.
+fn pair_relays(sess : RuntimeSession, wss : Array[String] = []) -> Array[String] {
+  // (the account's and its workspaces' own, with no station listed as well, and those of the workspaces a try waits
+  // in: `ClientCore::pair_relays`)
+  let out = sess.core.pair_relays(extra=wss)
+  let targets = sess.core.autodial_targets()
+  for i in 0..<targets.length() {
+    let rs = targets[i].relays
+    for j in 0..<rs.length() {
+      if rs[j].length() > 0 && !out.contains(rs[j]) {
+        out.push(rs[j])
+      }
+    }
+    let (theirs, _) = workspace_ways(sess, targets[i].workspace)
+    for j in 0..<theirs.length() {
+      if !out.contains(theirs[j]) {
+        out.push(theirs[j])
+      }
+    }
+  }
+  out
+}
+
+/// The pairing endpoint, made where none is (`k` once it is, or why not); bound already, its relays retuned to the
+/// account's now.
+fn pair_mesh_k(sess : RuntimeSession, k : (Result[mesh::Mesh, String]) -> Unit, wss : Array[String] = []) -> Unit {
+  if sess.stopped {
+    k(Err("stopped"))
+    return
+  }
+  let pm = sess.pair_mesh
+  match pm.mesh {
+    Some(m) => {
+      let relays = pair_relays(sess, wss=wss)
+      if relays.length() > 0 {
+        m.retune(relays)
+        pm.relays = relays
+      }
+      k(Ok(m))
+      return
+    }
+    None => ()
+  }
+  pm.waiting.push(k)
+  if pm.making {
+    // (asked meanwhile through other relays too: bound on them once made)
+    let more = pair_relays(sess, wss=wss)
+    for i in 0..<more.length() {
+      if !pm.relays.contains(more[i]) {
+        pm.relays.push(more[i])
+      }
+    }
+    return
+  }
+  pm.making = true
+  let gen = sess.session_gen
+  let relays = pair_relays(sess, wss=wss)
+  pm.relays = []
+  for i in 0..<relays.length() {
+    pm.relays.push(relays[i])
+  }
+  let done = fn(r : Result[mesh::Mesh, String]) -> Unit {
+    pm.making = false
+    let ws : Array[(Result[mesh::Mesh, String]) -> Unit] = []
+    for i in 0..<pm.waiting.length() {
+      ws.push(pm.waiting[i])
+    }
+    pm.waiting.clear()
+    for i in 0..<ws.length() {
+      let f = ws[i]
+      f(r)
+    }
+  }
+  let _ = sess.core.rt.fork_quiet_named("pair mesh", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    mesh::Mesh::make_k(
+      sess.sh,
+      // (its base key the one every mesh of the session shares: `device_seed_k`)
+      runtime_mesh_store(sess),
+      mesh::Options::new(sync::pair_alpn_text(), relays),
+      fn(ex : effect::Exit[mesh::Mesh]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(m) => {
+            if sess.stopped || sess.session_gen != gen {
+              m.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
+              done(Err("stopped"))
+            } else {
+              pm.mesh = Some(m)
+              pm.gen += 1L
+              if pm.relays.length() > relays.length() {
+                m.retune(pm.relays)
+              }
+              // (its id is this device's base key: known now even before a station is linked)
+              publish_mesh_device_id(sess, m.device_id())
+              let mine = pm.gen
+              sess.core.pair_take_loop(m, fn() -> Bool { !sess.stopped && sess.pair_mesh.gen == mine }, fn() -> Unit {
+                let _ = drain_and_emit(sess)
+              })
+              done(Ok(m))
+            }
+          }
+          effect::Exit::Failed(e) => {
+            log_runtime_warn("pairing endpoint not bound: " + effect::effect_error_to_string(e))
+            done(Err(effect::effect_error_to_string(e)))
+          }
+          effect::Exit::Interrupted => done(Err("interrupted"))
+        }
+        fk(effect::Exit::Succeeded(()))
+      },
+      binding=sync::pair_mesh_binding(),
+    )
+  })
+}
+
+/// Bound once the account's stations are known, so that its trusted devices can be dialled for a new device's
+/// approval while the app is open (`hooks.lockPair`).
+fn keep_pair_mesh(sess : RuntimeSession) -> Unit {
+  if sess.stopped || sess.core.device_kind != "app" || pair_relays(sess).length() == 0 {
+    return
+  }
+  pair_mesh_k(sess, fn(_ : Result[mesh::Mesh, String]) -> Unit { () })
+}
+
+/// The new device's way to a trusted device (`dialer.open`), through the pairing endpoint.
+fn pair_dial_k(sess : RuntimeSession, id : String, wss : Array[String], k : (Result[sync::PairDuplex, String]) -> Unit) -> Unit {
+  // (through the relays of the workspaces it waits in too, followed here or not: `begin`'s `relays`)
+  pair_mesh_k(sess, wss=wss, fn(r : Result[mesh::Mesh, String]) -> Unit {
+    match r {
+      Ok(m) => sync::pair_connect_k(sess.core.rt, m, id, fn() -> Unit { let _ = drain_and_emit(sess) }, k)
+      Err(e) => k(Err(e))
+    }
+  })
+}
+
+/// Whether a cloud refusal said as `code (status)` is a 4xx but 408 and 429: asking again cannot help.
+fn pair_cred_final(message : String) -> Bool {
+  let n = message.length()
+  if n < 5 || message.code_unit_at(n - 1) != 41 || message.code_unit_at(n - 5) != 40 {
+    return false
+  }
+  let status = message.slice(n - 4, n - 1)
+  status.starts_with("4") && status != "408" && status != "429"
+}
+
+/// The new device's member credential for workspace `ws`, for its main endpoint (`credential(ws, base, …)`).
+fn pair_credential_k(sess : RuntimeSession, ws : String, k : (Result[String, sync::PairCredError]) -> Unit) -> Unit {
+  let device = sess.core.device_id
+  let cs = match sess.cloud {
+    Some(c) => c
+    None => {
+      k(Err(sync::PairCredError::{ message: "no cloud", final_: true }))
+      return
+    }
+  }
+  if device.length() == 0 || !sess.core.can_read_workspace(ws) {
+    k(Err(sync::PairCredError::{ message: "workspace access revoked", final_: true }))
+    return
+  }
+  // (in a task of its own: asked from a call answered as it comes, outside any)
+  let gen = sess.session_gen
+  let _ = sess.core.rt.fork_quiet_named("pair credential", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cs.fetch_member_credential_k(ws, device, pion_core_wall_now_ms() / 1000L, fn(ex : effect::Exit[sync::MemberCredential]) -> Unit {
+      fk(effect::Exit::Succeeded(()))
+      if sess.stopped || sess.session_gen != gen {
+        k(Err(sync::PairCredError::{ message: "account_context_changed", final_: true }))
+        return
+      }
+      match ex {
+        effect::Exit::Succeeded(mc) => k(Ok(mc.credential))
+        effect::Exit::Failed(e) => {
+          let message = effect::effect_error_to_string(e)
+          k(Err(sync::PairCredError::{ message: message, final_: pair_cred_final(message) }))
+        }
+        effect::Exit::Interrupted => k(Err(sync::PairCredError::{ message: "interrupted", final_: false }))
+      }
+      let _ = drain_and_emit(sess)
+    })
+  })
+}
+
+/// The core's pairing hooks: randomness, credentials and the dialer.
+fn wire_pair_hooks(sess : RuntimeSession) -> Unit {
+  sess.core.set_pair_random(fn(n : Int) -> Bytes { sess.sh.random(n) })
+  sess.core.set_pair_host(sync::PairHost::new(
+    fn(ws : String, k : (Result[String, sync::PairCredError]) -> Unit) -> Unit { pair_credential_k(sess, ws, k) },
+    fn(id : String, wss : Array[String], k : (Result[sync::PairDuplex, String]) -> Unit) -> Unit { pair_dial_k(sess, id, wss, k) },
+  ))
+}
+
+/// This device's base key, made once and shared by every endpoint of the session (the stations' links and the pairing
+/// one): a first start's endpoints made at once all wait on the one read, and on the one key drawn where none is kept,
+/// never each drawing its own.
+struct DeviceSeed {
+  mut seed : Option[Bytes]
+  // the one read (and draw) under way: each who asks waits on it in its own task
+  mut pending : Option[effect::Deferred[Option[Bytes]]]
+}
+
+fn DeviceSeed::new() -> DeviceSeed {
+  DeviceSeed::{ seed: None, pending: None }
+}
+
+fn device_seed_k(sess : RuntimeSession, k : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit {
+  let ds = sess.device_seed
+  match ds.seed {
+    Some(s) => {
+      k(effect::Exit::Succeeded(Some(s)))
+      return
+    }
+    None => ()
+  }
+  let d = match ds.pending {
+    Some(d) => d
+    None => {
+      let d : effect::Deferred[Option[Bytes]] = effect::Deferred::new()
+      ds.pending = Some(d)
+      let base = mesh::shell_store(sess.sh)
+      // (read, and drawn where none is kept, in a task of its own: never in one of those that wait on it)
+      let _ = sess.core.rt.fork_quiet_named("device seed", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        let done = fn(ex : effect::Exit[Option[Bytes]]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(Some(s)) => {
+              ds.seed = Some(s)
+              let _ = d.succeed(Some(s))
+            }
+            effect::Exit::Failed(e) => {
+              // (failed: the next who asks reads again)
+              ds.pending = None
+              let _ = d.fail(e)
+            }
+            _ => {
+              ds.pending = None
+              let _ = d.fail(effect::EffectError::Custom("device key not read"))
+            }
+          }
+          fk(effect::Exit::Succeeded(()))
+        }
+        base.get_k(mesh::device_key, fn(ex : effect::Exit[Option[Bytes]]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(Some(s)) => if s.length() == 32 {
+              done(effect::Exit::Succeeded(Some(s)))
+              return
+            }
+            effect::Exit::Succeeded(None) => ()
+            other => {
+              done(other)
+              return
+            }
+          }
+          // (none kept, or not a key: drawn once, as the mesh draws it, and kept before anyone uses it)
+          let drawn = sess.sh.random(32)
+          base.set_k(mesh::device_key, drawn, fn(sex : effect::Exit[Unit]) -> Unit {
+            match sex {
+              effect::Exit::Succeeded(_) => done(effect::Exit::Succeeded(Some(drawn)))
+              effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
+              effect::Exit::Interrupted => done(effect::Exit::Interrupted)
+            }
+          })
+        })
+      })
+      d
+    }
+  }
+  d.wait_k(k)
+}
+
+/// The store every mesh of the session keeps its state in: the host's, its base key through `device_seed_k`.
+fn runtime_mesh_store(sess : RuntimeSession) -> mesh::Store {
+  let base = mesh::shell_store(sess.sh)
+  mesh::Store::{
+    get_k: fn(key : String, k : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit {
+      if key == mesh::device_key {
+        device_seed_k(sess, k)
+      } else {
+        let f = base.get_k
+        f(key, k)
+      }
+    },
+    set_k: fn(key : String, value : Bytes, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      if key == mesh::device_key {
+        sess.device_seed.seed = Some(value)
+      }
+      let f = base.set_k
+      f(key, value, k)
+    },
+  }
+}
+
+/// The pairing endpoint closed with the session (`stop_runtime_session`).
+fn close_pair_mesh(sess : RuntimeSession) -> Unit {
+  let pm = sess.pair_mesh
+  pm.gen += 1L
+  match pm.mesh {
+    Some(m) => m.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
+    None => ()
+  }
+  pm.mesh = None
+}

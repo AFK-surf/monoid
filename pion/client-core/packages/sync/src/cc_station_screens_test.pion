@@ -135,3 +135,57 @@ test "terminals: read as shown, a station from before outdated, an older read la
   let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen, 2L)
   sc_must(sc_sub(core, 4, "terminals").contains("\"waiting\":true"), "waiting while confirmed again")
 }
+
+fn sc_put_chat(core : ClientCore, station : String, id : String, ord : Double, session : String, json : String) -> Unit {
+  let _ = core.db.run(sql_chat_upsert(), params=[
+    base_codec::json_str(station),
+    base_codec::json_str(id),
+    base_codec::json_int(0),
+    base_codec::json_num(ord),
+    base_codec::json_int(4),
+    base_codec::json_str(session),
+    base_codec::json_null(),
+    base_codec::json_int64(1000L),
+    base_codec::json_null(),
+    base_codec::json_int(0),
+    base_codec::json_int(0),
+    base_codec::json_int(0),
+    base_codec::json_null(),
+    base_codec::json_int(0),
+    base_codec::json_int(0),
+    base_codec::json_str(json),
+  ])
+}
+
+test "screens: the chat a screen names is the session's own, else the first listed it is among the agents of (chat_agent)" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  let station = OPS_WS + "/st1"
+  // a chat led by `s-lead` with `s-second` among its agents, and `s-own`'s own chat listed after another naming it
+  sc_put_chat(core, station, "c-lead", 1.0, "s-lead", "{\"id\":\"c-lead\",\"session\":\"s-lead\",\"title\":\"Lead chat\",\"agents\":[{\"key\":\"s-lead\"},{\"key\":\"s-second\"},{\"key\":\"s-own\"}]}")
+  sc_put_chat(core, station, "c-own", 2.0, "s-own", "{\"id\":\"c-own\",\"session\":\"s-own\",\"title\":\"Own chat\",\"agents\":[{\"key\":\"s-own\"}]}")
+  sc_put_chat(core, station, "c-bare", 3.0, "s-bare", "{\"id\":\"c-bare\",\"session\":\"s-bare\",\"agents\":[{\"key\":\"s-third\"}]}")
+  let _ = sc_sub(core, 1, "screens")
+  let _ = rt.run_ready()
+  st.answer(
+    200,
+    "{\"screens\":[{\"id\":\"browser:1\",\"kind\":\"browser\",\"title\":\"A\",\"openedBy\":\"s-second\"},{\"id\":\"browser:2\",\"kind\":\"browser\",\"title\":\"B\",\"openedBy\":\"s-own\"},{\"id\":\"browser:3\",\"kind\":\"browser\",\"title\":\"C\",\"openedBy\":\"s-third\"},{\"id\":\"browser:4\",\"kind\":\"browser\",\"title\":\"D\",\"openedBy\":\"s-nobody\"}],\"browser\":true}",
+  )
+  let _ = rt.run_ready()
+  let xs = sc_list(sc_value(sc_sub(core, 2, "screens")), "screens")
+  sc_must(xs.length() == 4, "four tabs")
+  let chat_of = fn(id : String) -> String {
+    for i in 0..<xs.length() {
+      if sc_field(xs[i], "id") == "\"" + id + "\"" {
+        return sc_field(xs[i], "chat")
+      }
+    }
+    "missing"
+  }
+  sc_must(chat_of("browser:1").contains("Lead chat") && chat_of("browser:1").contains("/chats/c-lead"), "a second agent's: the chat it is among the agents of: " + chat_of("browser:1"))
+  sc_must(chat_of("browser:2").contains("Own chat") && chat_of("browser:2").contains("/chats/c-own"), "its own chat over one listed before it: " + chat_of("browser:2"))
+  sc_must(chat_of("browser:3").contains("/chats/c-bare") && chat_of("browser:3").contains("\"title\":\"一个对话\""), "one with no title: " + chat_of("browser:3"))
+  sc_must(chat_of("browser:4") == "absent", "none: " + chat_of("browser:4"))
+}

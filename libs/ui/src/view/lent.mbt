@@ -95,7 +95,10 @@ fn lent_index_get(keys : FixedArray[Int], vals : FixedArray[Int], at : Int) -> I
 fn lent_search(idx : LentIndex, target : View) -> Int {
   let views = idx.views
   let n = views.length()
-  if n > 4 && !idx.idx_dirty && idx.idx_keys.length() > 0 {
+  if n > 4 {
+    if idx.idx_dirty || idx.idx_keys.length() < n * 2 + 4 {
+      lent_rebuild_index(idx)
+    }
     let h = lent_index_get(idx.idx_keys, idx.idx_vals, target.at)
     if h >= 0 {
       return if views.unsafe_get(h).same(target) { h } else { -1 }
@@ -273,18 +276,33 @@ fn lent_find(idx : LentIndex, self : View) -> Int {
     }
     let keys = idx.idx_keys
     let vals = idx.idx_vals
-    let h0 = lent_index_get(keys, vals, self.at)
-    if h0 >= 0 {
-      let lender = views.unsafe_get(h0)
-      if lender.gen == self.gen && physical_equal(lender.tree, tree) {
-        return h0
-      }
-    } else if h0 == -2 {
-      for j = 0; j < n_lenders; j = j + 1 {
-        let lender = views.unsafe_get(j)
-        if lender.at == self.at && lender.gen == self.gen && physical_equal(lender.tree, tree) {
-          return j
+    let mask = keys.length() - 1
+    let sat = self.at
+    if sat >= 0 {
+      let mut slot = (sat * 0x9e3779b1) & mask
+      while true {
+        let k = keys.unsafe_get(slot)
+        if k == sat {
+          let h0 = vals.unsafe_get(slot)
+          if h0 >= 0 {
+            let lender = views.unsafe_get(h0)
+            if lender.gen == self.gen && physical_equal(lender.tree, tree) {
+              return h0
+            }
+          } else if h0 == -2 {
+            for j = 0; j < n_lenders; j = j + 1 {
+              let lender = views.unsafe_get(j)
+              if lender.at == sat && lender.gen == self.gen && physical_equal(lender.tree, tree) {
+                return j
+              }
+            }
+          }
+          break
         }
+        if k < 0 {
+          break
+        }
+        slot = (slot + 1) & mask
       }
     }
     guard self.live() is Some(first_n) else { return -1 }
@@ -294,20 +312,31 @@ fn lent_find(idx : LentIndex, self : View) -> Int {
       if !n.live {
         return -1
       }
-      let h = lent_index_get(keys, vals, cur)
-      if h >= 0 {
-        let lender = views.unsafe_get(h)
-        if lender.gen == n.gen && physical_equal(lender.tree, tree) {
-          return h
-        }
-      } else if h == -2 {
-        let gen = n.gen
-        for j = 0; j < n_lenders; j = j + 1 {
-          let lender = views.unsafe_get(j)
-          if lender.at == cur && lender.gen == gen && physical_equal(lender.tree, tree) {
-            return j
+      let mut slot = (cur * 0x9e3779b1) & mask
+      while true {
+        let k = keys.unsafe_get(slot)
+        if k == cur {
+          let h = vals.unsafe_get(slot)
+          if h >= 0 {
+            let lender = views.unsafe_get(h)
+            if lender.gen == n.gen && physical_equal(lender.tree, tree) {
+              return h
+            }
+          } else if h == -2 {
+            let gen = n.gen
+            for j = 0; j < n_lenders; j = j + 1 {
+              let lender = views.unsafe_get(j)
+              if lender.at == cur && lender.gen == gen && physical_equal(lender.tree, tree) {
+                return j
+              }
+            }
           }
+          break
         }
+        if k < 0 {
+          break
+        }
+        slot = (slot + 1) & mask
       }
       cur = n.parent
     }

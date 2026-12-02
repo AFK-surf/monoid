@@ -348,7 +348,8 @@ export class DirectoryAdmin {
       }
     });
     if (subs.length > 0) {
-      this.#host.changed(workspace, false);
+      this.#host.changed(workspace, false, [], null, "all", this.#db.peerWorkspaces(workspace).length > 0);
+      this.#host.notifyStationPeers(workspace);
       this.#host.tell(subs, LIST);
     }
     const { joined, added, already } = rest.length > 0 ? this.#host.addEmails(by, workspace, "owner", rest) : { joined: [], added: [], already: [] };

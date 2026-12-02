@@ -8,7 +8,7 @@ use iroh::endpoint::{Connection, RecvStream, SendStream};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::net::{SocketRead, SocketWrite, open_unix, tell_unix};
+use crate::net::{SocketRead, SocketWrite, open_unix, open_unix_routed, tell_unix};
 use crate::screen_dgram::{AckRx, KEYFRAME_FRAME, MediaIn, MediaOut, MediaRx};
 use crate::screen_tap::ScreenTap;
 use crate::{Answer, Done, Handle, Inner, err, id_of, str_of, tally};
@@ -366,9 +366,15 @@ impl Inner {
     }
 
     /// A stream given to the Unix socket at `path` (`istream.hand`): connected, `head` written, carried. Reset where
-    /// the socket does not take it.
+    /// the socket does not take it. Exits immediately if the stream is reset (or its connection closes) while retrying.
     async fn hand(self: &Arc<Self>, id: u64, halves: Arc<Halves>, path: &str, head: &[u8]) -> Result<(), String> {
-        match open_unix(path, head).await {
+        let mut reset = halves.reset.subscribe();
+        let opened = tokio::select! {
+            biased;
+            _ = reset.wait_for(Option::is_some) => Err("stream reset".to_string()),
+            res = open_unix(path, head) => res,
+        };
+        match opened {
             Ok((read, write)) => {
                 self.pipe(id, halves, read, write).await;
                 Ok(())
@@ -1019,7 +1025,7 @@ impl Inner {
                                 if routed {
                                     for k in 0..fronts.len() {
                                         let front = &fronts[start.wrapping_add(k) % fronts.len()];
-                                        match open_unix(front, &head).await {
+                                        match open_unix_routed(front, &head).await {
                                             Ok((read, write)) => {
                                                 // Node told the index went elsewhere only once it has: else it waits for it.
                                                 let skip = skip_head(on, id, index);
@@ -1042,17 +1048,26 @@ impl Inner {
                                 Err(e) => Found::NotGiven(e),
                             }
                         };
-                        let found = tokio::select! {
+                        enum FindOutcome {
+                            Reset,
+                            ConnClosed,
+                            Done(Found),
+                        }
+                        let outcome = tokio::select! {
                             biased;
-                            _ = reset.wait_for(Option::is_some) => None,
-                            found = finding => Some(found),
+                            _ = reset.wait_for(Option::is_some) => FindOutcome::Reset,
+                            _ = conn.closed() => FindOutcome::ConnClosed,
+                            found = finding => FindOutcome::Done(found),
                         };
-                        match found {
+                        match outcome {
+                            FindOutcome::ConnClosed => {
+                                inner.reset_stream(id).await;
+                            }
                             // Let go by whoever reset it: its halves stopped here too, with its code. Node, which takes a
                             // connection's streams in order, is told to pass over one it never had, or, where it may
                             // have been told of it already (or it is the first, which cannot be passed over), the
                             // connection is closed: neither waits for it then.
-                            None => {
+                            FindOutcome::Reset => {
                                 let code = reset.borrow().unwrap_or(0);
                                 if let Some(send) = halves.send.lock().await.as_mut() {
                                     let _ = send.reset(code.into());
@@ -1071,15 +1086,19 @@ impl Inner {
                                     }
                                 }
                             }
-                            Some(Found::Carry(read, write)) => inner.pipe(id, halves, read, write).await,
-                            Some(Found::IndexLost) => {
+                            FindOutcome::Done(Found::Carry(read, write)) => inner.pipe(id, halves, read, write).await,
+                            FindOutcome::Done(Found::IndexLost) => {
                                 conn.close(0u32.into(), b"stream index lost");
                                 inner.reset_stream(id).await;
                             }
-                            Some(Found::NotGiven(e)) => {
+                            FindOutcome::Done(Found::NotGiven(e)) => {
                                 inner.reset_stream(id).await;
                                 crate::log::info(&format!("mesh: a stream not given: {e}"));
-                                skip_or_close(&conn, &path, on, id, index).await;
+                                tokio::select! {
+                                    biased;
+                                    _ = conn.closed() => {}
+                                    _ = skip_or_close(&conn, &path, on, id, index) => {}
+                                }
                             }
                         }
                     });

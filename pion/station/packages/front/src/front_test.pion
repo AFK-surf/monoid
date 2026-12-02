@@ -1558,3 +1558,80 @@ test "G1 MeshRunner contract & fuzz: ConnClose, close+conn, unknown op, and fuzz
   assert(final_close.json.contains("1002"))
   assert(final_close.json.contains("\"forget\":true"))
 }
+
+test "mesh: istream.hand failure emits streamNotHanded event without hanging openBi caller" {
+  let env = MockEnv::new()
+  let ended : Array[Bool] = []
+  let (runner, accept_id) = boot_mesh(env, ended)
+
+  env.push_done(accept_id, "{\"id\":201}")
+  drain_mesh(runner)
+  let r0 = match env.find_last_op("tcp.read") {
+    Some(c) => c
+    None => panic("expected r0")
+  }
+  let bind_req = front_wire::encode_ask_line(
+    base_codec::json_int(1),
+    front_wire::bind_ask(
+      "/tmp/mesh-hand-fail.sock",
+      "00112233",
+      base_codec::json_obj([
+        ("discovery", base_codec::json_bool(false)),
+        ("alpns", base_codec::json_arr([base_codec::json_str("6162")])),
+      ]),
+    ),
+  ) + "\n"
+  env.push_done(r0.id, "{}", bytes=Some(bind_req.to_bytes()))
+  drain_mesh(runner)
+  let ib = match env.find_last_op("iroh.bind") {
+    Some(c) => c
+    None => panic("expected iroh.bind")
+  }
+  env.push_done(ib.id, "{\"id\":601}")
+  drain_mesh(runner)
+  let sub = match env.find_last_op("iroh.meshSubscribe") {
+    Some(c) => c
+    None => panic("expected iroh.meshSubscribe")
+  }
+  env.push_done(sub.id, "{}")
+  drain_mesh(runner)
+  flush_outbox(env, runner)
+
+  let r_open = match env.find_last_op("tcp.read") {
+    Some(c) => c
+    None => panic("expected tcp.read for openBi")
+  }
+  let open_bi_line = front_wire::encode_ask_line(
+    base_codec::json_int(70),
+    front_wire::open_bi_ask(base_codec::json_int(2002)),
+  ) + "\n"
+  env.push_done(r_open.id, "{}", bytes=Some(open_bi_line.to_bytes()))
+  drain_mesh(runner)
+
+  let open_bi_call = match env.find_last_op("conn.openBi") {
+    Some(c) => c
+    None => panic("expected conn.openBi")
+  }
+  env.push_done(open_bi_call.id, "{\"id\":9901}")
+  drain_mesh(runner)
+  flush_outbox(env, runner)
+
+  let hand_call = match env.find_last_op("istream.hand") {
+    Some(c) => c
+    None => panic("expected istream.hand")
+  }
+  // Simulate local Unix socket ECONNREFUSED after retry budget exhausted.
+  env.push_done(hand_call.id, "", error="Connection refused (os error 61)")
+  drain_mesh(runner)
+  flush_outbox(env, runner)
+
+  let writes = env.all_writes_text()
+  let mut saw_event = false
+  for i in 0..<writes.length() {
+    let w = writes[i]
+    if w.contains("\"event\":\"streamNotHanded\"") && w.contains("\"stream\":9901") && w.contains("\"conn\":2002") && w.contains("Connection refused") {
+      saw_event = true
+    }
+  }
+  assert(saw_event)
+}

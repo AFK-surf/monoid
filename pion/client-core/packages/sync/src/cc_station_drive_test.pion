@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "effect"
+import "store"
 
 fn dr_sub(core : ClientCore, id : Int, path : String) -> String {
   match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"drive\",\"station\":\"" + OPS_WS + "/st1\",\"root\":\"/data\",\"path\":\"" + path + "\"}}") {
@@ -59,4 +60,28 @@ test "drive: a folder read as shown and again as shown again, its entries in wor
   let failed = dr_sub(core, 6, "c")
   dr_must(failed.contains("\"error\""), "why said: " + failed)
   dr_must(core.local_outbox.total_outbox_count() == 0, "never through the outbox")
+}
+
+test "drive: a station with no link mounted says it is offline, by its name, where nothing of the folder is held" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true},{\"id\":\"st2\",\"name\":\"Osaka\",\"online\":true}]}", confirmed=Some(1000L))
+  let sub_of = fn(id : Int, station : String) -> String {
+    match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"drive\",\"station\":\"" + station + "\",\"root\":\"/data\",\"path\":\"a\"}}") {
+      Some((txt, _)) => txt
+      None => ""
+    }
+  }
+  // a station of the workspace with no link mounted here: offline, said, not a wait, nothing asked of it
+  let seen = st.seen.length()
+  let other = sub_of(1, OPS_WS + "/st2")
+  dr_must(other.contains("\"code\":\"offline\"") && other.contains("Osaka 离线"), "offline by its name: " + other)
+  dr_must(!other.contains("\"waiting\""), "no wait: " + other)
+  let _ = rt.run_ready()
+  dr_must(st.seen.length() == seen, "nothing asked")
+  // the station linked: read as before, no offline word
+  let linked = sub_of(2, OPS_WS + "/st1")
+  dr_must(linked.contains("\"waiting\":true") && !linked.contains("offline"), "linked waits for its read: " + linked)
 }

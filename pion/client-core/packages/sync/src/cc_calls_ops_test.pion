@@ -124,26 +124,26 @@ test "cloud op: workspace.rename goes to the executor as the account named and a
   })
   let now = core.handle_wire("{\"id\":11,\"call\":\"workspace.rename\",\"params\":{\"account\":\"u-alice\",\"workspace\":\"" + OPS_WS + "\",\"name\":\"Core\"}}")
   match now {
-    Some((txt, _)) => debug_assert(false, "answered at once: " + txt)
+    Some((txt, _)) => cc_calls_ops_must(false, "answered at once: " + txt)
     None => ()
   }
-  debug_assert(asked.length() == 1, "one cloud request")
+  cc_calls_ops_must(asked.length() == 1, "one cloud request")
   let (sub, m, p, body) = asked[0]
-  debug_assert(sub == "u-alice" && m == "PATCH" && p == "/v1/workspaces/" + OPS_WS, "PATCH /v1/workspaces/<ws> as u-alice")
-  debug_assert(body == "{\"name\":\"Core\"}", "body as ops.ts picks it: " + body)
+  cc_calls_ops_must(sub == "u-alice" && m == "PATCH" && p == "/v1/workspaces/" + OPS_WS, "PATCH /v1/workspaces/<ws> as u-alice")
+  cc_calls_ops_must(body == "{\"name\":\"Core\"}", "body as ops.ts picks it: " + body)
   held[0](Ok(base_codec::json_obj([("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("Core"))])))
   let frames = ops_frames(core)
   match ok_value(frame_of(frames, 11)) {
-    Some(v) => debug_assert(j_str(v, "name") == "Core", "answer passed through")
-    None => debug_assert(false, "expected ok for 11")
+    Some(v) => cc_calls_ops_must(j_str(v, "name") == "Core", "answer passed through")
+    None => cc_calls_ops_must(false, "expected ok for 11")
   }
-  debug_assert(st.seen.length() == 0 && core.local_outbox.pending_overlay_count() == 0, "never a station request nor an outbox entry")
+  cc_calls_ops_must(st.seen.length() == 0 && core.local_outbox.pending_overlay_count() == 0, "never a station request nor an outbox entry")
 
   // The cloud's refusal is the call's error, its code as the cloud said it.
   let _ = core.handle_wire("{\"id\":12,\"call\":\"workspace.delete\",\"params\":{\"account\":\"u-alice\",\"workspace\":\"" + OPS_WS + "\"}}")
   held[1](Err(cloud_error("zh", "https://app.still.fail", "forbidden")))
   let f12 = frame_of(ops_frames(core), 12)
-  debug_assert(err_code(f12) == "forbidden", "forbidden passed through")
+  cc_calls_ops_must(err_code(f12) == "forbidden", "forbidden passed through")
 }
 
 test "cloud op: refused without a session, for an account not held, without an executor, and for a safe-mode roster" {
@@ -155,33 +155,33 @@ test "cloud op: refused without a session, for an account not held, without an e
   let wire = "{\"id\":21,\"call\":\"workspace.removeMember\",\"params\":{\"account\":\"u-alice\",\"workspace\":\"" + OPS_WS + "\",\"member\":\"u-bob\"}}"
   // No executor wired (headless): said so.
   match core.handle_wire("{\"id\":20,\"call\":\"workspace.rename\",\"params\":{\"account\":\"u-alice\",\"workspace\":\"" + OPS_WS + "\",\"name\":\"X\"}}") {
-    Some((txt, _)) => debug_assert(txt.contains("cloud_transport_required"), "no executor: " + txt)
-    None => debug_assert(false, "expected an answer")
+    Some((txt, _)) => cc_calls_ops_must(txt.contains("cloud_transport_required"), "no executor: " + txt)
+    None => cc_calls_ops_must(false, "expected an answer")
   }
   core.set_cloud_op_executor(fn(_s : String, _m : String, _p : String, _b : Option[base_codec::Json], _may : () -> Bool, _k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     asked += 1
   })
   // An account the core holds no session of.
   match core.handle_wire("{\"id\":22,\"call\":\"workspace.rename\",\"params\":{\"account\":\"u-mallory\",\"workspace\":\"" + OPS_WS + "\",\"name\":\"X\"}}") {
-    Some((txt, _)) => debug_assert(txt.contains("signed_out") && txt.contains(i18n::tr("zh", "core-logic.accounts.signed_out")), "signed_out: " + txt)
-    None => debug_assert(false, "expected signed_out")
+    Some((txt, _)) => cc_calls_ops_must(txt.contains("signed_out") && txt.contains(i18n::tr("zh", "core-logic.accounts.signed_out")), "signed_out: " + txt)
+    None => cc_calls_ops_must(false, "expected signed_out")
   }
   // A safe-mode workspace's roster is the lock's to sign first: refused, nothing sent.
   sim_db.workspaces.set(OPS_WS, ("{\"id\":\"" + OPS_WS + "\",\"name\":\"Core\",\"locked\":true,\"members\":[],\"stations\":[]}", None))
   match core.handle_wire(wire) {
-    Some((txt, _)) => debug_assert(txt.contains("lock_not_signer"), "safe-mode roster refused: " + txt)
-    None => debug_assert(false, "expected lock_not_signer")
+    Some((txt, _)) => cc_calls_ops_must(txt.contains("lock_not_signer"), "safe-mode roster refused: " + txt)
+    None => cc_calls_ops_must(false, "expected lock_not_signer")
   }
   // A rename of the same workspace is no roster change: it goes.
   let _ = core.handle_wire("{\"id\":23,\"call\":\"workspace.rename\",\"params\":{\"account\":\"u-alice\",\"workspace\":\"" + OPS_WS + "\",\"name\":\"Y\"}}")
-  debug_assert(asked == 1, "only the rename went to the cloud")
+  cc_calls_ops_must(asked == 1, "only the rename went to the cloud")
   // Signed out: refused at once.
   core.membership.set_unauthenticated(true)
   match core.handle_wire("{\"id\":24,\"call\":\"workspace.rename\",\"params\":{\"account\":\"u-alice\",\"workspace\":\"" + OPS_WS + "\",\"name\":\"Z\"}}") {
-    Some((txt, _)) => debug_assert(txt.contains("signed_out"), "unauthenticated: " + txt)
-    None => debug_assert(false, "expected signed_out")
+    Some((txt, _)) => cc_calls_ops_must(txt.contains("signed_out"), "unauthenticated: " + txt)
+    None => cc_calls_ops_must(false, "expected signed_out")
   }
-  debug_assert(asked == 1, "nothing more sent")
+  cc_calls_ops_must(asked == 1, "nothing more sent")
 }
 
 fn ops_shell(rt : effect::Runtime, pending : Array[(Int64, String, base_codec::Json)]) -> shell::Shell {
@@ -249,29 +249,29 @@ test "cloud_op_k: bearer, answer, 401 refreshed once and asked again, a second 4
   // 1. Success: bearer and JSON body sent, answer parsed.
   run("PATCH", "/v1/workspaces/W", Some(base_codec::json_obj([("name", base_codec::json_str("Core"))])))
   let (id1, op1, args1) = pending[0]
-  debug_assert(op1 == "fetch" && j_str(args1, "url") == "https://cloud.example/v1/workspaces/W" && j_str(args1, "method") == "PATCH", "PATCH url")
-  debug_assert(header_of(args1, "authorization") == "Bearer tok-old" && header_of(args1, "content-type") == "application/json", "bearer + json")
+  cc_calls_ops_must(op1 == "fetch" && j_str(args1, "url") == "https://cloud.example/v1/workspaces/W" && j_str(args1, "method") == "PATCH", "PATCH url")
+  cc_calls_ops_must(header_of(args1, "authorization") == "Bearer tok-old" && header_of(args1, "content-type") == "application/json", "bearer + json")
   http_answer(sh, id1, 200, "{\"id\":\"W\"}")
   let _ = rt.run_ready()
   match got[0] {
-    Ok(v) => debug_assert(j_str(v, "id") == "W", "answer")
-    Err(_) => debug_assert(false, "expected ok")
+    Ok(v) => cc_calls_ops_must(j_str(v, "id") == "W", "answer")
+    Err(_) => cc_calls_ops_must(false, "expected ok")
   }
 
   // 2. 401: refreshed once, asked again with the new token, its answer the call's.
   run("DELETE", "/v1/me/picture", None)
   let (id2, _, args2) = pending[1]
-  debug_assert(header_of(args2, "content-type") == "", "no body, no content-type")
+  cc_calls_ops_must(header_of(args2, "content-type") == "", "no body, no content-type")
   http_answer(sh, id2, 401, "{\"error\":\"unauthorized\"}")
   let _ = rt.run_ready()
-  debug_assert(refreshes[0] == 1 && pending.length() == 3, "refreshed once and asked again")
+  cc_calls_ops_must(refreshes[0] == 1 && pending.length() == 3, "refreshed once and asked again")
   let (id3, _, args3) = pending[2]
-  debug_assert(header_of(args3, "authorization") == "Bearer tok-new", "asked again with the refreshed token")
+  cc_calls_ops_must(header_of(args3, "authorization") == "Bearer tok-new", "asked again with the refreshed token")
   http_answer(sh, id3, 200, "")
   let _ = rt.run_ready()
   match got[1] {
-    Ok(v) => debug_assert(base_codec::json_stringify(v) == "{}", "an unreadable body counts as {}")
-    Err(_) => debug_assert(false, "expected ok after refresh")
+    Ok(v) => cc_calls_ops_must(base_codec::json_stringify(v) == "{}", "an unreadable body counts as {}")
+    Err(_) => cc_calls_ops_must(false, "expected ok after refresh")
   }
 
   // 3. A second 401 is the answer (no loop).
@@ -280,10 +280,10 @@ test "cloud_op_k: bearer, answer, 401 refreshed once and asked again, a second 4
   let _ = rt.run_ready()
   http_answer(sh, pending[4].0, 401, "{\"error\":\"invalid_session\"}")
   let _ = rt.run_ready()
-  debug_assert(pending.length() == 5 && refreshes[0] == 2, "two requests, one refresh")
+  cc_calls_ops_must(pending.length() == 5 && refreshes[0] == 2, "two requests, one refresh")
   match got[2] {
-    Err(e) => debug_assert(e.code == "invalid_session" && e.message == i18n::tr("zh", "core-misc.cloud.invalid_session"), "invalid_session in words")
-    Ok(_) => debug_assert(false, "expected the second 401")
+    Err(e) => cc_calls_ops_must(e.code == "invalid_session" && e.message == i18n::tr("zh", "core-misc.cloud.invalid_session"), "invalid_session in words")
+    Ok(_) => cc_calls_ops_must(false, "expected the second 401")
   }
 
   // 4. 4xx in the person's words; a code without words said as it is; none: http_<status>.
@@ -291,15 +291,15 @@ test "cloud_op_k: bearer, answer, 401 refreshed once and asked again, a second 4
   http_answer(sh, pending[5].0, 403, "{\"error\":\"forbidden\"}")
   let _ = rt.run_ready()
   match got[3] {
-    Err(e) => debug_assert(e.code == "forbidden" && e.message == i18n::tr("zh", "core-misc.cloud.forbidden"), "forbidden in words")
-    Ok(_) => debug_assert(false, "expected forbidden")
+    Err(e) => cc_calls_ops_must(e.code == "forbidden" && e.message == i18n::tr("zh", "core-misc.cloud.forbidden"), "forbidden in words")
+    Ok(_) => cc_calls_ops_must(false, "expected forbidden")
   }
   run("POST", "/v1/workspaces", None)
   http_answer(sh, pending[6].0, 500, "oops")
   let _ = rt.run_ready()
   match got[4] {
-    Err(e) => debug_assert(e.code == "http_500" && e.message == "http_500", "http_500")
-    Ok(_) => debug_assert(false, "expected http_500")
+    Err(e) => cc_calls_ops_must(e.code == "http_500" && e.message == "http_500", "http_500")
+    Ok(_) => cc_calls_ops_must(false, "expected http_500")
   }
 
   // 5. The network failed: a host failure in words.
@@ -307,17 +307,17 @@ test "cloud_op_k: bearer, answer, 401 refreshed once and asked again, a second 4
   sh.refuse(pending[7].0, "connection refused")
   let _ = rt.run_ready()
   match got[5] {
-    Err(e) => debug_assert(e.code == "host" && e.message == i18n::tr("zh", "core-misc.host.network"), "host network: " + e.message)
-    Ok(_) => debug_assert(false, "expected host failure")
+    Err(e) => cc_calls_ops_must(e.code == "host" && e.message == i18n::tr("zh", "core-misc.host.network"), "host network: " + e.message)
+    Ok(_) => cc_calls_ops_must(false, "expected host failure")
   }
 
   // 6. The session it was asked in ended: nothing goes out.
   current[0] = false
   run("POST", "/v1/workspaces", None)
-  debug_assert(pending.length() == 8, "no request after the session ended")
+  cc_calls_ops_must(pending.length() == 8, "no request after the session ended")
   match got[6] {
-    Err(e) => debug_assert(e.code == "session_invalidated", "session_invalidated")
-    Ok(_) => debug_assert(false, "expected session_invalidated")
+    Err(e) => cc_calls_ops_must(e.code == "session_invalidated", "session_invalidated")
+    Ok(_) => cc_calls_ops_must(false, "expected session_invalidated")
   }
 }
 
@@ -326,35 +326,35 @@ test "cloud_op_rereads and cloud_op_lock_workspace follow afterWrite and rosterO
   let none = base_codec::json_obj([])
   let view_n = base_codec::json_obj([("id", base_codec::json_str("N")), ("members", base_codec::json_arr([]))])
   let made = cloud_op_rereads("u1", "POST", "/v1/workspaces", view_n, mine)
-  debug_assert(made.me && made.workspaces == ["N"], "made: /v1/me and its view")
+  cc_calls_ops_must(made.me && made.workspaces == ["N"], "made: /v1/me and its view")
   let joined = cloud_op_rereads("u1", "POST", "/v1/invitations/I/accept", none, mine)
-  debug_assert(joined.me && joined.workspaces.length() == 0, "joined: /v1/me")
+  cc_calls_ops_must(joined.me && joined.workspaces.length() == 0, "joined: /v1/me")
   let left = cloud_op_rereads("u1", "DELETE", "/v1/workspaces/W/members/u1", none, mine)
-  debug_assert(left.me && left.workspaces.length() == 0, "own membership deleted: /v1/me")
+  cc_calls_ops_must(left.me && left.workspaces.length() == 0, "own membership deleted: /v1/me")
   let removed = cloud_op_rereads("u1", "DELETE", "/v1/workspaces/W/members/u2", none, mine)
-  debug_assert(!removed.me && removed.workspaces == ["W"], "another member removed: the workspace")
+  cc_calls_ops_must(!removed.me && removed.workspaces == ["W"], "another member removed: the workspace")
   let renamed = cloud_op_rereads("u1", "PATCH", "/v1/workspaces/W", base_codec::json_obj([("id", base_codec::json_str("W")), ("members", base_codec::json_arr([]))]), mine)
-  debug_assert(!renamed.me && renamed.workspaces == ["W"], "answered with its view")
+  cc_calls_ops_must(!renamed.me && renamed.workspaces == ["W"], "answered with its view")
   let relays = cloud_op_rereads("u1", "PUT", "/v1/workspaces/W/relays", none, mine)
-  debug_assert(relays.workspaces == ["W"], "inside, no view: the workspace")
+  cc_calls_ops_must(relays.workspaces == ["W"], "inside, no view: the workspace")
   let fb = cloud_op_rereads("u1", "POST", "/v1/workspaces/W/feedback/F/reply", none, mine)
-  debug_assert(!fb.me && fb.workspaces.length() == 0, "a bug report's answer is read by its own path")
+  cc_calls_ops_must(!fb.me && fb.workspaces.length() == 0, "a bug report's answer is read by its own path")
   let other = cloud_op_rereads("u1", "PUT", "/v1/workspaces/X/relays", none, mine)
-  debug_assert(other.workspaces.length() == 0, "not the account's")
+  cc_calls_ops_must(other.workspaces.length() == 0, "not the account's")
   let pic = cloud_op_rereads("u1", "PUT", "/v1/me/picture", none, mine)
-  debug_assert(pic.me, "/v1/me/*: /v1/me")
+  cc_calls_ops_must(pic.me, "/v1/me/*: /v1/me")
   let get = cloud_op_rereads("u1", "GET", "/v1/workspaces/W", none, mine)
-  debug_assert(!get.me && get.workspaces.length() == 0, "a read changes nothing")
+  cc_calls_ops_must(!get.me && get.workspaces.length() == 0, "a read changes nothing")
 
-  debug_assert(cloud_op_lock_workspace("DELETE", "/v1/workspaces/W/members/M") == Some("W"), "member out")
-  debug_assert(cloud_op_lock_workspace("PATCH", "/v1/workspaces/W/members/M") == Some("W"), "role")
-  debug_assert(cloud_op_lock_workspace("DELETE", "/v1/workspaces/W/stations/S") == Some("W"), "station out")
-  debug_assert(cloud_op_lock_workspace("DELETE", "/v1/workspaces/W/added/a%40b") == Some("W"), "added out")
-  debug_assert(cloud_op_lock_workspace("POST", "/v1/workspaces/W/enrollments") == Some("W"), "enroll")
-  debug_assert(cloud_op_lock_workspace("POST", "/v1/workspaces/W/provision-keys") == Some("W"), "provision key")
-  debug_assert(cloud_op_lock_workspace("PATCH", "/v1/workspaces/W/stations/S").is_none(), "station renamed")
-  debug_assert(cloud_op_lock_workspace("PATCH", "/v1/workspaces/W").is_none(), "workspace renamed")
-  debug_assert(cloud_op_lock_workspace("DELETE", "/v1/workspaces/W/invitations/I").is_none(), "invitation revoked")
+  cc_calls_ops_must(cloud_op_lock_workspace("DELETE", "/v1/workspaces/W/members/M") == Some("W"), "member out")
+  cc_calls_ops_must(cloud_op_lock_workspace("PATCH", "/v1/workspaces/W/members/M") == Some("W"), "role")
+  cc_calls_ops_must(cloud_op_lock_workspace("DELETE", "/v1/workspaces/W/stations/S") == Some("W"), "station out")
+  cc_calls_ops_must(cloud_op_lock_workspace("DELETE", "/v1/workspaces/W/added/a%40b") == Some("W"), "added out")
+  cc_calls_ops_must(cloud_op_lock_workspace("POST", "/v1/workspaces/W/enrollments") == Some("W"), "enroll")
+  cc_calls_ops_must(cloud_op_lock_workspace("POST", "/v1/workspaces/W/provision-keys") == Some("W"), "provision key")
+  cc_calls_ops_must(cloud_op_lock_workspace("PATCH", "/v1/workspaces/W/stations/S").is_none(), "station renamed")
+  cc_calls_ops_must(cloud_op_lock_workspace("PATCH", "/v1/workspaces/W").is_none(), "workspace renamed")
+  cc_calls_ops_must(cloud_op_lock_workspace("DELETE", "/v1/workspaces/W/invitations/I").is_none(), "invitation revoked")
 }
 
 test "station read: one GET over the mounted transport, never the outbox, with its fallback and refusals" {
@@ -369,21 +369,21 @@ test "station read: one GET over the mounted transport, never the outbox, with i
   let ran_before = sim_db.ran.length()
   let now = core.handle_wire("{\"id\":31,\"call\":\"job.get\",\"params\":{\"station\":\"" + station + "\",\"id\":\"j 1\"}}")
   match now {
-    Some((txt, _)) => debug_assert(false, "answered at once: " + txt)
+    Some((txt, _)) => cc_calls_ops_must(false, "answered at once: " + txt)
     None => ()
   }
   let _ = rt.run_ready()
-  debug_assert(st.seen == ["GET /jobs/j%201"], "GET /jobs/<id>")
+  cc_calls_ops_must(st.seen == ["GET /jobs/j%201"], "GET /jobs/<id>")
   st.answer(200, "{\"job\":{\"id\":\"j 1\",\"state\":\"running\"}}")
   let _ = rt.run_ready()
   match ok_value(frame_of(ops_frames(core), 31)) {
-    Some(v) => debug_assert(base_codec::json_stringify(v) == "{\"job\":{\"id\":\"j 1\",\"state\":\"running\"}}", "station answer")
-    None => debug_assert(false, "expected ok for 31")
+    Some(v) => cc_calls_ops_must(base_codec::json_stringify(v) == "{\"job\":{\"id\":\"j 1\",\"state\":\"running\"}}", "station answer")
+    None => cc_calls_ops_must(false, "expected ok for 31")
   }
-  debug_assert(core.local_outbox.pending_overlay_count() == 0 && sim_db.changing_rows.keys().length() == 0, "never the outbox")
+  cc_calls_ops_must(core.local_outbox.pending_overlay_count() == 0 && sim_db.changing_rows.keys().length() == 0, "never the outbox")
   for i in ran_before..<sim_db.ran.length() {
     let s = sim_db.ran[i]
-    debug_assert(!s.starts_with("INSERT") && !s.starts_with("UPDATE") && !s.starts_with("DELETE"), "no write: " + s)
+    cc_calls_ops_must(!s.starts_with("INSERT") && !s.starts_with("UPDATE") && !s.starts_with("DELETE"), "no write: " + s)
   }
 
   // 2. A refusal by the station's code and words; one without: http_<status> and that it failed.
@@ -392,15 +392,15 @@ test "station read: one GET over the mounted transport, never the outbox, with i
   st.answer(403, "{\"code\":\"not_member\",\"error\":\"not yours\"}")
   let _ = rt.run_ready()
   let f32 = frame_of(ops_frames(core), 32)
-  debug_assert(err_code(f32) == "not_member", "station code")
+  cc_calls_ops_must(err_code(f32) == "not_member", "station code")
   let _ = core.handle_wire("{\"id\":33,\"call\":\"gitIdentity.list\",\"params\":{\"station\":\"" + station + "\"}}")
   let _ = rt.run_ready()
   st.answer(502, "")
   let _ = rt.run_ready()
   let f33 = frame_of(ops_frames(core), 33)
-  debug_assert(err_code(f33) == "http_502", "http_502")
+  cc_calls_ops_must(err_code(f33) == "http_502", "http_502")
   match f33 {
-    Some(j) => debug_assert(base_codec::json_stringify(j).contains(i18n::tr("zh", "station.core.requestFailed", [("status", "502")])), "request failed (502)")
+    Some(j) => cc_calls_ops_must(base_codec::json_stringify(j).contains(i18n::tr("zh", "station.core.requestFailed", [("status", "502")])), "request failed (502)")
     None => ()
   }
 
@@ -410,15 +410,15 @@ test "station read: one GET over the mounted transport, never the outbox, with i
   st.fail("offline")
   let _ = rt.run_ready()
   let f34 = frame_of(ops_frames(core), 34)
-  debug_assert(err_code(f34) == "offline", "offline")
+  cc_calls_ops_must(err_code(f34) == "offline", "offline")
 
   // 4. A station with no transport mounted: offline at once, nothing sent.
   let seen_before = st.seen.length()
   match core.handle_wire("{\"id\":35,\"call\":\"job.get\",\"params\":{\"station\":\"" + OPS_WS + "/st9\",\"id\":\"j\"}}") {
-    Some((txt, _)) => debug_assert(txt.contains("\"offline\"") && txt.contains(i18n::tr("zh", "core-views.station.offline", [("name", "st9")])), "offline st9: " + txt)
-    None => debug_assert(false, "expected offline at once")
+    Some((txt, _)) => cc_calls_ops_must(txt.contains("\"offline\"") && txt.contains(i18n::tr("zh", "core-views.station.offline", [("name", "st9")])), "offline st9: " + txt)
+    None => cc_calls_ops_must(false, "expected offline at once")
   }
-  debug_assert(st.seen.length() == seen_before, "nothing sent for an unmounted station")
+  cc_calls_ops_must(st.seen.length() == seen_before, "nothing sent for an unmounted station")
 
   // 5. Access revoked while the read was out: its answer is dropped for the gate's error.
   // (a shaped read too: dropped before it is shaped)
@@ -432,21 +432,21 @@ test "station read: one GET over the mounted transport, never the outbox, with i
   let _ = rt.run_ready()
   let frames_rev = ops_frames(core)
   let f36 = frame_of(frames_rev, 36)
-  debug_assert(err_code(f36) == "access_revoked", "memory.get revoked mid-flight: " + err_code(f36))
+  cc_calls_ops_must(err_code(f36) == "access_revoked", "memory.get revoked mid-flight: " + err_code(f36))
   match f36 {
-    Some(j) => debug_assert(!base_codec::json_stringify(j).contains("secret"), "nothing of the memory leaks")
+    Some(j) => cc_calls_ops_must(!base_codec::json_stringify(j).contains("secret"), "nothing of the memory leaks")
     None => ()
   }
   let f37 = frame_of(frames_rev, 37)
-  debug_assert(err_code(f37) == "access_revoked", "revoked mid-flight: " + err_code(f37))
+  cc_calls_ops_must(err_code(f37) == "access_revoked", "revoked mid-flight: " + err_code(f37))
   match f37 {
-    Some(j) => debug_assert(!base_codec::json_stringify(j).contains("secret"), "nothing of the answer leaks")
+    Some(j) => cc_calls_ops_must(!base_codec::json_stringify(j).contains("secret"), "nothing of the answer leaks")
     None => ()
   }
   // And refused at once after.
   match core.handle_wire("{\"id\":38,\"call\":\"slack.people\",\"params\":{\"station\":\"" + station + "\"}}") {
-    Some((txt, _)) => debug_assert(txt.contains("access_revoked"), "revoked: " + txt)
-    None => debug_assert(false, "expected access_revoked")
+    Some((txt, _)) => cc_calls_ops_must(txt.contains("access_revoked"), "revoked: " + txt)
+    None => cc_calls_ops_must(false, "expected access_revoked")
   }
 }
 
@@ -466,33 +466,33 @@ test "station read: 404 takes the op's fallback; waits refused while permissions
     effect: OpEffect::None,
   }
   let first = core.call_station_read(41L, "test.read", fb_req, station)
-  debug_assert(first.is_none(), "answered later")
+  cc_calls_ops_must(first.is_none(), "answered later")
   let _ = rt.run_ready()
   st.answer(404, "{}")
   let _ = rt.run_ready()
-  debug_assert(st.seen == ["GET /new/route", "GET /old/route"], "fallback asked after 404")
+  cc_calls_ops_must(st.seen == ["GET /new/route", "GET /old/route"], "fallback asked after 404")
   st.answer(200, "{\"old\":1}")
   let _ = rt.run_ready()
   match ok_value(frame_of(ops_frames(core), 41)) {
-    Some(v) => debug_assert(base_codec::json_stringify(v) == "{\"old\":1}", "fallback answer")
-    None => debug_assert(false, "expected the fallback's answer")
+    Some(v) => cc_calls_ops_must(base_codec::json_stringify(v) == "{\"old\":1}", "fallback answer")
+    None => cc_calls_ops_must(false, "expected the fallback's answer")
   }
   // job.log: 404 without a fallback is the answer.
   let _ = core.handle_wire("{\"id\":42,\"call\":\"job.log\",\"params\":{\"station\":\"" + station + "\",\"id\":\"j\",\"lines\":20}}")
   let _ = rt.run_ready()
-  debug_assert(st.seen[st.seen.length() - 1] == "GET /jobs/j/log?lines=20", "job.log path")
+  cc_calls_ops_must(st.seen[st.seen.length() - 1] == "GET /jobs/j/log?lines=20", "job.log path")
   st.answer(404, "{\"code\":\"job_not_found\"}")
   let _ = rt.run_ready()
-  debug_assert(err_code(frame_of(ops_frames(core), 42)) == "job_not_found", "404 without fallback")
+  cc_calls_ops_must(err_code(frame_of(ops_frames(core), 42)) == "job_not_found", "404 without fallback")
 
   // While the workspace's permissions are confirmed again: refused, nothing sent.
   let _ = core.membership.install_pending_auth_confirm(OPS_WS, 2L, 2L)
   let seen = st.seen.length()
   match core.handle_wire("{\"id\":43,\"call\":\"job.get\",\"params\":{\"station\":\"" + station + "\",\"id\":\"j\"}}") {
-    Some((txt, _)) => debug_assert(txt.contains("auth_confirm_pending"), "pending: " + txt)
-    None => debug_assert(false, "expected auth_confirm_pending")
+    Some((txt, _)) => cc_calls_ops_must(txt.contains("auth_confirm_pending"), "pending: " + txt)
+    None => cc_calls_ops_must(false, "expected auth_confirm_pending")
   }
-  debug_assert(st.seen.length() == seen, "nothing sent while pending")
+  cc_calls_ops_must(st.seen.length() == seen, "nothing sent while pending")
 }
 
 test "station read: the 23 GET ops never queue and all go over the transport once" {
@@ -508,33 +508,33 @@ test "station read: the 23 GET ops never queue and all go over the transport onc
     "screen.settings", "file.peek", "link.preview", "widget.state", "machineSessions.list", "machineSessions.read",
     "profile.fusion", "slack.people", "slack.createAppUrl",
   ]
-  debug_assert(gets.length() == 23, "23 GET ops")
+  cc_calls_ops_must(gets.length() == 23, "23 GET ops")
   let mut sent = 0
   let mut refused = 0
   for i in 0..<gets.length() {
     let enriched = base_codec::json_obj([("station", base_codec::json_str(station)), ("key", base_codec::json_str("k")), ("id", base_codec::json_str("j")), ("lines", base_codec::json_int(5)), ("thread", base_codec::json_int(7)), ("url", base_codec::json_str("https://x.example")), ("path", base_codec::json_str("a.md")), ("runtime", base_codec::json_str("claude")), ("screen", base_codec::json_str("u_0123456789ab")), ("name", base_codec::json_str("n")), ("after", base_codec::json_int(0))])
     match ops_request(gets[i], enriched) {
-      OpResult::Ok(r) => debug_assert(r.method == "GET", gets[i] + " is GET")
-      _ => debug_assert(false, gets[i] + " maps")
+      OpResult::Ok(r) => cc_calls_ops_must(r.method == "GET", gets[i] + " is GET")
+      _ => cc_calls_ops_must(false, gets[i] + " maps")
     }
     let before = st.seen.length()
     let id = 100 + i
     match core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"" + gets[i] + "\",\"params\":{" + p + "}}") {
       Some((txt, _)) => {
-        debug_assert(false, gets[i] + " answered at once: " + txt)
+        cc_calls_ops_must(false, gets[i] + " answered at once: " + txt)
         refused += 1
       }
       None => {
         let _ = rt.run_ready()
-        debug_assert(st.seen.length() == before + 1 && st.seen[before].starts_with("GET "), gets[i] + " one GET")
+        cc_calls_ops_must(st.seen.length() == before + 1 && st.seen[before].starts_with("GET "), gets[i] + " one GET")
         st.answer(200, "{}")
         let _ = rt.run_ready()
         sent += 1
       }
     }
   }
-  debug_assert(sent == 23 && refused == 0, "23 sent, none refused: " + sent.to_string() + "/" + refused.to_string())
-  debug_assert(core.local_outbox.pending_overlay_count() == 0 && sim_db.changing_rows.keys().length() == 0, "none queued")
+  cc_calls_ops_must(sent == 23 && refused == 0, "23 sent, none refused: " + sent.to_string() + "/" + refused.to_string())
+  cc_calls_ops_must(core.local_outbox.pending_overlay_count() == 0 && sim_db.changing_rows.keys().length() == 0, "none queued")
 }
 
 test "autodial targets: the cloud's stations of each readable workspace, endpoint ids only, none signed out" {
@@ -544,30 +544,30 @@ test "autodial targets: the cloud's stations of each readable workspace, endpoin
   let core = ops_core(rt, sim_db, st)
   let ws2 = "01BX5ZZKBKACTAV9WEVGEMMVRZ"
   let st2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-  debug_assert(core.autodial_targets().length() == 0, "nothing before /v1/me")
+  cc_calls_ops_must(core.autodial_targets().length() == 0, "nothing before /v1/me")
   sim_db.account_docs.set("me", "{\"user\":{\"sub\":\"u-alice\"},\"workspaces\":[{\"id\":\"" + OPS_WS + "\"},{\"id\":\"" + ws2 + "\"}],\"relay_urls\":[\"https://r1.example\"]}")
   sim_db.workspaces.set(OPS_WS, ("{\"id\":\"" + OPS_WS + "\",\"members\":[],\"relays\":[\"https://own.example\"],\"stations\":[{\"id\":\"" + OPS_ST_ID + "\",\"name\":\"Tokyo\"},{\"id\":\"st-not-hex\",\"name\":\"Bad\"}]}", None))
   sim_db.workspaces.set(ws2, ("{\"id\":\"" + ws2 + "\",\"members\":[],\"stations\":[{\"id\":\"" + st2 + "\",\"name\":\"Paris\"}]}", None))
   let t1 = core.autodial_targets()
-  debug_assert(t1.length() == 2, "two dialable stations: " + t1.length().to_string())
-  debug_assert(t1[0].address == OPS_WS + "/" + OPS_ST_ID && t1[0].peer_id == OPS_ST_ID && t1[0].workspace == OPS_WS, "address and endpoint id")
-  debug_assert(t1[0].relays == ["https://r1.example"], "the mesh's relays from /v1/me")
-  debug_assert(t1[1].address == ws2 + "/" + st2, "second workspace's station")
-  debug_assert(!is_station_endpoint_id("st-not-hex") && !is_station_endpoint_id("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"), "not endpoint ids")
+  cc_calls_ops_must(t1.length() == 2, "two dialable stations: " + t1.length().to_string())
+  cc_calls_ops_must(t1[0].address == OPS_WS + "/" + OPS_ST_ID && t1[0].peer_id == OPS_ST_ID && t1[0].workspace == OPS_WS, "address and endpoint id")
+  cc_calls_ops_must(t1[0].relays == ["https://r1.example"], "the mesh's relays from /v1/me")
+  cc_calls_ops_must(t1[1].address == ws2 + "/" + st2, "second workspace's station")
+  cc_calls_ops_must(!is_station_endpoint_id("st-not-hex") && !is_station_endpoint_id("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"), "not endpoint ids")
 
   // A workspace taken from the account (revoked) is not linked.
   let _ = core.membership.latch_purge(ws2, [])
   let t2 = core.autodial_targets()
-  debug_assert(t2.length() == 1 && t2[0].workspace == OPS_WS, "revoked workspace not dialled")
+  cc_calls_ops_must(t2.length() == 1 && t2[0].workspace == OPS_WS, "revoked workspace not dialled")
 
   // Following only the workspace in view (`otherWorkspaces: "off"`).
   sim_db.account_docs.set("prefs", "{\"otherWorkspaces\":\"off\",\"workspace\":\"" + ws2 + "\"}")
-  debug_assert(core.autodial_targets().length() == 0, "only the workspace in view, which is revoked")
+  cc_calls_ops_must(core.autodial_targets().length() == 0, "only the workspace in view, which is revoked")
   sim_db.account_docs.set("prefs", "{}")
 
   // Signed out: none.
   core.membership.set_unauthenticated(true)
-  debug_assert(core.autodial_targets().length() == 0, "none signed out")
+  cc_calls_ops_must(core.autodial_targets().length() == 0, "none signed out")
 }
 
 test "cloud op: a roster change goes only for the mounted account in a workspace known out of safe mode" {
@@ -601,25 +601,25 @@ test "cloud op: a roster change goes only for the mounted account in a workspace
     }
   }
   // 1. No view of the workspace held: refused.
-  debug_assert(refused(remove(51, "u-alice")), "no view: refused")
+  cc_calls_ops_must(refused(remove(51, "u-alice")), "no view: refused")
   // 2. A partial view (no `members` list, as `/v1/me` summarizes it): refused.
   sim_db.workspaces.set(OPS_WS, ("{\"id\":\"" + OPS_WS + "\",\"stations\":1,\"members\":1}", None))
-  debug_assert(refused(remove(52, "u-alice")), "partial view: refused")
+  cc_calls_ops_must(refused(remove(52, "u-alice")), "partial view: refused")
   // 3. An unreadable view: refused.
   sim_db.workspaces.set(OPS_WS, ("{not json", None))
-  debug_assert(refused(remove(53, "u-alice")), "unreadable view: refused")
+  cc_calls_ops_must(refused(remove(53, "u-alice")), "unreadable view: refused")
   // 4. The whole view, not locked, no lock kept: it goes.
   sim_db.workspaces.set(OPS_WS, ("{\"id\":\"" + OPS_WS + "\",\"members\":[],\"stations\":[]}", None))
-  debug_assert(remove(54, "u-alice").is_none(), "whole unlocked view: sent")
+  cc_calls_ops_must(remove(54, "u-alice").is_none(), "whole unlocked view: sent")
   // 5. The same as another account the core holds (whose lock and view it does not): refused.
-  debug_assert(refused(remove(55, "u-other")), "another account: refused")
+  cc_calls_ops_must(refused(remove(55, "u-other")), "another account: refused")
   // 6. The cloud saying `locked`: refused.
   sim_db.workspaces.set(OPS_WS, ("{\"id\":\"" + OPS_WS + "\",\"locked\":true,\"members\":[],\"stations\":[]}", None))
-  debug_assert(refused(remove(56, "u-alice")), "locked: refused")
-  debug_assert(asked == ["u-alice DELETE /v1/workspaces/" + OPS_WS + "/members/u-bob"], "only the one allowed went out")
+  cc_calls_ops_must(refused(remove(56, "u-alice")), "locked: refused")
+  cc_calls_ops_must(asked == ["u-alice DELETE /v1/workspaces/" + OPS_WS + "/members/u-bob"], "only the one allowed went out")
   // A rename as the other account is no roster change: it goes.
   let _ = core.handle_wire("{\"id\":57,\"call\":\"workspace.rename\",\"params\":{\"account\":\"u-other\",\"workspace\":\"" + OPS_WS + "\",\"name\":\"N\"}}")
-  debug_assert(asked.length() == 2 && asked[1].starts_with("u-other PATCH"), "rename as another account sent")
+  cc_calls_ops_must(asked.length() == 2 && asked[1].starts_with("u-other PATCH"), "rename as another account sent")
 }
 
 test "station read: permissions confirmed again while a read was out answer auth_confirm_pending" {
@@ -634,9 +634,9 @@ test "station read: permissions confirmed again while a read was out answer auth
   st.answer(200, "{\"job\":{\"secret\":1}}")
   let _ = rt.run_ready()
   let f = frame_of(ops_frames(core), 61)
-  debug_assert(err_code(f) == "auth_confirm_pending", "pending mid-flight: " + err_code(f))
+  cc_calls_ops_must(err_code(f) == "auth_confirm_pending", "pending mid-flight: " + err_code(f))
   match f {
-    Some(j) => debug_assert(!base_codec::json_stringify(j).contains("secret"), "nothing of the answer leaks")
+    Some(j) => cc_calls_ops_must(!base_codec::json_stringify(j).contains("secret"), "nothing of the answer leaks")
     None => ()
   }
 }
@@ -666,10 +666,10 @@ test "cloud_op_k: a session that ended before the 401's refresh asks for no new 
   current[0] = false
   http_answer(sh, pending[0].0, 401, "{}")
   let _ = rt.run_ready()
-  debug_assert(refreshes[0] == 0 && pending.length() == 1, "no refresh, no second request")
+  cc_calls_ops_must(refreshes[0] == 0 && pending.length() == 1, "no refresh, no second request")
   match got[0] {
-    Err(e) => debug_assert(e.code == "session_invalidated", "session_invalidated")
-    Ok(_) => debug_assert(false, "expected session_invalidated")
+    Err(e) => cc_calls_ops_must(e.code == "session_invalidated", "session_invalidated")
+    Ok(_) => cc_calls_ops_must(false, "expected session_invalidated")
   }
 }
 
@@ -683,23 +683,23 @@ test "autodial: from a /v1/me that only counts stations, the workspace's view li
   //    workspace is one whose view the runtime reads next (`linked_workspaces`).
   match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(ws, "Core", "owner")]), req_seq=1L) {
     Ok(true) => ()
-    _ => debug_assert(false, "me committed")
+    _ => cc_calls_ops_must(false, "me committed")
   }
-  debug_assert(core.linked_workspaces() == [ws], "the workspace whose view is read next")
-  debug_assert(core.autodial_targets().length() == 0, "a count of stations dials nothing")
+  cc_calls_ops_must(core.linked_workspaces() == [ws], "the workspace whose view is read next")
+  cc_calls_ops_must(core.autodial_targets().length() == 0, "a count of stations dials nothing")
   // 2. Its view (`/v1/workspaces/<ws>`) lists the station: it is dialled at its endpoint id.
   match core.commit_cloud_workspace(mt_make_ws(ws, "Core", "owner", [OPS_ST_ID, "st-legacy"]), req_seq=2L) {
     Ok(true) => ()
-    _ => debug_assert(false, "workspace committed")
+    _ => cc_calls_ops_must(false, "workspace committed")
   }
   let t = core.autodial_targets()
-  debug_assert(t.length() == 1 && t[0].address == ws + "/" + OPS_ST_ID && t[0].peer_id == OPS_ST_ID, "the view's station dialled")
+  cc_calls_ops_must(t.length() == 1 && t[0].address == ws + "/" + OPS_ST_ID && t[0].peer_id == OPS_ST_ID, "the view's station dialled")
   // 3. Taken out of the workspace by the next `/v1/me`: nothing to read, nothing to dial.
   match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", []), req_seq=3L) {
     Ok(_) => ()
-    Err(e) => debug_assert(false, "me committed: " + e)
+    Err(e) => cc_calls_ops_must(false, "me committed: " + e)
   }
-  debug_assert(core.linked_workspaces().length() == 0 && core.autodial_targets().length() == 0, "left: none")
+  cc_calls_ops_must(core.linked_workspaces().length() == 0 && core.autodial_targets().length() == 0, "left: none")
   let _ = sim.ran.length()
 }
 
@@ -710,8 +710,15 @@ test "autodial: the mesh's relays from /v1/me relay_urls, else relays, else rela
       base_codec::JsonParseResult::Err(_) => []
     }
   }
-  debug_assert(with("{\"relay_urls\":[\"https://a\"],\"relays\":[\"https://b\"]}") == ["https://a"], "relay_urls first")
-  debug_assert(with("{\"relays\":[\"https://b\"],\"relay_url\":\"https://c\"}") == ["https://b"], "relays next")
-  debug_assert(with("{\"relay_url\":\"https://c\"}") == ["https://c"], "relay_url last")
-  debug_assert(with("{}").length() == 0, "none")
+  cc_calls_ops_must(with("{\"relay_urls\":[\"https://a\"],\"relays\":[\"https://b\"]}") == ["https://a"], "relay_urls first")
+  cc_calls_ops_must(with("{\"relays\":[\"https://b\"],\"relay_url\":\"https://c\"}") == ["https://b"], "relays next")
+  cc_calls_ops_must(with("{\"relay_url\":\"https://c\"}") == ["https://c"], "relay_url last")
+  cc_calls_ops_must(with("{}").length() == 0, "none")
+}
+
+/// A check kept in `--release` builds too.
+fn cc_calls_ops_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
 }
