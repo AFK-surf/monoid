@@ -89,7 +89,7 @@ function network(stateOf: Record<string, unknown> = {}) {
   /// What got through, in order.
   const sent: { from: string; to: string; request: any }[] = [];
   /// A station; given `dir`, the same station started again on what it kept there.
-  const make = (id: string, rosters: Roster[], o: { dir?: string; clock?: Clock.Clock } = {}): Node => {
+  const make = (id: string, rosters: Roster[], o: { dir?: string; clock?: Clock.Clock; previousGone?: Promise<unknown> } = {}): Node => {
     const dir = o.dir ?? mkdtempSync(join(tmpdir(), "xshare-caller-"));
     if (stateOf[id] !== undefined) {
       mkdirSync(join(dir, "xshare"), { recursive: true });
@@ -101,6 +101,7 @@ function network(stateOf: Record<string, unknown> = {}) {
       store: node.store as any,
       cloud: cloudOf(id, rosters),
       clock: o.clock,
+      previousGone: o.previousGone,
       chatWs: (chat) => node.chatWs.get(chat) ?? rosters[0]!.workspace,
       ask: async (to, request) => {
         const other = nodes.get(to);
@@ -423,5 +424,28 @@ test("a grant past its six hours is live again as soon as a new send goes, so a 
   await sent;
   await answer(p);
   assert.equal(p.inbox.length, 3);
+  await Promise.all([x.xshare.close(), p.xshare.close()]);
+});
+
+test("a station started while the one before it still runs reads state.json once that one is gone: a grant it wrote meanwhile is kept", async () => {
+  const net = network();
+  const w2 = roster(W2, "Two", P);
+  const w1 = roster(W1, "One", X);
+  const x = net.make(X, [w1]);
+  let gone!: () => void;
+  const previousGone = new Promise<void>((r) => (gone = r));
+  const dir = mkdtempSync(join(tmpdir(), "xshare-caller-"));
+  // The next process is made (and started) while the one before it still runs…
+  const p = net.make(P, [w2], { dir, previousGone });
+  p.xshare.start();
+  // …which commits a reply grant (s1 wrote to W1 on X) before it is gone.
+  mkdirSync(join(dir, "xshare"), { recursive: true });
+  writeFileSync(join(dir, "xshare", "state.json"), JSON.stringify({ replies: { s1: [`${W1}/${X}`] }, answered: { s1: { [`${W1}/${X}`]: Date.now() } } }));
+  gone();
+  await previousGone;
+  await new Promise((r) => setImmediate(r));
+  // X's answer is taken: the grant was read.
+  await p.xshare.outside(X, { method: "session.message", session: "c", to: "s1", toWorkspace: W2, as: W1, text: "back" }, W2);
+  assert.equal(p.inbox.length, 1);
   await Promise.all([x.xshare.close(), p.xshare.close()]);
 });

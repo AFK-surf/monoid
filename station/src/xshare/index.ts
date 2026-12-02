@@ -105,6 +105,9 @@ export type XshareDeps = {
   inbox: (peer: string, request: Record<string, unknown>, targetWs?: string | null) => Promise<Json>;
   /// Start or resume the bounded lookup without delaying a share operation.
   prepareIndex?: () => void;
+  /// The station process before this one gone (a hot upgrade): state.json is read after it, not before, so what it
+  /// wrote last (a reply grant) is kept.
+  previousGone?: Promise<unknown>;
   clock?: Clock.Clock;
 };
 
@@ -164,13 +167,14 @@ export class ChatShares {
   /// an answer that comes before its send returns is taken, and one never sent (the station stopped meanwhile, or the
   /// send failed) leaves nothing on disk.
   private pending = new Map<string, number>();
+  private closed = false;
 
   constructor(deps: XshareDeps) {
     this.deps = deps;
     this.time = new Fibers("xshare", deps.clock);
     this.lapsed = this.time.now();
-    // Read as the station starts, not at the first request's on the main thread.
-    this.readState();
+    // Read as the station starts, not at the first request's on the main thread (once the one before it is gone).
+    if (deps.previousGone === undefined) this.readState();
   }
 
   private get root() {
@@ -443,6 +447,17 @@ export class ChatShares {
   // ── running ──
 
   start() {
+    if (this.deps.previousGone === undefined) return this.begin();
+    void this.deps.previousGone.then(() => {
+      if (this.closed) return;
+      // What was read before (nothing should be: the station serves once that one is gone) is read again.
+      this.state = null;
+      this.readState();
+      this.begin();
+    });
+  }
+
+  private begin() {
     this.lapseLater();
     this.stops.push(this.deps.cloud.listen(() => void this.reconcile()));
     this.stops.push(
@@ -461,6 +476,7 @@ export class ChatShares {
   }
 
   async close() {
+    this.closed = true;
     for (const stop of this.stops.splice(0)) stop();
     this.lapsing?.();
     await this.time.close();

@@ -604,6 +604,7 @@ export const AgentsLive = (control: Control) =>
       const xshare = new ChatShares({
         data, store, cloud,
         prepareIndex: () => shareIndex.request(),
+        previousGone: previous,
         ask: (station, request) => remote.ask(station, request),
         link: (chat) => hub.link(chat) ?? null,
         linkAt: (station, ws, chat) => hub.linkAt(station, ws, chat) ?? null,
