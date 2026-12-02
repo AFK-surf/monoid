@@ -1412,7 +1412,16 @@ jobs:
             fi
           done
 
-      - name: Install Linux host headers (GTK4/libsoup/epoxy) & configure toolchain
+      # Share preview.yml's warm mbui-linux-x64 .deb cache so GTK4/libsoup/epoxy install offline
+      # in ~9s (with force-unsafe-io/nodoc and mirror failover on cold runs) instead of hitting
+      # Ubuntu mirrors on the 3-minute critical path (46925703015, 46946216974, 46947930386).
+      - name: Install Linux host headers (GTK4/libsoup/epoxy)
+        uses: ./.github/actions/apt
+        with:
+          name: mbui-linux-x64
+          packages: libgtk-4-dev libepoxy-dev libsoup-3.0-dev libsecret-1-dev clang
+
+      - name: Configure toolchain & start Android arm64 gate
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
@@ -1424,114 +1433,33 @@ jobs:
             auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
           fi
-          (
-            set -eu
-            T_APT0="$(date +%s)"
-            # Try official Ubuntu Noble mirrors in order (Azure in-network mirror first on GitHub-hosted
-            # runners, then archive.ubuntu.com, mirrors.edge.kernel.org, and finally the image's default
-            # ubuntu.sources) with APT::Update::Error-Mode=any and bounded --download-only timeouts so a
-            # mirror that accepts HEAD but drops/refuses apt connections fails over cleanly instead of
-            # leaving empty package lists (46925703015, 46946216974).
-            apt_fetch() {
-              local src_args="$1"
-              # shellcheck disable=SC2086
-              sudo DEBIAN_FRONTEND=noninteractive timeout -k 5 30 apt-get update -q \
-                $src_args \
-                -o APT::Update::Error-Mode=any \
-                -o Acquire::Languages=none -o Acquire::ForceIPv4=true \
-                -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=1 </dev/null &&
-              # shellcheck disable=SC2086
-              sudo DEBIAN_FRONTEND=noninteractive timeout -k 5 45 apt-get install --download-only -y -q --no-install-recommends \
-                $src_args \
-                -o Acquire::Languages=none -o Acquire::ForceIPv4=true \
-                -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=1 \
-                libgtk-4-dev libsoup-3.0-dev libepoxy-dev </dev/null
-            }
-            APT_SRC_ARGS=""
-            fetched=0
-            if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
-              mkdir -p "$RUNNER_TEMP/apt-sources"
-              APT_SRC_ARGS="-o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=$RUNNER_TEMP/apt-sources"
-              for m in http://azure.archive.ubuntu.com/ubuntu http://archive.ubuntu.com/ubuntu http://mirrors.edge.kernel.org/ubuntu default; do
-                if [ "$m" = default ]; then
-                  echo "Using Ubuntu mirror: image default"
-                  ln -sf /etc/apt/sources.list.d/ubuntu.sources "$RUNNER_TEMP/apt-sources/ubuntu.sources"
-                else
-                  if ! curl -4 -fsI --max-time 2 "$m/dists/noble/InRelease" >/dev/null 2>&1; then
-                    echo "Skipping unreachable Ubuntu mirror: $m"
-                    continue
-                  fi
-                  echo "Using Ubuntu mirror: $m"
-                  rm -f "$RUNNER_TEMP/apt-sources/ubuntu.sources"
-                  printf 'Types: deb\nURIs: %s\nSuites: noble noble-updates noble-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "$m" > "$RUNNER_TEMP/apt-sources/ubuntu.sources"
-                fi
-                if apt_fetch "$APT_SRC_ARGS"; then
-                  fetched=1
-                  break
-                fi
-                echo "::warning::Ubuntu mirror $m failed; trying next mirror"
-              done
-            else
-              apt_fetch "" && fetched=1
-            fi
-            test "$fetched" -eq 1
-            # shellcheck disable=SC2086
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install --no-download -y -q --no-install-recommends \
-              $APT_SRC_ARGS \
-              -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
-              libgtk-4-dev libsoup-3.0-dev libepoxy-dev </dev/null
-            echo "apt-get headers ready in $(( $(date +%s) - T_APT0 ))s"
-          ) &
-          PID_APT=$!
-          PID_BUILD=""
           PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
-          # The Android arm64 gate (the image's NDK: staticlib, symbols, and the JNI library linked whole with
-          # -Wl,--no-undefined, scripts/check-native-host.sh) needs no GTK headers: it starts as soon as pionc is
-          # there and runs on beside the apt install and the Linux builds; the build step waits for its exit code.
-          start_android() {
-            T_A0="$(date +%s)"
-            # Check out pion.lock's git dependencies before the gate goes to the background, so it never writes
-            # ~/.cache/pion/git at the same time as the build step's own `pionc fetch pion/app` (cold after a pin change).
-            timeout 30 "$PREFIX/bin/pionc" fetch pion/app >/dev/null || timeout 30 "$PREFIX/bin/pionc" fetch pion/app >/dev/null
-            nohup sh -c 'PIONC="$1" PIONC_JOBS=4 sh pion/app/scripts/check-native-host.sh android "$2/android" > "$2/android.log" 2>&1
-              rc=$?; echo "Phase Android arm64 gate: $(( $(date +%s) - $3 ))s" >> "$2/android.log"; echo "$rc" > "$2/android.rc"' \
-              android-gate "$PREFIX/bin/pionc" "$RUNNER_TEMP" "$T_A0" > /dev/null 2>&1 &
-          }
-          ANDROID_STARTED=0
-          if [ -x "$PREFIX/bin/pionc" ]; then
-            start_android
-            ANDROID_STARTED=1
-          fi
           if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ] && [ ! -x "$PREFIX/bin/pionc" ]; then
-            (
-              set -eu
-              T_B0="$(date +%s)"
-              PION_SRC="$RUNNER_TEMP/pion-src"
-              mkdir -p "$PION_SRC"
-              git -C "$PION_SRC" init -q
-              git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
-              git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
-              git -C "$PION_SRC" checkout -q FETCH_HEAD
-              SEED_FLAG=""
-              if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
-                SEED_FLAG="--use-seed"
-              fi
-              sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
-              rm -rf "$PION_SRC"
-              echo "pionc toolchain built in $(( $(date +%s) - T_B0 ))s"
-            ) &
-            PID_BUILD=$!
+            T_B0="$(date +%s)"
+            PION_SRC="$RUNNER_TEMP/pion-src"
+            mkdir -p "$PION_SRC"
+            git -C "$PION_SRC" init -q
+            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+            git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
+            git -C "$PION_SRC" checkout -q FETCH_HEAD
+            SEED_FLAG=""
+            if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
+              SEED_FLAG="--use-seed"
+            fi
+            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            rm -rf "$PION_SRC"
+            echo "pionc toolchain built in $(( $(date +%s) - T_B0 ))s"
           fi
-          RC_APT=0; RC_BUILD=0
-          wait "$PID_APT" || RC_APT=$?
-          if [ -n "$PID_BUILD" ]; then
-            wait "$PID_BUILD" || RC_BUILD=$?
-          fi
-          if [ "$ANDROID_STARTED" -eq 0 ] && [ "$RC_BUILD" -eq 0 ]; then
-            start_android
-          fi
-          test "$RC_APT" -eq 0
-          test "$RC_BUILD" -eq 0
+          # The Android arm64 gate (the image's NDK: staticlib, symbols, and the JNI library linked whole with
+          # -Wl,--no-undefined, scripts/check-native-host.sh) starts as soon as pionc is ready and runs beside
+          # the Linux builds; the build step waits for its exit code.
+          # Check out pion.lock's git dependencies before the gate goes to the background, so it never writes
+          # ~/.cache/pion/git at the same time as the build step's own `pionc fetch pion/app` (cold after a pin change).
+          T_A0="$(date +%s)"
+          timeout 30 "$PREFIX/bin/pionc" fetch pion/app >/dev/null || timeout 30 "$PREFIX/bin/pionc" fetch pion/app >/dev/null
+          nohup sh -c 'PIONC="$1" PIONC_JOBS=4 sh pion/app/scripts/check-native-host.sh android "$2/android" > "$2/android.log" 2>&1
+            rc=$?; echo "Phase Android arm64 gate: $(( $(date +%s) - $3 ))s" >> "$2/android.log"; echo "$rc" > "$2/android.rc"' \
+            android-gate "$PREFIX/bin/pionc" "$RUNNER_TEMP" "$T_A0" > /dev/null 2>&1 &
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
           "$PREFIX/bin/pionc" --version
