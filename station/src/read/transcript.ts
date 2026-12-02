@@ -24,14 +24,13 @@ export type TranscriptRef = string | { path: string; runtime: RuntimeKind };
 /// of `id` is (`rollout`, null: none). The station answers them off its thread (read/transcript-soon.ts `looked`); the
 /// tests' reference answers them with node:fs's synchronous calls (test/reference/transcript-paths.ts), the one way of
 /// looking both share, so the two find the same.
-export type Look = { ask: "there" | "file" | "names" | "real"; path: string } | { ask: "rollout"; path: string; id: string };
+export type Look =
+  | { ask: "there" | "file" | "names" | "real" | "stored"; path: string }
+  | { ask: "rollout" | "claudeProject"; path: string; id: string };
 export type Looking<T> = Generator<Look, T, unknown>;
 
 function* there(path: string): Looking<boolean> {
   return (yield { ask: "there", path }) as boolean;
-}
-function* isFile(path: string): Looking<boolean> {
-  return (yield { ask: "file", path }) as boolean;
 }
 function* entriesOf(path: string): Looking<string[] | null> {
   return (yield { ask: "names", path }) as string[] | null;
@@ -45,7 +44,7 @@ export function* storageLooking(path: string): Looking<string> {
 }
 /// Whether a transcript is there as a file, or put away beside it.
 function* stored(path: string): Looking<boolean> {
-  return yield* isFile(yield* storageLooking(path));
+  return (yield { ask: "stored", path }) as boolean;
 }
 
 /// Where in a home a runtime keeps its transcripts: Claude Code's projects/, Codex's sessions/, DeepSeek Harness's
@@ -91,6 +90,7 @@ function* placedIn(runtime: RuntimeKind, dir: string, id: string, places: readon
 /// read until then, 25 seconds on the station's thread while memory was short.
 const elsewhere = new Map<string, string | null>();
 const hintListeners = new Set<(id: string) => void>();
+const resetListeners = new Set<() => void>();
 const hintChanged = (id: string) => { for (const listener of hintListeners) { try { listener(id); } catch {} } };
 
 /// A live locator can discard a result if a relevant in-process path hint changed after its batch was read.
@@ -99,10 +99,17 @@ export function onTranscriptHintsChanged(listener: (id: string) => void): () => 
   return () => { hintListeners.delete(listener); };
 }
 
+/// Runs `listener` whenever `resetTranscriptLocateCache()` clears in-process locate caches.
+export function onTranscriptLocateCacheReset(listener: () => void): () => void {
+  resetListeners.add(listener);
+  return () => { resetListeners.delete(listener); };
+}
+
 /// Clears in-process `elsewhere` and `rollouts` caches (for tests verifying fresh Finder directory scans).
 export function resetTranscriptLocateCache(): void {
   elsewhere.clear();
   rollouts.clear();
+  for (const listener of resetListeners) { try { listener(); } catch {} }
 }
 
 /// Where a session's transcript is in a directory of the runtime's transcripts (a home's, `transcriptDir`, or the shared
@@ -121,14 +128,11 @@ export function* transcriptInLooking(runtime: RuntimeKind, dir: string, id: stri
     if (kept === null && placed) return null;
     if (kept != null && (yield* stored(kept))) return kept;
     if (!anywhere) return null;
-    const projects = yield* entriesOf(dir);
-    if (projects === null) return null; // readdir failure must not poison elsewhere negative cache
-    for (const project of projects) {
-      const path = join(dir, project, `${id}.jsonl`);
-      if (yield* stored(path)) {
-        if (elsewhere.get(at) !== path) { elsewhere.set(at, path); hintChanged(id); }
-        return path;
-      }
+    const found = (yield { ask: "claudeProject", path: dir, id }) as string | null | undefined;
+    if (found === undefined) return null; // readdir failure must not poison elsewhere negative cache
+    if (found !== null) {
+      if (elsewhere.get(at) !== found) { elsewhere.set(at, found); hintChanged(id); }
+      return found;
     }
     if (placed && (!elsewhere.has(at) || elsewhere.get(at) !== null)) { elsewhere.set(at, null); hintChanged(id); }
     return null;
