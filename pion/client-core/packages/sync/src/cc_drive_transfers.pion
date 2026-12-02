@@ -1,0 +1,215 @@
+// The transfers into a workspace's drives (`driveTransfers { workspace }`), 1:1 with
+// `client/core-ts/src/views/transfers.ts` (`read`, `put`, `transfersView`, its `owner`): what each station said of them
+// held in memory, read as its stream opens and as the topic is shown (`GET /drive/transfers`; a station from before
+// answers 404, and has none), told as they change (`drive-transfers`). A read keeps what was told while it was out.
+
+import "base_codec"
+import "protocol"
+import "views"
+
+/// The reads of one station's transfers, in the order they began (`reads`): an older one landing after a newer one
+/// was taken is dropped, and what the stream told while each was out is put over what it brings.
+struct TransferReads {
+  mut next : Int64
+  mut applied : Int64
+  pending : Map[Int64, Map[String, base_codec::Json]]
+}
+
+/// What is held of each station's transfers, by its address.
+struct DriveTransfersStore {
+  held : Map[String, views::DriveTransfersHeld]
+  reads : Map[String, TransferReads]
+}
+
+fn DriveTransfersStore::new() -> DriveTransfersStore {
+  DriveTransfersStore::{ held: Map::new(), reads: Map::new() }
+}
+
+fn DriveTransfersStore::clear(self : DriveTransfersStore) -> Unit {
+  self.held.clear()
+  self.reads.clear()
+}
+
+fn transfer_id(t : base_codec::Json) -> Option[String] {
+  match t {
+    base_codec::Json::Obj(_) =>
+    match base_codec::json_get(t, "id") {
+      Some(base_codec::Json::Str(s)) => Some(s)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn ClientCore::push_drive_transfers(self : ClientCore, st : String) -> Unit {
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "driveTransfers" && topic_text(t, "workspace") == ws })
+}
+
+/// One station's transfer as it says it now (`put`): in place, a new one first; `told` by its stream, it is also put
+/// over what each read still out brings.
+fn ClientCore::put_drive_transfer(self : ClientCore, st : String, transfer : base_codec::Json, told : Bool) -> Unit {
+  let id = match transfer_id(transfer) {
+    Some(i) => i
+    None => return
+  }
+  if told {
+    match self.drive_transfers.reads.get(st) {
+      Some(r) => {
+        let ks = r.pending.keys()
+        for i in 0..<ks.length() {
+          match r.pending.get(ks[i]) {
+            Some(changes) => changes.set(id, transfer)
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  let was = match self.drive_transfers.held.get(st) {
+    Some(h) => h.transfers
+    None => []
+  }
+  let next : Array[base_codec::Json] = []
+  let mut found = false
+  for i in 0..<was.length() {
+    if transfer_id(was[i]) == Some(id) {
+      next.push(transfer)
+      found = true
+    } else {
+      next.push(was[i])
+    }
+  }
+  let transfers = if found {
+    next
+  } else {
+    let first : Array[base_codec::Json] = [transfer]
+    for i in 0..<next.length() {
+      first.push(next[i])
+    }
+    first
+  }
+  self.drive_transfers.held.set(st, views::DriveTransfersHeld::{ supported: true, transfers })
+  self.push_drive_transfers(st)
+}
+
+/// A station's transfers read whole (`read`).
+fn ClientCore::read_drive_transfers(self : ClientCore, st : String) -> Unit {
+  let order = match self.drive_transfers.reads.get(st) {
+    Some(r) => r
+    None => {
+      let r = TransferReads::{ next: 0L, applied: 0L, pending: Map::new() }
+      self.drive_transfers.reads.set(st, r)
+      r
+    }
+  }
+  order.next += 1L
+  let version = order.next
+  let changes : Map[String, base_codec::Json] = Map::new()
+  order.pending.set(version, changes)
+  let sent = self.station_get_k(st, "/drive/transfers", "drive-transfers", fn(got : StationGot) -> Unit {
+    order.pending.remove(version)
+    // (a newer read taken first)
+    if version < order.applied {
+      return
+    }
+    match got {
+      StationGot::Answered(status, said) =>
+      if status >= 200 && status < 300 {
+        order.applied = version
+        let read : Array[base_codec::Json] = []
+        match base_codec::json_get(said, "transfers") {
+          Some(base_codec::Json::Arr(xs)) => {
+            for i in 0..<xs.length() {
+              match transfer_id(xs[i]) {
+                Some(_) => read.push(xs[i])
+                None => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        // what the stream told while it was out goes over what it read; one it did not read goes first
+        let added : Array[base_codec::Json] = []
+        let ids = changes.keys()
+        for i in 0..<ids.length() {
+          let mut at = -1
+          for j in 0..<read.length() {
+            if transfer_id(read[j]) == Some(ids[i]) {
+              at = j
+            }
+          }
+          match changes.get(ids[i]) {
+            Some(t) => if at >= 0 { read[at] = t } else { added.push(t) }
+            None => ()
+          }
+        }
+        let transfers : Array[base_codec::Json] = []
+        let mut k = added.length() - 1
+        while k >= 0 {
+          transfers.push(added[k])
+          k -= 1
+        }
+        for i in 0..<read.length() {
+          transfers.push(read[i])
+        }
+        self.drive_transfers.held.set(st, views::DriveTransfersHeld::{ supported: true, transfers })
+        self.push_drive_transfers(st)
+      } else if status == 404 {
+        order.applied = version
+        // (a transfer told meanwhile proves this station has them)
+        if changes.length() > 0 {
+          return
+        }
+        self.drive_transfers.held.set(st, views::DriveTransfersHeld::{ supported: false, transfers: [] })
+        self.push_drive_transfers(st)
+      }
+      StationGot::NotAnswered(_) => ()
+    }
+  })
+  if !sent {
+    order.pending.remove(version)
+  }
+}
+
+/// The workspace's stations by id and name, as its view lists them.
+fn ClientCore::drive_transfer_stations(self : ClientCore, ws : String) -> Array[(String, String)] {
+  let listed = list_workspace_stations(self.db, ws)
+  let out : Array[(String, String)] = []
+  for i in 0..<listed.length() {
+    if listed[i].id.length() > 0 {
+      out.push((listed[i].id, if listed[i].name.length() > 0 { listed[i].name } else { listed[i].id }))
+    }
+  }
+  out
+}
+
+/// `driveTransfers` shown (its owner's `start`): each station of the workspace read.
+fn ClientCore::drive_transfers_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
+  let ws = topic_text(topic, "workspace")
+  let stations = self.drive_transfer_stations(ws)
+  for i in 0..<stations.length() {
+    self.read_drive_transfers(ws + "/" + stations[i].0)
+  }
+}
+
+/// The `driveTransfers` topic (`transfersView`): what is held of the stations that may be read now; `Waiting` while
+/// the workspace's permissions are confirmed again.
+fn ClientCore::evaluate_drive_transfers_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let ws = topic_text(topic, "workspace")
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || ws.length() == 0 || !self.can_read_workspace(ws) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  let stations = self.drive_transfer_stations(ws)
+  let rows : Array[(String, String, Option[views::DriveTransfersHeld])] = []
+  for i in 0..<stations.length() {
+    let address = ws + "/" + stations[i].0
+    let held = if self.station_read_open(address) { self.drive_transfers.held.get(address) } else { None }
+    rows.push((stations[i].0, stations[i].1, held))
+  }
+  Some(protocol::CoreEvent::Value(id, views::project_drive_transfers(ws, rows, lang=self.lang), None))
+}

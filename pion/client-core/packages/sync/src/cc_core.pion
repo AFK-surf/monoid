@@ -70,6 +70,14 @@ pub struct ClientCore {
   station_admitted_epochs : Map[String, Int64]
   inflight_confirm_refresh : Map[String, Bool]
   chat_peeks : ChatPeekStore
+  // what searches shown found on each station (`stationSearch`, cc_station_search.pion)
+  station_searches : StationSearches
+  // what each station said of the transfers into its drive (`driveTransfers`, cc_drive_transfers.pion)
+  drive_transfers : DriveTransfersStore
+  // what each station said of its screens and terminals (`screens`, `terminals`, cc_station_screens.pion)
+  screens : ScreensStore
+  // the folders of stations' drives read as shown (`drive`, cc_station_drive.pion)
+  drive_folders : DriveFolders
   marks_wanted : Map[String, MarksWanted]
   mut live : Bool
   pub router : protocol::Slice1Router
@@ -215,6 +223,10 @@ pub fn ClientCore::new(
     station_admitted_epochs: Map::new(),
     inflight_confirm_refresh: Map::new(),
     chat_peeks: ChatPeekStore::new(),
+    station_searches: StationSearches::new(),
+    drive_transfers: DriveTransfersStore::new(),
+    screens: ScreensStore::new(),
+    drive_folders: DriveFolders::new(),
     marks_wanted: Map::new(),
     live: false,
     router: router,
