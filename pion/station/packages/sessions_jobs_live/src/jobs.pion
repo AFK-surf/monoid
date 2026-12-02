@@ -977,10 +977,15 @@ fn JobsCtx::line_k(
                   small: small,
                 })
               } else {
+                // Node's `startedAt` of a started queued job is when it began; the Pion station says so in `ranAt`.
+                let ran_at = match sessions_core::num_of(sessions_core::jget(j, "ranAt")) {
+                  Some(r) => r
+                  None => (sessions_core::num_of(sessions_core::jget(j, "startedAt"))).unwrap_or(0.0)
+                }
                 running.push(admit::Started::{
                   id: id,
                   screen: screen,
-                  small: small,
+                  small: admit::holds_small_slot(small, ran_at, self.gen.counters.now),
                 })
               }
             }

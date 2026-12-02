@@ -23,6 +23,11 @@
 #   BUILD_MODE         --release (default) or --dev
 #   PIONC_JOBS         pionc --jobs (default: pionc's own)
 #   STILLFAIL_CORE     pion (default) or ts (above)
+#   PION_WASM_OPT      web: the wasm-opt pionc runs on the release wasm (else `wasm-opt`/`moon-wasm-opt` on PATH or
+#                      ~/.moon/bin). A release web build without one fails: unoptimized it is ~6 MB larger raw.
+#                      PION_NO_WASM_OPT=1 builds without it on purpose.
+#   ESBUILD            web: the esbuild that minifies the bundle's JS (else `esbuild` on PATH; set, it must run).
+#                      STILLFAIL_WEB_JS_MINIFY=0 copies the JS as it is; =1 fails when there is no esbuild.
 set -eu
 # shellcheck disable=SC2086 # BUILD_MODE carries pionc flags
 
@@ -183,6 +188,39 @@ case "$PLATFORM" in
     # (pion/app/web), and packages/stillfail_web built to wasm32.
     OUT="${OUT_ARG:-$OUT_ROOT/web}"
     mkdir -p "$OUT"
+    # pionc's own lookup (main.pion drv_resolve_wasm_opt): PION_WASM_OPT, then PATH, then ~/.moon/bin. Refuse here
+    # what pionc would only warn about, so no release bundle ships unoptimized by a runner missing binaryen.
+    case " $BUILD_MODE " in
+      *" --release "*)
+        if [ "${PION_NO_WASM_OPT:-0}" != "1" ]; then
+          if [ -n "${PION_WASM_OPT:-}" ]; then
+            if [ ! -x "$PION_WASM_OPT" ]; then
+              echo "build-stillfail.sh: PION_WASM_OPT=$PION_WASM_OPT is not an executable" >&2
+              exit 1
+            fi
+          elif ! command -v wasm-opt >/dev/null 2>&1 && ! command -v moon-wasm-opt >/dev/null 2>&1 &&
+            [ ! -x "$HOME/.moon/bin/moon-wasm-opt" ]; then
+            echo "build-stillfail.sh: no wasm-opt for the release wasm (install binaryen or set PION_WASM_OPT; PION_NO_WASM_OPT=1 builds without it)" >&2
+            exit 1
+          fi
+        fi
+        ;;
+    esac
+    ESBUILD_BIN=""
+    if [ "${STILLFAIL_WEB_JS_MINIFY:-}" != "0" ]; then
+      if [ -n "${ESBUILD:-}" ]; then
+        ESBUILD_BIN="$ESBUILD"
+        if ! "$ESBUILD_BIN" --version >/dev/null 2>&1; then
+          echo "build-stillfail.sh: ESBUILD=$ESBUILD does not run" >&2
+          exit 1
+        fi
+      elif command -v esbuild >/dev/null 2>&1; then
+        ESBUILD_BIN="$(command -v esbuild)"
+      elif [ "${STILLFAIL_WEB_JS_MINIFY:-}" = "1" ]; then
+        echo "build-stillfail.sh: STILLFAIL_WEB_JS_MINIFY=1 but no esbuild (set ESBUILD or put esbuild on PATH)" >&2
+        exit 1
+      fi
+    fi
     "$PIONC_BIN" build $BUILD_MODE \
       --target wasm32 \
       "$APP_DIR/packages/stillfail_web" \
@@ -191,18 +229,30 @@ case "$PLATFORM" in
       INVAR_REV="$(awk '/^name = "host_web"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' "$APP_DIR/pion.lock")"
       INVAR_WEB_DIR="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$INVAR_REV/web"
     fi
+    # The JS goes out as invar's own web build sends it (`invar web build`, invar#340): esbuild --minify for es2022,
+    # each file on its own (no bundling: the files import one another by name, and app.js stays a classic script).
+    put_js() {
+      if [ -n "$ESBUILD_BIN" ]; then
+        "$ESBUILD_BIN" "$1" --minify --target=es2022 --log-level=warning --outfile="$2"
+      else
+        cp -f "$1" "$2"
+      fi
+      chmod u+w "$2"
+    }
     for f in host.js pion_host_bridge.mjs pion_wasm_rt_web.mjs; do
       if [ ! -f "$INVAR_WEB_DIR/$f" ]; then
         echo "build-stillfail.sh: $INVAR_WEB_DIR/$f not found (set INVAR_WEB_DIR to the pinned invar checkout's web/)" >&2
         exit 1
       fi
-      cp -f "$INVAR_WEB_DIR/$f" "$OUT/$f"
-      chmod u+w "$OUT/$f"
+      put_js "$INVAR_WEB_DIR/$f" "$OUT/$f"
     done
-    for f in pion_mbcore_bridge.mjs stillfail_web.mjs app.js index.html; do
-      cp -f "$APP_DIR/web/$f" "$OUT/$f"
+    for f in pion_mbcore_bridge.mjs stillfail_web.mjs app.js; do
+      put_js "$APP_DIR/web/$f" "$OUT/$f"
     done
-    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + Invar host.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/app.js/index.html)"
+    cp -f "$APP_DIR/web/index.html" "$OUT/index.html"
+    JS_HOW="as is"
+    [ -z "$ESBUILD_BIN" ] || JS_HOW="minified"
+    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + Invar host.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/app.js/index.html; JS $JS_HOW)"
     ;;
 
   *)

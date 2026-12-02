@@ -229,7 +229,8 @@ export const USAGE_SHAPES: Record<string, Shape> = {
     ["name", "String", { default: true, doc: "What the day is called where it is picked: 今天, else `label`." }],
     ["tick", "String", { default: true, doc: "What its bar says under it: its `name`, or \"\" where days are many (`many`) and it is not\ntoday nor a week back from the last." }],
     ["shares", vec("f64"), { default: true, doc: "Each of `series` as a share of the day's cost (0 to 1; 0.01 at least for one spent at all)." }],
-  ], { doc: "A day (`day` 2026-10-01, `label` 10/1): what it cost, split as `series` (`shares`). Whether it is today, its calls,\nits parts in dollars and each in words (`today`, `calls`, `callsText`, `parts`, `partsText`, `sharesText`) are the\ncore's.", keepNone: true }),
+    ["partsText", vec("String"), { default: true, doc: "Each of `series`'s cost on this day, in words, aligned with `series` and `shares`." }],
+  ], { doc: "A day (`day` 2026-10-01, `label` 10/1): what it cost, split as `series` (`shares`, `partsText`). Whether it is today, its calls,\nits parts in dollars and percentages (`today`, `calls`, `callsText`, `parts`, `sharesText`) are the\ncore's.", keepNone: true }),
   UsagePart: struct([
     ["key", "String", { doc: "Its item's `key`; empty for the rest (其他)." }],
   ], { doc: "One of a list's first few, or the rest of it: that a list has them is what the page asks (a list to split the days\nby); its title, cost and share are the core's.", keepNone: true }),

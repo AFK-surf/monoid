@@ -637,3 +637,368 @@ test "a failure the viewer may report, its words too long for the line: they are
     assert_eq(long, short)
   })
 }
+
+///|
+test "right-clicking links in a message offers per-type menus for service, chat, and external web links" {
+  let calls : Array[Made] = []
+  let chat_url = "https://app.still.fail/o/ws1/st1/s-c2"
+  let svc_url = "https://app.still.fail/o/ws1/st1/s-c1?service=j-web"
+  let ext_url = "https://example.com/docs"
+  let md : Json = [
+    [
+      "p",
+      [
+        "参考 ",
+        ["a", ["目标对话"], { "href": Json::string(chat_url), "to": { "chat": true } }],
+        "，打开 ",
+        ["a", ["集群监控"], { "href": Json::string(svc_url), "to": { "card": "service", "station": "ws1/st1", "job": "j-web" } }],
+        "，见 ",
+        ["a", ["外部文档"], { "href": Json::string(ext_url) }],
+      ],
+    ],
+  ]
+  let words = "参考 [目标对话](\{chat_url})，打开 [集群监控](\{svc_url})，见 [外部文档](\{ext_url})"
+  let t = edited_core(
+    calls,
+    "chat",
+    fn(name, v) {
+      if name == "chat" {
+        let msg : Json = {
+          "seq": 1,
+          "ts": "t-links",
+          "at": 1700000000000.0,
+          "outgoing": false,
+          "by": { "agent": "a1", "name": "Claude · Opus 5.5" },
+          "text": Json::string(words),
+          "md": md,
+          "attachments": [],
+        }
+        with_fields(v, [("messages", [msg])])
+      } else if name == "job" {
+        { "id": "j-web", "session": "s-c1", "name": "集群监控", "port": 8080, "open": true, "word": "在线" }
+      } else {
+        v
+      }
+    },
+    answer=fn(name) { if name == "link.parse" { fixture_link_parse(chat_url) } else { Json::object({}) } },
+    platform=0,
+  )
+  assert_true(t.find("集群监控") is Some(_))
+  assert_true(t.find(":8080") is Some(_))
+  // 1. Right-click web service capsule: offers 打开服务, 在浏览器中打开链接, 复制链接 (not 打开对话).
+  let (sx, sy, sw, sh) = t.run_rects("集群监控")[0]
+  t.right_click(sx + sw / 2.0, sy + sh / 2.0)
+  t.run_for(@sf.presented_rest() - t.time())
+  assert_true(t.find("打开服务") is Some(_), msg="service menu offers 打开服务")
+  assert_true(t.find("在浏览器中打开链接") is Some(_), msg="service menu offers 在浏览器中打开链接")
+  assert_true(t.find("复制链接") is Some(_), msg="service menu offers 复制链接")
+  assert_true(t.find("打开对话") is None, msg="service menu must not offer 打开对话")
+  t.key_told(@ui.key_escape, 0, t.time())
+  t.run_for(@sf.presented_rest() - t.time())
+  // 2. Right-click chat link: offers 打开对话, 在浏览器中打开链接, 复制链接 (not 打开服务).
+  let (cx, cy, cw, ch) = t.run_rects("目标对话")[0]
+  t.right_click(cx + cw / 2.0, cy + ch / 2.0)
+  t.run_for(@sf.presented_rest() - t.time())
+  assert_true(t.find("打开对话") is Some(_), msg="chat menu offers 打开对话")
+  assert_true(t.find("在浏览器中打开链接") is Some(_), msg="chat menu offers 在浏览器中打开链接")
+  assert_true(t.find("复制链接") is Some(_), msg="chat menu offers 复制链接")
+  assert_true(t.find("打开服务") is None, msg="chat menu must not offer 打开服务")
+  t.key_told(@ui.key_escape, 0, t.time())
+  t.run_for(@sf.presented_rest() - t.time())
+  // 3. Right-click external web link: offers 在浏览器中打开链接, 复制链接 only.
+  let (ex, ey, ew, eh) = t.run_rects("外部文档")[0]
+  t.right_click(ex + ew / 2.0, ey + eh / 2.0)
+  t.run_for(@sf.presented_rest() - t.time())
+  assert_true(t.find("在浏览器中打开链接") is Some(_), msg="external menu offers 在浏览器中打开链接")
+  assert_true(t.find("复制链接") is Some(_), msg="external menu offers 复制链接")
+  assert_true(t.find("打开服务") is None && t.find("打开对话") is None, msg="external menu has no in-app open items")
+  t.key_told(@ui.key_escape, 0, t.time())
+  t.run_for(@sf.presented_rest() - t.time())
+  // 4. Hovering the web service capsule shows its title once (never repeating the `:8080` status tag in the title).
+  t.move_to(sx + sw / 2.0, sy + sh / 2.0)
+  t.run_for(@sfpages.hover_open_ms * 2.0)
+  assert_true(t.words().iter().any(fn(w) { w.0 == "集群监控" }), msg="service hover card shows clean title 集群监控")
+  assert_false(t.words().iter().any(fn(w) { w.0 == "集群监控:8080" }), msg="service hover card must not repeat :8080 in title")
+}
+
+///|
+test "service link new-window menu is gated on the job topic's own session and error job topics render muted" {
+  let svc_url = "https://app.still.fail/o/ws1/st1/s-other?service=j-remote"
+  let md : Json = [
+    [
+      "p",
+      [
+        "查看 ",
+        ["a", ["远端监控"], { "href": Json::string(svc_url), "to": { "card": "service", "station": "ws1/st1", "job": "j-remote" } }],
+      ],
+    ],
+  ]
+  let words = "查看 [远端监控](\{svc_url})"
+  // Case A: job topic has an error and no value (offline station / gone job): capsule renders muted (neutral_bg) and
+  // desktop right-click menu hides 在新窗口打开 rather than falling back to the current chat's session.
+  new_run()
+  let base_a = fixture("chat")
+  let src_a : Source = {
+    ..base_a,
+    topic_read: fn(name, params) {
+      let t = base_a.topic(name, params).get().snapshot()
+      if name == "chat" {
+        match t.value {
+          Some(v) => {
+            let msg : Json = {
+              "seq": 1,
+              "ts": "t-err",
+              "at": 1700000000000.0,
+              "outgoing": false,
+              "by": { "agent": "a1", "name": "Claude · Opus 5.5" },
+              "text": Json::string(words),
+              "md": md,
+              "attachments": [],
+            }
+            { ..t, value: Some(with_fields(v, [("messages", [msg])])) }
+          }
+          None => t
+        }
+      } else if name == "job" {
+        { ..t, value: None, error: Some({ "code": "offline", "message": "offline" }) }
+      } else {
+        t
+      }
+    },
+  }
+  open_fixture_over("chat", src_a)
+  let ta = @ui.Tester::new(fn(c) { view(c, src_a) }, tree=app_tree(src_a), w=390.0, h=844.0, platform=0)
+  ta.set_window_opens(true)
+  ta.set_windows_in_process(true)
+  ta.run_for(@ui.move_most_ms)
+  let p = @sf.theme().p
+  assert_true(ta.drawn_rects().iter().any(fn(r) { r.4 == p.neutral_bg }), msg="errored job capsule renders muted neutral_bg")
+  assert_false(ta.drawn_rects().iter().any(fn(r) { r.4 == p.blue_bg }), msg="errored job capsule must not render running blue_bg")
+  let (ax, ay, aw, ah) = ta.run_rects("远端监控")[0]
+  ta.right_click(ax + aw / 2.0, ay + ah / 2.0)
+  ta.run_for(@sf.presented_rest() - ta.time())
+  assert_true(ta.find("打开服务") is Some(_), msg="errored job menu still offers 打开服务")
+  assert_true(ta.find("在新窗口打开") is None, msg="new-window item hidden when service session is unknown")
+  // Case B: job topic resolves with its own session: desktop right-click menu offers 在新窗口打开.
+  let calls_b : Array[Made] = []
+  let tb = edited_core(
+    calls_b,
+    "chat",
+    fn(name, v) {
+      if name == "chat" {
+        let msg : Json = {
+          "seq": 1,
+          "ts": "t-ok",
+          "at": 1700000000000.0,
+          "outgoing": false,
+          "by": { "agent": "a1", "name": "Claude · Opus 5.5" },
+          "text": Json::string(words),
+          "md": md,
+          "attachments": [],
+        }
+        with_fields(v, [("messages", [msg])])
+      } else if name == "job" {
+        { "id": "j-remote", "session": "s-other", "name": "远端监控", "port": 9090, "open": true, "word": "在线" }
+      } else {
+        v
+      }
+    },
+    platform=0,
+  )
+  tb.set_window_opens(true)
+  tb.set_windows_in_process(true)
+  let (bx, by, bw, bh) = tb.run_rects("远端监控")[0]
+  tb.right_click(bx + bw / 2.0, by + bh / 2.0)
+  tb.run_for(@sf.presented_rest() - tb.time())
+  assert_true(tb.find("在新窗口打开") is Some(_), msg="new-window item offered once service session is known")
+  // Case C: job topic has BOTH a stale cached running value AND an error (station went offline):
+  // capsule must render muted (neutral_bg, not blue_bg) and not show the stale :9090 running status.
+  new_run()
+  let base_c = fixture("chat")
+  let src_c : Source = {
+    ..base_c,
+    topic_read: fn(name, params) {
+      let t = base_c.topic(name, params).get().snapshot()
+      if name == "chat" {
+        match t.value {
+          Some(v) => {
+            let msg : Json = {
+              "seq": 1,
+              "ts": "t-stale-err",
+              "at": 1700000000000.0,
+              "outgoing": false,
+              "by": { "agent": "a1", "name": "Claude · Opus 5.5" },
+              "text": Json::string(words),
+              "md": md,
+              "attachments": [],
+            }
+            { ..t, value: Some(with_fields(v, [("messages", [msg])])) }
+          }
+          None => t
+        }
+      } else if name == "job" {
+        {
+          ..t,
+          value: Some({ "id": "j-remote", "session": "s-other", "name": "远端监控", "port": 9090, "open": true, "word": "在线" }),
+          error: Some({ "code": "offline", "message": "offline" }),
+        }
+      } else {
+        t
+      }
+    },
+  }
+  let inline_c = @sfbase.service_inline_of(src_c, { ..@sf.no_link_to, card: "service", station: "ws1/st1", job: "j-remote" })
+  match inline_c {
+    Some(s) => assert_eq((s.title, s.status, s.stopped), ("远端监控", "", true))
+    None => fail("expected Some(ServiceInline)")
+  }
+  open_fixture_over("chat", src_c)
+  let tc = @ui.Tester::new(fn(c) { view(c, src_c) }, tree=app_tree(src_c), w=390.0, h=844.0, platform=0)
+  tc.run_for(@ui.move_most_ms)
+  assert_true(tc.drawn_rects().iter().any(fn(r) { r.4 == p.neutral_bg }), msg="stale-cached errored job capsule renders muted neutral_bg")
+  assert_false(tc.drawn_rects().iter().any(fn(r) { r.4 == p.blue_bg }), msg="stale-cached errored job capsule must not stay running blue_bg")
+  assert_false(tc.words().iter().any(fn(w) { w.0.contains(":9090") }), msg="stale-cached errored job capsule must not show stale :9090")
+}
+
+///|
+test "touch long-pressing links in a message offers per-type menus for service, chat, and external web links" {
+  let calls : Array[Made] = []
+  let chat_url = "https://app.still.fail/o/ws1/st1/s-c2"
+  let svc_url = "https://app.still.fail/o/ws1/st1/s-c1?service=j-web"
+  let ext_url = "https://example.com/docs"
+  let md : Json = [
+    [
+      "p",
+      [
+        "参考 ",
+        ["a", ["目标对话"], { "href": Json::string(chat_url), "to": { "chat": true } }],
+        "，打开 ",
+        ["a", ["集群监控"], { "href": Json::string(svc_url), "to": { "card": "service", "station": "ws1/st1", "job": "j-web" } }],
+        "，见 ",
+        ["a", ["外部文档"], { "href": Json::string(ext_url) }],
+      ],
+    ],
+  ]
+  let words = "参考 [目标对话](\{chat_url})，打开 [集群监控](\{svc_url})，见 [外部文档](\{ext_url})"
+  let t = edited_core(
+    calls,
+    "chat",
+    fn(name, v) {
+      if name == "chat" {
+        let msg : Json = {
+          "seq": 1,
+          "ts": "t-touch",
+          "at": 1700000000000.0,
+          "outgoing": false,
+          "by": { "agent": "a1", "name": "Claude · Opus 5.5" },
+          "text": Json::string(words),
+          "md": md,
+          "attachments": [],
+        }
+        with_fields(v, [("messages", [msg])])
+      } else if name == "job" {
+        { "id": "j-web", "session": "s-c1", "name": "集群监控", "port": 8080, "open": true, "word": "在线" }
+      } else {
+        v
+      }
+    },
+    answer=fn(name) { if name == "link.parse" { fixture_link_parse(chat_url) } else { Json::object({}) } },
+    platform=2,
+  )
+  let hold_at = fn(label : String) {
+    let (x, y, w, h) = t.run_rects(label)[0]
+    let cx = x + w / 2.0
+    let cy = y + h / 2.0
+    t.touch(0, cx, cy)
+    t.run_for(long_press_ms + 50.0)
+    t.touch(2, cx, cy)
+    t.run_for(@sf.presented_rest() - t.time())
+  }
+  hold_at("集群监控")
+  assert_true(t.find("打开服务") is Some(_), msg="touch hold service offers 打开服务")
+  assert_true(t.find("打开对话") is None, msg="touch hold service hides 打开对话")
+  t.key_told(@ui.key_escape, 0, t.time())
+  t.run_for(@sf.presented_rest() - t.time())
+  hold_at("目标对话")
+  assert_true(t.find("打开对话") is Some(_), msg="touch hold chat offers 打开对话")
+  assert_true(t.find("打开服务") is None, msg="touch hold chat hides 打开服务")
+  t.key_told(@ui.key_escape, 0, t.time())
+  t.run_for(@sf.presented_rest() - t.time())
+  hold_at("外部文档")
+  assert_true(t.find(@sf.t("common.link.open")) is Some(_), msg="touch hold external offers common.link.open")
+  assert_true(t.find(@sf.t("common.link.copy")) is Some(_), msg="touch hold external offers common.link.copy")
+  assert_true(t.find("打开服务") is None && t.find("打开对话") is None, msg="touch hold external has no in-app items")
+}
+
+///|
+test "a web service capsule wider than a phone's line: its title cut with an ellipsis, its status and port kept, within the line" {
+  let calls : Array[Made] = []
+  let svc_url = "https://app.still.fail/o/ws1/st1/s-c1?service=j-web"
+  let name = "订单结算与对账服务生产环境华东二区灰度发布监控面板"
+  let md : Json = [
+    [
+      "p",
+      [
+        "服务名很长时：",
+        ["a", [name], { "href": Json::string(svc_url), "to": { "card": "service", "station": "ws1/st1", "job": "j-web" } }],
+        " 已经起来了。",
+      ],
+    ],
+  ]
+  let t = edited_core(
+    calls,
+    "chat",
+    fn(topic, v) {
+      if topic == "chat" {
+        let msg : Json = {
+          "seq": 1,
+          "ts": "t-long",
+          "at": 1700000000000.0,
+          "outgoing": false,
+          "by": { "agent": "a1", "name": "Claude · Opus 5.5" },
+          "text": Json::string("服务名很长时：[\{name}](\{svc_url}) 已经起来了。"),
+          "md": md,
+          "attachments": [],
+        }
+        with_fields(v, [("messages", [msg])])
+      } else if topic == "job" {
+        { "id": "j-web", "session": "s-c1", "name": "x", "port": 8443, "open": true, "word": "在线" }
+      } else {
+        v
+      }
+    },
+    platform=0,
+  )
+  assert_true(t.find(":8443") is Some(_), msg="the port kept")
+  let (rl, _, _) = t.rich_of("服务名很长时").unwrap()
+  // (the capsule's runs: its globe, its title, the divider, the dot and the status, after the words before it)
+  let k_title = {
+    let mut k = -1
+    for j in 0..<rl.run_c0.length() {
+      if rl.run_c1[j] - rl.run_c0[j] == name.length() {
+        k = j
+      }
+    }
+    k
+  }
+  assert_true(k_title > 0, msg="the title's run")
+  let mut cut = 0
+  for c in rl.run_c0[k_title]..<rl.run_c1[k_title] {
+    if rl.keys[c] < 0 {
+      cut += 1
+    }
+  }
+  assert_true(cut > 0, msg="its title cut")
+  let c0 = rl.run_c0[k_title - 1]
+  let c1 = rl.run_c1[k_title + 3]
+  assert_eq(rl.line_of[c0], rl.line_of[c1 - 1], msg="the capsule on one line")
+  for c in rl.run_c0[k_title + 3]..<c1 {
+    assert_true(rl.keys[c] >= 0 && rl.adv[c] > 0.0, msg="status cluster \{c} drawn")
+  }
+  // (the capsule no wider than the phone's line it is on: its words' column, inside the 390 window)
+  let mut w = 0.0
+  for c in c0..<c1 {
+    w = w + rl.adv[c]
+  }
+  assert_true(w <= rl.w + 0.01 && rl.w < 390.0, msg="capsule \{w} in a line of \{rl.w}")
+}

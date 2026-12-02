@@ -16,6 +16,7 @@ import "station_common"
 import "base_codec"
 import "host_shim"
 import "nodepath"
+import "station_api"
 import "station_cloud"
 import "station_sys"
 import "station_whole"
@@ -1420,6 +1421,80 @@ pub fn WholeMemorySyncManager::tick(
     fn() -> Unit { core.api.events.overview_changed("projects") },
     now_ms,
     wall_ms,
+  )
+}
+
+/// `PUT /memory` (`station_whole::mem_edit_with`): a person's edit written, then looked at at once (its record in
+/// `<ws>.json` and `blobs/` before the answer, as Node's `MemorySync.edit`: the next `GET /memory` says who changed it,
+/// a station alone in its workspace too), its peers brought level on the next tick rather than once the watch settles.
+pub fn WholeMemorySyncManager::edit_with(
+  self : WholeMemorySyncManager,
+  cfg : station_whole::MemFsConfig,
+  ops : station_whole::MemFsOps,
+  cloud : station_cloud::CloudStore,
+  ws : String,
+  body : base_codec::Json,
+  on_projects_changed : () -> Unit,
+  wall_ms : Int64,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  // (not before the station before it let go of the files: `start_with` is called once it has)
+  if !self.is_active() {
+    return Err(station_api::ApiError::new(503, "station starting"))
+  }
+  let names = memory_peer_names_for_ws(cloud, ws, (wall_ms / 1000L).to_double())
+  // The workspace's files looked at, where they now are (`mem_place_with`: a home workspace changed since the last
+  // look): before the write, so what is written is not taken for another workspace's and moved aside after (a look
+  // that fails writes nothing), and after it, its record made before the answer.
+  let look = fn() -> Result[Unit, station_api::ApiError] {
+    match station_whole::mem_scan_workspace_with(cfg, ops, ws, wall_ms, peer_names=names) {
+      Ok(scan) => {
+        self.ws_word.set(ws, station_whole::mem_word(scan.files))
+        if scan.projects_changed {
+          on_projects_changed()
+        }
+        Ok(())
+      }
+      Err(e) => Err(station_api::ApiError::new(500, "the memory's files could not be looked at: " + e))
+    }
+  }
+  // (no link on the way to the workspace's files: refused before they are looked at through it)
+  match station_whole::mem_check_outer_dirs(cfg, ops, ws) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  match look() {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  let res = station_whole::mem_edit_with(cfg, ops, ws, body)
+  match res {
+    Ok(_) => {
+      self.ws_dirty.set(ws, true)
+      match look() {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    Err(_) => ()
+  }
+  res
+}
+
+pub fn WholeMemorySyncManager::edit(
+  self : WholeMemorySyncManager,
+  core : station_whole::WholeCore,
+  cloud : station_cloud::CloudStore,
+  ws : String,
+  body : base_codec::Json,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  self.edit_with(
+    station_whole::MemFsConfig::from_core(core, self.hooks_for()),
+    station_whole::MemFsOps::os(),
+    cloud,
+    ws,
+    body,
+    fn() -> Unit { core.api.events.overview_changed("projects") },
+    host_shim::wall_ms(),
   )
 }
 

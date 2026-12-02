@@ -351,6 +351,8 @@ pub fn project_usage(
       ("name", base_codec::json_str(d)),
       ("tick", base_codec::json_str(d)),
       ("shares", base_codec::json_arr([])),
+      // (each of `series`' cost this day, aligned with `series` and `shares`: no series is split here yet)
+      ("partsText", base_codec::json_arr([])),
     ]))
   }
 
@@ -366,7 +368,8 @@ pub fn project_usage(
     base_codec::json_obj([
       ("label", base_codec::json_str(i18n::tr(lang, "core-views.usage.tile.calls"))),
       ("value", base_codec::json_str(i18n::tr(lang, "core-views.usage.tile.calls_value", [("n", format_count_fuv(total_calls, lang))]))),
-      ("sub", base_codec::json_str(i18n::tr(lang, "core-views.usage.tile.calls_sub", [("n", count_in_fuv(calls_avg, lang))]))),
+      // (a day alone has no daily average: `usage.ts` leaves it out where one day is shown)
+      ("sub", if days <= 1 { base_codec::Json::Null } else { base_codec::json_str(i18n::tr(lang, "core-views.usage.tile.calls_sub", [("n", count_in_fuv(calls_avg, lang))])) }),
     ]),
     base_codec::json_obj([
       ("label", base_codec::json_str(i18n::tr(lang, "core-views.usage.tile.input"))),

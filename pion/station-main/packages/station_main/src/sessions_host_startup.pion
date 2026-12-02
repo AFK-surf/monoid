@@ -157,6 +157,17 @@ fn WholeSessionsHostBridge::launch_sessions_worker(
     }
   })
 
+  bundle.actors.on_actor_turn_change = Some(fn(key : String, prev_turn : Option[String], next_turn : Option[String]) -> Unit {
+    let now_w = host_shim::wall_ms()
+    if prev_turn is Some(_) {
+      control_plane_on_cmft_turn_ended(ctx, st, key, now_w)
+    }
+    match next_turn {
+      Some(tid) => control_plane_on_cmft_turn_started(st, key, now_w, turn_id=tid)
+      None => ()
+    }
+  })
+
   bundle.actors.on_close_db = Some(fn() -> Unit {
     self.db_writes_blocked = true
     self.worker_ready = false

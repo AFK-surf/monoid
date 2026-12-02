@@ -77,6 +77,9 @@ struct Harness {
   fail_open : Array[String]
   // (each endpoint bound, by the id its bind was answered with: the id of the key it was bound with)
   endpoints : Map[String, String]
+  // (`workspace_pref` rows, by `<workspace>\u{1}<key>`, and stations' overviews, by address)
+  prefs : Map[String, String]
+  overviews : Map[String, String]
 }
 
 fn param_text(params : Array[base_codec::Json], i : Int) -> String {
@@ -135,6 +138,33 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(param_text(p, 0)), base_codec::json_str(j), base_codec::json_null()]))
       None => ()
     }
+  } else if stmt == "SELECT json FROM workspace_pref WHERE workspace = ? AND key = ?" {
+    match self.prefs.get(param_text(p, 0) + "\u{1}" + param_text(p, 1)) {
+      Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(j)]))
+      None => ()
+    }
+  } else if stmt == "INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)" {
+    self.prefs.set(param_text(p, 0) + "\u{1}" + param_text(p, 1), param_text(p, 2))
+  } else if stmt == "DELETE FROM workspace_pref WHERE workspace = ? AND key = ?" {
+    self.prefs.remove(param_text(p, 0) + "\u{1}" + param_text(p, 1))
+  } else if stmt == "SELECT address, kind, json, confirmed FROM station WHERE address = ? AND kind = ?" {
+    if param_text(p, 1) == "overview" {
+      match self.overviews.get(param_text(p, 0)) {
+        Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(param_text(p, 0)), base_codec::json_str("overview"), base_codec::json_str(j), base_codec::json_null()]))
+        None => ()
+      }
+    }
+  } else if stmt == "SELECT address, kind, json, confirmed FROM station WHERE kind = ? ORDER BY address" {
+    if param_text(p, 0) == "overview" {
+      let addrs = self.overviews.keys()
+      addrs.sort()
+      for i in 0..<addrs.length() {
+        match self.overviews.get(addrs[i]) {
+          Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(addrs[i]), base_codec::json_str("overview"), base_codec::json_str(j), base_codec::json_null()]))
+          None => ()
+        }
+      }
+    }
   } else if stmt == "SELECT id, json, confirmed FROM workspace ORDER BY id" {
     let ids = self.workspaces.keys()
     ids.sort()
@@ -164,7 +194,7 @@ fn Harness::new() -> Harness {
     fn(op : String, args : base_codec::Json) -> shell::AskResult { holder[0].sql(op, args) },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new() }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new() }
   holder.push(h)
   h
 }
@@ -282,7 +312,7 @@ fn workspace_json(ws : String, stations : Array[String]) -> String {
 }
 
 /// A session signed in as `u-a` (`s-a`, refresh `ref-a`) on the stood-in shell, wired as `start_runtime` wires one.
-fn signed_in_session(h : Harness) -> RuntimeSession {
+fn signed_in_session(h : Harness, adb_first : Bool = false) -> RuntimeSession {
   pion_rt_test_emitted_clear()
   let db = match sql::Sql::open(h.sh, "account-u-a") {
     sql::SqlResult::Ok(d) => d
@@ -299,6 +329,10 @@ fn signed_in_session(h : Harness) -> RuntimeSession {
     refresh: "ref-a",
     access_expires: 0L,
     session: "s-a",
+  }
+  // (as `startup.pion` wires it: what this phone's adb keeps read before the account is bound)
+  if adb_first {
+    wire_adb_kept(core, h.sh)
   }
   // (`mount_startup_account`, its host reads answered: no pending purges, no person lock)
   let _ = core.set_db_account_sub("u-a", host_purges_shared=false, host_purges_read=Some(sync::HostStorageRead::Absent))
@@ -572,4 +606,241 @@ fn runtime_integration_must(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("check failed: " + msg)
   }
+}
+
+test "runtime: newChat and pick are the core's, no stand-in: through the host's send a station picked, kept and a chat made on it" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  h.overviews.set(st1, "{\"accountSubsets\":true,\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"],\"check\":{\"state\":\"ok\"}}]}")
+  sess.station_online.set(st1, true)
+  sess.station_online.set(IT_WS1 + "/" + IT_ST2, true)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":10,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + IT_WS1 + "\"}}")
+  let first = emitted_text()
+  runtime_integration_must(emitted("\"id\":10,\"value\"") == 1 && emitted("\"model\":\"claude-opus-5-5\"") >= 1, "the core's page: " + first)
+  runtime_integration_must(emitted("new:chat-pion") == 0 && emitted("\"station\":{\"station\":\"" + st1 + "\"") >= 1, "never the stand-in: " + first)
+  send(h, sess, "{\"id\":11,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
+  runtime_integration_must(emitted("\"id\":11,\"value\"") == 1 && emitted("\"model\":\"claude-sonnet-5-5\"") >= 1, "its control's panel: " + emitted_text())
+  // the second station picked: kept in the account's database, the page told again as the runtime drains
+  send(h, sess, "{\"id\":12,\"call\":\"newChat.pick\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + IT_ST2 + "\"}}")
+  runtime_integration_must(emitted("\"id\":12,\"ok\"") == 1, "picked: " + emitted_text())
+  runtime_integration_must(h.prefs.get(IT_WS1 + "\u{1}choice:last") == Some("\"" + IT_ST2 + "\""), "kept as the TypeScript core keeps it")
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(emitted("{\"id\":10,\"delta\":[{\"path\":[\"kept\"],\"set\":\"" + IT_ST2 + "\"}") == 1, "the page told: " + emitted_text())
+  // back to the first, Sonnet picked in its panel and saved, a chat made there with it
+  send(h, sess, "{\"id\":13,\"call\":\"newChat.pick\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + IT_ST1 + "\"}}")
+  send(h, sess, "{\"id\":14,\"call\":\"pick.set\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"new\",\"model\":\"claude-sonnet-5-5\",\"effort\":\"high\"}}")
+  send(h, sess, "{\"id\":15,\"call\":\"pick.save\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
+  runtime_integration_must(emitted("\"id\":15,\"ok\":{\"saved\":true}") == 1, "saved: " + emitted_text())
+  send(h, sess, "{\"id\":16,\"call\":\"newChat.create\",\"params\":{\"station\":\"" + st1 + "\"}}")
+  runtime_integration_must(emitted("\"id\":16,\"ok\":{\"station\":\"" + st1 + "\",\"key\":\"new:chat-") == 1 && emitted("\"model\":\"claude-sonnet-5-5\",\"effort\":\"high\"}") >= 1, "made: " + emitted_text())
+  match h.prefs.get(IT_WS1 + "\u{1}choice:frequent") {
+    Some(f) => runtime_integration_must(f.contains("\"model\":\"claude-sonnet-5-5\"") && f.contains("\"count\":1"), "counted: " + f)
+    None => runtime_integration_must(false, "counted among those used most")
+  }
+}
+
+test "runtime: newChat and pick told again as the workspace is read again, a chat's row changes and the language changes" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(st1, true)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":20,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + IT_WS1 + "\"}}")
+  runtime_integration_must(emitted("\"id\":20,\"value\"") == 1 && emitted("正在读取 S0 的 Profile") == 1, "its profiles being read: " + emitted_text())
+  // the workspace read again, a station more: the page told
+  sess.station_online.set(IT_WS1 + "/" + IT_ST2, true)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  runtime_integration_must(emitted("{\"id\":20,\"delta\"") >= 1 && emitted(IT_ST2) >= 1, "told of the second station: " + emitted_text())
+  // a control asked before its station's overview came: told once a chat's row changes, nothing else said
+  send(h, sess, "{\"id\":21,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
+  runtime_integration_must(emitted("\"id\":21,\"waiting\":true") == 1, "waits for the overview: " + emitted_text())
+  h.overviews.set(st1, "{\"sessionRuntimeChange\":true,\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"],\"check\":{\"state\":\"ok\"}}]}")
+  sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(st1, ["s-1"]))
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(emitted("\"id\":21,\"value\"") == 1, "the panel told: " + emitted_text())
+  // the language changed: both said again in it
+  send(h, sess, "{\"id\":22,\"call\":\"prefs.set\",\"params\":{\"language\":\"en\"}}")
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(emitted("[\"saveText\"],\"set\":\"No change\"") == 1 && emitted("[\"station\",\"summary\"],\"set\":\"Online\"") == 1, "the panel in English: " + emitted_text())
+}
+
+test "runtime: the forms are the core's: opened and edited through the host's send, told as they change and as their station's overview does, let go of with the account" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  h.overviews.set(st1, "{\"agentEnv\":[{\"key\":\"A\",\"value\":\"1\"}],\"profiles\":[]}")
+  sess.station_online.set(st1, true)
+  pion_rt_test_emitted_clear()
+  let form = "\"station\":\"" + st1 + "\",\"form\":\"e\""
+  send(h, sess, "{\"id\":30,\"subscribe\":{\"topic\":\"agentEnvForm\"," + form + "}}")
+  runtime_integration_must(emitted("\"id\":30,\"value\":null") == 1, "none open: " + emitted_text())
+  send(h, sess, "{\"id\":31,\"call\":\"agentEnv.form.open\",\"params\":{" + form + "}}")
+  runtime_integration_must(emitted("\"id\":31,\"ok\"") == 1 && emitted("A=1") >= 2, "opened, its topic told as the runtime drains: " + emitted_text())
+  send(h, sess, "{\"id\":32,\"call\":\"agentEnv.form.edit\",\"params\":{" + form + ",\"input\":{\"text\":\"A=1\\nnot a pair\"}}}")
+  runtime_integration_must(emitted("\"id\":30,") >= 3 && emitted("\"errors\":1") == 1, "told as edited: " + emitted_text())
+  // its station's overview changed: a draft edited keeps its own words, the topic said again only where it changed
+  pion_rt_test_emitted_clear()
+  h.overviews.set(st1, "{\"agentEnv\":[{\"key\":\"A\",\"value\":\"2\"}],\"profiles\":[]}")
+  send(h, sess, "{\"id\":33,\"call\":\"agentEnv.form.edit\",\"params\":{" + form + ",\"input\":{\"reset\":true}}}")
+  runtime_integration_must(emitted("A=2") >= 2, "reset to the station's: " + emitted_text())
+  // the account let go of: its forms with it, the topic told none
+  pion_rt_test_emitted_clear()
+  sess.core.clear_account_scoped_runtime_state()
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(emitted("A=2") == 0 && emitted("{\"id\":30,") == 1, "told it is none, nothing of it said: " + emitted_text())
+  send(h, sess, "{\"id\":34,\"subscribe\":{\"topic\":\"agentEnvForm\"," + form + "}}")
+  runtime_integration_must(emitted("\"id\":34,\"value\":null") == 1, "none held for the account after: " + emitted_text())
+}
+
+test "runtime: the connect wizard and the add-profile pages told again as the workspace's permissions are confirmed after its station's" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  h.overviews.set(st1, "{\"comma\":true,\"feishuRegistrations\":[],\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"check\":{\"state\":\"ok\"}}]}")
+  sess.station_online.set(st1, true)
+  let form = "\"station\":\"" + st1 + "\",\"form\":\"w\""
+  send(h, sess, "{\"id\":40,\"call\":\"connect.flow.open\",\"params\":{" + form + "}}")
+  send(h, sess, "{\"id\":41,\"call\":\"profile.flow.open\",\"params\":{" + form + "}}")
+  // the workspace's permissions confirmed again; its station's confirmed first
+  let gen = sess.core.auth.workspace_auth_gen(IT_WS1).to_int64()
+  let _ = sess.core.membership.install_pending_auth_confirm(IT_WS1, gen, 2L)
+  let _ = sess.core.confirm_station_auth_key(IT_WS1, "chats:" + st1, gen, 2L)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":42,\"subscribe\":{\"topic\":\"connectFlow\"," + form + "}}")
+  send(h, sess, "{\"id\":43,\"subscribe\":{\"topic\":\"profileFlow\"," + form + "}}")
+  runtime_integration_must(emitted("\"id\":42,\"value\"") == 1 && emitted("\"id\":43,\"value\"") == 1, "shown once its station's are confirmed: " + emitted_text())
+  // then the workspace's: both told again
+  pion_rt_test_emitted_clear()
+  let _ = sess.core.confirm_cloud_auth_key(IT_WS1, "workspace:" + IT_WS1, gen, captured_cred_epoch=2L)
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(emitted("{\"id\":42,") >= 1 && emitted("{\"id\":43,") >= 1, "both told: " + emitted_text())
+}
+
+
+test "runtime: adbShare and adbCard are the core's, no stand-in: what is kept on the device read, the switch kept, told again with the account" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  wire_adb_kept(sess.core, h.sh)
+  let _ = h.rt.run_ready()
+  reply_storage(h, "adb-revoked", None)
+  reply_storage(h, "adb-grants", Some(("{\"" + st1 + "\":{\"sub\":\"u-a\",\"grants\":[{\"id\":\"r1\",\"chat\":\"c1\",\"reason\":\"look\",\"status\":\"pending\",\"at\":1}]}}").to_bytes()))
+  reply_storage(h, "adb-on", None)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":50,\"subscribe\":{\"topic\":\"adbShare\"}}")
+  runtime_integration_must(emitted("\"id\":50,\"value\"") == 1 && emitted("\"id\":\"r1\"") == 1 && emitted("\"known\":true") == 1, "what was kept shown: " + emitted_text())
+  runtime_integration_must(emitted("\"personal\":[{\"sub\":\"u-a\"") == 1, "the account's own lock beside it: " + emitted_text())
+  send(h, sess, "{\"id\":51,\"subscribe\":{\"topic\":\"adbCard\",\"station\":\"" + st1 + "\"}}")
+  runtime_integration_must(emitted("\"id\":51,\"value\"") == 1 && emitted("\"lendable\":false") == 1, "the card: " + emitted_text())
+  send(h, sess, "{\"id\":52,\"call\":\"adb.on\",\"params\":{\"on\":true}}")
+  runtime_integration_must(emitted("\"id\":52,\"error\"") == 1 && emitted("\"code\":\"unsupported\"") == 1, "this core lends nowhere: " + emitted_text())
+  send(h, sess, "{\"id\":53,\"call\":\"adb.on\",\"params\":{\"on\":false}}")
+  runtime_integration_must(emitted("\"id\":53,\"ok\"") == 1 && h.storage_set_text("adb-on") == Some("false"), "the switch kept: " + emitted_text())
+  // the account let go of: the topic told again as the runtime refreshes what an account switch changes
+  pion_rt_test_emitted_clear()
+  sess.core.clear_account_scoped_runtime_state()
+  emit_account_switch_refresh(sess)
+  runtime_integration_must(emitted("{\"id\":50,") >= 1 && emitted("\"id\":\"r1\"") == 0, "told again, nothing of the account before: " + emitted_text())
+}
+
+test "runtime: adbShare as the runtime starts: what this phone's adb keeps read before the account is bound, the account's part shown once it is" {
+  let h = Harness::new()
+  let sess = signed_in_session(h, adb_first=true)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  let other = "{\"" + IT_WS2 + "/" + IT_ST2 + "\":{\"sub\":\"u-b\",\"grants\":[{\"id\":\"o1\",\"status\":\"pending\",\"at\":1}]}"
+  reply_storage(h, "adb-revoked", None)
+  reply_storage(h, "adb-grants", Some((other + ",\"" + st1 + "\":{\"sub\":\"u-a\",\"grants\":[{\"id\":\"r1\",\"chat\":\"c1\",\"reason\":\"look\",\"status\":\"pending\",\"at\":1}]}}").to_bytes()))
+  reply_storage(h, "adb-on", None)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":60,\"subscribe\":{\"topic\":\"adbShare\"}}")
+  runtime_integration_must(emitted("\"id\":60,\"value\"") == 1 && emitted("\"id\":\"r1\"") == 1 && emitted("\"id\":\"o1\"") == 0, "the account's own shown, another's not: " + emitted_text())
+  runtime_integration_must(emitted("\"known\":true") == 1, "known: " + emitted_text())
+}
+
+test "runtime: a view and a streamed part held open over the linked station's mesh, cancelled through the host's send" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1), "linked over the mesh")
+  pion_rt_test_emitted_clear()
+  // a Farview tab's view: its stream asked over the mesh (a way both ways there), waited on
+  send(h, sess, "{\"id\":20,\"call\":\"farview.view\",\"params\":{\"station\":\"" + st1 + "\",\"screen\":\"browser:fv_1\",\"view\":\"v1\"}}")
+  runtime_integration_must(emitted("{\"id\":20,\"value\":{\"state\":{\"phase\":\"connecting\"}}}") == 1, "connecting: " + emitted_text())
+  runtime_integration_must(emitted("此处无法打开") == 0 && emitted("\"id\":20,\"ok\"") == 0, "held open, the mesh carrying it: " + emitted_text())
+  // a part of a file read as it comes
+  send(h, sess, "{\"id\":21,\"call\":\"station.file.part\",\"params\":{\"station\":\"" + st1 + "\",\"key\":\"k\",\"name\":\"n\",\"offset\":0,\"length\":10,\"stream\":true}}")
+  runtime_integration_must(emitted("\"id\":21,") == 0, "answered as it comes: " + emitted_text())
+  // cancelled: each answers `cancelled`, a second cancel nothing
+  send(h, sess, "{\"id\":20,\"cancel\":true}")
+  send(h, sess, "{\"id\":21,\"cancel\":true}")
+  runtime_integration_must(emitted("{\"id\":20,\"error\":{\"code\":\"cancelled\"") == 1 && emitted("{\"id\":21,\"error\":{\"code\":\"cancelled\"") == 1, "cancelled: " + emitted_text())
+  send(h, sess, "{\"id\":21,\"cancel\":true}")
+  runtime_integration_must(emitted("\"id\":21,") == 1, "a second cancel says nothing")
+  send(h, sess, "{\"id\":22,\"call\":\"farview.send\",\"params\":{\"view\":\"v1\"}}")
+  runtime_integration_must(emitted("{\"id\":22,\"error\":{\"code\":\"invalid_params\"") == 1, "no bytes: " + emitted_text())
+  let _ = drain_and_emit(sess)
+}
+
+test "runtime: memberships and stationDiag are the core's: the workspace's cloud list read as it commits, the station's stream as it drains" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":30,\"subscribe\":{\"topic\":\"memberships\",\"station\":\"" + st1 + "\"}}")
+  runtime_integration_must(
+    emitted("\"id\":30,\"value\"") == 1 && emitted("当前云端版本暂不支持") == 1,
+    "a cloud from before its list said so: " + emitted_text(),
+  )
+  // the workspace read again with the cloud's list: told, no station asked for it (its link is not up)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) {
+    Some(c) =>
+    h.reply(
+      c,
+      200,
+      "{\"id\":\"" + IT_WS1 + "\",\"name\":\"W\",\"rev\":2,\"members\":[{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"role\":\"owner\"}]," +
+      "\"stations\":[{\"id\":\"" + IT_ST1 + "\",\"name\":\"S0\",\"online\":true}],\"station_memberships\":[{\"id\":\"" + IT_ST1 + "\",\"workspaces\":[" +
+      "{\"workspace_name\":\"W\",\"home\":true,\"here\":true,\"owners\":[{\"name\":\"Alice\",\"email\":\"alice@example.com\"}]}," +
+      "{\"workspace_name\":\"Lab\",\"home\":false,\"owners\":[{\"name\":\"Bob\",\"email\":\"bob@example.com\"}]}]}]}",
+    )
+    None => panic("no GET /v1/workspaces held")
+  }
+  let _ = h.rt.run_ready()
+  runtime_integration_must(emitted("Bob (bob@example.com)") == 1 && emitted("\"id\":30,\"value\"") == 2, "the cloud's list told once: " + emitted_text())
+  // the station's stream missing: its diagnostics told as the runtime drains it
+  send(h, sess, "{\"id\":31,\"subscribe\":{\"topic\":\"stationDiag\",\"station\":\"" + st1 + "\"}}")
+  runtime_integration_must(emitted("\"id\":31,\"value\"") == 1, "diagnostics: " + emitted_text())
+  sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(st1, sync::ConnectionState::Reconnecting(2000)))
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(emitted("已连续失败 1 次") >= 1, "a miss told: " + emitted_text())
+  runtime_integration_must(!is_station_online(sess, st1), "the stream not up")
 }

@@ -942,7 +942,7 @@ test "downloads: a station not reached waits; its stream opened, it goes on; par
   dl_must(dl_call(core, 5, "download.take", "{}").contains("缺少 id"), "id")
   dl_must(dl_call(core, 6, "download.read", dl_id_param("none")).contains("not_found"), "read of none")
   dl_must(dl_call(core, 7, "download.cancel", dl_id_param("none")).contains("\"ok\":{}"), "cancel of none")
-  dl_must(dl_call(core, 8, "station.file.part", "{\"station\":\"" + DL_ST + "\",\"key\":\"k\",\"name\":\"n\",\"offset\":0,\"length\":1,\"stream\":true}").contains("unsupported"), "stream not answered here")
+  dl_must(dl_call(core, 8, "station.file.part", "{\"station\":\"" + DL_ST + "\",\"key\":\"k\",\"name\":\"n\",\"offset\":0,\"length\":1,\"stream\":true}") == "", "a streamed part answered as it comes, not at once")
 }
 
 test "downloads R2: an account let go stops its station reads, and the next account's read of the same part is its own" {
@@ -1033,15 +1033,18 @@ test "downloads R2: what is kept, read while the host reads it back, is not told
 test "downloads R2: a range of no bytes is asked of the station all the same, as the TypeScript core asks it" {
   let ranges = FileRanges::new()
   let asked : Array[(Int64, Int64)] = []
-  let held : Array[(Result[PartGot, FileFail]) -> Unit] = []
+  let held : Array[(Result[PartHead, FileFail]) -> Unit] = []
   let got : Array[Result[PartGot, FileFail]] = []
-  let _ = ranges.read("f", 5L, 0L, fn(at : Int64, n : Int64, k : (Result[PartGot, FileFail]) -> Unit) -> (() -> Unit) {
-    asked.push((at, n))
-    held.push(k)
-    fn() -> Unit { () }
-  }, false, "zh", fn(r : Result[PartGot, FileFail]) -> Unit { got.push(r) })
+  let fetch = RangeFetch::{
+    run: fn(at : Int64, n : Int64, _take : (Bytes) -> Unit, _said : (PartHead) -> Unit, k : (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit) {
+      asked.push((at, n))
+      held.push(k)
+      fn() -> Unit { () }
+    },
+  }
+  let _ = ranges.read("f", 5L, 0L, fetch, false, "zh", fn(r : Result[PartGot, FileFail]) -> Unit { got.push(r) })
   dl_must(asked.length() == 1 && asked[0].0 == 5L && asked[0].1 == 0L, "asked once, of no bytes")
-  (held[0])(Ok(PartGot::{ head: PartHead::{ type_: "text/plain", total: 9L, mtime: None }, bytes: Bytes::new(0) }))
+  (held[0])(Ok(PartHead::{ type_: "text/plain", total: 9L, mtime: None }))
   dl_must(got.length() == 1, "answered")
   match got[0] {
     Ok(p) => dl_must(p.head.total == 9L && p.head.type_ == "text/plain" && p.bytes.length() == 0, "what the station said the file is")

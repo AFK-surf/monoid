@@ -464,7 +464,16 @@ export function copilotQuotaOf(body: Json, lang: Lang = stationLang()): ProfileQ
   }
   const remaining = typeof snap.quota_remaining === "number" ? snap.quota_remaining : typeof snap.remaining === "number" ? snap.remaining : null;
   const entitlement = typeof snap.entitlement === "number" ? snap.entitlement : typeof snap.overage_entitlement === "number" ? snap.overage_entitlement : null;
-  if (remaining !== null) q.credits = { hasCredits: snap.unlimited === true || remaining > 0, unlimited: snap.unlimited === true, balance: entitlement !== null ? `${remaining} / ${entitlement}` : String(remaining) };
+  // (`overage_permitted`: the account's additional budget is on, so premium requests go on past the included ones)
+  const overage = snap.overage_permitted === true;
+  if (remaining !== null || overage) {
+    q.credits = {
+      hasCredits: snap.unlimited === true || (remaining ?? 0) > 0 || overage,
+      unlimited: snap.unlimited === true,
+      balance: remaining === null ? null : entitlement !== null ? `${remaining} / ${entitlement}` : String(remaining),
+      ...(overage ? { overage: true } : {}),
+    };
+  }
   return q;
 }
 

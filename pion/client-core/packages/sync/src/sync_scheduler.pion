@@ -533,7 +533,19 @@ fn SyncScheduler::fetch_lock_inner_k(
                   Some(base_codec::Json::Arr(xs)) => xs.length() > 0
                   _ => false
                 }
-                if has_entries {
+                // (one keeping a head with no entry after it, saying what it serves: a moved chain's making read of it)
+                let says_serves = match base_codec::json_get(j, "head") {
+                  Some(base_codec::Json::Obj(_)) =>
+                  match base_codec::json_get(j, "serves") {
+                    Some(base_codec::Json::Arr(xs)) => xs.length() > 0
+                    _ => false
+                  }
+                  _ => false
+                }
+                // (a station's answer that says no head at all is no answer, `classifyLockHead`'s unknown: nothing of it
+                // held or taken as its word on the lock)
+                let says_head = base_codec::json_get(j, "head").is_some()
+                if says_head && (has_entries || says_serves) {
                   match self.events.notify_lock_payload_result(j) {
                     Ok(_) => ()
                     Err(msg) => {
@@ -549,7 +561,8 @@ fn SyncScheduler::fetch_lock_inner_k(
                   }
                 }
                 self.completed_order.push("lock")
-                tk(effect::Exit::Succeeded(LockFetchOutcome::Done(has_entries)))
+                // (a chain taken only where its answer said its head: one that said none brought nothing)
+                tk(effect::Exit::Succeeded(LockFetchOutcome::Done(has_entries && says_head)))
               }
             }
           }

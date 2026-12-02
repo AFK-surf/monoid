@@ -305,6 +305,7 @@ pub fn VaultPlainStorePort::in_memory() -> VaultPlainStorePort {
 pub fn WholeApiRuntimePort::in_memory() -> WholeApiRuntimePort {
   let stars_mem : Map[String, base_codec::Json] = Map::new()
   let progress_mem : Map[String, base_codec::Json] = Map::new()
+  let ws_settings_mem : Map[String, base_codec::Json] = Map::new()
   let pp_mem : Map[String, base_codec::Json] = Map::new()
   let drafts_mem : Map[String, base_codec::Json] = Map::new()
   let widgets_mem : Map[String, base_codec::Json] = Map::new()
@@ -385,6 +386,16 @@ pub fn WholeApiRuntimePort::in_memory() -> WholeApiRuntimePort {
     },
     put_progress: fn(ws : String, sub : String, _email : String, v : base_codec::Json) -> Result[Unit, station_api::ApiError] {
       progress_mem.set(ws + "|" + sub, v)
+      Ok(())
+    },
+    get_workspace_settings: fn(ws : String) -> Result[base_codec::Json, station_api::ApiError] {
+      match ws_settings_mem.get(ws) {
+        Some(v) => Ok(v)
+        None => Ok(base_codec::json_obj([]))
+      }
+    },
+    put_workspace_settings: fn(ws : String, v : base_codec::Json) -> Result[Unit, station_api::ApiError] {
+      ws_settings_mem.set(ws, v)
       Ok(())
     },
     get_preset_projects: fn(ws : String, sub : String) -> Result[base_codec::Json, station_api::ApiError] {

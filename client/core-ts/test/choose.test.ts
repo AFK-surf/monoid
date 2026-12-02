@@ -757,6 +757,15 @@ test("spentUntil treats 100% subscription windows with usable overage credits as
     spentUntil({ state: "ok", windows: fullWindow, credits: { hasCredits: true, unlimited: true, balance: null } }),
     null,
   );
+  // (a Copilot account's additional budget: its included-request counter alone would not count)
+  assert.equal(
+    spentUntil({ state: "ok", windows: fullWindow, credits: { hasCredits: true, unlimited: false, balance: "0 / 300", overage: true } }),
+    null,
+  );
+  assert.equal(
+    spentUntil({ state: "ok", windows: fullWindow, credits: { hasCredits: false, unlimited: false, balance: "0 / 300" } }),
+    1_800_000_000_000,
+  );
   assert.equal(
     spentUntil({ state: "ok", windows: fullWindow, credits: { hasCredits: false, unlimited: false, balance: "60822.82" } }),
     1_800_000_000_000,

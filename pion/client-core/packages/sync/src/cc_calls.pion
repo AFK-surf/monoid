@@ -32,7 +32,10 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       }
       ev
     }
-    _ => self.router.handle(req)
+    protocol::CoreRequest::Cancel(id, _) => {
+      self.call_cancel(id)
+      self.router.handle(req)
+    }
   }
 }
 
@@ -69,13 +72,36 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "download.done" => return self.call_download(id, call_name, params)
     "download.cancel" => return self.call_download(id, call_name, params)
     "download.saved" => return self.call_download(id, call_name, params)
+    "station.file" => return self.call_station_file(id, params)
     "station.file.part" => return self.call_station_file_part(id, params)
     "drive.read" => return self.call_drive_read(id, params)
+    "chat.classify" => return self.call_chat_classify(id, params)
+    "farview.view" => return self.call_farview_view(id, params)
+    "farview.send" => return self.call_farview_send(id, params, bytes)
+    "screen.view" => return self.call_screen_view(id, params)
+    "screen.ack" | "screen.keyframe" | "screen.sound" | "screen.micOn" | "screen.mic" | "screen.input" | "screen.control" | "screen.bounds" | "screen.look" | "screen.clipboard" =>
+    return self.call_screen(id, call_name, params, bytes)
+    "terminal.view" => return self.call_terminal_view(id, params)
+    "terminal.input" => return self.call_terminal_input(id, params, bytes)
+    "terminal.resize" => return self.call_terminal_resize(id, params)
+    "terminal.take" => return self.call_terminal_take(id, params)
     "fill.want" => return self.call_fill(id, call_name, params)
     "fill.start" => return self.call_fill(id, call_name, params)
     "fill.stop" => return self.call_fill(id, call_name, params)
     "fill.stopAll" => return self.call_fill(id, call_name, params)
     _ => ()
+  }
+  if is_choose_call(call_name) {
+    return self.call_choose(id, call_name, params)
+  }
+  if is_form_call(call_name) {
+    return self.call_form(id, call_name, params)
+  }
+  if is_projects_call(call_name) {
+    return self.call_projects(id, call_name, params)
+  }
+  if is_adb_call(call_name) {
+    return self.call_adb(id, call_name, params)
   }
   if is_lock_call_here(call_name) {
     return self.call_lock(req, id, call_name, params)
@@ -162,7 +188,9 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
           if !self.can_read_station(st_target) {
             return Some(Some(protocol::CoreEvent::Err(id, self.gate_err())))
           }
-          if req.method == "GET" {
+          // (a read; and a file of the memory written against the version read, `memory.put`: never queued and
+          // answered at once, as a refusal for a change made meanwhile (409) must reach the page that asked)
+          if req.method == "GET" || call_name == "memory.put" {
             return Some(self.call_station_read(id, call_name, req, st_target))
           }
         }

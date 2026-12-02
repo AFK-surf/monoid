@@ -232,6 +232,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       Some(st) => comma_on_connected_sync(ctx, st, cid, now_w)
       None => {
         if !connects.read_only_handover {
+          let _ = connects.comma_send_metadata_force(cid)
+          let _ = connects.comma_rebuild_if_unread(cid)
           connects.comma_on_fresh_event(cid)
           let _ = connects.comma_on_build_result(cid, 0, false, now_w)
         }
@@ -253,6 +255,12 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   connects.set_on_comma_task_say(fn(cid : String, req : station_connects::CommaSayReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
     match self.state_opt {
       Some(st) => dispatch_comma_task_say(ctx, st, cid, req, on_done)
+      None => on_done(Err("station state not ready"))
+    }
+  })
+  connects.set_on_comma_cmft_dispatch(fn(cid : String, req : station_connects::CommaCmftDispatchReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+    match self.state_opt {
+      Some(st) => dispatch_comma_cmft_dispatch(ctx, st, cid, req, on_done)
       None => on_done(Err("station state not ready"))
     }
   })
@@ -754,6 +762,9 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   st_made.core.api.hooks.on_git_identity_changed = Some(fn(email : String, workspace : String) -> Unit {
     let _ = st_made.sessions_host.refresh_member_git_identity(ctx, st_made, email, workspace)
   })
+  st_made.core.api.hooks.on_memory_edit = Some(fn(ws : String, body : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+    st_made.memory_sync.edit(st_made.core, ctx.cloud, ws, body)
+  })
   control_plane_wire_mcp(ctx, st_made)
   // P0-B: True async deferred cross-station `chat_post` (with or without attachments) over
   // `PEER_BYTES_ALPN` (`connect.call upload` -> `connect.call post`), preserving exact file
@@ -1046,6 +1057,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
           recover_pending_workspace_join(ctx, st)
           run_pending_project_rename_continuations(ctx, st)
           upd_restore_on_predecessor_gone(ctx, st)
+          xshare_reconcile_saved_on_boot(ctx, st)
           // Reconcile persisted `used/*.json` (closing: true or archived in SQLite) AFTER `WholeStore` opens primary DB.
           st.remote_outbox.load_pending_closes(
             host_shim::now_ms(),
@@ -1084,6 +1096,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
             Err(_) => ()
           }
           load_connects_from_config(ctx.cfg_raw, st.connects, st.connect_meta, home_ws)
+          control_plane_hydrate_session_mcps(ctx, st, host_shim::now_ms())
           st.managed_mcp.start(control_plane_effective_config(st.core, ctx.cfg_raw, st.control_plane), host_shim::now_ms())
           let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
           // Refresh edge status closure flag after `ReplicaOsRuntime::before_store` succeeds.

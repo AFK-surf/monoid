@@ -26,9 +26,10 @@ test "an ask's failure says whether the other station was not reached, apart fro
 test "R10 P1-1: MoveHandle and remote move.vault.* coexist on PlaneInbox::serve without prefix collision" {
   let q_move : Channel[PeerRequest] = Channel::new(4)
   let q_vault : Channel[PeerRequest] = Channel::new(4)
-  // Register MoveHandle exact methods + overlapping broad prefix first, and remote `move.vault.` second.
+  // Register MoveHandle exact methods first, and remote `move.vault.` second.
+  let move_methods = ["handover.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.unused", "session.message", "session.read"]
   let sinks = [
-    Sink::{ methods: ["handover.", "move.open", "move.back", "session.message", "session.read"], describe: base_codec::json_obj([("move", base_codec::json_int(1))]), queue: q_move, wake: 1L },
+    Sink::{ methods: move_methods, describe: base_codec::json_obj([("move", base_codec::json_int(1))]), queue: q_move, wake: 1L },
     Sink::{ methods: ["task.", "file.", "move.vault."], describe: base_codec::json_obj([]), queue: q_vault, wake: 2L },
   ]
   match select_sink(sinks, "move.vault.put") {
@@ -39,13 +40,11 @@ test "R10 P1-1: MoveHandle and remote move.vault.* coexist on PlaneInbox::serve 
     Some(s) => debug_assert(s.wake == 2L, "move.vault.back dispatches to remote vault sink")
     None => panic("move.vault.back matched nothing")
   }
-  match select_sink(sinks, "move.open") {
-    Some(s) => debug_assert(s.wake == 1L, "move.open dispatches to MoveHandle sink")
-    None => panic("move.open matched nothing")
-  }
-  match select_sink(sinks, "move.back") {
-    Some(s) => debug_assert(s.wake == 1L, "move.back dispatches to MoveHandle sink")
-    None => panic("move.back matched nothing")
+  for m in ["move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.unused"] {
+    match select_sink(sinks, m) {
+      Some(s) => debug_assert(s.wake == 1L, m + " dispatches to MoveHandle sink")
+      None => panic(m + " matched nothing")
+    }
   }
   // Even if a broad prefix `"move."` is registered first, longest-prefix matching still routes `move.vault.put` to `"move.vault."`.
   let overlapping = [
@@ -58,7 +57,7 @@ test "R10 P1-1: MoveHandle and remote move.vault.* coexist on PlaneInbox::serve 
   }
   // P2-2: Exercise real `PlaneInbox::serve` registration + real `dispatch_peer_request` queue delivery!
   let plane = PlaneInbox::new()
-  debug_assert(plane.serve(["handover.", "move.open", "move.back", "session.message", "session.read"], base_codec::json_obj([("move", base_codec::json_int(1))]), q_move, 0L), "register MoveHandle via PlaneInbox::serve")
+  debug_assert(plane.serve(move_methods, base_codec::json_obj([("move", base_codec::json_int(1))]), q_move, 0L), "register MoveHandle via PlaneInbox::serve")
   debug_assert(plane.serve(["task.", "file.", "move.vault."], base_codec::json_obj([]), q_vault, 0L), "register remote via PlaneInbox::serve")
   let registered : Array[Sink] = []
   while true {

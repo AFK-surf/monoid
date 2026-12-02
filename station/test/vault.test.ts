@@ -708,6 +708,7 @@ test("routes: standalone signed KeyAsk (/vault/asks) isolates per-vault asks fro
   }
 
   // 4b. Invalidated stored ask (e.g. rotated signing key with higher `at`) is replaced even by a lower-`at` compliant ask.
+  vaultsStore.pruneAsks(WS, VAULT, [], [bobs]);
   const oldSigner = ed();
   const staleHigh = makeAsk(VAULT, 9999, {}, oldSigner);
   vaultsStore.putAsk(staleHigh);

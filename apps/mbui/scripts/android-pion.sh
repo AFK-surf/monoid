@@ -95,10 +95,34 @@ cp -R "$INVAR/android/app/src/main/res" "$OUT/res-invar"
 # android_core.c (still.fail's dev.mbui.CoreHost), linked into the JNI library with the UI (the engine's .so files
 # there first)
 "$CC" -O2 -fPIC -I"$A/engine" -I"$A/src/host" -c src/host/android_core.c -o "$OUT/android_core.o"
+
+# Pion's runtime allocates with mimalloc, as MoonBit's does in mbui's libmbui.so (libs/ui/scripts/android.sh
+# mimalloc_obj: the same release by its checksum, built the same way through src/host/mimalloc_android.c): pion_rt.c
+# built with PION_RT_MALLOC/CALLOC/REALLOC/FREE naming mimalloc's, for what the runtime owns alone (its slabs, objects
+# and backings; pion_ptr_alloc/pion_ptr_free and libc's own buffers stay libc's, as C on either side frees them). No
+# override of malloc: the JVM, Hermes, the shell and the host's C keep scudo, and mimalloc's symbols stay hidden.
+MI_VERSION=2.1.7
+MI=$OUT/mimalloc-$MI_VERSION
+if [ ! -f "$MI/src/static.c" ]; then
+  rm -rf "$OUT/mimalloc-tmp" && mkdir -p "$OUT/mimalloc-tmp"
+  curl -fsSL --retry 3 -o "$OUT/mimalloc-tmp/mimalloc.tar.gz" \
+    "https://github.com/microsoft/mimalloc/archive/refs/tags/v$MI_VERSION.tar.gz"
+  [ "$(shasum -a 256 "$OUT/mimalloc-tmp/mimalloc.tar.gz" | awk '{print $1}')" = 0eed39319f139afde8515010ff59baf24de9e47ea316a315398e8027d198202d ] \
+    || { echo "android-pion.sh: mimalloc: not the release asked for" >&2; exit 1; }
+  tar xzf "$OUT/mimalloc-tmp/mimalloc.tar.gz" -C "$OUT/mimalloc-tmp"
+  rm -rf "$MI" && mv "$OUT/mimalloc-tmp/mimalloc-$MI_VERSION" "$MI" && rm -rf "$OUT/mimalloc-tmp"
+fi
+"$CC" -O3 -fPIC -DNDEBUG -DMI_SECURE=0 -fvisibility=hidden -I"$MI/include" -I"$MI/src" \
+  -c "$MBUI_DIR/src/host/mimalloc_android.c" -o "$OUT/mimalloc.o"
+
 wait $LIBS || { cat "$OUT/app-libs.log"; exit 1; }
 cat "$OUT/app-libs.log"
+PION_RT_CFLAGS="-I$MI/include -DPION_RT_ALLOC_HEADER=\"mimalloc.h\" -DPION_RT_MALLOC=mi_malloc -DPION_RT_CALLOC=mi_calloc -DPION_RT_REALLOC=mi_realloc -DPION_RT_FREE=mi_free" \
 STILLFAIL_UI_WORK=$OUT/ui sh "$SF_SRC/pion/app/scripts/link-stillfail-ts.sh" android "$jni/libinvar_android.so" \
-  "$OUT/android_core.o" -L"$jni" -lstillfail_hermes
+  "$OUT/android_core.o" "$OUT/mimalloc.o" -L"$jni" -lstillfail_hermes
+# (the runtime's calls are mimalloc's: --gc-sections keeps mi_malloc only where something calls it)
+"$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-nm" --defined-only "$jni/libinvar_android.so" | grep -q ' [tT] mi_malloc$' \
+  || { echo "android-pion.sh: libinvar_android.so's Pion runtime does not allocate with mimalloc" >&2; exit 1; }
 T1=$(now)
 # (its function symbols, as mbui's scripts/android.sh writes libmbui.so's: read from the library as linked, before the
 # APK's packing strips it; never the build's failure)

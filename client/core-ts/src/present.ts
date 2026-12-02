@@ -255,13 +255,15 @@ export function times(value: unknown, c: Clock): unknown {
       const text =
         credits.unlimited === true
           ? t("core-views.present.credits.unlimited")
-          : cuMatch !== null
-            ? `${format.decimal(cuMatch[1]!)} CU`
-            : typeof credits.balance === "string"
-              ? t("core-views.present.credits.balance", { balance: format.decimal(credits.balance) })
-              : credits.hasCredits === false
-                ? t("core-views.present.credits.none")
-                : t("core-views.present.credits.unknown");
+          : credits.overage === true
+            ? t("core-views.present.credits.overage")
+            : cuMatch !== null
+              ? `${format.decimal(cuMatch[1]!)} CU`
+              : typeof credits.balance === "string"
+                ? t("core-views.present.credits.balance", { balance: format.decimal(credits.balance) })
+                : credits.hasCredits === false
+                  ? t("core-views.present.credits.none")
+                  : t("core-views.present.credits.unknown");
       (map ??= { ...from }).creditsText = text;
     }
     const count = u64((map ?? from).resetCount);

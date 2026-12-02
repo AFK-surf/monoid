@@ -828,20 +828,35 @@ fn ride_scan_range(
     moves_union = moves_union | mv
     let kind = inst.unsafe_get(b + 5)
     let t = inst.unsafe_get(b + 20)
-    if groupable && (t < 0.0 || kind == 9.0 || t >= @damage.stream_tex_base) {
+    if t < 0.0 {
       groupable = false
-    }
-    if kind == 11.0 {
-      if physical_equal(band_ats, empty_ride_ints) {
-        band_ats = [i]
-      } else {
-        band_ats.push(i)
+      if kind == 5.0 || kind == 6.0 {
+        if physical_equal(glass_ats, empty_ride_ints) {
+          glass_ats = [i]
+        } else {
+          glass_ats.push(i)
+        }
+      } else if kind == 11.0 {
+        if physical_equal(band_ats, empty_ride_ints) {
+          band_ats = [i]
+        } else {
+          band_ats.push(i)
+        }
       }
-    } else if t < 0.0 && (kind == 5.0 || kind == 6.0) {
-      if physical_equal(glass_ats, empty_ride_ints) {
-        glass_ats = [i]
-      } else {
-        glass_ats.push(i)
+    } else {
+      if groupable && t >= @damage.stream_tex_base {
+        groupable = false
+      }
+      if kind != 1.0 && kind != 0.0 {
+        if kind == 11.0 {
+          if physical_equal(band_ats, empty_ride_ints) {
+            band_ats = [i]
+          } else {
+            band_ats.push(i)
+          }
+        } else if kind == 9.0 {
+          groupable = false
+        }
       }
     }
     b = b + inst_size
@@ -1958,19 +1973,21 @@ fn ride_holder(
   a : Double,
 ) -> Bool {
   let id = c.id
+  let cat = id.at
+  let cgen = id.gen
   let now = tree.drawn_rev(id)
   let same = ride_walked_by(id, rev, now, x, y, a)
   if same < ride_holder_after {
-    if same == 0 && ride_kept.contains(id) {
+    if same == 0 && ride_kept.contains_at(cat, cgen) {
       ride_let_go(id)
     }
     return false
   }
-  !ride_unkept.contains(id) &&
   !c.hosted &&
   c.bones == 0L &&
   c.glass is None &&
-  (tree.held_count(id) >= 2 || c.words != "" || !c.runs.is_empty()) &&
+  !ride_unkept.contains_at(cat, cgen) &&
+  (c.words != "" || !c.runs.is_empty() || tree.held_count(id) >= 2) &&
   tree.scroll_off_by(id) < 0
 }
 

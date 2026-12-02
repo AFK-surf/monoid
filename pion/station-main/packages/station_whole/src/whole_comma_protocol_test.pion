@@ -53,8 +53,22 @@ test "Wave B3b: build_comma_capabilities_for_core constructs metadata fields fro
   )
   let frame = station_connects::comma_build_metadata_frame("box-1", caps)
   let s = base_codec::json_stringify(frame)
-  if !s.contains("\"comma_memory\":2") || !s.contains("\"stats_index\":1") || !s.contains("\"task_index\":1") || !s.contains("\"task_say_cas\":1") || !s.contains("\"task_read_file\":1") {
+  if !s.contains("\"comma_memory\":2") || !s.contains("\"stats_index\":1") || !s.contains("\"task_index\":1") || !s.contains("\"task_say_cas\":1") || !s.contains("\"task_read_file\":1") || !s.contains("\"cmft_v2\":1") || !s.contains("\"session_scoped_mcp\":1") {
     panic("missing expected capability fields: " + s)
+  }
+  // Out-of-scope connect MUST NOT advertise cmft_v2 or session_scoped_mcp
+  let oos_caps = build_comma_capabilities_for_core(
+    models,
+    None,
+    None,
+    None,
+    false,
+    stats_enabled=true,
+    read_file_enabled=true,
+  )
+  let oos_s = base_codec::json_stringify(station_connects::comma_build_metadata_frame("box-1", oos_caps))
+  if oos_s.contains("\"cmft_v2\"") || oos_s.contains("\"session_scoped_mcp\"") {
+    panic("out-of-scope connect must NOT advertise cmft_v2/session_scoped_mcp: " + oos_s)
   }
   if !s.contains("\"claude-opus-4\"") || !s.contains("\"gpt-5\"") {
     panic("missing config-derived task_models: " + s)

@@ -4,7 +4,6 @@
 
 import "base_codec"
 
-
 fn drt_must(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("check failed: " + msg)

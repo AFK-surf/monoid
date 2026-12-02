@@ -599,6 +599,7 @@ pub fn session_instructions(
   projects_on : Bool,
   person : String,
   comma_memory~ : Option[String] = None,
+  extra_instructions~ : Option[String] = None,
 ) -> String {
   let comma_managed = match comma_memory {
     Some(_) => true
@@ -690,7 +691,7 @@ pub fn session_instructions(
   } else {
     with_site + "\n\n<memory path=\"" + memory_path + "\">\n" + memory + "\n</memory>"
   }
-  match comma_memory {
+  let with_comma = match comma_memory {
     Some(cm) => {
       let trimmed = station_common::trim_ascii(cm)
       if trimmed == "" {
@@ -700,5 +701,16 @@ pub fn session_instructions(
       }
     }
     None => with_host
+  }
+  match extra_instructions {
+    Some(extra) => {
+      let trimmed = station_common::trim_ascii(extra)
+      if trimmed == "" {
+        with_comma
+      } else {
+        with_comma + "\n\n" + trimmed
+      }
+    }
+    None => with_comma
   }
 }

@@ -774,22 +774,23 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
   expect(station_common::str_has_prefix(istanbul, "_"), "İstanbul lowercased & hashed: " + istanbul)
 }
 
-test "review P1: migrations 121-201 verbatim and session_instructions full template" {
+test "review P1: migrations 121-202 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 81, "all 81 notes 121..201 present")
+  expect(notes.length() == 82, "all 82 notes 121..202 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
   expect(notes[72].0 == 193 && notes[72].1 == "station_tool called with no name lists every tool it reaches (with what each does): call it so first when its description names no tools.", "note 193 verbatim")
   expect(notes[73].0 == 194 && notes[73].1 == "chat_post takes reply_to in a Feishu conversation: the ts of a message there to post under, in its thread, so a group is not interrupted; left out, the post goes where the conversation is. Choose where each post belongs.", "note 194 verbatim")
   expect(notes[74].0 == 195 && notes[74].1 == "When choosing a specific model with chat_create, pass both its full model ID and its runtime, because passing only model uses the opening chat's runtime.", "note 195 verbatim")
-  expect(notes[notes.length() - 6].0 == 196 && station_common::str_contains(notes[notes.length() - 6].1, "stillfail -C <repos_dir>/<repo> worktree add --detach"), "note 196 present")
-  expect(notes[notes.length() - 5].0 == 197 && station_common::str_contains(notes[notes.length() - 5].1, "Unfetched files"), "note 197 present")
-  expect(notes[notes.length() - 4].0 == 198 && station_common::str_contains(notes[notes.length() - 4].1, "station_rescue"), "note 198 present")
-  expect(notes[notes.length() - 3].0 == 199 && station_common::str_contains(notes[notes.length() - 3].1, "password_use"), "note 199 present")
-  expect(notes[notes.length() - 2].0 == 200 && station_common::str_contains(notes[notes.length() - 2].1, "proactive Feishu direct message"), "note 200 present")
-  expect(notes[notes.length() - 1].0 == 201 && station_common::str_contains(notes[notes.length() - 1].1, "git_identity"), "note 201 present")
-  expect(latest_told(true) == 201, "latest_told(true) == 201")
+  expect(notes[notes.length() - 7].0 == 196 && station_common::str_contains(notes[notes.length() - 7].1, "stillfail -C <repos_dir>/<repo> worktree add --detach"), "note 196 present")
+  expect(notes[notes.length() - 6].0 == 197 && station_common::str_contains(notes[notes.length() - 6].1, "Unfetched files"), "note 197 present")
+  expect(notes[notes.length() - 5].0 == 198 && station_common::str_contains(notes[notes.length() - 5].1, "station_rescue"), "note 198 present")
+  expect(notes[notes.length() - 4].0 == 199 && station_common::str_contains(notes[notes.length() - 4].1, "password_use"), "note 199 present")
+  expect(notes[notes.length() - 3].0 == 200 && station_common::str_contains(notes[notes.length() - 3].1, "proactive Feishu direct message"), "note 200 present")
+  expect(notes[notes.length() - 2].0 == 201 && station_common::str_contains(notes[notes.length() - 2].1, "git_identity"), "note 201 present")
+  expect(notes[notes.length() - 1].0 == 202 && station_common::str_contains(notes[notes.length() - 1].1, "small-task slot for at most 10 minutes"), "note 202 present")
+  expect(latest_told(true) == 202, "latest_told(true) == 202")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
@@ -1358,15 +1359,20 @@ test "wave17b3: disabledRuntimes policy and profile filtering (#8793)" {
   }
 }
 
-test "wave17b3: Copilot chatModels includes models without policy (#9022)" {
+test "wave17b3: Copilot chatModels includes models without policy and excludes hidden or non-tool models" {
   let payload = "{\"data\":[" +
-  "{\"id\":\"gemini-4-hydrogen\",\"capabilities\":{\"type\":\"chat\"}}," +
+  "{\"id\":\"gemini-4-hydrogen\",\"model_picker_enabled\":true,\"capabilities\":{\"type\":\"chat\",\"supports\":{\"tool_calls\":true}}}," +
   "{\"id\":\"gpt-5-null-policy\",\"policy\":null,\"capabilities\":{\"type\":\"chat\"}}," +
   "{\"id\":\"claude-enabled\",\"policy\":{\"state\":\"enabled\"},\"capabilities\":{\"type\":\"chat\"}}," +
+  "{\"id\":\"gpt-4\",\"model_picker_enabled\":false,\"capabilities\":{\"type\":\"chat\"}}," +
+  "{\"id\":\"gpt-4o-mini\",\"policy\":{\"state\":\"enabled\"},\"model_picker_enabled\":false,\"capabilities\":{\"type\":\"chat\"}}," +
+  "{\"id\":\"gpt-4-no-tools\",\"model_picker_enabled\":true,\"capabilities\":{\"type\":\"chat\",\"supports\":{\"tool_calls\":false}}}," +
   "{\"id\":\"claude-disabled\",\"policy\":{\"state\":\"disabled\"},\"capabilities\":{\"type\":\"chat\"}}," +
   "{\"id\":\"claude-unconfigured\",\"policy\":{\"state\":\"unconfigured\"},\"capabilities\":{\"type\":\"chat\"}}," +
   "{\"id\":\"empty-policy-obj\",\"policy\":{},\"capabilities\":{\"type\":\"chat\"}}," +
-  "{\"id\":\"embed-model\",\"capabilities\":{\"type\":\"embeddings\"}}" +
+  "{\"id\":\"embed-model\",\"model_picker_enabled\":true,\"capabilities\":{\"type\":\"embeddings\"}}," +
+  "{\"id\":\"\",\"capabilities\":{\"type\":\"chat\"}}," +
+  "{\"id\":\"claude-enabled\",\"policy\":{\"state\":\"enabled\"},\"capabilities\":{\"type\":\"chat\"}}" +
   "]}"
   let parsed = match json_parse_opt(payload) {
     Some(v) => v
@@ -1377,6 +1383,36 @@ test "wave17b3: Copilot chatModels includes models without policy (#9022)" {
   expect(models[0] == "gemini-4-hydrogen", "missing policy included")
   expect(models[1] == "gpt-5-null-policy", "null policy included")
   expect(models[2] == "claude-enabled", "enabled policy included")
+
+  // SDK listModels() array shape (capabilities.type may be omitted).
+  let sdk_payload = "[" +
+  "{\"id\":\"gemini-4-hydrogen\",\"capabilities\":{\"supports\":{\"tool_calls\":true}}}," +
+  "{\"id\":\"gpt-5.4\",\"policy\":{\"state\":\"enabled\"}}," +
+  "{\"id\":\"gpt-4-no-tools\",\"capabilities\":{\"supports\":{\"toolCalls\":false}}}," +
+  "{\"id\":\"claude-disabled\",\"policy\":{\"state\":\"disabled\"}}," +
+  "{\"id\":\"embed\",\"capabilities\":{\"type\":\"embeddings\"}}" +
+  "]"
+  let sdk_parsed = match json_parse_opt(sdk_payload) {
+    Some(v) => v
+    None => panic("invalid sdk test json")
+  }
+  let sdk_models = copilot_chat_models(sdk_parsed)
+  expect(sdk_models.length() == 2, "expected 2 usable SDK models, got " + sdk_models.length().to_string())
+  expect(sdk_models[0] == "gemini-4-hydrogen", "sdk model 0")
+  expect(sdk_models[1] == "gpt-5.4", "sdk model 1")
+
+  // /meta { models: { data: [...] } } shape used by Copilot SDK and borrowed in-memory fetch.
+  let meta_payload = "{\"models\":{\"data\":[" +
+  "{\"id\":\"gpt-5.4\",\"model_picker_enabled\":true,\"capabilities\":{\"type\":\"chat\",\"supports\":{\"tool_calls\":true}}}," +
+  "{\"id\":\"gpt-4\",\"model_picker_enabled\":false,\"capabilities\":{\"type\":\"chat\"}}," +
+  "{\"id\":\"gpt-4-no-tools\",\"model_picker_enabled\":true,\"capabilities\":{\"type\":\"chat\",\"supports\":{\"tool_calls\":false}}}" +
+  "]}}"
+  let meta_parsed = match json_parse_opt(meta_payload) {
+    Some(v) => v
+    None => panic("invalid meta test json")
+  }
+  let meta_models = copilot_chat_models(meta_parsed)
+  expect(meta_models.length() == 1 && meta_models[0] == "gpt-5.4", "meta catalog filtered")
 }
 
 test "wave17b3: runner json sentinel removed last (#8954)" {
@@ -1691,7 +1727,7 @@ test "subscription overage credits keep 100% window usable after included subscr
       windows: [full_win],
       scoped: [],
       resets: [],
-      credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("60822.8163200000") }),
+      credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("60822.8163200000"), overage: false }),
       extra_usage: None,
       detail: None,
       checked_at: 100L,
@@ -1707,13 +1743,27 @@ test "subscription overage credits keep 100% window usable after included subscr
       windows: [full_win],
       scoped: [],
       resets: [],
-      credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("5 / 300") }),
+      credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("5 / 300"), overage: false }),
       extra_usage: None,
       detail: None,
       checked_at: 100L,
     }),
   }
   expect(!profile_usable(copilot_health, 1000L), "Copilot remaining/entitlement counter is not overage credits")
+  let copilot_budget_health = ProfileHealth::{
+    ..over_health,
+    quota: Some(ProfileQuota::{
+      state: "ok",
+      windows: [full_win],
+      scoped: [],
+      resets: [],
+      credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("0 / 300"), overage: true }),
+      extra_usage: None,
+      detail: None,
+      checked_at: 100L,
+    }),
+  }
+  expect(profile_usable(copilot_budget_health, 1000L), "Copilot additional budget (overage) keeps a 100% window usable")
 
   let inc_full_health = ProfileHealth::ok([full_win])
   let inc_ok_health = ProfileHealth::ok([inc_win])
@@ -1757,6 +1807,23 @@ test "subscription overage credits keep 100% window usable after included subscr
       expect(cred.balance == Some("60822.81632"), "credits balance preserved")
     }
     None => panic("expected active overage window")
+  }
+  match parse_stored_profile_quota("{\"state\":\"ok\",\"windows\":[{\"label\":\"Premium requests\",\"usedPercent\":100,\"resetsAt\":1796558113000}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0 / 300\",\"overage\":true},\"checkedAt\":1795953688349}") {
+    Some(q) => match q.credits {
+      Some(c) => {
+        expect(c.overage, "stored overage read")
+        expect(quota_overage_credits(Some(q)), "a stored additional budget counts as overage credits")
+      }
+      None => panic("expected credits")
+    }
+    None => panic("expected stored quota")
+  }
+  match parse_stored_profile_quota("{\"state\":\"ok\",\"windows\":[],\"credits\":{\"hasCredits\":false,\"unlimited\":false,\"balance\":\"0 / 300\"},\"checkedAt\":1795953688349}") {
+    Some(q) => match q.credits {
+      Some(c) => expect(!c.overage, "absent overage reads false")
+      None => panic("expected credits")
+    }
+    None => panic("expected stored quota")
   }
 }
 
@@ -1875,7 +1942,7 @@ test "quota_has_headroom, quota_can_return_to_paid, and spent_cleared_by_quota g
       checked_at: checked_at,
     })
   }
-  let overage = Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("25.00") })
+  let overage = Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("25.00"), overage: false })
 
   expect(!quota_has_headroom(q_of("ok", [w99], 2000L, None), 3000L), "99% has no headroom")
   expect(!quota_has_headroom(q_of("ok", [w96], 2000L, None), 3000L), "96% has no headroom")
@@ -2436,17 +2503,34 @@ pub fn merge_agy_hooks_json(
   base_codec::json_obj(out)
 }
 
-/// Extract usable chat model IDs from GitHub Copilot's model catalog JSON (`888341385d` #9022).
-/// GitHub omits `policy` for many available models (e.g. `gemini-4-hydrogen`); only a stated
-/// non-null `policy` whose `state` is not `"enabled"` excludes a chat model.
+/// Extract usable chat model IDs from Copilot SDK's `listModels()` array, GitHub Copilot's `/meta`
+/// catalog (`{ models: { data } }`), or `/models` (`{ data }`). Excludes policies other than `"enabled"`,
+/// `model_picker_enabled: false` (e.g. legacy `gpt-4` rejected as unavailable by the runtime),
+/// `supports.tool_calls: false`, and non-chat models; deduplicates preserving order.
 pub fn copilot_chat_models(body : base_codec::Json) -> Array[String] {
-  let data = match json_get_arr(body, "data") {
-    Some(arr) => arr
-    None => return []
+  let (data, require_chat_type) = match body {
+    base_codec::Json::Arr(arr) => (arr, false)
+    _ => match base_codec::json_get(body, "models") {
+      Some(models_obj) => match json_get_arr(models_obj, "data") {
+        Some(arr) => (arr, true)
+        None => match json_get_arr(body, "data") {
+          Some(arr) => (arr, true)
+          None => return []
+        }
+      }
+      None => match json_get_arr(body, "data") {
+        Some(arr) => (arr, true)
+        None => return []
+      }
+    }
   }
   let out : Array[String] = []
   for i in 0..<data.length() {
     let m = data[i]
+    let id = match station_common::json_str_field(m, "id") {
+      Some(v) if v.length() > 0 => v
+      _ => continue
+    }
     let policy_ok = match base_codec::json_get(m, "policy") {
       None => true
       Some(base_codec::Json::Null) => true
@@ -2455,16 +2539,53 @@ pub fn copilot_chat_models(body : base_codec::Json) -> Array[String] {
     if !policy_ok {
       continue
     }
-    let is_chat = match base_codec::json_get(m, "capabilities") {
-      Some(cap) => opt_str_eq(station_common::json_str_field(cap, "type"), Some("chat"))
-      None => false
+    let picker_ok = match base_codec::json_get(m, "model_picker_enabled") {
+      Some(base_codec::Json::Bool(false)) => false
+      _ => true
+    }
+    if !picker_ok {
+      continue
+    }
+    let cap_opt = base_codec::json_get(m, "capabilities")
+    let is_chat = match cap_opt {
+      Some(cap) => match station_common::json_str_field(cap, "type") {
+        Some(t) => t == "chat"
+        None => !require_chat_type
+      }
+      None => !require_chat_type
     }
     if !is_chat {
       continue
     }
-    match station_common::json_str_field(m, "id") {
-      Some(id) => out.push(id)
-      None => ()
+    let tools_ok = match cap_opt {
+      Some(cap) => match base_codec::json_get(cap, "supports") {
+        Some(sup) => {
+          let snake_ok = match base_codec::json_get(sup, "tool_calls") {
+            Some(base_codec::Json::Bool(false)) => false
+            _ => true
+          }
+          let camel_ok = match base_codec::json_get(sup, "toolCalls") {
+            Some(base_codec::Json::Bool(false)) => false
+            _ => true
+          }
+          snake_ok && camel_ok
+        }
+        None => true
+      }
+      None => true
+    }
+    if !tools_ok {
+      continue
+    }
+    let mut dup = false
+    for j in 0..<out.length() {
+      if out[j] == id {
+        dup = true
+        break
+      }
+    }
+    if !dup {
+      out.push(id)
     }
   }
   out
@@ -2960,6 +3081,7 @@ pub fn migration_notes() -> Array[(Int, String)] {
     (199, "New tools password_use, password_run, and password_cancel: ask to use a credential from the person's external password manager (such as Bitwarden) by name or URI; the approving device matches the item, seals the value to a one-time box, and signs a grant for password_run without storing listings or copies on the station."),
     (200, "chat_post now also accepts a Feishu user's open_id (to=\"ou_…\") or email (to=\"alice@example.com\") to send them a proactive Feishu direct message even if they have never messaged the bot: with directThreads on it joins your session, and with directThreads off it records a cross-session note without taking over their flat DM (replies come via session_send)."),
     (201, "Per-member Git commit identity on shared stations: new tool git_identity inspects, sets, or clears a member's Git user.name and user.email (injected per session via GIT_CONFIG_*). Keep a dedicated bot/machine GitHub account signed in once on the station instead of personal tokens."),
+    (202, "A small station_task (small: true) holds the target's small-task slot for at most 10 minutes: one still running after that goes on, and the next small task starts beside it. Keep small for brief offscreen work; never for builds, test suites or waiting on CI."),
   ]
 }
 
@@ -3555,4 +3677,34 @@ pub fn is_credit_failure(text : String) -> Bool {
   let lower = station_common::ascii_lower(text)
   let words = split_word_tokens(lower)
   station_common::str_array_contains(words, "402") || any_contains(lower, credit_limit_phrases())
+}
+
+test "instructions: session_instructions injects extra_instructions for CMFT Router/Worker" {
+  let base_i = session_instructions(
+    "/tmp/ws",
+    None,
+    "/tmp/repos",
+    "/tmp/MEMORY.md",
+    "",
+    "",
+    "st-1",
+    false,
+    false,
+    "",
+  )
+  let with_extra = session_instructions(
+    "/tmp/ws",
+    None,
+    "/tmp/repos",
+    "/tmp/MEMORY.md",
+    "",
+    "",
+    "st-1",
+    false,
+    false,
+    "",
+    extra_instructions=Some("You are the CMFT Swarm Router for project alpha."),
+  )
+  expect(!base_i.contains("CMFT Swarm Router"), "base has no extra")
+  expect(with_extra.contains("You are the CMFT Swarm Router for project alpha."), "extra injected")
 }

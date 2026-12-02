@@ -4,6 +4,7 @@
 // - `managed_mcp` config preservation across config.json hot-reloads
 
 import "base_codec"
+import "builders_usage"
 import "station_cloud"
 import "station_common"
 import "station_tools"
@@ -78,4 +79,234 @@ test "control_plane: managed_mcp_servers preserved across config.json hot-reload
   let srvs = match base_codec::json_get(merged, "mcpServers") { Some(s) => s, None => panic("missing mcpServers") }
   cp_t_assert(base_codec::json_get(srvs, "cloud_gw").is_some(), "managed server preserved after reload")
   cp_t_assert(base_codec::json_get(srvs, "local_tool").is_some(), "local server preserved after reload")
+}
+
+test "control_plane: CMFT v2 preview extraction, usage delta, non-monotonic context_rev, SSRF origin lock, ownership & wake" {
+  // Pure preview text extraction (no duplicate token usage parsing!)
+  let claude_line = "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-sonnet-4-5\",\"content\":[{\"type\":\"text\",\"text\":\"Investigating issue...\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"cft__im_api_send\"}]}}"
+  cp_t_assert(cmft_extract_preview_from_line(claude_line) == "Investigating issue...", "claude preview")
+  let codex_line = "{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"th-1\",\"delta\":\"Running tests\"}}"
+  cp_t_assert(cmft_extract_preview_from_line(codex_line) == "Running tests", "codex preview")
+  let acp_line = "{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"Drafting reply\"}}}}"
+  cp_t_assert(cmft_extract_preview_from_line(acp_line) == "Drafting reply", "acp preview")
+
+  // Usage delta clamping
+  cp_t_assert(cmft_clamp_delta(1500L, 1000L) == 500L, "positive delta")
+  cp_t_assert(cmft_clamp_delta(900L, 1000L) == 0L, "clamped negative delta")
+
+  // Draft preview throttling (last_sent_ms=0 emits immediately on first second!)
+  cp_t_assert(!cmft_should_emit_draft_preview("", "", 0L, 1000L), "empty preview skipped")
+  cp_t_assert(cmft_should_emit_draft_preview("", "First chunk", 0L, 1050L), "first preview emitted immediately when last_sent_ms=0")
+  cp_t_assert(!cmft_should_emit_draft_preview("abc", "abc", 1000L, 5000L), "unchanged preview skipped")
+  cp_t_assert(!cmft_should_emit_draft_preview("a", "ab", 1000L, 1500L), "within throttle window skipped")
+  cp_t_assert(cmft_should_emit_draft_preview("a", "ab", 1000L, 2000L), "past throttle window emitted")
+
+  // P0-1: Non-monotonic 48-bit SHA-256 `context_rev` digest matching
+  let (r1, i1, ch1) = cp_resolve_channel_instructions(None, 200000000000000L, "System v1")
+  cp_t_assert(r1 == 200000000000000L && i1 == "System v1" && ch1, "initial context_rev")
+  let (r2, i2, ch2) = cp_resolve_channel_instructions(Some((r1, i1)), 200000000000000L, "System v1")
+  cp_t_assert(!ch2 && i2 == "System v1", "same digest skips reopen")
+  // Smaller SHA-256 digest MUST still update and mark instr_changed=true!
+  let (r3, i3, ch3) = cp_resolve_channel_instructions(Some((r1, i1)), 42L, "System v2")
+  cp_t_assert(r3 == 42L && i3 == "System v2" && ch3, "smaller non-monotonic digest updates instructions")
+  // Empty incoming instructions NEVER clobber existing instructions
+  let (r4, i4, ch4) = cp_resolve_channel_instructions(Some((r3, i3)), 999L, "   ")
+  cp_t_assert(r4 == 42L && i4 == "System v2" && !ch4, "blank instructions ignored")
+  // rev=0 still detects changed body
+  let (_, i5, ch5) = cp_resolve_channel_instructions(Some((0L, "Old")), 0L, "New")
+  cp_t_assert(ch5 && i5 == "New", "rev=0 body diff updates")
+
+  // Session meta merge preserves earlier fields while updating newer ones
+  let merged = cp_t_json(cp_merge_session_meta_json(
+    "{\"project_id\":\"p1\",\"agent_id\":\"ag1\",\"role\":\"router\"}",
+    cp_t_json("{\"conversation_id\":\"conv-9\",\"role\":\"router\"}"),
+  ))
+  cp_t_assert(station_common::json_str_field(merged, "project_id") == Some("p1"), "merged keeps project_id")
+  cp_t_assert(station_common::json_str_field(merged, "conversation_id") == Some("conv-9"), "merged adds conversation_id")
+
+  // P1-3: Strict origin parsing & SSRF prevention on `/v1/connect`
+  cp_t_assert(cp_url_origin_strict("https://Cue.Example:443/v1/mcp") == Some("https://cue.example"), "normalize https default port")
+  cp_t_assert(cp_url_origin_strict("http://127.0.0.1:80/mcp") == Some("http://127.0.0.1"), "normalize http default port")
+  cp_t_assert(cp_url_origin_strict("https://cue.example@evil.example/mcp").is_none(), "reject userinfo @ SSRF")
+  cp_t_assert(cp_url_origin_strict("https://cue.example\\@evil.example/mcp").is_none(), "reject backslash SSRF")
+  cp_t_assert(cp_url_origin_strict("file:///etc/passwd").is_none(), "reject non-http scheme")
+
+  let ed_mcp = cp_t_json("{\"cft\":{\"type\":\"http\",\"url\":\"https://cue.example/v1/comma/stations/mcp\",\"auth\":\"station_ed25519\",\"authScope\":\"comma-station-mcp-v1\",\"managed\":true}}")
+  let bearer_same = cp_t_json("{\"cft\":{\"type\":\"http\",\"url\":\"https://cue.example:443/v1/comma/stations/mcp\",\"auth\":\"bearer\",\"headers\":{\"Authorization\":\"Bearer tok\"},\"managed\":true}}")
+  let bearer_ssrf_meta = cp_t_json("{\"cft\":{\"type\":\"http\",\"url\":\"http://169.254.169.254/latest/meta-data\",\"auth\":\"bearer\",\"headers\":{\"Authorization\":\"Bearer tok\"},\"managed\":true}}")
+  let bearer_ssrf_loopback = cp_t_json("{\"cft\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:8080/admin\",\"auth\":\"bearer\",\"headers\":{\"Authorization\":\"Bearer tok\"},\"managed\":true}}")
+  let bearer_ssrf_other = cp_t_json("{\"cft\":{\"type\":\"http\",\"url\":\"https://evil.example/mcp\",\"auth\":\"bearer\",\"headers\":{\"Authorization\":\"Bearer tok\"},\"managed\":true}}")
+  cp_t_assert(cp_check_session_mcp_for_transport(ed_mcp, "station").is_ok(), "station transport allows station_ed25519")
+  cp_t_assert(cp_check_session_mcp_for_transport(ed_mcp, "connect", allowed_origin=Some("https://cue.example")).is_err(), "connect transport must reject station_ed25519")
+  cp_t_assert(cp_check_session_mcp_for_transport(bearer_same, "connect", allowed_origin=None).is_err(), "connect without allowed_origin fails closed")
+  cp_t_assert(cp_check_session_mcp_for_transport(bearer_same, "connect", allowed_origin=Some("https://cue.example/api")).is_ok(), "connect same-origin bearer allowed")
+  cp_t_assert(cp_check_session_mcp_for_transport(bearer_ssrf_meta, "connect", allowed_origin=Some("https://cue.example")).is_err(), "connect rejects metadata SSRF")
+  cp_t_assert(cp_check_session_mcp_for_transport(bearer_ssrf_loopback, "connect", allowed_origin=Some("https://cue.example")).is_err(), "connect rejects loopback SSRF")
+  cp_t_assert(cp_check_session_mcp_for_transport(bearer_ssrf_other, "connect", allowed_origin=Some("https://cue.example")).is_err(), "connect rejects foreign origin")
+
+  // P1-4: Cross-transport / cross-connect / cross-workspace session ownership check
+  let existing_row = CloudChannelSessionRow::{
+    chat_key: "channel:c:c1:cmft:router:p1",
+    thread_key: "cmft:router:p1",
+    outbound_mode: "mcp_only",
+    context_rev: 1L,
+    system_instructions: "",
+    session_mcp_json: "{}",
+    meta_json: "{}",
+    transport: "connect",
+    connect_id: "c1",
+    updated_at: 1000L,
+  }
+  cp_t_assert(cp_check_channel_session_ownership(Some(existing_row), Some("ws-1"), "connect", "c1", "ws-1").is_ok(), "matching ownership allowed")
+  cp_t_assert(cp_check_channel_session_ownership(Some(existing_row), Some("ws-1"), "connect", "c2", "ws-1").is_err(), "cross-connect takeover refused")
+  cp_t_assert(cp_check_channel_session_ownership(Some(existing_row), Some("ws-1"), "station", "", "ws-1").is_err(), "cross-transport takeover refused")
+  cp_t_assert(cp_check_channel_session_ownership(Some(existing_row), Some("ws-1"), "connect", "c1", "ws-2").is_err(), "cross-workspace takeover refused")
+
+  // P2: Effort validation
+  cp_t_assert(cp_normalize_effort("HIGH") == Some("high"), "valid effort normalized")
+  cp_t_assert(cp_normalize_effort("bogus_effort").is_none(), "invalid effort ignored")
+
+  // P1-8: Pending wake readiness & fail-open deadline
+  cp_t_assert(!cp_should_fire_pending_wake(false, 2000L, 6000L), "unsettled before deadline waits")
+  cp_t_assert(cp_should_fire_pending_wake(true, 2000L, 6000L), "settled fires immediately")
+  cp_t_assert(cp_should_fire_pending_wake(false, 6000L, 6000L), "deadline fires fail-open")
+
+  // Profile home extraction deduplicates configured homes and adds machine-default .claude/.codex homes
+  let homes_cfg = cp_t_json("{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"home\":\"homes/p1\"},{\"id\":\"p2\",\"runtime\":\"codex\",\"home\":\"/opt/codex-home\"}]}")
+  let homes = cmft_extract_profile_homes(homes_cfg, "/var/data", "/", Some("/home/tester"))
+  cp_t_assert(homes.length() == 5, "expected 5 deduplicated homes, got " + homes.length().to_string())
+  cp_t_assert(homes[0] == "/var/data/homes/p1", "relative profile home resolved")
+  cp_t_assert(homes[1] == "/opt/codex-home", "absolute profile home kept")
+  cp_t_assert(homes[2] == "/home/tester/.claude", "machine default .claude home included")
+  cp_t_assert(homes[3] == "/home/tester/.codex", "machine default .codex home included")
+  cp_t_assert(homes[4] == "/home/tester", "env HOME included")
+
+  // Bulk worker ask JSON & result JSON roundtrip
+  let ask_raw = cmft_usage_build_ask_json("/var/data", "channel:cmft:router:p1", 1796180006000L, homes)
+  let ask_j = cp_t_json(ask_raw)
+  cp_t_assert(station_common::json_str_field(ask_j, "dataDir") == Some("/var/data"), "ask dataDir")
+  cp_t_assert(station_common::json_int64_field(ask_j, "started") == Some(1796180006000L), "ask started")
+  match base_codec::json_get(ask_j, "only") {
+    Some(base_codec::Json::Arr(xs)) if xs.length() == 1 => match xs[0] {
+      base_codec::Json::Str(s) => cp_t_assert(s == "channel:cmft:router:p1", "ask only targets chat_key")
+      _ => panic("ask only[0] must be string")
+    }
+    _ => panic("ask missing only array")
+  }
+  match cmft_parse_bulk_usage_result("{\"input\":1200,\"output\":340,\"cache_read\":500,\"cache_write\":200,\"model\":\"claude-sonnet-4-5\"}") {
+    Some((i, o, cr, cw, mdl)) => {
+      cp_t_assert(i == 1200L && o == 340L && cr == 500L && cw == 200L && mdl == "claude-sonnet-4-5", "bulk usage parse exact")
+    }
+    None => panic("bulk usage parse failed")
+  }
+  cp_t_assert(cmft_parse_bulk_usage_result("not-json").is_none(), "invalid bulk usage json returns None")
+
+  // `builders_usage::calls_of` collapses multi-block Claude JSONL sharing message.id into 1 deduplicated call with grown output_tokens
+  let claude_jsonl =
+  "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"check status\"},\"timestamp\":\"2026-12-02T05:00:00.000Z\"}\n" +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-12-02T05:00:01.000Z\",\"message\":{\"id\":\"msg_turn1_dup\",\"model\":\"claude-sonnet-4-5\",\"content\":[{\"type\":\"text\",\"text\":\"Checking...\"}],\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":500,\"cache_creation_input_tokens\":200,\"output_tokens\":110}}}\n" +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-12-02T05:00:02.000Z\",\"message\":{\"id\":\"msg_turn1_dup\",\"model\":\"claude-sonnet-4-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"cft__im_api_send\",\"input\":{}}],\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":500,\"cache_creation_input_tokens\":200,\"output_tokens\":340}}}\n"
+  let st_c = builders_usage::CallState::{ model: None, codex_id: None, window: None, speed: builders_usage::no_speed() }
+  let cs = builders_usage::calls_of("claude", claude_jsonl.to_bytes(), false, st_c)
+  cp_t_assert(cs.length() == 1 && cs[0].id == "msg_turn1_dup", "multi-block Claude deduplicates by message.id to 1 call")
+  cp_t_assert(cs[0].input == 1200.0 && cs[0].output == 340.0 && cs[0].cache_read == 500.0 && cs[0].cache_write == 200.0, "deduplicated call carries final grown output tokens without double-counting")
+}
+
+test "cmft_v2: cmft_extract_preview_from_live_event extracts text blocks and blocks thinking/tool/subagent" {
+  let blocks : Map[String, Bool] = Map::new()
+  // Thinking block must never leak
+  cp_t_assert(
+    cmft_extract_preview_from_live_event(
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"b0\",\"step\":\"thinking\"}}"),
+      blocks,
+    ) == "",
+    "thinking start empty",
+  )
+  cp_t_assert(
+    cmft_extract_preview_from_live_event(
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"b0\",\"field\":\"text\",\"text\":\"SECRET_THOUGHT\"}}"),
+      blocks,
+    ) == "",
+    "thinking delta blocked",
+  )
+  // Subagent text block must never leak
+  cp_t_assert(
+    cmft_extract_preview_from_live_event(
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"bsub\",\"step\":\"text\",\"subagent\":true}}"),
+      blocks,
+    ) == "",
+    "subagent start ignored",
+  )
+  cp_t_assert(
+    cmft_extract_preview_from_live_event(
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"bsub\",\"field\":\"text\",\"text\":\"SUBAGENT_TEXT\"}}"),
+      blocks,
+    ) == "",
+    "subagent delta blocked",
+  )
+  // Main assistant text block extracts cleanly
+  cp_t_assert(
+    cmft_extract_preview_from_live_event(
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"b1\",\"step\":\"text\"}}"),
+      blocks,
+    ) == "",
+    "text start tracked",
+  )
+  cp_t_assert(
+    cmft_extract_preview_from_live_event(
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"b1\",\"field\":\"text\",\"text\":\"Hello preview\"}}"),
+      blocks,
+    ) == "Hello preview",
+    "text delta extracted",
+  )
+  cp_t_assert(
+    cmft_extract_preview_from_live_event(
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"b1\"}}"),
+      blocks,
+    ) == "",
+    "text end untracked",
+  )
+  cp_t_assert(
+    cmft_extract_preview_from_live_event(
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"b1\",\"field\":\"text\",\"text\":\"After end\"}}"),
+      blocks,
+    ) == "",
+    "delta after end ignored",
+  )
+}
+
+test "cmft_v2 P1-1: saw_live_events permanently disables line fallback across batches and blocks subagent parent_tool_use_id" {
+  let blocks : Map[String, Bool] = Map::new()
+  let saw_live : Array[Bool] = [false]
+  // Batch 1: Claude stream_event -> live start + delta "AB"
+  let b1 = cmft_extract_preview_from_batch(
+    [],
+    [
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"b1\",\"step\":\"text\"}}"),
+      cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"b1\",\"field\":\"text\",\"text\":\"AB\"}}"),
+    ],
+    blocks,
+    saw_live,
+  )
+  cp_t_assert(b1 == "AB", "batch 1 extracts AB")
+  cp_t_assert(saw_live[0], "saw_live latched true")
+
+  // Batch 2: content_block_stop (live end) + full assistant raw line carrying "AB" again must NOT duplicate!
+  let b2 = cmft_extract_preview_from_batch(
+    ["{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"AB\"}]}}"],
+    [cp_t_json("{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"b1\"}}")],
+    blocks,
+    saw_live,
+  )
+  cp_t_assert(b2 == "", "batch 2 must NOT fall back to assistant raw line after live events seen")
+
+  // Raw-line fallback (no live events seen) still rejects subagent assistant lines with parent_tool_use_id
+  let saw_none : Array[Bool] = [false]
+  let sub = cmft_extract_preview_from_batch(
+    ["{\"type\":\"assistant\",\"parent_tool_use_id\":\"tu_sub_1\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"SUBAGENT_LEAK\"}]}}"],
+    [],
+    Map::new(),
+    saw_none,
+  )
+  cp_t_assert(sub == "", "parent_tool_use_id subagent raw line blocked")
 }

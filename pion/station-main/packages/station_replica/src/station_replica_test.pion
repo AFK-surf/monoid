@@ -428,6 +428,32 @@ test "share_records presets goneKept stars drafts and progress" {
     Ok(_) => assert(false)
     Err(_) => assert(true)
   }
+
+  // WorkspaceSettings validation and 64-bit epoch-ms rev LWW ordering.
+  match validate_workspace_settings(WorkspaceSettings::{ agy_file_input: true, rev: 0L, at: 100L }) {
+    Ok(_) => assert(false)
+    Err(_) => assert(true)
+  }
+  match validate_workspace_settings(WorkspaceSettings::{ agy_file_input: true, rev: 1796223000000L, at: -1L }) {
+    Ok(_) => assert(false)
+    Err(_) => assert(true)
+  }
+  match validate_workspace_settings(WorkspaceSettings::{ agy_file_input: true, rev: 9007199254740992L, at: 100L }) {
+    Ok(_) => assert(false)
+    Err(_) => assert(true)
+  }
+  match validate_workspace_settings(WorkspaceSettings::{ agy_file_input: true, rev: 1L, at: 9007199254740992L }) {
+    Ok(_) => assert(false)
+    Err(_) => assert(true)
+  }
+  let ws_a = WorkspaceSettings::{ agy_file_input: true, rev: 1796223000000L, at: 1796223000000L }
+  let ws_b = WorkspaceSettings::{ agy_file_input: false, rev: 1796223000001L, at: 1796223000001L }
+  match validate_workspace_settings(ws_a) {
+    Ok(_) => assert(true)
+    Err(_) => assert(false)
+  }
+  let ws_win = newer_workspace_settings(ws_a, ws_b)
+  assert(ws_win.rev == 1796223000001L && !ws_win.agy_file_input)
 }
 
 // =========================================================================

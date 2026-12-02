@@ -445,6 +445,11 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
     if !dup {
       match base_codec::json_parse(cr.json) {
         base_codec::JsonParseResult::Ok(cj) => {
+          // (a classification a run before asked: its answer never came, the station's row stands)
+          if j_str(cj, "kind") == "classify" {
+            let _ = self.db.run(sql_changing_delete(), params=[base_codec::json_str(cr.station), base_codec::json_int(cr.id)])
+            continue
+          }
           let method_s = j_str(cj, "method")
           let path_s = j_str(cj, "path")
           if method_s.length() > 0 && path_s.length() > 0 {

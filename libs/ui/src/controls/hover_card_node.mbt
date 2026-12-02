@@ -3,8 +3,9 @@
 // let go there rests from then), kept while the pointer is on that or on the card, closed hover_card_close_ms after it
 // has left both; a finger, which rests on nothing, holds what it is of (its press's long press) to open it, and it stays
 // till a press outside it and what it is of, or Escape. Closed at once by Escape, by a press outside both, and as what
-// it is of takes input no more (said to take no press, leaving, under a modal layer: View::takes_input) or goes; kept
-// open by the app (`held`), by none of these. Each
+// it is of takes input no more (said to take no press, leaving, under a modal layer: View::takes_input), goes or is
+// parked (its owner's page switched away from, kept: View::when_active); kept open by the app (`held`), by none of
+// these but the last. Closed by Escape or a press, it opens again only once the pointer has left what it is of. Each
 // of these at its cause's moment: a rest's end and a leave's a moment of the timeline said from the cause, the hand's
 // state as it is then; nothing read of the hand or the clock as anything is made. Drawn in its layer (over all of the
 // window) beside what it is of (View::beside: under it, at its start, 6 off), a small panel 320 wide (a tile: as wide as
@@ -150,12 +151,13 @@ fn hover_surface_controller(
       )
     (on_anchor, on_card, anchor.window_held(), takes(), keep)
   }
+  // (closed by hand (a press outside, Escape, `close`) with the pointer said to be on its anchor: kept closed till the
+  // pointer is said to have left it, a card's as a panel's, so a press let go there is no new rest that opens it
+  // hover_card_open_ms later (FB-112))
   let close_explicit = fn() {
-    if !held_blocks_dismiss {
-      let (on_a, _, _, _, _) = @signals.untracked(state)
-      if on_a {
-        dismissed.val = true
-      }
+    let (on_a, _, _, _, _) = @signals.untracked(state)
+    if on_a {
+      dismissed.val = true
     }
     (set_open.val)(false)
   }
@@ -247,6 +249,19 @@ fn hover_surface_controller(
       _ => open.set(on)
     }
   }
+  // (its owner parked (a page switched away from, kept): closed at once, its timers called off by their own
+  // (at_moment_active), nothing opened till it is back, so no card stands over the page come in its place where its
+  // parked anchor is placed nowhere (FB-112))
+  let active = Ref(true)
+  owner.when_active(fn() {
+    active.val = true
+    fn() {
+      active.val = false
+      stop_due()
+      (set_open.val)(false)
+    }
+  })
+  |> ignore
   let rests_was = Ref(false)
   let keep_was = Ref(false)
   let takes_was = Ref(true)
@@ -258,6 +273,8 @@ fn hover_surface_controller(
         dismissed.val = false
       }
       takes_was.val = takes_now
+    } else if !on_anchor {
+      dismissed.val = false
     }
     let rests = on_anchor && !pressed && !dismissed.val
     let rests_now = rests && !rests_was.val
@@ -278,13 +295,13 @@ fn hover_surface_controller(
             (set_open.val)(false)
           } else if !(by_hand.val || k || a || c) && due.val is None {
             due.val = Some(
-              owner.at_moment(at + close_delay_ms, fn() {
+              owner.at_moment_active(at + close_delay_ms, fn() {
                 due.val = None
                 let (a2, c2, _, _, k2) = @signals.untracked(state)
                 if !(a2 || c2 || k2 || by_hand.val) {
                   (set_open.val)(false)
                 }
-              }),
+              }, while_covered=false),
             )
           }
         })
@@ -298,25 +315,25 @@ fn hover_surface_controller(
         stop_due()
       } else if due.val is None {
         due.val = Some(
-          owner.at_moment(at + close_delay_ms, fn() {
+          owner.at_moment_active(at + close_delay_ms, fn() {
             due.val = None
             let (a, c, _, _, k) = @signals.untracked(state)
             if !(a || c || k || by_hand.val) {
               (set_open.val)(false)
             }
-          }),
+          }, while_covered=false),
         )
       }
     } else if rests_now {
       stop_due()
       due.val = Some(
-        owner.at_moment(at + open_delay_ms, fn() {
+        owner.at_moment_active(at + open_delay_ms, fn() {
           due.val = None
           let (a, _, p, t, _) = @signals.untracked(state)
-          if a && !p && t && !dismissed.val {
+          if a && !p && t && !dismissed.val && active.val {
             (set_open.val)(true)
           }
-        }),
+        }, while_covered=false),
       )
     } else if !rests {
       stop_due()

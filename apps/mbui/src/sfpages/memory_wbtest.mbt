@@ -245,3 +245,53 @@ test "记忆: duplicate skill names with #suffix, global section 0 fallback diff
   assert_true(t.find("第一个") is Some(_), msg="foo summary restored")
   assert_eq(t.audit().filter(fn(f) { !f.has_prefix("info:") }), [], msg="no faults after diff->plain transition")
 }
+
+///|
+/// 记忆 with no global memory yet, the viewer a member of `role`.
+fn memory_none_tester(w : Double, platform : Int, role : String) -> @ui.Tester {
+  let none : Json = {
+    "global": { "path": "MEMORY.md", "text": "", "size": "0 B", "sections": [] },
+    "skills": [],
+  }
+  setting_tester(Memories, w, platform~, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "memory" {
+          { value: Some(none), error: None, version: 1 }
+        } else if name == "workspace" {
+          let read = (base.topic_read)(name, params)
+          match read.value {
+            Some(Object(m)) => {
+              let v = m.copy()
+              v["role"] = Json::string(role)
+              { ..read, value: Some(Json::object(v)) }
+            }
+            _ => read
+          }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      },
+    }
+  })
+}
+
+///|
+test "记忆 with no global memory yet: who may write it adds it there, its page opening; a read-only member sees it is empty" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{w} platform \{platform}"
+    let t = memory_none_tester(w, platform, "owner")
+    assert_true(t.find("添加全局记忆") is Some(_), msg=at)
+    t.tap_text("添加全局记忆")
+    t.run_for(@ui.move_most_ms)
+    assert_true(app.nav.top() == Setting(MemoryDoc("ws1/st1", "", 0)), msg=at)
+    // (its page opens to be written: no second press on 编辑)
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("MEMORY.md ·") is Some(_), msg="\{at}: editing at once: \{t.drawn_text()}")
+    let ro = memory_none_tester(w, platform, "viewer")
+    assert_true(ro.find("添加全局记忆") is None, msg=at)
+    assert_true(ro.find("（空）") is Some(_), msg=at)
+  }
+}

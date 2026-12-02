@@ -800,6 +800,7 @@ fn[P] Nav::backs_over(
     let fl = floor()
     when() &&
     top &&
+    !nav_back_held(nav.said) &&
     (n > fl + 1 || nav.mode >= 3 || (fl == 0 && nav.mode != 0)) &&
     (nav.leaving is Some(_)) == leaving
   }

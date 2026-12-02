@@ -375,7 +375,10 @@ pub fn comma_on_connected_sync(
   // P1-8: Fail closed when connect metadata is missing (never silently fall back to home_workspace).
   let cmeta = match st.connect_meta.get(connect_id) {
     Some(m) => m
-    None => return
+    None => {
+      let _ = st.connects.comma_send_metadata_force(connect_id)
+      return
+    }
   }
   let ws = cmeta.ws
   let meta = comma_workspace_meta_for(ctx.cloud, ctx.station_key.id, ws, now_ms)
@@ -399,14 +402,21 @@ pub fn comma_on_connected_sync(
     arch=station_sys::arch_name(),
   )
   let _ = st.connects.comma_set_capabilities(connect_id, caps, push_if_connected=true)
+  let unread_rebuild = st.connects.comma_rebuild_if_unread(connect_id)
   st.connects.comma_on_fresh_event(connect_id)
   if in_scope {
+    let first_t = !st.comma_index_states.contains(connect_id + ":task")
     let t_st = comma_get_or_init_index_state(st, connect_id, "task", ctx.station_key.id)
     t_st.inflight = false
-    t_st.mark_dirty()
+    if first_t || unread_rebuild {
+      t_st.mark_dirty()
+    }
+    let first_s = !st.comma_index_states.contains(connect_id + ":stats")
     let s_st = comma_get_or_init_index_state(st, connect_id, "stats", ctx.station_key.id)
     s_st.inflight = false
-    s_st.mark_dirty()
+    if first_s || unread_rebuild {
+      s_st.mark_dirty()
+    }
     comma_push_next_index_page(ctx, st, connect_id, ws, "task", now_ms)
     comma_push_next_index_page(ctx, st, connect_id, ws, "stats", now_ms)
   }

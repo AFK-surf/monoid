@@ -562,6 +562,8 @@ pub fn project_chat(
   // Parse local optimistic overlays from `changing` for this thread.
   let edit_overlays : Map[Int, MessageEditOverlay] = Map::new()
   let card_overlays : Map[Int, CardAnswerOverlay] = Map::new()
+  // (a classification asked from here, `chat.classify`: what its `row` says over the station's, `local.ts` `asChanging`)
+  let mut classify_overlay : Array[(String, base_codec::Json)] = []
   for i in 0..<changing_rows.length() {
     let cj = parse_json_or_null(changing_rows[i].json)
     let c_thread = match j_opt_int(cj, "thread") {
@@ -572,6 +574,10 @@ pub fn project_chat(
       continue
     }
     let kind = j_str(cj, "kind")
+    if kind == "classify" {
+      classify_overlay = classify_over(classify_overlay, base_codec::json_get(cj, "row"))
+      continue
+    }
     let target_seq = match j_opt_int(cj, "seq") {
       Some(s) => s
       None => match j_opt_int(cj, "target") {
@@ -1063,6 +1069,16 @@ pub fn project_chat(
     Some(base_codec::Json::Bool(false)) => out.push(("pinned", base_codec::json_bool(false)))
     _ => ()
   }
+  // Its classification as its row has it (the row follows the station; the thread is as the page last read it), what
+  // was asked from here over it (`views.ts` `ChatView`'s `project` / `projectLocked` / `tags`).
+  let classified = match chat_meta {
+    Some(_) => chat_doc
+    None => match thread_rec {
+      Some(tr) => parse_json_or_null(tr.json)
+      None => base_codec::json_null()
+    }
+  }
+  push_chat_classified(out, classified, classify_overlay)
   push_opt_int(out, "firstEntry", oldest_opt)
   push_opt_int(out, "lastEntry", newest_opt)
   push_opt_int(out, "unreadLine", unread_line)
@@ -1411,4 +1427,45 @@ pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_
   ]
   push_opt_str(ob_fields, "error", j_opt_str(item, "error"))
   base_codec::json_obj(ob_fields)
+}
+
+/// A chat's classification on its page (`views.ts` `ChatView`): `project` where a string and `tags` where some are words,
+/// each as a classification asked from here says it where it says it (`overlay`), else as `classified` (its row, or its
+/// thread where no row is held) says; `projectLocked` where either says it is.
+fn push_chat_classified(out : Array[(String, base_codec::Json)], classified : base_codec::Json, overlay : Array[(String, base_codec::Json)]) -> Unit {
+  let field = fn(k : String) -> Option[base_codec::Json] {
+    match base_codec::json_obj_get(overlay, k) {
+      Some(v) => Some(v)
+      None => base_codec::json_get(classified, k)
+    }
+  }
+  match field("project") {
+    Some(base_codec::Json::Str(p)) => out.push(("project", base_codec::json_str(p)))
+    _ => ()
+  }
+  let locked = match base_codec::json_obj_get(overlay, "projectLocked") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => match base_codec::json_get(classified, "projectLocked") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+  }
+  if locked {
+    out.push(("projectLocked", base_codec::json_bool(true)))
+  }
+  match field("tags") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let tags : Array[base_codec::Json] = []
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(t) => if t.length() > 0 { tags.push(base_codec::json_str(t)) }
+          _ => ()
+        }
+      }
+      if tags.length() > 0 {
+        out.push(("tags", base_codec::json_arr(tags)))
+      }
+    }
+    _ => ()
+  }
 }
