@@ -696,6 +696,10 @@ int32_t hc_fd_write_nb(int fd, const char *data, int32_t len) {
   return (int32_t)n;
 }
 
+void hc_ignore_sigpipe(void) {
+  signal(SIGPIPE, SIG_IGN);
+}
+
 void hc_sleep_ms(int ms) {
   if (ms <= 0) return;
   struct timespec ts;

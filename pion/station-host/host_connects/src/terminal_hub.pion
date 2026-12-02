@@ -157,7 +157,7 @@ fn drop_terminal_entry(
   remove_terminal_meta(data_dir, term_id)
   let rch : Channel[Unit] = Channel::new(1)
   if connects_box.send(ConnectsCmd::CloseTerminalRecord(own_str(term_id), rch)) {
-    let _ = rch.recv()
+    let _ = rch.recv_timeout(1000L)
   }
 }
 

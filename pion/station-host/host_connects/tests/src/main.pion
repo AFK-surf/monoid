@@ -14,6 +14,7 @@ import "terminals_proto"
 
 extern "C" fn getpid() -> Int
 extern "C" fn chmod(path : Ptr, mode : Int) -> Int
+extern "C" fn hc_ignore_sigpipe() -> Unit
 
 fn fail(w : World, msg : String) -> Int {
   io_eprintln(w, "FAIL: " + msg)
@@ -686,6 +687,7 @@ fn run_interop_verify(w : World, group_json : String, comma_reqs : Array[String]
 }
 
 pub fn main(w : World) -> Int {
+  hc_ignore_sigpipe()
   let args = world_args(w)
   if args.length() >= 2 && args[1] == "--interop-emit" {
     return run_interop_emit(w)
