@@ -230,41 +230,6 @@ fn vault_pending_recovery_node(b : @view.View, core : Core, ws : () -> String, v
   })
 }
 
-fn vault_member_conflict_subs(v : Json?) -> Array[String] {
-  match field(v, "memberConflicts") {
-    Some(Object(o)) => {
-      let subs : Array[String] = []
-      for sub, _ in o {
-        if sub != "" {
-          subs.push(sub)
-        }
-      }
-      subs.sort()
-      subs
-    }
-    _ => []
-  }
-}
-
-fn vault_member_conflict_node(
-  b : @view.View,
-  v : () -> Json?,
-  sub : String,
-) -> Unit {
-  let entry = fn() { field(field(v(), "memberConflicts"), sub) }
-  let name = fn() {
-    let n = text(entry(), "name")
-    if n != "" { n } else { sub }
-  }
-  @sf.page_card_node(b, fn(k) {
-    @sf.card_lines_node(
-      k,
-      fn() { @sf.t("web-pages.vault.memberConflict.title") },
-      words=fn() { @sf.t("web-pages.vault.memberConflict.words", args=[("name", name())]) },
-    )
-  })
-}
-
 fn vault_library_keys(v : Json?) -> Array[String] {
   let plain = flag(v, "plain")
   let vaults = items(v, "vaults")
@@ -274,11 +239,6 @@ fn vault_library_keys(v : Json?) -> Array[String] {
   }
   if !plain && flag(v, "recoveryLost") {
     out.push("recovery-lost")
-  }
-  if !plain {
-    for sub in vault_member_conflict_subs(v) {
-      out.push("member-conflict/" + sub)
-    }
   }
   if items(v, "requests").length() > 0 {
     out.push("requests")
@@ -344,10 +304,6 @@ fn vault_library_block(
   match key {
     "pending-recovery" => vault_pending_recovery_node(b, core, ws, v)
     "recovery-lost" => @sf.page_card_node(b, fn(k) { @sf.card_lines_node(k, fn() { @sf.t("web-pages.vault.recoveryLost") }) })
-    k if k.has_prefix("member-conflict/") => {
-      let sub = k.exact_view(start=16).to_owned()
-      vault_member_conflict_node(b, v, sub)
-    }
     "requests" => {
       let requests = fn() { items(v(), "requests") }
       // (how many beside its title: sec_section's, 待批准 · 1 narrow, the accent's count beside it wide)

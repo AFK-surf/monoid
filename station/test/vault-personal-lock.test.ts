@@ -1085,3 +1085,64 @@ test("personalVaultLock: pure directed supersession, fail-closed conflicts, GET 
   }
 });
 
+test("personalVaultLock member-input parity: orphaned historical vaults excluded; active workspace vaults and heardIn(ws) included", () => {
+  const active = person("u-active", 10);
+  const unseen = person("u-unseen", 20);
+  const departed = person("u-departed", 30);
+  const heardWs = person("u-heard", 40);
+  const otherWs = person("u-other", 50);
+
+  const activeSharedVault: Vault = signed(
+    { v: 1 as const, id: "v_shared", ws: WS, seq: 1, name: "Shared", owner: "u-unseen", epoch: 1, at: 10, members: ["u-unseen", "u-active"], keys: [] },
+    TAG.vault,
+    unseen.signer,
+  );
+  const orphanedDepartedVault: Vault = signed(
+    { v: 1 as const, id: "v_hist", ws: WS, seq: 1, name: "Hist", owner: "u-departed", epoch: 1, at: 10, members: ["u-departed"], keys: [] },
+    TAG.vault,
+    departed.signer,
+  );
+
+  const src = {
+    chains: {
+      version: () => 0,
+      every: () => [active, unseen, departed, heardWs, otherWs].map((p) => [p.genesis, p.chain] as [string, unknown[]]),
+      heardIn: (w: string) => (w === WS ? [[heardWs.genesis, heardWs.chain] as [string, unknown[]]] : []),
+    },
+    members: {
+      version: () => 0,
+      members: () => new Map([["u-active", "active@x.test"]]),
+    },
+  };
+  const vHeld = {
+    version: () => 0,
+    vaults: () => [activeSharedVault, orphanedDepartedVault],
+    boxes: () => [],
+    certOk: okCert,
+  };
+
+  const lock = personalVaultLock({}, WS, src, vHeld);
+  const chains = personalVaultChains(WS, src, vHeld);
+
+  assert.ok(lock.members.has("u-active") && chains["u-active"], "active member stays included");
+  assert.ok(lock.members.has("u-unseen") && chains["u-unseen"], "unseen owner/member of active workspace vault stays included");
+  assert.ok(lock.members.has("u-heard") && chains["u-heard"], "chain explicitly heardIn(ws) stays included");
+  assert.equal(lock.members.has("u-departed"), false, "orphaned historical vault of departed member must be excluded from lock.members");
+  assert.equal(chains["u-departed"], undefined, "orphaned historical vault of departed member must be excluded from chains");
+  assert.equal(lock.members.has("u-other"), false, "other-workspace member must stay excluded");
+  assert.equal(chains["u-other"], undefined, "other-workspace member must stay excluded from chains");
+
+  // Once the last active member leaves (`members` empty), the active workspace vault is no longer active either.
+  const emptyMembersSrc = {
+    chains: src.chains,
+    members: { version: () => 1, members: () => new Map<string, string>() },
+  };
+  const emptyLock = personalVaultLock({}, WS, emptyMembersSrc, vHeld);
+  const emptyChains = personalVaultChains(WS, emptyMembersSrc, vHeld);
+  assert.equal(emptyLock.members.has("u-unseen"), false, "vault with no active members must not re-admit unseen/departed subjects");
+  assert.equal(emptyChains["u-unseen"], undefined);
+  assert.equal(emptyLock.members.has("u-departed"), false);
+  assert.ok(emptyLock.members.has("u-heard") && emptyChains["u-heard"], "heardIn(ws) remains included");
+});
+
+

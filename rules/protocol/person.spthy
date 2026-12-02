@@ -7,8 +7,9 @@
  * authorization/root-binding (`supersedes` entries bound to `(oldRoot, newRoot)`). Chain `seq`/`prev`/revocation
  * validation, monotonic head pinning, supersession DAG acyclicity/conflict fail-closed handling, and kept-roots-only
  * station presence admission are NOT modeled here (they are enforced by `rules/src/lock/person.mbt`,
- * `station/src/cloud/person-sync.ts`, `pion/station-main/packages/station_cloud/src/person_sync.pion`,
- * `client/core-ts/src/views/vault.ts`, and their test suites).
+ * `station/src/cloud/person-sync.ts`, `station/src/cloud/vault-lock.ts`,
+ * `pion/station-main/packages/station_cloud/src/person_sync.pion`,
+ * `pion/station-main/packages/station_cloud/src/vault_lock.pion`, and their test suites).
  *
  * What is modelled:
  *   - a device begins a lock of its own, and a device on it, given a new device's code face to face, signs it in,

@@ -10,13 +10,80 @@
 // from an active personal-lock key on the old root (`unsupersededPersonChains`) resolves the pair; every other
 // multi-root situation fails closed as an explicit conflict (omitted from the lock and `chains`, and reported in
 // `conflicts` on `GET /vault/boxes`) rather than guessing from vaults, box certificates, or timestamps.
-import {
-  PERSON_CHAIN_CANDIDATES_MAX,
-  personSupersedes,
-  unsupersededPersonChains,
-} from "../../../client/core-ts/src/lock-form.ts";
 import { type Device, type LockState, type Member, personFold } from "../../../shared/lock.ts";
 import type { BoxCert, Vault } from "../vault/crypto.ts";
+
+const HEX64 = /^[0-9a-f]{64}$/;
+/// Maximum distinct personal-lock roots evaluated per member before failing closed as `incomplete`
+/// (1:1 with `pion/station-main/packages/station_cloud/src/vault_lock.pion`).
+const PERSON_CHAIN_CANDIDATES_MAX = 32;
+
+/// Verified supersession declarations on a folded personal-lock chain.
+/// Maps each target genesis hash to the set of personal-lock keys (`sig.key`) that self-signed a `genesis` or `device`
+/// entry naming that target in `supersedes`.
+function personSupersedes(chain: readonly unknown[], selfGenesis: string): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const raw of chain) {
+    const e = raw as { kind?: unknown; body?: unknown; sig?: { key?: unknown } } | undefined;
+    const sigKey = e?.sig?.key;
+    if (typeof sigKey !== "string" || sigKey === "") continue;
+    let dev: { key?: unknown; supersedes?: unknown } | undefined;
+    if (e?.kind === "genesis") {
+      const body = e.body as { device?: unknown } | undefined;
+      dev = body?.device as { key?: unknown; supersedes?: unknown } | undefined;
+    } else if (e?.kind === "device") {
+      dev = e.body as { key?: unknown; supersedes?: unknown } | undefined;
+    }
+    if (dev === undefined || dev.key !== sigKey || !Array.isArray(dev.supersedes)) continue;
+    for (const target of dev.supersedes) {
+      if (typeof target !== "string" || !HEX64.test(target) || target === selfGenesis) continue;
+      let signers = out.get(target);
+      if (signers === undefined) out.set(target, (signers = new Set()));
+      signers.add(sigKey);
+    }
+  }
+  return out;
+}
+
+type PersonChainMeta = {
+  genesis: string;
+  deviceKeys: readonly string[];
+  supersedes: ReadonlyMap<string, ReadonlySet<string>>;
+};
+
+/// Drops candidate personal-lock chains strictly superseded by another candidate.
+/// Chain X directly supersedes chain Y when Y has at least one active device and at least one currently-active device
+/// key of Y signed `supersedes` naming Y's genesis on X. Transitive reachability is computed, and mutual cycles stay
+/// unless another chain strictly supersedes them.
+function unsupersededPersonChains<T extends PersonChainMeta>(chains: readonly T[]): T[] {
+  const n = chains.length;
+  if (n <= 1) return [...chains];
+  const reach: boolean[][] = Array.from({ length: n }, () => Array<boolean>(n).fill(false));
+  for (let i = 0; i < n; i++) {
+    const xi = chains[i]!;
+    for (let j = 0; j < n; j++) {
+      if (i === j) continue;
+      const yj = chains[j]!;
+      if (xi.genesis === yj.genesis || yj.deviceKeys.length === 0) continue;
+      const attested = xi.supersedes.get(yj.genesis);
+      if (attested !== undefined && yj.deviceKeys.some((k) => attested.has(k))) reach[i]![j] = true;
+    }
+  }
+  for (let k = 0; k < n; k++) {
+    for (let i = 0; i < n; i++) {
+      if (!reach[i]![k]) continue;
+      for (let j = 0; j < n; j++) {
+        if (reach[k]![j]) reach[i]![j] = true;
+      }
+    }
+  }
+  return chains.filter((_, j) => {
+    for (let i = 0; i < n; i++) {
+      if (i !== j && reach[i]![j] && !reach[j]![i]) return false;
+    }
+    return true;
+  });
+}
 
 /// What the vault keeps of a workspace that this lock is made of: its vaults (whose owners and members it names) and
 /// its box certificates; `version` moves on as either is written (vault/store.ts).
@@ -107,16 +174,22 @@ function selectLogs(
   held?: VaultsHeld,
   knownSubs?: ReadonlySet<string>,
 ): { vaults: Vault[] | null; picked: Map<string, Folded>; conflicts: Map<string, Folded[]>; superseded: Map<string, Folded[]>; incomplete: Set<string> } {
-  // Scope personal logs to members of `ws` (seen members, known roles, active vaults in `ws`) or logs explicitly heard
-  // in `ws`: never let another workspace's personal chain leak into `ws` or overwrite a shared device's owner.
-  const vaults = held === undefined ? null : held.vaults(ws);
-  const allowedSubs = new Set<string>(knownSubs);
+  // Scope personal logs to active members of `ws` (seen members, known roles, plus owners/members of non-deleted
+  // vaults in `ws` that still include at least one active member — excluding orphaned historical vaults of departed
+  // members, 1:1 with Pion `build_personal_lock_sources`) or logs explicitly heard in `ws`: never let another
+  // workspace's personal chain leak into `ws` or overwrite a shared device's owner.
+  const baseSubs = new Set<string>(knownSubs);
   if (knownSubs === undefined) {
-    for (const sub of from.members.members(ws).keys()) allowedSubs.add(sub);
-    for (const sub of from.members.roles?.(ws).keys() ?? []) allowedSubs.add(sub);
+    for (const sub of from.members.members(ws).keys()) baseSubs.add(sub);
+    for (const sub of from.members.roles?.(ws).keys() ?? []) baseSubs.add(sub);
   }
-  for (const v of vaults ?? []) {
+  const allowedSubs = new Set<string>(baseSubs);
+  const rawVaults = held === undefined ? null : held.vaults(ws);
+  const vaults: Vault[] | null = rawVaults === null ? null : [];
+  for (const v of rawVaults ?? []) {
     if (v.deleted) continue;
+    if (!baseSubs.has(v.owner) && !v.members.some((m) => baseSubs.has(m))) continue;
+    vaults!.push(v);
     allowedSubs.add(v.owner);
     for (const m of v.members) allowedSubs.add(m);
   }

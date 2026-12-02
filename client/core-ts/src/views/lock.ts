@@ -3519,9 +3519,7 @@ export function lockView(inner: Inner, ws: string): J {
   // it keeps (personal-lock.ts `signerUnsaid`: one from before signers were said there), a moved workspace's state
   // does not name it by it: it says so on that lock itself, by a press (`lock.confirmSigner`, the person asked once).
   const boundOwn = locked && !signs && onBoundPerson(inner, ws);
-  const personal = inner.adb.personal();
-  const supersedePending = sub !== null && personal.standing(sub) === "member" && (personal.supersedeUnsaid?.(sub).length ?? 0) > 0;
-  const confirmSigner = (locked && !waits && boundOwn && !signs && sub !== null && personal.signerUnsaid(sub)) || (!waits && supersedePending);
+  const confirmSigner = locked && !waits && boundOwn && !signs && sub !== null && inner.adb.personal().signerUnsaid(sub);
   // An app in the lock that does not sign with its key (let in before it kept one, as the devices there when the lock
   // was turned on were; or its key since lost): it may be made one that signs, approved face to face as a new one is
   // (`unsigned`), but where its person's own lock lets it in.

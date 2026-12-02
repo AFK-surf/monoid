@@ -55,7 +55,7 @@ function makeWorkspaceLock(
   return [lockEntry(next(ws, null, 1000, "genesis", body), ownerKey)];
 }
 
-function joinStation(opts: { roles: Record<string, string>; chains?: Record<string, Entry[]>; superseded?: Record<string, Entry[][]>; dismissPageSize?: number }) {
+function joinStation(opts: { roles: Record<string, string>; chains?: Record<string, Entry[]>; dismissPageSize?: number }) {
   const vaults = new Map<string, Vault>();
   const items = new Map<string, Item>();
   const boxes = new Map<string, BoxCert>();
@@ -157,15 +157,7 @@ function joinStation(opts: { roles: Record<string, string>; chains?: Record<stri
         return { item: body };
       }
       case "GET /vault/boxes":
-        return opts.chains
-          ? {
-              boxes: [...boxes.values()],
-              chains: opts.chains,
-              roles: opts.roles,
-              conflicts: {},
-              ...(opts.superseded && Object.keys(opts.superseded).length > 0 ? { superseded: opts.superseded } : {}),
-            }
-          : { boxes: [...boxes.values()] };
+        return opts.chains ? { boxes: [...boxes.values()], chains: opts.chains, roles: opts.roles } : { boxes: [...boxes.values()] };
       case "PUT /vault/boxes":
         if (!signedOk(body, TAG.box)) return status(400, { error: "signature", code: "vault_invalid" });
         boxes.set(body.device, body);
@@ -798,8 +790,7 @@ test("Stage 2 non-safe-mode fork choice & genesis re-open + >8-page dismiss pagi
     { sub: "bob", email: "bob@x.com", name: "Bob", role: "member" },
   ];
   const chains: Record<string, Entry[]> = { alice: aliceChain, bob: canonicalBobChain };
-  const superseded: Record<string, Entry[][]> = {};
-  const st = joinStation({ roles: { alice: "owner", bob: "member" }, chains, superseded, dismissPageSize: 1 });
+  const st = joinStation({ roles: { alice: "owner", bob: "member" }, chains, dismissPageSize: 1 });
   const alice = await started(undefined, 0, undefined, (x) => {
     x.host.appKeys = true;
     x.host.store(STORAGE_KEY, [account("alice", "alice@x.com", "", "tok", "r0", Math.floor(x.host.nowMs() / 1000) + 3600)]);
@@ -860,10 +851,7 @@ test("Stage 2 non-safe-mode fork choice & genesis re-open + >8-page dismiss pagi
     const afterFork = (vaultsView(alice.core.inner, "ws") as any).vaults.find((v: any) => v.id === wsVaultId);
     assert.equal(afterFork.joinRequests, undefined, "revoked device D2's longer fork must NEVER win personal fork choice");
 
-    // 2. Bob reopens his personal lock with an unattested shorter new genesis (seq 0, no `supersedes`):
-    //    Alice MUST fail closed (records `memberConflicts.bob`, hides `reopenAsk` rather than trusting the unattested swap);
-    //    once Bob's active device from the prior root (`bobKey1`) signs `supersedes` on `bobReopenChain`, Alice converges
-    //    cleanly (`memberConflicts` clears) and `reopenAsk` surfaces!
+    // 2. Bob reopens his personal lock with a shorter new genesis (seq 0) + newer BoxCert -> Alice switches cleanly!
     chains.bob = bobReopenChain;
     const reopenPub = boxPublic(fill(53));
     st.boxes.set(bobReopenDev, sign({ v: 1 as const, ws: "ws", device: bobReopenDev, box: reopenPub, at: 6000 }, TAG.box, bobReopenKey));
@@ -874,29 +862,8 @@ test("Stage 2 non-safe-mode fork choice & genesis re-open + >8-page dismiss pagi
     );
     st.joins.set(`${wsVaultId}/bob`, { ask: reopenAsk, joinedUpTo: -1, dismissUpTo: -1, dismiss: null });
     await syncAlice();
-    const viewConflicted = vaultsView(alice.core.inner, "ws") as any;
-    assert.ok(viewConflicted.memberConflicts?.bob, "unattested teammate root swap must surface in memberConflicts");
-    assert.equal(viewConflicted.vaults.find((v: any) => v.id === wsVaultId).joinRequests, undefined, "conflicted teammate must fail closed");
-    // Bob's prior active device `bobKey1` joins `bobReopenChain` and attests `supersedes: [entryHash(bobG0)]`.
-    const bobReopenWithD1 = lockEntry(
-      next("person:bob", headOf(bobReopenChain[0]!, bobReopenChain[0]!), 5001, "device", {
-        key: bobKey1.id, id: bobDev1, label: "bob-1", sign_key: bobKey1.id,
-      }),
-      bobReopenKey,
-    );
-    const bobReopenSup = lockEntry(
-      next("person:bob", headOf(bobReopenChain[0]!, bobReopenWithD1), 5002, "device", {
-        key: bobKey1.id, id: bobDev1, label: "bob-1", sign_key: bobKey1.id, supersedes: [entryHash(bobG0)],
-      }),
-      bobKey1,
-    );
-    chains.bob = [bobReopenChain[0]!, bobReopenWithD1, bobReopenSup];
-    superseded.bob = [canonicalBobChain];
-    await syncAlice();
-    const viewAccepted = vaultsView(alice.core.inner, "ws") as any;
-    assert.equal(viewAccepted.memberConflicts, undefined, "authorized supersedes must clear memberConflicts");
-    const afterReopen = viewAccepted.vaults.find((v: any) => v.id === wsVaultId);
-    assert.equal(afterReopen.joinRequests?.length, 1, "superseded reopened genesis must surface join request");
+    const afterReopen = (vaultsView(alice.core.inner, "ws") as any).vaults.find((v: any) => v.id === wsVaultId);
+    assert.equal(afterReopen.joinRequests?.length, 1, "reopened shorter genesis with newer BoxCert must replace old chain");
     assert.equal(afterReopen.joinRequests[0].device, bobReopenDev);
 
     // 3. >8-page dismiss pagination cursor persistence: put 10 alphabetically earlier dismisses (`a00`..`a09`) plus
@@ -916,99 +883,6 @@ test("Stage 2 non-safe-mode fork choice & genesis re-open + >8-page dismiss pagi
     await syncAlice();
     const afterSync2 = (vaultsView(alice.core.inner, "ws") as any).vaults.find((v: any) => v.id === wsVaultId);
     assert.equal(afterSync2.joinRequests, undefined, "sync 2 must resume saved dismiss cursor and apply page-11 dismiss");
-  } finally {
-    alice.core.close();
-  }
-});
-
-test("Round 5 P2 #2: readJoins forwards superseded witness chains so transitive A -> B -> C join refresh avoids false conflict", async () => {
-  const aliceSeed = fill(241), bobASeed = fill(242), bobBSeed = fill(243), bobCSeed = fill(244);
-  const aliceDev = "e5".repeat(32), bobDevA = "f5".repeat(32), bobDevB = "f6".repeat(32), bobDevC = "f7".repeat(32);
-  const aliceKey = edKey(aliceSeed), bobKeyA = edKey(bobASeed), bobKeyB = edKey(bobBSeed), bobKeyC = edKey(bobCSeed);
-  const headOf = (g: Entry, e: Entry) => ({ seq: e.seq, hash: entryHash(e), genesis: entryHash(g) });
-  const aliceChain: Entry[] = [
-    lockEntry(next("person:alice", null, 1000, "genesis", { sub: "alice", device: { key: aliceKey.id, id: aliceDev, label: "Alice", sign_key: aliceKey.id } }), aliceKey),
-  ];
-  const bobA0 = lockEntry(next("person:bob", null, 1000, "genesis", { sub: "bob", device: { key: bobKeyA.id, id: bobDevA, label: "Bob A", sign_key: bobKeyA.id } }), bobKeyA);
-  const bobChainA = [bobA0];
-  // B supersedes A (signed by A's active device bobKeyA)
-  const bobB0 = lockEntry(next("person:bob", null, 2000, "genesis", { sub: "bob", device: { key: bobKeyB.id, id: bobDevB, label: "Bob B", sign_key: bobKeyB.id } }), bobKeyB);
-  const bobB1 = lockEntry(next("person:bob", headOf(bobB0, bobB0), 2001, "device", { key: bobKeyA.id, id: bobDevA, label: "Bob A", sign_key: bobKeyA.id }), bobKeyB);
-  const bobB2 = lockEntry(next("person:bob", headOf(bobB0, bobB1), 2002, "device", { key: bobKeyA.id, id: bobDevA, label: "Bob A", sign_key: bobKeyA.id, supersedes: [entryHash(bobA0)] }), bobKeyA);
-  const bobChainB = [bobB0, bobB1, bobB2];
-  // C supersedes B (signed by B's active device bobKeyB)
-  const bobC0 = lockEntry(next("person:bob", null, 3000, "genesis", { sub: "bob", device: { key: bobKeyC.id, id: bobDevC, label: "Bob C", sign_key: bobKeyC.id } }), bobKeyC);
-  const bobC1 = lockEntry(next("person:bob", headOf(bobC0, bobC0), 3001, "device", { key: bobKeyB.id, id: bobDevB, label: "Bob B", sign_key: bobKeyB.id }), bobKeyC);
-  const bobC2 = lockEntry(next("person:bob", headOf(bobC0, bobC1), 3002, "device", { key: bobKeyB.id, id: bobDevB, label: "Bob B", sign_key: bobKeyB.id, supersedes: [entryHash(bobB0)] }), bobKeyB);
-  const bobChainC = [bobC0, bobC1, bobC2];
-
-  const wsMembers = [
-    { sub: "alice", email: "alice@x.com", name: "Alice", role: "owner" },
-    { sub: "bob", email: "bob@x.com", name: "Bob", role: "member" },
-  ];
-  const chains: Record<string, Entry[]> = { alice: aliceChain, bob: bobChainA };
-  const superseded: Record<string, Entry[][]> = {};
-  const st = joinStation({ roles: { alice: "owner", bob: "member" }, chains, superseded });
-  const alice = await started(undefined, 0, undefined, (x) => {
-    x.host.appKeys = true;
-    x.host.store(STORAGE_KEY, [account("alice", "alice@x.com", "", "tok", "r0", Math.floor(x.host.nowMs() / 1000) + 3600)]);
-    x.host.secure.set("lock-signer", { value: aliceSeed, user: false });
-    x.host.secure.set(PERSONAL_KEY, { value: aliceSeed, user: false });
-    x.host.storage.set("personal-signer-id", utf8(aliceKey.id));
-    x.host.store(`personal-lock-${hex(utf8("alice"))}`, aliceChain);
-    x.cloud.role = "owner";
-    x.cloud.also = { locked: false, members: wsMembers };
-    stationReplies(x.host, (req) => {
-      if (req.url.includes("/v1/me/personal-lock")) return { entries: aliceChain };
-      return st.replyFor("alice")(req);
-    });
-  });
-  try {
-    alice.core.inner.mesh = () => withoutMesh(aliceDev);
-    signerKnown(alice.core.inner, aliceKey.id);
-    await alice.host.time.pass(1000);
-    alice.core.inner.runner.fork(Effect.ignore(alice.core.inner.adb.personal().refresh("alice")));
-    await alice.host.time.pass(200);
-    vaultCome(alice.core.inner, "ws");
-    const ui = alice.core.connect();
-    const askAlice = async (id: number, name: string, params: Record<string, unknown> = {}) => {
-      alice.host.takeEmitted();
-      call(alice.core, ui, id, name, { workspace: "ws", ...params });
-      for (let i = 0; i < 60; i++) {
-        await alice.host.time.pass(50);
-        for (const [, m] of alice.host.takeEmitted()) {
-          const r = m as any;
-          if (r.id === id && ("ok" in r || "error" in r)) return r;
-        }
-      }
-      throw new Error(`${name}: no answer`);
-    };
-    assert.equal((await askAlice(1, "vault.setup")).error, undefined);
-    const created = await askAlice(2, "vault.create", { name: "Transitive Join", scope: "workspace", members: ["alice"] });
-    assert.equal(created.error, undefined);
-    const wsVaultId = created.ok.id as string;
-    // Alice syncs while Bob is still on root A.
-    for (const a of alice.core.inner.stations.also) alice.core.inner.runner.fork(Effect.ignore(a.read("ws/st")));
-    await alice.host.time.pass(400);
-
-    // Bob transitively advances A -> B -> C and requests join from device C; upgraded station delivers chains={bob: C} + superseded={bob: [A, B]}.
-    chains.bob = bobChainC;
-    superseded.bob = [bobChainA, bobChainB];
-    const bobCPub = boxPublic(fill(63));
-    st.boxes.set(bobDevC, sign({ v: 1 as const, ws: "ws", device: bobDevC, box: bobCPub, at: 7000 }, TAG.box, bobKeyC));
-    st.joins.set(`${wsVaultId}/bob`, {
-      ask: sign({ v: 1 as const, ws: "ws", vault: wsVaultId, sub: "bob", device: bobDevC, box: bobCPub, state: "pending" as const, at: 7001 }, TAG.join, bobKeyC),
-      joinedUpTo: -1, dismissUpTo: -1, dismiss: null,
-    });
-
-    // Deliver ONLY `vault-joins-changed` so `readJoins` fetches `/vault/boxes` -> MUST forward `superseded` and avoid false conflict!
-    for (const a of alice.core.inner.stations.also) a.event("ws/st", "vault-joins-changed", { vault: wsVaultId });
-    await alice.host.time.pass(600);
-    const view = vaultsView(alice.core.inner, "ws") as any;
-    assert.equal(view.memberConflicts, undefined, "readJoins forwarding superseded witness B must avoid false conflict on A -> B -> C");
-    const v = view.vaults.find((x: any) => x.id === wsVaultId);
-    assert.equal(v?.joinRequests?.length, 1, "Bob's join request from device C must surface immediately");
-    assert.equal(v.joinRequests[0].device, bobDevC);
   } finally {
     alice.core.close();
   }

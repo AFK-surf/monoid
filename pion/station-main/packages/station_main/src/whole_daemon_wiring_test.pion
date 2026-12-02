@@ -681,6 +681,116 @@ test "wave17c2 R4: dual-workspace personal vault lock preserves owner/admin role
   }
 }
 
+test "personalVaultLock member-input parity (Node 1:1): active workspace vault unseen members and person_chains_heard included; orphaned historical vaults excluded" {
+  let cloud_fs = station_cloud::CloudFs::{
+    read_text: fn(_p : String) -> Result[Option[String], String] { Ok(None) },
+    write_private_text: fn(_p : String, _s : String) -> Result[Unit, String] { Ok(()) },
+    remove_file: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(_p : String) -> Bool { false },
+  }
+  let vf = Some(fn(_alg : String, _key : Bytes, _sig : Bytes, _msg : Bytes) -> Bool { true })
+  let cloud = station_cloud::CloudStore::open("/tmp/w17c2-parity-lock", cloud_fs, verify_fn=vf)
+  cloud.state = Some(station_cloud::CloudState::{
+    provider: None,
+    origin: "https://cloud.example",
+    station: "st-parity",
+    workspace: "ws-A",
+    workspace_name: "Workspace A",
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "parity",
+    relay_url: "",
+    relay_urls: [],
+    stillfail_relays: None,
+    relay_entries: [],
+    relay_entry_targets: Map::new(),
+    mesh_relays: None,
+    grant_keys: base_codec::json_null(),
+    peers: [],
+    revocations: [],
+    gateway_keys: None,
+    removed_at: None,
+    removed_code: None,
+    joined: [],
+    rigs: [],
+    ways: None,
+    rig: None,
+    rig_pending: Map::new(),
+    rig_due: [],
+    full_pending: Map::new(),
+  })
+  let c_active = w17c2_person_genesis("u-active", "1111111111111111111111111111111111111111111111111111111111111111")
+  let c_unseen = w17c2_person_genesis("u-unseen", "2222222222222222222222222222222222222222222222222222222222222222")
+  let c_departed = w17c2_person_genesis("u-departed", "3333333333333333333333333333333333333333333333333333333333333333")
+  let c_heard_a = w17c2_person_genesis("u-heard-a", "4444444444444444444444444444444444444444444444444444444444444444")
+  let c_heard_b = w17c2_person_genesis("u-heard-b", "5555555555555555555555555555555555555555555555555555555555555555")
+  cloud.set_person_chains([c_active, c_unseen, c_departed, c_heard_a, c_heard_b])
+  cloud.person_chains_heard = Some(form::Json::Obj([
+    (c_heard_a.0, form::Json::Arr([form::Json::Str("ws-A")])),
+    (c_heard_b.0, form::Json::Arr([form::Json::Str("ws-B")])),
+  ]))
+
+  let vs = stub_vault_store()
+  // Shared workspace vault owned by unseen member `u-unseen`, with active `u-active` in `members` (e.g. copied by admin).
+  let shared_vault = form::Json::Obj([
+    ("id", form::Json::Str("v-shared")),
+    ("ws", form::Json::Str("ws-A")),
+    ("owner", form::Json::Str("u-unseen")),
+    ("members", form::Json::Arr([form::Json::Str("u-unseen"), form::Json::Str("u-active")])),
+    ("version", form::Json::Num(1.0)),
+    ("deleted", form::Json::Bool(false)),
+  ])
+  // Orphaned historical vault of departed member `u-departed` only.
+  let departed_vault = form::Json::Obj([
+    ("id", form::Json::Str("v-hist")),
+    ("ws", form::Json::Str("ws-A")),
+    ("owner", form::Json::Str("u-departed")),
+    ("members", form::Json::Arr([form::Json::Str("u-departed")])),
+    ("version", form::Json::Num(1.0)),
+    ("deleted", form::Json::Bool(false)),
+  ])
+  let _ = vs.put_vault(shared_vault)
+  let _ = vs.put_vault(departed_vault)
+
+  let seen_members : Map[String, Map[String, Map[String, SeenMember]]] = Map::new()
+  record_seen_member(seen_members, "ws-A", "u-active", seen_member_session_key("sid-1", 1L), "active@a.test", "admin", 1700000000L, "sid-1", 1700005000L)
+  let t1 = 1700000100.0
+  let known = fn(ws : String) -> (Map[String, String], Map[String, String]) {
+    active_seen_members_for_ws(seen_members, cloud, ws, t1)
+  }
+
+  match resolve_vault_lock_for_ws(cloud, Some(vs), known, "ws-A", t1, vf) {
+    Some(ls) => {
+      if !ls.members.contains("u-active") || !ls.persons.contains("u-active") {
+        panic("active member u-active missing")
+      }
+      if !ls.members.contains("u-unseen") || !ls.persons.contains("u-unseen") {
+        panic("unseen owner of active workspace vault u-unseen must be included (Node 1:1 parity)")
+      }
+      if !ls.members.contains("u-heard-a") || !ls.persons.contains("u-heard-a") {
+        panic("chain heard in ws-A (u-heard-a) must be included (Node 1:1 parity)")
+      }
+      if ls.members.contains("u-departed") || ls.persons.contains("u-departed") {
+        panic("orphaned historical vault owner u-departed must stay excluded")
+      }
+      if ls.members.contains("u-heard-b") || ls.persons.contains("u-heard-b") {
+        panic("chain heard only in ws-B (u-heard-b) must not leak into ws-A")
+      }
+    }
+    None => panic("expected personal vault lock for ws-A")
+  }
+
+  let chains = resolve_vault_chains_for_ws(cloud, Some(vs), known, "ws-A", t1, vf)
+  if form::json_field(Some(chains), "u-active") is None || form::json_field(Some(chains), "u-unseen") is None || form::json_field(Some(chains), "u-heard-a") is None {
+    panic("expected u-active, u-unseen, and u-heard-a in GET /vault/boxes chains")
+  }
+  if !(form::json_field(Some(chains), "u-departed") is None) || !(form::json_field(Some(chains), "u-heard-b") is None) {
+    panic("u-departed and u-heard-b must be excluded from GET /vault/boxes chains")
+  }
+}
+
 test "wave17c3b R2: hot handover restart rejects Windows (501) and non-launcher PIDs (409), and prunes expired seen_members" {
   let mem_fs = MemFs::new()
   let ops_fs = mem_fs.ops()

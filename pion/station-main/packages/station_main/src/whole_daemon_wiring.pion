@@ -289,6 +289,30 @@ fn is_full_membership_ws(
   false
 }
 
+fn person_chain_heard_in(
+  heard : Option[form::Json],
+  genesis : String,
+  ws : String,
+) -> Bool {
+  match heard {
+    Some(doc) => {
+      match form::json_field(Some(doc), genesis) {
+        Some(form::Json::Arr(xs)) => {
+          for i in 0..<xs.length() {
+            match xs[i] {
+              form::Json::Str(w) if w == ws => return true
+              _ => ()
+            }
+          }
+          false
+        }
+        _ => false
+      }
+    }
+    None => false
+  }
+}
+
 fn build_personal_lock_sources(
   cloud : station_cloud::CloudStore,
   vault_store : Option[station_vault::VaultStore],
@@ -297,15 +321,20 @@ fn build_personal_lock_sources(
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
 ) -> station_cloud::PersonalLockSources {
   let (member_emails, member_roles) = known_members(ws)
-  // Active authorized subjects ONLY (never merge historical departed vault owners/members).
+  // Active authorized subjects (`ws_subs`) and `allowed_subs` (active subjects plus owners/members of
+  // non-deleted vaults in `ws` that still include at least one active subject, 1:1 with Node `vault-lock.ts`;
+  // orphaned historical vaults of departed members stay excluded).
   let ws_subs : Map[String, Bool] = Map::new()
+  let allowed_subs : Map[String, Bool] = Map::new()
   let ek = member_emails.keys()
   for i in 0..<ek.length() {
     ws_subs.set(ek[i], true)
+    allowed_subs.set(ek[i], true)
   }
   let rk = member_roles.keys()
   for i in 0..<rk.length() {
     ws_subs.set(rk[i], true)
+    allowed_subs.set(rk[i], true)
   }
   let vault_summaries : Array[station_cloud::VaultRecordSummary] = []
   let box_summaries : Array[station_cloud::BoxCertSummary] = []
@@ -318,17 +347,17 @@ fn build_personal_lock_sources(
             let owner = match form::json_field(Some(v), "owner") { Some(form::Json::Str(s)) => s, _ => "" }
             let del = match form::json_field(Some(v), "deleted") { Some(form::Json::Bool(true)) => true, _ => false }
             let sk = match form::json_field(form::json_field(Some(v), "sig"), "key") { Some(form::Json::Str(s)) => s, _ => "" }
-            // Only keep vault records for currently active authorized subjects so historical
-            // departed members can never re-enter `personal_vault_lock` or `GET /vault/boxes`.
-            if !del && ws_subs.contains(owner) {
+            if !del {
               let mem_arr : Array[String] = []
+              let mut touches_active = ws_subs.contains(owner)
               match form::json_field(Some(v), "members") {
                 Some(form::Json::Arr(xs)) => {
                   for j in 0..<xs.length() {
                     match xs[j] {
                       form::Json::Str(s) => {
+                        mem_arr.push(s)
                         if ws_subs.contains(s) {
-                          mem_arr.push(s)
+                          touches_active = true
                         }
                       }
                       _ => ()
@@ -337,31 +366,43 @@ fn build_personal_lock_sources(
                 }
                 _ => ()
               }
-              let key_certs : Array[station_cloud::BoxCertSummary] = []
-              match form::json_field(Some(v), "keys") {
-                Some(form::Json::Arr(ks)) => {
-                  for j in 0..<ks.length() {
-                    match form::json_field(Some(ks[j]), "cert") {
-                      Some(c) => {
-                        let dev = match form::json_field(Some(c), "device") { Some(form::Json::Str(s)) => s, _ => "" }
-                        let at = match form::json_field(Some(c), "at") { Some(form::Json::Num(n)) => n.to_int64(), _ => 0L }
-                        if dev != "" {
-                          key_certs.push(station_cloud::BoxCertSummary::{ device: dev, at: at, raw: c })
-                        }
-                      }
-                      None => ()
-                    }
+              // Only keep vault records that still touch at least one active member so orphaned
+              // historical vaults of departed members never re-enter `personal_vault_lock` or `GET /vault/boxes`.
+              if touches_active {
+                if owner != "" {
+                  allowed_subs.set(owner, true)
+                }
+                for j in 0..<mem_arr.length() {
+                  if mem_arr[j] != "" {
+                    allowed_subs.set(mem_arr[j], true)
                   }
                 }
-                _ => ()
+                let key_certs : Array[station_cloud::BoxCertSummary] = []
+                match form::json_field(Some(v), "keys") {
+                  Some(form::Json::Arr(ks)) => {
+                    for j in 0..<ks.length() {
+                      match form::json_field(Some(ks[j]), "cert") {
+                        Some(c) => {
+                          let dev = match form::json_field(Some(c), "device") { Some(form::Json::Str(s)) => s, _ => "" }
+                          let at = match form::json_field(Some(c), "at") { Some(form::Json::Num(n)) => n.to_int64(), _ => 0L }
+                          if dev != "" {
+                            key_certs.push(station_cloud::BoxCertSummary::{ device: dev, at: at, raw: c })
+                          }
+                        }
+                        None => ()
+                      }
+                    }
+                  }
+                  _ => ()
+                }
+                vault_summaries.push(station_cloud::VaultRecordSummary::{
+                  owner: owner,
+                  deleted: false,
+                  sig_key: sk,
+                  members: mem_arr,
+                  keys: key_certs,
+                })
               }
-              vault_summaries.push(station_cloud::VaultRecordSummary::{
-                owner: owner,
-                deleted: false,
-                sig_key: sk,
-                members: mem_arr,
-                keys: key_certs,
-              })
             }
           }
         }
@@ -381,14 +422,14 @@ fn build_personal_lock_sources(
     }
     None => ()
   }
-  // Filter `person_chains` strictly to currently active members of target workspace `ws`
-  // so revoked/expired/departed/other-workspace personal chains never leak into vault lock or GET /vault/boxes.
+  // Scope `person_chains` to `allowed_subs` (active members + active workspace-linked vaults)
+  // or chains explicitly heard in `ws` (`person_chains_heard`), matching Node `vault-lock.ts` 1:1.
   let filtered_chains : Array[(String, Array[form::Json])] = []
   for ci in 0..<cloud.person_chains.length() {
     let (g, ch) = cloud.person_chains[ci]
     match person_chain_sub(ch) {
       Some(sub) => {
-        if ws_subs.contains(sub) {
+        if allowed_subs.contains(sub) || person_chain_heard_in(cloud.person_chains_heard, g, ws) {
           filtered_chains.push((g, ch))
         }
       }
