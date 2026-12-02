@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3b4c90230](https://github.com/AFK-surf/monoid/commit/3b4c90230484c93c41bdbf61c312626643908453) fix(station): stop flipping an agy chat onto a dea | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
 | [b30f19710](https://github.com/AFK-surf/monoid/commit/b30f197100f5d231b4767e8925f669f0a7885406) feat(pion): STILLFAIL_UI=pion Android APK, link fl | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
 | [6e2520033](https://github.com/AFK-surf/monoid/commit/6e252003351dd9a4c3e7b7002308ba82c816b684) feat(pion/station-host): connects live channels, d | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
 | [514f590f7](https://github.com/AFK-surf/monoid/commit/514f590f715fe492deea1158cd2eb98491dc31a5) fix(ui/android): break Minikin sticky punctuation  | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [78d9de28c](https://github.com/AFK-surf/monoid/commit/78d9de28c1ac944059fc3e50993a2118e8ba0be6) feat(station-host): admit members over stillfail/a | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.35 | 123.55 | 143.82 |
 | [fe71ad527](https://github.com/AFK-surf/monoid/commit/fe71ad52711f246af0576fa5267f446b87fade38) fix(lock): route a carried member’s first app to a | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.35 | 123.47 | 141.85 |
 | [bb309aedc](https://github.com/AFK-surf/monoid/commit/bb309aedc0e017a7ff92faa227e7f813f6f07417) fix(mbui): name the requester in device pairing gr | 3.05 | 4.19 | 17.81 | 40.45 | 63.12 | 35.56 | 72.35 | 123.44 | 140.08 |
-| [d6c145c13](https://github.com/AFK-surf/monoid/commit/d6c145c133acf3d76ac109ad9d72189b0881d96e) fix(ui): keep the full stop width before CJK and s | 3.05 | 4.19 | 17.81 | 40.45 | 63.12 | 35.55 | 72.32 | 123.23 | 140.43 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3b4c90230](https://github.com/AFK-surf/monoid/commit/3b4c90230484c93c41bdbf61c312626643908453) fix(station): stop flipping an agy chat onto a dea | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.84 |
 | [b30f19710](https://github.com/AFK-surf/monoid/commit/b30f197100f5d231b4767e8925f669f0a7885406) feat(pion): STILLFAIL_UI=pion Android APK, link fl | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.84 |
 | [6e2520033](https://github.com/AFK-surf/monoid/commit/6e252003351dd9a4c3e7b7002308ba82c816b684) feat(pion/station-host): connects live channels, d | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.11 |
 | [514f590f7](https://github.com/AFK-surf/monoid/commit/514f590f715fe492deea1158cd2eb98491dc31a5) fix(ui/android): break Minikin sticky punctuation  | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.93 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [78d9de28c](https://github.com/AFK-surf/monoid/commit/78d9de28c1ac944059fc3e50993a2118e8ba0be6) feat(station-host): admit members over stillfail/a | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.8 |
 | [fe71ad527](https://github.com/AFK-surf/monoid/commit/fe71ad52711f246af0576fa5267f446b87fade38) fix(lock): route a carried member’s first app to a | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.93 |
 | [bb309aedc](https://github.com/AFK-surf/monoid/commit/bb309aedc0e017a7ff92faa227e7f813f6f07417) fix(mbui): name the requester in device pairing gr | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.21 |
-| [d6c145c13](https://github.com/AFK-surf/monoid/commit/d6c145c133acf3d76ac109ad9d72189b0881d96e) fix(ui): keep the full stop width before CJK and s | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.08 |
