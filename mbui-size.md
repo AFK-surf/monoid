@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [400a19e7f](https://github.com/AFK-surf/monoid/commit/400a19e7f1dd2e4d6deafa3879cb0d339cb6bf25) fix(station): hide Copilot models kept out of the  | 3.07 | 4.21 | 17.94 | 31.82 |  | 35.71 | 72.52 | 124.14 | 129.41 |
 | [16e9861fb](https://github.com/AFK-surf/monoid/commit/16e9861fb82fea3743bfc690ed3a997100c20dee) fix(station): follow moved chats for agy cwd and l | 3.07 | 4.21 | 17.94 | 31.82 |  | 35.71 | 72.52 | 124.14 | 129.41 |
 | [64244df24](https://github.com/AFK-surf/monoid/commit/64244df24c2f11be62307a499b7338271a4a5d59) fix(station): free the small-task slot from a smal | 3.07 | 4.21 | 17.91 | 31.82 |  | 35.69 | 72.47 | 124 | 193.04 |
 | [abba31d03](https://github.com/AFK-surf/monoid/commit/abba31d0332e81ae622de8f95f13603967b31b4d) feat(memory): edit the workspace memory by hand (# | 3.07 | 4.21 | 17.91 | 31.82 |  | 35.69 | 72.47 | 124 | 193.04 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [0b2866cb3](https://github.com/AFK-surf/monoid/commit/0b2866cb3eba4ddbac8f4e27419bf3f4d0f1cc55) feat(ios): drag to select in model options (#9692) | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
 | [cf9ceadb9](https://github.com/AFK-surf/monoid/commit/cf9ceadb995617ac424a280444e7c40717d6003b) feat(ios): drag to select in form select fields (# | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
 | [f047a1745](https://github.com/AFK-surf/monoid/commit/f047a174512e9b0b58b145be7988267b199fc33d) feat(pion/client-core): turn workspace locks on, t | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
-| [46b08989a](https://github.com/AFK-surf/monoid/commit/46b08989aef0b6a0f02631d1fe33aa7efdd4d6ac) fix(station): bump chats when they receive a task  | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [400a19e7f](https://github.com/AFK-surf/monoid/commit/400a19e7f1dd2e4d6deafa3879cb0d339cb6bf25) fix(station): hide Copilot models kept out of the  | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.98 |
 | [16e9861fb](https://github.com/AFK-surf/monoid/commit/16e9861fb82fea3743bfc690ed3a997100c20dee) fix(station): follow moved chats for agy cwd and l | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.89 |
 | [64244df24](https://github.com/AFK-surf/monoid/commit/64244df24c2f11be62307a499b7338271a4a5d59) fix(station): free the small-task slot from a smal | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.25 |
 | [abba31d03](https://github.com/AFK-surf/monoid/commit/abba31d0332e81ae622de8f95f13603967b31b4d) feat(memory): edit the workspace memory by hand (# | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.02 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [0b2866cb3](https://github.com/AFK-surf/monoid/commit/0b2866cb3eba4ddbac8f4e27419bf3f4d0f1cc55) feat(ios): drag to select in model options (#9692) | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.33 |
 | [cf9ceadb9](https://github.com/AFK-surf/monoid/commit/cf9ceadb995617ac424a280444e7c40717d6003b) feat(ios): drag to select in form select fields (# | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.23 |
 | [f047a1745](https://github.com/AFK-surf/monoid/commit/f047a174512e9b0b58b145be7988267b199fc33d) feat(pion/client-core): turn workspace locks on, t | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.1 |
-| [46b08989a](https://github.com/AFK-surf/monoid/commit/46b08989aef0b6a0f02631d1fe33aa7efdd4d6ac) fix(station): bump chats when they receive a task  | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.13 |
