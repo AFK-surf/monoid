@@ -674,6 +674,15 @@ fn rich_within_ground(r : Rich, p : RichPrep, i : Int) -> Bool {
 }
 
 ///|
+/// Whether cluster `c` starts a run held to the `@` before it: a mention drawn as a lone `@` run and its words in a
+/// run of the same link (a reference to another chat). UAX #14 breaks before an ideograph, which would leave the `@`
+/// at one line's end and its title on the next. The link is compared, not the words, so two neighbouring links
+/// still break between them.
+fn rich_held(p : RichPrep, c : Int) -> Bool {
+  !p.run_held.is_empty() && c > 0 && c < p.run_of.length() && p.run_held[p.run_of[c]] && p.run_c0[p.run_of[c]] == c
+}
+
+///|
 /// Whether cluster `c` is an inline drawing of no text of its own that trails the cluster before it (a link's ↗, a
 /// capsule's divider or dot): no line breaks before it, and a caret or a selection at its offset (which it shares with
 /// what comes after it) takes it with what is before it. Recorded at prep time (`run_trails`) rather than inferred
@@ -698,6 +707,8 @@ priv struct RichPrep {
   run_extra : Array[Double]
   drawings : Array[InlineDrawing?]
   run_trails : Array[Bool]
+  // each run no line may break before (empty: none): the words after a mention's lone `@` in the same link
+  run_held : Array[Bool]
   starts : Array[Int]
   lens : Array[Int]
   adv : Array[Double]
@@ -733,7 +744,7 @@ fn RichPrep::breaks(self : RichPrep) -> Array[Int] {
         let b = @text.line_breaks(self.text)
         for i in 1..<n {
           // (a mark of no text trailing a link (its ↗) shares its offset with what follows it: never a line's start)
-          arr[i] = if rich_trails(self.run_trails, self.run_of, i) { 0 } else { b[self.starts[i]] }
+          arr[i] = if rich_trails(self.run_trails, self.run_of, i) || rich_held(self, i) { 0 } else { b[self.starts[i]] }
         }
       }
       arr
@@ -1088,6 +1099,7 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
   let run_extra = Array(capacity=total_runs)
   let drawings = Array(capacity=total_runs)
   let run_trails : Array[Bool] = []
+  let run_held : Array[Bool] = []
   let starts = Array(capacity=est_clusters)
   let lens = Array(capacity=est_clusters)
   let adv = Array(capacity=est_clusters)
@@ -1216,6 +1228,18 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
     off = off + run.text.length()
   }
 
+  // (the runs held to a mention's lone `@` before them, rich_held)
+  for k in 1..<total_runs {
+    let run = r.runs[k]
+    if run.link != "" && r.runs[k - 1].link == run.link && r.runs[k - 1].text == "@" {
+      if run_held.is_empty() {
+        for _ in 0..<total_runs {
+          run_held.push(false)
+        }
+      }
+      run_held[k] = true
+    }
+  }
   let mut k = 0
   while k < total_runs {
     let run = r.runs[k]
@@ -1446,6 +1470,7 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
     run_extra,
     drawings,
     run_trails,
+    run_held,
     starts,
     lens,
     adv,
@@ -1520,6 +1545,7 @@ fn rich_prep_one(
     run_extra: [if fit { rx } else { 0.0 }],
     drawings: [None],
     run_trails: [],
+    run_held: [],
     starts: s.starts,
     lens: s.lens,
     adv,

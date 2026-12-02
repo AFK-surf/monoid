@@ -822,3 +822,51 @@ test "web service links inside a markdown table cell render as live capsules wit
   assert_eq(svc_runs[1].bg, theme().p.blue_bg)
   assert_eq(svc_runs[4].color, theme().p.green_ink)
 }
+
+///|
+/// The widths from 20 to 139 at which `runs`, laid out at size 10, leave their `@` on another line than the `巡`
+/// after it, and how many of those widths put the `@` past the first line.
+fn torn_at(runs : Array[@ui.Run]) -> (Array[Int], Int) {
+  let torn = []
+  let mut wrapped = 0
+  for w in 20..<140 {
+    let t = @ui.Tester::new(
+      fn(c) { c.column(w=Px(w.to_double()), fn() { c.rich(runs, size=10.0) |> ignore }) |> ignore },
+      w=300.0,
+      h=300.0,
+    )
+    let (rl, _, _) = t.rich_of("巡检").unwrap()
+    let at = rl.cu.search(64).unwrap()
+    let first = rl.cu.search('巡'.to_int()).unwrap()
+    if rl.line_of[at] != rl.line_of[first] {
+      torn.push(w)
+    }
+    if rl.line_of[at] > 0 {
+      wrapped += 1
+    }
+  }
+  (torn, wrapped)
+}
+
+///|
+test "a chat link at a line's end wraps its @ with the title's first character" {
+  let href = "https://app.example.com/o/ws1/st1/c-1"
+  let runs = [@ui.plain("参考参考参考 ")]
+  runs_of([Link(href, [Text("巡检会话")], { ..no_link_to, chat: true })], runs, false, false, false, "", 0L, 0L, {}, {}, false)
+  let (torn, wrapped) = torn_at(runs)
+  assert_true(wrapped > 0)
+  assert_eq(torn, [])
+}
+
+///|
+test "an @ in plain words, or one ending another link, still breaks before the words after it" {
+  let href = "https://app.example.com/o/ws1/st1/c-1"
+  let plain = torn_at([@ui.plain("参考参考参考 "), @ui.plain("@"), @ui.plain("巡检会话")]).0
+  assert_true(plain.length() > 0)
+  let other = torn_at([
+    @ui.plain("参考参考参考 "),
+    @ui.span("@", link=href),
+    @ui.span("巡检会话", link="https://app.example.com/o/ws1/st1/c-2"),
+  ]).0
+  assert_true(other.length() > 0)
+}
