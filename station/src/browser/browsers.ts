@@ -48,9 +48,11 @@ export class Browsers {
   readonly #timers = new Map<string, () => void>();
   /// Per-session FIFO queue serializing sign-in injection, passkey re-injection, revocation, and due cleanup.
   readonly #queues = new Map<string, Promise<void>>();
-  readonly #queueActive = new Set<string>();
+  /// Entries whose `signIn` is actively writing cookies/passkeys (skipped by out-of-queue Farview startup cleanup).
+  readonly #writing = new Set<SignedIn>();
   /// Requests revoked via `revokeSignIn`, keyed by `${session}\0${request}`, preventing queued or in-flight writes.
   readonly #revokedReqs = new Set<string>();
+  readonly #expectFarview: boolean;
   #takenOut: TakenOut = () => {};
   /// A chat's context made anew (Chrome started again): its sign-ins still granted are to be put in again.
   #fresh: (session: string) => void = () => {};
@@ -66,6 +68,7 @@ export class Browsers {
 
   constructor(o: BrowserOptions) {
     this.#dir = o.dir;
+    this.#expectFarview = o.expectFarview === true;
     this.#fibers = new Fibers("browsers", o.clock);
     this.station = new StationBrowser({ ...o, contextOwner: (ctx) => this.#ownerOf(ctx), usedTab: (session, target) => this.used(session, target),
       crashedTab: (session, tab) => this.#crashed(session, tab) });
@@ -87,14 +90,7 @@ export class Browsers {
   /// Serialize sign-in lifecycle operations per session so injection, passkey restore, revocation, and cleanup never race.
   #serial<T>(session: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.#queues.get(session) ?? Promise.resolve();
-    const run = prev.catch(() => {}).then(async () => {
-      this.#queueActive.add(session);
-      try {
-        return await fn();
-      } finally {
-        this.#queueActive.delete(session);
-      }
-    });
+    const run = prev.catch(() => {}).then(fn);
     const tail = run.then(() => undefined, () => undefined);
     this.#queues.set(session, tail);
     void tail.finally(() => {
@@ -116,10 +112,47 @@ export class Browsers {
   /// The chats' Farview (browser/module.ts): while its config is active, the chats' tabs and sign-ins are there.
   useFarview(f: FarviewTabs) {
     this.#farview = f;
-    f.onHostReady?.((session) => (this.#queueActive.has(session) ? this.#dueNow(session) : this.#due(session)));
+    f.onHostReady?.(
+      (session) => this.#cleanFarviewDue(session),
+      (session) => this.#hasFarviewDue(session),
+    );
     for (const [session, all] of this.#signedIn) {
       if (all.some((x) => x.revoked || x.until <= this.#fibers.now() / 1000)) {
         void this.#due(session).catch((e) => log.warn("browser", "a sign-in could not be taken out", { session, error: (e as Error).message }));
+      }
+    }
+  }
+
+  #hasFarviewDue(session: string): boolean {
+    const now = this.#fibers.now() / 1000;
+    return (this.#signedIn.get(session) ?? []).some(
+      (x) => (x.revoked === true || x.until <= now) && (x.engine === "farview" || x.engine === undefined) && !this.#writing.has(x),
+    );
+  }
+
+  /// Directly scrubs due/revoked Farview entries on a newly started/resumed Farview host without re-entering `#serial`
+  /// (so host startup triggered inside or outside `#serial` can never deadlock). Throws fail-closed on any scrub error.
+  async #cleanFarviewDue(session: string): Promise<void> {
+    if (this.#farview === null) return;
+    const now = this.#fibers.now() / 1000;
+    const ended = (this.#signedIn.get(session) ?? []).filter(
+      (x) => (x.revoked === true || x.until <= now) && (x.engine === "farview" || x.engine === undefined) && !this.#writing.has(x),
+    );
+    for (const x of ended) {
+      const res = await this.#farview.takeOut(session, x.sites);
+      if (res.cleared === false) throw new Error(`Farview profile for ${session} was not cleared for ${x.request}`);
+      log.info("browser", x.revoked ? "a sign-in taken out of a chat's Farview as its grant was revoked" : "a sign-in taken out of a chat's Farview as its grant ended", { session, request: x.request, sites: x.sites });
+      if (!x.revoked && (res.cookies.length > 0 || res.passkeys.length > 0)) this.#takenOut(session, x.request, keptOf({ cookies: res.cookies, passkeys: res.passkeys }), x.workspace);
+      if (x.engine === "farview") {
+        const cur = this.#signedIn.get(session) ?? [];
+        const next = cur.filter((y) => y !== x);
+        if (next.length > 0) this.#signedIn.set(session, next);
+        else this.#signedIn.delete(session);
+        this.#write();
+      } else {
+        // Legacy untagged entry: Farview side confirmed clean; leave Chrome side to `#dueNow`.
+        x.engine = "chrome";
+        this.#write();
       }
     }
   }
@@ -241,12 +274,17 @@ export class Browsers {
   /// the browser runs with it.
   async passkeysIn(session: string, d: { request?: string; sites: string[]; cookies: string }): Promise<void> {
     return this.#serial(session, async () => {
+      const fv = this.#fv(session);
+      const targetEngine = fv !== null ? "farview" : "chrome";
       if (d.request !== undefined) {
         if (this.#revokedReqs.has(`${session}\0${d.request}`)) return;
-        if ((this.#signedIn.get(session) ?? []).some((y) => y.request === d.request && y.revoked)) return;
+        const now = this.#fibers.now() / 1000;
+        const active = (this.#signedIn.get(session) ?? []).some(
+          (y) => y.request === d.request && !y.revoked && y.until > now && (y.engine === undefined || y.engine === targetEngine),
+        );
+        if (!active) return;
       }
       const passkeys = sitePasskeys(stateOf(d.cookies).passkeys, d.sites);
-      const fv = this.#fv(session);
       if (fv !== null) {
         // (its profile keeps them on disk: put in again only where its tab runs, no host started for it)
         if (passkeys.length > 0 && fv.status(session).running) await fv.putPasskeys(session, passkeys);
@@ -279,7 +317,7 @@ export class Browsers {
         for (const x of all) {
           if (x.engine === "farview") {
             keep.push(x);
-          } else if (x.engine === undefined && this.#farview !== null) {
+          } else if (x.engine === undefined && (this.#farview !== null || this.#expectFarview)) {
             const oldKey = this.#timerKey(x);
             this.#timers.get(oldKey)?.();
             this.#timers.delete(oldKey);
@@ -422,9 +460,14 @@ export class Browsers {
         // Deduplicate by (request, engine) so a later Chrome `signInAgain` never overwrites a Farview entry.
         this.#signedIn.set(session, [...(this.#signedIn.get(session) ?? []).filter((y) => !(y.request === d.request && y.engine === "farview")), x]);
         this.#write();
-        await fv.putCookies(session, cookies);
-        if (!x.revoked && !this.#revokedReqs.has(reqKey)) {
-          await fv.putPasskeys(session, passkeys);
+        this.#writing.add(x);
+        try {
+          await fv.putCookies(session, cookies);
+          if (!x.revoked && !this.#revokedReqs.has(reqKey)) {
+            await fv.putPasskeys(session, passkeys);
+          }
+        } finally {
+          this.#writing.delete(x);
         }
         if (x.revoked || this.#revokedReqs.has(reqKey)) {
           x.revoked = true;
@@ -441,9 +484,14 @@ export class Browsers {
       const x: SignedIn = { request: d.request, ...(d.workspace === undefined ? {} : { workspace: d.workspace }), sites: d.sites, until: d.until, engine: "chrome" };
       this.#signedIn.set(session, [...(this.#signedIn.get(session) ?? []).filter((y) => !(y.request === d.request && y.engine === "chrome")), x]);
       this.#write();
-      if (cookies.length > 0) await this.station.send("Storage.setCookies", { browserContextId: ctx, cookies });
-      if (!x.revoked && !this.#revokedReqs.has(reqKey)) {
-        await (await this.station.passkeys()).put(ctx, passkeys);
+      this.#writing.add(x);
+      try {
+        if (cookies.length > 0) await this.station.send("Storage.setCookies", { browserContextId: ctx, cookies });
+        if (!x.revoked && !this.#revokedReqs.has(reqKey)) {
+          await (await this.station.passkeys()).put(ctx, passkeys);
+        }
+      } finally {
+        this.#writing.delete(x);
       }
       if (x.revoked || this.#revokedReqs.has(reqKey)) {
         x.revoked = true;
@@ -477,30 +525,47 @@ export class Browsers {
     };
     const clearFarview = async (x: SignedIn): Promise<boolean> => {
       if (this.#farview === null) return false;
-      const res = await this.#farview.takeOut(session, x.sites);
-      if (res.cleared === false) return false;
-      log.info("browser", x.revoked ? "a sign-in taken out of a chat's Farview as its grant was revoked" : "a sign-in taken out of a chat's Farview as its grant ended", { session, request: x.request, sites: x.sites });
-      if (!x.revoked && (res.cookies.length > 0 || res.passkeys.length > 0)) this.#takenOut(session, x.request, keptOf({ cookies: res.cookies, passkeys: res.passkeys }), x.workspace);
-      return true;
+      try {
+        const res = await this.#farview.takeOut(session, x.sites);
+        if (res.cleared === false) return false;
+        log.info("browser", x.revoked ? "a sign-in taken out of a chat's Farview as its grant was revoked" : "a sign-in taken out of a chat's Farview as its grant ended", { session, request: x.request, sites: x.sites });
+        if (!x.revoked && (res.cookies.length > 0 || res.passkeys.length > 0)) this.#takenOut(session, x.request, keptOf({ cookies: res.cookies, passkeys: res.passkeys }), x.workspace);
+        return true;
+      } catch (e) {
+        log.warn("browser", "a sign-in could not be taken out of Farview", { session, request: x.request, error: (e as Error).message });
+        return false;
+      }
     };
     const chromeRunning = this.station.status().running;
     const ctx = this.#contexts.get(session);
     const needChrome = ended.some((x) => x.engine === "chrome" || x.engine === undefined);
     let chromeRead: Awaited<ReturnType<StationBrowser["send"]>>["cookies"] | null = null;
     let chromeKeys: Awaited<ReturnType<StationBrowser["passkeys"]>> | null = null;
+    let chromeReadFailed = false;
     if (needChrome && chromeRunning && ctx !== undefined) {
-      chromeRead = (await this.station.send("Storage.getCookies", { browserContextId: ctx })).cookies;
-      chromeKeys = await this.station.passkeys();
+      try {
+        chromeRead = (await this.station.send("Storage.getCookies", { browserContextId: ctx })).cookies;
+        chromeKeys = await this.station.passkeys();
+      } catch (e) {
+        chromeReadFailed = true;
+        log.warn("browser", "Chrome cookies or passkeys could not be read for sign-in cleanup", { session, error: (e as Error).message });
+      }
     }
     const clearChrome = async (x: SignedIn): Promise<boolean> => {
       if (!chromeRunning) return false;
       if (ctx === undefined) return true;
-      const cookies = siteCookies(chromeRead ?? [], x.sites);
-      if (cookies.length > 0) await this.station.send("Storage.setCookies", { browserContextId: ctx, cookies: expired(cookies) });
-      const passkeys = await chromeKeys!.takeOut(ctx, x.sites);
-      log.info("browser", x.revoked ? "a sign-in taken out of a chat's context as its grant was revoked" : "a sign-in taken out of a chat's context as its grant ended", { session, request: x.request, sites: x.sites });
-      if (!x.revoked && (cookies.length > 0 || passkeys.length > 0)) this.#takenOut(session, x.request, keptOf({ cookies, passkeys }), x.workspace);
-      return true;
+      if (chromeReadFailed || chromeKeys === null) return false;
+      try {
+        const cookies = siteCookies(chromeRead ?? [], x.sites);
+        if (cookies.length > 0) await this.station.send("Storage.setCookies", { browserContextId: ctx, cookies: expired(cookies) });
+        const passkeys = await chromeKeys.takeOut(ctx, x.sites);
+        log.info("browser", x.revoked ? "a sign-in taken out of a chat's context as its grant was revoked" : "a sign-in taken out of a chat's context as its grant ended", { session, request: x.request, sites: x.sites });
+        if (!x.revoked && (cookies.length > 0 || passkeys.length > 0)) this.#takenOut(session, x.request, keptOf({ cookies, passkeys }), x.workspace);
+        return true;
+      } catch (e) {
+        log.warn("browser", "a sign-in could not be taken out of Chrome", { session, request: x.request, error: (e as Error).message });
+        return false;
+      }
     };
     for (const x of ended) {
       if (x.engine === "farview") {
@@ -508,8 +573,9 @@ export class Browsers {
       } else if (x.engine === "chrome") {
         if (await clearChrome(x)) removeEntry(x);
       } else {
-        // Legacy pre-engine record: clear both engines where applicable and narrow to any engine still pending.
-        const fvDone = this.#farview === null ? true : await clearFarview(x);
+        // Legacy pre-engine record: retain Farview half while `expectFarview` awaits `useFarview()`, and narrow to any
+        // engine still pending once one side confirms removal.
+        const fvDone = this.#farview === null ? !this.#expectFarview : await clearFarview(x);
         const chromeDone = await clearChrome(x);
         if (fvDone && chromeDone) {
           removeEntry(x);

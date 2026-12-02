@@ -7,6 +7,7 @@
 // first writer's slot per device as a rolling-upgrade mirror for older stations and must never be read alone as
 // authoritative.
 import type { DatabaseSync } from "node:sqlite";
+import { log } from "../ops/log.ts";
 import type { BoxCert, Item, JoinAsk, JoinDismiss, KeyAsk, Vault } from "./crypto.ts";
 import { hasInvalidVaultMembers, initializeVaultMembers, vaultMembersComplete } from "./member-index.ts";
 
@@ -170,7 +171,13 @@ export class VaultStore {
   }
 
   #emitChange(ws: string) {
-    for (const f of this.#onChange) f(ws);
+    for (const f of this.#onChange) {
+      try {
+        f(ws);
+      } catch (err) {
+        log.warn("vault", "vault change listener failed", { ws, error: (err as Error).message });
+      }
+    }
   }
 
   /// Every vault of a workspace held here, latest versions.
@@ -356,12 +363,12 @@ export class VaultStore {
         for (const sub of opts.addedSubs) bump.run(v.ws, v.id, sub);
       }
       this.#db.exec("COMMIT");
-      this.#emitChange(v.ws);
-      return "saved";
     } catch (error) {
       try { this.#db.exec("ROLLBACK"); } catch { /* SQLite may already have rolled back. */ }
       throw error;
     }
+    this.#emitChange(v.ws);
+    return "saved";
   }
 
   /// A vault's items, latest versions (deleted ones too: a version saying so).

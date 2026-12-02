@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createPrivateKey, createPublicKey, sign } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -8,6 +9,10 @@ import { type Entry, admit, entryHash, genesis, signedBytes as lockBytes } from 
 import type { Request } from "../src/api/request.ts";
 import { routes } from "../src/api/routes/vault.ts";
 import { Browsers } from "../src/browser/browsers.ts";
+import type { Cdp, CdpEvent } from "../src/browser/cdp.ts";
+import { FarviewTabs, chatDir, farviewConfig } from "../src/browser/farview.ts";
+import { Authenticators } from "../src/browser/passkeys.ts";
+import { stateOf } from "../src/browser/signins.ts";
 import { boxPublic, certOk, grantContext, seal, signedBytes, TAG, type BoxCert, type Grant, type Item, type Request as VaultRequest, type Vault } from "../src/vault/crypto.ts";
 import { browserSignIns } from "../src/vault/module.ts";
 import { Secrets } from "../src/vault/secrets.ts";
@@ -472,18 +477,20 @@ test("R8/R9/R10: production adapter, VaultStore.onChange (HTTP + move), multi-en
     memVaults.forgetVault(f.v.ws, vaultId);
     assert.equal(secrets.keeper.hasGrant("r_move"), false, "direct VaultStore.forgetVault (move.vault.back) must proactively revoke active grant");
 
-    // 4. Opus R9 P1 & Astra R9 P1-3: mid-write `putCookies` deferred race + `passkeysIn` race leave ZERO credentials!
+    // 4. Opus R9 P1 & Astra R9/R10 P1-3: mid-write `putCookies` deferred race + queued `passkeysIn` with REAL `credentialId`
+    // passkey leave ZERO credentials in the target engine even after `revokeSignIn` clears `#revokedReqs`!
     fvActive = true;
     fvRunning = true;
     let releasePutCookies!: () => void;
     const putCookiesGate = new Promise<void>((r) => { releasePutCookies = r; });
     putCookiesHook = async () => putCookiesGate;
     putPasskeysCalls = 0;
-    const samplePasskey = { id: "pk1", rpId: "race.example", userHandle: "u", privateKey: "k", signCount: 0, isResidentCredential: true };
+    const samplePasskey = { credentialId: "Y3JlZC0x", rpId: "race.example", userHandle: "dQ==", privateKey: "cGs=", signCount: 1 };
     const racePayload = JSON.stringify({
       cookies: [{ name: "tok", value: "secret", domain: "race.example" }],
       passkeys: [samplePasskey],
     });
+    assert.equal(stateOf(racePayload).passkeys.length, 1, "precondition: sample payload must parse as 1 valid passkey");
     const signInP = browsers.signIn("s_mid", {
       request: "r_mid", workspace: f.v.ws, sites: ["race.example"], cookies: racePayload, until: nowSec + 3600,
     });
@@ -493,10 +500,32 @@ test("R8/R9/R10: production adapter, VaultStore.onChange (HTTP + move), multi-en
     const pkRaceP = browsers.passkeysIn("s_mid", { request: "r_mid", sites: ["race.example"], cookies: racePayload });
     releasePutCookies();
     await Promise.all([signInP, revokeP, pkRaceP]);
+    // Even a subsequent `passkeysIn` after `revokeSignIn` fully completed and cleared `#revokedReqs` must NOT inject!
+    await browsers.passkeysIn("s_mid", { request: "r_mid", sites: ["race.example"], cookies: racePayload });
     putCookiesHook = null;
-    assert.equal(putPasskeysCalls, 0, "revoked mid-write signIn and passkeysIn must not write passkeys after revoke");
+    assert.equal(putPasskeysCalls, 0, "revoked mid-write signIn and queued/later passkeysIn must not write passkeys after revoke");
     assert.deepEqual(fvCookies.get("s_mid"), [], "mid-write revoked cookies must be completely cleared after signIn completes");
     assert.deepEqual(fvPasskeys.get("s_mid") ?? [], [], "mid-write revoked passkeys must remain empty");
+
+    // 5. VaultStore.onChange isolates listener exceptions without rolling back or breaking committed writes.
+    const seenChange: string[] = [];
+    const offThrow = memVaults.onChange(() => { throw new Error("boom listener"); });
+    const offOk = memVaults.onChange((ws) => seenChange.push(ws));
+    try {
+      const unsignedVaultDel = {
+        v: 1 as const, ws: f.v.ws, id: vaultId, seq: 2, owner: "alice", name: "Web", members: ["alice"], epoch: 1,
+        keys: [], deleted: true as const, at: 1002,
+      };
+      const vaultDel: Vault = {
+        ...unsignedVaultDel,
+        sig: { key: f.v.signer.key, alg: "Ed25519", sig: sign(null, signedBytes(unsignedVaultDel, TAG.vault), f.key).toString("hex") },
+      };
+      assert.equal(memVaults.putVaultChecked(vaultDel, null), "saved", "committed delete must return saved even when a listener throws");
+      assert.deepEqual(seenChange, [f.v.ws], "subsequent listeners must still run after another listener throws");
+    } finally {
+      offThrow();
+      offOk();
+    }
   } finally {
     stopVaults();
     await browsers.close();
@@ -504,5 +533,217 @@ test("R8/R9/R10: production adapter, VaultStore.onChange (HTTP + move), multi-en
     memDb.close();
     rmSync(bDir, { recursive: true, force: true });
     f.close();
+  }
+});
+
+test("Farview scrubs revoked credentials on about:blank before first navigation and fails closed on read errors", { skip: process.platform === "win32" && "fake host uses #!" }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "fv-revoke-real-"));
+  const releaseBin = join(root, "release", "bin");
+  mkdirSync(releaseBin, { recursive: true });
+  const hostPath = join(releaseBin, "host.exe");
+  // Real fake Farview host speaking farview-agent binary wire protocol, persisting cookies & passkeys in FV_PROFILE_DIR,
+  // and logging every spawn's startup URL + what cookies/passkeys were present on disk at process launch!
+  const fakeHost = `#!/usr/bin/env node
+const net = require("node:net");
+const fs = require("node:fs");
+const path = require("node:path");
+const dir = process.env.FV_STATE_DIR;
+const profile = process.env.FV_PROFILE_DIR;
+const url = process.argv[process.argv.length - 1];
+const cookiesFile = path.join(profile, "cookies.json");
+const passkeysFile = path.join(profile, "passkeys.json");
+const failFlag = path.join(profile, "fail_read");
+const logFile = path.join(profile, "spawns.jsonl");
+const readArr = (p) => { try { return JSON.parse(fs.readFileSync(p, "utf8")); } catch { return []; } };
+const writeArr = (p, v) => fs.writeFileSync(p, JSON.stringify(v));
+const of = (host, d) => { const h = host.replace(/^\\./, ""); return d === "" || h === d || h.endsWith("." + d); };
+fs.appendFileSync(logFile, JSON.stringify({ url, cookiesAtStart: readArr(cookiesFile), passkeysAtStart: readArr(passkeysFile) }) + "\\n");
+fs.writeFileSync(path.join(dir, "url"), url);
+const listen = (on) => new Promise((r) => { const s = net.createServer(on); s.listen(0, "127.0.0.1", () => r(s.address().port)); });
+(async () => {
+  const port = await listen(() => {});
+  const agent = await listen((s) => {
+    s.on("error", () => {});
+    let buf = Buffer.alloc(0);
+    s.on("data", (d) => {
+      buf = Buffer.concat([buf, d]);
+      while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32BE(0)) {
+        const body = buf.subarray(4, 4 + buf.readUInt32BE(0));
+        buf = buf.subarray(4 + body.length);
+        let i = 0;
+        const int = () => { let shift = 0, u = 0; for (;;) { const c = body[i++]; u |= (c & 0x7f) << shift; shift += 7; if (c < 0x80) break; } u >>>= 0; return (u >>> 1) ^ -(u & 1); };
+        const str = () => { const k = int(); const v = body.subarray(i, i + k).toString("utf8"); i += k; return v; };
+        const kind = int();
+        const value = (v) => { const b = Buffer.from(v, "utf8"); const out = [66]; let n = b.length * 2; while (n >= 0x80) { out.push((n & 0x7f) | 0x80); n >>>= 7; } out.push(n); const msg = Buffer.concat([Buffer.from(out), b]); const head = Buffer.alloc(4); head.writeUInt32BE(msg.length); s.write(Buffer.concat([head, msg])); };
+        if (kind === 32) { str(); value("true"); continue; }
+        const verb = str(), arg = str();
+        if (verb === "get" && fs.existsSync(failFlag)) { value("error:db busy"); continue; }
+        if (kind === 35) {
+          if (verb === "get") value(JSON.stringify(readArr(cookiesFile)));
+          else if (verb === "set") { writeArr(cookiesFile, [...readArr(cookiesFile), ...JSON.parse(arg)]); value("ok"); }
+          else { writeArr(cookiesFile, readArr(cookiesFile).filter((c) => !of(c.domain, arg))); value("ok"); }
+        } else if (kind === 42) {
+          if (verb === "get") value(JSON.stringify(readArr(passkeysFile)));
+          else if (verb === "set") { writeArr(passkeysFile, [...readArr(passkeysFile), ...JSON.parse(arg)]); value("ok"); }
+          else { writeArr(passkeysFile, readArr(passkeysFile).filter((p) => !of(p.rpId, arg))); value("ok"); }
+        }
+      }
+    });
+  });
+  const frame = await listen(() => {});
+  fs.writeFileSync(path.join(dir, "host.json"), JSON.stringify({ pid: process.pid, port, agent, frame }));
+})();
+process.on("SIGTERM", () => process.exit(0));
+`;
+  writeFileSync(hostPath, fakeHost);
+  chmodSync(hostPath, 0o755);
+
+  const session = "chat:fv-scrub";
+  const fvData = join(root, "fv");
+  const brData = join(root, "br");
+  mkdirSync(brData, { recursive: true });
+  const chatPath = join(fvData, chatDir(session));
+  const profileDir = join(chatPath, "profile");
+  const tab0Dir = join(chatPath, "tabs", "0");
+  mkdirSync(profileDir, { recursive: true });
+  mkdirSync(tab0Dir, { recursive: true });
+  writeFileSync(join(tab0Dir, "url"), "https://revoked.example/dashboard");
+  writeFileSync(join(profileDir, "cookies.json"), JSON.stringify([
+    { name: "sid", value: "secret-cookie", domain: "revoked.example" },
+    { name: "keep", value: "ok", domain: "other.example" },
+  ]));
+  writeFileSync(join(profileDir, "passkeys.json"), JSON.stringify([
+    { credentialId: "Y3JlZC1yZXY=", rpId: "revoked.example", privateKey: "cGs=", signCount: 2 },
+  ]));
+  // Persist a revoked Farview sign-in as if revoked while Farview was stopped.
+  writeFileSync(join(brData, "contexts.json"), JSON.stringify({
+    ws: "",
+    contexts: {},
+    signedIn: {
+      [session]: [{ request: "r_fv_rev", sites: ["revoked.example"], until: 0, engine: "farview", revoked: true }],
+    },
+  }));
+
+  const fv = new FarviewTabs({
+    dir: fvData,
+    config: () => farviewConfig({ browser: { farview: join(root, "release"), engine: "farview" } }),
+  });
+  const browsers = new Browsers({
+    dir: brData,
+    chrome: { find: async () => null, start: async () => { throw new Error("unused"); }, installed: () => false } as never,
+    expectFarview: true,
+  });
+  browsers.useFarview(fv);
+  try {
+    // Part A: If reading cookies returns `error:db busy`, startup MUST fail closed (never launch target URL) and retain record!
+    writeFileSync(join(profileDir, "fail_read"), "1");
+    await assert.rejects(fv.endpoint(session), /could not read cookies/);
+    const afterFailSpawns = readFileSync(join(profileDir, "spawns.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.deepEqual(afterFailSpawns.map((s) => s.url), ["about:blank"], "failed scrub must never spawn targetUrl");
+    assert.equal(fv.status(session).running, false, "failed scrub must not leave a running host");
+    await new Promise((r) => setTimeout(r, 20));
+    const keptAfterFail = JSON.parse(readFileSync(join(brData, "contexts.json"), "utf8"));
+    assert.equal(keptAfterFail.signedIn?.[session]?.length, 1, "revoked record must stay persisted after read failure");
+
+    // Part B: Once reads succeed, `endpoint(session)` scrubs on `about:blank` FIRST, then spawns `https://revoked.example/dashboard`
+    // with ZERO revoked cookies and ZERO revoked passkeys on disk at first navigation!
+    rmSync(join(profileDir, "fail_read"));
+    writeFileSync(join(profileDir, "spawns.jsonl"), "");
+    await fv.endpoint(session);
+    const spawns = readFileSync(join(profileDir, "spawns.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(spawns.length, 2, "must spawn about:blank scrub host first, then real targetUrl host");
+    assert.equal(spawns[0].url, "about:blank");
+    assert.equal(spawns[1].url, "https://revoked.example/dashboard");
+    assert.deepEqual(spawns[1].cookiesAtStart, [{ name: "keep", value: "ok", domain: "other.example" }], "first navigation to targetUrl must see ZERO revoked cookies");
+    assert.deepEqual(spawns[1].passkeysAtStart, [], "first navigation to targetUrl must see ZERO revoked passkeys");
+    await new Promise((r) => setTimeout(r, 20));
+    const keptAfterClean = JSON.parse(readFileSync(join(brData, "contexts.json"), "utf8"));
+    assert.equal(keptAfterClean.signedIn?.[session], undefined, "confirmed clean record must be removed after scrub");
+  } finally {
+    await fv.closeOf(session).catch(() => {});
+    fv.close();
+    await browsers.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Chrome WebAuthn.removeCredential error and pre-useFarview startup retain pending revocations", async () => {
+  // 1. Authenticators.takeOut propagates active-tab WebAuthn.removeCredential error and keeps credential in memory.
+  const listeners = new Set<(e: CdpEvent) => void>();
+  let failRemove = true;
+  const cred = { credentialId: "Y3JlZC1jaHI=", rpId: "chrome.example", privateKey: "cGs=", signCount: 1 };
+  let tabCreds = [cred];
+  const cdp: Cdp = {
+    async send(method, params: any = {}) {
+      if (method === "Target.getTargets") return { targetInfos: [{ targetId: "t1", type: "page", browserContextId: "ctx1" }] };
+      if (method === "Target.attachToTarget") return { sessionId: "s1" };
+      if (method === "Page.enable" || method === "WebAuthn.enable") return {};
+      if (method === "WebAuthn.addVirtualAuthenticator") return { authenticatorId: "auth1" };
+      if (method === "WebAuthn.addCredential") return {};
+      if (method === "WebAuthn.getCredentials") return { credentials: [...tabCreds] };
+      if (method === "WebAuthn.removeCredential") {
+        if (failRemove) throw new Error("CDP transport failure");
+        tabCreds = tabCreds.filter((c) => c.credentialId !== params.credentialId);
+        return {};
+      }
+      return {};
+    },
+    on(f) { listeners.add(f); return () => listeners.delete(f); },
+    closed: new Promise(() => {}),
+    close() {},
+  };
+  const auth = new Authenticators(cdp, (ctx) => ctx === "ctx1");
+  await auth.start();
+  await auth.put("ctx1", [cred]);
+  await assert.rejects(auth.takeOut("ctx1", ["chrome.example"]), /CDP transport failure/);
+  assert.equal((await auth.read("ctx1", ["chrome.example"])).length, 1, "failed removeCredential must keep passkey tracked");
+  failRemove = false;
+  const taken = await auth.takeOut("ctx1", ["chrome.example"]);
+  assert.equal(taken.length, 1);
+  assert.equal((await auth.read("ctx1", ["chrome.example"])).length, 0);
+  auth.close();
+
+  // 2. Legacy untagged record (no `engine`) with `expectFarview: true` is NOT dropped if Chrome cleans before `useFarview`.
+  const dir = mkdtempSync(join(process.cwd(), "br-legacy-fv-"));
+  writeFileSync(join(dir, "contexts.json"), JSON.stringify({
+    ws: "ws://chrome-1",
+    contexts: { s_leg: "ctx_leg" },
+    signedIn: {
+      s_leg: [{ request: "r_leg", sites: ["leg.example"], until: 0, revoked: true }],
+    },
+  }));
+  const browsers = new Browsers({
+    dir,
+    chrome: { find: async () => null, start: async () => { throw new Error("unused"); }, installed: () => false } as never,
+    expectFarview: true,
+  });
+  const stAny = browsers.station as unknown as Record<string, unknown>;
+  stAny.status = () => ({ running: true, ws: "ws://chrome-1" });
+  stAny.resume = async () => {};
+  stAny.send = async (method: string) => (method === "Storage.getCookies" ? { cookies: [] } : {});
+  stAny.passkeys = async () => ({ put: async () => {}, takeOut: async () => [] });
+  try {
+    await browsers.resume();
+    await new Promise((r) => setTimeout(r, 20));
+    const mid = JSON.parse(readFileSync(join(dir, "contexts.json"), "utf8"));
+    assert.equal(mid.signedIn?.s_leg?.length, 1, "legacy record must survive Chrome cleanup while awaiting useFarview");
+    assert.equal(mid.signedIn.s_leg[0].engine, "farview", "legacy record must narrow to farview until Farview confirms");
+
+    const fvTaken: string[] = [];
+    browsers.useFarview({
+      activeFor: () => true,
+      onHostReady: () => {},
+      takeOut: async (session: string, sites: string[]) => {
+        fvTaken.push(`${session}:${sites.join(",")}`);
+        return { cookies: [], passkeys: [], cleared: true };
+      },
+    } as never);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(fvTaken, ["s_leg:leg.example"], "wiring useFarview must immediately clean the narrowed legacy Farview record");
+    const after = JSON.parse(readFileSync(join(dir, "contexts.json"), "utf8"));
+    assert.equal(after.signedIn?.s_leg, undefined, "legacy record must be deleted once Farview confirms cleanup");
+  } finally {
+    await browsers.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

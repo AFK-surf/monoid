@@ -62,6 +62,8 @@ export type BrowserOptions = {
   crashedTab?: (session: string, tab: { url: string; status: string }) => void;
   /// macOS still.fail Helper for hardware H.264 browser encoding (`frames.encode`).
   helper?: HelperApp | null;
+  /// Whether `useFarview` will be wired during station startup (retains legacy untagged sign-ins until Farview attaches).
+  expectFarview?: boolean;
 };
 
 export type OpenTabOptions = {
