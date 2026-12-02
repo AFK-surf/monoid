@@ -208,9 +208,20 @@ fn ClientCore::protect_again_k(self : ClientCore, ws : String, station : String,
       }
     }
     let p = self.lock_read_part(ws)
+    // (only a head whole or an explicit `head: null` says what it keeps: anything else is no answer, nothing brought)
     let theirs = match classify_station_lock_reply(j) {
-      StationLockReply::Head(h) => lock_head_said_of(h)
-      _ => None
+      StationLockReply::Head(h) => match lock_head_said_of(h) {
+        Some(x) => Some(x)
+        None => {
+          k(Err(lock_err("lock_station_offline", i18n::tr(self.lang, "core-misc.lock.stationOffline", [("name", name)]))))
+          return
+        }
+      }
+      StationLockReply::Empty => None
+      StationLockReply::Unknown => {
+        k(Err(lock_err("lock_station_offline", i18n::tr(self.lang, "core-misc.lock.stationOffline", [("name", name)]))))
+        return
+      }
     }
     p.heads.set(station, theirs)
     match theirs {
@@ -247,7 +258,13 @@ fn ClientCore::protect_again_k(self : ClientCore, ws : String, station : String,
           bodies_j.push(form_to_codec(bodies[i]))
         }
         let body = base_codec::json_obj([("entries", lock_entries_json(was.entries)), ("logs", base_codec::json_arr(logs_j)), ("bodies", base_codec::json_arr(bodies_j))])
+        let ends = p.ends
         self.lock_station_ask_k(ws, station, "POST", "/lock", base_codec::json_stringify(body).to_bytes(), fn(b : StationSaid) -> Unit {
+          // (what it answers taken only where the account, the workspace and the lock held stand as they were asked)
+          if !self.lock_read_stands(f) || p.ends != ends || self.held_genesis_of(ws) != Some(held.genesis) {
+            k(Err(signed_out_error(self.lang)))
+            return
+          }
           match mv_ok(b) {
             Some(bj) => {
               let now = match classify_station_lock_reply(bj) {
@@ -325,7 +342,18 @@ fn ClientCore::web_moved_k(self : ClientCore, ws : String, id : String, kind : S
   } else {
     form::Json::Obj([("id", form::Json::Str(id))])
   }
+  let mf = match self.held_lock_of(ws) {
+    Some((g, _, _, _)) => self.moved_read_fence(ws, g)
+    None => {
+      k(Err(self.moved_not_trusted_err()))
+      return
+    }
+  }
   self.personal_web_k(self.personal_fence(), kind, body, reason, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    if !self.moved_read_stands(mf) {
+      k(Err(match r { Err(e) => e; Ok(_) => self.moved_not_trusted_err() }))
+      return
+    }
     match r {
       Ok(_) => {
         self.refresh_moved_effective(ws)
@@ -417,6 +445,13 @@ fn ClientCore::personal_web_k(self : ClientCore, fence : PersonalFence, kind : S
       (host.release)(handle)
       k(r)
     }
+    match self.personal_fence_broken(fence) {
+      Some(e) => {
+        finish(Err(e))
+        return
+      }
+      None => ()
+    }
     self.personal_sign_again_k(fence, handle, fn() -> Unit {
       match self.personal_fence_broken(fence) {
         Some(e) => {
@@ -472,8 +507,9 @@ fn ClientCore::roster_moved_k(self : ClientCore, ws : String, act : RosterAct, k
       self.say_moved_k(ws, [MovedSaid::StationRemove(key)], "removeStation", n, "", self.moved_act_text("removeStation", n, ""), k)
     }
     RosterAct::MemberOut(m) => {
-      self.unnote(ws, m)
       if f.members.get(m).is_none() {
+        // (out of the list already: what was noted of them as they were added goes with them, `unnote`)
+        self.unnote(ws, m)
         k(Ok(base_codec::json_null()))
         return
       }

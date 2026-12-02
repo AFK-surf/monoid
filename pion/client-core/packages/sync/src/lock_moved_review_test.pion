@@ -201,7 +201,7 @@ test "moved review: a read's later requests are not sent, nor what they bring ke
   let core2 = mh_core(rt, mv_db(rt, "mh-purge"), k, MhStation::new(rt), LW_WS, fx.chain)
   let f = core2.moved_read_fence(LW_WS, lw_hash(fx.chain[0]))
   let _ = core2.membership.bump_workspace_purge_gen(LW_WS)
-  mv_must(!core2.keep_moved_given(f, [mv_log_json(fx.root, fx.root_log)], [form_to_codec(fx.open)]), "purged meanwhile: nothing kept")
+  mv_must(!mv_kept_ok(core2.keep_moved_given(f, [mv_log_json(fx.root, fx.root_log)], [form_to_codec(fx.open)])), "purged meanwhile: nothing kept")
 }
 
 test "moved review: a body long in bytes but not in UTF-16 units is a statement; one past them is not" {

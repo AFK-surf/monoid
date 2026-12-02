@@ -231,12 +231,26 @@ fn ClientCore::lock_bring_moved(self : ClientCore, ws : String, served : Array[L
     let body = base_codec::json_obj([("entries", lock_entries_json(was.entries)), ("logs", base_codec::json_arr(logs_j)), ("bodies", base_codec::json_arr(bodies_j))])
     let genesis = held.genesis
     let id = a.id
+    let ends = p.ends
+    let f0 = self.lock_read_fence(ws)
     self.lock_bring_k(ws, id, "/lock", body, fn(ok : Bool) -> Unit {
+      // (seen keeping it only where the account, the workspace and the lock held stand as they were brought it)
+      if !self.lock_read_stands(f0) || p.ends != ends || self.held_genesis_of(ws) != Some(genesis) {
+        return
+      }
       if ok {
         self.keep_pinned(ws, genesis, [id])
       } else {
         p.carried.remove(at)
       }
     })
+  }
+}
+
+/// The genesis of the lock held of `ws` (`held_lock_of`), None where none is held.
+fn ClientCore::held_genesis_of(self : ClientCore, ws : String) -> Option[String] {
+  match self.held_lock_of(ws) {
+    Some((g, _, _, _)) => Some(g)
+    None => None
   }
 }

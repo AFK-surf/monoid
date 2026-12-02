@@ -1,0 +1,99 @@
+// The lock read as the TypeScript core's `read` reads it (`client/core-ts/src/views/lock.ts` `read` / `readOnce`): of
+// the workspace's stations first (`read_lock_of_k`); where none of them answered (none reached, or each one from
+// before that says no `told`, a Pion station's), of the cloud: its chain checked by its signatures here, held as the
+// cloud's alone (`cloudOnly`) where none is held, carried on where it is the lock held, never over a lock held and on
+// of another root, never ending one.
+
+import "base_codec"
+import "form"
+
+/// `read`: the stations, then the cloud where none of them answered.
+fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> Unit) -> Unit {
+  self.read_lock_of_k(ws, self.lock_stations(ws), fn(out : LockReadOut) -> Unit {
+    if out.got || out.err.is_some() {
+      k(out)
+      return
+    }
+    self.read_lock_cloud_k(ws, k)
+  })
+}
+
+/// `readOnce`: the cloud's chain of `ws`, checked here (its `ws`, its signatures, its head its own), held where it may
+/// be: as the cloud's alone where none is held or the one held is off, through the one way a chain is held.
+fn ClientCore::read_lock_cloud_k(self : ClientCore, ws : String, k : (LockReadOut) -> Unit) -> Unit {
+  let f = self.lock_read_fence(ws)
+  let nothing = LockReadOut::{ got: false, err: None }
+  if !self.lock_read_stands(f) {
+    k(nothing)
+    return
+  }
+  self.cloud_lock_req_k(f.sub, "GET", workspace_lock_path(ws), None, LOCK_ASKED_MS, fn() -> Bool { self.lock_read_stands(f) }, fn(step : CloudLockStep) -> Unit {
+    if !self.lock_read_stands(f) {
+      k(nothing)
+      return
+    }
+    let j = match step {
+      CloudLockStep::Done(j) => j
+      CloudLockStep::Refused(_, _, _) => {
+        k(nothing)
+        return
+      }
+    }
+    let was = self.lock_was(ws)
+    let active = was.head.is_some() && !was.off
+    let head = match classify_station_lock_reply(j) {
+      StationLockReply::Head(h) => match lock_head_said_of(h) {
+        Some(x) => x
+        None => {
+          k(nothing)
+          return
+        }
+      }
+      // (the cloud alone neither ends nor replaces a lock held: only its stations or a `disable` do)
+      _ => {
+        k(nothing)
+        return
+      }
+    }
+    match was.head {
+      Some(h) => if active && h.genesis != head.genesis {
+        k(nothing)
+        return
+      }
+      None => ()
+    }
+    let entries = match cloud_lock_entries_of(j) {
+      Some(es) => es
+      None => {
+        k(nothing)
+        return
+      }
+    }
+    let c = native_lock_crypto()
+    // (checked before anything is held: the workspace's, every signature, its head its own)
+    match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double()) {
+      Some(g) => if g != head.genesis || entries.length() != head.seq + 1 || lock_entry_hash(entries[entries.length() - 1], c) != head.hash {
+        k(nothing)
+        return
+      }
+      None => {
+        k(nothing)
+        return
+      }
+    }
+    if active {
+      self.hold_cloud_chain(ws, entries)
+      k(LockReadOut::{ got: true, err: None })
+      return
+    }
+    match self.apply_lock_chain_for_workspace(ws, entries, head.genesis, emit_rejected=false, cloud_only=true, from_station=false) {
+      Ok(_) => k(LockReadOut::{ got: true, err: None })
+      Err(msg) =>
+      if msg.contains("failed to persist lock state") || msg.contains("persisted lock state unreadable") {
+        k(LockReadOut::{ got: false, err: Some(msg) })
+      } else {
+        k(nothing)
+      }
+    }
+  })
+}

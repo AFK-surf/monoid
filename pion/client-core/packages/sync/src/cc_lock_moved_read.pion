@@ -213,15 +213,16 @@ fn ClientCore::moved_given_of_k(
 }
 
 /// The logs, then the bodies, a read gave kept (`keepLogs`, then `keepBodies`: each body only against the entries kept)
-/// while `f` stands, and the state in force made anew where either changed. Whether any did.
-fn ClientCore::keep_moved_given(self : ClientCore, f : MovedReadFence, logs : Array[base_codec::Json], bodies : Array[base_codec::Json]) -> Bool {
+/// while `f` stands, and the state in force made anew where either changed. Whether any did (false: nothing new, or
+/// what it was asked under no longer stands); Err: what is kept not read, or it could not be written, nothing taken.
+fn ClientCore::keep_moved_given(self : ClientCore, f : MovedReadFence, logs : Array[base_codec::Json], bodies : Array[base_codec::Json]) -> Result[Bool, String] {
   if !self.moved_read_stands(f) {
-    return false
+    return Ok(false)
   }
   let ws = f.ws
-  let refused = fn(msg : String) -> Bool {
+  let refused = fn(msg : String) -> Result[Bool, String] {
     self.outbox.tell(CoreEvent::LockRejected(ws, msg))
-    false
+    Err(msg)
   }
   // (the logs, then the bodies against them, made first; written with `lockSafe` let go of in one transaction, so a
   // state in force never stands on what was written without the TypeScript core's word on it gone: where any of it
@@ -235,7 +236,7 @@ fn ClientCore::keep_moved_given(self : ClientCore, f : MovedReadFence, logs : Ar
     Err(msg) => return refused(msg)
   }
   if next_logs.is_none() && next_bodies.is_none() {
-    return false
+    return Ok(false)
   }
   let wrote = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     match next_logs {
@@ -262,7 +263,7 @@ fn ClientCore::keep_moved_given(self : ClientCore, f : MovedReadFence, logs : Ar
   match wrote {
     sql::SqlResult::Ok(_) => {
       self.refresh_moved_effective(ws)
-      true
+      Ok(true)
     }
     sql::SqlResult::Err(e) => refused("failed to persist lock state: " + e.to_string())
   }

@@ -342,11 +342,12 @@ let LOCK_NONE_DIGEST : String = "none"
 /// seen keeping it let go of (`letPinnedGo`), `{head: null, entries: []}` written as the TypeScript core writes it,
 /// with, where the cloud ended it on this device's word (`reset_kept`), the cleanup recorded (`keepResetGenesis`); all
 /// in one transaction with `lockSafe` let go of, or nothing. Then what is held here let go of, the authorization moved
-/// and the `lock` topic told. Whether this call ended it.
-pub fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : String, head : String, reset_kept : Bool = false) -> Bool {
+/// and the `lock` topic told. Whether this call ended it (false: what is held is another now); Err: what is kept
+/// could not be read or written, the lock held as it was, the next read to end it.
+pub fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : String, head : String, reset_kept : Bool = false) -> Result[Bool, String] {
   match self.held_lock_of(ws) {
-    Some((g, h, _, _)) => if g != genesis || h != head { return false }
-    None => return false
+    Some((g, h, _, _)) => if g != genesis || h != head { return Ok(false) }
+    None => return Ok(false)
   }
   let primary = ws == self.workspace
   let (st, eff) = if primary {
@@ -361,7 +362,7 @@ pub fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : 
     Ok(j) => j
     Err(msg) => {
       self.outbox.tell(CoreEvent::LockRejected(ws, msg))
-      return false
+      return Err(msg)
     }
   }
   let unpinned = if base_codec::json_get(was, "pinned").is_some() { with_field(was, "pinned", None) } else { was }
@@ -371,7 +372,7 @@ pub fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : 
       Ok(list) => !list.contains(genesis)
       Err(msg) => {
         self.outbox.tell(CoreEvent::LockRejected(ws, msg))
-        return false
+        return Err(msg)
       }
     }
   } else {
@@ -404,8 +405,9 @@ pub fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : 
   match wrote {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => {
-      self.outbox.tell(CoreEvent::LockRejected(ws, "failed to persist lock state: " + e.to_string()))
-      return false
+      let msg = "failed to persist lock state: " + e.to_string()
+      self.outbox.tell(CoreEvent::LockRejected(ws, msg))
+      return Err(msg)
     }
   }
   if primary {
@@ -431,5 +433,5 @@ pub fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : 
   self.lock_auth_moved(ws, lock_safe_in(st, eff), false, me.length() == 0 || lock_trusts_in(st, eff, me), true, true, [])
   self.outbox.tell(CoreEvent::LockUpdated(ws, "", 0.0, 0))
   self.wake_paused_stations_on_lock_change(ws)
-  true
+  Ok(true)
 }

@@ -537,7 +537,7 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
     }
     let genesis = moved_hash(chain[0])
     let head = moved_hash(chain[chain.length() - 1])
-    return Some(ok_resp(base_codec::json_obj([("ended", base_codec::json_bool(core.end_confirmed_lock(ws, genesis, head, reset_kept=true))), ("genesis", base_codec::json_str(genesis)), ("head", base_codec::json_str(head))])))
+    return Some(ok_resp(base_codec::json_obj([("ended", base_codec::json_bool(core.end_confirmed_lock(ws, genesis, head, reset_kept=true) == Ok(true))), ("genesis", base_codec::json_str(genesis)), ("head", base_codec::json_str(head))])))
   }
 
   if op == "l5real.initPionDb" {

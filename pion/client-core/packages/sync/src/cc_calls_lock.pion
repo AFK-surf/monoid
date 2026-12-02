@@ -108,6 +108,10 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
       if ws == self.workspace {
         self.sync.schedule_lock_refresh(self.rt)
       }
+      // (none held: read as `read` reads it, the stations then the cloud, its answer told as it lands)
+      if self.held_lock_of(ws).is_none() {
+        self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { () })
+      }
       let state_now = fn() -> Option[protocol::CoreEvent] {
         match self.evaluate_lock_topic(id, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws))] }) {
           Some(protocol::CoreEvent::Value(i, v, _)) => Some(protocol::CoreEvent::Ok(i, v, None))
@@ -167,35 +171,56 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
     }
     // The owner turns the lock on, as the draft stands (a moved or pinned lock refused: `lock_open_refusal`).
     "lock.open" => {
-      // (where the chain moved: an `open` in the root's own log, by its person alone; a cleanup of a reset left to
-      // finish (`resetGenesis` of the lock held) is `open`'s own, which refuses a moved lock until it is done here)
+      let open_now = fn() -> Unit {
+        let fence = self.lock_fence(ws, sub)
+        // (its answer is taken under what it was asked under, `open_fence_broken`, in `bring_genesis_k`: the genesis
+        // held moves the authorization, as it enters safe mode)
+        self.lock_open_k(fence, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+          if self.account_epoch != fence.epoch {
+            self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+            return
+          }
+          match r {
+            Ok(v) => {
+              if ws == self.workspace {
+                self.sync.schedule_lock_refresh(self.rt)
+              }
+              self.reply_later(protocol::CoreEvent::Ok(id, v, None))
+            }
+            Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+          }
+        })
+      }
+      // (where the chain moved: an `open` in the root's own log, by its person alone; one whose end after `stillfail
+      // lock reset` this device was let finish (`resetGenesis` of the lock held) is finished first, its stations read
+      // again (their receipts checked anew, the cloud asked to end it), and the lock opened anew only once none is held)
       match self.held_lock_of(ws) {
         Some((g, h, _, _)) => if self.moved_force(ws).is_some() && !self.lock_cloud_only_marked(ws) {
           match self.reset_genesis_held(ws) {
-            Some((rg, rh, _)) => if rg == g && rh == h { () } else { return self.call_lock_moved(id, call_name, ws, params) }
+            Some((rg, rh, _)) => if rg == g && rh == h {
+              let epoch = self.account_epoch
+              self.read_lock_of_k(ws, self.lock_stations(ws), fn(_ : LockReadOut) -> Unit {
+                if self.account_epoch != epoch {
+                  self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+                  return
+                }
+                if self.held_lock_of(ws).is_some() {
+                  // (not ended: its stations or the cloud not saying so yet; nothing opened over it)
+                  self.reply_later(protocol::CoreEvent::Err(id, lock_moved_err()))
+                  return
+                }
+                open_now()
+              })
+              return None
+            } else {
+              return self.call_lock_moved(id, call_name, ws, params)
+            }
             None => return self.call_lock_moved(id, call_name, ws, params)
           }
         }
         None => ()
       }
-      let fence = self.lock_fence(ws, sub)
-      // (its answer is taken under what it was asked under, `open_fence_broken`, in `bring_genesis_k`: the genesis held
-      // moves the authorization, as it enters safe mode)
-      self.lock_open_k(fence, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-        if self.account_epoch != fence.epoch {
-          self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
-          return
-        }
-        match r {
-          Ok(v) => {
-            if ws == self.workspace {
-              self.sync.schedule_lock_refresh(self.rt)
-            }
-            self.reply_later(protocol::CoreEvent::Ok(id, v, None))
-          }
-          Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
-        }
-      })
+      open_now()
       return None
     }
     // Handed over by itself from HAND_OVER_FROM on (`handsOver`), else no such call; moved already, done. Its plan and

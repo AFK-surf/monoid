@@ -245,10 +245,21 @@ fn ClientCore::call_cloud_op_moved(
   exec : (String, String, String, Option[base_codec::Json], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
 ) -> Option[protocol::CoreEvent] {
   let sub = self.membership.effective_sub()
-  let epoch = self.account_epoch
+  // (what it is asked under from the start to its answer, never made anew on the way: the account, the workspace
+  // theirs still, the moved root held still)
+  let mf = match self.held_genesis_of(ws) {
+    Some(g) => self.moved_read_fence(ws, g)
+    None => return Some(protocol::CoreEvent::Err(id, lock_moved_err()))
+  }
+  let fence = self.lock_fence(ws, sub)
+  let stands = fn() -> Bool { self.moved_read_stands(mf) }
   let reply = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    if self.account_epoch != epoch {
+    if self.account_epoch != mf.epoch {
       self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+      return
+    }
+    if !stands() {
+      self.reply_later(protocol::CoreEvent::Err(id, self.gate_err()))
       return
     }
     match r {
@@ -259,13 +270,15 @@ fn ClientCore::call_cloud_op_moved(
   let p = cloud_path_parts(req.path)
   let adding = req.method == "POST" && p.length() == 4 && p[3] == "members"
   let write = fn() -> Unit {
-    if self.account_epoch != epoch {
-      reply(Err(signed_out_error(self.lang)))
+    if !stands() {
+      reply(Err(self.gate_err()))
       return
     }
-    // (taken under what it is asked under now: the statement said moved the workspace's authorization as it took effect)
-    let fence = self.lock_fence(ws, sub)
     self.cloud_op_bounded_k(fence, req, exec, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      if !stands() {
+        reply(Err(self.gate_err()))
+        return
+      }
       match r {
         Ok(answer) => {
           if adding {
@@ -282,11 +295,15 @@ fn ClientCore::call_cloud_op_moved(
         }
         Err(e) => reply(Err(e))
       }
-    })
+    }, stands=Some(stands))
   }
   match roster_act_of(req.method, req.path, req.body) {
     Some((_, act)) =>
     self.roster_moved_k(ws, act, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      if !stands() {
+        reply(Err(self.gate_err()))
+        return
+      }
       match r {
         Ok(_) => write()
         Err(e) => reply(Err(e))
@@ -366,6 +383,7 @@ fn ClientCore::cloud_op_bounded_k(
   req : OpRequest,
   exec : (String, String, String, Option[base_codec::Json], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  stands : Option[() -> Bool] = None,
 ) -> Unit {
   let answered = [false]
   let once = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
@@ -389,7 +407,11 @@ fn ClientCore::cloud_op_bounded_k(
   // (by the clock too: a request ready to go as its deadline came is past it, whichever ran first; and none goes once
   // what it was asked under changed, a token refreshed meanwhile or a `401` asked again)
   let until : Int64 = self.rt.now() + CLOUD_WRITE_MS.to_int64()
-  let may = fn() -> Bool { !answered[0] && self.rt.now() < until && self.fence_broken(fence).is_none() }
+  // (`stands`: what a moved workspace's write was asked under, in place of the fence's `authGen`, which its own
+  // statement moved)
+  let may = fn() -> Bool {
+    !answered[0] && self.rt.now() < until && (match stands { Some(st) => st(); None => self.fence_broken(fence).is_none() })
+  }
   exec(fence.sub, req.method, req.path, req.body, may, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     deadline.interrupt()
     once(r)

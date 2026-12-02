@@ -44,7 +44,11 @@ pub fn ClientCore::workspace_lock_told(self : ClientCore, sub : String, ws : Str
   }
   let (genesis, held_head, _, _) = match self.held_lock_of(ws) {
     Some(h) => h
-    None => return
+    // (none held: read as `read` reads it, the stations, then the cloud where none of them answered)
+    None => {
+      self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { () })
+      return
+    }
   }
   let told_genesis = match base_codec::json_get(head, "genesis") {
     Some(base_codec::Json::Str(g)) => g

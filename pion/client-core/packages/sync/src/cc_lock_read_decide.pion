@@ -203,7 +203,14 @@ fn ClientCore::lock_read_decide_k(
         bodies.push(served[i].bodies[j])
       }
     }
-    let _ = self.keep_moved_given(mf, logs, bodies)
+    // (what this read brought that could not be kept: no end decided on what is kept without it, the sync to read again)
+    match self.keep_moved_given(mf, logs, bodies) {
+      Err(e) => {
+        k(LockReadOut::{ got: true, err: Some(e) })
+        return
+      }
+      Ok(_) => ()
+    }
   }
   // (the stations the state in force names, where the chain moved and it is said; else the chain's)
   let named : Array[String] = if was.head.is_none() {
@@ -271,8 +278,7 @@ fn ClientCore::lock_read_decide_k(
     }
     if was.cloud_only {
       // (a lock the cloud alone kept, every station it names keeping none: let go of here, the cloud's copy kept)
-      let _ = self.end_confirmed_lock(ws, was_g, was_h)
-      k(LockReadOut::{ got: true, err: None })
+      k(LockReadOut::{ got: true, err: match self.end_confirmed_lock(ws, was_g, was_h) { Err(e) => Some(e); Ok(_) => None } })
       return
     }
     self.lock_read_end_k(f, was, named, reset_ids, moved_resets, k)
@@ -312,12 +318,19 @@ fn ClientCore::lock_read_decide_k(
     }
     None => ()
   }
+  let stay_cloud_only = head.is_some() && confirmed.length() == 0 && was.cloud_only
+  let (err, held_ok) = match self.lock_read_hold(ws, was, head, entries, parted, stay_cloud_only) {
+    Ok(b) => (None, b)
+    Err(e) => (Some(e), false)
+  }
+  // (seen keeping it only once what they showed is held here, of that very genesis: never a chain that did not hold
+  // or could not be written)
   match head {
-    Some(h) => if confirmed.length() > 0 { self.keep_pinned(ws, h.genesis, confirmed) }
+    Some(h) => if held_ok && confirmed.length() > 0 && self.held_genesis_of(ws) == Some(h.genesis) {
+      self.keep_pinned(ws, h.genesis, confirmed)
+    }
     None => ()
   }
-  let stay_cloud_only = head.is_some() && confirmed.length() == 0 && was.cloud_only
-  let err = self.lock_read_hold(ws, was, head, entries, parted, stay_cloud_only)
   // (the devices that came, as those read say: with what was held where not every station of the lock answered)
   let every = self.lock_stations(ws)
   let mut whole = true
@@ -385,7 +398,8 @@ fn lock_sort_on(on : Array[(LockHeadSaid, Array[form::Json])]) -> Unit {
 
 /// What the read decided held (`hold`): through the one way a chain is held (`apply_lock_chain_for_workspace`: root
 /// pinned, fork choice, never behind), a station's word clearing `cloudOnly` unless none confirmed it; nothing written
-/// where nothing changed. `resetGenesis` let go of once a station confirmed the lock held. Why it could not be written.
+/// where nothing changed. `resetGenesis` let go of once a station confirmed the lock held. Whether what was read is held
+/// now (false: it did not hold by the rules); Err: why it could not be written.
 fn ClientCore::lock_read_hold(
   self : ClientCore,
   ws : String,
@@ -394,10 +408,10 @@ fn ClientCore::lock_read_hold(
   entries : Array[form::Json],
   parted : Array[form::Json],
   stay_cloud_only : Bool,
-) -> Option[String] {
+) -> Result[Bool, String] {
   let h = match head {
     Some(h) => h
-    None => return None
+    None => return Ok(false)
   }
   let same = same_head_said(head, was.head) && parted.length() == 0 && (!was.cloud_only || stay_cloud_only)
   if !same {
@@ -412,16 +426,16 @@ fn ClientCore::lock_read_hold(
       Ok(_) => ()
       Err(msg) => {
         if msg.contains("failed to persist lock state") || msg.contains("persisted lock state unreadable") {
-          return Some(msg)
+          return Err(msg)
         }
-        return None
+        return Ok(false)
       }
     }
   }
   if !stay_cloud_only {
     self.clear_reset_genesis(ws)
   }
-  None
+  Ok(true)
 }
 
 /// The devices that came, as the read says, written beside the lock held where they changed (`hold`'s `seen`).
@@ -476,7 +490,8 @@ fn ClientCore::lock_read_end_k(
   k : (LockReadOut) -> Unit,
 ) -> Unit {
   let ws = f.ws
-  let done = fn() -> Unit { k(LockReadOut::{ got: true, err: None }) }
+  let failed : Array[Option[String]] = [None]
+  let done = fn() -> Unit { k(LockReadOut::{ got: true, err: failed[0] }) }
   let (genesis, head) = match was.head {
     Some(h) => (h.genesis, h.hash)
     None => {
@@ -487,6 +502,13 @@ fn ClientCore::lock_read_end_k(
   if !lr_hex64(genesis) || !lr_hex64(head) {
     done()
     return
+  }
+  // (the end written, or why it could not be: the next read ends it, the sync asked to read again after a while)
+  let end = fn(kept : Bool) -> Unit {
+    match self.end_confirmed_lock(ws, genesis, head, reset_kept=kept) {
+      Err(e) => failed[0] = Some(e)
+      Ok(_) => ()
+    }
   }
   let is_moved = was.moved
   let seen = self.pinned_held(ws, genesis)
@@ -518,7 +540,7 @@ fn ClientCore::lock_read_end_k(
   }
   if was.off {
     if still() {
-      let _ = self.end_confirmed_lock(ws, genesis, head)
+      end(false)
     }
     done()
     return
@@ -535,16 +557,38 @@ fn ClientCore::lock_read_end_k(
       match step {
         CloudLockStep::Done(_) => {
           if still() {
-            let _ = self.end_confirmed_lock(ws, genesis, head, reset_kept=true)
+            end(true)
           }
           done()
         }
         CloudLockStep::Refused(err, status, _) => {
-          // (the cloud not reached or its answer lost: kept here, the cleanup finished later; a refusal: kept, nothing)
-          if lock_write_uncertain(err, status) && still() {
-            self.keep_reset_genesis(ws, genesis, head)
+          // (the cloud not reached or its answer lost: kept here, the cleanup finished later)
+          if lock_write_uncertain(err, status) {
+            if still() {
+              self.keep_reset_genesis(ws, genesis, head)
+            }
+            done()
+            return
           }
-          done()
+          // (a refusal: kept, nothing recorded; unless the cloud keeps none already, a DELETE before having taken it
+          // and its answer lost: then ended here too, the cleanup done)
+          self.cloud_lock_req_k(f.sub, "GET", workspace_lock_path(ws), None, LOCK_ASKED_MS, fn() -> Bool { self.lock_read_stands(f) }, fn(again : CloudLockStep) -> Unit {
+            match again {
+              CloudLockStep::Done(j) =>
+              match classify_station_lock_reply(j) {
+                StationLockReply::Empty =>
+                if still() {
+                  end(false)
+                  if failed[0].is_none() {
+                    self.clear_reset_genesis(ws)
+                  }
+                }
+                _ => ()
+              }
+              CloudLockStep::Refused(_, _, _) => ()
+            }
+            done()
+          })
         }
       }
     })
@@ -555,7 +599,7 @@ fn ClientCore::lock_read_end_k(
         match classify_station_lock_reply(j) {
           StationLockReply::Empty => {
             if still() {
-              let _ = self.end_confirmed_lock(ws, genesis, head)
+              end(false)
             }
             done()
           }

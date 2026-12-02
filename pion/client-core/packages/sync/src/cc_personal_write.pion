@@ -26,7 +26,8 @@ let PERSONAL_LIMITED_TRIES : Int = 6
 enum PersonalCommit {
   Committed
   Conflict(protocol::CoreError)
-  Failed(protocol::CoreError)
+  // (and whether the write may have been taken all the same, its answer lost and not found by the read back)
+  Failed(protocol::CoreError, Bool)
 }
 
 /// What a chain the cloud gave did to the chain pinned (`#advanceSameRoot`).
@@ -285,7 +286,7 @@ fn ClientCore::personal_commit_k(
   let sub = fence.sub
   let c = native_lock_crypto()
   if adding.length() == 0 || lock_entry_seq(adding[0]) <= 0 {
-    k(PersonalCommit::Failed(personal_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid"))))
+    k(PersonalCommit::Failed(personal_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")), false))
     return
   }
   let prefix_len = lock_entry_seq(adding[0])
@@ -400,7 +401,7 @@ fn ClientCore::personal_commit_k(
     post(adding, root, fn(first : CloudLockStep) -> Unit {
       match stale() {
         Some(e) => {
-          rk(Ok(PersonalCommit::Failed(e)))
+          rk(Ok(PersonalCommit::Failed(e, true)))
           return
         }
         None => ()
@@ -412,8 +413,8 @@ fn ClientCore::personal_commit_k(
           verify_committed(err, status, adding, root, fn(ok : Result[Bool, protocol::CoreError]) -> Unit {
             rk(Ok(match ok {
               Ok(true) => PersonalCommit::Committed
-              Ok(false) => PersonalCommit::Failed(err)
-              Err(e) => PersonalCommit::Failed(e)
+              Ok(false) => PersonalCommit::Failed(err, lock_write_uncertain(err, status))
+              Err(e) => PersonalCommit::Failed(e, true)
             }))
           })
         } else {
@@ -424,7 +425,7 @@ fn ClientCore::personal_commit_k(
             let after_conflict = fn(err2 : protocol::CoreError, ce : Option[Array[form::Json]]) -> Unit {
               match stale() {
                 Some(e) => {
-                  rk(Ok(PersonalCommit::Failed(e)))
+                  rk(Ok(PersonalCommit::Failed(e, true)))
                   return
                 }
                 None => ()
@@ -432,12 +433,12 @@ fn ClientCore::personal_commit_k(
               let cloud_entries = match ce {
                 Some(xs) => xs
                 None => {
-                  rk(Ok(PersonalCommit::Failed(err2)))
+                  rk(Ok(PersonalCommit::Failed(err2, false)))
                   return
                 }
               }
               if cloud_entries.length() == 0 || personal_check(cloud_entries, sub).is_none() {
-                rk(Ok(PersonalCommit::Failed(err2)))
+                rk(Ok(PersonalCommit::Failed(err2, false)))
                 return
               }
               let latest = self.personal_pinned()
@@ -449,7 +450,7 @@ fn ClientCore::personal_commit_k(
                 self.personal_advance_k(fence, cloud_entries, fn(adv : Result[PersonalAdvance, protocol::CoreError]) -> Unit {
                   match adv {
                     Ok(_) => rk(Ok(PersonalCommit::Committed))
-                    Err(e) => rk(Ok(PersonalCommit::Failed(e)))
+                    Err(e) => rk(Ok(PersonalCommit::Failed(e, true)))
                   }
                 })
                 return
@@ -459,7 +460,7 @@ fn ClientCore::personal_commit_k(
                   Ok(PersonalAdvance::Advanced) => true
                   Ok(_) => false
                   Err(e) => {
-                    rk(Ok(PersonalCommit::Failed(e)))
+                    rk(Ok(PersonalCommit::Failed(e, true)))
                     return
                   }
                 }
@@ -467,7 +468,7 @@ fn ClientCore::personal_commit_k(
                 if moved || (after.length() > prefix_len && personal_root_of(after) == personal_root_of(cloud_entries)) {
                   rk(Ok(PersonalCommit::Conflict(err2)))
                 } else {
-                  rk(Ok(PersonalCommit::Failed(err2)))
+                  rk(Ok(PersonalCommit::Failed(err2, false)))
                 }
               })
             }
@@ -520,7 +521,7 @@ fn ClientCore::personal_commit_k(
               post(steps[i], root, fn(st : CloudLockStep) -> Unit {
                 match stale() {
                   Some(e) => {
-                    rk(Ok(PersonalCommit::Failed(e)))
+                    rk(Ok(PersonalCommit::Failed(e, true)))
                     return
                   }
                   None => ()
@@ -532,8 +533,8 @@ fn ClientCore::personal_commit_k(
                     verify_committed(e2, s2, steps[i], root, fn(ok : Result[Bool, protocol::CoreError]) -> Unit {
                       match ok {
                         Ok(true) => runner[0](i + 1)
-                        Ok(false) => rk(Ok(PersonalCommit::Failed(e2)))
-                        Err(e) => rk(Ok(PersonalCommit::Failed(e)))
+                        Ok(false) => rk(Ok(PersonalCommit::Failed(e2, lock_write_uncertain(e2, s2))))
+                        Err(e) => rk(Ok(PersonalCommit::Failed(e, true)))
                       }
                     })
                   } else {
@@ -570,14 +571,15 @@ fn ClientCore::personal_commit_k(
           }
         }
         if !pure {
-          k(PersonalCommit::Failed(foreign))
+          k(PersonalCommit::Failed(foreign, false))
           return
         }
         run_on_root(Some(personal_root_of(pinned)), fn(old : Result[PersonalCommit, protocol::CoreError]) -> Unit {
           match old {
             Ok(PersonalCommit::Committed) => k(PersonalCommit::Committed)
             Ok(PersonalCommit::Conflict(e)) => k(PersonalCommit::Conflict(e))
-            _ => k(PersonalCommit::Failed(foreign))
+            Ok(PersonalCommit::Failed(_, u)) => k(PersonalCommit::Failed(foreign, u))
+            _ => k(PersonalCommit::Failed(foreign, false))
           }
         })
       }
@@ -661,7 +663,7 @@ fn ClientCore::personal_sign_here_k(
       None => ()
     }
     match out {
-      PersonalCommit::Failed(err) => k(Err(err))
+      PersonalCommit::Failed(err, _) => k(Err(err))
       PersonalCommit::Conflict(err) => self.personal_lost_k(fence, handle, e, once, tries, err, k)
       PersonalCommit::Committed =>
       self.personal_landed_k(fence, handle, e, chain, once, tries, fn(r : Result[Unit, protocol::CoreError]) -> Unit {

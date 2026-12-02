@@ -158,6 +158,13 @@ fn mv_read_said(core : ClientCore, routes : Map[String, (Int, String)], payload 
   }
 }
 
+fn mv_kept_ok(r : Result[Bool, String]) -> Bool {
+  match r {
+    Ok(b) => b
+    Err(_) => false
+  }
+}
+
 fn mv_db(rt : effect::Runtime, name : String) -> sql::Sql {
   let sim_db = SimAccountDb::new(rt)
   match sql::Sql::open(sim_db.sh, name) {
@@ -402,7 +409,7 @@ test "moved: what a read brings is the account's it was asked for alone" {
   let core = mv_core(rt, mv_db(rt, "mv-fence"), k, st, mv_st(), fx.chain)
   let f = core.moved_read_fence(LW_WS, lw_hash(fx.chain[0]))
   core.clear_account_scoped_runtime_state()
-  mv_must(!core.keep_moved_given(f, [mv_log_json(fx.root, fx.root_log)], [form_to_codec(fx.open)]), "another account: nothing kept")
+  mv_must(!mv_kept_ok(core.keep_moved_given(f, [mv_log_json(fx.root, fx.root_log)], [form_to_codec(fx.open)])), "another account: nothing kept")
   mv_must(mv_pref(core, "lockLogs") == "", "nothing written")
   // another account of the same workspace mounted in its place, the lock held the same: still nothing of the first's
   let _ = core.set_db_account_sub("u-bob")
@@ -412,17 +419,17 @@ test "moved: what a read brings is the account's it was asked for alone" {
     _ => ()
   }
   mv_must(core.moved_held(LW_WS).is_some(), "the same lock held for the other account")
-  mv_must(!core.keep_moved_given(f, [mv_log_json(fx.root, fx.root_log)], [form_to_codec(fx.open)]), "the other account: nothing of the first's kept")
+  mv_must(!mv_kept_ok(core.keep_moved_given(f, [mv_log_json(fx.root, fx.root_log)], [form_to_codec(fx.open)])), "the other account: nothing of the first's kept")
   mv_must(mv_pref(core, "lockLogs") == "", "still nothing written")
   // the workspace no longer the account's
   let core2 = mv_core(rt, mv_db(rt, "mv-fence2"), k, MvStation::new(rt), mv_st(), fx.chain)
   let f2 = core2.moved_read_fence(LW_WS, lw_hash(fx.chain[0]))
   core2.membership.clear_role(LW_WS)
-  mv_must(!core2.keep_moved_given(f2, [mv_log_json(fx.root, fx.root_log)], []), "a workspace not theirs: nothing kept")
+  mv_must(!mv_kept_ok(core2.keep_moved_given(f2, [mv_log_json(fx.root, fx.root_log)], [])), "a workspace not theirs: nothing kept")
   // the lock held another meanwhile
   let core3 = mv_core(rt, mv_db(rt, "mv-fence3"), k, MvStation::new(rt), mv_st(), fx.chain)
   let f3 = core3.moved_read_fence(LW_WS, "00")
-  mv_must(!core3.keep_moved_given(f3, [mv_log_json(fx.root, fx.root_log)], []), "another root: nothing kept")
+  mv_must(!mv_kept_ok(core3.keep_moved_given(f3, [mv_log_json(fx.root, fx.root_log)], [])), "another root: nothing kept")
 }
 
 /// A core of alice's holding a moved lock whose state is said (`on`) and names `stations`, its stations reachable

@@ -297,23 +297,35 @@ fn ClientCore::say_moved_k(
     k(Err(self.moved_root_only_err(ws)))
     return
   }
-  let bind = self.moved_bind_said(ws, sub)
-  let bodies = match self.moved_bodies_held(ws) {
-    Ok(b) => b
-    Err(_) => {
-      k(Err(self.moved_not_allowed_err()))
+  // (what it is asked under, looked at again as each step comes: the account, the workspace theirs still, the
+  // moved root held still)
+  let genesis = match self.held_lock_of(ws) {
+    Some((g, _, _, _)) => g
+    None => {
+      k(Err(self.moved_not_trusted_err()))
       return
     }
   }
-  let stations = force.state.stations.keys()
-  let root_out = self.root_out_served(ws, stations)
+  let mf = self.moved_read_fence(ws, genesis)
+  let bind = self.moved_bind_said(ws, sub)
   let own_of = StatementOwn::{ genesis: own, sub: sub, key: key }
-  let now = self.rt.now().to_double() / 1000.0
-  let worked = fn(after : Array[form::Json], binding : Bool) -> Result[Array[MovedSaid], String] {
+  // (everything the plan stands on read anew each time it is made: the bodies kept, the clock in whole seconds as
+  // the TypeScript core's `now`, whether removals of the root's person name its log, the root's person)
+  let worked = fn(after : Array[form::Json], binding : Bool) -> Result[(Array[MovedSaid], Option[StatementRoot], Array[form::Json]), String] {
     let logs = match self.moved_logs_of(ws, false) {
       Ok(l) => l
       Err(e) => return Err(e)
     }
+    let bodies = match self.moved_bodies_held(ws) {
+      Ok(b) => b
+      Err(e) => return Err(e)
+    }
+    let (f_now, moved_now) = match self.moved_force(ws) {
+      Some(x) => x
+      None => return Err("the moved lock is no longer held")
+    }
+    let root_out = self.root_out_served(ws, f_now.state.stations.keys())
+    let now = (self.rt.now() / 1000L).to_double()
     let chains : Array[(String, Array[form::Json])] = []
     let mut put = false
     for i in 0..<logs.length() {
@@ -335,8 +347,13 @@ fn ClientCore::say_moved_k(
     for i in 0..<meant.length() {
       says.push(meant[i])
     }
-    statement_plan(ws, root, chains, bodies, own_of, says, now, Some(moved), root_out)
+    let named = if root_out { statement_root_of(root, chains) } else { None }
+    match statement_plan(ws, root, chains, bodies, own_of, says, now, Some(moved_now), root_out) {
+      Ok(x) => Ok((x, named, bodies))
+      Err(e) => Err(e)
+    }
   }
+  let _ = moved
   match worked(self.personal_pinned(), true) {
     Err(_) => {
       k(Err(self.moved_not_allowed_err()))
@@ -344,23 +361,14 @@ fn ClientCore::say_moved_k(
     }
     Ok(_) => ()
   }
-  let named = if root_out {
-    match self.moved_logs_of(ws, false) {
-      Ok(l) => statement_root_of(root, l)
-      Err(_) => None
-    }
-  } else {
-    None
-  }
   let fence = self.personal_fence()
   let make = fn(after : Array[form::Json]) -> Result[SaidMade, protocol::CoreError] {
-    // (the binding said already, as the seed came in hand: not said again; else said here first)
-    let says = match worked(after, self.moved_bind_needed(ws, sub).is_some()) {
-      Ok(s) => s
-      Err(_) => return Err(self.moved_not_allowed_err())
+    if !self.moved_read_stands(mf) {
+      return Err(self.moved_not_trusted_err())
     }
-    let held_now = match self.moved_bodies_held(ws) {
-      Ok(b) => b
+    // (the binding said already, as the seed came in hand: not said again; else said here first)
+    let (says, named, held_now) = match worked(after, self.moved_bind_needed(ws, sub).is_some()) {
+      Ok(s) => s
       Err(_) => return Err(self.moved_not_allowed_err())
     }
     let salt_err = [false]
@@ -377,13 +385,18 @@ fn ClientCore::say_moved_k(
     if salt_err[0] {
       return Err(lock_err("lock_invalid", "no randomness to salt a statement with"))
     }
-    let shown : Array[(Option[String], String)] = []
+    let shown : Array[(Option[String], String, String)] = []
     for i in 0..<says.length() {
-      shown.push(if i == says.length() - 1 { (Some(act), name) } else { (None, name) })
+      shown.push(if i == says.length() - 1 { (Some(act), name, role) } else { (None, name, "") })
     }
     Ok(SaidMade::{ bodies: made, shown: shown })
   }
   self.personal_say_k(fence, ws, make, reason, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    // (taken under what it was asked under alone: an account or a workspace let go of meanwhile is told so)
+    if !self.moved_read_stands(mf) {
+      k(Err(match r { Err(e) => e; Ok(_) => self.moved_not_trusted_err() }))
+      return
+    }
     match r {
       Err(e) => k(Err(e))
       Ok(_) => {

@@ -697,6 +697,13 @@ pub fn ClientCore::commit_cloud_workspace(
       None => ()
     }
   }
+  // (the view naming a lock none is held of: read as `read` reads it, `readSaid`, the stations then the cloud)
+  match base_codec::json_get(ws.raw, "lock") {
+    Some(base_codec::Json::Obj(_)) => if self.held_lock_of(ws.id).is_none() && self.lock_read_stands(self.lock_read_fence(ws.id)) {
+      self.read_lock_k(ws.id, fn(_ : LockReadOut) -> Unit { () })
+    }
+    _ => ()
+  }
   Ok(true)
 }
 

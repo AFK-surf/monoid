@@ -424,6 +424,7 @@ fn ClientCore::lock_read_ask_k(
           let mf = self.moved_read_fence(ws, was_genesis)
           self.moved_given_of_k(mf, id, serves.contains("heads"), serves.contains("bodies"), serves.contains("logs"), true, fn(g : MovedGiven) -> Unit {
             if g.complete {
+              // (a write that failed is asked again by the next read; what this one ends is the decision's)
               let _ = self.keep_moved_given(mf, g.logs, g.bodies)
             }
             then()
@@ -532,7 +533,20 @@ fn ClientCore::lock_read_ask_k(
           }))
         }
         let nothing = MovedGiven::{ bodies: [], lacking: [], logs: [], answered: false, complete: false }
-        if !moves || head.is_none() {
+        // (one keeping none of the moved chain held here: what it gives of that chain's making read all the same, the
+        // logs and bodies where it keeps any (`always` false), so this read's end counts what it brings)
+        if head.is_none() {
+          if kept_moved && (serves.contains("heads") || serves.contains("bodies") || serves.contains("logs")) {
+            let mf0 = self.moved_read_fence(ws, was_genesis)
+            self.moved_given_of_k(mf0, id, serves.contains("heads"), serves.contains("bodies"), serves.contains("logs"), false, fn(gv : MovedGiven) -> Unit {
+              served(gv, None)
+            })
+            return
+          }
+          served(nothing, None)
+          return
+        }
+        if !moves {
           served(nothing, None)
           return
         }
