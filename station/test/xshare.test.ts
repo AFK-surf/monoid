@@ -2,7 +2,7 @@
 // its own workspace's roster, and the station transport as a direct call that checks what peer.ts checks (a station of
 // another workspace is asked only when this one shares chats with it or from it).
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -295,4 +295,162 @@ test("a share kept from before its uses were noted counts from when it was last 
   assert.equal(liveShare(toChatShare(row), 1000 + XSHARE_IDLE_MS), null);
   const used = { ...row, shared: JSON.stringify([{ workspace: W2, name: "Two", used: 5000 }]) };
   assert.equal(liveShare(toChatShare(used), 1000 + XSHARE_IDLE_MS)?.to[0]?.used, 5000);
+});
+
+test("a multi-workspace host station shares chats from multiple source workspaces to the same target workspace", async () => {
+  const W3 = "01W3";
+  const W9 = "01W9";
+  type MultiStation = { id: string; workspaces: Map<string, Roster>; chatWs: Map<string, string>; xshare: ChatShares; dir: string };
+  const net = new Map<string, MultiStation>();
+  const makeCloud = (id: string, rosters: Roster[]) => {
+    const [home, ...joined] = rosters;
+    const listeners = new Set<() => void>();
+    return Object.defineProperties(Object.create(Cloud.prototype), Object.getOwnPropertyDescriptors({
+      peersCurrent: true,
+      lock: null,
+      get state() {
+        return {
+          station: id,
+          workspace: home!.workspace,
+          workspace_name: home!.name,
+          peers: home!.stations,
+          revocations: [],
+          joined: joined.map((r) => ({ workspace: r.workspace, workspace_name: r.name, peers: r.stations, revocations: [] })),
+        } as any;
+      },
+      listen(f: () => void) {
+        listeners.add(f);
+        return () => listeners.delete(f);
+      },
+    })) as any;
+  };
+  const makeStation = (id: string, rosters: Roster[], preState?: Record<string, unknown>): MultiStation => {
+    const dir = mkdtempSync(join(tmpdir(), "xshare-mws-"));
+    if (preState) {
+      mkdirSync(join(dir, "xshare"), { recursive: true });
+      writeFileSync(join(dir, "xshare", "state.json"), JSON.stringify(preState));
+    }
+    const store = new Shares();
+    const chatWs = new Map<string, string>();
+    const workspaces = new Map(rosters.map((r) => [r.workspace, r]));
+    const me: MultiStation = { id, workspaces, chatWs, xshare: null as any, dir };
+    me.xshare = new ChatShares({
+      data: dir,
+      store: store as any,
+      cloud: makeCloud(id, rosters),
+      chatWs: (chat) => chatWs.get(chat) ?? rosters[0]!.workspace,
+      ask: async (to, request) => {
+        if (to === id) throw new Error("peer is not another station in this workspace");
+        const other = net.get(to);
+        if (!other) throw new Error("peer unavailable");
+        const ws = typeof request?.workspace === "string" ? request.workspace : rosters[0]!.workspace;
+        const own = workspaces.get(ws);
+        if (own) {
+          if (!own.stations.some((s) => s.id === to) || !other.workspaces.has(ws)) throw new Error("peer is not another station in this workspace");
+          return other.xshare.inside(id, request, ws);
+        }
+        if (!me.xshare.reaches(to, ws)) throw new Error("that station is of another workspace that shares no chat with this one");
+        if (!other.workspaces.has(ws)) throw new Error("station is outside this workspace");
+        try {
+          return await other.xshare.outside(id, request, ws);
+        } catch (e) {
+          throw new Refused((e as Error).message);
+        }
+      },
+      link: (chat) => `https://app.still.fail/o/${chatWs.get(chat) ?? rosters[0]!.workspace}/${id}/${chat}`,
+      title: (chat) => `title of ${chat}`,
+      touches: (request) => [request?.args?.chat ?? request?.chat ?? request?.to].filter((c) => typeof c === "string"),
+      inbox: async () => ({ ok: true }),
+    });
+    net.set(id, me);
+    return me;
+  };
+  const sync = async (...xs: MultiStation[]) => {
+    for (let i = 0; i < 4; i++) {
+      await new Promise((r) => setImmediate(r));
+      await Promise.all(xs.map((s) => s.xshare.reconcile()));
+    }
+  };
+
+  // X belongs to W1, W3, AND W2 (same station also in the target workspace); P and Q belong to W2.
+  const w1 = new Roster(W1, "Alpha", [{ id: X, name: "studio" }]);
+  const w3 = new Roster(W3, "Beta", [{ id: X, name: "studio" }]);
+  const w2 = new Roster(W2, "Target", [{ id: X, name: "studio" }, { id: P, name: "laptop" }, { id: Q, name: "desk" }]);
+  const x = makeStation(X, [w1, w3, w2]);
+  // Q starts with a legacy `<as>/<station>` host entry trusting X for W1 (pre-upgrade disk state).
+  const p = makeStation(P, [w2]);
+  const q = makeStation(Q, [w2], {
+    hosts: { [`${W2}/${X}`]: { workspace: W1, name: "Alpha", stationName: "studio", as: W2 } },
+  });
+
+  x.chatWs.set("c1", W1);
+  x.chatWs.set("c3", W3);
+
+  // 1. Share W1 chat c1 with W2; P trusts (X, W1). Both P and Q receive c1.
+  await x.xshare.share("c1", [{ workspace: W2, name: "Target", stations: w2.stations }], false, "a@x");
+  await p.xshare.trust(W1, "Alpha", X, "studio", W2);
+  await sync(x, p, q);
+  assert.deepEqual(p.xshare.borrowed(W2).map((b) => [b.chat, b.workspace]), [["c1", W1]]);
+  assert.deepEqual(q.xshare.borrowed(W2).map((b) => [b.chat, b.workspace]), [["c1", W1]]);
+
+  // 2. Share W3 chat c3 from the SAME host station X with W2; client only tells X (the first reachable station of W2)
+  //    via PUT /xshare/hosts. P and Q ask peers via xshare.trusts(from=W3) and accept c3 without clobbering c1.
+  await x.xshare.share("c3", [{ workspace: W2, name: "Target", stations: w2.stations }], true, "b@x");
+  await x.xshare.trust(W3, "Beta", X, "studio", W2);
+  await sync(x, p, q);
+  assert.deepEqual(p.xshare.borrowed(W2).map((b) => [b.chat, b.workspace]).sort(), [["c1", W1], ["c3", W3]]);
+  assert.deepEqual(q.xshare.borrowed(W2).map((b) => [b.chat, b.workspace]).sort(), [["c1", W1], ["c3", W3]]);
+  assert.deepEqual(x.xshare.borrowed(W2).map((b) => [b.chat, b.workspace]).sort(), [["c1", W1], ["c3", W3]]);
+
+  // 3. Re-trusting (X, W1) on P triggers xshare.list for W1 only and does not wipe W3's borrowed chat c3.
+  await p.xshare.trust(W1, "Alpha", X, "studio", W2);
+  await sync(x, p, q);
+  assert.deepEqual(p.xshare.borrowed(W2).map((b) => [b.chat, b.workspace]).sort(), [["c1", W1], ["c3", W3]]);
+
+  // 4. An untrusted third workspace W9 from X is still rejected with the workspace-mismatch error.
+  await assert.rejects(
+    q.xshare.outside(X, { method: "xshare.changed", chat: "c9", from: W9, link: `https://app.still.fail/o/${W9}/${X}/c9`, version: 1 }, W2),
+    /your station is not of the workspace it was said to be/,
+  );
+
+  // 5. Unsharing c1 removes only c1 while keeping c3.
+  await x.xshare.share("c1", [], false, "a@x");
+  await sync(x, p, q);
+  assert.deepEqual(p.xshare.borrowed(W2).map((b) => b.chat), ["c3"]);
+  assert.deepEqual(q.xshare.borrowed(W2).map((b) => b.chat), ["c3"]);
+
+  // 6. An outsider station (not in W1/W3) addresses each request to the matching workspace on multi-workspace host X.
+  const w4 = new Roster("01W4", "Outsider", [{ id: R, name: "remote" }]);
+  const r = makeStation(R, [w4]);
+  await r.xshare.trust(W1, "Alpha", X, "studio", "01W4");
+  await r.xshare.trust(W3, "Beta", X, "studio", "01W4");
+  await x.xshare.share("c1", [{ workspace: "01W4", name: "Outsider", stations: w4.stations }], true, "a@x");
+  await x.xshare.share("c3", [{ workspace: "01W4", name: "Outsider", stations: w4.stations }], true, "b@x");
+  await sync(x, r);
+  assert.deepEqual(r.xshare.borrowed("01W4").map((b) => [b.chat, b.workspace]).sort(), [["c1", W1], ["c3", W3]]);
+  assert.equal(r.xshare.address(X, { method: "session.read", args: { chat: `https://app.still.fail/o/${W1}/${X}/c1` } }).workspace, W1);
+  assert.equal(r.xshare.address(X, { method: "session.read", args: { chat: `https://app.still.fail/o/${W3}/${X}/c3` } }).workspace, W3);
+  assert.equal(r.xshare.address(X, { method: "session.message", session: "s1", to: "c1" }).workspace, W1);
+  assert.equal(r.xshare.address(X, { method: "session.message", session: "s1", to: "c3" }).workspace, W3);
+  assert.notEqual(r.xshare.address(X, { method: "session.read", args: { chat: `https://app.still.fail/o/${W9}/${X}/evil` } }).workspace, W9);
+
+  // 7. Sharing one chat with two workspaces that share a station delivers and revokes per target workspace.
+  const w5 = new Roster("01W5", "SharedA", [{ id: S, name: "dual" }]);
+  const w6 = new Roster("01W6", "SharedB", [{ id: S, name: "dual" }]);
+  const s = makeStation(S, [w5, w6]);
+  await s.xshare.trust(W1, "Alpha", X, "studio", "01W5");
+  await s.xshare.trust(W1, "Alpha", X, "studio", "01W6");
+  await x.xshare.share("c1", [
+    { workspace: "01W5", name: "SharedA", stations: w5.stations },
+    { workspace: "01W6", name: "SharedB", stations: w6.stations },
+  ], false, "a@x");
+  await sync(x, s);
+  assert.deepEqual(s.xshare.borrowed("01W5").map((b) => b.chat), ["c1"]);
+  assert.deepEqual(s.xshare.borrowed("01W6").map((b) => b.chat), ["c1"]);
+  await x.xshare.share("c1", [{ workspace: "01W6", name: "SharedB", stations: w6.stations }], false, "a@x");
+  await sync(x, s);
+  assert.deepEqual(s.xshare.borrowed("01W5"), []);
+  assert.deepEqual(s.xshare.borrowed("01W6").map((b) => b.chat), ["c1"]);
+
+  await Promise.all([x, p, q, r, s].map((st) => st.xshare.close()));
 });

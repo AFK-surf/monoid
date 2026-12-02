@@ -1481,17 +1481,23 @@ pub fn apply_xshare_hosts_put_with_fs(
     base_codec::json_obj([])
   }
   let mut hosts_obj = xshare_ensure_obj_field(existing, "hosts")
-  // Remove legacy unprefixed `<station>` entry ONLY when its effective `as` (`h.as ?? home_ws`) equals `own_ws`!
-  match base_codec::json_get(hosts_obj, entry.station) {
-    Some(old_h) => {
-      let old_as = station_common::json_str_field(old_h, "as").unwrap_or(home_ws)
-      if old_as == own_ws {
-        hosts_obj = json_obj_set(hosts_obj, entry.station, None)
+  // Remove legacy `<station>` or `<own_ws>/<station>` entries ONLY when they belong to the same
+  // `(own_ws, entry.station, entry.workspace)` tuple, preserving other source workspaces on the same station.
+  let legacy_keys = [entry.station, own_ws + "/" + entry.station]
+  for i in 0..<legacy_keys.length() {
+    let lk = legacy_keys[i]
+    match base_codec::json_get(hosts_obj, lk) {
+      Some(old_h) => {
+        let old_as = station_common::json_str_field(old_h, "as").unwrap_or(home_ws)
+        let old_ws = station_common::json_str_field(old_h, "workspace").unwrap_or("")
+        if old_as == own_ws && old_ws == entry.workspace {
+          hosts_obj = json_obj_set(hosts_obj, lk, None)
+        }
       }
+      None => ()
     }
-    None => ()
   }
-  let key = own_ws + "/" + entry.station
+  let key = own_ws + "/" + entry.station + "/" + entry.workspace
   let host_val = base_codec::json_obj([
     ("workspace", base_codec::json_str(entry.workspace)),
     ("name", base_codec::json_str(entry.name)),

@@ -1086,6 +1086,7 @@ test "R3 P1-1: xshare_state_reaches 3 positive + 3 negative cases and pool keeps
       "hosts",
       base_codec::json_obj([
         ("ws-own/st-host-1", base_codec::json_obj([("workspace", base_codec::json_str("ws-host-1"))])),
+        ("ws-own/st-host-1/ws-host-2", base_codec::json_obj([("workspace", base_codec::json_str("ws-host-2"))])),
       ]),
     ),
     (
@@ -1115,6 +1116,7 @@ test "R3 P1-1: xshare_state_reaches 3 positive + 3 negative cases and pool keeps
 
   // 3 positive cases (hosts, borrowed, guests[ws].stations)
   rsec_assert(xshare_state_reaches(state, "st-host-1", "ws-host-1"), "hosts exact match")
+  rsec_assert(xshare_state_reaches(state, "st-host-1", "ws-host-2"), "hosts 3-part key exact match")
   rsec_assert(xshare_state_reaches(state, "st-bor-1", "ws-bor-1"), "borrowed exact match")
   rsec_assert(xshare_state_reaches(state, "st-guest-1", "ws-guest-1"), "guests[ws].stations exact match")
 

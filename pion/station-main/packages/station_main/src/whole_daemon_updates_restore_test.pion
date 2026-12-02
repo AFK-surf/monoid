@@ -204,13 +204,19 @@ test "wave17e4d: rollback archive checksum cleanup and restore staging unconsume
 }
 
 test "wave17e4d: xshare.list result-envelope unwrap, whole replacement, refusal clear, retry, and inbound xshare RPCs" {
-  // 1. Existing state has an old borrowed chat from `st-host` AND an unrelated chat from `st-other`
+  // 1. Existing state has old borrowed chats from two workspaces on `st-host` AND an unrelated chat from `st-other`
   let init_state = base_codec::json_obj([
     ("borrowed", base_codec::json_obj([
       ("ws-1/st-host/chat-old", base_codec::json_obj([
         ("workspace", base_codec::json_str("ws-partner")),
         ("station", base_codec::json_str("st-host")),
         ("chat", base_codec::json_str("chat-old")),
+        ("as", base_codec::json_str("ws-1")),
+      ])),
+      ("ws-1/st-host/chat-other-ws", base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-partner-2")),
+        ("station", base_codec::json_str("st-host")),
+        ("chat", base_codec::json_str("chat-other-ws")),
         ("as", base_codec::json_str("ws-1")),
       ])),
       ("ws-1/st-other/chat-keep", base_codec::json_obj([
@@ -224,6 +230,12 @@ test "wave17e4d: xshare.list result-envelope unwrap, whole replacement, refusal 
       ("ws-1/st-host", base_codec::json_obj([
         ("workspace", base_codec::json_str("ws-partner")),
         ("name", base_codec::json_str("Partner WS")),
+        ("stationName", base_codec::json_str("HostBox")),
+        ("as", base_codec::json_str("ws-1")),
+      ])),
+      ("ws-1/st-host/ws-partner-2", base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-partner-2")),
+        ("name", base_codec::json_str("Partner WS 2")),
         ("stationName", base_codec::json_str("HostBox")),
         ("as", base_codec::json_str("ws-1")),
       ])),
@@ -261,11 +273,11 @@ test "wave17e4d: xshare.list result-envelope unwrap, whole replacement, refusal 
     panic("wrapped xshare.list reply should yield has_borrowed=true, should_retry=false")
   }
   let ok_s = base_codec::json_stringify(st_after_ok)
-  if ok_s.contains("chat-old") || !ok_s.contains("ws-1/st-host/chat-new") || !ok_s.contains("ws-1/st-other/chat-keep") {
+  if ok_s.contains("chat-old") || !ok_s.contains("ws-1/st-host/chat-new") || !ok_s.contains("ws-1/st-host/chat-other-ws") || !ok_s.contains("ws-1/st-other/chat-keep") {
     panic("whole replacement failed: " + ok_s)
   }
 
-  // 3. Refusal clears all borrowed entries of `st-host` without retrying, keeping `st-other`
+  // 3. Refusal clears all borrowed entries of `(st-host, ws-partner)` without retrying, keeping `ws-partner-2` and `st-other`
   let (st_after_ref, has_b_ref, retry_ref) = xshare_apply_list_reply(
     st_after_ok, "ws-1", "ws-1", "st-host", "ws-partner", Err("this station shares no chat with your workspace"),
   )
@@ -273,7 +285,7 @@ test "wave17e4d: xshare.list result-envelope unwrap, whole replacement, refusal 
     panic("refusal must not schedule retry")
   }
   let ref_s = base_codec::json_stringify(st_after_ref)
-  if ref_s.contains("chat-new") || !ref_s.contains("ws-1/st-other/chat-keep") {
+  if ref_s.contains("chat-new") || !ref_s.contains("ws-1/st-host/chat-other-ws") || !ref_s.contains("ws-1/st-other/chat-keep") {
     panic("refusal did not clear host borrowed entries cleanly: " + ref_s)
   }
 
@@ -293,6 +305,35 @@ test "wave17e4d: xshare.list result-envelope unwrap, whole replacement, refusal 
   ) {
     Ok((rep, _, _)) => if !base_codec::json_stringify(rep).contains("\"trusted\":true") { panic("xshare.trusts expected trusted=true") }
     Err(e) => panic("xshare.trusts failed: " + e)
+  }
+  match xshare_handle_peer_rpc_pure(
+    init_state, "st-inside", "ws-1", "ws-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("xshare.trusts")),
+      ("station", base_codec::json_str("st-host")),
+      ("from", base_codec::json_str("ws-partner-2")),
+    ]),
+    false,
+  ) {
+    Ok((rep, _, _)) => {
+      let s = base_codec::json_stringify(rep)
+      if !s.contains("\"trusted\":true") || !s.contains("\"workspace\":\"ws-partner-2\"") {
+        panic("xshare.trusts(from=ws-partner-2) mismatch: " + s)
+      }
+    }
+    Err(e) => panic("xshare.trusts(from=ws-partner-2) failed: " + e)
+  }
+  match xshare_handle_peer_rpc_pure(
+    init_state, "st-inside", "ws-1", "ws-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("xshare.trusts")),
+      ("station", base_codec::json_str("st-host")),
+      ("from", base_codec::json_str("ws-untrusted")),
+    ]),
+    false,
+  ) {
+    Ok((rep, _, _)) => if !base_codec::json_stringify(rep).contains("\"trusted\":false") { panic("untrusted from must return trusted=false") }
+    Err(e) => panic("xshare.trusts(from=ws-untrusted) failed: " + e)
   }
   match xshare_handle_peer_rpc_pure(
     init_state, "st-unknown", "ws-1", "ws-1",

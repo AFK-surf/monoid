@@ -430,11 +430,28 @@ test "wave17e4d: updates.wait, updates.install, copies.restore (202), and xshare
       let sp = agents.config.data_dir + "/xshare/state.json"
       match mem_fs.ops().read_text(sp) {
         Ok(s) => {
-          if !s.contains("\"ws-main/st-partner-1\"") || !s.contains("\"Partner WS\"") {
+          if !s.contains("\"ws-main/st-partner-1/ws-partner\"") || !s.contains("\"Partner WS\"") {
             panic("xshare state.json missing expected host entry: " + s)
           }
         }
         Err(_) => panic("xshare state.json unreadable in MemFs")
+      }
+      // Trusting a second workspace on the same multi-workspace host station must preserve the first entry.
+      match (api.admin.host.call)("xshare.hosts.put", make_test_api_req_as("PUT", "/xshare/hosts", member), [], base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-partner-b")),
+        ("name", base_codec::json_str("Partner B")),
+        ("station", base_codec::json_str("st-partner-1")),
+        ("stationName", base_codec::json_str("Partner Box")),
+      ])) {
+        Ok(_) => match mem_fs.ops().read_text(sp) {
+          Ok(s) => {
+            if !s.contains("\"ws-main/st-partner-1/ws-partner\"") || !s.contains("\"ws-main/st-partner-1/ws-partner-b\"") {
+              panic("second workspace on same host clobbered first entry: " + s)
+            }
+          }
+          Err(_) => panic("xshare state.json unreadable after second host put")
+        }
+        Err(e) => panic("second workspace xshare.hosts.put failed: " + e.message)
       }
       match (mem_fs.ops().stat)(sp) {
         Ok(meta) => if meta.mode != 384 { panic("xshare state.json mode must be 0600 (384), got " + meta.mode.to_string()) }

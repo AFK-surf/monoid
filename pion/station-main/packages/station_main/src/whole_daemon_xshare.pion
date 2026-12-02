@@ -41,8 +41,9 @@ pub fn xshare_apply_list_reply(
 ) -> (base_codec::Json, Bool, Bool) {
   let is_entry_of_host = fn(b : base_codec::Json) -> Bool {
     let st = match live_json_str_f(b, "station") { Some(s) => s, None => "" }
+    let b_ws = match live_json_str_f(b, "workspace") { Some(s) => s, None => "" }
     let b_as = match live_json_str_f(b, "as") { Some(s) if s.length() > 0 => s, _ => home_ws }
-    st == host_station && b_as == own_ws
+    st == host_station && b_ws == target_ws && b_as == own_ws
   }
   let existing_borrowed = match base_codec::json_get(existing_state, "borrowed") {
     Some(base_codec::Json::Obj(fs)) => fs
@@ -312,7 +313,14 @@ pub fn xshare_reconcile_host(
   host_station : String,
   target_ws : String,
 ) -> Unit {
-  let list_key = own_ws + "/" + host_station
+  let self_station = match ctx.cloud.state {
+    Some(cs) if cs.station.length() > 0 => cs.station
+    _ => ctx.station_key.id
+  }
+  if host_station == self_station {
+    return
+  }
+  let list_key = own_ws + "/" + host_station + "/" + target_ws
   st.updates_restore.xshare.listed.remove(list_key)
   st.updates_restore.xshare.reconcile_count = st.updates_restore.xshare.reconcile_count + 1L
   st.core.api.events.overview_changed("xshare")
@@ -466,19 +474,20 @@ pub fn xshare_handle_peer_rpc_pure(
   let here = if ws.length() > 0 { ws } else { home_ws }
   if !is_outside && method == "xshare.trusts" {
     let target_st = match live_json_str_f(req, "station") { Some(s) => s, None => "" }
+    let from_ws = match live_json_str_f(req, "from") { Some(s) => s, None => "" }
     let hosts = match base_codec::json_get(existing_state, "hosts") {
       Some(base_codec::Json::Obj(fs)) => fs
       _ => []
     }
-    let key = here + "/" + target_st
     for i in 0..<hosts.length() {
       let (hk, hv) = hosts[i]
       let h_as = match live_json_str_f(hv, "as") { Some(s) if s.length() > 0 => s, _ => home_ws }
-      if hk == key || (hk == target_st && h_as == here) {
+      let h_ws = match live_json_str_f(hv, "workspace") { Some(s) => s, None => "" }
+      if xshare_host_station_of(hk) == target_st && h_as == here && (from_ws.length() == 0 || h_ws == from_ws) {
         return Ok((
           base_codec::json_obj([
             ("trusted", base_codec::json_bool(true)),
-            ("workspace", base_codec::json_str(match live_json_str_f(hv, "workspace") { Some(s) => s, None => "" })),
+            ("workspace", base_codec::json_str(h_ws)),
             ("name", base_codec::json_str(match live_json_str_f(hv, "name") { Some(s) => s, None => "" })),
             ("stationName", base_codec::json_str(match live_json_str_f(hv, "stationName") { Some(s) => s, None => "" })),
           ]),
@@ -826,9 +835,34 @@ pub fn xshare_handle_peer_rpc(
     Ok((reply, updated_opt, reconcile_opt)) => {
       if method == "xshare.changed" {
         let here = if ws.length() > 0 { ws } else { st.core.config.home_workspace }
-        let hk = here + "/" + peer_id
-        let prev = match st.updates_restore.xshare.heard.get(hk) { Some(n) => n, None => 0L }
-        st.updates_restore.xshare.heard.set(hk, prev + 1L)
+        let from_ws = match live_json_str_f(req, "from") { Some(s) => s, None => "" }
+        if from_ws.length() > 0 {
+          let hk = here + "/" + peer_id + "/" + from_ws
+          let prev = match st.updates_restore.xshare.heard.get(hk) { Some(n) => n, None => 0L }
+          st.updates_restore.xshare.heard.set(hk, prev + 1L)
+        } else if live_json_bool_f(req, "gone") == Some(true) {
+          let gone_chat = match live_json_str_f(req, "chat") {
+            Some(s) => station_whole::xshare_trim_max_codepoints(s, 200)
+            None => ""
+          }
+          match base_codec::json_get(existing, "borrowed") {
+            Some(base_codec::Json::Obj(bs)) => {
+              for i in 0..<bs.length() {
+                let b = bs[i].1
+                let b_st = match live_json_str_f(b, "station") { Some(s) => s, None => "" }
+                let b_chat = match live_json_str_f(b, "chat") { Some(s) => s, None => "" }
+                let b_as = match live_json_str_f(b, "as") { Some(s) if s.length() > 0 => s, _ => st.core.config.home_workspace }
+                let b_ws = match live_json_str_f(b, "workspace") { Some(s) => s, None => "" }
+                if b_st == peer_id && b_chat == gone_chat && b_as == here && b_ws.length() > 0 {
+                  let hk = here + "/" + peer_id + "/" + b_ws
+                  let prev = match st.updates_restore.xshare.heard.get(hk) { Some(n) => n, None => 0L }
+                  st.updates_restore.xshare.heard.set(hk, prev + 1L)
+                }
+              }
+            }
+            _ => ()
+          }
+        }
       }
       match updated_opt {
         Some(next_st) => match xshare_write_state_anchored(ctx.data, ctx.sep, next_st) {

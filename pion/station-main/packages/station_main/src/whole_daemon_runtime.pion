@@ -40,19 +40,27 @@ struct WholeDaemonRuntime {
 }
 
 fn xshare_host_station_of(key : String) -> String {
-  // 1:1 with Node `station/src/xshare/index.ts:207-211` `hostKey(key, h)[1]`:
-  // keys are `<own_ws>/<host_station>` (or legacy `<host_station>`); value fields are never trusted for identity.
-  let mut slash_idx = -1
+  // 1:1 with Node `station/src/xshare/index.ts` `hostKey(key, h)[1]`:
+  // keys are `<own_ws>/<host_station>/<source_ws>`, legacy `<own_ws>/<host_station>`, or legacy `<host_station>`;
+  // value fields are never trusted for identity.
+  let mut slash1 = -1
+  let mut slash2 = -1
   for i in 0..<key.length() {
     if key.code_unit_at(i) == 47 {
-      slash_idx = i
-      break
+      if slash1 < 0 {
+        slash1 = i
+      } else {
+        slash2 = i
+        break
+      }
     }
   }
-  if slash_idx >= 0 {
-    key.slice(slash_idx + 1, key.length())
-  } else {
+  if slash1 < 0 {
     key
+  } else if slash2 >= 0 {
+    key.slice(slash1 + 1, slash2)
+  } else {
+    key.slice(slash1 + 1, key.length())
   }
 }
 
