@@ -151,11 +151,40 @@ fn room_is_referenced(room_path : String, raw_room : String, room_refs : Map[Str
   false
 }
 
-pub fn prune_orphan_rooms_now(w : World, t : host_runtime::CancelToken, db : sql_db::Db, data : String, now : Int64) -> Result[Array[String], String] {
-  let root = match real(data) { Some(p) => p; None => return Ok([]) }
+// Validate that data/sessions is a real directory (never a symlink) canonically within real(data).
+fn validated_sessions_root(data : String) -> Result[Option[(String, String)], String] {
+  let root = match real(data) { Some(p) => p; None => return Ok(None) }
+  let raw_sessions = data + "/sessions"
+  let raw_st = stat(raw_sessions)
+  if raw_st.kind == 0 { return Ok(None) }
+  if raw_st.kind != 1 { return Err("invalid station sessions directory") }
+  let expected = root + "/sessions"
+  if stat(expected).kind != 1 { return Err("invalid station sessions directory") }
+  match real(raw_sessions) {
+    Some(rs) if rs == expected && real(expected) == Some(expected) && within(rs, root) => Ok(Some((root, rs)))
+    _ => Err("invalid station sessions directory")
+  }
+}
+
+fn confirm_orphan_unreferenced(db : sql_db::Db, room_path : String, raw_room : String) -> Result[Bool, String] {
+  let (refs, live) = collect_live_room_refs(db)?
+  Ok(!room_is_referenced(room_path, raw_room, refs, live))
+}
+
+pub fn prune_orphan_rooms_now(
+  w : World,
+  t : host_runtime::CancelToken,
+  db : sql_db::Db,
+  data : String,
+  now : Int64,
+  lease : (String, () -> Result[Unit, String]) -> Result[Bool, String],
+) -> Result[Array[String], String] {
+  let (root, real_sessions) = match validated_sessions_root(data)? {
+    Some(pair) => pair
+    None => return Ok([])
+  }
   if handover_in(w, root) { return Ok([]) }
   let raw_sessions = data + "/sessions"
-  let real_sessions = match real(raw_sessions) { Some(p) => p; None => return Ok([]) }
 
   let (room_refs, live_paths) = match collect_live_room_refs(db) {
     Ok(v) => v
@@ -166,32 +195,44 @@ pub fn prune_orphan_rooms_now(w : World, t : host_runtime::CancelToken, db : sql
   let min_age = 86400000L
   for connect in fs_list_dir(w, real_sessions) {
     if gone.length() >= 32 { break }
-    if connect.starts_with(".") { continue }
+    if !safe_entry_name(connect) || connect.starts_with(".") { continue }
     let connect_path = real_sessions + "/" + connect
-    if stat(connect_path).kind != 1 { continue }
+    if stat(connect_path).kind != 1 || real(connect_path) != Some(connect_path) || !within(connect_path, real_sessions) { continue }
     for room in fs_list_dir(w, connect_path) {
       if gone.length() >= 32 { break }
       if host_runtime::cancelled(t) { return Err("orphan rooms cancelled") }
-      if room.starts_with(".") { continue }
+      if !safe_entry_name(room) || room.starts_with(".") { continue }
       let room_path = connect_path + "/" + room
       let raw_room = raw_sessions + "/" + connect + "/" + room
       let room_st = stat(room_path)
-      if room_st.kind != 1 { continue }
+      if room_st.kind != 1 || real(room_path) != Some(room_path) || !within(room_path, connect_path) { continue }
       let ws_st = stat(room_path + "/workspace")
       let mtime = if ws_st.kind > 0 && ws_st.mtime > room_st.mtime { ws_st.mtime } else { room_st.mtime }
       if now - mtime < min_age { continue }
       if room_is_referenced(room_path, raw_room, room_refs, live_paths) { continue }
-      let wts = collect_worktrees_for_room(w, root, [room_path, raw_room])
-      match command(w, t, ["rm", "-rf", "--one-file-system", "--", room_path], 60000) {
-        Ok(_) => {
-          for admin in wts {
-            if stat(admin + "/locked").kind == 0 {
-              let _ = command(w, t, ["rm", "-rf", "--one-file-system", "--", admin], 15000)
+      match lease(room_path, fn() -> Result[Unit, String] {
+        if handover_in(w, root) { return Ok(()) }
+        if stat(room_path).kind != 1 || real(room_path) != Some(room_path) || !within(room_path, connect_path) { return Ok(()) }
+        if !confirm_orphan_unreferenced(db, room_path, raw_room)? { return Ok(()) }
+        let wts = collect_worktrees_for_room(w, root, [room_path, raw_room])
+        match command(w, t, ["rm", "-rf", "--one-file-system", "--", room_path], 60000) {
+          Ok(_) => {
+            for admin in wts {
+              if stat(admin + "/locked").kind == 0 {
+                let _ = command(w, t, ["rm", "-rf", "--one-file-system", "--", admin], 15000)
+              }
             }
+            gone.push(connect + "/" + room)
+            Ok(())
           }
-          gone.push(connect + "/" + room)
+          Err(e) => Err(e)
         }
-        Err(_) => ()
+      }) {
+        Ok(_) => ()
+        Err(e) => {
+          if host_runtime::cancelled(t) { return Err("orphan rooms cancelled") }
+          io_eprintln(w, "orphan room prune for " + room_path + ": " + e)
+        }
       }
     }
   }

@@ -104,7 +104,7 @@ fn job_view(w : World, db : sql_db::Db, data : String, job : station_jobs::JobRe
   base_codec::json_obj(fields)
 }
 
-fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, session : String, tool : String, args : base_codec::Json) -> base_codec::Json {
+fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, rooms : RoomUses, session : String, tool : String, args : base_codec::Json) -> base_codec::Json {
   let now = clock_now_ms(w)
   if tool == "job_list" {
     let items = jobs.list(Some(session))
@@ -146,6 +146,9 @@ fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, session
     }
     if !station_sys::stat_raw(cwd).unwrap_or("").starts_with("dir|") {
       return text_result("no such directory: " + cwd, true)
+    }
+    if rooms.held_path(cwd) {
+      return text_result("workspace maintenance in progress", true)
     }
     let req = station_jobs::JobStartRequest::{session:session,name:start.name.unwrap_or(""),command:command,cwd:cwd,port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
     let job = match jobs.start(req,now) { Ok(j) => j; Err(e) => return text_result(e,true) }

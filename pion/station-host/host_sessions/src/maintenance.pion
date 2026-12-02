@@ -32,6 +32,49 @@ fn RoomUses::held(self : RoomUses,key : String) -> Bool {
   held
 }
 
+fn RoomUses::held_path(self : RoomUses, path : String) -> Bool {
+  if path == "" { return false }
+  let counts = self.counts.lock()
+  let mut hit = false
+  for k in counts.keys() {
+    if counts.get(k) == Some(-1) && k.starts_with("/") && same_room(path, k) {
+      hit = true
+      break
+    }
+  }
+  self.counts.unlock()
+  hit
+}
+
+fn lease_orphan_path(jobs : station_jobs::JobManager, owner : TurnOwner, room_path : String) -> Bool {
+  if room_path == "" { return false }
+  let real_room = station_sys::realpath(room_path).unwrap_or(room_path)
+  for j in jobs.list() {
+    if !same_room(j.cwd, real_room) { continue }
+    if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() || (j.port.is_some() && j.state is Exited) || j.stop_deadline_at.is_some() {
+      return false
+    }
+  }
+  owner.rooms.start(real_room, true)
+}
+
+pub fn orphan_room_lease(box : host_runtime::Mailbox[Request]) -> (String, () -> Result[Unit, String]) -> Result[Bool, String] {
+  fn(room_path : String, work : () -> Result[Unit, String]) -> Result[Bool, String] {
+    let real_room = station_sys::realpath(room_path).unwrap_or(room_path)
+    let reply : Channel[Bool] = Channel::new(1)
+    if !box.send(Request::LeasePath(real_room, reply)) { return Err("station stopping") }
+    wake()
+    if reply.recv() != Some(true) { return Ok(false) }
+    let res = match work() {
+      Ok(_) => Ok(true)
+      Err(e) => Err(e)
+    }
+    let _ = box.send(Request::Release(real_room))
+    wake()
+    res
+  }
+}
+
 fn same_room(path : String,ws : String) -> Bool {
   if path == "" { return false }
   let real = station_sys::realpath(path).unwrap_or(path)

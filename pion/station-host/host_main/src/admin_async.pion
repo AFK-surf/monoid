@@ -163,8 +163,9 @@ fn run_admin_task(
       let _ = done.send(str_list_reply(res))
     }
     PruneOrphanRooms(now, done) => {
+      let lease = host_sessions::orphan_room_lease(sessions)
       let res = with_upkeep_db(data, fn(db : sql_db::Db) -> Result[Array[String], String] {
-        host_upkeep::prune_orphan_rooms_now(w, stop, db, data, now)
+        host_upkeep::prune_orphan_rooms_now(w, stop, db, data, now, lease)
       })
       let _ = done.send(str_list_reply(res))
     }

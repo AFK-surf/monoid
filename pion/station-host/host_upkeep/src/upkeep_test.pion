@@ -103,3 +103,46 @@ test "orphan room pruning preserves room referenced only by another session cwd"
   let _ = rmdir((base + "/sessions").as_cstr())
   let _ = rmdir(base.as_cstr())
 }
+
+test "validated_sessions_root rejects symlinked data/sessions and accepts real directory" {
+  let base = "/tmp/host-upkeep-sess-sym-" + clock_monotonic_us().to_string()
+  let data = base + "/data"
+  let outside = base + "/outside"
+  debug_assert(station_sys::mkdir_p(data) && station_sys::mkdir_p(outside), "dirs")
+  let link = data + "/sessions"
+  debug_assert(station_sys::symlink(outside, link), "symlink sessions -> outside")
+  debug_assert(validated_sessions_root(data).is_err(), "symlinked data/sessions must be rejected")
+  let _ = unlink(link.as_cstr())
+  debug_assert(station_sys::mkdir_p(link), "real sessions dir")
+  match validated_sessions_root(data) {
+    Ok(Some((r, rs))) => debug_assert(within(rs, r) && rs == r + "/sessions", "real sessions dir accepted")
+    _ => panic("real data/sessions should succeed")
+  }
+  let _ = rmdir(link.as_cstr())
+  let _ = rmdir(data.as_cstr())
+  let _ = rmdir(outside.as_cstr())
+  let _ = rmdir(base.as_cstr())
+}
+
+test "confirm_orphan_unreferenced blocks deletion when a new job or cwd reference arrives after scan" {
+  let base = "/tmp/host-upkeep-recheck-" + clock_monotonic_us().to_string()
+  let room = base + "/sessions/chat/old_room"
+  let sub = room + "/workspace/sub"
+  debug_assert(station_sys::mkdir_p(sub), "room dir")
+  let real_room = real(room).unwrap_or(room)
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, workspace TEXT, cwd TEXT)")
+  let _ = db.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, state TEXT, port INTEGER, cwd TEXT)")
+  // Initial scan sees old_room unreferenced
+  debug_assert(confirm_orphan_unreferenced(db, real_room, room) is Ok(true), "initially unreferenced")
+  // Concurrent session starts a running job with cwd inside old_room before delete runs
+  let _ = db.run("INSERT INTO jobs(id,state,port,cwd) VALUES('j1','running',NULL,?)", [base_codec::json_str(sub)])
+  debug_assert(confirm_orphan_unreferenced(db, real_room, room) is Ok(false), "re-check must block deletion when new job cwd appears")
+  db.close()
+  let _ = rmdir(sub.as_cstr())
+  let _ = rmdir((room + "/workspace").as_cstr())
+  let _ = rmdir(room.as_cstr())
+  let _ = rmdir((base + "/sessions/chat").as_cstr())
+  let _ = rmdir((base + "/sessions").as_cstr())
+  let _ = rmdir(base.as_cstr())
+}

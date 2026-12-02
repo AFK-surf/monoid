@@ -136,7 +136,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               match result { Ok(s) => text_result(s,false); Err(e) => text_result(e.message,true) }
             }
             "job_start" if owner.rooms.held(session) => text_result("workspace maintenance in progress",true)
-            "job_start" | "job_list" | "job_log" | "job_stop" => job_tool(w,db,jobs,session,call_name,coerced)
+            "job_start" | "job_list" | "job_log" | "job_stop" => job_tool(w,db,jobs,owner.rooms,session,call_name,coerced)
             "search" => {
               let service=match upkeep { Some(h) => h; None => return Some(failure(id,-32601,"search unavailable")) }
               let home=home_workspace(w,owner.data)
