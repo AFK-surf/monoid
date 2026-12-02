@@ -480,34 +480,34 @@ fn ClientCore::download_fetch_file(self : ClientCore, d : Download, run : Int, z
           })
         },
         fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
-        if !self.download_current(d, run) {
-          return
-        }
-        match r {
-          Err(f) => k(Err(f))
-          Ok((first_head, first_bytes)) => {
-            let first = PartGot::{ head: first_head, bytes: first_bytes }
-            d.size = first.head.total
-            if first.bytes.length() == 0 && d.size > 0L {
-              k(Err(file_fail(self.file_unreadable(), 0)))
-              return
-            }
-            let next = fn() -> Unit {
-              if !self.download_current(d, run) {
+          if !self.download_current(d, run) {
+            return
+          }
+          match r {
+            Err(f) => k(Err(f))
+            Ok((first_head, first_bytes)) => {
+              let first = PartGot::{ head: first_head, bytes: first_bytes }
+              d.size = first.head.total
+              if first.bytes.length() == 0 && d.size > 0L {
+                k(Err(file_fail(self.file_unreadable(), 0)))
                 return
               }
-              self.download_note(d)
-              self.download_moved(d, first.bytes.length().to_int64())
-              self.download_parts(d, run, zipped, fid, fmtime, k)
-            }
-            if first.bytes.length() > 0 {
-              self.drive_kept.keep_k(fid, "chat", 0L, d.size, first.head.type_, 0L, first.bytes, next)
-            } else {
-              next()
+              let next = fn() -> Unit {
+                if !self.download_current(d, run) {
+                  return
+                }
+                self.download_note(d)
+                self.download_moved(d, first.bytes.length().to_int64())
+                self.download_parts(d, run, zipped, fid, fmtime, k)
+              }
+              if first.bytes.length() > 0 {
+                self.drive_kept.keep_k(fid, "chat", 0L, d.size, first.head.type_, 0L, first.bytes, next)
+              } else {
+                next()
+              }
             }
           }
-        }
-      },
+        },
       )
       d.reads.push(read)
       return
@@ -591,35 +591,35 @@ fn ClientCore::download_parts(
         }
       },
       fn(rr : Result[(PartHead, Bytes), FileFail]) -> Unit {
-      let r : Result[PartGot, FileFail] = match rr { Ok((h, b)) => Ok(PartGot::{ head: h, bytes: b }); Err(f) => Err(f) }
-      if !self.download_current(d, run) {
-        return
-      }
-      d.reads.clear()
-      match r {
-        Err(f) =>
-        if at == 0L && f.error.code == "unsupported" && expected <= DOWNLOAD_WHOLE_MAX {
-          self.download_whole(d, run, fid, k)
-        } else {
-          k(Err(f))
+        let r : Result[PartGot, FileFail] = match rr { Ok((h, b)) => Ok(PartGot::{ head: h, bytes: b }); Err(f) => Err(f) }
+        if !self.download_current(d, run) {
+          return
         }
-        Ok(ans) => {
-          // (the station says how big it is: what the message said may be short of it)
-          if ans.head.total != d.size {
-            d.size = ans.head.total
+        d.reads.clear()
+        match r {
+          Err(f) =>
+          if at == 0L && f.error.code == "unsupported" && expected <= DOWNLOAD_WHOLE_MAX {
+            self.download_whole(d, run, fid, k)
+          } else {
+            k(Err(f))
           }
-          if ans.bytes.length() == 0 {
-            if at < d.size {
-              k(Err(file_fail(self.file_unreadable(), 0)))
-            } else {
-              self.download_parts(d, run, zipped, fid, fmtime, k)
+          Ok(ans) => {
+            // (the station says how big it is: what the message said may be short of it)
+            if ans.head.total != d.size {
+              d.size = ans.head.total
             }
-            return
+            if ans.bytes.length() == 0 {
+              if at < d.size {
+                k(Err(file_fail(self.file_unreadable(), 0)))
+              } else {
+                self.download_parts(d, run, zipped, fid, fmtime, k)
+              }
+              return
+            }
+            came_part(ans.head.type_, "chat", 0L, d.size, ans.bytes)
           }
-          came_part(ans.head.type_, "chat", 0L, d.size, ans.bytes)
         }
-      }
-    },
+      },
     )
     d.reads.push(read)
     return
@@ -643,65 +643,65 @@ fn ClientCore::download_parts(
       }
     },
     fn(rr : Result[(PartHead, Bytes), FileFail]) -> Unit {
-    let r : Result[PartGot, FileFail] = match rr { Ok((h, b)) => Ok(PartGot::{ head: h, bytes: b }); Err(f) => Err(f) }
-    if !self.download_current(d, run) {
-      return
-    }
-    d.reads.clear()
-    match r {
-      Err(f) =>
-      // the station lets a zip go after an hour: one gone by the time this goes on is made again
-      if d.kind == "zip" && !zipped && f.status == 404 {
-        self.drive_kept.forget_k(fid, fn() -> Unit {
-          if !self.download_current(d, run) {
-            return
-          }
-          d.made = None
-          self.download_note(d)
-          self.download_fetch_all(d, run, k)
-        })
-      } else {
-        k(Err(f))
+      let r : Result[PartGot, FileFail] = match rr { Ok((h, b)) => Ok(PartGot::{ head: h, bytes: b }); Err(f) => Err(f) }
+      if !self.download_current(d, run) {
+        return
       }
-      Ok(ans) => {
-        // changed on the station since its folder was read (or the zip's first part): what it is now, from its start
-        let changed = match ans.head.mtime {
-          Some(m) => m != fmtime
-          None => false
-        }
-        if changed || ans.head.total != expected {
-          let restart = fn() -> Unit {
+      d.reads.clear()
+      match r {
+        Err(f) =>
+        // the station lets a zip go after an hour: one gone by the time this goes on is made again
+        if d.kind == "zip" && !zipped && f.status == 404 {
+          self.drive_kept.forget_k(fid, fn() -> Unit {
             if !self.download_current(d, run) {
               return
             }
-            let now_mtime = ans.head.mtime.unwrap_or(0L)
-            match d.made {
-              Some(m) => if d.kind == "zip" { m.mtime = now_mtime } else { d.mtime = now_mtime }
-              None => d.mtime = now_mtime
-            }
-            d.size = ans.head.total
+            d.made = None
             self.download_note(d)
             self.download_fetch_all(d, run, k)
-          }
-          if fmtime != 0L || kept_done > 0L {
-            self.drive_kept.forget_k(fid, restart)
-          } else {
-            restart()
-          }
-          return
+          })
+        } else {
+          k(Err(f))
         }
-        if ans.bytes.length() == 0 {
-          if at < expected {
-            k(Err(file_fail(self.file_unreadable(), 0)))
-          } else {
-            self.download_parts(d, run, zipped, fid, fmtime, k)
+        Ok(ans) => {
+          // changed on the station since its folder was read (or the zip's first part): what it is now, from its start
+          let changed = match ans.head.mtime {
+            Some(m) => m != fmtime
+            None => false
           }
-          return
+          if changed || ans.head.total != expected {
+            let restart = fn() -> Unit {
+              if !self.download_current(d, run) {
+                return
+              }
+              let now_mtime = ans.head.mtime.unwrap_or(0L)
+              match d.made {
+                Some(m) => if d.kind == "zip" { m.mtime = now_mtime } else { d.mtime = now_mtime }
+                None => d.mtime = now_mtime
+              }
+              d.size = ans.head.total
+              self.download_note(d)
+              self.download_fetch_all(d, run, k)
+            }
+            if fmtime != 0L || kept_done > 0L {
+              self.drive_kept.forget_k(fid, restart)
+            } else {
+              restart()
+            }
+            return
+          }
+          if ans.bytes.length() == 0 {
+            if at < expected {
+              k(Err(file_fail(self.file_unreadable(), 0)))
+            } else {
+              self.download_parts(d, run, zipped, fid, fmtime, k)
+            }
+            return
+          }
+          came_part(ans.head.type_, "file", fmtime, expected, ans.bytes)
         }
-        came_part(ans.head.type_, "file", fmtime, expected, ans.bytes)
       }
-    }
-  },
+    },
   )
   d.reads.push(read)
 }
