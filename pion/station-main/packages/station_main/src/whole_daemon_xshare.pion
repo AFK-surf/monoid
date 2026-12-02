@@ -1006,7 +1006,8 @@ pub fn xshare_reconcile_host_with(
         target_ws,
       )
     } else {
-      false
+      // Nothing borrowed now (the last share revoked): a push of before still in flight is not done yet.
+      xshare.roster_inflight.contains(list_key)
     }
     if !pushed {
       xshare.retry_backoff_ms = UPD_RESTORE_XSHARE_RETRY_BASE_MS
