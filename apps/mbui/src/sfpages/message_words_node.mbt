@@ -22,11 +22,19 @@ fn person_words_node(
   found_at? : () -> Int? = fn() { None },
   lit? : () -> (String, Int64) = fn() { ("", 0L) },
   cards? : (@sf.TipLayer, (@sf.LinkOf) -> @sf.LinkCard?),
+  src? : Source,
 ) -> @view.View {
+  let service_inline = match src {
+    Some(s) => fn(to : @sf.LinkTo) { @sfbase.service_inline_of(s, to) }
+    None => fn(_ : @sf.LinkTo) { None }
+  }
   // (worked out once as what they are worked out of changes, what reads them many times over reading that)
   let runs_now = @signals.computed(fn(_) {
     let now = m()
-    @sf.found_weight(@sfbase.person_runs(now.text, now.words, @sf.theme().p.accent, chat_title=chat_title_of(now)), found())
+    @sf.found_weight(
+      @sfbase.person_runs(now.text, now.words, @sf.theme().p.accent, chat_title=chat_title_of(now), service_inline~),
+      found(),
+    )
   })
   let runs = fn() { runs_now.get() }
   // (what a find marks of them: found_marks; and the passage lit where they have it: passage_marks)
@@ -77,18 +85,65 @@ fn person_words_node(
     |> ignore
   })
   // (its links pressed, each held for its menu, and their cards where `cards` says them: made once it has a link)
-  @sf.words_links_node(v, words, runs, fn(h) { open_link(h) }, hold=Some(fn(href, at) { message_link_held(href, at) }), cards~)
+  @sf.words_links_node(
+    v,
+    words,
+    runs,
+    fn(h) { open_link(h) },
+    hold=Some(fn(href, at) {
+      let now = @signals.untracked(m)
+      message_link_held_for(href, at, link_to_in(now)(href), src?)
+    }),
+    cards~,
+  )
   words
 }
 
 ///|
-/// A link of what a person wrote held (or right clicked: link_held's), its menu by the piece of line under the hand
-/// (`at`, in the window): open it (a web address), copy it.
-fn message_link_held(href : String, at : (Double, Double, Double, Double)) -> Unit {
+/// A link of a message held or right clicked: per-type menu at `at` (service: open service, open in new window when
+/// supported, open in browser, copy link; chat: open chat, open in browser, copy link; external web: open in browser,
+/// copy link).
+fn message_link_held_for(
+  href : String,
+  at : (Double, Double, Double, Double),
+  to : @sf.LinkTo,
+  src? : Source,
+) -> Unit {
   @sf.menu_held_node()
-  @sf.link_menu(
+  let from : @sf.Beside = At(at.0, at.1, at.2, at.3)
+  let before : Array[@sf.MenuItem?] = []
+  if to.card == "service" {
+    before.push(Some(@sf.menu_item_of(@sf.t("common.link.openService"), fn() { open_link(href) }, icon="web")))
+    // (its window the service's own chat's, as its `job` topic says it: not offered until that is known, never the
+    // chat the link was written in, which may be another one)
+    let session = match src {
+      Some(s) => @sfbase.service_session_of(s, to)
+      None => ""
+    }
+    if to.station != "" && to.job != "" && session != "" {
+      let title = match src {
+        Some(s) => @signals.untracked(fn() { @sfbase.service_card_of(s, to).0 })
+        None => ""
+      }
+      let win_page : @sfbase.Page = SideTab({
+        chat: { station: to.station, session, title, station_name: "" },
+        tab: "service:" + to.job,
+      })
+      if @sfbase.window_opens_for(win_page) {
+        before.push(
+          Some(
+            @sf.menu_item_of(@sf.t("web-pages.screen.window"), fn() { @sfbase.open_window(win_page) |> ignore }, icon="external"),
+          ),
+        )
+      }
+    }
+  } else if to.chat {
+    before.push(Some(@sf.menu_item_of(@sf.t("web-pages.rowMenu.openChat"), fn() { open_link(href) }, icon="chat")))
+  }
+  @sf.link_menu_items(
     href,
-    from=At(at.0, at.1, at.2, at.3),
+    from~,
+    before~,
     fn() { @ui.open_url(href) |> ignore },
     fn() { @sfbase.copy_out(href, said=@sf.t("common.link.copied")) },
   )
@@ -234,7 +289,7 @@ fn mine_bubble_node(
       })
     }
     if !embedded_at_start {
-      person_words_node(b, m, found~, found_at~, lit~, cards?) |> ignore
+      person_words_node(b, m, found~, found_at~, lit~, cards?, src~) |> ignore
     } else if !outbox_at_start {
       if @signals.untracked(embed_quote) is Some(_) {
         let eq = fn() -> Quote {
@@ -302,7 +357,7 @@ fn mine_bubble_node(
           }
           None => ()
         }
-        person_words_node(wbox, m, found~, found_at~, lit~, cards?) |> ignore
+        person_words_node(wbox, m, found~, found_at~, lit~, cards?, src~) |> ignore
       })
       |> ignore
     } else {
@@ -408,7 +463,7 @@ fn mine_bubble_node(
           }
           None => ()
         }
-        person_words_node(wbox, m, found~, found_at~, lit~, cards?) |> ignore
+        person_words_node(wbox, m, found~, found_at~, lit~, cards?, src~) |> ignore
       })
       |> ignore
     }
@@ -910,7 +965,16 @@ fn person_said_node(
           // (and what is picked of it is of its key, its words alone, not its head line: quoted by it, all of them
           // taken by 全选, chat_quote_node)
           picked_of_by(w, key)
-          person_words_node(w, m, found~, found_at~, lit~, cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m))) |> ignore
+          person_words_node(
+            w,
+            m,
+            found~,
+            found_at~,
+            lit~,
+            cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)),
+            src~,
+          )
+          |> ignore
         })
         message_files_node(
           b,

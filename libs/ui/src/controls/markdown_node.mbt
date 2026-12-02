@@ -430,10 +430,12 @@ pub(all) struct PlacedNode {
 
 ///|
 /// Links to a station's screens and 共享调试 as a chat draws them (Screens', of the window's tree): `card` in a node, its
-/// address, what it is to and its words (none where bare); `title`, what one written bare reads as.
+/// address, what it is to and its words (none where bare); `title`, what one written bare reads as; `service`, the live
+/// inline state of a web service link (None when unavailable).
 pub(all) struct ScreensNode {
   card : (@view.View, String, LinkTo, String?) -> Unit
   title : (String, LinkTo) -> String
+  service : (String, LinkTo) -> ServiceInline?
 }
 
 ///|
@@ -1013,6 +1015,7 @@ fn md_inlines_runs(
   block_ink? : Int64? = None,
 ) -> Array[@ui.Run] {
   let titles : Map[String, String] = Map([])
+  let services : Map[String, ServiceInline] = Map([])
   // (a bare link to a screen reads as its title, a chat's too where the message says it: Md::words')
   match md.screens {
     Some(sc) => {
@@ -1020,6 +1023,14 @@ fn md_inlines_runs(
       bare_screens(now, bare)
       for b in bare {
         titles[b.0] = (sc.title)(b.0, b.1)
+      }
+      let svcs = []
+      inline_services(now, svcs)
+      for s in svcs {
+        match (sc.service)(s.0, s.1) {
+          Some(info) => services[s.0] = info
+          None => ()
+        }
       }
     }
     None => ()
@@ -1037,7 +1048,7 @@ fn md_inlines_runs(
     Some(c) => c
     None => (md.ink)()
   }
-  runs_of(now, out, weight >= 600, false, false, "", theme().p.accent_text, emph_ink_for(ink), titles, md.paths)
+  runs_of(now, out, weight >= 600, false, false, "", theme().p.accent_text, emph_ink_for(ink), titles, services, md.paths)
   let runs = found_weight(out, (md.found)())
   // (in the faces tried, where it is told them: Md::words')
   let text_face = (md.text_face)()
@@ -1175,7 +1186,7 @@ pub fn words_links_node(
   shown? : ((Array[(String, String, Int)]) -> Unit)? = None,
   loc~ : SourceLoc,
 ) -> Unit {
-  let has_links = @signals.computed(fn(_) {
+  let any_link = fn() {
     let rs = runs()
     for i in 0..<rs.length() {
       if rs[i].link != "" {
@@ -1183,7 +1194,7 @@ pub fn words_links_node(
       }
     }
     false
-  })
+  }
   let made = Ref(false)
   let make = fn() {
     guard !made.val else { return }
@@ -1206,12 +1217,14 @@ pub fn words_links_node(
       None => ()
     }
   }
-  if @signals.untracked(fn() { has_links.get() }) {
+  if @signals.untracked(any_link) {
     make()
   } else {
     // (nothing made for their cards till a link comes: link_cards_node's box, over `parent` and taking no room, made in
     // it then. A room held for them in every paragraph with none was once (#6597) what kept `parent` a ride kept with
-    // the words its one child (view_ride's ride_holder, #6613): no more)
+    // the words its one child (view_ride's ride_holder, #6613): no more; has_links computed only here where words.reacts
+    // owns it, never orphaned when links are present from frame 0)
+    let has_links = @signals.computed(fn(_) { any_link() })
     words.as_ground().cursor(Is(Some(@view.Cursor::Arrow))) |> ignore
     match shown {
       Some(f) => f([])
