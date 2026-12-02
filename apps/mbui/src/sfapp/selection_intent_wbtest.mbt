@@ -473,7 +473,9 @@ test "Poke cards from adjacent Markdown blocks keep a gap and follow the first l
 }
 
 ///|
-test "大屏, stacking 戳一下 cards near the bottom shifts them up so the last card stays inside the window" {
+/// 大屏 at `h` high: three 戳一下 on the three paragraphs of the chat's last message, each answered with a three-step
+/// list; the cards' heads and the feet of their answers, top to bottom.
+fn poke_stack(h : Double) -> (@ui.Tester, Array[Double], Array[Double]) raise {
   new_run()
   @sf.presenters_reset()
   let base = fixture("chat")
@@ -500,7 +502,7 @@ test "大屏, stacking 戳一下 cards near the bottom shifts them up so the las
     },
   }
   open_chat({ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
-  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h~, platform=0)
   t.check_looks(false)
   t.run_for(@ui.move_most_ms)
   exp_set(t, src, ["selectionIntent"], true)
@@ -520,8 +522,41 @@ test "大屏, stacking 戳一下 cards near the bottom shifts them up so the las
   ends.sort()
   assert_eq(heads.length(), 3)
   assert_eq(ends.length(), 3)
+  (t, heads, ends)
+}
+
+///|
+test "大屏, stacking 戳一下 cards near the bottom shifts them up over the composer, a gap kept between them" {
+  let (t, heads, ends) = poke_stack(800.0)
   for i in 1..<heads.length() {
     assert_true(heads[i] > ends[i - 1] + 8.0, msg="cards keep gap: \{heads[i]} > \{ends[i - 1]}")
   }
-  assert_true(ends[2] <= 800.0 - @ui.Space::S4.px() + 1.0, msg="last card stays inside window bottom: \{ends[2]}")
+  guard composer_edge(t) is Some(edge) else { fail("no composer") }
+  assert_true(ends[2] < edge, msg="the last card ends over the composer (\{edge}): \{ends[2]}")
+}
+
+///|
+/// The top of the composer's glass: the least of the glass grounds drawn round its words' field.
+fn composer_edge(t : @ui.Tester) -> Double? {
+  guard composer_top(t) is Some(field) else { return None }
+  let mut edge : Double? = None
+  let mut least = @double.infinity
+  for d in @ui.view_tree().unwrap().drawn() {
+    if d.glass is Some(_) && d.y < field && field < d.y + d.h && d.w * d.h < least {
+      least = d.w * d.h
+      edge = Some(d.y)
+    }
+  }
+  edge
+}
+
+///|
+test "大屏, a stack of 戳一下 cards too tall for a short window stays under the chat's bar" {
+  poke_stack(450.0) |> ignore
+  // (the cards' grounds, top to bottom: the first one's top under the bar's foot, 45, and the room under it)
+  let cards = @ui.view_tree().unwrap().drawn().filter(fn(d) { d.radius == @sf.card_corner && d.w > 200.0 && d.x > 900.0 })
+  let tops = cards.map(fn(d) { d.y })
+  tops.sort()
+  guard tops is [first, ..] else { fail("no cards drawn") }
+  assert_true(first >= 45.0 + @ui.Space::S2.px() - 0.5, msg="the first card under the bar: \{first}")
 }

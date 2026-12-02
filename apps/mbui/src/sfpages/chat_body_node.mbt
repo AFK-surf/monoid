@@ -780,7 +780,12 @@ fn chat_body_node(
 ) -> @view.View {
   // (its rows move only for a cause said: chat_page_body_node's, @view.transition)
   v.transitions_only() |> ignore
-  v.lends(intent_note_margin, v) |> ignore
+  // (戳一下's notes beside the rows keep clear of the bar over the list and of the composer at its foot, as its bar does)
+  v.lends(intent_note_margin, (
+    v,
+    fn() { (cover() + @ui.Space::S2.px(), scroll.foot_hides_now() + @ui.Space::S4.px()) },
+  ))
+  |> ignore
   let jump = ChatJump::new()
   // (the list's top: the bar and the room under it, its head; where it opens, where a go-to puts a message and the
   // unread line are counted from it, as before the bar's own edge was told the list)

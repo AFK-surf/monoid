@@ -1283,29 +1283,55 @@ pub fn[T : Eq] View::keeps_width(
 priv struct MarginItem {
   group : NodeId
   gap : Double
-  top_clear : () -> Double
-  bottom_clear : () -> Double
+  clear : (() -> (Double, Double))?
   anchor : () -> (View, (Double, Double) -> (Double, Double, Double, Double)?)?
 }
 
 ///|
 /// Keep the item's horizontal layout and align its top with a piece of another view.
-/// Items in the same margin follow their anchors in reading order, with at least `gap` between them,
-/// and stay within the margin view's vertical bounds (shifted up when stacking near the bottom).
+/// Items in the same margin follow their anchors in reading order, with at least `gap` between them.
+/// With `clear` (the room covered at the margin view's top and foot, in its own units), the items also keep within
+/// what is left clear: a stack running past the foot is pushed up, by as much as its last card's bottom passes the
+/// foot, never so far that a card's bottom is above its own anchor, so a card leaves as its anchor scrolls past the
+/// foot, moving no faster than it (no step in any frame). Without it, nothing bounds them.
 pub fn View::in_margin(
   self : View,
   group : View,
   gap~ : Double,
-  top_clear? : () -> Double = fn() { 0.0 },
-  bottom_clear? : () -> Double = fn() { 0.0 },
+  clear? : () -> (Double, Double),
   anchor : () -> (View, (Double, Double) -> (Double, Double, Double, Double)?)?,
 ) -> View {
   guard self.alive() && group.alive() && physical_equal(self.tree, group.tree) else { return self }
   let id = self.id()
-  self.tree.margin_items[id] = { group: group.id(), gap, top_clear, bottom_clear, anchor }
+  self.tree.margin_items[id] = { group: group.id(), gap, clear, anchor }
   let place = fn() { self.tree.place_marked_at(self.at) }
   self.on_leaving(place).on_back(place) |> ignore
   self.owns(fn() { self.tree.margin_items.remove(id) })
+}
+
+///|
+/// The window span a margin group's items keep within (MarginItem's `clear`): None where none of them says one.
+fn Tree::margin_bounds(self : Tree, group_id : NodeId, group : Array[(Double, Double, View, MarginItem)]) -> (Double, Double)? {
+  guard self.view_of(group_id) is Some(gv) && self.window_place(group_id.at) is Some((_, gy, gs)) && gs > 0.0 &&
+    gv.live() is Some(gn) && gn.lh > 0.0 else { return None }
+  let mut said = false
+  let mut tc = 0.0
+  let mut bc = 0.0
+  for entry in group {
+    if entry.3.clear is Some(clear) {
+      let (t, b) = @signals.untracked(clear)
+      said = true
+      tc = dmax(tc, t)
+      bc = dmax(bc, b)
+    }
+  }
+  let min_y = gy + gs * tc
+  let max_y = gy + gs * (gn.lh - bc)
+  if said && max_y > min_y {
+    Some((min_y, max_y))
+  } else {
+    None
+  }
 }
 
 ///|
@@ -1331,20 +1357,8 @@ fn Tree::margins_placed(self : Tree) -> Unit {
     group.sort_by(fn(a, b) {
       if a.0 != b.0 { a.0.compare(b.0) } else if a.1 != b.1 { a.1.compare(b.1) } else { a.2.at.compare(b.2.at) }
     })
-    let bounds = match (self.view_of(group_id), self.window_place(group_id.at)) {
-      (Some(gv), Some((_, gy, gs))) if gs > 0.0 && gv.live() is Some(gn) && gn.lh > 0.0 => {
-        let mut tc = 0.0
-        let mut bc = 0.0
-        for entry in group {
-          tc = dmax(tc, @signals.untracked(entry.3.top_clear))
-          bc = dmax(bc, @signals.untracked(entry.3.bottom_clear))
-        }
-        let min_y = gy + gs * tc
-        let max_y = gy + gs * (gn.lh - bc)
-        if max_y > min_y { Some((min_y, max_y)) } else { None }
-      }
-      _ => None
-    }
+    // (each item's top in the window: first after its anchor and the item before it, then, within bounds, pushed up
+    // from the foot; every step a min or max of what moves smoothly with the scroll, so the items do too)
     let ys : Array[Double] = []
     let hs : Array[Double] = []
     let scales : Array[Double] = []
@@ -1359,25 +1373,25 @@ fn Tree::margins_placed(self : Tree) -> Unit {
         cys.push(0.0)
         continue
       }
-      let n = self.nodes[cell.at]
       let y = dmax(top, foot + scale * item.gap)
       ys.push(y)
-      hs.push(scale * n.lh)
+      hs.push(scale * self.nodes[cell.at].lh)
       scales.push(scale)
       cys.push(cy)
-      foot = y + scale * n.lh
+      foot = y + hs[hs.length() - 1]
     }
-    if bounds is Some((min_y, max_y)) {
-      let mut ceil = max_y
+    if self.margin_bounds(group_id, group) is Some((min_y, max_y)) {
+      // (from the last up: an item's bottom keeps over the next one's top less the gap, and over the foot, unless its
+      // anchor is past the foot, its bottom then kept at its anchor; never pushed over the top's clearance unless its
+      // anchor is over it already)
+      let mut ceil = @double.infinity
       let mut i = group.length() - 1
       while i >= 0 {
         if scales[i] > 0.0 {
           let (top, _, _, item) = group[i]
-          if top <= max_y {
-            let lower = if top < min_y { top } else { min_y }
-            ys[i] = dmax(lower, dmin(ys[i], ceil - hs[i]))
-            ceil = ys[i] - scales[i] * item.gap
-          }
+          let up = dmin(ceil, dmax(max_y, top)) - hs[i]
+          ys[i] = dmax(dmin(top, min_y), dmin(ys[i], up))
+          ceil = ys[i] - scales[i] * item.gap
         }
         i = i - 1
       }

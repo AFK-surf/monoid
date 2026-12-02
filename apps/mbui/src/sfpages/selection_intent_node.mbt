@@ -363,8 +363,9 @@ fn intent_note_lits(draft : String, row : String) -> Array[(String, Int64, Strin
 let intent_note_row : @view.Lent[(@view.View, () -> Int)] = @view.Lent::new()
 
 ///|
-// kept across runs: a lending key. Each chat list owns its margin.
-let intent_note_margin : @view.Lent[@view.View] = @view.Lent::new()
+// kept across runs: a lending key. Each chat list owns its margin, with what covers its top and foot (its bar, its
+// composer), which the notes keep clear of.
+let intent_note_margin : @view.Lent[(@view.View, () -> (Double, Double))] = @view.Lent::new()
 
 ///|
 /// Keep the paragraph's path within its slice. Opening the margin rebuilds the row.
@@ -410,17 +411,10 @@ fn intent_notes_node(
   p.show(fn() { !notes().is_empty() }, at_once=true, fn(o) {
     o.over_at(By(fn() { (None, Some(top()), Some(intent_note_edge), None) })) |> ignore
     @sf.style_node(o, fn() { intent_notes_column })
-    guard p.lent(intent_note_margin) is Some(margin) else { return }
+    guard p.lent(intent_note_margin) is Some((margin, clear)) else { return }
     o.each(notes, fn(n) { n.id }, fn(cell, n) {
       let anchor = n.untracked().anchor
-      cell.in_margin(
-        margin,
-        gap=@ui.Space::S2.px(),
-        top_clear=top,
-        bottom_clear=fn() { @ui.Space::S4.px() },
-        fn() { intent_note_piece(p, anchor) },
-      )
-      |> ignore
+      cell.in_margin(margin, gap=@ui.Space::S2.px(), clear~, fn() { intent_note_piece(p, anchor) }) |> ignore
       intent_note_card(cell, src, here, origin, fn() { n.get() })
     })
   })
