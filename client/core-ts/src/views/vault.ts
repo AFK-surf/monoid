@@ -1507,7 +1507,9 @@ function boxFor(h: Held, lock: Checked, device: string, sub?: string): BoxCert |
 /// keys carry: a field more breaks its signature).
 type Vouched = BoxCert & { sub: string };
 function certs(inner: Inner, ws: string, lock: Checked): Vouched[] {
-  return allBoxes(held(inner, ws)).flatMap((c) => certOwners(lock, c).map((sub) => ({ ...c, sub })));
+  const out = allBoxes(held(inner, ws)).flatMap((c) => certOwners(lock, c).map((sub) => ({ ...c, sub })));
+  if (lock.ownSub === undefined) return out;
+  return [...out.filter((c) => c.sub === lock.ownSub), ...out.filter((c) => c.sub !== lock.ownSub)];
 }
 function uniqueByDevice(cs: Vouched[]): Vouched[] {
   const seen = new Set<string>();

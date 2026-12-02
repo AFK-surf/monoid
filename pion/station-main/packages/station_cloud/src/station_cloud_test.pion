@@ -2282,7 +2282,9 @@ test "R2 (Astra P1-2): compute_moved_state_word changes when extra_devices or it
     kind: "app",
     label: "bob-spoof",
     sign_key: Some("ed25519:" + test_station_pub),
+    endpoints: None,
     exp: None,
+    by: None,
     own: true,
   }
   let dev_alice = lock::Device::{
@@ -2291,16 +2293,18 @@ test "R2 (Astra P1-2): compute_moved_state_word changes when extra_devices or it
     kind: "app",
     label: "alice-mac",
     sign_key: Some("ed25519:" + test_owner_pub),
+    endpoints: None,
     exp: None,
+    by: None,
     own: true,
   }
   let make_state = fn(extras : Array[(lock::Device, Array[String])]) -> lock::LockState {
-    let members : Map[String, lock::Member] = Map::new()
+    let members : form::OrderedMap[lock::Member] = form::OrderedMap::new()
     members.set("alice", lock::Member::{ sub: "alice", email: "alice@example.com", role: "owner" })
     members.set("bob", lock::Member::{ sub: "bob", email: "bob@example.com", role: "member" })
-    let devices : Map[String, lock::Device] = Map::new()
+    let devices : form::OrderedMap[lock::Device] = form::OrderedMap::new()
     devices.set(test_owner_pub, dev_bob)
-    let sign_keys : Map[String, Array[String]] = Map::new()
+    let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
     sign_keys.set(test_owner_pub, ["ed25519:" + test_station_pub])
     lock::LockState::{
       ws: "ws_extra",
@@ -2308,7 +2312,6 @@ test "R2 (Astra P1-2): compute_moved_state_word changes when extra_devices or it
       seq: 0.0,
       head: test_owner_pub,
       disabled: false,
-      owner: "alice",
       origins: ["https://app.still.fail"],
       rp_id: "still.fail",
       cloud_keys: form::Json::Obj([("keys", form::Json::Arr([]))]),
@@ -2316,12 +2319,12 @@ test "R2 (Astra P1-2): compute_moved_state_word changes when extra_devices or it
       devices: devices,
       sign_keys: sign_keys,
       extra_devices: extras,
-      passkeys: Map::new(),
-      stations: Map::new(),
-      gateways: Map::new(),
-      persons: Map::new(),
+      passkeys: form::OrderedMap::new(),
+      signed: form::OrderedMap::new(),
+      stations: form::OrderedMap::new(),
+      gateways: form::OrderedMap::new(),
+      persons: form::OrderedMap::new(),
       moved: Some(test_owner_pub),
-      revoked_devices: [],
     }
   }
   let w_with = compute_moved_state_word("on", make_state([(dev_alice, ["ed25519:" + test_owner_pub])]))
