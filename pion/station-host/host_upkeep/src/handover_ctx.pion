@@ -123,7 +123,10 @@ pub fn import_state_of(j : base_codec::Json) -> station_store::HandoverImportSta
 pub fn node_import_state(j : base_codec::Json) -> Option[station_store::HandoverImportState] {
   let made = match base_codec::json_get(j,"made") { Some(Obj(_)) => jget(j,"made"); _ => return None }
   let s = station_store::HandoverImportState::new(text(jget(j,"from")),text(jget(j,"fromData")),text(jget(j,"toData")),text(jget(j,"ws")))
-  match jget(j,"threads") { Obj(fs) => { for kv in fs { let (k,t) = kv; s.threads.push(station_store::HandoverThreadMap::{remote_id:match sql_db::parse_int64_strict(k) { Some(n) => n; None => 0L },local_id:num64(jget(t,"id")),fresh:match jget(t,"fresh") { Bool(b) => b; _ => false },linear:false,letters_linear:false,ns:[],ls:[]}) } }; _ => return None }
+  match jget(j,"threads") { Obj(fs) => { for kv in fs { let (k,t) = kv
+    // (the classification it last wrote there, so a drop keeps one a member set since: store/handover.ts dropImport)
+    match base_codec::json_get(t,"lastLocked") { Some(_) => s.thread_written_class.push((num64(jget(t,"id")),opt_text(jget(t,"lastProject")),num64(jget(t,"lastLocked")),opt_text(jget(t,"lastTags")))); None => () }
+    s.threads.push(station_store::HandoverThreadMap::{remote_id:match sql_db::parse_int64_strict(k) { Some(n) => n; None => 0L },local_id:num64(jget(t,"id")),fresh:match jget(t,"fresh") { Bool(b) => b; _ => false },linear:false,letters_linear:false,ns:[],ls:[]}) } }; _ => return None }
   for x in items(made,"sessions") {
     let key = text(jget(x,"key"))
     match jget(x,"before") { Null => s.added_sessions.push(key); before => s.session_befores.push((key,Some(row_of(before)))) }

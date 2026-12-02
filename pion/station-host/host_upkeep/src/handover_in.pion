@@ -72,6 +72,18 @@ fn strs(j : base_codec::Json) -> Array[String] {
   out
 }
 
+fn keys_live(data : String, home : String, ws : String, keys : Array[String]) -> Bool {
+  if keys.length() == 0 { return false }
+  match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
+    Ok(db) => {
+      let r = match db.first("SELECT 1 FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) AND archived_at IS NULL AND COALESCE(ws,?2)=?3 LIMIT 1",[base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys))),base_codec::json_str(home),base_codec::json_str(ws)]) { Ok(Some(_)) => true; _ => false }
+      db.close()
+      r
+    }
+    Err(_) => false
+  }
+}
+
 // Whether `m` was begun by the station and in the workspace asking now.
 fn same_asker(m : base_codec::Json, req : HandoverAsk) -> Bool { jstr(m,"origin") == req.peer && jstr(m,"ws") == req.workspace }
 
@@ -169,7 +181,8 @@ fn rows_ours(table : String, rows : Array[Map[String,base_codec::Json]], keys : 
 
 // Letters for the chat's sessions not taken where it was, to be taken here: by its threads and letters as they are
 // numbered here (this host keeps them apart from `deliveries`).
-fn letters_for(t : sql_db::Db, state : station_store::HandoverImportState, rows : Array[Map[String,base_codec::Json]]) -> Result[Unit,sql_db::SqlError] {
+fn letters_for(t : sql_db::Db, state : station_store::HandoverImportState, rows : Array[Map[String,base_codec::Json]]) -> Result[Array[Array[(String,base_codec::Json)]],sql_db::SqlError] {
+  let made : Array[Array[(String,base_codec::Json)]] = []
   for r in rows {
     let remote = match sql_db::row_val(r,"thread") { Num(d,_) => d.to_int64(); _ => continue }
     let n = match sql_db::row_val(r,"n") { Num(d,_) => d.to_int64(); _ => continue }
@@ -177,10 +190,13 @@ fn letters_for(t : sql_db::Db, state : station_store::HandoverImportState, rows 
       if tm.remote_id != remote { continue }
       let mut here = n
       for p in tm.ls { let (a,b) = p; if a == n { here = b } }
-      let _ = t.run("INSERT OR IGNORE INTO letter_deliveries(thread,n,session) VALUES(?1,?2,?3)",[sql_db::int64_to_json(tm.local_id),sql_db::int64_to_json(here),sql_db::row_val(r,"session")])?
+      // (what it put in, kept for its drop to take out)
+      if t.run("INSERT OR IGNORE INTO letter_deliveries(thread,n,session) VALUES(?1,?2,?3)",[sql_db::int64_to_json(tm.local_id),sql_db::int64_to_json(here),sql_db::row_val(r,"session")])? > 0 {
+        made.push([("thread",sql_db::int64_to_json(tm.local_id)),("n",sql_db::int64_to_json(here)),("session",sql_db::row_val(r,"session"))])
+      }
     }
   }
-  Ok(())
+  Ok(made)
 }
 
 fn rows_of(j : base_codec::Json) -> Option[Array[Map[String,base_codec::Json]]] {
@@ -210,7 +226,11 @@ pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : Strin
   if method == "handover.begin" { return self.begin(w,req,request,id) }
   let meta = read_meta(w,self.data,id)
   if method == "handover.held" {
-    let held = match meta { Some(m) => same_asker(m,req) && jstr(m,"step") != "dropped"; None => false }
+    let held = match meta {
+      Some(m) => same_asker(m,req) && jstr(m,"step") != "dropped"
+      // (none kept of it: held still where a chat it names is in sight here, in that workspace)
+      None => keys_live(self.data,self.home,req.workspace,strs(jget(request,"keys")))
+    }
     return Ok(base_codec::json_obj([("held",base_codec::json_bool(held))]))
   }
   if method == "handover.drop" {
@@ -275,7 +295,11 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
       Ok(Some(r)) => {
         let ws = match sql_db::row_val(r,"ws") { Str(x) => x; _ => "" }
         let at = match sql_db::row_val(r,"station") { Str(x) => x; _ => "" }
-        if ws.starts_with("handed:") && (ws != "handed:" + req.workspace || at != req.peer) { db2.close(); return Err(why_in(self.lang,"liveThere",[("station",self.here)])) }
+        // (any other kept form of that key — handed elsewhere, retired, coming in another hand-over — is not merged into;
+        // only this same hand-over begun again finds its own rows coming)
+        let back = ws == "handed:" + req.workspace && at == req.peer
+        let again = ws == "coming:" + req.workspace && read_meta(w,self.data,id).is_some()
+        if ws != "" && !back && !again { db2.close(); return Err(why_in(self.lang,"liveThere",[("station",self.here)])) }
       }
       Ok(None) => ()
       Err(e) => { db2.close(); return Err(e.message) }
@@ -394,7 +418,7 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
     for p in pages {
       let (table,rs) = p
       match rows_ours(table,rs,keys,threads) { Some(why) => return Err(why_in(self.lang,"badRequest",[("detail",why)])); None => () }
-      if table == "letter_deliveries" { match letters_for(t,state,rs) { Ok(_) => (); Err(e) => return Err(e.message) } }
+      if table == "letter_deliveries" { match letters_for(t,state,rs) { Ok(made) => { for kvs in made { state.added_rows.push(("letter_deliveries",kvs)) } }; Err(e) => return Err(e.message) } }
       else { state = match station_store::import_rows_in_tx(t,state,table,rs) { Ok(pair) => { let (_,next) = pair; next }; Err(e) => return Err(e.message) } }
       counts = counted(counts,table,rs)
     }
@@ -504,7 +528,7 @@ pub fn HandIns::settle(self : HandIns, w : World) -> Unit {
       Some(m) if jstr(m,"step") == "coming" && valid_handover_id(id) => match self.drop(w,id,m) { Err(e) => io_eprintln(w,"handover: " + id + " not dropped: " + e); Ok(_) => () }
       // (what a shown one put in is kept a day for what was said where it was meanwhile, then let go)
       Some(m) if jstr(m,"step") == "shown" && valid_handover_id(id) && clock_now_ms(w) - (match base_codec::json_get(m,"shownAt") { Some(Num(d,_)) => d.to_int64(); _ => 0L }) > 86400000L => match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) {
-        Ok(db) => { if forget_import(db,id).is_ok() { let _ = fs_remove(w,in_meta(self.data,id)) }; db.close() }
+        Ok(db) => { let _ = forget_import(db,id); db.close() }
         Err(_) => ()
       }
       _ => ()

@@ -171,9 +171,21 @@ for (const [name, what] of [
   ["back-prune", "a chat moved back leaves out what was removed where it was and brings what was made there"],
   ["gone-came-back", "an old record of a chat having gone hides nothing once it came back"],
   ["node-drop", "a drop takes out what Node's process put in, and keeps a record it cannot read"],
+  ["foreign-retired", "a retired chat of the same key is not merged into"],
 ]) {
   test(`handover: ${what}`, async (t) => {
     const data = await sandbox(t);
+    if (name === "back-prune") {
+      // (the chat's room a checkout, with a file git ignores: never carried, never taken away)
+      const ws = join(data,"alpha","sessions","chat","c-1","workspace");
+      await mkdir(ws,{recursive:true});
+      const git = (...args) => exec("git",["-C",ws,"-c","user.name=Test","-c","user.email=test@example.com",...args]);
+      await git("init","-q","-b","main");
+      await writeFile(join(ws,".gitignore"),"local.env\n");
+      await writeFile(join(ws,"local.env"),"SECRET=here\n");
+      await git("add",".gitignore");
+      await git("commit","-qm","base");
+    }
     await run(data,"handover",data,name);
   });
 }

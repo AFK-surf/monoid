@@ -230,26 +230,21 @@ pub fn prune_carried(w : World, data : String, id : String, carry : String, keys
       } }
       _ => ()
     }
+    // (what this station would carry of those chats now, as the sender's gathering decides it: a checkout's files as git
+    // lists them, rebuilt ones left; less what the copy names)
     let gone : Array[String] = []
-    for k in keys {
-      let room = match files.session_room_dir_of(data,k) { Some(r) => r; None => continue }
-      let stack : Array[String] = [room + "/workspace"]
-      while stack.length() > 0 {
-        let at = stack.pop().unwrap_or("")
-        let names = files.names(at).unwrap_or([])
-        let beside : Map[String,Bool] = Map::new()
-        for n in names { beside.set(n,true) }
-        for n in names {
-          let p = at + "/" + n
-          match files.lstat(p) {
-            Some((kind,_,_,_)) => {
-              if kind == "dir" { if builders_replica::rebuilt_by_name(n,beside) == 0 { stack.push(p) } }
-              else if !named.contains(p) && files.carried_place(data,p) { gone.push(p) }
-            }
-            None => ()
-          }
-        }
-      }
+    let scratch = dir + "/prune"
+    if !fs_mkdir_p(w,scratch) { return Err("cannot write " + scratch) }
+    let here = jv(builders_replica::carry_gather(files,data,data + "/stillfail.db","",false,scratch,None,Some(keys),[])?)
+    let mine = match files.read(jstr(here,"index"))? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("no gathering of its rooms here") }
+    match jget(mine,"sessions") {
+      Arr(xs) => { for s in xs {
+        files.each_line(jstr(s,"at"),fn(line : String) -> Result[Unit,String] {
+          match base_codec::json_parse(line) { Ok(f) => { let p = jstr(f,"path"); if p != "" && !named.contains(p) && files.carried_place(data,p) && !files.is_transcript_path(data,p) { gone.push(p) } }; Err(_) => () }
+          Ok(())
+        })?
+      } }
+      _ => ()
     }
     if gone.length() > 0 && !fs_mkdir_p(w,dir + "/aside") { return Err("cannot set aside what is pruned") }
     let mut n = 0
