@@ -900,14 +900,11 @@ test "a stack of margin items scrolled past the foot moves no further in a frame
   let ys = fn() { ids.map(fn(id) { tree.drawn_of(id).unwrap().y }) }
   let mut last = ys()
   let mut at = 0.0
-  let mut s = 0.0
-  // (2 per frame down to where every anchor is far past the foot (284), and back up)
-  for step in 0..<240 {
-    let by = if step < 120 { 2.0 } else { -2.0 }
+  // (the scroll's places, 2 apart: down to where every anchor is far past the foot (284), and back up)
+  let places = Array::makei(240, fn(k) { if k < 120 { 2.0 * (k + 1).to_double() } else { 2.0 * (239 - k).to_double() } })
+  for s in places {
     at = at + 10.0
-    s = s + by
-    let to = s
-    tree.event(at, fn() { scroll.set(to) })
+    tree.event(at, fn() { scroll.set(s) })
     tree.frame(400.0, 300.0) |> ignore
     let now = ys()
     for i in 0..<now.length() {
