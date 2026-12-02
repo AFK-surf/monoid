@@ -117,6 +117,8 @@ pub struct ClientCore {
   pub status_db_notes : Array[views::StatusDbNote]
   pub notices_held : Array[views::NoticeItemInput]
   pub lock_pairing_prompts : Array[views::LockPairingPromptInput]
+  // approving a new device face to face, both ends (`cc_lock_pair.pion`)
+  pair : PairState
   pub vault_key_asks : Array[views::VaultKeyAskInput]
   pub mut notify_on : Bool
   pub mut notify_asked : Bool
@@ -266,6 +268,7 @@ pub fn ClientCore::new(
     status_db_notes: [],
     notices_held: [],
     lock_pairing_prompts: [],
+    pair: PairState::new(),
     vault_key_asks: [],
     notify_on: true,
     notify_asked: false,

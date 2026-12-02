@@ -1,10 +1,11 @@
 // The workspace lock's calls (`lock.<name>` with `workspace`, `client/core-ts/src/core/calls.ts` `LOCK_CALLS`,
 // `client/core-ts/src/views/lock.ts` `run`) this core answers: `state`, `dismiss`, `pendingDismiss`, `toggle` (the
 // draft's), `open` (a genesis, `cc_lock_open.pion`), the changes this device signs on a chain that has not moved
-// (`renew`, `disable`, `addStation`, `joinStation`), and `handOver` / `confirmSigner` as far as this core goes without a
-// person's own lock in hand (`handOver` as the TypeScript core answers it before its time; on a moved chain answered
-// as done; else refused as a change not allowed, as for a device not on its person's own lock; `confirmSigner` refused
-// as for such a device). The others (`removeDevice`, `pair*`, `restartOwn`, `forgetOwn`, `switchToMonoid`) and every
+// (`renew`, `disable`, `addStation`, `joinStation`), approving a new device face to face (`pair`, `pairCode`,
+// `pairCancel` and the `lockPrompt.*` calls, `cc_lock_pair.pion`), and `handOver` / `confirmSigner` as far as this core
+// goes without a person's own lock in hand (`handOver` as the TypeScript core answers it before its time; on a moved
+// chain answered as done; else refused as a change not allowed, as for a device not on its person's own lock;
+// `confirmSigner` refused as for such a device). The others (`removeDevice`, `restartOwn`, `forgetOwn`, `switchToMonoid`) and every
 // change of a moved workspace or one that goes through a person's own lock are not answered yet: they fall through to
 // the router's `unknown_call`, or are refused (`lock_moved`), never a weaker path. (`removeDevice` waits for the
 // vaults' keying anew of what the device held, `tookOut`: answered without it, the device taken out would still open
@@ -21,7 +22,8 @@ import "protocol"
 pub fn is_lock_call_here(name : String) -> Bool {
   name == "lock.state" || name == "lock.dismiss" || name == "lock.pendingDismiss" || name == "lock.renew" ||
   name == "lock.disable" || name == "lock.addStation" || name == "lock.toggle" || name == "lock.open" || name == "lock.joinStation" ||
-  name == "lock.handOver" || name == "lock.confirmSigner"
+  name == "lock.handOver" || name == "lock.confirmSigner" || name == "lock.pair" || name == "lock.pairCode" ||
+  name == "lock.pairCancel" || name == "lockPrompt.deny" || name == "lockPrompt.hide" || name == "lockPrompt.state"
 }
 
 /// From when (unix seconds) a workspace's chain is handed over by itself (`client/core-ts/src/lock-handover.ts`
@@ -56,6 +58,13 @@ fn ClientCore::lock_call_done(self : ClientCore, id : Int64, fence : LockFence, 
 
 /// A `lock.*` call (`run`).
 fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  // (on a new device showing this one's code, wherever the person is: no workspace of its own)
+  if call_name.starts_with("lockPrompt.") {
+    if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
+      return Some(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+    }
+    return self.call_lock_prompt(id, call_name, params)
+  }
   let ws = match proto_str(params, "workspace") {
     Some(w) => w
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "workspace: expected a string" }))
@@ -146,6 +155,8 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
     // log says it, which this core does not hold (`personal_outside`).
     "lock.confirmSigner" =>
     return Some(protocol::CoreEvent::Err(id, lock_err("personal_outside", i18n::tr(self.lang, "core-misc.personal.outside"))))
+    // Approved face to face (`cc_lock_pair.pion`): asked, the code typed, given up.
+    "lock.pair" | "lock.pairCode" | "lock.pairCancel" => return self.call_lock_pair(id, call_name, ws, params)
     _ => ()
   }
   // The changes signed on the chain: none where it moved, none here where it goes through a person's own lock.
