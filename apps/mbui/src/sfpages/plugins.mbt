@@ -498,20 +498,16 @@ fn bw_settings_group_node(b : @view.View, core : Core, ws : () -> String, view :
         )
       },
     )
-    let row_ref : Ref[@view.View?] = Ref(None)
-    let r = g.box(fn(box) {
-      @sf.link_row_node(
-        box,
-        fn() { @sf.t("web-pages.plugins.bitwarden.timeout") },
+    @sf.row_box_node(
+      g,
+      fn() { @sf.t("web-pages.plugins.bitwarden.timeout") },
+      opener=fn(at) {
+        @sf.menu_drag_button(at, count=fn() { 4 }) |> ignore
         fn() {
           let cur = @signals.untracked(timeout_val)
           let opts : Array[@sf.Choice] = ["5", "15", "30", "60"].map(fn(m) {
             @sf.choice(m, timeout_label(m))
           })
-          let from : @sf.Beside = match row_ref.val {
-            Some(v) => @sf.Beside::Node(v)
-            None => @sf.Beside::At(0.0, 0.0, 0.0, 0.0)
-          }
           @sf.pick(
             @sf.t("web-pages.plugins.bitwarden.timeout"),
             opts,
@@ -531,15 +527,16 @@ fn bw_settings_group_node(b : @view.View, core : Core, ws : () -> String, view :
                 @sf.t("web-pages.plugins.bitwarden.timeout"),
               )
             },
-            from~,
+            from=Node(at),
             search=false,
           )
-        },
-        value=fn() { timeout_label(timeout_val()) },
-      )
-    })
-    row_ref.val = Some(r)
-    let folder_row_ref : Ref[@view.View?] = Ref(None)
+        }
+      },
+      fn(s) {
+        s.value(fn() { timeout_label(timeout_val()) })
+        s.chevron()
+      },
+    )
     let folder_val = fn() { text(view(), "folderName") }
     let folder_label = fn(name : String) {
       if name == "" {
@@ -548,10 +545,18 @@ fn bw_settings_group_node(b : @view.View, core : Core, ws : () -> String, view :
         name
       }
     }
-    let fr = g.box(fn(box) {
-      @sf.link_row_node(
-        box,
-        fn() { @sf.t("web-pages.plugins.bitwarden.folder") },
+    @sf.row_box_node(
+      g,
+      fn() { @sf.t("web-pages.plugins.bitwarden.folder") },
+      opener=fn(at) {
+        @sf.menu_drag_button(at, count=fn() {
+          let pv = view()
+          let folders = strings(pv, "folders")
+          let cur = text(pv, "folderName")
+          if !flag(pv, "unlocked") && folders.is_empty() && cur == "" { 0 } else {
+            1 + folders.length() + (if cur != "" && !folders.contains(cur) { 1 } else { 0 })
+          }
+        }, search=true) |> ignore
         fn() {
           let pv = @signals.untracked(view)
           let cur = text(pv, "folderName")
@@ -572,10 +577,6 @@ fn bw_settings_group_node(b : @view.View, core : Core, ws : () -> String, view :
           if !has_cur {
             opts.push(@sf.choice(cur, cur))
           }
-          let from : @sf.Beside = match folder_row_ref.val {
-            Some(v) => @sf.Beside::Node(v)
-            None => @sf.Beside::At(0.0, 0.0, 0.0, 0.0)
-          }
           @sf.pick(
             @sf.t("web-pages.plugins.bitwarden.folder"),
             opts,
@@ -589,17 +590,18 @@ fn bw_settings_group_node(b : @view.View, core : Core, ws : () -> String, view :
                 @sf.t("web-pages.plugins.bitwarden.folder"),
               )
             },
-            from~,
+            from=Node(at),
             search=opts.length() > 6,
           )
-        },
-        value=fn() { folder_label(folder_val()) },
-      )
-    })
-    folder_row_ref.val = Some(fr)
+        }
+      },
+      fn(s) {
+        s.value(fn() { folder_label(folder_val()) })
+        s.chevron()
+      },
+    )
     // What a login's URI kept without its own match detection follows on a site's sign-in card (Bitwarden keeps the
     // account's default in each of its clients, not in a sync): the base domain unless set otherwise, as Bitwarden's.
-    let match_row_ref : Ref[@view.View?] = Ref(None)
     let match_label = fn(m : String) {
       match m {
         "1" => @sf.t("web-pages.plugins.bitwarden.matchHost")
@@ -611,17 +613,14 @@ fn bw_settings_group_node(b : @view.View, core : Core, ws : () -> String, view :
       }
     }
     let match_val = fn() { count(view(), "defaultMatch").to_string() }
-    let mr = g.box(fn(box) {
-      @sf.link_row_node(
-        box,
-        fn() { @sf.t("web-pages.plugins.bitwarden.defaultMatch") },
+    @sf.row_box_node(
+      g,
+      fn() { @sf.t("web-pages.plugins.bitwarden.defaultMatch") },
+      opener=fn(at) {
+        @sf.menu_drag_button(at, count=fn() { 6 }) |> ignore
         fn() {
           let cur = @signals.untracked(match_val)
           let opts : Array[@sf.Choice] = ["0", "1", "2", "3", "4", "5"].map(fn(m) { @sf.choice(m, match_label(m)) })
-          let from : @sf.Beside = match match_row_ref.val {
-            Some(v) => @sf.Beside::Node(v)
-            None => @sf.Beside::At(0.0, 0.0, 0.0, 0.0)
-          }
           @sf.pick(
             @sf.t("web-pages.plugins.bitwarden.defaultMatch"),
             opts,
@@ -643,14 +642,16 @@ fn bw_settings_group_node(b : @view.View, core : Core, ws : () -> String, view :
                 @sf.t("web-pages.plugins.bitwarden.defaultMatch"),
               )
             },
-            from~,
+            from=Node(at),
             search=false,
           )
-        },
-        value=fn() { match_label(match_val()) },
-      )
-    })
-    match_row_ref.val = Some(mr)
+        }
+      },
+      fn(s) {
+        s.value(fn() { match_label(match_val()) })
+        s.chevron()
+      },
+    )
     @sf.link_row_node(
       g,
       fn() { @sf.t("web-pages.plugins.bitwarden.disconnect") },
