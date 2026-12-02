@@ -121,7 +121,9 @@ export function heldIn(data: Data, transcriptSpared?: (station: string, key: str
       else if (c.kind === LETTERS) lettersRaised.set(`${c.station}\u0001${c.id}`, Math.max(n, lettersRaised.get(`${c.station}\u0001${c.id}`) ?? 0));
       else data.raiseTranscript(c.station, c.id, n);
     },
-    holes: () => true,
+    // (a transcript's holes and what came after what is held only while it is brought whole: an agent's card asks its
+    // latest page alone, channels.ts `next`)
+    holes: (c) => c.kind !== TRANSCRIPT || transcriptWhole?.(c.station, c.id) === true,
     whole: (c) => c.kind === TRANSCRIPT && transcriptWhole?.(c.station, c.id) === true,
   };
 }

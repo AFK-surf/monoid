@@ -10,7 +10,6 @@ import { Core } from "../src/core.ts";
 import { AUTO_SYNC_WINDOW_MS } from "../src/station/sync.ts";
 import { transcriptOf } from "../src/station/channel-kinds.ts";
 import { HostWire } from "../src/station/wire.ts";
-import { EVICT_AFTER_MS } from "../src/store.ts";
 import type { FakeHost } from "../src/testing.ts";
 import { apply, subscribe, v } from "./helpers.ts";
 import { base, entries, session, started, stationHost, stationReplies, status, threadView } from "./station-fixture.ts";
@@ -105,10 +104,10 @@ test("a_history_shown_is_read_and_kept_and_no_longer_read_once_closed_then_reope
     await s.host.time.pass(500, 10);
     assert.equal(held(), 3);
     assert.ok(streamOf(s).includes("spare=1&open=k2"), streamOf(s));
-    // Closed (and let go of once kept a while: the page, then what it watched): what its stream or summary says of it
-    // reads nothing, what was read stays.
+    // Closed: at once (not once the page is let go of, EVICT_AFTER_MS), what its stream or summary says of it reads
+    // nothing, and what was read stays.
     s.core.receive(ui, { kind: "unsubscribe", id: 1, unsubscribe: true });
-    await s.host.time.pass(2 * EVICT_AFTER_MS + 1_000, 1_000);
+    await s.host.time.pass(500, 10);
     assert.ok(!streamOf(s).includes("open=k2"), streamOf(s));
     const asked = timelines(s.host).length;
     end = 5;
@@ -121,6 +120,62 @@ test("a_history_shown_is_read_and_kept_and_no_longer_read_once_closed_then_reope
     await s.host.time.pass(500, 10);
     assert.deepEqual(timelines(s.host).slice(asked), ["/sessions/k2/timeline?after=2&before=1000000000000000&limit=200&brief=1"]);
     assert.equal(held(), 5);
+    assert.ok(streamOf(s).includes("spare=1&open=k2"), streamOf(s));
+  } finally {
+    s.core.close();
+  }
+});
+
+test("an_agents_card_asks_its_latest_page_once_however_far_what_is_held_is_behind_and_its_history_then_fills_what_is_between", async () => {
+  const answers = threeSessions();
+  const far = { ...session("k2"), transcriptLength: 5001 };
+  answers["GET /sessions"] = [far];
+  answers["GET /sessions/k2"] = { session: far, threads: [], turns: [], jobs: [] };
+  const step = (i: number) => ({ kind: "step", text: `k2-${i}` });
+  const s = await started(answers, 0, undefined, (f) => {
+    stationReplies(f.host, (req) => {
+      const url = new URL(req.url);
+      if (!url.pathname.endsWith("/sessions/k2/timeline")) return undefined;
+      const q = (k: string) => url.searchParams.get(k);
+      const end = Math.min(Number(q("before") ?? 5001), 5001);
+      // (a stretch asked whole `from`..`to`; else what comes after `after`, or the page before `before`)
+      const from = q("from") !== null ? Number(q("from")) : q("after") !== null ? Number(q("after")) + 1 : Math.max(0, end - 200);
+      const to = q("to") !== null ? Number(q("to")) + 1 : q("after") !== null ? Math.min(from + 200, end) : end;
+      return { start: from, end: 5001, entries: Array.from({ length: Math.max(0, to - from) }, (_, i) => step(from + i)) };
+    });
+  });
+  const ui = s.core.connect();
+  try {
+    await s.host.time.pass(500, 10);
+    // What a history once read: its first 101 steps.
+    s.core.inner.data.putItems("transcript", S, "k2", Array.from({ length: 101 }, (_, i) => [i, step(i)] as [number, unknown]));
+    const asked = timelines(s.host).length;
+    // Its card: its latest page alone, nothing between.
+    subscribe(s.core, ui, 1, { topic: "agentCard", station: S, key: "k2" });
+    await s.host.time.pass(2_000, 40);
+    assert.deepEqual(timelines(s.host).slice(asked), ["/sessions/k2/timeline?before=1000000000000000&limit=200&brief=1"]);
+    // Its history: what is between is brought.
+    subscribe(s.core, ui, 2, { topic: "history", station: S, key: "k2" });
+    await s.host.time.pass(5_000, 200);
+    assert.ok(timelines(s.host).length > asked + 1);
+    assert.equal(s.core.inner.data.logCount("transcript", S, "k2", 0, 5000), 5001);
+  } finally {
+    s.core.close();
+  }
+});
+
+test("a_session_said_at_work_is_what_a_message_sent_to_it_waited_for_though_its_live_events_are_not_told", async () => {
+  const s = await started(threeSessions());
+  const live: string[] = [];
+  s.core.inner.sendTrace.onLive = (_station: string, session: string) => void live.push(session);
+  try {
+    await s.host.time.pass(500, 10);
+    s.push("session", { ...session("k2"), process: "warm" });
+    await s.host.time.pass(500, 10);
+    assert.deepEqual(live, []);
+    s.push("session", { ...session("k2"), process: "running", running: true });
+    await s.host.time.pass(500, 10);
+    assert.deepEqual(live, ["k2"]);
   } finally {
     s.core.close();
   }
@@ -252,7 +307,7 @@ for (const [name, keep, replacement] of [
     const held = () => [...s.core.inner.data.logRange("transcript", S, "k2", 0, 2).values()];
     try {
       // Its history shown: read, and kept.
-      subscribe(s.core, ui, 3, { topic: "live", station: S, key: "k2" });
+      subscribe(s.core, ui, 3, { topic: "history", station: S, key: "k2" });
       await s.host.time.pass(500, 10);
       assert.deepEqual(held(), steps(original));
       s.core.inner.data.raiseTranscript(S, "k2", original.length);
@@ -261,7 +316,7 @@ for (const [name, keep, replacement] of [
       assert.match(pending.path, /after=2/);
       // Its history no longer shown (its card let go): what the station tells of it is not taken.
       s.core.receive(ui, { kind: "unsubscribe", id: 3, unsubscribe: true });
-      await s.host.time.pass(2 * EVICT_AFTER_MS + 1_000, 1_000);
+      await s.host.time.pass(500, 10);
       const before = reads;
       timeline = steps([...original.slice(0, keep), ...replacement]);
       s.push("live", { key: "k2", type: "timeline", start: keep, entries: steps(replacement) });
@@ -269,7 +324,7 @@ for (const [name, keep, replacement] of [
       assert.equal(reads, before, "spared transcripts do not make a network request");
       const cached = held();
       assert.deepEqual(cached, steps(original.slice(0, cached.length)), "new items wait until open");
-      subscribe(s.core, ui, 2, { topic: "live", station: S, key: "k2" });
+      subscribe(s.core, ui, 2, { topic: "history", station: S, key: "k2" });
       await s.host.time.pass(2_000, 40);
       assert.deepEqual(held(), timeline);
       pending.took({ _tag: "Success", success: { start: 3, end: 4, entries: steps(["outdated reply"]) } });

@@ -1173,6 +1173,11 @@ export type ViewsEnv = {
   agyRead?: (station: string, key: string | null, name: string) => Effect.Effect<Uint8Array | null, CoreError>;
   /// An agent's history page shown: its transcript to be brought whole (station/topics.ts `historyShown`).
   historyShown?: (station: string, key: string) => void;
+  /// A page let go of its agents' histories (`idle`): its station's stream follows their live events no more.
+  historiesLetGo?: (station: string) => void;
+  /// A page shown again watches an agent's history again (`resume`): brought up to date and followed, as a `live` topic
+  /// shown again is (station/topics.ts `resume`), though a value kept read of it kept it from going idle.
+  historyBack?: (topic: Topic) => void;
   /// A login of a station's as its station last told it (station/machine-logins.ts): the program it is to (gh, gcloud)
   /// and, under way, when it runs out of time; null where it has not been told. What 待处理 says of a login's card.
   loginOf?: (station: string, id: string) => { name: string; ends: number | null } | null;
@@ -1243,6 +1248,8 @@ export function envOf(core: Inner): ViewsEnv {
     cloudDown: () => core.status.cloudDown(),
     held: (station, thread) => core.stationTopics.held(station, thread),
     historyShown: (station, key) => core.stationTopics.historyShown(station, key),
+    historiesLetGo: (station) => core.stations.openEvents(station, false),
+    historyBack: (topic) => core.stationTopics.resume(topic),
     loginOf: (station, id) => {
       const l = logins.held(core.stations.link(station)).logins.find((x) => x.id === id);
       if (!l || typeof l.name !== "string" || l.name === "") return null;
@@ -1503,6 +1510,7 @@ export class Views implements Owner {
     // before: a chat asked by its session, or one whose thread the device has not got yet, learns its thread and its
     // agents after it started, and has no value to go out till they are watched.
     const opening = view.topic === "chat";
+    this.#idle.delete(topicKey(view));
     this.#views.set(topicKey(view), { topic: view, watches: new Map(), opening });
     this.#sync(view);
     this.#historyShown(view);
@@ -1528,6 +1536,14 @@ export class Views implements Owner {
   resume(view: Topic): void {
     // (one let go before its messages were looked for: looked for now, its value kept sent without them meanwhile)
     if (this.#saidSkipped.delete(topicKey(view))) this.#core.store.invalidate(view);
+    // (its agents' histories, let go of as it was: `idle`)
+    if (this.#idle.delete(topicKey(view)) && this.#views.has(topicKey(view))) {
+      untracked(() => this.#sync(view));
+      for (const key of this.#views.get(topicKey(view))?.watches.keys() ?? []) {
+        const topic = JSON.parse(key) as Topic;
+        if (topic.topic === "live") this.#core.historyBack?.(topic);
+      }
+    }
     this.#historyShown(view);
     if (view.topic !== "search" && view.topic !== "archive" && view.topic !== "chatSubchats") return;
     const live = this.#views.get(topicKey(view));
@@ -1538,6 +1554,19 @@ export class Views implements Owner {
   }
 
   idle(view: Topic): void {
+    // Its agents' histories (`live`) let go of at once, not as the page is (EVICT_AFTER_MS): no transcript is kept
+    // current for a page not shown (station/sync.ts `#transcriptSpared`); shown again, they are read up to date (`resume`).
+    this.#idle.add(topicKey(view));
+    const shown = this.#views.get(topicKey(view));
+    const stations = new Set<string>();
+    for (const [key, w] of [...(shown?.watches ?? [])]) {
+      const topic = JSON.parse(key) as Topic;
+      if (topic.topic !== "live") continue;
+      shown!.watches.delete(key);
+      w.drop();
+      stations.add(String(topic.station));
+    }
+    for (const station of stations) this.#core.historiesLetGo?.(station);
     if (view.topic !== "search" && view.topic !== "archive" && view.topic !== "chatSubchats") return;
     const live = this.#views.get(topicKey(view));
     for (const key of live?.watches.keys() ?? []) {
@@ -1560,6 +1589,7 @@ export class Views implements Owner {
   stop(view: Topic): void {
     const key = topicKey(view);
     this.#saidSkipped.delete(key);
+    this.#idle.delete(key);
     const live = this.#views.get(key);
     this.#views.delete(key);
     // (nothing holds the list any more: told again as it is asked again)
@@ -1684,11 +1714,16 @@ export class Views implements Owner {
     this.#seen.touch(`notice ${station}`);
   }
 
+  /// The views kept while nothing shows them (`idle`, till `resume` or they are let go of).
+  readonly #idle = new Set<string>();
+
   /// Watches what the view needs now and lets go of the rest.
   #sync(view: Topic): void {
     const live = this.#views.get(topicKey(view));
     if (!live) return;
-    const wanted = new Map(this.#sources(view, live.opening).map((t) => [topicKey(t), t] as [string, Topic]));
+    // (a page not shown keeps no agent's history current: `idle`)
+    const idle = this.#idle.has(topicKey(view));
+    const wanted = new Map(this.#sources(view, live.opening).filter((t) => !idle || t.topic !== "live").map((t) => [topicKey(t), t] as [string, Topic]));
     for (const [key, w] of [...live.watches]) {
       if (!wanted.has(key)) {
         live.watches.delete(key);

@@ -527,12 +527,12 @@ export class StationsSync {
     this.#links.replayWrites(affected);
   }
 
-  /// Whether a session's transcript is left as it is: nothing shows it (its history, its agent's card, a chat that reads
-  /// what it said in Slack from it: views.ts `#sources`) or reads it. Never swept in the background, nor written from
-  /// what a stream tells (which tells of none but those shown, `spare`): read as it is shown, what came since then, and
-  /// what was read of it before stays on the device.
+  /// Whether a session's transcript is left as it is: no page shown watches its `live` topic (its history, its agent's
+  /// card, a chat that reads what it said in Slack from it: views.ts `#sources`; one let go of lets it go at once,
+  /// views.ts `idle`). Never swept in the background, nor written from what a stream tells (which tells of none but those
+  /// shown, `spare`): read as it is shown, what came since then, and what was read of it before stays on the device.
   #transcriptSpared(address: string, key: string): boolean {
-    return !this.#core.store.inUse({ topic: "live", station: address, key }) && !this.#core.data.transcriptRead(address, key);
+    return !this.#core.store.watched({ topic: "live", station: address, key });
   }
 
   /// Whether a session's transcript shown is brought whole, down to its first entry: its history is shown, or a chat
@@ -2524,6 +2524,12 @@ export class StationsSync {
       this.#held(address, name, data, true, effectiveReadGen);
       if (!again && (name === "job" || name === "job-removed" || name === "session" || name === "session-removed")) {
         this.#workloadsShown(address);
+      }
+      // A session at work: what a message sent to it waited for (send-trace.ts), as its live events said it before the
+      // stream told those of the sessions shown alone (`spare`).
+      if (!again && name === "session" && (get(data, "running") === true || get(data, "process") === "running")) {
+        const key = str(get(data, "key"));
+        if (key !== null) core.sendTrace.onLive(address, key);
       }
       return;
     }

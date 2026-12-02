@@ -205,7 +205,8 @@ export class Channels {
     const held = this.#held.numbers(c);
     if (!c.kind.whole) {
       if (held.length === 0) return { latest: true };
-      if (!this.#holes(c)) return null;
+      // Not kept whole from what is held (an agent's card): its latest page where it goes further, nothing between.
+      if (!this.#holes(c)) return this.#held.head(c) > held[held.length - 1]! ? { latest: true } : null;
       // What came after what is held, a hole in it; what is before all that is held only while it is brought whole
       // (else gone back to as asked): the page before it, down to its first.
       const read = fill.next(held, this.#held.head(c), c.kind.page);

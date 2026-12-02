@@ -3885,6 +3885,8 @@ test("a_stream_gone_while_another_way_is_up_opens_again_with_the_station_still_r
 });
 
 const liveK = { topic: "live", station: ST, key: "k1" };
+/// Its history page: the transcript kept whole from what is held while shown (an agent's card asks its latest page alone).
+const historyK = { topic: "history", station: ST, key: "k1" };
 /// The live topic's value as the core makes it (before the protocol's shapes: these items are only markers).
 const liveOf = (core: J) => topicOf(core, liveK).ok;
 const streamPaths = (host: FakeHost) => host.requests.filter((r) => r.url.includes("/admin/api/events")).map((r) => r.url.replace("https://stillfail.test/admin/api", ""));
@@ -4265,7 +4267,7 @@ test("an_ended_step_goes_once_the_transcript_held_goes_past_it_however_it_came",
   const answers: J = base();
   const s = await ui(answers, (st) => (st.gate.follows = true));
   const { host, core, read } = s;
-  core.receive(1, { kind: "subscribe", id: 1, subscribe: liveK });
+  core.receive(1, { kind: "subscribe", id: 1, subscribe: historyK });
   await read();
   await read();
   const push = (m: J) => s.push("live", { key: "k1", ...m });
@@ -4290,7 +4292,7 @@ test("a_history_held_short_of_where_its_stream_says_keeps_its_steps_in_flight_an
   const answers: J = base();
   const s = await ui(answers, (st) => (st.gate.follows = true));
   const { host, core, read } = s;
-  core.receive(1, { kind: "subscribe", id: 1, subscribe: liveK });
+  core.receive(1, { kind: "subscribe", id: 1, subscribe: historyK });
   await read();
   await read();
   const push = (m: J) => s.push("live", { key: "k1", ...m });
@@ -4522,7 +4524,7 @@ test("what_a_device_lacks_of_a_transcript_after_what_it_holds_is_read_in_the_bac
   const { host, core, read } = s;
   const timelines = () => host.requests.filter((r) => r.url.includes("/sessions/k1/timeline")).map((r) => r.url.replace("https://stillfail.test/admin/api", ""));
   // Its history shown: what a stream tells of it is taken (one not shown is left as it is, sync.ts `#transcriptSpared`).
-  core.receive(s.ui, { kind: "subscribe", id: 9, subscribe: liveK });
+  core.receive(s.ui, { kind: "subscribe", id: 9, subscribe: historyK });
   await read();
   // What it holds: told as it was written.
   s.push("live", { key: "k1", type: "timeline", start: 0, entries: items(0, 3), usage: {} });

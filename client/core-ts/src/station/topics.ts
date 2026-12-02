@@ -150,7 +150,7 @@ export class StationTopics implements Owner {
       host: liveHost || needInitialHost,
       logs: topics.filter((t) => t.topic === "jobLog").map((t) => [t.job as string, t.lines as number] as [string, number]),
       logins: [...new Set(topics.filter((t) => t.topic === "machineLoginScreen").map((t) => t.id as string))],
-      open: [...new Set(topics.filter((t) => t.topic === "live" && this.#core.store.inUse(t)).map((t) => t.key as string))].sort(),
+      open: [...new Set(topics.filter((t) => t.topic === "live" && this.#core.store.watched(t)).map((t) => t.key as string))].sort(),
       rates: this.#core.store.inUse({ topic: "stationRates", station: address }),
     };
   }

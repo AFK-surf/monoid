@@ -561,45 +561,37 @@ export class Admin {
     return json(200, `{"answers":[${answers.join(",")}]}`);
   }
 
-  /// A batch's reads BATCH_AT_ONCE at a time, each answer a line (`{"status":…,"body":…}`) given in the order asked as
-  /// soon as it and those before it are read: a slow page holds back the lines after it, not their reads (one at a
-  /// time, a batch took the sum of its reads: up to 13 s on a desktop, 2026-12-02). A client stopping (the device
-  /// gone, or the iterator let go of) stops every read under way and starts none after them. Each line is as a client
-  /// from before takes it (runtime-compat.ts, as the whole batch's answers are: that one sees a stream, and leaves it as
-  /// it is). Written by hand: an async generator's `return` would wait for the read under way.
+  /// A batch's reads one at a time, each answer a line (`{"status":…,"body":…}`) given as soon as it is read: a page read
+  /// waits for no other, and a client stopping (the device gone, or the iterator let go of) stops the read under way
+  /// and starts none after it. Each line is as a client from before takes it (runtime-compat.ts, as the whole batch's
+  /// answers are: that one sees a stream, and leaves it as it is). Written by hand: an async generator's `return`
+  /// would wait for the read under way.
   private batchLines(r: Request, paths: string[], contentType: string): Answer {
     const stop = new AbortController();
     const signal = r.signal === undefined ? stop.signal : AbortSignal.any([r.signal, stop.signal]);
     const done = { done: true as const, value: undefined };
-    // The reads begun, by place: each let go of once its line is given.
-    const reads: (Promise<Answer> | undefined)[] = [];
-    const begin = (upTo: number) => {
-      while (reads.length < Math.min(upTo, paths.length) && !signal.aborted) {
-        const read = this.batchRead(r, paths[reads.length]!, signal);
-        // (one stopped before its line was asked for is never awaited)
-        read.catch(() => {});
-        reads.push(read);
-      }
-    };
     let i = 0;
     let stopped = false;
-    const end = () => {
-      stopped = true;
-      stop.abort();
-      return done;
-    };
     const it: AsyncIterableIterator<Buffer> = {
       [Symbol.asyncIterator]: () => it,
       next: async () => {
-        if (stopped || signal.aborted || i >= paths.length) return end();
-        const at = i++;
-        begin(at + BATCH_AT_ONCE);
-        const a = await reads[at]!;
-        reads[at] = undefined;
-        if (stopped || signal.aborted) return end();
-        return { done: false, value: Buffer.from(`${batchLine(runtimeCompatible({ ...r, method: "GET", path: pathOf(paths[at]!) }, a))}\n`) };
+        if (stopped || signal.aborted || i >= paths.length) {
+          stopped = true;
+          return done;
+        }
+        const p = paths[i++]!;
+        const a = await this.batchRead(r, p, signal);
+        if (stopped || signal.aborted) {
+          stopped = true;
+          return done;
+        }
+        return { done: false, value: Buffer.from(`${batchLine(runtimeCompatible({ ...r, method: "GET", path: pathOf(p) }, a))}\n`) };
       },
-      return: async () => end(),
+      return: async () => {
+        stopped = true;
+        stop.abort();
+        return done;
+      },
     };
     return { status: 200, headers: { "content-type": contentType, "cache-control": "no-store" }, body: it };
   }
