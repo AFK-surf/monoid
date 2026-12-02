@@ -204,5 +204,9 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     }
     flush_session_md_stores(sess)
   }
+  // what turning a workspace's lock on would sign, changed (`lockDraft`: a station asked, a device left out)
+  if sess.core.take_lock_draft_touched() {
+    emit_topic_refresh(sess, "lockDraft")
+  }
   next_due
 }

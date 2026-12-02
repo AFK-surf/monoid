@@ -37,6 +37,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     "longJobs" => self.evaluate_long_jobs_topic(id, topic)
     "status" => self.evaluate_status_topic(id, topic)
     "lockPrompts" => self.evaluate_lock_prompts_topic(id, topic)
+    "lockDraft" => self.evaluate_lock_draft_topic(id, topic)
     "notices" => self.evaluate_notices_topic(id, topic)
     "notify" => self.evaluate_notify_topic(id, topic)
     "doing" => self.evaluate_doing_topic(id, topic)
