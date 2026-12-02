@@ -67,16 +67,16 @@ fn ClientCore::refresh_subs_for_confirmed_key(
       topic.name == "workspace" || topic.name == "settings" || topic.name == "vaults" ||
       topic.name == "vaultItems" || topic.name == "vaultUses" || topic.name == "fleet" ||
       topic.name == "usage" || topic.name == "usageWorkload" || topic.name == "projects" || topic.name == "project" ||
-      topic.name == "tags" || topic.name == "driveTransfers"
+      topic.name == "tags" || topic.name == "driveTransfers" || topic.name == "newChat" || topic.name == "pick"
     } else if resource_key == "stations:" + ws {
-      topic.name == "stations"
+      topic.name == "stations" || topic.name == "newChat" || topic.name == "pick"
     } else if resource_key.starts_with("chats:") {
       topic.name == "chats" || topic.name == "chatRow" || topic.name == "chatPeek" || topic.name == "chat" ||
       topic.name == "chatJobs" || topic.name == "longJobs" || topic.name == "archive" ||
       topic.name == "search" || topic.name == "chatSearch" || topic.name == "workspaceMarks" ||
       topic.name == "profiles" || topic.name == "profilesOverview" ||
       topic.name == "stationUpdates" || topic.name == "fleet" || topic.name == "usage" ||
-      topic.name == "usageWorkload" || topic.name == "agentRates" || topic.name == "settings" ||
+      topic.name == "usageWorkload" || topic.name == "agentRates" || topic.name == "settings" || topic.name == "newChat" || topic.name == "pick" ||
       // (what a station answers itself, read once it confirmed this viewer's permissions)
       is_station_read_topic(topic.name)
     } else if resource_key.starts_with("chat:") {

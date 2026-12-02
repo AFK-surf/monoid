@@ -150,6 +150,9 @@ fn ClientCore::wire_station_hooks(
   events.set_on_memory_event(fn(name : String, data : base_codec::Json) -> Unit {
     self.station_memory_told(station, name, data)
   })
+  events.set_on_overview_written(fn(st : String) -> Unit {
+    self.choose_overview_came(st)
+  })
 }
 
 fn workload_cache_key_cc(station : String, from_ms : Int64, to_ms : Int64, step_ms : Int) -> String {
