@@ -204,7 +204,7 @@ pub fn WholeSessionsHostBridge::handle_authorized_peer_remote_rpc(
     }
     Ok(_) => ()
   }
-  if station_jobs::is_remote_disk_write_method(method) && st.core.remote_disk_gate.is_paused(host_shim::now_ms()) {
+  if station_jobs::is_remote_disk_write_method(method) && st.core.remote_disk_gate.is_paused() {
     let err_b = station_mesh::encode_peer_answer_err(station_jobs::REMOTE_DISK_LOW_REFUSAL, v2_bytes)
     ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
     return true

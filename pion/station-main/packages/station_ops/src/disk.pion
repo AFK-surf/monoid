@@ -56,16 +56,22 @@ pub fn next_disk_low_paused(paused : Bool, tier : DiskTier) -> Bool {
 /// Caches local disk-tier probes for `cache_ms` (default `DISK_CHECK_CACHE_MS`) with hysteresis
 /// (`next_disk_low_paused`), so incoming remote-task/mirror/upload bursts do at most one `statvfs`
 /// per `cache_ms` while catching sudden low-disk drops promptly.
+///
+/// Always timestamps against its own injected monotonic clock (`now_ms`, wired to
+/// `host_shim::now_ms()` in production daemons) so wall-clock callers and monotonic-clock callers
+/// can never skew the cache.
 pub struct DiskLowGate {
   pub mut paused : Bool
   pub mut has_checked : Bool
   pub mut checked_at_ms : Int64
   pub cache_ms : Int64
   pub probe : () -> DiskTier
+  pub now_ms : () -> Int64
 }
 
 pub fn DiskLowGate::new(
   probe : () -> DiskTier,
+  now_ms : () -> Int64,
   cache_ms~ : Int64 = DISK_CHECK_CACHE_MS,
 ) -> DiskLowGate {
   DiskLowGate::{
@@ -74,11 +80,13 @@ pub fn DiskLowGate::new(
     checked_at_ms: 0L,
     cache_ms: cache_ms,
     probe: probe,
+    now_ms: now_ms,
   }
 }
 
 pub fn DiskLowGate::for_path(
   data_dir : String,
+  now_ms : () -> Int64,
   cache_ms~ : Int64 = DISK_CHECK_CACHE_MS,
 ) -> DiskLowGate {
   DiskLowGate::new(
@@ -88,22 +96,27 @@ pub fn DiskLowGate::for_path(
         None => DiskTier::Ok
       }
     },
+    now_ms,
     cache_ms=cache_ms,
   )
 }
 
-pub fn DiskLowGate::update(self : DiskLowGate, tier : DiskTier, now_ms : Int64) -> Bool {
+pub fn DiskLowGate::update(self : DiskLowGate, tier : DiskTier) -> Bool {
   self.paused = next_disk_low_paused(self.paused, tier)
   self.has_checked = true
-  self.checked_at_ms = now_ms
+  self.checked_at_ms = (self.now_ms)()
   self.paused
 }
 
-pub fn DiskLowGate::is_paused(self : DiskLowGate, now_ms : Int64) -> Bool {
-  if self.has_checked && now_ms - self.checked_at_ms < self.cache_ms {
+pub fn DiskLowGate::is_paused(self : DiskLowGate) -> Bool {
+  let now = (self.now_ms)()
+  if self.has_checked && now - self.checked_at_ms < self.cache_ms {
     return self.paused
   }
-  self.update((self.probe)(), now_ms)
+  self.paused = next_disk_low_paused(self.paused, (self.probe)())
+  self.has_checked = true
+  self.checked_at_ms = now
+  self.paused
 }
 pub fn disk_every(tier : DiskTier) -> Int64 {
   match tier {

@@ -1990,7 +1990,7 @@ fn test_init_pre_handover_with_deps(
     job_notify_ready: [false],
     rig_can_migrate: [true],
     rig_load_failed: [false],
-    remote_disk_gate: station_ops::DiskLowGate::new(fn() -> station_ops::DiskTier { station_ops::DiskTier::Ok }),
+    remote_disk_gate: station_ops::DiskLowGate::new(fn() -> station_ops::DiskTier { station_ops::DiskTier::Ok }, fn() -> Int64 { 0L }),
     sep: "/",
   }
 }

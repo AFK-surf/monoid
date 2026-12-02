@@ -219,7 +219,7 @@ pub fn build_full_describe_base(
     ("primaryOpen", base_codec::json_bool(core.store.is_primary_open())),
     ("activeObjects", base_codec::json_int(core.active_object_count())),
   ]
-  if core.remote_disk_gate.is_paused(now_ms) {
+  if core.remote_disk_gate.is_paused() {
     fields.push(("diskLow", base_codec::json_bool(true)))
   }
   base_codec::json_obj(fields)
@@ -427,7 +427,7 @@ pub fn handle_whole_core_task_rpc(
   params : form::Json,
   eff_now : Int64,
 ) -> Option[Result[form::Json, String]] {
-  if station_jobs::is_remote_disk_write_method(method) && core.remote_disk_gate.is_paused(eff_now) {
+  if station_jobs::is_remote_disk_write_method(method) && core.remote_disk_gate.is_paused() {
     return Some(Err(station_jobs::REMOTE_DISK_LOW_REFUSAL))
   }
   if method == "task.prepare" {

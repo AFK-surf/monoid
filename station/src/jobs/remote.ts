@@ -344,7 +344,7 @@ const REMOTE_SANDBOX_READ_OR_CLEANUP = new Set([
 /// Refusal returned to callers attempting to prepare/start remote tasks, write mirrors, or upload
 /// files to a target station whose data volume is in the low-disk tier.
 export const REMOTE_DISK_LOW_REFUSAL =
-  "target station disk is full (low free space); refusing new remote tasks, mirror writes, and uploads — pick another station from station_list or clean unused mirrors";
+  "target station disk is low (below low-disk threshold); refusing new remote tasks, mirror writes, and uploads — pick another station from station_list or clean unused mirrors";
 
 const REMOTE_DISK_WRITE_METHODS = new Set([
   "task.prepare",

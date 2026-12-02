@@ -710,7 +710,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
         on_runners=Some(fn(w_ms : Int64) -> Unit { sweep_whole_runners_os(ctx, st, w_ms) }),
         on_disk_tier=Some(fn(tier : station_ops::DiskTier) -> Unit {
           let _ = update_replica_disk_tier(ctx, st, tier, wall)
-          let _ = st.core.remote_disk_gate.update(tier, now)
+          let _ = st.core.remote_disk_gate.update(tier)
         }),
       )
       flush_status_watchers(ctx, st, now)

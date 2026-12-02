@@ -122,6 +122,6 @@ test("isRemoteDiskWriteMethod gates task/mirror/upload writes while leaving read
     assert.equal(isRemoteDiskWriteMethod(m), false, `${m} must remain allowed under low disk`);
   }
 
-  assert.match(REMOTE_DISK_LOW_REFUSAL, /disk is full/i);
+  assert.match(REMOTE_DISK_LOW_REFUSAL, /disk is low/i);
   assert.match(REMOTE_DISK_LOW_REFUSAL, /station_list/i);
 });

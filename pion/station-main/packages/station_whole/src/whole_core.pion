@@ -680,12 +680,17 @@ pub fn WholeCore::init_pre_handover(
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
   random_bytes_fn : Option[(Int) -> Result[Bytes, String]] = None,
   clock_ms : Option[() -> Int64] = None,
+  mono_clock_ms : Option[() -> Int64] = None,
   use_mem_rig_log : Bool = false,
   config_file_override : Option[station_ops::ConfigFile] = None,
 ) -> WholeCore {
   let live_clock : () -> Int64 = match clock_ms {
     Some(c) => c
     None => host_shim::wall_ms
+  }
+  let live_mono_clock : () -> Int64 = match mono_clock_ms {
+    Some(c) => c
+    None => live_clock
   }
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let effective_job_fs = match job_fs {
@@ -880,7 +885,7 @@ pub fn WholeCore::init_pre_handover(
     job_notify_ready: job_notify_ready,
     rig_can_migrate: rig_can_migrate,
     rig_load_failed: rig_load_failed,
-    remote_disk_gate: station_ops::DiskLowGate::for_path(config.data_dir),
+    remote_disk_gate: station_ops::DiskLowGate::for_path(config.data_dir, live_mono_clock),
     sep: sep,
   }
 }

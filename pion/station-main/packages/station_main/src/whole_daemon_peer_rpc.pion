@@ -711,7 +711,7 @@ fn WholeDaemonRuntime::on_stream_start(self : WholeDaemonRuntime, ctx : DaemonCt
         None => ()
       }
       if method == "sync.put" || method == "file.put" {
-        if st.core.remote_disk_gate.is_paused(host_shim::now_ms()) {
+        if st.core.remote_disk_gate.is_paused() {
           return StreamStartAction::Reject(station_jobs::REMOTE_DISK_LOW_REFUSAL)
         }
         return StreamStartAction::BufferBinary(station_jobs::DIRSYNC_PACKED_MAX + 65536)

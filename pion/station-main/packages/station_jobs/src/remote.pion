@@ -27,7 +27,7 @@ pub let DIRSYNC_PACKED_MAX : Int = DIRSYNC_RAW_MAX + (1024 * 1024)
 
 /// Refusal returned to callers attempting to prepare/start remote tasks, write mirrors, or upload
 /// files to a target station whose data volume is in the low-disk tier.
-pub let REMOTE_DISK_LOW_REFUSAL : String = "target station disk is full (low free space); refusing new remote tasks, mirror writes, and uploads — pick another station from station_list or clean unused mirrors"
+pub let REMOTE_DISK_LOW_REFUSAL : String = "target station disk is low (below low-disk threshold); refusing new remote tasks, mirror writes, and uploads — pick another station from station_list or clean unused mirrors"
 
 /// Inbound peer remote-task RPC methods that allocate disk or start new remote work and must be
 /// refused under low disk (read, stop, download, and mirror/session cleanup stay allowed).
