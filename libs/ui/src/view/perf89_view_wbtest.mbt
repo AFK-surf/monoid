@@ -237,3 +237,49 @@ test "perf89: order_holders stamp memoization matches reference on deep unordere
   assert_true(tree.order_holders() is None, msg="5 distinct holders must return None")
   tree.dispose()
 }
+
+///|
+test "perf89: lent_delete_slot and lent_update_slot preserve wraparound collision clusters" {
+  // With cap=16 (mask=15) and multiplier 0x9e3779b1 (=== 1 mod 16), home(k) == k & 15.
+  // Cluster across wraparound boundary [15 -> 0 -> 1 -> 2]:
+  //   slot 15: key 15 (home 15), val 0
+  //   slot  0: key 31 (home 15), val 1
+  //   slot  1: key  1 (home  1), val 2  (must stay pinned at its home slot 1!)
+  //   slot  2: key 47 (home 15), val 3  (must jump over slot 1 into slot 0 when 15 is deleted!)
+  let keys = FixedArray::make(16, -1)
+  let vals = FixedArray::make(16, -1)
+  lent_insert_slot(keys, vals, 15, 0)
+  lent_insert_slot(keys, vals, 31, 1)
+  lent_insert_slot(keys, vals, 1, 2)
+  lent_insert_slot(keys, vals, 47, 3)
+  assert_eq(keys[15], 15)
+  assert_eq(keys[0], 31)
+  assert_eq(keys[1], 1)
+  assert_eq(keys[2], 47)
+
+  assert_true(lent_delete_slot(keys, vals, 15))
+  // Key 31 shifts 0 -> 15, key 1 stays at home slot 1, key 47 jumps 2 -> 0, slot 2 becomes empty (-1).
+  assert_eq(keys[15], 31)
+  assert_eq(vals[15], 1)
+  assert_eq(keys[0], 47)
+  assert_eq(vals[0], 3)
+  assert_eq(keys[1], 1)
+  assert_eq(vals[1], 2)
+  assert_eq(keys[2], -1)
+  assert_eq(vals[2], -1)
+
+  assert_eq(lent_index_get(keys, vals, 15), -1)
+  assert_eq(lent_index_get(keys, vals, 31), 1)
+  assert_eq(lent_index_get(keys, vals, 1), 2)
+  assert_eq(lent_index_get(keys, vals, 47), 3)
+
+  // Update swapped index on wrapped key 47 (3 -> 0) and verify duplicate `-2` handling.
+  assert_true(lent_update_slot(keys, vals, 47, 3, 0))
+  assert_eq(lent_index_get(keys, vals, 47), 0)
+  lent_insert_slot(keys, vals, 31, 9) // marks key 31 as duplicate `-2`
+  assert_eq(lent_index_get(keys, vals, 31), -2)
+  assert_true(lent_update_slot(keys, vals, 31, 9, 4)) // `-2` remains valid `-2`
+  assert_eq(lent_index_get(keys, vals, 31), -2)
+  assert_false(lent_delete_slot(keys, vals, 31)) // `-2` deletion falls back cleanly
+}
+

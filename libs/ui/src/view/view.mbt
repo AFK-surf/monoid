@@ -1143,7 +1143,10 @@ pub struct Tree {
   /// was, a run of it moved whole, is that node's, not one made at its index since (Tree::order_from)
   order_gen : Array[Int]
   /// by each node's index, where it was in the run of the order being made again (Tree::order_from), and whether
-  /// something it holds changed in what it holds since (`order_stamp` as of the last change worked out: Tree::order_again)
+  /// something it holds changed in what it holds since (`order_stamp` as of the last change worked out: Tree::order_again).
+  /// Note: `Tree::order_holders` also borrows `order_changed` with a temporary `order_stamp` increment to memoize
+  /// ancestor walks; `Tree::order_again` always increments `order_stamp` again before populating `order_changed` for
+  /// `ordered_keeping`, so do not read `order_changed` between `order_holders` and `order_again`'s next stamp bump.
   priv order_was : Array[Int]
   priv order_changed : Array[Int]
   priv mut order_stamp : Int

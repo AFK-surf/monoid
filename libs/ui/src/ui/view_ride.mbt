@@ -2422,6 +2422,9 @@ let list_ride_at : Array[Int] = []
 /// first, then from its last back: what moves the whole of it (a page sliding) moves its first, and what changes in it as
 /// it stays (a mark turning, a line coming in) is most often at its foot, so a list that changed is found to have soon.
 /// `inst` and `moves` are as many as gathered (said by the caller).
+/// Invariant for the `same_clip` fast path: `moves` must equal `ride_moves_fast(inst, k_clip)` for every non-header
+/// instance (and `0` for kind-13 headers), guaranteed by every `RideKept` construction site (`Ctx::ride_end` and
+/// `Ctx::list_ride_end`).
 fn list_ride_same(
   src : FixedArray[Double],
   at : Array[Int],
