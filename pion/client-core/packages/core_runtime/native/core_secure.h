@@ -56,7 +56,11 @@ typedef struct cs_frame {
 static pthread_mutex_t cs_lock = PTHREAD_MUTEX_INITIALIZER;
 static cs_frame *cs_first, *cs_last;
 // Held across what changes what is kept and what a delete marks: a migration's write-back (with its look at the mark),
-// a set's write and its taking the mark away, and a delete. Never across what asks the person.
+// a set's write and its taking the mark away, and a delete. Never across what asks the person. (`core_secure_posix.c`
+// answers every call on the core's thread and migrates nothing, so it never takes it: GCC's `-Wunused-variable`.)
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((unused))
+#endif
 static pthread_mutex_t cs_keep_lock = PTHREAD_MUTEX_INITIALIZER;
 // Bumped by open and close: an answer to a call made under another is dropped.
 static uint64_t cs_gen = 1;
