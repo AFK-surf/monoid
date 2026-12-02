@@ -2,12 +2,14 @@
 // shared with that workspace, and the answers that workspace's sessions are owed, never those of another workspace
 // the same station is in. And a removal owed for a workspace a chat is in again never erases the row it has now.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import type { Clock } from "effect";
 import { Cloud } from "../src/cloud/state.ts";
 import { Refused } from "../src/jobs/remote.ts";
+import { XSHARE_IDLE_MS } from "../src/store/rows.ts";
 import { ChatShares } from "../src/xshare/index.ts";
 
 const A = "a".repeat(64);
@@ -86,8 +88,9 @@ function network(stateOf: Record<string, unknown> = {}) {
   let failing: ((to: string, request: any) => boolean) | null = null;
   /// What got through, in order.
   const sent: { from: string; to: string; request: any }[] = [];
-  const make = (id: string, rosters: Roster[]): Node => {
-    const dir = mkdtempSync(join(tmpdir(), "xshare-caller-"));
+  /// A station; given `dir`, the same station started again on what it kept there.
+  const make = (id: string, rosters: Roster[], o: { dir?: string; clock?: Clock.Clock } = {}): Node => {
+    const dir = o.dir ?? mkdtempSync(join(tmpdir(), "xshare-caller-"));
     if (stateOf[id] !== undefined) {
       mkdirSync(join(dir, "xshare"), { recursive: true });
       writeFileSync(join(dir, "xshare", "state.json"), JSON.stringify(stateOf[id]));
@@ -97,6 +100,7 @@ function network(stateOf: Record<string, unknown> = {}) {
       data: dir,
       store: node.store as any,
       cloud: cloudOf(id, rosters),
+      clock: o.clock,
       chatWs: (chat) => node.chatWs.get(chat) ?? rosters[0]!.workspace,
       ask: async (to, request) => {
         const other = nodes.get(to);
@@ -255,6 +259,15 @@ test("a removal owed for a workspace the chat is in again is dropped, never sent
   await Promise.all([x.xshare.close(), p.xshare.close()]);
 });
 
+/// A send whose answer the test gives: `reached` once it reached the transport.
+const held = () => {
+  let settle!: { resolve: (v: unknown) => void; reject: (e: Error) => void };
+  let went!: () => void;
+  const reached = new Promise<void>((r) => (went = r));
+  const answer = new Promise((resolve, reject) => (settle = { resolve, reject }));
+  return { reached, settle, transport: () => (went(), answer) };
+};
+
 test("overlapping sends of one session each keep or undo their own reply grant, never another's", async () => {
   const Y = "y".repeat(64);
   const net = network();
@@ -269,14 +282,6 @@ test("overlapping sends of one session each keep or undo their own reply grant, 
   await p.xshare.trust(W3, "Three", Y, "y");
   await net.settle(x, y, p);
 
-  /// A send whose answer the test gives: `went` once it reached the transport.
-  const held = () => {
-    let settle!: { resolve: (v: unknown) => void; reject: (e: Error) => void };
-    let went!: () => void;
-    const reached = new Promise<void>((r) => (went = r));
-    const answer = new Promise((resolve, reject) => (settle = { resolve, reject }));
-    return { reached, settle, transport: () => (went(), answer) };
-  };
   const message = (to: string, toWorkspace: string) => ({ method: "session.message" as const, session: "s1", to, toWorkspace, workspace: W2, text: "hi" });
   const answer = (from: Node, as: string) => p.xshare.outside(from.id, { method: "session.message", session: "c", to: "s1", toWorkspace: W2, as, text: `from ${as}` }, W2);
   const grants = () => JSON.parse(readFileSync(join(p.dir, "xshare", "state.json"), "utf8")).replies.s1 ?? [];
@@ -327,4 +332,96 @@ test("overlapping sends of one session each keep or undo their own reply grant, 
   assert.equal(p.inbox.length, 3);
   assert.deepEqual(grants(), [`${W3}/${Y}`, `${W1}/${X}`]);
   await Promise.all([x.xshare.close(), y.xshare.close(), p.xshare.close()]);
+});
+
+/// P (W2) whose session s1 writes to X's W1 chat; X answers it as W1.
+async function writer(o: { clock?: Clock.Clock } = {}) {
+  const net = network();
+  const w1 = roster(W1, "One", X);
+  const w2 = roster(W2, "Two", P);
+  const x = net.make(X, [w1]);
+  const p = net.make(P, [w2], { clock: o.clock });
+  await p.xshare.trust(W1, "One", X, "x");
+  await net.settle(x, p);
+  // What it wrote so far is on disk (a test starting it again, or breaking its file, does so after).
+  await (p.xshare as unknown as { file?: { written(): Promise<void> } }).file?.written();
+  const send = (on: Node, transport: () => Promise<unknown>) =>
+    on.xshare.send(X, { method: "session.message", session: "s1", to: "cx", toWorkspace: W1, workspace: W2, text: "hi" }, transport);
+  const answer = (on: Node) => on.xshare.outside(X, { method: "session.message", session: "c", to: "s1", toWorkspace: W2, as: W1, text: "back" }, W2);
+  const onDisk = () => {
+    try {
+      return JSON.parse(readFileSync(join(p.dir, "xshare", "state.json"), "utf8")).replies?.s1 ?? [];
+    } catch {
+      return [];
+    }
+  };
+  return { net, x, p, w2, send, answer, onDisk };
+}
+
+test("a send's reply grant is kept on disk only once its station took it: started again before that, the station refuses the answer", async () => {
+  const { net, x, p, w2, send, answer, onDisk } = await writer();
+  const inFlight = held();
+  const sent = send(p, inFlight.transport);
+  await inFlight.reached;
+  // While it goes, X's answer is taken (from memory)…
+  await answer(p);
+  assert.equal(p.inbox.length, 1);
+  // …but the station stops before X took it (what it had written is on disk), and starts again: nothing lets X answer.
+  await p.xshare.close();
+  assert.deepEqual(onDisk(), [], "nothing is written before X took the message");
+  const again = net.make(P, [w2], { dir: p.dir });
+  await assert.rejects(answer(again), /shares no chat with your workspace/);
+  assert.equal(again.inbox.length, 0);
+  // (the send never got through: the first process is gone)
+  inFlight.settle.reject(new Error("station stopped"));
+  await assert.rejects(sent, /station stopped/);
+  assert.deepEqual(onDisk(), []);
+  // Sent again and taken: kept, and a station started again takes X's answer.
+  await send(again, async () => ({ ok: true }));
+  await again.xshare.close();
+  assert.deepEqual(onDisk(), [`${W1}/${X}`]);
+  const third = net.make(P, [w2], { dir: p.dir });
+  await answer(third);
+  assert.equal(third.inbox.length, 1);
+  await Promise.all([x.xshare.close(), third.xshare.close()]);
+});
+
+test("a grant that cannot be written is kept while the station runs and lost (refused) once it starts again", async () => {
+  const { net, x, p, w2, send, answer } = await writer();
+  // state.json cannot be written (a directory where the file goes).
+  const file = join(p.dir, "xshare", "state.json");
+  rmSync(file, { force: true });
+  mkdirSync(file, { recursive: true });
+  // The send still goes (the message was taken), and the answer is taken while this process runs.
+  await send(p, async () => ({ ok: true }));
+  await answer(p);
+  assert.equal(p.inbox.length, 1);
+  await p.xshare.close();
+  // Started again: nothing on disk lets X answer, the safe way.
+  const again = net.make(P, [w2], { dir: p.dir });
+  await assert.rejects(answer(again), /shares no chat with your workspace/);
+  await Promise.all([x.xshare.close(), again.xshare.close()]);
+});
+
+test("a grant past its six hours is live again as soon as a new send goes, so a quick answer is taken", async () => {
+  const { testClock } = await import("./hub-fakes.ts");
+  const time = testClock();
+  const { x, p, send, answer } = await writer({ clock: time.clock });
+  await send(p, async () => ({ ok: true }));
+  await answer(p);
+  assert.equal(p.inbox.length, 1);
+  // Six hours and more without a word: lapsed.
+  await time.adjust(XSHARE_IDLE_MS + 60_000);
+  await assert.rejects(answer(p), /shares no chat with your workspace/);
+  // Written to again: X's answer before the send returns is taken.
+  const inFlight = held();
+  const sent = send(p, inFlight.transport);
+  await inFlight.reached;
+  await answer(p);
+  assert.equal(p.inbox.length, 2);
+  inFlight.settle.resolve({ ok: true });
+  await sent;
+  await answer(p);
+  assert.equal(p.inbox.length, 3);
+  await Promise.all([x.xshare.close(), p.xshare.close()]);
 });

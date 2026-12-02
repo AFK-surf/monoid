@@ -1019,7 +1019,8 @@ pub fn xshare_reconcile_host_with(
 /// `state.roster[list_key]` (1:1 with Node `station/src/xshare/index.ts:562-570`).
 /// Serializes pushes per `(own_ws, host_station, target_ws)` tuple so a join followed by a leave
 /// before the first ack never skips the correcting push or overwrites a newer hash with a stale one.
-/// Returns `true` when an `xshare.roster` RPC was dispatched.
+/// Returns `true` while an `xshare.roster` RPC is in flight for the tuple (dispatched now, or already in flight with a
+/// recheck queued here): its persisted ack finishes the tuple's work.
 pub fn xshare_push_roster_if_changed_with(
   xshare : XshareState,
   read_state : () -> Result[base_codec::Json, String],
@@ -1035,7 +1036,7 @@ pub fn xshare_push_roster_if_changed_with(
   let list_key = own_ws + "/" + host_station + "/" + target_ws
   if xshare.roster_inflight.contains(list_key) {
     xshare.roster_recheck.set(list_key, true)
-    return false
+    return true
   }
   let cur = match read_state() {
     Ok(j) => j

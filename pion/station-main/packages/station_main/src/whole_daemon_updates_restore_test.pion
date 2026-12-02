@@ -1485,8 +1485,8 @@ test "pr9825 round-5 P2-2: Pion guest serializes roster pushes per tuple so join
   //    Serialized push MUST NOT send a concurrent RPC yet; it marks recheck pending.
   cur_hash = "hash-v1"
   cur_stations = stations_v1
-  if push_now() || pushes.length() != 1 {
-    panic("second push must not run concurrently while first push is in flight")
+  if !push_now() || pushes.length() != 1 {
+    panic("second push must not run concurrently while first push is in flight (and must report it in flight)")
   }
 
   // 3. First ack arrives -> persists hash-v2, then immediately rechecks live roster (hash-v1)
@@ -1841,5 +1841,79 @@ test "pr9825 round-8 P2: Pion keeps its backoff after a listed tuple until its r
   reconcile()
   if roster_calls != 2 || retry_count != 1 || xs.retry_backoff_ms != UPD_RESTORE_XSHARE_RETRY_BASE_MS {
     panic("a done roster push must reset the backoff, backoff=" + xs.retry_backoff_ms.to_string())
+  }
+}
+
+test "pr9825 round-9 P2: Pion keeps its backoff when a list completes while the tuple's roster push is still in flight" {
+  let initial = base_codec::json_obj([
+    ("hosts", base_codec::json_obj([
+      ("ws-w2/st-x/ws-w3", base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-w3")),
+        ("name", base_codec::json_str("Beta")),
+        ("stationName", base_codec::json_str("studio")),
+        ("as", base_codec::json_str("ws-w2")),
+      ])),
+    ])),
+  ])
+  let cell : Array[base_codec::Json] = [initial]
+  let xs = XshareState::new()
+  xs.retry_backoff_ms = 16000L
+  let roster_acks : Array[(Result[base_codec::Json, String]) -> Unit] = []
+  let mut retry_count = 0
+  let list_reply = Ok(base_codec::json_obj([("result", base_codec::json_obj([
+    ("from", base_codec::json_str("ws-w3")),
+    ("fromName", base_codec::json_str("Beta")),
+    ("chats", base_codec::json_arr([
+      base_codec::json_obj([
+        ("chat", base_codec::json_str("c3")),
+        ("title", base_codec::json_str("Shared W3")),
+        ("link", base_codec::json_str("https://app.still.fail/o/ws-w3/st-x/c3")),
+        ("write", base_codec::json_bool(false)),
+        ("version", base_codec::json_int(1)),
+      ]),
+    ])),
+  ]))]))
+  let stations : Array[base_codec::Json] = [base_codec::json_obj([("id", base_codec::json_str("st-self")), ("name", base_codec::json_str("self"))])]
+  let reconcile = fn() -> Unit {
+    xs.listed.remove("ws-w2/st-x/ws-w3")
+    xshare_reconcile_host_with(
+      xs,
+      fn() -> Result[base_codec::Json, String] { Ok(cell[0]) },
+      fn(ns : base_codec::Json) -> Result[Unit, String] {
+        cell[0] = ns
+        Ok(())
+      },
+      "st-self",
+      true,
+      true,
+      [],
+      fn() -> Option[(Array[base_codec::Json], String)] { Some((stations, "hash-v1")) },
+      fn(_p : String, _r : base_codec::Json, _cb : (Result[base_codec::Json, String]) -> Unit) -> Int64 { 0L },
+      fn(_a : Int64) -> Unit { () },
+      fn(_peer : String, _target : String, req : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+        match live_json_str_f(req, "method") {
+          Some("xshare.list") => cb(list_reply)
+          Some("xshare.roster") => roster_acks.push(cb)
+          _ => panic("unexpected request")
+        }
+      },
+      fn() -> Unit { () },
+      fn(_w : String, _h : String, _t : String) -> Unit { retry_count = retry_count + 1 },
+      "ws-w2",
+      "ws-w2",
+      "st-x",
+      "ws-w3",
+    )
+  }
+  // 1. First list: persisted, roster push in flight. Second list completes meanwhile: the backoff stays.
+  reconcile()
+  reconcile()
+  if roster_acks.length() != 1 || xs.retry_backoff_ms != 16000L {
+    panic("a list completing while the roster push is in flight must keep the backoff: pushes=" + roster_acks.length().to_string() + " backoff=" + xs.retry_backoff_ms.to_string())
+  }
+  // 2. The roster ack arrives and is persisted: now the backoff is reset.
+  roster_acks[0](Ok(base_codec::json_obj([("result", base_codec::json_obj([("ok", base_codec::json_bool(true))]))])))
+  if retry_count != 0 || xs.retry_backoff_ms != UPD_RESTORE_XSHARE_RETRY_BASE_MS {
+    panic("the roster push's persisted ack must reset the backoff, backoff=" + xs.retry_backoff_ms.to_string())
   }
 }

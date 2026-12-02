@@ -160,9 +160,10 @@ export class ChatShares {
   /// Shares that lapsed by this time were told of (their views changed); the next to lapse is waited for.
   private lapsed = 0;
   private lapsing: (() => void) | null = null;
-  /// Reply grants (`<session>\n<workspace>/<station>`) added for sends still in flight, none of them answered yet: each
-  /// send commits or rolls back its own grant, never another's (a grant a send already took stays).
-  private provisional = new Map<string, number>();
+  /// Reply grants of sends still in flight (`<session>\n<workspace>/<station>` → how many): kept in memory alone, so
+  /// an answer that comes before its send returns is taken, and one never sent (the station stopped meanwhile, or the
+  /// send failed) leaves nothing on disk.
+  private pending = new Map<string, number>();
 
   constructor(deps: XshareDeps) {
     this.deps = deps;
@@ -210,10 +211,6 @@ export class ChatShares {
     return done;
   }
 
-  /// state.json written through, settled (written or failed, which is logged): what a send waits for before it goes.
-  private written(): Promise<void> {
-    return this.writeState().catch(() => undefined);
-  }
 
   /// The workspace this station was enrolled in first: what was kept before workspaces were told apart is its.
   private home(): string | null {
@@ -370,35 +367,26 @@ export class ChatShares {
     if (session === null || toWorkspace === null || (!address.outside && toWorkspace === as)) return send(addressed);
     const grant = `${toWorkspace}/${station}`;
     const key = `${session}\n${grant}`;
-    const state = this.readState();
-    // Taken by an earlier send that went: that one's to keep, whatever this one does; only its use is noted, once it goes.
-    if ((state.replies[session] ?? []).includes(grant) && !this.provisional.has(key)) {
-      const answer = await send(addressed);
-      await this.noteSent(session, station, toWorkspace);
-      return answer;
-    }
-    // Taken before it goes (the answer may come before the send returns), on disk first; this send's own to undo.
-    this.provisional.set(key, (this.provisional.get(key) ?? 0) + 1);
-    await this.noteSent(session, station, toWorkspace);
+    // While it goes, the answer is taken from memory; once that station took it, the grant is kept (written).
+    this.pending.set(key, (this.pending.get(key) ?? 0) + 1);
     let answer: Json;
     try {
       answer = await send(addressed);
-    } catch (e) {
-      const left = (this.provisional.get(key) ?? 0) - 1;
-      if (left > 0) this.provisional.set(key, left);
-      else if (this.provisional.delete(key)) await this.dropGrant(session, grant);
-      throw e;
+    } finally {
+      const left = (this.pending.get(key) ?? 0) - 1;
+      if (left > 0) this.pending.set(key, left);
+      else this.pending.delete(key);
     }
-    // Went: the grant is kept, whatever the other sends of it still in flight do.
-    this.provisional.delete(key);
+    // Not written (a full disk: logged), it is kept until the station stops, then lost: its answers refused till the
+    // session writes there again.
+    await this.keepGrant(session, grant).catch(() => undefined);
     return answer;
   }
 
-  /// Session `session` wrote to workspace `workspace` on `station`: that station may answer it for that workspace.
-  /// Settles once written.
-  private noteSent(session: string, station: string, workspace: string): Promise<void> {
+  /// Session `session` wrote to `grant` (`<workspace>/<station>`), which took it: that station may answer it for that
+  /// workspace from now. Settles once written.
+  private keepGrant(session: string, grant: string): Promise<void> {
     const state = this.readState();
-    const grant = `${workspace}/${station}`;
     const had = state.replies[session] ?? [];
     if (!had.includes(grant)) state.replies[session] = [...had, grant];
     state.answered[session] = { ...state.answered[session], [grant]: this.time.now() };
@@ -407,28 +395,20 @@ export class ChatShares {
       delete state.replies[k];
       delete state.answered[k];
     }
-    return this.written();
-  }
-
-  /// A grant a send took that did not go, and that no other send took meanwhile: gone (only that one).
-  private dropGrant(session: string, grant: string): Promise<void> {
-    const state = this.readState();
-    const left = (state.replies[session] ?? []).filter((g) => g !== grant);
-    if (left.length > 0) state.replies[session] = left;
-    else delete state.replies[session];
-    const at = state.answered[session];
-    if (at !== undefined) {
-      delete at[grant];
-      if (Object.keys(at).length === 0 || left.length === 0) delete state.answered[session];
-    }
-    return this.written();
+    return this.writeState();
   }
 
   /// Whether `station` may currently answer session `session` here for its workspace `as` (read-only check without
   /// extending TTL): the session wrote to that workspace on that station.
   private canAnswer(session: string, station: string, as: string): boolean {
-    const state = this.readState();
     const grant = `${as}/${station}`;
+    return this.pending.has(`${session}\n${grant}`) || this.kept(session, grant);
+  }
+
+  /// Whether `grant` of session `session` is kept and live: written once its station took a message, and it or that
+  /// station spoke within XSHARE_IDLE_MS.
+  private kept(session: string, grant: string): boolean {
+    const state = this.readState();
     if (!(state.replies[session] ?? []).includes(grant)) return false;
     return this.time.now() - (state.answered[session]?.[grant] ?? 0) < XSHARE_IDLE_MS;
   }
@@ -437,9 +417,12 @@ export class ChatShares {
   /// one of them spoke within XSHARE_IDLE_MS (which it does now, from when it goes on).
   private answers(session: string, station: string, as: string): boolean {
     if (!this.canAnswer(session, station, as)) return false;
-    const state = this.readState();
-    (state.answered[session] ??= {})[`${as}/${station}`] = this.time.now();
-    void this.written();
+    // A kept grant goes on from now; one only pending is written once its send returns.
+    const grant = `${as}/${station}`;
+    if (this.kept(session, grant)) {
+      (this.readState().answered[session] ??= {})[grant] = this.time.now();
+      void this.writeState().catch(() => undefined);
+    }
     return true;
   }
 
