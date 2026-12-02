@@ -586,11 +586,10 @@ test "profiles_list: workspace rows show each profile's station cleanly at 390pt
 ///|
 test "workspace profiles list: long station name with long creditsText at 320pt 1.3x and missing station pass audit" {
   let st_long : Json = {
-    "address": "ws1/long",
-    "id": "long",
+    "station": "ws1/long",
     "name": "production-workstation-cluster-east-01",
     "online": true,
-    "emoji": "🖥️",
+    "emoji": "",
     "icon": "",
   }
   let items : Array[Json] = [
