@@ -614,7 +614,7 @@ export const AgentsLive = (control: Control) =>
         linkAt: (station, ws, chat) => hub.linkAt(station, ws, chat) ?? null,
         // As its messages are headed (sender: as the chat list calls it).
         // (as the one chat its share gives is named: never its session's latest chat, which may not be shared)
-        title: (chat) => sharedTitle(hub, chat),
+        title: (chat, thread) => sharedTitle(hub, chat, thread),
         touches: (request) => chatsTouched(hub, request),
         // A read of another workspace's station is answered as its workspace (`as`) reaches: the one chat a share
         // gives (sessions/others.ts shareThreadOf), what xshare checked it may.

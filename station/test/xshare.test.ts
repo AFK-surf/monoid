@@ -701,7 +701,7 @@ test("legacy hosted.told[station] upgrade delivers removal to W2 even after deli
     }),
   );
   const store = new Shares();
-  store.setChatShare("c1", [{ workspace: W4, name: "Four" }], false, "a@x");
+  store.setChatShare("c1", [{ workspace: W4, name: "Four" }], false, "a@x", 2);
   const sent: { to: string; workspace: string; gone: boolean; from?: string }[] = [];
   let failW2 = true;
   const x = new ChatShares({
@@ -1300,7 +1300,7 @@ test("round-6 P2-2: pre-PR hosted record without `from` still sends W3 removal w
   );
 
   const xShares = new Shares();
-  xShares.setChatShare("c_move", [{ workspace: W2, name: "Target" }], true, "a@x");
+  xShares.setChatShare("c_move", [{ workspace: W2, name: "Target" }], true, "a@x", 6);
   const offline = new Set<string>([Q]);
   const nodes = new Map<string, ChatShares>();
 

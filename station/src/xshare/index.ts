@@ -97,7 +97,8 @@ export type XshareDeps = {
   link: (chat: string) => string | null;
   /// A chat's link on another station of workspace `ws` (where a chat of this one was handed over to).
   linkAt?: (station: string, ws: string, chat: string) => string | null;
-  title: (chat: string) => string;
+  /// (`thread`: the chat its share gives, as taken with the share: named by that chat, never one looked up again)
+  title: (chat: string, thread?: number | null) => string;
   /// The chats (by the session keys their links name) a session.* request of another station reads or writes in.
   touches: (request: Record<string, unknown>) => string[];
   /// Where session.* requests go once allowed (as they do from the stations of this workspace, for any of its chats).
@@ -554,7 +555,7 @@ export class ChatShares {
     for (const [chat, share] of shares) {
       const link = this.deps.link(chat);
       if (link === null) continue;
-      const title = this.deps.title(chat);
+      const title = this.deps.title(chat, share.thread);
       // Of the workspace it is in.
       const from = this.chatWs(chat) ?? "";
       const hash = hashOf({ to: share.to.map((t) => t.workspace).sort(), write: share.write, title, link, ...(from !== "" ? { from } : {}) });
@@ -593,7 +594,8 @@ export class ChatShares {
         hosted.hash = hash;
       }
       if (from !== "") hosted.from = from;
-      const audience = this.audience(share);
+      // (a share kept with no chat, from before the chat was kept with it, gives none: its stations are told it is gone)
+      const audience = share.thread === null ? new Map<string, [string, string]>() : this.audience(share);
       // A removal still owed for the workspace the chat is in again is superseded: its stations are told the current
       // row instead (sent late, it would erase that row).
       this.dropSuperseded(hosted, from, audience);
@@ -949,7 +951,7 @@ export class ChatShares {
       const link = this.deps.link(chat);
       if (link === null) continue;
       const hosted = state.hosted[chat];
-      chats.push({ chat, title: this.deps.title(chat), link, write: share.write, version: hosted?.version ?? 0 });
+      chats.push({ chat, title: this.deps.title(chat, share.thread), link, write: share.write, version: hosted?.version ?? 0 });
       if (hosted) {
         for (const ws of workspaces) if (share.to.some((t) => t.workspace === ws)) hosted.told[`${ws}/${peer}`] = hosted.version;
       }
@@ -1115,8 +1117,8 @@ export class ChatShares {
       for (const [chat, share] of this.deps.store.chatShares()) {
         const ws = this.chatWs(chat);
         const link = this.deps.link(chat);
-        if (ws === null || ws === of || link === null || !share.to.some((t) => t.workspace === of)) continue;
-        ours.push({ workspace: ws, workspaceName: this.nameOf(ws), station: me, chat, title: this.deps.title(chat), link, write: share.write, version: state.hosted[chat]?.version ?? 0, as: of });
+        if (share.thread === null || ws === null || ws === of || link === null || !share.to.some((t) => t.workspace === of)) continue;
+        ours.push({ workspace: ws, workspaceName: this.nameOf(ws), station: me, chat, title: this.deps.title(chat, share.thread), link, write: share.write, version: state.hosted[chat]?.version ?? 0, as: of });
       }
     }
     return [...theirs, ...ours].sort((a, b) => b.version - a.version);

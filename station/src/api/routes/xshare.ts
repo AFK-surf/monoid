@@ -49,7 +49,7 @@ export const routes = ({ xshare, store }: { xshare?: ChatShares; store?: Store }
               : "this chat's agent goes by more than one conversation: update the app to share it");
           }
           // (a share lapsed for every workspace blocks nothing: it is shared no longer)
-          if (!stopping && kept !== null && kept.id !== home.id && s.chatShare(key) !== null) {
+          if (!stopping && (kept === null || kept.id !== home.id) && s.chatShare(key) !== null) {
             throw new Refused(409, "another chat of this agent is shared: stop sharing that one first");
           }
           const viewer = r.viewer;

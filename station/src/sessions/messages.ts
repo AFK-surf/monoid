@@ -169,7 +169,7 @@ export async function sessionSend(hub: Hub, key: string, args: Args): Promise<st
   // A chat of another workspace is kept and said as the one chat its share gives (sharedTitle), and its agents by how
   // many: an agent's key may name where it began, a chat not shared with this one.
   const guest = what.type === "session" && scope !== null && !hub.inWorkspace(what.key, scope);
-  const [theirTitle, theirLink] = guest ? [sharedTitle(hub, what.key), hub.link(what.key) ?? null] : chatOf(hub, thread.thread.home ?? targets[0]!, to);
+  const [theirTitle, theirLink] = guest ? [sharedTitle(hub, what.key, thread.thread), hub.link(what.key) ?? null] : chatOf(hub, thread.thread.home ?? targets[0]!, to);
   keptOut(hub, key, theirTitle, theirLink, text);
   return `Sent to ${place} (agents there: ${guest ? targets.length : targets.join(", ")}). They answer with session_send to your chat.`;
 }
@@ -266,7 +266,7 @@ export async function fromPeer(hub: Hub, peer: string, rawRequest: unknown, ws: 
   // session is now (its title and address are this workspace's own).
   if (guestWs !== null || callerAs !== null || outside) {
     if (shared === null) return { thread: "its chat", title: target, link: hub.link(target) ?? null };
-    return { thread: place, title: sharedTitle(hub, target), link: hub.link(target) ?? null };
+    return { thread: place, title: sharedTitle(hub, target, shared), link: hub.link(target) ?? null };
   }
   const [here, at] = chatOf(hub, thread.thread.home ?? target, target);
   return { thread: place, title: here, link: at };
@@ -281,12 +281,13 @@ function headedAs(hub: Hub, key: string, title: string, toWs: string | null): st
   return isSharedWith(hub, key, toWs) ? sharedTitle(hub, key) : key;
 }
 
-/// A chat as another workspace a share gives it to sees it named: the title of that one chat (shareThreadOf), never
-/// of wherever its session is now. Its key where no chat goes by it.
-export function sharedTitle(hub: Hub, key: string): string {
+/// A chat as another workspace a share gives it to sees it named: the title of that one chat (`thread`, the chat the
+/// share was checked by; else shareThreadOf), never of wherever its session is now, nor of a chat shared since. Its key
+/// where no chat goes by it.
+export function sharedTitle(hub: Hub, key: string, thread?: number | ThreadRow | null): string {
   const row = hub.store.getSession(key);
-  const thread = shareThreadOf(hub, key);
-  return row === null || thread === null ? key : senderTitle(hub, row, thread);
+  const chat = thread === undefined ? shareThreadOf(hub, key) : typeof thread === "number" ? hub.store.getThread(thread) : thread;
+  return row === null || chat === null ? key : senderTitle(hub, row, chat);
 }
 
 /// Records `text` from `author` in `thread`, headed with where it comes from, with `given` files, and hands it to
