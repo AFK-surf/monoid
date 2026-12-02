@@ -55,13 +55,45 @@ priv enum Own {
 /// An edge: `sub` read `dep` (Link), in `dep`'s subs and `sub`'s deps both; `version` the cycle it was read in.
 struct Link {
   mut version : Int
-  dep : ReactiveNode
-  sub : ReactiveNode
+  mut dep : ReactiveNode
+  mut sub : ReactiveNode
   mut prev_sub : Link?
   mut next_sub : Link?
   mut prev_dep : Link?
   mut next_dep : Link?
 }
+
+///|
+/// Bounded intrusive free-list of unlinked `Link` objects (linked through `next_dep`), avoiding TLSF malloc/free churn
+/// during subtree teardown/rebuild (`View::let_go` -> `View::bind`). Every pooled `Link` has `dep`/`sub` repointed to
+/// `pool_sentinel` and all neighbor pointers cleared so no live `ReactiveNode` is ever retained.
+const LINK_POOL_MAX : Int = 4096
+
+///|
+let pool_sentinel : ReactiveNode = {
+  deps: None,
+  deps_tail: None,
+  subs: None,
+  subs_tail: None,
+  flags: NONE,
+  kind: ScopeNode,
+  own: NoOwn,
+  update: None,
+  cleanup: None,
+  holds: false,
+}
+
+///|
+// kept across runs: pure allocator free-list; entries hold only pool_sentinel and never retain user graph state
+let link_pool_head : Ref[Link?] = Ref(None)
+
+///|
+// kept across runs: entry count of link_pool_head (bounded by LINK_POOL_MAX)
+let link_pool_len : Ref[Int] = Ref(0)
+
+///|
+// kept across runs: nesting depth of active propagate/check_dirty/shallow_propagate walks; unlink skips pooling when > 0
+let link_walk_depth : Ref[Int] = Ref(0)
 
 ///|
 /// The frames checkDirty and propagate stack up as they go down (index.ts's Stack, a list of them): an array each,
@@ -133,7 +165,21 @@ fn link(dep : ReactiveNode, sub : ReactiveNode, version : Int) -> Unit {
   if prev_sub is Some(p) && p.version == version && physical_equal(p.sub, sub) {
     return
   }
-  let new_link = { version, dep, sub, prev_dep, next_dep, prev_sub, next_sub: None }
+  let new_link = match link_pool_head.val {
+    Some(l) => {
+      link_pool_head.val = l.next_dep
+      link_pool_len.val = link_pool_len.val - 1
+      l.version = version
+      l.dep = dep
+      l.sub = sub
+      l.prev_dep = prev_dep
+      l.next_dep = next_dep
+      l.prev_sub = prev_sub
+      l.next_sub = None
+      l
+    }
+    None => { version, dep, sub, prev_dep, next_dep, prev_sub, next_sub: None }
+  }
   sub.deps_tail = Some(new_link)
   dep.subs_tail = Some(new_link)
   match next_dep {
@@ -193,11 +239,28 @@ fn unlink(link : Link, sub : ReactiveNode) -> Link? {
       }
     }
   }
+  if link_walk_depth.val == 0 && link_pool_len.val < LINK_POOL_MAX {
+    link.dep = pool_sentinel
+    link.sub = pool_sentinel
+    link.prev_dep = None
+    link.prev_sub = None
+    link.next_sub = None
+    link.next_dep = link_pool_head.val
+    link_pool_head.val = Some(link)
+    link_pool_len.val = link_pool_len.val + 1
+  }
   next_dep
 }
 
 ///|
 fn propagate(start : Link, inner_write : Bool) -> Unit {
+  link_walk_depth.val = link_walk_depth.val + 1
+  propagate_inner(start, inner_write)
+  link_walk_depth.val = link_walk_depth.val - 1
+}
+
+///|
+fn propagate_inner(start : Link, inner_write : Bool) -> Unit {
   // One propagation can notify many sibling readers. The queue already counts them, including shared readers once.
   let first_inserted = run.queued_length
   let mut link = start
@@ -290,6 +353,14 @@ priv enum CheckDirty {
 
 ///|
 fn check_dirty(start : Link, start_sub : ReactiveNode) -> CheckDirty {
+  link_walk_depth.val = link_walk_depth.val + 1
+  let res = check_dirty_inner(start, start_sub)
+  link_walk_depth.val = link_walk_depth.val - 1
+  res
+}
+
+///|
+fn check_dirty_inner(start : Link, start_sub : ReactiveNode) -> CheckDirty {
   let mut link = start
   let mut sub = start_sub
   let mut check_depth = 0
@@ -381,6 +452,7 @@ fn check_dirty(start : Link, start_sub : ReactiveNode) -> CheckDirty {
 
 ///|
 fn shallow_propagate(start : Link) -> Unit {
+  link_walk_depth.val = link_walk_depth.val + 1
   let mut link = start
   while true {
     let sub = link.sub
@@ -396,6 +468,7 @@ fn shallow_propagate(start : Link) -> Unit {
       None => break
     }
   }
+  link_walk_depth.val = link_walk_depth.val - 1
 }
 
 ///|

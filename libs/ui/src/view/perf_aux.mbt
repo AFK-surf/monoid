@@ -776,11 +776,11 @@ fn Tree::node_paint_flags_fast(
   holder_at : Int,
   n : Node,
   look : Look,
+  map_bits : Int,
   paint_bits : Array[Int],
   paint_bits_len : Int,
   flying : Bool,
 ) -> Int {
-  let map_bits = if at < paint_bits_len { paint_bits.unsafe_get(at) } else { 0 }
   let mut flags = 0
   if look.turn != 0.0 {
     flags = flags | PAINT_TURN
@@ -897,7 +897,9 @@ pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
     return 0
   }
   let paint_bits = self.paint_map_bits_arr()
-  self.node_paint_flags_fast(at, -1, n, n.look, paint_bits, paint_bits.length(), self.flights.length() > 0)
+  let paint_bits_len = paint_bits.length()
+  let map_bits = if at < paint_bits_len { paint_bits.unsafe_get(at) } else { 0 }
+  self.node_paint_flags_fast(at, -1, n, n.look, map_bits, paint_bits, paint_bits_len, self.flights.length() > 0)
 }
 
 ///|
