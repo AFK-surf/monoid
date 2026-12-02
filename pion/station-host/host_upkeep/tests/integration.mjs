@@ -183,6 +183,8 @@ for (const [name, what] of [
   ["lend-one-station", "a login lent to one station for a move is not lent to a second"],
   ["lend-recover", "a lend begun as the station stopped is put right by what it changed; a chat's line taken off where the chat is here"],
   ["machine-login-shell", "a chat on this machine's own login goes on where its CLI is only on the PATH its user's shell sets"],
+  ["machine-login-fnm", "a chat on this machine's own login goes on where its shell's PATH is a link gone once the shell ends"],
+  ["machine-logins-start", "the station's own reading of its logins is made at once, and a question before it ends waits for it"],
   ["machine-logins-parallel", "this machine's Claude Code and Codex are read at once, and their reading kept"],
   ["machine-signed-out", "a chat on this machine's own login is refused where that station's own CLI says it is signed out, a credentials file there or not"],
   ["recycle", "a hand-over whose sender never says all came keeps only what maps its late pages, let go once its chat is gone, never said done"],
@@ -232,7 +234,14 @@ for (const [name, what] of [
       await writeFile(join(home,".bashrc"),`export PATH="${join(home,"cli")}:$PATH"\n`);
       Object.assign(env, { PATH: "/usr/bin:/bin", SHELL: "/bin/bash" });
     }
-    if (name === "machine-logins-parallel") {
+    if (name === "machine-login-fnm") {
+      // (as fnm does: the shell's PATH a link made for that shell alone, gone as the shell ends)
+      await mkdir(join(home,"cli"),{recursive:true});
+      await writeFile(join(home,"cli","claude"),`#!/bin/sh\n[ "$1 $2" = "auth status" ] || exit 2\necho '{"loggedIn":true}'\n`,{mode:0o755});
+      await writeFile(join(home,".bashrc"),`link="${home}/fnm_multishell_$$"\nln -s "${join(home,"cli")}" "$link"\ntrap 'rm -f "$link"' EXIT\nexport PATH="$link:$PATH"\n`);
+      Object.assign(env, { PATH: "/usr/bin:/bin", SHELL: "/bin/bash" });
+    }
+    if (name === "machine-logins-parallel" || name === "machine-logins-start") {
       // (each waits for the other to have begun, 5 s at most, counting its starts)
       for (const [me, other, said] of [["claude","codex",`echo '{"loggedIn":true}'`],["codex","claude","echo 'Logged in using ChatGPT'"]]) {
         await writeFile(join(home,"bin",me),`#!/bin/sh\ntouch "$HOME/${me}.began"\nn=0\nwhile [ ! -f "$HOME/${other}.began" ]; do n=$((n+1)); [ $n -gt 100 ] && exit 1; sleep 0.05; done\n${said}\n`,{mode:0o755});

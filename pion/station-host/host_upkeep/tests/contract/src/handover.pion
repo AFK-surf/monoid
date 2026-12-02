@@ -68,6 +68,17 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
   station_dir(w,a,true)?
   station_dir(w,b,false)?
   if case.starts_with("lend-") { return lend_case(w,a,case) }
+  if case == "machine-logins-start" {
+    // (the station's own: its worker reads at once, both CLIs at once, a question before it ends waits for that reading)
+    let mut ok = false
+    scope(w,fn(sc : Scope) -> Unit {
+      let m = host_upkeep::MachineLogins::start(w,sc)
+      ok = m.signed_in(w,"claude") && m.signed_in(w,"codex") && m.runs_of("claude") == 1 && m.runs_of("codex") == 1
+      m.stop()
+    })
+    debug_assert(ok,"warmed at start, both at once, each once")
+    return Ok(())
+  }
   if case == "machine-logins-parallel" {
     // (each CLI waits, a while at most, for the other to have begun, else says it is signed out: read one after the
     // other, neither would be signed in)
@@ -89,17 +100,19 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     debug_assert(said(one(a,"SELECT COUNT(*) v FROM handed_over WHERE session=?1")) == "0","the chat here")
     return Ok(())
   }
-  if case == "machine-login" || case == "env-key" || case == "machine-login-shell" {
+  if case == "machine-login" || case == "env-key" || case == "machine-login-shell" || case == "machine-login-fnm" {
     // (signed in as its CLI says (integration.mjs puts it on PATH), no credentials file in its home: as on a Mac, the
     // login in the keychain)
     // (as move/station.ts `accountOf` knows a login across stations: this machine's own by its tool, one of an
     // environment of its own by the key of it, whatever each station calls it)
-    let mine = if case == "machine-login" { "{\"id\":\"cc\",\"runtime\":\"claude\",\"machine\":true}" } else { "{\"id\":\"cc\",\"runtime\":\"claude\",\"env\":{\"B_VAR\":\"2\",\"ANTHROPIC_API_KEY\":\"sk-1\"}}" }
-    let theirs = if case == "machine-login" { "{\"id\":\"local\",\"runtime\":\"claude\",\"machine\":true}" } else { "{\"id\":\"local\",\"runtime\":\"claude\",\"env\":{\"ANTHROPIC_API_KEY\":\"sk-1\",\"B_VAR\":\"2\"}}" }
+    let mine = if case != "env-key" { "{\"id\":\"cc\",\"runtime\":\"claude\",\"machine\":true}" } else { "{\"id\":\"cc\",\"runtime\":\"claude\",\"env\":{\"B_VAR\":\"2\",\"ANTHROPIC_API_KEY\":\"sk-1\"}}" }
+    let theirs = if case != "env-key" { "{\"id\":\"local\",\"runtime\":\"claude\",\"machine\":true}" } else { "{\"id\":\"local\",\"runtime\":\"claude\",\"env\":{\"ANTHROPIC_API_KEY\":\"sk-1\",\"B_VAR\":\"2\"}}" }
     fs_write(w,a + "/config.json","{\"language\":\"en\",\"profiles\":[" + mine + "]}")?
     fs_write(w,b + "/config.json","{\"language\":\"en\",\"profiles\":[" + theirs + "]}")?
     hand(w,a,b,"",false)?
     debug_assert(said(one(b,"SELECT profile v FROM sessions WHERE key=?1")) == "\"local\"","on that station's own: " + said(one(b,"SELECT profile v FROM sessions WHERE key=?1")))
+    // (this machine's login as its CLI said: that CLI run, where the case's shell put it)
+    if case != "env-key" { debug_assert(MACHINE.runs_of("claude") == 1,"its CLI asked once: " + MACHINE.runs_of("claude").to_string()) }
     // (the key as Node's: sha256 of JSON.stringify([runtime, env by its names]), its first 32 hex)
     if case == "env-key" {
       let cfg = match base_codec::json_parse(mine) { Ok(j) => j; Err(e) => return Err(e) }
