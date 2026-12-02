@@ -523,11 +523,6 @@ fn sheet_node(
           None => @signals.untracked(fn() { sheet_declared_float_t(top()) })
         },
       )
-      // (where the glass rests or is going (float_way's end), what the shown page's insets are laid out at: the glass's
-      // way between floating and docked is drawn only (sheet_float_drawn), never laid out a frame at a time, which
-      // rewrapped what the page holds as its insets went and jumped its height mid-morph; a finger's drag is laid out
-      // as it goes (sheet_float_t))
-      let float_rest = @signals.signal(float_way.target())
       let rest_own_now = fn() -> (Double, Double) {
         match sheet_box.val {
           Some(b) if b.alive() => {
@@ -559,7 +554,6 @@ fn sheet_node(
         }
         page_resolved[pg.n] = true
         page_floats[pg.n] = target
-        float_rest.set(target)
         let cur = float_way.value_at(layer.cause_at())
         if animate_ms > 0.0 && (cur - target).abs() > 0.001 {
           float_way.go_ms(layer, target, animate_ms)
@@ -739,7 +733,6 @@ fn sheet_node(
             None => tall.value_at(at)
           }
           float_way.put(sheet_drag_float_t(cur_h, wh))
-          float_rest.set(float_way.target())
         }
         page_floats[showed] = float_way.value_at(at)
         drag_band.val = (sheet_morph_lo, sheet_morph_hi)
@@ -1284,19 +1277,19 @@ fn sheet_node(
                   // a line; moved across with the glass's edge as it goes, so what it holds keeps its gap to it; a
                   // finger's drag laid out as it goes)
                   .padding(By(fn() {
-                    let ft = if tall_held.get() is Some(_) || sized.get() {
-                      sheet_float_t(page)
-                    } else if shows() {
-                      float_rest.get()
-                    } else {
+                    let ft = if !shows() {
                       page_floats.get(k).unwrap_or(sheet_declared_float_t(pg))
+                    } else if tall_held.get() is Some(_) || sized.get() {
+                      sheet_float_t(page)
+                    } else {
+                      float_way.target()
                     }
                     let inset = sheet_float_inset * ft
                     (inset, sheet_stack_over, inset, 0.0)
                   }))
                   .offset(By(fn() {
                     if shows() && tall_held.get() is None && !sized.get() {
-                      (sheet_float_inset * (sheet_float_t(page) - float_rest.get()), 0.0)
+                      (sheet_float_inset * (sheet_float_t(page) - float_way.target()), 0.0)
                     } else {
                       (0.0, 0.0)
                     }
@@ -1567,7 +1560,7 @@ fn sheet_node(
                           let ft_x = if tall_held.get() is Some(_) || sized.get() || !shows() {
                             ft
                           } else {
-                            float_rest.get()
+                            float_way.target()
                           }
                           if ft > 0.001 || ft_x > 0.001 {
                             let at = @ui.capsule_in(dialog_r, button_height())
