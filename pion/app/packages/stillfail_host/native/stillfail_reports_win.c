@@ -475,7 +475,7 @@ typedef struct {
   char kind[24];
   char uuid[37];
   char at[25];
-  uint32_t exception_code;
+  uint32_t exc_code;  // (upstream's `exception_code`: <excpt.h>, which <windows.h> brings after this, defines that name)
   char exception_name[64];
   char fault_module[64];
   uint64_t fault_offset;
@@ -593,7 +593,7 @@ static size_t sf_win_write_crash_json_buf(const sf_win_crash_rec *rec, char *buf
     sf_fbuf_put_u64(&b, rec->hang_ms);
   } else {
     sf_fbuf_put_str(&b, ",\"exception_code\":");
-    sf_fbuf_put_u64(&b, (uint64_t)rec->exception_code);
+    sf_fbuf_put_u64(&b, (uint64_t)rec->exc_code);
     sf_fbuf_put_str(&b, ",\"exception_name\":");
     sf_fbuf_put_json_str(&b, rec->exception_name);
     if (rec->fault_module[0]) {
@@ -659,7 +659,7 @@ static int sf_win_parse_crash_json(const char *text, sf_win_crash_rec *out) {
     } else if (strcmp(key, "exception_code") == 0) {
       uint64_t v = 0;
       p = sf_rjson_read_u64(p, &v);
-      out->exception_code = (uint32_t)v;
+      out->exc_code = (uint32_t)v;
     } else if (strcmp(key, "fault_offset") == 0) {
       p = sf_rjson_read_u64(p, &out->fault_offset);
     } else if (strcmp(key, "hang_ms") == 0) {
@@ -787,12 +787,12 @@ static char *sf_win_build_batch_crash(const char *api_key, const char *distinct_
   } else {
     const char *type = rec->exception_name[0] ? rec->exception_name : "Crash";
     char num[32], val[192];
-    snprintf(num, sizeof num, "%u", (unsigned)rec->exception_code);
+    snprintf(num, sizeof num, "%u", (unsigned)rec->exc_code);
     if (rec->fault_module[0]) {
-      snprintf(val, sizeof val, "%s (0x%08X) at %s + 0x%llx", type, (unsigned)rec->exception_code, rec->fault_module,
+      snprintf(val, sizeof val, "%s (0x%08X) at %s + 0x%llx", type, (unsigned)rec->exc_code, rec->fault_module,
                (unsigned long long)rec->fault_offset);
     } else {
-      snprintf(val, sizeof val, "%s (0x%08X)", type, (unsigned)rec->exception_code);
+      snprintf(val, sizeof val, "%s (0x%08X)", type, (unsigned)rec->exc_code);
     }
     sf_buf_put_str(&b, "\"reason\":\"crash\",\"exception_code\":");
     sf_buf_put_str(&b, num);
@@ -1444,7 +1444,7 @@ static LONG WINAPI sf_win_unhandled_exception_filter(EXCEPTION_POINTERS *ep) {
     sf_win_make_uuid(sf_crash_rec_static.uuid);
     sf_win_now_iso(sf_crash_rec_static.at);
     uint32_t code = (ep && ep->ExceptionRecord) ? (uint32_t)ep->ExceptionRecord->ExceptionCode : 0u;
-    sf_crash_rec_static.exception_code = code;
+    sf_crash_rec_static.exc_code = code;
     sf_win_format_exception_name(code, sf_crash_rec_static.exception_name, sizeof sf_crash_rec_static.exception_name);
     void *fault_addr = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionAddress : NULL;
     if (fault_addr) {

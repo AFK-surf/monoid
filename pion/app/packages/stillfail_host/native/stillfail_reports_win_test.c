@@ -188,7 +188,7 @@ static void test_exception_names_and_crash_json(void) {
   snprintf(rec.kind, sizeof rec.kind, "crash");
   snprintf(rec.uuid, sizeof rec.uuid, "11111111-2222-4333-8444-555555555555");
   snprintf(rec.at, sizeof rec.at, "2026-11-22T10:00:00.123Z");
-  rec.exception_code = 0xC0000005u;
+  rec.exc_code = 0xC0000005u;
   snprintf(rec.exception_name, sizeof rec.exception_name, "EXCEPTION_ACCESS_VIOLATION");
   snprintf(rec.fault_module, sizeof rec.fault_module, "stillfail.exe");
   rec.fault_offset = 0x1234;
@@ -207,7 +207,7 @@ static void test_exception_names_and_crash_json(void) {
   check_eq("parsed kind", parsed.kind, "crash");
   check_eq("parsed uuid", parsed.uuid, "11111111-2222-4333-8444-555555555555");
   check_eq("parsed at", parsed.at, "2026-11-22T10:00:00.123Z");
-  check("parsed exception_code", parsed.exception_code == 0xC0000005u);
+  check("parsed exception_code", parsed.exc_code == 0xC0000005u);
   check_eq("parsed exception_name", parsed.exception_name, "EXCEPTION_ACCESS_VIOLATION");
   check_eq("parsed fault_module", parsed.fault_module, "stillfail.exe");
   check("parsed fault_offset", parsed.fault_offset == 0x1234);
