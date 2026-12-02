@@ -419,6 +419,40 @@ test("the lock moving on while the devices that came are read: nothing begun on 
   assert.equal(s.personal.standing(SUB), "none");
 });
 
+// A workspace of theirs come while the devices that came are read, its lock not read yet: nothing begun before it is
+// (it may hold a device of theirs that comes first); once it is, the next try decides (`ownLockOnce`).
+test("a workspace of theirs come while the devices that came are read, its lock unread: nothing begun until it is read", async () => {
+  const kX = wsKey(0x11);
+  const X = "11".repeat(32);
+  const ST = "5e".repeat(32);
+  const seenRow = (base: string) => ({ sub: SUB, email: "a@x.com", device: base, base, kind: "app", label: "x", first_seen: 1, last_seen: 1 });
+  const s = await first((me, keys) => ({ ws: genesis("ws", kX, true, [], keys, X, [app(ME, "this", me)]) }), ({ cloud }) => cloud.devices.set("ws", [seenRow(ME)]), ST);
+  const gate = { on: true, release: Deferred.makeUnsafe<void>(), asked: 0 };
+  const call = s.inner.stations.requests.call.bind(s.inner.stations.requests);
+  s.inner.stations.requests.call = ((addr: StationAddr, method: string, path: string, ...rest: unknown[]) => {
+    if (addr.station !== ST || method !== "GET" || path !== "/lock/devices") return (call as (...x: unknown[]) => Effect.Effect<unknown, CoreError>)(addr, method, path, ...rest);
+    gate.asked++;
+    const said = { devices: [seenRow(ME)] };
+    return gate.on ? Effect.andThen(Deferred.await(gate.release), Effect.succeed(said)) : Effect.succeed(said);
+  }) as typeof s.inner.stations.requests.call;
+  s.st.answered.value = true;
+  s.inner.runner.fork(Effect.andThen(Effect.ignore(read(s.inner, "ws")), ownLockFor(s.inner, "ws")));
+  await s.r.host.time.passUntil(5_000, () => gate.asked > 0);
+  assert.ok(gate.asked > 0, "the devices that came asked");
+  // Meanwhile workspace wb of theirs comes, its lock not read yet.
+  const owned = s.inner.workspaces.owned.bind(s.inner.workspaces);
+  s.inner.workspaces.owned = () => [...owned(), ["wb", SUB]];
+  gate.on = false;
+  Deferred.doneUnsafe(gate.release, Effect.void);
+  await s.r.host.time.pass(5_000);
+  assert.equal(s.st.kept.size, 0, "not begun while wb's lock is unread");
+  assert.equal(s.personal.standing(SUB), "none");
+  // wb read (here: none of theirs after all): the next try begins.
+  s.inner.workspaces.owned = owned;
+  await s.run(ownLockFor(s.inner, "ws"));
+  await s.until(() => s.personal.standing(SUB) === "member", "begun");
+});
+
 test("a member's devices, the first put in by an owner's device: it begins, puts on those it approved and those they approved, and they take it; nobody asked", async () => {
   const pc = personCloud();
   const st = stations();

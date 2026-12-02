@@ -2848,7 +2848,9 @@ function ownLockOnce(inner: Inner, sub: string): Effect.Effect<void, CoreError> 
           // this one taken out meanwhile. The read that changed them tries again)
           const heads = (ls: readonly { ws: string; h: Held }[]) => ls.map((l) => `${l.ws}:${l.h.head?.hash ?? ""}`).join("/");
           const now = ownLocks(inner, sub).filter((l) => !movedHere(inner, l.ws));
-          if (heads(now) !== heads(locks) || locks.some((l) => inner.workspaces.owner(l.ws) !== sub || held(inner, l.ws)?.head?.hash !== l.h.head?.hash)) {
+          // (and a workspace of theirs come meanwhile, its lock not read yet: as at the start, waited for)
+          const unread = inner.workspaces.owned().some(([ws, owner]) => owner === sub && held(inner, ws) === null);
+          if (unread || heads(now) !== heads(locks) || locks.some((l) => inner.workspaces.owner(l.ws) !== sub || held(inner, l.ws)?.head?.hash !== l.h.head?.hash)) {
             done.delete(key);
             return;
           }
