@@ -128,6 +128,15 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
       }
     },
     release: fn(h : Int) -> Unit { self.seeds.remove(h) },
+    forget_fresh: fn(id : String, k : (Bool) -> Unit) -> Unit {
+      if self.id == Some(id) {
+        self.id = None
+        self.writes.push("forget " + id)
+        k(true)
+      } else {
+        k(false)
+      }
+    },
     sign_base: fn(_b : Bytes, k : (Option[Bytes]) -> Unit) -> Unit {
       if self.hold_base {
         self.held.push(fn() -> Unit { k(None) })

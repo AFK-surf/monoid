@@ -232,7 +232,18 @@ fn ClientCore::personal_seed_for_k(self : ClientCore, fence : PersonalFence, rea
         Some(x) => x.no
         None => self.lock_writes.personal.read.read_no
       }
-      self.personal_begin_with_k(fence, reason, decided, k)
+      // (with nobody asked where it may, `beginQuietly`'s `acted`, then the act's one ask; else begun with that ask)
+      if !self.personal_may_begin_quietly() {
+        self.personal_begin_with_k(fence, reason, decided, k)
+        return
+      }
+      self.personal_begin_quietly_k(fence, true, read, fn(q : Result[Bool, protocol::CoreError]) -> Unit {
+        match q {
+          Ok(true) => unseal()
+          Ok(false) => self.personal_begin_with_k(fence, reason, decided, k)
+          Err(e) => k(Err(e))
+        }
+      })
     })
     return
   }

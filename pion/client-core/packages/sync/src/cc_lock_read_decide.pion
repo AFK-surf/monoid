@@ -78,6 +78,8 @@ fn ClientCore::lock_read_decide_k(
     k(LockReadOut::{ got: true, err: None, cloud: false })
     return
   }
+  // (its stations answered: what they keep is known, held or none, `hold`)
+  p.known = true
   let c = native_lock_crypto()
   let off = was.head.is_none() || was.off
   let mut head : Option[LockHeadSaid] = was.head
@@ -347,26 +349,8 @@ fn ClientCore::lock_read_decide_k(
     None => ()
   }
   // (the devices that came, as those read say: with what was held where not every station of the lock answered)
-  let every = self.lock_stations(ws)
-  let mut whole = true
-  for i in 0..<every.length() {
-    if !served_has(served, every[i], fn(a : LockServed) -> Bool { !a.receipt_only }) {
-      whole = false
-    }
-  }
-  let lists : Array[Array[base_codec::Json]] = []
-  if !whole {
-    match was.seen {
-      Some(base_codec::Json::Arr(xs)) => lists.push(xs)
-      _ => ()
-    }
-  }
-  for i in 0..<served.length() {
-    lists.push(served[i].seen)
-  }
-  if err.is_none() && head.is_some() {
-    self.keep_lock_seen(ws, lock_merge_seen(lists))
-  }
+  // (the devices that came to the stations are not read with the lock: `read_seen_k`, where they are shown or decide;
+  // what was held of them stays as the chain is held, `hold`'s `SEEN_KEPT`)
   // (where the chain held moved and its logs and bodies were not taken before it was held: taken now, of that root;
   // what could not be written is the read's failure, the sync to read again)
   let kept_err : Array[Option[String]] = [err]

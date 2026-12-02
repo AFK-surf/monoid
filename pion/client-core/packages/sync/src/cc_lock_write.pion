@@ -59,6 +59,15 @@ struct LockWrites {
   mut said_seq : Int
   // the workspaces whose `moved` is being signed here by itself (`moving`, `movedBySelf`): one at a time each
   moving : Map[String, Bool]
+  // the stations that did not answer a read of the locks in time, by `ws/id`, until they answer one (`answersOf`'s
+  // `silentOf`): not waited on again meanwhile; the core's, as the TypeScript core keeps it, never the account's
+  silent : Map[String, Bool]
+  // the one read of each workspace's devices that came, by `ws`, account and authGen (`readSeen`'s `seenReads`)
+  seen_reads : Map[String, Array[(Option[Array[base_codec::Json]]) -> Unit]]
+  // the one try at a time of each person's own lock for them (`ownLockFor`'s `owning`: asked again meanwhile, once
+  // more after) and the tries done, by what they were of (`ownTried`)
+  owning : Map[String, Bool]
+  own_tried : Map[String, Bool]
 }
 
 fn LockWrites::new() -> LockWrites {
@@ -86,6 +95,10 @@ fn LockWrites::new() -> LockWrites {
     said_again: Map::new(),
     said_seq: 0,
     moving: Map::new(),
+    silent: Map::new(),
+    seen_reads: Map::new(),
+    owning: Map::new(),
+    own_tried: Map::new(),
   }
 }
 

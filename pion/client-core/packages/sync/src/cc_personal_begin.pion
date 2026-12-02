@@ -932,9 +932,19 @@ fn ClientCore::personal_confirm_signer_k(self : ClientCore, fence : PersonalFenc
         return
       }
     }
+    // (said, or said already: the devices approved in workspaces' locks put on with the seed in hand, `#addApproved`)
     let finish = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-      (host.release)(handle)
-      k(r)
+      match r {
+        Ok(_) =>
+        self.personal_add_approved_k(fence, handle, fn() -> Unit {
+          (host.release)(handle)
+          k(r)
+        })
+        Err(_) => {
+          (host.release)(handle)
+          k(r)
+        }
+      }
     }
     if self.personal_fence_broken(fence).is_some() {
       finish(Err(signed_out_error(self.lang)))

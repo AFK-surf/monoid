@@ -122,6 +122,7 @@ fn ClientCore::persist_lock_state_for_workspace(
   seen : Option[base_codec::Json],
   cloud_only : Bool = false,
   drop_safe : Bool = false,
+  kept : Option[MovedKept] = None,
 ) -> Result[Unit, String] {
   let raw0 = match serialize_lock_pref_json(state, root, kept_entries, kept_aside, seen) {
     Some(s) => s
@@ -137,11 +138,38 @@ fn ClientCore::persist_lock_state_for_workspace(
   } else {
     raw0
   }
-  let wrote = if drop_safe {
+  let wrote = if drop_safe || kept.is_some() {
     sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       match b.run(store::sql_pref_put(), params=[base_codec::json_str(target_ws), base_codec::json_str("lock"), base_codec::json_str(raw)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
+      }
+      // (the person logs and bodies a root swapped in goes by, in the same write: none of either let go of)
+      match kept {
+        Some(kk) => {
+          let logs = if kk.logs.length() > 0 {
+            b.run(store::sql_pref_put(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockLogs"), base_codec::json_str(mv_logs_json(kk.logs))])
+          } else {
+            b.run(store::sql_pref_delete(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockLogs")])
+          }
+          match logs {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            _ => ()
+          }
+          let bodies = if kk.bodies.length() > 0 {
+            b.run(store::sql_pref_put(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockBodies"), base_codec::json_str(mv_bodies_json(kk.bodies))])
+          } else {
+            b.run(store::sql_pref_delete(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockBodies")])
+          }
+          match bodies {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            _ => ()
+          }
+        }
+        None => ()
+      }
+      if !drop_safe {
+        return sql::SqlResult::Ok(())
       }
       match b.run(store::sql_pref_delete(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockSafe")]) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)

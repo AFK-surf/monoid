@@ -270,8 +270,12 @@ test "personal read: none heard only where every station answered keeping none; 
   pr_must(!w.core.personal_heard_none(false, None), "not heard none: a station did not answer")
   pr_must(w.core.personal_heard_none(true, None), "on the person's act, those that answered suffice")
   pr_must(w.cloud.asked.length() == 0, "the cloud not asked: a station answered")
-  // both answer keeping none: heard none
+  // both answer keeping none: the one gone silent is not waited on (`answersOf`'s `at`) until it answers something,
+  // then heard none
   w.s2.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+  let quiet = pr_read_of(w.read()[0])
+  let _ = w.rt.run_ready()
+  pr_must(!quiet.heard_none, "the silent one not waited on")
   let r2 = pr_read_of(w.read()[0])
   pr_must(r2.heard_none && w.core.personal_heard_none(false, None), "heard none")
   pr_must(w.core.personal_not_known_none(Some(r)).code == "personal_unknown", "the refusal of a begin not known none")
@@ -445,7 +449,7 @@ test "personal read: a station with no way to it answers none at once and holds 
   let got : Array[String] = []
   let note = fn(r : PersonAsked) -> Unit {
     got.push(match r {
-      PersonAsked::Failed => "failed"
+      PersonAsked::Failed(_) => "failed"
       PersonAsked::Unconfirmed => "unconfirmed"
       PersonAsked::Answer(_, _) => "answer"
     })
@@ -542,4 +546,78 @@ test "personal read: a station refusing again with no chains says it keeps none 
   pr_must(n() == 1, "its chain kept as its word")
   told(base_codec::json_arr([]))
   pr_must(n() == 0, "a list of none said over it: " + n().to_string())
+}
+
+test "personal read: a vault set-up's batch an app from before signed is pinned once the stations prove it all, its record left as it is" {
+  let pseed = lw_seed(701)
+  let w = pr_world("pr-wal", pseed, true)
+  let g = pl_genesis(pseed, None)
+  let e1 = pr_device(pseed, "u-alice", 1, lw_hash(g), lw_seed(702), 41)
+  let wal = base_codec::json_stringify(base_codec::json_obj([
+    ("v", base_codec::json_int(1)), ("sub", base_codec::json_str("u-alice")), ("ws", base_codec::json_str(LW_WS)),
+    ("root", base_codec::json_str(lw_hash(g))), ("chain", lw_codec([g, e1])), ("certs", base_codec::json_obj([])),
+    ("chainStations", base_codec::json_arr([])), ("stage", base_codec::json_str("publishing")),
+  ]))
+  w.h.kv.set(personal_tofu_wal_key("u-alice"), wal)
+  // (the stations keep its genesis alone: the batch not proven, only seen)
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  let _ = w.read()
+  pr_must(w.core.person_lock_kept_entries().length() == 0, "a genesis-only prefix pins nothing")
+  pr_must(w.core.personal_standing() == "outside", "only seen: " + w.core.personal_standing())
+  // (the whole batch: pinned, the set-up's record untouched, its acts still held back)
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[g, e1]])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([[g, e1]])))
+  let _ = w.read()
+  pr_must(w.core.person_lock_kept_entries().length() == 2, "pinned: " + w.core.person_lock_kept_entries().length().to_string())
+  pr_must(w.h.kv.get(personal_tofu_wal_key("u-alice")) == Some(wal), "its record left as it is")
+  let mut wrote = false
+  for i in 0..<w.h.writes.length() {
+    if w.h.writes[i].contains(personal_tofu_wal_key("u-alice")) {
+      wrote = true
+    }
+  }
+  pr_must(!wrote, "nothing written of it")
+  pr_must(w.core.personal_blocked_err().is_some(), "acts still held back")
+}
+
+test "personal read: a set-up's root with another root seen beside it, or a claimed pre-registration's, is only seen" {
+  let pseed = lw_seed(711)
+  let w = pr_world("pr-wal-other", pseed, true)
+  let g = pl_genesis(pseed, None)
+  let wal = base_codec::json_stringify(base_codec::json_obj([
+    ("root", base_codec::json_str(lw_hash(g))), ("chain", lw_codec([g])), ("stage", base_codec::json_str("prepared")),
+  ]))
+  w.h.kv.set(personal_tofu_wal_key("u-alice"), wal)
+  let other = lw_person_genesis(lw_seed(712), "u-alice")
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[other]])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  let _ = w.read()
+  pr_must(w.core.person_lock_kept_entries().length() == 0, "another root seen: nothing pinned " + w.core.personal_standing() + " " + w.s1.count("GET /lock/person").to_string() + w.s2.count("GET /lock/person").to_string())
+  // (a pre-registration claimed for a root: a chain a voucher would have pinned is only seen)
+  let w2 = pr_world("pr-prereg", lw_seed(721), true)
+  let other2 = lw_person_genesis(lw_seed(722), "u-alice")
+  w2.h.kv.set(personal_prereg_key("u-alice"), "{\"claimed\":true,\"claimedRoot\":\"" + lw_hash(other2) + "\",\"claimedCodeDigest\":\"x\"}")
+  w2.s1.routes.set("GET /lock/person", (200, pr_chains([[other2]])))
+  w2.s2.routes.set("GET /lock/person", (200, pr_chains([[other2]])))
+  let _ = w2.read()
+  pr_must(w2.core.person_lock_kept_entries().length() == 0, "a claimed pre-registration's root never pinned by a read")
+  pr_must(w2.h.kv.get(personal_prereg_key("u-alice")).is_some(), "its record left as it is")
+}
+
+test "personal read: statements brought to a workspace's stations are taken as the first takes them, the others not waited on" {
+  let pseed = lw_seed(731)
+  let w = pr_world("pr-said-took", pseed, true)
+  let g = pl_genesis(pseed, None)
+  pl_pin(w.core, [g])
+  w.s1.routes.set("POST /lock/person", (200, "{}"))
+  let bodies = [
+    form::Json::Obj([("ws", lw_s(LW_WS)), ("kind", lw_s("station")), ("key", lw_s(LW_ST)), ("salt", lw_s("aa"))]),
+    form::Json::Obj([("ws", lw_s(LW_WS)), ("kind", lw_s("station")), ("key", lw_s(LW_ST2)), ("salt", lw_s("bb"))]),
+  ]
+  let out : Array[Result[Unit, protocol::CoreError]] = []
+  w.core.bring_said_k(w.core.personal_fence(), LW_WS, [g], bodies, fn(r : Result[Unit, protocol::CoreError]) -> Unit { out.push(r) })
+  let _ = w.rt.run_ready()
+  pr_must(w.s2.count("POST /lock/person") == 1, "the second asked too")
+  pr_must(out.length() == 1 && out[0].is_ok(), "taken as the first took it, the second not waited on")
 }

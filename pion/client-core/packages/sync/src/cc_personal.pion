@@ -30,6 +30,9 @@ pub struct PersonalHost {
   sign_base : (Bytes, (Option[Bytes]) -> Unit) -> Unit
   read : (String, (Result[Option[base_codec::Json], String]) -> Unit) -> Unit
   write : (String, Option[base_codec::Json], (Result[Unit, String]) -> Unit) -> Unit
+  /// The key of that id made with nobody asked (`make(None)`) and taken up by nothing forgotten (`beginQuietly`'s
+  /// `#keyFresh`): its id no longer kept, so the next quiet begin makes another; nothing where another id is kept now.
+  forget_fresh : (String, (Bool) -> Unit) -> Unit
 }
 
 /// Give the core its host for the person's own lock (once, as the session starts).
@@ -74,6 +77,12 @@ struct PersonalState {
   /// Why what is kept here holds back what begins this lock anew or lets go of it (a genesis kept that could not be
   /// read, what an app from before keeps that this core does not take up), None where nothing does.
   mut blocked : Option[String]
+  /// A vault's first set-up of an app from before, read as it keeps it (`#tofuWal`): its root, the batch it signed and
+  /// its stage. Taken by `#heard` alone, never written or let go of here (the vault's, 6A/6B).
+  mut tofu_wal : Option[(String, Array[form::Json], String)]
+  /// A pre-registration of an app from before claimed for a root (`#prereg`'s `claimedRoot` with its code's digest):
+  /// a chain of that root is only seen here, its check the vault's.
+  mut prereg_claimed : Option[String]
   /// A page showing the lock asked what is kept beside it to be read (`personal_load_shown`), once.
   mut shown_read : Bool
   /// What each statement of a moved workspace this device said showed (`#shown`, kept as `statedAs`): its act, name
@@ -112,6 +121,8 @@ fn PersonalState::new() -> PersonalState {
     pending: [],
     pins: 0,
     blocked: None,
+    tofu_wal: None,
+    prereg_claimed: None,
     shown_read: false,
     stated: Map::new(),
     stated_order: [],
@@ -367,6 +378,37 @@ fn personal_tofu_wal_key(sub : String) -> String {
   "personal-tofu-wal-" + base_codec::hex_encode(sub.to_bytes())
 }
 
+/// A set-up's record as an app from before keeps it (`TofuWal`): its root, the batch it signed, its stage (`signed`, an
+/// older one's, read as `publishing`); None where it is not of that shape (it holds the acts back all the same).
+fn personal_tofu_wal_of(w : base_codec::Json, sub : String) -> Option[(String, Array[form::Json], String)] {
+  let root = match base_codec::json_get(w, "root") {
+    Some(base_codec::Json::Str(r)) => if is_hex64(r) { r } else { return None }
+    _ => return None
+  }
+  let raw_stage = match base_codec::json_get(w, "stage") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => return None
+  }
+  let stage = if raw_stage == "signed" { "publishing" } else { raw_stage }
+  let chain : Array[form::Json] = []
+  match base_codec::json_get(w, "chain") {
+    Some(base_codec::Json::Arr(xs)) => { for i in 0..<xs.length() { chain.push(codec_to_form(xs[i])) } }
+    _ => return None
+  }
+  if chain.length() == 0 || personal_root_of(chain) != root || personal_check(chain, sub).is_none() {
+    return None
+  }
+  Some((root, chain, stage))
+}
+
+/// A pre-registration claimed for a root (`claimed: true`, `claimedRoot`, `claimedCodeDigest` both said): that root.
+fn personal_prereg_claimed_of(m : base_codec::Json) -> Option[String] {
+  match (base_codec::json_get(m, "claimed"), base_codec::json_get(m, "claimedRoot"), base_codec::json_get(m, "claimedCodeDigest")) {
+    (Some(base_codec::Json::Bool(true)), Some(base_codec::Json::Str(r)), Some(base_codec::Json::Str(_))) => Some(r)
+    _ => None
+  }
+}
+
 fn personal_tofu_keep_key(sub : String) -> String {
   "personal-tofu-rec-keep-" + base_codec::hex_encode(sub.to_bytes())
 }
@@ -478,6 +520,16 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                         let foreign = present(prereg) || present(wal) || present(keep)
                         if foreign {
                           st.blocked = Some("kept by an app from before: a pre-registration or a vault set-up of this lock's")
+                        }
+                        // (what `#heard` coordinates with, read as kept: a set-up's batch, a claimed pre-registration's
+                        // root; the disk as it is, nothing of them written or let go of here)
+                        st.tofu_wal = match wal {
+                          Ok(Some(w)) => personal_tofu_wal_of(w, sub)
+                          _ => None
+                        }
+                        st.prereg_claimed = match prereg {
+                          Ok(Some(m)) => personal_prereg_claimed_of(m)
+                          _ => None
                         }
                         self.personal_take_kept(fence, soft(aside), soft(left), rows, gen, !foreign)
                         // (what statements showed, as kept: what is not of that shape is let be, as the TypeScript core does)

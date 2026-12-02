@@ -171,7 +171,6 @@ fn ClientCore::station_moved_k(self : ClientCore, ws : String, station : String,
           entries: Some([]),
           parts: false,
           known: Some([]),
-          seen: [],
           bodies: [],
           lacking: [],
           logs: [],
@@ -490,6 +489,14 @@ fn ClientCore::personal_web_k(
       self.in_personal_turn(fn(done : () -> Unit) -> Unit {
         self.personal_sign_here_k(fence, handle, kind, body, false, 0, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
           done()
+          // (taken: the devices approved in workspaces' locks put on after, the seed in hand, `#addApproved`)
+          match r {
+            Ok(_) => {
+              self.personal_add_approved_k(fence, handle, fn() -> Unit { finish(r) })
+              return
+            }
+            Err(_) => ()
+          }
           finish(r)
         }, stands=stands)
       })

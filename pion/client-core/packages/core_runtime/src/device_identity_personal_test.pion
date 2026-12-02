@@ -41,6 +41,10 @@ fn DpKeep::keep(self : DpKeep) -> PersonalKeep {
       self.plain.set(key, copy_bytes(v))
       k(Ok(()))
     },
+    delete_plain: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      self.plain.remove(key)
+      k(Ok(()))
+    },
     ask: fn(_reason : String, k : (Result[Unit, String]) -> Unit) -> Unit {
       self.asks += 1
       k(self.ask)
@@ -125,4 +129,43 @@ test "personal key: an id that could not be read makes no key over it; forget wi
       Err(e) => dp_must(e == "closed", "closed: " + e)
     }
   })
+}
+
+test "personal key: a key made with nobody asked and taken up by nothing is forgotten by its id alone, never another" {
+  let d = DpKeep::new()
+  let id = dp_identity(FakeKeep::new(), d)
+  let made : Array[String] = []
+  id.make_personal_k(None, fn(r : Result[(String, Option[Int]), String]) -> Unit {
+    match r {
+      Ok((k, Some(h))) => {
+        made.push(k)
+        id.release_personal(h)
+      }
+      _ => panic("not made")
+    }
+  })
+  dp_must(made.length() == 1 && d.plain.get(PERSONAL_KEY_ID).is_some(), "made, its id kept")
+  // (another id: nothing forgotten)
+  let other : Array[Bool] = []
+  id.forget_fresh_personal_k("ed25519:0000000000000000000000000000000000000000000000000000000000000000", fn(g : Bool) -> Unit { other.push(g) })
+  dp_must(other == [false] && d.plain.get(PERSONAL_KEY_ID).is_some(), "another id forgets nothing")
+  let gone : Array[Bool] = []
+  id.forget_fresh_personal_k(made[0], fn(g : Bool) -> Unit { gone.push(g) })
+  dp_must(gone == [true] && d.plain.get(PERSONAL_KEY_ID).is_none(), "its id let go of")
+  match id.personal_id() {
+    Ok(None) => ()
+    _ => panic("the id still held")
+  }
+  // (the next quiet begin makes another, nobody asked)
+  let again : Array[Bool] = []
+  id.make_personal_k(None, fn(r : Result[(String, Option[Int]), String]) -> Unit {
+    match r {
+      Ok((_, Some(h))) => {
+        again.push(true)
+        id.release_personal(h)
+      }
+      _ => again.push(false)
+    }
+  })
+  dp_must(again == [true] && d.asks == 0, "made anew, nobody asked")
 }

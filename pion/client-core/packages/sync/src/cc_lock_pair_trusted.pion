@@ -24,6 +24,10 @@ struct PairPlace {
   ws : String
   sub : String
   joins : Bool
+  // (where its chain moved: let in by its people's own logs, `cc_lock_pair_moved.pion`; someone's first device there,
+  // who is said a member and as what, `admit`)
+  moved : Bool
+  mut admit : Option[PairAdmit]
 }
 
 /// A new device showing this one's code (`Asking`): who, where, the code, when it is too old (`until`, ms), whether
@@ -224,12 +228,18 @@ fn ClientCore::pair_places_for(
   let now = self.pair_now_secs()
   let kind = if pair_jstr(hello, "kind") == Some("app") { "app" } else { "web" }
   let sign_key = pair_jstr(hello, "sign_key")
-  let ws_list = match base_codec::json_get(hello, "workspaces") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => []
+  // (the workspaces it asks into, then a minimal checked-admit hello's first-device place, `helloWorkspaces`)
+  let ws_list : Array[(base_codec::Json, Bool)] = []
+  match base_codec::json_get(hello, "workspaces") {
+    Some(base_codec::Json::Arr(xs)) => { for i in 0..<xs.length() { ws_list.push((xs[i], false)) } }
+    _ => ()
+  }
+  match base_codec::json_get(hello, "fallbackWorkspaces") {
+    Some(base_codec::Json::Arr(xs)) => { for i in 0..<xs.length() { ws_list.push((xs[i], true)) } }
+    _ => ()
   }
   for i in 0..<ws_list.length() {
-    let w = ws_list[i]
+    let (w, fallback) = ws_list[i]
     let ws = match pair_jstr(w, "ws") {
       Some(s) => s
       None => continue
@@ -245,8 +255,47 @@ fn ClientCore::pair_places_for(
       Ok(s) => s
       Err(_) => continue
     }
-    // (a moved chain lets devices in by its people's own logs: not here)
+    // (a moved chain lets devices in by its people's own logs: `movedPlace`)
     if st.moved.is_some() {
+      match self.moved_force(ws) {
+        Some((force, _)) => if force.on == "off" {
+          match pair_credential_of(match pair_jstr(w, "credential") { Some(t) => t; None => "" }, force.state.cloud_keys, ws, peer, now) {
+            Some(c) => if c.sub.length() > 0 && !off.contains(ws) { off.push(ws) }
+            None => ()
+          }
+          continue
+        }
+        None => continue
+      }
+      let (c, admit) = match self.pair_moved_place(w, ws, account, hello, peer, me, now, fallback) {
+        Some(x) => x
+        None => continue
+      }
+      if fallback && admit.is_none() {
+        continue
+      }
+      match who {
+        Some(w0) => {
+          if w0.sub != c.sub {
+            continue
+          }
+          // (the same person asked again in another workspace by the roster's email: shown by it)
+          match admit {
+            Some(ad) => if ad.again {
+              if ascii_lower_trim(w0.email) != ascii_lower_trim(ad.email) {
+                continue
+              }
+              who = Some(PairWho::{ sub: w0.sub, email: ad.email, name: "" })
+            }
+            None => ()
+          }
+        }
+        None => who = Some(c)
+      }
+      places.push(PairPlace::{ ws: ws, sub: c.sub, joins: admit.is_some(), moved: true, admit: admit })
+      continue
+    }
+    if fallback {
       continue
     }
     let token = match pair_jstr(w, "credential") {
@@ -278,7 +327,7 @@ fn ClientCore::pair_places_for(
       }
     }
     if !seen {
-      places.push(PairPlace::{ ws: ws, sub: c.sub, joins: joins })
+      places.push(PairPlace::{ ws: ws, sub: c.sub, joins: joins, moved: false, admit: None })
     }
   }
   (places, who, off)
@@ -437,8 +486,10 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
           self.pair_read_lock_k(sub, off[i], fn() -> Unit { () })
         }
       }
+      // (where its chain moved, what may simply be behind here read again: the new device dials again, `movedRefreshNeeded`)
+      let moved_asked = asked_personal.is_none() && adopt.is_none() && self.pair_moved_refresh(hello, s.peer, s.me)
       // (its keys not read yet as the app starts: it may well approve it in a moment, `signerLoading`)
-      if stale.length() > 0 || (self.pair.keys_loading && self.device_sign_key.is_none()) {
+      if stale.length() > 0 || moved_asked || (self.pair.keys_loading && self.device_sign_key.is_none()) {
         self.pair_serve_say(s, pair_no("retry", []))
       } else if off.length() > 0 {
         self.pair_serve_say(s, pair_no("off", []))
@@ -551,6 +602,9 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
   if adopt.is_some() {
     code_fields.push(("adoptRoot", base_codec::json_bool(true)))
   }
+  if fallback == 1 {
+    code_fields.push(("admitCheck", base_codec::json_bool(true)))
+  }
   self.pair_serve_say(s, base_codec::json_obj(code_fields))
   // (too old PAIR_WAIT_MS after it showed: wrong codes do not put it off)
   self.pair_after((asking.until - self.rt.now()).to_int(), "pair code", fn() -> Unit {
@@ -652,6 +706,19 @@ fn ClientCore::pair_served_code(self : ClientCore, s : PairServe, m : Option[bas
       }
       None => ()
     }
+    // (a minimal checked-admit hello's first-device places: its credential and log said only now, `admitLaterOf`)
+    let mut later_admit = false
+    for i in 0..<a.places.length() {
+      match a.places[i].admit {
+        Some(ad) => if ad.later { later_admit = true }
+        None => ()
+      }
+    }
+    if later_admit && !self.pair_admit_later_of(a, base_codec::json_get(msg, "later")) {
+      self.pair_serve_say(s, pair_no("denied", []))
+      self.pair_serve_over(s)
+      return
+    }
     // (a root's confirmation: whose it asks for, said only now, `adoptRootLaterOf`)
     if a.adopt_root.is_some() && !self.adopt_root_later_of(a, base_codec::json_get(msg, "later"), s.me) {
       self.pair_serve_say(s, pair_no("denied", []))
@@ -696,7 +763,7 @@ fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAski
     return
   }
   self.pair_approve_personal_k(a, fn(pdone : Array[String], pfailed : Array[(String, protocol::CoreError)]) -> Unit {
-    self.pair_approve_k(a, 0, pdone, pfailed, fn(done : Array[String], failed : Array[(String, protocol::CoreError)]) -> Unit {
+    self.pair_approve_moved_k(a, pdone, pfailed, fn() -> Unit { self.pair_approve_k(a, 0, pdone, pfailed, fn(done : Array[String], failed : Array[(String, protocol::CoreError)]) -> Unit {
       s.beat += 1
       if s.phase == 3 {
         return
@@ -778,7 +845,7 @@ fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAski
       }
       self.pair_serve_say(s, base_codec::json_obj(approved))
       self.pair_serve_over(s)
-    })
+    }) })
   })
 }
 
@@ -809,6 +876,11 @@ fn ClientCore::pair_approve_k(
   }
   let p = a.places[at]
   let next = fn() -> Unit { self.pair_approve_k(a, at + 1, done, failed, k) }
+  // (a moved place: approved by its people's own logs, `pair_approve_moved_k`)
+  if p.moved {
+    next()
+    return
+  }
   if self.account_epoch != a.epoch {
     failed.push((p.ws, signed_out_error(self.lang)))
     next()
@@ -992,10 +1064,14 @@ fn ClientCore::pair_prompts_changed(self : ClientCore) -> Unit {
     let joins : Array[String] = []
     let wss : Array[base_codec::Json] = []
     let listed : Array[String] = []
+    let admits : Array[(String, String)] = []
     for j in 0..<a.places.length() {
       let p = a.places[j]
-      if p.joins {
-        joins.push(self.pair_ws_name(p.ws))
+      match p.admit {
+        Some(ad) => admits.push((p.ws, i18n::tr(self.lang, "core-misc.lock.pairRole", [("role", views::role_text(ad.role, self.lang))])))
+        None => if p.joins {
+          joins.push(self.pair_ws_name(p.ws))
+        }
       }
       if listed.contains(p.ws) {
         continue
@@ -1035,7 +1111,19 @@ fn ClientCore::pair_prompts_changed(self : ClientCore) -> Unit {
       build: if a.build.length() > 0 { Some(a.build) } else { None },
       will_sign: Some(a.kind == "app" && a.sign_key.is_some()),
       handover_vaults: [],
-      role_text: None,
+      // (where the chain moved, with the role approving says: alone where it asks into that one workspace alone, else
+      // each by its name)
+      role_text: if admits.length() == 0 {
+        None
+      } else if admits.length() == 1 && a.places.length() == 1 {
+        Some(admits[0].1)
+      } else {
+        let parts : Array[String] = []
+        for j in 0..<admits.length() {
+          parts.push(i18n::tr(self.lang, "core-misc.lock.inWorkspace", [("name", self.pair_ws_name(admits[j].0)), ("error", admits[j].1)]))
+        }
+        Some(parts.join(i18n::tr(self.lang, "core-misc.lock.listSep")))
+      },
       workspaces: wss,
       created_at: a.at,
       until: a.until,

@@ -77,6 +77,8 @@ struct LockReadPart {
   // (the stations whose last ask came to nothing: their head held says nothing of now, `unreachable`)
   unreachable : Map[String, Bool]
   mut ends : Int
+  // (a read of it decided this run, of the stations or the cloud: its lock known, held or none, `held(ws) !== null`)
+  mut known : Bool
 }
 
 /// Whether station `id` answered an ask of the lock (`unreachable`): an answer, or its refusal of this device or of
@@ -105,7 +107,7 @@ fn ClientCore::lock_read_part(self : ClientCore, ws : String) -> LockReadPart {
   match self.lock_writes.reads.get(ws) {
     Some(p) => p
     None => {
-      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), unreachable: Map::new(), ends: 0 }
+      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), unreachable: Map::new(), ends: 0, known: false }
       self.lock_writes.reads.set(ws, p)
       p
     }
@@ -273,7 +275,6 @@ struct LockServed {
   entries : Option[Array[form::Json]]
   parts : Bool
   known : Option[Array[form::Json]]
-  seen : Array[base_codec::Json]
   bodies : Array[base_codec::Json]
   lacking : Array[String]
   logs : Array[base_codec::Json]
@@ -365,6 +366,7 @@ fn ClientCore::lock_read_ask_k(
   transient : () -> Unit,
   k : (Option[LockServed]) -> Unit,
   given_err : (String, String) -> Unit = fn(_id : String, _e : String) -> Unit { () },
+  heard : (Bool) -> Unit = fn(_a : Bool) -> Unit { () },
 ) -> Unit {
   let ws = f.ws
   let p = self.lock_read_part(ws)
@@ -379,8 +381,19 @@ fn ClientCore::lock_read_ask_k(
   }
   // (a link that failed for good, its credential refused: not asked again after a while)
   let refused = [false]
-  let failed = Some(fn(e : effect::EffectError) -> Unit { refused[0] = !is_transient_lock_transport_error(e) })
+  // (a refusal its link said as this request went is that station's answer too, `answersOf`'s `answered`)
+  let told = [false]
+  let failed = Some(fn(e : effect::EffectError) -> Unit {
+    refused[0] = !is_transient_lock_transport_error(e)
+    told[0] = station_mesh_refusal_json(e).is_some()
+  })
   self.lock_station_ask_k(ws, id, "GET", "/lock?after=" + after.to_string(), Bytes::new(0), fn(said : StationSaid) -> Unit {
+    heard(
+      match said {
+        StationSaid::Answered(_, _) => true
+        StationSaid::NoAnswer(_) => told[0]
+      },
+    )
     if !self.lock_read_stands(f) {
       k(None)
       return
@@ -440,7 +453,6 @@ fn ClientCore::lock_read_ask_k(
             entries: Some([]),
             parts: false,
             known: Some([]),
-            seen: [],
             bodies: [],
             lacking: [],
             logs: [],
@@ -552,11 +564,8 @@ fn ClientCore::lock_read_ask_k(
         None => was.moved
       }
       let reset = if head.is_none() { base_codec::json_get(j, "reset") } else { None }
-      self.lock_station_ask_k(ws, id, "GET", "/lock/devices", Bytes::new(0), fn(d : StationSaid) -> Unit {
-        let seen = match mv_ok(d) {
-          Some(dj) => mv_arr(base_codec::json_get(dj, "devices"))
-          None => []
-        }
+      // (the devices that came to the stations are not read with the lock: `read_seen_k`, where they are shown or decide)
+      let go = fn() -> Unit {
         let served = fn(g : MovedGiven, later : Option[Array[String]], asked : Bool) -> Unit {
           k(Some(LockServed::{
             id: id,
@@ -564,7 +573,6 @@ fn ClientCore::lock_read_ask_k(
             entries: shown,
             parts: parts,
             known: known,
-            seen: seen,
             bodies: g.bodies,
             lacking: g.lacking,
             logs: g.logs,
@@ -605,7 +613,8 @@ fn ClientCore::lock_read_ask_k(
         self.moved_given_of_k(mf, id, serves.contains("heads"), serves.contains("bodies"), serves.contains("logs"), true, fn(gv : MovedGiven) -> Unit {
           served(gv, None, true)
         })
-      }, may=may)
+      }
+      go()
     }
     match how {
       Some(LockAhead::Behind) => with_entries(None, false)
@@ -673,6 +682,16 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
     Some(h) => Some(self.moved_read_fence(ws, h.genesis))
     None => None
   }
+  // (those gone silent on a read before not waited on, `answersOf`'s `at`)
+  let keys : Array[String] = []
+  for i in 0..<stations.length() {
+    keys.push(ws + "/" + stations[i])
+  }
+  let wait = self.lock_wait_of(keys)
+  let delivered : Array[Bool] = []
+  for _ in 0..<stations.length() {
+    delivered.push(false)
+  }
   let timers : Array[effect::Fiber[Unit]] = []
   let finish = fn() -> Unit {
     if done[0] {
@@ -682,6 +701,7 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
     for i in 0..<timers.length() {
       timers[i].interrupt()
     }
+    self.lock_wait_over(wait)
     if !self.lock_read_stands(f) {
       k(LockReadOut::{ got: false, err: None, cloud: false })
       return
@@ -700,6 +720,10 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
     // (what a station that says no `told` gave of the moved chain held, not read whole or not kept: the read's
     // failure beside whatever it decides)
     self.lock_read_decide_k(f, was, ends, stations, served, fn(out : LockReadOut) -> Unit {
+      // (each lock held: the person's own lock for them looked at, a turn after, `hold`'s `ownLockFor`)
+      if out.got && self.lock_read_stands(f) {
+        self.own_lock_soon(ws)
+      }
       k(LockReadOut::{ got: out.got, err: if out.err.is_some() { out.err } else { given_failed[0] }, cloud: out.cloud })
     }, given_failed=given_failed[0])
   }
@@ -741,13 +765,21 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
         }
         None => ()
       }
-    }, fn(s : Option[LockServed]) -> Unit {
+    }, heard=fn(answered : Bool) -> Unit { let _ = self.lock_wait_came(wait, at, answered) }, fn(s : Option[LockServed]) -> Unit {
       if done[0] {
         return
       }
       got[at] = s
+      delivered[at] = true
       left[0] -= 1
-      if left[0] == 0 {
+      // (all came, or every one waited on: those gone silent before not waited for)
+      let mut all_waited = true
+      for j in 0..<delivered.length() {
+        if !delivered[j] && !wait.skipped[j] {
+          all_waited = false
+        }
+      }
+      if left[0] == 0 || all_waited {
         finish()
         return
       }

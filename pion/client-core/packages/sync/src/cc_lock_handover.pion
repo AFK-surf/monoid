@@ -437,13 +437,19 @@ fn ClientCore::hand_over_read_bound_k(self : ClientCore, ws : String, k : () -> 
     Err(_) => []
   }
   let logs : Array[base_codec::Json] = []
-  let left = [stations.length()]
+  // (those gone silent on a read before not waited on, `answersOf`'s `at`)
+  let keys : Array[String] = []
+  for i in 0..<stations.length() {
+    keys.push(ws + "/" + stations[i])
+  }
+  let wait = self.lock_wait_of(keys)
   let done = [false]
   let finish = fn() -> Unit {
     if done[0] {
       return
     }
     done[0] = true
+    self.lock_wait_over(wait)
     if logs.length() > 0 && self.moved_read_stands(f) {
       let _ = self.keep_moved_logs(ws, logs)
     }
@@ -451,7 +457,9 @@ fn ClientCore::hand_over_read_bound_k(self : ClientCore, ws : String, k : () -> 
   }
   let first = [false]
   for i in 0..<stations.length() {
+    let at = i
     self.moved_given_of_k(f, stations[i], heads.contains(stations[i]), false, true, true, fn(g : MovedGiven) -> Unit {
+      let over = self.lock_wait_came(wait, at, g.answered)
       if done[0] {
         return
       }
@@ -464,8 +472,7 @@ fn ClientCore::hand_over_read_bound_k(self : ClientCore, ws : String, k : () -> 
           self.pair_after(LOCK_OTHERS_MS, "hand over bound", finish)
         }
       }
-      left[0] -= 1
-      if left[0] == 0 {
+      if over {
         finish()
       }
     })

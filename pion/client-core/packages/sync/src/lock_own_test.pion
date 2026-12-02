@@ -1,0 +1,170 @@
+// The person's own lock for them in safe mode (`cc_own_lock.pion`, `ownLockFor` / `firstToBegin` / `beginQuietly` /
+// `#addApproved`), on a virtual clock with two stand-in stations, a stand-in cloud and host. Every check is a `panic`
+// of its own, kept in release builds.
+
+import "base_codec"
+import "effect"
+import "form"
+import "protocol"
+import "views"
+
+fn ol_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+/// A world of `pr_world`'s with the workspace's lock held (Alice's Mac, this device, and her phone in it) and no key of
+/// her own lock made yet. `phone_seen`: whether the stations list her phone as come lately.
+fn ol_world(name : String, phone_seen : Bool) -> PrWorld {
+  let w = pr_world(name, lw_seed(401), true)
+  w.h.id = None
+  let k = lw_keys()
+  let g = lw_genesis(k, LW_WS)
+  match w.core.apply_lock_chain([g], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("genesis: " + e)
+  }
+  let _ = w.core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  w.core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
+    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    Some(sig)
+  }))
+  let me = "{\"sub\":\"u-alice\",\"device\":\"" + lw_pub_hex(k.a1_base) + "\",\"last_seen\":1}"
+  let phone = "{\"sub\":\"u-alice\",\"device\":\"" + lw_pub_hex(lw_seed(29)) + "\",\"last_seen\":1}"
+  let devices = "{\"devices\":[" + me + (if phone_seen { "," + phone } else { "" }) + "]}"
+  w.s1.routes.set("GET /lock/devices", (200, devices))
+  w.s2.routes.set("GET /lock/devices", (200, devices))
+  w.s1.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+  w.s2.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+  w.s1.routes.set("POST /lock/person", (200, "{}"))
+  w.s2.routes.set("POST /lock/person", (200, "{}"))
+  w
+}
+
+/// Every cloud request answered as taken, `most` at most: how many were.
+fn ol_cloud_takes(w : PrWorld, most : Int) -> Int {
+  let mut n = 0
+  while w.cloud.waiting() > 0 && n < most {
+    w.cloud.reply(200, base_codec::json_obj([]))
+    n += 1
+  }
+  n
+}
+
+fn ol_od(id : String, since : Int, said : Option[String]) -> views::OwnDevice {
+  views::OwnDevice::{ id: id, sub: "u-alice", label: id, sign_key: Some("k-" + id), said: said, by: None, by_sub: None, by_key: None, since: since }
+}
+
+fn ol_lock(ws : String, ds : Array[views::OwnDevice], seen : Option[base_codec::Json]) -> OwnLock {
+  let m : Map[String, views::OwnDevice] = Map::new()
+  let ids : Array[String] = []
+  for i in 0..<ds.length() {
+    m.set(ds[i].id, ds[i])
+    ids.push(ds[i].id)
+  }
+  OwnLock::{ ws: ws, hash: "h-" + ws, binds: false, own: views::OwnStandings::{ devices: m, device_ids: ids }, seen: seen }
+}
+
+test "own lock: the first to begin is the earliest that came lately and stands in every lock, the smallest id" {
+  // (b first in w1, a first in w2: each stands in both, the smaller id begins)
+  let w1 = ol_lock("w1", [ol_od("b", 0, None), ol_od("a", 3, None)], None)
+  let w2 = ol_lock("w2", [ol_od("a", 0, None), ol_od("b", 2, None)], None)
+  ol_must(own_first_to_begin([w1, w2], "u-alice", "a") == Some("a"), "the smaller of the two firsts")
+  // (one in one lock alone: nobody begins)
+  let w3 = ol_lock("w3", [ol_od("c", 0, None)], None)
+  ol_must(own_first_to_begin([w1, w3], "u-alice", "a").is_none(), "no first standing in every lock")
+  // (one that did not come lately passed over, this device never)
+  let seen = Some(base_codec::json_arr([base_codec::json_obj([("sub", base_codec::json_str("u-alice")), ("device", base_codec::json_str("a"))])]))
+  let w4 = ol_lock("w4", [ol_od("b", 0, None), ol_od("a", 1, None)], seen)
+  ol_must(own_first_to_begin([w4], "u-alice", "x") == Some("a"), "the one not come lately passed over")
+  ol_must(own_first_to_begin([w4], "u-alice", "b") == Some("b"), "this device is never passed over")
+  ol_must(own_waiting(w4, "u-alice", "x").length() == 1 && own_waiting(w4, "u-alice", "x")[0] == "a", "only one come lately and unsaid waits")
+  ol_must(own_seen_there(None, "u-alice", "z"), "no list held: as seen")
+}
+
+test "own lock: with nobody asked the first device begins its person's lock, then says its key where another stands" {
+  let w = ol_world("ol-begin", false)
+  w.s1.routes.set("POST /lock", (200, "{}"))
+  w.s1.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(base_codec::json_obj([("head", base_codec::Json::Null)]))))
+  // (a read of the lock known first, as each read holds it)
+  w.core.lock_read_part(LW_WS).known = true
+  let _ = w.read()
+  ol_must(w.core.personal_answered(), "every station of hers answered")
+  w.core.own_lock_for(LW_WS)
+  let _ = w.rt.run_ready()
+  ol_must(w.s1.count("GET /lock/devices") >= 1, "the devices that came read before it decided")
+  ol_must(w.h.asked.length() == 0, "nobody asked")
+  // (the genesis committed to the cloud first)
+  ol_must(w.cloud.waiting() == 1 && w.cloud.asked[0].1 == "POST" && w.cloud.asked[0].2 == PERSONAL_LOCK_PATH, "the genesis to the cloud first")
+  let g = lw_posted_entries(w.cloud.asked[0].3)
+  ol_must(g.length() == 1 && form_str(g[0], "kind") == Some("genesis"), "a genesis")
+  let _ = ol_cloud_takes(w, 1)
+  ol_must(w.core.personal_standing() == "member", "on her own lock: " + w.core.personal_standing())
+  // (then its key said in the workspace's lock, where her phone stands too)
+  let _ = w.rt.run_ready()
+  ol_must(w.cloud.waiting() == 1 && w.cloud.asked[1].2.contains("/lock"), "the workspace's entry to the cloud: " + w.cloud.asked.length().to_string())
+  let e = lw_posted_entries(w.cloud.asked[1].3)
+  let said = match form::json_field(form::json_field(Some(e[e.length() - 1]), "body"), "person_key") {
+    Some(form::Json::Str(x)) => x
+    _ => ""
+  }
+  ol_must(Some(said) == w.core.personal_key(), "its own key said: " + said)
+  ol_must(form_str(e[e.length() - 1], "kind") == Some("device"), "a device entry of its own")
+  let _ = ol_cloud_takes(w, 1)
+  // (tried once for these heads: asked again, nothing more)
+  let asked = w.cloud.asked.length()
+  w.core.own_lock_for(LW_WS)
+  let _ = w.rt.run_ready()
+  ol_must(w.cloud.asked.length() == asked, "nothing again for the same heads")
+}
+
+test "own lock: a phone of hers that came lately and said nothing holds the begin back, tried again on the next read" {
+  let w = ol_world("ol-wait", true)
+  w.core.lock_read_part(LW_WS).known = true
+  let _ = w.read()
+  w.core.own_lock_for(LW_WS)
+  let _ = w.rt.run_ready()
+  let k = lw_keys()
+  if lw_pub_hex(k.a1_base) < lw_pub_hex(lw_seed(29)) {
+    // (this device the one to begin, the phone not said yet: held back, not kept as done)
+    ol_must(w.cloud.asked.length() == 0, "nothing begun")
+    ol_must(w.core.personal_key().is_none(), "no key made")
+    ol_must(w.core.lock_writes.own_tried.length() == 0, "not kept as done: the next read tries again")
+  } else {
+    // (the phone the one to begin: this device begins nothing, and says the key it would be on her lock with)
+    ol_must(w.cloud.asked.length() == 1 && !w.cloud.asked[0].2.contains("personal"), "no genesis, its key said in the workspace's lock")
+    ol_must(w.cloud.asked[0].3.contains("person_key"), "its key said")
+  }
+}
+
+test "own lock: a workspace of hers whose lock was never read holds everything back; a quiet begin that fails forgets its key" {
+  let w = ol_world("ol-unread", false)
+  let _ = w.read()
+  // (the lock record there is written by the chain held: one more workspace of hers, never read)
+  let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\"},{\"id\":\"ws-other\",\"name\":\"O\",\"role\":\"member\"}]}"
+  let _ = w.core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(2000L)])
+  w.core.membership.set_role("ws-other", "member")
+  w.core.own_lock_for(LW_WS)
+  let _ = w.rt.run_ready()
+  ol_must(w.s1.count("GET /lock/devices") == 0 && w.cloud.asked.length() == 0, "nothing read, nothing begun")
+  // (a quiet begin the cloud refuses for good: the key made for it forgotten)
+  let w2 = ol_world("ol-forget", false)
+  let _ = w2.read()
+  let got : Array[Result[Bool, protocol::CoreError]] = []
+  w2.core.personal_begin_quietly_k(w2.core.personal_fence(), true, None, fn(r : Result[Bool, protocol::CoreError]) -> Unit { got.push(r) })
+  let _ = w2.rt.run_ready()
+  ol_must(w2.cloud.waiting() == 1, "the genesis to the cloud")
+  let other = lw_person_genesis(lw_seed(402), "u-alice")
+  w2.cloud.reply(409, lw_conflict("lock_exists", [other]))
+  let _ = w2.rt.run_ready()
+  // (the refused genesis surfaces what the cloud keeps: read of it)
+  let mut n = 0
+  while w2.cloud.waiting() > 0 && n < 4 {
+    w2.cloud.reply(200, lw_chain_json([other]))
+    n += 1
+  }
+  ol_must(got.length() == 1, "answered: " + w2.cloud.asked.length().to_string())
+  ol_must(w2.h.writes.join(" ").contains("forget "), "the fresh key forgotten: " + w2.h.writes.join(" | "))
+  ol_must(w2.core.personal_key().is_none(), "no key kept")
+}
