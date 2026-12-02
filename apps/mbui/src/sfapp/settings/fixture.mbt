@@ -1879,6 +1879,7 @@ fn fx_profile(id : String, name : String, kind : String, tone : String, check : 
     "planText": str(if id == "cc" { "Ultra" } else if id == "cx" { "Pro 200" } else { "" }),
     // (the core's words of it: present.ts profile)
     "signInProvider": str(if group == "chatgpt" { "ChatGPT" } else { "Claude" }),
+    "signInKind": str(if group == "chatgpt" { "chatgpt" } else { "claude" }),
     "group": str(group),
     "groupTitle": str(title),
     "makers": obj([]),
@@ -2060,6 +2061,7 @@ fn fx_profiles() -> Array[Json] {
           ("email", str(g.1)),
           ("planText", str(g.2)),
           ("signInProvider", str("Google")),
+          ("signInKind", str("google")),
           ("usesText", str("Antigravity CLI")),
           ("usedBy", []),
           ("directQuota", Json::boolean(g.0 == "gp" && fx_google_direct.val)),
@@ -2084,6 +2086,7 @@ fn fx_profiles() -> Array[Json] {
         ("email", str("lin@gmail.example")),
         ("planText", str("Ultra 5x")),
         ("signInProvider", str("Google")),
+        ("signInKind", str("google")),
         ("usesText", str("Antigravity CLI")),
         ("usedBy", []),
         ("quota", obj([
@@ -2105,6 +2108,7 @@ fn fx_profiles() -> Array[Json] {
         ("providerName", str("Google Colab")),
         ("providerMark", str("colab")),
         ("signInProvider", str("Google Colab")),
+        ("signInKind", str("colab")),
         ("kindText", str("Google Colab")),
         ("usesText", str("Google Colab GPU 算力")),
         ("planText", str("")),
@@ -2265,6 +2269,7 @@ fn fx_summary_profiles() -> Array[Json] {
       ("email", str("zover.v@gmail.com")),
       ("planText", str("AI Ultra")),
       ("signInProvider", str("Google")),
+      ("signInKind", str("google")),
       (
         "quota",
         ok_q([
@@ -2279,6 +2284,7 @@ fn fx_summary_profiles() -> Array[Json] {
       ("email", str("zzj3720@gmail.com")),
       ("planText", str("AI Ultra")),
       ("signInProvider", str("Google")),
+      ("signInKind", str("google")),
       (
         "quota",
         ok_q([
@@ -2353,6 +2359,7 @@ fn fx_many_profiles() -> Array[Json] {
         ("email", str("gemini\{i}@gmail.com")),
         ("planText", str("AI Ultra")),
         ("signInProvider", str("Google")),
+        ("signInKind", str("google")),
         ("quota", ok_q([
           fx_window("5 小时 · Gemini", "Gemini 5H", g5, "2 小时后恢复", "Gemini"),
           fx_window("每周 · Gemini", "Gemini W", gw, "3 天后恢复", "Gemini"),
