@@ -71,6 +71,8 @@ struct RuntimeSession {
   mut device_locale : String
   // this device's own keys (device_identity.pion), read as the core starts
   mut identity : Option[DeviceIdentity]
+  // the endpoint new devices are approved face to face through (pair_mesh.pion)
+  pair_mesh : PairMesh
 }
 
 let g_session : Array[Option[RuntimeSession]] = [None]
@@ -134,6 +136,8 @@ fn flush_session_md_stores(sess : RuntimeSession) -> Unit {
 }
 
 fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
+  // (approving face to face is the account's: its try given up, the new devices showing its code let go)
+  sess.core.pair_let_go()
   let mkeys = sess.mesh_transports.keys()
   for i in 0..<mkeys.length() {
     match sess.mesh_transports.get(mkeys[i]) {
@@ -142,6 +146,8 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
     }
   }
   sess.mesh_transports.clear()
+  sess.core.pair_let_go()
+  close_pair_mesh(sess)
   sess.autodialed.clear()
   sess.ws_detail_inflight.clear()
   sess.inflight_ws_confirm.clear()
@@ -313,6 +319,7 @@ fn new_runtime_session(
     device_app: "desktop",
     device_locale: "",
     identity: None,
+    pair_mesh: PairMesh::new(),
   }
 }
 
