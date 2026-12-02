@@ -4883,15 +4883,15 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
         Some(String(s)) => s
         _ => ""
       }
+      let is_rig = st_addr == "ws1/aa11" || st_addr == "ws1/bb22"
       let ws_items : Json = if st_addr == "ws1/st2" {
         [
           obj([
-            ("id", str("ws1")),
             ("workspace", str("ws1")),
             ("home", Json::boolean(true)),
             ("here", Json::boolean(true)),
             ("name", str("星火工作室")),
-            ("stationName", str("Maple")),
+            ("stationName", str("")),
             ("mode", str("full")),
             ("line", str("主 workspace")),
             ("owners", [obj([("name", str("林深")), ("email", str("lin@spark.test"))])]),
@@ -4899,39 +4899,85 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ]),
         ]
       } else {
+        // Matches real cloud minimal peer projection: peer row omits workspace ID, mode, alias, and mark.
         [
           obj([
-            ("id", str("ws1")),
             ("workspace", str("ws1")),
             ("home", Json::boolean(true)),
             ("here", Json::boolean(true)),
             ("name", str("星火工作室")),
-            ("stationName", str("Willow")),
-            ("mode", str("full")),
-            ("line", str("主 workspace")),
+            ("stationName", str("")),
+            ("mode", str(if is_rig { "tasks" } else { "full" })),
+            ("line", str(if is_rig { "主 workspace · 只执行任务" } else { "主 workspace" })),
             ("owners", [obj([("name", str("林深")), ("email", str("lin@spark.test"))])]),
             ("ownersText", str("林深 (lin@spark.test)")),
           ]),
           obj([
-            ("id", str("ws2")),
-            ("workspace", str("ws2")),
+            ("workspace", str("")),
             ("home", Json::boolean(false)),
             ("here", Json::boolean(false)),
             ("name", str("个人")),
-            ("stationName", str("willow-lab")),
-            ("mode", str(if fx.profile_withheld && !fx.profile_joined_tasks { "full" } else { "tasks" })),
-            ("line", str(if fx.profile_withheld && !fx.profile_joined_tasks { "加入的 workspace" } else { "加入的 workspace · 只执行任务" })),
+            ("stationName", str("")),
+            ("line", str("加入的 workspace")),
             ("owners", [obj([("name", str("周宁")), ("email", str("zhou@lab.test"))])]),
             ("ownersText", str("周宁 (zhou@lab.test)")),
           ]),
+        ]
+      }
+      // Station-authorized GET /workspaces list (real IDs and modes, no peer owners), present on online full stations.
+      let station_ws_items : Array[(String, Json)] = if is_rig {
+        []
+      } else if st_addr == "ws1/st2" {
+        [
+          (
+            "stationWorkspaces",
+            [
+              obj([
+                ("workspace", str("ws1")),
+                ("home", Json::boolean(true)),
+                ("here", Json::boolean(true)),
+                ("name", str("星火工作室")),
+                ("stationName", str("Maple")),
+                ("mode", str("full")),
+                ("line", str("主 workspace")),
+              ]),
+            ],
+          ),
+        ]
+      } else {
+        [
+          (
+            "stationWorkspaces",
+            [
+              obj([
+                ("workspace", str("ws1")),
+                ("home", Json::boolean(true)),
+                ("here", Json::boolean(true)),
+                ("name", str("星火工作室")),
+                ("stationName", str("Willow")),
+                ("mode", str("full")),
+                ("line", str("主 workspace")),
+              ]),
+              obj([
+                ("workspace", str("ws2")),
+                ("home", Json::boolean(false)),
+                ("here", Json::boolean(false)),
+                ("name", str("个人")),
+                ("stationName", str("willow-lab")),
+                ("mode", str(if fx.profile_withheld && !fx.profile_joined_tasks { "full" } else { "tasks" })),
+                ("line", str(if fx.profile_withheld && !fx.profile_joined_tasks { "加入的 workspace" } else { "加入的 workspace · 只执行任务" })),
+              ]),
+            ],
+          ),
         ]
       }
       Some(
         obj([
           ("manages", Json::boolean(true)),
           ("loading", Json::boolean(false)),
-          ("canJoin", Json::boolean(true)),
+          ("canJoin", Json::boolean(!is_rig)),
           ("workspaces", ws_items),
+          ..station_ws_items,
         ]),
       )
     }

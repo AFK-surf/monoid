@@ -3,7 +3,7 @@ import type { Env } from "../env";
 import type { MeshRelay } from "../mesh-relay-registry";
 import { ownRelay, type Relays } from "../relays";
 import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
-import { ROLES, fail, marks, type AddedMail, type ChangedView, type Delivery, type Row } from "./types";
+import { ROLES, fail, type AddedMail, type ChangedView, type Delivery, type Row } from "./types";
 
 /** Shared SQLite access and read-only queries used across directory domain modules. */
 export class DirectoryDb {
@@ -65,14 +65,22 @@ export class DirectoryDb {
     ).map((r) => r.workspace as string);
   }
 
-  /** For every station (full or rig) in `workspace`, every workspace it belongs to (home first) with its owners. */
+  /**
+   * For every station (full or rig) in `workspace` that is shared with at least one other workspace, every workspace it
+   * belongs to (home first) with its name and owners (omitting peer marks, IDs, modes, aliases, and single-workspace
+   * stations to keep `WorkspaceView` compact and privacy-scoped).
+   */
   stationMemberships(workspace: string): StationMembershipsEntry[] {
     const rows = this.rows(
-      `SELECT m2.station, m2.workspace, w.name AS workspace_name, w.emoji AS workspace_emoji, w.icon AS workspace_icon
+      `SELECT m2.station, m2.workspace, w.name AS workspace_name
        FROM station_members m1
        JOIN station_members m2 ON m2.station = m1.station
        JOIN workspaces w ON w.id = m2.workspace
        WHERE m1.workspace = ?
+         AND EXISTS (
+           SELECT 1 FROM station_members m3
+           WHERE m3.station = m1.station AND m3.workspace != m1.workspace
+         )
        ORDER BY m1.enrolled_at, m1.rowid, (m2.rig IS NOT NULL), m2.enrolled_at, m2.rowid`,
       workspace,
     );
@@ -88,6 +96,10 @@ export class DirectoryDb {
            FROM station_members m1
            JOIN station_members m2 ON m2.station = m1.station
            WHERE m1.workspace = ?
+             AND EXISTS (
+               SELECT 1 FROM station_members m3
+               WHERE m3.station = m1.station AND m3.workspace != m1.workspace
+             )
          )
        ORDER BY mem.added_at, mem.sub`,
       workspace,
@@ -104,11 +116,8 @@ export class DirectoryDb {
       const station = r.station as string;
       const list = byStation.get(station) ?? [];
       const ws = r.workspace as string;
-      const wsMarks = marks(r.workspace_emoji, r.workspace_icon);
       list.push({
         workspace_name: r.workspace_name as string,
-        ...(wsMarks.emoji ? { workspace_emoji: wsMarks.emoji } : {}),
-        ...(wsMarks.icon ? { workspace_icon: wsMarks.icon } : {}),
         home: list.length === 0,
         ...(ws === workspace ? { here: true as const } : {}),
         owners: ownersByWs.get(ws) ?? [],

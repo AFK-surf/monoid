@@ -540,9 +540,9 @@ export class DirectoryWorkspaces {
     if (name !== undefined) this.#db.run("UPDATE workspaces SET name = ? WHERE id = ?", name, id);
     if (emoji !== undefined) this.#db.run("UPDATE workspaces SET emoji = ? WHERE id = ?", emoji, id);
     if (icon !== undefined) this.#db.run("UPDATE workspaces SET icon = ? WHERE id = ?", icon, id);
-    // Invitations show the name; the switchers, the mark; other workspaces sharing a station show its name and mark.
+    // Invitations show the name; the switchers, the mark; other workspaces sharing a station show its name (not mark).
     const kept = this.changed(id, true, name !== undefined ? this.#db.invitees(id) : []);
-    this.notifyStationPeers(id);
+    if (name !== undefined) this.notifyStationPeers(id);
     return this.view(sub, id, kept);
   }
 

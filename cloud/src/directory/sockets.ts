@@ -252,9 +252,9 @@ export class DirectorySockets {
   }
 
   /**
-   * Re-checks queued account frames against the account's current workspace role at delivery time so a patch serialized
-   * before a demotion or removal (e.g. carrying `station_memberships`, `invitations`, or `added`) never leaks on retry:
-   * unauthorized frames are downgraded to plain refresh hints.
+   * Re-checks queued account frames against the account's current workspace role and live station memberships at
+   * delivery time so a patch serialized before a demotion, removal, or station unshare never leaks stale privileged or
+   * peer-owner data on retry: unauthorized or stale frames are downgraded to plain refresh hints.
    */
   #authorizeAccountFrames(sub: string, frames: string[]): string[] {
     if (frames.length === 0) return frames;
@@ -265,6 +265,15 @@ export class DirectorySockets {
       const role = (row?.role as Role | undefined) ?? null;
       roles.set(workspace, role);
       return role;
+    };
+    const liveMemberships = new Map<string, Map<string, string>>();
+    const liveMembershipsOf = (workspace: string): Map<string, string> => {
+      let byId = liveMemberships.get(workspace);
+      if (!byId) {
+        byId = new Map(this.#db.stationMemberships(workspace).map((e) => [e.id, JSON.stringify(e)]));
+        liveMemberships.set(workspace, byId);
+      }
+      return byId;
     };
     const hasPrivileged = (ev: Record<string, unknown>): boolean => {
       for (const bag of [ev.put, ev.gone, ev.set]) {
@@ -277,6 +286,32 @@ export class DirectorySockets {
       if (Array.isArray(ev.unset)) {
         for (const k of PRIVILEGED_VIEW_KEYS) {
           if (ev.unset.includes(k)) return true;
+        }
+      }
+      return false;
+    };
+    const staleMemberships = (workspace: string, ev: Record<string, unknown>): boolean => {
+      const put = ev.put;
+      if (put && typeof put === "object" && !Array.isArray(put) && "station_memberships" in put) {
+        const list = (put as Record<string, unknown>).station_memberships;
+        if (!Array.isArray(list)) return true;
+        const live = liveMembershipsOf(workspace);
+        for (const item of list) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) return true;
+          const id = (item as Record<string, unknown>).id;
+          if (typeof id !== "string" || live.get(id) !== JSON.stringify(item)) return true;
+        }
+      }
+      const set = ev.set;
+      if (set && typeof set === "object" && !Array.isArray(set) && "station_memberships" in set) {
+        const list = (set as Record<string, unknown>).station_memberships;
+        if (!Array.isArray(list)) return true;
+        const live = liveMembershipsOf(workspace);
+        if (list.length !== live.size) return true;
+        for (const item of list) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) return true;
+          const id = (item as Record<string, unknown>).id;
+          if (typeof id !== "string" || live.get(id) !== JSON.stringify(item)) return true;
         }
       }
       return false;
@@ -294,6 +329,7 @@ export class DirectorySockets {
         const role = roleIn(ev.id);
         if (role === null) return JSON.stringify({ type: "workspace", id: ev.id });
         if (!MANAGERS.includes(role) && hasPrivileged(ev)) return JSON.stringify({ type: "workspace", id: ev.id });
+        if (staleMemberships(ev.id, ev)) return JSON.stringify({ type: "workspace", id: ev.id });
       } else if (ev.type === "workspaces" && ev.entry && typeof ev.entry === "object" && !Array.isArray(ev.entry)) {
         const entry = ev.entry as Record<string, unknown>;
         if (typeof entry.id === "string") {

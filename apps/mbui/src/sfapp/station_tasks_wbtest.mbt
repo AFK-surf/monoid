@@ -248,11 +248,11 @@ test "Station overview page shows Workspace section with mixed-mode tasks-only l
   t.wheel(700.0, 400.0, 2500.0)
   t.run_for(@ui.move_most_ms)
   assert_true(t.find("Workspace") is Some(_))
-  assert_true(t.find("此 station 已加入以下 workspace；完整模式下的管理员可管理它，只执行任务模式下仅按批准运行任务。") is Some(_))
+  assert_true(t.find("此 station 属于以下 workspace；完整模式下的管理员可管理它，只执行任务模式下仅按批准运行任务") is Some(_))
   assert_true(t.find("星火工作室") is Some(_))
   assert_true(t.find("主 workspace · 当前 · Owner: 林深 (lin@spark.test)") is Some(_))
   assert_true(t.find("个人") is Some(_))
-  assert_true(t.find("加入的 workspace · 只执行任务 · Owner: 周宁 (zhou@lab.test) · 名称：willow-lab") is Some(_))
+  assert_true(t.find("加入的 workspace · Owner: 周宁 (zhou@lab.test)") is Some(_))
   assert_eq(t.audit().filter(fn(f) { !f.contains("edge_node.mbt") }), [])
 }
 

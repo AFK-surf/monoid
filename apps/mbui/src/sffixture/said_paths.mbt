@@ -1000,6 +1000,8 @@ pub let said_paths : Map[String, Array[String]] = {
     "workspaces.*.owners.*.name",
     "workspaces.*.owners.*.email",
     "workspaces.*.ownersText",
+    "stationWorkspaces.*.name",
+    "stationWorkspaces.*.stationName",
   ],
   "messagePeek": [
     "author",

@@ -254,6 +254,8 @@ function formatOwnersText(owners: OwnerView[]): string {
 }
 
 /// Station memberships reported by the cloud in `WorkspaceView.station_memberships`, or null when absent (older cloud).
+/// Single-workspace stations are omitted from `station_memberships` to keep `WorkspaceView` compact; when the array is
+/// present and a station of this workspace is absent from it, it belongs solely to this workspace.
 function cloudMembershipsOf(inner: Inner, address: string): J[] | null {
   const at = address.indexOf("/");
   if (at < 0) return null;
@@ -262,10 +264,13 @@ function cloudMembershipsOf(inner: Inner, address: string): J[] | null {
   const v = inner.data.shared({ topic: "workspace", workspace });
   if (!isObject(v) || !Array.isArray(v.station_memberships)) return null;
   const entry = v.station_memberships.find((e) => isObject(e) && get(e, "id") === id);
-  return isObject(entry) && Array.isArray(entry.workspaces) ? entry.workspaces : [];
+  if (isObject(entry) && Array.isArray(entry.workspaces) && entry.workspaces.length > 0) {
+    return entry.workspaces;
+  }
+  return [{ workspace, workspace_name: str(v.name) ?? "", home: true, here: true }];
 }
 
-/// Maps one authoritative cloud `station_memberships` item (minimal peer projection: no peer workspace ID, alias, mode, or owner sub).
+/// Maps one authoritative cloud `station_memberships` item (minimal peer projection: no peer workspace ID, alias, mark, mode, or owner sub).
 function mapCloudMembership(inner: Inner, all: Place[], here: string, address: string, w: J): J | null {
   const rawWs = str(get(w, "workspace"));
   const isHere = get(w, "here") === true || rawWs === here;
@@ -284,9 +289,10 @@ function mapCloudMembership(inner: Inner, all: Place[], here: string, address: s
       ? mode === "tasks" ? "core-views.memberships.homeTasks" : "core-views.memberships.home"
       : mode === "tasks" ? "core-views.memberships.joinedTasks" : "core-views.memberships.joined",
   );
+  // Only show the viewer's own workspace mark (never peer workspace marks).
   const placeMark = markOf(place);
-  const emoji = placeMark.emoji ?? str(get(w, "workspace_emoji")) ?? str(get(w, "workspaceEmoji"));
-  const icon = placeMark.icon ?? str(get(w, "workspace_icon")) ?? str(get(w, "workspaceIcon"));
+  const emoji = placeMark.emoji;
+  const icon = placeMark.icon;
   const rawOwners = ownersOf(get(w, "owners"));
   const owners = rawOwners.length > 0 ? rawOwners : (isHere ? workspaceOwnersFromHeld(inner, here) : []);
   const ownersText = formatOwnersText(owners);
@@ -302,6 +308,17 @@ function mapCloudMembership(inner: Inner, all: Place[], here: string, address: s
     line,
     ...(owners.length > 0 ? { owners, ownersText } : {}),
   };
+}
+
+/// Maps station-reported `GET /workspaces` rows into the station-authorized list (real IDs and modes, never station owners).
+function stationWorkspacesOf(all: Place[], here: string, held: Held | undefined): J[] | undefined {
+  if (held === undefined || "old" in held) return undefined;
+  const list = held.workspaces.flatMap((w) => {
+    const m = mapStationMembership(all, here, w);
+    return m === null ? [] : [m];
+  });
+  list.sort((a, b) => Number(b.home) - Number(a.home));
+  return list;
 }
 
 /// Maps one station-reported `GET /workspaces` entry on older clouds (never trusts station-supplied owners).
@@ -336,6 +353,7 @@ export function memberships(inner: Inner, address: string): J {
   const here = address.slice(0, address.indexOf("/"));
   const cloudWs = cloudMembershipsOf(inner, address);
   const held = inner.data.record(RECORD, address) as Held | undefined;
+  const stationWorkspaces = stationWorkspacesOf(all, here, held);
   const error = failed(inner).get(address);
   if (cloudWs !== null) {
     const workspaces = cloudWs.flatMap((w) => {
@@ -343,8 +361,14 @@ export function memberships(inner: Inner, address: string): J {
       return m === null ? [] : [m];
     });
     workspaces.sort((a, b) => Number(b.home) - Number(a.home));
-    const canJoin = held !== undefined && !("old" in held) ? held.canJoin : !isRigOnly(inner, address);
-    return { manages: true, loading: false, canJoin, workspaces };
+    const canJoin = held === undefined ? !isRigOnly(inner, address) : "old" in held ? false : held.canJoin;
+    return {
+      manages: true,
+      loading: false,
+      canJoin,
+      workspaces,
+      ...(stationWorkspaces !== undefined ? { stationWorkspaces } : {}),
+    };
   }
   const wsView = inner.data.shared({ topic: "workspace", workspace: here });
   if (!isObject(wsView)) {
@@ -360,13 +384,8 @@ export function memberships(inner: Inner, address: string): J {
     return { ...none, manages: true, loading: error === undefined, unavailable, ...(error !== undefined ? { error } : {}) };
   }
   if ("old" in held) return { ...none, manages: true, unavailable, error: t("core-misc.join.oldStation") };
-  const workspaces = held.workspaces.flatMap((w) => {
-    const m = mapStationMembership(all, here, w);
-    return m === null ? [] : [m];
-  });
-  // The home one first.
-  workspaces.sort((a, b) => Number(b.home) - Number(a.home));
-  return { manages: true, loading: false, canJoin: held.canJoin, unavailable, workspaces, ...(error !== undefined ? { error } : {}) };
+  const workspaces = stationWorkspaces ?? [];
+  return { manages: true, loading: false, canJoin: held.canJoin, unavailable, workspaces, stationWorkspaces: workspaces, ...(error !== undefined ? { error } : {}) };
 }
 
 const invalidate = (inner: Inner, address: string) => inner.store.invalidateAll((t) => t.topic === "memberships" && t.station === address);
@@ -477,38 +496,62 @@ function join(inner: Inner, c: Of, ctx: J): Effect.Effect<unknown, CoreError> {
 /// Reads a station's workspaces behind what a page shows (one read at a time for it: the scheduler folds asks).
 const readSoon = (inner: Inner, address: string) => inner.scheduler.enqueue(address, `${address} memberships`, Priority.shown, read(inner, address));
 
+/// Whether this station should fetch `GET /workspaces`: always for managed full stations on older clouds without
+/// `station_memberships`, and on newer clouds when the full station is online (so the profile editor receives
+/// station-authorized workspace IDs and modes without dialing offline stations or tasks-only rigs).
+function shouldReadStation(inner: Inner, address: string): boolean {
+  if (!manages(inner, address) || isRigOnly(inner, address)) return false;
+  return cloudMembershipsOf(inner, address) === null || inner.stations.online(address);
+}
+
 export function install(inner: Inner): void {
   handlers.stationJoin = (_inner, call, _progress, _at, ctx) => join(inner, call as Of, ctx);
   // The stations whose workspaces a page shows.
   const live = new Set<string>();
+  // Last seen cloud membership count per live station, so joining/leaving a workspace refreshes `stationWorkspaces`
+  // on an online station without re-reading on unrelated workspace updates.
+  const cloudCount = new Map<string, number>();
   // What is listed in each workspace changed: who manages which (one shown that was not known to be managed is read
   // now). What shows the workspaces reads them as it is made.
   inner.data.onChange((topic) => {
     if (topic.topic !== "workspace") return;
     for (const address of live) {
       invalidate(inner, address);
-      if (cloudMembershipsOf(inner, address) === null && inner.data.record(RECORD, address) === undefined && !failed(inner).has(address) && manages(inner, address) && !isRigOnly(inner, address)) {
+      const cw = cloudMembershipsOf(inner, address);
+      const count = cw?.length ?? -1;
+      const changed = cloudCount.get(address) !== count;
+      if (changed) cloudCount.set(address, count);
+      if (shouldReadStation(inner, address) && ((inner.data.record(RECORD, address) === undefined && !failed(inner).has(address)) || (cw !== null && changed))) {
         readSoon(inner, address);
       }
     }
   });
-  inner.router.owners.push(owner(inner, live));
+  inner.membershipsBack = (address: string) => {
+    if (!live.has(address)) return;
+    if (shouldReadStation(inner, address)) readSoon(inner, address);
+  };
+  inner.router.owners.push(owner(inner, live, cloudCount));
 }
 
-function owner(inner: Inner, live: Set<string>): Owner {
+function owner(inner: Inner, live: Set<string>, cloudCount: Map<string, number>): Owner {
   return {
     owns: (t: Topic) => t.topic === "joinable" || t.topic === "memberships",
     start: (t: Topic) => {
       if (t.topic !== "memberships") return;
       const address = t.station as string;
       live.add(address);
-      // Skip mesh RPC when cloud already supplied `station_memberships` or for tasks-only rigs.
-      if (cloudMembershipsOf(inner, address) === null && !isRigOnly(inner, address)) {
+      const cw = cloudMembershipsOf(inner, address);
+      cloudCount.set(address, cw?.length ?? -1);
+      if (shouldReadStation(inner, address)) {
         readSoon(inner, address);
       }
     },
     stop: (t: Topic) => {
-      if (t.topic === "memberships") live.delete(t.station as string);
+      if (t.topic === "memberships") {
+        const address = t.station as string;
+        live.delete(address);
+        cloudCount.delete(address);
+      }
     },
     compute: (t: Topic) => (t.topic === "joinable" ? { ok: joinable(inner, t.workspace as string) } : { ok: memberships(inner, t.station as string) }),
   };

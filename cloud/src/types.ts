@@ -34,13 +34,11 @@ export interface WorkspaceOwnerView { name: string; email: string }
 /** One workspace a station (full or tasks-only rig) belongs to, as managers see it in `WorkspaceView.station_memberships`. */
 export interface StationMembershipItem {
   workspace_name: string;
-  workspace_emoji?: string;
-  workspace_icon?: string;
   home: boolean;
   here?: true;
   owners: WorkspaceOwnerView[];
 }
-/** Every workspace a station of this workspace belongs to, home first (keyed by station `id` in `ViewTold`). */
+/** Every workspace a shared station of this workspace belongs to, home first (keyed by station `id` in `ViewTold`). Single-workspace stations are omitted. */
 export interface StationMembershipsEntry { id: string; workspaces: StationMembershipItem[] }
 /** rev: the version of what the view says alike to every member (directory.ts `#told`), once a change was told so. */
 export interface WorkspaceView { rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; /** Manager-only: workspaces each station/rig in this workspace belongs to, with each workspace's owners. */ station_memberships?: StationMembershipsEntry[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }

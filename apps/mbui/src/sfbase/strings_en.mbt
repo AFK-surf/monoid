@@ -3709,7 +3709,7 @@ let en : Map[String, String] = {
   "web-pages.stations.unprotected.title": "Station not in security mode",
   "web-pages.stations.unprotected.toSecurity": "Open Settings › Security",
   "web-pages.stations.uses": "{name} uses",
-  "web-pages.stations.workspacesLead": "This station belongs to these workspaces; the admins of each have the same rights over it",
+  "web-pages.stations.workspacesLead": "This station belongs to these workspaces; admins in full-mode workspaces manage it, while tasks-only workspaces run approved tasks only",
   "web-pages.stations.workspacesLeadMixed": "This station belongs to these workspaces; admins in full mode manage it, while tasks-only workspaces run approved tasks only.",
   "web-pages.stations.workspacesLeadSingle": "This station belongs to this workspace",
   "web-pages.stations.workspaceCurrent": "Current",

@@ -189,6 +189,10 @@ test("a_station_joins_with_an_enrollment_of_the_workspace_over_its_home_link", a
       { workspace: "wa", name: "甲", stationName: "A1", home: true, here: true, mode: "full", line: "主 workspace" },
       { workspace: "ws", name: "W", stationName: "A1", home: false, here: false, mode: "full", line: "加入的 workspace" },
     ],
+    stationWorkspaces: [
+      { workspace: "wa", name: "甲", stationName: "A1", home: true, here: true, mode: "full", line: "主 workspace" },
+      { workspace: "ws", name: "W", stationName: "A1", home: false, here: false, mode: "full", line: "加入的 workspace" },
+    ],
   });
 
   core.close();
@@ -475,7 +479,7 @@ test("memberships reads minimal cloud station_memberships with workspace owners 
               id: "off1",
               workspaces: [
                 { workspace_name: "W", home: true, here: true, owners: [{ name: "Alice", email: "alice@example.com" }] },
-                { workspace_name: "External Lab", workspace_emoji: "🧪", home: false, owners: [{ name: "", email: "bob@example.com" }, { name: "Carol", email: "carol@example.com" }] },
+                { workspace_name: "External Lab", workspace_emoji: "🧪", workspace_icon: "https://stillfail.test/v1/icons/deadbeef.png", home: false, owners: [{ name: "", email: "bob@example.com" }, { name: "Carol", email: "carol@example.com" }] },
               ],
             },
             {
@@ -520,7 +524,6 @@ test("memberships reads minimal cloud station_memberships with workspace owners 
       {
         workspace: "",
         name: "External Lab",
-        emoji: "🧪",
         stationName: "",
         home: false,
         here: false,
@@ -623,6 +626,106 @@ test("older cloud without station_memberships marks full membership unavailable,
     unavailable: "当前云端版本暂不支持查看完整的所属 workspace 与 owner 信息",
     workspaces: [],
   }, "older cloud rig never fabricates a one-row list with current workspace promoted to home");
+
+  s.core.close();
+});
+
+test("online full station keeps stationWorkspaces with real peer IDs and modes while display workspaces stay minimal; cached old 404 yields canJoin false", async () => {
+  let wire: Wire | null = null;
+  const s = await started(base(), 0, (host) => {
+    wire = new Wire(host);
+    wire.up.add("ws/st1");
+    wire.up.add("ws/old1");
+    wire.table["ws/st1 GET /workspaces"] = {
+      workspaces: [
+        { workspace: "ws", workspaceName: "W", name: "Box", home: true, mode: "full" },
+        { workspace: "peer-ws", workspaceName: "External Lab", name: "lab-box", home: false, mode: "full" },
+        { workspace: "tasks-ws", workspaceName: "Tasks Lab", name: "tasks-box", home: false, mode: "tasks" },
+      ],
+      canJoin: true,
+    };
+    wire.table["ws/old1 GET /workspaces"] = [404, { error: "no route GET /workspaces" }];
+    return wire;
+  }, ({ host }) => {
+    const fetch = host.fetch.bind(host);
+    host.fetch = (req: HttpRequest) => {
+      const path = req.url.replace(ORIGIN, "");
+      if (path === "/v1/me") {
+        return Effect.succeed(jsonResponse(200, {
+          workspaces: [{ id: "ws", name: "W", role: "owner" }],
+          invitations: [],
+          relay_url: null,
+        }));
+      }
+      if (path === "/v1/workspaces/ws") {
+        return Effect.succeed(jsonResponse(200, {
+          id: "ws",
+          name: "W",
+          members: [{ sub: "u1", name: "Alice", email: "alice@example.com", role: "owner" }],
+          stations: [
+            { id: "st1", name: "Box", last_seen: null },
+            { id: "old1", name: "LegacyBox", last_seen: null },
+            { id: "solo", name: "SoloBox", last_seen: null },
+          ],
+          station_memberships: [
+            {
+              id: "st1",
+              workspaces: [
+                { workspace_name: "W", home: true, here: true, owners: [{ name: "Alice", email: "alice@example.com" }] },
+                { workspace_name: "External Lab", home: false, owners: [{ name: "Bob", email: "bob@example.com" }] },
+                { workspace_name: "Tasks Lab", home: false, owners: [{ name: "Carol", email: "carol@example.com" }] },
+              ],
+            },
+          ],
+        }));
+      }
+      return fetch(req);
+    };
+  });
+  await s.host.time.pass(500);
+
+  const ui = s.core.connect();
+  const values = new Map<number, unknown>();
+  subscribe(s.core, ui, 1, { topic: "memberships", station: "ws/st1" });
+  subscribe(s.core, ui, 2, { topic: "memberships", station: "ws/old1" });
+  subscribe(s.core, ui, 3, { topic: "memberships", station: "ws/solo" });
+  await s.host.settle();
+  apply(s.host, values);
+
+  // Online full station: display `workspaces` is minimal cloud projection, while `stationWorkspaces` keeps real peer IDs and modes for the profile editor.
+  const st1 = v(values, 1) as J;
+  assert.equal(st1.canJoin, true);
+  assert.deepEqual(st1.workspaces.map((w: J) => [w.workspace, w.name, w.mode ?? null, w.ownersText ?? null]), [
+    ["ws", "W", "full", "Alice (alice@example.com)"],
+    ["", "External Lab", null, "Bob (bob@example.com)"],
+    ["", "Tasks Lab", null, "Carol (carol@example.com)"],
+  ]);
+  assert.deepEqual(st1.stationWorkspaces.map((w: J) => [w.workspace, w.name, w.mode, w.owners ?? null]), [
+    ["ws", "W", "full", null],
+    ["peer-ws", "External Lab", "full", null],
+    ["tasks-ws", "Tasks Lab", "tasks", null],
+  ]);
+
+  // Station returning 404 for GET /workspaces caches `{ old: true }`: `canJoin` must be false even when cloud supplies `station_memberships`.
+  const old1 = v(values, 2) as J;
+  assert.equal(old1.canJoin, false, "cached {old: true} from 404 must not claim canJoin: true");
+  assert.equal(old1.stationWorkspaces, undefined);
+
+  // Single-workspace station omitted from compact `station_memberships`: synthesizes authoritative single-workspace display entry.
+  const solo = v(values, 3) as J;
+  assert.deepEqual(solo.workspaces, [
+    {
+      workspace: "ws",
+      name: "W",
+      stationName: "",
+      home: true,
+      here: true,
+      mode: "full",
+      line: "主 workspace",
+      owners: [{ name: "Alice", email: "alice@example.com" }],
+      ownersText: "Alice (alice@example.com)",
+    },
+  ]);
 
   s.core.close();
 });

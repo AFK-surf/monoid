@@ -425,10 +425,14 @@ test("managers see minimal station_memberships with live peer fan-out on open so
     assert.equal((await alice("POST", `/v1/workspaces/${home}/members`, { role: "admin", emails: ["dave@example.test"] })).status, 200);
     assert.equal((await bob("POST", `/v1/workspaces/${lab}/members`, { role: "owner", emails: ["carol@example.test"] })).status, 200);
     const x = await key();
+    const solo = await key();
     assert.equal((await enroll(h, x, await token(alice, home, "willow"))).status, 200);
+    assert.equal((await enroll(h, solo, await token(alice, home, "solo"))).status, 200);
     assert.equal((await enroll(h, x, await token(bob, lab, "lab-willow"), true)).status, 200);
+    // Setting emoji/icon on Lab must never be projected into Home's station_memberships.
+    assert.equal((await bob("PATCH", `/v1/workspaces/${lab}`, { emoji: "🧪", icon: "glyph:rocket" })).status, 200);
 
-    // Owner of Home sees minimal projection only (workspace_name, home, here?, owners{name,email}): no peer id, alias, mode, or owner sub.
+    // Owner of Home sees minimal projection only (workspace_name, home, here?, owners{name,email}): no peer id, alias, mark, mode, or owner sub; single-workspace station `solo` is omitted.
     const aliceView = await view(alice, home);
     assert.deepEqual(aliceView.station_memberships, [
       {
@@ -589,6 +593,57 @@ test("stationMemberships handles more than 100 distinct peer workspaces without 
     const memberView = await view(member, home);
     assert.equal(memberView.id, home);
     assert.equal(memberView.station_memberships, undefined);
+  } finally {
+    await h.close();
+  }
+});
+
+test("queued station_memberships patch never leaks peer owner email on retry after sharing ends", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const bobTokens = await h.login("bob");
+    const daveTokens = await h.login("dave");
+    await h.login("frank");
+    const alice = h.as(aliceTokens);
+    const bob = h.as(bobTokens);
+    assert.equal((await h.as(aliceTokens, "admin")("POST", "/v1/admin/users/bob/may-create", { on: true })).status, 200);
+    const home = await create(alice, "Home");
+    const lab = await create(bob, "Lab");
+    assert.equal((await alice("POST", `/v1/workspaces/${home}/members`, { role: "admin", emails: ["dave@example.test"] })).status, 200);
+    const x = await key();
+    assert.equal((await enroll(h, x, await token(alice, home, "willow"))).status, 200);
+    assert.equal((await enroll(h, x, await token(bob, lab, "lab-willow"), true)).status, 200);
+
+    const daveSock = await listenRaw(h, daveTokens.access_token);
+    await daveSock.take();
+
+    // Simulate transient delivery failure to Home admin dave while sharing is still active.
+    const dir = await h.object("DIRECTORY", "primary");
+    await dir.failTo(`account ${daveTokens.subject}`);
+
+    // Peer adds a new owner (frank@example.test): queues a station_memberships patch for Home admin dave.
+    assert.equal((await bob("POST", `/v1/workspaces/${lab}/members`, { role: "owner", emails: ["frank@example.test"] })).status, 200);
+    await h.settled();
+    assert.ok(((await dir.waiting()) as any[]).length >= 1, "peer owner patch queued in outbox while delivery fails");
+
+    // Before retry succeeds, Lab removes the only shared station (dave stays admin of Home, but sharing has ended).
+    assert.equal((await bob("DELETE", `/v1/workspaces/${lab}/stations/${x.id}`)).status, 200);
+    await h.settled();
+
+    // Delivery recovers and outbox retries: the stale queued patch MUST NOT reveal frank@example.test.
+    await dir.failTo();
+    await dir.retry();
+    assert.deepEqual(await dir.waiting(), []);
+
+    const daveFrames = await daveSock.take();
+    for (const f of daveFrames) {
+      assert.equal(f.put?.station_memberships, undefined, `stale station_memberships patch must be downgraded on retry after unshare: ${JSON.stringify(f)}`);
+      assert.equal(JSON.stringify(f).includes("frank@example.test"), false, `peer owner email must never leak after sharing ended: ${JSON.stringify(f)}`);
+    }
+    assert.ok(daveFrames.some((f) => f.type === "workspace" && f.id === home), "dave still receives plain workspace refresh hint");
+    // Fresh GET confirms sharing has ended (no shared stations left in Home).
+    assert.deepEqual((await view(h.as(daveTokens), home)).station_memberships, []);
   } finally {
     await h.close();
   }

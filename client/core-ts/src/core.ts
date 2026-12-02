@@ -217,6 +217,8 @@ export class Inner {
   downloads!: downloads.Downloads;
   /// What was opened and let go, brought whole after everything else (fill.ts).
   fill!: fill.Fill;
+  /// Notified when a station link comes online so live `memberships` subscriptions can fetch station-authorized workspace IDs.
+  membershipsBack?: (station: string) => void;
   router!: Router;
   /// The calls under way that a UI can stop, by `client/id`.
   calls = new Map<string, Fiber.Fiber<unknown, unknown>>();

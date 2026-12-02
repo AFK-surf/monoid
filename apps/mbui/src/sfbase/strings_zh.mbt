@@ -3678,7 +3678,7 @@ let zh : Map[String, String] = {
   "web-pages.stations.unprotected.title": "此 station 尚未加入安全模式",
   "web-pages.stations.unprotected.toSecurity": "前往设置 › 安全",
   "web-pages.stations.uses": "{name} 占用",
-  "web-pages.stations.workspacesLead": "此 station 属于以下 workspace；各 workspace 的管理员对它的权限相同",
+  "web-pages.stations.workspacesLead": "此 station 属于以下 workspace；完整模式下的管理员可管理它，只执行任务模式下仅按批准运行任务",
   "web-pages.stations.workspacesLeadMixed": "此 station 已加入以下 workspace；完整模式下的管理员可管理它，只执行任务模式下仅按批准运行任务。",
   "web-pages.stations.workspacesLeadSingle": "此 station 当前属于以下 workspace",
   "web-pages.stations.workspaceCurrent": "当前",

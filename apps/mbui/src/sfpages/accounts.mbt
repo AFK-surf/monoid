@@ -2273,8 +2273,9 @@ fn profile_workspaces_section_node(
     if !flag(m, "manages") {
       return []
     }
+    let list = items(m, "stationWorkspaces")
     if supports_withheld() {
-      let full = items(m, "workspaces").filter(fn(w) { text(Some(w), "workspace") != "" && text(Some(w), "mode") != "tasks" })
+      let full = list.filter(fn(w) { text(Some(w), "workspace") != "" && text(Some(w), "mode") != "tasks" })
       let withheld = strings(p(), "withheld")
       if full.length() > 1 || full.iter().any(fn(w) {
         !flag(Some(w), "home") || withheld.contains(text(Some(w), "workspace"))
@@ -2284,7 +2285,7 @@ fn profile_workspaces_section_node(
         []
       }
     } else {
-      items(m, "workspaces").filter(fn(w) { text(Some(w), "workspace") != "" && !flag(Some(w), "home") })
+      list.filter(fn(w) { text(Some(w), "workspace") != "" && !flag(Some(w), "home") })
     }
   }
   x.show(at_once=true, fn() { rows().length() > 0 }, fn(ws_sec) {

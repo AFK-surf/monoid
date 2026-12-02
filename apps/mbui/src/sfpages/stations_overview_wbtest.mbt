@@ -9,10 +9,11 @@ test "selected station overview tab shows its workspaces and workspace owners di
     let t = setting_tester(Station("ws1/st1"), w, platform~, mode="settings-station")
     scrolled_to(t, w, "Workspace")
     assert_true(t.find("Workspace") is Some(_), msg=at)
+    assert_true(t.find("此 station 属于以下 workspace；完整模式下的管理员可管理它，只执行任务模式下仅按批准运行任务") is Some(_), msg=at)
     assert_true(t.find("星火工作室") is Some(_), msg=at)
     assert_true(t.find("主 workspace · 当前 · Owner: 林深 (lin@spark.test)") is Some(_), msg=at)
     assert_true(t.find("个人") is Some(_), msg=at)
-    assert_true(t.find("加入的 workspace · 只执行任务 · Owner: 周宁 (zhou@lab.test) · 名称：willow-lab") is Some(_), msg=at)
+    assert_true(t.find("加入的 workspace · Owner: 周宁 (zhou@lab.test)") is Some(_), msg=at)
     let faults = t.audit()
     assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
   }
@@ -43,6 +44,13 @@ test "stations overview page lists every station with its workspaces and workspa
     assert_true(t.find("个人") is Some(_), msg=at)
     let faults = t.audit()
     assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+    // Actually tap Willow's station row and verify it opens station detail.
+    tap_words(t, "Willow")
+    t.run_for(@ui.move_most_ms)
+    assert_true(app.nav.top() == Setting(Station("ws1/st1")), msg=at + ": tapping station row opens its detail route")
+    assert_true(t.find("查看当前 workspace 中每台 station 的在线状态、所属 workspace 以及各 workspace 的 owner。") is None, msg=at + ": left overview page")
+    let after_faults = t.audit()
+    assert_true(after_faults.is_empty(), msg=at + " after tap: " + after_faults.join(" | "))
   }
 }
 
