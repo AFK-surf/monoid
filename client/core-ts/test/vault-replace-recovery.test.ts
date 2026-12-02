@@ -823,7 +823,16 @@ test("Wave 6C-2 E2E (Opus R2 P1-A): normal same-root 24-word recovery succeeds w
     ...e2Body,
     sig: { key: pk1.id, alg: "Ed25519", sig: pk1.signBytes(new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...unhex(e2Hash)])) },
   };
+  const p3 = edKey(fill(67));
+  const work3 = edKey(fill(68));
+  const id3 = edKey(fill(69)).hex;
+  const makeEntry = (entries: Entry[], kind: string, body: Record<string, unknown>): Entry => {
+    const last = entries.at(-1)!;
+    const e = next(`person:${sub}`, { seq: last.seq, hash: entryHash(last), genesis: root1.genesis }, last.at + 1, kind, body);
+    return { ...e, sig: { key: pk1.id, alg: "Ed25519", sig: pk1.signBytes(new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...unhex(entryHash(e))])) } };
+  };
   const sameRootChain = [root1.entries[0]!, e2];
+  sameRootChain.push(makeEntry(sameRootChain, "device", { key: p3.id, id: id3, label: "third", sign_key: work3.id }));
 
   const st1 = makeRealNodeStation("ws", sub);
   st1.addChain(root1.genesis, sameRootChain);
@@ -849,6 +858,19 @@ test("Wave 6C-2 E2E (Opus R2 P1-A): normal same-root 24-word recovery succeeds w
     v2Id = created2.id;
 
     const v1Cur = st1.vaults.vault("ws", v1Id)!;
+    // Opus P1-R9-A / Astra R9 P1 #2: a 3rd device on the SAME root writes an epoch-0 item and is then revoked before
+    // the vault rekeys to epoch 1 — MUST NOT trigger `canRecoverReplaced` or `vault_recovery_incomplete`!
+    const { encryptWith } = await import("../src/vault/crypto.ts");
+    const k0 = openSeal(recoveryPair(fromWords(words)).priv, v1Cur.recovery!, keyContext("ws", v1Id, 0));
+    const revItemId = "i_01H00000000000000000000093";
+    const revItem: Item = sign(
+      { v: 1 as const, ws: "ws", vault: v1Id, id: revItemId, version: 0, epoch: 0, at: v1Cur.at + 1, ct: encryptWith(k0, utf8('{"name":"earlier entry"}'), itemContext("ws", v1Id, revItemId, 0, 0), fill(77, 12)) },
+      TAG.item,
+      work3,
+    );
+    assert.equal((await st1.callRoute("PUT", "/vault/items", utf8(JSON.stringify(revItem)), id3)).status, 200);
+    updatedSameRoot = [...updatedSameRoot, makeEntry(updatedSameRoot, "device.remove", { key: p3.id })];
+    st1.addChain(root1.genesis, updatedSameRoot);
     const { sig: _sv, ...v1Rest } = v1Cur;
     const recPub = recoveryPair(fromWords(words)).pub;
     const newDek = fill(0x91);
@@ -880,6 +902,7 @@ test("Wave 6C-2 E2E (Opus R2 P1-A): normal same-root 24-word recovery succeeds w
     await d2.sync();
     await d2.ask("vault.setup");
     await d2.sync();
+    assert.equal((vaultsView(d2.s.core.inner, "ws") as { canRecoverReplaced?: boolean }).canRecoverReplaced, undefined, "same-root revoked device item MUST NOT offer replace recovery");
     const res = await d2.ask("vault.recover", { words });
     assert.equal(res.recovered, 2, "both personal vaults must recover without failing on uncarried epoch-0 item");
     assert.equal(res.unrecoverable, undefined);
@@ -1407,24 +1430,36 @@ test("Wave 6C-2 E2E (Astra R8 P1 #1 & #2, P2 #1): returning secondary after succ
     dOld.s.core.close();
   }
 
-  // Astra R8 P1 #2: if SQLite `writtenDurableForWorkspace` fails before `#putVault`, `vault.recover` MUST fail closed
-  // with `"storage"` and send ZERO new vault headers to the station!
-  const { Effect } = await import("effect");
-  const dFailDb = await bootDevice({
-    sub, email, devId: newDevId, signerSeed: newSignerSeed, personalSeed: newPersonalSeed, chain: rootB.entries, st: st1,
-  });
-  try {
-    await dFailDb.sync();
-    const origDurable = dFailDb.s.core.inner.data.writtenDurableForWorkspace.bind(dFailDb.s.core.inner.data);
-    dFailDb.s.core.inner.data.writtenDurableForWorkspace = () =>
-      Effect.fail(new Error("simulated sqlite rollback") as never);
-    const dbErr = await dFailDb.askRaw("vault.recover", { words });
-    assert.equal(dbErr.error?.code, "storage", "SQLite commit rollback MUST fail closed with storage error");
-    assert.equal(st1.vaults.vault("ws", vaultId)!.epoch, 0, "0 new vault headers committed to station on SQLite rollback");
-    assert.equal(st1.vaults.vault("ws", vaultId2)!.epoch, 0);
-    dFailDb.s.core.inner.data.writtenDurableForWorkspace = origDurable;
-  } finally {
-    dFailDb.s.core.close();
+  // Astra R8 P1 #2 & R9 P1 #1: test BOTH real SQLite `BEGIN IMMEDIATE` disk-full AND `COMMIT` rollback (preserving
+  // the real `writtenDurableForWorkspace` implementation) — BOTH MUST fail closed with `"storage"` and send ZERO new
+  // vault headers to the station!
+  const { dbName } = await import("../src/data.ts");
+  const { SqlError } = await import("../src/host.ts");
+  for (const faultSql of ["BEGIN IMMEDIATE", "COMMIT"] as const) {
+    const dFailDb = await bootDevice({
+      sub, email, devId: newDevId, signerSeed: newSignerSeed, personalSeed: newPersonalSeed, chain: rootB.entries, st: st1,
+    });
+    try {
+      await dFailDb.sync();
+      const sql = dFailDb.s.host.sqls.get(dbName(sub))!;
+      const origExec = sql.exec.bind(sql);
+      let tripped = 0;
+      sql.exec = (query) => {
+        if (query === faultSql) {
+          tripped++;
+          throw new SqlError("database or disk is full", "full");
+        }
+        return origExec(query);
+      };
+      const dbErr = await dFailDb.askRaw("vault.recover", { words });
+      sql.exec = origExec;
+      assert.ok(tripped > 0, `expected ${faultSql} fault to trigger`);
+      assert.equal(dbErr.error?.code, "storage", `SQLite ${faultSql} failure MUST fail closed with storage error`);
+      assert.equal(st1.vaults.vault("ws", vaultId)!.epoch, 0, `0 new vault headers committed on ${faultSql} failure`);
+      assert.equal(st1.vaults.vault("ws", vaultId2)!.epoch, 0);
+    } finally {
+      dFailDb.s.core.close();
+    }
   }
 
   // Astra R8 P1 #1: clean first recovery on st1 alone (st2 offline), followed by normal `sync()` which runs
@@ -1475,17 +1510,22 @@ test("Wave 6C-2 E2E (Astra R8 P1 #1 & #2, P2 #1): returning secondary after succ
     dRestart.s.core.close();
   }
 
-  // Astra R8 P2 #1: >16 own chains carrying `recovery_pubs[wsTag]` MUST stay strictly capped at MAX_OWN_STATION_CHAINS (16).
+  // Astra R8 P2 #1 & R9 P2 #3: >16 own chains carrying `recovery_pubs[wsTag]` MUST stay strictly capped at
+  // MAX_OWN_STATION_CHAINS (16) while NEVER evicting the older root that actually signed an active vault on the station!
   const stMany = makeRealNodeStation("ws", sub);
   const wsTag = recoveryWsTag(sub, "ws");
   const recSign = recoverySignPair(fromWords(words));
+  stMany.addChain(rootA.genesis, st1.getChain(rootA.genesis)!);
+  const originalV0 = (vaultRecordSnap as { reanchorBefore: Record<string, Record<string, Vault>> }).reanchorBefore[vaultId]!["0"]!;
+  assert.equal((await stMany.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(originalV0)), oldDevId)).status, 200);
+  const rootATailAt = st1.getChain(rootA.genesis)!.at(-1)!.at;
   for (let i = 0; i < 20; i++) {
     const dId = edKey(fill(200 + i)).hex;
     const pSeed = fill(220 + i);
     const sSeed = fill(240 + i);
     const pk = edKey(pSeed);
-    const base = makePersonalChain(sub, dId, pSeed, edKey(sSeed).id, 5000 + i * 10);
-    const e1 = next(`person:${sub}`, { seq: 0, hash: base.genesis, genesis: base.genesis }, 5005 + i * 10, "device", {
+    const base = makePersonalChain(sub, dId, pSeed, edKey(sSeed).id, rootATailAt + 1000 + i * 10);
+    const e1 = next(`person:${sub}`, { seq: 0, hash: base.genesis, genesis: base.genesis }, rootATailAt + 1005 + i * 10, "device", {
       id: dId,
       label: `D${i}`,
       key: pk.id,
@@ -1507,6 +1547,10 @@ test("Wave 6C-2 E2E (Astra R8 P1 #1 & #2, P2 #1): returning secondary after succ
     await dCap.sync();
     const ownChains = (dCap.s.core.inner.data.record("vault", "ws") as { ownStationChains?: Record<string, Entry[]> }).ownStationChains ?? {};
     assert.ok(Object.keys(ownChains).length <= 16, `ownStationChains must stay <= 16, got ${Object.keys(ownChains).length}`);
+    assert.ok(ownChains[rootA.genesis], "root signing an active workspace vault MUST NOT be evicted by newer empty chains");
+    assert.equal((vaultsView(dCap.s.core.inner, "ws") as { canRecoverReplaced?: boolean }).canRecoverReplaced, true, "recovery prompt remains visible");
+    const restored = await dCap.ask("vault.recover", { words });
+    assert.equal(restored.recovered, 1, "active vault recovers even among 20 newer recovery chains");
   } finally {
     dCap.s.core.close();
   }
