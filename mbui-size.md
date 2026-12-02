@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [6e2520033](https://github.com/AFK-surf/monoid/commit/6e252003351dd9a4c3e7b7002308ba82c816b684) feat(pion/station-host): connects live channels, d | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
 | [514f590f7](https://github.com/AFK-surf/monoid/commit/514f590f715fe492deea1158cd2eb98491dc31a5) fix(ui/android): break Minikin sticky punctuation  | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
 | [d661c74be](https://github.com/AFK-surf/monoid/commit/d661c74bec5d3d879c2aceed9da4548410097743) fix(station): refuse incoming replica copies while | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
 | [9d8d20918](https://github.com/AFK-surf/monoid/commit/9d8d20918a336dff93a0522766358dbee8ef95c4) fix(station): make the free-room floor a reminder  | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.67 | 143.38 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [bb309aedc](https://github.com/AFK-surf/monoid/commit/bb309aedc0e017a7ff92faa227e7f813f6f07417) fix(mbui): name the requester in device pairing gr | 3.05 | 4.19 | 17.81 | 40.45 | 63.12 | 35.56 | 72.35 | 123.44 | 140.08 |
 | [d6c145c13](https://github.com/AFK-surf/monoid/commit/d6c145c133acf3d76ac109ad9d72189b0881d96e) fix(ui): keep the full stop width before CJK and s | 3.05 | 4.19 | 17.81 | 40.45 | 63.12 | 35.55 | 72.32 | 123.23 | 140.43 |
 | [0e9be4ed6](https://github.com/AFK-surf/monoid/commit/0e9be4ed60986fd3e8708374bb175f96586dec53) feat(mbui): choose visible workspaces in account s | 3.05 | 4.19 | 17.81 | 40.45 | 63.12 | 35.55 | 72.32 | 123.23 | 140.43 |
-| [7d2f085b7](https://github.com/AFK-surf/monoid/commit/7d2f085b72b900924f196f3155153c167f0696a1) perf(station): bound each slow SSE stream to a sin | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [6e2520033](https://github.com/AFK-surf/monoid/commit/6e252003351dd9a4c3e7b7002308ba82c816b684) feat(pion/station-host): connects live channels, d | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.11 |
 | [514f590f7](https://github.com/AFK-surf/monoid/commit/514f590f715fe492deea1158cd2eb98491dc31a5) fix(ui/android): break Minikin sticky punctuation  | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.93 |
 | [d661c74be](https://github.com/AFK-surf/monoid/commit/d661c74bec5d3d879c2aceed9da4548410097743) fix(station): refuse incoming replica copies while | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.18 |
 | [9d8d20918](https://github.com/AFK-surf/monoid/commit/9d8d20918a336dff93a0522766358dbee8ef95c4) fix(station): make the free-room floor a reminder  | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.1 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [bb309aedc](https://github.com/AFK-surf/monoid/commit/bb309aedc0e017a7ff92faa227e7f813f6f07417) fix(mbui): name the requester in device pairing gr | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.21 |
 | [d6c145c13](https://github.com/AFK-surf/monoid/commit/d6c145c133acf3d76ac109ad9d72189b0881d96e) fix(ui): keep the full stop width before CJK and s | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.08 |
 | [0e9be4ed6](https://github.com/AFK-surf/monoid/commit/0e9be4ed60986fd3e8708374bb175f96586dec53) feat(mbui): choose visible workspaces in account s | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.95 |
-| [7d2f085b7](https://github.com/AFK-surf/monoid/commit/7d2f085b72b900924f196f3155153c167f0696a1) perf(station): bound each slow SSE stream to a sin | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.02 |
