@@ -30,7 +30,7 @@ fn words_exactly_at(t : ui::Tester, s : String) -> Option[(Double, Double, Doubl
 test "a connect's model control says its model, effort and who runs it in one row, in that order" {
   for win in [sfapptest::corner_windows[0], sfapptest::corner_windows[5]] {
     let t = sfapptest::screen_in("settings-connect", win, "zh", loc="src/sfapp_pages_test/connect_triple_test.mbt:18:13-18:53@stillfail")
-    let found = mbt_compat::arr_map(["Opus 5.5", "高", "自动分配"], fn(s) { (s, words_exactly_at(t, s)) })
+    let found = mbt_compat::arr_map(["Opus 5.5", "High", "自动分配"], fn(s) { (s, words_exactly_at(t, s)) })
     let at = mbt_compat::arr_map(found, fn(f) {
       match f.1 {
         Some(r) => {

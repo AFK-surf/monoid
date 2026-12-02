@@ -6,7 +6,7 @@
 // source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "glass"
 import "mbt_compat"
@@ -67,14 +67,14 @@ test "the reader's track jumps on a tap with no frame drawn while pressed" {
   let (t, r) = track_tester("track-tap", track_book(1, "Book", ["a", "b", "c", "d"]))
   let (x, y, w, h) = t.get(.Slider).rect
   t.tap(x + w * 0.75, y + h / 2.0)
-  { let __mbt_aa_7196 = mbt_compat::opt_map(r.jump.get(), fn(j) { j.0 }); let __mbt_aa_7197 : String = "the tap reaches the selected part"; if !(__mbt_aa_7196 == Some(3)) { panic("assert_eq failed at reader_track_wbtest.mbt:52" + ": " + __mbt_aa_7197) } }
+  { let __mbt_aa_7284 = mbt_compat::opt_map(r.jump.get(), fn(j) { j.0 }); let __mbt_aa_7285 : String = "the tap reaches the selected part"; if !(__mbt_aa_7284 == Some(3)) { panic("assert_eq failed at reader_track_wbtest.mbt:52" + ": " + __mbt_aa_7285) } }
   // Start a drag in one frame, then move and release before the next.
   t.touch(0, x + w * 0.2, y + h / 2.0)
   t.draw()
   t.touch(1, x + w * 0.9, y + h / 2.0)
   t.touch(2, x + w * 0.9, y + h / 2.0)
   t.draw()
-  { let __mbt_aa_7198 = mbt_compat::opt_map(r.jump.get(), fn(j) { j.0 }); let __mbt_aa_7199 : String = "the drag reaches where it ended"; if !(__mbt_aa_7198 == Some(3)) { panic("assert_eq failed at reader_track_wbtest.mbt:59" + ": " + __mbt_aa_7199) } }
+  { let __mbt_aa_7286 = mbt_compat::opt_map(r.jump.get(), fn(j) { j.0 }); let __mbt_aa_7287 : String = "the drag reaches where it ended"; if !(__mbt_aa_7286 == Some(3)) { panic("assert_eq failed at reader_track_wbtest.mbt:59" + ": " + __mbt_aa_7287) } }
   reader_let_go("track-tap")
 }
 
@@ -84,7 +84,7 @@ test "a short book's track reaches the middle of its text" {
   let (t, r) = track_tester("track-short", track_book(2, "Short book", [words]))
   let (x, y, w, h) = t.get(.Slider).rect
   t.tap(x + w / 2.0, y + h / 2.0)
-  { let __mbt_aa_7200 = r.jump.get(); let __mbt_aa_7201 : String = "the middle of the track reaches the middle of the text"; if !(__mbt_aa_7200 == Some((0, 50, true))) { panic("assert_eq failed at reader_track_wbtest.mbt:69" + ": " + __mbt_aa_7201) } }
+  { let __mbt_aa_7288 = r.jump.get(); let __mbt_aa_7289 : String = "the middle of the track reaches the middle of the text"; if !(__mbt_aa_7288 == Some((0, 50, true))) { panic("assert_eq failed at reader_track_wbtest.mbt:69" + ": " + __mbt_aa_7289) } }
   reader_let_go("track-short")
 }
 
@@ -98,22 +98,22 @@ test "tapping the middle of a short book's track scrolls its text" {
   match r.list.sight_now() {
     Some(s) => {
 
-      { let __mbt_aa_7203 = s.first; let __mbt_aa_7204 = 0; if !(__mbt_aa_7203 == __mbt_aa_7204) { panic("assert_eq failed at reader_track_wbtest.mbt:81") } }
-      { let __mbt_aa_7205 = s.into > 0.0; let __mbt_aa_7206 : String = "the text moved down from its beginning: \{""}"; if !(__mbt_aa_7205) { panic("assertion failed at reader_track_wbtest.mbt:82: " + __mbt_aa_7206) } }
+      { let __mbt_aa_7291 = s.first; let __mbt_aa_7292 = 0; if !(__mbt_aa_7291 == __mbt_aa_7292) { panic("assert_eq failed at reader_track_wbtest.mbt:81") } }
+      { let __mbt_aa_7293 = s.into > 0.0; let __mbt_aa_7294 : String = "the text moved down from its beginning: \{""}"; if !(__mbt_aa_7293) { panic("assertion failed at reader_track_wbtest.mbt:82: " + __mbt_aa_7294) } }
       reader_let_go("track-short-scroll")
     }
-    _ => { { let __mbt_aa_7202 = "the list says nothing in sight"; panic("abort: fail at reader_track_wbtest.mbt:80: " + __mbt_aa_7202) } }
+    _ => { { let __mbt_aa_7290 = "the list says nothing in sight"; panic("abort: fail at reader_track_wbtest.mbt:80: " + __mbt_aa_7290) } }
   }
 }
 
 ///|
 test "a book's track follows text position when its blocks have different lengths" {
   let book = track_book(3, "Uneven book", [mbt_compat::str_repeat("a", 90), mbt_compat::str_repeat("b", 10)])
-  { let __mbt_aa_7207 = (reader_fraction(book, (0, 0.5)) - 0.45).abs() < 0.000001; let __mbt_aa_7208 : String = "halfway through the first 90 characters is 45% of the book"; if !(__mbt_aa_7207) { panic("assertion failed at reader_track_wbtest.mbt:89: " + __mbt_aa_7208) } }
+  { let __mbt_aa_7295 = (reader_fraction(book, (0, 0.5)) - 0.45).abs() < 0.000001; let __mbt_aa_7296 : String = "halfway through the first 90 characters is 45% of the book"; if !(__mbt_aa_7295) { panic("assertion failed at reader_track_wbtest.mbt:89: " + __mbt_aa_7296) } }
   let (t, r) = track_tester("track-uneven", book)
   let (x, y, w, h) = t.get(.Slider).rect
   t.tap(x + slider_thumb_room / 2.0 + (w - slider_thumb_room) * 0.95, y + h / 2.0)
-  { let __mbt_aa_7209 = mbt_compat::opt_map(r.jump.get(), fn(j) { (j.0, j.1) }); let __mbt_aa_7210 : String = "95% reaches the middle of the last 10 characters"; if !(__mbt_aa_7209 == Some((1, 5))) { panic("assert_eq failed at reader_track_wbtest.mbt:93" + ": " + __mbt_aa_7210) } }
+  { let __mbt_aa_7297 = mbt_compat::opt_map(r.jump.get(), fn(j) { (j.0, j.1) }); let __mbt_aa_7298 : String = "95% reaches the middle of the last 10 characters"; if !(__mbt_aa_7297 == Some((1, 5))) { panic("assert_eq failed at reader_track_wbtest.mbt:93" + ": " + __mbt_aa_7298) } }
   reader_let_go("track-uneven")
 }
 
@@ -123,14 +123,14 @@ test "on 小屏 a panel open keeps no room of the text's: the column as wide und
   let (t, r) = track_tester("track-panel", track_book(5, "Book", [words]))
   let line = fn() {
     match mbt_compat::arr_filter(t.words(), fn(w) { w.0.contains("小说正文") }) {
-      __mbt_ap_7211 if __mbt_ap_7211.length() >= 1 && (match __mbt_ap_7211[0] { w => true, _ => false }) => match __mbt_ap_7211[0] { w => w.3, _ => panic("unreachable") }
+      __mbt_ap_7299 if __mbt_ap_7299.length() >= 1 && (match __mbt_ap_7299[0] { w => true, _ => false }) => match __mbt_ap_7299[0] { w => w.3, _ => panic("unreachable") }
       _ => 0.0
     }
   }
   let was = line()
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { reader_open_panel(r, ReaderPanel::Contents) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7212 = was > 200.0 && line() == was; let __mbt_aa_7213 : String = "as wide: \{mbt_compat::double_to_string(was)}, then \{mbt_compat::double_to_string(line())}"; if !(__mbt_aa_7212) { panic("assertion failed at reader_track_wbtest.mbt:110: " + __mbt_aa_7213) } }
+  { let __mbt_aa_7300 = was > 200.0 && line() == was; let __mbt_aa_7301 : String = "as wide: \{mbt_compat::double_to_string(was)}, then \{mbt_compat::double_to_string(line())}"; if !(__mbt_aa_7300) { panic("assertion failed at reader_track_wbtest.mbt:110: " + __mbt_aa_7301) } }
   reader_let_go("track-panel")
 }
 
@@ -152,13 +152,13 @@ test "phone reader position slider emits zero extra liquid glass instances while
   let cy = y + h / 2.0
   t.press_at(x + w * 0.25, cy)
   t.run_for(reader_slider_hold_ms)
-  { let __mbt_aa_7214 = t.drawn_glass().length(); let __mbt_aa_7215 = rest_glass; let __mbt_aa_7216 : String = "held phone position slider must not add a second glass layer"; if !(__mbt_aa_7214 == __mbt_aa_7215) { panic("assert_eq failed at reader_track_wbtest.mbt:132" + ": " + __mbt_aa_7216) } }
+  { let __mbt_aa_7302 = t.drawn_glass().length(); let __mbt_aa_7303 = rest_glass; let __mbt_aa_7304 : String = "held phone position slider must not add a second glass layer"; if !(__mbt_aa_7302 == __mbt_aa_7303) { panic("assert_eq failed at reader_track_wbtest.mbt:132" + ": " + __mbt_aa_7304) } }
   t.move_to(x + w * 0.65, cy)
   t.run_for(reader_slider_drag_ms)
-  { let __mbt_aa_7217 = t.drawn_glass().length(); let __mbt_aa_7218 = rest_glass; let __mbt_aa_7219 : String = "dragging phone position slider must not add a second glass layer"; if !(__mbt_aa_7217 == __mbt_aa_7218) { panic("assert_eq failed at reader_track_wbtest.mbt:135" + ": " + __mbt_aa_7219) } }
+  { let __mbt_aa_7305 = t.drawn_glass().length(); let __mbt_aa_7306 = rest_glass; let __mbt_aa_7307 : String = "dragging phone position slider must not add a second glass layer"; if !(__mbt_aa_7305 == __mbt_aa_7306) { panic("assert_eq failed at reader_track_wbtest.mbt:135" + ": " + __mbt_aa_7307) } }
   t.release(x + w * 0.65, cy)
   t.run_for(reader_slider_settle_ms)
-  { let __mbt_aa_7220 = t.drawn_glass().length(); let __mbt_aa_7221 = rest_glass; let __mbt_aa_7222 : String = "releasing phone position slider must not add a second glass layer"; if !(__mbt_aa_7220 == __mbt_aa_7221) { panic("assert_eq failed at reader_track_wbtest.mbt:138" + ": " + __mbt_aa_7222) } }
+  { let __mbt_aa_7308 = t.drawn_glass().length(); let __mbt_aa_7309 = rest_glass; let __mbt_aa_7310 : String = "releasing phone position slider must not add a second glass layer"; if !(__mbt_aa_7308 == __mbt_aa_7309) { panic("assert_eq failed at reader_track_wbtest.mbt:138" + ": " + __mbt_aa_7310) } }
   reader_let_go("track-no-lens")
 }
 
@@ -184,7 +184,7 @@ test "reader layout sliders: Tab focus + arrow keys update value and focus ring 
       break
     }
   }
-  { let __mbt_aa_7223 = reached; let __mbt_aa_7224 : String = "Tab must reach line-spacing slider"; if !(__mbt_aa_7223) { panic("assertion failed at reader_track_wbtest.mbt:167: " + __mbt_aa_7224) } }
+  { let __mbt_aa_7311 = reached; let __mbt_aa_7312 : String = "Tab must reach line-spacing slider"; if !(__mbt_aa_7311) { panic("assertion failed at reader_track_wbtest.mbt:167: " + __mbt_aa_7312) } }
   let ring_x = fn() -> Double {
     let sl_rect = tr.get(.Slider, label=line_label).rect
     let mut best = -1.0
@@ -203,15 +203,15 @@ test "reader layout sliders: Tab focus + arrow keys update value and focus ring 
     best
   }
   let x0 = ring_x()
-  { let __mbt_aa_7225 = x0 > 0.0; let __mbt_aa_7226 : String = "focused line-spacing slider must draw 44x30 focus ring"; if !(__mbt_aa_7225) { panic("assertion failed at reader_track_wbtest.mbt:186: " + __mbt_aa_7226) } }
+  { let __mbt_aa_7313 = x0 > 0.0; let __mbt_aa_7314 : String = "focused line-spacing slider must draw 44x30 focus ring"; if !(__mbt_aa_7313) { panic("assertion failed at reader_track_wbtest.mbt:186: " + __mbt_aa_7314) } }
   tr.key(ui::key_code_right)
   tr.key(ui::key_code_right)
   tr.key(ui::key_code_right)
   tr.key(ui::key_code_right)
   tr.run_for(reader_slider_settle_ms)
   let x1 = ring_x()
-  { let __mbt_aa_7227 = x1 > x0 + 4.0; let __mbt_aa_7228 : String = "focus ring must move right with thumb after Right arrow keys: \{mbt_compat::double_to_string(x0)} -> \{mbt_compat::double_to_string(x1)}"; if !(__mbt_aa_7227) { panic("assertion failed at reader_track_wbtest.mbt:193: " + __mbt_aa_7228) } }
-  { let __mbt_aa_7229 = (viewer_host().reader_style)().line > 1.7; let __mbt_aa_7230 : String = "Right arrow must increase line spacing"; if !(__mbt_aa_7229) { panic("assertion failed at reader_track_wbtest.mbt:194: " + __mbt_aa_7230) } }
+  { let __mbt_aa_7315 = x1 > x0 + 4.0; let __mbt_aa_7316 : String = "focus ring must move right with thumb after Right arrow keys: \{mbt_compat::double_to_string(x0)} -> \{mbt_compat::double_to_string(x1)}"; if !(__mbt_aa_7315) { panic("assertion failed at reader_track_wbtest.mbt:193: " + __mbt_aa_7316) } }
+  { let __mbt_aa_7317 = (viewer_host().reader_style)().line > 1.7; let __mbt_aa_7318 : String = "Right arrow must increase line spacing"; if !(__mbt_aa_7317) { panic("assertion failed at reader_track_wbtest.mbt:194: " + __mbt_aa_7318) } }
   (viewer_host().set_reader_style)(ReaderStyleChange::Line(reader_style_default.line))
   set_language(Option::None)
   set_words(prev_words)
@@ -233,7 +233,7 @@ test "phone reader position slider: disabled while book == None keeps thumb, per
   t.run_for(ui::move_most_ms)
   // 1. Loading (book == None): slider is disabled; press/drag/release leaves thumb, pct, and a11y at 0%
   let sl_loading = t.get(.Slider)
-  { let __mbt_aa_7231 = sl_loading.disabled; let __mbt_aa_7232 : String = "phone position slider must be disabled while book == None"; if !(__mbt_aa_7231) { panic("assertion failed at reader_track_wbtest.mbt:216: " + __mbt_aa_7232) } }
+  { let __mbt_aa_7319 = sl_loading.disabled; let __mbt_aa_7320 : String = "phone position slider must be disabled while book == None"; if !(__mbt_aa_7319) { panic("assertion failed at reader_track_wbtest.mbt:216: " + __mbt_aa_7320) } }
   let (x, y, w, h) = sl_loading.rect
   let cy = y + h / 2.0
   t.press_at(x + w * 0.5, cy)
@@ -242,20 +242,20 @@ test "phone reader position slider: disabled while book == None keeps thumb, per
   t.run_for(reader_slider_drag_ms)
   t.release(x + w * 0.8, cy)
   t.run_for(reader_slider_settle_ms)
-  { let __mbt_aa_7233 = t.get(.Slider).value; let __mbt_aa_7234 = "0"; let __mbt_aa_7235 : String = "a11y value must stay 0 while loading"; if !(__mbt_aa_7233 == __mbt_aa_7234) { panic("assert_eq failed at reader_track_wbtest.mbt:225" + ": " + __mbt_aa_7235) } }
-  { let __mbt_aa_7236 = mbt_compat::arr_any(t.words(), fn(wd) { wd.0 == "0%" }); let __mbt_aa_7237 : String = "percentage must stay 0% while loading"; if !(__mbt_aa_7236) { panic("assertion failed at reader_track_wbtest.mbt:226: " + __mbt_aa_7237) } }
+  { let __mbt_aa_7321 = t.get(.Slider).value; let __mbt_aa_7322 = "0"; let __mbt_aa_7323 : String = "a11y value must stay 0 while loading"; if !(__mbt_aa_7321 == __mbt_aa_7322) { panic("assert_eq failed at reader_track_wbtest.mbt:225" + ": " + __mbt_aa_7323) } }
+  { let __mbt_aa_7324 = mbt_compat::arr_any(t.words(), fn(wd) { wd.0 == "0%" }); let __mbt_aa_7325 : String = "percentage must stay 0% while loading"; if !(__mbt_aa_7324) { panic("assertion failed at reader_track_wbtest.mbt:226: " + __mbt_aa_7325) } }
   // 2. Book loads: slider becomes enabled; drag updates preview and commits with 0 extra glass
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { r.book.set(Some(book)) })
   t.draw()
-  { let __mbt_aa_7238 = !t.get(.Slider).disabled; let __mbt_aa_7239 : String = "phone position slider must enable once book loads"; if !(__mbt_aa_7238) { panic("assertion failed at reader_track_wbtest.mbt:230: " + __mbt_aa_7239) } }
+  { let __mbt_aa_7326 = !t.get(.Slider).disabled; let __mbt_aa_7327 : String = "phone position slider must enable once book loads"; if !(__mbt_aa_7326) { panic("assertion failed at reader_track_wbtest.mbt:230: " + __mbt_aa_7327) } }
   let rest_glass = t.drawn_glass().length()
   t.press_at(x + w * 0.45, cy)
   t.run_for(reader_slider_hold_ms)
-  { let __mbt_aa_7240 = t.drawn_glass().length(); let __mbt_aa_7241 = rest_glass; let __mbt_aa_7242 : String = "held after load must add 0 glass"; if !(__mbt_aa_7240 == __mbt_aa_7241) { panic("assert_eq failed at reader_track_wbtest.mbt:234" + ": " + __mbt_aa_7242) } }
+  { let __mbt_aa_7328 = t.drawn_glass().length(); let __mbt_aa_7329 = rest_glass; let __mbt_aa_7330 : String = "held after load must add 0 glass"; if !(__mbt_aa_7328 == __mbt_aa_7329) { panic("assert_eq failed at reader_track_wbtest.mbt:234" + ": " + __mbt_aa_7330) } }
   t.release(x + w * 0.45, cy)
   t.run_for(reader_slider_settle_ms)
-  { let __mbt_aa_7243 = t.drawn_glass().length(); let __mbt_aa_7244 = rest_glass; let __mbt_aa_7245 : String = "released after load must add 0 glass"; if !(__mbt_aa_7243 == __mbt_aa_7244) { panic("assert_eq failed at reader_track_wbtest.mbt:237" + ": " + __mbt_aa_7245) } }
-  { let __mbt_aa_7246 = r.jump.get() is Some(_); let __mbt_aa_7247 : String = "release after book loads must commit jump"; if !(__mbt_aa_7246) { panic("assertion failed at reader_track_wbtest.mbt:238: " + __mbt_aa_7247) } }
+  { let __mbt_aa_7331 = t.drawn_glass().length(); let __mbt_aa_7332 = rest_glass; let __mbt_aa_7333 : String = "released after load must add 0 glass"; if !(__mbt_aa_7331 == __mbt_aa_7332) { panic("assert_eq failed at reader_track_wbtest.mbt:237" + ": " + __mbt_aa_7333) } }
+  { let __mbt_aa_7334 = r.jump.get() is Some(_); let __mbt_aa_7335 : String = "release after book loads must commit jump"; if !(__mbt_aa_7334) { panic("assertion failed at reader_track_wbtest.mbt:238: " + __mbt_aa_7335) } }
   reader_let_go("track-loading")
 }
 
@@ -279,13 +279,13 @@ test "reader slider_node: rejected value keeps thumb synced to model value and n
   // Press and drag to 90% -> model clamps to 40.0
   t.press_at(sl.0 + sl.2 * 0.9, cy)
   t.run_for(reader_slider_hold_ms)
-  { let __mbt_aa_7248 = model.untracked(); let __mbt_aa_7249 = 40.0; if !(__mbt_aa_7248 == __mbt_aa_7249) { panic("assert_eq failed at reader_track_wbtest.mbt:273") } }
+  { let __mbt_aa_7336 = model.untracked(); let __mbt_aa_7337 = 40.0; if !(__mbt_aa_7336 == __mbt_aa_7337) { panic("assert_eq failed at reader_track_wbtest.mbt:273") } }
   // Shrink container width <= slider_thumb_room while still pressed, then release -> lens must release to 0 glass
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { box_w.set(16.0) })
   t.draw()
   t.release(sl.0 + sl.2 * 0.9, cy)
   t.run_for(reader_slider_settle_ms)
-  { let __mbt_aa_7250 = t.drawn_glass().length(); let __mbt_aa_7251 = 0; let __mbt_aa_7252 : String = "releasing after narrowing <= thumb_room must still release liquid lens"; if !(__mbt_aa_7250 == __mbt_aa_7251) { panic("assert_eq failed at reader_track_wbtest.mbt:279" + ": " + __mbt_aa_7252) } }
+  { let __mbt_aa_7338 = t.drawn_glass().length(); let __mbt_aa_7339 = 0; let __mbt_aa_7340 : String = "releasing after narrowing <= thumb_room must still release liquid lens"; if !(__mbt_aa_7338 == __mbt_aa_7339) { panic("assert_eq failed at reader_track_wbtest.mbt:279" + ": " + __mbt_aa_7340) } }
   // Restore width and verify thumb aligns with clamped model value (40%)
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { box_w.set(240.0) })
   t.draw()
@@ -295,8 +295,8 @@ test "reader slider_node: rejected value keeps thumb synced to model value and n
     (r.2 - glass::slider_thumb_w).abs() < 0.5 &&
     (r.3 - glass::slider_thumb_h).abs() < 0.5
   })
-  { let __mbt_aa_7253 = knobs.length(); let __mbt_aa_7254 = 1; let __mbt_aa_7255 : String = "expected 1 white 38x24 capsule thumb rect after restore"; if !(__mbt_aa_7253 == __mbt_aa_7254) { panic("assert_eq failed at reader_track_wbtest.mbt:289" + ": " + __mbt_aa_7255) } }
+  { let __mbt_aa_7341 = knobs.length(); let __mbt_aa_7342 = 1; let __mbt_aa_7343 : String = "expected 1 white 38x24 capsule thumb rect after restore"; if !(__mbt_aa_7341 == __mbt_aa_7342) { panic("assert_eq failed at reader_track_wbtest.mbt:289" + ": " + __mbt_aa_7343) } }
   let cx = knobs[0].0 + knobs[0].2 / 2.0
   let expected_cx = sl2.0 + slider_thumb_room / 2.0 + (sl2.2 - slider_thumb_room) * 0.4
-  { let __mbt_aa_7256 = (cx - expected_cx).abs() < 1.0; let __mbt_aa_7257 : String = "thumb center \{mbt_compat::double_to_string(cx)} must align with clamped model 40% (\{mbt_compat::double_to_string(expected_cx)})"; if !(__mbt_aa_7256) { panic("assertion failed at reader_track_wbtest.mbt:292: " + __mbt_aa_7257) } }
+  { let __mbt_aa_7344 = (cx - expected_cx).abs() < 1.0; let __mbt_aa_7345 : String = "thumb center \{mbt_compat::double_to_string(cx)} must align with clamped model 40% (\{mbt_compat::double_to_string(expected_cx)})"; if !(__mbt_aa_7344) { panic("assertion failed at reader_track_wbtest.mbt:292: " + __mbt_aa_7345) } }
 }

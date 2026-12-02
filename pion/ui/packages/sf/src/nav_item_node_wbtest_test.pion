@@ -6,9 +6,10 @@
 // source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -80,7 +81,7 @@ fn nav_chip_at(t : ui::Tester, mark : String) -> (Double, Double) {
       (x + w / 2.0, y + h / 2.0)
     }
     _ => {
-      { let __mbt_aa_4166 = "no chip marked \{mark}"; panic("abort: fail at nav_item_node_wbtest.mbt:74: " + __mbt_aa_4166) }
+      { let __mbt_aa_4243 = "no chip marked \{mark}"; panic("abort: fail at nav_item_node_wbtest.mbt:74: " + __mbt_aa_4243) }
     }
   }
 }
@@ -88,20 +89,59 @@ fn nav_chip_at(t : ui::Tester, mark : String) -> (Double, Double) {
 ///|
 test "a sidebar row stays lit as the pointer goes from its words onto a chip that tips and on across the chips" {
   let t = nav_chips_tester()
-  { let __mbt_aa_4167 = nav_row_lit(t); let __mbt_aa_4168 = 0.0; let __mbt_aa_4169 : String = "none lit"; if !(__mbt_aa_4167 == __mbt_aa_4168) { panic("assert_eq failed at nav_item_node_wbtest.mbt:82" + ": " + __mbt_aa_4169) } }
+  { let __mbt_aa_4244 = nav_row_lit(t); let __mbt_aa_4245 = 0.0; let __mbt_aa_4246 : String = "none lit"; if !(__mbt_aa_4244 == __mbt_aa_4245) { panic("assert_eq failed at nav_item_node_wbtest.mbt:82" + ": " + __mbt_aa_4246) } }
   let (x, y, _, _) = t.get(.Button, label="账号").rect
   t.move_to(x + 40.0, y + 12.0)
   t.run_for(dur_ms * 2.0)
-  { let __mbt_aa_4170 = nav_row_lit(t); let __mbt_aa_4171 = 1.0; let __mbt_aa_4172 : String = "lit on its words"; if !(__mbt_aa_4170 == __mbt_aa_4171) { panic("assert_eq failed at nav_item_node_wbtest.mbt:86" + ": " + __mbt_aa_4172) } }
+  { let __mbt_aa_4247 = nav_row_lit(t); let __mbt_aa_4248 = 1.0; let __mbt_aa_4249 : String = "lit on its words"; if !(__mbt_aa_4247 == __mbt_aa_4248) { panic("assert_eq failed at nav_item_node_wbtest.mbt:86" + ": " + __mbt_aa_4249) } }
   for mark in nav_chip_marks {
     let (cx, cy) = nav_chip_at(t, mark)
     t.move_to(cx, cy)
     // (at once and at rest: never faded out on the way)
-    { let __mbt_aa_4173 = nav_row_lit(t); let __mbt_aa_4174 = 1.0; let __mbt_aa_4175 : String = "lit the moment the pointer is on chip \{mark}"; if !(__mbt_aa_4173 == __mbt_aa_4174) { panic("assert_eq failed at nav_item_node_wbtest.mbt:91" + ": " + __mbt_aa_4175) } }
+    { let __mbt_aa_4250 = nav_row_lit(t); let __mbt_aa_4251 = 1.0; let __mbt_aa_4252 : String = "lit the moment the pointer is on chip \{mark}"; if !(__mbt_aa_4250 == __mbt_aa_4251) { panic("assert_eq failed at nav_item_node_wbtest.mbt:91" + ": " + __mbt_aa_4252) } }
     t.run_for(dur_ms * 2.0)
-    { let __mbt_aa_4176 = nav_row_lit(t); let __mbt_aa_4177 = 1.0; let __mbt_aa_4178 : String = "lit at rest on chip \{mark}"; if !(__mbt_aa_4176 == __mbt_aa_4177) { panic("assert_eq failed at nav_item_node_wbtest.mbt:93" + ": " + __mbt_aa_4178) } }
+    { let __mbt_aa_4253 = nav_row_lit(t); let __mbt_aa_4254 = 1.0; let __mbt_aa_4255 : String = "lit at rest on chip \{mark}"; if !(__mbt_aa_4253 == __mbt_aa_4254) { panic("assert_eq failed at nav_item_node_wbtest.mbt:93" + ": " + __mbt_aa_4255) } }
   }
   t.move_to(310.0, 190.0)
   t.run_for(dur_ms * 2.0)
-  { let __mbt_aa_4179 = nav_row_lit(t); let __mbt_aa_4180 = 0.0; let __mbt_aa_4181 : String = "out once the pointer is off the row"; if !(__mbt_aa_4179 == __mbt_aa_4180) { panic("assert_eq failed at nav_item_node_wbtest.mbt:97" + ": " + __mbt_aa_4181) } }
+  { let __mbt_aa_4256 = nav_row_lit(t); let __mbt_aa_4257 = 0.0; let __mbt_aa_4258 : String = "out once the pointer is off the row"; if !(__mbt_aa_4256 == __mbt_aa_4257) { panic("assert_eq failed at nav_item_node_wbtest.mbt:97" + ": " + __mbt_aa_4258) } }
+}
+
+///|
+test "nav_title_node aligns bare row_tag_node on first-line baseline across web_lines, font scales, and shown toggles" {
+  for web in [true, false] {
+    for scale in [1.0, 1.3] {
+      ui::set_web_lines(web)
+      let shown = signals::signal(true)
+      let t = ui::Tester::tree(w=320.0, h=120.0, platform=if web { 0 } else { 2 }, theme=fn() { ui_theme() }, fn(root) {
+        root.box(fn(list) {
+          list.width(.Is(Some(300.0)), loc="src/controls/nav_item_node_wbtest.mbt:108:11-108:38@ui") |> ignore
+          nav_item_node(list, .Side, fn() { false }, fn() { "Claude 主账号" }, fn(_) { }, fn(_) { }, fn(h) {
+            nav_title_node(h, fn() { "Claude 主账号" }, after=fn(a) { row_tag_node(a, fn() { "Max 20x" }, loc="src/controls/nav_item_node_wbtest.mbt:120:31-120:66@ui") }, after_shown=fn() { shown.get() }, loc="src/controls/nav_item_node_wbtest.mbt:117:15-122:16@ui")
+          }, loc="src/controls/nav_item_node_wbtest.mbt:109:11-124:12@ui")
+        }, loc="src/controls/nav_item_node_wbtest.mbt:107:9-125:11@ui")
+        |> ignore
+      }, loc="src/controls/nav_item_node_wbtest.mbt:106:15-127:9@ui")
+      if scale != 1.0 {
+        t.set_font_scale(scale)
+      }
+      t.draw()
+      let runs = t.text_runs()
+      shown.set(false)
+      t.run_for(dur_ms * 2.0)
+      let hidden_count = mbt_compat::arr_filter(t.text_runs(), fn(r) { r.text == "Max 20x" }).length()
+      shown.set(true)
+      t.run_for(dur_ms * 2.0)
+      let runs2 = t.text_runs()
+      t.set_font_scale(1.0)
+      ui::set_web_lines(false)
+      let title = mbt_compat::arr_filter(runs, fn(r) { r.text == "Claude 主账号" })[0]
+      let tag = mbt_compat::arr_filter(runs, fn(r) { r.text == "Max 20x" })[0]
+      { let __mbt_aa_4259 = (title.base - tag.base).abs() < 0.05; let __mbt_aa_4260 : String = "web=\{web} scale=\{mbt_compat::double_to_string(scale)}: base \{mbt_compat::double_to_string(title.base)} vs \{mbt_compat::double_to_string(tag.base)}"; if !(__mbt_aa_4259) { panic("assertion failed at nav_item_node_wbtest.mbt:143: " + __mbt_aa_4260) } }
+      { let __mbt_aa_4261 = hidden_count; let __mbt_aa_4262 = 0; let __mbt_aa_4263 : String = "tag hidden"; if !(__mbt_aa_4261 == __mbt_aa_4262) { panic("assert_eq failed at nav_item_node_wbtest.mbt:147" + ": " + __mbt_aa_4263) } }
+      let title2 = mbt_compat::arr_filter(runs2, fn(r) { r.text == "Claude 主账号" })[0]
+      let tag2 = mbt_compat::arr_filter(runs2, fn(r) { r.text == "Max 20x" })[0]
+      { let __mbt_aa_4264 = (title2.base - tag2.base).abs() < 0.05; let __mbt_aa_4265 : String = "web=\{web} scale=\{mbt_compat::double_to_string(scale)} after toggle: base \{mbt_compat::double_to_string(title2.base)} vs \{mbt_compat::double_to_string(tag2.base)}"; if !(__mbt_aa_4264) { panic("assertion failed at nav_item_node_wbtest.mbt:150: " + __mbt_aa_4265) } }
+    }
+  }
 }

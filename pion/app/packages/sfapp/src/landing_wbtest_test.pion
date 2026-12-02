@@ -24,7 +24,7 @@ fn landing_core(calls : Array[(String, mbt_compat::MbtJson)], mode : String, ans
 
   new_run()
   let base = sffixture::fixture(mode)
-  let src : sfbase::Source = { let __mbt_su_b_15157 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_15157.topic_read, topic_key: __mbt_su_b_15157.topic_key, topic_keyed: __mbt_su_b_15157.topic_keyed, topic_scope: __mbt_su_b_15157.topic_scope, topic_alive: __mbt_su_b_15157.topic_alive, topic_lease_own: __mbt_su_b_15157.topic_lease_own, waits: __mbt_su_b_15157.waits, generation: __mbt_su_b_15157.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_15165 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_15165.topic_read, topic_key: __mbt_su_b_15165.topic_key, topic_keyed: __mbt_su_b_15165.topic_keyed, topic_scope: __mbt_su_b_15165.topic_scope, topic_alive: __mbt_su_b_15165.topic_alive, topic_lease_own: __mbt_su_b_15165.topic_lease_own, waits: __mbt_su_b_15165.waits, generation: __mbt_su_b_15165.generation, call: fn(name, params, done) {
     match name {
       "workspace.create" | "invitation.accept" | "auth.signOut" => {
         calls.push((name, params))
@@ -32,7 +32,7 @@ fn landing_core(calls : Array[(String, mbt_compat::MbtJson)], mode : String, ans
       }
       _ => (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_15157.call_bytes, read_bytes: __mbt_su_b_15157.read_bytes, read_going: __mbt_su_b_15157.read_going, stream: __mbt_su_b_15157.stream, cancel: __mbt_su_b_15157.cancel, sign_in: __mbt_su_b_15157.sign_in, signing_in: __mbt_su_b_15157.signing_in, sign_in_step: __mbt_su_b_15157.sign_in_step, picture: __mbt_su_b_15157.picture, picture_waits: __mbt_su_b_15157.picture_waits, fatal: __mbt_su_b_15157.fatal, file: __mbt_su_b_15157.file, poster: __mbt_su_b_15157.poster, draft_picture: __mbt_su_b_15157.draft_picture, images: __mbt_su_b_15157.images, now: __mbt_su_b_15157.now, leave: __mbt_su_b_15157.leave, release: __mbt_su_b_15157.release, refresh: __mbt_su_b_15157.refresh, read_only: __mbt_su_b_15157.read_only, reads_ahead: __mbt_su_b_15157.reads_ahead, asks_devices: __mbt_su_b_15157.asks_devices, asks_outline: __mbt_su_b_15157.asks_outline, switches_ahead: __mbt_su_b_15157.switches_ahead, asks_station_updates: __mbt_su_b_15157.asks_station_updates, asks_station_move: __mbt_su_b_15157.asks_station_move, asks_station_workspaces: __mbt_su_b_15157.asks_station_workspaces, asks_terminals: __mbt_su_b_15157.asks_terminals, asks_agent_rates: __mbt_su_b_15157.asks_agent_rates, swr_views: __mbt_su_b_15157.swr_views, gates_opens: __mbt_su_b_15157.gates_opens } }
+  }, call_bytes: __mbt_su_b_15165.call_bytes, read_bytes: __mbt_su_b_15165.read_bytes, read_going: __mbt_su_b_15165.read_going, stream: __mbt_su_b_15165.stream, cancel: __mbt_su_b_15165.cancel, sign_in: __mbt_su_b_15165.sign_in, signing_in: __mbt_su_b_15165.signing_in, sign_in_step: __mbt_su_b_15165.sign_in_step, picture: __mbt_su_b_15165.picture, picture_waits: __mbt_su_b_15165.picture_waits, fatal: __mbt_su_b_15165.fatal, file: __mbt_su_b_15165.file, poster: __mbt_su_b_15165.poster, draft_picture: __mbt_su_b_15165.draft_picture, images: __mbt_su_b_15165.images, now: __mbt_su_b_15165.now, leave: __mbt_su_b_15165.leave, release: __mbt_su_b_15165.release, refresh: __mbt_su_b_15165.refresh, read_only: __mbt_su_b_15165.read_only, reads_ahead: __mbt_su_b_15165.reads_ahead, asks_devices: __mbt_su_b_15165.asks_devices, asks_outline: __mbt_su_b_15165.asks_outline, switches_ahead: __mbt_su_b_15165.switches_ahead, asks_station_updates: __mbt_su_b_15165.asks_station_updates, asks_station_move: __mbt_su_b_15165.asks_station_move, asks_station_workspaces: __mbt_su_b_15165.asks_station_workspaces, asks_terminals: __mbt_su_b_15165.asks_terminals, asks_agent_rates: __mbt_su_b_15165.asks_agent_rates, swr_views: __mbt_su_b_15165.swr_views, gates_opens: __mbt_su_b_15165.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/landing_wbtest.mbt:24:11-24:100@stillfail")
   t.frame()
   t
@@ -48,51 +48,51 @@ test "no workspace yet: 创建 workspace makes one named after the account; aske
       Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws9"))])))
     }
   })
-  { let __mbt_aa_15158 = t.find("尚未加入任何 workspace") is Some(_); if !(__mbt_aa_15158) { panic("assertion failed at landing_wbtest.mbt:39: expected true") } }
-  { let __mbt_aa_15159 = t.find("用邀请链接加入") is Some(_); if !(__mbt_aa_15159) { panic("assertion failed at landing_wbtest.mbt:40: expected true") } }
+  { let __mbt_aa_15166 = t.find("尚未加入任何 workspace") is Some(_); if !(__mbt_aa_15166) { panic("assertion failed at landing_wbtest.mbt:39: expected true") } }
+  { let __mbt_aa_15167 = t.find("用邀请链接加入") is Some(_); if !(__mbt_aa_15167) { panic("assertion failed at landing_wbtest.mbt:40: expected true") } }
   t.tap_text("创建 workspace")
   t.frame()
-  { let __mbt_aa_15160 = calls.length(); let __mbt_aa_15161 = 1; if !(__mbt_aa_15160 == __mbt_aa_15161) { panic("assert_eq failed at landing_wbtest.mbt:43") } }
-  { let __mbt_aa_15162 = settings::text(Some(calls[0].1), "name"); let __mbt_aa_15163 = "林 的 workspace"; if !(__mbt_aa_15162 == __mbt_aa_15163) { panic("assert_eq failed at landing_wbtest.mbt:44") } }
-  { let __mbt_aa_15164 = settings::text(Some(calls[0].1), "account"); let __mbt_aa_15165 = "u1"; if !(__mbt_aa_15164 == __mbt_aa_15165) { panic("assert_eq failed at landing_wbtest.mbt:45") } }
+  { let __mbt_aa_15168 = calls.length(); let __mbt_aa_15169 = 1; if !(__mbt_aa_15168 == __mbt_aa_15169) { panic("assert_eq failed at landing_wbtest.mbt:43") } }
+  { let __mbt_aa_15170 = settings::text(Some(calls[0].1), "name"); let __mbt_aa_15171 = "林 的 workspace"; if !(__mbt_aa_15170 == __mbt_aa_15171) { panic("assert_eq failed at landing_wbtest.mbt:44") } }
+  { let __mbt_aa_15172 = settings::text(Some(calls[0].1), "account"); let __mbt_aa_15173 = "u1"; if !(__mbt_aa_15172 == __mbt_aa_15173) { panic("assert_eq failed at landing_wbtest.mbt:45") } }
   // still.fail cloud wants a code: why, and its form
-  { let __mbt_aa_15166 = t.find("免费版 workspace 额度已用完") is Some(_); if !(__mbt_aa_15166) { panic("assertion failed at landing_wbtest.mbt:47: expected true") } }
+  { let __mbt_aa_15174 = t.find("免费版 workspace 额度已用完") is Some(_); if !(__mbt_aa_15174) { panic("assertion failed at landing_wbtest.mbt:47: expected true") } }
   t.tap_text("XXXX-XXXX-XXXX")
   t.type_text("ABCD-EFGH-IJKL")
   t.frame()
   t.tap_text("创建 workspace")
   t.frame()
-  { let __mbt_aa_15167 = calls.length(); let __mbt_aa_15168 = 2; if !(__mbt_aa_15167 == __mbt_aa_15168) { panic("assert_eq failed at landing_wbtest.mbt:53") } }
-  { let __mbt_aa_15169 = settings::text(Some(calls[1].1), "invite_code"); let __mbt_aa_15170 = "ABCD-EFGH-IJKL"; if !(__mbt_aa_15169 == __mbt_aa_15170) { panic("assert_eq failed at landing_wbtest.mbt:54") } }
+  { let __mbt_aa_15175 = calls.length(); let __mbt_aa_15176 = 2; if !(__mbt_aa_15175 == __mbt_aa_15176) { panic("assert_eq failed at landing_wbtest.mbt:53") } }
+  { let __mbt_aa_15177 = settings::text(Some(calls[1].1), "invite_code"); let __mbt_aa_15178 = "ABCD-EFGH-IJKL"; if !(__mbt_aa_15177 == __mbt_aa_15178) { panic("assert_eq failed at landing_wbtest.mbt:54") } }
 }
 
 ///|
 test "no workspace yet, an invitation waiting: who invited whom as what, 加入 accepts it" {
   let calls : Array[(String, mbt_compat::MbtJson)] = []
   let t = landing_core(calls, "landing-invited")
-  { let __mbt_aa_15171 = t.find("你收到一个邀请") is Some(_); if !(__mbt_aa_15171) { panic("assertion failed at landing_wbtest.mbt:61: expected true") } }
-  { let __mbt_aa_15172 = t.find("星火工作室") is Some(_); if !(__mbt_aa_15172) { panic("assertion failed at landing_wbtest.mbt:62: expected true") } }
-  { let __mbt_aa_15173 = t.find("安娜邀请 lin@example.com") is Some(_); if !(__mbt_aa_15173) { panic("assertion failed at landing_wbtest.mbt:63: expected true") } }
+  { let __mbt_aa_15179 = t.find("你收到一个邀请") is Some(_); if !(__mbt_aa_15179) { panic("assertion failed at landing_wbtest.mbt:61: expected true") } }
+  { let __mbt_aa_15180 = t.find("星火工作室") is Some(_); if !(__mbt_aa_15180) { panic("assertion failed at landing_wbtest.mbt:62: expected true") } }
+  { let __mbt_aa_15181 = t.find("安娜邀请 lin@example.com") is Some(_); if !(__mbt_aa_15181) { panic("assertion failed at landing_wbtest.mbt:63: expected true") } }
   // (the button's own words: the line above says 加入 too)
   let (x, y) = mbt_compat::opt_unwrap(words_node(t, "加入"))
   t.tap(x, y)
-  { let __mbt_aa_15174 = calls.length(); let __mbt_aa_15175 = 1; if !(__mbt_aa_15174 == __mbt_aa_15175) { panic("assert_eq failed at landing_wbtest.mbt:67") } }
-  { let __mbt_aa_15176 = calls[0].0; let __mbt_aa_15177 = "invitation.accept"; if !(__mbt_aa_15176 == __mbt_aa_15177) { panic("assert_eq failed at landing_wbtest.mbt:68") } }
-  { let __mbt_aa_15178 = settings::text(Some(calls[0].1), "id"); let __mbt_aa_15179 = "inv1"; if !(__mbt_aa_15178 == __mbt_aa_15179) { panic("assert_eq failed at landing_wbtest.mbt:69") } }
-  { let __mbt_aa_15180 = settings::text(Some(calls[0].1), "account"); let __mbt_aa_15181 = "u1"; if !(__mbt_aa_15180 == __mbt_aa_15181) { panic("assert_eq failed at landing_wbtest.mbt:70") } }
+  { let __mbt_aa_15182 = calls.length(); let __mbt_aa_15183 = 1; if !(__mbt_aa_15182 == __mbt_aa_15183) { panic("assert_eq failed at landing_wbtest.mbt:67") } }
+  { let __mbt_aa_15184 = calls[0].0; let __mbt_aa_15185 = "invitation.accept"; if !(__mbt_aa_15184 == __mbt_aa_15185) { panic("assert_eq failed at landing_wbtest.mbt:68") } }
+  { let __mbt_aa_15186 = settings::text(Some(calls[0].1), "id"); let __mbt_aa_15187 = "inv1"; if !(__mbt_aa_15186 == __mbt_aa_15187) { panic("assert_eq failed at landing_wbtest.mbt:69") } }
+  { let __mbt_aa_15188 = settings::text(Some(calls[0].1), "account"); let __mbt_aa_15189 = "u1"; if !(__mbt_aa_15188 == __mbt_aa_15189) { panic("assert_eq failed at landing_wbtest.mbt:70") } }
 }
 
 ///|
 test "an account not let in: why, its email, 退出此账号 signs it out" {
   let calls : Array[(String, mbt_compat::MbtJson)] = []
   let t = landing_core(calls, "blocked")
-  { let __mbt_aa_15182 = t.find("此账号暂未开放测试版") is Some(_); if !(__mbt_aa_15182) { panic("assertion failed at landing_wbtest.mbt:77: expected true") } }
-  { let __mbt_aa_15183 = t.find("lin@example.com") is Some(_); if !(__mbt_aa_15183) { panic("assertion failed at landing_wbtest.mbt:78: expected true") } }
-  { let __mbt_aa_15184 = t.find("切换账号") is Some(_); if !(__mbt_aa_15184) { panic("assertion failed at landing_wbtest.mbt:79: expected true") } }
+  { let __mbt_aa_15190 = t.find("此账号暂未开放测试版") is Some(_); if !(__mbt_aa_15190) { panic("assertion failed at landing_wbtest.mbt:77: expected true") } }
+  { let __mbt_aa_15191 = t.find("lin@example.com") is Some(_); if !(__mbt_aa_15191) { panic("assertion failed at landing_wbtest.mbt:78: expected true") } }
+  { let __mbt_aa_15192 = t.find("切换账号") is Some(_); if !(__mbt_aa_15192) { panic("assertion failed at landing_wbtest.mbt:79: expected true") } }
   t.tap_text("退出此账号")
-  { let __mbt_aa_15185 = calls.length(); let __mbt_aa_15186 = 1; if !(__mbt_aa_15185 == __mbt_aa_15186) { panic("assert_eq failed at landing_wbtest.mbt:81") } }
-  { let __mbt_aa_15187 = calls[0].0; let __mbt_aa_15188 = "auth.signOut"; if !(__mbt_aa_15187 == __mbt_aa_15188) { panic("assert_eq failed at landing_wbtest.mbt:82") } }
-  { let __mbt_aa_15189 = settings::text(Some(calls[0].1), "account"); let __mbt_aa_15190 = "u1"; if !(__mbt_aa_15189 == __mbt_aa_15190) { panic("assert_eq failed at landing_wbtest.mbt:83") } }
+  { let __mbt_aa_15193 = calls.length(); let __mbt_aa_15194 = 1; if !(__mbt_aa_15193 == __mbt_aa_15194) { panic("assert_eq failed at landing_wbtest.mbt:81") } }
+  { let __mbt_aa_15195 = calls[0].0; let __mbt_aa_15196 = "auth.signOut"; if !(__mbt_aa_15195 == __mbt_aa_15196) { panic("assert_eq failed at landing_wbtest.mbt:82") } }
+  { let __mbt_aa_15197 = settings::text(Some(calls[0].1), "account"); let __mbt_aa_15198 = "u1"; if !(__mbt_aa_15197 == __mbt_aa_15198) { panic("assert_eq failed at landing_wbtest.mbt:83") } }
 }
 
 ///|
@@ -100,18 +100,18 @@ test "signed in before workspaces lists an account: stays on reading instead of 
   new_run()
   let base = sffixture::fixture("landing")
   let workspaces : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array([])), error: Option::None, version: 1 }, same=fn(a, b) { physical_equal(a, b) })
-  let src : sfbase::Source = { let __mbt_su_b_15191 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_15199 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "workspaces" { workspaces.get() } else { (base.topic_read)(name, params) }
-  }, topic_key: __mbt_su_b_15191.topic_key, topic_keyed: __mbt_su_b_15191.topic_keyed, topic_scope: __mbt_su_b_15191.topic_scope, topic_alive: __mbt_su_b_15191.topic_alive, topic_lease_own: __mbt_su_b_15191.topic_lease_own, waits: __mbt_su_b_15191.waits, generation: __mbt_su_b_15191.generation, call: __mbt_su_b_15191.call, call_bytes: __mbt_su_b_15191.call_bytes, read_bytes: __mbt_su_b_15191.read_bytes, read_going: __mbt_su_b_15191.read_going, stream: __mbt_su_b_15191.stream, cancel: __mbt_su_b_15191.cancel, sign_in: __mbt_su_b_15191.sign_in, signing_in: __mbt_su_b_15191.signing_in, sign_in_step: __mbt_su_b_15191.sign_in_step, picture: __mbt_su_b_15191.picture, picture_waits: __mbt_su_b_15191.picture_waits, fatal: __mbt_su_b_15191.fatal, file: __mbt_su_b_15191.file, poster: __mbt_su_b_15191.poster, draft_picture: __mbt_su_b_15191.draft_picture, images: __mbt_su_b_15191.images, now: __mbt_su_b_15191.now, leave: __mbt_su_b_15191.leave, release: __mbt_su_b_15191.release, refresh: __mbt_su_b_15191.refresh, read_only: __mbt_su_b_15191.read_only, reads_ahead: __mbt_su_b_15191.reads_ahead, asks_devices: __mbt_su_b_15191.asks_devices, asks_outline: __mbt_su_b_15191.asks_outline, switches_ahead: __mbt_su_b_15191.switches_ahead, asks_station_updates: __mbt_su_b_15191.asks_station_updates, asks_station_move: __mbt_su_b_15191.asks_station_move, asks_station_workspaces: __mbt_su_b_15191.asks_station_workspaces, asks_terminals: __mbt_su_b_15191.asks_terminals, asks_agent_rates: __mbt_su_b_15191.asks_agent_rates, swr_views: __mbt_su_b_15191.swr_views, gates_opens: __mbt_su_b_15191.gates_opens } }
+  }, topic_key: __mbt_su_b_15199.topic_key, topic_keyed: __mbt_su_b_15199.topic_keyed, topic_scope: __mbt_su_b_15199.topic_scope, topic_alive: __mbt_su_b_15199.topic_alive, topic_lease_own: __mbt_su_b_15199.topic_lease_own, waits: __mbt_su_b_15199.waits, generation: __mbt_su_b_15199.generation, call: __mbt_su_b_15199.call, call_bytes: __mbt_su_b_15199.call_bytes, read_bytes: __mbt_su_b_15199.read_bytes, read_going: __mbt_su_b_15199.read_going, stream: __mbt_su_b_15199.stream, cancel: __mbt_su_b_15199.cancel, sign_in: __mbt_su_b_15199.sign_in, signing_in: __mbt_su_b_15199.signing_in, sign_in_step: __mbt_su_b_15199.sign_in_step, picture: __mbt_su_b_15199.picture, picture_waits: __mbt_su_b_15199.picture_waits, fatal: __mbt_su_b_15199.fatal, file: __mbt_su_b_15199.file, poster: __mbt_su_b_15199.poster, draft_picture: __mbt_su_b_15199.draft_picture, images: __mbt_su_b_15199.images, now: __mbt_su_b_15199.now, leave: __mbt_su_b_15199.leave, release: __mbt_su_b_15199.release, refresh: __mbt_su_b_15199.refresh, read_only: __mbt_su_b_15199.read_only, reads_ahead: __mbt_su_b_15199.reads_ahead, asks_devices: __mbt_su_b_15199.asks_devices, asks_outline: __mbt_su_b_15199.asks_outline, switches_ahead: __mbt_su_b_15199.switches_ahead, asks_station_updates: __mbt_su_b_15199.asks_station_updates, asks_station_move: __mbt_su_b_15199.asks_station_move, asks_station_workspaces: __mbt_su_b_15199.asks_station_workspaces, asks_terminals: __mbt_su_b_15199.asks_terminals, asks_agent_rates: __mbt_su_b_15199.asks_agent_rates, swr_views: __mbt_su_b_15199.swr_views, gates_opens: __mbt_su_b_15199.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/landing_wbtest.mbt:100:11-100:100@stillfail")
   t.frame()
-  { let __mbt_aa_15192 = t.find("尚未加入任何 workspace") is Option::None; let __mbt_aa_15193 : String = "empty workspaces array must not flash no-workspace landing"; if !(__mbt_aa_15192) { panic("assertion failed at landing_wbtest.mbt:102: " + __mbt_aa_15193) } }
+  { let __mbt_aa_15200 = t.find("尚未加入任何 workspace") is Option::None; let __mbt_aa_15201 : String = "empty workspaces array must not flash no-workspace landing"; if !(__mbt_aa_15200) { panic("assertion failed at landing_wbtest.mbt:102: " + __mbt_aa_15201) } }
   workspaces.set(sfbase::Topic::{
     value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("u1")), ("email", mbt_compat::MbtJson::String("lin@example.com")), ("name", mbt_compat::MbtJson::String("林"))]))), ("workspaces", mbt_compat::MbtJson::Array([])), ("invitations", mbt_compat::MbtJson::Array([])), ("loaded", mbt_compat::MbtJson::True)]))])),
     error: Option::None,
     version: 2,
   })
   t.frame()
-  { let __mbt_aa_15194 = t.find("尚未加入任何 workspace") is Some(_); let __mbt_aa_15195 : String = "landing appears once the account answers with no workspaces"; if !(__mbt_aa_15194) { panic("assertion failed at landing_wbtest.mbt:109: " + __mbt_aa_15195) } }
-  { let __mbt_aa_15196 = t.find("lin@example.com") is Some(_); let __mbt_aa_15197 : String = "account email is present on the first landing frame"; if !(__mbt_aa_15196) { panic("assertion failed at landing_wbtest.mbt:110: " + __mbt_aa_15197) } }
+  { let __mbt_aa_15202 = t.find("尚未加入任何 workspace") is Some(_); let __mbt_aa_15203 : String = "landing appears once the account answers with no workspaces"; if !(__mbt_aa_15202) { panic("assertion failed at landing_wbtest.mbt:109: " + __mbt_aa_15203) } }
+  { let __mbt_aa_15204 = t.find("lin@example.com") is Some(_); let __mbt_aa_15205 : String = "account email is present on the first landing frame"; if !(__mbt_aa_15204) { panic("assertion failed at landing_wbtest.mbt:110: " + __mbt_aa_15205) } }
 }

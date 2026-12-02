@@ -45,7 +45,7 @@ test "its turn over while another page covers its chat: gone meanwhile, not ther
   t.run_for(sffixture::fix_deliver_ms)
   t.wheel(195.0, 400.0, -600.0)
   t.run_for(sffixture::fix_answer_ms)
-  { let __mbt_aa_15362 = lingering(); let __mbt_aa_15363 = 0; if !(__mbt_aa_15362 == __mbt_aa_15363) { panic("assert_eq failed at linger_wbtest.mbt:33") } }
+  { let __mbt_aa_15370 = lingering(); let __mbt_aa_15371 = 0; if !(__mbt_aa_15370 == __mbt_aa_15371) { panic("assert_eq failed at linger_wbtest.mbt:33") } }
   // another page over the chat; its agent's turn over under it, a second gone by
   sfbase::app.nav.push(sfbase::Page::Settings)
   t.run_for(ui::move_most_ms)
@@ -53,8 +53,8 @@ test "its turn over while another page covers its chat: gone meanwhile, not ther
   t.back()
   t.draw()
   // the chat shown again: its activity went under the page
-  { let __mbt_aa_15364 = lingering(); let __mbt_aa_15365 = 0; if !(__mbt_aa_15364 == __mbt_aa_15365) { panic("assert_eq failed at linger_wbtest.mbt:41") } }
+  { let __mbt_aa_15372 = lingering(); let __mbt_aa_15373 = 0; if !(__mbt_aa_15372 == __mbt_aa_15373) { panic("assert_eq failed at linger_wbtest.mbt:41") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15366 = lingering(); let __mbt_aa_15367 = 0; if !(__mbt_aa_15366 == __mbt_aa_15367) { panic("assert_eq failed at linger_wbtest.mbt:43") } }
+  { let __mbt_aa_15374 = lingering(); let __mbt_aa_15375 = 0; if !(__mbt_aa_15374 == __mbt_aa_15375) { panic("assert_eq failed at linger_wbtest.mbt:43") } }
   t.assert_idle()
 }

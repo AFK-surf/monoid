@@ -6,7 +6,7 @@
 // source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
 import "signals"
@@ -58,7 +58,7 @@ test "style_node: a ground said only after the node was made is drawn, and goes 
   on.set(true)
   t.run_for(ui::move_most_ms)
   seen.push(style_grounded(t, at))
-  { let __mbt_aa_8683 = seen; let __mbt_aa_8684 = [false, true, false, true]; if !(__mbt_aa_8683 == __mbt_aa_8684) { panic("assert_eq failed at style_node_wbtest.mbt:46") } }
+  { let __mbt_aa_8771 = seen; let __mbt_aa_8772 = [false, true, false, true]; if !(__mbt_aa_8771 == __mbt_aa_8772) { panic("assert_eq failed at style_node_wbtest.mbt:46") } }
 }
 
 ///|
@@ -74,7 +74,7 @@ test "style_node: a ground said as the node was made goes as it is said no more,
   on.set(true)
   t.run_for(ui::move_most_ms)
   seen.push(style_grounded(t, at))
-  { let __mbt_aa_8685 = seen; let __mbt_aa_8686 = [true, false, true]; if !(__mbt_aa_8685 == __mbt_aa_8686) { panic("assert_eq failed at style_node_wbtest.mbt:62") } }
+  { let __mbt_aa_8773 = seen; let __mbt_aa_8774 = [true, false, true]; if !(__mbt_aa_8773 == __mbt_aa_8774) { panic("assert_eq failed at style_node_wbtest.mbt:62") } }
 }
 
 ///|
@@ -91,7 +91,7 @@ test "style_node: a least height said only after the node was made is laid out, 
   on.set(false)
   t.run_for(ui::move_most_ms)
   seen.push(high())
-  { let __mbt_aa_8687 = seen; let __mbt_aa_8688 = [0.0, 50.0, 0.0]; if !(__mbt_aa_8687 == __mbt_aa_8688) { panic("assert_eq failed at style_node_wbtest.mbt:79") } }
+  { let __mbt_aa_8775 = seen; let __mbt_aa_8776 = [0.0, 50.0, 0.0]; if !(__mbt_aa_8775 == __mbt_aa_8776) { panic("assert_eq failed at style_node_wbtest.mbt:79") } }
 }
 
 ///|
@@ -125,7 +125,7 @@ test "style_node: a row said justify=JBetween lies between its ends, the first a
   let at : Array[view::View] = []
   let _ = style_row_tester(ui::style(row=true, w=.Fixed(300.0), justify=.JBetween), ui::style(), at)
   let placed = mbt_compat::arr_map(at, fn(b) { b.placed_window_now() })
-  { let __mbt_aa_8689 = mbt_compat::arr_map(placed, fn(p) { (p.0, p.2) }); let __mbt_aa_8690 = [(0.0, 100.0), (200.0, 100.0)]; if !(__mbt_aa_8689 == __mbt_aa_8690) { panic("assert_eq failed at style_node_wbtest.mbt:113") } }
+  { let __mbt_aa_8777 = mbt_compat::arr_map(placed, fn(p) { (p.0, p.2) }); let __mbt_aa_8778 = [(0.0, 100.0), (200.0, 100.0)]; if !(__mbt_aa_8777 == __mbt_aa_8778) { panic("assert_eq failed at style_node_wbtest.mbt:113") } }
 }
 
 ///|
@@ -134,7 +134,7 @@ test "style_node: w=Cut in a row is cut short where the row has not the room, as
   let _ = style_row_tester(ui::style(row=true, w=.Fixed(150.0)), ui::style(w=.Cut), at)
   let placed = mbt_compat::arr_map(at, fn(b) { b.placed_window_now() })
   // (100 and 100 in 150: each gives way by as much, as CSS's flex-shrink 1 with no least)
-  { let __mbt_aa_8691 = mbt_compat::arr_map(placed, fn(p) { (p.0, p.2) }); let __mbt_aa_8692 = [(0.0, 75.0), (75.0, 75.0)]; if !(__mbt_aa_8691 == __mbt_aa_8692) { panic("assert_eq failed at style_node_wbtest.mbt:122") } }
+  { let __mbt_aa_8779 = mbt_compat::arr_map(placed, fn(p) { (p.0, p.2) }); let __mbt_aa_8780 = [(0.0, 75.0), (75.0, 75.0)]; if !(__mbt_aa_8779 == __mbt_aa_8780) { panic("assert_eq failed at style_node_wbtest.mbt:122") } }
 }
 
 ///|
@@ -160,7 +160,7 @@ test "style_node: a least width said Within is so many points where what holds i
   wide.set(false)
   t.run_for(ui::move_most_ms)
   seen.push(mbt_compat::opt_unwrap(at.v).placed_window_now().2)
-  { let __mbt_aa_8693 = seen; let __mbt_aa_8694 = [200.0, 120.0]; if !(__mbt_aa_8693 == __mbt_aa_8694) { panic("assert_eq failed at style_node_wbtest.mbt:148") } }
+  { let __mbt_aa_8781 = seen; let __mbt_aa_8782 = [200.0, 120.0]; if !(__mbt_aa_8781 == __mbt_aa_8782) { panic("assert_eq failed at style_node_wbtest.mbt:148") } }
 }
 
 ///|
@@ -191,7 +191,7 @@ test "style_node: a most width said Within is so many points where what holds it
   wide.set(true)
   t.run_for(ui::move_most_ms)
   seen.push(mbt_compat::opt_unwrap(at.v).placed_window_now().2)
-  { let __mbt_aa_8695 = seen; let __mbt_aa_8696 = [240.0, 180.0, 240.0]; if !(__mbt_aa_8695 == __mbt_aa_8696) { panic("assert_eq failed at style_node_wbtest.mbt:179") } }
+  { let __mbt_aa_8783 = seen; let __mbt_aa_8784 = [240.0, 180.0, 240.0]; if !(__mbt_aa_8783 == __mbt_aa_8784) { panic("assert_eq failed at style_node_wbtest.mbt:179") } }
 }
 
 ///|
@@ -204,8 +204,8 @@ test "style_node: a share of what holds it as a size is laid on no node: a fault
   let _ = style_tester(signals::signal(false), plain, plain, at)
   view::faults_stop.v = true
   view::fault_told.v = Option::None
-  { let __mbt_aa_8697 = told.length(); let __mbt_aa_8698 = 1; let __mbt_aa_8699 : String = told.join(" | "); if !(__mbt_aa_8697 == __mbt_aa_8698) { panic("assert_eq failed at style_node_wbtest.mbt:192" + ": " + __mbt_aa_8699) } }
-  { let __mbt_aa_8700 = told[0].contains("style_node_wbtest.mbt") && told[0].contains("w=Pct("); let __mbt_aa_8701 : String = told[0]; if !(__mbt_aa_8700) { panic("assertion failed at style_node_wbtest.mbt:193: " + __mbt_aa_8701) } }
+  { let __mbt_aa_8785 = told.length(); let __mbt_aa_8786 = 1; let __mbt_aa_8787 : String = told.join(" | "); if !(__mbt_aa_8785 == __mbt_aa_8786) { panic("assert_eq failed at style_node_wbtest.mbt:192" + ": " + __mbt_aa_8787) } }
+  { let __mbt_aa_8788 = told[0].contains("style_node_wbtest.mbt") && told[0].contains("w=Pct("); let __mbt_aa_8789 : String = told[0]; if !(__mbt_aa_8788) { panic("assertion failed at style_node_wbtest.mbt:193: " + __mbt_aa_8789) } }
 }
 
 ///|
@@ -247,10 +247,10 @@ test "style_node: a row, padding, gap and how it lines up and lies along that th
     |> ignore
   }, fn() { ui::css("bg=Veil") }, at)
   // (20 + 8 + 20 in the middle of 180 along, from 10; 10 in the middle of 80 across, from 10)
-  { let __mbt_aa_8702 = mbt_compat::arr_map(at, fn(b) { b.placed_window_now() }); let __mbt_aa_8703 = [
+  { let __mbt_aa_8790 = mbt_compat::arr_map(at, fn(b) { b.placed_window_now() }); let __mbt_aa_8791 = [
     (76.0, 45.0, 20.0, 10.0),
     (104.0, 45.0, 20.0, 10.0),
-  ]; if !(__mbt_aa_8702 == __mbt_aa_8703) { panic("assert_eq failed at style_node_wbtest.mbt:239") } }
+  ]; if !(__mbt_aa_8790 == __mbt_aa_8791) { panic("assert_eq failed at style_node_wbtest.mbt:239") } }
 }
 
 ///|
@@ -269,10 +269,10 @@ test "style_node: a row, padding, gap and how it lines up and lies along said be
   on.set(false)
   t.run_for(ui::move_most_ms)
   seen.push(placed())
-  { let __mbt_aa_8704 = seen; let __mbt_aa_8705 = [
+  { let __mbt_aa_8792 = seen; let __mbt_aa_8793 = [
     [(x, y, 20.0, 10.0), (x + 20.0 + g, y, 20.0, 10.0)],
     [(0.0, 0.0, 20.0, 10.0), (0.0, 10.0, 20.0, 10.0)],
-  ]; if !(__mbt_aa_8704 == __mbt_aa_8705) { panic("assert_eq failed at style_node_wbtest.mbt:261") } }
+  ]; if !(__mbt_aa_8792 == __mbt_aa_8793) { panic("assert_eq failed at style_node_wbtest.mbt:261") } }
 }
 
 ///|
@@ -298,10 +298,10 @@ test "style_node: w=Full in a row grows along it without passing in_row" {
   })
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8706 = mbt_compat::arr_map(at, fn(b) { b.placed_window_now() }); let __mbt_aa_8707 = [
+  { let __mbt_aa_8794 = mbt_compat::arr_map(at, fn(b) { b.placed_window_now() }); let __mbt_aa_8795 = [
     (0.0, 0.0, 80.0, 20.0),
     (80.0, 0.0, 220.0, 20.0),
-  ]; if !(__mbt_aa_8706 == __mbt_aa_8707) { panic("assert_eq failed at style_node_wbtest.mbt:290") } }
+  ]; if !(__mbt_aa_8794 == __mbt_aa_8795) { panic("assert_eq failed at style_node_wbtest.mbt:290") } }
 }
 
 ///|
@@ -328,10 +328,10 @@ test "style_node: w=Full follows a trailing .row(Is(true)) chained after the chi
   })
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8708 = mbt_compat::arr_map(at, fn(b) { b.placed_window_now() }); let __mbt_aa_8709 = [
+  { let __mbt_aa_8796 = mbt_compat::arr_map(at, fn(b) { b.placed_window_now() }); let __mbt_aa_8797 = [
     (0.0, 0.0, 60.0, 20.0),
     (60.0, 0.0, 240.0, 20.0),
-  ]; if !(__mbt_aa_8708 == __mbt_aa_8709) { panic("assert_eq failed at style_node_wbtest.mbt:320") } }
+  ]; if !(__mbt_aa_8796 == __mbt_aa_8797) { panic("assert_eq failed at style_node_wbtest.mbt:320") } }
 }
 
 ///|
@@ -359,11 +359,11 @@ test "style_node: w=Full sees its row through show, pick and each slots" {
   })
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8710 = mbt_compat::arr_map(at, fn(b) { b.placed_window_now() }); let __mbt_aa_8711 = [
+  { let __mbt_aa_8798 = mbt_compat::arr_map(at, fn(b) { b.placed_window_now() }); let __mbt_aa_8799 = [
     (0.0, 0.0, 100.0, 20.0),
     (100.0, 0.0, 100.0, 20.0),
     (200.0, 0.0, 100.0, 20.0),
-  ]; if !(__mbt_aa_8710 == __mbt_aa_8711) { panic("assert_eq failed at style_node_wbtest.mbt:351") } }
+  ]; if !(__mbt_aa_8798 == __mbt_aa_8799) { panic("assert_eq failed at style_node_wbtest.mbt:351") } }
 }
 
 ///|
@@ -408,11 +408,11 @@ test "style_node: w=Full and h=Full switch between grow and fills_across as the 
   seen.push(snap())
   // Column (300x120): fixed(80x20), wide fills 300 across & keeps 15 tall, tall grows down 85 & keeps 40 wide.
   // Row (300x120): fixed(80x20), wide grows along 180 (300-80-40) & keeps 15 tall, tall fills 120 across & keeps 40 wide.
-  { let __mbt_aa_8712 = seen; let __mbt_aa_8713 = [
+  { let __mbt_aa_8800 = seen; let __mbt_aa_8801 = [
     ((0.0, 20.0, 300.0, 15.0), (0.0, 35.0, 40.0, 85.0)),
     ((80.0, 0.0, 180.0, 15.0), (260.0, 0.0, 40.0, 120.0)),
     ((0.0, 20.0, 300.0, 15.0), (0.0, 35.0, 40.0, 85.0)),
-  ]; if !(__mbt_aa_8712 == __mbt_aa_8713) { panic("assert_eq failed at style_node_wbtest.mbt:400") } }
+  ]; if !(__mbt_aa_8800 == __mbt_aa_8801) { panic("assert_eq failed at style_node_wbtest.mbt:400") } }
 }
 
 ///|
@@ -436,5 +436,5 @@ test "style_node: explicit in_row=false overrides auto-detection inside a row" {
   })
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8714 = mbt_compat::opt_unwrap(at.v).placed_window_now(); let __mbt_aa_8715 = (80.0, 0.0, 50.0, 20.0); if !(__mbt_aa_8714 == __mbt_aa_8715) { panic("assert_eq failed at style_node_wbtest.mbt:428") } }
+  { let __mbt_aa_8802 = mbt_compat::opt_unwrap(at.v).placed_window_now(); let __mbt_aa_8803 = (80.0, 0.0, 50.0, 20.0); if !(__mbt_aa_8802 == __mbt_aa_8803) { panic("assert_eq failed at style_node_wbtest.mbt:428") } }
 }

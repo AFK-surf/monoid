@@ -799,3 +799,39 @@ test "wide: profile sidebar shows station name beyond 120pt when the meta line h
   { let __mbt_aa_11988 = t.room_faults(); let __mbt_aa_11989 : String = "wide sidebar room faults"; if !(__mbt_aa_11988 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:826" + ": " + __mbt_aa_11989) } }
   { let __mbt_aa_11990 = t.fixed_outgrown(); let __mbt_aa_11991 : String = "wide sidebar outgrown"; if !(__mbt_aa_11990 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:827" + ": " + __mbt_aa_11991) } }
 }
+
+///|
+test "profiles list account name and plan tag share the same typographic baseline on 小屏 and 大屏 across 1.0x and 1.3x font scale" {
+  for cfg in [("phone", 390.0, 960.0, 2), ("wide", 1280.0, 1080.0, 0)] {
+    for scale in [1.0, 1.3] {
+      let src = fixture_app("settings-profiles")
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=cfg.1, h=cfg.2, platform=cfg.3, loc="src/sfapp/desk_profile_wbtest.mbt:835:15-835:108@stillfail")
+      if scale != 1.0 {
+        t.set_font_scale(scale)
+      }
+      t.draw()
+      let runs = t.text_runs()
+      let pairs = [("Claude 主账号", "Ultra"), ("ChatGPT 团队", "Pro 200"), ("Codex", "Plus")]
+      for pair in pairs {
+        let names = mbt_compat::arr_filter(runs, fn(r) { r.text == pair.0 })
+        let tags = mbt_compat::arr_filter(runs, fn(r) { r.text == pair.1 })
+        { let __mbt_aa_11992 = names.length() >= 1 && tags.length() >= 1; let __mbt_aa_11993 : String = "\{cfg.0} scale=\{mbt_compat::double_to_string(scale)}: missing \{pair.0} or \{pair.1}"; if !(__mbt_aa_11992) { panic("assertion failed at desk_profile_wbtest.mbt:845: " + __mbt_aa_11993) } }
+        // Match the tag on the same row as the name (closest vertical position)
+        let mut matched = false
+        for nr in names {
+          for tr_run in tags {
+            if (nr.top - tr_run.top).abs() < 12.0 {
+              { let __mbt_aa_11994 = (nr.base - tr_run.base).abs() < 0.05; let __mbt_aa_11995 : String = "\{cfg.0} scale=\{mbt_compat::double_to_string(scale)} \{pair.0} vs \{pair.1}: base \{mbt_compat::double_to_string(nr.base)} vs \{mbt_compat::double_to_string(tr_run.base)}"; if !(__mbt_aa_11994) { panic("assertion failed at desk_profile_wbtest.mbt:851: " + __mbt_aa_11995) } }
+              matched = true
+            }
+          }
+        }
+        { let __mbt_aa_11996 = matched; let __mbt_aa_11997 : String = "\{cfg.0} scale=\{mbt_compat::double_to_string(scale)}: no paired row for \{pair.0} / \{pair.1}"; if !(__mbt_aa_11996) { panic("assertion failed at desk_profile_wbtest.mbt:859: " + __mbt_aa_11997) } }
+      }
+      if scale == 1.0 {
+        { let __mbt_aa_11998 = t.corner_faults(); let __mbt_aa_11999 : String = "\{cfg.0} scale=\{mbt_compat::double_to_string(scale)}: corner_faults"; if !(__mbt_aa_11998 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:862" + ": " + __mbt_aa_11999) } }
+      }
+      t.set_font_scale(1.0)
+    }
+  }
+}

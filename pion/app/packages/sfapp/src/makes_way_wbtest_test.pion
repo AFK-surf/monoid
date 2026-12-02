@@ -67,20 +67,20 @@ test "followed at its end, a message said over the agent's line: the line stays 
           let end = t.time() + 800.0
           while t.time() < end {
             let (_, y) = mbt_compat::opt_unwrap(t.drawn_of(working))
-            { let __mbt_aa_16171 = (y - y0).abs() < 1.0; let __mbt_aa_16172 : String = "at \{mbt_compat::double_to_string(t.time())} the line at \{mbt_compat::double_to_string(y)}, from \{mbt_compat::double_to_string(y0)}"; if !(__mbt_aa_16171) { panic("assertion failed at makes_way_wbtest.mbt:54: " + __mbt_aa_16172) } }
+            { let __mbt_aa_16179 = (y - y0).abs() < 1.0; let __mbt_aa_16180 : String = "at \{mbt_compat::double_to_string(t.time())} the line at \{mbt_compat::double_to_string(y)}, from \{mbt_compat::double_to_string(y0)}"; if !(__mbt_aa_16179) { panic("assertion failed at makes_way_wbtest.mbt:54: " + __mbt_aa_16180) } }
             t.frame()
           }
           match t.drawn_of(words) {
             Some((_, wy)) => {
 
-              { let __mbt_aa_16174 = wy < y0; let __mbt_aa_16175 : String = "the message at \{mbt_compat::double_to_string(wy)}, the line at \{mbt_compat::double_to_string(y0)}"; if !(__mbt_aa_16174) { panic("assertion failed at makes_way_wbtest.mbt:58: " + __mbt_aa_16175) } }
+              { let __mbt_aa_16182 = wy < y0; let __mbt_aa_16183 : String = "the message at \{mbt_compat::double_to_string(wy)}, the line at \{mbt_compat::double_to_string(y0)}"; if !(__mbt_aa_16182) { panic("assertion failed at makes_way_wbtest.mbt:58: " + __mbt_aa_16183) } }
             }
-            _ => { { let __mbt_aa_16173 = "「\{words}」 gone"; panic("abort: fail at makes_way_wbtest.mbt:57: " + __mbt_aa_16173) } }
+            _ => { { let __mbt_aa_16181 = "「\{words}」 gone"; panic("abort: fail at makes_way_wbtest.mbt:57: " + __mbt_aa_16181) } }
           }
         }
-        _ => { { let __mbt_aa_16170 = "「\{words}」 never came in"; panic("abort: fail at makes_way_wbtest.mbt:49: " + __mbt_aa_16170) } }
+        _ => { { let __mbt_aa_16178 = "「\{words}」 never came in"; panic("abort: fail at makes_way_wbtest.mbt:49: " + __mbt_aa_16178) } }
       }
     }
-    _ => { { let __mbt_aa_16169 = "no \{working} at \{mbt_compat::double_to_string(t.time())}"; panic("abort: fail at makes_way_wbtest.mbt:40: " + __mbt_aa_16169) } }
+    _ => { { let __mbt_aa_16177 = "no \{working} at \{mbt_compat::double_to_string(t.time())}"; panic("abort: fail at makes_way_wbtest.mbt:40: " + __mbt_aa_16177) } }
   }
 }

@@ -22,22 +22,22 @@ import "ui"
 fn assert_corners_handoff(t : ui::Tester, scale : Double, label : String) -> Unit {
   let pictures = fn() { mbt_compat::arr_filter(t.drawn_instances(), fn(p) { p[5] == 4.0 && p[2] > 40.0 && p[11] > 0.5 }) }
   let before = pictures()
-  { let __mbt_aa_21543 = before.length(); let __mbt_aa_21544 = 1; let __mbt_aa_21545 : String = "\{label}: thumbnail"; if !(__mbt_aa_21543 == __mbt_aa_21544) { panic("assert_eq failed at preview_close_corners_wbtest.mbt:7" + ": " + __mbt_aa_21545) } }
+  { let __mbt_aa_21558 = before.length(); let __mbt_aa_21559 = 1; let __mbt_aa_21560 : String = "\{label}: thumbnail"; if !(__mbt_aa_21558 == __mbt_aa_21559) { panic("assert_eq failed at preview_close_corners_wbtest.mbt:7" + ": " + __mbt_aa_21560) } }
   let (bx, by, bw, bh) = (before[0][0], before[0][1], before[0][2], before[0][3])
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
   t.run_for(ui::move_most_ms)
   t.back()
   let end = v.tree_way_end.get()
-  { let __mbt_aa_21546 = end > 0.0; let __mbt_aa_21547 : String = "\{label}: tree flight back set out"; if !(__mbt_aa_21546) { panic("assertion failed at preview_close_corners_wbtest.mbt:14: " + __mbt_aa_21547) } }
+  { let __mbt_aa_21561 = end > 0.0; let __mbt_aa_21562 : String = "\{label}: tree flight back set out"; if !(__mbt_aa_21561) { panic("assertion failed at preview_close_corners_wbtest.mbt:14: " + __mbt_aa_21562) } }
   // The host may draw for a vsync just after the flight's end while its logic is still just before it. The flight
   // must have the same coverage as the thumbnail, as must the thumbnail on the following frame.
   t.frame_shown_at(end - 0.01, end + 0.01)
   let landing = pictures()
-  { let __mbt_aa_21548 = landing.length(); let __mbt_aa_21549 = 1; let __mbt_aa_21550 : String = "\{label}: landing"; if !(__mbt_aa_21548 == __mbt_aa_21549) { panic("assert_eq failed at preview_close_corners_wbtest.mbt:19" + ": " + __mbt_aa_21550) } }
+  { let __mbt_aa_21563 = landing.length(); let __mbt_aa_21564 = 1; let __mbt_aa_21565 : String = "\{label}: landing"; if !(__mbt_aa_21563 == __mbt_aa_21564) { panic("assert_eq failed at preview_close_corners_wbtest.mbt:19" + ": " + __mbt_aa_21565) } }
   t.frame_at(end + ui::frame_period_default)
   let after = pictures()
-  { let __mbt_aa_21551 = after.length(); let __mbt_aa_21552 = 1; let __mbt_aa_21553 : String = "\{label}: landed"; if !(__mbt_aa_21551 == __mbt_aa_21552) { panic("assert_eq failed at preview_close_corners_wbtest.mbt:22" + ": " + __mbt_aa_21553) } }
+  { let __mbt_aa_21566 = after.length(); let __mbt_aa_21567 = 1; let __mbt_aa_21568 : String = "\{label}: landed"; if !(__mbt_aa_21566 == __mbt_aa_21567) { panic("assert_eq failed at preview_close_corners_wbtest.mbt:22" + ": " + __mbt_aa_21568) } }
   let mut bad = 0
   let origins = [
     (bx, by),
@@ -58,7 +58,7 @@ fn assert_corners_handoff(t : ui::Tester, scale : Double, label : String) -> Uni
       }
     }
   }
-  { let __mbt_aa_21554 = bad; let __mbt_aa_21555 = 0; let __mbt_aa_21556 : String = "\{label}: pixels changing at a corner"; if !(__mbt_aa_21554 == __mbt_aa_21555) { panic("assert_eq failed at preview_close_corners_wbtest.mbt:43" + ": " + __mbt_aa_21556) } }
+  { let __mbt_aa_21569 = bad; let __mbt_aa_21570 = 0; let __mbt_aa_21571 : String = "\{label}: pixels changing at a corner"; if !(__mbt_aa_21569 == __mbt_aa_21570) { panic("assert_eq failed at preview_close_corners_wbtest.mbt:43" + ": " + __mbt_aa_21571) } }
 }
 
 ///|

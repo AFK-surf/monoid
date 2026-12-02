@@ -6,7 +6,7 @@
 // source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
 import "signals"
@@ -128,11 +128,11 @@ fn head_run(name : String, tools : Array[String], steps : Array[(String, (HeadSt
 fn head_seen(name : String, tools : Array[String], steps : Array[(String, (HeadState) -> Unit, Double)]) -> Array[(String, Array[String], (Double, Double, Double, Double))] {
   let new = head_run(name, tools, steps)
   for i, n in new {
-    { let __mbt_aa_9803 = !n.1.is_empty(); let __mbt_aa_9804 : String = "\{n.0}: drawn"; if !(__mbt_aa_9803) { panic("assertion failed at viewer_head_node_wbtest.mbt:132: " + __mbt_aa_9804) } }
+    { let __mbt_aa_9891 = !n.1.is_empty(); let __mbt_aa_9892 : String = "\{n.0}: drawn"; if !(__mbt_aa_9891) { panic("assertion failed at viewer_head_node_wbtest.mbt:132: " + __mbt_aa_9892) } }
     let (x, _, w, _) = n.2
-    { let __mbt_aa_9805 = x >= 0.0 && x + w <= 390.0; let __mbt_aa_9806 : String = "\{n.0}: its × within the window: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = n.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_9805) { panic("assertion failed at viewer_head_node_wbtest.mbt:134: " + __mbt_aa_9806) } }
+    { let __mbt_aa_9893 = x >= 0.0 && x + w <= 390.0; let __mbt_aa_9894 : String = "\{n.0}: its × within the window: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = n.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_9893) { panic("assertion failed at viewer_head_node_wbtest.mbt:134: " + __mbt_aa_9894) } }
     if i > 0 {
-      { let __mbt_aa_9807 = n.1 != new[i - 1].1; let __mbt_aa_9808 : String = "\{n.0}: drawn anew"; if !(__mbt_aa_9807) { panic("assertion failed at viewer_head_node_wbtest.mbt:136: " + __mbt_aa_9808) } }
+      { let __mbt_aa_9895 = n.1 != new[i - 1].1; let __mbt_aa_9896 : String = "\{n.0}: drawn anew"; if !(__mbt_aa_9895) { panic("assertion failed at viewer_head_node_wbtest.mbt:136: " + __mbt_aa_9896) } }
     }
   }
   new
@@ -157,7 +157,7 @@ test "the floating head as nodes never narrower once open: tools gone, a shorter
     s.name.set("a.png")
     s.tools.set([])
   }, 0.0)])
-  { let __mbt_aa_9809 = new[1].2; let __mbt_aa_9810 = new[0].2; let __mbt_aa_9811 : String = "its × where it was"; if !(__mbt_aa_9809 == __mbt_aa_9810) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:173" + ": " + __mbt_aa_9811) } }
+  { let __mbt_aa_9897 = new[1].2; let __mbt_aa_9898 = new[0].2; let __mbt_aa_9899 : String = "its × where it was"; if !(__mbt_aa_9897 == __mbt_aa_9898) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:173" + ": " + __mbt_aa_9899) } }
 }
 
 ///|
@@ -165,10 +165,10 @@ test "the floating head as nodes never narrower once open: tools gone, a shorter
 /// head_run saw it.
 fn head_alpha(drawn : Array[String]) -> Double {
   match drawn {
-    __mbt_ap_9816 if __mbt_ap_9816.length() >= 1 && (match __mbt_ap_9816[0] { first => true, _ => false }) => match __mbt_ap_9816[0] { first => match mbt_compat::arr_to_array(mbt_compat::arr_map(first.split(" "), fn(v) { v })) {
-      __mbt_ap_9812 => if (__mbt_ap_9812).length() >= 1 { let __mbt_ln_9814 = __mbt_ap_9812.length(); let __mbt_el_9815 = __mbt_ap_9812[__mbt_ln_9814 - 1]; match (match __mbt_el_9815 { last => Option::Some(number_of(last).unwrap_or(-1.0)), _ => Option::None }) { Option::Some(__mbt_apr_9813) => __mbt_apr_9813, Option::None => match __mbt_ap_9812 { _ => -1.0 } } } else { match __mbt_ap_9812 { _ => -1.0 } }
+    __mbt_ap_9904 if __mbt_ap_9904.length() >= 1 && (match __mbt_ap_9904[0] { first => true, _ => false }) => match __mbt_ap_9904[0] { first => match mbt_compat::arr_to_array(mbt_compat::arr_map(first.split(" "), fn(v) { v })) {
+      __mbt_ap_9900 => if (__mbt_ap_9900).length() >= 1 { let __mbt_ln_9902 = __mbt_ap_9900.length(); let __mbt_el_9903 = __mbt_ap_9900[__mbt_ln_9902 - 1]; match (match __mbt_el_9903 { last => Option::Some(number_of(last).unwrap_or(-1.0)), _ => Option::None }) { Option::Some(__mbt_apr_9901) => __mbt_apr_9901, Option::None => match __mbt_ap_9900 { _ => -1.0 } } } else { match __mbt_ap_9900 { _ => -1.0 } }
     }, _ => panic("unreachable") }
-    __mbt_ap_9817 if __mbt_ap_9817.length() == 0 => 0.0
+    __mbt_ap_9905 if __mbt_ap_9905.length() == 0 => 0.0
     _ => panic("unreachable")
   }
 }
@@ -182,7 +182,7 @@ test "the floating head as nodes going as it sleeps and coming as it wakes, from
   let want = [1.0, half, back, 1.0, 0.0]
   for i, w in want {
     let got = head_alpha(new[i].1)
-    { let __mbt_aa_9818 = (got - w).abs() < 0.001; let __mbt_aa_9819 : String = "\{new[i].0}: \{mbt_compat::double_to_string(got)}, its way says \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_9818) { panic("assertion failed at viewer_head_node_wbtest.mbt:204: " + __mbt_aa_9819) } }
+    { let __mbt_aa_9906 = (got - w).abs() < 0.001; let __mbt_aa_9907 : String = "\{new[i].0}: \{mbt_compat::double_to_string(got)}, its way says \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_9906) { panic("assertion failed at viewer_head_node_wbtest.mbt:204: " + __mbt_aa_9907) } }
   }
 }
 
@@ -192,7 +192,7 @@ test "the floating head as nodes, its viewer saying so, gone and back at once at
   let want = [1.0, 0.0, 1.0]
   for i, w in want {
     let got = head_alpha(new[i].1)
-    { let __mbt_aa_9820 = (got - w).abs() < 0.001; let __mbt_aa_9821 : String = "\{new[i].0}: \{mbt_compat::double_to_string(got)}, at once \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_9820) { panic("assertion failed at viewer_head_node_wbtest.mbt:218: " + __mbt_aa_9821) } }
+    { let __mbt_aa_9908 = (got - w).abs() < 0.001; let __mbt_aa_9909 : String = "\{new[i].0}: \{mbt_compat::double_to_string(got)}, at once \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_9908) { panic("assertion failed at viewer_head_node_wbtest.mbt:218: " + __mbt_aa_9909) } }
   }
 }
 
@@ -231,7 +231,7 @@ fn narrow_head() -> (Array[((Double, Double, Double, Double), Array[String])], B
   let words = tt.all(view::Role::Text, label=name)
   let first = tt.get(.Button, label=head_label("edit")).rect.0
   let glyphs = match words {
-    __mbt_ap_9822 if __mbt_ap_9822.length() >= 1 && (match __mbt_ap_9822[0] { w => true, _ => false }) => match __mbt_ap_9822[0] { w => glyph_clips_right(tt, w.rect.1 - 2.0, w.rect.1 + w.rect.3 + 2.0), _ => panic("unreachable") }
+    __mbt_ap_9910 if __mbt_ap_9910.length() >= 1 && (match __mbt_ap_9910[0] { w => true, _ => false }) => match __mbt_ap_9910[0] { w => glyph_clips_right(tt, w.rect.1 - 2.0, w.rect.1 + w.rect.3 + 2.0), _ => panic("unreachable") }
     _ => []
   }
   (rects, words.length() == 1, glyphs, first)
@@ -241,17 +241,17 @@ fn narrow_head() -> (Array[((Double, Double, Double, Double), Array[String])], B
 test "the floating head as nodes with next to no room for its name: what is drawn of it within the room it is given, the tools whole in the window one after another, the name read out whole" {
   let (new_tools, new_read, glyphs, first) = narrow_head()
   for i, tool in new_tools {
-    let (__mbt_tup_9823, drawn) = tool; let (x, _, w, _) = __mbt_tup_9823
-    { let __mbt_aa_9824 = x >= 0.0 && x + w <= 190.0 && !drawn.is_empty(); let __mbt_aa_9825 : String = "tool \{i} whole: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = tool; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, { let __mbt_dbg_a_2 = __mbt_dbg_t_0.1; let __mbt_dbg_r_2 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_2 = 0; while __mbt_dbg_i_2 < __mbt_dbg_a_2.length() { __mbt_dbg_r_2.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_2[__mbt_dbg_i_2]))); __mbt_dbg_i_2 = __mbt_dbg_i_2 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_2) }]) })}"; if !(__mbt_aa_9824) { panic("assertion failed at viewer_head_node_wbtest.mbt:267: " + __mbt_aa_9825) } }
+    let (__mbt_tup_9911, drawn) = tool; let (x, _, w, _) = __mbt_tup_9911
+    { let __mbt_aa_9912 = x >= 0.0 && x + w <= 190.0 && !drawn.is_empty(); let __mbt_aa_9913 : String = "tool \{i} whole: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = tool; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, { let __mbt_dbg_a_2 = __mbt_dbg_t_0.1; let __mbt_dbg_r_2 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_2 = 0; while __mbt_dbg_i_2 < __mbt_dbg_a_2.length() { __mbt_dbg_r_2.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_2[__mbt_dbg_i_2]))); __mbt_dbg_i_2 = __mbt_dbg_i_2 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_2) }]) })}"; if !(__mbt_aa_9912) { panic("assertion failed at viewer_head_node_wbtest.mbt:267: " + __mbt_aa_9913) } }
     if i > 0 {
-      { let __mbt_aa_9826 = x >= new_tools[i - 1].0 .0 + new_tools[i - 1].0 .2 - 0.01; let __mbt_aa_9827 : String = "tool \{i} after the one before"; if !(__mbt_aa_9826) { panic("assertion failed at viewer_head_node_wbtest.mbt:269: " + __mbt_aa_9827) } }
+      { let __mbt_aa_9914 = x >= new_tools[i - 1].0 .0 + new_tools[i - 1].0 .2 - 0.01; let __mbt_aa_9915 : String = "tool \{i} after the one before"; if !(__mbt_aa_9914) { panic("assertion failed at viewer_head_node_wbtest.mbt:269: " + __mbt_aa_9915) } }
     }
   }
-  { let __mbt_aa_9828 = new_read; let __mbt_aa_9829 : String = "the name read out whole"; if !(__mbt_aa_9828) { panic("assertion failed at viewer_head_node_wbtest.mbt:272: " + __mbt_aa_9829) } }
-  { let __mbt_aa_9830 = glyphs.length() > 0; let __mbt_aa_9831 : String = "something of the name drawn"; if !(__mbt_aa_9830) { panic("assertion failed at viewer_head_node_wbtest.mbt:273: " + __mbt_aa_9831) } }
+  { let __mbt_aa_9916 = new_read; let __mbt_aa_9917 : String = "the name read out whole"; if !(__mbt_aa_9916) { panic("assertion failed at viewer_head_node_wbtest.mbt:272: " + __mbt_aa_9917) } }
+  { let __mbt_aa_9918 = glyphs.length() > 0; let __mbt_aa_9919 : String = "something of the name drawn"; if !(__mbt_aa_9918) { panic("assertion failed at viewer_head_node_wbtest.mbt:273: " + __mbt_aa_9919) } }
   for g in glyphs {
     let (x, right) = g
-    { let __mbt_aa_9832 = right <= first + 0.01; let __mbt_aa_9833 : String = "a glyph at \{mbt_compat::double_to_string(x)} cut at \{mbt_compat::double_to_string(right)}, past the first tool at \{mbt_compat::double_to_string(first)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = glyphs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9832) { panic("assertion failed at viewer_head_node_wbtest.mbt:276: " + __mbt_aa_9833) } }
+    { let __mbt_aa_9920 = right <= first + 0.01; let __mbt_aa_9921 : String = "a glyph at \{mbt_compat::double_to_string(x)} cut at \{mbt_compat::double_to_string(right)}, past the first tool at \{mbt_compat::double_to_string(first)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = glyphs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9920) { panic("assertion failed at viewer_head_node_wbtest.mbt:276: " + __mbt_aa_9921) } }
   }
 }
 
@@ -268,7 +268,7 @@ fn head_scaled(scale : Double) -> Array[String] {
 
 ///|
 test "the floating head as nodes at the system's size of words, changed once made: drawn bigger than at 1" {
-  { let __mbt_aa_9834 = head_scaled(1.3) != head_scaled(1.0); let __mbt_aa_9835 : String = "bigger than at 1"; if !(__mbt_aa_9834) { panic("assertion failed at viewer_head_node_wbtest.mbt:293: " + __mbt_aa_9835) } }
+  { let __mbt_aa_9922 = head_scaled(1.3) != head_scaled(1.0); let __mbt_aa_9923 : String = "bigger than at 1"; if !(__mbt_aa_9922) { panic("assertion failed at viewer_head_node_wbtest.mbt:293: " + __mbt_aa_9923) } }
 }
 
 ///|
@@ -279,11 +279,11 @@ test "the floating head as nodes never narrower once open: the system's size of 
   t.draw()
   t.draw()
   let grown = head_drawn(t).1
-  { let __mbt_aa_9836 = grown.0 > x0.0; let __mbt_aa_9837 : String = "bigger words: wider (its × further right) \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = grown; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = x0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_9836) { panic("assertion failed at viewer_head_node_wbtest.mbt:304: " + __mbt_aa_9837) } }
+  { let __mbt_aa_9924 = grown.0 > x0.0; let __mbt_aa_9925 : String = "bigger words: wider (its × further right) \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = grown; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = x0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_9924) { panic("assertion failed at viewer_head_node_wbtest.mbt:304: " + __mbt_aa_9925) } }
   t.set_font_scale(1.0)
   t.draw()
   t.draw()
-  { let __mbt_aa_9838 = head_drawn(t).1; let __mbt_aa_9839 = grown; let __mbt_aa_9840 : String = "as it was: as wide as it grew to"; if !(__mbt_aa_9838 == __mbt_aa_9839) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:308" + ": " + __mbt_aa_9840) } }
+  { let __mbt_aa_9926 = head_drawn(t).1; let __mbt_aa_9927 = grown; let __mbt_aa_9928 : String = "as it was: as wide as it grew to"; if !(__mbt_aa_9926 == __mbt_aa_9927) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:308" + ": " + __mbt_aa_9928) } }
 }
 
 ///|
@@ -292,8 +292,8 @@ test "the floating head as nodes never narrower once open: a longer name then a 
   let short = fn(s : HeadState) { s.name.set("a.png") }
   let framed = head_run("photo.png", ["copy"], [("longer", long, 0.0), ("shorter", short, 0.0)])
   let unframed = head_run("photo.png", ["copy"], [("longer", long, -1.0), ("shorter", short, 0.0)])
-  { let __mbt_aa_9841 = unframed[unframed.length() - 1].2; let __mbt_aa_9842 = framed[framed.length() - 1].2; let __mbt_aa_9843 : String = "its ×, no frame between, as with one"; if !(__mbt_aa_9841 == __mbt_aa_9842) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:317" + ": " + __mbt_aa_9843) } }
-  { let __mbt_aa_9844 = framed[2].2 .0 > framed[0].2 .0; let __mbt_aa_9845 : String = "wider than as made: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = framed[2].2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = framed[0].2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_9844) { panic("assertion failed at viewer_head_node_wbtest.mbt:318: " + __mbt_aa_9845) } }
+  { let __mbt_aa_9929 = unframed[unframed.length() - 1].2; let __mbt_aa_9930 = framed[framed.length() - 1].2; let __mbt_aa_9931 : String = "its ×, no frame between, as with one"; if !(__mbt_aa_9929 == __mbt_aa_9930) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:317" + ": " + __mbt_aa_9931) } }
+  { let __mbt_aa_9932 = framed[2].2 .0 > framed[0].2 .0; let __mbt_aa_9933 : String = "wider than as made: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = framed[2].2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = framed[0].2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_9932) { panic("assertion failed at viewer_head_node_wbtest.mbt:318: " + __mbt_aa_9933) } }
 }
 
 ///|
@@ -302,9 +302,9 @@ test "the floating head as nodes never narrower once open: tools added, then tak
   let fewer = fn(s : HeadState) { s.tools.set(["copy"]) }
   let framed = head_run("photo.png", ["copy"], [("more", more, 0.0), ("fewer", fewer, 0.0)])
   let unframed = head_run("photo.png", ["copy"], [("more", more, -1.0), ("fewer", fewer, 0.0)])
-  { let __mbt_aa_9846 = framed[1].2 .0 > framed[0].2 .0; let __mbt_aa_9847 : String = "more tools: wider \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = framed[1].2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = framed[0].2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_9846) { panic("assertion failed at viewer_head_node_wbtest.mbt:327: " + __mbt_aa_9847) } }
-  { let __mbt_aa_9848 = framed[2].2; let __mbt_aa_9849 = framed[1].2; let __mbt_aa_9850 : String = "fewer, a frame between: as wide as with them"; if !(__mbt_aa_9848 == __mbt_aa_9849) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:328" + ": " + __mbt_aa_9850) } }
-  { let __mbt_aa_9851 = unframed[unframed.length() - 1].2; let __mbt_aa_9852 = framed[2].2; let __mbt_aa_9853 : String = "fewer, no frame between: the same"; if !(__mbt_aa_9851 == __mbt_aa_9852) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:329" + ": " + __mbt_aa_9853) } }
+  { let __mbt_aa_9934 = framed[1].2 .0 > framed[0].2 .0; let __mbt_aa_9935 : String = "more tools: wider \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = framed[1].2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = framed[0].2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_9934) { panic("assertion failed at viewer_head_node_wbtest.mbt:327: " + __mbt_aa_9935) } }
+  { let __mbt_aa_9936 = framed[2].2; let __mbt_aa_9937 = framed[1].2; let __mbt_aa_9938 : String = "fewer, a frame between: as wide as with them"; if !(__mbt_aa_9936 == __mbt_aa_9937) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:328" + ": " + __mbt_aa_9938) } }
+  { let __mbt_aa_9939 = unframed[unframed.length() - 1].2; let __mbt_aa_9940 = framed[2].2; let __mbt_aa_9941 : String = "fewer, no frame between: the same"; if !(__mbt_aa_9939 == __mbt_aa_9940) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:329" + ": " + __mbt_aa_9941) } }
 }
 
 ///|
@@ -325,9 +325,9 @@ test "the floating head as nodes: its meta on its name's baseline (a Body line a
       let runs = t.text_runs()
       let n = mbt_compat::arr_filter(runs, fn(r) { r.text == "deploy-plan.md" })
       let m = mbt_compat::arr_filter(runs, fn(r) { r.text == "Markdown · 12 KB" })
-      { let __mbt_aa_9854 = n.length() > 0 && m.length() > 0; let __mbt_aa_9855 : String = "web=\{web} scale=\{mbt_compat::double_to_string(scale)}: name or meta not drawn"; if !(__mbt_aa_9854) { panic("assertion failed at viewer_head_node_wbtest.mbt:363: " + __mbt_aa_9855) } }
-      { let __mbt_aa_9856 = (n[0].base - m[0].base).abs() <= 0.01; let __mbt_aa_9857 : String = "web=\{web} scale=\{mbt_compat::double_to_string(scale)}: name base=\{mbt_compat::double_to_string(n[0].base)} meta base=\{mbt_compat::double_to_string(m[0].base)}"; if !(__mbt_aa_9856) { panic("assertion failed at viewer_head_node_wbtest.mbt:364: " + __mbt_aa_9857) } }
-      { let __mbt_aa_9858 = t.audit(); if !(__mbt_aa_9858 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:368") } }
+      { let __mbt_aa_9942 = n.length() > 0 && m.length() > 0; let __mbt_aa_9943 : String = "web=\{web} scale=\{mbt_compat::double_to_string(scale)}: name or meta not drawn"; if !(__mbt_aa_9942) { panic("assertion failed at viewer_head_node_wbtest.mbt:363: " + __mbt_aa_9943) } }
+      { let __mbt_aa_9944 = (n[0].base - m[0].base).abs() <= 0.01; let __mbt_aa_9945 : String = "web=\{web} scale=\{mbt_compat::double_to_string(scale)}: name base=\{mbt_compat::double_to_string(n[0].base)} meta base=\{mbt_compat::double_to_string(m[0].base)}"; if !(__mbt_aa_9944) { panic("assertion failed at viewer_head_node_wbtest.mbt:364: " + __mbt_aa_9945) } }
+      { let __mbt_aa_9946 = t.audit(); if !(__mbt_aa_9946 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:368") } }
     }
   }
   ui::set_web_lines(false)
@@ -350,21 +350,21 @@ test "viewer_head_node: 1.0x keeps exact 44pt; 2.0x scales height with zero fixe
     }
   }
   let h0 = bar_h()
-  { let __mbt_aa_9859 = h0; let __mbt_aa_9860 = ui::Space::px(.S11); let __mbt_aa_9861 : String = "1.0x bar height"; if !(__mbt_aa_9859 == __mbt_aa_9860) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:409" + ": " + __mbt_aa_9861) } }
-  { let __mbt_aa_9862 = t.fixed_outgrown(); let __mbt_aa_9863 : String = "1.0x fixed_outgrown"; if !(__mbt_aa_9862 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:410" + ": " + __mbt_aa_9863) } }
-  { let __mbt_aa_9864 = t.squeeze_faults(); let __mbt_aa_9865 : String = "1.0x squeeze_faults"; if !(__mbt_aa_9864 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:411" + ": " + __mbt_aa_9865) } }
-  { let __mbt_aa_9866 = t.audit(); let __mbt_aa_9867 : String = "1.0x audit"; if !(__mbt_aa_9866 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:412" + ": " + __mbt_aa_9867) } }
+  { let __mbt_aa_9947 = h0; let __mbt_aa_9948 = ui::Space::px(.S11); let __mbt_aa_9949 : String = "1.0x bar height"; if !(__mbt_aa_9947 == __mbt_aa_9948) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:409" + ": " + __mbt_aa_9949) } }
+  { let __mbt_aa_9950 = t.fixed_outgrown(); let __mbt_aa_9951 : String = "1.0x fixed_outgrown"; if !(__mbt_aa_9950 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:410" + ": " + __mbt_aa_9951) } }
+  { let __mbt_aa_9952 = t.squeeze_faults(); let __mbt_aa_9953 : String = "1.0x squeeze_faults"; if !(__mbt_aa_9952 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:411" + ": " + __mbt_aa_9953) } }
+  { let __mbt_aa_9954 = t.audit(); let __mbt_aa_9955 : String = "1.0x audit"; if !(__mbt_aa_9954 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:412" + ": " + __mbt_aa_9955) } }
   t.set_font_scale(2.0)
   t.draw()
   let h2 = bar_h()
-  { let __mbt_aa_9868 = h2 >= ui::Space::px(.S11); let __mbt_aa_9869 : String = "2.0x bar height: \{mbt_compat::double_to_string(h2)}"; if !(__mbt_aa_9868) { panic("assertion failed at viewer_head_node_wbtest.mbt:416: " + __mbt_aa_9869) } }
-  { let __mbt_aa_9870 = t.fixed_outgrown(); let __mbt_aa_9871 : String = "2.0x fixed_outgrown"; if !(__mbt_aa_9870 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:417" + ": " + __mbt_aa_9871) } }
-  { let __mbt_aa_9872 = t.squeeze_faults(); let __mbt_aa_9873 : String = "2.0x squeeze_faults"; if !(__mbt_aa_9872 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:418" + ": " + __mbt_aa_9873) } }
-  { let __mbt_aa_9874 = t.audit(); let __mbt_aa_9875 : String = "2.0x audit"; if !(__mbt_aa_9874 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:419" + ": " + __mbt_aa_9875) } }
+  { let __mbt_aa_9956 = h2 >= ui::Space::px(.S11); let __mbt_aa_9957 : String = "2.0x bar height: \{mbt_compat::double_to_string(h2)}"; if !(__mbt_aa_9956) { panic("assertion failed at viewer_head_node_wbtest.mbt:416: " + __mbt_aa_9957) } }
+  { let __mbt_aa_9958 = t.fixed_outgrown(); let __mbt_aa_9959 : String = "2.0x fixed_outgrown"; if !(__mbt_aa_9958 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:417" + ": " + __mbt_aa_9959) } }
+  { let __mbt_aa_9960 = t.squeeze_faults(); let __mbt_aa_9961 : String = "2.0x squeeze_faults"; if !(__mbt_aa_9960 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:418" + ": " + __mbt_aa_9961) } }
+  { let __mbt_aa_9962 = t.audit(); let __mbt_aa_9963 : String = "2.0x audit"; if !(__mbt_aa_9962 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:419" + ": " + __mbt_aa_9963) } }
   t.set_font_scale(3.0)
   t.draw()
   let h3 = bar_h()
-  { let __mbt_aa_9876 = h3 > ui::Space::px(.S11); let __mbt_aa_9877 : String = "3.0x bar height grew: \{mbt_compat::double_to_string(h3)}"; if !(__mbt_aa_9876) { panic("assertion failed at viewer_head_node_wbtest.mbt:423: " + __mbt_aa_9877) } }
-  { let __mbt_aa_9878 = t.fixed_outgrown(); let __mbt_aa_9879 : String = "3.0x fixed_outgrown"; if !(__mbt_aa_9878 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:424" + ": " + __mbt_aa_9879) } }
-  { let __mbt_aa_9880 = t.squeeze_faults(); let __mbt_aa_9881 : String = "3.0x squeeze_faults"; if !(__mbt_aa_9880 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:425" + ": " + __mbt_aa_9881) } }
+  { let __mbt_aa_9964 = h3 > ui::Space::px(.S11); let __mbt_aa_9965 : String = "3.0x bar height grew: \{mbt_compat::double_to_string(h3)}"; if !(__mbt_aa_9964) { panic("assertion failed at viewer_head_node_wbtest.mbt:423: " + __mbt_aa_9965) } }
+  { let __mbt_aa_9966 = t.fixed_outgrown(); let __mbt_aa_9967 : String = "3.0x fixed_outgrown"; if !(__mbt_aa_9966 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:424" + ": " + __mbt_aa_9967) } }
+  { let __mbt_aa_9968 = t.squeeze_faults(); let __mbt_aa_9969 : String = "3.0x squeeze_faults"; if !(__mbt_aa_9968 == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:425" + ": " + __mbt_aa_9969) } }
 }

@@ -6,7 +6,7 @@
 // source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
 import "motion"
@@ -165,34 +165,34 @@ test "offers: under its field, 6 off, lined up with its start, as wide as it; it
   let (fx, fy, fw, fh) = offers_rect(x.frame.v)
   let d = x.t.get(.Dialog, label="可以选的")
   let (dx, dy, dw, _) = d.rect
-  { let __mbt_aa_4190 = (dx, dy, dw); let __mbt_aa_4191 = (fx, fy + fh + 6.0, fw); if !(__mbt_aa_4190 == __mbt_aa_4191) { panic("assert_eq failed at offers_node_wbtest.mbt:162") } }
-  { let __mbt_aa_4192 = x.t.find("可以选的") is Some(_); if !(__mbt_aa_4192) { panic("assertion failed at offers_node_wbtest.mbt:163: expected true") } }
-  { let __mbt_aa_4193 = x.t.find("x") is Some(_); if !(__mbt_aa_4193) { panic("assertion failed at offers_node_wbtest.mbt:164: expected true") } }
+  { let __mbt_aa_4274 = (dx, dy, dw); let __mbt_aa_4275 = (fx, fy + fh + 6.0, fw); if !(__mbt_aa_4274 == __mbt_aa_4275) { panic("assert_eq failed at offers_node_wbtest.mbt:162") } }
+  { let __mbt_aa_4276 = x.t.find("可以选的") is Some(_); if !(__mbt_aa_4276) { panic("assertion failed at offers_node_wbtest.mbt:163: expected true") } }
+  { let __mbt_aa_4277 = x.t.find("x") is Some(_); if !(__mbt_aa_4277) { panic("assertion failed at offers_node_wbtest.mbt:164: expected true") } }
   x.t.get(.Option, label="甲", selected=true) |> ignore
   x.t.get(.Option, label="乙", selected=false) |> ignore
-  { let __mbt_aa_4194 = offers_in_field(x.t); if !(__mbt_aa_4194) { panic("assertion failed at offers_node_wbtest.mbt:167: expected true") } }
+  { let __mbt_aa_4278 = offers_in_field(x.t); if !(__mbt_aa_4278) { panic("assertion failed at offers_node_wbtest.mbt:167: expected true") } }
   // (what is typed the field's, a space and a letter alike)
   x.t.type_text("a b")
-  { let __mbt_aa_4195 = x.field.text(); let __mbt_aa_4196 = "a b"; if !(__mbt_aa_4195 == __mbt_aa_4196) { panic("assert_eq failed at offers_node_wbtest.mbt:170") } }
-  { let __mbt_aa_4197 = x.open.get(); if !(__mbt_aa_4197) { panic("assertion failed at offers_node_wbtest.mbt:171: expected true") } }
+  { let __mbt_aa_4279 = x.field.text(); let __mbt_aa_4280 = "a b"; if !(__mbt_aa_4279 == __mbt_aa_4280) { panic("assert_eq failed at offers_node_wbtest.mbt:170") } }
+  { let __mbt_aa_4281 = x.open.get(); if !(__mbt_aa_4281) { panic("assertion failed at offers_node_wbtest.mbt:171: expected true") } }
 }
 
 ///|
 test "offers: ↓ and ↑ choose round, Enter takes the one chosen, the focus in the field; closed, Enter is the field's" {
   let x = offers_tester()
   x.t.key(ui::key_code_down)
-  { let __mbt_aa_4198 = x.current.get(); let __mbt_aa_4199 = 1; if !(__mbt_aa_4198 == __mbt_aa_4199) { panic("assert_eq failed at offers_node_wbtest.mbt:178") } }
+  { let __mbt_aa_4282 = x.current.get(); let __mbt_aa_4283 = 1; if !(__mbt_aa_4282 == __mbt_aa_4283) { panic("assert_eq failed at offers_node_wbtest.mbt:178") } }
   x.t.key(ui::key_code_up)
   x.t.key(ui::key_code_up)
-  { let __mbt_aa_4200 = x.current.get(); let __mbt_aa_4201 = 2; if !(__mbt_aa_4200 == __mbt_aa_4201) { panic("assert_eq failed at offers_node_wbtest.mbt:181") } }
+  { let __mbt_aa_4284 = x.current.get(); let __mbt_aa_4285 = 2; if !(__mbt_aa_4284 == __mbt_aa_4285) { panic("assert_eq failed at offers_node_wbtest.mbt:181") } }
   x.t.get(.Option, label="丙", selected=true) |> ignore
   x.t.key(ui::key_code_enter)
-  { let __mbt_aa_4202 = (x.taken, x.sent.v); let __mbt_aa_4203 = ([2], 0); if !(__mbt_aa_4202 == __mbt_aa_4203) { panic("assert_eq failed at offers_node_wbtest.mbt:184") } }
-  { let __mbt_aa_4204 = offers_in_field(x.t); if !(__mbt_aa_4204) { panic("assertion failed at offers_node_wbtest.mbt:185: expected true") } }
+  { let __mbt_aa_4286 = (x.taken, x.sent.v); let __mbt_aa_4287 = ([2], 0); if !(__mbt_aa_4286 == __mbt_aa_4287) { panic("assert_eq failed at offers_node_wbtest.mbt:184") } }
+  { let __mbt_aa_4288 = offers_in_field(x.t); if !(__mbt_aa_4288) { panic("assertion failed at offers_node_wbtest.mbt:185: expected true") } }
   // (closed: Enter the field's, ↓ nothing of its)
   x.t.key(ui::key_code_enter)
   x.t.key(ui::key_code_down)
-  { let __mbt_aa_4205 = (x.taken, x.sent.v, x.current.get()); let __mbt_aa_4206 = ([2], 1, 2); if !(__mbt_aa_4205 == __mbt_aa_4206) { panic("assert_eq failed at offers_node_wbtest.mbt:189") } }
+  { let __mbt_aa_4289 = (x.taken, x.sent.v, x.current.get()); let __mbt_aa_4290 = ([2], 1, 2); if !(__mbt_aa_4289 == __mbt_aa_4290) { panic("assert_eq failed at offers_node_wbtest.mbt:189") } }
 }
 
 ///|
@@ -200,12 +200,12 @@ test "offers: Tab takes the one chosen, the focus staying; closed, Tab moves the
   let x = offers_tester()
   x.t.key(ui::key_code_down)
   x.t.key(ui::key_tab)
-  { let __mbt_aa_4207 = x.taken; let __mbt_aa_4208 = [1]; if !(__mbt_aa_4207 == __mbt_aa_4208) { panic("assert_eq failed at offers_node_wbtest.mbt:197") } }
-  { let __mbt_aa_4209 = offers_in_field(x.t); if !(__mbt_aa_4209) { panic("assertion failed at offers_node_wbtest.mbt:198: expected true") } }
+  { let __mbt_aa_4291 = x.taken; let __mbt_aa_4292 = [1]; if !(__mbt_aa_4291 == __mbt_aa_4292) { panic("assert_eq failed at offers_node_wbtest.mbt:197") } }
+  { let __mbt_aa_4293 = offers_in_field(x.t); if !(__mbt_aa_4293) { panic("assertion failed at offers_node_wbtest.mbt:198: expected true") } }
   x.t.run_for(motion::pop_out_ms)
   x.t.key(ui::key_tab)
-  { let __mbt_aa_4210 = x.taken; let __mbt_aa_4211 = [1]; if !(__mbt_aa_4210 == __mbt_aa_4211) { panic("assert_eq failed at offers_node_wbtest.mbt:201") } }
-  { let __mbt_aa_4212 = mbt_compat::opt_map(x.t.focused(), fn(s) { s.label }) == Some("下面"); let __mbt_aa_4213 : String = "\{mbt_compat::mbt_debug_render(match (mbt_compat::opt_map(x.t.focused(), fn(s) { s.label })) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_4212) { panic("assertion failed at offers_node_wbtest.mbt:202: " + __mbt_aa_4213) } }
+  { let __mbt_aa_4294 = x.taken; let __mbt_aa_4295 = [1]; if !(__mbt_aa_4294 == __mbt_aa_4295) { panic("assert_eq failed at offers_node_wbtest.mbt:201") } }
+  { let __mbt_aa_4296 = mbt_compat::opt_map(x.t.focused(), fn(s) { s.label }) == Some("下面"); let __mbt_aa_4297 : String = "\{mbt_compat::mbt_debug_render(match (mbt_compat::opt_map(x.t.focused(), fn(s) { s.label })) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_4296) { panic("assertion failed at offers_node_wbtest.mbt:202: " + __mbt_aa_4297) } }
 }
 
 ///|
@@ -213,21 +213,21 @@ test "offers: the pointer moving onto a row chooses it; a press on one takes it"
   let x = offers_tester()
   let (rx, ry, rw, rh) = x.t.get(.Option, label="丙").rect
   x.t.move_to(rx + rw / 2.0, ry + rh / 2.0)
-  { let __mbt_aa_4214 = x.current.get(); let __mbt_aa_4215 = 2; if !(__mbt_aa_4214 == __mbt_aa_4215) { panic("assert_eq failed at offers_node_wbtest.mbt:210") } }
+  { let __mbt_aa_4298 = x.current.get(); let __mbt_aa_4299 = 2; if !(__mbt_aa_4298 == __mbt_aa_4299) { panic("assert_eq failed at offers_node_wbtest.mbt:210") } }
   x.t.tap(rx + rw / 2.0, ry + rh / 2.0)
-  { let __mbt_aa_4216 = x.taken; let __mbt_aa_4217 = [2]; if !(__mbt_aa_4216 == __mbt_aa_4217) { panic("assert_eq failed at offers_node_wbtest.mbt:212") } }
+  { let __mbt_aa_4300 = x.taken; let __mbt_aa_4301 = [2]; if !(__mbt_aa_4300 == __mbt_aa_4301) { panic("assert_eq failed at offers_node_wbtest.mbt:212") } }
   x.t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_4218 = x.t.find("可以选的") is Option::None; if !(__mbt_aa_4218) { panic("assertion failed at offers_node_wbtest.mbt:214: expected true") } }
+  { let __mbt_aa_4302 = x.t.find("可以选的") is Option::None; if !(__mbt_aa_4302) { panic("assertion failed at offers_node_wbtest.mbt:214: expected true") } }
 }
 
 ///|
 test "offers: Escape closes it alone, the next Escape the window's; one taken, an Escape at once after it is the window's, a frame between or none" {
   let x = offers_tester()
   x.t.key(ui::key_escape)
-  { let __mbt_aa_4219 = (x.closes.v, x.escapes.v); let __mbt_aa_4220 = (1, 0); if !(__mbt_aa_4219 == __mbt_aa_4220) { panic("assert_eq failed at offers_node_wbtest.mbt:221") } }
+  { let __mbt_aa_4303 = (x.closes.v, x.escapes.v); let __mbt_aa_4304 = (1, 0); if !(__mbt_aa_4303 == __mbt_aa_4304) { panic("assert_eq failed at offers_node_wbtest.mbt:221") } }
   x.t.run_for(motion::pop_out_ms)
   x.t.key(ui::key_escape)
-  { let __mbt_aa_4221 = (x.closes.v, x.escapes.v); let __mbt_aa_4222 = (1, 1); if !(__mbt_aa_4221 == __mbt_aa_4222) { panic("assert_eq failed at offers_node_wbtest.mbt:224") } }
+  { let __mbt_aa_4305 = (x.closes.v, x.escapes.v); let __mbt_aa_4306 = (1, 1); if !(__mbt_aa_4305 == __mbt_aa_4306) { panic("assert_eq failed at offers_node_wbtest.mbt:224") } }
   for frames in [false, true] {
     let y = offers_tester()
     y.t.key_told(ui::key_code_enter, 0, y.t.time())
@@ -236,7 +236,7 @@ test "offers: Escape closes it alone, the next Escape the window's; one taken, a
     }
     y.t.key_told(ui::key_escape, 0, y.t.time())
     y.t.draw()
-    { let __mbt_aa_4223 = (y.taken, y.closes.v, y.escapes.v, y.sent.v); let __mbt_aa_4224 = ([0], 0, 1, 0); let __mbt_aa_4225 : String = "\{frames}"; if !(__mbt_aa_4223 == __mbt_aa_4224) { panic("assert_eq failed at offers_node_wbtest.mbt:233" + ": " + __mbt_aa_4225) } }
+    { let __mbt_aa_4307 = (y.taken, y.closes.v, y.escapes.v, y.sent.v); let __mbt_aa_4308 = ([0], 0, 1, 0); let __mbt_aa_4309 : String = "\{frames}"; if !(__mbt_aa_4307 == __mbt_aa_4308) { panic("assert_eq failed at offers_node_wbtest.mbt:233" + ": " + __mbt_aa_4309) } }
   }
 }
 
@@ -246,13 +246,13 @@ test "offers: a press outside it and its field closes it, the press what it land
   let (fx, fy, fw, fh) = offers_rect(x.frame.v)
   x.t.tap(fx + fw / 2.0, fy + fh / 2.0)
   x.t.tap(fx + fw - 10.0, fy + fh / 2.0)
-  { let __mbt_aa_4226 = x.closes.v; let __mbt_aa_4227 = 0; if !(__mbt_aa_4226 == __mbt_aa_4227) { panic("assert_eq failed at offers_node_wbtest.mbt:243") } }
-  { let __mbt_aa_4228 = x.open.get(); if !(__mbt_aa_4228) { panic("assertion failed at offers_node_wbtest.mbt:244: expected true") } }
+  { let __mbt_aa_4310 = x.closes.v; let __mbt_aa_4311 = 0; if !(__mbt_aa_4310 == __mbt_aa_4311) { panic("assert_eq failed at offers_node_wbtest.mbt:243") } }
+  { let __mbt_aa_4312 = x.open.get(); if !(__mbt_aa_4312) { panic("assertion failed at offers_node_wbtest.mbt:244: expected true") } }
   let (bx, by, bw, bh) = x.t.get(.Button, label="下面").rect
   x.t.tap(bx + bw / 2.0, by + bh / 2.0)
-  { let __mbt_aa_4229 = (x.closes.v, x.under.v); let __mbt_aa_4230 = (1, 1); if !(__mbt_aa_4229 == __mbt_aa_4230) { panic("assert_eq failed at offers_node_wbtest.mbt:247") } }
+  { let __mbt_aa_4313 = (x.closes.v, x.under.v); let __mbt_aa_4314 = (1, 1); if !(__mbt_aa_4313 == __mbt_aa_4314) { panic("assert_eq failed at offers_node_wbtest.mbt:247") } }
   x.t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_4231 = x.t.find("可以选的") is Option::None; if !(__mbt_aa_4231) { panic("assertion failed at offers_node_wbtest.mbt:249: expected true") } }
+  { let __mbt_aa_4315 = x.t.find("可以选的") is Option::None; if !(__mbt_aa_4315) { panic("assertion failed at offers_node_wbtest.mbt:249: expected true") } }
 }
 
 ///|
@@ -260,12 +260,12 @@ test "offers: many, past its most: ↑ from the first to the last, round, brings
   let x = offers_tester(n=20)
   let d = x.t.get(.Dialog, label="可以选的")
   let (_, dy, _, dh) = d.rect
-  { let __mbt_aa_4232 = dh <= offers_most + 0.5; let __mbt_aa_4233 : String = "\{mbt_compat::double_to_string(dh)}"; if !(__mbt_aa_4232) { panic("assertion failed at offers_node_wbtest.mbt:257: " + __mbt_aa_4233) } }
+  { let __mbt_aa_4316 = dh <= offers_most + 0.5; let __mbt_aa_4317 : String = "\{mbt_compat::double_to_string(dh)}"; if !(__mbt_aa_4316) { panic("assertion failed at offers_node_wbtest.mbt:257: " + __mbt_aa_4317) } }
   x.t.key(ui::key_code_up)
   x.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4234 = x.current.get(); let __mbt_aa_4235 = 19; if !(__mbt_aa_4234 == __mbt_aa_4235) { panic("assert_eq failed at offers_node_wbtest.mbt:260") } }
+  { let __mbt_aa_4318 = x.current.get(); let __mbt_aa_4319 = 19; if !(__mbt_aa_4318 == __mbt_aa_4319) { panic("assert_eq failed at offers_node_wbtest.mbt:260") } }
   let (_, ry, _, rh) = x.t.get(.Option, label="第19").rect
-  { let __mbt_aa_4236 = ry >= dy && ry + rh <= dy + dh + 0.5; let __mbt_aa_4237 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (ry, rh, dy, dh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4236) { panic("assertion failed at offers_node_wbtest.mbt:262: " + __mbt_aa_4237) } }
+  { let __mbt_aa_4320 = ry >= dy && ry + rh <= dy + dh + 0.5; let __mbt_aa_4321 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (ry, rh, dy, dh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4320) { panic("assertion failed at offers_node_wbtest.mbt:262: " + __mbt_aa_4321) } }
 }
 
 ///|
@@ -282,14 +282,14 @@ fn offers_lit(x : OffersAt, name : String) -> Bool {
 ///|
 test "offers: the one chosen on the hover's ground, and only it, as ↓ and ↑ choose another" {
   let x = offers_tester()
-  { let __mbt_aa_4238 = (offers_lit(x, "甲"), offers_lit(x, "乙"), offers_lit(x, "丙")); let __mbt_aa_4239 = (true, false, false); if !(__mbt_aa_4238 == __mbt_aa_4239) { panic("assert_eq failed at offers_node_wbtest.mbt:279") } }
+  { let __mbt_aa_4322 = (offers_lit(x, "甲"), offers_lit(x, "乙"), offers_lit(x, "丙")); let __mbt_aa_4323 = (true, false, false); if !(__mbt_aa_4322 == __mbt_aa_4323) { panic("assert_eq failed at offers_node_wbtest.mbt:279") } }
   x.t.key(ui::key_code_down)
   x.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4240 = (offers_lit(x, "甲"), offers_lit(x, "乙"), offers_lit(x, "丙")); let __mbt_aa_4241 = (false, true, false); if !(__mbt_aa_4240 == __mbt_aa_4241) { panic("assert_eq failed at offers_node_wbtest.mbt:282") } }
+  { let __mbt_aa_4324 = (offers_lit(x, "甲"), offers_lit(x, "乙"), offers_lit(x, "丙")); let __mbt_aa_4325 = (false, true, false); if !(__mbt_aa_4324 == __mbt_aa_4325) { panic("assert_eq failed at offers_node_wbtest.mbt:282") } }
   x.t.key(ui::key_code_up)
   x.t.key(ui::key_code_up)
   x.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4242 = (offers_lit(x, "甲"), offers_lit(x, "乙"), offers_lit(x, "丙")); let __mbt_aa_4243 = (false, false, true); if !(__mbt_aa_4242 == __mbt_aa_4243) { panic("assert_eq failed at offers_node_wbtest.mbt:286") } }
+  { let __mbt_aa_4326 = (offers_lit(x, "甲"), offers_lit(x, "乙"), offers_lit(x, "丙")); let __mbt_aa_4327 = (false, false, true); if !(__mbt_aa_4326 == __mbt_aa_4327) { panic("assert_eq failed at offers_node_wbtest.mbt:286") } }
 }
 
 ///|
@@ -303,9 +303,9 @@ test "offers: a mouse's pointer over its ground (its head's words, its padding) 
   }
   let points = [(dx + 3.0, dy + dh / 2.0), (dx + dw / 2.0, dy + 3.0), (dx + dw / 2.0, dy + dh - 3.0), (dx + dw - 3.0, dy + dh / 2.0)]
   let grounds = mbt_compat::arr_map(points, fn(p) { shape_on(p.0, p.1) })
-  { let __mbt_aa_4244 = grounds; let __mbt_aa_4245 = mbt_compat::arr_map(points, fn(_) { view::Cursor::Arrow }); let __mbt_aa_4246 : String = "its ground at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = points; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}, it \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (dx, dy, dw, dh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4244 == __mbt_aa_4245) { panic("assert_eq failed at offers_node_wbtest.mbt:300" + ": " + __mbt_aa_4246) } }
+  { let __mbt_aa_4328 = grounds; let __mbt_aa_4329 = mbt_compat::arr_map(points, fn(_) { view::Cursor::Arrow }); let __mbt_aa_4330 : String = "its ground at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = points; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}, it \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (dx, dy, dw, dh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4328 == __mbt_aa_4329) { panic("assert_eq failed at offers_node_wbtest.mbt:300" + ": " + __mbt_aa_4330) } }
   let (rx, ry, rw, rh) = x.t.get(.Option, label="乙", selected=false).rect
-  { let __mbt_aa_4247 = shape_on(rx + rw / 2.0, ry + rh / 2.0); let __mbt_aa_4248 = view::Cursor::Hand; let __mbt_aa_4249 : String = "a row"; if !(__mbt_aa_4247 == __mbt_aa_4248) { panic("assert_eq failed at offers_node_wbtest.mbt:302" + ": " + __mbt_aa_4249) } }
+  { let __mbt_aa_4331 = shape_on(rx + rw / 2.0, ry + rh / 2.0); let __mbt_aa_4332 = view::Cursor::Hand; let __mbt_aa_4333 : String = "a row"; if !(__mbt_aa_4331 == __mbt_aa_4332) { panic("assert_eq failed at offers_node_wbtest.mbt:302" + ": " + __mbt_aa_4333) } }
 }
 
 ///|
@@ -327,28 +327,28 @@ test "offers: closed, nothing of it made in the layer and what it offers never a
     let say = "\{transitions_only}"
     x.t.type_text("a")
     x.t.run_for(ui::move_most_ms)
-    { let __mbt_aa_4250 = (offers_held(x), x.reads.v, offers_seen(x, "甲")); let __mbt_aa_4251 : String = say; if !(__mbt_aa_4250 == (0, 0, Option::None)) { panic("assert_eq failed at offers_node_wbtest.mbt:324" + ": " + __mbt_aa_4251) } }
+    { let __mbt_aa_4334 = (offers_held(x), x.reads.v, offers_seen(x, "甲")); let __mbt_aa_4335 : String = say; if !(__mbt_aa_4334 == (0, 0, Option::None)) { panic("assert_eq failed at offers_node_wbtest.mbt:324" + ": " + __mbt_aa_4335) } }
     // (closed, ↓ and Enter the field's)
     x.t.key(ui::key_code_down)
     x.t.key(ui::key_code_enter)
-    { let __mbt_aa_4252 = (x.current.get(), x.taken, x.sent.v); let __mbt_aa_4253 : String = say; if !(__mbt_aa_4252 == (0, [], 1)) { panic("assert_eq failed at offers_node_wbtest.mbt:328" + ": " + __mbt_aa_4253) } }
+    { let __mbt_aa_4336 = (x.current.get(), x.taken, x.sent.v); let __mbt_aa_4337 : String = say; if !(__mbt_aa_4336 == (0, [], 1)) { panic("assert_eq failed at offers_node_wbtest.mbt:328" + ": " + __mbt_aa_4337) } }
     x.open.set(true)
     x.t.draw()
-    { let __mbt_aa_4254 = offers_held(x); let __mbt_aa_4255 = 1; let __mbt_aa_4256 : String = say; if !(__mbt_aa_4254 == __mbt_aa_4255) { panic("assert_eq failed at offers_node_wbtest.mbt:331" + ": " + __mbt_aa_4256) } }
+    { let __mbt_aa_4338 = offers_held(x); let __mbt_aa_4339 = 1; let __mbt_aa_4340 : String = say; if !(__mbt_aa_4338 == __mbt_aa_4339) { panic("assert_eq failed at offers_node_wbtest.mbt:331" + ": " + __mbt_aa_4340) } }
     x.t.run_for(motion::pop_ms / 2.0)
     let mid = offers_seen(x, "甲").unwrap_or(-1.0)
-    { let __mbt_aa_4257 = mid > 0.0 && mid < 1.0; let __mbt_aa_4258 : String = "half way in: \{mbt_compat::double_to_string(mid)} \{say}"; if !(__mbt_aa_4257) { panic("assertion failed at offers_node_wbtest.mbt:334: " + __mbt_aa_4258) } }
+    { let __mbt_aa_4341 = mid > 0.0 && mid < 1.0; let __mbt_aa_4342 : String = "half way in: \{mbt_compat::double_to_string(mid)} \{say}"; if !(__mbt_aa_4341) { panic("assertion failed at offers_node_wbtest.mbt:334: " + __mbt_aa_4342) } }
     x.t.run_for(motion::pop_ms)
-    { let __mbt_aa_4259 = offers_seen(x, "甲"); let __mbt_aa_4260 : String = say; if !(__mbt_aa_4259 == Some(1.0)) { panic("assert_eq failed at offers_node_wbtest.mbt:336" + ": " + __mbt_aa_4260) } }
+    { let __mbt_aa_4343 = offers_seen(x, "甲"); let __mbt_aa_4344 : String = say; if !(__mbt_aa_4343 == Some(1.0)) { panic("assert_eq failed at offers_node_wbtest.mbt:336" + ": " + __mbt_aa_4344) } }
     let (fx, fy, fw, fh) = offers_rect(x.frame.v)
     let (dx, dy, dw, _) = x.t.get(.Dialog, label="可以选的").rect
-    { let __mbt_aa_4261 = (dx, dy, dw); let __mbt_aa_4262 = (fx, fy + fh + 6.0, fw); let __mbt_aa_4263 : String = say; if !(__mbt_aa_4261 == __mbt_aa_4262) { panic("assert_eq failed at offers_node_wbtest.mbt:339" + ": " + __mbt_aa_4263) } }
-    { let __mbt_aa_4264 = offers_in_field(x.t); let __mbt_aa_4265 : String = say; if !(__mbt_aa_4264) { panic("assertion failed at offers_node_wbtest.mbt:340: " + __mbt_aa_4265) } }
+    { let __mbt_aa_4345 = (dx, dy, dw); let __mbt_aa_4346 = (fx, fy + fh + 6.0, fw); let __mbt_aa_4347 : String = say; if !(__mbt_aa_4345 == __mbt_aa_4346) { panic("assert_eq failed at offers_node_wbtest.mbt:339" + ": " + __mbt_aa_4347) } }
+    { let __mbt_aa_4348 = offers_in_field(x.t); let __mbt_aa_4349 : String = say; if !(__mbt_aa_4348) { panic("assertion failed at offers_node_wbtest.mbt:340: " + __mbt_aa_4349) } }
     x.t.key(ui::key_code_down)
     x.t.key(ui::key_code_enter)
-    { let __mbt_aa_4266 = (x.current.get(), x.taken, x.sent.v); let __mbt_aa_4267 = (1, [1], 1); let __mbt_aa_4268 : String = say; if !(__mbt_aa_4266 == __mbt_aa_4267) { panic("assert_eq failed at offers_node_wbtest.mbt:343" + ": " + __mbt_aa_4268) } }
+    { let __mbt_aa_4350 = (x.current.get(), x.taken, x.sent.v); let __mbt_aa_4351 = (1, [1], 1); let __mbt_aa_4352 : String = say; if !(__mbt_aa_4350 == __mbt_aa_4351) { panic("assert_eq failed at offers_node_wbtest.mbt:343" + ": " + __mbt_aa_4352) } }
     x.t.run_for(motion::pop_out_ms)
-    { let __mbt_aa_4269 = (offers_seen(x, "甲"), offers_held(x)); let __mbt_aa_4270 : String = say; if !(__mbt_aa_4269 == (Option::None, 1)) { panic("assert_eq failed at offers_node_wbtest.mbt:345" + ": " + __mbt_aa_4270) } }
+    { let __mbt_aa_4353 = (offers_seen(x, "甲"), offers_held(x)); let __mbt_aa_4354 : String = say; if !(__mbt_aa_4353 == (Option::None, 1)) { panic("assert_eq failed at offers_node_wbtest.mbt:345" + ": " + __mbt_aa_4354) } }
   }
 }
 
@@ -362,29 +362,29 @@ test "offers: opened again, the one made at first, popped in again; Escape and a
     x.t.run_for(motion::pop_ms)
     let held = mbt_compat::opt_map(mbt_compat::arr_last(mbt_compat::opt_unwrap(x.root.v).kids()), fn(v) { v.id() })
     x.t.key(ui::key_escape)
-    { let __mbt_aa_4271 = (x.closes.v, x.escapes.v); let __mbt_aa_4272 = (1, 0); let __mbt_aa_4273 : String = say; if !(__mbt_aa_4271 == __mbt_aa_4272) { panic("assert_eq failed at offers_node_wbtest.mbt:359" + ": " + __mbt_aa_4273) } }
+    { let __mbt_aa_4355 = (x.closes.v, x.escapes.v); let __mbt_aa_4356 = (1, 0); let __mbt_aa_4357 : String = say; if !(__mbt_aa_4355 == __mbt_aa_4356) { panic("assert_eq failed at offers_node_wbtest.mbt:359" + ": " + __mbt_aa_4357) } }
     x.t.run_for(motion::pop_out_ms / 2.0)
     let out = offers_seen(x, "甲").unwrap_or(-1.0)
-    { let __mbt_aa_4274 = out > 0.0 && out < 1.0; let __mbt_aa_4275 : String = "half way out: \{mbt_compat::double_to_string(out)} \{say}"; if !(__mbt_aa_4274) { panic("assertion failed at offers_node_wbtest.mbt:362: " + __mbt_aa_4275) } }
+    { let __mbt_aa_4358 = out > 0.0 && out < 1.0; let __mbt_aa_4359 : String = "half way out: \{mbt_compat::double_to_string(out)} \{say}"; if !(__mbt_aa_4358) { panic("assertion failed at offers_node_wbtest.mbt:362: " + __mbt_aa_4359) } }
     x.t.run_for(motion::pop_out_ms)
-    { let __mbt_aa_4276 = offers_seen(x, "甲"); let __mbt_aa_4277 : String = say; if !(__mbt_aa_4276 == Option::None) { panic("assert_eq failed at offers_node_wbtest.mbt:364" + ": " + __mbt_aa_4277) } }
+    { let __mbt_aa_4360 = offers_seen(x, "甲"); let __mbt_aa_4361 : String = say; if !(__mbt_aa_4360 == Option::None) { panic("assert_eq failed at offers_node_wbtest.mbt:364" + ": " + __mbt_aa_4361) } }
     x.open.set(true)
     x.t.draw()
     x.t.run_for(motion::pop_ms / 2.0)
     let mid = offers_seen(x, "甲").unwrap_or(-1.0)
-    { let __mbt_aa_4278 = mid > 0.0 && mid < 1.0; let __mbt_aa_4279 : String = "half way in again: \{mbt_compat::double_to_string(mid)} \{say}"; if !(__mbt_aa_4278) { panic("assertion failed at offers_node_wbtest.mbt:369: " + __mbt_aa_4279) } }
+    { let __mbt_aa_4362 = mid > 0.0 && mid < 1.0; let __mbt_aa_4363 : String = "half way in again: \{mbt_compat::double_to_string(mid)} \{say}"; if !(__mbt_aa_4362) { panic("assertion failed at offers_node_wbtest.mbt:369: " + __mbt_aa_4363) } }
     x.t.run_for(motion::pop_ms)
-    { let __mbt_aa_4280 = offers_seen(x, "甲"); let __mbt_aa_4281 : String = say; if !(__mbt_aa_4280 == Some(1.0)) { panic("assert_eq failed at offers_node_wbtest.mbt:371" + ": " + __mbt_aa_4281) } }
+    { let __mbt_aa_4364 = offers_seen(x, "甲"); let __mbt_aa_4365 : String = say; if !(__mbt_aa_4364 == Some(1.0)) { panic("assert_eq failed at offers_node_wbtest.mbt:371" + ": " + __mbt_aa_4365) } }
     let (bx, by, bw, bh) = x.t.get(.Button, label="下面").rect
     x.t.tap(bx + bw / 2.0, by + bh / 2.0)
-    { let __mbt_aa_4282 = (x.closes.v, x.under.v); let __mbt_aa_4283 = (2, 1); let __mbt_aa_4284 : String = say; if !(__mbt_aa_4282 == __mbt_aa_4283) { panic("assert_eq failed at offers_node_wbtest.mbt:374" + ": " + __mbt_aa_4284) } }
+    { let __mbt_aa_4366 = (x.closes.v, x.under.v); let __mbt_aa_4367 = (2, 1); let __mbt_aa_4368 : String = say; if !(__mbt_aa_4366 == __mbt_aa_4367) { panic("assert_eq failed at offers_node_wbtest.mbt:374" + ": " + __mbt_aa_4368) } }
     x.t.run_for(motion::pop_out_ms)
     x.open.set(true)
     x.t.draw()
     x.t.run_for(motion::pop_ms)
     x.t.get(.Option, label="甲", selected=true) |> ignore
-    { let __mbt_aa_4285 = offers_held(x); let __mbt_aa_4286 = 1; let __mbt_aa_4287 : String = say; if !(__mbt_aa_4285 == __mbt_aa_4286) { panic("assert_eq failed at offers_node_wbtest.mbt:380" + ": " + __mbt_aa_4287) } }
-    { let __mbt_aa_4288 = mbt_compat::opt_map(mbt_compat::arr_last(mbt_compat::opt_unwrap(x.root.v).kids()), fn(v) { v.id() }); let __mbt_aa_4289 = held; let __mbt_aa_4290 : String = say; if !(__mbt_aa_4288 == __mbt_aa_4289) { panic("assert_eq failed at offers_node_wbtest.mbt:381" + ": " + __mbt_aa_4290) } }
+    { let __mbt_aa_4369 = offers_held(x); let __mbt_aa_4370 = 1; let __mbt_aa_4371 : String = say; if !(__mbt_aa_4369 == __mbt_aa_4370) { panic("assert_eq failed at offers_node_wbtest.mbt:380" + ": " + __mbt_aa_4371) } }
+    { let __mbt_aa_4372 = mbt_compat::opt_map(mbt_compat::arr_last(mbt_compat::opt_unwrap(x.root.v).kids()), fn(v) { v.id() }); let __mbt_aa_4373 = held; let __mbt_aa_4374 : String = say; if !(__mbt_aa_4372 == __mbt_aa_4373) { panic("assert_eq failed at offers_node_wbtest.mbt:381" + ": " + __mbt_aa_4374) } }
   }
 }
 
@@ -393,18 +393,18 @@ test "offers: open from the start, made with the field, shown and its keys its" 
   for transitions_only in [true, false] {
     let x = offers_window_tester(3, true, transitions_only)
     let say = "\{transitions_only}"
-    { let __mbt_aa_4291 = offers_held(x); let __mbt_aa_4292 = 1; let __mbt_aa_4293 : String = say; if !(__mbt_aa_4291 == __mbt_aa_4292) { panic("assert_eq failed at offers_node_wbtest.mbt:390" + ": " + __mbt_aa_4293) } }
+    { let __mbt_aa_4375 = offers_held(x); let __mbt_aa_4376 = 1; let __mbt_aa_4377 : String = say; if !(__mbt_aa_4375 == __mbt_aa_4376) { panic("assert_eq failed at offers_node_wbtest.mbt:390" + ": " + __mbt_aa_4377) } }
     x.t.run_for(ui::move_most_ms)
-    { let __mbt_aa_4294 = offers_seen(x, "甲"); let __mbt_aa_4295 : String = say; if !(__mbt_aa_4294 == Some(1.0)) { panic("assert_eq failed at offers_node_wbtest.mbt:392" + ": " + __mbt_aa_4295) } }
+    { let __mbt_aa_4378 = offers_seen(x, "甲"); let __mbt_aa_4379 : String = say; if !(__mbt_aa_4378 == Some(1.0)) { panic("assert_eq failed at offers_node_wbtest.mbt:392" + ": " + __mbt_aa_4379) } }
     x.t.get(.Option, label="甲", selected=true) |> ignore
     x.t.key(ui::key_code_down)
-    { let __mbt_aa_4296 = x.current.get(); let __mbt_aa_4297 = 1; let __mbt_aa_4298 : String = say; if !(__mbt_aa_4296 == __mbt_aa_4297) { panic("assert_eq failed at offers_node_wbtest.mbt:395" + ": " + __mbt_aa_4298) } }
+    { let __mbt_aa_4380 = x.current.get(); let __mbt_aa_4381 = 1; let __mbt_aa_4382 : String = say; if !(__mbt_aa_4380 == __mbt_aa_4381) { panic("assert_eq failed at offers_node_wbtest.mbt:395" + ": " + __mbt_aa_4382) } }
     x.t.key(ui::key_escape)
-    { let __mbt_aa_4299 = (x.closes.v, x.escapes.v); let __mbt_aa_4300 = (1, 0); let __mbt_aa_4301 : String = say; if !(__mbt_aa_4299 == __mbt_aa_4300) { panic("assert_eq failed at offers_node_wbtest.mbt:397" + ": " + __mbt_aa_4301) } }
+    { let __mbt_aa_4383 = (x.closes.v, x.escapes.v); let __mbt_aa_4384 = (1, 0); let __mbt_aa_4385 : String = say; if !(__mbt_aa_4383 == __mbt_aa_4384) { panic("assert_eq failed at offers_node_wbtest.mbt:397" + ": " + __mbt_aa_4385) } }
     x.t.run_for(motion::pop_out_ms)
     x.open.set(true)
     x.t.draw()
     x.t.run_for(motion::pop_ms)
-    { let __mbt_aa_4302 = (offers_held(x), offers_seen(x, "甲")); let __mbt_aa_4303 = (1, Some(1.0)); let __mbt_aa_4304 : String = say; if !(__mbt_aa_4302 == __mbt_aa_4303) { panic("assert_eq failed at offers_node_wbtest.mbt:402" + ": " + __mbt_aa_4304) } }
+    { let __mbt_aa_4386 = (offers_held(x), offers_seen(x, "甲")); let __mbt_aa_4387 = (1, Some(1.0)); let __mbt_aa_4388 : String = say; if !(__mbt_aa_4386 == __mbt_aa_4387) { panic("assert_eq failed at offers_node_wbtest.mbt:402" + ": " + __mbt_aa_4388) } }
   }
 }

@@ -75,7 +75,7 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // with workspace_stations_hint keeping the filter key visible during waiting and the
   // others dot overlaid inside the 16pt right-padded workspace pill.
   // The folded rail rests on the page's ground, with no line or shadow of its own.
-  { let __mbt_aa_27828 = out.to_string(); let __mbt_aa_27829 : String = (
+  { let __mbt_aa_27843 = out.to_string(); let __mbt_aa_27844 : String = (
     #|waiting narrow 29755:5d1df9a2
     #|waiting wide 65573:89448a95
     #|waiting-dark narrow 29672:a93f29a5
@@ -110,7 +110,7 @@ test "styles: the lock's waiting page, every state, drawn as before" {
     #|nocode-dark wide 65458:98f11ef6
     #|
 
-  ); mbt_compat::inspect_eq((__mbt_aa_27828).to_string(), __mbt_aa_27829, "style_ref_wbtest.mbt:59") }
+  ); mbt_compat::inspect_eq((__mbt_aa_27843).to_string(), __mbt_aa_27844, "style_ref_wbtest.mbt:59") }
 }
 
 ///|
@@ -154,7 +154,7 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // The folded rail rests on the page's ground, with no line or shadow of its own.
   // iOS 27.0 .soft scroll-edge backdrop (tint 0.96, +24/28pt feather) on narrow page_node and shell bars.
   // The settings' list has one more row, 插件.
-  { let __mbt_aa_27830 = out.to_string(); let __mbt_aa_27831 : String = (
+  { let __mbt_aa_27845 = out.to_string(); let __mbt_aa_27846 : String = (
     #|settings narrow 134505:1ba4883f
     #|station narrow 97535:3e5f85b2
     #|me-reading narrow 40802:85b5a596
@@ -169,5 +169,5 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
     #|me-reading-dark wide 232447:9f21dbee
     #|
 
-  ); mbt_compat::inspect_eq((__mbt_aa_27830).to_string(), __mbt_aa_27831, "style_ref_wbtest.mbt:184") }
+  ); mbt_compat::inspect_eq((__mbt_aa_27845).to_string(), __mbt_aa_27846, "style_ref_wbtest.mbt:184") }
 }

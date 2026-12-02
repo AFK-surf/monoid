@@ -6,7 +6,7 @@
 // source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "ui"
 
@@ -42,17 +42,17 @@ fn sheets_over(said : Array[String], under_lines? : Int) -> ui::Tester {
 test "one sheet over another, each the window's tree's: one scrim dims what is under them" {
   let said : Array[String] = []
   let t = sheets_over(said)
-  { let __mbt_aa_8370 = scrims_drawn(t, phone); let __mbt_aa_8371 = 1; if !(__mbt_aa_8370 == __mbt_aa_8371) { panic("assert_eq failed at sheet_over_wbtest.mbt:31") } }
+  { let __mbt_aa_8458 = scrims_drawn(t, phone); let __mbt_aa_8459 = 1; if !(__mbt_aa_8458 == __mbt_aa_8459) { panic("assert_eq failed at sheet_over_wbtest.mbt:31") } }
 }
 
 ///|
 test "docked tall sheet covered by a stacked sheet and uncovered stays steady frame to frame" {
   let said : Array[String] = []
   let t = sheets_over(said, under_lines=32)
-  { let __mbt_aa_8372 = scrims_drawn(t, phone); let __mbt_aa_8373 = 1; if !(__mbt_aa_8372 == __mbt_aa_8373) { panic("assert_eq failed at sheet_over_wbtest.mbt:38") } }
+  { let __mbt_aa_8460 = scrims_drawn(t, phone); let __mbt_aa_8461 = 1; if !(__mbt_aa_8460 == __mbt_aa_8461) { panic("assert_eq failed at sheet_over_wbtest.mbt:38") } }
   // Dismiss the upper sheet and let the docked sheet beneath uncover smoothly
   t.key_named("esc") |> ignore
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8374 = said.contains("over gone"); if !(__mbt_aa_8374) { panic("assertion failed at sheet_over_wbtest.mbt:42: expected true") } }
-  { let __mbt_aa_8375 = !said.contains("under gone"); if !(__mbt_aa_8375) { panic("assertion failed at sheet_over_wbtest.mbt:43: expected true") } }
+  { let __mbt_aa_8462 = said.contains("over gone"); if !(__mbt_aa_8462) { panic("assertion failed at sheet_over_wbtest.mbt:42: expected true") } }
+  { let __mbt_aa_8463 = !said.contains("under gone"); if !(__mbt_aa_8463) { panic("assertion failed at sheet_over_wbtest.mbt:43: expected true") } }
 }

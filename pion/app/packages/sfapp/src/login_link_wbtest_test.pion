@@ -26,13 +26,13 @@ test "a login's link: its sheet opened over the page in view" {
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/login_link_wbtest.mbt:10:11-10:100@stillfail")
   t.run_for(ui::move_most_ms)
   let target = sfbase::link_target(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("opens", mbt_compat::MbtJson::String("login")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("st1")), ("login", mbt_compat::MbtJson::String("login-2"))])))
-  { let __mbt_aa_16038 = sfbase::open_target(src, target, false, Option::None); if !(__mbt_aa_16038) { panic("assertion failed at login_link_wbtest.mbt:13: expected true") } }
+  { let __mbt_aa_16046 = sfbase::open_target(src, target, false, Option::None); if !(__mbt_aa_16046) { panic("assertion failed at login_link_wbtest.mbt:13: expected true") } }
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16039 = sheet_open(); if !(__mbt_aa_16039) { panic("assertion failed at login_link_wbtest.mbt:16: expected true") } }
+  { let __mbt_aa_16047 = sheet_open(); if !(__mbt_aa_16047) { panic("assertion failed at login_link_wbtest.mbt:16: expected true") } }
   match t.find("在 Willow 上登录 codex") {
-    Some((_, y)) => { let __mbt_aa_16040 = y > 0.0 && y < 844.0; let __mbt_aa_16041 : String = "the card in view at \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_16040) { panic("assertion failed at login_link_wbtest.mbt:18: " + __mbt_aa_16041) } }
-    Option::None => { let __mbt_aa_16042 = "no login card in the login sheet"; panic("abort: fail at login_link_wbtest.mbt:19: " + __mbt_aa_16042) }
+    Some((_, y)) => { let __mbt_aa_16048 = y > 0.0 && y < 844.0; let __mbt_aa_16049 : String = "the card in view at \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_16048) { panic("assertion failed at login_link_wbtest.mbt:18: " + __mbt_aa_16049) } }
+    Option::None => { let __mbt_aa_16050 = "no login card in the login sheet"; panic("abort: fail at login_link_wbtest.mbt:19: " + __mbt_aa_16050) }
   }
 }
 
@@ -43,8 +43,8 @@ test "a station's 共享调试 link: its page" {
   let src = sffixture::fixture("settings")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/login_link_wbtest.mbt:28:11-28:100@stillfail")
   t.draw()
-  { let __mbt_aa_16043 = sfbase::open_target(src, sfbase::link_target(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("opens", mbt_compat::MbtJson::String("adbShare")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("st1"))]))), false, Option::None); if !(__mbt_aa_16043) { panic("assertion failed at login_link_wbtest.mbt:30: expected true") } }
+  { let __mbt_aa_16051 = sfbase::open_target(src, sfbase::link_target(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("opens", mbt_compat::MbtJson::String("adbShare")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("st1"))]))), false, Option::None); if !(__mbt_aa_16051) { panic("assertion failed at login_link_wbtest.mbt:30: expected true") } }
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16044 = sfbase::app.nav.top() == sfbase::Page::Setting(.AdbShare("ws1/st1")); if !(__mbt_aa_16044) { panic("assertion failed at login_link_wbtest.mbt:33: expected true") } }
+  { let __mbt_aa_16052 = sfbase::app.nav.top() == sfbase::Page::Setting(.AdbShare("ws1/st1")); if !(__mbt_aa_16052) { panic("assertion failed at login_link_wbtest.mbt:33: expected true") } }
 }

@@ -6,7 +6,7 @@
 // source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
 import "ui"
@@ -49,7 +49,7 @@ test "the dark theme's segmented thumb seen off its track on every ground, its w
     }
   }
   if wrong.length() > 0 {
-    { let __mbt_aa_8107 = wrong.join("\n"); panic("abort: fail at seg_wbtest.mbt:39: " + __mbt_aa_8107) }
+    { let __mbt_aa_8195 = wrong.join("\n"); panic("abort: fail at seg_wbtest.mbt:39: " + __mbt_aa_8195) }
   }
 }
 
@@ -57,15 +57,15 @@ test "the dark theme's segmented thumb seen off its track on every ground, its w
 test "option_widths: alike, none narrower than its words and sides; then their sides narrower; then their words smaller alike, to the least it may; then not side by side" {
   // words 40, 100 and 60 wide, 12 either side, 8 at the least
   let at = fn(room : Double, smallest : Double) { option_widths([40.0, 100.0, 60.0], room, 12.0, 8.0, smallest) }
-  { let __mbt_aa_8108 = at(450.0, 1.0); let __mbt_aa_8109 = ([150.0, 150.0, 150.0], Fit::Whole); if !(__mbt_aa_8108 == __mbt_aa_8109) { panic("assert_eq failed at seg_wbtest.mbt:47") } }
+  { let __mbt_aa_8196 = at(450.0, 1.0); let __mbt_aa_8197 = ([150.0, 150.0, 150.0], Fit::Whole); if !(__mbt_aa_8196 == __mbt_aa_8197) { panic("assert_eq failed at seg_wbtest.mbt:47") } }
   // (the longer's 124 its own, the others sharing the rest)
-  { let __mbt_aa_8110 = at(300.0, 1.0); let __mbt_aa_8111 = ([88.0, 124.0, 88.0], Fit::Whole); if !(__mbt_aa_8110 == __mbt_aa_8111) { panic("assert_eq failed at seg_wbtest.mbt:49") } }
+  { let __mbt_aa_8198 = at(300.0, 1.0); let __mbt_aa_8199 = ([88.0, 124.0, 88.0], Fit::Whole); if !(__mbt_aa_8198 == __mbt_aa_8199) { panic("assert_eq failed at seg_wbtest.mbt:49") } }
   // (their sides 10)
-  { let __mbt_aa_8112 = at(260.0, 1.0); let __mbt_aa_8113 = ([60.0, 120.0, 80.0], Fit::Whole); if !(__mbt_aa_8112 == __mbt_aa_8113) { panic("assert_eq failed at seg_wbtest.mbt:51") } }
+  { let __mbt_aa_8200 = at(260.0, 1.0); let __mbt_aa_8201 = ([60.0, 120.0, 80.0], Fit::Whole); if !(__mbt_aa_8200 == __mbt_aa_8201) { panic("assert_eq failed at seg_wbtest.mbt:51") } }
   // (their words at 3/4, 8 either side: as far as they may go, to 0.7 of their size)
-  { let __mbt_aa_8114 = at(198.0, 0.7); if !(__mbt_aa_8114 == ([46.0, 91.0, 61.0], .Smaller(0.75))) { panic("assert_eq failed at seg_wbtest.mbt:53") } }
+  { let __mbt_aa_8202 = at(198.0, 0.7); if !(__mbt_aa_8202 == ([46.0, 91.0, 61.0], .Smaller(0.75))) { panic("assert_eq failed at seg_wbtest.mbt:53") } }
   // (not that far: not side by side)
-  { let __mbt_aa_8115 = at(198.0, 0.8); let __mbt_aa_8116 = ([], Fit::Menu); if !(__mbt_aa_8115 == __mbt_aa_8116) { panic("assert_eq failed at seg_wbtest.mbt:55") } }
-  { let __mbt_aa_8117 = at(248.0, 1.0); let __mbt_aa_8118 = ([56.0, 116.0, 76.0], Fit::Whole); if !(__mbt_aa_8117 == __mbt_aa_8118) { panic("assert_eq failed at seg_wbtest.mbt:56") } }
-  { let __mbt_aa_8119 = at(247.0, 1.0).1; let __mbt_aa_8120 = Fit::Menu; if !(__mbt_aa_8119 == __mbt_aa_8120) { panic("assert_eq failed at seg_wbtest.mbt:57") } }
+  { let __mbt_aa_8203 = at(198.0, 0.8); let __mbt_aa_8204 = ([], Fit::Menu); if !(__mbt_aa_8203 == __mbt_aa_8204) { panic("assert_eq failed at seg_wbtest.mbt:55") } }
+  { let __mbt_aa_8205 = at(248.0, 1.0); let __mbt_aa_8206 = ([56.0, 116.0, 76.0], Fit::Whole); if !(__mbt_aa_8205 == __mbt_aa_8206) { panic("assert_eq failed at seg_wbtest.mbt:56") } }
+  { let __mbt_aa_8207 = at(247.0, 1.0).1; let __mbt_aa_8208 = Fit::Menu; if !(__mbt_aa_8207 == __mbt_aa_8208) { panic("assert_eq failed at seg_wbtest.mbt:57") } }
 }

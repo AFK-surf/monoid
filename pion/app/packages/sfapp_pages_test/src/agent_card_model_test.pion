@@ -37,10 +37,10 @@ test "a phone's agent card: 模型 says its model and how hard it thinks, over �
   // (2026-11-10: the only way to the model's panel was the row named 账号, and how hard it thinks was said nowhere
   // short of the panel)
   let t = phone_agent_card(loc="src/sfapp_pages_test/agent_card_model_test.mbt:21:11-21:29@stillfail")
-  let model = t.get(.Button, label="模型 Opus 5.5 · 高").rect
+  let model = t.get(.Button, label="模型 Opus 5.5 · High").rect
   let account = t.get(.Button, label="账号 林的 Max · 自动 5h 62% W 18%").rect
   { let __mbt_aa_377 = model.1 + model.3 <= account.1; let __mbt_aa_378 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = model; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = account; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_377) { panic("assertion failed at agent_card_model_test.mbt:24: " + __mbt_aa_378) } }
-  t.click(.Button, label="模型 Opus 5.5 · 高")
+  t.click(.Button, label="模型 Opus 5.5 · High")
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_379 = t.query(.Slider, label="思考深度") is Some(_) && t.query(.Button, label="Opus 5.5") is Some(_); let __mbt_aa_380 : String = t.semantics_dump(); if !(__mbt_aa_379) { panic("assertion failed at agent_card_model_test.mbt:28: " + __mbt_aa_380) } }

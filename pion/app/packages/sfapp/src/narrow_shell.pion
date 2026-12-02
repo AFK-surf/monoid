@@ -352,7 +352,7 @@ fn new_frame_node(src : sfbase::Source, w : sfbase::Workspace, width : () -> Dou
     bar: fn(b) {
       sf::nav_bar_node(b, fn() { sfbase::tr("common.cancel") }, fn() { sfbase::tr("android-chat.new.title") }, fn() {
         sfbase::close_page(.NewChat) |> ignore
-      }, top=fn() { status_top_now(b.window_w()) }, loc="src/sfapp/narrow_shell.mbt:356:7-358:52@stillfail")
+      }, top=fn() { status_top_now(b.window_w()) }, dismiss=true, loc="src/sfapp/narrow_shell.mbt:356:7-358:66@stillfail")
     },
     foot: fn() { nav_foot() },
     over: fn(_, _) { },
@@ -682,7 +682,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
       let under = sfbase::app.nav.under()
       sfpages::drive_page_node(p, src, w.id, fn() { at }, frame=fn() {
         let f : sf::PageFrame = frame()
-        { let __mbt_su_b_16899 : sf::PageFrame = f; sf::PageFrame::{ back: mbt_compat::opt_map(under, fn(u) { drive_back_label(src, w, u) }), top: __mbt_su_b_16899.top, foot: __mbt_su_b_16899.foot, named: __mbt_su_b_16899.named } }
+        { let __mbt_su_b_16907 : sf::PageFrame = f; sf::PageFrame::{ back: mbt_compat::opt_map(under, fn(u) { drive_back_label(src, w, u) }), top: __mbt_su_b_16907.top, foot: __mbt_su_b_16907.foot, named: __mbt_su_b_16907.named } }
       }, width=fn() { p.window_w() }, on_back=fn() { sfbase::go_back() |> ignore }, go=drive_go_back_to, shown=fn() { sfbase::app.nav.shows(serial) })
     })
     // a drive's text read: the whole window, the reader's own bars over it (sfpages' reader_page_node)

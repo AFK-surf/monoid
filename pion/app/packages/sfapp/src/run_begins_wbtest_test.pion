@@ -33,15 +33,15 @@ test "a run of the app begun before its Tester: the menu the run before left ope
   let first = rb_tester()
   sf::menu([Some(sf::menu_item_of("上一次的菜单", fn() { }))], from=sf::at_point(100.0, 300.0))
   first.run_for(ui::move_most_ms)
-  { let __mbt_aa_25051 = first.find("上一次的菜单") is Some(_); let __mbt_aa_25052 : String = "the first run's menu drawn"; if !(__mbt_aa_25051) { panic("assertion failed at run_begins_wbtest.mbt:21: " + __mbt_aa_25052) } }
+  { let __mbt_aa_25066 = first.find("上一次的菜单") is Some(_); let __mbt_aa_25067 : String = "the first run's menu drawn"; if !(__mbt_aa_25066) { panic("assertion failed at run_begins_wbtest.mbt:21: " + __mbt_aa_25067) } }
   // (the next begun before its Tester, a menu opened then)
   new_run()
-  { let __mbt_aa_25053 = sf::presenting(); let __mbt_aa_25054 : String = "gone as the next run begins"; if __mbt_aa_25053 { panic("assertion failed at run_begins_wbtest.mbt:24: " + __mbt_aa_25054) } }
+  { let __mbt_aa_25068 = sf::presenting(); let __mbt_aa_25069 : String = "gone as the next run begins"; if __mbt_aa_25068 { panic("assertion failed at run_begins_wbtest.mbt:24: " + __mbt_aa_25069) } }
   sf::menu([Some(sf::menu_item_of("这一次的菜单", fn() { }))], from=sf::at_point(100.0, 300.0))
   let next = rb_tester()
-  { let __mbt_aa_25055 = sf::presenting(); let __mbt_aa_25056 : String = "what this run opened before its Tester still presented"; if !(__mbt_aa_25055) { panic("assertion failed at run_begins_wbtest.mbt:27: " + __mbt_aa_25056) } }
-  { let __mbt_aa_25057 = next.find("这一次的菜单") is Some(_); let __mbt_aa_25058 : String = "and drawn"; if !(__mbt_aa_25057) { panic("assertion failed at run_begins_wbtest.mbt:28: " + __mbt_aa_25058) } }
-  { let __mbt_aa_25059 = next.find("上一次的菜单") is Option::None; if !(__mbt_aa_25059) { panic("assertion failed at run_begins_wbtest.mbt:29: expected true") } }
+  { let __mbt_aa_25070 = sf::presenting(); let __mbt_aa_25071 : String = "what this run opened before its Tester still presented"; if !(__mbt_aa_25070) { panic("assertion failed at run_begins_wbtest.mbt:27: " + __mbt_aa_25071) } }
+  { let __mbt_aa_25072 = next.find("这一次的菜单") is Some(_); let __mbt_aa_25073 : String = "and drawn"; if !(__mbt_aa_25072) { panic("assertion failed at run_begins_wbtest.mbt:28: " + __mbt_aa_25073) } }
+  { let __mbt_aa_25074 = next.find("上一次的菜单") is Option::None; if !(__mbt_aa_25074) { panic("assertion failed at run_begins_wbtest.mbt:29: expected true") } }
 }
 
 ///|
@@ -68,5 +68,5 @@ test "a fixture's run begun after another's: ⌘/'s panel it opens stays open, t
   // up a panel of its own in this run's presenters and closed it, open said false, as it was let go)
   let next = rb_fixture_tester("keys-dialog", daily_large)
   let large = (sfdesk::wide.keys_open.get(), sf::presenting(), next.find(sf::t("web-main.shortcuts.title")) is Some(_))
-  { let __mbt_aa_25060 = (small_open, large); let __mbt_aa_25061 = (true, (true, true, true)); let __mbt_aa_25062 : String = "小屏 ⌘/ open; 大屏 ⌘/ open, presented, drawn"; if !(__mbt_aa_25060 == __mbt_aa_25061) { panic("assert_eq failed at run_begins_wbtest.mbt:56" + ": " + __mbt_aa_25062) } }
+  { let __mbt_aa_25075 = (small_open, large); let __mbt_aa_25076 = (true, (true, true, true)); let __mbt_aa_25077 : String = "小屏 ⌘/ open; 大屏 ⌘/ open, presented, drawn"; if !(__mbt_aa_25075 == __mbt_aa_25076) { panic("assert_eq failed at run_begins_wbtest.mbt:56" + ": " + __mbt_aa_25077) } }
 }

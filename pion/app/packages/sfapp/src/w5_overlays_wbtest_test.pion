@@ -40,22 +40,22 @@ test "W5-M: viz_full_shown registers on @headless.overlays_open and dismisses on
   t.frame()
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31771 = sfbase::viz_full.get() is Option::Some(_); if !(__mbt_aa_31771) { panic("assertion failed at w5_overlays_wbtest.mbt:25: expected true") } }
-  { let __mbt_aa_31772 = w5_overlays_open(); let __mbt_aa_31773 = base + 1; if !(__mbt_aa_31772 == __mbt_aa_31773) { panic("assert_eq failed at w5_overlays_wbtest.mbt:26") } }
+  { let __mbt_aa_31786 = sfbase::viz_full.get() is Option::Some(_); if !(__mbt_aa_31786) { panic("assertion failed at w5_overlays_wbtest.mbt:25: expected true") } }
+  { let __mbt_aa_31787 = w5_overlays_open(); let __mbt_aa_31788 = base + 1; if !(__mbt_aa_31787 == __mbt_aa_31788) { panic("assert_eq failed at w5_overlays_wbtest.mbt:26") } }
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31774 = sfbase::viz_full.get() is Option::None; if !(__mbt_aa_31774) { panic("assertion failed at w5_overlays_wbtest.mbt:29: expected true") } }
-  { let __mbt_aa_31775 = w5_overlays_open(); let __mbt_aa_31776 = base; if !(__mbt_aa_31775 == __mbt_aa_31776) { panic("assert_eq failed at w5_overlays_wbtest.mbt:30") } }
+  { let __mbt_aa_31789 = sfbase::viz_full.get() is Option::None; if !(__mbt_aa_31789) { panic("assertion failed at w5_overlays_wbtest.mbt:29: expected true") } }
+  { let __mbt_aa_31790 = w5_overlays_open(); let __mbt_aa_31791 = base; if !(__mbt_aa_31790 == __mbt_aa_31791) { panic("assert_eq failed at w5_overlays_wbtest.mbt:30") } }
   // Back dismiss
   sfbase::viz_open_full("release.html", "ws1/st1", "s-c1", "work/s-c1/release.html", "s-c1")
   t.frame()
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31777 = w5_overlays_open(); let __mbt_aa_31778 = base + 1; if !(__mbt_aa_31777 == __mbt_aa_31778) { panic("assert_eq failed at w5_overlays_wbtest.mbt:36") } }
+  { let __mbt_aa_31792 = w5_overlays_open(); let __mbt_aa_31793 = base + 1; if !(__mbt_aa_31792 == __mbt_aa_31793) { panic("assert_eq failed at w5_overlays_wbtest.mbt:36") } }
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31779 = sfbase::viz_full.get() is Option::None; if !(__mbt_aa_31779) { panic("assertion failed at w5_overlays_wbtest.mbt:39: expected true") } }
-  { let __mbt_aa_31780 = w5_overlays_open(); let __mbt_aa_31781 = base; if !(__mbt_aa_31780 == __mbt_aa_31781) { panic("assert_eq failed at w5_overlays_wbtest.mbt:40") } }
+  { let __mbt_aa_31794 = sfbase::viz_full.get() is Option::None; if !(__mbt_aa_31794) { panic("assertion failed at w5_overlays_wbtest.mbt:39: expected true") } }
+  { let __mbt_aa_31795 = w5_overlays_open(); let __mbt_aa_31796 = base; if !(__mbt_aa_31795 == __mbt_aa_31796) { panic("assert_eq failed at w5_overlays_wbtest.mbt:40") } }
 }
 
 ///|
@@ -71,22 +71,22 @@ test "W5-M: tab_full_node registers on @headless.overlays_open and dismisses on 
   t.frame()
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31782 = sfbase::tab_full.get() is Option::Some(_); if !(__mbt_aa_31782) { panic("assertion failed at w5_overlays_wbtest.mbt:56: expected true") } }
-  { let __mbt_aa_31783 = w5_overlays_open(); let __mbt_aa_31784 = base + 1; if !(__mbt_aa_31783 == __mbt_aa_31784) { panic("assert_eq failed at w5_overlays_wbtest.mbt:57") } }
+  { let __mbt_aa_31797 = sfbase::tab_full.get() is Option::Some(_); if !(__mbt_aa_31797) { panic("assertion failed at w5_overlays_wbtest.mbt:56: expected true") } }
+  { let __mbt_aa_31798 = w5_overlays_open(); let __mbt_aa_31799 = base + 1; if !(__mbt_aa_31798 == __mbt_aa_31799) { panic("assert_eq failed at w5_overlays_wbtest.mbt:57") } }
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31785 = sfbase::tab_full.get() is Option::None; if !(__mbt_aa_31785) { panic("assertion failed at w5_overlays_wbtest.mbt:60: expected true") } }
-  { let __mbt_aa_31786 = w5_overlays_open(); let __mbt_aa_31787 = base; if !(__mbt_aa_31786 == __mbt_aa_31787) { panic("assert_eq failed at w5_overlays_wbtest.mbt:61") } }
+  { let __mbt_aa_31800 = sfbase::tab_full.get() is Option::None; if !(__mbt_aa_31800) { panic("assertion failed at w5_overlays_wbtest.mbt:60: expected true") } }
+  { let __mbt_aa_31801 = w5_overlays_open(); let __mbt_aa_31802 = base; if !(__mbt_aa_31801 == __mbt_aa_31802) { panic("assert_eq failed at w5_overlays_wbtest.mbt:61") } }
   // Back dismiss
   sfbase::viz_open_full("release.html", "ws1/st1", "s-c1", "work/s-c1/release.html", "s-c1")
   t.frame()
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31788 = w5_overlays_open(); let __mbt_aa_31789 = base + 1; if !(__mbt_aa_31788 == __mbt_aa_31789) { panic("assert_eq failed at w5_overlays_wbtest.mbt:67") } }
+  { let __mbt_aa_31803 = w5_overlays_open(); let __mbt_aa_31804 = base + 1; if !(__mbt_aa_31803 == __mbt_aa_31804) { panic("assert_eq failed at w5_overlays_wbtest.mbt:67") } }
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31790 = sfbase::tab_full.get() is Option::None; if !(__mbt_aa_31790) { panic("assertion failed at w5_overlays_wbtest.mbt:70: expected true") } }
-  { let __mbt_aa_31791 = w5_overlays_open(); let __mbt_aa_31792 = base; if !(__mbt_aa_31791 == __mbt_aa_31792) { panic("assert_eq failed at w5_overlays_wbtest.mbt:71") } }
+  { let __mbt_aa_31805 = sfbase::tab_full.get() is Option::None; if !(__mbt_aa_31805) { panic("assertion failed at w5_overlays_wbtest.mbt:70: expected true") } }
+  { let __mbt_aa_31806 = w5_overlays_open(); let __mbt_aa_31807 = base; if !(__mbt_aa_31806 == __mbt_aa_31807) { panic("assert_eq failed at w5_overlays_wbtest.mbt:71") } }
 }
 
 ///|
@@ -102,18 +102,18 @@ test "W5-M: publish_layer_node registers on @headless.overlays_open and dismisse
   // Escape dismiss
   sfpages::publish_set(r, 7.0, preview)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31793 = sfpages::publish_open(); if !(__mbt_aa_31793) { panic("assertion failed at w5_overlays_wbtest.mbt:87: expected true") } }
-  { let __mbt_aa_31794 = w5_overlays_open(); let __mbt_aa_31795 = base + 1; if !(__mbt_aa_31794 == __mbt_aa_31795) { panic("assert_eq failed at w5_overlays_wbtest.mbt:88") } }
+  { let __mbt_aa_31808 = sfpages::publish_open(); if !(__mbt_aa_31808) { panic("assertion failed at w5_overlays_wbtest.mbt:87: expected true") } }
+  { let __mbt_aa_31809 = w5_overlays_open(); let __mbt_aa_31810 = base + 1; if !(__mbt_aa_31809 == __mbt_aa_31810) { panic("assert_eq failed at w5_overlays_wbtest.mbt:88") } }
   t.key(ui::key_escape)
   t.run_for(motion::dialog_out_ms + 50.0)
-  { let __mbt_aa_31796 = sfpages::publish_open(); if __mbt_aa_31796 { panic("assertion failed at w5_overlays_wbtest.mbt:91: expected false") } }
-  { let __mbt_aa_31797 = w5_overlays_open(); let __mbt_aa_31798 = base; if !(__mbt_aa_31797 == __mbt_aa_31798) { panic("assert_eq failed at w5_overlays_wbtest.mbt:92") } }
+  { let __mbt_aa_31811 = sfpages::publish_open(); if __mbt_aa_31811 { panic("assertion failed at w5_overlays_wbtest.mbt:91: expected false") } }
+  { let __mbt_aa_31812 = w5_overlays_open(); let __mbt_aa_31813 = base; if !(__mbt_aa_31812 == __mbt_aa_31813) { panic("assert_eq failed at w5_overlays_wbtest.mbt:92") } }
   // Back dismiss
   sfpages::publish_set(r, 7.0, preview)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31799 = w5_overlays_open(); let __mbt_aa_31800 = base + 1; if !(__mbt_aa_31799 == __mbt_aa_31800) { panic("assert_eq failed at w5_overlays_wbtest.mbt:96") } }
+  { let __mbt_aa_31814 = w5_overlays_open(); let __mbt_aa_31815 = base + 1; if !(__mbt_aa_31814 == __mbt_aa_31815) { panic("assert_eq failed at w5_overlays_wbtest.mbt:96") } }
   t.back()
   t.run_for(motion::dialog_out_ms + 50.0)
-  { let __mbt_aa_31801 = sfpages::publish_open(); if __mbt_aa_31801 { panic("assertion failed at w5_overlays_wbtest.mbt:99: expected false") } }
-  { let __mbt_aa_31802 = w5_overlays_open(); let __mbt_aa_31803 = base; if !(__mbt_aa_31802 == __mbt_aa_31803) { panic("assert_eq failed at w5_overlays_wbtest.mbt:100") } }
+  { let __mbt_aa_31816 = sfpages::publish_open(); if __mbt_aa_31816 { panic("assertion failed at w5_overlays_wbtest.mbt:99: expected false") } }
+  { let __mbt_aa_31817 = w5_overlays_open(); let __mbt_aa_31818 = base; if !(__mbt_aa_31817 == __mbt_aa_31818) { panic("assert_eq failed at w5_overlays_wbtest.mbt:100") } }
 }

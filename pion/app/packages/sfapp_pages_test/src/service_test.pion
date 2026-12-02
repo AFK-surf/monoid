@@ -39,7 +39,7 @@ test "a service's page: its name and station in the bar, under the page one row 
   let t = service_tester("service")
   t.frame()
   { let __mbt_aa_3939 = t.find("web") is Some(_); if !(__mbt_aa_3939) { panic("assertion failed at service_test.mbt:20: expected true") } }
-  { let __mbt_aa_3940 = t.find("对话") is Some(_); if !(__mbt_aa_3940) { panic("assertion failed at service_test.mbt:21: expected true") } }
+  { let __mbt_aa_3940 = t.query(.Link, label="对话") is Some(_); if !(__mbt_aa_3940) { panic("assertion failed at service_test.mbt:21: expected true") } }
   // back, forward, where it is with reload at its end, marking, its ⋯ (its size, how far its resources came): one row
   for key in ["后退", "前进", "刷新", "标注", "更多操作"] {
     { let __mbt_aa_3941 = t.query(.Button, label=key) is Some(_); let __mbt_aa_3942 : String = key; if !(__mbt_aa_3941) { panic("assertion failed at service_test.mbt:24: " + __mbt_aa_3942) } }

@@ -6,7 +6,7 @@
 // source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "codec"
 import "mbt_compat"
@@ -73,13 +73,13 @@ test "wave27 V1/V3: ready static video passes assert_idle() with controls visibl
   t.host_says_finger(Some(false))
   t.draw()
   t.assert_idle()
-  { let __mbt_aa_5186 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5187 : String = "controls visible at rest"; if !(__mbt_aa_5186) { panic("assertion failed at player_redesign_wbtest.mbt:58: " + __mbt_aa_5187) } }
+  { let __mbt_aa_5274 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5275 : String = "controls visible at rest"; if !(__mbt_aa_5274) { panic("assertion failed at player_redesign_wbtest.mbt:58: " + __mbt_aa_5275) } }
   // Opening phase (state == 0): locked, a click alone does not hide them.
   let to = player_tester(false, "a.mp4", [], [], [], pin=player::MediaStatus::{ ..pinned(0.0), state: 0, playing: false })
   to.host_says_finger(Some(false))
   to.draw()
   hide_by_tap(to, 640.0, 400.0)
-  { let __mbt_aa_5188 = to.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5189 : String = "Opening keeps controls visible"; if !(__mbt_aa_5188) { panic("assertion failed at player_redesign_wbtest.mbt:64: " + __mbt_aa_5189) } }
+  { let __mbt_aa_5276 = to.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5277 : String = "Opening keeps controls visible"; if !(__mbt_aa_5276) { panic("assertion failed at player_redesign_wbtest.mbt:64: " + __mbt_aa_5277) } }
 }
 
 ///|
@@ -94,7 +94,7 @@ test "wave27 V3: controls never fade by themselves, Playing or Paused, mouse or 
       t.draw()
       t.assert_idle()
       t.run_for(long_rest_ms)
-      { let __mbt_aa_5190 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5191 : String = "narrow=\{narrow} playing=\{is_playing}: still shown after a long rest"; if !(__mbt_aa_5190) { panic("assertion failed at player_redesign_wbtest.mbt:79: " + __mbt_aa_5191) } }
+      { let __mbt_aa_5278 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5279 : String = "narrow=\{narrow} playing=\{is_playing}: still shown after a long rest"; if !(__mbt_aa_5278) { panic("assertion failed at player_redesign_wbtest.mbt:79: " + __mbt_aa_5279) } }
     }
   }
   // Pointer leaving the window: they stay
@@ -105,7 +105,7 @@ test "wave27 V3: controls never fade by themselves, Playing or Paused, mouse or 
   tl.draw()
   tl.move_to(-10.0, -10.0)
   tl.run_for(sleep_ms + 1.0)
-  { let __mbt_aa_5192 = tl.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5193 : String = "pointer leaving keeps them"; if !(__mbt_aa_5192) { panic("assertion failed at player_redesign_wbtest.mbt:93: " + __mbt_aa_5193) } }
+  { let __mbt_aa_5280 = tl.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5281 : String = "pointer leaving keeps them"; if !(__mbt_aa_5280) { panic("assertion failed at player_redesign_wbtest.mbt:93: " + __mbt_aa_5281) } }
 }
 
 ///|
@@ -146,9 +146,9 @@ test "wave27 V3: chrome_locked keeps controls a click alone would hide, and they
       break
     }
   }
-  { let __mbt_aa_5194 = focused_tl; let __mbt_aa_5195 : String = "Tab reached timeline slider"; if !(__mbt_aa_5194) { panic("assertion failed at player_redesign_wbtest.mbt:145: " + __mbt_aa_5195) } }
+  { let __mbt_aa_5282 = focused_tl; let __mbt_aa_5283 : String = "Tab reached timeline slider"; if !(__mbt_aa_5282) { panic("assertion failed at player_redesign_wbtest.mbt:145: " + __mbt_aa_5283) } }
   t.run_for(long_rest_ms)
-  { let __mbt_aa_5196 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5197 : String = "bar_focused locks chrome"; if !(__mbt_aa_5196) { panic("assertion failed at player_redesign_wbtest.mbt:147: " + __mbt_aa_5197) } }
+  { let __mbt_aa_5284 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5285 : String = "bar_focused locks chrome"; if !(__mbt_aa_5284) { panic("assertion failed at player_redesign_wbtest.mbt:147: " + __mbt_aa_5285) } }
   // Tab focus out of the bar to the outside button (pure unlock without clicking stage)
   let mut focused_out = false
   for _ in 0..<25 {
@@ -158,21 +158,21 @@ test "wave27 V3: chrome_locked keeps controls a click alone would hide, and they
       break
     }
   }
-  { let __mbt_aa_5198 = focused_out; let __mbt_aa_5199 : String = "Tab moved focus out of controls bar"; if !(__mbt_aa_5198) { panic("assertion failed at player_redesign_wbtest.mbt:157: " + __mbt_aa_5199) } }
+  { let __mbt_aa_5286 = focused_out; let __mbt_aa_5287 : String = "Tab moved focus out of controls bar"; if !(__mbt_aa_5286) { panic("assertion failed at player_redesign_wbtest.mbt:157: " + __mbt_aa_5287) } }
   t.draw()
   // Unlocked: still shown after a long rest
   t.run_for(long_rest_ms)
-  { let __mbt_aa_5200 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5201 : String = "unlocked: still shown after a long rest"; if !(__mbt_aa_5200) { panic("assertion failed at player_redesign_wbtest.mbt:161: " + __mbt_aa_5201) } }
+  { let __mbt_aa_5288 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5289 : String = "unlocked: still shown after a long rest"; if !(__mbt_aa_5288) { panic("assertion failed at player_redesign_wbtest.mbt:161: " + __mbt_aa_5289) } }
   // 2. screen_reader_on, Buffering, Failed, near_top, near_foot, rates, listing, audio all lock chrome (Ended not)
   let ta = player_tester(false, "a.mp4", [], [], [], pin=pinned(2000.0))
   ta.host_says_finger(Some(false))
   ta.set_screen_reader(true)
   ta.draw()
   hide_by_tap(ta, 640.0, 400.0)
-  { let __mbt_aa_5202 = ta.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5203 : String = "screen_reader_on locks chrome"; if !(__mbt_aa_5202) { panic("assertion failed at player_redesign_wbtest.mbt:171: " + __mbt_aa_5203) } }
+  { let __mbt_aa_5290 = ta.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5291 : String = "screen_reader_on locks chrome"; if !(__mbt_aa_5290) { panic("assertion failed at player_redesign_wbtest.mbt:171: " + __mbt_aa_5291) } }
   for pin_case in [
     player::MediaStatus::{ ..pinned(2000.0), buffering: true },
-    { let __mbt_su_b_5204 : player::MediaStatus = pinned(2000.0); player::MediaStatus::{ state: -1, duration: __mbt_su_b_5204.duration, position: __mbt_su_b_5204.position, buffered: __mbt_su_b_5204.buffered, playing: false, buffering: __mbt_su_b_5204.buffering, ended: __mbt_su_b_5204.ended, width: __mbt_su_b_5204.width, height: __mbt_su_b_5204.height } },
+    { let __mbt_su_b_5292 : player::MediaStatus = pinned(2000.0); player::MediaStatus::{ state: -1, duration: __mbt_su_b_5292.duration, position: __mbt_su_b_5292.position, buffered: __mbt_su_b_5292.buffered, playing: false, buffering: __mbt_su_b_5292.buffering, ended: __mbt_su_b_5292.ended, width: __mbt_su_b_5292.width, height: __mbt_su_b_5292.height } },
   ] {
     let tp = player_tester(false, "a.mp4", [], [], [], pin=pin_case)
     tp.host_says_finger(Some(false))
@@ -180,7 +180,7 @@ test "wave27 V3: chrome_locked keeps controls a click alone would hide, and they
     // (a stall locks only once it has waited)
     tp.run_for(long_rest_ms)
     hide_by_tap(tp, 640.0, 400.0)
-    { let __mbt_aa_5205 = tp.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5206 : String = "phase lock holds chrome"; if !(__mbt_aa_5205) { panic("assertion failed at player_redesign_wbtest.mbt:182: " + __mbt_aa_5206) } }
+    { let __mbt_aa_5293 = tp.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5294 : String = "phase lock holds chrome"; if !(__mbt_aa_5293) { panic("assertion failed at player_redesign_wbtest.mbt:182: " + __mbt_aa_5294) } }
   }
   // near_top & near_foot
   let th = player_tester(false, "a.mp4", [], [], [], pin=pinned(2000.0))
@@ -188,27 +188,27 @@ test "wave27 V3: chrome_locked keeps controls a click alone would hide, and they
   th.draw()
   th.move_to(640.0, 20.0)
   th.run_for(long_rest_ms)
-  { let __mbt_aa_5207 = th.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5208 : String = "near_top locks chrome"; if !(__mbt_aa_5207) { panic("assertion failed at player_redesign_wbtest.mbt:190: " + __mbt_aa_5208) } }
+  { let __mbt_aa_5295 = th.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5296 : String = "near_top locks chrome"; if !(__mbt_aa_5295) { panic("assertion failed at player_redesign_wbtest.mbt:190: " + __mbt_aa_5296) } }
   th.move_to(640.0, 760.0)
   th.run_for(long_rest_ms)
-  { let __mbt_aa_5209 = th.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5210 : String = "near_foot locks chrome"; if !(__mbt_aa_5209) { panic("assertion failed at player_redesign_wbtest.mbt:193: " + __mbt_aa_5210) } }
+  { let __mbt_aa_5297 = th.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5298 : String = "near_foot locks chrome"; if !(__mbt_aa_5297) { panic("assertion failed at player_redesign_wbtest.mbt:193: " + __mbt_aa_5298) } }
   // rates menu open (modal menu covers slider in a11y tree; verify controls time text + menu stay visible, and closing menu leaves controls visible)
   let tm = player_tester(false, "a.mp4", [], [], [], keyed=true, pin=pinned(2000.0))
   tm.host_says_finger(Some(false))
   tm.draw()
   tm.click(.Button, label="web-pages.drive.player.rate")
   tm.run_for(long_rest_ms)
-  { let __mbt_aa_5211 = speeds_open() && tm.find("0:02 / 0:10") is Some(_); let __mbt_aa_5212 : String = "rates menu locks chrome"; if !(__mbt_aa_5211) { panic("assertion failed at player_redesign_wbtest.mbt:200: " + __mbt_aa_5212) } }
+  { let __mbt_aa_5299 = speeds_open() && tm.find("0:02 / 0:10") is Some(_); let __mbt_aa_5300 : String = "rates menu locks chrome"; if !(__mbt_aa_5299) { panic("assertion failed at player_redesign_wbtest.mbt:200: " + __mbt_aa_5300) } }
   tm.key(ui::key_escape)
   tm.draw()
-  { let __mbt_aa_5213 = tm.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5214 : String = "controls still visible after closing rates menu"; if !(__mbt_aa_5213) { panic("assertion failed at player_redesign_wbtest.mbt:203: " + __mbt_aa_5214) } }
+  { let __mbt_aa_5301 = tm.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5302 : String = "controls still visible after closing rates menu"; if !(__mbt_aa_5301) { panic("assertion failed at player_redesign_wbtest.mbt:203: " + __mbt_aa_5302) } }
   // listing open
   let tl = player_tester(false, "E1.mp4", ["E1.mp4", "E2.mp4"], [], [], pin=pinned(2000.0))
   tl.host_says_finger(Some(false))
   tl.draw()
   tl.click(.Button, label="web-pages.drive.player.list")
   tl.run_for(long_rest_ms)
-  { let __mbt_aa_5215 = tl.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5216 : String = "listing locks chrome"; if !(__mbt_aa_5215) { panic("assertion failed at player_redesign_wbtest.mbt:210: " + __mbt_aa_5216) } }
+  { let __mbt_aa_5303 = tl.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5304 : String = "listing locks chrome"; if !(__mbt_aa_5303) { panic("assertion failed at player_redesign_wbtest.mbt:210: " + __mbt_aa_5304) } }
   // bottom bar timeline drag (scrubbing_ui) locks chrome
   let ts = player_tester(false, "a.mp4", [], [], [], pin=pinned(2000.0))
   ts.host_says_finger(Some(false))
@@ -216,14 +216,14 @@ test "wave27 V3: chrome_locked keeps controls a click alone would hide, and they
   let sl = ts.get(.Slider, label="web-pages.drive.player.position").rect
   ts.press_at(sl.0 + sl.2 * 0.4, sl.1 + sl.3 / 2.0)
   ts.run_for(long_rest_ms)
-  { let __mbt_aa_5217 = ts.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5218 : String = "scrubbing_ui locks chrome"; if !(__mbt_aa_5217) { panic("assertion failed at player_redesign_wbtest.mbt:218: " + __mbt_aa_5218) } }
+  { let __mbt_aa_5305 = ts.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5306 : String = "scrubbing_ui locks chrome"; if !(__mbt_aa_5305) { panic("assertion failed at player_redesign_wbtest.mbt:218: " + __mbt_aa_5306) } }
   ts.release(sl.0 + sl.2 * 0.4, sl.1 + sl.3 / 2.0)
   // audio stays visible
   let tau = player_tester(false, "song.mp3", [], [], [], kind="audio", pin=pinned(2000.0))
   tau.host_says_finger(Some(false))
   tau.draw()
   hide_by_tap(tau, 640.0, 400.0)
-  { let __mbt_aa_5219 = tau.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5220 : String = "audio locks chrome"; if !(__mbt_aa_5219) { panic("assertion failed at player_redesign_wbtest.mbt:225: " + __mbt_aa_5220) } }
+  { let __mbt_aa_5307 = tau.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5308 : String = "audio locks chrome"; if !(__mbt_aa_5307) { panic("assertion failed at player_redesign_wbtest.mbt:225: " + __mbt_aa_5308) } }
 }
 
 ///|
@@ -238,14 +238,14 @@ test "controls hidden as it plays stay hidden as it reaches its end, a tap alone
     t.draw()
     let (x, y) = if narrow { (195.0, 300.0) } else { (640.0, 400.0) }
     hide_by_tap(t, x, y)
-    { let __mbt_aa_5221 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5222 : String = "narrow=\{narrow}: hidden"; if !(__mbt_aa_5221) { panic("assertion failed at player_redesign_wbtest.mbt:240: " + __mbt_aa_5222) } }
+    { let __mbt_aa_5309 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5310 : String = "narrow=\{narrow}: hidden"; if !(__mbt_aa_5309) { panic("assertion failed at player_redesign_wbtest.mbt:240: " + __mbt_aa_5310) } }
     t.set_player(1, position=10000.0, duration=10000.0, playing=false, ended=true)
     t.draw()
     t.run_for(long_rest_ms)
-    { let __mbt_aa_5223 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5224 : String = "narrow=\{narrow}: still hidden at its end"; if !(__mbt_aa_5223) { panic("assertion failed at player_redesign_wbtest.mbt:244: " + __mbt_aa_5224) } }
+    { let __mbt_aa_5311 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5312 : String = "narrow=\{narrow}: still hidden at its end"; if !(__mbt_aa_5311) { panic("assertion failed at player_redesign_wbtest.mbt:244: " + __mbt_aa_5312) } }
     t.tap(x, y)
     t.run_for(ui::double_tap_ms + player::media_wake_ms + 10.0)
-    { let __mbt_aa_5225 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5226 : String = "narrow=\{narrow}: a tap brings them back at its end"; if !(__mbt_aa_5225) { panic("assertion failed at player_redesign_wbtest.mbt:250: " + __mbt_aa_5226) } }
+    { let __mbt_aa_5313 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5314 : String = "narrow=\{narrow}: a tap brings them back at its end"; if !(__mbt_aa_5313) { panic("assertion failed at player_redesign_wbtest.mbt:250: " + __mbt_aa_5314) } }
   }
 }
 
@@ -262,61 +262,61 @@ test "wave27 V3: desktop click alone shows or hides controls, a double click pla
   t.move_to(640.0, 400.0)
   t.draw()
   hide_by_tap(t, 640.0, 400.0)
-  { let __mbt_aa_5227 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5228 : String = "controls hidden"; if !(__mbt_aa_5227) { panic("assertion failed at player_redesign_wbtest.mbt:270: " + __mbt_aa_5228) } }
+  { let __mbt_aa_5315 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5316 : String = "controls hidden"; if !(__mbt_aa_5315) { panic("assertion failed at player_redesign_wbtest.mbt:270: " + __mbt_aa_5316) } }
   // 1. A click alone while hidden: no play/pause; the controls come once a double click's time has gone with no second
   let c0 = count_play_pause(t)
   t.tap(640.0, 400.0)
-  { let __mbt_aa_5229 = count_play_pause(t); let __mbt_aa_5230 = c0; let __mbt_aa_5231 : String = "a click alone never plays or pauses"; if !(__mbt_aa_5229 == __mbt_aa_5230) { panic("assert_eq failed at player_redesign_wbtest.mbt:274" + ": " + __mbt_aa_5231) } }
+  { let __mbt_aa_5317 = count_play_pause(t); let __mbt_aa_5318 = c0; let __mbt_aa_5319 : String = "a click alone never plays or pauses"; if !(__mbt_aa_5317 == __mbt_aa_5318) { panic("assert_eq failed at player_redesign_wbtest.mbt:274" + ": " + __mbt_aa_5319) } }
   t.run_for(double_ms - 1.0)
-  { let __mbt_aa_5232 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5233 : String = "controls wait for a double click's time"; if !(__mbt_aa_5232) { panic("assertion failed at player_redesign_wbtest.mbt:276: " + __mbt_aa_5233) } }
+  { let __mbt_aa_5320 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5321 : String = "controls wait for a double click's time"; if !(__mbt_aa_5320) { panic("assertion failed at player_redesign_wbtest.mbt:276: " + __mbt_aa_5321) } }
   t.run_for(1.0 + player::media_wake_ms + 10.0)
-  { let __mbt_aa_5234 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5235 : String = "a click alone shows hidden controls"; if !(__mbt_aa_5234) { panic("assertion failed at player_redesign_wbtest.mbt:278: " + __mbt_aa_5235) } }
+  { let __mbt_aa_5322 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5323 : String = "a click alone shows hidden controls"; if !(__mbt_aa_5322) { panic("assertion failed at player_redesign_wbtest.mbt:278: " + __mbt_aa_5323) } }
   // ... and another alone hides them again
   t.tap(640.0, 400.0)
   t.run_for(double_ms + sleep_ms + 10.0)
-  { let __mbt_aa_5236 = count_play_pause(t); let __mbt_aa_5237 = c0; let __mbt_aa_5238 : String = "a click alone never plays or pauses"; if !(__mbt_aa_5236 == __mbt_aa_5237) { panic("assert_eq failed at player_redesign_wbtest.mbt:282" + ": " + __mbt_aa_5238) } }
-  { let __mbt_aa_5239 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5240 : String = "a click alone hides shown controls"; if !(__mbt_aa_5239) { panic("assertion failed at player_redesign_wbtest.mbt:283: " + __mbt_aa_5240) } }
+  { let __mbt_aa_5324 = count_play_pause(t); let __mbt_aa_5325 = c0; let __mbt_aa_5326 : String = "a click alone never plays or pauses"; if !(__mbt_aa_5324 == __mbt_aa_5325) { panic("assert_eq failed at player_redesign_wbtest.mbt:282" + ": " + __mbt_aa_5326) } }
+  { let __mbt_aa_5327 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5328 : String = "a click alone hides shown controls"; if !(__mbt_aa_5327) { panic("assertion failed at player_redesign_wbtest.mbt:283: " + __mbt_aa_5328) } }
   // 2. A double click in the middle while hidden: pauses at its second, controls stay hidden, its feedback shown
   t.tap(640.0, 400.0)
   t.advance(double_ms / 4.0)
   t.tap(640.0, 400.0)
-  { let __mbt_aa_5241 = count_play_pause(t); let __mbt_aa_5242 = c0 + 1; let __mbt_aa_5243 : String = "double click in the middle pauses"; if !(__mbt_aa_5241 == __mbt_aa_5242) { panic("assert_eq failed at player_redesign_wbtest.mbt:288" + ": " + __mbt_aa_5243) } }
-  { let __mbt_aa_5244 = t.find("android-misc.drive.player.paused") is Some(_); let __mbt_aa_5245 : String = "center feedback shown"; if !(__mbt_aa_5244) { panic("assertion failed at player_redesign_wbtest.mbt:289: " + __mbt_aa_5245) } }
+  { let __mbt_aa_5329 = count_play_pause(t); let __mbt_aa_5330 = c0 + 1; let __mbt_aa_5331 : String = "double click in the middle pauses"; if !(__mbt_aa_5329 == __mbt_aa_5330) { panic("assert_eq failed at player_redesign_wbtest.mbt:288" + ": " + __mbt_aa_5331) } }
+  { let __mbt_aa_5332 = t.find("android-misc.drive.player.paused") is Some(_); let __mbt_aa_5333 : String = "center feedback shown"; if !(__mbt_aa_5332) { panic("assertion failed at player_redesign_wbtest.mbt:289: " + __mbt_aa_5333) } }
   t.run_for(double_ms + 10.0)
-  { let __mbt_aa_5246 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5247 : String = "double click does not wake controls"; if !(__mbt_aa_5246) { panic("assertion failed at player_redesign_wbtest.mbt:291: " + __mbt_aa_5247) } }
+  { let __mbt_aa_5334 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5335 : String = "double click does not wake controls"; if !(__mbt_aa_5334) { panic("assertion failed at player_redesign_wbtest.mbt:291: " + __mbt_aa_5335) } }
   t.run_for(player::media_note_ms)
-  { let __mbt_aa_5248 = t.find("android-misc.drive.player.paused") is Option::None; let __mbt_aa_5249 : String = "center feedback gone"; if !(__mbt_aa_5248) { panic("assertion failed at player_redesign_wbtest.mbt:293: " + __mbt_aa_5249) } }
+  { let __mbt_aa_5336 = t.find("android-misc.drive.player.paused") is Option::None; let __mbt_aa_5337 : String = "center feedback gone"; if !(__mbt_aa_5336) { panic("assertion failed at player_redesign_wbtest.mbt:293: " + __mbt_aa_5337) } }
   // 3. Space and K while hidden: play/pause silently without waking controls
   let c1 = count_play_pause(t)
   t.key(ui::key_space)
-  { let __mbt_aa_5250 = count_play_pause(t); let __mbt_aa_5251 = c1 + 1; let __mbt_aa_5252 : String = "Space toggles play/pause"; if !(__mbt_aa_5250 == __mbt_aa_5251) { panic("assert_eq failed at player_redesign_wbtest.mbt:297" + ": " + __mbt_aa_5252) } }
-  { let __mbt_aa_5253 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5254 : String = "Space does not wake hidden controls"; if !(__mbt_aa_5253) { panic("assertion failed at player_redesign_wbtest.mbt:298: " + __mbt_aa_5254) } }
+  { let __mbt_aa_5338 = count_play_pause(t); let __mbt_aa_5339 = c1 + 1; let __mbt_aa_5340 : String = "Space toggles play/pause"; if !(__mbt_aa_5338 == __mbt_aa_5339) { panic("assert_eq failed at player_redesign_wbtest.mbt:297" + ": " + __mbt_aa_5340) } }
+  { let __mbt_aa_5341 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5342 : String = "Space does not wake hidden controls"; if !(__mbt_aa_5341) { panic("assertion failed at player_redesign_wbtest.mbt:298: " + __mbt_aa_5342) } }
   t.key(ui::key_of_char('k'))
-  { let __mbt_aa_5255 = count_play_pause(t); let __mbt_aa_5256 = c1 + 2; let __mbt_aa_5257 : String = "K toggles play/pause"; if !(__mbt_aa_5255 == __mbt_aa_5256) { panic("assert_eq failed at player_redesign_wbtest.mbt:300" + ": " + __mbt_aa_5257) } }
-  { let __mbt_aa_5258 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5259 : String = "K does not wake hidden controls"; if !(__mbt_aa_5258) { panic("assertion failed at player_redesign_wbtest.mbt:301: " + __mbt_aa_5259) } }
+  { let __mbt_aa_5343 = count_play_pause(t); let __mbt_aa_5344 = c1 + 2; let __mbt_aa_5345 : String = "K toggles play/pause"; if !(__mbt_aa_5343 == __mbt_aa_5344) { panic("assert_eq failed at player_redesign_wbtest.mbt:300" + ": " + __mbt_aa_5345) } }
+  { let __mbt_aa_5346 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5347 : String = "K does not wake hidden controls"; if !(__mbt_aa_5346) { panic("assertion failed at player_redesign_wbtest.mbt:301: " + __mbt_aa_5347) } }
   // Still hidden, then verify non-silent shortcut (J) wakes hidden controls
-  { let __mbt_aa_5260 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5261 : String = "controls hidden before J"; if !(__mbt_aa_5260) { panic("assertion failed at player_redesign_wbtest.mbt:303: " + __mbt_aa_5261) } }
+  { let __mbt_aa_5348 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5349 : String = "controls hidden before J"; if !(__mbt_aa_5348) { panic("assertion failed at player_redesign_wbtest.mbt:303: " + __mbt_aa_5349) } }
   t.key(ui::key_of_char('j'))
   t.draw()
-  { let __mbt_aa_5262 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5263 : String = "J wakes hidden controls"; if !(__mbt_aa_5262) { panic("assertion failed at player_redesign_wbtest.mbt:306: " + __mbt_aa_5263) } }
+  { let __mbt_aa_5350 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5351 : String = "J wakes hidden controls"; if !(__mbt_aa_5350) { panic("assertion failed at player_redesign_wbtest.mbt:306: " + __mbt_aa_5351) } }
   // Shift+Tab also wakes hidden controls
   hide_by_tap(t, 640.0, 400.0)
-  { let __mbt_aa_5264 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5265 : String = "controls hidden before Shift+Tab"; if !(__mbt_aa_5264) { panic("assertion failed at player_redesign_wbtest.mbt:309: " + __mbt_aa_5265) } }
+  { let __mbt_aa_5352 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5353 : String = "controls hidden before Shift+Tab"; if !(__mbt_aa_5352) { panic("assertion failed at player_redesign_wbtest.mbt:309: " + __mbt_aa_5353) } }
   t.key(ui::key_tab, mods=ui::mod_shift_key)
   t.run_for(viewer_bar_ms + 10.0)
-  { let __mbt_aa_5266 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5267 : String = "Shift+Tab wakes hidden controls"; if !(__mbt_aa_5266) { panic("assertion failed at player_redesign_wbtest.mbt:312: " + __mbt_aa_5267) } }
+  { let __mbt_aa_5354 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5355 : String = "Shift+Tab wakes hidden controls"; if !(__mbt_aa_5354) { panic("assertion failed at player_redesign_wbtest.mbt:312: " + __mbt_aa_5355) } }
   // 4. Open listing, click stage: closes listing only (no play/pause, controls stay), and is no first of a double click
   t.click(.Button, label="web-pages.drive.player.list")
   t.draw()
   let c3 = count_play_pause(t)
   t.tap(400.0, 400.0)
-  { let __mbt_aa_5268 = count_play_pause(t); let __mbt_aa_5269 = c3; let __mbt_aa_5270 : String = "click with listing open closes listing without play/pause"; if !(__mbt_aa_5268 == __mbt_aa_5269) { panic("assert_eq failed at player_redesign_wbtest.mbt:318" + ": " + __mbt_aa_5270) } }
+  { let __mbt_aa_5356 = count_play_pause(t); let __mbt_aa_5357 = c3; let __mbt_aa_5358 : String = "click with listing open closes listing without play/pause"; if !(__mbt_aa_5356 == __mbt_aa_5357) { panic("assert_eq failed at player_redesign_wbtest.mbt:318" + ": " + __mbt_aa_5358) } }
   t.advance(double_ms / 4.0)
   t.tap(640.0, 400.0)
-  { let __mbt_aa_5271 = count_play_pause(t); let __mbt_aa_5272 = c3; let __mbt_aa_5273 : String = "the click after closing the listing is a first, not a second"; if !(__mbt_aa_5271 == __mbt_aa_5272) { panic("assert_eq failed at player_redesign_wbtest.mbt:321" + ": " + __mbt_aa_5273) } }
+  { let __mbt_aa_5359 = count_play_pause(t); let __mbt_aa_5360 = c3; let __mbt_aa_5361 : String = "the click after closing the listing is a first, not a second"; if !(__mbt_aa_5359 == __mbt_aa_5360) { panic("assert_eq failed at player_redesign_wbtest.mbt:321" + ": " + __mbt_aa_5361) } }
   t.advance(double_ms / 4.0)
   t.tap(640.0, 400.0)
-  { let __mbt_aa_5274 = count_play_pause(t); let __mbt_aa_5275 = c3 + 1; let __mbt_aa_5276 : String = "a double click after closing the listing plays/pauses"; if !(__mbt_aa_5274 == __mbt_aa_5275) { panic("assert_eq failed at player_redesign_wbtest.mbt:324" + ": " + __mbt_aa_5276) } }
+  { let __mbt_aa_5362 = count_play_pause(t); let __mbt_aa_5363 = c3 + 1; let __mbt_aa_5364 : String = "a double click after closing the listing plays/pauses"; if !(__mbt_aa_5362 == __mbt_aa_5363) { panic("assert_eq failed at player_redesign_wbtest.mbt:324" + ": " + __mbt_aa_5364) } }
   // 5. Ended (no next): a double click in the middle replays (seek 0 + play)
   let te = player_tester(false, "only.mp4", ["only.mp4"], [], [])
   te.host_says_finger(Some(false))
@@ -327,9 +327,9 @@ test "wave27 V3: desktop click alone shows or hides controls, a double click pla
   te.tap(640.0, 400.0)
   te.advance(double_ms / 4.0)
   te.tap(640.0, 400.0)
-  let after = ({ let __mbt_sl_5277 = te.views(); mbt_compat::array_slice_clamp(__mbt_sl_5277, before_v, __mbt_sl_5277.length()) })
-  { let __mbt_aa_5278 = after.contains("control 1 3 0"); let __mbt_aa_5279 : String = "Ended double click seeks to 0"; if !(__mbt_aa_5278) { panic("assertion failed at player_redesign_wbtest.mbt:336: " + __mbt_aa_5279) } }
-  { let __mbt_aa_5280 = mbt_compat::arr_iter(after).any(fn(l) { l.starts_with("control 1 1") }); let __mbt_aa_5281 : String = "Ended double click plays"; if !(__mbt_aa_5280) { panic("assertion failed at player_redesign_wbtest.mbt:337: " + __mbt_aa_5281) } }
+  let after = ({ let __mbt_sl_5365 = te.views(); mbt_compat::array_slice_clamp(__mbt_sl_5365, before_v, __mbt_sl_5365.length()) })
+  { let __mbt_aa_5366 = after.contains("control 1 3 0"); let __mbt_aa_5367 : String = "Ended double click seeks to 0"; if !(__mbt_aa_5366) { panic("assertion failed at player_redesign_wbtest.mbt:336: " + __mbt_aa_5367) } }
+  { let __mbt_aa_5368 = mbt_compat::arr_iter(after).any(fn(l) { l.starts_with("control 1 1") }); let __mbt_aa_5369 : String = "Ended double click plays"; if !(__mbt_aa_5368) { panic("assertion failed at player_redesign_wbtest.mbt:337: " + __mbt_aa_5369) } }
 }
 
 ///|
@@ -341,15 +341,15 @@ test "wave27 V2: wide touch gets AlongTime without raising bottom bar; narrow mo
   tw.draw()
   tw.tap(640.0, 400.0)
   tw.run_for(playing_for("k").media.times().1 + sleep_ms + 20.0)
-  { let __mbt_aa_5282 = tw.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5283 : String = "wide touch tap hides controls"; if !(__mbt_aa_5282) { panic("assertion failed at player_redesign_wbtest.mbt:349: " + __mbt_aa_5283) } }
+  { let __mbt_aa_5370 = tw.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5371 : String = "wide touch tap hides controls"; if !(__mbt_aa_5370) { panic("assertion failed at player_redesign_wbtest.mbt:349: " + __mbt_aa_5371) } }
   tw.press_at(400.0, 400.0)
   tw.move_to(430.0, 400.0)
   tw.move_to(530.0, 400.0)
   tw.draw()
-  { let __mbt_aa_5284 = told(tw, 9, value="1"); let __mbt_aa_5285 : String = "wide touch horizontal drag enters scrub"; if !(__mbt_aa_5284) { panic("assertion failed at player_redesign_wbtest.mbt:354: " + __mbt_aa_5285) } }
-  { let __mbt_aa_5286 = tw.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5287 : String = "AlongTime must not raise hidden bottom bar"; if !(__mbt_aa_5286) { panic("assertion failed at player_redesign_wbtest.mbt:355: " + __mbt_aa_5287) } }
+  { let __mbt_aa_5372 = told(tw, 9, value="1"); let __mbt_aa_5373 : String = "wide touch horizontal drag enters scrub"; if !(__mbt_aa_5372) { panic("assertion failed at player_redesign_wbtest.mbt:354: " + __mbt_aa_5373) } }
+  { let __mbt_aa_5374 = tw.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5375 : String = "AlongTime must not raise hidden bottom bar"; if !(__mbt_aa_5374) { panic("assertion failed at player_redesign_wbtest.mbt:355: " + __mbt_aa_5375) } }
   tw.release(530.0, 400.0)
-  { let __mbt_aa_5288 = told(tw, 9, value="0"); let __mbt_aa_5289 : String = "wide touch release ends scrub"; if !(__mbt_aa_5288) { panic("assertion failed at player_redesign_wbtest.mbt:357: " + __mbt_aa_5289) } }
+  { let __mbt_aa_5376 = told(tw, 9, value="0"); let __mbt_aa_5377 : String = "wide touch release ends scrub"; if !(__mbt_aa_5376) { panic("assertion failed at player_redesign_wbtest.mbt:357: " + __mbt_aa_5377) } }
   // 2. Narrow (390x844) + Mouse: a click alone hides the controls, a double click in the middle plays/pauses
   let tn = player_tester(true, "a.mp4", [], [], [])
   tn.host_says_finger(Some(false))
@@ -357,12 +357,12 @@ test "wave27 V2: wide touch gets AlongTime without raising bottom bar; narrow mo
   let c0 = count_play_pause(tn)
   tn.tap(195.0, 400.0)
   tn.run_for(ui::double_tap_ms + sleep_ms + 20.0)
-  { let __mbt_aa_5290 = count_play_pause(tn); let __mbt_aa_5291 = c0; let __mbt_aa_5292 : String = "narrow mouse click alone never plays/pauses"; if !(__mbt_aa_5290 == __mbt_aa_5291) { panic("assert_eq failed at player_redesign_wbtest.mbt:365" + ": " + __mbt_aa_5292) } }
-  { let __mbt_aa_5293 = tn.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5294 : String = "narrow mouse click alone hides controls"; if !(__mbt_aa_5293) { panic("assertion failed at player_redesign_wbtest.mbt:366: " + __mbt_aa_5294) } }
+  { let __mbt_aa_5378 = count_play_pause(tn); let __mbt_aa_5379 = c0; let __mbt_aa_5380 : String = "narrow mouse click alone never plays/pauses"; if !(__mbt_aa_5378 == __mbt_aa_5379) { panic("assert_eq failed at player_redesign_wbtest.mbt:365" + ": " + __mbt_aa_5380) } }
+  { let __mbt_aa_5381 = tn.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5382 : String = "narrow mouse click alone hides controls"; if !(__mbt_aa_5381) { panic("assertion failed at player_redesign_wbtest.mbt:366: " + __mbt_aa_5382) } }
   tn.tap(195.0, 400.0)
   tn.advance(ui::double_tap_ms / 4.0)
   tn.tap(195.0, 400.0)
-  { let __mbt_aa_5295 = count_play_pause(tn); let __mbt_aa_5296 = c0 + 1; let __mbt_aa_5297 : String = "narrow mouse double click plays/pauses"; if !(__mbt_aa_5295 == __mbt_aa_5296) { panic("assert_eq failed at player_redesign_wbtest.mbt:370" + ": " + __mbt_aa_5297) } }
+  { let __mbt_aa_5383 = count_play_pause(tn); let __mbt_aa_5384 = c0 + 1; let __mbt_aa_5385 : String = "narrow mouse double click plays/pauses"; if !(__mbt_aa_5383 == __mbt_aa_5384) { panic("assert_eq failed at player_redesign_wbtest.mbt:370" + ": " + __mbt_aa_5385) } }
 }
 
 ///|
@@ -379,19 +379,19 @@ test "wave27 V1: cue_node paint-layer offset has laid == 0 on fade-out and mid-f
   t.tree_frames_from_now()
   t.run_for(sleep_ms / 2.0)
   for f in t.tree_frames() {
-    { let __mbt_aa_5298 = f.laid; let __mbt_aa_5299 = 0; let __mbt_aa_5300 : String = "cue fade-out must have laid == 0: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_5298 == __mbt_aa_5299) { panic("assert_eq failed at player_redesign_wbtest.mbt:387" + ": " + __mbt_aa_5300) } }
+    { let __mbt_aa_5386 = f.laid; let __mbt_aa_5387 = 0; let __mbt_aa_5388 : String = "cue fade-out must have laid == 0: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_5386 == __mbt_aa_5387) { panic("assert_eq failed at player_redesign_wbtest.mbt:387" + ": " + __mbt_aa_5388) } }
   }
   let y_mid = mbt_compat::opt_unwrap(t.find("第一行字幕")).1
-  { let __mbt_aa_5301 = y_mid > y_up + 5.0; let __mbt_aa_5302 : String = "cue moved down mid-fade: y_up=\{mbt_compat::double_to_string(y_up)}, y_mid=\{mbt_compat::double_to_string(y_mid)}"; if !(__mbt_aa_5301) { panic("assertion failed at player_redesign_wbtest.mbt:390: " + __mbt_aa_5302) } }
+  { let __mbt_aa_5389 = y_mid > y_up + 5.0; let __mbt_aa_5390 : String = "cue moved down mid-fade: y_up=\{mbt_compat::double_to_string(y_up)}, y_mid=\{mbt_compat::double_to_string(y_mid)}"; if !(__mbt_aa_5389) { panic("assertion failed at player_redesign_wbtest.mbt:390: " + __mbt_aa_5390) } }
   // Reverse mid-fade by a key that wakes them (J) -> laid == 0 and moves back up smoothly
   t.key(ui::key_of_char('j'))
   t.tree_frames_from_now()
   t.run_for(player::media_wake_ms + 10.0)
   for f in t.tree_frames() {
-    { let __mbt_aa_5303 = f.laid; let __mbt_aa_5304 = 0; let __mbt_aa_5305 : String = "cue mid-fade reversal must have laid == 0: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_5303 == __mbt_aa_5304) { panic("assert_eq failed at player_redesign_wbtest.mbt:396" + ": " + __mbt_aa_5305) } }
+    { let __mbt_aa_5391 = f.laid; let __mbt_aa_5392 = 0; let __mbt_aa_5393 : String = "cue mid-fade reversal must have laid == 0: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_5391 == __mbt_aa_5392) { panic("assert_eq failed at player_redesign_wbtest.mbt:396" + ": " + __mbt_aa_5393) } }
   }
   let y_back = mbt_compat::opt_unwrap(t.find("第一行字幕")).1
-  { let __mbt_aa_5306 = (y_back - y_up).abs() < 1.0; let __mbt_aa_5307 : String = "cue returned smoothly to raised position: \{mbt_compat::double_to_string(y_back)} vs \{mbt_compat::double_to_string(y_up)}"; if !(__mbt_aa_5306) { panic("assertion failed at player_redesign_wbtest.mbt:399: " + __mbt_aa_5307) } }
+  { let __mbt_aa_5394 = (y_back - y_up).abs() < 1.0; let __mbt_aa_5395 : String = "cue returned smoothly to raised position: \{mbt_compat::double_to_string(y_back)} vs \{mbt_compat::double_to_string(y_up)}"; if !(__mbt_aa_5394) { panic("assertion failed at player_redesign_wbtest.mbt:399: " + __mbt_aa_5395) } }
   // Open 选集 docked panel: BOTH lines' actual drawn right edges stay strictly left of docked panel (1280 - desk_panel_w)
   t.click(.Button, label="web-pages.drive.player.list")
   t.draw()
@@ -399,8 +399,8 @@ test "wave27 V1: cue_node paint-layer offset has laid == 0 on fade-out and mid-f
   for line in ["第一行字幕", "第二行字幕"] {
     match t.rect_of(line) {
       Some((rx, _, rw, _)) =>
-      { let __mbt_aa_5308 = rx + rw <= list_left; let __mbt_aa_5309 : String = "cue line \{line} right edge \{mbt_compat::double_to_string(rx + rw)} must stay <= \{mbt_compat::double_to_string(list_left)}"; if !(__mbt_aa_5308) { panic("assertion failed at player_redesign_wbtest.mbt:407: " + __mbt_aa_5309) } }
-      Option::None => { let __mbt_aa_5310 = "cue line \{line} must be drawn"; panic("abort: fail at player_redesign_wbtest.mbt:408: " + __mbt_aa_5310) }
+      { let __mbt_aa_5396 = rx + rw <= list_left; let __mbt_aa_5397 : String = "cue line \{line} right edge \{mbt_compat::double_to_string(rx + rw)} must stay <= \{mbt_compat::double_to_string(list_left)}"; if !(__mbt_aa_5396) { panic("assertion failed at player_redesign_wbtest.mbt:407: " + __mbt_aa_5397) } }
+      Option::None => { let __mbt_aa_5398 = "cue line \{line} must be drawn"; panic("abort: fail at player_redesign_wbtest.mbt:408: " + __mbt_aa_5398) }
     }
   }
 }
@@ -415,13 +415,13 @@ test "wave27 V4: touch AlongTime VFR frame stepping, zero downgrade jump, empty-
   // Start at 33ms, drag right past touch_slop to lock AlongTime (no slop jump)
   t.press_at(100.0, 300.0)
   t.move_to(120.0, 300.0) // lock AlongTime at x=120, y=300 (scrub_pos = 33.0)
-  { let __mbt_aa_5311 = told(t, 3, value="33"); let __mbt_aa_5312 : String = "locked at 33ms without slop jump"; if !(__mbt_aa_5311) { panic("assertion failed at player_redesign_wbtest.mbt:423: " + __mbt_aa_5312) } }
+  { let __mbt_aa_5399 = told(t, 3, value="33"); let __mbt_aa_5400 : String = "locked at 33ms without slop jump"; if !(__mbt_aa_5399) { panic("assertion failed at player_redesign_wbtest.mbt:423: " + __mbt_aa_5400) } }
   // Pull down 100pt (>= 96pt) to enter gear 2 (逐帧); top bar is visible so HUD clears top bar (y > 48pt)
   t.move_to(120.0, 400.0)
   t.draw()
   match t.find("逐帧") {
-    Some((_, hud_y)) => { let __mbt_aa_5313 = hud_y > ui::Space::S12.px(); let __mbt_aa_5314 : String = "HUD clears visible top bar: y=\{mbt_compat::double_to_string(hud_y)}"; if !(__mbt_aa_5313) { panic("assertion failed at player_redesign_wbtest.mbt:428: " + __mbt_aa_5314) } }
-    Option::None => { let __mbt_aa_5315 = "gear 2 with real frames shows 逐帧"; panic("abort: fail at player_redesign_wbtest.mbt:429: " + __mbt_aa_5315) }
+    Some((_, hud_y)) => { let __mbt_aa_5401 = hud_y > ui::Space::S12.px(); let __mbt_aa_5402 : String = "HUD clears visible top bar: y=\{mbt_compat::double_to_string(hud_y)}"; if !(__mbt_aa_5401) { panic("assertion failed at player_redesign_wbtest.mbt:428: " + __mbt_aa_5402) } }
+    Option::None => { let __mbt_aa_5403 = "gear 2 with real frames shows 逐帧"; panic("abort: fail at player_redesign_wbtest.mbt:429: " + __mbt_aa_5403) }
   }
   // 8 x +1pt -> steps 1 frame from 33ms to 120ms
   let h0 = t.haptics().length()
@@ -429,33 +429,33 @@ test "wave27 V4: touch AlongTime VFR frame stepping, zero downgrade jump, empty-
     t.move_to(120.0 + k.to_double(), 400.0)
   }
   t.draw()
-  { let __mbt_aa_5316 = told(t, 3, value="120"); let __mbt_aa_5317 : String = "8x1pt steps 33->120ms"; if !(__mbt_aa_5316) { panic("assertion failed at player_redesign_wbtest.mbt:437: " + __mbt_aa_5317) } }
-  { let __mbt_aa_5318 = t.haptics().length(); let __mbt_aa_5319 = h0 + 1; let __mbt_aa_5320 : String = "exact 1 haptic on crossing 1 frame"; if !(__mbt_aa_5318 == __mbt_aa_5319) { panic("assert_eq failed at player_redesign_wbtest.mbt:438" + ": " + __mbt_aa_5320) } }
+  { let __mbt_aa_5404 = told(t, 3, value="120"); let __mbt_aa_5405 : String = "8x1pt steps 33->120ms"; if !(__mbt_aa_5404) { panic("assertion failed at player_redesign_wbtest.mbt:437: " + __mbt_aa_5405) } }
+  { let __mbt_aa_5406 = t.haptics().length(); let __mbt_aa_5407 = h0 + 1; let __mbt_aa_5408 : String = "exact 1 haptic on crossing 1 frame"; if !(__mbt_aa_5406 == __mbt_aa_5407) { panic("assert_eq failed at player_redesign_wbtest.mbt:438" + ": " + __mbt_aa_5408) } }
   // -8pt -> steps back 120->33ms
   t.move_to(120.0, 400.0)
   t.draw()
-  { let __mbt_aa_5321 = mbt_compat::arr_rev_iter(t.views()).find_first(fn(l) { l.starts_with("control 1 3 ") }) == Some("control 1 3 33"); let __mbt_aa_5322 : String = "-8pt steps 120->33ms"; if !(__mbt_aa_5321) { panic("assertion failed at player_redesign_wbtest.mbt:442: " + __mbt_aa_5322) } }
+  { let __mbt_aa_5409 = mbt_compat::arr_rev_iter(t.views()).find_first(fn(l) { l.starts_with("control 1 3 ") }) == Some("control 1 3 33"); let __mbt_aa_5410 : String = "-8pt steps 120->33ms"; if !(__mbt_aa_5409) { panic("assertion failed at player_redesign_wbtest.mbt:442: " + __mbt_aa_5410) } }
   // Single +16pt jumps 2 frames (33 -> 140ms) with at most 1 haptic for that event
   let h1 = t.haptics().length()
   t.move_to(136.0, 400.0)
   t.draw()
-  { let __mbt_aa_5323 = mbt_compat::arr_rev_iter(t.views()).find_first(fn(l) { l.starts_with("control 1 3 ") }) == Some("control 1 3 140"); let __mbt_aa_5324 : String = "+16pt jumps 33->140ms"; if !(__mbt_aa_5323) { panic("assertion failed at player_redesign_wbtest.mbt:447: " + __mbt_aa_5324) } }
-  { let __mbt_aa_5325 = t.haptics().length(); let __mbt_aa_5326 = h1 + 1; let __mbt_aa_5327 : String = "multi-frame single event fires at most 1 haptic"; if !(__mbt_aa_5325 == __mbt_aa_5326) { panic("assert_eq failed at player_redesign_wbtest.mbt:448" + ": " + __mbt_aa_5327) } }
+  { let __mbt_aa_5411 = mbt_compat::arr_rev_iter(t.views()).find_first(fn(l) { l.starts_with("control 1 3 ") }) == Some("control 1 3 140"); let __mbt_aa_5412 : String = "+16pt jumps 33->140ms"; if !(__mbt_aa_5411) { panic("assertion failed at player_redesign_wbtest.mbt:447: " + __mbt_aa_5412) } }
+  { let __mbt_aa_5413 = t.haptics().length(); let __mbt_aa_5414 = h1 + 1; let __mbt_aa_5415 : String = "multi-frame single event fires at most 1 haptic"; if !(__mbt_aa_5413 == __mbt_aa_5414) { panic("assert_eq failed at player_redesign_wbtest.mbt:448" + ": " + __mbt_aa_5415) } }
   // Step back to 120ms (-8pt), then pure vertical move back to gear 1 (dy = 50pt < 90pt): zero backward jump!
   t.move_to(128.0, 400.0)
   t.draw()
-  { let __mbt_aa_5328 = mbt_compat::arr_rev_iter(t.views()).find_first(fn(l) { l.starts_with("control 1 3 ") }) == Some("control 1 3 120"); if !(__mbt_aa_5328) { panic("assertion failed at player_redesign_wbtest.mbt:452: expected true") } }
+  { let __mbt_aa_5416 = mbt_compat::arr_rev_iter(t.views()).find_first(fn(l) { l.starts_with("control 1 3 ") }) == Some("control 1 3 120"); if !(__mbt_aa_5416) { panic("assertion failed at player_redesign_wbtest.mbt:452: expected true") } }
   t.move_to(128.0, 350.0)
   t.draw()
-  { let __mbt_aa_5329 = t.find("¼×") is Some(_); let __mbt_aa_5330 : String = "downgraded to gear 1 (¼×)"; if !(__mbt_aa_5329) { panic("assertion failed at player_redesign_wbtest.mbt:455: " + __mbt_aa_5330) } }
-  { let __mbt_aa_5331 = mbt_compat::arr_rev_iter(t.views()).find_first(fn(l) { l.starts_with("control 1 3 ") }) == Some("control 1 3 120"); let __mbt_aa_5332 : String = "downgrading gear 2->1 must not jump backward from 120ms"; if !(__mbt_aa_5331) { panic("assertion failed at player_redesign_wbtest.mbt:456: " + __mbt_aa_5332) } }
+  { let __mbt_aa_5417 = t.find("¼×") is Some(_); let __mbt_aa_5418 : String = "downgraded to gear 1 (¼×)"; if !(__mbt_aa_5417) { panic("assertion failed at player_redesign_wbtest.mbt:455: " + __mbt_aa_5418) } }
+  { let __mbt_aa_5419 = mbt_compat::arr_rev_iter(t.views()).find_first(fn(l) { l.starts_with("control 1 3 ") }) == Some("control 1 3 120"); let __mbt_aa_5420 : String = "downgrading gear 2->1 must not jump backward from 120ms"; if !(__mbt_aa_5419) { panic("assertion failed at player_redesign_wbtest.mbt:456: " + __mbt_aa_5420) } }
   // Hysteresis check: at dy=39pt (> 38pt) stays in gear 1; at dy=37pt (< 38pt) drops to gear 0
   t.move_to(128.0, 339.0)
   t.draw()
-  { let __mbt_aa_5333 = t.find("¼×") is Some(_); let __mbt_aa_5334 : String = "hysteresis keeps gear 1 at 39pt"; if !(__mbt_aa_5333) { panic("assertion failed at player_redesign_wbtest.mbt:463: " + __mbt_aa_5334) } }
+  { let __mbt_aa_5421 = t.find("¼×") is Some(_); let __mbt_aa_5422 : String = "hysteresis keeps gear 1 at 39pt"; if !(__mbt_aa_5421) { panic("assertion failed at player_redesign_wbtest.mbt:463: " + __mbt_aa_5422) } }
   t.move_to(128.0, 337.0)
   t.draw()
-  { let __mbt_aa_5335 = t.find("1×") is Some(_); let __mbt_aa_5336 : String = "drops to gear 0 below 38pt"; if !(__mbt_aa_5335) { panic("assertion failed at player_redesign_wbtest.mbt:466: " + __mbt_aa_5336) } }
+  { let __mbt_aa_5423 = t.find("1×") is Some(_); let __mbt_aa_5424 : String = "drops to gear 0 below 38pt"; if !(__mbt_aa_5423) { panic("assertion failed at player_redesign_wbtest.mbt:466: " + __mbt_aa_5424) } }
   t.release(128.0, 337.0)
 
   // 2. Empty frame table degrades gear 2 to 微调 (no 帧)
@@ -468,8 +468,8 @@ test "wave27 V4: touch AlongTime VFR frame stepping, zero downgrade jump, empty-
   te.move_to(120.0, 300.0)
   te.move_to(120.0, 400.0)
   te.draw()
-  { let __mbt_aa_5337 = te.find("微调") is Some(_); let __mbt_aa_5338 : String = "empty frame table shows 微调"; if !(__mbt_aa_5337) { panic("assertion failed at player_redesign_wbtest.mbt:479: " + __mbt_aa_5338) } }
-  { let __mbt_aa_5339 = te.find(" 帧") is Option::None; let __mbt_aa_5340 : String = "empty frame table must not show frame count"; if !(__mbt_aa_5339) { panic("assertion failed at player_redesign_wbtest.mbt:480: " + __mbt_aa_5340) } }
+  { let __mbt_aa_5425 = te.find("微调") is Some(_); let __mbt_aa_5426 : String = "empty frame table shows 微调"; if !(__mbt_aa_5425) { panic("assertion failed at player_redesign_wbtest.mbt:479: " + __mbt_aa_5426) } }
+  { let __mbt_aa_5427 = te.find(" 帧") is Option::None; let __mbt_aa_5428 : String = "empty frame table must not show frame count"; if !(__mbt_aa_5427) { panic("assertion failed at player_redesign_wbtest.mbt:480: " + __mbt_aa_5428) } }
   te.release(120.0, 400.0)
 
   // 3. 10s short video in ¼× fine gear = 2.5s per 390pt screen width
@@ -482,7 +482,7 @@ test "wave27 V4: touch AlongTime VFR frame stepping, zero downgrade jump, empty-
   ts.move_to(30.0, 350.0) // gear 1 (dy=50 >= 44)
   ts.move_to(30.0 + 390.0, 350.0) // +1 full screen width -> +2500ms
   ts.release(30.0 + 390.0, 350.0)
-  { let __mbt_aa_5341 = mbt_compat::arr_rev_iter(ts.views()).find_first(fn(l) { l.starts_with("control 1 3 ") }) == Some("control 1 3 2500"); let __mbt_aa_5342 : String = "10s video in 1/4x gear moves 2500ms per screen width"; if !(__mbt_aa_5341) { panic("assertion failed at player_redesign_wbtest.mbt:493: " + __mbt_aa_5342) } }
+  { let __mbt_aa_5429 = mbt_compat::arr_rev_iter(ts.views()).find_first(fn(l) { l.starts_with("control 1 3 ") }) == Some("control 1 3 2500"); let __mbt_aa_5430 : String = "10s video in 1/4x gear moves 2500ms per screen width"; if !(__mbt_aa_5429) { panic("assertion failed at player_redesign_wbtest.mbt:493: " + __mbt_aa_5430) } }
 
   // 4. Lock AlongTime then drag down 200pt: zero accidental DownClose
   let backs : Array[Int] = []
@@ -492,7 +492,7 @@ test "wave27 V4: touch AlongTime VFR frame stepping, zero downgrade jump, empty-
   td.move_to(130.0, 300.0)
   td.move_to(130.0, 520.0)
   td.release(130.0, 520.0)
-  { let __mbt_aa_5343 = backs.length(); let __mbt_aa_5344 = 0; let __mbt_aa_5345 : String = "AlongTime dragged down 200pt must never close"; if !(__mbt_aa_5343 == __mbt_aa_5344) { panic("assert_eq failed at player_redesign_wbtest.mbt:506" + ": " + __mbt_aa_5345) } }
+  { let __mbt_aa_5431 = backs.length(); let __mbt_aa_5432 = 0; let __mbt_aa_5433 : String = "AlongTime dragged down 200pt must never close"; if !(__mbt_aa_5431 == __mbt_aa_5432) { panic("assert_eq failed at player_redesign_wbtest.mbt:506" + ": " + __mbt_aa_5433) } }
 
   // 5a. Second-finger handoff (playing start): AlongTime -> 2nd finger lands -> scrub(false) strictly 1 & resumes play
   let th = player_tester(true, "a.mp4", [], [], [])
@@ -504,15 +504,15 @@ test "wave27 V4: touch AlongTime VFR frame stepping, zero downgrade jump, empty-
   th.touch_raw(0, 0, 100.0, 300.0, th.time())
   th.touch_raw(1, 0, 130.0, 300.0, th.time()) // lock AlongTime
   th.touch_raw(1, 0, 160.0, 300.0, th.time())
-  { let __mbt_aa_5346 = count_controls(th, 9, value="1") >= 1; let __mbt_aa_5347 : String = "entered scrub"; if !(__mbt_aa_5346) { panic("assertion failed at player_redesign_wbtest.mbt:518: " + __mbt_aa_5347) } }
+  { let __mbt_aa_5434 = count_controls(th, 9, value="1") >= 1; let __mbt_aa_5435 : String = "entered scrub"; if !(__mbt_aa_5434) { panic("assertion failed at player_redesign_wbtest.mbt:518: " + __mbt_aa_5435) } }
   // Second finger lands -> pairs scrub_done() once, sends play (playing start), and hands off to MoveZoom
   th.touch_raw(0, 1, 220.0, 320.0, th.time())
-  { let __mbt_aa_5348 = count_controls(th, 9, value="0"); let __mbt_aa_5349 = s0 + 1; let __mbt_aa_5350 : String = "2nd finger immediately pairs scrub(false) once"; if !(__mbt_aa_5348 == __mbt_aa_5349) { panic("assert_eq failed at player_redesign_wbtest.mbt:521" + ": " + __mbt_aa_5350) } }
-  { let __mbt_aa_5351 = count_controls(th, 1); let __mbt_aa_5352 = p0 + 1; let __mbt_aa_5353 : String = "playing-start 2nd finger handoff resumes play"; if !(__mbt_aa_5351 == __mbt_aa_5352) { panic("assert_eq failed at player_redesign_wbtest.mbt:522" + ": " + __mbt_aa_5353) } }
+  { let __mbt_aa_5436 = count_controls(th, 9, value="0"); let __mbt_aa_5437 = s0 + 1; let __mbt_aa_5438 : String = "2nd finger immediately pairs scrub(false) once"; if !(__mbt_aa_5436 == __mbt_aa_5437) { panic("assert_eq failed at player_redesign_wbtest.mbt:521" + ": " + __mbt_aa_5438) } }
+  { let __mbt_aa_5439 = count_controls(th, 1); let __mbt_aa_5440 = p0 + 1; let __mbt_aa_5441 : String = "playing-start 2nd finger handoff resumes play"; if !(__mbt_aa_5439 == __mbt_aa_5440) { panic("assert_eq failed at player_redesign_wbtest.mbt:522" + ": " + __mbt_aa_5441) } }
   th.touch_raw(1, 1, 240.0, 340.0, th.time())
   th.touch_raw(2, 1, 240.0, 340.0, th.time())
   th.touch_raw(2, 0, 160.0, 300.0, th.time())
-  { let __mbt_aa_5354 = count_controls(th, 9, value="0"); let __mbt_aa_5355 = s0 + 1; let __mbt_aa_5356 : String = "releasing both fingers must not call scrub(false) a second time"; if !(__mbt_aa_5354 == __mbt_aa_5355) { panic("assert_eq failed at player_redesign_wbtest.mbt:526" + ": " + __mbt_aa_5356) } }
+  { let __mbt_aa_5442 = count_controls(th, 9, value="0"); let __mbt_aa_5443 = s0 + 1; let __mbt_aa_5444 : String = "releasing both fingers must not call scrub(false) a second time"; if !(__mbt_aa_5442 == __mbt_aa_5443) { panic("assert_eq failed at player_redesign_wbtest.mbt:526" + ": " + __mbt_aa_5444) } }
 
   // 5b. Second-finger handoff (paused start): scrub(false) strictly 1 and must NOT send play command
   let thp = player_tester(true, "a.mp4", [], [], [])
@@ -525,11 +525,11 @@ test "wave27 V4: touch AlongTime VFR frame stepping, zero downgrade jump, empty-
   thp.touch_raw(1, 0, 130.0, 300.0, thp.time())
   thp.touch_raw(1, 0, 160.0, 300.0, thp.time())
   thp.touch_raw(0, 1, 220.0, 320.0, thp.time())
-  { let __mbt_aa_5357 = count_controls(thp, 9, value="0"); let __mbt_aa_5358 = sp0 + 1; let __mbt_aa_5359 : String = "paused-start 2nd finger pairs scrub(false) once"; if !(__mbt_aa_5357 == __mbt_aa_5358) { panic("assert_eq failed at player_redesign_wbtest.mbt:539" + ": " + __mbt_aa_5359) } }
-  { let __mbt_aa_5360 = count_controls(thp, 1); let __mbt_aa_5361 = pp0; let __mbt_aa_5362 : String = "paused-start 2nd finger handoff must not send play"; if !(__mbt_aa_5360 == __mbt_aa_5361) { panic("assert_eq failed at player_redesign_wbtest.mbt:540" + ": " + __mbt_aa_5362) } }
+  { let __mbt_aa_5445 = count_controls(thp, 9, value="0"); let __mbt_aa_5446 = sp0 + 1; let __mbt_aa_5447 : String = "paused-start 2nd finger pairs scrub(false) once"; if !(__mbt_aa_5445 == __mbt_aa_5446) { panic("assert_eq failed at player_redesign_wbtest.mbt:539" + ": " + __mbt_aa_5447) } }
+  { let __mbt_aa_5448 = count_controls(thp, 1); let __mbt_aa_5449 = pp0; let __mbt_aa_5450 : String = "paused-start 2nd finger handoff must not send play"; if !(__mbt_aa_5448 == __mbt_aa_5449) { panic("assert_eq failed at player_redesign_wbtest.mbt:540" + ": " + __mbt_aa_5450) } }
   thp.touch_raw(2, 1, 220.0, 320.0, thp.time())
   thp.touch_raw(2, 0, 160.0, 300.0, thp.time())
-  { let __mbt_aa_5363 = count_controls(thp, 9, value="0"); let __mbt_aa_5364 = sp0 + 1; let __mbt_aa_5365 : String = "paused-start release must not call scrub(false) twice"; if !(__mbt_aa_5363 == __mbt_aa_5364) { panic("assert_eq failed at player_redesign_wbtest.mbt:543" + ": " + __mbt_aa_5365) } }
+  { let __mbt_aa_5451 = count_controls(thp, 9, value="0"); let __mbt_aa_5452 = sp0 + 1; let __mbt_aa_5453 : String = "paused-start release must not call scrub(false) twice"; if !(__mbt_aa_5451 == __mbt_aa_5452) { panic("assert_eq failed at player_redesign_wbtest.mbt:543" + ": " + __mbt_aa_5453) } }
 }
 
 ///|
@@ -539,20 +539,20 @@ test "wave27 V4: touch single tap toggles awake in Paused and Playing; neither f
   let tp = player_tester(true, "a.mp4", [], [], [], pin=player::MediaStatus::{ ..pinned(2000.0), playing: false })
   tp.draw()
   tp.run_for(long_rest_ms)
-  { let __mbt_aa_5366 = tp.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5367 : String = "touch Paused does not auto-fade"; if !(__mbt_aa_5366) { panic("assertion failed at player_redesign_wbtest.mbt:553: " + __mbt_aa_5367) } }
+  { let __mbt_aa_5454 = tp.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5455 : String = "touch Paused does not auto-fade"; if !(__mbt_aa_5454) { panic("assertion failed at player_redesign_wbtest.mbt:553: " + __mbt_aa_5455) } }
   tp.tap(195.0, 400.0)
   tp.run_for(playing_for("k").media.times().1 + sleep_ms + 20.0)
-  { let __mbt_aa_5368 = tp.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5369 : String = "touch Paused tap hides controls"; if !(__mbt_aa_5368) { panic("assertion failed at player_redesign_wbtest.mbt:556: " + __mbt_aa_5369) } }
+  { let __mbt_aa_5456 = tp.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5457 : String = "touch Paused tap hides controls"; if !(__mbt_aa_5456) { panic("assertion failed at player_redesign_wbtest.mbt:556: " + __mbt_aa_5457) } }
   tp.tap(195.0, 400.0)
   tp.run_for(playing_for("k").media.times().1 + player::media_wake_ms + 20.0)
-  { let __mbt_aa_5370 = tp.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5371 : String = "touch Paused tap brings controls back"; if !(__mbt_aa_5370) { panic("assertion failed at player_redesign_wbtest.mbt:559: " + __mbt_aa_5371) } }
+  { let __mbt_aa_5458 = tp.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5459 : String = "touch Paused tap brings controls back"; if !(__mbt_aa_5458) { panic("assertion failed at player_redesign_wbtest.mbt:559: " + __mbt_aa_5459) } }
   // Touch Playing: never fades by itself either; a tap hides it
   let tplay = player_tester(true, "a.mp4", [], [], [], pin=pinned(2000.0))
   tplay.draw()
   tplay.run_for(long_rest_ms)
-  { let __mbt_aa_5372 = tplay.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5373 : String = "touch Playing still shown after a long rest"; if !(__mbt_aa_5372) { panic("assertion failed at player_redesign_wbtest.mbt:564: " + __mbt_aa_5373) } }
+  { let __mbt_aa_5460 = tplay.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5461 : String = "touch Playing still shown after a long rest"; if !(__mbt_aa_5460) { panic("assertion failed at player_redesign_wbtest.mbt:564: " + __mbt_aa_5461) } }
   hide_by_tap(tplay, 195.0, 400.0)
-  { let __mbt_aa_5374 = tplay.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5375 : String = "touch Playing tap hides controls"; if !(__mbt_aa_5374) { panic("assertion failed at player_redesign_wbtest.mbt:566: " + __mbt_aa_5375) } }
+  { let __mbt_aa_5462 = tplay.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5463 : String = "touch Playing tap hides controls"; if !(__mbt_aa_5462) { panic("assertion failed at player_redesign_wbtest.mbt:566: " + __mbt_aa_5463) } }
 }
 
 ///|
@@ -567,18 +567,18 @@ test "wave27 V1: Esc closes rates/listing first, then single Esc leaves fullscre
   t.draw()
   t.key(ui::key_escape)
   t.draw()
-  { let __mbt_aa_5376 = speeds_open(); let __mbt_aa_5377 : String = "1st Esc closes rates"; if __mbt_aa_5376 { panic("assertion failed at player_redesign_wbtest.mbt:581: " + __mbt_aa_5377) } }
-  { let __mbt_aa_5378 = backs.length(); let __mbt_aa_5379 = 0; if !(__mbt_aa_5378 == __mbt_aa_5379) { panic("assert_eq failed at player_redesign_wbtest.mbt:582") } }
+  { let __mbt_aa_5464 = speeds_open(); let __mbt_aa_5465 : String = "1st Esc closes rates"; if __mbt_aa_5464 { panic("assertion failed at player_redesign_wbtest.mbt:581: " + __mbt_aa_5465) } }
+  { let __mbt_aa_5466 = backs.length(); let __mbt_aa_5467 = 0; if !(__mbt_aa_5466 == __mbt_aa_5467) { panic("assert_eq failed at player_redesign_wbtest.mbt:582") } }
   t.key(ui::key_escape)
   t.draw()
-  { let __mbt_aa_5380 = player_listing("k"); let __mbt_aa_5381 : String = "2nd Esc closes listing"; if __mbt_aa_5380 { panic("assertion failed at player_redesign_wbtest.mbt:585: " + __mbt_aa_5381) } }
-  { let __mbt_aa_5382 = backs.length(); let __mbt_aa_5383 = 0; if !(__mbt_aa_5382 == __mbt_aa_5383) { panic("assert_eq failed at player_redesign_wbtest.mbt:586") } }
+  { let __mbt_aa_5468 = player_listing("k"); let __mbt_aa_5469 : String = "2nd Esc closes listing"; if __mbt_aa_5468 { panic("assertion failed at player_redesign_wbtest.mbt:585: " + __mbt_aa_5469) } }
+  { let __mbt_aa_5470 = backs.length(); let __mbt_aa_5471 = 0; if !(__mbt_aa_5470 == __mbt_aa_5471) { panic("assert_eq failed at player_redesign_wbtest.mbt:586") } }
   // Enter fullscreen, then single Esc leaves both fullscreen and player
   t.key(ui::key_of_char('f'))
   t.draw()
   t.key(ui::key_escape)
   t.draw()
-  { let __mbt_aa_5384 = backs.length(); let __mbt_aa_5385 = 1; let __mbt_aa_5386 : String = "single Esc leaves fullscreen and calls on_back"; if !(__mbt_aa_5384 == __mbt_aa_5385) { panic("assert_eq failed at player_redesign_wbtest.mbt:592" + ": " + __mbt_aa_5386) } }
+  { let __mbt_aa_5472 = backs.length(); let __mbt_aa_5473 = 1; let __mbt_aa_5474 : String = "single Esc leaves fullscreen and calls on_back"; if !(__mbt_aa_5472 == __mbt_aa_5473) { panic("assert_eq failed at player_redesign_wbtest.mbt:592" + ": " + __mbt_aa_5474) } }
 }
 
 ///|
@@ -593,14 +593,14 @@ test "wave27 R1: Buffering never raises chrome during AlongTime or brief stall; 
   t.draw()
   t.tap(195.0, 400.0)
   t.run_for(playing_for("k").media.times().1 + sleep_ms + step_ms)
-  { let __mbt_aa_5387 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5388 : String = "controls hidden before AlongTime"; if !(__mbt_aa_5387) { panic("assertion failed at player_redesign_wbtest.mbt:607: " + __mbt_aa_5388) } }
+  { let __mbt_aa_5475 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5476 : String = "controls hidden before AlongTime"; if !(__mbt_aa_5475) { panic("assertion failed at player_redesign_wbtest.mbt:607: " + __mbt_aa_5476) } }
   t.press_at(100.0, 300.0)
   t.move_to(130.0, 300.0)
   t.set_player(1, position=2500.0, duration=10000.0, playing=false, buffering=true)
   t.run_for(wait_ms + step_ms)
   t.move_to(180.0, 300.0)
   t.draw()
-  { let __mbt_aa_5389 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5390 : String = "buffering during AlongTime must not raise bottom bar"; if !(__mbt_aa_5389) { panic("assertion failed at player_redesign_wbtest.mbt:614: " + __mbt_aa_5390) } }
+  { let __mbt_aa_5477 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5478 : String = "buffering during AlongTime must not raise bottom bar"; if !(__mbt_aa_5477) { panic("assertion failed at player_redesign_wbtest.mbt:614: " + __mbt_aa_5478) } }
   t.release(180.0, 300.0)
   // 2. Playing hidden state: brief buffering (< wait_ms) does NOT wake; > wait_ms wakes & locks; recovery hides them
   // again, as the tap left them
@@ -611,20 +611,20 @@ test "wave27 R1: Buffering never raises chrome during AlongTime or brief stall; 
   td.set_player(1, position=2000.0, duration=10000.0, playing=true)
   td.draw()
   hide_by_tap(td, 640.0, 400.0)
-  { let __mbt_aa_5391 = td.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5392 : String = "controls hidden before brief stall"; if !(__mbt_aa_5391) { panic("assertion failed at player_redesign_wbtest.mbt:625: " + __mbt_aa_5392) } }
+  { let __mbt_aa_5479 = td.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5480 : String = "controls hidden before brief stall"; if !(__mbt_aa_5479) { panic("assertion failed at player_redesign_wbtest.mbt:625: " + __mbt_aa_5480) } }
   td.set_player(1, position=2000.0, duration=10000.0, playing=true, buffering=true)
   td.run_for(d_wait / 2.0)
   td.set_player(1, position=2000.0, duration=10000.0, playing=true, buffering=false)
   td.draw()
-  { let __mbt_aa_5393 = td.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5394 : String = "brief buffering < wait_ms must not wake controls"; if !(__mbt_aa_5393) { panic("assertion failed at player_redesign_wbtest.mbt:630: " + __mbt_aa_5394) } }
+  { let __mbt_aa_5481 = td.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5482 : String = "brief buffering < wait_ms must not wake controls"; if !(__mbt_aa_5481) { panic("assertion failed at player_redesign_wbtest.mbt:630: " + __mbt_aa_5482) } }
   // Sustained buffering > wait_ms wakes & locks controls
   td.set_player(1, position=2000.0, duration=10000.0, playing=true, buffering=true)
   td.run_for(d_wait + player::media_wake_ms + step_ms)
-  { let __mbt_aa_5395 = td.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5396 : String = "buffering > wait_ms wakes and locks controls"; if !(__mbt_aa_5395) { panic("assertion failed at player_redesign_wbtest.mbt:634: " + __mbt_aa_5396) } }
+  { let __mbt_aa_5483 = td.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5484 : String = "buffering > wait_ms wakes and locks controls"; if !(__mbt_aa_5483) { panic("assertion failed at player_redesign_wbtest.mbt:634: " + __mbt_aa_5484) } }
   // Recovery: back to hidden, as the tap left them
   td.set_player(1, position=2000.0, duration=10000.0, playing=true, buffering=false)
   td.run_for(player::media_sleep_ms + step_ms)
-  { let __mbt_aa_5397 = td.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5398 : String = "hidden again after buffering ends"; if !(__mbt_aa_5397) { panic("assertion failed at player_redesign_wbtest.mbt:638: " + __mbt_aa_5398) } }
+  { let __mbt_aa_5485 = td.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5486 : String = "hidden again after buffering ends"; if !(__mbt_aa_5485) { panic("assertion failed at player_redesign_wbtest.mbt:638: " + __mbt_aa_5486) } }
 }
 
 ///|
@@ -644,11 +644,11 @@ test "wave27 R1: mouse drag on timeline/volume does not permanently lock chrome;
       t.move_to(cx + 40.0, cy)
       t.release(cx + 40.0, cy)
     }
-    Option::None => { let __mbt_aa_5399 = "timeline slider must exist"; panic("abort: fail at player_redesign_wbtest.mbt:658: " + __mbt_aa_5399) }
+    Option::None => { let __mbt_aa_5487 = "timeline slider must exist"; panic("abort: fail at player_redesign_wbtest.mbt:658: " + __mbt_aa_5487) }
   }
   t.move_to(640.0, 400.0)
   hide_by_tap(t, 640.0, 400.0)
-  { let __mbt_aa_5400 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5401 : String = "timeline mouse drag must not leave focus lock"; if !(__mbt_aa_5400) { panic("assertion failed at player_redesign_wbtest.mbt:662: " + __mbt_aa_5401) } }
+  { let __mbt_aa_5488 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5489 : String = "timeline mouse drag must not leave focus lock"; if !(__mbt_aa_5488) { panic("assertion failed at player_redesign_wbtest.mbt:662: " + __mbt_aa_5489) } }
   // Wake by a click alone and repeat with volume slider
   t.tap(640.0, 420.0)
   t.run_for(ui::double_tap_ms + player::media_wake_ms + step_ms)
@@ -661,11 +661,11 @@ test "wave27 R1: mouse drag on timeline/volume does not permanently lock chrome;
       t.move_to(vx - 20.0, vy)
       t.release(vx - 20.0, vy)
     }
-    Option::None => { let __mbt_aa_5402 = "volume slider must exist"; panic("abort: fail at player_redesign_wbtest.mbt:675: " + __mbt_aa_5402) }
+    Option::None => { let __mbt_aa_5490 = "volume slider must exist"; panic("abort: fail at player_redesign_wbtest.mbt:675: " + __mbt_aa_5490) }
   }
   t.move_to(640.0, 400.0)
   hide_by_tap(t, 640.0, 400.0)
-  { let __mbt_aa_5403 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5404 : String = "volume mouse drag must not leave focus lock"; if !(__mbt_aa_5403) { panic("assertion failed at player_redesign_wbtest.mbt:679: " + __mbt_aa_5404) } }
+  { let __mbt_aa_5491 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5492 : String = "volume mouse drag must not leave focus lock"; if !(__mbt_aa_5491) { panic("assertion failed at player_redesign_wbtest.mbt:679: " + __mbt_aa_5492) } }
   // 2. Keyboard Tab focus on desktop top-bar back button locks chrome; a click on the stage clears it and hides them
   t.key(ui::key_tab)
   t.run_for(player::media_wake_ms + step_ms)
@@ -683,18 +683,18 @@ test "wave27 R1: mouse drag on timeline/volume does not permanently lock chrome;
       }
     }
   }
-  { let __mbt_aa_5405 = on_back_btn; let __mbt_aa_5406 : String = "Tab must reach desktop top-bar back button"; if !(__mbt_aa_5405) { panic("assertion failed at player_redesign_wbtest.mbt:697: " + __mbt_aa_5406) } }
+  { let __mbt_aa_5493 = on_back_btn; let __mbt_aa_5494 : String = "Tab must reach desktop top-bar back button"; if !(__mbt_aa_5493) { panic("assertion failed at player_redesign_wbtest.mbt:697: " + __mbt_aa_5494) } }
   t.run_for(long_rest_ms)
-  { let __mbt_aa_5407 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5408 : String = "keyboard focus on back button locks chrome"; if !(__mbt_aa_5407) { panic("assertion failed at player_redesign_wbtest.mbt:699: " + __mbt_aa_5408) } }
+  { let __mbt_aa_5495 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5496 : String = "keyboard focus on back button locks chrome"; if !(__mbt_aa_5495) { panic("assertion failed at player_redesign_wbtest.mbt:699: " + __mbt_aa_5496) } }
   // Clear visible keyboard focus by clicking stage (pointer click clears focus_shown): the lock gone, that click alone
   // hides the controls once a double click's time has gone
   t.move_to(640.0, 400.0)
   t.tap(640.0, 400.0)
   t.draw()
   t.run_for(ui::double_tap_ms - step_ms)
-  { let __mbt_aa_5409 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5410 : String = "still visible before a double click's time"; if !(__mbt_aa_5409) { panic("assertion failed at player_redesign_wbtest.mbt:706: " + __mbt_aa_5410) } }
+  { let __mbt_aa_5497 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5498 : String = "still visible before a double click's time"; if !(__mbt_aa_5497) { panic("assertion failed at player_redesign_wbtest.mbt:706: " + __mbt_aa_5498) } }
   t.run_for(step_ms + sleep_ms + step_ms)
-  { let __mbt_aa_5411 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5412 : String = "the click alone hid the controls post-blur"; if !(__mbt_aa_5411) { panic("assertion failed at player_redesign_wbtest.mbt:708: " + __mbt_aa_5412) } }
+  { let __mbt_aa_5499 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5500 : String = "the click alone hid the controls post-blur"; if !(__mbt_aa_5499) { panic("assertion failed at player_redesign_wbtest.mbt:708: " + __mbt_aa_5500) } }
 }
 
 ///|
@@ -714,9 +714,9 @@ test "wave27 R1: timeline disabled during fade-out does not call scrub_done for 
   t.move_to(130.0, 300.0)
   t.move_to(170.0, 300.0)
   t.run_for(sleep_ms + step_ms)
-  { let __mbt_aa_5413 = count_controls(t, 9, value="0"); let __mbt_aa_5414 = s0; let __mbt_aa_5415 : String = "timeline becoming disabled must not end AlongTime scrub while finger held"; if !(__mbt_aa_5413 == __mbt_aa_5414) { panic("assert_eq failed at player_redesign_wbtest.mbt:728" + ": " + __mbt_aa_5415) } }
+  { let __mbt_aa_5501 = count_controls(t, 9, value="0"); let __mbt_aa_5502 = s0; let __mbt_aa_5503 : String = "timeline becoming disabled must not end AlongTime scrub while finger held"; if !(__mbt_aa_5501 == __mbt_aa_5502) { panic("assert_eq failed at player_redesign_wbtest.mbt:728" + ": " + __mbt_aa_5503) } }
   t.release(170.0, 300.0)
-  { let __mbt_aa_5416 = count_controls(t, 9, value="0"); let __mbt_aa_5417 = s0 + 1; let __mbt_aa_5418 : String = "releasing finger ends AlongTime scrub exactly once"; if !(__mbt_aa_5416 == __mbt_aa_5417) { panic("assert_eq failed at player_redesign_wbtest.mbt:730" + ": " + __mbt_aa_5418) } }
+  { let __mbt_aa_5504 = count_controls(t, 9, value="0"); let __mbt_aa_5505 = s0 + 1; let __mbt_aa_5506 : String = "releasing finger ends AlongTime scrub exactly once"; if !(__mbt_aa_5504 == __mbt_aa_5505) { panic("assert_eq failed at player_redesign_wbtest.mbt:730" + ": " + __mbt_aa_5506) } }
 }
 
 ///|
@@ -733,18 +733,18 @@ test "wave27 R1: crossing wide/narrow breakpoint mid-AlongTime and mid-2x-hold c
   t.move_to(440.0, 400.0)
   t.move_to(440.0, 450.0) // gear 1 (¼×) so HUD label is unambiguous from bottom bar's 1× speed button
   t.draw()
-  { let __mbt_aa_5419 = t.find("¼×") is Some(_); let __mbt_aa_5420 : String = "AlongTime HUD visible before breakpoint cross"; if !(__mbt_aa_5419) { panic("assertion failed at player_redesign_wbtest.mbt:747: " + __mbt_aa_5420) } }
+  { let __mbt_aa_5507 = t.find("¼×") is Some(_); let __mbt_aa_5508 : String = "AlongTime HUD visible before breakpoint cross"; if !(__mbt_aa_5507) { panic("assertion failed at player_redesign_wbtest.mbt:747: " + __mbt_aa_5508) } }
   t.resize(390.0, 844.0)
   t.draw()
-  { let __mbt_aa_5421 = t.find("¼×") is Option::None; let __mbt_aa_5422 : String = "AlongTime HUD cleared on breakpoint cross"; if !(__mbt_aa_5421) { panic("assertion failed at player_redesign_wbtest.mbt:750: " + __mbt_aa_5422) } }
-  { let __mbt_aa_5423 = count_controls(t, 9, value="0"); let __mbt_aa_5424 = s0 + 1; let __mbt_aa_5425 : String = "scrub(false) paired exactly once on breakpoint cross"; if !(__mbt_aa_5423 == __mbt_aa_5424) { panic("assert_eq failed at player_redesign_wbtest.mbt:751" + ": " + __mbt_aa_5425) } }
+  { let __mbt_aa_5509 = t.find("¼×") is Option::None; let __mbt_aa_5510 : String = "AlongTime HUD cleared on breakpoint cross"; if !(__mbt_aa_5509) { panic("assertion failed at player_redesign_wbtest.mbt:750: " + __mbt_aa_5510) } }
+  { let __mbt_aa_5511 = count_controls(t, 9, value="0"); let __mbt_aa_5512 = s0 + 1; let __mbt_aa_5513 : String = "scrub(false) paired exactly once on breakpoint cross"; if !(__mbt_aa_5511 == __mbt_aa_5512) { panic("assert_eq failed at player_redesign_wbtest.mbt:751" + ": " + __mbt_aa_5513) } }
   // Subsequent gesture works cleanly under new pointer mode
   t.host_says_finger(Some(false))
   let c0 = count_play_pause(t)
   t.tap(195.0, 400.0)
   t.advance(ui::double_tap_ms / 4.0)
   t.tap(195.0, 400.0)
-  { let __mbt_aa_5426 = count_play_pause(t); let __mbt_aa_5427 = c0 + 1; let __mbt_aa_5428 : String = "post-breakpoint double click dispatches cleanly"; if !(__mbt_aa_5426 == __mbt_aa_5427) { panic("assert_eq failed at player_redesign_wbtest.mbt:758" + ": " + __mbt_aa_5428) } }
+  { let __mbt_aa_5514 = count_play_pause(t); let __mbt_aa_5515 = c0 + 1; let __mbt_aa_5516 : String = "post-breakpoint double click dispatches cleanly"; if !(__mbt_aa_5514 == __mbt_aa_5515) { panic("assert_eq failed at player_redesign_wbtest.mbt:758" + ": " + __mbt_aa_5516) } }
 
   // 2. Mid-2x-long-press resize 390x844 -> 1280x800
   let t2 = player_tester(true, "a.mp4", [], [], [])
@@ -753,12 +753,12 @@ test "wave27 R1: crossing wide/narrow breakpoint mid-AlongTime and mid-2x-hold c
   t2.draw()
   t2.press_at(195.0, 400.0)
   t2.run_for(ui::long_press_ms + step_ms)
-  { let __mbt_aa_5429 = told(t2, 4, value="2"); let __mbt_aa_5430 : String = "entered 2x held speed"; if !(__mbt_aa_5429) { panic("assertion failed at player_redesign_wbtest.mbt:767: " + __mbt_aa_5430) } }
+  { let __mbt_aa_5517 = told(t2, 4, value="2"); let __mbt_aa_5518 : String = "entered 2x held speed"; if !(__mbt_aa_5517) { panic("assertion failed at player_redesign_wbtest.mbt:767: " + __mbt_aa_5518) } }
   let before_v = t2.views().length()
   t2.resize(1280.0, 800.0)
   t2.draw()
-  let after_v = ({ let __mbt_sl_5431 = t2.views(); mbt_compat::array_slice_clamp(__mbt_sl_5431, before_v, __mbt_sl_5431.length()) })
-  { let __mbt_aa_5432 = after_v.contains("control 1 4 1"); let __mbt_aa_5433 : String = "2x speed restored to 1.0 on breakpoint cross"; if !(__mbt_aa_5432) { panic("assertion failed at player_redesign_wbtest.mbt:772: " + __mbt_aa_5433) } }
+  let after_v = ({ let __mbt_sl_5519 = t2.views(); mbt_compat::array_slice_clamp(__mbt_sl_5519, before_v, __mbt_sl_5519.length()) })
+  { let __mbt_aa_5520 = after_v.contains("control 1 4 1"); let __mbt_aa_5521 : String = "2x speed restored to 1.0 on breakpoint cross"; if !(__mbt_aa_5520) { panic("assertion failed at player_redesign_wbtest.mbt:772: " + __mbt_aa_5521) } }
 }
 
 ///|
@@ -770,17 +770,17 @@ test "wave27 R1: plain set_a11y does not lock chrome; reactive set_screen_reader
   t.set_a11y(true)
   t.draw()
   hide_by_tap(t, 640.0, 400.0)
-  { let __mbt_aa_5434 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5435 : String = "plain set_a11y(true) must not lock controls"; if !(__mbt_aa_5434) { panic("assertion failed at player_redesign_wbtest.mbt:784: " + __mbt_aa_5435) } }
+  { let __mbt_aa_5522 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5523 : String = "plain set_a11y(true) must not lock controls"; if !(__mbt_aa_5522) { panic("assertion failed at player_redesign_wbtest.mbt:784: " + __mbt_aa_5523) } }
   // 2. On the same paused hidden instance, set_screen_reader(true) without manual draw() wakes & locks via frame step
   t.set_screen_reader(true)
   t.run_for(player::media_wake_ms + step_ms)
-  { let __mbt_aa_5436 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5437 : String = "set_screen_reader(true) proactively wakes hidden controls"; if !(__mbt_aa_5436) { panic("assertion failed at player_redesign_wbtest.mbt:788: " + __mbt_aa_5437) } }
+  { let __mbt_aa_5524 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5525 : String = "set_screen_reader(true) proactively wakes hidden controls"; if !(__mbt_aa_5524) { panic("assertion failed at player_redesign_wbtest.mbt:788: " + __mbt_aa_5525) } }
   hide_by_tap(t, 640.0, 400.0)
-  { let __mbt_aa_5438 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5439 : String = "set_screen_reader(true) keeps controls locked"; if !(__mbt_aa_5438) { panic("assertion failed at player_redesign_wbtest.mbt:790: " + __mbt_aa_5439) } }
+  { let __mbt_aa_5526 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5527 : String = "set_screen_reader(true) keeps controls locked"; if !(__mbt_aa_5526) { panic("assertion failed at player_redesign_wbtest.mbt:790: " + __mbt_aa_5527) } }
   // 3. Turn screen reader off: back to hidden, as the click left them
   t.set_screen_reader(false)
   t.run_for(player::media_sleep_ms + step_ms)
-  { let __mbt_aa_5440 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5441 : String = "hidden again after screen reader off"; if !(__mbt_aa_5440) { panic("assertion failed at player_redesign_wbtest.mbt:794: " + __mbt_aa_5441) } }
+  { let __mbt_aa_5528 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5529 : String = "hidden again after screen reader off"; if !(__mbt_aa_5528) { panic("assertion failed at player_redesign_wbtest.mbt:794: " + __mbt_aa_5529) } }
 }
 
 ///|
@@ -804,13 +804,13 @@ test "wave27 R2: cancel_stage_gesture clears pending single-tap across wide/narr
   t.run_for(double_ms + step_ms)
   t.tap(640.0, 400.0)
   t.run_for(double_ms + sleep_ms + step_ms)
-  { let __mbt_aa_5442 = count_play_pause(t); let __mbt_aa_5443 = pp0; let __mbt_aa_5444 : String = "post-breakpoint center tap must not fire stale double-tap play/pause"; if !(__mbt_aa_5442 == __mbt_aa_5443) { panic("assert_eq failed at player_redesign_wbtest.mbt:818" + ": " + __mbt_aa_5444) } }
-  { let __mbt_aa_5445 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5446 : String = "post-breakpoint center tap hides chrome"; if !(__mbt_aa_5445) { panic("assertion failed at player_redesign_wbtest.mbt:819: " + __mbt_aa_5446) } }
+  { let __mbt_aa_5530 = count_play_pause(t); let __mbt_aa_5531 = pp0; let __mbt_aa_5532 : String = "post-breakpoint center tap must not fire stale double-tap play/pause"; if !(__mbt_aa_5530 == __mbt_aa_5531) { panic("assert_eq failed at player_redesign_wbtest.mbt:818" + ": " + __mbt_aa_5532) } }
+  { let __mbt_aa_5533 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5534 : String = "post-breakpoint center tap hides chrome"; if !(__mbt_aa_5533) { panic("assertion failed at player_redesign_wbtest.mbt:819: " + __mbt_aa_5534) } }
   // Single tap right third -> must NOT fire stale double-tap seek; toggles chrome back on
   t.tap(1100.0, 400.0)
   t.run_for(double_ms + player::media_wake_ms + step_ms)
-  { let __mbt_aa_5447 = count_controls(t, 3) + count_controls(t, 11); let __mbt_aa_5448 = sk0; let __mbt_aa_5449 : String = "post-breakpoint right tap must not fire stale double-tap seek"; if !(__mbt_aa_5447 == __mbt_aa_5448) { panic("assert_eq failed at player_redesign_wbtest.mbt:823" + ": " + __mbt_aa_5449) } }
-  { let __mbt_aa_5450 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5451 : String = "post-breakpoint right tap wakes chrome"; if !(__mbt_aa_5450) { panic("assertion failed at player_redesign_wbtest.mbt:824: " + __mbt_aa_5451) } }
+  { let __mbt_aa_5535 = count_controls(t, 3) + count_controls(t, 11); let __mbt_aa_5536 = sk0; let __mbt_aa_5537 : String = "post-breakpoint right tap must not fire stale double-tap seek"; if !(__mbt_aa_5535 == __mbt_aa_5536) { panic("assert_eq failed at player_redesign_wbtest.mbt:823" + ": " + __mbt_aa_5537) } }
+  { let __mbt_aa_5538 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5539 : String = "post-breakpoint right tap wakes chrome"; if !(__mbt_aa_5538) { panic("assertion failed at player_redesign_wbtest.mbt:824: " + __mbt_aa_5539) } }
 }
 
 ///|
@@ -830,9 +830,9 @@ test "wave27 R3: playing tap + breakpoint cross leaves the controls, firing noth
   t.host_says_finger(Some(true))
   t.draw()
   t.run_for(long_rest_ms)
-  { let __mbt_aa_5452 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5453 : String = "the tap forgotten across the breakpoint: still shown"; if !(__mbt_aa_5452) { panic("assertion failed at player_redesign_wbtest.mbt:844: " + __mbt_aa_5453) } }
-  { let __mbt_aa_5454 = count_play_pause(t); let __mbt_aa_5455 = pp0; let __mbt_aa_5456 : String = "zero play/pause fired"; if !(__mbt_aa_5454 == __mbt_aa_5455) { panic("assert_eq failed at player_redesign_wbtest.mbt:845" + ": " + __mbt_aa_5456) } }
-  { let __mbt_aa_5457 = count_controls(t, 3) + count_controls(t, 11); let __mbt_aa_5458 = sk0; let __mbt_aa_5459 : String = "zero seek fired"; if !(__mbt_aa_5457 == __mbt_aa_5458) { panic("assert_eq failed at player_redesign_wbtest.mbt:846" + ": " + __mbt_aa_5459) } }
+  { let __mbt_aa_5540 = t.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5541 : String = "the tap forgotten across the breakpoint: still shown"; if !(__mbt_aa_5540) { panic("assertion failed at player_redesign_wbtest.mbt:844: " + __mbt_aa_5541) } }
+  { let __mbt_aa_5542 = count_play_pause(t); let __mbt_aa_5543 = pp0; let __mbt_aa_5544 : String = "zero play/pause fired"; if !(__mbt_aa_5542 == __mbt_aa_5543) { panic("assert_eq failed at player_redesign_wbtest.mbt:845" + ": " + __mbt_aa_5544) } }
+  { let __mbt_aa_5545 = count_controls(t, 3) + count_controls(t, 11); let __mbt_aa_5546 = sk0; let __mbt_aa_5547 : String = "zero seek fired"; if !(__mbt_aa_5545 == __mbt_aa_5546) { panic("assert_eq failed at player_redesign_wbtest.mbt:846" + ": " + __mbt_aa_5547) } }
 
   // 2. Playing single tap on visible bar -> at 100ms set_screen_reader(true) -> cross double_ms -> off: still shown
   let t2 = player_tester(true, "a.mp4", [], [], [], pin=pinned(5000.0))
@@ -842,10 +842,10 @@ test "wave27 R3: playing tap + breakpoint cross leaves the controls, firing noth
   t2.run_for(d2 / 3.0)
   t2.set_screen_reader(true)
   t2.run_for(d2 + step_ms) // single-tap callback fires while chrome_locked() is true -> must NOT overwrite awake=false
-  { let __mbt_aa_5460 = t2.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5461 : String = "controls remain locked while screen reader on"; if !(__mbt_aa_5460) { panic("assertion failed at player_redesign_wbtest.mbt:856: " + __mbt_aa_5461) } }
+  { let __mbt_aa_5548 = t2.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5549 : String = "controls remain locked while screen reader on"; if !(__mbt_aa_5548) { panic("assertion failed at player_redesign_wbtest.mbt:856: " + __mbt_aa_5549) } }
   t2.set_screen_reader(false)
   t2.run_for(long_rest_ms)
-  { let __mbt_aa_5462 = t2.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5463 : String = "still shown after unlock"; if !(__mbt_aa_5462) { panic("assertion failed at player_redesign_wbtest.mbt:859: " + __mbt_aa_5463) } }
+  { let __mbt_aa_5550 = t2.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5551 : String = "still shown after unlock"; if !(__mbt_aa_5550) { panic("assertion failed at player_redesign_wbtest.mbt:859: " + __mbt_aa_5551) } }
 
   // 3. Playing single tap on visible bar -> lock engages at 100ms AND releases at 200ms (all within double_ms=300ms):
   // stale single-tap hide at 300ms must be invalidated by lock_epoch
@@ -858,9 +858,9 @@ test "wave27 R3: playing tap + breakpoint cross leaves the controls, firing noth
   t3.run_for(d3 / 3.0) // ~200ms
   t3.set_screen_reader(false)
   t3.run_for(d3 / 3.0 + step_ms) // ~310ms: past 300ms single-tap deadline; bar MUST remain visible!
-  { let __mbt_aa_5464 = t3.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5465 : String = "stale hide invalidated when lock engaged and released mid-double_ms"; if !(__mbt_aa_5464) { panic("assertion failed at player_redesign_wbtest.mbt:872: " + __mbt_aa_5465) } }
+  { let __mbt_aa_5552 = t3.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5553 : String = "stale hide invalidated when lock engaged and released mid-double_ms"; if !(__mbt_aa_5552) { panic("assertion failed at player_redesign_wbtest.mbt:872: " + __mbt_aa_5553) } }
   t3.run_for(long_rest_ms)
-  { let __mbt_aa_5466 = t3.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5467 : String = "still shown long after mid-tap unlock"; if !(__mbt_aa_5466) { panic("assertion failed at player_redesign_wbtest.mbt:874: " + __mbt_aa_5467) } }
+  { let __mbt_aa_5554 = t3.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5555 : String = "still shown long after mid-tap unlock"; if !(__mbt_aa_5554) { panic("assertion failed at player_redesign_wbtest.mbt:874: " + __mbt_aa_5555) } }
 }
 
 ///|
@@ -874,14 +874,14 @@ test "wave27 R1: sparse Up slop, single diagonal haptic, wide DownClose hides ba
   let c0 = count_play_pause(td)
   td.press_at(400.0, 400.0)
   td.release(400.0 + ui::touch_slop() + 20.0, 400.0)
-  { let __mbt_aa_5468 = count_play_pause(td); let __mbt_aa_5469 = c0; let __mbt_aa_5470 : String = "desktop sparse far Up must not toggle play/pause"; if !(__mbt_aa_5468 == __mbt_aa_5469) { panic("assert_eq failed at player_redesign_wbtest.mbt:888" + ": " + __mbt_aa_5470) } }
+  { let __mbt_aa_5556 = count_play_pause(td); let __mbt_aa_5557 = c0; let __mbt_aa_5558 : String = "desktop sparse far Up must not toggle play/pause"; if !(__mbt_aa_5556 == __mbt_aa_5557) { panic("assert_eq failed at player_redesign_wbtest.mbt:888" + ": " + __mbt_aa_5558) } }
 
   let tp = player_tester(true, "a.mp4", [], [], [], pin=player::MediaStatus::{ ..pinned(2000.0), playing: false })
   tp.draw()
   tp.press_at(195.0, 400.0)
   tp.release(195.0 + ui::touch_slop() + 20.0, 400.0)
   tp.run_for(playing_for("k").media.times().1 + sleep_ms + step_ms)
-  { let __mbt_aa_5471 = tp.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5472 : String = "phone sparse far Up must not count as tap"; if !(__mbt_aa_5471) { panic("assertion failed at player_redesign_wbtest.mbt:895: " + __mbt_aa_5472) } }
+  { let __mbt_aa_5559 = tp.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5560 : String = "phone sparse far Up must not count as tap"; if !(__mbt_aa_5559) { panic("assertion failed at player_redesign_wbtest.mbt:895: " + __mbt_aa_5560) } }
 
   // 2. Single diagonal Moved from gear 0 directly into gear 2 AND dx >= 8pt fires strictly 1 haptic
   let th = player_tester(true, "a.mp4", [], [], [])
@@ -893,7 +893,7 @@ test "wave27 R1: sparse Up slop, single diagonal haptic, wide DownClose hides ba
   let h0 = th.haptics().length()
   th.move_to(120.0 + player_scrub_frame_px + 2.0, 300.0 + player_scrub_frame_up + 10.0)
   th.draw()
-  { let __mbt_aa_5473 = th.haptics().length(); let __mbt_aa_5474 = h0 + 1; let __mbt_aa_5475 : String = "single diagonal gear0->gear2 + frame step must fire strictly 1 haptic"; if !(__mbt_aa_5473 == __mbt_aa_5474) { panic("assert_eq failed at player_redesign_wbtest.mbt:907" + ": " + __mbt_aa_5475) } }
+  { let __mbt_aa_5561 = th.haptics().length(); let __mbt_aa_5562 = h0 + 1; let __mbt_aa_5563 : String = "single diagonal gear0->gear2 + frame step must fire strictly 1 haptic"; if !(__mbt_aa_5561 == __mbt_aa_5562) { panic("assert_eq failed at player_redesign_wbtest.mbt:907" + ": " + __mbt_aa_5563) } }
   th.release(120.0 + player_scrub_frame_px + 2.0, 300.0 + player_scrub_frame_up + 10.0)
 
   // 3. Wide layout touch DownClose hides desktop bars
@@ -903,12 +903,12 @@ test "wave27 R1: sparse Up slop, single diagonal haptic, wide DownClose hides ba
   tw.press_at(640.0, 300.0)
   tw.move_to(640.0, 340.0) // DownClose
   tw.draw()
-  { let __mbt_aa_5476 = tw.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5477 : String = "wide touch DownClose hides desktop bottom bar"; if !(__mbt_aa_5476) { panic("assertion failed at player_redesign_wbtest.mbt:917: " + __mbt_aa_5477) } }
+  { let __mbt_aa_5564 = tw.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5565 : String = "wide touch DownClose hides desktop bottom bar"; if !(__mbt_aa_5564) { panic("assertion failed at player_redesign_wbtest.mbt:917: " + __mbt_aa_5565) } }
   tw.release(640.0, 340.0)
 
   // 4. AlongTime HUD & 3pt progress line respect safe area room = (59.0, 34.0)
   let ts = player_tester(true, "a.mp4", [], [], [], pin=player::MediaStatus::{ ..pinned(2000.0), playing: false })
-  set_viewer_host({ let __mbt_su_b_5478 : ViewerHost = viewer_host(); ViewerHost::{ room: fn() { (59.0, 34.0) }, on_link: __mbt_su_b_5478.on_link, reader_style: __mbt_su_b_5478.reader_style, set_reader_style: __mbt_su_b_5478.set_reader_style, read_book: __mbt_su_b_5478.read_book, search_book: __mbt_su_b_5478.search_book, keep: __mbt_su_b_5478.keep, say: __mbt_su_b_5478.say } })
+  set_viewer_host({ let __mbt_su_b_5566 : ViewerHost = viewer_host(); ViewerHost::{ room: fn() { (59.0, 34.0) }, on_link: __mbt_su_b_5566.on_link, reader_style: __mbt_su_b_5566.reader_style, set_reader_style: __mbt_su_b_5566.set_reader_style, read_book: __mbt_su_b_5566.read_book, search_book: __mbt_su_b_5566.search_book, keep: __mbt_su_b_5566.keep, say: __mbt_su_b_5566.say } })
   ts.draw()
   // Hide bars so HUD sits at top safe area + S4 and 3pt line sits at bottom safe area + S2
   ts.tap(195.0, 400.0)
@@ -918,8 +918,8 @@ test "wave27 R1: sparse Up slop, single diagonal haptic, wide DownClose hides ba
   ts.draw()
   match ts.rect_of("1×") {
     Some((_, hy, _, _)) =>
-    { let __mbt_aa_5479 = hy >= 59.0 + ui::Space::S4.px(); let __mbt_aa_5480 : String = "HUD top y=\{mbt_compat::double_to_string(hy)} must clear safe area 59 + S4"; if !(__mbt_aa_5479) { panic("assertion failed at player_redesign_wbtest.mbt:932: " + __mbt_aa_5480) } }
-    Option::None => { let __mbt_aa_5481 = "AlongTime HUD must be visible"; panic("abort: fail at player_redesign_wbtest.mbt:933: " + __mbt_aa_5481) }
+    { let __mbt_aa_5567 = hy >= 59.0 + ui::Space::S4.px(); let __mbt_aa_5568 : String = "HUD top y=\{mbt_compat::double_to_string(hy)} must clear safe area 59 + S4"; if !(__mbt_aa_5567) { panic("assertion failed at player_redesign_wbtest.mbt:932: " + __mbt_aa_5568) } }
+    Option::None => { let __mbt_aa_5569 = "AlongTime HUD must be visible"; panic("abort: fail at player_redesign_wbtest.mbt:933: " + __mbt_aa_5569) }
   }
 
   let has_safe_bar = mbt_compat::arr_iter(ts
@@ -928,7 +928,7 @@ test "wave27 R1: sparse Up slop, single diagonal haptic, wide DownClose hides ba
     let (_, ry, _, rh, _) = r
     (rh - player_scrub_bar_h).abs() < 0.5 && ry + rh <= 844.0 - 34.0 - ui::Space::S2.px() + 0.5
   })
-  { let __mbt_aa_5482 = has_safe_bar; let __mbt_aa_5483 : String = "3pt progress line must clear bottom safe area 34 + S2"; if !(__mbt_aa_5482) { panic("assertion failed at player_redesign_wbtest.mbt:942: " + __mbt_aa_5483) } }
+  { let __mbt_aa_5570 = has_safe_bar; let __mbt_aa_5571 : String = "3pt progress line must clear bottom safe area 34 + S2"; if !(__mbt_aa_5570) { panic("assertion failed at player_redesign_wbtest.mbt:942: " + __mbt_aa_5571) } }
   ts.release(130.0, 300.0)
 }
 
@@ -941,30 +941,30 @@ test "wave27 V5: desktop click hides the controls though the pointer moves on wi
   tt.draw()
   tt.move_to(640.0, 400.0)
   tt.draw()
-  { let __mbt_aa_5484 = tt.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5485 : String = "controls shown"; if !(__mbt_aa_5484) { panic("assertion failed at player_redesign_wbtest.mbt:955: " + __mbt_aa_5485) } }
+  { let __mbt_aa_5572 = tt.query(.Slider, label="web-pages.drive.player.position") is Some(_); let __mbt_aa_5573 : String = "controls shown"; if !(__mbt_aa_5572) { panic("assertion failed at player_redesign_wbtest.mbt:955: " + __mbt_aa_5573) } }
   // A click, then the hand moving on within a double click's time: the click still hides them
   tt.tap(640.0, 400.0)
   tt.advance(double_ms / 4.0)
   tt.move_to(660.0, 400.0)
   tt.run_for(double_ms + sleep_ms + 10.0)
-  { let __mbt_aa_5486 = tt.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5487 : String = "the click hid the controls"; if !(__mbt_aa_5486) { panic("assertion failed at player_redesign_wbtest.mbt:961: " + __mbt_aa_5487) } }
+  { let __mbt_aa_5574 = tt.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5575 : String = "the click hid the controls"; if !(__mbt_aa_5574) { panic("assertion failed at player_redesign_wbtest.mbt:961: " + __mbt_aa_5575) } }
   // The hand moving over the stage after: they stay hidden (only a click shows them)
   tt.move_to(500.0, 300.0)
   tt.move_to(700.0, 450.0)
   tt.run_for(long_rest_ms)
-  { let __mbt_aa_5488 = tt.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5489 : String = "the pointer moving never shows them"; if !(__mbt_aa_5488) { panic("assertion failed at player_redesign_wbtest.mbt:966: " + __mbt_aa_5489) } }
+  { let __mbt_aa_5576 = tt.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5577 : String = "the pointer moving never shows them"; if !(__mbt_aa_5576) { panic("assertion failed at player_redesign_wbtest.mbt:966: " + __mbt_aa_5577) } }
   // A double click on the left third: back by its nudge; on the right third: on by it
   let back = t("android-misc.drive.player.back", args=[("n", (playing_for("k").media.nudge_ms() / 1000.0).to_int().to_string())])
   tt.tap(200.0, 400.0)
   tt.advance(double_ms / 4.0)
   tt.tap(200.0, 400.0)
   tt.draw()
-  { let __mbt_aa_5490 = tt.find(back) is Some(_); let __mbt_aa_5491 : String = "double click on the left: \{back}"; if !(__mbt_aa_5490) { panic("assertion failed at player_redesign_wbtest.mbt:976: " + __mbt_aa_5491) } }
+  { let __mbt_aa_5578 = tt.find(back) is Some(_); let __mbt_aa_5579 : String = "double click on the left: \{back}"; if !(__mbt_aa_5578) { panic("assertion failed at player_redesign_wbtest.mbt:976: " + __mbt_aa_5579) } }
   tt.run_for(player::media_note_ms + double_ms)
   let ahead = t("android-misc.drive.player.ahead", args=[("n", (playing_for("k").media.nudge_ms() / 1000.0).to_int().to_string())])
   tt.tap(1100.0, 400.0)
   tt.advance(double_ms / 4.0)
   tt.tap(1100.0, 400.0)
   tt.draw()
-  { let __mbt_aa_5492 = tt.find(ahead) is Some(_); let __mbt_aa_5493 : String = "double click on the right: \{ahead}"; if !(__mbt_aa_5492) { panic("assertion failed at player_redesign_wbtest.mbt:986: " + __mbt_aa_5493) } }
+  { let __mbt_aa_5580 = tt.find(ahead) is Some(_); let __mbt_aa_5581 : String = "double click on the right: \{ahead}"; if !(__mbt_aa_5580) { panic("assertion failed at player_redesign_wbtest.mbt:986: " + __mbt_aa_5581) } }
 }

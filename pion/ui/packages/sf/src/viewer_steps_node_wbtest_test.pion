@@ -6,7 +6,7 @@
 // source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
 import "signals"
@@ -36,35 +36,35 @@ test "viewer_steps_node: awake_for controls left and right arrows independently 
   }, w=800.0, h=600.0, platform=0, theme=ui_theme_now, loc="src/controls/viewer_steps_node_wbtest.mbt:11:12-36:4@ui")
   tr.draw()
   // Both hidden at rest: neither button is reachable in semantics or clickable
-  { let __mbt_aa_9882 = tr.all(.Button, label=prev_label).length(); let __mbt_aa_9883 = 0; let __mbt_aa_9884 : String = "initial hidden: left unreachable"; if !(__mbt_aa_9882 == __mbt_aa_9883) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:39" + ": " + __mbt_aa_9884) } }
-  { let __mbt_aa_9885 = tr.all(.Button, label=next_label).length(); let __mbt_aa_9886 = 0; let __mbt_aa_9887 : String = "initial hidden: right unreachable"; if !(__mbt_aa_9885 == __mbt_aa_9886) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:40" + ": " + __mbt_aa_9887) } }
+  { let __mbt_aa_9970 = tr.all(.Button, label=prev_label).length(); let __mbt_aa_9971 = 0; let __mbt_aa_9972 : String = "initial hidden: left unreachable"; if !(__mbt_aa_9970 == __mbt_aa_9971) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:39" + ": " + __mbt_aa_9972) } }
+  { let __mbt_aa_9973 = tr.all(.Button, label=next_label).length(); let __mbt_aa_9974 = 0; let __mbt_aa_9975 : String = "initial hidden: right unreachable"; if !(__mbt_aa_9973 == __mbt_aa_9974) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:40" + ": " + __mbt_aa_9975) } }
   // Wake only left arrow
   left_on.set(true)
   tr.run_for(wake_ms)
   let left_btns = tr.all(.Button, label=prev_label)
-  { let __mbt_aa_9888 = left_btns.length(); let __mbt_aa_9889 = 1; let __mbt_aa_9890 : String = "left awake: left reachable"; if !(__mbt_aa_9888 == __mbt_aa_9889) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:45" + ": " + __mbt_aa_9890) } }
-  { let __mbt_aa_9891 = tr.all(.Button, label=next_label).length(); let __mbt_aa_9892 = 0; let __mbt_aa_9893 : String = "left awake: right still hidden and unreachable"; if !(__mbt_aa_9891 == __mbt_aa_9892) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:46" + ": " + __mbt_aa_9893) } }
+  { let __mbt_aa_9976 = left_btns.length(); let __mbt_aa_9977 = 1; let __mbt_aa_9978 : String = "left awake: left reachable"; if !(__mbt_aa_9976 == __mbt_aa_9977) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:45" + ": " + __mbt_aa_9978) } }
+  { let __mbt_aa_9979 = tr.all(.Button, label=next_label).length(); let __mbt_aa_9980 = 0; let __mbt_aa_9981 : String = "left awake: right still hidden and unreachable"; if !(__mbt_aa_9979 == __mbt_aa_9980) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:46" + ": " + __mbt_aa_9981) } }
   let (lx, ly, lw, lh) = left_btns[0].rect
   tr.tap(lx + lw / 2.0, ly + lh / 2.0)
   tr.draw()
-  { let __mbt_aa_9894 = steps; let __mbt_aa_9895 = [-1]; let __mbt_aa_9896 : String = "left arrow click dispatches -1"; if !(__mbt_aa_9894 == __mbt_aa_9895) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:50" + ": " + __mbt_aa_9896) } }
+  { let __mbt_aa_9982 = steps; let __mbt_aa_9983 = [-1]; let __mbt_aa_9984 : String = "left arrow click dispatches -1"; if !(__mbt_aa_9982 == __mbt_aa_9983) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:50" + ": " + __mbt_aa_9984) } }
   // Move pointer away from left button, then switch to right arrow only; after sleep_ms + wake_ms left is completely
   // faded and unreachable in semantics
   tr.move_to(400.0, 300.0)
   left_on.set(false)
   right_on.set(true)
   tr.run_for(sleep_ms + wake_ms)
-  { let __mbt_aa_9897 = tr.all(.Button, label=prev_label).length(); let __mbt_aa_9898 = 0; let __mbt_aa_9899 : String = "left faded: unreachable in semantics"; if !(__mbt_aa_9897 == __mbt_aa_9898) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:57" + ": " + __mbt_aa_9899) } }
+  { let __mbt_aa_9985 = tr.all(.Button, label=prev_label).length(); let __mbt_aa_9986 = 0; let __mbt_aa_9987 : String = "left faded: unreachable in semantics"; if !(__mbt_aa_9985 == __mbt_aa_9986) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:57" + ": " + __mbt_aa_9987) } }
   let right_btns = tr.all(.Button, label=next_label)
-  { let __mbt_aa_9900 = right_btns.length(); let __mbt_aa_9901 = 1; let __mbt_aa_9902 : String = "right awake: right reachable"; if !(__mbt_aa_9900 == __mbt_aa_9901) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:59" + ": " + __mbt_aa_9902) } }
+  { let __mbt_aa_9988 = right_btns.length(); let __mbt_aa_9989 = 1; let __mbt_aa_9990 : String = "right awake: right reachable"; if !(__mbt_aa_9988 == __mbt_aa_9989) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:59" + ": " + __mbt_aa_9990) } }
   // Clicking where left arrow used to be does nothing
   tr.tap(lx + lw / 2.0, ly + lh / 2.0)
   tr.draw()
-  { let __mbt_aa_9903 = steps; let __mbt_aa_9904 = [-1]; let __mbt_aa_9905 : String = "clicking hidden left slot does not step"; if !(__mbt_aa_9903 == __mbt_aa_9904) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:63" + ": " + __mbt_aa_9905) } }
+  { let __mbt_aa_9991 = steps; let __mbt_aa_9992 = [-1]; let __mbt_aa_9993 : String = "clicking hidden left slot does not step"; if !(__mbt_aa_9991 == __mbt_aa_9992) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:63" + ": " + __mbt_aa_9993) } }
   let (rx, ry, rw, rh) = right_btns[0].rect
   tr.tap(rx + rw / 2.0, ry + rh / 2.0)
   tr.draw()
-  { let __mbt_aa_9906 = steps; let __mbt_aa_9907 = [-1, 1]; let __mbt_aa_9908 : String = "right arrow click dispatches +1"; if !(__mbt_aa_9906 == __mbt_aa_9907) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:67" + ": " + __mbt_aa_9908) } }
+  { let __mbt_aa_9994 = steps; let __mbt_aa_9995 = [-1, 1]; let __mbt_aa_9996 : String = "right arrow click dispatches +1"; if !(__mbt_aa_9994 == __mbt_aa_9995) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:67" + ": " + __mbt_aa_9996) } }
 }
 
 ///|
@@ -84,13 +84,13 @@ test "viewer_steps_node: its viewer saying so, a side goes and comes at once, un
     |> ignore
   }, w=800.0, h=600.0, platform=0, theme=ui_theme_now, loc="src/controls/viewer_steps_node_wbtest.mbt:74:12-91:4@ui")
   tr.draw()
-  { let __mbt_aa_9909 = tr.all(.Button, label=prev_label).length(); let __mbt_aa_9910 = 1; let __mbt_aa_9911 : String = "shown"; if !(__mbt_aa_9909 == __mbt_aa_9910) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:93" + ": " + __mbt_aa_9911) } }
+  { let __mbt_aa_9997 = tr.all(.Button, label=prev_label).length(); let __mbt_aa_9998 = 1; let __mbt_aa_9999 : String = "shown"; if !(__mbt_aa_9997 == __mbt_aa_9998) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:93" + ": " + __mbt_aa_9999) } }
   on.set(false)
   tr.draw()
-  { let __mbt_aa_9912 = tr.all(.Button, label=prev_label).length(); let __mbt_aa_9913 = 0; let __mbt_aa_9914 : String = "hidden at once: no fade still taking a press"; if !(__mbt_aa_9912 == __mbt_aa_9913) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:96" + ": " + __mbt_aa_9914) } }
-  { let __mbt_aa_9915 = tr.at_rest(); let __mbt_aa_9916 : String = "hidden at once: nothing left moving"; if !(__mbt_aa_9915) { panic("assertion failed at viewer_steps_node_wbtest.mbt:97: " + __mbt_aa_9916) } }
+  { let __mbt_aa_10000 = tr.all(.Button, label=prev_label).length(); let __mbt_aa_10001 = 0; let __mbt_aa_10002 : String = "hidden at once: no fade still taking a press"; if !(__mbt_aa_10000 == __mbt_aa_10001) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:96" + ": " + __mbt_aa_10002) } }
+  { let __mbt_aa_10003 = tr.at_rest(); let __mbt_aa_10004 : String = "hidden at once: nothing left moving"; if !(__mbt_aa_10003) { panic("assertion failed at viewer_steps_node_wbtest.mbt:97: " + __mbt_aa_10004) } }
   on.set(true)
   tr.draw()
-  { let __mbt_aa_9917 = tr.all(.Button, label=prev_label).length(); let __mbt_aa_9918 = 1; let __mbt_aa_9919 : String = "shown again at once"; if !(__mbt_aa_9917 == __mbt_aa_9918) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:100" + ": " + __mbt_aa_9919) } }
-  { let __mbt_aa_9920 = tr.at_rest(); let __mbt_aa_9921 : String = "shown at once: nothing left moving"; if !(__mbt_aa_9920) { panic("assertion failed at viewer_steps_node_wbtest.mbt:101: " + __mbt_aa_9921) } }
+  { let __mbt_aa_10005 = tr.all(.Button, label=prev_label).length(); let __mbt_aa_10006 = 1; let __mbt_aa_10007 : String = "shown again at once"; if !(__mbt_aa_10005 == __mbt_aa_10006) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:100" + ": " + __mbt_aa_10007) } }
+  { let __mbt_aa_10008 = tr.at_rest(); let __mbt_aa_10009 : String = "shown at once: nothing left moving"; if !(__mbt_aa_10008) { panic("assertion failed at viewer_steps_node_wbtest.mbt:101: " + __mbt_aa_10009) } }
 }

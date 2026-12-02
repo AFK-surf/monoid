@@ -6,7 +6,7 @@
 // source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "hostapi"
 import "mbt_compat"
@@ -577,7 +577,7 @@ fn reader_marked(runs : Array[text::Run], drawn : (Int) -> Int, marks : Array[Te
           bg = g.2
         }
       }
-      out.push({ let __mbt_su_b_7027 : text::Run = run; text::Run::{ text: mbt_compat::str_clamped_view(run.text, start=a, end=b), weight: __mbt_su_b_7027.weight, italic: __mbt_su_b_7027.italic, emph: __mbt_su_b_7027.emph, code: __mbt_su_b_7027.code, mono: __mbt_su_b_7027.mono, serif: __mbt_su_b_7027.serif, face: __mbt_su_b_7027.face, scale: __mbt_su_b_7027.scale, color: __mbt_su_b_7027.color, bg: bg, ground: __mbt_su_b_7027.ground, strike: __mbt_su_b_7027.strike, underline: __mbt_su_b_7027.underline, link: __mbt_su_b_7027.link, drawing: __mbt_su_b_7027.drawing, tabular: __mbt_su_b_7027.tabular, diagonal_fractions: __mbt_su_b_7027.diagonal_fractions } })
+      out.push({ let __mbt_su_b_7115 : text::Run = run; text::Run::{ text: mbt_compat::str_clamped_view(run.text, start=a, end=b), weight: __mbt_su_b_7115.weight, italic: __mbt_su_b_7115.italic, emph: __mbt_su_b_7115.emph, code: __mbt_su_b_7115.code, mono: __mbt_su_b_7115.mono, serif: __mbt_su_b_7115.serif, face: __mbt_su_b_7115.face, scale: __mbt_su_b_7115.scale, color: __mbt_su_b_7115.color, bg: bg, ground: __mbt_su_b_7115.ground, strike: __mbt_su_b_7115.strike, underline: __mbt_su_b_7115.underline, link: __mbt_su_b_7115.link, drawing: __mbt_su_b_7115.drawing, tabular: __mbt_su_b_7115.tabular, diagonal_fractions: __mbt_su_b_7115.diagonal_fractions } })
     }
     at += len
   }

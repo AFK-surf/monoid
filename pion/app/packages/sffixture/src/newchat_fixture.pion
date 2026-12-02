@@ -620,9 +620,9 @@ fn fix_combos() -> mbt_compat::MbtJson {
   if n.station_models { return mbt_compat::MbtJson::Array([]) }
   let effort_word = fn(e : String) {
     match e {
-      "low" => "低"
-      "medium" => "中"
-      "high" => "高"
+      "low" => "Low"
+      "medium" => "Medium"
+      "high" => "High"
       _ => "默认深度"
     }
   }
@@ -783,9 +783,9 @@ fn fix_pick_options(all : Array[mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
   let n = new_fix
   let effort_word = fn(e : String) {
     match e {
-      "low" => "低"
-      "medium" => "中"
-      "high" => "高"
+      "low" => "Low"
+      "medium" => "Medium"
+      "high" => "High"
       "max" => "最高"
       _ => ""
     }

@@ -21,22 +21,22 @@ test "外观: 界面材质 chosen makes @ui.glass_material() so before prefs.set
   new_run()
   let base = sffixture::fixture("settings")
   let held_rpc : Array[mbt_compat::MbtJson] = []
-  let src : sfbase::Source = { let __mbt_su_b_14090 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_14090.topic_read, topic_key: __mbt_su_b_14090.topic_key, topic_keyed: __mbt_su_b_14090.topic_keyed, topic_scope: __mbt_su_b_14090.topic_scope, topic_alive: __mbt_su_b_14090.topic_alive, topic_lease_own: __mbt_su_b_14090.topic_lease_own, waits: __mbt_su_b_14090.waits, generation: __mbt_su_b_14090.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_14098 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_14098.topic_read, topic_key: __mbt_su_b_14098.topic_key, topic_keyed: __mbt_su_b_14098.topic_keyed, topic_scope: __mbt_su_b_14098.topic_scope, topic_alive: __mbt_su_b_14098.topic_alive, topic_lease_own: __mbt_su_b_14098.topic_lease_own, waits: __mbt_su_b_14098.waits, generation: __mbt_su_b_14098.generation, call: fn(name, params, done) {
     if name == "prefs.set" {
       held_rpc.push(params)
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_14090.call_bytes, read_bytes: __mbt_su_b_14090.read_bytes, read_going: __mbt_su_b_14090.read_going, stream: __mbt_su_b_14090.stream, cancel: __mbt_su_b_14090.cancel, sign_in: __mbt_su_b_14090.sign_in, signing_in: __mbt_su_b_14090.signing_in, sign_in_step: __mbt_su_b_14090.sign_in_step, picture: __mbt_su_b_14090.picture, picture_waits: __mbt_su_b_14090.picture_waits, fatal: __mbt_su_b_14090.fatal, file: __mbt_su_b_14090.file, poster: __mbt_su_b_14090.poster, draft_picture: __mbt_su_b_14090.draft_picture, images: __mbt_su_b_14090.images, now: __mbt_su_b_14090.now, leave: __mbt_su_b_14090.leave, release: __mbt_su_b_14090.release, refresh: __mbt_su_b_14090.refresh, read_only: __mbt_su_b_14090.read_only, reads_ahead: __mbt_su_b_14090.reads_ahead, asks_devices: __mbt_su_b_14090.asks_devices, asks_outline: __mbt_su_b_14090.asks_outline, switches_ahead: __mbt_su_b_14090.switches_ahead, asks_station_updates: __mbt_su_b_14090.asks_station_updates, asks_station_move: __mbt_su_b_14090.asks_station_move, asks_station_workspaces: __mbt_su_b_14090.asks_station_workspaces, asks_terminals: __mbt_su_b_14090.asks_terminals, asks_agent_rates: __mbt_su_b_14090.asks_agent_rates, swr_views: __mbt_su_b_14090.swr_views, gates_opens: __mbt_su_b_14090.gates_opens } }
+  }, call_bytes: __mbt_su_b_14098.call_bytes, read_bytes: __mbt_su_b_14098.read_bytes, read_going: __mbt_su_b_14098.read_going, stream: __mbt_su_b_14098.stream, cancel: __mbt_su_b_14098.cancel, sign_in: __mbt_su_b_14098.sign_in, signing_in: __mbt_su_b_14098.signing_in, sign_in_step: __mbt_su_b_14098.sign_in_step, picture: __mbt_su_b_14098.picture, picture_waits: __mbt_su_b_14098.picture_waits, fatal: __mbt_su_b_14098.fatal, file: __mbt_su_b_14098.file, poster: __mbt_su_b_14098.poster, draft_picture: __mbt_su_b_14098.draft_picture, images: __mbt_su_b_14098.images, now: __mbt_su_b_14098.now, leave: __mbt_su_b_14098.leave, release: __mbt_su_b_14098.release, refresh: __mbt_su_b_14098.refresh, read_only: __mbt_su_b_14098.read_only, reads_ahead: __mbt_su_b_14098.reads_ahead, asks_devices: __mbt_su_b_14098.asks_devices, asks_outline: __mbt_su_b_14098.asks_outline, switches_ahead: __mbt_su_b_14098.switches_ahead, asks_station_updates: __mbt_su_b_14098.asks_station_updates, asks_station_move: __mbt_su_b_14098.asks_station_move, asks_station_workspaces: __mbt_su_b_14098.asks_station_workspaces, asks_terminals: __mbt_su_b_14098.asks_terminals, asks_agent_rates: __mbt_su_b_14098.asks_agent_rates, swr_views: __mbt_su_b_14098.swr_views, gates_opens: __mbt_su_b_14098.gates_opens } }
   sfbase::app.nav.push(sfbase::Page::Settings)
   sfbase::app.nav.push(sfbase::Page::Setting(.Appearance))
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=1400.0, platform=2, loc="src/sfapp/glass_material_optimistic_wbtest.mbt:21:11-21:101@stillfail")
   t.draw()
-  { let __mbt_aa_14091 = ui::glass_material(); if !(__mbt_aa_14091 == .Liquid) { panic("assert_eq failed at glass_material_optimistic_wbtest.mbt:23") } }
-  for __mbt_for_14095 in [("磨砂玻璃", ui::GlassMaterial::Frosted), ("实色", ui::GlassMaterial::Solid), ("液态玻璃", ui::GlassMaterial::Liquid)] { let (label, want) = __mbt_for_14095;
+  { let __mbt_aa_14099 = ui::glass_material(); if !(__mbt_aa_14099 == .Liquid) { panic("assert_eq failed at glass_material_optimistic_wbtest.mbt:23") } }
+  for __mbt_for_14103 in [("磨砂玻璃", ui::GlassMaterial::Frosted), ("实色", ui::GlassMaterial::Solid), ("液态玻璃", ui::GlassMaterial::Liquid)] { let (label, want) = __mbt_for_14103;
     t.click(.Radio, label=label)
     t.draw()
-    { let __mbt_aa_14092 = ui::glass_material(); let __mbt_aa_14093 = want; let __mbt_aa_14094 : String = label; if !(__mbt_aa_14092 == __mbt_aa_14093) { panic("assert_eq failed at glass_material_optimistic_wbtest.mbt:27" + ": " + __mbt_aa_14094) } }
+    { let __mbt_aa_14100 = ui::glass_material(); let __mbt_aa_14101 = want; let __mbt_aa_14102 : String = label; if !(__mbt_aa_14100 == __mbt_aa_14101) { panic("assert_eq failed at glass_material_optimistic_wbtest.mbt:27" + ": " + __mbt_aa_14102) } }
   }
-  { let __mbt_aa_14096 = held_rpc.length(); let __mbt_aa_14097 = 3; if !(__mbt_aa_14096 == __mbt_aa_14097) { panic("assert_eq failed at glass_material_optimistic_wbtest.mbt:29") } }
+  { let __mbt_aa_14104 = held_rpc.length(); let __mbt_aa_14105 = 3; if !(__mbt_aa_14104 == __mbt_aa_14105) { panic("assert_eq failed at glass_material_optimistic_wbtest.mbt:29") } }
 }

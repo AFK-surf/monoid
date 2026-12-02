@@ -6,7 +6,7 @@
 // source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
 import "signals"
@@ -48,21 +48,21 @@ test "a tool's tip, its tool's room closing on a Move: gone as it starts going; 
   let n = t.get(.Button, label="复制")
   t.move_to(n.rect.0 + 16.0, n.rect.1 + 16.0)
   t.run_for(tip_delay_ms + tip_settled_ms)
-  { let __mbt_aa_9256 = tips(); let __mbt_aa_9257 = 1; let __mbt_aa_9258 : String = "shown"; if !(__mbt_aa_9256 == __mbt_aa_9257) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:43" + ": " + __mbt_aa_9258) } }
+  { let __mbt_aa_9344 = tips(); let __mbt_aa_9345 = 1; let __mbt_aa_9346 : String = "shown"; if !(__mbt_aa_9344 == __mbt_aa_9345) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:43" + ": " + __mbt_aa_9346) } }
   there.set(false)
   t.draw()
-  { let __mbt_aa_9259 = tips(); let __mbt_aa_9260 = 0; let __mbt_aa_9261 : String = "gone as its tool starts going"; if !(__mbt_aa_9259 == __mbt_aa_9260) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:46" + ": " + __mbt_aa_9261) } }
+  { let __mbt_aa_9347 = tips(); let __mbt_aa_9348 = 0; let __mbt_aa_9349 : String = "gone as its tool starts going"; if !(__mbt_aa_9347 == __mbt_aa_9348) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:46" + ": " + __mbt_aa_9349) } }
   // (shown again before its Move is over: the same tool, back, the pointer resting on it all along)
   there.set(true)
   t.run_for(tip_delay_ms + tip_settled_ms)
-  { let __mbt_aa_9262 = tips(); let __mbt_aa_9263 = 1; let __mbt_aa_9264 : String = "shown again, the pointer resting on it"; if !(__mbt_aa_9262 == __mbt_aa_9263) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:50" + ": " + __mbt_aa_9264) } }
+  { let __mbt_aa_9350 = tips(); let __mbt_aa_9351 = 1; let __mbt_aa_9352 : String = "shown again, the pointer resting on it"; if !(__mbt_aa_9350 == __mbt_aa_9351) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:50" + ": " + __mbt_aa_9352) } }
   t.leave()
   t.run_for(tip_settled_ms)
-  { let __mbt_aa_9265 = tips(); let __mbt_aa_9266 = 0; let __mbt_aa_9267 : String = "gone as the pointer leaves"; if !(__mbt_aa_9265 == __mbt_aa_9266) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:53" + ": " + __mbt_aa_9267) } }
+  { let __mbt_aa_9353 = tips(); let __mbt_aa_9354 = 0; let __mbt_aa_9355 : String = "gone as the pointer leaves"; if !(__mbt_aa_9353 == __mbt_aa_9354) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:53" + ": " + __mbt_aa_9355) } }
   let n = t.get(.Button, label="复制")
   t.move_to(n.rect.0 + 16.0, n.rect.1 + 16.0)
   t.run_for(tip_delay_ms + tip_settled_ms)
-  { let __mbt_aa_9268 = tips(); let __mbt_aa_9269 = 1; let __mbt_aa_9270 : String = "shown again, pointed at anew"; if !(__mbt_aa_9268 == __mbt_aa_9269) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:57" + ": " + __mbt_aa_9270) } }
+  { let __mbt_aa_9356 = tips(); let __mbt_aa_9357 = 1; let __mbt_aa_9358 : String = "shown again, pointed at anew"; if !(__mbt_aa_9356 == __mbt_aa_9357) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:57" + ": " + __mbt_aa_9358) } }
 }
 
 ///|
@@ -90,11 +90,11 @@ test "closing a page holding its own tip layer after a tip showed does not crash
   let n = t.get(.Button, label="复制")
   t.move_to(n.rect.0 + 16.0, n.rect.1 + 16.0)
   t.run_for(tip_delay_ms + tip_settled_ms)
-  { let __mbt_aa_9271 = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Tooltip }).length(); let __mbt_aa_9272 = 1; if !(__mbt_aa_9271 == __mbt_aa_9272) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:92") } }
+  { let __mbt_aa_9359 = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Tooltip }).length(); let __mbt_aa_9360 = 1; if !(__mbt_aa_9359 == __mbt_aa_9360) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:92") } }
   t.leave()
   t.run_for(tip_settled_ms)
   there.set(false)
   t.draw()
   t.run_for(tip_settled_ms)
-  { let __mbt_aa_9273 = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Tooltip }).length(); let __mbt_aa_9274 = 0; if !(__mbt_aa_9273 == __mbt_aa_9274) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:98") } }
+  { let __mbt_aa_9361 = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Tooltip }).length(); let __mbt_aa_9362 = 0; if !(__mbt_aa_9361 == __mbt_aa_9362) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:98") } }
 }

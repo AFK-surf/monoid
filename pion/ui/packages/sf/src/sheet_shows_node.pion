@@ -6,7 +6,7 @@
 // source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "headless"
 import "mbt_compat"
@@ -243,7 +243,7 @@ fn sheet_actions_node(parent : view::View, buttons : (view::View) -> Unit, loc~ 
 fn sheet_menu_node(col : view::View, items : () -> Array[Option[MenuItem]], close : () -> Unit, open : () -> Bool, serial~ : Int, loc~ : String = "") -> Unit {
   col.box(made_for=loc, fn(rows) {
     rows.each(fn() { mbt_compat::arr_mapi(items(), fn(i, x) { SheetRowKey::{ idx: i, kind: menu_kind(x) } }) }, fn(k) { k }, fn(cell, k) {
-      let __mbt_ds_8388 = k.untracked(); let i = __mbt_ds_8388.idx; let kind = __mbt_ds_8388.kind
+      let __mbt_ds_8476 = k.untracked(); let i = __mbt_ds_8476.idx; let kind = __mbt_ds_8476.kind
       let item = fn() {
         match mbt_compat::arr_get(items(), i) {
           Some(Some(item)) => item

@@ -49,11 +49,11 @@ fn face_open(wide : Bool, waits : Bool, decode_ms : Double, mode : String, page 
       _ => done(Some(other))
     }
   })
-  let src : sfbase::Source = { let __mbt_su_b_19476 = sffixture::round_trip_again(sffixture::fixture(mode), 0.0); let __mbt_su_f_19477 : () -> Bool = fn() { true }; let __mbt_su_f_19478 : () -> Bool = fn() { true }; let __mbt_su_f_19479 : (String, Int) -> String = fn(url, stint) {
+  let src : sfbase::Source = { let __mbt_su_b_19491 = sffixture::round_trip_again(sffixture::fixture(mode), 0.0); let __mbt_su_f_19492 : () -> Bool = fn() { true }; let __mbt_su_f_19493 : () -> Bool = fn() { true }; let __mbt_su_f_19494 : (String, Int) -> String = fn(url, stint) {
     let key = (faces.shown)(url, stint)
     sfbase::picture_gated(key)
     key
-  }; let __mbt_su_f_19480 : (String) -> Bool = fn(url) { waits && (faces.waits)(url) }; sfbase::Source::{ ..__mbt_su_b_19476, reads_ahead: __mbt_su_f_19477, gates_opens: __mbt_su_f_19478, picture: __mbt_su_f_19479, picture_waits: __mbt_su_f_19480 } }
+  }; let __mbt_su_f_19495 : (String) -> Bool = fn(url) { waits && (faces.waits)(url) }; sfbase::Source::{ ..__mbt_su_b_19491, reads_ahead: __mbt_su_f_19492, gates_opens: __mbt_su_f_19493, picture: __mbt_su_f_19494, picture_waits: __mbt_su_f_19495 } }
   let (w, h) = if wide { (1280.0, 800.0) } else { (390.0, 844.0) }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, loc="src/sfapp/page_pictures_wbtest.mbt:61:11-61:78@stillfail")
   t.decode_bytes_after(bytes, decode_ms)
@@ -117,5 +117,5 @@ test "a chat opened whose person's face the device holds but decodes 50 ms late:
       _ => faults.push("\{at}, not on the device: its words first drawn at \{mbt_compat::mbt_debug_render(match (words) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })} (\{mbt_compat::mbt_debug_render(match (unheld) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })} not waited for), the face at \{mbt_compat::mbt_debug_render(match (face) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}")
     }
   }
-  { let __mbt_aa_19481 = faults; if !(__mbt_aa_19481 == []) { panic("assert_eq failed at page_pictures_wbtest.mbt:131") } }
+  { let __mbt_aa_19496 = faults; if !(__mbt_aa_19496 == []) { panic("assert_eq failed at page_pictures_wbtest.mbt:131") } }
 }
