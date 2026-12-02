@@ -890,7 +890,12 @@ export class Cloud {
     const li = this.list(ws);
     if (li === null || li.state === null || li.waiting === true) return new Set();
     const st = li.state;
-    if (st.stations.has(key) || st.devices.has(key) || [...st.devices.values()].some((d) => d.sign_key === key)) return "all";
+    if (
+      st.stations.has(key)
+      || st.devices.has(key)
+      || [...st.devices.values()].some((d) => d.sign_key === key)
+      || (st.extraDevices !== undefined && st.extraDevices.some((e) => e.device.id === key || e.device.sign_key === key))
+    ) return "all";
     // A rig of the workspace its person signed for: before a move it pinned the whole chain, which says all the
     // bodies say; after, it is given them as a station the list names is (person-sync.ts brings them). Signed for,
     // on or off (`rigVouched` itself, never `rigs`, which while off is the control plane's word alone: a key the plane
@@ -1042,10 +1047,20 @@ export class Cloud {
     const s = state4Moved(id, l.entries, logs.map(([, es]) => es), kept, now);
     const out = s.on === "on" || s.on === "off" ? { state: s.state } : { state: state4(id, root, [], [], now).state, waiting: true as const };
     const st = out.state;
+    const deviceSummaries = [
+      ...[...st.devices.values()].map((d) => [d, [...(st.signKeys?.get(d.id) ?? [])].sort()] as const),
+      ...(st.extraDevices?.map((e) => [e.device, [...e.signKeys].sort()] as const) ?? []),
+    ]
+      .map(([d, sks]) => [d.id, d.sub, d.kind, d.sign_key ?? null, sks, d.own, d.exp ?? null] as const)
+      .sort((a, b) => {
+        const ka = canonical(a);
+        const kb = canonical(b);
+        return ka < kb ? -1 : ka > kb ? 1 : 0;
+      });
     const word = createHash("sha256").update(canonical({
       on: s.on, origins: st.origins, rp_id: st.rp_id, cloud_keys: st.cloud_keys ?? null,
       members: [...st.members].sort(([a], [b]) => (a < b ? -1 : 1)), persons: [...st.persons].sort(([a], [b]) => (a < b ? -1 : 1)),
-      devices: [...st.devices.keys()].sort(), stations: [...st.stations.keys()].sort(),
+      devices: deviceSummaries, stations: [...st.stations.keys()].sort(),
     })).digest("hex");
     sayWord(st, word);
     // (what the state is made of: the root's log, each one a member is bound by, each holding a statement of this

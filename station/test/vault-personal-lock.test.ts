@@ -4,13 +4,15 @@
 // checks against, then the newest); its devices let in by their own proof alone; a secret to keep for someone whose own
 // lock is not heard here yet waiting, sealed to their device as it comes; turned down from their app before any vault.
 import assert from "node:assert/strict";
-import { createPublicKey, generateKeyPairSync, sign as nodeSign } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { type Entry, LockRefusal, admit, deviceEntriesFor, endpointBytes, entryHash, genesis as makeGenesis, memberWithEmail, signedBytes as lockBytes } from "../../shared/lock.ts";
+import { type Entry, LockRefusal, admit, deviceEntriesFor, endpointBytes, entryHash, genesis as makeGenesis, memberWithEmail, signedBytes as lockBytes, stateWord } from "../../shared/lock.ts";
+import { signedBytes as rigSignedBytes } from "../../client/core-ts/src/rig-form.ts";
+import { addRefusal } from "../src/rigs/adds.ts";
 import { personalVaultChains, personalVaultLock } from "../src/cloud/vault-lock.ts";
 import { Cloud, personChainsOf, seenDevicesOf, writeState } from "../src/cloud/state.ts";
 import { routes as requestRoutes } from "../src/api/routes/vault-requests.ts";
@@ -934,6 +936,48 @@ test("cross-member device id and sign_key spoofing on person:bob never DoS Alice
     }, TAG.vault, mwAliceSigner);
     assert.equal(certOk(st, movedCert), null);
     assert.equal(vaultOk(st, null, movedVault), null);
+    c.close();
+  }
+});
+
+test("R2 (Astra P1-2 & P2-4): moved forceOf digest word reacts to extraDevices revocation and addRefusal admits rig when another member copies sign_key", () => {
+  const mw = movedWorld(WS);
+  handover(mw);
+  // Add a second app device for Alice so she can remove her first app device while keeping her personal lock alive.
+  const aliceApp2Log = ed(), aliceApp2Base = ed(), aliceApp2Signer = ed();
+  mw.alice.add("device", { key: aliceApp2Log.id, id: aliceApp2Base.hex, label: "alice-2", sign_key: aliceApp2Signer.id });
+  // Bob claims BOTH Alice's app base id AND Alice's sign_key ahead of Alice in bring order!
+  mw.bob.add("device", { key: ed().id, id: mw.alice.app.base.hex, label: "bob-spoof-both", sign_key: mw.alice.app.signer.id });
+
+  const c = movedStation(mw);
+  try {
+    for (const l of [mw.bob, mw.alice, mw.carol]) bring(c, l, true, WS);
+    const stBefore = c.locked()!.state!;
+    assert.ok((stBefore.extraDevices?.length ?? 0) >= 1, "Alice's colliding device sits in extraDevices");
+    const wordBefore = stateWord(stBefore);
+
+    // P2-4: Rig add signed by Alice's app sign_key MUST be admitted even though Bob also claims Alice's sign_key
+    // (and even when `personKeys` returns empty, exercising the workspace-lock device check).
+    const rigId = ed().hex;
+    const addBody = { v: 1 as const, sub: "alice", ws: WS, rig: rigId, at: 2000 };
+    const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest();
+    const addSig = mw.alice.app.signer.sign(Buffer.from(rigSignedBytes("add", addBody, sha256)));
+    const rigAdd = { body: addBody, sig: { key: mw.alice.app.signer.id, sig: addSig } };
+    const rigInfo = { id: rigId, name: "r1", owner: "alice", owner_email: "alice@x", owner_name: "Alice" };
+    assert.equal(addRefusal(rigAdd, WS, rigInfo, stBefore, () => new Set(), 2000), null, "addRefusal must accept Alice's own sign_key across extraDevices");
+
+    // P1-2: Alice removes her first app device (which sits in `extraDevices`).
+    // `stateWord` MUST change and `Cloud.listen` (via `forceChanged`) MUST fire!
+    let fired = 0;
+    const stop = c.listen(() => { fired += 1; });
+    mw.alice.add("device.remove", { key: mw.alice.app.key.id }, aliceApp2Log);
+    bring(c, mw.alice, true, WS);
+    stop();
+    const stAfter = c.locked()!.state!;
+    const wordAfter = stateWord(stAfter);
+    assert.notEqual(wordAfter, wordBefore, "moved forceOf digest word must change when an extraDevices entry is removed");
+    assert.ok(fired >= 1, "Cloud listener must fire via forceChanged when an extraDevices entry is removed");
+  } finally {
     c.close();
   }
 });

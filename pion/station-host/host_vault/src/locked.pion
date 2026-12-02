@@ -173,7 +173,7 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
       Some(Pending(b, until)) if until > now => b.to_bytes()
       _ => return Err(Refused(409, "ask for a new request"))
     }
-    let grant = db.tx_err(fn(tx : sql_db::Db) -> Result[station_vault::GrantRecord, GrantError] {
+    let (grant, members) = db.tx_err(fn(tx : sql_db::Db) -> Result[(station_vault::GrantRecord, Array[String]), GrantError] {
       let row = match tx.first("SELECT r.body FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=? AND r.id=? AND r.status='pending' AND s.archived_at IS NULL AND COALESCE(s.ws,?)=r.ws", [text(ws), text(id), text(home)]) {
         Ok(Some(r)) => r
         Ok(None) => return Err(Refused(409, "request ended"))
@@ -186,12 +186,12 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
       }
       let checked = verify_grant(g, r, box, item, now)?
       match write_request(tx, "UPDATE vault_requests SET status='granted',body=json_set(body,'$.status','granted') WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
-        Ok(1) => Ok(checked)
+        Ok(1) => Ok((checked, members))
         _ => Err(Storage)
       }
     }, storage)?
     let sign_key = field(base_codec::json_get(g,"sig").unwrap_or(base_codec::json_null()),"key")
-    let (signer,device) = match vault::signer_of(lock,sign_key) { Some(pair) => pair; None => return Err(Refused(403,"signer no longer available")) }
+    let (signer,device) = match member_signer_of(lock,members,sign_key) { Some(pair) => pair; None => return Err(Refused(403,"signer no longer available")) }
     let lease = Lease::{signer:signer,device:device,sign_key:sign_key,
       vault: v, item: field(g, "item"), scope_name: field(g, "scope"), session: grant.session, mode: field(g, "mode"), hosts: grant.hosts.to_imm(), filename: grant.secret.fields.get("filename").unwrap_or(""), username: grant.secret.fields.get("username").unwrap_or(""), secret: grant.secret.value().unwrap_or(""), once: field(g, "scope") == "once", idle_sec: grant.idle_sec
     }

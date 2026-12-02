@@ -82,8 +82,23 @@ fn open_secret(private_key : Bytes, g : base_codec::Json) -> Result[station_vaul
 fn signer_allowed(lock : vault::LockView, members : Array[String], g : base_codec::Json, tag : String) -> Bool {
   if lock.ws != field(g, "ws") { return false }
   let sig = base_codec::json_get(g, "sig").unwrap_or(base_codec::Json::Null)
-  match vault::signer_of(lock, field(sig, "key")) {
-    Some((sub, _)) => members.contains(sub) && station_vault::record_signed_ok(station_rules_bridge::base_to_form(g), tag)
-    None => false
+  let signers = vault::signers_of(lock, field(sig, "key"))
+  let mut matched = false
+  for i in 0..<signers.length() {
+    if members.contains(signers[i].0) {
+      matched = true
+      break
+    }
   }
+  matched && station_vault::record_signed_ok(station_rules_bridge::base_to_form(g), tag)
+}
+
+fn member_signer_of(lock : vault::LockView, members : Array[String], key : String) -> Option[(String, String)] {
+  let signers = vault::signers_of(lock, key)
+  for i in 0..<signers.length() {
+    if members.contains(signers[i].0) {
+      return Some(signers[i])
+    }
+  }
+  None
 }

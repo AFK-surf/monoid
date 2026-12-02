@@ -1855,8 +1855,8 @@ pub fn compute_moved_state_word(on : String, st : lock::LockState) -> Option[Str
       None => ()
     }
   }
-  let d_keys = sort_str_array(st.devices.keys())
-  let d_arr : Array[form::Json] = []
+  let dev_rows : Array[String] = []
+  let d_keys = st.devices.keys()
   for i in 0..<d_keys.length() {
     let k = d_keys[i]
     match st.devices.get(k) {
@@ -1869,19 +1869,64 @@ pub fn compute_moved_state_word(on : String, st : lock::LockState) -> Option[Str
           Some(e) => form::Json::Num(e)
           None => form::Json::Null
         }
-        d_arr.push(
-          form::Json::Arr([
-            form::Json::Str(k),
-            form::Json::Str(dev.sub),
-            form::Json::Str(dev.kind),
-            sign_key_j,
-            form::Json::Bool(dev.own),
-            exp_j,
-          ]),
-        )
+        let sks_sorted = match st.sign_keys.get(k) {
+          Some(sks) => sort_str_array(sks)
+          None => []
+        }
+        let sks_j : Array[form::Json] = []
+        for si in 0..<sks_sorted.length() {
+          sks_j.push(form::Json::Str(sks_sorted[si]))
+        }
+        let row = form::Json::Arr([
+          form::Json::Str(k),
+          form::Json::Str(dev.sub),
+          form::Json::Str(dev.kind),
+          sign_key_j,
+          form::Json::Arr(sks_j),
+          form::Json::Bool(dev.own),
+          exp_j,
+        ])
+        match form::canonical(row) {
+          Ok(cs) => dev_rows.push(cs)
+          Err(_) => ()
+        }
       }
       None => ()
     }
+  }
+  for ei in 0..<st.extra_devices.length() {
+    let dev = st.extra_devices[ei].0
+    let sign_key_j = match dev.sign_key {
+      Some(sk) => form::Json::Str(sk)
+      None => form::Json::Null
+    }
+    let exp_j = match dev.exp {
+      Some(e) => form::Json::Num(e)
+      None => form::Json::Null
+    }
+    let sks_sorted = sort_str_array(st.extra_devices[ei].1)
+    let sks_j : Array[form::Json] = []
+    for si in 0..<sks_sorted.length() {
+      sks_j.push(form::Json::Str(sks_sorted[si]))
+    }
+    let row = form::Json::Arr([
+      form::Json::Str(dev.id),
+      form::Json::Str(dev.sub),
+      form::Json::Str(dev.kind),
+      sign_key_j,
+      form::Json::Arr(sks_j),
+      form::Json::Bool(dev.own),
+      exp_j,
+    ])
+    match form::canonical(row) {
+      Ok(cs) => dev_rows.push(cs)
+      Err(_) => ()
+    }
+  }
+  let sorted_dev_rows = sort_str_array(dev_rows)
+  let d_arr : Array[form::Json] = []
+  for i in 0..<sorted_dev_rows.length() {
+    d_arr.push(form::Json::Str(sorted_dev_rows[i]))
   }
   let s_keys = sort_str_array(st.stations.keys())
   let s_arr : Array[form::Json] = []

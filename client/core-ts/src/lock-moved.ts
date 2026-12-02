@@ -19,9 +19,13 @@ const arr = (v: unknown): J[] => (Array.isArray(v) ? v : []);
 
 /// What is folded from the entries, unchecked (the stations check them): who and what is in the lock. Read only: one
 /// made of a moved chain is kept and given to every reader (views/lock.ts `inForceOf`).
-export type Folded = { readonly members: ReadonlyMap<string, { email: string; role: string }>; readonly devices: ReadonlyMap<string, J>; readonly stations: ReadonlyMap<string, string>; readonly disabled: boolean; readonly added: ReadonlyMap<string, number>; readonly persons: ReadonlyMap<string, string> };
+export type Folded = { readonly members: ReadonlyMap<string, { email: string; role: string }>; readonly devices: ReadonlyMap<string, J>; readonly extraDevices?: readonly J[]; readonly stations: ReadonlyMap<string, string>; readonly disabled: boolean; readonly added: ReadonlyMap<string, number>; readonly persons: ReadonlyMap<string, string> };
 /// One being made.
-type Making = { members: Map<string, { email: string; role: string }>; devices: Map<string, J>; stations: Map<string, string>; disabled: boolean; added: Map<string, number>; persons: Map<string, string> };
+type Making = { members: Map<string, { email: string; role: string }>; devices: Map<string, J>; extraDevices?: J[]; stations: Map<string, string>; disabled: boolean; added: Map<string, number>; persons: Map<string, string> };
+
+export function allFoldedDevices(f: Folded): J[] {
+  return f.extraDevices !== undefined && f.extraDevices.length > 0 ? [...f.devices.values(), ...f.extraDevices] : [...f.devices.values()];
+}
 
 const none = (): Making => ({ members: new Map(), devices: new Map(), stations: new Map(), disabled: false, added: new Map(), persons: new Map() });
 
@@ -227,19 +231,25 @@ export function inForce(ws: string, entries: readonly Entry[], chains: ReadonlyM
     if (typeof d.exp === "number") dev.exp = d.exp;
     f.devices.set(id, dev);
   }
-  // When another member claimed this device's id ahead of `ownSub`, prefer `ownSub`'s own slot in `f.devices` so
-  // local status/pairing checks (`f.devices.get(base)`) always see this account's own device entry.
-  if (ownSub !== null) {
-    for (const row of arr(s.extraDevices)) {
-      const d = row?.device;
-      if (!d || d.sub !== ownSub || typeof d.id !== "string") continue;
-      const dev: J = { id: d.id, sub: d.sub, kind: d.kind, label: d.label };
-      if (typeof d.sign_key === "string") dev.sign_key = d.sign_key;
-      if (d.by === "chain") dev.by = "chain";
-      if (typeof d.exp === "number") dev.exp = d.exp;
+  // Preserve every colliding cross-member device entry in `f.extraDevices`; when `ownSub` is given, also prefer
+  // `ownSub`'s own slot in `f.devices` (moving any displaced entry into `f.extraDevices` so nothing is lost).
+  const extraDevs: J[] = [];
+  for (const row of arr(s.extraDevices)) {
+    const d = row?.device;
+    if (!d || typeof d.id !== "string") continue;
+    const dev: J = { id: d.id, sub: d.sub, kind: d.kind, label: d.label };
+    if (typeof d.sign_key === "string") dev.sign_key = d.sign_key;
+    if (d.by === "chain") dev.by = "chain";
+    if (typeof d.exp === "number") dev.exp = d.exp;
+    if (ownSub !== null && d.sub === ownSub) {
+      const displaced = f.devices.get(d.id);
+      if (displaced !== undefined) extraDevs.push(displaced);
       f.devices.set(d.id, dev);
+    } else {
+      extraDevs.push(dev);
     }
   }
+  if (extraDevs.length > 0) f.extraDevices = extraDevs;
   for (const [key] of arr(s.stations)) f.stations.set(key, name(key) || key.slice(0, 8));
   // (when each device was put on: the `at` of the entry of its person's log that put it on last)
   for (const g of new Set(f.persons.values())) {

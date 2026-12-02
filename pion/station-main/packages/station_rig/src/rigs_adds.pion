@@ -49,10 +49,52 @@ pub fn add_refusal(
   if !member_ok {
     return Some("its person is no member who adds rigs here")
   }
-  let own = match lock::signer(lock_state, s.sig.key, Some(now_secs.to_double())) {
+  let own_by_signer = match lock::signer(lock_state, s.sig.key, Some(now_secs.to_double())) {
     Some(by) => by.sub == b.sub && by.own && !by.passkey
     None => false
   }
+  let mut own_in_all = false
+  if !own_by_signer {
+    let now_d = now_secs.to_double()
+    let dkeys = lock_state.devices.keys()
+    for i in 0..<dkeys.length() {
+      match lock_state.devices.get(dkeys[i]) {
+        Some(d) => {
+          let sk_match = match d.sign_key {
+            Some(k) => k == s.sig.key
+            None => false
+          }
+          let live = match d.exp {
+            Some(e) => e > now_d
+            None => true
+          }
+          if d.sub == b.sub && d.kind == "app" && d.own && sk_match && live {
+            own_in_all = true
+            break
+          }
+        }
+        None => ()
+      }
+    }
+    if !own_in_all {
+      for ei in 0..<lock_state.extra_devices.length() {
+        let d = lock_state.extra_devices[ei].0
+        let sk_match = match d.sign_key {
+          Some(k) => k == s.sig.key
+          None => false
+        }
+        let live = match d.exp {
+          Some(e) => e > now_d
+          None => true
+        }
+        if d.sub == b.sub && d.kind == "app" && d.own && sk_match && live {
+          own_in_all = true
+          break
+        }
+      }
+    }
+  }
+  let own = own_by_signer || own_in_all
   let bound_ok = match lock_state.persons.get(b.sub) {
     Some(genesis) => person_has_key(genesis, b.sub, s.sig.key)
     None => false

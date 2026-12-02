@@ -134,7 +134,7 @@ pub fn VaultActor::settle_locked_save(
             match verify_grant(g, r_eff, box, item, now) {
               Ok(checked) => {
                 let sign_key = field(base_codec::json_get(g, "sig").unwrap_or(base_codec::json_null()), "key")
-                match vault::signer_of(lock, sign_key) {
+                match member_signer_of(lock, members, sign_key) {
                   Some((signer, device)) => {
                     let lease = Lease::{
                       signer: signer,

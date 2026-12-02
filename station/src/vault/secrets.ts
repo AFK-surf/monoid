@@ -2234,7 +2234,7 @@ export class Secrets {
         const held = this.#d.vaults.boxSnapshot(lock.ws, cert.device);
         if (held === null) break;
         if (held.body !== checked) {
-          if (held.value === null || typeof held.value !== "object" || held.value.ws !== lock.ws || held.value.device !== cert.device || certOk(lock, held.value) !== null) break;
+          if (held.value === null || typeof held.value !== "object" || held.value.ws !== lock.ws || held.value.device !== cert.device || !certOwners(lock, held.value).includes(sub)) break;
           checked = held.body;
         }
         const posting = this.#postingSaves.get(id);

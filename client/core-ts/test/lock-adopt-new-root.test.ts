@@ -1962,3 +1962,65 @@ test("reliability (Astra R9 P1 #2): admin with a brand-new post-move device (abs
     c.cleanup();
   }
 });
+
+test("R2 (Astra P1-5): moved-workspace adoptNewRoot discovers and accepts approver in extraDevices after cross-member device id collision", async () => {
+  const adminSigner = makeSigner(0x81);
+  const attackerSigner = makeSigner(0x82);
+  const sharedAdminDev = "98".repeat(32);
+  // Attacker `s3` (regular member) claims `sharedAdminDev` on `person:s3` BEFORE admin `s2` in the logs,
+  // pushing admin `s2`'s device into `Folded.extraDevices`!
+  const pAttacker0 = signEntry(attackerSigner, next("person:s3", null, 995, "genesis", {
+    sub: "s3",
+    device: { key: attackerSigner.id, id: sharedAdminDev, label: "Attacker Spoof" },
+  }));
+  const pAttackerRoot = entryHash(pAttacker0);
+  const pAdmin0 = signEntry(adminSigner, next("person:s2", null, 1000, "genesis", {
+    sub: "s2",
+    device: { key: adminSigner.id, id: sharedAdminDev, label: "Admin Mac" },
+  }));
+  const pAdminRoot = entryHash(pAdmin0);
+
+  const c = await setupTwoCoreCluster({
+    stationIds: [S1],
+    listedIds: [S1],
+    moved: true,
+    newIncludesB: true,
+    extraMembers: [
+      { sub: "s3", email: "c@example.com", lock: pAttackerRoot, role: "member" },
+      { sub: "s2", email: "b@example.com", lock: pAdminRoot, role: "admin" },
+    ],
+    approverAccount: { sub: "s2", email: "b@example.com", deviceId: sharedAdminDev, signer: adminSigner, p0: pAdmin0, pRoot: pAdminRoot },
+  });
+  try {
+    // Place attacker's log BEFORE admin's log so `s3` occupies `f.devices.get(sharedAdminDev)` and `s2` sits in `f.extraDevices`!
+    const allLogs = [
+      ...c.newMovedLogs!,
+      { genesis: pAttackerRoot, entries: [pAttacker0] },
+      { genesis: pAdminRoot, entries: [pAdmin0] },
+    ];
+    c.stationsB.set(S1, { kind: "admit", chain: [...c.newChain], pion: true, logs: allLogs, bodies: c.newMovedBodies });
+    c.setPeerOverride((id, there) => {
+      if (id === sharedAdminDev) c.rA.core.inner.runner.fork(serveTrusted(c.rA.core.inner, ME, sharedAdminDev, there));
+      else c.rB.core.inner.runner.fork(Effect.ignore(Effect.andThen(there.next(), there.send({ t: "no", error: "not_here", adoptRoot: true }))));
+    });
+
+    const started = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(started.error, undefined, started.error?.message);
+    assert.ok(started.ok.approvers.includes(sharedAdminDev), "admin device in extraDevices MUST be discovered by movedLiveHints");
+
+    let code = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { code = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(code, /^[0-9]{6}$/);
+    const ok = await askB(c, "lock.pairCode", { workspace: "ws", code });
+    assert.equal(ok.error, undefined, ok.error?.message);
+    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.newGenesis);
+    assert.equal(inForceOf(c.rB.core.inner, "ws").said, "on");
+  } finally {
+    c.cleanup();
+  }
+});

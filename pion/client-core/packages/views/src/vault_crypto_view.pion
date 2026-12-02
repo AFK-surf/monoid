@@ -536,11 +536,76 @@ pub fn personal_lock_of(
             sign_key: d.sign_key,
             own: true,
           }
-          if devices_map.contains(d.id) {
-            extra_devices.push((d.id, vdev, d.sign_keys))
-          } else {
-            devices_map.set(d.id, vdev)
-            sign_keys_map.set(d.id, d.sign_keys)
+          match devices_map.get(d.id) {
+            None => {
+              devices_map.set(d.id, vdev)
+              sign_keys_map.set(d.id, d.sign_keys)
+            }
+            Some(had) => {
+              if had.sub == m_sub {
+                let merged_sk = match d.sign_key {
+                  Some(k) => Some(k)
+                  None => had.sign_key
+                }
+                devices_map.set(d.id, vault::Device::{
+                  sub: m_sub,
+                  kind: "app",
+                  sign_key: merged_sk,
+                  own: true,
+                })
+                let prev_ks = match sign_keys_map.get(d.id) {
+                  Some(xs) => xs
+                  None => []
+                }
+                let merged_ks : Array[String] = []
+                for pi in 0..<prev_ks.length() {
+                  merged_ks.push(prev_ks[pi])
+                }
+                for ni in 0..<d.sign_keys.length() {
+                  if !merged_ks.contains(d.sign_keys[ni]) {
+                    merged_ks.push(d.sign_keys[ni])
+                  }
+                }
+                sign_keys_map.set(d.id, merged_ks)
+              } else {
+                let mut found_idx = -1
+                for ei in 0..<extra_devices.length() {
+                  let (ex_id, ex_d, _) = extra_devices[ei]
+                  if ex_id == d.id && ex_d.sub == m_sub {
+                    found_idx = ei
+                    break
+                  }
+                }
+                if found_idx >= 0 {
+                  let (_, ex_d, prev_ks) = extra_devices[found_idx]
+                  let merged_sk = match d.sign_key {
+                    Some(k) => Some(k)
+                    None => ex_d.sign_key
+                  }
+                  let merged_ks : Array[String] = []
+                  for pi in 0..<prev_ks.length() {
+                    merged_ks.push(prev_ks[pi])
+                  }
+                  for ni in 0..<d.sign_keys.length() {
+                    if !merged_ks.contains(d.sign_keys[ni]) {
+                      merged_ks.push(d.sign_keys[ni])
+                    }
+                  }
+                  extra_devices[found_idx] = (
+                    d.id,
+                    vault::Device::{
+                      sub: m_sub,
+                      kind: "app",
+                      sign_key: merged_sk,
+                      own: true,
+                    },
+                    merged_ks,
+                  )
+                } else {
+                  extra_devices.push((d.id, vdev, d.sign_keys))
+                }
+              }
+            }
           }
         }
         if !members_map.contains(m_sub) {
@@ -762,6 +827,22 @@ pub fn take_before(
       if str_in_vc(bo.out_ids, did) || str_in_vc(bo.out_ids, d.sub) {
         matched_out = true
         break
+      }
+    }
+  }
+  if !matched_out {
+    for ei in 0..<bo.pre_removal_lock.extra_devices.length() {
+      let (did, d, ks) = bo.pre_removal_lock.extra_devices[ei]
+      let cur_match = match d.sign_key {
+        Some(k) => k == sig_key
+        None => false
+      }
+      let hist_match = str_in_vc(ks, sig_key)
+      if cur_match || hist_match {
+        if str_in_vc(bo.out_ids, did) || str_in_vc(bo.out_ids, d.sub) {
+          matched_out = true
+          break
+        }
       }
     }
   }

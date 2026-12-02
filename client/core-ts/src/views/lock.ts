@@ -48,7 +48,7 @@ import { laterSleep } from "../runtime.ts";
 import { Marks } from "../reactive.ts";
 import { ofAddress } from "../workspace.ts";
 import { type Device as PersonDevice, type PersonalEnv, type Stated, type Statements, checkChain, personOf, personRules } from "../personal-lock.ts";
-import { CHAIN_MOST, type Folded, type InForce, bodyHash, bodyRefused, fold, goodFor, inForce, lackingOf, movedRoot, wsTag } from "../lock-moved.ts";
+import { CHAIN_MOST, type Folded, type InForce, allFoldedDevices, bodyHash, bodyRefused, fold, goodFor, inForce, lackingOf, movedRoot, wsTag } from "../lock-moved.ts";
 import { type Said, bindBytes, bodiesOf, byHash, plan, prevOf, rootOf as rootNamed } from "../lock-statements.ts";
 import { HAND_OVER_FIRST_SECS, HAND_OVER_FROM, type HandOverPlan, type Who, ableBuild, ableLarge, handOverPlan, mayHandOver } from "../lock-handover.ts";
 import { LOGS_BEFORE, MOVED_FROM_BUILD } from "../../../../shared/moved-from.ts";
@@ -4821,7 +4821,7 @@ function adoptNewRoot(inner: Inner, sub: string, ws: string, expectedGenesis: st
         const atHint = now(inner);
         const effHint = inForce(ws, cloudEntries, chainsForHint, bodiesForHint, inner.host.nowMs());
         if (effHint.said === "on") {
-          for (const d of effHint.f.devices.values()) {
+          for (const d of allFoldedDevices(effHint.f)) {
             const liveDev = live(d, atHint);
             if (!liveDev || liveDev.kind !== "app") continue;
             const r = effHint.f.members.get(liveDev.sub)?.role;
@@ -5086,13 +5086,23 @@ export function commitAdoptedRoot(
         if (eff.said !== "on") {
           return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
         }
-        const byDev = live(eff.f.devices.get(approvedBy), atNow);
-        const byRole = byDev ? eff.f.members.get(byDev.sub)?.role : undefined;
-        if (!byDev || byDev.kind !== "app" || (byDev.sub !== sub && byRole !== "owner" && byRole !== "admin")) {
+        const allDevs = allFoldedDevices(eff.f);
+        const byOk = allDevs.some((cand) => {
+          if (cand?.id !== approvedBy) return false;
+          const ld = live(cand, atNow);
+          if (!ld || ld.kind !== "app") return false;
+          const byRole = eff.f.members.get(ld.sub)?.role;
+          return ld.sub === sub || byRole === "owner" || byRole === "admin";
+        });
+        if (!byOk) {
           return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
         }
-        const baseDev = live(eff.f.devices.get(base), atNow);
-        if (baseDev === undefined || baseDev.sub !== sub) {
+        const baseOk = allDevs.some((cand) => {
+          if (cand?.id !== base) return false;
+          const ld = live(cand, atNow);
+          return ld !== undefined && ld.sub === sub;
+        });
+        if (!baseOk) {
           return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
         }
         verifiedMovedLogs = [...mergedLogs.entries()].map(([genesis, l]) => ({
@@ -5108,7 +5118,7 @@ export function commitAdoptedRoot(
         const effOwn = inForce(ws, bestEntries, ownOnly, [], inner.host.nowMs());
         if (
           effOwn.said === "on"
-          && live(effOwn.f.devices.get(base), atNow) !== undefined
+          && allFoldedDevices(effOwn.f).some((cand) => cand?.id === base && live(cand, atNow)?.sub === sub)
           && (Object.keys(movedRoots).some((g) => g !== ownRoot) || lackingOf(ws, ownOnly, () => false).length > 0)
         ) {
           return yield* Effect.fail(new CoreError("lock_station_offline", t("core-misc.lock.adoptStationMissing")));

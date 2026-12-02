@@ -2274,3 +2274,65 @@ test "CloudStore::switch_to_monoid_origin validates target, provider, removed, l
     Ok(_) => panic("expected 409 for removed station")
   }
 }
+
+test "R2 (Astra P1-2): compute_moved_state_word changes when extra_devices or its sign_keys change" {
+  let dev_bob = lock::Device::{
+    id: test_owner_pub,
+    sub: "bob",
+    kind: "app",
+    label: "bob-spoof",
+    sign_key: Some("ed25519:" + test_station_pub),
+    exp: None,
+    own: true,
+  }
+  let dev_alice = lock::Device::{
+    id: test_owner_pub,
+    sub: "alice",
+    kind: "app",
+    label: "alice-mac",
+    sign_key: Some("ed25519:" + test_owner_pub),
+    exp: None,
+    own: true,
+  }
+  let make_state = fn(extras : Array[(lock::Device, Array[String])]) -> lock::LockState {
+    let members : Map[String, lock::Member] = Map::new()
+    members.set("alice", lock::Member::{ sub: "alice", email: "alice@example.com", role: "owner" })
+    members.set("bob", lock::Member::{ sub: "bob", email: "bob@example.com", role: "member" })
+    let devices : Map[String, lock::Device] = Map::new()
+    devices.set(test_owner_pub, dev_bob)
+    let sign_keys : Map[String, Array[String]] = Map::new()
+    sign_keys.set(test_owner_pub, ["ed25519:" + test_station_pub])
+    lock::LockState::{
+      ws: "ws_extra",
+      genesis: test_owner_pub,
+      seq: 0.0,
+      head: test_owner_pub,
+      disabled: false,
+      owner: "alice",
+      origins: ["https://app.still.fail"],
+      rp_id: "still.fail",
+      cloud_keys: form::Json::Obj([("keys", form::Json::Arr([]))]),
+      members: members,
+      devices: devices,
+      sign_keys: sign_keys,
+      extra_devices: extras,
+      passkeys: Map::new(),
+      stations: Map::new(),
+      gateways: Map::new(),
+      persons: Map::new(),
+      moved: Some(test_owner_pub),
+      revoked_devices: [],
+    }
+  }
+  let w_with = compute_moved_state_word("on", make_state([(dev_alice, ["ed25519:" + test_owner_pub])]))
+  let w_extra_sk = compute_moved_state_word("on", make_state([(dev_alice, ["ed25519:" + test_owner_pub, "ed25519:" + test_station2_pub])]))
+  let w_removed = compute_moved_state_word("on", make_state([]))
+  match (w_with, w_extra_sk, w_removed) {
+    (Some(a), Some(b), Some(c)) => {
+      assert_true(a != b)
+      assert_true(a != c)
+      assert_true(b != c)
+    }
+    _ => panic("compute_moved_state_word returned None")
+  }
+}

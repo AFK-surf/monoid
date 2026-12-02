@@ -7,7 +7,7 @@
 // (`rig.proof`); each station checks it against the lock it pinned.
 import type { DatabaseSync } from "node:sqlite";
 import { type AddBody, type Signed, wellFormed } from "../../../client/core-ts/src/rig-form.ts";
-import { type Entry, type LockState, entryHash, personFold, rank, signer, stateWord } from "../../../shared/lock.ts";
+import { type Entry, type LockState, allDeviceEntries, entryHash, personFold, rank, signer, stateWord } from "../../../shared/lock.ts";
 import type { Cloud, Rig } from "../cloud/state.ts";
 import { signatureHolds } from "../rig/grants.ts";
 
@@ -28,7 +28,10 @@ export function addRefusal(signed: unknown, ws: string, rig: Rig, lock: LockStat
   const member = lock.members.get(s.body.sub);
   if (member === undefined || rank(member.role) < rank("member")) return "its person is no member who adds rigs here";
   const by = signer(lock, { key: s.sig.key }, now);
-  const own = by !== null && by.sub === s.body.sub && by.own && !by.passkey;
+  const ownBySigner = by !== null && by.sub === s.body.sub && by.own && !by.passkey;
+  const ownInAll = allDeviceEntries(lock).some(({ device: d }) =>
+    d.sub === s.body.sub && d.kind === "app" && d.own && d.sign_key === s.sig.key && (d.exp === undefined || d.exp > now));
+  const own = ownBySigner || ownInAll;
   const bound = lock.persons.get(s.body.sub);
   if (!own && !(bound !== undefined && personKeys(bound, s.body.sub).has(s.sig.key))) return "signed by a key the workspace's lock does not know as that member's own";
   return signatureHolds("add", s) ? null : "the signature does not hold";
