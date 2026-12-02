@@ -525,3 +525,27 @@ test "device identity: forget while a read, a move or a make is on its way wipes
   h.pump()
   debug_assert(hb == ["closed"] && hid.base_id() == "" && unwiped(h) == 0, "the base key read after forget dropped and wiped")
 }
+
+test "device identity: a sealed seed beside the same plain file is sealed again, read back, and only then the file goes" {
+  let f = FakeKeep::new()
+  f.sealed.set(SIGNER_KEY, seed_of_hex(RFC_SEED))
+  f.plain.set(SIGNER_KEY, seed_of_hex(RFC_SEED))
+  debug_assert(kept_id(read_now(DeviceIdentity::new(f.keep()), false)) == "ed25519:" + RFC_PUB, "taken")
+  debug_assert(f.sealed_sets == 1 && f.plain_deletes == 1 && f.plain.get(SIGNER_KEY).is_none(), "sealed again, then deleted")
+  // the seal again refused (its directory not durable): the file kept, nothing taken
+  let g = FakeKeep::new()
+  g.sealed.set(SIGNER_KEY, seed_of_hex(RFC_SEED))
+  g.plain.set(SIGNER_KEY, seed_of_hex(RFC_SEED))
+  g.sealed_set_err = Some("secure.set: not written (parent directory not synced: EIO)")
+  let gid = DeviceIdentity::new(g.keep())
+  debug_assert(is_unreadable(read_now(gid, false)) && gid.signer_id().is_none(), "not sealed again: no key")
+  debug_assert(g.plain_deletes == 0 && g.plain.get(SIGNER_KEY).is_some() && g.draws == 0, "the file left, nothing drawn")
+  // sealed again but read back another seed: the file kept
+  let h = FakeKeep::new()
+  h.sealed.set(SIGNER_KEY, seed_of_hex(RFC_SEED))
+  h.plain.set(SIGNER_KEY, seed_of_hex(RFC_SEED))
+  h.set_writes = Some(seed_of_hex(OTHER_SEED))
+  debug_assert(is_unreadable(read_now(DeviceIdentity::new(h.keep()), false)), "read back another: no key")
+  debug_assert(h.plain_deletes == 0 && h.plain.get(SIGNER_KEY).is_some(), "the file left")
+  debug_assert(unwiped(f) == 1 && unwiped(g) == 0 && unwiped(h) == 0, "seeds read wiped but the one in hand")
+}

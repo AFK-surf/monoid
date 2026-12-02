@@ -117,6 +117,11 @@ static int mkdirs(const char *dir) {
   return ok;
 }
 
+// (a test's own fsync, to make one fail: fsync outside tests)
+#ifndef CORE_SECURE_FSYNC
+#define CORE_SECURE_FSYNC(fd) fsync(fd)
+#endif
+
 // `path`'s directory entries made durable (fsync of the directory itself): 0 once done, else errno.
 static int sync_dir(const char *path) {
   int fd = open(path, O_RDONLY | O_CLOEXEC
@@ -125,8 +130,8 @@ static int sync_dir(const char *path) {
 #endif
   );
   if (fd < 0) return errno;
-  int e = fsync(fd) != 0 ? errno : 0;
-  close(fd);
+  int e = CORE_SECURE_FSYNC(fd) != 0 ? errno : 0;
+  if (close(fd) != 0 && !e) e = errno;
   return e;
 }
 
@@ -161,18 +166,18 @@ static int secure_set(const char *dir, const char *key, int user, const uint8_t 
     snprintf(why, wl, "secure.set: %s", strerror(kr_errno));
     return 0;
   }
-  int made = access(dir, F_OK) != 0;
   if (!mkdirs(dir)) {
     snprintf(why, wl, "secure.set: not written (%s)", strerror(errno));
     return 0;
   }
-  // (a directory made just now: its own entry in its parent made durable first, or the value's would hang on nothing)
-  if (made) {
+  // the directory's own entry in its parent made durable first, on every set (as linux_core.c does): a set after one
+  // whose parent sync failed finds the directory there, and must not take it as durable
+  {
     char *parent = parent_of(dir);
     int e = sync_dir(parent);
     free(parent);
     if (e) {
-      snprintf(why, wl, "secure.set: not written (%s)", strerror(e));
+      snprintf(why, wl, "secure.set: not written (parent directory not synced: %s)", strerror(e));
       return 0;
     }
   }
@@ -187,7 +192,7 @@ static int secure_set(const char *dir, const char *key, int user, const uint8_t 
     else put += (size_t)w;
   }
   if (fd >= 0) {
-    if (!saved && fsync(fd) != 0) saved = errno;
+    if (!saved && CORE_SECURE_FSYNC(fd) != 0) saved = errno;
     if (close(fd) != 0 && !saved) saved = errno;
   }
   if (!saved && rename(tmp, path) != 0) saved = errno;

@@ -388,7 +388,8 @@ fn DeviceIdentity::load_now(self : DeviceIdentity, k : (SignerRead) -> Unit) -> 
 }
 
 /// A seed sealed: taken, once an app's plain file from before is known gone or the same (a move cut short after
-/// sealing: the file goes now, `Signer.load`'s cleanup). A plain file of another seed, or one that cannot be looked
+/// sealing: sealed again and read back, then the file goes, `Signer.load`'s cleanup). A plain file of another seed, or
+/// one that cannot be looked
 /// at, is no key: neither is deleted nor taken (two keys for one device: what signed before is not known).
 fn DeviceIdentity::after_sealed(self : DeviceIdentity, seed : Bytes, id : String, k : (SignerRead) -> Unit) -> Unit {
   if self.plain_cleaned {
@@ -425,17 +426,55 @@ fn DeviceIdentity::after_sealed(self : DeviceIdentity, seed : Bytes, id : String
           k(self.settle(None, SignerRead::Unreadable("lock-signer sealed and its plain file from before differ")))
           return
         }
-        self.keep.delete_plain(SIGNER_KEY, fn(d : Result[Unit, String]) -> Unit {
+        // (a move cut short: its seal may be seen but not yet durable, its directory's sync having failed; sealed again
+        // and read back the same, as a first move is, before the only other copy goes)
+        self.keep.set_sealed(SIGNER_KEY, seed, fn(st : Result[Unit, String]) -> Unit {
           if self.closed {
             k(closed_read([seed]))
             return
           }
-          // (not deleted: the same seed either way, taken; looked at again by the next read)
-          match d {
-            Ok(_) => self.plain_cleaned = true
-            Err(_) => ()
+          match st {
+            Err(e) => {
+              wipe(seed)
+              k(self.settle(None, SignerRead::Unreadable("lock-signer not sealed again before its file goes: " + e)))
+            }
+            Ok(_) =>
+            self.keep.get_sealed(SIGNER_KEY, fn(g : Result[Option[Bytes], String]) -> Unit {
+              let back = match g {
+                Ok(Some(b)) => Some(self.hold(b))
+                _ => None
+              }
+              if self.closed {
+                k(closed_read(match back { Some(b) => [seed, b]; None => [seed] }))
+                return
+              }
+              let back_same = match back {
+                Some(b) => {
+                  let same_back = same_bytes(b, seed)
+                  wipe(b)
+                  same_back
+                }
+                None => false
+              }
+              if !back_same {
+                wipe(seed)
+                k(self.settle(None, SignerRead::Unreadable("lock-signer did not read back as it was sealed again")))
+                return
+              }
+              self.keep.delete_plain(SIGNER_KEY, fn(d : Result[Unit, String]) -> Unit {
+                if self.closed {
+                  k(closed_read([seed]))
+                  return
+                }
+                // (not deleted: the same seed either way, durable, taken; looked at again by the next read)
+                match d {
+                  Ok(_) => self.plain_cleaned = true
+                  Err(_) => ()
+                }
+                k(self.settle(Some(seed), SignerRead::Kept(id)))
+              })
+            })
           }
-          k(self.settle(Some(seed), SignerRead::Kept(id)))
         })
       }
     }
