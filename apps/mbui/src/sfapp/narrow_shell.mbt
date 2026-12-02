@@ -844,6 +844,17 @@ fn narrow_made_as(
       made_at("stations", place, fn(p, core, here, frame, _stint, _acts, serial) {
         @sfpages.stations_list_node(p, core, here, on_back=core.pop, frame~, shown=fn() { app.nav.shows(serial) })
       })
+    Setting(StationsOverview) =>
+      made("stations-overview", fn(p, core, here, frame, _stint, acts) {
+        @sfpages.stations_overview_node(
+          p,
+          core,
+          here,
+          on_back=core.pop,
+          frame~,
+          bar_actions?=if place { Some(acts) } else { None },
+        )
+      })
     Setting(Profiles("")) =>
       made("profiles/", fn(p, core, here, frame, _stint, acts) {
         @sfpages.profiles_list_node(

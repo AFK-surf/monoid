@@ -113,6 +113,7 @@ export class DirectoryMembers {
       }
     });
     const view = this.#host.changed(workspace, true, joined.flatMap((e) => this.#db.byEmail(e)));
+    if (role === "owner" && joinedSubs.length > 0) this.#host.notifyStationPeers(workspace);
     if (joinedSubs.length > 0) this.#host.wakePersonLocks(this.#db.stationsIn(workspace), joinedSubs);
     return { joined, added, already, view };
   }
@@ -172,6 +173,7 @@ export class DirectoryMembers {
       else if (ROLES.indexOf(row!.role as Role) < ROLES.indexOf(existing.role as Role)) this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", row!.role, workspace, sub);
     });
     const kept = this.#host.changed(workspace, true);
+    if (row!.role === "owner") this.#host.notifyStationPeers(workspace);
     if (!existing) this.#host.wakePersonLocks(this.#db.stationsIn(workspace), [sub]);
     return this.#host.view(sub, workspace, kept);
   }
@@ -199,6 +201,7 @@ export class DirectoryMembers {
       else if (ROLES.indexOf(row!.role as Role) < ROLES.indexOf(existing.role as Role)) this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", row!.role, workspace, sub);
     });
     const kept = this.#host.changed(workspace, true);
+    if (row!.role === "owner") this.#host.notifyStationPeers(workspace);
     if (!existing) this.#host.wakePersonLocks(this.#db.stationsIn(workspace), [sub]);
     return this.#host.view(sub, workspace, kept);
   }
@@ -230,6 +233,7 @@ export class DirectoryMembers {
     // The credentials it holds name its old role: its stations take none of them from now on (it gets a new one).
     this.#host.revoke(workspace, "sub", target);
     const kept = this.#host.changed(workspace, false);
+    if (current!.role === "owner" || role === "owner") this.#host.notifyStationPeers(workspace);
     this.#host.tell([target], LIST);
     const view = this.#host.view(sub, workspace, kept);
     await this.#host.delivered();
@@ -252,6 +256,7 @@ export class DirectoryMembers {
     this.#host.rigsGone(workspace, target);
     this.#host.revoke(workspace, "sub", target);
     this.#host.changed(workspace, true, [target]);
+    if (row!.role === "owner") this.#host.notifyStationPeers(workspace);
     await this.#host.delivered();
   }
 
@@ -273,11 +278,12 @@ export class DirectoryMembers {
       this.#db.role(sub, workspace, ["owner"]);
       this.#host.removeWorkspace(workspace);
     }
-    for (const { workspace } of memberships.filter((m) => !alone.includes(m.workspace))) {
+    for (const { workspace, role } of memberships.filter((m) => !alone.includes(m.workspace))) {
       this.#db.run("DELETE FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
       this.#host.rigsGone(workspace, sub);
       this.#host.revoke(workspace, "sub", sub);
       this.#host.changed(workspace, true);
+      if (role === "owner") this.#host.notifyStationPeers(workspace);
     }
     const appleTokens: string[] = [];
     this.#db.ctx.storage.transactionSync(() => {

@@ -445,3 +445,123 @@ test("station.join supports mixed mode (full station joining as tasks-only) and 
 
   s.core.close();
 });
+
+test("memberships reads cloud station_memberships with workspace owners for offline stations and rigs without mesh RPC", async () => {
+  const RIG = "aa".repeat(32);
+  let wire: Wire | null = null;
+  const s = await started(base(), 0, (host) => {
+    wire = new Wire(host);
+    return wire;
+  }, ({ host }) => {
+    const fetch = host.fetch.bind(host);
+    host.fetch = (req: HttpRequest) => {
+      const path = req.url.replace(ORIGIN, "");
+      if (path === "/v1/me") {
+        return Effect.succeed(jsonResponse(200, {
+          workspaces: [{ id: "ws", name: "W", role: "owner" }],
+          invitations: [],
+          relay_url: null,
+        }));
+      }
+      if (path === "/v1/workspaces/ws") {
+        return Effect.succeed(jsonResponse(200, {
+          id: "ws",
+          members: [{ sub: "u1", name: "Alice", email: "alice@example.com", role: "owner" }],
+          stations: [{ id: "off1", name: "OfflineBox", last_seen: null }],
+          rigs: [{ id: RIG, name: "RigBox", owner: "u1", owner_email: "alice@example.com", owner_name: "Alice" }],
+          station_memberships: [
+            {
+              id: "off1",
+              workspaces: [
+                { workspace: "ws", workspace_name: "W", station_name: "OfflineBox", home: true, mode: "full", owners: [{ sub: "u1", name: "Alice", email: "alice@example.com" }] },
+                { workspace: "ext", workspace_name: "External Lab", workspace_emoji: "🧪", station_name: "LabBox", home: false, mode: "tasks", owners: [{ sub: "u2", name: "", email: "bob@example.com" }, { sub: "u3", name: "Carol", email: "carol@example.com" }] },
+              ],
+            },
+            {
+              id: RIG,
+              workspaces: [
+                { workspace: "ext", workspace_name: "External Lab", station_name: "RigHome", home: true, mode: "full", owners: [{ sub: "u2", name: "Bob", email: "bob@example.com" }] },
+                { workspace: "ws", workspace_name: "W", station_name: "RigBox", home: false, mode: "tasks", owners: [{ sub: "u1", name: "Alice", email: "alice@example.com" }] },
+              ],
+            },
+          ],
+        }));
+      }
+      return fetch(req);
+    };
+  });
+  await s.host.time.pass(500);
+
+  const ui = s.core.connect();
+  const values = new Map<number, unknown>();
+  subscribe(s.core, ui, 1, { topic: "memberships", station: "ws/off1" });
+  subscribe(s.core, ui, 2, { topic: "memberships", station: `ws/${RIG}` });
+  await s.host.settle();
+  apply(s.host, values);
+
+  assert.deepEqual(wire!.asked.filter((a) => a.path === "/workspaces"), [], "cloud station_memberships requires zero mesh RPCs");
+  assert.deepEqual(v(values, 1), {
+    manages: true,
+    loading: false,
+    canJoin: true,
+    workspaces: [
+      {
+        workspace: "ws",
+        name: "W",
+        stationName: "OfflineBox",
+        home: true,
+        here: true,
+        mode: "full",
+        line: "主 workspace",
+        owners: [{ sub: "u1", name: "Alice", email: "alice@example.com" }],
+        ownersText: "Alice (alice@example.com)",
+      },
+      {
+        workspace: "ext",
+        name: "External Lab",
+        emoji: "🧪",
+        stationName: "LabBox",
+        home: false,
+        here: false,
+        mode: "tasks",
+        line: "加入的 workspace · 只执行任务",
+        owners: [
+          { sub: "u2", name: "", email: "bob@example.com" },
+          { sub: "u3", name: "Carol", email: "carol@example.com" },
+        ],
+        ownersText: "bob@example.com, Carol (carol@example.com)",
+      },
+    ],
+  });
+  assert.deepEqual(v(values, 2), {
+    manages: true,
+    loading: false,
+    canJoin: false,
+    workspaces: [
+      {
+        workspace: "ext",
+        name: "External Lab",
+        stationName: "RigHome",
+        home: true,
+        here: false,
+        mode: "full",
+        line: "主 workspace",
+        owners: [{ sub: "u2", name: "Bob", email: "bob@example.com" }],
+        ownersText: "Bob (bob@example.com)",
+      },
+      {
+        workspace: "ws",
+        name: "W",
+        stationName: "RigBox",
+        home: false,
+        here: true,
+        mode: "tasks",
+        line: "加入的 workspace · 只执行任务",
+        owners: [{ sub: "u1", name: "Alice", email: "alice@example.com" }],
+        ownersText: "Alice (alice@example.com)",
+      },
+    ],
+  });
+
+  s.core.close();
+});

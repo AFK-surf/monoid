@@ -153,7 +153,7 @@ test("every change reaches exactly the accounts it affects", async () => {
     assert.equal(first.status, 101);
     await expect(on, {}, "a station connecting tells no one");
     await first.ping!();
-    assert.deepEqual(first.frames![0], { type: "state", peers: [{ id: station.id, name: "willow", version: "0.2.0" }], workspace: w, workspace_name: "House", name: "willow", origin: first.frames![0].origin, relay_url: first.frames![0].relay_url, relay_urls: first.frames![0].relay_urls, relay_names: first.frames![0].relay_names, relay_entries: [], relay_entry_targets: {}, stillfail_relays: first.frames![0].relay_urls, grant_keys: first.frames![0].grant_keys, revocations: first.frames![0].revocations, lock: null, ways: { relays: [], off: [] }, workspaces: [] });
+    assert.deepEqual(first.frames![0], { type: "state", peers: [{ id: station.id, name: "willow", version: "0.2.0" }], workspace: w, workspace_name: "House", workspace_owners: [{ sub: "alice", name: "Name of alice", email: "alice@example.test" }], name: "willow", origin: first.frames![0].origin, relay_url: first.frames![0].relay_url, relay_urls: first.frames![0].relay_urls, relay_names: first.frames![0].relay_names, relay_entries: [], relay_entry_targets: {}, stillfail_relays: first.frames![0].relay_urls, grant_keys: first.frames![0].grant_keys, revocations: first.frames![0].revocations, lock: null, ways: { relays: [], off: [] }, workspaces: [] });
     // bob's role changed above: the credentials he held then are refused, as the station hears at once on connecting.
     assert.deepEqual(first.frames![0].revocations.map((r: any) => [r.kind, r.id]), [["sub", bobSub]]);
     let seen = ((await (await bob("GET", `/v1/workspaces/${w}`)).json()) as any).stations[0];
@@ -484,7 +484,7 @@ test("a request to be let in asked or dropped says so in its event: nothing a de
 function patched(held: any, e: any): any {
   const next = { ...held, ...(e.set ?? {}), rev: e.rev[1] };
   for (const k of e.unset ?? []) delete next[k];
-  for (const [list, key] of Object.entries({ members: "sub", stations: "id", rigs: "id", invitations: "id", added: "email" })) {
+  for (const [list, key] of Object.entries({ members: "sub", stations: "id", rigs: "id", station_memberships: "id", invitations: "id", added: "email" })) {
     const put: any[] = e.put?.[list] ?? [];
     const gone = new Set(e.gone?.[list] ?? []);
     if (put.length === 0 && gone.size === 0) continue;

@@ -4878,28 +4878,63 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ),
         ]),
       )
-    "memberships" =>
+    "memberships" => {
+      let st_addr = match params.get("station") {
+        Some(String(s)) => s
+        _ => ""
+      }
+      let ws_items : Json = if st_addr == "ws1/st2" {
+        [
+          obj([
+            ("id", str("ws1")),
+            ("workspace", str("ws1")),
+            ("home", Json::boolean(true)),
+            ("here", Json::boolean(true)),
+            ("name", str("星火工作室")),
+            ("stationName", str("Maple")),
+            ("mode", str("full")),
+            ("line", str("主 workspace")),
+            ("owners", [obj([("sub", str("u1")), ("name", str("林深")), ("email", str("lin@spark.test"))])]),
+            ("ownersText", str("林深 (lin@spark.test)")),
+          ]),
+        ]
+      } else {
+        [
+          obj([
+            ("id", str("ws1")),
+            ("workspace", str("ws1")),
+            ("home", Json::boolean(true)),
+            ("here", Json::boolean(true)),
+            ("name", str("星火工作室")),
+            ("stationName", str("Willow")),
+            ("mode", str("full")),
+            ("line", str("主 workspace")),
+            ("owners", [obj([("sub", str("u1")), ("name", str("林深")), ("email", str("lin@spark.test"))])]),
+            ("ownersText", str("林深 (lin@spark.test)")),
+          ]),
+          obj([
+            ("id", str("ws2")),
+            ("workspace", str("ws2")),
+            ("home", Json::boolean(false)),
+            ("here", Json::boolean(false)),
+            ("name", str("个人")),
+            ("stationName", str("willow-lab")),
+            ("mode", str(if fx.profile_withheld && !fx.profile_joined_tasks { "full" } else { "tasks" })),
+            ("line", str(if fx.profile_withheld && !fx.profile_joined_tasks { "加入的 workspace" } else { "加入的 workspace · 只执行任务" })),
+            ("owners", [obj([("sub", str("u2")), ("name", str("周宁")), ("email", str("zhou@lab.test"))])]),
+            ("ownersText", str("周宁 (zhou@lab.test)")),
+          ]),
+        ]
+      }
       Some(
         obj([
           ("manages", Json::boolean(true)),
           ("loading", Json::boolean(false)),
           ("canJoin", Json::boolean(true)),
-          (
-            "workspaces",
-            [
-              obj([("id", str("ws1")), ("workspace", str("ws1")), ("home", Json::boolean(true)), ("name", str("星火工作室")), ("mode", str("full")), ("line", str("主 workspace"))]),
-              obj([
-                ("id", str("ws2")),
-                ("workspace", str("ws2")),
-                ("home", Json::boolean(false)),
-                ("name", str("个人")),
-                ("mode", str(if fx.profile_withheld && !fx.profile_joined_tasks { "full" } else { "tasks" })),
-                ("line", str(if fx.profile_withheld && !fx.profile_joined_tasks { "加入的 workspace" } else { "加入的 workspace · 只执行任务" })),
-              ]),
-            ],
-          ),
+          ("workspaces", ws_items),
         ]),
       )
+    }
     "profileFlow" if fx_colab_login.val => Some(fx_profile_flow_colab_login())
     "profileFlow" if mode == "settings-new-profile-google-colab-ways" => Some(fx_profile_flow_google_colab_ways())
     "profileFlow" if mode == "settings-new-profile-google-vertex-ways" => Some(fx_profile_flow_google_vertex_ways())

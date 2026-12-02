@@ -996,6 +996,9 @@ pub let said_paths : Map[String, Array[String]] = {
     "error",
     "workspaces.*.name",
     "workspaces.*.stationName",
+    "workspaces.*.owners.*.name",
+    "workspaces.*.owners.*.email",
+    "workspaces.*.ownersText",
   ],
   "messagePeek": [
     "author",

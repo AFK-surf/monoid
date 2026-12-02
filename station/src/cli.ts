@@ -142,6 +142,7 @@ export async function joinWorkspace(
         workspace_name: now.workspace_name,
         ...(now.workspace_emoji ? { workspace_emoji: now.workspace_emoji } : {}),
         ...(now.workspace_icon ? { workspace_icon: now.workspace_icon } : {}),
+        ...(now.workspace_owners !== undefined && now.workspace_owners.length > 0 ? { workspace_owners: now.workspace_owners } : {}),
         name: now.name,
         peers: now.peers,
         revocations: now.revocations,
@@ -157,6 +158,7 @@ export async function joinWorkspace(
       now.revocations = [];
       delete now.workspace_emoji;
       delete now.workspace_icon;
+      delete now.workspace_owners;
       delete now.rigs;
       delete now.ways;
       if (rigSelf !== undefined) now.rig = rigSelf;

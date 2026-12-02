@@ -29,8 +29,8 @@ fn stations_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
         then?=@sfbase.route_open_then(src, w, route),
       )
     }
-    // (its lines in their order: the stations, those that only run tasks under their heading, the devices under
-    // theirs)
+    // (its lines in their order: overview when any station/rig exists, the stations, those that only run tasks under
+    // their heading, the devices under theirs)
     let lines = fn() -> Array[PlaceLine] {
       let out = []
       // Display this machine's station first (matching small-screen `stations_list.mbt`) without changing
@@ -43,6 +43,9 @@ fn stations_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
         here_st + raw.filter(fn(st) { !@settings.is_this_machine(Some(st)) })
       }
       let rigs = @settings.rigs_listed(core, here())
+      if listed.length() > 0 || rigs.length() > 0 {
+        out.push({ key: "ov", data: None, more: false })
+      }
       for i, st in listed {
         let prefix = if @settings.is_this_machine(Some(st)) { "m/" } else { "s/" }
         out.push({ key: prefix + text(Some(st), "station"), data: Some(st), more: i + 1 < listed.length() })
@@ -66,6 +69,7 @@ fn stations_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
     // (worked out once as the list changes, told on only as it comes out otherwise)
     let chosen = @signals.computed(fn(_) {
       match place_route(src, w, "stations") {
+        Some(StationsOverview) => Some("ov")
         Some(Station(a)) => Some(a)
         _ => None
       }
@@ -83,7 +87,30 @@ fn stations_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
       }
       // (its make, which never changes for a block: stations_line_shape's)
       let made_as = stations_line_shape(@signals.untracked(key))
-      if made_as == 0 {
+      if made_as == 6 {
+        let summed = @signals.computed(fn(_) {
+          @sfpages.stations_overview_summary(stations_listed(src, w), @settings.rigs_listed(core, here()))
+        })
+        let ov_label = fn() { @sf.t("web-pages.stations.overview.title") }
+        @sf.nav_item_node(
+          line,
+          list_at,
+          fn() { lit("ov") },
+          ov_label,
+          fn(_) {
+            place_pick[place_key(w.id, "stations")] = Route::StationsOverview
+            @sfbase.show_chosen()
+          },
+          fn(m) { @sf.icon_node(m, "chart", @sf.nav_mark_side, By(fn() { @sf.theme().p.text })) |> ignore },
+          fn(t) { @sf.nav_title_node(t, ov_label) },
+          lines=fn(ls) {
+            ls.show(fn() { summed.get() != "" }, fn(k) {
+              @sf.list_row_line_node(k, fn(r) { @sf.nav_meta_node(r, fn() { summed.get() }) })
+            })
+          },
+          more~,
+        )
+      } else if made_as == 0 {
         @sf.list_heading_node(line, fn() { @sf.t("web-pages.devices.title") }, list_at)
       } else if made_as == 4 {
         @sf.list_heading_node(line, fn() { @sf.t("web-pages.rigs.mode.tasks") }, list_at)
@@ -462,7 +489,9 @@ fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
 /// Which block of the stations' sidebar a line takes as it comes to show (place_list_node's `shape`, by its key): the
 /// devices' heading, a station, a rig, a device, each its own make.
 fn stations_line_shape(key : String) -> Int {
-  if key == "dh" {
+  if key == "ov" {
+    6
+  } else if key == "dh" {
     0
   } else if key == "rh" {
     4

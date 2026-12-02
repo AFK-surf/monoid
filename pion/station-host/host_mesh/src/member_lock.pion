@@ -130,7 +130,25 @@ fn Plane::workspaces_view(self : Plane, viewer : Viewer, secs : Int64) -> Array[
   let rows : Array[base_codec::Json] = []
   for m in self.client.store.memberships(secs.to_double()) {
     if !viewer.manages() && m.workspace != viewer.workspace { continue }
-    rows.push(base_codec::json_obj([("workspace", base_codec::json_str(m.workspace)), ("workspaceName", base_codec::json_str(m.workspace_name)), ("name", base_codec::json_str(m.name)), ("home", base_codec::json_bool(m.home)), ("mode", base_codec::json_str(if m.rig.is_some() { "tasks" } else { "full" }))]))
+    let fields : Array[(String, base_codec::Json)] = [
+      ("workspace", base_codec::json_str(m.workspace)),
+      ("workspaceName", base_codec::json_str(m.workspace_name)),
+    ]
+    match m.workspace_emoji {
+      Some(e) => if e != "" { fields.push(("workspaceEmoji", base_codec::json_str(e))) }
+      None => ()
+    }
+    match m.workspace_icon {
+      Some(ic) => if ic != "" { fields.push(("workspaceIcon", base_codec::json_str(ic))) }
+      None => ()
+    }
+    fields.push(("name", base_codec::json_str(m.name)))
+    fields.push(("home", base_codec::json_bool(m.home)))
+    fields.push(("mode", base_codec::json_str(if m.rig.is_some() { "tasks" } else { "full" })))
+    if m.workspace_owners.length() > 0 {
+      fields.push(("owners", station_cloud::workspace_owners_to_json(m.workspace_owners)))
+    }
+    rows.push(base_codec::json_obj(fields))
   }
   [("workspaces", base_codec::json_arr(rows)), ("canJoin", base_codec::json_bool(viewer.manages()))]
 }

@@ -142,7 +142,8 @@ test("a station joins a second workspace: named there; its home's at the top of 
     const both = await sx.state();
     assert.deepEqual([both.workspace, both.workspace_name, both.name, both.lock], [home, "Home", "willow", null], "the home's at the top, as before");
     assert.deepEqual(both.peers.map((p: any) => p.id), [x.id, y.id]);
-    assert.deepEqual(both.workspaces, [{ workspace: lab, workspace_name: "Lab", name: "lab box", peers: [{ id: x.id, name: "lab box", version: "0.5.0" }], revocations: [], lock: null, ways: { relays: ["https://relay-b.example", "https://relay-a.example"], off: [] } }]);
+    assert.deepEqual(both.workspace_owners, [{ sub: "alice", name: "Name of alice", email: "alice@example.test" }]);
+    assert.deepEqual(both.workspaces, [{ workspace: lab, workspace_name: "Lab", name: "lab box", workspace_owners: [{ sub: "bob", name: "Name of bob", email: "bob@example.test" }], peers: [{ id: x.id, name: "lab box", version: "0.5.0" }], revocations: [], lock: null, ways: { relays: ["https://relay-b.example", "https://relay-a.example"], off: [] } }]);
     assert.deepEqual(both.relay_urls, [h.origin, "https://relay-a.example", "https://relay-b.example"], "every workspace's relays, each once");
     assert.deepEqual(both.stillfail_relays, [h.origin], "still.fail's said apart from the workspaces' own");
     assert.equal((await sy.state())?.workspaces.length ?? 0, 0, "the home's other station hears nothing of the lab");
@@ -382,6 +383,53 @@ test("a relay a workspace added as its own before it became one of still.fail's 
     assert.deepEqual(state.ways.relays, [], "not the workspace's any more");
     assert.deepEqual(state.stillfail_relays, [h.origin, "https://pvg.example:8445"]);
     assert.deepEqual(state.relay_urls, [h.origin, "https://pvg.example:8445"], "each once");
+  } finally {
+    await h.close();
+  }
+});
+
+test("managers see each station's workspaces and workspace owners in WorkspaceView; regular members do not", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const alice = h.as(aliceTokens);
+    const bob = h.as(await h.login("bob"));
+    const carol = h.as(await h.login("carol"));
+    // Admit bob to the standard plan so Lab can hold multiple owners.
+    assert.equal((await h.as(aliceTokens, "admin")("POST", "/v1/admin/users/bob/may-create", { on: true })).status, 200);
+    const home = await create(alice, "Home");
+    const lab = await create(bob, "Lab");
+    assert.equal((await alice("POST", `/v1/workspaces/${home}/members`, { role: "member", emails: ["carol@example.test"] })).status, 200);
+    assert.equal((await bob("POST", `/v1/workspaces/${lab}/members`, { role: "owner", emails: ["carol@example.test"] })).status, 200);
+    const x = await key();
+    assert.equal((await enroll(h, x, await token(alice, home, "willow"))).status, 200);
+    assert.equal((await enroll(h, x, await token(bob, lab, "lab-willow"), true)).status, 200);
+
+    // Owner of Home sees both Home (with alice) and Lab (with bob and carol) on willow.
+    const aliceView = await view(alice, home);
+    assert.deepEqual(aliceView.station_memberships, [
+      {
+        id: x.id,
+        workspaces: [
+          { workspace: home, workspace_name: "Home", station_name: "willow", home: true, mode: "full", owners: [{ sub: "alice", name: "Name of alice", email: "alice@example.test" }] },
+          { workspace: lab, workspace_name: "Lab", station_name: "lab-willow", home: false, mode: "full", owners: [{ sub: "bob", name: "Name of bob", email: "bob@example.test" }, { sub: "carol", name: "Name of carol", email: "carol@example.test" }] },
+        ],
+      },
+    ]);
+
+    // Regular member of Home does not receive station_memberships.
+    const carolHomeView = await view(carol, home);
+    assert.equal(carolHomeView.station_memberships, undefined);
+
+    // Demoting carol from Lab owner updates Home's station_memberships too.
+    assert.equal((await bob("PATCH", `/v1/workspaces/${lab}/members/carol`, { role: "admin" })).status, 200);
+    const afterDemote = await view(alice, home);
+    assert.deepEqual(afterDemote.station_memberships[0].workspaces[1].owners, [{ sub: "bob", name: "Name of bob", email: "bob@example.test" }]);
+
+    // Renaming Lab updates Home's station_memberships too.
+    assert.equal((await bob("PATCH", `/v1/workspaces/${lab}`, { name: "Lab Prime" })).status, 200);
+    const afterRename = await view(alice, home);
+    assert.equal(afterRename.station_memberships[0].workspaces[1].workspace_name, "Lab Prime");
   } finally {
     await h.close();
   }

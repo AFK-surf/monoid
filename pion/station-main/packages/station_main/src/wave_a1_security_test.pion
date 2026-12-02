@@ -153,6 +153,7 @@ test "wave_a1_p0_1_and_p1_2_mixed_and_pure_rig_peer_http_auth_and_live_revoke_ki
     workspace_name: "FullWS",
     workspace_emoji: None,
     workspace_icon: None,
+    workspace_owners: [],
     name: "MixedSt",
     relay_url: "https://r.example",
     relay_urls: ["https://r.example"],
@@ -171,6 +172,7 @@ test "wave_a1_p0_1_and_p1_2_mixed_and_pure_rig_peer_http_auth_and_live_revoke_ki
       workspace_name: "RigWS",
       workspace_emoji: None,
       workspace_icon: None,
+      workspace_owners: [],
       name: "MixedRig",
       peers: [peer_j],
       revocations: [],
@@ -329,6 +331,7 @@ test "wave_a1_p0_2_shared_rig_persistence_writes_and_rolls_back_on_error" {
     workspace_name: "Home",
     workspace_emoji: None,
     workspace_icon: None,
+    workspace_owners: [],
     name: "St",
     relay_url: "https://r.example",
     relay_urls: ["https://r.example"],
@@ -418,6 +421,7 @@ test "wave_a1_p1_3_lock_root_must_advertise_devices_and_refusal_must_include_loc
     workspace_name: "WS",
     workspace_emoji: None,
     workspace_icon: None,
+    workspace_owners: [],
     name: "St1",
     relay_url: "https://r.example",
     relay_urls: ["https://r.example"],
@@ -586,6 +590,7 @@ test "wave_a1_p2_1_personal_chain_eviction_uses_real_now_secs" {
     workspace_name: "WS",
     workspace_emoji: None,
     workspace_icon: None,
+    workspace_owners: [],
     name: "St1",
     relay_url: "https://r.example",
     relay_urls: ["https://r.example"],
@@ -736,6 +741,7 @@ fn r2_make_cloud_with_ws(ws : String, st_pub : String, dir : String) -> station_
     workspace_name: "WS",
     workspace_emoji: None,
     workspace_icon: None,
+    workspace_owners: [],
     name: "St1",
     relay_url: "https://r.example",
     relay_urls: ["https://r.example"],
@@ -1160,6 +1166,7 @@ test "r2_p1_6_and_p2_mixed_rig_per_ws_owner_sub_and_dynamic_rig_full" {
     workspace_name: "Home",
     workspace_emoji: None,
     workspace_icon: None,
+    workspace_owners: [],
     name: "MixedSt",
     relay_url: "https://r.example",
     relay_urls: ["https://r.example"],
@@ -1179,6 +1186,7 @@ test "r2_p1_6_and_p2_mixed_rig_per_ws_owner_sub_and_dynamic_rig_full" {
         workspace_name: "Rig A",
         workspace_emoji: None,
         workspace_icon: None,
+        workspace_owners: [],
         name: "MixedSt",
         locked: false,
         peers: [],
@@ -1197,6 +1205,7 @@ test "r2_p1_6_and_p2_mixed_rig_per_ws_owner_sub_and_dynamic_rig_full" {
         workspace_name: "Rig B",
         workspace_emoji: None,
         workspace_icon: None,
+        workspace_owners: [],
         name: "MixedSt",
         locked: false,
         peers: [],
@@ -1313,6 +1322,7 @@ test "r2_p1_6_and_p2_mixed_rig_per_ws_owner_sub_and_dynamic_rig_full" {
         workspace_name: "Rig A",
         workspace_emoji: None,
         workspace_icon: None,
+        workspace_owners: [],
         name: "MixedSt",
         locked: false,
         peers: [],
@@ -1447,6 +1457,7 @@ test "r2_p1_1_pure_rig_accept_peer_http_enabled_for_direct_and_front" {
     workspace_name: "RigWS",
     workspace_emoji: None,
     workspace_icon: None,
+    workspace_owners: [],
     name: "PureRig",
     relay_url: "https://r.example",
     relay_urls: ["https://r.example"],
@@ -1605,6 +1616,7 @@ test "r2_p1_2_pure_rig_websocket_proxy_upgrade_frames_close_and_bounded_rx" {
     workspace_name: "RigWS",
     workspace_emoji: None,
     workspace_icon: None,
+    workspace_owners: [],
     name: "PureRig",
     relay_url: "https://r.example",
     relay_urls: ["https://r.example"],
@@ -1785,6 +1797,7 @@ test "r2_p1_3_readonly_recheck_must_not_mutate_idle_used_at_and_fixed_timeout_ki
     workspace_name: "Home",
     workspace_emoji: None,
     workspace_icon: None,
+    workspace_owners: [],
     name: "MixedSt",
     relay_url: "https://r.example",
     relay_urls: ["https://r.example"],
@@ -1804,6 +1817,7 @@ test "r2_p1_3_readonly_recheck_must_not_mutate_idle_used_at_and_fixed_timeout_ki
         workspace_name: "RigWS",
         workspace_emoji: None,
         workspace_icon: None,
+        workspace_owners: [],
         name: "MixedSt",
         locked: false,
         peers: [base_codec::json_obj([("id", base_codec::json_str(peer_st)), ("name", base_codec::json_str("Peer"))])],
@@ -2002,7 +2016,7 @@ test "r3_p2_1_pure_rig_http_proxy_handles_1xx_provisional_same_and_split_read" {
   let peer_j = base_codec::json_obj([("id", base_codec::json_str(peer_st)), ("name", base_codec::json_str("Peer"))])
   let cs = station_cloud::CloudState::{
     provider: None, origin: "https://app.still.fail", station: self_st, workspace: ws_rig,
-    workspace_name: "RigWS", workspace_emoji: None, workspace_icon: None, name: "PureRig",
+    workspace_name: "RigWS", workspace_emoji: None, workspace_icon: None, workspace_owners: [], name: "PureRig",
     relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
     relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
     grant_keys: base_codec::json_obj([]), peers: [peer_j], revocations: [], gateway_keys: None,
@@ -2192,7 +2206,7 @@ test "r3_p1_5_workspace_leave_and_rejoin_clears_old_open_and_grants_without_touc
   let rig_b_mei = station_cloud::RigSelf::{ owner: "sub-mei", owner_email: "mei@example.com", owner_name: "Mei", person: mei_lock }
   let cs = station_cloud::CloudState::{
     provider: None, origin: "https://app.still.fail", station: st_pub, workspace: "ws-home",
-    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, name: "MixedSt",
+    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, workspace_owners: [], name: "MixedSt",
     relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
     relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
     grant_keys: base_codec::json_obj([]), peers: [], revocations: [], gateway_keys: None,
@@ -2290,7 +2304,7 @@ test "r4_p1_a_offline_rig_leave_clears_residual_disk_grants_on_reconcile" {
   let rig_a_lin = station_cloud::RigSelf::{ owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", person: lin_lock }
   let cs = station_cloud::CloudState::{
     provider: None, origin: "https://app.still.fail", station: st_pub, workspace: "ws-home",
-    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, name: "MixedR4",
+    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, workspace_owners: [], name: "MixedR4",
     relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
     relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
     grant_keys: base_codec::json_obj([]), peers: [], revocations: [], gateway_keys: None,
@@ -2377,7 +2391,7 @@ test "r5_p1_1_whole_core_running_cancels_active_remote_tasks_on_close_and_leave"
   let rig_lin = station_cloud::RigSelf::{ owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", person: lin_lock }
   let cs = station_cloud::CloudState::{
     provider: None, origin: "https://app.still.fail", station: st_pub, workspace: "ws-home",
-    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, name: "MixedR5P1",
+    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, workspace_owners: [], name: "MixedR5P1",
     relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
     relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
     grant_keys: base_codec::json_obj([]), peers: [], revocations: [], gateway_keys: None,
@@ -2534,7 +2548,7 @@ test "r5_p1_6_held_prevents_advancing_prev_owners_until_persisted" {
   let rig_mei = station_cloud::RigSelf::{ owner: "sub-mei", owner_email: "mei@example.com", owner_name: "Mei", person: mei_lock }
   let cs = station_cloud::CloudState::{
     provider: None, origin: "https://app.still.fail", station: st_pub, workspace: "ws-home",
-    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, name: "MixedR5P16",
+    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, workspace_owners: [], name: "MixedR5P16",
     relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
     relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
     grant_keys: base_codec::json_obj([]), peers: [], revocations: [], gateway_keys: None,
@@ -2728,7 +2742,7 @@ test "r7_p1_3_sync_rig_workspace_memberships_retries_pending_clears_until_persis
   let rig_lin = station_cloud::RigSelf::{ owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", person: lin_lock }
   let cs = station_cloud::CloudState::{
     provider: None, origin: "https://app.still.fail", station: st_pub, workspace: "ws-home",
-    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, name: "MixedR7P13",
+    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, workspace_owners: [], name: "MixedR7P13",
     relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
     relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
     grant_keys: base_codec::json_obj([]), peers: [], revocations: [], gateway_keys: None,
@@ -2843,7 +2857,7 @@ test "r8_p2_flush_pending_clears_returns_flushed_workspaces" {
   let rig_lin = station_cloud::RigSelf::{ owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", person: lin_lock }
   let cs = station_cloud::CloudState::{
     provider: None, origin: "https://app.still.fail", station: st_pub, workspace: "ws-home",
-    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, name: "MixedR8P2",
+    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, workspace_owners: [], name: "MixedR8P2",
     relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
     relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
     grant_keys: base_codec::json_obj([]), peers: [], revocations: [], gateway_keys: None,
@@ -2954,7 +2968,7 @@ test "r8_opus_p2_single_device_removal_preserves_valid_other_device_grants_and_s
   let rig_lin = station_cloud::RigSelf::{ owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", person: lin_lock }
   let cs = station_cloud::CloudState::{
     provider: None, origin: "https://app.still.fail", station: st_pub, workspace: "ws-home",
-    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, name: "MixedR8Opus",
+    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, workspace_owners: [], name: "MixedR8Opus",
     relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
     relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
     grant_keys: base_codec::json_obj([]), peers: [], revocations: [], gateway_keys: None,
@@ -3092,6 +3106,7 @@ test "f6a_p1_1_commit_rig_due_stops_all_in_rig_only_and_leaves_workspace_in_mixe
           workspace_name: "Other",
           workspace_emoji: None,
           workspace_icon: None,
+          workspace_owners: [],
           name: "St1",
           peers: [],
           revocations: [],

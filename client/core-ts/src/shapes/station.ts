@@ -563,6 +563,11 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["canJoin", "bool", { doc: "It may join another workspace (not while a workspace lock holds it to one)." }],
     ["workspaces", vec("StationMembership"), { doc: "The workspaces it is in, its home one first." }],
   ], { doc: "The workspaces a station is in (the `memberships` topic; views/memberships.ts), for its home workspace's owners and admins." }),
+  WorkspaceOwner: struct([
+    ["sub", "String"],
+    ["name", "String", { said: true }],
+    ["email", "String", { said: true }],
+  ], { doc: "An owner of a workspace a station belongs to." }),
   StationMembership: struct([
     ["workspace", "String"],
     ["name", "String", { said: true, doc: "The workspace's name." }],
@@ -573,6 +578,8 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["here", "bool", { doc: "The workspace the page is in." }],
     ["mode", opt("String"), { doc: "full | tasks (omitted by older stations, treated as full)." }],
     ["line", "String", { doc: "What it is to the station, in a line: 主 workspace, or 加入的 workspace." }],
+    ["owners", opt(vec("WorkspaceOwner")), { doc: "Owners of this workspace (absent from older clouds/stations when unknown)." }],
+    ["ownersText", opt("String"), { said: true, doc: "Formatted owners summary (e.g. `Alice (alice@example.com)`), absent when unknown." }],
   ], { doc: "A workspace a station is in." }),
   StationWay: struct([
     ["path", "String", { said: true, doc: "直连, 北京中继 (the relay's name, or 中继 host), or 正在选路." }],

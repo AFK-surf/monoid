@@ -766,6 +766,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
         if !wrong_home {
           st.workspace_emoji = json_nonempty_str(base_codec::json_get(body, "workspace_emoji"))
           st.workspace_icon = json_nonempty_str(base_codec::json_get(body, "workspace_icon"))
+          st.workspace_owners = parse_workspace_owners(base_codec::json_get(body, "workspace_owners"))
         }
         match base_codec::json_get(body, "relay_urls") {
           Some(base_codec::Json::Arr(_)) => st.relay_urls = json_str_array(base_codec::json_get(body, "relay_urls"))
@@ -880,6 +881,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                   workspace_name: j.workspace_name,
                   workspace_emoji: j.workspace_emoji,
                   workspace_icon: j.workspace_icon,
+                  workspace_owners: j.workspace_owners,
                   name: j.name,
                   peers: j.peers,
                   revocations: j.revocations,
@@ -902,6 +904,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                         workspace_name: j.workspace_name,
                         workspace_emoji: j.workspace_emoji,
                         workspace_icon: j.workspace_icon,
+                        workspace_owners: j.workspace_owners,
                         name: j.name,
                         peers: j.peers,
                         revocations: j.revocations,
@@ -920,6 +923,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                       workspace_name: j.workspace_name,
                       workspace_emoji: j.workspace_emoji,
                       workspace_icon: j.workspace_icon,
+                      workspace_owners: j.workspace_owners,
                       name: j.name,
                       peers: j.peers,
                       revocations: j.revocations,
@@ -1021,6 +1025,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                         workspace_name: j.workspace_name,
                         workspace_emoji: j.workspace_emoji,
                         workspace_icon: j.workspace_icon,
+                        workspace_owners: j.workspace_owners,
                         name: j.name,
                         peers: j.peers,
                         revocations: j.revocations,
@@ -1067,6 +1072,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
             workspace_name: j.workspace_name,
             workspace_emoji: j.workspace_emoji,
             workspace_icon: j.workspace_icon,
+            workspace_owners: j.workspace_owners,
             name: j.name,
             peers: j.peers,
             revocations: j.revocations,
@@ -1173,6 +1179,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                         workspace_name: j.workspace_name,
                         workspace_emoji: j.workspace_emoji,
                         workspace_icon: j.workspace_icon,
+                        workspace_owners: j.workspace_owners,
                         name: j.name,
                         peers: j.peers,
                         revocations: next,

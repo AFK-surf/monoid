@@ -514,17 +514,22 @@ export class DirectorySockets {
     const told = relays(this.#db.relays(this.#host.meshRelays()), true);
     const ours = told.relay_urls.map(sameUrl);
     const theirs = (raw: unknown) => parseRelays(raw).filter((u) => !ours.includes(sameUrl(u)));
-    const [home, ...joined] = found.map(({ relays: wsRelays, ways_off, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => ({
-      ...(row as { workspace: string; workspace_name: string; name: string }),
-      ...(typeof workspace_emoji === "string" && workspace_emoji !== "" ? { workspace_emoji } : {}),
-      ...(typeof workspace_icon === "string" && workspace_icon !== "" ? { workspace_icon } : {}),
-      ways: { relays: theirs(wsRelays), off: parseRelays(ways_off) },
-      peers: this.#db.rows("SELECT m.station AS id, m.name, s.version FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE m.workspace = ? AND m.rig IS NULL ORDER BY m.enrolled_at, m.rowid", row.workspace),
-      ...(rig === 1 ? { rig: { owner: enrolled_by as string } } : this.#db.rigsTold(row.workspace as string)),
-      revocations: this.#db.rows("SELECT kind, id, at FROM revocations WHERE workspace = ? AND at >= ?", row.workspace, since),
-      lock: this.#host.lockHead(row.workspace as string),
-      ...(this.#host.locked(row.workspace as string) ? { locked: true } : {}),
-    }));
+    const ownersByWs = this.#db.workspaceOwners(found.map((r) => r.workspace as string));
+    const [home, ...joined] = found.map(({ relays: wsRelays, ways_off, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => {
+      const owners = ownersByWs.get(row.workspace as string) ?? [];
+      return {
+        ...(row as { workspace: string; workspace_name: string; name: string }),
+        ...(typeof workspace_emoji === "string" && workspace_emoji !== "" ? { workspace_emoji } : {}),
+        ...(typeof workspace_icon === "string" && workspace_icon !== "" ? { workspace_icon } : {}),
+        ...(owners.length > 0 ? { workspace_owners: owners } : {}),
+        ways: { relays: theirs(wsRelays), off: parseRelays(ways_off) },
+        peers: this.#db.rows("SELECT m.station AS id, m.name, s.version FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE m.workspace = ? AND m.rig IS NULL ORDER BY m.enrolled_at, m.rowid", row.workspace),
+        ...(rig === 1 ? { rig: { owner: enrolled_by as string } } : this.#db.rigsTold(row.workspace as string)),
+        revocations: this.#db.rows("SELECT kind, id, at FROM revocations WHERE workspace = ? AND at >= ?", row.workspace, since),
+        lock: this.#host.lockHead(row.workspace as string),
+        ...(this.#host.locked(row.workspace as string) ? { locked: true } : {}),
+      };
+    });
     const { peers, revocations, lock, locked: __, ...row } = home! as typeof home & { locked?: true };
     // Every workspace's own relays after still.fail's (one endpoint, homed on any of them): a station from before them
     // keeps one more relay as it keeps the rest.

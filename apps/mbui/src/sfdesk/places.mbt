@@ -15,6 +15,12 @@ fn place_route(src : Source, w : Workspace, place : String) -> @settings.Route? 
   match place_pick.get(place_key(w.id, place)) {
     // (a station or profile gone from the list: the first, not its page waiting for it; one just made a rig stays, its
     // workspace listing it so before the rigs' topic first answers)
+    Some(StationsOverview) =>
+      if stations_listed(src, w).is_empty() && @settings.rigs_listed(settings_core(src, w), @settings.here_of(settings_core(src, w), w.id, w.name)).is_empty() {
+        None
+      } else {
+        Some(Route::StationsOverview)
+      }
     Some(Station(a)) => {
       let mut has_station = false
       for s in stations_listed(src, w) {
@@ -113,6 +119,7 @@ fn place_reads(src : Source, ws : String, place : String) -> @sfbase.OpenReads {
           _ => return None
         }
         let address = match place_pick.get(place_key(ws, place)) {
+          Some(StationsOverview) => return None
           Some(Station(a)) => if listed.contains(a) { Some(a) } else { None }
           _ => listed.get(0)
         }
@@ -191,6 +198,7 @@ fn has_profile_route(list : Array[Json], target : @settings.Route) -> Bool {
 /// that only runs tasks too), none while its list is read, the first to add where it has none.
 #derive(Eq)
 priv enum StationsShown {
+  Overview
   Picked(String)
   Reading
   First
@@ -198,8 +206,8 @@ priv enum StationsShown {
 
 ///|
 /// The stations' place in node `v` (pane_made's, tape_made's): the station picked in its list made once as its page is
-/// (sfpages' station_node, every frame's: another station, another page), at the stack's root; while the list is read
-/// a station's page in its bones; none in the workspace, the first to add (stations_first_node).
+/// (sfpages' station_node, every frame's: another station, another page), or the stations overview page, at the stack's
+/// root; while the list is read a station's page in its bones; none in the workspace, the first to add (stations_first_node).
 fn stations_place_node(
   v : @view.View,
   src : Source,
@@ -215,6 +223,7 @@ fn stations_place_node(
     match @sfbase.workspace_in_view(src).0 {
       Some(w) =>
         match place_route(src, w, "stations") {
+          Some(StationsOverview) => StationsShown::Overview
           Some(Station(a)) => Picked(a)
           _ => if @sfbase.station_rows(src, w.id).value is Some(_) { StationsShown::First } else { StationsShown::Reading }
         }
@@ -226,6 +235,22 @@ fn stations_place_node(
     fn(p, at) {
       p.grow(Is(1.0)).min_height(Is(Some(0.0))) |> ignore
       match at {
+        StationsShown::Overview =>
+          @sfpages.stations_overview_node(
+            p,
+            core,
+            here,
+            open_station=fn(address) {
+              let ws = here().workspace
+              place_pick[place_key(ws, "stations")] = Route::Station(address)
+              @sfbase.show_chosen()
+            },
+            on_back=core.pop,
+            frame~,
+            said?,
+            width~,
+            tips?,
+          )
         Picked(a) => {
           // Release any ahead-read handed over by show_answered after the frame draws
           // (idempotent with station_part_read's own shown_read).
@@ -238,7 +263,8 @@ fn stations_place_node(
     },
     at_once=true,
     keeps_max=4,
-    keep_if=fn(at) { at is Picked(_) },
+    keep_if=fn(at) { at is StationsShown::Overview || at is Picked(_) },
+    pin=fn(at) { at == StationsShown::Overview },
     on_take=fn(_, at) {
       match at {
         Picked(a) => @ui.after_drawn_frame(fn() { @sfbase.shown_read(@sfpages.station_shown_at(a)) })
@@ -311,7 +337,7 @@ fn profiles_place_node(
     match @sfbase.workspace_in_view(src).0 {
       Some(w) =>
         match place_route(src, w, "profiles") {
-          Some(ProfilesOverview) | Some(Profiles("")) => Overview
+          Some(ProfilesOverview) | Some(Profiles("")) => ProfilesShown::Overview
           Some(ProfilesManage(_)) => Manage(manage_gen.get())
           Some(Profile(a, id)) => Account(a, id)
           _ => First
@@ -324,7 +350,7 @@ fn profiles_place_node(
     fn(p, at) {
       p.grow(Is(1.0)).min_height(Is(Some(0.0))) |> ignore
       match at {
-        Overview => {
+        ProfilesShown::Overview => {
           @ui.after_drawn_frame(fn() { @sfbase.shown_read(@sfbase.profile_shown_at("", "")) })
           @sfpages.profiles_overview_node(
             p,
@@ -374,16 +400,16 @@ fn profiles_place_node(
     keeps_max=4,
     keep_if=fn(k) {
       match k {
-        Overview | Account(_, _) => true
+        ProfilesShown::Overview | Account(_, _) => true
         Manage(g) => @signals.untracked(manages_now) && g == manage_gen.untracked()
         First => false
       }
     },
-    pin=fn(k) { k == Overview },
+    pin=fn(k) { k == ProfilesShown::Overview },
     on_take=fn(_, k) {
       match k {
         // Overview shares `profile_shown_at("", "")` with `places_side_node.mbt` so any overview ahead-read is released too.
-        Overview => @ui.after_drawn_frame(fn() { @sfbase.shown_read(@sfbase.profile_shown_at("", "")) })
+        ProfilesShown::Overview => @ui.after_drawn_frame(fn() { @sfbase.shown_read(@sfbase.profile_shown_at("", "")) })
         Account(a, id) => @ui.after_drawn_frame(fn() { @sfbase.shown_read(@sfbase.profile_shown_at(a, id)) })
         Manage(_) | First => ()
       }

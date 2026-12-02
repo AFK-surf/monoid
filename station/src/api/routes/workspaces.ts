@@ -15,7 +15,16 @@ const view = (cloud: Cloud, r: Request) => ({
   workspaces: cloud
     .memberships()
     .filter((m) => managesStation(r.viewer) || m.workspace === r.viewer.workspace)
-    .map((m) => ({ workspace: m.workspace, workspaceName: m.workspace_name, name: m.name, home: m.home, mode: m.rig !== undefined ? "tasks" : "full" })),
+    .map((m) => ({
+      workspace: m.workspace,
+      workspaceName: m.workspace_name,
+      ...(m.workspace_emoji ? { workspaceEmoji: m.workspace_emoji } : {}),
+      ...(m.workspace_icon ? { workspaceIcon: m.workspace_icon } : {}),
+      name: m.name,
+      home: m.home,
+      mode: m.rig !== undefined ? "tasks" : "full",
+      ...(m.workspace_owners !== undefined && m.workspace_owners.length > 0 ? { owners: m.workspace_owners } : {}),
+    })),
   // Whether it may join more (a locked one: locked workspaces only).
   canJoin: managesStation(r.viewer),
 });

@@ -2,8 +2,8 @@ import { nowSeconds } from "../auth";
 import type { Env } from "../env";
 import type { MeshRelay } from "../mesh-relay-registry";
 import { ownRelay, type Relays } from "../relays";
-import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationView, WorkspaceView } from "../types";
-import { ROLES, fail, type AddedMail, type ChangedView, type Delivery, type Row } from "./types";
+import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
+import { ROLES, fail, marks, type AddedMail, type ChangedView, type Delivery, type Row } from "./types";
 
 /** Shared SQLite access and read-only queries used across directory domain modules. */
 export class DirectoryDb {
@@ -52,6 +52,73 @@ export class DirectoryDb {
   /** The workspaces a station is in, its home first: the earliest full workspace, or earliest rig workspace if rig-only. */
   memberships(station: string): string[] {
     return this.rows("SELECT workspace FROM station_members WHERE station = ? ORDER BY (rig IS NOT NULL), enrolled_at, rowid", station).map((r) => r.workspace as string);
+  }
+
+  /** Other workspaces that share at least one station (full or rig) with `workspace`. */
+  peerWorkspaces(workspace: string): string[] {
+    return this.rows(
+      `SELECT DISTINCT m2.workspace FROM station_members m1
+       JOIN station_members m2 ON m2.station = m1.station
+       WHERE m1.workspace = ? AND m2.workspace != ?`,
+      workspace,
+      workspace,
+    ).map((r) => r.workspace as string);
+  }
+
+  /** Owners of each workspace in `workspaces`, ordered by join time then sub. */
+  workspaceOwners(workspaces: Iterable<string>): Map<string, WorkspaceOwnerView[]> {
+    const ids = [...new Set(workspaces)];
+    const out = new Map<string, WorkspaceOwnerView[]>();
+    if (ids.length === 0) return out;
+    const placeholders = ids.map(() => "?").join(", ");
+    const rows = this.rows(
+      `SELECT m.workspace, m.sub, COALESCE(u.name, '') AS name, COALESCE(u.email, '') AS email
+       FROM members m LEFT JOIN users u ON u.sub = m.sub
+       WHERE m.workspace IN (${placeholders}) AND m.role = 'owner'
+       ORDER BY m.added_at, m.sub`,
+      ...ids,
+    );
+    for (const r of rows) {
+      const ws = r.workspace as string;
+      const list = out.get(ws) ?? [];
+      list.push({ sub: r.sub as string, name: r.name as string, email: r.email as string });
+      out.set(ws, list);
+    }
+    return out;
+  }
+
+  /** For every station (full or rig) in `workspace`, every workspace it belongs to (home first) with its owners. */
+  stationMemberships(workspace: string): StationMembershipsEntry[] {
+    const rows = this.rows(
+      `SELECT m2.station, m2.workspace, w.name AS workspace_name, w.emoji AS workspace_emoji, w.icon AS workspace_icon, m2.name AS station_name, m2.rig
+       FROM station_members m1
+       JOIN station_members m2 ON m2.station = m1.station
+       JOIN workspaces w ON w.id = m2.workspace
+       WHERE m1.workspace = ?
+       ORDER BY m1.enrolled_at, m1.rowid, (m2.rig IS NOT NULL), m2.enrolled_at, m2.rowid`,
+      workspace,
+    );
+    if (rows.length === 0) return [];
+    const ownersByWs = this.workspaceOwners(rows.map((r) => r.workspace as string));
+    const byStation = new Map<string, StationMembershipItem[]>();
+    for (const r of rows) {
+      const station = r.station as string;
+      const list = byStation.get(station) ?? [];
+      const ws = r.workspace as string;
+      const wsMarks = marks(r.workspace_emoji, r.workspace_icon);
+      list.push({
+        workspace: ws,
+        workspace_name: r.workspace_name as string,
+        ...(wsMarks.emoji ? { workspace_emoji: wsMarks.emoji } : {}),
+        ...(wsMarks.icon ? { workspace_icon: wsMarks.icon } : {}),
+        station_name: r.station_name as string,
+        home: list.length === 0,
+        mode: r.rig === 1 ? "tasks" : "full",
+        owners: ownersByWs.get(ws) ?? [],
+      });
+      byStation.set(station, list);
+    }
+    return [...byStation.entries()].map(([id, workspaces]) => ({ id, workspaces }));
   }
 
   /** Accounts signed in with this email (invitations are addressed by email). */
@@ -132,7 +199,8 @@ export interface DirectoryHost {
   setMayCreate(sub: string, on: boolean): { sub: string; may_create: boolean };
   inviteCodes(): InviteCodeView[];
   keepCounts(force?: boolean): void;
-  changed(workspace: string, list: boolean, also?: Iterable<string>, only?: "lock" | "requests" | null, stations?: "all" | "full"): ChangedView | null;
+  changed(workspace: string, list: boolean, also?: Iterable<string>, only?: "lock" | "requests" | null, stations?: "all" | "full" | "none"): ChangedView | null;
+  notifyStationPeers(workspace: string, skip?: Iterable<string>): void;
   view(sub: string, id: string, kept?: ChangedView | null): WorkspaceView;
   removeWorkspace(id: string): void;
   standard(sub: string): boolean;

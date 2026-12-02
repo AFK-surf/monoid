@@ -2594,7 +2594,7 @@ function viewIn(v: unknown): Record<string, unknown> | null {
 }
 
 /// A view's lists, each by the key of its entries.
-const KEYED: Record<string, string> = { members: "sub", stations: "id", rigs: "id", invitations: "id", added: "email" };
+const KEYED: Record<string, string> = { members: "sub", stations: "id", rigs: "id", station_memberships: "id", invitations: "id", added: "email" };
 
 /// A view held made the version `after` by what its event said: `set` its fields put, `unset` those gone, `put` its
 /// lists' entries put (over the one held of the same key, what the device knows of it besides staying: a station's

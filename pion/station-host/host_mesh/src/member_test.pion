@@ -21,7 +21,7 @@ fn credential_by(seed : Bytes, kid : String, claims : Array[(String, base_codec:
 }
 
 fn membership(ws : String, revoked : Array[station_cloud::Revocation]) -> station_cloud::Membership {
-  station_cloud::Membership::{ workspace: ws, workspace_name: ws, workspace_emoji: None, workspace_icon: None, name: "here", peers: [], revocations: revoked, locked: false, rigs: None, ways: None, rig: None, home: ws == "w1" }
+  station_cloud::Membership::{ workspace: ws, workspace_name: ws, workspace_emoji: None, workspace_icon: None, workspace_owners: [], name: "here", peers: [], revocations: revoked, locked: false, rigs: None, ways: None, rig: None, home: ws == "w1" }
 }
 
 test "member credentials: forged, another key's, another workspace's, another device's, expired and revoked ones refused" {

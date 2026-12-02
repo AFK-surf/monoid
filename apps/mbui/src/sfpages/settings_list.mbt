@@ -338,7 +338,7 @@ pub fn settings_row_of(r : @settings.Route) -> @settings.Route {
     VaultItems | VaultItem(_, _) => Vault
     AdbShare(_) => AdbShare("")
     Plugin(_) => Plugins
-    Station(_) | StationMove(_) => Stations
+    Station(_) | StationMove(_) | StationsOverview => Stations
     Profile(_, _) | NewProfile(_) | ProfileAccount(_) | ProfilesOverview | ProfilesManage(_) => Profiles("")
     Connects(_) | Connect(_, _) => Connects("")
     Memory(_) | MemoryDoc(_, _, _) => Memories

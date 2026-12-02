@@ -199,7 +199,14 @@ export class DirectoryStations {
     const rigOnlyChange = rig && (!member || existing?.rig === 1);
     this.#host.changed(workspace, true, [], null, rigOnlyChange ? "full" : "all");
     for (const other of left) this.#host.changed(other, true);
-    if (join && was.length > 0 && home !== was[0] && was[0] !== workspace) this.#host.changed(was[0]!, true);
+    const notified = new Set<string>([workspace, ...left]);
+    if (join && was.length > 0 && home !== was[0] && was[0] !== workspace) {
+      this.#host.changed(was[0]!, true);
+      notified.add(was[0]!);
+    }
+    for (const other of this.#db.memberships(station)) {
+      if (!notified.has(other)) this.#host.changed(other, false, [], null, "none");
+    }
     // Already connected (re-enrolled while running): it learns where it is now, before the answer when it left some.
     this.#host.sendState(station, left.length > 0 || (was.length > 0 && home !== was[0]));
     // Newly sharing `workspace` with its members: wake any already-kept personal locks on an open presence socket.
@@ -224,7 +231,12 @@ export class DirectoryStations {
     if (emoji !== undefined) this.#db.run("UPDATE station_members SET emoji = ? WHERE station = ? AND workspace = ?", emoji, station, workspace);
     if (icon !== undefined) this.#db.run("UPDATE station_members SET icon = ? WHERE station = ? AND workspace = ?", icon, station, workspace);
     const kept = this.#host.changed(workspace, false, [], null, existing?.rig === 1 ? "full" : "all");
-    if (name !== undefined) this.#host.sendState(station);
+    if (name !== undefined) {
+      this.#host.sendState(station);
+      for (const other of this.#db.memberships(station)) {
+        if (other !== workspace) this.#host.changed(other, false, [], null, "none");
+      }
+    }
     return this.#host.view(sub, workspace, kept);
   }
 
@@ -264,9 +276,19 @@ export class DirectoryStations {
       }
       const newHome = this.#db.memberships(station)[0];
       kept = this.#host.changed(workspace, true);
+      const notified = new Set<string>([workspace]);
       if (newHome !== oldHome) {
-        if (oldHome && oldHome !== workspace) this.#host.changed(oldHome, true);
-        if (newHome && newHome !== workspace) this.#host.changed(newHome, true);
+        if (oldHome && oldHome !== workspace) {
+          this.#host.changed(oldHome, true);
+          notified.add(oldHome);
+        }
+        if (newHome && newHome !== workspace) {
+          this.#host.changed(newHome, true);
+          notified.add(newHome);
+        }
+      }
+      for (const other of this.#db.memberships(station)) {
+        if (!notified.has(other)) this.#host.changed(other, false, [], null, "none");
       }
       this.#host.sendState(station, true);
       await this.#host.delivered();
@@ -299,7 +321,11 @@ export class DirectoryStations {
       this.#host.disconnect(station);
       return;
     }
-    if (now[0] !== home) this.#host.changed(now[0]!, true);
+    const promoted = now[0] !== home ? now[0]! : null;
+    if (promoted) this.#host.changed(promoted, true);
+    for (const other of now) {
+      if (other !== promoted) this.#host.changed(other, false, [], null, "none");
+    }
     // Until it hears it, it takes that workspace's members still.
     this.#host.sendState(station, true);
   }

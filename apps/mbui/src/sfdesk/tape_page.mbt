@@ -530,6 +530,11 @@ fn tape_made(
         context_node(p)
         @sfpages.stations_list_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width~, tips~, bar_actions=acts)
       })
+    Setting(StationsOverview) =>
+      made("stations-overview", fn(p, core, here, _stint, told, acts) {
+        context_node(p)
+        @sfpages.stations_overview_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width~, tips~, bar_actions=acts)
+      })
     Setting(Profiles("")) =>
       made("profiles/", fn(p, core, here, _stint, told, acts) {
         context_node(p)
