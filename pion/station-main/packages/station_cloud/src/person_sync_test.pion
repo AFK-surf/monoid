@@ -548,7 +548,7 @@ test "person_sync: late device.remove on retired root does not outrank newer roo
 
   // Active vault signed by G0's active device still selects G0 (Step 1 unchanged).
   let g0_vaults : Array[VaultRecordSummary] = [
-    VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: "ed25519:" + dev1_pub, members: [] },
+    VaultRecordSummary::{ id: "v_01ARZ3NDEKTSV4RRFFQ69G5FAV", at: 1000L, owner: "alice", deleted: false, sig_key: "ed25519:" + dev1_pub, members: [] },
   ]
   let vl_v = personal_vault_lock("ws_v", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: sv.person_chains, member_emails: v_members, vaults: g0_vaults })
   assert_true(vl_v.persons.get("alice") == Some(g0_h))
@@ -838,4 +838,57 @@ test "person_sync: person_lock_retry bounded backoff (1s..60s, max 8), dedupe, f
   sc.set_person_chains([(g, [e0])])
   assert_true(apply_text_frame(sc, retry_txt, 1700000090L).person_retry == None)
   assert_true(!retries.schedule(sc, "alice", g, 1000L, now_secs))
+}
+
+test "wave_6c2: choose_person_log picks newest active own vault and personal_vault_lock_with_override pins exact root" {
+  let e_a = ps_make_genesis("alice", ps_dev1_seed, 1000.0, "old-mac")
+  let e_b = ps_make_genesis("alice", ps_dev2_seed, 2000.0, "new-mac")
+  let g_a = hash_of_entry(e_a)
+  let g_b = hash_of_entry(e_b)
+  let sk_a = "ed25519:" + ps_pub_of(ps_dev1_seed)
+  let sk_b = "ed25519:" + ps_pub_of(ps_dev2_seed)
+  let members : Map[String, String] = Map::new()
+  members.set("alice", "alice@example.com")
+  let roles : Map[String, String] = Map::new()
+  roles.set("alice", "owner")
+
+  // 1. Before recovery: V1 (at=1000) and V2 (at=1500) are signed on root A -> personal_vault_lock picks root A.
+  let src_before = PersonalLockSources::{
+    chains: [(g_a, [e_a]), (g_b, [e_b])],
+    member_emails: members,
+    member_roles: roles,
+    vaults: [
+      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ1", at: 1000L, owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"] },
+      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ2", at: 1500L, owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"] },
+    ],
+    boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  let lock_before = personal_vault_lock("ws_rec", src_before)
+  assert_true(lock_before.persons.get("alice") == Some(g_a))
+
+  // 2. personal_vault_lock_with_override resolves exact root B, and returns None for unknown root (fail-closed).
+  match personal_vault_lock_with_override("ws_rec", src_before, "alice", g_b) {
+    Some(ov) => assert_true(ov.persons.get("alice") == Some(g_b))
+    None => panic("expected override lock for kept root B")
+  }
+  match personal_vault_lock_with_override("ws_rec", src_before, "alice", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff") {
+    Some(_) => panic("expected None for unkept override root")
+    None => ()
+  }
+
+  // 3. After V1 is re-anchored onto root B with at=2100 (> V2.at=1500), personal_vault_lock immediately switches to root B.
+  let src_after = PersonalLockSources::{
+    chains: [(g_a, [e_a]), (g_b, [e_b])],
+    member_emails: members,
+    member_roles: roles,
+    vaults: [
+      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ1", at: 2100L, owner: "alice", deleted: false, sig_key: sk_b, members: ["alice"] },
+      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ2", at: 1500L, owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"] },
+    ],
+    boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  let lock_after = personal_vault_lock("ws_rec", src_after)
+  assert_true(lock_after.persons.get("alice") == Some(g_b))
 }

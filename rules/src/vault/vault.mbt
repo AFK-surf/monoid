@@ -176,6 +176,12 @@ fn box_key(s : String) -> Bool {
 }
 
 ///|
+/// `/^ed25519:[0-9a-f]{64}$/`.
+fn ed25519_key(s : String) -> Bool {
+  s.has_prefix("ed25519:") && hex32(s.view(start_offset=8).to_string())
+}
+
+///|
 /// `/^<prefix>[0-9A-HJKMNP-TV-Z]{26}$/`: a ULID's alphabet (Crockford's, no I, L, O, U).
 fn ulid_id(s : String, prefix : String) -> Bool {
   if !s.has_prefix(prefix) || s.length() != prefix.length() + 26 {
@@ -265,12 +271,38 @@ fn without_sig(o : Json) -> Json {
 }
 
 ///|
+/// The record without `sig` and `recoverySig`, for `recoverySig` verification under `stillfail-vault-recover/1`.
+fn without_sigs(o : Json) -> Json {
+  match o {
+    Object(m) => {
+      let rest : Map[String, Json] = Map([])
+      for k, v in m {
+        if k != "sig" && k != "recoverySig" {
+          rest[k] = v
+        }
+      }
+      Json::object(rest)
+    }
+    _ => o
+  }
+}
+
+///|
 /// station/src/vault/crypto.ts `signedOk`: whether `o.sig` is its key's over `o` under `tag`.
 fn signed_ok(o : Json, tag : String, c : &Crypto) -> Bool {
   let sig = field(Some(o), "sig")
   guard is_object(sig) && text_of(field(sig, "sig")) is Some(_) else { return false }
   let text = @form.canonical(without_sig(o)) catch { _ => return false }
   c.record_sig_valid(sig.unwrap(), tag, text)
+}
+
+///|
+/// Whether `o.recoverySig` is its key's over `without_sigs(o)` under `stillfail-vault-recover/1`.
+fn recovery_signed_ok(o : Json, c : &Crypto) -> Bool {
+  let sig = field(Some(o), "recoverySig")
+  guard is_object(sig) && text_of(field(sig, "sig")) is Some(_) else { return false }
+  let text = @form.canonical(without_sigs(o)) catch { _ => return false }
+  c.record_sig_valid(sig.unwrap(), "stillfail-vault-recover/1", text)
 }
 
 // ── the rules ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -396,8 +428,33 @@ pub fn vault_ok(lock : LockView, prev : Json?, next : Json, copy : Bool, c : &Cr
     Some(_) => return Some("scope is workspace")
   }
   let deleted = field(v, "deleted") is Some(True)
-  if field(v, "deleted") is Some(_) && (!deleted || keys.length() > 0 || field(v, "recovery") is Some(_)) {
+  let has_rec_root = field(v, "recoveryRoot") is Some(_)
+  let has_rec_sig = field(v, "recoverySig") is Some(_)
+  if field(v, "deleted") is Some(_) && (!deleted || keys.length() > 0 || field(v, "recovery") is Some(_) || field(v, "recoverySignPub") is Some(_) || has_rec_root || has_rec_sig) {
     return Some("a deleted vault is sealed to no one")
+  }
+  if field(v, "recoverySignPub") is Some(rsp) {
+    if is_workspace {
+      return Some("only a personal vault carries recoverySignPub")
+    }
+    if !(rsp is String(s) && ed25519_key(s)) {
+      return Some("recoverySignPub is an ed25519 key")
+    }
+  }
+  if has_rec_root != has_rec_sig {
+    return Some("recoveryRoot and recoverySig come together")
+  }
+  if has_rec_sig {
+    if is_workspace {
+      return Some("recoverySig is only for recovering a personal vault")
+    }
+    if !(field(v, "recoveryRoot") is Some(String(rr)) && hex32(rr)) {
+      return Some("recoveryRoot is a 32-byte hex genesis")
+    }
+    let rsig = field(v, "recoverySig")
+    if !sig_shape(rsig) || text_of(field(rsig, "alg")) != Some("Ed25519") || !ed25519_key(text_of(field(rsig, "key")).unwrap()) {
+      return Some("recoverySig is an Ed25519 signature")
+    }
   }
   if !sig_shape(field(v, "sig")) {
     return Some("a vault is signed")
@@ -405,7 +462,14 @@ pub fn vault_ok(lock : LockView, prev : Json?, next : Json, copy : Bool, c : &Cr
   let seq = num(field(v, "seq"))
   let epoch = num(field(v, "epoch"))
   match prev {
-    None => if seq != 0.0 && !copy { return Some("a vault's first version is seq 0") }
+    None => {
+      if seq != 0.0 && !copy {
+        return Some("a vault's first version is seq 0")
+      }
+      if has_rec_sig && !copy {
+        return Some("recoverySig only follows an existing vault version")
+      }
+    }
     Some(_) as p => {
       if text_of(field(p, "id")) != Some(id) {
         return Some("another vault")
@@ -430,6 +494,17 @@ pub fn vault_ok(lock : LockView, prev : Json?, next : Json, copy : Bool, c : &Cr
       let held_epoch = num(field(p, "epoch")).to_int64()
       if !@history.epoch_ok(false, held_epoch, epoch.to_int64()) {
         return Some("the epoch does not go back")
+      }
+      if has_rec_sig {
+        guard text_of(field(p, "recoverySignPub")) is Some(prev_rsp) && ed25519_key(prev_rsp) else {
+          return Some("previous vault has no recoverySignPub")
+        }
+        if text_of(field(field(v, "recoverySig"), "key")) != Some(prev_rsp) {
+          return Some("recoverySig must be signed by previous vault's recoverySignPub")
+        }
+        if epoch.to_int64() <= held_epoch {
+          return Some("recovery re-anchoring takes a new epoch (a new vault key)")
+        }
       }
       let kept = fn(pk : Json) -> Bool {
         let pcert = field(Some(pk), "cert")
@@ -503,6 +578,9 @@ pub fn vault_ok(lock : LockView, prev : Json?, next : Json, copy : Bool, c : &Cr
         "a vault is signed by one of its owner's devices in the lock"
       },
     )
+  }
+  if has_rec_sig && !recovery_signed_ok(next, c) {
+    return Some("the vault's recovery signature is invalid")
   }
   if !signed_ok(next, "stillfail-vault/1", c) {
     return Some("the vault's signature is invalid")

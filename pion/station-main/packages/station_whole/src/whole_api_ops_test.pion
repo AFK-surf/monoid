@@ -1,6 +1,7 @@
 // Wave 17C-2 R2 production HTTP API security, isolation, redaction, Vault, and honest-501 unit tests.
 
 import "base_codec"
+import "crypto"
 import "form"
 import "http1"
 import "lock"
@@ -569,5 +570,293 @@ test "network.station.cloud_origin enforces manager and target, returns 501 unho
       }
     }
     Err(e) => panic("expected 200 when hooked, got " + e.status.to_string() + ": " + e.message)
+  }
+}
+
+fn w6c2_seed(tag : Int) -> Bytes {
+  let b = Bytes::new(32)
+  for i in 0..<32 {
+    b[i] = ((tag * 29 + i * 13 + 5) & 0xFF) as Byte
+  }
+  b
+}
+
+fn w6c2_pub_hex(seed : Bytes) -> String {
+  match crypto::ed25519_public_key(seed) {
+    Ok(pk) => crypto::bytes_to_hex(pk)
+    Err(_) => panic("ed25519_pubkey failed")
+  }
+}
+
+fn w6c2_make_lock(ws : String, sub : String, dev_id : String, sign_pub_hex : String, root : String) -> lock::LockState {
+  let members : form::OrderedMap[lock::Member] = form::OrderedMap::new()
+  members.set(sub, lock::Member::{ sub: sub, email: sub + "@example.com", role: "owner" })
+  let devices : form::OrderedMap[lock::Device] = form::OrderedMap::new()
+  devices.set(dev_id, lock::Device::{
+    id: dev_id,
+    sub: sub,
+    kind: "app",
+    label: "dev",
+    sign_key: Some("ed25519:" + sign_pub_hex),
+    endpoints: None,
+    exp: None,
+    by: None,
+    own: true,
+  })
+  let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
+  sign_keys.set(dev_id, ["ed25519:" + sign_pub_hex])
+  let signed : form::OrderedMap[Bool] = form::OrderedMap::new()
+  signed.set(sub, true)
+  let persons : form::OrderedMap[String] = form::OrderedMap::new()
+  persons.set(sub, root)
+  lock::LockState::{
+    ws: ws,
+    seq: 0.0,
+    head: "",
+    genesis: "",
+    origins: [],
+    rp_id: "",
+    cloud_keys: form::Json::Null,
+    members: members,
+    devices: devices,
+    sign_keys: sign_keys,
+    extra_devices: [],
+    passkeys: form::OrderedMap::new(),
+    signed: signed,
+    stations: form::OrderedMap::new(),
+    gateways: form::OrderedMap::new(),
+    persons: persons,
+    disabled: false,
+    moved: None,
+  }
+}
+
+fn w6c2_sign_recovery(rec_seed : Bytes, rec_pub_hex : String, fields : Array[(String, form::Json)]) -> form::Json {
+  let unsigned = form::Json::Obj(fields)
+  let text = match form::canonical(unsigned) {
+    Ok(s) => s
+    Err(e) => panic("canonical failed: " + e)
+  }
+  let digest = crypto::sha256(text.to_bytes())
+  let prefix = (station_vault::TAG_RECOVER + "\x00").to_bytes()
+  let msg = Bytes::new(prefix.length() + digest.length())
+  for i in 0..<prefix.length() {
+    msg[i] = prefix[i]
+  }
+  for i in 0..<digest.length() {
+    msg[prefix.length() + i] = digest[i]
+  }
+  let sig_bytes = match crypto::ed25519_sign(rec_seed, msg) {
+    Ok(b) => b
+    Err(_) => panic("ed25519_sign failed")
+  }
+  form::Json::Obj([
+    ("key", form::Json::Str("ed25519:" + rec_pub_hex)),
+    ("alg", form::Json::Str("Ed25519")),
+    ("sig", form::Json::Str(crypto::bytes_to_hex(sig_bytes))),
+  ])
+}
+
+test "wave_6c2: Pion handle_put_vault accepts valid recoverySig re-anchor and rejects unauthorized or unkept roots" {
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZP"
+  let vid = "v_01HZZZZZZZZZZZZZZZZZZZZZZP"
+  let old_seed = w6c2_seed(11)
+  let old_pub = w6c2_pub_hex(old_seed)
+  let new_seed = w6c2_seed(12)
+  let new_pub = w6c2_pub_hex(new_seed)
+  let thief_seed = w6c2_seed(13)
+  let thief_pub = w6c2_pub_hex(thief_seed)
+  let rec_seed = w6c2_seed(21)
+  let rec_pub = w6c2_pub_hex(rec_seed)
+  let wrong_rec_seed = w6c2_seed(22)
+  let wrong_rec_pub = w6c2_pub_hex(wrong_rec_seed)
+
+  let root_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let root_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let root_evil = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  let lock_a = w6c2_make_lock(ws, "alice", old_pub, old_pub, root_a)
+  let lock_b = w6c2_make_lock(ws, "alice", new_pub, new_pub, root_b)
+  let lock_evil = w6c2_make_lock(ws, "alice", thief_pub, thief_pub, root_evil)
+
+  let box_old = "x25519:1111111111111111111111111111111111111111111111111111111111111111"
+  let box_new = "x25519:2222222222222222222222222222222222222222222222222222222222222222"
+  let cert_old = match station_vault::sign_record_ed25519(old_seed, old_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("device", form::Json::Str(old_pub)),
+    ("box", form::Json::Str(box_old)),
+    ("at", form::Json::Num(1000.0)),
+  ], station_vault::TAG_BOX) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let cert_new = match station_vault::sign_record_ed25519(new_seed, new_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("device", form::Json::Str(new_pub)),
+    ("box", form::Json::Str(box_new)),
+    ("at", form::Json::Num(2000.0)),
+  ], station_vault::TAG_BOX) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let cert_thief = match station_vault::sign_record_ed25519(thief_seed, thief_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("device", form::Json::Str(thief_pub)),
+    ("box", form::Json::Str(box_new)),
+    ("at", form::Json::Num(2500.0)),
+  ], station_vault::TAG_BOX) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+
+  let v0 = match station_vault::sign_record_ed25519(old_seed, old_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("id", form::Json::Str(vid)),
+    ("seq", form::Json::Num(0.0)),
+    ("owner", form::Json::Str("alice")),
+    ("name", form::Json::Str("Personal")),
+    ("members", form::Json::Arr([form::Json::Str("alice")])),
+    ("epoch", form::Json::Num(0.0)),
+    ("keys", form::Json::Arr([form::Json::Obj([("cert", cert_old), ("wrapped", form::Json::Str("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))])])),
+    ("recovery", form::Json::Str("RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR")),
+    ("recoverySignPub", form::Json::Str("ed25519:" + rec_pub)),
+    ("at", form::Json::Num(1000.0)),
+  ], station_vault::TAG_VAULT) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+
+  let vstore = stub_vault_store()
+  let ctx = station_vault::VaultRouteCtx::{
+    store: vstore,
+    lock_of: fn(_w : String) -> Option[lock::LockState] { Some(lock_a) },
+    on_event: None,
+    before_write: None,
+    boxed: None,
+    verify_fn: None,
+  }
+  let viewer = station_vault::VaultViewer::{
+    sub: "alice",
+    workspace: ws,
+    role: "owner",
+    device: new_pub,
+    lock_base: None,
+    lock_proof: None,
+  }
+  let rec_lock_fn : (String, String, String) -> Option[lock::LockState] = fn(_w : String, sub : String, gen : String) -> Option[lock::LockState] {
+    if sub == "alice" && gen == root_b {
+      Some(lock_b)
+    } else if sub == "alice" && gen == root_evil {
+      Some(lock_evil)
+    } else {
+      None
+    }
+  }
+
+  // 1. Store v0 under lock_a.
+  let r0 = station_vault::handle_put_vault(ctx, viewer, v0, recovery_lock_fn=Some(rec_lock_fn))
+  if r0.status != 200 {
+    panic("expected 200 for v0, got " + r0.status.to_string())
+  }
+
+  // 2. Thief without recoverySig or with wrong words MUST be rejected (400).
+  let v1_no_rec = match station_vault::sign_record_ed25519(thief_seed, thief_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("id", form::Json::Str(vid)),
+    ("seq", form::Json::Num(1.0)),
+    ("owner", form::Json::Str("alice")),
+    ("name", form::Json::Str("Personal")),
+    ("members", form::Json::Arr([form::Json::Str("alice")])),
+    ("epoch", form::Json::Num(1.0)),
+    ("keys", form::Json::Arr([form::Json::Obj([("cert", cert_thief), ("wrapped", form::Json::Str("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"))])])),
+    ("at", form::Json::Num(2500.0)),
+  ], station_vault::TAG_VAULT) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  if station_vault::handle_put_vault(ctx, viewer, v1_no_rec, recovery_lock_fn=Some(rec_lock_fn)).status != 400 {
+    panic("expected 400 for thief without recoverySig")
+  }
+
+  let v1_wrong_fields : Array[(String, form::Json)] = [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("id", form::Json::Str(vid)),
+    ("seq", form::Json::Num(1.0)),
+    ("owner", form::Json::Str("alice")),
+    ("name", form::Json::Str("Personal")),
+    ("members", form::Json::Arr([form::Json::Str("alice")])),
+    ("epoch", form::Json::Num(1.0)),
+    ("keys", form::Json::Arr([form::Json::Obj([("cert", cert_thief), ("wrapped", form::Json::Str("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"))])])),
+    ("recoverySignPub", form::Json::Str("ed25519:" + rec_pub)),
+    ("recoveryRoot", form::Json::Str(root_evil)),
+    ("at", form::Json::Num(2501.0)),
+  ]
+  let wrong_rsig = w6c2_sign_recovery(wrong_rec_seed, wrong_rec_pub, v1_wrong_fields)
+  let v1_wrong_all = v1_wrong_fields.copy()
+  v1_wrong_all.push(("recoverySig", wrong_rsig))
+  let v1_wrong = match station_vault::sign_record_ed25519(thief_seed, thief_pub, v1_wrong_all, station_vault::TAG_VAULT) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  if station_vault::handle_put_vault(ctx, viewer, v1_wrong, recovery_lock_fn=Some(rec_lock_fn)).status != 400 {
+    panic("expected 400 for thief with wrong recoverySig")
+  }
+
+  // 3. Unknown recoveryRoot (not kept on station) MUST fail closed (400).
+  let v1_unkept_fields : Array[(String, form::Json)] = [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("id", form::Json::Str(vid)),
+    ("seq", form::Json::Num(1.0)),
+    ("owner", form::Json::Str("alice")),
+    ("name", form::Json::Str("Personal")),
+    ("members", form::Json::Arr([form::Json::Str("alice")])),
+    ("epoch", form::Json::Num(1.0)),
+    ("keys", form::Json::Arr([form::Json::Obj([("cert", cert_new), ("wrapped", form::Json::Str("CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"))])])),
+    ("recoverySignPub", form::Json::Str("ed25519:" + rec_pub)),
+    ("recoveryRoot", form::Json::Str("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")),
+    ("at", form::Json::Num(2100.0)),
+  ]
+  let unkept_rsig = w6c2_sign_recovery(rec_seed, rec_pub, v1_unkept_fields)
+  let v1_unkept_all = v1_unkept_fields.copy()
+  v1_unkept_all.push(("recoverySig", unkept_rsig))
+  let v1_unkept = match station_vault::sign_record_ed25519(new_seed, new_pub, v1_unkept_all, station_vault::TAG_VAULT) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  if station_vault::handle_put_vault(ctx, viewer, v1_unkept, recovery_lock_fn=Some(rec_lock_fn)).status != 400 {
+    panic("expected 400 for unkept recoveryRoot")
+  }
+
+  // 4. Legitimate v1 signed by recoverySignPub + new_seed for kept root_b MUST succeed (200)!
+  let v1_ok_fields : Array[(String, form::Json)] = [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("id", form::Json::Str(vid)),
+    ("seq", form::Json::Num(1.0)),
+    ("owner", form::Json::Str("alice")),
+    ("name", form::Json::Str("Personal")),
+    ("members", form::Json::Arr([form::Json::Str("alice")])),
+    ("epoch", form::Json::Num(1.0)),
+    ("keys", form::Json::Arr([form::Json::Obj([("cert", cert_new), ("wrapped", form::Json::Str("CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"))])])),
+    ("recoverySignPub", form::Json::Str("ed25519:" + rec_pub)),
+    ("recoveryRoot", form::Json::Str(root_b)),
+    ("at", form::Json::Num(2100.0)),
+  ]
+  let ok_rsig = w6c2_sign_recovery(rec_seed, rec_pub, v1_ok_fields)
+  let v1_ok_all = v1_ok_fields.copy()
+  v1_ok_all.push(("recoverySig", ok_rsig))
+  let v1_ok = match station_vault::sign_record_ed25519(new_seed, new_pub, v1_ok_all, station_vault::TAG_VAULT) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let r1 = station_vault::handle_put_vault(ctx, viewer, v1_ok, recovery_lock_fn=Some(rec_lock_fn))
+  if r1.status != 200 {
+    panic("expected 200 for legitimate recoverySig re-anchor, got " + r1.status.to_string() + ": " + form::json_stringify(r1.body))
   }
 }

@@ -254,7 +254,36 @@ test("lock & vault random chains/certs/vaults/items parity against MoonBit JS", 
       const ci = { ...ciObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(ciObj, TAG.item))) } };
       assert.equal(pionRules.item_ok_js(collideLock, cv, null, ci, false, realCrypto), null);
       assert.equal(mbRules.item_ok_js(collideLock, cv, null, ci, false, realCrypto), null);
-      vaultChecks += 4;
+      // Wave 6C-2: recoverySignPub / recoveryRoot / recoverySig parity across positive and negative cases.
+      const recKey = key(72);
+      const wrongRecKey = key(73);
+      const rootB = "b".repeat(64);
+      const rootEvil = "e".repeat(64);
+      const rv0Obj = { ...cvObj, recovery: "R".repeat(48), recoverySignPub: recKey.id };
+      const rv0 = { ...rv0Obj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rv0Obj, TAG.vault))) } };
+      assert.equal(pionRules.vault_ok_js(collideLock, null, rv0, false, realCrypto), mbRules.vault_ok_js(collideLock, null, rv0, false, realCrypto));
+      assert.equal(pionRules.vault_ok_js(collideLock, null, rv0, false, realCrypto), null);
+      const rv1Base = { ...rv0Obj, seq: 1, epoch: 1, recoveryRoot: rootB, at: 2000 };
+      const mkRecSig = (obj, k) => ({ key: k.id, alg: "Ed25519", sig: k.sign(Buffer.from(signedBytes(obj, "stillfail-vault-recover/1"))) });
+      const rv1WithRec = { ...rv1Base, recoverySig: mkRecSig(rv1Base, recKey) };
+      const rv1 = { ...rv1WithRec, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rv1WithRec, TAG.vault))) } };
+      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rv1, false, realCrypto), mbRules.vault_ok_js(collideLock, rv0, rv1, false, realCrypto));
+      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rv1, false, realCrypto), null);
+      assert.equal(pionRules.vault_ok_js(collideLock, null, rv1, true, realCrypto), mbRules.vault_ok_js(collideLock, null, rv1, true, realCrypto));
+      const rv1WrongKeyObj = { ...rv1Base, recoverySig: mkRecSig(rv1Base, wrongRecKey) };
+      const rv1WrongKey = { ...rv1WrongKeyObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rv1WrongKeyObj, TAG.vault))) } };
+      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rv1WrongKey, false, realCrypto), mbRules.vault_ok_js(collideLock, rv0, rv1WrongKey, false, realCrypto));
+      assert.notEqual(pionRules.vault_ok_js(collideLock, rv0, rv1WrongKey, false, realCrypto), null);
+      const rv1TamperedRootObj = { ...rv1Base, recoveryRoot: rootEvil, recoverySig: rv1.recoverySig };
+      const rv1TamperedRoot = { ...rv1TamperedRootObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rv1TamperedRootObj, TAG.vault))) } };
+      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rv1TamperedRoot, false, realCrypto), mbRules.vault_ok_js(collideLock, rv0, rv1TamperedRoot, false, realCrypto));
+      assert.notEqual(pionRules.vault_ok_js(collideLock, rv0, rv1TamperedRoot, false, realCrypto), null);
+      const rv1SameEpochBase = { ...rv1Base, epoch: 0 };
+      const rv1SameEpochObj = { ...rv1SameEpochBase, recoverySig: mkRecSig(rv1SameEpochBase, recKey) };
+      const rv1SameEpoch = { ...rv1SameEpochObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(rv1SameEpochObj, TAG.vault))) } };
+      assert.equal(pionRules.vault_ok_js(collideLock, rv0, rv1SameEpoch, false, realCrypto), mbRules.vault_ok_js(collideLock, rv0, rv1SameEpoch, false, realCrypto));
+      assert.notEqual(pionRules.vault_ok_js(collideLock, rv0, rv1SameEpoch, false, realCrypto), null);
+      vaultChecks += 10;
     }
     const box = `x25519:${key(70).hex}`;
     const certObj = { v: 1, ws: WS, device: bases[0].hex, box, at: 1000 };

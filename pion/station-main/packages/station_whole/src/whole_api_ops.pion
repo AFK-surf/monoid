@@ -900,6 +900,7 @@ fn dispatch_vault_op(
       vviewer,
       station_rules_bridge::base_to_form(body),
       query,
+      recovery_lock_fn=hooks.recovery_lock_of,
     )))
   }
   if op == "vault.boxes.PUT" {

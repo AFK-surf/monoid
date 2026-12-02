@@ -2,7 +2,7 @@
 // in, an item's ciphertext, the recovery words. The stations check the same (station/src/vault/crypto.ts, on node's
 // crypto); both are tested on the same values (station/test/fixtures/vault-vectors.json).
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
-import { x25519 } from "@noble/curves/ed25519.js";
+import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
@@ -244,7 +244,8 @@ export function joinDismissOk(
 }
 export type Vault = {
   v: 1; ws: string; id: string; seq: number; owner: string; name: string; members: string[]; epoch: number;
-  keys: { cert: BoxCert; wrapped: string }[]; recovery?: string; recoveryPub?: string; recoveryEpoch?: number; at: number; sig: Sig;
+  keys: { cert: BoxCert; wrapped: string }[]; recovery?: string; recoveryPub?: string; recoveryEpoch?: number;
+  recoverySignPub?: string; recoveryRoot?: string; recoverySig?: Sig; at: number; sig: Sig;
   /// Absent or personal: personal vault; `workspace`: shared workspace vault managed by workspace owners/admins.
   scope?: "workspace";
   /// The longest grant its items are given for, where an item's listing says none (absent: any).
@@ -328,6 +329,7 @@ export const TAG = {
   join: "stillfail-vault-join/1",
   joinDismiss: "stillfail-vault-join-dismiss/1",
   vault: "stillfail-vault/1",
+  recover: "stillfail-vault-recover/1",
   item: "stillfail-vault-item/1",
   grant: "stillfail-vault-grant/1",
   deny: "stillfail-vault-deny/1",
@@ -481,6 +483,20 @@ export function decrypt(key: Uint8Array, ct: string, context: string): Uint8Arra
 export function recoveryPair(entropy: Uint8Array): { pub: string; priv: Uint8Array } {
   const priv = hkdf(sha256, entropy, new Uint8Array(0), utf8("stillfail-vault-recovery/1"), 32);
   return { pub: boxPublic(priv), priv };
+}
+
+/// The Ed25519 signing key pair derived from the 24 recovery words' entropy (authorizes re-anchoring a personal vault
+/// onto a replacement personal-lock root without trusting Cloud).
+export function recoverySignPair(entropy: Uint8Array): { pub: string; seed: Uint8Array } {
+  const seed = hkdf(sha256, entropy, new Uint8Array(0), utf8("stillfail-vault-recovery-sign/1"), 32);
+  return { pub: `ed25519:${hex(ed25519.getPublicKey(seed))}`, seed };
+}
+
+/// Signs a vault record's recovery proof under `TAG.recover` over `o` without `sig` and `recoverySig`.
+export function signRecovery(o: Record<string, unknown>, seed: Uint8Array): Sig {
+  const { sig: _s, recoverySig: _r, ...rest } = o;
+  const bytes = concat(utf8(`${TAG.recover}\0`), sha256(utf8(canonical(rest))));
+  return { key: `ed25519:${hex(ed25519.getPublicKey(seed))}`, alg: "Ed25519", sig: hex(ed25519.sign(bytes, seed)) };
 }
 
 /// 32 bytes as BIP-39's 24 English words (the last carries 8 bits of their sha256).

@@ -11,7 +11,7 @@ import { type LockState, type Member, admit, allDeviceEntries } from "../../../.
 import type { Viewer } from "../../mesh/credential.ts";
 import {
   type BoxCert, type DiscoverableVault, type Item, type JoinAsk, type JoinDismiss, type KeyAsk, type Vault,
-  TAG, askOk, askOwners, certOk, certOwners, itemOk, itemSupersedes, joinAskOk, joinDismissOk, signedOk, signersOf, usableBoxKey, vaultOk, vaultSupersedes,
+  TAG, askOk, askOwners, certOk, certOwners, itemOk, itemSupersedes, joinAskOk, joinDismissOk, recoverySigOk, signedOk, signersOf, usableBoxKey, vaultOk, vaultSupersedes,
 } from "../../vault/crypto.ts";
 import { isDeletedVaultWrite, type VaultStore } from "../../vault/store.ts";
 import type { Route } from "../admin.ts";
@@ -23,6 +23,8 @@ export type VaultDeps = {
   /// The lock a workspace's vault goes by (Cloud `vaultLock`): its lock in force in security mode, else its members'
   /// own; null when there is none (or it is broken: nobody is admitted then). `viewer`: who asks, known by it from then on.
   lock(workspace: string, viewer?: Viewer): LockState | null;
+  /// Temporary non-safe-mode `LockState` resolving `sub` to exact kept personal-lock `genesis` after `recoverySigOk`.
+  recoveryLock?(workspace: string, sub: string, genesis: string): LockState | null;
   /// The personal chains selected for each member outside security mode (cloud/vault-lock.ts `personalVaultChains`).
   chains?(workspace: string): Record<string, unknown[]>;
   events?: Events;
@@ -117,7 +119,7 @@ function workspaceCheckLock(l: LockState, prev: Vault | null, next: Vault): Lock
   return members === null ? l : { ...l, members };
 }
 
-export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: VaultDeps): Route[] => {
+export const routes = ({ vaults, lock, recoveryLock, chains, events, boxed, beforeWrite }: VaultDeps): Route[] => {
   /// The lock of the viewer's workspace, or the refusal.
   const locked = (r: Request): LockState | Answer => lock(r.viewer.workspace, r.viewer) ?? NEEDS_LOCK();
   const isAnswer = (v: LockState | Answer): v is Answer => "status" in v;
@@ -217,7 +219,7 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
         }
         for (let attempt = 0; attempt < 3; attempt++) {
           const held = vaults.vaultSnapshot(l.ws, next.id), prev = held?.value ?? null;
-          const checkLock = workspaceCheckLock(l, prev, next);
+          let checkLock = workspaceCheckLock(l, prev, next);
           const viewerSeesPrev = prev !== null && sees(prev, r.viewer);
           if (prev !== null && !viewerSeesPrev) {
             if (!copy) return refuse(404, "vault_unknown", "no such vault here, or not one of yours");
@@ -249,6 +251,21 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
           }
           if (!copy && Number.isSafeInteger(next.seq) && next.seq !== (prev === null ? 0 : prev.seq + 1)) {
             return refuse(409, "vault_conflict", `seq ${prev === null ? 0 : prev.seq + 1} is the one that follows`, viewerSeesPrev ? { vault: prev } : {});
+          }
+          // Outside security mode (`genesis === ""`), a personal vault carrying a cryptographically valid `recoverySig`
+          // signed by `prev.recoverySignPub` authorizes re-anchoring `next.owner` onto their exact kept personal-lock
+          // root `next.recoveryRoot` without trusting Cloud.
+          if (
+            !sibling
+            && l.genesis === ""
+            && prev !== null
+            && prev.scope !== "workspace"
+            && next.scope !== "workspace"
+            && recoveryLock !== undefined
+            && recoverySigOk(prev, next)
+          ) {
+            const recLock = recoveryLock(l.ws, next.owner, next.recoveryRoot!);
+            if (recLock !== null) checkLock = recLock;
           }
           const scopeChanged = (next.scope ?? null) !== (prev?.scope ?? null);
           const ownerChanged = prev !== null && next.owner !== prev.owner &&

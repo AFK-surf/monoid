@@ -205,6 +205,10 @@ fn box_key(s : String) -> Bool {
   s.starts_with("x25519:") && hex32(s.slice(7, s.length()))
 }
 
+fn ed25519_key(s : String) -> Bool {
+  s.starts_with("ed25519:") && hex32(s.slice(8, s.length()))
+}
+
 fn ulid_id(s : String, prefix : String) -> Bool {
   let plen = prefix.length()
   if !s.starts_with(prefix) || s.length() != plen + 26 {
@@ -318,6 +322,24 @@ fn without_sig(o : form::Json) -> form::Json {
   }
 }
 
+fn without_sigs(o : form::Json) -> form::Json {
+  match o {
+    form::Json::Obj(entries) => {
+      let rest : Array[(String, form::Json)] = []
+      let n = entries.length()
+      let mut i = 0
+      while i < n {
+        if entries[i].0 != "sig" && entries[i].0 != "recoverySig" {
+          rest.push(entries[i])
+        }
+        i = i + 1
+      }
+      form::Json::Obj(rest)
+    }
+    _ => o
+  }
+}
+
 fn signed_ok(o : form::Json, tag : String, c : Crypto) -> Bool {
   let sig = field(Some(o), "sig")
   let sig_val = match sig {
@@ -335,6 +357,27 @@ fn signed_ok(o : form::Json, tag : String, c : Crypto) -> Bool {
   }
   match sig_val {
     Some(sv) => (c.record_sig_valid)(sv, tag, text)
+    None => false
+  }
+}
+
+fn recovery_signed_ok(o : form::Json, c : Crypto) -> Bool {
+  let sig = field(Some(o), "recoverySig")
+  let sig_val = match sig {
+    Some(form::Json::Obj(_)) => {
+      match text_of(field(sig, "sig")) {
+        Some(_) => sig
+        None => return false
+      }
+    }
+    _ => return false
+  }
+  let text = match form::canonical(without_sigs(o)) {
+    Ok(s) => s
+    Err(_) => return false
+  }
+  match sig_val {
+    Some(sv) => (c.record_sig_valid)(sv, "stillfail-vault-recover/1", text)
     None => false
   }
 }
@@ -557,17 +600,58 @@ pub fn vault_ok(lock : LockView, prev : Option[form::Json], next : form::Json, c
     Some(_) => return Some("scope is workspace")
   }
   let deleted = is_true(field(v, "deleted"))
+  let has_rec_root = !(field(v, "recoveryRoot") is None)
+  let has_rec_sig = !(field(v, "recoverySig") is None)
+  let has_rec_sign_pub = !(field(v, "recoverySignPub") is None)
   match field(v, "deleted") {
     Some(_) => {
-      let has_rec = match field(v, "recovery") {
-        Some(_) => true
-        None => false
-      }
-      if !deleted || keys.length() > 0 || has_rec {
+      let has_rec = !(field(v, "recovery") is None)
+      if !deleted || keys.length() > 0 || has_rec || has_rec_sign_pub || has_rec_root || has_rec_sig {
         return Some("a deleted vault is sealed to no one")
       }
     }
     None => ()
+  }
+  match field(v, "recoverySignPub") {
+    Some(form::Json::Str(s)) => {
+      if is_workspace {
+        return Some("only a personal vault carries recoverySignPub")
+      }
+      if !ed25519_key(s) {
+        return Some("recoverySignPub is an ed25519 key")
+      }
+    }
+    Some(_) => {
+      if is_workspace {
+        return Some("only a personal vault carries recoverySignPub")
+      }
+      return Some("recoverySignPub is an ed25519 key")
+    }
+    None => ()
+  }
+  if has_rec_root != has_rec_sig {
+    return Some("recoveryRoot and recoverySig come together")
+  }
+  if has_rec_sig {
+    if is_workspace {
+      return Some("recoverySig is only for recovering a personal vault")
+    }
+    match field(v, "recoveryRoot") {
+      Some(form::Json::Str(rr)) => {
+        if !hex32(rr) {
+          return Some("recoveryRoot is a 32-byte hex genesis")
+        }
+      }
+      _ => return Some("recoveryRoot is a 32-byte hex genesis")
+    }
+    let rsig = field(v, "recoverySig")
+    let rsig_key = match text_of(field(rsig, "key")) {
+      Some(k) => k
+      None => ""
+    }
+    if !sig_shape(rsig) || !opt_str_eq(text_of(field(rsig, "alg")), "Ed25519") || !ed25519_key(rsig_key) {
+      return Some("recoverySig is an Ed25519 signature")
+    }
   }
   if !sig_shape(field(v, "sig")) {
     return Some("a vault is signed")
@@ -578,6 +662,9 @@ pub fn vault_ok(lock : LockView, prev : Option[form::Json], next : form::Json, c
     None => {
       if seq != 0.0 && !copy {
         return Some("a vault's first version is seq 0")
+      }
+      if has_rec_sig && !copy {
+        return Some("recoverySig only follows an existing vault version")
       }
     }
     Some(_) => {
@@ -619,6 +706,18 @@ pub fn vault_ok(lock : LockView, prev : Option[form::Json], next : form::Json, c
       let held_epoch = num(field(prev, "epoch")).to_int64()
       if !history::epoch_ok(false, held_epoch, epoch.to_int64()) {
         return Some("the epoch does not go back")
+      }
+      if has_rec_sig {
+        let prev_rsp = match text_of(field(prev, "recoverySignPub")) {
+          Some(s) => if ed25519_key(s) { s } else { return Some("previous vault has no recoverySignPub") }
+          None => return Some("previous vault has no recoverySignPub")
+        }
+        if !opt_str_eq(text_of(field(field(v, "recoverySig"), "key")), prev_rsp) {
+          return Some("recoverySig must be signed by previous vault's recoverySignPub")
+        }
+        if epoch.to_int64() <= held_epoch {
+          return Some("recovery re-anchoring takes a new epoch (a new vault key)")
+        }
       }
       let mut gone = false
       let prev_members = arr_of(field(prev, "members"))
@@ -757,6 +856,9 @@ pub fn vault_ok(lock : LockView, prev : Option[form::Json], next : form::Json, c
     } else {
       "a vault is signed by one of its owner's devices in the lock"
     })
+  }
+  if has_rec_sig && !recovery_signed_ok(next, c) {
+    return Some("the vault's recovery signature is invalid")
   }
   if !signed_ok(next, "stillfail-vault/1", c) {
     return Some("the vault's signature is invalid")

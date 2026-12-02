@@ -534,6 +534,7 @@ pub fn handle_put_vault(
   viewer : VaultViewer,
   next : form::Json,
   query : Array[(String, String)] = [],
+  recovery_lock_fn : Option[(String, String, String) -> Option[lock::LockState]] = None,
 ) -> VaultRouteResponse {
   match check_before_write(ctx) {
     Some(r) => return r
@@ -619,8 +620,8 @@ pub fn handle_put_vault(
       Some(h) => Some(h.body)
       None => None
     }
-    let check_lock = workspace_check_lock(l, prev_opt, next)
-    let check_lv = lock_view_of(check_lock)
+    let mut check_lock = workspace_check_lock(l, prev_opt, next)
+    let mut check_lv = lock_view_of(check_lock)
     let viewer_sees_prev = match prev_opt {
       Some(p) => sees_vault(p, viewer)
       None => false
@@ -691,6 +692,24 @@ pub fn handle_put_vault(
         if !copy && next_seq_ok && next_seq != 0L {
           return route_refuse(409, "vault_conflict", "seq 0 is the one that follows")
         }
+      }
+    }
+    if !sibling && l.genesis == "" {
+      match (prev_opt, recovery_lock_fn) {
+        (Some(prev), Some(rf)) => {
+          if json_str_f(prev, "scope") != "workspace" && json_str_f(next, "scope") != "workspace" && recovery_sig_ok(prev, next, verify_fn=ctx.verify_fn) {
+            let rr = json_str_f(next, "recoveryRoot")
+            let owner = json_str_f(next, "owner")
+            match rf(l.ws, owner, rr) {
+              Some(rl) => {
+                check_lock = rl
+                check_lv = lock_view_of(rl)
+              }
+              None => ()
+            }
+          }
+        }
+        _ => ()
       }
     }
     let why = if sibling {

@@ -3,9 +3,10 @@
 // and item versions (each now and then of a wrong shape, signed by a key that may not sign it, or forged), the same
 // answer in the same words, first versions and following ones, kept and brought as copies.
 import assert from "node:assert/strict";
+import { sign as nodeSign } from "node:crypto";
 import { test } from "node:test";
 import { type Entry, fold } from "../../shared/lock.ts";
-import { TAG, browserListingOk, certOk, itemOk, signedBytes, signerOf, vaultOk } from "../src/vault/crypto.ts";
+import { TAG, boxPublic, browserListingOk, certOk, itemOk, recoverySignPair, signedBytes, signerOf, vaultOk } from "../src/vault/crypto.ts";
 import { WS, bases, genesisOf, key, nextOf, people, rng, signers, spare } from "./lock-chains.ts";
 import * as oracle from "./vault-oracle.ts";
 
@@ -243,4 +244,94 @@ test("workspace vault rules: scope, admin creation/updates, owner takeover, memb
   const itemByDemotedAlice = signRec({ v: 1 as const, ws: WS, vault: vid, id: "i_01HZZZZZZZZZZZZZZZZZZZZZZY", version: 0, epoch: 0, ct: "A".repeat(48), at: 1002 }, TAG.item, alice.signer);
   assert.equal(itemOk(demotedLock, v1 as any, null, itemByDemotedAlice as any), null);
   assert.equal(vaultOk(demotedLock, v2 as any, v3Takeover as any), null);
+});
+
+test("rules/vault: recoverySignPub and recoverySig re-anchoring rules", () => {
+  const fill = (b: number, n = 32) => new Uint8Array(n).fill(b);
+  const aliceOld = { sub: "alice", base: key(101), signer: key(111) };
+  const aliceNew = { sub: "alice", base: key(102), signer: key(112) };
+  const boxOld = boxPublic(fill(73));
+  const boxNew = boxPublic(fill(74));
+  const rootB = "b".repeat(64);
+  const rootEvil = "e".repeat(64);
+  const recSign = recoverySignPair(fill(0x55));
+  const wrongRecSign = recoverySignPair(fill(0x66));
+  const signRec = <T extends Record<string, unknown>>(o: T, tag: string, k: ReturnType<typeof key>) => ({
+    ...o,
+    sig: { key: k.id, alg: "Ed25519" as const, sig: k.sign(Buffer.from(signedBytes(o, tag))) },
+  });
+  const signRecov = (o: Record<string, unknown>, pair: ReturnType<typeof recoverySignPair>) => {
+    const { sig: _s, recoverySig: _r, ...rest } = o;
+    const msg = Buffer.from(signedBytes(rest, TAG.recover));
+    return { key: pair.pub, alg: "Ed25519" as const, sig: nodeSign(null, msg, pair.priv).toString("hex") };
+  };
+  const lockA: any = {
+    ws: WS, seq: 0, head: "", genesis: "", origins: [], rp_id: "", cloud_keys: null, disabled: false,
+    passkeys: new Map(), signed: new Set(["alice"]), stations: new Map(), gateways: new Set(), persons: new Map([["alice", "a".repeat(64)]]),
+    members: new Map([["alice", { sub: "alice", email: "alice@example.com", role: "owner" }]]),
+    devices: new Map([[aliceOld.base.hex, { id: aliceOld.base.hex, sub: "alice", kind: "app", label: "Old", sign_key: aliceOld.signer.id, own: true }]]),
+    signKeys: new Map([[aliceOld.base.hex, [aliceOld.signer.id]]]),
+  };
+  const lockB: any = {
+    ...lockA,
+    persons: new Map([["alice", rootB]]),
+    devices: new Map([[aliceNew.base.hex, { id: aliceNew.base.hex, sub: "alice", kind: "app", label: "New", sign_key: aliceNew.signer.id, own: true }]]),
+    signKeys: new Map([[aliceNew.base.hex, [aliceNew.signer.id]]]),
+  };
+  const certOld = signRec({ v: 1 as const, ws: WS, device: aliceOld.base.hex, box: boxOld, at: 1000 }, TAG.box, aliceOld.signer);
+  const certNew = signRec({ v: 1 as const, ws: WS, device: aliceNew.base.hex, box: boxNew, at: 2000 }, TAG.box, aliceNew.signer);
+  const vid = "v_01HZZZZZZZZZZZZZZZZZZZZZZR";
+
+  // 1. seq=0 personal vault with valid recoverySignPub accepted; bad key or workspace vault rejected.
+  const v0 = signRec({
+    v: 1 as const, ws: WS, id: vid, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0,
+    keys: [{ cert: certOld, wrapped: "A".repeat(40) }], recovery: "R".repeat(48), recoverySignPub: recSign.pub, at: 1000,
+  }, TAG.vault, aliceOld.signer);
+  assert.equal(vaultOk(lockA, null, v0 as any), null);
+
+  const badKey = signRec({ ...v0, recoverySignPub: "ed25519:nothex" }, TAG.vault, aliceOld.signer);
+  assert.equal(vaultOk(lockA, null, badKey as any), "recoverySignPub is an ed25519 key");
+
+  const wsWithRec = signRec({ ...v0, scope: "workspace" as const }, TAG.vault, aliceOld.signer);
+  assert.equal(vaultOk(lockA, null, wsWithRec as any), "only a personal vault carries recoverySignPub");
+
+  // 2. Valid re-anchor seq=1, epoch=1 signed by recoverySignPub and aliceNew under lockB accepted (direct + copy).
+  const v1Unsigned = {
+    v: 1 as const, ws: WS, id: vid, seq: 1, owner: "alice", name: "Personal", members: ["alice"], epoch: 1,
+    keys: [{ cert: certNew, wrapped: "B".repeat(40) }], recovery: "S".repeat(48), recoverySignPub: recSign.pub,
+    recoveryRoot: rootB, at: 2000,
+  };
+  const v1 = signRec({ ...v1Unsigned, recoverySig: signRecov(v1Unsigned, recSign) }, TAG.vault, aliceNew.signer);
+  assert.equal(vaultOk(lockB, v0 as any, v1 as any, false), null);
+  assert.equal(vaultOk(lockB, v0 as any, v1 as any, true), null);
+  assert.equal(vaultOk(lockB, null, v1 as any, true), null);
+
+  // 3. Negative checks: unpaired fields, seq=0 non-copy, wrong key, same epoch, tampered recoveryRoot, missing prev.recoverySignPub, deleted with recovery fields.
+  const onlyRoot = signRec({ ...v1Unsigned }, TAG.vault, aliceNew.signer);
+  assert.equal(vaultOk(lockB, v0 as any, onlyRoot as any), "recoveryRoot and recoverySig come together");
+
+  const seq0Rec = signRec({ ...v1Unsigned, seq: 0, recoverySig: signRecov({ ...v1Unsigned, seq: 0 }, recSign) }, TAG.vault, aliceNew.signer);
+  assert.equal(vaultOk(lockB, null, seq0Rec as any, false), "recoverySig only follows an existing vault version");
+
+  const wrongKey = signRec({ ...v1Unsigned, recoverySig: signRecov(v1Unsigned, wrongRecSign) }, TAG.vault, aliceNew.signer);
+  assert.equal(vaultOk(lockB, v0 as any, wrongKey as any), "recoverySig must be signed by previous vault's recoverySignPub");
+
+  const sameEpochUnsigned = { ...v1Unsigned, epoch: 0 };
+  const sameEpoch = signRec({ ...sameEpochUnsigned, recoverySig: signRecov(sameEpochUnsigned, recSign) }, TAG.vault, aliceNew.signer);
+  assert.equal(vaultOk(lockB, v0 as any, sameEpoch as any), "recovery re-anchoring takes a new epoch (a new vault key)");
+
+  const tamperedRoot = signRec({ ...v1Unsigned, recoveryRoot: rootEvil, recoverySig: v1.recoverySig }, TAG.vault, aliceNew.signer);
+  assert.equal(vaultOk(lockB, v0 as any, tamperedRoot as any), "the vault's recovery signature is invalid");
+
+  const v0NoRecPub = signRec({
+    v: 1 as const, ws: WS, id: vid, seq: 0, owner: "alice", name: "Legacy", members: ["alice"], epoch: 0,
+    keys: [{ cert: certOld, wrapped: "A".repeat(40) }], recovery: "R".repeat(48), at: 1000,
+  }, TAG.vault, aliceOld.signer);
+  assert.equal(vaultOk(lockB, v0NoRecPub as any, v1 as any), "previous vault has no recoverySignPub");
+
+  const delWithRecPub = signRec({
+    v: 1 as const, ws: WS, id: vid, seq: 1, owner: "alice", name: "Personal", members: ["alice"], epoch: 1,
+    keys: [], deleted: true as const, recoverySignPub: recSign.pub, at: 2001,
+  }, TAG.vault, aliceOld.signer);
+  assert.equal(vaultOk(lockA, v0 as any, delWithRecPub as any), "a deleted vault is sealed to no one");
 });

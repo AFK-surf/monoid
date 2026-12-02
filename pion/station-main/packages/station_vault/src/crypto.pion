@@ -15,6 +15,7 @@ pub let TAG_ASK : String = "stillfail-vault-ask/1"
 pub let TAG_JOIN : String = "stillfail-vault-join/1"
 pub let TAG_JOIN_DISMISS : String = "stillfail-vault-join-dismiss/1"
 pub let TAG_VAULT : String = "stillfail-vault/1"
+pub let TAG_RECOVER : String = "stillfail-vault-recover/1"
 pub let TAG_ITEM : String = "stillfail-vault-item/1"
 pub let TAG_GRANT : String = "stillfail-vault-grant/1"
 
@@ -206,6 +207,114 @@ fn strip_sig(o : form::Json) -> form::Json {
     }
     _ => o
   }
+}
+
+fn strip_sigs(o : form::Json) -> form::Json {
+  match o {
+    form::Json::Obj(entries) => {
+      let rest : Array[(String, form::Json)] = []
+      for i in 0..<entries.length() {
+        if entries[i].0 != "sig" && entries[i].0 != "recoverySig" {
+          rest.push(entries[i])
+        }
+      }
+      form::Json::Obj(rest)
+    }
+    _ => o
+  }
+}
+
+/// Verify `next.recoverySig` against `prev.recoverySignPub` under `TAG_RECOVER` for a non-workspace personal vault
+/// advancing `epoch` (`recoverySigOk` 1:1 with `station/src/vault/crypto.ts`).
+pub fn recovery_sig_ok(
+  prev : form::Json,
+  next : form::Json,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Bool {
+  let p_scope = match form::json_field(Some(prev), "scope") {
+    Some(form::Json::Str(s)) => s
+    _ => ""
+  }
+  let n_scope = match form::json_field(Some(next), "scope") {
+    Some(form::Json::Str(s)) => s
+    _ => ""
+  }
+  if p_scope == "workspace" || n_scope == "workspace" {
+    return false
+  }
+  match form::json_field(Some(prev), "deleted") {
+    Some(form::Json::Bool(true)) => return false
+    _ => ()
+  }
+  match form::json_field(Some(next), "deleted") {
+    Some(form::Json::Bool(true)) => return false
+    _ => ()
+  }
+  let p_owner = match form::json_field(Some(prev), "owner") {
+    Some(form::Json::Str(s)) => s
+    _ => return false
+  }
+  let n_owner = match form::json_field(Some(next), "owner") {
+    Some(form::Json::Str(s)) => s
+    _ => return false
+  }
+  if p_owner != n_owner {
+    return false
+  }
+  let p_ep_f = form::json_field(Some(prev), "epoch")
+  let n_ep_f = form::json_field(Some(next), "epoch")
+  if !is_nonneg_safe_int(p_ep_f) || !is_nonneg_safe_int(n_ep_f) {
+    return false
+  }
+  let p_ep = match p_ep_f {
+    Some(form::Json::Num(n)) => n.to_int64()
+    _ => return false
+  }
+  let n_ep = match n_ep_f {
+    Some(form::Json::Num(n)) => n.to_int64()
+    _ => return false
+  }
+  if n_ep <= p_ep {
+    return false
+  }
+  let prev_rsp = match form::json_field(Some(prev), "recoverySignPub") {
+    Some(form::Json::Str(s)) => {
+      if s.starts_with("ed25519:") && is_lower_hex_exact(s.slice(8, s.length()), 64) {
+        s
+      } else {
+        return false
+      }
+    }
+    _ => return false
+  }
+  match form::json_field(Some(next), "recoveryRoot") {
+    Some(form::Json::Str(rr)) => if !is_lower_hex_exact(rr, 64) { return false }
+    _ => return false
+  }
+  let rsig_opt = form::json_field(Some(next), "recoverySig")
+  if !sig_shape_ok(rsig_opt) {
+    return false
+  }
+  let rsig = match rsig_opt {
+    Some(s) => s
+    None => return false
+  }
+  let alg = match form::json_field(Some(rsig), "alg") {
+    Some(form::Json::Str(s)) => s
+    _ => return false
+  }
+  let rkey = match form::json_field(Some(rsig), "key") {
+    Some(form::Json::Str(s)) => s
+    _ => return false
+  }
+  if alg != "Ed25519" || rkey != prev_rsp {
+    return false
+  }
+  let text = match form::canonical(strip_sigs(next)) {
+    Ok(s) => s
+    Err(_) => return false
+  }
+  station_rules_bridge::record_sig_valid_with(rsig, TAG_RECOVER, text, verify_fn)
 }
 
 /// Verify `obj`'s `sig` over `"<tag>\0"` || `sha256(canonical(without_sig(obj)))`.

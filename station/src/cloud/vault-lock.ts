@@ -102,12 +102,15 @@ function bare(
   };
 }
 
-/// Which of `sub`'s logs is theirs here: the one an own vault of theirs is signed by, else the one their newest box
-/// certificate checks against, else the newest.
+/// Which of `sub`'s logs is theirs here: the one an own vault of theirs is signed by (newest `at` first so a
+/// recovery-re-anchored vault switches `sub` immediately to the new root), else the one their newest box certificate
+/// checks against, else the newest.
 function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null, boxes: BoxCert[] | null, certOk: (lock: LockState, cert: BoxCert) => boolean): Folded {
   if (logs.length === 1) return logs[0]!;
-  for (const v of vaults ?? []) {
-    if (v.owner !== sub || v.deleted) continue;
+  const ownVaults = (vaults ?? [])
+    .filter((v) => v.owner === sub && !v.deleted)
+    .sort((a, b) => (b.at - a.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const v of ownVaults) {
     const key = v.sig?.key;
     const by = logs.find((l) => l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key));
     if (by !== undefined) return by;
@@ -125,7 +128,8 @@ function selectLogs(
   from: PersonalSources,
   held?: VaultsHeld,
   knownSubs?: ReadonlySet<string>,
-): { vaults: Vault[] | null; picked: Map<string, Folded> } {
+  override?: { sub: string; genesis: string },
+): { vaults: Vault[] | null; picked: Map<string, Folded>; overrideFound: boolean } {
   // Scope personal logs to members of `ws` (seen members, known roles, active vaults in `ws`) or logs explicitly heard
   // in `ws`: never let another workspace's personal chain leak into `ws` or overwrite a shared device's owner.
   const vaults = held === undefined ? null : held.vaults(ws);
@@ -155,10 +159,32 @@ function selectLogs(
   const several = [...logs.values()].some((l) => l.length > 1);
   const boxes = held === undefined || !several ? null : held.boxes(ws);
   const picked = new Map<string, Folded>();
+  let overrideFound = override === undefined;
   for (const [sub, of] of logs) {
+    if (override !== undefined && sub === override.sub) {
+      const exact = of.find((l) => l.genesis === override.genesis);
+      if (exact !== undefined) {
+        picked.set(sub, exact);
+        overrideFound = true;
+      }
+      continue;
+    }
     picked.set(sub, chosen(ws, sub, of, vaults, boxes?.filter((c) => of.some((l) => l.devices.some((d) => d.id === c.device))) ?? null, held?.certOk ?? (() => false)));
   }
-  return { vaults, picked };
+  return { vaults, picked, overrideFound };
+}
+
+/// Temporary uncached `LockState` pinning `overrideSub` to their exact kept personal-lock chain `overrideGenesis`
+/// (returning null if this station does not hold a valid folded chain for `(overrideSub, overrideGenesis)`).
+/// Used solely by `PUT /vault/vaults` after verifying a `recoverySig` authorized by `prev.recoverySignPub`.
+export function personalVaultLockWithOverride(
+  ws: string,
+  from: PersonalSources,
+  held: VaultsHeld | undefined,
+  overrideSub: string,
+  overrideGenesis: string,
+): LockState | null {
+  return makeLock(ws, from, held, { sub: overrideSub, genesis: overrideGenesis });
 }
 
 /// The personal chain selected for each member in `personalVaultLock` (for GET /vault/boxes outside security mode).
@@ -169,12 +195,15 @@ export function personalVaultChains(ws: string, from: PersonalSources, held?: Va
   return out;
 }
 
-function makeLock(ws: string, from: PersonalSources, held?: VaultsHeld): LockState {
+function makeLock(ws: string, from: PersonalSources, held?: VaultsHeld): LockState;
+function makeLock(ws: string, from: PersonalSources, held: VaultsHeld | undefined, override: { sub: string; genesis: string }): LockState | null;
+function makeLock(ws: string, from: PersonalSources, held?: VaultsHeld, override?: { sub: string; genesis: string }): LockState | null {
   const emails = from.members.members(ws);
   const roles = from.members.roles?.(ws);
   const knownSubs = new Set<string>(emails.keys());
   for (const sub of roles?.keys() ?? []) knownSubs.add(sub);
-  const { vaults, picked } = selectLogs(ws, from, held, knownSubs);
+  const { vaults, picked, overrideFound } = selectLogs(ws, from, held, knownSubs, override);
+  if (!overrideFound) return null;
   const members = new Map<string, Member>();
   const name = (sub: string) => {
     const role = roles?.get(sub);
