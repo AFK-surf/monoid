@@ -17,13 +17,22 @@ pub fn View::sticky(self : View, top : Live[Double?], loc~ : SourceLoc) -> View 
   let gen = self.gen
   self.bind(loc~, Sticky, top, Place, fn(t) {
     match t {
-      Some(off) => tree.stickies[at] = (gen, off)
-      None => tree.stickies.remove(at)
+      Some(off) => {
+        tree.stickies[at] = (gen, off)
+        tree.paint_map_set(at, PAINT_MAP_STICKY)
+      }
+      None => {
+        tree.stickies.remove(at)
+        tree.paint_map_clear(at, PAINT_MAP_STICKY)
+      }
     }
   })
   self.owns(fn() {
     match tree.stickies.get(at) {
-      Some((g, _)) if g == gen => tree.stickies.remove(at)
+      Some((g, _)) if g == gen => {
+        tree.stickies.remove(at)
+        tree.paint_map_clear(at, PAINT_MAP_STICKY)
+      }
       _ => ()
     }
   })

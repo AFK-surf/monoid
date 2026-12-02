@@ -329,7 +329,22 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   let t3 = work_now()
   let c3 = work_thread_cpu()
   let frame_notes = journal_take_notes()
-  @hostapi.work_part(fn() { "present/host" }, fn() { h_present(c.inst, c.ninst) })
+  // Read tree clock/cycle state once so `h_present` (`Damage::pair_step` gating) and `view_frame_end` share it
+  // without walking `cycle_readers` twice per frame.
+  let (tree_clock, tree_cycle) = match view_app.val {
+    Some(tree) => (tree.clock_read(), tree.cycle_read())
+    None => (false, false)
+  }
+  let track_step = !c.wants_frame &&
+    !c.took_input &&
+    !c.fiber_frame &&
+    !scroll_paint_uncompared.val &&
+    !c.motion_owed() &&
+    !c.motion_read &&
+    !tree_clock &&
+    !tree_gliding(c.clock) &&
+    (c.cycling || (tree_cycle && app_visible()))
+  @hostapi.work_part(fn() { "present/host" }, fn() { h_present(c.inst, c.ninst, track_step~) })
   if perf_touch_at.val >= 0.0 {
     perf_touch_submitted(work_now())
   }
@@ -362,7 +377,7 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   c.motion_left = c.motion_owed() || c.motion_read
   c.motion_read = false
   // (what the window's tree has going: drawn as the clock goes; what ends at a moment, woken then: view_host.mbt)
-  view_frame_end(c)
+  view_frame_end(c, tree_clock~, tree_cycle~)
   frame_afters_run()
   drawn_frame_afters_run()
   // what of the widgets changed, for a screen reader reading them, as the frame left them (its layers, its focus, where
