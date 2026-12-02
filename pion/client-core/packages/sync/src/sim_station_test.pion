@@ -1782,10 +1782,12 @@ fn SimStation::transport(self : SimStation) -> StationTransport {
         sleep_reply_k(10, effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: out }), k)
         return
       }
-      if method_name == "GET" && path == "/lock" {
+      if method_name == "GET" && (path == "/lock" || path.starts_with("/lock?after=")) {
         match self.lock_json {
           Some(lj) => {
-            let out = base_codec::json_stringify(lj).to_bytes()
+            // (a station of today says what it serves, `told` among it: its answers are the lock's word)
+            let said = if base_codec::json_get(lj, "serves").is_some() { lj } else { with_field(lj, "serves", Some(base_codec::json_arr([base_codec::json_str("told")]))) }
+            let out = base_codec::json_stringify(said).to_bytes()
             sleep_reply_k(10, effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: out }), k)
           }
           None => {
@@ -3395,7 +3397,7 @@ test "E2E 14: SSE reconnect uses ?since=<eid> (never ?after=) and aborts stream 
     if r == "SSE /events?since=ev%2F42" {
       saw_since = true
     }
-    if r.contains("after=") {
+    if r.starts_with("SSE ") && r.contains("after=") {
       saw_after = true
     }
   }
@@ -4009,7 +4011,7 @@ test "E2E 19: W27c GET /lock + SSE event: lock end-to-end persistence and G_evil
   // Verify GET /lock was fetched, lock pinned to root_g, and persisted to workspace_pref(ws, "lock")
   let mut saw_get_lock = false
   for i in 0..<station.requests_seen.length() {
-    if station.requests_seen[i] == "GET /lock" {
+    if station.requests_seen[i].starts_with("GET /lock?after=") {
       saw_get_lock = true
     }
   }
@@ -4135,7 +4137,7 @@ test "E2E 20: W25b GET /chats?marks=1&own=1 re-read, targeted invalidation witho
     let r = station.requests_seen[i]
     if r == "GET /chats" { saw_snap = true }
     if r == "GET /chats?marks=1&own=1" { saw_marks = true }
-    if r == "GET /lock" { saw_lock = true }
+    if r.starts_with("GET /lock?after=") { saw_lock = true }
   }
   sim_station_must(saw_snap && saw_marks && saw_lock, "missed hook schedules fetch_snapshot_k + fetch_marks_k + fetch_lock_k")
   core.stop()

@@ -30,7 +30,7 @@ pub fn role_text(role : String, lang : String) -> String {
 
 /// What a pending entry does, in words (`lock-pending.ts actText`); empty for an act no one asked for. `role`: the
 /// role a `setRole` gives (`views/lock.ts actOf`), said with `role_text`.
-fn pending_act_text(act : String, name : String, role : String, lang : String) -> String {
+pub fn pending_act_text(act : String, name : String, role : String, lang : String) -> String {
   let args = [("name", name), ("role", role_text(role, lang))]
   match act {
     "removeDevice" => i18n::tr(lang, "core-misc.lock.pending.act.removeDevice", args)

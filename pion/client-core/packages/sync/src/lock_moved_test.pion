@@ -140,6 +140,24 @@ fn mv_core(rt : effect::Runtime, db : sql::Sql, k : LwKeys, st : MvStation, stat
   core
 }
 
+/// A station's answer to the read of the lock (`GET /lock?after=`, as the read asks it of the lock held now) set on
+/// `routes`, and the workspace's one read of its lock run (`read_lock_of_k`) of that station.
+fn mv_read_said(core : ClientCore, routes : Map[String, (Int, String)], payload : base_codec::Json) -> LockReadOut {
+  let was = core.lock_was(LW_WS)
+  let after = match was.head {
+    Some(h) => if was.off { -1 } else { h.seq }
+    None => -1
+  }
+  routes.set("GET /lock?after=" + after.to_string(), (200, base_codec::json_stringify(payload)))
+  let out : Array[Option[LockReadOut]] = [None]
+  core.read_lock_of_k(LW_WS, [mv_st()], fn(o : LockReadOut) -> Unit { out[0] = Some(o) })
+  let _ = core.rt.run_ready()
+  match out[0] {
+    Some(o) => o
+    None => LockReadOut::{ got: false, err: Some("not answered") }
+  }
+}
+
 fn mv_db(rt : effect::Runtime, name : String) -> sql::Sql {
   let sim_db = SimAccountDb::new(rt)
   match sql::Sql::open(sim_db.sh, name) {
@@ -338,13 +356,13 @@ test "moved: a station's read gives what the state is made of by its heads (`GET
     ("chains", base_codec::json_arr([mv_log_json(fx.root, fx.root_log)])),
   ]))))
   let payload = mv_lock_answer(fx.chain, "[\"told\",\"heads\",\"bodies\",\"logs\"]")
-  let _ = core.handle_lock_event_for_workspace(LW_WS, payload, station=LW_WS + "/" + mv_st())
+  let _ = mv_read_said(core, st.routes, payload)
   let _ = rt.run_ready()
   mv_must(st.count("GET /lock/heads") == 1, "heads read")
   mv_must(st.count("POST /lock/given {\"logs\":[\"" + fx.root + "\"],\"bodies\":[\"" + bh + "\"]}") == 1, "only what it lacks asked: " + st.seen.join(" | "))
   mv_must(mv_on(core) == "on", "on: " + mv_on(core))
   // read again with everything held: heads read, nothing asked
-  let _ = core.handle_lock_event_for_workspace(LW_WS, payload, station=LW_WS + "/" + mv_st())
+  let _ = mv_read_said(core, st.routes, payload)
   let _ = rt.run_ready()
   mv_must(st.count("GET /lock/heads") == 2 && st.count("POST /lock/given") == 1, "nothing asked of what is held")
   // the `lock` topic's state by the wire (`lock.state`)
@@ -361,17 +379,17 @@ test "moved: a station from before gives them whole (`GET /lock/bodies`, `GET /l
   let core = mv_core(rt, mv_db(rt, "mv-whole"), k, st, mv_st(), fx.chain)
   st.routes.set("GET /lock/bodies", (200, base_codec::json_stringify(base_codec::json_obj([("bodies", base_codec::json_arr([form_to_codec(fx.open)])), ("lacking", base_codec::json_arr([]))]))))
   // (a Pion station, which says no `told`, whose logs read fails: nothing taken of it)
-  let _ = core.handle_lock_event_for_workspace(LW_WS, mv_lock_answer(fx.chain, "[\"bodies\",\"logs\"]"), station=LW_WS + "/" + mv_st())
+  let _ = mv_read_said(core, st.routes, mv_lock_answer(fx.chain, "[\"bodies\",\"logs\"]"))
   let _ = rt.run_ready()
   mv_must(st.count("GET /lock/logs") == 1 && mv_pref(core, "lockBodies") == "", "a read not whole: nothing taken")
   st.routes.set("GET /lock/logs", (200, base_codec::json_stringify(base_codec::json_obj([("chains", base_codec::json_arr([mv_log_json(fx.root, fx.root_log)]))]))))
-  let _ = core.handle_lock_event_for_workspace(LW_WS, mv_lock_answer(fx.chain, "[\"bodies\",\"logs\"]"), station=LW_WS + "/" + mv_st())
+  let _ = mv_read_said(core, st.routes, mv_lock_answer(fx.chain, "[\"bodies\",\"logs\"]"))
   let _ = rt.run_ready()
   mv_must(mv_on(core) == "on", "on: " + mv_on(core))
   // a head of another root: nothing read of it
   let n = st.seen.length()
   let other = mv_fixture(lw_keys(), [mv_st2()])
-  let _ = core.handle_lock_event_for_workspace(LW_WS, mv_lock_answer(other.chain, "[\"told\",\"bodies\",\"logs\"]"), station=LW_WS + "/" + mv_st())
+  let _ = mv_read_said(core, st.routes, mv_lock_answer(other.chain, "[\"told\",\"bodies\",\"logs\"]"))
   let _ = rt.run_ready()
   mv_must(st.count("GET /lock/bodies") == 2 || st.seen.length() == n, "another root's: nothing read")
 }
@@ -457,7 +475,7 @@ test "moved: a read answering no entry after the head held reads what the state 
     }
     j => j
   }
-  st.routes.set("GET /lock", (200, base_codec::json_stringify(answer)))
+  st.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(answer)))
   core.sync.schedule_lock_refresh(rt)
   let _ = rt.run_ready()
   mv_must(st.count("GET /lock/heads") == 1 && st.count("POST /lock/given") == 1, "read by its heads: " + st.seen.join(" | "))
@@ -465,17 +483,16 @@ test "moved: a read answering no entry after the head held reads what the state 
   let asked = fn() -> Int {
     let mut n = 0
     for i in 0..<st.seen.length() {
-      if st.seen[i] == "GET /lock" {
+      if st.seen[i] == "GET /lock?after=1" || st.seen[i] == "GET /lock" {
         n += 1
       }
     }
     n
   }
   mv_must(asked() == 1, "the lock asked once, never again for an answer with nothing new: " + asked().to_string())
-  // the same answer handed in directly: read, nothing asked of the lock
-  let _ = core.handle_lock_event_for_workspace(LW_WS, answer, station=LW_WS + "/" + mv_st())
-  let _ = rt.run_ready()
-  mv_must(st.count("GET /lock/heads") == 2 && asked() == 1, "read again by its heads, the lock not asked")
+  // read again: its heads read again, nothing asked of what is held, the lock never asked whole
+  let _ = mv_read_said(core, st.routes, answer)
+  mv_must(st.count("GET /lock/heads") == 2 && st.count("POST /lock/given") == 1 && asked() == 2, "read again by its heads: " + st.seen.join(" | "))
 }
 
 test "moved: a record of another shape than the one written is never read as fewer logs or bodies, nor written over" {

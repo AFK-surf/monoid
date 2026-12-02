@@ -97,6 +97,7 @@ fn ClientCore::lock_station_ask_k(
   body : Bytes,
   k : (StationSaid) -> Unit,
   may : Option[() -> Bool] = None,
+  failed : Option[(effect::EffectError) -> Unit] = None,
 ) -> Unit {
   let tr = match self.lock_station_transport(ws, id) {
     Some(t) => t
@@ -150,7 +151,13 @@ fn ClientCore::lock_station_ask_k(
             }
           }
         }
-        effect::Exit::Failed(e) => once(StationSaid::NoAnswer(effect_error_text(e)))
+        effect::Exit::Failed(e) => {
+          match failed {
+            Some(f) => f(e)
+            None => ()
+          }
+          once(StationSaid::NoAnswer(effect_error_text(e)))
+        }
         effect::Exit::Interrupted => once(StationSaid::NoAnswer("interrupted"))
       }
       fk(effect::Exit::Succeeded(()))

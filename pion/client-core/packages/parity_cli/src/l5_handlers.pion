@@ -492,6 +492,54 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
     ])))
   }
 
+  if op == "l5real.movedSay" {
+    return Some(match sync::statements_planned_json(args) {
+      Ok(j) => ok_resp(j)
+      Err(why) => err_resp("not said: " + why)
+    })
+  }
+  if op == "l5real.movedSayKeep" || op == "l5real.movedEnd" {
+    let rt = effect::Runtime::new()
+    let sh = make_real_sqlite_shell(rt, world)
+    let db = match sql::Sql::open(sh, "real") {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
+    }
+    let ws = j_s(args, "ws")
+    let core = sync::ClientCore::new(ws, ws + "/st", rt, db, make_noop_transport(), fn() -> Unit {})
+    let chain_raw = j_arr_l3(args, "chain")
+    let chain : Array[form::Json] = []
+    for i in 0..<chain_raw.length() {
+      chain.push(sync::codec_to_form(chain_raw[i]))
+    }
+    if chain.length() > 0 {
+      match core.apply_lock_chain(chain, moved_hash(chain[0]), workspace=ws) {
+        Ok(_) => ()
+        Err(e) => return Some(err_resp("chain not held: " + e))
+      }
+    }
+    if op == "l5real.movedSayKeep" {
+      let bodies_raw = j_arr_l3(args, "bodies")
+      let bodies : Array[form::Json] = []
+      for i in 0..<bodies_raw.length() {
+        bodies.push(sync::codec_to_form(bodies_raw[i]))
+      }
+      return Some(match core.keep_said_bodies(ws, bodies) {
+        Ok(added) => {
+          let arr : Array[base_codec::Json] = []
+          for i in 0..<added.length() {
+            arr.push(base_codec::json_str(added[i]))
+          }
+          ok_resp(base_codec::json_obj([("added", base_codec::json_arr(arr))]))
+        }
+        Err(e) => err_resp("bodies not kept: " + e.message)
+      })
+    }
+    let genesis = moved_hash(chain[0])
+    let head = moved_hash(chain[chain.length() - 1])
+    return Some(ok_resp(base_codec::json_obj([("ended", base_codec::json_bool(core.end_confirmed_lock(ws, genesis, head, reset_kept=true))), ("genesis", base_codec::json_str(genesis)), ("head", base_codec::json_str(head))])))
+  }
+
   if op == "l5real.initPionDb" {
     let rt = effect::Runtime::new()
     let sh = make_real_sqlite_shell(rt, world)
@@ -928,5 +976,7 @@ fn moved_fixture_json(ws : String) -> base_codec::Json {
     ("station", sync::form_to_codec(station)),
     ("otherLog", log(moved_hash(pb), [pb])),
     ("open", sync::form_to_codec(open)),
+    ("rootGenesis", base_codec::json_str(root)),
+    ("rootKey", base_codec::json_str(sync::ed25519_key_id(a))),
   ])
 }

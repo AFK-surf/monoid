@@ -5,11 +5,11 @@
 // `pairCancel` and the `lockPrompt.*` calls, `cc_lock_pair.pion`), and `handOver` / `confirmSigner` as far as this core
 // goes without a moved workspace's state in hand (`handOver` as the TypeScript core answers it before its time; on a
 // moved chain answered as done; else refused as a change not allowed), the person's own lock's `confirmSigner`,
-// `restartOwn` and `forgetOwn` (`cc_personal_begin.pion`). The others (`removeDevice`, `switchToMonoid`) and every
-// change of a moved workspace or one that goes through a person's own lock are not answered yet: they fall through to
-// the router's `unknown_call`, or are refused (`lock_moved`), never a weaker path. (`removeDevice` waits for the
-// vaults' keying anew of what the device held, `tookOut`: answered without it, the device taken out would still open
-// them.)
+// `restartOwn` and `forgetOwn` (`cc_personal_begin.pion`). A moved workspace's changes are said in this person's own
+// log (`cc_lock_moved_ops.pion` `call_lock_moved`: `disable`, `open`, `switchToMonoid`, `joinStation`, `renew`, and
+// `removeDevice` of a web page). `removeDevice` otherwise falls through to the router's `unknown_call`, never a weaker
+// path: it waits for the vaults' keying anew of what the device held (`tookOut`), without which the device taken out
+// would still open them.
 
 import "base_codec"
 import "crypto"
@@ -23,6 +23,7 @@ pub fn is_lock_call_here(name : String) -> Bool {
   name == "lock.state" || name == "lock.dismiss" || name == "lock.pendingDismiss" || name == "lock.renew" ||
   name == "lock.disable" || name == "lock.addStation" || name == "lock.toggle" || name == "lock.open" || name == "lock.joinStation" ||
   name == "lock.handOver" || name == "lock.confirmSigner" || name == "lock.restartOwn" || name == "lock.forgetOwn" ||
+  name == "lock.switchToMonoid" || name == "lock.removeDevice" ||
   name == "lock.pair" || name == "lock.pairCode" ||
   name == "lock.pairCancel" || name == "lockPrompt.deny" || name == "lockPrompt.hide" || name == "lockPrompt.state"
 }
@@ -166,6 +167,17 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
     }
     // The owner turns the lock on, as the draft stands (a moved or pinned lock refused: `lock_open_refusal`).
     "lock.open" => {
+      // (where the chain moved: an `open` in the root's own log, by its person alone; a cleanup of a reset left to
+      // finish (`resetGenesis` of the lock held) is `open`'s own, which refuses a moved lock until it is done here)
+      match self.held_lock_of(ws) {
+        Some((g, h, _, _)) => if self.moved_force(ws).is_some() && !self.lock_cloud_only_marked(ws) {
+          match self.reset_genesis_held(ws) {
+            Some((rg, rh, _)) => if rg == g && rh == h { () } else { return self.call_lock_moved(id, call_name, ws, params) }
+            None => return self.call_lock_moved(id, call_name, ws, params)
+          }
+        }
+        None => ()
+      }
       let fence = self.lock_fence(ws, sub)
       // (its answer is taken under what it was asked under, `open_fence_broken`, in `bring_genesis_k`: the genesis held
       // moves the authorization, as it enters safe mode)
@@ -214,8 +226,9 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "lock_none", message: "the workspace has no lock" }))
   }
+  // (where it moved: said as statements in this person's own log, `cc_lock_moved_ops.pion`)
   if st.moved.is_some() {
-    return Some(protocol::CoreEvent::Err(id, lock_moved_err()))
+    return self.call_lock_moved(id, call_name, ws, params)
   }
   let fence = self.lock_fence(ws, sub)
   match call_name {
@@ -297,6 +310,8 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
       self.lock_join_station_k(fence, param("station"), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { self.lock_call_done(id, fence, r) })
       None
     }
+    // (only where the chain moved: refused as a change not allowed)
+    "lock.switchToMonoid" => Some(protocol::CoreEvent::Err(id, lock_err("forbidden", i18n::tr(self.lang, "core-misc.lock.notAllowed"))))
     _ => self.router.handle(req)
   }
 }
