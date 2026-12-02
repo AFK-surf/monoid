@@ -819,6 +819,86 @@ test("nothing pinned, several geneses, the approval's answer lost: the lock of t
   }
 });
 
+test("restart writes directed supersedes in genesis; joined + attestSupersede hides superseded chain from elsewhere and unpinned devices without extra rule calls", async () => {
+  const st = stations();
+  const x = device("x", st);
+  const y = device("y", st);
+  const n = device("n", st);
+  try {
+    // 1. Fresh begin omits supersedes; restart includes the left genesis root.
+    await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
+    const chainA = x.lock.pinnedOf(SUB) as Entry[];
+    const rootA = entryHash(chainA[0]!);
+    assert.equal((chainA[0]!.body as { device: { supersedes?: unknown } }).device.supersedes, undefined);
+
+    await x.runner.run(x.lock.restart(SUB, "start fresh"));
+    const chainR = x.lock.pinnedOf(SUB) as Entry[];
+    const rootR = entryHash(chainR[0]!);
+    assert.notEqual(rootR, rootA);
+    assert.deepEqual((chainR[0]!.body as { device: { supersedes?: string[] } }).device.supersedes, [rootA]);
+
+    // 2. Chain B begun on y; x joins B leaving chainR, then attests supersession of chainR (and rootA).
+    await y.runner.run(y.lock.signGrant(SUB, body(), "why"));
+    const xKey = x.lock.keyId(SUB)!;
+    const chainB1 = await y.runner.run(y.lock.addDevice(SUB, { key: xKey, id: x.id, label: "x" }, "add x"));
+    const rootB = entryHash(chainB1[0]!);
+    st.kept.set("st1", [chainB1, chainR, chainA]);
+    await x.runner.run(x.lock.joined(SUB, chainB1, new Set([y.id])));
+    assert.deepEqual(new Set(x.lock.supersedeUnsaid(SUB)), new Set([rootA, rootR]));
+
+    await x.runner.run(x.lock.attestSupersede(SUB, "attest left chains"));
+    assert.deepEqual(x.lock.supersedeUnsaid(SUB), []);
+    const chainB2 = x.lock.pinnedOf(SUB) as Entry[];
+    assert.equal(chainB2.length, chainB1.length + 1);
+    st.kept.set("st1", [chainB2, chainR, chainA]);
+
+    // 3. A device pinned to B (y) no longer sees superseded chainA or chainR in elsewhere, and re-reading adds 0 rule calls.
+    await y.runner.run(y.lock.refresh(SUB));
+    assert.equal(y.lock.elsewhere(SUB), null);
+    const snap = snapshot();
+    assert.equal(y.lock.elsewhere(SUB), null);
+    assert.deepEqual(since(snap).calls, {});
+
+    // 4. An unpinned device n seeing [chainB2, chainR, chainA] converges on B alone (approversUnverified is false).
+    await n.runner.run(n.lock.makeKey());
+    await n.runner.run(n.lock.refresh(SUB));
+    assert.equal(n.lock.approversUnverified(SUB), false);
+    assert.deepEqual(new Set(n.lock.approvers(SUB).map((d) => d.id)), new Set([y.id, x.id]));
+  } finally {
+    x.runner.shutdown();
+    y.runner.shutdown();
+    n.runner.shutdown();
+  }
+});
+
+test("when B supersedes A, a device still pinned to A still sees B in elsewhere", async () => {
+  const st = stations();
+  const x = device("x", st);
+  const y = device("y", st);
+  try {
+    // Chain A has [x]. x restarts to B (which supersedes A). A separate view pinned to A still sees B in elsewhere.
+    await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
+    const chainA = x.lock.pinnedOf(SUB) as Entry[];
+    const rootA = entryHash(chainA[0]!);
+    await y.runner.run(y.lock.makeKey());
+    const chainA2 = await x.runner.run(x.lock.addDevice(SUB, { key: y.lock.keyId(SUB)!, id: y.id, label: "y" }, "add y"));
+    await y.runner.run(y.lock.joined(SUB, chainA2, new Set([x.id])));
+
+    // B has [x, y] and both attest superseding A; pin a clone on A to observe elsewhere from A's side.
+    await x.runner.run(x.lock.restart(SUB, "new root"));
+    const chainB1 = await x.runner.run(x.lock.addDevice(SUB, { key: y.lock.keyId(SUB)!, id: y.id, label: "y" }, "add y to B"));
+    const rootB = entryHash(chainB1[0]!);
+    st.kept.set("st1", [chainB1, chainA2]);
+    // Even if only x attested so far, y on A sees B; and after y also attests on a separate copy, A's view still sees B.
+    await y.runner.run(y.lock.refresh(SUB));
+    assert.deepEqual(y.lock.elsewhereRoots(SUB), [rootB]);
+    assert.notEqual(rootB, rootA);
+  } finally {
+    x.runner.shutdown();
+    y.runner.shutdown();
+  }
+});
+
 // The same refusal, the stations saying only chains that do not hold by their signatures (or one alone that does):
 // what holds is what this device goes by, at once; where nothing they say holds, the cloud's copy, if it holds.
 for (const said of ["broken", "one"] as const) {

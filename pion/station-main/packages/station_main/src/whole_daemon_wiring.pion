@@ -337,11 +337,30 @@ fn build_personal_lock_sources(
                 }
                 _ => ()
               }
+              let key_certs : Array[station_cloud::BoxCertSummary] = []
+              match form::json_field(Some(v), "keys") {
+                Some(form::Json::Arr(ks)) => {
+                  for j in 0..<ks.length() {
+                    match form::json_field(Some(ks[j]), "cert") {
+                      Some(c) => {
+                        let dev = match form::json_field(Some(c), "device") { Some(form::Json::Str(s)) => s, _ => "" }
+                        let at = match form::json_field(Some(c), "at") { Some(form::Json::Num(n)) => n.to_int64(), _ => 0L }
+                        if dev != "" {
+                          key_certs.push(station_cloud::BoxCertSummary::{ device: dev, at: at, raw: c })
+                        }
+                      }
+                      None => ()
+                    }
+                  }
+                }
+                _ => ()
+              }
               vault_summaries.push(station_cloud::VaultRecordSummary::{
                 owner: owner,
                 deleted: false,
                 sig_key: sk,
                 members: mem_arr,
+                keys: key_certs,
               })
             }
           }

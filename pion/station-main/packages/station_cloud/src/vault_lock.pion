@@ -5,17 +5,18 @@ import "form"
 import "lock"
 import "station_rules_bridge"
 
+pub struct BoxCertSummary {
+  pub device : String
+  pub at : Int64
+  pub raw : form::Json
+}
+
 pub struct VaultRecordSummary {
   pub owner : String
   pub deleted : Bool
   pub sig_key : String
   pub members : Array[String]
-}
-
-pub struct BoxCertSummary {
-  pub device : String
-  pub at : Int64
-  pub raw : form::Json
+  pub keys : Array[BoxCertSummary]
 }
 
 pub struct PersonalLockSources {
@@ -51,6 +52,155 @@ struct FoldedPerson {
   genesis_at : Int64
   chain : Array[form::Json]
   devices : Array[lock::PersonDevice]
+  signers : Map[String, Bool]
+  supersedes : Map[String, Map[String, Bool]]
+}
+
+fn extract_person_supersedes(
+  chain : Array[form::Json],
+  self_genesis : String,
+) -> Map[String, Map[String, Bool]] {
+  let out : Map[String, Map[String, Bool]] = Map::new()
+  let mut ei = 0
+  while ei < chain.length() {
+    let entry = chain[ei]
+    let sig_key = match form::json_field(form::json_field(Some(entry), "sig"), "key") {
+      Some(form::Json::Str(s)) => s
+      _ => ""
+    }
+    if sig_key != "" {
+      let dev : Option[form::Json] = match form::json_field(Some(entry), "kind") {
+        Some(form::Json::Str("genesis")) =>
+          form::json_field(form::json_field(Some(entry), "body"), "device")
+        Some(form::Json::Str("device")) =>
+          form::json_field(Some(entry), "body")
+        _ => None
+      }
+      let dev_key = match form::json_field(dev, "key") {
+        Some(form::Json::Str(s)) => s
+        _ => ""
+      }
+      if dev_key == sig_key {
+        match form::json_field(dev, "supersedes") {
+          Some(form::Json::Arr(xs)) => {
+            let mut ti = 0
+            while ti < xs.length() {
+              match xs[ti] {
+                form::Json::Str(target) => {
+                  if station_rules_bridge::is_hex32(target) && target != self_genesis {
+                    match out.get(target) {
+                      Some(signers) => signers.set(sig_key, true)
+                      None => {
+                        let signers : Map[String, Bool] = Map::new()
+                        signers.set(sig_key, true)
+                        out.set(target, signers)
+                      }
+                    }
+                  }
+                }
+                _ => ()
+              }
+              ti = ti + 1
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    ei = ei + 1
+  }
+  out
+}
+
+fn extract_person_signers(chain : Array[form::Json]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  let mut ei = 0
+  while ei < chain.length() {
+    match form::json_field(form::json_field(Some(chain[ei]), "sig"), "key") {
+      Some(form::Json::Str(s)) => if s != "" { out.set(s, true) }
+      _ => ()
+    }
+    ei = ei + 1
+  }
+  out
+}
+
+fn unsuperseded_logs(logs : Array[FoldedPerson]) -> Array[FoldedPerson] {
+  let n = logs.length()
+  if n <= 1 {
+    return logs
+  }
+  let reach : Array[Bool] = []
+  let total = n * n
+  let mut ri = 0
+  while ri < total {
+    reach.push(false)
+    ri = ri + 1
+  }
+  let mut i = 0
+  while i < n {
+    let xi = logs[i]
+    let mut j = 0
+    while j < n {
+      if i != j {
+        let yj = logs[j]
+        if xi.genesis != yj.genesis && yj.devices.length() > 0 {
+          match xi.supersedes.get(yj.genesis) {
+            Some(attested) => {
+              let mut all_ok = true
+              let mut di = 0
+              while di < yj.devices.length() {
+                if !attested.contains(yj.devices[di].key) {
+                  all_ok = false
+                }
+                di = di + 1
+              }
+              if all_ok {
+                reach[i * n + j] = true
+              }
+            }
+            None => ()
+          }
+        }
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  let mut k = 0
+  while k < n {
+    let mut a = 0
+    while a < n {
+      if reach[a * n + k] {
+        let mut b = 0
+        while b < n {
+          if reach[k * n + b] {
+            reach[a * n + b] = true
+          }
+          b = b + 1
+        }
+      }
+      a = a + 1
+    }
+    k = k + 1
+  }
+  let out : Array[FoldedPerson] = []
+  let mut j = 0
+  while j < n {
+    let mut dropped = false
+    let mut a = 0
+    while a < n {
+      if a != j && reach[a * n + j] && !reach[j * n + a] {
+        dropped = true
+      }
+      a = a + 1
+    }
+    if !dropped {
+      out.push(logs[j])
+    }
+    j = j + 1
+  }
+  out
 }
 
 fn sub_of_chain(chain : Array[form::Json]) -> Option[String] {
@@ -116,6 +266,8 @@ fn fold_one_person(
     genesis_at: genesis_at,
     chain: chain,
     devices: p.devices.values(),
+    signers: extract_person_signers(chain),
+    supersedes: extract_person_supersedes(chain, genesis),
   })
 }
 
@@ -229,6 +381,87 @@ fn log_has_device(f : FoldedPerson, dev_id : String) -> Bool {
   false
 }
 
+fn cached_lock_of_one(
+  ws : String,
+  sub : String,
+  f : FoldedPerson,
+  cache : Map[String, lock::LockState],
+) -> lock::LockState {
+  match cache.get(f.genesis) {
+    Some(l) => l
+    None => {
+      let l = lock_of_one(ws, sub, f)
+      cache.set(f.genesis, l)
+      l
+    }
+  }
+}
+
+fn log_signer_attested_by_vault(
+  ws : String,
+  sub : String,
+  f : FoldedPerson,
+  v : VaultRecordSummary,
+  cert_ok : (lock::LockState, BoxCertSummary) -> Bool,
+  locks : Map[String, lock::LockState],
+) -> Bool {
+  let lock = cached_lock_of_one(ws, sub, f, locks)
+  let mut di = 0
+  while di < f.devices.length() {
+    let d = f.devices[di]
+    if f.signers.contains(d.key) {
+      if device_has_key(d, v.sig_key) {
+        return true
+      }
+      let mut ki = 0
+      while ki < v.keys.length() {
+        let kc = v.keys[ki]
+        if kc.device == d.id && cert_ok(lock, kc) {
+          return true
+        }
+        ki = ki + 1
+      }
+    }
+    di = di + 1
+  }
+  false
+}
+
+fn log_vault_key_coverage(
+  ws : String,
+  sub : String,
+  f : FoldedPerson,
+  v : VaultRecordSummary,
+  cert_ok : (lock::LockState, BoxCertSummary) -> Bool,
+  locks : Map[String, lock::LockState],
+) -> Int {
+  let lock = cached_lock_of_one(ws, sub, f, locks)
+  let seen : Map[String, Bool] = Map::new()
+  let mut count = 0
+  let mut ki = 0
+  while ki < v.keys.length() {
+    let kc = v.keys[ki]
+    if !seen.contains(kc.device) && log_has_device(f, kc.device) && cert_ok(lock, kc) {
+      seen.set(kc.device, true)
+      count = count + 1
+    }
+    ki = ki + 1
+  }
+  count
+}
+
+fn log_device_signed(f : FoldedPerson, dev_id : String) -> Bool {
+  let mut di = 0
+  while di < f.devices.length() {
+    let d = f.devices[di]
+    if d.id == dev_id && f.signers.contains(d.key) {
+      return true
+    }
+    di = di + 1
+  }
+  false
+}
+
 fn choose_person_log(
   ws : String,
   sub : String,
@@ -237,25 +470,76 @@ fn choose_person_log(
   boxes : Array[BoxCertSummary],
   cert_ok : (lock::LockState, BoxCertSummary) -> Bool,
 ) -> FoldedPerson {
-  if logs.length() == 1 {
-    return logs[0]
+  // 0. Drop chains strictly superseded by another candidate.
+  let mut pool = unsuperseded_logs(logs)
+  if pool.length() == 1 {
+    return pool[0]
   }
-  // 1. Prefer a log that signed an active own vault of `sub`.
+  let locks : Map[String, lock::LockState] = Map::new()
+  // 1. Narrow by active own vaults of `sub`, breaking shared-signer ties by chain-signer attestation and key coverage.
   let mut vi = 0
   while vi < vaults.length() {
     let v = vaults[vi]
     if v.owner == sub && !v.deleted && v.sig_key != "" {
+      let by_key : Array[FoldedPerson] = []
       let mut li = 0
-      while li < logs.length() {
-        if log_has_key(logs[li], v.sig_key) {
-          return logs[li]
+      while li < pool.length() {
+        if log_has_key(pool[li], v.sig_key) {
+          by_key.push(pool[li])
         }
         li = li + 1
+      }
+      if by_key.length() == 1 {
+        return by_key[0]
+      }
+      if by_key.length() > 1 {
+        pool = by_key
+        let attested : Array[FoldedPerson] = []
+        let mut ai = 0
+        while ai < pool.length() {
+          if log_signer_attested_by_vault(ws, sub, pool[ai], v, cert_ok, locks) {
+            attested.push(pool[ai])
+          }
+          ai = ai + 1
+        }
+        if attested.length() == 1 {
+          return attested[0]
+        }
+        if attested.length() > 1 {
+          pool = attested
+        }
+        let covs : Array[Int] = []
+        let mut max_cov = 0
+        let mut ci = 0
+        while ci < pool.length() {
+          let c = log_vault_key_coverage(ws, sub, pool[ci], v, cert_ok, locks)
+          covs.push(c)
+          if c > max_cov {
+            max_cov = c
+          }
+          ci = ci + 1
+        }
+        if max_cov > 0 {
+          let best_cov : Array[FoldedPerson] = []
+          let mut bi = 0
+          while bi < pool.length() {
+            if covs[bi] == max_cov {
+              best_cov.push(pool[bi])
+            }
+            bi = bi + 1
+          }
+          if best_cov.length() == 1 {
+            return best_cov[0]
+          }
+          if best_cov.length() > 1 {
+            pool = best_cov
+          }
+        }
       }
     }
     vi = vi + 1
   }
-  // 2. Else prefer the log verified by the newest box certificate (`at` descending).
+  // 2. Narrow by box certificates (`at` descending), preferring chains where `cert.device` signed on the chain.
   let sorted_boxes : Array[BoxCertSummary] = []
   let mut bi = 0
   while bi < boxes.length() {
@@ -277,20 +561,41 @@ fn choose_person_log(
   let mut ci = 0
   while ci < sorted_boxes.length() {
     let cert = sorted_boxes[ci]
+    let by_cert : Array[FoldedPerson] = []
     let mut li = 0
-    while li < logs.length() {
-      if log_has_device(logs[li], cert.device) && cert_ok(lock_of_one(ws, sub, logs[li]), cert) {
-        return logs[li]
+    while li < pool.length() {
+      if log_has_device(pool[li], cert.device) && cert_ok(cached_lock_of_one(ws, sub, pool[li], locks), cert) {
+        by_cert.push(pool[li])
       }
       li = li + 1
+    }
+    if by_cert.length() == 1 {
+      return by_cert[0]
+    }
+    if by_cert.length() > 1 {
+      pool = by_cert
+      let signed_by_cert : Array[FoldedPerson] = []
+      let mut ai = 0
+      while ai < pool.length() {
+        if log_device_signed(pool[ai], cert.device) {
+          signed_by_cert.push(pool[ai])
+        }
+        ai = ai + 1
+      }
+      if signed_by_cert.length() == 1 {
+        return signed_by_cert[0]
+      }
+      if signed_by_cert.length() > 1 {
+        pool = signed_by_cert
+      }
     }
     ci = ci + 1
   }
   // 3. Else pick the newest log by `(non_removal_at, genesis_at, genesis)` descending.
-  let mut best = logs[0]
+  let mut best = pool[0]
   let mut k = 1
-  while k < logs.length() {
-    let cur = logs[k]
+  while k < pool.length() {
+    let cur = pool[k]
     let better = cur.non_removal_at > best.non_removal_at ||
     (cur.non_removal_at == best.non_removal_at && cur.genesis_at > best.genesis_at) ||
     (cur.non_removal_at == best.non_removal_at && cur.genesis_at == best.genesis_at && cur.genesis >= best.genesis)

@@ -65,6 +65,7 @@ import type { Owner } from "../core/routing.ts";
 import { CoreError, asCoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import { type Entry, Signer, canonical, entryHash } from "../lock.ts";
+import { personSigners, personSupersedes, unsupersededPersonChains } from "../lock-form.ts";
 import { keep } from "../lock-keep.ts";
 import { OTHERS_MS, answersOf, askPerson, baseOf, tookOrRefused, deviceText, deviceVerifyCode, held as lockHeld, inForceOf, leftIn, lockSeen, movedHere, onBoundPerson, reopenedIn, servesDeviceKeys, view as workspaceView, nameOf as workspaceName, KEYS_SHOWN, signerKnown, signerOf, signerShown, stateOf } from "./lock.ts";
 import { checkChain, crypto as personCrypto, personRules } from "../personal-lock.ts";
@@ -749,7 +750,8 @@ function personalLockOf(inner: Inner, ws: string): Checked | CoreError {
 ///   `personRules`, one vote per device with `device.remove` semantics) so a revoked device's longer fork can NEVER
 ///   override the removal branch.
 /// - Different genesis (e.g. teammate reopened their personal lock): mirrors `station/src/cloud/vault-lock.ts`
-///   `chosen` (active vault owned by `sub` -> newest valid `BoxCert` -> tail `at` timestamp -> genesis hash).
+///   `chosen` (strict supersession -> active own vault of `sub` with signer attestation and key coverage ->
+///   newest valid `BoxCert` with signer preference -> `(nonRemovalAt, genesisAt, genesis)` descending).
 function mergeMemberChain(
   existing: readonly Entry[] | undefined,
   incoming: readonly Entry[],
@@ -771,18 +773,17 @@ function mergeMemberChain(
       const merged = keep({ entries: [...existing], aside: [] }, incoming, personRules(sub, curRoot));
       return merged.kept.entries;
     }
-    const devicesOf = (out: J) => (Array.isArray(out.devices) ? (out.devices as { id: string; sign_key?: string; sign_keys?: string[] }[]) : []);
-    const curDevs = devicesOf(curOut);
-    const incDevs = devicesOf(incOut);
-    const matchesKey = (devs: { sign_key?: string; sign_keys?: string[] }[], key: string | undefined) =>
-      typeof key === "string" && devs.some((d) => d.sign_key === key || (Array.isArray(d.sign_keys) && d.sign_keys.includes(key)));
-    for (const v of Object.values(vaults)) {
-      if (v.owner !== sub || v.deleted) continue;
-      const curHit = matchesKey(curDevs, v.sig?.key);
-      const incHit = matchesKey(incDevs, v.sig?.key);
-      if (curHit !== incHit) return incHit ? [...incoming] : [...existing];
-    }
-    const lockFor = (devs: { id: string; sign_key?: string; sign_keys?: string[] }[]): Checked => {
+    type MemberDev = { key: string; id: string; sign_key?: string; sign_keys?: string[] };
+    const devicesOf = (out: J): MemberDev[] => (Array.isArray(out.devices) ? (out.devices as MemberDev[]) : []);
+    const nonRemovalAtOf = (chain: readonly Entry[]): number => {
+      let at = 0;
+      for (const e of chain) {
+        if (e.kind !== "device.remove" && typeof e.at === "number" && e.at > at) at = e.at;
+      }
+      return at;
+    };
+    const genesisAtOf = (chain: readonly Entry[]): number => (typeof chain[0]?.at === "number" ? chain[0]!.at : 0);
+    const lockFor = (devs: MemberDev[]): Checked => {
       const dMap = new Map<string, LockDevice>();
       const sMap = new Map<string, string[]>();
       for (const d of devs) {
@@ -794,17 +795,95 @@ function mergeMemberChain(
         signed: new Set([sub]), signKeys: sMap, origins: [], rp_id: "", disabled: false, cloudKeys: null,
       };
     };
-    const curLock = lockFor(curDevs);
-    const incLock = lockFor(incDevs);
+    type Candidate = {
+      chain: readonly Entry[];
+      genesis: string;
+      devices: MemberDev[];
+      deviceKeys: string[];
+      signers: ReadonlySet<string>;
+      supersedes: ReadonlyMap<string, ReadonlySet<string>>;
+      nonRemovalAt: number;
+      genesisAt: number;
+      lock?: Checked;
+    };
+    const makeCandidate = (chain: readonly Entry[], genesis: string, out: J): Candidate => {
+      const devices = devicesOf(out);
+      return {
+        chain,
+        genesis,
+        devices,
+        deviceKeys: devices.map((d) => d.key),
+        signers: personSigners(chain),
+        supersedes: personSupersedes(chain, genesis),
+        nonRemovalAt: nonRemovalAtOf(chain),
+        genesisAt: genesisAtOf(chain),
+      };
+    };
+    const curCand = makeCandidate(existing, curRoot, curOut);
+    const incCand = makeCandidate(incoming, incRoot, incOut);
+    // 0. Drop a chain strictly superseded by the other candidate.
+    const surviving = unsupersededPersonChains([curCand, incCand]);
+    if (surviving.length === 1) return [...surviving[0]!.chain];
+
+    const getLock = (c: Candidate): Checked => (c.lock ??= lockFor(c.devices));
+    const devHasKey = (d: MemberDev, key: string) =>
+      d.sign_key === key || (Array.isArray(d.sign_keys) && d.sign_keys.includes(key));
+    const hasKey = (c: Candidate, key: string | undefined) =>
+      typeof key === "string" && c.devices.some((d) => devHasKey(d, key));
+    const certOk = (c: Candidate, cert: BoxCert) => {
+      const lock = getLock(c);
+      return lock.devices.has(cert.device) && rules.cert_ok_js(lock, cert, false, rulesCrypto) === null;
+    };
+    const signerAttestedByVault = (c: Candidate, v: Vault): boolean => {
+      const key = v.sig?.key;
+      const keys = Array.isArray(v.keys) ? v.keys : [];
+      for (const d of c.devices) {
+        if (!c.signers.has(d.key)) continue;
+        if (typeof key === "string" && devHasKey(d, key)) return true;
+        if (keys.some((k) => k.cert.device === d.id && certOk(c, k.cert))) return true;
+      }
+      return false;
+    };
+    const vaultKeyCoverage = (c: Candidate, v: Vault): number => {
+      const keys = Array.isArray(v.keys) ? v.keys : [];
+      const seen = new Set<string>();
+      for (const k of keys) {
+        if (seen.has(k.cert.device)) continue;
+        if (certOk(c, k.cert)) seen.add(k.cert.device);
+      }
+      return seen.size;
+    };
+
+    // 1. Active own vaults of `sub`: key match, then chain-signer attestation, then vault key coverage.
+    for (const v of Object.values(vaults)) {
+      if (v.owner !== sub || v.deleted) continue;
+      const curHit = hasKey(curCand, v.sig?.key);
+      const incHit = hasKey(incCand, v.sig?.key);
+      if (curHit !== incHit) return incHit ? [...incoming] : [...existing];
+      if (!curHit) continue;
+      const curAtt = signerAttestedByVault(curCand, v);
+      const incAtt = signerAttestedByVault(incCand, v);
+      if (curAtt !== incAtt) return incAtt ? [...incoming] : [...existing];
+      const curCov = vaultKeyCoverage(curCand, v);
+      const incCov = vaultKeyCoverage(incCand, v);
+      if (curCov !== incCov) return incCov > curCov ? [...incoming] : [...existing];
+    }
+
+    // 2. Newest valid `BoxCert`, preferring a chain where `cert.device` signed on the chain.
     const sortedBoxes = [...boxes].sort((a, b) => b.at - a.at);
     for (const cert of sortedBoxes) {
-      const curHit = curLock.devices.has(cert.device) && rules.cert_ok_js(curLock, cert, false, rulesCrypto) === null;
-      const incHit = incLock.devices.has(cert.device) && rules.cert_ok_js(incLock, cert, false, rulesCrypto) === null;
+      const curHit = certOk(curCand, cert);
+      const incHit = certOk(incCand, cert);
       if (curHit !== incHit) return incHit ? [...incoming] : [...existing];
+      if (!curHit) continue;
+      const curSigned = curCand.devices.some((d) => d.id === cert.device && curCand.signers.has(d.key));
+      const incSigned = incCand.devices.some((d) => d.id === cert.device && incCand.signers.has(d.key));
+      if (curSigned !== incSigned) return incSigned ? [...incoming] : [...existing];
     }
-    const curAt = typeof existing[existing.length - 1]?.at === "number" ? existing[existing.length - 1]!.at : 0;
-    const incAt = typeof incoming[incoming.length - 1]?.at === "number" ? incoming[incoming.length - 1]!.at : 0;
-    if (incAt !== curAt) return incAt > curAt ? [...incoming] : [...existing];
+
+    // 3. Fallback: `(nonRemovalAt, genesisAt, genesis)` descending.
+    if (incCand.nonRemovalAt !== curCand.nonRemovalAt) return incCand.nonRemovalAt > curCand.nonRemovalAt ? [...incoming] : [...existing];
+    if (incCand.genesisAt !== curCand.genesisAt) return incCand.genesisAt > curCand.genesisAt ? [...incoming] : [...existing];
     return incRoot > curRoot ? [...incoming] : [...existing];
   } catch {
     return null;

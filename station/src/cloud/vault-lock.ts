@@ -9,6 +9,7 @@
 // someone holding their credential), the log their vaults are already signed by is theirs, then the one their box
 // certificate checks against, then the newest: so a log brought later takes neither their vaults nor the secrets kept
 // for them.
+import { personSigners, personSupersedes, unsupersededPersonChains } from "../../../client/core-ts/src/lock-form.ts";
 import { type Device, type LockState, type Member, personFold } from "../../../shared/lock.ts";
 import type { BoxCert, Vault } from "../vault/crypto.ts";
 
@@ -41,11 +42,22 @@ export function personalVaultLock(owner: object, ws: string, from: PersonalSourc
 }
 
 /// A person's devices as their log folds them, those of an app only (a web page keeps no vault).
-type Folded = { genesis: string; head: string; nonRemovalAt: number; genesisAt: number; chain: unknown[]; devices: { id: string; label: string; sign_key?: string; sign_keys: string[] }[] };
+type FoldedDevice = { key: string; id: string; label: string; sign_key?: string; sign_keys: string[] };
+type Folded = {
+  genesis: string;
+  head: string;
+  nonRemovalAt: number;
+  genesisAt: number;
+  chain: unknown[];
+  devices: FoldedDevice[];
+  deviceKeys: string[];
+  signers: Set<string>;
+  supersedes: Map<string, Set<string>>;
+};
 
 function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
   try {
-    const p = personFold(chain, sub) as unknown as { head: string; devices: { id: string; label: string; sign_key?: string; sign_keys?: string[] }[] };
+    const p = personFold(chain, sub) as unknown as { head: string; devices: { key: string; id: string; label: string; sign_key?: string; sign_keys?: string[] }[] };
     const first = chain[0] as { at?: unknown } | undefined;
     const genesisAt = typeof first?.at === "number" ? first.at : 0;
     // Track the newest non-`device.remove` entry timestamp so a late revocation pushed onto a retired root cannot
@@ -55,9 +67,16 @@ function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
       const e = raw as { kind?: unknown; at?: unknown } | undefined;
       if (e?.kind !== "device.remove" && typeof e?.at === "number" && e.at > nonRemovalAt) nonRemovalAt = e.at;
     }
+    const devices = p.devices.map((d) => ({
+      key: d.key, id: d.id, label: d.label,
+      ...(typeof d.sign_key === "string" ? { sign_key: d.sign_key } : {}),
+      sign_keys: Array.isArray(d.sign_keys) ? d.sign_keys : [],
+    }));
     return {
-      genesis, head: p.head, nonRemovalAt, genesisAt, chain,
-      devices: p.devices.map((d) => ({ id: d.id, label: d.label, ...(typeof d.sign_key === "string" ? { sign_key: d.sign_key } : {}), sign_keys: Array.isArray(d.sign_keys) ? d.sign_keys : [] })),
+      genesis, head: p.head, nonRemovalAt, genesisAt, chain, devices,
+      deviceKeys: devices.map((d) => d.key),
+      signers: personSigners(chain),
+      supersedes: personSupersedes(chain, genesis),
     };
   } catch {
     return null;
@@ -90,22 +109,73 @@ function bare(ws: string, members: Map<string, Member>, devices: Map<string, Dev
   };
 }
 
-/// Which of `sub`'s logs is theirs here: the one an own vault of theirs is signed by, else the one their newest box
-/// certificate checks against, else the newest.
+const deviceHasKey = (d: FoldedDevice, key: string) => d.sign_keys.includes(key) || d.sign_key === key;
+const logHasKey = (l: Folded, key: string) => l.devices.some((d) => deviceHasKey(d, key));
+
+/// Picks one personal-lock chain for `sub`:
+/// 0. Drop chains strictly superseded by another candidate (`unsupersededPersonChains`).
+/// 1. Narrow by active own vaults of `sub` whose `sig.key` appears on the chain. When multiple chains share `sig.key`,
+///    prefer chains with an active chain signer attested by the vault (`sig.key` or a verified cert in `v.keys`), then
+///    chains that verify the most distinct `v.keys` certificates.
+/// 2. Narrow by box certificates (`at` descending), preferring chains where `cert.device` signed on the chain.
+/// 3. Break remaining ties by `(nonRemovalAt, genesisAt, genesis)` descending.
 function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null, boxes: BoxCert[] | null, certOk: (lock: LockState, cert: BoxCert) => boolean): Folded {
-  if (logs.length === 1) return logs[0]!;
+  let pool = unsupersededPersonChains(logs);
+  if (pool.length === 1) return pool[0]!;
+  const locks = new Map<string, LockState>();
+  const lockFor = (l: Folded): LockState => {
+    let s = locks.get(l.genesis);
+    if (s === undefined) locks.set(l.genesis, (s = lockOfOne(ws, sub, l)));
+    return s;
+  };
   for (const v of vaults ?? []) {
     if (v.owner !== sub || v.deleted) continue;
     const key = v.sig?.key;
-    const by = logs.find((l) => l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key));
-    if (by !== undefined) return by;
+    if (typeof key !== "string" || key === "") continue;
+    const byKey = pool.filter((l) => logHasKey(l, key));
+    if (byKey.length === 0) continue;
+    if (byKey.length === 1) return byKey[0]!;
+    pool = byKey;
+    const attested = pool.filter((l) => {
+      const lock = lockFor(l);
+      return l.devices.some((d) =>
+        l.signers.has(d.key) && (deviceHasKey(d, key) || (v.keys ?? []).some((k) => k.cert.device === d.id && certOk(lock, k.cert))),
+      );
+    });
+    if (attested.length > 0) {
+      pool = attested;
+      if (pool.length === 1) return pool[0]!;
+    }
+    let maxCov = 0;
+    const covs = pool.map((l) => {
+      const lock = lockFor(l);
+      const seen = new Set<string>();
+      for (const k of v.keys ?? []) {
+        if (!seen.has(k.cert.device) && l.devices.some((d) => d.id === k.cert.device) && certOk(lock, k.cert)) {
+          seen.add(k.cert.device);
+        }
+      }
+      if (seen.size > maxCov) maxCov = seen.size;
+      return seen.size;
+    });
+    if (maxCov > 0) {
+      pool = pool.filter((_, idx) => covs[idx] === maxCov);
+      if (pool.length === 1) return pool[0]!;
+    }
   }
   const certs = [...(boxes ?? [])].sort((a, b) => b.at - a.at);
   for (const cert of certs) {
-    const by = logs.find((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfOne(ws, sub, l), cert));
-    if (by !== undefined) return by;
+    const byCert = pool.filter((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockFor(l), cert));
+    if (byCert.length === 0) continue;
+    if (byCert.length === 1) return byCert[0]!;
+    pool = byCert;
+    const signedByCert = pool.filter((l) => l.devices.some((d) => d.id === cert.device && l.signers.has(d.key)));
+    if (signedByCert.length > 0) {
+      pool = signedByCert;
+      if (pool.length === 1) return pool[0]!;
+    }
   }
-  return [...logs].sort((a, b) => a.nonRemovalAt - b.nonRemovalAt || a.genesisAt - b.genesisAt || (a.genesis < b.genesis ? -1 : a.genesis > b.genesis ? 1 : 0)).at(-1)!;
+  return [...pool].sort((a, b) => a.nonRemovalAt - b.nonRemovalAt || a.genesisAt - b.genesisAt || (a.genesis < b.genesis ? -1 : a.genesis > b.genesis ? 1 : 0)).at(-1)!;
 }
 
 function selectLogs(

@@ -804,3 +804,112 @@ test("non-security mode allows an owner/member's untrusted app device to deny pe
     rmSync(h.dir, { recursive: true, force: true });
   }
 });
+
+test("personalVaultLock: shared-signer vault coverage, anti-Eve signer attestation, and directed supersession (#9639)", () => {
+  const mkEntry = (signer: Key, seq: number, prev: string | null, at: number, kind: string, body: unknown): Entry => {
+    const e = { v: 1, ws: "person:alice", seq, prev, at, kind, body } as Omit<Entry, "sig">;
+    return { ...e, sig: { key: signer.id, alg: "Ed25519" as const, sig: signer.sign(lockBytes(entryHash(e as Entry))) } } as Entry;
+  };
+  const mkDevice = (label: string) => ({ log: ed(), base: ed(), signer: ed(), box: newBoxPair(), label });
+  const certOf = (d: ReturnType<typeof mkDevice>, boxAt = 1000): BoxCert =>
+    signed({ v: 1 as const, ws: WS, device: d.base.hex, box: d.box.pub, at: boxAt }, TAG.box, d.signer);
+  const wrapKey = (d: ReturnType<typeof mkDevice>, vid = VAULT) => ({
+    cert: certOf(d),
+    wrapped: seal(d.box.pub, fill(5), keyContext(WS, vid, 0)),
+  });
+  const devBody = (d: ReturnType<typeof mkDevice>, extra: Record<string, unknown> = {}) => ({
+    key: d.log.id, id: d.base.hex, label: d.label, sign_key: d.signer.id, ...extra,
+  });
+  const choose = (chains: [string, Entry[]][], vaults: Vault[] = [], boxes: BoxCert[] = []) => {
+    const s = {
+      chains: { version: () => 0, every: () => chains as [string, unknown[]][] },
+      members: { version: () => 0, members: () => new Map([["alice", "alice@x.com"]]) },
+    };
+    return personalVaultLock({}, WS, s, held(vaults, boxes));
+  };
+
+  // 1. Shared-device vault tie-break: A has [d1], B has [d1, d2, d3], vault signed by d1 and keyed to d1, d2, d3.
+  //    Regardless of [A, B] or [B, A] storage order, Step 1b picks B (coverage 3 > 1).
+  const d1 = mkDevice("d1"), d2 = mkDevice("d2"), d3 = mkDevice("d3");
+  const a0 = mkEntry(d1.log, 0, null, 1000, "genesis", { sub: "alice", device: devBody(d1) });
+  const gA = entryHash(a0);
+  const b0 = mkEntry(d2.log, 0, null, 1100, "genesis", { sub: "alice", device: devBody(d2) });
+  const b1 = mkEntry(d2.log, 1, entryHash(b0), 1101, "device", devBody(d1));
+  const b2 = mkEntry(d2.log, 2, entryHash(b1), 1102, "device", devBody(d3));
+  const gB = entryHash(b0);
+  const vaultShared: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0,
+      keys: [wrapKey(d1), wrapKey(d2), wrapKey(d3)], at: 1200,
+    },
+    TAG.vault, d1.signer,
+  );
+  // Both chains have an active signer attested by the vault (d1 on A, d2 via v.keys on B), so coverage breaks the tie to B.
+  assert.equal(choose([[gA, [a0]], [gB, [b0, b1, b2]]], [vaultShared]).persons.get("alice"), gB);
+  assert.equal(choose([[gB, [b0, b1, b2]], [gA, [a0]]], [vaultShared]).persons.get("alice"), gB);
+
+  // 2. Anti-Eve defense: Eve creates rogue chain E listing [eve, d1, d2, d3] with newer timestamps, but none of
+  //    d1/d2/d3 ever signed on E. Step 1a rejects E in favor of A even though E has higher v.keys coverage (3 vs 1).
+  const eve = mkDevice("eve");
+  const e0 = mkEntry(eve.log, 0, null, 9000, "genesis", { sub: "alice", device: devBody(eve) });
+  const e1 = mkEntry(eve.log, 1, entryHash(e0), 9001, "device", devBody(d1));
+  const e2 = mkEntry(eve.log, 2, entryHash(e1), 9002, "device", devBody(d2));
+  const e3 = mkEntry(eve.log, 3, entryHash(e2), 9003, "device", devBody(d3));
+  const gE = entryHash(e0);
+  assert.equal(choose([[gE, [e0, e1, e2, e3]], [gA, [a0]]], [vaultShared]).persons.get("alice"), gA);
+  assert.equal(choose([[gA, [a0]], [gE, [e0, e1, e2, e3]]], [vaultShared]).persons.get("alice"), gA);
+  // Step 2a anti-Eve defense on BoxCert: d1 signed on A, not on E -> A wins even with E newer and first.
+  assert.equal(choose([[gE, [e0, e1, e2, e3]], [gA, [a0]]], [], [certOf(d1, 9500)]).persons.get("alice"), gA);
+
+  // 3. Cryptographic directed supersession:
+  //    A2 has [d1, d2] (newer at 2900). Partial supersession (only d1 attests) or forged supersession (signed by eve)
+  //    does NOT drop A2, so A2 still wins; full supersession (both d1 and d2 self-sign) drops A2 despite its vault and newer timestamp.
+  const a2_0 = mkEntry(d1.log, 0, null, 2800, "genesis", { sub: "alice", device: devBody(d1) });
+  const gA2 = entryHash(a2_0);
+  const a2_1 = mkEntry(d1.log, 1, gA2, 2900, "device", devBody(d2));
+  const a2Chain = [a2_0, a2_1];
+  const vaultOnA2: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0,
+      keys: [wrapKey(d1)], at: 2950,
+    },
+    TAG.vault, d1.signer,
+  );
+  // Forged supersession by Eve: body.key !== sig.key -> ignored.
+  const f0 = mkEntry(eve.log, 0, null, 2500, "genesis", { sub: "alice", device: devBody(eve) });
+  const f1 = mkEntry(eve.log, 1, entryHash(f0), 2501, "device", devBody(d1, { supersedes: [gA2] }));
+  const f2 = mkEntry(eve.log, 2, entryHash(f1), 2502, "device", devBody(d2, { supersedes: [gA2] }));
+  assert.equal(choose([[entryHash(f0), [f0, f1, f2]], [gA2, a2Chain]], [vaultOnA2]).persons.get("alice"), gA2);
+  // Partial supersession: only d1 self-signs supersedes: [gA2], d2 does not -> A2 stays alive and wins.
+  const p0 = mkEntry(d3.log, 0, null, 2600, "genesis", { sub: "alice", device: devBody(d3) });
+  const p1 = mkEntry(d3.log, 1, entryHash(p0), 2601, "device", devBody(d1));
+  const p2 = mkEntry(d1.log, 2, entryHash(p1), 2602, "device", devBody(d1, { supersedes: [gA2] }));
+  const p3 = mkEntry(d3.log, 3, entryHash(p2), 2603, "device", devBody(d2));
+  assert.equal(choose([[entryHash(p0), [p0, p1, p2, p3]], [gA2, a2Chain]], [vaultOnA2]).persons.get("alice"), gA2);
+  // Full supersession: d2 also self-signs supersedes: [gA2] -> pChain strictly supersedes A2 even with A2's vault and newer timestamp.
+  const p4 = mkEntry(d2.log, 4, entryHash(p3), 2604, "device", devBody(d2, { supersedes: [gA2] }));
+  const gP = entryHash(p0);
+  const pFull = [p0, p1, p2, p3, p4];
+  assert.equal(choose([[gA2, a2Chain], [gP, pFull]], [vaultOnA2]).persons.get("alice"), gP);
+  assert.equal(choose([[gP, pFull], [gA2, a2Chain]], [vaultOnA2]).persons.get("alice"), gP);
+
+  // 4. restart() key reuse non-reversal and transitivity:
+  //    d1 starts oldR -> restarts to midR (supersedes: [oldR]) -> restarts to newR (supersedes: [midR]).
+  //    Even though oldR and midR were signed by d1's key, neither supersedes newR; newR transitively supersedes both.
+  const oldR = [mkEntry(d1.log, 0, null, 3000, "genesis", { sub: "alice", device: devBody(d1) })];
+  const gOldR = entryHash(oldR[0]!);
+  const midR = [mkEntry(d1.log, 0, null, 3100, "genesis", { sub: "alice", device: devBody(d1, { supersedes: [gOldR] }) })];
+  const gMidR = entryHash(midR[0]!);
+  const newR = [mkEntry(d1.log, 0, null, 3200, "genesis", { sub: "alice", device: devBody(d1, { supersedes: [gMidR] }) })];
+  const gNewR = entryHash(newR[0]!);
+  assert.equal(choose([[gOldR, oldR], [gMidR, midR], [gNewR, newR]], [vaultOnA2]).persons.get("alice"), gNewR);
+
+  // 5. Mutual cycle (c1 <-> c2): neither is strictly dropped; falls through to newest timestamp (c2).
+  const c1_0 = mkEntry(d1.log, 0, null, 4000, "genesis", { sub: "alice", device: devBody(d1) });
+  const gC1 = entryHash(c1_0);
+  const c2_0 = mkEntry(d1.log, 0, null, 4100, "genesis", { sub: "alice", device: devBody(d1, { supersedes: [gC1] }) });
+  const gC2 = entryHash(c2_0);
+  const c1_1 = mkEntry(d1.log, 1, gC1, 4050, "device", devBody(d1, { supersedes: [gC2] }));
+  assert.equal(choose([[gC1, [c1_0, c1_1]], [gC2, [c2_0]]]).persons.get("alice"), gC2);
+});
+
