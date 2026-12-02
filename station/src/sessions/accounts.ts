@@ -606,10 +606,13 @@ export class Accounts {
       throw new Error(tr(stationLang(), "station.speed.ultrafast_unavailable"));
     }
     // Those whose processes kept missing the station's tools are passed over (FB-66): none other of its runtime's, it goes
-    // on on another runtime's; none there either, on those it has rather than none.
+    // on on another runtime's paid for already, never one billed per use (as `toolsUnreachable`: what kept them from the
+    // tools is seldom the account's, and a key nobody chose for this chat took it, 2026-12-02); none there either, on
+    // those it has rather than none.
     const reachable = row.profilePinned ? pooled : pooled.filter((p) => !this.toolsOutOf(p.id, runtime));
     if (reachable.length === 0 && pooled.length > 0) {
-      const moved = elsewhere(keptProfiles);
+      const own = all.find((p) => p.id === row.profile);
+      const moved = elsewhere(keptProfiles, own !== undefined && !billedPerUse(own));
       if (moved) return moved;
     }
     const candidates = reachable.length > 0 ? reachable : pooled;
