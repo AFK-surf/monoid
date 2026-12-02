@@ -64,6 +64,10 @@ fn pr_answer_store_and_binds(h : Harness) -> Unit {
       } else if c.op == "iroh.bind" {
         c.taken = true
         any = true
+        match c.bytes {
+          Some(b) => h.endpoints.set(base_codec::json_stringify(base_codec::json_int(100 + i)), base_codec::hex_encode(mesh::ed25519_sign(b, Bytes::new(0)).0))
+          None => ()
+        }
         h.sh.answer(c.id, base_codec::json_obj([("id", base_codec::json_int(100 + i))]))
       }
     }
@@ -167,4 +171,46 @@ test "runtime pairing: lock.pair asked outside any task reads its credential of 
   let _ = h.rt.run_ready()
   pr_must(emitted("\"id\":90") >= 1, "lock.pair answered: " + emitted_text())
   pr_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/credential") == 1, "its credential asked of the cloud")
+}
+
+test "runtime pairing: a refresh of the followed workspace keeps the relays of a try under way elsewhere" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  // B: not followed here, its own relay, its lock naming another app of alice's, this device waiting there
+  h.workspaces.set(IT_WS2, "{\"id\":\"" + IT_WS2 + "\",\"name\":\"B\",\"stations\":[],\"relays\":[\"https://r9.example\"]}")
+  sess.core.membership.set_role(IT_WS2, "owner")
+  let other_seed = seed_of_hex(OTHER_SEED)
+  let g = lr_genesis(IT_WS2, other_seed, sync::ed25519_key_id(other_seed))
+  let root = match lock::entry_hash(g, sync::native_lock_crypto()) {
+    Ok(r) => r
+    Err(_) => panic("hash")
+  }
+  match sess.core.apply_lock_chain([g], root, workspace=IT_WS2) {
+    Ok(_) => ()
+    Err(e) => panic("chain: " + e)
+  }
+  let mine = seed_of_hex("2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40")
+  let my_id = base_codec::hex_encode(mesh::ed25519_sign(mine, Bytes::new(0)).0)
+  let _ = sess.core.set_device_identity(my_id, Some(sync::ed25519_key_id(seed_of_hex("4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60"))))
+  // the endpoint made on the account's relay, then a try in B dialling through B's
+  pr_answer_store_and_binds(h)
+  send(h, sess, "{\"id\":91,\"call\":\"lock.pair\",\"params\":{\"workspace\":\"" + IT_WS2 + "\"}}")
+  let _ = h.rt.run_ready()
+  pr_must(emitted("\"id\":91") >= 1, "lock.pair answered: " + emitted_text())
+  pair_dial_k(sess, RFC_PUB, [IT_WS2], fn(_ : Result[sync::PairDuplex, String]) -> Unit { () })
+  pr_answer_store_and_binds(h)
+  pr_must(sess.pair_mesh.mesh.is_some(), "the endpoint made")
+  pr_must(sess.pair_mesh.relays.contains("https://r9.example"), "dialling through B's relay")
+  let binds = pr_held(h, "iroh.bind", "")
+  // A's view read again meanwhile: the endpoint kept as it is
+  keep_pair_mesh(sess)
+  pr_answer_store_and_binds(h)
+  pr_must(sess.pair_mesh.relays.contains("https://r9.example"), "B's relay kept while its try is under way")
+  pr_must(pr_held(h, "iroh.bind", "") == binds, "nothing bound again")
+  // the try given up: back to the followed workspaces' relays alone
+  send(h, sess, "{\"id\":92,\"call\":\"lock.pairCancel\",\"params\":{\"workspace\":\"" + IT_WS2 + "\"}}")
+  pr_must(!sess.core.pair_relays().contains("https://r9.example"), "B's relay no longer wanted once given up")
 }

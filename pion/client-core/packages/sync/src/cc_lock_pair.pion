@@ -187,10 +187,23 @@ pub fn ClientCore::pair_relays(self : ClientCore, extra : Array[String] = []) ->
     None => ()
   }
   let wss = self.linked_workspaces()
-  // (and the workspaces a try waits in, followed here or not: their own relays reach their devices)
+  // (and the workspaces a try waits in, followed here or not: their own relays reach their devices; those of the try
+  // under way always, so the endpoint's relays never drop one it is dialling through until it ends)
+  let waits : Array[String] = []
   for i in 0..<extra.length() {
-    if !wss.contains(extra[i]) && self.can_read_workspace(extra[i]) {
-      wss.push(extra[i])
+    waits.push(extra[i])
+  }
+  match self.pair.trying {
+    Some(y) => if self.pair_current(y) {
+      for i in 0..<y.workspaces.length() {
+        waits.push(y.workspaces[i])
+      }
+    }
+    None => ()
+  }
+  for i in 0..<waits.length() {
+    if !wss.contains(waits[i]) && self.can_read_workspace(waits[i]) {
+      wss.push(waits[i])
     }
   }
   for i in 0..<wss.length() {
