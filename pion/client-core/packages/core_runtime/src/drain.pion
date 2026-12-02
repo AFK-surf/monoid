@@ -211,6 +211,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     if refresh_lock {
       emit_topic_refresh(sess, "lock")
       emit_topic_refresh(sess, "vaults")
+      sess.core.adb_lock_changed()
     }
     if refresh_jobs {
       emit_topic_refresh(sess, "chatJobs")
@@ -242,6 +243,14 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   }
   if pair_lock {
     emit_topic_refresh(sess, "lock")
+  }
+  // this phone's adb (`adb.ts` `touched`): the grants a station said, the switch, the person's own lock under it
+  if pair_lock {
+    sess.core.adb_lock_changed()
+  }
+  if sess.core.take_adb_touched() {
+    emit_topic_refresh(sess, "adbShare")
+    emit_topic_refresh(sess, "adbCard")
   }
   next_due
 }

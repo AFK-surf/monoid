@@ -87,6 +87,8 @@ pub fn ClientCore::set_db_account_sub(
     Err(msg) => Err(msg)
     Ok(_) => {
       self.db_account_sub = Some(sub)
+      // (this phone's adb as kept on the device: the account's part read again for it)
+      self.adb_account_bound()
       Ok(())
     }
   }
@@ -107,6 +109,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.station_searches.clear()
   self.drive_transfers.clear()
   self.screens.clear()
+  self.memory_docs.clear()
+  self.projects_info.clear()
   self.drive_folders.clear()
   self.sync.reset_admitted_cred_epoch()
   self.outbox.clear()
@@ -130,6 +134,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.lock_state = None
   self.lock_root = None
   self.lock_kept_entries = []
+  self.adb_account_cleared()
   self.lock_kept_aside = []
   self.person_lock_entries = []
   self.person_lock_aside = []

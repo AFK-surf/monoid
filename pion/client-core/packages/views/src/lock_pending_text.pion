@@ -1,6 +1,7 @@
 // The words of a lock entry waiting for its stations, aligned with `client/core-ts/src/lock-pending.ts` `actText`
 // and `views/lock.ts` `actOf` / `roleText`; kept apart from `lock_view.pion` for its line limit.
 
+import "base_codec"
 import "form"
 import "i18n"
 
@@ -46,4 +47,34 @@ fn pending_act_text(act : String, name : String, role : String, lang : String) -
     "switchToMonoid" => i18n::tr(lang, "core-misc.lock.pending.act.switchToMonoid", args)
     _ => ""
   }
+}
+
+/// One row of what is pending on a lock as the person reads it (`client/core-ts/src/lock-pending.ts` `pendingRow`):
+/// waiting on `stations` (`station_label` their words), or failed with what to do next.
+pub fn pending_row_json(p : PendingLockEntry, stations : Array[String], station_label : String, lang : String) -> base_codec::Json {
+  let pf : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(p.id)), ("state", base_codec::json_str(p.state))]
+  let action = pending_act_text(p.act, p.name, p.role, lang)
+  if p.state == "waiting" {
+    pf.push(("text", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.waiting", [("action", action), ("stations", station_label)]))))
+    let st_arr : Array[base_codec::Json] = []
+    let lim = if stations.length() < 3 { stations.length() } else { 3 }
+    for j in 0..<lim {
+      st_arr.push(base_codec::json_str(stations[j]))
+    }
+    pf.push(("stations", base_codec::json_arr(st_arr)))
+  } else {
+    match p.why {
+      Some(w) => {
+        pf.push(("text", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.failedWhy", [("action", action)]))))
+        pf.push(("stations", base_codec::json_arr([])))
+        pf.push(("why", base_codec::json_str(w)))
+      }
+      None => {
+        pf.push(("text", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.failed", [("action", action), ("what", p.name)]))))
+        pf.push(("stations", base_codec::json_arr([])))
+      }
+    }
+    pf.push(("dismissText", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.dismiss"))))
+  }
+  base_codec::json_obj(pf)
 }

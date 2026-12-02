@@ -30,6 +30,19 @@ fn ch_any_field(params : base_codec::Json, fields : Array[String]) -> Bool {
   false
 }
 
+/// Station `st`'s overview read whole again over its stream's link (`afterWrite`'s `overview`), where its stream is
+/// held here.
+fn ClientCore::station_overview_again(self : ClientCore, st : String) -> Unit {
+  if self.events.station == st {
+    self.events.read_overview_again()
+    return
+  }
+  match self.extra_events.get(st) {
+    Some(ev) => ev.read_overview_again()
+    None => ()
+  }
+}
+
 /// `stations.perform(op)`: an operation (`ops.ts` `name` of `params`) asked of its station over its mounted
 /// transport and its answer: refused while the station is not the account's to write to or its workspace's
 /// permissions are confirmed again, its answer taken only while those and the account stand.
@@ -94,6 +107,12 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
       effect::Exit::Failed(e) => k(Err(host_failure(lang, effect_error_text(e))))
       effect::Exit::Succeeded(reply) =>
       if reply.status >= 200 && reply.status < 300 {
+        // (what it changed read again, as `stations.perform`'s `afterWrite` does: the overview, which the forms and
+        // the controls read; the station's own word of it comes on its stream too)
+        match req.effect {
+          OpEffect::Overview | OpEffect::Connect(_) | OpEffect::Slack => self.station_overview_again(canon)
+          _ => ()
+        }
         if reply.body.length() == 0 {
           k(Ok(base_codec::Json::Null))
         } else {
