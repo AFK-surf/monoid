@@ -1,0 +1,81 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+// What a hand-over here keeps of what it put in (`handover_in`), let go as it can no longer be needed. A sender of this
+// host's says all of it came (`handover.show` `done`); a Node sender never does (replica/handover.ts: it shows, may send
+// what was said meanwhile, shows again, and says nothing more). So:
+// - shown, what only a drop would undo (the rows it added and what they overwrote) is let go at once: a chat shown here
+//   is never dropped; what maps its threads, accounts and connects stays, for the pages that may still come after
+//   (`AFTER_SHOWN`), which are refused rather than put in without it once it is gone;
+// - the rest goes once the chat is no longer here to take them (handed on, or gone), once a newer hand-over of it
+//   begins here, or SHOWN_KEPT_MS after it was shown: at start and as each hand-over begins, never on a timer.
+
+// How long a shown hand-over's mapping is kept for pages that come after it: a sender sends them as it shows, or as it
+// is up again after a stop.
+let SHOWN_KEPT_MS : Int64 = 86400000L
+
+// Undo lists of an import's state (handover_ctx.pion `import_state_json`): what a drop takes out or puts back.
+let UNDO_LISTS : Array[String] = ["sessions","befores","members","entries","letters","rows","before","written"]
+
+// Record `note` (handover_in's row) as kept once shown: its undo lists emptied, the rest as it was.
+fn shown_note(note : base_codec::Json) -> base_codec::Json {
+  let fields = match note { Obj(f) => f; _ => return note }
+  let out : Array[(String,base_codec::Json)] = []
+  for kv in fields {
+    let (k,v) = kv
+    if k != "state" { out.push(kv); continue }
+    match v {
+      Obj(sf) => {
+        let state : Array[(String,base_codec::Json)] = []
+        for s in sf { let (sk,_) = s; if UNDO_LISTS.contains(sk) { state.push((sk,base_codec::json_arr([]))) } else { state.push(s) } }
+        out.push((k,base_codec::json_obj(state)))
+      }
+      _ => out.push(kv)
+    }
+  }
+  base_codec::json_obj(out)
+}
+
+// Hand-over `id`'s record kept as a shown one's (`shown_note`), in one transaction.
+fn keep_shown(db : sql_db::Db, id : String) -> Result[Unit,String] {
+  db.tx_err(fn(t : sql_db::Db) -> Result[Unit,String] {
+    let raw = match station_store::load_handover_in(t,id) { Ok(Some(r)) => r; Ok(None) => return Ok(()); Err(e) => return Err(e.message) }
+    let note = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => return Err(e) }
+    match station_store::save_handover_in(t,id,base_codec::json_stringify(shown_note(note))) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+  },fn(e : sql_db::SqlError) -> String { e.message })
+}
+
+// Whether shown hand-over `meta` is done with at `now`: shown SHOWN_KEPT_MS ago, a chat of it not here any more
+// (`here`: those of its keys in sight here), or one of its chats `newer` (begun again here since).
+fn shown_done(meta : base_codec::Json, now : Int64, here : Array[String], newer : Array[String]) -> Bool {
+  let shown = match jget(meta,"shownAt") { Num(n,_) => n.to_int64(); _ => 0L }
+  if shown > 0L && now - shown >= SHOWN_KEPT_MS { return true }
+  for k in strs(jget(meta,"keys")) { if !here.contains(k) || newer.contains(k) { return true } }
+  false
+}
+
+// Each shown hand-over here that is done with (`shown_done`; `newer`: the chats a hand-over begins with now) let go:
+// its record of what it put in, then its step `done`. One that cannot be read or written is left for the next time.
+fn HandIns::recycle(self : HandIns, w : World, newer : Array[String]) -> Unit {
+  let dir = handover_dir(self.data) + "/in"
+  let now = clock_now_ms(w)
+  for name in fs_list_dir(w,dir) {
+    if !name.ends_with(".json") { continue }
+    let id = name.slice(0,name.length() - 5)
+    if !valid_handover_id(id) { continue }
+    let meta = match meta_of(w,self.data,id) { Ok(Some(m)) if jstr(m,"step") == "shown" => m; _ => continue }
+    let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(_) => return }
+    let r = match live_of(db,strs(jget(meta,"keys"))) {
+      Ok(here) if shown_done(meta,now,here,newer) => match forget_import(db,id) { Ok(_) => Ok(true); Err(e) => Err(e.message) }
+      Ok(_) => Ok(false)
+      Err(e) => Err(e)
+    }
+    db.close()
+    match r {
+      Ok(true) => match save_meta(self.data,id,with_step(meta,"done")) { Err(e) => io_eprintln(w,"handover: " + id + " not let go: " + e); Ok(_) => () }
+      Ok(false) => ()
+      Err(e) => io_eprintln(w,"handover: " + id + " not let go: " + e)
+    }
+  }
+}

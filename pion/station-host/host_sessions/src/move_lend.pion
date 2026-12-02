@@ -1,0 +1,65 @@
+import "base_codec"
+import "host_mesh"
+import "host_upkeep"
+import "sql_db"
+
+// Logins lent for what a move takes (station/src/move/accounts.ts, host_upkeep `move_lend.pion`): a chat moved with
+// what it needs has the login it runs on lent where it goes, by the share actor (`share_move.pion`); a chat back has
+// what was lent for it taken back once nothing there runs on it. The other station's `move.accounts` and `move.uses`
+// are answered here too.
+
+// Logins chat `key` needs lent to station `to` before it goes (accounts.ts `lend`): the items lent, by name.
+fn MoveHandle::lend_needs(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, ws : String, to : String, key : String) -> Result[Array[String],String] {
+  let share = match self.share { Some(sh) => sh; None => return Ok([]) }
+  let (here,_) = here_of(plane)
+  let lang = host_upkeep::config_lang(w,data)
+  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let r = host_upkeep::lend_for_chat(w,data,db,here,to,key,
+    fn(req : base_codec::Json) -> Result[base_codec::Json,String] { ask_station(lang,plane,ws,to,req,None) },
+    fn(pid : String) -> Result[host_upkeep::LentShare,String] {
+      let ch : Channel[Result[host_upkeep::LentShare,String]] = Channel::new(1)
+      if !share.send(host_upkeep::ShareMsg::LendTo(pid,to,ch)) { return Err(move_words(lang,"station.move.why.stopping",[])) }
+      match ch.recv_timeout(90000L) { Ok(Some(r)) => r; Ok(None) => Err(move_words(lang,"station.move.why.stopping",[])); Err(_) => Err(move_words(lang,"station.move.why.unanswered",[])) }
+    },
+    fn(l : host_upkeep::LentShare) -> Unit { unlend_now(share,l,to) })
+  db.close()
+  r
+}
+
+// Chat `key` here again (accounts.ts `left`); `fresh`: what was lent for it was lent this turn, for it alone.
+fn MoveHandle::lent_back(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, ws : String, key : String, fresh : Bool) -> Unit {
+  let share = match self.share { Some(sh) => sh; None => return }
+  let lang = host_upkeep::config_lang(w,data)
+  let uses = fn(to : String, s : String) -> Result[Int,String] {
+    let a = ask_station(lang,plane,ws,to,base_codec::json_obj([("method",base_codec::json_str("move.uses")),("share",base_codec::json_str(s))]),None)?
+    match base_codec::json_get(a,"uses") { Some(Num(n,_)) => Ok(n.to_int()); _ => Err("move.uses: not said") }
+  }
+  match host_upkeep::lent_left(w,data,key,fresh,uses,fn(l : host_upkeep::LentShare, to : String) -> Unit { unlend_now(share,l,to) }) {
+    Ok(_) => ()
+    Err(e) => io_eprintln(w,"move: what was lent for a chat not looked at as it came back: " + e)
+  }
+}
+
+// What lending a login changed undone by the share actor, waited for.
+fn unlend_now(share : host_upkeep::ShareHandle, l : host_upkeep::LentShare, to : String) -> Unit {
+  let ch : Channel[Bool] = Channel::new(1)
+  if share.send(host_upkeep::ShareMsg::Unlend(l.share,to,l.made,l.widened,ch)) { let _ = ch.recv_timeout(30000L) }
+}
+
+// What another station asks of a plan toward here (`move.accounts`, `move.uses`, `move.setting.values`,
+// `move.chats.live`).
+fn peer_accounts(w : World, data : String, plane : host_mesh::PlaneInbox, req : host_mesh::PeerRequest, method : String) -> Result[base_codec::Json,String] {
+  let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => return Err("invalid move request") }
+  if method == "move.accounts" { return host_upkeep::move_accounts_answer(w,data,request) }
+  if method == "move.setting.values" { return host_upkeep::move_setting_values(w,data,request) }
+  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let r = if method == "move.uses" {
+    match host_upkeep::move_uses_answer(w,data,db,field(request,"share")) { Ok(n) => Ok(base_codec::json_obj([("uses",base_codec::json_int(n))])); Err(e) => Err(e) }
+  } else {
+    let (here,_) = here_of(plane)
+    let name = match station_of(plane,req.workspace,here) { Some(p) => { let (_,n) = p; n }; None => "" }
+    host_upkeep::move_chats_live(db,request,name)
+  }
+  db.close()
+  r
+}

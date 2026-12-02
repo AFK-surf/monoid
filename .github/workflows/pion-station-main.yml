@@ -182,11 +182,11 @@ jobs:
           pnpm --dir station install --frozen-lockfile --prefer-offline
           set -euo pipefail
           # Two stations moving chats between them (pion/station-host/tests/e2e), beside the CLI tests. What the host
-          # does not do yet is named and skipped: a login lent by a move, Comma's and Feishu's sockets, `stillfail update`.
+          # does not do yet is named and skipped: Comma's and Feishu's sockets, `stillfail update`.
           node scripts/native.ts ensure runner:linux-x64
           STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
-            --test-skip-pattern='an own Claude login of three chats|Comma.s socket refused|the release feed' \
+            --test-skip-pattern='Comma.s socket refused|the release feed' \
             pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts \
             > "$RUNNER_TEMP/e2e.tap" 2>&1 & p_e2e=$!
           # Provide a self-contained replica-export protocol stub instead of downloading the
@@ -224,7 +224,7 @@ jobs:
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
           wait "$p_e2e" || { cat "$RUNNER_TEMP/e2e.tap"; exit 1; }
           grep -Fx '# fail 0' "$RUNNER_TEMP/e2e.tap"
-          grep -Fx '# pass 7' "$RUNNER_TEMP/e2e.tap"
+          grep -Fx '# pass 8' "$RUNNER_TEMP/e2e.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -303,8 +303,32 @@ jobs:
           export PATH="$(dirname "$compiler"):$PATH"
           set -euo pipefail
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-linux-x64"
-          pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin"
-          node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin"
+          host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
+          pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" & p_up=$!
+          pionc build pion/station-host/host_main -o "$host_bin" & p_host=$!
+          pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
+          node scripts/native.ts ensure launcher:linux-x64 mesh:linux-x64 pion-reader:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 & p_nat=$!
+          wait "$p_up"
+          node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin" & p_int=$!
+          wait "$p_host"
+          wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
+          wait "$p_nat" || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          # A station handed between the engines by the real launcher (tests/e2e/cross-engine-handover.test.ts), and a
+          # chat moved between a Node station and this host and back (cross-engine-move.test.ts), each file a process.
+          export STILLFAIL_MB_STATION_BIN="$host_bin"
+          export STILLFAIL_LAUNCHER="$(node scripts/native.ts file launcher linux-x64)"
+          export STILLFAIL_MESH_NATIVE="$(node scripts/native.ts file mesh linux-x64)"
+          export STILLFAIL_PION_READER="$(node scripts/native.ts file pion-reader linux-x64)"
+          export STILLFAIL_RUNNER="$(node scripts/native.ts file runner linux-x64)"
+          node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
+            pion/station-host/tests/e2e/cross-engine-handover.test.ts pion/station-host/tests/e2e/cross-engine-move.test.ts \
+            > "$RUNNER_TEMP/engines.tap" 2>&1 & p_eng=$!
+          rc=0
+          wait "$p_int" || rc=1
+          wait "$p_eng" || { cat "$RUNNER_TEMP/engines.tap"; rc=1; }
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          grep -Fx '# pass 5' "$RUNNER_TEMP/engines.tap"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/engines.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1

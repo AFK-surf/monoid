@@ -321,6 +321,8 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   let keys = strs(jget(request,"keys"))
   if keys.length() == 0 { return Err(why_in(self.lang,"badRequest",[("detail","no chat named")])) }
   for k in keys { if k == "" || k.to_bytes().length() > 400 { return Err(why_in(self.lang,"badRequest",[("detail","not a chat's key")])) } }
+  // (what earlier hand-overs here kept that is done with let go: of these chats, all of it)
+  self.recycle(w,keys)
   let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
   let live = live_of(db,keys)
   db.close()
@@ -436,7 +438,12 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
   let ws = jstr(meta,"ws")
   let r = db.tx_err(fn(t : sql_db::Db) -> Result[Unit,String] {
     let kept = match station_store::load_handover_in(t,id) { Ok(k) => k; Err(e) => return Err(e.message) }
-    let note = match kept { Some(raw) => match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => return Err(e) }; None => base_codec::json_obj([]) }
+    let note = match kept {
+      Some(raw) => match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => return Err(e) }
+      // (shown, and what maps it let go since (handover_recycle.pion): refused, never put in without it)
+      None if jstr(meta,"step") == "shown" => return Err(why_in(self.lang,"shownAlready",[]))
+      None => base_codec::json_obj([])
+    }
     // (a page asked again, its answer lost: not taken twice)
     if page != "" && jstr(note,"page") == page { return Ok(()) }
     let mut state = match base_codec::json_get(note,"state") {
@@ -529,6 +536,11 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
     }
     Err(_) => ()
   }
+  // (what only a drop would undo let go now: a chat shown here is never dropped; its mapping stays for pages after it)
+  match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) {
+    Ok(d) => { let kept = keep_shown(d,id); d.close(); kept? }
+    Err(e) => return Err(e.message)
+  }
   let shown = match with_step(meta,"shown") { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; base_codec::json_obj_set(c,"shownAt",base_codec::json_int64(clock_now_ms(w))); base_codec::json_obj(c) }; o => o }
   save_meta(self.data,id,shown)?
   let _ = upkeep_rm_rf_one_fs(handover_dir(self.data).as_cstr(),(handover_dir(self.data) + "/in/" + id).as_cstr(),-1,30000)
@@ -565,7 +577,8 @@ fn HandIns::drop(self : HandIns, w : World, id : String, meta : base_codec::Json
   save_meta(self.data,id,with_step(meta,"dropped"))
 }
 
-// At start: a hand-over still coming here when this station stopped is dropped (its sender asks again or fails it).
+// At start: a hand-over still coming here when this station stopped is dropped (its sender asks again or fails it);
+// what shown ones kept and are done with let go (handover_recycle.pion).
 pub fn HandIns::settle(self : HandIns, w : World) -> Unit {
   let dir = handover_dir(self.data) + "/in"
   if !fs_mkdir_p(w,dir) { return }
@@ -577,4 +590,5 @@ pub fn HandIns::settle(self : HandIns, w : World) -> Unit {
       _ => ()
     }
   }
+  self.recycle(w,[])
 }

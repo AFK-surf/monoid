@@ -221,3 +221,25 @@ test "workspace_manifest is deterministic, native mount check works, and compare
   debug_assert(stat(src + "/sub/a.txt").kind == 2, "source tree preserved after tamper rejection")
   debug_assert(remove_tree_under_root("/tmp", base).is_ok(), "cleanup")
 }
+
+test "a shown hand-over keeps what maps it and lets go of what only a drop would undo" {
+  let note = base_codec::json_obj([
+    ("state",base_codec::json_obj([("from",base_codec::json_str("a")),("threads",base_codec::json_arr([base_codec::json_obj([("remote",base_codec::json_int(1)),("local",base_codec::json_int(7))])])),("profiles",base_codec::json_obj([("cc",base_codec::json_str("cc"))])),("rows",base_codec::json_arr([base_codec::json_int(1)])),("entries",base_codec::json_arr([base_codec::json_int(2)])),("before",base_codec::json_arr([base_codec::json_int(3)])),("sessions",base_codec::json_arr([base_codec::json_str("k")]))])),
+    ("counts",base_codec::json_obj([("sessions",base_codec::json_int(1))])),("page",base_codec::json_str("p9")),
+  ])
+  let kept = shown_note(note)
+  let state = jget(kept,"state")
+  debug_assert(base_codec::json_stringify(jget(state,"threads")) == base_codec::json_stringify(jget(jget(note,"state"),"threads")),"kept as shown")
+  debug_assert(base_codec::json_stringify(jget(state,"profiles")) == "{\"cc\":\"cc\"}","kept as shown")
+  for k in ["rows","entries","before","sessions"] { debug_assert(base_codec::json_stringify(jget(state,k)) == "[]","undo list emptied") }
+  debug_assert(jstr(kept,"page") == "p9","kept as shown")
+  debug_assert(base_codec::json_stringify(jget(kept,"counts")) == "{\"sessions\":1}","kept as shown")
+}
+
+test "a shown hand-over is let go once old, its chat gone from here, or begun again; kept for its tail before" {
+  let meta = base_codec::json_obj([("keys",base_codec::json_arr([base_codec::json_str("k1")])),("shownAt",base_codec::json_int64(1000L))])
+  debug_assert(!shown_done(meta,1000L + 60000L,["k1"],[]),"when let go")
+  debug_assert(shown_done(meta,1000L + 86400000L,["k1"],[]),"when let go")
+  debug_assert(shown_done(meta,2000L,[],[]),"when let go")
+  debug_assert(shown_done(meta,2000L,["k1"],["k1"]),"when let go")
+}

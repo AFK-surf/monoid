@@ -4,6 +4,7 @@ import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
+import "station_common"
 import "station_ops"
 
 // Moving chats to another station of the workspace and back (station/src/move/: routes.ts, scheduler.ts, chats.ts),
@@ -27,8 +28,9 @@ pub enum MoveAsk {
 }
 
 pub enum MoveTurn {
-  // Hand chats to a station: it, what it is called, the workspace, the chats ("": every one here), who asked.
-  Go(String,String,String,String,String)
+  // Hand chats to a station: it, what it is called, the workspace, the chats ("": every one here), who asked, whether
+  // what they need goes first (`withNeeds`: a login they run on lent there).
+  Go(String,String,String,String,String,Bool)
   // Ask a station to hand a chat back: it, what it is called, the workspace, the chat, who asked.
   Back(String,String,String,String,String)
   // Another station asking this one to hand a chat back to it.
@@ -41,6 +43,8 @@ pub struct MoveHandle {
   turns : Channel[MoveTurn]
   // "busy" while a turn is under way, "moving" the item it is at, "last" the last turn (all JSON).
   state : Mutex[Map[String,String]]
+  // The share actor, which lends a login for a move (none: nothing is lent).
+  share : Option[host_upkeep::ShareHandle]
 }
 
 fn move_reply(status : Int, body : base_codec::Json) -> host_http::Reply { host_http::Reply::{status:status,body:base_codec::json_stringify(body)} }
@@ -132,8 +136,8 @@ pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
   self.turns.close()
 }
 
-pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> MoveHandle {
-  let h = MoveHandle::{asks:Channel::new(64),peers:Channel::new(64),turns:Channel::new(64),state:Mutex::new(Map::new())}
+pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None) -> MoveHandle {
+  let h = MoveHandle::{asks:Channel::new(64),peers:Channel::new(64),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share}
   match fs_read(w,data + "/move/turn.json") { Ok(t) => { let m = h.state.lock(); m.set("last",t); h.state.unlock() }; Err(_) => () }
   spawn(s,fn() -> Unit { h.front(w,data,plane) })
   spawn(s,fn() -> Unit { h.turn_loop(w,data,plane,box) })
@@ -153,8 +157,24 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
         match ins.answer(w,req) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
       } else if method == "move.open" {
         req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("on",base_codec::json_bool(true))]),None)))
+      } else if method == "move.arrived" {
+        // (what came there told: nothing here waits stopped for an item, so nothing goes on by it)
+        req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true)),("resumed",base_codec::json_arr([]))]),None)))
+      } else if method == "move.accounts" || method == "move.uses" || method == "move.setting.values" || method == "move.chats.live" {
+        match peer_accounts(w,data,plane,req,method) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
       } else if method == "move.back" {
-        if !h.take() { req.answer(Err(move_words(lang,"station.move.why.handingAlready",[]))) } else if !h.turns.send(Asked(req)) { req.answer(Err(move_words(lang,"station.move.why.stopping",[]))) }
+        // (a told step where the asker names one (move/told.ts): answered at once as under way, its end told after, the
+        // same asked again answered as it stands; never inside the request, which a Node asker waits on 30 s at most)
+        let told = match base_codec::json_parse(req.request) { Ok(j) => field(j,"told"); Err(_) => "" }
+        let step = if told == "" { base_codec::json_null() } else { h.get("told:" + req.peer + "\n" + told) }
+        if field(step,"state") == "running" { req.answer(Ok(host_mesh::PeerAnswer::of(under(told),None))) }
+        else if field(step,"state") == "ended" { if field(step,"error") != "" { req.answer(Err(field(step,"error"))) } else { req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None))) } }
+        else if !h.take() { req.answer(Err(move_words(lang,"station.move.why.handingAlready",[]))) }
+        else {
+          if told != "" { h.set("told:" + req.peer + "\n" + told,base_codec::json_obj([("state",base_codec::json_str("running"))])) }
+          if !h.turns.send(Asked(req)) { req.answer(Err(move_words(lang,"station.move.why.stopping",[]))) }
+          else if told != "" { req.answer(Ok(host_mesh::PeerAnswer::of(under(told),None))) }
+        }
       } else if method == "session.read" {
         let (_,home) = here_of(plane)
         match read_for_peer(data,home,req) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
@@ -178,10 +198,10 @@ fn MoveHandle::front(self : MoveHandle, w : World, data : String, plane : host_m
     let lang = host_upkeep::config_lang(w,data)
     match next {
       None => break
-      Some(Page(ws,q,done)) => { let _ = done.send(self.page(lang,data,plane,ws,q)) }
+      Some(Page(ws,q,done)) => { let _ = done.send(self.page(w,lang,data,plane,ws,q)) }
       Some(Start(back,ws,body,by,done)) => { let _ = done.send(self.begin(lang,plane,ws,back,body,by)) }
       Some(MoveAsk::List(ws,q,done)) => { let _ = done.send(moved_list(data,plane,ws,q)) }
-      Some(MoveAsk::Tool(args,session,ws,rid,done)) => answer(rid,self.tool(lang,data,plane,session,ws,args),done)
+      Some(MoveAsk::Tool(args,session,ws,rid,done)) => answer(rid,self.tool(w,lang,data,plane,session,ws,args),done)
       Some(MoveAsk::Send(read,station,ws,request,rid,done)) => {
         let sent = match base_codec::json_parse(request) { Ok(r) => ask_station(lang,plane,ws,station,r,None); Err(e) => Err(e) }
         answer(rid,match sent { Ok(a) => Ok(if read { field(a,"text") } else { "Sent." }); Err(e) => Err((if read { "not read from station " + station + ": " } else { "not sent: " }) + e) },done)
@@ -194,14 +214,14 @@ fn MoveHandle::front(self : MoveHandle, w : World, data : String, plane : host_m
 // station_move (tools/move.ts) for session `session` of workspace `ws`: `plan` and `status` a summary (`module`,
 // `after` and `limit` a page of one module's items), `move` and `back` one item's turn as a person's. `all` is confirmed
 // once on an owner or admin card in the app, which this station does not show yet: refused before anything moves.
-fn MoveHandle::tool(self : MoveHandle, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, session : String, ws : String, raw : String) -> Result[String,String] {
+fn MoveHandle::tool(self : MoveHandle, w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, session : String, ws : String, raw : String) -> Result[String,String] {
   let args = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return Err("invalid arguments") }
   let action = field(args,"action").trim()
   let to = field(args,"to").trim()
   let all = match base_codec::json_get(args,"all") { Some(Bool(true)) => true; _ => false }
   if action == "move" || action == "back" {
     if all { return Err("moving all of a station is confirmed by an owner or admin in the app's move page; ask one of them to move it there") }
-    let fields : Array[(String,base_codec::Json)] = [(if action == "back" { "from" } else { "to" },base_codec::json_str(to)),("module",base_codec::json_str(if field(args,"module") == "" { "chats" } else { field(args,"module") })),("item",base_codec::json_str(field(args,"item")))]
+    let fields : Array[(String,base_codec::Json)] = [(if action == "back" { "from" } else { "to" },base_codec::json_str(to)),("module",base_codec::json_str(if field(args,"module") == "" { "chats" } else { field(args,"module") })),("item",base_codec::json_str(field(args,"item"))),("withNeeds",base_codec::json_get(args,"withNeeds").unwrap_or(base_codec::json_bool(false)))]
     let r = self.begin(lang,plane,ws,action == "back",base_codec::json_stringify(base_codec::json_obj(fields)),session)
     return if r.status == 202 { Ok(base_codec::json_stringify(base_codec::json_obj([("underWay",base_codec::json_bool(true)),("say",base_codec::json_str("station_move " + action + " is under way: station_move status shows where each item stands, and its last says what came of it."))]))) } else { match base_codec::json_parse(r.body) { Ok(j) => Err(field(j,"error")); Err(_) => Err(r.body) } }
   }
@@ -209,7 +229,7 @@ fn MoveHandle::tool(self : MoveHandle, lang : host_upkeep::Words, data : String,
   if action != "plan" && action != "status" { return Err("action is plan, status, move, back or stop") }
   let module = field(args,"module")
   let limit = match base_codec::json_get(args,"limit") { Some(Num(n,_)) => n.to_int(); _ => 1 }
-  let page = self.page_of(lang,data,plane,ws,to,module,field(args,"after"),limit)
+  let page = self.page_of(w,lang,data,plane,ws,to,module,field(args,"after"),limit)
   if page.status != 200 { return Err(page.body) }
   if module != "" { return Ok(page.body) }
   let p = match base_codec::json_parse(page.body) { Ok(j) => j; Err(e) => return Err(e) }
@@ -218,20 +238,21 @@ fn MoveHandle::tool(self : MoveHandle, lang : host_upkeep::Words, data : String,
   Ok(base_codec::json_stringify(base_codec::json_obj([("summary",base_codec::json_obj([("modules",base_codec::json_obj(modules)),("moving",base_codec::json_get(p,"moving").unwrap_or(base_codec::json_null())),("last",base_codec::json_get(p,"last").unwrap_or(base_codec::json_null()))]))])))
 }
 
-fn MoveHandle::page(self : MoveHandle, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, asked : String, q : String) -> host_http::Reply {
+fn MoveHandle::page(self : MoveHandle, w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, asked : String, q : String) -> host_http::Reply {
   let limit = match sql_db::parse_int64_strict(query_of(q,"limit")) { Some(n) => n.to_int(); None => 50 }
-  self.page_of(lang,data,plane,asked,query_of(q,"to"),query_of(q,"module"),query_of(q,"after"),limit)
+  self.page_of(w,lang,data,plane,asked,query_of(q,"to"),query_of(q,"module"),query_of(q,"after"),limit)
 }
 
-fn MoveHandle::page_of(self : MoveHandle, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, asked : String, given : String, module : String, after : String, limit : Int) -> host_http::Reply {
-  let (_,home) = here_of(plane)
+fn MoveHandle::page_of(self : MoveHandle, w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, asked : String, given : String, module : String, after : String, limit : Int) -> host_http::Reply {
+  let (here,home) = here_of(plane)
   let ws = if asked == "" { home } else { asked }
   let to = match station_of(plane,ws,given) { Some(p) => { let (id,_) = p; id }; None => given }
   let read = host_upkeep::MoveRead::{to:to,module:if module == "" { None } else { Some(module) },after:if after == "" { None } else { Some(after) },limit:limit}
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return move_error(500,e.message) }
   // (another workspace's turn is none of this viewer's: neither its chat nor who asked it)
   let mine = fn(j : base_codec::Json) -> base_codec::Json { if field(j,"ws") == ws { j } else { base_codec::json_null() } }
-  let page = host_upkeep::move_page(db,lang,home,read,ws,mine(self.get("moving")),mine(self.get("last")))
+  let name = fn(id : String) -> String { match station_of(plane,ws,id) { Some(p) => { let (_,n) = p; n }; None => id.slice(0,12) } }
+  let page = host_upkeep::move_page(w,data,db,lang,here,home,read,ws,mine(self.get("moving")),mine(self.get("last")),name)
   db.close()
   match page { Ok(p) => host_http::Reply::{status:200,body:p.to_json()}; Err(e) => move_error(500,e) }
 }
@@ -258,9 +279,10 @@ fn MoveHandle::begin(self : MoveHandle, lang : host_upkeep::Words, plane : host_
     // (a station that does not say moving is on there moves nothing: one from before, or switched off)
     Ok(open) => match base_codec::json_get(open,"on") { Some(Bool(true)) => (); _ => return move_error(409,move_words(lang,"station.move.offThere",[("station",name)])) }
   }
+  let with_needs = match base_codec::json_get(b,"withNeeds") { Some(Bool(true)) => true; _ => false }
   if !self.take() { return move_error(409,move_words(lang,"station.move.why.handingAlready",[])) }
   let sent = if back { self.turns.send(Back(to,name,home,item,by)) } else {
-    self.turns.send(Go(to,name,home,if all { "" } else { item },by))
+    self.turns.send(Go(to,name,home,if all { "" } else { item },by,with_needs))
   }
   if !sent { return move_error(503,"station is stopping") }
   move_reply(202,base_codec::json_obj([("ok",base_codec::json_bool(true))]))
@@ -268,11 +290,17 @@ fn MoveHandle::begin(self : MoveHandle, lang : host_upkeep::Words, plane : host_
 
 fn named(id : String) -> base_codec::Json { base_codec::json_str("chats " + id) }
 
-fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, how : String, station : String, by : String, done : Array[base_codec::Json], failed : base_codec::Json) -> Unit {
-  let last = base_codec::json_obj([
+// A told step's answer while it works (move/told.ts `isUnder`).
+fn under(told : String) -> base_codec::Json { base_codec::json_obj([("under",base_codec::json_bool(true)),("told",base_codec::json_str(told))]) }
+
+fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, how : String, station : String, by : String, done : Array[base_codec::Json], failed : base_codec::Json, lent : Array[String]) -> Unit {
+  let fields : Array[(String,base_codec::Json)] = [
     ("at",base_codec::json_int64(clock_now_ms(w))),("by",base_codec::json_str(by)),("how",base_codec::json_str(how)),("station",base_codec::json_str(station)),
     ("ws",base_codec::json_str(ws)),("done",base_codec::json_arr(done)),("refused",base_codec::json_arr([])),("stopped",base_codec::json_arr([])),("resumed",base_codec::json_arr([])),("failed",failed),
-  ])
+  ]
+  // (the logins lent for what went, as routes.ts says them: by their names)
+  if lent.length() > 0 { fields.push(("lent",station_common::json_str_arr(lent))) }
+  let last = base_codec::json_obj(fields)
   self.set("last",last)
   self.set("moving",base_codec::json_null())
   let _ = fs_mkdir_p(w,data + "/move")
@@ -339,32 +367,42 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
     wait = 60000L
     let lang = host_upkeep::config_lang(w,data)
     match next {
-      Some(Go(to,_,_,_,_)) | Some(Back(to,_,_,_,_)) => settle(w,data,plane,box,to)
+      Some(Go(to,_,_,_,_,_)) | Some(Back(to,_,_,_,_)) => settle(w,data,plane,box,to)
       Some(Asked(req)) => settle(w,data,plane,box,req.peer)
       None => ()
     }
     match next {
       None => break
-      Some(Go(to,name,ws,item,by)) => {
+      Some(Go(to,name,ws,item,by,with_needs)) => {
         let (_,home) = here_of(plane)
         let chats = if item != "" { [item] } else { chats_here(data,home,ws) }
         let done : Array[base_codec::Json] = []
+        let lent : Array[String] = []
         let mut failed = base_codec::json_null()
         for key in chats {
-          match self.hand(w,data,plane,box,to,name,ws,key) {
+          let went = match if with_needs { self.lend_needs(w,data,plane,ws,to,key) } else { Ok([]) } {
+            Ok(names) => { for n in names { if !lent.contains(n) { lent.push(n) } }; self.hand(w,data,plane,box,to,name,ws,key) }
+            Err(e) => Err(e)
+          }
+          match went {
             Ok(_) => done.push(named(key))
-            Err(e) => { failed = base_codec::json_obj([("item",named(key)),("error",base_codec::json_str(e))]); break }
+            Err(e) => {
+              failed = base_codec::json_obj([("item",named(key)),("error",base_codec::json_str(e))])
+              // (a login lent for it alone this turn taken back: it did not go)
+              if with_needs { self.lent_back(w,data,plane,ws,key,true) }
+              break
+            }
           }
         }
-        self.ended(w,data,ws,"move",to,by,done,failed)
+        self.ended(w,data,ws,"move",to,by,done,failed,lent)
       }
       Some(Back(from,_,ws,key,by)) => {
         self.set("moving",base_codec::json_obj([("module",base_codec::json_str("chats")),("id",base_codec::json_str(key)),("label",base_codec::json_str(key)),("progress",base_codec::json_null()),("waits",base_codec::json_str("station")),("ws",base_codec::json_str(ws))]))
         let (here,_) = here_of(plane)
         let r = ask_station(lang,plane,ws,from,base_codec::json_obj([("method",base_codec::json_str("move.back")),("workspace",base_codec::json_str(ws)),("module",base_codec::json_str("chats")),("id",base_codec::json_str(key)),("to",base_codec::json_str(here))]),None)
         match r {
-          Ok(_) => self.ended(w,data,ws,"back",from,by,[named(key)],base_codec::json_null())
-          Err(e) => self.ended(w,data,ws,"back",from,by,[],base_codec::json_obj([("item",named(key)),("error",base_codec::json_str(e))]))
+          Ok(_) => { self.lent_back(w,data,plane,ws,key,false); self.ended(w,data,ws,"back",from,by,[named(key)],base_codec::json_null(),[]) }
+          Err(e) => self.ended(w,data,ws,"back",from,by,[],base_codec::json_obj([("item",named(key)),("error",base_codec::json_str(e))]),[])
         }
       }
       Some(Asked(req)) => {
@@ -377,7 +415,20 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         let m = self.state.lock()
         let _ = m.remove("busy")
         self.state.unlock()
-        match r { Ok(_) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None))); Err(e) => req.answer(Err(e)) }
+        let told = field(request,"told")
+        if told == "" {
+          match r { Ok(_) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None))); Err(e) => req.answer(Err(e)) }
+        } else {
+          // (its end kept for an ask of it again, then told: one told end lost, the asker asks again past its silence)
+          let ended : Array[(String,base_codec::Json)] = [("state",base_codec::json_str("ended"))]
+          let tell : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("move.told")),("workspace",base_codec::json_str(req.workspace)),("told",base_codec::json_str(told)),("ended",base_codec::json_bool(true))]
+          match r {
+            Ok(_) => tell.push(("result",base_codec::json_obj([("ok",base_codec::json_bool(true))])))
+            Err(e) => { ended.push(("error",base_codec::json_str(e))); tell.push(("error",base_codec::json_str(e))) }
+          }
+          self.set("told:" + req.peer + "\n" + told,base_codec::json_obj(ended))
+          match ask_station(lang,plane,req.workspace,req.peer,base_codec::json_obj(tell),None) { Err(e) => io_eprintln(w,"move: the end of a step not told yet: " + e); Ok(_) => () }
+        }
       }
     }
   }
