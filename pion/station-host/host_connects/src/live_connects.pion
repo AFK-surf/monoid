@@ -364,7 +364,7 @@ pub fn start_live_connects(
   let running : Map[String, Worker] = Map::new()
   let paused : Map[String, Bool] = Map::new()
   let comma = CommaRun::{bridge:comma_bridge,host:comma_host,stop:stop}
-  run_connects(w, s, data, handle, inbound, on_change, running, paused, comma)
+  run_connects(w, s, data, handle, inbound, on_change, running, paused, Some(comma))
   match comma_bridge {
     Some(bridge) => {
       let sup_h = handle.clone()
@@ -424,7 +424,8 @@ pub fn start_live_connects(
       }
       // (every one the registry lists that config.json no longer has let go, whether a worker ran it or not)
       for id in registered(handle) { if !now.contains(id) { handle.unregister_channel(id) } }
-      run_connects(w, s, data, handle, inbound, on_change, kept, held, comma)
+      // (a Comma connect not among them: the Comma supervisor alone starts one added since)
+      run_connects(w, s, data, handle, inbound, on_change, kept, held, None)
       let _ = on_change.send(true)
     }
     while !host_runtime::cancelled(stop) {
@@ -498,7 +499,8 @@ fn moving_away(w : World, data : String) -> Array[String] {
   out
 }
 
-// The connects of config.json not run yet (`running`) nor paused registered, and a worker started for each enabled one.
+// The connects of config.json not run yet (`running`) nor paused registered, and a worker started for each enabled one;
+// Comma's only as the station starts (`comma`), those added after started by the Comma supervisor alone.
 fn run_connects(
   w : World,
   s : Scope,
@@ -508,13 +510,14 @@ fn run_connects(
   on_change : Channel[Bool],
   running : Map[String, Worker],
   paused : Map[String, Bool],
-  comma : CommaRun,
+  comma : Option[CommaRun],
 ) -> Unit {
   let configs = read_connects_config(w, data)
   let away = moving_away(w, data)
   for cfg in configs {
     // (one whose move to another station is not settled yet takes nothing here: that one may hold it already)
     if running.contains(cfg.id) || paused.contains(cfg.id) || away.contains(cfg.id) { continue }
+    if cfg.kind == "comma" && comma is None { continue }
     let kind_enum = match cfg.kind {
       "slack" => connects_proto::ConnectKind::Slack
       "feishu" => connects_proto::ConnectKind::Feishu
@@ -554,16 +557,19 @@ fn run_connects(
     }
     // (a Comma connect runs for as long as the station does: a whole move takes none)
     if cfg.enabled && cfg.kind == "comma" && cfg.comma_server != "" && cfg.comma_token != "" {
-      match comma.bridge {
-        Some(bridge) => {
-          let h = handle.clone()
-          let c = cfg
-          let b = bridge.clone()
-          let hi = comma.host.unwrap_or(CommaHostInfo::default())
-          let stop = comma.stop
-          spawn(s, fn() -> Unit {
-            run_comma_worker(w, data, move c, move hi, move h, move b, on_change, stop)
-          })
+      match comma {
+        Some(run) => match run.bridge {
+          Some(bridge) => {
+            let h = handle.clone()
+            let c = cfg
+            let b = bridge.clone()
+            let hi = run.host.unwrap_or(CommaHostInfo::default())
+            let stop = run.stop
+            spawn(s, fn() -> Unit {
+              run_comma_worker(w, data, move c, move hi, move h, move b, on_change, stop)
+            })
+          }
+          None => ()
         }
         None => ()
       }

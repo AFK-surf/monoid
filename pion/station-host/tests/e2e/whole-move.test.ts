@@ -6,13 +6,16 @@
 // goes; one asked again after a refused connect binds it to the login it moved before; one taken up again leaves a
 // sign-in renewed there as it is; a connect moved there and back keeps one record of its last hand-over; a connect bound to
 // a copy of a login of the station it goes to is bound to that login there, as that station names it now, and stays here
-// once it no longer hosts it. Under scripts/native.ts run (mesh runner
+// once it no longer hosts it; a station taking a connect keeps
+// one worker of its Comma connect, there as it started or added since. Under scripts/native.ts run (mesh runner
 // archive-rs reader launcher), as fault-replica-retire-move.test.ts.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
 import { join } from "node:path";
 import { test } from "node:test";
 import { FakeFeishu } from "../../../../station/test/feishu-fake.ts";
+import { WebSocketServer } from "../../../../station/node_modules/ws/wrapper.mjs";
 import { setupRetireHarness, skip, closers, pair, readJson, rows, given, movePage, http } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
@@ -343,4 +346,43 @@ test("a move asked again keeps a connect here once the station it goes to no lon
   // what the move before kept of its id there let go
   assert.ok(!JSON.stringify(readJson(join(a.data, "move/accounts-mapped.json")) ?? {}).includes("p-2"));
   await stop();
+});
+
+// A station that takes a Feishu connect runs its connects again; its Comma connect keeps the one worker it has (the Comma
+// supervisor's alone), whether it was there as the station started or added since.
+for (const hot of [false, true]) test("a station taking a connect keeps one worker of its Comma connect " + (hot ? "added since it started" : "there as it started"), { skip, timeout: 60_000 }, async () => {
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  closers.push(() => { for (const c of server.clients) c.terminate(); server.close(); });
+  const hello = new Set<string>();
+  server.on("connection", (socket: any, req: any) => {
+    socket.on("message", (bytes: any) => {
+      const msg = JSON.parse(String(bytes));
+      if (msg.method === "task.hello") hello.add(String(req.headers["x-salix-connector-instance-id"]));
+      if (msg.type === "request") socket.send(JSON.stringify({ id: msg.id, type: "response", result: {} }));
+    });
+    socket.send(JSON.stringify({ type: "connected", connector_run_id: "run_1", device_id: "dev_1", product: "cft" }));
+  });
+  await once(server, "listening");
+  const cm = { id: "cm", kind: "comma", enabled: true, comma: { server: "http://127.0.0.1:" + (server.address() as any).port, token: "fixture" } };
+  const f = { id: "f", kind: "feishu", enabled: false, feishu: { appId: "fixture", appSecret: "fixture" } };
+  const { a, b, stations: [source, dest] } = await pair(["source", "dest"], [{ profiles: [], connects: [f] }, { profiles: [], connects: hot ? [] : [cm] }]);
+  const log = () => `${source.err().slice(-600)}\n${dest.err().slice(-600)}`;
+  if (hot) {
+    const file = join(b.data, "config.json");
+    writeFileSync(file, JSON.stringify({ ...readJson(file), connects: [cm] }));
+    const edit = await http(dest.door, "/admin-api/connects/cm", { method: "PUT", body: { name: "Fixture" } });
+    assert.equal(edit.status, 200, edit.text);
+  }
+  await given("one Comma worker ready", () => hello.size === 1, log);
+  assert.equal(server.clients.size, 1);
+  const moved = await http(source.door, "/admin-api/move", { body: { all: true, to: b.id } });
+  assert.equal(moved.status, 202, moved.text);
+  const last = await given("the whole move ended", ended(source.door, b.id), log, 30_000);
+  assert.equal(last.failed, null, JSON.stringify(last));
+  await given("the Feishu connect there", async () => (await http(dest.door, "/admin-api/connects")).json?.connects?.some((c: any) => c.id === "f@" + a.id), log);
+  // (a second worker, started as the connects ran again, says hello at once: given its time before counting)
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(server.clients.size, 1, "one Comma socket");
+  assert.equal(hello.size, 1, "the Comma worker it had");
+  await Promise.all([source.stop(), dest.stop()]);
 });
