@@ -1,5 +1,6 @@
 // What `secure.*` answers have in common on every platform (`core_secure_apple.m`, `core_secure_win.c`,
-// `core_secure_posix.c`: exactly one of them is built into a program, so this header's statics are that file's own).
+// `core_secure_posix.c`, `core_secure_android.c`: exactly one of them is built into a program, so this header's
+// statics are that file's own).
 //
 // The calls are still.fail's `secure.*` (client/core-ts hosts/bridge.ts; apps/mbui/src/host/apple_core.mm,
 // win_core.c, linux_core.c answer them for the Hermes core), made here by the Pion core (`src/secure.pion`) through
@@ -56,7 +57,11 @@ typedef struct cs_frame {
 static pthread_mutex_t cs_lock = PTHREAD_MUTEX_INITIALIZER;
 static cs_frame *cs_first, *cs_last;
 // Held across what changes what is kept and what a delete marks: a migration's write-back (with its look at the mark),
-// a set's write and its taking the mark away, and a delete. Never across what asks the person.
+// a set's write and its taking the mark away, and a delete. Never across what asks the person. (`core_secure_posix.c`
+// answers every call on the core's thread and migrates nothing, so it never takes it: GCC's `-Wunused-variable`.)
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((unused))
+#endif
 static pthread_mutex_t cs_keep_lock = PTHREAD_MUTEX_INITIALIZER;
 // Bumped by open and close: an answer to a call made under another is dropped.
 static uint64_t cs_gen = 1;
@@ -144,7 +149,11 @@ static void cs_answer(uint64_t gen, int64_t id, const char *json, const char *er
   mb_core_wake();
 }
 
-// `{"sizes":[…]}` of `n` values (`lens[i]`, or -1 where `got[i]` is 0), malloc'd.
+// `{"sizes":[…]}` of `n` values (`lens[i]`, or -1 where `got[i]` is 0), malloc'd. (core_secure_android.c has its
+// sizes from Java.)
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((unused))
+#endif
 static char *cs_sizes_json(size_t n, const size_t *lens, const int *got) {
   size_t cap = 16 + n * 24;
   char *j = (char *)malloc(cap);
@@ -205,7 +214,9 @@ static int32_t cs_open(const char *dir, int64_t dir_len) {
   return *d ? 1 : 0;
 }
 
-void pion_core_secure_close(void) {
+// What is queued dropped, and every answer still to come of calls made before (a platform's own close calls it last:
+// CORE_SECURE_OWN_CLOSE).
+static void cs_close(void) {
   cs_frame *left;
   pthread_mutex_lock(&cs_lock);
   cs_gen++;
@@ -219,6 +230,10 @@ void pion_core_secure_close(void) {
     left = next;
   }
 }
+
+#ifndef CORE_SECURE_OWN_CLOSE
+void pion_core_secure_close(void) { cs_close(); }
+#endif
 
 void *pion_core_secure_take(int64_t *out_len) {
   pthread_mutex_lock(&cs_lock);

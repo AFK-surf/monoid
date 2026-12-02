@@ -2007,7 +2007,7 @@ pub fn panel_row_in_node(@view.View) -> @ui.Style
 pub fn panel_row_node(@view.View, () -> String, () -> Unit, icon? : () -> String, note? : () -> String, end? : String, danger? : Bool, plain? : Bool, loc~ : SourceLoc) -> Unit
 
 #callsite(autofill(loc))
-pub fn panel_row_opens_node(@view.View, () -> String, (Anchor) -> Unit, icon? : () -> String, note? : () -> String, loc~ : SourceLoc) -> Unit
+pub fn panel_row_opens_node(@view.View, () -> String, (Anchor) -> Unit, made? : (@view.View) -> Unit, icon? : () -> String, note? : () -> String, loc~ : SourceLoc) -> Unit
 
 #callsite(autofill(loc))
 pub fn panel_rule_node(@view.View, loc~ : SourceLoc) -> Unit
@@ -3184,7 +3184,7 @@ pub fn ui_theme_now() -> @ui.Theme
 pub fn untitled_clear_node(@view.View) -> @ui.Style
 
 #callsite(autofill(loc))
-pub fn update_key_node(@view.View, TipLayer, Double, Double, () -> String, () -> String, () -> Bool, () -> Double??, () -> Unit, offered? : () -> Bool, loc~ : SourceLoc) -> Unit
+pub fn update_key_node(@view.View, TipLayer, Double, Double, () -> String, () -> String, () -> Bool, () -> Double??, () -> Unit, loc~ : SourceLoc) -> Unit
 
 #callsite(autofill(loc))
 pub fn updating_mark_node(@view.View, Double, () -> Int64, loc~ : SourceLoc) -> Unit

@@ -72,5 +72,39 @@ if [ -n "${MBUI_IN_LINUX_SH:-}" ]; then
   }
   return 0 2>/dev/null || exit 0
 fi
+# STILLFAIL_UI=pion: the pure-Pion UI (pion/app/packages/stillfail_host_ts) on this app's core instead of mbui's
+# build: src/host/linux_core.c over the engine and the shell as above, linked by pion/app/scripts/link-stillfail-ts.sh
+# into out/pion-ui/linux/stillfail with them and the core's bytecode beside it (build | run | core).
+case ${STILLFAIL_UI:-mbui} in
+  mbui) ;;
+  pion)
+    [ "$APP" = stillfail ] || { echo "linux.sh: STILLFAIL_UI=pion builds APP=stillfail alone" >&2; exit 1; }
+    t=linux-$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')
+    engine=$(cd "$SF_SRC" && node scripts/native.ts path engine $t) || exit 1
+    shell=$(cd "$SF_SRC" && node scripts/native.ts path shell $t) || exit 1
+    dir=$A/out/pion-ui/linux
+    core() { HERMESC="$engine/hermesc" bash "$AD/core.sh" hermes; }
+    case ${1:-build} in
+      build)
+        [ "${MBUI_LINUX_CORE:-1}" = 0 ] || core || exit 1
+        mkdir -p "$dir"
+        # shellcheck disable=SC2046 # pkg-config's flags, each a word
+        ${CC:-cc} -O2 -c "$A/src/host/linux_core.c" -I"$A/engine" -I"$MBUI_DIR/src/host" $(pkg-config --cflags libsecret-1) \
+          -o "$dir/linux_core.o" || exit 1
+        # shellcheck disable=SC2046
+        sh "$SF_SRC/pion/app/scripts/link-stillfail-ts.sh" linux "$dir/stillfail" "$dir/linux_core.o" \
+          -L"$engine" -L"$shell" -lstillfail_engine -lstillfail_shell $(pkg-config --libs libsecret-1) \
+          '-Wl,-rpath,$ORIGIN' || exit 1
+        # (the engine's libraries, ICU's it carries, and the shell, found beside the program as it loads)
+        cp "$engine"/lib*.so* "$shell/libstillfail_shell.so" "$dir/" || exit 1
+        [ "${MBUI_LINUX_CORE:-1}" = 0 ] || cp "$A/out/core/core.hbc" "$dir/" || exit 1
+        ls -la "$dir" ;;
+      run) cd "$dir" && exec ./stillfail ;;
+      core) core ;;
+      *) echo "linux.sh: STILLFAIL_UI=pion has build, run and core, not $1" >&2; exit 1 ;;
+    esac
+    exit 0 ;;
+  *) echo "linux.sh: STILLFAIL_UI is mbui or pion, not $STILLFAIL_UI" >&2; exit 1 ;;
+esac
 export MBUI_IN_LINUX_SH=1 MBUI_LINUX_HOOK="$AD/linux.sh"
 exec bash "$MBUI_DIR/scripts/linux.sh" "$@"

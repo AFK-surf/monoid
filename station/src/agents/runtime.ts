@@ -185,7 +185,7 @@ export function accountRestricted(text: string): boolean {
 const AUTH = ["unauthorized", "authenticat", "not logged in", "sign in", "log in", "api key", "permission_denied", "invalid credential", ...ACCOUNT_RESTRICTED];
 /// What they say when the provider turns away where the request comes from, whoever asks: its region. Only what says
 /// so: a 403 that does not is `denied`, its cause not known.
-const REFUSED = ["request not allowed", "unsupported_country", "unsupported country", "not available in your region", "region is not supported", "not authorized in this region"];
+const REFUSED = ["request not allowed", "unsupported_country", "unsupported country", "not available in your region", "region is not supported", "not authorized in this region", "user location is not supported"];
 /// What a 403 is answered with when the provider's CDN firewall blocks the address it comes from (its IP's reputation:
 /// a datacenter's, a shared proxy's, whatever region): its page (Cloudflare's, HTML where an API answer was due).
 const BLOCK_PAGE = ["<html", "<!doctype html", "attention required", "just a moment", "cloudflare"];

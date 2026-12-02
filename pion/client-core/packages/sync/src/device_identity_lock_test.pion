@@ -22,19 +22,9 @@ fn lock_topic_text(core : ClientCore, id : Int64) -> String {
   }
 }
 
-test "device identity: the lock topic trusts this device only by its base key's id, and it signs only by its signing key" {
-  let rt = effect::Runtime::new()
-  let sim_db = SimAccountDb::new(rt)
-  let db = match sql::Sql::open(sim_db.sh, "device-identity-lock") {
-    sql::SqlResult::Ok(d) => d
-    sql::SqlResult::Err(e) => panic("open: " + e.to_string())
-  }
-  let base_seed = make_seed(70)
-  let sign_seed = make_seed(90)
-  let other_sign_seed = make_seed(110)
-  let dev_id = base_id_of(base_seed)
-  let sign_key = ed25519_key_id(sign_seed)
-  let genesis = match sign_lock_entry(
+/// A workspace lock begun by `dev_id`'s person, listing it with its signing key `sign_key`.
+fn first_bind_genesis(dev_id : String, sign_seed : Bytes, sign_key : String) -> form::Json {
+  match sign_lock_entry(
     sign_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -75,6 +65,21 @@ test "device identity: the lock topic trusts this device only by its base key's 
     Ok(e) => e
     Err(e) => panic("genesis: " + e)
   }
+}
+
+test "device identity: the lock topic trusts this device only by its base key's id, and it signs only by its signing key" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "device-identity-lock") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open: " + e.to_string())
+  }
+  let base_seed = make_seed(70)
+  let sign_seed = make_seed(90)
+  let other_sign_seed = make_seed(110)
+  let dev_id = base_id_of(base_seed)
+  let sign_key = ed25519_key_id(sign_seed)
+  let genesis = first_bind_genesis(dev_id, sign_seed, sign_key)
   let root = match lock::entry_hash(genesis, native_lock_crypto()) {
     Ok(h) => h
     Err(_) => panic("root")
@@ -97,8 +102,10 @@ test "device identity: the lock topic trusts this device only by its base key's 
   debug_assert(sm0.locked && !sm0.me.confirmed && !sm0.signs, "unread keys: not trusted")
 
   // the lock's own device, its signing key read: trusted and signing
-  debug_assert(core.set_device_identity(dev_id, Some(sign_key)), "a change said")
-  debug_assert(!core.set_device_identity(dev_id, Some(sign_key)), "the same again is no change")
+  let held_13 = core.set_device_identity(dev_id, Some(sign_key))
+  debug_assert(held_13, "a change said")
+  let held_14 = !core.set_device_identity(dev_id, Some(sign_key))
+  debug_assert(held_14, "the same again is no change")
   let sm1 = core.current_safe_mode_view()
   debug_assert(sm1.locked && sm1.me.confirmed && sm1.signs, "on the lock: trusted and signing")
   debug_assert(sm1.me.device == Some(dev_id), "its device the base key's id")
@@ -117,7 +124,8 @@ test "device identity: the lock topic trusts this device only by its base key's 
   debug_assert(t1.contains(dev_id) && t1.contains("\"signs\":true"), "the lock topic says so: " + t1)
 
   // its signing key unreadable this run (None): still trusted, signs nothing
-  debug_assert(core.set_device_identity(dev_id, None), "the key let go is a change")
+  let held_15 = core.set_device_identity(dev_id, None)
+  debug_assert(held_15, "the key let go is a change")
   let sm2 = core.current_safe_mode_view()
   debug_assert(sm2.me.confirmed && !sm2.signs, "no key in hand: trusted, not signing")
 
@@ -143,4 +151,39 @@ test "device identity: the lock topic trusts this device only by its base key's 
   core.switch_workspace("ws-dev")
   debug_assert(core.current_safe_mode_view().signs, "switched back: signing again")
   core.stop()
+}
+
+test "set_device_identity: a first start's device, unknown until the mesh binds, trusted in the same run once it does" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "acct-first-bind") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let dev_id = base_id_of(make_seed(131))
+  let sign_seed = make_seed(132)
+  let sign_key = ed25519_key_id(sign_seed)
+  let genesis = first_bind_genesis(dev_id, sign_seed, sign_key)
+  let root = match lock::entry_hash(genesis, native_lock_crypto()) {
+    Ok(h) => h
+    Err(_) => panic("root")
+  }
+  let core = ClientCore::new("ws-dev", "ws-dev/st-1", rt, db, core_offline_transport(), fn() -> Unit {})
+  match core.apply_lock_chain([genesis], root) {
+    Ok(_) => ()
+    Err(e) => panic("apply genesis: " + e)
+  }
+  core.set_viewer("alice@example.com", sub="alice", role="owner")
+  // the lock subscribed, the signing key read, the base key not made yet (the mesh makes it as it binds)
+  let t0 = lock_topic_text(core, 1L)
+  let held_16 = core.set_device_identity("", Some(sign_key))
+  debug_assert(held_16, "the signing key read: a change")
+  debug_assert(!core.current_safe_mode_view().me.confirmed, "no base key yet: not trusted")
+  // the mesh bound and gave its id (core_runtime `publish_mesh_device_id`): trusted, in this same run
+  let held_17 = core.set_device_identity(dev_id, Some(sign_key))
+  debug_assert(held_17, "the mesh's id: a change, so lock and vaults are told")
+  let sm = core.current_safe_mode_view()
+  debug_assert(sm.me.confirmed && sm.signs && sm.me.device == Some(dev_id), "trusted and signing once bound")
+  let t1 = lock_topic_text(core, 2L)
+  debug_assert(!t0.contains(dev_id) && t1.contains(dev_id) && t1.contains("\"signs\":true"), "the lock topic says so: " + t1)
 }

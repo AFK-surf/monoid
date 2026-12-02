@@ -577,6 +577,9 @@ pub struct ApplyFrameResult {
   pub person_changed : Array[(String, String, Int)]
   pub moved_ws_changed : Array[String]
   pub person_persist_failed : Bool
+  pub person_wakeup_sub : Option[String]
+  pub person_reply_root : Option[(String, String)]
+  pub person_retry : Option[(String, String)]
 }
 
 fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
@@ -588,6 +591,9 @@ fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
     person_changed: [],
     moved_ws_changed: [],
     person_persist_failed: false,
+    person_wakeup_sub: None,
+    person_reply_root: None,
+    person_retry: None,
   }
 }
 
@@ -1207,12 +1213,19 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
       _ => ()
     }
   } else if typ == "person_lock" && provider_eq(store.provider(), Provider::Stillfail) {
-    let (changed, moved_ws, persist_failed) = handle_person_lock_frame(store, station_rules_bridge::base_to_form(body), now_secs.to_double(), out)
+    let o = handle_person_lock_frame(store, station_rules_bridge::base_to_form(body), now_secs.to_double(), out)
     return ApplyFrameResult::{
       ..plain_frame_res(out),
-      person_changed: changed,
-      moved_ws_changed: moved_ws,
-      person_persist_failed: persist_failed,
+      person_changed: o.changed,
+      moved_ws_changed: o.moved_ws,
+      person_persist_failed: o.persist_failed,
+      person_wakeup_sub: o.wakeup_sub,
+      person_reply_root: o.reply_root,
+    }
+  } else if typ == "person_lock_retry" && provider_eq(store.provider(), Provider::Stillfail) {
+    return ApplyFrameResult::{
+      ..plain_frame_res(out),
+      person_retry: parse_person_lock_retry_form(store, station_rules_bridge::base_to_form(body)),
     }
   }
   plain_frame_res(out)

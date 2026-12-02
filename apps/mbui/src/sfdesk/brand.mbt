@@ -67,16 +67,6 @@ fn rail_update_said(src : Source) -> (String, String) {
 }
 
 ///|
-/// Whether the rail's update key is in its offered stage (download icon) rather than ready (update arrow-in-ring).
-fn rail_update_offered() -> Bool {
-  if rail_app_update_shown() {
-    update_now() is Offered(_, waiting=_) || (@sfbase.stale_build_now() && !(update_now() is (Coming(_, _) | Installing(_))))
-  } else {
-    true
-  }
-}
-
-///|
 /// Download progress for the rail's update key (`Some(Some(p))` known fraction, `Some(None)` unknown length, `None` not
 /// downloading).
 fn rail_update_coming() -> Double?? {
@@ -129,9 +119,6 @@ fn update_key_of(parent : @view.View, src : Source, tips : @sf.TipLayer) -> Unit
       }
     },
     fn() { update_pressed(src) },
-    offered=fn() {
-      update_now() is Offered(_, waiting=_) || (@sfbase.stale_build_now() && !(update_now() is (Coming(_, _) | Installing(_))))
-    },
   )
 }
 

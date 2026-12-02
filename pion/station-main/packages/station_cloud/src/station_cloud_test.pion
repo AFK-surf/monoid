@@ -2004,18 +2004,19 @@ test "FB-85: personal_vault_lock preserves sign_key for same-sub duplicate devic
     },
     verify_fn=vf,
   )
+  // Distinct subs sharing a device id use deterministic sorted-sub first-wins and must not mix historical sign_keys across accounts.
   match lock2.devices.get(shared_dev) {
     Some(d) => {
-      assert_true(d.sub == "bob")
+      assert_true(d.sub == "alice")
       match d.sign_key {
-        Some(k) => assert_true(k == sign_b)
+        Some(k) => assert_true(k == sign_a)
         None => assert_true(false)
       }
     }
     None => assert_true(false)
   }
   match lock2.sign_keys.get(shared_dev) {
-    Some(ks) => assert_true(ks.length() == 1 && ks[0] == sign_b)
+    Some(ks) => assert_true(ks.length() == 1 && ks[0] == sign_a)
     None => assert_true(false)
   }
 }

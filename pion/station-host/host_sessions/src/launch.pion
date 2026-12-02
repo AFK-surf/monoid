@@ -51,8 +51,7 @@ fn profile_config(w : World, data : String, id : String, runtime : String) -> Re
     if field(j,"id") != id { continue }
     if field(j,"runtime") != runtime && !has_name(string_items(prop(j,"runtimes")),runtime) { return Err("session profile has a different runtime") }
     match prop(j,"enabled") { Bool(false) => return Err("session profile disabled"); _ => () }
-    // Borrowed profiles need a current lease from their owner.
-    if prop(prop(j,"share"),"borrowed") is Bool(true) || field(prop(j,"share"),"role") == "user" { return Err("borrowed session needs an account lease") }
+    // (a borrowed copy runs on the login its host lends each process: borrow.pion)
     let access = prop(j,"access")
     let home = field(j,"home")
     if home == "" { return Err("session profile has no home") }
@@ -126,14 +125,14 @@ fn missing_runtime_error(runtime : String, prog : String) -> String {
   "⚠️ 无法启动 agent：此 station 尚未安装 " + label
 }
 
-fn plan(w : World, data : String, assets : String, port : Int, row : Map[String,base_codec::Json]) -> Result[(station_drivers::DriverLaunchSpec,String),String] {
+fn plan(w : World, data : String, assets : String, port : Int, row : Map[String,base_codec::Json], lent : Option[String]) -> Result[(station_drivers::DriverLaunchSpec,String),String] {
   let runtime = text_column(row,"runtime")
   let profile = profile_config(w,data,text_column(row,"profile"),runtime)?
   let home = home_workspace(w,data)
   if !session_member(w,data,optional(text_column(row,"ws"))) { return Err("station is not a member of the session workspace") }
-  if !station_drivers::allowed_in(profile,optional(text_column(row,"ws")),home) { return Err("profile unavailable in this workspace") }
+  if !station_drivers::allowed_in(profile,optional(text_column(row,"ws")),home) || !borrowed_serves(w,data,profile.id,optional(text_column(row,"ws")),home) { return Err("profile unavailable in this workspace") }
   let kind = match profile.runtime { Some(k) => k; None => return Err("unknown agent runtime") }
-  let external = if runtime == "claude" { claude_token(w,profile)? } else { None }
+  let external = if lent.is_some() { lent } else if runtime == "claude" { claude_token(w,profile)? } else { None }
   let cwd = optional(text_column(row,"cwd")).unwrap_or(text_column(row,"workspace"))
   let opts = station_drivers::OpenOptions::new(text_column(row,"key"),profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
   let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }

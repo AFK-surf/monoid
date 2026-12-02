@@ -12,6 +12,8 @@ fn ClientCore::apply_lock_chain_for_workspace(
   root_hash : String,
   now : Option[Double] = None,
   emit_rejected : Bool = true,
+  cloud_only : Bool = false,
+  from_station : Bool = false,
 ) -> Result[VerifiedWorkspaceLock, String] {
   let tell_rejected = fn(msg : String) -> Unit {
     if emit_rejected {
@@ -69,10 +71,26 @@ fn ClientCore::apply_lock_chain_for_workspace(
     tell_rejected(msg)
     return Err(msg)
   }
-  // Law 1: Genesis root pinning (anti-hijack). Once pinned to `G`, never accept any other root.
+  // Law 1: Genesis root pinning (anti-hijack). Once pinned to `G`, never accept any other root, but one the cloud alone
+  // keeps (`cloudOnly`, no station said it keeps it), which a station's own chain of another root that holds goes in
+  // place of (`views/lock.ts` `hold`'s `chosen(..., false)`); never the cloud's or anyone else's.
+  // Whether the lock held is the cloud's alone (`cloudOnly`), and what it is after this: none the moment a station's
+  // word holds, one asked so (`cloud_only`: a lock no station is named in, as the cloud took it), else as it was. Written
+  // with the chain, in its one write (`persist_lock_state_for_workspace`).
+  // (only ever from the cloud's alone to a station's on the same root, never back: `views/lock.ts` `hold`)
+  let same_root = match cur_root {
+    Some(pinned) => pinned == root_hash
+    None => false
+  }
+  let was_cloud_only = cur_root.is_some() && self.lock_cloud_only_marked(target_ws)
+  let next_cloud_only = if from_station { false } else if same_root { was_cloud_only } else { cloud_only }
+  let replacing = match cur_root {
+    Some(pinned) => if pinned != root_hash { from_station && was_cloud_only } else { false }
+    None => false
+  }
   match cur_root {
     Some(pinned) => {
-      if pinned != root_hash {
+      if pinned != root_hash && !replacing {
         let msg = "lock root mismatch: pinned to " + pinned + ", got " + root_hash
         tell_rejected(msg)
         return Err(msg)
@@ -80,6 +98,9 @@ fn ClientCore::apply_lock_chain_for_workspace(
     }
     None => ()
   }
+  let cur_state = if replacing { None } else { cur_state }
+  let cur_kept_entries : Array[form::Json] = if replacing { [] } else { cur_kept_entries }
+  let cur_kept_aside : Array[form::Json] = if replacing { [] } else { cur_kept_aside }
   if entries.length() == 0 {
     let msg = "empty lock chain"
     tell_rejected(msg)
@@ -128,6 +149,13 @@ fn ClientCore::apply_lock_chain_for_workspace(
           let msg = "lock rollback rejected: incoming max seq " + max_incoming_seq.to_string() + " < held seq " + cur_seq.to_string()
           tell_rejected(msg)
           return Err(msg)
+        }
+        // (nothing new, but a station's word that it keeps the lock the cloud alone kept: that written, or no answer)
+        if next_cloud_only != was_cloud_only {
+          match self.persist_lock_state_for_workspace(target_ws, cur_state, cur_root, cur_kept_entries, cur_kept_aside, cur_seen, cloud_only=next_cloud_only) {
+            Ok(_) => ()
+            Err(msg) => return Err(msg)
+          }
         }
         return verify_workspace_lock(cur_kept_entries, root_hash, votes=lock::Votes::Roles, now=now)
       }
@@ -294,7 +322,7 @@ fn ClientCore::apply_lock_chain_for_workspace(
 
       // Persist to SQLite FIRST before mutating in-memory lock state, digests, or bumping authGen/vaultGen.
       // If SQLite fails, memory stays at the prior committed state so retrying the same head succeeds cleanly.
-      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen) {
+      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen, cloud_only=next_cloud_only) {
         Ok(_) => ()
         Err(msg) => return Err(msg)
       }
@@ -374,11 +402,21 @@ fn ClientCore::apply_lock_chain_for_workspace(
           // BEFORE bumping `authGen` so all confirmed keys are preserved across the boundary!
           let _ = self.membership.reanchor_pending_auth_confirm(target_ws, next_ag)
         }
+        let gen_from = self.auth.workspace_auth_gen(target_ws)
         if sec_changed {
           let _ = self.auth.bump_workspace_and_vault(target_ws)
         } else {
           let _ = self.auth.bump_workspace(target_ws)
         }
+        // (the exact move this holding made, and the entries it put on the chain: a write of one of them stands
+        // across it, `fence_broken`; one that took this device out of trust or into safe mode moves no write on)
+        let newly : Array[String] = []
+        for i in 0..<v.chain.hashes.length() {
+          if kept_hashes.get(v.chain.hashes[i]).is_none() {
+            newly.push(v.chain.hashes[i])
+          }
+        }
+        self.note_lock_gen_move(target_ws, gen_from, self.auth.workspace_auth_gen(target_ws), enter_safe, newly)
         if enter_safe {
           self.pause_workspace_streams_if_unadmitted(target_ws)
           match self.on_credential_refresh {
@@ -569,25 +607,29 @@ fn ClientCore::handle_lock_event_for_workspace(
     None =>
     match head_genesis {
       Some(g) => if g.length() > 0 { g } else { "" }
-      None =>
-      match existing_root {
-        Some(r) => r
-        None => {
-          // Derive genesis root hash from seq=0 genesis entry on initial fetch/event
-          let mut derived = ""
-          let c = native_lock_crypto()
-          for i in 0..<form_entries.length() {
-            if lock_entry_seq(form_entries[i]) == 0 {
-              match lock::entry_hash(form_entries[i], c) {
-                Ok(h) => {
-                  derived = h
-                  break
-                }
-                Err(_) => ()
+      None => {
+        // The genesis the entries carry decides their root (a station's chain of its own root is that root's, which
+        // Law 1 then judges); only a tail without it is taken as of the root pinned here.
+        let mut derived = ""
+        let c = native_lock_crypto()
+        for i in 0..<form_entries.length() {
+          if lock_entry_seq(form_entries[i]) == 0 {
+            match lock::entry_hash(form_entries[i], c) {
+              Ok(h) => {
+                derived = h
+                break
               }
+              Err(_) => ()
             }
           }
+        }
+        if derived.length() > 0 {
           derived
+        } else {
+          match existing_root {
+            Some(r) => r
+            None => ""
+          }
         }
       }
     }
@@ -595,7 +637,8 @@ fn ClientCore::handle_lock_event_for_workspace(
   if root.length() == 0 {
     return Err("missing lock root")
   }
-  match self.apply_lock_chain_for_workspace(target_ws, form_entries, root, emit_rejected=emit_rejected) {
+  // (a station's word: a lock the cloud alone kept may give way to it; one it keeps is no longer the cloud's alone)
+  match self.apply_lock_chain_for_workspace(target_ws, form_entries, root, emit_rejected=emit_rejected, from_station=true) {
     Ok(_) => Ok(())
     Err(msg) => Err(msg)
   }

@@ -5,6 +5,7 @@ import "host_http"
 import "host_mesh"
 import "station_cloud"
 import "host_sessions"
+import "host_upkeep"
 import "host_runtime"
 import "sqlite_ffi"
 import "json"
@@ -78,7 +79,7 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
   }
   let signals = host_signal_fd()
   let watch = host_watch_dir(dir.as_cstr())
-  let channel = Launcher::{fd:control, ready:false, pending:"", carried:default_carried()}
+  let channel = Launcher::{fd:control, ready:false, pending:"", carried:Mutex::new(default_carried())}
   let ver = version(w,args)
   let result = if mcp < 0 || api < 0 || signals < 0 || watch < 0 { Err("cannot open station listeners") } else {
     let lock = acquire(w,dir,ver,channel,signals,watch)
@@ -156,13 +157,26 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let vault = actors.vault
   let devices = actors.devices
   let connects = actors.connects
-  let admin_pool = AdminPool::new(4, 16)
+  let admin_pool = AdminPool::new(4, 32)
+  let drive_state = host_connects::DriveHttpState::new()
+  let ui_ctx = UiAskCtx::{
+    data: data,
+    station_id: station_id,
+    vault: host_vault::VaultDoor::{ data: data, actor: vault, stop: token, station: station_id },
+    connects: connects.clone(),
+    devices: devices.clone(),
+    carried: control.carried,
+    stop: token,
+    io_held: AtomicInt::new(0),
+    next_proxy_id: AtomicInt::new(1),
+  }
   scope(w, fn(owners : Scope) -> Unit {
-    admin_pool.start(w, owners, data, sessions, upkeep, token)
+    admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token)
+    let share = host_upkeep::ShareHandle::start(w,owners,data,plane)
     let sess_devices = devices.clone()
     let sess_connects = connects.clone()
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),devices=Some(move sess_devices),connects=Some(move sess_connects)) {
+      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -178,6 +192,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           let carry = if i == 1 { Some(dir + "/admin-events.json") } else { None }
           let door_devices = devices.clone()
           let door_connects = connects.clone()
+          let scr_connects = connects.clone()
           let control_fd = control.fd
           spawn(s, fn() -> Unit {
             let report = fn() -> String {
@@ -185,12 +200,15 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             }
             let routes = host_http::Routes::new()
             if i == 0 {
-              host_sessions::register(routes,sessions,local_admin)
+              host_sessions::register(routes,sessions,local_admin,share=Some(share))
               host_mesh::register_peer_door(routes,plane)
               register_preview(w,routes,data,local_admin)
               register_host_routes(w,routes,data,local_admin,parts)
-              register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts)
+              register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,share=Some(share))
               register_admin_handover(w,routes,data,sessions,control_fd,local_admin,parts)
+              register_drive_routes(w,routes,data,admin_pool,drive_state,local_admin)
+              register_screens_browser_routes(w,routes,data,move scr_connects,local_admin)
+              register_ui_ask(w,routes,admin_pool)
               if parts {
                 register_admin_upkeep(w,routes,data,sessions,upkeep,admin_pool)
                 register_memory(w,routes,exporter_pid,upkeep.memory)
@@ -225,6 +243,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       })
     } else { failed.store(1) }
     plane.input.close()
+    share.stop()
     admin_pool.stop()
     host_runtime::cancel(session_stop)
     host_sessions::wake()
@@ -239,5 +258,5 @@ extern "C" fn host_open_fds() -> Int
 extern "C" fn host_rss_bytes() -> Int64
 
 fn health(w : World, pid : String, ver : String) -> String {
-  "{\"version\":\"" + ver + "\",\"pid\":" + pid + ",\"updatedAt\":" + clock_now_ms(w).to_string() + ",\"openFds\":" + host_open_fds().to_string() + ",\"rssBytes\":" + host_rss_bytes().to_string() + "}"
+  "{\"version\":\"" + ver + "\",\"pid\":" + pid + ",\"updatedAt\":" + clock_now_ms(w).to_string() + ",\"openFds\":" + host_open_fds().to_string() + ",\"rssBytes\":" + host_rss_bytes().to_string() + ",\"relayConflict\":false}"
 }

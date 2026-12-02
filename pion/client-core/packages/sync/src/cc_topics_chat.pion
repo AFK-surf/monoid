@@ -111,7 +111,7 @@ fn ClientCore::evaluate_chat_topic(self : ClientCore, id : Int64, topic : protoc
     Some(base_codec::Json::Bool(b)) => b
     _ => false
   }
-  let rows_lim = self.chat_sub_window_rows_for(id, final_st, eff_th, final_sess)
+  let (rows_lim, at) = self.chat_page_window(final_st, eff_th, self.chat_sub_window_rows_for(id, final_st, eff_th, final_sess))
   match views::project_chat_by_params(
     self.db,
     final_st,
@@ -121,7 +121,7 @@ fn ClientCore::evaluate_chat_topic(self : ClientCore, id : Int64, topic : protoc
     self.viewer_marks.me,
     self.rt.now(),
     rows=rows_lim,
-    at=None,
+    at=at,
     at_offset=None,
     utc_offset_min=self.utc_offset_min,
     lang=self.lang,

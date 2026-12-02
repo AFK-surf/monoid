@@ -46,6 +46,7 @@ fn notice_body_node(
     @sf.style_node(across, fn() { notice_across })
     across.box(fn(beside) {
       @sf.style_node(beside, fn() { notice_with_action })
+      beside.fits(By(fn() { !open() })) |> ignore
       notice_pill_node(beside, src, here, m, open, opened, copied, across)
     })
     |> ignore
@@ -260,41 +261,56 @@ fn notice_words_node(
       v.each(fn() { m().notice_lines.mapi(fn(i, l) { (i, l) }) }, fn(l) { l.0 }, fn(b, l) {
         @sf.words_node(b, fn() { l.get().1 }, fn() { style(true) }) |> ignore
       })
-    Sides =>
+    Sides => {
       // (where the line has not the room for both, what it ran on left out and what it runs on now led by 换成:
-      // View::fits, View::drops)
-      v.box(fn(r) {
-        @sf.style_node(r, fn() { notice_sides }, in_row=true)
-        r.fits(Is(true)) |> ignore
-        let sides = fn() { m().notice_sides.unwrap_or(no_sides) }
-        let st = fn() { style(false) }
-        r.box(fn(lead) {
-          @sf.style_node(lead, fn() { notice_sides_part }, in_row=true)
-          lead.drops(Is(-1)) |> ignore
-          @sf.words_node(lead, fn() { sides().to }, st) |> ignore
-        })
-        |> ignore
-        r.box(fn(was) {
-          @sf.style_node(was, fn() { notice_sides_part }, in_row=true)
-          was.drops(Is(1)) |> ignore
-          notice_side_node(was, fn() { (sides().was_maker, sides().was_runtime) }, fn() { sides().was }, st, cuts=false)
-          @sf.words_node(was, fn() { "→" }, st) |> ignore
-        })
-        |> ignore
-        notice_side_node(r, fn() { (sides().now_maker, sides().now_runtime) }, fn() { sides().now }, st, cuts=true)
+      // View::fits, View::drops; set directly on the pick's structure_box `v` so the pill's closed `fits` row
+      // sees the nested `fits` row directly and never counts the `drops(-1)` lead in its wide intrinsic width)
+      @sf.style_node(v, fn() { notice_sides }, in_row=true)
+      v.fits(Is(true)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+      let sides = fn() { m().notice_sides.unwrap_or(no_sides) }
+      let st = fn() { style(false) }
+      v.box(fn(lead) {
+        @sf.style_node(lead, fn() { notice_sides_part }, in_row=true)
+        lead.drops(Is(-1)) |> ignore
+        @sf.words_node(lead, fn() { sides().to }, st) |> ignore
       })
       |> ignore
-    Short =>
+      v.box(fn(was) {
+        @sf.style_node(was, fn() { notice_sides_part }, in_row=true)
+        was.drops(Is(1)) |> ignore
+        notice_side_node(was, fn() { (sides().was_maker, sides().was_runtime) }, fn() { sides().was }, st, cuts=false)
+        @sf.words_node(was, fn() { "→" }, st) |> ignore
+      })
+      |> ignore
+      notice_side_node(v, fn() { (sides().now_maker, sides().now_runtime) }, fn() { sides().now }, st, cuts=true)
+    }
+    Short => {
+      // (set directly on the pick's structure_box `v` so the pill's `fits` row sees `FitOneOf` directly and shrinks tightly with trailing actions)
+      v.row(Is(true)).one_of(Is(true)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
       v.box(fn(w) {
         w
         .words(By(fn() { m().notice_words }))
         .words_look(By(fn() { @ui.style_words(style(false)) }))
         .ink(By(fn() { @ui.style_ink(style(false)) }))
-        .shorter(By(fn() { [m().notice_short] }))
-        .allow_ellipsis(Is(true))
+        .shrink(Is(0.0))
+        .drops(Is(1))
         |> ignore
       })
       |> ignore
+      v.box(fn(w) {
+        w
+        .words(By(fn() { if m().notice_short != "" { m().notice_short } else { m().notice_words } }))
+        .words_look(By(fn() { @ui.style_words(style(false)) }))
+        .ink(By(fn() { @ui.style_ink(style(false)) }))
+        .shrink(Is(1.0))
+        .min_width(Is(Some(0.0)))
+        .cuts(Is(true))
+        .allow_ellipsis(Is(true))
+        .fit_whole(Is(true))
+        |> ignore
+      })
+      |> ignore
+    }
     Linked => {
       let runs = fn() {
         let now = m()

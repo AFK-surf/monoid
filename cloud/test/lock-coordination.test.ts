@@ -626,8 +626,9 @@ test("real Cloud DOs: regaining shared workspace wakes open station socket for p
     assert.equal(batchReplies.find((f) => f.sub === bobTok.subject)?.entries[0]?.kind, "device.remove");
     assert.equal(batchReplies.find((f) => f.sub === carolTok.subject)?.entries[0]?.kind, "device.remove");
 
-    // 3b. Persistent single-Account DO failure (`losePersonLock(10)` on bob): alice and carol STILL succeed, bob gives
-    //     up after bounded retries, and the presence socket stays OPEN (one broken account never disconnects the station).
+    // 3b. Persistent single-Account DO failure (`losePersonLock(10)` on bob): alice and carol STILL succeed, bob emits
+    //     a `person_lock_retry` hint after bounded inline retries so the station can schedule exponential backoff, and
+    //     the presence socket stays OPEN (one broken account never disconnects the station).
     await (await h.object("ACCOUNTS", bobTok.subject)).losePersonLock(10);
     socket.send(JSON.stringify({
       type: "person_lock.get",
@@ -637,11 +638,19 @@ test("real Cloud DOs: regaining shared workspace wakes open station socket for p
         { sub: carolTok.subject, root: cLock.gh, genesis: cLock.gh, after: 2 },
       ],
     }));
-    const persistReplies = (await drain()).filter((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    const persistFrames = await drain();
+    const persistReplies = persistFrames.filter((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    const retryHints = persistFrames.filter((f) => f.type === "person_lock_retry");
     assert.equal(closedEarly, false, "persistent single-Account failure must NOT close the presence socket");
     assert.equal(persistReplies.some((f) => f.sub === aliceTok.subject), true, "alice still answered under persistent bob outage");
     assert.equal(persistReplies.some((f) => f.sub === carolTok.subject), true, "carol still answered under persistent bob outage");
     assert.equal(persistReplies.some((f) => f.sub === bobTok.subject), false, "persistently failing bob omitted after bounded retries");
+    assert.deepEqual(retryHints, [{ type: "person_lock_retry", sub: bobTok.subject, root: bLock.gh }], "persistently failing bob emits person_lock_retry hint");
+
+    // 3c. A rootless legacy `person_lock.get` (neither `root` nor `genesis`) omits `person_lock_retry` instead of emitting a rootless hint.
+    socket.send(JSON.stringify({ type: "person_lock.get", sub: bobTok.subject }));
+    const rootlessFrames = await drain();
+    assert.deepEqual(rootlessFrames.filter((f) => f.type === "person_lock_retry"), [], "rootless ask emits no person_lock_retry frame");
     socket.close();
   } finally {
     await h.close();

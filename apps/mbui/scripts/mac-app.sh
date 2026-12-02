@@ -19,6 +19,9 @@
 # MBUI_BUILD: the build's number (default git rev-list --count HEAD of still.fail). The core's parts are scripts/core.sh
 # apple's: the shell as still.fail's natives have it for its sources (shell-apple), the engine and core.hbc made when
 # stale.
+# STILLFAIL_UI: the UI the program is: mbui (the default) this module's MoonBit app (scripts/mac.sh), pion the pure-Pion
+# one (pion/app/packages/stillfail_host_ts) on the same core, Hermes and bundle: the core's parts and core.hbc made as
+# for mbui, linked by pion/app/scripts/link-stillfail-ts.sh into out/pion-ui/macos/stillfail.
 set -eo pipefail
 # (a command that fails with nothing said, said by where it was: main 199e1d03's desktop stopped between the build and
 # the signing with no word, 41399442984, 2026-11-02)
@@ -36,6 +39,8 @@ N=${MBUI_BUILD:-$(git -C "$SF_SRC" rev-list --count HEAD 2>/dev/null || echo 1)}
 # apple_core.mm electron_sealed); their feed mac (the beta's core asks mac/beta, as still.fail's beta builds do). The
 # beta's core and still.fail preview's are a beta's (MBUI_BETA): builds of every commit, the test channel's.
 VARIANT=${MBUI_VARIANT:-preview}
+UI=${STILLFAIL_UI:-mbui}
+case $UI in mbui | pion) ;; *) echo "mac-app.sh: STILLFAIL_UI is mbui or pion, not $UI" >&2; exit 1 ;; esac
 load_variant() {
   local meta MBUI_APP_ID MBUI_APP_NAME MBUI_EXECUTABLE MBUI_VERSION MBUI_BUILD MBUI_VARIANT \
     MBUI_RUNTIME MBUI_MODULE_DIR MBUI_ENTRY MBUI_SCHEMES MBUI_UPDATE_FEED MBUI_UPDATE_CHANNEL \
@@ -187,11 +192,26 @@ else
   # before: that built the shell with cargo, past its prebuilt part, on every CI run whose Actions cache of out/core
   # missed: 253 s of 427, 2026-10-24, 40069429045.)
   BIN=$A/_build/native/release/build/stillfail/stillfail/stillfail.exe
+  [ "$UI" != pion ] || BIN=$A/out/pion-ui/macos/stillfail
   # (MBUI_BUILT: the app and core.hbc this job's build made just before, CI's desktop-build's prebuild, checked there as
   # here: taken as they are, mac.sh's 12-20 s of finding them up to date cut a build done at the job's five minutes,
   # 133850663609, 2026-11-17)
   if [ "${MBUI_BUILT:-}" = 1 ] && [ -f "$BIN" ] && [ -f "$A/out/core/core.hbc" ]; then
     echo "mac-app.sh: the app and core.hbc as this job's build made them (MBUI_BUILT), not built again"
+  elif [ "$UI" = pion ]; then
+    # the pure-Pion UI on this app's core: the core's parts (the engine, the shell, Hermes) and its bytecode as mac.sh
+    # makes them, linked as mac.sh's link does (src/stillfail/moon.pkg's cc-link-flags: the core's archives, Hermes from
+    # the app's Frameworks), for this macOS
+    { bash "$D/core.sh" apple-native aarch64-apple-darwin && bash "$D/core.sh" hermes apple &&
+      sh "$SF_SRC/pion/app/scripts/link-stillfail-ts.sh" macos "$BIN" \
+        out/core/aarch64-apple-darwin/libmbui_core.a out/core/aarch64-apple-darwin/libstillfail_shell.a \
+        -Fout/core/hermes/Library/Frameworks/macosx -framework hermes -lc++ -Wl,-rpath,@executable_path/../Frameworks
+    } > "$OUT/build.log" 2>&1 || { tail -40 "$OUT/build.log"; exit 1; }
+    if grep -Eq "built for newer '?macOS'? version" "$OUT/build.log"; then
+      grep -E "built for newer '?macOS'? version" "$OUT/build.log" | head -5 >&2
+      echo "mac-app.sh: something was built for a newer macOS than $MACOSX_DEPLOYMENT_TARGET" >&2; exit 1
+    fi
+    grep -E '^(engine|shell|ghostty-vt|hermes|OK|Built|Linked)' "$OUT/build.log" | cut -c1-220 | head -20 || true
   else
     APP=stillfail MODE=release bash "$D/mac.sh" build > "$OUT/build.log" 2>&1 || { tail -40 "$OUT/build.log"; exit 1; }
     if grep -q 'built for newer macOS version' "$OUT/build.log"; then
@@ -233,7 +253,9 @@ else
   # Only the copies in the app are trimmed, before signing: the build keeps its symbols for diagnostics.
   strip -S -x "$APPDIR/Contents/MacOS/$EXE"
   # Hermes from the app's Frameworks (@executable_path/../Frameworks), not from the build's tree (the other rpath, gone)
-  install_name_tool -delete_rpath @executable_path/../../../../../../out/core/hermes/Library/Frameworks/macosx "$APPDIR/Contents/MacOS/$EXE"
+  # (the pure-Pion UI's link names only the app's own: STILLFAIL_UI=pion)
+  [ "$UI" = pion ] ||
+    install_name_tool -delete_rpath @executable_path/../../../../../../out/core/hermes/Library/Frameworks/macosx "$APPDIR/Contents/MacOS/$EXE"
   ditto out/core/hermes/Library/Frameworks/macosx/hermes.framework "$APPDIR/Contents/Frameworks/hermes.framework"
   # The app is arm64 only; the upstream framework also carries x86_64. Keep its versioned layout and exported symbols.
   HERMES=$APPDIR/Contents/Frameworks/hermes.framework/Versions/Current/hermes

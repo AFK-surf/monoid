@@ -1,0 +1,219 @@
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_mesh"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+test "P1-5: release feed requires valid Ed25519 signature and extracts only verified inner payload" {
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = (i + 7) as Byte }
+  let pk = match crypto::ed25519_public_key(seed) { Ok(k) => k; Err(_) => panic("ed25519_public_key failed") }
+  let pk_b64 = base_codec::base64_encode(pk)
+  let (kid, parsed_pk) = match release_key_id_of(pk_b64) {
+    Some(p) => p
+    None => panic("release_key_id_of failed")
+  }
+  let trusted : Map[String, Bytes] = Map::new()
+  trusted.set(kid, parsed_pk)
+
+  let inner_json = "{\"kind\":\"stillfail-station-release\",\"version\":\"0.1.999\",\"build\":999,\"commit\":\"abc1234\",\"builds\":{\"linux-x64\":{\"url\":\"https://example.com/a.tar.gz\",\"sha256\":\"00\"}}}"
+  let inner_bytes = inner_json.to_bytes()
+  let sig = match crypto::ed25519_sign(seed, inner_bytes) { Ok(s) => s; Err(_) => panic("ed25519_sign failed") }
+  let rel_b64 = base_codec::base64_encode(inner_bytes)
+  let sig_b64 = base_codec::base64_encode(sig)
+
+  // 1. Valid signed feed succeeds and returns verified inner fields
+  let good = base_codec::json_obj([
+    ("release", base_codec::json_str(rel_b64)),
+    ("signature", base_codec::json_str(sig_b64)),
+    ("key", base_codec::json_str(kid)),
+  ])
+  match verify_and_extract_release_feed(trusted, good) {
+    Some(v) => {
+      debug_assert(field(v, "version") == "0.1.999", "verified version matches inner")
+      debug_assert(field(v, "commit") == "abc1234", "verified commit matches inner")
+    }
+    None => panic("valid signed release feed should verify")
+  }
+
+  // 2. Unsigned feed (only outer version) is refused
+  let unsigned = base_codec::json_obj([("version", base_codec::json_str("0.1.999"))])
+  debug_assert(verify_and_extract_release_feed(trusted, unsigned).is_none(), "unsigned feed refused")
+
+  // 3. Untrusted key is refused
+  let empty_trusted : Map[String, Bytes] = Map::new()
+  debug_assert(verify_and_extract_release_feed(empty_trusted, good).is_none(), "untrusted key refused")
+
+  // 4. Tampered outer version mismatch is refused
+  let mismatched = base_codec::json_obj([
+    ("version", base_codec::json_str("0.1.1000")),
+    ("release", base_codec::json_str(rel_b64)),
+    ("signature", base_codec::json_str(sig_b64)),
+    ("key", base_codec::json_str(kid)),
+  ])
+  debug_assert(verify_and_extract_release_feed(trusted, mismatched).is_none(), "outer version mismatch refused")
+}
+
+test "P1-2: check_slack_write_owner refuses writing to another session's Slack thread on the same connect" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, archived_at INTEGER)")
+  let _ = db.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT, channel TEXT, thread_ts TEXT)")
+  let _ = db.exec("CREATE TABLE thread_sessions (thread INTEGER, session TEXT, connect TEXT, left_at INTEGER)")
+  let _ = db.exec("CREATE TABLE entries (thread INTEGER, ts TEXT)")
+  let _ = db.run("INSERT INTO sessions(key,archived_at) VALUES('sess-owner',NULL),('sess-other',NULL)", [])
+  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts) VALUES(1,'slack:T1','C123','1700.001')", [])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,left_at) VALUES(1,'sess-owner','sl-1',NULL)", [])
+
+  let write_params = base_codec::json_obj([
+    ("channel", base_codec::json_str("C123")),
+    ("thread_ts", base_codec::json_str("1700.001")),
+    ("text", base_codec::json_str("hi")),
+  ])
+  // Another session on same connect CANNOT write to sess-owner's thread
+  debug_assert(check_slack_write_owner(db, "sess-other", "sl-1", "chat.postMessage", write_params).is_err(), "other session write refused")
+  // Owning session CAN write to its own thread
+  debug_assert(check_slack_write_owner(db, "sess-owner", "sl-1", "chat.postMessage", write_params).is_ok(), "owner session write allowed")
+  // Read method IS allowed
+  debug_assert(check_slack_write_owner(db, "sess-other", "sl-1", "conversations.replies", write_params).is_ok(), "read method allowed")
+  // R2 P1-3: SLACK_WRITES parity (chat.scheduleMessage, chat.meMessage, pins.add, pins.remove, assistant.threads.*)
+  for m in ["chat.scheduleMessage", "chat.meMessage", "pins.add", "pins.remove", "assistant.threads.setTitle", "files.completeUploadExternal"] {
+    debug_assert(check_slack_write_owner(db, "sess-other", "sl-1", m, write_params).is_err(), "SLACK_WRITES method refused for other session: " + m)
+  }
+  db.close()
+}
+
+test "R2 P2: release version accepts any 0.<digits>.<build> minor and rejects non-0 major or malformed minor" {
+  debug_assert(is_valid_release_version("0.1.999", 999L), "0.1.999 valid")
+  debug_assert(is_valid_release_version("0.2.999", 999L), "0.2.999 valid")
+  debug_assert(is_valid_release_version("0.12.999", 999L), "0.12.999 valid")
+  debug_assert(!is_valid_release_version("1.0.999", 999L), "1.0.999 rejected")
+  debug_assert(!is_valid_release_version("0..999", 999L), "empty minor rejected")
+  debug_assert(!is_valid_release_version("0.x.999", 999L), "non-digit minor rejected")
+  debug_assert(!is_valid_release_version("0.2.998", 999L), "wrong build rejected")
+}
+
+test "R2 P1-6: signin_asks state machine enforces single-tx pending/person transitions and card outcome" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE signin_asks (id TEXT PRIMARY KEY, owner TEXT, status TEXT, body TEXT)")
+  let _ = db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, ts TEXT, author_kind TEXT, author TEXT, text TEXT, at INTEGER, target INTEGER, card TEXT)")
+  let _ = db.exec("CREATE TABLE closed_cards (thread INTEGER, n INTEGER, viewer TEXT, at INTEGER, PRIMARY KEY(thread, n, viewer))")
+  let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,target,card) VALUES(7,1,'message','1700.001','agent','bot','sign in',1700000,NULL,'{\"type\":\"signin\",\"signin\":{\"id\":\"si_1\"}}')", [])
+  let _ = db.run("INSERT INTO signin_asks(id,owner,status,body) VALUES('si_1','alice@example.com','pending','{\"id\":\"si_1\",\"status\":\"pending\",\"thread\":7,\"cardTs\":\"1700.001\"}')", [])
+
+  // Wrong owner refused
+  let r_owner = handle_signin_action_in_db(db, 1700001L, "si_1", "self", "bob@example.com", "{}")
+  debug_assert(r_owner.status == 409, "wrong owner refused")
+
+  // First self takeover (done=false): pending -> person succeeds
+  let r_take = handle_signin_action_in_db(db, 1700002L, "si_1", "self", "alice@example.com", "{}")
+  debug_assert(r_take.status == 200, "first self takeover succeeds")
+
+  // Second self takeover (done=false) while already person MUST be refused (409)
+  let r_take2 = handle_signin_action_in_db(db, 1700003L, "si_1", "self", "alice@example.com", "{}")
+  debug_assert(r_take2.status == 409, "repeat self takeover refused")
+
+  // fill while person MUST be refused (409), not 501
+  let r_fill = handle_signin_action_in_db(db, 1700004L, "si_1", "fill", "alice@example.com", "{}")
+  debug_assert(r_fill.status == 409, "fill refused once not pending")
+
+  // self(done=true): person -> left succeeds and writes card outcome + closed_cards in same tx
+  let r_done = handle_signin_action_in_db(db, 1700005L, "si_1", "self", "alice@example.com", "{\"done\":true}")
+  debug_assert(r_done.status == 200, "self done=true succeeds from person")
+
+  // After terminal 'left', both self and deny MUST be refused (409)
+  debug_assert(handle_signin_action_in_db(db, 1700006L, "si_1", "self", "alice@example.com", "{}").status == 409, "self after left refused")
+  debug_assert(handle_signin_action_in_db(db, 1700007L, "si_1", "deny", "alice@example.com", "{}").status == 409, "deny after left refused")
+
+  let edit_card = match db.first("SELECT card FROM entries WHERE thread=7 AND kind='edit' LIMIT 1", []) {
+    Ok(Some(r)) => match r.get("card") { Some(Str(s)) => s; _ => "" }
+    _ => ""
+  }
+  debug_assert(edit_card.contains("\"status\":\"left\""), "card edit records outcome.status=left")
+  db.close()
+}
+
+test "R3 P1-4: connects in different workspaces isolate threads and history for identical external (surface, channel, thread_ts)" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "install station_store schema")
+  let data_dir = scratch("connects-ws-iso")
+  debug_assert(station_sys::mkdir_p(data_dir), "mkdir test data dir")
+
+  let ev_a = host_connects::ConnectInboundEvent::{
+    kind: "slack",
+    connect_id: "sl-ws-a",
+    workspace: "ws_a",
+    surface: "slack:T1",
+    channel: "C100",
+    thread_ts: "1700.001",
+    message_ts: "1700.001",
+    author: "alice@a.test",
+    text: "WS-A-CONFIDENTIAL-SECRET",
+    is_mention: true,
+    bind_runtime: "claude",
+    bind_profile: "cc",
+  }
+  let ev_b = host_connects::ConnectInboundEvent::{
+    kind: "slack",
+    connect_id: "sl-ws-b",
+    workspace: "ws_b",
+    surface: "slack:T1",
+    channel: "C100",
+    thread_ts: "1700.001",
+    message_ts: "1700.002",
+    author: "bob@b.test",
+    text: "WS-B-OWN-MESSAGE",
+    is_mention: true,
+    bind_runtime: "claude",
+    bind_profile: "cc",
+  }
+  debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_a"), 1700001000000L, ev_a) == Ok(true), "ws A mention accepted")
+  debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_a"), 1700001000100L, ev_b) == Ok(true), "ws B mention accepted")
+
+  let tid_a = match db.first("SELECT thread FROM thread_sessions WHERE connect='sl-ws-a' LIMIT 1", []) {
+    Ok(Some(r)) => match r.get("thread") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+    _ => 0L
+  }
+  let tid_b = match db.first("SELECT thread FROM thread_sessions WHERE connect='sl-ws-b' LIMIT 1", []) {
+    Ok(Some(r)) => match r.get("thread") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+    _ => 0L
+  }
+  debug_assert(tid_a > 0L && tid_b > 0L && tid_a != tid_b, "ws A and ws B MUST get separate threads")
+
+  let viewer_a = host_mesh::Viewer::{ sub: "alice", email: "alice@a.test", name: "Alice", role: "owner", workspace: "ws_a", device: "da", home: true, lock_base: None, lock_proof: None }
+  let viewer_b = host_mesh::Viewer::{ sub: "bob", email: "bob@b.test", name: "Bob", role: "owner", workspace: "ws_b", device: "db", home: false, lock_base: None, lock_proof: None }
+  debug_assert(thread_in_workspace(db, viewer_a, tid_a.to_string()), "ws A sees its own thread")
+  debug_assert(!thread_in_workspace(db, viewer_a, tid_b.to_string()), "ws A MUST NOT see ws B thread")
+  debug_assert(thread_in_workspace(db, viewer_b, tid_b.to_string()), "ws B sees its own thread")
+  debug_assert(!thread_in_workspace(db, viewer_b, tid_a.to_string()), "ws B MUST NOT see ws A thread")
+
+  // Verify entries(db, tid_b) has ZERO trace of ws A's confidential history!
+  let ent_a = entries(db, tid_a.to_string()).body
+  let ent_b = entries(db, tid_b.to_string()).body
+  debug_assert(ent_a.contains("WS-A-CONFIDENTIAL-SECRET") && !ent_a.contains("WS-B-OWN-MESSAGE"), "ws A entries isolated")
+  debug_assert(ent_b.contains("WS-B-OWN-MESSAGE") && !ent_b.contains("WS-A-CONFIDENTIAL-SECRET"), "ws B entries NEVER leak ws A history")
+
+  // Follow-up non-mention reply in ws B routes to tid_b, NOT tid_a!
+  let ev_b_followup = host_connects::ConnectInboundEvent::{
+    kind: "slack",
+    connect_id: "sl-ws-b",
+    workspace: "ws_b",
+    surface: "slack:T1",
+    channel: "C100",
+    thread_ts: "1700.001",
+    message_ts: "1700.003",
+    author: "bob@b.test",
+    text: "WS-B-FOLLOWUP",
+    is_mention: false,
+    bind_runtime: "claude",
+    bind_profile: "cc",
+  }
+  debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_a"), 1700001000200L, ev_b_followup) == Ok(true), "ws B follow-up accepted")
+  let ent_b2 = entries(db, tid_b.to_string()).body
+  let ent_a2 = entries(db, tid_a.to_string()).body
+  debug_assert(ent_b2.contains("WS-B-FOLLOWUP") && !ent_a2.contains("WS-B-FOLLOWUP"), "follow-up routed strictly to ws B thread")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data_dir)
+}

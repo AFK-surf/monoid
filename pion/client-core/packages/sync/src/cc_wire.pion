@@ -195,6 +195,12 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
   }
   // 1. Always emit the authoritative `{id: 0, auth: ...}` boundary snapshot first.
   let _ = self.emit_auth_handshake()
+  // 1a. What turning a lock on would sign, read under the authorization before: read again as it is next shown.
+  match ev {
+    AuthBoundaryEvent::Global(_, _) => self.drop_lock_drafts(None)
+    AuthBoundaryEvent::Workspace(ws, _) | AuthBoundaryEvent::WorkspaceAndVault(ws, _, _) => self.drop_lock_drafts(Some(ws))
+    _ => ()
+  }
   // 1b. Invalidate affected `chat_peeks` entries before active subs re-evaluate so no stale
   //     in-flight or cached preview survives an auth boundary or workspace revocation.
   match ev {

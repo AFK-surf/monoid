@@ -641,7 +641,7 @@ pub fn writing_add(
     Some(p) => shown["pasted"] = p
     None => ()
   }
-  shown_waiting(w, shown)
+  shown_waiting(src, w, station, shown)
   writing_act(
     src,
     w,
@@ -704,7 +704,7 @@ pub fn writing_add_held(src : Source, w : Writing, station : String, f : @hostap
     "name": Json::string(f.name),
     "size": Json::number(f.size),
   }
-  shown_waiting(w, shown)
+  shown_waiting(src, w, station, shown)
   writing_act(
     src,
     w,
@@ -716,10 +716,32 @@ pub fn writing_add_held(src : Source, w : Writing, station : String, f : @hostap
 }
 
 ///|
-/// A file as the page shows it until the core has it: a new chat's waits for its message, nothing going up yet
-/// (composer.ts `waits`).
-fn shown_waiting(w : Writing, shown : Map[String, Json]) -> Unit {
-  if w.key.has_prefix("new:") {
+/// Whether the already-cached chat head for draft `key` on `station` currently reports the station offline (peeking
+/// `chat_heads` without opening a new topic subscription).
+fn draft_station_offline(src : Source, key : String, station : String) -> Bool {
+  let prefix = station + ":"
+  guard station != "" && key.has_prefix(prefix) else { return false }
+  let session = key[prefix.length():].to_owned()
+  guard session != "" else { return false }
+  let head_key = chat_inputs_key({ station, session, title: "", station_name: "" })
+  match chat_heads.kept.get(head_key) {
+    Some(entries) => {
+      for e in entries {
+        if physical_equal(e.source, src) {
+          return @signals.untracked(fn() { e.value.get().0.map_or(false, fn(h) { h.offline }) })
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+///|
+/// A file as the page shows it until the core has it: a new chat's or a down station's waits locally, nothing going up
+/// yet (composer.ts `waits`).
+fn shown_waiting(src : Source, w : Writing, station : String, shown : Map[String, Json]) -> Unit {
+  if w.key.has_prefix("new:") || draft_station_offline(src, w.key, station) {
     shown["waits"] = Json::boolean(true)
   }
 }

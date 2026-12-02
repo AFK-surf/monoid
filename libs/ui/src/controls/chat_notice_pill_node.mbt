@@ -165,14 +165,25 @@ pub fn notice_pill_node(
     // composer: View::opens_in_sight)
     p.opens_in_sight() |> ignore
     style_node(p, fn() { notice_pill_of(failed(), open()) }, in_row=true)
+    p.row(By(fn() { !open() })).fits(By(fn() { !open() })) |> ignore
+    // (closed, giving way to the width it is given, so its stepped short words are cut short and what it ends in stays
+    // in sight where even they and it are wider than that; open, as wide as what it holds)
+    p.shrink(By(fn() { if open() { 0.0 } else { 1.0 } })).min_width(By(fn() { if open() { None } else { Some(0.0) } }))
+    |> ignore
     // (what it holds cut to its ground as that is drawn on its way: its words and what more there is never past it)
     p.clips(Is(true)) |> ignore
     p.box(made_for=loc, fn(line) {
       style_node(line, fn() { if open() { notice_pill_line_open } else { notice_pill_line } })
+      line
+      .fits(By(fn() { !open() }))
+      .shrink(By(fn() { if open() { 0.0 } else { 1.0 } }))
+      .min_width(By(fn() { if open() { None } else { Some(0.0) } }))
+      |> ignore
       line.box(made_for=loc, fn(room) {
         style_node(room, fn() { notice_pill_words_room }, in_row=true)
-        // (giving way along the line to what it ends in, its words cut short in it: an old view's box's)
-        room.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+        // (giving way along the line to what it ends in, its words cut short in it: an old view's box's;
+        // closed, a nested fits row so a stepped one_of short label shrinks the pill tightly with no dead space)
+        room.row(By(fn() { !open() })).fits(By(fn() { !open() })).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
         words(room)
       })
       |> ignore

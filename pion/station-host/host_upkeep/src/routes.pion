@@ -99,7 +99,8 @@ extern "C" fn upkeep_login_home(parent : Ptr,id : Ptr) -> Int
 pub fn create_login(w : World,data : String,t : host_runtime::CancelToken,viewer : UpkeepViewer,ask : upkeep_routes_wire::LoginRequest,providers : LoginProviders) -> Result[upkeep_routes_wire::LoginCreated,String] {
   let adapter = providers.select(ask)?
   if host_runtime::cancelled(t) { return Err("login creation cancelled") }
-  let homes = data + "/homes"
+  let root = match real(data) { Some(p) => p; None => return Err("cannot open station account homes") }
+  let homes = root + "/homes"
   if !fs_mkdir_p(w,homes) || real(homes) != Some(homes) { return Err("cannot open station account homes") }
   let id_buf = ptr_alloc(15L)
   let ok = upkeep_login_home(homes.as_cstr(),id_buf)

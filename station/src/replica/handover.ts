@@ -46,7 +46,7 @@ import { HASH, STATION, WORKSPACE } from "./format.ts";
 import type { Ask } from "./peers.ts";
 import { Gone, type Need, Said, UNANSWERED, sayOf } from "../move/module.ts";
 import type { KeptSend } from "../api/admin.ts";
-import { LACK_MOST, type MadeGit, RETRY_MOST_MS, RETRY_MS, connectsThere, gatherSoon, placeSoon, rebuildGits } from "./retire.ts";
+import { HEADROOM, LACK_MOST, type MadeGit, RETRY_MOST_MS, RETRY_MS, connectsThere, gatherSoon, placeSoon, rebuildGits } from "./retire.ts";
 import { PACK_ENCODING, flushOnce, flushesOnce, lackingIn, receiveFile, receivePack, sendGathered } from "./sending.ts";
 import { carriedTo, moved } from "./restore.ts";
 import { roomOfSoon } from "../sessions/footprint.ts";
@@ -357,11 +357,13 @@ export const roomHere = (data: string) => async () => {
 };
 const gb = (n: number) => `${(n / 1024 ** 3).toFixed(1)} GB`;
 
-/// What a move leaves free on the station it goes to, at the least: the larger of FLOOR_MIN and FLOOR_SHARE of its
-/// volume (`total`; one that does not say it, FLOOR_MIN). A station whose disk fills stops every chat on it, not only
-/// those that came (its database, transcripts and jobs' output are written there), and what its chats build and log
-/// is gigabytes a day: 1 GiB (retire.ts HEADROOM) was minutes of it. A tenth keeps a large disk's margin in proportion
-/// (macOS itself purges and slows below about that).
+/// What a move should leave free on the station it goes to: the larger of FLOOR_MIN and FLOOR_SHARE of its volume
+/// (`total`; one that does not say it, FLOOR_MIN). A station whose disk fills stops every chat on it, not only those
+/// that came (its database, transcripts and jobs' output are written there), and what its chats build and log is
+/// gigabytes a day. A tenth keeps a large disk's margin in proportion (macOS itself purges and slows below about that).
+/// It is a reminder, not a limit (左子健, 2026-12-02: 「这应该只是一个提醒，而不是限制」): a move below it goes,
+/// logged and said in station_move's plan; only one that would leave less than HEADROOM (retire.ts) there, a full
+/// disk, is refused.
 export const FLOOR_MIN = 20 * 1024 ** 3;
 export const FLOOR_SHARE = 0.1;
 export const floorOf = (total: number | null | undefined) => Math.max(FLOOR_MIN, Math.floor((total ?? 0) * FLOOR_SHARE));
@@ -1114,8 +1116,11 @@ export class Handover {
     // makes; what it has in place already, a room left there before, is not sent and adds nothing)
     const fits = (adds: number) => {
       const need = adds + Math.ceil(adds / 20);
-      if (typeof begun?.free === "number" && begun.free - need < floor) throw new Said(why("noRoom", { station: o.toName || o.to.slice(0, 12), free: gb(begun.free), need: gb(need), floor: gb(floor) }));
+      if (typeof begun?.free === "number" && begun.free - need < HEADROOM) throw new Said(why("noRoom", { station: o.toName || o.to.slice(0, 12), free: gb(begun.free), need: gb(need), floor: gb(HEADROOM) }));
     };
+    const whole = g.bytes + Math.ceil(g.bytes / 20);
+    // (below the floor with all of it: a reminder, logged; what it lacks there may well leave the floor free)
+    if (!held && typeof begun?.free === "number" && begun.free - whole < floor) log.warn("handover", "may go below the room kept free there: a reminder, not a limit", { id: o.id, station: o.to.slice(0, 12), free: begun.free, whole, floor });
     if (g.gits > 0 && begun?.git === false) throw new Said(why("noGit", { station: o.toName || o.to.slice(0, 12), n: g.gits }));
     d.fail?.("files");
     const carry = await sendGathered(g, {
@@ -1156,7 +1161,7 @@ export class Handover {
       ...(d.packMost !== undefined ? { packMost: d.packMost } : {}),
       most: d.lackMost ?? LACK_MOST,
       // (what it lacks there asked first only where all of it might not fit: else no more is asked than it sends)
-      ...(held || typeof begun?.free !== "number" || begun.free - (g.bytes + Math.ceil(g.bytes / 20)) >= floor ? {} : { adds: fits }),
+      ...(held || typeof begun?.free !== "number" || begun.free - whole >= HEADROOM ? {} : { adds: fits }),
       stopping: () => this.#closed || o.abandoned === true,
       total: (bytes) => void (held || (o.total = bytes, o.done = 0, progress?.({ done: 0, total: bytes, unit: "bytes" }))),
       done: (bytes) => void (held || (o.done += bytes, progress?.({ done: o.done, total: o.total, unit: "bytes" }))),

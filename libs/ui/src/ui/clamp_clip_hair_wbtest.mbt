@@ -3,6 +3,21 @@
 // (clip_edge_near), so a corner there keeps its radius; one the cut truly moves is the cut's, or square.
 
 ///|
+fn clamp_inst_clip(
+  a : FixedArray[Double],
+  b : Int,
+  m0 : Double,
+  m1 : Double,
+  m2 : Double,
+  m3 : Double,
+  c : (Double, Double, Double, Double),
+  r : (Double, Double, Double, Double),
+  sm : (Double, Double, Double, Double),
+) -> Unit {
+  clamp_inst_clip_raw(a, b, m0, m1, m2, m3, c.0, c.1, c.2, c.3, r.0, r.1, r.2, r.3, sm.0, sm.1, sm.2, sm.3)
+}
+
+///|
 /// An instance whose clip is (0, 0)-(100, 100), its corners 26 round and as smooth as 0.6.
 fn clamp_hair_inst() -> FixedArray[Double] {
   let a = FixedArray::make(inst_size, 0.0)

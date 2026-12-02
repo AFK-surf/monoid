@@ -54,3 +54,60 @@ test "chooser_node: 1.0x and 1.3x keep exact 28pt; 2.0x scales height with zero 
   assert_eq(t.fixed_outgrown(), [], msg="2.0x fixed_outgrown")
   assert_eq(t.squeeze_faults(), [], msg="2.0x squeeze_faults")
 }
+
+///|
+test "iOS chooser tracks the opening finger and cancels outside the menu" {
+  let picked = Ref("")
+  let t = @ui.Tester::new(fn(_) {  }, platform=1)
+  @ui.set_view_app(fn(root) {
+    root.lines_up(Is(Some(Start))) |> ignore
+    chooser_node(root, fn() { "Duration" }, fn() { [("a", "One hour"), ("b", "Eight hours")] },
+      fn() { picked.val }, fn(k) { picked.val = k }) |> ignore
+  }, theme=ui_theme_now)
+  t.draw()
+  let (x, y) = t.find("Duration").unwrap()
+  for cancel in [true, false] {
+    t.touch(0, x, y)
+    t.touch(1, x, y + 20.0)
+    t.draw()
+    let (rx, ry) = t.find("Eight hours").unwrap()
+    t.touch(1, rx, ry)
+    assert_eq(picked.val, "")
+    t.touch(2, if cancel { 380.0 } else { rx }, ry)
+    t.draw()
+    assert_true(t.find("Eight hours") is None)
+  }
+  assert_eq(picked.val, "b")
+}
+
+
+///|
+test "iOS direct choosers open upwards at the bottom of a phone" {
+  for as_button in [false, true] {
+    let picked = Ref("")
+    let choices = fn() { [("a", "One hour"), ("b", "Eight hours")] }
+    let choose = fn(k) { picked.val = k }
+    let t = @ui.Tester::new(fn(_) {  }, platform=1, w=390.0, h=844.0)
+    @ui.set_view_app(fn(root) {
+      root.grow(Is(1.0)).lines_up(Is(Some(Start))).lies_along(Is(End)) |> ignore
+      if as_button {
+        chooser_button_node(root, fn() { "Duration" }, choices, fn() { picked.val }, choose, side=Top) |> ignore
+      } else {
+        capsule_chooser_node(root, fn() { "Duration" }, choices, fn() { picked.val }, choose, side=Top) |> ignore
+      }
+    }, theme=ui_theme_now)
+    t.draw()
+    let (x, y) = t.find("Duration").unwrap()
+    assert_true(y > 422.0)
+    t.touch(0, x, y)
+    t.touch(1, x, y - 20.0)
+    t.draw()
+    let (rx, ry) = t.find("Eight hours").unwrap()
+    assert_true(ry < y)
+    t.touch(1, rx, ry)
+    assert_eq(picked.val, "")
+    t.touch(2, rx, ry)
+    t.draw()
+    assert_eq(picked.val, "b")
+  }
+}

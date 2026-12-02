@@ -57,6 +57,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "chat.read" => return self.call_chat_read(req, id, call_name, params)
     _ => ()
   }
+  if is_lock_call_here(call_name) {
+    return self.call_lock(req, id, call_name, params)
+  }
   match self.call_station_op(id, call_name, params) {
     Some(answer) => return answer
     None => ()
@@ -100,6 +103,13 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "composer.carry" => self.call_composer_carry(req, id, params)
     "composer.starting" => self.call_composer_starting(req, id, params)
     "account.switch" => self.call_account_switch(req, id, params)
+    "chat.create" => self.call_chat_create(id, params)
+    "chat.retry" | "chat.discard" => self.call_chat_outbox(id, call_name, params)
+    "decision.reply" => self.call_decision_reply(id, params)
+    "chat.older" => self.call_chat_older(id, params)
+    "chat.newer" => self.call_chat_newer(id, params)
+    "chat.latest" => self.call_chat_latest(id, params)
+    "chat.around" => self.call_chat_around(id, params)
     _ => self.router.handle(req)
   }
 }
@@ -114,7 +124,9 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
       Some(base_codec::Json::Str(s)) => if s.length() > 0 { params } else { j_set_field(params, "station", base_codec::json_str(self.station)) }
       _ => j_set_field(params, "station", base_codec::json_str(self.station))
     }
-    ops_request(call_name, enriched)
+    // (people added are mailed in the language of the one who added them: `ops.ts` `lang: current()`)
+    let with_lang = if call_name == "workspace.addMembers" { j_set_field(enriched, "lang", base_codec::json_str(self.lang)) } else { enriched }
+    ops_request(call_name, with_lang)
   }
   match op_probe {
     OpResult::Invalid(msg) =>

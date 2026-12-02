@@ -1,5 +1,7 @@
 import "base_codec"
 import "host_http"
+import "host_runtime"
+import "host_upkeep"
 import "proc"
 import "sql_db"
 import "station_jobs"
@@ -13,13 +15,6 @@ fn read_config_obj(w : World, data : String) -> Array[(String, base_codec::Json)
     }
     Err(_) => []
   }
-}
-
-fn write_config_obj(data : String, fields : Array[(String, base_codec::Json)]) -> Bool {
-  station_sys::write_file_atomic(
-    data + "/config.json",
-    (base_codec::json_stringify(base_codec::json_obj(fields)) + "\n").to_bytes(),
-  )
 }
 
 fn read_archiving_json(w : World, data : String) -> base_codec::Json {
@@ -48,7 +43,8 @@ fn admin_put_archiving(w : World, data : String, body : String) -> host_http::Re
     Ok(Obj(fs)) => base_codec::json_obj(fs)
     _ => return reply(400, "{\"error\":\"invalid JSON\"}")
   }
-  let fields = read_config_obj(w, data)
+  // (validated whole first, then written in config.json's turn)
+  let fields : Array[(String, base_codec::Json)] = []
   match base_codec::json_get(j, "days") {
     Some(Num(d, _)) => {
       if d < 0.0 || d > 36500.0 { return reply(400, "{\"error\":\"days must be non-negative\"}") }
@@ -70,7 +66,11 @@ fn admin_put_archiving(w : World, data : String, body : String) -> host_http::Re
     Some(_) => return reply(400, "{\"error\":\"reviewed must be a boolean\"}")
     None => ()
   }
-  if !write_config_obj(data, fields) {
+  let saved = host_upkeep::update_config(w, data, fn(cfg : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    for kv in fields { let (k, v) = kv; base_codec::json_obj_set(cfg, k, v) }
+    Ok(true)
+  })
+  if saved.is_err() {
     return reply(500, "{\"error\":\"cannot save config\"}")
   }
   reply(200, base_codec::json_stringify(base_codec::json_obj([("archiving", read_archiving_json(w, data))])))
@@ -310,9 +310,14 @@ fn expire_archived_workspaces(w : World, db : sql_db::Db, jobs : station_jobs::J
           }
           if canonical_ok {
             if fs_exists(w, ws_dir) {
+              let real_data = station_sys::realpath(data).unwrap_or(data)
+              let mount_tok = host_runtime::CancelToken::new()
               for entry in fs_list_dir(w, ws_dir) {
                 let target = ws_dir + "/" + entry
-                if !del_run_cmd(w, ["rm", "-rf", "--one-file-system", "--", target]) {
+                let rm_root = if target.starts_with(real_data + "/") { real_data } else { data }
+                if host_upkeep::check_mounts(w, mount_tok, target).is_err() {
+                  io_eprintln(w, "expire_archived_workspaces: refusing mount point " + target)
+                } else if host_upkeep::remove_tree_under_root(rm_root, target).is_err() {
                   io_eprintln(w, "expire_archived_workspaces: failed to remove " + target)
                 }
               }

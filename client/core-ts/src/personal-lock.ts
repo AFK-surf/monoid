@@ -350,6 +350,9 @@ export type PersonalEnv = {
   /// The key this device signs workspaces' locks with (its signer), none while it has none: its entry on the chain
   /// says it, so any device of the person's that signs in a workspace can put the others in there (`signKeys`).
   signKey?: () => string | null;
+  /// Whether this device is an app capable of creating a workspace lock signer and its startup signer load has settled
+  /// (false on web and while `Signer.load()` is still in flight).
+  signerReady?: () => boolean;
   /// That signer, made where this device has none yet (as asking to be let in somewhere makes it, views/pair.ts
   /// `lock.pair`), nobody asked: what a lock begun here says of this device (`begin`). None where it signs nothing.
   makeSignKey?: () => Effect.Effect<string | null>;
@@ -1814,11 +1817,11 @@ export class PersonalLock {
       }
       if (next.size === had.size && [...next].every((r) => had.has(r))) return;
       if (next.size === 0) {
-        this.#supersedeDue.delete(sub);
         yield* Effect.mapError(this.#write(supersedeDueAs(sub), null), asCoreError);
+        this.#supersedeDue.delete(sub);
       } else {
-        this.#supersedeDue.set(sub, next);
         yield* Effect.mapError(this.#write(supersedeDueAs(sub), utf8(JSON.stringify([...next].sort()))), asCoreError);
+        this.#supersedeDue.set(sub, next);
       }
     });
   }
@@ -1840,11 +1843,17 @@ export class PersonalLock {
     }
     if (next.size === had.size && [...next].every((r) => had.has(r))) return Effect.void;
     if (next.size === 0) {
-      this.#supersedeDue.delete(sub);
-      return Effect.ignore(this.#write(supersedeDueAs(sub), null));
+      return Effect.ignore(
+        this.#write(supersedeDueAs(sub), null).pipe(
+          Effect.tap(() => Effect.sync(() => { this.#supersedeDue.delete(sub); })),
+        ),
+      );
     }
-    this.#supersedeDue.set(sub, next);
-    return Effect.ignore(this.#write(supersedeDueAs(sub), utf8(JSON.stringify([...next].sort()))));
+    return Effect.ignore(
+      this.#write(supersedeDueAs(sub), utf8(JSON.stringify([...next].sort()))).pipe(
+        Effect.tap(() => Effect.sync(() => { this.#supersedeDue.set(sub, next); })),
+      ),
+    );
   }
 
   /// `roots` kept as left behind (beside the pinned chain, its write failing as the pin's does), never the root of the
@@ -1899,9 +1908,12 @@ export class PersonalLock {
   /// And then the bindings of moved workspaces this device is to say (`#addBinds`), with the same seed.
   #restate(sub: string, seed: Uint8Array, within?: Asked): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
-      const signKey = this.#mySignKey();
       const myKey = this.#keyOf(sub);
       const mine = myKey === null ? undefined : this.#lastSaid(sub).get(myKey);
+      if (mine !== undefined && this.#mySignKey() === null && this.#env.signerReady?.() === true) {
+        yield* Effect.ignore(this.#env.makeSignKey?.() ?? Effect.void);
+      }
+      const signKey = this.#mySignKey();
       const unsaidSup = this.#supersedesToSay(sub);
       const needSignKey = signKey !== null && mine !== undefined && mine.said?.sign_key !== signKey;
       if (mine === undefined || (!needSignKey && unsaidSup.length === 0)) {
@@ -1938,13 +1950,16 @@ export class PersonalLock {
   }
 
   /// Whether this device is on `sub`'s chain pinned here and its last entry there does not say the signer it keeps (one
-  /// from before signers were said, or naming another): where a workspace's chain moved its state names the device by
-  /// that signer alone, so it is no signer there, its vaults closed to it, until `#restate` or `confirmSigner` says it.
+  /// from before signers were said, naming another, or on an app that has not created a workspace lock signer yet):
+  /// where a workspace's chain moved or uses the personal lock for vaults, its state names the device by that signer
+  /// alone, so it is no signer there, its vaults closed to it, until `#restate` or `confirmSigner` says it.
   signerUnsaid(sub: string): boolean {
     const signKey = this.#mySignKey();
     const myKey = this.#keyOf(sub);
     const mine = myKey === null ? undefined : this.#lastSaid(sub).get(myKey);
-    return signKey !== null && mine !== undefined && mine.said?.sign_key !== signKey;
+    if (mine === undefined) return false;
+    if (signKey !== null) return mine.said?.sign_key !== signKey;
+    return this.#env.signerReady?.() === true;
   }
 
   /// This device said again on `sub`'s chain with its signer (and any unsaid `supersedes`),
@@ -1961,11 +1976,18 @@ export class PersonalLock {
       yield* this.#signAgain(sub, seed, within);
       const myKey = this.#keyOf(sub);
       const mine = myKey === null ? undefined : this.#lastSaid(sub).get(myKey);
+      if (mine === undefined) {
+        yield* this.#addBinds(sub, seed, within);
+        yield* this.#addApproved(sub, seed, within);
+        return null;
+      }
+      if (this.#mySignKey() === null) yield* Effect.ignore(this.#env.makeSignKey?.() ?? Effect.void);
       const signKey = this.#mySignKey();
       const unsaidSup = this.#supersedesToSay(sub);
-      const needSigner = signKey !== null && mine !== undefined && mine.said?.sign_key !== signKey;
+      if (signKey === null && unsaidSup.length === 0) return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));
+      const needSigner = signKey !== null && mine.said?.sign_key !== signKey;
       // (said meanwhile, as the person was asked, or as what lost its place was signed again)
-      if (mine === undefined || (!needSigner && unsaidSup.length === 0)) {
+      if (!needSigner && unsaidSup.length === 0) {
         yield* this.#addBinds(sub, seed, within);
         yield* this.#addApproved(sub, seed, within);
         return null;
@@ -3285,6 +3307,7 @@ export class PersonalLock {
         key = made.id;
         seed = made.seed;
         const id = yield* this.#env.device();
+        if (this.#mySignKey() === null) yield* Effect.ignore(this.#env.makeSignKey?.() ?? Effect.void);
         const signKey = this.#mySignKey();
         body = { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}) } };
       }

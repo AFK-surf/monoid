@@ -61,6 +61,8 @@ pub struct ClientCore {
   pub auth : AuthGenTracker
   pub membership : MembershipAuthority
   pub doing : DoingTracker
+  // The orders the `projects` and `tags` topics' first pages were made in (`views/projects.ts` `pageSnapshots`).
+  pub project_pages : views::ProjectPages
   pub composers : ComposerManager
   extra_events : Map[String, StationEvents]
   extra_sync : Map[String, SyncScheduler]
@@ -88,8 +90,9 @@ pub struct ClientCore {
   mut on_workspace_dropped : Option[(String, Array[String]) -> Unit]
   mut on_accounts_persisted : Option[(base_codec::Json) -> Result[Unit, String]]
   mut on_session_invalidated : Option[(String) -> Unit]
-  mut cloud_op_exec : Option[(String, String, String, Option[base_codec::Json], (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit]
+  mut cloud_op_exec : Option[(String, String, String, Option[base_codec::Json], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit]
   pub lock_pending : views::LockPendingQueue
+  lock_writes : LockWrites
   pub auth_store : views::AccountStore
   pub account_sessions : Map[String, String]
   pub login_flow : views::LoginFlowMachine
@@ -124,6 +127,8 @@ pub struct ClientCore {
   pub mut db_account_sub : Option[String]
   pub mut account_epoch : Int64
   chat_windows : Map[String, Int]
+  // windows moved by the person (`chat.older` …, cc_calls_chat_pages.pion), by `<station>:t:<thread>`
+  chat_pages : Map[String, ChatPage]
   chat_places : Map[String, Option[(Int, Option[Double])]]
   chat_place_order : Array[String]
   chat_sub_snapshots : Map[Int64, ChatSubSnapshot]
@@ -202,6 +207,7 @@ pub fn ClientCore::new(
     auth: auth,
     membership: membership,
     doing: DoingTracker::new(),
+    project_pages: views::ProjectPages::new(),
     composers: ComposerManager::new(db),
     extra_events: Map::new(),
     extra_sync: Map::new(),
@@ -231,6 +237,7 @@ pub fn ClientCore::new(
     on_session_invalidated: None,
     cloud_op_exec: None,
     lock_pending: views::LockPendingQueue::new(),
+    lock_writes: LockWrites::new(),
     auth_store: views::AccountStore::new(),
     account_sessions: Map::new(),
     login_flow: views::LoginFlowMachine::new(),
@@ -265,6 +272,7 @@ pub fn ClientCore::new(
     db_account_sub: None,
     account_epoch: 1L,
     chat_windows: Map::new(),
+    chat_pages: Map::new(),
     chat_places: Map::new(),
     chat_place_order: [],
     chat_sub_snapshots: Map::new(),

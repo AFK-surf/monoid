@@ -166,6 +166,7 @@ pub fn ClientCore::close_chat_sub_snapshot(self : ClientCore, id : Int64) -> Uni
           }
           if !in_use {
             self.chat_windows.remove(snap.station + ":t:" + th.to_string())
+            self.chat_pages.remove(chat_page_key(snap.station, th))
           }
         }
         None => ()

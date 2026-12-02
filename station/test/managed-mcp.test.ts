@@ -20,7 +20,7 @@ import { maskValue } from "../src/ops/agent-env.ts";
 import { ManagedMcp } from "../src/tools/managed-mcp.ts";
 import { ManagedMcpAsks, mcpServerTools } from "../src/tools/managed-mcp-tool.ts";
 import { given } from "./hub-fakes.ts";
-import type { McpClient, McpClientEvents, UpstreamTool } from "../src/tools/managed-mcp-client.ts";
+import { RemoteMcpClient, type McpClient, type McpClientEvents, type UpstreamTool } from "../src/tools/managed-mcp-client.ts";
 import {
   MAX_RESULT_BYTES,
   MAX_TOOL_NAME_LEN,
@@ -786,4 +786,45 @@ test("mcp_servers agent tool: list is immediate, writes require owner/admin card
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("RemoteMcpClient.close resolves when a hanging HTTP DELETE is aborted by its timeout signal", async () => {
+  let deleteAborted = false;
+  const fakeFetch: typeof fetch = (async (_url, init) => {
+    const method = init?.method ?? "GET";
+    if (method === "DELETE") {
+      const signal = init?.signal;
+      assert.ok(signal instanceof AbortSignal, "HTTP DELETE during close() must pass a timeout AbortSignal");
+      return await new Promise<Response>((_resolve, reject) => {
+        const fail = () => {
+          deleteAborted = true;
+          reject(signal.reason ?? new Error("aborted"));
+        };
+        if (signal.aborted) fail();
+        else signal.addEventListener("abort", fail, { once: true });
+      });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}")) as { id?: number; method?: string };
+    if (body.method === "initialize") {
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fake", version: "1" } } }),
+        { status: 200, headers: { "content-type": "application/json", "mcp-session-id": "sess-xyz" } },
+      );
+    }
+    if (body.method === "notifications/initialized") {
+      return new Response("", { status: 202 });
+    }
+    if (body.method === "tools/list") {
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [] } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+
+  const client = new RemoteMcpClient("docs", { type: "http", url: "https://docs.example.com/mcp" }, {}, fakeFetch, 25);
+  await client.connect();
+  await client.close();
+  assert.equal(deleteAborted, true, "close() must resolve once the hanging DELETE is aborted by its timeout");
 });

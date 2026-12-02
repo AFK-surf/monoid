@@ -919,6 +919,7 @@ pub fn dispatch_rig_peer_rpc_ext(
   load_json : () -> base_codec::Json,
   hooks : RigDispatchHooks,
   now_ms : Int64,
+  disk_low~ : Bool = false,
 ) -> Result[PeerDispatchReply, String] {
   let ws = match station_mesh::route_incoming_peer(roster, peer, env, false, false) {
     Ok(station_mesh::PeerRouteTarget::BusLocal(w)) => w
@@ -965,6 +966,9 @@ pub fn dispatch_rig_peer_rpc_ext(
     fields.push(("load", load_json()))
     fields.push(("runtime", base_codec::json_str("pion")))
     fields.push(("role", base_codec::json_str("rig")))
+    if disk_low {
+      fields.push(("diskLow", base_codec::json_bool(true)))
+    }
     return Ok(reply_json(base_codec::json_obj(fields)))
   }
   if method == "task.prepare" {

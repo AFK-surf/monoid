@@ -11,7 +11,7 @@ let uw_quarter_ms : Int64 = 900000L
 let uw_two_hours_ms : Int64 = 7200000L
 let uw_six_hours_ms : Int64 = 21600000L
 let uw_day_ms : Int64 = 86400000L
-let uw_stations_max : Int = 24
+let uw_stations_max : Int = 12
 
 pub struct WorkloadWindow {
   pub from_ms : Int64
@@ -125,22 +125,103 @@ pub fn workload_window(
     None => ()
   }
   let (ty, tm, td, _, _, _) = local_parts(now_ms, utc_offset_min)
+  let step_i64 = if days == 30 { uw_six_hours_ms } else { uw_two_hours_ms }
   let today_days = uw_days_from_civil(ty, tm, td)
-  let from_utc = (today_days - (days - 1).to_int64()) * uw_day_ms - utc_offset_min.to_int64() * 60000L
-  let to_utc = (today_days + 1L) * uw_day_ms - utc_offset_min.to_int64() * 60000L
-  let from_ms = floor_div(from_utc, uw_quarter_ms) * uw_quarter_ms
-  let mut to_ms = floor_div(to_utc, uw_quarter_ms) * uw_quarter_ms
+  let today_utc = today_days * uw_day_ms - utc_offset_min.to_int64() * 60000L
+  let tom_utc = (today_days + 1L) * uw_day_ms - utc_offset_min.to_int64() * 60000L
+  let today0 = floor_div(today_utc, uw_quarter_ms) * uw_quarter_ms
+  let tomorrow0 = floor_div(tom_utc, uw_quarter_ms) * uw_quarter_ms
+  let elapsed = if now_ms > today0 { now_ms - today0 } else { 0L }
+  let steps_started = elapsed / step_i64 + 1L
+  let mut to_ms = today0 + steps_started * step_i64
+  if tomorrow0 > today0 && to_ms > tomorrow0 {
+    to_ms = tomorrow0
+  }
+  let from_ms = to_ms - days.to_int64() * uw_day_ms
   if to_ms <= from_ms {
     to_ms = from_ms + days.to_int64() * 96L * uw_quarter_ms
   }
-  let step_ms = if days == 30 { uw_six_hours_ms.to_int() } else { uw_two_hours_ms.to_int() }
   WorkloadWindow::{
     from_ms: from_ms,
     to_ms: to_ms,
-    step_ms: step_ms,
+    step_ms: step_i64.to_int(),
     days: days,
     day_picked: false,
   }
+}
+
+fn uw_base64(v_in : Int64) -> String {
+  if v_in <= 0L {
+    return "0"
+  }
+  let alphabet = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f",
+    "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v",
+    "w", "x", "y", "z", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L",
+    "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "-", "_",
+  ]
+  let mut out = ""
+  let mut v = v_in
+  while v > 0L {
+    let rem = (v % 64L).to_int()
+    out = alphabet[rem] + out
+    v = v / 64L
+  }
+  out
+}
+
+fn uw_encode_station_bucket(
+  conc_milli : Int64,
+  cpu_milli_opt : Option[Int64],
+  mem_kib_opt : Option[Int64],
+) -> String {
+  let pos_conc = if conc_milli > 0L { conc_milli } else { 0L }
+  let c10 = (pos_conc + 50L) / 100L
+  let c_code = if c10 < 1000L {
+    c10
+  } else {
+    let over = (pos_conc + 500L) / 1000L - 100L
+    let clamped = if over < 0L { 0L } else if over > 899L { 899L } else { over }
+    1000L + clamped
+  }
+  let p_code = match cpu_milli_opt {
+    Some(cm) => {
+      let pos_cpu = if cm > 0L { cm } else { 0L }
+      let p10 = (pos_cpu + 50L) / 100L
+      if p10 < 1000L {
+        1L + p10
+      } else {
+        let over = (pos_cpu + 500L) / 1000L - 100L
+        let clamped = if over < 0L { 0L } else if over > 598L { 598L } else { over }
+        1001L + clamped
+      }
+    }
+    None => 0L
+  }
+  let m_code = match mem_kib_opt {
+    None => 0L
+    Some(mk) => {
+      if mk <= 0L {
+        1L
+      } else if mk < 1048576L {
+        let mib_raw = (mk + 512L) / 1024L
+        let mib = if mib_raw < 1L { 1L } else if mib_raw > 1024L { 1024L } else { mib_raw }
+        1L + mib
+      } else {
+        let gib10 = (mk * 10L + 524288L) / 1048576L
+        if gib10 < 1000L {
+          let d = if gib10 > 10L { gib10 - 10L } else { 0L }
+          1026L + d
+        } else {
+          let over = (mk + 524288L) / 1048576L - 100L
+          let clamped = if over < 0L { 0L } else if over > 4127L { 4127L } else { over }
+          2016L + clamped
+        }
+      }
+    }
+  }
+  let packed = (c_code * 1600L + p_code) * 6144L + m_code
+  uw_base64(packed)
 }
 
 /// Nice chart Y-axis top matching `client/core-ts/src/views/scale.ts` (`1, 2, 2.5, 5, 10 × 10^k` for `rough = max / 3`).
@@ -381,6 +462,13 @@ fn uw_parse_station_doc(
   }
 }
 
+struct UwStationAvg {
+  station : UwStationParsed
+  avg_conc_milli : Int64
+  avg_cpu_milli : Option[Int64]
+  avg_mem_kib : Option[Int64]
+}
+
 /// Project `usageWorkload` view (`UsageWorkloadView`) strictly matching `client/core-ts/src/views/usage-workload.ts`.
 pub fn project_usage_workload(
   db : sql::Sql,
@@ -485,14 +573,163 @@ pub fn project_usage_workload(
       unique_days.push(d)
     }
   }
+  let mut first_day_buckets = 0
+  if unique_days.length() > 0 {
+    let first_d = unique_days[0]
+    while first_day_buckets < bucket_days.length() && bucket_days[first_day_buckets] == first_d {
+      first_day_buckets += 1
+    }
+  }
+  let min_lead_raw = (uw_day_ms / step_i64 / 2L).to_int()
+  let min_lead_buckets = if min_lead_raw < 1 { 1 } else { min_lead_raw }
   let many_days = unique_days.length() > 10
   let labeled_days : Map[String, Bool] = Map::new()
   if !win.day_picked {
     for i in 0..<unique_days.length() {
+      if i == 0 && unique_days.length() > 1 && first_day_buckets < min_lead_buckets {
+        continue
+      }
       let from_end = unique_days.length() - 1 - i
       if !many_days || from_end == 0 || (from_end % 7) == 0 {
         labeled_days.set(unique_days[i], true)
       }
+    }
+  }
+
+  // Compute time-weighted window averages per station across recorded buckets (`g_at < now_ms && g_at < as_of`).
+  let station_avgs : Array[UwStationAvg] = []
+  for si in 0..<parsed.length() {
+    let p = parsed[si]
+    if !p.reported {
+      station_avgs.push(UwStationAvg::{
+        station: p,
+        avg_conc_milli: 0L,
+        avg_cpu_milli: None,
+        avg_mem_kib: None,
+      })
+      continue
+    }
+    let mut st_conc_sum : Double = 0.0
+    let mut st_conc_dur : Double = 0.0
+    let mut st_cpu_sum : Double = 0.0
+    let mut st_cpu_dur : Double = 0.0
+    let mut st_mem_sum : Double = 0.0
+    let mut st_mem_dur : Double = 0.0
+    for idx in 0..<grid.length() {
+      let (g_at, g_end) = grid[idx]
+      if g_at >= now_ms {
+        continue
+      }
+      let skip_stale = match p.as_of {
+        Some(ao) => g_at >= ao
+        None => false
+      }
+      if skip_stale {
+        continue
+      }
+      let base_e = if g_end < now_ms { g_end } else { now_ms }
+      let eff = match p.as_of {
+        Some(ao) => if ao < base_e { ao } else { base_e }
+        None => base_e
+      }
+      if eff <= g_at {
+        continue
+      }
+      let dur = (eff - g_at).to_double()
+      match p.by_at.get(g_at) {
+        None => {
+          st_conc_dur += dur
+        }
+        Some(pb) => {
+          let cm = pb.agent_milli + pb.job_milli + pb.task_milli
+          st_conc_sum += cm.to_double() * dur
+          st_conc_dur += dur
+          match pb.cpu_milli {
+            Some(c_val) => {
+              st_cpu_sum += c_val.to_double() * dur
+              st_cpu_dur += dur
+            }
+            None => ()
+          }
+          match pb.mem_kib {
+            Some(m_val) => {
+              st_mem_sum += m_val.to_double() * dur
+              st_mem_dur += dur
+            }
+            None => ()
+          }
+        }
+      }
+    }
+    let avg_conc = if st_conc_dur > 0.0 {
+      ((st_conc_sum / st_conc_dur) + 0.5).floor().to_int64()
+    } else {
+      0L
+    }
+    let avg_cpu = if st_cpu_dur > 0.0 {
+      Some(((st_cpu_sum / st_cpu_dur) + 0.5).floor().to_int64())
+    } else {
+      None
+    }
+    let avg_mem = if st_mem_dur > 0.0 {
+      Some(((st_mem_sum / st_mem_dur) + 0.5).floor().to_int64())
+    } else {
+      None
+    }
+    station_avgs.push(UwStationAvg::{
+      station: p,
+      avg_conc_milli: avg_conc,
+      avg_cpu_milli: avg_cpu,
+      avg_mem_kib: avg_mem,
+    })
+  }
+
+  let ordered : Array[UwStationAvg] = []
+  for i in 0..<station_avgs.length() {
+    ordered.push(station_avgs[i])
+  }
+  for i in 1..<ordered.length() {
+    let cur = ordered[i]
+    let mut j = i - 1
+    while j >= 0 {
+      let a = ordered[j]
+      let swap = if a.station.reported != cur.station.reported {
+        !a.station.reported && cur.station.reported
+      } else if a.avg_conc_milli != cur.avg_conc_milli {
+        a.avg_conc_milli < cur.avg_conc_milli
+      } else {
+        let ac = match a.avg_cpu_milli { Some(v) => v; None => -1L }
+        let bc = match cur.avg_cpu_milli { Some(v) => v; None => -1L }
+        if ac != bc {
+          ac < bc
+        } else if a.station.max_total_peak != cur.station.max_total_peak {
+          a.station.max_total_peak < cur.station.max_total_peak
+        } else {
+          a.station.name > cur.station.name
+        }
+      }
+      if !swap { break }
+      ordered[j + 1] = ordered[j]
+      j -= 1
+    }
+    ordered[j + 1] = cur
+  }
+
+  let st_limit = if ordered.length() < uw_stations_max { ordered.length() } else { uw_stations_max }
+  let shown_stations : Array[UwStationAvg] = []
+  for i in 0..<st_limit {
+    shown_stations.push(ordered[i])
+  }
+  if is_single && shown_stations.length() > 0 {
+    let sel_p = parsed[single_idx]
+    let mut found_sel = false
+    for i in 0..<shown_stations.length() {
+      if shown_stations[i].station.address == sel_p.address {
+        found_sel = true
+      }
+    }
+    if !found_sel {
+      shown_stations[shown_stations.length() - 1] = station_avgs[single_idx]
     }
   }
 
@@ -559,6 +796,7 @@ pub fn project_usage_workload(
     let mut cpu_peak_opt : Option[Int64] = None
     let mut mem_opt : Option[Int64] = None
     let mut mem_peak_opt : Option[Int64] = None
+    let mut st_opt : Option[String] = None
 
     if started {
       let mut any_bucket_st = false
@@ -712,6 +950,34 @@ pub fn project_usage_workload(
             }
           }
         }
+        if shown_stations.length() > 0 {
+          let mut st_acc = ""
+          for si in 0..<shown_stations.length() {
+            if si > 0 {
+              st_acc = st_acc + ","
+            }
+            let sp = shown_stations[si].station
+            let stale_sp = match sp.as_of {
+              Some(ao) => g_at >= ao
+              None => false
+            }
+            if !sp.reported || stale_sp {
+              continue
+            }
+            match sp.by_at.get(g_at) {
+              None => {
+                st_acc = st_acc + uw_encode_station_bucket(0L, None, None)
+              }
+              Some(pb) => {
+                let sc_milli = pb.agent_milli + pb.job_milli + pb.task_milli
+                let sp_cpu = if !pending_live_rollover { pb.cpu_milli } else { None }
+                let sp_mem = if !pending_live_rollover { pb.mem_kib } else { None }
+                st_acc = st_acc + uw_encode_station_bucket(sc_milli, sp_cpu, sp_mem)
+              }
+            }
+          }
+          st_opt = Some(st_acc)
+        }
       }
     }
 
@@ -730,6 +996,10 @@ pub fn project_usage_workload(
     push_opt_int64(bf, "cpuPeak", cpu_peak_opt)
     push_opt_int64(bf, "mem", mem_opt)
     push_opt_int64(bf, "memPeak", mem_peak_opt)
+    match st_opt {
+      Some(sv) => bf.push(("st", base_codec::json_str(sv)))
+      None => ()
+    }
     buckets_out.push(base_codec::json_obj(bf))
   }
 
@@ -878,55 +1148,17 @@ pub fn project_usage_workload(
   }
   let mem_summary = base_codec::json_obj(mem_fields)
 
-  // Sort per-station rows
-  let ordered : Array[UwStationParsed] = []
-  for i in 0..<parsed.length() {
-    ordered.push(parsed[i])
-  }
-  for i in 1..<ordered.length() {
-    let cur = ordered[i]
-    let mut j = i - 1
-    while j >= 0 {
-      let a = ordered[j]
-      let swap = if a.reported != cur.reported {
-        !a.reported && cur.reported
-      } else if a.max_total_peak != cur.max_total_peak {
-        a.max_total_peak < cur.max_total_peak
-      } else {
-        let ac = match a.max_cpu_peak_milli { Some(v) => v; None => -1L }
-        let bc = match cur.max_cpu_peak_milli { Some(v) => v; None => -1L }
-        if ac != bc { ac < bc } else { a.name > cur.name }
-      }
-      if !swap { break }
-      ordered[j + 1] = ordered[j]
-      j -= 1
-    }
-    ordered[j + 1] = cur
-  }
-
-  let st_limit = if ordered.length() < uw_stations_max { ordered.length() } else { uw_stations_max }
-  let shown_stations : Array[UwStationParsed] = []
-  for i in 0..<st_limit {
-    shown_stations.push(ordered[i])
-  }
-  if is_single && shown_stations.length() > 0 {
-    let sel_p = parsed[single_idx]
-    let mut found_sel = false
-    for i in 0..<shown_stations.length() {
-      if shown_stations[i].address == sel_p.address {
-        found_sel = true
-      }
-    }
-    if !found_sel {
-      shown_stations[shown_stations.length() - 1] = sel_p
-    }
-  }
   let stations_out : Array[base_codec::Json] = []
   for i in 0..<shown_stations.length() {
-    let p = shown_stations[i]
-    let peak_text = if p.reported { peak_word + " " + p.max_total_peak.to_string() } else { "—" }
+    let entry = shown_stations[i]
+    let p = entry.station
+    let peak_text = if p.reported {
+      avg_word + " " + uw_format_conc(entry.avg_conc_milli.to_double())
+    } else {
+      "—"
+    }
     let cpu_text = if p.reported {
-      match p.max_cpu_peak_milli {
+      match entry.avg_cpu_milli {
         Some(cp) => match p.cpus {
           Some(c) => uw_trim_decimal(cp.to_double() / 1000.0) + " / " + uw_format_cores((c * 1000L).to_double(), true, lang)
           None => uw_format_cores(cp.to_double(), false, lang)
@@ -937,7 +1169,7 @@ pub fn project_usage_workload(
       "—"
     }
     let cpu_warn = if p.reported {
-      match (p.max_cpu_peak_milli, p.cpus) {
+      match (entry.avg_cpu_milli, p.cpus) {
         (Some(cp), Some(c)) => c > 0L && cp.to_double() >= (c * 1000L).to_double() * 0.9
         _ => false
       }
@@ -945,7 +1177,7 @@ pub fn project_usage_workload(
       false
     }
     let mem_text = if p.reported {
-      match p.max_mem_peak_kib {
+      match entry.avg_mem_kib {
         Some(mp) => match p.mem_total_kib {
           Some(mt) => uw_format_mem_kib(mp.to_double()) + " / " + uw_format_mem_kib(mt.to_double())
           None => uw_format_mem_kib(mp.to_double())
@@ -956,14 +1188,14 @@ pub fn project_usage_workload(
       "—"
     }
     let mem_warn = if p.reported {
-      match (p.max_mem_peak_kib, p.mem_total_kib) {
+      match (entry.avg_mem_kib, p.mem_total_kib) {
         (Some(mp), Some(mt)) => mt > 0L && mp.to_double() >= mt.to_double() * 0.9
         _ => false
       }
     } else {
       false
     }
-    stations_out.push(base_codec::json_obj([
+    let st_fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(p.address)),
       ("name", base_codec::json_str(p.name)),
       ("online", base_codec::json_bool(p.online)),
@@ -973,7 +1205,12 @@ pub fn project_usage_workload(
       ("cpuWarn", base_codec::json_bool(cpu_warn)),
       ("memText", base_codec::json_str(mem_text)),
       ("memWarn", base_codec::json_bool(mem_warn)),
-    ]))
+    ]
+    if p.reported {
+      push_opt_int64(st_fields, "cpus", p.cpus)
+      push_opt_int64(st_fields, "memTotalKib", p.mem_total_kib)
+    }
+    stations_out.push(base_codec::json_obj(st_fields))
   }
 
   // Standalone methodology notes (zero `·` middle-dot concatenation)

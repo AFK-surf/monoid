@@ -1,6 +1,8 @@
 import "base_codec"
+import "host_connects"
 import "host_http"
 import "host_mesh"
+import "host_runtime"
 import "host_upkeep"
 import "host_vault"
 
@@ -41,11 +43,46 @@ fn format_search_mcp(query : String, raw : String) -> String {
         } else {
           for g in groups {
             let kind = field(g, "kind")
-            sb.write_string("\n[" + kind + "]\n")
+            sb.write_string("\n### " + kind + "\n")
             match base_codec::json_get(g, "hits") {
               Some(Arr(hits)) => {
                 for h in hits {
-                  sb.write_string("- " + base_codec::json_stringify(h) + "\n")
+                  if kind == "job" {
+                    let raw_jid = field(h, "job")
+                    let jid = if raw_jid != "" { raw_jid } else { field(h, "id") }
+                    let raw_jname = field(h, "title")
+                    let jname = if raw_jname != "" { raw_jname } else { field(h, "name") }
+                    let jcmd = field(h, "snippet")
+                    let mut line = "- job " + jid
+                    if jname != "" { line = line + " (" + jname + ")" }
+                    if jcmd != "" { line = line + ": " + jcmd }
+                    sb.write_string(line + "\n")
+                  } else if kind == "skill" {
+                    let raw_sname = field(h, "skill")
+                    let sname = if raw_sname != "" { raw_sname } else { let t = field(h, "title"); if t != "" { t } else { field(h, "name") } }
+                    let sdesc = field(h, "description")
+                    let ssnip = field(h, "snippet")
+                    let mut line = "- " + sname
+                    if sdesc != "" { line = line + " — " + sdesc }
+                    else if ssnip != "" { line = line + " — " + ssnip }
+                    line = line + " (read with skill_read)"
+                    sb.write_string(line + "\n")
+                  } else if kind == "chat" || kind == "message" {
+                    let title = field(h, "title")
+                    let snippet = field(h, "snippet")
+                    let text = field(h, "text")
+                    let link = field(h, "link")
+                    let chat = field(h, "chat")
+                    let mut line = "- "
+                    if title != "" { line = line + title }
+                    else if chat != "" { line = line + chat }
+                    if snippet != "" { line = line + ": " + snippet }
+                    else if text != "" { line = line + ": " + text }
+                    if link != "" { line = line + " " + link }
+                    sb.write_string(line + "\n")
+                  } else {
+                    sb.write_string("- " + base_codec::json_stringify(h) + "\n")
+                  }
                 }
               }
               _ => ()
@@ -64,6 +101,52 @@ enum Job {
   Waited(Wait)
   Tool(StationTool)
   Grant(GrantJob)
+  ConnectApi(ConnectApiJob)
+  ConnectPost(ConnectPostJob)
+}
+
+struct ConnectApiJob {
+  stop : host_runtime::CancelToken
+  data : String
+  session : String
+  connect_id : String
+  want_ws : String
+  home_ws : String
+  is_slack : Bool
+  method_arg : String
+  params_raw : String
+  slack_channel : String
+  slack_thread_ts : String
+  identity : String
+  rid : String
+  done : host_http::Pending
+}
+
+struct ConnectPostJob {
+  stop : host_runtime::CancelToken
+  data : String
+  box : host_runtime::Mailbox[Request]
+  session : String
+  connect_id : String
+  want_ws : String
+  home_ws : String
+  is_slack : Bool
+  channel : String
+  reply_ts_opt : Option[String]
+  existing_tid : Int64
+  to : String
+  text : String
+  files : ImmArray[String]
+  card_raw : Option[String]
+  kind : String
+  state : String
+  why : String
+  turn_id : String
+  identity : String
+  is_progress : Bool
+  args_str : String
+  rid : String
+  done : host_http::Pending
 }
 
 struct WaitPool {
@@ -94,6 +177,8 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           }
           Some(Tool(call)) => answer(call.id,call.run(w),call.done)
           Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
+          Some(ConnectApi(job)) => run_connect_api_job(w, job)
+          Some(ConnectPost(job)) => run_connect_post_job(w, job)
         }
         let _ = held.fetch_add(-1)
       }

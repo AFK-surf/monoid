@@ -202,8 +202,23 @@ pub fn sql_entry_put() -> String {
   "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)"
 }
 
+/// A chat's record put with the columns SQLite makes of its JSON (`project`, `hidden`, `led`, …: `store::chat_columns`,
+/// as `client/core-ts/src/db/collection.ts` `PUT_CHAT` puts them), so its `chat_tag` rows and the `projects` topic see
+/// them at once; `made` left NULL, so the TypeScript core still derives `state` and `watched` at its next open. The
+/// parameters are those of the plain insert, the JSON last.
 pub fn sql_chat_upsert() -> String {
-  "INSERT OR REPLACE INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  let cols = store::chat_columns("r.json")
+  let names : Array[String] = []
+  let exprs : Array[String] = []
+  for i in 0..<cols.length() {
+    names.push(cols[i].0)
+    exprs.push(cols[i].1)
+  }
+  "INSERT OR REPLACE INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json, " +
+  names.join(", ") +
+  ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, r.json, " +
+  exprs.join(", ") +
+  " FROM (SELECT ? AS json) AS r WHERE true"
 }
 
 pub fn sql_thread_upsert() -> String {
@@ -774,6 +789,10 @@ pub struct StationEvents {
   mut serving_link_getter : Option[() -> (Int, Int64)]
   mut account_epoch_getter : Option[() -> Int64]
   mut paused_for_admission : Bool
+  // an `overview-patch` came with no overview held to patch: read whole once the batch is in (`sync.ts` `#held`)
+  mut overview_unread : Bool
+  // the stream (`stream_epoch`) whose `GET /overview` is out
+  mut overview_fetch : Option[Int64]
   mut stream_epoch : Int64
   mut stream_fiber : Option[effect::Fiber[Unit]]
   mut active_stream_fiber : Option[effect::Fiber[Unit]]
@@ -831,6 +850,8 @@ pub fn StationEvents::new(
     serving_link_getter: None,
     account_epoch_getter: None,
     paused_for_admission: false,
+    overview_unread: false,
+    overview_fetch: None,
     stream_epoch: 1L,
     stream_fiber: None,
     active_stream_fiber: None,

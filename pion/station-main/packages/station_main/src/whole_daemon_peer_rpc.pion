@@ -16,6 +16,7 @@ import "station_whole"
 fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64, line : String, bin_opt : Option[Bytes], auth : PeerAuthInfo, v2_bytes : Bool, is_front : Bool) -> Unit {
   match self.state_opt {
     Some(st) => {
+      st.mcp_pending.clear_search_unreachable(auth.remote_id)
       let req = auth.env.request
       let method = station_common::json_str_field(req, "method").unwrap_or("")
       let ws = auth.env.workspace
@@ -711,6 +712,9 @@ fn WholeDaemonRuntime::on_stream_start(self : WholeDaemonRuntime, ctx : DaemonCt
         None => ()
       }
       if method == "sync.put" || method == "file.put" {
+        if st.core.remote_disk_gate.is_paused() {
+          return StreamStartAction::Reject(station_jobs::REMOTE_DISK_LOW_REFUSAL)
+        }
         return StreamStartAction::BufferBinary(station_jobs::DIRSYNC_PACKED_MAX + 65536)
       }
       StreamStartAction::BufferBinary(station_jobs::REMOTE_CHUNK + 65536)

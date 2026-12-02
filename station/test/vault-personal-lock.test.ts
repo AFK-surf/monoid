@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { type Entry, LockRefusal, admit, endpointBytes, entryHash, genesis as makeGenesis, memberWithEmail, signedBytes as lockBytes } from "../../shared/lock.ts";
-import { personalVaultChains, personalVaultConflicts, personalVaultLock } from "../src/cloud/vault-lock.ts";
+import { personalVaultChains, personalVaultConflicts, personalVaultLock, personalVaultSuperseded } from "../src/cloud/vault-lock.ts";
 import { Cloud, personChainsOf, seenDevicesOf, writeState } from "../src/cloud/state.ts";
 import { routes as requestRoutes } from "../src/api/routes/vault-requests.ts";
 import { routes as vaultRoutes } from "../src/api/routes/vault.ts";
@@ -559,6 +559,93 @@ test("non-security mode PUT /vault/vaults: owner/admin creates & copies workspac
   assert.match(JSON.parse(String(safeRes.body)).error, /member carol is not in the lock/);
 });
 
+test("Round 4: >32 roots overflow fails closed as conflict, GET /vault/boxes emits superseded witness chains, and cross-sub duplicate device IDs use sorted-sub first-wins", async () => {
+  // 1. P1 #6: 33 distinct valid roots for alice — even when roots 0..31 form a linear supersedes chain to root 31,
+  //    overflowing PERSON_CHAIN_CANDIDATES_MAX (32) MUST fail closed as an explicit conflict (never a false singleton)!
+  const logKey = ed();
+  const baseKey = ed();
+  const signerKey = ed();
+  const mkRoot = (at: number, supersedes?: string[]): Entry => {
+    const raw: Omit<Entry, "sig"> = {
+      v: 1, ws: "person:alice", seq: 0, prev: null, at, kind: "genesis",
+      body: {
+        sub: "alice",
+        device: {
+          key: logKey.id, id: baseKey.hex, label: `r-${at}`, sign_key: signerKey.id,
+          ...(supersedes ? { supersedes } : {}),
+        },
+      },
+    };
+    return { ...raw, sig: { key: logKey.id, alg: "Ed25519", sig: logKey.sign(lockBytes(entryHash(raw as Entry))) } };
+  };
+  const linear33: Entry[][] = [];
+  let prevHash: string | undefined = undefined;
+  for (let i = 0; i < 33; i++) {
+    const e = mkRoot(1000 + i, prevHash ? [prevHash] : undefined);
+    linear33.push([e]);
+    prevHash = entryHash(e);
+  }
+  const sOver = {
+    chains: { version: () => 1, every: () => linear33.map((ch) => [entryHash(ch[0]!), ch] as [string, Entry[]]) },
+    members: { version: () => 0, members: () => new Map([["alice", "alice@x.com"]]), roles: () => new Map([["alice", "owner"]]) },
+  };
+  assert.equal(personalVaultLock({}, WS, sOver).persons?.get("alice"), undefined, ">32 roots must never pick a false singleton");
+  assert.equal(personalVaultChains(WS, sOver).alice, undefined);
+  assert.ok((personalVaultConflicts(WS, sOver).alice?.length ?? 0) >= 1, ">32 roots must report explicit conflict");
+
+  // 2. P2: Transitive A -> B -> C emits superseded witness chains on personalVaultSuperseded & GET /vault/boxes!
+  const a0 = mkRoot(1000);
+  const b0 = mkRoot(1010, [entryHash(a0)]);
+  const c0 = mkRoot(1020, [entryHash(b0)]);
+  const sTrans = {
+    chains: { version: () => 1, every: () => [[entryHash(a0), [a0]], [entryHash(b0), [b0]], [entryHash(c0), [c0]]] as [string, Entry[]][] },
+    members: { version: () => 0, members: () => new Map([["alice", "alice@x.com"]]), roles: () => new Map([["alice", "owner"]]) },
+  };
+  assert.equal(personalVaultLock({}, WS, sTrans).persons?.get("alice"), entryHash(c0));
+  const supMap = personalVaultSuperseded(WS, sTrans);
+  assert.deepEqual(new Set((supMap.alice ?? []).map((ch) => entryHash(ch[0]! as Entry))), new Set([entryHash(a0), entryHash(b0)]));
+  const db = new DatabaseSync(":memory:");
+  const vaults = new VaultStore(db);
+  const getBoxes = vaultRoutes({
+    vaults,
+    lock: () => personalVaultLock({}, WS, sTrans),
+    chains: () => personalVaultChains(WS, sTrans),
+    conflicts: () => personalVaultConflicts(WS, sTrans),
+    superseded: () => personalVaultSuperseded(WS, sTrans),
+  }).find((x) => x.method === "GET" && x.pattern.test("/vault/boxes"))!;
+  const res = await getBoxes.handle({
+    method: "GET", path: "/vault/boxes", query: [], headers: {}, body: Buffer.alloc(0),
+    viewer: { sub: "alice", workspace: WS, email: "alice@x.com", name: "Alice", role: "owner", device: baseKey.hex }, lang: "en",
+  } as never, []);
+  assert.equal(res.status, 200);
+  const body = JSON.parse(String(res.body));
+  assert.equal(entryHash(body.chains.alice[0]), entryHash(c0));
+  assert.deepEqual(new Set(body.superseded.alice.map((ch: Entry[]) => entryHash(ch[0]!))), new Set([entryHash(a0), entryHash(b0)]));
+
+  // 3. P2: Cross-sub duplicate device ID uses deterministic sorted-`sub` first-wins regardless of chain order!
+  const dupDev = ed().hex;
+  const mkDup = (sub: string): Entry => {
+    const lk = ed(), sk = ed();
+    const raw: Omit<Entry, "sig"> = {
+      v: 1, ws: `person:${sub}`, seq: 0, prev: null, at: 1000, kind: "genesis",
+      body: { sub, device: { key: lk.id, id: dupDev, label: sub, sign_key: sk.id } },
+    };
+    return { ...raw, sig: { key: lk.id, alg: "Ed25519", sig: lk.sign(lockBytes(entryHash(raw as Entry))) } };
+  };
+  const aliceDup = mkDup("alice");
+  const bobDup = mkDup("bob");
+  const sDupBA = {
+    chains: { version: () => 1, every: () => [[entryHash(bobDup), [bobDup]], [entryHash(aliceDup), [aliceDup]]] as [string, Entry[]][] },
+    members: { version: () => 0, members: () => new Map([["bob", "bob@x.com"], ["alice", "alice@x.com"]]), roles: () => new Map() },
+  };
+  const sDupAB = {
+    chains: { version: () => 1, every: () => [[entryHash(aliceDup), [aliceDup]], [entryHash(bobDup), [bobDup]]] as [string, Entry[]][] },
+    members: { version: () => 0, members: () => new Map([["alice", "alice@x.com"], ["bob", "bob@x.com"]]), roles: () => new Map() },
+  };
+  assert.equal(personalVaultLock({}, WS, sDupBA).devices.get(dupDev)?.sub, "alice");
+  assert.equal(personalVaultLock({}, WS, sDupAB).devices.get(dupDev)?.sub, "alice");
+});
+
 test("FB-85: non-security mode personalVaultLock scopes chains to the workspace so another workspace's account on the same device cannot overwrite the signer", async () => {
   const WS_B = "01HYYYYYYYYYYYYYYYYYYYYYYY";
   const data = mkdtempSync(join(tmpdir(), "vault-lock-fb85-"));
@@ -693,7 +780,7 @@ test("personalVaultLock preserves sign_key across duplicate device ids of the sa
   assert.equal(lockSame.devices.get(base.hex)?.sign_key, signer1.id);
   assert.deepEqual(lockSame.signKeys.get(base.hex), [signer1.id]);
 
-  // Two distinct members in the same workspace sharing one base device id: signKeys must not mix accounts.
+  // Two distinct members in the same workspace sharing one base device id: deterministic sorted-sub first-wins, signKeys must not mix accounts.
   const signer2 = ed(), logB = ed();
   const b0 = { v: 1, ws: "person:bob", seq: 0, prev: null, at: 1002, kind: "genesis", body: { sub: "bob", device: { key: logB.id, id: base.hex, label: "Mac", sign_key: signer2.id } } } as Omit<Entry, "sig">;
   const sb0 = { ...b0, sig: { key: logB.id, alg: "Ed25519" as const, sig: logB.sign(lockBytes(entryHash(b0 as Entry))) } } as Entry;
@@ -702,8 +789,8 @@ test("personalVaultLock preserves sign_key across duplicate device ids of the sa
     members: { version: () => 0, members: () => new Map([["alice", "alice@x.com"], ["bob", "bob@x.com"]]) },
   };
   const lockTwo = personalVaultLock({}, WS, sTwo);
-  assert.equal(lockTwo.devices.get(base.hex)?.sub, "bob");
-  assert.deepEqual(lockTwo.signKeys.get(base.hex), [signer2.id]);
+  assert.equal(lockTwo.devices.get(base.hex)?.sub, "alice");
+  assert.deepEqual(lockTwo.signKeys.get(base.hex), [signer1.id]);
 });
 
 test("non-security mode allows an owner/member's untrusted app device to deny pending save and use requests even after their personal lock exists elsewhere, while keeping security mode strict", async () => {

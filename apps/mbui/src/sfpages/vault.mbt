@@ -248,8 +248,6 @@ fn vault_member_conflict_subs(v : Json?) -> Array[String] {
 
 fn vault_member_conflict_node(
   b : @view.View,
-  core : Core,
-  ws : () -> String,
   v : () -> Json?,
   sub : String,
 ) -> Unit {
@@ -258,68 +256,12 @@ fn vault_member_conflict_node(
     let n = text(entry(), "name")
     if n != "" { n } else { sub }
   }
-  let cands = fn() { items(entry(), "candidates") }
   @sf.page_card_node(b, fn(k) {
     @sf.card_lines_node(
       k,
       fn() { @sf.t("web-pages.vault.memberConflict.title") },
       words=fn() { @sf.t("web-pages.vault.memberConflict.words", args=[("name", name())]) },
-      note=fn() { @sf.t("web-pages.vault.memberConflict.note") },
     )
-    k.box(fn(list) {
-      @sf.style_node(list, fn() { vt_tofu_body })
-      list.each(cands, fn(c) { text(Some(c), "genesis") }, fn(row, c) {
-        let cv = fn() { Some(c.get()) }
-        let code = fn() { text(cv(), "code") }
-        let devices = fn() {
-          items(cv(), "devices")
-          .filter_map(fn(d) {
-            match d {
-              String(s) if s != "" => Some(s)
-              _ => None
-            }
-          })
-          .join(" · ")
-        }
-        @sf.style_node(row, fn() { vt_code_box })
-        row
-        .words_runs(
-          By(fn() {
-            [
-              @ui.span(@sf.t("web-pages.vault.memberConflict.codeLabel"), color=@sf.theme().p.muted),
-              @ui.span(code(), mono=true, bold=true, color=@sf.theme().p.text),
-            ]
-          }),
-          look=@ui.style_words(@sf.meta.then(@sf.full_words)),
-        )
-        |> ignore
-        row.show(fn() { devices() != "" }, fn(d) {
-          @sf.words_node(d, devices, fn() { @sf.meta.then(@sf.full_words) }) |> ignore
-        })
-        @sf.button_node(
-          row,
-          fn() { @sf.t("web-pages.vault.memberConflict.accept") },
-          fn() {
-            let genesis = text(@signals.untracked(cv), "genesis")
-            if genesis != "" {
-              vault_act(
-                core,
-                @signals.untracked(ws),
-                "acceptMemberLock",
-                [("sub", str(sub)), ("genesis", str(genesis))],
-                @sf.t("web-pages.vault.memberConflict.acceptWhat"),
-                done=@sf.t("web-pages.vault.memberConflict.accepted"),
-              )
-            }
-          },
-          tone=Primary,
-          busy=fn() { is_doing(core, ["vault.acceptMemberLock"], [("workspace", ws()), ("sub", sub)]) },
-          card_words=true,
-        )
-        |> ignore
-      })
-    })
-    |> ignore
   })
 }
 
@@ -404,7 +346,7 @@ fn vault_library_block(
     "recovery-lost" => @sf.page_card_node(b, fn(k) { @sf.card_lines_node(k, fn() { @sf.t("web-pages.vault.recoveryLost") }) })
     k if k.has_prefix("member-conflict/") => {
       let sub = k.exact_view(start=16).to_owned()
-      vault_member_conflict_node(b, core, ws, v, sub)
+      vault_member_conflict_node(b, v, sub)
     }
     "requests" => {
       let requests = fn() { items(v(), "requests") }
@@ -840,25 +782,31 @@ fn vault_lasts_row_node(g : @view.View, core : Core, ws : () -> String, mine : (
     }
   }
   let on = fn() { [("workspace", ws()), ("vault", id())] }
-  @sf.link_row_opens_node(
+  @sf.row_box_node(
     g,
     fn() { @sf.t("web-pages.vault.lasts.title") },
-    fn(row) {
-      let (was, vault) = @signals.untracked(fn() { (now(), id()) })
-      @sf.pick(
-        @sf.t("web-pages.vault.lasts.title"),
-        vault_scopes.map(fn(s) { @sf.choice(s, @sf.t("web-pages.vault.lasts." + s), note=@sf.t("web-pages.vault.lasts." + s + "Detail")) }),
-        was,
-        fn(picked) {
-          if picked != was {
-            vault_act(core, @signals.untracked(ws), "setLasts", [("vault", str(vault)), ("lasts", str(picked))], @sf.t("web-pages.vault.lasts.what"))
-          }
-        },
-        from=Node(row),
-      )
+    opener=fn(row) {
+      @sf.menu_drag_button(row, count=fn() { vault_scopes.length() }, search=true) |> ignore
+      fn() {
+        let (was, vault) = @signals.untracked(fn() { (now(), id()) })
+        @sf.pick(
+          @sf.t("web-pages.vault.lasts.title"),
+          vault_scopes.map(fn(s) { @sf.choice(s, @sf.t("web-pages.vault.lasts." + s), note=@sf.t("web-pages.vault.lasts." + s + "Detail")) }),
+          was,
+          fn(picked) {
+            if picked != was {
+              vault_act(core, @signals.untracked(ws), "setLasts", [("vault", str(vault)), ("lasts", str(picked))], @sf.t("web-pages.vault.lasts.what"))
+            }
+          },
+          from=Node(row),
+        )
+      }
     },
-    note=fn() { @sf.t("web-pages.vault.lasts." + now()) },
-    tail=fn(t) { doing_mark_node(t, fn() { is_doing(core, ["vault.setLasts"], on()) }, fn() { failed_of(core, ["vault.setLasts"], on()) }) },
+    fn(s) {
+      s.note(fn() { @sf.t("web-pages.vault.lasts." + now()) })
+      s.tail(fn(t) { doing_mark_node(t, fn() { is_doing(core, ["vault.setLasts"], on()) }, fn() { failed_of(core, ["vault.setLasts"], on()) }) })
+      s.chevron()
+    },
   )
 }
 

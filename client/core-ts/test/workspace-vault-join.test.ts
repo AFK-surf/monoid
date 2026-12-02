@@ -853,7 +853,8 @@ test("Stage 2 non-safe-mode fork choice & genesis re-open + >8-page dismiss pagi
 
     // 2. Bob reopens his personal lock with an unattested shorter new genesis (seq 0, no `supersedes`):
     //    Alice MUST fail closed (records `memberConflicts.bob`, hides `reopenAsk` rather than trusting the unattested swap);
-    //    once Alice explicitly accepts Bob's new root via `vault.acceptMemberLock`, `memberConflicts` clears and `reopenAsk` surfaces!
+    //    once Bob's active device from the prior root (`bobKey1`) signs `supersedes` on `bobReopenChain`, Alice converges
+    //    cleanly (`memberConflicts` clears) and `reopenAsk` surfaces!
     chains.bob = bobReopenChain;
     const reopenPub = boxPublic(fill(53));
     st.boxes.set(bobReopenDev, sign({ v: 1 as const, ws: "ws", device: bobReopenDev, box: reopenPub, at: 6000 }, TAG.box, bobReopenKey));
@@ -867,12 +868,25 @@ test("Stage 2 non-safe-mode fork choice & genesis re-open + >8-page dismiss pagi
     const viewConflicted = vaultsView(alice.core.inner, "ws") as any;
     assert.ok(viewConflicted.memberConflicts?.bob, "unattested teammate root swap must surface in memberConflicts");
     assert.equal(viewConflicted.vaults.find((v: any) => v.id === wsVaultId).joinRequests, undefined, "conflicted teammate must fail closed");
-    const accRes = await askAlice(20, "vault.acceptMemberLock", { sub: "bob", genesis: entryHash(bobReopenChain[0]!) });
-    assert.equal(accRes.error, undefined);
+    // Bob's prior active device `bobKey1` joins `bobReopenChain` and attests `supersedes: [entryHash(bobG0)]`.
+    const bobReopenWithD1 = lockEntry(
+      next("person:bob", headOf(bobReopenChain[0]!, bobReopenChain[0]!), 5001, "device", {
+        key: bobKey1.id, id: bobDev1, label: "bob-1", sign_key: bobKey1.id,
+      }),
+      bobReopenKey,
+    );
+    const bobReopenSup = lockEntry(
+      next("person:bob", headOf(bobReopenChain[0]!, bobReopenWithD1), 5002, "device", {
+        key: bobKey1.id, id: bobDev1, label: "bob-1", sign_key: bobKey1.id, supersedes: [entryHash(bobG0)],
+      }),
+      bobKey1,
+    );
+    chains.bob = [bobReopenChain[0]!, bobReopenWithD1, bobReopenSup];
+    await syncAlice();
     const viewAccepted = vaultsView(alice.core.inner, "ws") as any;
-    assert.equal(viewAccepted.memberConflicts, undefined, "acceptMemberLock must clear memberConflicts");
+    assert.equal(viewAccepted.memberConflicts, undefined, "authorized supersedes must clear memberConflicts");
     const afterReopen = viewAccepted.vaults.find((v: any) => v.id === wsVaultId);
-    assert.equal(afterReopen.joinRequests?.length, 1, "accepted reopened genesis must surface join request");
+    assert.equal(afterReopen.joinRequests?.length, 1, "superseded reopened genesis must surface join request");
     assert.equal(afterReopen.joinRequests[0].device, bobReopenDev);
 
     // 3. >8-page dismiss pagination cursor persistence: put 10 alphabetically earlier dismisses (`a00`..`a09`) plus

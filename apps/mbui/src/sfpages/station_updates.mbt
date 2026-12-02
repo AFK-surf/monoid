@@ -21,12 +21,114 @@ pub fn station_updates_said(core : Core, ws : String) -> String {
 }
 
 ///|
+/// In-flight `software.update` calls for stations started from this dialog (across open/close cycles).
+// kept across runs: emptied by station_updates_reset
+let station_updates_in_flight : @signals.Signal[Int] = @signals.signal(0)
+
+///|
+/// Whether a "全部更新" press is waiting for all in-flight station updates to settle before updating this app.
+// kept across runs: emptied by station_updates_reset
+let station_updates_app_queued : @signals.Signal[Bool] = @signals.signal(false)
+
+///|
+// kept across runs: emptied by station_updates_reset
+let station_updates_watch_core : Ref[Core?] = Ref(None)
+
+///|
+fn station_updates_reset() -> Unit {
+  station_updates_watch_core.val = None
+  station_updates_app_queued.set(false)
+  station_updates_in_flight.set(0)
+}
+
+///|
+fn station_update_call(core : Core, station : String) -> Unit {
+  station_updates_in_flight.set(station_updates_in_flight.untracked() + 1)
+  software_call(core, station, "software.update", [("id", str("station"))], after=fn() {
+    let n = station_updates_in_flight.untracked()
+    station_updates_in_flight.set(if n > 0 { n - 1 } else { 0 })
+  })
+}
+
+///|
+fn any_station_updating(core : Core) -> Bool {
+  station_updates_in_flight.get() > 0 ||
+  is_doing(core, ["software.update"], [("id", "station")]) ||
+  is_doing(core, ["software.updateAll"], [])
+}
+
+///|
+fn app_has_action() -> Bool {
+  match @sfbase.update_as_row() {
+    Some((_, _, action)) => action != ""
+    None => false
+  }
+}
+
+///|
+fn run_app_update(src : @sfbase.Source) -> Unit {
+  if @sfbase.stale_build_now() {
+    @sfbase.stale_build_action(src)
+  } else {
+    @sfbase.update_go(src)
+  }
+}
+
+///|
+/// Whether a queued "全部更新" batch has finished waiting on all in-flight station updates and is ready to run the
+/// client's own update. Observed from the app root (`sfapp/app.mbt`) so the barrier survives dialog close/reopen.
+pub fn station_updates_app_ready() -> Bool {
+  if !station_updates_app_queued.get() {
+    return false
+  }
+  match station_updates_watch_core.val {
+    Some(core) => !any_station_updating(core)
+    None => true
+  }
+}
+
+///|
+/// Complete a queued "全部更新" batch once all in-flight station updates have settled.
+pub fn station_updates_finish_app(src : @sfbase.Source) -> Unit {
+  if !station_updates_app_queued.untracked() {
+    return
+  }
+  station_updates_app_queued.set(false)
+  station_updates_watch_core.val = None
+  if app_has_action() {
+    run_app_update(src)
+  }
+}
+
+///|
+fn queue_app_after_stations(src : @sfbase.Source, core : Core) -> Unit {
+  if station_updates_app_queued.untracked() {
+    return
+  }
+  if !@signals.untracked(fn() { any_station_updating(core) }) {
+    if app_has_action() {
+      run_app_update(src)
+    }
+    return
+  }
+  station_updates_watch_core.val = Some(core)
+  station_updates_app_queued.set(true)
+}
+
+///|
 /// The dialog of workspace `ws`'s stations whose newer release waits (a sheet from the foot on 小屏), over what is open:
 /// one card, the app's own newer build first where one is offered too (app_update_row_node), a row a station
 /// (station_update_row_node); a station updated, or turned to update itself, leaves it, and
 /// with the last gone it closes.
 pub fn station_updates_dialog(src : @sfbase.Source, core : Core, ws : String) -> Unit {
   let listed = fn() { items(station_updates_now(core, ws), "items") }
+  let updatable = fn() {
+    listed().filter(fn(it) {
+      let station = text(Some(it), "station")
+      flag(Some(it), "canUpdate") && !is_doing(core, ["software.update"], [("station", station), ("id", "station")])
+    })
+  }
+  let app_actionable = fn() { !station_updates_app_queued.get() && !@sfbase.update.checking.get() && app_has_action() }
   // (更新 where the app's own is among them, else the core's Station 更新)
   let title = fn() {
     if @sfbase.update_as_row() is Some(_) {
@@ -58,6 +160,28 @@ pub fn station_updates_dialog(src : @sfbase.Source, core : Core, ws : String) ->
       })
       |> ignore
     },
+    foot=fn(f, _) {
+      @sf.button_node(
+        f,
+        fn() { @sf.t("web-pages.stationUpdates.updateAll") },
+        fn() {
+          if station_updates_app_queued.untracked() {
+            return
+          }
+          let stations = updatable()
+          let do_app = app_actionable()
+          for it in stations {
+            station_update_call(core, text(Some(it), "station"))
+          }
+          if do_app {
+            queue_app_after_stations(src, core)
+          }
+        },
+        tone=Primary,
+        disabled=fn() { station_updates_app_queued.get() || (updatable().is_empty() && !app_actionable()) },
+      )
+      |> ignore
+    },
     from=Unanchored,
     live=fn() { (title(), "", "") },
   )
@@ -70,7 +194,7 @@ pub fn station_updates_dialog(src : @sfbase.Source, core : Core, ws : String) ->
 fn station_update_row_node(row : @view.View, core : Core, it : () -> Json?) -> Unit {
   let station = text(@signals.untracked(it), "station")
   let busy = fn() { is_doing(core, ["software.update"], [("station", station), ("id", "station")]) }
-  let update = fn() { software_call(core, station, "software.update", [("id", str("station"))]) }
+  let update = fn() { station_update_call(core, station) }
   @sf.item_row_node(row, fn(r) {
     @sf.row_lines_node(
       r,
@@ -125,10 +249,10 @@ fn station_update_row_node(row : @view.View, core : Core, it : () -> Json?) -> U
 }
 
 ///|
-/// The dialog's rows: the room a part of a dialog has over them (composer_ref's ref_block's) and under the last, their
-/// words out at the title's edge (the rows' own room in at their sides taken back).
+/// The dialog's rows: the room a part of a dialog has over them (composer_ref's ref_block's), their words out at the
+/// title's edge (the rows' own room in at their sides taken back); the foot below carries its own top room.
 // kept across runs: a value (no field of it changes)
-let station_updates_block : @ui.Style = @ui.style(pt=S3_5, pb=S4, mx=@sf.room_of(-@sf.text_in))
+let station_updates_block : @ui.Style = @ui.style(pt=S3_5, mx=@sf.room_of(-@sf.text_in))
 
 ///|
 /// The app's own newer build as a row of the dialog in `row` (sfbase's update_as_row): 当前客户端 (the user,
@@ -152,8 +276,9 @@ fn app_update_row_node(row : @view.View, src : @sfbase.Source) -> Unit {
             @sf.button_node(
               e,
               fn() { now().2 },
-              fn() { if @sfbase.stale_build_now() { @sfbase.stale_build_action(src) } else { @sfbase.update_go(src) } },
+              fn() { run_app_update(src) },
               tone=Primary,
+              disabled=fn() { station_updates_app_queued.get() || @sfbase.update.checking.get() },
             )
             |> ignore
           } else {

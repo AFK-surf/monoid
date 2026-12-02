@@ -106,7 +106,7 @@ function selectLogs(
   from: PersonalSources,
   held?: VaultsHeld,
   knownSubs?: ReadonlySet<string>,
-): { vaults: Vault[] | null; picked: Map<string, Folded>; conflicts: Map<string, Folded[]> } {
+): { vaults: Vault[] | null; picked: Map<string, Folded>; conflicts: Map<string, Folded[]>; superseded: Map<string, Folded[]> } {
   // Scope personal logs to members of `ws` (seen members, known roles, active vaults in `ws`) or logs explicitly heard
   // in `ws`: never let another workspace's personal chain leak into `ws` or overwrite a shared device's owner.
   const vaults = held === undefined ? null : held.vaults(ws);
@@ -122,6 +122,7 @@ function selectLogs(
   }
   const heard = from.chains.heardIn === undefined ? null : new Set(from.chains.heardIn(ws).map(([g]) => g));
   const logs = new Map<string, Map<string, Folded>>();
+  const overflowedSubs = new Set<string>();
   for (const [genesis, chain] of from.chains.every()) {
     const sub = subOf(chain);
     if (sub === null) continue;
@@ -138,16 +139,35 @@ function selectLogs(
       if (f.chain.length > existing.chain.length) byRoot.set(genesis, f);
     } else if (byRoot.size < PERSON_CHAIN_CANDIDATES_MAX) {
       byRoot.set(genesis, f);
+    } else {
+      // Truncating candidates at the cap must never collapse the prefix into a false singleton: fail closed.
+      overflowedSubs.add(sub);
     }
   }
   const picked = new Map<string, Folded>();
   const conflicts = new Map<string, Folded[]>();
+  const superseded = new Map<string, Folded[]>();
   for (const [sub, byRoot] of logs) {
+    if (overflowedSubs.has(sub)) {
+      conflicts.set(sub, [...byRoot.values()].sort((a, b) => a.genesis.localeCompare(b.genesis)));
+      continue;
+    }
     const { selected, conflicting } = chosen([...byRoot.values()]);
-    if (selected !== null) picked.set(sub, selected);
-    else if (conflicting.length > 1) conflicts.set(sub, conflicting);
+    if (selected !== null) {
+      picked.set(sub, selected);
+      if (byRoot.size > 1) {
+        superseded.set(
+          sub,
+          [...byRoot.values()]
+            .filter((f) => f.genesis !== selected.genesis)
+            .sort((a, b) => a.genesis.localeCompare(b.genesis)),
+        );
+      }
+    } else if (conflicting.length > 1) {
+      conflicts.set(sub, conflicting);
+    }
   }
-  return { vaults, picked, conflicts };
+  return { vaults, picked, conflicts, superseded };
 }
 
 /// The personal chain selected for each member in `personalVaultLock` (for GET /vault/boxes outside security mode).
@@ -165,6 +185,17 @@ export function personalVaultConflicts(ws: string, from: PersonalSources, held?:
   const out: Record<string, unknown[][]> = {};
   for (const sub of [...conflicts.keys()].sort()) {
     out[sub] = conflicts.get(sub)!.map((f) => f.chain);
+  }
+  return out;
+}
+
+/// Superseded witness chains for selected members on this station (for GET /vault/boxes `superseded` outside security
+/// mode), so readers that hold an older root `A` and missed intermediate root `B` can still verify `A -> B -> C`.
+export function personalVaultSuperseded(ws: string, from: PersonalSources, held?: VaultsHeld): Record<string, unknown[][]> {
+  const { superseded } = selectLogs(ws, from, held);
+  const out: Record<string, unknown[][]> = {};
+  for (const sub of [...superseded.keys()].sort()) {
+    out[sub] = superseded.get(sub)!.map((f) => f.chain);
   }
   return out;
 }
@@ -189,11 +220,13 @@ function makeLock(ws: string, from: PersonalSources, held?: VaultsHeld): LockSta
   const devices = new Map<string, Device>();
   const signKeys = new Map<string, string[]>();
   const persons = new Map<string, string>();
-  for (const [sub, f] of picked) {
+  for (const sub of [...picked.keys()].sort()) {
+    const f = picked.get(sub)!;
     name(sub);
     persons.set(sub, f.genesis);
     for (const d of f.devices) {
       const had = devices.get(d.id);
+      if (had !== undefined && had.sub !== sub) continue;
       const sameSub = had?.sub === sub;
       const prev = sameSub ? (signKeys.get(d.id) ?? []) : [];
       const signKey = d.sign_key ?? (sameSub ? had?.sign_key : undefined);

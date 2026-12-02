@@ -9,7 +9,8 @@
 // - the station keeps the transcript (acp.ts KeptTranscript), with each turn's usage: the prompt's answer says it.
 import { execFile } from "node:child_process";
 import { watch, type FSWatcher, type Stats } from "node:fs";
-import { access, copyFile, cp, link as hardLink, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { access, copyFile, cp, link as hardLink, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Duration, Effect, type Clock } from "effect";
@@ -464,6 +465,7 @@ export function noticeFailure(said: string): FailureReason | null {
   if (lower.startsWith(AGY_UNAUTHENTICATED)) return "auth";
   if (lower.startsWith(AGY_VERIFICATION_REQUIRED)) return "auth";
   if (AGY_QUOTA_REACHED.some((prefix) => lower.startsWith(prefix))) return classifyFailure(last);
+  if (lower.startsWith("⚠") && lower.includes(AGY_LOCATION_REFUSED)) return "refused";
   if (!text.startsWith("⚠") || text.includes("\n")) return null;
   if (lower.startsWith(AGY_PERMISSION_DENIED) && lower.includes("denied")) return "auth";
   if (lower.startsWith(AGY_UNABLE_TO_SUBMIT)) return "other";
@@ -480,11 +482,18 @@ const AGY_VERIFICATION_REQUIRED = "⚠ verification required";
 /// ended a turn as finished, the session kept the spent account, and the process stopped answering; 2026-11-30:
 /// "⚠ Third-party quota reached. … Resets in 51h30m25s." for Claude models via agy).
 const AGY_QUOTA_REACHED = ["⚠ individual quota reached", "⚠ third-party quota reached"];
+/// Google turning away where the station's requests come from, even after the turn's own text (2026-12-02: "⚠
+/// FAILED_PRECONDITION (code 400): User location is not supported for the API use." read as a process missing the
+/// station's tools, every agy account passed over).
+const AGY_LOCATION_REFUSED = "user location is not supported";
 const AGY_PERMISSION_DENIED = "⚠ permission '";
 const AGY_UNABLE_TO_SUBMIT = "⚠ unable to submit request";
 
-/// The process's arguments: the profile's files, no approvals, no telemetry.
-export const agyArgs = (home: string) => ["acp", "--gemini-dir", geminiDir(home), "--dangerously-skip-permissions", "--disable-telemetry"];
+/// The process's arguments: the profile's files, no telemetry, and no approvals unless `textOnly` asks to keep approvals off.
+export const agyArgs = (home: string, textOnly = false) =>
+  textOnly
+    ? ["acp", "--gemini-dir", geminiDir(home), "--disable-telemetry"]
+    : ["acp", "--gemini-dir", geminiDir(home), "--dangerously-skip-permissions", "--disable-telemetry"];
 
 /// Environment of an Antigravity CLI process: the station's scrubbed environment, the profile's own variables (which
 /// win), its `--gemini-dir` (`ANTIGRAVITY_GEMINI_DIR`, for sandbox sync too), its sign-in in that file alone
@@ -977,20 +986,27 @@ export class AgyDriver extends AcpDriver<AgySession> {
     const until = borrowed ? await agyExpiry(options.profile.home) : null;
     // Failed here, before anything starts, so the session goes on in a new conversation and reads back.
     if (options.resume !== undefined) await this.ensureConversation(options.profile.home, options.resume);
-    let openOptions = options;
-    if (!probe) {
-      await agyHooks(options.profile.home);
-      if (options.skills !== undefined) {
-        const { left } = await agySkills(options.cwd, options.skills);
-        if (left.length > 0) openOptions = { ...options, instructions: agyWithOmittedSkills(options.instructions, left.length) };
+    const textOnly = options.textOnly === true;
+    const tempDir = textOnly ? await mkdtemp(join(tmpdir(), "stillfail-agy-text-")) : null;
+    let openOptions = textOnly ? { ...options, cwd: tempDir!, skills: undefined } : options;
+    try {
+      if (!probe && !textOnly) {
+        await agyHooks(options.profile.home);
+        if (options.skills !== undefined) {
+          const { left } = await agySkills(options.cwd, options.skills);
+          if (left.length > 0) openOptions = { ...options, instructions: agyWithOmittedSkills(options.instructions, left.length) };
+        }
       }
+      // (given up while it was made ready: no process started)
+      if (options.signal?.aborted) throw new Error("open aborted");
+      const session = await super.begin(openOptions, events, probe);
+      session.signInUntil = until;
+      session.signInOpenedAt = borrowed ? wall.now() : null;
+      return session;
+    } catch (error) {
+      if (tempDir !== null) await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      throw error;
     }
-    // (given up while it was made ready: no process started)
-    if (options.signal?.aborted) throw new Error("open aborted");
-    const session = await super.begin(openOptions, events, probe);
-    session.signInUntil = until;
-    session.signInOpenedAt = borrowed ? wall.now() : null;
-    return session;
   }
 
   override async adopt(options: OpenOptions, snapshot: unknown | null, events: Events): Promise<AgySession> {
@@ -1037,7 +1053,7 @@ export class AgyDriver extends AcpDriver<AgySession> {
     // Not one the station kept.
     if (options.resume !== undefined && !(await access(join(sessions, `${options.resume}.jsonl`)).then(() => true, () => false))) throw new Error(`no Antigravity conversation ${options.resume}`);
     const stateDir = probe || options.textOnly ? undefined : agyStateDir(this.data, options.key);
-    return { command: this.command, args: agyArgs(options.profile.home), env: agyEnv(options, stateDir), opening: agyOpening(options.instructions) };
+    return { command: this.command, args: agyArgs(options.profile.home, options.textOnly === true), env: agyEnv(options, stateDir), opening: agyOpening(options.instructions) };
   }
 
   protected override async initialized(session: AgySession, answer: Json, options: OpenOptions): Promise<void> {
@@ -1102,14 +1118,21 @@ export class AgySession extends AcpSession {
   /// Session workspace and shared workspace skills directory for refreshing `.agent/skills` hard links before each turn.
   #cwd: string;
   #skillsDir: string | undefined;
+  /// Profile home and empty temp cwd to clean up on dispose for `textOnly` sessions (null for normal sessions).
+  #textOnlyHome: string | null;
+  #textOnlyDir: string | null;
+  #textOnlyCleanup: Promise<void> | null = null;
 
   constructor(driver: AgyDriver, events: Events, options: OpenOptions, stateDir: string | null = null) {
-    super(driver, events, new KeptTranscript("agy", join(agyHome(options.profile.home), SESSIONS)));
+    const textOnly = options.textOnly === true;
+    super(driver, events, textOnly ? null : new KeptTranscript("agy", join(agyHome(options.profile.home), SESSIONS)));
     this.profileId = options.profile.id;
     this.agyDriver = driver;
     this.#stateDir = stateDir;
     this.#cwd = options.cwd;
     this.#skillsDir = options.skills;
+    this.#textOnlyHome = textOnly ? options.profile.home : null;
+    this.#textOnlyDir = textOnly ? options.cwd : null;
   }
 
   /// Restores the per-process state directory discovered during crash recovery before `adopted()` reads it.
@@ -1267,11 +1290,34 @@ export class AgySession extends AcpSession {
     return super.exited(said, stderr);
   }
 
+  #cleanupTextOnly(): Promise<void> {
+    if (this.#textOnlyCleanup !== null) return this.#textOnlyCleanup;
+    const home = this.#textOnlyHome;
+    const dir = this.#textOnlyDir;
+    const id = this.sessionId;
+    if (home === null && dir === null) return Promise.resolve();
+    const targets: string[] = [];
+    if (dir !== null) targets.push(dir);
+    if (home !== null && id !== "" && SESSION_ID.test(id)) {
+      const cli = join(geminiDir(home), "antigravity-cli");
+      targets.push(
+        join(cli, "conversations", `${id}.db`),
+        join(cli, "conversations", `${id}.db-wal`),
+        join(cli, "conversations", `${id}.db-shm`),
+        join(cli, "annotations", `${id}.pbtxt`),
+        join(cli, "brain", id),
+      );
+    }
+    this.#textOnlyCleanup = Promise.all(targets.map((p) => rm(p, { recursive: true, force: true }).catch(() => {}))).then(() => undefined);
+    return this.#textOnlyCleanup;
+  }
+
   override async dispose() {
     this.#closed = true;
     this.#unwatchState();
     await super.dispose();
     await this.#removeStateDir();
+    await this.#cleanupTextOnly();
   }
 
   named(id: string) {

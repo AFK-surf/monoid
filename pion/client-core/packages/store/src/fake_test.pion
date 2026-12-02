@@ -43,6 +43,26 @@ struct FakeDb {
   ran : Array[String]
   mut user_version : Int
   mut has_said : Bool
+  // `chat`'s columns and `chat_tag`'s (none while it is not there), and the triggers on `chat` by name.
+  chat_cols : Array[String]
+  chat_tag_cols : Array[String]
+  triggers : Map[String, String]
+}
+
+// The columns migration 0 makes `chat` of.
+fn fake_chat_base_cols() -> Array[String] {
+  [
+    "station", "id", "archived", "ord", "thread", "session", "client_key", "last_active", "pinned_at", "unread", "mine",
+    "running", "tone", "asks", "desk", "json",
+  ]
+}
+
+fn fake_table_info(cols : Array[String]) -> Array[base_codec::Json] {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<cols.length() {
+    rows.push(base_codec::json_arr([base_codec::json_int(i), base_codec::json_str(cols[i])]))
+  }
+  rows
 }
 
 fn FakeDb::new() -> FakeDb {
@@ -69,6 +89,9 @@ fn FakeDb::new() -> FakeDb {
     ran: [],
     user_version: 0,
     has_said: false,
+    chat_cols: fake_chat_base_cols(),
+    chat_tag_cols: [],
+    triggers: Map::new(),
   }
   holder.push(fake)
   fake
@@ -172,6 +195,37 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     if stmt == sql_ensure_said_backfill() {
       return shell::AskResult::Ok(base_codec::json_null())
     }
+    if stmt.starts_with("ALTER TABLE chat ADD COLUMN ") {
+      self.chat_cols.push(stmt.slice(28, stmt.length()))
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if stmt == "DROP TABLE chat_tag" {
+      self.chat_tag_cols.clear()
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if stmt == sql_chat_tag_ddl() {
+      if self.chat_tag_cols.length() == 0 {
+        let cols = chat_tag_columns().split(", ")
+        for i in 0..<cols.length() {
+          self.chat_tag_cols.push(cols[i])
+        }
+      }
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if stmt.starts_with("DROP TRIGGER ") {
+      self.triggers.remove(stmt.slice(13, stmt.length()))
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    let made = chat_tag_triggers()
+    for i in 0..<made.length() {
+      if stmt == made[i].1 {
+        self.triggers.set(made[i].0, stmt)
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+    }
+    if stmt == "DELETE FROM chat_tag" || stmt == sql_chat_tag_refill() {
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
     if stmt.starts_with("PRAGMA user_version = ") {
       let rest = stmt.slice(22, stmt.length())
       match base_codec::parse_int64_str(rest) {
@@ -190,6 +244,26 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
 
   if stmt == "PRAGMA user_version" {
     rows.push(base_codec::json_arr([base_codec::json_int(self.user_version)]))
+  } else if stmt == "PRAGMA table_info(chat)" {
+    let info = fake_table_info(self.chat_cols)
+    for i in 0..<info.length() {
+      rows.push(info[i])
+    }
+  } else if stmt == "PRAGMA table_info(chat_tag)" {
+    let info = fake_table_info(self.chat_tag_cols)
+    for i in 0..<info.length() {
+      rows.push(info[i])
+    }
+  } else if stmt == sql_chat_triggers_had() {
+    let names = self.triggers.keys()
+    for i in 0..<names.length() {
+      match self.triggers.get(names[i]) {
+        Some(text) => rows.push(base_codec::json_arr([base_codec::json_str(names[i]), base_codec::json_str(text)]))
+        None => ()
+      }
+    }
+  } else if stmt == sql_chat_columns_derive() {
+    changed = self.chats.length()
   } else if stmt == "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'" {
     if self.has_said {
       rows.push(base_codec::json_arr([base_codec::json_int(1)]))

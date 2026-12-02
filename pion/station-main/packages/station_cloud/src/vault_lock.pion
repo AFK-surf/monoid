@@ -293,9 +293,10 @@ fn choose_person_log(logs : Array[FoldedPerson]) -> (Option[FoldedPerson], Array
 fn select_person_logs(
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
-) -> (form::OrderedMap[FoldedPerson], form::OrderedMap[Array[FoldedPerson]]) {
+) -> (form::OrderedMap[FoldedPerson], form::OrderedMap[Array[FoldedPerson]], form::OrderedMap[Array[FoldedPerson]]) {
   let max_candidates = 32
   let by_sub : form::OrderedMap[form::OrderedMap[FoldedPerson]] = form::OrderedMap::new()
+  let overflowed : Map[String, Bool] = Map::new()
   let mut i = 0
   while i < sources.chains.length() {
     let (gen, chain) = sources.chains[i]
@@ -314,6 +315,9 @@ fn select_person_logs(
                   None => {
                     if by_root.length() < max_candidates {
                       by_root.set(gen, f)
+                    } else {
+                      // Truncating candidates at the cap must never collapse the prefix into a false singleton: fail closed.
+                      overflowed.set(sub, true)
                     }
                   }
                 }
@@ -334,19 +338,40 @@ fn select_person_logs(
   }
   let picked : form::OrderedMap[FoldedPerson] = form::OrderedMap::new()
   let conflicts : form::OrderedMap[Array[FoldedPerson]] = form::OrderedMap::new()
+  let superseded : form::OrderedMap[Array[FoldedPerson]] = form::OrderedMap::new()
   let entries = by_sub.entries()
   let mut ei = 0
   while ei < entries.length() {
     let (sub, by_root) = entries[ei]
     let logs = by_root.values()
+    if overflowed.get(sub).unwrap_or(false) {
+      conflicts.set(sub, sort_folded_by_genesis(logs))
+      ei = ei + 1
+      continue
+    }
     let (chosen, conflicting) = choose_person_log(logs)
     match chosen {
-      Some(winner) => picked.set(sub, winner)
+      Some(winner) => {
+        picked.set(sub, winner)
+        if logs.length() > 1 {
+          let rest : Array[FoldedPerson] = []
+          let mut ri = 0
+          while ri < logs.length() {
+            if logs[ri].genesis != winner.genesis {
+              rest.push(logs[ri])
+            }
+            ri = ri + 1
+          }
+          if rest.length() > 0 {
+            superseded.set(sub, sort_folded_by_genesis(rest))
+          }
+        }
+      }
       None => if conflicting.length() > 1 { conflicts.set(sub, conflicting) }
     }
     ei = ei + 1
   }
-  (picked, conflicts)
+  (picked, conflicts, superseded)
 }
 
 fn normalize_role(r : Option[String]) -> String {
@@ -390,7 +415,7 @@ pub fn personal_vault_lock(
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
 ) -> lock::LockState {
-  let (picked, _) = select_person_logs(sources, verify_fn)
+  let (picked, _, _) = select_person_logs(sources, verify_fn)
   let members : form::OrderedMap[lock::Member] = form::OrderedMap::new()
   let ensure_member = fn(sub : String) -> Unit {
     if !members.contains(sub) {
@@ -421,51 +446,68 @@ pub fn personal_vault_lock(
   let devices : form::OrderedMap[lock::Device] = form::OrderedMap::new()
   let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
   let persons : form::OrderedMap[String] = form::OrderedMap::new()
-  let p_entries = picked.entries()
+  let p_subs = sort_str_array(picked.keys())
   let mut pi = 0
-  while pi < p_entries.length() {
-    let (sub, f) = p_entries[pi]
-    ensure_member(sub)
-    persons.set(sub, f.genesis)
-    let mut di = 0
-    while di < f.devices.length() {
-      let d = f.devices[di]
-      let same_sub = match devices.get(d.id) {
-        Some(existing) => existing.sub == sub
-        None => false
-      }
-      let sign_key = match d.sign_key {
-        Some(k) => Some(k)
-        None => if same_sub {
+  while pi < p_subs.length() {
+    let sub = p_subs[pi]
+    match picked.get(sub) {
+      Some(f) => {
+        ensure_member(sub)
+        persons.set(sub, f.genesis)
+        let mut di = 0
+        while di < f.devices.length() {
+          let d = f.devices[di]
+          let mut skip_dev = false
+          let mut same_sub = false
           match devices.get(d.id) {
-            Some(existing) => existing.sign_key
-            None => None
+            Some(existing) => {
+              if existing.sub == sub {
+                same_sub = true
+              } else {
+                skip_dev = true
+              }
+            }
+            None => ()
           }
-        } else {
-          None
+          if skip_dev {
+            di = di + 1
+            continue
+          }
+          let sign_key = match d.sign_key {
+            Some(k) => Some(k)
+            None => if same_sub {
+              match devices.get(d.id) {
+                Some(existing) => existing.sign_key
+                None => None
+              }
+            } else {
+              None
+            }
+          }
+          devices.set(d.id, lock::Device::{
+            id: d.id,
+            sub: sub,
+            kind: "app",
+            label: d.label,
+            sign_key: sign_key,
+            endpoints: None,
+            exp: None,
+            by: None,
+            own: true,
+          })
+          let merged = if same_sub {
+            match sign_keys.get(d.id) {
+              Some(prev) => merge_unique_strings(prev, d.sign_keys)
+              None => d.sign_keys
+            }
+          } else {
+            d.sign_keys
+          }
+          sign_keys.set(d.id, merged)
+          di = di + 1
         }
       }
-      devices.set(d.id, lock::Device::{
-        id: d.id,
-        sub: sub,
-        kind: "app",
-        label: d.label,
-        sign_key: sign_key,
-        endpoints: None,
-        exp: None,
-        by: None,
-        own: true,
-      })
-      let merged = if same_sub {
-        match sign_keys.get(d.id) {
-          Some(prev) => merge_unique_strings(prev, d.sign_keys)
-          None => d.sign_keys
-        }
-      } else {
-        d.sign_keys
-      }
-      sign_keys.set(d.id, merged)
-      di = di + 1
+      None => ()
     }
     pi = pi + 1
   }
@@ -478,7 +520,7 @@ pub fn personal_vault_chains(
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
 ) -> Map[String, Array[form::Json]] {
-  let (picked, _) = select_person_logs(sources, verify_fn)
+  let (picked, _, _) = select_person_logs(sources, verify_fn)
   let out : Map[String, Array[form::Json]] = Map::new()
   let entries = picked.entries()
   let mut i = 0
@@ -497,13 +539,43 @@ pub fn personal_vault_conflicts(
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
 ) -> form::Json {
-  let (_, conflicts) = select_person_logs(sources, verify_fn)
+  let (_, conflicts, _) = select_person_logs(sources, verify_fn)
   let subs = sort_str_array(conflicts.keys())
   let fields : Array[(String, form::Json)] = []
   let mut i = 0
   while i < subs.length() {
     let sub = subs[i]
     match conflicts.get(sub) {
+      Some(list) => {
+        let chains_json : Array[form::Json] = []
+        let mut j = 0
+        while j < list.length() {
+          chains_json.push(form::Json::Arr(list[j].chain))
+          j = j + 1
+        }
+        fields.push((sub, form::Json::Arr(chains_json)))
+      }
+      None => ()
+    }
+    i = i + 1
+  }
+  form::Json::Obj(fields)
+}
+
+/// Superseded witness chains for selected members on this station outside security mode
+/// (keyed by sorted `sub`, each member's chains sorted by `genesis`), 1:1 with `personalVaultSuperseded`.
+pub fn personal_vault_superseded(
+  _ws : String,
+  sources : PersonalLockSources,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> form::Json {
+  let (_, _, superseded) = select_person_logs(sources, verify_fn)
+  let subs = sort_str_array(superseded.keys())
+  let fields : Array[(String, form::Json)] = []
+  let mut i = 0
+  while i < subs.length() {
+    let sub = subs[i]
+    match superseded.get(sub) {
       Some(list) => {
         let chains_json : Array[form::Json] = []
         let mut j = 0

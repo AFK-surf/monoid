@@ -16,8 +16,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { access, link, lstat, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { DISK_LOW_BYTES, diskFree } from "../ops/disk.ts";
-import { treeBytes } from "../ops/storage.ts";
+import { DISK_LOW_BYTES, type DiskTier, DiskLowGate, diskFree, diskTier } from "../ops/disk.ts";
+import { diskOf, treeBytes } from "../ops/storage.ts";
 import { walkBounded } from "../ops/walk.ts";
 import { portableComponent, relativeParts } from "../ops/paths.ts";
 import { PlaceRefused, Places } from "../ops/places.ts";
@@ -95,6 +95,8 @@ export type RemoteOptions = {
   places?: Places;
   /// The bytes free on the disk holding `path` (tests say how full it is). Default: statfs.
   diskFree?: (path: string) => number | Promise<number>;
+  /// Optional local disk-tier probe for low-disk admission gating (tests inject deterministic tiers).
+  diskTier?: () => Promise<DiskTier>;
   /// Remove a mirror's tree. Tests can hold or fail the removal to exercise interrupted requests.
   removeMirror?: (path: string) => Promise<void>;
   /// How a closed session's task directory is removed (tests hold it to come between).
@@ -173,7 +175,8 @@ function heard(got: { ok: Json } | { error: Error } | null, seen: Json): Json {
     return { ...copy, unanswered: `${error.message}; not known to be offline: ask it alone` };
   }
   const says = field(got.ok, "version");
-  return { ...(typeof says === "string" ? { version: says } : copy), load: summary(field(got.ok, "load")) };
+  const diskLow = field(got.ok, "diskLow") === true;
+  return { ...(typeof says === "string" ? { version: says } : copy), ...(diskLow ? { diskLow: true } : {}), load: summary(field(got.ok, "load")) };
 }
 
 const text = (v: Json, key: string): string => (v !== null && typeof v === "object" && typeof v[key] === "string" ? v[key] : "");
@@ -338,6 +341,24 @@ const REMOTE_SANDBOX_READ_OR_CLEANUP = new Set([
   "task.list", "task.mirrors", "task.clean", "sync.changes", "file.get", "session.close", "session.size",
 ]);
 
+/// Refusal returned to callers attempting to prepare/start remote tasks, write mirrors, or upload
+/// files to a target station whose data volume is in the low-disk tier.
+export const REMOTE_DISK_LOW_REFUSAL =
+  "target station disk is low (below low-disk threshold); refusing new remote tasks, mirror writes, and uploads — pick another station from station_list or clean unused mirrors";
+
+const REMOTE_DISK_WRITE_METHODS = new Set([
+  "task.prepare",
+  "task.start",
+  "sync.begin",
+  "sync.put",
+  "sync.commit",
+  "file.put",
+]);
+
+/// Whether an inbound peer remote-task RPC allocates disk or starts new remote work and must be
+/// refused while local disk is in the low tier (read, stop, download, and cleanup stay allowed).
+export const isRemoteDiskWriteMethod = (method: string): boolean => REMOTE_DISK_WRITE_METHODS.has(method);
+
 type RemoteSandboxEntry = { id: string; name: string; host: string; hostId: string; gpu: ColabGpu; accounts: number };
 const REMOTE_SANDBOXES_TTL_MS = 30_000;
 
@@ -389,6 +410,7 @@ export class Remote {
   private scope: Scope.Closeable;
   private run: (effect: Effect.Effect<void>) => Promise<void>;
   private diskFree: (path: string) => number | Promise<number>;
+  private diskGate: DiskLowGate;
   private removeMirror: (path: string) => Promise<void>;
   private described: ((peer: string, workspace: string) => Json) | null = null;
   private acceptAutoChats: (() => boolean) | null = null;
@@ -446,6 +468,9 @@ export class Remote {
     this.notify = options.notify;
     this.places = options.places ?? new Places({ own: options.data });
     this.diskFree = options.diskFree ?? diskFree;
+    const diskProbe = options.diskTier ?? (() => diskOf(this.data).then((d) => diskTier(d.free, d.total), () => "ok" as const));
+    const diskNow = options.clock ? () => options.clock!.currentTimeMillisUnsafe() : () => this.store.now();
+    this.diskGate = new DiskLowGate(diskProbe, { now: diskNow });
     this.removeMirror = options.removeMirror ?? ((path) => removeTree(path, { force: true }));
     this.removeTask = options.removeTask ?? ((path) => removeTree(path, { force: true }));
     this.root = join(options.data, "remote");
@@ -484,12 +509,28 @@ export class Remote {
     return await this.program.call(REMOTE_KEY, method, args);
   }
 
+  /// Updates the low-disk admission gate from periodic disk sampling (`relieving()`).
+  setDiskTier(tier: DiskTier): void {
+    this.diskGate.update(tier);
+  }
+
+  /// Whether incoming remote tasks, mirror writes, and file uploads are currently paused due to low disk.
+  diskLowPaused(): boolean {
+    return this.diskGate.paused();
+  }
+
   /// A request of another station's taken in here (`otherwise`): its bytes, if any, kept for the program to have
   /// written where it says (`bytes`); an answer's (a file asked for whole) sent after it. A sync's packed pieces
   /// (`sync.put`, PACKED at most) are landed in a file first, named to the program (`landed`), which unpacks and writes
   /// them itself (stillfail-pion `put_blobs`): its thousands of small files' writes, stats and renames
   /// held this thread for seconds when they were Node's (2026-11-15: 6.0 s and 4.2 s on a station short of memory).
   private async answer(workspace: string, peer: string, request: Json): Promise<Json> {
+    const method = text(request, "method");
+    if (isRemoteDiskWriteMethod(method) && (await this.diskGate.isPaused())) {
+      const incoming = bytesOf(request);
+      if (incoming !== null) await stopBytes(incoming).catch(() => undefined);
+      throw new Refused(REMOTE_DISK_LOW_REFUSAL);
+    }
     let canonicalSandbox: string | null = null;
     const sbName = typeof request?.sandbox === "string" ? request.sandbox : "";
     if (sbName !== "") {
@@ -1065,6 +1106,7 @@ export class Remote {
   /// `describe`'s answer: what this station takes, and how busy it is (`load`, LOAD_WAIT_MS at most).
   private async describe(peer = "", workspace = ""): Promise<Json> {
     const answer: Json = { protocol: 1, version: this.version, os: OS, arch: ARCH, tasks: true, sessions: true, messages: true, reads: true, files: true, chats: true, acceptAutoChats: this.acceptAutoChats?.() === true, sync: 1, smallTasks: 1, fileChunkBytes: CHUNK, maxFileBytes: MAX_FILE };
+    if (await this.diskGate.isPaused()) answer.diskLow = true;
     if (this.load !== null) answer.load = await this.measuredLoad();
     const ws = workspace || undefined;
     const colabAccts = this.colabAccounts?.(ws) ?? [];
@@ -1175,7 +1217,10 @@ export class Remote {
         const id = text(entry, "id");
         if (id === "") return entry;
         const { version: seen, ...rest } = entry;
-        if (id === own) return { ...rest, here: true, version: this.version, load: summary((await this.describe("", workspace)).load ?? null) };
+        if (id === own) {
+          const self = await this.describe("", workspace);
+          return { ...rest, here: true, version: this.version, ...(self.diskLow === true ? { diskLow: true } : {}), load: summary(self.load ?? null) };
+        }
         const got = await this.bounded(this.ask(id, { method: "describe", workspace }), LIST_WAIT_MS);
         if (got !== null && "ok" in got) {
           this.recordRescueFromDescribe(id, text(entry, "name") || id, workspace, got.ok);

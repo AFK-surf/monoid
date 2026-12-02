@@ -18,7 +18,7 @@ import { type Kept, type LogRules, type OffChain, hashOf, keep, rechoose } from 
 import { PersonChains, subOf as personSubOf } from "../mesh/person-chains.ts";
 import { SeenDevices } from "../mesh/seen-devices.ts";
 import { PreRegDeviceKeys } from "../mesh/device-keys.ts";
-import { type VaultsHeld, personalVaultChains, personalVaultConflicts, personalVaultLock } from "./vault-lock.ts";
+import { type VaultsHeld, personalVaultChains, personalVaultConflicts, personalVaultLock, personalVaultSuperseded } from "./vault-lock.ts";
 import { type Provider, providerOf } from "./provider.ts";
 
 export type Revocation = { kind: string; id: string; at: number };
@@ -805,6 +805,14 @@ export class Cloud {
     const id = this.idOf(at);
     if (id === "" || this.locked(at) !== null) return {};
     return personalVaultConflicts(id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held);
+  }
+
+  /// Superseded witness chains for selected members outside security mode (GET /vault/boxes `superseded`).
+  vaultSuperseded(ws?: string | null, held?: VaultsHeld): Record<string, unknown[][]> {
+    const at = ws === undefined || ws === null || ws === this.home() ? null : ws;
+    const id = this.idOf(at);
+    if (id === "" || this.locked(at) !== null) return {};
+    return personalVaultSuperseded(id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held);
   }
 
   /// What says which of the stations the control plane lists in `ws` are the workspace's: the lock in force, or, where

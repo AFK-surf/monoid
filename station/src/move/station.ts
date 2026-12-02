@@ -8,6 +8,7 @@ import { PeerGone, PeerStopped } from "../mesh/peer.ts";
 import type { Fibers } from "../ops/fibers.ts";
 import { type CarriedJob, SIZED_TRANSCRIPTS, type Sized, type SizedPlaces, type Sizing, sizesSoon } from "../replica/carry.ts";
 import { type AccountOf, Handover, type HandoverDeps, floorOf, roomHere } from "../replica/handover.ts";
+import { HEADROOM } from "../replica/retire.ts";
 import { carriedTo, moved } from "../replica/restore.ts";
 import { SIZE_MOST, SIZES_BATCH, Sizes } from "./sizes.ts";
 import type { Ask } from "../replica/peers.ts";
@@ -694,7 +695,8 @@ export class Moves {
   }
 
   /// Why moving all of `plan` to `to` does not fit there (null: it fits, or it cannot be known): what it adds there and
-  /// a twentieth more, leaving less than `floorOf` that disk free. Asked before anything is held.
+  /// a twentieth more, leaving less than HEADROOM that disk free (a full disk). Leaving less than `floorOf` is only a
+  /// reminder (handover.ts `floorOf`): logged, and said by `room`. Asked before anything is held.
   async roomForAll(ws: string, to: string, plan: { items: { module: string; id: string; state: string; cannot?: string }[] }): Promise<string | null> {
     const ids = plan.items.filter((x) => x.module === "chats" && x.state !== "there" && x.cannot === undefined).map((x) => x.id);
     if (ids.length === 0) return null;
@@ -706,9 +708,12 @@ export class Moves {
     const floor = floorOf(there.total);
     const left = there.free - need;
     log.info("move", "a whole move's room there", { station: to.slice(0, 12), chats: sum.chats, adds: sum.adds, free: there.free, floor });
-    if (left >= floor) return null;
+    if (left >= HEADROOM) {
+      if (left < floor) log.warn("move", "a whole move goes below the room kept free there: a reminder, not a limit", { station: to.slice(0, 12), left, floor });
+      return null;
+    }
     const name = this.#d.roster(ws)?.find((r) => r.id === to)?.name || to.slice(0, 12);
-    return tr(stationLang(), "station.move.why.allNoRoom", { station: name, free: gb(there.free), adds: gb(need), floor: gb(floor), short: gb(floor - left), n: String(ids.length) });
+    return tr(stationLang(), "station.move.why.allNoRoom", { station: name, free: gb(there.free), adds: gb(need), floor: gb(HEADROOM), short: gb(HEADROOM - left), n: String(ids.length) });
   }
 
   /// What a move to `to` would send of chats `ids` here and what is free there, as far as it is known (the tool's
@@ -718,7 +723,7 @@ export class Moves {
     const there = to === "" ? null : await this.roomThere(ws, to);
     return {
       sends: `${sum.atLeast ? "at least " : ""}${gb(sum.bytes)}`, sendsBytes: sum.bytes, known: sum.known, of: sum.of, measuring: sum.measuring,
-      ...(there !== null ? { freeThere: gb(there.free), floorThere: gb(floorOf(there.total)) } : {}),
+      ...(there !== null ? { freeThere: gb(there.free), floorThere: gb(floorOf(there.total)), ...(there.free - sum.bytes < floorOf(there.total) ? { belowFloor: true } : {}) } : {}),
     };
   }
 

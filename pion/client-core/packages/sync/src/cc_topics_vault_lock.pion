@@ -15,7 +15,7 @@ fn ClientCore::evaluate_lock_topic(self : ClientCore, id : Int64, topic : protoc
       _ => self.workspace
     }
   }
-  if !self.can_read_workspace(req_ws) || (req_ws.length() > 0 && req_ws != self.workspace) {
+  if !self.can_read_workspace(req_ws) || (req_ws.length() > 0 && req_ws != self.workspace && self.membership.role_of(req_ws).is_none()) {
     let empty_inp = views::SafeModeInput::{
       available: self.lock_available,
       viewer_sub: "",
@@ -34,7 +34,7 @@ fn ClientCore::evaluate_lock_topic(self : ClientCore, id : Int64, topic : protoc
     let sm = views::project_safe_mode(None, empty_inp, lang=self.lang)
     return Some(protocol::CoreEvent::Value(id, sm.to_json(), None))
   }
-  let sm = self.current_safe_mode_view()
+  let sm = self.safe_mode_view_for(req_ws)
   return Some(protocol::CoreEvent::Value(id, sm.to_json(), None))
   None
 }

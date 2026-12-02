@@ -27,6 +27,8 @@ export type VaultDeps = {
   chains?(workspace: string): Record<string, unknown[]>;
   /// Conflicting unsuperseded personal-lock candidate chains per member outside security mode (`personalVaultConflicts`).
   conflicts?(workspace: string): Record<string, unknown[][]>;
+  /// Superseded witness chains for selected members outside security mode (`personalVaultSuperseded`).
+  superseded?(workspace: string): Record<string, unknown[][]>;
   events?: Events;
   /// Wait for an older station's writes to stop; undefined means the handover is already complete.
   beforeWrite?(): false | Promise<boolean> | undefined;
@@ -120,7 +122,7 @@ function workspaceCheckLock(l: LockState, prev: Vault | null, next: Vault): Lock
   return members === null ? l : { ...l, members };
 }
 
-export const routes = ({ vaults, lock, chains, conflicts, events, boxed, beforeWrite }: VaultDeps): Route[] => {
+export const routes = ({ vaults, lock, chains, conflicts, superseded, events, boxed, beforeWrite }: VaultDeps): Route[] => {
   /// The lock of the viewer's workspace, or the refusal.
   const locked = (r: Request): LockState | Answer => lock(r.viewer.workspace, r.viewer) ?? NEEDS_LOCK();
   const isAnswer = (v: LockState | Answer): v is Answer => "status" in v;
@@ -389,7 +391,19 @@ export const routes = ({ vaults, lock, chains, conflicts, events, boxed, beforeW
             const list = rawConflicts[sub];
             if (l.members.has(sub) && Array.isArray(list) && list.length > 0) memberConflicts[sub] = list;
           }
-          return json(200, JSON.stringify({ boxes: kept, chains: memberChains, roles, conflicts: memberConflicts }));
+          const rawSuperseded = superseded?.(l.ws) ?? {};
+          const memberSuperseded: Record<string, unknown[][]> = {};
+          for (const sub of Object.keys(rawSuperseded).sort()) {
+            const list = rawSuperseded[sub];
+            if (l.members.has(sub) && Array.isArray(list) && list.length > 0) memberSuperseded[sub] = list;
+          }
+          return json(200, JSON.stringify({
+            boxes: kept,
+            chains: memberChains,
+            roles,
+            conflicts: memberConflicts,
+            ...(Object.keys(memberSuperseded).length > 0 ? { superseded: memberSuperseded } : {}),
+          }));
         }
         return json(200, JSON.stringify({ boxes: kept }));
       },

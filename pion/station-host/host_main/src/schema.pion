@@ -13,6 +13,9 @@ fn open_schema(w : World, path : String) -> Result[Unit,String] {
     Ok(_) => station_store::init_schema(db,now_ms=clock_now_ms(w))
     Err(e) => Err(e)
   }
+  if check.is_ok() {
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS signin_asks (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, body TEXT NOT NULL)")
+  }
   db.close()
   match check { Ok(_) => Ok(()); Err(e) => Err(e.message) }
 }

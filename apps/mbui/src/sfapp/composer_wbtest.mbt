@@ -942,9 +942,9 @@ test "the core's bound for words pasted, answered between frames: words pasted p
 }
 
 ///|
-/// Files put into a chat's draft while its station is not reached (a 文件 tab's row added to it, files let go on it)
-/// were taken and let go of with nothing said (2026-11-17): every refusal says what to do next.
-test "files put into the draft of a chat whose station is not reached: none goes up, and a toast says why and what to do" {
+/// Files put into an offline chat's draft are accepted (staged locally until the station reconnects), while a locked
+/// (moving) chat still refuses them with a toast saying why.
+test "files put into the draft of an offline chat are accepted, while a moving chat refuses them with a toast" {
   let calls : Array[Made] = []
   let t = fake_core(calls, over=fn(name, tp) {
     guard name == "chat" && tp.value is Some(Object(m)) else { return tp }
@@ -966,8 +966,31 @@ test "files put into the draft of a chat whose station is not reached: none goes
     })
   })
   t.run_for(@ui.move_most_ms)
-  assert_eq(named(calls, "composer.drop").length() + named(calls, "composer.add").length(), 0)
-  assert_true(t.find("无法连接此 station，文件没有添加。连上后再添加一次") is Some(_))
+  assert_eq(named(calls, "composer.add").length(), 1)
+  assert_true(t.find("无法连接此 station，文件没有添加。连上后再添加一次") is None)
+  let moving_calls : Array[Made] = []
+  let t_moving = fake_core(moving_calls, over=fn(name, tp) {
+    guard name == "chat" && tp.value is Some(Object(m)) else { return tp }
+    let o = m.copy()
+    o["moving"] = { "to": "Oak", "text": "正在迁往 Oak" }
+    { ..tp, value: Some(Json::object(o)) }
+  })
+  t_moving.run_for(@ui.move_most_ms)
+  @ui.view_tree().unwrap().event(t_moving.time(), fn() {
+    @sfbase.files_into("ws1/st1:s-c1", {
+      station: "ws1/st1",
+      station_name: "Willow",
+      root: "/w",
+      path: "a.txt",
+      abs: "/w/a.txt",
+      name: "a.txt",
+      size: 12.0,
+      dir: false,
+    })
+  })
+  t_moving.run_for(@ui.move_most_ms)
+  assert_eq(named(moving_calls, "composer.drop").length() + named(moving_calls, "composer.add").length(), 0)
+  assert_true(t_moving.find("正在迁往 Oak") is Some(_))
 }
 
 ///|

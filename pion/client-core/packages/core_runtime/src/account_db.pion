@@ -523,7 +523,9 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
   old_db.close()
   match st.person_lock_opt {
     Some(pjson) => { let _ = sess.core.load_person_lock_json(pjson, sub) }
-    None => ()
+    // (nothing read from the disk, or a read that failed: what this run pinned of them and has not written yet is
+    // still the person's, given to the rules and written again)
+    None => sess.core.merge_person_writes(sub)
   }
   // Rebinding `(target_st, target_ws)` also hydrates `target_ws`'s pinned lock root.
   let target_ws = resolve_account_default_workspace(new_db, sess.prefs, core_opt=Some(sess.core))

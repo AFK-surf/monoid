@@ -117,7 +117,7 @@ test "cloud op: workspace.rename goes to the executor as the account named and a
   let core = ops_core(rt, sim_db, st)
   let asked : Array[(String, String, String, String)] = []
   let held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
-  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     let body = match b { Some(j) => base_codec::json_stringify(j); None => "" }
     asked.push((sub, m, p, body))
     held.push(k)
@@ -158,7 +158,7 @@ test "cloud op: refused without a session, for an account not held, without an e
     Some((txt, _)) => debug_assert(txt.contains("cloud_transport_required"), "no executor: " + txt)
     None => debug_assert(false, "expected an answer")
   }
-  core.set_cloud_op_executor(fn(_s : String, _m : String, _p : String, _b : Option[base_codec::Json], _k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(_s : String, _m : String, _p : String, _b : Option[base_codec::Json], _may : () -> Bool, _k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     asked += 1
   })
   // An account the core holds no session of.
@@ -421,15 +421,23 @@ test "station read: one GET over the mounted transport, never the outbox, with i
   debug_assert(st.seen.length() == seen_before, "nothing sent for an unmounted station")
 
   // 5. Access revoked while the read was out: its answer is dropped for the gate's error.
+  // (a shaped read too: dropped before it is shaped)
   let _ = core.handle_wire("{\"id\":36,\"call\":\"memory.get\",\"params\":{\"station\":\"" + station + "\"}}")
-  let f36 = frame_of(ops_frames(core), 36)
-  debug_assert(f36.is_none() || err_code(f36) == "unsupported", "memory.get shaped by the TS core: refused for now")
+  let _ = rt.run_ready()
   let _ = core.handle_wire("{\"id\":37,\"call\":\"slack.people\",\"params\":{\"station\":\"" + station + "\"}}")
   let _ = rt.run_ready()
   let _ = core.membership.latch_purge(OPS_WS, [station])
+  st.answer(200, "{\"global\":{\"text\":\"secret memory\"},\"skills\":[]}")
   st.answer(200, "{\"people\":[{\"name\":\"secret\"}]}")
   let _ = rt.run_ready()
-  let f37 = frame_of(ops_frames(core), 37)
+  let frames_rev = ops_frames(core)
+  let f36 = frame_of(frames_rev, 36)
+  debug_assert(err_code(f36) == "access_revoked", "memory.get revoked mid-flight: " + err_code(f36))
+  match f36 {
+    Some(j) => debug_assert(!base_codec::json_stringify(j).contains("secret"), "nothing of the memory leaks")
+    None => ()
+  }
+  let f37 = frame_of(frames_rev, 37)
   debug_assert(err_code(f37) == "access_revoked", "revoked mid-flight: " + err_code(f37))
   match f37 {
     Some(j) => debug_assert(!base_codec::json_stringify(j).contains("secret"), "nothing of the answer leaks")
@@ -457,7 +465,8 @@ test "station read: 404 takes the op's fallback; waits refused while permissions
     fallback: Some(OpRequest::{ target: OpTarget::Station(station), method: "GET", path: "/old/route", body: None, fallback: None, effect: OpEffect::None }),
     effect: OpEffect::None,
   }
-  debug_assert(core.call_station_read(41L, "test.read", fb_req, station).is_none(), "answered later")
+  let first = core.call_station_read(41L, "test.read", fb_req, station)
+  debug_assert(first.is_none(), "answered later")
   let _ = rt.run_ready()
   st.answer(404, "{}")
   let _ = rt.run_ready()
@@ -486,7 +495,7 @@ test "station read: 404 takes the op's fallback; waits refused while permissions
   debug_assert(st.seen.length() == seen, "nothing sent while pending")
 }
 
-test "station read: the 23 GET ops never queue, 18 go over the transport, the 5 the TS core shapes are refused" {
+test "station read: the 23 GET ops never queue and all go over the transport once" {
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)
   let st = HeldStation::new()
@@ -512,7 +521,7 @@ test "station read: the 23 GET ops never queue, 18 go over the transport, the 5 
     let id = 100 + i
     match core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"" + gets[i] + "\",\"params\":{" + p + "}}") {
       Some((txt, _)) => {
-        debug_assert(txt.contains("unsupported"), gets[i] + " refused only as shaped: " + txt)
+        debug_assert(false, gets[i] + " answered at once: " + txt)
         refused += 1
       }
       None => {
@@ -524,7 +533,7 @@ test "station read: the 23 GET ops never queue, 18 go over the transport, the 5 
       }
     }
   }
-  debug_assert(sent == 18 && refused == 5, "18 sent, 5 refused: " + sent.to_string() + "/" + refused.to_string())
+  debug_assert(sent == 23 && refused == 0, "23 sent, none refused: " + sent.to_string() + "/" + refused.to_string())
   debug_assert(core.local_outbox.pending_overlay_count() == 0 && sim_db.changing_rows.keys().length() == 0, "none queued")
 }
 
@@ -576,7 +585,7 @@ test "cloud op: a roster change goes only for the mounted account in a workspace
     access_expires: 0L,
   })
   let asked : Array[String] = []
-  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, _b : Option[base_codec::Json], _k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, _b : Option[base_codec::Json], _may : () -> Bool, _k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     asked.push(sub + " " + m + " " + p)
   })
   let remove = fn(id : Int, account : String) -> Option[String] {

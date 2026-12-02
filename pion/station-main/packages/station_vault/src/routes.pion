@@ -1671,6 +1671,7 @@ pub fn handle_get_boxes(
   viewer : VaultViewer,
   chains_fn : Option[(String) -> form::Json] = None,
   conflicts_fn : Option[(String) -> form::Json] = None,
+  superseded_fn : Option[(String) -> form::Json] = None,
 ) -> VaultRouteResponse {
   let l = match locked_for(ctx, viewer) {
     Ok(x) => x
@@ -1738,12 +1739,33 @@ pub fn handle_get_boxes(
       }
       None => ()
     }
+    let superseded_fields : Array[(String, form::Json)] = []
+    match superseded_fn {
+      Some(f) => match f(l.ws) {
+        form::Json::Obj(entries) => {
+          for i in 0..<entries.length() {
+            let (k, v) = entries[i]
+            match v {
+              form::Json::Arr(items) => if l.members.contains(k) && items.length() > 0 {
+                superseded_fields.push((k, v))
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
     let fields : Array[(String, form::Json)] = [
       ("boxes", form::Json::Arr(kept)),
       ("chains", form::Json::Obj(chain_fields)),
       ("roles", form::Json::Obj(role_fields)),
       ("conflicts", form::Json::Obj(conflict_fields)),
     ]
+    if superseded_fields.length() > 0 {
+      fields.push(("superseded", form::Json::Obj(superseded_fields)))
+    }
     return route_ok(form::Json::Obj(fields))
   }
   route_ok(form::Json::Obj([("boxes", form::Json::Arr(kept))]))

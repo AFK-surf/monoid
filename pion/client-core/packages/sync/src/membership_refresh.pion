@@ -225,6 +225,143 @@ pub fn AccountRefreshCoordinator::rollback_account_cas_k(
   )
 }
 
+/// Serialized move of `account` to the head of host `accounts` (the account a restart mounts): the entry disk holds
+/// for its `sub` kept as it is there (its tokens may be newer than `account`'s, rotated by a refresh), `account` itself
+/// written only where disk holds none; sibling accounts kept verbatim, aborting on `ReadError`. Answers the whole list,
+/// the sessions, and the entry and session now at its head.
+pub fn AccountRefreshCoordinator::promote_account_cas_k(
+  self : AccountRefreshCoordinator,
+  read_accounts_k : ((HostStorageRead) -> Unit) -> Unit,
+  write_accounts_k : (base_codec::Json, (Result[Unit, String]) -> Unit) -> Unit,
+  account : views::StoredAccount,
+  session_id : String,
+  k : (Result[(Array[views::StoredAccount], Map[String, String], views::StoredAccount, String), String]) -> Unit,
+) -> Unit {
+  self.lock.with_permit_k(
+    fn(lk : (effect::Exit[Result[(Array[views::StoredAccount], Map[String, String], views::StoredAccount, String), String]]) -> Unit) -> Unit {
+      read_accounts_k(fn(rd : HostStorageRead) -> Unit {
+        let (disk_list, disk_sessions) : (Array[views::StoredAccount], Map[String, String]) = match rd {
+          HostStorageRead::ReadError(reason) => {
+            lk(effect::Exit::Succeeded(Err("accounts disk read failed: " + reason)))
+            return
+          }
+          HostStorageRead::Absent => ([], Map::new())
+          HostStorageRead::Found(doc) => match parse_stored_accounts_strict(doc) {
+            None => {
+              lk(effect::Exit::Succeeded(Err("accounts disk invalid json")))
+              return
+            }
+            Some(list) => (list, parse_stored_account_sessions(doc))
+          }
+        }
+        let idx = find_stored_idx(disk_list, account.sub)
+        let head = if idx >= 0 { disk_list[idx] } else { account }
+        if idx < 0 && session_id.length() > 0 {
+          disk_sessions.set(account.sub, session_id)
+        }
+        let head_sid = match disk_sessions.get(account.sub) { Some(s) => s; None => session_id }
+        let next_list : Array[views::StoredAccount] = [head]
+        for i in 0..<disk_list.length() {
+          if disk_list[i].sub != account.sub {
+            next_list.push(disk_list[i])
+          }
+        }
+        write_accounts_k(serialize_stored_accounts(next_list, sessions=Some(disk_sessions)), fn(wres : Result[Unit, String]) -> Unit {
+          match wres {
+            Ok(_) => lk(effect::Exit::Succeeded(Ok((next_list, disk_sessions, head, head_sid))))
+            Err(e) => lk(effect::Exit::Succeeded(Err(e)))
+          }
+        })
+      })
+    },
+    fn(ex : effect::Exit[Result[(Array[views::StoredAccount], Map[String, String], views::StoredAccount, String), String]]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(r) => k(r)
+        effect::Exit::Failed(e) => k(Err(ma_effect_err_msg(e)))
+        effect::Exit::Interrupted => k(Err("interrupted"))
+      }
+    },
+  )
+}
+
+/// What signing an account out left on disk (`accounts.ts` `#forgetIfMatches` with `matchRefresh` false).
+pub enum ForgetOutcome {
+  /// Its entry, of the session signed out, taken off disk.
+  Removed
+  /// None on disk: forgotten here alone.
+  Absent
+  /// On disk with another session (signed in again meanwhile): nothing forgotten, here or on disk.
+  Replaced
+}
+
+/// Serialized removal of `sub` from host `accounts` where its disk entry is still of `expected_session`, whatever
+/// its refresh token now is (a refresh may rotate it while the sign-out is out: `accounts.ts` `signOut` forgets
+/// with `matchRefresh` false), sibling accounts kept verbatim; aborting on `ReadError` without touching disk.
+pub fn AccountRefreshCoordinator::forget_account_cas_k(
+  self : AccountRefreshCoordinator,
+  read_accounts_k : ((HostStorageRead) -> Unit) -> Unit,
+  write_accounts_k : (base_codec::Json, (Result[Unit, String]) -> Unit) -> Unit,
+  sub : String,
+  expected_session : String,
+  k : (Result[ForgetOutcome, String]) -> Unit,
+) -> Unit {
+  self.lock.with_permit_k(
+    fn(lk : (effect::Exit[Result[ForgetOutcome, String]]) -> Unit) -> Unit {
+      read_accounts_k(fn(rd : HostStorageRead) -> Unit {
+        let doc = match rd {
+          HostStorageRead::ReadError(reason) => {
+            lk(effect::Exit::Succeeded(Err("accounts disk read failed: " + reason)))
+            return
+          }
+          HostStorageRead::Absent => {
+            lk(effect::Exit::Succeeded(Ok(ForgetOutcome::Absent)))
+            return
+          }
+          HostStorageRead::Found(d) => d
+        }
+        let disk_list = match parse_stored_accounts_strict(doc) {
+          Some(l) => l
+          None => {
+            lk(effect::Exit::Succeeded(Err("accounts disk invalid json")))
+            return
+          }
+        }
+        let disk_sessions = parse_stored_account_sessions(doc)
+        let idx = find_stored_idx(disk_list, sub)
+        if idx < 0 {
+          lk(effect::Exit::Succeeded(Ok(ForgetOutcome::Absent)))
+          return
+        }
+        let disk_sid = match disk_sessions.get(sub) { Some(s) => s; None => "" }
+        if disk_sid != expected_session {
+          lk(effect::Exit::Succeeded(Ok(ForgetOutcome::Replaced)))
+          return
+        }
+        let next_list : Array[views::StoredAccount] = []
+        for i in 0..<disk_list.length() {
+          if i != idx {
+            next_list.push(disk_list[i])
+          }
+        }
+        disk_sessions.remove(sub)
+        write_accounts_k(serialize_stored_accounts(next_list, sessions=Some(disk_sessions)), fn(wres : Result[Unit, String]) -> Unit {
+          match wres {
+            Ok(_) => lk(effect::Exit::Succeeded(Ok(ForgetOutcome::Removed)))
+            Err(e) => lk(effect::Exit::Succeeded(Err(e)))
+          }
+        })
+      })
+    },
+    fn(ex : effect::Exit[Result[ForgetOutcome, String]]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(r) => k(r)
+        effect::Exit::Failed(e) => k(Err(ma_effect_err_msg(e)))
+        effect::Exit::Interrupted => k(Err("interrupted"))
+      }
+    },
+  )
+}
+
 enum RefreshPostLockAction {
   None
   Adopt(views::StoredAccount, String, Array[views::StoredAccount], Map[String, String])

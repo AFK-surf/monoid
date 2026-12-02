@@ -36,7 +36,7 @@ fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : Strin
     let id = field(entry,"id")
     if id=="" || has_name(tried,id) || (listed.length()>0 && !has_name(listed,id)) { continue }
     let prof = match profile_config(w,owner.data,id,runtime) { Ok(p) => p; Err(_) => continue }
-    if !station_drivers::allowed_in(prof,ws,home) || (strict && !station_drivers::profile_serves_model(prof,model)) { continue }
+    if !station_drivers::allowed_in(prof,ws,home) || !borrowed_serves(w,owner.data,id,ws,home) || (strict && !station_drivers::profile_serves_model(prof,model)) { continue }
     if station_drivers::is_session_capped(prof,prof.max_concurrent_sessions,active.get(id).unwrap_or(0)) { continue }
     let health=candidate_health(db,id)
     match health.check {
@@ -58,6 +58,8 @@ fn switch_unsupported(w : World, group : Scope, engine : SessionEngine, db : sql
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL AND profile_pinned=0",[target]) { Ok(Some(r)) => r; _ => return false }
   let next = match fallback_profile(w,db,owner,row,run) { Some(id) => id; None => return false }
+  // (a borrowed login is lent first: asked now; this turn ends as it is, the next one goes on it once lent)
+  if owner.borrow.waits(w,owner,next,text_column(row,"runtime"),text_column(row,"ws")) { return false }
   let changed = db.run("UPDATE sessions SET profile=?1,runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL",[base_codec::json_str(next),target,base_codec::json_str(run.profile)])
   match changed { Ok(1) => (); _ => return false }
   row.set("profile",base_codec::json_str(next))

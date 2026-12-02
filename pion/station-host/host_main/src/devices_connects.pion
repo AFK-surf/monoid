@@ -54,6 +54,6 @@ fn register_devices_connects(
   }))
 
   routes.get("/admin-api/screens", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Respond(host_http::Reply::{ status: 200, body: connects.list_screens_json() })
+    host_http::Handler::Respond(parts_json_ok(screens_list_json(connects)))
   }))
 }

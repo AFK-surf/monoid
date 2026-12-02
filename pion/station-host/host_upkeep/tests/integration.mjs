@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { execFile } from "node:child_process";
 import { watch } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as tcpServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -132,7 +132,8 @@ test("archive can be restored and idle cleanup preserves the checkout", async (t
   await writeFile(join(ws,"source.txt"),"original\n");
   assert.equal((await run(data,"reclaim",data,ws)).stdout.trim(),"1");
   assert.equal(await exists(join(ws,"node_modules")),false);
-  await run(data,"pack",data,ws);
+  await run(data,"pack-cancel-retry",data,ws);
+  assert.equal(await exists(join(room,"workspace.verify")),false);
   assert.equal(await exists(join(ws,"source.txt")),false);
   const dest = join(data,"restored");
   await mkdir(dest);
@@ -334,7 +335,7 @@ test("archiving a submodule under a data alias locks only its registered shared 
   await writeFile(reverse, backlink);
   await run(root, "pack", alias, aliasedWs);
   assert.deepEqual(JSON.parse(await readFile(join(room, "workspace-locks.json"))), [join(admin, "locked")]);
-  assert.equal(await readFile(join(admin, "locked"), "utf8"), "still.fail archived workspace: " + room + "\n");
+  assert.equal(await readFile(join(admin, "locked"), "utf8"), "still.fail archived workspace: " + await realpath(room) + "\n");
   assert.equal(await exists(join(foreignAdmin, "locked")), false);
   await exec("tar", ["--zstd", "-xf", join(room, "workspace.tar.zst"), "-C", ws]);
   assert.equal((await git(join(ws, "module"), "rev-parse", "HEAD")).stdout.trim(), tip);

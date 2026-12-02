@@ -427,9 +427,15 @@ pub fn ClientCore::station_briefs_for_scope(self : ClientCore, ws_scope : String
 
 /// Project unified `views::SafeModeView` for this workspace (zero 「个人锁」 leakage).
 pub fn ClientCore::current_safe_mode_view(self : ClientCore) -> views::SafeModeView {
+  self.safe_mode_view_for(self.workspace)
+}
+
+/// The `lock` topic's view of workspace `ws`: its lock as held here (restored on demand, as `held_lock_of`), its
+/// stations, the viewer's role there, and this device. Only the workspace in view keeps pending entries.
+pub fn ClientCore::safe_mode_view_for(self : ClientCore, ws : String) -> views::SafeModeView {
   let station_names : Map[String, String] = Map::new()
   let online_stations : Map[String, Bool] = Map::new()
-  let briefs = self.station_briefs_for_scope(self.workspace)
+  let briefs = self.station_briefs_for_scope(ws)
   for i in 0..<briefs.length() {
     let b = briefs[i]
     station_names.set(b.id, b.name)
@@ -437,10 +443,30 @@ pub fn ClientCore::current_safe_mode_view(self : ClientCore) -> views::SafeModeV
       online_stations.set(b.id, true)
     }
   }
+  let primary = ws.length() == 0 || ws == self.workspace
+  let (effective, corrupt) = if primary {
+    if self.lock_read_pending {
+      self.restore_lock_state()
+    }
+    (self.lock_effective, self.lock_corrupt)
+  } else {
+    match self.get_or_restore_extra_lock(ws) {
+      Ok(sl) => (sl.lock_effective, sl.lock_corrupt)
+      Err(_) => (None, true)
+    }
+  }
+  let role = if primary {
+    self.viewer_role
+  } else {
+    match self.membership.role_of(ws) {
+      Some(r) => r
+      None => "viewer"
+    }
+  }
   let inp = views::SafeModeInput::{
     available: self.lock_available,
     viewer_sub: self.viewer_sub,
-    viewer_role: self.viewer_role,
+    viewer_role: role,
     device_id: self.device_id,
     device_kind: self.device_kind,
     device_sign_key: self.device_sign_key,
@@ -450,9 +476,9 @@ pub fn ClientCore::current_safe_mode_view(self : ClientCore) -> views::SafeModeV
     rebound_admins: [],
     station_names: station_names,
     online_stations: online_stations,
-    pending: self.lock_pending,
+    pending: if primary { self.lock_pending } else { views::LockPendingQueue::new() },
   }
-  views::project_safe_mode(self.lock_effective, inp, lock_corrupt=self.lock_corrupt, lang=self.lang, cloud_origin=self.cloud_origin)
+  views::project_safe_mode(effective, inp, lock_corrupt=corrupt, lang=self.lang, cloud_origin=self.cloud_origin)
 }
 
 /// Build current `views::NotifyStateInput` from live `ClientCore` notification preferences.

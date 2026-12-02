@@ -1,0 +1,293 @@
+// Locks moved on as the cloud tells (`/v1/events`): a workspace's `lock` (`workspace` with `lock`) and the
+// person's own lock (`personal_lock`), 1:1 with `client/core-ts/src/sync/cloud.ts` `#onEvent` and
+// `client/core-ts/src/personal-lock.ts` `cloudNotified` / `#syncFromCloud` / `#advanceSameRoot`. Read on the
+// event alone, never on a timer. The cloud never decides: what it serves is checked by signatures here, and only
+// moves a lock already pinned here further on its own root (a workspace's through `hold_cloud_chain`, the person's
+// through `load_person_lock_json_inner` with no first pin), never back, never to another root.
+
+import "base_codec"
+import "form"
+import "lock"
+
+/// An event of the account `sub`'s `/v1/events` socket.
+pub fn ClientCore::on_cloud_event(self : ClientCore, sub : String, ev : CloudEvent) -> Unit {
+  match ev {
+    CloudEvent::Other("personal_lock", j) => {
+      let head = match base_codec::json_get(j, "head") {
+        Some(h) => h
+        None => base_codec::json_null()
+      }
+      self.personal_lock_notified(sub, head)
+    }
+    CloudEvent::WorkspaceChanged(ws, j) =>
+    match base_codec::json_get(j, "lock") {
+      Some(l) =>
+      match base_codec::json_get(l, "head") {
+        Some(h) => self.workspace_lock_told(sub, ws, h)
+        None => ()
+      }
+      None => ()
+    }
+    _ => ()
+  }
+}
+
+/// A workspace's lock moved on at the cloud (`workspace` with `lock`, `{ head }`): the stations read again (they
+/// decide), and the cloud's chain read once to move a lock pinned here on to it where it holds; a head of another
+/// genesis, or none, changes nothing here.
+pub fn ClientCore::workspace_lock_told(self : ClientCore, sub : String, ws : String, head : base_codec::Json) -> Unit {
+  if sub != self.membership.effective_sub() || ws.length() == 0 || !self.can_read_workspace(ws) {
+    return
+  }
+  if ws == self.workspace {
+    self.sync.schedule_lock_refresh(self.rt)
+  }
+  let (genesis, held_head, _, _) = match self.held_lock_of(ws) {
+    Some(h) => h
+    None => return
+  }
+  let told_genesis = match base_codec::json_get(head, "genesis") {
+    Some(base_codec::Json::Str(g)) => g
+    _ => return
+  }
+  let told_hash = match base_codec::json_get(head, "hash") {
+    Some(base_codec::Json::Str(h)) => h
+    _ => return
+  }
+  if told_genesis != genesis || told_hash == held_head {
+    return
+  }
+  match self.lock_writes.ws_pulling.get(ws) {
+    Some(true) => {
+      // (one read at a time: a head told while it reads is read once more after it)
+      self.lock_writes.ws_again.set(ws, true)
+      return
+    }
+    _ => ()
+  }
+  self.pull_workspace_lock(sub, ws)
+}
+
+fn ClientCore::pull_workspace_lock(self : ClientCore, sub : String, ws : String) -> Unit {
+  self.lock_writes.ws_pulling.set(ws, true)
+  self.lock_writes.ws_again.set(ws, false)
+  let epoch = self.account_epoch
+  self.cloud_lock_req_k(sub, "GET", workspace_lock_path(ws), None, LOCK_ASKED_MS, fn() -> Bool { self.account_epoch == epoch }, fn(step : CloudLockStep) -> Unit {
+    // (an answer for an account let go of meanwhile touches nothing of the account after it, its reads among them)
+    if self.account_epoch != epoch {
+      return
+    }
+    let again = match self.lock_writes.ws_again.get(ws) {
+      Some(b) => b
+      None => false
+    }
+    self.lock_writes.ws_pulling.set(ws, false)
+    self.lock_writes.ws_again.set(ws, false)
+    if sub != self.membership.effective_sub() || !self.can_read_workspace(ws) {
+      return
+    }
+    match step {
+      CloudLockStep::Done(j) =>
+      match cloud_lock_entries_of(j) {
+        Some(entries) => self.hold_cloud_chain(ws, entries)
+        None => ()
+      }
+      CloudLockStep::Refused(_, _, _) => ()
+    }
+    if again {
+      self.pull_workspace_lock(sub, ws)
+    }
+  })
+}
+
+/// Set where the person's own lock goes once it moved on here (`#pin`'s `keptAs(sub)`: the chain, a JSON list):
+/// `cb(sub, entries, done)`, `done(true)` once it is written. One write at a time, the latest pin after it; one that
+/// failed is written again when the cloud next tells of the lock, even of the head pinned.
+pub fn ClientCore::set_on_person_lock_pinned(self : ClientCore, cb : (String, Array[base_codec::Json], (Bool) -> Unit) -> Unit) -> Unit {
+  self.lock_writes.on_person_lock_pinned = Some(cb)
+}
+
+/// The person's own lock as pinned now (every way it moves on here but its first read from the disk: the cloud, a
+/// station's word), written by the host (`set_on_person_lock_pinned`): one write at a time per person, the latest
+/// pinned after it. An account switched meanwhile does not stop a write of the person before: what was pinned for
+/// them is still written where it is kept for them (`keptAs(sub)`).
+fn ClientCore::keep_person_lock_pinned(self : ClientCore, sub : String) -> Unit {
+  if sub.length() == 0 || self.person_lock_entries.length() == 0 {
+    return
+  }
+  let w = match self.lock_writes.person_writes.get(sub) {
+    Some(x) => x
+    None => {
+      let x = PersonWrite::{ latest: [], writing: false, again: false, kept: true }
+      self.lock_writes.person_writes.set(sub, x)
+      x
+    }
+  }
+  // (what is pinned now is what the rules chose, `lock::person_chain`: the one to write, longer or not)
+  let snap : Array[base_codec::Json] = []
+  for i in 0..<self.person_lock_entries.length() {
+    snap.push(self.person_lock_entries[i])
+  }
+  w.latest = snap
+  w.kept = false
+  if w.writing {
+    w.again = true
+    return
+  }
+  self.write_person_lock(sub, w)
+}
+
+fn ClientCore::write_person_lock(self : ClientCore, sub : String, w : PersonWrite) -> Unit {
+  let cb = match self.lock_writes.on_person_lock_pinned {
+    Some(c) => c
+    None => return
+  }
+  w.writing = true
+  w.again = false
+  cb(sub, w.latest, fn(ok : Bool) -> Unit {
+    w.writing = false
+    if w.again {
+      self.write_person_lock(sub, w)
+      return
+    }
+    w.kept = ok
+  })
+}
+
+/// What waits to be written of the person's own lock written again, as it is (`w.latest`): never what is pinned now
+/// put in its place.
+fn ClientCore::retry_person_write(self : ClientCore, sub : String) -> Unit {
+  match self.lock_writes.person_writes.get(sub) {
+    Some(w) => if !w.kept && !w.writing && w.latest.length() > 0 {
+      self.write_person_lock(sub, w)
+    }
+    None => ()
+  }
+}
+
+/// The person's own lock read from the disk (`load_person_lock_json`) met with what this run pinned of them: both
+/// given to the rules (`lock::person_chain`), whose choice is what is pinned and, where it is not what waited to be
+/// written, what is written now.
+pub fn ClientCore::merge_person_writes(self : ClientCore, sub : String) -> Unit {
+  let w = match self.lock_writes.person_writes.get(sub) {
+    Some(x) => x
+    None => return
+  }
+  if w.latest.length() == 0 {
+    return
+  }
+  let _ = self.load_person_lock_json_inner(base_codec::json_arr(w.latest), sub, self.person_lock_entries.length() == 0)
+  if self.person_lock_entries.length() > 0 && person_lock_entries_fingerprint(self.person_lock_entries) != person_lock_entries_fingerprint(w.latest) {
+    self.keep_person_lock_pinned(sub)
+  } else {
+    self.retry_person_write(sub)
+  }
+}
+
+/// The genesis hash of the person's own lock pinned here, "" where none is.
+fn ClientCore::person_lock_root(self : ClientCore) -> String {
+  if self.person_lock_entries.length() == 0 {
+    return ""
+  }
+  lock_entry_hash(codec_to_form(self.person_lock_entries[0]), native_lock_crypto())
+}
+
+/// The person's own lock moved on or was replaced at the cloud (`personal_lock`, `cloudNotified`): nothing where it
+/// is the head pinned already; else the cloud's chain read, one read at a time and once more for what came meanwhile.
+/// A device with none pinned takes nothing from the cloud here (it joins a lock face to face).
+pub fn ClientCore::personal_lock_notified(self : ClientCore, sub : String, head : base_codec::Json) -> Unit {
+  if sub.length() == 0 || sub != self.membership.effective_sub() || self.person_lock_entries.length() == 0 {
+    return
+  }
+  let root = self.person_lock_root()
+  // (the head pinned already, and kept: nothing to read; kept not yet, written again)
+  match (base_codec::json_get(head, "seq"), base_codec::json_get(head, "hash"), base_codec::json_get(head, "genesis")) {
+    (Some(base_codec::Json::Num(n, _)), Some(base_codec::Json::Str(h)), Some(base_codec::Json::Str(g))) =>
+    match json_safe_int(n) {
+      Some(at) => if g == root && at < self.person_lock_entries.length() && lock_entry_hash(codec_to_form(self.person_lock_entries[at]), native_lock_crypto()) == h {
+        self.retry_person_write(sub)
+        return
+      }
+      None => ()
+    }
+    _ => ()
+  }
+  if self.lock_writes.person_pulling {
+    self.lock_writes.person_again = true
+    return
+  }
+  self.lock_writes.person_pulling = true
+  self.lock_writes.person_again = false
+  self.pull_person_lock(sub)
+}
+
+fn ClientCore::pull_person_lock(self : ClientCore, sub : String) -> Unit {
+  let epoch = self.account_epoch
+  let end = fn() -> Unit {
+    // (an account let go of meanwhile: its pull's flags were reset with it, the account after it's left alone)
+    if self.account_epoch != epoch {
+      return
+    }
+    if self.lock_writes.person_again && sub == self.membership.effective_sub() {
+      self.lock_writes.person_again = false
+      self.pull_person_lock(sub)
+    } else {
+      self.lock_writes.person_pulling = false
+      self.lock_writes.person_again = false
+    }
+  }
+  let still = fn() -> Bool { self.account_epoch == epoch && sub == self.membership.effective_sub() }
+  let take = fn(entries : Array[form::Json]) -> Unit {
+    // (read again after the cloud answered: a newer pin made meanwhile is what the cloud's chain meets)
+    if !still() || entries.length() == 0 || self.person_lock_entries.length() == 0 {
+      return
+    }
+    let raw : Array[base_codec::Json] = []
+    for i in 0..<entries.length() {
+      raw.push(form_to_codec(entries[i]))
+    }
+    let (_, changed) = self.load_person_lock_json_inner(base_codec::json_arr(raw), sub, false)
+    if changed {
+      self.keep_person_lock_pinned(sub)
+    } else {
+      self.retry_person_write(sub)
+    }
+  }
+  self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH, None, LOCK_ASKED_MS, still, fn(step : CloudLockStep) -> Unit {
+    if !still() {
+      end()
+      return
+    }
+    let entries = match step {
+      CloudLockStep::Done(j) =>
+      match cloud_lock_entries_of(j) {
+        Some(xs) => xs
+        None => []
+      }
+      CloudLockStep::Refused(_, _, _) => {
+        end()
+        return
+      }
+    }
+    let pinned_root = self.person_lock_root()
+    let c = native_lock_crypto()
+    if entries.length() > 0 && pinned_root.length() > 0 && lock_entry_hash(entries[0], c) != pinned_root {
+      // The cloud's active root is another (`replace`): what it keeps of the root pinned here (`?root=`), where a
+      // `device.remove` of it may have gone meanwhile.
+      self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH + "?root=" + encode_uri_component(pinned_root), None, LOCK_ASKED_MS, still, fn(old : CloudLockStep) -> Unit {
+        match old {
+          CloudLockStep::Done(j) =>
+          match cloud_lock_entries_of(j) {
+            Some(xs) => take(xs)
+            None => ()
+          }
+          CloudLockStep::Refused(_, _, _) => ()
+        }
+        end()
+      })
+      return
+    }
+    take(entries)
+    end()
+  })
+}

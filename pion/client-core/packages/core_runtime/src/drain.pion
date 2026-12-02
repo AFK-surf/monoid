@@ -143,6 +143,23 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
             _ => { all_chats_dirty = true }
           }
         }
+        // a chat asked for here shown, made or not made; a window moved; a message not gone taken back or refused
+        sync::CoreEvent::OverlayApplied(_, _, kind) =>
+        if kind == "chat_window" {
+          refresh_chat = true
+        } else if kind == "overview" {
+          refresh_stations = true
+        } else if kind == "pending_chat" || kind == "pending_made" {
+          refresh_chats = true
+          all_chats_dirty = true
+        }
+        sync::CoreEvent::OverlayRolledBack(_, _, kind, _, _) =>
+        if kind == "session.new" {
+          refresh_chats = true
+          all_chats_dirty = true
+        } else if kind == "chat.send" {
+          refresh_chat = true
+        }
         sync::CoreEvent::JobChanged(_, _, _) => {
           refresh_jobs = true
         }
@@ -164,6 +181,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         Some(changed_chat_keys)
       }
       emit_topic_refresh(sess, "chats", changed_keys=ck_opt)
+      // (what the chats are filed under and tagged with, counted from them)
+      emit_topic_refresh(sess, "projects")
+      emit_topic_refresh(sess, "project")
+      emit_topic_refresh(sess, "tags")
     }
     if refresh_stations {
       emit_topic_refresh(sess, "stations")
@@ -182,6 +203,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "fleet")
     }
     flush_session_md_stores(sess)
+  }
+  // what turning a workspace's lock on would sign, changed (`lockDraft`: a station asked, a device left out)
+  if sess.core.take_lock_draft_touched() {
+    emit_topic_refresh(sess, "lockDraft")
   }
   next_due
 }

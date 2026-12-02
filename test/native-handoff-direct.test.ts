@@ -886,3 +886,60 @@ test("defaultNativeCache matches scripts/native.ts defaults and restore reuses t
   assert.equal(existsSync(join(cacheDir, ".access", "shell-apple-station", `darwin-arm64-${key}`)), true);
   assert.throws(() => readFileSync(join(inbox, name)), { code: "ENOENT" });
 });
+
+test("restore recovers promptly when a stalled fetch or body read ignores its AbortSignal", async (t) => {
+  const { createHash } = await import("node:crypto");
+  const { restore } = await import(pathToFileURL(script).href);
+  const dir = mkdtempSync(join(tmpdir(), "native-handoff-ignore-abort-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sha = "a".repeat(40);
+  const name = `mbui-realsize-${"1".repeat(24)}.tar.gz`;
+  const chunk0 = Buffer.from("chunk-zero-payload");
+  const chunk1 = Buffer.from("chunk-one-payload");
+  const full = Buffer.concat([chunk0, chunk1]);
+  const digest = createHash("sha256").update(full).digest("hex");
+  const r0 = `1700000000-${sha}/00000000-0000-4000-8000-000000000101`;
+  const r1 = `1700000000-${sha}/00000000-0000-4000-8000-000000000102`;
+  writeFileSync(join(dir, "natives.r2.json"), JSON.stringify([{ name, sha256: digest, chunks: [r0, r1] }]));
+
+  const calls = new Map<string, number>();
+  await restore(dir, sha, {
+    cacheDir: "",
+    getTimeoutsMs: [40, 200],
+    backoffMs: () => 5,
+    fetcher: async (at: string) => {
+      const n = (calls.get(at) ?? 0) + 1;
+      calls.set(at, n);
+      if (at.endsWith(r0) && n === 1) {
+        // Simulate a wedged fetch() that completely ignores init.signal.
+        return await new Promise<Response>(() => {});
+      }
+      if (at.endsWith(r1) && n === 1) {
+        // Simulate headers arriving promptly while arrayBuffer() stalls and ignores signal.
+        return { ok: true, status: 200, arrayBuffer: () => new Promise<ArrayBuffer>(() => {}) } as unknown as Response;
+      }
+      const bytes = at.endsWith(r0) ? chunk0 : chunk1;
+      return new Response(bytes, { status: 200 });
+    },
+  });
+  assert.equal(calls.get(`https://app.still.fail/releases/ci-natives/${r0}`), 2);
+  assert.equal(calls.get(`https://app.still.fail/releases/ci-natives/${r1}`), 2);
+  assert.deepEqual(readFileSync(join(dir, name)), full);
+
+  // CLI exit check: a ref'd handle left behind by a retried fetch cannot pin the CLI open after restore finishes.
+  const cliDir = mkdtempSync(join(tmpdir(), "native-handoff-cli-exit-"));
+  t.after(() => rmSync(cliDir, { recursive: true, force: true }));
+  writeFileSync(join(cliDir, "natives.r2.json"), JSON.stringify([{ name, sha256: digest, chunks: [r0, r1] }]));
+  const cliMock = `
+    setInterval(() => {}, 60_000);
+    globalThis.fetch = async (at) => new Response(Buffer.from(String(at).endsWith(${JSON.stringify(r0)}) ? "chunk-zero-payload" : "chunk-one-payload"), { status: 200 });
+  `;
+  const run = spawnSync(
+    process.execPath,
+    ["--import", "data:text/javascript," + encodeURIComponent(cliMock), script, "get", cliDir, sha],
+    { encoding: "utf8", env: { ...process.env, STILLFAIL_DIRECT_DNS: "", STILLFAIL_NATIVE_CACHE: "" }, timeout: 5_000 },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /Verified from R2: mbui-realsize-/);
+  assert.deepEqual(readFileSync(join(cliDir, name)), full);
+});

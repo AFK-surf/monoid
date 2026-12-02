@@ -72,6 +72,7 @@ function sharedStation(opts: {
   roles: Record<string, string>;
   chains?: Record<string, Entry[]>;
   conflicts?: Record<string, Entry[][]>;
+  superseded?: Record<string, Entry[][]>;
   omitConflicts?: boolean;
   lockEntries?: Entry[];
   rejectUnknownMembers?: boolean;
@@ -148,7 +149,13 @@ function sharedStation(opts: {
           ? { boxes: [...boxes.values()] }
           : opts.omitConflicts
             ? { boxes: [...boxes.values()], chains: { ...(opts.chains ?? {}) }, roles: { ...opts.roles } }
-            : { boxes: [...boxes.values()], chains: { ...(opts.chains ?? {}) }, roles: { ...opts.roles }, conflicts: { ...(opts.conflicts ?? {}) } };
+            : {
+                boxes: [...boxes.values()],
+                chains: { ...(opts.chains ?? {}) },
+                roles: { ...opts.roles },
+                conflicts: { ...(opts.conflicts ?? {}) },
+                ...(opts.superseded && Object.keys(opts.superseded).length > 0 ? { superseded: { ...opts.superseded } } : {}),
+              };
       case "PUT /vault/boxes":
         if (!signedOk(body, TAG.box)) return status(400, { error: "signature", code: "vault_invalid" });
         boxes.set(body.device, body);
@@ -826,29 +833,29 @@ test("non-safe-mode unseen cloud member: creates with all members on new station
   }
 });
 
-test("Round 3 E2E: structured member conflict UI view, vault.acceptMemberLock + 3rd-root re-trigger, legacy auto-grant guard, and mid-write TOCTOU abort", async () => {
+test("Round 4 E2E: member conflict warning + supersedes resolution, setMembers legacy guard (P1 #5), wire-guard TOCTOU abort (P1 #2), and cross-sub duplicate device determinism (P2)", async () => {
   const aliceSeed = fill(121), alicePSeed = fill(131);
   const bobASeed = fill(122), bobAPSeed = fill(132);
   const bobBSeed = fill(123), bobBPSeed = fill(133);
-  const bobCSeed = fill(124), bobCPSeed = fill(134);
-  const aliceDev = "a1".repeat(32), bobDevA = "b1".repeat(32), bobDevB = "b2".repeat(32), bobDevC = "b3".repeat(32);
-  const aliceKey = edKey(aliceSeed), bobKeyA = edKey(bobASeed), bobKeyB = edKey(bobBSeed), bobKeyC = edKey(bobCSeed);
+  const carolSeed = fill(124), carolPSeed = fill(134);
+  const aliceDev = "a1".repeat(32), bobDevA = "b1".repeat(32), bobDevB = "b2".repeat(32), carolDev = "c1".repeat(32);
+  const aliceKey = edKey(aliceSeed), bobKeyA = edKey(bobASeed), bobKeyB = edKey(bobBSeed), carolKey = edKey(carolSeed);
   const wsMembers = [
     { sub: "alice", email: "alice@x.com", name: "Alice", role: "owner" },
     { sub: "bob", email: "bob@x.com", name: "Bob", role: "member" },
+    { sub: "carol", email: "carol@x.com", name: "Carol", role: "member" },
   ];
   const aliceChain = makePersonalChain("alice", aliceDev, alicePSeed, aliceKey.id);
   const bobChainA = makePersonalChain("bob", bobDevA, bobAPSeed, bobKeyA.id);
   const bobChainB = makePersonalChain("bob", bobDevB, bobBPSeed, bobKeyB.id);
-  const bobChainC = makePersonalChain("bob", bobDevC, bobCPSeed, bobKeyC.id);
+  const carolChain = makePersonalChain("carol", carolDev, carolPSeed, carolKey.id);
   const rootBobA = entryHash(bobChainA[0]!);
   const rootBobB = entryHash(bobChainB[0]!);
-  const rootBobC = entryHash(bobChainC[0]!);
 
   // 1. Upgraded station reports structured conflict for Bob (`bobChainA` vs `bobChainB`).
   const st = sharedStation({
     safeMode: false,
-    roles: { alice: "owner", bob: "member" },
+    roles: { alice: "owner", bob: "member", carol: "member" },
     chains: { alice: aliceChain },
     conflicts: { bob: [bobChainA, bobChainB] },
   });
@@ -859,23 +866,21 @@ test("Round 3 E2E: structured member conflict UI view, vault.acceptMemberLock + 
     await bobA.ask("vault.setup", {});
     await alice.sync();
 
-    // vaultsView surfaces memberConflicts.bob with 2 candidate roots, 16-char lock codes, and device names.
+    // vaultsView surfaces memberConflicts.bob with roots, stations, and member name/email (no teammate override action).
     const view1 = vaultsView(alice.core.inner, "ws") as any;
     const conflict1 = view1.memberConflicts?.bob;
     assert.ok(conflict1, "vaultsView must expose memberConflicts.bob");
-    assert.deepEqual(new Set(conflict1.candidates.map((c: any) => c.genesis)), new Set([rootBobA, rootBobB]));
-    for (const cand of conflict1.candidates) {
-      assert.equal(cand.code.replace(/-/g, "").length, 16, "candidate lock code must be 16 chars (grouped)");
-      assert.ok(Array.isArray(cand.devices) && cand.devices.length >= 1, "candidate lists device names");
-    }
+    assert.deepEqual(new Set(conflict1.roots), new Set([rootBobA, rootBobB]));
+    assert.equal(conflict1.name, "Bob");
+    assert.equal(conflict1.candidates, undefined);
 
     // Explicit vault.create with conflicted Bob fails with vault_member_conflict.
     const createErr = await alice.askErr("vault.create", { name: "Blocked", scope: "workspace", members: ["alice", "bob"] });
     assert.equal(createErr.code, "vault_member_conflict");
 
-    // Default vault.create (no explicit members) skips conflicted Bob and creates vault for Alice only.
+    // Default vault.create (no explicit members) skips conflicted Bob and creates vault for Alice + unconflicted Carol.
     const team = await alice.ask("vault.create", { name: "Team", scope: "workspace" });
-    assert.deepEqual(st.vaults.get(team.id)!.members, ["alice"]);
+    assert.deepEqual([...st.vaults.get(team.id)!.members].sort(), ["alice", "carol"]);
 
     // addMember / setMembers for conflicted Bob fail with vault_member_conflict.
     const addErr = await alice.askErr("vault.addMember", { vault: team.id, sub: "bob" });
@@ -883,47 +888,66 @@ test("Round 3 E2E: structured member conflict UI view, vault.acceptMemberLock + 
     const setErr = await alice.askErr("vault.setMembers", { vault: team.id, members: ["alice", "bob"] });
     assert.equal(setErr.code, "vault_member_conflict");
 
-    // Alice explicitly accepts Bob's rootBobA via vault.acceptMemberLock -> resolves conflict and stays resolved across re-sync!
-    await alice.ask("vault.acceptMemberLock", { sub: "bob", genesis: rootBobA });
+    // Bob resolves the conflict on his own device by adding bobDevB to bobChainA and having bobKeyB attest `supersedes: [rootBobB]`.
+    const bobPKeyA = edKey(bobAPSeed);
+    const bobPKeyB = edKey(bobBPSeed);
+    const bobAHead = (e: Entry) => ({ seq: e.seq, hash: entryHash(e), genesis: entryHash(bobChainA[0]!) });
+    const addB = lockEntry(
+      next("person:bob", bobAHead(bobChainA[0]!), 2001, "device", {
+        key: bobPKeyB.id, id: bobDevB, label: "bob-b", sign_key: bobKeyB.id,
+      }),
+      bobPKeyA,
+    );
+    const supB = lockEntry(
+      next("person:bob", bobAHead(addB), 2002, "device", {
+        key: bobPKeyB.id, id: bobDevB, label: "bob-b", sign_key: bobKeyB.id, supersedes: [rootBobB],
+      }),
+      bobPKeyB,
+    );
+    st.opts.chains = { alice: aliceChain, bob: [bobChainA[0]!, addB, supB] };
+    st.opts.conflicts = {};
     await alice.sync();
     const view2 = vaultsView(alice.core.inner, "ws") as any;
-    assert.equal(view2.memberConflicts?.bob, undefined, "accepted root clears memberConflicts.bob even when lagging station still lists A and B");
+    assert.equal(view2.memberConflicts?.bob, undefined, "authorized supersedes clears memberConflicts.bob");
 
     // Now Alice can add Bob and wrap to bobDevA!
     await alice.ask("vault.addMember", { vault: team.id, sub: "bob" });
     const vAfterAdd = st.vaults.get(team.id)!;
-    assert.deepEqual([...vAfterAdd.members].sort(), ["alice", "bob"]);
-    assert.ok(vAfterAdd.keys.some((k) => k.cert.device === bobDevA), "bobDevA received wrapped vault key after acceptMemberLock");
-
-    // A brand-new unseen 3rd root (`bobChainC`) arrives -> conflict MUST re-trigger immediately!
-    st.opts.conflicts = { bob: [bobChainA, bobChainB, bobChainC] };
-    await alice.sync();
-    const view3 = vaultsView(alice.core.inner, "ws") as any;
-    assert.ok(view3.memberConflicts?.bob, "unseen 3rd root must re-trigger memberConflicts.bob");
-    assert.ok(view3.memberConflicts.bob.roots.includes(rootBobC));
+    assert.deepEqual([...vAfterAdd.members].sort(), ["alice", "bob", "carol"]);
+    assert.ok(vAfterAdd.keys.some((k) => k.cert.device === bobDevA), "bobDevA received wrapped vault key after supersedes");
   } finally {
     alice.core.close();
     bobA.core.close();
   }
 
-  // 2. Legacy station (`omitConflicts: true`): default vault.create MUST NOT auto-wrap Bob's key,
-  //    whereas once the station upgrades (`omitConflicts: false`), automatic wrapping includes Bob!
+  // 2. P1 #5: Legacy station (`omitConflicts: true`) — default vault.create skips Bob, AND `setMembers` adding or
+  //    removing Carol MUST NOT wrap keys to retained member Bob on a legacy-only station!
   const stLeg = sharedStation({
     safeMode: false,
-    roles: { alice: "owner", bob: "member" },
-    chains: { alice: aliceChain, bob: bobChainA },
+    roles: { alice: "owner", bob: "member", carol: "member" },
+    chains: { alice: aliceChain, bob: bobChainA, carol: carolChain },
     omitConflicts: true,
   });
   const aliceLeg = await makeMemberDevice({ sub: "alice", email: "alice@x.com", devId: aliceDev, signerSeed: aliceSeed, personalSeed: alicePSeed, st: stLeg, wsMembers, safeMode: false, personalChain: aliceChain });
   const bobLeg = await makeMemberDevice({ sub: "bob", email: "bob@x.com", devId: bobDevA, signerSeed: bobASeed, personalSeed: bobAPSeed, st: stLeg, wsMembers, safeMode: false, personalChain: bobChainA });
+  const carolLeg = await makeMemberDevice({ sub: "carol", email: "carol@x.com", devId: carolDev, signerSeed: carolSeed, personalSeed: carolPSeed, st: stLeg, wsMembers, safeMode: false, personalChain: carolChain });
   try {
     await aliceLeg.ask("vault.setup", {});
     await bobLeg.ask("vault.setup", {});
+    await carolLeg.ask("vault.setup", {});
     await aliceLeg.sync();
+    // Default create includes Bob in members without auto-wrapping on legacy-only station.
     const legVault = await aliceLeg.ask("vault.create", { name: "LegTeam", scope: "workspace" });
     assert.equal(stLeg.vaults.get(legVault.id)!.keys.some((k) => k.cert.device === bobDevA), false, "legacy-only station must not auto-wrap teammate device");
+    // Explicit setMembers removing Carol (while retaining Bob): MUST NOT silently wrap keys to retained Bob on legacy station!
+    await aliceLeg.ask("vault.setMembers", { vault: legVault.id, members: ["alice", "bob"] });
+    assert.equal(stLeg.vaults.get(legVault.id)!.keys.some((k) => k.cert.device === bobDevA), false, "setMembers must not exempt retained Bob on legacy-only station");
+    // Explicit setMembers adding Carol back (while retaining Bob): Carol is newly added (wrapped), retained Bob is still NOT wrapped!
+    await aliceLeg.ask("vault.setMembers", { vault: legVault.id, members: ["alice", "bob", "carol"] });
+    assert.equal(stLeg.vaults.get(legVault.id)!.keys.some((k) => k.cert.device === carolDev), true, "explicitly newly added Carol is wrapped");
+    assert.equal(stLeg.vaults.get(legVault.id)!.keys.some((k) => k.cert.device === bobDevA), false, "retained Bob remains un-wrapped on legacy-only station");
 
-    // Station upgrades (starts sending `conflicts: {}`) -> next sync attests Bob's chain and `#missing` auto-wraps bobDevA!
+    // Station upgrades (`omitConflicts: false`) -> next sync attests Bob's chain and `#missing` auto-wraps bobDevA!
     stLeg.opts.omitConflicts = false;
     await aliceLeg.sync();
     await aliceLeg.host.time.pass(500);
@@ -931,10 +955,10 @@ test("Round 3 E2E: structured member conflict UI view, vault.acceptMemberLock + 
   } finally {
     aliceLeg.core.close();
     bobLeg.core.close();
+    carolLeg.core.close();
   }
 
-  // 3. Mid-write TOCTOU abort: Bob is clean before unlock; while unlock (`secureAsk`) pauses, a background sync
-  //    receives a conflict for Bob -> addMember aborts with `vault_member_conflict` and NEVER sends PUT /vault/vaults!
+  // 3. P1 #2: Mid-write TOCTOU abort AND wire-guard abort before bytes hit the wire!
   const stToc = sharedStation({
     safeMode: false,
     roles: { alice: "owner", bob: "member" },
@@ -947,39 +971,54 @@ test("Round 3 E2E: structured member conflict UI view, vault.acceptMemberLock + 
     await bobToc.ask("vault.setup", {});
     await aliceToc.sync();
     const tocVault = await aliceToc.ask("vault.create", { name: "TocTeam", scope: "workspace", members: ["alice"] });
-    // Expire Alice's cached unlock so addMember must re-invoke `secureGet("vault-box")` (which opens the TOCTOU window).
-    await aliceToc.host.time.pass(6 * 60_000);
+    // Intercept requests.call to verify wire-level `guard()` is passed and flips to `false` if conflict arrives after #assertVaultKeysFresh!
+    const origCall = aliceToc.core.inner.stations.requests.call.bind(aliceToc.core.inner.stations.requests);
+    let sawWireGuardAbort = false;
+    aliceToc.core.inner.stations.requests.call = ((addr: any, method: string, path: string, body: unknown, opts?: any) => {
+      if (method === "PUT" && path.startsWith("/vault/vaults") && typeof opts?.guard === "function") {
+        // Simulate a conflict arriving between `#assertVaultKeysFresh` and link send: wire guard MUST flip to false!
+        assert.equal(opts.guard(), true, "wire guard starts valid before conflict arrives");
+        stToc.opts.chains = { alice: aliceChain };
+        stToc.opts.conflicts = { bob: [bobChainA, bobChainB] };
+        return Effect.flatMap(
+          Effect.promise(() => aliceToc.sync()),
+          () => {
+            if (!opts.guard()) {
+              sawWireGuardAbort = true;
+              return Effect.fail(new CoreError("auth_stale", "wire guard aborted"));
+            }
+            return origCall(addr, method, path, body, opts);
+          },
+        );
+      }
+      return origCall(addr, method, path, body, opts);
+    }) as typeof origCall;
     const putsBefore = stToc.putVaultsCount;
-    const origGet = aliceToc.host.secureGet!.bind(aliceToc.host);
-    let releaseUnlock!: () => void;
-    let hooked = false;
-    const unlockReached = new Promise<void>((resolve) => {
-      aliceToc.host.secureGet = (k: string, opts: { user: boolean; prompt?: string; reason?: string }) => {
-        if (!hooked && k === "vault-box") {
-          hooked = true;
-          return Effect.flatMap(
-            Effect.promise(async () => {
-              resolve();
-              await new Promise<void>((r) => { releaseUnlock = r; });
-            }),
-            () => origGet(k, opts),
-          );
-        }
-        return origGet(k, opts);
-      };
-    });
-    const addPromise = aliceToc.askErr("vault.addMember", { vault: tocVault.id, sub: "bob" });
-    await unlockReached;
-    // While Alice is paused at biometric unlock, Bob's conflict arrives on the station and syncs!
-    stToc.opts.chains = { alice: aliceChain };
-    stToc.opts.conflicts = { bob: [bobChainA, bobChainB] };
-    await aliceToc.sync();
-    releaseUnlock();
-    const tocErr = await addPromise;
-    assert.equal(tocErr.code, "vault_member_conflict", "mid-write TOCTOU conflict must abort addMember");
-    assert.equal(stToc.putVaultsCount, putsBefore, "aborted TOCTOU addMember must NEVER send PUT /vault/vaults");
+    const tocErr = await aliceToc.askErr("vault.addMember", { vault: tocVault.id, sub: "bob" });
+    assert.equal(sawWireGuardAbort, true, "wire-level guard must abort PUT /vault/vaults when conflict arrives mid-connect");
+    assert.equal(tocErr.code, "vault_member_conflict", "wire-guard abort surfaces vault_member_conflict");
+    assert.equal(stToc.putVaultsCount, putsBefore, "aborted wire-guard addMember must NEVER send PUT /vault/vaults");
   } finally {
     aliceToc.core.close();
     bobToc.core.close();
+  }
+
+  // 4. P2: Cross-sub duplicate device ID determinism — sorted `sub` first-wins (`alice` beats `bob` even when `bob` is the viewer)!
+  const dupDev = "d0".repeat(32);
+  const dupAliceChain = makePersonalChain("alice", dupDev, alicePSeed, aliceKey.id);
+  const dupBobChain = makePersonalChain("bob", dupDev, bobAPSeed, bobKeyA.id);
+  const stDup = sharedStation({
+    safeMode: false,
+    roles: { alice: "owner", bob: "member" },
+    chains: { bob: dupBobChain, alice: dupAliceChain },
+  });
+  const bobDup = await makeMemberDevice({ sub: "bob", email: "bob@x.com", devId: dupDev, signerSeed: bobASeed, personalSeed: bobAPSeed, st: stDup, wsMembers, safeMode: false, personalChain: dupBobChain });
+  try {
+    await bobDup.sync();
+    // Even on Bob's own client (where Bob's chain is folded first), sorted-`sub` first-wins assigns `dupDev` to `"alice"`, matching Node & Pion!
+    const bobView = vaultsView(bobDup.core.inner, "ws") as any;
+    assert.equal(bobView.canSign, false, "sorted-sub first-wins assigns duplicate device ID to 'alice' consistently across Node, Pion, and Core");
+  } finally {
+    bobDup.core.close();
   }
 });

@@ -1430,6 +1430,7 @@ fn DaemonLoop::finish_presence_close(
   let _ = self.ws_guard.clear_if_current(owner_id)
   let _ = self.ws_client.close_async(owner_id)
   self.bg_sync.synced_person_roots = Map::new()
+  self.bg_sync.person_lock_retries.clear()
   let now_c = host_shim::now_ms()
   let phase = self.presence.on_close(code_opt, why, w_s, now_c)
   self.write_presence_status_if_changed()

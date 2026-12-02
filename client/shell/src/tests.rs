@@ -923,17 +923,36 @@ fn a_closed_endpoint_is_bound_again_at_its_fixed_port_at_once() {
             let _theirs = dialer.connect(addr.clone(), &alpn).await.unwrap();
             let taken = taking.await.unwrap()["id"].as_u64().unwrap();
             // the next one coming held unanswered, its dial never done
+            let held_transport = iroh::endpoint::QuicTransportConfig::builder()
+                .initial_rtt(std::time::Duration::from_millis(1))
+                .build();
+            let held_dialer = Endpoint::builder(Minimal)
+                .relay_mode(RelayMode::Disabled)
+                .transport_config(held_transport)
+                .bind()
+                .await
+                .unwrap();
             inner.run("iroh.holdIncoming", json!({ "id": id, "n": 1 }), None).await.unwrap();
             let held = {
-                let (dialer, addr, alpn) = (dialer.clone(), addr.clone(), alpn.clone());
+                let (dialer, addr, alpn) = (held_dialer.clone(), addr.clone(), alpn.clone());
                 tokio::spawn(async move { dialer.connect(addr, &alpn).await })
             };
             while kept.held.lock().unwrap().1.is_empty() {
+                assert!(!held.is_finished(), "round {round}: held dial ended before endpoint held it");
                 tokio::task::yield_now().await;
             }
+            // Stop the held dialer before closing and rebinding `fixed`: dropping `Connecting` sends an Initial
+            // `CONNECTION_CLOSE` that otherwise lands on the next round's endpoint at `fixed`, where it can consume
+            // `holdIncoming(1)` and let the next round's held dial complete into `accepted`. The endpoint keeps its
+            // unanswered `Incoming` in `kept.held` until `iroh.close` drops it.
+            held.abort();
+            let _ = held.await;
+            held_dialer.close().await;
+            assert_eq!(kept.held.lock().unwrap().1.len(), 1, "round {round}: held incoming gone before close");
             // an `iroh.accept` waiting (holding what it waits on) as it closes
             let waiting = accept(id);
             while kept.accepted.try_lock().is_ok() {
+                assert!(!waiting.is_finished(), "round {round}: waiting accept returned before close");
                 tokio::task::yield_now().await;
             }
             inner.run("iroh.close", json!({ "id": id, "forget": forget }), None).await.unwrap();
@@ -946,7 +965,6 @@ fn a_closed_endpoint_is_bound_again_at_its_fixed_port_at_once() {
             assert!(!crate::iroh_ops::closed_lately(fixed.parse().unwrap()), "kept as closed once bound again");
             assert_eq!(waiting.await.unwrap(), json!({ "end": true }));
             assert_eq!(inner.handle(id).is_ok(), !forget);
-            held.abort();
             id = again.json["id"].as_u64().unwrap();
         }
         inner.run("iroh.close", json!({ "id": id, "forget": true }), None).await.unwrap();

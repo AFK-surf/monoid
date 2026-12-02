@@ -508,6 +508,29 @@ pub fn resolve_vault_conflicts_for_ws(
   }
 }
 
+/// Resolve superseded witness chains for selected members (`GET /vault/boxes` `superseded` outside security mode), 1:1 with `Cloud.vaultSuperseded`.
+pub fn resolve_vault_superseded_for_ws(
+  cloud : station_cloud::CloudStore,
+  vault_store : Option[station_vault::VaultStore],
+  known_members : (String) -> (Map[String, String], Map[String, String]),
+  ws : String,
+  now_secs : Double,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
+) -> form::Json {
+  if !is_full_membership_ws(cloud, ws, now_secs) {
+    return form::Json::Obj([])
+  }
+  let home_ws = cloud.home().unwrap_or("")
+  let joined_ws : Option[String] = if ws == home_ws { None } else { Some(ws) }
+  match cloud.locked(now_secs, ws=joined_ws) {
+    Some(_) => form::Json::Obj([])
+    None => {
+      let sources = build_personal_lock_sources(cloud, vault_store, known_members, ws, verify_fn)
+      station_cloud::personal_vault_superseded(ws, sources, verify_fn=verify_fn)
+    }
+  }
+}
+
 /// Trigger a real hot handover restart via launcher discovery (`station_ops::plan_page_restart`).
 /// - Unix: verifies launcher PID identity via `is_launcher` (`stillfail-station` parent check) and sends `SIGUSR2`.
 /// - Windows: verifies launcher PID identity via `is_launcher` and sends `{"op":"handover"}` on `\\.\pipe\stillfail-launcher-<pid>`.
@@ -663,6 +686,14 @@ pub fn wire_whole_core_runtime_hooks(
       active_seen_members_for_ws(seen_members, ctx.cloud, target_ws, now_s)
     }
     resolve_vault_conflicts_for_ws(ctx.cloud, core.store.vault_store, known_members, ws, now_s, core.api.auth_policy.verify_fn)
+  })
+  core.api.hooks.superseded_of = Some(fn(ws : String) -> form::Json {
+    let now_s = host_shim::wall_ms().to_double() / 1000.0
+    let _ = prune_expired_seen_members(seen_members, now_s)
+    let known_members = fn(target_ws : String) -> (Map[String, String], Map[String, String]) {
+      active_seen_members_for_ws(seen_members, ctx.cloud, target_ws, now_s)
+    }
+    resolve_vault_superseded_for_ws(ctx.cloud, core.store.vault_store, known_members, ws, now_s, core.api.auth_policy.verify_fn)
   })
   core.api.hooks.on_restart = Some(fn() -> Result[Unit, station_api::ApiError] {
     let os = station_sys::os_name()
@@ -1499,6 +1530,7 @@ pub fn DaemonStorageUpkeep::tick(
   on_checkpoint : Option[() -> Unit],
   on_disk_pressure : (Int64, Bool, Int64) -> Unit,
   on_runners~ : Option[(Int64) -> Unit] = None,
+  on_disk_tier~ : Option[(station_ops::DiskTier) -> Unit] = None,
 ) -> Unit {
   let cfg_machine_key = match base_codec::json_get(raw_cfg, "machine") {
     Some(v) => base_codec::json_stringify(v)
@@ -1583,6 +1615,10 @@ pub fn DaemonStorageUpkeep::tick(
     match station_ops::disk_space(self.upkeep.data_dir) {
       Some(ds) => {
         tier = station_ops::disk_tier(ds.free, ds.total)
+        match on_disk_tier {
+          Some(f) => f(tier)
+          None => ()
+        }
         match tier {
           station_ops::DiskTier::Ok => ()
           station_ops::DiskTier::Soft => {

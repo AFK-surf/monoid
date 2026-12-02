@@ -222,6 +222,17 @@ pub fn DeviceIdentity::base_id(self : DeviceIdentity) -> String {
   self.base_id
 }
 
+/// The id the mesh gives this device once it made or read its base key (`Mesh::device_id`, as `src/mesh.ts` makes it
+/// on first start where none is kept): taken as the base key's id from then on, so a first start's device is known in
+/// the same run. Answers whether it changed the id read (never once forgotten).
+pub fn DeviceIdentity::note_mesh_device_id(self : DeviceIdentity, id : String) -> Bool {
+  if self.closed || id.length() == 0 || id == self.base_id {
+    return false
+  }
+  self.base_id = id
+  true
+}
+
 /// Read the base key (`device`, the mesh's): its id, "" where none is kept yet or it is no 32-byte seed (the mesh
 /// makes it anew then, as src/mesh.ts does), Err where it could not be read.
 pub fn DeviceIdentity::read_base_k(self : DeviceIdentity, k : (Result[String, String]) -> Unit) -> Unit {
@@ -583,31 +594,39 @@ pub fn DeviceIdentity::sign(self : DeviceIdentity, bytes : Bytes) -> Option[Byte
 
 // ── the runtime's own stores ──
 
+// (a shell call waits on its answer, which only a task may: each is a fiber of its own, as these are reached from
+// `secure.*` answers drained outside any task and from the session's start; the runtime's waker runs it)
 fn storage_get_k(sh : shell::Shell, key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit {
-  sh.call_k("storage.get", base_codec::json_obj([("key", base_codec::json_str(key))]), fn(ex : effect::Exit[shell::Answer]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(ans) =>
-      match base_codec::json_get(ans.json, "none") {
-        Some(base_codec::Json::Bool(true)) => k(Ok(None))
-        _ =>
-        match ans.bytes {
-          Some(b) => k(Ok(Some(b)))
-          None => k(Err("storage.get: neither bytes nor none"))
+  let _ = sh.rt.fork_quiet_named("device-identity:storage.get", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.call_k("storage.get", base_codec::json_obj([("key", base_codec::json_str(key))]), fn(ex : effect::Exit[shell::Answer]) -> Unit {
+      fk(effect::Exit::Succeeded(()))
+      match ex {
+        effect::Exit::Succeeded(ans) =>
+        match base_codec::json_get(ans.json, "none") {
+          Some(base_codec::Json::Bool(true)) => k(Ok(None))
+          _ =>
+          match ans.bytes {
+            Some(b) => k(Ok(Some(b)))
+            None => k(Err("storage.get: neither bytes nor none"))
+          }
         }
+        effect::Exit::Failed(e) => k(Err("storage.get: " + effect_err_msg(e)))
+        effect::Exit::Interrupted => k(Err("storage.get: interrupted"))
       }
-      effect::Exit::Failed(e) => k(Err("storage.get: " + effect_err_msg(e)))
-      effect::Exit::Interrupted => k(Err("storage.get: interrupted"))
-    }
+    })
   })
 }
 
 fn storage_delete_k(sh : shell::Shell, key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
-  sh.call_k("storage.delete", base_codec::json_obj([("key", base_codec::json_str(key))]), fn(ex : effect::Exit[shell::Answer]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(_) => k(Ok(()))
-      effect::Exit::Failed(e) => k(Err("storage.delete: " + effect_err_msg(e)))
-      effect::Exit::Interrupted => k(Err("storage.delete: interrupted"))
-    }
+  let _ = sh.rt.fork_quiet_named("device-identity:storage.delete", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.call_k("storage.delete", base_codec::json_obj([("key", base_codec::json_str(key))]), fn(ex : effect::Exit[shell::Answer]) -> Unit {
+      fk(effect::Exit::Succeeded(()))
+      match ex {
+        effect::Exit::Succeeded(_) => k(Ok(()))
+        effect::Exit::Failed(e) => k(Err("storage.delete: " + effect_err_msg(e)))
+        effect::Exit::Interrupted => k(Err("storage.delete: interrupted"))
+      }
+    })
   })
 }
 
@@ -635,12 +654,41 @@ fn tell_device_identity(sess : RuntimeSession, identity : DeviceIdentity) -> Uni
   }
 }
 
+/// The mesh bound with this device's id (`dev_id`, `Mesh::device_id`): handed to the core as its base key's id, the
+/// `lock` and `vaults` topics told at once where it changed (a first start makes the base key only as the mesh binds).
+fn publish_mesh_device_id(sess : RuntimeSession, dev_id : String) -> Unit {
+  if sess.stopped {
+    return
+  }
+  match sess.identity {
+    Some(identity) => if identity.note_mesh_device_id(dev_id) {
+      tell_device_identity(sess, identity)
+    }
+    None => ()
+  }
+}
+
 /// As the core starts (views/lock.ts's start: the signer read once, `signerKnown`): this device's base key and lock
 /// signing key read, and handed to the core. A signing key that could not be read is none this run (never made anew in
 /// its place: `make_k` refuses too), said on the log.
 fn start_device_identity(sess : RuntimeSession) -> Unit {
   let identity = DeviceIdentity::new(runtime_identity_keep(sess.sh))
   sess.identity = Some(identity)
+  // (the core signs lock entries through it, the seed staying here: none once forgotten, `forget`)
+  sess.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] { identity.sign(bytes) }))
+  // (made only where none is kept, never where what is kept could not be read: `make_k`; the core told the key first)
+  sess.core.set_lock_signer_maker(fn(k : (Result[String, String]) -> Unit) -> Unit {
+    identity.make_k(fn(r : SignerRead) -> Unit {
+      match r {
+        SignerRead::Kept(id) => {
+          tell_device_identity(sess, identity)
+          k(Ok(id))
+        }
+        SignerRead::NoneKept => k(Err("lock-signer: none made"))
+        SignerRead::Unreadable(e) => k(Err(e))
+      }
+    })
+  })
   identity.read_base_k(fn(r : Result[String, String]) -> Unit {
     match r {
       Err(e) => log_runtime_warn(e)
