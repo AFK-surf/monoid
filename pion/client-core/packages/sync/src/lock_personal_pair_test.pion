@@ -302,3 +302,39 @@ test "personal pair: a try given up while its line gone is looked for again pins
   pp_must(cancelled, "given up")
   pp_must(w.fresh.person_lock_kept_entries().length() == 0, "nothing of the try given up pinned")
 }
+
+test "personal pair: a look sent before its wait ended, landing after, pins nothing" {
+  let k = pt_keys()
+  let tp = lw_seed(381)
+  let np = lw_seed(382)
+  let g = pp_genesis(tp, k.a1_base, k.a1_sign)
+  let (w, _th, _nh) = pp_world("pp-lost-late", [g], tp, np)
+  pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+  pp_cloud_says(w, [g])
+  let code = pt_code(w.trusted)
+  pt_call(w.fresh, 2, "adb.personalCode", "{\"code\":\"" + code + "\"}")
+  pt_settle(w.rt)
+  let (n_end, _) = w.ends[0]
+  n_end.closed = true
+  w.t_cloud.reply(200, base_codec::json_obj([]))
+  pt_settle(w.rt)
+  let full : Array[form::Json] = []
+  let kept = w.trusted.person_lock_kept_entries()
+  for i in 0..<kept.length() {
+    full.push(codec_to_form(kept[i]))
+  }
+  // (each look's reads held; just past PAIR_SIGNED_MS the try is answered, the last look's reads still on their way)
+  let mut steps = 0
+  while pt_answer(w.fresh, 2).is_none() && steps < 600 {
+    w.rt.advance(100)
+    pt_settle(w.rt)
+    steps += 1
+  }
+  pp_must(!pt_ok(pt_answer(w.fresh, 2)), "not approved within its wait")
+  pp_must(w.n_cloud.waiting() > 0, "a look still on its way")
+  while w.n_cloud.waiting() > 0 {
+    w.n_cloud.reply(200, lw_chain_json(full))
+    pt_settle(w.rt)
+  }
+  pp_must(w.fresh.person_lock_kept_entries().length() == 0, "what landed after its wait pinned nothing")
+}

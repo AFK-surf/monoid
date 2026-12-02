@@ -578,8 +578,18 @@ fn ClientCore::personal_gone_roots(self : ClientCore, y : PairTry, results : Arr
 
 /// Where this device was put on its person's own lock though no approval came, looked for once (`signedAnyway`'s
 /// `joins`): by the roots the devices that went said (`recoverJoined`); found, kept in `chain`.
-fn ClientCore::personal_signed_look_k(self : ClientCore, y : PairTry, roots : Array[String], gone : Array[String], chain : Array[Option[Array[form::Json]]], k : () -> Unit) -> Unit {
-  if roots.length() == 0 || chain[0].is_some() || !self.pair_current(y) {
+fn ClientCore::personal_signed_look_k(
+  self : ClientCore,
+  y : PairTry,
+  roots : Array[String],
+  gone : Array[String],
+  chain : Array[Option[Array[form::Json]]],
+  k : () -> Unit,
+  waited : () -> Bool = fn() -> Bool { true },
+) -> Unit {
+  // (only while that try is the one going and still waits for it: a look landing after its wait ended pins nothing)
+  let still = fn() -> Bool { waited() && self.pair_current(y) }
+  if roots.length() == 0 || chain[0].is_some() || !still() {
     k()
     return
   }
@@ -590,5 +600,5 @@ fn ClientCore::personal_signed_look_k(self : ClientCore, y : PairTry, roots : Ar
       chain[0] = c
     }
     k()
-  }, still=fn() -> Bool { self.pair_current(y) })
+  }, still=still)
 }

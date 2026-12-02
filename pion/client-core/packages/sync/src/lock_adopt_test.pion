@@ -295,3 +295,28 @@ test "adopt: a try given up while its stations are probed again asks the cloud n
   pa_must(w.n_cloud.asked.length() == asked_before, "the cloud asked nothing more")
   pa_must(w.fresh.held_genesis_of(PT_WS) == Some(lw_hash(g1)), "the old root held")
 }
+
+test "adopt: a refusal kept from before never stands for a link closed by a refusal as the probe goes" {
+  let (w, _g1, g2) = pa_world("pa-old-refusal")
+  let h = lw_hash(g2)
+  // (refused once before, its head said; let in since)
+  let _ = w.fresh.absorb_mesh_admission_lock(PT_WS, parse_mesh_admission(base_codec::json_obj([
+    ("code", base_codec::json_str("lock_unconfirmed")),
+    ("lock", base_codec::json_obj([("seq", base_codec::json_int(0)), ("hash", base_codec::json_str(h)), ("genesis", base_codec::json_str(h))])),
+  ])), station=PT_ST)
+  pt_call(w.fresh, 1, "lock.adoptNewRoot", "{\"workspace\":\"" + PT_WS + "\",\"expectedGenesis\":\"" + h + "\"}")
+  pt_settle(w.rt)
+  // (the link closed by the station's refusal as the probe goes, with no new word of its own)
+  let st = w.fresh_station
+  for i in 0..<st.seen.length() {
+    if st.seen[i].starts_with("GET /lock") && i < st.held.length() {
+      let k = st.held[i]
+      st.held[i] = fn(_e : effect::Exit[HttpReply]) -> Unit { () }
+      k(effect::Exit::Failed(effect::EffectError::Custom("lock_unconfirmed: closed")))
+    }
+  }
+  pt_settle(w.rt)
+  pa_must(w.n_cloud.waiting() == 0, "nothing taken of the old refusal: the cloud not read")
+  pa_must(w.fresh.lock_read_part(PT_WS).unreachable.contains(PT_ST), "not reached")
+  pa_must(pt_err(pt_answer(w.fresh, 1)) == "lock_station_offline", "none holds the root, as far as is known: " + pt_err(pt_answer(w.fresh, 1)))
+}

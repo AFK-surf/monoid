@@ -162,6 +162,8 @@ fn ClientCore::adopt_probe_k(self : ClientCore, ws : String, old_genesis : Strin
   }
   for i in 0..<all.length() {
     let id = all[i]
+    // (a refusal kept from before says nothing of this probe: only one its link says as this request goes is taken)
+    p.refusals.remove(id)
     self.lock_station_ask_k(ws, id, "GET", "/lock", Bytes::new(0), fn(said : StationSaid) -> Unit {
       // (a refusal saying the head that station holds: its own word of now, `CoreError.data.head`)
       let reached = fn(h : LockHeadSaid) -> Unit {

@@ -1407,7 +1407,7 @@ fn ClientCore::pair_signed_anyway_k(
   // (each lock of the person's not found yet looked for first, then each place not signed in yet read)
   let look = fn(lk : () -> Unit) -> Unit {
     let joins = if unheard { roots } else { [] }
-    self.personal_signed_look_k(y, joins, gone, chain, fn() -> Unit {
+    self.personal_signed_look_k(y, joins, gone, chain, waited=fn() -> Bool { !answered[0] }, fn() -> Unit {
       let inn = signed_in()
       let unread : Array[String] = []
       for i in 0..<places.length() {
