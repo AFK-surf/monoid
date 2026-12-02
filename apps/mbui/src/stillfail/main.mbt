@@ -623,7 +623,7 @@ fn main {
     out
   })
   @ui.perf_also("screens", @sfpages.screens_perf)
-  let boot_ready_sent : Ref[Bool] = Ref::new(false)
+  let boot_ready_sent : Ref[Bool] = Ref(false)
   @ui.run_legacy_ctx(
     run_title(),
     fn(c) {
