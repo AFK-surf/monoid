@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { createPrivateKey, sign } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createPrivateKey, createPublicKey, sign } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -9,6 +9,7 @@ import type { Request } from "../src/api/request.ts";
 import { routes } from "../src/api/routes/vault.ts";
 import { Browsers } from "../src/browser/browsers.ts";
 import { boxPublic, certOk, grantContext, seal, signedBytes, TAG, type BoxCert, type Grant, type Item, type Request as VaultRequest, type Vault } from "../src/vault/crypto.ts";
+import { browserSignIns } from "../src/vault/module.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
 import { vaultWriteGate } from "../src/vault/write-gate.ts";
@@ -271,18 +272,27 @@ test("R7 P1-1: Node encrypted grants attribute signer to authenticated viewer an
   }
 });
 
-test("R8 P1-2 & P1-3: Secrets.carry drops unattributed encrypted grants and browser lease revocation clears injected cookies without renewal", async () => {
+test("R8/R9 P1-1..P1-4: production adapter, proactive vault member removal, engine-pinned cleanup, handover resume, and in-flight signIn race", async () => {
   const f = fixture();
   const memDb = new DatabaseSync(":memory:");
   const memVaults = new VaultStore(memDb);
-  const bDir = mkdtempSync(join("/tmp", "sf-browsers-r8-"));
+  const bDir = mkdtempSync(join("/tmp", "sf-browsers-r9-"));
   const nowSec = 3000;
   const takenOutRenewal: string[] = [];
   const fvTakeOuts: { session: string; sites: string[] }[] = [];
+  let fvActive = true;
+  // Seed a Chrome sign-in from a previous station process (handover before Chrome resume).
+  writeFileSync(join(bDir, "contexts.json"), JSON.stringify({
+    ws: "ws://prev-chrome",
+    contexts: { s_handover: "ctx_handover" },
+    signedIn: {
+      s_handover: [{ request: "r_handover", workspace: f.v.ws, sites: ["handover.example"], until: nowSec + 3600, engine: "chrome" }],
+    },
+  }));
   const browsers = new Browsers({ dir: bDir, chrome: { binary: () => null } as never });
   browsers.onTakenOut((_s, req) => { takenOutRenewal.push(req); });
   browsers.useFarview({
-    activeFor: () => true,
+    activeFor: () => fvActive,
     tabs: () => [],
     form: async () => { throw new Error("unused"); },
     cookies: async () => [],
@@ -295,30 +305,63 @@ test("R8 P1-2 & P1-3: Secrets.carry drops unattributed encrypted grants and brow
     },
     status: () => ({ running: true }),
   } as never);
-  const vault: Vault = {
-    v: 1, ws: f.v.ws, id: "v_br", seq: 0, owner: "alice", name: "Web", members: ["alice"], epoch: 0,
-    keys: [], at: 1000, sig: f.v.cert.sig,
+  const bobDev = "b".repeat(64);
+  const bobKey = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.alloc(32, 7)]), format: "der", type: "pkcs8" });
+  const bobPubHex = createPublicKey(bobKey).export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
+  const bobSignKey = `ed25519:${bobPubHex}`;
+  f.state.members.set("bob", { sub: "bob", email: "b@x", role: "member" });
+  f.state.devices.set(bobDev, { id: bobDev, sub: "bob", kind: "app", label: "bob", own: true, sign_key: bobSignKey });
+  f.state.signKeys.set(bobDev, [bobSignKey]);
+  const vaultId = "v_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  const unsignedVault0 = {
+    v: 1 as const, ws: f.v.ws, id: vaultId, seq: 0, owner: "alice", name: "Web", members: ["alice", "bob"], epoch: 0,
+    keys: [], at: 1000,
+  };
+  const vault0: Vault = {
+    ...unsignedVault0,
+    sig: { key: f.v.signer.key, alg: "Ed25519", sig: sign(null, signedBytes(unsignedVault0, TAG.vault), f.key).toString("hex") },
   };
   const item: Item = {
-    v: 1, ws: f.v.ws, vault: "v_br", id: "i_br", version: 0, epoch: 0, ct: "AA==",
+    v: 1, ws: f.v.ws, vault: vaultId, id: "i_01ARZ3NDEKTSV4RRFFQ69G5FAV", version: 0, epoch: 0, ct: "AA==",
     listing: { name: "Site", kind: "browser", modes: ["browser"], hosts: ["example.com"] }, at: 1000, sig: f.v.cert.sig,
   };
-  memVaults.putVault(vault);
+  memVaults.putVault(vault0);
   memVaults.putItem(item);
+  // P1-1: use the EXACT production `browserSignIns(browsers)` adapter from `vault/module.ts`!
   const secrets = new Secrets({
     db: memDb, data: bDir, now: () => nowSec * 1000, home: () => f.v.ws, lock: () => f.state,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults: memVaults, plain: {} as never, browsers,
+    proxy: {} as never, vaults: memVaults, plain: {} as never, browsers: browserSignIns(browsers),
   });
+  const putVaultRoute = routes({
+    vaults: memVaults,
+    lock: () => f.state,
+    onVaultChanged: (ws) => secrets.recheck(ws),
+  }).find((r) => r.method === "PUT" && r.pattern.test("/vault/vaults"))!;
   try {
-    // 1. P1-2: carrying a legacy encrypted browser grant without `signer` MUST reject it and clear its browser sign-in!
-    await browsers.signIn("s_legacy", { request: "r_legacy", workspace: f.v.ws, sites: ["example.com"], cookies: JSON.stringify({ cookies: [], passkeys: [] }), until: nowSec + 3600 });
+    // 1. P1-2 & P1-3 (handover before Chrome resume): carrying an unattributed Chrome browser grant drops it in Keeper,
+    // marks it revoked in `contexts.json` while Chrome is not yet resumed, and clears cookies+passkeys on `resume()`!
+    let chromeRunning = false;
+    const chromeSetCookies: unknown[] = [];
+    const chromePasskeyTakeOuts: { ctx: string; sites: string[] }[] = [];
+    const stAny = browsers.station as unknown as Record<string, unknown>;
+    stAny.status = () => ({ running: chromeRunning, ws: "ws://prev-chrome" });
+    stAny.resume = async () => { chromeRunning = true; };
+    stAny.send = async (method: string, params: Record<string, unknown>) => {
+      if (method === "Storage.getCookies") return { cookies: [{ name: "c", value: "1", domain: "handover.example" }] };
+      if (method === "Storage.setCookies") { chromeSetCookies.push(params); return {}; }
+      return {};
+    };
+    stAny.passkeys = async () => ({
+      put: async () => {},
+      takeOut: async (ctx: string, sites: string[]) => { chromePasskeyTakeOuts.push({ ctx, sites: [...sites] }); return []; },
+    });
     secrets.carry({
       keeper: {
         boxes: [],
         held: [{
-          request: { ws: f.v.ws, id: "r_legacy", vault: "v_br", item: "i_br", session: "s_legacy", chat: "c1", mode: "browser", hosts: ["example.com"], reason: "login", at: nowSec, box: "", status: "granted" },
-          grant: { v: 1, ws: f.v.ws, request: "r_legacy", vault: "v_br", item: "i_br", mode: "browser", hosts: ["example.com"], scope: "hour", exp: nowSec + 3600, secret: "", at: nowSec, sig: f.v.cert.sig },
+          request: { ws: f.v.ws, id: "r_handover", vault: vaultId, item: item.id, session: "s_handover", chat: "c1", mode: "browser", hosts: ["handover.example"], reason: "login", at: nowSec, box: "", status: "granted" },
+          grant: { v: 1, ws: f.v.ws, request: "r_handover", vault: vaultId, item: item.id, mode: "browser", hosts: ["handover.example"], scope: "hour", exp: nowSec + 3600, secret: "", at: nowSec, sig: f.v.cert.sig },
           secret: { kind: "browser", name: "Site", fields: { cookies: JSON.stringify({ cookies: [], passkeys: [] }) } },
           uses: 0,
         }],
@@ -326,37 +369,72 @@ test("R8 P1-2 & P1-3: Secrets.carry drops unattributed encrypted grants and brow
       unsaved: [],
     });
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(secrets.keeper.hasGrant("r_legacy"), false, "unattributed carried encrypted grant must be dropped");
-    assert.ok(fvTakeOuts.some((x) => x.session === "s_legacy"), "unattributed carried browser grant must be cleared from browser");
-    assert.deepEqual(takenOutRenewal, [], "revocation must not trigger renewal write-back");
+    assert.equal(secrets.keeper.hasGrant("r_handover"), false, "unattributed carried encrypted grant must be dropped");
+    assert.equal(chromeSetCookies.length, 0, "Chrome not resumed yet; pending revocation must wait");
+    await browsers.resume();
+    assert.equal(chromeSetCookies.length, 1, "resuming Chrome must immediately expire the revoked handover sign-in cookies");
+    assert.deepEqual(chromePasskeyTakeOuts, [{ ctx: "ctx_handover", sites: ["handover.example"] }], "resuming Chrome must immediately clear revoked handover passkeys");
+    assert.deepEqual(takenOutRenewal, [], "handover revocation must not trigger renewal write-back");
 
-    // 2. P1-3: live browser grant revoked on approver removal -> browserUsed clears Keeper AND browser cookies/passkeys!
+    // 2. P1-2 (proactive PUT /vault/vaults member removal) + P1-3 (engine switch Farview -> Chrome):
+    // Bob approves a Farview browser grant; chat later switches to Chrome (`fvActive = false`); then Alice removes Bob
+    // via `PUT /vault/vaults` WITHOUT calling `browserUsed` -> Keeper drops grant AND Farview profile is STILL cleared!
     const reqPub = secrets.keeper.open("r_br");
     const req: VaultRequest = {
-      ws: f.v.ws, id: "r_br", vault: "v_br", item: "i_br", session: "s_br", chat: "c2", mode: "browser", hosts: ["example.com"],
+      ws: f.v.ws, id: "r_br", vault: vaultId, item: item.id, session: "s_br", chat: "c2", mode: "browser", hosts: ["example.com"],
       reason: "login", at: nowSec, box: reqPub, status: "pending",
     };
     const unsignedGrant = {
-      v: 1 as const, ws: f.v.ws, request: "r_br", vault: "v_br", item: "i_br", mode: "browser" as const,
+      v: 1 as const, ws: f.v.ws, request: "r_br", vault: vaultId, item: item.id, mode: "browser" as const,
       hosts: ["example.com"], scope: "hour" as const, exp: nowSec + 3600,
       secret: seal(reqPub, Buffer.from(JSON.stringify({ kind: "browser", name: "Site", fields: { cookies: JSON.stringify({ cookies: [], passkeys: [] }) } })), grantContext(f.v.ws, "r_br")),
       at: nowSec,
     };
     const grant: Grant = {
       ...unsignedGrant,
-      sig: { key: f.v.signer.key, alg: "Ed25519", sig: sign(null, signedBytes(unsignedGrant, TAG.grant), f.key).toString("hex") },
+      sig: { key: bobSignKey, alg: "Ed25519", sig: sign(null, signedBytes(unsignedGrant, TAG.grant), bobKey).toString("hex") },
     };
-    assert.equal(secrets.keeper.accept(f.state, vault, item, req, grant, "alice"), null);
+    assert.equal(secrets.keeper.accept(f.state, vault0, item, req, grant, "bob"), null);
     await browsers.signIn("s_br", { request: "r_br", workspace: f.v.ws, sites: ["example.com"], cookies: JSON.stringify({ cookies: [], passkeys: [] }), until: nowSec + 3600 });
     assert.equal(secrets.keeper.active("s_br", "r_br"), true);
 
-    // Revoke alice from lock -> browserUsed must drop grant AND clear browser sign-in immediately without renewal!
-    f.state.members.delete("alice");
-    secrets.browserUsed("s_br", "example.com");
+    // Switch session to Chrome AFTER Farview injection, then remove Bob from the vault via `PUT /vault/vaults`!
+    fvActive = false;
+    const unsignedVault1 = {
+      v: 1 as const, ws: f.v.ws, id: vaultId, seq: 1, owner: "alice", name: "Web", members: ["alice"], epoch: 1,
+      keys: [], at: 1001,
+    };
+    const vault1: Vault = {
+      ...unsignedVault1,
+      sig: { key: f.v.signer.key, alg: "Ed25519", sig: sign(null, signedBytes(unsignedVault1, TAG.vault), f.key).toString("hex") },
+    };
+    const putAns = await putVaultRoute.handle({
+      method: "PUT", path: "/vault/vaults", query: [], headers: {},
+      body: Buffer.from(JSON.stringify(vault1)),
+      viewer: { sub: "alice", email: "a@x", workspace: f.v.ws, role: "owner", device: f.v.device.id },
+    } as unknown as Request, []);
+    assert.equal(putAns.status, 200, "PUT /vault/vaults removing Bob must succeed");
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(secrets.keeper.hasGrant("r_br"), false, "revoked browser grant must be removed from keeper");
-    assert.ok(fvTakeOuts.some((x) => x.session === "s_br"), "revoked browser grant must clear cookies/passkeys from browser");
+    assert.equal(secrets.keeper.hasGrant("r_br"), false, "vault member removal must proactively drop Bob's grant without browserUsed");
+    assert.ok(fvTakeOuts.some((x) => x.session === "s_br"), "revoking Farview sign-in after switching to Chrome must STILL clear Farview profile");
     assert.deepEqual(takenOutRenewal, [], "revoking a browser grant must not trigger renewal write-back");
+
+    // 3. P1-4: in-flight Chrome `signIn` racing `revokeSignIn` while awaiting `context(session)` MUST NOT inject cookies!
+    let resolveCtx!: (ctx: string) => void;
+    const ctxGate = new Promise<string>((r) => { resolveCtx = r; });
+    const origContext = browsers.context.bind(browsers);
+    (browsers as unknown as { context: (s: string) => Promise<string> }).context = async () => ctxGate;
+    const beforeSetCount = chromeSetCookies.length;
+    const inflight = browsers.signIn("s_race", {
+      request: "r_race", workspace: f.v.ws, sites: ["race.example"],
+      cookies: JSON.stringify({ cookies: [{ name: "tok", value: "secret", domain: "race.example" }], passkeys: [] }),
+      until: nowSec + 3600,
+    });
+    await browsers.revokeSignIn("s_race", "r_race");
+    resolveCtx("ctx_race");
+    await inflight;
+    (browsers as unknown as { context: (s: string) => Promise<string> }).context = origContext;
+    assert.equal(chromeSetCookies.length, beforeSetCount, "in-flight signIn cancelled by revokeSignIn must never write cookies");
   } finally {
     await browsers.close();
     await secrets.close();

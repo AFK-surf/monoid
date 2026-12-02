@@ -2492,6 +2492,12 @@ export class Secrets {
     }
   }
 
+  /// Proactively re-verify active grants (optionally scoped to workspace `ws`) after lock, signer, or vault membership
+  /// changes so revoked browser sign-ins and held leases are dropped immediately without waiting for the next action.
+  recheck(ws?: string) {
+    this.keeper.recheck(ws);
+  }
+
   /// A deliberate browser action on a granted site extends that sign-in's idle time.
   browserUsed(session: string, host: string) {
     for (const h of this.keeper.held(session)) {

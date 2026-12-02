@@ -46,6 +46,11 @@ export class Browsers {
   /// The sign-ins put into each chat's context and not taken out yet, by session; their timers by request.
   readonly #signedIn = new Map<string, SignedIn[]>();
   readonly #timers = new Map<string, () => void>();
+  /// In-flight `signIn` calls and requests revoked while in-flight, keyed by `${session}\0${request}`.
+  readonly #inFlight = new Set<string>();
+  readonly #revokedInFlight = new Set<string>();
+  /// Sign-ins currently being removed by `#due` so concurrent revokes/timers never double-clear or double-renew.
+  readonly #clearing = new Set<SignedIn>();
   #takenOut: TakenOut = () => {};
   /// A chat's context made anew (Chrome started again): its sign-ins still granted are to be put in again.
   #fresh: (session: string) => void = () => {};
@@ -87,6 +92,11 @@ export class Browsers {
   /// The chats' Farview (browser/module.ts): while its config is active, the chats' tabs and sign-ins are there.
   useFarview(f: FarviewTabs) {
     this.#farview = f;
+    for (const [session, all] of this.#signedIn) {
+      if (all.some((x) => x.revoked || x.until <= this.#fibers.now() / 1000)) {
+        void this.#due(session).catch((e) => log.warn("browser", "a sign-in could not be taken out", { session, error: (e as Error).message }));
+      }
+    }
   }
 
   /// macOS still.fail Helper for hardware H.264 browser encoding (`frames.encode`).
@@ -141,44 +151,38 @@ export class Browsers {
   /// Extend the browser's removal timer without putting old cookies back over the current ones.
   extendSignIn(session: string, request: string, until: number) {
     const x = this.#signedIn.get(session)?.find((y) => y.request === request);
-    if (!x || x.until <= this.#fibers.now() / 1000) return;
+    if (!x || x.revoked || x.until <= this.#fibers.now() / 1000) return;
     x.until = until;
     this.#write();
     this.#arm(session, x);
   }
 
-  /// Immediately revoke a granted sign-in (for example when its approver loses lock or vault authority): cancel its
-  /// expiry timer, forget it from persisted sign-ins, and clear its cookies and passkeys from the chat's browser
-  /// context without triggering a renewal write-back.
+  /// Immediately revoke a granted sign-in (for example when its approver loses lock or vault authority): cancel any
+  /// in-flight injection for this request, mark the persisted entry revoked until the owning browser engine confirms
+  /// cookies and passkeys are cleared (without triggering renewal write-back), and run `#due` now.
   async revokeSignIn(session: string, request: string): Promise<void> {
+    const reqKey = `${session}\0${request}`;
+    if (this.#inFlight.has(reqKey)) this.#revokedInFlight.add(reqKey);
     const list = this.#signedIn.get(session);
     const x = list?.find((y) => y.request === request);
     if (!x) return;
     this.#timers.get(request)?.();
     this.#timers.delete(request);
-    const remaining = list!.filter((y) => y.request !== request);
-    if (remaining.length > 0) this.#signedIn.set(session, remaining);
-    else this.#signedIn.delete(session);
+    x.revoked = true;
+    x.until = 0;
     this.#write();
-    const fv = this.#fv(session);
-    if (fv !== null) {
-      await fv.takeOut(session, x.sites);
-      log.info("browser", "a sign-in taken out of a chat's Farview as its grant was revoked", { session, request: x.request, sites: x.sites });
-      return;
-    }
-    const ctx = this.#contexts.get(session);
-    if (!this.station.status().running || ctx === undefined) return;
-    const { cookies: read } = await this.station.send("Storage.getCookies", { browserContextId: ctx });
-    const cookies = siteCookies(read, x.sites);
-    if (cookies.length > 0) await this.station.send("Storage.setCookies", { browserContextId: ctx, cookies: expired(cookies) });
-    await (await this.station.passkeys()).takeOut(ctx, x.sites);
-    log.info("browser", "a sign-in taken out of a chat's context as its grant was revoked", { session, request: x.request, sites: x.sites });
+    await this.#due(session);
   }
 
   /// Takes up the Chrome an earlier station process left running, with the chats' contexts in it.
   async resume(): Promise<void> {
     await this.station.resume();
-    if (this.station.status().running) this.passkeysAgain();
+    if (this.station.status().running) {
+      for (const session of [...this.#signedIn.keys()]) {
+        await this.#due(session).catch((e) => log.warn("browser", "a sign-in could not be taken out on resume", { session, error: (e as Error).message }));
+      }
+      this.passkeysAgain();
+    }
   }
 
   /// Each chat with sign-ins in its context: their passkeys asked to be put in again (`onResumed`).
@@ -213,13 +217,23 @@ export class Browsers {
     const status = await this.station.endpoint();
     const ws = status.ws ?? "";
     if (ws !== this.#ws) {
-      // Another Chrome than the one the contexts were made in: theirs went with it, the sign-ins in them too (those
-      // still granted are put in again as each chat's context is made anew).
+      // Another Chrome than the one the contexts were made in: Chrome contexts and their sign-ins went with it
+      // (preserve Farview-owned sign-ins across Chrome restarts).
       this.#ws = ws;
       this.#contexts.clear();
-      for (const stop of this.#timers.values()) stop();
-      this.#timers.clear();
-      this.#signedIn.clear();
+      for (const [s, all] of [...this.#signedIn]) {
+        const keep: SignedIn[] = [];
+        for (const x of all) {
+          if (x.engine === "farview") {
+            keep.push(x);
+          } else {
+            this.#timers.get(x.request)?.();
+            this.#timers.delete(x.request);
+          }
+        }
+        if (keep.length > 0) this.#signedIn.set(s, keep);
+        else this.#signedIn.delete(s);
+      }
       this.#write();
     }
     const had = this.#contexts.get(session);
@@ -301,6 +315,7 @@ export class Browsers {
     for (const x of this.#signedIn.get(session) ?? []) {
       this.#timers.get(x.request)?.();
       this.#timers.delete(x.request);
+      this.#revokedInFlight.delete(`${session}\0${x.request}`);
     }
     this.#signedIn.delete(session);
     this.#write();
@@ -333,61 +348,105 @@ export class Browsers {
   /// A sign-in granted (`request`): its cookies and passkeys of `sites` put into `session`'s chat's context (the browser
   /// started if it is not running), taken out again at `until` (unix seconds).
   async signIn(session: string, d: { request: string; workspace?: string; sites: string[]; cookies: string; until: number }): Promise<void> {
-    const state = stateOf(d.cookies);
-    const cookies = siteCookies(state.cookies, d.sites);
-    const passkeys = sitePasskeys(state.passkeys, d.sites);
-    const fv = this.#fv(session);
-    if (fv !== null) {
-      const x: SignedIn = { request: d.request, ...(d.workspace === undefined ? {} : { workspace: d.workspace }), sites: d.sites, until: d.until };
+    const reqKey = `${session}\0${d.request}`;
+    this.#inFlight.add(reqKey);
+    try {
+      const state = stateOf(d.cookies);
+      const cookies = siteCookies(state.cookies, d.sites);
+      const passkeys = sitePasskeys(state.passkeys, d.sites);
+      const fv = this.#fv(session);
+      if (fv !== null) {
+        if (this.#revokedInFlight.has(reqKey)) return;
+        const x: SignedIn = { request: d.request, ...(d.workspace === undefined ? {} : { workspace: d.workspace }), sites: d.sites, until: d.until, engine: "farview" };
+        this.#signedIn.set(session, [...(this.#signedIn.get(session) ?? []).filter((y) => y.request !== d.request), x]);
+        this.#write();
+        await fv.putCookies(session, cookies);
+        await fv.putPasskeys(session, passkeys);
+        if (x.revoked || this.#revokedInFlight.has(reqKey)) {
+          x.revoked = true;
+          x.until = 0;
+          this.#write();
+          await this.#due(session);
+          return;
+        }
+        log.info("browser", "a sign-in put into a chat's Farview", { session, request: d.request, sites: d.sites, cookies: cookies.length, passkeys: passkeys.length });
+        this.#arm(session, x);
+        return;
+      }
+      const ctx = await this.context(session);
+      if (this.#revokedInFlight.has(reqKey)) return;
+      const x: SignedIn = { request: d.request, ...(d.workspace === undefined ? {} : { workspace: d.workspace }), sites: d.sites, until: d.until, engine: "chrome" };
       this.#signedIn.set(session, [...(this.#signedIn.get(session) ?? []).filter((y) => y.request !== d.request), x]);
       this.#write();
-      await fv.putCookies(session, cookies);
-      await fv.putPasskeys(session, passkeys);
-      log.info("browser", "a sign-in put into a chat's Farview", { session, request: d.request, sites: d.sites, cookies: cookies.length, passkeys: passkeys.length });
+      if (cookies.length > 0) await this.station.send("Storage.setCookies", { browserContextId: ctx, cookies });
+      await (await this.station.passkeys()).put(ctx, passkeys);
+      if (x.revoked || this.#revokedInFlight.has(reqKey)) {
+        x.revoked = true;
+        x.until = 0;
+        this.#write();
+        await this.#due(session);
+        return;
+      }
+      log.info("browser", "a sign-in put into a chat's context", { session, request: d.request, sites: d.sites, cookies: cookies.length, passkeys: passkeys.length });
       this.#arm(session, x);
-      return;
+    } finally {
+      this.#inFlight.delete(reqKey);
+      this.#revokedInFlight.delete(reqKey);
     }
-    const ctx = await this.context(session);
-    const x: SignedIn = { request: d.request, ...(d.workspace === undefined ? {} : { workspace: d.workspace }), sites: d.sites, until: d.until };
-    this.#signedIn.set(session, [...(this.#signedIn.get(session) ?? []).filter((y) => y.request !== d.request), x]);
-    this.#write();
-    if (cookies.length > 0) await this.station.send("Storage.setCookies", { browserContextId: ctx, cookies });
-    await (await this.station.passkeys()).put(ctx, passkeys);
-    log.info("browser", "a sign-in put into a chat's context", { session, request: d.request, sites: d.sites, cookies: cookies.length, passkeys: passkeys.length });
-    this.#arm(session, x);
   }
 
-  /// Takes out of `session`'s chat's context the sign-ins whose grant ended, their cookies given back as they were.
+  /// Takes out of `session`'s chat's context the sign-ins whose grant ended or was revoked, routing each entry to the
+  /// exact engine (`farview` or `chrome`) that received it and retaining entries until that engine confirms removal.
   async #due(session: string) {
     const now = this.#fibers.now() / 1000;
-    const ended = (this.#signedIn.get(session) ?? []).filter((x) => x.until <= now);
+    const all = this.#signedIn.get(session) ?? [];
+    const ended = all.filter((x) => !this.#clearing.has(x) && (x.revoked === true || x.until <= now));
     if (ended.length === 0) return;
-    const fv = this.#fv(session);
-    if (fv !== null) {
-      this.#signedIn.set(session, (this.#signedIn.get(session) ?? []).filter((x) => x.until > now));
+    const removeEntry = (x: SignedIn) => {
+      const cur = this.#signedIn.get(session) ?? [];
+      const next = cur.filter((y) => y !== x);
+      if (next.length > 0) this.#signedIn.set(session, next);
+      else this.#signedIn.delete(session);
       this.#write();
-      for (const x of ended) {
-        const { cookies, passkeys } = await fv.takeOut(session, x.sites);
-        log.info("browser", "a sign-in taken out of a chat's Farview as its grant ended", { session, request: x.request, sites: x.sites });
-        if (cookies.length > 0 || passkeys.length > 0) this.#takenOut(session, x.request, keptOf({ cookies, passkeys }), x.workspace);
+    };
+    const isFarviewEntry = (x: SignedIn) => x.engine === "farview" || (x.engine === undefined && this.#fv(session) !== null);
+    const fvEnded = ended.filter(isFarviewEntry);
+    const chromeEnded = ended.filter((x) => !isFarviewEntry(x));
+    if (fvEnded.length > 0 && this.#farview !== null) {
+      const fv = this.#farview;
+      for (const x of fvEnded) {
+        this.#clearing.add(x);
+        try {
+          const { cookies, passkeys } = await fv.takeOut(session, x.sites);
+          removeEntry(x);
+          log.info("browser", x.revoked ? "a sign-in taken out of a chat's Farview as its grant was revoked" : "a sign-in taken out of a chat's Farview as its grant ended", { session, request: x.request, sites: x.sites });
+          if (!x.revoked && (cookies.length > 0 || passkeys.length > 0)) this.#takenOut(session, x.request, keptOf({ cookies, passkeys }), x.workspace);
+        } finally {
+          this.#clearing.delete(x);
+        }
       }
-      return;
     }
-    // Its context is not there (the browser is closed, or not taken up yet): taken out when it next is. One gone with
-    // its Chrome took its cookies with it: nothing to take out, nothing new to give back.
-    const ctx = this.#contexts.get(session);
-    if (!this.station.status().running) return;
-    this.#signedIn.set(session, (this.#signedIn.get(session) ?? []).filter((x) => x.until > now));
-    this.#write();
-    if (ctx === undefined) return;
-    const { cookies: read } = await this.station.send("Storage.getCookies", { browserContextId: ctx });
-    const keys = await this.station.passkeys();
-    for (const x of ended) {
-      const cookies = siteCookies(read, x.sites);
-      if (cookies.length > 0) await this.station.send("Storage.setCookies", { browserContextId: ctx, cookies: expired(cookies) });
-      const passkeys = await keys.takeOut(ctx, x.sites);
-      log.info("browser", "a sign-in taken out of a chat's context as its grant ended", { session, request: x.request, sites: x.sites });
-      if (cookies.length > 0 || passkeys.length > 0) this.#takenOut(session, x.request, keptOf({ cookies, passkeys }), x.workspace);
+    if (chromeEnded.length > 0 && this.station.status().running) {
+      const ctx = this.#contexts.get(session);
+      if (ctx === undefined) {
+        for (const x of chromeEnded) removeEntry(x);
+        return;
+      }
+      for (const x of chromeEnded) this.#clearing.add(x);
+      try {
+        const { cookies: read } = await this.station.send("Storage.getCookies", { browserContextId: ctx });
+        const keys = await this.station.passkeys();
+        for (const x of chromeEnded) {
+          const cookies = siteCookies(read, x.sites);
+          if (cookies.length > 0) await this.station.send("Storage.setCookies", { browserContextId: ctx, cookies: expired(cookies) });
+          const passkeys = await keys.takeOut(ctx, x.sites);
+          removeEntry(x);
+          log.info("browser", x.revoked ? "a sign-in taken out of a chat's context as its grant was revoked" : "a sign-in taken out of a chat's context as its grant ended", { session, request: x.request, sites: x.sites });
+          if (!x.revoked && (cookies.length > 0 || passkeys.length > 0)) this.#takenOut(session, x.request, keptOf({ cookies, passkeys }), x.workspace);
+        }
+      } finally {
+        for (const x of chromeEnded) this.#clearing.delete(x);
+      }
     }
   }
 
