@@ -383,7 +383,8 @@ export function outcomeOf(out: Outcome): Json {
 /// What a move would send and what is free there, in words.
 export function roomWords(r: Json): string {
   const known = r.measuring > 0 ? `${r.known} of ${r.of} chats measured, ${r.measuring} being measured` : `all ${r.of} chats measured`;
-  const there = typeof r.freeThere === "string" ? ` ${r.freeThere} free there, ${r.floorThere} of it kept free; what is in place there already is not sent again, so a whole move asks it first what it has of each room.` : "";
+  const below = r.belowFloor === true ? ` Moving them would leave less than ${r.floorThere} free there, the room it should keep: a reminder, not a limit (only a full disk is refused), so tell the person before moving.` : "";
+  const there = typeof r.freeThere === "string" ? ` ${r.freeThere} free there, ${r.floorThere} of it should stay free; what is in place there already is not sent again, so a whole move asks it first what it has of each room.${below}` : "";
   return `Their files: ${r.sends} (${known}).${there}`;
 }
 
