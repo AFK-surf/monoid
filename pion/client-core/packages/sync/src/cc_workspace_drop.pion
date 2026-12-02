@@ -63,6 +63,8 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   })
   for i in 0..<stations.length() {
     self.station_presets.remove(stations[i])
+    self.station_presets_refused.remove(stations[i])
+    self.station_presets_seqs.remove(stations[i])
   }
   self.composers.clear_station(ws)
   if self.events.workspace == ws {
@@ -140,6 +142,13 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.pending_dirty_rows.clear()
   self.downloads_drop_workspace(stations)
   self.fill_drop_stations(stations)
+  self.memberships.drop_workspace(ws, stations)
+  let lks = self.station_links.keys()
+  for i in 0..<lks.length() {
+    if lks[i].starts_with(ws + "/") || stations.contains(lks[i]) {
+      self.station_links.remove(lks[i])
+    }
+  }
   self.xshare.drop_workspace(ws)
   self.extra_locks.remove(ws)
   self.lock_digest_by_ws.remove(ws)

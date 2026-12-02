@@ -1,7 +1,7 @@
 // Real TS vs Pion differential parity test suite (Layer 3):
 //   Suite 1: SQLite Schema (`node:sqlite` DatabaseSync) & `mdKey` byte-for-byte parity
 //   Suite 2: Lock Fork Choice (`keep`, `links`, `againOf`), `vouchersIn`, `approvedIn`, `effectiveState`
-//   Suite 3: Full `TOPIC_SHAPES` strict bidirectional wire schema contract validation (all 26 topics)
+//   Suite 3: Full `TOPIC_SHAPES` strict bidirectional wire schema contract validation (every topic `views.projectAll` projects)
 //   Suite 4: Stateful multi-step Wire session head-to-head parity (real TS `Core` vs Pion `ClientCore`)
 //
 // Directly imports `client/core-ts/src/*.ts` as 100% ground truth. Zero hardcoded expectations.
@@ -725,21 +725,21 @@ function assertConformsStrict(topicName, payload) {
   assert.equal(errors.length, 0, `${topicName} strict TOPIC_SHAPES drift:\n  - ${errors.join("\n  - ")}`);
 }
 
-test("Sub-suite 3: All 26 topics strict TOPIC_SHAPES wire contract validation (0 undeclared/missing fields)", async () => {
+test("Sub-suite 3: Every projected topic strict TOPIC_SHAPES wire contract validation (0 undeclared/missing fields)", async () => {
   const all = await rpc.call("views.projectAll", { nowMs: 1795442000000 });
-  const expected26 = [
+  const expectedTopics = [
     "accounts", "workspaces", "workspace", "stations", "chats", "chat", "lock",
-    "vaults", "presets", "otherPresets", "boardDrafts", "downloads", "archive",
+    "vaults", "presets", "memberships", "stationDiag", "otherPresets", "boardDrafts", "downloads", "archive",
     "search", "chatSearch", "profiles", "profilesOverview", "models", "fleet",
     "usage", "usageWorkload", "agentRates", "settings", "stationUpdates", "chatJobs", "longJobs",
   ];
-  for (const t of expected26) {
+  for (const t of expectedTopics) {
     assert.ok(t in all, `missing topic projection ${t}`);
   }
 
-  // 22 topics declared in TS TOPIC_SHAPES: strict bidirectional check
+  // Topics declared in TS TOPIC_SHAPES: strict bidirectional check
   const shapeFailures = [];
-  for (const t of expected26) {
+  for (const t of expectedTopics) {
     if (TOPIC_SHAPES[t] !== undefined) {
       try {
         assertConformsStrict(t, all[t]);

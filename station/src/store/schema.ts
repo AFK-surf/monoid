@@ -571,6 +571,12 @@ CREATE TABLE IF NOT EXISTS progress_prefs (
   PRIMARY KEY (ws, sub)
 );
 CREATE INDEX IF NOT EXISTS progress_prefs_by_email ON progress_prefs (ws, email);
+-- Workspace-wide shared settings carried across a workspace's stations and devices (api/routes/workspace-settings.ts;
+-- JSON, the WorkspaceSettings of core-ts/src/workspace-settings.ts): one row per workspace.
+CREATE TABLE IF NOT EXISTS workspace_settings (
+  ws TEXT PRIMARY KEY,
+  json TEXT NOT NULL
+);
 -- A person's default project preference per preset in a workspace, as their devices carry them
 -- (api/routes/preset-projects.ts; PresetProjects JSON of core-ts/src/preset-records.ts).
 CREATE TABLE IF NOT EXISTS preset_projects (

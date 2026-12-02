@@ -84,15 +84,6 @@ fn ClientCore::evaluate_accounts_topic(self : ClientCore, id : Int64, topic : pr
   }
 }
 
-/// The `presets` topic.
-fn ClientCore::evaluate_presets_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
-    return Some(protocol::CoreEvent::Value(id, views::project_own_presets([], ""), None))
-  }
-  return Some(protocol::CoreEvent::Value(id, views::project_own_presets(self.presets_held, self.viewer_sub), None))
-  None
-}
-
 /// The `otherPresets` topic.
 fn ClientCore::evaluate_other_presets_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {

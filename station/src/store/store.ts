@@ -1531,6 +1531,19 @@ export class Store {
     );
   }
 
+  /// Workspace-wide shared settings as kept (api/routes/workspace-settings.ts), as JSON; null before any.
+  workspaceSettings(ws: string): string | null {
+    const row = this.#one("SELECT json FROM workspace_settings WHERE ws = ?1", ws);
+    return row === undefined || row === null ? null : String(row.json);
+  }
+
+  putWorkspaceSettings(ws: string, json: string): void {
+    this.#run(
+      "INSERT INTO workspace_settings (ws, json) VALUES (?1, ?2) ON CONFLICT (ws) DO UPDATE SET json = excluded.json",
+      ws, json,
+    );
+  }
+
   /// How session `key` is asked for progress: as the person who started it set it (by their sub where it is recorded,
   /// else by the one person of that email in its workspace: `email`, as its platform says it, else as recorded), else the
   /// default.

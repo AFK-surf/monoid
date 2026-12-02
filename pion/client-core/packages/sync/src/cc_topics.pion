@@ -13,6 +13,8 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     "workspaces" => self.evaluate_workspaces_topic(id, topic)
     "workspace" => self.evaluate_workspace_topic(id, topic)
     "stations" => self.evaluate_stations_topic(id, topic)
+    "memberships" => self.evaluate_memberships_topic(id, topic)
+    "stationDiag" => self.evaluate_station_diag_topic(id, topic)
     "accounts" => self.evaluate_accounts_topic(id, topic)
     "lock" => self.evaluate_lock_topic(id, topic)
     "vaults" => self.evaluate_vaults_topic(id, topic)

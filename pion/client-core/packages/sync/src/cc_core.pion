@@ -122,6 +122,14 @@ pub struct ClientCore {
   adb : AdbState
   /// What each station's `presets` topic said last (`{ presets, candidates }`), by address.
   station_presets : Map[String, base_codec::Json]
+  /// What each station refused its `presets` read with where nothing it said is held, and in which `authGen`.
+  station_presets_refused : Map[String, (protocol::CoreError, Int)]
+  /// The latest read or word of each station's `presets` (an older read landing after it is dropped).
+  station_presets_seqs : Map[String, Int64]
+  /// The `memberships` topics shown: their stations, why one could not be read, each one's latest read.
+  memberships : MembershipsState
+  /// What each station's stream last said, for its `stationDiag` (`note_station_link`).
+  station_links : Map[String, StationLinkSeen]
   /// Where a star changed in a workspace is carried to its stations (`views/presets.ts` `carryAll(…, "stars")`).
   mut on_stars_changed : Option[(String) -> Unit]
   /// Files of stations kept on this device (`drive_kept.pion`; nothing kept until the host gives its database).
@@ -301,6 +309,10 @@ pub fn ClientCore::new(
     forms: FormsState::new(),
     adb: AdbState::new(),
     station_presets: Map::new(),
+    station_presets_refused: Map::new(),
+    station_presets_seqs: Map::new(),
+    memberships: MembershipsState::new(),
+    station_links: Map::new(),
     on_stars_changed: None,
     drive_kept: DriveKept::none(fn() -> Int64 { rt.now() }),
     station_files: StationFiles::new(),
