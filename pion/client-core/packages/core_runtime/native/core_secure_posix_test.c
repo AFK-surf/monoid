@@ -517,6 +517,52 @@ int main(void) {
     pion_core_secure_get(70, KEY("lock-signer"), 0, KEY(""));
     t = take_one(70);
     CHECK(t.kind == 1 && t.blen == 6, "its own back: %d %zu", t.kind, t.blen);
+    {
+      // set again over its own marker: the marker left as it is (only the parent's sync, no marker written)
+      char m[1024], got[8] = "";
+      snprintf(m, sizeof m, "%s/secure/6c6f636b2d7369676e6572.kr", legacy);
+      fsyncs = 0;
+      pion_core_secure_set(80, KEY("lock-signer"), 0, value, 6);
+      t = take_one(80);
+      int mf = open(m, O_RDONLY);
+      CHECK(t.kind == 0 && fsyncs == 1 && mf >= 0 && read(mf, got, sizeof got) == 4 && !memcmp(got, "dir\n", 4),
+            "a set over its own marker rewrote it: %d %s, %d fsyncs", t.kind, t.text, fsyncs);
+      if (mf >= 0) close(mf);
+      // a new key's marker cut short as it is written aside (its fsync failing): no marker, nothing aside left,
+      // what was kept before still read, the shared item as it was
+      char fresh_m[1024], fresh_tmp[1024];
+      snprintf(fresh_m, sizeof fresh_m, "%s/secure/6e6577.kr", legacy);
+      snprintf(fresh_tmp, sizeof fresh_tmp, "%s/secure/6e6577.kr.new", legacy);
+      fsyncs = 0;
+      fail_fsync = 2;  // the parent, then the marker written aside
+      pion_core_secure_set(81, KEY("new"), 0, value, 2);
+      t = take_one(81);
+      CHECK(t.kind == 2 && strstr(t.text, "marker") && access(fresh_m, F_OK) != 0 && access(fresh_tmp, F_OK) != 0 && !secret_of(real_legacy, "new", 0),
+            "a marker cut short: %d %s", t.kind, t.text);
+      pion_core_secure_get(82, KEY("lock-signer"), 0, KEY(""));
+      t = take_one(82);
+      CHECK(t.kind == 1 && t.blen == 6 && secret_of(NULL, "lock-signer", 0)->len == 2, "after a marker cut short: %d %zu", t.kind, t.blen);
+      // a spoilt or cut marker ("di", "junk", "dir\nx"): refused, never taken as linux_core.c's, the shared item untouched
+      const char *spoilt[] = {"di", "junk", "dir\nx"};
+      for (int i = 0; i < 3; i++) {
+        int sf = open(m, O_WRONLY | O_TRUNC);
+        CHECK(sf >= 0 && write(sf, spoilt[i], strlen(spoilt[i])) == (ssize_t)strlen(spoilt[i]), "spoilt marker written");
+        if (sf >= 0) close(sf);
+        pion_core_secure_get(83 + 3 * i, KEY("lock-signer"), 0, KEY(""));
+        t = take_one(83 + 3 * i);
+        CHECK(t.kind == 2 && strstr(t.text, "marker not read"), "get under a spoilt marker %d: %d %s", i, t.kind, t.text);
+        pion_core_secure_set(84 + 3 * i, KEY("lock-signer"), 0, value, 1);
+        t = take_one(84 + 3 * i);
+        CHECK(t.kind == 2 && strstr(t.text, "marker not read"), "set under a spoilt marker %d: %d %s", i, t.kind, t.text);
+        pion_core_secure_delete(85 + 3 * i, KEY("lock-signer"));
+        t = take_one(85 + 3 * i);
+        CHECK(t.kind == 2 && access(m, F_OK) == 0, "delete under a spoilt marker %d: %d %s", i, t.kind, t.text);
+        CHECK(secret_of(NULL, "lock-signer", 0)->len == 2 && secret_of(real_legacy, "lock-signer", 0)->len == 6, "items touched under a spoilt marker %d", i);
+      }
+      int rf = open(m, O_WRONLY | O_TRUNC);
+      CHECK(rf >= 0 && write(rf, "dir\n", 4) == 4, "marker put back");
+      if (rf >= 0) close(rf);
+    }
     pion_core_secure_delete(71, KEY("lock-signer"));
     t = take_one(71);
     CHECK(t.kind == 0 && !secret_of(real_legacy, "lock-signer", 0) && secret_of(NULL, "lock-signer", 0), "its delete left the shared item: %s", t.text);

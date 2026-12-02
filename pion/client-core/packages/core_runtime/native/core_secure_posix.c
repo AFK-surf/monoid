@@ -257,7 +257,8 @@ static char *real_or_same(const char *p) {
   return r;
 }
 
-// A key's marker: none, this file's ("dir\n"), linux_core.c's (anything else: it writes it empty), or not read.
+// A key's marker: none, this file's (exactly "dir\n"), linux_core.c's (exactly empty: as it writes it), or not read
+// (anything else, a cut or spoilt one too: `errno` EINVAL).
 enum { MARK_NONE, MARK_DIR, MARK_LEGACY, MARK_ERR };
 static int kr_marker(const char *kr_path) {
   int fd = open(kr_path, O_RDONLY | O_CLOEXEC);
@@ -266,9 +267,12 @@ static int kr_marker(const char *kr_path) {
   ssize_t n;
   do n = read(fd, b, sizeof b);
   while (n < 0 && errno == EINTR);
+  int e = errno;
   close(fd);
-  if (n < 0) return MARK_ERR;
-  return n == 4 && !memcmp(b, "dir\n", 4) ? MARK_DIR : MARK_LEGACY;
+  if (n == 0) return MARK_LEGACY;
+  if (n == 4 && !memcmp(b, "dir\n", 4)) return MARK_DIR;
+  errno = n < 0 ? e : EINVAL;
+  return MARK_ERR;
 }
 
 // The slot of a key of `<data>/secure` whose marker is `kr_path` (malloc'd into `*slot`: the data directory's real
@@ -536,19 +540,32 @@ static int keyring_set(const char *dir, const char *key, int user, const uint8_t
       return 0;
     }
   }
-  // (this file's marker says "dir\n"; linux_core.c's, kept where its item is, stays empty)
-  int fd = open(kr_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-  int saved = fd < 0 ? errno : 0;
-  if (fd >= 0 && slot && write(fd, "dir\n", 4) != 4) saved = errno ? errno : EIO;
-  if (fd >= 0) {
-    if (!saved && CORE_SECURE_FSYNC(fd) != 0) saved = errno;
-    if (close(fd) != 0 && !saved) saved = errno;
-  }
-  if (!saved) {
-    saved = sync_dir(dir);
-    if (saved) snprintf(why, wl, "secure.set: marker dir sync (%s)", strerror(saved));
-  } else {
-    snprintf(why, wl, "secure.set: marker (%s)", strerror(saved));
+  // The marker, never written over in place: one already saying where the value goes (this file's "dir\n" for
+  // `dir`, linux_core.c's empty one where its item is kept) is left as it is; else "dir\n" is written whole aside and
+  // renamed over it, so no crash leaves a cut or empty marker (which would say linux_core.c's).
+  int saved = 0;
+  if (!(slot && mark == MARK_DIR) && !(!slot && mark == MARK_LEGACY)) {
+    size_t kn = strlen(kr_path);
+    char *tmp = (char *)malloc(kn + 5);
+    if (!tmp) abort();
+    memcpy(tmp, kr_path, kn);
+    memcpy(tmp + kn, ".new", 5);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    saved = fd < 0 ? errno : 0;
+    if (!saved && write(fd, "dir\n", 4) != 4) saved = errno ? errno : EIO;
+    if (fd >= 0) {
+      if (!saved && CORE_SECURE_FSYNC(fd) != 0) saved = errno;
+      if (close(fd) != 0 && !saved) saved = errno;
+    }
+    if (!saved && rename(tmp, kr_path) != 0) saved = errno;
+    if (saved) {
+      snprintf(why, wl, "secure.set: marker (%s)", strerror(saved));
+      remove(tmp);
+    } else {
+      saved = sync_dir(dir);
+      if (saved) snprintf(why, wl, "secure.set: marker dir sync (%s)", strerror(saved));
+    }
+    free(tmp);
   }
   int ok = !saved;
   if (ok) {
