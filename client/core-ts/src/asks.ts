@@ -3,7 +3,7 @@
 import { Deferred, Effect, type Result, Semaphore } from "effect";
 import buddiesList from "../../../web/public/avatars/index.json" with { type: "json" };
 import { RELEASE_KEYS } from "../../../shared/release-keys.ts";
-import { type Deltas, deltaFrom, feedDeltas, winReleaseWords } from "./app-release.ts";
+import { type Deltas, type DesktopReleaseKind, deltaFrom, desktopReleaseWords, feedDeltas } from "./app-release.ts";
 import { encodeComponent } from "./accounts.ts";
 import type { AccountSessions } from "./account-provider.ts";
 import type { Ask } from "./asks-parse.ts";
@@ -143,16 +143,33 @@ export class Asks {
       // (`delta` is the answer's, picked for the build asking: never the feed's own)
       const shaped = raw !== undefined ? conform("AppRelease", isObject(raw) ? { ...raw, delta: null } : raw) : null;
       let release = shaped !== null && "ok" in shaped ? shaped.ok : null;
-      // the Windows app's installer taken only as its signed words say it (app-release.ts): else none is offered
-      const win = release !== null && platform.split("/")[0] === "win" ? winReleaseWords(raw, [...RELEASE_KEYS, ...keys]) : null;
-      if (win !== null && "why" in win) {
-        console.warn(`app.update: ${feed}: ${win.why}`);
+      // Desktop release Ed25519 verification (app-release.ts):
+      // - Windows: always required (unsigned feeds are rejected).
+      // - macOS / Linux: verified whenever the feed carries a `signed` manifest (rejecting forged/tampered/wrong-kind
+      //   manifests while remaining compatible with older unsigned feeds during rollout).
+      const platHead = platform.split("/")[0];
+      const desktopKind: DesktopReleaseKind | null =
+        platHead === "win" ? "stillfail-desktop-win"
+        : platHead === "mac" ? "stillfail-desktop-mac"
+        : platHead === "linux" || platHead === "linux-arm64" ? "stillfail-desktop-linux"
+        : null;
+      const mustVerify = platHead === "win" || (desktopKind !== null && isObject(raw) && raw.signed !== undefined);
+      const verified = release !== null && desktopKind !== null && mustVerify
+        ? desktopReleaseWords(raw, desktopKind, [...RELEASE_KEYS, ...keys], Math.floor(time / 1000))
+        : null;
+      if (verified !== null && "why" in verified) {
+        console.warn(`app.update: ${feed}: ${verified.why}`);
         if (now) return yield* Effect.fail(new CoreError("app_update", t("core-misc.ask.update_unsigned")));
         release = null;
       }
       if (now && release === null) return yield* Effect.fail(new CoreError("app_update", t("core-misc.ask.update_retry")));
-      // (what a delta makes on Windows only as its signed words say: none there without their `raw`)
-      if (release !== null) this.#releases.set(feed, [time, release, feedDeltas(raw, release, win !== null && "words" in win ? (win.words.raw ?? null) : undefined)]);
+      // On Windows, what a delta makes comes only from its signed words (`raw`: none there -> no delta).
+      // On macOS/Linux, when signed words carry `raw`, prefer it; otherwise fall back to feed `raw` / release file.
+      const signedRaw =
+        verified !== null && "words" in verified
+          ? (platHead === "win" ? (verified.words.raw ?? null) : verified.words.raw)
+          : undefined;
+      if (release !== null) this.#releases.set(feed, [time, release, feedDeltas(raw, release, signedRaw)]);
       return newer(this.#releases.get(feed));
     });
   }

@@ -1,0 +1,911 @@
+// Standalone native CLI entrypoint for `stillfail-updater`:
+// - `verify-manifest`: Ed25519 signature, 64-bit monotonic build, min_os, expiry, revocation & quarantine check
+// - `apply-mac`: APFS single-syscall `RENAME_SWAP` atomic bundle swap + pre-swap verify + health-gated auto-rollback
+// - `launch-slot`: Windows/Linux immutable versioned slots + thin stub launcher with trial health-gate & auto-rollback
+// - `commit-health`: writes atomic health receipt `{build, pid, nonce}` and commits healthy trial
+// - `recover`: crash-recovery from interrupted WAL transaction state
+
+import "base_codec"
+import "updater_core"
+import "updater_sys"
+
+pub fn version_line() -> String {
+  "stillfail-updater 0.1.0 commands:verify-manifest,apply-mac,launch-slot,commit-health,recover"
+}
+
+pub fn usage_line() -> String {
+  "usage: stillfail-updater --version | verify-manifest ... | apply-mac ... | launch-slot ... | commit-health ... | recover ..."
+}
+
+pub fn join_path(a : String, b : String) -> String {
+  if a.length() == 0 {
+    return b
+  }
+  if b.length() == 0 {
+    return a
+  }
+  if a.ends_with("/") || a.ends_with("\\") {
+    a + b
+  } else {
+    a + "/" + b
+  }
+}
+
+pub fn parent_dir(path : String) -> String {
+  let mut last = -1
+  for i in 0..<path.length() {
+    let c = path.code_unit_at(i) & 0xFF
+    if c == 47 || c == 92 {
+      last = i
+    }
+  }
+  if last <= 0 {
+    "/"
+  } else {
+    path.slice(0, last)
+  }
+}
+
+pub fn parse_flag(args : Array[String], name : String) -> Option[String] {
+  let mut i = 0
+  while i < args.length() {
+    if args[i] == "--" {
+      break
+    }
+    if args[i] == name && i + 1 < args.length() {
+      return Some(args[i + 1])
+    }
+    i = i + 1
+  }
+  None
+}
+
+pub fn has_flag(args : Array[String], name : String) -> Bool {
+  for i in 0..<args.length() {
+    if args[i] == "--" {
+      break
+    }
+    if args[i] == name {
+      return true
+    }
+  }
+  false
+}
+
+pub fn passthrough_args(args : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  let mut after = false
+  for i in 0..<args.length() {
+    if after {
+      out.push(args[i])
+    } else if args[i] == "--" {
+      after = true
+    }
+  }
+  out
+}
+
+fn parse_i64_flag(args : Array[String], name : String, fallback : Int64) -> Int64 {
+  match parse_flag(args, name) {
+    Some(s) => updater_core::parse_nonneg_i64(updater_core::trim_ascii(s)).unwrap_or(fallback)
+    None => fallback
+  }
+}
+
+fn log_msg(state_dir : String, msg : String) -> Unit {
+  if state_dir.length() > 0 {
+    updater_sys::log_append(join_path(state_dir, "updater.log"), msg)
+  }
+}
+
+fn state_path(state_dir : String) -> String {
+  join_path(state_dir, "state.json")
+}
+
+fn health_path(state_dir : String) -> String {
+  join_path(state_dir, "health.json")
+}
+
+fn lock_path(state_dir : String) -> String {
+  join_path(state_dir, "updater.lock")
+}
+
+fn load_or_init_state(state_dir : String, fallback_build : Int64) -> updater_core::UpdaterState {
+  match updater_sys::read_file_text(state_path(state_dir)) {
+    Some(text) => match updater_core::state_from_json_string(text) {
+      Ok(st) => st
+      Err(_) => updater_core::initial_state(fallback_build, now_unix=updater_sys::wall_unix())
+    }
+    None => updater_core::initial_state(fallback_build, now_unix=updater_sys::wall_unix())
+  }
+}
+
+fn save_state(state_dir : String, st : updater_core::UpdaterState) -> Bool {
+  updater_sys::write_text_atomic(state_path(state_dir), updater_core::state_to_json_string(st))
+}
+
+fn make_nonce() -> String {
+  let h = updater_sys::random_hex(16)
+  if h.length() > 0 {
+    h
+  } else {
+    "n-" + updater_sys::pid().to_string() + "-" + updater_sys::mono_ms().to_string()
+  }
+}
+
+fn read_matching_health(
+  state_dir : String,
+  want_build : Int64,
+  want_nonce : String,
+) -> Option[updater_core::HealthReceipt] {
+  let text = updater_sys::read_file_text(health_path(state_dir))?
+  match updater_core::health_from_json_string(text) {
+    Ok(h) => {
+      if h.build == want_build && h.nonce == want_nonce && want_nonce.length() > 0 && updater_sys::pid_alive(h.pid) {
+        Some(h)
+      } else {
+        None
+      }
+    }
+    Err(_) => None
+  }
+}
+
+// ---- Command: verify-manifest ----
+
+fn cmd_verify_manifest(args : Array[String]) -> Int {
+  let manifest_path = match parse_flag(args, "--manifest") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("verify-manifest: missing --manifest\n")
+      return 2
+    }
+  }
+  let kind = match parse_flag(args, "--kind") {
+    Some(k) => k
+    None => {
+      updater_sys::write_stderr("verify-manifest: missing --kind\n")
+      return 2
+    }
+  }
+  let current_build = parse_i64_flag(args, "--current-build", 0L)
+  let current_os = parse_flag(args, "--os-ver").unwrap_or(updater_sys::os_version())
+  let now_unix = parse_i64_flag(args, "--now", updater_sys::wall_unix())
+  let extra_keys = parse_flag(args, "--keys").unwrap_or(updater_sys::getenv("STILLFAIL_RELEASE_KEYS").unwrap_or(""))
+  let allow_downgrade = has_flag(args, "--allow-downgrade")
+
+  let bad_builds : Array[Int64] = match parse_flag(args, "--state-dir") {
+    Some(sd) => load_or_init_state(sd, current_build).bad_builds
+    None => []
+  }
+
+  let raw_text = match updater_sys::read_file_text(manifest_path) {
+    Some(t) => t
+    None => {
+      updater_sys::write_stderr("verify-manifest: cannot read " + manifest_path + "\n")
+      return 1
+    }
+  }
+  let feed_json = match base_codec::json_parse(raw_text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => {
+      updater_sys::write_stderr("verify-manifest: invalid JSON: " + e + "\n")
+      return 1
+    }
+  }
+  let trusted = updater_core::trusted_keys(extra_keys_csv=extra_keys)
+  match updater_core::verify_desktop_feed(
+    feed_json,
+    kind,
+    trusted,
+    current_build,
+    current_os=current_os,
+    now_unix=now_unix,
+    bad_builds=bad_builds,
+    allow_downgrade=allow_downgrade,
+  ) {
+    Ok(m) => {
+      let out = base_codec::json_stringify(base_codec::json_obj([
+        ("ok", base_codec::json_bool(true)),
+        ("kind", base_codec::json_str(m.kind)),
+        ("version", base_codec::json_str(m.version)),
+        ("build", base_codec::json_int64(m.build)),
+        ("file", base_codec::json_str(m.file)),
+        ("sha256", base_codec::json_str(m.sha256)),
+        ("size", base_codec::json_int64(m.size)),
+        ("minOs", base_codec::json_str(m.min_os)),
+        ("keyId", base_codec::json_str(m.key_id)),
+      ]))
+      updater_sys::write_stdout(out + "\n")
+      0
+    }
+    Err(why) => {
+      updater_sys::write_stderr("verify-manifest: rejected: " + why + "\n")
+      1
+    }
+  }
+}
+
+// ---- Command: apply-mac ----
+
+fn launch_target_app(target : String, launch_cmd : Option[String], state_dir : String) -> Result[Int64, String] {
+  match launch_cmd {
+    Some(cmd) => updater_sys::spawn_detached(cmd, [cmd, target, state_dir])
+    None => match updater_sys::mac_open_app(target) {
+      Ok(_) => Ok(0L)
+      Err(e) => Err(e)
+    }
+  }
+}
+
+fn cmd_apply_mac(args : Array[String]) -> Int {
+  let raw_target = match parse_flag(args, "--target") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("apply-mac: missing --target\n")
+      return 2
+    }
+  }
+  let staged = match parse_flag(args, "--staged") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("apply-mac: missing --staged\n")
+      return 2
+    }
+  }
+  let state_dir = match parse_flag(args, "--state-dir") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("apply-mac: missing --state-dir\n")
+      return 2
+    }
+  }
+  let build = parse_i64_flag(args, "--build", 0L)
+  let prev_build = parse_i64_flag(args, "--prev-build", 0L)
+  let wait_pid = parse_i64_flag(args, "--wait-pid", 0L)
+  let reopen = parse_i64_flag(args, "--reopen", 1L) != 0L
+  let health_timeout_ms = parse_i64_flag(args, "--health-timeout-ms", 20000L)
+  let require_signed = parse_i64_flag(args, "--require-signed", 1L) != 0L
+  let skip_bundle_check = parse_i64_flag(args, "--skip-mac-bundle-check", 0L) != 0L
+  let launch_cmd = parse_flag(args, "--launch-cmd")
+
+  if build <= 0L {
+    updater_sys::write_stderr("apply-mac: --build must be positive\n")
+    return 2
+  }
+  let _ = updater_sys::mkdir_p(state_dir)
+
+  // 1. Acquire exclusive cross-process lock
+  let lock_handle = match updater_sys::lock_try(lock_path(state_dir)) {
+    updater_sys::LockResult::Acquired(h) => h
+    updater_sys::LockResult::Busy => {
+      log_msg(state_dir, "apply-mac: aborted (another updater holds lock)")
+      updater_sys::write_stderr("apply-mac: updater lock busy\n")
+      return 2
+    }
+    updater_sys::LockResult::Error(e) => {
+      log_msg(state_dir, "apply-mac: lock error " + e.to_string())
+      return 1
+    }
+  }
+
+  let target = updater_sys::resolve_translocated(raw_target)
+  log_msg(state_dir, "apply-mac: start target=" + target + " staged=" + staged + " build=" + build.to_string() + " prev=" + prev_build.to_string())
+
+  // 2. Wait for old app process to exit cleanly
+  if wait_pid > 0L {
+    if !updater_sys::wait_pid_gone(wait_pid, 15000L) {
+      log_msg(state_dir, "apply-mac: old pid " + wait_pid.to_string() + " did not exit in 15s; aborting safely")
+      let _ = updater_sys::lock_release(lock_handle)
+      updater_sys::write_stderr("apply-mac: old process did not exit in time\n")
+      return 1
+    }
+  }
+
+  // 3. Check target parent dir is writable and staged exists on same volume
+  let tparent = parent_dir(target)
+  if !updater_sys::is_writable_dir(tparent) {
+    log_msg(state_dir, "apply-mac: target directory not writable: " + tparent)
+    let _ = updater_sys::lock_release(lock_handle)
+    updater_sys::write_stderr("apply-mac: target directory not writable: " + tparent + "\n")
+    return 1
+  }
+  if !updater_sys::is_dir(staged) {
+    log_msg(state_dir, "apply-mac: staged bundle missing: " + staged)
+    let _ = updater_sys::lock_release(lock_handle)
+    updater_sys::write_stderr("apply-mac: staged bundle missing\n")
+    return 1
+  }
+  if !updater_sys::is_dir(target) {
+    log_msg(state_dir, "apply-mac: target bundle missing: " + target)
+    let _ = updater_sys::lock_release(lock_handle)
+    updater_sys::write_stderr("apply-mac: target bundle missing\n")
+    return 1
+  }
+
+  // 4. Pre-swap full verification gate (catches purged/tampered/incompatible bundles BEFORE touching target!)
+  if !skip_bundle_check {
+    match updater_sys::mac_verify_bundle(staged, target, build, prev_build, require_signed) {
+      Ok(_) => ()
+      Err(why) => {
+        log_msg(state_dir, "apply-mac: pre-swap verification rejected staged bundle: " + why)
+        let _ = updater_sys::lock_release(lock_handle)
+        updater_sys::write_stderr("apply-mac: pre-swap verification failed: " + why + "\n")
+        return 1
+      }
+    }
+  }
+
+  // 5. Clear quarantine xattr on staged bundle (never inherit old bundle xattr/ACL)
+  let _ = updater_sys::strip_quarantine(staged)
+
+  // 6. Verify same volume for single-syscall atomic RENAME_SWAP
+  if !updater_sys::same_volume(target, staged) {
+    log_msg(state_dir, "apply-mac: staged and target are on different volumes; refusing non-atomic swap")
+    let _ = updater_sys::lock_release(lock_handle)
+    updater_sys::write_stderr("apply-mac: cross-volume swap refused\n")
+    return 1
+  }
+
+  // 7. Prepare backup directory under state_dir (Application Support, NEVER /Applications)
+  let backup_root = join_path(state_dir, "backup")
+  let backup_dir = join_path(backup_root, prev_build.to_string())
+  let backup_app = join_path(backup_dir, "backup.app")
+  let _ = updater_sys::rm_rf(backup_dir)
+  if !updater_sys::mkdir_p(backup_dir) {
+    log_msg(state_dir, "apply-mac: cannot create backup dir " + backup_dir)
+    let _ = updater_sys::lock_release(lock_handle)
+    return 1
+  }
+
+  // 8. Persist WAL journal: Staged -> Swapping BEFORE touching target
+  let now0 = updater_sys::wall_unix()
+  let mut st = load_or_init_state(state_dir, prev_build)
+  st = match updater_core::mark_staged(st, build, staged, now0, allow_downgrade=true) {
+    Ok(s) => s
+    Err(why) => {
+      log_msg(state_dir, "apply-mac: state mark_staged refused: " + why)
+      let _ = updater_sys::lock_release(lock_handle)
+      updater_sys::write_stderr("apply-mac: " + why + "\n")
+      return 1
+    }
+  }
+  st = match updater_core::begin_swap(st, target, backup_app, now0) {
+    Ok(s) => s
+    Err(why) => {
+      log_msg(state_dir, "apply-mac: state begin_swap refused: " + why)
+      let _ = updater_sys::lock_release(lock_handle)
+      return 1
+    }
+  }
+  if !save_state(state_dir, st) {
+    log_msg(state_dir, "apply-mac: failed to persist swapping WAL")
+    let _ = updater_sys::lock_release(lock_handle)
+    return 1
+  }
+
+  // 9. Single-syscall atomic directory swap: target <-> staged
+  // After this syscall succeeds: target == NEW app, staged == OLD app.
+  match updater_sys::atomic_swap(target, staged) {
+    Ok(_) => ()
+    Err(why) => {
+      log_msg(state_dir, "apply-mac: atomic_swap failed (target untouched): " + why)
+      let cleaned = updater_core::clear_stage(st, "atomic_swap failed: " + why, updater_sys::wall_unix())
+      let _ = save_state(state_dir, cleaned)
+      let _ = updater_sys::lock_release(lock_handle)
+      updater_sys::write_stderr("apply-mac: atomic_swap failed: " + why + "\n")
+      return 1
+    }
+  }
+
+  // Move OLD app (now sitting at `staged`) into `backup_app`
+  if !updater_sys::rename(staged, backup_app) {
+    // Bookkeeping move failed; keep backup_path pointing to `staged` so rollback still works!
+    log_msg(state_dir, "apply-mac: warning: could not move old app to backup_app; keeping at staged path")
+  }
+  let active_backup = if updater_sys::is_dir(backup_app) { backup_app } else { staged }
+
+  // 10. Transition WAL to Trial, clear stale health receipt
+  let _ = updater_sys::rm_rf(health_path(state_dir))
+  let nonce = make_nonce()
+  st = updater_core::UpdaterState::{
+    schema_version: st.schema_version,
+    phase: st.phase,
+    current_build: st.current_build,
+    previous_build: st.previous_build,
+    pending_build: st.pending_build,
+    trial_build: st.trial_build,
+    trial_nonce: st.trial_nonce,
+    trial_attempts: st.trial_attempts,
+    max_trial_attempts: st.max_trial_attempts,
+    staged_path: st.staged_path,
+    backup_path: active_backup,
+    target_path: target,
+    bad_builds: st.bad_builds,
+    last_error: st.last_error,
+    updated_at: st.updated_at,
+  }
+  st = match updater_core::enter_trial(st, nonce, updater_sys::wall_unix()) {
+    Ok(s) => s
+    Err(why) => {
+      log_msg(state_dir, "apply-mac: enter_trial failed: " + why)
+      let _ = updater_sys::lock_release(lock_handle)
+      return 1
+    }
+  }
+  let _ = save_state(state_dir, st)
+  log_msg(state_dir, "apply-mac: swapped into trial build=" + build.to_string() + " nonce=" + nonce)
+
+  if !reopen {
+    log_msg(state_dir, "apply-mac: quit-update swap complete; awaiting next launch health commit")
+    let _ = updater_sys::lock_release(lock_handle)
+    return 0
+  }
+
+  // 11. Reopen new app and wait for health receipt within health_timeout_ms
+  let mut launch_err = ""
+  match launch_target_app(target, launch_cmd, state_dir) {
+    Ok(_) => ()
+    Err(e) => {
+      launch_err = e
+    }
+  }
+
+  let mut committed = false
+  if launch_err.length() == 0 {
+    let deadline = updater_sys::mono_ms() + health_timeout_ms
+    while updater_sys::mono_ms() < deadline {
+      match read_matching_health(state_dir, build, nonce) {
+        Some(receipt) => {
+          match updater_core::confirm_health(st, receipt, updater_sys::wall_unix()) {
+            Ok(done_st) => {
+              st = done_st
+              let _ = save_state(state_dir, st)
+              let _ = updater_sys::rm_rf(active_backup)
+              log_msg(state_dir, "apply-mac: health confirmed for build=" + build.to_string() + " pid=" + receipt.pid.to_string() + "; committed and cleaned backup")
+              committed = true
+              break
+            }
+            Err(_) => ()
+          }
+        }
+        None => ()
+      }
+      updater_sys::sleep_ms(100L)
+    }
+  }
+
+  if committed {
+    let _ = updater_sys::lock_release(lock_handle)
+    return 0
+  }
+
+  // 12. Health gate FAILED -> Automatic atomic RENAME_SWAP rollback + quarantine bad build + relaunch old!
+  let fail_reason = if launch_err.length() > 0 {
+    "launch failed: " + launch_err
+  } else {
+    "health receipt timeout after " + health_timeout_ms.to_string() + "ms"
+  }
+  log_msg(state_dir, "apply-mac: ROLLBACK triggered for build=" + build.to_string() + " reason=" + fail_reason)
+  st = updater_core::begin_rollback(st, fail_reason, updater_sys::wall_unix())
+  let _ = save_state(state_dir, st)
+
+  match updater_sys::atomic_swap(target, active_backup) {
+    Ok(_) => {
+      // Now `target` is OLD app again, and `active_backup` holds the failed NEW app.
+      let _ = updater_sys::rm_rf(active_backup)
+      st = updater_core::finish_rollback(st, fail_reason, updater_sys::wall_unix())
+      let _ = save_state(state_dir, st)
+      log_msg(state_dir, "apply-mac: rollback succeeded; restored build=" + prev_build.to_string() + " and quarantined build=" + build.to_string())
+      let _ = launch_target_app(target, launch_cmd, state_dir)
+    }
+    Err(rerr) => {
+      log_msg(state_dir, "apply-mac: CRITICAL rollback swap failed: " + rerr)
+    }
+  }
+  let _ = updater_sys::lock_release(lock_handle)
+  updater_sys::write_stderr("apply-mac: rolled back build " + build.to_string() + ": " + fail_reason + "\n")
+  1
+}
+
+// ---- Command: launch-slot (Windows & Linux Immutable Versioned Slots + Thin Stub Launcher) ----
+
+fn find_installed_builds(releases_dir : String) -> Array[Int64] {
+  let names = updater_sys::list_dir(releases_dir)
+  let out : Array[Int64] = []
+  for i in 0..<names.length() {
+    match updater_core::parse_nonneg_i64(names[i]) {
+      Some(b) => if b > 0L && updater_sys::is_dir(join_path(releases_dir, names[i])) {
+        out.push(b)
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+fn highest_build(builds : Array[Int64]) -> Int64 {
+  let mut best = 0L
+  for i in 0..<builds.length() {
+    if builds[i] > best {
+      best = builds[i]
+    }
+  }
+  best
+}
+
+fn slot_exe_path(root : String, build : Int64, rel_exe : String) -> String {
+  join_path(join_path(join_path(root, "releases"), build.to_string()), rel_exe)
+}
+
+fn gc_old_slots(root : String, st : updater_core::UpdaterState, state_dir : String) -> Unit {
+  let releases_dir = join_path(root, "releases")
+  let installed = find_installed_builds(releases_dir)
+  let deletable = updater_core::gc_deletable_builds(st, installed)
+  for i in 0..<deletable.length() {
+    let b = deletable[i]
+    let p = join_path(releases_dir, b.to_string())
+    if updater_sys::rm_rf(p) {
+      log_msg(state_dir, "launch-slot: GC removed old slot build=" + b.to_string())
+    }
+  }
+}
+
+fn cmd_launch_slot(args : Array[String]) -> Int {
+  let root = match parse_flag(args, "--root") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("launch-slot: missing --root\n")
+      return 2
+    }
+  }
+  let state_dir = match parse_flag(args, "--state-dir") {
+    Some(p) => p
+    None => join_path(root, "state")
+  }
+  let rel_exe = match parse_flag(args, "--exe") {
+    Some(e) => e
+    None => {
+      updater_sys::write_stderr("launch-slot: missing --exe\n")
+      return 2
+    }
+  }
+  let health_timeout_ms = parse_i64_flag(args, "--health-timeout-ms", 20000L)
+  let app_args = passthrough_args(args)
+  let _ = updater_sys::mkdir_p(state_dir)
+
+  let releases_dir = join_path(root, "releases")
+  let installed = find_installed_builds(releases_dir)
+  let fallback = highest_build(installed)
+  let mut st = load_or_init_state(state_dir, fallback)
+
+  // State transition under short lock
+  let lock_h = match updater_sys::lock_try(lock_path(state_dir)) {
+    updater_sys::LockResult::Acquired(h) => h
+    _ => 0L
+  }
+  let mut in_trial = false
+  let mut trial_nonce = ""
+  if lock_h > 0L {
+    if updater_core::phase_eq(st.phase, updater_core::Phase::RollingBack) {
+      st = updater_core::finish_rollback(st, "recovered interrupted rollback", updater_sys::wall_unix())
+      let _ = save_state(state_dir, st)
+    } else if updater_core::phase_eq(st.phase, updater_core::Phase::Trial) {
+      // Previous trial process never committed health!
+      let next_nonce = make_nonce()
+      match updater_core::next_trial_attempt(st, next_nonce, "previous trial exited without health commit", updater_sys::wall_unix()) {
+        updater_core::TrialDecision::Retry(ns) => {
+          st = ns
+          in_trial = true
+          trial_nonce = next_nonce
+          let _ = updater_sys::rm_rf(health_path(state_dir))
+          let _ = save_state(state_dir, st)
+          log_msg(state_dir, "launch-slot: retrying uncommitted trial build=" + st.trial_build.to_string() + " attempt=" + st.trial_attempts.to_string())
+        }
+        updater_core::TrialDecision::Rollback(rb) => {
+          let bad_b = rb.trial_build
+          st = updater_core::finish_rollback(rb, "trial exceeded max attempts", updater_sys::wall_unix())
+          let _ = save_state(state_dir, st)
+          log_msg(state_dir, "launch-slot: rolled back to build=" + st.current_build.to_string() + " after quarantining build=" + bad_b.to_string())
+        }
+      }
+    } else if updater_core::phase_eq(st.phase, updater_core::Phase::Staged) && st.pending_build > 0L {
+      let cand_exe = slot_exe_path(root, st.pending_build, rel_exe)
+      if updater_sys::is_exec(cand_exe) && !updater_core::is_bad_build(st, st.pending_build) {
+        let nonce = make_nonce()
+        match updater_core::enter_trial(st, nonce, updater_sys::wall_unix()) {
+          Ok(ns) => {
+            st = ns
+            in_trial = true
+            trial_nonce = nonce
+            let _ = updater_sys::rm_rf(health_path(state_dir))
+            let _ = save_state(state_dir, st)
+            log_msg(state_dir, "launch-slot: activating staged slot build=" + st.trial_build.to_string() + " nonce=" + nonce)
+          }
+          Err(e) => {
+            log_msg(state_dir, "launch-slot: enter_trial rejected: " + e)
+            st = updater_core::clear_stage(st, e, updater_sys::wall_unix())
+            let _ = save_state(state_dir, st)
+          }
+        }
+      } else {
+        log_msg(state_dir, "launch-slot: staged slot missing/non-exec or quarantined; clearing stage")
+        st = updater_core::clear_stage(st, "staged slot missing executable", updater_sys::wall_unix())
+        let _ = save_state(state_dir, st)
+      }
+    }
+    let _ = updater_sys::lock_release(lock_h)
+  }
+
+  let run_build = updater_core::active_build(st)
+  if run_build <= 0L {
+    updater_sys::write_stderr("launch-slot: no installed build found under " + releases_dir + "\n")
+    return 1
+  }
+  let exe = slot_exe_path(root, run_build, rel_exe)
+  let spawn_argv : Array[String] = [exe]
+  for i in 0..<app_args.length() {
+    spawn_argv.push(app_args[i])
+  }
+  let slot_dir = join_path(releases_dir, run_build.to_string())
+
+  let child_pid = match updater_sys::spawn_detached(exe, spawn_argv, cwd=slot_dir) {
+    Ok(p) => p
+    Err(e) => {
+      log_msg(state_dir, "launch-slot: failed to spawn " + exe + ": " + e)
+      if in_trial && st.previous_build > 0L {
+        let rb = updater_core::finish_rollback(
+          updater_core::begin_rollback(st, "spawn failed: " + e, updater_sys::wall_unix()),
+          "spawn failed: " + e,
+          updater_sys::wall_unix(),
+        )
+        let _ = save_state(state_dir, rb)
+        let prev_exe = slot_exe_path(root, rb.current_build, rel_exe)
+        let prev_argv : Array[String] = [prev_exe]
+        for i in 0..<app_args.length() { prev_argv.push(app_args[i]) }
+        let _ = updater_sys::spawn_detached(prev_exe, prev_argv, cwd=join_path(releases_dir, rb.current_build.to_string()))
+        return 0
+      }
+      updater_sys::write_stderr("launch-slot: spawn failed: " + e + "\n")
+      return 1
+    }
+  }
+
+  if !in_trial {
+    return 0
+  }
+
+  // Watch trial process until health receipt arrives, process dies, or timeout expires
+  let deadline = updater_sys::mono_ms() + health_timeout_ms
+  let mut committed = false
+  let mut fail_why = "health receipt timeout"
+  while updater_sys::mono_ms() < deadline {
+    match read_matching_health(state_dir, run_build, trial_nonce) {
+      Some(receipt) => {
+        match updater_core::confirm_health(st, receipt, updater_sys::wall_unix()) {
+          Ok(done_st) => {
+            st = done_st
+            let _ = save_state(state_dir, st)
+            gc_old_slots(root, st, state_dir)
+            log_msg(state_dir, "launch-slot: health confirmed for build=" + run_build.to_string() + " pid=" + receipt.pid.to_string())
+            committed = true
+            break
+          }
+          Err(_) => ()
+        }
+      }
+      None => ()
+    }
+    if !updater_sys::pid_alive(child_pid) {
+      fail_why = "trial process exited prematurely before health commit"
+      break
+    }
+    updater_sys::sleep_ms(50L)
+  }
+
+  if committed {
+    return 0
+  }
+
+  // Rollback immediately to previous immutable slot & quarantine bad build!
+  log_msg(state_dir, "launch-slot: ROLLBACK build=" + run_build.to_string() + " reason=" + fail_why)
+  let rb = updater_core::finish_rollback(
+    updater_core::begin_rollback(st, fail_why, updater_sys::wall_unix()),
+    fail_why,
+    updater_sys::wall_unix(),
+  )
+  let _ = save_state(state_dir, rb)
+  if rb.current_build > 0L && rb.current_build != run_build {
+    let prev_exe = slot_exe_path(root, rb.current_build, rel_exe)
+    let prev_argv : Array[String] = [prev_exe]
+    for i in 0..<app_args.length() { prev_argv.push(app_args[i]) }
+    let prev_dir = join_path(releases_dir, rb.current_build.to_string())
+    match updater_sys::spawn_detached(prev_exe, prev_argv, cwd=prev_dir) {
+      Ok(ppid) => {
+        log_msg(state_dir, "launch-slot: relaunched previous healthy slot build=" + rb.current_build.to_string() + " pid=" + ppid.to_string())
+        return 0
+      }
+      Err(pe) => {
+        log_msg(state_dir, "launch-slot: failed to relaunch previous slot: " + pe)
+      }
+    }
+  }
+  1
+}
+
+// ---- Command: commit-health ----
+
+fn cmd_commit_health(args : Array[String]) -> Int {
+  let state_dir = match parse_flag(args, "--state-dir") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("commit-health: missing --state-dir\n")
+      return 2
+    }
+  }
+  let build = parse_i64_flag(args, "--build", 0L)
+  let pid = parse_i64_flag(args, "--pid", updater_sys::pid())
+  if build <= 0L || pid <= 0L {
+    updater_sys::write_stderr("commit-health: --build and --pid must be positive\n")
+    return 2
+  }
+  let st = load_or_init_state(state_dir, build)
+  let nonce = match parse_flag(args, "--nonce") {
+    Some(n) => n
+    None => if updater_core::phase_eq(st.phase, updater_core::Phase::Trial) && st.trial_build == build {
+      st.trial_nonce
+    } else {
+      "steady"
+    }
+  }
+  let receipt = updater_core::HealthReceipt::{
+    build: build,
+    pid: pid,
+    nonce: nonce,
+    recorded_at: updater_sys::wall_unix(),
+  }
+  if !updater_sys::write_text_atomic(health_path(state_dir), updater_core::health_to_json_string(receipt)) {
+    updater_sys::write_stderr("commit-health: failed to write health.json\n")
+    return 1
+  }
+  // If no updater watcher currently holds the lock (e.g. cold launch after quit-time update),
+  // commit the Trial state right now and clean up the backup!
+  match updater_sys::lock_try(lock_path(state_dir)) {
+    updater_sys::LockResult::Acquired(h) => {
+      let cur = load_or_init_state(state_dir, build)
+      if updater_core::phase_eq(cur.phase, updater_core::Phase::Trial) && cur.trial_build == build {
+        let old_backup = cur.backup_path
+        match updater_core::confirm_health(cur, receipt, updater_sys::wall_unix()) {
+          Ok(done_st) => {
+            let _ = save_state(state_dir, done_st)
+            if old_backup.length() > 0 && updater_sys::exists(old_backup) {
+              let _ = updater_sys::rm_rf(old_backup)
+            }
+            log_msg(state_dir, "commit-health: self-committed trial build=" + build.to_string())
+          }
+          Err(_) => ()
+        }
+      }
+      let _ = updater_sys::lock_release(h)
+    }
+    _ => ()
+  }
+  0
+}
+
+// ---- Command: recover ----
+
+fn cmd_recover(args : Array[String]) -> Int {
+  let state_dir = match parse_flag(args, "--state-dir") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("recover: missing --state-dir\n")
+      return 2
+    }
+  }
+  let lock_h = match updater_sys::lock_try(lock_path(state_dir)) {
+    updater_sys::LockResult::Acquired(h) => h
+    updater_sys::LockResult::Busy => {
+      updater_sys::write_stderr("recover: updater lock busy\n")
+      return 2
+    }
+    updater_sys::LockResult::Error(_) => return 1
+  }
+  let st = load_or_init_state(state_dir, 0L)
+  let target_exists = st.target_path.length() > 0 && updater_sys::exists(st.target_path)
+  let staged_exists = st.staged_path.length() > 0 && updater_sys::exists(st.staged_path)
+  let backup_exists = st.backup_path.length() > 0 && updater_sys::exists(st.backup_path)
+  let action = updater_core::decide_recovery(st, target_exists, staged_exists, backup_exists)
+  match action {
+    updater_core::RecoveryAction::NoOp => {
+      let _ = updater_sys::lock_release(lock_h)
+      return 0
+    }
+    updater_core::RecoveryAction::ClearStaleStage => {
+      let ns = updater_core::clear_stage(st, "recovered stale stage", updater_sys::wall_unix())
+      let _ = save_state(state_dir, ns)
+      log_msg(state_dir, "recover: cleared stale stage")
+    }
+    updater_core::RecoveryAction::RestoreFromBackup | updater_core::RecoveryAction::FinishRollback => {
+      if backup_exists && st.target_path.length() > 0 {
+        if target_exists {
+          match updater_sys::atomic_swap(st.target_path, st.backup_path) {
+            Ok(_) => { let _ = updater_sys::rm_rf(st.backup_path) }
+            Err(e) => log_msg(state_dir, "recover: swap restore failed: " + e)
+          }
+        } else {
+          let _ = updater_sys::rename(st.backup_path, st.target_path)
+        }
+      }
+      let ns = updater_core::finish_rollback(st, "recovered from interrupted transaction", updater_sys::wall_unix())
+      let _ = save_state(state_dir, ns)
+      log_msg(state_dir, "recover: restored backup and finalized rollback to build=" + ns.current_build.to_string())
+    }
+    updater_core::RecoveryAction::CommitOrRollbackTrial => {
+      match read_matching_health(state_dir, st.trial_build, st.trial_nonce) {
+        Some(r) => {
+          match updater_core::confirm_health(st, r, updater_sys::wall_unix()) {
+            Ok(ns) => {
+              let _ = save_state(state_dir, ns)
+              if backup_exists { let _ = updater_sys::rm_rf(st.backup_path) }
+              log_msg(state_dir, "recover: committed verified trial build=" + ns.current_build.to_string())
+            }
+            Err(_) => ()
+          }
+        }
+        None => {
+          if backup_exists && st.target_path.length() > 0 {
+            if target_exists {
+              let _ = updater_sys::atomic_swap(st.target_path, st.backup_path)
+              let _ = updater_sys::rm_rf(st.backup_path)
+            } else {
+              let _ = updater_sys::rename(st.backup_path, st.target_path)
+            }
+          }
+          let rb = updater_core::finish_rollback(
+            updater_core::begin_rollback(st, "recovered uncommitted trial", updater_sys::wall_unix()),
+            "recovered uncommitted trial",
+            updater_sys::wall_unix(),
+          )
+          let _ = save_state(state_dir, rb)
+          log_msg(state_dir, "recover: rolled back uncommitted trial to build=" + rb.current_build.to_string())
+        }
+      }
+    }
+  }
+  let _ = updater_sys::lock_release(lock_h)
+  0
+}
+
+fn main() -> Unit {
+  let args = updater_sys::argv()
+  if args.length() < 2 {
+    updater_sys::write_stderr(usage_line() + "\n")
+    updater_sys::exit_process(2)
+  }
+  let cmd = args[1]
+  let sub : Array[String] = []
+  for i in 2..<args.length() {
+    sub.push(args[i])
+  }
+  let rc = if cmd == "--version" || cmd == "version" {
+    updater_sys::write_stdout(version_line() + "\n")
+    0
+  } else if cmd == "verify-manifest" {
+    cmd_verify_manifest(sub)
+  } else if cmd == "apply-mac" {
+    cmd_apply_mac(sub)
+  } else if cmd == "launch-slot" {
+    cmd_launch_slot(sub)
+  } else if cmd == "commit-health" {
+    cmd_commit_health(sub)
+  } else if cmd == "recover" {
+    cmd_recover(sub)
+  } else {
+    updater_sys::write_stderr("unknown command: " + cmd + "\n" + usage_line() + "\n")
+    2
+  }
+  if rc != 0 {
+    updater_sys::exit_process(rc)
+  }
+}

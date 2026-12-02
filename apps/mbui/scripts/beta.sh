@@ -360,7 +360,12 @@ linux() {
   name=linux/stillfail-mbui-$n-$arch-linux.tar.gz
   tgz=$RELEASE_DIR/$part/$name
   tar -C "$C/linux-stage" -czf "$tgz" still.fail-mbui
-  feed "$part" "$n" "$name" "$tgz"
+  local linux_sig=""
+  if [ -n "${RELEASE_SIGNING_KEY:-}" ]; then
+    node "$REPO/scripts/release-sign.ts" file "$tgz" --kind stillfail-desktop-linux --build "$n"
+    linux_sig="$tgz.sig"
+  fi
+  feed "$part" "$n" "$name" "$tgz" "$linux_sig"
   summary "- Linux app 0.1.$n ($arch): $(wc -c < "$tgz" | tr -d ' ') bytes, tarred in $(secs $t0) s"
 }
 

@@ -10,10 +10,10 @@
 //       NODE_DIST: its words say `node` "" and a `nodeSha256` of 64 zeros, which every station from before takes (it
 //       asks for 64 hex digits) and hands its installer, which hands the release to the release's own installer before
 //       any Node, which, finding no NODE_VERSION, fetches none (cloud/src/install.ts).
-//   release-sign.ts file FILE --kind stillfail-desktop-win --build N [--raw RAW]
-//       FILE.sig: the signed words naming FILE (the Windows desktop app's installer) and, given RAW (its raw form:
-//       `FILE --raw RAW`, apps/mbui/windows/setup.c), `raw` {sha256, size}: what a delta to it makes, which the apps'
-//       core takes from these words alone (client/core-ts src/app-release.ts winReleaseWords; scripts/release-deltas.ts)
+//   release-sign.ts file FILE --kind stillfail-desktop-win|stillfail-desktop-mac|stillfail-desktop-linux --build N [--name NAME] [--min-os VER] [--expires UNIX] [--raw RAW]
+//       FILE.sig: the signed words naming FILE (or NAME when the published filename differs from the local staging
+//       path), its SHA-256 and size, optional `min_os` / `expires`, and given RAW, `raw` {sha256, size}: what a delta
+//       to it makes, verified by both client/core-ts (src/app-release.ts) and pion/updater (stillfail-updater).
 //   release-sign.ts keygen PRIVATE_FILE
 //       a new key: the private one written to PRIVATE_FILE (PEM), the public one (for RELEASE_KEYS) said
 // Without a key: in CI (CI set) an error; elsewhere, with --unsigned-ok, a warning and the feed unsigned (a release for
@@ -43,7 +43,7 @@ const fail = (why: string): never => {
   process.exit(1);
 };
 const usage = (): never => {
-  console.error("usage: release-sign.ts station OUT --build N --commit SHA [--node VERSION] PLATFORM=ARCHIVE[,NODE_DIST]… | rescue OUT --build N --commit SHA PLATFORM=FILE[,BUCKET_PATH]… | file FILE --kind KIND --build N [--raw RAW] | keygen PRIVATE_FILE");
+  console.error("usage: release-sign.ts station OUT --build N --commit SHA [--node VERSION] PLATFORM=ARCHIVE[,NODE_DIST]… | rescue OUT --build N --commit SHA PLATFORM=FILE[,BUCKET_PATH]… | file FILE --kind KIND --build N [--name NAME] [--min-os VER] [--expires UNIX] [--raw RAW] | keygen PRIVATE_FILE");
   process.exit(2);
 };
 
@@ -187,11 +187,33 @@ switch (positional[0]) {
     const file = positional[1] ?? usage();
     const kind = flag("--kind") ?? usage();
     const n = build();
+    const name = flag("--name") ?? basename(file);
+    if (!name || name === "." || name === ".." || /[\\/\0:]/.test(name)) fail(`invalid --name: ${name}`);
+    const minOs = flag("--min-os");
+    if (minOs !== undefined && !/^[0-9]+(\.[0-9]+){0,3}$/.test(minOs)) fail(`invalid --min-os: ${minOs}`);
+    const expiresRaw = flag("--expires");
+    let expires: number | undefined;
+    if (expiresRaw !== undefined) {
+      const parsed = Number(expiresRaw);
+      if (!Number.isSafeInteger(parsed) || parsed <= 0) fail(`invalid --expires: ${expiresRaw}`);
+      expires = parsed;
+    }
     const k = keyOrNone();
     if (!k) break;
     const rawFile = flag("--raw");
     const [{ sha256, size }, raw] = await Promise.all([hashFile(file), rawFile === undefined ? null : hashFile(rawFile)]);
-    writeFileSync(`${file}.sig`, `${JSON.stringify(signed({ kind, version: `0.1.${n}`, build: n, file: basename(file), sha256, size, ...(raw ? { raw } : {}) }, k))}\n`);
+    const words = {
+      kind,
+      version: `0.1.${n}`,
+      build: n,
+      file: name,
+      sha256,
+      size,
+      ...(minOs !== undefined ? { min_os: minOs } : {}),
+      ...(expires !== undefined ? { expires } : {}),
+      ...(raw ? { raw } : {}),
+    };
+    writeFileSync(`${file}.sig`, `${JSON.stringify(signed(words, k))}\n`);
     console.error(`release-sign: ${file}.sig: signed by ${keyId(k.raw)}`);
     break;
   }
