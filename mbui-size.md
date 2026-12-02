@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [6a5d886bc](https://github.com/AFK-surf/monoid/commit/6a5d886bcec4dfa49af3ec6271ceceb93b946fda) feat(ios): drag to select in compact choosers (#96 | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 120.77 | 131.21 |
 | [0b2866cb3](https://github.com/AFK-surf/monoid/commit/0b2866cb3eba4ddbac8f4e27419bf3f4d0f1cc55) feat(ios): drag to select in model options (#9692) | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
 | [cf9ceadb9](https://github.com/AFK-surf/monoid/commit/cf9ceadb995617ac424a280444e7c40717d6003b) feat(ios): drag to select in form select fields (# | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
 | [f047a1745](https://github.com/AFK-surf/monoid/commit/f047a174512e9b0b58b145be7988267b199fc33d) feat(pion/client-core): turn workspace locks on, t | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [e4b840a73](https://github.com/AFK-surf/monoid/commit/e4b840a738f8a8caae6b255dbb650e1ffa5f4983) feat(pion): pin pion@c7e6f256f9 + invar@284a4f372b | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.7 | 128.92 |
 | [db14f31b9](https://github.com/AFK-surf/monoid/commit/db14f31b9b9e3cbfd684ceb5ea39bce339369500) fix(pion,i18n): match TS for pending role text, ca | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
 | [6f0275442](https://github.com/AFK-surf/monoid/commit/6f02754429f5cc82bcaf96f14c3cb9546b147f5b) verify(protocol): model signed station reset recei | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
-| [cb230320b](https://github.com/AFK-surf/monoid/commit/cb230320b22e14878d907cebd9f7cca6a1e8b8d7) fix(core,mbui): name the sign-in provider and step | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [6a5d886bc](https://github.com/AFK-surf/monoid/commit/6a5d886bcec4dfa49af3ec6271ceceb93b946fda) feat(ios): drag to select in compact choosers (#96 | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.39 |
 | [0b2866cb3](https://github.com/AFK-surf/monoid/commit/0b2866cb3eba4ddbac8f4e27419bf3f4d0f1cc55) feat(ios): drag to select in model options (#9692) | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.33 |
 | [cf9ceadb9](https://github.com/AFK-surf/monoid/commit/cf9ceadb995617ac424a280444e7c40717d6003b) feat(ios): drag to select in form select fields (# | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.23 |
 | [f047a1745](https://github.com/AFK-surf/monoid/commit/f047a174512e9b0b58b145be7988267b199fc33d) feat(pion/client-core): turn workspace locks on, t | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.1 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [e4b840a73](https://github.com/AFK-surf/monoid/commit/e4b840a738f8a8caae6b255dbb650e1ffa5f4983) feat(pion): pin pion@c7e6f256f9 + invar@284a4f372b | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.13 |
 | [db14f31b9](https://github.com/AFK-surf/monoid/commit/db14f31b9b9e3cbfd684ceb5ea39bce339369500) fix(pion,i18n): match TS for pending role text, ca | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.64 |
 | [6f0275442](https://github.com/AFK-surf/monoid/commit/6f02754429f5cc82bcaf96f14c3cb9546b147f5b) verify(protocol): model signed station reset recei | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.15 |
-| [cb230320b](https://github.com/AFK-surf/monoid/commit/cb230320b22e14878d907cebd9f7cca6a1e8b8d7) fix(core,mbui): name the sign-in provider and step | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.92 |
