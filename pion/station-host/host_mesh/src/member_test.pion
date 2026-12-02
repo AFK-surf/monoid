@@ -88,10 +88,10 @@ test "a home workspace whose lock is named and not here yet lets nobody in by th
   fs.files.set(station_cloud::state_path("/d"), "{\"origin\":\"http://127.0.0.1:9\",\"station\":\"" + times("a", 64) + "\",\"workspace\":\"w1\",\"workspace_name\":\"Team\",\"name\":\"here\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]}")
   let viewer = Viewer::{ sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
   let open = station_cloud::CloudStore::open("/d", fs.as_fs())
-  match lock_role_in(open, viewer, "owner", None, PersonKept::{ anew: false }, 1800000000L) { Ok(r) => debug_assert(r == "owner", "no lock: the credential's role"); Err((why, _)) => panic("refused without a lock: " + why) }
+  match lock_role_in(open, viewer, "owner", None, person_kept(Map::new()), 1800000000L) { Ok(r) => debug_assert(r == "owner", "no lock: the credential's role"); Err((why, _)) => panic("refused without a lock: " + why) }
   fs.files.set(station_cloud::pending_lock_path("/d"), "{\"hash\":\"" + times("b", 64) + "\"}")
   let pending = station_cloud::CloudStore::open("/d", fs.as_fs())
-  match lock_role_in(pending, viewer, "owner", None, PersonKept::{ anew: false }, 1800000000L) {
+  match lock_role_in(pending, viewer, "owner", None, person_kept(Map::new()), 1800000000L) {
     Ok(_) => panic("a pending lock let a member in by the cloud's role")
     Err((_, reason)) => debug_assert(reason == "lock_station", "refused as waiting for the lock")
   }
@@ -109,12 +109,12 @@ test "a pending lock file that cannot be read, or does not read as one, still le
   fs.files.set(station_cloud::state_path("/d"), "{\"origin\":\"http://127.0.0.1:9\",\"station\":\"" + times("a", 64) + "\",\"workspace\":\"w1\",\"workspace_name\":\"Team\",\"name\":\"here\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]}")
   let viewer = Viewer::{ sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
   fs.files.set(station_cloud::pending_lock_path("/d"), "{\"hash\":\"not hex")
-  match lock_role_in(station_cloud::CloudStore::open("/d", fs.as_fs()), viewer, "owner", None, PersonKept::{ anew: false }, 1800000000L) {
+  match lock_role_in(station_cloud::CloudStore::open("/d", fs.as_fs()), viewer, "owner", None, person_kept(Map::new()), 1800000000L) {
     Ok(_) => panic("a corrupt pending lock let a member in")
     Err((_, reason)) => debug_assert(reason == "lock_station", "corrupt: waiting for the lock")
   }
   let unreadable = station_cloud::CloudFs::{ ..fs.as_fs(), read_text: fn(p : String) -> Result[Option[String], String] { if p == station_cloud::pending_lock_path("/d") { Err("EACCES") } else { Ok(fs.files.get(p)) } } }
-  match lock_role_in(station_cloud::CloudStore::open("/d", unreadable), viewer, "owner", None, PersonKept::{ anew: false }, 1800000000L) {
+  match lock_role_in(station_cloud::CloudStore::open("/d", unreadable), viewer, "owner", None, person_kept(Map::new()), 1800000000L) {
     Ok(_) => panic("an unreadable pending lock let a member in")
     Err((_, reason)) => debug_assert(reason == "lock_station", "unreadable: waiting for the lock")
   }
@@ -128,7 +128,7 @@ test "a member bound to a lock of their own is let in by none of what a hello ma
   let store = station_cloud::CloudStore::open("/d", fs.as_fs())
   let viewer = Viewer::{ sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: hex64("d"), home: true, lock_base: Some(hex64("b")), lock_proof: None }
   let refused = fn(hello : Option[base_codec::Json], what : String) {
-    match personal_role(store, state, viewer, "owner", hello, PersonKept::{ anew: false }, 1800000000L) {
+    match personal_role(store, state, viewer, "owner", hello, person_kept(Map::new()), 1800000000L) {
       Ok(_) => panic("let in: " + what)
       Err((_, reason)) => debug_assert(reason == "lock_unconfirmed", what)
     }
@@ -177,37 +177,48 @@ test "a device on its person's own lock is let in by it, one taken off that lock
   let hello = fn(entries : Array[base_codec::Json]) -> Option[base_codec::Json] { Some(base_codec::json_obj([("lock", base_codec::json_obj([("person", base_codec::json_arr(entries))]))])) }
   let fs = MemFs::{ files: Map::new() }
   let store = station_cloud::CloudStore::open("/d", fs.as_fs())
-  let kept = PersonKept::{ anew: false }
+  let kept = person_kept(Map::new())
   match personal_role(store, state, on(s1, b1), "member", hello([e0]), kept, 1800000000L) {
     Ok(role) => debug_assert(role == "member", "the lower of the lock's role and the credential's")
     Err((why, _)) => panic("a device on its person's lock refused: " + why)
   }
   debug_assert(kept.anew && store.person_chains.length() == 1, "the lock it brought kept, and the doors told to look again")
-  match personal_role(store, state, on(s1, b1), "owner", hello([e0, e1, e2]), PersonKept::{ anew: false }, 1800000000L) {
+  match personal_role(store, state, on(s1, b1), "owner", hello([e0, e1, e2]), person_kept(Map::new()), 1800000000L) {
     Ok(_) => panic("a device its person took off their lock let in")
     Err((_, reason)) => debug_assert(reason == "lock_unconfirmed", "taken off: refused")
   }
-  match personal_role(store, state, on(s2, b2), "owner", hello([e0, e1, e2]), PersonKept::{ anew: false }, 1800000000L) {
+  match personal_role(store, state, on(s2, b2), "owner", hello([e0, e1, e2]), person_kept(Map::new()), 1800000000L) {
     Ok(_) => ()
     Err((why, _)) => panic("the device it added let in, bringing the lock as it is now: " + why)
   }
-  match personal_role(store, state, on(s1, b1), "owner", None, PersonKept::{ anew: false }, 1800000000L) {
+  match personal_role(store, state, on(s1, b1), "owner", None, person_kept(Map::new()), 1800000000L) {
     Ok(_) => panic("a device taken off let in by the lock as it was kept since, without a hello")
     Err(_) => ()
   }
-  let broken = MemFs::{ files: Map::new() }
-  let failing = station_cloud::CloudFs::{ ..broken.as_fs(), write_private_text: fn(_ : String, _ : String) -> Result[Unit, String] { Err("EROFS") } }
-  let nowhere = station_cloud::CloudStore::open("/e", failing)
-  nowhere.set_person_chains([(h0, [station_rules_bridge::base_to_form(e0)])])
-  let anew = PersonKept::{ anew: false }
-  match personal_role(nowhere, state, on(s2, b2), "owner", hello([e0, e1, e2]), anew, 1800000000L) {
+  // Kept on disk as it was, then a lock brought that cannot be kept: none of the person's devices let in until one is.
+  let files = MemFs::{ files: Map::new() }
+  let fail : Map[String, Bool] = Map::new()
+  let flaky = station_cloud::CloudFs::{ ..files.as_fs(), write_private_text: fn(p : String, text : String) -> Result[Unit, String] { if fail.contains("on") { Err("EIO") } else { files.files.set(p, text); Ok(()) } } }
+  let q : Map[String, Bool] = Map::new()
+  let disk = station_cloud::CloudStore::open("/e", flaky)
+  match personal_role(disk, state, on(s1, b1), "owner", hello([e0]), person_kept(q), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("kept at first: " + why) }
+  fail.set("on", true)
+  let tried = person_kept(q)
+  match personal_role(disk, state, on(s2, b2), "owner", hello([e0, e1, e2]), tried, 1800000000L) {
     Ok(_) => panic("let in by a lock that could not be kept")
-    Err(_) => debug_assert(anew.anew, "what it says goes all the same: the doors checked again")
+    Err(_) => debug_assert(tried.anew && q.contains("alice"), "the person set apart, every door checked again")
   }
-  match personal_role(nowhere, state, on(s1, b1), "owner", None, PersonKept::{ anew: false }, 1800000000L) {
-    Ok(_) => panic("a device taken off let in by the lock as it was before, its taking off not kept on disk")
-    Err(_) => ()
+  for d in [(s1, b1), (s2, b2)] {
+    let (seed, base) = d
+    match personal_role(disk, state, on(seed, base), "owner", None, person_kept(q), 1800000000L) { Ok(_) => panic("a device let in while its person's lock is not kept"); Err(_) => () }
   }
+  match personal_role(disk, state, on(s1, b1), "owner", hello([e0]), person_kept(q), 1800000000L) { Ok(_) => panic("the device taken off let in, bringing the lock as it was"); Err(_) => () }
+  fail.remove("on")
+  match personal_role(disk, state, on(s2, b2), "owner", hello([e0, e1, e2]), person_kept(q), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("kept at last: " + why) }
+  debug_assert(!q.contains("alice"), "kept on disk: no longer set apart")
+  let again = station_cloud::CloudStore::open("/e", flaky)
+  match personal_role(again, state, on(s2, b2), "owner", None, person_kept(Map::new()), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("the next process lets in the device added: " + why) }
+  match personal_role(again, state, on(s1, b1), "owner", None, person_kept(Map::new()), 1800000000L) { Ok(_) => panic("the next process lets in the device taken off"); Err(_) => () }
 }
 
 test "a stream told as it goes is its viewer's as they were: another workspace, role or person is another one" {

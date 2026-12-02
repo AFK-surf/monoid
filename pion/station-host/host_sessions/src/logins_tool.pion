@@ -116,6 +116,9 @@ fn Remoting::login_tool(self : Remoting, session : String, workspace : Option[St
   let rest : Array[(String,base_codec::Json)] = []
   match args { Obj(fs) => { for kv in fs { if kv.0 != "station" { rest.push(kv) } } }; _ => () }
   let ws = match starter.workspace { Some(w) => w; None => workspace.unwrap_or("") }
+  // (a login named by its id: one this chat started there, never asked of that station for another's)
+  let named = field(args,"id")
+  if named != "" && !self.logins.asked_of(peer,named,ws,session) { done(Err("no login " + named + " of this chat's on " + station)); return }
   let request = base_codec::json_obj([
     ("method",base_codec::json_str("login.call")),("workspace",base_codec::json_str(ws)),("session",base_codec::json_str(session)),
     ("by",base_codec::json_obj([("email",base_codec::json_str(starter.by.email)),("name",base_codec::json_str(starter.by.name))])),
@@ -124,19 +127,31 @@ fn Remoting::login_tool(self : Remoting, session : String, workspace : Option[St
   self.ask(if ws != "" { Some(ws) } else { None },peer,request,None,fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
     match r {
       Ok(a) => match base_codec::json_get(a.json(),"text") {
-        Some(Str(t)) => {
-          // (what it is told of later comes from that station alone, for this session: `login.told`)
-          match login_head(t) {
-            Some(head) if is_login_id(field(head,"id")) && !ended_state(field(head,"state")) => self.logins.sent.set(login_sent_key(peer,field(head,"id")),LoginPeer::{station:peer,workspace:ws,session:session})
-            _ => ()
-          }
-          done(Ok(t))
-        }
+        Some(Str(t)) => done(self.logins.answered(peer,station,ws,session,t))
         _ => done(Err(station + " gave no answer"))
       }
       Err(e) => done(Err(if e.contains("unknown method") || e.contains("no such method") { station + " runs a still.fail that cannot be logged in from another station yet: update it, or log in on it from a chat of its own" } else { e }))
     }
   })
+}
+
+// Whether login `id` on station `peer` is one this chat (`session` of `ws`) started there.
+fn Logins::asked_of(self : Logins, peer : String, id : String, ws : String, session : String) -> Bool {
+  match self.sent.get(login_sent_key(peer,id)) { Some(p) => p.workspace == ws && p.session == session; None => false }
+}
+
+// What station `peer` (named `station`) answered this chat of a login: told it, the login kept as this chat's while it
+// is waited on (what is told of it later comes from that station alone, `login.told`); one that is another chat's
+// (that station's, or one from before, gave it to both) refused, nothing of it told.
+fn Logins::answered(self : Logins, peer : String, station : String, ws : String, session : String, text : String) -> Result[String,String] {
+  let head = match login_head(text) { Some(h) => h; None => return Err(station + " gave no login") }
+  let id = field(head,"id")
+  if !is_login_id(id) { return Err(station + " gave no login") }
+  let key = login_sent_key(peer,id)
+  match self.sent.get(key) { Some(p) if p.workspace != ws || p.session != session => return Err("that login on " + station + " is another chat's: start one of this chat's"); _ => () }
+  // (one ended is not taken up anew; one this chat has stays so until that station tells it ended: `login.told`)
+  if !ended_state(field(head,"state")) { self.sent.set(key,LoginPeer::{station:peer,workspace:ws,session:session}) }
+  Ok(text)
 }
 
 // What a station answered of a login, its head: the JSON before its screen, on one line (this host's) or over

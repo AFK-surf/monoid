@@ -130,9 +130,11 @@ struct Members {
   mut sink : Option[(Channel[MemberNote],Int64)]
   // A person's own lock was kept anew: every door is checked again as the call that kept it is done.
   mut recheck : Bool
+  // The people whose own lock could not be kept on disk (member_person.pion `PersonKept`).
+  quarantined : Map[String,Bool]
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),sink:None,recheck:false} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),sink:None,recheck:false,quarantined:Map::new()} }
 
 fn Plane::member_issue(self : Plane, conn : Int64, step : MemberStep, call : mesh_door::ShellEnvelope) -> Unit {
   let id = self.issue(call)
@@ -165,7 +167,7 @@ fn Plane::verify_member(self : Plane, line : base_codec::Json, device : String, 
   let (viewer,named,exp,iat,sid) = credential_member(line,station_cloud::spec_of(store.provider()).credential,store.full_memberships(secs.to_double()),store.home(),fn(ws : String, home : Bool) -> base_codec::Json {
     store.grant_keys(secs.to_double(),ws=if home { None } else { Some(ws) })
   },device,secs)?
-  let kept = PersonKept::{anew:false}
+  let kept = person_kept(self.members.quarantined)
   let role = lock_role_in(self.client.store,viewer,named,Some(line),kept,secs)
   // (a person's own lock taken anew here, kept on disk or not: every door as it is by it now, a device it took off
   // closed, once this hello's answer is out: `member_completed`)
@@ -225,7 +227,7 @@ fn rank(role : String) -> Int { match role { "owner" => 3; "admin" => 2; "member
 // With the workspace's lock pinned here, the member is let in only on a device the lock names, with the lower of the
 // lock's role and the credential's (serve.ts `inLock`); without one, as the credential says.
 fn Plane::lock_role(self : Plane, viewer : Viewer, named : String, secs : Int64) -> Result[String,(String,String)] {
-  lock_role_in(self.client.store,viewer,named,None,PersonKept::{anew:false},secs)
+  lock_role_in(self.client.store,viewer,named,None,person_kept(self.members.quarantined),secs)
 }
 
 // `hello`: the credential line that brought the member, with what it brings of their own lock.

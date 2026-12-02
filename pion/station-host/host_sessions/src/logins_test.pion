@@ -63,3 +63,22 @@ test "a login's cards closed by the station it ran on: one of another station's 
   debug_assert(close_login_cards(db, "lg1", 6L, "w1", "w1", "", None) == ["s1"], "this station's own login: the card naming no station")
   db.close()
 }
+
+test "a login on another station is this chat's alone: named by another chat it is not asked for, given to another it is not told" {
+  let dir = scratch("logins-sent")
+  let l = open_logins(dir)
+  let peer = "b000000000000000000000000000000000000000000000000000000000000000"
+  let waiting = "{\n  \"id\": \"lg5\",\n  \"command\": \"gh auth login\",\n  \"state\": \"code\"\n}\n\nScreen:\n! code <code>"
+  debug_assert(!l.asked_of(peer, "lg5", "w1", "s1"), "none asked before it was started")
+  debug_assert(l.answered(peer, "beta", "w1", "s1", waiting) == Ok(waiting), "started by this chat: told")
+  debug_assert(l.asked_of(peer, "lg5", "w1", "s1"), "this chat's now")
+  debug_assert(!l.asked_of(peer, "lg5", "w1", "s2") && !l.asked_of(peer, "lg5", "w2", "s1") && !l.asked_of("c000000000000000000000000000000000000000000000000000000000000000", "lg5", "w1", "s1"), "not another chat's, workspace's, or the same id on another station")
+  match l.answered(peer, "beta", "w2", "s9", waiting) {
+    Ok(_) => panic("another workspace's chat told this chat's login")
+    Err(e) => debug_assert(!e.contains("code") && l.asked_of(peer, "lg5", "w1", "s1"), "refused, nothing of its screen, still this chat's")
+  }
+  debug_assert(l.answered(peer, "beta", "w1", "s1", "no head").is_err(), "an answer without a login told as none")
+  let done = "{ \"id\": \"lg5\", \"command\": \"gh auth login\", \"state\": \"done\" }\n\nScreen:\n(nothing yet)"
+  debug_assert(l.answered(peer, "beta", "w1", "s1", done).is_ok() && l.asked_of(peer, "lg5", "w1", "s1"), "seen ended: still this chat's until that station tells it ended")
+  debug_assert(l.answered(peer, "beta", "w1", "s1", "{ \"id\": \"lg6\", \"state\": \"failed\" }").is_ok() && !l.asked_of(peer, "lg6", "w1", "s1"), "one ended is not taken up anew")
+}
