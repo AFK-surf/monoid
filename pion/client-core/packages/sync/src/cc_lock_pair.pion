@@ -194,7 +194,8 @@ pub fn ClientCore::pair_relays(self : ClientCore, extra : Array[String] = []) ->
     waits.push(extra[i])
   }
   match self.pair.trying {
-    Some(y) => if self.pair_current(y) {
+    // (while it dials, waits for a code or checks one: not once it ended, done, failed or found none, though shown)
+    Some(y) => if self.pair_looking(y) {
       for i in 0..<y.workspaces.length() {
         waits.push(y.workspaces[i])
       }

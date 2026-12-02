@@ -16,6 +16,22 @@ fn pr_must(cond : Bool, msg : String) -> Unit {
   }
 }
 
+fn pr_lock_me(sess : RuntimeSession, ws : String) -> base_codec::Json {
+  match sess.core.handle_wire("{\"id\":7,\"call\":\"lock.state\",\"params\":{\"workspace\":\"" + ws + "\"}}") {
+    Some((txt, _)) => match base_codec::json_parse(txt) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "ok") {
+        Some(v) => match base_codec::json_get(v, "me") {
+          Some(me) => me
+          None => base_codec::json_null()
+        }
+        None => base_codec::json_null()
+      }
+      base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+    }
+    None => base_codec::json_null()
+  }
+}
+
 fn pr_held(h : Harness, op : String, key : String) -> Int {
   let mut n = 0
   for i in 0..<h.held.length() {
@@ -210,7 +226,28 @@ test "runtime pairing: a refresh of the followed workspace keeps the relays of a
   pr_answer_store_and_binds(h)
   pr_must(sess.pair_mesh.relays.contains("https://r9.example"), "B's relay kept while its try is under way")
   pr_must(pr_held(h, "iroh.bind", "") == binds, "nothing bound again")
-  // the try given up: back to the followed workspaces' relays alone
+  // the try ended by itself (its credential refused for good: failed, still shown): back to the followed workspaces'
+  // relays alone
+  let mut asked = 0
+  for _ in 0..<(sync::PAIR_DIAL_TRIES * 2) {
+    match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS2 + "/credential") {
+      Some(c) => {
+        asked += 1
+        h.reply(c, 403, "{\"error\":\"forbidden\"}")
+      }
+      None => ()
+    }
+    let _ = h.rt.run_ready()
+    h.rt.advance(sync::PAIR_REDIAL_MS)
+  }
+  pr_must(asked > 0, "its credential asked")
+  let pair = match base_codec::json_get(pr_lock_me(sess, IT_WS2), "pair") {
+    Some(p) => base_codec::json_stringify(p)
+    None => ""
+  }
+  pr_must(pair.contains("\"state\":\"failed\""), "the try ended, still shown: " + pair)
+  pr_must(!sess.core.pair_relays().contains("https://r9.example"), "B's relay no longer wanted once it ended")
+  // given up likewise
   send(h, sess, "{\"id\":92,\"call\":\"lock.pairCancel\",\"params\":{\"workspace\":\"" + IT_WS2 + "\"}}")
   pr_must(!sess.core.pair_relays().contains("https://r9.example"), "B's relay no longer wanted once given up")
 }
