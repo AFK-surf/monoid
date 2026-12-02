@@ -267,9 +267,17 @@ fn ClientCore::lock_read_decide_k(
       every_named_none = false
     }
   }
-  // (a station saying no `told` whose making of the chain could not be kept may name more of it: no end on what is
-  // kept without it)
-  let ended_all = given_failed.is_none() && all_none && (was.head.is_none() || (every_named_none && (!is_moved_was || moved_resets.is_some())))
+  // (what a station gave of the moved chain's making, not read whole or not kept, a station saying `told` or not, may
+  // name more of it: no end decided on what is kept without it)
+  let mut making_err : Option[String] = given_failed
+  if making_err.is_none() {
+    for i in 0..<served.length() {
+      if !served[i].complete && making_err.is_none() {
+        making_err = Some("what the moved chain is made of not read whole of " + served[i].id)
+      }
+    }
+  }
+  let ended_all = making_err.is_none() && all_none && (was.head.is_none() || (every_named_none && (!is_moved_was || moved_resets.is_some())))
   if ended_all {
     if changed {
       k(LockReadOut::{ got: true, err: None, cloud: false })
@@ -287,8 +295,8 @@ fn ClientCore::lock_read_decide_k(
     self.lock_read_end_k(f, was, named, reset_ids, moved_resets, k)
     return
   }
-  if all_none && given_failed.is_some() {
-    k(LockReadOut::{ got: false, err: given_failed, cloud: false })
+  if all_none && making_err.is_some() {
+    k(LockReadOut::{ got: false, err: making_err, cloud: false })
     return
   }
   // (one the held lock names keeps none, and not all it names were asked: they are, now; each reset on its own

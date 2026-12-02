@@ -183,3 +183,36 @@ test "review r7: a Pion station's making failing after the read ended, its works
   let _ = w.rt.run_ready()
   r7_must(w.st2.count(after) == asked, "nothing read again")
 }
+
+test "review r8: a station keeping none whose roster's making was not read whole ends nothing; once read, the station it adds holds the end back" {
+  let k = lw_keys()
+  // (the lock names the first station alone; its root's log says the second's adding, the body not kept here)
+  let (fx, body) = rd_stated(k, [mv_st()])
+  let w = rd_world_of("r8-told-given", fx, [fx.open])
+  w.core.membership.set_role(LW_WS, "owner")
+  w.core.refresh_moved_effective(LW_WS)
+  let g = w.genesis()
+  let after = "GET /lock?after=" + (fx.chain.length() - 1).to_string()
+  w.st1.routes.set(after, (200, base_codec::json_stringify(base_codec::json_obj([
+    ("head", base_codec::json_null()),
+    ("entries", base_codec::json_arr([])),
+    ("reset", rd_receipt(mv_st_seed(), g, 100L)),
+    ("serves", base_codec::json_arr([base_codec::json_str("told"), base_codec::json_str("heads"), base_codec::json_str("bodies")])),
+  ]))))
+  w.st1.routes.set("GET /lock/heads", (200, "{\"bodies\":[\"" + mv_body_hash(body) + "\"],\"lacking\":[],\"logs\":[]}"))
+  w.st1.routes.set("POST /lock/given", (503, "{}"))
+  w.st2.routes.set(after, (503, "{}"))
+  let ends = w.core.lock_read_part(LW_WS).ends
+  let out = w.read([mv_st()])
+  r7_must(w.st1.count("POST /lock/given") == 1, "its making asked: " + w.st1.seen.join(" | "))
+  r7_must(!out.got && out.err.is_some(), "the read's failure, the sync to read again")
+  r7_must(w.asked("DELETE") == 0 && w.core.held_genesis_of(LW_WS) == Some(g) && w.core.lock_read_part(LW_WS).ends == ends, "held as it was, the cloud asked nothing")
+  // (read again: what it gives kept; the roster names the second station now, which gave no receipt)
+  w.st1.routes.set("POST /lock/given", (200, base_codec::json_stringify(base_codec::json_obj([
+    ("bodies", base_codec::json_arr([form_to_codec(body)])),
+    ("chains", base_codec::json_arr([])),
+  ]))))
+  let _ = w.read([mv_st()])
+  r7_must(mv_pref(w.core, "lockBodies").contains("\"kind\":\"station\""), "the adding kept")
+  r7_must(w.asked("DELETE") == 0 && w.core.held_genesis_of(LW_WS) == Some(g), "the first station's receipt alone ends nothing")
+}
