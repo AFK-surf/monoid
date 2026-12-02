@@ -887,3 +887,146 @@ test "a harness failure notice's software shortcut repairs, updates, disables wh
   t.run_for(@ui.move_most_ms)
   assert_true(t.get(Button, label="用 npm 修复").disabled)
 }
+
+///|
+test "account cap queued notice shows full pill on wide, short pill on narrow and 1.3x, expands to lines, and retries" {
+  let words = "⏳ 排队中 · 「alice.chen@example.com」并发已满（8/8）"
+  let short = "⏳ 排队中 · 并发已满（8/8）"
+  let full = "⏳ 排队中：账号「alice.chen@example.com」已达并发上限（8/8），有空位后自动启动。回复或点重试可插队，也可在账号设置调整上限"
+  let m = nt_msg(words~, short~, lines=[full], again=true)
+
+  // Wide (desktop): keeps account name in one line with 重试, no ellipsis.
+  let calls : Array[(String, Json)] = []
+  let opened : @sf.LiveMap[String, Bool] = @sf.LiveMap::new()
+  let t = nt_new(760.0, nt_src(None, calls), fn() { m }, opened~)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(words) is Some(_), msg="wide closed should draw full pill words")
+  assert_true(t.find("重试") is Some(_), msg="wide closed should show 重试")
+  assert_true(t.words().iter().all(fn(w) { !w.0.contains("…") }), msg="wide closed should not truncate")
+  t.click(Button, label="重试")
+  t.frame()
+  let sent = calls.filter(fn(c) { c.0 == "session.retry" })
+  assert_eq(sent.length(), 1)
+  assert_eq(text(Some(sent[0].1), "key"), "s-c1")
+  assert_eq(opened.get("ts9"), None, msg="clicking 重试 must not toggle pill open")
+
+  // Opening the pill expands to the full explanation lines and timestamp while keeping 重试.
+  nt_open(t)
+  assert_eq(opened.get("ts9"), Some(true))
+  assert_true(t.find("1 分钟前") is Some(_), msg="open pill shows time")
+  assert_true(t.find("重试") is Some(_), msg="open pill keeps 重试")
+  let joined = t.words().map(fn(w) { w.0 }).join("")
+  assert_true(joined.contains("有空位后自动启动"), msg="open pill draws full line: \{joined}")
+
+  // Narrow (390) at 1.0x and 1.3x: zero unexpected audit faults and 重试 stays tight beside the short text.
+  for scale in [1.0, 1.3] {
+    let tn = nt_new(390.0, nt_src(None, []), fn() { m })
+    tn.set_font_scale(scale)
+    tn.run_for(@ui.move_most_ms)
+    assert_true(tn.find(short) is Some(_) || tn.find(words) is Some(_), msg="narrow \{scale}x draws pill words")
+    let r = tn.get(Button, label="重试").rect
+    assert_true(r.2 > 0.0 && r.0 + r.2 <= 390.0, msg="narrow \{scale}x 重试 fits in viewport")
+    let faults = nt_audit(tn, 0, 0, if scale == 1.0 { 1 } else { 0 }, 1)
+    assert_true(faults.is_empty(), msg="narrow \{scale}x audit: " + faults.join(" | "))
+  }
+  // Boundary case: full words fit alone inside the pill, but words + 重试 overflows — must step to short AND shrink the pill tightly with zero dead space.
+  let edge_m = nt_msg(
+    words="⏳ 排队中 · 「alice.chen@example.com」并发已满（8/8）",
+    short~,
+    lines=[full],
+    again=true,
+  )
+  let tedge = nt_new(370.0, nt_src(None, []), fn() { edge_m })
+  tedge.run_for(@ui.move_most_ms)
+  assert_true(tedge.find(short) is Some(_), msg="boundary width should step to short when words + 重试 overflows")
+  let er = tedge.get(Button, label="重试").rect
+  let edge_pill = tedge.get(Button, label=edge_m.notice_words).rect
+  assert_true(edge_pill.2 < 270.0, msg="boundary stepped short pill must shrink tightly, pill_w=\{edge_pill.2}")
+  match tedge.words().iter().find_first(fn(w) { w.0 == short }) {
+    Some((_, wx, _, ww, _, _)) =>
+      assert_true(er.0 - (wx + ww) <= 24.0, msg="boundary 重试 must sit tightly after short text, gap=\{er.0 - (wx + ww)}")
+    None => assert_true(false, msg="boundary short text should be drawn")
+  }
+  let edge_faults = nt_audit(tedge, 0, 0, 1, 1)
+  assert_true(edge_faults.is_empty(), msg="boundary audit: " + edge_faults.join(" | "))
+  // A long account name on narrow 390 at 1.0x also steps cleanly to short copy with 重试 right beside it (zero dead space).
+  let long_m = nt_msg(
+    words="⏳ 排队中 · 「very.long.account.name@example.com」并发已满（8/8）",
+    short~,
+    lines=[full],
+    again=true,
+  )
+  let tlong = nt_new(390.0, nt_src(None, []), fn() { long_m })
+  tlong.run_for(@ui.move_most_ms)
+  assert_true(tlong.find(short) is Some(_), msg="narrow long account steps to short")
+  let lr = tlong.get(Button, label="重试").rect
+  assert_true(lr.2 > 0.0 && lr.0 + lr.2 <= 390.0, msg="narrow long account 重试 fits in viewport")
+  let pill_rect = tlong.get(Button, label=long_m.notice_words).rect
+  assert_true(pill_rect.2 < 280.0, msg="stepped short pill must shrink tightly instead of stretching full width, pill_w=\{pill_rect.2}")
+  match tlong.words().iter().find_first(fn(w) { w.0 == short }) {
+    Some((_, wx, _, ww, _, _)) =>
+      assert_true(lr.0 - (wx + ww) <= 24.0, msg="重试 must sit tightly after short text, gap=\{lr.0 - (wx + ww)}")
+    None => assert_true(false, msg="short text should be drawn")
+  }
+  let long_faults = nt_audit(tlong, 0, 0, 1, 1)
+  assert_true(long_faults.is_empty(), msg="narrow long account audit: " + long_faults.join(" | "))
+}
+
+///|
+test "account cap queued notice too narrow for its short words and 重试: the pill and 重试 stay within the width, the short words cut short" {
+  let words = "⏳ 排队中 · 「alice.chen@example.com」并发已满（8/8）"
+  let short = "⏳ 排队中 · 并发已满（8/8）"
+  let full = "⏳ 排队中：账号「alice.chen@example.com」已达并发上限（8/8），有空位后自动启动。回复或点重试可插队，也可在账号设置调整上限"
+  let m = nt_msg(words~, short~, lines=[full], again=true)
+  for c in [(170.0, 1.0), (240.0, 1.3), (300.0, 1.6)] {
+    let (w, scale) = c
+    let t = nt_new(w, nt_src(None, []), fn() { m })
+    t.set_font_scale(scale)
+    t.run_for(@ui.move_most_ms)
+    let pill = t.get(Button, label=words).rect
+    assert_true(pill.0 >= 0.0 && pill.0 + pill.2 <= w, msg="\{w} at \{scale}x: pill within [0, \{w}], x=\{pill.0} right=\{pill.0 + pill.2}")
+    let r = t.get(Button, label="重试").rect
+    assert_true(r.2 > 0.0 && r.0 >= 0.0 && r.0 + r.2 <= w, msg="\{w} at \{scale}x: 重试 within [0, \{w}], x=\{r.0} right=\{r.0 + r.2}")
+    assert_true(r.0 + r.2 <= pill.0 + pill.2, msg="\{w} at \{scale}x: 重试 inside its pill")
+  }
+}
+
+///|
+test "wide Sides notice pill wraps tightly around both sides with no trailing dead space from the dropped lead" {
+  let sided = nt_msg(
+    words="Claude Code · Opus 5.5 → Codex · GPT-6",
+    short="换成 Codex · GPT-6",
+    lines=["之前：Claude Code · Opus 5.5 · 高 · 自动 · lin@example.com", "现在：Codex · GPT-6 · 高 · 自动 · lin@example.com"],
+    sides=Some({
+      "was": "Claude Code · Opus 5.5",
+      "now": "Codex · GPT-6",
+      "to": "换成",
+      "wasMaker": "anthropic",
+      "wasRuntime": "claude",
+      "nowMaker": "openai",
+      "nowRuntime": "codex",
+    }),
+  )
+  let t = nt_new(760.0, nt_src(None, []), fn() { sided })
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("换成") is None, msg="wide Sides hides the dropped lead")
+  let pill = t.get(Button, label=sided.notice_words).rect
+  let now_w = match t.words().iter().find_first(fn(w) { w.0 == "Codex · GPT-6" }) {
+    Some((_, wx, _, ww, _, _)) => wx + ww
+    None => {
+      assert_true(false, msg="wide Sides draws now side")
+      0.0
+    }
+  }
+  let right_pad = pill.0 + pill.2 - now_w
+  assert_true(
+    right_pad >= 10.0 && right_pad <= 18.0,
+    msg="wide Sides pill must have ~14px trailing padding, not dead space from dropped lead: pill=(\{pill.0}, w=\{pill.2}), right_pad=\{right_pad}",
+  )
+  // Narrow width drops `was` and shows `换成` tightly inside the viewport.
+  let tn = nt_new(220.0, nt_src(None, []), fn() { sided })
+  tn.run_for(@ui.move_most_ms)
+  assert_true(tn.find("换成") is Some(_), msg="narrow Sides shows lead")
+  let npill = tn.get(Button, label=sided.notice_words).rect
+  assert_true(npill.0 >= 0.0 && npill.0 + npill.2 <= 220.0, msg="narrow Sides pill stays in [0, 220]")
+}
