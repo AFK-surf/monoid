@@ -60,7 +60,10 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
   }
   let mine = sess.autodialed.keys()
   for i in 0..<mine.length() {
-    if wanted.get(mine[i]).is_none() {
+    // (one the host connected itself since, `station.connect`, is the host's: forgotten here, never let go)
+    if sess.desired_mesh_stations.get(mine[i]).is_some() {
+      sess.autodialed.remove(mine[i])
+    } else if wanted.get(mine[i]).is_none() {
       let_go_autodialed(sess, mine[i])
     }
   }

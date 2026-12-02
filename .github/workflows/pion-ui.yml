@@ -58,6 +58,7 @@ on:
       - "apps/mbui/src/sfstorybook/**"
       - "apps/mbui/src/stillfail/**"
       - "apps/mbui/screens/text-mac.textrec"
+      - "client/core-ts/src/db/schema.ts"
       - ".github/workflows/pion-ui.yml"
   workflow_dispatch:
 
@@ -1624,4 +1625,162 @@ jobs:
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::pion-app-host-windows took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  # `pion/client-core`'s own checks: format, types, the workspace's tests and `core_runtime`'s (debug builds, as
+  # `pionc test --release` leaves out every `debug_assert`, which is what the tests assert with), the POSIX `secure.*`
+  # natives, the structure gate, and `chat_tag` on real SQLite against `client/core-ts`'s schema.
+  pion-client-core-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      PION_CACHE_MAX_MB: "1024"
+    steps:
+      - name: Record job start time
+        run: |
+          now="$(date +%s)"
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            .github
+            .node-version
+            pion/client-core
+            pion/base
+            pion/rules
+            pion/tools/mbt2pion-monoid
+            client/core-ts/src/db
+
+      - uses: ./.github/actions/node
+
+      - name: Read pinned mbt2pion commit from manifest.toml
+        id: pin
+        run: |
+          sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          test "${#sha}" -eq 40
+          echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" = "$seed_sha" ]; then
+            echo "use_seed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_seed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore pinned Pion toolchain
+        id: toolchain-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+
+      - name: Configure git auth & build pinned pionc (cache miss only)
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -eu
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
+          if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ] && [ ! -x "$PREFIX/bin/pionc" ]; then
+            PION_SRC="$RUNNER_TEMP/pion-src"
+            mkdir -p "$PION_SRC"
+            git -C "$PION_SRC" init -q
+            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+            git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
+            git -C "$PION_SRC" checkout -q FETCH_HEAD
+            SEED_FLAG=""
+            if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
+              SEED_FLAG="--use-seed"
+            fi
+            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            rm -rf "$PION_SRC"
+          fi
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
+
+      - name: Restore Pion git checkouts
+        id: git-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/git
+          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock') }}
+          restore-keys: |
+            pion-client-core-git-v1-
+
+      - name: Restore Pion CAS
+        id: cas-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock') }}
+          restore-keys: |
+            pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+
+      - name: Check and test pion/client-core
+        run: |
+          set -euo pipefail
+          T0="$(date +%s)"
+          (
+            set -euo pipefail
+            node pion/client-core/scripts/check-structure.mjs --self-test
+            node pion/client-core/scripts/check-structure.mjs
+            cc -O2 -Wall -Wextra -Werror pion/client-core/packages/core_runtime/native/core_secure_posix_test.c -lpthread -o "$RUNNER_TEMP/core_secure_posix_test"
+            "$RUNNER_TEMP/core_secure_posix_test"
+          ) &
+          PID_NATIVE=$!
+          "$PIONC" fmt --check pion/client-core
+          "$PIONC" check pion/client-core
+          "$PIONC" check pion/client-core/packages/core_runtime
+          T1="$(date +%s)"
+          "$PIONC" test pion/client-core
+          T2="$(date +%s)"
+          "$PIONC" test pion/client-core/packages/core_runtime
+          T3="$(date +%s)"
+          node --test pion/client-core/test/schema-chat-tag.test.mjs
+          T4="$(date +%s)"
+          wait "$PID_NATIVE"
+          echo "Phase fmt+check: $((T1 - T0))s, client-core tests: $((T2 - T1))s, core_runtime tests: $((T3 - T2))s, chat_tag on SQLite: $((T4 - T3))s"
+
+      - name: Check client-core cache save budget (main / workflow_dispatch)
+        id: save-budget
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -ge 25 ]; then
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
+              ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save client-core CAS (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock') }}
+
+      - name: Save client-core git checkouts (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/git
+          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock') }}
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-client-core-test took ${ELAPSED}s (> 60s budget)"
           fi
