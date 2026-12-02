@@ -609,7 +609,7 @@ pub fn station(app: &Path) -> Station {
 }
 
 fn usage() -> ! {
-    eprintln!("usage:\n  stillfail-station run --app DIR [--port N] [--data DIR] [--with-parent]\n  stillfail-station enroll <cloud-origin> <token> [--data DIR]\n  stillfail-station status [--data DIR]\n  stillfail-station id [--data DIR]\n  stillfail-station lock status|reset [--data DIR]\n  stillfail-station channel [stable|beta] [--app DIR] [--data DIR]\n  stillfail-station update [--beta|--stable] [--app DIR] [--data DIR]\n  stillfail-station heap [--data DIR]\n  stillfail-station handoff-version\n\n--data: default ~/.stillfail ($STILLFAIL_DATA).\nrun: --app is the release; --port the loopback port's (default 4760, a free one when it is taken); --with-parent: end when the parent does.\n${NODE_VAR}: the Node to run instead of <app>/{NODE_IN_APP}, for a release with {MAIN_IN_APP}.");
+    eprintln!("usage:\n  stillfail-station run --app DIR [--port N] [--data DIR] [--with-parent]\n  stillfail-station enroll <cloud-origin> <token> [--data DIR]\n  stillfail-station status [--data DIR]\n  stillfail-station id [--data DIR]\n  stillfail-station lock status|reset [--data DIR]\n  stillfail-station channel [stable|beta] [--app DIR] [--data DIR]\n  stillfail-station update [--beta|--stable] [--app DIR] [--data DIR]\n  stillfail-station heap [--data DIR]\n  stillfail-station cpu-profile [seconds] [--data DIR]\n  stillfail-station handoff-version\n\n--data: default ~/.stillfail ($STILLFAIL_DATA).\nrun: --app is the release; --port the loopback port's (default 4760, a free one when it is taken); --with-parent: end when the parent does.\n${NODE_VAR}: the Node to run instead of <app>/{NODE_IN_APP}, for a release with {MAIN_IN_APP}.");
     std::process::exit(2);
 }
 
@@ -650,7 +650,7 @@ fn main() {
             std::process::exit(run::run(run::Options { data, app: PathBuf::from(app), port, named, with_parent, resume }));
         }
         Some("handoff-version") => println!("{HANDOFF_VERSION}"),
-        Some(cmd @ ("enroll" | "status" | "id" | "channel" | "update" | "lock" | "heap")) => {
+        Some(cmd @ ("enroll" | "status" | "id" | "channel" | "update" | "lock" | "heap" | "cpu-profile")) => {
             let app = app.map(PathBuf::from).or_else(app_of_this_binary).unwrap_or_else(|| {
                 eprintln!("the release this binary belongs to (with {PION_STATION_IN_APP} or {MAIN_IN_APP}) was not found; give it as --app DIR");
                 std::process::exit(1);
