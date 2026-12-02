@@ -73,6 +73,7 @@ pub struct DaemonCtx {
   ask_peer_rpc_v2_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit, Int64) -> Int64
   ask_peer_rpc_with_bytes_fn : (String, String, base_codec::Json, Bytes, (Result[base_codec::Json, String]) -> Unit, Int64) -> Int64
   cancel_peer_rpc_fn : (Int64) -> Bool
+  has_peer_conn_fn : (String) -> Bool
   reply_peer_rpc_fn : (Int64, Bytes, Option[DaemonFileStreamPlan], Bool, Bool) -> Unit
   unpack_zstd_fn : (Int64, Bytes, Int, (Result[Bytes, String]) -> Unit) -> Unit
   write_peer_http_chunk_fn : (Int64, Bytes) -> Unit
@@ -417,6 +418,11 @@ pub fn DaemonCtx::ask_peer_rpc_with_bytes(
 /// Cancel an in-flight or queued peer RPC by `ask_id`, stopping mesh retries and suppressing callbacks.
 pub fn DaemonCtx::cancel_peer_rpc(self : DaemonCtx, ask_id : Int64) -> Bool {
   (self.cancel_peer_rpc_fn)(ask_id)
+}
+
+/// Whether this station currently holds a live pooled outbound connection to `peer`.
+pub fn DaemonCtx::has_peer_conn(self : DaemonCtx, peer : String) -> Bool {
+  (self.has_peer_conn_fn)(peer)
 }
 
 fn find_first_newline_char(s : String) -> Int {

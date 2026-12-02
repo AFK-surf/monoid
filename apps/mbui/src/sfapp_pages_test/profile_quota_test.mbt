@@ -281,7 +281,8 @@ fn several_tester(platform : Int, digits : Double, row? : String = "", left? : I
   }
   // (as tall as ChatGPT's row stays above the window's foot where the narrowest sidebar puts each chip of the Claude rows
   // on a line of its own)
-  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform~)
+  // (tall enough for every row whole, each with its station line, where the narrowest sidebar stacks the chips)
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=1100.0, platform~)
   t.tabular_wider(digits)
   app.nav.replace(Place("profiles"))
   t.run_for(@ui.move_most_ms)
@@ -606,8 +607,12 @@ test "profiles list and sidebar show non-window quota explanations and uninspect
   let x_of = fn(prefix : String) -> Double {
     runs.iter().find_first(fn(r) { r.text.has_prefix(prefix) }).unwrap().x0
   }
+  // (the second line starts with the row's station, under the mark; each row's state follows it at one place)
   let mark_x = x_of("Devin 团队") - 20.0 - 8.0
-  assert_eq(x_of("Devin 不向 station 提供套餐用量"), mark_x)
-  assert_eq(x_of("尚未查询额度"), mark_x)
-  assert_eq(x_of("尚未检查"), mark_x)
+  let state_x = x_of("Devin 不向 station 提供套餐用量")
+  assert_true(state_x > mark_x, msg="state after the station: \{state_x} vs \{mark_x}")
+  assert_eq(x_of("尚未查询额度"), state_x)
+  assert_eq(x_of("尚未检查"), state_x)
+  let station_x = runs.filter(fn(r) { r.text == "Willow" }).map(fn(r) { r.x0 })
+  assert_true(station_x.length() >= 3 && station_x.iter().all(fn(x) { x > mark_x && x < state_x }), msg="\{Repr(station_x)}")
 }

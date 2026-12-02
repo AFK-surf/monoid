@@ -277,7 +277,8 @@ test "bar places today: each switch's nodes made and let go, the stack's entry, 
   // (连接 131 -> 159: unified compact grouped connect rows with inline session count & structured metadata slots;
   // 额度 240 -> 219: compact grouped profile rows drop per-row cards and capsules)
   // (用量 448 -> 419: live output rates card moved to tail block after workload, virtualized below fold on cold open)
-  let works = [(159, 0), (0, 1), (419, 0), (0, 0), (0, 0), (0, 1), (219, 0), (0, 0), (0, 0), (0, 0), (0, 1)]
+  // Budget-raise: workspace profile list rows now display each profile's station mark and name (chats→profiles 219 -> 258).
+  let works = [(159, 0), (0, 1), (419, 0), (0, 0), (0, 0), (0, 1), (258, 0), (0, 0), (0, 0), (0, 0), (0, 1)]
   let mut from_place = "chats"
   for k, place in walk {
     let i = today_bar.search(place).unwrap()

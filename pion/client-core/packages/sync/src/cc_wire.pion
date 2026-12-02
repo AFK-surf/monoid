@@ -241,6 +241,11 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
         }
         None => ()
       }
+      // (what its station answers, held of the authorization before: asked again under this one, as
+      // `station/sync.ts` `#refetchProtectedInUse` does; nothing is sent while the station may not be read)
+      if is_station_read_topic(st.name) {
+        self.topic_shown(st)
+      }
     }
   }
   // 4. Notify runtime host (`core_runtime`) to re-anchor `runtime_subs` and scrub `kept_vals`.

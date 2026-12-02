@@ -152,11 +152,16 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         } else if kind == "pending_chat" || kind == "pending_made" {
           refresh_chats = true
           all_chats_dirty = true
+          refresh_chat = true
+        } else if kind == "pending_queue" {
+          // (a message sent to a chat asked for here, or taken back: its page's outbox)
+          refresh_chat = true
         }
         sync::CoreEvent::OverlayRolledBack(_, _, kind, _, _) =>
         if kind == "session.new" {
           refresh_chats = true
           all_chats_dirty = true
+          refresh_chat = true
         } else if kind == "chat.send" {
           refresh_chat = true
         }

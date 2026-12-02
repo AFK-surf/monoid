@@ -243,6 +243,9 @@ fn appearance_setting(
             lang_presented.val = @sf.last_presented()
           }),
         )
+        if button.val is Some(b) {
+          @sf.menu_drag_button(b, count=fn() { lang_options.length() }) |> ignore
+        }
       })
     }
     // the window's zoom, picked beside its button
@@ -264,6 +267,9 @@ fn appearance_setting(
             zoom_presented.val = @sf.last_presented()
           }),
         )
+        if button.val is Some(b) {
+          @sf.menu_drag_button(b, count=fn() { @sfbase.window_zoom_levels.length() }) |> ignore
+        }
       })
     }
     // files dragged into a chat from outside (where they can be: @ui.takes_drops): named by their path (the default),

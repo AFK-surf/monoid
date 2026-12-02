@@ -126,7 +126,7 @@ test("warm idle processes on a capped account do NOT cause false queueing", asyn
     await settle();
     assert.equal(r.claude.sessions.length, 5, "5th session must start when only warm idle processes exist");
     const lastPost = r.chat.posts.at(-1)?.[1] ?? "";
-    assert.ok(!lastPost.includes("已进入排队"), `unexpected queued notice: ${lastPost}`);
+    assert.ok(!lastPost.includes("排队中"), `unexpected queued notice: ${lastPost}`);
   } finally {
     await r.close();
   }
@@ -836,7 +836,7 @@ test("cross-station TOCTOU fallback: when host rejects borrowed profile claim as
     const k = r.claude.sessions[0]!.options.route;
     assert.equal(r.session(k).profile, "local-free");
     const posts = r.chat.posts.filter(([t]) => t.threadTs === "8000.1");
-    assert.equal(posts.some(([, text]) => text.includes("已进入排队")), false, "no cap pause notice posted when uncapped fallback succeeded");
+    assert.equal(posts.some(([, text]) => text.includes("排队中")), false, "no cap pause notice posted when uncapped fallback succeeded");
     assert.equal(posts.some(([, text]) => text.includes("已切换账号")), true, "normal account switch notice posted after fallback");
   } finally {
     await r.close();

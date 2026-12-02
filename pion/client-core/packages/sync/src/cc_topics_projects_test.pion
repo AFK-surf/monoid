@@ -39,3 +39,48 @@ test "projects, project and tags topics: real values for a readable workspace, r
     }
   }
 }
+
+test "projects, project and tags topics: waiting while the workspace's permissions are confirmed again, pushed once confirmed" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let core = ops_core(rt, sim_db, HeldStation::new())
+  let gen = core.auth.workspace_auth_gen(OPS_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen, 2L)
+  let names = ["projects", "project", "tags"]
+  for i in 0..<names.length() {
+    match tp_sub(core, (i + 1).to_int64(), names[i], OPS_WS) {
+      protocol::CoreEvent::Waiting(_) => ()
+      protocol::CoreEvent::Err(_, e) => panic(names[i] + " refused while being confirmed: " + e.code)
+      _ => panic(names[i] + " answered before its permissions were confirmed")
+    }
+  }
+  // held over the wire: nothing sent until the workspace is confirmed, then each pushed
+  for i in 0..<names.length() {
+    let wid = 20 + i
+    match core.handle_wire("{\"id\":" + wid.to_string() + ",\"subscribe\":{\"topic\":\"" + names[i] + "\",\"scope\":\"" + OPS_WS + "\",\"name\":\"P\"}}") {
+      Some((txt, _)) => if txt.contains("\"items\"") || txt.contains("\"infoRevision\"") { panic(names[i] + " sent a value while waiting: " + txt) }
+      None => ()
+    }
+  }
+  let _ = ops_frames(core)
+  if !core.confirm_cloud_auth_key(OPS_WS, "workspace:" + OPS_WS, gen, captured_cred_epoch=2L) {
+    panic("the workspace confirmed")
+  }
+  let frames = ops_frames(core)
+  for i in 0..<names.length() {
+    match frame_of(frames, 20 + i) {
+      Some(f) => {
+        let s = base_codec::json_stringify(f)
+        if !s.contains("\"items\"") && !s.contains("\"infoRevision\"") { panic(names[i] + " pushed without its value: " + s) }
+      }
+      None => panic(names[i] + " not pushed once confirmed")
+    }
+  }
+  // the same topics read now
+  for i in 0..<names.length() {
+    match tp_sub(core, (i + 30).to_int64(), names[i], OPS_WS) {
+      protocol::CoreEvent::Value(_, _, _) => ()
+      _ => panic(names[i] + " no value once confirmed")
+    }
+  }
+}
