@@ -181,8 +181,9 @@ fn ClientCore::write_person_lock(self : ClientCore, sub : String, w : PersonWrit
       w.latest = []
       w.deleting = false
       w.kept = true
-      w.drop_on_fail = false
     }
+    // (asked of this write alone: none after it lets go of what it writes)
+    w.drop_on_fail = false
     for i in 0..<told.length() {
       (told[i])(ok)
     }

@@ -439,3 +439,39 @@ test "own lock r4: a retry that lands takes the seed out of its one owner, leavi
   ol_must(w.core.lock_writes.personal.fresh_seed.is_none(), "the seed taken out of its owner as it landed")
   ol_must(w.h.seeds.length() == 0, "and let go of after: " + w.h.seeds.length().to_string())
 }
+
+test "own lock r5: a seed let go of while this device's signer is made begins nothing with it" {
+  let w = ol_world("ol-r5-signer", false)
+  let _ = w.read()
+  let k = lw_keys()
+  // (no signer said yet: it is made first, its answer held)
+  let _ = w.core.set_device_identity(lw_pub_hex(k.a1_base), None)
+  let held : Array[(Result[String, String]) -> Unit] = []
+  w.core.set_lock_signer_maker(fn(done : (Result[String, String]) -> Unit) -> Unit { held.push(done) })
+  let got : Array[Result[Bool, protocol::CoreError]] = []
+  w.core.personal_begin_quietly_k(w.core.personal_fence(), true, None, fn(r : Result[Bool, protocol::CoreError]) -> Unit { got.push(r) })
+  let _ = w.rt.run_ready()
+  ol_must(held.length() == 1 && w.cloud.waiting() == 0, "the signer being made, nothing sent: " + held.length().to_string())
+  ol_must(w.core.lock_writes.personal.fresh_seed.is_some(), "the seed with its owner")
+  // (the key given out meanwhile: its seed let go of)
+  w.core.set_pair_host(PairHost::new(
+    fn(_ws : String, k : (Result[String, PairCredError]) -> Unit) -> Unit { k(Err(PairCredError::{ message: "no cloud here", final_: true })) },
+    fn(_d : String, _r : Array[String], k : (Result[PairDuplex, String]) -> Unit) -> Unit { k(Err("offline")) },
+  ))
+  pt_call(w.core, 9, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+  let _ = w.rt.run_ready()
+  ol_must(w.core.lock_writes.personal.fresh_seed.is_none(), "let go of")
+  let seeds = w.h.seeds.length()
+  // (the signer made: nothing begun with the seed let go of)
+  let sk = ed25519_key_id(k.a1_sign)
+  let _ = w.core.set_device_identity(lw_pub_hex(k.a1_base), Some(sk))
+  (held[0])(Ok(sk))
+  let _ = w.rt.run_ready()
+  ol_must(got.length() == 1, "answered")
+  match got[0] {
+    Ok(false) => ()
+    _ => panic("began with a seed let go of")
+  }
+  ol_must(w.cloud.waiting() == 0, "no genesis sent")
+  ol_must(w.h.seeds.length() <= seeds, "no seed used or kept anew")
+}

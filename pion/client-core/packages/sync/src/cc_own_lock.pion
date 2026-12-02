@@ -752,6 +752,24 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
     self.personal_drop_fresh_seed()
     st.fresh_seed = Some((key, handle))
     let with_signer = fn() -> Unit {
+      // (the seed as its one owner holds it now: one let go of while this device's signer was made, by a key given out
+      // or the account gone, begins nothing)
+      let now = match st.fresh_seed {
+        Some((kk, h)) => if kk == key { Some(h) } else { None }
+        None => None
+      }
+      let handle = match now {
+        Some(h) => h
+        None => {
+          k(Ok(false))
+          return
+        }
+      }
+      if self.personal_fence_broken(fence).is_some() {
+        self.personal_drop_fresh_seed()
+        (host.forget_fresh)(key, fn(_ : Bool) -> Unit { k(Ok(false)) })
+        return
+      }
       let device : Array[(String, form::Json)] = [
         ("key", form::Json::Str(key)),
         ("id", form::Json::Str(self.device_id)),
