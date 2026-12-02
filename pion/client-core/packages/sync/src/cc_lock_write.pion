@@ -33,10 +33,10 @@ struct LockWrites {
   person_writes : Map[String, PersonWrite]
   ws_pulling : Map[String, Bool]
   ws_again : Map[String, Bool]
-  // the authGen moves holding a lock made (`apply_lock_chain_for_workspace`): by `ws:<entry hash>` for each entry it
-  // put on the chain, and the last of each workspace with whether it entered safe mode
-  accepted_entry_gens : Map[String, (Int, Int)]
-  last_gen_move : Map[String, (Int, Int, Bool)]
+  // the last authGen move holding a lock made of each workspace (`apply_lock_chain_for_workspace`): from, to, whether
+  // it entered safe mode, and the hashes of the entries it put on the chain (only the last can ever match a write's
+  // fence: any later move takes the authorization past it)
+  last_gen_move : Map[String, (Int, Int, Bool, Array[String])]
 }
 
 fn LockWrites::new() -> LockWrites {
@@ -51,7 +51,6 @@ fn LockWrites::new() -> LockWrites {
     person_writes: Map::new(),
     ws_pulling: Map::new(),
     ws_again: Map::new(),
-    accepted_entry_gens: Map::new(),
     last_gen_move: Map::new(),
   }
 }
@@ -63,20 +62,13 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.person_again = false
   self.ws_pulling.clear()
   self.ws_again.clear()
-  self.accepted_entry_gens.clear()
   self.last_gen_move.clear()
 }
 
 /// A lock held moved the workspace's authorization from `from` to `to` (`apply_lock_chain_for_workspace`), putting
 /// `newly` on its chain; `entered_safe`: it took this device out of trust or the workspace into safe mode.
 fn ClientCore::note_lock_gen_move(self : ClientCore, ws : String, from : Int, to : Int, entered_safe : Bool, newly : Array[String]) -> Unit {
-  self.lock_writes.last_gen_move.set(ws, (from, to, entered_safe))
-  if entered_safe {
-    return
-  }
-  for i in 0..<newly.length() {
-    self.lock_writes.accepted_entry_gens.set(ws + ":" + newly[i], (from, to))
-  }
+  self.lock_writes.last_gen_move.set(ws, (from, to, entered_safe, newly))
 }
 
 /// One person's own lock written to the host: the latest pinned to write, whether one is being written and whether
@@ -118,16 +110,15 @@ fn ClientCore::fence_broken(self : ClientCore, f : LockFence) -> Option[protocol
     // (moved only by holding the write's own entry, and nothing else between: from what the write stood on to what
     // it is now, that holding not entering safe mode; it stands on that, once)
     match f.mine {
-      Some(e) => {
-        let key = f.ws + ":" + lock_entry_hash(e, native_lock_crypto())
-        match self.lock_writes.accepted_entry_gens.get(key) {
-          Some((from, to)) => if from == f.gen && to == cur {
-            f.gen = cur
-            f.mine = None
-            return None
-          }
-          None => ()
+      Some(e) =>
+      match self.lock_writes.last_gen_move.get(f.ws) {
+        Some((from, to, entered_safe, newly)) =>
+        if !entered_safe && from == f.gen && to == cur && newly.contains(lock_entry_hash(e, native_lock_crypto())) {
+          f.gen = cur
+          f.mine = None
+          return None
         }
+        None => ()
       }
       None => ()
     }
@@ -139,10 +130,14 @@ fn ClientCore::fence_broken(self : ClientCore, f : LockFence) -> Option[protocol
 /// Hold `entries` of the cloud's for the write `f` (`hold_cloud_chain`): the write stands on what that holding moved
 /// the authorization to only where it moved it from what the write stood on and did not enter safe mode.
 fn ClientCore::hold_cloud_chain_for(self : ClientCore, f : LockFence, entries : Array[form::Json]) -> Unit {
-  self.lock_writes.last_gen_move.remove(f.ws)
+  let before = self.auth.workspace_auth_gen(f.ws)
   self.hold_cloud_chain(f.ws, entries)
+  let after = self.auth.workspace_auth_gen(f.ws)
+  if after == before {
+    return
+  }
   match self.lock_writes.last_gen_move.get(f.ws) {
-    Some((from, to, entered_safe)) => if !entered_safe && from == f.gen && to == self.auth.workspace_auth_gen(f.ws) {
+    Some((from, to, entered_safe, _)) => if !entered_safe && from == f.gen && from == before && to == after {
       f.gen = to
     }
     None => ()

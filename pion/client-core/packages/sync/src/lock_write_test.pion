@@ -1235,3 +1235,43 @@ test "lock R4: a request not sent yet is past its deadline by the clock, even be
   now[0] = 1000L + CLOUD_WRITE_MS.to_int64()
   lw_must(!cloud.may[0](), "past its deadline by the clock: never sent")
 }
+
+test "lock R5: a shorter branch the rules choose (a device.remove) is what is pinned and written, and stays so on a switch back" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lw_core(rt, "lw-r5-fork", k, Some(k.a1_sign), LwStation::new(rt))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let written : Array[Array[base_codec::Json]] = []
+  core.set_on_person_lock_pinned(fn(_s : String, es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+    written.push(es)
+    done(true)
+  })
+  let head_of = fn(es : Array[base_codec::Json]) -> String {
+    if es.length() == 0 { "" } else { lw_hash(codec_to_form(es[es.length() - 1])) }
+  }
+  let pseed = lw_seed(111)
+  let pg = lw_person_genesis(pseed, "u-alice")
+  let k1 = lw_seed(131)
+  let a1 = lw_person_add(pseed, "u-alice", 1, lw_hash(pg), k1)
+  let a2 = lw_person_add(pseed, "u-alice", 2, lw_hash(a1), lw_seed(151))
+  let a3 = lw_person_add(pseed, "u-alice", 3, lw_hash(a2), lw_seed(171))
+  let r2 = lw_entry(pseed, "person:u-alice", 2, Some(lw_hash(a1)), 2.0, "device.remove", form::Json::Obj([("key", lw_s(ed25519_key_id(k1)))]))
+  lw_must(core.load_person_lock_json(lw_codec([pg]), "u-alice"), "pinned")
+  // four entries, not a removal: pinned and written
+  core.on_cloud_event("u-alice", CloudEvent::Other("personal_lock", base_codec::json_obj([])))
+  cloud.reply(200, base_codec::json_obj([("entries", lw_codec([pg, a1, a2, a3]))]))
+  lw_must(core.person_lock_kept_entries().length() == 4 && written.length() == 1 && written[0].length() == 4, "four written")
+  // the three-entry branch removing a device wins by the rules
+  core.on_cloud_event("u-alice", CloudEvent::Other("personal_lock", base_codec::json_obj([])))
+  cloud.reply(200, base_codec::json_obj([("entries", lw_codec([pg, a1, r2]))]))
+  lw_must(head_of(core.person_lock_kept_entries()) == lw_hash(r2), "the removal pinned")
+  lw_must(head_of(written[written.length() - 1]) == lw_hash(r2), "the removal written, not the longer branch")
+  // another account and back, the disk still holding the four
+  core.account_epoch += 1L
+  core.lock_writes.reset_account()
+  core.person_lock_entries = []
+  let _ = core.load_person_lock_json(lw_codec([pg, a1, a2, a3]), "u-alice")
+  lw_must(head_of(core.person_lock_kept_entries()) == lw_hash(r2), "the removal stays pinned over the disk's longer branch")
+  lw_must(head_of(written[written.length() - 1]) == lw_hash(r2), "and is what was written last")
+}

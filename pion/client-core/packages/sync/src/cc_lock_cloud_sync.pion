@@ -123,14 +123,12 @@ fn ClientCore::keep_person_lock_pinned(self : ClientCore, sub : String) -> Unit 
       x
     }
   }
-  // (the latest of the person's pinned: one shorter than what is waiting to be written is never put in its place)
-  if self.person_lock_entries.length() >= w.latest.length() {
-    let snap : Array[base_codec::Json] = []
-    for i in 0..<self.person_lock_entries.length() {
-      snap.push(self.person_lock_entries[i])
-    }
-    w.latest = snap
+  // (what is pinned now is what the rules chose, `lock::person_chain`: the one to write, longer or not)
+  let snap : Array[base_codec::Json] = []
+  for i in 0..<self.person_lock_entries.length() {
+    snap.push(self.person_lock_entries[i])
   }
+  w.latest = snap
   w.kept = false
   if w.writing {
     w.again = true
@@ -167,9 +165,9 @@ fn ClientCore::retry_person_write(self : ClientCore, sub : String) -> Unit {
   }
 }
 
-/// The person's own lock read from the disk (`load_person_lock_json`) met with what this run pinned of them and has
-/// not written yet: that one, checked by the same rules, goes on it where it is ahead (never back), and is written;
-/// where the disk is ahead, it is what waits to be written.
+/// The person's own lock read from the disk (`load_person_lock_json`) met with what this run pinned of them: both
+/// given to the rules (`lock::person_chain`), whose choice is what is pinned and, where it is not what waited to be
+/// written, what is written now.
 fn ClientCore::merge_person_writes(self : ClientCore, sub : String) -> Unit {
   let w = match self.lock_writes.person_writes.get(sub) {
     Some(x) => x
@@ -179,14 +177,11 @@ fn ClientCore::merge_person_writes(self : ClientCore, sub : String) -> Unit {
     return
   }
   let _ = self.load_person_lock_json_inner(base_codec::json_arr(w.latest), sub, self.person_lock_entries.length() == 0)
-  if self.person_lock_entries.length() > w.latest.length() {
-    let snap : Array[base_codec::Json] = []
-    for i in 0..<self.person_lock_entries.length() {
-      snap.push(self.person_lock_entries[i])
-    }
-    w.latest = snap
+  if self.person_lock_entries.length() > 0 && person_lock_entries_fingerprint(self.person_lock_entries) != person_lock_entries_fingerprint(w.latest) {
+    self.keep_person_lock_pinned(sub)
+  } else {
+    self.retry_person_write(sub)
   }
-  self.retry_person_write(sub)
 }
 
 /// The genesis hash of the person's own lock pinned here, "" where none is.
