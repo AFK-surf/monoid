@@ -23,6 +23,7 @@ static int test_fsync(int fd) {
 }
 #define CORE_SECURE_FSYNC(fd) test_fsync(fd)
 #include "core_secure_posix.c"
+#include "core_data_dir.h"
 
 #include <stdio.h>
 
@@ -669,6 +670,37 @@ int main(void) {
   rmdir(root);
   *strrchr(root, '/') = 0;
   rmdir(root);
+  // the data directory a host gives the core (core_data_dir.h): linux_core.c's, so this core opens what the app kept,
+  // and its default the one directory whose shared items are its own (cs_slot's default above)
+  {
+    char dir[600], want[600];
+    unsetenv("MBUI_CORE_DATA");
+    unsetenv("XDG_DATA_HOME");
+    setenv("HOME", "/home/lin", 1);
+    CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/home/lin/.local/share/fail.still.mbui/core"), "the default: %s\n", dir);
+    setenv("XDG_DATA_HOME", "/data/lin", 1);
+    CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/data/lin/fail.still.mbui/core"), "under XDG_DATA_HOME: %s\n", dir);
+    setenv("XDG_DATA_HOME", "data/lin", 1);
+    CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/home/lin/.local/share/fail.still.mbui/core"), "a relative XDG_DATA_HOME ignored: %s\n", dir);
+    setenv("XDG_DATA_HOME", "", 1);
+    CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/home/lin/.local/share/fail.still.mbui/core"), "an empty XDG_DATA_HOME: %s\n", dir);
+    setenv("MBUI_CORE_DATA", "/srv/core", 1);
+    CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/srv/core"), "MBUI_CORE_DATA: %s\n", dir);
+    unsetenv("MBUI_CORE_DATA");
+    unsetenv("XDG_DATA_HOME");
+    unsetenv("HOME");
+    const struct passwd *pw = getpwuid(getuid());
+    if (pw && pw->pw_dir && *pw->pw_dir) {
+      snprintf(want, sizeof want, "%s/.local/share/fail.still.mbui/core", pw->pw_dir);
+      CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, want), "no HOME: the account's own: %s\n", dir);
+    }
+    char small[8], mid[32];
+    setenv("HOME", "/home/lin", 1);
+    CHECK(pion_core_posix_data_dir(small, sizeof small) == -1 && small[0] == '\0', "too long for its room, even the fallback\n");
+    setenv("HOME", "/home/a-home-much-longer-than-its-room", 1);
+    CHECK(pion_core_posix_data_dir(mid, sizeof mid) == -1 && !strcmp(mid, "/tmp/fail.still.mbui/core"), "too long: the fallback: %s\n", mid);
+    CHECK(pion_core_posix_data_dir(NULL, 0) == -1, "no room at all\n");
+  }
   printf("core_secure_posix_test: %s\n", bad ? "FAILED" : "ok");
   return bad;
 }

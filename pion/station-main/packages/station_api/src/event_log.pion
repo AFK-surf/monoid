@@ -4,9 +4,9 @@
 import "base_codec"
 import "station_common"
 
-pub let KEPT_MS : Int64 = 3600000L
-pub let KEPT_MOST : Int = 20000
-pub let KEPT_BYTES : Int = 8388608
+pub let KEPT_MS : Int64 = 14400000L
+pub let KEPT_MOST : Int = 50000
+pub let KEPT_BYTES : Int = 33554432
 
 /// Retention limits for `EventLog`.
 pub val struct EventKeeps {

@@ -197,7 +197,7 @@ test "personal lock R2: what an app from before keeps, or a genesis kept that is
   }
 }
 
-test "personal lock R2: what is kept aside is taken only where it holds; a statement is not signed again here" {
+test "personal lock R2: what is kept aside is taken only where it holds; a statement whose body is not kept here is not signed again" {
   let rt = effect::Runtime::new()
   let pseed = lw_seed(280)
   let h = PlHost::new(pseed)

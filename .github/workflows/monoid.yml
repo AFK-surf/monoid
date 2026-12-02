@@ -19,9 +19,12 @@ jobs:
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
+      GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+      GIT_HTTP_LOW_SPEED_TIME: '20'
     steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-        with: { fetch-depth: 0 } # the web app's build number is the commits in the history
+      - run: bash scripts/git-history.sh main # __BUILD__/build.json count and website/build.mjs origin/main release notes without full blob history
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
       # (the app's page, each of the web app's pages; contains: web and web-beta)

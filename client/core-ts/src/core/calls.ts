@@ -214,6 +214,8 @@ export type Call =
   | { kind: "boardDrafts"; workspace: string; drafts: unknown }
   /// How the person's agents are asked for progress, changed (views/progress.ts): `minutes`, `strength`, one or both.
   | { kind: "progress"; workspace: string; params: Record<string, unknown> }
+  /// Workspace-wide shared settings changed by an owner/admin (views/workspace-settings.ts).
+  | { kind: "workspaceSettings"; workspace: string; params: Record<string, unknown> }
   /// The person's own Git commit identity carried across all workspaces' stations (views/git-identity.ts).
   | { kind: "gitIdentity"; action: "setMine" | "clearMine" | "retry"; workspace: string; params: Record<string, unknown> }
   | { kind: "driveTransfer"; action: "start" | "cancel" | "retry"; params: Record<string, unknown> }
@@ -472,6 +474,10 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     const p = read(params, [["workspace", S, "req"]]);
     return { kind: "progress", workspace: p.workspace as string, params: isObject(params) ? (params as Record<string, unknown>) : {} };
   }
+  if (name === "workspaceSettings.set") {
+    const p = read(params, [["workspace", S, "req"]]);
+    return { kind: "workspaceSettings", workspace: p.workspace as string, params: isObject(params) ? (params as Record<string, unknown>) : {} };
+  }
   if (name === "gitIdentity.setMine" || name === "gitIdentity.clearMine" || name === "gitIdentity.retry") {
     const p = read(params, [["workspace", S, "req"]]);
     return {
@@ -598,7 +604,7 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     // a page the app shows, by its kind alone (use-counts.ts)
     case "client.shown":
       return { kind: "clientShown", page: read(params, [["page", S, "req"]]).page as string };
-    // whether the device's default network is cellular (station/sync.ts `spare`)
+    // whether the device's default network is cellular (taken and let be: no transcript is read but those shown on any)
     case "client.network":
       return { kind: "clientNetwork", cellular: read(params, [["cellular", "bool", "req"]]).cellular as boolean };
     case "client.syncAuth":

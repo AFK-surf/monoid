@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "station_drivers"
 
 import "station_sys"
@@ -134,10 +135,43 @@ fn plan(w : World, data : String, assets : String, port : Int, row : Map[String,
   let kind = match profile.runtime { Some(k) => k; None => return Err("unknown agent runtime") }
   let external = if lent.is_some() { lent } else if runtime == "claude" { claude_token(w,profile)? } else { None }
   let cwd = optional(text_column(row,"cwd")).unwrap_or(text_column(row,"workspace"))
-  let opts = station_drivers::OpenOptions::new(text_column(row,"key"),profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
+  let skey = text_column(row,"key")
+  let opts = station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
+  let instr = match host_connects::comma_memory_by_session(data + "/comma-tasks.json", skey) {
+    Some(cm) => {
+      let mem_path = data + "/agent/MEMORY.md"
+      let mut host_mem = match station_sys::read_file_strict(mem_path) { Ok(b) => b.to_string().trim(); Err(_) => "" }
+      let own_name = match disk_json(w, data + "/mesh/cloud.json") {
+        Ok(c) => { let n = field(c, "name").trim(); if n != "" { n } else { station_sys::hostname() } }
+        Err(_) => station_sys::hostname()
+      }
+      if own_name != "" {
+        let mpath = data + "/agent/skills/machines/" + own_name + ".md"
+        match station_sys::read_file_strict(mpath) {
+          Ok(mb) => {
+            let mt = mb.to_string().trim()
+            if mt != "" {
+              let block = "<station-memory station=\"" + own_name + "\" path=\"" + mpath + "\">\n" + mt + "\n</station-memory>"
+              host_mem = if host_mem != "" { host_mem + "\n\n" + block } else { block }
+            }
+          }
+          Err(_) => ()
+        }
+      }
+      station_drivers::session_instructions(cwd, None, data + "/repos", mem_path, host_mem, "", own_name, true, false, "", comma_memory=Some(cm.content))
+    }
+    None => ""
+  }
   let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
   if runtime=="agy" { install_agy_hook(w,assets,profile.home)? }
-  let spec = station_drivers::build_driver_launch(kind,station_drivers::OpenOptions::{..opts,assets_dir:assets,data_dir:data,station_env:station_environment(),model:optional(text_column(row,"model")),effort:optional(text_column(row,"effort")),fast:fast,speed:optional(text_column(row,"speed")),resume:optional(text_column(row,"runtime_session_id")),external_token:external})?
+  if instr != "" && runtime == "claude" {
+    let inst_path = station_drivers::claude_instructions_file_path(profile.home, skey, "/")
+    let _ = station_sys::mkdir_p(profile.home + "/stillfail")
+    if !station_sys::write_file_atomic(inst_path, instr.to_bytes()) {
+      return Err("cannot write claude instructions file")
+    }
+  }
+  let spec = station_drivers::build_driver_launch(kind,station_drivers::OpenOptions::{..opts,instructions:instr,assets_dir:assets,data_dir:data,station_env:station_environment(),model:optional(text_column(row,"model")),effort:optional(text_column(row,"effort")),fast:fast,speed:optional(text_column(row,"speed")),resume:optional(text_column(row,"runtime_session_id")),external_token:external})?
   if !program_on_path(w, spec.program) { return Err(missing_runtime_error(runtime, spec.program)) }
   Ok((spec,profile.home))
 }

@@ -593,13 +593,18 @@ fn ClientCore::choose_station_presets(self : ClientCore, address : String) -> ba
   }
 }
 
-/// What station `address`'s `presets` topic said (`{ presets, candidates }`), as its stream or a read told it.
+/// What station `address`'s `presets` topic said (`{ presets, candidates, clones }`), as its stream or a read told it:
+/// held, and told to its `presets` topic and to what a chat runs on.
 pub fn ClientCore::set_station_presets(self : ClientCore, address : String, value : base_codec::Json) -> Unit {
   if !self.can_read_station(address) {
     return
   }
+  // (a read asked before this word answering after it is dropped)
+  let _ = self.station_presets_next(address)
+  self.station_presets_refused.remove(address)
   self.station_presets.set(address, value)
   self.choose_changed()
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "presets" && topic_text(t, "station") == address })
 }
 
 /// `#listedBefore`: what station `address` from before lists, where the device holds it is one.

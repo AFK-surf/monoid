@@ -49,6 +49,8 @@ pub enum Request {
   Serving
   Http(Command, host_http::Pending)
   ConnectInbound(host_connects::ConnectInboundEvent)
+  CommaRpc(host_connects::CommaInboundRpc)
+  TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
   PostProgress(String, Bool)
   PublishOverview
   // Real actor-side rig downgrade stop: (due_workspaces_csv, home_ws, rig_only, persons_by_ws_json, reply)

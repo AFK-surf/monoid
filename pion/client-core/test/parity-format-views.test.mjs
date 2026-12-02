@@ -519,6 +519,38 @@ fn handle(world : World, req : base_codec::Json) -> String {
       ])),
     ]))
   }
+  if op == "notice_chat" {
+    // still.fail's notices on a chat's page: folded, a profile's, an account cap's, a runtime not installed under the
+    // message waiting for it, a software failure, what a turn offers (\`notice_shown.pion\`)
+    let st = "ws-demo/st-tokyo"
+    let e = fn(n : Int, kind : String, text : String, extra : String) -> (String, Int, Int, String) {
+      (st, 7, n, "{\\"kind\\":\\"message\\",\\"authorKind\\":\\"" + kind + "\\",\\"author\\":\\"x\\",\\"ts\\":\\"t" + n.to_string() + "\\",\\"text\\":" + base_codec::json_stringify(base_codec::json_str(text)) + ",\\"at\\":" + (n * 1000).to_string() + extra + "}")
+    }
+    let entries = [
+      e(1, "person", "go", ",\\"author\\":\\"alice@still.fail\\",\\"waiting\\":true"),
+      e(2, "ember", "⚠️ 此 station 尚未安装 Codex", ",\\"runtime\\":\\"codex\\""),
+      e(3, "ember", "⚠️ 与模型服务的连接中断，回复即可重试\\n\\n\`\`\`\\nfirst\\n\`\`\`", ""),
+      e(4, "ember", "⚠️ 与模型服务的连接中断，回复即可重试", ""),
+      e(5, "ember", "⚠️ 账号认证失败：重新登录", ",\\"profile\\":\\"p1\\""),
+      e(6, "ember", "⏳ 排队中：账号「a@example.com」已达并发上限（8/8），有空位后自动启动。回复或点重试可插队，也可在账号设置调整上限", ""),
+      e(7, "ember", "⚠️ Codex 更新失败：网络错误", ""),
+      e(8, "ember", "⚠️ 本轮出错：boom", ""),
+    ]
+    let db = make_mem_db([], [], [], entries, [], [])
+    let meta = match base_codec::json_parse("{\\"agents\\":[{\\"key\\":\\"k\\",\\"pending\\":1,\\"lastTurn\\":{\\"kind\\":\\"input\\",\\"declared\\":null,\\"startedAt\\":8,\\"outcome\\":\\"failed\\",\\"detail\\":\\"other: session_cap\\",\\"endedAt\\":9,\\"about\\":{\\"thread\\":7,\\"seq\\":6,\\"ts\\":\\"t6\\"}}}]}") {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(x) => panic(x)
+    }
+    let ov = match base_codec::json_parse("{\\"feedback\\":true,\\"profiles\\":[{\\"id\\":\\"p1\\",\\"name\\":\\"Work\\"}],\\"updates\\":[{\\"id\\":\\"codex\\",\\"name\\":\\"Codex\\",\\"updatable\\":true,\\"repairable\\":true,\\"state\\":\\"failed\\",\\"message\\":\\"npm ERR\\"}]}") {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(x) => panic(x)
+    }
+    let chat_v = match views::project_chat(db, store::MdStore::new(db, st), st, 7, "alice@still.fail", 1795460000000L, lang="zh", chat_meta=Some(meta), notices=Some(views::NoticeContext::new(ov, true, "still.fail"))) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(x) => panic(x.message)
+    }
+    return base_codec::json_stringify(base_codec::json_obj([("ok", chat_v)]))
+  }
   base_codec::json_stringify(base_codec::json_obj([("err", base_codec::json_str("unknown op: " + op))]))
 }
 
@@ -780,7 +812,29 @@ test("Real SQLite 3,000-row EXPLAIN QUERY PLAN: marks_view hits chat_marks parti
   db.close();
 });
 
-test("TS markdown.ts parse() vs compiled Pion parse_md_ast (14 structural vectors, 0 diffs)", () => {
+test("Real Pion project_chat with still.fail's notices conforms strictly to TOPIC_SHAPES.chat, nothing stripped", () => {
+  const [resp] = callDriver([{ op: "notice_chat", args: {} }]);
+  // (its agents as its row lists them, which the notices read: `build_chat_agent` says a session in fewer fields than
+  // \`Session\` asks, apart from the notices, so they are left out of this check)
+  const chat = { ...resp.ok, agents: [] };
+  const res = conform(TOPIC_SHAPES.chat, chat);
+  assert.ok("ok" in res, `notices' ChatView failed conform: ${res.error}`);
+  assert.deepEqual(res.ok, chat, "conform stripped or changed nothing of the notices");
+  const ms = chat.messages;
+  const words = ms.map((m) => m.notice?.words ?? null);
+  assert.deepEqual(ms[0].blocked, { runtime: "codex", state: "failed", title: "无法安装 Codex", detail: "npm ERR", action: "重试" }, "the runtime not installed said under the message waiting for it");
+  assert.equal(words.includes("此 station 尚未安装 Codex"), false, "and gone as a notice of its own");
+  const folded = ms.find((m) => m.notice?.count !== undefined);
+  assert.equal(folded.notice.count, 2);
+  assert.equal(folded.notice.lastSeq, 4);
+  const cap = ms.find((m) => m.notice?.short !== undefined);
+  assert.equal(cap.notice.againSession, "k", "the account cap's notice offers 重试 (#9842)");
+  assert.equal(ms.find((m) => m.notice?.profileAction !== undefined).notice.words, "「Work」认证失败");
+  assert.equal(ms.find((m) => m.notice?.software !== undefined).notice.software.kind, "repair");
+  assert.equal(ms.at(-1).reportable, true);
+});
+
+test("TS markdown.ts parse() vs compiled Pion parse_md_ast (16 structural vectors, 0 diffs)", () => {
   function expandTsMd(node, source) {
     if (typeof node === "string") return node;
     if (Array.isArray(node) && typeof node[0] === "number" && typeof node[1] === "number") {
@@ -823,6 +877,9 @@ test("TS markdown.ts parse() vs compiled Pion parse_md_ast (14 structural vector
     "[docs](https://still.fail/docs \"Docs\") and [https://still.fail/bare](https://still.fail/bare)",
     "Visit https://still.fail/guide and （https://still.fail/zh）继续",
     "Above\n\n---\n\nBelow",
+    // what each link is to (`refLinks.ts` `linkTo`): a web service's never a chat's (#9845)
+    "打开 [监控面板](https://app.still.fail/o/ws1/st1/c-1?service=job_1) 或 https://app.still.fail/o/ws1/st1/c-1?service=job_1，见 [对话](https://app.still.fail/o/ws1/st1/c-1)",
+    "[s](https://app.still.fail/w/ws1/s/st1/screen/browser%3Atab1) [t](/w/ws1/s/st1/terminal/term-1) [adb](/w/ws1/s/st1/adb) https://github.com/a/b/pull/12 https://github.com/a/b/actions/runs/3",
   ];
 
   const reqs = mdVectors.map((text) => ({ op: "parse_md_ast", args: { text } }));

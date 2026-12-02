@@ -178,6 +178,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     if st.length() > 0 {
       self.read_memory_doc(st)
     }
+  } else if topic.name == "memberships" {
+    self.memberships_shown(topic)
   } else if topic.name == "presets" {
     // (read each time shown: the folders offered move as chats work)
     let st = topic_text(topic, "station")
@@ -198,6 +200,7 @@ fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
   self.read_station_memory("screens", st)
   self.read_station_memory("terminals", st)
   self.station_choices_opened(st)
+  self.memberships_station_back(st)
   // (this person's chats' grants of their phone, read whole as the station is reached: `adb.ts` `readGrants`)
   if self.adb_owner_at(st).is_some() {
     self.adb_read_grants_k(st, fn() -> Unit { () })
@@ -236,5 +239,7 @@ fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit 
     self.search_hidden(topic)
   } else if topic.name == "drive" {
     self.drive_watch_hidden(topic)
+  } else if topic.name == "memberships" {
+    self.memberships_hidden(topic)
   }
 }

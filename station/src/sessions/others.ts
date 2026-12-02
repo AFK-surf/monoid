@@ -248,8 +248,18 @@ export function resolveDeliveryTarget(hub: Hub, senderKey: string, to: string, h
 /// The key a thread goes by where it is shared (xshare/index.ts): its own session's, else its first agent's.
 const chatKeyOf = (hub: Hub, t: ThreadRow) => t.home ?? hub.store.threadSessions(t.id)[0]?.session ?? "";
 
-/// The chats session `key` is in, by the keys they are shared by.
-const chatsOf = (hub: Hub, key: string) => new Set([key, ...hub.store.sessionThreads(key).map((t) => chatKeyOf(hub, t.thread))]);
+/// The one chat a share by key `key` gives another workspace (store.ts shareThread): that chat alone, never the other
+/// conversations its agent takes part in. One of another workspace reads, writes and fetches the files of that chat and
+/// nothing else (no execution history either).
+export function shareThreadOf(hub: Hub, key: string): ThreadRow | null {
+  return hub.store.shareThread(key);
+}
+
+/// The key thread `t` is shared by, where a share by it gives that very thread (shareThreadOf); null where none can.
+function shareKeyOf(hub: Hub, t: ThreadRow): string | null {
+  const key = chatKeyOf(hub, t);
+  return key !== "" && shareThreadOf(hub, key)?.id === t.id ? key : null;
+}
 
 /// Effective workspace of session `key` on `hub` (its recorded `ws`, falling back to the hub's home workspace).
 export function sessionWorkspace(hub: Hub, key: string): string {
@@ -269,12 +279,16 @@ export function inTargetWorkspace(hub: Hub, key: string, targetWs: string | null
   return home === null || home === targetWs;
 }
 
-/// Whether session `key`'s chat is shared with workspace `ws` (without extending share TTL).
+/// Whether the chat session `key`'s share gives (shareThreadOf) is shared with workspace `ws` (without extending share
+/// TTL). A share of another conversation the session takes part in does not count.
 export function isSharedWith(hub: Hub, key: string, ws: string, write = false): boolean {
-  return [...chatsOf(hub, key)].some((c) => {
-    const share = hub.store.chatShare(c);
-    return share !== null && share.to.some((t) => t.workspace === ws) && (!write || share.write);
-  });
+  return sharedTo(hub, key, ws, write) && shareThreadOf(hub, key) !== null;
+}
+
+/// Whether the chat shared by key `chat` (chatKeyOf) is shared with workspace `ws` (to write in: shared to write).
+function sharedTo(hub: Hub, chat: string, ws: string, write = false): boolean {
+  const share = hub.store.chatShare(chat);
+  return share !== null && share.to.some((t) => t.workspace === ws) && (!write || share.write);
 }
 
 /// Whether workspace `ws` may reach session `key`'s chat: one of that workspace's, or one
@@ -282,12 +296,9 @@ export function isSharedWith(hub: Hub, key: string, ws: string, write = false): 
 /// null: any.
 export function reachable(hub: Hub, key: string, ws: string | null, write = false): boolean {
   if (ws === null || hub.inWorkspace(key, ws)) return true;
-  const shared = [...chatsOf(hub, key)].filter((c) => {
-    const share = hub.store.chatShare(c);
-    return share !== null && share.to.some((t) => t.workspace === ws) && (!write || share.write);
-  });
-  for (const c of shared) hub.store.usedChatShare(c, [ws]);
-  return shared.length > 0;
+  if (!isSharedWith(hub, key, ws, write)) return false;
+  hub.store.usedChatShare(key, [ws]);
+  return true;
 }
 
 /// Validates and resolves a delivery (`session.message` / `session.put`) hitting a handed-over session.
@@ -484,18 +495,19 @@ export async function forPeer(hub: Hub, peer: string, request: Json, ws: string 
 /// The chats (by the session keys their links name) a session.* request of another station reads or writes in: what
 /// must be shared with its workspace when it is not this one's (xshare/index.ts).
 export function chatsTouched(hub: Hub, request: Json): string[] {
-  const keyOf = (t: ThreadRow) => chatKeyOf(hub, t);
-  const ofSession = (key: string) => hub.store.sessionThreads(key).map((t) => keyOf(t.thread));
+  // (a share gives one chat, shareThreadOf: a session by its own key only, a conversation only where its key gives it)
+  const ofNamed = (what: Named) => {
+    const key = what.type === "session" ? (shareThreadOf(hub, what.key) === null ? null : what.key) : shareKeyOf(hub, what.thread);
+    return key === null ? [] : [key];
+  };
   switch (request?.method) {
     case READ: {
-      const what = named(hub, String(request?.args?.chat ?? ""));
-      if (request?.tool === "chat_read") return [keyOf(what.type === "thread" ? what.thread : sessionThreadOf(hub, what.key).thread)];
-      return what.type === "session" ? ofSession(what.key) : [keyOf(what.thread)];
+      // Execution history spans every conversation of a session: never another workspace's to read.
+      if (request?.tool !== "chat_read") return [];
+      return ofNamed(named(hub, String(request?.args?.chat ?? "")));
     }
-    case "session.file": {
-      const what = named(hub, String(request?.chat ?? ""));
-      return what.type === "session" ? ofSession(what.key) : [keyOf(what.thread)];
-    }
+    case "session.file":
+      return ofNamed(named(hub, String(request?.chat ?? "")));
     case "session.put":
     case "session.message": {
       const to = typeof request?.to === "string" ? request.to : "";
@@ -506,14 +518,10 @@ export function chatsTouched(hub: Hub, request: Json): string[] {
       if (handed !== null) {
         const handedEffectiveWs = handed.ws ?? (typeof hub.wsOf === "function" ? hub.wsOf(null) : null);
         if (handedEffectiveWs !== null && handedEffectiveWs !== targetWs) return [];
-        try {
-          return [keyOf(sessionThreadOf(hub, to).thread)];
-        } catch {
-          return [to];
-        }
+        return [to];
       }
       if (!inTargetWorkspace(hub, to, targetWs)) return [];
-      return [keyOf(sessionThreadOf(hub, to).thread)];
+      return shareThreadOf(hub, to) === null ? [] : [to];
     }
   }
   return [];
@@ -569,7 +577,7 @@ export function named(hub: Hub, given: string, ws: string | null = null, write =
       throw new Error(`${reference} names session ${key}, which is not in workspace ${there}`);
     }
     if (known && !reachable(hub, key, ws, false) && there !== null && there !== ws) {
-      if (ws !== null && [...chatsOf(hub, key)].some((c) => hub.store.chatShareLapsed(c, [ws]))) throw new Error(`${reference} is a chat of another workspace: ${LAPSED}`);
+      if (ws !== null && hub.store.chatShareLapsed(key, [ws])) throw new Error(`${reference} is a chat of another workspace: ${LAPSED}`);
       throw new Error(`${reference} is a chat of another workspace: that chat is not shared with your workspace`);
     }
     if (!known || !reachable(hub, key, ws, false)) throw new Error(`${reference} names session ${key}, which is not on this station (it may be another station's, or deleted)`);
@@ -835,17 +843,24 @@ export async function chatRead(hub: Hub, key: string, args: Args, seen: Attachme
     thread = what.thread;
     connect = hub.store.threadSessions(thread.id)[0]?.connect ?? "";
   } else {
-    const found = sessionThreadOf(hub, what.key);
+    // One of another workspace reads the chat the share gives (`named` checked it is shared with it), and is told
+    // nothing of the other conversations the session takes part in.
+    const outside = ws !== null && !hub.inWorkspace(what.key, ws);
+    const shared = outside ? shareThreadOf(hub, what.key) : null;
+    if (outside && shared === null) throw new Error(`${reference} is a chat of another workspace: that chat is not shared with your workspace`);
+    const found = shared !== null ? { thread: shared, connect: hub.store.threadSessions(shared.id)[0]?.connect ?? "" } : sessionThreadOf(hub, what.key);
     [thread, connect] = [found.thread, found.connect];
     const recent = hub.store.recentSessionThreads(what.key);
-    const others = threadsToldOf(hub, what.key, { threads: recent.threads.filter((t) => t.thread.id !== found.thread.id), more: recent.more });
+    const others = outside ? [] : threadsToldOf(hub, what.key, { threads: recent.threads.filter((t) => t.thread.id !== found.thread.id), more: recent.more });
     if (others.length > 0) note = `\n(Session ${what.key} also takes part in ${others.join(", ")}; read them with chat_read chat=<address>.)`;
   }
   const address = threadAddress(thread.channel, thread.threadTs);
   const text = await threadHistory(hub, key, thread, connect, address, args, seen);
   const agents = hub.store.threadSessions(thread.id).map((m) => m.session);
   const link = agents[0] ? hub.link(agents[0]) : undefined;
-  return `Conversation ${address}${link ? ` (${link})` : ""}; its agents: ${agents.length === 0 ? "none" : agents.join(", ")}.\n${text}${note}`;
+  // (to another workspace by how many: an agent's key may name where it began, a chat not shared with it)
+  const who = agents.length === 0 ? "none" : what.type === "session" && ws !== null && !hub.inWorkspace(what.key, ws) ? String(agents.length) : agents.join(", ");
+  return `Conversation ${address}${link ? ` (${link})` : ""}; its agents: ${who}.\n${text}${note}`;
 }
 
 /// session_history: what a session's agent did (its execution history, as the pages show it), from its transcript; of
@@ -874,6 +889,8 @@ export async function sessionHistory(hub: Hub, args: Args, ws: string | null): P
   const before = given !== null ? (Number.isNaN(given) ? 0 : Math.trunc(Math.max(0, given))) : entry !== null ? entry + 1 + Math.floor(limit / 2) : Number.MAX_SAFE_INTEGER;
   const row = hub.store.getSession(session);
   if (!row) throw new Error(`unknown session ${session}`);
+  // It spans every conversation the session takes part in, where a share gives one chat (shareThreadOf).
+  if (ws !== null && !hub.inWorkspace(session, ws)) throw new Error(`${reference} is a chat of another workspace: its execution history is not shared with your workspace; read the chat itself with chat_read`);
   const read = await hub.live.page(session, before, limit);
   if (!read || read.end === 0) return `Session ${session} has no execution history yet.`;
   const { start, entries, end: total } = read;

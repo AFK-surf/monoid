@@ -80,6 +80,8 @@ struct Harness {
   // (`workspace_pref` rows, by `<workspace>\u{1}<key>`, and stations' overviews, by address)
   prefs : Map[String, String]
   overviews : Map[String, String]
+  // (rows read by a statement whole, by the statement: a chat's entries, its thread, its row)
+  canned : Map[String, Array[base_codec::Json]]
 }
 
 fn param_text(params : Array[base_codec::Json], i : Int) -> String {
@@ -165,6 +167,15 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
         }
       }
     }
+  } else if self.canned.get(stmt).is_some() {
+    match self.canned.get(stmt) {
+      Some(rs) => {
+        for r in rs {
+          rows.push(r)
+        }
+      }
+      None => ()
+    }
   } else if stmt == "SELECT id, json, confirmed FROM workspace ORDER BY id" {
     let ids = self.workspaces.keys()
     ids.sort()
@@ -194,7 +205,7 @@ fn Harness::new() -> Harness {
     fn(op : String, args : base_codec::Json) -> shell::AskResult { holder[0].sql(op, args) },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new() }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), canned: Map::new() }
   holder.push(h)
   h
 }
@@ -732,7 +743,6 @@ test "runtime: the connect wizard and the add-profile pages told again as the wo
   runtime_integration_must(emitted("{\"id\":42,") >= 1 && emitted("{\"id\":43,") >= 1, "both told: " + emitted_text())
 }
 
-
 test "runtime: adbShare and adbCard are the core's, no stand-in: what is kept on the device read, the switch kept, told again with the account" {
   let h = Harness::new()
   let sess = signed_in_session(h)
@@ -804,4 +814,43 @@ test "runtime: a view and a streamed part held open over the linked station's me
   send(h, sess, "{\"id\":22,\"call\":\"farview.send\",\"params\":{\"view\":\"v1\"}}")
   runtime_integration_must(emitted("{\"id\":22,\"error\":{\"code\":\"invalid_params\"") == 1, "no bytes: " + emitted_text())
   let _ = drain_and_emit(sess)
+}
+
+test "runtime: memberships and stationDiag are the core's: the workspace's cloud list read as it commits, the station's stream as it drains" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":30,\"subscribe\":{\"topic\":\"memberships\",\"station\":\"" + st1 + "\"}}")
+  runtime_integration_must(
+    emitted("\"id\":30,\"value\"") == 1 && emitted("当前云端版本暂不支持") == 1,
+    "a cloud from before its list said so: " + emitted_text(),
+  )
+  // the workspace read again with the cloud's list: told, no station asked for it (its link is not up)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) {
+    Some(c) =>
+    h.reply(
+      c,
+      200,
+      "{\"id\":\"" + IT_WS1 + "\",\"name\":\"W\",\"rev\":2,\"members\":[{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"role\":\"owner\"}]," +
+      "\"stations\":[{\"id\":\"" + IT_ST1 + "\",\"name\":\"S0\",\"online\":true}],\"station_memberships\":[{\"id\":\"" + IT_ST1 + "\",\"workspaces\":[" +
+      "{\"workspace_name\":\"W\",\"home\":true,\"here\":true,\"owners\":[{\"name\":\"Alice\",\"email\":\"alice@example.com\"}]}," +
+      "{\"workspace_name\":\"Lab\",\"home\":false,\"owners\":[{\"name\":\"Bob\",\"email\":\"bob@example.com\"}]}]}]}",
+    )
+    None => panic("no GET /v1/workspaces held")
+  }
+  let _ = h.rt.run_ready()
+  runtime_integration_must(emitted("Bob (bob@example.com)") == 1 && emitted("\"id\":30,\"value\"") == 2, "the cloud's list told once: " + emitted_text())
+  // the station's stream missing: its diagnostics told as the runtime drains it
+  send(h, sess, "{\"id\":31,\"subscribe\":{\"topic\":\"stationDiag\",\"station\":\"" + st1 + "\"}}")
+  runtime_integration_must(emitted("\"id\":31,\"value\"") == 1, "diagnostics: " + emitted_text())
+  sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(st1, sync::ConnectionState::Reconnecting(2000)))
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(emitted("已连续失败 1 次") >= 1, "a miss told: " + emitted_text())
+  runtime_integration_must(!is_station_online(sess, st1), "the stream not up")
 }

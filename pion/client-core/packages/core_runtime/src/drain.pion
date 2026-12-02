@@ -109,6 +109,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
             _ => false
           }
           sess.station_online.set(st, connected)
+          sess.core.note_station_link(st, state)
           all_chats_dirty = true
           refresh_chats = true
           refresh_chat = true
@@ -128,6 +129,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           // (what was classified from here and is done: shown as the station says it from now on)
           sess.core.classify_rows_changed(st)
           refresh_chats = true
+          // (a chat's page says what its row's agents' last turns offer on the notices they name)
+          refresh_chat = true
           refresh_marks = true
           if ids.length() == 0 {
             all_chats_dirty = true
@@ -151,6 +154,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           refresh_chat = true
         } else if kind == "overview" {
           refresh_stations = true
+          // (a chat's notices are said with its station's overview: `feedback`, `continueFailed`, `updates`)
+          refresh_chat = true
         } else if kind == "pending_chat" || kind == "pending_made" {
           refresh_chats = true
           all_chats_dirty = true

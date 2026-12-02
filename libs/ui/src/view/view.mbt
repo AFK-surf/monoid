@@ -2755,16 +2755,21 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
 ///|
 /// The node, where the handle is on one that lives (not let go, its index not made again since): where every use of a
 /// handle begins, so that one on a node let go does nothing.
-fn View::live(self : View) -> Node? {
-  if self.at < 0 || self.at >= self.tree.nodes.length() {
+fn Tree::live_node_at(self : Tree, at : Int, gen : Int) -> Node? {
+  if at < 0 || at >= self.nodes.length() {
     return None
   }
-  let n = self.tree.nodes[self.at]
-  if n.live && n.gen == self.gen {
+  let n = self.nodes.unsafe_get(at)
+  if n.live && n.gen == gen {
     Some(n)
   } else {
     None
   }
+}
+
+///|
+fn View::live(self : View) -> Node? {
+  self.tree.live_node_at(self.at, self.gen)
 }
 
 ///|
@@ -10140,8 +10145,8 @@ fn Tree::takes_off(self : Tree, n : Node) -> Unit {
 
 ///|
 /// What its on_drag set going ended (said anew, let go): a hold on it its own again (Tree::yields), whatever said it.
-fn View::drag_ended(self : View) -> Unit {
-  let n = self.tree.nodes[self.at]
+fn Tree::drag_ended_at(self : Tree, at : Int) -> Unit {
+  let n = self.nodes[at]
   n.yields = false
   match n.drag_end {
     Some(end) => {
@@ -10150,6 +10155,11 @@ fn View::drag_ended(self : View) -> Unit {
     }
     None => ()
   }
+}
+
+///|
+fn View::drag_ended(self : View) -> Unit {
+  self.tree.drag_ended_at(self.at)
 }
 
 ///|
@@ -11497,10 +11507,16 @@ fn Node::let_go_held(self : Node) -> Unit {
 /// Lets it go: what it holds first, then its scope stopped (what it was made with: its bindings, its effects, their
 /// cleanups run), what goes with it run, its callback and measure dropped, its index free.
 fn View::let_go(self : View) -> Unit {
-  guard self.live() is Some(n) else { return }
-  let letting_len = self.tree.letting.length()
+  self.tree.let_go_at(self.at, self.gen)
+}
+
+///|
+/// Handle-free subtree teardown for `View::let_go`: avoids allocating a `View` wrapper for every child during teardown.
+fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
+  guard self.live_node_at(at, gen) is Some(n) else { return }
+  let letting_len = self.letting.length()
   let in_subtree = letting_len > 0 &&
-    (self.tree.letting[letting_len - 1] == n.parent || self.tree.letting.contains(n.parent))
+    (self.letting[letting_len - 1] == n.parent || self.letting.contains(n.parent))
   let pre = n.before_let_go
   n.before_let_go = None
   if !in_subtree {
@@ -11509,93 +11525,93 @@ fn View::let_go(self : View) -> Unit {
       None => ()
     }
   }
-  guard self.live() is Some(_) else { return }
+  guard self.live_node_at(at, gen) is Some(_) else { return }
   // (on a flight's way, or one of an id: that flight over, its id counted no more, shared.mbt)
-  self.tree.share_let_go(self.at)
-  guard self.live() is Some(_) else { return }
+  self.share_let_go(at)
+  guard self.live_node_at(at, gen) is Some(_) else { return }
   // (what the pointer is over let go of, it or one it holds: pointed at what holds it that takes the pointer there
   // instead, or no more where none does, View::pointed_in; what it is over then the host's to find again, as what takes
   // it changed)
-  if !in_subtree && self.tree.pointed_within_at(self.at) {
-    self.tree.pointed_to(self.tree.pointed_fallback_above(self.at))
+  if !in_subtree && self.pointed_within_at(at) {
+    self.pointed_to(self.pointed_fallback_above(at))
   }
-  guard self.live() is Some(_) else { return }
+  guard self.live_node_at(at, gen) is Some(_) else { return }
   // (the focus on it or any descendant: let go of before kids clear n.parent, what has it told once)
   if !in_subtree {
-    self.tree.focus_lost_in(self.at)
+    self.focus_lost_in(at)
   }
-  guard self.live() is Some(n) else { return }
+  guard self.live_node_at(at, gen) is Some(n) else { return }
   // (mark dead and detach from its live parent before running any child/owner/drop callbacks: a callback such as a
   // closing menu's `gone` may synchronously tear down this node's parent and recycle that slot into an unrelated live
   // subtree, so `inputs_count`, `marked_up` and `order_taken_out` must run against the real parent first, and `n.live`
   // must already be false so no callback can re-enter `let_go` on this node)
   n.live = false
   let parent = n.parent
-  self.tree.inherit_ancestor_sleep(self.at, self.gen, parent)
+  self.inherit_ancestor_sleep(at, gen, parent)
   if !in_subtree {
     if parent >= 0 {
-      match self.tree.nodes[parent].kids.search(self.at) {
-        Some(i) => self.tree.nodes[parent].kids.remove(i) |> ignore
+      match self.nodes[parent].kids.search(at) {
+        Some(i) => self.nodes[parent].kids.remove(i) |> ignore
         None => ()
       }
       if n.inputs_in != 0 {
-        self.tree.inputs_count(parent, -n.inputs_in)
+        self.inputs_count(parent, -n.inputs_in)
       }
-      self.tree.marked_up(parent, true, true, false, false, true)
+      self.marked_up(parent, true, true, false, false, true)
     }
-    self.tree.order_taken_out(self.at, self.gen, parent)
-    self.tree.hits_bump()
+    self.order_taken_out(at, gen, parent)
+    self.hits_bump()
   }
   n.parent = -1
-  if self.tree.rooming >= 0 {
-    self.tree.room_marks_invalidate()
+  if self.rooming >= 0 {
+    self.room_marks_invalidate()
   }
   n.inputs_own = false
   n.inputs_in = 0
   // (what it holds as this begins, each by its handle: one's going may take another out of it (View::lives_with, the
   // tip of a row held beside it in one layer), which is then let go already, its handle on nothing)
   if n.kids.length() == 1 {
-    let k = self.tree.handle(n.kids[0])
+    let kid_at = n.kids.unsafe_get(0)
+    let kid_gen = self.nodes.unsafe_get(kid_at).gen
     n.kids.clear()
-    self.tree.letting.push(self.at)
-    k.let_go()
-    self.tree.letting.unsafe_pop() |> ignore
+    self.letting.push(at)
+    self.let_go_at(kid_at, kid_gen)
+    self.letting.unsafe_pop() |> ignore
   } else if !n.kids.is_empty() {
     let base = let_go_kids_at.length()
     for k in n.kids {
       let_go_kids_at.push(k)
-      let_go_kids_gen.push(self.tree.nodes[k].gen)
+      let_go_kids_gen.push(self.nodes.unsafe_get(k).gen)
     }
     n.kids.clear()
     let end = let_go_kids_at.length()
     // (what it holds goes out of the order with it, its run whole: none of theirs taken out by itself)
-    self.tree.letting.push(self.at)
+    self.letting.push(at)
     for i = base; i < end; i = i + 1 {
-      let h : View = { tree: self.tree, at: let_go_kids_at.unsafe_get(i), gen: let_go_kids_gen.unsafe_get(i) }
-      h.let_go()
+      self.let_go_at(let_go_kids_at.unsafe_get(i), let_go_kids_gen.unsafe_get(i))
     }
-    self.tree.letting.unsafe_pop() |> ignore
+    self.letting.unsafe_pop() |> ignore
     let_go_kids_at.truncate(base)
     let_go_kids_gen.truncate(base)
   }
   if n.on_back is Some(_) || n.on_back_step is Some(_) {
-    match self.tree.backs.search(self.at) {
-      Some(i) => self.tree.backs.remove(i) |> ignore
+    match self.backs.search(at) {
+      Some(i) => self.backs.remove(i) |> ignore
       None => ()
     }
   }
   if n.on_forward is Some(_) || n.on_forward_step is Some(_) {
-    match self.tree.forwards.search(self.at) {
-      Some(i) => self.tree.forwards.remove(i) |> ignore
+    match self.forwards.search(at) {
+      Some(i) => self.forwards.remove(i) |> ignore
       None => ()
     }
   }
   // (a modal layer let go: what it kept from taking input, wherever it is held, told anew, as its being said off does)
-  if !self.tree.modals.is_empty() {
-    match self.tree.modals.search(self.at) {
+  if !self.modals.is_empty() {
+    match self.modals.search(at) {
       Some(i) => {
-        self.tree.modals.remove(i) |> ignore
-        self.tree.modals_told()
+        self.modals.remove(i) |> ignore
+        self.modals_told()
       }
       None => ()
     }
@@ -11618,7 +11634,7 @@ fn View::let_go(self : View) -> Unit {
   // (where it takes a finger let go of with it: what read it told at once, following what it read no more)
   n.takes = None
   if !n.takes_units.is_empty() || n.takes_ver is Some(_) {
-    self.tree.takes_off(n)
+    self.takes_off(n)
     n.takes_ver = None
   }
   // (each taken out before any is run: one may say another of it again, or let go of one)
@@ -11670,7 +11686,7 @@ fn View::let_go(self : View) -> Unit {
   n.top_row = false
   n.moves_window = false
   n.on_menu = None
-  self.tree.buttons_clear_at(self.at)
+  self.buttons_clear_at(at)
   n.on_wheel = None
   n.on_key = None
   n.on_back = None
@@ -11679,37 +11695,37 @@ fn View::let_go(self : View) -> Unit {
   n.on_forward_step = None
   n.forward_when = None
   // (a back gesture it held: let go of with it, nothing more told it)
-  match self.tree.backing {
-    Some((b, _)) if b.at == self.at && b.gen == self.gen => self.tree.backing = None
+  match self.backing {
+    Some((b, _)) if b.at == at && b.gen == gen => self.backing = None
     _ => ()
   }
-  match self.tree.forwarding {
-    Some((f, _)) if f.at == self.at && f.gen == self.gen => self.tree.forwarding = None
+  match self.forwarding {
+    Some((f, _)) if f.at == at && f.gen == gen => self.forwarding = None
     _ => ()
   }
   if n.said is Some(_) || n.hosted || n.scroll_held >= 0 {
-    self.tree.kids_seek_invalidate()
+    self.kids_seek_invalidate()
   }
   n.said = None
   n.said_hidden = false
   if n.look.pivot.drawn() {
-    self.tree.drawn_pivots_add(-1)
+    self.drawn_pivots_add(-1)
     n.look.pivot = default_pivot
   }
   if n.behind {
-    self.tree.behind_set -= 1
+    self.behind_set -= 1
   }
   if n.transitions_only {
-    self.tree.transitions_only_set -= 1
+    self.transitions_only_set -= 1
   }
   n.transitions_only = false
   n.behind = false
   if n.default_press {
-    self.tree.defaults_set -= 1
+    self.defaults_set -= 1
   }
   n.default_press = false
   if n.bones != 0L {
-    self.tree.bones_set -= 1
+    self.bones_set -= 1
   }
   n.bones = 0L
   n.bone_whole = false
@@ -11752,37 +11768,37 @@ fn View::let_go(self : View) -> Unit {
   n.points = false
   n.points_said = false
   n.bar_near_cell = None
-  self.drag_ended()
+  self.drag_ended_at(at)
   n.on_drag = None
   n.drags_whole = false
   n.drag_captures = false
   n.drag_said = n.drag_said + 1
   n.takes = None
   // (held: let go of with it, nothing more told it, nothing of it handed to what is made in its place)
-  match self.tree.held {
-    Some(h) if h.at == self.at && h.gen == self.gen => self.tree.held_to(None)
+  match self.held {
+    Some(h) if h.at == at && h.gen == gen => self.held_to(None)
     _ => ()
   }
   n.flex.measure = None
   n.flex.room = false
   n.flex.children_cut(0)
   n.flex.holds_gone = false
-  self.tree.rest_scope_dispose(self.at, self.gen)
-  self.tree.press_shown_drop(self.at, self.gen)
+  self.rest_scope_dispose(at, gen)
+  self.press_shown_drop(at, gen)
   n.content = None
-  self.tree.draws_rev = self.tree.draws_rev + 1
-  self.tree.draws_any_rev = self.tree.draws_any_rev + 1
-  if self.tree.hosting == self.at {
-    self.tree.hosting = -1
+  self.draws_rev = self.draws_rev + 1
+  self.draws_any_rev = self.draws_any_rev + 1
+  if self.hosting == at {
+    self.hosting = -1
   }
   // (what it holds of its own let go now, not when its index is next made: its words, runs, shapes, picture, the
   // signals and the functions it was given, and all they hold. Nothing reads them of an index let go (a handle on it
   // finds nothing), and Tree::made sets each again; what counts on how it was set (behind_set, bones_set…) put back
   // above)
   n.let_go_held()
-  self.tree.removed.push({ at: self.at, gen: self.gen })
-  self.tree.free.push(self.at)
-  self.tree.work.let_go = self.tree.work.let_go + 1
+  self.removed.push({ at, gen })
+  self.free.push(at)
+  self.work.let_go = self.work.let_go + 1
 }
 
 ///|
@@ -11790,64 +11806,69 @@ fn View::let_go(self : View) -> Unit {
 /// post-order teardown of live subscriptions, `stop`/`props`/`drops` (`View::owns` and topic releases), and tree-level
 /// counters, deferring heavy slot/flex/host cleanup to `Tree::drain_parked_garbage`.
 fn View::retire_parked(self : View) -> Unit {
-  guard self.live() is Some(_) else { return }
-  self.tree.share_let_go(self.at)
-  guard self.live() is Some(n) else { return }
+  self.tree.retire_parked_at(self.at, self.gen)
+}
+
+///|
+fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
+  guard self.live_node_at(at, gen) is Some(_) else { return }
+  self.share_let_go(at)
+  guard self.live_node_at(at, gen) is Some(n) else { return }
   n.live = false
   let parent = n.parent
-  self.tree.inherit_ancestor_sleep(self.at, self.gen, parent)
-  if parent >= 0 && self.tree.nodes[parent].live {
-    let p = self.tree.nodes[parent]
-    match p.kids.search(self.at) {
+  self.inherit_ancestor_sleep(at, gen, parent)
+  if parent >= 0 && self.nodes[parent].live {
+    let p = self.nodes[parent]
+    match p.kids.search(at) {
       Some(i) => p.kids.remove(i) |> ignore
       None => ()
     }
     if n.inputs_in != 0 {
-      self.tree.inputs_count(parent, -n.inputs_in)
+      self.inputs_count(parent, -n.inputs_in)
     }
   }
   n.parent = -1
-  if self.tree.rooming >= 0 {
-    self.tree.room_marks_invalidate()
+  if self.rooming >= 0 {
+    self.room_marks_invalidate()
   }
   n.inputs_own = false
   n.inputs_in = 0
   if n.kids.length() == 1 {
-    let k = self.tree.handle(n.kids[0])
+    let kid_at = n.kids.unsafe_get(0)
+    let kid_gen = self.nodes.unsafe_get(kid_at).gen
     n.kids.clear()
-    k.retire_parked()
+    self.retire_parked_at(kid_at, kid_gen)
   } else if !n.kids.is_empty() {
     let base = let_go_kids_at.length()
     for k in n.kids {
       let_go_kids_at.push(k)
-      let_go_kids_gen.push(self.tree.nodes[k].gen)
+      let_go_kids_gen.push(self.nodes.unsafe_get(k).gen)
     }
     n.kids.clear()
     let end = let_go_kids_at.length()
     for i = base; i < end; i = i + 1 {
-      let h : View = { tree: self.tree, at: let_go_kids_at.unsafe_get(i), gen: let_go_kids_gen.unsafe_get(i) }
-      h.retire_parked()
+      self.retire_parked_at(let_go_kids_at.unsafe_get(i), let_go_kids_gen.unsafe_get(i))
     }
     let_go_kids_at.truncate(base)
     let_go_kids_gen.truncate(base)
   }
   if n.on_back is Some(_) || n.on_back_step is Some(_) {
-    match self.tree.backs.search(self.at) {
-      Some(i) => self.tree.backs.remove(i) |> ignore
+    match self.backs.search(at) {
+      Some(i) => self.backs.remove(i) |> ignore
       None => ()
     }
   }
   if n.on_forward is Some(_) || n.on_forward_step is Some(_) {
-    match self.tree.forwards.search(self.at) {
-      Some(i) => self.tree.forwards.remove(i) |> ignore
+    match self.forwards.search(at) {
+      Some(i) => self.forwards.remove(i) |> ignore
       None => ()
     }
   }
-  if !self.tree.modals.is_empty() {
-    match self.tree.modals.search(self.at) {
+  if !self.modals.is_empty() {
+    match self.modals.search(at) {
       Some(i) => {
-        self.tree.modals.remove(i) |> ignore
-        self.tree.modals_told()
+        self.modals.remove(i) |> ignore
+        self.modals_told()
       }
       None => ()
     }
@@ -11869,7 +11890,7 @@ fn View::retire_parked(self : View) -> Unit {
   }
   n.takes = None
   if !n.takes_units.is_empty() || n.takes_ver is Some(_) {
-    self.tree.takes_off(n)
+    self.takes_off(n)
     n.takes_ver = None
   }
   if n.props.length() == 1 {
@@ -11906,48 +11927,48 @@ fn View::retire_parked(self : View) -> Unit {
     }
     truncate_runs(stop_scratch, base)
   }
-  match self.tree.backing {
-    Some((b, _)) if b.at == self.at && b.gen == self.gen => self.tree.backing = None
+  match self.backing {
+    Some((b, _)) if b.at == at && b.gen == gen => self.backing = None
     _ => ()
   }
-  match self.tree.forwarding {
-    Some((f, _)) if f.at == self.at && f.gen == self.gen => self.tree.forwarding = None
+  match self.forwarding {
+    Some((f, _)) if f.at == at && f.gen == gen => self.forwarding = None
     _ => ()
   }
   if n.said is Some(_) || n.hosted || n.scroll_held >= 0 {
-    self.tree.kids_seek_invalidate()
+    self.kids_seek_invalidate()
   }
   if n.look.pivot.drawn() {
-    self.tree.drawn_pivots_add(-1)
+    self.drawn_pivots_add(-1)
     n.look.pivot = default_pivot
   }
   if n.behind {
-    self.tree.behind_set -= 1
+    self.behind_set -= 1
   }
   if n.transitions_only {
-    self.tree.transitions_only_set -= 1
+    self.transitions_only_set -= 1
   }
   n.transitions_only = false
   n.behind = false
   if n.default_press {
-    self.tree.defaults_set -= 1
+    self.defaults_set -= 1
   }
   n.default_press = false
   if n.bones != 0L {
-    self.tree.bones_set -= 1
+    self.bones_set -= 1
   }
   n.bones = 0L
-  self.drag_ended()
-  match self.tree.held {
-    Some(h) if h.at == self.at && h.gen == self.gen => self.tree.held_to(None)
+  self.drag_ended_at(at)
+  match self.held {
+    Some(h) if h.at == at && h.gen == gen => self.held_to(None)
     _ => ()
   }
-  if self.tree.hosting == self.at {
-    self.tree.hosting = -1
+  if self.hosting == at {
+    self.hosting = -1
   }
-  self.tree.rest_scope_dispose(self.at, self.gen)
-  self.tree.press_shown_drop(self.at, self.gen)
-  self.tree.parked_garbage.push((self.at, self.gen))
+  self.rest_scope_dispose(at, gen)
+  self.press_shown_drop(at, gen)
+  self.parked_garbage.push((at, gen))
 }
 
 ///|
@@ -18051,13 +18072,10 @@ fn Tree::each_drawn_in_order(
   let paint_bits_len = paint_bits.length()
   let mut rows_at = -1
   let mut i = 0
-  while i < len {
-    // (the tree let go of from inside `f`: nothing more of it walked, as it went before)
-    if i >= order.length() {
-      break
-    }
-    // (each read and written unchecked: `i` within the order (above), the order's three arrays as long as it, each
-    // node it names one of the tree's, what holds it before it in the order, the walk's room fitted to `len`)
+  let mut cur_len = len
+  while i < cur_len {
+    // (each read and written unchecked: `i` within `cur_len <= order.length()`, the order's three arrays as long as it,
+    // each node it names one of the tree's, what holds it before it in the order, the walk's room fitted to `len`)
     let at = order.unsafe_get(i)
     let n = nodes.unsafe_get(at)
     let h = order_holder.unsafe_get(i)
@@ -18190,26 +18208,31 @@ fn Tree::each_drawn_in_order(
     } else if has_shared_moving && n.share_stays && self.stays_hidden(n) {
       a = 0.0
     }
-    if has_map_checks {
-      let map_bits = if at < paint_bits_len { paint_bits.unsafe_get(at) } else { 0 }
-      // (held at a top as what scrolls it moves: View::sticky / View::sticky_section; none said, nothing looked at)
-      if has_stickies && (map_bits & PAINT_MAP_STICKY) != 0 && self.stickies.contains(at) {
-        let dy = self.sticky_dy_plain_arrays(i, at, n, y, s, wy, ws)
-        if dy != 0.0 {
-          y = y + dy
-          ly = ly + dy
-        }
-      } else if has_sec_stickies && (map_bits & PAINT_MAP_SEC_STICKY) != 0 && self.section_stickies.contains(at) {
-        let dy = self.sticky_dy_section_arrays(at, n, y, s, ws)
-        if dy != 0.0 {
-          y = y + dy
-          ly = ly + dy
-        }
+    let mut map_bits = 0
+    if has_map_checks || want_flags {
+      if at < paint_bits_len {
+        map_bits = paint_bits.unsafe_get(at)
       }
-      // (what reveals what it holds, its reveal not yet begun (a face still on its way to it): none of it seen, it
-      // and all it holds, as the paint draws none of it: View::spatial_reveal)
-      if has_reveals && (map_bits & PAINT_MAP_REVEAL) != 0 && self.reveal_waits(at, n.gen) {
-        a = 0.0
+      if has_map_checks && map_bits != 0 {
+        // (held at a top as what scrolls it moves: View::sticky / View::sticky_section; none said, nothing looked at)
+        if has_stickies && (map_bits & PAINT_MAP_STICKY) != 0 && self.stickies.contains(at) {
+          let dy = self.sticky_dy_plain_arrays(i, at, n, y, s, wy, ws)
+          if dy != 0.0 {
+            y = y + dy
+            ly = ly + dy
+          }
+        } else if has_sec_stickies && (map_bits & PAINT_MAP_SEC_STICKY) != 0 && self.section_stickies.contains(at) {
+          let dy = self.sticky_dy_section_arrays(at, n, y, s, ws)
+          if dy != 0.0 {
+            y = y + dy
+            ly = ly + dy
+          }
+        }
+        // (what reveals what it holds, its reveal not yet begun (a face still on its way to it): none of it seen, it
+        // and all it holds, as the paint draws none of it: View::spatial_reveal)
+        if has_reveals && (map_bits & PAINT_MAP_REVEAL) != 0 && self.reveal_waits(at, n.gen) {
+          a = 0.0
+        }
       }
     }
     wx.unsafe_set(i, x)
@@ -18222,13 +18245,20 @@ fn Tree::each_drawn_in_order(
       Some(c) => {
         let pflags = if want_flags && at != 0 {
           let holder_at = if h >= 0 { order.unsafe_get(h) } else { -1 }
-          self.node_paint_flags_fast(at, holder_at, n, look, paint_bits, paint_bits_len, flying)
+          self.node_paint_flags_fast(at, holder_at, n, look, map_bits, paint_bits, paint_bits_len, flying)
         } else {
           0
         }
-        if f(i, pflags, c, x, y, a, s, lx, ly) {
+        let skip = f(i, pflags, c, x, y, a, s, lx, ly)
+        // (only `f` can dispose or shrink `order`; sync `cur_len` here instead of calling `order.length()` on every
+        // skipped node)
+        let o_len = order.length()
+        if o_len < cur_len {
+          cur_len = o_len
+        }
+        if skip {
           // (what it holds drawn by `f` as it was: passed over, as one left out is)
-          i = order_end.unsafe_get(i)
+          i = if i < cur_len { order_end.unsafe_get(i) } else { cur_len }
           continue
         }
       }

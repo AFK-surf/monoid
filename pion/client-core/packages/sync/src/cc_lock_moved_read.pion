@@ -1,7 +1,7 @@
 // Reading what a moved workspace's state is made of from its stations, 1:1 with `client/core-ts/src/views/lock.ts`
 // `givenOf` (`GET /lock/heads`, `POST /lock/given`, `GET /lock/bodies`, `GET /lock/logs`) and `readLockOnce`'s moved read
-// (`applyPionMoved`). What a read brings is kept only while what it was asked under stands (`MovedReadFence`). A moved
-// lock's end after `stillfail lock reset` (its receipts, `endConfirmedLock`) is not here yet.
+// (`applyPionMoved`), asked by the one read of the lock (`cc_lock_read.pion`). What a read brings is kept only while
+// what it was asked under stands (`MovedReadFence`). A moved lock's end is `cc_lock_read_decide.pion`'s.
 
 import "base_codec"
 import "form"
@@ -213,15 +213,16 @@ fn ClientCore::moved_given_of_k(
 }
 
 /// The logs, then the bodies, a read gave kept (`keepLogs`, then `keepBodies`: each body only against the entries kept)
-/// while `f` stands, and the state in force made anew where either changed. Whether any did.
-fn ClientCore::keep_moved_given(self : ClientCore, f : MovedReadFence, logs : Array[base_codec::Json], bodies : Array[base_codec::Json]) -> Bool {
+/// while `f` stands, and the state in force made anew where either changed. Whether any did (false: nothing new, or
+/// what it was asked under no longer stands); Err: what is kept not read, or it could not be written, nothing taken.
+fn ClientCore::keep_moved_given(self : ClientCore, f : MovedReadFence, logs : Array[base_codec::Json], bodies : Array[base_codec::Json]) -> Result[Bool, String] {
   if !self.moved_read_stands(f) {
-    return false
+    return Ok(false)
   }
   let ws = f.ws
-  let refused = fn(msg : String) -> Bool {
+  let refused = fn(msg : String) -> Result[Bool, String] {
     self.outbox.tell(CoreEvent::LockRejected(ws, msg))
-    false
+    Err(msg)
   }
   // (the logs, then the bodies against them, made first; written with `lockSafe` let go of in one transaction, so a
   // state in force never stands on what was written without the TypeScript core's word on it gone: where any of it
@@ -235,7 +236,7 @@ fn ClientCore::keep_moved_given(self : ClientCore, f : MovedReadFence, logs : Ar
     Err(msg) => return refused(msg)
   }
   if next_logs.is_none() && next_bodies.is_none() {
-    return false
+    return Ok(false)
   }
   let wrote = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     match next_logs {
@@ -262,7 +263,7 @@ fn ClientCore::keep_moved_given(self : ClientCore, f : MovedReadFence, logs : Ar
   match wrote {
     sql::SqlResult::Ok(_) => {
       self.refresh_moved_effective(ws)
-      true
+      Ok(true)
     }
     sql::SqlResult::Err(e) => refused("failed to persist lock state: " + e.to_string())
   }
@@ -277,42 +278,6 @@ fn mv_station_id(station : String) -> String {
     }
   }
   if at < 0 { station } else { station.slice(at + 1, station.length()) }
-}
-
-/// A station's read of the lock (`GET /lock`, its stream's `event: lock`), what it is made of read where the chain held
-/// moved (`readLockOnce`): a head of the root held, what it serves of the moved chain's making read of it
-/// (`givenOf`, `always`) and kept.
-fn ClientCore::moved_station_read(self : ClientCore, ws : String, station : String, payload : base_codec::Json) -> Unit {
-  if station.length() == 0 {
-    return
-  }
-  let (genesis, _, _) = match self.moved_held(ws) {
-    Some(h) => h
-    None => return
-  }
-  // (made again first where the clock left what it stood for, or what is kept was not read as it was made)
-  self.moved_effective_check(ws)
-  let id = mv_station_id(station)
-  match base_codec::json_get(payload, "head") {
-    Some(h) => if !lock_head_whole(h) || proto_str(h, "genesis") != Some(genesis) {
-      return
-    }
-    None => return
-  }
-  let serves = mv_strings(base_codec::json_get(payload, "serves"))
-  let has = fn(x : String) -> Bool { serves.contains(x) }
-  // (a station that says no `told`, a Pion station's, read only where it serves them by their heads or whole)
-  if !(has("heads") || has("bodies") || has("logs")) || (!has("told") && !(has("heads") || (has("bodies") && has("logs")))) {
-    return
-  }
-  let f = self.moved_read_fence(ws, genesis)
-  self.moved_given_of_k(f, id, has("heads"), has("bodies"), has("logs"), true, fn(g : MovedGiven) -> Unit {
-    // (a read of a station that does not say `told`, a Pion station's, taken only whole: `applyPionMoved`)
-    if !has("told") && !g.complete {
-      return
-    }
-    let _ = self.keep_moved_given(f, g.logs, g.bodies)
-  })
 }
 
 fn mv_hex64(s : String) -> Bool {

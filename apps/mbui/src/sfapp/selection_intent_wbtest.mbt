@@ -471,3 +471,103 @@ test "Poke cards from adjacent Markdown blocks keep a gap and follow the first l
     assert_true(heads[i] > ends[i - 1] + 8.0, msg="the next card's head must clear the preceding card's last line")
   }
 }
+
+///|
+/// 大屏 at `h` high: three 戳一下 on the three paragraphs of the chat's last message, each answered with a three-step
+/// list; the cards' heads and the feet of their answers, top to bottom.
+fn poke_stack(h : Double) -> (@ui.Tester, Array[Double], Array[Double]) raise {
+  new_run()
+  @sf.presenters_reset()
+  let base = fixture("chat")
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      let snap = base.topic(name, params).get().snapshot()
+      guard name == "chat" && snap.value is Some(v) else { return snap }
+      let text = "First alpha.\n\nSecond beta.\n\nThird gamma."
+      let md : Json = [["p", [[0, 12]]], ["p", [[14, 26]]], ["p", [[28, 40]]]]
+      let messages = items(Some(v), "messages").filter(fn(m) {
+        let seq = number(Some(m), "seq")
+        seq == 7.0 || seq == 8.0
+      })
+      let thread = with_fields(v, [("messages", Json::array(messages))])
+      { ..snap, value: Some(with_chat_message(thread, 8.0, [("text", Json::string(text)), ("md", md)])) }
+    },
+    call: fn(name, params, cb) {
+      if name == "chat.selectionIntent" {
+        cb(Ok({ "reply": "## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传" }))
+      } else {
+        (base.call)(name, params, cb)
+      }
+    },
+  }
+  open_chat({ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h~, platform=0)
+  t.check_looks(false)
+  t.run_for(@ui.move_most_ms)
+  exp_set(t, src, ["selectionIntent"], true)
+  let poke = fn(words : String) raise {
+    let (x, y, w, h) = quote_nodes_words(t, words)
+    t.drag(x + 1.0, y + h / 2.0, x + w - 1.0, y + h / 2.0)
+    t.run_for(@ui.move_most_ms)
+    t.click(Button, label="戳一下")
+    t.run_for(@ui.move_most_ms)
+  }
+  poke("First alpha.")
+  poke("Second beta.")
+  poke("Third gamma.")
+  let heads = t.words().filter(fn(w) { w.0 == "戳一下" }).map(fn(w) { w.2 })
+  let ends = t.words().filter(fn(w) { w.0.contains("打包并上传") }).map(fn(w) { w.2 + w.4 })
+  heads.sort()
+  ends.sort()
+  assert_eq(heads.length(), 3)
+  assert_eq(ends.length(), 3)
+  (t, heads, ends)
+}
+
+///|
+test "大屏, stacking 戳一下 cards near the bottom shifts them up over the composer and the row of capsules on it, a gap kept between them" {
+  let (t, heads, ends) = poke_stack(800.0)
+  for i in 1..<heads.length() {
+    assert_true(heads[i] > ends[i - 1] + 8.0, msg="cards keep gap: \{heads[i]} > \{ends[i - 1]}")
+  }
+  guard composer_edge(t) is Some(edge) else { fail("no composer") }
+  let cards = @ui.view_tree().unwrap().drawn().filter(fn(d) { d.radius == @sf.card_corner && d.w > 200.0 && d.x > 900.0 })
+  let feet = cards.map(fn(d) { d.y + d.h })
+  feet.sort()
+  guard feet.last() is Some(foot) else { fail("no cards drawn") }
+  // (the row of capsules standing on the composer's top, as the desktop composer has it: its least top)
+  let row = t
+    .semantics()
+    .filter(fn(s) { s.role == @ui.Role::Button && s.rect.0 > 296.0 && s.rect.1 >= edge - 40.0 && s.rect.1 < edge })
+    .map(fn(s) { s.rect.1 })
+  row.sort()
+  guard row is [row_top, ..] else { fail("no capsule row over the composer") }
+  assert_true(foot <= row_top, msg="the last card ends over the composer's capsule row (\{row_top}): \{foot}")
+}
+
+///|
+/// The top of the composer's glass: the least of the glass grounds drawn round its words' field.
+fn composer_edge(t : @ui.Tester) -> Double? {
+  guard composer_top(t) is Some(field) else { return None }
+  let mut edge : Double? = None
+  let mut least = @double.infinity
+  for d in @ui.view_tree().unwrap().drawn() {
+    if d.glass is Some(_) && d.y < field && field < d.y + d.h && d.w * d.h < least {
+      least = d.w * d.h
+      edge = Some(d.y)
+    }
+  }
+  edge
+}
+
+///|
+test "大屏, a stack of 戳一下 cards too tall for a short window stays under the chat's bar" {
+  poke_stack(450.0) |> ignore
+  // (the cards' grounds, top to bottom: the first one's top under the bar's foot, 45, and the room under it)
+  let cards = @ui.view_tree().unwrap().drawn().filter(fn(d) { d.radius == @sf.card_corner && d.w > 200.0 && d.x > 900.0 })
+  let tops = cards.map(fn(d) { d.y })
+  tops.sort()
+  guard tops is [first, ..] else { fail("no cards drawn") }
+  assert_true(first >= 45.0 + @ui.Space::S2.px() - 0.5, msg="the first card under the bar: \{first}")
+}

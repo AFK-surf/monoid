@@ -30,7 +30,7 @@ pub fn role_text(role : String, lang : String) -> String {
 
 /// What a pending entry does, in words (`lock-pending.ts actText`); empty for an act no one asked for. `role`: the
 /// role a `setRole` gives (`views/lock.ts actOf`), said with `role_text`.
-fn pending_act_text(act : String, name : String, role : String, lang : String) -> String {
+pub fn pending_act_text(act : String, name : String, role : String, lang : String) -> String {
   let args = [("name", name), ("role", role_text(role, lang))]
   match act {
     "removeDevice" => i18n::tr(lang, "core-misc.lock.pending.act.removeDevice", args)
@@ -70,7 +70,14 @@ pub fn pending_row_json(p : PendingLockEntry, stations : Array[String], station_
         pf.push(("why", base_codec::json_str(w)))
       }
       None => {
-        pf.push(("text", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.failed", [("action", action), ("what", p.name)]))))
+        let text = if p.shown_as == "off" {
+          i18n::tr(lang, "core-misc.lock.pending.failedOff", [("action", action)])
+        } else if p.shown_as == "trusted" {
+          i18n::tr(lang, "core-misc.lock.pending.failedTrusted", [("action", action)])
+        } else {
+          i18n::tr(lang, "core-misc.lock.pending.failed", [("action", action), ("what", p.name)])
+        }
+        pf.push(("text", base_codec::json_str(text)))
         pf.push(("stations", base_codec::json_arr([])))
       }
     }

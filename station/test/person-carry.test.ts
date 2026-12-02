@@ -7,13 +7,14 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { zstdDecompressSync } from "node:zlib";
 import { type Entry, LockRefusal, entryHash, signedBytes } from "../../shared/lock.ts";
 import type { Cloud } from "../src/cloud/state.ts";
 import { CHAINS_A_PERSON, PersonChains } from "../src/mesh/person-chains.ts";
 import { answerPerson, followPersons, personSyncWith } from "../src/mesh/person-sync.ts";
 import { tellLocks } from "../src/mesh/lock-events.ts";
 import { SEEN_SECS, SeenDevices } from "../src/mesh/seen-devices.ts";
-import { lockPartRoute, personChainsOf, refusalOf } from "../src/mesh/serve.ts";
+import { type Members, lockPartRoute, personChainsOf, refusalOf, seenDevicesOf, sentOf } from "../src/mesh/serve.ts";
 import { lockCommand } from "../src/cli.ts";
 import type { Viewer } from "../src/mesh/credential.ts";
 
@@ -325,4 +326,50 @@ test("a peer keeping as many of a person's locks as it keeps: that log alone not
   a.keep(another.genesis, another.chain, "w1");
   await personSyncWith(a, toC, "c", "w1");
   assert.equal(c.kept(another.genesis), null, "no room left: refused, quietly");
+});
+
+// What a device reads of the locks as it connects goes compressed to a client that asks so (mesh/serve.ts `sentOf`):
+// GET /lock/devices of a team's station was a fifth of all a desktop app read, sent as it was. A client from before,
+// asking nothing, is answered as before.
+test("the locks' answers go compressed to a client that asks so, as they were to one that does not", async () => {
+  const cloud = fakeCloud(mkdtempSync(join(tmpdir(), "lock-sent-")));
+  for (let i = 0; i < 300; i++) seenDevicesOf(cloud).saw(Math.floor(Date.now() / 1000), { workspace: "w1", sub: `s${i % 30}`, email: `${i % 30}@x`, role: "member" }, `e${i}`, `b${i}`, { kind: "app", label: `Mac ${i}` });
+  const members = { cloud, up: () => true } as unknown as Members;
+  const head = (headers: Record<string, string>) => ({ method: "GET", path: "/admin/api/lock/devices", headers });
+  const zstd = await sentOf(members, "GET", "/admin/api/lock/devices", head({ "accept-encoding": "zstd" }), Buffer.alloc(0), viewer("alice", "owner"));
+  assert.equal(zstd.plain, undefined);
+  assert.equal(zstd.sent.headers["content-encoding"], "zstd");
+  const whole = zstdDecompressSync(zstd.sent.body as Buffer);
+  assert.ok((zstd.sent.body as Buffer).length * 4 < whole.length, `compressed: ${(zstd.sent.body as Buffer).length} of ${whole.length} bytes`);
+  assert.equal(JSON.parse(whole.toString()).devices.length, 300);
+  const before = await sentOf(members, "GET", "/admin/api/lock/devices", head({}), Buffer.alloc(0), viewer("alice", "owner"));
+  assert.equal(before.sent.headers["content-encoding"], undefined);
+  assert.deepEqual(JSON.parse((before.sent.body as Buffer).toString()), JSON.parse(whole.toString()));
+});
+
+// A person's chains change seldom, and every device of theirs reads them at every reconnect: one that says what it
+// holds (`if-none-match`) is told only that it is unchanged (mesh/serve.ts `tagged`).
+test("GET /lock/person unchanged since the device last read it is said so, with no body; changed, read whole", async () => {
+  const cloud = fakeCloud(mkdtempSync(join(tmpdir(), "lock-person-tag-")));
+  const carol = personal("carol");
+  const members = { cloud, up: () => true } as unknown as Members;
+  const get = (headers: Record<string, string>) => sentOf(members, "GET", "/admin/api/lock/person", { method: "GET", path: "/admin/api/lock/person", headers }, Buffer.alloc(0), viewer("carol"));
+  assert.equal((await sentOf(members, "POST", "/admin/api/lock/person", { method: "POST", path: "/admin/api/lock/person", headers: {} }, body({ chain: carol.chain }), viewer("carol"))).sent.status, 200);
+  const first = await get({});
+  assert.equal(first.sent.status, 200);
+  const tag = first.sent.headers.etag!;
+  assert.match(tag, /^"[0-9a-f]{32}"$/);
+  const same = await get({ "if-none-match": tag });
+  assert.equal(same.sent.status, 304);
+  assert.equal((same.sent.body as Buffer).length, 0);
+  assert.equal(same.sent.headers.etag, tag);
+  // A device of before, saying nothing: answered whole, as before.
+  assert.deepEqual(JSON.parse(((await get({})).sent.body as Buffer).toString()), JSON.parse((first.sent.body as Buffer).toString()));
+  // Changed (a device added): answered whole, tagged anew.
+  carol.added();
+  assert.equal((await sentOf(members, "POST", "/admin/api/lock/person", { method: "POST", path: "/admin/api/lock/person", headers: {} }, body({ chain: carol.chain }), viewer("carol"))).sent.status, 200);
+  const changed = await get({ "if-none-match": tag });
+  assert.equal(changed.sent.status, 200);
+  assert.notEqual(changed.sent.headers.etag, tag);
+  assert.equal(JSON.parse((changed.sent.body as Buffer).toString()).chains[0].entries.length, 2);
 });

@@ -522,6 +522,21 @@ struct ToolCallItem {
   mut status : String
 }
 
+/// `text` read as Markdown, kept by its words (`md_kept`) and read from there again.
+fn md_of(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64) -> base_codec::Json {
+  let md_k = store::md_key(text)
+  match md_store.get(md_k, now_ms) {
+    Some(cached_json) => match base_codec::json_parse(cached_json) {
+      base_codec::JsonParseResult::Ok(j) => return j
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+    None => ()
+  }
+  let parsed_md = parse_md_ast(text)
+  md_store.put_prepared(md_k, base_codec::json_stringify(parsed_md), "t:" + thread.to_string(), now_ms)
+  parsed_md
+}
+
 /// Project a chat's detail view (`ChatView`) from SQLite with **zero SQL writes** on cold open.
 pub fn project_chat(
   db : sql::Sql,
@@ -539,7 +554,12 @@ pub fn project_chat(
   station_name : String = "",
   chat_meta : Option[base_codec::Json] = None,
   compact : Bool = false,
+  notices : Option[NoticeContext] = None,
 ) -> sql::SqlResult[base_codec::Json] {
+  let notice_ctx = match notices {
+    Some(c) => c
+    None => NoticeContext::none()
+  }
   // 1. Cold open entries + 1-statement md_kept preload (0 SQL writes!).
   let opened = match store::open_chat(md_store, thread, now_ms, rows=rows, at=at) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -562,6 +582,8 @@ pub fn project_chat(
   // Parse local optimistic overlays from `changing` for this thread.
   let edit_overlays : Map[Int, MessageEditOverlay] = Map::new()
   let card_overlays : Map[Int, CardAnswerOverlay] = Map::new()
+  // (a classification asked from here, `chat.classify`: what its `row` says over the station's, `local.ts` `asChanging`)
+  let mut classify_overlay : Array[(String, base_codec::Json)] = []
   for i in 0..<changing_rows.length() {
     let cj = parse_json_or_null(changing_rows[i].json)
     let c_thread = match j_opt_int(cj, "thread") {
@@ -572,6 +594,10 @@ pub fn project_chat(
       continue
     }
     let kind = j_str(cj, "kind")
+    if kind == "classify" {
+      classify_overlay = classify_over(classify_overlay, base_codec::json_get(cj, "row"))
+      continue
+    }
     let target_seq = match j_opt_int(cj, "seq") {
       Some(s) => s
       None => match j_opt_int(cj, "target") {
@@ -900,23 +926,7 @@ pub fn project_chat(
       ("waiting", base_codec::json_bool(j_bool(raw, "waiting"))),
     ]
     if author_kind == "agent" && text.length() > 0 {
-      let md_k = store::md_key(text)
-      let md_val = match md_store.get(md_k, now_ms) {
-        Some(cached_json) => match base_codec::json_parse(cached_json) {
-          base_codec::JsonParseResult::Ok(j) => j
-          base_codec::JsonParseResult::Err(_) => {
-            let parsed_md = parse_md_ast(text)
-            md_store.put_prepared(md_k, base_codec::json_stringify(parsed_md), "t:" + thread.to_string(), now_ms)
-            parsed_md
-          }
-        }
-        None => {
-          let parsed_md = parse_md_ast(text)
-          md_store.put_prepared(md_k, base_codec::json_stringify(parsed_md), "t:" + thread.to_string(), now_ms)
-          parsed_md
-        }
-      }
-      mf.push(("md", md_val))
+      mf.push(("md", md_of(md_store, text, thread, now_ms)))
     }
     if created_at > 0.to_int64() {
       mf.push((
@@ -990,6 +1000,9 @@ pub fn project_chat(
       None => ()
     }
 
+    if system_flag {
+      put_notice_fields(mf, raw, text, notice_ctx, lang)
+    }
     messages.push(base_codec::json_obj(mf))
   }
   flush_tools()
@@ -1017,6 +1030,11 @@ pub fn project_chat(
   for ai in 0..<chat_agents_raw.length() {
     chat_agents_out.push(build_chat_agent(chat_agents_raw[ai], lang=lang))
   }
+  // still.fail's notices as the page shows them together (`views.ts` `#shown`'s `blockedUnder`, the turns' marks,
+  // `foldNotices`, `drawn`'s `notice.md`).
+  let under = blocked_under(messages)
+  mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"))
+  let shown_messages = notice_md(fold_notices(under), md_store, thread, now_ms)
   let chat_people_out = j_arr(chat_doc, "people")
   let title = match j_opt_str(chat_doc, "title") {
     Some(t) => t
@@ -1040,7 +1058,7 @@ pub fn project_chat(
     ("cc", base_codec::json_arr([])),
     ("people", base_codec::json_arr(chat_people_out)),
     ("agents", base_codec::json_arr(chat_agents_out)),
-    ("messages", base_codec::json_arr(messages)),
+    ("messages", base_codec::json_arr(shown_messages)),
     ("elsewhere", base_codec::json_arr([])),
     ("outbox", base_codec::json_arr(outbox_out)),
     ("screens", base_codec::json_arr([])),
@@ -1063,6 +1081,16 @@ pub fn project_chat(
     Some(base_codec::Json::Bool(false)) => out.push(("pinned", base_codec::json_bool(false)))
     _ => ()
   }
+  // Its classification as its row has it (the row follows the station; the thread is as the page last read it), what
+  // was asked from here over it (`views.ts` `ChatView`'s `project` / `projectLocked` / `tags`).
+  let classified = match chat_meta {
+    Some(_) => chat_doc
+    None => match thread_rec {
+      Some(tr) => parse_json_or_null(tr.json)
+      None => base_codec::json_null()
+    }
+  }
+  push_chat_classified(out, classified, classify_overlay)
   push_opt_int(out, "firstEntry", oldest_opt)
   push_opt_int(out, "lastEntry", newest_opt)
   push_opt_int(out, "unreadLine", unread_line)
@@ -1153,6 +1181,7 @@ pub fn project_chat_by_params(
   online : Bool = true,
   station_name : String = "",
   chat_meta : Option[base_codec::Json] = None,
+  notices : Option[NoticeContext] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let mut eff_station = station
   let mut eff_thread = thread
@@ -1256,6 +1285,7 @@ pub fn project_chat_by_params(
         station_name=station_name,
         chat_meta=eff_meta,
         compact=compact,
+        notices=notices,
       ) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(v) => v
@@ -1411,4 +1441,45 @@ pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_
   ]
   push_opt_str(ob_fields, "error", j_opt_str(item, "error"))
   base_codec::json_obj(ob_fields)
+}
+
+/// A chat's classification on its page (`views.ts` `ChatView`): `project` where a string and `tags` where some are words,
+/// each as a classification asked from here says it where it says it (`overlay`), else as `classified` (its row, or its
+/// thread where no row is held) says; `projectLocked` where either says it is.
+fn push_chat_classified(out : Array[(String, base_codec::Json)], classified : base_codec::Json, overlay : Array[(String, base_codec::Json)]) -> Unit {
+  let field = fn(k : String) -> Option[base_codec::Json] {
+    match base_codec::json_obj_get(overlay, k) {
+      Some(v) => Some(v)
+      None => base_codec::json_get(classified, k)
+    }
+  }
+  match field("project") {
+    Some(base_codec::Json::Str(p)) => out.push(("project", base_codec::json_str(p)))
+    _ => ()
+  }
+  let locked = match base_codec::json_obj_get(overlay, "projectLocked") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => match base_codec::json_get(classified, "projectLocked") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+  }
+  if locked {
+    out.push(("projectLocked", base_codec::json_bool(true)))
+  }
+  match field("tags") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let tags : Array[base_codec::Json] = []
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(t) => if t.length() > 0 { tags.push(base_codec::json_str(t)) }
+          _ => ()
+        }
+      }
+      if tags.length() > 0 {
+        out.push(("tags", base_codec::json_arr(tags)))
+      }
+    }
+    _ => ()
+  }
 }

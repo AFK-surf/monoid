@@ -2583,6 +2583,21 @@ fn ro_emit_projects_event(events : station_api::EventsHub, ws : String, now_ms :
   let _ = events.emit("projects", base_codec::json_obj([("workspace", base_codec::json_str(ws))]), target, now_ms, Some("projects:" + ws))
 }
 
+fn ro_emit_workspace_settings_event(events : station_api::EventsHub, ws : String, now_ms : Int64) -> Unit {
+  let target = station_api::EventTarget::{
+    lang: None, viewer: None, device: None, email: None,
+    workspace: Some(ws), subs: None, read_only: None, managers: None,
+    vault: None, sees_ws: Some(Some(ws)), sees_session: None, sees_thread: None, sees_job: None,
+  }
+  let _ = events.emit(
+    "workspaceSettings",
+    base_codec::json_obj([("workspace", base_codec::json_str(ws))]),
+    target,
+    now_ms,
+    Some("workspaceSettings:" + ws),
+  )
+}
+
 fn parse_stars_map(raw : base_codec::Json) -> Result[Map[String, station_replica::StarRecord], station_api::ApiError] {
   match raw {
     base_codec::Json::Obj(entries) => {
@@ -2661,6 +2676,37 @@ fn progress_to_json(p : station_replica::ProgressPrefs) -> base_codec::Json {
     ("strength", base_codec::json_str(p.strength)),
     ("rev", base_codec::json_int(p.rev)),
     ("at", base_codec::json_int64(p.at)),
+  ])
+}
+
+fn parse_workspace_settings_json(raw : base_codec::Json) -> Result[station_replica::WorkspaceSettings, station_api::ApiError] {
+  let agy_file_input = match station_common::json_bool_field(raw, "agyFileInput") {
+    Some(v) => v
+    None => return Err(api_bad("workspaceSettings: agyFileInput is a boolean"))
+  }
+  let rev = match station_common::json_strict_int64_field(raw, "rev") {
+    Some(v) => v
+    None => return Err(api_bad("workspaceSettings: rev and at are whole numbers"))
+  }
+  let at = match station_common::json_strict_int64_field(raw, "at") {
+    Some(v) => v
+    None => return Err(api_bad("workspaceSettings: rev and at are whole numbers"))
+  }
+  match station_replica::validate_workspace_settings(station_replica::WorkspaceSettings::{
+    agy_file_input: agy_file_input,
+    rev: rev,
+    at: at,
+  }) {
+    Ok(s) => Ok(s)
+    Err(msg) => Err(api_bad(msg))
+  }
+}
+
+fn workspace_settings_to_json(s : station_replica::WorkspaceSettings) -> base_codec::Json {
+  base_codec::json_obj([
+    ("agyFileInput", base_codec::json_bool(s.agy_file_input)),
+    ("rev", base_codec::json_int64(s.rev)),
+    ("at", base_codec::json_int64(s.at)),
   ])
 }
 
@@ -3143,6 +3189,46 @@ pub fn dispatch_wave17c3a_call_op(
       }
     }
     return Some(Ok(base_codec::json_obj([("progress", now_j)])))
+  }
+
+  if op == "workspaceSettings.GET" || op == "workspaceSettings.PUT" {
+    let ws = req.viewer.workspace
+    if ws.length() == 0 || req.viewer.sub.length() == 0 {
+      return Some(Err(api_forbid("workspace settings belong to a workspace")))
+    }
+    if op == "workspaceSettings.PUT" && req.viewer.role != "owner" && req.viewer.role != "admin" {
+      return Some(Err(api_forbid("only workspace owners and admins can change workspace settings")))
+    }
+    if op == "workspaceSettings.PUT" && req.body.length() > CRDT_PROGRESS_BODY_MOST {
+      return Some(Err(station_api::ApiError::new(413, "request too large")))
+    }
+    let stored_raw = match (port.get_workspace_settings)(ws) { Ok(v) => v, Err(e) => return Some(Err(e)) }
+    let was_opt : Option[station_replica::WorkspaceSettings] = match parse_workspace_settings_json(stored_raw) {
+      Ok(s) => Some(s)
+      Err(_) => None
+    }
+    if op == "workspaceSettings.GET" {
+      let sj = match was_opt { Some(s) => workspace_settings_to_json(s), None => base_codec::json_null() }
+      return Some(Ok(base_codec::json_obj([("workspaceSettings", sj)])))
+    }
+    let given_raw = match base_codec::json_get(body, "workspaceSettings") {
+      Some(v) => v
+      None => return Some(Err(api_bad("workspaceSettings is required")))
+    }
+    let given = match parse_workspace_settings_json(given_raw) { Ok(s) => s, Err(e) => return Some(Err(e)) }
+    let merged = match was_opt { Some(w) => station_replica::newer_workspace_settings(w, given), None => given }
+    let now_j = workspace_settings_to_json(merged)
+    let changed = match was_opt {
+      None => true
+      Some(w) => base_codec::json_stringify(now_j) != base_codec::json_stringify(workspace_settings_to_json(w))
+    }
+    if changed {
+      match (port.put_workspace_settings)(ws, now_j) {
+        Ok(_) => ro_emit_workspace_settings_event(events, ws, now_ms)
+        Err(e) => return Some(Err(e))
+      }
+    }
+    return Some(Ok(base_codec::json_obj([("workspaceSettings", now_j)])))
   }
 
   if op == "presetProjects.GET" || op == "presetProjects.PUT" {

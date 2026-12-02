@@ -14,6 +14,9 @@ permissions:
   contents: read
   actions: read
 env:
+  # Bound stalled Git HTTPS pack transfers so actions/checkout@v5 retries instead of hanging until 5m cancel.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '20'
   # Farview's client, for a release whose apps/mbui still pulls it (apps/mbui/scripts/farview.sh in its checkout: a
   # private repository, read by its deploy key). Stable runs this file from main against an older release's checkout;
   # remove once no release before #8534 is published.

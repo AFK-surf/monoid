@@ -358,10 +358,57 @@ pub fn start_live_connects(
   on_change : Channel[Bool],
   stop : host_runtime::CancelToken,
   ctl : Channel[ConnectsCtl],
+  comma_bridge : Option[CommaBridge] = None,
+  comma_host : Option[CommaHostInfo] = None,
 ) -> Unit {
   let running : Map[String, Worker] = Map::new()
   let paused : Map[String, Bool] = Map::new()
-  run_connects(w, s, data, handle, inbound, on_change, running, paused)
+  let comma = CommaRun::{bridge:comma_bridge,host:comma_host,stop:stop}
+  run_connects(w, s, data, handle, inbound, on_change, running, paused, comma)
+  match comma_bridge {
+    Some(bridge) => {
+      let sup_h = handle.clone()
+      let sup_b = bridge.clone()
+      let sup_hi = comma_host.unwrap_or(CommaHostInfo::default())
+      spawn(s, fn() -> Unit {
+        let mut seen_ver = sup_b.reconcile_ver.load()
+        scope(w, fn(inner : Scope) -> Unit {
+          while !host_runtime::cancelled(stop) {
+            let cur_ver = sup_b.reconcile_ver.load()
+            if cur_ver != seen_ver {
+              seen_ver = cur_ver
+              let latest = read_connects_config(w, data)
+              for c in latest {
+                if c.kind == "comma" && !c.enabled {
+                  // P2-1: disabling a connect clears its 401/403 signature so re-enabling later can retry.
+                  sup_b.clear_auth_failed(c.id)
+                  continue
+                }
+                if c.kind == "comma" && c.enabled && c.comma_server != "" && c.comma_token != "" {
+                  let sig = comma_scope_signature(data, c)
+                  // P1-1: never spin-respawn a connect whose exact config signature failed with 401/403.
+                  if sup_b.is_auth_failed(c.id, sig) { continue }
+                  sup_b.clear_auth_failed(c.id)
+                  sup_h.register_channel(c.id, connects_proto::ConnectKind::Comma, c.enabled, c.comma_token, c.comma_server)
+                  if !sup_b.has_worker(c.id) {
+                    let wh = sup_h.clone()
+                    let wb = sup_b.clone()
+                    let whi = sup_hi
+                    let wc = c
+                    spawn(inner, fn() -> Unit {
+                      run_comma_worker(w, data, move wc, move whi, move wh, move wb, on_change, stop)
+                    })
+                  }
+                }
+              }
+            }
+            sleep_cancellable(w, stop, 100L)
+          }
+        })
+      })
+    }
+    None => ()
+  }
   spawn(s, fn() -> Unit {
     let kept = move running
     let held = move paused
@@ -377,7 +424,7 @@ pub fn start_live_connects(
       }
       // (every one the registry lists that config.json no longer has let go, whether a worker ran it or not)
       for id in registered(handle) { if !now.contains(id) { handle.unregister_channel(id) } }
-      run_connects(w, s, data, handle, inbound, on_change, kept, held)
+      run_connects(w, s, data, handle, inbound, on_change, kept, held, comma)
       let _ = on_change.send(true)
     }
     while !host_runtime::cancelled(stop) {
@@ -461,6 +508,7 @@ fn run_connects(
   on_change : Channel[Bool],
   running : Map[String, Worker],
   paused : Map[String, Bool],
+  comma : CommaRun,
 ) -> Unit {
   let configs = read_connects_config(w, data)
   let away = moving_away(w, data)
@@ -473,8 +521,20 @@ fn run_connects(
       "group" => connects_proto::ConnectKind::Group
       _ => connects_proto::ConnectKind::Comma
     }
-    let tok = if cfg.kind == "slack" { cfg.slack_bot_token } else { cfg.feishu_app_secret }
-    let base = if cfg.kind == "slack" { slack_base_url(w) } else { feishu_base_url(w, cfg.feishu_domain) }
+    let tok = if cfg.kind == "slack" {
+      cfg.slack_bot_token
+    } else if cfg.kind == "comma" {
+      cfg.comma_token
+    } else {
+      cfg.feishu_app_secret
+    }
+    let base = if cfg.kind == "slack" {
+      slack_base_url(w)
+    } else if cfg.kind == "comma" {
+      cfg.comma_server
+    } else {
+      feishu_base_url(w, cfg.feishu_domain)
+    }
     handle.register_channel(cfg.id, kind_enum, cfg.enabled, tok, base)
     let own = host_runtime::CancelToken::new()
     let slack = cfg.enabled && cfg.kind == "slack" && cfg.slack_app_token != "" && cfg.slack_bot_token != ""
@@ -492,5 +552,28 @@ fn run_connects(
       }
       None => ()
     }
+    // (a Comma connect runs for as long as the station does: a whole move takes none)
+    if cfg.enabled && cfg.kind == "comma" && cfg.comma_server != "" && cfg.comma_token != "" {
+      match comma.bridge {
+        Some(bridge) => {
+          let h = handle.clone()
+          let c = cfg
+          let b = bridge.clone()
+          let hi = comma.host.unwrap_or(CommaHostInfo::default())
+          let stop = comma.stop
+          spawn(s, fn() -> Unit {
+            run_comma_worker(w, data, move c, move hi, move h, move b, on_change, stop)
+          })
+        }
+        None => ()
+      }
+    }
   }
+}
+
+// What runs a Comma connect: its bridge and host, the station's stop.
+struct CommaRun {
+  bridge : Option[CommaBridge]
+  host : Option[CommaHostInfo]
+  stop : host_runtime::CancelToken
 }

@@ -91,6 +91,7 @@ import * as presetCalls from "./views/presets.ts";
 import * as projectCalls from "./views/projects.ts";
 import * as boardDraftCalls from "./views/board-drafts.ts";
 import * as progressCalls from "./views/progress.ts";
+import * as workspaceSettingsCalls from "./views/workspace-settings.ts";
 import * as gitIdentityCalls from "./views/git-identity.ts";
 import * as movedChats from "./views/moved.ts";
 import { MOVED } from "./station/requests.ts";
@@ -203,6 +204,8 @@ export class Inner {
   boardDrafts!: boardDraftCalls.BoardDraftViews;
   /// How a person's agents are asked for progress, as their devices carry it (views/progress.ts).
   progress!: progressCalls.ProgressViews;
+  /// Workspace-wide shared settings carried across each workspace's stations (views/workspace-settings.ts).
+  workspaceSettings!: workspaceSettingsCalls.WorkspaceSettingsViews;
   /// A person's own Git commit identity carried across all stations of their workspaces (views/git-identity.ts).
   gitIdentity!: gitIdentityCalls.GitIdentityViews;
   changelog!: Changelog;
@@ -521,6 +524,7 @@ export class Core {
       projectCalls.install(inner);
       inner.boardDrafts = boardDraftCalls.install(inner);
       inner.progress = progressCalls.install(inner);
+      inner.workspaceSettings = workspaceSettingsCalls.install(inner);
       inner.gitIdentity = gitIdentityCalls.install(inner);
       movedChats.install(inner);
       transferCalls.install(inner);

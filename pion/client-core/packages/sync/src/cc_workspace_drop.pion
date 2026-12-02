@@ -45,6 +45,10 @@ fn ClientCore::collect_stations_to_purge(self : ClientCore, ws : String) -> Arra
 /// belonging to `ws` / `stations` (zero SQLite or host I/O).
 fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations : Array[String]) -> Unit {
   self.md_store.clear()
+  // (its lock's reads let go of: one joined again never takes up a read, a head or a carry of before)
+  self.lock_writes.reads.remove(ws)
+  self.lock_writes.said_read.remove(ws)
+  self.lock_writes.said_again.remove(ws)
   // (what is held open for the page on its stations let go of at once)
   self.open_calls_boundary()
   self.classify_drop_stations(stations)
@@ -59,6 +63,8 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   })
   for i in 0..<stations.length() {
     self.station_presets.remove(stations[i])
+    self.station_presets_refused.remove(stations[i])
+    self.station_presets_seqs.remove(stations[i])
   }
   self.composers.clear_station(ws)
   if self.events.workspace == ws {
@@ -136,6 +142,13 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.pending_dirty_rows.clear()
   self.downloads_drop_workspace(stations)
   self.fill_drop_stations(stations)
+  self.memberships.drop_workspace(ws, stations)
+  let lks = self.station_links.keys()
+  for i in 0..<lks.length() {
+    if lks[i].starts_with(ws + "/") || stations.contains(lks[i]) {
+      self.station_links.remove(lks[i])
+    }
+  }
   self.xshare.drop_workspace(ws)
   self.extra_locks.remove(ws)
   self.lock_digest_by_ws.remove(ws)
