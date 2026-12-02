@@ -56,18 +56,19 @@ process; words come from the config's language and the plane's brand where they 
 station_ops' process-wide cells, which other threads cannot read.
 
 A whole station's move (`all`, `move_station.pion`) first stops the workspace's connects taking what their platforms
-say (each worker ended, what it took in the store: the sessions actor says so; their platforms say it again to the
-station they go to), then hands every chat (their logins lent first; a platform's thread with its chat, which arrives
-stopped for its connect, `stoppedFor`), then its connects (host_upkeep `connects_move.pion`: `connect.take`,
-`connect.holds`, `connect.moved`, `move.arrived` after; the move kept in `<data>/replica/connects-moving/` until either
-answer settles it, settled before it is asked again), then the hosts of the logins its chats run on and its service
-accounts (the share actor's `share_take.pion`: `share.take` with every sign-in file of the login, refused whole for one
-it does not know; each move kept in `<data>/move/hosts-moving.json` till all of it is done, asked again the same; a
-share the move made kept in `<data>/move/accounts-shared.json` and undone as it comes home, unless a person opened it
-further), and runs its connects again as config.json says. This host does not hand a connect's messages on to another
-station: it takes no connect that is not routed (Comma, single-session), none whose threads are routed to chats on other
-stations, a whole move with a connect that is not routed is refused before anything goes, and a chat of a platform's
-thread goes only in a whole move. `GET /retire/preview` says what a whole move would take; `POST /retire` stays refused
+say (each worker ended, what it took in the store: the sessions actor says so), then takes its plan: a chat of a
+platform's thread among its chats refuses the whole move before anything goes, since this host hands no connect's
+messages on between stations (that and remote connects are a track of their own). Else it hands every chat (their
+logins lent first), then moves the hosts of the logins of one plan (`whole_accounts`, the move page's and the retire
+preview's too: those its chats run on, its connects are bound to, its service accounts; the share actor's
+`share_take.pion`: `share.take` with every sign-in file of the login, refused whole for one it does not know; each move
+kept in `<data>/move/hosts-moving.json` till all of it is done and asked again the same; a share the move made kept in
+`<data>/move/accounts-shared.json` and undone as it comes home, unless a person opened it further), then its connects,
+each bound to its login as the station it goes to names it (host_upkeep `connects_move.pion`: `connect.take` with
+`drained`, the only kind this host takes, `connect.holds` by workspace and secret; the move kept in
+`<data>/replica/connects-moving/` until either answer settles it, settled before it is asked again), and runs its
+connects again as config.json says (one gone let go from the registry too). It takes no connect that is not routed
+(Comma, single-session) nor one whose threads are routed to chats on other stations. `POST /retire` stays refused
 (replica/module.ts `RETIRE_STARTS`). Each profile home's transcript directories (every runtime it runs) are links to
 `<data>/transcripts/<runtime>` (`agent_transcripts.pion`: as the station starts and as the share actor makes a home), so
 a hand-over carries every transcript of a chat whichever home wrote it; a file there of its own bytes is kept aside,

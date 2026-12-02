@@ -135,12 +135,14 @@ fn text_of(r : Map[String,base_codec::Json], k : String) -> String { match sql_d
 // Connect `id` of this station's (of `ws`) moved to station `to` (workspace.ts `move`), asked by `ask`; `others`: the
 // workspace's other stations, told where it went by `tell`. Not taken there: it stays here (refused), or, not answered,
 // its move stays kept and is settled as that station is heard (`settle_connect_moves`).
-pub fn connect_move(w : World, data : String, here : String, home : String, id : String, to : String, ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : Array[String]) -> Result[Unit,String] {
+// `profiles`: the logins moved there with it, by their ids here and there: one it is bound to (`bind.profile`) named as
+// that station names it.
+pub fn connect_move(w : World, data : String, here : String, home : String, id : String, to : String, profiles : Map[String,String], ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : Array[String]) -> Result[Unit,String] {
   let entry = match entry_of(w,data,id)? { Some(e) => e; None => return Err("unknown connect " + id) }
   let ws = connect_ws(entry,home)
   let m = ConnectMoving::{id:id,to:to,ws:ws,locals_to:here}
   let holds = fn() -> Result[Bool,PeerFail] {
-    let a = ask(base_codec::json_obj([("method",base_codec::json_str("connect.holds")),("workspace",base_codec::json_str(ws)),("connect",known_of(id,here))]))?
+    let a = ask(holds_request(ws,id,here,entry))?
     Ok(match base_codec::json_get(a,"holds") { Some(Bool(true)) => true; _ => false })
   }
   // (one whose move is not settled yet: to another station, it goes nowhere else meanwhile (two could take it); to
@@ -160,21 +162,27 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
   }
   let fields = match entry { Obj(f) => f; _ => return Err("unknown connect " + id) }
   let given : Array[(String,base_codec::Json)] = []
-  for kv in fields { let (k,_) = kv; if k != "workspace" { given.push(kv) } }
+  for kv in fields {
+    let (k,v) = kv
+    if k == "workspace" { continue }
+    if k == "bind" {
+      match profiles.get(jstr(v,"profile")) {
+        Some(there) => { let b : Array[(String,base_codec::Json)] = []; for x in obj_fields(v) { b.push(x) }; base_codec::json_obj_set(b,"profile",base_codec::json_str(there)); given.push((k,base_codec::json_obj(b))); continue }
+        None => ()
+      }
+    }
+    given.push(kv)
+  }
   given.push(("workspace",base_codec::json_str(ws)))
   // (kept before it is asked: a stop from here on is settled by asking it)
   keep_moving(w,data,m)?
-  let request = base_codec::json_obj([("method",base_codec::json_str("connect.take")),("workspace",base_codec::json_str(ws)),("connect",known_of(id,here)),("entry",base_codec::json_obj(given)),("threads",base_codec::json_arr(threads))])
+  // (`drained`: this station stopped taking what its platform says before it asks, what it took in its store: the one
+  // way this host takes a connect, as it hands nothing on between stations)
+  let request = base_codec::json_obj([("method",base_codec::json_str("connect.take")),("workspace",base_codec::json_str(ws)),("connect",known_of(id,here)),("entry",base_codec::json_obj(given)),("threads",base_codec::json_arr(threads)),("drained",base_codec::json_bool(true))])
   match ask(request) {
     Ok(_) => ()
-    // (refused there: it did not take it, unless it says it holds it, a take before whose answer was lost)
-    Err(Refused(e)) => {
-      match holds() {
-        Ok(true) => return handed_off(w,data,here,m,tell,others)
-        Ok(false) => { done_moving(w,data,id); return Err(e) }
-        Err(_) => return Err(e)
-      }
-    }
+    // (refused there, asked the first time: it did not take it, whatever it has of the same id; it stays here)
+    Err(Refused(e)) => { done_moving(w,data,id); return Err(e) }
     Err(Unreached(e)) => return Err(e)
   }
   handed_off(w,data,here,m,tell,others)
@@ -203,6 +211,21 @@ fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell :
   Ok(())
 }
 
+// `connect.holds` of connect `id` of workspace `ws` as this station has it (`entry`): by the secret it runs with too, so
+// that another connect of the same id there is never taken for this one.
+fn holds_request(ws : String, id : String, here : String, entry : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([("method",base_codec::json_str("connect.holds")),("workspace",base_codec::json_str(ws)),("connect",known_of(id,here)),("fingerprint",base_codec::json_str(fingerprint_of(entry)))])
+}
+
+// What a connect's secret is known by across the workspace without being said (connects/workspace.ts `fingerprint`):
+// its platform's token or its app, hashed; "" for one that has none.
+fn fingerprint_of(entry : base_codec::Json) -> String {
+  let kind = if jstr(entry,"kind") != "" { jstr(entry,"kind") } else { "slack" }
+  let own = jget(entry,kind)
+  let secret = match kind { "feishu" => jstr(own,"appId"); "comma" => jstr(own,"token"); "group" => jstr(own,"key"); _ => jstr(own,"botToken") }
+  if secret == "" { "" } else { crypto::sha256_hex((kind + "\n" + secret).to_bytes()) }
+}
+
 // The moves under way to `peer` ("": all) settled by asking that station whether it holds the connect (workspace.ts
 // `settleMoving`): it does, the move ends here as it would have (what of its end a stop cut short done again); it does
 // not, it never moved; not answered, kept.
@@ -210,7 +233,8 @@ fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell :
 pub fn settle_connect_moves(w : World, data : String, here : String, peer : String, ask : (String,String,base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : (String) -> Array[String]) -> Bool {
   let mut went = false
   for m in moves_kept(w,data,peer) {
-    let holds = match ask(m.to,m.ws,base_codec::json_obj([("method",base_codec::json_str("connect.holds")),("workspace",base_codec::json_str(m.ws)),("connect",known_of(m.id,here))])) {
+    let entry = match entry_of(w,data,m.id) { Ok(Some(e)) => e; Ok(None) => base_codec::json_obj([]); Err(_) => continue }
+    let holds = match ask(m.to,m.ws,holds_request(m.ws,m.id,here,entry)) {
       Ok(a) => match base_codec::json_get(a,"holds") { Some(Bool(true)) => true; _ => false }
       Err(_) => continue
     }
@@ -235,6 +259,9 @@ pub fn connect_take(w : World, data : String, here : String, home : String, peer
   let kind = if jstr(entry,"kind") != "" { jstr(entry,"kind") } else { "slack" }
   if (kind != "slack" && kind != "feishu") || jstr(entry,"mode") == "single-session" { return Err("this station does not take a " + kind + " connect or a single-session one from another station yet") }
   match jget(request,"awaiting") { Arr(xs) if xs.length() > 0 => return Err("this station does not keep a connect's messages for chats still on their way yet"); _ => () }
+  // (one whose station did not stop taking what its platform says first would hand on to here what it takes meanwhile,
+  // which this station does not take yet)
+  if !jtrue(request,"drained") { return Err("this station takes a connect only from a station that stopped it taking messages before handing it over") }
   match jget(request,"threads") {
     Arr(ts) => { for t in ts { if jstr(t,"station") != "" && jstr(t,"station") != here { return Err("this station does not hand a connect's messages on to chats on other stations yet: move those chats here first") } } }
     _ => ()
@@ -256,11 +283,16 @@ pub fn connect_take(w : World, data : String, here : String, home : String, peer
   Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))]))
 }
 
-// `connect.holds` (workspace.ts): whether the connect asked of runs on this station.
-pub fn connect_holds(w : World, data : String, here : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
+// `connect.holds` (workspace.ts) from a station of workspace `ws`: whether the connect asked of runs on this station, in
+// that workspace (`home`: the one a connect of none is of) and, where asked by it, by the same secret.
+pub fn connect_holds(w : World, data : String, here : String, home : String, ws : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
   let id = local_of(jget(request,"connect"),here)
   if id == "" { return Err("no such connect") }
-  Ok(base_codec::json_obj([("holds",base_codec::json_bool(entry_of(w,data,id)?.is_some()))]))
+  let holds = match entry_of(w,data,id)? {
+    Some(e) => connect_ws(e,home) == ws && (jstr(request,"fingerprint") == "" || fingerprint_of(e) == jstr(request,"fingerprint"))
+    None => false
+  }
+  Ok(base_codec::json_obj([("holds",base_codec::json_bool(holds))]))
 }
 
 // Where connect item `item` (`<id>@<origin>`) runs, as far as this station knows: here while config.json has it.
@@ -268,13 +300,18 @@ pub fn connect_here(w : World, data : String, here : String, item : String) -> B
   match entry_of(w,data,local_of(known_of(item,here),here)) { Ok(Some(_)) => true; _ => false }
 }
 
-// The logins a whole move of `ws` to `to` takes the hosts of (move/station.ts `used`): this station's own that its
-// chats run on (`used`), its own that run no runtime (a service's: Colab) serving `ws`, and those whose move to `to`
-// is under way already (taken up again); by profile id, with its name and the account item it is.
+// The logins a whole move of `ws` to `to` takes the hosts of (move/station.ts `used`), the one plan of the move page,
+// the retire preview and the move itself: this station's own that its chats run on (`used`) or its connects are bound
+// to, its own that run no runtime (a service's: Colab) serving `ws`, and those whose move to `to` is under way already
+// (taken up again); by profile id, with its name and the account item it is.
 pub fn whole_accounts(w : World, data : String, here : String, home : String, ws : String, to : String, used : Array[String]) -> Result[Array[(String,String,String)],String] {
-  let pending = hosts_pending(w,data,to)?
+  let pending = hosts_pending(w,data,to,ws)?
   let out : Array[(String,String,String)] = []
-  let profiles = match jget(read_json(w,data + "/config.json")?,"profiles") { Arr(ps) => ps; _ => [] }
+  let cfg = read_json(w,data + "/config.json")?
+  let profiles = match jget(cfg,"profiles") { Arr(ps) => ps; _ => [] }
+  // (and the logins its connects are bound to: they go with them)
+  let bound : Array[String] = []
+  match jget(cfg,"connects") { Arr(cs) => { for c in cs { if connect_ws(c,home) == ws && jstr(jget(c,"bind"),"profile") != "" { bound.push(jstr(jget(c,"bind"),"profile")) } } }; _ => () }
   for p in profiles {
     let id = jstr(p,"id")
     if id == "" { continue }
@@ -282,7 +319,13 @@ pub fn whole_accounts(w : World, data : String, here : String, home : String, ws
     if pending.contains(id) { out.push((id,name,account_item_of(p,id,here))); continue }
     if jtrue(p,"machine") || borrowed_profile(p) { continue }
     let service = jstr(jget(p,"access"),"kind") == "service" && share_allowed_in(p,ws,home)
-    if used.contains(id) || service { out.push((id,name,account_item_of(p,id,here))) }
+    if used.contains(id) || bound.contains(id) || service { out.push((id,name,account_item_of(p,id,here))) }
+  }
+  // (one whose move a stop cut short after its profile here was let go: taken up again by its record alone)
+  for pid in pending {
+    let mut had = false
+    for o in out { let (id,_,_) = o; if id == pid { had = true } }
+    if !had { out.push((pid,pid,"own:" + pid + "@" + here)) }
   }
   Ok(out)
 }

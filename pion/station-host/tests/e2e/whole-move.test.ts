@@ -1,52 +1,98 @@
 // A whole station moved (station_move `all`) between two Pion station hosts over real loopback iroh, beyond what the
-// restored retirement suite holds: a chat a Feishu mention began goes with its connect, and its thread goes on on the
-// station picked; a workspace's service account (no runtime) goes with the rest. Under scripts/native.ts run (mesh runner
+// restored retirement suite holds: a station with a chat of a Feishu thread is refused before anything goes, its
+// connect still hearing that thread (this host hands no connect's messages on between stations); a Feishu connect goes
+// bound to its login as the station it goes to names it, its socket here let go; a workspace's service account goes
+// with the rest, its sign-in file across, the move page planning it. Under scripts/native.ts run (mesh runner
 // archive-rs reader launcher), as fault-replica-retire-move.test.ts.
 import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { FakeFeishu } from "../../../../station/test/feishu-fake.ts";
 import { setupRetireHarness, skip, closers, pair, readJson, rows, given, movePage, http } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
 
-test("a whole move carries a chat a Feishu mention began with its connect, and the chat's thread goes on there", { skip, timeout: 120_000 }, async () => {
+const ended = (door: number, to: string) => async () => {
+  const p = await movePage(door, to);
+  return p?.moving === null && p?.last?.station === to && p.last;
+};
+
+test("a whole move with a chat of a Feishu thread is refused before anything goes, the thread still heard here", { skip, timeout: 120_000 }, async () => {
   const feishu = await FakeFeishu.start();
   closers.push(() => void feishu.close());
   const profile = { id: "p", name: "P", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "fixture-only" }, models: ["claude-opus-5-5"] };
   const connect = { id: "f1", kind: "feishu", enabled: true, name: "test", bind: { runtime: "claude", profile: "p" }, feishu: { appId: "cli_test", appSecret: "fixture", domain: "feishu" } };
   const { a, b, stations: [source, dest] } = await pair(["source", "dest"], [{ language: "en", profiles: [profile], connects: [connect], maxNudges: 0 }, { language: "en", profiles: [], maxNudges: 0 }], [{ STILLFAIL_FEISHU_API: feishu.base }, { STILLFAIL_FEISHU_API: feishu.base }]);
   const log = () => `${source.err().slice(-600)}\n${dest.err().slice(-600)}`;
-  await given("Feishu connected", () => feishu.sockets.length > 0, log);
+  await given("Feishu connected", () => feishu.sockets.some((s) => s.readyState === 1), log);
   feishu.message({ id: "om_first", chat: "oc_fixture", at: true, text: "hi" });
   const chat = await given("the Feishu chat here", () => rows<{ key: string }>(a.data, "SELECT key FROM sessions WHERE connect = 'f1'")[0], log);
   const moved = await http(source.door, "/admin-api/move", { body: { to: b.id, all: true } });
   assert.equal(moved.status, 202, moved.text);
-  const last = await given("the whole move ended", async () => { const p = await movePage(source.door, b.id); return p?.moving === null && p?.last?.station === b.id && p.last; }, log, 90_000);
-  assert.equal(last.failed, null, JSON.stringify(last));
-  assert.ok(last.done.includes(`chats ${chat.key}`) && last.done.includes(`connects f1@${a.id}`), JSON.stringify(last.done));
-  // the chat there under its connect as that station knows it, the connect gone from here
-  assert.deepEqual(rows<{ connect: string }>(b.data, "SELECT connect FROM sessions WHERE key = ?", chat.key).map((r) => r.connect), [`f1@${a.id}`]);
-  assert.deepEqual(readJson(`${a.data}/config.json`).connects ?? [], []);
-  // what its platform says on the thread from now on reaches the chat there, never a new one
-  const before = rows<{ n: number }>(b.data, "SELECT COUNT(*) AS n FROM entries e JOIN thread_sessions ts ON ts.thread = e.thread WHERE ts.session = ?", chat.key)[0]!.n;
-  await given("its socket there", () => feishu.sockets.filter((s) => s.readyState === 1).length > 0, log, 30_000);
-  feishu.message({ id: "om_second", chat: "oc_fixture", parent: "om_first", root: "om_first", at: true, text: "again" });
-  await given("the thread's message in the chat there", () => rows<{ n: number }>(b.data, "SELECT COUNT(*) AS n FROM entries e JOIN thread_sessions ts ON ts.thread = e.thread WHERE ts.session = ?", chat.key)[0]!.n > before, log, 30_000);
-  assert.equal(rows(b.data, "SELECT key FROM sessions WHERE connect = ?", `f1@${a.id}`).length, 1, "no second chat for the thread");
+  const last = await given("the whole move ended", ended(source.door, b.id), log, 90_000);
+  assert.match(String(last.failed?.error), /Feishu/, JSON.stringify(last));
+  assert.deepEqual(last.done, [], "nothing went");
+  // nothing changed here nor there
+  assert.equal(rows(a.data, "SELECT session FROM handed_over").length, 0);
+  assert.deepEqual(readJson(`${a.data}/config.json`).connects.map((c: any) => c.id), ["f1"]);
+  assert.deepEqual(readJson(`${a.data}/config.json`).profiles.map((p: any) => [p.id, p.share?.borrowed ?? null]), [["p", null]]);
+  assert.deepEqual(readJson(`${b.data}/config.json`).connects ?? [], []);
+  // the connect here again, the thread's next message in its chat here
+  await given("its socket here again", () => feishu.sockets.filter((s) => s.readyState === 1).length > 0, log, 30_000);
+  feishu.message({ id: "om_second", chat: "oc_fixture", parent: "om_first", root: "om_first", text: "marker_after" });
+  await given("the thread's message in the chat here", () => rows(a.data, "SELECT e.ts FROM entries e JOIN thread_sessions m ON m.thread = e.thread WHERE m.session = ? AND e.text = 'marker_after'", chat.key)[0], log, 30_000);
   await Promise.all([source.stop(), dest.stop()]);
 });
 
-test("a whole move carries a workspace's service account, there its own", { skip, timeout: 90_000 }, async () => {
-  const profile = { id: "colab-1", name: "Colab fixture", home: "homes/colab-1", access: { kind: "service", service: "colab" } };
-  const { a, b, stations: [source, dest] } = await pair(["source", "dest"], [{ language: "en", profiles: [profile] }, { language: "en", profiles: [] }]);
-  const preview = await http(source.door, "/admin-api/retire/preview");
-  assert.deepEqual(preview.json?.accounts?.map((x: any) => x.id), ["colab-1"], preview.text);
+test("a whole move takes a Feishu connect bound to its login as the station it goes to names it, its socket here let go", { skip, timeout: 120_000 }, async () => {
+  const feishu = await FakeFeishu.start();
+  closers.push(() => void feishu.close());
+  const login = (name: string) => ({ id: "p", name, runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: `${name}-fixture` }, models: ["claude-opus-5-5"] });
+  const connect = { id: "f1", kind: "feishu", enabled: true, bind: { runtime: "claude", profile: "p" }, feishu: { appId: "cli_test", appSecret: "fixture", domain: "feishu" } };
+  const { a, b, stations: [source, dest] } = await pair(["source", "dest"], [{ language: "en", profiles: [login("source")], connects: [connect], maxNudges: 0 }, { language: "en", profiles: [login("target")], maxNudges: 0 }], [{ STILLFAIL_FEISHU_API: feishu.base }, { STILLFAIL_FEISHU_API: feishu.base }]);
+  const log = () => `${source.err().slice(-600)}\n${dest.err().slice(-600)}`;
+  await given("Feishu connected here", () => feishu.sockets.some((s) => s.readyState === 1), log);
   const moved = await http(source.door, "/admin-api/move", { body: { to: b.id, all: true } });
   assert.equal(moved.status, 202, moved.text);
-  const last = await given("the whole move ended", async () => { const p = await movePage(source.door, b.id); return p?.moving === null && p?.last?.station === b.id && p.last; }, () => source.err().slice(-600), 60_000);
-  const holds = (data: string) => (readJson(`${data}/config.json`).profiles ?? []).some((p: any) => p.access?.service === "colab" && p.share?.borrowed !== true);
+  const last = await given("the whole move ended", ended(source.door, b.id), log, 90_000);
   assert.equal(last.failed, null, JSON.stringify(last));
-  assert.equal(holds(b.data), true, "there its own");
-  assert.equal(holds(a.data), false, "gone from here");
+  // the source's login there under an id of its own, the connect bound to it
+  const theirs = readJson(`${b.data}/config.json`);
+  const sourceLogin = theirs.profiles.find((p: any) => p.access?.key === "source-fixture");
+  assert.ok(sourceLogin && sourceLogin.id !== "p" && sourceLogin.share?.borrowed !== true, JSON.stringify(theirs.profiles));
+  assert.deepEqual(theirs.connects.map((c: any) => [c.id, c.bind?.profile]), [[`f1@${a.id}`, sourceLogin.id]]);
+  // nothing of it listed here any more
+  assert.deepEqual(readJson(`${a.data}/config.json`).connects ?? [], []);
+  const listed = await http(source.door, "/admin-api/connects");
+  assert.deepEqual((listed.json?.connects ?? []).map((c: any) => c.id), [], listed.text);
+  // a chat a mention begins there runs on the source's login
+  await given("its socket there", () => feishu.sockets.filter((s) => s.readyState === 1).length > 0, log, 30_000);
+  feishu.message({ id: "om_fresh", chat: "oc_room", at: true, text: "marker_new_thread" });
+  const fresh = await given("the new chat there", () => rows<{ profile: string }>(b.data, "SELECT s.profile FROM sessions s JOIN thread_sessions m ON m.session = s.key JOIN entries e ON e.thread = m.thread WHERE e.text = 'marker_new_thread'")[0], log, 30_000);
+  assert.equal(fresh.profile, sourceLogin.id);
+  await Promise.all([source.stop(), dest.stop()]);
+});
+
+test("a whole move plans and carries a workspace's service account, its sign-in file across, there its own", { skip, timeout: 90_000 }, async () => {
+  const profile = { id: "colab-1", name: "Colab fixture", home: "homes/colab-1", access: { kind: "service", service: "colab" } };
+  const { a, b, stations: [source, dest] } = await pair(["source", "dest"], [{ language: "en", profiles: [profile] }, { language: "en", profiles: [] }]);
+  const file = (data: string) => `${data}/homes/colab-1/colab-auth.json`;
+  mkdirSync(`${a.data}/homes/colab-1`, { recursive: true });
+  writeFileSync(file(a.data), '{"fixture":"sample"}', { mode: 0o600 });
+  // one plan: the move page and the retire preview both list it
+  const preview = await http(source.door, "/admin-api/retire/preview");
+  assert.deepEqual(preview.json?.accounts?.map((x: any) => x.id), ["colab-1"], preview.text);
+  const plan = (await movePage(source.door, b.id)).modules.find((m: any) => m.id === "accounts").items.map((x: any) => x.id);
+  assert.equal(plan.length, 1, JSON.stringify(plan));
+  const moved = await http(source.door, "/admin-api/move", { body: { to: b.id, all: true } });
+  assert.equal(moved.status, 202, moved.text);
+  const last = await given("the whole move ended", ended(source.door, b.id), () => source.err().slice(-600), 60_000);
+  assert.equal(last.failed, null, JSON.stringify(last));
+  const holds = (data: string) => (readJson(`${data}/config.json`).profiles ?? []).find((p: any) => p.access?.service === "colab" && p.share?.borrowed !== true);
+  const there = holds(b.data);
+  assert.ok(there, "there its own");
+  assert.equal(holds(a.data), undefined, "gone from here");
+  assert.equal(readFileSync(file(b.data).replace("colab-1", there.id), "utf8"), '{"fixture":"sample"}');
+  assert.equal(existsSync(file(a.data)), false);
   await Promise.all([source.stop(), dest.stop()]);
 });

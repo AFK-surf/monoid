@@ -24,23 +24,23 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
   let tell = fn(peer : String, req : base_codec::Json) -> Unit { told.push(peer + " " + jstr(req,"method") + " " + jstr(req,"station")) }
   // (the other station's own entries for what it is asked: `connect.take`, `connect.holds`)
   let take = fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
-    let r = if jstr(req,"method") == "connect.holds" { host_upkeep::connect_holds(w,b,"B",req) } else { host_upkeep::connect_take(w,b,"B","w1","A","w1",req) }
+    let r = if jstr(req,"method") == "connect.holds" { host_upkeep::connect_holds(w,b,"B","w1","w1",req) } else { host_upkeep::connect_take(w,b,"B","w1","A","w1",req) }
     match r { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
   }
   if case == "connect-move" {
     // (a chat here of the connect: its thread would come back here, which the taker cannot route, so it is not taken)
     sql("UPDATE thread_sessions SET connect='f1' WHERE session='" + KEY + "'")?
-    debug_assert(host_upkeep::connect_move(w,a,"A","w1","f1","B",take,tell,["A","B","C"]).is_err() && connects_of(w,a).contains("\"id\":\"f1\""),"not taken while its chat is here")
+    debug_assert(host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),take,tell,["A","B","C"]).is_err() && connects_of(w,a).contains("\"id\":\"f1\""),"not taken while its chat is here")
     // (that chat handed to the station it goes to: its thread is that station's own, nothing routed back)
     sql("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES ('" + KEY + "','B',NULL,NULL,NULL,1)")?
-    host_upkeep::connect_move(w,a,"A","w1","f1","B",take,tell,["A","B","C"])?
+    host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),take,tell,["A","B","C"])?
     debug_assert(connects_of(w,a) == "[]","gone from here: " + connects_of(w,a))
     let there = connects_of(w,b)
     debug_assert(there.contains("\"id\":\"f1@A\"") && there.contains("\"appId\":\"cli_a\"") && !there.contains("workspace"),"there as the workspace knows it, of its home workspace: " + there)
     debug_assert(told.join(",") == "C connect.moved B","the third station told where it runs: " + told.join(","))
     // (none of its threads is another's: none routed there)
     debug_assert(moving_left(w,a) == 0,"its move no longer kept")
-    let holds = host_upkeep::connect_holds(w,b,"B",base_codec::json_obj([("connect",host_upkeep::known_of("f1@A","B"))]))?
+    let holds = host_upkeep::connect_holds(w,b,"B","w1","w1",base_codec::json_obj([("connect",host_upkeep::known_of("f1@A","B"))]))?
     debug_assert(base_codec::json_stringify(holds) == "{\"holds\":true}","held there")
     let threads = match sql_db::Db::attach(b + "/stillfail.db") { Ok(db) => { let r = db.all("SELECT connect, station FROM connect_threads",[]); db.close(); match r { Ok(rs) => rs.length(); Err(e) => return Err(e.message) } }; Err(e) => return Err(e.message) }
     debug_assert(threads == 0,"its thread is the taker's own: none routed")
@@ -51,7 +51,7 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
   if case == "connect-elsewhere" {
     // (a thread routed to a chat on a third station: this station hands no connect's messages on, so takes it not)
     sql("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES ('f1','oc_2','t2','C')")?
-    let r = host_upkeep::connect_move(w,a,"A","w1","f1","B",take,tell,["A","B","C"])
+    let r = host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),take,tell,["A","B","C"])
     debug_assert(r.is_err() && connects_of(w,a).contains("\"id\":\"f1\"") && connects_of(w,b) == "null" && moving_left(w,a) == 0,"refused there, still here: " + connects_of(w,b))
     // (a Comma connect, or one with chats still on their way: not taken either)
     let comma = base_codec::json_obj([("workspace",base_codec::json_str("w1")),("connect",host_upkeep::known_of("c1","A")),("entry",base_codec::json_obj([("id",base_codec::json_str("c1")),("kind",base_codec::json_str("comma")),("workspace",base_codec::json_str("w1"))]))])
@@ -59,40 +59,55 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
     let waits = base_codec::json_obj([("workspace",base_codec::json_str("w1")),("connect",host_upkeep::known_of("s1","A")),("entry",base_codec::json_obj([("id",base_codec::json_str("s1")),("kind",base_codec::json_str("slack")),("workspace",base_codec::json_str("w1"))])),("awaiting",base_codec::json_arr([base_codec::json_str("chat:c-1")]))])
     debug_assert(host_upkeep::connect_take(w,b,"B","w1","A","w1",waits).is_err(),"one whose chats are on their way not taken")
     // (a move to another station not settled: none to a third meanwhile)
-    let _ = host_upkeep::connect_move(w,a,"A","w1","f1","D",fn(_ : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { Err(host_upkeep::PeerFail::Unreached("lost")) },tell,["A","D"])
-    let again = host_upkeep::connect_move(w,a,"A","w1","f1","B",take,tell,["A","B"])
+    let _ = host_upkeep::connect_move(w,a,"A","w1","f1","D",Map::new(),fn(_ : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { Err(host_upkeep::PeerFail::Unreached("lost")) },tell,["A","D"])
+    let again = host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),take,tell,["A","B"])
     debug_assert(again.is_err() && connects_of(w,b) == "null","not to a second station while the first is unsettled")
+    return Ok(())
+  }
+  if case == "connect-stale-there" {
+    // (another connect of the same id there already, of another app: the first take refused, nothing here let go,
+    // nothing of the move kept; that one never answered as holding this one)
+    fs_write(w,b + "/config.json","{\"language\":\"en\",\"connects\":[{\"id\":\"f1@A\",\"kind\":\"feishu\",\"feishu\":{\"appId\":\"cli_other\"}}]}")?
+    sql("DELETE FROM connect_threads")?
+    let r = host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),take,tell,["A","B"])
+    debug_assert(r.is_err() && connects_of(w,a).contains("\"id\":\"f1\"") && moving_left(w,a) == 0,"refused, still here: " + connects_of(w,a))
+    let asked = base_codec::json_obj([("connect",host_upkeep::known_of("f1","A")),("fingerprint",base_codec::json_str("not-this-one"))])
+    debug_assert(base_codec::json_stringify(host_upkeep::connect_holds(w,b,"B","w1","w1",asked)?) == "{\"holds\":false}","not this connect")
+    debug_assert(base_codec::json_stringify(host_upkeep::connect_holds(w,b,"B","w1","w2",base_codec::json_obj([("connect",host_upkeep::known_of("f1","A"))]))?) == "{\"holds\":false}","not in another workspace")
+    // (one whose station did not stop it first: not taken)
+    let undrained = base_codec::json_obj([("workspace",base_codec::json_str("w1")),("connect",host_upkeep::known_of("s9","A")),("entry",base_codec::json_obj([("id",base_codec::json_str("s9")),("kind",base_codec::json_str("slack")),("workspace",base_codec::json_str("w1"))]))])
+    debug_assert(host_upkeep::connect_take(w,b,"B","w1","A","w1",undrained).is_err(),"undrained not taken")
     return Ok(())
   }
   if case == "connect-refused" {
     // (refused there: it never moved, nothing kept of the move)
-    let r = host_upkeep::connect_move(w,a,"A","w1","f1","B",fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { if jstr(req,"method") == "connect.holds" { Ok(base_codec::json_obj([("holds",base_codec::json_bool(false))])) } else { Err(host_upkeep::PeerFail::Refused("no")) } },tell,["A","B"])
+    let r = host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { if jstr(req,"method") == "connect.holds" { Ok(base_codec::json_obj([("holds",base_codec::json_bool(false))])) } else { Err(host_upkeep::PeerFail::Refused("no")) } },tell,["A","B"])
     debug_assert(r.is_err() && connects_of(w,a).contains("\"id\":\"f1\"") && moving_left(w,a) == 0,"still here, nothing kept")
     return Ok(())
   }
   if case == "connect-unanswered" {
     // (taken there, its answer lost: kept as under way, settled by asking that station, which holds it)
-    let r = host_upkeep::connect_move(w,a,"A","w1","f1","B",fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { let _ = take(req); Err(host_upkeep::PeerFail::Unreached("lost")) },tell,["A","B"])
+    let r = host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { let _ = take(req); Err(host_upkeep::PeerFail::Unreached("lost")) },tell,["A","B"])
     debug_assert(r.is_err() && connects_of(w,a).contains("\"id\":\"f1\"") && moving_left(w,a) == 1,"kept as under way")
     let went = host_upkeep::settle_connect_moves(w,a,"A","",fn(to : String, ws : String, req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
       debug_assert(to == "B" && ws == "w1","asked of the station it went to")
-      match host_upkeep::connect_holds(w,b,"B",req) { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
+      match host_upkeep::connect_holds(w,b,"B","w1","w1",req) { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
     },tell,fn(_ : String) -> Array[String] { ["A","B"] })
     debug_assert(went && connects_of(w,a) == "[]" && moving_left(w,a) == 0,"ended here as it would have: " + connects_of(w,a))
     // (not held there: it never moved)
     fs_write(w,a + "/config.json","{\"language\":\"en\",\"connects\":[{\"id\":\"f2\",\"kind\":\"slack\"}]}")?
-    let _ = host_upkeep::connect_move(w,a,"A","w1","f2","B",fn(_ : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { Err(host_upkeep::PeerFail::Unreached("lost")) },tell,["A","B"])
+    let _ = host_upkeep::connect_move(w,a,"A","w1","f2","B",Map::new(),fn(_ : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { Err(host_upkeep::PeerFail::Unreached("lost")) },tell,["A","B"])
     let again = host_upkeep::settle_connect_moves(w,a,"A","B",fn(_ : String, _ : String, req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
-      match host_upkeep::connect_holds(w,b,"B",req) { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
+      match host_upkeep::connect_holds(w,b,"B","w1","w1",req) { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
     },tell,fn(_ : String) -> Array[String] { ["A","B"] })
     debug_assert(!again && connects_of(w,a).contains("\"id\":\"f2\"") && moving_left(w,a) == 0,"still here, the move let go")
     // (taken there, its answer lost, then asked again to the same station: settled first, held there, its end here
     // done, never taken twice, the record not let go as a plain refusal would)
     fs_write(w,a + "/config.json","{\"language\":\"en\",\"connects\":[{\"id\":\"f3\",\"kind\":\"slack\"}]}")?
-    let _ = host_upkeep::connect_move(w,a,"A","w1","f3","B",fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { let _ = take(req); Err(host_upkeep::PeerFail::Unreached("lost")) },tell,["A","B"])
-    let retried = host_upkeep::connect_move(w,a,"A","w1","f3","B",fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
+    let _ = host_upkeep::connect_move(w,a,"A","w1","f3","B",Map::new(),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { let _ = take(req); Err(host_upkeep::PeerFail::Unreached("lost")) },tell,["A","B"])
+    let retried = host_upkeep::connect_move(w,a,"A","w1","f3","B",Map::new(),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
       if jstr(req,"method") == "connect.take" { return Err(host_upkeep::PeerFail::Refused("taken twice")) }
-      match host_upkeep::connect_holds(w,b,"B",req) { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
+      match host_upkeep::connect_holds(w,b,"B","w1","w1",req) { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
     },tell,["A","B"])
     debug_assert(retried.is_ok() && !connects_of(w,a).contains("f3") && moving_left(w,a) == 0,"settled as the move it was: " + connects_of(w,a))
     return Ok(())

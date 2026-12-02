@@ -198,7 +198,7 @@ test "an account's sign-in goes whole with it, by how it signs in; a file not of
 test "an account moved away stays here a copy borrowed from its new host, of the workspaces it served; told where it went" {
   let list = [share_json("{\"id\":\"lk\",\"name\":\"L\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"k\"},\"share\":{\"id\":\"sh-0123456789\",\"allow\":[\"me\",\"b\"]}}"),share_json("{\"id\":\"other\"}")]
   let reply : Channel[Result[(String,String),String]] = Channel::new(1)
-  let m = HostMove::{to:"b",profile:"lk",share:"sh-0123456789",made:false,allow:share_json("[\"me\",\"b\"]"),auto:false,credentials:[],name:"L",email:"",ws:"w1",served:["w1"],reply:reply}
+  let m = HostMove::{to:"b",profile:"lk",share:"sh-0123456789",made:false,allow:share_json("[\"me\",\"b\"]"),auto:false,credentials:[],name:"L",email:"",ws:"w1",served:["w1"],home:"/h",reply:reply}
   let kept = borrowed_back(list,m,true)
   debug_assert(base_codec::json_stringify(jget(kept[0],"share")) == "{\"id\":\"sh-0123456789\",\"borrowed\":true,\"host\":\"b\",\"workspaces\":[\"w1\"]}",base_codec::json_stringify(kept[0]))
   debug_assert(borrowed_back(list,m,false).length() == 1,"gone where this station may not use it")
@@ -220,4 +220,8 @@ test "an account moved keeps a Copilot login in its variables, lent it does not;
   let one = handed_print(given,share_json("{\".credentials.json\":\"YQ==\"}"))
   debug_assert(one == handed_print(given,share_json("{\".credentials.json\":\"YQ==\"}")),"the same hand-over asked again")
   debug_assert(one != handed_print(given,share_json("{\".credentials.json\":\"Yg==\"}")),"another account under the same id")
+  let copilot = fn(token : String) -> base_codec::Json { share_json("{\"runtime\":\"copilot\",\"access\":{\"kind\":\"subscription\"},\"env\":{\"COPILOT_GITHUB_TOKEN\":\"" + token + "\",\"A\":\"1\"}}") }
+  debug_assert(handed_print(copilot("t1"),share_json("{}")) != handed_print(copilot("t2"),share_json("{}")),"two Copilot logins under one id told apart by their variables")
+  debug_assert(same_account(share_json("{\"runtime\":\"copilot\",\"access\":{\"kind\":\"subscription\"},\"env\":{\"A\":\"1\",\"COPILOT_GITHUB_TOKEN\":\"t1\"}}"),copilot("t1")),"the one made, its variables in any order")
+  debug_assert(!same_account(share_json("{\"runtime\":\"copilot\",\"access\":{\"kind\":\"subscription\"},\"env\":{\"COPILOT_GITHUB_TOKEN\":\"t1\",\"A\":\"1\"}}"),copilot("t2")),"never another login's")
 }

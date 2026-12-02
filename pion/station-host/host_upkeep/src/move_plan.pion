@@ -131,6 +131,9 @@ pub fn move_page(w : World, data : String, db : sql_db::Db, lang : Words, here :
     match profile_in(profiles,pid) { Some(p) => account_item_of(p,pid,here); None => "own:" + pid + "@" + here }
   }
   let chats = chat_items(db,lang,home,ws,read.to,moving_key,failed_here,accounts)?
+  // (the logins the move takes as it takes them: those its chats run on, its connects are bound to, its service
+  // accounts; one plan with the move and the retire preview, `whole_accounts`)
+  for p in whole_accounts(w,data,here,home,ws,read.to,used)? { let (id,_,_) = p; if !used.contains(id) { used.push(id) } }
   let logins = account_items(lang,here,read.to,profiles,used,lent_load(w,data)?,name)
   let connects = connect_items(w,data,here,home,ws,read.to,last)?
   let plan = MoveSnapshot::{to:read.to,modules:[MoveModule::{id:"accounts",needs:[],items:logins},MoveModule::{id:"chats",needs:["accounts","connects","vault"],items:chats},MoveModule::{id:"connects",needs:["chats"],items:connects},MoveModule::{id:"vault",needs:[],items:vault_items(db,ws)?}],moving:moving,stopped:[],last:last}

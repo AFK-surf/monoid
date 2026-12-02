@@ -382,17 +382,23 @@ pub fn start_live_connects(
     while !host_runtime::cancelled(stop) {
       match ctl.recv() {
         Some(Reload) => if !host_runtime::cancelled(stop) { reload() }
-        Some(Resume) => if !host_runtime::cancelled(stop) { held.clear(); reload() }
+        Some(Resume) => if !host_runtime::cancelled(stop) {
+          // (those paused started again where config.json still has them, as new)
+          for id in held.keys() { let _ = kept.remove(id) }
+          held.clear()
+          reload()
+        }
         Some(Pause(ids, token)) => {
           let mut all = true
           for id in ids.split("\n") {
             if id == "" { continue }
             held.set(id, true)
+            // (its worker ended, still registered: config.json says later whether it stays here)
             match kept.get(id) {
               Some(wk) => {
                 host_runtime::cancel(wk.stop)
                 match wk.ended { Some(ch) => match ch.recv_timeout(PAUSE_WAIT_MS) { Ok(Some(_)) => (); _ => all = false }; None => () }
-                let _ = kept.remove(id)
+                kept.set(id, Worker::{stop:wk.stop,ended:None})
               }
               None => ()
             }

@@ -25,6 +25,8 @@ struct HostMove {
   email : String
   ws : String
   served : Array[String]
+  // Its home here, its sign-in files' (kept: the profile may be gone from config.json when a move is taken up again).
+  home : String
   reply : Channel[Result[(String,String),String]]
 }
 
@@ -97,7 +99,7 @@ fn Sharing::move_host(self : Sharing, w : World, profile : String, to : String, 
   base_codec::json_obj_set(given,"access",jget(p,"access"))
   let request : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("share.take")),("profileId",base_codec::json_str(profile)),("profile",base_codec::json_obj(given)),("served",station_common::json_str_arr(served)),("lang",base_codec::json_str(said_lang(w,self.data,"zh","en"))),("email",if email == "" { base_codec::json_null() } else { base_codec::json_str(email) }),("credentials",base_codec::json_obj(credentials))]
   let moving = fn(share : String, made : Bool, allow : base_codec::Json, auto : Bool) -> HostMove {
-    HostMove::{to:to,profile:profile,share:share,made:made,allow:allow,auto:auto,credentials:files,name:name,email:email,ws:ws,served:served,reply:reply}
+    HostMove::{to:to,profile:profile,share:share,made:made,allow:allow,auto:auto,credentials:files,name:name,email:email,ws:ws,served:served,home:home,reply:reply}
   }
   if jstr(share,"id") == "" && !sharing {
     request.push(("own",base_codec::json_bool(true)))
@@ -157,8 +159,8 @@ fn Sharing::took(self : Sharing, w : World, m : HostMove, result : Result[host_m
   }
   if !jtrue(answer,"taken") || (m.share == "" && jstr(answer,"id") == "") { fail("the other station did not take the account"); return }
   let there = if jstr(answer,"id") != "" { jstr(answer,"id") } else { m.profile }
-  // (its home as it was: a profile gone from here since, a move not shared asked again, keeps no files here)
-  let home = match profile_by_id(w,self.data,m.profile) { Some(p) => home_of(self.data,p); None => self.data + "/homes/" + m.profile }
+  // (its home as it was when the move began: the profile may be gone from here since)
+  let home = m.home
   let me = self.rosters.station
   let keeps = m.share != "" && (match m.allow { Arr(_) => station_common::str_array_contains(json_strings(m.allow),me); _ => true })
   // (a copy borrowed from there, of the workspaces it served here, asked of its host in the one it went in)
@@ -265,9 +267,25 @@ fn id_chars_ok(s : String) -> Bool {
   true
 }
 
-// What a hand-over of an account is known by: its access and runtime and the sign-in files that came with it.
+// What a hand-over of an account is known by: its access, runtime and variables (by their names: a Copilot login is in
+// them) and the sign-in files that came with it.
 fn handed_print(given : base_codec::Json, credentials : base_codec::Json) -> String {
-  crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr([jget(given,"access"),jget(given,"runtime"),credentials])).to_bytes()).slice(0,16)
+  crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr([jget(given,"access"),jget(given,"runtime"),sorted_obj(jget(given,"env")),sorted_obj(credentials)])).to_bytes()).slice(0,16)
+}
+
+// An object's fields by their names, so that one said in another order is the same.
+fn sorted_obj(j : base_codec::Json) -> base_codec::Json {
+  let f = obj_fields(j)
+  let names = keys_of(f)
+  names.sort()
+  let out : Array[(String,base_codec::Json)] = []
+  for n in names { match base_codec::json_obj_get(f,n) { Some(v) => out.push((n,v)); None => () } }
+  base_codec::json_obj(out)
+}
+
+// Whether profile `p` here is the account hand-over `given` made: the same access, runtime and variables.
+fn same_account(p : base_codec::Json, given : base_codec::Json) -> Bool {
+  base_codec::json_stringify(jget(p,"access")) == base_codec::json_stringify(jget(given,"access")) && jstr(p,"runtime") == jstr(given,"runtime") && base_codec::json_stringify(sorted_obj(jget(p,"env"))) == base_codec::json_stringify(sorted_obj(jget(portable_moving(given),"env")))
 }
 
 // The login files handed over with profile `given`, checked whole before anything is written: each one its runtime
@@ -340,7 +358,12 @@ fn Sharing::take(self : Sharing, w : World, peer : String, request : base_codec:
     let asked = peer + "/" + jstr(request,"profileId") + "#" + handed_print(given,jget(request,"credentials"))
     let taken = match base_codec::json_obj_get(self.state.rest,"taken") { Some(Obj(f)) => f; _ => { let f : Array[(String,base_codec::Json)] = []; self.state.rest.push(("taken",base_codec::json_obj(f))); f } }
     let before = jstr(base_codec::json_obj(taken),asked)
-    if before != "" && profile_by_id(w,self.data,before).is_some() { return Ok(base_codec::json_obj([("taken",base_codec::json_bool(true)),("id",base_codec::json_str(before))])) }
+    // (answered taken only where the profile it made is here as that account: its id holding another refuses it)
+    match if before != "" { profile_by_id(w,self.data,before) } else { None } {
+      Some(p) if same_account(p,given) => return Ok(base_codec::json_obj([("taken",base_codec::json_bool(true)),("id",base_codec::json_str(before))]))
+      Some(_) => return Err("this station has another account under the id it took this one as: not taken again")
+      None => ()
+    }
     // (its id here kept as taken first, so that one asked again after a stop between is the same one, not a second)
     let local = if before != "" { before } else { id_for(list,jstr(request,"profileId"),"moved-" + new_share_id()?.slice(3,11)) }
     write_sign_ins(w,self.data + "/homes/" + local,files)?
@@ -360,7 +383,9 @@ fn Sharing::take(self : Sharing, w : World, peer : String, request : base_codec:
   let id = jstr(request,"id")
   if !share_id_ok(id) { return Err("bad share id") }
   match self.state.borrowed.get(id) { Some(h) if jstr(base_codec::json_obj(h),"host") != peer => return Err("only the station that has it can hand it over"); _ => () }
-  match self.shares(w).get(id) { Some(p) => return Ok(base_codec::json_obj([("taken",base_codec::json_bool(true)),("id",base_codec::json_str(jstr(p,"id")))])); None => () }
+  // (taken before, its answer lost: the one taken, once both its profile and the share's record are written; one cut
+  // between them is taken again, its id kept)
+  match self.shares(w).get(id) { Some(p) if self.state.hosted.contains(id) => return Ok(base_codec::json_obj([("taken",base_codec::json_bool(true)),("id",base_codec::json_str(jstr(p,"id")))])); _ => () }
   // (the copy here keeps its id; else the id it had there, where that is free here)
   let mut local = ""
   for p in list { if jstr(jget(p,"share"),"id") == id { local = jstr(p,"id") } }
@@ -442,17 +467,18 @@ fn hosts_keep(w : World, data : String, profile : String, record : Option[base_c
   write_private(data + "/move/hosts-moving.json",base_codec::json_stringify(base_codec::json_obj(all)))
 }
 
-// The profiles whose host's move to `to` is under way from here: a whole move asked again takes them up.
-pub fn hosts_pending(w : World, data : String, to : String) -> Result[Array[String],String] {
+// The profiles whose host's move to `to` from workspace `ws` is under way from here: a whole move asked again takes
+// them up, whatever config.json has of them now.
+pub fn hosts_pending(w : World, data : String, to : String, ws : String) -> Result[Array[String],String] {
   let out : Array[String] = []
-  for kv in hosts_moving(w,data)? { let (pid,r) = kv; if jstr(r,"to") == to { out.push(pid) } }
+  for kv in hosts_moving(w,data)? { let (pid,r) = kv; if jstr(r,"to") == to && jstr(r,"ws") == ws { out.push(pid) } }
   Ok(out)
 }
 
 fn HostMove::to_json(self : HostMove, request : base_codec::Json) -> base_codec::Json {
-  base_codec::json_obj([("to",base_codec::json_str(self.to)),("share",base_codec::json_str(self.share)),("made",base_codec::json_bool(self.made)),("allow",self.allow),("auto",base_codec::json_bool(self.auto)),("credentials",station_common::json_str_arr(self.credentials)),("name",base_codec::json_str(self.name)),("email",base_codec::json_str(self.email)),("ws",base_codec::json_str(self.ws)),("served",station_common::json_str_arr(self.served)),("request",request)])
+  base_codec::json_obj([("to",base_codec::json_str(self.to)),("share",base_codec::json_str(self.share)),("made",base_codec::json_bool(self.made)),("allow",self.allow),("auto",base_codec::json_bool(self.auto)),("credentials",station_common::json_str_arr(self.credentials)),("name",base_codec::json_str(self.name)),("email",base_codec::json_str(self.email)),("ws",base_codec::json_str(self.ws)),("served",station_common::json_str_arr(self.served)),("home",base_codec::json_str(self.home)),("request",request)])
 }
 
 fn host_move_of(profile : String, r : base_codec::Json, reply : Channel[Result[(String,String),String]]) -> HostMove {
-  HostMove::{to:jstr(r,"to"),profile:profile,share:jstr(r,"share"),made:jtrue(r,"made"),allow:jget(r,"allow"),auto:jtrue(r,"auto"),credentials:json_strings(jget(r,"credentials")),name:jstr(r,"name"),email:jstr(r,"email"),ws:jstr(r,"ws"),served:json_strings(jget(r,"served")),reply:reply}
+  HostMove::{to:jstr(r,"to"),profile:profile,share:jstr(r,"share"),made:jtrue(r,"made"),allow:jget(r,"allow"),auto:jtrue(r,"auto"),credentials:json_strings(jget(r,"credentials")),name:jstr(r,"name"),email:jstr(r,"email"),ws:jstr(r,"ws"),served:json_strings(jget(r,"served")),home:jstr(r,"home"),reply:reply}
 }

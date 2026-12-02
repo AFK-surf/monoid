@@ -338,9 +338,7 @@ fn hooks_for(data : String, box : host_runtime::Mailbox[Request]) -> host_upkeep
   }
 }
 
-// Chat `key` handed to station `to`; `moving`: the connects that go there too in this turn (a whole move's, stopped
-// taking what their platforms say till then), the only ones whose platform threads a chat may go with.
-fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, name : String, ws : String, key : String, moving : Array[String]) -> Result[Unit,String] {
+fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, name : String, ws : String, key : String) -> Result[Unit,String] {
   let (here,home) = here_of(plane)
   let lang = host_upkeep::config_lang(w,data)
   self.set("moving",base_codec::json_obj([("module",base_codec::json_str("chats")),("id",base_codec::json_str(key)),("label",base_codec::json_str(key)),("progress",base_codec::json_null()),("ws",base_codec::json_str(ws))]))
@@ -348,12 +346,12 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
   match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => {
       let n = match db.first("SELECT COUNT(DISTINCT ts.session) n FROM thread_sessions ts WHERE ts.thread IN (SELECT thread FROM thread_sessions WHERE session=?1)",[base_codec::json_str(key)]) { Ok(Some(r)) => match sql_db::row_val(r,"n") { Num(d,_) => d.to_int(); _ => 0 }; _ => -1 }
-      // (a platform's thread goes only with its connect, stopped here till it is there: what its platform says on it
-      // meanwhile is said again to the station it goes to; this station hands nothing on to another)
+      // (a platform's thread stays with its connect: this station hands no connect's messages on to another, so it would
+      // hear nothing more there)
       let platform = match db.all("SELECT DISTINCT ts.connect FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session=?1 AND t.surface NOT IN ('chat','stillfail','ember') LIMIT 50",[base_codec::json_str(key)]) { Ok(rows) => { let out : Array[String] = []; for r in rows { out.push(text_column(r,"connect")) }; Ok(out) }; Err(e) => Err(e.message) }
       db.close()
       if n != 1 { return Err(if n < 0 { "this station could not read the chat's sessions: try again" } else { "a chat of " + n.to_string() + " sessions moves whole, which this station does not do yet: it stays here" }) }
-      for c in platform? { if !moving.contains(c) { return Err("a chat of a platform's thread goes only with its connect, in a move of the whole station: it stays here") } }
+      if platform?.length() > 0 { return Err(PLATFORM_STAYS) }
     }
     Err(e) => return Err(e.message)
   }
@@ -411,7 +409,6 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
       None => break
       Some(Go(to,name,ws,item,by,with_needs)) => {
         let (_,home) = here_of(plane)
-        let chats = if item != "" { [item] } else { chats_here(data,home,ws) }
         // (a whole move: what its chats need lent first, the logins' hosts moved after them)
         let whole = item == ""
         let with_needs = with_needs || whole
@@ -423,6 +420,10 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         // (a whole move's routed connects stop taking what their platforms say first, what they took in the store:
         // nothing comes here for a chat as it goes; their platforms say it again to the station they go to)
         let moving = match failed { Null if whole => match self.pause_connects(w,data,plane,box,ws) { Ok(ids) => ids; Err(e) => { failed = e; [] } }; _ => [] }
+        // (the chats of a whole move as they are once its connects took all they will: a chat of a platform's thread
+        // among them, nothing goes)
+        let chats = match failed { Null => if item != "" { [item] } else { chats_here(data,home,ws) }; _ => [] }
+        if whole && (match failed { Null => true; _ => false }) { failed = platform_refusal(data,home,ws) }
         let chats = match failed { Null => chats; _ => [] }
         for key in chats {
           // (this workspace's chat, here, checked before anything is lent for it)
@@ -431,7 +432,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
             Ok(_) => match if with_needs { self.lend_needs(w,data,plane,home,ws,to,key) } else { Ok(host_upkeep::ChatLend::{names:[],fresh:[],added:[]}) } {
               Err(e) => Err(e)
               Ok(l) => {
-                let r = match self.hand(w,data,plane,box,to,name,ws,key,moving) {
+                let r = match self.hand(w,data,plane,box,to,name,ws,key) {
                   Ok(_) => Ok(())
                   // (gone, only its answer lost: it is there, what was lent for it stays; surely not gone: what this turn
                   // lent for it undone; not known: kept, put right as the stations are settled with)
@@ -477,7 +478,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         else if field(request,"module") != "chats" || key == "" { Err(move_words(lang,"station.move.pick",[])) }
         // (asked again after this station's process was replaced as it went: one that went already went)
         else if self.hand_end(data,key,req.peer) == host_upkeep::HandEnd::Went { Ok(()) }
-        else { match self.hand(w,data,plane,box,req.peer,name,req.workspace,key,[]) { Ok(_) => { self.told_unused(w,data,plane,req.workspace,key); Ok(()) }; Err(e) => Err(e) } }
+        else { match self.hand(w,data,plane,box,req.peer,name,req.workspace,key) { Ok(_) => { self.told_unused(w,data,plane,req.workspace,key); Ok(()) }; Err(e) => Err(e) } }
         self.set("moving",base_codec::json_null())
         let m = self.state.lock()
         let _ = m.remove("busy")

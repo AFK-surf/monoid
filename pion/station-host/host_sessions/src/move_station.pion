@@ -56,38 +56,44 @@ fn profiles_in(data : String, home : String, ws : String) -> Result[Array[String
   Ok(out)
 }
 
-// Once a whole station's chats went to `to`: its connects of `ws` (move/connects.ts), then the hosts of the logins its
-// chats ran on (`profiles_in`, move/accounts.ts `moveProfile`), each said in `done`; the first that does not go, and why.
+// Once a whole station's chats went to `to`: the hosts of the logins its chats run on and of its service accounts (one
+// plan, `whole_accounts`; move/accounts.ts `moveProfile`), then its connects (move/connects.ts), each bound to its login
+// as that station names it now (`p` there may be another's, this one's `p-2`); each said in `done`; the first that
+// does not go, and why.
 fn MoveHandle::move_rest(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, ws : String, done : Array[base_codec::Json]) -> base_codec::Json {
   let (here,home) = here_of(plane)
   let lang = host_upkeep::config_lang(w,data)
+  // (each login moved: its id here and there)
+  let there : Map[String,String] = Map::new()
+  match self.share {
+    Some(share) => {
+      let used = match profiles_in(data,home,ws) { Ok(u) => u; Err(e) => return failed_item("accounts",ws,"the chats' logins could not be read: " + e) }
+      // (this machine's own login never goes; one borrowed is its host's to move, there already where that is `to`)
+      let plan = match host_upkeep::whole_accounts(w,data,here,home,ws,to,used) { Ok(o) => o; Err(e) => return failed_item("accounts",ws,e) }
+      for p in plan {
+        let (pid,label,item) = p
+        self.set("moving",base_codec::json_obj([("module",base_codec::json_str("accounts")),("id",base_codec::json_str(item)),("label",base_codec::json_str(label)),("progress",base_codec::json_null()),("ws",base_codec::json_str(ws))]))
+        let ch : Channel[Result[(String,String),String]] = Channel::new(1)
+        if !share.send(host_upkeep::ShareMsg::MoveHost(pid,to,ch)) { return failed_item("accounts",item,move_words(lang,"station.move.why.stopping",[])) }
+        match ch.recv_timeout(120000L) {
+          Ok(Some(Ok(went))) => { let (id,_) = went; there.set(pid,id); done.push(base_codec::json_str("accounts " + item)) }
+          Ok(Some(Err(e))) => return failed_item("accounts",item,e)
+          Ok(None) => return failed_item("accounts",item,move_words(lang,"station.move.why.stopping",[]))
+          Err(_) => return failed_item("accounts",item,move_words(lang,"station.move.why.unanswered",[]))
+        }
+      }
+    }
+    None => ()
+  }
   let connects = match host_upkeep::connects_in(w,data,home,ws) { Ok(c) => c; Err(e) => return failed_item("connects",ws,e) }
   for c in connects {
     let id = field(c,"id")
     let item = if id.contains("@") { id } else { id + "@" + here }
     self.set("moving",base_codec::json_obj([("module",base_codec::json_str("connects")),("id",base_codec::json_str(item)),("label",base_codec::json_str(field(c,"name"))),("progress",base_codec::json_null()),("ws",base_codec::json_str(ws))]))
-    let r = host_upkeep::connect_move(w,data,here,home,id,to,fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),stations_in(plane,ws))
+    let r = host_upkeep::connect_move(w,data,here,home,id,to,there,fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),stations_in(plane,ws))
     // (its socket here closed, the other's opened: each station runs what its config.json says now)
     if box.send(Request::ConnectsChanged) { wake() }
     match r { Ok(_) => done.push(base_codec::json_str("connects " + item)); Err(e) => return failed_item("connects",item,e) }
-    // (what waited there for it goes on: its chats came before it, stopped for it, scheduler.ts `tellArrived`)
-    tell_of(plane)(to,base_codec::json_obj([("method",base_codec::json_str("move.arrived")),("workspace",base_codec::json_str(ws)),("item",base_codec::json_obj([("module",base_codec::json_str("connects")),("id",base_codec::json_str(item))]))]))
-  }
-  let share = match self.share { Some(s) => s; None => return base_codec::json_null() }
-  let used = match profiles_in(data,home,ws) { Ok(u) => u; Err(e) => return failed_item("accounts",ws,"the chats' logins could not be read: " + e) }
-  // (this machine's own login never goes; one borrowed is its host's to move, there already where that is `to`)
-  let plan = match host_upkeep::whole_accounts(w,data,here,home,ws,to,used) { Ok(o) => o; Err(e) => return failed_item("accounts",ws,e) }
-  for p in plan {
-    let (pid,label,item) = p
-    self.set("moving",base_codec::json_obj([("module",base_codec::json_str("accounts")),("id",base_codec::json_str(item)),("label",base_codec::json_str(label)),("progress",base_codec::json_null()),("ws",base_codec::json_str(ws))]))
-    let ch : Channel[Result[(String,String),String]] = Channel::new(1)
-    if !share.send(host_upkeep::ShareMsg::MoveHost(pid,to,ch)) { return failed_item("accounts",item,move_words(lang,"station.move.why.stopping",[])) }
-    match ch.recv_timeout(120000L) {
-      Ok(Some(Ok(_))) => done.push(base_codec::json_str("accounts " + item))
-      Ok(Some(Err(e))) => return failed_item("accounts",item,e)
-      Ok(None) => return failed_item("accounts",item,move_words(lang,"station.move.why.stopping",[]))
-      Err(_) => return failed_item("accounts",item,move_words(lang,"station.move.why.unanswered",[]))
-    }
   }
   base_codec::json_null()
 }
@@ -133,6 +139,22 @@ fn MoveHandle::pause_connects(self : MoveHandle, w : World, data : String, plane
   }
 }
 
+// Why a chat of a platform's thread does not go: its connect's messages are not handed on between stations here.
+let PLATFORM_STAYS : String = "a chat of a Slack, Feishu or other platform's thread stays with its connect: this station does not hand a connect's messages on to another yet; move this station's other chats one at a time"
+
+// Why a whole move of `ws` cannot go (null: it can): a chat of a platform's thread among its chats here, which would
+// hear nothing more there (`PLATFORM_STAYS`); the store not read, none guessed.
+fn platform_refusal(data : String, home : String, ws : String) -> base_codec::Json {
+  match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
+    Ok(db) => {
+      let r = db.first("SELECT s.key FROM sessions s JOIN thread_sessions ts ON ts.session=s.key JOIN threads t ON t.id=ts.thread WHERE s.archived_at IS NULL AND (s.ws=?1 OR (?1=?2 AND s.ws IS NULL)) AND t.surface NOT IN ('chat','stillfail','ember') AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) LIMIT 1",[base_codec::json_str(ws),base_codec::json_str(home)])
+      db.close()
+      match r { Ok(Some(row)) => failed_item("chats",text_column(row,"key"),PLATFORM_STAYS); Ok(None) => base_codec::json_null(); Err(e) => failed_item("chats",ws,e.message) }
+    }
+    Err(e) => failed_item("chats",ws,e.message)
+  }
+}
+
 fn failed_item(module : String, id : String, e : String) -> base_codec::Json {
   base_codec::json_obj([("item",base_codec::json_str(module + " " + id)),("error",base_codec::json_str(e))])
 }
@@ -156,7 +178,7 @@ fn connect_answer(w : World, data : String, plane : host_mesh::PlaneInbox, box :
     let r = host_upkeep::connect_take(w,data,here,home,req.peer,req.workspace,request)?
     if box.send(Request::ConnectsChanged) { wake() }
     Ok(r)
-  } else if method == "connect.holds" { host_upkeep::connect_holds(w,data,here,request) }
+  } else if method == "connect.holds" { host_upkeep::connect_holds(w,data,here,home,req.workspace,request) }
   else { Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))])) }
 }
 

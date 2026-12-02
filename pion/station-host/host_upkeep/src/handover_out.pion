@@ -282,7 +282,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     let begun = match ask(base_codec::json_obj([
       ("method",base_codec::json_str("handover.begin")),("keys",station_common::json_str_arr(o.keys)),("ws",base_codec::json_str(o.ws)),
       ("dataDir",base_codec::json_str(o.data)),("accounts",accounts),("nowhere",station_common::json_str_arr(nowhere)),("machines",machines),
-      ("connects",match connects_there(db,o.keys,o.here,o.to) { Ok(c) => c; Err(e) => return undo(e,false) }),("described",base_codec::json_arr([])),("stoppedFor",match platform_need(db,o.keys,o.here) { Ok(n) => n; Err(e) => return undo(e,false) }),("bindings",base_codec::json_obj([])),
+      ("connects",match connects_there(db,o.keys,o.here,o.to) { Ok(c) => c; Err(e) => return undo(e,false) }),("described",base_codec::json_arr([])),("stoppedFor",base_codec::json_null()),("bindings",base_codec::json_obj([])),
       ("runtimeSessions",match runtime_sessions_of(db,o.keys) { Ok(r) => r; Err(e) => return undo(e,false) }),
     ]),None) { Ok(b) => b; Err(e) => return undo(e,true) }
     let carry = match send_files(w,o.data,o.id,o.ws,o.keys,begun,o.lang,o.to_name,ask) { Ok(c) => c; Err(e) => return undo(e,true) }
@@ -325,7 +325,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
         }
       }
       for k in o.keys {
-        let home = match t.first("SELECT t.id FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session=?1 ORDER BY (t.home=?1) DESC, (t.surface IN ('chat','stillfail','ember')) DESC, t.id LIMIT 1",[base_codec::json_str(k)])? { Some(r) => sql_db::row_val(r,"id"); None => base_codec::json_null() }
+        let home = match t.first("SELECT t.id FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session=?1 AND t.surface IN ('chat','stillfail','ember') ORDER BY t.id LIMIT 1",[base_codec::json_str(k)])? { Some(r) => sql_db::row_val(r,"id"); None => base_codec::json_null() }
         let there = base_codec::json_get(jget(counts,"homes"),k).unwrap_or(base_codec::json_null())
         let ws = match t.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(k)])? { Some(r) => sql_db::row_val(r,"ws"); None => base_codec::json_null() }
         let _ = t.run("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT (session) DO UPDATE SET station=?2, ws=?3, thread=?4, there=?5, at=?6",[base_codec::json_str(k),base_codec::json_str(o.to),ws,home,there,now])?
@@ -496,18 +496,4 @@ fn connects_there(db : sql_db::Db, keys : Array[String], here : String, to : Str
     if there != id && there != "" { out.push((id,base_codec::json_str(there))) }
   }
   Ok(base_codec::json_obj(out))
-}
-
-// What chats `keys` arrive stopped for (handover.ts `stoppedFor`): the connect of a platform's thread they take part in,
-// as the workspace knows it, which goes there after them (a whole move's, move/connects.ts); none: none such.
-fn platform_need(db : sql_db::Db, keys : Array[String], here : String) -> Result[base_codec::Json,String] {
-  let ours = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys)))
-  match db.first("SELECT ts.connect FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session IN (SELECT value FROM json_each(?1)) AND t.surface NOT IN ('chat','stillfail','ember') ORDER BY ts.connect LIMIT 1",[ours]) {
-    Ok(Some(r)) => match sql_db::row_val(r,"connect") {
-      Str(c) if c != "" => { let id = if c.contains("@") { c } else { c + "@" + here }; Ok(base_codec::json_obj([("module",base_codec::json_str("connects")),("id",base_codec::json_str(id))])) }
-      _ => Ok(base_codec::json_null())
-    }
-    Ok(None) => Ok(base_codec::json_null())
-    Err(e) => Err(e.message)
-  }
 }
