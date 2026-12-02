@@ -73,7 +73,35 @@ fn inside_dir(path : String, dir : String) -> Bool {
   true
 }
 
-fn is_plain_file(path : String) -> Bool { match station_sys::lstat_raw(path) { Some(st) => st.starts_with("file|"); None => false } }
+// Whether `path`, a plain path inside `dir` (`inside_dir`), is a regular file reached from `dir` through directories
+// alone: `dir` itself and no part on the way a link.
+fn file_below(dir : String, path : String) -> Bool {
+  match station_sys::lstat_raw(dir) { Some(st) if st.starts_with("dir|") => (); _ => return false }
+  let parts = path.slice(dir.length() + 1, path.length()).split("/")
+  let mut at = dir
+  for i in 0..<parts.length() {
+    at = at + "/" + parts[i]
+    let st = match station_sys::lstat_raw(at) { Some(st) => st; None => return false }
+    if i + 1 < parts.length() { if !st.starts_with("dir|") { return false } } else if !st.starts_with("file|") { return false }
+  }
+  true
+}
+
+// A file waiting in the uploads taken into a chat's (`into`, in the directory `dest`): moved, or, where it cannot be
+// (another file system), written there whole and then let go of here (hub.ts `moveFile`).
+fn take_upload(staged : String, path : String, dest : String, into : String) -> Bool {
+  if !station_sys::mkdir_p(dest) { return false }
+  match station_sys::lstat_raw(dest) { Some(st) if st.starts_with("dir|") => (); _ => return false }
+  if station_sys::rename(path, into) { return true }
+  let name = last_name(path)
+  match station_sys::read_file_under_nofollow_capped(staged, name, MAX_UPLOAD.to_int64()) {
+    Ok(bytes) => match station_sys::write_atomic_under_nofollow(dest, name, bytes, mode=420) {
+      Ok(_) => { let _ = station_sys::unlink_under_nofollow(staged, name); true }
+      Err(_) => false
+    }
+    Err(_) => false
+  }
+}
 
 fn last_name(path : String) -> String { let parts = path.split("/"); parts[parts.length() - 1] }
 
@@ -99,14 +127,14 @@ fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : b
       let into = dirs[0] + "/" + last_name(path)
       // (sent again after the first try got here: moved already; only a file is moved, never a link or a folder)
       if station_sys::lstat_raw(path) is Some(_) {
-        if !is_plain_file(path) { return Err("the file was not uploaded") }
-        if !station_sys::mkdir_p(dirs[0]) || !station_sys::rename(path, into) { return Err("the file was not uploaded") }
+        if !file_below(staged, path) || path.length() - staged.length() - 1 != last_name(path).length() { return Err("the file was not uploaded") }
+        if !take_upload(staged, path, dirs[0], into) { return Err("the file was not uploaded") }
       }
       path = into
     }
     let mut owner = ""
     for d in dirs { if inside_dir(path, d) { owner = d; break } }
-    if owner == "" || !is_plain_file(path) { return Err("the file was not uploaded") }
+    if owner == "" || !file_below(owner, path) { return Err("the file was not uploaded") }
     let name = match base_codec::json_get(o, "name") { Some(Str(n)) if n != "" => n; _ => path.slice(owner.length() + 1, path.length()) }
     let size = match base_codec::json_get(o, "size") { Some(Num(n, _)) if n > 0.0 => n.to_int64(); _ => 0L }
     let fields = [("name",base_codec::json_str(if name.length() > 200 { name.slice(0, 200) } else { name })),("path",base_codec::json_str(path)),("size",base_codec::json_int64(size))]

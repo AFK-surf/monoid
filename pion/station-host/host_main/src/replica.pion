@@ -72,7 +72,17 @@ fn close_exporter_child(w : World, worker : proc::Child, pid : AtomicInt) -> Res
   let closed = exporter_ask(w,worker,obj([json::field("type",json::JsonValue::JStr("close"))]),2L)
   let closed : Result[Unit,String] = match closed { Ok(_) => Ok(()); Err(e) => Err(e) }
   proc::child_close_stdin(w,worker)
-  if closed.is_err() { let _ = proc::child_kill_tree(w,worker) }
+  // (gone within its two seconds, answered or not; else ended with all it started)
+  let end = clock_monotonic_us() + 2000000L
+  let mut gone = false
+  while closed.is_ok() && !gone && clock_monotonic_us() < end {
+    match proc::child_try_wait(w,worker) {
+      Ok(Some(_)) => gone = true
+      Ok(None) => match proc::child_read_stdout_timeout(w,worker,4096,50) { Ok(_) => (); Err(_) => () }
+      Err(_) => break
+    }
+  }
+  if !gone { let _ = proc::child_kill_tree(w,worker) }
   pid.store(0)
   let exit = proc::child_wait(w,worker)
   proc::child_close(w,worker)
@@ -81,11 +91,11 @@ fn close_exporter_child(w : World, worker : proc::Child, pid : AtomicInt) -> Res
 }
 
 // The export started, told where the station is (the last `places` asked: none before the copies say so).
-fn spawn_exporter_child(w : World, argv : Array[String], pid : AtomicInt, places : String) -> Result[proc::Child, String] {
+fn spawn_exporter_child(w : World, argv : Array[String], pid : AtomicInt, places : String, stopping : AtomicInt) -> Result[proc::Child, String] {
   let worker = proc::child_spawn(w, argv, proc::spawn_options())?
   pid.store(proc::child_pid(worker))
   let message = match json::parse(places) { Ok(m) => m; Err(_) => obj([json::field("type", json::JsonValue::JStr("places")), json::field("places", obj([json::field("home", json::JsonValue::JNull), json::field("workspaces", json::JsonValue::JArr([]))]))]) }
-  match exporter_ask(w, worker, message, 1L) {
+  match exporter_ask(w, worker, message, 1L, stopping=Some(stopping)) {
     Ok(_) => Ok(worker)
     Err(e) => {
       let _ = close_exporter_child(w, worker, pid)
@@ -175,7 +185,7 @@ fn step_exporter_cmd[T](
 fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping : AtomicInt, cmds : Channel[ExporterCmd], ready : Channel[Result[Unit, String]]) -> Unit {
   let mut places = ""
   // (one that does not start is started again at the next ask, as one that ended is)
-  let mut alive : Option[proc::Child] = match spawn_exporter_child(w, argv, pid, places) {
+  let mut alive : Option[proc::Child] = match spawn_exporter_child(w, argv, pid, places, stopping) {
     Ok(ch) => { let _ = ready.send(Ok(())); Some(ch) }
     Err(e) => { let _ = ready.send(Err(e)); None }
   }
@@ -189,7 +199,7 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping
         match alive { Some(ch) => match proc::child_try_wait(w, ch) { Ok(None) => (); _ => { let _ = close_exporter_child(w, ch, pid); alive = None } }; None => () }
         let worker = match alive {
           Some(ch) => ch
-          None => match spawn_exporter_child(w, argv, pid, places) {
+          None => match spawn_exporter_child(w, argv, pid, places, stopping) {
             Ok(ch) => { alive = Some(ch); ch }
             Err(e) => { let _ = reply.send(Err(e)); continue }
           }
@@ -206,7 +216,7 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping
           alive,
           fn(ch : proc::Child) -> Int { proc::child_pid(ch) },
           fn(ch : proc::Child) -> Bool { match proc::child_try_wait(w, ch) { Ok(None) => true; _ => false } },
-          fn() -> Result[proc::Child, String] { spawn_exporter_child(w, argv, pid, places) },
+          fn() -> Result[proc::Child, String] { spawn_exporter_child(w, argv, pid, places, stopping) },
           fn(ch : proc::Child) -> Result[Unit, String] { close_exporter_child(w, ch, pid) },
         )
         alive = next_alive

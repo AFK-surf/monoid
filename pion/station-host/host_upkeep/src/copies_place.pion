@@ -88,22 +88,30 @@ fn read_under(root : String, rel : String, most : Int) -> Result[Option[Bytes], 
   }
 }
 
-// A regular file of this station's own (a batch of its copy, a file the export named), at most `most`; None where
-// nothing is there. What is sent of it is checked by its hash.
-fn read_capped(w : World, path : String, most : Int) -> Result[Option[Bytes], String] {
-  match stat(path).kind {
-    0 => return Ok(None)
-    2 => ()
-    _ => return Err("not a file: " + path)
-  }
-  if file_size(path) > most.to_int64() { return Err("too large") }
-  match fs_read(w, path) { Ok(t) => Ok(Some(t.to_bytes())); Err(_) => Err("unreadable: " + path) }
+// A file of this station's own (a batch of its copy, a file the export named), at most `most`, read as a kept one is:
+// from the data directory (else its own directory) a part at a time, no link followed; None where it is not there.
+// What is sent of it is checked by its hash as read.
+fn read_own(data : String, path : String, most : Int) -> Result[Option[Bytes], String] {
+  if path.starts_with(data + "/") { return read_under(data, path.slice(data.length() + 1, path.length()), most) }
+  let parts = path.split("/")
+  let name = parts[parts.length() - 1]
+  if name == "" || name == "." || name == ".." || path.length() == name.length() { return Err("not a file: " + path) }
+  read_under(path.slice(0, path.length() - name.length() - 1), name, most)
 }
 
-fn names_under(root : String, rel : String) -> Array[String] {
-  if !no_link_along(root, rel) { return [] }
-  station_sys::read_dir(root + "/" + rel).unwrap_or([])
+// The names in a directory kept under `root`: none where it is not there; one that cannot be read (or is reached
+// through a link) is an error, never taken for an empty one (places.ts `#listStrict`).
+fn names_strict(root : String, rel : String) -> Result[Array[String], String] {
+  if !no_link_along(root, rel) { return Err("a link in a copy's path") }
+  match stat(root + "/" + rel).kind {
+    0 => Ok([])
+    1 => match station_sys::read_dir(root + "/" + rel) { Some(xs) => Ok(xs); None => Err("unreadable: " + rel) }
+    _ => Err("not a directory: " + rel)
+  }
 }
+
+// The same for listing what is kept (places.ts `#list`): one that cannot be read lists nothing.
+fn names_under(root : String, rel : String) -> Array[String] { names_strict(root, rel).unwrap_or([]) }
 
 // Written beside and renamed into place, synced: whole or not at all (places.ts `#whole`), its directories made from
 // the root a part at a time, none of them a link.
@@ -287,7 +295,7 @@ pub fn kept_drop(root : String, ws : String, origin : String, gen : String, batc
   }
   if files.length() == 0 { return Ok(()) }
   let live : Map[String,Bool] = Map::new()
-  for g in names_under(root, base) {
+  for g in names_strict(root, base)? {
     if !station_replica::is_gen(g) { continue }
     let h = match strict_head(root, ws, origin, g)? { Some(h) => h; None => continue }
     for k in h.files.keys() { live.set(k,true) }

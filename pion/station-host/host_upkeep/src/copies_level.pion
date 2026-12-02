@@ -20,6 +20,9 @@ struct Known {
   // The files the place's other generations name.
   others : Map[String,Bool]
   mut unverified : Bool
+  // The generations there whose head or manifest could not be read: nothing is dropped while any is; this one's own
+  // head, where it is among them, is put again (places.ts `unverifiedGens`).
+  unverified_gens : Map[String,Bool]
   mut to : Int64
   mut made : Int64
   // The files a same-to whole head the place keeps names, kept by the drop (places.ts `keptTargetFiles`).
@@ -143,13 +146,13 @@ fn own_transcripts(w : World, data : String, head : station_replica::Head) -> Re
   let mut missing = false
   let loaded = station_replica::load_transcript_manifest(root, fn(hash : String, most : Int) -> Result[Option[Bytes], String] {
     if !station_replica::is_hash(hash) { return Err("not a hash") }
-    match read_capped(w, data + "/replica/manifests/" + hash, most) {
+    match read_own(data, data + "/replica/manifests/" + hash, most) {
       Ok(None) => { missing = true; Ok(None) }
       other => other
     }
   })
   match loaded { Ok(r) => return Ok(Some(r.files)); Err(e) => if !missing { return Err(e) } }
-  let disk = match read_capped(w, data + "/replica/own/" + head.workspace + "/" + head.gen + "/head.json", 268435456) {
+  let disk = match read_own(data, data + "/replica/own/" + head.workspace + "/" + head.gen + "/head.json", 268435456) {
     Ok(Some(b)) => match base_codec::json_parse(b.to_string()) { Ok(j) => station_replica::as_head(j); Err(_) => None }
     _ => None
   }
@@ -169,10 +172,12 @@ fn known_from(own : station_replica::Head, held : station_replica::Held, manifes
   let mut holding : Option[station_replica::Holding] = None
   let others : Map[String,Bool] = Map::new()
   let mut unverified = held.has_unverified_head || held.unverified_gens.length() > 0
+  let unverified_gens : Map[String,Bool] = Map::new()
+  for g in held.unverified_gens { unverified_gens.set(g,true) }
   for g in held.gens {
     if g.gen == own.gen { holding = Some(g); continue }
     match g.head {
-      None => unverified = true
+      None => { unverified = true; unverified_gens.set(g.gen,true) }
       Some(h) => {
         add_all(others, h.files)
         match h.transcript_files { Some(tf) => add_all(others, tf); None => () }
@@ -180,7 +185,7 @@ fn known_from(own : station_replica::Head, held : station_replica::Held, manifes
         match h.transcript_manifest {
           Some(m) => match manifest(m) {
             Ok((chunks, parts)) => { add_all(others, chunks); for x in parts { others.set(x,true) } }
-            Err(_) => { others.set(m,true); unverified = true }
+            Err(_) => { others.set(m,true); unverified = true; unverified_gens.set(g.gen,true) }
           }
           None => ()
         }
@@ -197,7 +202,7 @@ fn known_from(own : station_replica::Head, held : station_replica::Held, manifes
     }
     None => (-1L, -1L, None)
   }
-  (Known::{gen:own.gen,batches:batches,files:files,others:others,unverified:unverified,to:to,made:made,kept:Map::new()}, head)
+  (Known::{gen:own.gen,batches:batches,files:files,others:others,unverified:unverified,unverified_gens:unverified_gens,to:to,made:made,kept:Map::new()}, head)
 }
 
 fn wire_head(own : station_replica::Head, tf : Option[Map[String,Int64]], partial_of : Option[Map[String,Bool]]) -> station_replica::Head {
@@ -239,7 +244,7 @@ fn level_place(w : World, plane : host_mesh::PlaneInbox, stop : AtomicInt, data 
   progress(k, 0)
   for b in own.batches {
     if k.batches.contains(b) { continue }
-    let bytes = match read_capped(w, data + "/replica/own/" + ws + "/" + own.gen + "/log/" + b, PLACE_MOST) { Ok(Some(x)) => x; _ => return Err(fail("ENOENT: batch " + b)) }
+    let bytes = match read_own(data, data + "/replica/own/" + ws + "/" + own.gen + "/log/" + b, PLACE_MOST) { Ok(Some(x)) => x; _ => return Err(fail("ENOENT: batch " + b)) }
     let _ = ask_place(plane, stop, ws, peer, req("replica.put", ws, origin, [("gen",base_codec::json_str(own.gen)),("kind",base_codec::json_str("batch")),("name",base_codec::json_str(b))]), Some(bytes))?
     k.batches.set(b,true)
     uploaded += 1
@@ -264,7 +269,7 @@ fn level_place(w : World, plane : host_mesh::PlaneInbox, stop : AtomicInt, data 
     let path = match found.get(hash) { Some(p) => p; None => { missing += 1; return Ok(()) } }
     // (a file changed since the export named it, or one that cannot be read, is not sent: missing; a transcript's chunk
     // gone meanwhile was folded into a newer head, which is gone on with, places.ts `isSkippableSendFileError`)
-    let bytes = match read_capped(w, path, PLACE_MOST) {
+    let bytes = match read_own(data, path, PLACE_MOST) {
       Ok(Some(b)) => b
       Ok(None) if transcript => return Err(fail("ENOENT: " + path))
       _ => { missing += 1; return Ok(()) }
@@ -286,8 +291,9 @@ fn level_place(w : World, plane : host_mesh::PlaneInbox, stop : AtomicInt, data 
   }
   for h in lacking_tr { send(h, true)? }
   let mut preserve = false
+  let self_unverified = k.unverified_gens.contains(own.gen)
   match initial {
-    Some(t) if t.to == own.to && !k.unverified => {
+    Some(t) if t.to == own.to && !self_unverified => {
       let same_core = station_replica::same_batches(own.batches, t.batches) && station_replica::same_file_map(own.files, t.files)
       // (a compact head there compared by what its manifest names, read from the place; one not read covers nothing)
       let target_tf = match t.transcript_manifest {
@@ -323,11 +329,15 @@ fn level_place(w : World, plane : host_mesh::PlaneInbox, stop : AtomicInt, data 
     }
     _ => ()
   }
-  if !preserve && (k.to != own.to || k.made != own.made) {
+  if !preserve && (k.to != own.to || k.made != own.made || self_unverified) {
     put_head(plane, stop, ws, peer, wire_head(own, tf, None))?
     k.to = own.to
     k.made = own.made
     k.kept = Map::new()
+    if self_unverified {
+      let _ = k.unverified_gens.remove(own.gen)
+      if k.unverified_gens.length() == 0 { k.unverified = false }
+    }
   }
   let old_batches : Array[String] = []
   for b in k.batches.keys() { if !station_common::str_array_contains(own.batches, b) { old_batches.push(b) } }
