@@ -150,7 +150,7 @@ fn table_of(text : String, tree : Json?) -> MdTable? {
 fn table_cell_runs(cell : Array[MdInline], head : Bool) -> Array[@ui.Run] {
   let runs = []
   let ink = if head { web().muted } else { theme().p.text }
-  runs_of(cell, runs, false, false, false, "", theme().p.accent_text, emph_ink_for(ink), {}, false)
+  runs_of(cell, runs, false, false, false, "", theme().p.accent_text, emph_ink_for(ink), {}, {}, false)
   runs
 }
 

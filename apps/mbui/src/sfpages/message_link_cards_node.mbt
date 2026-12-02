@@ -24,7 +24,9 @@ fn message_link_card(src : Source, station : String, agent : () -> String, m : (
         // (a chat's, as the core says of the message's links: its `to`)
         let to = link_to_in(now)(href)
         let linked = now.chats.iter().find_first(fn(c) { c.href == href })
-        if linked is Some(_) || to.chat {
+        if to.card == "service" {
+          Some(service_link_hover_card(l, src, href, to))
+        } else if linked is Some(_) || to.chat {
           Some(chat_link_card(l, src, station, href, linked))
         } else if href.has_prefix("https://") || href.has_prefix("http://") {
           Some(web_link_card(l, src, station, href, to.peek))
@@ -167,6 +169,20 @@ fn chat_link_card(l : @sf.LinkOf, src : Source, here : String, href : String, li
     tile: false,
     body: fn(b) {
       chat_card_node(b, src, scope, here, fn() { href }, fn() { linked }, link_label=fn() { chat_link_label((l.words)()) })
+    },
+  }
+}
+
+///|
+/// A web service's hover card of link `l` to `href`: shows its live service status card (`service_link_card_node`)
+/// without misidentifying it as a chat or triggering an external linkPreview request.
+fn service_link_hover_card(l : @sf.LinkOf, src : Source, href : String, to : @sf.LinkTo) -> @sf.LinkCard {
+  let words = @signals.untracked(l.words).trim().to_owned()
+  let label = if words == "" || words.has_prefix("http://") || words.has_prefix("https://") { None } else { Some(words) }
+  {
+    tile: false,
+    body: fn(b) {
+      @sfbase.service_link_card_node(b, src, href, to, label)
     },
   }
 }

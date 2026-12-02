@@ -1,0 +1,200 @@
+// Inline vector marks for rich text links: 4B inline web service capsule (globe icon, divider, status dot) and
+// external web link north-east arrow. Drawn as em-scaled `@ui.InlineDrawing` polygons so they render crisply across
+// every platform without font glyph dependencies or altering copied URL text.
+
+///|
+/// Full-capsule ground for an inline web service link: 24 pt high at 15 pt body, 8 pt side padding, full capsule radius.
+// kept across runs: a value (no field of it changes)
+let service_chip_ground : @ui.Ground = { room: 8.0 / 15.0, height: 24.0 / 15.0, corner: 12.0 / 15.0, after: 0.0 }
+
+///|
+fn oval_pts(cx : Double, cy : Double, rx : Double, ry : Double, steps : Int, ccw : Bool) -> Array[Double] {
+  let pts : Array[Double] = []
+  let pi2 = 6.283185307179586
+  for i in 0..<steps {
+    let frac = i.to_double() / steps.to_double()
+    let angle = if ccw { -pi2 * frac } else { pi2 * frac }
+    pts.push(cx + rx * @dmath.cos(angle))
+    pts.push(cy + ry * @dmath.sin(angle))
+  }
+  pts
+}
+
+///|
+fn rect_pts(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Array[Double] {
+  [x0, y0, x1, y0, x1, y1, x0, y1]
+}
+
+///|
+fn segment_pts(x0 : Double, y0 : Double, x1 : Double, y1 : Double, half_w : Double) -> Array[Double] {
+  let dx = x1 - x0
+  let dy = y1 - y0
+  let len = (dx * dx + dy * dy).sqrt()
+  if len <= 1.0e-6 {
+    return []
+  }
+  let nx = -dy / len * half_w
+  let ny = dx / len * half_w
+  [x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny]
+}
+
+///|
+fn build_service_globe() -> @ui.InlineDrawing {
+  let cx = 0.42
+  let cy = 0.44
+  let outer_ring = oval_pts(cx, cy, 0.38, 0.38, 28, false)
+  let inner_ring = oval_pts(cx, cy, 0.305, 0.305, 28, true)
+  let outer_meridian = oval_pts(cx, cy, 0.185, 0.355, 24, false)
+  let inner_meridian = oval_pts(cx, cy, 0.115, 0.285, 24, true)
+  let equator = rect_pts(cx - 0.34, cy - 0.036, cx + 0.34, cy + 0.036)
+  {
+    width: 1.14,
+    height: 0.90,
+    baseline: 0.76,
+    paths: [[(outer_ring, true), (inner_ring, true)], [(outer_meridian, true), (inner_meridian, true)], [(equator, true)]],
+    words: [],
+  }
+}
+
+///|
+fn build_service_sep() -> @ui.InlineDrawing {
+  {
+    width: 0.56,
+    height: 0.90,
+    baseline: 0.76,
+    paths: [[(rect_pts(0.255, 0.17, 0.305, 0.71), true)]],
+    words: [],
+  }
+}
+
+///|
+fn build_service_dot() -> @ui.InlineDrawing {
+  {
+    width: 0.54,
+    height: 0.90,
+    baseline: 0.76,
+    paths: [[(oval_pts(0.18, 0.44, 0.145, 0.145, 16, false), true)]],
+    words: [],
+  }
+}
+
+///|
+fn build_external_arrow() -> @ui.InlineDrawing {
+  // Crisp north-east arrow in [0.18..0.62] x [0.20..0.64] with left breathing room.
+  let t = 0.068
+  let x_l = 0.21
+  let y_b = 0.61
+  let x_r = 0.60
+  let y_t = 0.22
+  let shaft = segment_pts(x_l, y_b, x_r - t * 0.35, y_t + t * 0.35, t * 0.5)
+  let top_bar = rect_pts(0.32, y_t - t * 0.5, x_r + t * 0.5, y_t + t * 0.5)
+  let right_bar = rect_pts(x_r - t * 0.5, y_t - t * 0.5, x_r + t * 0.5, 0.50)
+  {
+    width: 0.72,
+    height: 0.88,
+    baseline: 0.76,
+    paths: [[(shaft, true)], [(top_bar, true)], [(right_bar, true)]],
+    words: [],
+  }
+}
+
+///|
+// kept across runs: immutable drawing data
+let service_globe_drawing : @ui.InlineDrawing = build_service_globe()
+
+///|
+// kept across runs: immutable drawing data
+let service_sep_drawing : @ui.InlineDrawing = build_service_sep()
+
+///|
+// kept across runs: immutable drawing data
+let service_dot_drawing : @ui.InlineDrawing = build_service_dot()
+
+///|
+// kept across runs: immutable drawing data
+let external_arrow_drawing : @ui.InlineDrawing = build_external_arrow()
+
+///|
+/// Whether `href` (classified by `to`) is an external web link that takes a trailing north-east arrow.
+pub fn is_external_web_link(href : String, to : LinkTo) -> Bool {
+  (href.has_prefix("https://") || href.has_prefix("http://")) && !to.chat && !to.is_card()
+}
+
+///|
+/// Trailing north-east arrow run for an external web link (`text=""` so copied URLs remain clean).
+pub fn external_arrow_run(
+  href : String,
+  bold? : Bool = false,
+  emph? : Bool = false,
+  strike? : Bool = false,
+) -> @ui.Run {
+  @ui.span(
+    "",
+    drawing=Some(external_arrow_drawing),
+    bold~,
+    emph~,
+    strike~,
+    link=href,
+    color=alpha(theme().p.blue, 0.72),
+  )
+}
+
+///|
+/// Live status of an inline web service link: its display name (used when bare), short status tag (`:port`, `在线`, or
+/// `已停止`; empty while unknown), and whether the service is stopped.
+pub(all) struct ServiceInline {
+  title : String
+  status : String
+  stopped : Bool
+}
+
+///|
+/// Append the grouped inline runs for a web service link (4B soft-blue capsule when running, neutral grey when stopped).
+pub fn service_chip_runs(
+  out : Array[@ui.Run],
+  href : String,
+  title : String,
+  status : String,
+  stopped : Bool,
+  bold? : Bool = false,
+  emph? : Bool = false,
+  strike? : Bool = false,
+) -> Unit {
+  let p = theme().p
+  let (bg, ink, sep_color, dot_color, status_color) = if stopped {
+    (p.neutral_bg, p.muted, p.line, alpha(p.muted, 0.75), p.muted)
+  } else {
+    (p.blue_bg, p.blue, alpha(p.blue, 0.28), p.green, p.green_ink)
+  }
+  let g = Some(service_chip_ground)
+  out.push(@ui.span("", drawing=Some(service_globe_drawing), link=href, color=ink, bg~, ground=g))
+  out.push(
+    @ui.span(
+      title,
+      weight=if bold { 700 } else { 500 },
+      emph~,
+      strike~,
+      link=href,
+      color=ink,
+      bg~,
+      ground=g,
+    ),
+  )
+  if status != "" {
+    out.push(@ui.span("", drawing=Some(service_sep_drawing), link=href, color=sep_color, bg~, ground=g))
+    out.push(@ui.span("", drawing=Some(service_dot_drawing), link=href, color=dot_color, bg~, ground=g))
+    out.push(
+      @ui.span(
+        status,
+        scale=0.80,
+        weight=500,
+        emph~,
+        strike~,
+        link=href,
+        color=status_color,
+        bg~,
+        ground=g,
+      ),
+    )
+  }
+}

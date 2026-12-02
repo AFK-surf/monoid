@@ -34,7 +34,11 @@ fn agent_screens(src : Source, here : MessageNodeHere, m : () -> Message) -> @sf
   let of = fn() {
     @sfbase.screen_links_node(src, message=here.station + "/" + here.session + "/" + @signals.untracked(m).ts)
   }
-  { card: fn(v, href, to, words) { (of().card)(v, href, to, words) }, title: fn(href, to) { (of().title)(href, to) } }
+  {
+    card: fn(v, href, to, words) { (of().card)(v, href, to, words) },
+    title: fn(href, to) { (of().title)(href, to) },
+    service: fn(href, to) { (of().service)(href, to) },
+  }
 }
 
 ///|
@@ -340,7 +344,10 @@ fn agent_prose_node(
     match (@signals.untracked(fn() { placed(@sf.file_name_of(href)) }), @sf.path_of_link(href)) {
       (Some(a), _) => message_file_held(src, place.here(), a, @signals.untracked(at), rect)
       (None, Some((path, _))) => message_path_held(src, here.station, @signals.untracked(m).by.agent, path, rect)
-      (None, None) => message_link_held(href, rect)
+      (None, None) => {
+        let now = @signals.untracked(m)
+        message_link_held_for(href, rect, link_to_in(now)(href), src~, fallback_session=here.session)
+      }
     }
   }
   v.show(fn() { m().text != "" }, fn(w) {

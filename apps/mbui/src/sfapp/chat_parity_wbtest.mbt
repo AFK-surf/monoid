@@ -637,3 +637,79 @@ test "a failure the viewer may report, its words too long for the line: they are
     assert_eq(long, short)
   })
 }
+
+///|
+test "right-clicking links in a message offers per-type menus for service, chat, and external web links" {
+  let calls : Array[Made] = []
+  let chat_url = "https://app.still.fail/o/ws1/st1/s-c2"
+  let svc_url = "https://app.still.fail/o/ws1/st1/s-c1?service=j-web"
+  let ext_url = "https://example.com/docs"
+  let md : Json = [
+    [
+      "p",
+      [
+        "参考 ",
+        ["a", ["目标对话"], { "href": Json::string(chat_url), "to": { "chat": true } }],
+        "，打开 ",
+        ["a", ["集群监控"], { "href": Json::string(svc_url), "to": { "card": "service", "station": "ws1/st1", "job": "j-web" } }],
+        "，见 ",
+        ["a", ["外部文档"], { "href": Json::string(ext_url) }],
+      ],
+    ],
+  ]
+  let words = "参考 [目标对话](\{chat_url})，打开 [集群监控](\{svc_url})，见 [外部文档](\{ext_url})"
+  let t = edited_core(
+    calls,
+    "chat",
+    fn(name, v) {
+      if name == "chat" {
+        let msg : Json = {
+          "seq": 1,
+          "ts": "t-links",
+          "at": 1700000000000.0,
+          "outgoing": false,
+          "by": { "agent": "a1", "name": "Claude · Opus 5.5" },
+          "text": Json::string(words),
+          "md": md,
+          "attachments": [],
+        }
+        with_fields(v, [("messages", [msg])])
+      } else if name == "job" {
+        { "id": "j-web", "session": "s-c1", "name": "集群监控", "port": 8080, "open": true, "word": "在线" }
+      } else {
+        v
+      }
+    },
+    answer=fn(name) { if name == "link.parse" { fixture_link_parse(chat_url) } else { Json::object({}) } },
+    platform=0,
+  )
+  assert_true(t.find("集群监控") is Some(_))
+  assert_true(t.find(":8080") is Some(_))
+  // 1. Right-click web service capsule: offers 打开服务, 在浏览器中打开链接, 复制链接 (not 打开对话).
+  let (sx, sy, sw, sh) = t.run_rects("集群监控")[0]
+  t.right_click(sx + sw / 2.0, sy + sh / 2.0)
+  t.run_for(@sf.presented_rest() - t.time())
+  assert_true(t.find("打开服务") is Some(_), msg="service menu offers 打开服务")
+  assert_true(t.find("在浏览器中打开链接") is Some(_), msg="service menu offers 在浏览器中打开链接")
+  assert_true(t.find("复制链接") is Some(_), msg="service menu offers 复制链接")
+  assert_true(t.find("打开对话") is None, msg="service menu must not offer 打开对话")
+  t.key_told(@ui.key_escape, 0, t.time())
+  t.run_for(@sf.presented_rest() - t.time())
+  // 2. Right-click chat link: offers 打开对话, 在浏览器中打开链接, 复制链接 (not 打开服务).
+  let (cx, cy, cw, ch) = t.run_rects("目标对话")[0]
+  t.right_click(cx + cw / 2.0, cy + ch / 2.0)
+  t.run_for(@sf.presented_rest() - t.time())
+  assert_true(t.find("打开对话") is Some(_), msg="chat menu offers 打开对话")
+  assert_true(t.find("在浏览器中打开链接") is Some(_), msg="chat menu offers 在浏览器中打开链接")
+  assert_true(t.find("复制链接") is Some(_), msg="chat menu offers 复制链接")
+  assert_true(t.find("打开服务") is None, msg="chat menu must not offer 打开服务")
+  t.key_told(@ui.key_escape, 0, t.time())
+  t.run_for(@sf.presented_rest() - t.time())
+  // 3. Right-click external web link: offers 在浏览器中打开链接, 复制链接 only.
+  let (ex, ey, ew, eh) = t.run_rects("外部文档")[0]
+  t.right_click(ex + ew / 2.0, ey + eh / 2.0)
+  t.run_for(@sf.presented_rest() - t.time())
+  assert_true(t.find("在浏览器中打开链接") is Some(_), msg="external menu offers 在浏览器中打开链接")
+  assert_true(t.find("复制链接") is Some(_), msg="external menu offers 复制链接")
+  assert_true(t.find("打开服务") is None && t.find("打开对话") is None, msg="external menu has no in-app open items")
+}

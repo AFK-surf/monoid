@@ -242,6 +242,32 @@ fn Rich::run_bg(self : Rich, r : Run) -> Int64 {
 }
 
 ///|
+/// Whether consecutive runs `a` and `b` share one continuous inline pill ground (same non-empty link, same non-zero
+/// background, and same `Ground`).
+fn Rich::same_pill(self : Rich, a : Run, b : Run) -> Bool {
+  a.link != "" &&
+  a.link == b.link &&
+  a.ground is Some(_) &&
+  a.ground == b.ground &&
+  self.run_bg(a) != 0L &&
+  self.run_bg(a) == self.run_bg(b)
+}
+
+///|
+/// The room run `k` (at `size`) adds before its first cluster and after its last: interior boundaries of a multi-run
+/// pill (`same_pill`) add no padding so the group draws as one capsule.
+fn Rich::run_pill_edges(self : Rich, k : Int, size : Double) -> (Double, Double) {
+  let run = self.runs[k]
+  let (room, after) = self.run_room(run, size)
+  if room == 0.0 && after == 0.0 {
+    return (0.0, 0.0)
+  }
+  let left = if k > 0 && self.same_pill(self.runs[k - 1], run) { 0.0 } else { room }
+  let right = if k + 1 < self.runs.length() && self.same_pill(run, self.runs[k + 1]) { 0.0 } else { room + after }
+  (left, right)
+}
+
+///|
 /// The room a run of `size` has on its ground either side of its words, and after it off its ground (none without
 /// one), to the half pixel.
 fn Rich::run_room(self : Rich, r : Run, size : Double) -> (Double, Double) {
@@ -419,11 +445,14 @@ fn rich_least_w(r : Rich) -> Double {
 
 ///|
 /// Whether cluster `i` is within a run drawn on a ground of its own, not at its start: where rich_lines breaks no line
-/// unless the run is wider than a whole one.
+/// unless the run is wider than a whole one. Also keeps consecutive runs of one multi-run pill (`same_pill`) together.
 fn rich_within_ground(r : Rich, p : RichPrep, i : Int) -> Bool {
   let k = p.run_of[i]
   let run = r.runs[k]
-  i > p.run_c0[k] && p.run_c1[k] - p.run_c0[k] >= 2 && run.ground is Some(_) && r.run_bg(run) != 0L
+  if i > p.run_c0[k] && p.run_c1[k] - p.run_c0[k] >= 2 && run.ground is Some(_) && r.run_bg(run) != 0L {
+    return true
+  }
+  i == p.run_c0[k] && k > 0 && r.same_pill(r.runs[k - 1], run)
 }
 
 ///|
@@ -893,6 +922,7 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
     // Leave the context character to its own run (including its font, key and link).
     let n = if count > 0 && s.starts[count - 1] == run.text.length() { count - 1 } else { count }
     let (room, after) = r.run_room(run, size)
+    let (left_room, right_room) = r.run_pill_edges(k, size)
     let bare_code = !spaced && rich_bare_code(r, run)
     let d = starts.length()
     for i in 0..<n {
@@ -901,11 +931,11 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
       let mut a = s.adv[i]
       let mut p = s.pad + s.shift_at(i)
       if i == 0 {
-        a = a + room
-        p = p + room
+        a = a + left_room
+        p = p + left_room
       }
       if i == n - 1 {
-        a = a + room + after
+        a = a + right_room
       }
       adv.push(a)
       pre.push(p)
@@ -978,11 +1008,12 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
         run_lasc.push(dmax(base_asc, d.baseline * size))
         run_ldesc.push(dmax(base_desc, (d.height - d.baseline) * size))
         run_extra.push(0.0)
+        let (left_room, right_room) = r.run_pill_edges(k, size)
         run_c0.push(starts.length())
         starts.push(off)
         lens.push(run.text.length())
-        adv.push(d.width * size)
-        pre.push(0.0)
+        adv.push(left_room + d.width * size + right_room)
+        pre.push(left_room)
         keys.push(-2)
         cu.push(0xFFFC)
         run_of.push(k)
@@ -2199,11 +2230,88 @@ fn Ctx::paint_run_grounds(
   piece : (Int, Double, Double, Double, Double) -> Unit,
   center_in? : Double = -1.0,
 ) -> Unit {
-  for k, run in r.runs {
+  let mut k = 0
+  while k < r.runs.length() {
+    let run = r.runs[k]
+    let mut k_end = k
+    while k_end + 1 < r.runs.length() && r.same_pill(r.runs[k_end], r.runs[k_end + 1]) {
+      k_end = k_end + 1
+    }
+    if k_end > k {
+      let mut is_pressed = false
+      for j in k..<=k_end {
+        if pressed(j) {
+          is_pressed = true
+        }
+      }
+      let bg = if is_pressed { r.pressed_bg } else { r.run_bg(run) }
+      let c_start = lay.run_c0[k]
+      let c_end = lay.run_c1[k_end]
+      if bg != 0L && c_start < c_end {
+        let mut ref_a = lay.run_a[k]
+        let mut ref_d = lay.run_d[k]
+        let mut ref_size = lay.run_size[k]
+        let mut got_text = r.runs[k].drawing is None
+        for j in (k + 1)..<=k_end {
+          let is_text = r.runs[j].drawing is None
+          if (is_text && !got_text) || (is_text == got_text && lay.run_size[j] > ref_size) {
+            ref_a = lay.run_a[j]
+            ref_d = lay.run_d[j]
+            ref_size = lay.run_size[j]
+            got_text = is_text
+          }
+        }
+        let tail_after = r.run_room(r.runs[k_end], lay.run_size[k_end]).1
+        let mut c = c_start
+        while c < c_end {
+          let l = lay.line_of[c]
+          let mut ce = c + 1
+          while ce < c_end && lay.line_of[ce] == l {
+            ce = ce + 1
+          }
+          let ox = rich_line_x(lay, l, ox0, center_in)
+          let top = oy + lay.line_y[l]
+          let (sx0, sx1) = lay.span_x(c, ce)
+          let bx0 = ox + sx0
+          let bx1 = ox + sx1 - (if ce == c_end { tail_after } else { 0.0 })
+          let base = top + lay.line_base[l]
+          let from = lay.line_of[c_start] != l
+          let on = lay.line_of[c_end - 1] != l
+          let (by, bh, corner) = match run.ground {
+            None => (base - ref_a - 1.0, ref_a + ref_d + 2.0, dmin(4.0, (ref_a + ref_d) / 2.0))
+            Some(g) => {
+              let h = g.height * ref_size
+              (base - (ref_a - ref_d) / 2.0 - h / 2.0, h, dmin(g.corner * ref_size, h / 2.0))
+            }
+          }
+          if from || on {
+            let tooth = torn_tooth(bh)
+            let gx0 = if from { bx0 - tooth } else { bx0 }
+            let gx1 = if on { bx1 + tooth } else { bx1 }
+            self.emit_shape(gx0, by, [(torn_outline(gx1 - gx0, bh, corner, from, on), true)], true, 0.0, false, bg, alpha)
+          } else {
+            self.emit_rect(bx0, by, bx1 - bx0, bh, corner, bg, 0.0, 0L, alpha)
+          }
+          c = ce
+        }
+      }
+      for j in k..<=k_end {
+        for p in lay.pieces(j) {
+          let (l, c0, c1) = p
+          let ox = rich_line_x(lay, l, ox0, center_in)
+          let top = oy + lay.line_y[l]
+          let (sx0, sx1) = lay.span_x(c0, c1)
+          piece(j, ox + sx0, top, ox + sx1, top + lay.line_h[l])
+        }
+      }
+      k = k_end + 1
+      continue
+    }
     let link = run.link != ""
     let pressed = link && pressed(k)
     let bg = if pressed { r.pressed_bg } else { r.run_bg(run) }
     if bg == 0L && !link {
+      k = k + 1
       continue
     }
     for p in lay.pieces(k) {
@@ -2249,6 +2357,7 @@ fn Ctx::paint_run_grounds(
         piece(k, x0, top, x1, top + lay.line_h[l])
       }
     }
+    k = k + 1
   }
 }
 
@@ -2273,8 +2382,9 @@ fn Ctx::paint_run_lines(
     let size = lay.run_size[k]
     let t = dmax(1.0, (size / 15.0 * sc).round() / sc)
     // a code run's room either side is not under the line, nor a label's after it
-    let (ground_room, after) = r.run_room(run, size)
-    let room = ground_room + r.spacing / 2.0
+    let (left_room, right_room) = r.run_pill_edges(k, size)
+    let room_l = left_room + r.spacing / 2.0
+    let room_r = right_room + r.spacing / 2.0
     // (through Chinese or Japanese words: the middle of their body, as their face's ascent and descent say (a Latin
     // x-height's 0.27 em cuts their lower half); under them, clear of their bottom strokes)
     let cjk = words_cjk(run.text)
@@ -2291,8 +2401,8 @@ fn Ctx::paint_run_lines(
       let ox = rich_line_x(lay, l, ox0, center_in)
       let base = oy + lay.line_y[l] + lay.line_base[l]
       let (sx0, sx1) = lay.span_x(c0, c1)
-      let x0 = ox + sx0 + (if c0 == lay.run_c0[k] { room } else { 0.0 })
-      let x1 = ox + sx1 - (if c1 == lay.run_c1[k] { room + after } else { 0.0 })
+      let x0 = ox + sx0 + (if c0 == lay.run_c0[k] { room_l } else { 0.0 })
+      let x1 = ox + sx1 - (if c1 == lay.run_c1[k] { room_r } else { 0.0 })
       if run.strike {
         let y = glyph_y(base - strike_up - t / 2.0, sc)
         self.emit_rect(x0, y, x1 - x0, t, 0.0, colors[k], 0.0, 0L, alpha)
@@ -2394,7 +2504,7 @@ fn Ctx::emit_rich_glyphs(
       match lay.drawings[lay.run_of[c]] {
         Some(d) => {
           let l = lay.line_of[c]
-          let x = ox + lay.xs[c]
+          let x = ox + lay.xs[c] + lay.pre[c]
           let y = oy + lay.line_y[l] + lay.line_base[l] - d.baseline
           if y > cy1 || y + d.height < cy0 {
             left_out()
@@ -2502,7 +2612,7 @@ fn Ctx::emit_rich_glyphs(
     if inst_owners_kept() {
       let (x0, x1) = lay.span_x(c, c + 1)
       let k = lay.run_of[c]
-      let room = if c == lay.run_c0[k] { r.run_room(r.runs[k], lay.run_size[k]).0 } else { 0.0 }
+      let room = if c == lay.run_c0[k] { r.run_pill_edges(k, lay.run_size[k]).0 } else { 0.0 }
       inst_cell(self.ninst - 1, gx, gw, ox + x0 + r.spacing / 2.0 + room, ox + x1)
     }
   }

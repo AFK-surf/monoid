@@ -376,3 +376,26 @@ test "a label wider than a line breaks within it, its ground torn where it goes 
   // each piece torn on a side, drawn as its outline, not a rounded box
   assert_eq(t.drawn_rects().filter(fn(r) { r.4 == 0x11111111L }).length(), 0)
 }
+
+///|
+test "consecutive pill runs sharing link, bg, and ground draw one unified capsule without splitting across lines" {
+  let pill : @ui.Ground = { room: 0.5, height: 1.6, corner: 0.8, after: 0.0 }
+  let icon : @ui.InlineDrawing = { width: 1.0, height: 0.9, baseline: 0.75, paths: [], words: [] }
+  let href = "https://app.example.com/o/ws/st/c-1?service=job_1"
+  let t = rich_view(
+    [
+      @ui.plain("open "),
+      @ui.span("", drawing=Some(icon), link=href, bg=0x224488FFL, ground=Some(pill)),
+      @ui.span("Panel", link=href, bg=0x224488FFL, ground=Some(pill)),
+      @ui.span(":8080", link=href, bg=0x224488FFL, ground=Some(pill)),
+    ],
+    220.0,
+  )
+  // All three runs draw as one continuous rounded capsule rect: 5 (left room) + 10 (icon) + 25 (Panel) + 25 (:8080) + 5 (right room) = 70.
+  let grounds = t.drawn_rects().filter(fn(r) { r.4 == 0x224488FFL })
+  assert_eq(grounds.length(), 1)
+  let (gx, _, gw, _, _) = grounds[0]
+  let (sx, _, sw, _) = t.run_rects(":8080")[0]
+  assert_eq((gx, gw), (25.0, 70.0))
+  assert_true(gx + gw >= sx + sw - 0.5, msg="pill rect (\{gx}, \{gw}) covers icon + Panel + :8080")
+}

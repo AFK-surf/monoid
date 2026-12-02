@@ -234,6 +234,37 @@ pub fn service_card_of(src : Source, to : @sf.LinkTo) -> (String, String, Bool) 
 }
 
 ///|
+/// Live inline state of a web service link (`job` topic): its name (used when bare), short status tag (`:port` or
+/// `word` when running, `word` when stopped; empty while loading), and whether it is stopped.
+pub fn service_inline_of(src : Source, to : @sf.LinkTo) -> @sf.ServiceInline? {
+  guard to.card == "service" && link_card_ask(to) is Some((name, params)) else { return None }
+  let j = src.topic(name, params).get().value
+  let title = match text(j, "name") {
+    "" => @sf.t("android-chat.preview.service")
+    n => n
+  }
+  guard j is Some(Object(_)) else { return Some({ title, status: "", stopped: false }) }
+  let open = flag(j, "open")
+  let port = number(j, "port").to_int()
+  let word = text(j, "word")
+  let status = if !open {
+    word
+  } else if port > 0 {
+    ":" + port.to_string()
+  } else {
+    word
+  }
+  Some({ title, status, stopped: !open })
+}
+
+///|
+/// The session key of a web service (`job` topic's `session` field), or empty when not yet loaded.
+pub fn service_session_of(src : Source, to : @sf.LinkTo) -> String {
+  guard to.card == "service" && link_card_ask(to) is Some((name, params)) else { return "" }
+  text(@signals.untracked(fn() { src.topic(name, params).get().value }), "session")
+}
+
+///|
 /// What a card says as its title where no screen's card is (a station's 共享调试's, its own; a screen's the core has
 /// not said yet, 屏幕, as its link bare reads): never nothing, so it is named a link whatever has come.
 pub fn card_title_unsaid(src : Source, to : @sf.LinkTo) -> String {

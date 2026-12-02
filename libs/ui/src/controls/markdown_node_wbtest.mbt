@@ -694,3 +694,83 @@ test "markdown_node MdTypography prose_scale scales heading, paragraph, code blo
   assert_true(c2 > c1 * 1.20 && c2 < c1 * 1.40, msg="code height \{c1} -> \{c2}")
   assert_true(tb2 > tb1 * 1.20 && tb2 < tb1 * 1.40, msg="table height \{tb1} -> \{tb2}")
 }
+
+///|
+test "inline markdown links distinguish chat (@), 4B web service capsule (live/stopped), and external link arrow" {
+  let s = fn(x : String) { Json::string(x) }
+  let el = fn(name : String, kids : Array[Json]) { Json::array([s(name), Json::array(kids)]) }
+  let chat_url = "https://app.example.com/o/ws1/st1/c-1"
+  let live_url = "https://app.example.com/o/ws1/st1/c-1?service=job_live"
+  let stop_url = "https://app.example.com/o/ws1/st1/c-1?service=job_stop"
+  let ext_url = "https://example.com/docs"
+  let link = fn(href : String, label : String, to : Json?) {
+    let attrs : Map[String, Json] = { "href": s(href) }
+    match to {
+      Some(t) => attrs["to"] = t
+      None => ()
+    }
+    Json::array([s("a"), Json::array([s(label)]), Json::object(attrs)])
+  }
+  let doc = Json::array([
+    el("p", [
+      s("参考 "),
+      link(chat_url, "巡检会话", Some({ "chat": true })),
+      s("，打开 "),
+      link(live_url, "集群监控", Some({ "card": "service", "station": "ws1/st1", "job": "job_live" })),
+      s(" 或 "),
+      link(stop_url, "旧版页面", Some({ "card": "service", "station": "ws1/st1", "job": "job_stop" })),
+      s("，详见 "),
+      link(ext_url, "官方文档", None),
+    ]),
+  ])
+  let screens : ScreensNode = {
+    card: fn(_, _, _, _) {  },
+    title: fn(_, _) { "" },
+    service: fn(_href, to) {
+      if to.job == "job_live" {
+        Some({ title: "集群监控", status: ":8080", stopped: false })
+      } else {
+        Some({ title: "旧版页面", status: "已停止", stopped: true })
+      }
+    },
+  }
+  let tt = @ui.Tester::new(fn(c) { begin(c) |> ignore }, w=760.0, h=320.0, platform=0)
+  @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(ui_theme_now)
+    root.box(fn(b) { markdown_node(b, fn() { "inline-3-kinds" }, tree=fn() { Some(doc) }, screens~) |> ignore }) |> ignore
+  })
+  for dark in [false, true] {
+    set_dark(Some(dark))
+    tt.draw()
+    let p = theme().p
+    let all_runs = @ui.view_tree().unwrap().drawn().fold(init=[], fn(acc : Array[@ui.Run], d) {
+      acc.append(d.runs)
+      acc
+    })
+    // Chat link uses @ in accent_text and has no pill background or arrow drawing.
+    let chat_runs = all_runs.filter(fn(r) { r.link == chat_url })
+    assert_eq(chat_runs.map(fn(r) { r.text }), ["@", "巡检会话"])
+    assert_eq(chat_runs[0].color, p.accent_text)
+    assert_eq(chat_runs[1].bg, 0L)
+    // Live service link uses 4B soft-blue pill with globe + title + divider + dot + :8080, never @.
+    let live_runs = all_runs.filter(fn(r) { r.link == live_url })
+    assert_false(live_runs.iter().any(fn(r) { r.text == "@" }))
+    assert_eq(live_runs.map(fn(r) { r.text }), ["", "集群监控", "", "", ":8080"])
+    assert_eq(live_runs[1].bg, p.blue_bg)
+    assert_eq(live_runs[1].color, p.blue)
+    assert_eq(live_runs[4].color, p.green_ink)
+    assert_true(live_runs[0].drawing is Some(_))
+    // Stopped service link falls back to neutral grey capsule with 已停止.
+    let stop_runs = all_runs.filter(fn(r) { r.link == stop_url })
+    assert_eq(stop_runs.map(fn(r) { r.text }), ["", "旧版页面", "", "", "已停止"])
+    assert_eq(stop_runs[1].bg, p.neutral_bg)
+    assert_eq(stop_runs[1].color, p.muted)
+    // External web link keeps blue text and appends an empty-text arrow drawing run so copied text stays clean.
+    let ext_runs = all_runs.filter(fn(r) { r.link == ext_url })
+    assert_eq(ext_runs.map(fn(r) { r.text }), ["官方文档", ""])
+    assert_true(ext_runs[1].drawing is Some(_))
+    // Live service renders as one single unified blue_bg capsule rect (not 5 separate rects).
+    assert_eq(tt.drawn_rects().filter(fn(r) { r.4 == p.blue_bg }).length(), 1)
+  }
+  set_dark(None)
+}

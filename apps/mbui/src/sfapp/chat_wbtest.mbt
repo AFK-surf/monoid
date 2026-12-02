@@ -252,11 +252,33 @@ test "a person's words as the core gives them in runs: references to chats, one 
     { "text": Json::string(old), "link": Json::string(old), "ref": true },
   ]
   let runs = words_runs(parts, accent, chat_title=title)
-  assert_eq(runs.map(fn(r) { r.text }), ["看 ", "@", "首页", " 和 ", "https://example.com/a", " 还有 ", "@", "旧的对话"])
+  assert_eq(runs.map(fn(r) { r.text }), ["看 ", "@", "首页", " 和 ", "https://example.com/a", "", " 还有 ", "@", "旧的对话"])
   assert_eq(runs[2].link, page)
   assert_eq(runs[2].color, accent)
   assert_eq(runs[4].link, "https://example.com/a")
-  assert_eq(runs[7].link, old)
+  assert_eq(runs[5].link, "https://example.com/a")
+  assert_true(runs[5].drawing is Some(_))
+  assert_eq(runs[8].link, old)
+}
+
+///|
+test "a person's words with a web service link draw the 4B inline capsule instead of @" {
+  let accent = @sf.theme().p.accent
+  let svc = "https://app.still.fail/o/ws1/st1/c-1?service=job_1"
+  let parts : Array[Json] = [
+    { "text": "打开 " },
+    { "text": "集群监控", "link": Json::string(svc), "to": { "card": "service", "station": "ws1/st1", "job": "job_1" } },
+  ]
+  let live = words_runs(parts, accent, service_inline=fn(_) { Some({ title: "集群监控", status: ":8080", stopped: false }) })
+  assert_false(live.iter().any(fn(r) { r.text == "@" }))
+  assert_eq(live.map(fn(r) { r.text }), ["打开 ", "", "集群监控", "", "", ":8080"])
+  assert_eq(live[2].color, @sf.theme().p.blue)
+  assert_eq(live[2].bg, @sf.theme().p.blue_bg)
+  assert_eq(live[5].color, @sf.theme().p.green_ink)
+  let stopped = words_runs(parts, accent, service_inline=fn(_) { Some({ title: "集群监控", status: "已停止", stopped: true }) })
+  assert_eq(stopped[2].color, @sf.theme().p.muted)
+  assert_eq(stopped[2].bg, @sf.theme().p.neutral_bg)
+  assert_eq(stopped[5].text, "已停止")
 }
 
 ///|
