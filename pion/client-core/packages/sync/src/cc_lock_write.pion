@@ -37,6 +37,15 @@ struct LockWrites {
   // it entered safe mode, and the hashes of the entries it put on the chain (only the last can ever match a write's
   // fence: any later move takes the authorization past it)
   last_gen_move : Map[String, (Int, Int, Bool, Array[String])]
+  // what turning each workspace's lock on would sign (`part(ws)`'s draft: `probes`, `devices`, `excluded`), the
+  // account's alone
+  drafts : Map[String, LockDraft]
+  // a draft changed since the `lockDraft` topic was last told (`lockSeen.touch("draft …")`)
+  mut draft_touched : Bool
+  // the host's way to make this device's lock key where none is kept (`Signer.make`): the key's id, or why not
+  mut make_signer : Option[((Result[String, String]) -> Unit) -> Unit]
+  // geneses this device sent to a station without knowing whether it took them (`uncertainOpens`): never deleted
+  uncertain_opens : Map[String, Bool]
 }
 
 fn LockWrites::new() -> LockWrites {
@@ -52,6 +61,10 @@ fn LockWrites::new() -> LockWrites {
     ws_pulling: Map::new(),
     ws_again: Map::new(),
     last_gen_move: Map::new(),
+    drafts: Map::new(),
+    draft_touched: false,
+    make_signer: None,
+    uncertain_opens: Map::new(),
   }
 }
 
@@ -63,6 +76,8 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.ws_pulling.clear()
   self.ws_again.clear()
   self.last_gen_move.clear()
+  self.drafts.clear()
+  self.draft_touched = true
 }
 
 /// A lock held moved the workspace's authorization from `from` to `to` (`apply_lock_chain_for_workspace`), putting

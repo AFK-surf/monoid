@@ -24,9 +24,9 @@ fn ClientCore::reply_later(self : ClientCore, ev : protocol::CoreEvent) -> Unit 
   self.emit_wire_out(j, bytes=b)
 }
 
-/// Whether a roster change of workspace `ws` as account `sub` is refused (`execute.ts` `hooks.roster` /
-/// `added` / `enrolled`, which sign it into the workspace's lock first): unless it is the mounted account's
-/// and its workspace is known out of safe mode, failing closed. Out of safe mode means: the lock held here
+/// Whether a roster change of workspace `ws` as account `sub` cannot go to the cloud alone (`execute.ts`
+/// `hooks.roster` / `added` / `enrolled`, which sign it into the workspace's lock first): unless it is the
+/// mounted account's and its workspace is known out of safe mode, failing closed. Out of safe mode means: the lock held here
 /// (when one is) turned off, else none kept here and the cloud's whole view (`members` listed) not saying
 /// `locked`. A lock that could not be read or verified, a view missing, unreadable or partial, or another
 /// account (whose lock and view this core does not hold) refuse it.
@@ -70,9 +70,10 @@ pub fn ClientCore::roster_change_refused(self : ClientCore, sub : String, ws : S
 }
 
 /// Answer a cloud operation (`ops.ts` `OpTarget::Cloud`) as account `sub` through the host's executor.
-/// Refused at once when no account is signed in, when the account is not one this core holds, when no
-/// executor is wired (headless tests), or when it changes a roster `roster_change_refused` refuses: the lock
-/// must sign it first (`execute.ts` `hooks.roster` / `added` / `enrolled`) and this core cannot sign yet.
+/// Refused at once when no account is signed in, when the account is not one this core holds, or when no
+/// executor is wired (headless tests). A roster change `roster_change_refused` does not let through (the
+/// workspace in safe mode, or not known out of it) is signed into the lock first (`call_cloud_op_signed`,
+/// `execute.ts` `hooks.roster` / `added` / `enrolled`), or refused where this device does not sign it there.
 fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, req : OpRequest, sub : String) -> Option[protocol::CoreEvent] {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return Some(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
@@ -87,14 +88,17 @@ fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, 
   if !known {
     return Some(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
   }
-  match cloud_op_lock_workspace(req.method, req.path) {
+  let locked_ws = match cloud_op_lock_workspace(req.method, req.path) {
     Some(ws) => if self.roster_change_refused(sub, ws) {
-      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
-        code: "lock_not_signer",
-        message: i18n::tr(self.lang, "core-misc.lock.notSigner"),
-      }))
+      // (where this device does not sign it there, refused before anything else: the lock must say it first)
+      match self.roster_managed(sub, ws) {
+        Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+        Ok(_) => Some(ws)
+      }
+    } else {
+      None
     }
-    None => ()
+    None => None
   }
   let exec = match self.cloud_op_exec {
     Some(e) => e
@@ -103,6 +107,11 @@ fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, 
       code: "cloud_transport_required",
       message: "cloud_op_requires_cloud_transport: " + call_name + " (account=" + sub + ")",
     }))
+  }
+  // A locked workspace's roster: signed into its lock by this device first, or refused (`cc_lock_roster.pion`).
+  match locked_ws {
+    Some(ws) => return self.call_cloud_op_signed(id, req, sub, ws, exec)
+    None => ()
   }
   let epoch = self.account_epoch
   exec(sub, req.method, req.path, req.body, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
