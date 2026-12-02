@@ -31,22 +31,25 @@ const followed = new Map<string, { at: number; real: string | null }>();
 const following = new Map<string, Promise<string | null>>();
 let followedVersion = 0;
 const FOLLOWED_MS = 15 * 60_000;
-const canonical = (path: string): Promise<string | null> => {
+const canonical = (path: string, followPath: (p: string) => Promise<string | null> = realOutside, now = wall.now()): Promise<string | null> => {
   const kept = followed.get(path);
-  if (kept !== undefined && wall.now() - kept.at < FOLLOWED_MS) return Promise.resolve(kept.real);
+  if (kept !== undefined && now - kept.at < FOLLOWED_MS) return Promise.resolve(kept.real);
   const going = following.get(path);
   if (going) return going;
-  const follow = realOutside(path)
+  const follow = followPath(path)
     .then(
       (real) => {
         followed.delete(path);
-        followed.set(path, { at: wall.now(), real });
+        followed.set(path, { at: now, real });
         if (followed.size > 1024) followed.delete(followed.keys().next().value!);
         followedVersion++;
         return real;
       },
       // (a link changed as it was followed: not kept, so it is still taken to be in use, and followed again next time)
-      () => null,
+      () => {
+        if (followed.delete(path)) followedVersion++;
+        return null;
+      },
     )
     .finally(() => following.delete(path));
   following.set(path, follow);
@@ -181,6 +184,8 @@ export class ColdRooms implements ColdStorage {
   private packBusy = false;
   private readonly packQueue: (() => void)[] = [];
   private readonly packWorkspace: typeof archive.packWorkspaceIf;
+  private readonly followPath: (path: string) => Promise<string | null>;
+  private readonly now: () => number;
   /// Archived sessions whose workspace a lock kept from being packed: not asked again (`needsPack`) until `until`.
   private readonly busyRetry = new Map<string, { until: number; attempts: number }>();
   /// Memoized in-use session follow state so repeated `findRoom`/`needsPack` checks avoid rescanning unchanged rows.
@@ -194,9 +199,11 @@ export class ColdRooms implements ColdStorage {
     unfollowedKeys: Set<string>;
   } | null = null;
 
-  constructor(hub: () => Hub, opts?: { measureRoom?: typeof measureRoom; maxPackWorkspaceBytes?: number; packed?: PackedProgram; packWorkspace?: typeof archive.packWorkspaceIf }) {
+  constructor(hub: () => Hub, opts?: { measureRoom?: typeof measureRoom; maxPackWorkspaceBytes?: number; packed?: PackedProgram; packWorkspace?: typeof archive.packWorkspaceIf; followPath?: (path: string) => Promise<string | null>; now?: () => number }) {
     this.hub = hub;
     this.packWorkspace = opts?.packWorkspace ?? archive.packWorkspaceIf;
+    this.followPath = opts?.followPath ?? realOutside;
+    this.now = opts?.now ?? (() => wall.now());
     this.packed = opts?.packed;
     this.measure = opts?.measureRoom ?? ((dir, budget) => measureRoom(dir, budget));
     this.maxPackWorkspaceBytes = opts?.maxPackWorkspaceBytes ?? MAX_PACK_WORKSPACE_BYTES;
@@ -224,7 +231,7 @@ export class ColdRooms implements ColdStorage {
   /// The directories of the sessions in use and the active jobs, followed (off the thread) for `archiveRoom`.
   private async followInUse(): Promise<void> {
     const store = this.hub().store;
-    const now = wall.now();
+    const now = this.now();
     const inUse = store.inUseSessionPaths();
     const paths = new Set<string>();
     const prev = this.lastFollowedInUse;
@@ -248,12 +255,12 @@ export class ColdRooms implements ColdStorage {
         if (j === undefined || now - j.at >= FOLLOWED_MS) paths.add(job.cwd);
       }
     } catch {}
-    if (paths.size > 0) await Promise.all([...paths].map(canonical));
+    if (paths.size > 0) await Promise.all([...paths].map((p) => canonical(p, this.followPath, now)));
   }
 
   private inUseIndex() {
     const inUse = this.hub().store.inUseSessionPaths();
-    const now = wall.now();
+    const now = this.now();
     const cached = this.roomIndex;
     if (
       cached !== null &&
@@ -270,11 +277,11 @@ export class ColdRooms implements ColdStorage {
       const kept = followed.get(path);
       if (kept === undefined) {
         unfollowedKeys.add(sessionKey);
-        void canonical(path);
+        void canonical(path, this.followPath, now);
         return;
       }
       if (kept.at < minAt) minAt = kept.at;
-      if (now - kept.at >= FOLLOWED_MS) void canonical(path);
+      if (now - kept.at >= FOLLOWED_MS) void canonical(path, this.followPath, now);
       if (kept.real !== null) markAncestors(kept.real, sessionKey, owners);
     };
     for (const s of inUse) {
@@ -335,13 +342,13 @@ export class ColdRooms implements ColdStorage {
     } catch {
       return;
     }
-    const now = wall.now();
+    const now = this.now();
     const paths = new Set<string>();
     for (const job of jobs) {
       const kept = followed.get(job.cwd);
       if (kept === undefined || now - kept.at >= FOLLOWED_MS) paths.add(job.cwd);
     }
-    if (paths.size > 0) await Promise.all([...paths].map(canonical));
+    if (paths.size > 0) await Promise.all([...paths].map((p) => canonical(p, this.followPath, now)));
   }
 
   private hasJobs(key: string, dir: string): boolean {
