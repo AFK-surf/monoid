@@ -396,6 +396,8 @@ export class CommaSurface extends ConnectedSurface {
   private stopWorkspaceMeta: (() => void) | null = null;
   private stopOwnerActive: (() => void) | null = null;
   private lastMetadataJson: string | null = null;
+  private lastWorkspaceMetaJson: string | null = null;
+  private lastOwnerActiveAt: number | null | undefined = undefined;
   private waiting = new Map<string, { resolve: (v: Json) => void; reject: (e: Error) => void }>();
   /// The people of the Tasks, as Comma said with their Messages.
   private people = new Map<string, Person>();
@@ -493,12 +495,18 @@ export class CommaSurface extends ConnectedSurface {
         this.sendMetadata(true);
         if (this.stopWorkspaceMeta === null && this.onWorkspaceMetaChange !== null) {
           this.stopWorkspaceMeta = this.onWorkspaceMetaChange(() => {
-            if (this.socket_ !== null && this.inScope()) this.sendMetadata(false);
+            if (this.socket_ === null || !this.inScope()) return;
+            const nextMetaJson = JSON.stringify(this.workspaceMeta?.() ?? null);
+            if (this.lastWorkspaceMetaJson !== null && nextMetaJson === this.lastWorkspaceMetaJson) return;
+            this.sendMetadata(false);
           });
         }
         if (this.stopOwnerActive === null && this.onOwnerActiveChange !== null) {
           this.stopOwnerActive = this.onOwnerActiveChange(() => {
-            if (this.socket_ !== null && this.inScope()) this.sendMetadata(false);
+            if (this.socket_ === null || !this.inScope()) return;
+            const nextActiveAt = quantizeOwnerActiveAt(this.ownerActiveAt?.());
+            if (this.lastOwnerActiveAt !== undefined && nextActiveAt === this.lastOwnerActiveAt) return;
+            this.sendMetadata(false);
           });
         }
         this.hello();
@@ -555,6 +563,8 @@ export class CommaSurface extends ConnectedSurface {
     this.stopOwnerActive?.();
     this.stopOwnerActive = null;
     this.lastMetadataJson = null;
+    this.lastWorkspaceMetaJson = null;
+    this.lastOwnerActiveAt = undefined;
     for (const [id, w] of this.waiting) {
       w.reject(new Error("Comma is not connected"));
       this.waiting.delete(id);
@@ -643,12 +653,25 @@ export class CommaSurface extends ConnectedSurface {
   /// What the computer says it can do: take Tasks, on these models.
   private capabilities(): Json {
     const models: Record<string, string[]> = {};
+    const seenByRuntime = new Map<string, Set<string>>();
     for (const m of this.models()) {
       const known = (models[m.runtime] ??= []);
-      if (m.model !== null && !known.includes(m.model)) known.push(m.model);
+      if (m.model !== null) {
+        let seen = seenByRuntime.get(m.runtime);
+        if (seen === undefined) {
+          seen = new Set<string>();
+          seenByRuntime.set(m.runtime, seen);
+        }
+        if (!seen.has(m.model)) {
+          seen.add(m.model);
+          known.push(m.model);
+        }
+      }
     }
     const meta = this.inScope() ? (this.workspaceMeta?.() ?? null) : null;
     const activeAt = this.inScope() ? quantizeOwnerActiveAt(this.ownerActiveAt?.()) : null;
+    this.lastWorkspaceMetaJson = JSON.stringify(meta);
+    this.lastOwnerActiveAt = activeAt;
     return {
       scope: "",
       persistent_processes: false,
