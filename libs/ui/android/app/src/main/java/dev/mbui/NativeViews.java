@@ -1380,6 +1380,9 @@ final class NativeViews {
 
     static volatile Direct direct;
 
+    /** Sets {@link #direct} (once, by the app's Java), as invar's public dev.invar.NativeViews does. */
+    static void setDirect(Direct reader) { direct = reader; }
+
     /** Read `r`'s next bytes, from the app (readAnswer) or the host's own reader (Direct), on whichever thread. */
     static void answered(Video vid, Read r, byte[] data, double total, boolean more) {
         int id = vid.id;

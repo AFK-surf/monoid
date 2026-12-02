@@ -2,7 +2,7 @@
 // source: <package-init-order>
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -1466,34 +1466,34 @@ let rail_transfers_key : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_n
 // origin: rail_node.mbt:802:1:63:82
 let transfers_from : mbt_compat::Ref[Option[(Double, Double, Double, Double)]] = mbt_compat::ref_new(Option::None)
 
-// origin: rail_node.mbt:953:1:35:54
+// origin: rail_node.mbt:956:1:35:54
 let rail_add : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
 
-// origin: rail_node.mbt:963:1:35:35
+// origin: rail_node.mbt:966:1:35:35
 let rail_invite_dot : ui::Style = ui::style(w=.S2, h=.S2, radius=.Full, bg=sf::mark_blue)
 
-// origin: rail_node.mbt:967:1:31:31
+// origin: rail_node.mbt:970:1:31:31
 let rail_plus_size : Double = 16.0
 
-// origin: rail_node.mbt:970:1:29:29
+// origin: rail_node.mbt:973:1:29:29
 let rail_ws_mark : Double = 18.0
 
-// origin: rail_node.mbt:976:1:35:35
+// origin: rail_node.mbt:979:1:35:35
 let rail_letter : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Muted, wrap=false)
 
-// origin: rail_node.mbt:981:1:32:32
+// origin: rail_node.mbt:984:1:32:32
 let rail_ws_list : ui::Style = ui::css("gap=S1_5")
 
-// origin: rail_node.mbt:989:1:27:27
+// origin: rail_node.mbt:992:1:27:27
 let rail_bar_w : Double = 3.0
 
-// origin: rail_node.mbt:986:1:28:28
+// origin: rail_node.mbt:989:1:28:28
 let rail_bar : ui::Style = ui::style(w=.Fixed(rail_bar_w), h=.S3_5, radius=.Sm, bg=.Fg)
 
-// origin: rail_node.mbt:992:1:29:29
+// origin: rail_node.mbt:995:1:29:29
 let rail_bar_out : Double = 6.0
 
-// origin: rail_node.mbt:995:1:30:30
+// origin: rail_node.mbt:998:1:30:30
 let rail_bar_down : Double = 8.0
 
 // origin: rail_overlays_node.mbt:35:1:60:60

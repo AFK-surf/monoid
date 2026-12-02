@@ -2,7 +2,7 @@
 // source: rail_cards_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -31,19 +31,19 @@ test "wide: hovering 对话, 用量, Station, and Profile on the rail shows only
     let (label, tip_text) = entry
     let place = mbt_compat::opt_unwrap(t.query(.Button, label=label))
     let (x, y, w, h) = place.rect
-    { let __mbt_aa_23817 = shown_tip(tip_text).length(); let __mbt_aa_23818 = 0; let __mbt_aa_23819 : String = label + ": tip hidden before hover"; if !(__mbt_aa_23817 == __mbt_aa_23818) { panic("assert_eq failed at rail_cards_wbtest.mbt:19" + ": " + __mbt_aa_23819) } }
+    { let __mbt_aa_23836 = shown_tip(tip_text).length(); let __mbt_aa_23837 = 0; let __mbt_aa_23838 : String = label + ": tip hidden before hover"; if !(__mbt_aa_23836 == __mbt_aa_23837) { panic("assert_eq failed at rail_cards_wbtest.mbt:19" + ": " + __mbt_aa_23838) } }
     t.move_to(x + w / 2.0, y + h / 2.0)
     t.run_for(sf::tip_delay_ms * 2.0)
-    { let __mbt_aa_23820 = shown_tip(tip_text).length(); let __mbt_aa_23821 = 1; let __mbt_aa_23822 : String = label + ": tip shown"; if !(__mbt_aa_23820 == __mbt_aa_23821) { panic("assert_eq failed at rail_cards_wbtest.mbt:22" + ": " + __mbt_aa_23822) } }
-    { let __mbt_aa_23823 = t.find("3 个对话正在运行") is Option::None; let __mbt_aa_23824 : String = label + ": no chats hover card"; if !(__mbt_aa_23823) { panic("assertion failed at rail_cards_wbtest.mbt:23: " + __mbt_aa_23824) } }
-    { let __mbt_aa_23825 = t.find("近 7 天折合") is Option::None; let __mbt_aa_23826 : String = label + ": no usage hover card"; if !(__mbt_aa_23825) { panic("assertion failed at rail_cards_wbtest.mbt:24: " + __mbt_aa_23826) } }
-    { let __mbt_aa_23827 = t.find("分享卡片") is Option::None; let __mbt_aa_23828 : String = label + ": no share button in hover card"; if !(__mbt_aa_23827) { panic("assertion failed at rail_cards_wbtest.mbt:25: " + __mbt_aa_23828) } }
-    { let __mbt_aa_23829 = t.query(.Button, label="分享卡片") is Option::None; let __mbt_aa_23830 : String = label + ": no share button"; if !(__mbt_aa_23829) { panic("assertion failed at rail_cards_wbtest.mbt:26: " + __mbt_aa_23830) } }
-    { let __mbt_aa_23831 = t.corner_faults(); let __mbt_aa_23832 : String = label + ": corner_faults"; if !(__mbt_aa_23831 == []) { panic("assert_eq failed at rail_cards_wbtest.mbt:27" + ": " + __mbt_aa_23832) } }
-    { let __mbt_aa_23833 = t.contrast_faults(); let __mbt_aa_23834 : String = label + ": contrast_faults"; if !(__mbt_aa_23833 == []) { panic("assert_eq failed at rail_cards_wbtest.mbt:28" + ": " + __mbt_aa_23834) } }
-    { let __mbt_aa_23835 = t.squeeze_faults(); let __mbt_aa_23836 : String = label + ": squeeze_faults"; if !(__mbt_aa_23835 == []) { panic("assert_eq failed at rail_cards_wbtest.mbt:29" + ": " + __mbt_aa_23836) } }
+    { let __mbt_aa_23839 = shown_tip(tip_text).length(); let __mbt_aa_23840 = 1; let __mbt_aa_23841 : String = label + ": tip shown"; if !(__mbt_aa_23839 == __mbt_aa_23840) { panic("assert_eq failed at rail_cards_wbtest.mbt:22" + ": " + __mbt_aa_23841) } }
+    { let __mbt_aa_23842 = t.find("3 个对话正在运行") is Option::None; let __mbt_aa_23843 : String = label + ": no chats hover card"; if !(__mbt_aa_23842) { panic("assertion failed at rail_cards_wbtest.mbt:23: " + __mbt_aa_23843) } }
+    { let __mbt_aa_23844 = t.find("近 7 天折合") is Option::None; let __mbt_aa_23845 : String = label + ": no usage hover card"; if !(__mbt_aa_23844) { panic("assertion failed at rail_cards_wbtest.mbt:24: " + __mbt_aa_23845) } }
+    { let __mbt_aa_23846 = t.find("分享卡片") is Option::None; let __mbt_aa_23847 : String = label + ": no share button in hover card"; if !(__mbt_aa_23846) { panic("assertion failed at rail_cards_wbtest.mbt:25: " + __mbt_aa_23847) } }
+    { let __mbt_aa_23848 = t.query(.Button, label="分享卡片") is Option::None; let __mbt_aa_23849 : String = label + ": no share button"; if !(__mbt_aa_23848) { panic("assertion failed at rail_cards_wbtest.mbt:26: " + __mbt_aa_23849) } }
+    { let __mbt_aa_23850 = t.corner_faults(); let __mbt_aa_23851 : String = label + ": corner_faults"; if !(__mbt_aa_23850 == []) { panic("assert_eq failed at rail_cards_wbtest.mbt:27" + ": " + __mbt_aa_23851) } }
+    { let __mbt_aa_23852 = t.contrast_faults(); let __mbt_aa_23853 : String = label + ": contrast_faults"; if !(__mbt_aa_23852 == []) { panic("assert_eq failed at rail_cards_wbtest.mbt:28" + ": " + __mbt_aa_23853) } }
+    { let __mbt_aa_23854 = t.squeeze_faults(); let __mbt_aa_23855 : String = label + ": squeeze_faults"; if !(__mbt_aa_23854 == []) { panic("assert_eq failed at rail_cards_wbtest.mbt:29" + ": " + __mbt_aa_23855) } }
     t.move_to(x + w + 600.0, y + h / 2.0)
     t.run_for(sf::tip_delay_ms * 2.0)
-    { let __mbt_aa_23837 = shown_tip(tip_text).length(); let __mbt_aa_23838 = 0; let __mbt_aa_23839 : String = label + ": tip gone"; if !(__mbt_aa_23837 == __mbt_aa_23838) { panic("assert_eq failed at rail_cards_wbtest.mbt:32" + ": " + __mbt_aa_23839) } }
+    { let __mbt_aa_23856 = shown_tip(tip_text).length(); let __mbt_aa_23857 = 0; let __mbt_aa_23858 : String = label + ": tip gone"; if !(__mbt_aa_23856 == __mbt_aa_23857) { panic("assert_eq failed at rail_cards_wbtest.mbt:32" + ": " + __mbt_aa_23858) } }
   }
 }

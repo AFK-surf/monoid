@@ -2,7 +2,7 @@
 // source: page_scope_client_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -31,22 +31,22 @@ fn page_diag_chat_page_case(pop : Bool, intermediate : Bool, legacy : Bool, cove
   let which = fn(name : String, p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
     name == "prefs" || (name == "chat" && mbt_compat::ordered_map_get_mapkey(p, "session") == Some(mbt_compat::MbtJson::String("s-c1")))
   }
-  let src : sfbase::Source = { let __mbt_su_b_19288 = base; let __mbt_su_f_19289 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, args, done) {
+  let src : sfbase::Source = { let __mbt_su_b_19307 = base; let __mbt_su_f_19308 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, args, done) {
     calls.push((name, args))
     (base.call)(name, args, done)
-  }; let __mbt_su_f_19290 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, p) {
+  }; let __mbt_su_f_19309 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, p) {
     if !which(name, p) { return (base.topic_read)(name, p) }
     let sub = client.follow_topic(name, params=sfbase::core_topic_params(name, p))
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }; let __mbt_su_f_19291 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, p) {
+  }; let __mbt_su_f_19310 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, p) {
     if which(name, p) { client.follow_topic(name, params=sfbase::core_topic_params(name, p)).waiting } else { (base.waits)(name, p) }
-  }; let __mbt_su_f_19292 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, reason) {
+  }; let __mbt_su_f_19311 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, reason) {
     if name == "chat" && which(name, p) { chat_lefts.v += 1 }
     if reason is sfbase::TopicLeave::Owned(stop) { stop(); return }
     if which(name, p) { client.leave_topic(name, params=sfbase::core_topic_params(name, p)) } else { (base.leave)(name, p, reason) }
-  }; let __mbt_su_f_19293 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, p) {
+  }; let __mbt_su_f_19312 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, p) {
     if which(name, p) { client.release_topic(name, params=sfbase::core_topic_params(name, p)) } else { (base.release)(name, p) }
-  }; sfbase::Source::{ ..__mbt_su_b_19288, call: __mbt_su_f_19289, topic_read: __mbt_su_f_19290, waits: __mbt_su_f_19291, leave: __mbt_su_f_19292, release: __mbt_su_f_19293 } }
+  }; sfbase::Source::{ ..__mbt_su_b_19307, call: __mbt_su_f_19308, topic_read: __mbt_su_f_19309, waits: __mbt_su_f_19310, leave: __mbt_su_f_19311, release: __mbt_su_f_19312 } }
   let old_reader = if legacy {
     Some(signals::untracked(fn() { client.follow_topic("chat", params=sfbase::core_topic_params("chat", params)) }))
   } else { None }
@@ -58,7 +58,7 @@ fn page_diag_chat_page_case(pop : Bool, intermediate : Bool, legacy : Bool, cove
 
       let prefs_value = match (base.topic_read)("prefs", mbt_compat::ordered_map_new()).value {
         Some(.Object(m)) => m.copy()
-        _ => { let __mbt_aa_19295 = "prefs fixture is absent"; panic("abort: fail at page_scope_client_wbtest.mbt:48: " + __mbt_aa_19295) }
+        _ => { let __mbt_aa_19314 = "prefs fixture is absent"; panic("abort: fail at page_scope_client_wbtest.mbt:48: " + __mbt_aa_19314) }
       }
       prefs_value.set("dropAs", mbt_compat::MbtJson::String("file"))
       client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(prefs_sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(prefs_value))])))
@@ -67,11 +67,11 @@ fn page_diag_chat_page_case(pop : Bool, intermediate : Bool, legacy : Bool, cove
         Some(chat_sub) => {
 
           if old_reader is Some(old) {
-            { let __mbt_aa_19297 = physical_equal(old, chat_sub); let __mbt_aa_19298 : String = "the page shares the legacy reader's original subscription"; if !(__mbt_aa_19297) { panic("assertion failed at page_scope_client_wbtest.mbt:57: " + __mbt_aa_19298) } }
+            { let __mbt_aa_19316 = physical_equal(old, chat_sub); let __mbt_aa_19317 : String = "the page shares the legacy reader's original subscription"; if !(__mbt_aa_19316) { panic("assertion failed at page_scope_client_wbtest.mbt:57: " + __mbt_aa_19317) } }
           }
           let chat_value = match (base.topic_read)("chat", params).value {
             Some(.Object(m)) => m.copy()
-            _ => { let __mbt_aa_19299 = "chat fixture is absent"; panic("abort: fail at page_scope_client_wbtest.mbt:61: " + __mbt_aa_19299) }
+            _ => { let __mbt_aa_19318 = "chat fixture is absent"; panic("abort: fail at page_scope_client_wbtest.mbt:61: " + __mbt_aa_19318) }
           }
           chat_value.set("agents", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("session", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("child-session"))])))]))]))
           chat_value.set("thread", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(101.0, Option::None))])))
@@ -81,37 +81,37 @@ fn page_diag_chat_page_case(pop : Bool, intermediate : Bool, legacy : Bool, cove
           reading.placed = true
           if t.shown_of("做完了：") is Some((x, y, w, h)) && w > 0.0 && h > 0.0 {
 
-            { let __mbt_aa_19301 = mbt_compat::arr_iter(t.words()).any(fn(word) { word.0.contains("做完了：") && word.5 > 0.0 }); let __mbt_aa_19302 : String = "the chat's message is transparent"; if !(__mbt_aa_19301) { panic("assertion failed at page_scope_client_wbtest.mbt:70: " + __mbt_aa_19302) } }
+            { let __mbt_aa_19320 = mbt_compat::arr_iter(t.words()).any(fn(word) { word.0.contains("做完了：") && word.5 > 0.0 }); let __mbt_aa_19321 : String = "the chat's message is transparent"; if !(__mbt_aa_19320) { panic("assertion failed at page_scope_client_wbtest.mbt:70: " + __mbt_aa_19321) } }
             let before_events = sent.length()
             sfbase::machine_here.v = Some("ws1/st1")
             t.drop_files(x + w / 2.0, y + h / 2.0, [("报告.pdf", "%PDF".to_bytes())], paths=["/Users/lin/报告.pdf"])
             t.frame()
             t.frame()
             let refs = mbt_compat::opt_map(mbt_compat::ordered_map_get_mapkey(sfbase::writings, draft_key(chat)), fn(d) { d.files.get() }).unwrap_or([])
-            { let __mbt_aa_19303 = refs.length(); let __mbt_aa_19304 = 1; if !(__mbt_aa_19303 == __mbt_aa_19304) { panic("assert_eq failed at page_scope_client_wbtest.mbt:77") } }
-            { let __mbt_aa_19305 = settings::text(settings::field(mbt_compat::arr_get(refs, 0), "ref"), "mode"); let __mbt_aa_19306 = "file"; if !(__mbt_aa_19305 == __mbt_aa_19306) { panic("assert_eq failed at page_scope_client_wbtest.mbt:78") } }
+            { let __mbt_aa_19322 = refs.length(); let __mbt_aa_19323 = 1; if !(__mbt_aa_19322 == __mbt_aa_19323) { panic("assert_eq failed at page_scope_client_wbtest.mbt:77") } }
+            { let __mbt_aa_19324 = settings::text(settings::field(mbt_compat::arr_get(refs, 0), "ref"), "mode"); let __mbt_aa_19325 = "file"; if !(__mbt_aa_19324 == __mbt_aa_19325) { panic("assert_eq failed at page_scope_client_wbtest.mbt:78") } }
             if cover {
               // (a page over the chat: another chat, by a chat's link, over it on 大屏 as a link in a message opens it,
               // Nav::push_over; popped or replaced before a frame builds it)
               let link = sfbase::link_target(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("opens", mbt_compat::MbtJson::String("chat")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("st1")), ("chat", mbt_compat::MbtJson::String("s-c2"))])))
-              { let __mbt_aa_19307 = sfbase::open_target(src, link, false, Option::None); if !(__mbt_aa_19307) { panic("assertion failed at page_scope_client_wbtest.mbt:83: expected true") } }
-              { let __mbt_aa_19308 = sfbase::app.nav.top() == sfbase::Page::Chat(sfbase::chat_ref("ws1/st1", "s-c2")); let __mbt_aa_19309 : String = "another chat's link opens it over the chat"; if !(__mbt_aa_19308) { panic("assertion failed at page_scope_client_wbtest.mbt:84: " + __mbt_aa_19309) } }
+              { let __mbt_aa_19326 = sfbase::open_target(src, link, false, Option::None); if !(__mbt_aa_19326) { panic("assertion failed at page_scope_client_wbtest.mbt:83: expected true") } }
+              { let __mbt_aa_19327 = sfbase::app.nav.top() == sfbase::Page::Chat(sfbase::chat_ref("ws1/st1", "s-c2")); let __mbt_aa_19328 : String = "another chat's link opens it over the chat"; if !(__mbt_aa_19327) { panic("assertion failed at page_scope_client_wbtest.mbt:84: " + __mbt_aa_19328) } }
             }
-            { let __mbt_aa_19310 = sent.length(); let __mbt_aa_19311 = before_events; let __mbt_aa_19312 : String = "event reads share the topics from the page"; if !(__mbt_aa_19310 == __mbt_aa_19311) { panic("assert_eq failed at page_scope_client_wbtest.mbt:86" + ": " + __mbt_aa_19312) } }
-            { let __mbt_aa_19313 = mbt_compat::arr_iter(sfbase::app.nav.pages()).any(fn(p) { p is .Chat(_) }); if !(__mbt_aa_19313) { panic("assertion failed at page_scope_client_wbtest.mbt:87: expected true") } }
+            { let __mbt_aa_19329 = sent.length(); let __mbt_aa_19330 = before_events; let __mbt_aa_19331 : String = "event reads share the topics from the page"; if !(__mbt_aa_19329 == __mbt_aa_19330) { panic("assert_eq failed at page_scope_client_wbtest.mbt:86" + ": " + __mbt_aa_19331) } }
+            { let __mbt_aa_19332 = mbt_compat::arr_iter(sfbase::app.nav.pages()).any(fn(p) { p is .Chat(_) }); if !(__mbt_aa_19332) { panic("assertion failed at page_scope_client_wbtest.mbt:87: expected true") } }
             if pop {
               let start = t.time()
               home()
-              { let __mbt_aa_19314 = mbt_compat::arr_iter(sfbase::app.nav.pages()).any(fn(p) { p is .Chat(_) }); if __mbt_aa_19314 { panic("assertion failed at page_scope_client_wbtest.mbt:91: expected false") } }
-              { let __mbt_aa_19315 = client.peek_topic("chat", params=sfbase::core_topic_params("chat", params)) is Some(s) && physical_equal(s, chat_sub); let __mbt_aa_19316 : String = "the last rendered page still has its original subscription"; if !(__mbt_aa_19315) { panic("assertion failed at page_scope_client_wbtest.mbt:92: " + __mbt_aa_19316) } }
+              { let __mbt_aa_19333 = mbt_compat::arr_iter(sfbase::app.nav.pages()).any(fn(p) { p is .Chat(_) }); if __mbt_aa_19333 { panic("assertion failed at page_scope_client_wbtest.mbt:91: expected false") } }
+              { let __mbt_aa_19334 = client.peek_topic("chat", params=sfbase::core_topic_params("chat", params)) is Some(s) && physical_equal(s, chat_sub); let __mbt_aa_19335 : String = "the last rendered page still has its original subscription"; if !(__mbt_aa_19334) { panic("assertion failed at page_scope_client_wbtest.mbt:92: " + __mbt_aa_19335) } }
               t.frame()
-              { let __mbt_aa_19317 = sfbase::app.nav.moving(); if __mbt_aa_19317 { panic("assertion failed at page_scope_client_wbtest.mbt:94: expected false") } }
-              { let __mbt_aa_19318 = t.shown_of("做完了：") is Option::None; if !(__mbt_aa_19318) { panic("assertion failed at page_scope_client_wbtest.mbt:95: expected true") } }
-              { let __mbt_aa_19319 = chat_lefts.v; let __mbt_aa_19320 = 1; if !(__mbt_aa_19319 == __mbt_aa_19320) { panic("assert_eq failed at page_scope_client_wbtest.mbt:96") } }
+              { let __mbt_aa_19336 = sfbase::app.nav.moving(); if __mbt_aa_19336 { panic("assertion failed at page_scope_client_wbtest.mbt:94: expected false") } }
+              { let __mbt_aa_19337 = t.shown_of("做完了：") is Option::None; if !(__mbt_aa_19337) { panic("assertion failed at page_scope_client_wbtest.mbt:95: expected true") } }
+              { let __mbt_aa_19338 = chat_lefts.v; let __mbt_aa_19339 = 1; if !(__mbt_aa_19338 == __mbt_aa_19339) { panic("assert_eq failed at page_scope_client_wbtest.mbt:96") } }
               if legacy {
-                { let __mbt_aa_19321 = client.peek_topic("chat", params=sfbase::core_topic_params("chat", params)) is Some(s) && physical_equal(s, chat_sub); let __mbt_aa_19322 : String = "the independent reader still holds the original subscription"; if !(__mbt_aa_19321) { panic("assertion failed at page_scope_client_wbtest.mbt:98: " + __mbt_aa_19322) } }
+                { let __mbt_aa_19340 = client.peek_topic("chat", params=sfbase::core_topic_params("chat", params)) is Some(s) && physical_equal(s, chat_sub); let __mbt_aa_19341 : String = "the independent reader still holds the original subscription"; if !(__mbt_aa_19340) { panic("assertion failed at page_scope_client_wbtest.mbt:98: " + __mbt_aa_19341) } }
               } else {
-                { let __mbt_aa_19323 = client.peek_topic("chat", params=sfbase::core_topic_params("chat", params)) is Option::None; let __mbt_aa_19324 : String = "the last reader left with the page"; if !(__mbt_aa_19323) { panic("assertion failed at page_scope_client_wbtest.mbt:100: " + __mbt_aa_19324) } }
+                { let __mbt_aa_19342 = client.peek_topic("chat", params=sfbase::core_topic_params("chat", params)) is Option::None; let __mbt_aa_19343 : String = "the last reader left with the page"; if !(__mbt_aa_19342) { panic("assertion failed at page_scope_client_wbtest.mbt:100: " + __mbt_aa_19343) } }
               }
               if intermediate { t.frame_at(start + 100.0) }
               // The same declared time with and without the intermediate frame must have the same owners.
@@ -119,18 +119,18 @@ fn page_diag_chat_page_case(pop : Bool, intermediate : Bool, legacy : Bool, cove
             } else {
               // The wide frame can replace its pane in place, with no transition.
               sfbase::nav_over_home([])
-              { let __mbt_aa_19325 = mbt_compat::arr_iter(sfbase::app.nav.pages()).any(fn(p) { p is .Chat(_) }); if __mbt_aa_19325 { panic("assertion failed at page_scope_client_wbtest.mbt:108: expected false") } }
+              { let __mbt_aa_19344 = mbt_compat::arr_iter(sfbase::app.nav.pages()).any(fn(p) { p is .Chat(_) }); if __mbt_aa_19344 { panic("assertion failed at page_scope_client_wbtest.mbt:108: expected false") } }
               t.frame()
             }
             t.frame()
             // The callback remains observable when the page releases its own reader.
-            { let __mbt_aa_19326 = chat_lefts.v; let __mbt_aa_19327 = 1; if !(__mbt_aa_19326 == __mbt_aa_19327) { panic("assert_eq failed at page_scope_client_wbtest.mbt:113") } }
+            { let __mbt_aa_19345 = chat_lefts.v; let __mbt_aa_19346 = 1; if !(__mbt_aa_19345 == __mbt_aa_19346) { panic("assert_eq failed at page_scope_client_wbtest.mbt:113") } }
             let focus = mbt_compat::arr_filter(calls, fn(call) { call.0 == "client.focus" && settings::field(Some(call.1), "left") is Some(_) })
-            { let __mbt_aa_19328 = focus.length(); let __mbt_aa_19329 = 1; let __mbt_aa_19330 : String = "the actual page tells the core which chat was left"; if !(__mbt_aa_19328 == __mbt_aa_19329) { panic("assert_eq failed at page_scope_client_wbtest.mbt:115" + ": " + __mbt_aa_19330) } }
-            { let __mbt_aa_19331 = settings::number(settings::field(Some(focus[0].1), "left"), "thread"); let __mbt_aa_19332 = 101.0; let __mbt_aa_19333 : String = "the leave uses the page's thread"; if !(__mbt_aa_19331 == __mbt_aa_19332) { panic("assert_eq failed at page_scope_client_wbtest.mbt:116" + ": " + __mbt_aa_19333) } }
+            { let __mbt_aa_19347 = focus.length(); let __mbt_aa_19348 = 1; let __mbt_aa_19349 : String = "the actual page tells the core which chat was left"; if !(__mbt_aa_19347 == __mbt_aa_19348) { panic("assert_eq failed at page_scope_client_wbtest.mbt:115" + ": " + __mbt_aa_19349) } }
+            { let __mbt_aa_19350 = settings::number(settings::field(Some(focus[0].1), "left"), "thread"); let __mbt_aa_19351 = 101.0; let __mbt_aa_19352 : String = "the leave uses the page's thread"; if !(__mbt_aa_19350 == __mbt_aa_19351) { panic("assert_eq failed at page_scope_client_wbtest.mbt:116" + ": " + __mbt_aa_19352) } }
             let place = mbt_compat::arr_filter(calls, fn(call) { call.0 == "chat.place" })
-            { let __mbt_aa_19334 = place.length(); let __mbt_aa_19335 = 1; let __mbt_aa_19336 : String = "the actual page reports its reading place"; if !(__mbt_aa_19334 == __mbt_aa_19335) { panic("assert_eq failed at page_scope_client_wbtest.mbt:118" + ": " + __mbt_aa_19336) } }
-            { let __mbt_aa_19337 = settings::number(Some(place[0].1), "thread"); let __mbt_aa_19338 = 101.0; let __mbt_aa_19339 : String = "the place uses the page's thread"; if !(__mbt_aa_19337 == __mbt_aa_19338) { panic("assert_eq failed at page_scope_client_wbtest.mbt:119" + ": " + __mbt_aa_19339) } }
+            { let __mbt_aa_19353 = place.length(); let __mbt_aa_19354 = 1; let __mbt_aa_19355 : String = "the actual page reports its reading place"; if !(__mbt_aa_19353 == __mbt_aa_19354) { panic("assert_eq failed at page_scope_client_wbtest.mbt:118" + ": " + __mbt_aa_19355) } }
+            { let __mbt_aa_19356 = settings::number(Some(place[0].1), "thread"); let __mbt_aa_19357 = 101.0; let __mbt_aa_19358 : String = "the place uses the page's thread"; if !(__mbt_aa_19356 == __mbt_aa_19357) { panic("assert_eq failed at page_scope_client_wbtest.mbt:119" + ": " + __mbt_aa_19358) } }
             if legacy {
               match old_reader {
                 Some(old) => {
@@ -138,50 +138,50 @@ fn page_diag_chat_page_case(pop : Bool, intermediate : Bool, legacy : Bool, cove
                   match client.peek_topic("chat", params=sfbase::core_topic_params("chat", params)) {
                     Some(still) => {
 
-                      { let __mbt_aa_19342 = physical_equal(old, still); let __mbt_aa_19343 : String = "the independent legacy reader still has its original subscription"; if !(__mbt_aa_19342) { panic("assertion failed at page_scope_client_wbtest.mbt:125: " + __mbt_aa_19343) } }
+                      { let __mbt_aa_19361 = physical_equal(old, still); let __mbt_aa_19362 : String = "the independent legacy reader still has its original subscription"; if !(__mbt_aa_19361) { panic("assertion failed at page_scope_client_wbtest.mbt:125: " + __mbt_aa_19362) } }
                       let updated = chat_value.copy()
                       updated.set("title", mbt_compat::MbtJson::String("after page left"))
                       client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(old.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(updated))])))
-                      { let __mbt_aa_19344 = settings::text(old.value, "title"); let __mbt_aa_19345 = "after page left"; let __mbt_aa_19346 : String = "the surviving legacy reader receives the next value"; if !(__mbt_aa_19344 == __mbt_aa_19345) { panic("assert_eq failed at page_scope_client_wbtest.mbt:129" + ": " + __mbt_aa_19346) } }
+                      { let __mbt_aa_19363 = settings::text(old.value, "title"); let __mbt_aa_19364 = "after page left"; let __mbt_aa_19365 : String = "the surviving legacy reader receives the next value"; if !(__mbt_aa_19363 == __mbt_aa_19364) { panic("assert_eq failed at page_scope_client_wbtest.mbt:129" + ": " + __mbt_aa_19365) } }
                       client.leave_topic("chat", params=sfbase::core_topic_params("chat", params))
                     }
                     _ => {
-                      { let __mbt_aa_19341 = "the independent legacy reader no longer has a subscription after the page left"; panic("abort: fail at page_scope_client_wbtest.mbt:123: " + __mbt_aa_19341) }
+                      { let __mbt_aa_19360 = "the independent legacy reader no longer has a subscription after the page left"; panic("abort: fail at page_scope_client_wbtest.mbt:123: " + __mbt_aa_19360) }
                     }
                   }
                 }
-                _ => { { let __mbt_aa_19340 = "the test did not establish the legacy reader"; panic("abort: fail at page_scope_client_wbtest.mbt:121: " + __mbt_aa_19340) } }
+                _ => { { let __mbt_aa_19359 = "the test did not establish the legacy reader"; panic("abort: fail at page_scope_client_wbtest.mbt:121: " + __mbt_aa_19359) } }
               }
             }
-            { let __mbt_aa_19347 = client.peek_topic("chat", params=sfbase::core_topic_params("chat", params)) is Option::None; let __mbt_aa_19348 : String = "the last actual owner released the chat"; if !(__mbt_aa_19347) { panic("assertion failed at page_scope_client_wbtest.mbt:132: " + __mbt_aa_19348) } }
+            { let __mbt_aa_19366 = client.peek_topic("chat", params=sfbase::core_topic_params("chat", params)) is Option::None; let __mbt_aa_19367 : String = "the last actual owner released the chat"; if !(__mbt_aa_19366) { panic("assertion failed at page_scope_client_wbtest.mbt:132: " + __mbt_aa_19367) } }
             let same_id = mbt_compat::arr_filter(sent, fn(s) {
               let message = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_123) => Some(__mbt_ok_123), Err(_) => None }
               settings::number(message, "id") == chat_sub.id.to_double()
             })
-            { let __mbt_aa_19349 = mbt_compat::arr_filter(same_id, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_19350 = 1; if !(__mbt_aa_19349 == __mbt_aa_19350) { panic("assert_eq failed at page_scope_client_wbtest.mbt:137") } }
-            { let __mbt_aa_19351 = mbt_compat::arr_filter(same_id, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_19352 = 1; if !(__mbt_aa_19351 == __mbt_aa_19352) { panic("assert_eq failed at page_scope_client_wbtest.mbt:138") } }
+            { let __mbt_aa_19368 = mbt_compat::arr_filter(same_id, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_19369 = 1; if !(__mbt_aa_19368 == __mbt_aa_19369) { panic("assert_eq failed at page_scope_client_wbtest.mbt:137") } }
+            { let __mbt_aa_19370 = mbt_compat::arr_filter(same_id, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_19371 = 1; if !(__mbt_aa_19370 == __mbt_aa_19371) { panic("assert_eq failed at page_scope_client_wbtest.mbt:138") } }
             let chat_subscribes = mbt_compat::arr_filter(sent, fn(s) {
               let message = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_124) => Some(__mbt_ok_124), Err(_) => None }
               let sub = settings::field(message, "subscribe")
               settings::text(sub, "topic") == "chat" && settings::text(sub, "station") == chat.station && settings::text(sub, "session") == chat.session
             })
-            { let __mbt_aa_19353 = chat_subscribes.length(); let __mbt_aa_19354 = 1; let __mbt_aa_19355 : String = "the target chat did not subscribe with a second ID"; if !(__mbt_aa_19353 == __mbt_aa_19354) { panic("assert_eq failed at page_scope_client_wbtest.mbt:144" + ": " + __mbt_aa_19355) } }
+            { let __mbt_aa_19372 = chat_subscribes.length(); let __mbt_aa_19373 = 1; let __mbt_aa_19374 : String = "the target chat did not subscribe with a second ID"; if !(__mbt_aa_19372 == __mbt_aa_19373) { panic("assert_eq failed at page_scope_client_wbtest.mbt:144" + ": " + __mbt_aa_19374) } }
             match client.peek_topic("prefs") {
               Some(prefs_now) => {
 
-                { let __mbt_aa_19357 = physical_equal(prefs_sub, prefs_now); let __mbt_aa_19358 : String = "the home page still reads prefs"; if !(__mbt_aa_19357) { panic("assertion failed at page_scope_client_wbtest.mbt:146: " + __mbt_aa_19358) } }
+                { let __mbt_aa_19376 = physical_equal(prefs_sub, prefs_now); let __mbt_aa_19377 : String = "the home page still reads prefs"; if !(__mbt_aa_19376) { panic("assertion failed at page_scope_client_wbtest.mbt:146: " + __mbt_aa_19377) } }
                 ui::run_let_go()
               }
-              _ => { { let __mbt_aa_19356 = "home lost the prefs subscription"; panic("abort: fail at page_scope_client_wbtest.mbt:145: " + __mbt_aa_19356) } }
+              _ => { { let __mbt_aa_19375 = "home lost the prefs subscription"; panic("abort: fail at page_scope_client_wbtest.mbt:145: " + __mbt_aa_19375) } }
             }
-          } else { { let __mbt_aa_19300 = "the chat's message is outside the visible area"; panic("abort: fail at page_scope_client_wbtest.mbt:69: " + __mbt_aa_19300) } }
+          } else { { let __mbt_aa_19319 = "the chat's message is outside the visible area"; panic("abort: fail at page_scope_client_wbtest.mbt:69: " + __mbt_aa_19319) } }
         }
         _ => {
-          { let __mbt_aa_19296 = "chat subscription missing after opening: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sent; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at page_scope_client_wbtest.mbt:54: " + __mbt_aa_19296) }
+          { let __mbt_aa_19315 = "chat subscription missing after opening: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sent; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at page_scope_client_wbtest.mbt:54: " + __mbt_aa_19315) }
         }
       }
     }
-    _ => { { let __mbt_aa_19294 = "prefs subscription missing after first frame"; panic("abort: fail at page_scope_client_wbtest.mbt:45: " + __mbt_aa_19294) } }
+    _ => { { let __mbt_aa_19313 = "prefs subscription missing after first frame"; panic("abort: fail at page_scope_client_wbtest.mbt:45: " + __mbt_aa_19313) } }
   }
 }
 

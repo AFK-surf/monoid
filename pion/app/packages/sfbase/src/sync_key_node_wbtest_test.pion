@@ -2,11 +2,11 @@
 // source: sync_key_node_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "mbt_compat"
 import "motion"
@@ -58,7 +58,7 @@ test "sync key node: a moment's catching up shows nothing; once it has gone on, 
   let standing = sync_key_said(t, words)
   t.run_for(sync_done_ms / 2.0 + sync_out_ms)
   let gone = sync_key_said(t, words)
-  { let __mbt_aa_1172 = (at_first, after_wait, turning_a != turning_b, ticking, standing, gone); let __mbt_aa_1173 = (false, true, true, true, true, false); if !(__mbt_aa_1172 == __mbt_aa_1173) { panic("assert_eq failed at sync_key_node_wbtest.mbt:45") } }
+  { let __mbt_aa_1173 = (at_first, after_wait, turning_a != turning_b, ticking, standing, gone); let __mbt_aa_1174 = (false, true, true, true, true, false); if !(__mbt_aa_1173 == __mbt_aa_1174) { panic("assert_eq failed at sync_key_node_wbtest.mbt:45") } }
 }
 
 ///|
@@ -75,14 +75,14 @@ test "sync key node: catching up ended before it showed, nothing; begun again, i
   t.run_for(sf::later_ms / 2.0)
   let half = sync_key_said(t, "正在同步")
   t.run_for(sf::later_ms / 2.0 + motion::presence_in_ms)
-  { let __mbt_aa_1174 = (never, half, sync_key_said(t, "正在同步")); let __mbt_aa_1175 = (false, false, true); if !(__mbt_aa_1174 == __mbt_aa_1175) { panic("assert_eq failed at sync_key_node_wbtest.mbt:62") } }
+  { let __mbt_aa_1175 = (never, half, sync_key_said(t, "正在同步")); let __mbt_aa_1176 = (false, false, true); if !(__mbt_aa_1175 == __mbt_aa_1176) { panic("assert_eq failed at sync_key_node_wbtest.mbt:62") } }
 }
 
 ///|
 /// The refresh mark's rotation as actually drawn (each of its shape bands has the same turn).
 fn sync_drawn_angle(t : ui::Tester) -> Double {
   let shapes = mbt_compat::arr_filter(t.drawn_instances_keyed(), fn(i) { i[5] == 11.0 })
-  { let __mbt_aa_1176 = shapes.length() > 0; let __mbt_aa_1177 : String = "the sync mark is drawn"; if !(__mbt_aa_1176) { panic("assertion failed at sync_key_node_wbtest.mbt:69: " + __mbt_aa_1177) } }
+  { let __mbt_aa_1177 = shapes.length() > 0; let __mbt_aa_1178 : String = "the sync mark is drawn"; if !(__mbt_aa_1177) { panic("assertion failed at sync_key_node_wbtest.mbt:69: " + __mbt_aa_1178) } }
   shapes[0][32]
 }
 
@@ -98,7 +98,7 @@ test "sync key node: the drawn mark turns evenly through the join, its frames ne
   let syncing = signals::signal(Some("正在同步"))
   let t = sync_key_tester(syncing)
   t.run_for(sf::later_ms + motion::presence_in_ms)
-  { let __mbt_aa_1178 = t.audit(); if !(__mbt_aa_1178 == []) { panic("assert_eq failed at sync_key_node_wbtest.mbt:85") } }
+  { let __mbt_aa_1179 = t.audit(); if !(__mbt_aa_1179 == []) { panic("assert_eq failed at sync_key_node_wbtest.mbt:85") } }
   // Start on a turn's join, then inspect each eighth through two whole turns, including both joins.
   let start = (t.time() / sync_turn_ms).ceil() * sync_turn_ms
   t.frame_at(start)
@@ -107,7 +107,7 @@ test "sync key node: the drawn mark turns evenly through the join, its frames ne
     t.frame_at(start + i.to_double() * sync_turn_ms / 8.0)
     let after = sync_drawn_angle(t)
     let step = sync_angle_step(before, after)
-    { let __mbt_aa_1179 = (step - 3.141592653589793 / 4.0).abs() < 0.00001; let __mbt_aa_1180 : String = "step \{i}: \{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_1179) { panic("assertion failed at sync_key_node_wbtest.mbt:94: " + __mbt_aa_1180) } }
+    { let __mbt_aa_1180 = (step - 3.141592653589793 / 4.0).abs() < 0.00001; let __mbt_aa_1181 : String = "step \{i}: \{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_1180) { panic("assertion failed at sync_key_node_wbtest.mbt:94: " + __mbt_aa_1181) } }
     before = after
   }
   // Follow it on a 120 Hz display: 0 means every display frame, otherwise the requested rate. Turning evenly, it is
@@ -117,7 +117,7 @@ test "sync key node: the drawn mark turns evenly through the join, its frames ne
   for i in 1..=192 {
     t.frame_at(at + i.to_double() * 1000.0 / 120.0)
     let rate = t.frames_paced()
-    { let __mbt_aa_1181 = rate == 0.0 || rate >= 30.0; let __mbt_aa_1182 : String = "frame \{i}: \{mbt_compat::double_to_string(rate)} Hz"; if !(__mbt_aa_1181) { panic("assertion failed at sync_key_node_wbtest.mbt:104: " + __mbt_aa_1182) } }
+    { let __mbt_aa_1182 = rate == 0.0 || rate >= 30.0; let __mbt_aa_1183 : String = "frame \{i}: \{mbt_compat::double_to_string(rate)} Hz"; if !(__mbt_aa_1182) { panic("assertion failed at sync_key_node_wbtest.mbt:104: " + __mbt_aa_1183) } }
   }
 }
 
@@ -137,8 +137,8 @@ test "sync key node: finishing at any point goes on from the drawn angle and spe
     t.frame_at(at + 1.0)
     let next = sync_drawn_angle(t)
     let delta = sync_angle_step(finishing, next)
-    { let __mbt_aa_1183 = sync_angle_step(before, finishing) < 0.00001; let __mbt_aa_1184 : String = "phase \{mbt_compat::double_to_string(phase)}: angle jumped at completion"; if !(__mbt_aa_1183) { panic("assertion failed at sync_key_node_wbtest.mbt:124: " + __mbt_aa_1184) } }
-    { let __mbt_aa_1185 = (delta - 2.0 * pi / sync_turn_ms).abs() < 0.0002; let __mbt_aa_1186 : String = "phase \{mbt_compat::double_to_string(phase)}: first step \{mbt_compat::double_to_string(delta)}"; if !(__mbt_aa_1185) { panic("assertion failed at sync_key_node_wbtest.mbt:125: " + __mbt_aa_1186) } }
+    { let __mbt_aa_1184 = sync_angle_step(before, finishing) < 0.00001; let __mbt_aa_1185 : String = "phase \{mbt_compat::double_to_string(phase)}: angle jumped at completion"; if !(__mbt_aa_1184) { panic("assertion failed at sync_key_node_wbtest.mbt:124: " + __mbt_aa_1185) } }
+    { let __mbt_aa_1186 = (delta - 2.0 * pi / sync_turn_ms).abs() < 0.0002; let __mbt_aa_1187 : String = "phase \{mbt_compat::double_to_string(phase)}: first step \{mbt_compat::double_to_string(delta)}"; if !(__mbt_aa_1186) { panic("assertion failed at sync_key_node_wbtest.mbt:125: " + __mbt_aa_1187) } }
   }
 }
 
@@ -153,5 +153,5 @@ test "sync key node: the pointer resting on it shows its tip, what it is catchin
   let k = t.get(.Status, label=words)
   t.move_to(k.rect.0 + 17.0, k.rect.1 + 17.0)
   t.run_for(sf::tip_delay_ms + 200.0)
-  { let __mbt_aa_1187 = tips(); let __mbt_aa_1188 = 1; if !(__mbt_aa_1187 == __mbt_aa_1188) { panic("assert_eq failed at sync_key_node_wbtest.mbt:140") } }
+  { let __mbt_aa_1188 = tips(); let __mbt_aa_1189 = 1; if !(__mbt_aa_1188 == __mbt_aa_1189) { panic("assert_eq failed at sync_key_node_wbtest.mbt:140") } }
 }

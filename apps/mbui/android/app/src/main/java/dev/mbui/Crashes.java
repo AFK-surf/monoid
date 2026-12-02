@@ -197,8 +197,9 @@ final class Crashes {
                     j.put("platform", "java");
                     if (f.getFileName() != null) j.put("filename", f.getFileName());
                     if (f.getLineNumber() >= 0) j.put("lineno", f.getLineNumber());
-                    // this app's own: the host's and still.fail's Java (dev.mbui), as fail.still.* is the Android app's
-                    j.put("in_app", f.getClassName().startsWith("dev.mbui."));
+                    // this app's own: still.fail's Java (dev.mbui) and its host's (mbui's, dev.mbui; invar's, dev.invar:
+                    // STILLFAIL_UI=pion), as fail.still.* is the Android app's
+                    j.put("in_app", f.getClassName().startsWith("dev.mbui.") || f.getClassName().startsWith("dev.invar."));
                     fs.put(j);
                 }
                 x.put("stacktrace", new JSONObject().put("type", "raw").put("frames", fs));

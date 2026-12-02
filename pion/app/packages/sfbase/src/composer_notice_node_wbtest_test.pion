@@ -2,11 +2,11 @@
 // source: composer_notice_node_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "mbt_compat"
 import "sf"
@@ -39,10 +39,10 @@ test "composer notice: its words, what it offers pressed, why that failed under 
     |> ignore
   })
   tt.draw()
-  { let __mbt_aa_206 = mbt_compat::arr_iter(tt.words()).any(fn(w) { w.0.contains("这个对话已归档") }); if !(__mbt_aa_206) { panic("assertion failed at composer_notice_node_wbtest.mbt:34: expected true") } }
+  { let __mbt_aa_207 = mbt_compat::arr_iter(tt.words()).any(fn(w) { w.0.contains("这个对话已归档") }); if !(__mbt_aa_207) { panic("assertion failed at composer_notice_node_wbtest.mbt:34: expected true") } }
   tt.click(.Button, label="还原对话")
   tt.draw()
-  { let __mbt_aa_207 = pressed.v; let __mbt_aa_208 = 1; if !(__mbt_aa_207 == __mbt_aa_208) { panic("assert_eq failed at composer_notice_node_wbtest.mbt:37") } }
+  { let __mbt_aa_208 = pressed.v; let __mbt_aa_209 = 1; if !(__mbt_aa_208 == __mbt_aa_209) { panic("assert_eq failed at composer_notice_node_wbtest.mbt:37") } }
   failed.set("还原失败：离线")
   tt.draw()
   match mbt_compat::arr_iter(tt.words()).find_first(fn(w) { w.0.contains("还原失败") }) {
@@ -51,15 +51,15 @@ test "composer notice: its words, what it offers pressed, why that failed under 
       match mbt_compat::arr_iter(tt.words()).find_first(fn(w) { w.0.contains("这个对话已归档") }) {
         Some(said) => {
 
-          { let __mbt_aa_211 = e.2 > said.2; let __mbt_aa_212 : String = "why not under its words"; if !(__mbt_aa_211) { panic("assertion failed at composer_notice_node_wbtest.mbt:42: " + __mbt_aa_212) } }
+          { let __mbt_aa_212 = e.2 > said.2; let __mbt_aa_213 : String = "why not under its words"; if !(__mbt_aa_212) { panic("assertion failed at composer_notice_node_wbtest.mbt:42: " + __mbt_aa_213) } }
           // (its mark's middle 24.5 in from the capsule's start, as the composer's ＋'s)
           let side = sf::theme().t.meta_line + 2.0 * notice_pad
-          { let __mbt_aa_213 = said.1 >= 20.0 + 24.5 - side / 2.0 + side - 0.5; let __mbt_aa_214 : String = "its words before its mark: \{mbt_compat::double_to_string(said.1)}"; if !(__mbt_aa_213) { panic("assertion failed at composer_notice_node_wbtest.mbt:45: " + __mbt_aa_214) } }
+          { let __mbt_aa_214 = said.1 >= 20.0 + 24.5 - side / 2.0 + side - 0.5; let __mbt_aa_215 : String = "its words before its mark: \{mbt_compat::double_to_string(said.1)}"; if !(__mbt_aa_214) { panic("assertion failed at composer_notice_node_wbtest.mbt:45: " + __mbt_aa_215) } }
         }
-        _ => { { let __mbt_aa_210 = "words gone"; panic("abort: fail at composer_notice_node_wbtest.mbt:41: " + __mbt_aa_210) } }
+        _ => { { let __mbt_aa_211 = "words gone"; panic("abort: fail at composer_notice_node_wbtest.mbt:41: " + __mbt_aa_211) } }
       }
     }
-    _ => { { let __mbt_aa_209 = "why not said"; panic("abort: fail at composer_notice_node_wbtest.mbt:40: " + __mbt_aa_209) } }
+    _ => { { let __mbt_aa_210 = "why not said"; panic("abort: fail at composer_notice_node_wbtest.mbt:40: " + __mbt_aa_210) } }
   }
 }
 
@@ -87,12 +87,12 @@ test "composer notice: its × pressed; out of reach, not pressed" {
   tt.draw()
   tt.try_click(.Button, label="关闭") |> ignore
   tt.draw()
-  { let __mbt_aa_215 = closed.v; let __mbt_aa_216 = 0; if !(__mbt_aa_215 == __mbt_aa_216) { panic("assert_eq failed at composer_notice_node_wbtest.mbt:79") } }
+  { let __mbt_aa_216 = closed.v; let __mbt_aa_217 = 0; if !(__mbt_aa_216 == __mbt_aa_217) { panic("assert_eq failed at composer_notice_node_wbtest.mbt:79") } }
   off.set(false)
   tt.draw()
   tt.click(.Button, label="关闭")
   tt.draw()
-  { let __mbt_aa_217 = closed.v; let __mbt_aa_218 = 1; if !(__mbt_aa_217 == __mbt_aa_218) { panic("assert_eq failed at composer_notice_node_wbtest.mbt:84") } }
+  { let __mbt_aa_218 = closed.v; let __mbt_aa_219 = 1; if !(__mbt_aa_218 == __mbt_aa_219) { panic("assert_eq failed at composer_notice_node_wbtest.mbt:84") } }
 }
 
 ///|
@@ -117,16 +117,16 @@ test "composer notice: what it offers on the first line of what it says, not in 
         Some(offer) => {
 
           let line = sf::theme().t.meta_line
-          { let __mbt_aa_221 = said.4 > line * 1.5; let __mbt_aa_222 : String = "did not wrap: \{mbt_compat::double_to_string(said.4)}"; if !(__mbt_aa_221) { panic("assertion failed at composer_notice_node_wbtest.mbt:112: " + __mbt_aa_222) } }
+          { let __mbt_aa_222 = said.4 > line * 1.5; let __mbt_aa_223 : String = "did not wrap: \{mbt_compat::double_to_string(said.4)}"; if !(__mbt_aa_222) { panic("assertion failed at composer_notice_node_wbtest.mbt:112: " + __mbt_aa_223) } }
           // (the middles of their lines: the offer's one line, the words' first)
           let offer_mid = offer.2 + offer.4 / 2.0
           let first_mid = said.2 + line / 2.0
-          { let __mbt_aa_223 = (offer_mid - first_mid).abs() < 1.0; let __mbt_aa_224 : String = "offer's middle at \{mbt_compat::double_to_string(offer_mid)}, the first line's at \{mbt_compat::double_to_string(first_mid)}"; if !(__mbt_aa_223) { panic("assertion failed at composer_notice_node_wbtest.mbt:116: " + __mbt_aa_224) } }
+          { let __mbt_aa_224 = (offer_mid - first_mid).abs() < 1.0; let __mbt_aa_225 : String = "offer's middle at \{mbt_compat::double_to_string(offer_mid)}, the first line's at \{mbt_compat::double_to_string(first_mid)}"; if !(__mbt_aa_224) { panic("assertion failed at composer_notice_node_wbtest.mbt:116: " + __mbt_aa_225) } }
         }
-        _ => { { let __mbt_aa_220 = "offer not drawn"; panic("abort: fail at composer_notice_node_wbtest.mbt:110: " + __mbt_aa_220) } }
+        _ => { { let __mbt_aa_221 = "offer not drawn"; panic("abort: fail at composer_notice_node_wbtest.mbt:110: " + __mbt_aa_221) } }
       }
     }
-    _ => { { let __mbt_aa_219 = "words not drawn"; panic("abort: fail at composer_notice_node_wbtest.mbt:109: " + __mbt_aa_219) } }
+    _ => { { let __mbt_aa_220 = "words not drawn"; panic("abort: fail at composer_notice_node_wbtest.mbt:109: " + __mbt_aa_220) } }
   }
 }
 
@@ -151,14 +151,14 @@ test "composer notice: a choice among a few, a quiet capsule concentric with its
   // (the chooser's capsule, 28 high, its end as far in from the notice's as makes the two concentric: 8)
   let notice = mbt_compat::opt_unwrap(made.v).placed_window_now()
   let choice = tt.get(.Button, label="接着聊")
-  { let __mbt_aa_225 = choice.rect.3; let __mbt_aa_226 = ui::Space::S7.px(); if !(__mbt_aa_225 == __mbt_aa_226) { panic("assert_eq failed at composer_notice_node_wbtest.mbt:150") } }
+  { let __mbt_aa_226 = choice.rect.3; let __mbt_aa_227 = ui::Space::S7.px(); if !(__mbt_aa_226 == __mbt_aa_227) { panic("assert_eq failed at composer_notice_node_wbtest.mbt:150") } }
   let (nx, _, nw, _) = notice
   let (cx, _, cw, _) = choice.rect
-  { let __mbt_aa_227 = (nx + nw - (cx + cw) - (notice.3 - ui::Space::S7.px()) / 2.0).abs() < 0.5; let __mbt_aa_228 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = notice; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = choice.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_227) { panic("assertion failed at composer_notice_node_wbtest.mbt:153: " + __mbt_aa_228) } }
+  { let __mbt_aa_228 = (nx + nw - (cx + cw) - (notice.3 - ui::Space::S7.px()) / 2.0).abs() < 0.5; let __mbt_aa_229 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = notice; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = choice.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_228) { panic("assertion failed at composer_notice_node_wbtest.mbt:153: " + __mbt_aa_229) } }
   tt.click(.Button, label="接着聊")
   tt.click(.MenuItemRadio, label="换新上下文")
-  { let __mbt_aa_229 = picked; let __mbt_aa_230 = ["afresh"]; if !(__mbt_aa_229 == __mbt_aa_230) { panic("assert_eq failed at composer_notice_node_wbtest.mbt:156") } }
+  { let __mbt_aa_230 = picked; let __mbt_aa_231 = ["afresh"]; if !(__mbt_aa_230 == __mbt_aa_231) { panic("assert_eq failed at composer_notice_node_wbtest.mbt:156") } }
   held.set(true)
   tt.draw()
-  { let __mbt_aa_231 = tt.get(.Button, label="接着聊").disabled; let __mbt_aa_232 : String = "held: out of reach"; if !(__mbt_aa_231) { panic("assertion failed at composer_notice_node_wbtest.mbt:159: " + __mbt_aa_232) } }
+  { let __mbt_aa_232 = tt.get(.Button, label="接着聊").disabled; let __mbt_aa_233 : String = "held: out of reach"; if !(__mbt_aa_232) { panic("assertion failed at composer_notice_node_wbtest.mbt:159: " + __mbt_aa_233) } }
 }

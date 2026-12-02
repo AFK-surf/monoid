@@ -2,7 +2,7 @@
 // source: side_bar_clear_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -42,13 +42,13 @@ fn side_bar_run(keep : Bool, again : Bool) -> (Double, Double) {
 ///|
 test "the chats' list's scroll bar runs clear of 新建对话 over it, built every frame" {
   let (top, band) = side_bar_run(false, false)
-  { let __mbt_aa_26248 = top >= band; let __mbt_aa_26249 : String = "thumb at \{mbt_compat::double_to_string(top)}, 新建对话 to \{mbt_compat::double_to_string(band)}"; if !(__mbt_aa_26248) { panic("assertion failed at side_bar_clear_wbtest.mbt:31: " + __mbt_aa_26249) } }
+  { let __mbt_aa_26278 = top >= band; let __mbt_aa_26279 : String = "thumb at \{mbt_compat::double_to_string(top)}, 新建对话 to \{mbt_compat::double_to_string(band)}"; if !(__mbt_aa_26278) { panic("assertion failed at side_bar_clear_wbtest.mbt:31: " + __mbt_aa_26279) } }
 }
 
 ///|
 test "the chats' list's scroll bar runs clear of 新建对话 over it, parts kept as a host keeps them" {
   let (top, band) = side_bar_run(true, true)
-  { let __mbt_aa_26250 = top >= band; let __mbt_aa_26251 : String = "thumb at \{mbt_compat::double_to_string(top)}, 新建对话 to \{mbt_compat::double_to_string(band)}"; if !(__mbt_aa_26250) { panic("assertion failed at side_bar_clear_wbtest.mbt:37: " + __mbt_aa_26251) } }
+  { let __mbt_aa_26280 = top >= band; let __mbt_aa_26281 : String = "thumb at \{mbt_compat::double_to_string(top)}, 新建对话 to \{mbt_compat::double_to_string(band)}"; if !(__mbt_aa_26280) { panic("assertion failed at side_bar_clear_wbtest.mbt:37: " + __mbt_aa_26281) } }
 }
 
 ///|
@@ -60,5 +60,5 @@ test "the chats' list scrolled under 新建对话's band: the pointer over the b
   let (nx, _, _, _) = mbt_compat::opt_unwrap(t.rect_of("新建对话"))
   t.move_to(nx, 4.0)
   t.run_for(sf::dur_ms)
-  { let __mbt_aa_26252 = t.cursor(); let __mbt_aa_26253 : String = "over band top margin: arrow, not the scrolled row's hand"; if !(__mbt_aa_26252 == .Arrow) { panic("assert_eq failed at side_bar_clear_wbtest.mbt:49" + ": " + __mbt_aa_26253) } }
+  { let __mbt_aa_26282 = t.cursor(); let __mbt_aa_26283 : String = "over band top margin: arrow, not the scrolled row's hand"; if !(__mbt_aa_26282 == .Arrow) { panic("assert_eq failed at side_bar_clear_wbtest.mbt:49" + ": " + __mbt_aa_26283) } }
 }

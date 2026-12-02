@@ -2,7 +2,7 @@
 // source: new_run_host_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -18,10 +18,10 @@ import "ui"
 test "a run begun after an English Tester says its words as a run with no language said does" {
   let t = ui::Tester::new(fn(_c) { }, env=[("MBUI_LOCALE", "en")], loc="src/sfapp/new_run_host_wbtest.mbt:6:11-6:68@stillfail")
   t.frame()
-  { let __mbt_aa_16796 = sf::language(); let __mbt_aa_16797 = "en"; if !(__mbt_aa_16796 == __mbt_aa_16797) { panic("assert_eq failed at new_run_host_wbtest.mbt:8") } }
+  { let __mbt_aa_16815 = sf::language(); let __mbt_aa_16816 = "en"; if !(__mbt_aa_16815 == __mbt_aa_16816) { panic("assert_eq failed at new_run_host_wbtest.mbt:8") } }
   new_run()
-  { let __mbt_aa_16798 = sf::language(); let __mbt_aa_16799 = "zh"; let __mbt_aa_16800 : String = "not the run before's English"; if !(__mbt_aa_16798 == __mbt_aa_16799) { panic("assert_eq failed at new_run_host_wbtest.mbt:10" + ": " + __mbt_aa_16800) } }
+  { let __mbt_aa_16817 = sf::language(); let __mbt_aa_16818 = "zh"; let __mbt_aa_16819 : String = "not the run before's English"; if !(__mbt_aa_16817 == __mbt_aa_16818) { panic("assert_eq failed at new_run_host_wbtest.mbt:10" + ": " + __mbt_aa_16819) } }
   let u = ui::Tester::new(fn(_c) { }, loc="src/sfapp/new_run_host_wbtest.mbt:11:11-11:39@stillfail")
   u.frame()
-  { let __mbt_aa_16801 = sf::language(); let __mbt_aa_16802 = "zh"; if !(__mbt_aa_16801 == __mbt_aa_16802) { panic("assert_eq failed at new_run_host_wbtest.mbt:13") } }
+  { let __mbt_aa_16820 = sf::language(); let __mbt_aa_16821 = "zh"; if !(__mbt_aa_16820 == __mbt_aa_16821) { panic("assert_eq failed at new_run_host_wbtest.mbt:13") } }
 }

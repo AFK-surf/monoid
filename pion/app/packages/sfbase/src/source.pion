@@ -2,11 +2,11 @@
 // source: source.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "mbt_compat"
 import "settings"
@@ -627,7 +627,7 @@ fn last_put(src : Source, name : String, params : mbt_compat::OrderedMap[String,
   last_count.v += 1
   let kept = mbt_compat::arr_filter(last_said.v, fn(l) { !(physical_equal(l.source, src) && l.key == key) })
   kept.push(LastSaid::{ source: src, name: name, params: params.copy(), key: key, value: clean, version: -2 - last_count.v })
-  { let __mbt_r = last_said; __mbt_r.v = (if kept.length() > last_most { ({ let __mbt_sl_883 = kept; mbt_compat::array_slice_clamp(__mbt_sl_883, kept.length() - last_most, __mbt_sl_883.length()) }) } else { kept }) }
+  { let __mbt_r = last_said; __mbt_r.v = (if kept.length() > last_most { ({ let __mbt_sl_884 = kept; mbt_compat::array_slice_clamp(__mbt_sl_884, kept.length() - last_most, __mbt_sl_884.length()) }) } else { kept }) }
 }
 
 ///|
@@ -664,7 +664,7 @@ pub fn invalidate_auth_scope(src : Source, matches : (String, mbt_compat::Ordere
     match mbt_compat::str_find(key, "\u{1}") {
       Some(i) => {
         let name = mbt_compat::utf16_slice(key, 0, i)
-        let raw = ({ let __mbt_sl_884 = key; mbt_compat::utf16_slice(__mbt_sl_884, i + 1, mbt_compat::utf16_len(__mbt_sl_884)) })
+        let raw = ({ let __mbt_sl_885 = key; mbt_compat::utf16_slice(__mbt_sl_885, i + 1, mbt_compat::utf16_len(__mbt_sl_885)) })
         let parsed = match mbt_compat::mbt_json_parse(raw) { Ok(__mbt_ok_15) => __mbt_ok_15, Err(_) => mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()) }
         let params = match parsed {
           mbt_compat::MbtJson::Object(m) => m
@@ -1448,7 +1448,7 @@ pub fn page_declared_let_go() -> Unit {
 /// What is declared and read by no reader now (`name` and parameters, as JSON): at the moment what declared it is
 /// shown whole, none; one here is declared and not read, a fault of the declaration (sfapp's declared_read_wbtest).
 pub fn declared_unread() -> Array[String] {
-  mbt_compat::arr_filter_map(({ let __mbt_sp_885 = []; for __mbt_spe_886 in declared_topics.v { __mbt_sp_885.push(__mbt_spe_886) }; for __mbt_spe_887 in page_declared.v { __mbt_sp_885.push(__mbt_spe_887) }; __mbt_sp_885 }), fn(d) {
+  mbt_compat::arr_filter_map(({ let __mbt_sp_886 = []; for __mbt_spe_887 in declared_topics.v { __mbt_sp_886.push(__mbt_spe_887) }; for __mbt_spe_888 in page_declared.v { __mbt_sp_886.push(__mbt_spe_888) }; __mbt_sp_886 }), fn(d) {
     let (src, name, params, key) = d
     // (one no longer followed was taken by its reader and let go of as that left: read, not a fault)
     match existing_followed_topic(src, name, params, said=key) {

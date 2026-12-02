@@ -2,7 +2,7 @@
 // source: terminal_test.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -30,11 +30,11 @@ test "a station's terminals are rows among its screens, 打开终端 after them;
     t.wheel(win.1 / 2.0, win.2 / 2.0, 200.0)
     t.run_for(ui::move_most_ms)
     for title in ["station", "still.fail"] {
-      { let __mbt_aa_5095 = t.find(title) is Some(_); let __mbt_aa_5096 : String = "\{win.0}: no row \{title}"; if !(__mbt_aa_5095) { panic("assertion failed at terminal_test.mbt:18: " + __mbt_aa_5096) } }
+      { let __mbt_aa_5144 = t.find(title) is Some(_); let __mbt_aa_5145 : String = "\{win.0}: no row \{title}"; if !(__mbt_aa_5144) { panic("assertion failed at terminal_test.mbt:18: " + __mbt_aa_5145) } }
     }
-    { let __mbt_aa_5097 = t.query(.Radio, label="终端") is Option::None; let __mbt_aa_5098 : String = "\{win.0}: a part 终端"; if !(__mbt_aa_5097) { panic("assertion failed at terminal_test.mbt:20: " + __mbt_aa_5098) } }
-    { let __mbt_aa_5099 = t.query(.Radio, label="概览") is Some(_); let __mbt_aa_5100 : String = "\{win.0}: no 概览"; if !(__mbt_aa_5099) { panic("assertion failed at terminal_test.mbt:21: " + __mbt_aa_5100) } }
-    { let __mbt_aa_5101 = t.find(sfbase::tr("web-pages.terminal.openRow")) is Some(_) || t.all(.Link, label=sfbase::tr("web-pages.terminal.openRow")).length() == 1; let __mbt_aa_5102 : String = "\{win.0}: no 打开终端"; if !(__mbt_aa_5101) { panic("assertion failed at terminal_test.mbt:22: " + __mbt_aa_5102) } }
+    { let __mbt_aa_5146 = t.query(.Radio, label="终端") is Option::None; let __mbt_aa_5147 : String = "\{win.0}: a part 终端"; if !(__mbt_aa_5146) { panic("assertion failed at terminal_test.mbt:20: " + __mbt_aa_5147) } }
+    { let __mbt_aa_5148 = t.query(.Radio, label="概览") is Some(_); let __mbt_aa_5149 : String = "\{win.0}: no 概览"; if !(__mbt_aa_5148) { panic("assertion failed at terminal_test.mbt:21: " + __mbt_aa_5149) } }
+    { let __mbt_aa_5150 = t.find(sfbase::tr("web-pages.terminal.openRow")) is Some(_) || t.all(.Link, label=sfbase::tr("web-pages.terminal.openRow")).length() == 1; let __mbt_aa_5151 : String = "\{win.0}: no 打开终端"; if !(__mbt_aa_5150) { panic("assertion failed at terminal_test.mbt:22: " + __mbt_aa_5151) } }
   }
 }
 
@@ -42,12 +42,12 @@ test "a station's terminals are rows among its screens, 打开终端 after them;
 test "a terminal typed into by someone else: who, and 接管, on a wide window's bar and on a phone's" {
   for win in terminal_windows {
     let t = sfapptest::screen_in("terminal-taken", win, "zh", loc="src/sfapp_pages_test/terminal_test.mbt:29:13-29:51@stillfail")
-    { let __mbt_aa_5103 = t.find("左子健 正在控制") is Some(_); let __mbt_aa_5104 : String = "\{win.0}: who types not said"; if !(__mbt_aa_5103) { panic("assertion failed at terminal_test.mbt:30: " + __mbt_aa_5104) } }
+    { let __mbt_aa_5152 = t.find("左子健 正在控制") is Some(_); let __mbt_aa_5153 : String = "\{win.0}: who types not said"; if !(__mbt_aa_5152) { panic("assertion failed at terminal_test.mbt:30: " + __mbt_aa_5153) } }
     t.get(.Button, label=sfbase::tr("android-misc.screen.takeOver")) |> ignore
     // (its screen: what the station gave, drawn)
-    { let __mbt_aa_5105 = t.find("import { Effect }") is Some(_); let __mbt_aa_5106 : String = "\{win.0}: the screen not drawn"; if !(__mbt_aa_5105) { panic("assertion failed at terminal_test.mbt:33: " + __mbt_aa_5106) } }
-    { let __mbt_aa_5107 = t.find("远程终端") is Some(_); let __mbt_aa_5108 : String = "\{win.0}: CJK box table not drawn"; if !(__mbt_aa_5107) { panic("assertion failed at terminal_test.mbt:34: " + __mbt_aa_5108) } }
-    { let __mbt_aa_5109 = t.query(.Radio, label=sfbase::tr("web-pages.screen.control")) is Option::None; let __mbt_aa_5110 : String = "\{win.0}: 只看/控制 left"; if !(__mbt_aa_5109) { panic("assertion failed at terminal_test.mbt:35: " + __mbt_aa_5110) } }
+    { let __mbt_aa_5154 = t.find("import { Effect }") is Some(_); let __mbt_aa_5155 : String = "\{win.0}: the screen not drawn"; if !(__mbt_aa_5154) { panic("assertion failed at terminal_test.mbt:33: " + __mbt_aa_5155) } }
+    { let __mbt_aa_5156 = t.find("远程终端") is Some(_); let __mbt_aa_5157 : String = "\{win.0}: CJK box table not drawn"; if !(__mbt_aa_5156) { panic("assertion failed at terminal_test.mbt:34: " + __mbt_aa_5157) } }
+    { let __mbt_aa_5158 = t.query(.Radio, label=sfbase::tr("web-pages.screen.control")) is Option::None; let __mbt_aa_5159 : String = "\{win.0}: 只看/控制 left"; if !(__mbt_aa_5158) { panic("assertion failed at terminal_test.mbt:35: " + __mbt_aa_5159) } }
   }
 }
 
@@ -63,10 +63,10 @@ test "a terminal typed into here: deck has Backspace, keyboard dismiss resets kb
   tkb.get(.Button, label=sfbase::tr("android-misc.screen.key.right")) |> ignore
   tkb.get(.Button, label=sfbase::tr("web-pages.terminal.backspace")) |> ignore
   tkb.get(.Button, label=sfbase::tr("web-pages.terminal.hideKeyboard")) |> ignore
-  { let __mbt_aa_5111 = tkb.key_catching(); let __mbt_aa_5112 : String = "terminal-kb should catch keys"; if !(__mbt_aa_5111) { panic("assertion failed at terminal_test.mbt:51: " + __mbt_aa_5112) } }
+  { let __mbt_aa_5160 = tkb.key_catching(); let __mbt_aa_5161 : String = "terminal-kb should catch keys"; if !(__mbt_aa_5160) { panic("assertion failed at terminal_test.mbt:51: " + __mbt_aa_5161) } }
   // Pressing Backspace on the strip must keep key_catcher focused!
   tkb.click(.Button, label=sfbase::tr("web-pages.terminal.backspace"))
-  { let __mbt_aa_5113 = tkb.key_catching(); let __mbt_aa_5114 : String = "tapping strip Backspace must not blur key catcher"; if !(__mbt_aa_5113) { panic("assertion failed at terminal_test.mbt:54: " + __mbt_aa_5114) } }
+  { let __mbt_aa_5162 = tkb.key_catching(); let __mbt_aa_5163 : String = "tapping strip Backspace must not blur key catcher"; if !(__mbt_aa_5162) { panic("assertion failed at terminal_test.mbt:54: " + __mbt_aa_5163) } }
   // Dismissing soft keyboard via system back (keyboard_gone) must reset kb_up back to the 2-row deck!
   tkb.keyboard_gone()
   tkb.get(.Button, label=sfbase::tr("android-misc.screen.keyboard")) |> ignore
@@ -74,30 +74,30 @@ test "a terminal typed into here: deck has Backspace, keyboard dismiss resets kb
   let tsc = sfapptest::screen_in("terminal-scrolled", terminal_windows[0], "zh", loc="src/sfapp_pages_test/terminal_test.mbt:59:13-59:70@stillfail")
   tsc.get(.Button, label=sfbase::tr("web-pages.terminal.scrollBottom")) |> ignore
   tsc.click(.Button, label=sfbase::tr("web-pages.terminal.scrollBottom"))
-  { let __mbt_aa_5115 = tsc.query(.Button, label=sfbase::tr("web-pages.terminal.scrollBottom")) is Option::None; let __mbt_aa_5116 : String = "回到最新 should disappear at bottom"; if !(__mbt_aa_5115) { panic("assertion failed at terminal_test.mbt:62: " + __mbt_aa_5116) } }
+  { let __mbt_aa_5164 = tsc.query(.Button, label=sfbase::tr("web-pages.terminal.scrollBottom")) is Option::None; let __mbt_aa_5165 : String = "回到最新 should disappear at bottom"; if !(__mbt_aa_5164) { panic("assertion failed at terminal_test.mbt:62: " + __mbt_aa_5165) } }
   for win in terminal_windows {
     let t = sfapptest::screen_in("terminal", win, "zh", loc="src/sfapp_pages_test/terminal_test.mbt:64:13-64:45@stillfail")
-    { let __mbt_aa_5117 = t.query(.Button, label=sfbase::tr("android-misc.screen.takeOver")) is Option::None; let __mbt_aa_5118 : String = "\{win.0}: 接管 while typing"; if !(__mbt_aa_5117) { panic("assertion failed at terminal_test.mbt:65: " + __mbt_aa_5118) } }
-    { let __mbt_aa_5119 = t.query(.Button, label=sfbase::tr("web-pages.screen.control")) is Option::None; let __mbt_aa_5120 : String = "\{win.0}: 控制 while typing"; if !(__mbt_aa_5119) { panic("assertion failed at terminal_test.mbt:66: " + __mbt_aa_5120) } }
+    { let __mbt_aa_5166 = t.query(.Button, label=sfbase::tr("android-misc.screen.takeOver")) is Option::None; let __mbt_aa_5167 : String = "\{win.0}: 接管 while typing"; if !(__mbt_aa_5166) { panic("assertion failed at terminal_test.mbt:65: " + __mbt_aa_5167) } }
+    { let __mbt_aa_5168 = t.query(.Button, label=sfbase::tr("web-pages.screen.control")) is Option::None; let __mbt_aa_5169 : String = "\{win.0}: 控制 while typing"; if !(__mbt_aa_5168) { panic("assertion failed at terminal_test.mbt:66: " + __mbt_aa_5169) } }
     t.click(.Button, label=sfbase::tr("web-pages.screen.panel"))
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_5121 = t.find(sfbase::tr("web-pages.terminal.fit80")) is Some(_); let __mbt_aa_5122 : String = "\{win.0}: no 适应 80 列 in 控制中心"; if !(__mbt_aa_5121) { panic("assertion failed at terminal_test.mbt:69: " + __mbt_aa_5122) } }
-    { let __mbt_aa_5123 = t.find(sfbase::tr("web-pages.terminal.copyCwd")) is Some(_); let __mbt_aa_5124 : String = "\{win.0}: no 复制工作目录"; if !(__mbt_aa_5123) { panic("assertion failed at terminal_test.mbt:70: " + __mbt_aa_5124) } }
-    { let __mbt_aa_5125 = t.find(sfbase::tr("web-pages.terminal.end")) is Some(_); let __mbt_aa_5126 : String = "\{win.0}: no 结束会话"; if !(__mbt_aa_5125) { panic("assertion failed at terminal_test.mbt:71: " + __mbt_aa_5126) } }
+    { let __mbt_aa_5170 = t.find(sfbase::tr("web-pages.terminal.fit80")) is Some(_); let __mbt_aa_5171 : String = "\{win.0}: no 适应 80 列 in 控制中心"; if !(__mbt_aa_5170) { panic("assertion failed at terminal_test.mbt:69: " + __mbt_aa_5171) } }
+    { let __mbt_aa_5172 = t.find(sfbase::tr("web-pages.terminal.copyCwd")) is Some(_); let __mbt_aa_5173 : String = "\{win.0}: no 复制工作目录"; if !(__mbt_aa_5172) { panic("assertion failed at terminal_test.mbt:70: " + __mbt_aa_5173) } }
+    { let __mbt_aa_5174 = t.find(sfbase::tr("web-pages.terminal.end")) is Some(_); let __mbt_aa_5175 : String = "\{win.0}: no 结束会话"; if !(__mbt_aa_5174) { panic("assertion failed at terminal_test.mbt:71: " + __mbt_aa_5175) } }
   }
   for win in terminal_windows {
     let tk = sfapptest::screen_in("terminal-keys", win, "zh", loc="src/sfapp_pages_test/terminal_test.mbt:74:14-74:51@stillfail")
-    { let __mbt_aa_5127 = tk.find("import { Effect }") is Some(_); let __mbt_aa_5128 : String = "\{win.0}: terminal hidden while 按键 open"; if !(__mbt_aa_5127) { panic("assertion failed at terminal_test.mbt:75: " + __mbt_aa_5128) } }
-    { let __mbt_aa_5129 = tk.find(sfbase::tr("web-pages.terminal.combo.interrupt")) is Some(_); let __mbt_aa_5130 : String = "\{win.0}: no 中断 · ^C in 按键"; if !(__mbt_aa_5129) { panic("assertion failed at terminal_test.mbt:76: " + __mbt_aa_5130) } }
-    { let __mbt_aa_5131 = tk.find("F12") is Some(_); let __mbt_aa_5132 : String = "\{win.0}: no F12 in 按键"; if !(__mbt_aa_5131) { panic("assertion failed at terminal_test.mbt:77: " + __mbt_aa_5132) } }
+    { let __mbt_aa_5176 = tk.find("import { Effect }") is Some(_); let __mbt_aa_5177 : String = "\{win.0}: terminal hidden while 按键 open"; if !(__mbt_aa_5176) { panic("assertion failed at terminal_test.mbt:75: " + __mbt_aa_5177) } }
+    { let __mbt_aa_5178 = tk.find(sfbase::tr("web-pages.terminal.combo.interrupt")) is Some(_); let __mbt_aa_5179 : String = "\{win.0}: no 中断 · ^C in 按键"; if !(__mbt_aa_5178) { panic("assertion failed at terminal_test.mbt:76: " + __mbt_aa_5179) } }
+    { let __mbt_aa_5180 = tk.find("F12") is Some(_); let __mbt_aa_5181 : String = "\{win.0}: no F12 in 按键"; if !(__mbt_aa_5180) { panic("assertion failed at terminal_test.mbt:77: " + __mbt_aa_5181) } }
   }
   for win in terminal_windows {
     for dark in [false, true] {
       let te = sfapptest::screen_in("terminal-ended", win, "zh", dark=dark, loc="src/sfapp_pages_test/terminal_test.mbt:81:16-81:61@stillfail")
-      { let __mbt_aa_5133 = te.find(sfbase::tr("web-pages.terminal.ended")) is Some(_); let __mbt_aa_5134 : String = "\{win.0} dark=\{dark}: no 已结束 on ended terminal"; if !(__mbt_aa_5133) { panic("assertion failed at terminal_test.mbt:82: " + __mbt_aa_5134) } }
+      { let __mbt_aa_5182 = te.find(sfbase::tr("web-pages.terminal.ended")) is Some(_); let __mbt_aa_5183 : String = "\{win.0} dark=\{dark}: no 已结束 on ended terminal"; if !(__mbt_aa_5182) { panic("assertion failed at terminal_test.mbt:82: " + __mbt_aa_5183) } }
       te.get(.Button, label=sfbase::tr("web-pages.screen.again")) |> ignore
-      { let __mbt_aa_5135 = mbt_compat::arr_iter(te.drawn_glass()).any(fn(g) { g.4 == 6 }); let __mbt_aa_5136 : String = "\{win.0} dark=\{dark}: ended card draws liquid glass"; if !(__mbt_aa_5135) { panic("assertion failed at terminal_test.mbt:84: " + __mbt_aa_5136) } }
-      { let __mbt_aa_5137 = te.audit(); let __mbt_aa_5138 : String = "\{win.0} dark=\{dark}: ended card audit"; if !(__mbt_aa_5137 == []) { panic("assert_eq failed at terminal_test.mbt:85" + ": " + __mbt_aa_5138) } }
+      { let __mbt_aa_5184 = mbt_compat::arr_iter(te.drawn_glass()).any(fn(g) { g.4 == 6 }); let __mbt_aa_5185 : String = "\{win.0} dark=\{dark}: ended card draws liquid glass"; if !(__mbt_aa_5184) { panic("assertion failed at terminal_test.mbt:84: " + __mbt_aa_5185) } }
+      { let __mbt_aa_5186 = te.audit(); let __mbt_aa_5187 : String = "\{win.0} dark=\{dark}: ended card audit"; if !(__mbt_aa_5186 == []) { panic("assert_eq failed at terminal_test.mbt:85" + ": " + __mbt_aa_5187) } }
     }
   }
 }
