@@ -459,9 +459,10 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
     method : String,
     path : String,
     body : Option[base_codec::Json],
+    may_send : () -> Bool,
     k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   ) -> Unit {
-    runtime_cloud_op_k(sess, sub, method, path, body, k)
+    runtime_cloud_op_k(sess, sub, method, path, body, k, may_send=may_send)
   })
   core.set_cloud_lock_exec(fn(
     sub : String,
@@ -513,7 +514,12 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
       None => ()
     }
   })
+  wire_pair_hooks(sess)
   core.set_on_workspace_lock_changed(fn(ws : String) -> Unit {
+    // (a try to be approved face to face follows the lock as it moves: `pairs.moved`)
+    if ws.length() > 0 {
+      sess.core.pair_lock_moved(ws)
+    }
     let mkeys = sess.mesh_transports.keys()
     for i in 0..<mkeys.length() {
       let st = mkeys[i]

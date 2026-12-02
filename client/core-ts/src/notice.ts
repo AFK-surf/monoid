@@ -1,5 +1,6 @@
 // still.fail's own notices in a chat, as the clients draw them (the web's Chat.tsx SystemNotice, the desktop's
 // sfdesk/message.mbt): self-contained, for the web's demo core too.
+import { tr, type Lang } from "./i18n.ts";
 
 /** What a notice about a profile says to do, as the station words it now and before (station.json `station.notice.auth`,
  * `station.notice.refused`; before 2026-11-19 they ended in 在 Profile 中…, in the profile), and as a pill says it: what
@@ -397,6 +398,44 @@ function overageNoticeOf(words: string): { words: string; short: string; lines: 
   return null;
 }
 
+const ACCOUNT_CAP_NOTICES: { match: RegExp; lang: Lang; protection: boolean }[] = [
+  // non-ui: input matcher for station account-cap notice (zh, current and legacy)
+  { match: /^(?:⏳\s*)?(?:排队中|已进入排队)：(?:当前可用)?账号「(.+)」已达并发上限（(\d+)\/(\d+)(?: 个运行中会话)?）/u, lang: "zh", protection: false },
+  // non-ui: input matcher for station account-cap notice (zh protection, current and legacy)
+  { match: /^(?:⏳\s*)?(?:排队中|已进入排队)：(?:当前可用)?账号「(.+)」处于新号保护期（(\d+)\/(\d+)(?: 个运行中会话)?）/u, lang: "zh", protection: true },
+  // non-ui: input matcher for station account-cap notice (zh-TW, current and legacy)
+  { match: /^(?:⏳\s*)?(?:排隊中|已進入排隊)：(?:目前可用)?帳號「(.+)」已達並行上限（(\d+)\/(\d+)(?: 個執行中工作階段)?）/u, lang: "zh-TW", protection: false },
+  // non-ui: input matcher for station account-cap notice (zh-TW protection, current and legacy)
+  { match: /^(?:⏳\s*)?(?:排隊中|已進入排隊)：(?:目前可用)?帳號「(.+)」處於新帳號保護期（(\d+)\/(\d+)(?: 個執行中工作階段)?）/u, lang: "zh-TW", protection: true },
+  { match: /^(?:⏳\s*)?Queued: (?:available )?account “(.+)” (?:hit|is at) its concurrency limit \((\d+)\/(\d+)(?: running sessions)?\)/u, lang: "en", protection: false },
+  { match: /^(?:⏳\s*)?Queued: (?:available )?account “(.+)” is in new-account protection \((\d+)\/(\d+)(?: running sessions)?\)/u, lang: "en", protection: true },
+  // non-ui: input matcher for station account-cap notice (ja, current and legacy)
+  { match: /^(?:⏳\s*)?待機中：(?:利用可能な)?アカウント「(.+)」が同時実行(?:数の)?上限（(?:実行中セッション )?(\d+)\/(\d+)）/u, lang: "ja", protection: false },
+  // non-ui: input matcher for station account-cap notice (ja protection, current and legacy)
+  { match: /^(?:⏳\s*)?待機中：(?:利用可能な)?アカウント「(.+)」は新規アカウント保護(?:期間)?中です（(?:実行中セッション )?(\d+)\/(\d+)）/u, lang: "ja", protection: true },
+  // non-ui: input matcher for station account-cap notice (ko, current and legacy)
+  { match: /^(?:⏳\s*)?(?:대기 중|대기열 등록됨): (?:사용 가능한 )?계정 “(.+)”이\(가\) 동시 실행 한도\((\d+)\/(\d+)(?:개 세션 실행 중)?\)/u, lang: "ko", protection: false },
+  // non-ui: input matcher for station account-cap notice (ko protection, current and legacy)
+  { match: /^(?:⏳\s*)?(?:대기 중|대기열 등록됨): (?:사용 가능한 )?계정 “(.+)”이\(가\) 신규 계정 보호 (?:중|기간)\((\d+)\/(\d+)(?:개 세션 실행 중)?\)/u, lang: "ko", protection: true },
+];
+
+function accountCapNoticeOf(words: string): { words: string; short: string; lines: string[] } | null {
+  for (const entry of ACCOUNT_CAP_NOTICES) {
+    const m = entry.match.exec(words);
+    if (m === null) continue;
+    const args = { profile: m[1]!, active: m[2]!, cap: m[3]! };
+    const wordsKey = entry.protection ? "core-views.notice.accountCapProtection" : "core-views.notice.accountCap";
+    const shortKey = entry.protection ? "core-views.notice.accountCapProtectionShort" : "core-views.notice.accountCapShort";
+    const fullKey = entry.protection ? "station.notice.accountCapProtectionPaused" : "station.notice.accountCapPaused";
+    return {
+      words: tr(entry.lang, wordsKey, args),
+      short: tr(entry.lang, shortKey, args),
+      lines: [tr(entry.lang, fullKey, args)],
+    };
+  }
+  return null;
+}
+
 /** still.fail's notice as a chat shows it: a line of the UI, not prose. The station begins its failures with ⚠️ (Slack
  * shows it so): `failed`, the mark left out of `words`; no 。 at its end (stations before 2026-09-30 wrote them as
  * sentences). One about a profile (`profiled`): one the station says what to do of (PROFILE_ACTIONS) says what went
@@ -410,12 +449,12 @@ export function noticeOf(text: string, profiled: boolean, profileName?: string |
   const block = /\n\n```\n([\s\S]*?)\n?```\s*$/u.exec(all);
   const words = (block ? all.slice(0, block.index) : all).replace(/。\s*$/u, "");
   const out: { failed: boolean; words: string; short?: string; lines?: string[]; linkAt?: number; profileAction?: string; detail?: string } = { failed: mark !== null, words };
-  const overage = !out.failed ? overageNoticeOf(words) : null;
-  const known = profiled && overage === null ? PROFILE_ACTIONS.find((a) => a.said.includes(words)) : undefined;
-  if (overage !== null) {
-    out.words = overage.words;
-    out.short = overage.short;
-    out.lines = overage.lines;
+  const compact = !out.failed ? (overageNoticeOf(words) ?? accountCapNoticeOf(words)) : null;
+  const known = profiled && compact === null ? PROFILE_ACTIONS.find((a) => a.said.includes(words)) : undefined;
+  if (compact !== null) {
+    out.words = compact.words;
+    out.short = compact.short;
+    out.lines = compact.lines;
   } else if (known !== undefined) {
     out.words = known.words(profileName ? profileName : null);
     out.profileAction = known.action;

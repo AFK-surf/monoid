@@ -84,6 +84,7 @@ pub fn station_choice_node(
         b.shrink(Is(1.0)).min_width(Is(Some(0.0))).min_height(By(fn() { Some(if round { @sf.button_height() } else { @sf.theme().items.least }) })) |> ignore
       }
       if pressed {
+        @sf.menu_drag_button(b, count=fn() { stations().length() }, can=several) |> ignore
         @sf.hover_ground_node(b)
       }
       let ink = fn() { if chooser { @sf.theme().p.text } else { @sf.theme().p.muted } }

@@ -14,6 +14,9 @@ extern "C" fn hc_symlink(target : Ptr, linkpath : Ptr) -> Int
 extern "C" fn hc_mkdir_p(path : Ptr) -> Int
 extern "C" fn hc_write_raw(path : Ptr, data : Ptr, len : Int) -> Int
 extern "C" fn getpid() -> Int
+extern "C" fn pipe(fds : Ptr) -> Int
+extern "C" fn write(fd : Int, buf : Ptr, len : Int) -> Int
+extern "C" fn close(fd : Int) -> Int
 
 fn make_temp_dir(tag : String) -> String {
   let path = "/tmp/host_connects_unit_" + getpid().to_string() + "_" + tag + "_" + clock_monotonic_us().to_string()
@@ -575,4 +578,22 @@ test "connects API guardrails block admin methods, SSRF paths, and normalize sta
   debug_assert(norm.length() == 2 && norm[0] == "s1" && norm[1] == "s2", "normalized station allowlist")
   debug_assert(strip_feishu_mentions("@_user_1 hello world") == "hello world", "strip feishu @ mention")
   debug_assert(strip_feishu_mentions("@_user_1 @_user_2 hi") == "hi", "strip multiple feishu @ mentions")
+}
+
+test "http_request_fd aborts immediately when cancel_fd is signalled" {
+  let fds = ptr_alloc(8L)
+  debug_assert(pipe(fds) == 0, "cancel pipe opened")
+  let rfd = ptr_read_i32(fds, 0L)
+  let wfd = ptr_read_i32(fds, 4L)
+  let b = ptr_alloc(1L)
+  ptr_write_u8(b, 0L, 1)
+  let _ = write(wfd, b, 1)
+  ptr_free(b)
+  let started = clock_monotonic_us()
+  let res = http_request_fd("GET", "http://127.0.0.1:1/cancelled", [], "", 10000, rfd)
+  let elapsed_ms = (clock_monotonic_us() - started) / 1000L
+  debug_assert(res.is_err() && elapsed_ms < 1000L, "signalled cancel_fd aborts http_request_fd promptly")
+  let _ = close(rfd)
+  let _ = close(wfd)
+  ptr_free(fds)
 }

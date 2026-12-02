@@ -271,6 +271,7 @@ test("CommaSurface sends capabilities.stillfail_workspace on connect and pushes 
   };
   let notify: (() => void) | null = null;
   let unsubscribed = 0;
+  let modelCalls = 0;
   const surface = new CommaSurface({
     connect: "cm",
     server: fake.base,
@@ -279,7 +280,10 @@ test("CommaSurface sends capabilities.stillfail_workspace on connect and pushes 
     workspace: "ws_1",
     tasks,
     store: rig.store,
-    models: () => [],
+    models: () => {
+      modelCalls++;
+      return [];
+    },
     workspaceMeta: () => currentMeta,
     onWorkspaceMetaChange: (changed) => {
       notify = changed;
@@ -296,11 +300,13 @@ test("CommaSurface sends capabilities.stillfail_workspace on connect and pushes 
     const metas = () => fake.frames.filter((f) => f.type === "metadata");
     assert.equal(metas().length, 1);
     assert.deepEqual(metas()[0].capabilities.stillfail_workspace, currentMeta);
+    assert.equal(modelCalls, 1);
 
-    // Firing with unchanged metadata sends nothing.
+    // Firing with unchanged metadata sends nothing and skips recomputing models.
     notify!();
     await settle();
     assert.equal(metas().length, 1);
+    assert.equal(modelCalls, 1);
 
     // Updating metadata pushes a new metadata frame on the exact same open socket.
     currentMeta = {
@@ -315,6 +321,7 @@ test("CommaSurface sends capabilities.stillfail_workspace on connect and pushes 
     assert.deepEqual(metas()[1].capabilities.stillfail_workspace, currentMeta);
     assert.equal("emoji" in metas()[1].capabilities.stillfail_workspace, false);
     assert.equal("icon" in metas()[1].capabilities.stillfail_workspace, false);
+    assert.equal(modelCalls, 2);
 
     // Stopping unsubscribes the listener cleanly.
     await surface.stop();
@@ -336,6 +343,7 @@ test("CommaSurface quantizes capabilities.stillfail_owner_active_at to 30s bucke
   let activeAt: number | null = 1_795_200_012_345;
   let notify: (() => void) | null = null;
   let unsubscribed = 0;
+  let modelCalls = 0;
   const surface = new CommaSurface({
     connect: "cm-active",
     server: fake.base,
@@ -345,7 +353,10 @@ test("CommaSurface quantizes capabilities.stillfail_owner_active_at to 30s bucke
     ownerEmail: "ada@example.test",
     tasks,
     store: rig.store,
-    models: () => [],
+    models: () => {
+      modelCalls++;
+      return [];
+    },
     lang: "en",
     ownerActiveAt: () => activeAt,
     onOwnerActiveChange: (cb) => {
@@ -362,22 +373,114 @@ test("CommaSurface quantizes capabilities.stillfail_owner_active_at to 30s bucke
     await fake.until("first metadata", () => metas().length >= 1);
     assert.equal(metas().length, 1);
     assert.equal(metas()[0].capabilities.stillfail_owner_active_at, 1_795_200_000_000);
+    assert.equal(modelCalls, 1);
 
-    // Same 30s bucket sends no duplicate frame.
+    // Same 30s bucket sends no duplicate frame and skips recomputing models.
     activeAt = 1_795_200_029_999;
     notify!();
     await settle();
     assert.equal(metas().length, 1);
+    assert.equal(modelCalls, 1);
 
     // Next 30s bucket sends an updated metadata frame on the same socket.
     activeAt = 1_795_200_035_000;
     notify!();
     await fake.until("second metadata", () => metas().length === 2);
     assert.equal(metas()[1].capabilities.stillfail_owner_active_at, 1_795_200_030_000);
+    assert.equal(modelCalls, 2);
 
     await surface.stop();
     assert.equal(unsubscribed, 1);
     assert.equal(notify, null);
+  } finally {
+    await surface.stop();
+    await rig.close();
+    await fake.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CommaSurface pushes updated task_models when profile models change without workspaceMeta or ownerActive changes", async () => {
+  const fake = await FakeComma.start();
+  const rig = new Rig();
+  const dir = mkdtempSync(join(tmpdir(), "comma-models-"));
+  const tasks = new CommaTasks(join(dir, "tasks.json"));
+  let currentModels = [{ runtime: "claude", model: "claude-sonnet-4-5" }];
+  let version = 1;
+  let modelCalls = 0;
+  let notifyActive: (() => void) | null = null;
+  let notifyModels: (() => void) | null = null;
+  let unsubModels = 0;
+  const meta: CommaWorkspaceMeta = { id: "ws_1", name: "Alpha", station: "mac-1", stations: [{ id: "st_1", name: "mac-1" }] };
+  const surface = new CommaSurface({
+    connect: "cm-models",
+    server: fake.base,
+    token: "salix_conn_test123",
+    name: "Alpha · mac-1",
+    workspace: "ws_1",
+    ownerEmail: "ada@example.test",
+    tasks,
+    store: rig.store,
+    models: () => {
+      modelCalls++;
+      return currentModels;
+    },
+    modelsVersion: () => version,
+    onModelsChange: (cb) => {
+      notifyModels = cb;
+      return () => {
+        notifyModels = null;
+        unsubModels++;
+      };
+    },
+    workspaceMeta: () => meta,
+    ownerActiveAt: () => 1_795_200_012_345,
+    onOwnerActiveChange: (cb) => {
+      notifyActive = cb;
+      return () => {
+        notifyActive = null;
+      };
+    },
+  });
+  try {
+    await surface.start(async () => {});
+    const metas = () => fake.frames.filter((f) => f.type === "metadata");
+    await fake.until("first metadata", () => metas().length >= 1);
+    assert.deepEqual(metas()[0].capabilities.task_models, { claude: ["claude-sonnet-4-5"] });
+    assert.equal(modelCalls, 1);
+
+    // Unchanged models/meta/activity skips models() completely.
+    notifyActive!();
+    notifyModels!();
+    await settle();
+    assert.equal(metas().length, 1);
+    assert.equal(modelCalls, 1);
+
+    // Profile models change via config listener -> immediately pushes new task_models.
+    currentModels = [{ runtime: "claude", model: "claude-sonnet-4-5" }, { runtime: "codex", model: "gpt-6-astra" }];
+    version = 2;
+    notifyModels!();
+    await fake.until("second metadata", () => metas().length === 2);
+    assert.deepEqual(metas()[1].capabilities.task_models, { claude: ["claude-sonnet-4-5"], codex: ["gpt-6-astra"] });
+    assert.equal(modelCalls, 2);
+
+    // Background model check updates modelsVersion without config edit -> next activity/meta event pushes it.
+    currentModels = [{ runtime: "claude", model: "claude-opus-5-5" }];
+    version = 3;
+    notifyActive!();
+    await fake.until("third metadata", () => metas().length === 3);
+    assert.deepEqual(metas()[2].capabilities.task_models, { claude: ["claude-opus-5-5"] });
+    assert.equal(modelCalls, 3);
+
+    // Subsequent unchanged activity event once again skips models().
+    notifyActive!();
+    await settle();
+    assert.equal(metas().length, 3);
+    assert.equal(modelCalls, 3);
+
+    await surface.stop();
+    assert.equal(unsubModels, 1);
+    assert.equal(notifyModels, null);
   } finally {
     await surface.stop();
     await rig.close();

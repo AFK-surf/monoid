@@ -69,7 +69,9 @@ fn run_slack_worker(
   let mut backoff = 500L
   while !host_runtime::cancelled(stop) {
     // 1. auth.test with botToken
-    let auth_res = http_request(
+    let auth_res = http_request_cancel(
+      w,
+      stop,
       "POST",
       base + "/auth.test",
       [
@@ -79,6 +81,7 @@ fn run_slack_worker(
       "",
       15000,
     )
+    if host_runtime::cancelled(stop) { break }
     let (team_id, bot_uid) = match auth_res {
       Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
         Ok(j) if j_bool(j, "ok", false) => (j_str(j, "team_id"), j_str(j, "user_id"))
@@ -97,7 +100,9 @@ fn run_slack_worker(
       }
     }
     // 2. apps.connections.open with appToken
-    let open_res = http_request(
+    let open_res = http_request_cancel(
+      w,
+      stop,
       "POST",
       base + "/apps.connections.open",
       [
@@ -107,6 +112,7 @@ fn run_slack_worker(
       "",
       15000,
     )
+    if host_runtime::cancelled(stop) { break }
     let ws_url = match open_res {
       Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
         Ok(j) if j_bool(j, "ok", false) => j_str(j, "url")
@@ -217,7 +223,8 @@ fn run_feishu_worker(
   let mut backoff = 500L
   while !host_runtime::cancelled(stop) {
     // 1. Fetch tenant_access_token
-    if feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret).is_err() {
+    if feishu_tenant_token_cancel(w, stop, base, cfg.feishu_app_id, cfg.feishu_app_secret).is_err() {
+      if host_runtime::cancelled(stop) { break }
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("tenant token failed"))
       sleep_cancellable(w, stop, backoff)
       backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
@@ -228,13 +235,14 @@ fn run_feishu_worker(
       ("AppID", base_codec::json_str(cfg.feishu_app_id)),
       ("AppSecret", base_codec::json_str(cfg.feishu_app_secret)),
     ]))
-    let ws_url = match http_request("POST", base + "/callback/ws/endpoint", [("Content-Type", "application/json; charset=utf-8")], ep_body, 15000) {
+    let ws_url = match http_request_cancel(w, stop, "POST", base + "/callback/ws/endpoint", [("Content-Type", "application/json; charset=utf-8")], ep_body, 15000) {
       Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
         Ok(j) => j_str(base_codec::json_get(j, "data").unwrap_or(base_codec::json_null()), "URL")
         Err(_) => ""
       }
       _ => ""
     }
+    if host_runtime::cancelled(stop) { break }
     if ws_url == "" {
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("ws endpoint failed"))
       sleep_cancellable(w, stop, backoff)

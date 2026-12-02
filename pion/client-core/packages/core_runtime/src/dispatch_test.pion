@@ -5,46 +5,53 @@ import "sync"
 import "views"
 
 test "dispatch: calls answered by sess.core refresh their runtime topic" {
-  debug_assert(affected_topic_for_call("settings.set") == Some("settings"), "settings.set")
-  debug_assert(affected_topic_for_call("client.device") == Some("prefs"), "client.device")
-  debug_assert(affected_topic_for_call("composer.text") == Some("composer"), "composer.*")
-  debug_assert(affected_topic_for_call("auth.complete") == Some("accounts"), "auth.complete")
-  debug_assert(affected_topic_for_call("decision.answer") == Some("chat"), "decision.answer")
-  debug_assert(affected_topic_for_call("chat.delete") == Some("chats"), "chat.delete")
-  debug_assert(affected_topic_for_call("echo.bytes").is_none(), "echo.bytes")
+  must_hold(affected_topic_for_call("settings.set") == Some("settings"), "settings.set")
+  must_hold(affected_topic_for_call("client.device") == Some("prefs"), "client.device")
+  must_hold(affected_topic_for_call("composer.text") == Some("composer"), "composer.*")
+  must_hold(affected_topic_for_call("auth.complete") == Some("accounts"), "auth.complete")
+  must_hold(affected_topic_for_call("decision.answer") == Some("chat"), "decision.answer")
+  must_hold(affected_topic_for_call("chat.delete") == Some("chats"), "chat.delete")
+  must_hold(affected_topic_for_call("echo.bytes").is_none(), "echo.bytes")
 }
 
 test "dispatch: refresh cascades keep their order" {
-  debug_assert(call_refresh_followers("chats") == ["workspaceMarks", "chatRow"], "chats")
-  debug_assert(call_refresh_followers("chat") == ["workspaceMarks", "chatRow"], "chat")
-  debug_assert(call_refresh_followers("prefs") == ["chats", "workspaceMarks"], "prefs")
-  debug_assert(call_refresh_followers("composer") == ["draft"], "composer")
-  debug_assert(call_refresh_followers("draft") == ["composer"], "draft")
-  debug_assert(call_refresh_followers("accounts") == ["workspaces"], "accounts")
-  debug_assert(call_refresh_followers("settings").length() == 0, "settings")
-  debug_assert(
-    confirmed_key_topics("workspace:W") == ["workspace", "settings", "vaults", "vaultItems", "vaultUses", "fleet", "usage"],
+  must_hold(call_refresh_followers("chats") == ["workspaceMarks", "chatRow"], "chats")
+  must_hold(call_refresh_followers("chat") == ["workspaceMarks", "chatRow"], "chat")
+  must_hold(call_refresh_followers("prefs") == ["chats", "workspaceMarks"], "prefs")
+  must_hold(call_refresh_followers("composer") == ["draft"], "composer")
+  must_hold(call_refresh_followers("draft") == ["composer"], "draft")
+  must_hold(call_refresh_followers("accounts") == ["workspaces"], "accounts")
+  must_hold(call_refresh_followers("settings").length() == 0, "settings")
+  must_hold(
+    confirmed_key_topics("workspace:W") == ["workspace", "settings", "vaults", "vaultItems", "vaultUses", "fleet", "usage", "lockDraft", "projects", "project", "tags", "driveTransfers"],
     "workspace:",
   )
-  debug_assert(confirmed_key_topics("stations:W") == ["stations"], "stations:")
-  debug_assert(
+  must_hold(confirmed_key_topics("stations:W") == ["stations"], "stations:")
+  must_hold(
     confirmed_key_topics("chats:W/s") == [
       "chats", "chatRow", "chat", "chatJobs", "longJobs", "archive", "search", "chatSearch", "workspaceMarks",
-      "fleet", "usage", "settings", "projects", "project", "tags",
+      "fleet", "usage", "settings", "projects", "project", "tags", "stationSearch", "screens", "terminals", "drive",
     ],
     "chats:",
   )
-  debug_assert(confirmed_key_topics("chat:W/s/1") == ["chat", "chatOutline"], "chat:")
-  debug_assert(confirmed_key_topics("chatJobs:W/s") == ["chatJobs", "longJobs", "fleet"], "chatJobs:")
-  debug_assert(confirmed_key_topics("jobs:W/s") == ["longJobs", "fleet"], "jobs:")
-  debug_assert(confirmed_key_topics("other").length() == 0, "other")
+  must_hold(confirmed_key_topics("chat:W/s/1") == ["chat", "chatOutline"], "chat:")
+  must_hold(confirmed_key_topics("chatJobs:W/s") == ["chatJobs", "longJobs", "fleet"], "chatJobs:")
+  must_hold(confirmed_key_topics("jobs:W/s") == ["longJobs", "fleet"], "jobs:")
+  must_hold(confirmed_key_topics("other").length() == 0, "other")
+}
+
+/// A check kept in `--release` builds too.
+fn must_hold(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
 }
 
 test "accounts: db names and loopback origins" {
-  debug_assert(encode_account_db_name("u-Alice_1") == "account-u-Alice_5f1", "db name escapes")
-  debug_assert(is_loopback_http_url("http://127.0.0.1:9"), "127.0.0.1")
-  debug_assert(is_loopback_http_url("http://[::1]/x"), "::1")
-  debug_assert(!is_loopback_http_url("https://app.still.fail"), "production origin")
+  must_hold(encode_account_db_name("u-Alice_1") == "account-u-Alice_5f1", "db name escapes")
+  must_hold(is_loopback_http_url("http://127.0.0.1:9"), "127.0.0.1")
+  must_hold(is_loopback_http_url("http://[::1]/x"), "::1")
+  must_hold(!is_loopback_http_url("https://app.still.fail"), "production origin")
 }
 
 test "accounts: 401-rejected tuples never come back" {
@@ -73,19 +80,19 @@ test "accounts: 401-rejected tuples never come back" {
   let rejected : Map[String, (String, String)] = Map::new()
   rejected.set("u-a", ("s-a", "ref-a"))
   let kept = parse_stored_accounts(filter_rejected_tuples_from_doc(rejected, doc))
-  debug_assert(kept.length() == 1 && kept[0].sub == "u-b" && kept[0].session == "s-b", "rejected tuple dropped")
+  must_hold(kept.length() == 1 && kept[0].sub == "u-b" && kept[0].session == "s-b", "rejected tuple dropped")
   let exempt = parse_stored_accounts(filter_rejected_tuples_from_doc(rejected, doc, exempt_sub="u-a"))
-  debug_assert(exempt.length() == 2, "exempt sub kept")
+  must_hold(exempt.length() == 2, "exempt sub kept")
   rejected.set("u-a", ("s-a", "ref-rotated"))
   let rotated = parse_stored_accounts(filter_rejected_tuples_from_doc(rejected, doc))
-  debug_assert(rotated.length() == 2, "a rotated refresh token is not the rejected tuple")
+  must_hold(rotated.length() == 2, "a rotated refresh token is not the rejected tuple")
   let empty : Map[String, (String, String)] = Map::new()
-  debug_assert(base_codec::json_stringify(filter_rejected_tuples_from_doc(empty, doc)) == base_codec::json_stringify(doc), "nothing rejected")
+  must_hold(base_codec::json_stringify(filter_rejected_tuples_from_doc(empty, doc)) == base_codec::json_stringify(doc), "nothing rejected")
 }
 
 test "autodial: a link is dialled again only when what it is dialled with changed" {
   let a = autodial_sig("p", ["r1"], ["own"], [])
-  debug_assert(a == autodial_sig("p", ["r1"], ["own"], []), "same ways, same link")
-  debug_assert(a != autodial_sig("p", ["r1", "r2"], ["own"], []), "a mesh relay added")
-  debug_assert(a != autodial_sig("p", ["r1"], [], ["own"]), "a workspace relay turned off")
+  must_hold(a == autodial_sig("p", ["r1"], ["own"], []), "same ways, same link")
+  must_hold(a != autodial_sig("p", ["r1", "r2"], ["own"], []), "a mesh relay added")
+  must_hold(a != autodial_sig("p", ["r1"], [], ["own"]), "a workspace relay turned off")
 }

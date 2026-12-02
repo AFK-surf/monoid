@@ -221,7 +221,7 @@ pub fn cloud_raw_k(
 }
 
 /// One cloud operation as an account (`cloud.ts` `request`): `cloud_raw_k`, its answer parsed, a refusal said by
-/// the cloud's code.
+/// the cloud's code. `may_send` as `cloud_raw_k` asks it.
 pub fn cloud_op_k(
   sh : shell::Shell,
   origin : String,
@@ -231,13 +231,24 @@ pub fn cloud_op_k(
   body : Option[base_codec::Json],
   auth : CloudOpAuth,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
-  cloud_raw_k(sh, origin, lang, method, path, body, auth, fn(r : Result[CloudReply, protocol::CoreError]) -> Unit {
-    match r {
-      Ok(reply) => k(cloud_answer_of(reply, lang, origin))
-      Err(e) => k(Err(e))
-    }
-  })
+  cloud_raw_k(
+    sh,
+    origin,
+    lang,
+    method,
+    path,
+    body,
+    auth,
+    fn(r : Result[CloudReply, protocol::CoreError]) -> Unit {
+      match r {
+        Ok(reply) => k(cloud_answer_of(reply, lang, origin))
+        Err(e) => k(Err(e))
+      }
+    },
+    may_send=may_send,
+  )
 }
 
 fn decode_segment(s : String) -> String {

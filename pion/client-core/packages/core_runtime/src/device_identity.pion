@@ -676,6 +676,19 @@ fn start_device_identity(sess : RuntimeSession) -> Unit {
   sess.identity = Some(identity)
   // (the core signs lock entries through it, the seed staying here: none once forgotten, `forget`)
   sess.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] { identity.sign(bytes) }))
+  // (made only where none is kept, never where what is kept could not be read: `make_k`; the core told the key first)
+  sess.core.set_lock_signer_maker(fn(k : (Result[String, String]) -> Unit) -> Unit {
+    identity.make_k(fn(r : SignerRead) -> Unit {
+      match r {
+        SignerRead::Kept(id) => {
+          tell_device_identity(sess, identity)
+          k(Ok(id))
+        }
+        SignerRead::NoneKept => k(Err("lock-signer: none made"))
+        SignerRead::Unreadable(e) => k(Err(e))
+      }
+    })
+  })
   identity.read_base_k(fn(r : Result[String, String]) -> Unit {
     match r {
       Err(e) => log_runtime_warn(e)
@@ -683,7 +696,10 @@ fn start_device_identity(sess : RuntimeSession) -> Unit {
     }
     tell_device_identity(sess, identity)
   })
+  // (a new device asking to be approved meanwhile is told to dial again, never turned away)
+  sess.core.set_device_identity_loading(true)
   identity.load_k(fn(r : SignerRead) -> Unit {
+    sess.core.set_device_identity_loading(false)
     match r {
       SignerRead::Unreadable(e) => log_runtime_warn("lock signing key unreadable, none this run: " + e)
       _ => ()

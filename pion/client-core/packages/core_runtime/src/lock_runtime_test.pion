@@ -238,3 +238,79 @@ test "runtime: a refresh answered as the write's deadline comes, before its time
     None => panic("lock gone")
   }
 }
+
+/// A session signed in as `u-a`, owner of `IT_WS1` (no lock, no station), this device's base key read and no lock
+/// signing key kept (`plain`: what an app from before left in its plain `lock-signer` file, None for nothing).
+fn lo_session(h : Harness, sess : RuntimeSession, plain : Option[Bytes]) -> Unit {
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  send(h, sess, "{\"id\":40,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  start_device_identity(sess)
+  let _ = h.rt.run_ready()
+  reply_storage(h, DEVICE_BASE_KEY, Some(seed_of_hex(RFC_SEED)))
+  let _ = drain_and_emit(sess)
+  let _ = h.rt.run_ready()
+  reply_storage(h, SIGNER_KEY, plain)
+  sess.core.membership.set_role(IT_WS1, "owner")
+  match sess.identity {
+    Some(id) => lr_must(id.signer_id().is_none(), "no signing key kept")
+    None => panic("no identity")
+  }
+}
+
+/// The core's thread turned until nothing more comes: `secure.*` drained, a plain `lock-signer` read answered `plain`.
+fn lo_turn(h : Harness, sess : RuntimeSession, plain : Option[Bytes]) -> Unit {
+  for _i in 0..<6 {
+    let _ = drain_and_emit(sess)
+    let _ = h.rt.run_ready()
+    match h.take_storage_get(SIGNER_KEY) {
+      Some(c) => {
+        match plain {
+          Some(b) => h.sh.answer(c.id, base_codec::json_obj([]), bytes=Some(b))
+          None => h.sh.answer(c.id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+        }
+        let _ = h.rt.run_ready()
+      }
+      None => ()
+    }
+  }
+}
+
+test "runtime: lock.open over a keyring that does not give back what it sealed makes no key and signs nothing" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  // (the stood-in keyring keeps nothing it is given: a key sealed there is not read back the same)
+  keep_sealed("not-the-signer", seed_of_hex(OTHER_SEED))
+  lo_session(h, sess, None)
+  let gets_before = pion_rt_test_secure_gets()
+  send(h, sess, "{\"id\":51,\"call\":\"lock.open\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  lo_turn(h, sess, None)
+  lr_must(pion_rt_test_secure_gets() > gets_before, "the keyring asked")
+  lr_must(emitted("\"id\":51,\"error\"") == 1 && emitted("lock_no_signer") >= 1, "refused: " + emitted_text())
+  match sess.identity {
+    Some(id) => lr_must(id.signer_id().is_none(), "no key taken")
+    None => ()
+  }
+  lr_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/lock") == 0, "nothing sent")
+  lr_must(h.fetches_of(IT_ORIGIN + "/.well-known/stillfail-grant-keys") == 0, "nothing asked")
+  lr_must(sess.core.current_lock().is_none(), "nothing held")
+}
+
+test "runtime: lock.open over a lock-signer that is there but not read makes no key and signs nothing" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  // what an app from before kept in plain is no seed (cut short): read, not taken, never written over
+  let bad = Bytes::new(5)
+  keep_sealed("not-the-signer", seed_of_hex(OTHER_SEED))
+  lo_session(h, sess, Some(bad))
+  send(h, sess, "{\"id\":52,\"call\":\"lock.open\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  lo_turn(h, sess, Some(bad))
+  lr_must(emitted("\"id\":52,\"error\"") == 1 && emitted("lock_no_signer") >= 1, "refused: " + emitted_text())
+  match sess.identity {
+    Some(id) => lr_must(id.signer_id().is_none(), "no key in hand")
+    None => ()
+  }
+  lr_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/lock") == 0, "nothing sent")
+  lr_must(h.fetches_of(IT_ORIGIN + "/.well-known/stillfail-grant-keys") == 0, "nothing asked")
+}

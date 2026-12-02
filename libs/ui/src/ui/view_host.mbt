@@ -2692,10 +2692,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let r = c.radius * s
       // (cut along its way alone, open across: Content::clips_way)
       let way = if c.clips_self { c.clips_way } else { 1 }
-      let (cx, cy, cw, ch) = clip_way_box(way, x, y, c.w * s, dmax(0.0, c.h - grown_cut) * s)
+      let cw = c.w * s
+      let ch = dmax(0.0, c.h - grown_cut) * s
       match c.corners {
-        Some((tl, tr, br, bl)) => push_box_clip(cx, cy, cw, ch, tl * s, tr * s, br * s, bl * s)
-        None => push_box_clip(cx, cy, cw, ch, r, r, r, r)
+        Some((tl, tr, br, bl)) => push_clip_way(way, x, y, cw, ch, tl * s, tr * s, br * s, bl * s)
+        None => push_clip_way(way, x, y, cw, ch, r, r, r, r)
       }
       let ce = tree.order_end_at(cur_ord)
       clipping.push((c.id, cur_ord, ce))
@@ -3292,27 +3293,34 @@ fn push_node_clip(
   s : Double,
 ) -> Double {
   let r = c.radius * s
-  let (cx, cy, cw, ch) = clip_way_box(c.clips_way, x, y, c.w * s, h)
-  if ground_drawn.reshaped() && c.clips_way == 0 {
+  let way = c.clips_way
+  let bw = c.w * s
+  if way == 0 && ground_drawn.reshaped() {
     let g = ground_drawn
-    let gw = dmax(0.0, cw + g.dw * s)
-    let gh = dmax(0.0, ch + g.dh * s)
+    let gw = dmax(0.0, bw + g.dw * s)
+    let gh = dmax(0.0, h + g.dh * s)
     match g.corners {
-      Some((tl, tr, br, bl)) => push_box_clip(cx + g.dx * s, cy + g.dy * s, gw, gh, tl * s, tr * s, br * s, bl * s)
+      Some((tl, tr, br, bl)) => push_box_clip(x + g.dx * s, y + g.dy * s, gw, gh, tl * s, tr * s, br * s, bl * s)
       None =>
         match c.corners {
           Some((tl, tr, br, bl)) =>
-            push_box_clip(cx + g.dx * s, cy + g.dy * s, gw, gh, tl * s, tr * s, br * s, bl * s)
-          None => push_box_clip(cx + g.dx * s, cy + g.dy * s, gw, gh, r, r, r, r)
+            push_box_clip(x + g.dx * s, y + g.dy * s, gw, gh, tl * s, tr * s, br * s, bl * s)
+          None => push_box_clip(x + g.dx * s, y + g.dy * s, gw, gh, r, r, r, r)
         }
     }
-  } else {
-    match c.corners {
-      Some((tl, tr, br, bl)) => push_box_clip(cx, cy, cw, ch, tl * s, tr * s, br * s, bl * s)
-      None => push_box_clip(cx, cy, cw, ch, r, r, r, r)
-    }
+    return h
   }
-  ch
+  match c.corners {
+    Some((tl, tr, br, bl)) => push_clip_way(way, x, y, bw, h, tl * s, tr * s, br * s, bl * s)
+    None => push_clip_way(way, x, y, bw, h, r, r, r, r)
+  }
+  if way == 2 {
+    h + 2.0 * clip_way_open
+  } else if way == 3 {
+    h + clip_way_open
+  } else {
+    h
+  }
 }
 
 ///|
@@ -4617,12 +4625,16 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : @view.Tree) -> Unit {
     // `view_paint` (an empty intersection skips the whole clipped subtree in O(1)).
     let grown_cut = tree.grown_cut_of(c.id)
     if c.clips || c.clips_self || grown_cut > 0.0 {
-      let (way, ch) = if c.clips_self || grown_cut > 0.0 {
-        (if c.clips_self { c.clips_way } else { 1 }, dmax(0.0, c.h - grown_cut) * s)
+      let way = if c.clips_self { c.clips_way } else if grown_cut > 0.0 { 1 } else { c.clips_way }
+      let ch = if c.clips_self || grown_cut > 0.0 {
+        dmax(0.0, c.h - grown_cut) * s
       } else {
-        (c.clips_way, dmax(0.0, c.h + tree.clips_past_of(c.id)) * s)
+        dmax(0.0, c.h + tree.clips_past_of(c.id)) * s
       }
-      let (cbx, cby, cbw, cbh) = clip_way_box(way, x, y, w_drawn, ch)
+      let cbx = if way == 1 || way == 3 { x - clip_way_open } else { x }
+      let cby = if way == 2 || way == 3 { y - clip_way_open } else { y }
+      let cbw = if way == 1 || way == 3 { w_drawn + 2.0 * clip_way_open } else { w_drawn }
+      let cbh = if way == 2 { ch + 2.0 * clip_way_open } else if way == 3 { ch + clip_way_open } else { ch }
       let mut nx0 = dmax(cx0, cbx)
       let ny0 = dmax(cy0, cby)
       let mut nx1 = dmin(cx1, cbx + cbw)
@@ -8417,7 +8429,7 @@ fn view_target_pointed(t : @view.Target, x : Double, y : Double) -> Unit {
     }
     TopRow(_) => {
       view_old_pointed(None)
-      view_shape_of.val = OfGround
+      view_shape_of.val = OfTopRow
     }
     Nothing => {
       view_old_pointed(if old_whole.val { Some((x, y)) } else { None })
@@ -9662,13 +9674,13 @@ fn view_press_unfocused(c : Ctx) -> Unit {
 }
 
 ///|
-/// What the pointer's shape is the shape of, as the pointer was last told where it is (view_point_tell): a node of the
-/// window's tree's (what takes a press there), the old views' (an old view there, what the old frame put over all of it,
-/// the old frame where it is the whole window), or the tree's ground (nothing of either: the arrow).
+/// The owner of the pointer's shape (view_point_tell): a node, the old views, the tree's ground, or the top row that
+/// takes the press over any text beneath it.
 priv enum ShapeOf {
   OfNode(@view.NodeId)
   OfOld
   OfGround
+  OfTopRow
 }
 
 ///|
@@ -9682,7 +9694,7 @@ let view_shape_of : Ref[ShapeOf] = Ref(OfOld)
 /// says, an arrow said one never the hand of what lies under it), the old views', or the arrow. Told as the pointer is
 /// told where it is, as what a still pointer is over changes, as a press goes down or up, and as the old frame works
 /// its own out. Where what the pointer is over of the tree's shows the arrow and it is over words of the tree's picked
-/// with the pointer (view_over_words), the I-beam, as over an old view's (Ctx::show_cursor).
+/// with the pointer (view_over_words), the I-beam. The top row shows the arrow over text it covers.
 fn view_cursor_tell() -> Unit {
   let kind = match (view_app.val, view_held.val) {
     (None, _) => desk.old_shape
@@ -9692,11 +9704,11 @@ fn view_cursor_tell() -> Unit {
       let k = match view_shape_of.val {
         OfNode(id) => tree.cursor_of(id).code()
         OfOld => desk.old_shape
-        OfGround => Cursor::Arrow.code()
+        OfGround | OfTopRow => Cursor::Arrow.code()
       }
       if !(view_shape_of.val is OfOld) && cmd_hover.val is Some(_) {
         Cursor::Hand.code()
-      } else if k == Cursor::Arrow.code() && !(view_shape_of.val is OfOld) && view_over_words.val {
+      } else if k == Cursor::Arrow.code() && view_shape_of.val is (OfNode(_) | OfGround) && view_over_words.val {
         Cursor::IBeam.code()
       } else {
         k

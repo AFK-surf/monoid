@@ -156,7 +156,7 @@ export type SharingDeps = {
   /// A profile's check and allowance as this station has them, its allowance asked again when old (for the stations
   /// borrowing it). `recheck`: a borrower was refused on it, so its login is asked of its provider again first.
   /// `restricted`: a borrower hit a provider account-restriction error (e.g. Anthropic Verification Portal, FB-68).
-  status: (profileId: string, recheck?: boolean, restricted?: string) => Promise<{ check: Json; quota: Json }>;
+  status: (profileId: string, recheck?: boolean, restricted?: string) => Promise<{ check: Json; quota: Json; quotaUnanswered?: boolean }>;
   /// A borrowed profile's host said its login is over (LOGIN_OVER): its check here says to sign in again at once.
   loginExpired?: (id: string) => void;
   /// Called when a borrowed profile could not be lent by its host and no cached token remains.
@@ -2606,7 +2606,7 @@ export class Sharing {
   /// A borrowed profile's check and allowance, as its host has them; `recheck`: its login asked of its provider again
   /// there first (a host from before asks nothing again: its answer is what it had). `restricted`: the provider
   /// restriction error hit by this borrower, so an upgraded host blocks the account for every borrower at once (FB-68).
-  async status(profile: Json, recheck = false, restricted?: string): Promise<{ check: Json; quota: Json }> {
+  async status(profile: Json, recheck = false, restricted?: string): Promise<{ check: Json; quota: Json; quotaUnanswered?: boolean }> {
     const host = this.hostOf(profile);
     await this.rosterSaid();
     try {
@@ -2617,7 +2617,7 @@ export class Sharing {
         ...(typeof restricted === "string" && restricted !== "" ? { restricted } : {}),
       });
       this.reachable(host);
-      return { check: got?.check ?? null, quota: got?.quota ?? null };
+      return { check: got?.check ?? null, quota: got?.quota ?? null, ...(got?.quotaUnanswered === true ? { quotaUnanswered: true } : {}) };
     } catch (e) {
       this.unreachable.set(host, this.time.now());
       this.scheduleRetry();

@@ -1471,6 +1471,157 @@ fn open_unix_retries_transient_connection_refused_and_fails_fast_when_missing() 
 
 #[cfg(unix)]
 #[test]
+fn open_unix_recovers_past_three_second_stall_and_bounds_retries_deterministically() {
+    let dir = TempDir::new();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+    rt.block_on(async move {
+        // 1. Socket refuses connections for 3.2 s of virtual time (exceeding the legacy ~2 s budget,
+        //    within the ~5 s budget), then starts listening: open_unix must deliver the head without failing.
+        let path = dir.path().join("virtual-stall-recover.sock");
+        let fd = bind_unlistening_unix(&path);
+        let mut fut = Box::pin(crate::net::open_unix(path.to_str().unwrap(), b"hello"));
+        let waker = futures::task::noop_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+
+        // Advance 3.2 s in 100 ms virtual steps while still refusing connections.
+        for _ in 0..32 {
+            assert!(fut.as_mut().poll(&mut cx).is_pending(), "open_unix must keep retrying through a 3.2 s stall");
+            tokio::time::advance(std::time::Duration::from_millis(100)).await;
+        }
+        // Now Node recovers and calls listen(): next backoff step must connect and deliver `hello`.
+        let listener = start_listening_unix(fd);
+        let accept = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut got = [0u8; 5];
+            sock.read_exact(&mut got).await.unwrap();
+            got
+        });
+        tokio::time::advance(std::time::Duration::from_millis(300)).await;
+        let (_r, _w) = fut.await.expect("open_unix must recover once listener accepts after 3.2 s stall");
+        assert_eq!(&accept.await.unwrap(), b"hello");
+
+        // 2. Persistently unlistening socket exhausts the ~5 s retry budget cleanly (bounded cap).
+        let stuck = dir.path().join("virtual-stall-exhaust.sock");
+        let _stuck_fd = bind_unlistening_unix(&stuck);
+        let err = crate::net::open_unix(stuck.to_str().unwrap(), b"hello").await.err().expect("must fail after retry cap");
+        assert!(err.contains("Connection refused") || err.contains("refused"), "unexpected error: {err}");
+
+        // 3. Routed worker socket has a short retry budget (~315 ms), much shorter than the ~5 s Node budget.
+        let stale = dir.path().join("virtual-routed-stale.sock");
+        let _stale_fd = bind_unlistening_unix(&stale);
+        let before = tokio::time::Instant::now();
+        assert!(crate::net::open_unix_routed(stale.to_str().unwrap(), b"hello").await.is_err());
+        let elapsed = before.elapsed();
+        assert!(elapsed >= std::time::Duration::from_millis(300) && elapsed < std::time::Duration::from_secs(1), "routed retry budget should be ~315 ms, got {elapsed:?}");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn istream_hand_exits_immediately_on_stream_reset_during_econnrefused_retry() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let alpn = b"stillfail/test".to_vec();
+        let bind = |alpns: Vec<Vec<u8>>| Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).alpns(alpns).bind();
+        let (a, b) = (bind(vec![]).await.unwrap(), bind(vec![alpn.clone()]).await.unwrap());
+        let port = b.bound_sockets().iter().find(|s| s.is_ipv4()).unwrap().port();
+        let addr = endpoint_addr(&json!({ "id": hex::encode(b.id().as_bytes()), "ips": [format!("127.0.0.1:{port}")] })).unwrap();
+        let b_accept = b.clone();
+        let taken = tokio::spawn(async move { b_accept.accept().await.unwrap().await.unwrap() });
+        let conn_id = inner.keep_conn(a.connect(addr, &alpn).await.unwrap());
+        let _theirs = taken.await.unwrap();
+        let opened = inner.run("conn.openBi", json!({ "id": conn_id }), None).await.unwrap();
+        let stream_id = opened.json["id"].as_u64().unwrap();
+
+        // Bound-but-unlistening socket would otherwise retry for ~5 s.
+        let unlistening = dir.path().join("hand-reset.sock");
+        let _fd = bind_unlistening_unix(&unlistening);
+
+        let hand_inner = inner.clone();
+        let path_str = unlistening.to_str().unwrap().to_string();
+        let hand_task = tokio::spawn(async move {
+            hand_inner.run("istream.hand", json!({ "id": stream_id, "path": path_str }), Some(vec![0u8; 17])).await
+        });
+
+        // Yield so istream.hand enters its connect_unix retry loop, then reset the stream; it must abort
+        // well before the ~5 s retry cap.
+        tokio::task::yield_now().await;
+        inner.run("istream.reset", json!({ "id": stream_id, "code": 0 }), None).await.unwrap();
+        let res = tokio::time::timeout(std::time::Duration::from_secs(2), hand_task)
+            .await
+            .expect("istream.hand must exit promptly on stream reset instead of waiting 5 s")
+            .unwrap();
+        assert!(res.is_err());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn conn_hand_exits_immediately_on_conn_close_during_econnrefused_retry() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let alpn = b"stillfail/test".to_vec();
+        let bind = |alpns: Vec<Vec<u8>>| Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).alpns(alpns).bind();
+        let (a, b) = (bind(vec![]).await.unwrap(), bind(vec![alpn.clone()]).await.unwrap());
+        let port = b.bound_sockets().iter().find(|s| s.is_ipv4()).unwrap().port();
+        let addr = endpoint_addr(&json!({ "id": hex::encode(b.id().as_bytes()), "ips": [format!("127.0.0.1:{port}")] })).unwrap();
+        let b_accept = b.clone();
+        let taken = tokio::spawn(async move { b_accept.accept().await.unwrap().await.unwrap() });
+        let conn_id = inner.keep_conn(a.connect(addr, &alpn).await.unwrap());
+        let theirs = taken.await.unwrap();
+
+        let unlistening = dir.path().join("conn-hand-close.sock");
+        let _fd = bind_unlistening_unix(&unlistening);
+
+        let hand_inner = inner.clone();
+        let path_str = unlistening.to_str().unwrap().to_string();
+        let handing = tokio::spawn(async move {
+            hand_inner.run("conn.hand", json!({ "id": conn_id, "path": path_str }), None).await
+        });
+
+        let (mut send0, _recv0) = theirs.open_bi().await.unwrap();
+        send0.write_all(b"{\"hello\":1}\n").await.unwrap();
+        send0.finish().unwrap();
+
+        // Wait deterministically until conn.hand has accepted stream 0 and registered its IStream handle
+        // (so its spawned task is actively inside open_unix's ~5 s retry loop).
+        let stream_registered = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if inner.handles.lock().unwrap().values().any(|h| matches!(h, crate::Handle::IStream(_))) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(stream_registered.is_ok(), "conn.hand must accept and register stream 0");
+
+        theirs.close(0u32.into(), b"peer gone");
+        tokio::time::timeout(std::time::Duration::from_secs(2), handing)
+            .await
+            .expect("conn.hand must finish promptly when peer closes during ECONNREFUSED retry")
+            .unwrap()
+            .unwrap();
+        let stream_cleared = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if !inner.handles.lock().unwrap().values().any(|h| matches!(h, crate::Handle::IStream(_))) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(stream_cleared.is_ok(), "spawned stream handoff task must abort retry and drop IStream promptly on conn.closed()");
+        let _ = (a, b);
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn conn_hand_sends_skip_on_delivery_failure_and_closes_when_unreachable() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
