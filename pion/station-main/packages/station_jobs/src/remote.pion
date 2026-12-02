@@ -888,6 +888,7 @@ pub fn RemoteManager::start_scoped(
   if !self.tasks.contains(tid) {
     return Err("unknown remote task: " + key)
   }
+  self.seen_now_ms = now_ms
   self.start(tid, now_ms, needs_sync=needs_sync, pressure=pressure, person_present=person_present)
 }
 

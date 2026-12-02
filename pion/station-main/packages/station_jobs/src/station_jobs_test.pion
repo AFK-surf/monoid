@@ -3499,6 +3499,11 @@ test "a small task that outstays the small slot no longer holds the next one bac
   }
   let hung = small_task("hung", "find ~ -maxdepth 3", t0)
   let next = small_task("next", "echo ok", t0 + 10L)
+  // Before any drain, queue_info times the slot from the clock start_scoped was given.
+  match rm.queue_info(next.task_id) {
+    Some(qi) => expect(qi.why == Some("small"), "next waits for the small slot right after it is queued")
+    None => panic("expected queue_info for next")
+  }
   match rm.tasks.get(hung.task_id) {
     Some(t) => expect(remote_task_state_str(t.state) == "running", "the first small task runs")
     None => panic("missing hung")
