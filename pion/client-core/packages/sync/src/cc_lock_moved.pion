@@ -84,23 +84,36 @@ pub fn ClientCore::moved_logs_held(self : ClientCore, ws : String) -> Result[Arr
     Ok(None) => return Ok([])
     Err(e) => return Err(e)
   }
+  // (a record whose shape is not the one written is not read: never taken as fewer logs, never written over)
   let raw = match base_codec::json_get(r, "logs") {
     Some(base_codec::Json::Arr(xs)) => xs
-    _ => return Ok([])
+    _ => return Err("lockLogs holds no list of logs")
   }
   let out : Array[MovedLog] = []
   for i in 0..<raw.length() {
+    match raw[i] {
+      base_codec::Json::Obj(_) => ()
+      _ => return Err("lockLogs holds a log that is no object")
+    }
     let g = match mv_text(base_codec::json_get(raw[i], "genesis")) {
       Some(s) => s
       None => return Err("lockLogs names a log by no genesis")
     }
+    let xs = match base_codec::json_get(raw[i], "entries") {
+      Some(base_codec::Json::Arr(a)) => a
+      _ => return Err("lockLogs holds a log with no list of entries")
+    }
     let es : Array[form::Json] = []
-    let xs = mv_arr(base_codec::json_get(raw[i], "entries"))
     for j in 0..<xs.length() {
       es.push(codec_to_form(xs[j]))
     }
+    let ys = match base_codec::json_get(raw[i], "aside") {
+      Some(base_codec::Json::Arr(a)) => a
+      None => []
+      Some(base_codec::Json::Null) => []
+      _ => return Err("lockLogs holds a log whose aside is no list")
+    }
     let aside : Array[form::Json] = []
-    let ys = mv_arr(base_codec::json_get(raw[i], "aside"))
     for j in 0..<ys.length() {
       aside.push(codec_to_form(ys[j]))
     }
@@ -116,8 +129,11 @@ pub fn ClientCore::moved_bodies_held(self : ClientCore, ws : String) -> Result[A
     Ok(None) => return Ok([])
     Err(e) => return Err(e)
   }
+  let xs = match base_codec::json_get(r, "bodies") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => return Err("lockBodies holds no list of bodies")
+  }
   let out : Array[form::Json] = []
-  let xs = mv_arr(base_codec::json_get(r, "bodies"))
   for i in 0..<xs.length() {
     out.push(codec_to_form(xs[i]))
   }
@@ -773,4 +789,23 @@ fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String) -> Unit {
     Some(e) => e.state.members.length()
     None => state.members.length()
   }))
+}
+
+/// Every moved lock held (the workspace in view's and the others') made again as the person's own pinned log changed:
+/// it is one of the logs their state is made of (`logsOf`), so what the `lock` topic and the authorization say
+/// follows it at once.
+fn ClientCore::refresh_all_moved_effective(self : ClientCore) -> Unit {
+  let wss : Array[String] = []
+  if self.moved_held(self.workspace).is_some() {
+    wss.push(self.workspace)
+  }
+  let ks = self.extra_locks.keys()
+  for i in 0..<ks.length() {
+    if ks[i] != self.workspace && self.moved_held(ks[i]).is_some() {
+      wss.push(ks[i])
+    }
+  }
+  for i in 0..<wss.length() {
+    self.refresh_moved_effective(wss[i])
+  }
 }

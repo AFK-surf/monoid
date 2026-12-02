@@ -534,8 +534,14 @@ fn SyncScheduler::fetch_lock_inner_k(
                   _ => false
                 }
                 // (a station keeping none that gives a reset receipt is read too: a moved lock's end, `readLockOnce`)
+                // (and one keeping a head with no entry after it, saying what it serves: a moved chain's making read of it)
                 let says_reset = match base_codec::json_get(j, "head") {
                   Some(base_codec::Json::Null) => base_codec::json_get(j, "reset").is_some()
+                  Some(base_codec::Json::Obj(_)) =>
+                  match base_codec::json_get(j, "serves") {
+                    Some(base_codec::Json::Arr(xs)) => xs.length() > 0
+                    _ => false
+                  }
                   _ => false
                 }
                 if has_entries || says_reset {

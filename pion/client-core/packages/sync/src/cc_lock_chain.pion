@@ -553,6 +553,16 @@ fn ClientCore::handle_lock_event_for_workspace(
       }
       _ => ()
     }
+    // (a read of a station that answered with no entry after the head held, `GET /lock?after=`: of a moved chain, which
+    // grows no more, what its state is made of read of it, `givenOf`; never read again for it, which would only come
+    // back the same)
+    match base_codec::json_get(payload, "head") {
+      Some(base_codec::Json::Obj(_)) => if mv_strings(base_codec::json_get(payload, "serves")).length() > 0 {
+        self.moved_station_read(target_ws, station, payload)
+        return Ok(())
+      }
+      _ => ()
+    }
     // Real station SSE `event: lock` notification (`station/src/mesh/lock-events.ts:27`) carries
     // `{ workspace, head }` without `entries`: trigger coalesced ungated `GET /lock` retry loop.
     if base_codec::json_get(payload, "head").is_some() {

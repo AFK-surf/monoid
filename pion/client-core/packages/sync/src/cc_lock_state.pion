@@ -519,6 +519,7 @@ fn ClientCore::load_person_lock_json_inner(
       Some(validated) => {
         self.person_lock_entries = validated
         self.person_lock_aside = []
+        self.refresh_all_moved_effective()
         self.wake_paused_stations_on_lock_change("")
         return (true, true)
       }
@@ -651,6 +652,7 @@ fn ClientCore::load_person_lock_json_inner(
     return (true, false)
   }
   self.person_lock_entries = next_active
+  self.refresh_all_moved_effective()
   self.wake_paused_stations_on_lock_change("")
   (true, true)
 }

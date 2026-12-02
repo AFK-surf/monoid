@@ -200,6 +200,7 @@ pub fn ClientCore::merge_person_writes(self : ClientCore, sub : String) -> Unit 
     // failed, is not pinned again, and the deletion is written again where it did not go through)
     self.person_lock_entries = []
     self.person_lock_aside = []
+    self.refresh_all_moved_effective()
     self.retry_person_write(sub)
     return
   }

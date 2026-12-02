@@ -677,6 +677,7 @@ fn ClientCore::personal_pin_k(
   }
   self.person_lock_entries = next
   self.person_lock_aside = off
+  self.refresh_all_moved_effective()
   st.pins += 1
   let pin_no = st.pins
   st.cloud_seen = false
@@ -710,6 +711,7 @@ fn ClientCore::personal_pin_k(
     if rollback && st.pins == pin_no {
       self.person_lock_entries = was
       self.person_lock_aside = had
+      self.refresh_all_moved_effective()
     }
   }
   let write_chain = fn() -> Unit {
