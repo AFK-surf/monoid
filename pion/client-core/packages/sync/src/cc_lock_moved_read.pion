@@ -398,16 +398,29 @@ fn ClientCore::head_on_chain(self : ClientCore, ws : String, h : base_codec::Jso
       None => false
     }
   }
-  let last = given[given.length() - 1]
-  if lock_entry_seq(last) != seq || lock_entry_hash(last, c) != hash {
+  // (each entry the one after the entry before it, by `seq` and `prev`, from the genesis or from the chain held, and
+  // the last the head: never a chain whose ends alone match)
+  let first = lock_entry_seq(given[0])
+  if first < 0 || first + given.length() - 1 != seq {
     return false
   }
-  if lock_entry_seq(given[0]) == 0 {
-    lock_entry_hash(given[0], c) == genesis
+  if first == 0 {
+    if lock_entry_hash(given[0], c) != genesis || lock_entry_prev(given[0]).is_some() {
+      return false
+    }
   } else {
     match held {
-      Some((g, _, _, _)) => g == genesis
-      None => false
+      Some((g, _, entries, _)) =>
+      if g != genesis || first > entries.length() || lock_entry_prev(given[0]) != Some(lock_entry_hash(entries[first - 1], c)) {
+        return false
+      }
+      None => return false
     }
   }
+  for i in 1..<given.length() {
+    if lock_entry_seq(given[i]) != first + i || lock_entry_prev(given[i]) != Some(lock_entry_hash(given[i - 1], c)) {
+      return false
+    }
+  }
+  lock_entry_hash(given[given.length() - 1], c) == hash
 }

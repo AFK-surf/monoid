@@ -84,3 +84,33 @@ test "moved r4: a head naming only a prefix of the chain given holds none of it"
   mv_must(core.lock_kept_entries().length() == 1 && mv_pref(core, "lock") == lock_before, "the chain held and its record as they were")
   mv_must(core.lock_writes.cloud_only.get(LW_WS) == Some(true), "still the cloud's alone")
 }
+
+test "moved r4: a chain whose ends alone match the head, an entry between them, holds none of it" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let fx = mv_fixture(k, [mv_st()])
+  let g = fx.chain[0]
+  let core = mh_core(rt, mv_db(rt, "r4-ends"), k, MhStation::new(rt), LW_WS, [g])
+  core.lock_writes.cloud_only.set(LW_WS, true)
+  let lock_before = mv_pref(core, "lock")
+  let gh = lw_hash(g)
+  let answer = base_codec::json_obj([
+    ("head", base_codec::json_obj([("seq", base_codec::json_int(0)), ("hash", base_codec::json_str(gh)), ("genesis", base_codec::json_str(gh))])),
+    ("entries", lw_codec([g, fx.chain[1], g])),
+  ])
+  mv_must(core.handle_lock_event_for_workspace(LW_WS, answer, station=LW_WS + "/" + mv_st()).is_err(), "refused")
+  // (its length the head's too, the genesis named again at seq 2)
+  let answer2 = base_codec::json_obj([
+    ("head", base_codec::json_obj([("seq", base_codec::json_int(2)), ("hash", base_codec::json_str(gh)), ("genesis", base_codec::json_str(gh))])),
+    ("entries", lw_codec([g, fx.chain[1], g])),
+  ])
+  mv_must(core.handle_lock_event_for_workspace(LW_WS, answer2, station=LW_WS + "/" + mv_st()).is_err(), "refused at its length too")
+  mv_must(core.lock_kept_entries().length() == 1 && mv_pref(core, "lock") == lock_before, "the chain held and its record as they were")
+  mv_must(core.lock_writes.cloud_only.get(LW_WS) == Some(true), "still the cloud's alone")
+  // a tail after the chain held, its first entry going on from the head held: taken
+  let tail = base_codec::json_obj([
+    ("head", base_codec::json_obj([("seq", base_codec::json_int(1)), ("hash", base_codec::json_str(lw_hash(fx.chain[1]))), ("genesis", base_codec::json_str(gh))])),
+    ("entries", lw_codec([fx.chain[1]])),
+  ])
+  mv_must(core.handle_lock_event_for_workspace(LW_WS, tail, station=LW_WS + "/" + mv_st()).is_ok(), "a tail going on from the head held taken")
+}
