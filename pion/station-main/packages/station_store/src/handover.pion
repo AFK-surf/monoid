@@ -359,7 +359,17 @@ pub fn chat_page(
     )
   }
   if table == "opened_chats" {
-    return db.all("SELECT * FROM opened_chats WHERE child_station = '' AND child = ?1", [target_id])
+    // The chat opened it is, and those it opened (FB-109), by `(child_station, child)` (`handover.ts` `chatPage`).
+    let (station, child) = match after_cursor {
+      Some(base_codec::Json::Arr(arr)) if arr.length() == 2 => (cursor_str(Some(arr[0])), cursor_str(Some(arr[1])))
+      _ => ("", "")
+    }
+    return db.all(
+      "SELECT * FROM (SELECT * FROM opened_chats WHERE child_station = '' AND child = ?1" +
+      " UNION SELECT * FROM opened_chats WHERE parent_station = '' AND parent = ?1)" +
+      " WHERE child_station > ?2 OR (child_station = ?2 AND child > ?3) ORDER BY child_station, child LIMIT ?4",
+      [target_id, base_codec::json_str(station), base_codec::json_str(child), base_codec::json_int(limit)],
+    )
   }
   if table == "usage" {
     let (at, id) = cursor_i64_str(after_cursor, -9007199254740991.to_int64())
@@ -1156,6 +1166,72 @@ fn import_usage_file_row(
   }
 }
 
+/// An `opened_chats` row put in (1:1 with `handover.ts` `importRows`): each station named by its station, this one's own
+/// as `''`: the station it came from for what was its own there and stays, `''` for this one's. Of the chat opened that
+/// comes, its opener; of a chat opened by the one that comes, where that chat is (FB-109: a notice from it went to the
+/// station its opener had left).
+fn import_opened_row(
+  db : sql_db::Db,
+  next : HandoverImportState,
+  r : Map[String, base_codec::Json],
+) -> Result[Int, sql_db::SqlError] {
+  let cols = table_columns(db, "opened_chats")?
+  let copy = copy_known_columns(cols, r)
+  let child = row_str(r, "child", "")
+  let parent = row_str(r, "parent", "")
+  let child_station = row_str(r, "child_station", "")
+  let parent_station = row_str(r, "parent_station", "")
+  let from = next.from_station
+  let coming = fn(key : String) -> Bool {
+    for i in 0..<next.session_befores.length() {
+      let (k, _) = next.session_befores[i]
+      if k == key { return true }
+    }
+    false
+  }
+  let ours = fn(station : String) -> Bool { opt_str_eq(next.here_station, Some(station)) }
+  // (a row here as it was before this put it so, put back if it fails: `drop_import`)
+  let before = fn(sql : String, args : Array[base_codec::Json]) -> Result[Bool, sql_db::SqlError] {
+    match db.first("SELECT * FROM opened_chats WHERE " + sql, args)? {
+      Some(was) => {
+        record_before_row(next, "opened_chats", "child", base_codec::json_stringify(base_codec::json_str(child)), was)
+        Ok(true)
+      }
+      None => Ok(false)
+    }
+  }
+  if child_station.length() == 0 && coming(child) {
+    if parent_station.length() == 0 {
+      copy.set("parent_station", base_codec::json_str(from))
+    } else if ours(parent_station) {
+      // (come to its opener's station: the row its opener kept of it, on the station it left, is this one now)
+      copy.set("parent_station", base_codec::json_str(""))
+      if before("child_station = ?1 AND child = ?2 AND parent_station = '' AND parent = ?3", [base_codec::json_str(from), base_codec::json_str(child), base_codec::json_str(parent)])? {
+        let _ = db.run("DELETE FROM opened_chats WHERE child_station = ?1 AND child = ?2", [base_codec::json_str(from), base_codec::json_str(child)])?
+      }
+    }
+  } else if parent_station.length() == 0 && coming(parent) {
+    if ours(child_station) {
+      // (opened on this station: its own row here names the station its opener was on, this one now)
+      if before("child_station = '' AND child = ?1 AND parent = ?2 AND parent_station <> ''", [base_codec::json_str(child), base_codec::json_str(parent)])? {
+        let _ = db.run("UPDATE opened_chats SET parent_station = '' WHERE child_station = '' AND child = ?1", [base_codec::json_str(child)])?
+      }
+      return Ok(1)
+    }
+    if child_station.length() == 0 {
+      copy.set("child_station", base_codec::json_str(from))
+    }
+  } else if parent_station.length() == 0 {
+    copy.set("parent_station", base_codec::json_str(from))
+  }
+  let chg = insert_row_tolerant(db, "opened_chats", copy, or_ignore=true)?
+  if chg > 0 {
+    next.added_rows.push(("opened_chats", [("child_station", sql_db::row_val(copy, "child_station")), ("child", sql_db::row_val(copy, "child"))]))
+    return Ok(1)
+  }
+  Ok(0)
+}
+
 fn import_other_row(
   db : sql_db::Db,
   next : HandoverImportState,
@@ -1272,7 +1348,10 @@ fn import_other_row(
     }
     return Ok(1)
   }
-  if table == "runtime_sessions" || table == "pins" || table == "opened_chats" || table == "usage" {
+  if table == "opened_chats" {
+    return import_opened_row(db, next, r)
+  }
+  if table == "runtime_sessions" || table == "pins" || table == "usage" {
     let cols = match table_columns(db, table) { Ok(c) => c, Err(e) => return Err(e) }
     let copy = copy_known_columns(cols, r)
     if table == "usage" {
@@ -1294,8 +1373,6 @@ fn import_other_row(
         next.added_rows.push((table, [("session_key", sql_db::row_val(copy, "session_key")), ("id", sql_db::row_val(copy, "id"))]))
       } else if table == "pins" {
         next.added_rows.push((table, [("viewer", sql_db::row_val(copy, "viewer")), ("session", sql_db::row_val(copy, "session"))]))
-      } else if table == "opened_chats" {
-        next.added_rows.push((table, [("child_station", sql_db::row_val(copy, "child_station")), ("child", sql_db::row_val(copy, "child"))]))
       } else {
         next.added_rows.push((table, [("id", sql_db::row_val(copy, "id"))]))
       }
