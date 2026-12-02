@@ -1,0 +1,92 @@
+import "base_codec"
+import "host_http"
+import "js_json"
+import "sql_db"
+import "station_sys"
+
+// Files a person sends in a chat (station/src/api/routes/hub.ts `POST /uploads`, `attachments`): each waits in the
+// station's uploads, in no chat, until a message names it; that message moves it into the uploads of its chat's first
+// session, where the agents read it, and keeps it in the message's attachments.
+
+// The most one upload takes (hub.ts MAX_UPLOAD).
+let MAX_UPLOAD : Int = 52428800
+
+fn staged_dir(data : String) -> String { data + "/uploads" }
+
+// An upload's name made safe (hub.ts `uploadPath`): its last part, no control characters, no leading dots.
+fn safe_upload_name(name : String) -> String {
+  let parts = name.replace("\\", "/").split("/")
+  let base = parts[parts.length() - 1]
+  let out = StringBuilder()
+  let mut lead = true
+  let mut n = 0
+  for i in 0..<base.length() {
+    let c = base.code_unit_at(i)
+    if lead && c == 46 { continue }
+    lead = false
+    if n >= 120 { break }
+    if c < 0x20 { out.write_string("_") } else { out.write_string(base.slice(i, i + 1)) }
+    n += 1
+  }
+  let s = out.to_string()
+  if s == "" { "file" } else { s }
+}
+
+// `POST /uploads?name=`: the body kept in the uploads under its name, made safe and unique; its name, path and size.
+fn save_upload(data : String, name : String, body : String, now : Int64) -> host_http::Reply {
+  let bytes = body.to_bytes()
+  if bytes.length() > MAX_UPLOAD { return reply(413, "the file is too large") }
+  let safe = safe_upload_name(name)
+  let dir = staged_dir(data)
+  if !station_sys::mkdir_p(dir) { return reply(500, "cannot make the uploads folder") }
+  let stamp = js_json::format_iso_ms(now).slice(0, 19).replace(":", "-").replace(".", "-")
+  let random = station_sys::random_hex(3).unwrap_or("000000")
+  let path = dir + "/" + stamp + "-" + random + "-" + safe
+  if station_sys::lstat_raw(path) is Some(_) { return reply(409, "an upload of that name is there") }
+  if !station_sys::write_file_atomic(path, bytes, mode=420) { return reply(500, "cannot keep the upload") }
+  reply(200, base_codec::json_stringify(base_codec::json_obj([("name",base_codec::json_str(safe)),("path",base_codec::json_str(path)),("size",base_codec::json_int(bytes.length()))])))
+}
+
+fn inside_dir(path : String, dir : String) -> Bool { path.starts_with(dir + "/") && !path.contains("/../") && !path.ends_with("/..") }
+
+fn last_name(path : String) -> String { let parts = path.split("/"); parts[parts.length() - 1] }
+
+// The files a message names (hub.ts `attachments`, at most 20): one waiting in the uploads moves into the uploads of
+// the chat's first session (one sent again has moved already); any other must be in the uploads of one of its
+// sessions. None where it names none; refused where one is not there.
+fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : base_codec::Json) -> Result[Option[String], String] {
+  let items = match given { Arr(xs) => xs; _ => return Ok(None) }
+  if items.length() == 0 { return Ok(None) }
+  let dirs : Array[String] = []
+  match db.all("SELECT s.workspace FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 ORDER BY t.rowid", [sql_db::int64_to_json(thread)]) {
+    Ok(rows) => { for r in rows { match sql_db::row_val(r, "workspace") { Str(ws) if ws != "" => dirs.push(ws + "/uploads"); _ => () } } }
+    Err(e) => return Err(e.message)
+  }
+  let staged = staged_dir(data)
+  let out : Array[base_codec::Json] = []
+  for i in 0..<items.length() {
+    if i >= 20 { break }
+    let o = items[i]
+    let mut path = match base_codec::json_get(o, "path") { Some(Str(p)) => p; _ => "" }
+    if inside_dir(path, staged) && dirs.length() > 0 {
+      let into = dirs[0] + "/" + last_name(path)
+      if station_sys::lstat_raw(path) is Some(_) {
+        if !station_sys::mkdir_p(dirs[0]) || !station_sys::rename(path, into) { return Err("the file was not uploaded") }
+      }
+      path = into
+    }
+    let mut owner = ""
+    for d in dirs { if inside_dir(path, d) { owner = d; break } }
+    let size_there = match station_sys::lstat_raw(path) { Some(st) if st.starts_with("file|") => st.split("|")[1]; _ => "" }
+    if owner == "" || size_there == "" { return Err("the file was not uploaded") }
+    let name = match base_codec::json_get(o, "name") { Some(Str(n)) if n != "" => n; _ => path.slice(owner.length() + 1, path.length()) }
+    let size = match base_codec::json_get(o, "size") { Some(Num(n, _)) if n > 0.0 => n.to_int64(); _ => 0L }
+    let fields = [("name",base_codec::json_str(if name.length() > 200 { name.slice(0, 200) } else { name })),("path",base_codec::json_str(path)),("size",base_codec::json_int64(size))]
+    match (base_codec::json_get(o, "width"), base_codec::json_get(o, "height")) {
+      (Some(Num(wd, _)), Some(Num(ht, _))) if wd > 0.0 && ht > 0.0 => { fields.push(("width",base_codec::json_int64(wd.to_int64()))); fields.push(("height",base_codec::json_int64(ht.to_int64()))) }
+      _ => ()
+    }
+    out.push(base_codec::json_obj(fields))
+  }
+  Ok(Some(base_codec::json_stringify(base_codec::json_arr(out))))
+}

@@ -35,6 +35,16 @@ running on it here, a lend waiting 10 s at most). A share is lent only in the wo
 It writes credentials 0600 through `upkeep_write_private`. Every writer of `config.json` in this process goes through
 host_upkeep's `update_config`, one at a time.
 
+This station's copies (station/src/replica/copies.ts, peers.ts, places.ts) are host_upkeep's copies actor
+(`copies*.pion`): one thread tells the export (`builders_replica`'s `replica-export`, the main package's process:
+`ExportAsk`) what the sessions program says changed, what the sessions actor wrote (its connection's `total_changes()`)
+and the chats deleted with their threads, a second after; then brings each workspace's copy to the stations it falls to
+by rendezvous (`ranked`, the next standing in while one does not answer), each `replica.hello`'d as this station starts
+and as rosters change, and brought level again when it says it is up. A second thread is the only one that answers
+`replica.*` and writes `<data>/replicas` (`copies_serve.pion`, `copies_place.pion`: Node's `FolderPlace` layout, a head
+only over batches and chunks there and never older, files by hash, a fold only by the station a copy is of, a corrupt
+head keeping every file). Copies are not handed over between keepers, read back for a handoff or sent to S3 here yet.
+
 Moving chats between stations (station/src/move/, station/src/replica/handover.ts) is host_sessions' mover
 (`move.pion`, three threads: the front pages `GET /move` and checks `POST /move`, `/move/back`; one turn at a time;
 the peers' `handover.*`, `move.*`, `session.read`, `session.message` over `PlaneInbox::serve`) on host_upkeep's
@@ -105,9 +115,11 @@ pionc build pion/station-host/host_main -o /tmp/stillfail-station-host-linux-x64
 The native stream contract uses small socket buffers, real OS threads and a
 child process group. Run it with assertions enabled. Set
 `STILLFAIL_MB_STATION_BIN` to the absolute path of the resulting host when
-running the station tests. The `run` tests need `STILLFAIL_MB_READER` (the
-reader or a `replica-export` protocol stub, as `pion-station-main.yml`'s
-`station-host` job provides); only the harness cases need the MoonBit harness.
+running the station tests. The host runs the `replica-*` builders itself unless
+a reader is there (the release's, or one `STILLFAIL_PION_READER` or
+`STILLFAIL_MB_READER` names, as the `replica-export` protocol stub of
+`pion-station-main.yml`'s `station-host` job); only the harness cases need the
+MoonBit harness.
 
 `tests/e2e/` holds the multi-station black-box suites restored from the deleted `station/test/mb-*` files with their
 assertions unchanged; `pion-station-main.yml`'s `station-host` job runs the cases the host passes, skipping by name

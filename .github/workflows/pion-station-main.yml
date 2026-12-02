@@ -189,8 +189,9 @@ jobs:
             --test-skip-pattern='Comma.s socket refused|the release feed' \
             pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts pion/station-host/tests/e2e/comma-worker.test.ts \
             pion/station-host/tests/e2e/fault-replica-retire-move.test.ts pion/station-host/tests/e2e/whole-move.test.ts \
+            pion/station-host/tests/e2e/fault-replica-retire.test.ts \
             > "$RUNNER_TEMP/e2e.tap" 2>&1 & p_e2e=$!
-          # Provide a self-contained replica-export protocol stub instead of downloading the
+          # Provide a self-contained replica-export protocol stub (places, an empty pass, close) instead of downloading the
           # reader from pipeline.yml.
           exporter="$RUNNER_TEMP/replica-export-stub"
           {
@@ -205,9 +206,10 @@ jobs:
           for raw in sys.stdin:
               msg = json.loads(raw)
               msg_type = msg.get("type")
-              if msg_type not in ("places", "close"):
+              if msg_type not in ("places", "pass", "sources", "close"):
                   sys.exit(f"unexpected message type: {msg_type}")
-              print(json.dumps({"id": msg["id"], "answer": {}}), flush=True)
+              answer = {"heads": {}, "more": False, "wrote": 0, "read": 0, "empty": True} if msg_type == "pass" else {}
+              print(json.dumps({"id": msg["id"], "answer": answer}), flush=True)
               if msg_type == "close":
                   break
           PY
@@ -226,7 +228,7 @@ jobs:
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
           wait "$p_e2e" || { cat "$RUNNER_TEMP/e2e.tap"; exit 1; }
           grep -Fx '# fail 0' "$RUNNER_TEMP/e2e.tap"
-          grep -Fx '# pass 24' "$RUNNER_TEMP/e2e.tap"
+          grep -Fx '# pass 25' "$RUNNER_TEMP/e2e.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1

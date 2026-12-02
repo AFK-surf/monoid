@@ -1,0 +1,423 @@
+import "base_codec"
+import "host_mesh"
+import "station_cloud"
+import "station_common"
+import "station_replica"
+
+// This station's copies as it keeps them going (station/src/replica/copies.ts `Copies`, module.ts): what the store
+// says changed gathered and handed to the export a moment later (`builders_replica`'s `replica-export`, a process the
+// main package runs: `ExportAsk`), what it wrote brought to the stations that keep this one's copies (rendezvous over
+// each workspace's stations, the next one standing in while one is not reached), those stations told this one is up
+// and brought level as they say they are. One thread brings the copies; another answers what this station keeps of
+// others (`copies_serve.pion`). Copies are not handed over between keepers, read back for a handoff or sent to S3 here.
+
+// What the store says is gathered this long before the export is told (copies.ts GATHER_MS); transcripts apart.
+let GATHER_MS : Int64 = 1000L
+let TRANSCRIPT_GATHER_MS : Int64 = 30000L
+// A place not brought level is tried again after this, twice as long each time (RETRY_MS, RETRY_MOST_MS).
+let RETRY_MS : Int64 = 5000L
+let RETRY_MOST_MS : Int64 = 600000L
+// Times one levelling goes on with a newer head where something it named went meanwhile (STALE_HEADS_MOST).
+let STALE_HEADS_MOST : Int = 2
+
+// One ask of the export (runner.ts `Asked`): its line without `id` and `now`; told its `answer` as JSON, or why not.
+pub struct ExportAsk {
+  pub line : String
+  pub reply : Channel[Result[String,String]]
+}
+
+pub enum CopiesMsg {
+  // What the sessions program said changed in the store (store/rows.ts `StoreChange`), a JSON array.
+  Told(String)
+  // A chat deleted here: its key, its `ws` (empty: the home workspace) and the threads that went with it (a JSON array).
+  Removed(String,String,String)
+  // Something was written to the store: a pass a moment from now.
+  Poke
+  // A station said it is up (`replica.hello`): it, the workspace, whether it takes copies.
+  Hello(String,String,Bool)
+  Answered(host_mesh::PeerReply)
+}
+
+pub struct CopiesHandle {
+  input : Channel[CopiesMsg]
+  stop : AtomicInt
+  peers : Channel[host_mesh::PeerRequest]
+  answers : Channel[host_mesh::PeerReply]
+}
+
+// How a place for this station's copies stands (copies.ts `Keeping`).
+struct Keeping {
+  mut to : Int64
+  mut error : Option[String]
+  // Why: "offline", "old" or "error" (one that answers but whose copy failed).
+  mut reason : String
+  mut answers : Bool
+  mut tries : Int
+  mut known : Option[Known]
+  mut head : String
+  mut again_at : Int64
+  mut missing : Int
+}
+
+struct Copies {
+  data : String
+  plane : host_mesh::PlaneInbox
+  // Set once the station stops: nothing waited for goes on (`ask_place`, `export`).
+  stop : AtomicInt
+  exports : Channel[ExportAsk]
+  answers : Channel[host_mesh::PeerReply]
+  mut here : String
+  mut home : String
+  mut known_rosters : Bool
+  // Each workspace's other stations, as the plane said last.
+  of : Map[String,Array[String]]
+  mut workspaces : Array[String]
+  // What the rosters said when the copies were worked out last (module.ts `rosterNow`).
+  mut said : String
+  told_sessions : Array[String]
+  told_threads : Array[Int64]
+  removed_sessions : Array[base_codec::Json]
+  removed_threads : Array[base_codec::Json]
+  marks : Array[base_codec::Json]
+  mut want_transcripts : Bool
+  mut gather_at : Int64
+  mut transcripts_at : Int64
+  mut retry_at : Int64
+  mut export_tries : Int
+  // Each workspace's head as the last pass said it.
+  heads : Map[String,station_replica::Head]
+  keeping : Map[String,Keeping]
+  accepts : Map[String,Bool]
+  old : Map[String,Bool]
+  online : Map[String,Bool]
+  hellos : Map[Int64,(String,String)]
+  mut next : Int64
+}
+
+pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, exports : Channel[ExportAsk]) -> CopiesHandle {
+  let h = CopiesHandle::{input:Channel::new(256),stop:AtomicInt::new(0),peers:Channel::new(64),answers:Channel::new(128)}
+  let c = Copies::{data:data,plane:plane,stop:h.stop,exports:exports,answers:h.answers,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],said:"",told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],marks:[],want_transcripts:false,gather_at:-1L,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),next:0L}
+  let input = h.input
+  spawn(s,fn() -> Unit {
+    while true {
+      match h.peers.recv() {
+        Some(r) => serve_replica(w,data,r,fn(peer : String, ws : String, accept : Bool) -> Unit { let _ = input.send(Hello(peer,ws,accept)) })
+        None => break
+      }
+    }
+  })
+  spawn(s,fn() -> Unit { while true { match h.answers.recv() { Some(r) => { if !input.send(CopiesMsg::Answered(r)) { break } }; None => break } } })
+  spawn(s,fn() -> Unit { (move c).run(w,h) })
+  let _ = plane.serve(["replica."],base_codec::json_obj([("copies",base_codec::json_int(1))]),h.peers,0L)
+  // (token 0: the plane saying the workspaces' stations may have changed)
+  let _ = plane.watch_rosters(host_mesh::Reply::{queue:h.answers,token:0L,wake:0L})
+  h
+}
+
+pub fn CopiesHandle::stop(self : CopiesHandle) -> Unit {
+  self.stop.store(1)
+  self.peers.close()
+  self.answers.close()
+  self.input.close()
+}
+
+pub fn CopiesHandle::send(self : CopiesHandle, msg : CopiesMsg) -> Bool { self.input.send(move msg) }
+
+fn Copies::run(self : Copies, w : World, h : CopiesHandle) -> Unit {
+  self.places_changed(w)
+  while true {
+    let now = clock_now_ms(w)
+    let wait = self.delay(now)
+    let got = if wait < 0L { match h.input.recv() { Some(m) => Ok(Some(m)); None => Ok(None) } } else { h.input.recv_timeout(wait) }
+    match got {
+      Ok(None) => break
+      Err(_) => ()
+      Ok(Some(Told(rows))) => self.told(rows,now)
+      Ok(Some(Removed(key,ws,threads))) => {
+        self.removed_sessions.push(base_codec::json_obj([("key",base_codec::json_str(key)),("ws",if ws == "" { base_codec::json_null() } else { base_codec::json_str(ws) })]))
+        let ids = match base_codec::json_parse(threads) { Ok(Arr(xs)) => xs; _ => [] }
+        for t in ids { self.removed_threads.push(base_codec::json_obj([("id",t),("ws",if ws == "" { base_codec::json_null() } else { base_codec::json_str(ws) })])) }
+        self.gather(now)
+        self.gather_transcripts(now)
+      }
+      Ok(Some(Poke)) => self.gather(now)
+      Ok(Some(Hello(peer,ws,accept))) => self.heard(w,peer,ws,accept)
+      Ok(Some(CopiesMsg::Answered(r))) if r.token == 0L => self.rosters_changed(w)
+      Ok(Some(CopiesMsg::Answered(r))) => match self.hellos.get(r.token) {
+        Some(asked) => { let _ = self.hellos.remove(r.token); let (ws,peer) = asked; self.hello_answered(ws,peer,r) }
+        None => ()
+      }
+    }
+    let now = clock_now_ms(w)
+    if self.transcripts_at >= 0L && self.transcripts_at <= now { self.transcripts_at = -1L; self.want_transcripts = true; self.gather_at = now }
+    if (self.gather_at >= 0L && self.gather_at <= now) || (self.retry_at >= 0L && self.retry_at <= now) { self.pass(w) }
+    for key in self.keeping.keys() {
+      // (a level of one may let another go meanwhile)
+      let k = match self.keeping.get(key) { Some(k) => k; None => continue }
+      if k.again_at >= 0L && k.again_at <= clock_now_ms(w) {
+        k.again_at = -1L
+        let parts = key.split("\n")
+        if station_common::str_array_contains(self.targets(parts[0]),parts[1]) { self.level(w,parts[0],parts[1],true,true) }
+      }
+    }
+  }
+}
+
+fn earliest(a : Int64, b : Int64) -> Int64 { if a < 0L { b } else if b < 0L || a < b { a } else { b } }
+
+fn Copies::delay(self : Copies, now : Int64) -> Int64 {
+  let mut at = earliest(earliest(self.gather_at,self.transcripts_at),self.retry_at)
+  for key in self.keeping.keys() { match self.keeping.get(key) { Some(k) => at = earliest(at,k.again_at); None => () } }
+  if at < 0L { -1L } else if at <= now { 0L } else { at - now }
+}
+
+// ── what changed (copies.ts `tell`) ──
+
+fn Copies::gather(self : Copies, now : Int64) -> Unit {
+  if self.gather_at < 0L && self.retry_at < 0L { self.gather_at = now + GATHER_MS }
+}
+
+fn Copies::gather_transcripts(self : Copies, now : Int64) -> Unit {
+  if self.transcripts_at < 0L && self.retry_at < 0L { self.transcripts_at = now + TRANSCRIPT_GATHER_MS }
+}
+
+fn Copies::told(self : Copies, rows : String, now : Int64) -> Unit {
+  let items = match base_codec::json_parse(rows) { Ok(Arr(xs)) => xs; _ => return }
+  let mut any = false
+  for c in items {
+    let mark = fn(table : String, key : Array[(String,base_codec::Json)]) -> Unit { self.marks.push(base_codec::json_obj([("table",base_codec::json_str(table)),("key",base_codec::json_obj(key))])) }
+    let ws_of = fn() -> base_codec::Json { match base_codec::json_get(c,"ws") { Some(Str(s)) => base_codec::json_str(s); _ => base_codec::json_null() } }
+    match jstr(c,"type") {
+      "session" | "conversation" => { self.told_sessions.push(jstr(c,"key")); self.gather_transcripts(now) }
+      "sessionRemoved" => { self.removed_sessions.push(base_codec::json_obj([("key",jget(c,"key")),("ws",ws_of())])); self.gather_transcripts(now) }
+      "thread" => match jget(c,"entries") {
+        Arr(es) if es.length() > 0 && base_codec::json_get(c,"closed").is_none() && base_codec::json_get(c,"proposalResolved").is_none() => ()
+        _ => match jget(c,"id") { Num(n,_) => self.told_threads.push(n.to_int64()); _ => () }
+      }
+      "letters" => ()
+      "threadRemoved" => self.removed_threads.push(base_codec::json_obj([("id",jget(c,"id")),("ws",ws_of())]))
+      "read" => mark("reads",[("viewer",jget(c,"viewer")),("thread",jget(c,"thread"))])
+      "hidden" => mark("hidden_chats",[("viewer",jget(c,"viewer")),("thread",jget(c,"thread"))])
+      "muted" => mark("muted_chats",[("viewer",jget(c,"viewer")),("thread",jget(c,"thread"))])
+      "pins" => match base_codec::json_get(c,"session") { Some(s) => mark("pins",[("viewer",jget(c,"viewer")),("session",s)]); None => continue }
+      "dismissed" => {
+        match base_codec::json_get(c,"card") { Some(card) => mark("dismissed",[("viewer",jget(c,"viewer")),("thread",jget(card,"thread")),("n",jget(card,"n"))]); None => () }
+        match base_codec::json_get(c,"kept") { Some(kept) => mark("kept_chats",[("viewer",jget(c,"viewer")),("thread",jget(kept,"thread"))]); None => () }
+      }
+      "chatMark" => {
+        if base_codec::json_get(c,"opened").is_some() { self.told_sessions.push(jstr(c,"session")) }
+        match jget(c,"thread") { Num(n,_) => self.told_threads.push(n.to_int64()); _ => () }
+      }
+      _ => continue
+    }
+    any = true
+  }
+  if any { self.gather(now) }
+}
+
+fn Copies::told_json(self : Copies) -> base_codec::Json {
+  let sessions : Array[base_codec::Json] = []
+  for s in self.told_sessions { sessions.push(base_codec::json_str(s)) }
+  let threads : Array[base_codec::Json] = []
+  for t in self.told_threads { threads.push(base_codec::json_int64(t)) }
+  let fields = [
+    ("sessions",base_codec::json_arr(sessions)),("threads",base_codec::json_arr(threads)),
+    ("removedSessions",base_codec::json_arr(self.removed_sessions.copy())),("removedThreads",base_codec::json_arr(self.removed_threads.copy())),
+    ("marks",base_codec::json_arr(self.marks.copy())),
+  ]
+  if self.want_transcripts { fields.push(("transcripts",base_codec::json_bool(true))) }
+  base_codec::json_obj(fields)
+}
+
+fn Copies::told_clear(self : Copies) -> Unit {
+  self.told_sessions.clear()
+  self.told_threads.clear()
+  self.removed_sessions.clear()
+  self.removed_threads.clear()
+  self.marks.clear()
+  self.want_transcripts = false
+}
+
+// ── the export ──
+
+fn Copies::export(self : Copies, ask : base_codec::Json) -> Result[base_codec::Json,String] {
+  let reply : Channel[Result[String,String]] = Channel::new(1)
+  if !self.exports.send(ExportAsk::{line:base_codec::json_stringify(ask),reply:reply}) { return Err("the export is not running") }
+  while self.stop.load() == 0 {
+    match reply.recv_timeout(250L) {
+      Ok(Some(Ok(text))) => return match base_codec::json_parse(text) { Ok(j) => Ok(j); Err(_) => Err("the export answered nothing readable") }
+      Ok(Some(Err(e))) => return Err(e)
+      Ok(None) => return Err("the export is not running")
+      Err(_) => ()
+    }
+  }
+  Err("station stopping")
+}
+
+// One pass (copies.ts `#pass`): what was told goes with it, or with the next one, a while after it failed.
+fn Copies::pass(self : Copies, w : World) -> Unit {
+  self.gather_at = -1L
+  let told = self.told_json()
+  self.told_clear()
+  match self.export(base_codec::json_obj([("type",base_codec::json_str("pass")),("told",told)])) {
+    Ok(passed) => {
+      self.retry_at = -1L
+      self.export_tries = 0
+      let heads = jget(passed,"heads")
+      match heads {
+        Obj(_) => { for ws in self.workspaces {
+          match station_replica::as_head(jget(heads,ws)) {
+            Some(head) => { self.heads.set(ws,head); if head.batches.length() > 0 { self.level_all(w,ws) } }
+            None => ()
+          }
+        } }
+        _ => ()
+      }
+      if jtrue(passed,"more") { self.gather_at = clock_now_ms(w) }
+    }
+    Err(e) => {
+      io_eprintln(w,"copies: an export failed: " + e)
+      // (what was told goes with the next one, a while from now)
+      self.merge(told)
+      let wait = RETRY_MS * (1L << (if self.export_tries > 7 { 7 } else { self.export_tries }))
+      self.export_tries += 1
+      self.retry_at = clock_now_ms(w) + (if wait > RETRY_MOST_MS { RETRY_MOST_MS } else { wait })
+    }
+  }
+}
+
+fn Copies::merge(self : Copies, told : base_codec::Json) -> Unit {
+  for s in json_strings(jget(told,"sessions")) { self.told_sessions.push(s) }
+  match jget(told,"threads") { Arr(xs) => { for x in xs { match x { Num(n,_) => self.told_threads.push(n.to_int64()); _ => () } } }; _ => () }
+  match jget(told,"removedSessions") { Arr(xs) => { for x in xs { self.removed_sessions.push(x) } }; _ => () }
+  match jget(told,"removedThreads") { Arr(xs) => { for x in xs { self.removed_threads.push(x) } }; _ => () }
+  match jget(told,"marks") { Arr(xs) => { for x in xs { self.marks.push(x) } }; _ => () }
+  if jtrue(told,"transcripts") { self.want_transcripts = true }
+}
+
+// ── the workspaces and their stations ──
+
+fn Copies::rosters(self : Copies) -> Unit {
+  let queue : Channel[host_mesh::PeerReply] = Channel::new(1)
+  let _ = self.plane.rosters_to(host_mesh::Reply::{queue:queue,token:0L,wake:0L})
+  let j = match queue.recv_timeout(10000L) { Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => return }; _ => return }
+  self.said = base_codec::json_stringify(j)
+  self.known_rosters = jtrue(j,"current")
+  self.here = jstr(j,"station")
+  self.home = jstr(j,"home")
+  self.of.clear()
+  self.workspaces = []
+  match jget(j,"workspaces") {
+    Arr(items) => { for m in items {
+      let ws = jstr(m,"workspace")
+      if !station_replica::is_workspace(ws) { continue }
+      self.workspaces.push(ws)
+      self.of.set(ws,json_strings(jget(m,"stations")))
+    } }
+    _ => ()
+  }
+}
+
+// What this station is called in `ws` (`<data>/mesh/cloud.json`: the home workspace's name, else the joined one's).
+fn name_in(w : World, data : String, ws : String) -> String {
+  let text = match fs_read(w,data + "/mesh/cloud.json") { Ok(t) => t; Err(_) => return "" }
+  match station_cloud::parse_cloud_state(text) {
+    Ok(st) => {
+      if st.workspace == ws { return st.name }
+      for j in st.joined { if j.workspace == ws { return j.name } }
+      st.name
+    }
+    Err(_) => ""
+  }
+}
+
+// The plane said the workspaces' stations may have changed: worked out again only where they did.
+fn Copies::rosters_changed(self : Copies, w : World) -> Unit {
+  let before = self.said
+  self.rosters()
+  if self.said != before { self.places_changed(w) }
+}
+
+// The workspaces or their stations changed, or the station started (copies.ts `placesChanged`): the export told where
+// it is, what is no longer this station's to keep let go, the stations told this one is up, a pass.
+fn Copies::places_changed(self : Copies, w : World) -> Unit {
+  if self.said == "" { self.rosters() }
+  if !self.known_rosters || self.here == "" { self.said = ""; return }
+  let list : Array[base_codec::Json] = []
+  for ws in self.workspaces { list.push(base_codec::json_obj([("workspace",base_codec::json_str(ws)),("name",base_codec::json_str(name_in(w,self.data,ws)))])) }
+  let places = base_codec::json_obj([("home",if self.home == "" { base_codec::json_null() } else { base_codec::json_str(self.home) }),("workspaces",base_codec::json_arr(list))])
+  match self.export(base_codec::json_obj([("type",base_codec::json_str("places")),("places",places)])) {
+    Ok(_) => ()
+    Err(e) => { io_eprintln(w,"copies: the export not told where it is: " + e); self.retry_at = clock_now_ms(w) + RETRY_MS; return }
+  }
+  kept_forget_workspaces(w, self.data,self.workspaces)
+  for key in self.keeping.keys() {
+    let parts = key.split("\n")
+    if !station_common::str_array_contains(self.workspaces,parts[0]) || !station_common::str_array_contains(self.targets(parts[0]),parts[1]) { let _ = self.keeping.remove(key) }
+  }
+  self.pass(w)
+  self.hello(w)
+}
+
+// Each other station of each workspace told this one is up (copies.ts `#hello`).
+fn Copies::hello(self : Copies, w : World) -> Unit {
+  for ws in self.workspaces {
+    for peer in self.of.get(ws).unwrap_or([]) {
+      if peer == self.here { continue }
+      self.next += 1L
+      self.hellos.set(self.next,(ws,peer))
+      let _ = self.plane.ask_to(Some(ws),peer,self.hello_request(w,ws),None,host_mesh::Reply::{queue:self.answers,token:self.next,wake:0L})
+    }
+  }
+}
+
+fn Copies::hello_request(self : Copies, w : World, ws : String) -> base_codec::Json {
+  let formerly : Array[base_codec::Json] = []
+  for s in formerly_of(w,self.data) { formerly.push(base_codec::json_str(s)) }
+  base_codec::json_obj([("method",base_codec::json_str("replica.hello")),("workspace",base_codec::json_str(ws)),("formerly",base_codec::json_arr(formerly)),("acceptCopies",base_codec::json_bool(accepts_others(w,self.data)))])
+}
+
+fn Copies::hello_answered(self : Copies, ws : String, peer : String, r : host_mesh::PeerReply) -> Unit {
+  match r.result {
+    Ok(a) => {
+      let _ = self.old.remove(peer)
+      self.online.set(peer,true)
+      let accepts = match base_codec::json_get(a.json(),"acceptCopies") { Some(Bool(false)) => false; _ => true }
+      self.accepts.set(peer,accepts)
+      let _ = ws
+    }
+    // (one that answers with a refusal is up but knows no `replica.*`: from before copies)
+    Err(_) if !r.unreached => self.old.set(peer,true)
+    Err(_) => { let _ = self.online.remove(peer) }
+  }
+}
+
+// Another station is up (`replica.hello`): what it holds asked of it again, and brought level where it keeps this
+// station's copies (copies.ts `heard`).
+fn Copies::heard(self : Copies, w : World, peer : String, ws : String, accept : Bool) -> Unit {
+  let _ = self.old.remove(peer)
+  self.online.set(peer,true)
+  self.accepts.set(peer,accept)
+  match self.keeping.get(ws + "\n" + peer) { Some(k) => k.known = None; None => () }
+  if accept && station_common::str_array_contains(self.targets(ws),peer) { self.level(w,ws,peer,true,true) }
+  else if !accept { self.level_all(w,ws) }
+}
+
+// The stations that should hold this station's copies in `ws` now (copies.ts `#targets`, "auto"): those it falls to,
+// skipping ones that take no copies, and while one of them is not reached, the next in the same order.
+fn Copies::targets(self : Copies, ws : String) -> Array[String] {
+  let out : Array[String] = []
+  if self.here == "" { return out }
+  let mut reached = 0
+  for s in station_replica::ranked(ws,self.here,self.of.get(ws).unwrap_or([])) {
+    if self.accepts.get(s) == Some(false) { continue }
+    out.push(s)
+    match self.keeping.get(ws + "\n" + s) { Some(k) if k.error is Some(_) && !k.answers => (); _ => reached += 1 }
+    if reached >= station_replica::replica_copies { break }
+  }
+  out
+}
+
+fn Copies::level_all(self : Copies, w : World, ws : String) -> Unit {
+  for peer in self.targets(ws) { self.level(w,ws,peer,false,false) }
+}
