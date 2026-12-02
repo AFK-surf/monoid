@@ -32,7 +32,10 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       }
       ev
     }
-    _ => self.router.handle(req)
+    protocol::CoreRequest::Cancel(id, _) => {
+      self.call_cancel(id)
+      self.router.handle(req)
+    }
   }
 }
 
@@ -71,6 +74,13 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "download.saved" => return self.call_download(id, call_name, params)
     "station.file.part" => return self.call_station_file_part(id, params)
     "drive.read" => return self.call_drive_read(id, params)
+    "chat.classify" => return self.call_chat_classify(id, params)
+    "farview.view" => return self.call_farview_view(id, params)
+    "farview.send" => return self.call_farview_send(id, params, bytes)
+    "terminal.view" => return self.call_terminal_view(id, params)
+    "terminal.input" => return self.call_terminal_input(id, params, bytes)
+    "terminal.resize" => return self.call_terminal_resize(id, params)
+    "terminal.take" => return self.call_terminal_take(id, params)
     "fill.want" => return self.call_fill(id, call_name, params)
     "fill.start" => return self.call_fill(id, call_name, params)
     "fill.stop" => return self.call_fill(id, call_name, params)

@@ -125,6 +125,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           }
         }
         sync::CoreEvent::ChatsChanged(st, ids) => {
+          // (what was classified from here and is done: shown as the station says it from now on)
+          sess.core.classify_rows_changed(st)
           refresh_chats = true
           refresh_marks = true
           if ids.length() == 0 {

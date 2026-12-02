@@ -778,3 +778,30 @@ test "runtime: adbShare as the runtime starts: what this phone's adb keeps read 
   runtime_integration_must(emitted("\"id\":60,\"value\"") == 1 && emitted("\"id\":\"r1\"") == 1 && emitted("\"id\":\"o1\"") == 0, "the account's own shown, another's not: " + emitted_text())
   runtime_integration_must(emitted("\"known\":true") == 1, "known: " + emitted_text())
 }
+
+test "runtime: a view and a streamed part held open over the linked station's mesh, cancelled through the host's send" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1), "linked over the mesh")
+  pion_rt_test_emitted_clear()
+  // a Farview tab's view: its stream asked over the mesh (a way both ways there), waited on
+  send(h, sess, "{\"id\":20,\"call\":\"farview.view\",\"params\":{\"station\":\"" + st1 + "\",\"screen\":\"browser:fv_1\",\"view\":\"v1\"}}")
+  runtime_integration_must(emitted("{\"id\":20,\"value\":{\"state\":{\"phase\":\"connecting\"}}}") == 1, "connecting: " + emitted_text())
+  runtime_integration_must(emitted("此处无法打开") == 0 && emitted("\"id\":20,\"ok\"") == 0, "held open, the mesh carrying it: " + emitted_text())
+  // a part of a file read as it comes
+  send(h, sess, "{\"id\":21,\"call\":\"station.file.part\",\"params\":{\"station\":\"" + st1 + "\",\"key\":\"k\",\"name\":\"n\",\"offset\":0,\"length\":10,\"stream\":true}}")
+  runtime_integration_must(emitted("\"id\":21,") == 0, "answered as it comes: " + emitted_text())
+  // cancelled: each answers `cancelled`, a second cancel nothing
+  send(h, sess, "{\"id\":20,\"cancel\":true}")
+  send(h, sess, "{\"id\":21,\"cancel\":true}")
+  runtime_integration_must(emitted("{\"id\":20,\"error\":{\"code\":\"cancelled\"") == 1 && emitted("{\"id\":21,\"error\":{\"code\":\"cancelled\"") == 1, "cancelled: " + emitted_text())
+  send(h, sess, "{\"id\":21,\"cancel\":true}")
+  runtime_integration_must(emitted("\"id\":21,") == 1, "a second cancel says nothing")
+  send(h, sess, "{\"id\":22,\"call\":\"farview.send\",\"params\":{\"view\":\"v1\"}}")
+  runtime_integration_must(emitted("{\"id\":22,\"error\":{\"code\":\"invalid_params\"") == 1, "no bytes: " + emitted_text())
+  let _ = drain_and_emit(sess)
+}
