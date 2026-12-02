@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d9a11c089](https://github.com/AFK-surf/monoid/commit/d9a11c089e6932ee9333f51cf8d21660fef65cc0) ci(mbui): chunk pkgs_run tests and move rate pkgs  | 3.08 | 4.23 | 17.99 | 31.82 |  | 35.8 | 72.64 | 124.03 | 125.21 |
 | [138a93fde](https://github.com/AFK-surf/monoid/commit/138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5) fix(ui): lay out a morphing sheet's page at the in | 3.08 | 4.23 | 17.99 | 31.82 |  | 35.8 | 72.64 | 124.03 | 125.21 |
 | [df7982ed2](https://github.com/AFK-surf/monoid/commit/df7982ed241d776b675ddeac86bc9a5938f3c1a2) feat(pion/station-host): move a whole station, its | 3.08 | 4.22 | 17.99 | 31.82 |  | 35.8 | 72.64 | 124.26 | 124.81 |
 | [0a73b4d1e](https://github.com/AFK-surf/monoid/commit/0a73b4d1eace1fdb2ad154550a8ab77e5055b359) feat(updater): add Pion auto-updater core, native  | 3.08 | 4.22 | 17.99 | 31.82 |  | 35.8 | 72.64 | 124.08 | 115.18 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [16e9861fb](https://github.com/AFK-surf/monoid/commit/16e9861fb82fea3743bfc690ed3a997100c20dee) fix(station): follow moved chats for agy cwd and l | 3.07 | 4.21 | 17.94 | 31.82 |  | 35.71 | 72.52 | 124.14 | 129.41 |
 | [64244df24](https://github.com/AFK-surf/monoid/commit/64244df24c2f11be62307a499b7338271a4a5d59) fix(station): free the small-task slot from a smal | 3.07 | 4.21 | 17.91 | 31.82 |  | 35.69 | 72.47 | 124 | 193.04 |
 | [abba31d03](https://github.com/AFK-surf/monoid/commit/abba31d0332e81ae622de8f95f13603967b31b4d) feat(memory): edit the workspace memory by hand (# | 3.07 | 4.21 | 17.91 | 31.82 |  | 35.69 | 72.47 | 124 | 193.04 |
-| [550441638](https://github.com/AFK-surf/monoid/commit/55044163896ea32f7ae16896c3ec37ad1b11412d) feat(profiles): unify global disable and per-works | 3.07 | 4.21 | 17.91 | 31.82 |  | 35.69 | 72.47 | 124 | 193.04 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d9a11c089](https://github.com/AFK-surf/monoid/commit/d9a11c089e6932ee9333f51cf8d21660fef65cc0) ci(mbui): chunk pkgs_run tests and move rate pkgs  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.2 |
 | [138a93fde](https://github.com/AFK-surf/monoid/commit/138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5) fix(ui): lay out a morphing sheet's page at the in | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.28 |
 | [df7982ed2](https://github.com/AFK-surf/monoid/commit/df7982ed241d776b675ddeac86bc9a5938f3c1a2) feat(pion/station-host): move a whole station, its | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.08 |
 | [0a73b4d1e](https://github.com/AFK-surf/monoid/commit/0a73b4d1eace1fdb2ad154550a8ab77e5055b359) feat(updater): add Pion auto-updater core, native  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 58.87 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [16e9861fb](https://github.com/AFK-surf/monoid/commit/16e9861fb82fea3743bfc690ed3a997100c20dee) fix(station): follow moved chats for agy cwd and l | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.89 |
 | [64244df24](https://github.com/AFK-surf/monoid/commit/64244df24c2f11be62307a499b7338271a4a5d59) fix(station): free the small-task slot from a smal | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.25 |
 | [abba31d03](https://github.com/AFK-surf/monoid/commit/abba31d0332e81ae622de8f95f13603967b31b4d) feat(memory): edit the workspace memory by hand (# | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.02 |
-| [550441638](https://github.com/AFK-surf/monoid/commit/55044163896ea32f7ae16896c3ec37ad1b11412d) feat(profiles): unify global disable and per-works | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.89 |
