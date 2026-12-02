@@ -33,7 +33,7 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-      - run: bash scripts/git-history.sh --tags main
+      - run: bash scripts/git-history.sh --tags main 'release/*'
       - uses: ./.github/actions/setup
       - id: plan
         name: Pin a reviewed release with a successful pipeline
