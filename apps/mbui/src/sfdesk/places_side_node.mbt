@@ -782,7 +782,8 @@ fn profile_side_row_node(
       @sf.list_row_line_node(k, fn(r) {
         r.show(at_once=true, fn() { st_name() != "" }, fn(st) {
           @sf.style_node(st, fn() { profile_side_station })
-          st.max_width(Is(Some(profile_side_station_max_w))).shrink(Is(0.0)) |> ignore
+          // No fixed width cap: shrink proportionally with the sibling trouble label when tight.
+          st.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
           @sfbase.station_mark_at_node(
             st,
             fn() { st_info_c.get().map(fn(info) { info.address }).unwrap_or("") },
@@ -1162,7 +1163,3 @@ fn heading_words(d : Json?) -> String {
 /// Inline station mark + name slot inside a profile sidebar row's meta line.
 // kept across runs: a value (no field of it changes)
 let profile_side_station : @ui.Style = @ui.css("row gap=S1 align=ACenter")
-
-///|
-/// Max width of the station slot in a profile sidebar row's meta line (matching connects.mbt's `cn_station_max_w`).
-let profile_side_station_max_w : Double = 120.0
