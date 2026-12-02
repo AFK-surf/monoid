@@ -127,7 +127,8 @@ MoonBit harness.
 
 `tests/e2e/` holds the multi-station black-box suites restored from the deleted `station/test/mb-*` files with their
 assertions unchanged; `pion-station-main.yml`'s `station-host` job runs the cases the host passes, skipping by name
-those it does not do yet. The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
+those it does not do yet; `copies-named-data.test.ts`, on the same harness, has both stations' data directories named
+through links. The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
 Node and this host, a chat moved between a Node station and this host) run in its `station-host-engines` job, as does
 `whole-move-workspaces.test.ts`, whose member's door takes the mesh addon (STILLFAIL_MESH_NATIVE); Node's reader is
 given in the release's `main.js`, never as STILLFAIL_PION_READER, which the launcher takes for a front's.

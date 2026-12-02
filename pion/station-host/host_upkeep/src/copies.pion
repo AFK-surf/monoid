@@ -63,6 +63,8 @@ struct Keeping {
 
 struct Copies {
   data : String
+  // The data directory as it really is (`real_data`): what is read of this station's own is read from there.
+  real : String
   plane : host_mesh::PlaneInbox
   handle : CopiesHandle
   // Set once the station stops: nothing waited for goes on (`ask_place`, `export`).
@@ -109,8 +111,9 @@ struct Copies {
 
 pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, exports : Channel[ExportAsk]) -> CopiesHandle {
   let h = CopiesHandle::{wake:Channel::new(1),woken:AtomicInt::new(0),said:Mutex::new([]),replies:Mutex::new([]),stop:AtomicInt::new(0),disk_low:AtomicInt::new(0),peers:Channel::new(64),answers:Channel::new(128)}
-  let c = Copies::{data:data,plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],marks:[],want_transcripts:false,gather_at:-1L,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),next:0L}
-  spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => serve_replica(w,data,r,h); None => break } } })
+  let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],marks:[],want_transcripts:false,gather_at:-1L,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),next:0L}
+  let kept = kept_root(real_data(data))
+  spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => serve_replica(w,data,kept,r,h); None => break } } })
   spawn(s,fn() -> Unit {
     while true {
       match h.answers.recv() {
@@ -241,7 +244,8 @@ fn Copies::said(self : Copies, w : World, item : String, now : Int64) -> Unit {
       self.gather_transcripts(now)
     }
     "h" => match base_codec::json_parse(rest) {
-      Ok(j) => if jstr(j,"peer") == "" { self.hello(w) } else { self.heard(w,jstr(j,"peer"),jstr(j,"ws"),jtrue(j,"accept")) }
+      // (this station's taking copies changed: its disk looked at again soon while it is low)
+      Ok(j) => if jstr(j,"peer") == "" { if !jtrue(j,"accept") { self.disk_at = now + DISK_LOW_EVERY_MS }; self.hello(w) } else { self.heard(w,jstr(j,"peer"),jstr(j,"ws"),jtrue(j,"accept")) }
       Err(_) => ()
     }
     _ => ()
@@ -326,7 +330,7 @@ fn Copies::places_changed(self : Copies, w : World) -> Unit {
   self.places_tries = 0
   self.places_at = -1L
   self.placed = self.said
-  kept_forget_workspaces(self.data,self.workspaces)
+  kept_forget_workspaces(self.real,self.workspaces)
   for key in self.keeping.keys() {
     let parts = key.split("\n")
     if !station_common::str_array_contains(self.workspaces,parts[0]) || !station_common::str_array_contains(self.targets(parts[0]),parts[1]) {

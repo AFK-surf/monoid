@@ -62,12 +62,11 @@ fn replica_refusal(method : String, admitted : String, peer : String, request : 
 }
 
 // One request (peers.ts `serve`); the copies' thread is told of a station that said it is up (`replica.hello`).
-fn serve_replica(w : World, data : String, req : host_mesh::PeerRequest, h : CopiesHandle) -> Unit {
+fn serve_replica(w : World, data : String, root : String, req : host_mesh::PeerRequest, h : CopiesHandle) -> Unit {
   let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => { req.answer(Err("no such replica request")); return } }
   match replica_refusal(jstr(request, "method"), req.workspace, req.peer, request) { Some(why) => { req.answer(Err(why)); return }; None => () }
   let ws = jstr(request, "workspace")
   let origin = jstr(request, "origin")
-  let root = kept_root(data)
   let method = jstr(request, "method")
   if method == "replica.hello" {
     let accept = match base_codec::json_get(request, "acceptCopies") { Some(Bool(false)) => false; _ => true }

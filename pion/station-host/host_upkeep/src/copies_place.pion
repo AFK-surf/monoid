@@ -89,15 +89,22 @@ fn read_under(root : String, rel : String, most : Int) -> Result[Option[Bytes], 
 }
 
 // A file of this station's own (a batch of its copy, a file the export named), at most `most`, read as a kept one is:
-// from the data directory (else its own directory) a part at a time, no link followed; None where it is not there.
-// What is sent of it is checked by its hash as read.
-fn read_own(data : String, path : String, most : Int) -> Result[Option[Bytes], String] {
-  if path.starts_with(data + "/") { return read_under(data, path.slice(data.length() + 1, path.length()), most) }
-  let parts = path.split("/")
-  let name = parts[parts.length() - 1]
-  if name == "" || name == "." || name == ".." || path.length() == name.length() { return Err("not a file: " + path) }
-  read_under(path.slice(0, path.length() - name.length() - 1), name, most)
+// from the data directory as it really is (`real`, resolved once as the copies start, so a data directory named through
+// a link is read all the same) a part at a time, no link followed; one elsewhere (a chat's room outside it) from the
+// root by its real path. None where it is not there; what is sent of it is checked by its hash as read.
+fn read_own(data : String, real : String, path : String, most : Int) -> Result[Option[Bytes], String] {
+  if path.starts_with(data + "/") { return read_under(real, path.slice(data.length() + 1, path.length()), most) }
+  if path.starts_with(real + "/") { return read_under(real, path.slice(real.length() + 1, path.length()), most) }
+  match real_path(path) {
+    Some(r) if r.starts_with("/") && r.length() > 1 => read_under("/", r.slice(1, r.length()), most)
+    _ => if stat(path).kind == 0 { Ok(None) } else { Err("unreadable: " + path) }
+  }
 }
+
+// The data directory as it really is, a link in its name resolved (once, as the copies start).
+pub fn real_data(data : String) -> String { real_path(data).unwrap_or(data) }
+
+fn real_path(path : String) -> Option[String] { real(path) }
 
 // The names in a directory kept under `root`: none where it is not there; one that cannot be read (or is reached
 // through a link) is an error, never taken for an empty one (places.ts `#listStrict`).
