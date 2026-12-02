@@ -494,13 +494,14 @@ export class PersonalLock {
   /// to ask, then 我的其它设备都不在了 (`restart`), never 开启 again into the same refusal. Gone once a chain of theirs is
   /// seen or pinned.
   readonly #unheldOf = new Set<string>();
-  readonly #diskLoaded = new Set<string>();
   readonly #loaded = new Set<string>();
   readonly #loads = new Map<string, Deferred.Deferred<void>>();
-  /// Latest chains per station address from refusals before `sub` finished loading local state, applied once on load.
-  readonly #pendingRefusal = new Map<string, Map<string, Entry[][]>>();
-  /// Incremented on `forget(sub)` so an in-flight refusal cannot mutate state after forget completes.
-  readonly #forgetGen = new Map<string, number>();
+  /// The refusals told before what is kept of a person was read (`heardFrom`): one for each person, the latest chains
+  /// of each station that told them, by its address, all taken once it is read as a refusal told after is.
+  readonly #refusedEarly = new Map<string, Map<string, Entry[][]>>();
+  /// Each person's `forget`s, counted as one begins and as it ends (odd: one under way): what was read of them before
+  /// or during one is of the lock it let go of (`#forgotSince`).
+  readonly #forgets = new Map<string, number>();
   /// The roots of the chains this device left behind as it began anew, each person's: the stations may keep one still
   /// (they refused this device then, so the new chain reached only the cloud), and it is no lock begun elsewhere.
   readonly #left = new Map<string, Set<string>>();
@@ -651,8 +652,8 @@ export class PersonalLock {
   refresh(sub: string, at?: string, within?: Asked): Effect.Effect<LockRead | null, CoreError> {
     const env = this.#env;
     return Effect.gen({ self: this }, function* () {
-      const refreshForgetGen = this.#forgetGen.get(sub) ?? 0;
-      if (!this.#diskLoaded.has(sub)) {
+      if (!this.#loaded.has(sub)) {
+        const forgets = this.#forgets.get(sub) ?? 0;
         // (read together, not one after another: at a start each waits its turn on the host's disk behind whatever else is
         // read or written then, and the vaults' pages and cards wait on all of them; core.start `own_lock_ms`)
         const read = (key: string) => this.#read(key);
@@ -662,8 +663,10 @@ export class PersonalLock {
         );
         // (another refresh of this person read and took them meanwhile, and may have taken newer since: what was read here
         // is older, not put back over it)
-        if (!this.#diskLoaded.has(sub)) {
-          const said = kept === null ? null : (parseJson(kept) as Entry[] | null);
+        if (!this.#loaded.has(sub)) {
+          // (a `forget` begun meanwhile: the lock it let go of, read before it took it off the disk, is not put back)
+          const forgot = this.#forgotSince(sub, forgets);
+          const said = kept === null || forgot ? null : (parseJson(kept) as Entry[] | null);
           if (Array.isArray(said) && checkChain(said, sub) !== null) {
             this.#pinned.set(sub, said);
             const aside = parseJson(asideKept) as unknown;
@@ -680,7 +683,7 @@ export class PersonalLock {
             this.#stated.set(sub, kept.slice(-STATED_KEPT));
             for (const [h, as] of kept) if (!this.#shown.has(h)) this.#shown.set(h, as);
           }
-          const pm = parseJson(preregKept) as J;
+          const pm = (forgot ? null : parseJson(preregKept)) as J;
           if (pm && typeof pm === "object" && pm.v === 1 && pm.sub === sub && typeof pm.base === "string" && typeof pm.key === "string" && typeof pm.key_sig === "string") {
             const loadedPinned = this.#pinned.get(sub) ?? [];
             const onPinned = loadedPinned.length > 0 && checkChain(loadedPinned, sub)?.devices.has(pm.key) === true;
@@ -754,7 +757,7 @@ export class PersonalLock {
               this.#env.runner.fork(this.clearTofuRecovery(sub));
             }
           }
-          const wal = parseJson(walKept) as J;
+          const wal = (forgot ? null : parseJson(walKept)) as J;
           if (wal && typeof wal === "object" && wal.v === 1 && wal.sub === sub && typeof wal.ws === "string" && typeof wal.root === "string" && Array.isArray(wal.chain) && typeof wal.stage === "string") {
             const loadedPinned = this.#pinned.get(sub) ?? [];
             const rawStage = wal.stage as string;
@@ -801,7 +804,7 @@ export class PersonalLock {
           }
           if (id !== null) this.#myKey = fromUtf8(id);
           const pinnedRoot = this.#pinned.get(sub)?.[0] ? entryHash(this.#pinned.get(sub)![0]!) : null;
-          const pendingGen = parseJson(genesisKept) as J;
+          const pendingGen = (forgot ? null : parseJson(genesisKept)) as J;
           if (
             isObject(pendingGen)
             && isObject(pendingGen.entry)
@@ -819,49 +822,15 @@ export class PersonalLock {
           } else if (genesisKept !== null && pinnedRoot !== null) {
             this.#env.runner.fork(Effect.ignore(this.#write(genesisAs(sub), null)));
           }
-          this.#diskLoaded.add(sub);
-          const wakeLoaded = () => {
-            this.#loaded.add(sub);
-            const waiting = this.#loads.get(sub);
-            if (waiting !== undefined) {
-              this.#loads.delete(sub);
-              Deferred.doneUnsafe(waiting, Effect.void);
-            }
-            env.changed();
-          };
-          if ((this.#pendingRefusal.get(sub)?.size ?? 0) > 0) {
-            let done = this.#loads.get(sub);
-            if (done === undefined) {
-              done = Deferred.makeUnsafe<void>();
-              this.#loads.set(sub, done);
-            }
-            const drain = Effect.gen({ self: this }, function* () {
-              while (true) {
-                const pendingMap = this.#pendingRefusal.get(sub);
-                if (pendingMap === undefined || pendingMap.size === 0) break;
-                this.#pendingRefusal.delete(sub);
-                const pendingChains = [...pendingMap.values()].flat();
-                const pendingN = this.#nextHeard(sub);
-                const forgetGen = this.#forgetGen.get(sub) ?? 0;
-                yield* Effect.ignore(
-                  this.#applyHeardFrom(sub, pendingChains, pendingN, { deferBring: true, forgetGen }),
-                  { log: "Unhandled", message: "personal lock heard of a refusal" },
-                );
-              }
-            });
-            // Isolate load-time refusal application on `#env.runner` so interrupting the winning refresh never drops
-            // buffered refusals, keep `loaded(sub)`/`whenLoaded(sub)` pending until drained, and defer outbound
-            // `#bringPinned` I/O until after `whenLoaded` wakes.
-            this.#env.runner.fork(Effect.ensuring(drain, Effect.sync(wakeLoaded)));
-            yield* Deferred.await(done);
-          } else {
-            this.#pendingRefusal.delete(sub);
-            wakeLoaded();
+          this.#loaded.add(sub);
+          const waiting = this.#loads.get(sub);
+          if (waiting !== undefined) {
+            this.#loads.delete(sub);
+            Deferred.doneUnsafe(waiting, Effect.void);
           }
+          env.changed();
         }
       }
-      if (!this.#loaded.has(sub)) yield* this.whenLoaded(sub);
-      if ((this.#forgetGen.get(sub) ?? 0) !== refreshForgetGen) return null;
       const bound = (this.#pinned.get(sub)?.length ?? 0) > 0 ? within : undefined;
       // (a read and what is done with what it brings are one work, so that one past the wait is taken all the same)
       const step = <A>(work: Effect.Effect<A, CoreError>): Effect.Effect<A | typeof LATE, CoreError> =>
@@ -874,7 +843,6 @@ export class PersonalLock {
       let made: LockRead | null = null;
       const kept = stations === undefined ? false : yield* step(Effect.gen({ self: this }, function* () {
         const chains = yield* stations.read(sub, at);
-        if ((this.#forgetGen.get(sub) ?? 0) !== refreshForgetGen) return true;
         if (chains !== null) {
           this.#freshAnswered.set(sub, stations.freshAnswered?.(sub) ?? stations.answered?.(sub) ?? false);
           this.#recordCandidates(sub, chains, at === undefined);
@@ -885,10 +853,9 @@ export class PersonalLock {
         }
         return chains !== null;
       }));
-      if (kept !== false || (this.#forgetGen.get(sub) ?? 0) !== refreshForgetGen) return made;
+      if (kept !== false) return made;
       yield* step(Effect.gen({ self: this }, function* () {
         const said = (yield* env.cloud(sub, "GET", PATH, null)) as { entries?: Entry[] } | null;
-        if ((this.#forgetGen.get(sub) ?? 0) !== refreshForgetGen) return;
         let entries = Array.isArray(said?.entries) ? said.entries : [];
         const pinned = this.#pinned.get(sub) ?? [];
         if (pinned.length > 0 && entries.length > 0 && rootOf(entries) !== rootOf(pinned)) {
@@ -898,7 +865,6 @@ export class PersonalLock {
             env.cloud(sub, "GET", `${PATH}?root=${encodeURIComponent(rootOf(pinned))}`, null),
             () => null,
           )) as { entries?: Entry[] } | null;
-          if ((this.#forgetGen.get(sub) ?? 0) !== refreshForgetGen) return;
           const oldEntries = Array.isArray(oldGot?.entries) ? oldGot.entries : [];
           if (oldEntries.length > 0 && rootOf(oldEntries) === rootOf(pinned)) entries = oldEntries;
         }
@@ -1175,34 +1141,50 @@ export class PersonalLock {
     return this.#env.asked?.();
   }
 
-  #applyHeardFrom(sub: string, chains: Entry[][], n?: number, opts?: { deferBring?: boolean; forgetGen?: number }): Effect.Effect<void, CoreError> {
-    return Effect.suspend(() => {
-      if (opts?.forgetGen !== undefined && (this.#forgetGen.get(sub) ?? 0) !== opts.forgetGen) return Effect.void;
-      let best: { chain: Entry[]; more: Entry[] };
-      try {
-        this.#recordCandidates(sub, chains, false);
-        best = this.#best(sub, chains);
-      } catch {
+  /// The chains a station told (refusing this device): taken as a read of them is, once what is pinned here was read
+  /// (`whenLoaded`). Told before (its links open as it starts, the refusals coming first), they wait for it: no read
+  /// of the stations takes them after, as they refuse this device (the locks' side run, locks-moved: A, pinned on its
+  /// person's lock begun anew elsewhere, stayed `member` for good where it would be `replaced`). Those wait as one for
+  /// each person (`#refusedEarly`), the latest of each station's (`from`, its address; none told, none of it kept).
+  heardFrom(sub: string, chains: Entry[][], from = ""): Effect.Effect<void, CoreError> {
+    if (!this.#loaded.has(sub)) {
+      const had = this.#refusedEarly.get(sub);
+      if (had !== undefined) {
+        if (chains.length > 0) had.set(from, chains);
+        else had.delete(from);
         return Effect.void;
       }
-      return this.#heard(sub, best.chain, best.more, { chains, n: n ?? this.#nextHeard(sub), no: null }, opts);
+      if (chains.length === 0) return Effect.void;
+      this.#refusedEarly.set(sub, new Map([[from, chains]]));
+      return Effect.andThen(this.whenLoaded(sub), Effect.suspend(() => this.#heardEarly(sub)));
+    }
+    if (chains.length === 0) return Effect.void;
+    return Effect.suspend(() => this.#heardTold(sub, chains, this.#nextHeard(sub)));
+  }
+
+  /// What a station told of `sub`'s lock refusing this device, heard as the read numbered `n`.
+  #heardTold(sub: string, chains: Entry[][], n: number): Effect.Effect<void, CoreError> {
+    return Effect.suspend(() => {
+      this.#recordCandidates(sub, chains, false);
+      const { chain, more } = this.#best(sub, chains);
+      return this.#heard(sub, chain, more, { chains, n, no: null });
     });
   }
 
-  /// The chains a station told (refusing this device): taken as a read of them is once what is pinned here was read.
-  /// Refusals arriving before local load keep only the latest chains per station address (`from`) per `sub` (without
-  /// waiting fibers) and run once on load before `whenLoaded` wakes, so a newer read started on wake never loses to a
-  /// pre-load refusal and one station's word cannot discard another's.
-  heardFrom(sub: string, chains: Entry[][], from = ""): Effect.Effect<void, CoreError> {
-    if (chains.length === 0) return Effect.void;
-    return Effect.suspend(() => {
-      if (!this.#loaded.has(sub)) {
-        let byStation = this.#pendingRefusal.get(sub);
-        if (byStation === undefined) this.#pendingRefusal.set(sub, (byStation = new Map()));
-        byStation.set(from, chains);
-        return Effect.void;
-      }
-      return this.#applyHeardFrom(sub, chains);
+  /// The refusals told before what is kept of `sub` was read, each station's heard on its own, so that what one told
+  /// that does not hold keeps no other's from being taken. One of them pinning a lock here, those heard before it are
+  /// heard again: a removal one station told first is then chosen by fork choice over the older chain another told
+  /// after, never left only seen.
+  #heardEarly(sub: string): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      const early = this.#refusedEarly.get(sub);
+      if (early === undefined) return;
+      this.#refusedEarly.delete(sub);
+      const n = this.#nextHeard(sub);
+      const hear = Effect.forEach([...early.values()], (chains) => Effect.ignoreCause(this.#heardTold(sub, chains, n), { log: "Unhandled", message: "personal lock heard of a refusal" }), { discard: true });
+      const pinnedNone = (this.#pinned.get(sub)?.length ?? 0) === 0;
+      yield* hear;
+      if (pinnedNone && (this.#pinned.get(sub)?.length ?? 0) > 0) yield* hear;
     });
   }
 
@@ -1328,13 +1310,12 @@ export class PersonalLock {
   /// lock is no lock begun anew (`replaced`, which only a chain of another genesis is, `#seenBeside`). Where this
   /// device's own entry lost its place, it is not on the chain pinned: `outside` until it is put on again.
   /// While this device begins anew (`#beginning`) nothing is decided here: the genesis it signs is, as it lands.
-  #heard(sub: string, heard: Entry[], more: Entry[], from: Heard, opts?: { deferBring?: boolean; forgetGen?: number }): Effect.Effect<void, CoreError> {
+  #heard(sub: string, heard: Entry[], more: Entry[], from: Heard): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
-      const forgetGen = opts?.forgetGen ?? (this.#forgetGen.get(sub) ?? 0);
       // (read before anything is decided: no yield between the check of `#beginning` and what follows it)
+      const forgets = this.#forgets.get(sub) ?? 0;
       if (from.chains !== null && !this.#keepers.has(sub)) yield* this.#keepersKept(sub);
-      if ((this.#forgetGen.get(sub) ?? 0) !== forgetGen) return;
-      if (this.#beginning.has(sub)) return;
+      if (this.#beginning.has(sub) || this.#forgotSince(sub, forgets)) return;
       const stations = from.chains !== null;
       const stationChains = from.chains ?? [];
       // (a chain this device left behind as it began anew: none heard, so the one pinned is brought where it is not)
@@ -1351,29 +1332,22 @@ export class PersonalLock {
       if ((ofPinned && !grows && !behind) || (pinned.length > 0 && more.length > 0)) {
         const t = this.#chosen(sub, [...(ofPinned ? entries : []), ...more]);
         if (t !== null && t.changed) yield* this.#pin(sub, t.kept.entries, t.kept.aside);
-        if ((this.#forgetGen.get(sub) ?? 0) !== forgetGen) return;
         this.#seenBeside(sub, from);
         // (who was read behind on the chain pinned, or keeping none of it: brought it, as below)
         if (behind || entries.length === 0) {
           const now = this.#pinned.get(sub) ?? [];
-          if (stations) {
-            if (opts?.deferBring) this.#env.runner.fork(this.#bringPinned(sub, now, heard));
-            else yield* this.#bringPinned(sub, now, heard);
-          } else this.#env.runner.fork(Effect.ignore(this.#env.cloud(sub, "POST", PATH, { entries: now })));
+          if (stations) yield* this.#bringPinned(sub, now, heard);
+          else this.#env.runner.fork(Effect.ignore(this.#env.cloud(sub, "POST", PATH, { entries: now })));
         }
       } else if (grows) {
         if (entries.length > pinned.length) yield* this.#pin(sub, entries);
-        if ((this.#forgetGen.get(sub) ?? 0) !== forgetGen) return;
         this.#seenBeside(sub, from);
       } else if (pinned.length > 0) {
         // (none of it, behind on it, or a chain of another genesis: told as `#seenBeside` says)
         this.#seenBeside(sub, from);
         if (entries.length === 0 || behind) {
           // (the cloud, or the stations, lost it, never had it, or are behind on it: brought back)
-          if (stations) {
-            if (opts?.deferBring) this.#env.runner.fork(this.#bringPinned(sub, pinned, heard));
-            else yield* this.#bringPinned(sub, pinned, heard);
-          }
+          if (stations) yield* this.#bringPinned(sub, pinned, heard);
           // (forked, never waited on: what the cloud keeps is for the devices from before, and counts for nothing here)
           else this.#env.runner.fork(Effect.ignore(this.#env.cloud(sub, "POST", PATH, { entries: pinned })));
         }
@@ -1405,7 +1379,6 @@ export class PersonalLock {
               || curWal.root !== wal.root
               || (this.#pinned.get(sub)?.length ?? 0) > 0
               || this.#beginning.has(sub)
-              || (this.#forgetGen.get(sub) ?? 0) !== forgetGen
               || this.#hasCompetingCandidate(sub, curWal.root)
             ) {
               return;
@@ -1788,7 +1761,7 @@ export class PersonalLock {
   #leave(sub: string, roots: string[]): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
       const now = this.root(sub);
-      const had = this.#left.get(sub) ?? (this.#diskLoaded.has(sub) ? new Set<string>() : yield* this.#leftKept(sub));
+      const had = this.#left.get(sub) ?? (this.#loaded.has(sub) ? new Set<string>() : yield* this.#leftKept(sub));
       const left = new Set([...had, ...roots].filter((r) => r !== now));
       this.#left.set(sub, left);
       if (left.size === had.size && [...left].every((r) => had.has(r))) return;
@@ -3721,7 +3694,9 @@ export class PersonalLock {
       if (this.#env.host.secureAsk) yield* Effect.catch(this.#env.host.secureAsk(reason), (e) => (e.message === "no_device_lock" ? Effect.void : Effect.fail(CoreError.refused(e, "lock_refused"))));
       // Serialize WAL retirement + pin/storage wipe under `#recoveryLock(sub)` so a late `beginBatch` receipt can
       // never interleave `#tookAll` / `#pin` after `forget()` clears `#pinned` and retires the WAL.
-      yield* this.#recoveryLock(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+      yield* this.#recoveryLock(sub).withPermits(1)(Effect.ensuring(Effect.gen({ self: this }, function* () {
+        this.#forgets.set(sub, (this.#forgets.get(sub) ?? 0) + 1);
+        this.#refusedEarly.delete(sub);
         yield* this.#retireTofuWalDurableUnlocked(sub);
         this.#pinned.delete(sub);
         this.#aside.delete(sub);
@@ -3734,17 +3709,20 @@ export class PersonalLock {
         // or an adversary root carrying this device's old pre-registration public key.
         this.#prereg.delete(sub);
         this.#candidates.delete(sub);
-        this.#pendingRefusal.delete(sub);
-        this.#forgetGen.set(sub, (this.#forgetGen.get(sub) ?? 0) + 1);
         this.#clearCandidateCache(sub);
         yield* Effect.mapError(this.#write(keptAs(sub), null), asCoreError);
         yield* Effect.ignore(this.#write(asideAs(sub), null));
         yield* Effect.ignore(this.#write(genesisAs(sub), null));
         yield* Effect.ignore(this.#write(preregMetaAs(sub), null));
         this.#env.changed();
-      }));
+      }), Effect.sync(() => void this.#forgets.set(sub, (this.#forgets.get(sub) ?? 0) + 1))));
       return null;
     });
+  }
+
+  /// Whether a `forget` of `sub` began since its count was `was` (`#forgets`), or one was under way then.
+  #forgotSince(sub: string, was: number): boolean {
+    return was % 2 === 1 || (this.#forgets.get(sub) ?? 0) !== was;
   }
 
   /// All this person's devices lost but this one or a new one: a new lock, in the place of the one the cloud has. The

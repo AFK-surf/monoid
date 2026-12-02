@@ -955,423 +955,296 @@ test("a genesis refused by the cloud's copy while the stations keep chains: the 
   }
 });
 
-test("a pre-load refusal does not drop a newer read started on wake", async () => {
-  const x = device("x");
-  await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
-  const a = x.lock.pinnedOf(SUB) as Entry[];
-  const y = device("y");
-  await y.runner.run(y.lock.signGrant(SUB, body(), "why"));
-  const b = y.lock.pinnedOf(SUB) as Entry[];
+// Refusals told before what a device keeps of its person's lock is read (`heardFrom`, `#refusedEarly`): one waits for
+// each person, the latest chains of each station that told them, each heard on its own as a refusal told after is.
 
-  const host = new FakeHost();
-  host.appKeys = true;
-  host.randomBytes = (u: Uint8Array) => void u.fill(0x6e);
-  const sealed = new Map<string, Uint8Array>();
-  host.secureSet = (key: string, value: Uint8Array) => Effect.sync(() => void sealed.set(key, value));
-  host.secureGet = (key: string) => Effect.succeed(sealed.get(key) ?? null);
-  host.secureAsk = () => Effect.void;
-  const runner = new Runner(host.time.clock);
-
-  const loadGate = Deferred.makeUnsafe<void>();
-  let holdLoad = true;
-  const origGet = host.storageGet.bind(host);
+/// `host`'s read of the lock it keeps, read as asked but answered only once `open()` is called.
+function holdLoad(host: InstanceType<typeof FakeHost>) {
+  const gate = Deferred.makeUnsafe<void>();
+  let held = true;
+  const get = host.storageGet.bind(host);
   host.storageGet = (key: string) => {
-    if (holdLoad && key.startsWith("personal-lock-")) {
-      holdLoad = false;
-      return Effect.andThen(Deferred.await(loadGate), origGet(key));
-    }
-    return origGet(key);
+    if (!held || key !== `personal-lock-${hex(utf8(SUB))}`) return get(key);
+    held = false;
+    return Effect.flatMap(get(key), (v) => Effect.as(Deferred.await(gate), v));
   };
+  return () => Deferred.doneUnsafe(gate, Effect.void);
+}
 
-  let reads = 0;
-  const stEnv = {
-    read: () => {
-      reads++;
-      if (reads === 1) return Effect.succeed(null);
-      return Effect.andThen(laterSleep(50), Effect.succeed([b] as Entry[][]));
-    },
-    answered: () => true,
-    words: () => ({ required: ["st1"], said: new Map([["st1", reads >= 2 ? [b] : [a]]]), listed: ["st1"] }),
-    bring: () => Effect.succeed(1),
-  };
-  const n = new PersonalLock({
-    host,
+/// Device `d` started again on its host, its stations saying `said` (by address) and answering no read (they refuse
+/// it), what it keeps read only once `open()`; `tell`, a station's refusal (views/lock.ts `heardRefused`).
+function reopened(d: ReturnType<typeof device>, said: [string, Entry[][]][], over: Record<string, unknown> = {}) {
+  const runner = new Runner(d.host.time.clock);
+  const open = holdLoad(d.host);
+  const lock = new PersonalLock({
+    host: d.host,
     runner,
-    cloud: () => Effect.succeed({ entries: [] }) as import("effect").Effect.Effect<unknown, CoreErrorT>,
-    device: () => Effect.succeed("6e".repeat(32)),
-    label: () => "n",
-    changed: () => {},
-    stations: stEnv as never,
-  });
-  try {
-    let initialDone = false;
-    let wakeDone = false;
-    runner.fork(Effect.ensuring(Effect.ignore(n.refresh(SUB)), Effect.sync(() => void (initialDone = true))));
-    await host.time.pass(1);
-    assert.equal(n.loaded(SUB), false);
-
-    // A wake-triggered read waits on whenLoaded BEFORE a pre-load refusal arrives.
-    runner.fork(Effect.ensuring(Effect.ignore(Effect.andThen(n.whenLoaded(SUB), n.refresh(SUB))), Effect.sync(() => void (wakeDone = true))));
-    runner.fork(Effect.ignore(n.heardFrom(SUB, [a])));
-    await host.time.pass(1);
-    assert.equal(n.loaded(SUB), false);
-
-    Deferred.doneUnsafe(loadGate, Effect.void);
-    await host.time.passUntil(1_000, () => initialDone && wakeDone);
-    assert.deepEqual(n.approvers(SUB).map((d) => d.id), [y.id]);
-  } finally {
-    runner.shutdown();
-    x.runner.shutdown();
-    y.runner.shutdown();
-  }
-});
-
-test("multiple pre-load refusals keep only the latest per sub without waiting on load", async () => {
-  const x = device("x");
-  await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
-  const a = x.lock.pinnedOf(SUB) as Entry[];
-  const y = device("y");
-  await y.runner.run(y.lock.signGrant(SUB, body(), "why"));
-  const b = y.lock.pinnedOf(SUB) as Entry[];
-
-  const host = new FakeHost();
-  host.appKeys = true;
-  host.randomBytes = (u: Uint8Array) => void u.fill(0x6e);
-  const sealed = new Map<string, Uint8Array>();
-  host.secureSet = (key: string, value: Uint8Array) => Effect.sync(() => void sealed.set(key, value));
-  host.secureGet = (key: string) => Effect.succeed(sealed.get(key) ?? null);
-  host.secureAsk = () => Effect.void;
-  const runner = new Runner(host.time.clock);
-
-  const loadGate = Deferred.makeUnsafe<void>();
-  let holdLoad = true;
-  const origGet = host.storageGet.bind(host);
-  host.storageGet = (key: string) => {
-    if (holdLoad && key.startsWith("personal-lock-")) {
-      holdLoad = false;
-      return Effect.andThen(Deferred.await(loadGate), origGet(key));
-    }
-    return origGet(key);
-  };
-
-  const n = new PersonalLock({
-    host,
-    runner,
-    cloud: () => Effect.succeed({ entries: [] }) as import("effect").Effect.Effect<unknown, CoreErrorT>,
-    device: () => Effect.succeed("6e".repeat(32)),
-    label: () => "n",
+    cloud: d.cloud.call,
+    device: () => Effect.succeed(d.id),
+    label: () => "again",
     changed: () => {},
     stations: {
       read: () => Effect.succeed(null),
       answered: () => true,
-      words: () => ({ required: ["st1"], said: new Map(), listed: ["st1"] }),
+      words: () => ({ required: said.map(([a]) => a), said: new Map(said), listed: said.map(([a]) => a) }),
       bring: () => Effect.succeed(1),
     } as never,
+    ...over,
   });
-  try {
-    let loaded = false;
-    runner.fork(Effect.ensuring(Effect.ignore(n.refresh(SUB)), Effect.sync(() => void (loaded = true))));
-    await host.time.pass(1);
-    assert.equal(n.loaded(SUB), false);
+  const at = { loaded: false, telling: 0 };
+  const refresh = runner.fork(Effect.ensuring(Effect.ignore(lock.refresh(SUB)), Effect.sync(() => void (at.loaded = true))));
+  const tell = (from: string, chains: Entry[][]) => {
+    at.telling++;
+    runner.fork(Effect.ensuring(Effect.ignore(lock.heardFrom(SUB, chains, from)), Effect.sync(() => void at.telling--)));
+  };
+  const settle = () => d.host.time.passUntil(1_000, () => at.loaded && at.telling === 0);
+  return { runner, lock, open, tell, settle, refresh, telling: () => at.telling };
+}
 
-    // Both refusals resolve immediately before load completes and keep only the latest chains per sub.
-    await runner.run(n.heardFrom(SUB, [a]));
-    await runner.run(n.heardFrom(SUB, [b]));
-    assert.equal(n.loaded(SUB), false);
-    assert.equal(loaded, false);
-
-    Deferred.doneUnsafe(loadGate, Effect.void);
-    await host.time.passUntil(1_000, () => loaded);
-    assert.deepEqual(n.approvers(SUB).map((d) => d.id), [y.id]);
-  } finally {
-    runner.shutdown();
-    x.runner.shutdown();
-    y.runner.shutdown();
-  }
-});
-
-test("pre-load refusals keep the latest chains per station so an older prefix from another station does not drop a signed device removal", async () => {
-  const st = stations();
-  const x = device("x", st);
+/// Device d let in to x's lock, then taken off it by x: the chain with d on it, and the one after it taking d off.
+/// `join`: d pinned the first (else it never heard of it, nothing pinned).
+async function takenOff(join: boolean) {
+  const x = device("x");
   await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
-  const d = device("d", st);
+  const d = device("d");
   await d.runner.run(d.lock.refresh(SUB));
   const dKey = await d.runner.run(d.lock.makeKey());
   const withD = await x.runner.run(x.lock.addDevice(SUB, { key: dKey, id: d.id, label: "d" }, "why"));
-  await d.runner.run(d.lock.joined(SUB, withD));
-  assert.equal(d.lock.standing(SUB), "member");
-
+  if (join) await d.runner.run(d.lock.joined(SUB, withD));
   await x.runner.run(x.lock.removeDevice(SUB, dKey, "why"));
   const removal = x.lock.pinnedOf(SUB) as Entry[];
+  assert.ok(removal.length > withD.length);
+  return { x, d, withD, removal, xKey: x.lock.keyId(SUB)! };
+}
 
-  const runner = new Runner(d.host.time.clock);
-  const loadGate = Deferred.makeUnsafe<void>();
-  let holdLoad = true;
-  const origGet = d.host.storageGet.bind(d.host);
-  d.host.storageGet = (key: string) => {
-    if (holdLoad && key === `personal-lock-${hex(utf8(SUB))}`) {
-      holdLoad = false;
-      return Effect.andThen(Deferred.await(loadGate), origGet(key));
-    }
-    return origGet(key);
-  };
-  const again = new PersonalLock({
-    host: d.host,
-    runner,
-    cloud: d.cloud.call,
-    device: () => Effect.succeed(d.id),
-    label: () => "d",
-    changed: () => {},
+/// Two locks of their own geneses, begun by x and by y: their chains.
+async function twoGeneses() {
+  const x = device("x");
+  await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
+  const y = device("y");
+  await y.runner.run(y.lock.signGrant(SUB, body(), "why"));
+  x.runner.shutdown();
+  y.runner.shutdown();
+  return { a: x.lock.pinnedOf(SUB) as Entry[], b: y.lock.pinnedOf(SUB) as Entry[], x, y };
+}
+
+test("a refusal told before the load is numbered before what waits on the load wakes: a read begun then is not dropped by it", async () => {
+  const { a, b, y } = await twoGeneses();
+  let reads = 0;
+  const n = device("n");
+  const r = reopened(n, [], {
     stations: {
-      read: () => Effect.succeed(null),
+      read: () => (++reads === 1 ? Effect.succeed(null) : Effect.andThen(laterSleep(50), Effect.succeed([b]))),
       answered: () => true,
-      words: () => ({ required: ["ws/stA", "ws/stB"], said: new Map([["ws/stA", [removal]], ["ws/stB", [withD]]]), listed: ["ws/stA", "ws/stB"] }),
+      words: () => ({ required: ["st1"], said: new Map([["st1", reads >= 2 ? [b] : [a]]]), listed: ["st1"] }),
       bring: () => Effect.succeed(1),
-    } as never,
+    },
   });
   try {
-    let loaded = false;
-    runner.fork(Effect.ensuring(Effect.ignore(again.refresh(SUB)), Effect.sync(() => void (loaded = true))));
-    await d.host.time.pass(1);
-    assert.equal(again.loaded(SUB), false);
-
-    // Station A reports the signed removal; station B then reports the older prefix before load finishes.
-    await runner.run(again.heardFrom(SUB, [removal], "ws/stA"));
-    await runner.run(again.heardFrom(SUB, [withD], "ws/stB"));
-
-    Deferred.doneUnsafe(loadGate, Effect.void);
-    await d.host.time.passUntil(1_000, () => loaded);
-    assert.equal(again.standing(SUB), "outside");
-    assert.equal(again.pinnedOf(SUB)?.length, removal.length);
+    let woke = false;
+    // (a read waiting on the load, there before the refusal is told)
+    r.tell("st1", [a]);
+    await n.host.time.pass(1);
+    r.runner.fork(Effect.ensuring(Effect.ignore(Effect.andThen(r.lock.whenLoaded(SUB), r.lock.refresh(SUB))), Effect.sync(() => void (woke = true))));
+    await n.host.time.pass(1);
+    await n.host.time.pass(1);
+    r.open();
+    await r.settle();
+    await n.host.time.passUntil(1_000, () => woke);
+    assert.deepEqual(r.lock.approvers(SUB).map((d) => d.id), [y.id]);
   } finally {
-    runner.shutdown();
+    r.runner.shutdown();
+    n.runner.shutdown();
+  }
+});
+
+test("refusals told before the load: one waits for the person, the others return at once, and a station's latest chains replace its earlier ones", async () => {
+  const { a, b, y } = await twoGeneses();
+  const n = device("n");
+  const r = reopened(n, [["st1", [b]]]);
+  try {
+    r.tell("st1", [a]);
+    await n.host.time.pass(1);
+    // (no wait on the load for the second, nor for none told)
+    await r.runner.run(r.lock.heardFrom(SUB, [b], "st1"));
+    await r.runner.run(r.lock.heardFrom(SUB, [], "st2"));
+    assert.equal(r.lock.loaded(SUB), false);
+    assert.equal(r.telling(), 1);
+    r.open();
+    await r.settle();
+    assert.deepEqual(r.lock.approvers(SUB).map((d) => d.id), [y.id]);
+  } finally {
+    r.runner.shutdown();
+    n.runner.shutdown();
+  }
+});
+
+test("pinned, a station telling its removal and another the older chain before the load: the removal is taken, outside", async () => {
+  const { x, d, withD, removal } = await takenOff(true);
+  assert.equal(d.lock.standing(SUB), "member");
+  const r = reopened(d, [["ws/stA", [removal]], ["ws/stB", [withD]]]);
+  try {
+    r.tell("ws/stA", [removal]);
+    r.tell("ws/stB", [withD]);
+    r.open();
+    await r.settle();
+    assert.equal(r.lock.pinnedOf(SUB).length, removal.length);
+    assert.equal(r.lock.standing(SUB), "outside");
+  } finally {
+    r.runner.shutdown();
     d.runner.shutdown();
     x.runner.shutdown();
   }
 });
 
-test("a malformed pre-load refusal never strands whenLoaded waiters", async () => {
-  const host = new FakeHost();
-  const runner = new Runner(host.time.clock);
-  const loadGate = Deferred.makeUnsafe<void>();
-  let holdLoad = true;
-  const origGet = host.storageGet.bind(host);
-  host.storageGet = (key: string) => {
-    if (holdLoad && key === `personal-lock-${hex(utf8(SUB))}`) {
-      holdLoad = false;
-      return Effect.andThen(Deferred.await(loadGate), origGet(key));
-    }
-    return origGet(key);
-  };
-  const n = new PersonalLock({
-    host,
-    runner,
-    cloud: () => Effect.succeed({ entries: [] }) as import("effect").Effect.Effect<unknown, CoreErrorT>,
-    device: () => Effect.succeed("6e".repeat(32)),
-    label: () => "n",
-    changed: () => {},
-    stations: {
-      read: () => Effect.succeed(null),
-      answered: () => true,
-      words: () => ({ required: ["st1"], said: new Map(), listed: ["st1"] }),
-      bring: () => Effect.succeed(1),
-    } as never,
-  });
+test("pinned, one station telling a chain that does not hold before another tells its removal: the removal is still taken, and the waiters woken", async () => {
+  const { x, d, removal } = await takenOff(true);
+  const r = reopened(d, [["ws/stA", [removal]]]);
   try {
-    let loaded = false;
     let woke = false;
-    runner.fork(Effect.ensuring(Effect.ignore(n.refresh(SUB)), Effect.sync(() => void (loaded = true))));
-    runner.fork(Effect.andThen(n.whenLoaded(SUB), Effect.sync(() => void (woke = true))));
-    await host.time.pass(1);
-
-    await runner.run(n.heardFrom(SUB, [[null as unknown as Entry]], "ws/st1"));
-    Deferred.doneUnsafe(loadGate, Effect.void);
-    await host.time.passUntil(1_000, () => loaded && woke);
-    assert.equal(n.loaded(SUB), true);
+    r.runner.fork(Effect.andThen(r.lock.whenLoaded(SUB), Effect.sync(() => void (woke = true))));
+    r.tell("ws/stB", [[null as unknown as Entry]]);
+    r.tell("ws/stA", [removal]);
+    r.open();
+    await r.settle();
     assert.equal(woke, true);
+    assert.equal(r.lock.pinnedOf(SUB).length, removal.length);
+    assert.equal(r.lock.standing(SUB), "outside");
   } finally {
-    runner.shutdown();
+    r.runner.shutdown();
+    d.runner.shutdown();
+    x.runner.shutdown();
   }
 });
 
-test("interrupting the winning refresh while applying a pre-load refusal still completes the replacement and wakes waiters", async () => {
+test("nothing pinned, vouched for, a station telling the removal of this device before another tells the older chain with it on: the older is not what it goes by", async () => {
+  const { x, d, withD, removal, xKey } = await takenOff(false);
+  assert.equal(d.lock.standing(SUB), "none");
+  const r = reopened(d, [["ws/stA", [removal]], ["ws/stB", [withD]]], { vouchers: () => new Set([xKey]) });
+  try {
+    r.tell("ws/stA", [removal]);
+    r.tell("ws/stB", [withD]);
+    r.open();
+    await r.settle();
+    assert.equal(r.lock.root(SUB), entryHash(removal[0]!));
+    assert.equal(r.lock.pinnedOf(SUB).length, removal.length);
+    assert.equal(r.lock.standing(SUB), "outside");
+  } finally {
+    r.runner.shutdown();
+    d.runner.shutdown();
+    x.runner.shutdown();
+  }
+});
+
+test("a station telling none after it told a chain before the load: what it told before is not heard", async () => {
+  const { a, b, y } = await twoGeneses();
+  const n = device("n");
+  const r = reopened(n, [["st2", [b]], ["st1", []]]);
+  try {
+    r.tell("st2", [b]);
+    r.tell("st1", [a]);
+    r.tell("st1", []);
+    r.open();
+    await r.settle();
+    assert.deepEqual(r.lock.approvers(SUB).map((d) => d.id), [y.id]);
+  } finally {
+    r.runner.shutdown();
+    n.runner.shutdown();
+  }
+});
+
+test("the refresh that loads interrupted: the refusals told before it are still heard, replaced", async () => {
   const w = await twoLocks();
   const { d, x } = w;
   await d.runner.run(d.lock.refresh(SUB));
-  const runner = new Runner(d.host.time.clock);
-  const loadGate = Deferred.makeUnsafe<void>();
-  const keepersGate = Deferred.makeUnsafe<void>();
-  let holdLoad = true;
-  let keepersAsked = false;
-  const origGet = d.host.storageGet.bind(d.host);
-  d.host.storageGet = (key: string) => {
-    if (holdLoad && key === `personal-lock-${hex(utf8(SUB))}`) {
-      holdLoad = false;
-      return Effect.andThen(Deferred.await(loadGate), origGet(key));
-    }
-    if (key === `personal-lock-keepers-${hex(utf8(SUB))}`) {
-      keepersAsked = true;
-      return Effect.andThen(Deferred.await(keepersGate), origGet(key));
-    }
-    return origGet(key);
-  };
-  const again = new PersonalLock({
-    host: d.host,
-    runner,
-    cloud: d.cloud.call,
-    device: () => Effect.succeed(d.id),
-    label: () => "d",
-    changed: () => {},
-    stations: {
-      read: () => Effect.succeed(null),
-      answered: () => true,
-      words: () => ({ required: ["st1", "st2"], said: new Map([["st1", [w.a]], ["st2", [w.a]]]), listed: ["st1", "st2"] }),
-      bring: () => Effect.succeed(1),
-    } as never,
-  });
+  const r = reopened(d, [["st1", [w.a]], ["st2", [w.a]]]);
   try {
-    let woke = false;
-    const fib = runner.fork(Effect.ignore(again.refresh(SUB)));
-    runner.fork(Effect.andThen(again.whenLoaded(SUB), Effect.sync(() => void (woke = true))));
-    await d.host.time.pass(1);
-
-    await runner.run(again.heardFrom(SUB, [w.a], "ws/st1"));
-    Deferred.doneUnsafe(loadGate, Effect.void);
-    await d.host.time.passUntil(1_000, () => keepersAsked);
-
-    runner.interrupt(fib);
-    await d.host.time.pass(1);
-    assert.equal(woke, false);
-
-    Deferred.doneUnsafe(keepersGate, Effect.void);
-    await d.host.time.passUntil(1_000, () => woke);
-    assert.equal(again.standing(SUB), "replaced");
+    r.tell("st1", [w.a]);
+    r.tell("st2", [w.a]);
+    r.open();
+    await d.host.time.passUntil(1_000, () => r.lock.loaded(SUB));
+    r.runner.interrupt(r.refresh);
+    await d.host.time.passUntil(1_000, () => r.telling() === 0);
+    assert.equal(r.lock.standing(SUB), "replaced");
   } finally {
-    runner.shutdown();
+    r.runner.shutdown();
     d.runner.shutdown();
     x.runner.shutdown();
   }
 });
 
-test("outbound bringPinned triggered by a pre-load behind prefix does not block whenLoaded", async () => {
+test("a refusal told before the load, behind on the chain pinned: the chain is brought, and what waits on the load is not held by it", async () => {
   const x = device("x");
   await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
   const prefix = x.lock.pinnedOf(SUB) as Entry[];
   const y = device("y");
   const yKey = await y.runner.run(y.lock.makeKey());
   await x.runner.run(x.lock.addDevice(SUB, { key: yKey, id: y.id, label: "y" }, "why"));
-
-  const runner = new Runner(x.host.time.clock);
-  const loadGate = Deferred.makeUnsafe<void>();
-  const bringGate = Deferred.makeUnsafe<number>();
-  let holdLoad = true;
-  let bringStarted = false;
-  const origGet = x.host.storageGet.bind(x.host);
-  x.host.storageGet = (key: string) => {
-    if (holdLoad && key === `personal-lock-${hex(utf8(SUB))}`) {
-      holdLoad = false;
-      return Effect.andThen(Deferred.await(loadGate), origGet(key));
-    }
-    return origGet(key);
-  };
-  const again = new PersonalLock({
-    host: x.host,
-    runner,
-    cloud: x.cloud.call,
-    device: () => Effect.succeed(x.id),
-    label: () => "x",
-    changed: () => {},
+  const bringing = Deferred.makeUnsafe<number>();
+  let brought = false;
+  const r = reopened(x, [["st1", [prefix]]], {
     stations: {
       read: () => Effect.succeed(null),
       answered: () => true,
       words: () => ({ required: ["st1"], said: new Map([["st1", [prefix]]]), listed: ["st1"] }),
-      bring: () => {
-        bringStarted = true;
-        return Deferred.await(bringGate);
-      },
-    } as never,
+      bring: () => ((brought = true), Deferred.await(bringing)),
+    },
   });
   try {
     let woke = false;
-    runner.fork(Effect.ignore(again.refresh(SUB)));
-    runner.fork(Effect.andThen(again.whenLoaded(SUB), Effect.sync(() => void (woke = true))));
-    await x.host.time.pass(1);
-
-    await runner.run(again.heardFrom(SUB, [prefix], "ws/st1"));
-    Deferred.doneUnsafe(loadGate, Effect.void);
-    await x.host.time.passUntil(1_000, () => woke && bringStarted);
-    assert.equal(woke, true);
-    assert.equal(bringStarted, true);
+    r.runner.fork(Effect.andThen(r.lock.whenLoaded(SUB), Effect.sync(() => void (woke = true))));
+    r.tell("st1", [prefix]);
+    r.open();
+    await x.host.time.passUntil(1_000, () => woke && brought);
   } finally {
-    Deferred.doneUnsafe(bringGate, Effect.succeed(0));
-    runner.shutdown();
+    Deferred.doneUnsafe(bringing, Effect.succeed(0));
+    r.runner.shutdown();
     x.runner.shutdown();
     y.runner.shutdown();
   }
 });
 
-test("calling forget while a pre-load refusal awaits keepers prevents the resumed refusal from recording seen or repinning", async () => {
+test("forgotten while a refusal told before the load waits on what is kept of the stations: nothing of it is put back", async () => {
   const w = await twoLocks();
   const { d, x } = w;
   await d.runner.run(d.lock.refresh(SUB));
-  const runner = new Runner(d.host.time.clock);
-  const loadGate = Deferred.makeUnsafe<void>();
-  const keepersGate = Deferred.makeUnsafe<void>();
-  let holdLoad = true;
-  let keepersAsked = false;
-  const origGet = d.host.storageGet.bind(d.host);
-  d.host.storageGet = (key: string) => {
-    if (holdLoad && key === `personal-lock-${hex(utf8(SUB))}`) {
-      holdLoad = false;
-      return Effect.andThen(Deferred.await(loadGate), origGet(key));
-    }
-    if (key === `personal-lock-keepers-${hex(utf8(SUB))}`) {
-      keepersAsked = true;
-      return Effect.andThen(Deferred.await(keepersGate), origGet(key));
-    }
-    return origGet(key);
-  };
-  const again = new PersonalLock({
-    host: d.host,
-    runner,
-    cloud: d.cloud.call,
-    device: () => Effect.succeed(d.id),
-    label: () => "d",
-    changed: () => {},
-    stations: {
-      read: () => Effect.succeed(null),
-      answered: () => true,
-      words: () => ({ required: ["st1"], said: new Map([["st1", [w.a]]]), listed: ["st1"] }),
-      bring: () => Effect.succeed(1),
-    } as never,
-  });
+  const keepers = Deferred.makeUnsafe<void>();
+  let asked = false;
+  const get = d.host.storageGet.bind(d.host);
+  d.host.storageGet = (key: string) => (key === `personal-lock-keepers-${hex(utf8(SUB))}` ? ((asked = true), Effect.andThen(Deferred.await(keepers), get(key))) : get(key));
+  const r = reopened(d, [["st1", [w.a]]]);
   try {
-    runner.fork(Effect.ignore(again.refresh(SUB)));
-    await d.host.time.pass(1);
-    await runner.run(again.heardFrom(SUB, [w.a], "ws/st1"));
-
-    Deferred.doneUnsafe(loadGate, Effect.void);
-    await d.host.time.passUntil(1_000, () => keepersAsked);
-
-    assert.equal(again.loaded(SUB), false);
-    let lateWaiterWoke = false;
-    runner.fork(Effect.andThen(again.whenLoaded(SUB), Effect.sync(() => void (lateWaiterWoke = true))));
-    await d.host.time.pass(1);
-    assert.equal(lateWaiterWoke, false);
-
-    await runner.run(again.forget(SUB, "why"));
-    Deferred.doneUnsafe(keepersGate, Effect.void);
-    await d.host.time.pass(10);
-
-    assert.equal(again.loaded(SUB), true);
-    assert.equal(lateWaiterWoke, true);
-    assert.equal(again.standing(SUB), "none");
-    assert.equal(again.root(SUB), null);
-    assert.equal(again.elsewhere(SUB), null);
-    assert.equal(again.approvers(SUB).length, 0);
+    r.tell("st1", [w.a]);
+    r.open();
+    await d.host.time.passUntil(1_000, () => asked);
+    await r.runner.run(r.lock.forget(SUB, "why"));
+    Deferred.doneUnsafe(keepers, Effect.void);
+    await r.settle();
+    assert.equal(r.lock.standing(SUB), "none");
+    assert.equal(r.lock.root(SUB), null);
+    assert.equal(r.lock.elsewhere(SUB), null);
+    assert.equal(r.lock.approvers(SUB).length, 0);
   } finally {
-    runner.shutdown();
+    r.runner.shutdown();
     d.runner.shutdown();
     x.runner.shutdown();
+  }
+});
+
+test("forgotten while what the device keeps is being read: the lock read before it is not pinned again", async () => {
+  const d = device("d");
+  await d.runner.run(d.lock.signGrant(SUB, body(), "why"));
+  assert.equal(d.lock.standing(SUB), "member");
+  const r = reopened(d, [], { cloud: () => Effect.succeed({ entries: [] }) });
+  try {
+    await d.host.time.pass(1);
+    await r.runner.run(r.lock.forget(SUB, "why"));
+    r.open();
+    await r.settle();
+    assert.equal(r.lock.root(SUB), null);
+    assert.equal(r.lock.standing(SUB), "none");
+  } finally {
+    r.runner.shutdown();
+    d.runner.shutdown();
   }
 });
