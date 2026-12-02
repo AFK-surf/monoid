@@ -140,7 +140,7 @@ fn VaultDoor::route_with(
       let done = if rest == "/grants" {
         self.actor.approve_locked(m.workspace, home, m.sub, lock, body, now_ms / 1000L)
       } else {
-        self.actor.deny_locked(m.workspace, m.sub, lock, body)
+        self.actor.deny_locked(m.workspace, m.sub, lock, body, viewer_email=m.email, now=now_ms / 1000L)
       }
       return match done {
         Ok(_) => (200, "{\"ok\":true}")

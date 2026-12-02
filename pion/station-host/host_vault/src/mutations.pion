@@ -102,7 +102,7 @@ fn merge_fields(staged : base_codec::Json, given : base_codec::Json) -> base_cod
 
 // Resolves an existing item for secret_describe / secret_delete across BOTH
 // plain library (`vault_plain`) and security-mode encrypted vaults (`vault_items` JOIN `vaults`).
-// Returns (vault_id, item_id, current_name, current_about).
+// Returns (vault_id, item_id, current_name, current_about, primary_mode).
 fn resolve_item_for_mutation(
   db : sql_db::Db,
   ws : String,
@@ -110,7 +110,7 @@ fn resolve_item_for_mutation(
   owner_sub : String,
   wanted : String,
   is_plain : Bool,
-) -> Result[(String, String, String, String), GrantError] {
+) -> Result[(String, String, String, String, String), GrantError] {
   if is_plain {
     let rows = match db.all(
       "SELECT id, body FROM vault_plain WHERE ws=? AND owner<>'' AND LOWER(owner)=? AND COALESCE(json_extract(body,'$.deleted'),0)=0 ORDER BY id",
@@ -125,8 +125,10 @@ fn resolve_item_for_mutation(
       let listing = base_codec::json_get(body, "listing").unwrap_or(base_codec::json_null())
       let nm = match field(body, "name") { "" => field(listing, "name"); s => s }
       let ab = match field(body, "about") { "" => field(listing, "about"); s => s }
+      let ms = arr(listing, "modes")
+      let md = if ms.length() > 0 { ms[0] } else { "env" }
       if id == wanted || nm == wanted || field(listing, "name") == wanted {
-        return Ok(("plain", id, nm, ab))
+        return Ok(("plain", id, nm, ab, md))
       }
     }
     return Err(Refused(404, "No secret named \"" + wanted + "\" found in your library."))
@@ -150,8 +152,10 @@ fn resolve_item_for_mutation(
     let listing = base_codec::json_get(ibody, "listing").unwrap_or(base_codec::json_null())
     let nm = match field(listing, "name") { "" => field(ibody, "name"); s => s }
     let ab = match field(listing, "about") { "" => field(ibody, "about"); s => s }
+    let ms = arr(listing, "modes")
+    let md = if ms.length() > 0 { ms[0] } else { "env" }
     if id == wanted || nm == wanted {
-      return Ok((vid, id, nm, ab))
+      return Ok((vid, id, nm, ab, md))
     }
   }
   Err(Refused(404, "No secret named \"" + wanted + "\" found in your encrypted vaults."))
@@ -427,18 +431,28 @@ pub fn request_save_in_db(
   if !is_typed {
     unsaved_put(unsaved, caller.workspace, req_id, base_codec::json_stringify(staged_fields))
   }
+  let primary_mode = if modes.length() > 0 { modes[0] } else { "env" }
+  let card_hosts = if primary_mode == "proxy" || primary_mode == "browser" { hosts } else { [] }
+  let card_save_pairs : Array[(String, base_codec::Json)] = [("kind", text(kind))]
+  if username != "" { card_save_pairs.push(("username", text(username))) }
+  if filename != "" { card_save_pairs.push(("filename", text(filename))) }
+  if is_typed { card_save_pairs.push(("typed", base_codec::json_bool(true))) }
   let card_vault_pairs : Array[(String, base_codec::Json)] = [
-    ("id", text(req_id)),
-    ("action", text("save")),
-    ("kind", text(kind)),
+    ("request", text(req_id)),
     ("name", text(name)),
-    ("about", text(about)),
     ("reason", text(reason)),
+    ("mode", text(primary_mode)),
+    ("hosts", strings(card_hosts)),
+    ("save", base_codec::json_obj(card_save_pairs)),
   ]
-  if is_typed { card_vault_pairs.push(("typed", base_codec::json_bool(true))) }
+  if about != "" { card_vault_pairs.push(("about", text(about))) }
   let card = base_codec::json_obj([
-    ("type", text("vault")),
-    ("assignee", text(owner)),
+    ("type", text("options")),
+    ("options", base_codec::json_arr([
+      base_codec::json_obj([("label", text("Save")), ("detail", text("Keep in vault")), ("recommended", base_codec::json_bool(true))]),
+      base_codec::json_obj([("label", text("Deny")), ("detail", text("Do not keep"))]),
+    ])),
+    ("assignee", text(jscase::lower(owner))),
     ("vault", base_codec::json_obj(card_vault_pairs)),
   ])
   Ok(MutationCard::{
@@ -469,7 +483,7 @@ pub fn request_describe_in_db(
   let req_id = "r_" + ulid(now_ms)
   let now = now_ms / 1000L
   let _ = ensure_vault_use_index_schema(db)
-  let (owner, item_id, cur_name) = db.tx_err(fn(tx : sql_db::Db) -> Result[(String, String, String), GrantError] {
+  let (owner, cur_name, cur_about, item_mode) = db.tx_err(fn(tx : sql_db::Db) -> Result[(String, String, String, String), GrantError] {
     let session = authenticate(tx, caller, home)?
     let starter = listing_owner(tx, session, "")?
     if starter == "" { return Err(Refused(403, "No one started this chat who owns secrets.")) }
@@ -477,7 +491,7 @@ pub fn request_describe_in_db(
       let (_, sub, _) = require_security_lock_owner(lock_state, caller.workspace, starter)?
       sub
     }
-    let (vault_id, iid, cname, cabout) = resolve_item_for_mutation(tx, caller.workspace, starter, owner_sub, wanted, is_plain)?
+    let (vault_id, iid, cname, cabout, cmode) = resolve_item_for_mutation(tx, caller.workspace, starter, owner_sub, wanted, is_plain)?
     let desc_obj = base_codec::json_obj([
       ("name", text(if new_name != "" { new_name } else { cname })),
       ("about", text(if new_about != "" { new_about } else { cabout })),
@@ -494,6 +508,7 @@ pub fn request_describe_in_db(
       ("vault", text(vault_id)),
       ("owner", text(starter)),
       ("item", text(iid)),
+      ("mode", text(cmode)),
       ("describe", desc_obj),
       ("reason", text(reason)),
       ("at", base_codec::json_int64(now)),
@@ -501,20 +516,30 @@ pub fn request_describe_in_db(
     ])
     let sql = "INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?1,?2,?3,'pending',?4)"
     match write_request(tx, sql, [text(caller.workspace), text(req_id), text(session), text(base_codec::json_stringify(body_obj))]) {
-      Ok(1) => Ok((starter, iid, cname))
+      Ok(1) => Ok((starter, cname, cabout, cmode))
       _ => Err(Storage)
     }
   }, storage)?
+  let next_name = if new_name != "" { new_name } else { cur_name }
+  let next_about = if new_about != "" { new_about } else { cur_about }
   let card = base_codec::json_obj([
-    ("type", text("vault")),
-    ("assignee", text(owner)),
+    ("type", text("options")),
+    ("options", base_codec::json_arr([
+      base_codec::json_obj([("label", text("Update")), ("detail", text("Apply change")), ("recommended", base_codec::json_bool(true))]),
+      base_codec::json_obj([("label", text("Keep")), ("detail", text("Leave unchanged"))]),
+    ])),
+    ("assignee", text(jscase::lower(owner))),
     ("vault", base_codec::json_obj([
-      ("id", text(req_id)),
-      ("action", text("describe")),
-      ("item", text(item_id)),
-      ("name", text(if new_name != "" { new_name } else { cur_name })),
-      ("about", text(new_about)),
+      ("request", text(req_id)),
+      ("name", text(cur_name)),
       ("reason", text(reason)),
+      ("mode", text(item_mode)),
+      ("hosts", base_codec::json_arr([])),
+      ("describe", base_codec::json_obj([
+        ("name", text(next_name)),
+        ("about", text(next_about)),
+        ("wasAbout", text(cur_about)),
+      ])),
     ])),
   ])
   Ok(MutationCard::{
@@ -542,7 +567,7 @@ pub fn request_delete_in_db(
   let req_id = "r_" + ulid(now_ms)
   let now = now_ms / 1000L
   let _ = ensure_vault_use_index_schema(db)
-  let (owner, item_id, cur_name) = db.tx_err(fn(tx : sql_db::Db) -> Result[(String, String, String), GrantError] {
+  let (owner, cur_name, item_mode) = db.tx_err(fn(tx : sql_db::Db) -> Result[(String, String, String), GrantError] {
     let session = authenticate(tx, caller, home)?
     let starter = listing_owner(tx, session, "")?
     if starter == "" { return Err(Refused(403, "No one started this chat who owns secrets.")) }
@@ -550,7 +575,7 @@ pub fn request_delete_in_db(
       let (_, sub, _) = require_security_lock_owner(lock_state, caller.workspace, starter)?
       sub
     }
-    let (vault_id, iid, cname, _) = resolve_item_for_mutation(tx, caller.workspace, starter, owner_sub, wanted, is_plain)?
+    let (vault_id, iid, cname, _, cmode) = resolve_item_for_mutation(tx, caller.workspace, starter, owner_sub, wanted, is_plain)?
     let body_obj = base_codec::json_obj([
       ("id", text(req_id)),
       ("ws", text(caller.workspace)),
@@ -559,6 +584,7 @@ pub fn request_delete_in_db(
       ("vault", text(vault_id)),
       ("owner", text(starter)),
       ("item", text(iid)),
+      ("mode", text(cmode)),
       ("remove", base_codec::json_obj([("name", text(cname))])),
       ("reason", text(reason)),
       ("at", base_codec::json_int64(now)),
@@ -566,19 +592,24 @@ pub fn request_delete_in_db(
     ])
     let sql = "INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?1,?2,?3,'pending',?4)"
     match write_request(tx, sql, [text(caller.workspace), text(req_id), text(session), text(base_codec::json_stringify(body_obj))]) {
-      Ok(1) => Ok((starter, iid, cname))
+      Ok(1) => Ok((starter, cname, cmode))
       _ => Err(Storage)
     }
   }, storage)?
   let card = base_codec::json_obj([
-    ("type", text("vault")),
-    ("assignee", text(owner)),
+    ("type", text("options")),
+    ("options", base_codec::json_arr([
+      base_codec::json_obj([("label", text("Delete")), ("detail", text("Remove from vault")), ("recommended", base_codec::json_bool(true))]),
+      base_codec::json_obj([("label", text("Keep")), ("detail", text("Keep in vault"))]),
+    ])),
+    ("assignee", text(jscase::lower(owner))),
     ("vault", base_codec::json_obj([
-      ("id", text(req_id)),
-      ("action", text("delete")),
-      ("item", text(item_id)),
+      ("request", text(req_id)),
       ("name", text(cur_name)),
       ("reason", text(reason)),
+      ("mode", text(item_mode)),
+      ("hosts", base_codec::json_arr([])),
+      ("remove", base_codec::json_obj([("name", text(cur_name))])),
     ])),
   ])
   Ok(MutationCard::{
