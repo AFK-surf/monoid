@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cb230320b](https://github.com/AFK-surf/monoid/commit/cb230320b22e14878d907cebd9f7cca6a1e8b8d7) fix(core,mbui): name the sign-in provider and step | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
 | [79ac0f3c6](https://github.com/AFK-surf/monoid/commit/79ac0f3c6617422e1a2ec3c561c17e30f7a7b271) feat(pion/client-core): send cloud ops and station | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
 | [c9053bb00](https://github.com/AFK-surf/monoid/commit/c9053bb000ae73528b583f5403d05ccbfd607b91) feat(station-host): add macOS arm64 link manifests | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
 | [42936c696](https://github.com/AFK-surf/monoid/commit/42936c6961975175a9ac2086e7f73b26f6ab8216) perf(ui): Perf-88 damage step-skip, exact-range sl | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ff708ad9e](https://github.com/AFK-surf/monoid/commit/ff708ad9ebb01617c50ff8eef8feab435a35fddb) feat(cloud,core): route personal and workspace loc | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.39 | 136.68 |
 | [806fba56d](https://github.com/AFK-surf/monoid/commit/806fba56dc9970927067279f2005eb70132f0fcb) feat(station): add resumable Linux FIDEDUPERANGE C | 3.05 | 4.18 | 17.79 | 40.41 | 63.06 | 35.52 | 72.32 | 122.9 | 217.04 |
 | [8c221797b](https://github.com/AFK-surf/monoid/commit/8c221797b9aec7f3ddbe5891892a0faf7221a60e) feat(pion/app): Wave 5B pure-Pion Metal host (stil | 3.05 | 4.18 | 17.79 | 40.39 | 63.06 | 35.5 | 72.29 | 123.08 | 132.42 |
-| [4bdfe4027](https://github.com/AFK-surf/monoid/commit/4bdfe4027a27800019eff50774af3e6d1d5aabfe) fix(ui): scope Apple frost backdrops and view-move | 3.05 | 4.18 | 17.79 | 40.39 | 63.06 | 35.5 | 72.29 | 123.08 | 132.42 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cb230320b](https://github.com/AFK-surf/monoid/commit/cb230320b22e14878d907cebd9f7cca6a1e8b8d7) fix(core,mbui): name the sign-in provider and step | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.92 |
 | [79ac0f3c6](https://github.com/AFK-surf/monoid/commit/79ac0f3c6617422e1a2ec3c561c17e30f7a7b271) feat(pion/client-core): send cloud ops and station | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.03 |
 | [c9053bb00](https://github.com/AFK-surf/monoid/commit/c9053bb000ae73528b583f5403d05ccbfd607b91) feat(station-host): add macOS arm64 link manifests | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.15 |
 | [42936c696](https://github.com/AFK-surf/monoid/commit/42936c6961975175a9ac2086e7f73b26f6ab8216) perf(ui): Perf-88 damage step-skip, exact-range sl | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.11 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ff708ad9e](https://github.com/AFK-surf/monoid/commit/ff708ad9ebb01617c50ff8eef8feab435a35fddb) feat(cloud,core): route personal and workspace loc | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 58.93 |
 | [806fba56d](https://github.com/AFK-surf/monoid/commit/806fba56dc9970927067279f2005eb70132f0fcb) feat(station): add resumable Linux FIDEDUPERANGE C | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59.13 |
 | [8c221797b](https://github.com/AFK-surf/monoid/commit/8c221797b9aec7f3ddbe5891892a0faf7221a60e) feat(pion/app): Wave 5B pure-Pion Metal host (stil | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 58.61 |
-| [4bdfe4027](https://github.com/AFK-surf/monoid/commit/4bdfe4027a27800019eff50774af3e6d1d5aabfe) fix(ui): scope Apple frost backdrops and view-move | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 58.95 |
