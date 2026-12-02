@@ -209,24 +209,10 @@ fn strip_sig(o : form::Json) -> form::Json {
   }
 }
 
-fn strip_sigs(o : form::Json) -> form::Json {
-  match o {
-    form::Json::Obj(entries) => {
-      let rest : Array[(String, form::Json)] = []
-      for i in 0..<entries.length() {
-        if entries[i].0 != "sig" && entries[i].0 != "recoverySig" {
-          rest.push(entries[i])
-        }
-      }
-      form::Json::Obj(rest)
-    }
-    _ => o
-  }
-}
-
-/// Verify `next.recoverySig` against `prev.recoverySignPub` under `TAG_RECOVER` for a non-workspace personal vault
-/// advancing `epoch` (`recoverySigOk` 1:1 with `station/src/vault/crypto.ts`).
-pub fn recovery_sig_ok(
+/// Verify `next.recoveryAnchor` (`{root, epoch, sig}`) against `prev.recoverySignPub` under `TAG_RECOVER` over
+/// `{epoch, id, owner, root, ws}` for a non-workspace personal vault advancing `anchor.epoch > prev.epoch`
+/// (`recoveryAnchorOk` 1:1 with `station/src/vault/crypto.ts`).
+pub fn recovery_anchor_ok(
   prev : form::Json,
   next : form::Json,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
@@ -246,9 +232,21 @@ pub fn recovery_sig_ok(
     Some(form::Json::Bool(true)) => return false
     _ => ()
   }
-  match form::json_field(Some(next), "deleted") {
-    Some(form::Json::Bool(true)) => return false
-    _ => ()
+  let p_id = match form::json_field(Some(prev), "id") {
+    Some(form::Json::Str(s)) => s
+    _ => return false
+  }
+  let n_id = match form::json_field(Some(next), "id") {
+    Some(form::Json::Str(s)) => s
+    _ => return false
+  }
+  let p_ws = match form::json_field(Some(prev), "ws") {
+    Some(form::Json::Str(s)) => s
+    _ => return false
+  }
+  let n_ws = match form::json_field(Some(next), "ws") {
+    Some(form::Json::Str(s)) => s
+    _ => return false
   }
   let p_owner = match form::json_field(Some(prev), "owner") {
     Some(form::Json::Str(s)) => s
@@ -258,7 +256,7 @@ pub fn recovery_sig_ok(
     Some(form::Json::Str(s)) => s
     _ => return false
   }
-  if p_owner != n_owner {
+  if p_id != n_id || p_ws != n_ws || p_owner != n_owner {
     return false
   }
   let p_ep_f = form::json_field(Some(prev), "epoch")
@@ -287,34 +285,67 @@ pub fn recovery_sig_ok(
     }
     _ => return false
   }
-  match form::json_field(Some(next), "recoveryRoot") {
-    Some(form::Json::Str(rr)) => if !is_lower_hex_exact(rr, 64) { return false }
+  let anchor_opt = form::json_field(Some(next), "recoveryAnchor")
+  match anchor_opt {
+    Some(form::Json::Obj(entries)) => {
+      if entries.length() != 3 || (form::json_field(anchor_opt, "root") is None) || (form::json_field(anchor_opt, "epoch") is None) || (form::json_field(anchor_opt, "sig") is None) {
+        return false
+      }
+    }
     _ => return false
   }
-  let rsig_opt = form::json_field(Some(next), "recoverySig")
-  if !sig_shape_ok(rsig_opt) {
+  let a_root = match form::json_field(anchor_opt, "root") {
+    Some(form::Json::Str(rr)) => {
+      if !is_lower_hex_exact(rr, 64) {
+        return false
+      }
+      rr
+    }
+    _ => return false
+  }
+  let a_ep_f = form::json_field(anchor_opt, "epoch")
+  if !is_nonneg_safe_int(a_ep_f) {
     return false
   }
-  let rsig = match rsig_opt {
+  let a_ep_num = match a_ep_f {
+    Some(form::Json::Num(n)) => n
+    _ => return false
+  }
+  let a_ep = a_ep_num.to_int64()
+  if a_ep <= p_ep || a_ep > n_ep {
+    return false
+  }
+  let asig_opt = form::json_field(anchor_opt, "sig")
+  if !sig_shape_ok(asig_opt) {
+    return false
+  }
+  let asig = match asig_opt {
     Some(s) => s
     None => return false
   }
-  let alg = match form::json_field(Some(rsig), "alg") {
+  let alg = match form::json_field(Some(asig), "alg") {
     Some(form::Json::Str(s)) => s
     _ => return false
   }
-  let rkey = match form::json_field(Some(rsig), "key") {
+  let rkey = match form::json_field(Some(asig), "key") {
     Some(form::Json::Str(s)) => s
     _ => return false
   }
   if alg != "Ed25519" || rkey != prev_rsp {
     return false
   }
-  let text = match form::canonical(strip_sigs(next)) {
+  let payload = form::Json::Obj([
+    ("epoch", form::Json::Num(a_ep_num)),
+    ("id", form::Json::Str(n_id)),
+    ("owner", form::Json::Str(n_owner)),
+    ("root", form::Json::Str(a_root)),
+    ("ws", form::Json::Str(n_ws)),
+  ])
+  let text = match form::canonical(payload) {
     Ok(s) => s
     Err(_) => return false
   }
-  station_rules_bridge::record_sig_valid_with(rsig, TAG_RECOVER, text, verify_fn)
+  station_rules_bridge::record_sig_valid_with(asig, TAG_RECOVER, text, verify_fn)
 }
 
 /// Verify `obj`'s `sig` over `"<tag>\0"` || `sha256(canonical(without_sig(obj)))`.

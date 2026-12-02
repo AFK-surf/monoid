@@ -631,9 +631,15 @@ fn w6c2_make_lock(ws : String, sub : String, dev_id : String, sign_pub_hex : Str
   }
 }
 
-fn w6c2_sign_recovery(rec_seed : Bytes, rec_pub_hex : String, fields : Array[(String, form::Json)]) -> form::Json {
-  let unsigned = form::Json::Obj(fields)
-  let text = match form::canonical(unsigned) {
+fn w6c2_sign_anchor(rec_seed : Bytes, rec_pub_hex : String, ws : String, id : String, owner : String, root : String, epoch : Double) -> form::Json {
+  let payload = form::Json::Obj([
+    ("epoch", form::Json::Num(epoch)),
+    ("id", form::Json::Str(id)),
+    ("owner", form::Json::Str(owner)),
+    ("root", form::Json::Str(root)),
+    ("ws", form::Json::Str(ws)),
+  ])
+  let text = match form::canonical(payload) {
     Ok(s) => s
     Err(e) => panic("canonical failed: " + e)
   }
@@ -650,14 +656,19 @@ fn w6c2_sign_recovery(rec_seed : Bytes, rec_pub_hex : String, fields : Array[(St
     Ok(b) => b
     Err(_) => panic("ed25519_sign failed")
   }
-  form::Json::Obj([
+  let asig = form::Json::Obj([
     ("key", form::Json::Str("ed25519:" + rec_pub_hex)),
     ("alg", form::Json::Str("Ed25519")),
     ("sig", form::Json::Str(crypto::bytes_to_hex(sig_bytes))),
   ])
+  form::Json::Obj([
+    ("root", form::Json::Str(root)),
+    ("epoch", form::Json::Num(epoch)),
+    ("sig", asig),
+  ])
 }
 
-test "wave_6c2: Pion handle_put_vault accepts valid recoverySig re-anchor and rejects unauthorized or unkept roots" {
+test "wave_6c2: Pion handle_put_vault accepts persistent recoveryAnchor re-anchor, catches up lagging copies, and fails closed on missing root" {
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZP"
   let vid = "v_01HZZZZZZZZZZZZZZZZZZZZZZP"
   let old_seed = w6c2_seed(11)
@@ -762,7 +773,7 @@ test "wave_6c2: Pion handle_put_vault accepts valid recoverySig re-anchor and re
     panic("expected 200 for v0, got " + r0.status.to_string())
   }
 
-  // 2. Thief without recoverySig or with wrong words MUST be rejected (400).
+  // 2. Thief without recoveryAnchor or with wrong words MUST be rejected (400).
   let v1_no_rec = match station_vault::sign_record_ed25519(thief_seed, thief_pub, [
     ("v", form::Json::Num(1.0)),
     ("ws", form::Json::Str(ws)),
@@ -779,10 +790,11 @@ test "wave_6c2: Pion handle_put_vault accepts valid recoverySig re-anchor and re
     Err(e) => panic(e)
   }
   if station_vault::handle_put_vault(ctx, viewer, v1_no_rec, recovery_lock_fn=Some(rec_lock_fn)).status != 400 {
-    panic("expected 400 for thief without recoverySig")
+    panic("expected 400 for thief without recoveryAnchor")
   }
 
-  let v1_wrong_fields : Array[(String, form::Json)] = [
+  let wrong_anchor = w6c2_sign_anchor(wrong_rec_seed, wrong_rec_pub, ws, vid, "alice", root_evil, 1.0)
+  let v1_wrong = match station_vault::sign_record_ed25519(thief_seed, thief_pub, [
     ("v", form::Json::Num(1.0)),
     ("ws", form::Json::Str(ws)),
     ("id", form::Json::Str(vid)),
@@ -793,22 +805,19 @@ test "wave_6c2: Pion handle_put_vault accepts valid recoverySig re-anchor and re
     ("epoch", form::Json::Num(1.0)),
     ("keys", form::Json::Arr([form::Json::Obj([("cert", cert_thief), ("wrapped", form::Json::Str("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"))])])),
     ("recoverySignPub", form::Json::Str("ed25519:" + rec_pub)),
-    ("recoveryRoot", form::Json::Str(root_evil)),
+    ("recoveryAnchor", wrong_anchor),
     ("at", form::Json::Num(2501.0)),
-  ]
-  let wrong_rsig = w6c2_sign_recovery(wrong_rec_seed, wrong_rec_pub, v1_wrong_fields)
-  let v1_wrong_all = v1_wrong_fields.copy()
-  v1_wrong_all.push(("recoverySig", wrong_rsig))
-  let v1_wrong = match station_vault::sign_record_ed25519(thief_seed, thief_pub, v1_wrong_all, station_vault::TAG_VAULT) {
+  ], station_vault::TAG_VAULT) {
     Ok(j) => j
     Err(e) => panic(e)
   }
   if station_vault::handle_put_vault(ctx, viewer, v1_wrong, recovery_lock_fn=Some(rec_lock_fn)).status != 400 {
-    panic("expected 400 for thief with wrong recoverySig")
+    panic("expected 400 for thief with wrong recoveryAnchor")
   }
 
-  // 3. Unknown recoveryRoot (not kept on station) MUST fail closed (400).
-  let v1_unkept_fields : Array[(String, form::Json)] = [
+  // 3. Unknown recoveryAnchor.root (not kept on station) MUST fail closed with 409 vault_recovery_root_missing!
+  let unkept_anchor = w6c2_sign_anchor(rec_seed, rec_pub, ws, vid, "alice", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", 1.0)
+  let v1_unkept = match station_vault::sign_record_ed25519(new_seed, new_pub, [
     ("v", form::Json::Num(1.0)),
     ("ws", form::Json::Str(ws)),
     ("id", form::Json::Str(vid)),
@@ -819,44 +828,38 @@ test "wave_6c2: Pion handle_put_vault accepts valid recoverySig re-anchor and re
     ("epoch", form::Json::Num(1.0)),
     ("keys", form::Json::Arr([form::Json::Obj([("cert", cert_new), ("wrapped", form::Json::Str("CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"))])])),
     ("recoverySignPub", form::Json::Str("ed25519:" + rec_pub)),
-    ("recoveryRoot", form::Json::Str("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")),
+    ("recoveryAnchor", unkept_anchor),
     ("at", form::Json::Num(2100.0)),
-  ]
-  let unkept_rsig = w6c2_sign_recovery(rec_seed, rec_pub, v1_unkept_fields)
-  let v1_unkept_all = v1_unkept_fields.copy()
-  v1_unkept_all.push(("recoverySig", unkept_rsig))
-  let v1_unkept = match station_vault::sign_record_ed25519(new_seed, new_pub, v1_unkept_all, station_vault::TAG_VAULT) {
+  ], station_vault::TAG_VAULT) {
     Ok(j) => j
     Err(e) => panic(e)
   }
-  if station_vault::handle_put_vault(ctx, viewer, v1_unkept, recovery_lock_fn=Some(rec_lock_fn)).status != 400 {
-    panic("expected 400 for unkept recoveryRoot")
+  if station_vault::handle_put_vault(ctx, viewer, v1_unkept, recovery_lock_fn=Some(rec_lock_fn)).status != 409 {
+    panic("expected 409 vault_recovery_root_missing for unkept recoveryAnchor.root")
   }
 
-  // 4. Legitimate v1 signed by recoverySignPub + new_seed for kept root_b MUST succeed (200)!
-  let v1_ok_fields : Array[(String, form::Json)] = [
+  // 4. Legitimate v2 (seq=2, lagging copy that skipped seq=1!) carrying persistent recoveryAnchor for root_b MUST succeed (200)!
+  let ok_anchor = w6c2_sign_anchor(rec_seed, rec_pub, ws, vid, "alice", root_b, 1.0)
+  let v2_lag_copy = match station_vault::sign_record_ed25519(new_seed, new_pub, [
     ("v", form::Json::Num(1.0)),
     ("ws", form::Json::Str(ws)),
     ("id", form::Json::Str(vid)),
-    ("seq", form::Json::Num(1.0)),
+    ("seq", form::Json::Num(2.0)),
     ("owner", form::Json::Str("alice")),
     ("name", form::Json::Str("Personal")),
     ("members", form::Json::Arr([form::Json::Str("alice")])),
     ("epoch", form::Json::Num(1.0)),
     ("keys", form::Json::Arr([form::Json::Obj([("cert", cert_new), ("wrapped", form::Json::Str("CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"))])])),
     ("recoverySignPub", form::Json::Str("ed25519:" + rec_pub)),
-    ("recoveryRoot", form::Json::Str(root_b)),
-    ("at", form::Json::Num(2100.0)),
-  ]
-  let ok_rsig = w6c2_sign_recovery(rec_seed, rec_pub, v1_ok_fields)
-  let v1_ok_all = v1_ok_fields.copy()
-  v1_ok_all.push(("recoverySig", ok_rsig))
-  let v1_ok = match station_vault::sign_record_ed25519(new_seed, new_pub, v1_ok_all, station_vault::TAG_VAULT) {
+    ("recoveryAnchor", ok_anchor),
+    ("lasts", form::Json::Str("hour")),
+    ("at", form::Json::Num(2105.0)),
+  ], station_vault::TAG_VAULT) {
     Ok(j) => j
     Err(e) => panic(e)
   }
-  let r1 = station_vault::handle_put_vault(ctx, viewer, v1_ok, recovery_lock_fn=Some(rec_lock_fn))
-  if r1.status != 200 {
-    panic("expected 200 for legitimate recoverySig re-anchor, got " + r1.status.to_string() + ": " + form::json_stringify(r1.body))
+  let r2 = station_vault::handle_put_vault(ctx, viewer, v2_lag_copy, query=[("copy", "1")], recovery_lock_fn=Some(rec_lock_fn))
+  if r2.status != 200 {
+    panic("expected 200 for lagging copy with persistent recoveryAnchor, got " + r2.status.to_string() + ": " + form::json_stringify(r2.body))
   }
 }

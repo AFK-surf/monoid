@@ -192,6 +192,7 @@ export const VAULT_SHAPES: Record<string, Shape> = {
     ["tofuCandidate", opt("VaultTofuCandidate"), { doc: "Pending first-time TOFU personal lock candidate waiting for explicit user confirmation on this device." }],
     ["setupPending", opt("String"), { doc: "In-progress TOFU setup or pending recovery state for this account: `resume` (unfinished in this workspace), `other_workspace` (unfinished in another workspace), `confirm_recovery` (vault committed, recovery words awaiting explicit save confirmation), or `confirm_recovery_unverified` (planned vault interrupted by lock change; delivery unconfirmed, words available to back up or clear)." }],
     ["recoveryLost", opt("bool"), { doc: "True when an active personal vault of this person currently has no recovery key wrap (e.g. a device was revoked and rekeyed before the creator published its recovery cert)." }],
+    ["canRecoverReplaced", opt("bool"), { doc: "True outside safe mode when stations hold an untrusted personal vault of this person carrying recoverySignPub that can be re-anchored to the current personal-lock root using the 24 recovery words." }],
   ], { doc: "The workspace's vaults as the viewer sees them (the `vaults` topic; client/core-ts/src/views/vault.ts)." }),
   VaultKeyAsk: struct([
     ["workspace", "String"],

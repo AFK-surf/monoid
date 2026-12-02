@@ -548,7 +548,7 @@ test "person_sync: late device.remove on retired root does not outrank newer roo
 
   // Active vault signed by G0's active device still selects G0 (Step 1 unchanged).
   let g0_vaults : Array[VaultRecordSummary] = [
-    VaultRecordSummary::{ id: "v_01ARZ3NDEKTSV4RRFFQ69G5FAV", at: 1000L, owner: "alice", deleted: false, sig_key: "ed25519:" + dev1_pub, members: [] },
+    VaultRecordSummary::{ id: "v_01ARZ3NDEKTSV4RRFFQ69G5FAV", seq: 0L, at: 1000L, owner: "alice", deleted: false, sig_key: "ed25519:" + dev1_pub, recovery_anchor_root: "", members: [] },
   ]
   let vl_v = personal_vault_lock("ws_v", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: sv.person_chains, member_emails: v_members, vaults: g0_vaults })
   assert_true(vl_v.persons.get("alice") == Some(g0_h))
@@ -852,14 +852,14 @@ test "wave_6c2: choose_person_log picks newest active own vault and personal_vau
   let roles : Map[String, String] = Map::new()
   roles.set("alice", "owner")
 
-  // 1. Before recovery: V1 (at=1000) and V2 (at=1500) are signed on root A -> personal_vault_lock picks root A.
+  // 1. Before recovery: V1 (at=1000) and V2 (at=5000) are signed on root A -> personal_vault_lock picks root A.
   let src_before = PersonalLockSources::{
     chains: [(g_a, [e_a]), (g_b, [e_b])],
     member_emails: members,
     member_roles: roles,
     vaults: [
-      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ1", at: 1000L, owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"] },
-      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ2", at: 1500L, owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"] },
+      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ1", seq: 0L, at: 1000L, owner: "alice", deleted: false, sig_key: sk_a, recovery_anchor_root: "", members: ["alice"] },
+      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ2", seq: 0L, at: 5000L, owner: "alice", deleted: false, sig_key: sk_a, recovery_anchor_root: "", members: ["alice"] },
     ],
     boxes: [],
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
@@ -877,18 +877,31 @@ test "wave_6c2: choose_person_log picks newest active own vault and personal_vau
     None => ()
   }
 
-  // 3. After V1 is re-anchored onto root B with at=2100 (> V2.at=1500), personal_vault_lock immediately switches to root B.
+  // 3. After V1 is re-anchored onto root B (carrying recovery_anchor_root=g_b, even with at=2100 < V2.at=5000),
+  //    personal_vault_lock immediately switches to root B — and stays on root B even if V1 is later deleted (tombstone)!
   let src_after = PersonalLockSources::{
     chains: [(g_a, [e_a]), (g_b, [e_b])],
     member_emails: members,
     member_roles: roles,
     vaults: [
-      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ1", at: 2100L, owner: "alice", deleted: false, sig_key: sk_b, members: ["alice"] },
-      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ2", at: 1500L, owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"] },
+      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ1", seq: 1L, at: 2100L, owner: "alice", deleted: false, sig_key: sk_b, recovery_anchor_root: g_b, members: ["alice"] },
+      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ2", seq: 0L, at: 5000L, owner: "alice", deleted: false, sig_key: sk_a, recovery_anchor_root: "", members: ["alice"] },
     ],
     boxes: [],
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
-  let lock_after = personal_vault_lock("ws_rec", src_after)
-  assert_true(lock_after.persons.get("alice") == Some(g_b))
+  assert_true(personal_vault_lock("ws_rec", src_after).persons.get("alice") == Some(g_b))
+
+  let src_tombstone = PersonalLockSources::{
+    chains: [(g_a, [e_a]), (g_b, [e_b])],
+    member_emails: members,
+    member_roles: roles,
+    vaults: [
+      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ1", seq: 2L, at: 2110L, owner: "alice", deleted: true, sig_key: sk_b, recovery_anchor_root: g_b, members: [] },
+      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ2", seq: 0L, at: 5000L, owner: "alice", deleted: false, sig_key: sk_a, recovery_anchor_root: "", members: ["alice"] },
+    ],
+    boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  assert_true(personal_vault_lock("ws_rec", src_tombstone).persons.get("alice") == Some(g_b))
 }

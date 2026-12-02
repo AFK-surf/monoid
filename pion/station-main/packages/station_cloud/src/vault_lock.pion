@@ -7,10 +7,12 @@ import "station_rules_bridge"
 
 pub struct VaultRecordSummary {
   pub id : String
+  pub seq : Int64
   pub at : Int64
   pub owner : String
   pub deleted : Bool
   pub sig_key : String
+  pub recovery_anchor_root : String
   pub members : Array[String]
 }
 
@@ -252,9 +254,36 @@ fn choose_person_log(
   // 1. Prefer a log that signed an active own vault of `sub` (newest `at` first, tie-break `id` ascending).
   let own_vaults : Array[VaultRecordSummary] = []
   let mut vi = 0
+  let find_anchored = fn(v : VaultRecordSummary) -> Option[FoldedPerson] {
+    if v.recovery_anchor_root == "" {
+      return None
+    }
+    let mut li = 0
+    while li < logs.length() {
+      if logs[li].genesis == v.recovery_anchor_root && log_has_key(logs[li], v.sig_key) {
+        return Some(logs[li])
+      }
+      li = li + 1
+    }
+    None
+  }
+  let vault_after = fn(a : VaultRecordSummary, b : VaultRecordSummary) -> Bool {
+    let aa = match find_anchored(a) { Some(_) => 1, None => 0 }
+    let ba = match find_anchored(b) { Some(_) => 1, None => 0 }
+    if aa != ba {
+      return aa < ba
+    }
+    if a.at != b.at {
+      return a.at < b.at
+    }
+    if a.seq != b.seq {
+      return a.seq < b.seq
+    }
+    a.id > b.id
+  }
   while vi < vaults.length() {
     let v = vaults[vi]
-    if v.owner == sub && !v.deleted && v.sig_key != "" {
+    if v.owner == sub && v.sig_key != "" {
       own_vaults.push(v)
     }
     vi = vi + 1
@@ -263,7 +292,7 @@ fn choose_person_log(
   while vsi < own_vaults.length() {
     let cur = own_vaults[vsi]
     let mut vsj = vsi - 1
-    while vsj >= 0 && (own_vaults[vsj].at < cur.at || (own_vaults[vsj].at == cur.at && own_vaults[vsj].id > cur.id)) {
+    while vsj >= 0 && vault_after(own_vaults[vsj], cur) {
       own_vaults[vsj + 1] = own_vaults[vsj]
       vsj = vsj - 1
     }
@@ -273,6 +302,10 @@ fn choose_person_log(
   let mut ovi = 0
   while ovi < own_vaults.length() {
     let v = own_vaults[ovi]
+    match find_anchored(v) {
+      Some(exact) => return exact
+      None => ()
+    }
     let mut li = 0
     while li < logs.length() {
       if log_has_key(logs[li], v.sig_key) {

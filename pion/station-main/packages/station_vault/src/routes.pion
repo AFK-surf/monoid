@@ -697,15 +697,18 @@ pub fn handle_put_vault(
     if !sibling && l.genesis == "" {
       match (prev_opt, recovery_lock_fn) {
         (Some(prev), Some(rf)) => {
-          if json_str_f(prev, "scope") != "workspace" && json_str_f(next, "scope") != "workspace" && recovery_sig_ok(prev, next, verify_fn=ctx.verify_fn) {
-            let rr = json_str_f(next, "recoveryRoot")
+          if json_str_f(prev, "scope") != "workspace" && json_str_f(next, "scope") != "workspace" && recovery_anchor_ok(prev, next, verify_fn=ctx.verify_fn) {
+            let rr = match form::json_field(form::json_field(Some(next), "recoveryAnchor"), "root") {
+              Some(form::Json::Str(s)) => s
+              _ => ""
+            }
             let owner = json_str_f(next, "owner")
             match rf(l.ws, owner, rr) {
               Some(rl) => {
                 check_lock = rl
                 check_lv = lock_view_of(rl)
               }
-              None => ()
+              None => return route_refuse(409, "vault_recovery_root_missing", "this station has not yet received the target personal lock for recovery re-anchoring")
             }
           }
         }

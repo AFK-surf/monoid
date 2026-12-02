@@ -94,7 +94,7 @@ import type { SpanContext } from "../trace.ts";
 import { get, hex, isObject, utf8 } from "../util.ts";
 import {
   type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type DiscoverableVault, type Grant, type Item, type JoinAsk, type JoinDismiss, type KeyAsk, type Listing, type Plain, type Request, type Save, type Scope, type Vault,
-  SCOPES, TAG, allows, askOk, askOwners, boxPublic, decrypt, encryptWith, fromWords, grantContext, itemContext, joinAskOk, joinDismissOk, keyContext, openSeal, recoveryPair, recoverySignPair, saveContext, rulesCrypto, sealWith, sign, signRecovery, signedOk, toWords, trySealWith, usableBoxKey,
+  SCOPES, TAG, allows, askOk, askOwners, boxPublic, decrypt, encryptWith, fromWords, grantContext, itemContext, joinAskOk, joinDismissOk, keyContext, openSeal, recoveryNextKey, recoveryPair, recoverySignPair, saveContext, rulesCrypto, sealWith, sign, signRecoveryAnchor, signedOk, toWords, trySealWith, usableBoxKey,
 } from "../vault/crypto.ts";
 // @ts-ignore: the MoonBit build's JS, untyped
 import * as rules from "../../../../rules/js/rules.js";
@@ -110,11 +110,40 @@ import { timed } from "../spent.ts";
 type J = any;
 type Of = Extract<Call, { kind: "vault" }>;
 
-/// Strips transient signature and recovery-proof fields (`sig`, `recoveryRoot`, `recoverySig`) before signing the next
-/// version of a vault record.
-function stripVaultSigs(v: Vault) {
-  const { sig: _s, recoveryRoot: _rr, recoverySig: _rs, ...rest } = v;
-  return rest;
+/// Monotonic timestamp for vault record updates so a device with a lagging clock never drops `v.at` below a
+/// previously committed or re-anchored timestamp (keeping station `chosen()` root selection stable).
+function nextVaultAt(inner: Inner, v: Vault, floor = 0): number {
+  return Math.max(nowS(inner), v.at, floor);
+}
+
+/// Whether `v` is an untrusted personal vault of `whoSub` outside safe mode that carries `recovery` and
+/// `recoverySignPub` and can be re-anchored onto the current pinned personal-lock root `myRoot` via 24 recovery words.
+function isReplaceRecoveryCandidate(
+  inner: Inner,
+  ws: string,
+  lock: Checked,
+  whoSub: string,
+  myRoot: string | null,
+  v: Vault,
+): boolean {
+  return !safeMode(inner, ws)
+    && myRoot !== null
+    && /^[0-9a-f]{64}$/.test(myRoot)
+    && !trusted(lock, v)
+    && waitingAs(inner, ws, lock, v) === null
+    && !v.deleted
+    && v.scope !== "workspace"
+    && v.owner === whoSub
+    && v.members.includes(whoSub)
+    && typeof v.recovery === "string"
+    && typeof v.recoverySignPub === "string";
+}
+
+/// Current pinned personal-lock root genesis hash for `sub` outside safe mode, or null.
+function currentPersonalRoot(inner: Inner, ws: string, sub: string): string | null {
+  if (safeMode(inner, ws) || typeof inner.adb.personal().pinnedOf !== "function") return null;
+  const pinned = inner.adb.personal().pinnedOf(sub);
+  return pinned.length > 0 ? entryHash(pinned[0]!) : null;
 }
 
 /// Derives the public Ed25519 recovery signing key from 32-byte recovery entropy and wipes the temporary seed.
@@ -4153,10 +4182,15 @@ export function vaultsView(inner: Inner, ws: string): J {
     Object.values(h.vaults).some((v) => !v.deleted && v.scope === "workspace" && (trusted(lock, v) || waitingAs(inner, ws, lock, v) !== null))
     || availableWorkspaceVaults.length > 0;
   const canCreateWorkspace = setUp && self !== null && isWorkspaceAdmin(lock, self.sub) && !hasWorkspaceVault;
+  const myRoot = self !== null ? currentPersonalRoot(inner, ws, self.sub) : null;
+  const canRecoverReplaced =
+    self !== null
+    && myRoot !== null
+    && Object.values(h.vaults).some((v) => isReplaceRecoveryCandidate(inner, ws, lock, self.sub, myRoot, v));
   return {
     ...base,
     ...(thisDeviceCode ? { thisDeviceCode } : {}),
-    canSign: self !== null || begins, ...(why !== null ? { stateText: why.text, ...(why.confirm ? { confirmText: t("core-misc.vault.confirm") } : {}) } : {}), setUp, canCreateWorkspace, ...(hasRecovery ? { hasRecovery: true } : {}), ...(recoveryLost ? { recoveryLost: true } : {}), ...(availableWorkspaceVaults.length > 0 ? { availableWorkspaceVaults } : {}), vaults, requests, ...statusWords(vaults, requests), ...(plainItems.length > 0 ? { plainLeft: plainItems.length } : {}),
+    canSign: self !== null || begins, ...(why !== null ? { stateText: why.text, ...(why.confirm ? { confirmText: t("core-misc.vault.confirm") } : {}) } : {}), setUp, canCreateWorkspace, ...(hasRecovery ? { hasRecovery: true } : {}), ...(recoveryLost ? { recoveryLost: true } : {}), ...(canRecoverReplaced ? { canRecoverReplaced: true } : {}), ...(availableWorkspaceVaults.length > 0 ? { availableWorkspaceVaults } : {}), vaults, requests, ...statusWords(vaults, requests), ...(plainItems.length > 0 ? { plainLeft: plainItems.length } : {}),
   };
 }
 
@@ -4750,11 +4784,11 @@ export class Vaults {
           ...kept.filter((k) => !devices.has(k.cert.device)),
           ...wrappedAdd,
         ];
-        const rest = stripVaultSigs(v);
+        const { sig: _, ...rest } = v;
         if (!cap.isValid()) return 0;
         // (refused as not a vault, by a station from before this device's checks: not tried again for this version,
         // as the next certificate or read comes, but as the vault moves on)
-        yield* Effect.tapError(self.#putVault(sign({ ...rest, seq: v.seq + 1, keys, at: nowS(inner) }, TAG.vault, signer), hostOf(inner, self.ws, v.id), cap), (e) =>
+        yield* Effect.tapError(self.#putVault(sign({ ...rest, seq: v.seq + 1, keys, at: nextVaultAt(inner, v) }, TAG.vault, signer), hostOf(inner, self.ws, v.id), cap), (e) =>
           Effect.sync(() => void (e.code === "vault_invalid" && mem(inner).refused.set(vaultSlot(self.ws, v.id), v.seq))));
         return wrappedAdd.length;
       }),
@@ -4815,8 +4849,8 @@ export class Vaults {
             const wrapped = sealWith(cleanCert.box, key, keyContext(self.ws, v.id, v.epoch), eph);
             const { keys: keptKeys } = self.#freshened(lock, v);
             const keys = [...keptKeys.filter((k) => k.cert.device !== cleanCert.device), { cert: cleanCert, wrapped }];
-            const rest = stripVaultSigs(v);
-            const next = sign({ ...rest, seq: v.seq + 1, keys, at: nowS(inner) }, TAG.vault, signer);
+            const { sig: _, ...rest } = v;
+            const next = sign({ ...rest, seq: v.seq + 1, keys, at: nextVaultAt(inner, v) }, TAG.vault, signer);
             // Enforce the exact rules transition check stations apply before persisting locally or sending to the peer
             // (e.g. if another member already holds `cleanCert.device` with a different box key, same-epoch replacement
             // is rejected by `vault_ok` so handover must skip this vault rather than diverge from stations).
@@ -4956,10 +4990,7 @@ export class Vaults {
           ? recState?.pending.find((p) => p.vaultId === v.id)
           : undefined;
         const nextOwner = isWs && !members.includes(v.owner) ? who.sub : v.owner;
-        const { recovery: _r, recoveryPub: _rp, recoveryEpoch: _re, recoverySignPub: _rsp, ...rest } = stripVaultSigs(v);
-        const keptRecoverySignPub = !isWs && recovery !== undefined && recovery === v.recoveryPub && typeof v.recoverySignPub === "string"
-          ? v.recoverySignPub
-          : undefined;
+        const { sig: _, recovery: _r, recoveryPub: _rp, recoveryEpoch: _re, ...rest } = v;
         /// The version keyed anew, following `seq` under `epoch`.
         const made = (seq: number, epoch: number) => {
           const context = keyContext(self.ws, v.id, epoch);
@@ -4988,10 +5019,9 @@ export class Vaults {
                     recovery: sealedRecovery,
                     recoveryPub: recovery,
                     recoveryEpoch: epoch,
-                    ...(keptRecoverySignPub !== undefined ? { recoverySignPub: keptRecoverySignPub } : {}),
                   }
                 : {}),
-              at: nowS(inner),
+              at: nextVaultAt(inner, v),
             },
             TAG.vault,
             signer,
@@ -7412,8 +7442,8 @@ export class Vaults {
           return yield* fail("vault_box_missing", t("core-misc.vault.joinBoxMissing"));
         }
         const keyedDevices = keys.filter((k) => certOwners(lock, k.cert, true).includes(memberSub)).length;
-        const rest = stripVaultSigs(v);
-        const next = sign({ ...rest, seq: v.seq + 1, members: nextMembers, keys, at: nowS(inner) }, TAG.vault, signer);
+        const { sig: _, ...rest } = v;
+        const next = sign({ ...rest, seq: v.seq + 1, members: nextMembers, keys, at: nextVaultAt(inner, v) }, TAG.vault, signer);
         const query = opts?.askAt !== undefined
           ? `approveJoinSub=${encodeURIComponent(memberSub)}&approveJoinAt=${opts.askAt}&approveJoinDevice=${encodeURIComponent(askDevice!)}&approveJoinBox=${encodeURIComponent(askBox!)}&approveJoinSig=${encodeURIComponent(askSig!)}`
           : undefined;
@@ -7486,9 +7516,9 @@ export class Vaults {
           return yield* fail("vault_not_set_up", t("core-misc.vault.notSetUp"));
         }
         const nextOwner = nextMembers.includes(v.owner) ? v.owner : who.sub;
-        const { recovery: _r, ...rest } = stripVaultSigs(v);
+        const { sig: _, recovery: _r, ...rest } = v;
         const next = sign(
-          { ...rest, owner: nextOwner, seq: v.seq + 1, members: nextMembers, epoch: nextEpoch, keys, at: nowS(inner) },
+          { ...rest, owner: nextOwner, seq: v.seq + 1, members: nextMembers, epoch: nextEpoch, keys, at: nextVaultAt(inner, v) },
           TAG.vault,
           signer,
         );
@@ -7572,8 +7602,8 @@ export class Vaults {
               addDevices.add(cert.device);
             }
             const keys = [...kept.filter((k) => !addDevices.has(k.cert.device)), ...wrappedAdd];
-            const rest = stripVaultSigs(v);
-            const next = sign({ ...rest, seq: v.seq + 1, members: nextMembers, keys, at: nowS(inner) }, TAG.vault, signer);
+            const { sig: _, ...rest } = v;
+            const next = sign({ ...rest, seq: v.seq + 1, members: nextMembers, keys, at: nextVaultAt(inner, v) }, TAG.vault, signer);
             const put = yield* Effect.result(self.#putVault(next, hostOf(inner, self.ws, v.id), cap));
             if (put._tag === "Failure") {
               if (!safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && put.failure.message.includes("is not in the lock")) {
@@ -7601,9 +7631,9 @@ export class Vaults {
             return yield* fail("vault_not_set_up", t("core-misc.vault.notSetUp"));
           }
           const nextOwner = nextMembers.includes(v.owner) ? v.owner : who.sub;
-          const { recovery: _r, ...rest } = stripVaultSigs(v);
+          const { sig: _, recovery: _r, ...rest } = v;
           const next = sign(
-            { ...rest, owner: nextOwner, seq: v.seq + 1, members: nextMembers, epoch: nextEpoch, keys, at: nowS(inner) },
+            { ...rest, owner: nextOwner, seq: v.seq + 1, members: nextMembers, epoch: nextEpoch, keys, at: nextVaultAt(inner, v) },
             TAG.vault,
             signer,
           );
@@ -7637,8 +7667,8 @@ export class Vaults {
       if (!canManage(lock, v, who.sub)) return yield* fail("vault_not_owner", t("core-misc.vault.notOwnerDelete"));
       const n = Object.values(items(inner, self.ws, v.id)).filter((i) => !i.deleted).length;
       if (n > 0) yield* askPerson(inner, t("core-misc.vault.reason.delete", { name: v.name }), "vault_refused");
-      const { recovery: _r, recoveryPub: _rp, recoveryEpoch: _re, recoverySignPub: _rsp, ...rest } = stripVaultSigs(v);
-      yield* self.#putVault(sign({ ...rest, seq: v.seq + 1, epoch: v.epoch + 1, keys: [], deleted: true as const, at: nowS(inner) }, TAG.vault, signer), hostOf(inner, self.ws, v.id), cap);
+      const { sig: _, recovery: _r, recoveryPub: _rp, recoveryEpoch: _re, recoverySignPub: _rsp, ...rest } = v;
+      yield* self.#putVault(sign({ ...rest, seq: v.seq + 1, epoch: v.epoch + 1, keys: [], deleted: true as const, at: nextVaultAt(inner, v) }, TAG.vault, signer), hostOf(inner, self.ws, v.id), cap);
       mem(inner).keys.delete(keyOf(self.ws, v));
       cap.commit(() => {
         inner.data.forgetRecord("vaultItems", `${self.ws}/${v.id}`);
@@ -7668,8 +7698,8 @@ export class Vaults {
       const { lock, signer, self: who } = yield* self.#ready();
       const v = yield* self.#vault(lock, id);
       if (!canManage(lock, v, who.sub)) return yield* fail("vault_not_owner", t("core-misc.vault.notOwnerLasts"));
-      const rest = stripVaultSigs(v);
-      yield* self.#putVault(sign({ ...rest, seq: v.seq + 1, lasts: scope, at: nowS(inner) }, TAG.vault, signer), hostOf(inner, self.ws, v.id), cap);
+      const { sig: _, ...rest } = v;
+      yield* self.#putVault(sign({ ...rest, seq: v.seq + 1, lasts: scope, at: nextVaultAt(inner, v) }, TAG.vault, signer), hostOf(inner, self.ws, v.id), cap);
       return { lasts: scope };
     });
   }
@@ -7767,20 +7797,26 @@ export class Vaults {
     next: Item,
     v: Vault,
     cap: VaultCapability,
+    opts?: { allowLocalFallback?: boolean },
   ): Effect.Effect<unknown, CoreError> {
     const self = this;
     const targets = writeHosts(this.#inner, this.ws, v.id);
+    const allowLocalFallback = opts?.allowLocalFallback !== false;
     return Effect.gen(function* () {
       const inner = self.#inner;
       yield* self.#assertCapTarget(cap, v.id);
       let item = next;
       let on = "";
+      let lastFailure: CoreError | null = null;
       for (const s of targets) {
         const put = self.#stationGuarded(cap, s, "PUT", "/vault/items", next);
         const res = targets.length > 1
           ? yield* Effect.timeoutOption(Effect.result(put), WRITE_TRY_MS) // timer: a deadline
           : Option.some(yield* Effect.result(put));
-        if (Option.isNone(res)) continue;
+        if (Option.isNone(res)) {
+          lastFailure = new CoreError("vault_no_station", t("core-misc.vault.noStation"));
+          continue;
+        }
         if (res.value._tag === "Success") {
           const raw = get(res.value.success, "item") as Item | undefined;
           item = raw && raw.ws === self.ws && raw.vault === v.id && raw.id === next.id ? raw : next;
@@ -7792,9 +7828,15 @@ export class Vaults {
           yield* Effect.ignore(readItems(inner, `${self.ws}/${s}`, v.id), { log: "Unhandled", message: "vault items read" });
           return yield* Effect.fail(res.value.failure);
         }
-        if (!localFallback(res.value.failure)) return yield* Effect.fail(res.value.failure);
+        lastFailure = res.value.failure;
+        if (!allowLocalFallback || !localFallback(res.value.failure)) {
+          if (targets.length === 1 || !localFallback(res.value.failure)) return yield* Effect.fail(res.value.failure);
+        }
       }
       if (on === "") {
+        if (!allowLocalFallback && targets.length > 0) {
+          return yield* Effect.fail(lastFailure ?? new CoreError("vault_no_station", t("core-misc.vault.noStation")));
+        }
         yield* cap.commitOrFail(() => {
           const fit = fits(inner, self.ws);
           changeItems(inner, self.ws, v.id, (all) => { if (newer(item, all[item.id], fit)) all[item.id] = item; });
@@ -7881,7 +7923,7 @@ export class Vaults {
 
   /// This device keyed into the vaults the recovery words open (its person's own: their owner signs). Outside safe
   /// mode, also re-anchors personal vaults signed under a retired personal-lock root onto this device's current
-  /// replacement personal-lock root using the 24-word Ed25519 recovery proof (`recoverySignPub` / `recoverySig`).
+  /// replacement personal-lock root using the 24-word Ed25519 recovery proof (`recoverySignPub` / `recoveryAnchor`).
   recover(words: string): Effect.Effect<unknown, CoreError> {
     const self = this;
     return Effect.gen(function* () {
@@ -7894,21 +7936,9 @@ export class Vaults {
       try {
         const { lock, signer, self: who } = yield* self.#ready();
         const here = yield* self.#current(lock, signer, who);
-        const pinnedEntries = !safeMode(inner, self.ws) && typeof inner.adb.personal().pinnedOf === "function"
-          ? inner.adb.personal().pinnedOf(who.sub)
-          : [];
-        const myRoot = pinnedEntries.length > 0 ? entryHash(pinnedEntries[0]!) : null;
+        const myRoot = currentPersonalRoot(inner, self.ws, who.sub);
         const isReplaceCandidate = (v: Vault): boolean =>
-          !trusted(lock, v)
-          && waitingAs(inner, self.ws, lock, v) === null
-          && !v.deleted
-          && v.scope !== "workspace"
-          && v.owner === who.sub
-          && v.members.includes(who.sub)
-          && typeof v.recovery === "string"
-          && typeof v.recoverySignPub === "string"
-          && myRoot !== null
-          && /^[0-9a-f]{64}$/.test(myRoot);
+          isReplaceRecoveryCandidate(inner, self.ws, lock, who.sub, myRoot, v);
         const canReanchorOf = (v: Vault): boolean => isReplaceCandidate(v) && v.recoverySignPub === recSign.pub;
         if (!here && myRoot !== null && !Object.values(held(inner, self.ws).vaults).some(isReplaceCandidate)) {
           for (const s of stationsOf(inner, self.ws)) {
@@ -7926,6 +7956,97 @@ export class Vaults {
         // (one waiting to be keyed anew that this device would be keyed into: a version written, refused, said once the
         // others are done)
         let waited: Vault | null = null;
+        // Migrate every non-deleted earlier-epoch item under `committed.id` to `committed.epoch` using `extraOld` plus
+        // any persisted `before[committed.id]` versions whose `recovery` unseals with these 24 words. Preserves
+        // `it.listing` ONLY when `it` passes `item_ok_js` against a locally verified historical lock (`tookAs`); strips
+        // unverified station-supplied `listing` so a rogue station cannot widen `hosts`/`modes`/`lasts` on re-anchor.
+        const migrateEarlierItems = (
+          committed: Vault,
+          currentKey: Uint8Array,
+          extraOld: Map<number, { vault: Vault; key: Uint8Array; verifiedLock: Checked | null }>,
+          vCap: VaultCapability,
+        ): Effect.Effect<number, CoreError> =>
+          Effect.gen(function* () {
+            const oldEpochs = new Map(extraOld);
+            const prevMap = held(inner, self.ws).before?.[committed.id] ?? {};
+            for (const [epStr, bv] of Object.entries(prevMap)) {
+              const ep = Number(epStr);
+              if (oldEpochs.has(ep) || !bv.recovery) continue;
+              try {
+                const bKey = openSeal(priv, bv.recovery, keyContext(self.ws, committed.id, bv.epoch));
+                const bWas = tookAs(inner, self.ws, bv);
+                const bOk = bWas !== null && rules.vault_ok_js(bWas, null, bv, true, rulesCrypto) === null;
+                oldEpochs.set(bv.epoch, { vault: bv, key: bKey, verifiedLock: bOk ? bWas : null });
+              } catch {
+                // Earlier epoch sealed under a different recovery key.
+              }
+            }
+            const pending = Object.values(items(inner, self.ws, committed.id)).filter(
+              (it) => !it.deleted && it.epoch < committed.epoch,
+            );
+            let failed = 0;
+            for (const it of pending) {
+              const src = oldEpochs.get(it.epoch);
+              if (src === undefined) {
+                failed++;
+                continue;
+              }
+              let plain: Uint8Array;
+              try {
+                plain = decrypt(src.key, it.ct, itemContext(self.ws, committed.id, it.id, it.version, it.epoch));
+              } catch {
+                failed++;
+                continue;
+              }
+              const keepListing =
+                src.verifiedLock !== null
+                && rules.item_ok_js(src.verifiedLock, src.vault, null, it, true, rulesCrypto) === null;
+              const nonce = new Uint8Array(12);
+              inner.host.randomBytes(nonce);
+              const nextVersion = it.version + 1;
+              const ct = encryptWith(
+                currentKey,
+                plain,
+                itemContext(self.ws, committed.id, it.id, nextVersion, committed.epoch),
+                nonce,
+              );
+              const migrated = sign(
+                {
+                  v: 1 as const,
+                  ws: self.ws,
+                  vault: committed.id,
+                  id: it.id,
+                  version: nextVersion,
+                  epoch: committed.epoch,
+                  ct,
+                  ...(keepListing && it.listing !== undefined ? { listing: it.listing } : {}),
+                  at: nowS(inner),
+                },
+                TAG.item,
+                signer,
+              );
+              const putRes = yield* Effect.result(
+                self.#putItem(
+                  migrated,
+                  committed,
+                  vCap,
+                  stationsOf(inner, self.ws).length > 0 ? { allowLocalFallback: false } : undefined,
+                ),
+              );
+              if (putRes._tag === "Failure") {
+                const itemHost = hostOf(inner, self.ws, committed.id);
+                if (putRes.failure.code === "vault_conflict" && itemHost !== "") {
+                  yield* Effect.ignore(readItems(inner, `${self.ws}/${itemHost}`, committed.id), { log: "Unhandled", message: "vault items re-read after migration conflict" });
+                  const curIt = items(inner, self.ws, committed.id)[it.id];
+                  if (curIt !== undefined && (curIt.deleted || curIt.epoch >= committed.epoch)) {
+                    continue;
+                  }
+                }
+                failed++;
+              }
+            }
+            return failed;
+          });
         for (const v of vaultsNow) {
           const reanchor = canReanchorOf(v);
           const waits = !reanchor && waitingAs(inner, self.ws, lock, v) !== null;
@@ -7948,6 +8069,12 @@ export class Vaults {
                 yield* Effect.ignore(inner.adb.personal().deliverNow(who.sub), { log: "Unhandled", message: "personal lock delivered before replace recovery" });
               }
             }
+            const host = hostOf(inner, self.ws, v.id);
+            // Force-read all items from the host station BEFORE bumping epoch so partially cached items are never
+            // stranded and network errors abort cleanly before mutating vault state.
+            if (host !== "") {
+              yield* readItems(inner, `${self.ws}/${host}`, v.id);
+            }
             if (reanchorCert === null) {
               const pub = yield* ensureBoxKey(inner);
               const boxAt = yield* nextBoxCertAt(inner, self.ws, lock, who.device);
@@ -7957,76 +8084,113 @@ export class Vaults {
                 signer,
               );
             }
+            // Only preserve station-supplied vault metadata (`members`, `name`, `lasts`) when `v` cryptographically
+            // verifies against a locally trusted historical lock (`tookAs`). On a fresh device after `replace`
+            // (`tookAs === null`), never re-sign unverified members/lasts/name from an untrusted station.
+            const prevLock = tookAs(inner, self.ws, v);
+            const verifiedPrev = prevLock !== null && rules.vault_ok_js(prevLock, null, v, true, rulesCrypto) === null;
             const nextEpoch = v.epoch + 1;
-            const newKey = new Uint8Array(32);
-            inner.host.randomBytes(newKey);
+            const newKey = recoveryNextKey(entropy, key, self.ws, v.id, nextEpoch);
             const context = keyContext(self.ws, v.id, nextEpoch);
+            const nextMembers = verifiedPrev
+              ? Array.from(new Set([who.sub, ...v.members.filter((m) => lock.members.has(m))]))
+              : [who.sub];
+            const nextName = verifiedPrev ? v.name : t("core-misc.vault.personal");
+            const nextLasts: Scope | undefined = verifiedPrev ? v.lasts : "once";
             const ephDev = new Uint8Array(32);
             inner.host.randomBytes(ephDev);
             const ephRec = new Uint8Array(32);
             inner.host.randomBytes(ephRec);
             const wrappedDev = sealWith(reanchorCert.box, newKey, context, ephDev);
             const sealedRecovery = sealWith(recoveryPubNow, newKey, context, ephRec);
-            const nextAt = Math.max(nowS(inner), v.at + 1, reanchorAtBase + 1);
+            const nextKeys: { cert: BoxCert; wrapped: string }[] = [{ cert: reanchorCert, wrapped: wrappedDev }];
+            if (verifiedPrev && nextMembers.length > 1) {
+              const otherCerts = uniqueByDevice(
+                certs(inner, self.ws, lock).filter((c) => nextMembers.includes(c.sub) && c.device !== reanchorCert!.device),
+              );
+              for (const c of otherCerts) {
+                const eph = new Uint8Array(32);
+                inner.host.randomBytes(eph);
+                const wrapped = trySealWith(c.box, newKey, context, eph);
+                if (wrapped !== null) nextKeys.push({ cert: bare(c), wrapped });
+              }
+            }
+            const nextAt = nextVaultAt(inner, v, Math.max(v.at + 1, reanchorAtBase + 1));
             reanchorAtBase = nextAt;
-            const unsigned = {
-              ...stripVaultSigs(v),
-              seq: v.seq + 1,
-              epoch: nextEpoch,
-              keys: [{ cert: reanchorCert, wrapped: wrappedDev }],
-              recovery: sealedRecovery,
-              recoveryPub: recoveryPubNow,
-              recoveryEpoch: nextEpoch,
-              recoverySignPub: recSign.pub,
-              recoveryRoot: myRoot!,
-              at: nextAt,
-            };
-            const recoverySig = signRecovery(unsigned, recSign.seed);
-            const signedNext = sign({ ...unsigned, recoverySig }, TAG.vault, signer);
-            yield* recordVaultRecovery(inner, who.sub, self.ws, v.id, recoveryPubNow, true);
-            const host = hostOf(inner, self.ws, v.id);
-            const committed = yield* self.#putVault(
-              signedNext,
-              host,
-              vCap,
-              stationsOf(inner, self.ws).length > 0 ? { allowLocalFallback: false } : undefined,
+            const recoveryAnchor = signRecoveryAnchor(
+              { ws: self.ws, id: v.id, owner: who.sub, root: myRoot!, epoch: nextEpoch },
+              recSign.seed,
             );
+            const signedNext = sign(
+              {
+                v: 1 as const,
+                ws: self.ws,
+                id: v.id,
+                seq: v.seq + 1,
+                owner: who.sub,
+                name: nextName,
+                members: nextMembers,
+                epoch: nextEpoch,
+                keys: nextKeys,
+                recovery: sealedRecovery,
+                recoveryPub: recoveryPubNow,
+                recoveryEpoch: nextEpoch,
+                recoverySignPub: recSign.pub,
+                recoveryAnchor,
+                ...(nextLasts !== undefined ? { lasts: nextLasts } : {}),
+                at: nextAt,
+              },
+              TAG.vault,
+              signer,
+            );
+            // Durably record `before[v.id][v.epoch] = v` and pending recovery-cert intent BEFORE `#putVault` so even a
+            // crash right after the station accepts `signedNext` leaves a resumable recovery trail for the next retry.
+            change(inner, self.ws, (h) => {
+              const before = (h.before ??= {});
+              before[v.id] = { ...before[v.id], [v.epoch]: v };
+            });
+            yield* recordVaultRecovery(inner, who.sub, self.ws, v.id, recoveryPubNow, true);
+            const putRes = yield* Effect.result(
+              self.#putVault(
+                signedNext,
+                host,
+                vCap,
+                stationsOf(inner, self.ws).length > 0 ? { allowLocalFallback: false } : undefined,
+              ),
+            );
+            let committed: Vault;
+            let committedKey = newKey;
+            if (putRes._tag === "Success") {
+              committed = putRes.success;
+            } else if (putRes.failure.code === "vault_recovery_root_missing") {
+              return yield* fail("vault_recovery_root_missing", t("core-misc.vault.recoveryRootMissing"));
+            } else if (putRes.failure.code === "vault_conflict" && host !== "") {
+              yield* Effect.ignore(readStationChecked(inner, `${self.ws}/${host}`, { force: true }), { log: "Unhandled", message: "vault re-read after reanchor conflict" });
+              const cur = held(inner, self.ws).vaults[v.id];
+              if (cur && trusted(lock, cur) && cur.epoch >= nextEpoch && typeof cur.recovery === "string") {
+                try {
+                  committedKey = openSeal(priv, cur.recovery, keyContext(self.ws, cur.id, cur.epoch));
+                  committed = cur;
+                } catch {
+                  return yield* Effect.fail(putRes.failure);
+                }
+              } else {
+                return yield* Effect.fail(putRes.failure);
+              }
+            } else {
+              return yield* Effect.fail(putRes.failure);
+            }
             const keptOld = self.#keep(v, key, vCap);
-            const keptNew = self.#keep(committed, newKey, vCap);
+            const keptNew = self.#keep(committed, committedKey, vCap);
             if (!keptOld || !keptNew) return yield* fail("auth_stale", t("core-misc.auth.stale"));
             yield* Effect.ignore(self.#publish(reanchorCert), { log: "Unhandled", message: "vault box published after replace recovery" });
             inner.runner.fork(self.#flushPendingRecoveryCert(who.sub, recoveryPubNow, v.id));
-            if (Object.keys(items(inner, self.ws, v.id)).length === 0 && host !== "") {
-              yield* Effect.ignore(readItems(inner, `${self.ws}/${host}`, v.id), { log: "Unhandled", message: "vault items read for replace recovery" });
-            }
-            for (const it of Object.values(items(inner, self.ws, v.id))) {
-              if (it.deleted || it.epoch !== v.epoch) continue;
-              let plain: Uint8Array;
-              try {
-                plain = decrypt(key, it.ct, itemContext(self.ws, v.id, it.id, it.version, it.epoch));
-              } catch {
-                continue;
-              }
-              const nonce = new Uint8Array(12);
-              inner.host.randomBytes(nonce);
-              const nextVersion = it.version + 1;
-              const ct = encryptWith(newKey, plain, itemContext(self.ws, v.id, it.id, nextVersion, nextEpoch), nonce);
-              const migrated = sign(
-                {
-                  v: 1 as const,
-                  ws: self.ws,
-                  vault: v.id,
-                  id: it.id,
-                  version: nextVersion,
-                  epoch: nextEpoch,
-                  ct,
-                  ...(it.listing !== undefined ? { listing: it.listing } : {}),
-                  at: nowS(inner),
-                },
-                TAG.item,
-                signer,
-              );
-              yield* Effect.ignore(self.#putItem(migrated, committed, vCap), { log: "Unhandled", message: "vault item migrated after replace recovery" });
+            const extraOld = new Map<number, { vault: Vault; key: Uint8Array; verifiedLock: Checked | null }>([
+              [v.epoch, { vault: v, key, verifiedLock: verifiedPrev ? prevLock : null }],
+            ]);
+            const failed = yield* migrateEarlierItems(committed, committedKey, extraOld, vCap);
+            if (failed > 0) {
+              return yield* fail("vault_recovery_incomplete", t("core-misc.vault.recoveryIncomplete", { n: failed }));
             }
             recovered++;
             continue;
@@ -8035,7 +8199,8 @@ export class Vaults {
           if (!myCert) continue;
           const kept = self.#keep(v, key, vCap);
           if (!kept) return yield* fail("auth_stale", t("core-misc.auth.stale"));
-          const needsRecoveryHeal = v.recoveryPub !== recoveryPubNow || v.recoveryEpoch !== v.epoch || v.recoverySignPub !== recSign.pub;
+          const nextRsp = v.recoverySignPub ?? recSign.pub;
+          const needsRecoveryHeal = v.recoveryPub !== recoveryPubNow || v.recoveryEpoch !== v.epoch || v.recoverySignPub !== nextRsp;
           const alreadyKeyed = v.keys.some((k) => k.cert.device === who.device && k.cert.box === myCert.box);
           if (alreadyKeyed && !needsRecoveryHeal) {
             if (myCert.recovery !== recoveryPubNow) {
@@ -8043,6 +8208,17 @@ export class Vaults {
               // (fail-closed if durable pending-record persistence fails so a stale cert is never silently left behind).
               yield* recordVaultRecovery(inner, who.sub, self.ws, v.id, recoveryPubNow, true);
               inner.runner.fork(self.#flushPendingRecoveryCert(who.sub, recoveryPubNow, v.id));
+            }
+            // Resume any unmigrated earlier-epoch items left behind by an interrupted re-anchor or crash.
+            const hasBefore = Object.keys(held(inner, self.ws).before?.[v.id] ?? {}).length > 0;
+            const hasEarlier = hasBefore || underEarlier(inner, self.ws, v).length > 0;
+            if (hasEarlier) {
+              const host = hostOf(inner, self.ws, v.id);
+              if (host !== "") yield* readItems(inner, `${self.ws}/${host}`, v.id);
+              const failed = yield* migrateEarlierItems(v, key, new Map(), vCap);
+              if (failed > 0) {
+                return yield* fail("vault_recovery_incomplete", t("core-misc.vault.recoveryIncomplete", { n: failed }));
+              }
             }
             recovered++;
             continue;
@@ -8064,15 +8240,15 @@ export class Vaults {
                 inner.host.randomBytes(eph);
                 return [...v.keys.filter((k) => k.cert.device !== who.device), { cert: myCert, wrapped: sealWith(myCert.box, key, keyContext(self.ws, v.id, v.epoch), eph) }];
               })();
-          const rest = stripVaultSigs(v);
-          yield* self.#putVault(
+          const { sig: _, ...rest } = v;
+          const updated = yield* self.#putVault(
             sign(
               {
                 ...rest,
                 seq: v.seq + 1,
                 keys,
-                ...(needsRecoveryHeal ? { recoveryPub: recoveryPubNow, recoveryEpoch: v.epoch, recoverySignPub: recSign.pub } : {}),
-                at: nowS(inner),
+                ...(needsRecoveryHeal ? { recoveryPub: recoveryPubNow, recoveryEpoch: v.epoch, recoverySignPub: nextRsp } : {}),
+                at: nextVaultAt(inner, v),
               },
               TAG.vault,
               signer,
@@ -8084,6 +8260,15 @@ export class Vaults {
             // Schedule `#flushPendingRecoveryCert` (serialized via `#certifying()`) so even an already-landed
             // in-flight stale `BoxCert` on a station is superseded at `at > stale.at`.
             inner.runner.fork(self.#flushPendingRecoveryCert(who.sub, recoveryPubNow, v.id));
+          }
+          const hasBefore = Object.keys(held(inner, self.ws).before?.[updated.id] ?? {}).length > 0;
+          if (hasBefore || underEarlier(inner, self.ws, updated).length > 0) {
+            const host = hostOf(inner, self.ws, updated.id);
+            if (host !== "") yield* readItems(inner, `${self.ws}/${host}`, updated.id);
+            const failed = yield* migrateEarlierItems(updated, key, new Map(), vCap);
+            if (failed > 0) {
+              return yield* fail("vault_recovery_incomplete", t("core-misc.vault.recoveryIncomplete", { n: failed }));
+            }
           }
           recovered++;
         }

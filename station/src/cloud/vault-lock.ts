@@ -102,17 +102,33 @@ function bare(
   };
 }
 
-/// Which of `sub`'s logs is theirs here: the one an own vault of theirs is signed by (newest `at` first so a
-/// recovery-re-anchored vault switches `sub` immediately to the new root), else the one their newest box certificate
-/// checks against, else the newest.
+/// Which of `sub`'s logs is theirs here: the one an own vault of theirs (including tombstones so deleting a
+/// re-anchored vault never reverts `sub` to a retired root) selects — preferring vaults with a `recoveryAnchor.root`
+/// matching a kept chain containing `v.sig.key`, then newest `at` / `seq` / `id` — else the one their newest box
+/// certificate checks against, else the newest.
 function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null, boxes: BoxCert[] | null, certOk: (lock: LockState, cert: BoxCert) => boolean): Folded {
   if (logs.length === 1) return logs[0]!;
+  const hasKey = (l: Folded, key: string | undefined): boolean =>
+    typeof key === "string" && l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key);
+  const anchoredLog = (v: Vault): Folded | undefined => {
+    const root = v.recoveryAnchor?.root;
+    if (typeof root !== "string" || root === "") return undefined;
+    return logs.find((l) => l.genesis === root && hasKey(l, v.sig?.key));
+  };
   const ownVaults = (vaults ?? [])
-    .filter((v) => v.owner === sub && !v.deleted)
-    .sort((a, b) => (b.at - a.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    .filter((v) => v.owner === sub)
+    .sort((a, b) => {
+      const aa = anchoredLog(a) !== undefined ? 1 : 0;
+      const ba = anchoredLog(b) !== undefined ? 1 : 0;
+      if (ba !== aa) return ba - aa;
+      if (b.at !== a.at) return b.at - a.at;
+      if (b.seq !== a.seq) return b.seq - a.seq;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
   for (const v of ownVaults) {
-    const key = v.sig?.key;
-    const by = logs.find((l) => l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key));
+    const exact = anchoredLog(v);
+    if (exact !== undefined) return exact;
+    const by = logs.find((l) => hasKey(l, v.sig?.key));
     if (by !== undefined) return by;
   }
   const certs = [...(boxes ?? [])].sort((a, b) => b.at - a.at);

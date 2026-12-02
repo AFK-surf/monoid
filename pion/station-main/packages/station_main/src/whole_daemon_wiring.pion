@@ -316,35 +316,42 @@ fn build_personal_lock_sources(
           for i in 0..<vs_list.length() {
             let v = vs_list[i]
             let vid = match form::json_field(Some(v), "id") { Some(form::Json::Str(s)) => s, _ => "" }
+            let vseq = match form::json_field(Some(v), "seq") { Some(form::Json::Num(n)) => n.to_int64(), _ => 0L }
             let vat = match form::json_field(Some(v), "at") { Some(form::Json::Num(n)) => n.to_int64(), _ => 0L }
             let owner = match form::json_field(Some(v), "owner") { Some(form::Json::Str(s)) => s, _ => "" }
             let del = match form::json_field(Some(v), "deleted") { Some(form::Json::Bool(true)) => true, _ => false }
             let sk = match form::json_field(form::json_field(Some(v), "sig"), "key") { Some(form::Json::Str(s)) => s, _ => "" }
+            let ra_root = match form::json_field(form::json_field(Some(v), "recoveryAnchor"), "root") { Some(form::Json::Str(s)) => s, _ => "" }
             // Only keep vault records for currently active authorized subjects so historical
             // departed members can never re-enter `personal_vault_lock` or `GET /vault/boxes`.
-            if !del && ws_subs.contains(owner) {
+            // Keep tombstones of active members so deleting a re-anchored vault never reverts `chosen()` to a retired root.
+            if ws_subs.contains(owner) {
               let mem_arr : Array[String] = []
-              match form::json_field(Some(v), "members") {
-                Some(form::Json::Arr(xs)) => {
-                  for j in 0..<xs.length() {
-                    match xs[j] {
-                      form::Json::Str(s) => {
-                        if ws_subs.contains(s) {
-                          mem_arr.push(s)
+              if !del {
+                match form::json_field(Some(v), "members") {
+                  Some(form::Json::Arr(xs)) => {
+                    for j in 0..<xs.length() {
+                      match xs[j] {
+                        form::Json::Str(s) => {
+                          if ws_subs.contains(s) {
+                            mem_arr.push(s)
+                          }
                         }
+                        _ => ()
                       }
-                      _ => ()
                     }
                   }
+                  _ => ()
                 }
-                _ => ()
               }
               vault_summaries.push(station_cloud::VaultRecordSummary::{
                 id: vid,
+                seq: vseq,
                 at: vat,
                 owner: owner,
-                deleted: false,
+                deleted: del,
                 sig_key: sk,
+                recovery_anchor_root: ra_root,
                 members: mem_arr,
               })
             }

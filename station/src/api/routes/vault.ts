@@ -11,7 +11,7 @@ import { type LockState, type Member, admit, allDeviceEntries } from "../../../.
 import type { Viewer } from "../../mesh/credential.ts";
 import {
   type BoxCert, type DiscoverableVault, type Item, type JoinAsk, type JoinDismiss, type KeyAsk, type Vault,
-  TAG, askOk, askOwners, certOk, certOwners, itemOk, itemSupersedes, joinAskOk, joinDismissOk, recoverySigOk, signedOk, signersOf, usableBoxKey, vaultOk, vaultSupersedes,
+  TAG, askOk, askOwners, certOk, certOwners, itemOk, itemSupersedes, joinAskOk, joinDismissOk, recoveryAnchorOk, signedOk, signersOf, usableBoxKey, vaultOk, vaultSupersedes,
 } from "../../vault/crypto.ts";
 import { isDeletedVaultWrite, type VaultStore } from "../../vault/store.ts";
 import type { Route } from "../admin.ts";
@@ -23,7 +23,7 @@ export type VaultDeps = {
   /// The lock a workspace's vault goes by (Cloud `vaultLock`): its lock in force in security mode, else its members'
   /// own; null when there is none (or it is broken: nobody is admitted then). `viewer`: who asks, known by it from then on.
   lock(workspace: string, viewer?: Viewer): LockState | null;
-  /// Temporary non-safe-mode `LockState` resolving `sub` to exact kept personal-lock `genesis` after `recoverySigOk`.
+  /// Temporary non-safe-mode `LockState` resolving `sub` to exact kept personal-lock `genesis` after `recoveryAnchorOk`.
   recoveryLock?(workspace: string, sub: string, genesis: string): LockState | null;
   /// The personal chains selected for each member outside security mode (cloud/vault-lock.ts `personalVaultChains`).
   chains?(workspace: string): Record<string, unknown[]>;
@@ -252,9 +252,10 @@ export const routes = ({ vaults, lock, recoveryLock, chains, events, boxed, befo
           if (!copy && Number.isSafeInteger(next.seq) && next.seq !== (prev === null ? 0 : prev.seq + 1)) {
             return refuse(409, "vault_conflict", `seq ${prev === null ? 0 : prev.seq + 1} is the one that follows`, viewerSeesPrev ? { vault: prev } : {});
           }
-          // Outside security mode (`genesis === ""`), a personal vault carrying a cryptographically valid `recoverySig`
-          // signed by `prev.recoverySignPub` authorizes re-anchoring `next.owner` onto their exact kept personal-lock
-          // root `next.recoveryRoot` without trusting Cloud.
+          // Outside security mode (`genesis === ""`), a personal vault carrying a cryptographically valid persistent
+          // `recoveryAnchor` signed by `prev.recoverySignPub` with `anchor.epoch > prev.epoch` authorizes re-anchoring
+          // `next.owner` onto their exact kept personal-lock root `next.recoveryAnchor.root` without trusting Cloud.
+          // Fail closed if this station has not yet received that exact target root (never silently fall back to `l`).
           if (
             !sibling
             && l.genesis === ""
@@ -262,10 +263,17 @@ export const routes = ({ vaults, lock, recoveryLock, chains, events, boxed, befo
             && prev.scope !== "workspace"
             && next.scope !== "workspace"
             && recoveryLock !== undefined
-            && recoverySigOk(prev, next)
+            && recoveryAnchorOk(prev, next)
           ) {
-            const recLock = recoveryLock(l.ws, next.owner, next.recoveryRoot!);
-            if (recLock !== null) checkLock = recLock;
+            const recLock = recoveryLock(l.ws, next.owner, next.recoveryAnchor!.root);
+            if (recLock === null) {
+              return refuse(
+                409,
+                "vault_recovery_root_missing",
+                "this station has not yet received the target personal lock for recovery re-anchoring",
+              );
+            }
+            checkLock = recLock;
           }
           const scopeChanged = (next.scope ?? null) !== (prev?.scope ?? null);
           const ownerChanged = prev !== null && next.owner !== prev.owner &&

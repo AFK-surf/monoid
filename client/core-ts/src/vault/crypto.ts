@@ -242,10 +242,11 @@ export function joinDismissOk(
   if (!signedOk(d as JoinDismiss, TAG.joinDismiss)) return "the join dismiss's signature is invalid";
   return null;
 }
+export type RecoveryAnchor = { root: string; epoch: number; sig: Sig };
 export type Vault = {
   v: 1; ws: string; id: string; seq: number; owner: string; name: string; members: string[]; epoch: number;
   keys: { cert: BoxCert; wrapped: string }[]; recovery?: string; recoveryPub?: string; recoveryEpoch?: number;
-  recoverySignPub?: string; recoveryRoot?: string; recoverySig?: Sig; at: number; sig: Sig;
+  recoverySignPub?: string; recoveryAnchor?: RecoveryAnchor; at: number; sig: Sig;
   /// Absent or personal: personal vault; `workspace`: shared workspace vault managed by workspace owners/admins.
   scope?: "workspace";
   /// The longest grant its items are given for, where an item's listing says none (absent: any).
@@ -492,11 +493,37 @@ export function recoverySignPair(entropy: Uint8Array): { pub: string; seed: Uint
   return { pub: `ed25519:${hex(ed25519.getPublicKey(seed))}`, seed };
 }
 
-/// Signs a vault record's recovery proof under `TAG.recover` over `o` without `sig` and `recoverySig`.
-export function signRecovery(o: Record<string, unknown>, seed: Uint8Array): Sig {
-  const { sig: _s, recoverySig: _r, ...rest } = o;
-  const bytes = concat(utf8(`${TAG.recover}\0`), sha256(utf8(canonical(rest))));
-  return { key: `ed25519:${hex(ed25519.getPublicKey(seed))}`, alg: "Ed25519", sig: hex(ed25519.sign(bytes, seed)) };
+/// Signs a persistent `recoveryAnchor` (`{root, epoch, sig}`) under `TAG.recover` over `{epoch, id, owner, root, ws}`
+/// so any lagging station catching up later can re-anchor `owner` onto `root` even after subsequent vault updates.
+export function signRecoveryAnchor(
+  payload: { ws: string; id: string; owner: string; root: string; epoch: number },
+  seed: Uint8Array,
+): RecoveryAnchor {
+  const bytes = concat(utf8(`${TAG.recover}\0`), sha256(utf8(canonical(payload))));
+  return {
+    root: payload.root,
+    epoch: payload.epoch,
+    sig: { key: `ed25519:${hex(ed25519.getPublicKey(seed))}`, alg: "Ed25519", sig: hex(ed25519.sign(bytes, seed)) },
+  };
+}
+
+/// Deterministic replacement DEK for post-replace 24-word re-anchoring: binds both the 24-word entropy (unknown to
+/// compromised old devices) and the previous epoch's DEK so concurrent recoveries on partitioned stations from the
+/// same epoch derive the exact same `nextEpoch` key and never orphan items across tie-breaks.
+export function recoveryNextKey(
+  entropy: Uint8Array,
+  oldKey: Uint8Array,
+  ws: string,
+  vault: string,
+  nextEpoch: number,
+): Uint8Array {
+  return hkdf(
+    sha256,
+    concat(entropy, oldKey),
+    new Uint8Array(0),
+    utf8(`stillfail-vault-recover-key/1\0${ws}\0${vault}\0${nextEpoch}`),
+    32,
+  );
 }
 
 /// 32 bytes as BIP-39's 24 English words (the last carries 8 bits of their sha256).

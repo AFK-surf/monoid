@@ -49,10 +49,11 @@ export type DiscoverableVault = {
   seq: number;
   at: number;
 };
+export type RecoveryAnchor = { root: string; epoch: number; sig: Sig };
 export type Vault = {
   v: 1; ws: string; id: string; seq: number; owner: string; name: string; members: string[]; epoch: number;
   keys: { cert: BoxCert; wrapped: string }[]; recovery?: string; recoveryPub?: string; recoveryEpoch?: number;
-  recoverySignPub?: string; recoveryRoot?: string; recoverySig?: Sig; at: number; sig: Sig;
+  recoverySignPub?: string; recoveryAnchor?: RecoveryAnchor; at: number; sig: Sig;
   /// Absent: personal vault; `"workspace"`: shared workspace vault managed by workspace owners/admins.
   scope?: "workspace";
   /// The longest grant its items are given for, where an item's listing says none (absent: any).
@@ -212,18 +213,24 @@ export function recoverySignPair(entropy: Uint8Array): { pub: string; priv: KeyO
 
 const ED_KEY = /^ed25519:[0-9a-f]{64}$/;
 
-/// Whether `next` carries a valid `recoverySig` signed by `prev.recoverySignPub` under `TAG.recover` authorizing a
-/// personal-vault re-anchor onto `next.recoveryRoot` (strictly advancing `epoch`).
-export function recoverySigOk(prev: Vault, next: Vault): boolean {
-  if (prev.scope === "workspace" || next.scope === "workspace" || prev.deleted || next.deleted) return false;
-  if (next.owner !== prev.owner) return false;
+/// Whether `next` carries a valid persistent `recoveryAnchor` (`{root, epoch, sig}`) signed by `prev.recoverySignPub`
+/// under `TAG.recover` over `{epoch, id, owner, root, ws}` authorizing re-anchoring `next.owner` onto `anchor.root`
+/// (strictly advancing `anchor.epoch > prev.epoch` with `anchor.epoch <= next.epoch`).
+export function recoveryAnchorOk(prev: Vault, next: Vault): boolean {
+  if (prev.scope === "workspace" || next.scope === "workspace" || prev.deleted) return false;
+  if (next.id !== prev.id || next.ws !== prev.ws || next.owner !== prev.owner) return false;
   if (!Number.isSafeInteger(prev.epoch) || !Number.isSafeInteger(next.epoch) || next.epoch <= prev.epoch) return false;
   if (typeof prev.recoverySignPub !== "string" || !ED_KEY.test(prev.recoverySignPub)) return false;
-  if (typeof next.recoveryRoot !== "string" || !HEX32.test(next.recoveryRoot)) return false;
-  if (!sigShapeOk(next.recoverySig) || next.recoverySig.alg !== "Ed25519" || next.recoverySig.key !== prev.recoverySignPub) return false;
+  const anchor = next.recoveryAnchor;
+  if (anchor === null || typeof anchor !== "object" || Array.isArray(anchor)) return false;
+  const keys = Object.keys(anchor);
+  if (keys.length !== 3 || !keys.includes("root") || !keys.includes("epoch") || !keys.includes("sig")) return false;
+  if (typeof anchor.root !== "string" || !HEX32.test(anchor.root)) return false;
+  if (!Number.isSafeInteger(anchor.epoch) || anchor.epoch <= prev.epoch || anchor.epoch > next.epoch) return false;
+  if (!sigShapeOk(anchor.sig) || anchor.sig.alg !== "Ed25519" || anchor.sig.key !== prev.recoverySignPub) return false;
   try {
-    const { sig: _s, recoverySig: _r, ...rest } = next as Vault & Record<string, unknown>;
-    return sigOver(next.recoverySig, Buffer.concat([Buffer.from(`${TAG.recover}\0`), sha256(canonical(rest))]));
+    const payload = { epoch: anchor.epoch, id: next.id, owner: next.owner, root: anchor.root, ws: next.ws };
+    return sigOver(anchor.sig, Buffer.concat([Buffer.from(`${TAG.recover}\0`), sha256(canonical(payload))]));
   } catch {
     return false;
   }

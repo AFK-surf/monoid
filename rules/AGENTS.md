@@ -29,11 +29,12 @@
   `state4` isolates the colliding `(sub, id)` entries in `LockState.extra_devices` (omitted from JSON when empty) instead
   of overwriting `devices` or mixing `sign_keys`, and `lock::admit` / `vault::signers_of` / `cert_ok` / `vault_ok` /
   `item_ok` evaluate all matching `(sub, id)` entries order-independently across both MoonBit (`rules/`) and Pion
-  (`pion/rules/`). Personal vaults also carry an optional `recoverySignPub` (`ed25519:<64hex>`, derived via HKDF
-  `"stillfail-vault-recovery-sign/1"` from the 24-word entropy) so a replacement personal-lock root (`replace`) can
-  re-anchor a personal vault with a paired `(recoveryRoot, recoverySig)` (`"stillfail-vault-recover/1"` over the record
-  without `sig`/`recoverySig`, strictly advancing `epoch > prev.epoch` and signed by `prev.recoverySignPub`), forbidden
-  on workspace/deleted vaults and `seq=0` non-copies.
+  (`pion/rules/`). Personal vaults also carry an optional immutable `recoverySignPub` (`ed25519:<64hex>`, derived via HKDF
+  `"stillfail-vault-recovery-sign/1"` from the 24-word entropy; once set on a non-deleted vault it can never be changed or
+  removed) so a replacement personal-lock root (`replace`) can re-anchor a personal vault with a persistent
+  `recoveryAnchor: {root, epoch, sig}` (`"stillfail-vault-recover/1"` over `{epoch, id, owner, root, ws}`, strictly advancing
+  `anchor.epoch > prev.epoch` and signed by `prev.recoverySignPub`), preserved across subsequent updates and tombstones so
+  lagging stations always catch up, and forbidden on workspace vaults and `seq=0` non-copies.
 - Once a chain moved, the station and the core read it with `state4_moved` and `roster_moved`, as it moved beside the
   logs (the model's D6, the lead's, 2026-11-14): what the logs have not said yet of someone it named, it still says
   (`roster.mbt` `Carried`, `state4.mbt` `carry_of`), so `moved` alone hands it over, nobody waited for or asked. A
