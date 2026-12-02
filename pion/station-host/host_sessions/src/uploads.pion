@@ -10,6 +10,10 @@ import "station_sys"
 
 // The most one upload takes (hub.ts MAX_UPLOAD).
 let MAX_UPLOAD : Int = 52428800
+// A file waits this long for a message to take it, then goes (hub.ts STAGED_FOR_MS); the name of an upload still
+// coming in parts (hub.ts PART_PREFIX), never a file a message sends.
+let STAGED_FOR_MS : Int64 = 86400000L
+let PART_PREFIX : String = ".part-"
 
 fn staged_dir(data : String) -> String { data + "/uploads" }
 
@@ -39,6 +43,7 @@ fn save_upload(data : String, name : String, body : String, now : Int64) -> host
   let safe = safe_upload_name(name)
   let dir = staged_dir(data)
   if !station_sys::mkdir_p(dir) { return reply(500, "cannot make the uploads folder") }
+  sweep_staged(dir, now)
   let stamp = js_json::format_iso_ms(now).slice(0, 19).replace(":", "-").replace(".", "-")
   let random = station_sys::random_hex(3).unwrap_or("000000")
   let path = dir + "/" + stamp + "-" + random + "-" + safe
@@ -47,7 +52,28 @@ fn save_upload(data : String, name : String, body : String, now : Int64) -> host
   reply(200, base_codec::json_stringify(base_codec::json_obj([("name",base_codec::json_str(safe)),("path",base_codec::json_str(path)),("size",base_codec::json_int(bytes.length()))])))
 }
 
-fn inside_dir(path : String, dir : String) -> Bool { path.starts_with(dir + "/") && !path.contains("/../") && !path.ends_with("/..") }
+// Files that waited a day in the uploads without a message taking them, gone (hub.ts `sweepStaged`).
+fn sweep_staged(dir : String, now : Int64) -> Unit {
+  for name in station_sys::read_dir(dir).unwrap_or([]) {
+    match station_sys::lstat_raw(dir + "/" + name) {
+      Some(st) if st.starts_with("file|") => {
+        let parts = st.split("|")
+        let at = if parts.length() > 3 { base_codec::parse_int64_str(parts[3]).unwrap_or(now) } else { now }
+        if now - at > STAGED_FOR_MS { let _ = station_sys::unlink(dir + "/" + name) }
+      }
+      _ => ()
+    }
+  }
+}
+
+// Whether `path` is a file's path inside `dir`, said plainly: no `.`, `..` or empty part, no trailing slash.
+fn inside_dir(path : String, dir : String) -> Bool {
+  if !path.starts_with(dir + "/") || path.ends_with("/") { return false }
+  for part in path.slice(dir.length() + 1, path.length()).split("/") { if part == "" || part == "." || part == ".." { return false } }
+  true
+}
+
+fn is_plain_file(path : String) -> Bool { match station_sys::lstat_raw(path) { Some(st) => st.starts_with("file|"); None => false } }
 
 fn last_name(path : String) -> String { let parts = path.split("/"); parts[parts.length() - 1] }
 
@@ -68,17 +94,19 @@ fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : b
     if i >= 20 { break }
     let o = items[i]
     let mut path = match base_codec::json_get(o, "path") { Some(Str(p)) => p; _ => "" }
+    if inside_dir(path, staged) && last_name(path).starts_with(PART_PREFIX) { return Err("the file was not uploaded") }
     if inside_dir(path, staged) && dirs.length() > 0 {
       let into = dirs[0] + "/" + last_name(path)
+      // (sent again after the first try got here: moved already; only a file is moved, never a link or a folder)
       if station_sys::lstat_raw(path) is Some(_) {
+        if !is_plain_file(path) { return Err("the file was not uploaded") }
         if !station_sys::mkdir_p(dirs[0]) || !station_sys::rename(path, into) { return Err("the file was not uploaded") }
       }
       path = into
     }
     let mut owner = ""
     for d in dirs { if inside_dir(path, d) { owner = d; break } }
-    let size_there = match station_sys::lstat_raw(path) { Some(st) if st.starts_with("file|") => st.split("|")[1]; _ => "" }
-    if owner == "" || size_there == "" { return Err("the file was not uploaded") }
+    if owner == "" || !is_plain_file(path) { return Err("the file was not uploaded") }
     let name = match base_codec::json_get(o, "name") { Some(Str(n)) if n != "" => n; _ => path.slice(owner.length() + 1, path.length()) }
     let size = match base_codec::json_get(o, "size") { Some(Num(n, _)) if n > 0.0 => n.to_int64(); _ => 0L }
     let fields = [("name",base_codec::json_str(if name.length() > 200 { name.slice(0, 200) } else { name })),("path",base_codec::json_str(path)),("size",base_codec::json_int64(size))]

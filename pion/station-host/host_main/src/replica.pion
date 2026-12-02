@@ -18,6 +18,8 @@ enum ExporterCmd {
 struct ExporterHandle {
   enabled : AtomicInt
   pid : AtomicInt
+  // Set as the station stops: an ask under way (a long pass) is given up, its program ended (runner.ts `closeGraceMs`).
+  stopping : AtomicInt
   cmds : Channel[ExporterCmd]
 }
 
@@ -25,23 +27,26 @@ fn ExporterHandle::new(enabled : Bool) -> ExporterHandle {
   ExporterHandle::{
     enabled: AtomicInt::new(if enabled { 1 } else { 0 }),
     pid: AtomicInt::new(0),
+    stopping: AtomicInt::new(0),
     cmds: Channel::new(4),
   }
 }
 
 // An ask of the export and its answer's JSON (runner.ts `ProgramRunner`): each says the time, the program's clock
-// being the station's. A pass reads the whole store the first time: it is waited for as long as it takes, the rest a
-// few seconds.
-fn exporter_ask(w : World, worker : proc::Child, message : json::JsonValue, id : Int64) -> Result[String,String] {
+// being the station's. A pass reads the whole store the first time: it is waited for as long as it takes, unless the
+// station stops (`stopping`); a close two seconds (runner.ts `closeGraceMs`), the rest a few.
+fn exporter_ask(w : World, worker : proc::Child, message : json::JsonValue, id : Int64, stopping : Option[AtomicInt] = None) -> Result[String,String] {
   let kind = string_field(message,"type")
   let line = json::stringify(replace_field(replace_field(message,"id",json::JsonValue::JInt(id)),"now",json::JsonValue::JInt(clock_now_ms(w)))) + "\n"
   if proc::child_write_stdin_str(w,worker,line)? != line.length() { return Err("replica exporter input closed") }
   let buf = StringBuilder()
-  let end = clock_monotonic_us() + (if kind == "pass" || kind == "newGenerations" { 3600000000L } else { 30000000L })
+  let end = clock_monotonic_us() + (if kind == "pass" || kind == "newGenerations" { 3600000000L } else if kind == "close" { 2000000L } else { 30000000L })
   while true {
+    match stopping { Some(s) if s.load() != 0 => return Err("replica exporter stopping"); _ => () }
     let left = end - clock_monotonic_us()
     if left <= 0L { return Err("replica exporter did not answer") }
-    match proc::child_read_stdout_timeout(w,worker,65536,((left+999L)/1000L).to_int())? {
+    let step = if left > 250000L { 250000L } else { left }
+    match proc::child_read_stdout_timeout(w,worker,65536,((step+999L)/1000L).to_int())? {
       Data(bytes) => {
         buf.write_string(bytes.to_string())
         let text = buf.to_string()
@@ -55,6 +60,7 @@ fn exporter_ask(w : World, worker : proc::Child, message : json::JsonValue, id :
           }
         }
       }
+      Timeout => ()
       _ => return Err("replica exporter did not answer")
     }
   }
@@ -166,7 +172,7 @@ fn step_exporter_cmd[T](
   }
 }
 
-fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, cmds : Channel[ExporterCmd], ready : Channel[Result[Unit, String]]) -> Unit {
+fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping : AtomicInt, cmds : Channel[ExporterCmd], ready : Channel[Result[Unit, String]]) -> Unit {
   let mut places = ""
   // (one that does not start is started again at the next ask, as one that ended is)
   let mut alive : Option[proc::Child] = match spawn_exporter_child(w, argv, pid, places) {
@@ -189,7 +195,7 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, cmds : C
           }
         }
         next += 1L
-        let answer = exporter_ask(w, worker, message, next)
+        let answer = exporter_ask(w, worker, message, next, stopping=Some(stopping))
         // (one that failed is started again at the next ask, as runner.ts `ProgramRunner` does)
         if answer.is_err() { let _ = close_exporter_child(w, worker, pid); alive = None }
         let _ = reply.send(answer)
@@ -246,7 +252,8 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
   let mut stop_res : Result[Unit,String] = Ok(())
   let ready : Channel[Result[Unit,String]] = Channel::new(1)
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit { run_exporter_actor(w, move argv, pid, cmds, ready) })
+    let stopping = exporter.stopping
+    spawn(s, fn() -> Unit { run_exporter_actor(w, move argv, pid, stopping, cmds, ready) })
     match ready.recv() {
       // (the export not started: the station serves all the same, the copies told why at each ask)
       Some(Err(e)) => io_eprintln(w, "replica exporter not started: " + e)
@@ -254,6 +261,8 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
     }
     result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events)
     host_runtime::cancel(token)
+    // (an ask under way given up: its program closed within its two seconds, else ended)
+    exporter.stopping.store(1)
     let done : Channel[Result[Unit,String]] = Channel::new(1)
     let _ = cmds.send(ExporterCmd::Stop(done))
     stop_res = match done.recv() { Some(r) => r; None => Ok(()) }

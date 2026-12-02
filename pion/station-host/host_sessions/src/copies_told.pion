@@ -4,7 +4,8 @@ import "sql_db"
 
 // What this station's copies are told of the store (replica/module.ts `store.subscribe` → copies.ts `told`): the
 // sessions program's own changes go as it says them (remote.pion); what this actor writes is noticed by the store's
-// count of changes after each turn of its loop, and a chat deleted here is told with the threads that went with it.
+// count of changes after each turn of its loop, a chat changed in place by its key, and a chat deleted here with the
+// threads that went with it. None of it waits on the copies' thread (`CopiesHandle::tell`).
 
 struct StoreWatch {
   db : sql_db::Db
@@ -22,7 +23,7 @@ fn StoreWatch::look(self : StoreWatch, copies : Option[host_upkeep::CopiesHandle
   match copies {
     Some(c) => {
       let now = changes_of(self.db)
-      if now != self.seen { self.seen = now; let _ = c.send(host_upkeep::CopiesMsg::Poke) }
+      if now != self.seen { self.seen = now; c.poke() }
     }
     None => ()
   }
@@ -43,9 +44,14 @@ fn removed_of(db : sql_db::Db, key : String) -> (String,Array[Int64]) {
 fn tell_removed(copies : Option[host_upkeep::CopiesHandle], db : sql_db::Db, key : String, gone : (String,Array[Int64])) -> Unit {
   let c = match copies { Some(c) => c; None => return }
   let (ws,threads) = gone
-  let went : Array[base_codec::Json] = []
+  let went : Array[Int64] = []
   for t in threads {
-    match db.first("SELECT 1 AS x FROM threads WHERE id=?1",[sql_db::int64_to_json(t)]) { Ok(Some(_)) => (); _ => went.push(sql_db::int64_to_json(t)) }
+    match db.first("SELECT 1 AS x FROM threads WHERE id=?1",[sql_db::int64_to_json(t)]) { Ok(Some(_)) => (); _ => went.push(t) }
   }
-  let _ = c.send(host_upkeep::CopiesMsg::Removed(key,ws,base_codec::json_stringify(base_codec::json_arr(went))))
+  c.removed(key,ws,went)
+}
+
+// A chat's row changed in place here (archived, its settings, its login): told as the store tells it (`session`).
+fn told_session(owner : TurnOwner, key : String) -> Unit {
+  match owner.copies { Some(c) => c.session(key); None => () }
 }

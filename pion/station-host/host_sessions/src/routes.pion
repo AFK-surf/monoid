@@ -118,7 +118,7 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     if data != "" {
       routes.add("POST","/admin-api/uploads",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
         let name = query_param(req.raw_path,"name").unwrap_or("file")
-        host_http::Handler::Text(fn(body : String) -> host_http::Reply { save_upload(data,name,body,host_shim::wall_ms()) })
+        host_http::Handler::Upload(MAX_UPLOAD,fn(body : String) -> host_http::Reply { save_upload(data,name,body,host_shim::wall_ms()) })
       }))
     }
     routes.pattern("POST","/admin-api/sessions/:key/compact",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {

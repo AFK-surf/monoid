@@ -168,10 +168,12 @@ jobs:
           # Phase 3: host_main ELF smoke tests in parallel.
           node pion/station-host/tests/events.mjs "$binary" & p_ev=$!
           node pion/station-host/tests/cards.mjs "$binary" & p_cd=$!
+          node pion/station-host/tests/uploads.mjs "$binary" & p_up=$!
           timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_lc=$!
           rc=0
           wait "$p_ev" || rc=1
           wait "$p_cd" || rc=1
+          wait "$p_up" || rc=1
           wait "$p_lc" || rc=1
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           echo "STILLFAIL_MB_STATION_BIN=$binary" >> "$GITHUB_ENV"

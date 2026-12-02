@@ -377,7 +377,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
     warm_count: 0, warm_grace: 0L, accounts: Map::new(), events: ev_box,
     active: active, box: req_box, data: d1, port: 0, archived: [], borrow: Borrowing::new(None),
     comma_bridge: host_connects::CommaBridge::new(), owner_active: Map::new(), tar_waiters: Map::new(),
-    tar_lock_waiters: Map::new(), next_tar_id: usage_shell_id + 1L, stop: host_runtime::CancelToken::new(),
+    tar_lock_waiters: Map::new(), next_tar_id: usage_shell_id + 1L, stop: host_runtime::CancelToken::new(), copies: None
   }
 
   // P1-2: Unreachable runner socket while runner PID is verified alive MUST return Err and KEEP tracking in owner.left!

@@ -15,7 +15,7 @@ fn Copies::keeping_of(self : Copies, key : String) -> Keeping {
   match self.keeping.get(key) {
     Some(k) => k
     None => {
-      let k = Keeping::{to:0L,error:None,reason:"",answers:false,tries:0,known:None,head:"",again_at:-1L,missing:0}
+      let k = Keeping::{to:0L,error:None,reason:"",answers:false,tries:0,known:None,head:"",again_at:-1L,missing:0,busy:false,asked:false}
       self.keeping.set(key,k)
       k
     }
@@ -32,21 +32,35 @@ fn Copies::sources(self : Copies, hashes : Array[String]) -> Result[Map[String,S
   Ok(out)
 }
 
-// Brought level, gone on with the newest head where something the one it began with named went meanwhile (`ENOENT`).
-fn Copies::level_newest(self : Copies, w : World, ws : String, peer : String, known : Option[Known]) -> Result[(station_replica::Head,Levelled),Failed] {
-  let mut known = known
-  let mut stale = 0
+// Times in a row a place is brought level again with a newer head where something the last named went meanwhile and
+// nothing was sent on that try; times in all (copies.ts STALE_HEADS_MOST, STALE_HEADS_PROGRESS_MOST).
+let STALE_HEADS_MOST : Int = 2
+let STALE_HEADS_PROGRESS_MOST : Int = 64
+
+// Brought level, gone on with the newest head where something the one it began with named went meanwhile (`ENOENT`,
+// copies.ts `levelNewest`): a new pass of the export alone (its other workspaces levelled once this ends), what the
+// place was found to hold carried on where the newer head is of the same generation and goes past it.
+fn Copies::level_newest(self : Copies, w : World, ws : String, peer : String, initial : Option[Known]) -> Result[(station_replica::Head,Levelled),Failed] {
+  let mut cur = match self.heads.get(ws) { Some(h) => h; None => return Err(Failed::{why:"no copy of this workspace's",unreached:false}) }
+  let mut known = initial
+  let mut from_initial = initial is Some(_)
+  let mut no_progress = 0
+  let mut retries = 0
   while true {
-    let head = match self.heads.get(ws) { Some(h) => h; None => return Err(Failed::{why:"no copy of this workspace's",unreached:false}) }
     let mut seen : Option[Known] = None
     let mut sent = 0
-    match level_place(w,self.plane,self.stop,self.data,ws,peer,head,known,fn(hs : Array[String]) -> Result[Map[String,String],String] { self.sources(hs) },fn(k : Known, n : Int) -> Unit { seen = Some(k); sent = n }) {
-      Ok(done) => return Ok((head,done))
-      Err(f) if f.why.starts_with("ENOENT") && stale < STALE_HEADS_MOST => {
-        stale = if sent > 0 { 0 } else { stale + 1 }
-        self.pass(w)
-        match self.heads.get(ws) { Some(next) if head_said(next) != head_said(head) => (); _ => return Err(f) }
-        known = match seen { Some(k) if k.gen == head.gen => Some(k); _ => None }
+    match level_place(w,self.plane,self.stop,self.data,ws,peer,cur,known,fn(hs : Array[String]) -> Result[Map[String,String],String] { self.sources(hs) },fn(k : Known, n : Int) -> Unit { seen = Some(k); sent = n }) {
+      Ok(done) => return Ok((cur,done))
+      Err(f) if f.why.starts_with("ENOENT") => {
+        let progressed = sent > 0
+        if progressed { no_progress = 0 } else { no_progress += 1 }
+        if retries >= STALE_HEADS_PROGRESS_MOST || !(progressed || no_progress <= STALE_HEADS_MOST) { return Err(f) }
+        match self.pass_export(w) { Some(wss) => { for x in wss { self.relevel.set(x,true) } }; None => return Err(f) }
+        let next = match self.heads.get(ws) { Some(n) if n.batches.length() > 0 && head_said(n) != head_said(cur) => n; _ => return Err(f) }
+        retries += 1
+        known = match seen { Some(k) if k.gen == next.gen && (from_initial || next.to > k.to) => Some(k); _ => None }
+        from_initial = false
+        cur = next
       }
       Err(f) => return Err(f)
     }
@@ -74,6 +88,8 @@ fn Copies::failed_why(self : Copies, w : World, ws : String, peer : String, f : 
 fn Copies::level(self : Copies, w : World, ws : String, peer : String, now : Bool, fresh : Bool) -> Unit {
   let key = ws + "\n" + peer
   let k = self.keeping_of(key)
+  // (one level of a place at a time: asked again meanwhile, it goes again once this ends)
+  if k.busy { k.asked = true; return }
   if k.again_at >= 0L && !now { return }
   // (one from before copies, found so: asked again only once it says it is up)
   if !now && k.error is Some(_) && k.reason == "old" && self.old.contains(peer) { return }
@@ -83,6 +99,24 @@ fn Copies::level(self : Copies, w : World, ws : String, peer : String, now : Boo
   if k.known is Some(_) && k.head == head_said(head) && k.error is None { return }
   let was_error = k.error
   let was_reason = k.reason
+  k.busy = true
+  self.levelling += 1
+  self.level_once(w,ws,peer,k,was_error,was_reason)
+  self.levelling -= 1
+  k.busy = false
+  if k.asked && self.stop.load() == 0 {
+    k.asked = false
+    if station_common::str_array_contains(self.targets(ws),peer) { self.level(w,ws,peer,k.error is None,false) }
+  }
+  // (what a pass asked for meanwhile, once no level is under way)
+  if self.levelling == 0 && self.relevel.length() > 0 {
+    let wss = self.relevel.keys()
+    self.relevel.clear()
+    for x in wss { self.level_all(w,x) }
+  }
+}
+
+fn Copies::level_once(self : Copies, w : World, ws : String, peer : String, k : Keeping, was_error : Option[String], was_reason : String) -> Unit {
   let mut result = self.level_newest(w,ws,peer,k.known)
   match result {
     Ok((h,Behind)) => {
@@ -93,7 +127,7 @@ fn Copies::level(self : Copies, w : World, ws : String, peer : String, now : Boo
         for g in held.gens { if gen_made(g.gen) > after { after = gen_made(g.gen) } }
         match self.export(base_codec::json_obj([("type",base_codec::json_str("newGenerations")),("after",base_codec::json_int64(after))])) {
           Ok(_) => {
-            self.pass(w)
+            match self.pass_export(w) { Some(wss) => { for x in wss { self.relevel.set(x,true) } }; None => () }
             result = match self.level_newest(w,ws,peer,None) {
               Ok((_,Behind)) => Err(Failed::{why:"that station keeps more of this station's than it has",unreached:false})
               other => other
@@ -146,6 +180,8 @@ fn Copies::prune_non_targets(self : Copies, ws : String) -> Unit {
   let active = self.targets(ws)
   for key in self.keeping.keys() {
     let parts = key.split("\n")
-    if parts[0] == ws && !station_common::str_array_contains(active,parts[1]) { let _ = self.keeping.remove(key) }
+    if parts[0] == ws && !station_common::str_array_contains(active,parts[1]) {
+      match self.keeping.get(key) { Some(k) if k.busy => k.again_at = -1L; _ => { let _ = self.keeping.remove(key) } }
+    }
   }
 }

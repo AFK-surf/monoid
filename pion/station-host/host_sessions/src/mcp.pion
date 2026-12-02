@@ -247,7 +247,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               return None
             }
             "chat_configure" => {
-              match configure(w,db,optional(field(coerced,"chat")).unwrap_or(session),Some(session),coerced) {
+              match configure(w,db,optional(field(coerced,"chat")).unwrap_or(session),Some(session),coerced,owner) {
                 Ok(j) => text_result(base_codec::json_stringify(j),false)
                 Err(e) => text_result(e.message,true)
               }

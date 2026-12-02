@@ -36,14 +36,18 @@ It writes credentials 0600 through `upkeep_write_private`. Every writer of `conf
 host_upkeep's `update_config`, one at a time.
 
 This station's copies (station/src/replica/copies.ts, peers.ts, places.ts) are host_upkeep's copies actor
-(`copies*.pion`): one thread tells the export (`builders_replica`'s `replica-export`, the main package's process:
-`ExportAsk`) what the sessions program says changed, what the sessions actor wrote (its connection's `total_changes()`)
-and the chats deleted with their threads, a second after; then brings each workspace's copy to the stations it falls to
-by rendezvous (`ranked`, the next standing in while one does not answer), each `replica.hello`'d as this station starts
-and as rosters change, and brought level again when it says it is up. A second thread is the only one that answers
-`replica.*` and writes `<data>/replicas` (`copies_serve.pion`, `copies_place.pion`: Node's `FolderPlace` layout, a head
-only over batches and chunks there and never older, files by hash, a fold only by the station a copy is of, a corrupt
-head keeping every file). Copies are not handed over between keepers, read back for a handoff or sent to S3 here yet.
+(`copies*.pion`). Nothing waits on it: what others tell it (the sessions program's changes, what the sessions actor
+wrote by its connection's `total_changes()`, a chat changed in place or deleted with its threads, a station's
+`replica.hello`) is kept under a lock and wakes it once. One thread hands that to the export (`builders_replica`'s
+`replica-export`, the main package's process: `ExportAsk`; given up two seconds after the station stops) a second
+after, then brings each workspace's copy to the stations `backup.stations` names, or else the ones it falls to by
+rendezvous (`ranked`, the next standing in while one does not answer), one level of a station at a time; each is
+`replica.hello`'d as this station starts and as rosters change, and brought level again when it says it is up. A second
+thread alone answers `replica.*` and writes `<data>/replicas` (`copies_serve.pion`, `copies_place.pion`: Node's
+`FolderPlace` layout through descriptors opened from the root without following a link, a head only over batches and
+chunks there and never older, files by hash, a fold only by the station a copy is of, a corrupt head or manifest keeping
+every batch and file, no copy taken while the disk is low). Copies are not handed over between keepers, read back for
+a handoff or sent to S3 here yet.
 
 Moving chats between stations (station/src/move/, station/src/replica/handover.ts) is host_sessions' mover
 (`move.pion`, three threads: the front pages `GET /move` and checks `POST /move`, `/move/back`; one turn at a time;

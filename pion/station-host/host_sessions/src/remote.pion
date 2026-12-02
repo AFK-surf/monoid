@@ -87,7 +87,7 @@ fn open_remoting(engine : SessionEngine, data : String, db : sql_db::Db, jobs : 
           let said = base_codec::json_stringify(base_codec::json_arr(rows))
           let _ = admin.send(host_http::Publication::{name:"changes",data:said})
           r.events.changed(rows)
-          match copies { Some(c) => { let _ = c.send(host_upkeep::CopiesMsg::Told(said)) }; None => () }
+          match copies { Some(c) => c.told(said); None => () }
         }
         return
       }
