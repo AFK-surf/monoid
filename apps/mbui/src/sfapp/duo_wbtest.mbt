@@ -1809,124 +1809,59 @@ test "an iPhone Duo on its side: 全屏 of a screen in the side panel fills the 
 }
 
 ///|
-test "an iPhone Duo: 下方栏 in the settings uses the same 固定在底栏 + 第 4 格菜单 layout and updates the system's tabs and overflow menu, 侧边条 not offered" {
+test "an iPhone Duo: always uses the fixed default tabs + 4th-slot overflow menu, ignores saved barsBy/bars_picked, and offers neither 下方栏 nor 侧边条 in settings" {
   let t = native_chat(951.0, 669.0, true, side=84.0)
-  // (default tabs match narrow: 对话, Profile, Station fixed + 文件 and the rest in the 4th-slot overflow menu)
-  for id in ["place/chats", "place/profiles", "place/stations", "place/files", "place/remote"] {
-    assert_true(t.nav_said().contains("\"id\":\"\{id}\""), msg="no \{id}: \{t.nav_said()}")
+  let check_default_tabs = fn() raise {
+    let (tabs, more, rows) = native_tabs(t)
+    assert_eq([0, 1, 2, 3].map(fn(i) { text(Some(tabs[i]), "id") }), [
+      "place/chats",
+      "place/profiles",
+      "place/stations",
+      "place/files",
+    ])
+    assert_eq(text(Some(more), "id"), "place/files")
+    assert_eq(rows.map(fn(r) { text(Some(r), "id") }), [
+      "place/files",
+      "place/remote",
+      "place/archive",
+      "place/usage",
+      "place/connects",
+    ])
   }
+  check_default_tabs()
+  // (a legacy saved 3-place custom bar in bars_picked or prefs.barsBy is ignored on Duo)
+  bars_picked.set(Some(([["chats", "stations", "profiles"]], 0)))
+  t.run_for(@ui.move_most_ms)
+  check_default_tabs()
+  // (settings sidebar offers neither 下方栏 nor 侧边条)
   t.post(@hostapi.system_channel, "{\"nav\":\"settings\"}")
   t.run_for(@ui.move_most_ms)
   assert_true(t.nav_said().contains("\"selected\":\"settings\""), msg="设置 not lit: \{t.nav_said()}")
-  // (此设备's 下方栏 in the sidebar; 外观 does not offer 侧边条 beside the system's tabs)
-  assert_true(t.find("下方栏") is Some(_), msg="no 下方栏 in the settings")
+  assert_true(t.find("下方栏") is None, msg="下方栏 still offered on iPhone Duo")
   @sfbase.open_page(Setting(@settings.Route::Appearance))
   t.run_for(@ui.move_most_ms)
   assert_true(app.nav.top() == Setting(@settings.Route::Appearance))
-  assert_true(t.find("自定义侧边条") is None, msg="侧边条 offered beside the system's tabs")
-  // (下方栏 shows both 固定在底栏 and 第 4 格菜单 with all 8 default places, no 4-item cap)
-  @sfbase.open_page(Setting(@settings.Route::BarSettings))
-  t.run_for(@ui.move_most_ms)
-  assert_true(app.nav.top() == Setting(@settings.Route::BarSettings), msg="下方栏 not opened")
-  // (the page brought over from beside the sidebar in use)
   guard covered(t, "收起侧边栏") is Some((px, _)) else { fail("the page beside the sidebar not to be brought over") }
   t.tap(px + 20.0, 400.0)
   t.run_for(@ui.move_most_ms)
-  assert_true(t.find("固定在底栏") is Some(_), msg="下方栏 shows no 固定在底栏")
-  assert_true(t.find("第 4 格菜单") is Some(_), msg="下方栏 shows no 第 4 格菜单")
-  for label in ["对话", "Profile", "Station", "文件", "远程", "已归档", "用量", "连接"] {
-    assert_true(t.query(@ui.Role::Group, label~) is Some(_), msg="下方栏 missing \{label}")
-  }
-  assert_true(t.find("添加") is Some(_), msg="下方栏 shows no 添加")
-  assert_true(t.find("新建栏") is None, msg="another bar offered")
-  assert_true(t.find("第 1 栏") is None, msg="the one bar named")
+  assert_true(t.find("自定义侧边条") is None, msg="侧边条 offered beside the system's tabs")
   assert_eq(t.audit(), [])
-  // (adding the 9th place puts it into the 4th-slot overflow menu, and choosing it navigates and lights it)
-  t.wheel(400.0, 400.0, 3000.0)
-  t.run_for(@ui.move_most_ms)
-  t.click(@ui.Role::Link, label="添加")
-  t.run_for(@ui.move_most_ms)
-  t.click(@ui.Role::MenuItem, label="密钥")
-  t.run_for(@ui.move_most_ms)
-  assert_true(t.nav_said().contains("\"id\":\"place/vault\""), msg="no 密钥 in overflow menu: \{t.nav_said()}")
-  t.post(@hostapi.system_channel, "{\"nav\":\"place/vault\"}")
-  t.run_for(@ui.move_most_ms)
-  assert_true(app.nav.top() == Place("vault"), msg="密钥 not gone to")
-  assert_true(t.nav_said().contains("\"selected\":\"place/vault\""), msg="密钥 not lit: \{t.nav_said()}")
-  assert_eq(t.audit(), [])
-}
-
-///|
-test "an iPhone Duo: 下方栏 lets a 3-place custom bar grow past 4 places to restore the 4th-slot overflow menu" {
-  let t = native_chat(669.0, 951.0, true, mode="settings")
-  @sfbase.open_page(Setting(@settings.Route::BarSettings))
-  t.run_for(@ui.move_most_ms)
-  if covered(t, "收起侧边栏") is Some((px, _)) {
-    t.tap(px + 20.0, 400.0)
-    t.run_for(@ui.move_most_ms)
-  }
-  let place_tabs = fn() -> Array[Json] raise {
-    guard @json.parse(t.nav_said()) is Object(bar) else { fail("no bar") }
-    guard bar.get("groups") is Some(Array(groups)) else { fail("no groups") }
-    let out : Array[Json] = []
-    for g in groups {
-      for item in items(Some(g), "items") {
-        if text(Some(item), "id").has_prefix("place/") {
-          out.push(item)
-        }
-      }
-    }
-    out
-  }
-  // (remove 5 of the 8 default places so only 3 remain: 第 4 格菜单 hides and native tabs have no overflow menu)
-  for name in ["文件", "远程", "已归档", "用量", "连接"] {
-    let label = @sf.t("android-misc.bar.remove", args=[("name", name)])
-    t.click(@ui.Role::Button, label~)
-    t.run_for(@ui.move_most_ms)
-  }
-  assert_true(t.words().filter(fn(x) { x.0 == "第 4 格菜单" && x.5 > 0.5 }).is_empty(), msg="menu section shown with 3 places")
-  let tabs3 = place_tabs()
-  assert_eq(tabs3.map(fn(i) { text(Some(i), "id") }), ["place/chats", "place/profiles", "place/stations"])
-  assert_true(tabs3.iter().all(fn(i) { items(Some(i), "menu").is_empty() }), msg="overflow menu present with 3 places: \{t.nav_said()}")
-  // (add 2 places back: at 5 places 第 4 格菜单 and the native 4th-slot overflow menu both reappear)
-  for add in ["文件", "远程"] {
-    t.click(@ui.Role::Link, label="添加")
-    t.run_for(@ui.move_most_ms)
-    t.tap_text(add)
-    t.run_for(@ui.move_most_ms)
-  }
-  assert_false(t.words().filter(fn(x) { x.0 == "第 4 格菜单" && x.5 > 0.5 }).is_empty(), msg="第 4 格菜单 did not reappear at 5 places")
-  let tabs5 = place_tabs()
-  assert_eq(tabs5.map(fn(i) { text(Some(i), "id") }), ["place/chats", "place/profiles", "place/stations", "place/files"])
-  assert_eq(items(Some(tabs5[3]), "menu").map(fn(r) { text(Some(r), "id") }), ["place/files", "place/remote"])
-  assert_eq(t.audit(), [])
-}
-
-///|
-test "下方栏: iPhone Duo shows the same 固定在底栏 + 第 4 格菜单 with all 8 places as narrow across native_on changes" {
-  let t = native_chat(669.0, 951.0, true, mode="settings")
-  @sfbase.open_page(Setting(@settings.Route::BarSettings))
-  t.run_for(@ui.move_most_ms)
-  if covered(t, "收起侧边栏") is Some((px, _)) {
-    t.tap(px + 20.0, 400.0)
-    t.run_for(@ui.move_most_ms)
-  }
-  assert_true(@sf.native_on(), msg="started with native bars on")
-  assert_true(t.find("固定在底栏") is Some(_), msg="Duo shows 固定在底栏")
-  assert_true(t.find("第 4 格菜单") is Some(_), msg="Duo shows 第 4 格菜单")
-  for label in ["对话", "Profile", "Station", "文件", "远程", "已归档", "用量", "连接"] {
-    assert_true(t.query(@ui.Role::Group, label~) is Some(_), msg="missing place \{label} with native_on=true")
-  }
-  // Switch off native bars while 下方栏 stays open: layout and all 8 places stay intact
+  // (switching off Duo native bars to a regular narrow phone restores 下方栏 and respects saved bars_picked)
   t.set_nav_able(false)
   t.resize(390.0, 844.0)
+  @sfbase.open_page(Setting(@settings.Route::Home))
   t.run_for(@ui.move_most_ms)
   assert_false(@sf.native_on(), msg="native bars turned off")
-  assert_true(t.find("固定在底栏") is Some(_), msg="固定在底栏 kept after native_on -> false")
-  assert_true(t.find("第 4 格菜单") is Some(_), msg="第 4 格菜单 kept after native_on -> false")
-  for label in ["对话", "Profile", "Station", "文件", "远程", "已归档", "用量", "连接"] {
-    assert_true(t.query(@ui.Role::Group, label~) is Some(_), msg="missing place \{label} after native_on -> false")
+  t.wheel(195.0, 422.0, 3000.0)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("下方栏") is Some(_), msg="下方栏 missing on regular narrow screen")
+  @sfbase.open_page(Setting(@settings.Route::BarSettings))
+  t.run_for(@ui.move_most_ms)
+  for label in ["对话", "Station", "Profile"] {
+    assert_true(t.query(@ui.Role::Group, label~) is Some(_), msg="narrow screen missing saved place \{label}")
   }
+  assert_true(t.query(@ui.Role::Group, label="文件") is None, msg="narrow screen ignored saved 3-place bar")
+  bars_picked.set(None)
 }
 
 ///|
