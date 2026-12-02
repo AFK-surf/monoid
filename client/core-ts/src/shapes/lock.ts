@@ -101,7 +101,7 @@ export const LOCK_SHAPES: Record<string, Shape> = {
     ["rootText", opt("String"), { said: true, doc: "An upgraded workspace, to an owner who is not the person who turned it on: that only that person turns it\noff or on again, and the way out (shown where turning it off or on would be)." }],
     ["onAgainText", opt("String"), { doc: "An upgraded workspace that is off, to the person who turned it on: the button that turns it on again\n(`lock.open`)." }],
     ["legacyOrigin", opt("String"), { doc: "An upgraded workspace whose safe mode is on and still pins a legacy still.fail origin (`app.still.fail`,\n`app.youdid.wtf`, `ember.3720.org`), to the person who turned it on (`lock.switchToMonoid`). Absent otherwise." }],
-    ["replacedGenesis", opt("String"), { doc: "A locally confirmed workspace lock whose required stations all report a different genesis hash (64-hex):\nexplicit user adoption is available via `lock.adoptNewRoot({ workspace, expectedGenesis })`. Absent otherwise." }],
+    ["replacedGenesis", opt("String"), { doc: "Advisory signal for an offline-pinned workspace lock when reachable stations report a single valid replacement\ngenesis hash (64-hex) and zero stations hold the old root: starts PAKE-anchored recovery via `lock.adoptNewRoot`.\nAbsent otherwise." }],
   ], { doc: "The workspace's security mode, its lock (the `lock` topic; client/core-ts/src/views/lock.ts)." }),
   LockUpgrade: struct([
     ["titleText", "String"],

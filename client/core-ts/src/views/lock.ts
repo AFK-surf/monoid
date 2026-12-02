@@ -238,10 +238,9 @@ type Part = {
   /// How far each station's own lock goes, as it last said this run (its GET /lock, or its refusal of this device);
   /// null: it keeps none.
   heads: Map<string, Head | null>;
-  /// Monotonic counter & per-station sequence of live `heads` observations (`noteHead`), used by `adoptNewRoot` to
-  /// distinguish fresh live refusal heads from stale cached entries.
-  headSeq: number;
-  headAt: Map<string, number>;
+  /// Stations whose most recent lock probe failed with a transport/offline error (not a lock refusal), so a stale
+  /// earlier-in-run `heads` entry for a permanently dead station does not suppress `replacedWorkspaceLock`.
+  unreachable: Set<string>;
   /// The stations that said they serve the lock to devices (`serves`): what is signed waits on one of them taking it.
   serving: Set<string>;
   /// The base key of this device (the mesh's), once known.
@@ -390,7 +389,7 @@ export function live<D extends { exp?: unknown }>(d: D | undefined, at: number):
 }
 
 const part = (inner: Inner, ws: string): Part =>
-  inner.workspaces.of(ws).part<Part>("lock", () => ({ force: null, plan: null, shownUntil: -Infinity, refused: new Map(), left: new Map(), leftApps: new Map(), waitingAt: new Set(), leftFirst: new Set(), approved: false, behind: new Map(), excluded: new Set(), devices: null, probes: new Map(), heads: new Map(), headSeq: 0, headAt: new Map(), serving: new Set(), base: bases.get(inner) ?? null, reading: null, turn: Semaphore.makeUnsafe(1), forks: new Set(), deviceKeys: new Set(), shown: new Set(), carried: new Set(), handled: new Set(), tries: new Map(), again: new Map(), delivering: { running: false, again: false } }));
+  inner.workspaces.of(ws).part<Part>("lock", () => ({ force: null, plan: null, shownUntil: -Infinity, refused: new Map(), left: new Map(), leftApps: new Map(), waitingAt: new Set(), leftFirst: new Set(), approved: false, behind: new Map(), excluded: new Set(), devices: null, probes: new Map(), heads: new Map(), unreachable: new Set(), serving: new Set(), base: bases.get(inner) ?? null, reading: null, turn: Semaphore.makeUnsafe(1), forks: new Set(), deviceKeys: new Set(), shown: new Set(), carried: new Set(), handled: new Set(), tries: new Map(), again: new Map(), delivering: { running: false, again: false } }));
 
 /// Whether `station` in `ws` advertised `"device-keys"` in `GET /lock` `serves`.
 export const servesDeviceKeys = (inner: Inner, ws: string, station: string): boolean => part(inner, ws).deviceKeys.has(station);
@@ -776,9 +775,11 @@ function keeps(inner: Inner, ws: string, station: string): boolean {
 /// A station keeping another lock than the workspace's (a lock turned on again while it was not reached, an entry it
 /// refused kept at the cloud before the cloud checked them): it takes no approval, nor anything else of this one,
 /// until it is reset on its own machine and protected again.
-function otherLock(inner: Inner, ws: string, station: string): CoreError {
+function otherLock(inner: Inner, ws: string, station: string, said?: Head | null): CoreError {
   const name = str(arr(get(view(inner, ws), "stations")).find((s) => s.id === station)?.name) || station.slice(0, 8);
-  return new CoreError("lock_other", t("core-misc.lock.otherLock", { name }));
+  const err = new CoreError("lock_other", t("core-misc.lock.otherLock", { name }));
+  if (said != null) err.data = { head: said };
+  return err;
 }
 
 /// How far the lock goes on each station of it this device reaches, asked as its lock is shown: one that keeps none or
@@ -796,7 +797,8 @@ function readStations(inner: Inner, ws: string): Effect.Effect<void> {
         if (r._tag !== "Success") return;
         // (told only where it says another head than it did: a read that brought nothing new makes nothing again)
         const head = readHead(get(r.success, "head"));
-        if (!noteHead(p, id, head)) return;
+        if (p.heads.has(id) && sameHead(p.heads.get(id)!, head)) return;
+        p.heads.set(id, head);
         touch(inner, ws);
       }),
     { concurrency: 4, discard: true },
@@ -806,14 +808,6 @@ const daysLeft = (secs: number) => Math.max(0, Math.ceil(secs / 86400));
 
 /// Whether two heads a station said are the same (none, or the same entry of the same lock).
 const sameHead = (a: Head | null, b: Head | null): boolean => a === b || (a !== null && b !== null && a.seq === b.seq && a.hash === b.hash && a.genesis === b.genesis);
-
-/// Records a fresh live head observation for `station` and advances `p.headAt`, returning `true` when the head changed.
-function noteHead(p: Part, station: string, head: Head | null): boolean {
-  const changed = !p.heads.has(station) || !sameHead(p.heads.get(station)!, head);
-  p.heads.set(station, head);
-  p.headAt.set(station, ++p.headSeq);
-  return changed;
-}
 
 export function install(inner: Inner): void {
   hooks.enrolled = enrolled;
@@ -1076,6 +1070,14 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
       stations.map((id) =>
         Effect.gen(function* () {
           const r = yield* ask(id, `/lock?after=${was?.head && !off ? was.head.seq : -1}`);
+          if (r._tag === "Success") {
+            if (p.unreachable.delete(id)) headsMoved = true;
+          } else if (r.failure.code === "lock_other" || r.failure.code === "lock_unconfirmed") {
+            if (p.unreachable.delete(id)) headsMoved = true;
+          } else if (!p.unreachable.has(id)) {
+            p.unreachable.add(id);
+            headsMoved = true;
+          }
           if (r._tag === "Failure" && r.failure.code === "lock_unconfirmed" && said) said.refused = true;
           if (r._tag === "Failure" && (r.failure.status === 404 || /404|no route/.test(r.failure.message))) {
             if (p.probes.get(id) !== "old") {
@@ -1119,19 +1121,15 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
               && HEX64.test(was.head.genesis)
                 ? verifyLockResetReceipt(ws, id, was.head.genesis, get(r.success, "reset"))
                 : null;
-            if (verifiedReset === null) {
-              // Still record foreign genesis heads from Pion stations omitting `"told"` so `replacedWorkspaceLock`
-              // observes unanimous cross-root replacement on admitted Pion stations without taking unverified chains.
-              if (classified.kind === "head" && was?.head != null && !off && classified.head.genesis !== was.head.genesis) {
-                if (noteHead(p, id, classified.head)) headsMoved = true;
-              }
-              return null;
-            }
-            if (noteHead(p, id, null)) headsMoved = true;
+            const observedHead = classified.kind === "empty" ? null : classified.head;
+            if (!p.heads.has(id) || !sameHead(p.heads.get(id)!, observedHead)) headsMoved = true;
+            p.heads.set(id, observedHead);
+            if (verifiedReset === null) return null;
             return { id, head: null, entries: [], parts: false, known: [], seen: [], bodies: [], lacking: [], logs: [], reset: verifiedReset, receiptOnly: true };
           }
           const head = classified.kind === "empty" ? null : classified.head;
-          if (noteHead(p, id, head)) headsMoved = true;
+          if (!p.heads.has(id) || !sameHead(p.heads.get(id)!, head)) headsMoved = true;
+          p.heads.set(id, head);
           const more = arr(get(r.success, "entries")) as Entry[];
           let entries: Entry[] | null = null;
           // (of the lock held and on: whether its chain parts from the one held, read whole then, its entries kept with
@@ -1176,21 +1174,6 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     );
     const served = answers.flatMap((r) => (r._tag === "Success" && r.success !== null ? [r.success] : []));
     if (probesChanged || (served.length === 0 && headsMoved)) touch(inner, ws);
-    // If a partial-station read observed a foreign genesis on an active confirmed workspace lock, probe the remaining
-    // stations once so `replacedWorkspaceLock` has a complete view without ever auto-adopting the foreign root.
-    if (!off && was?.head != null && was.cloudOnly !== true && HEX64.test(was.head.genesis)) {
-      const req = requiredStationsForAdopt(inner, ws, was);
-      if (req.length > 0) {
-        const sawForeign = stations.some((id) => {
-          const h = p.heads.get(id);
-          return h !== undefined && h !== null && HEX64.test(h.genesis) && h.genesis !== was.head!.genesis;
-        });
-        const allToCheck = [...new Set([...lockStations(inner, ws), ...req])];
-        if (sawForeign && allToCheck.some((id) => !stations.includes(id))) {
-          return yield* readLockOf(inner, ws, allToCheck, said);
-        }
-      }
-    }
     if (served.length === 0) return false;
     // Of the lock held: the longest chain that goes on from the one held, where all that do agree as far as they go and
     // none parts from it; else every entry they showed is kept with what is held and the rules choose (`hold`). Never
@@ -1821,11 +1804,14 @@ function refused(inner: Inner, ws: string, station: string, theirs: unknown, tol
   // Its own lock is another (another genesis: another branch of this one is not): no approval in this one lets this
   // device in there, however often it is tried.
   const said = readHead(theirs);
-  if (said !== null) noteHead(p, station, said);
+  if (said !== null) {
+    p.heads.set(station, said);
+    p.unreachable.delete(station);
+  }
   if (said !== null && !sameLock(h, said)) {
     p.refused.set(station, h?.head?.hash ?? null);
     touch(inner, ws);
-    return otherLock(inner, ws, station);
+    return otherLock(inner, ws, station, said);
   }
   // In the lock as this device holds it: the station has not heard of it yet (from the cloud, or the device that
   // signed it), and is tried again shortly rather than once the lock moves on, which it may not again for long.
@@ -1846,14 +1832,18 @@ function refused(inner: Inner, ws: string, station: string, theirs: unknown, tol
       inner.runner.fork(Effect.andThen(Effect.sleep(BEHIND_MS * (tries + 1)), Effect.sync(() => inner.stations?.cameOnline(`${ws}/${station}`)))); // timer: a retry after a failure (a refusal), BEHIND_TRIES at most
       if (off) {
         touch(inner, ws);
-        return unconfirmed(inner, ws);
+        return unconfirmed(inner, ws, said);
       }
     }
-    if (!off) return new CoreError("lock_unconfirmed", t("core-misc.lock.behind"));
+    if (!off) {
+      const err = new CoreError("lock_unconfirmed", t("core-misc.lock.behind"));
+      if (said !== null) err.data = { head: said };
+      return err;
+    }
   }
   p.refused.set(station, h?.head?.hash ?? null);
   touch(inner, ws);
-  return unconfirmed(inner, ws);
+  return unconfirmed(inner, ws, said);
 }
 
 /// A web page refused where the chain moved takes its person's own log as the refusal tells it (`person`, as an app
@@ -2010,13 +2000,16 @@ function waiting(inner: Inner, ws: string, station: string): CoreError | null {
 
 /// A station of the workspace refused this device for its lock: which workspace, and where it is approved (another
 /// trusted device of the person's there), with the code compared there.
-function unconfirmed(inner: Inner, ws: string): CoreError {
+function unconfirmed(inner: Inner, ws: string, said?: Head | null): CoreError {
   const base = part(inner, ws).base ?? bases.get(inner) ?? null;
   const name = nameOf(inner, ws);
   // Its person bound a lock of their own here, which this device is not on: the stations let their app devices in on
   // that alone, so no approval in this one helps; it is put on their own lock, face to face.
-  if (offOwnLock(inner, ws)) return new CoreError("lock_unconfirmed", t("core-misc.lock.offOwnLock", { name }));
-  return new CoreError("lock_unconfirmed", base ? t("core-misc.lock.unconfirmed", { name, code: shortCode(base) }) : t("core-misc.lock.unconfirmedNoCode", { name }));
+  const err = offOwnLock(inner, ws)
+    ? new CoreError("lock_unconfirmed", t("core-misc.lock.offOwnLock", { name }))
+    : new CoreError("lock_unconfirmed", base ? t("core-misc.lock.unconfirmed", { name, code: shortCode(base) }) : t("core-misc.lock.unconfirmedNoCode", { name }));
+  if (said != null) err.data = { head: said };
+  return err;
 }
 
 /// What this device brings a station of the workspace as it connects (its hello's `lock.entries`): the entries from the
@@ -3575,12 +3568,16 @@ export function lockView(inner: Inner, ws: string): J {
     && mine !== undefined && !unsigned && !confirmSigner && (standing === "outside" || standing === "replaced");
   const replaced = (own || (locked && !waits && !needsApp && !rebound && base !== null && inner.host.appKeys === true && sub !== null && mine !== undefined && !confirmSigner))
     && standing === "replaced";
-  const pair = locked && !waits && !needsApp && !rebound && !replaced && (mine === undefined || unsigned || confirmedOffOwn)
-    ? pairs.mine(inner, (own || confirmedOffOwn) && sub !== null ? personOf(sub) : ws)
-    : null;
+  const replacedGenesis = replacedWorkspaceLock(inner, ws);
+  const adoptingRoot = pairs.adoptingRoot(inner, ws);
+  const pair = adoptingRoot
+    ? pairs.mine(inner, ws)
+    : locked && !waits && !needsApp && !rebound && !replaced && (mine === undefined || unsigned || confirmedOffOwn)
+      ? pairs.mine(inner, (own || confirmedOffOwn) && sub !== null ? personOf(sub) : ws)
+      : null;
   // None of its person's devices on their own lock answered (or there are none to dial): it may begin their lock anew,
   // this device their only trusted one (`lock.restartOwn`).
-  const canRestart = (own || confirmedOffOwn) && standing === "outside" && pair !== null && (pair.state === "none" || pair.state === "failed");
+  const canRestart = !adoptingRoot && (own || confirmedOffOwn) && standing === "outside" && pair !== null && (pair.state === "none" || pair.state === "failed");
   // Safe mode off, an app its person's own lock (begun on another device, or begun anew elsewhere since) does not name
   // (`ownStep`): 安全 offers what joins it there, as 密钥 does, the pairing itself the `adbShare` topic's, read by the page
   // only then. What is signed for its person alone (a rig's command, grants: rigs.ts `#person`) sends them there, and
@@ -3637,7 +3634,6 @@ export function lockView(inner: Inner, ws: string): J {
   const legacyOrigin = locked && root !== null && root.sub === sub && signs && force.said === "on"
     ? legacyLockOrigin(force.settings?.origins)
     : null;
-  const replacedGenesis = replacedWorkspaceLock(inner, ws);
   return {
     available: true,
     locked,
@@ -3755,6 +3751,10 @@ export const pairs: {
   reading(inner: Inner, ws: string): void;
   run(inner: Inner, name: string, ws: string, params: Record<string, unknown>, firstOnly?: boolean): Effect.Effect<unknown, CoreError>;
   personalBegin(inner: Inner, subs: string[]): Effect.Effect<unknown, CoreError>;
+  /// Starts a PAKE-anchored recovery try for a replacement workspace lock genesis (`lock.adoptNewRoot`).
+  beginAdoptRoot(inner: Inner, ws: string, expectedGenesis: string, oldGenesis: string, oldHash: string, approvers: string[]): Effect.Effect<unknown, CoreError>;
+  /// Whether a `lock.adoptNewRoot` PAKE try is currently active for workspace `ws`.
+  adoptingRoot(inner: Inner, ws: string): boolean;
   /// Whether this device waits in a workspace that a code shown on a trusted device approves it in by that workspace's
   /// own entry (views/pair.ts `waitingIn`): one asked with the person's own lock then (`begin`'s `personal`).
   waiting(inner: Inner): boolean;
@@ -3762,7 +3762,7 @@ export const pairs: {
   /// (views/pair.ts `personalDialled`, `personalUnverified`).
   dialled(inner: Inner, sub: string): readonly PersonDevice[];
   unverified(inner: Inner, sub: string): boolean;
-} = { dialled: (inner, sub) => inner.adb.personal().approvers(sub), unverified: () => false, shown: () => [], mine: () => null, deny: () => {}, hide: () => {}, moved: () => {}, reading: () => {}, run: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), personalBegin: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), waiting: () => false };
+} = { dialled: (inner, sub) => inner.adb.personal().approvers(sub), unverified: () => false, shown: () => [], mine: () => null, deny: () => {}, hide: () => {}, moved: () => {}, reading: () => {}, run: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), personalBegin: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), beginAdoptRoot: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), adoptingRoot: () => false, waiting: () => false };
 
 /// The draft of turning it on: the devices that came to the stations (that asked the cloud for credentials, where no
 /// station says), the stations asked whether they understand a lock (GET /lock: one from before answers 404).
@@ -4483,84 +4483,123 @@ function endConfirmedLock(inner: Inner, ws: string, genesis: string, headHash: s
   return true;
 }
 
-/// Stations that MUST live-confirm a replacement workspace genesis before `replacedWorkspaceLock` surfaces or
-/// `lock.adoptNewRoot` transitions an active station-confirmed workspace lock (`was`):
-/// - Unmoved lock: all stations named in `fold(was.entries).stations`, plus any `pinnedHeld` stations never explicitly
-///   removed by a signed `station.remove` entry in `was.entries`.
-/// - Moved lock with known in-force state (`said !== "waiting"`): all stations in `inForce.f.stations`, plus any
-///   `pinnedHeld` stations not removed by a committed `station.remove` body.
-/// - Moved lock still `waiting` for root logs/bodies: fail-closed union of chain stations, `pinnedHeld`, and all
-///   currently listed workspace stations.
-function requiredStationsForAdopt(inner: Inner, ws: string, was: Held): string[] {
-  if (!was.head || !HEX64.test(was.head.genesis)) return [];
-  const isMoved = movedRoot(was.entries) !== null;
-  const listed = arr(get(view(inner, ws), "stations")).map((s) => s?.id).filter((id): id is string => typeof id === "string");
-  const pinned = [...pinnedHeld(inner, ws, was.head.genesis)];
-  if (!isMoved) {
-    const named = [...fold(was.entries).stations.keys()];
-    const removed = new Set(
-      was.entries.flatMap((e) => (e.kind === "station.remove" && typeof get(e.body, "key") === "string" ? [get(e.body, "key") as string] : [])),
-    );
-    return [...new Set([...named, ...pinned.filter((id) => !removed.has(id))])];
-  }
-  const force = inForceOf(inner, ws, was.entries);
-  if (force.said === "waiting") {
-    return [...new Set([...fold(was.entries).stations.keys(), ...pinned, ...listed])];
-  }
-  const named = [...force.f.stations.keys()];
-  const storedLogs = logsOf(inner, ws, false);
-  const removed = new Set(
-    bodiesHeld(inner, ws).flatMap((b) =>
-      get(b, "kind") === "station.remove" && typeof get(b, "key") === "string" && bodyRefused(ws, b, storedLogs, hashOf).why === null
-        ? [get(b, "key") as string]
-        : [],
-    ),
-  );
-  return [...new Set([...named, ...pinned.filter((id) => !removed.has(id))])];
-}
-
-/// Pure detection for `LockView.replacedGenesis`: returns the unanimous replacement 64-hex genesis when this device
-/// holds an active confirmed workspace lock (`was.cloudOnly !== true`, `!disabled`), `requiredStationsForAdopt` is
-/// non-empty, EVERY required station has reported the exact same valid foreign genesis this run (from `GET /lock` or
-/// `hello` refusal), and ZERO known stations (`required ∪ listed`) report the old genesis or a conflicting genesis.
-/// Cloud alone never triggers this, and automatic reads stay strictly fail-closed until `lock.adoptNewRoot`.
+/// Pure O(stations) fast-path detection for `LockView.replacedGenesis`: returns the replacement 64-hex genesis when
+/// this device holds an active station-confirmed workspace lock (`was.cloudOnly !== true`, `!disabled`), at least one
+/// known station has reported a valid foreign genesis this run (via `GET /lock` or `hello` refusal), and ZERO stations
+/// report `oldGenesis` or a conflicting third genesis. Advisory only — automatic reads stay strictly fail-closed, and
+/// `lock.adoptNewRoot` requires a face-to-face PAKE proof from a trusted device on the new root before changing pins.
 function replacedWorkspaceLock(inner: Inner, ws: string): string | null {
   const was = held(inner, ws);
-  if (!was?.head || was.cloudOnly === true || fold(was.entries).disabled || !HEX64.test(was.head.genesis) || !HEX64.test(was.head.hash)) return null;
+  if (!was?.head || was.cloudOnly === true || !HEX64.test(was.head.genesis) || !HEX64.test(was.head.hash)) return null;
   const p = inner.workspaces.get(ws)?.own.get("lock") as Part | undefined;
-  if (!p) return null;
-  const required = requiredStationsForAdopt(inner, ws, was);
-  if (required.length === 0) return null;
+  if (!p || p.heads.size === 0) return null;
   const oldGenesis = was.head.genesis;
+  // Fast scan before calling `fold`: return null immediately when no live station has reported a foreign genesis.
   let candidate: string | null = null;
-  for (const id of required) {
-    const h = p.heads.get(id);
-    if (!h || !HEX64.test(h.genesis) || h.genesis === oldGenesis) return null;
+  for (const [id, h] of p.heads) {
+    if (p.unreachable.has(id) || h === null) continue;
+    if (h.genesis === oldGenesis) return null;
+    if (!HEX64.test(h.genesis)) continue;
     if (candidate === null) candidate = h.genesis;
     else if (candidate !== h.genesis) return null;
   }
-  if (candidate === null) return null;
-  const listed = arr(get(view(inner, ws), "stations")).map((s) => s?.id).filter((id): id is string => typeof id === "string");
-  for (const id of listed) {
+  if (candidate === null || fold(was.entries).disabled) return null;
+  const known = new Set([...lockStations(inner, ws), ...pinnedHeld(inner, ws, oldGenesis)]);
+  let foreignSeen = false;
+  for (const id of known) {
+    if (p.unreachable.has(id)) continue;
     const h = p.heads.get(id);
-    if (h !== undefined && h !== null && (h.genesis === oldGenesis || h.genesis !== candidate)) return null;
+    if (h === undefined || h === null) continue;
+    if (h.genesis === oldGenesis || h.genesis !== candidate) return null;
+    foreignSeen = true;
   }
-  return candidate;
+  return foreignSeen ? candidate : null;
 }
 
-/// Explicit user-confirmed recovery (`lock.adoptNewRoot`) for an offline device pinned to an active confirmed workspace
-/// lock whose stations were all reset (`stillfail lock reset`) and re-opened on `expectedGenesis`:
-/// 1. Validates `expectedGenesis` (64-hex), live active confirmed `was`, and non-empty `required` stations.
-/// 2. Prompts the user via `askPerson` (biometric/OS confirmation where supported; cancel leaves state untouched).
-/// 3. Under `p.turn`, freshly live-probes ALL `required ∪ lockStations` (clearing cached `p.refused` so even refusing
-///    stations perform a real live round-trip): fails closed if ANY station reports `oldGenesis` (`lock_old_root_alive`),
-///    if ANY station reports a conflicting third genesis (`lock_refused`), or if ANY `required` station is unreachable /
-///    empty / disagrees (`lock_station_offline`).
-/// 4. Fetches `GET /v1/workspaces/:ws/lock` from Cloud, requires `head.genesis === expectedGenesis`, and locally
-///    verifies the full chain (`verifiedWorkspaceChain` + non-disabled; extending linearly from admitted station entries
-///    if longer, and failing closed if any admitted station holds a verified `disable` on `expectedGenesis`).
-/// 5. Atomically replaces the local workspace lock pin, clears stale logs/bodies/pending/pins/refusals from the old
-///    root, and triggers `read(ws)` so admitted devices sync immediately and unadmitted devices enter normal pairing.
+/// Validates structure & signatures BEFORE hashing any entry (`verifiedWorkspaceChain` first), ensuring `es` is a
+/// complete chain for `(ws, expectedGenesis)` ending at `h`.
+function validWorkspaceEntriesForRoot(ws: string, expectedGenesis: string, h: Head, es: Entry[], atNow: number): boolean {
+  if (!Array.isArray(es) || es.length === 0 || es.length !== h.seq + 1 || h.genesis !== expectedGenesis) return false;
+  if (!verifiedWorkspaceChain(ws, es, atNow)) return false;
+  return entryHash(es[0]!) === expectedGenesis && entryHash(es[es.length - 1]!) === h.hash;
+}
+
+type AdoptProbe =
+  | { id: string; kind: "head"; head: Head; entries: Entry[] | null }
+  | { id: string; kind: "empty" }
+  | { id: string; kind: "unreachable" };
+
+/// Freshly live-probes all known workspace stations (`lockStations ∪ pinnedHeld`), clearing cached `p.refused` so even
+/// refusing stations perform a live round-trip and reading each refusal's head directly from its own `CoreError.data`.
+/// Fails closed if any station holds `oldGenesis` (`lock_old_root_alive`), if any station reports a conflicting third
+/// genesis (`lock_refused`), or if zero stations report `expectedGenesis` (`lock_station_offline`).
+function probeStationsForAdopt(inner: Inner, ws: string, oldGenesis: string, expectedGenesis: string): Effect.Effect<AdoptProbe[], CoreError> {
+  return Effect.gen(function* () {
+    const p = part(inner, ws);
+    const allProbe = [...new Set([...lockStations(inner, ws), ...pinnedHeld(inner, ws, oldGenesis)])];
+    if (allProbe.length === 0) {
+      return yield* Effect.fail(new CoreError("lock_station_offline", t("core-misc.lock.adoptNoStations")));
+    }
+    const probed: AdoptProbe[] = yield* Effect.forEach(
+      allProbe,
+      (id) =>
+        Effect.gen(function* () {
+          p.refused.delete(id);
+          const res = yield* Effect.timeoutOption(
+            Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock", null, { quiet: true })),
+            ASKED_MS,
+          );
+          if (res._tag === "None") {
+            p.unreachable.add(id);
+            return { id, kind: "unreachable" as const };
+          }
+          if (res.value._tag === "Success") {
+            const classified = classifyLockHead(res.value.success);
+            if (classified.kind === "empty") {
+              p.unreachable.delete(id);
+              p.heads.set(id, null);
+              return { id, kind: "empty" as const };
+            }
+            if (classified.kind === "head") {
+              p.unreachable.delete(id);
+              p.heads.set(id, classified.head);
+              return { id, kind: "head" as const, head: classified.head, entries: arr(get(res.value.success, "entries")) as Entry[] };
+            }
+            p.unreachable.add(id);
+            return { id, kind: "unreachable" as const };
+          }
+          const saidHead = readHead(get(res.value.failure.data, "head"));
+          if (saidHead !== null && HEX64.test(saidHead.genesis) && HEX64.test(saidHead.hash) && saidHead.seq >= 0) {
+            p.unreachable.delete(id);
+            return { id, kind: "head" as const, head: saidHead, entries: null };
+          }
+          p.unreachable.add(id);
+          return { id, kind: "unreachable" as const };
+        }),
+      { concurrency: "unbounded" },
+    );
+    touch(inner, ws);
+    if (probed.some((r) => r.kind === "head" && r.head.genesis === oldGenesis)) {
+      return yield* Effect.fail(new CoreError("lock_old_root_alive", t("core-misc.lock.adoptOldRootAlive"), 409));
+    }
+    if (probed.some((r) => r.kind === "head" && r.head.genesis !== expectedGenesis)) {
+      return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
+    }
+    if (!probed.some((r) => r.kind === "head" && r.head.genesis === expectedGenesis)) {
+      return yield* Effect.fail(new CoreError("lock_station_offline", t("core-misc.lock.adoptStationMissing")));
+    }
+    return probed;
+  });
+}
+
+/// Starts PAKE-anchored recovery (`lock.adoptNewRoot`) for an offline device pinned to an active confirmed workspace
+/// lock whose stations were reset (`stillfail lock reset`) and re-opened on `expectedGenesis`:
+/// - Does NOT replace the local pin on its own (Cloud and stations cannot self-certify a new genesis).
+/// - Live-probes stations to confirm zero stations still hold `oldGenesis` and at least one station holds `expectedGenesis`.
+/// - Reads Cloud `GET /v1/workspaces/:ws/lock` strictly as an untrusted hint to discover candidate approving app devices
+///   (verifying structure, signatures, and non-disabled state first).
+/// - Starts a PAKE pairing try (`pairs.beginAdoptRoot`) with a zero-disclosure `later` hello; only after the user types
+///   the 6-digit PAKE code from a trusted device on `expectedGenesis` does `commitAdoptedRoot` atomically swap the pin.
 function adoptNewRoot(inner: Inner, sub: string, ws: string, expectedGenesis: string): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
     if (inner.provider.kind !== "stillfail") return yield* Effect.fail(CoreError.invalid("workspace locks are not available for this provider"));
@@ -4572,155 +4611,169 @@ function adoptNewRoot(inner: Inner, sub: string, ws: string, expectedGenesis: st
     if (was.head.genesis === expectedGenesis) {
       return { adopted: false, genesis: expectedGenesis, head: was.head };
     }
-    if (requiredStationsForAdopt(inner, ws, was).length === 0) {
-      return yield* Effect.fail(new CoreError("lock_station_offline", t("core-misc.lock.adoptNoStations")));
+    const oldGenesis = was.head.genesis;
+    const oldHash = was.head.hash;
+    const probed = yield* probeStationsForAdopt(inner, ws, oldGenesis, expectedGenesis);
+    const cloudGot = yield* Effect.timeoutOption(
+      Effect.result(inner.provider.request(sub, "GET", `/v1/workspaces/${encodeURIComponent(ws)}/lock`, null, null)),
+      ASKED_MS,
+    );
+    if (cloudGot._tag !== "Some" || cloudGot.value._tag !== "Success") {
+      return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch")));
     }
-    yield* askPerson(inner, t("core-misc.lock.reason.adoptNewRoot"));
+    const cloudClassified = classifyLockHead(cloudGot.value.success);
+    if (cloudClassified.kind !== "head" || cloudClassified.head.genesis !== expectedGenesis) {
+      return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch"), 409));
+    }
+    const cloudEntries = arr(get(cloudGot.value.success, "entries")) as Entry[];
+    if (!validWorkspaceEntriesForRoot(ws, expectedGenesis, cloudClassified.head, cloudEntries, now(inner)) || fold(cloudEntries).disabled) {
+      return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch"), 409));
+    }
     const p = part(inner, ws);
-    return yield* p.turn.withPermits(1)(Effect.gen(function* () {
-      const cur = held(inner, ws);
-      if (
-        !cur?.head
-        || cur.cloudOnly === true
-        || fold(cur.entries).disabled
-        || cur.head.genesis !== was.head!.genesis
-        || cur.head.hash !== was.head!.hash
-      ) {
-        return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.changedMeanwhile", { what: t("core-misc.lock.reason.adoptNewRoot") }), 409));
-      }
-      const oldGenesis = cur.head.genesis;
-      const oldHash = cur.head.hash;
-      const required = requiredStationsForAdopt(inner, ws, cur);
-      if (required.length === 0) {
-        return yield* Effect.fail(new CoreError("lock_station_offline", t("core-misc.lock.adoptNoStations")));
-      }
-      const allProbe = [...new Set([...required, ...lockStations(inner, ws)])];
-      const probed = yield* Effect.forEach(
-        allProbe,
-        (id) =>
-          Effect.gen(function* () {
-            const beforeSeq = p.headSeq;
-            p.refused.delete(id);
-            const res = yield* Effect.timeoutOption(
-              Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock", null, { quiet: true })),
-              ASKED_MS,
-            );
-            if (res._tag === "None") return { id, kind: "unreachable" as const };
-            if (res.value._tag === "Success") {
-              const classified = classifyLockHead(res.value.success);
-              if (classified.kind === "empty") {
-                noteHead(p, id, null);
-                return { id, kind: "empty" as const };
-              }
-              if (classified.kind === "head") {
-                noteHead(p, id, classified.head);
-                return { id, kind: "head" as const, head: classified.head, entries: arr(get(res.value.success, "entries")) as Entry[] };
-              }
-              return { id, kind: "unreachable" as const };
-            }
-            const err = res.value.failure;
-            if ((err.code === "lock_other" || err.code === "lock_unconfirmed") && (p.headAt.get(id) ?? 0) > beforeSeq) {
-              const saidHead = p.heads.get(id) ?? null;
-              if (saidHead !== null && HEX64.test(saidHead.genesis) && HEX64.test(saidHead.hash) && saidHead.seq >= 0) {
-                return { id, kind: "head" as const, head: saidHead, entries: null };
-              }
-            }
-            return { id, kind: "unreachable" as const };
-          }),
-        { concurrency: "unbounded" },
-      );
-      touch(inner, ws);
-      const byId = new Map(probed.map((r) => [r.id, r]));
-      if (probed.some((r) => r.kind === "head" && r.head.genesis === oldGenesis)) {
-        return yield* Effect.fail(new CoreError("lock_old_root_alive", t("core-misc.lock.adoptOldRootAlive"), 409));
-      }
-      if (probed.some((r) => r.kind === "head" && r.head.genesis !== expectedGenesis)) {
+    const base = p.base ?? bases.get(inner) ?? (yield* Effect.orElseSucceed(Effect.map(inner.mesh(), (m) => m.deviceId()), () => null));
+    const leftHints = probed.flatMap((r) => (r.kind === "head" && r.head.genesis === expectedGenesis && r.entries === null ? (p.left.get(r.id) ?? []) : []));
+    const chainHints = [...fold(cloudEntries).devices.values()]
+      .filter((d) => d.kind === "app" && typeof d.sign_key === "string")
+      .map((d) => d.id);
+    const personalHints = movedRoot(cloudEntries) !== null
+      ? inner.adb.personal().approvers(sub).map((d) => d.id)
+      : [];
+    const approvers = [...new Set([...leftHints, ...personalHints, ...chainHints])].filter((id) => id !== base && HEX64.test(id));
+    if (approvers.length === 0) {
+      return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
+    }
+    yield* pairs.beginAdoptRoot(inner, ws, expectedGenesis, oldGenesis, oldHash, approvers);
+    return { started: true, genesis: expectedGenesis, approvers };
+  });
+}
+
+/// Atomically commits a PAKE-verified replacement workspace lock root (`views/pair.ts` `approvedNow`), ONLY after a
+/// trusted device `approvedBy` proved possession of the 6-digit PAKE code and committed `targetHead` (`wsRoots[ws]`):
+/// - Live-probes stations under `p.turn` (failing closed if any station holds `oldGenesis`, conflicts, or none holds
+///   `expectedGenesis`).
+/// - Fetches Cloud `GET /v1/workspaces/:ws/lock` (extending linearly from admitted station entries if longer, rejecting
+///   any verified `disable`) and locally verifies signatures (`validWorkspaceEntriesForRoot`).
+/// - Cryptographically binds `targetHead` (from PAKE `approvedBy`) AND every live station head on `expectedGenesis` to
+///   lie on `bestEntries` (zero Cloud truncation / revocation rollback), and on unmoved locks verifies that BOTH
+///   `approvedBy` (active authorized signing app) and this device (`base`) appear on `bestEntries`.
+/// - Re-checks `held(ws)` synchronously with zero `yield`s before writing (single dedicated root-swap exception to
+///   `hold()`, documented beside `endConfirmedLock` in `client/core-ts/src/views/AGENTS.md`).
+export function commitAdoptedRoot(
+  inner: Inner,
+  sub: string,
+  ws: string,
+  expectedGenesis: string,
+  oldGenesis: string,
+  oldHash: string,
+  approvedBy: string,
+  targetHead: Head,
+): Effect.Effect<void, CoreError> {
+  const p = part(inner, ws);
+  return p.turn.withPermits(1)(Effect.gen(function* () {
+    if (
+      !HEX64.test(expectedGenesis)
+      || targetHead.genesis !== expectedGenesis
+      || !HEX64.test(targetHead.hash)
+      || !Number.isSafeInteger(targetHead.seq)
+      || targetHead.seq < 0
+    ) {
+      return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch"), 409));
+    }
+    const probed = yield* probeStationsForAdopt(inner, ws, oldGenesis, expectedGenesis);
+    const cloudGot = yield* Effect.timeoutOption(
+      Effect.result(inner.provider.request(sub, "GET", `/v1/workspaces/${encodeURIComponent(ws)}/lock`, null, null)),
+      ASKED_MS,
+    );
+    if (cloudGot._tag !== "Some" || cloudGot.value._tag !== "Success") {
+      return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch")));
+    }
+    const cloudClassified = classifyLockHead(cloudGot.value.success);
+    if (cloudClassified.kind !== "head" || cloudClassified.head.genesis !== expectedGenesis) {
+      return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch"), 409));
+    }
+    const cloudEntries = arr(get(cloudGot.value.success, "entries")) as Entry[];
+    const atNow = now(inner);
+    if (!validWorkspaceEntriesForRoot(ws, expectedGenesis, cloudClassified.head, cloudEntries, atNow) || fold(cloudEntries).disabled) {
+      return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch"), 409));
+    }
+    let bestHead: Head = cloudClassified.head;
+    let bestEntries: Entry[] = cloudEntries;
+    for (const r of probed) {
+      if (r.kind !== "head" || r.entries === null || r.entries.length === 0) continue;
+      if (!validWorkspaceEntriesForRoot(ws, expectedGenesis, r.head, r.entries, atNow)) continue;
+      if (fold(r.entries).disabled) {
         return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
       }
-      if (required.some((id) => {
-        const r = byId.get(id);
-        return r?.kind !== "head" || r.head.genesis !== expectedGenesis;
-      })) {
-        return yield* Effect.fail(new CoreError("lock_station_offline", t("core-misc.lock.adoptStationMissing")));
+      if (r.entries.length > bestEntries.length && entryHash(r.entries[bestHead.seq]!) === bestHead.hash) {
+        bestHead = r.head;
+        bestEntries = r.entries;
       }
-      const cloudGot = yield* Effect.timeoutOption(
-        Effect.result(inner.provider.request(sub, "GET", `/v1/workspaces/${encodeURIComponent(ws)}/lock`, null, null)),
-        ASKED_MS,
-      );
-      if (cloudGot._tag !== "Some" || cloudGot.value._tag !== "Success") {
-        return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch")));
-      }
-      const cloudClassified = classifyLockHead(cloudGot.value.success);
-      if (cloudClassified.kind !== "head" || cloudClassified.head.genesis !== expectedGenesis) {
+    }
+    // Every live station head on `expectedGenesis` AND the PAKE-authenticated `targetHead` from `approvedBy` MUST lie on
+    // `bestEntries` so Cloud can never withhold revocations or present a stale/divergent chain.
+    if (targetHead.seq >= bestEntries.length || entryHash(bestEntries[targetHead.seq]!) !== targetHead.hash) {
+      return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch"), 409));
+    }
+    for (const r of probed) {
+      if (r.kind !== "head" || r.head.genesis !== expectedGenesis) continue;
+      if (r.head.seq >= bestEntries.length || entryHash(bestEntries[r.head.seq]!) !== r.head.hash) {
         return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch"), 409));
       }
-      const cloudEntries = arr(get(cloudGot.value.success, "entries")) as Entry[];
-      const atNow = now(inner);
-      const validForNew = (h: Head, es: Entry[]): boolean =>
-        es.length === h.seq + 1
-        && h.genesis === expectedGenesis
-        && entryHash(es[0]!) === expectedGenesis
-        && entryHash(es[es.length - 1]!) === h.hash
-        && verifiedWorkspaceChain(ws, es, atNow);
-      if (!validForNew(cloudClassified.head, cloudEntries) || fold(cloudEntries).disabled) {
-        return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch"), 409));
+    }
+    if (movedRoot(bestEntries) === null) {
+      const f = fold(bestEntries);
+      const byDev = live(f.devices.get(approvedBy), atNow);
+      const byRole = byDev ? f.members.get(byDev.sub)?.role : undefined;
+      if (!byDev || byDev.kind !== "app" || typeof byDev.sign_key !== "string" || (byDev.sub !== sub && byRole !== "owner" && byRole !== "admin")) {
+        return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
       }
-      let bestHead: Head = cloudClassified.head;
-      let bestEntries: Entry[] = cloudEntries;
-      for (const r of probed) {
-        if (r.kind !== "head" || r.entries === null || r.entries.length === 0) continue;
-        if (!validForNew(r.head, r.entries)) continue;
-        if (fold(r.entries).disabled) {
-          return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
-        }
-        if (r.entries.length > bestEntries.length && entryHash(r.entries[bestHead.seq]!) === bestHead.hash) {
-          bestHead = r.head;
-          bestEntries = r.entries;
-        }
+      const base = p.base ?? bases.get(inner) ?? inner.meshNow()?.deviceId() ?? null;
+      if (base === null || live(f.devices.get(base), atNow) === undefined) {
+        return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
       }
-      const after = held(inner, ws);
-      if (
-        after?.head?.genesis !== oldGenesis
-        || after.head.hash !== oldHash
-        || after.cloudOnly === true
-        || fold(after.entries).disabled
-      ) {
-        return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.changedMeanwhile", { what: t("core-misc.lock.reason.adoptNewRoot") }), 409));
-      }
-      yield* Effect.ignore(pairs.run(inner, "pairCancel", ws, {}));
-      const agreedStations = probed.flatMap((r) => (r.kind === "head" && r.head.genesis === expectedGenesis ? [r.id] : []));
-      letPinnedGo(inner, ws);
-      clearResetGenesis(inner, ws);
-      clearUncertainOpen(inner, ws, oldGenesis);
-      inner.data.put("lockLogs", ws, undefined);
-      inner.data.put("lockBodies", ws, undefined);
-      inner.data.put("lockPending", ws, undefined);
-      p.force = null;
-      p.plan = null;
-      p.left.clear();
-      p.leftApps.clear();
-      p.waitingAt.clear();
-      p.leftFirst.clear();
-      p.approved = false;
-      p.behind.clear();
-      p.shown.clear();
-      p.carried.clear();
-      p.handled.clear();
-      p.tries.clear();
-      p.again.clear();
-      for (const e of bestEntries) p.shown.add(hashOf(e));
-      inner.data.put("lock", ws, { head: bestHead, entries: bestEntries });
-      keepPinned(inner, ws, expectedGenesis, agreedStations);
-      keepSafe(inner, ws);
-      inner.syncWorkspaceAuth?.(ws);
-      vaultCome(inner, ws);
-      moved(inner, ws);
-      lockSeen(inner).touch(`lock ${ws}`, `draft ${ws}`, "prompts");
-      inner.views?.vaultChanged(ws);
-      inner.runner.fork(Effect.ignore(read(inner, ws), { log: "Unhandled", message: "lock read after adoptNewRoot" }));
-      return { adopted: true, genesis: expectedGenesis, head: bestHead };
-    }));
-  });
+    }
+    // Zero-TOCTOU atomic commit: re-check `held(ws)` synchronously with zero `yield`s before writing.
+    const cur = held(inner, ws);
+    if (
+      cur?.head?.genesis !== oldGenesis
+      || cur.head.hash !== oldHash
+      || cur.cloudOnly === true
+      || fold(cur.entries).disabled
+    ) {
+      return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.changedMeanwhile", { what: t("core-misc.lock.reason.adoptNewRoot") }), 409));
+    }
+    const agreedStations = probed.flatMap((r) => (r.kind === "head" && r.head.genesis === expectedGenesis ? [r.id] : []));
+    letPinnedGo(inner, ws);
+    clearResetGenesis(inner, ws);
+    clearUncertainOpen(inner, ws, oldGenesis);
+    inner.data.put("lockLogs", ws, undefined);
+    inner.data.put("lockBodies", ws, undefined);
+    inner.data.put("lockPending", ws, undefined);
+    p.force = null;
+    p.plan = null;
+    p.left.clear();
+    p.leftApps.clear();
+    p.waitingAt.clear();
+    p.leftFirst.clear();
+    p.approved = false;
+    p.behind.clear();
+    p.shown.clear();
+    p.carried.clear();
+    p.handled.clear();
+    p.tries.clear();
+    p.again.clear();
+    p.unreachable.clear();
+    for (const e of bestEntries) p.shown.add(hashOf(e));
+    inner.data.put("lock", ws, { head: bestHead, entries: bestEntries, ...(cur.seen ? { seen: cur.seen } : {}) });
+    keepPinned(inner, ws, expectedGenesis, agreedStations);
+    keepSafe(inner, ws);
+    inner.syncWorkspaceAuth?.(ws);
+    vaultCome(inner, ws);
+    moved(inner, ws);
+    lockSeen(inner).touch(`lock ${ws}`, `draft ${ws}`, "prompts");
+    inner.views?.vaultChanged(ws);
+    inner.runner.fork(Effect.ignore(read(inner, ws), { log: "Unhandled", message: "lock read after adoptNewRoot" }));
+  }));
 }
 /// Returns `true` iff `entries`'s live `inForceOf` state is complete (known `said !== "waiting"`, zero `lackingOf`
 /// missing statement bodies across known workspace logs, every active `owner`/`admin`'s bound personal log held
@@ -5380,13 +5433,13 @@ function protectAgain(inner: Inner, ws: string, station: string, name: string): 
     const h = held(inner, ws);
     const p = part(inner, ws);
     const theirs = readHead(get(asked.success, "head"));
-    noteHead(p, station, theirs);
+    p.heads.set(station, theirs);
     if (!h?.head) return null;
-    if (theirs !== null && !sameLock(h, theirs)) return yield* Effect.fail(otherLock(inner, ws, station));
+    if (theirs !== null && !sameLock(h, theirs)) return yield* Effect.fail(otherLock(inner, ws, station, theirs));
     if (theirs === null) {
       const brought = yield* Effect.result(inner.stations.requests.call(at, "POST", "/lock", { entries: h.entries, logs: [...logsOf(inner, ws, false).values()], bodies: bodiesHeld(inner, ws) }, { quiet: true }));
       if (brought._tag === "Failure") return yield* Effect.fail(new CoreError("lock_station_refused", brought.failure.message || t("core-misc.lock.stationOffline", { name })));
-      noteHead(p, station, readHead(get(brought.success, "head")) ?? h.head);
+      p.heads.set(station, readHead(get(brought.success, "head")) ?? h.head);
     }
     keepPinned(inner, ws, h.head.genesis, [station]);
     touch(inner, ws);
@@ -6154,12 +6207,12 @@ export class Lock {
       }
       // It keeps another lock (another genesis): none of this one's entries would follow its own.
       const theirs = readHead(get(asked.success, "head"));
-      noteHead(part(self.#inner, self.ws), station, theirs);
-      if (theirs !== null && !sameLock(held(self.#inner, self.ws), theirs)) return yield* Effect.fail(otherLock(self.#inner, self.ws, station));
+      part(self.#inner, self.ws).heads.set(station, theirs);
+      if (theirs !== null && !sameLock(held(self.#inner, self.ws), theirs)) return yield* Effect.fail(otherLock(self.#inner, self.ws, station, theirs));
       const done = yield* self.append("station", { key: station, name: s.name ?? "" }, [station]);
       const pinned = get(get(done, "stations"), station);
       if (isObject(pinned) && typeof pinned.error === "string") return yield* Effect.fail(new CoreError("lock_station_refused", pinned.error));
-      noteHead(part(self.#inner, self.ws), station, readHead(pinned));
+      part(self.#inner, self.ws).heads.set(station, readHead(pinned));
       return done;
     });
   }
