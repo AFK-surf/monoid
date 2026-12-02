@@ -1,0 +1,321 @@
+import "base_codec"
+import "host_runtime"
+import "net"
+import "proc"
+import "station_common"
+
+extern "C" fn hc_runner_connect(path : Ptr, runner_pid : Int) -> Int
+extern "C" fn hc_runner_write(fd : Int, data : Ptr, len : Int) -> Int
+extern "C" fn hc_exe_dir(out_len : Ptr) -> Ptr
+extern "C" fn hc_mkdir_p(path : Ptr) -> Int
+
+fn term_exe_dir() -> Option[String] {
+  let lp = ptr_alloc(4L)
+  let p = hc_exe_dir(lp)
+  let n = if ptr_is_null(p) { 0 } else { ptr_read_i32(lp, 0L) }
+  ptr_free(lp)
+  if ptr_is_null(p) || n <= 0 {
+    if !ptr_is_null(p) { ptr_free(p) }
+    return None
+  }
+  let s = bytes_from_ptr(p, n).to_string()
+  ptr_free(p)
+  Some(s)
+}
+
+fn find_term_runner_binary(w : World) -> Option[String] {
+  match env_get(w, "STILLFAIL_RUNNER") {
+    Some(p) if p != "" && fs_exists(w, p) => return Some(p)
+    _ => ()
+  }
+  match term_exe_dir() {
+    Some(dir) => {
+      let sibling = dir + "/stillfail-runner"
+      if fs_exists(w, sibling) { return Some(sibling) }
+      let nested = dir + "/../station/stillfail-runner"
+      if fs_exists(w, nested) { return Some(nested) }
+    }
+    None => ()
+  }
+  None
+}
+
+fn runner_write_line(fd : Int, line : String) -> Bool {
+  if fd < 0 { return false }
+  let b = line.to_bytes()
+  hc_runner_write(fd, line.as_cstr(), b.length()) == 0
+}
+
+fn runner_send_attach(fd : Int) -> Bool {
+  runner_write_line(fd, "{\"op\":\"attach\"}\n")
+}
+
+fn runner_send_ack(fd : Int, out_at : Int64) -> Bool {
+  let obj = base_codec::json_obj([
+    ("op", base_codec::json_str("ack")),
+    ("out", base_codec::json_int64(out_at)),
+    ("err", base_codec::json_int64(0L)),
+  ])
+  runner_write_line(fd, base_codec::json_stringify(obj) + "\n")
+}
+
+fn runner_send_screen(fd : Int) -> Bool {
+  runner_write_line(fd, "{\"op\":\"screen\"}\n")
+}
+
+fn runner_send_write(fd : Int, data : String) -> Bool {
+  let obj = base_codec::json_obj([
+    ("op", base_codec::json_str("write")),
+    ("data", base_codec::json_str(base_codec::base64_encode(data.to_bytes()))),
+  ])
+  runner_write_line(fd, base_codec::json_stringify(obj) + "\n")
+}
+
+fn runner_send_resize(fd : Int, cols : Int, rows : Int) -> Bool {
+  let obj = base_codec::json_obj([
+    ("op", base_codec::json_str("resize")),
+    ("cols", base_codec::json_int(cols)),
+    ("rows", base_codec::json_int(rows)),
+  ])
+  runner_write_line(fd, base_codec::json_stringify(obj) + "\n")
+}
+
+fn save_terminal_meta(data_dir : String, id : String, workspace : String, by : String, cwd : String, cols : Int, rows : Int) -> Unit {
+  if data_dir == "" { return }
+  let dir = data_dir + "/run/terminals"
+  let _ = hc_mkdir_p(dir.as_cstr())
+  let obj = base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("workspace", base_codec::json_str(workspace)),
+    ("by", base_codec::json_str(by)),
+    ("cwd", base_codec::json_str(cwd)),
+    ("cols", base_codec::json_int(cols)),
+    ("rows", base_codec::json_int(rows)),
+  ])
+  let _ = write_atomic_bytes(dir + "/" + id + ".json", base_codec::json_stringify(obj).to_bytes())
+}
+
+fn remove_terminal_meta(data_dir : String, id : String) -> Unit {
+  if data_dir == "" { return }
+  let p = data_dir + "/run/terminals/" + id + ".json"
+  let _ = hc_path_unlink(p.as_cstr())
+}
+
+fn spawn_term_runner(
+  w : World,
+  data_dir : String,
+  id : String,
+  cwd : String,
+  cols : Int,
+  rows : Int,
+  pty_cmd : String,
+) -> Result[Int, String] {
+  let runner_bin = match find_term_runner_binary(w) {
+    Some(p) => p
+    None => return Err("stillfail-runner binary not found")
+  }
+  let base_dir = if data_dir != "" { data_dir } else { "/tmp/stillfail-terminals" }
+  let runners_dir = base_dir + "/run/runners"
+  let _ = hc_mkdir_p(runners_dir.as_cstr())
+  let argv : Array[String] = [
+    runner_bin,
+    "--dir",
+    runners_dir,
+    "--id",
+    id,
+    "--cwd",
+    cwd,
+    "--pty",
+    cols.to_string() + "x" + rows.to_string(),
+    "--",
+    "/bin/sh",
+  ]
+  if pty_cmd != "" {
+    argv.push("-c")
+    argv.push(pty_cmd)
+  }
+  let options = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd }
+  let child = match proc::child_spawn(w, move argv, move options) {
+    Ok(c) => c
+    Err(e) => return Err("cannot spawn stillfail-runner: " + e)
+  }
+  let mut buf = ""
+  let mut socket_path = ""
+  let mut runner_pid = 0
+  let deadline = clock_monotonic_us() + 10000000L
+  while clock_monotonic_us() < deadline && socket_path == "" {
+    match proc::child_read_stdout_timeout(w, child, 8192, 100) {
+      Ok(Data(bytes)) => {
+        buf = buf + bytes.to_string()
+        while true {
+          let nl = buf.index_of("\n")
+          if nl < 0 { break }
+          let line = buf.slice(0, nl).trim()
+          buf = buf.slice(nl + 1, buf.length())
+          match base_codec::json_parse(line) {
+            Ok(v) => {
+              let is_ready = match base_codec::json_get(v, "ready") { Some(Bool(true)) => true; _ => false }
+              if is_ready {
+                socket_path = station_common::json_str_field(v, "socket").unwrap_or("")
+                runner_pid = station_common::json_int64_field(v, "runner").unwrap_or(0L).to_int()
+                break
+              }
+            }
+            Err(_) => ()
+          }
+        }
+        if buf.length() > 1048576 { break }
+      }
+      Ok(Timeout) => ()
+      Ok(Eof) | Err(_) => break
+    }
+  }
+  if socket_path == "" {
+    let _ = proc::child_kill_tree(w, child)
+  }
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+  if socket_path == "" {
+    return Err("stillfail-runner did not become ready")
+  }
+  let sock_fd = hc_runner_connect(socket_path.as_cstr(), runner_pid)
+  if sock_fd < 0 {
+    return Err("cannot connect to stillfail-runner socket")
+  }
+  if !runner_send_attach(sock_fd) {
+    let _ = hc_fs_close_root(sock_fd)
+    return Err("cannot attach to stillfail-runner")
+  }
+  Ok(sock_fd)
+}
+
+fn run_term_runner_reader(
+  w : World,
+  cmds : Channel[HubCmd],
+  stop : host_runtime::CancelToken,
+  id : String,
+  sock_fd : Int,
+) -> Unit {
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+  let reactor = match opened {
+    Ok(r) => r
+    Err(_) => {
+      let ack : Channel[Unit] = Channel::new(1)
+      if cmds.send(HubCmd::PtyEnded(own_str(id), Some(-1), None, ack)) { let _ = ack.recv() }
+      let _ = hc_fs_close_root(sock_fd)
+      return
+    }
+  }
+  let _ = reactor.add(w, sock_fd, 1, net::EV_READ)
+  let rlen_p = ptr_alloc(4L)
+  let mut line_buf = ""
+  let mut out_at = 0L
+  let mut exit_code : Option[Int] = None
+  let mut exit_signal : Option[String] = None
+  let mut saw_exit = false
+  let mut detached = false
+
+  while !host_runtime::cancelled(stop) && !saw_exit {
+    let batch = match reactor.wait(w, 200) {
+      Ok(xs) => xs
+      Err(_) => break
+    }
+    let mut eof = false
+    for ev in batch {
+      match ev {
+        host_runtime::Ready::Cancelled => { detached = true }
+        host_runtime::Ready::Timeout => ()
+        host_runtime::Ready::Source(1, _) => {
+          while !saw_exit && !eof {
+            let p = hc_fd_read_nb(sock_fd, 16384, rlen_p)
+            let n = ptr_read_i32(rlen_p, 0L)
+            if !ptr_is_null(p) {
+              if n > 0 {
+                line_buf = line_buf + bytes_from_ptr(p, n).to_string()
+                ptr_free(p)
+                while true {
+                  let nl = line_buf.index_of("\n")
+                  if nl < 0 { break }
+                  let line = line_buf.slice(0, nl).trim()
+                  line_buf = line_buf.slice(nl + 1, line_buf.length())
+                  if line == "" { continue }
+                  match base_codec::json_parse(line) {
+                    Ok(v) => {
+                      let op = station_common::json_str_field(v, "op").unwrap_or("")
+                      if op == "out" {
+                        let stream = station_common::json_str_field(v, "stream").unwrap_or("")
+                        if stream == "out" {
+                          let at = station_common::json_int64_field(v, "at").unwrap_or(out_at)
+                          let raw_b64 = station_common::json_str_field(v, "data").unwrap_or("")
+                          match base_codec::base64_decode_strict(raw_b64) {
+                            Some(b) => {
+                              let end_at = at + b.length().to_int64()
+                              if end_at > out_at { out_at = end_at }
+                              let _ = runner_send_ack(sock_fd, out_at)
+                              let _ = cmds.send(HubCmd::RunnerOut(own_str(id), at, own_str(b.to_string())))
+                            }
+                            None => ()
+                          }
+                        }
+                      } else if op == "screen" {
+                        let at = station_common::json_int64_field(v, "at").unwrap_or(out_at)
+                        let raw_b64 = station_common::json_str_field(v, "data").unwrap_or("")
+                        let cols = station_common::json_int64_field(v, "cols").unwrap_or(0L).to_int()
+                        let rows = station_common::json_int64_field(v, "rows").unwrap_or(0L).to_int()
+                        match base_codec::base64_decode_strict(raw_b64) {
+                          Some(b) => {
+                            let _ = cmds.send(HubCmd::RunnerScreen(own_str(id), at, own_str(b.to_string()), cols, rows))
+                          }
+                          None => {
+                            let _ = cmds.send(HubCmd::RunnerScreenErr(own_str(id), own_str("invalid screen base64")))
+                          }
+                        }
+                      } else if op == "error" {
+                        let emsg = station_common::json_str_field(v, "error").unwrap_or("runner error")
+                        let _ = cmds.send(HubCmd::RunnerScreenErr(own_str(id), own_str(emsg)))
+                      } else if op == "exit" {
+                        exit_code = match station_common::json_int64_field(v, "code") {
+                          Some(c) => Some(c.to_int())
+                          None => None
+                        }
+                        exit_signal = station_common::json_str_field(v, "signal")
+                        saw_exit = true
+                        break
+                      }
+                    }
+                    Err(_) => ()
+                  }
+                }
+                if line_buf.length() > 4194304 {
+                  eof = true
+                  break
+                }
+              } else {
+                ptr_free(p)
+                eof = true
+              }
+            } else if n == -11 {
+              break
+            } else {
+              eof = true
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    if detached || eof { break }
+  }
+
+  ptr_free(rlen_p)
+  reactor.close(w)
+  // On station shutdown (`detached`), detach fd from hub first and close only the socket
+  // without killing the runner so terminals survive station handovers.
+  let ack : Channel[Unit] = Channel::new(1)
+  if detached {
+    if cmds.send(HubCmd::RunnerDetached(own_str(id), ack)) { let _ = ack.recv() }
+  } else {
+    if cmds.send(HubCmd::PtyEnded(own_str(id), exit_code, exit_signal, ack)) { let _ = ack.recv() }
+  }
+  let _ = hc_fs_close_root(sock_fd)
+}

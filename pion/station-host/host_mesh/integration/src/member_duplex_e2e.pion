@@ -336,6 +336,76 @@ fn test_member_duplex_concurrent_streams(w : World) -> Unit {
   debug_assert(completed.load() == 4, "all 4 concurrent duplex streams must echo cleanly")
 }
 
+fn test_member_duplex_app_fin_trailing_peer_data(w : World) -> Unit {
+  let viewer = duplex_it_viewer("member", "w1")
+  let (open, in_box, plane_done, inbox) = match host_mesh::open_member_duplex_channel(
+    host_mesh::MemberDuplexKind::Terminal,
+    viewer,
+    "POST",
+    "/admin/api/terminals/new/view",
+    "{\"terminal\":{\"cols\":80,\"rows\":24}}",
+    "",
+    false,
+    -109L,
+  ) {
+    Ok(q) => q
+    Err(e) => panic(e)
+  }
+  let (mesh_fd, app_fd) = match host_mesh::open_duplex_socketpair() {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let got_app_tail = AtomicInt::new(0)
+  let got_fin = AtomicInt::new(0)
+  let saw_reset = AtomicInt::new(0)
+  let saw_closed = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = open.pump_socket(w, mesh_fd, close_on_app_eof=true)
+      debug_assert(r.is_ok(), "close_on_app_eof pump must succeed cleanly")
+    })
+    spawn(s, fn() -> Unit {
+      // App writes trailing response bytes and closes its socket BEFORE peer sends FIN.
+      let _ = tcp_write(w, app_fd, "APP_TRAILING_PAYLOAD_OK")
+      let _ = host_runtime::shutdown_write(app_fd)
+      tcp_close(w, app_fd)
+    })
+    spawn(s, fn() -> Unit {
+      let mut out = ""
+      while true {
+        match inbox.input.recv_timeout(5000L) {
+          Ok(Some(host_mesh::PlaneMessage::DuplexWrite(_, chunk))) => {
+            out = out + chunk
+            let _ = in_box.send(host_mesh::DuplexIn::OutAck(true))
+          }
+          Ok(Some(host_mesh::PlaneMessage::DuplexFinish(_))) => {
+            got_fin.store(1)
+            let _ = in_box.send(host_mesh::DuplexIn::OutAck(true))
+          }
+          Ok(Some(host_mesh::PlaneMessage::DuplexReset(_, _))) => {
+            saw_reset.store(1)
+          }
+          Ok(Some(host_mesh::PlaneMessage::DuplexClosed(_))) => {
+            saw_closed.store(1)
+            in_box.stop()
+            let _ = plane_done.send(true)
+            break
+          }
+          Ok(Some(host_mesh::PlaneMessage::DuplexReadAck(_))) => ()
+          _ => break
+        }
+      }
+      if out == "APP_TRAILING_PAYLOAD_OK" {
+        got_app_tail.store(1)
+      }
+    })
+  })
+  debug_assert(got_app_tail.load() == 1, "client must receive full app trailing payload")
+  debug_assert(got_fin.load() == 1, "app must send clean DuplexFinish")
+  debug_assert(saw_reset.load() == 0, "clean close_on_app_eof must NOT send DuplexReset")
+  debug_assert(saw_closed.load() == 1, "app must notify Plane via DuplexClosed")
+}
+
 fn test_member_duplex_all(w : World) -> Unit {
   test_member_duplex_bidir_and_fin_half_close(w)
   io_println(w, "    [ok] bidir + FIN half-close")
@@ -345,4 +415,6 @@ fn test_member_duplex_all(w : World) -> Unit {
   io_println(w, "    [ok] role-downgrade cut")
   test_member_duplex_concurrent_streams(w)
   io_println(w, "    [ok] 4 concurrent streams")
+  test_member_duplex_app_fin_trailing_peer_data(w)
+  io_println(w, "    [ok] close_on_app_eof trailing payload + no reset")
 }

@@ -1655,6 +1655,8 @@ jobs:
           fi
           echo "C_INCLUDE_PATH=$OPENSSL_PREFIX/include:${C_INCLUDE_PATH:-}" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=$SHELL_DIR:$OPENSSL_PREFIX/lib:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          node scripts/native.ts ensure runner:darwin-arm64
+          echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
       - name: Check, test and build the macOS host
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -1679,11 +1681,13 @@ jobs:
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
           pionc run pion/station-host/tests/runtime & p_rt=$!
           pionc run pion/station-host/tests/streams & p_st=$!
+          pionc run pion/station-host/host_connects/tests & p_hc=$!
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" & p_up=$!
           rc=0
           wait "$p_rt" || rc=1
           wait "$p_st" || rc=1
+          wait "$p_hc" || rc=1
           wait "$p_bin" || rc=1
           wait "$p_up" || rc=1
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi

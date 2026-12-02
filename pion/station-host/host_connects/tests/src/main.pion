@@ -725,5 +725,9 @@ pub fn main(w : World) -> Int {
     Ok(_) => io_println(w, "PASS: terminal_hub_channel_gate_spectate_and_reconnect")
     Err(e) => return fail(w, e)
   }
+  match test_terminal_hub_r4_vt_evict_order_and_cleanup(w, base) {
+    Ok(_) => io_println(w, "PASS: terminal_hub_r4_vt_evict_order_and_cleanup")
+    Err(e) => return fail(w, e)
+  }
   0
 }

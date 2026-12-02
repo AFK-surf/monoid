@@ -82,6 +82,9 @@ fn Plane::member_duplex_open(
     out_writing: false,
     out_finishing: false,
     out_finished: false,
+    draining: false,
+    drain_bytes: 0,
+    app_released: false,
     closed: false,
   }
   self.members.duplex.set(token, d)
@@ -118,7 +121,8 @@ fn Plane::member_duplex_open(
 
 fn Plane::duplex_maybe_read(self : Plane, token : Int64) -> Unit {
   let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
-  if d.closed || d.in_eof || d.in_reading || d.in_inflight >= DUPLEX_IN_WINDOW { return }
+  if d.closed || d.in_eof || d.in_reading { return }
+  if !d.draining && d.in_inflight >= DUPLEX_IN_WINDOW { return }
   d.in_reading = true
   self.member_issue(d.conn, MemberStep::DuplexRead(token), mesh_door::direct_istream_read(d.sid))
 }
@@ -127,6 +131,27 @@ fn Plane::duplex_read_done(self : Plane, token : Int64, bytes : Option[Bytes], e
   let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
   d.in_reading = false
   if d.closed { return }
+  if d.draining {
+    if err != "" {
+      self.duplex_finish_drain(token, d)
+      return
+    }
+    match bytes {
+      Some(b) => {
+        d.drain_bytes += b.length()
+        if d.drain_bytes > DUPLEX_DRAIN_LIMIT {
+          self.duplex_cut(token, d)
+        } else {
+          self.duplex_maybe_read(token)
+        }
+      }
+      None => {
+        d.in_eof = true
+        self.duplex_finish_drain(token, d)
+      }
+    }
+    return
+  }
   if err != "" {
     let _ = d.in_box.send(DuplexIn::Reset(err))
     self.duplex_cut(token, d)
@@ -229,8 +254,34 @@ fn Plane::duplex_reset_from_app(self : Plane, token : Int64) -> Unit {
   self.duplex_cut(token, d)
 }
 
+fn Plane::duplex_finish_drain(self : Plane, token : Int64, d : MemberDuplex) -> Unit {
+  if d.closed { return }
+  d.closed = true
+  let _ = self.members.duplex.remove(token)
+  if d.is_peer {
+    let _ = self.issue(mesh_door::direct_conn_close(d.conn, 0, "device tunnel done"))
+  } else {
+    match self.members.doors.get(d.conn) {
+      Some(door) => door.state.finish_request_stream(d.sid)
+      None => ()
+    }
+  }
+}
+
 fn Plane::duplex_closed_from_app(self : Plane, token : Int64) -> Unit {
   let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  if d.out_finished && !d.in_eof {
+    // Keep draining peer read-half until peer EOF so front_link observes eof_delivered
+    // and reclaims its stream socket without resetting and truncating our outbound FIN data.
+    d.draining = true
+    if !d.app_released {
+      d.app_released = true
+      d.in_box.stop()
+      let _ = d.plane_done.send(true)
+    }
+    self.duplex_maybe_read(token)
+    return
+  }
   d.closed = true
   let _ = self.members.duplex.remove(token)
   if !d.out_finished {
@@ -244,8 +295,11 @@ fn Plane::duplex_closed_from_app(self : Plane, token : Int64) -> Unit {
       None => ()
     }
   }
-  d.in_box.stop()
-  let _ = d.plane_done.send(true)
+  if !d.app_released {
+    d.app_released = true
+    d.in_box.stop()
+    let _ = d.plane_done.send(true)
+  }
 }
 
 fn Plane::duplex_cut(self : Plane, token : Int64, d : MemberDuplex) -> Unit {
@@ -262,6 +316,9 @@ fn Plane::duplex_cut(self : Plane, token : Int64, d : MemberDuplex) -> Unit {
       None => ()
     }
   }
-  d.in_box.stop()
-  let _ = d.plane_done.send(true)
+  if !d.app_released {
+    d.app_released = true
+    d.in_box.stop()
+    let _ = d.plane_done.send(true)
+  }
 }

@@ -126,6 +126,8 @@ jobs:
           set -euo pipefail
           SHELL_DIR="$(node scripts/native.ts fetch shell-station linux-x64)"
           echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
+          node scripts/native.ts ensure runner:linux-x64
+          echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner linux-x64)/stillfail-runner" >> "$GITHUB_ENV"
       - name: Check, test and build the Linux host
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -155,14 +157,16 @@ jobs:
           wait "$p_fmt" || rc=1
           wait "$p_test" || rc=1
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          # Phase 2: runtime/streams contract tests + host_main ELF build in parallel (reusing warmed CAS).
+          # Phase 2: runtime/streams/connects contract tests + host_main ELF build in parallel (reusing warmed CAS).
           binary="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           pionc run pion/station-host/tests/runtime & p_rt=$!
           pionc run pion/station-host/tests/streams & p_st=$!
+          pionc run pion/station-host/host_connects/tests & p_hc=$!
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           rc=0
           wait "$p_rt" || rc=1
           wait "$p_st" || rc=1
+          wait "$p_hc" || rc=1
           wait "$p_bin" || rc=1
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           # Phase 3: host_main ELF smoke tests in parallel.

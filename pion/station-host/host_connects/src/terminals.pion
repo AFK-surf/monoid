@@ -138,7 +138,7 @@ pub fn TerminalsManager::list(self : TerminalsManager, workspace : String) -> te
   }
   for k in self.records.keys() {
     match self.records.get(k) {
-      Some(r) if r.workspace == workspace => out.push(terminals_proto::TerminalShown::{
+      Some(r) if r.workspace == workspace && r.active => out.push(terminals_proto::TerminalShown::{
         id: r.id,
         by: r.by,
         cwd: r.cwd,

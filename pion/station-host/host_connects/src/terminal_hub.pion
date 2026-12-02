@@ -3,48 +3,57 @@ import "json"
 import "net"
 import "terminals_proto"
 
-let TERM_SCROLLBACK_MAX : Int = 65536
 let TERM_VIEW_MAILBOX_CAP : Int = 1024
+let TERM_VIEW_MAX_BYTES : Int = 1048576
+let TERM_VIEW_PENDING_MAX : Int = 512
 
 struct TermView {
   id : Int
   read_only : Bool
   out_box : host_runtime::Mailbox[String]
+  queued_bytes : AtomicInt
+  evict_tok : host_runtime::CancelToken
+  mut awaiting_screen : Bool
+  mut shown_at : Int64
+  pending : Array[(Int64, String)]
 }
 
 struct ManagedTerminal {
   id : String
   workspace : String
   cwd : String
-  mut pty_fd : Int
-  pid : Int
+  mut runner_fd : Int
+  reader_stop : host_runtime::CancelToken
   mut cols : Int
   mut rows : Int
   mut typing_view : Int
   mut ended : Bool
-  mut ended_code : Int
-  scrollback : Array[Byte]
+  mut ended_code : Option[Int]
+  mut ended_signal : Option[String]
+  mut screen_inflight : Bool
   views : Array[TermView]
 }
 
 pub enum HubCmd {
-  OpenNew(String, String, String, Int, Int, Bool, Bool, host_runtime::Mailbox[String], Channel[Result[(String, Int, String), (Int, String)]])
-  Attach(String, String, Int, Int, Bool, Bool, Bool, host_runtime::Mailbox[String], Channel[Result[(Int, String, String), (Int, String)]])
-  Detach(String, Int, Channel[Bool])
-  WritePty(String, Int, String, Channel[Int])
-  Resize(String, Int, Int, Int)
-  Control(String, Int, Bool, Bool, Bool)
-  PtyChunk(String, String)
-  PtyEnded(String, Int, Channel[Unit])
+  OpenNew(String, String, String, String, Int, Int, Bool, Bool, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(String, Int, String), (Int, String)]])
+  Attach(String, String, Int, Int, Bool, Bool, Bool, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(Int, String), (Int, String)]])
+  Detach(String, Int, Channel[Unit])
+  WritePty(String, Int, String, Channel[Bool])
+  Resize(String, Int, Int, Int, Channel[Unit])
+  Control(String, Int, Bool, Bool, Int, Int, Bool, Channel[Unit])
+  RunnerOut(String, Int64, String)
+  RunnerScreen(String, Int64, String, Int, Int)
+  RunnerScreenErr(String, String)
+  RunnerDetached(String, Channel[Unit])
+  PtyEnded(String, Option[Int], Option[String], Channel[Unit])
 }
 
 pub struct TerminalsHub {
   cmds : Channel[HubCmd]
-  stop : host_runtime::CancelToken
 }
 
-fn TerminalsHub::new(stop : host_runtime::CancelToken) -> TerminalsHub {
-  TerminalsHub::{ cmds: Channel::new(256), stop: stop }
+fn TerminalsHub::new() -> TerminalsHub {
+  TerminalsHub::{ cmds: Channel::new(256) }
 }
 
 fn own_str(s : String) -> String {
@@ -53,30 +62,24 @@ fn own_str(s : String) -> String {
   sb.to_string()
 }
 
-fn append_scrollback(buf : Array[Byte], chunk : String) -> Unit {
-  let b = chunk.to_bytes()
-  for i in 0..<b.length() { buf.push(b[i]) }
-  if buf.length() > TERM_SCROLLBACK_MAX {
-    let drop = buf.length() - TERM_SCROLLBACK_MAX
-    let kept : Array[Byte] = []
-    for i in drop..<buf.length() { kept.push(buf[i]) }
-    buf.clear()
-    for x in kept { buf.push(x) }
+// Trim a runner output chunk against the byte offset already covered by a VT screen snapshot
+// (1:1 with station/src/terminals/link.ts `pastScreen`).
+fn past_screen(at : Int64, data : String, shown_at : Int64) -> Option[String] {
+  let len = data.length().to_int64()
+  let end = at + len
+  if end <= shown_at { return None }
+  if at < shown_at {
+    let skip = (shown_at - at).to_int()
+    if skip >= data.length() { return None }
+    return Some(data.slice(skip, data.length()))
   }
-}
-
-fn read_scrollback(buf : Array[Byte]) -> String {
-  let n = buf.length()
-  if n == 0 { return "" }
-  let out = Bytes::new(n)
-  for i in 0..<n { out[i] = buf[i] }
-  out.to_string()
+  Some(data)
 }
 
 fn state_frame_for(t : ManagedTerminal, view_id : Int) -> String {
   let types = t.typing_view != 0 && t.typing_view == view_id
   let ended = if t.ended {
-    Some(terminals_proto::TerminalEnded::{ code: Some(t.ended_code), signal: None })
+    Some(terminals_proto::TerminalEnded::{ code: t.ended_code, signal: t.ended_signal })
   } else {
     None
   }
@@ -92,11 +95,26 @@ fn state_frame_for(t : ManagedTerminal, view_id : Int) -> String {
   encode_terminal_frame(TERM_KIND_STATE, st.to_json())
 }
 
-// Non-blocking delivery: if a slow viewer's bounded mailbox is full, immediately stop
-// ONLY that viewer's mailbox so it disconnects without ever stalling the hub or other terminals.
+// Non-blocking delivery: if a slow viewer's bounded mailbox is full, immediately cancel its
+// dedicated eviction token and stop its mailbox so it wakes and detaches even if client_overflow
+// has paused OutMail read interest.
+fn evict_view(v : TermView) -> Unit {
+  host_runtime::cancel(v.evict_tok)
+  v.out_box.stop()
+}
+
 fn send_view_nb(v : TermView, frame : String) -> Unit {
+  let n = frame.length()
+  if n > 0 && v.queued_bytes.load() + n > TERM_VIEW_MAX_BYTES {
+    evict_view(v)
+    return
+  }
   if !v.out_box.try_send(frame) {
-    v.out_box.stop()
+    evict_view(v)
+    return
+  }
+  if n > 0 {
+    let _ = v.queued_bytes.fetch_add(n)
   }
 }
 
@@ -108,111 +126,63 @@ fn broadcast_state(t : ManagedTerminal, skip_view : Int = -1) -> Unit {
   }
 }
 
-fn run_pty_reader(
-  w : World,
-  cmds : Channel[HubCmd],
-  stop : host_runtime::CancelToken,
-  id : String,
-  pty_fd : Int,
-  pid : Int,
-) -> Unit {
-  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
-  let reactor = match opened {
-    Ok(r) => r
-    Err(_) => {
-      let ack : Channel[Unit] = Channel::new(1)
-      if cmds.send(HubCmd::PtyEnded(id, -1, ack)) { let _ = ack.recv() }
-      let _ = hc_fs_close_root(pty_fd)
-      let _ = hc_pty_kill_reap(pid)
-      return
+fn request_screen_for(t : ManagedTerminal, v : TermView) -> Unit {
+  if t.ended || t.runner_fd < 0 { return }
+  v.awaiting_screen = true
+  v.pending.clear()
+  if !t.screen_inflight {
+    t.screen_inflight = true
+    if !runner_send_screen(t.runner_fd) {
+      t.screen_inflight = false
+      v.awaiting_screen = false
     }
-  }
-  let _ = reactor.add(w, pty_fd, 1, net::EV_READ)
-  let rlen_p = ptr_alloc(4L)
-  let code_p = ptr_alloc(4L)
-  let mut pty_eof = false
-  let mut pty_removed = false
-  let mut reaped = false
-  let mut exit_code = 0
-
-  while !host_runtime::cancelled(stop) {
-    if pty_eof && !pty_removed {
-      reactor.remove(w, pty_fd)
-      pty_removed = true
-    }
-    if pty_eof && !reaped && hc_pty_poll_exit(pid, code_p) == 1 {
-      reaped = true
-      exit_code = ptr_read_i32(code_p, 0L)
-      break
-    }
-    let wait_ms = if pty_eof { 50 } else { 200 }
-    let batch = match reactor.wait(w, wait_ms) {
-      Ok(xs) => xs
-      Err(_) => break
-    }
-    let mut cancelled_now = false
-    for ev in batch {
-      match ev {
-        host_runtime::Ready::Cancelled => { cancelled_now = true }
-        host_runtime::Ready::Timeout => {
-          if !reaped && hc_pty_poll_exit(pid, code_p) == 1 {
-            reaped = true
-            exit_code = ptr_read_i32(code_p, 0L)
-            if !pty_eof {
-              let p = hc_fd_read_nb(pty_fd, 16384, rlen_p)
-              let n = ptr_read_i32(rlen_p, 0L)
-              if !ptr_is_null(p) {
-                if n > 0 { let _ = cmds.send(HubCmd::PtyChunk(id, bytes_from_ptr(p, n).to_string())) }
-                ptr_free(p)
-              }
-              pty_eof = true
-            }
-          }
-        }
-        host_runtime::Ready::Source(1, _) => {
-          if !pty_eof {
-            let p = hc_fd_read_nb(pty_fd, 16384, rlen_p)
-            let n = ptr_read_i32(rlen_p, 0L)
-            if !ptr_is_null(p) {
-              if n > 0 {
-                let _ = cmds.send(HubCmd::PtyChunk(id, bytes_from_ptr(p, n).to_string()))
-              } else {
-                pty_eof = true
-              }
-              ptr_free(p)
-            } else if n != -11 {
-              pty_eof = true
-            }
-          }
-        }
-        _ => ()
-      }
-    }
-    if cancelled_now || (pty_eof && reaped) { break }
-  }
-
-  ptr_free(rlen_p)
-  ptr_free(code_p)
-  reactor.close(w)
-  // Acknowledge `ended = true` and `pty_fd = -1` on the hub actor BEFORE closing `pty_fd`!
-  let ack : Channel[Unit] = Channel::new(1)
-  if cmds.send(HubCmd::PtyEnded(id, exit_code, ack)) { let _ = ack.recv() }
-  let _ = hc_fs_close_root(pty_fd)
-  if !reaped {
-    let _ = hc_pty_kill_reap(pid)
   }
 }
 
-fn run_terminals_hub_pump(w : World, hub : TerminalsHub) -> Unit {
+fn refresh_other_screens(t : ManagedTerminal, skip_view : Int) -> Unit {
+  for v in t.views {
+    if v.id != skip_view {
+      request_screen_for(t, v)
+    }
+  }
+}
+
+fn drop_terminal_entry(
+  data_dir : String,
+  connects_box : host_runtime::Mailbox[ConnectsCmd],
+  terms : Map[String, ManagedTerminal],
+  term_id : String,
+) -> Unit {
+  let _ = terms.remove(term_id)
+  remove_terminal_meta(data_dir, term_id)
+  let rch : Channel[Unit] = Channel::new(1)
+  if connects_box.send(ConnectsCmd::CloseTerminalRecord(own_str(term_id), rch)) {
+    let _ = rch.recv()
+  }
+}
+
+fn run_terminals_hub_pump(
+  w : World,
+  hub : TerminalsHub,
+  data_dir : String,
+  connects_box : host_runtime::Mailbox[ConnectsCmd],
+) -> Unit {
   let terms : Map[String, ManagedTerminal] = Map::new()
-  let mut next_term = 1
   let mut next_view = 1
   scope(w, fn(s : Scope) -> Unit {
     while true {
       match hub.cmds.recv() {
-        None => break
+        None => {
+          for k in terms.keys() {
+            match terms.get(k) {
+              Some(t) => host_runtime::cancel(t.reader_stop)
+              None => ()
+            }
+          }
+          break
+        }
         Some(cmd) => match cmd {
-          HubCmd::OpenNew(workspace, pty_cmd, cwd, cols, rows, ask_control, read_only, out_box, reply) => {
+          HubCmd::OpenNew(workspace, by, pty_cmd, cwd, cols, rows, ask_control, read_only, out_box, queued_bytes, evict_tok, reply) => {
             let mut live_count = 0
             for k in terms.keys() {
               match terms.get(k) {
@@ -223,62 +193,93 @@ fn run_terminals_hub_pump(w : World, hub : TerminalsHub) -> Unit {
             if live_count >= TERM_MOST {
               let _ = reply.send(Err((429, "a station keeps 16 terminals at most: end one first")))
             } else {
-              let pid_p = ptr_alloc(4L)
-              let fd = hc_pty_spawn(pty_cmd.as_cstr(), cwd.as_cstr(), cols, rows, pid_p)
-              let pid = ptr_read_i32(pid_p, 0L)
-              ptr_free(pid_p)
-              if fd < 0 {
-                let _ = reply.send(Err((503, "cannot spawn PTY")))
-              } else {
-                let id = "term-" + next_term.to_string()
-                next_term += 1
-                let view_id = next_view
-                next_view += 1
-                let types = ask_control && !read_only
-                let t = ManagedTerminal::{
-                  id: id,
-                  workspace: workspace,
-                  cwd: cwd,
-                  pty_fd: fd,
-                  pid: pid,
-                  cols: cols,
-                  rows: rows,
-                  typing_view: if types { view_id } else { 0 },
-                  ended: false,
-                  ended_code: 0,
-                  scrollback: [],
-                  views: [TermView::{ id: view_id, read_only: read_only, out_box: out_box }],
+              let mut id = "term-" + random_hex_str(8)
+              while terms.contains(id) {
+                id = "term-" + random_hex_str(8)
+              }
+              match spawn_term_runner(w, data_dir, id, cwd, cols, rows, pty_cmd) {
+                Err(e) => {
+                  let _ = reply.send(Err((503, e)))
                 }
-                let init_state = state_frame_for(t, view_id)
-                terms.set(id, t)
-                let _ = reply.send(Ok((id, view_id, init_state)))
-                let r_cmds = hub.cmds
-                let r_stop = hub.stop
-                let r_id = id
-                spawn(s, fn() -> Unit {
-                  run_pty_reader(w, r_cmds, r_stop, r_id, fd, pid)
-                })
+                Ok(sock_fd) => {
+                  let view_id = next_view
+                  next_view += 1
+                  let types = ask_control && !read_only
+                  let view = TermView::{
+                    id: view_id,
+                    read_only: read_only,
+                    out_box: out_box,
+                    queued_bytes: queued_bytes,
+                    evict_tok: evict_tok,
+                    awaiting_screen: false,
+                    shown_at: 0L,
+                    pending: [],
+                  }
+                  let r_stop = host_runtime::CancelToken::new()
+                  let t = ManagedTerminal::{
+                    id: id,
+                    workspace: workspace,
+                    cwd: cwd,
+                    runner_fd: sock_fd,
+                    reader_stop: r_stop,
+                    cols: cols,
+                    rows: rows,
+                    typing_view: if types { view_id } else { 0 },
+                    ended: false,
+                    ended_code: None,
+                    ended_signal: None,
+                    screen_inflight: false,
+                    views: [view],
+                  }
+                  let init_state = state_frame_for(t, view_id)
+                  terms.set(id, t)
+                  save_terminal_meta(data_dir, id, workspace, by, cwd, cols, rows)
+                  let _ = reply.send(Ok((id, view_id, init_state)))
+                  let r_cmds = hub.cmds
+                  let r_id = own_str(id)
+                  spawn(s, fn() -> Unit {
+                    run_term_runner_reader(w, r_cmds, r_stop, r_id, sock_fd)
+                  })
+                }
               }
             }
           }
-          HubCmd::Attach(term_id, workspace, cols, rows, ask_control, ask_taken, read_only, out_box, reply) => {
+          HubCmd::Attach(term_id, workspace, cols, rows, ask_control, ask_taken, read_only, out_box, queued_bytes, evict_tok, reply) => {
             match terms.get(term_id) {
               Some(t) if t.workspace == workspace => {
                 let view_id = next_view
                 next_view += 1
                 let types = !read_only && ask_control && (ask_taken || t.typing_view == 0)
-                t.views.push(TermView::{ id: view_id, read_only: read_only, out_box: out_box })
+                let new_view = TermView::{
+                  id: view_id,
+                  read_only: read_only,
+                  out_box: out_box,
+                  queued_bytes: queued_bytes,
+                  evict_tok: evict_tok,
+                  awaiting_screen: false,
+                  shown_at: 0L,
+                  pending: [],
+                }
+                t.views.push(new_view)
+                let mut resized = false
                 if types {
                   t.typing_view = view_id
-                  t.cols = cols
-                  t.rows = rows
-                  if t.pty_fd >= 0 { let _ = hc_pty_resize(t.pty_fd, cols, rows) }
+                  if cols != t.cols || rows != t.rows {
+                    t.cols = cols
+                    t.rows = rows
+                    resized = true
+                    if !t.ended && t.runner_fd >= 0 {
+                      let _ = runner_send_resize(t.runner_fd, cols, rows)
+                    }
+                  }
                 }
                 let init_state = state_frame_for(t, view_id)
-                let sb_snap = read_scrollback(t.scrollback)
-                let init_screen = if sb_snap.length() > 0 { encode_terminal_frame(TERM_KIND_SCREEN, sb_snap) } else { "" }
                 broadcast_state(t, skip_view=view_id)
-                let _ = reply.send(Ok((view_id, init_state, init_screen)))
+                if resized {
+                  refresh_other_screens(t, view_id)
+                }
+                request_screen_for(t, new_view)
+                let _ = reply.send(Ok((view_id, init_state)))
               }
               _ => {
                 let _ = reply.send(Err((404, "no such terminal: it ended, or the station was set up anew")))
@@ -286,7 +287,6 @@ fn run_terminals_hub_pump(w : World, hub : TerminalsHub) -> Unit {
             }
           }
           HubCmd::Detach(term_id, view_id, reply) => {
-            let mut dropped = false
             match terms.get(term_id) {
               Some(t) => {
                 let kept : Array[TermView] = []
@@ -295,37 +295,41 @@ fn run_terminals_hub_pump(w : World, hub : TerminalsHub) -> Unit {
                 for v in kept { t.views.push(v) }
                 if t.typing_view == view_id { t.typing_view = 0 }
                 if t.ended && t.views.length() == 0 {
-                  let _ = terms.remove(term_id)
-                  dropped = true
+                  drop_terminal_entry(data_dir, connects_box, terms, term_id)
                 } else {
                   broadcast_state(t)
                 }
               }
               None => ()
             }
-            let _ = reply.send(dropped)
+            let _ = reply.send(())
           }
           HubCmd::WritePty(term_id, view_id, data, reply) => {
-            let rc = match terms.get(term_id) {
-              Some(t) if !t.ended && t.pty_fd >= 0 && t.typing_view == view_id => {
-                hc_fd_write_nb(t.pty_fd, data.as_cstr(), data.length())
+            let ok = match terms.get(term_id) {
+              Some(t) if !t.ended && t.runner_fd >= 0 && t.typing_view == view_id => {
+                runner_send_write(t.runner_fd, data)
               }
-              _ => -2
+              _ => false
             }
-            let _ = reply.send(rc)
+            let _ = reply.send(ok)
           }
-          HubCmd::Resize(term_id, view_id, cols, rows) => {
+          HubCmd::Resize(term_id, view_id, cols, rows, ack) => {
             match terms.get(term_id) {
-              Some(t) if !t.ended && t.pty_fd >= 0 && t.typing_view == view_id => {
+              Some(t) if !t.ended && t.runner_fd >= 0 && t.typing_view == view_id => {
+                let changed = cols != t.cols || rows != t.rows
                 t.cols = cols
                 t.rows = rows
-                let _ = hc_pty_resize(t.pty_fd, cols, rows)
+                let _ = runner_send_resize(t.runner_fd, cols, rows)
                 broadcast_state(t)
+                if changed {
+                  refresh_other_screens(t, view_id)
+                }
               }
               _ => ()
             }
+            let _ = ack.send(())
           }
-          HubCmd::Control(term_id, view_id, want_ctrl, want_taken, read_only) => {
+          HubCmd::Control(term_id, view_id, want_ctrl, want_taken, opt_cols, opt_rows, read_only, ack) => {
             match terms.get(term_id) {
               Some(t) => {
                 if !want_ctrl && t.typing_view == view_id {
@@ -333,31 +337,112 @@ fn run_terminals_hub_pump(w : World, hub : TerminalsHub) -> Unit {
                   broadcast_state(t)
                 } else if want_ctrl && !read_only && (want_taken || t.typing_view == 0 || t.typing_view == view_id) {
                   t.typing_view = view_id
+                  let mut resized = false
+                  if valid_terminal_size(opt_cols, opt_rows) && (opt_cols != t.cols || opt_rows != t.rows) {
+                    t.cols = opt_cols
+                    t.rows = opt_rows
+                    resized = true
+                    if !t.ended && t.runner_fd >= 0 {
+                      let _ = runner_send_resize(t.runner_fd, opt_cols, opt_rows)
+                    }
+                  }
                   broadcast_state(t)
+                  if resized {
+                    refresh_other_screens(t, view_id)
+                  }
+                }
+              }
+              None => ()
+            }
+            let _ = ack.send(())
+          }
+          HubCmd::RunnerOut(term_id, at, data) => {
+            match terms.get(term_id) {
+              Some(t) => {
+                for v in t.views {
+                  if v.awaiting_screen {
+                    if v.pending.length() >= TERM_VIEW_PENDING_MAX {
+                      evict_view(v)
+                    } else {
+                      v.pending.push((at, data))
+                    }
+                  } else {
+                    match past_screen(at, data, v.shown_at) {
+                      Some(chunk) if chunk.length() > 0 => {
+                        send_view_nb(v, encode_terminal_frame(TERM_KIND_OUT, chunk))
+                      }
+                      _ => ()
+                    }
+                  }
                 }
               }
               None => ()
             }
           }
-          HubCmd::PtyChunk(term_id, chunk) => {
+          HubCmd::RunnerScreen(term_id, at, data, _cols, _rows) => {
             match terms.get(term_id) {
               Some(t) => {
-                append_scrollback(t.scrollback, chunk)
-                let frame = encode_terminal_frame(TERM_KIND_OUT, chunk)
-                for v in t.views { send_view_nb(v, frame) }
+                t.screen_inflight = false
+                for v in t.views {
+                  if v.awaiting_screen {
+                    v.awaiting_screen = false
+                    v.shown_at = at
+                    send_view_nb(v, encode_terminal_frame(TERM_KIND_SCREEN, data))
+                    for item in v.pending {
+                      let (p_at, p_data) = item
+                      match past_screen(p_at, p_data, at) {
+                        Some(chunk) if chunk.length() > 0 => {
+                          send_view_nb(v, encode_terminal_frame(TERM_KIND_OUT, chunk))
+                        }
+                        _ => ()
+                      }
+                    }
+                    v.pending.clear()
+                  }
+                }
               }
               None => ()
             }
           }
-          HubCmd::PtyEnded(term_id, exit_code, ack) => {
+          HubCmd::RunnerScreenErr(term_id, _err) => {
+            match terms.get(term_id) {
+              Some(t) => {
+                t.screen_inflight = false
+                for v in t.views {
+                  if v.awaiting_screen {
+                    v.awaiting_screen = false
+                    for item in v.pending {
+                      let (_, p_data) = item
+                      if p_data.length() > 0 {
+                        send_view_nb(v, encode_terminal_frame(TERM_KIND_OUT, p_data))
+                      }
+                    }
+                    v.pending.clear()
+                  }
+                }
+              }
+              None => ()
+            }
+          }
+          HubCmd::RunnerDetached(term_id, ack) => {
+            match terms.get(term_id) {
+              Some(t) => { t.runner_fd = -1 }
+              None => ()
+            }
+            let _ = ack.send(())
+          }
+          HubCmd::PtyEnded(term_id, exit_code, exit_signal, ack) => {
             match terms.get(term_id) {
               Some(t) => {
                 t.ended = true
                 t.ended_code = exit_code
-                t.pty_fd = -1
+                t.ended_signal = exit_signal
+                t.runner_fd = -1
                 broadcast_state(t)
                 for v in t.views { send_view_nb(v, "") }
-                if t.views.length() == 0 { let _ = terms.remove(term_id) }
+                if t.views.length() == 0 {
+                  drop_terminal_entry(data_dir, connects_box, terms, term_id)
+                }
               }
               None => ()
             }
@@ -379,6 +464,7 @@ fn send_term_json_reply(w : World, client : host_runtime::Stream, status : Int, 
 enum HubViewSide {
   Client
   OutMail
+  Evict
 }
 
 // Serves POST /admin/api/terminals/<term_id>/view against the live `TerminalsHub` actor.
@@ -499,18 +585,27 @@ pub fn ConnectsHandle::serve_terminal_view(
     Ok(b) => b
     Err(e) => { reactor.close(w); return Err(e) }
   }
+  let queued_bytes = AtomicInt::new(0)
+  let evict_tok = host_runtime::CancelToken::new()
+  let evict_fd = host_runtime::subscribe(evict_tok)
+  if evict_fd < 0 {
+    out_box.stop()
+    out_box.release(w)
+    reactor.close(w)
+    return Err("cannot subscribe view eviction wake")
+  }
   let mut active_id = own_str(term_id)
   let ws_owned = own_str(viewer.workspace)
   let cmd_owned = own_str(pty_cmd)
   let mut view_id = 0
   let mut init_state = ""
-  let mut init_screen = ""
   let mut open_err : Option[(Int, String)] = None
 
   if is_new {
     let cwd = own_str(head.terminal.cwd.unwrap_or("/tmp"))
+    let by_owned = own_str(viewer.name)
     let ch : Channel[Result[(String, Int, String), (Int, String)]] = Channel::new(1)
-    if !self.hub.cmds.send(HubCmd::OpenNew(ws_owned, cmd_owned, cwd, cols, rows, ask_control, viewer.read_only, out_box, ch)) {
+    if !self.hub.cmds.send(HubCmd::OpenNew(ws_owned, by_owned, cmd_owned, cwd, cols, rows, ask_control, viewer.read_only, out_box, queued_bytes, evict_tok, ch)) {
       open_err = Some((503, "terminals hub stopped"))
     } else {
       match ch.recv() {
@@ -525,15 +620,14 @@ pub fn ConnectsHandle::serve_terminal_view(
       }
     }
   } else {
-    let ch : Channel[Result[(Int, String, String), (Int, String)]] = Channel::new(1)
-    if !self.hub.cmds.send(HubCmd::Attach(own_str(active_id), ws_owned, cols, rows, ask_control, ask_taken, viewer.read_only, out_box, ch)) {
+    let ch : Channel[Result[(Int, String), (Int, String)]] = Channel::new(1)
+    if !self.hub.cmds.send(HubCmd::Attach(own_str(active_id), ws_owned, cols, rows, ask_control, ask_taken, viewer.read_only, out_box, queued_bytes, evict_tok, ch)) {
       open_err = Some((503, "terminals hub stopped"))
     } else {
       match ch.recv() {
-        Some(Ok((vid, st_frame, sc_frame))) => {
+        Some(Ok((vid, st_frame))) => {
           view_id = vid
           init_state = st_frame
-          init_screen = sc_frame
         }
         Some(Err(e)) => { open_err = Some(e) }
         None => { open_err = Some((503, "terminals hub stopped")) }
@@ -543,6 +637,7 @@ pub fn ConnectsHandle::serve_terminal_view(
 
   match open_err {
     Some((status, msg)) => {
+      host_runtime::unsubscribe(w, evict_tok, evict_fd)
       out_box.stop()
       out_box.release(w)
       send_term_json_reply(w, client, status, msg)
@@ -552,29 +647,37 @@ pub fn ConnectsHandle::serve_terminal_view(
     None => ()
   }
 
-  if !reactor.add(w, out_box.fd, HubViewSide::OutMail, net::EV_READ) {
+  if !reactor.add(w, out_box.fd, HubViewSide::OutMail, net::EV_READ) || !reactor.add(w, evict_fd, HubViewSide::Evict, net::EV_READ) {
     self.detach_terminal_view(w, active_id, view_id, out_box)
+    host_runtime::unsubscribe(w, evict_tok, evict_fd)
     reactor.close(w)
     return Err("cannot watch terminal view mailbox")
   }
   let resp_head = "{\"status\":200,\"headers\":{\"content-type\":\"" + TERMINAL_CONTENT_TYPE + "\"}}\n"
-  let mut client_overflow = resp_head + init_state + init_screen
+  let mut client_overflow = resp_head + init_state
   let mut in_buf = carry
-  let mut pty_tx = ""
   let mut pty_ended = false
   let mut running = true
 
-  while running && !host_runtime::cancelled(token) {
-    while pty_tx.length() < TERM_MAX_PTY_TX {
+  while running && !host_runtime::cancelled(token) && !host_runtime::cancelled(evict_tok) {
+    // Strictly preserve arrival order of INPUT, RESIZE, and CONTROL frames
+    // (1:1 with station/src/terminals/terminals.ts:301-343).
+    while running && !pty_ended {
       match decode_terminal_frame(in_buf) {
         Ok(Some((kind, payload, rest))) => {
           in_buf = rest
           if kind == TERM_KIND_INPUT && !viewer.read_only && payload.length() > 0 {
-            pty_tx = pty_tx + payload
+            let wch : Channel[Bool] = Channel::new(1)
+            if self.hub.cmds.send(HubCmd::WritePty(own_str(active_id), view_id, own_str(payload), wch)) {
+              let _ = wch.recv()
+            }
           } else if kind == TERM_KIND_RESIZE && !viewer.read_only {
             match terminals_proto::TerminalSize::from_json(payload) {
               Ok(sz) if valid_terminal_size(sz.cols, sz.rows) => {
-                let _ = self.hub.cmds.send(HubCmd::Resize(own_str(active_id), view_id, sz.cols, sz.rows))
+                let ach : Channel[Unit] = Channel::new(1)
+                if self.hub.cmds.send(HubCmd::Resize(own_str(active_id), view_id, sz.cols, sz.rows, ach)) {
+                  let _ = ach.recv()
+                }
               }
               _ => ()
             }
@@ -583,10 +686,14 @@ pub fn ConnectsHandle::serve_terminal_view(
               Ok(v) => {
                 let want_ctrl = match json::obj_get(v, "control") { Some(JBool(b)) => Some(b); _ => None }
                 let want_taken = match json::obj_get(v, "taken") { Some(JBool(true)) => true; _ => false }
+                let opt_cols = match json::obj_get(v, "cols") { Some(JInt(n)) => n.to_int(); _ => 0 }
+                let opt_rows = match json::obj_get(v, "rows") { Some(JInt(n)) => n.to_int(); _ => 0 }
                 match want_ctrl {
                   Some(c) => {
-                    let _ = self.hub.cmds.send(HubCmd::Control(own_str(active_id), view_id, c, want_taken, viewer.read_only))
-                    if !c { pty_tx = "" }
+                    let ach : Channel[Unit] = Channel::new(1)
+                    if self.hub.cmds.send(HubCmd::Control(own_str(active_id), view_id, c, want_taken, opt_cols, opt_rows, viewer.read_only, ach)) {
+                      let _ = ach.recv()
+                    }
                   }
                   None => ()
                 }
@@ -599,23 +706,7 @@ pub fn ConnectsHandle::serve_terminal_view(
         Err(_) => { running = false; break }
       }
     }
-    if !running { break }
-    while pty_tx.length() > 0 && !pty_ended {
-      let wch : Channel[Int] = Channel::new(1)
-      let n = if self.hub.cmds.send(HubCmd::WritePty(own_str(active_id), view_id, own_str(pty_tx), wch)) {
-        wch.recv().unwrap_or(-2)
-      } else {
-        -2
-      }
-      if n > 0 {
-        pty_tx = pty_tx.slice(n, pty_tx.length())
-      } else if n == -11 {
-        break
-      } else {
-        pty_tx = ""
-        break
-      }
-    }
+    if !running || host_runtime::cancelled(evict_tok) { break }
     if !client.drain(w) { break }
     if client_overflow.length() > 0 {
       let pushed = client.enqueue_from(client_overflow, 0)
@@ -628,11 +719,10 @@ pub fn ConnectsHandle::serve_terminal_view(
       break
     }
     let want_write = client.pending() > 0 || client_overflow.length() > 0
-    let want_read = !pty_ended && in_buf.length() < TERM_MAX_FRAME_WIRE && pty_tx.length() < TERM_MAX_PTY_TX
+    let want_read = !pty_ended && in_buf.length() < TERM_MAX_FRAME_WIRE
     let _ = reactor.interest(w, client.fd, want_read, want_write)
     let _ = reactor.interest(w, out_box.fd, client_overflow.length() < TERM_MAX_PTY_TX && !pty_ended, false)
-    let wait_ms = if pty_tx.length() > 0 && !pty_ended { 10 } else { 200 }
-    let batch = match reactor.wait(w, wait_ms) {
+    let batch = match reactor.wait(w, 200) {
       Ok(xs) => xs
       Err(_) => break
     }
@@ -640,6 +730,7 @@ pub fn ConnectsHandle::serve_terminal_view(
       match ev {
         host_runtime::Ready::Cancelled => { running = false }
         host_runtime::Ready::Timeout => ()
+        host_runtime::Ready::Source(HubViewSide::Evict, _) => { running = false }
         host_runtime::Ready::Source(HubViewSide::OutMail, _) => {
           while client_overflow.length() < TERM_MAX_PTY_TX {
             match out_box.try_recv() {
@@ -648,6 +739,7 @@ pub fn ConnectsHandle::serve_terminal_view(
                   pty_ended = true
                   break
                 }
+                let _ = queued_bytes.fetch_add(0 - frame.length())
                 client_overflow = client_overflow + frame
               }
               Ok(None) => {
@@ -674,6 +766,8 @@ pub fn ConnectsHandle::serve_terminal_view(
   }
 
   self.detach_terminal_view(w, active_id, view_id, out_box)
+  reactor.remove(w, evict_fd)
+  host_runtime::unsubscribe(w, evict_tok, evict_fd)
   reactor.close(w)
   Ok(())
 }
@@ -685,11 +779,9 @@ fn ConnectsHandle::detach_terminal_view(
   view_id : Int,
   out_box : host_runtime::Mailbox[String],
 ) -> Unit {
-  let ch : Channel[Bool] = Channel::new(1)
+  let ch : Channel[Unit] = Channel::new(1)
   if self.hub.cmds.send(HubCmd::Detach(own_str(term_id), view_id, ch)) {
-    if ch.recv() == Some(true) {
-      self.close_terminal_record(own_str(term_id))
-    }
+    let _ = ch.recv()
   }
   out_box.stop()
   out_box.release(w)

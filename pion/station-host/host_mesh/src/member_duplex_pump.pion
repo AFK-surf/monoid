@@ -8,6 +8,7 @@ import "station_common"
 let DUPLEX_IN_WINDOW : Int = 8
 let DUPLEX_OUT_WINDOW : Int = 8
 let DUPLEX_OUT_BEHIND : Int = 4194304
+let DUPLEX_DRAIN_LIMIT : Int = 262144
 let DUPLEX_CHUNK_MAX : Int = 16384
 
 pub enum DuplexIn {
@@ -33,6 +34,9 @@ struct MemberDuplex {
   mut out_writing : Bool
   mut out_finishing : Bool
   mut out_finished : Bool
+  mut draining : Bool
+  mut drain_bytes : Int
+  mut app_released : Bool
   mut closed : Bool
 }
 

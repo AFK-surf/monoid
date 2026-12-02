@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #ifdef __APPLE__
+#include <mach-o/dyld.h>
 #include <pthread.h>
 #include <sys/event.h>
 #include <sys/resource.h>
@@ -12,6 +13,7 @@
 #include <pty.h>
 #include <sys/inotify.h>
 #endif
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -20,6 +22,8 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -698,4 +702,101 @@ void hc_sleep_ms(int ms) {
   ts.tv_sec = ms / 1000;
   ts.tv_nsec = (long)(ms % 1000) * 1000000L;
   nanosleep(&ts, NULL);
+}
+
+int hc_runner_connect(const char *path, int runner_pid) {
+  if (!path || path[0] == '\0') return -1;
+  struct sockaddr_un addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sun_family = AF_UNIX;
+  if (strlen(path) >= sizeof(addr.sun_path)) return -1;
+  strcpy(addr.sun_path, path);
+#ifdef __APPLE__
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0) return -1;
+  int yes = 1;
+  if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { close(fd); return -1; }
+  (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+  struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
+  (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+  if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) { close(fd); return -1; }
+  if (runner_pid > 1) {
+    pid_t peer_pid = 0;
+    socklen_t pid_len = sizeof(peer_pid);
+    uid_t peer_uid = (uid_t)-1;
+    gid_t peer_gid = (gid_t)-1;
+    if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer_pid, &pid_len) < 0 ||
+        getpeereid(fd, &peer_uid, &peer_gid) < 0 ||
+        (int)peer_pid != runner_pid || peer_uid != geteuid()) {
+      close(fd);
+      return -1;
+    }
+  }
+#else
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return -1;
+  struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
+  (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+  if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) { close(fd); return -1; }
+  if (runner_pid > 1) {
+    struct ucred peer;
+    socklen_t len = sizeof(peer);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) < 0 ||
+        peer.pid != runner_pid || peer.uid != geteuid()) {
+      close(fd);
+      return -1;
+    }
+  }
+#endif
+  int fl = fcntl(fd, F_GETFL, 0);
+  if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+  return fd;
+}
+
+int hc_runner_write(int fd, const char *data, int32_t len) {
+  if (fd < 0 || (!data && len > 0)) return -1;
+  int32_t off = 0;
+  while (off < len) {
+#ifdef MSG_NOSIGNAL
+    ssize_t n = send(fd, data + off, (size_t)(len - off), MSG_NOSIGNAL);
+#else
+    ssize_t n = send(fd, data + off, (size_t)(len - off), 0);
+#endif
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
+        int pr = poll(&pfd, 1, 2000);
+        if (pr <= 0) return -1;
+        continue;
+      }
+      return -1;
+    }
+    if (n == 0) return -1;
+    off += (int32_t)n;
+  }
+  return 0;
+}
+
+char *hc_exe_dir(int32_t *out_len) {
+  if (out_len) *out_len = 0;
+  char buf[PATH_MAX];
+#ifdef __APPLE__
+  uint32_t sz = (uint32_t)sizeof(buf);
+  if (_NSGetExecutablePath(buf, &sz) != 0) return NULL;
+#else
+  ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+  if (n <= 0) return NULL;
+  buf[n] = '\0';
+#endif
+  char *slash = strrchr(buf, '/');
+  if (!slash) return NULL;
+  size_t dlen = (size_t)(slash - buf);
+  if (dlen == 0) dlen = 1;
+  char *res = (char *)malloc(dlen + 1);
+  if (!res) return NULL;
+  memcpy(res, buf, dlen);
+  res[dlen] = '\0';
+  if (out_len) *out_len = (int32_t)dlen;
+  return res;
 }

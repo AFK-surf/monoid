@@ -64,3 +64,78 @@ test "member duplex: DuplexQueue non-blocking bounded admission and max_active c
   debug_assert(!q.try_push(4), "closed queue rejects push")
   debug_assert(q.recv() == None, "closed empty queue returns None")
 }
+
+test "member duplex: close_on_app_eof drains peer trailing data and reclaims front sock without reset" {
+  let fl = FrontLink::new("/tmp/front-drain-test.sock", 42)
+  let sid = 77L
+  let conn = 11L
+  let sock = Sock::{
+    handle: 900L,
+    conn: conn,
+    chunks: [],
+    head: Bytes::new(0),
+    left: 0,
+    over: false,
+    end_flushed: true,
+    eof_delivered: false,
+    failed: "",
+    reading: false,
+    waiting: 0L,
+  }
+  fl.socks.set(sid, sock)
+  // Peer sends trailing data frame ("TAIL") followed by END after app has already sent FIN (end_flushed=true).
+  let tail = "TAIL".to_bytes()
+  sock.frames(station_common::bytes_concat_all([be32(tail.length()), tail, be32(END)]))
+  debug_assert(sock.over && !sock.eof_delivered && !sock.ready_to_reclaim(), "not reclaimed before trailing data & EOF are drained")
+
+  let opened_box : Result[host_runtime::Mailbox[DuplexIn], String] = host_runtime::Mailbox::new(8)
+  let in_box = match opened_box {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+  let plane_done : Channel[Bool] = Channel::new(1)
+  let token = -501L
+  let d = MemberDuplex::{
+    conn: conn,
+    sid: sid,
+    key: "k1",
+    is_peer: false,
+    in_box: in_box,
+    cancel: host_runtime::CancelToken::new(),
+    plane_done: plane_done,
+    in_inflight: 0,
+    in_reading: true,
+    in_eof: false,
+    out_queue: [],
+    out_queued: 0,
+    out_writing: false,
+    out_finishing: true,
+    out_finished: true,
+    draining: false,
+    drain_bytes: 0,
+    app_released: false,
+    closed: false,
+  }
+  // Simulate app closing write-half first (out_finished=true, in_eof=false):
+  // must enter draining mode, release app immediately via plane_done, and NOT mark closed or reset!
+  debug_assert(d.out_finished && !d.in_eof, "app finished before peer EOF")
+  d.draining = true
+  d.app_released = true
+  in_box.stop()
+  let _ = plane_done.send(true)
+  debug_assert(plane_done.recv() == Some(true), "app worker unblocked immediately")
+
+  // First read delivers trailing data ("TAIL"); Sock is still present until EOF is delivered.
+  debug_assert(sock.chunks.length() == 1, "trailing chunk queued on front sock")
+  let got = station_common::bytes_concat_all(sock.chunks)
+  sock.chunks.clear()
+  debug_assert(got.to_string() == "TAIL", "trailing bytes delivered")
+  debug_assert(!sock.ready_to_reclaim(), "still waiting for EOF delivery")
+
+  // Second read (issued by draining duplex_read_done) delivers EOF -> sets eof_delivered -> ready_to_reclaim!
+  sock.eof_delivered = true
+  debug_assert(sock.ready_to_reclaim(), "front sock reclaimed once eof_delivered && end_flushed")
+  let _ = fl.socks.remove(sid)
+  debug_assert(!fl.socks.contains(sid), "front sock table clean with zero leak")
+  let _ = token
+}

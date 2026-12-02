@@ -579,10 +579,7 @@ fn dispatch_cmd(
       let _ = reply.send(())
     }
     CloseTerminalRecord(id, reply) => {
-      match terminals.records.get(id) {
-        Some(r) => { r.active = false }
-        None => ()
-      }
+      let _ = terminals.records.remove(id)
       let _ = reply.send(())
     }
     HandleBrowser(raw, reply) => {
@@ -656,13 +653,14 @@ pub fn with_connects_with_sink(
   let box = opened?
   let ready : Channel[Bool] = Channel::new(1)
   let stop = host_runtime::CancelToken::new()
-  let hub = TerminalsHub::new(stop)
+  let hub = TerminalsHub::new()
   let started = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     let factory = card_sink_factory
-    let pump_hub = TerminalsHub::{ cmds: hub.cmds, stop: hub.stop }
+    let pump_hub = TerminalsHub::{ cmds: hub.cmds }
+    let hub_data_dir = own_str(data_dir)
     spawn(s, fn() -> Unit {
-      run_terminals_hub_pump(w, move pump_hub)
+      run_terminals_hub_pump(w, move pump_hub, hub_data_dir, box)
     })
     spawn(s, fn() -> Unit {
       let sink = (move factory)()
