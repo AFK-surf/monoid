@@ -3,6 +3,7 @@ import worker, { Account as ProductionAccount, Directory as ProductionDirectory,
 import { probeLines, relaySamples, seedConsole, SEED_RELAYS } from "./console-seed.ts";
 import { clock, signToken, nowSeconds, reply, readJson } from "../src/auth";
 import { sockets, type Delivery } from "../src/directory";
+import type { Role, WorkspaceView } from "../src/types";
 import { forgetEdgeChangelog, serveChangelog } from "../src/changelog";
 import { NOTES_HEADER, noted } from "../src/tracing";
 import type { Env } from "../src/env";
@@ -181,6 +182,47 @@ export class Directory extends ProductionDirectory {
   #lateSend = new LateOpening();
   #sentWaiting = new Map<string, ((said: { live: boolean }) => void)[]>();
   #sentResults = new Map<string, { live: boolean }>();
+  #committed = new Map<string, number>();
+  #commitWaiters = new Map<string, { target: number; resolve: () => void }[]>();
+  #noteCommitted(key: string) {
+    const n = (this.#committed.get(key) ?? 0) + 1;
+    this.#committed.set(key, n);
+    const waiters = this.#commitWaiters.get(key);
+    if (!waiters) return;
+    const left: { target: number; resolve: () => void }[] = [];
+    for (const w of waiters) {
+      if (n >= w.target) w.resolve();
+      else left.push(w);
+    }
+    if (left.length > 0) this.#commitWaiters.set(key, left);
+    else this.#commitWaiters.delete(key);
+  }
+  commitCount(key: string): number {
+    return this.#committed.get(key) ?? 0;
+  }
+  waitCommitted(key: string, target: number): Promise<void> {
+    if ((this.#committed.get(key) ?? 0) >= target) return Promise.resolve();
+    return new Promise((resolve) => {
+      const list = this.#commitWaiters.get(key) ?? [];
+      list.push({ target, resolve });
+      this.#commitWaiters.set(key, list);
+    });
+  }
+  override removeStation(sub: string, workspace: string, station: string): Promise<void> {
+    const p = super.removeStation(sub, workspace, station);
+    if (!this.ctx.storage.sql.exec("SELECT 1 FROM station_members WHERE station = ? AND workspace = ?", station, workspace).toArray().length) {
+      this.#noteCommitted(`removeStation:${workspace}:${station}`);
+    }
+    return p;
+  }
+  override setRole(sub: string, workspace: string, target: string, role: Role): Promise<WorkspaceView> {
+    const p = super.setRole(sub, workspace, target, role);
+    const row = this.ctx.storage.sql.exec("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, target).toArray()[0];
+    if (row?.role === role) {
+      this.#noteCommitted(`setRole:${workspace}:${target}:${role}`);
+    }
+    return p;
+  }
   holdSend(target: string) {
     this.#holdingTarget = target;
     this.#lateSend.hold();

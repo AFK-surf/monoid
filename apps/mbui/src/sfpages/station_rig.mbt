@@ -56,6 +56,9 @@ fn rig_station_node(
       if @settings.devices_listed(core, here()).iter().any(fn(d) { text(Some(d), "station") == id && text(Some(d), "via") == "rig" }) {
         keys.push("devices")
       }
+      if rig_manager(core, here()) && (core.workspaces_on)() {
+        keys.push("workspaces")
+      }
       keys.push("more")
       keys
     },
@@ -65,6 +68,7 @@ fn rig_station_node(
         "use" => rig_use_node(b, core, here, rig, id, tips)
         // its devices: attached by its person, as they sign it
         "devices" => @settings.station_devices_node(b, core, here, id, true, fn() { false })
+        "workspaces" => station_workspaces_node(b, core, address, station_name=fn() { text(rig(), "name") })
         _ => rig_more_node(b, core, here, rig, id)
       }
     },

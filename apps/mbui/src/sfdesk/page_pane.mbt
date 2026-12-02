@@ -416,6 +416,10 @@ fn pane_made(
       made("stations", fn(a, core, here, _stint, frame, width) {
         @sfpages.stations_list_node(a, core, here, on_back=core.pop, frame~, width~, tips~)
       })
+    Setting(StationsOverview) =>
+      made("stations-overview", fn(a, core, here, _stint, frame, width) {
+        @sfpages.stations_overview_node(a, core, here, on_back=core.pop, frame~, width~, tips~)
+      })
     Setting(Profiles("")) =>
       made("profiles/", fn(a, core, here, _stint, frame, width) {
         @sfpages.profiles_list_node(a, core, here, "", on_back=core.pop, frame~, width~, tips~)

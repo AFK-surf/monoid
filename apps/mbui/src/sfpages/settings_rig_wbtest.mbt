@@ -138,6 +138,7 @@ fn setting_made(p : @view.View, src : Source, route : @settings.Route, width : (
     NewProfile(a) => new_profile_node(p, core, src, here, a, on_back=core.pop, frame~, width~)
     Station(a) => station_node(p, core, src, here, a, on_back=core.pop, frame~, width~)
     Stations => stations_list_node(p, core, here, on_back=core.pop, frame~, width~)
+    StationsOverview => stations_overview_node(p, core, here, on_back=core.pop, frame~, width~)
     Profiles(only) => profiles_list_node(p, core, here, only, on_back=core.pop, frame~, width~)
     ProfilesOverview => profiles_overview_node(p, core, here, on_back=core.pop, frame~, width~)
     ProfilesManage(only) => profiles_manage_node(p, src, core, here, only, on_back=core.pop, frame~, width~)

@@ -102,6 +102,7 @@ fn station_unprotected_node(
   width : (() -> Double)?,
   tips : @sf.TipLayer,
 ) -> Unit {
+  let address = text(@signals.untracked(s), "station")
   let id = fn() { text(s(), "id") }
   let title = fn() {
     match text(s(), "name") {
@@ -130,8 +131,18 @@ fn station_unprotected_node(
   @sf.page_node(
     p,
     title,
-    fn() { ["unprotected"] },
-    fn(b, _key) {
+    fn() {
+      if manager && (core.workspaces_on)() {
+        ["unprotected", "workspaces"]
+      } else {
+        ["unprotected"]
+      }
+    },
+    fn(b, key) {
+      if key == "workspaces" {
+        station_workspaces_node(b, core, address, station_name=fn() { text(s(), "name") })
+        return
+      }
       @sf.waiting_page_node(
         b,
         "shield-check",
@@ -334,8 +345,8 @@ fn station_view_node(
           } else {
             ["processes"]
           }
-        "settings" => station_settings_keys(s(), manager, (core.workspaces_on)())
-        _ => station_overview_keys(core, here, s())
+        "settings" => station_settings_keys(s(), manager)
+        _ => station_overview_keys(core, here, s(), manager~)
       },
     )
     out
@@ -398,7 +409,7 @@ fn station_view_node(
       "context" => station_context_node(b, core, address, station_overview_of(s, "context"), manager)
       "diagnostics" => station_diagnostics_node(b, core, address, station_overview_of(s, "diagnostics"), manager)
       "elevation" => station_elevation_node(b, core, address, station_overview_of(s, "elevation"))
-      "workspaces" => station_workspaces_node(b, core, address)
+      "workspaces" => station_workspaces_node(b, core, address, station_name=fn() { text(top(), "name") })
       "network" => station_network_node(b, core, address, station_overview_of(s, "network"), manager)
       "copies" => station_copies_node(b, core, address, station_overview_of(s, "copies"))
       "moving" => station_moving_node(b, core, here, station_narrowed(s, ["copies"]), manager)
@@ -490,7 +501,7 @@ fn station_overview_of(s : () -> Json?, key : String) -> () -> Json? {
 /// The keys of its overview's parts (station_overview's), those it has now: connection diagnostics while offline or
 /// silent, what is left of the machine (live or last known snapshot), its screens, profiles, connects, folders and
 /// devices.
-fn station_overview_keys(core : Core, here : () -> Here, s : Json?) -> Array[String] {
+fn station_overview_keys(core : Core, here : () -> Here, s : Json?, manager? : Bool = false) -> Array[String] {
   let address = text(s, "station")
   let id = text(s, "id")
   let has_devices = if flag(s, "online") {
@@ -505,12 +516,19 @@ fn station_overview_keys(core : Core, here : () -> Here, s : Json?) -> Array[Str
     station_part_read(core, address, station_screens_ask(address)).value,
     terminals=terminals_to_show(core, address, s),
     has_devices~,
+    workspaces=manager && (core.workspaces_on)(),
   )
 }
 
 ///|
 /// The keys of its overview's parts (station_overview_keys'), its screens as `screens` says them (None: not answered).
-fn station_overview_keys_by(s : Json?, screens : Json?, terminals? : Bool = false, has_devices? : Bool = false) -> Array[String] {
+fn station_overview_keys_by(
+  s : Json?,
+  screens : Json?,
+  terminals? : Bool = false,
+  has_devices? : Bool = false,
+  workspaces? : Bool = false,
+) -> Array[String] {
   let o = field(s, "overview")
   let out = []
   let online = flag(s, "online")
@@ -543,13 +561,16 @@ fn station_overview_keys_by(s : Json?, screens : Json?, terminals? : Bool = fals
   if online || has_devices {
     out.push("devices")
   }
+  if workspaces {
+    out.push("workspaces")
+  }
   out
 }
 
 ///|
 /// The keys of its 设置's parts (station_settings'), those it has now. Away, a banner saying it is a read-only snapshot
 /// followed by cached software, permissions and runtime settings (no restore offers or active logins).
-fn station_settings_keys(s : Json?, manager : Bool, workspaces_on : Bool) -> Array[String] {
+fn station_settings_keys(s : Json?, manager : Bool) -> Array[String] {
   let o = field(s, "overview")
   let online = flag(s, "online")
   let out = if online {
@@ -566,9 +587,6 @@ fn station_settings_keys(s : Json?, manager : Bool, workspaces_on : Bool) -> Arr
   let has_search = search is Some(Object(_)) && text(search, "files") == "spotlight"
   if has_env || has_search || field(o, "diagnostics") is Some(Object(_)) || field(o, "elevation") is Some(Object(_)) || field(o, "screenService") is Some(Object(_)) || field(o, "autoChats") is Some(Object(_)) {
     out.push("system")
-  }
-  if manager && workspaces_on {
-    out.push("workspaces")
   }
   if online && items(field(o, "copies"), "offers").length() > 0 {
     out.push("copies")
@@ -642,9 +660,8 @@ fn station_block_asks(core : Core, here : Here, address : String, s : Json?, man
       }
     "logins" => [logins_ask(address)]
     "env" => if manager { [station_env_form_ask(address, station_env_form(core, address))] } else { [] }
-    // (up, it is the part's last, under its variables' editor: made only as it is scrolled to, which asks it then; away,
-    // the part is three short blocks, all of it drawn as it comes)
-    "workspaces" => if flag(s, "online") { [] } else { [station_memberships_ask(address)] }
+    // (it is the overview's last block, made as it comes into view: not waited for during initial open)
+    "workspaces" => []
     _ => []
   }
 }
@@ -655,8 +672,8 @@ fn station_block_asks(core : Core, here : Here, address : String, s : Json?, man
 fn station_part_asks(core : Core, here : Here, address : String, s : Json?, manager : Bool, part : String) -> Array[(String, Map[String, Json])] {
   let keys = match part {
     "processes" => ["processes"]
-    "settings" => station_settings_keys(s, manager, (core.workspaces_on)())
-    _ => ["screens", ..station_overview_keys_by(s, None, terminals=terminals_offered(core, s), has_devices=true)]
+    "settings" => station_settings_keys(s, manager)
+    _ => ["screens", ..station_overview_keys_by(s, None, terminals=terminals_offered(core, s), has_devices=true, workspaces=manager && (core.workspaces_on)())]
   }
   let out : Array[(String, Map[String, Json])] = []
   let said : Map[String, Bool] = Map([])
@@ -2357,24 +2374,45 @@ fn station_network_node(b : @view.View, core : Core, address : String, network :
 }
 
 ///|
-/// The workspaces it is in (station_workspaces'), for its home's owners and admins once it is in more than one: its
-/// home first, what each has of the machine.
-fn station_workspaces_node(b : @view.View, core : Core, address : String) -> Unit {
+/// The workspaces this station (or rig) is in, for its managers: its home first, showing mode and each workspace's owner(s).
+fn station_workspaces_node(b : @view.View, core : Core, address : String, station_name? : () -> String = fn() { "" }) -> Unit {
   let m = fn() { station_part_read(core, address, station_memberships_ask(address)).value }
   let ws = fn() { items(m(), "workspaces") }
-  b.show(fn() { flag(m(), "manages") && ws().length() >= 2 }, fn(p) {
-    let has_tasks = fn() { ws().iter().any(fn(w) { text(Some(w), "mode") == "tasks" }) }
-    st_section_node(p, fn() { "Workspace" }, count=fn() { ws().length() }, note=fn() {
-      @sf.t(if has_tasks() { "web-pages.stations.workspacesLeadMixed" } else { "web-pages.stations.workspacesLead" })
-    }, fn(sec) {
-      @sf.group_node(sec, fn(g) {
-        g.each(fn() { ws().mapi(fn(i, w) { (i, w) }) }, fn(x) { x.0 }, fn(row, x) {
-          let wv = fn() { Some(x.get().1) }
-          row.pick(fn() { @sf.has_station_mark(text(wv(), "emoji"), text(wv(), "icon")) }, fn(r, marked) {
-            said_row_node(r, fn() { text(wv(), "name") }, note=fn() { text(wv(), "line") }, lead=if marked {
-              LeadLine(fn(l) { @sf.station_mark_node(l, fn() { text(wv(), "emoji") }, fn() { text(wv(), "icon") }, st_ws_mark, fn() { @sf.theme().p.text }, fn() { 0 }) })
-            } else {
-              NoLead
+  let unavail = fn() { text(m(), "unavailable") }
+  b.show(fn() { flag(m(), "manages") && (unavail() != "" || ws().length() >= 1) }, fn(p) {
+    p.pick(fn() { unavail() != "" }, fn(q, is_unavail) {
+      if is_unavail {
+        st_section_node(q, fn() { "Workspace" }, fn(sec) {
+          @sf.group_node(sec, fn(g) {
+            said_row_node(g, unavail)
+          })
+        })
+        return
+      }
+      let has_tasks = fn() { ws().iter().any(fn(w) { text(Some(w), "mode") == "tasks" }) }
+      st_section_node(q, fn() { "Workspace" }, count=fn() { ws().length() }, note=fn() {
+        if ws().length() <= 1 {
+          @sf.t("web-pages.stations.workspacesLeadSingle")
+        } else if has_tasks() {
+          @sf.t("web-pages.stations.workspacesLeadMixed")
+        } else {
+          @sf.t("web-pages.stations.workspacesLead")
+        }
+      }, fn(sec) {
+        @sf.group_node(sec, fn(g) {
+          g.each(fn() { ws().mapi(fn(i, w) { (i, w) }) }, fn(x) { x.0 }, fn(row, x) {
+            let wv = fn() { Some(x.get().1) }
+            row.pick(fn() { @sf.has_station_mark(text(wv(), "emoji"), text(wv(), "icon")) }, fn(r, marked) {
+              said_row_node(
+                r,
+                fn() { text(wv(), "name") },
+                note=fn() { station_workspace_note(wv(), station_name(), ws().length()) },
+                lead=if marked {
+                  LeadLine(fn(l) { @sf.station_mark_node(l, fn() { text(wv(), "emoji") }, fn() { text(wv(), "icon") }, st_ws_mark, fn() { @sf.theme().p.text }, fn() { 0 }) })
+                } else {
+                  NoLead
+                },
+              )
             })
           })
         })
