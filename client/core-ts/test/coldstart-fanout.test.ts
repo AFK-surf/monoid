@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { EVENTS_COALESCE_MS, READ_RETRY_MS } from "../src/station/sync.ts";
 import { apply, subscribe } from "./helpers.ts";
 import { run } from "./run.ts";
-import { base, started, stationReplies, status } from "./station-fixture.ts";
+import { jsonResponse } from "../src/testing.ts";
+import { base, started, stationLater, stationReplies, status } from "./station-fixture.ts";
 
 /// The paths of the reads asked of the station since `from`, read one by one or in a batch (POST /batch).
 const asked = (host: { requests: { method: string; url: string; body?: Uint8Array | null }[] }, from = 0): string[] =>
@@ -236,3 +237,33 @@ test("a reading whose marks failed is not held back once a read of all the marks
     s.core.close();
   }
 });
+
+for (const what of ["rigs", "devices"] as const) {
+  test(`a read of a station's ${what} answered after its event told a newer list keeps the event's`, async () => {
+    const held: (() => void)[] = [];
+    const s = await started(base(), 0, undefined, (f) => {
+      f.cloud.also = { rigs: [{ id: "r1", name: "box", owner: "u1" }] };
+    });
+    try {
+      await s.host.time.pass(1_000, 50);
+      const older = what === "rigs"
+        ? { workspace: "ws", rigs: [{ id: "r1", open: true, at: 1 }] }
+        : { workspace: "ws", devices: [{ id: "d1", name: "old", kind: "tcp", target: "127.0.0.1:1" }], phones: [] };
+      const newer = what === "rigs"
+        ? { workspace: "ws", rigs: [{ id: "r1", open: false, at: 2 }] }
+        : { workspace: "ws", devices: [], phones: [] };
+      stationLater(s.host, (req) => (req.method === "GET" && req.url.endsWith(`/admin/api/${what}`) ? new Promise((resolve) => held.push(() => resolve(jsonResponse(200, older)))) : undefined));
+      const part = what === "rigs" ? s.core.inner.rigs : s.core.inner.devices;
+      s.core.inner.runner.fork(part.read("ws/st"));
+      await s.host.settle();
+      assert.equal(held.length, 1);
+      part.heard("ws/st", what, newer);
+      held[0]!();
+      await s.host.settle();
+      if (what === "rigs") assert.equal(s.core.inner.rigs.value("ws").rigs[0].open, false, "the event's, newer than the read's answer");
+      else assert.deepEqual(s.core.inner.devices.value("ws").devices.filter((d: { via: string }) => d.via === "station"), [], "the event's, newer than the read's answer");
+    } finally {
+      s.core.close();
+    }
+  });
+}
