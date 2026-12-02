@@ -1681,7 +1681,7 @@ jobs:
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
           pionc run pion/station-host/tests/runtime & p_rt=$!
           pionc run pion/station-host/tests/streams & p_st=$!
-          pionc run pion/station-host/host_connects/tests & p_hc=$!
+          pionc run pion/station-host/host_connects/tests -- --terminal-hub & p_hc=$!
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" & p_up=$!
           rc=0

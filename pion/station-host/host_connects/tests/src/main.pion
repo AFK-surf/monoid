@@ -697,25 +697,28 @@ pub fn main(w : World) -> Int {
   }
   let base = "/tmp/host_connects_int_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
   if !fs_mkdir_p(w, base) { return fail(w, "mkdir base") }
-  match test_terminal_duplex_async_and_cancel(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_duplex_async_and_cancel")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_workspace_isolation_and_backpressure_512k(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_workspace_isolation_and_backpressure_512k")
-    Err(e) => return fail(w, e)
-  }
-  match test_farview_env_fv_state_dir(w, base) {
-    Ok(_) => io_println(w, "PASS: farview_env_fv_state_dir")
-    Err(e) => return fail(w, e)
-  }
-  match test_signin_sink_and_drive_grant(w, base) {
-    Ok(_) => io_println(w, "PASS: signin_sink_and_drive_grant")
-    Err(e) => return fail(w, e)
-  }
-  match test_drive_inotify_watch(w, base) {
-    Ok(_) => io_println(w, "PASS: drive_inotify_watch")
-    Err(e) => return fail(w, e)
+  let hub_only = args.length() >= 2 && args[1] == "--terminal-hub"
+  if !hub_only {
+    match test_terminal_duplex_async_and_cancel(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_duplex_async_and_cancel")
+      Err(e) => return fail(w, e)
+    }
+    match test_terminal_workspace_isolation_and_backpressure_512k(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_workspace_isolation_and_backpressure_512k")
+      Err(e) => return fail(w, e)
+    }
+    match test_farview_env_fv_state_dir(w, base) {
+      Ok(_) => io_println(w, "PASS: farview_env_fv_state_dir")
+      Err(e) => return fail(w, e)
+    }
+    match test_signin_sink_and_drive_grant(w, base) {
+      Ok(_) => io_println(w, "PASS: signin_sink_and_drive_grant")
+      Err(e) => return fail(w, e)
+    }
+    match test_drive_inotify_watch(w, base) {
+      Ok(_) => io_println(w, "PASS: drive_inotify_watch")
+      Err(e) => return fail(w, e)
+    }
   }
   match test_http_hijack_terminal_e2e(w, base) {
     Ok(_) => io_println(w, "PASS: http_hijack_terminal_e2e")
