@@ -27,6 +27,12 @@ pub fn station_updates_said(core : Core, ws : String) -> String {
 /// with the last gone it closes.
 pub fn station_updates_dialog(src : @sfbase.Source, core : Core, ws : String) -> Unit {
   let listed = fn() { items(station_updates_now(core, ws), "items") }
+  let updatable = fn() {
+    listed().filter(fn(it) {
+      let station = text(Some(it), "station")
+      flag(Some(it), "canUpdate") && !is_doing(core, ["software.update"], [("station", station), ("id", "station")])
+    })
+  }
   // (更新 where the app's own is among them, else the core's Station 更新)
   let title = fn() {
     if @sfbase.update_as_row() is Some(_) {
@@ -56,6 +62,26 @@ pub fn station_updates_dialog(src : @sfbase.Source, core : Core, ws : String) ->
           station_update_row_node(row, core, fn() { Some(it.get()) })
         })
       })
+      |> ignore
+    },
+    foot=fn(f, _) {
+      @sf.button_node(
+        f,
+        fn() {
+          if @sfbase.update_as_row() is Some(_) {
+            @sf.t("web-pages.stationUpdates.updateAllStations")
+          } else {
+            @sf.t("web-pages.stationUpdates.updateAll")
+          }
+        },
+        fn() {
+          for it in updatable() {
+            software_call(core, text(Some(it), "station"), "software.update", [("id", str("station"))])
+          }
+        },
+        tone=Primary,
+        disabled=fn() { updatable().is_empty() },
+      )
       |> ignore
     },
     from=Unanchored,
@@ -125,10 +151,10 @@ fn station_update_row_node(row : @view.View, core : Core, it : () -> Json?) -> U
 }
 
 ///|
-/// The dialog's rows: the room a part of a dialog has over them (composer_ref's ref_block's) and under the last, their
-/// words out at the title's edge (the rows' own room in at their sides taken back).
+/// The dialog's rows: the room a part of a dialog has over them (composer_ref's ref_block's), their words out at the
+/// title's edge (the rows' own room in at their sides taken back); the foot below carries its own top room.
 // kept across runs: a value (no field of it changes)
-let station_updates_block : @ui.Style = @ui.style(pt=S3_5, pb=S4, mx=@sf.room_of(-@sf.text_in))
+let station_updates_block : @ui.Style = @ui.style(pt=S3_5, mx=@sf.room_of(-@sf.text_in))
 
 ///|
 /// The app's own newer build as a row of the dialog in `row` (sfbase's update_as_row): 当前客户端 (the user,

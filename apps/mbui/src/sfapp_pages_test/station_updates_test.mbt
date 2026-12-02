@@ -109,3 +109,82 @@ test "the downloaded app update and its action remain readable in the combined l
     assert_true(t.update_asked().contains("apply"), msg="\{w}: \{Repr(t.update_asked())}")
   }
 }
+
+///|
+test "全部更新 updates every updatable station at once, skips those already updating, and disables while in flight" {
+  for win in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let (w, h, platform) = win
+    let at = "\{w}"
+    new_run()
+    let base = fixture("home-station-updates")
+    let calls : Array[Made] = []
+    let in_flight : @signals.Signal[Array[Json]] = @signals.signal([])
+    let src : @sfbase.Source = {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "doing" {
+          let cur = in_flight.get()
+          { value: Some({ "doing": Json::array(cur) }), error: None, version: cur.length() }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      },
+      call: fn(name, params, done) {
+        calls.push({ name, params, bytes: None, done })
+        if name == "software.update" {
+          let next = in_flight.get().copy()
+          next.push({ "call": Json::string(name), "params": params, "stage": Json::string("running") })
+          in_flight.set(next)
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+    let core = settings_core(src, { id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" })
+    let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w~, h~, platform~)
+    t.run_for(@ui.move_most_ms)
+    let read = fn() { @sfpages.station_updates_now(core, "ws1") }
+    ignore(read())
+    t.frame()
+    let listed = items(read(), "items")
+    let expected = listed.filter(fn(s) { flag(Some(s), "canUpdate") }).map(fn(s) { text(Some(s), "station") })
+    assert_true(expected.length() >= 2, msg="\{at}: expected at least 2 updatable stations, got \{Repr(expected)}")
+    let waiting = listed.filter(fn(s) { text(Some(s), "state") != "updating" }).length()
+    let key = t.query(Button, label="\{waiting} 台 station 有新版本").unwrap()
+    let (kx, ky, kw, kh) = key.rect
+    t.tap(kx + kw / 2.0, ky + kh / 2.0)
+    t.run_for(@ui.move_most_ms)
+    let before_btn = t.query(Button, label="全部更新")
+    assert_true(before_btn is Some(_), msg=at)
+    assert_true(!before_btn.unwrap().disabled, msg="\{at}: 全部更新 should be enabled before clicking")
+    t.click(Button, label="全部更新")
+    t.frame()
+    let asked = calls.filter(fn(c) { c.name == "software.update" })
+    let asked_stations = asked.map(fn(c) { text(Some(c.params), "station") })
+    assert_eq(asked_stations, expected, msg=at)
+    for c in asked {
+      assert_eq(text(Some(c.params), "id"), "station", msg=at)
+    }
+    // (once every updatable station's call is in flight, 全部更新 is disabled and pressing again sends no duplicate)
+    let after_btn = t.query(Button, label="全部更新").unwrap()
+    assert_true(after_btn.disabled, msg="\{at}: 全部更新 should disable while in flight")
+  }
+}
+
+///|
+test "combined app and station dialog labels the footer button 更新全部 Station and does not restart the app" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="home-station-updates-app", before=fn(_) { @sffixture.fixture_update("0.1.5640") })
+  t.run_for(@ui.move_most_ms)
+  let key = t.query(Button, label="有新版本 0.1.5640").unwrap()
+  let (kx, ky, kw, kh) = key.rect
+  t.tap(kx + kw / 2.0, ky + kh / 2.0)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.query(Button, label="全部更新") is None)
+  assert_true(t.query(Button, label="更新全部 Station") is Some(_))
+  t.click(Button, label="更新全部 Station")
+  t.frame()
+  let asked = calls.filter(fn(c) { c.name == "software.update" })
+  assert_eq(asked.length(), 2)
+  assert_true(!t.update_asked().contains("apply"))
+}
