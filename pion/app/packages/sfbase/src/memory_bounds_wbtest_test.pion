@@ -2,11 +2,11 @@
 // source: memory_bounds_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "mbt_compat"
 import "sf"
@@ -65,23 +65,23 @@ test "chats' pictures beyond their budget: the least lately asked for let go of,
   (mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(done, "a")))(Ok((mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()), Some(bounds_bytes(40)))))
   get("b") |> ignore
   (mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(done, "b")))(Ok((mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()), Some(bounds_bytes(40)))))
-  { let __mbt_aa_451 = ui::has_image("mem:ci/a") && ui::has_image("mem:ci/b"); if !(__mbt_aa_451) { panic("assertion failed at memory_bounds_wbtest.mbt:53: expected true") } }
+  { let __mbt_aa_452 = ui::has_image("mem:ci/a") && ui::has_image("mem:ci/b"); if !(__mbt_aa_452) { panic("assertion failed at memory_bounds_wbtest.mbt:53: expected true") } }
   // (a shown again: b is now the least lately asked for)
-  { let __mbt_aa_452 = get("a"); let __mbt_aa_453 = "mem:ci/a"; if !(__mbt_aa_452 == __mbt_aa_453) { panic("assert_eq failed at memory_bounds_wbtest.mbt:55") } }
+  { let __mbt_aa_453 = get("a"); let __mbt_aa_454 = "mem:ci/a"; if !(__mbt_aa_453 == __mbt_aa_454) { panic("assert_eq failed at memory_bounds_wbtest.mbt:55") } }
   get("c") |> ignore
   (mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(done, "c")))(Ok((mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()), Some(bounds_bytes(40)))))
-  { let __mbt_aa_454 = ui::has_image("mem:ci/b"); let __mbt_aa_455 : String = "the least lately asked for let go of"; if __mbt_aa_454 { panic("assertion failed at memory_bounds_wbtest.mbt:58: " + __mbt_aa_455) } }
-  { let __mbt_aa_456 = ui::has_image("mem:ci/a") && ui::has_image("mem:ci/c"); if !(__mbt_aa_456) { panic("assertion failed at memory_bounds_wbtest.mbt:59: expected true") } }
-  { let __mbt_aa_457 = mbt_compat::ordered_map_get_mapkey(images.keys, "b") is Option::None; if !(__mbt_aa_457) { panic("assertion failed at memory_bounds_wbtest.mbt:60: expected true") } }
-  { let __mbt_aa_458 = images.total.v; let __mbt_aa_459 = 80; if !(__mbt_aa_458 == __mbt_aa_459) { panic("assert_eq failed at memory_bounds_wbtest.mbt:61") } }
+  { let __mbt_aa_455 = ui::has_image("mem:ci/b"); let __mbt_aa_456 : String = "the least lately asked for let go of"; if __mbt_aa_455 { panic("assertion failed at memory_bounds_wbtest.mbt:58: " + __mbt_aa_456) } }
+  { let __mbt_aa_457 = ui::has_image("mem:ci/a") && ui::has_image("mem:ci/c"); if !(__mbt_aa_457) { panic("assertion failed at memory_bounds_wbtest.mbt:59: expected true") } }
+  { let __mbt_aa_458 = mbt_compat::ordered_map_get_mapkey(images.keys, "b") is Option::None; if !(__mbt_aa_458) { panic("assertion failed at memory_bounds_wbtest.mbt:60: expected true") } }
+  { let __mbt_aa_459 = images.total.v; let __mbt_aa_460 = 80; if !(__mbt_aa_459 == __mbt_aa_460) { panic("assert_eq failed at memory_bounds_wbtest.mbt:61") } }
   // (shown again: asked of the core again, and here again as it answers)
-  { let __mbt_aa_460 = get("b"); let __mbt_aa_461 = ""; if !(__mbt_aa_460 == __mbt_aa_461) { panic("assert_eq failed at memory_bounds_wbtest.mbt:63") } }
-  { let __mbt_aa_462 = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(asked, "b")); let __mbt_aa_463 = 2; if !(__mbt_aa_462 == __mbt_aa_463) { panic("assert_eq failed at memory_bounds_wbtest.mbt:64") } }
+  { let __mbt_aa_461 = get("b"); let __mbt_aa_462 = ""; if !(__mbt_aa_461 == __mbt_aa_462) { panic("assert_eq failed at memory_bounds_wbtest.mbt:63") } }
+  { let __mbt_aa_463 = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(asked, "b")); let __mbt_aa_464 = 2; if !(__mbt_aa_463 == __mbt_aa_464) { panic("assert_eq failed at memory_bounds_wbtest.mbt:64") } }
   (mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(done, "b")))(Ok((mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()), Some(bounds_bytes(40)))))
-  { let __mbt_aa_464 = get("b"); let __mbt_aa_465 = "mem:ci/b"; if !(__mbt_aa_464 == __mbt_aa_465) { panic("assert_eq failed at memory_bounds_wbtest.mbt:66") } }
-  { let __mbt_aa_466 = ui::has_image("mem:ci/b"); if !(__mbt_aa_466) { panic("assertion failed at memory_bounds_wbtest.mbt:67: expected true") } }
-  { let __mbt_aa_467 = ui::has_image("mem:ci/a"); let __mbt_aa_468 : String = "a, now the least lately asked for, let go of"; if __mbt_aa_467 { panic("assertion failed at memory_bounds_wbtest.mbt:68: " + __mbt_aa_468) } }
-  { let __mbt_aa_469 = images.total.v; let __mbt_aa_470 = 80; if !(__mbt_aa_469 == __mbt_aa_470) { panic("assert_eq failed at memory_bounds_wbtest.mbt:69") } }
+  { let __mbt_aa_465 = get("b"); let __mbt_aa_466 = "mem:ci/b"; if !(__mbt_aa_465 == __mbt_aa_466) { panic("assert_eq failed at memory_bounds_wbtest.mbt:66") } }
+  { let __mbt_aa_467 = ui::has_image("mem:ci/b"); if !(__mbt_aa_467) { panic("assertion failed at memory_bounds_wbtest.mbt:67: expected true") } }
+  { let __mbt_aa_468 = ui::has_image("mem:ci/a"); let __mbt_aa_469 : String = "a, now the least lately asked for, let go of"; if __mbt_aa_468 { panic("assertion failed at memory_bounds_wbtest.mbt:68: " + __mbt_aa_469) } }
+  { let __mbt_aa_470 = images.total.v; let __mbt_aa_471 = 80; if !(__mbt_aa_470 == __mbt_aa_471) { panic("assert_eq failed at memory_bounds_wbtest.mbt:69") } }
 }
 
 ///|
@@ -97,8 +97,8 @@ test "a chat's picture a node shows is never let go of for the budget, however l
   (mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(done, "b")))(Ok((mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()), Some(bounds_bytes(40)))))
   get("c") |> ignore
   (mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(done, "c")))(Ok((mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()), Some(bounds_bytes(40)))))
-  { let __mbt_aa_471 = ui::has_image("mem:ci/a"); let __mbt_aa_472 : String = "read by a node: kept"; if !(__mbt_aa_471) { panic("assertion failed at memory_bounds_wbtest.mbt:85: " + __mbt_aa_472) } }
-  { let __mbt_aa_473 = ui::has_image("mem:ci/b"); if __mbt_aa_473 { panic("assertion failed at memory_bounds_wbtest.mbt:86: expected false") } }
+  { let __mbt_aa_472 = ui::has_image("mem:ci/a"); let __mbt_aa_473 : String = "read by a node: kept"; if !(__mbt_aa_472) { panic("assertion failed at memory_bounds_wbtest.mbt:85: " + __mbt_aa_473) } }
+  { let __mbt_aa_474 = ui::has_image("mem:ci/b"); if __mbt_aa_474 { panic("assertion failed at memory_bounds_wbtest.mbt:86: expected false") } }
   stop()
 }
 
@@ -109,18 +109,18 @@ test "a viewer's whole picture given to a chat's picture: let go of for the budg
   let key = "mem:preview/st/k//w/a.png"
   ui::add_image(key, bounds_bytes(60))
   images.whole("a", key, size=60)
-  { let __mbt_aa_474 = mbt_compat::ordered_map_get_mapkey(whole_given, key); if !(__mbt_aa_474 == Some(1)) { panic("assert_eq failed at memory_bounds_wbtest.mbt:97") } }
+  { let __mbt_aa_475 = mbt_compat::ordered_map_get_mapkey(whole_given, key); if !(__mbt_aa_475 == Some(1)) { panic("assert_eq failed at memory_bounds_wbtest.mbt:97") } }
   let v = new_viewer("st", "k", bounds_attachment("a.png"), Option::None, .NoSteps)
   v.image = key
   viewer.set(Some(v))
   images.whole("b", "mem:ci/b", size=60)
-  { let __mbt_aa_475 = mbt_compat::ordered_map_get_mapkey(images.keys, "a") is Option::None; if !(__mbt_aa_475) { panic("assertion failed at memory_bounds_wbtest.mbt:102: expected true") } }
-  { let __mbt_aa_476 = ui::has_image(key); let __mbt_aa_477 : String = "the open viewer shows it"; if !(__mbt_aa_476) { panic("assertion failed at memory_bounds_wbtest.mbt:103: " + __mbt_aa_477) } }
-  { let __mbt_aa_478 = mbt_compat::ordered_map_get_mapkey(whole_given, key) is Option::None; if !(__mbt_aa_478) { panic("assertion failed at memory_bounds_wbtest.mbt:104: expected true") } }
+  { let __mbt_aa_476 = mbt_compat::ordered_map_get_mapkey(images.keys, "a") is Option::None; if !(__mbt_aa_476) { panic("assertion failed at memory_bounds_wbtest.mbt:102: expected true") } }
+  { let __mbt_aa_477 = ui::has_image(key); let __mbt_aa_478 : String = "the open viewer shows it"; if !(__mbt_aa_477) { panic("assertion failed at memory_bounds_wbtest.mbt:103: " + __mbt_aa_478) } }
+  { let __mbt_aa_479 = mbt_compat::ordered_map_get_mapkey(whole_given, key) is Option::None; if !(__mbt_aa_479) { panic("assertion failed at memory_bounds_wbtest.mbt:104: expected true") } }
   // (the viewer closed: let go of with it, nothing else showing it)
   close_now()
-  { let __mbt_aa_479 = ui::has_image(key); if __mbt_aa_479 { panic("assertion failed at memory_bounds_wbtest.mbt:107: expected false") } }
-  { let __mbt_aa_480 = v.image; let __mbt_aa_481 = ""; if !(__mbt_aa_480 == __mbt_aa_481) { panic("assert_eq failed at memory_bounds_wbtest.mbt:108") } }
+  { let __mbt_aa_480 = ui::has_image(key); if __mbt_aa_480 { panic("assertion failed at memory_bounds_wbtest.mbt:107: expected false") } }
+  { let __mbt_aa_481 = v.image; let __mbt_aa_482 = ""; if !(__mbt_aa_481 == __mbt_aa_482) { panic("assert_eq failed at memory_bounds_wbtest.mbt:108") } }
 }
 
 ///|
@@ -137,18 +137,18 @@ test "a viewer let go of lets its whole picture go, unless a chat's picture was 
   other.image = key
   pv_leaving.set(Some(other))
   one.let_go()
-  { let __mbt_aa_482 = ui::has_image(key); let __mbt_aa_483 : String = "another viewer shows it"; if !(__mbt_aa_482) { panic("assertion failed at memory_bounds_wbtest.mbt:125: " + __mbt_aa_483) } }
+  { let __mbt_aa_483 = ui::has_image(key); let __mbt_aa_484 : String = "another viewer shows it"; if !(__mbt_aa_483) { panic("assertion failed at memory_bounds_wbtest.mbt:125: " + __mbt_aa_484) } }
   // (given to a chat's picture: kept for it)
   images.whole("a", key, size=10)
   pv_leaving.set(Option::None)
   other.let_go()
-  { let __mbt_aa_484 = ui::has_image(key); let __mbt_aa_485 : String = "a chat's picture shows it"; if !(__mbt_aa_484) { panic("assertion failed at memory_bounds_wbtest.mbt:130: " + __mbt_aa_485) } }
+  { let __mbt_aa_485 = ui::has_image(key); let __mbt_aa_486 : String = "a chat's picture shows it"; if !(__mbt_aa_485) { panic("assertion failed at memory_bounds_wbtest.mbt:130: " + __mbt_aa_486) } }
   images.clear()
-  { let __mbt_aa_486 = mbt_compat::ordered_map_get_mapkey(whole_given, key) is Option::None; if !(__mbt_aa_486) { panic("assertion failed at memory_bounds_wbtest.mbt:132: expected true") } }
+  { let __mbt_aa_487 = mbt_compat::ordered_map_get_mapkey(whole_given, key) is Option::None; if !(__mbt_aa_487) { panic("assertion failed at memory_bounds_wbtest.mbt:132: expected true") } }
   // (nothing else showing it: let go of)
   other.image = key
   other.let_go()
-  { let __mbt_aa_487 = ui::has_image(key); if __mbt_aa_487 { panic("assertion failed at memory_bounds_wbtest.mbt:136: expected false") } }
+  { let __mbt_aa_488 = ui::has_image(key); if __mbt_aa_488 { panic("assertion failed at memory_bounds_wbtest.mbt:136: expected false") } }
 }
 
 ///|
@@ -163,18 +163,18 @@ test "a thumbnail's frame kept in place of another: the one before let go of onc
   viewer.set(Some(v))
   // (closed at a later place: its frame there none yet, the one before kept while a viewer holds it)
   pv_frame_keep(id, "", 2000.0)
-  { let __mbt_aa_488 = ui::has_image("mem:pv-frame/1/v.mp4"); if !(__mbt_aa_488) { panic("assertion failed at memory_bounds_wbtest.mbt:151: expected true") } }
+  { let __mbt_aa_489 = ui::has_image("mem:pv-frame/1/v.mp4"); if !(__mbt_aa_489) { panic("assertion failed at memory_bounds_wbtest.mbt:151: expected true") } }
   ui::add_image("mem:pv-frame/2/v.mp4", bounds_bytes(10))
   pv_frame_keep(id, "mem:pv-frame/2/v.mp4", 2000.0)
-  { let __mbt_aa_489 = mbt_compat::ordered_map_get_mapkey(pv_frames, id); if !(__mbt_aa_489 == Some(("mem:pv-frame/2/v.mp4", 2000.0))) { panic("assert_eq failed at memory_bounds_wbtest.mbt:154") } }
-  { let __mbt_aa_490 = ui::has_image("mem:pv-frame/1/v.mp4"); if !(__mbt_aa_490) { panic("assertion failed at memory_bounds_wbtest.mbt:155: expected true") } }
+  { let __mbt_aa_490 = mbt_compat::ordered_map_get_mapkey(pv_frames, id); if !(__mbt_aa_490 == Some(("mem:pv-frame/2/v.mp4", 2000.0))) { panic("assert_eq failed at memory_bounds_wbtest.mbt:154") } }
+  { let __mbt_aa_491 = ui::has_image("mem:pv-frame/1/v.mp4"); if !(__mbt_aa_491) { panic("assertion failed at memory_bounds_wbtest.mbt:155: expected true") } }
   // (gone back into its thumbnail: let go of)
   viewer.set(Option::None)
   pv_leaving.set(Some(v))
   v.leaving_pic = "mem:pv-frame/2/v.mp4"
   leaving_done()
-  { let __mbt_aa_491 = ui::has_image("mem:pv-frame/1/v.mp4"); if __mbt_aa_491 { panic("assertion failed at memory_bounds_wbtest.mbt:161: expected false") } }
-  { let __mbt_aa_492 = ui::has_image("mem:pv-frame/2/v.mp4"); let __mbt_aa_493 : String = "its thumbnail's frame kept"; if !(__mbt_aa_492) { panic("assertion failed at memory_bounds_wbtest.mbt:162: " + __mbt_aa_493) } }
+  { let __mbt_aa_492 = ui::has_image("mem:pv-frame/1/v.mp4"); if __mbt_aa_492 { panic("assertion failed at memory_bounds_wbtest.mbt:161: expected false") } }
+  { let __mbt_aa_493 = ui::has_image("mem:pv-frame/2/v.mp4"); let __mbt_aa_494 : String = "its thumbnail's frame kept"; if !(__mbt_aa_493) { panic("assertion failed at memory_bounds_wbtest.mbt:162: " + __mbt_aa_494) } }
 }
 
 ///|
@@ -190,11 +190,11 @@ test "thumbnails' frames beyond 64: the least lately kept let go of, its thumbna
     ui::add_image(key, bounds_bytes(10))
     pv_frame_keep("t\{i}", key, 1000.0)
   }
-  { let __mbt_aa_494 = pv_frames.length(); let __mbt_aa_495 = 64; if !(__mbt_aa_494 == __mbt_aa_495) { panic("assert_eq failed at memory_bounds_wbtest.mbt:178") } }
-  { let __mbt_aa_496 = mbt_compat::ordered_map_get_mapkey(pv_frames, "t0") is Option::None; if !(__mbt_aa_496) { panic("assertion failed at memory_bounds_wbtest.mbt:179: expected true") } }
-  { let __mbt_aa_497 = ui::has_image("mem:pv-frame/0/v.mp4"); if __mbt_aa_497 { panic("assertion failed at memory_bounds_wbtest.mbt:180: expected false") } }
-  { let __mbt_aa_498 = ui::has_image("mem:pv-frame/64/v.mp4"); if !(__mbt_aa_498) { panic("assertion failed at memory_bounds_wbtest.mbt:181: expected true") } }
-  { let __mbt_aa_499 = told.v; let __mbt_aa_500 = 3; let __mbt_aa_501 : String = "told as it was kept and as it was let go of"; if !(__mbt_aa_499 == __mbt_aa_500) { panic("assert_eq failed at memory_bounds_wbtest.mbt:182" + ": " + __mbt_aa_501) } }
+  { let __mbt_aa_495 = pv_frames.length(); let __mbt_aa_496 = 64; if !(__mbt_aa_495 == __mbt_aa_496) { panic("assert_eq failed at memory_bounds_wbtest.mbt:178") } }
+  { let __mbt_aa_497 = mbt_compat::ordered_map_get_mapkey(pv_frames, "t0") is Option::None; if !(__mbt_aa_497) { panic("assertion failed at memory_bounds_wbtest.mbt:179: expected true") } }
+  { let __mbt_aa_498 = ui::has_image("mem:pv-frame/0/v.mp4"); if __mbt_aa_498 { panic("assertion failed at memory_bounds_wbtest.mbt:180: expected false") } }
+  { let __mbt_aa_499 = ui::has_image("mem:pv-frame/64/v.mp4"); if !(__mbt_aa_499) { panic("assertion failed at memory_bounds_wbtest.mbt:181: expected true") } }
+  { let __mbt_aa_500 = told.v; let __mbt_aa_501 = 3; let __mbt_aa_502 : String = "told as it was kept and as it was let go of"; if !(__mbt_aa_500 == __mbt_aa_501) { panic("assert_eq failed at memory_bounds_wbtest.mbt:182" + ": " + __mbt_aa_502) } }
   stop()
 }
 
@@ -210,13 +210,13 @@ test "first frames beyond 64: the least lately asked for let go of, but not a pi
     }
     pv_first_asked("f\{i}")
   }
-  { let __mbt_aa_502 = pv_first.length(); let __mbt_aa_503 = 64; if !(__mbt_aa_502 == __mbt_aa_503) { panic("assert_eq failed at memory_bounds_wbtest.mbt:198") } }
-  { let __mbt_aa_504 = mbt_compat::ordered_map_get_mapkey(pv_first, "f0") is Option::None; if !(__mbt_aa_504) { panic("assertion failed at memory_bounds_wbtest.mbt:199: expected true") } }
-  { let __mbt_aa_505 = ui::has_image("mem:pv-first/0"); if __mbt_aa_505 { panic("assertion failed at memory_bounds_wbtest.mbt:200: expected false") } }
+  { let __mbt_aa_503 = pv_first.length(); let __mbt_aa_504 = 64; if !(__mbt_aa_503 == __mbt_aa_504) { panic("assert_eq failed at memory_bounds_wbtest.mbt:198") } }
+  { let __mbt_aa_505 = mbt_compat::ordered_map_get_mapkey(pv_first, "f0") is Option::None; if !(__mbt_aa_505) { panic("assertion failed at memory_bounds_wbtest.mbt:199: expected true") } }
+  { let __mbt_aa_506 = ui::has_image("mem:pv-first/0"); if __mbt_aa_506 { panic("assertion failed at memory_bounds_wbtest.mbt:200: expected false") } }
   pv_first.set("f65", FirstFrame::{ view: Option::None, picture: "!" })
   pv_first_asked("f65")
-  { let __mbt_aa_506 = mbt_compat::ordered_map_get_mapkey(pv_first, "f1") is Option::None; if !(__mbt_aa_506) { panic("assertion failed at memory_bounds_wbtest.mbt:203: expected true") } }
-  { let __mbt_aa_507 = ui::has_image("mem:pv-first/1"); let __mbt_aa_508 : String = "a draft's file shows it"; if !(__mbt_aa_507) { panic("assertion failed at memory_bounds_wbtest.mbt:204: " + __mbt_aa_508) } }
+  { let __mbt_aa_507 = mbt_compat::ordered_map_get_mapkey(pv_first, "f1") is Option::None; if !(__mbt_aa_507) { panic("assertion failed at memory_bounds_wbtest.mbt:203: expected true") } }
+  { let __mbt_aa_508 = ui::has_image("mem:pv-first/1"); let __mbt_aa_509 : String = "a draft's file shows it"; if !(__mbt_aa_508) { panic("assertion failed at memory_bounds_wbtest.mbt:204: " + __mbt_aa_509) } }
   writings_reset()
 }
 
@@ -229,22 +229,22 @@ test "mermaid's charts beyond 64, or 16 MB of SVG: the least lately drawn let go
     mermaid_chart_made("c\{i}", bounds_bytes(10), 10.0, 10.0)
     mermaid_trim("c\{i}")
   }
-  { let __mbt_aa_509 = mermaid_charts.length(); let __mbt_aa_510 = 64; if !(__mbt_aa_509 == __mbt_aa_510) { panic("assert_eq failed at memory_bounds_wbtest.mbt:217") } }
-  { let __mbt_aa_511 = mbt_compat::ordered_map_get_mapkey(mermaid_charts, "c0") is Option::None; if !(__mbt_aa_511) { panic("assertion failed at memory_bounds_wbtest.mbt:218: expected true") } }
-  { let __mbt_aa_512 = ui::has_image("mem:mermaid/c0"); if __mbt_aa_512 { panic("assertion failed at memory_bounds_wbtest.mbt:219: expected false") } }
-  { let __mbt_aa_513 = ui::has_image("mem:mermaid/c1"); if !(__mbt_aa_513) { panic("assertion failed at memory_bounds_wbtest.mbt:220: expected true") } }
+  { let __mbt_aa_510 = mermaid_charts.length(); let __mbt_aa_511 = 64; if !(__mbt_aa_510 == __mbt_aa_511) { panic("assert_eq failed at memory_bounds_wbtest.mbt:217") } }
+  { let __mbt_aa_512 = mbt_compat::ordered_map_get_mapkey(mermaid_charts, "c0") is Option::None; if !(__mbt_aa_512) { panic("assertion failed at memory_bounds_wbtest.mbt:218: expected true") } }
+  { let __mbt_aa_513 = ui::has_image("mem:mermaid/c0"); if __mbt_aa_513 { panic("assertion failed at memory_bounds_wbtest.mbt:219: expected false") } }
+  { let __mbt_aa_514 = ui::has_image("mem:mermaid/c1"); if !(__mbt_aa_514) { panic("assertion failed at memory_bounds_wbtest.mbt:220: expected true") } }
   // (drawn again: kept as the latest)
   mermaid_touch("c1")
   mermaid_chart_made("big", bounds_bytes(16 * 1024 * 1024 - 100), 10.0, 10.0)
   mermaid_touch("big")
   mermaid_trim("big")
-  { let __mbt_aa_514 = mbt_compat::ordered_map_get_mapkey(mermaid_charts, "c2") is Option::None; if !(__mbt_aa_514) { panic("assertion failed at memory_bounds_wbtest.mbt:226: expected true") } }
-  { let __mbt_aa_515 = mbt_compat::ordered_map_get_mapkey(mermaid_charts, "c1") is Some(_); if !(__mbt_aa_515) { panic("assertion failed at memory_bounds_wbtest.mbt:227: expected true") } }
-  { let __mbt_aa_516 = mermaid_bytes.v <= 16 * 1024 * 1024; if !(__mbt_aa_516) { panic("assertion failed at memory_bounds_wbtest.mbt:228: expected true") } }
-  { let __mbt_aa_517 = mbt_compat::ordered_map_get_mapkey(mermaid_charts, "big") is Some(_); if !(__mbt_aa_517) { panic("assertion failed at memory_bounds_wbtest.mbt:229: expected true") } }
+  { let __mbt_aa_515 = mbt_compat::ordered_map_get_mapkey(mermaid_charts, "c2") is Option::None; if !(__mbt_aa_515) { panic("assertion failed at memory_bounds_wbtest.mbt:226: expected true") } }
+  { let __mbt_aa_516 = mbt_compat::ordered_map_get_mapkey(mermaid_charts, "c1") is Some(_); if !(__mbt_aa_516) { panic("assertion failed at memory_bounds_wbtest.mbt:227: expected true") } }
+  { let __mbt_aa_517 = mermaid_bytes.v <= 16 * 1024 * 1024; if !(__mbt_aa_517) { panic("assertion failed at memory_bounds_wbtest.mbt:228: expected true") } }
+  { let __mbt_aa_518 = mbt_compat::ordered_map_get_mapkey(mermaid_charts, "big") is Some(_); if !(__mbt_aa_518) { panic("assertion failed at memory_bounds_wbtest.mbt:229: expected true") } }
   viz_pages_reset()
-  { let __mbt_aa_518 = mermaid_bytes.v; let __mbt_aa_519 = 0; if !(__mbt_aa_518 == __mbt_aa_519) { panic("assert_eq failed at memory_bounds_wbtest.mbt:231") } }
-  { let __mbt_aa_520 = mermaid_used.is_empty(); if !(__mbt_aa_520) { panic("assertion failed at memory_bounds_wbtest.mbt:232: expected true") } }
+  { let __mbt_aa_519 = mermaid_bytes.v; let __mbt_aa_520 = 0; if !(__mbt_aa_519 == __mbt_aa_520) { panic("assert_eq failed at memory_bounds_wbtest.mbt:231") } }
+  { let __mbt_aa_521 = mermaid_used.is_empty(); if !(__mbt_aa_521) { panic("assertion failed at memory_bounds_wbtest.mbt:232: expected true") } }
 }
 
 ///|
@@ -266,9 +266,9 @@ test "a mermaid chart a node shows is never let go of for the bound; let go of o
     }, loc="src/sfbase/memory_bounds_wbtest.mbt:251:7-253:9@stillfail")
   }, w=400.0, h=300.0, loc="src/sfbase/memory_bounds_wbtest.mbt:247:11-257:4@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_521 = mermaid_shown.length(); let __mbt_aa_522 = 1; if !(__mbt_aa_521 == __mbt_aa_522) { panic("assert_eq failed at memory_bounds_wbtest.mbt:259") } }
+  { let __mbt_aa_522 = mermaid_shown.length(); let __mbt_aa_523 = 1; if !(__mbt_aa_522 == __mbt_aa_523) { panic("assert_eq failed at memory_bounds_wbtest.mbt:259") } }
   let key = mbt_compat::ordered_map_keys_iter(mermaid_shown).to_array()[0]
-  { let __mbt_aa_523 = mbt_compat::ordered_map_get_mapkey(mermaid_charts, key) is Some(.ChartMade(_, _, _, _)); if !(__mbt_aa_523) { panic("assertion failed at memory_bounds_wbtest.mbt:261: expected true") } }
+  { let __mbt_aa_524 = mbt_compat::ordered_map_get_mapkey(mermaid_charts, key) is Some(.ChartMade(_, _, _, _)); if !(__mbt_aa_524) { panic("assertion failed at memory_bounds_wbtest.mbt:261: expected true") } }
   // (64 charts more, each shown by a node too, drawn later than it: it is the least lately drawn)
   for i in 0..<64 {
     mermaid_charts.set("c\{i}", .ChartComing)
@@ -276,16 +276,16 @@ test "a mermaid chart a node shows is never let go of for the bound; let go of o
     mermaid_chart_made("c\{i}", bounds_bytes(10), 10.0, 10.0)
     mermaid_trim("c\{i}")
   }
-  { let __mbt_aa_524 = mermaid_charts.length(); let __mbt_aa_525 = 65; if !(__mbt_aa_524 == __mbt_aa_525) { panic("assert_eq failed at memory_bounds_wbtest.mbt:269") } }
-  { let __mbt_aa_526 = mbt_compat::ordered_map_get_mapkey(mermaid_charts, key) is Some(.ChartMade(_, _, _, _)); let __mbt_aa_527 : String = "shown by a node: kept"; if !(__mbt_aa_526) { panic("assertion failed at memory_bounds_wbtest.mbt:270: " + __mbt_aa_527) } }
-  { let __mbt_aa_528 = ui::has_image("mem:mermaid/" + key); if !(__mbt_aa_528) { panic("assertion failed at memory_bounds_wbtest.mbt:271: expected true") } }
+  { let __mbt_aa_525 = mermaid_charts.length(); let __mbt_aa_526 = 65; if !(__mbt_aa_525 == __mbt_aa_526) { panic("assert_eq failed at memory_bounds_wbtest.mbt:269") } }
+  { let __mbt_aa_527 = mbt_compat::ordered_map_get_mapkey(mermaid_charts, key) is Some(.ChartMade(_, _, _, _)); let __mbt_aa_528 : String = "shown by a node: kept"; if !(__mbt_aa_527) { panic("assertion failed at memory_bounds_wbtest.mbt:270: " + __mbt_aa_528) } }
+  { let __mbt_aa_529 = ui::has_image("mem:mermaid/" + key); if !(__mbt_aa_529) { panic("assertion failed at memory_bounds_wbtest.mbt:271: expected true") } }
   // (its node gone: let go of then, more being kept than mermaid keeps)
   on.set(false)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_529 = mbt_compat::ordered_map_contains_mapkey(mermaid_shown, key); if __mbt_aa_529 { panic("assertion failed at memory_bounds_wbtest.mbt:275: expected false") } }
-  { let __mbt_aa_530 = mbt_compat::ordered_map_get_mapkey(mermaid_charts, key) is Option::None; let __mbt_aa_531 : String = "let go of as its node went"; if !(__mbt_aa_530) { panic("assertion failed at memory_bounds_wbtest.mbt:276: " + __mbt_aa_531) } }
-  { let __mbt_aa_532 = ui::has_image("mem:mermaid/" + key); if __mbt_aa_532 { panic("assertion failed at memory_bounds_wbtest.mbt:277: expected false") } }
-  { let __mbt_aa_533 = mermaid_charts.length(); let __mbt_aa_534 = 64; if !(__mbt_aa_533 == __mbt_aa_534) { panic("assert_eq failed at memory_bounds_wbtest.mbt:278") } }
+  { let __mbt_aa_530 = mbt_compat::ordered_map_contains_mapkey(mermaid_shown, key); if __mbt_aa_530 { panic("assertion failed at memory_bounds_wbtest.mbt:275: expected false") } }
+  { let __mbt_aa_531 = mbt_compat::ordered_map_get_mapkey(mermaid_charts, key) is Option::None; let __mbt_aa_532 : String = "let go of as its node went"; if !(__mbt_aa_531) { panic("assertion failed at memory_bounds_wbtest.mbt:276: " + __mbt_aa_532) } }
+  { let __mbt_aa_533 = ui::has_image("mem:mermaid/" + key); if __mbt_aa_533 { panic("assertion failed at memory_bounds_wbtest.mbt:277: expected false") } }
+  { let __mbt_aa_534 = mermaid_charts.length(); let __mbt_aa_535 = 64; if !(__mbt_aa_534 == __mbt_aa_535) { panic("assert_eq failed at memory_bounds_wbtest.mbt:278") } }
 }
 
 ///|
@@ -301,21 +301,21 @@ test "a first frame a node grabbed is never let go of for the bound while that n
   // (its picture handed over in the run: a Tester begins with none)
   ui::add_image("mem:pv-first/v", bounds_bytes(10))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_535 = mbt_compat::ordered_map_get_mapkey(pv_first_shown, "draft/v"); if !(__mbt_aa_535 == Some(1)) { panic("assert_eq failed at memory_bounds_wbtest.mbt:299") } }
-  { let __mbt_aa_536 = (shown.v)(); let __mbt_aa_537 = "mem:pv-first/v"; if !(__mbt_aa_536 == __mbt_aa_537) { panic("assert_eq failed at memory_bounds_wbtest.mbt:300") } }
+  { let __mbt_aa_536 = mbt_compat::ordered_map_get_mapkey(pv_first_shown, "draft/v"); if !(__mbt_aa_536 == Some(1)) { panic("assert_eq failed at memory_bounds_wbtest.mbt:299") } }
+  { let __mbt_aa_537 = (shown.v)(); let __mbt_aa_538 = "mem:pv-first/v"; if !(__mbt_aa_537 == __mbt_aa_538) { panic("assert_eq failed at memory_bounds_wbtest.mbt:300") } }
   for i in 0..<64 {
     pv_first.set("f\{i}", FirstFrame::{ view: Option::None, picture: "!" })
     pv_first_asked("f\{i}")
   }
-  { let __mbt_aa_538 = mbt_compat::ordered_map_get_mapkey(pv_first, "draft/v") is Some(_); let __mbt_aa_539 : String = "shown by a node: kept"; if !(__mbt_aa_538) { panic("assertion failed at memory_bounds_wbtest.mbt:305: " + __mbt_aa_539) } }
-  { let __mbt_aa_540 = ui::has_image("mem:pv-first/v"); if !(__mbt_aa_540) { panic("assertion failed at memory_bounds_wbtest.mbt:306: expected true") } }
+  { let __mbt_aa_539 = mbt_compat::ordered_map_get_mapkey(pv_first, "draft/v") is Some(_); let __mbt_aa_540 : String = "shown by a node: kept"; if !(__mbt_aa_539) { panic("assertion failed at memory_bounds_wbtest.mbt:305: " + __mbt_aa_540) } }
+  { let __mbt_aa_541 = ui::has_image("mem:pv-first/v"); if !(__mbt_aa_541) { panic("assertion failed at memory_bounds_wbtest.mbt:306: expected true") } }
   on.set(false)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_541 = pv_first_shown.is_empty(); if !(__mbt_aa_541) { panic("assertion failed at memory_bounds_wbtest.mbt:309: expected true") } }
+  { let __mbt_aa_542 = pv_first_shown.is_empty(); if !(__mbt_aa_542) { panic("assertion failed at memory_bounds_wbtest.mbt:309: expected true") } }
   pv_first.set("f64", FirstFrame::{ view: Option::None, picture: "!" })
   pv_first_asked("f64")
-  { let __mbt_aa_542 = mbt_compat::ordered_map_get_mapkey(pv_first, "draft/v") is Option::None; let __mbt_aa_543 : String = "let go of once no node shows it"; if !(__mbt_aa_542) { panic("assertion failed at memory_bounds_wbtest.mbt:312: " + __mbt_aa_543) } }
-  { let __mbt_aa_544 = ui::has_image("mem:pv-first/v"); if __mbt_aa_544 { panic("assertion failed at memory_bounds_wbtest.mbt:313: expected false") } }
+  { let __mbt_aa_543 = mbt_compat::ordered_map_get_mapkey(pv_first, "draft/v") is Option::None; let __mbt_aa_544 : String = "let go of once no node shows it"; if !(__mbt_aa_543) { panic("assertion failed at memory_bounds_wbtest.mbt:312: " + __mbt_aa_544) } }
+  { let __mbt_aa_545 = ui::has_image("mem:pv-first/v"); if __mbt_aa_545 { panic("assertion failed at memory_bounds_wbtest.mbt:313: expected false") } }
 }
 
 ///|
@@ -345,13 +345,13 @@ test "a picture stepped from: its whole picture kept while the strip slides it o
   // (its picture handed over in the run: a Tester begins with none)
   ui::add_image(key, bounds_bytes(10))
   t.draw()
-  { let __mbt_aa_545 = viewer.untracked() is Some(n) && n.file.path == "b.png"; let __mbt_aa_546 : String = "stepped to the one after"; if !(__mbt_aa_545) { panic("assertion failed at memory_bounds_wbtest.mbt:347: " + __mbt_aa_546) } }
-  { let __mbt_aa_547 = mbt_compat::opt_map(pv_strip.leaving, fn(l) { l.picture }) == Some(key); if !(__mbt_aa_547) { panic("assertion failed at memory_bounds_wbtest.mbt:348: expected true") } }
-  { let __mbt_aa_548 = ui::has_image(key); let __mbt_aa_549 : String = "the strip slides it out"; if !(__mbt_aa_548) { panic("assertion failed at memory_bounds_wbtest.mbt:349: " + __mbt_aa_549) } }
+  { let __mbt_aa_546 = viewer.untracked() is Some(n) && n.file.path == "b.png"; let __mbt_aa_547 : String = "stepped to the one after"; if !(__mbt_aa_546) { panic("assertion failed at memory_bounds_wbtest.mbt:347: " + __mbt_aa_547) } }
+  { let __mbt_aa_548 = mbt_compat::opt_map(pv_strip.leaving, fn(l) { l.picture }) == Some(key); if !(__mbt_aa_548) { panic("assertion failed at memory_bounds_wbtest.mbt:348: expected true") } }
+  { let __mbt_aa_549 = ui::has_image(key); let __mbt_aa_550 : String = "the strip slides it out"; if !(__mbt_aa_549) { panic("assertion failed at memory_bounds_wbtest.mbt:349: " + __mbt_aa_550) } }
   // (the viewer closed: the strip with it, and the picture stepped from let go of)
   close_now()
-  { let __mbt_aa_550 = ui::has_image(key); if __mbt_aa_550 { panic("assertion failed at memory_bounds_wbtest.mbt:352: expected false") } }
-  { let __mbt_aa_551 = pv_previews_gone.is_empty(); if !(__mbt_aa_551) { panic("assertion failed at memory_bounds_wbtest.mbt:353: expected true") } }
+  { let __mbt_aa_551 = ui::has_image(key); if __mbt_aa_551 { panic("assertion failed at memory_bounds_wbtest.mbt:352: expected false") } }
+  { let __mbt_aa_552 = pv_previews_gone.is_empty(); if !(__mbt_aa_552) { panic("assertion failed at memory_bounds_wbtest.mbt:353: expected true") } }
 }
 
 ///|
@@ -366,6 +366,6 @@ test "a viewer read ahead beside the one shown, no longer beside it: let go of, 
   let kept : mbt_compat::OrderedMap[String, Viewer] = mbt_compat::ordered_map_new()
   kept.set(far.thumb_id(), far)
   shown.read_near(src, Option::None, Option::None, kept=kept)
-  { let __mbt_aa_552 = kept.is_empty(); if !(__mbt_aa_552) { panic("assertion failed at memory_bounds_wbtest.mbt:368: expected true") } }
-  { let __mbt_aa_553 = ui::has_image(key); let __mbt_aa_554 : String = "let go of with its viewer"; if __mbt_aa_553 { panic("assertion failed at memory_bounds_wbtest.mbt:369: " + __mbt_aa_554) } }
+  { let __mbt_aa_553 = kept.is_empty(); if !(__mbt_aa_553) { panic("assertion failed at memory_bounds_wbtest.mbt:368: expected true") } }
+  { let __mbt_aa_554 = ui::has_image(key); let __mbt_aa_555 : String = "let go of with its viewer"; if __mbt_aa_554 { panic("assertion failed at memory_bounds_wbtest.mbt:369: " + __mbt_aa_555) } }
 }

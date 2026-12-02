@@ -2,7 +2,7 @@
 // source: gap_alignment_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -30,18 +30,18 @@ test "row alignment catches words too far out on a list card" {
   }, w=400.0, h=300.0, corners_held=false, loc="src/sfapp/gap_alignment_wbtest.mbt:5:11-17:43@stillfail")
   t.draw()
   let faults = mbt_compat::arr_filter(t.gap_faults(), fn(f) { f.contains("rule 8:") })
-  { let __mbt_aa_13805 = faults.length() > 0; let __mbt_aa_13806 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13805) { panic("assertion failed at gap_alignment_wbtest.mbt:20: " + __mbt_aa_13806) } }
+  { let __mbt_aa_13824 = faults.length() > 0; let __mbt_aa_13825 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13824) { panic("assertion failed at gap_alignment_wbtest.mbt:20: " + __mbt_aa_13825) } }
 }
 
 ///|
 test "row alignment does not mistake a page or side panel for a list card" {
   let found : Array[String] = []
-  for __mbt_for_13807 in [("drive", corner_windows[0]), ("history", corner_windows[5]), ("reader-contents", corner_windows[1]), ("place-stations", corner_windows[2]), ("place-stations", corner_windows[3])] { let (mode, window) = __mbt_for_13807;
+  for __mbt_for_13826 in [("drive", corner_windows[0]), ("history", corner_windows[5]), ("reader-contents", corner_windows[1]), ("place-stations", corner_windows[2]), ("place-stations", corner_windows[3])] { let (mode, window) = __mbt_for_13826;
     let t = screen_in(mode, window, "zh", loc="src/sfapp/gap_alignment_wbtest.mbt:27:13-27:42@stillfail")
     let faults = mbt_compat::arr_filter(t.gap_faults(), fn(f) { f.contains("rule 8:") })
     for fault in faults {
       found.push("\{mode}: \{fault}")
     }
   }
-  { let __mbt_aa_13808 = found.is_empty(); let __mbt_aa_13809 : String = found.join("\n"); if !(__mbt_aa_13808) { panic("assertion failed at gap_alignment_wbtest.mbt:33: " + __mbt_aa_13809) } }
+  { let __mbt_aa_13827 = found.is_empty(); let __mbt_aa_13828 : String = found.join("\n"); if !(__mbt_aa_13827) { panic("assertion failed at gap_alignment_wbtest.mbt:33: " + __mbt_aa_13828) } }
 }

@@ -2,11 +2,11 @@
 // source: compose.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "hostapi"
 import "mbt_compat"
@@ -634,7 +634,7 @@ pub fn writing_add(src : Source, w : Writing, station : String, name : String, b
     Some(p) => shown.set("pasted", p)
     Option::None => ()
   }
-  shown_waiting(w, shown)
+  shown_waiting(src, w, station, shown)
   writing_act(src, w, "add", ({ let __mbt_pairs_649_5 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("files", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(one)]))]; mbt_compat::ordered_map_from_array(__mbt_pairs_649_5) }), show=fn(w) {
     if quote == "" {
       w.state.files.set(mbt_compat::arr_concat(w.state.files.get(), [mbt_compat::MbtJson::Object(shown)]))
@@ -676,15 +676,37 @@ pub fn writing_add_held(src : Source, w : Writing, station : String, f : hostapi
   writing_stations.set(id, station)
   let one : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(f.name)), ("size", mbt_compat::MbtJson::Number(f.size, Option::None)), ("blob", mbt_compat::MbtJson::Object(({ let __mbt_pairs_696_26 : Array[(String, mbt_compat::MbtJson)] = [("hostFile", mbt_compat::MbtJson::Number(f.held.to_double(), Option::None)), ("size", mbt_compat::MbtJson::Number(f.size, Option::None)), ("type", mbt_compat::MbtJson::String(file_type(f.name)))]; mbt_compat::ordered_map_from_array(__mbt_pairs_696_26) })))])
   let shown : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(f.name)), ("size", mbt_compat::MbtJson::Number(f.size, Option::None))])
-  shown_waiting(w, shown)
+  shown_waiting(src, w, station, shown)
   writing_act(src, w, "add", ({ let __mbt_pairs_712_5 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("files", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(one)]))]; mbt_compat::ordered_map_from_array(__mbt_pairs_712_5) }), show=fn(w) { w.state.files.set(mbt_compat::arr_concat(w.state.files.get(), [mbt_compat::MbtJson::Object(shown)])) }, moves=true)
 }
 
 ///|
-/// A file as the page shows it until the core has it: a new chat's waits for its message, nothing going up yet
-/// (composer.ts `waits`).
-fn shown_waiting(w : Writing, shown : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
-  if w.key.starts_with("new:") {
+/// Whether the already-cached chat head for draft `key` on `station` currently reports the station offline (peeking
+/// `chat_heads` without opening a new topic subscription).
+fn draft_station_offline(src : Source, key : String, station : String) -> Bool {
+  let prefix = station + ":"
+  guard station != "" && key.starts_with(prefix) else { return false }
+  let session = ({ let __mbt_sl_204 = key; mbt_compat::utf16_slice(__mbt_sl_204, mbt_compat::utf16_len(prefix), mbt_compat::utf16_len(__mbt_sl_204)) })
+  guard session != "" else { return false }
+  let head_key = chat_inputs_key(ChatRef::{ station: station, session: session, title: "", station_name: "" })
+  match mbt_compat::ordered_map_get_mapkey(chat_heads.kept, head_key) {
+    Some(entries) => {
+      for e in entries {
+        if physical_equal(e.source, src) {
+          return signals::untracked(fn() { mbt_compat::opt_map_or(e.value.get().0, false, fn(h) { h.offline }) })
+        }
+      }
+      false
+    }
+    Option::None => false
+  }
+}
+
+///|
+/// A file as the page shows it until the core has it: a new chat's or a down station's waits locally, nothing going up
+/// yet (composer.ts `waits`).
+fn shown_waiting(src : Source, w : Writing, station : String, shown : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+  if w.key.starts_with("new:") || draft_station_offline(src, w.key, station) {
     shown.set("waits", mbt_compat::MbtJson::True)
   }
 }
@@ -773,7 +795,7 @@ pub fn writing_drop(src : Source, d : Writing, station : String, dropped : Array
     }
     mbt_compat::MbtJson::Object(one)
   })
-  writing_act(src, d, "add", ({ let __mbt_pairs_817_30 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("files", mbt_compat::MbtJson::Array(files))]; mbt_compat::ordered_map_from_array(__mbt_pairs_817_30) }), moves=true, show=fn(d) {
+  writing_act(src, d, "add", ({ let __mbt_pairs_839_30 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("files", mbt_compat::MbtJson::Array(files))]; mbt_compat::ordered_map_from_array(__mbt_pairs_839_30) }), moves=true, show=fn(d) {
     d.state.files.set(mbt_compat::arr_concat(d.state.files.get(), files))
   })
 }
@@ -781,7 +803,7 @@ pub fn writing_drop(src : Source, d : Writing, station : String, dropped : Array
 ///|
 /// A file dragged in, named by its path or sent as a file (`composer.mode`).
 pub fn writing_mode(src : Source, w : Writing, id : String, mode : String) -> Unit {
-  writing_act(src, w, "mode", ({ let __mbt_pairs_825_31 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String(id)), ("mode", mbt_compat::MbtJson::String(mode))]; mbt_compat::ordered_map_from_array(__mbt_pairs_825_31) }))
+  writing_act(src, w, "mode", ({ let __mbt_pairs_847_31 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String(id)), ("mode", mbt_compat::MbtJson::String(mode))]; mbt_compat::ordered_map_from_array(__mbt_pairs_847_31) }))
 }
 
 ///|
@@ -791,7 +813,7 @@ pub fn writing_remove(src : Source, w : Writing, id : String) -> Unit {
   writing_went.remove(id)
   writing_unseen.remove(id)
   writing_seeds.remove(id)
-  writing_act(src, w, "remove", ({ let __mbt_pairs_835_33 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String(id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_835_33) }), moves=true, show=fn(w) {
+  writing_act(src, w, "remove", ({ let __mbt_pairs_857_33 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String(id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_857_33) }), moves=true, show=fn(w) {
     w.state.files.set(mbt_compat::arr_filter(w.state.files.get(), fn(f) { settings::text(Some(f), "id") != id }))
   })
 }
@@ -799,7 +821,7 @@ pub fn writing_remove(src : Source, w : Writing, id : String) -> Unit {
 ///|
 /// A file that failed to go up, sent up again (`composer.retry`).
 pub fn writing_retry(src : Source, w : Writing, id : String) -> Unit {
-  writing_act(src, w, "retry", ({ let __mbt_pairs_843_32 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String(id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_843_32) }))
+  writing_act(src, w, "retry", ({ let __mbt_pairs_865_32 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String(id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_865_32) }))
 }
 
 ///|
@@ -861,7 +883,7 @@ pub fn writing_files(w : Writing) -> Array[mbt_compat::MbtJson] {
 ///|
 /// What is said about a quote (`composer.comment`), the page's at once as the words are.
 pub fn writing_comment(src : Source, w : Writing, id : String, words : String) -> Unit {
-  writing_act(src, w, "comment", ({ let __mbt_pairs_905_34 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String(id)), ("comment", mbt_compat::MbtJson::String(words))]; mbt_compat::ordered_map_from_array(__mbt_pairs_905_34) }), show=fn(w) {
+  writing_act(src, w, "comment", ({ let __mbt_pairs_927_34 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String(id)), ("comment", mbt_compat::MbtJson::String(words))]; mbt_compat::ordered_map_from_array(__mbt_pairs_927_34) }), show=fn(w) {
     w.state.quotes.set(mbt_compat::arr_map(w.state.quotes.get(), fn(q) {
       match q {
         .Object(m) if settings::text(Some(q), "id") == id => {
@@ -894,7 +916,7 @@ pub fn writing_unquote(src : Source, w : Writing, id : String) -> Unit {
     }
     Option::None => ()
   }
-  writing_act(src, w, "unquote", ({ let __mbt_pairs_938_34 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String(id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_938_34) }), moves=true, show=fn(w) {
+  writing_act(src, w, "unquote", ({ let __mbt_pairs_960_34 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String(id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_960_34) }), moves=true, show=fn(w) {
     w.state.quotes.set(mbt_compat::arr_filter(w.state.quotes.get(), fn(q) { settings::text(Some(q), "id") != id }))
     if w.state.focus.get() == id {
       w.state.focus.set("")
@@ -911,7 +933,7 @@ pub fn writing_focused(src : Source, w : Writing) -> Unit {
 ///|
 /// What went wrong said in the draft, or no longer (`composer.error`).
 pub fn writing_error(src : Source, w : Writing, error : String) -> Unit {
-  writing_act(src, w, "error", ({ let __mbt_pairs_955_32 : Array[(String, mbt_compat::MbtJson)] = [("error", if error == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(error) })]; mbt_compat::ordered_map_from_array(__mbt_pairs_955_32) }), show=fn(w) {
+  writing_act(src, w, "error", ({ let __mbt_pairs_977_32 : Array[(String, mbt_compat::MbtJson)] = [("error", if error == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(error) })]; mbt_compat::ordered_map_from_array(__mbt_pairs_977_32) }), show=fn(w) {
     w.state.error.set(error)
   })
 }
@@ -919,7 +941,7 @@ pub fn writing_error(src : Source, w : Writing, error : String) -> Unit {
 ///|
 /// A new chat being made for the message, or no longer (`composer.starting`).
 pub fn writing_starting(src : Source, w : Writing, on : Bool) -> Unit {
-  writing_act(src, w, "starting", ({ let __mbt_pairs_963_35 : Array[(String, mbt_compat::MbtJson)] = [("starting", (if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]; mbt_compat::ordered_map_from_array(__mbt_pairs_963_35) }), show=fn(w) { w.state.starting.set(on) })
+  writing_act(src, w, "starting", ({ let __mbt_pairs_985_35 : Array[(String, mbt_compat::MbtJson)] = [("starting", (if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]; mbt_compat::ordered_map_from_array(__mbt_pairs_985_35) }), show=fn(w) { w.state.starting.set(on) })
 }
 
 ///|
@@ -1187,7 +1209,7 @@ pub fn writing_restore(src : Source, w : Writing, error : String, unless_written
   }
   let kept = w.taken
   w.taken = Option::None
-  writing_act(src, w, "restore", ({ let __mbt_pairs_1247_5 : Array[(String, mbt_compat::MbtJson)] = [("error", if error == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(error) }), ("unlessWritten", (if unless_written { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1247_5) }), show=fn(w) {
+  writing_act(src, w, "restore", ({ let __mbt_pairs_1269_5 : Array[(String, mbt_compat::MbtJson)] = [("error", if error == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(error) }), ("unlessWritten", (if unless_written { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1269_5) }), show=fn(w) {
     match kept {
       Some((words, quotes, files)) => {
         w.state.text.set(words)
@@ -1222,7 +1244,7 @@ pub fn writing_restore(src : Source, w : Writing, error : String, unless_written
 pub fn writing_back_or_said(src : Source, w : Writing, why : String) -> Unit {
   let kept = w.taken
   w.taken = Option::None
-  writing_act(src, w, "restore", ({ let __mbt_pairs_1292_5 : Array[(String, mbt_compat::MbtJson)] = [("error", mbt_compat::MbtJson::String(why)), ("unlessWritten", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_1292_5) }), done=fn(r) {
+  writing_act(src, w, "restore", ({ let __mbt_pairs_1314_5 : Array[(String, mbt_compat::MbtJson)] = [("error", mbt_compat::MbtJson::String(why)), ("unlessWritten", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_1314_5) }), done=fn(r) {
     match r {
       // (a core from before, which does not say, put it back)
       // (a core from before, which does not say, put it back)
@@ -1242,7 +1264,7 @@ pub fn writing_back_or_said(src : Source, w : Writing, why : String) -> Unit {
 /// left empty, and what was taken of it to be sent goes with it, put back there if it does not go (`composer.carry`).
 pub fn writing_carry(src : Source, from : String, to : String) -> Unit {
   let w = writing(src, from)
-  writing_act(src, w, "carry", ({ let __mbt_pairs_1313_32 : Array[(String, mbt_compat::MbtJson)] = [("to", mbt_compat::MbtJson::String(to))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1313_32) }))
+  writing_act(src, w, "carry", ({ let __mbt_pairs_1335_32 : Array[(String, mbt_compat::MbtJson)] = [("to", mbt_compat::MbtJson::String(to))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1335_32) }))
 }
 
 ///|

@@ -103,6 +103,8 @@ fn runtime_attach_mesh_station(
     on_admitted_epoch=Some(fn(ep : Int64) -> Unit {
       core_ref.on_station_admitted_cred_epoch(target_st, ep)
     }),
+    // (one base key for every endpoint of this device: drawn once, never by each link on a first start)
+    store=Some(runtime_mesh_store(sess)),
   )
   match sess.mesh_transports.get(target_st) {
     Some(old_ctrl) => {

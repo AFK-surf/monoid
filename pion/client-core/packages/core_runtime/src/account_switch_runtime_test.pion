@@ -62,17 +62,17 @@ test "runtime: auth.signOut forgets the account by its session though a refresh 
   let sess = signed_in_session(h)
   send(h, sess, "{\"id\":71,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-a\"}}")
   let out = so_logout(h)
-  debug_assert(call_header(out, "authorization") == "Bearer ref-a", "signed out at the cloud with its refresh token")
+  account_switch_runtime_must(call_header(out, "authorization") == "Bearer ref-a", "signed out at the cloud with its refresh token")
   // a refresh lands while the sign-out is out: disk and memory hold the rotated token, same session
   so_set_disk("u-a", "s-a", "ref-a2")
   so_set_memory(sess, "u-a", "s-a", "ref-a2")
   let deletes_before = so_deletes(h)
   h.reply(out, 200, "{}")
-  debug_assert(!so_disk_text().contains("u-a"), "gone from <dir>/accounts: " + so_disk_text())
-  debug_assert(sess.accounts.length() == 0 && sess.core.auth_store.accounts.length() == 0, "gone from memory")
-  debug_assert(sess.core.db_account_sub.is_none() && sess.core.membership.is_unauthenticated(), "nothing mounted")
-  debug_assert(so_deletes(h) == deletes_before + 1, "its database deleted")
-  debug_assert(emitted("\"id\":71") > 0 && emitted("ref-a2") == 0, "answered, no token in any frame")
+  account_switch_runtime_must(!so_disk_text().contains("u-a"), "gone from <dir>/accounts: " + so_disk_text())
+  account_switch_runtime_must(sess.accounts.length() == 0 && sess.core.auth_store.accounts.length() == 0, "gone from memory")
+  account_switch_runtime_must(sess.core.db_account_sub.is_none() && sess.core.membership.is_unauthenticated(), "nothing mounted")
+  account_switch_runtime_must(so_deletes(h) == deletes_before + 1, "its database deleted")
+  account_switch_runtime_must(emitted("\"id\":71") > 0 && emitted("ref-a2") == 0, "answered, no token in any frame")
 }
 
 test "runtime: auth.signOut forgets nothing of a session signed in again while it was out" {
@@ -85,11 +85,11 @@ test "runtime: auth.signOut forgets nothing of a session signed in again while i
   so_set_memory(sess, "u-a", "s-a2", "ref-new")
   let deletes_before = so_deletes(h)
   h.reply(out, 200, "{}")
-  debug_assert(so_disk_text().contains("s-a2"), "the new session kept on disk: " + so_disk_text())
-  debug_assert(sess.accounts.length() == 1 && sess.accounts[0].session == "s-a2", "kept in memory")
-  debug_assert(sess.core.db_account_sub == Some("u-a") && !sess.core.membership.is_unauthenticated(), "still mounted")
-  debug_assert(so_deletes(h) == deletes_before, "its database not deleted")
-  debug_assert(emitted("\"id\":72") > 0, "answered")
+  account_switch_runtime_must(so_disk_text().contains("s-a2"), "the new session kept on disk: " + so_disk_text())
+  account_switch_runtime_must(sess.accounts.length() == 1 && sess.accounts[0].session == "s-a2", "kept in memory")
+  account_switch_runtime_must(sess.core.db_account_sub == Some("u-a") && !sess.core.membership.is_unauthenticated(), "still mounted")
+  account_switch_runtime_must(so_deletes(h) == deletes_before, "its database not deleted")
+  account_switch_runtime_must(emitted("\"id\":72") > 0, "answered")
 
   // signed in again on disk alone (memory not told yet): disk's other session refuses the forget, nothing goes
   let h2 = Harness::new()
@@ -99,9 +99,9 @@ test "runtime: auth.signOut forgets nothing of a session signed in again while i
   so_set_disk("u-a", "s-a3", "ref-other")
   let deletes2 = so_deletes(h2)
   h2.reply(out2, 200, "{}")
-  debug_assert(so_disk_text().contains("s-a3"), "disk's session kept: " + so_disk_text())
-  debug_assert(sess2.accounts.length() == 1 && sess2.core.db_account_sub == Some("u-a"), "memory and the mount kept")
-  debug_assert(so_deletes(h2) == deletes2, "no database deleted")
+  account_switch_runtime_must(so_disk_text().contains("s-a3"), "disk's session kept: " + so_disk_text())
+  account_switch_runtime_must(sess2.accounts.length() == 1 && sess2.core.db_account_sub == Some("u-a"), "memory and the mount kept")
+  account_switch_runtime_must(so_deletes(h2) == deletes2, "no database deleted")
 }
 
 test "runtime: account.switch mounts the other account with the tokens disk holds of it, nothing of the first kept" {
@@ -115,23 +115,23 @@ test "runtime: account.switch mounts the other account with the tokens disk hold
   sync_mem_accounts_from_list(sess, [so_stored("u-a", "ref-a"), so_stored("u-b", "ref-b")], sids)
   let old_cloud_gen = sess.session_gen
   send(h, sess, "{\"id\":81,\"call\":\"account.switch\",\"params\":{\"account\":\"u-b\"}}")
-  debug_assert(sess.core.db_account_sub.is_none() && sess.core.membership.is_unauthenticated(), "u-a torn down first")
-  debug_assert(sess.session_gen > old_cloud_gen, "its generation fenced")
+  account_switch_runtime_must(sess.core.db_account_sub.is_none() && sess.core.membership.is_unauthenticated(), "u-a torn down first")
+  account_switch_runtime_must(sess.session_gen > old_cloud_gen, "its generation fenced")
   reply_storage(h, sync::host_pending_purges_key_for_sub("u-b"), None)
   reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
   reply_storage(h, sync::person_lock_storage_key("u-b"), None)
-  debug_assert(sess.core.db_account_sub == Some("u-b") && !sess.core.membership.is_unauthenticated(), "u-b mounted")
-  debug_assert(emitted("\"id\":81") > 0 && emitted("\"sub\":\"u-b\"") > 0, "answered with the account switched to")
-  debug_assert(emitted("acc-ref-b2") == 0 && emitted("ref-b2") == 0, "no token in any frame")
+  account_switch_runtime_must(sess.core.db_account_sub == Some("u-b") && !sess.core.membership.is_unauthenticated(), "u-b mounted")
+  account_switch_runtime_must(emitted("\"id\":81") > 0 && emitted("\"sub\":\"u-b\"") > 0, "answered with the account switched to")
+  account_switch_runtime_must(emitted("acc-ref-b2") == 0 && emitted("ref-b2") == 0, "no token in any frame")
   let disk = so_disk_text()
-  debug_assert(disk.contains("ref-b2") && !disk.contains("\"ref-b\"") && disk.index_of("u-b") < disk.index_of("u-a"), "u-b first on disk with its own newer tokens: " + disk)
+  account_switch_runtime_must(disk.contains("ref-b2") && !disk.contains("\"ref-b\"") && disk.index_of("u-b") < disk.index_of("u-a"), "u-b first on disk with its own newer tokens: " + disk)
   // the cloud reads as u-b with the token disk held
   match sess.cloud {
     Some(cs) => {
       cs.trigger_me_reconcile()
       let _ = h.rt.run_ready()
       match h.take_fetch(IT_ORIGIN + "/v1/me") {
-        Some(c) => debug_assert(call_header(c, "authorization") == "Bearer acc-ref-b2", "the newer token: " + call_header(c, "authorization"))
+        Some(c) => account_switch_runtime_must(call_header(c, "authorization") == "Bearer acc-ref-b2", "the newer token: " + call_header(c, "authorization"))
         None => panic("no /v1/me as u-b")
       }
     }
@@ -152,8 +152,15 @@ test "runtime: auth.signOut of the account mounted mounts the one left in its pl
   reply_storage(h, sync::host_pending_purges_key_for_sub("u-b"), None)
   reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
   reply_storage(h, sync::person_lock_storage_key("u-b"), None)
-  debug_assert(sess.core.db_account_sub == Some("u-b"), "u-b mounted in its place")
-  debug_assert(sess.accounts.length() == 1 && sess.accounts[0].sub == "u-b", "u-a forgotten")
-  debug_assert(!so_disk_text().contains("u-a") && so_disk_text().contains("u-b"), "u-a gone from disk: " + so_disk_text())
-  debug_assert(so_deletes(h) == 1 && emitted("\"id\":91") > 0, "its database deleted, answered")
+  account_switch_runtime_must(sess.core.db_account_sub == Some("u-b"), "u-b mounted in its place")
+  account_switch_runtime_must(sess.accounts.length() == 1 && sess.accounts[0].sub == "u-b", "u-a forgotten")
+  account_switch_runtime_must(!so_disk_text().contains("u-a") && so_disk_text().contains("u-b"), "u-a gone from disk: " + so_disk_text())
+  account_switch_runtime_must(so_deletes(h) == 1 && emitted("\"id\":91") > 0, "its database deleted, answered")
+}
+
+/// A check kept in `--release` builds too.
+fn account_switch_runtime_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
 }

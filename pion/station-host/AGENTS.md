@@ -35,6 +35,16 @@ running on it here, a lend waiting 10 s at most). A share is lent only in the wo
 It writes credentials 0600 through `upkeep_write_private`. Every writer of `config.json` in this process goes through
 host_upkeep's `update_config`, one at a time.
 
+Moving chats between stations (station/src/move/, station/src/replica/handover.ts) is host_sessions' mover
+(`move.pion`, three threads: the front pages `GET /move` and checks `POST /move`, `/move/back`; one turn at a time;
+the peers' `handover.*`, `move.*`, `session.read`, `session.message` over `PlaneInbox::serve`) on host_upkeep's
+`handover_*.pion`: Node's request names and shapes (no packs, no told steps). A chat is held through the sessions
+actor's lease (`Request::Hold`) and never runs while `handed_over` names it. The receiver admits only the station and
+workspace the mesh authenticated, rows of its own sessions and their threads, and keeps what it put in with each
+page's rows (`handover_in`), so a drop after a restart takes all of it out. Files go by builders_replica's carry in
+process; words come from the config's language and the plane's brand where they are said (`Words`), never
+station_ops' process-wide cells, which other threads cannot read.
+
 Sessions drives the SessionsApp's `#remote` and `#jobs` programs (station_task,
 station_file) through station_sessions_host's hosts; their asks are answered in
 host_sessions over host_mesh and the station's `JobManager` records.
@@ -66,3 +76,7 @@ child process group. Run it with assertions enabled. Set
 running the station tests. The `run` tests need `STILLFAIL_MB_READER` (the
 reader or a `replica-export` protocol stub, as `pion-station-main.yml`'s
 `station-host` job provides); only the harness cases need the MoonBit harness.
+
+`tests/e2e/` holds the multi-station black-box suites restored from the deleted `station/test/mb-*` files with their
+assertions unchanged; `pion-station-main.yml`'s `station-host` job runs the cases the host passes, skipping by name
+those it does not do yet.

@@ -2,7 +2,7 @@
 // source: film_close_still_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -89,9 +89,9 @@ fn fc_opened(platform : Int, w : Double, decode : FcDecode) -> FcRun {
       t.check_looks(false)
       t.tap(x, y)
       t.run_for(ui::move_most_ms * 2.0)
-      { let __mbt_aa_12993 = sfbase::viewer.get() is Some(_); let __mbt_aa_12994 : String = "the viewer opened"; if !(__mbt_aa_12993) { panic("assertion failed at film_close_still_wbtest.mbt:79: " + __mbt_aa_12994) } }
+      { let __mbt_aa_13012 = sfbase::viewer.get() is Some(_); let __mbt_aa_13013 : String = "the viewer opened"; if !(__mbt_aa_13012) { panic("assertion failed at film_close_still_wbtest.mbt:79: " + __mbt_aa_13013) } }
       let opened = mbt_compat::arr_filter(t.views(), fn(l) { l.starts_with("open ") })
-      { let __mbt_aa_12995 = opened.length() > 0; let __mbt_aa_12996 : String = "a player opened: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.views(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12995) { panic("assertion failed at film_close_still_wbtest.mbt:81: " + __mbt_aa_12996) } }
+      { let __mbt_aa_13014 = opened.length() > 0; let __mbt_aa_13015 : String = "a player opened: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.views(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13014) { panic("assertion failed at film_close_still_wbtest.mbt:81: " + __mbt_aa_13015) } }
       let mut view = 0
       { let __mbt_s_79 = mbt_compat::arr_to_array(opened[opened.length() - 1].split(" "))[1]; let __mbt_sn_79 = mbt_compat::str_byte_len(__mbt_s_79); let mut __mbt_sp_79 = 0; while __mbt_sp_79 < __mbt_sn_79 { let (__mbt_ch_79, __mbt_spn_79) = mbt_compat::str_cursor_step(__mbt_s_79, __mbt_sp_79); __mbt_sp_79 = __mbt_spn_79; let c = __mbt_ch_79;
         view = view * 10 + (c.to_int() - '0'.to_int())
@@ -111,7 +111,7 @@ fn fc_opened(platform : Int, w : Double, decode : FcDecode) -> FcRun {
         faults: [],
       }
     }
-    _ => { { let __mbt_aa_12992 = "no thumbnail drawn at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; panic("abort: fail at film_close_still_wbtest.mbt:74: " + __mbt_aa_12992) } }
+    _ => { { let __mbt_aa_13011 = "no thumbnail drawn at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; panic("abort: fail at film_close_still_wbtest.mbt:74: " + __mbt_aa_13011) } }
   }
 }
 
@@ -282,10 +282,10 @@ fn fc_closed(platform : Int, w : Double, how : String, decode : FcDecode) -> Uni
   t.time() < start + ui::move_most_ms * 6.0 {
     fc_frame(r, name)
   }
-  { let __mbt_aa_12997 = r.faults; let __mbt_aa_12998 : String = name; if !(__mbt_aa_12997 == []) { panic("assert_eq failed at film_close_still_wbtest.mbt:271" + ": " + __mbt_aa_12998) } }
-  { let __mbt_aa_12999 = r.grabbed; let __mbt_aa_13000 : String = "\{name}: the frame its player showed asked for"; if !(__mbt_aa_12999) { panic("assertion failed at film_close_still_wbtest.mbt:272: " + __mbt_aa_13000) } }
-  { let __mbt_aa_13001 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; let __mbt_aa_13002 : String = "\{name}: the viewer gone"; if !(__mbt_aa_13001) { panic("assertion failed at film_close_still_wbtest.mbt:273: " + __mbt_aa_13002) } }
-  { let __mbt_aa_13003 = r.closed; let __mbt_aa_13004 : String = "\{name}: the player closed"; if !(__mbt_aa_13003) { panic("assertion failed at film_close_still_wbtest.mbt:274: " + __mbt_aa_13004) } }
+  { let __mbt_aa_13016 = r.faults; let __mbt_aa_13017 : String = name; if !(__mbt_aa_13016 == []) { panic("assert_eq failed at film_close_still_wbtest.mbt:271" + ": " + __mbt_aa_13017) } }
+  { let __mbt_aa_13018 = r.grabbed; let __mbt_aa_13019 : String = "\{name}: the frame its player showed asked for"; if !(__mbt_aa_13018) { panic("assertion failed at film_close_still_wbtest.mbt:272: " + __mbt_aa_13019) } }
+  { let __mbt_aa_13020 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; let __mbt_aa_13021 : String = "\{name}: the viewer gone"; if !(__mbt_aa_13020) { panic("assertion failed at film_close_still_wbtest.mbt:273: " + __mbt_aa_13021) } }
+  { let __mbt_aa_13022 = r.closed; let __mbt_aa_13023 : String = "\{name}: the player closed"; if !(__mbt_aa_13022) { panic("assertion failed at film_close_still_wbtest.mbt:274: " + __mbt_aa_13023) } }
   let (x, y) = r.at
   let back = mbt_compat::opt_map(pic_at(t, x, y), fn(p) { p.0 })
   let landed = match back {
@@ -296,7 +296,7 @@ fn fc_closed(platform : Int, w : Double, how : String, decode : FcDecode) -> Uni
     (b.3 - r.thumb.3).abs() < 1.5
     None => false
   }
-  { let __mbt_aa_13005 = landed; let __mbt_aa_13006 : String = "\{name}: the thumbnail drawn again where it was, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = r.thumb; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}: \{mbt_compat::mbt_debug_render(match (back) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_13005) { panic("assertion failed at film_close_still_wbtest.mbt:285: " + __mbt_aa_13006) } }
+  { let __mbt_aa_13024 = landed; let __mbt_aa_13025 : String = "\{name}: the thumbnail drawn again where it was, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = r.thumb; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}: \{mbt_compat::mbt_debug_render(match (back) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_13024) { panic("assertion failed at film_close_still_wbtest.mbt:285: " + __mbt_aa_13025) } }
 }
 
 ///|

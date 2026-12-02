@@ -5,6 +5,7 @@ on:
     paths:
       - "pion/station-main/**"
       - "pion/station-host/**"
+      - "pion/station/packages/builders_replica/**"
       - "pion/station-test-harness/**"
       - "pion/tools/codecgen/**"
       - "pion/station/TOOLCHAIN"
@@ -122,8 +123,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          node scripts/native.ts ensure shell-station:linux-x64
-          echo "LIBRARY_PATH=$(node scripts/native.ts path shell-station linux-x64)" >> "$GITHUB_ENV"
+          set -euo pipefail
+          SHELL_DIR="$(node scripts/native.ts fetch shell-station linux-x64)"
+          echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
       - name: Check, test and build the Linux host
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -174,9 +176,19 @@ jobs:
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           echo "STILLFAIL_MB_STATION_BIN=$binary" >> "$GITHUB_ENV"
       - name: Test the host CLI and lifecycle on the compiled ELF
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           pnpm --dir station install --frozen-lockfile --prefer-offline
           set -euo pipefail
+          # Two stations moving chats between them (pion/station-host/tests/e2e), beside the CLI tests. What the host
+          # does not do yet is named and skipped: a login lent by a move, Comma's and Feishu's sockets, `stillfail update`.
+          node scripts/native.ts ensure runner:linux-x64
+          STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
+            node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
+            --test-skip-pattern='an own Claude login of three chats|Comma.s socket refused|the release feed' \
+            pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts \
+            > "$RUNNER_TEMP/e2e.tap" 2>&1 & p_e2e=$!
           # Provide a self-contained replica-export protocol stub instead of downloading the
           # reader from pipeline.yml.
           exporter="$RUNNER_TEMP/replica-export-stub"
@@ -206,10 +218,14 @@ jobs:
           # Using --test-skip-pattern ensures any new host test runs by default rather than being skipped.
           STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap \
             --test-skip-pattern='^run: ready, serving' \
-            station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts | tee "$RUNNER_TEMP/host.tap"
-          grep -Fx '# pass 7' "$RUNNER_TEMP/host.tap"
+            station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts \
+            pion/station-host/tests/e2e/live-hooks-parity.test.ts | tee "$RUNNER_TEMP/host.tap"
+          grep -Fx '# pass 10' "$RUNNER_TEMP/host.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
+          wait "$p_e2e" || { cat "$RUNNER_TEMP/e2e.tap"; exit 1; }
+          grep -Fx '# fail 0' "$RUNNER_TEMP/e2e.tap"
+          grep -Fx '# pass 7' "$RUNNER_TEMP/e2e.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -219,6 +235,86 @@ jobs:
         run: |
           elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host took ${elapsed}s"; fi
+
+  station-host-upkeep:
+    needs: [wait-shell]
+    if: ${{ !cancelled() && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with: { slot: station-host-upkeep }
+      - name: Install host development headers
+        run: |
+          missing=""
+          for pkg in libcurl4-openssl-dev libsqlite3-dev libssl-dev; do
+            dpkg -s "$pkg" >/dev/null 2>&1 || missing="$missing $pkg"
+          done
+          if [ -n "$missing" ]; then
+            if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+              apt_parts="$(mktemp -d)"
+              trap 'rm -rf "$apt_parts"' EXIT
+              ln -s /etc/apt/sources.list.d/ubuntu.sources "$apt_parts/ubuntu.sources"
+              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get \
+                -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts="$apt_parts" \
+                -o APT::Get::List-Cleanup=0 -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
+            else
+              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get \
+                -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
+            fi
+            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends $missing
+          fi
+      - name: Restore pinned host compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+      - name: Acquire shell-station:linux-x64 (wait for same-SHA pipeline natives when missing)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Leave >= 70 s for R2 restore (~6 s), ensure (~8 s), host check/test/build (24–53 s), and CLI tests (~7 s).
+        run: bash scripts/acquire-shell-station.sh linux-x64 70
+      - name: Install the native station shell for SessionsApp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/native.ts ensure shell-station:linux-x64
+          echo "LIBRARY_PATH=$(node scripts/native.ts path shell-station linux-x64)" >> "$GITHUB_ENV"
+      - name: Upkeep and hand-over contract on Linux (host_upkeep/tests/integration.mjs)
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
+          python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
+          compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
+          if [ -n "$PION_TOKEN" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
+            export GIT_CONFIG_VALUE_0
+          fi
+          export PATH="$(dirname "$compiler"):$PATH"
+          set -euo pipefail
+          upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-linux-x64"
+          pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin"
+          node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin"
+      - if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: station-host-upkeep, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
+          if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host-upkeep took ${elapsed}s"; fi
 
   pion-main-unit:
     runs-on: ubuntu-24.04

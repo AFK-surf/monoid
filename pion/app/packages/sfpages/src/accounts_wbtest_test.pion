@@ -2,11 +2,11 @@
 // source: accounts_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 89c54a2c10e0d68bf3f588f09d371c7e82d777d9c18f1c10b311269c042c7f5f
+// abi-sha256: c5b2493cc1709523941e4730f53a25365cc3248b73d8bbefe700de5b23860319
 
 import "mbt_compat"
 import "motion"
@@ -3221,7 +3221,7 @@ test "profileWithheld station lists all full workspaces (including home) and tog
   { let __mbt_aa_1771 = t.find("Workspace") is Some(_); let __mbt_aa_1772 : String = "all-workspaces heading shown"; if !(__mbt_aa_1771) { panic("assertion failed at accounts_wbtest.mbt:4204: " + __mbt_aa_1772) } }
   { let __mbt_aa_1773 = t.get(.Switch, label="星火工作室").check; let __mbt_aa_1774 = Some(view::Check::On); let __mbt_aa_1775 : String = "home workspace starts enabled"; if !(__mbt_aa_1773 == __mbt_aa_1774) { panic("assert_eq failed at accounts_wbtest.mbt:4205" + ": " + __mbt_aa_1775) } }
   { let __mbt_aa_1776 = t.get(.Switch, label="个人").check; let __mbt_aa_1777 = Some(view::Check::On); let __mbt_aa_1778 : String = "joined workspace starts enabled"; if !(__mbt_aa_1776 == __mbt_aa_1777) { panic("assert_eq failed at accounts_wbtest.mbt:4206" + ": " + __mbt_aa_1778) } }
-  { let __mbt_aa_1779 = t.find("此 workspace 已停用") is Option::None; let __mbt_aa_1780 : String = "no disabledHere pill while enabled"; if !(__mbt_aa_1779) { panic("assertion failed at accounts_wbtest.mbt:4207: " + __mbt_aa_1780) } }
+  { let __mbt_aa_1779 = t.find("对此 workspace 停用") is Option::None; let __mbt_aa_1780 : String = "no disabledHere pill while enabled"; if !(__mbt_aa_1779) { panic("assertion failed at accounts_wbtest.mbt:4207: " + __mbt_aa_1780) } }
   // Turn off home workspace ws1
   t.click(.Switch, label="星火工作室")
   t.frame()
@@ -3230,14 +3230,14 @@ test "profileWithheld station lists all full workspaces (including home) and tog
   { let __mbt_aa_1785 = settings::field(settings::field(Some(calls[0].1), "input"), "withheld"); let __mbt_aa_1786 = Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws1")])); if !(__mbt_aa_1785 == __mbt_aa_1786) { panic("assert_eq failed at accounts_wbtest.mbt:4213") } }
   { let __mbt_aa_1787 = t.get(.Switch, label="星火工作室").check; let __mbt_aa_1788 = Some(view::Check::Off); let __mbt_aa_1789 : String = "home workspace toggled off"; if !(__mbt_aa_1787 == __mbt_aa_1788) { panic("assert_eq failed at accounts_wbtest.mbt:4214" + ": " + __mbt_aa_1789) } }
   { let __mbt_aa_1790 = t.get(.Switch, label="个人").check; let __mbt_aa_1791 = Some(view::Check::On); let __mbt_aa_1792 : String = "joined workspace unaffected"; if !(__mbt_aa_1790 == __mbt_aa_1791) { panic("assert_eq failed at accounts_wbtest.mbt:4215" + ": " + __mbt_aa_1792) } }
-  { let __mbt_aa_1793 = t.find("此 workspace 已停用") is Some(_); let __mbt_aa_1794 : String = "disabledHere pill shown when current workspace is withheld"; if !(__mbt_aa_1793) { panic("assertion failed at accounts_wbtest.mbt:4216: " + __mbt_aa_1794) } }
+  { let __mbt_aa_1793 = t.find("对此 workspace 停用") is Some(_); let __mbt_aa_1794 : String = "disabledHere pill shown when current workspace is withheld"; if !(__mbt_aa_1793) { panic("assertion failed at accounts_wbtest.mbt:4216: " + __mbt_aa_1794) } }
   // Turn home workspace ws1 back on
   t.click(.Switch, label="星火工作室")
   t.frame()
   { let __mbt_aa_1795 = calls.length(); let __mbt_aa_1796 = 2; if !(__mbt_aa_1795 == __mbt_aa_1796) { panic("assert_eq failed at accounts_wbtest.mbt:4220") } }
   { let __mbt_aa_1797 = settings::field(settings::field(Some(calls[1].1), "input"), "withheld"); let __mbt_aa_1798 = Some(mbt_compat::MbtJson::Array([])); if !(__mbt_aa_1797 == __mbt_aa_1798) { panic("assert_eq failed at accounts_wbtest.mbt:4221") } }
   { let __mbt_aa_1799 = t.get(.Switch, label="星火工作室").check; let __mbt_aa_1800 = Some(view::Check::On); let __mbt_aa_1801 : String = "home workspace re-enabled"; if !(__mbt_aa_1799 == __mbt_aa_1800) { panic("assert_eq failed at accounts_wbtest.mbt:4222" + ": " + __mbt_aa_1801) } }
-  { let __mbt_aa_1802 = t.find("此 workspace 已停用") is Option::None; let __mbt_aa_1803 : String = "disabledHere pill cleared"; if !(__mbt_aa_1802) { panic("assertion failed at accounts_wbtest.mbt:4223: " + __mbt_aa_1803) } }
+  { let __mbt_aa_1802 = t.find("对此 workspace 停用") is Option::None; let __mbt_aa_1803 : String = "disabledHere pill cleared"; if !(__mbt_aa_1802) { panic("assertion failed at accounts_wbtest.mbt:4223: " + __mbt_aa_1803) } }
   { let __mbt_aa_1804 = t.audit(); if !(__mbt_aa_1804 == []) { panic("assert_eq failed at accounts_wbtest.mbt:4224") } }
 }
 
@@ -3253,12 +3253,12 @@ test "borrowed profile has no workspace switches" {
 ///|
 test "a withheld home workspace keeps its switch when the other workspace only runs tasks" {
   let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces-off-home-only")
-  { let __mbt_aa_1809 = t.find("此 workspace 已停用") is Some(_); if !(__mbt_aa_1809) { panic("assertion failed at accounts_wbtest.mbt:4239: expected true") } }
+  { let __mbt_aa_1809 = t.find("对此 workspace 停用") is Some(_); if !(__mbt_aa_1809) { panic("assertion failed at accounts_wbtest.mbt:4239: expected true") } }
   { let __mbt_aa_1810 = t.get(.Switch, label="星火工作室").check; let __mbt_aa_1811 = Some(view::Check::Off); if !(__mbt_aa_1810 == __mbt_aa_1811) { panic("assert_eq failed at accounts_wbtest.mbt:4240") } }
   { let __mbt_aa_1812 = t.find("个人") is Option::None; if !(__mbt_aa_1812) { panic("assertion failed at accounts_wbtest.mbt:4241: expected true") } }
   t.click(.Switch, label="星火工作室")
   t.frame()
-  { let __mbt_aa_1813 = t.find("此 workspace 已停用") is Option::None; if !(__mbt_aa_1813) { panic("assertion failed at accounts_wbtest.mbt:4244: expected true") } }
+  { let __mbt_aa_1813 = t.find("对此 workspace 停用") is Option::None; if !(__mbt_aa_1813) { panic("assertion failed at accounts_wbtest.mbt:4244: expected true") } }
   { let __mbt_aa_1814 = t.find("Workspace") is Option::None; if !(__mbt_aa_1814) { panic("assertion failed at accounts_wbtest.mbt:4245: expected true") } }
   { let __mbt_aa_1815 = t.audit(); if !(__mbt_aa_1815 == []) { panic("assert_eq failed at accounts_wbtest.mbt:4246") } }
 }

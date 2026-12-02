@@ -2,7 +2,7 @@
 // (admin/mod.rs: GET /usage, /machine-sessions, /machine-sessions/:runtime/:id, /memory, /host), and what
 // still.fail uses of the machine (GET /resources, POST /resources/processes/:pid/end).
 import { agyMachineRoot } from "../../read/machine.ts";
-import { type Request, type Answer, error, json, param, Refused, segment } from "../request.ts";
+import { type Request, type Answer, error, input, json, param, Refused, segment } from "../request.ts";
 import type { Route, Tools } from "../admin.ts";
 import { cpus, totalmem } from "node:os";
 import { NotEndable, type ResourceWatch } from "../../resources/watch.ts";
@@ -60,6 +60,26 @@ export const routes = (tools: Tools): Route[] => {
         if (!tools.agents) return error(503, "station starting");
         if (typeof r.viewer.workspace !== "string") return error(400, "not a workspace id");
         return read(r, "memory", { workspace: r.viewer.workspace });
+      },
+    },
+    // A file of it as a person wrote it from the page (share/memory.ts `edit`): `{path, text, baseHash?}`. Read-only
+    // members are refused before it (admin.ts `readOnlyMay`).
+    {
+      method: "PUT",
+      pattern: /^\/memory$/,
+      handle: async (r: Request): Promise<Answer> => {
+        const memory = tools.agents?.memory;
+        if (!memory) return error(503, "station starting");
+        if (r.viewer.home === false && typeof r.viewer.workspace !== "string") return error(400, "not a workspace id");
+        // (a refusal answered as its status: the admin API takes anything a route throws for a 500)
+        try {
+          const { path, text, baseHash } = input(r);
+          const done = await memory.edit(r.viewer.home === false ? (r.viewer.workspace as string) : null, path, text, baseHash);
+          return json(200, JSON.stringify({ ok: true, ...done }));
+        } catch (e) {
+          if (e instanceof Refused) return error(e.status, e.message);
+          throw e;
+        }
       },
     },
     // The machine's state, at most ten seconds old.

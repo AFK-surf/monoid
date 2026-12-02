@@ -183,7 +183,8 @@ test "a profile's workspace row shows its own mark, but no repeated initial with
               {
                 value: Some({
                   "manages": true,
-                  "workspaces": [{ "workspace": "ws2", "name": "个人", "home": false, "emoji": Json::string(emoji), "icon": Json::string(icon) }],
+                  "workspaces": [{ "workspace": "", "name": "个人", "home": false }],
+                  "stationWorkspaces": [{ "workspace": "ws2", "name": "个人", "home": false, "emoji": Json::string(emoji), "icon": Json::string(icon) }],
                 }),
                 error: None,
                 version: 1,
@@ -4209,7 +4210,7 @@ test "profile detail keeps the header as it was and shows 所在 station read-on
 }
 
 ///|
-test "profileWithheld station lists all full workspaces (including home) and toggles withheld per workspace" {
+test "profileWithheld station manages all full workspaces in the disable modal and toggles withheld per workspace" {
   let calls : Array[(String, Json)] = []
   let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
     {
@@ -4220,10 +4221,16 @@ test "profileWithheld station lists all full workspaces (including home) and tog
       },
     }
   })
-  assert_true(t.find("Workspace") is Some(_), msg="all-workspaces heading shown")
+  assert_true(t.find("可用 workspace") is Some(_), msg="available workspaces row shown in settings")
+  assert_true(t.find("全部") is Some(_), msg="summary shows all when every workspace is enabled")
+  assert_true(t.find("对此 workspace 停用") is None, msg="no disabledHere pill while enabled")
+  assert_true(t.query(Switch, label="星火工作室") is None, msg="duplicate bottom workspace section is removed on profileWithheld stations")
+  // Open disable management modal from the settings row.
+  t.tap_text("可用 workspace")
+  presented_in(t)
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="home workspace starts enabled")
   assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On), msg="joined workspace starts enabled")
-  assert_true(t.find("对此 workspace 停用") is None, msg="no disabledHere pill while enabled")
+  assert_true(t.find("当前 workspace") is Some(_), msg="current workspace tag shown")
   // Turn off home workspace ws1
   t.click(Switch, label="星火工作室")
   t.frame()
@@ -4232,20 +4239,22 @@ test "profileWithheld station lists all full workspaces (including home) and tog
   assert_eq(field(field(Some(calls[0].1), "input"), "withheld"), Some(Json::array([Json::string("ws1")])))
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off), msg="home workspace toggled off")
   assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On), msg="joined workspace unaffected")
-  assert_true(t.find("对此 workspace 停用") is Some(_), msg="disabledHere pill shown when current workspace is withheld")
   // Turn home workspace ws1 back on
   t.click(Switch, label="星火工作室")
   t.frame()
   assert_eq(calls.length(), 2)
   assert_eq(field(field(Some(calls[1].1), "input"), "withheld"), Some(Json::array([])))
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="home workspace re-enabled")
+  t.click(Button, label="完成")
+  t.run_for(@motion.presence_out_ms)
   assert_true(t.find("对此 workspace 停用") is None, msg="disabledHere pill cleared")
   assert_eq(t.audit(), [])
 }
 
 ///|
-test "borrowed profile has no workspace switches" {
+test "borrowed profile has no workspace switches or available workspaces row" {
   let t = setting_tester(Profile("ws1/st1", "bx"), 1280.0, h=2400.0, mode="settings-profile-copy-workspaces")
+  assert_true(t.find("可用 workspace") is None)
   assert_true(t.find("Workspace") is None)
   assert_true(t.find("星火工作室") is None)
   assert_true(t.find("个人") is None)
@@ -4253,14 +4262,613 @@ test "borrowed profile has no workspace switches" {
 }
 
 ///|
-test "a withheld home workspace keeps its switch when the other workspace only runs tasks" {
+test "a withheld home workspace keeps its modal row when the other workspace only runs tasks" {
   let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces-off-home-only")
   assert_true(t.find("对此 workspace 停用") is Some(_))
+  assert_true(t.find("可用 workspace") is Some(_))
+  t.tap_text("可用 workspace")
+  presented_in(t)
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
-  assert_true(t.find("个人") is None)
+  assert_true(t.query(Switch, label="个人") is None)
   t.click(Switch, label="星火工作室")
   t.frame()
+  t.click(Button, label="完成")
+  t.run_for(@motion.presence_out_ms)
   assert_true(t.find("对此 workspace 停用") is None)
-  assert_true(t.find("Workspace") is None)
+  assert_true(t.find("可用 workspace") is None)
   assert_eq(t.audit(), [])
+}
+
+///|
+test "workspace switches and global disable stay synchronized in the disable management modal" {
+  let calls : Array[(String, Json)] = []
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
+    {
+      ..s,
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        (s.call)(name, params, done)
+      },
+    }
+  })
+  t.tap_text("可用 workspace")
+  presented_in(t)
+  // Turning off the first workspace withholds it only.
+  t.click(Switch, label="星火工作室")
+  t.frame()
+  assert_eq(calls.length(), 1)
+  assert_eq(field(field(Some(calls[0].1), "input"), "withheld"), Some(Json::array([Json::string("ws1")])))
+  assert_eq(field(field(Some(calls[0].1), "input"), "enabled"), None)
+  // Turning off the last remaining workspace collapses to global disable (enabled: false, withheld: []).
+  t.click(Switch, label="个人")
+  t.frame()
+  assert_eq(calls.length(), 2)
+  assert_eq(field(field(Some(calls[1].1), "input"), "enabled"), Some(Json::boolean(false)))
+  assert_eq(field(field(Some(calls[1].1), "input"), "withheld"), Some(Json::array([])))
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+  assert_false(t.get(Button, label="全部启用").disabled, msg="enable-all button enabled when disabled")
+  assert_true(t.get(Button, label="全部停用").disabled, msg="disable-all button disabled when already disabled")
+  // Turning on one workspace from global disable enables only that workspace.
+  t.click(Switch, label="星火工作室")
+  t.frame()
+  assert_eq(calls.length(), 3)
+  assert_eq(field(field(Some(calls[2].1), "input"), "enabled"), Some(Json::boolean(true)))
+  assert_eq(field(field(Some(calls[2].1), "input"), "withheld"), Some(Json::array([Json::string("ws2")])))
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+  assert_false(t.get(Button, label="全部启用").disabled)
+  assert_false(t.get(Button, label="全部停用").disabled)
+  t.click(Button, label="完成")
+  t.run_for(@motion.presence_out_ms)
+  assert_true(t.find("对此 workspace 停用") is None)
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "multi-workspace profile menu opens disable management modal with bulk disable confirm and enable all" {
+  let calls : Array[(String, Json)] = []
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
+    {
+      ..s,
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        (s.call)(name, params, done)
+      },
+    }
+  })
+  // 1. Header overflow menu has a single "管理启停" item instead of bare "停用".
+  t.click(Button, label="更多")
+  presented_in(t)
+  assert_true(t.query(MenuItem, label="管理启停") is Some(_))
+  assert_true(t.query(MenuItem, label="停用") is None, msg="ambiguous bare Disable item is replaced")
+  t.click(MenuItem, label="管理启停")
+  presented_in(t)
+  // 2. Disable all opens a confirm listing all affected workspaces.
+  t.click(Button, label="全部停用")
+  presented_in(t)
+  assert_true(t.find("星火工作室、个人") is Some(_), msg="confirm lists affected workspaces")
+  let confirms = t.all(Button, label="全部停用")
+  let (cx, cy, cw, ch) = confirms[confirms.length() - 1].rect
+  t.tap(cx + cw / 2.0, cy + ch / 2.0)
+  t.run_for(@motion.presence_out_ms)
+  assert_eq(calls.length(), 1)
+  assert_eq(field(field(Some(calls[0].1), "input"), "enabled"), Some(Json::boolean(false)))
+  assert_eq(field(field(Some(calls[0].1), "input"), "withheld"), Some(Json::array([])))
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+  // 3. Enable all restores every workspace in one request.
+  t.click(Button, label="全部启用")
+  t.frame()
+  assert_eq(calls.length(), 2)
+  assert_eq(field(field(Some(calls[1].1), "input"), "enabled"), Some(Json::boolean(true)))
+  assert_eq(field(field(Some(calls[1].1), "input"), "withheld"), Some(Json::array([])))
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On))
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "disable management modal supports rapid consecutive toggles of different switches while requests are in flight" {
+  let srv_enabled = @signals.signal(true)
+  let srv_withheld : @signals.Signal[Array[String]] = @signals.signal([])
+  let in_flight_doing = @signals.signal(false)
+  let pending : Array[(Json, (Result[Json, Json]) -> Unit)] = []
+  let sent_inputs : Array[Json] = []
+  let memberships_three : Json = {
+    "manages": true,
+    "workspaces": [
+      { "workspace": "ws1", "name": "星火工作室", "home": true, "mode": "full" },
+      { "workspace": "", "name": "个人", "home": false },
+      { "workspace": "", "name": "实验室", "home": false },
+    ],
+    "stationWorkspaces": [
+      { "workspace": "ws1", "name": "星火工作室", "home": true, "mode": "full" },
+      { "workspace": "ws2", "name": "个人", "home": false, "mode": "full" },
+      { "workspace": "ws3", "name": "实验室", "home": false, "mode": "full" },
+    ],
+  }
+  fn patch_cc(v : Json, en : Bool, wh : Array[String]) -> Json {
+    match v {
+      Object(o) if o.get("id") == Some(Json::string("cc")) && o.contains("available") => {
+        let p = o.copy()
+        p["enabled"] = Json::boolean(en)
+        p["checkTone"] = Json::string(if en { "green" } else { "neutral" })
+        p["checkText"] = Json::string(if en { "可用" } else { "已停用" })
+        if en && wh.length() > 0 {
+          p["withheld"] = Json::array(wh.map(Json::string))
+        } else {
+          p.remove("withheld")
+        }
+        p["serves"] = Json::boolean(en && !wh.contains("ws1"))
+        Json::object(p)
+      }
+      Object(o) => {
+        let p = o.copy()
+        for k, x in o {
+          p[k] = patch_cc(x, en, wh)
+        }
+        Json::object(p)
+      }
+      Array(a) => Json::array(a.map(fn(x) { patch_cc(x, en, wh) }))
+      _ => v
+    }
+  }
+  fn finish_next(ok : Bool) -> Unit {
+    let (params, done) = pending.remove(0)
+    in_flight_doing.set(pending.length() > 0)
+    if ok {
+      let input = field(Some(params), "input")
+      let next_en = if has(input, "enabled") { flag(input, "enabled") } else { @signals.untracked(fn() { srv_enabled.get() }) }
+      let next_wh = if !next_en {
+        []
+      } else if field(input, "withheld") is Some(Array(_)) {
+        strings(input, "withheld")
+      } else {
+        @signals.untracked(fn() { srv_withheld.get() })
+      }
+      srv_enabled.set(next_en)
+      srv_withheld.set(next_wh)
+      done(Ok(obj([])))
+    } else {
+      done(Err(obj([("message", Json::string("network failed"))])))
+    }
+    in_flight_doing.set(pending.length() > 0)
+  }
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        if name == "memberships" {
+          return { value: Some(memberships_three), version: 1, error: None }
+        }
+        if name == "doing" {
+          let list : Array[Json] = if in_flight_doing.get() {
+            [{ "call": "profile.put", "params": { "station": "ws1/st1", "id": "cc" } }]
+          } else {
+            []
+          }
+          return { value: Some({ "doing": Json::array(list) }), version: 1, error: None }
+        }
+        let r = s.topic(name, params).get().snapshot()
+        let en = srv_enabled.get()
+        let wh = srv_withheld.get()
+        { ..r, value: r.value.map(fn(v) { patch_cc(v, en, wh) }) }
+      },
+      call: fn(name, params, done) {
+        if name == "profile.put" {
+          sent_inputs.push(field(Some(params), "input").unwrap_or(obj([])))
+          pending.push((params, done))
+          in_flight_doing.set(true)
+        } else {
+          (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t.tap_text("可用 workspace")
+  presented_in(t)
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On))
+  assert_eq(t.get(Switch, label="实验室").check, Some(@view.Check::On))
+
+  // 1. Toggle ws1 OFF -> Req 1 in flight, all other switches remain enabled & interactive (no loading lock).
+  t.click(Switch, label="星火工作室")
+  t.frame()
+  assert_eq(sent_inputs.length(), 1)
+  assert_eq(field(Some(sent_inputs[0]), "withheld"), Some(Json::array([Json::string("ws1")])))
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
+  assert_false(t.get(Switch, label="星火工作室").disabled, msg="toggled switch stays interactive")
+  assert_false(t.get(Switch, label="个人").disabled, msg="other switch must not be blocked by loading")
+  assert_false(t.get(Switch, label="实验室").disabled, msg="third switch must not be blocked by loading")
+
+  // 2. While Req 1 is STILL in flight, rapidly toggle ws2 OFF then ws3 OFF.
+  t.click(Switch, label="个人")
+  t.frame()
+  assert_eq(sent_inputs.length(), 1, msg="queued while Req 1 is in flight (no overlapping RPC)")
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="实验室").check, Some(@view.Check::On))
+  t.click(Switch, label="实验室")
+  t.frame()
+  assert_eq(sent_inputs.length(), 1, msg="still serialized behind Req 1")
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="实验室").check, Some(@view.Check::Off))
+  assert_false(t.get(Button, label="全部启用").disabled, msg="optimistic collapse enables enable-all immediately")
+  assert_true(t.get(Button, label="全部停用").disabled, msg="optimistic collapse disables disable-all immediately")
+
+  // 3. Req 1 returns (server only has ws1 withheld): ws2 & ws3 must NOT flicker back on, and Req 2 coalesces ws2+ws3 -> global disable.
+  finish_next(true)
+  t.frame()
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off), msg="ws2 must not flicker back on when Req 1 resolves")
+  assert_eq(t.get(Switch, label="实验室").check, Some(@view.Check::Off), msg="ws3 must not flicker back on when Req 1 resolves")
+  assert_eq(sent_inputs.length(), 2, msg="coalesced follow-up dispatched once Req 1 settled")
+  assert_eq(field(Some(sent_inputs[1]), "enabled"), Some(Json::boolean(false)))
+  assert_eq(field(Some(sent_inputs[1]), "withheld"), Some(Json::array([])))
+  finish_next(true)
+  t.frame()
+  assert_eq(pending.length(), 0)
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="实验室").check, Some(@view.Check::Off))
+
+  // 4. From globally disabled, rapidly turn ON ws1 then ws2 while Req 3 is in flight.
+  t.click(Switch, label="星火工作室")
+  t.frame()
+  assert_eq(sent_inputs.length(), 3)
+  assert_eq(field(Some(sent_inputs[2]), "enabled"), Some(Json::boolean(true)))
+  assert_eq(field(Some(sent_inputs[2]), "withheld"), Some(Json::array([Json::string("ws2"), Json::string("ws3")])))
+  t.click(Switch, label="个人")
+  t.frame()
+  assert_eq(sent_inputs.length(), 3)
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On))
+  assert_eq(t.get(Switch, label="实验室").check, Some(@view.Check::Off))
+  finish_next(true)
+  t.frame()
+  assert_eq(sent_inputs.length(), 4)
+  assert_eq(field(Some(sent_inputs[3]), "enabled"), None, msg="profile is already enabled after Req 3, so Req 4 sends withheld only")
+  assert_eq(field(Some(sent_inputs[3]), "withheld"), Some(Json::array([Json::string("ws3")])))
+  finish_next(true)
+  t.frame()
+  assert_eq(pending.length(), 0)
+
+  // 5. Toggle ws3 ON -> OFF -> ON while Req 5 is in flight: final desired equals Req 5, so no redundant Req 6.
+  t.click(Switch, label="实验室")
+  t.frame()
+  assert_eq(sent_inputs.length(), 5)
+  assert_eq(field(Some(sent_inputs[4]), "withheld"), Some(Json::array([])))
+  t.click(Switch, label="实验室")
+  t.frame()
+  t.click(Switch, label="实验室")
+  t.frame()
+  finish_next(true)
+  t.frame()
+  assert_eq(sent_inputs.length(), 5, msg="no redundant request when desired matches confirmed state")
+  assert_eq(pending.length(), 0)
+
+  // 6. Failure rolls back optimistic switches to confirmed server state and unlocks queue.
+  t.click(Switch, label="星火工作室")
+  t.frame()
+  t.click(Switch, label="个人")
+  t.frame()
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+  assert_eq(sent_inputs.length(), 6)
+  finish_next(false)
+  t.frame()
+  assert_eq(pending.length(), 0)
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="rolls back to confirmed server state on error")
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On), msg="queued switch also rolls back on error")
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "non-manager profile overflow menu hides bare disable and enable items" {
+  let memberships_member : Json = { "manages": false, "loading": false, "canJoin": false, "workspaces": [] }
+  fn as_member(v : Json) -> Json {
+    match v {
+      Object(o) if o.contains("role") && o.get("role") == Some(Json::string("owner")) => {
+        let p = o.copy()
+        p["role"] = Json::string("member")
+        Json::object(p)
+      }
+      _ => v
+    }
+  }
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        if name == "memberships" {
+          return { value: Some(memberships_member), version: 1, error: None }
+        }
+        let r = s.topic(name, params).get().snapshot()
+        if name == "workspace" {
+          { ..r, value: r.value.map(as_member) }
+        } else {
+          r
+        }
+      },
+    }
+  })
+  assert_true(t.find("可用 workspace") is None, msg="non-manager does not see available workspaces row")
+  t.click(Button, label="更多")
+  presented_in(t)
+  assert_true(t.query(MenuItem, label="管理启停") is None, msg="non-manager cannot open disable management")
+  assert_true(t.query(MenuItem, label="停用") is None, msg="non-manager cannot see bare Disable fallback")
+  assert_true(t.query(MenuItem, label="启用") is None, msg="non-manager cannot see bare Enable fallback")
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "legacy station without profileWithheld keeps workspace switches reflecting workspaces while disabled" {
+  let srv_ws : @signals.Signal[Array[String]] = @signals.signal([])
+  let sent_inputs : Array[Json] = []
+  let memberships_legacy : Json = {
+    "manages": true,
+    "workspaces": [
+      { "workspace": "ws1", "name": "星火工作室", "home": true, "mode": "full" },
+      { "workspace": "", "name": "个人", "home": false },
+    ],
+    "stationWorkspaces": [
+      { "workspace": "ws1", "name": "星火工作室", "home": true, "mode": "full" },
+      { "workspace": "ws2", "name": "个人", "home": false, "mode": "full" },
+    ],
+  }
+  fn patch_legacy(v : Json, ws_list : Array[String]) -> Json {
+    match v {
+      Object(o) => {
+        let p = o.copy()
+        if o.contains("profileWithheld") {
+          p["profileWithheld"] = Json::boolean(false)
+        }
+        if o.get("id") == Some(Json::string("cc")) && o.contains("available") {
+          p["enabled"] = Json::boolean(false)
+          p["checkTone"] = Json::string("neutral")
+          p["checkText"] = Json::string("已停用")
+          p["workspaces"] = Json::array(ws_list.map(Json::string))
+          p.remove("withheld")
+        }
+        for k, x in o {
+          if k != "profileWithheld" && k != "enabled" && k != "workspaces" {
+            p[k] = patch_legacy(x, ws_list)
+          }
+        }
+        Json::object(p)
+      }
+      Array(a) => Json::array(a.map(fn(x) { patch_legacy(x, ws_list) }))
+      _ => v
+    }
+  }
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        if name == "memberships" {
+          return { value: Some(memberships_legacy), version: 1, error: None }
+        }
+        let r = s.topic(name, params).get().snapshot()
+        let ws_list = srv_ws.get()
+        { ..r, value: r.value.map(fn(v) { patch_legacy(v, ws_list) }) }
+      },
+      call: fn(name, params, done) {
+        if name == "profile.put" {
+          let input = field(Some(params), "input").unwrap_or(obj([]))
+          sent_inputs.push(input)
+          srv_ws.set(strings(Some(input), "workspaces"))
+          done(Ok(obj([])))
+        } else {
+          (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+  assert_true(t.find("可用 workspace") is None, msg="legacy station keeps bottom Workspace section")
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+  // Tapping the legacy switch while globally disabled updates workspaces and reflects On (not stuck Off).
+  t.click(Switch, label="个人")
+  t.frame()
+  assert_eq(sent_inputs.length(), 1)
+  assert_eq(field(Some(sent_inputs[0]), "workspaces"), Some(Json::array([Json::string("ws2")])))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On), msg="legacy switch turns on even while profile is globally disabled")
+  // Tapping again turns it back off.
+  t.click(Switch, label="个人")
+  t.frame()
+  assert_eq(sent_inputs.length(), 2)
+  assert_eq(field(Some(sent_inputs[1]), "workspaces"), Some(Json::array([])))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "disable modal keeps optimistic switch state after put succeeds until SSE overview catches up" {
+  let srv_enabled = @signals.signal(true)
+  let srv_withheld : @signals.Signal[Array[String]] = @signals.signal([])
+  let sent_inputs : Array[Json] = []
+  let memberships_two : Json = {
+    "manages": true,
+    "workspaces": [
+      { "workspace": "ws1", "name": "星火工作室", "home": true, "mode": "full" },
+      { "workspace": "", "name": "个人", "home": false },
+    ],
+    "stationWorkspaces": [
+      { "workspace": "ws1", "name": "星火工作室", "home": true, "mode": "full" },
+      { "workspace": "ws2", "name": "个人", "home": false, "mode": "full" },
+    ],
+  }
+  fn patch_cc(v : Json, en : Bool, wh : Array[String]) -> Json {
+    match v {
+      Object(o) if o.get("id") == Some(Json::string("cc")) && o.contains("available") => {
+        let p = o.copy()
+        p["enabled"] = Json::boolean(en)
+        p["checkTone"] = Json::string(if en { "green" } else { "neutral" })
+        p["checkText"] = Json::string(if en { "可用" } else { "已停用" })
+        if en && wh.length() > 0 {
+          p["withheld"] = Json::array(wh.map(Json::string))
+        } else {
+          p.remove("withheld")
+        }
+        p["serves"] = Json::boolean(en && !wh.contains("ws1"))
+        Json::object(p)
+      }
+      Object(o) => {
+        let p = o.copy()
+        for k, x in o {
+          p[k] = patch_cc(x, en, wh)
+        }
+        Json::object(p)
+      }
+      Array(a) => Json::array(a.map(fn(x) { patch_cc(x, en, wh) }))
+      _ => v
+    }
+  }
+  let srv_ver = @signals.signal(1)
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        if name == "memberships" {
+          return { value: Some(memberships_two), version: 1, error: None }
+        }
+        let r = s.topic(name, params).get().snapshot()
+        let en = srv_enabled.get()
+        let wh = srv_withheld.get()
+        { ..r, version: r.version + srv_ver.get(), value: r.value.map(fn(v) { patch_cc(v, en, wh) }) }
+      },
+      call: fn(name, params, done) {
+        if name == "profile.put" {
+          sent_inputs.push(field(Some(params), "input").unwrap_or(obj([])))
+          // Pion returns `{id, profile}` without mutating overview immediately; SSE arrives later.
+          done(Ok({ "id": "cc", "profile": { "id": "cc" } }))
+        } else {
+          (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t.tap_text("可用 workspace")
+  presented_in(t)
+  // 1. Toggle ws1 OFF -> Pion returns Ok immediately, overview has NOT updated yet. Switch must NOT flick back On.
+  t.click(Switch, label="星火工作室")
+  t.frame()
+  assert_eq(sent_inputs.length(), 1)
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off), msg="switch stays Off while awaiting SSE overview")
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On))
+
+  // 2. Toggle ws2 OFF before SSE arrives -> collapses to global disable using awaiting state (not stale overview).
+  t.click(Switch, label="个人")
+  t.frame()
+  assert_eq(sent_inputs.length(), 2)
+  assert_eq(field(Some(sent_inputs[1]), "enabled"), Some(Json::boolean(false)))
+  assert_eq(field(Some(sent_inputs[1]), "withheld"), Some(Json::array([])))
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+
+  // 3. Re-enable ws1 BEFORE SSE arrives -> sends enabled: true because awaiting state is disabled.
+  t.click(Switch, label="星火工作室")
+  t.frame()
+  assert_eq(sent_inputs.length(), 3)
+  assert_eq(field(Some(sent_inputs[2]), "enabled"), Some(Json::boolean(true)))
+  assert_eq(field(Some(sent_inputs[2]), "withheld"), Some(Json::array([Json::string("ws2")])))
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On))
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+
+  // 4. Fail open on coalesced remote SSE: another device disables the profile so overview never matches
+  //    our sent `{enabled: true, withheld: ["ws2"]}`. The next overview update clears `awaiting` immediately.
+  srv_enabled.set(false)
+  srv_withheld.set([])
+  srv_ver.set(2)
+  t.frame()
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off), msg="coalesced remote SSE clears awaiting and applies")
+  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::Off))
+
+  // 5. Fail open when a workspace leaves and `profilesView` filters it out: overview version advances even
+  //    though the profile's `(enabled, withheld)` matches the pre-put snapshot, clearing `awaiting`.
+  srv_enabled.set(true)
+  srv_withheld.set([])
+  srv_ver.set(3)
+  t.frame()
+  t.click(Switch, label="星火工作室")
+  t.frame()
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off), msg="holds optimistic Off until next overview arrives")
+  srv_ver.set(4)
+  t.frame()
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="next overview update clears awaiting even if filtered profile state matches pre-put snapshot")
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "modern and legacy profile editors toggle peer workspace via stationWorkspaces even when cloud display workspaces omit peer id and mode" {
+  // 1) Modern profileWithheld editor: toggle peer workspace ws2 off -> withheld: ["ws2"].
+  let modern_calls : Array[(String, Json)] = []
+  let tm = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
+    {
+      ..s,
+      call: fn(name, params, done) {
+        modern_calls.push((name, params))
+        (s.call)(name, params, done)
+      },
+    }
+  })
+  tm.tap_text("可用 workspace")
+  presented_in(tm)
+  assert_eq(tm.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="modern home switch starts on")
+  assert_eq(tm.get(Switch, label="个人").check, Some(@view.Check::On), msg="modern peer switch starts on despite minimal cloud workspaces")
+  tm.click(Switch, label="个人")
+  tm.frame()
+  assert_eq(modern_calls.length(), 1)
+  assert_eq(modern_calls[0].0, "profile.put")
+  assert_eq(field(field(Some(modern_calls[0].1), "input"), "withheld"), Some(Json::array([Json::string("ws2")])))
+  assert_eq(tm.get(Switch, label="个人").check, Some(@view.Check::Off), msg="modern peer switch toggled off")
+  assert_eq(tm.audit(), [])
+
+  // 2) Legacy editor (no profileWithheld): joined peer workspace ws2 (already enabled on cc) still appears and can be turned off via input.workspaces.
+  let legacy_calls : Array[(String, Json)] = []
+  let tl = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, over=fn(s) {
+    {
+      ..s,
+      call: fn(name, params, done) {
+        legacy_calls.push((name, params))
+        done(Ok(obj([])))
+      },
+    }
+  })
+  assert_eq(tl.get(Switch, label="个人").check, Some(@view.Check::On), msg="legacy joined peer switch shown from stationWorkspaces")
+  tl.click(Switch, label="个人")
+  tl.frame()
+  assert_eq(legacy_calls.length(), 1)
+  assert_eq(legacy_calls[0].0, "profile.put")
+  assert_eq(field(field(Some(legacy_calls[0].1), "input"), "workspaces"), Some(Json::array([])))
+  assert_eq(tl.audit(), [])
+
+  // 3) Display-only memberships without stationWorkspaces never masquerade as editable peer switches.
+  let td = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "memberships" {
+          {
+            value: Some({
+              "manages": true,
+              "loading": false,
+              "canJoin": true,
+              "workspaces": [
+                { "workspace": "ws1", "name": "星火工作室", "home": true, "here": true, "mode": "full" },
+                { "workspace": "", "name": "个人", "home": false, "here": false },
+              ],
+            }),
+            error: None,
+            version: 1,
+          }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      },
+    }
+  })
+  assert_true(td.find("可用 workspace") is None, msg="display-only rows without stationWorkspaces do not show available workspaces row")
+  assert_true(td.query(Switch, label="个人") is None, msg="display-only rows without stationWorkspaces do not render peer switch")
+  assert_eq(td.audit(), [])
 }

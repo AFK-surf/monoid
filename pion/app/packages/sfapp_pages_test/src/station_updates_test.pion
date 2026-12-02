@@ -2,7 +2,7 @@
 // source: station_updates_test.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -15,6 +15,7 @@ import "sfapptest"
 import "sfbase"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 
 // The stations' newer releases waiting for this person (sfpages station_updates.mbt): a key beside the app's own update
@@ -127,4 +128,190 @@ test "the downloaded app update and its action remain readable in the combined l
     t.click(.Button, label="重启更新")
     { let __mbt_aa_5093 = t.update_asked().contains("apply"); let __mbt_aa_5094 : String = "\{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.update_asked(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5093) { panic("assertion failed at station_updates_test.mbt:109: " + __mbt_aa_5094) } }
   }
+}
+
+///|
+test "全部更新 updates every updatable station at once, skips those already updating, and disables while in flight" {
+  for win in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let (w, h, platform) = win
+    let at = "\{mbt_compat::double_to_string(w)}"
+    sfapp::new_run()
+    let base = sffixture::fixture("home-station-updates")
+    let calls : Array[sfapptest::Made] = []
+    let in_flight : signals::Signal[Array[mbt_compat::MbtJson]] = signals::signal([])
+    let src : sfbase::Source = { let __mbt_su_b_5095 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+      if name == "doing" {
+        let cur = in_flight.get()
+        sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array(cur))]))), error: Option::None, version: cur.length() }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    }, topic_key: __mbt_su_b_5095.topic_key, topic_keyed: __mbt_su_b_5095.topic_keyed, topic_scope: __mbt_su_b_5095.topic_scope, topic_alive: __mbt_su_b_5095.topic_alive, topic_lease_own: __mbt_su_b_5095.topic_lease_own, waits: __mbt_su_b_5095.waits, generation: __mbt_su_b_5095.generation, call: fn(name, params, done) {
+      calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: done })
+      if name == "software.update" {
+        let next = in_flight.get().copy()
+        next.push(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("call", mbt_compat::MbtJson::String(name)), ("params", params), ("stage", mbt_compat::MbtJson::String("running"))])))
+        in_flight.set(next)
+      } else {
+        (base.call)(name, params, done)
+      }
+    }, call_bytes: __mbt_su_b_5095.call_bytes, read_bytes: __mbt_su_b_5095.read_bytes, read_going: __mbt_su_b_5095.read_going, stream: __mbt_su_b_5095.stream, cancel: __mbt_su_b_5095.cancel, sign_in: __mbt_su_b_5095.sign_in, signing_in: __mbt_su_b_5095.signing_in, sign_in_step: __mbt_su_b_5095.sign_in_step, picture: __mbt_su_b_5095.picture, picture_waits: __mbt_su_b_5095.picture_waits, fatal: __mbt_su_b_5095.fatal, file: __mbt_su_b_5095.file, poster: __mbt_su_b_5095.poster, draft_picture: __mbt_su_b_5095.draft_picture, images: __mbt_su_b_5095.images, now: __mbt_su_b_5095.now, leave: __mbt_su_b_5095.leave, release: __mbt_su_b_5095.release, refresh: __mbt_su_b_5095.refresh, read_only: __mbt_su_b_5095.read_only, reads_ahead: __mbt_su_b_5095.reads_ahead, asks_devices: __mbt_su_b_5095.asks_devices, asks_outline: __mbt_su_b_5095.asks_outline, switches_ahead: __mbt_su_b_5095.switches_ahead, asks_station_updates: __mbt_su_b_5095.asks_station_updates, asks_station_move: __mbt_su_b_5095.asks_station_move, asks_station_workspaces: __mbt_su_b_5095.asks_station_workspaces, asks_terminals: __mbt_su_b_5095.asks_terminals, asks_agent_rates: __mbt_su_b_5095.asks_agent_rates, swr_views: __mbt_su_b_5095.swr_views, gates_opens: __mbt_su_b_5095.gates_opens } }
+    let core = sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" })
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp_pages_test/station_updates_test.mbt:144:13-144:91@stillfail")
+    t.run_for(ui::move_most_ms)
+    let read = fn() { sfpages::station_updates_now(core, "ws1") }
+    ignore(read())
+    t.frame()
+    let listed = settings::items(read(), "items")
+    let expected = mbt_compat::arr_map(mbt_compat::arr_filter(listed, fn(s) { settings::flag(Some(s), "canUpdate") }), fn(s) { settings::text(Some(s), "station") })
+    { let __mbt_aa_5096 = expected.length() >= 2; let __mbt_aa_5097 : String = "\{at}: expected at least 2 updatable stations, got \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = expected; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5096) { panic("assertion failed at station_updates_test.mbt:151: " + __mbt_aa_5097) } }
+    let waiting = mbt_compat::arr_filter(listed, fn(s) { settings::text(Some(s), "state") != "updating" }).length()
+    let key = mbt_compat::opt_unwrap(t.query(.Button, label="\{waiting} 台 station 有新版本"))
+    let (kx, ky, kw, kh) = key.rect
+    t.tap(kx + kw / 2.0, ky + kh / 2.0)
+    t.run_for(ui::move_most_ms)
+    let before_btn = t.query(.Button, label="全部更新")
+    { let __mbt_aa_5098 = before_btn is Some(_); let __mbt_aa_5099 : String = at; if !(__mbt_aa_5098) { panic("assertion failed at station_updates_test.mbt:158: " + __mbt_aa_5099) } }
+    { let __mbt_aa_5100 = !mbt_compat::opt_unwrap(before_btn).disabled; let __mbt_aa_5101 : String = "\{at}: 全部更新 should be enabled before clicking"; if !(__mbt_aa_5100) { panic("assertion failed at station_updates_test.mbt:159: " + __mbt_aa_5101) } }
+    t.click(.Button, label="全部更新")
+    t.frame()
+    let asked = mbt_compat::arr_filter(calls, fn(c) { c.name == "software.update" })
+    let asked_stations = mbt_compat::arr_map(asked, fn(c) { settings::text(Some(c.params), "station") })
+    { let __mbt_aa_5102 = asked_stations; let __mbt_aa_5103 = expected; let __mbt_aa_5104 : String = at; if !(__mbt_aa_5102 == __mbt_aa_5103) { panic("assert_eq failed at station_updates_test.mbt:164" + ": " + __mbt_aa_5104) } }
+    for c in asked {
+      { let __mbt_aa_5105 = settings::text(Some(c.params), "id"); let __mbt_aa_5106 = "station"; let __mbt_aa_5107 : String = at; if !(__mbt_aa_5105 == __mbt_aa_5106) { panic("assert_eq failed at station_updates_test.mbt:166" + ": " + __mbt_aa_5107) } }
+    }
+    // (once every updatable station's call is in flight, 全部更新 is disabled and pressing again sends no duplicate)
+    let after_btn = mbt_compat::opt_unwrap(t.query(.Button, label="全部更新"))
+    { let __mbt_aa_5108 = after_btn.disabled; let __mbt_aa_5109 : String = "\{at}: 全部更新 should disable while in flight"; if !(__mbt_aa_5108) { panic("assertion failed at station_updates_test.mbt:170: " + __mbt_aa_5109) } }
+  }
+}
+
+///|
+test "combined app and station dialog updates stations first, preserves barrier across reopen and partial failure, and disables client row" {
+  sfapp::new_run()
+  let base = sffixture::fixture("station-updates-app")
+  let calls : Array[sfapptest::Made] = []
+  let in_flight : signals::Signal[Array[mbt_compat::MbtJson]] = signals::signal([])
+  let remove_in_flight = fn(station : String) {
+    in_flight.set(mbt_compat::arr_filter(in_flight.get(), fn(d) { settings::text(settings::field(Some(d), "params"), "station") != station }))
+  }
+  let src : sfbase::Source = { let __mbt_su_b_5110 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    if name == "doing" {
+      let cur = in_flight.get()
+      sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array(cur))]))), error: Option::None, version: cur.length() }
+    } else {
+      (base.topic_read)(name, params)
+    }
+  }, topic_key: __mbt_su_b_5110.topic_key, topic_keyed: __mbt_su_b_5110.topic_keyed, topic_scope: __mbt_su_b_5110.topic_scope, topic_alive: __mbt_su_b_5110.topic_alive, topic_lease_own: __mbt_su_b_5110.topic_lease_own, waits: __mbt_su_b_5110.waits, generation: __mbt_su_b_5110.generation, call: fn(name, params, done) {
+    let wrapped = fn(r : Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) {
+      if name == "software.update" {
+        remove_in_flight(settings::text(Some(params), "station"))
+      }
+      done(r)
+    }
+    calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: wrapped })
+    if name == "software.update" {
+      let next = in_flight.get().copy()
+      next.push(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("call", mbt_compat::MbtJson::String(name)), ("params", params), ("stage", mbt_compat::MbtJson::String("running"))])))
+      in_flight.set(next)
+    } else {
+      (base.call)(name, params, done)
+    }
+  }, call_bytes: __mbt_su_b_5110.call_bytes, read_bytes: __mbt_su_b_5110.read_bytes, read_going: __mbt_su_b_5110.read_going, stream: __mbt_su_b_5110.stream, cancel: __mbt_su_b_5110.cancel, sign_in: __mbt_su_b_5110.sign_in, signing_in: __mbt_su_b_5110.signing_in, sign_in_step: __mbt_su_b_5110.sign_in_step, picture: __mbt_su_b_5110.picture, picture_waits: __mbt_su_b_5110.picture_waits, fatal: __mbt_su_b_5110.fatal, file: __mbt_su_b_5110.file, poster: __mbt_su_b_5110.poster, draft_picture: __mbt_su_b_5110.draft_picture, images: __mbt_su_b_5110.images, now: __mbt_su_b_5110.now, leave: __mbt_su_b_5110.leave, release: __mbt_su_b_5110.release, refresh: __mbt_su_b_5110.refresh, read_only: __mbt_su_b_5110.read_only, reads_ahead: __mbt_su_b_5110.reads_ahead, asks_devices: __mbt_su_b_5110.asks_devices, asks_outline: __mbt_su_b_5110.asks_outline, switches_ahead: __mbt_su_b_5110.switches_ahead, asks_station_updates: __mbt_su_b_5110.asks_station_updates, asks_station_move: __mbt_su_b_5110.asks_station_move, asks_station_workspaces: __mbt_su_b_5110.asks_station_workspaces, asks_terminals: __mbt_su_b_5110.asks_terminals, asks_agent_rates: __mbt_su_b_5110.asks_agent_rates, swr_views: __mbt_su_b_5110.swr_views, gates_opens: __mbt_su_b_5110.gates_opens } }
+  sfapp::open_fixture_over("station-updates-app", src)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/station_updates_test.mbt:211:11-211:101@stillfail")
+  t.frame()
+  t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-beta-0.1.5640.apk\",\"away\":false}")
+  t.run_for(ui::move_most_ms)
+  let btn = t.query(.Button, label="全部更新")
+  { let __mbt_aa_5111 = btn is Some(_); let __mbt_aa_5112 : String = t.semantics_dump(); if !(__mbt_aa_5111) { panic("assertion failed at station_updates_test.mbt:216: " + __mbt_aa_5112) } }
+  { let __mbt_aa_5113 = !mbt_compat::opt_unwrap(btn).disabled; if !(__mbt_aa_5113) { panic("assertion failed at station_updates_test.mbt:217: expected true") } }
+  t.click(.Button, label="全部更新")
+  t.frame()
+  let asked = mbt_compat::arr_filter(calls, fn(c) { c.name == "software.update" })
+  { let __mbt_aa_5114 = asked.length(); let __mbt_aa_5115 = 2; if !(__mbt_aa_5114 == __mbt_aa_5115) { panic("assert_eq failed at station_updates_test.mbt:221") } }
+  // (app restart must not run while station update calls are still in flight; both footer and client row disable)
+  { let __mbt_aa_5116 = !t.update_asked().contains("apply"); let __mbt_aa_5117 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.update_asked(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5116) { panic("assertion failed at station_updates_test.mbt:223: " + __mbt_aa_5117) } }
+  { let __mbt_aa_5118 = mbt_compat::opt_unwrap(t.query(.Button, label="全部更新")).disabled; if !(__mbt_aa_5118) { panic("assertion failed at station_updates_test.mbt:224: expected true") } }
+  { let __mbt_aa_5119 = mbt_compat::opt_unwrap(t.query(.Button, label="重启更新")).disabled; if !(__mbt_aa_5119) { panic("assertion failed at station_updates_test.mbt:225: expected true") } }
+  // (P1 #2: S2 fails and leaves in_flight while S1 is still in flight — button must stay disabled)
+  (asked[1].done)(Err(mbt_compat::MbtJson::String("timeout")))
+  t.frame()
+  { let __mbt_aa_5120 = !t.update_asked().contains("apply"); let __mbt_aa_5121 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.update_asked(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5120) { panic("assertion failed at station_updates_test.mbt:229: " + __mbt_aa_5121) } }
+  { let __mbt_aa_5122 = mbt_compat::opt_unwrap(t.query(.Button, label="全部更新")).disabled; if !(__mbt_aa_5122) { panic("assertion failed at station_updates_test.mbt:230: expected true") } }
+  { let __mbt_aa_5123 = mbt_compat::opt_unwrap(t.query(.Button, label="重启更新")).disabled; if !(__mbt_aa_5123) { panic("assertion failed at station_updates_test.mbt:231: expected true") } }
+  // (P1 #1: close and reopen dialog while S1 is still in flight — barrier must survive)
+  let close_btn = t.query(.Button, label="关闭")
+  { let __mbt_aa_5124 = close_btn is Some(_); let __mbt_aa_5125 : String = "close: " + t.semantics_dump(); if !(__mbt_aa_5124) { panic("assertion failed at station_updates_test.mbt:234: " + __mbt_aa_5125) } }
+  t.click(.Button, label="关闭")
+  t.run_for(ui::move_most_ms)
+  let reopen = t.query(.Button, label="重启更新")
+  { let __mbt_aa_5126 = reopen is Some(_); let __mbt_aa_5127 : String = "reopen: " + t.semantics_dump(); if !(__mbt_aa_5126) { panic("assertion failed at station_updates_test.mbt:238: " + __mbt_aa_5127) } }
+  let (rx, ry, rw, rh) = mbt_compat::opt_unwrap(reopen).rect
+  t.tap(rx + rw / 2.0, ry + rh / 2.0)
+  t.run_for(ui::move_most_ms)
+  { let __mbt_aa_5128 = t.query(.Button, label="全部更新") is Some(_); let __mbt_aa_5129 : String = "reopened: " + t.semantics_dump(); if !(__mbt_aa_5128) { panic("assertion failed at station_updates_test.mbt:242: " + __mbt_aa_5129) } }
+  { let __mbt_aa_5130 = mbt_compat::opt_unwrap(t.query(.Button, label="全部更新")).disabled; if !(__mbt_aa_5130) { panic("assertion failed at station_updates_test.mbt:243: expected true") } }
+  { let __mbt_aa_5131 = mbt_compat::opt_unwrap(t.query(.Button, label="重启更新")).disabled; if !(__mbt_aa_5131) { panic("assertion failed at station_updates_test.mbt:244: expected true") } }
+  // (S1 settles — all station updates are now done, so app update fires once)
+  (asked[0].done)(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
+  t.frame()
+  { let __mbt_aa_5132 = t.update_asked().contains("apply"); let __mbt_aa_5133 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.update_asked(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5132) { panic("assertion failed at station_updates_test.mbt:248: " + __mbt_aa_5133) } }
+}
+
+///|
+test "全部更新 waits for station updates already started from individual row buttons before updating the client" {
+  sfapp::new_run()
+  let base = sffixture::fixture("station-updates-app")
+  let calls : Array[sfapptest::Made] = []
+  let in_flight : signals::Signal[Array[mbt_compat::MbtJson]] = signals::signal([])
+  let remove_in_flight = fn(station : String) {
+    in_flight.set(mbt_compat::arr_filter(in_flight.get(), fn(d) { settings::text(settings::field(Some(d), "params"), "station") != station }))
+  }
+  let src : sfbase::Source = { let __mbt_su_b_5134 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    if name == "doing" {
+      let cur = in_flight.get()
+      sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array(cur))]))), error: Option::None, version: cur.length() }
+    } else {
+      (base.topic_read)(name, params)
+    }
+  }, topic_key: __mbt_su_b_5134.topic_key, topic_keyed: __mbt_su_b_5134.topic_keyed, topic_scope: __mbt_su_b_5134.topic_scope, topic_alive: __mbt_su_b_5134.topic_alive, topic_lease_own: __mbt_su_b_5134.topic_lease_own, waits: __mbt_su_b_5134.waits, generation: __mbt_su_b_5134.generation, call: fn(name, params, done) {
+    let wrapped = fn(r : Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) {
+      if name == "software.update" {
+        remove_in_flight(settings::text(Some(params), "station"))
+      }
+      done(r)
+    }
+    calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: wrapped })
+    if name == "software.update" {
+      let next = in_flight.get().copy()
+      next.push(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("call", mbt_compat::MbtJson::String(name)), ("params", params), ("stage", mbt_compat::MbtJson::String("running"))])))
+      in_flight.set(next)
+    } else {
+      (base.call)(name, params, done)
+    }
+  }, call_bytes: __mbt_su_b_5134.call_bytes, read_bytes: __mbt_su_b_5134.read_bytes, read_going: __mbt_su_b_5134.read_going, stream: __mbt_su_b_5134.stream, cancel: __mbt_su_b_5134.cancel, sign_in: __mbt_su_b_5134.sign_in, signing_in: __mbt_su_b_5134.signing_in, sign_in_step: __mbt_su_b_5134.sign_in_step, picture: __mbt_su_b_5134.picture, picture_waits: __mbt_su_b_5134.picture_waits, fatal: __mbt_su_b_5134.fatal, file: __mbt_su_b_5134.file, poster: __mbt_su_b_5134.poster, draft_picture: __mbt_su_b_5134.draft_picture, images: __mbt_su_b_5134.images, now: __mbt_su_b_5134.now, leave: __mbt_su_b_5134.leave, release: __mbt_su_b_5134.release, refresh: __mbt_su_b_5134.refresh, read_only: __mbt_su_b_5134.read_only, reads_ahead: __mbt_su_b_5134.reads_ahead, asks_devices: __mbt_su_b_5134.asks_devices, asks_outline: __mbt_su_b_5134.asks_outline, switches_ahead: __mbt_su_b_5134.switches_ahead, asks_station_updates: __mbt_su_b_5134.asks_station_updates, asks_station_move: __mbt_su_b_5134.asks_station_move, asks_station_workspaces: __mbt_su_b_5134.asks_station_workspaces, asks_terminals: __mbt_su_b_5134.asks_terminals, asks_agent_rates: __mbt_su_b_5134.asks_agent_rates, swr_views: __mbt_su_b_5134.swr_views, gates_opens: __mbt_su_b_5134.gates_opens } }
+  sfapp::open_fixture_over("station-updates-app", src)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/station_updates_test.mbt:288:11-288:101@stillfail")
+  t.frame()
+  t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-beta-0.1.5640.apk\",\"away\":false}")
+  t.run_for(ui::move_most_ms)
+  // Start both updatable stations via their own row buttons first (更新 + 重试)
+  t.click(.Button, label="更新")
+  t.click(.Button, label="重试")
+  t.frame()
+  let asked = mbt_compat::arr_filter(calls, fn(c) { c.name == "software.update" })
+  { let __mbt_aa_5135 = asked.length(); let __mbt_aa_5136 = 2; if !(__mbt_aa_5135 == __mbt_aa_5136) { panic("assert_eq failed at station_updates_test.mbt:297") } }
+  // Now updatable() is empty, only the client row is actionable — pressing 全部更新 must still wait for both stations
+  t.click(.Button, label="全部更新")
+  t.frame()
+  { let __mbt_aa_5137 = !t.update_asked().contains("apply"); let __mbt_aa_5138 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.update_asked(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5137) { panic("assertion failed at station_updates_test.mbt:301: " + __mbt_aa_5138) } }
+  { let __mbt_aa_5139 = mbt_compat::opt_unwrap(t.query(.Button, label="全部更新")).disabled; if !(__mbt_aa_5139) { panic("assertion failed at station_updates_test.mbt:302: expected true") } }
+  (asked[0].done)(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
+  t.frame()
+  { let __mbt_aa_5140 = !t.update_asked().contains("apply"); let __mbt_aa_5141 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.update_asked(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5140) { panic("assertion failed at station_updates_test.mbt:305: " + __mbt_aa_5141) } }
+  (asked[1].done)(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
+  t.frame()
+  { let __mbt_aa_5142 = t.update_asked().contains("apply"); let __mbt_aa_5143 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.update_asked(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5142) { panic("assertion failed at station_updates_test.mbt:308: " + __mbt_aa_5143) } }
 }

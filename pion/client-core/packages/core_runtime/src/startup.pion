@@ -119,6 +119,7 @@ fn start_runtime(dir : String, origin : String) -> Int {
   core.utc_offset_min = pion_core_utc_offset_min(pion_core_wall_now_ms())
   seed_core_prefs(db, prefs_map, core)
   wire_core_storage(core, sh, prefs_map)
+  wire_drive_kept(core, sh)
   if origin.length() > 0 {
     core.set_cloud_origin(origin)
   }
@@ -126,6 +127,8 @@ fn start_runtime(dir : String, origin : String) -> Int {
     core.membership.set_unauthenticated(true)
   } else {
     mount_startup_account(core, sh, db, prefs_map, accounts)
+    // (what the account asked and had not saved when the core last stopped goes on)
+    core.downloads_resume()
   }
   let sess = new_runtime_session(
     dir,
@@ -362,6 +365,15 @@ fn seed_core_prefs(db : sql::Sql, prefs_map : Map[String, base_codec::Json], cor
 
 /// Keep device prefs and the host purge mirror in host storage.
 fn wire_core_storage(core : sync::ClientCore, sh : shell::Shell, prefs_map : Map[String, base_codec::Json]) -> Unit {
+  // The device's `choice` record (`device/choice`, whole, as the TypeScript core keeps it): read once, written as a
+  // model's choice changes it.
+  match read_storage_json(sh, "device/choice") {
+    Some(doc) => core.set_device_choice(doc)
+    None => ()
+  }
+  core.set_on_device_choice_saved(fn(doc : base_codec::Json) -> Result[Unit, String] {
+    write_storage_json(sh, "device/choice", doc)
+  })
   core.set_on_prefs_saved(fn(next_prefs : base_codec::Json) -> Result[Unit, String] {
     match next_prefs {
       base_codec::Json::Obj(pairs) => {
@@ -451,6 +463,8 @@ fn mount_startup_account(
 /// Hooks from `sess.core` back into the runtime session (wire sink, auth boundaries, mesh admission).
 fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   let core = sess.core
+  // (a model's choice reads the stations' links and the wall clock as the runtime has them)
+  core.set_choose_host(fn(addr : String) -> Bool { is_station_online(sess, addr) }, fn() -> Int64 { pion_core_wall_now_ms() })
   core.set_wire_sink(fn(j : String, b : Option[Bytes]) -> Unit {
     emit_wire(j, payload=b)
   })
@@ -514,7 +528,12 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
       None => ()
     }
   })
+  wire_pair_hooks(sess)
   core.set_on_workspace_lock_changed(fn(ws : String) -> Unit {
+    // (a try to be approved face to face follows the lock as it moves: `pairs.moved`)
+    if ws.length() > 0 {
+      sess.core.pair_lock_moved(ws)
+    }
     let mkeys = sess.mesh_transports.keys()
     for i in 0..<mkeys.length() {
       let st = mkeys[i]

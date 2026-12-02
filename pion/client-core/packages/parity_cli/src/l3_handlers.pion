@@ -495,7 +495,7 @@ fn seed_all_views_fixture(sess : ParityCoreSession, now_ms : Int64) -> Unit {
     ])),
   )
 
-  // 7. Presets, otherPresets, stars, boardDrafts, downloads
+  // 7. Presets, otherPresets, stars, boardDrafts (downloads: `parity_download_row`)
   sess.core.presets_held.push(views::PresetRecord::{
     id: "pre-1",
     owner: "user-alice",
@@ -548,16 +548,28 @@ fn seed_all_views_fixture(sess : ParityCoreSession, now_ms : Int64) -> Unit {
     station_name: "Mac Studio",
     files: [views::DraftAttachment::{ id: "f-1", name: "spec.md", size: 128.to_int64() }],
   })
-  sess.core.downloads_held.push(views::DownloadEntry::{
-    id: "dl-1",
+}
+
+/// A download as the list holds it, for its shape (a chat's file under way, opened from its message).
+fn parity_download_row(st : String, now_ms : Int64) -> views::DownloadRow {
+  views::DownloadRow::{
+    id: "chat\n" + st + "\nchat:c-1\n2026-11-23T10-00-00-abcdef-report.pdf",
     station: st,
+    kind: "chat",
+    key: "chat:c-1",
+    file: "2026-11-23T10-00-00-abcdef-report.pdf",
+    root: "",
+    path: "",
+    zipping: false,
     name: "2026-11-23T10-00-00-abcdef-report.pdf",
-    size: 1000.to_int64(),
-    loaded: 500.to_int64(),
+    size: 1000L,
+    loaded: 500L,
     state: "going",
     error: None,
-    started_at: now_ms - 2000.to_int64(),
-  })
+    started_at: now_ms - 2000L,
+    rate: 2048L,
+    opened: Some(base_codec::json_obj([("thread", base_codec::json_int(2)), ("session", base_codec::json_str("chat:c-1"))])),
+  }
 }
 
 pub fn handle_l3_op(
@@ -839,7 +851,7 @@ pub fn handle_l3_op(
     out.push(("presets", views::project_own_presets(fresh.core.presets_held, "user-alice")))
     out.push(("otherPresets", views::project_other_presets([fresh.core.other_presets_held], fresh.core.presets_held, "user-alice", false)))
     out.push(("boardDrafts", views::project_board_drafts(fresh.core.board_drafts_held, "user-alice")))
-    out.push(("downloads", views::project_downloads(fresh.core.downloads_held)))
+    out.push(("downloads", views::project_downloads([parity_download_row(st, now_ms)], [])))
     match views::project_archive(fresh.db, ws, briefs, now_ms) {
       sql::SqlResult::Ok(v) => out.push(("archive", v))
       sql::SqlResult::Err(e) => return Some(err_resp("archive: " + e.to_string()))

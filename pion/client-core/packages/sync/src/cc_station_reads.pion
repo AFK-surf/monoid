@@ -54,8 +54,14 @@ fn ClientCore::station_get_k(
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
+  // (waited on until it is answered: what is brought after everything else yields to it)
+  let waiting = self.status_begin(st, "GET", path)
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     (tr.request_k)("GET", path, [("accept", "application/json")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      self.status_end(waiting, match ex {
+        effect::Exit::Succeeded(r) => r.body.length().to_int64()
+        _ => 0L
+      })
       let stands = self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st)
       if stands {
         match ex {
@@ -153,6 +159,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
 /// A station's stream opened (`station/sync.ts` `#opened`): what no event of its log keeps current read in the
 /// background.
 fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
+  self.downloads_station_back(st)
+  self.fill_station_back(st)
   self.read_drive_transfers(st)
   self.read_station_memory("screens", st)
   self.read_station_memory("terminals", st)

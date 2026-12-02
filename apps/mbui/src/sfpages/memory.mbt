@@ -353,6 +353,7 @@ fn memory_page_node(
   address : () -> String,
   read : () -> @settings.MemoryRead,
   error : () -> String,
+  writable : () -> Bool,
   on_back~ : () -> Unit,
   frame~ : () -> PageFrame,
   lead? : () -> String,
@@ -390,12 +391,27 @@ fn memory_page_node(
             fn(s) { memory_body_node(s, core.quiet(), fn() { "sample" }, fn() { Some(memory_sample()) }) },
             error~,
           )
+        // (none yet: who may write it starts it here, its page opening to be written)
         "global_empty" =>
           @sf.section_node(
             b,
             fn() { @sf.t("web-main.memory.global") },
             note=fn() { join([@sf.t("web-main.memory.global.when"), parsed.get().global_size], " · ") },
-            fn(s) { @sf.section_none_node(s, fn() { @sf.t("web-main.memory.empty") }) },
+            fn(s) {
+              s.switch_by(writable, fn(w, can) {
+                if can {
+                  @sf.group_node(w, fn(g) {
+                    @sf.link_row_node(g, fn() { @sf.t("web-main.memory.edit.add") }, fn() {
+                      let a = @signals.untracked(address)
+                      memory_edit_on_open.val = Some("memory-doc/" + a + "/")
+                      (core.push)(MemoryDoc(a, "", 0))
+                    })
+                  })
+                } else {
+                  @sf.section_none_node(w, fn() { @sf.t("web-main.memory.empty") })
+                }
+              })
+            },
           )
         "global_head" =>
           @sf.section_heading_node(
@@ -498,6 +514,7 @@ pub fn memories_node(
         }
       }
     },
+    fn() { address() != "" && memory_writable(core, here, address()) },
     on_back~,
     frame~,
     lead=fn() { @sf.t("android-misc.memory.note") },
@@ -549,6 +566,7 @@ pub fn memory_node(
         @sf.t("web-main.memory.failed", args=[("error", e)])
       }
     },
+    fn() { memory_writable(core, here, address) },
     on_back~,
     frame~,
     about=fn() { @sf.t("web-pages.settings.memory.lead") },

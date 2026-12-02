@@ -631,6 +631,21 @@ const PAINT_MAP_SEC_STICKY : Int = 32
 const PAINT_MAP_REVEAL : Int = 64
 
 ///|
+const PAINT_MAP_MAGNIFIES : Int = 128
+
+///|
+const PAINT_MAP_CUT_ACROSS : Int = 256
+
+///|
+const PAINT_MAP_NOTCH : Int = 512
+
+///|
+const PAINT_MAP_SHADOW_OUT : Int = 1024
+
+///|
+const PAINT_MAP_EDGE_DASHED : Int = 2048
+
+///|
 // kept across runs: empty sentinel array, never mutated
 let empty_paint_bits : Array[Int] = []
 
@@ -763,23 +778,26 @@ fn Tree::node_paint_flags_fast(
   look : Look,
   paint_bits : Array[Int],
   paint_bits_len : Int,
+  flying : Bool,
 ) -> Int {
   let map_bits = if at < paint_bits_len { paint_bits.unsafe_get(at) } else { 0 }
   let mut flags = 0
   if look.turn != 0.0 {
     flags = flags | PAINT_TURN
   }
-  if ((map_bits & PAINT_MAP_SHOWN_BY) != 0 && self.shown_bys.contains(at)) ||
+  let fi1 = n.flip_in.1
+  if fi1 != 0.0 {
+    flags = flags | PAINT_GROUND_DRAWN
+    if fi1 > 0.0 {
+      flags = flags | PAINT_GROWN_CUT
+    }
+  } else if ((map_bits & PAINT_MAP_SHOWN_BY) != 0 && self.shown_bys.contains(at)) ||
     !physical_equal(look.ground_drawn, ground_as_laid) ||
-    n.flip_in.1 != 0.0 ||
     n.flip_across.1 != 0.0 ||
     n.flip_round is Some(_) {
     flags = flags | PAINT_GROUND_DRAWN
   }
-  if n.flip_in.1 > 0.0 {
-    flags = flags | PAINT_GROWN_CUT
-  }
-  let has_lift = n.lift is Some(_)
+  let has_lift = flying && n.lift is Some(_)
   if has_lift {
     flags = flags | PAINT_LIFT
   }
@@ -795,20 +813,23 @@ fn Tree::node_paint_flags_fast(
   if look.stretch != 0.0 {
     flags = flags | PAINT_STRETCH
   }
-  let is_sec_slot = (map_bits & PAINT_MAP_SECTION_SLOT) != 0
-  if is_sec_slot {
-    match self.section_slots.get(at) {
-      Some((g, _, _)) if g == n.gen => flags = flags | PAINT_SECTION_SLOT
-      _ => ()
-    }
-  }
   if n.over_scrim {
     flags = flags | PAINT_OVER_SCRIM
   }
-  if (map_bits & PAINT_MAP_WORDS_EDGE) != 0 {
-    match self.words_edges.get(at) {
-      Some((g, e)) if g == n.gen && e.0 > 0.0 => flags = flags | PAINT_WORDS_EDGE
-      _ => ()
+  let mut is_sec_slot = false
+  if map_bits != 0 {
+    if (map_bits & PAINT_MAP_SECTION_SLOT) != 0 {
+      is_sec_slot = true
+      match self.section_slots.get(at) {
+        Some((g, _, _)) if g == n.gen => flags = flags | PAINT_SECTION_SLOT
+        _ => ()
+      }
+    }
+    if (map_bits & PAINT_MAP_WORDS_EDGE) != 0 {
+      match self.words_edges.get(at) {
+        Some((g, e)) if g == n.gen && e.0 > 0.0 => flags = flags | PAINT_WORDS_EDGE
+        _ => ()
+      }
     }
   }
   // When `holder_at` comes from `order_holder` and the node is neither lifted nor a deferred section slot,
@@ -876,7 +897,7 @@ pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
     return 0
   }
   let paint_bits = self.paint_map_bits_arr()
-  self.node_paint_flags_fast(at, -1, n, n.look, paint_bits, paint_bits.length())
+  self.node_paint_flags_fast(at, -1, n, n.look, paint_bits, paint_bits.length(), self.flights.length() > 0)
 }
 
 ///|

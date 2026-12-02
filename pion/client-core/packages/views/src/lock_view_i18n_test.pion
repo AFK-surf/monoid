@@ -9,6 +9,7 @@ fn i18n_input(signer_unsaid : Bool) -> SafeModeInput {
     device_kind: "app",
     device_sign_key: Some("ed25519:deadbeef"),
     personal_standing: "member",
+    personal_unbound: false,
     signer_unsaid: signer_unsaid,
     no_device_answered: false,
     rebound_admins: [],

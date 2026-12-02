@@ -1,0 +1,79 @@
+// `agy_rebased` / `agy_file_uri` / `agy_kept_workspace` (1:1 with `station/test/agy.test.ts` FB-109 cases).
+
+fn agy_t_varint(buf : Array[Byte], v : Int) -> Unit {
+  let mut n = v
+  while n >= 0x80 {
+    buf.push(((n & 0x7F) | 0x80) as Byte)
+    n = n >> 7
+  }
+  buf.push(n as Byte)
+}
+
+fn agy_t_bytes(arr : Array[Byte]) -> Bytes {
+  let out = Bytes::new(arr.length())
+  for i in 0..<arr.length() { out[i] = arr[i] }
+  out
+}
+
+fn agy_t_ld(buf : Array[Byte], field : Int, v : Bytes) -> Unit {
+  agy_t_varint(buf, field * 8 + 2)
+  agy_t_varint(buf, v.length())
+  for i in 0..<v.length() { buf.push(v[i]) }
+}
+
+fn agy_t_num(buf : Array[Byte], field : Int, v : Int) -> Unit {
+  agy_t_varint(buf, field * 8)
+  agy_t_varint(buf, v)
+}
+
+/// What agy 1.5.22 keeps of a conversation's workspace: 1{1: uri, 2: 3}, 3, 5 (text mentioning `said`), 7: uri,
+/// 8{1: uri/src/main.ts, 4: 42}.
+fn agy_t_kept(room : String, said : String) -> Bytes {
+  let inner1 : Array[Byte] = []
+  agy_t_ld(inner1, 1, ("file://" + room).to_bytes())
+  agy_t_num(inner1, 2, 3)
+  let inner8 : Array[Byte] = []
+  agy_t_ld(inner8, 1, ("file://" + room + "/src/main.ts").to_bytes())
+  agy_t_num(inner8, 4, 42)
+  let buf : Array[Byte] = []
+  agy_t_ld(buf, 1, agy_t_bytes(inner1))
+  agy_t_ld(buf, 3, "a1b2c3".to_bytes())
+  agy_t_ld(buf, 5, ("Command output:\n" + said + "\nhere.txt").to_bytes())
+  agy_t_ld(buf, 7, ("file://" + room).to_bytes())
+  agy_t_ld(buf, 8, agy_t_bytes(inner8))
+  agy_t_bytes(buf)
+}
+
+test "FB-109: a conversation's kept workspace said under another, at any depth with lengths written again; text that only mentions it stays" {
+  let old = "/Users/alice/.stillfail/sessions/chat/c-0123456789/workspace"
+  let room = "/Users/bob/.stillfail/sessions/chat/c-0123456789/workspace"
+  match agy_rebased(agy_t_kept(old, old), "file://" + old, "file://" + room) {
+    Some(b) => assert_true(agy_t_same(b, agy_t_kept(room, old)), "FB-109 #1")
+    None => assert_true(false, "FB-109 #2")
+  }
+  let mut long = "/Users/bob/"
+  for _ in 0..<40 { long = long + "deep/" }
+  long = long + "workspace"
+  match agy_rebased(agy_t_kept(old, old), "file://" + old, "file://" + long) {
+    Some(b) => assert_true(agy_t_same(b, agy_t_kept(long, old)), "FB-109 #3")
+    None => assert_true(false, "FB-109 #4")
+  }
+  assert_true(agy_rebased(agy_t_kept(old, old), "file://" + old + "-other", "file://" + room) is None, "FB-109 #5")
+  let sib : Array[Byte] = []
+  agy_t_ld(sib, 7, ("file://" + old + "2").to_bytes())
+  assert_true(agy_rebased(agy_t_bytes(sib), "file://" + old, "file://" + room) is None, "FB-109 #6")
+  match agy_kept_workspace(agy_t_kept(old, old)) {
+    Some(u) => assert_true(u == "file://" + old, "FB-109 #7")
+    None => assert_true(false, "FB-109 #8")
+  }
+}
+
+test "FB-109: a working directory said as Node's pathToFileURL says it" {
+  assert_true(agy_file_uri("/Users/bob/.stillfail/sessions/chat/c-1/workspace") == "file:///Users/bob/.stillfail/sessions/chat/c-1/workspace", "FB-109 #9")
+  assert_true(agy_file_uri("/tmp/a b/c#d") == "file:///tmp/a%20b/c%23d", "FB-109 #10")
+  assert_true(agy_file_uri("C:\\Users\\bob\\ws") == "file:///C:/Users/bob/ws", "FB-109 #11")
+}
+
+fn agy_t_same(a : Bytes, b : Bytes) -> Bool {
+  a.length() == b.length() && agy_bytes_eq_at(a, 0, b)
+}

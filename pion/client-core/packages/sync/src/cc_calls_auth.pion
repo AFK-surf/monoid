@@ -1,4 +1,4 @@
-// Sign-in, vault approvals, presets, downloads and account switching calls.
+// Sign-in, vault approvals, presets and account switching calls.
 
 import "base_codec"
 import "crypto"
@@ -7,7 +7,7 @@ import "sql"
 import "store"
 import "views"
 
-// ── Batch 2 calls: auth / vault / preset / download ──
+// ── Batch 2 calls: auth / vault / preset ──
 /// `auth.begin`.
 fn ClientCore::call_auth_begin(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   self.auth_seq += 1
@@ -285,95 +285,6 @@ fn ClientCore::call_preset_copy(self : ClientCore, req : protocol::CoreRequest, 
       ]), None))
     }
   }
-}
-
-/// `download.join`.
-fn ClientCore::call_download_join(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let reader_id = match proto_str(params, "reader") {
-    Some(s) => s
-    None =>
-    match proto_str(params, "readerId") {
-      Some(s) => s
-      None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing reader" }))
-    }
-  }
-  let file_key = match proto_str(params, "fileKey") {
-    Some(s) => s
-    None =>
-    match proto_str(params, "file") {
-      Some(s) => s
-      None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing fileKey" }))
-    }
-  }
-  let version = match proto_str(params, "version") {
-    Some(s) => s
-    None => "v1"
-  }
-  let start = match proto_int(params, "start") { Some(n) => n.to_int64(); None => 0.to_int64() }
-  let end = match proto_int(params, "end") { Some(n) => n.to_int64(); None => 0.to_int64() }
-  let plan = self.file_reads.join_reader(reader_id, file_key, version, start, end)
-  let dname = match proto_str(params, "name") { Some(s) => s; None => file_key }
-  let dsize = match proto_int(params, "size") { Some(n) => n.to_int64(); None => end }
-  let mut exists = false
-  for i in 0..<self.downloads_held.length() {
-    if self.downloads_held[i].id == reader_id {
-      exists = true
-      break
-    }
-  }
-  if !exists {
-    self.downloads_held.push(views::DownloadEntry::{
-      id: reader_id,
-      station: self.station,
-      name: dname,
-      size: dsize,
-      loaded: 0.to_int64(),
-      state: "going",
-      error: None,
-      started_at: self.rt.now(),
-    })
-  }
-  let new_reqs_j : Array[base_codec::Json] = []
-  for i in 0..<plan.new_requests.length() {
-    let nr = plan.new_requests[i]
-    new_reqs_j.push(base_codec::json_obj([
-      ("reqId", base_codec::json_int(nr.req_id)),
-      ("start", base_codec::json_int64(nr.start)),
-      ("end", base_codec::json_int64(nr.end)),
-    ]))
-  }
-  let att_j : Array[base_codec::Json] = []
-  for i in 0..<plan.attached_req_ids.length() {
-    att_j.push(base_codec::json_int(plan.attached_req_ids[i]))
-  }
-  return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
-    ("readerId", base_codec::json_str(plan.reader_id)),
-    ("newRequests", base_codec::json_arr(new_reqs_j)),
-    ("attachedReqIds", base_codec::json_arr(att_j)),
-  ]), None))
-  self.router.handle(req)
-}
-
-/// `download.leave`.
-fn ClientCore::call_download_leave(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let reader_id = match proto_str(params, "reader") {
-    Some(s) => s
-    None =>
-    match proto_str(params, "readerId") {
-      Some(s) => s
-      None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing reader" }))
-    }
-  }
-  let cancelled = self.file_reads.leave_reader(reader_id)
-  let canc_j : Array[base_codec::Json] = []
-  for i in 0..<cancelled.length() {
-    canc_j.push(base_codec::json_int(cancelled[i]))
-  }
-  return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
-    ("readerId", base_codec::json_str(reader_id)),
-    ("cancelledReqIds", base_codec::json_arr(canc_j)),
-  ]), None))
-  self.router.handle(req)
 }
 
 /// `account.switch`.

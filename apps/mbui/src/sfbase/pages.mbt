@@ -1194,6 +1194,7 @@ fn setting_kind(r : @settings.Route) -> String {
     SecurityOpen => "SecurityOpen"
     Vault => "Vault"
     Stations => "Stations"
+    StationsOverview => "StationsOverview"
     Station(_) => "Station"
     Profiles(_) => "Profiles"
     ProfilesOverview => "ProfilesOverview"
@@ -1514,6 +1515,8 @@ pub fn new_nav() -> @ui.Nav[Page] {
   )
   nav.set_shelf_kind_filter(Some(shelf_kind_allowed))
   nav.set_shelf_serial_guard(Some(shelf_entry_identity_valid))
+  // (a page holding back while its changes are not saved: hold_back)
+  nav.set_back_held(Some(back_held_now))
   nav
 }
 
@@ -1541,6 +1544,7 @@ fn setting_way(r : @settings.Route) -> Array[@settings.Route] {
   match r {
     Memory(_) => [Memories]
     StationMove(a) => [Stations, Station(a)]
+    StationsOverview => [Stations]
     MemoryDoc(a, _, _) => [Memories, Memory(a)]
     AutoCompletion => [AutoDecisions]
     AutoPolicy(_) => [AutoDecisions, AutoCompletion]
@@ -1660,6 +1664,7 @@ pub let restart_interrupted_gone : @sf.LiveMap[String, Bool] = @sf.LiveMap::new(
 /// As at the start: Home alone on the stack, nothing chosen here yet, nothing said, no page left (the app's reset; a
 /// toast's count goes on, as before it was here).
 pub fn reset() -> Unit {
+  back_hold_reset()
   restart_interrupted_gone.clear()
   workspace_stations_known.clear()
   workspaces_made.val = None
@@ -1854,6 +1859,7 @@ pub fn back_label(p : Page) -> String {
     // (the stations' and the profiles' lists, as their old pages said them to what they led to: an account on several
     // stations, a station's own page)
     Setting(@settings.Route::Stations) | Place("stations") => @sf.t("android-misc.bar.place.stations")
+    Setting(@settings.Route::StationsOverview) => @sf.t("web-pages.stations.overview.title")
     Setting(@settings.Route::Profiles(_)) | Place("profiles") => @sf.t("android-misc.bar.place.profiles")
     Setting(@settings.Route::ProfilesOverview) => @sf.t("web-pages.profiles.overview.title")
     Setting(@settings.Route::ProfilesManage(_)) => @sf.t("web-pages.profiles.sharing.title")

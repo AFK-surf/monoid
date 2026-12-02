@@ -38,6 +38,7 @@ let TOK_RELAY_OP : Int = 22
 let TOK_PART_STEP : Int = 23
 let TOK_IGNORE : Int = 24
 let TOK_CONNECT_SEEN_FORGET : Int = 25
+let TOK_HAND_STREAM : Int = 26
 
 // Bind state machine phases:
 let BIND_PHASE_INSERT_RELAY : Int = 1
@@ -394,6 +395,12 @@ struct PendingCloseReply {
   mut remaining : Int
 }
 
+struct PendingHand {
+  client_id : Int
+  conn : base_codec::Json
+  stream_id : base_codec::Json
+}
+
 pub struct MeshRunner {
   mux : builders_core::ShellMux
   outbox : builders_core::SerialOutbox
@@ -425,6 +432,7 @@ pub struct MeshRunner {
   accepting_eps : Map[Int, base_codec::Json]
   mut next_req_seq : Int
   pending_asks : Map[Int, PendingAsk]
+  pending_hands : Map[Int, PendingHand]
   handing : Map[Int, (Int, String)]
   close_waiters : Map[Int, PendingCloseReply]
   mut running : Bool
@@ -469,6 +477,7 @@ pub fn MeshRunner::new(
     accepting_eps: Map::new(),
     next_req_seq: 0,
     pending_asks: Map::new(),
+    pending_hands: Map::new(),
     handing: Map::new(),
     close_waiters: Map::new(),
     running: true,
@@ -646,6 +655,29 @@ fn MeshRunner::reply(
   )
 }
 
+fn MeshRunner::send_event(
+  self : MeshRunner,
+  client_id : Int,
+  payload : base_codec::Json,
+) -> Unit {
+  let client = match self.clients.get(client_id) {
+    Some(c) => c
+    None => return
+  }
+  if client.gone || client.read_closed {
+    return
+  }
+  let raw = ((self.stringify)(payload) + "\n").to_bytes()
+  let _ = self.outbox.send_raw(
+    self.mux,
+    client_id,
+    builders_core::MuxToken::Write(client_id),
+    "tcp.write",
+    (self.stringify)(base_codec::json_obj([("id", client.sock_id)])),
+    Some(raw),
+  )
+}
+
 fn MeshRunner::forget(self : MeshRunner, conn : base_codec::Json, reason : String) -> Unit {
   let _ = self.call_async(
     builders_core::MuxToken::Tagged(0, TOK_IGNORE, 0.to_int64()),
@@ -727,8 +759,10 @@ fn MeshRunner::hand(
   stream_id : base_codec::Json,
 ) -> Unit {
   let head = make_istream_hand_header(conn, stream_id)
+  let seq = self.alloc_req_seq()
+  self.pending_hands.set(seq, PendingHand::{ client_id: client.id, conn: conn, stream_id: stream_id })
   let _ = self.call_async(
-    builders_core::MuxToken::Tagged(0, TOK_IGNORE, 0.to_int64()),
+    builders_core::MuxToken::Tagged(seq, TOK_HAND_STREAM, 0.to_int64()),
     "istream.hand",
     base_codec::json_obj([
       ("id", stream_id),
@@ -836,6 +870,18 @@ fn MeshRunner::part(
     }
   }
   client.conns.clear()
+
+  let hkeys = self.pending_hands.keys()
+  for i in 0..<hkeys.length() {
+    match self.pending_hands.get(hkeys[i]) {
+      Some(h) => {
+        if h.client_id == client_id {
+          self.pending_hands.remove(hkeys[i])
+        }
+      }
+      None => ()
+    }
+  }
 
   let mut waiter_seq = 0
   let mut pending_steps = 0
@@ -2214,6 +2260,28 @@ fn MeshRunner::on_done(
                 ("forget", base_codec::json_bool(true)),
               ]),
               None,
+            )
+          }
+        }
+      } else if kind == TOK_HAND_STREAM {
+        let h = match self.pending_hands.get(owner_id) {
+          Some(x) => {
+            self.pending_hands.remove(owner_id)
+            x
+          }
+          None => return
+        }
+        match builders_core::decode_shell_done(done) {
+          Ok(_) => ()
+          Err(e) => {
+            self.send_event(
+              h.client_id,
+              base_codec::json_obj([
+                ("event", base_codec::json_str("streamNotHanded")),
+                ("stream", h.stream_id),
+                ("conn", h.conn),
+                ("error", base_codec::json_str(e.message)),
+              ]),
             )
           }
         }

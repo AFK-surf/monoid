@@ -32,33 +32,40 @@ test "station events: overview-patch sets and drops fields of the overview held;
   let station = OPS_WS + "/st1"
   // none held: nothing written, the overview read whole
   match core.events.apply_sse_batch([wire::Event::{ id: Some("e1"), name: "overview-patch", data: "{\"set\":{\"name\":\"Mac\"}}" }]) {
-    sql::SqlResult::Ok(n) => debug_assert(n == 0, "nothing patched")
-    sql::SqlResult::Err(e) => debug_assert(false, "batch: " + e.to_string())
+    sql::SqlResult::Ok(n) => station_events_overview_must(n == 0, "nothing patched")
+    sql::SqlResult::Err(e) => station_events_overview_must(false, "batch: " + e.to_string())
   }
-  debug_assert(ov_doc(sim, station) == "none", "nothing invented")
-  debug_assert(st.seen == ["GET /overview"], "read whole once: " + st.seen.length().to_string())
+  station_events_overview_must(ov_doc(sim, station) == "none", "nothing invented")
+  station_events_overview_must(st.seen == ["GET /overview"], "read whole once: " + st.seen.length().to_string())
   // another patch while that read is out: no second read (what it brings answers both)
   let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("e1b"), name: "overview-patch", data: "{\"set\":{\"name\":\"Mac2\"}}" }])
-  debug_assert(st.seen.length() == 1, "one read at a time: " + st.seen.length().to_string())
+  station_events_overview_must(st.seen.length() == 1, "one read at a time: " + st.seen.length().to_string())
   let _ = core.drain_frame()
   st.answer(200, "{\"name\":\"Mac\",\"counts\":{\"running\":1},\"updates\":[]}")
   let _ = rt.run_ready()
-  debug_assert(ov_doc(sim, station) == "{\"name\":\"Mac\",\"counts\":{\"running\":1},\"updates\":[]}", "written as read: " + ov_doc(sim, station))
-  debug_assert(ov_told(core), "what shows it told")
+  station_events_overview_must(ov_doc(sim, station) == "{\"name\":\"Mac\",\"counts\":{\"running\":1},\"updates\":[]}", "written as read: " + ov_doc(sim, station))
+  station_events_overview_must(ov_told(core), "what shows it told")
   // held: its fields set and dropped in place, the rest kept
   match core.events.apply_sse_batch([wire::Event::{ id: Some("e2"), name: "overview-patch", data: "{\"set\":{\"counts\":{\"running\":3},\"host\":{\"os\":\"darwin\"}},\"del\":[\"updates\",\"absent\",7]}" }]) {
-    sql::SqlResult::Ok(n) => debug_assert(n == 1, "patched")
-    sql::SqlResult::Err(e) => debug_assert(false, "batch: " + e.to_string())
+    sql::SqlResult::Ok(n) => station_events_overview_must(n == 1, "patched")
+    sql::SqlResult::Err(e) => station_events_overview_must(false, "batch: " + e.to_string())
   }
-  debug_assert(ov_doc(sim, station) == "{\"name\":\"Mac\",\"counts\":{\"running\":3},\"host\":{\"os\":\"darwin\"}}", "patched: " + ov_doc(sim, station))
-  debug_assert(st.seen.length() == 1, "no read for a patch on what is held")
-  debug_assert(ov_told(core), "the patch told")
+  station_events_overview_must(ov_doc(sim, station) == "{\"name\":\"Mac\",\"counts\":{\"running\":3},\"host\":{\"os\":\"darwin\"}}", "patched: " + ov_doc(sim, station))
+  station_events_overview_must(st.seen.length() == 1, "no read for a patch on what is held")
+  station_events_overview_must(ov_told(core), "the patch told")
   // an answer to a read after access changed is not written
   sim.station_docs.remove(station + ":overview")
   let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("e3"), name: "overview-patch", data: "{\"set\":{\"name\":\"X\"}}" }])
-  debug_assert(st.seen.length() == 2, "read again")
+  station_events_overview_must(st.seen.length() == 2, "read again")
   let _ = core.auth.bump_workspace(OPS_WS)
   st.answer(200, "{\"name\":\"late\"}")
   let _ = rt.run_ready()
-  debug_assert(ov_doc(sim, station) == "none", "a read answered after access moved on is dropped")
+  station_events_overview_must(ov_doc(sim, station) == "none", "a read answered after access moved on is dropped")
+}
+
+/// A check kept in `--release` builds too.
+fn station_events_overview_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
 }

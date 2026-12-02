@@ -223,6 +223,7 @@ export const PARAMS: Record<string, string> = {
   "signin.self": "id:string done?:boolean",
   "signin.deny": "id:string",
   "memory.get": "",
+  "memory.put": "path:string text:string baseHash?:string",
   "process.end": "pid:number session:string",
   "software.update": "id?:string repair?:boolean to?:string",
   "software.uninstall": "id:string",
@@ -846,6 +847,10 @@ function stationOp(name: string, params: unknown): Request | null {
       return op("POST", () => `/browser/sign-ins/${p.at("id")}/deny`, null, NONE);
     case "memory.get":
       return op("GET", () => "/memory", null, NONE);
+    // A file of the memory as a person wrote it (share/memory.ts `edit`); `baseHash` the version they edited, a 409
+    // where it changed since. The page's `memory` is read again after it.
+    case "memory.put":
+      return op("PUT", () => "/memory", p.pick(["path", "text", "baseHash"]), { kind: "memory" });
     // A chat's process ended from its station's 进程 (resources/watch.ts `end`): the page reads it again in a moment.
     case "process.end":
       return op("POST", () => `/resources/processes/${p.u64("pid")}/end`, p.pick(["session"]), NONE);

@@ -2,11 +2,11 @@
 // source: app_frame.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "hostapi"
 import "mbt_compat"
@@ -536,13 +536,56 @@ pub fn app_link(url : String) -> String {
 // moved to 00_init_order.pion: share_over
 
 ///|
+// kept across runs: the inputs are immutable. Reuse their projection on hot frame reads.
+// moved to 00_init_order.pion: workspace_order_cache
+
+///|
+fn ordered_workspaces(all : Array[Workspace], prefs : Option[mbt_compat::MbtJson]) -> Array[Workspace] {
+  guard settings::field(prefs, "workspaceOrder") is Some(mbt_compat::MbtJson::Array(order)) && !order.is_empty() else { return all }
+  if workspace_order_cache.v is Some((memberships, choice, sorted)) &&
+  physical_equal(all, memberships) && physical_equal(order, choice) { return sorted }
+  let remaining = mbt_compat::ordered_map_from_array(mbt_compat::arr_map(all, fn(w) { (w.id, w) }))
+  let sorted : Array[Workspace] = []
+  for entry in order {
+    if entry is mbt_compat::MbtJson::String(id) && mbt_compat::ordered_map_get_mapkey(remaining, id) is Option::Some(w) {
+      sorted.push(w)
+      remaining.remove(id)
+    }
+  }
+  let result = mbt_compat::arr_concat(sorted, mbt_compat::arr_filter(all, fn(w) { mbt_compat::ordered_map_contains_mapkey(remaining, w.id) }))
+  workspace_order_cache.v = Some((all, order, result))
+  result
+}
+
+///|
+pub fn move_workspace(src : Source, id : String, onto : String) -> Unit {
+  let all = workspaces_of(src.topic("workspaces", mbt_compat::ordered_map_new()).get().value).0
+  guard mbt_compat::arr_iter(all).any(fn(w) { w.id == id }) && mbt_compat::arr_iter(all).any(fn(w) { w.id == onto }) else { return }
+  // Keep the slots of accounts that have not answered yet when another account is reordered.
+  let order : Array[String] = []
+  for entry in settings::items(src.topic("prefs", mbt_compat::ordered_map_new()).get().value, "workspaceOrder") {
+    if entry is mbt_compat::MbtJson::String(key) && !order.contains(key) { order.push(key) }
+  }
+  for w in all {
+    if !order.contains(w.id) { order.push(w.id) }
+  }
+  guard mbt_compat::arr_search(order, id) is Option::Some(from) && mbt_compat::arr_search(order, onto) is Option::Some(to) && from != to else { return }
+  let next = mbt_compat::arr_filter(order, fn(key) { key != id })
+  mbt_compat::arr_insert(next, to, id)
+  (src.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspaceOrder", mbt_compat::MbtJson::Array(mbt_compat::arr_map(next, fn(w) { mbt_compat::MbtJson::String(w) })))])), fn(result) {
+    if result is Err(e) { toast_later(sf::t("android-chat.save.failed", args=[("error", error_words(e))])) }
+  })
+}
+
+///|
 /// The workspace in view (the one switched to here, else the one last open, else the first once every account has
 /// answered; None while none is known yet: the prefs, which say the one last open, not read yet among them), every
 /// workspace visible in navigation, whether every account has answered, whether invitations wait.
 pub fn workspace_in_view(src : Source) -> (Option[Workspace], Array[Workspace], Bool, Bool) {
   let ws = src.topic("workspaces", mbt_compat::ordered_map_new()).get().snapshot()
   let prefs = src.topic("prefs", mbt_compat::ordered_map_new()).get().snapshot()
-  let (all, answered, invited) = workspaces_of(ws.value)
+  let (memberships, answered, invited) = workspaces_of(ws.value)
+  let all = ordered_workspaces(memberships, prefs.value)
   // (the first before the prefs are read, the one last open once they are: a workspace shown, then another)
   if app.picked.get() == "" && prefs.value is Option::None && prefs.error is Option::None {
     return (Option::None, all, answered, invited)

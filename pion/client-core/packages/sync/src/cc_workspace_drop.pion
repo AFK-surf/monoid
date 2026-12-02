@@ -45,6 +45,10 @@ fn ClientCore::collect_stations_to_purge(self : ClientCore, ws : String) -> Arra
 /// belonging to `ws` / `stations` (zero SQLite or host I/O).
 fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations : Array[String]) -> Unit {
   self.md_store.clear()
+  self.choose.drop_workspace(ws, stations)
+  for i in 0..<stations.length() {
+    self.station_presets.remove(stations[i])
+  }
   self.composers.clear_station(ws)
   if self.events.workspace == ws {
     self.events.stop()
@@ -119,6 +123,9 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   }
   self.rows_memo = views::RowsMemo::new()
   self.pending_dirty_rows.clear()
+  self.downloads_drop_workspace(stations)
+  self.fill_drop_stations(stations)
+  self.xshare.drop_workspace(ws)
   self.extra_locks.remove(ws)
   self.lock_digest_by_ws.remove(ws)
   self.lock_sec_digest_by_ws.remove(ws)

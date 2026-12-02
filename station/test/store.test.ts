@@ -8,7 +8,7 @@ import { constants, DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { zstdDecompressSync } from "node:zlib";
 import {
-  ANY_RUNNING, AUTO, type AuthorKind, CARD_BEFORE, CLOSED_CARD_AFTER_POSTS, CLOSED_THREAD_SINCE, DELIVERY_INSERT_IF_ABSENT, DELIVERY_INSERT_IF_MEMBER, type EntryRow, HEARD_IN, JOBS_ENDS, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, type JobRow, LATEST_DECISIONS, LATEST_DECISIONS_SCOPED_NO_TIME, LEGACY_LATEST_DECISIONS, LEGACY_LATEST_DECISIONS_SCOPED, LEGACY_LATEST_DECISIONS_SCOPED_FALLBACK, LIVE_SESSIONS, LOGIN_CARDS, MODELS_USED_BY,
+  ANY_RUNNING, AUTO, type AuthorKind, CARD_BEFORE, CLOSED_CARD_AFTER_POSTS, CLOSED_THREAD_SINCE, DELIVERY_INSERT_IF_ABSENT, DELIVERY_INSERT_IF_MEMBER, type EntryRow, HEARD_IN, IN_USE_SESSION_PATHS, JOBS_ENDS, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, type JobRow, LATEST_DECISIONS, LATEST_DECISIONS_SCOPED_NO_TIME, LEGACY_LATEST_DECISIONS, LEGACY_LATEST_DECISIONS_SCOPED, LEGACY_LATEST_DECISIONS_SCOPED_FALLBACK, LIVE_SESSIONS, LOGIN_CARDS, MODELS_USED_BY,
   MANUAL, MEMBER_JOIN_IF_NEEDED, type NewMessage, OPTIONS_BEFORE, PEOPLE_SAID_AFTER, POST_AFTER_FIRST, POST_AFTER_INDEXED, POST_BLOCKS_READY, ROUTER_WORKSPACE_MISMATCH, RUNNING_SESSIONS, SAID_SINCE, SCHEMA_VERSION, SESSION_JOBS, SESSION_OF_RUNTIME, SESSION_THREAD_BY_ID, STATS_OF, Store, type StoreChange, THREAD_INSERT_IF_ABSENT, decisionScopedWithSession, newMessage,
 } from "../src/store/store.ts";
 import { addClientColumn, addListState, firstDelivery, MERGED, SCHEMA } from "../src/store/schema.ts";
@@ -1527,6 +1527,16 @@ test("a turn nobody's message started goes on with the work of the one before; a
   assert.equal(store.toldNotes("a"), 3);
   const stats = store.sessionStats(null).get("a")!;
   assert.deepEqual([stats.turns, stats.lastTurn!.outcome], [2, "aborted"]);
+
+  // A session paused at its account's concurrency cap is also aborted by stopWait; unrelated failures stay failed.
+  store.startTurn("t3", "a", "input");
+  store.endTurn("t3", "failed", "other: session_cap", null, null);
+  assert.equal(store.stopWait("a"), true);
+  assert.deepEqual([store.lastTurn("a")!.outcome, store.lastTurn("a")!.detail], ["aborted", "other: stopped while waiting"]);
+  store.startTurn("t4", "a", "input");
+  store.endTurn("t4", "failed", "other: unexpected", null, null);
+  assert.equal(store.stopWait("a"), false, "unrelated failed turn is not aborted by stopWait");
+  assert.equal(store.lastTurn("a")!.outcome, "failed");
 });
 
 test("bindings tell both sessions; delivered can be taken back", () => {
@@ -1824,7 +1834,7 @@ test("what the station asks again and again is planned by an index, never a scan
   // turn, job or entry, never.
   const planned: [string, unknown[]][] = [
     [read.ORIGINAL_RUNTIME, ["a"]],
-    [ACTIVE_SESSIONS, [0]], [LIVE_SESSIONS, []], [ANY_RUNNING, []], [RUNNING_SESSIONS, []], [JOBS_RUNNING, []], [JOBS_UP, []], [JOB_AT_PORT, [5100]], [SESSION_JOBS, ["a"]],
+    [ACTIVE_SESSIONS, [0]], [LIVE_SESSIONS, []], [ANY_RUNNING, []], [RUNNING_SESSIONS, []], [IN_USE_SESSION_PATHS, []], [JOBS_RUNNING, []], [JOBS_UP, []], [JOB_AT_PORT, [5100]], [SESSION_JOBS, ["a"]],
     [HAS_SESSION_ACTIVE_WATCH, ["a"]], [RUNNING_WAIT_JOBS, ["a"]], [SESSION_THREAD_BY_ID, [1, "a"]],
     [LATEST_THREAD_ATTEMPT, ["a"]], [LATEST_THREAD_SCOPE, ["a"]],
     [THREAD_INSERT_IF_ABSENT, ["slack", "C", "1", null, null, 1, null]],
@@ -1984,11 +1994,14 @@ test("what the station asks again and again is planned by an index, never a scan
   assert.equal(stats.get("a")!.lastTurn?.kind, "input");
   // In use: shown, or at work though archived.
   assert.deepEqual(store.sessionsInUse().map((s) => s.key), ["a"]);
+  assert.deepEqual(store.inUseSessionPaths().map((s) => s.key), ["a"]);
   store.setRunning("b", true);
   assert.deepEqual(store.runningSessions().map((s) => s.key), ["b"]);
   assert.deepEqual(store.sessionsInUse().map((s) => s.key), ["a", "b"]);
+  assert.deepEqual(store.inUseSessionPaths().map((s) => s.key), ["a", "b"]);
   store.setRunning("a", true);
   assert.deepEqual(store.sessionsInUse().map((s) => s.key).sort(), ["a", "b"], "each once");
+  assert.deepEqual(store.inUseSessionPaths().map((s) => s.key).sort(), ["a", "b"], "each once");
   // The session that went on with a runtime's session: by its current one, or one it ran in before.
   store.setRuntimeSessionId("a", "r2");
   store.ranIn("b", "r1", null);
@@ -1996,6 +2009,46 @@ test("what the station asks again and again is planned by an index, never a scan
   assert.equal(store.sessionOfRuntime("claude", "r1")?.key, "b");
   assert.equal(store.sessionOfRuntime("codex", "r1"), null, "another runtime's");
   assert.equal(store.sessionOfRuntime("claude", "r9"), null);
+});
+
+test("inUseSessionPaths caches across reads, retains identity across unrelated writes, and invalidates on local or cross-connection session changes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "store-inuse-"));
+  const dbPath = join(dir, "stillfail.db");
+  const store = Store.open(dbPath);
+  const ext = new DatabaseSync(dbPath);
+  try {
+    session(store, "a");
+    session(store, "b");
+    store.setArchived("b", true, MANUAL);
+
+    const first = store.inUseSessionPaths();
+    assert.deepEqual(first.map((s) => s.key), ["a"]);
+    assert.equal(store.inUseSessionPaths(), first, "unchanged DB returns cached array reference");
+
+    // Unrelated write bumps total_changes() but preserves array identity when in-use paths are unchanged.
+    store.insertJob({
+      id: "j1", sessionKey: "a", name: "n", command: "true", cwd: "/tmp",
+      port: null, watch: false, token: "jt1", state: "running", pgid: 1, exitCode: null,
+      startedAt: 1, endedAt: null, restarts: 0, log: "/tmp/j1.log",
+    });
+    assert.equal(store.inUseSessionPaths(), first, "unrelated write preserves reference equality");
+
+    // Local session mutation invalidates immediately.
+    store.setRunning("b", true);
+    const second = store.inUseSessionPaths();
+    assert.notEqual(second, first);
+    assert.deepEqual(second.map((s) => s.key).sort(), ["a", "b"]);
+
+    // Cross-connection mutation (as in --sessions actor_store) bumps PRAGMA data_version and invalidates immediately.
+    ext.prepare("UPDATE sessions SET running = 0 WHERE key = ?").run("b");
+    const third = store.inUseSessionPaths();
+    assert.notEqual(third, second);
+    assert.deepEqual(third.map((s) => s.key), ["a"]);
+  } finally {
+    ext.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("what is told as chats change is planned by the size of what it finds, not by a chat's or a session's history", () => {

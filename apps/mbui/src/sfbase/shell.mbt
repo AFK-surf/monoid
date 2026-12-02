@@ -126,8 +126,71 @@ pub fn edit_rail() -> Unit {
 
 ///|
 /// What back does here, in every tier (Shell's `back`); none where it is the system's (a phone's list: the app left).
+/// A page holding back (hold_back) is asked first.
 pub fn back_step() -> (() -> Unit)? {
-  (shell.val.back)()
+  held_back((shell.val.back)())
+}
+
+///|
+/// What the page in view says before back takes it away (memory_doc's: changes not saved), by its turn: given the
+/// step, true where it holds it (asking first, taking it after itself), false to let it go. One page at a time.
+// kept across runs: emptied by back_hold_reset (sfbase's reset)
+let back_hold : Ref[(Int, () -> Bool, (() -> Unit) -> Bool)?] = Ref(None)
+
+///|
+/// back_hold's changes, told: what reads whether back is held (the stack's own back, nav_view's) reads it again.
+// kept across runs: a count (only rises)
+let back_hold_said : @signals.Signal[Int] = @signals.signal(0)
+
+///|
+// kept across runs: a count of turns (only rises)
+let back_hold_turn : Ref[Int] = Ref(0)
+
+///|
+fn back_hold_reset() -> Unit {
+  back_hold.val = None
+}
+
+///|
+/// `hold` asked before back takes the page made in `v` away (the system's back, the bar's, a shell's), while it is
+/// in view; let go of with it. While `holding()`, the stack's own back and the swipe from its edge are the page's too
+/// (back_held_now, the app's stack's Nav::set_back_held): the page takes back itself (View::takes_back).
+pub fn hold_back(v : @view.View, holding : () -> Bool, hold : (() -> Unit) -> Bool) -> Unit {
+  v.when_active(
+    fn() {
+      back_hold_turn.val = back_hold_turn.val + 1
+      let turn = back_hold_turn.val
+      back_hold.val = Some((turn, holding, hold))
+      back_hold_said.set(turn)
+      fn() {
+        if back_hold.val is Some((t, _, _)) && t == turn {
+          back_hold.val = None
+          back_hold_said.set(-turn)
+        }
+      }
+    },
+    while_covered=true,
+  )
+  |> ignore
+}
+
+///|
+/// Whether the page in view holds back itself now (hold_back's `holding`), as it changes.
+pub fn back_held_now() -> Bool {
+  back_hold_said.get() |> ignore
+  match back_hold.val {
+    Some((_, holding, _)) => holding()
+    None => false
+  }
+}
+
+///|
+/// Back's `step` as a page holding it (hold_back) has it: asked first, taken where it lets it go.
+pub fn held_back(step : (() -> Unit)?) -> (() -> Unit)? {
+  match (step, back_hold.val) {
+    (Some(go), Some((_, _, hold))) => Some(fn() { if !hold(go) { go() } })
+    _ => step
+  }
 }
 
 ///|

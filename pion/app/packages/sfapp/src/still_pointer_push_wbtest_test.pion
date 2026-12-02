@@ -2,7 +2,7 @@
 // source: still_pointer_push_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -23,7 +23,7 @@ test "记忆 made once, the mouse resting on a row: back to settings and in agai
   let t = memories_tester(0)
   let row = match mbt_compat::arr_search_by(t.semantics(), fn(n) { n.label == sf::t("web-main.memory.builtin") }) {
     Some(i) => t.semantics()[i].rect
-    None => { let __mbt_aa_27591 = "builtin skills' row read out"; panic("abort: fail at still_pointer_push_wbtest.mbt:9: " + __mbt_aa_27591) }
+    None => { let __mbt_aa_27621 = "builtin skills' row read out"; panic("abort: fail at still_pointer_push_wbtest.mbt:9: " + __mbt_aa_27621) }
   }
   t.move_to(row.0 + row.2 / 2.0, row.1 + row.3 / 2.0)
   t.run_for(ui::move_most_ms)
@@ -31,7 +31,7 @@ test "记忆 made once, the mouse resting on a row: back to settings and in agai
   t.run_for(ui::move_most_ms)
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::Memories))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27592 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Memories); if !(__mbt_aa_27592) { panic("assertion failed at still_pointer_push_wbtest.mbt:17: expected true") } }
+  { let __mbt_aa_27622 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Memories); if !(__mbt_aa_27622) { panic("assertion failed at still_pointer_push_wbtest.mbt:17: expected true") } }
 }
 
 ///|
@@ -39,7 +39,7 @@ test "一台 station 的记忆 made once, the mouse resting on its own skills' r
   let t = memories_tester(0, mode="settings-memory")
   let row = match mbt_compat::arr_search_by(t.semantics(), fn(n) { n.label == sf::t("web-main.memory.builtin") }) {
     Some(i) => t.semantics()[i].rect
-    None => { let __mbt_aa_27593 = "its own skills' row read out"; panic("abort: fail at still_pointer_push_wbtest.mbt:25: " + __mbt_aa_27593) }
+    None => { let __mbt_aa_27623 = "its own skills' row read out"; panic("abort: fail at still_pointer_push_wbtest.mbt:25: " + __mbt_aa_27623) }
   }
   t.move_to(row.0 + row.2 / 2.0, row.1 + row.3 / 2.0)
   t.run_for(ui::move_most_ms)
@@ -47,7 +47,7 @@ test "一台 station 的记忆 made once, the mouse resting on its own skills' r
   t.run_for(ui::move_most_ms)
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::Memory("ws1/st1")))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27594 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Memory("ws1/st1")); if !(__mbt_aa_27594) { panic("assertion failed at still_pointer_push_wbtest.mbt:33: expected true") } }
+  { let __mbt_aa_27624 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Memory("ws1/st1")); if !(__mbt_aa_27624) { panic("assertion failed at still_pointer_push_wbtest.mbt:33: expected true") } }
 }
 
 ///|
@@ -59,5 +59,5 @@ test "一台 station 的记忆 made once, its own skills folded open with the mo
   t.run_for(ui::move_most_ms)
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::Memory("ws1/st1")))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27595 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Memory("ws1/st1")); if !(__mbt_aa_27595) { panic("assertion failed at still_pointer_push_wbtest.mbt:45: expected true") } }
+  { let __mbt_aa_27625 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Memory("ws1/st1")); if !(__mbt_aa_27625) { panic("assertion failed at still_pointer_push_wbtest.mbt:45: expected true") } }
 }

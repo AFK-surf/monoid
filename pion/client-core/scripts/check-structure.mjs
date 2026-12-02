@@ -7,6 +7,9 @@
 //    as it fits (a stale entry fails too).
 // 2. The vault is always encrypted: no production source reads or writes a plain `vault_secrets` account document
 //    (`get_account_doc(…, "vault_secrets")` / `put_account_doc(…, "vault_secrets")`).
+// 3. No `.pion` file under `packages/` (sources and `*_test.pion` alike) calls `debug_assert`: `pionc test --release`
+//    and `pionc build` leave it out whole, its condition and any call inside it too, so a check written with it passes
+//    unseen in a release build. Check with a `panic` of the file's own (`<file>_must(cond, msg)`), kept in every build.
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -21,6 +24,7 @@ const MAX_LINES = 1500;
 const OVER = {};
 
 const ACCOUNT_DOC_CALL = /\b(get|put)_account_doc\s*\(/g;
+const DEBUG_ASSERT_CALL = /(?<![A-Za-z0-9_])debug_assert\s*\(/g;
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -44,6 +48,58 @@ function productionSources(base = root) {
     if (fs.existsSync(src)) walk(src, `packages/${pkg}/src`);
   }
   return out;
+}
+
+// Every `.pion` file under `packages/`, tests too.
+function allSources(base = root) {
+  const out = [];
+  const walk = (dir, rel) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (e.isDirectory()) walk(path.join(dir, e.name), `${rel}/${e.name}`);
+      else if (e.name.endsWith(".pion")) out.push(`${rel}/${e.name}`);
+    }
+  };
+  walk(path.join(base, "packages"), "packages");
+  return out;
+}
+
+// The text with every string literal, char literal and `//` comment blanked out (newlines kept), so a
+// pattern matched in it is code.
+function codeOnly(text) {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      out += " ";
+      for (i++; i < text.length && text[i] !== '"'; i++) {
+        if (text[i] === "\\") {
+          out += " ";
+          i++;
+        }
+        out += text[i] === "\n" ? "\n" : " ";
+      }
+      out += " ";
+      continue;
+    }
+    if (ch === "'" && (text[i + 2] === "'" || (text[i + 1] === "\\" && text[i + 3] === "'"))) {
+      const end = text[i + 1] === "\\" ? i + 3 : i + 2;
+      out += " ".repeat(end - i + 1);
+      i = end;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "/") {
+      for (; i < text.length && text[i] !== "\n"; i++) out += " ";
+      i--;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function debugAsserts(text) {
+  const code = codeOnly(text);
+  return [...code.matchAll(DEBUG_ASSERT_CALL)].map((m) => code.slice(0, m.index).split("\n").length);
 }
 
 // The top-level arguments of the call whose `(` is at `open`, read through nested brackets and string literals.
@@ -105,6 +161,16 @@ function check(files, read, over = OVER) {
   return errors;
 }
 
+function checkAsserts(files, read) {
+  const errors = [];
+  for (const rel of files) {
+    for (const line of debugAsserts(read(rel))) {
+      errors.push(`${rel}:${line}: debug_assert is left out of release builds; check with a panic of the file's own (<file>_must)`);
+    }
+  }
+  return errors;
+}
+
 function selfTest() {
   const assert = (cond, what) => {
     if (!cond) {
@@ -134,16 +200,28 @@ function selfTest() {
   assert(plainVaultReads('store::get_account_doc(db, name) // "vault_secrets"').length === 0, "a name outside the call passes");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "check-structure-"));
   try {
-    for (const f of ["packages/a/src/a.pion", "packages/a/src/a_test.pion", "packages/a/src/deep/b.pion", "packages/a/native/c.pion"]) {
+    for (const f of ["packages/a/src/a.pion", "packages/a/src/a_test.pion", "packages/a/src/deep/b.pion", "packages/a/native/c.pion", "packages/a/README.md"]) {
       fs.mkdirSync(path.dirname(path.join(tmp, f)), { recursive: true });
       fs.writeFileSync(path.join(tmp, f), "");
     }
     const found = productionSources(tmp).join(",");
     assert(found === "packages/a/src/a.pion,packages/a/src/deep/b.pion", `sources walked at any depth under src/, tests left out: ${found}`);
+    const every = allSources(tmp).join(",");
+    assert(every === "packages/a/native/c.pion,packages/a/src/a_test.pion,packages/a/src/a.pion,packages/a/src/deep/b.pion", `every .pion walked for debug_assert, tests too: ${every}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   assert(plainVaultReads('if name == "vault_secrets" {').length === 0, "a refusal by name passes");
+  assert(debugAsserts('  debug_assert(x == 1, "one")').length === 1, "a debug_assert statement found");
+  assert(debugAsserts('    Some(v) => debug_assert(v > 0, "v")\n').length === 1, "a debug_assert in a match arm found");
+  assert(debugAsserts('let a = 1\ndebug_assert (a == 1, "a")').join() === "2", "a debug_assert with a space found on its line");
+  assert(debugAsserts('a()\n  debug_assert(\n    b,\n    "c",\n  )').join() === "2", "a multi-line debug_assert found by its first line");
+  assert(debugAsserts('let s = "\\"debug_assert(x)"\nlet t = 1').length === 0, "one in a string with an escaped quote passes");
+  assert(debugAsserts('let c = \'"\'\ndebug_assert(x, "y")').join() === "2", "a quote char literal does not hide the code after it");
+  assert(debugAsserts('// never debug_assert(x)\nlet a = 1 // debug_assert(y)').length === 0, "comments pass");
+  assert(debugAsserts('my_debug_assert(x, "y")\nfoo.debug_assert_ok(z)').length === 0, "other names pass");
+  assert(debugAsserts('fn_must(x, "debug_assert(")').length === 0, "a message naming it passes");
+  assert(checkAsserts(["packages/a/src/a_test.pion"], () => 'test "t" {\n  debug_assert(true, "x")\n}').length === 1, "a test file is checked too");
   console.log("check-structure self-test: ok");
 }
 
@@ -151,11 +229,13 @@ if (process.argv.includes("--self-test")) {
   selfTest();
 } else {
   const files = productionSources();
-  const errors = check(files, (rel) => fs.readFileSync(path.join(root, rel), "utf8"));
+  const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+  const every = allSources();
+  const errors = [...check(files, read), ...checkAsserts(every, read)];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files`);
 }

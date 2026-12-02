@@ -935,12 +935,12 @@ final class CoreHost {
      */
     private static android.hardware.biometrics.BiometricPrompt.CryptoObject ask(
             String reason, android.hardware.biometrics.BiometricPrompt.CryptoObject crypto) throws Exception {
-        MainActivity activity = Host.activity;
-        if (activity == null || !Host.resumed) throw new SecureException("not_in_front");
+        MainActivity activity = Host.activity();
+        if (activity == null || !Host.isResumed()) throw new SecureException("not_in_front");
         java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
         Object[] got = new Object[1];
         android.os.CancellationSignal cancel = new android.os.CancellationSignal();
-        Host.main.post(() -> {
+        Host.mainHandler().post(() -> {
             android.hardware.biometrics.BiometricPrompt.Builder b = new android.hardware.biometrics.BiometricPrompt.Builder(activity)
                     .setTitle(activity.getApplicationInfo().loadLabel(activity.getPackageManager()));
             if (!reason.isEmpty()) b.setDescription(reason);

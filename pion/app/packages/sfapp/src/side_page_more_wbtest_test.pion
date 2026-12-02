@@ -2,7 +2,7 @@
 // source: side_page_more_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -26,7 +26,7 @@ fn side_pm_open(asked : Array[String]) -> ui::Tester {
   let src = window_asks(asked)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=840.0, h=900.0, platform=2, loc="src/sfapp/side_page_more_wbtest.mbt:14:11-14:100@stillfail")
   let log = t.drive("system {\"size_class\":{\"width\":\"expanded\",\"height\":\"regular\"}}\n")
-  { let __mbt_aa_26317 = log.contains("EXIT 0"); let __mbt_aa_26318 : String = log.join("\n"); if !(__mbt_aa_26317) { panic("assertion failed at side_page_more_wbtest.mbt:16: " + __mbt_aa_26318) } }
+  { let __mbt_aa_26347 = log.contains("EXIT 0"); let __mbt_aa_26348 : String = log.join("\n"); if !(__mbt_aa_26347) { panic("assertion failed at side_page_more_wbtest.mbt:16: " + __mbt_aa_26348) } }
   t.draw()
   t.run_for(window_opened_ms)
   t
@@ -75,9 +75,9 @@ test "touch tablet: the sidebar's chats flung into the rows of a page more: thos
       }
     }
   }
-  { let __mbt_aa_26319 = side_pm_pages(asked) > 1; let __mbt_aa_26320 : String = "no page more asked: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_26319) { panic("assertion failed at side_page_more_wbtest.mbt:65: " + __mbt_aa_26320) } }
-  { let __mbt_aa_26321 = unseen; if !(__mbt_aa_26321 == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:66") } }
-  { let __mbt_aa_26322 = many; if !(__mbt_aa_26322 == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:67") } }
+  { let __mbt_aa_26349 = side_pm_pages(asked) > 1; let __mbt_aa_26350 : String = "no page more asked: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_26349) { panic("assertion failed at side_page_more_wbtest.mbt:65: " + __mbt_aa_26350) } }
+  { let __mbt_aa_26351 = unseen; if !(__mbt_aa_26351 == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:66") } }
+  { let __mbt_aa_26352 = many; if !(__mbt_aa_26352 == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:67") } }
 }
 
 ///|
@@ -105,6 +105,6 @@ test "touch tablet: the sidebar's chats dragged slowly to their foot: the rows a
     }
     t.run_for(window_rest_ms)
   }
-  { let __mbt_aa_26323 = came; let __mbt_aa_26324 : String = "no page more asked: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_26323) { panic("assertion failed at side_page_more_wbtest.mbt:95: " + __mbt_aa_26324) } }
-  { let __mbt_aa_26325 = unseen; if !(__mbt_aa_26325 == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:96") } }
+  { let __mbt_aa_26353 = came; let __mbt_aa_26354 : String = "no page more asked: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_26353) { panic("assertion failed at side_page_more_wbtest.mbt:95: " + __mbt_aa_26354) } }
+  { let __mbt_aa_26355 = unseen; if !(__mbt_aa_26355 == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:96") } }
 }

@@ -2,7 +2,7 @@
 // source: login_card_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -27,16 +27,16 @@ fn login_core(calls : Array[Made], login : mbt_compat::MbtJson, read? : sfbase::
 
   new_run()
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_15761 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_15780 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     match name {
       "machineLogin" => read.unwrap_or(sfbase::Topic::{ value: Some(login), error: Option::None, version: 1 })
       "machineLogins" => sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("canLogin", mbt_compat::MbtJson::True), ("canRelay", (if relay { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))), error: Option::None, version: 1 }
       _ => base.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_15761.topic_key, topic_keyed: __mbt_su_b_15761.topic_keyed, topic_scope: __mbt_su_b_15761.topic_scope, topic_alive: __mbt_su_b_15761.topic_alive, topic_lease_own: __mbt_su_b_15761.topic_lease_own, waits: __mbt_su_b_15761.waits, generation: __mbt_su_b_15761.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_15780.topic_key, topic_keyed: __mbt_su_b_15780.topic_keyed, topic_scope: __mbt_su_b_15780.topic_scope, topic_alive: __mbt_su_b_15780.topic_alive, topic_lease_own: __mbt_su_b_15780.topic_lease_own, waits: __mbt_su_b_15780.waits, generation: __mbt_su_b_15780.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     done(Ok(answer(name)))
-  }, call_bytes: __mbt_su_b_15761.call_bytes, read_bytes: __mbt_su_b_15761.read_bytes, read_going: __mbt_su_b_15761.read_going, stream: __mbt_su_b_15761.stream, cancel: __mbt_su_b_15761.cancel, sign_in: __mbt_su_b_15761.sign_in, signing_in: __mbt_su_b_15761.signing_in, sign_in_step: __mbt_su_b_15761.sign_in_step, picture: __mbt_su_b_15761.picture, picture_waits: __mbt_su_b_15761.picture_waits, fatal: __mbt_su_b_15761.fatal, file: __mbt_su_b_15761.file, poster: __mbt_su_b_15761.poster, draft_picture: __mbt_su_b_15761.draft_picture, images: __mbt_su_b_15761.images, now: __mbt_su_b_15761.now, leave: __mbt_su_b_15761.leave, release: __mbt_su_b_15761.release, refresh: __mbt_su_b_15761.refresh, read_only: __mbt_su_b_15761.read_only, reads_ahead: __mbt_su_b_15761.reads_ahead, asks_devices: __mbt_su_b_15761.asks_devices, asks_outline: __mbt_su_b_15761.asks_outline, switches_ahead: __mbt_su_b_15761.switches_ahead, asks_station_updates: __mbt_su_b_15761.asks_station_updates, asks_station_move: __mbt_su_b_15761.asks_station_move, asks_station_workspaces: __mbt_su_b_15761.asks_station_workspaces, asks_terminals: __mbt_su_b_15761.asks_terminals, asks_agent_rates: __mbt_su_b_15761.asks_agent_rates, swr_views: __mbt_su_b_15761.swr_views, gates_opens: __mbt_su_b_15761.gates_opens } }
+  }, call_bytes: __mbt_su_b_15780.call_bytes, read_bytes: __mbt_su_b_15780.read_bytes, read_going: __mbt_su_b_15780.read_going, stream: __mbt_su_b_15780.stream, cancel: __mbt_su_b_15780.cancel, sign_in: __mbt_su_b_15780.sign_in, signing_in: __mbt_su_b_15780.signing_in, sign_in_step: __mbt_su_b_15780.sign_in_step, picture: __mbt_su_b_15780.picture, picture_waits: __mbt_su_b_15780.picture_waits, fatal: __mbt_su_b_15780.fatal, file: __mbt_su_b_15780.file, poster: __mbt_su_b_15780.poster, draft_picture: __mbt_su_b_15780.draft_picture, images: __mbt_su_b_15780.images, now: __mbt_su_b_15780.now, leave: __mbt_su_b_15780.leave, release: __mbt_su_b_15780.release, refresh: __mbt_su_b_15780.refresh, read_only: __mbt_su_b_15780.read_only, reads_ahead: __mbt_su_b_15780.reads_ahead, asks_devices: __mbt_su_b_15780.asks_devices, asks_outline: __mbt_su_b_15780.asks_outline, switches_ahead: __mbt_su_b_15780.switches_ahead, asks_station_updates: __mbt_su_b_15780.asks_station_updates, asks_station_move: __mbt_su_b_15780.asks_station_move, asks_station_workspaces: __mbt_su_b_15780.asks_station_workspaces, asks_terminals: __mbt_su_b_15780.asks_terminals, asks_agent_rates: __mbt_su_b_15780.asks_agent_rates, swr_views: __mbt_su_b_15780.swr_views, gates_opens: __mbt_su_b_15780.gates_opens } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=2, pointing?=pointing, loc="src/sfapp/login_card_wbtest.mbt:31:11-31:106@stillfail")
   t.run_for(ui::move_most_ms)
@@ -64,28 +64,28 @@ fn with_logins(t : ui::Tester) -> ui::Tester {
 test "a login card: its title with its × (取消: machineLogin.cancel), a page to open, its button solid until pressed" {
   let calls : Array[Made] = []
   let t = with_logins(login_core(calls, login_of([("step", mbt_compat::MbtJson::String("open")), ("url", mbt_compat::MbtJson::String("https://github.com/login"))])))
-  { let __mbt_aa_15762 = t.find("登录页在 github.com") is Some(_); if !(__mbt_aa_15762) { panic("assertion failed at login_card_wbtest.mbt:67: expected true") } }
+  { let __mbt_aa_15781 = t.find("登录页在 github.com") is Some(_); if !(__mbt_aa_15781) { panic("assertion failed at login_card_wbtest.mbt:67: expected true") } }
   t.tap_text("在浏览器里登录")
-  { let __mbt_aa_15763 = t.opened().contains("https://github.com/login"); if !(__mbt_aa_15763) { panic("assertion failed at login_card_wbtest.mbt:69: expected true") } }
+  { let __mbt_aa_15782 = t.opened().contains("https://github.com/login"); if !(__mbt_aa_15782) { panic("assertion failed at login_card_wbtest.mbt:69: expected true") } }
 }
 
 ///|
 test "a login whose page gives a code to paste back: 打开登录页, then the code typed, 完成 sends it (machineLogin.answer)" {
   let calls : Array[Made] = []
   let t = with_logins(login_core(calls, login_of([("step", mbt_compat::MbtJson::String("open")), ("paste", mbt_compat::MbtJson::True), ("url", mbt_compat::MbtJson::String("https://app.devin.ai/login"))])))
-  { let __mbt_aa_15764 = t.find("在 github.com 登录，把页面给的码贴到下面") is Some(_); if !(__mbt_aa_15764) { panic("assertion failed at login_card_wbtest.mbt:78: expected true") } }
+  { let __mbt_aa_15783 = t.find("在 github.com 登录，把页面给的码贴到下面") is Some(_); if !(__mbt_aa_15783) { panic("assertion failed at login_card_wbtest.mbt:78: expected true") } }
   t.tap_text("打开登录页")
-  { let __mbt_aa_15765 = t.opened().contains("https://app.devin.ai/login"); if !(__mbt_aa_15765) { panic("assertion failed at login_card_wbtest.mbt:80: expected true") } }
-  { let __mbt_aa_15766 = words_node(t, "完成") is Option::None; let __mbt_aa_15767 : String = "完成 once a code is in"; if !(__mbt_aa_15766) { panic("assertion failed at login_card_wbtest.mbt:81: " + __mbt_aa_15767) } }
+  { let __mbt_aa_15784 = t.opened().contains("https://app.devin.ai/login"); if !(__mbt_aa_15784) { panic("assertion failed at login_card_wbtest.mbt:80: expected true") } }
+  { let __mbt_aa_15785 = words_node(t, "完成") is Option::None; let __mbt_aa_15786 : String = "完成 once a code is in"; if !(__mbt_aa_15785) { panic("assertion failed at login_card_wbtest.mbt:81: " + __mbt_aa_15786) } }
   t.tap_text("粘贴登录码")
   t.type_text("ABC-123")
   t.frame()
   let (x, y) = mbt_compat::opt_unwrap(words_node(t, "完成"))
   t.tap(x, y)
   let sent = named(calls, "machineLogin.answer")
-  { let __mbt_aa_15768 = sent.length(); let __mbt_aa_15769 = 1; if !(__mbt_aa_15768 == __mbt_aa_15769) { panic("assert_eq failed at login_card_wbtest.mbt:88") } }
-  { let __mbt_aa_15770 = settings::text(Some(sent[0].params), "text"); let __mbt_aa_15771 = "ABC-123"; if !(__mbt_aa_15770 == __mbt_aa_15771) { panic("assert_eq failed at login_card_wbtest.mbt:89") } }
-  { let __mbt_aa_15772 = settings::text(Some(sent[0].params), "id"); let __mbt_aa_15773 = "login-1"; if !(__mbt_aa_15772 == __mbt_aa_15773) { panic("assert_eq failed at login_card_wbtest.mbt:90") } }
+  { let __mbt_aa_15787 = sent.length(); let __mbt_aa_15788 = 1; if !(__mbt_aa_15787 == __mbt_aa_15788) { panic("assert_eq failed at login_card_wbtest.mbt:88") } }
+  { let __mbt_aa_15789 = settings::text(Some(sent[0].params), "text"); let __mbt_aa_15790 = "ABC-123"; if !(__mbt_aa_15789 == __mbt_aa_15790) { panic("assert_eq failed at login_card_wbtest.mbt:89") } }
+  { let __mbt_aa_15791 = settings::text(Some(sent[0].params), "id"); let __mbt_aa_15792 = "login-1"; if !(__mbt_aa_15791 == __mbt_aa_15792) { panic("assert_eq failed at login_card_wbtest.mbt:90") } }
 }
 
 ///|
@@ -95,11 +95,11 @@ test "a Claude login card asks before opening the authorization page" {
   let t = with_logins(login_core(calls, login_of([("name", mbt_compat::MbtJson::String("claude")), ("step", mbt_compat::MbtJson::String("open")), ("paste", mbt_compat::MbtJson::True), ("url", mbt_compat::MbtJson::String(page))])))
   t.tap_text("打开登录页")
   sheet_rested(t, "sf-present")
-  { let __mbt_aa_15774 = t.find("请确认登录环境") is Some(_); if !(__mbt_aa_15774) { panic("assertion failed at login_card_wbtest.mbt:102: expected true") } }
-  { let __mbt_aa_15775 = t.find(sf::t("common.login.confirmClaudeWarning")) is Some(_); if !(__mbt_aa_15775) { panic("assertion failed at login_card_wbtest.mbt:103: expected true") } }
-  { let __mbt_aa_15776 = t.opened().is_empty(); if !(__mbt_aa_15776) { panic("assertion failed at login_card_wbtest.mbt:104: expected true") } }
+  { let __mbt_aa_15793 = t.find("请确认登录环境") is Some(_); if !(__mbt_aa_15793) { panic("assertion failed at login_card_wbtest.mbt:102: expected true") } }
+  { let __mbt_aa_15794 = t.find(sf::t("common.login.confirmClaudeWarning")) is Some(_); if !(__mbt_aa_15794) { panic("assertion failed at login_card_wbtest.mbt:103: expected true") } }
+  { let __mbt_aa_15795 = t.opened().is_empty(); if !(__mbt_aa_15795) { panic("assertion failed at login_card_wbtest.mbt:104: expected true") } }
   t.tap_text("确认并登录")
-  { let __mbt_aa_15777 = t.opened(); let __mbt_aa_15778 = [page]; if !(__mbt_aa_15777 == __mbt_aa_15778) { panic("assert_eq failed at login_card_wbtest.mbt:106") } }
+  { let __mbt_aa_15796 = t.opened(); let __mbt_aa_15797 = [page]; if !(__mbt_aa_15796 == __mbt_aa_15797) { panic("assert_eq failed at login_card_wbtest.mbt:106") } }
 }
 
 ///|
@@ -114,8 +114,8 @@ test "a login's page copied from the ⋯ beside its button, its address on the c
     t.click(.Button, label="其他方式")
     t.run_for(sf::presented_rest() - t.time())
     t.tap_text("复制链接")
-    { let __mbt_aa_15779 = t.clipboard(); let __mbt_aa_15780 = "https://app.devin.ai/login"; if !(__mbt_aa_15779 == __mbt_aa_15780) { panic("assert_eq failed at login_card_wbtest.mbt:121") } }
-    { let __mbt_aa_15781 = t.opened().is_empty(); let __mbt_aa_15782 : String = "copied, nothing opened"; if !(__mbt_aa_15781) { panic("assertion failed at login_card_wbtest.mbt:122: " + __mbt_aa_15782) } }
+    { let __mbt_aa_15798 = t.clipboard(); let __mbt_aa_15799 = "https://app.devin.ai/login"; if !(__mbt_aa_15798 == __mbt_aa_15799) { panic("assert_eq failed at login_card_wbtest.mbt:121") } }
+    { let __mbt_aa_15800 = t.opened().is_empty(); let __mbt_aa_15801 : String = "copied, nothing opened"; if !(__mbt_aa_15800) { panic("assertion failed at login_card_wbtest.mbt:122: " + __mbt_aa_15801) } }
   }
 }
 
@@ -123,28 +123,28 @@ test "a login's page copied from the ⋯ beside its button, its address on the c
 test "a device login: its code large, 复制并打开 copies it and opens its page" {
   let calls : Array[Made] = []
   let t = with_logins(login_core(calls, login_of([("step", mbt_compat::MbtJson::String("device")), ("code", mbt_compat::MbtJson::String("WXYZ-1234")), ("url", mbt_compat::MbtJson::String("https://github.com/login/device"))])))
-  { let __mbt_aa_15783 = t.find("WXYZ-1234") is Some(_); if !(__mbt_aa_15783) { panic("assertion failed at login_card_wbtest.mbt:132: expected true") } }
+  { let __mbt_aa_15802 = t.find("WXYZ-1234") is Some(_); if !(__mbt_aa_15802) { panic("assertion failed at login_card_wbtest.mbt:132: expected true") } }
   t.tap_text("复制并打开")
-  { let __mbt_aa_15784 = t.clipboard(); let __mbt_aa_15785 = "WXYZ-1234"; if !(__mbt_aa_15784 == __mbt_aa_15785) { panic("assert_eq failed at login_card_wbtest.mbt:134") } }
-  { let __mbt_aa_15786 = t.opened().contains("https://github.com/login/device"); if !(__mbt_aa_15786) { panic("assertion failed at login_card_wbtest.mbt:135: expected true") } }
+  { let __mbt_aa_15803 = t.clipboard(); let __mbt_aa_15804 = "WXYZ-1234"; if !(__mbt_aa_15803 == __mbt_aa_15804) { panic("assert_eq failed at login_card_wbtest.mbt:134") } }
+  { let __mbt_aa_15805 = t.opened().contains("https://github.com/login/device"); if !(__mbt_aa_15805) { panic("assertion failed at login_card_wbtest.mbt:135: expected true") } }
 }
 
 ///|
 test "a login the station's own browser can do: seldom used, in the ⋯ by the step's button; chosen (machineLogin.browser), its tab's view opens, gone back from once the login ends" {
   let calls : Array[Made] = []
   let t = with_logins(login_core(calls, login_of([("step", mbt_compat::MbtJson::String("loopback")), ("url", mbt_compat::MbtJson::String("https://accounts.google.com/o/oauth2/auth")), ("browser", mbt_compat::MbtJson::True), ("browserText", mbt_compat::MbtJson::String("在 Willow 的浏览器中打开"))]), answer=fn(name) { if name == "machineLogin.browser" { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("screen", mbt_compat::MbtJson::String("browser:T1"))])) } else { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()) } }))
-  { let __mbt_aa_15787 = t.find("在 Willow 的浏览器中打开") is Option::None; let __mbt_aa_15788 : String = "not a button of its own"; if !(__mbt_aa_15787) { panic("assertion failed at login_card_wbtest.mbt:154: " + __mbt_aa_15788) } }
+  { let __mbt_aa_15806 = t.find("在 Willow 的浏览器中打开") is Option::None; let __mbt_aa_15807 : String = "not a button of its own"; if !(__mbt_aa_15806) { panic("assertion failed at login_card_wbtest.mbt:154: " + __mbt_aa_15807) } }
   t.click(.Button, label="其他方式")
-  { let __mbt_aa_15789 = sf::presenting(); if !(__mbt_aa_15789) { panic("assertion failed at login_card_wbtest.mbt:156: expected true") } }
+  { let __mbt_aa_15808 = sf::presenting(); if !(__mbt_aa_15808) { panic("assertion failed at login_card_wbtest.mbt:156: expected true") } }
   t.run_for(sf::presented_rest() - t.time())
   t.tap_text("在 Willow 的浏览器中打开")
   t.run_for(sf::presented_rest() - t.time())
   let asked = named(calls, "machineLogin.browser")
-  { let __mbt_aa_15790 = asked.length(); let __mbt_aa_15791 = 1; if !(__mbt_aa_15790 == __mbt_aa_15791) { panic("assert_eq failed at login_card_wbtest.mbt:161") } }
-  { let __mbt_aa_15792 = settings::text(Some(asked[0].params), "id"); let __mbt_aa_15793 = "login-1"; if !(__mbt_aa_15792 == __mbt_aa_15793) { panic("assert_eq failed at login_card_wbtest.mbt:162") } }
+  { let __mbt_aa_15809 = asked.length(); let __mbt_aa_15810 = 1; if !(__mbt_aa_15809 == __mbt_aa_15810) { panic("assert_eq failed at login_card_wbtest.mbt:161") } }
+  { let __mbt_aa_15811 = settings::text(Some(asked[0].params), "id"); let __mbt_aa_15812 = "login-1"; if !(__mbt_aa_15811 == __mbt_aa_15812) { panic("assert_eq failed at login_card_wbtest.mbt:162") } }
   match sfbase::app.nav.top() {
-    sfbase::Page::Screen(at) => { let __mbt_aa_15794 = (at.station, at.screen, at.until_gone); let __mbt_aa_15795 = ("ws1/st1", "browser:T1", true); if !(__mbt_aa_15794 == __mbt_aa_15795) { panic("assert_eq failed at login_card_wbtest.mbt:164") } }
-    _ => { let __mbt_aa_15796 = false; let __mbt_aa_15797 : String = "its tab's view opened"; if !(__mbt_aa_15796) { panic("assertion failed at login_card_wbtest.mbt:165: " + __mbt_aa_15797) } }
+    sfbase::Page::Screen(at) => { let __mbt_aa_15813 = (at.station, at.screen, at.until_gone); let __mbt_aa_15814 = ("ws1/st1", "browser:T1", true); if !(__mbt_aa_15813 == __mbt_aa_15814) { panic("assert_eq failed at login_card_wbtest.mbt:164") } }
+    _ => { let __mbt_aa_15815 = false; let __mbt_aa_15816 : String = "its tab's view opened"; if !(__mbt_aa_15815) { panic("assertion failed at login_card_wbtest.mbt:165: " + __mbt_aa_15816) } }
   }
 }
 
@@ -154,8 +154,8 @@ test "returning to an already open Claude login in the station's browser needs n
   let t = with_logins(login_core(calls, login_of([("name", mbt_compat::MbtJson::String("claude")), ("step", mbt_compat::MbtJson::String("loopback")), ("url", mbt_compat::MbtJson::String("https://claude.ai/oauth/authorize")), ("browser", mbt_compat::MbtJson::True), ("browserText", mbt_compat::MbtJson::String("回到 Willow 的浏览器")), ("screen", mbt_compat::MbtJson::String("browser:T1"))]), answer=fn(name) { if name == "machineLogin.browser" { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("screen", mbt_compat::MbtJson::String("browser:T1"))])) } else { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()) } }, relay=false))
   t.tap_text("回到 Willow 的浏览器")
   t.frame()
-  { let __mbt_aa_15798 = named(calls, "machineLogin.browser").length(); let __mbt_aa_15799 = 1; if !(__mbt_aa_15798 == __mbt_aa_15799) { panic("assert_eq failed at login_card_wbtest.mbt:183") } }
-  { let __mbt_aa_15800 = sf::presenting(); if __mbt_aa_15800 { panic("assertion failed at login_card_wbtest.mbt:184: expected false") } }
+  { let __mbt_aa_15817 = named(calls, "machineLogin.browser").length(); let __mbt_aa_15818 = 1; if !(__mbt_aa_15817 == __mbt_aa_15818) { panic("assert_eq failed at login_card_wbtest.mbt:183") } }
+  { let __mbt_aa_15819 = sf::presenting(); if __mbt_aa_15819 { panic("assertion failed at login_card_wbtest.mbt:184: expected false") } }
 }
 
 ///|
@@ -163,22 +163,22 @@ test "a device that cannot take a loopback's callback: the station's browser is 
   let calls : Array[Made] = []
   let page = "https://login.microsoftonline.com/x"
   let t = with_logins(login_core(calls, login_of([("step", mbt_compat::MbtJson::String("loopback")), ("url", mbt_compat::MbtJson::String(page)), ("browser", mbt_compat::MbtJson::True), ("browserText", mbt_compat::MbtJson::String("在 Willow 的浏览器中打开"))]), relay=false))
-  { let __mbt_aa_15801 = t.find("在 Willow 的浏览器中打开") is Some(_); if !(__mbt_aa_15801) { panic("assertion failed at login_card_wbtest.mbt:198: expected true") } }
-  { let __mbt_aa_15802 = t.query(.Button, label="其他方式") is Option::None; if !(__mbt_aa_15802) { panic("assertion failed at login_card_wbtest.mbt:199: expected true") } }
-  { let __mbt_aa_15803 = t.find("这一步要在桌面或手机 app 里完成") is Option::None; if !(__mbt_aa_15803) { panic("assertion failed at login_card_wbtest.mbt:200: expected true") } }
+  { let __mbt_aa_15820 = t.find("在 Willow 的浏览器中打开") is Some(_); if !(__mbt_aa_15820) { panic("assertion failed at login_card_wbtest.mbt:198: expected true") } }
+  { let __mbt_aa_15821 = t.query(.Button, label="其他方式") is Option::None; if !(__mbt_aa_15821) { panic("assertion failed at login_card_wbtest.mbt:199: expected true") } }
+  { let __mbt_aa_15822 = t.find("这一步要在桌面或手机 app 里完成") is Option::None; if !(__mbt_aa_15822) { panic("assertion failed at login_card_wbtest.mbt:200: expected true") } }
   let none = with_logins(login_core(calls, login_of([("step", mbt_compat::MbtJson::String("loopback")), ("url", mbt_compat::MbtJson::String(page))]), relay=false))
-  { let __mbt_aa_15804 = none.find("这一步要在桌面或手机 app 里完成") is Some(_); if !(__mbt_aa_15804) { panic("assertion failed at login_card_wbtest.mbt:202: expected true") } }
+  { let __mbt_aa_15823 = none.find("这一步要在桌面或手机 app 里完成") is Some(_); if !(__mbt_aa_15823) { panic("assertion failed at login_card_wbtest.mbt:202: expected true") } }
 }
 
 ///|
 test "this device's port taken just now: the station's browser is the step, this device's again in its ⋯" {
   let calls : Array[Made] = []
   let t = with_logins(login_core(calls, login_of([("step", mbt_compat::MbtJson::String("loopback")), ("url", mbt_compat::MbtJson::String("https://accounts.google.com/o/oauth2/auth")), ("relayText", mbt_compat::MbtJson::String("本机 8085 端口被占用")), ("browser", mbt_compat::MbtJson::True), ("browserText", mbt_compat::MbtJson::String("在 Willow 的浏览器中打开"))])))
-  { let __mbt_aa_15805 = t.find("本机 8085 端口被占用") is Some(_); if !(__mbt_aa_15805) { panic("assertion failed at login_card_wbtest.mbt:220: expected true") } }
-  { let __mbt_aa_15806 = t.find("在 Willow 的浏览器中打开") is Some(_); if !(__mbt_aa_15806) { panic("assertion failed at login_card_wbtest.mbt:221: expected true") } }
+  { let __mbt_aa_15824 = t.find("本机 8085 端口被占用") is Some(_); if !(__mbt_aa_15824) { panic("assertion failed at login_card_wbtest.mbt:220: expected true") } }
+  { let __mbt_aa_15825 = t.find("在 Willow 的浏览器中打开") is Some(_); if !(__mbt_aa_15825) { panic("assertion failed at login_card_wbtest.mbt:221: expected true") } }
   t.click(.Button, label="其他方式")
   t.run_for(sf::presented_rest() - t.time())
-  { let __mbt_aa_15807 = t.find("在浏览器里登录") is Some(_); if !(__mbt_aa_15807) { panic("assertion failed at login_card_wbtest.mbt:224: expected true") } }
+  { let __mbt_aa_15826 = t.find("在浏览器里登录") is Some(_); if !(__mbt_aa_15826) { panic("assertion failed at login_card_wbtest.mbt:224: expected true") } }
 }
 
 ///|
@@ -196,7 +196,7 @@ test "a login card in a wide chat: as wide as what it says, 560 at most, not dra
   let calls : Array[Made] = []
   let t = with_logins(login_core(calls, login_of([("step", mbt_compat::MbtJson::String("open")), ("paste", mbt_compat::MbtJson::True), ("url", mbt_compat::MbtJson::String("https://app.devin.ai/login"))]), w=1600.0))
   let wide = step_width(t, "打开登录页")
-  { let __mbt_aa_15808 = wide >= 340.0 && wide <= 562.0; let __mbt_aa_15809 : String = "the step's button \{mbt_compat::double_to_string(wide)} wide"; if !(__mbt_aa_15808) { panic("assertion failed at login_card_wbtest.mbt:244: " + __mbt_aa_15809) } }
+  { let __mbt_aa_15827 = wide >= 340.0 && wide <= 562.0; let __mbt_aa_15828 : String = "the step's button \{mbt_compat::double_to_string(wide)} wide"; if !(__mbt_aa_15827) { panic("assertion failed at login_card_wbtest.mbt:244: " + __mbt_aa_15828) } }
 }
 
 ///|
@@ -207,16 +207,16 @@ test "a login code sent (完成, or the keyboard's Done) lets go of the keyboard
     t.tap_text("粘贴登录码")
     t.type_text("ABC-123")
     t.frame()
-    { let __mbt_aa_15810 = t.ctx().field_focused(); if !(__mbt_aa_15810) { panic("assertion failed at login_card_wbtest.mbt:257: expected true") } }
+    { let __mbt_aa_15829 = t.ctx().field_focused(); if !(__mbt_aa_15829) { panic("assertion failed at login_card_wbtest.mbt:257: expected true") } }
     if by_enter {
       t.enter()
     } else {
       let (x, y) = mbt_compat::opt_unwrap(words_node(t, "完成"))
       t.tap(x, y)
     }
-    { let __mbt_aa_15811 = named(calls, "machineLogin.answer").length(); let __mbt_aa_15812 = 1; let __mbt_aa_15813 : String = "enter \{by_enter}"; if !(__mbt_aa_15811 == __mbt_aa_15812) { panic("assert_eq failed at login_card_wbtest.mbt:264" + ": " + __mbt_aa_15813) } }
-    { let __mbt_aa_15814 = !t.ctx().field_focused(); let __mbt_aa_15815 : String = "enter \{by_enter}"; if !(__mbt_aa_15814) { panic("assertion failed at login_card_wbtest.mbt:265: " + __mbt_aa_15815) } }
-    { let __mbt_aa_15816 = !t.ime().0; let __mbt_aa_15817 : String = "enter \{by_enter}"; if !(__mbt_aa_15816) { panic("assertion failed at login_card_wbtest.mbt:266: " + __mbt_aa_15817) } }
+    { let __mbt_aa_15830 = named(calls, "machineLogin.answer").length(); let __mbt_aa_15831 = 1; let __mbt_aa_15832 : String = "enter \{by_enter}"; if !(__mbt_aa_15830 == __mbt_aa_15831) { panic("assert_eq failed at login_card_wbtest.mbt:264" + ": " + __mbt_aa_15832) } }
+    { let __mbt_aa_15833 = !t.ctx().field_focused(); let __mbt_aa_15834 : String = "enter \{by_enter}"; if !(__mbt_aa_15833) { panic("assertion failed at login_card_wbtest.mbt:265: " + __mbt_aa_15834) } }
+    { let __mbt_aa_15835 = !t.ime().0; let __mbt_aa_15836 : String = "enter \{by_enter}"; if !(__mbt_aa_15835) { panic("assertion failed at login_card_wbtest.mbt:266: " + __mbt_aa_15836) } }
   }
 }
 
@@ -227,11 +227,11 @@ test "the chat scrolled while a login card's code field has the keyboard: the ke
   t.tap_text("粘贴登录码")
   t.type_text("ABC")
   t.frame()
-  { let __mbt_aa_15818 = t.ctx().field_focused(); if !(__mbt_aa_15818) { panic("assertion failed at login_card_wbtest.mbt:277: expected true") } }
-  { let __mbt_aa_15819 = t.ime().0; if !(__mbt_aa_15819) { panic("assertion failed at login_card_wbtest.mbt:278: expected true") } }
+  { let __mbt_aa_15837 = t.ctx().field_focused(); if !(__mbt_aa_15837) { panic("assertion failed at login_card_wbtest.mbt:277: expected true") } }
+  { let __mbt_aa_15838 = t.ime().0; if !(__mbt_aa_15838) { panic("assertion failed at login_card_wbtest.mbt:278: expected true") } }
   t.drag(195.0, 200.0, 195.0, 400.0)
-  { let __mbt_aa_15820 = !t.ctx().field_focused(); if !(__mbt_aa_15820) { panic("assertion failed at login_card_wbtest.mbt:280: expected true") } }
-  { let __mbt_aa_15821 = !t.ime().0; if !(__mbt_aa_15821) { panic("assertion failed at login_card_wbtest.mbt:281: expected true") } }
+  { let __mbt_aa_15839 = !t.ctx().field_focused(); if !(__mbt_aa_15839) { panic("assertion failed at login_card_wbtest.mbt:280: expected true") } }
+  { let __mbt_aa_15840 = !t.ime().0; if !(__mbt_aa_15840) { panic("assertion failed at login_card_wbtest.mbt:281: expected true") } }
 }
 
 ///|
@@ -244,7 +244,7 @@ test "a tap in a login card's code field that has the keyboard keeps it" {
   t.frame()
   t.tap(x, y)
   t.frame()
-  { let __mbt_aa_15822 = t.ctx().field_focused(); if !(__mbt_aa_15822) { panic("assertion failed at login_card_wbtest.mbt:294: expected true") } }
+  { let __mbt_aa_15841 = t.ctx().field_focused(); if !(__mbt_aa_15841) { panic("assertion failed at login_card_wbtest.mbt:294: expected true") } }
 }
 
 ///|
@@ -269,7 +269,7 @@ test "a login card's field keeps in view as the keyboard comes up: under the bar
   let t = with_logins(login_core(calls, login_of([("step", mbt_compat::MbtJson::String("open")), ("paste", mbt_compat::MbtJson::True), ("url", mbt_compat::MbtJson::String("https://app.devin.ai/login"))])))
   t.tap_text("粘贴登录码")
   t.frame()
-  { let __mbt_aa_15823 = t.ctx().field_focused(); if !(__mbt_aa_15823) { panic("assertion failed at login_card_wbtest.mbt:319: expected true") } }
+  { let __mbt_aa_15842 = t.ctx().field_focused(); if !(__mbt_aa_15842) { panic("assertion failed at login_card_wbtest.mbt:319: expected true") } }
   keyboard_rises(t, 560.0)
   match t.rect_of("粘贴登录码") {
     Some((_, y, _, h)) => {
@@ -277,19 +277,19 @@ test "a login card's field keeps in view as the keyboard comes up: under the bar
       match t.rect_of(sf::t("web-main.composer.placeholder")) {
         Some((_, composer, _, _)) => {
 
-          { let __mbt_aa_15826 = y >= sfpages::bar_foot && y + h <= composer; let __mbt_aa_15827 : String = "field at \{mbt_compat::double_to_string(y)}..\{mbt_compat::double_to_string(y + h)}, composer at \{mbt_compat::double_to_string(composer)}"; if !(__mbt_aa_15826) { panic("assertion failed at login_card_wbtest.mbt:323: " + __mbt_aa_15827) } }
+          { let __mbt_aa_15845 = y >= sfpages::bar_foot && y + h <= composer; let __mbt_aa_15846 : String = "field at \{mbt_compat::double_to_string(y)}..\{mbt_compat::double_to_string(y + h)}, composer at \{mbt_compat::double_to_string(composer)}"; if !(__mbt_aa_15845) { panic("assertion failed at login_card_wbtest.mbt:323: " + __mbt_aa_15846) } }
           // (and with words typed in it)
           t.type_text("ABC-123")
           t.frame()
-          match (match t.focused() { Option::Some(__mbt_sp_15829) => { let (_, y2, _, h2) = __mbt_sp_15829.rect; Option::Some({
+          match (match t.focused() { Option::Some(__mbt_sp_15848) => { let (_, y2, _, h2) = __mbt_sp_15848.rect; Option::Some({
 
-            { let __mbt_aa_15830 = y2 >= sfpages::bar_foot && y2 + h2 <= composer; let __mbt_aa_15831 : String = "field at \{mbt_compat::double_to_string(y2)}..\{mbt_compat::double_to_string(y2 + h2)}"; if !(__mbt_aa_15830) { panic("assertion failed at login_card_wbtest.mbt:328: " + __mbt_aa_15831) } }
-          }) }, _ => Option::None }) { Option::Some(__mbt_gv_15832) => __mbt_gv_15832, Option::None => { { let __mbt_aa_15828 = "the field let go of the focus"; panic("abort: fail at login_card_wbtest.mbt:327: " + __mbt_aa_15828) } } }
+            { let __mbt_aa_15849 = y2 >= sfpages::bar_foot && y2 + h2 <= composer; let __mbt_aa_15850 : String = "field at \{mbt_compat::double_to_string(y2)}..\{mbt_compat::double_to_string(y2 + h2)}"; if !(__mbt_aa_15849) { panic("assertion failed at login_card_wbtest.mbt:328: " + __mbt_aa_15850) } }
+          }) }, _ => Option::None }) { Option::Some(__mbt_gv_15851) => __mbt_gv_15851, Option::None => { { let __mbt_aa_15847 = "the field let go of the focus"; panic("abort: fail at login_card_wbtest.mbt:327: " + __mbt_aa_15847) } } }
         }
-        _ => { { let __mbt_aa_15825 = "no composer"; panic("abort: fail at login_card_wbtest.mbt:322: " + __mbt_aa_15825) } }
+        _ => { { let __mbt_aa_15844 = "no composer"; panic("abort: fail at login_card_wbtest.mbt:322: " + __mbt_aa_15844) } }
       }
     }
-    _ => { { let __mbt_aa_15824 = "the field is gone from view"; panic("abort: fail at login_card_wbtest.mbt:321: " + __mbt_aa_15824) } }
+    _ => { { let __mbt_aa_15843 = "the field is gone from view"; panic("abort: fail at login_card_wbtest.mbt:321: " + __mbt_aa_15843) } }
   }
 }
 
@@ -298,7 +298,7 @@ test "a code-pasting login's card in its chat and in its login sheet at once: a 
   new_run()
   let base = sffixture::fixture("chat")
   let pasting = login_of([("step", mbt_compat::MbtJson::String("open")), ("paste", mbt_compat::MbtJson::True), ("url", mbt_compat::MbtJson::String("https://claude.ai/oauth/authorize"))])
-  let src : sfbase::Source = { let __mbt_su_b_15833 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_15852 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     match name {
       "machineLogin" => sfbase::Topic::{ value: Some(pasting), error: Option::None, version: 1 }
       "machineLogins" =>
@@ -309,16 +309,16 @@ test "a code-pasting login's card in its chat and in its login sheet at once: a 
       }
       _ => base.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_15833.topic_key, topic_keyed: __mbt_su_b_15833.topic_keyed, topic_scope: __mbt_su_b_15833.topic_scope, topic_alive: __mbt_su_b_15833.topic_alive, topic_lease_own: __mbt_su_b_15833.topic_lease_own, waits: __mbt_su_b_15833.waits, generation: __mbt_su_b_15833.generation, call: __mbt_su_b_15833.call, call_bytes: __mbt_su_b_15833.call_bytes, read_bytes: __mbt_su_b_15833.read_bytes, read_going: __mbt_su_b_15833.read_going, stream: __mbt_su_b_15833.stream, cancel: __mbt_su_b_15833.cancel, sign_in: __mbt_su_b_15833.sign_in, signing_in: __mbt_su_b_15833.signing_in, sign_in_step: __mbt_su_b_15833.sign_in_step, picture: __mbt_su_b_15833.picture, picture_waits: __mbt_su_b_15833.picture_waits, fatal: __mbt_su_b_15833.fatal, file: __mbt_su_b_15833.file, poster: __mbt_su_b_15833.poster, draft_picture: __mbt_su_b_15833.draft_picture, images: __mbt_su_b_15833.images, now: __mbt_su_b_15833.now, leave: __mbt_su_b_15833.leave, release: __mbt_su_b_15833.release, refresh: __mbt_su_b_15833.refresh, read_only: __mbt_su_b_15833.read_only, reads_ahead: __mbt_su_b_15833.reads_ahead, asks_devices: __mbt_su_b_15833.asks_devices, asks_outline: __mbt_su_b_15833.asks_outline, switches_ahead: __mbt_su_b_15833.switches_ahead, asks_station_updates: __mbt_su_b_15833.asks_station_updates, asks_station_move: __mbt_su_b_15833.asks_station_move, asks_station_workspaces: __mbt_su_b_15833.asks_station_workspaces, asks_terminals: __mbt_su_b_15833.asks_terminals, asks_agent_rates: __mbt_su_b_15833.asks_agent_rates, swr_views: __mbt_su_b_15833.swr_views, gates_opens: __mbt_su_b_15833.gates_opens } }
+  }, topic_key: __mbt_su_b_15852.topic_key, topic_keyed: __mbt_su_b_15852.topic_keyed, topic_scope: __mbt_su_b_15852.topic_scope, topic_alive: __mbt_su_b_15852.topic_alive, topic_lease_own: __mbt_su_b_15852.topic_lease_own, waits: __mbt_su_b_15852.waits, generation: __mbt_su_b_15852.generation, call: __mbt_su_b_15852.call, call_bytes: __mbt_su_b_15852.call_bytes, read_bytes: __mbt_su_b_15852.read_bytes, read_going: __mbt_su_b_15852.read_going, stream: __mbt_su_b_15852.stream, cancel: __mbt_su_b_15852.cancel, sign_in: __mbt_su_b_15852.sign_in, signing_in: __mbt_su_b_15852.signing_in, sign_in_step: __mbt_su_b_15852.sign_in_step, picture: __mbt_su_b_15852.picture, picture_waits: __mbt_su_b_15852.picture_waits, fatal: __mbt_su_b_15852.fatal, file: __mbt_su_b_15852.file, poster: __mbt_su_b_15852.poster, draft_picture: __mbt_su_b_15852.draft_picture, images: __mbt_su_b_15852.images, now: __mbt_su_b_15852.now, leave: __mbt_su_b_15852.leave, release: __mbt_su_b_15852.release, refresh: __mbt_su_b_15852.refresh, read_only: __mbt_su_b_15852.read_only, reads_ahead: __mbt_su_b_15852.reads_ahead, asks_devices: __mbt_su_b_15852.asks_devices, asks_outline: __mbt_su_b_15852.asks_outline, switches_ahead: __mbt_su_b_15852.switches_ahead, asks_station_updates: __mbt_su_b_15852.asks_station_updates, asks_station_move: __mbt_su_b_15852.asks_station_move, asks_station_workspaces: __mbt_su_b_15852.asks_station_workspaces, asks_terminals: __mbt_su_b_15852.asks_terminals, asks_agent_rates: __mbt_su_b_15852.asks_agent_rates, swr_views: __mbt_su_b_15852.swr_views, gates_opens: __mbt_su_b_15852.gates_opens } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/login_card_wbtest.mbt:352:11-352:101@stillfail")
   t.run_for(ui::move_most_ms)
   open_login("ws1/st1", "login-1")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15834 = sheet_open(); if !(__mbt_aa_15834) { panic("assertion failed at login_card_wbtest.mbt:356: expected true") } }
-  { let __mbt_aa_15835 = t.find("这部分显示出错了") is Option::None; if !(__mbt_aa_15835) { panic("assertion failed at login_card_wbtest.mbt:357: expected true") } }
+  { let __mbt_aa_15853 = sheet_open(); if !(__mbt_aa_15853) { panic("assertion failed at login_card_wbtest.mbt:356: expected true") } }
+  { let __mbt_aa_15854 = t.find("这部分显示出错了") is Option::None; if !(__mbt_aa_15854) { panic("assertion failed at login_card_wbtest.mbt:357: expected true") } }
   let fields = t.locate("粘贴登录码")
-  { let __mbt_aa_15836 = fields.length(); let __mbt_aa_15837 = 2; let __mbt_aa_15838 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = fields; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15836 == __mbt_aa_15837) { panic("assert_eq failed at login_card_wbtest.mbt:359" + ": " + __mbt_aa_15838) } }
+  { let __mbt_aa_15855 = fields.length(); let __mbt_aa_15856 = 2; let __mbt_aa_15857 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = fields; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15855 == __mbt_aa_15856) { panic("assert_eq failed at login_card_wbtest.mbt:359" + ": " + __mbt_aa_15857) } }
   // what is typed in the one is its own: typed in the sheet's card
   let field = t.get(.TextField, label="粘贴登录码")
   let (fx, fy, fw, fh) = field.rect
@@ -327,7 +327,7 @@ test "a code-pasting login's card in its chat and in its login sheet at once: a 
   t.frame()
   // (完成 shows once a code is in: on the sheet's card alone)
   let done = t.locate("完成")
-  { let __mbt_aa_15839 = done.length(); let __mbt_aa_15840 = 1; let __mbt_aa_15841 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = done; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15839 == __mbt_aa_15840) { panic("assert_eq failed at login_card_wbtest.mbt:368" + ": " + __mbt_aa_15841) } }
+  { let __mbt_aa_15858 = done.length(); let __mbt_aa_15859 = 1; let __mbt_aa_15860 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = done; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15858 == __mbt_aa_15859) { panic("assert_eq failed at login_card_wbtest.mbt:368" + ": " + __mbt_aa_15860) } }
 }
 
 ///|
@@ -335,27 +335,27 @@ test "a login under way says how long is left to finish it while the person has 
   let calls : Array[Made] = []
   // (the fixture's now is 0)
   let t = with_logins(login_core(calls, login_of([("step", mbt_compat::MbtJson::String("open")), ("url", mbt_compat::MbtJson::String("https://github.com/login")), ("expiresAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4126E36000000000UL.reinterpret_as_int64()), Option::None))])))
-  { let __mbt_aa_15842 = t.find("13 分钟内完成，过期后要重新发起") is Some(_); if !(__mbt_aa_15842) { panic("assertion failed at login_card_wbtest.mbt:378: expected true") } }
+  { let __mbt_aa_15861 = t.find("13 分钟内完成，过期后要重新发起") is Some(_); if !(__mbt_aa_15861) { panic("assertion failed at login_card_wbtest.mbt:378: expected true") } }
   let late = with_logins(login_core(calls, login_of([("step", mbt_compat::MbtJson::String("open")), ("url", mbt_compat::MbtJson::String("https://github.com/login")), ("expiresAt", mbt_compat::MbtJson::Number(Double::from_bits(0x40DD4C0000000000UL.reinterpret_as_int64()), Option::None))])))
-  { let __mbt_aa_15843 = late.find("不到 1 分钟就过期了") is Some(_); if !(__mbt_aa_15843) { panic("assertion failed at login_card_wbtest.mbt:382: expected true") } }
+  { let __mbt_aa_15862 = late.find("不到 1 分钟就过期了") is Some(_); if !(__mbt_aa_15862) { panic("assertion failed at login_card_wbtest.mbt:382: expected true") } }
   // its agent answering the command: nothing for the person to do yet, no time said
   let waiting = with_logins(login_core(calls, login_of([("step", mbt_compat::MbtJson::String("open")), ("waiting", mbt_compat::MbtJson::True), ("url", mbt_compat::MbtJson::String("https://github.com/login")), ("expiresAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4126E36000000000UL.reinterpret_as_int64()), Option::None))])))
-  { let __mbt_aa_15844 = waiting.find("13 分钟内完成，过期后要重新发起") is Option::None; if !(__mbt_aa_15844) { panic("assertion failed at login_card_wbtest.mbt:387: expected true") } }
+  { let __mbt_aa_15863 = waiting.find("13 分钟内完成，过期后要重新发起") is Option::None; if !(__mbt_aa_15863) { panic("assertion failed at login_card_wbtest.mbt:387: expected true") } }
 }
 
 ///|
 test "a login out of time: its card says so and offers 重新发起 (machineLogin.again), with no × to cancel what has ended" {
   let calls : Array[Made] = []
   let t = with_logins(login_core(calls, login_of([("state", mbt_compat::MbtJson::String("failed")), ("active", mbt_compat::MbtJson::False), ("canAgain", mbt_compat::MbtJson::True), ("statusText", mbt_compat::MbtJson::String("超时了，没等到浏览器回来")), ("endedText", mbt_compat::MbtJson::String("在 Willow 上登录 gh 超时了"))])))
-  { let __mbt_aa_15845 = t.find("超时了，没等到浏览器回来") is Some(_); if !(__mbt_aa_15845) { panic("assertion failed at login_card_wbtest.mbt:405: expected true") } }
-  { let __mbt_aa_15846 = t.query(.Button, label="取消登录") is Option::None; let __mbt_aa_15847 : String = "nothing to cancel"; if !(__mbt_aa_15846) { panic("assertion failed at login_card_wbtest.mbt:406: " + __mbt_aa_15847) } }
+  { let __mbt_aa_15864 = t.find("超时了，没等到浏览器回来") is Some(_); if !(__mbt_aa_15864) { panic("assertion failed at login_card_wbtest.mbt:405: expected true") } }
+  { let __mbt_aa_15865 = t.query(.Button, label="取消登录") is Option::None; let __mbt_aa_15866 : String = "nothing to cancel"; if !(__mbt_aa_15865) { panic("assertion failed at login_card_wbtest.mbt:406: " + __mbt_aa_15866) } }
   t.tap_text("重新发起")
   let sent = named(calls, "machineLogin.again")
-  { let __mbt_aa_15848 = sent.length(); let __mbt_aa_15849 = 1; if !(__mbt_aa_15848 == __mbt_aa_15849) { panic("assert_eq failed at login_card_wbtest.mbt:409") } }
-  { let __mbt_aa_15850 = settings::text(Some(sent[0].params), "id"); let __mbt_aa_15851 = "login-1"; if !(__mbt_aa_15850 == __mbt_aa_15851) { panic("assert_eq failed at login_card_wbtest.mbt:410") } }
+  { let __mbt_aa_15867 = sent.length(); let __mbt_aa_15868 = 1; if !(__mbt_aa_15867 == __mbt_aa_15868) { panic("assert_eq failed at login_card_wbtest.mbt:409") } }
+  { let __mbt_aa_15869 = settings::text(Some(sent[0].params), "id"); let __mbt_aa_15870 = "login-1"; if !(__mbt_aa_15869 == __mbt_aa_15870) { panic("assert_eq failed at login_card_wbtest.mbt:410") } }
   // one ended long ago (not offered again): a quiet line, no card
   let old = with_logins(login_core(calls, login_of([("state", mbt_compat::MbtJson::String("failed")), ("active", mbt_compat::MbtJson::False), ("statusText", mbt_compat::MbtJson::String("超时了，没等到浏览器回来")), ("endedText", mbt_compat::MbtJson::String("在 Willow 上登录 gh 超时了"))])))
-  { let __mbt_aa_15852 = old.find("重新发起") is Option::None; if !(__mbt_aa_15852) { panic("assertion failed at login_card_wbtest.mbt:418: expected true") } }
+  { let __mbt_aa_15871 = old.find("重新发起") is Option::None; if !(__mbt_aa_15871) { panic("assertion failed at login_card_wbtest.mbt:418: expected true") } }
 }
 
 ///|
@@ -368,7 +368,7 @@ test "待处理 lists a login waiting for the viewer first, with how long is lef
   t.frame()
   let (_, login_y) = mbt_compat::opt_unwrap(t.find("需要你登录 gh · 剩 13 分钟"))
   let (_, other_y) = mbt_compat::opt_unwrap(t.find("选一个发布的时间"))
-  { let __mbt_aa_15853 = login_y < other_y; let __mbt_aa_15854 : String = "the login first"; if !(__mbt_aa_15853) { panic("assertion failed at login_card_wbtest.mbt:431: " + __mbt_aa_15854) } }
+  { let __mbt_aa_15872 = login_y < other_y; let __mbt_aa_15873 : String = "the login first"; if !(__mbt_aa_15872) { panic("assertion failed at login_card_wbtest.mbt:431: " + __mbt_aa_15873) } }
 }
 
 ///|
@@ -378,16 +378,16 @@ test "a login card waiting for the viewer in another chat: no toast in the app (
   let item : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("wait")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("session", mbt_compat::MbtJson::String("s-c2")), ("title", mbt_compat::MbtJson::String("部署")), ("what", mbt_compat::MbtJson::String("要你登录 gh")), ("login", mbt_compat::MbtJson::String("login-9")), (// (the fixture's now is 0)
     "loginEnds", mbt_compat::MbtJson::Number(Double::from_bits(0x4126E36000000000UL.reinterpret_as_int64()), Option::None)), ("at", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))
   let marks : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspaces", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("ws1", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([item]))])))])))]))
-  let src : sfbase::Source = { let __mbt_su_b_15855 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_15874 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     match name {
       "workspaceMarks" => sfbase::Topic::{ value: Some(marks), error: Option::None, version: 1 }
       _ => base.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_15855.topic_key, topic_keyed: __mbt_su_b_15855.topic_keyed, topic_scope: __mbt_su_b_15855.topic_scope, topic_alive: __mbt_su_b_15855.topic_alive, topic_lease_own: __mbt_su_b_15855.topic_lease_own, waits: __mbt_su_b_15855.waits, generation: __mbt_su_b_15855.generation, call: __mbt_su_b_15855.call, call_bytes: __mbt_su_b_15855.call_bytes, read_bytes: __mbt_su_b_15855.read_bytes, read_going: __mbt_su_b_15855.read_going, stream: __mbt_su_b_15855.stream, cancel: __mbt_su_b_15855.cancel, sign_in: __mbt_su_b_15855.sign_in, signing_in: __mbt_su_b_15855.signing_in, sign_in_step: __mbt_su_b_15855.sign_in_step, picture: __mbt_su_b_15855.picture, picture_waits: __mbt_su_b_15855.picture_waits, fatal: __mbt_su_b_15855.fatal, file: __mbt_su_b_15855.file, poster: __mbt_su_b_15855.poster, draft_picture: __mbt_su_b_15855.draft_picture, images: __mbt_su_b_15855.images, now: __mbt_su_b_15855.now, leave: __mbt_su_b_15855.leave, release: __mbt_su_b_15855.release, refresh: __mbt_su_b_15855.refresh, read_only: __mbt_su_b_15855.read_only, reads_ahead: __mbt_su_b_15855.reads_ahead, asks_devices: __mbt_su_b_15855.asks_devices, asks_outline: __mbt_su_b_15855.asks_outline, switches_ahead: __mbt_su_b_15855.switches_ahead, asks_station_updates: __mbt_su_b_15855.asks_station_updates, asks_station_move: __mbt_su_b_15855.asks_station_move, asks_station_workspaces: __mbt_su_b_15855.asks_station_workspaces, asks_terminals: __mbt_su_b_15855.asks_terminals, asks_agent_rates: __mbt_su_b_15855.asks_agent_rates, swr_views: __mbt_su_b_15855.swr_views, gates_opens: __mbt_su_b_15855.gates_opens } }
+  }, topic_key: __mbt_su_b_15874.topic_key, topic_keyed: __mbt_su_b_15874.topic_keyed, topic_scope: __mbt_su_b_15874.topic_scope, topic_alive: __mbt_su_b_15874.topic_alive, topic_lease_own: __mbt_su_b_15874.topic_lease_own, waits: __mbt_su_b_15874.waits, generation: __mbt_su_b_15874.generation, call: __mbt_su_b_15874.call, call_bytes: __mbt_su_b_15874.call_bytes, read_bytes: __mbt_su_b_15874.read_bytes, read_going: __mbt_su_b_15874.read_going, stream: __mbt_su_b_15874.stream, cancel: __mbt_su_b_15874.cancel, sign_in: __mbt_su_b_15874.sign_in, signing_in: __mbt_su_b_15874.signing_in, sign_in_step: __mbt_su_b_15874.sign_in_step, picture: __mbt_su_b_15874.picture, picture_waits: __mbt_su_b_15874.picture_waits, fatal: __mbt_su_b_15874.fatal, file: __mbt_su_b_15874.file, poster: __mbt_su_b_15874.poster, draft_picture: __mbt_su_b_15874.draft_picture, images: __mbt_su_b_15874.images, now: __mbt_su_b_15874.now, leave: __mbt_su_b_15874.leave, release: __mbt_su_b_15874.release, refresh: __mbt_su_b_15874.refresh, read_only: __mbt_su_b_15874.read_only, reads_ahead: __mbt_su_b_15874.reads_ahead, asks_devices: __mbt_su_b_15874.asks_devices, asks_outline: __mbt_su_b_15874.asks_outline, switches_ahead: __mbt_su_b_15874.switches_ahead, asks_station_updates: __mbt_su_b_15874.asks_station_updates, asks_station_move: __mbt_su_b_15874.asks_station_move, asks_station_workspaces: __mbt_su_b_15874.asks_station_workspaces, asks_terminals: __mbt_su_b_15874.asks_terminals, asks_agent_rates: __mbt_su_b_15874.asks_agent_rates, swr_views: __mbt_su_b_15874.swr_views, gates_opens: __mbt_su_b_15874.gates_opens } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/login_card_wbtest.mbt:462:11-462:100@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15856 = sfbase::toast_words(); let __mbt_aa_15857 = ""; if !(__mbt_aa_15856 == __mbt_aa_15857) { panic("assert_eq failed at login_card_wbtest.mbt:464") } }
+  { let __mbt_aa_15875 = sfbase::toast_words(); let __mbt_aa_15876 = ""; if !(__mbt_aa_15875 == __mbt_aa_15876) { panic("assert_eq failed at login_card_wbtest.mbt:464") } }
 }
 
 ///|
@@ -406,15 +406,15 @@ fn at_foot(t : ui::Tester, words : String) -> ui::Tester {
 test "a login the core does not know while it is asked: gone from its station, or why it was not read; nothing while it is read (no line that comes and goes)" {
   let calls : Array[Made] = []
   let reading = at_foot(login_core(calls, mbt_compat::MbtJson::Null, read=sfbase::Topic::{ value: Option::None, error: Option::None, version: 1 }), "推送截图前要先登录 gh。")
-  { let __mbt_aa_15858 = reading.find("这次登录已经不在了") is Option::None; if !(__mbt_aa_15858) { panic("assertion failed at login_card_wbtest.mbt:486: expected true") } }
-  { let __mbt_aa_15859 = reading.find("在 Willow 上登录 gh") is Option::None; if !(__mbt_aa_15859) { panic("assertion failed at login_card_wbtest.mbt:487: expected true") } }
+  { let __mbt_aa_15877 = reading.find("这次登录已经不在了") is Option::None; if !(__mbt_aa_15877) { panic("assertion failed at login_card_wbtest.mbt:486: expected true") } }
+  { let __mbt_aa_15878 = reading.find("在 Willow 上登录 gh") is Option::None; if !(__mbt_aa_15878) { panic("assertion failed at login_card_wbtest.mbt:487: expected true") } }
   let gone = at_foot(login_core(calls, mbt_compat::MbtJson::Null), "这次登录已经不在了")
-  { let __mbt_aa_15860 = gone.find("这次登录已经不在了，让 agent 重新发起") is Some(_); if !(__mbt_aa_15860) { panic("assertion failed at login_card_wbtest.mbt:489: expected true") } }
-  { let __mbt_aa_15861 = gone.find("在 Willow 上登录 gh") is Option::None; if !(__mbt_aa_15861) { panic("assertion failed at login_card_wbtest.mbt:490: expected true") } }
+  { let __mbt_aa_15879 = gone.find("这次登录已经不在了，让 agent 重新发起") is Some(_); if !(__mbt_aa_15879) { panic("assertion failed at login_card_wbtest.mbt:489: expected true") } }
+  { let __mbt_aa_15880 = gone.find("在 Willow 上登录 gh") is Option::None; if !(__mbt_aa_15880) { panic("assertion failed at login_card_wbtest.mbt:490: expected true") } }
   let failed = at_foot(login_core(calls, mbt_compat::MbtJson::Null, read=sfbase::Topic::{ value: Option::None, error: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("message", mbt_compat::MbtJson::String("Willow 不在线"))]))), version: 1 }), "Willow 不在线")
-  { let __mbt_aa_15862 = failed.find("Willow 不在线") is Some(_); if !(__mbt_aa_15862) { panic("assertion failed at login_card_wbtest.mbt:495: expected true") } }
+  { let __mbt_aa_15881 = failed.find("Willow 不在线") is Some(_); if !(__mbt_aa_15881) { panic("assertion failed at login_card_wbtest.mbt:495: expected true") } }
   let known = with_logins(login_core(calls, login_of([("step", mbt_compat::MbtJson::String("open")), ("url", mbt_compat::MbtJson::String("https://github.com/login"))])))
-  { let __mbt_aa_15863 = known.find("这次登录已经不在了") is Option::None; if !(__mbt_aa_15863) { panic("assertion failed at login_card_wbtest.mbt:497: expected true") } }
+  { let __mbt_aa_15882 = known.find("这次登录已经不在了") is Option::None; if !(__mbt_aa_15882) { panic("assertion failed at login_card_wbtest.mbt:497: expected true") } }
 }
 
 ///|
@@ -422,13 +422,13 @@ test "a device that cannot take a loopback's callback, its agent having given a 
   let calls : Array[Made] = []
   let page = "https://accounts.google.com/o/oauth2/auth"
   let t = with_logins(login_core(calls, login_of([("step", mbt_compat::MbtJson::String("loopback")), ("url", mbt_compat::MbtJson::String(page)), ("byCode", mbt_compat::MbtJson::True)]), relay=false))
-  { let __mbt_aa_15864 = t.find("这台设备接不住登录页跳回来的地址，改用验证码：打开登录页，把页面给的码贴回来") is Some(_); if !(__mbt_aa_15864) { panic("assertion failed at login_card_wbtest.mbt:507: expected true") } }
-  { let __mbt_aa_15865 = t.find("这一步要在桌面或手机 app 里完成") is Option::None; if !(__mbt_aa_15865) { panic("assertion failed at login_card_wbtest.mbt:508: expected true") } }
+  { let __mbt_aa_15883 = t.find("这台设备接不住登录页跳回来的地址，改用验证码：打开登录页，把页面给的码贴回来") is Some(_); if !(__mbt_aa_15883) { panic("assertion failed at login_card_wbtest.mbt:507: expected true") } }
+  { let __mbt_aa_15884 = t.find("这一步要在桌面或手机 app 里完成") is Option::None; if !(__mbt_aa_15884) { panic("assertion failed at login_card_wbtest.mbt:508: expected true") } }
   t.tap_text("改用验证码登录")
   let sent = named(calls, "machineLogin.code")
-  { let __mbt_aa_15866 = sent.length(); let __mbt_aa_15867 = 1; if !(__mbt_aa_15866 == __mbt_aa_15867) { panic("assert_eq failed at login_card_wbtest.mbt:511") } }
-  { let __mbt_aa_15868 = settings::text(Some(sent[0].params), "id"); let __mbt_aa_15869 = "login-1"; if !(__mbt_aa_15868 == __mbt_aa_15869) { panic("assert_eq failed at login_card_wbtest.mbt:512") } }
+  { let __mbt_aa_15885 = sent.length(); let __mbt_aa_15886 = 1; if !(__mbt_aa_15885 == __mbt_aa_15886) { panic("assert_eq failed at login_card_wbtest.mbt:511") } }
+  { let __mbt_aa_15887 = settings::text(Some(sent[0].params), "id"); let __mbt_aa_15888 = "login-1"; if !(__mbt_aa_15887 == __mbt_aa_15888) { panic("assert_eq failed at login_card_wbtest.mbt:512") } }
   let can = with_logins(login_core([], login_of([("step", mbt_compat::MbtJson::String("loopback")), ("url", mbt_compat::MbtJson::String(page)), ("byCode", mbt_compat::MbtJson::True)])))
-  { let __mbt_aa_15870 = can.find("改用验证码登录") is Option::None; if !(__mbt_aa_15870) { panic("assertion failed at login_card_wbtest.mbt:514: expected true") } }
-  { let __mbt_aa_15871 = can.find("在浏览器里登录") is Some(_); if !(__mbt_aa_15871) { panic("assertion failed at login_card_wbtest.mbt:515: expected true") } }
+  { let __mbt_aa_15889 = can.find("改用验证码登录") is Option::None; if !(__mbt_aa_15889) { panic("assertion failed at login_card_wbtest.mbt:514: expected true") } }
+  { let __mbt_aa_15890 = can.find("在浏览器里登录") is Some(_); if !(__mbt_aa_15890) { panic("assertion failed at login_card_wbtest.mbt:515: expected true") } }
 }

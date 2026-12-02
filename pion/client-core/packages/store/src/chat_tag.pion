@@ -1,5 +1,5 @@
-// The `chat` columns SQLite makes of a record's JSON (`project` among them), the `chat_tag` table and the triggers
-// keeping both, as `client/core-ts/src/db/schema.ts` `CHAT_COLUMNS` and `ensureChatColumns` make them: the same
+// The `chat` columns SQLite makes of a record's JSON (`project` among them), the `chat_tag` and `chat_agent` tables
+// and the triggers keeping them, as `client/core-ts/src/db/schema.ts` `CHAT_COLUMNS` and `ensureChatColumns` make them: the same
 // statements, so a database either core made is the other's without remaking anything.
 //
 // What only the TypeScript core says of a record (`state`, `watched`, through its `Derive`) is not said here: the columns
@@ -53,6 +53,22 @@ fn tags_of(row : String) -> String {
   "json_each(CASE json_type(" + row + ".json, '$.tags') WHEN 'array' THEN " + row + ".json ELSE '{\"tags\":[]}' END, '$.tags') AS t"
 }
 
+// schema.ts `chatAgentKeysOf`: the sessions among a record's agents.
+fn chat_agent_keys_of(row : String) -> String {
+  "SELECT json_extract(a.value, '$.key')\n" +
+  "        FROM json_each(CASE json_type(" + row + ".json, '$.agents') WHEN 'array' THEN " + row + ".json ELSE '{\"agents\":[]}' END, '$.agents') AS a\n" +
+  "        WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'"
+}
+
+// schema.ts `chatAgentsOf`.
+fn chat_agents_of(row : String) -> String {
+  "INSERT INTO chat_agent (station, session, archived, id)\n" +
+  "        SELECT DISTINCT " + row + ".station, json_extract(a.value, '$.key'), " + row + ".archived, " + row + ".id\n" +
+  "        FROM json_each(CASE json_type(" + row + ".json, '$.agents') WHEN 'array' THEN " + row + ".json ELSE '{\"agents\":[]}' END, '$.agents') AS a\n" +
+  "        WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'\n" +
+  "          AND NOT EXISTS (SELECT 1 FROM chat_agent WHERE station = " + row + ".station AND session = json_extract(a.value, '$.key') AND archived = " + row + ".archived AND id = " + row + ".id);"
+}
+
 // schema.ts `chatTagsOf`.
 fn chat_tags_of(row : String) -> String {
   "INSERT OR REPLACE INTO chat_tag (" + chat_tag_columns() + ")\n" +
@@ -73,10 +89,35 @@ fn chat_tags_derived(row : String) -> String {
   "        WHERE t.type = 'text' AND t.value <> '';"
 }
 
-/// The triggers keeping `chat_tag` and the columns made of a record's JSON (schema.ts `chatTriggers`, its `chat_tag_*`
-/// and `chat_made_set`), by name.
+/// The triggers keeping `chat_agent`, `chat_tag` and the columns made of a record's JSON (schema.ts `chatTriggers`), by
+/// name.
 pub fn chat_tag_triggers() -> Array[(String, String)] {
   [
+    (
+      "chat_agent_put",
+      "CREATE TRIGGER chat_agent_put AFTER INSERT ON chat\n" +
+      "      BEGIN\n" +
+      "        DELETE FROM chat_agent WHERE station = new.station AND archived = new.archived AND id = new.id AND session NOT IN (" + chat_agent_keys_of("new") + ");\n" +
+      "        " + chat_agents_of("new") + "\n" +
+      "      END",
+    ),
+    (
+      "chat_agent_set",
+      "CREATE TRIGGER chat_agent_set AFTER UPDATE OF station, archived, id, json ON chat\n" +
+      "      WHEN old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id OR (old.json -> '$.agents') IS NOT (new.json -> '$.agents')\n" +
+      "      BEGIN\n" +
+      "        DELETE FROM chat_agent WHERE station = old.station AND archived = old.archived AND id = old.id\n" +
+      "          AND (old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id OR session NOT IN (" + chat_agent_keys_of("new") + "));\n" +
+      "        " + chat_agents_of("new") + "\n" +
+      "      END",
+    ),
+    (
+      "chat_agent_drop",
+      "CREATE TRIGGER chat_agent_drop AFTER DELETE ON chat\n" +
+      "      BEGIN\n" +
+      "        DELETE FROM chat_agent WHERE station = old.station AND archived = old.archived AND id = old.id;\n" +
+      "      END",
+    ),
     (
       "chat_tag_put",
       "CREATE TRIGGER chat_tag_put AFTER INSERT ON chat\n" +
@@ -120,9 +161,11 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
   ]
 }
 
-/// `chat_tag`, its indexes, and `chat_project` (schema.ts `ensureChatColumns`).
+/// `chat_agent`, `chat_tag`, their indexes, and `chat_project` (schema.ts `ensureChatColumns`).
 pub fn sql_chat_tag_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;\n" +
+  "CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id);\n" +
   "CREATE TABLE IF NOT EXISTS chat_tag (\n" +
   "  tag TEXT NOT NULL, pinned_at INTEGER, last_active INTEGER NOT NULL DEFAULT 0,\n" +
   "  station TEXT NOT NULL, ord REAL NOT NULL DEFAULT 0, id TEXT NOT NULL, archived INTEGER NOT NULL,\n" +
@@ -153,6 +196,14 @@ pub fn sql_chat_tag_refill() -> String {
   "          c.thread, c.session, c.project, c.state, c.tone, coalesce(c.asks, 0), c.unread\n" +
   "        FROM chat AS c, " + tags_of("c") + "\n" +
   "        WHERE t.type = 'text' AND t.value <> ''"
+}
+
+/// `chat_agent` made again whole of `chat` (schema.ts `ensureChatColumns`, where a trigger was made again).
+pub fn sql_chat_agent_refill() -> String {
+  "INSERT OR IGNORE INTO chat_agent (station, session, archived, id)\n" +
+  "        SELECT c.station, json_extract(a.value, '$.key'), c.archived, c.id\n" +
+  "        FROM chat AS c, json_each(CASE json_type(c.json, '$.agents') WHEN 'array' THEN c.json ELSE '{\"agents\":[]}' END, '$.agents') AS a\n" +
+  "        WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'"
 }
 
 pub fn sql_chat_triggers_had() -> String {
@@ -207,9 +258,10 @@ pub struct ChatTagMade {
   pub refilled : Bool
 }
 
-/// Make the `chat` columns of `chat_added_columns`, `chat_project`, `chat_tag` and its triggers where any is missing or
-/// not as `client/core-ts` makes it, in one transaction: rows are derived once, when a column made of the JSON was added,
-/// and `chat_tag` filled whole when it or a trigger was made (again). Writes nothing where all of it is there.
+/// Make the `chat` columns of `chat_added_columns`, `chat_project`, `chat_agent`, `chat_tag` and their triggers where any
+/// is missing or not as `client/core-ts` makes it, in one transaction: rows are derived once, when a column made of the
+/// JSON was added, `chat_agent` filled whole when it or a trigger was made (again), and `chat_tag` when it or a trigger
+/// was. Writes nothing where all of it is there.
 pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
   let has = match db.all("PRAGMA table_info(chat)") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -244,6 +296,7 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
     }
   }
   let tag_ok = has_name(tag_cols, "unread")
+  // (its triggers there, `chat_agent` is: both are made in one transaction)
   if missing.length() == 0 && remake.length() == 0 && tag_ok {
     return sql::SqlResult::Ok(ChatTagMade::{ added: 0, derived: 0, triggers: 0, refilled: false })
   }
@@ -296,6 +349,17 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
       }
     } else {
       0
+    }
+    // (`chat_agent` made again whole where a trigger was made again, as schema.ts does)
+    if remake.length() > 0 {
+      match b.exec("DELETE FROM chat_agent") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      match b.exec(sql_chat_agent_refill()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
     }
     let refill = dropped || tag_cols.length() == 0 || remake.length() > 0 || derive
     if refill {

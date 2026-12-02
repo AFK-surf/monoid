@@ -1,5 +1,5 @@
 // Unit test for `stillfail_reports_android.c` over a made-up JavaVM / JNIEnv (no Java needed): borrowed UTF-8
-// `(ptr, len)` slices reach `dev.invar.Reports.tell` as exactly their bytes (not NUL-terminated, CJK and emoji whole,
+// `(ptr, len)` slices reach `dev.mbui.Reports.tell` as exactly their bytes (not NUL-terminated, CJK and emoji whole,
 // empty and NULL slices as ""), `n` and `m` pass through, its answer comes back, and every failure (no VM, no Reports
 // class, a Java exception) answers 0 with the exception cleared and no local reference left. Built and run with any
 // C compiler and a JDK's `jni.h`, e.g.
@@ -58,7 +58,7 @@ static fake_obj *fake_new(int kind, const void *p, size_t n) {
 static jclass JNICALL f_find_class(JNIEnv *env, const char *name) {
   (void)env;
   J.finds++;
-  if (!strcmp(name, "dev/invar/Reports") && !J.have_reports) {
+  if (!strcmp(name, "dev/mbui/Reports") && !J.have_reports) {
     J.pending = 1;  // ClassNotFoundException
     return NULL;
   }
@@ -74,7 +74,7 @@ static jmethodID JNICALL f_get_method_id(JNIEnv *env, jclass c, const char *name
 static jmethodID JNICALL f_get_static_method_id(JNIEnv *env, jclass c, const char *name, const char *sig) {
   (void)env;
   check("Reports.tell(String, String, String, int, int) int",
-        !strcmp(((fake_obj *)c)->data, "dev/invar/Reports") && !strcmp(name, "tell") &&
+        !strcmp(((fake_obj *)c)->data, "dev/mbui/Reports") && !strcmp(name, "tell") &&
             !strcmp(sig, "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;II)I"));
   return (jmethodID)(uintptr_t)2;
 }
@@ -153,7 +153,7 @@ static jobject JNICALL f_new_object(JNIEnv *env, jclass c, jmethodID init, ...) 
 }
 static jint JNICALL f_call_static_int(JNIEnv *env, jclass c, jmethodID m, ...) {
   (void)env;
-  check("tell on Reports", !strcmp(((fake_obj *)c)->data, "dev/invar/Reports") && m == (jmethodID)(uintptr_t)2);
+  check("tell on Reports", !strcmp(((fake_obj *)c)->data, "dev/mbui/Reports") && m == (jmethodID)(uintptr_t)2);
   va_list ap;
   va_start(ap, m);
   for (int i = 0; i < 3; i++) {

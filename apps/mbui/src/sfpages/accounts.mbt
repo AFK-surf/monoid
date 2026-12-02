@@ -18,12 +18,74 @@ priv struct EnvRow {
 }
 
 ///|
+/// Desired canonical workspace-availability state for an owned profile while `profile.put`
+/// writes are in flight or queued.
+#derive(Eq)
+priv struct ProfileWsState {
+  enabled : Bool
+  withheld : Array[String]
+}
+
+///|
+/// Per-profile optimistic state and serialized coalescing queue for workspace availability.
+/// Keeps switches immediately interactive during rapid multi-switch toggles while ensuring
+/// at most one `profile.put` is on the wire at a time and no toggle is lost or overwritten.
+priv struct ProfileWsSync {
+  desired : @signals.Signal[ProfileWsState?]
+  mut in_flight : Bool
+  mut dirty : Bool
+  mut awaiting : (Int, Json?)?
+  mut pending_what : String
+  mut pending_done : String
+  mut pending_machine : Bool
+}
+
+///|
+fn profile_ws_sync() -> ProfileWsSync {
+  {
+    desired: @signals.signal(None, same=fn(_, _) { false }),
+    in_flight: false,
+    dirty: false,
+    awaiting: None,
+    pending_what: "",
+    pending_done: "",
+    pending_machine: false,
+  }
+}
+
+///|
+/// Per-profile serialized coalescing queue for legacy `input.workspaces` switches on stations
+/// that do not advertise `profileWithheld`.
+priv struct ProfileLegacyWsSync {
+  desired : @signals.Signal[Array[String]?]
+  mut in_flight : Bool
+  mut dirty : Bool
+  mut awaiting : (Int, Json?)?
+  mut pending_what : String
+  mut pending_done : String
+}
+
+///|
+fn profile_legacy_ws_sync() -> ProfileLegacyWsSync {
+  {
+    desired: @signals.signal(None, same=fn(_, _) { false }),
+    in_flight: false,
+    dirty: false,
+    awaiting: None,
+    pending_what: "",
+    pending_done: "",
+  }
+}
+
+///|
 /// What a profile's page opens of its own while it is made (each its node's, let go with it): the manual sign-in
-/// steps shown, its variables opened to be written, a device's code copied.
+/// steps shown, its variables opened to be written, a device's code copied, and workspace-switch write queues.
 priv struct ProfileOpen {
   command : @signals.Signal[Bool]
   env : @signals.Signal[Bool]
   copied : @signals.Signal[Bool]
+  ws_sync : ProfileWsSync
+  legacy_ws_sync : ProfileLegacyWsSync
 }
 
 ///|
@@ -109,7 +171,7 @@ pub fn profile_node(
               let sv = fn() { ss }
               let ov = fn() { so }
               let entry = fn() -> Json? { None }
-              profile_head_node(w, quiet, here, "sample", "sample", sv, ps, entry, tips)
+              profile_head_node(w, quiet, here, "sample", "sample", sv, ps, entry, open, stint, tips)
               w.each(
                 at_once=true,
                 fn() { profile_keys(quiet, here, ov, ps, entry) },
@@ -129,7 +191,13 @@ pub fn profile_node(
 ///|
 /// What a profile's page opens of its own, none of it yet.
 fn profile_open() -> ProfileOpen {
-  { command: @signals.signal(false), env: @signals.signal(false), copied: @signals.signal(false) }
+  {
+    command: @signals.signal(false),
+    env: @signals.signal(false),
+    copied: @signals.signal(false),
+    ws_sync: profile_ws_sync(),
+    legacy_ws_sync: profile_legacy_ws_sync(),
+  }
 }
 
 ///|
@@ -177,8 +245,8 @@ fn profile_found_node(
     said?,
     width?,
     tips?,
-    head=fn(h) { profile_head_node(h, core, here, address, id, s, p, entry, tips) },
-    actions=fn(a) { profile_more_node(a, core, here, address, s, p) },
+    head=fn(h) { profile_head_node(h, core, here, address, id, s, p, entry, open, stint, tips) },
+    actions=fn(a) { profile_more_node(a, core, here, address, s, p, open, stint) },
     // (every block it may have, in their order, each in a room that opens as profile_keys comes to name it and closes
     // as it stops naming it, on its way, as the old page's `keys` did: none come or gone at once over what is under them)
     fn() {
@@ -371,6 +439,8 @@ fn profile_head_node(
   s : () -> Json?,
   p : () -> Json?,
   entry : () -> Json?,
+  open : ProfileOpen,
+  stint : () -> Int,
   tips : @sf.TipLayer?,
 ) -> Unit {
   let on = [("station", address), ("id", id)]
@@ -412,7 +482,7 @@ fn profile_head_node(
     tags=fn(t) { runtime_tags_node(t, p) },
     lines=fn() { [facts()] },
     state=fn(st) { profile_state_node(st, core, address, id, p, tips) },
-    actions=fn(a) { profile_more_node(a, core, here, address, s, p) },
+    actions=fn(a) { profile_more_node(a, core, here, address, s, p, open, stint) },
   )
 }
 
@@ -552,16 +622,534 @@ fn pill_tone(tone : String) -> @sf.PillTone {
 ///|
 /// Its ⋯ in node `a` (a copy of another station's: only where its station says it pauses it, `share.pausable`; one from
 /// before refuses that): pressed, its menu beside it (profile_menu), lined up at its end.
-fn profile_more_node(a : @view.View, core : Core, here : () -> Here, address : String, s : () -> Json?, p : () -> Json?) -> Unit {
-  a.show(at_once=true, fn() { !profile_copy(p()) || profile_pausable(p()) }, fn(m) {
+fn profile_more_node(
+  a : @view.View,
+  core : Core,
+  here : () -> Here,
+  address : String,
+  s : () -> Json?,
+  p : () -> Json?,
+  open : ProfileOpen,
+  stint : () -> Int,
+) -> Unit {
+  a.show(at_once=true, fn() { !profile_copy(p()) || (profile_pausable(p()) && profile_manages(core, here(), address)) }, fn(m) {
     // (beside itself, as it is pressed)
     @sf.icon_action_opens_node(m, "more", fn() { @sf.t("common.more") }, fn(at) {
       let (x, y, w, h) = at.placed_window_now()
       let pv = @signals.untracked(p)
-      profile_menu(core, here(), address, pv, token_signs_in(field(@signals.untracked(s), "overview"), pv), At(x, y, w, h))
+      let ov = field(@signals.untracked(s), "overview")
+      profile_menu(core, here(), address, ov, pv, token_signs_in(ov, pv), open, stint, At(x, y, w, h))
     })
     |> ignore
   })
+}
+
+///|
+/// Whether the viewer manages `address` (owner/admin of the workspace): only managers may toggle `enabled` or `withheld`.
+fn profile_manages(core : Core, here : Here, address : String) -> Bool {
+  if @settings.manager_of(core, here) == Some(false) {
+    return false
+  }
+  match (core.topic)("memberships", { "station": str(address) }).get().value {
+    Some(_) as m => flag(m, "manages")
+    None => @settings.manager_of(core, here) == Some(true)
+  }
+}
+
+///|
+/// Full workspaces this station belongs to when the viewer manages it and the station supports `profileWithheld`.
+fn profile_full_workspaces(core : Core, address : String, o : Json?, p : Json?) -> Array[Json] {
+  if profile_copy(p) || !flag(o, "profileWithheld") {
+    return []
+  }
+  let m = (core.topic)("memberships", { "station": str(address) }).get().value
+  if !flag(m, "manages") {
+    return []
+  }
+  items(m, "stationWorkspaces").filter(fn(w) { text(Some(w), "workspace") != "" && text(Some(w), "mode") != "tasks" })
+}
+
+///|
+fn ws_list_same(a : Array[String], b : Array[String]) -> Bool {
+  a.length() == b.length() && a.iter().all(fn(w) { b.contains(w) })
+}
+
+///|
+fn ws_state_same(a : ProfileWsState, b : ProfileWsState) -> Bool {
+  a.enabled == b.enabled && ws_list_same(a.withheld, b.withheld)
+}
+
+///|
+fn ws_state_from_profile(p : Json?) -> ProfileWsState {
+  let enabled = !(has(p, "enabled") && !flag(p, "enabled"))
+  let withheld = if enabled { strings(p, "withheld") } else { [] }
+  { enabled, withheld }
+}
+
+///|
+fn ProfileWsSync::resolve(
+  self : ProfileWsSync,
+  p : Json?,
+  ov_ver : () -> Int,
+  d : ProfileWsState?,
+) -> ProfileWsState {
+  let srv = ws_state_from_profile(p)
+  match d {
+    Some(want) =>
+      if self.in_flight {
+        want
+      } else if self.awaiting is Some((settled_ver, settled_p)) {
+        if ov_ver() != settled_ver || !json_opt_same(p, settled_p) {
+          self.awaiting = None
+          srv
+        } else {
+          want
+        }
+      } else {
+        srv
+      }
+    None => srv
+  }
+}
+
+///|
+fn ProfileWsSync::state(self : ProfileWsSync, p : Json?, ov_ver : () -> Int) -> ProfileWsState {
+  self.resolve(p, ov_ver, self.desired.get())
+}
+
+///|
+fn ProfileWsSync::current_untracked(self : ProfileWsSync, p : Json?, ov_ver : () -> Int) -> ProfileWsState {
+  self.resolve(p, fn() { @signals.untracked(ov_ver) }, @signals.untracked(fn() { self.desired.get() }))
+}
+
+///|
+/// Computes the next canonical `(enabled, withheld)` state when toggling workspace `ws` to `next`.
+/// Enabling one workspace from global disable enables the profile for `ws` only; disabling the last enabled
+/// workspace on a non-machine profile collapses to global disable (`enabled: false, withheld: []`).
+fn profile_ws_next_state(
+  cur : ProfileWsState,
+  machine : Bool,
+  full_ids : Array[String],
+  ws : String,
+  next : Bool,
+) -> ProfileWsState {
+  if next {
+    if !cur.enabled && !machine {
+      { enabled: true, withheld: full_ids.filter(fn(k) { k != ws }) }
+    } else {
+      { enabled: true, withheld: cur.withheld.filter(fn(k) { k != ws }) }
+    }
+  } else if !cur.enabled && !machine {
+    { enabled: false, withheld: [] }
+  } else {
+    let list = cur.withheld.filter(fn(k) { k != ws })
+    list.push(ws)
+    let all_off = !machine && full_ids.length() > 0 && full_ids.iter().all(fn(k) { list.contains(k) })
+    if all_off {
+      { enabled: false, withheld: [] }
+    } else {
+      { enabled: true, withheld: list }
+    }
+  }
+}
+
+///|
+/// Builds the minimal canonical `profile.put` input to transition from `prev_enabled` to `target`.
+fn profile_ws_put_input(prev_enabled : Bool, target : ProfileWsState, machine : Bool) -> Json {
+  if machine {
+    obj([("withheld", Json::array(target.withheld.map(str)))])
+  } else if !target.enabled {
+    obj([("enabled", Json::boolean(false)), ("withheld", Json::array([]))])
+  } else if !prev_enabled {
+    obj([("enabled", Json::boolean(true)), ("withheld", Json::array(target.withheld.map(str)))])
+  } else {
+    obj([("withheld", Json::array(target.withheld.map(str)))])
+  }
+}
+
+///|
+fn ProfileWsSync::dispatch(
+  self : ProfileWsSync,
+  core : Core,
+  address : String,
+  id : String,
+  now : () -> Json?,
+  ov_ver : () -> Int,
+  prev_enabled : Bool,
+  target : ProfileWsState,
+) -> Unit {
+  let sent = target
+  let input = profile_ws_put_input(prev_enabled, sent, self.pending_machine)
+  let what = self.pending_what
+  @settings.act(
+    core,
+    what,
+    "profile.put",
+    obj([("station", str(address)), ("id", str(id)), ("input", input)]),
+    then=fn(answer) {
+      let latest = @signals.untracked(fn() { self.desired.get() })
+      if self.dirty {
+        self.dirty = false
+        match latest {
+          Some(next_target) if !ws_state_same(sent, next_target) => {
+            self.dispatch(core, address, id, now, ov_ver, sent.enabled, next_target)
+            return
+          }
+          _ => ()
+        }
+      }
+      self.in_flight = false
+      self.dirty = false
+      let cur_p = @signals.untracked(now)
+      if ws_state_same(ws_state_from_profile(cur_p), sent) {
+        self.awaiting = None
+        self.desired.set(None)
+      } else {
+        // Station returned without updating overview yet (e.g. Pion returns `{id, profile}` until SSE arrives):
+        // hold `desired` until the next overview update arrives (matched or not), so switches do not flick back
+        // yet fail open if another device coalesced past our state or a workspace left and was filtered out.
+        self.awaiting = Some((@signals.untracked(ov_ver), cur_p))
+        self.desired.set(Some(sent))
+      }
+      let done_msg = self.pending_done
+      self.pending_done = ""
+      if @settings.pending_said(answer) == "" && done_msg != "" {
+        (core.say)(done_msg)
+        @ui.haptic(Confirm)
+      }
+    },
+    failed=fn() {
+      self.in_flight = false
+      self.dirty = false
+      self.awaiting = None
+      self.pending_done = ""
+      self.desired.set(None)
+    },
+  )
+}
+
+///|
+fn ProfileWsSync::submit(
+  self : ProfileWsSync,
+  core : Core,
+  address : String,
+  id : String,
+  now : () -> Json?,
+  ov_ver : () -> Int,
+  server_p : Json?,
+  target : ProfileWsState,
+  machine : Bool,
+  what : String,
+  done : String,
+  bulk? : Bool = false,
+) -> Unit {
+  self.pending_machine = machine
+  self.pending_what = what
+  if self.in_flight {
+    self.desired.set(Some(target))
+    self.dirty = true
+    self.pending_done = if bulk { done } else { "" }
+    return
+  }
+  let cur = self.current_untracked(server_p, ov_ver)
+  if ws_state_same(cur, target) {
+    if ws_state_same(ws_state_from_profile(server_p), target) {
+      self.awaiting = None
+      self.desired.set(None)
+    }
+    return
+  }
+  self.awaiting = None
+  self.desired.set(Some(target))
+  self.in_flight = true
+  self.dirty = false
+  self.pending_done = done
+  self.dispatch(core, address, id, now, ov_ver, cur.enabled, target)
+}
+
+///|
+fn ProfileLegacyWsSync::resolve(
+  self : ProfileLegacyWsSync,
+  p : Json?,
+  ov_ver : () -> Int,
+  d : Array[String]?,
+) -> Array[String] {
+  let srv = strings(p, "workspaces")
+  match d {
+    Some(want) =>
+      if self.in_flight {
+        want
+      } else if self.awaiting is Some((settled_ver, settled_p)) {
+        if ov_ver() != settled_ver || !json_opt_same(p, settled_p) {
+          self.awaiting = None
+          srv
+        } else {
+          want
+        }
+      } else {
+        srv
+      }
+    None => srv
+  }
+}
+
+///|
+fn ProfileLegacyWsSync::workspaces(self : ProfileLegacyWsSync, p : Json?, ov_ver : () -> Int) -> Array[String] {
+  self.resolve(p, ov_ver, self.desired.get())
+}
+
+///|
+fn ProfileLegacyWsSync::current_untracked(self : ProfileLegacyWsSync, p : Json?, ov_ver : () -> Int) -> Array[String] {
+  self.resolve(p, fn() { @signals.untracked(ov_ver) }, @signals.untracked(fn() { self.desired.get() }))
+}
+
+///|
+fn ProfileLegacyWsSync::dispatch(
+  self : ProfileLegacyWsSync,
+  core : Core,
+  address : String,
+  id : String,
+  now : () -> Json?,
+  ov_ver : () -> Int,
+  target : Array[String],
+) -> Unit {
+  let sent = target
+  let what = self.pending_what
+  @settings.act(
+    core,
+    what,
+    "profile.put",
+    obj([("station", str(address)), ("id", str(id)), ("input", obj([("workspaces", Json::array(sent.map(str)))]))]),
+    then=fn(answer) {
+      let latest = @signals.untracked(fn() { self.desired.get() })
+      if self.dirty {
+        self.dirty = false
+        match latest {
+          Some(next_target) if !ws_list_same(sent, next_target) => {
+            self.dispatch(core, address, id, now, ov_ver, next_target)
+            return
+          }
+          _ => ()
+        }
+      }
+      self.in_flight = false
+      self.dirty = false
+      let cur_p = @signals.untracked(now)
+      if ws_list_same(strings(cur_p, "workspaces"), sent) {
+        self.awaiting = None
+        self.desired.set(None)
+      } else {
+        self.awaiting = Some((@signals.untracked(ov_ver), cur_p))
+        self.desired.set(Some(sent))
+      }
+      let done_msg = self.pending_done
+      self.pending_done = ""
+      if @settings.pending_said(answer) == "" && done_msg != "" {
+        (core.say)(done_msg)
+        @ui.haptic(Confirm)
+      }
+    },
+    failed=fn() {
+      self.in_flight = false
+      self.dirty = false
+      self.awaiting = None
+      self.pending_done = ""
+      self.desired.set(None)
+    },
+  )
+}
+
+///|
+fn ProfileLegacyWsSync::submit(
+  self : ProfileLegacyWsSync,
+  core : Core,
+  address : String,
+  id : String,
+  now : () -> Json?,
+  ov_ver : () -> Int,
+  server_p : Json?,
+  target : Array[String],
+  what : String,
+  done : String,
+) -> Unit {
+  self.pending_what = what
+  if self.in_flight {
+    self.desired.set(Some(target))
+    self.dirty = true
+    self.pending_done = ""
+    return
+  }
+  let cur = self.current_untracked(server_p, ov_ver)
+  if ws_list_same(cur, target) {
+    if ws_list_same(strings(server_p, "workspaces"), target) {
+      self.awaiting = None
+      self.desired.set(None)
+    }
+    return
+  }
+  self.awaiting = None
+  self.desired.set(Some(target))
+  self.in_flight = true
+  self.dirty = false
+  self.pending_done = done
+  self.dispatch(core, address, id, now, ov_ver, target)
+}
+
+///|
+/// Opens the unified modal for managing which workspaces can use an owned multi-workspace profile.
+fn open_profile_disable_modal(
+  core : Core,
+  here : Here,
+  address : String,
+  id : String,
+  ws_sync : ProfileWsSync,
+  stint : () -> Int,
+) -> Unit {
+  let ov_ver = fn() { @settings.station_read(core, here, address).version }
+  let ov = fn() { field(@settings.station_of(core, here, address), "overview") }
+  let now = fn() {
+    let listed = items(ov(), "profiles")
+    match listed.search_by(fn(y) { text(Some(y), "id") == id }) {
+      Some(i) => Some(listed[i])
+      None => None
+    }
+  }
+  let rows = fn() -> Array[Json] { profile_full_workspaces(core, address, ov(), now()) }
+  let ws_state = fn() -> ProfileWsState { ws_sync.state(now(), ov_ver) }
+  let active_rows = fn() -> Array[Json] {
+    let st = ws_state()
+    if !st.enabled {
+      []
+    } else {
+      rows().filter(fn(w) { !st.withheld.contains(text(Some(w), "workspace")) })
+    }
+  }
+  open_dialog_nodes(
+    @sf.t("web-pages.profiles.disableManage"),
+    description=@sf.t("web-pages.profiles.disableModalLead"),
+    fn(v, _) {
+      @sf.group_node(v, fn(g) {
+        g.each(rows, fn(w) { text(Some(w), "workspace") }, fn(r, w) {
+          let wv = fn() { Some(w.get()) }
+          let ws = @signals.untracked(fn() { text(wv(), "workspace") })
+          let name = fn() { text(wv(), "name") }
+          let emoji = fn() { text(wv(), "emoji") }
+          let icon = fn() { text(wv(), "icon") }
+          let is_here = ws == here.workspace
+          let on_ws = fn() {
+            let st = ws_state()
+            st.enabled && !st.withheld.contains(ws)
+          }
+          r.pick(at_once=true, fn() { @sf.has_station_mark(emoji(), icon()) }, fn(y, marked) {
+            @sf.switch_row_node(
+              y,
+              name,
+              on_ws,
+              fn(next) {
+                let pv = @signals.untracked(now)
+                let named = @signals.untracked(name)
+                let full_ids = @signals.untracked(rows).map(fn(x) { text(Some(x), "workspace") })
+                let cur = ws_sync.current_untracked(pv, ov_ver)
+                let machine = flag(pv, "machine")
+                let target = profile_ws_next_state(cur, machine, full_ids, ws, next)
+                ws_sync.submit(
+                  core,
+                  address,
+                  id,
+                  now,
+                  ov_ver,
+                  pv,
+                  target,
+                  machine,
+                  @sf.t("web-pages.profiles.disableManage"),
+                  @sf.t(if next { "web-pages.profiles.workspaces.turnedOn" } else { "web-pages.profiles.workspaces.turnedOff" }, args=[("name", named)]),
+                )
+              },
+              note=fn() { if is_here { @sf.t("web-pages.profiles.currentWorkspaceTag") } else { "" } },
+              lead?=if marked {
+                Some(fn(l) { @sf.station_mark_node(l, emoji, icon, profile_ws_mark, fn() { @sf.theme().p.text }, stint) })
+              } else {
+                None
+              },
+            )
+          })
+        })
+      })
+    },
+    fn(v, shut) {
+      let machine = fn() { flag(now(), "machine") }
+      v.show(at_once=true, fn() { !machine() }, fn(en_box) {
+        @sf.button_node(
+          en_box,
+          fn() { @sf.t("web-pages.profiles.enableAllAction") },
+          fn() {
+            let pv = @signals.untracked(now)
+            ws_sync.submit(
+              core,
+              address,
+              id,
+              now,
+              ov_ver,
+              pv,
+              { enabled: true, withheld: [] },
+              false,
+              @sf.t("web-pages.profiles.enableAllAction"),
+              @sf.t("web-pages.connect.enabled"),
+              bulk=true,
+            )
+          },
+          tone=Ghost,
+          disabled=fn() { active_rows().length() >= rows().length() },
+        )
+        |> ignore
+      })
+      v.show(at_once=true, fn() { !machine() }, fn(dis_box) {
+        @sf.button_node(
+          dis_box,
+          fn() { @sf.t("web-pages.profiles.disableAllAction") },
+          fn() {
+            let pv = @signals.untracked(now)
+            let affected = @signals.untracked(active_rows)
+            let list = if affected.length() > 0 { affected } else { @signals.untracked(rows) }
+            let ws_names = list.map(fn(w) { text(Some(w), "name") }).join(@sf.t("core-views.list_separator"))
+            let access = field(pv, "access")
+            let keyed = ["api-provider", "anthropic-api", "opencode-go"].contains(text(access, "kind")) && !flag(access, "login")
+            let words = @sf.t(
+              if keyed { "web-pages.profiles.disableAllWorkspacesKeyBody" } else { "web-pages.profiles.disableAllWorkspacesBody" },
+              args=[("workspaces", ws_names)],
+            )
+            let act_label = @sf.t("web-pages.profiles.disableAllAction")
+            confirm(
+              @sf.t("web-pages.profiles.disableConfirm"),
+              words,
+              act_label,
+              danger=true,
+              facts=[(@sf.t("common.confirmFact.account"), text(pv, "name")), (@sf.t("common.confirmFact.workspace"), ws_names)],
+              fn() {
+                ws_sync.submit(
+                  core,
+                  address,
+                  id,
+                  now,
+                  ov_ver,
+                  @signals.untracked(now),
+                  { enabled: false, withheld: [] },
+                  false,
+                  act_label,
+                  @sf.t("web-pages.profiles.disabled"),
+                  bulk=true,
+                )
+              },
+            )
+          },
+          tone=GhostDanger,
+          disabled=fn() { !ws_state().enabled },
+        )
+        |> ignore
+      })
+      @sf.button_node(v, fn() { @sf.t("common.done") }, shut, tone=Primary) |> ignore
+    },
+  )
 }
 
 ///|
@@ -569,14 +1157,25 @@ fn profile_more_node(a : @view.View, core : Core, here : () -> Here, address : S
 /// on, deleting it (the machine's own login: stopping it, the login stays the machine's), asked first. A copy of another
 /// station's is edited there: here only whether this station uses it (停用, 启用: `profile.put` `enabled`, kept by its
 /// station as the copy is refreshed).
-fn profile_menu(core : Core, here : Here, address : String, p : Json?, token : Bool, from : @sf.Beside) -> Unit {
+fn profile_menu(
+  core : Core,
+  here : Here,
+  address : String,
+  ov : Json?,
+  p : Json?,
+  token : Bool,
+  open : ProfileOpen,
+  stint : () -> Int,
+  from : @sf.Beside,
+) -> Unit {
   let id = text(p, "id")
   let on = [("station", address), ("id", id)]
   let machine = flag(p, "machine")
   let copy = profile_copy(p)
   let access = field(p, "access")
   let keyed = ["api-provider", "anthropic-api", "opencode-go"].contains(text(access, "kind")) && !flag(access, "login")
-  let can_disable = (!machine && !copy && has(p, "enabled")) || profile_pausable(p)
+  let manages = @signals.untracked(fn() { profile_manages(core, here, address) })
+  let can_disable = manages && ((!machine && !copy && has(p, "enabled")) || profile_pausable(p))
   let item = if machine { @sf.t("web-pages.profiles.disable") } else { @sf.t("web-pages.profiles.delete") }
   let remove = fn() {
     let (title, words) = if machine {
@@ -670,32 +1269,47 @@ fn profile_menu(core : Core, here : Here, address : String, p : Json?, token : B
   }
   if can_disable {
     let enabled = flag(p, "enabled")
-    let label = if enabled { @sf.t("web-pages.profiles.disable") } else { @sf.t("web-pages.connect.enable") }
-    let change = fn() {
-      @settings.act(
-        core,
-        label,
-        "profile.put",
-        obj([("station", str(address)), ("id", str(id)), ("input", obj([("enabled", Json::boolean(!enabled))]))]),
-        done=if enabled { @sf.t("web-pages.profiles.disabled") } else { @sf.t("web-pages.connect.enabled") },
+    let put_busy = is_doing(core, ["profile.put"], on)
+    let full = if !machine && !copy { @signals.untracked(fn() { profile_full_workspaces(core, address, ov, p) }) } else { [] }
+    if full.length() > 1 {
+      items.push(
+        Some(
+          @sf.menu_item_of(
+            @sf.t("web-pages.profiles.disableManage"),
+            icon="power",
+            further=true,
+            fn() { open_profile_disable_modal(core, here, address, id, open.ws_sync, stint) },
+          ),
+        ),
       )
-    }
-    items.push(Some(@sf.menu_item_of(label, icon="power", disabled=is_doing(core, ["profile.put"], on), fn() {
-      if enabled {
-        let words = @sf.t(
-          if copy {
-            "web-pages.profiles.disableCopyBody"
-          } else if keyed {
-            "web-pages.profiles.disableKeyBody"
-          } else {
-            "web-pages.profiles.disableProfileBody"
-          },
+    } else {
+      let label = if enabled { @sf.t("web-pages.profiles.disable") } else { @sf.t("web-pages.connect.enable") }
+      let change = fn() {
+        @settings.act(
+          core,
+          label,
+          "profile.put",
+          obj([("station", str(address)), ("id", str(id)), ("input", obj([("enabled", Json::boolean(!enabled))]))]),
+          done=if enabled { @sf.t("web-pages.profiles.disabled") } else { @sf.t("web-pages.connect.enabled") },
         )
-        confirm(@sf.t("web-pages.profiles.disableConfirm"), words, label, danger=true, facts=[(@sf.t("common.confirmFact.account"), text(p, "name"))], change)
-      } else {
-        change()
       }
-    })))
+      items.push(Some(@sf.menu_item_of(label, icon="power", disabled=put_busy, fn() {
+        if enabled {
+          let words = @sf.t(
+            if copy {
+              "web-pages.profiles.disableCopyBody"
+            } else if keyed {
+              "web-pages.profiles.disableKeyBody"
+            } else {
+              "web-pages.profiles.disableProfileBody"
+            },
+          )
+          confirm(@sf.t("web-pages.profiles.disableConfirm"), words, label, danger=true, facts=[(@sf.t("common.confirmFact.account"), text(p, "name"))], change)
+        } else {
+          change()
+        }
+      })))
+    }
   }
   if !copy {
     items.push(Some(@sf.menu_item_of(item, icon="trash", danger=true, disabled=is_doing(core, ["profile.delete"], on), remove)))
@@ -1998,6 +2612,7 @@ fn profile_settings_node(
   stint : () -> Int,
   tips : @sf.TipLayer?,
 ) -> Unit {
+  let ov_ver = fn() { @settings.station_read(core, here(), address).version }
   let on = [("station", address), ("id", id)]
   let access = fn() { field(p(), "access") }
   let kind = fn() { text(access(), "kind") }
@@ -2030,6 +2645,40 @@ fn profile_settings_node(
         fn(sec) {
           @sf.group_node(sec, fn(g) {
             profile_station_rows_node(g, core, address, id, s, o, p, entry)
+            let ws_rows = fn() -> Array[Json] {
+              let full = profile_full_workspaces(core, address, o(), p())
+              let st = open.ws_sync.state(p(), ov_ver)
+              if full.length() > 1 || full.iter().any(fn(w) { !flag(Some(w), "home") || st.withheld.contains(text(Some(w), "workspace")) }) {
+                full
+              } else {
+                []
+              }
+            }
+            g.show(at_once=true, fn() { ws_rows().length() > 0 }, fn(ws_row) {
+              @sf.link_row_node(
+                ws_row,
+                fn() { @sf.t("web-pages.profiles.availableWorkspaces") },
+                fn() { open_profile_disable_modal(core, @signals.untracked(here), address, id, open.ws_sync, stint) },
+                note=fn() { @sf.t("web-pages.profiles.availableWorkspacesNote") },
+                value=fn() {
+                  let all_ws = ws_rows()
+                  let st = open.ws_sync.state(p(), ov_ver)
+                  if !st.enabled {
+                    @sf.t("web-pages.profiles.disabled")
+                  } else {
+                    let active = all_ws.filter(fn(w) { !st.withheld.contains(text(Some(w), "workspace")) })
+                    if active.length() == all_ws.length() {
+                      @sf.t("web-pages.profiles.share.everyStation")
+                    } else if active.length() == 0 {
+                      @sf.t("web-pages.profiles.disabled")
+                    } else {
+                      active.map(fn(w) { text(Some(w), "name") }).join(@sf.t("core-views.list_separator"))
+                    }
+                  }
+                },
+                value_cut=true,
+              )
+            })
             g.show(at_once=true, fn() { items(p(), "runtimes").length() > 0 || flag(p(), "canAddModel") }, fn(models_row) {
               @sf.link_row_node(
                 models_row,
@@ -2252,13 +2901,12 @@ fn profile_settings_node(
       )
     }
   })
-  profile_workspaces_section_node(b, core, address, id, o, p, stint)
+  profile_workspaces_section_node(b, core, address, id, o, p, ov_ver, open.legacy_ws_sync, stint)
 }
 
 ///|
-/// Per-workspace switches for a profile on a multi-workspace station. On stations advertising `profileWithheld`, lists
-/// all full workspaces for an owned profile (including home) and writes `input.withheld`;
-/// on older stations, lists joined workspaces on owned profiles and writes legacy `input.workspaces`.
+/// Legacy per-workspace switches for older stations that do not advertise `profileWithheld`: lists joined workspaces
+/// on owned profiles and writes legacy `input.workspaces` through a serialized optimistic queue.
 fn profile_workspaces_section_node(
   x : @view.View,
   core : Core,
@@ -2266,38 +2914,22 @@ fn profile_workspaces_section_node(
   id : String,
   o : () -> Json?,
   p : () -> Json?,
+  ov_ver : () -> Int,
+  legacy_sync : ProfileLegacyWsSync,
   stint : () -> Int,
 ) -> Unit {
-  let on = [("station", address), ("id", id)]
-  let busy = fn() { is_doing(core, ["profile.put"], on) }
   let supports_withheld = fn() { flag(o(), "profileWithheld") }
   let rows = fn() -> Array[Json] {
-    if profile_copy(p()) { return [] }
+    if profile_copy(p()) || supports_withheld() { return [] }
     let m = (core.topic)("memberships", { "station": str(address) }).get().value
     if !flag(m, "manages") {
       return []
     }
-    if supports_withheld() {
-      let full = items(m, "workspaces").filter(fn(w) { text(Some(w), "mode") != "tasks" })
-      let withheld = strings(p(), "withheld")
-      if full.length() > 1 || full.iter().any(fn(w) {
-        !flag(Some(w), "home") || withheld.contains(text(Some(w), "workspace"))
-      }) {
-        full
-      } else {
-        []
-      }
-    } else {
-      items(m, "workspaces").filter(fn(w) { !flag(Some(w), "home") })
-    }
+    items(m, "stationWorkspaces").filter(fn(w) { text(Some(w), "workspace") != "" && !flag(Some(w), "home") })
   }
   x.show(at_once=true, fn() { rows().length() > 0 }, fn(ws_sec) {
-    let title = fn() {
-      @sf.t(if supports_withheld() { "web-pages.profiles.workspaces.allTitle" } else { "web-pages.profiles.workspaces.title" })
-    }
-    let lead = fn() {
-      @sf.t(if supports_withheld() { "web-pages.profiles.workspaces.allLead" } else { "web-pages.profiles.workspaces.lead" })
-    }
+    let title = fn() { @sf.t("web-pages.profiles.workspaces.title") }
+    let lead = fn() { @sf.t("web-pages.profiles.workspaces.lead") }
     @sf.section_node(ws_sec, title, note=lead, fn(sec) {
       @sf.group_node(sec, fn(g) {
         g.each(rows, fn(w) { text(Some(w), "workspace") }, fn(r, w) {
@@ -2306,45 +2938,32 @@ fn profile_workspaces_section_node(
           let name = fn() { text(wv(), "name") }
           let emoji = fn() { text(wv(), "emoji") }
           let icon = fn() { text(wv(), "icon") }
-          let on_ws = fn() {
-            if supports_withheld() {
-              !strings(p(), "withheld").contains(ws)
-            } else {
-              strings(p(), "workspaces").contains(ws)
-            }
-          }
+          let on_ws = fn() { legacy_sync.workspaces(p(), ov_ver).contains(ws) }
           r.pick(at_once=true, fn() { @sf.has_station_mark(emoji(), icon()) }, fn(y, marked) {
             @sf.switch_row_node(
               y,
               name,
               on_ws,
               fn(next) {
+                let pv = @signals.untracked(p)
                 let named = @signals.untracked(name)
-                let use_withheld = @signals.untracked(supports_withheld)
-                let input = if use_withheld {
-                  let now = strings(@signals.untracked(p), "withheld")
-                  let list = now.filter(fn(k) { k != ws })
-                  if !next {
-                    list.push(ws)
-                  }
-                  obj([("withheld", Json::array(list.map(str)))])
-                } else {
-                  let now = strings(@signals.untracked(p), "workspaces")
-                  let list = if next { now.copy() } else { now.filter(fn(k) { k != ws }) }
-                  if next && !list.contains(ws) {
-                    list.push(ws)
-                  }
-                  obj([("workspaces", Json::array(list.map(str)))])
+                let cur = legacy_sync.current_untracked(pv, ov_ver)
+                let list = if next { cur.copy() } else { cur.filter(fn(k) { k != ws }) }
+                if next && !list.contains(ws) {
+                  list.push(ws)
                 }
-                @settings.act(
+                legacy_sync.submit(
                   core,
+                  address,
+                  id,
+                  p,
+                  ov_ver,
+                  pv,
+                  list,
                   @signals.untracked(title),
-                  "profile.put",
-                  obj([("station", str(address)), ("id", str(id)), ("input", input)]),
-                  done=@sf.t(if next { "web-pages.profiles.workspaces.turnedOn" } else { "web-pages.profiles.workspaces.turnedOff" }, args=[("name", named)]),
+                  @sf.t(if next { "web-pages.profiles.workspaces.turnedOn" } else { "web-pages.profiles.workspaces.turnedOff" }, args=[("name", named)]),
                 )
               },
-              busy~,
               lead?=if marked {
                 Some(fn(l) { @sf.station_mark_node(l, emoji, icon, profile_ws_mark, fn() { @sf.theme().p.text }, stint) })
               } else {

@@ -3706,6 +3706,76 @@ fn normalized_profile_withheld(value : base_codec::Json) -> Result[Option[base_c
   }
 }
 
+/// Legacy `workspaces` (older clients: the joined workspaces whose sessions may run on it; [] or null: the home one's
+/// only) as `withheld`, the home one kept as it was (Node `accounts/index.ts` putProfile).
+fn profile_withheld_of_workspaces(
+  value : base_codec::Json,
+  prev_withheld : Array[String],
+  all_ws : Array[String],
+  home_ws : String,
+) -> Result[Option[base_codec::Json], station_api::ApiError] {
+  let given : Array[String] = []
+  match value {
+    base_codec::Json::Null => ()
+    base_codec::Json::Arr(ws) => {
+      for i in 0..<ws.length() {
+        match ws[i] {
+          base_codec::Json::Str(w) if is_valid_workspace_id(w) => given.push(w)
+          _ => return Err(api_bad("workspaces must be workspace ids"))
+        }
+      }
+    }
+    _ => return Err(api_bad("workspaces must be workspace ids"))
+  }
+  let eff_home = if home_ws.length() > 0 && all_ws.contains(home_ws) {
+    home_ws
+  } else if all_ws.length() > 0 {
+    all_ws[0]
+  } else {
+    home_ws
+  }
+  let out : Array[base_codec::Json] = []
+  if eff_home.length() > 0 && prev_withheld.contains(eff_home) { out.push(base_codec::json_str(eff_home)) }
+  for i in 0..<all_ws.length() {
+    let w = all_ws[i]
+    if w != eff_home && !given.contains(w) { out.push(base_codec::json_str(w)) }
+  }
+  Ok(if out.length() == 0 { None } else { Some(base_codec::json_arr(out)) })
+}
+
+/// `was_enabled`: whether it was on before this edit (the entry given has its `enabled` already set from the body).
+fn normalize_owned_profile_availability(entry : base_codec::Json, body : base_codec::Json, all_ws : Array[String], was_enabled : Bool) -> base_codec::Json {
+  if station_common::json_bool_field(entry, "machine") == Some(true) { return entry }
+  let wh = station_common::json_str_list(entry, "withheld")
+  let mut all_wh = all_ws.length() > 0
+  if all_wh {
+    for i in 0..<all_ws.length() {
+      if !wh.contains(all_ws[i]) { all_wh = false; break }
+    }
+  }
+  let has_wh = base_codec::json_get(body, "withheld").is_some() || base_codec::json_get(body, "workspaces").is_some()
+  let en_in = station_common::json_bool_field(body, "enabled")
+  let cur_en = station_common::json_bool_field(entry, "enabled") != Some(false)
+  match en_in {
+    Some(false) => json_obj_set(json_obj_set(entry, "enabled", Some(base_codec::json_bool(false))), "withheld", None)
+    Some(true) => if all_wh && has_wh {
+      json_obj_set(json_obj_set(entry, "enabled", Some(base_codec::json_bool(false))), "withheld", None)
+    } else if all_wh || (!was_enabled && !has_wh) {
+      // (turned back on with no word of where: on everywhere, a stale `withheld` kept while it was off dropped)
+      json_obj_set(json_obj_set(entry, "enabled", None), "withheld", None)
+    } else {
+      json_obj_set(entry, "enabled", None)
+    }
+    None => if cur_en && has_wh && all_wh {
+      json_obj_set(json_obj_set(entry, "enabled", Some(base_codec::json_bool(false))), "withheld", None)
+    } else if !cur_en {
+      json_obj_set(entry, "withheld", None)
+    } else {
+      entry
+    }
+  }
+}
+
 /// Whether the profile serves sessions in the active workspace. A copy follows the host's share.
 pub fn live_profile_allowed_in_ws(entry : base_codec::Json, ws : String, home_ws : Option[String]) -> Bool {
   let at = if ws.length() > 0 { ws } else { home_ws.unwrap_or("") }

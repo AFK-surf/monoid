@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { Refused } from "../src/jobs/remote.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, member, peerCall, roster, servePeer } from "../src/mesh/peer.ts";
+import { LocalStreamHandoffError } from "../src/mesh/front.ts";
 import { NoBytes, PeerBus, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { oneBytes, readBytes, stopBytes } from "../src/mesh/files.ts";
 import { memoryMesh } from "./memory-mesh.ts";
@@ -528,5 +529,59 @@ test("server-side request-head read timeout is a transport timeout, not Refused 
       conn.close(0, "done");
       await Promise.all([source.close(), target.close()]);
     }
+  }
+});
+
+test("LocalStreamHandoffError from openBi fails only the request without closing the healthy peer connection", async () => {
+  const mesh = memoryMesh();
+  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  const [source, target] = await Promise.all([bind(), bind()]);
+  const targetCloud = cloudOf(target.id(), [source.id()]);
+  let connects = 0;
+  void (async () => {
+    for (;;) {
+      const conn = await target.accept();
+      if (!conn) return;
+      connects += 1;
+      void servePeer(conn, targetCloud, { handle: async () => ({ ok: true }) } as any).catch(() => {});
+    }
+  })();
+
+  let failNextOpenBi = false;
+  const wrappedSource = Object.assign(Object.create(Object.getPrototypeOf(source)), source, {
+    connect: async (...args: Parameters<typeof source.connect>) => {
+      const conn = await source.connect(...args);
+      const origOpenBi = conn.openBi.bind(conn);
+      conn.openBi = async () => {
+        if (failNextOpenBi) {
+          failNextOpenBi = false;
+          throw new LocalStreamHandoffError("Connection refused (os error 61)");
+        }
+        return origOpenBi();
+      };
+      return conn;
+    },
+  });
+
+  const port = target.sockets()[0]!.split(":").at(-1);
+  const call = peerCall(wrappedSource, cloudOf(source.id(), [target.id()]), (id) => ({ id, ips: [`127.0.0.1:${port}`] }));
+  try {
+    // Establish pooled connection with one normal RPC.
+    assert.deepEqual(await call(target.id(), "ws", { method: "ping" }), { ok: true });
+    assert.equal(connects, 1);
+
+    // Simulate a local Unix handoff failure on openBi.
+    failNextOpenBi = true;
+    await assert.rejects(
+      call(target.id(), "ws", { method: "ping" }),
+      (e: unknown) => e instanceof LocalStreamHandoffError,
+    );
+
+    // Next RPC must reuse the same healthy peer connection (no close, no redial).
+    assert.deepEqual(await call(target.id(), "ws", { method: "ping" }), { ok: true });
+    assert.equal(connects, 1, "peer connection must not be closed or redialed on local handoff failure");
+  } finally {
+    call.close?.();
+    await Promise.all([source.close(), target.close()]);
   }
 });

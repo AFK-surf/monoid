@@ -2,11 +2,11 @@
 // source: source_owner.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "mbt_compat"
 import "signals"
@@ -171,20 +171,20 @@ pub fn Source::owned_by_parkable(src : Source, view : view::View, auto_park? : B
       }
     }
   }
-  let owned : Source = { let __mbt_su_b_888 = src; let __mbt_su_f_889 : () -> Bool = fn() { owner.live.get() && (src.topic_alive)() }; let __mbt_su_f_890 : Option[(() -> Unit) -> () -> Unit] = Some(fn(stop) {
+  let owned : Source = { let __mbt_su_b_889 = src; let __mbt_su_f_890 : () -> Bool = fn() { owner.live.get() && (src.topic_alive)() }; let __mbt_su_f_891 : Option[(() -> Unit) -> () -> Unit] = Some(fn(stop) {
     let parent = match src.topic_lease_own { Some(own) => Some(own(stop)); Option::None => None }
     let here = view.owns_while(stop)
     fn() {
       here()
       match parent { Some(unkeep) => unkeep(); Option::None => () }
     }
-  }); let __mbt_su_f_891 : Option[(TopicReadMode, () -> TopicState) -> TopicState] = Some(fn(mode, read) {
+  }); let __mbt_su_f_892 : Option[(TopicReadMode, () -> TopicState) -> TopicState] = Some(fn(mode, read) {
     let was = owner.reading
     owner.reading = mode
     let value = read()
     owner.reading = was
     value
-  }); let __mbt_su_f_892 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Topic = fn(name, params) {
+  }); let __mbt_su_f_893 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Topic = fn(name, params) {
     // Only this delegated read is part of the caller's graph. A callback it invokes may itself make a raw prefetch.
     let mode = owner.reading
     owner.reading = .Raw
@@ -197,7 +197,7 @@ pub fn Source::owned_by_parkable(src : Source, view : view::View, auto_park? : B
     }
     owner.reading = mode
     value
-  }; let __mbt_su_f_893 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) {
+  }; let __mbt_su_f_894 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) {
     let mode = owner.reading
     owner.reading = .Raw
     let value = match view_owner_follow(owner, name, params, mode) {
@@ -206,7 +206,7 @@ pub fn Source::owned_by_parkable(src : Source, view : view::View, auto_park? : B
     }
     owner.reading = mode
     value
-  }; let __mbt_su_f_894 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], TopicLeave) -> Unit = fn(name, params, reason) {
+  }; let __mbt_su_f_895 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], TopicLeave) -> Unit = fn(name, params, reason) {
     let key = (src.topic_key)(name, params)
     let ended = mbt_compat::ref_new(false)
     let stop = fn() {
@@ -229,7 +229,7 @@ pub fn Source::owned_by_parkable(src : Source, view : view::View, auto_park? : B
     (src.leave)(name, params, .Owned(stop))
     if legacy { owner.leaving.remove(key) }
     stop()
-  }; Source::{ ..__mbt_su_b_888, topic_alive: __mbt_su_f_889, topic_lease_own: __mbt_su_f_890, topic_scope: __mbt_su_f_891, topic_read: __mbt_su_f_892, waits: __mbt_su_f_893, leave: __mbt_su_f_894 } }
+  }; Source::{ ..__mbt_su_b_889, topic_alive: __mbt_su_f_890, topic_lease_own: __mbt_su_f_891, topic_scope: __mbt_su_f_892, topic_read: __mbt_su_f_893, waits: __mbt_su_f_894, leave: __mbt_su_f_895 } }
   owned_ref.v = Some(owned)
   if !view.alive() {
     return (owned, park)
