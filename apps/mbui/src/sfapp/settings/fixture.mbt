@@ -3808,16 +3808,28 @@ fn fx_usage(days : Int, split? : String = "people", only? : String = "", day? : 
   let daily : Array[Json] = []
   for i in 0..<days {
     let cost = (((i * 37 + 11) % 23).to_double() + 4.0) * part
+    let cost_i = cost.to_int()
+    let parts_text : Array[Json] = if split == "profiles" {
+      let p0 = (cost * 0.7).round().to_int()
+      let p1 = if cost_i > p0 { cost_i - p0 } else { 0 }
+      [str("$" + p0.to_string()), str("$" + p1.to_string())]
+    } else {
+      let p0 = (cost * 0.6).round().to_int()
+      let p1 = (cost * 0.3).round().to_int()
+      let p2 = if cost_i > p0 + p1 { cost_i - p0 - p1 } else { 0 }
+      [str("$" + p0.to_string()), str("$" + p1.to_string()), str("$" + p2.to_string())]
+    }
     daily.push(
       obj([
         ("day", str("2026-10-" + (if i + 1 < 10 { "0" } else { "" }) + (i + 1).to_string())),
         ("label", str("10/" + (i + 1).to_string())),
         ("cost", Json::number(cost)),
-        ("costText", str("$" + cost.to_int().to_string())),
+        ("costText", str("$" + cost_i.to_string())),
         // (what the core says of it: views/usage.ts)
         ("name", str(if i == days - 1 { "今天" } else { "10/" + (i + 1).to_string() })),
         ("tick", str(if i == days - 1 { "今天" } else if days <= 10 || (days - 1 - i) % 7 == 0 { "10/" + (i + 1).to_string() } else { "" })),
         ("shares", [Json::number(0.6), Json::number(0.3), Json::number(0.1)]),
+        ("partsText", Json::array(parts_text)),
       ]),
     )
   }

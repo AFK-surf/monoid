@@ -293,7 +293,15 @@ fn ug_overview_card_node(parent : @view.View, body : (@view.View) -> Unit) -> Un
 /// the way to the prices at its end), the cost large and its change against the days before on the left with compact
 /// secondary metrics (input tokens + cache hit rate, output tokens, calls) on the right; once something was spent,
 /// the days' parts named with their costs and what they are split by, and the days' bars with Y-axis scale.
-fn usage_overview_node(parent : @view.View, core : Core, v : () -> Json?, chart : () -> Json?, press : UsagePress, tips? : @sf.TipLayer) -> Unit {
+fn usage_overview_node(
+  parent : @view.View,
+  core : Core,
+  v : () -> Json?,
+  chart : () -> Json?,
+  chart_shown : () -> Json?,
+  press : UsagePress,
+  tips? : @sf.TipLayer,
+) -> Unit {
   let shown_v = fn() { if v() is Some(_) { v() } else { chart() } }
   let cost = fn() {
     match items(v(), "tiles").get(0) {
@@ -301,7 +309,7 @@ fn usage_overview_node(parent : @view.View, core : Core, v : () -> Json?, chart 
       None => None
     }
   }
-  let has_daily = fn() { !flag(chart(), "empty") && items(chart(), "daily").length() > 0 }
+  let has_daily = fn() { !flag(chart_shown(), "empty") && items(chart_shown(), "daily").length() > 0 }
   parent.show(fn() { items(chart(), "tiles").length() > 0 }, fn(at) {
     ug_overview_card_node(at, fn(k) {
       k.box(fn(h) {
@@ -366,8 +374,8 @@ fn usage_overview_node(parent : @view.View, core : Core, v : () -> Json?, chart 
       k.show(has_daily, fn(s) {
         // (each the card's own, as far apart as what is on it)
         s.padding(Is((0.0, ug_card_gap, 0.0, @sf.card_pad))).gap(Is(ug_card_gap)) |> ignore
-        usage_split_node(s, chart, press)
-        usage_chart_node(s, chart, v)
+        usage_split_node(s, chart_shown, chart, v, press)
+        usage_chart_node(s, chart_shown, v)
       })
       usage_narrowed_node(k, v, chart, tips?)
     })
@@ -391,9 +399,16 @@ fn usage_prices_link_node(parent : @view.View, core : Core) -> Unit {
 }
 
 ///|
-/// The days' bars' parts named (with each part's cost) and what they are split by (`按人 | 按模型 | 按账号`).
-fn usage_split_node(parent : @view.View, v : () -> Json?, press : UsagePress) -> Unit {
-  let lists_c = @signals.computed(fn(_) { items(v(), "lists") })
+/// The days' bars' parts named (with each part's cost, narrowed to the picked day when one is selected) and what they
+/// are split by (`按人 | 按模型 | 按账号`).
+fn usage_split_node(
+  parent : @view.View,
+  v : () -> Json?,
+  choices_v : () -> Json?,
+  filtered : () -> Json?,
+  press : UsagePress,
+) -> Unit {
+  let lists_c = @signals.computed(fn(_) { items(choices_v(), "lists") })
   let choices_c = @signals.computed(fn(_) {
     let ls = lists_c.get()
     ["people", "models", "profiles"].filter(fn(k) {
@@ -409,7 +424,19 @@ fn usage_split_node(parent : @view.View, v : () -> Json?, press : UsagePress) ->
       }
     })
   })
+  let day_parts_c = @signals.computed(fn(_) {
+    let picked = usage_pick.day.get()
+    if picked == "" {
+      return None
+    }
+    let days = items(v(), "daily")
+    match days.search_by(fn(d) { text(Some(d), "day") == picked }) {
+      Some(i) => Some(strings(Some(days[i]), "partsText"))
+      None => None
+    }
+  }, same=fn(a, b) { a == b })
   parent.owns(fn() {
+    day_parts_c.dispose()
     split_labels_c.dispose()
     choices_c.dispose()
     lists_c.dispose()
@@ -417,8 +444,36 @@ fn usage_split_node(parent : @view.View, v : () -> Json?, press : UsagePress) ->
   |> ignore
   let choices = fn() { choices_c.get() }
   let split_labels = fn() { split_labels_c.get() }
-  // (what each part cost over the days: the core's)
-  let series_cost = fn(pv : Json?) -> String { text(pv, "costText") }
+  // What each part cost over the shown period, or on the picked day alone when one is selected.
+  let series_cost = fn(idx : Int, pv : Json?) -> String {
+    match day_parts_c.get() {
+      Some(parts) =>
+        match parts.get(idx) {
+          Some(s) if s != "" => s
+          _ => {
+            // Fallback when an older core or fixture omits `daily[].partsText`.
+            let key = text(pv, "key")
+            let split = text(v(), "split")
+            if key != "" {
+              let fl = items(filtered(), "lists")
+              match fl.search_by(fn(l) { text(Some(l), "key") == split }) {
+                Some(li) => {
+                  let its = items(Some(fl[li]), "items")
+                  match its.search_by(fn(it) { text(Some(it), "key") == key }) {
+                    Some(ii) => text(Some(its[ii]), "costText")
+                    None => if filtered() is Some(_) { "$0" } else { text(pv, "costText") }
+                  }
+                }
+                None => text(pv, "costText")
+              }
+            } else {
+              text(pv, "costText")
+            }
+          }
+        }
+      None => text(pv, "costText")
+    }
+  }
   // (the choice beside the legend's first line, its middle on that line's however many lines the legend takes, never
   // on the middle of all of them: each by their tops, the shorter of the two set down by half what the other is
   // taller, a legend's line as tall as its words' line and its 4 over and under: ug_lined)
@@ -479,8 +534,8 @@ fn usage_split_node(parent : @view.View, v : () -> Json?, press : UsagePress) ->
                 if selected() || (can_pick() && @sf.lit_node(b)) { ug_legend_lit } else { ug_legend_words }
               })
               |> ignore
-              b.show(fn() { series_cost(pv()) != "" }, fn(c) {
-                @sf.words_node(c, fn() { series_cost(pv()) }, fn() { ug_legend_cost }) |> ignore
+              b.show(fn() { series_cost(p.get().0, pv()) != "" }, fn(c) {
+                @sf.words_node(c, fn() { series_cost(p.get().0, pv()) }, fn() { ug_legend_cost }) |> ignore
               })
             },
           )
@@ -1457,6 +1512,7 @@ fn usage_body_node(
   core : Core,
   v : () -> Json?,
   chart : () -> Json?,
+  chart_shown : () -> Json?,
   error : () -> Json?,
   page_w : () -> Double,
   press : UsagePress,
@@ -1476,12 +1532,12 @@ fn usage_body_node(
           @sf.waiting_node(at, fn(s) {
             s.box(fn(details) {
               details.gap(Is(ug_body_gap)) |> ignore
-              usage_overview_node(details, core.quiet(), sample, sample, press)
+              usage_overview_node(details, core.quiet(), sample, sample, sample, press)
               usage_none_node(details)
             }) |> ignore
           }, note=fn() { { reading: true, text: @sf.t("common.reading"), failing: [] } })
         })
-        body.show(fn() { !details_pending() }, fn(at) { usage_overview_node(at, core, v, chart, press, tips?) })
+        body.show(fn() { !details_pending() }, fn(at) { usage_overview_node(at, core, v, chart, chart_shown, press, tips?) })
         body.show(fn() { v() is None && error() is Some(_) }, fn(p) {
           @sf.words_node(p, fn() { @sf.t("web-pages.settings.usage.failed", args=[("error", error_text(error().unwrap()))]) }, fn() { ug_failed }) |> ignore
         })
@@ -1818,6 +1874,26 @@ pub fn usage_node(
   let chart_ask = fn() { usage_ask(here(), usage_pick.days.get(), usage_pick.split.get()) }
   let chart_read = fn() { read_of(chart_ask()) }
   let chart = fn() { chart_read().value }
+  // When `only` picks a dimension other than the chart's current split (or an item rolled into 其他),
+  // read the `only`-filtered period view (without `day`) so the bars and legend reflect `only`
+  // while keeping every day on screen; when `only` is one of `chart`'s named series, keep `chart`
+  // so every legend item and the period scale stay in place.
+  let chart_shown = fn() {
+    let base = chart()
+    let only = usage_pick.only.get()
+    if only.0 == "" {
+      return base
+    }
+    let in_base_series = only.0 == text(base, "split") &&
+      items(base, "series").iter().any(fn(s) { text(Some(s), "key") == only.1 })
+    if in_base_series {
+      return base
+    }
+    match read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only~)).value {
+      Some(_) as filtered_period => filtered_period
+      None => base
+    }
+  }
   // A separate live topic keeps fast rate updates from rebuilding the historical usage view.
   let rates = fn() {
     if (src.asks_agent_rates)() {
@@ -1869,7 +1945,7 @@ pub fn usage_node(
       let shown_days = usage_pick.days.get()
       let shown_split = usage_pick.split.get()
       // (what the page shows pressed: nothing to ask; the core's choice of split pressed as it says it)
-      if days == shown_days && (split == shown_split || (shown_split == "" && split == text(topic_of(chart_ask()).value, "split"))) {
+      if days == shown_days && (split == shown_split || (shown_split == "" && split == text(chart_shown(), "split"))) {
         pressed.set(None)
         return
       }
@@ -1994,7 +2070,7 @@ pub fn usage_node(
         },
         fn(p, state) {
           match state {
-            0 => usage_body_node(p, core, value, chart, fn() { read().error }, page_w, choice, tips~)
+            0 => usage_body_node(p, core, value, chart, chart_shown, fn() { read().error }, page_w, choice, tips~)
             1 =>
               @sf.words_node(p, fn() {
                 match chart_read().error {
@@ -2008,7 +2084,7 @@ pub fn usage_node(
               let sample_val = Some(usage_sample())
               let sample = fn() { sample_val }
               @sf.waiting_node(p, fn(s) {
-                usage_body_node(s, quiet, sample, sample, fn() { None }, page_w, choice)
+                usage_body_node(s, quiet, sample, sample, sample, fn() { None }, page_w, choice)
               })
             }
           }
