@@ -194,6 +194,8 @@ struct ShareState {
   borrowed : Map[String,Array[(String,base_codec::Json)]]
   // Whether each other station said it is on the workspace's whitelist (`share.autoChats`).
   auto_peers : Map[String,Bool]
+  // Copies whose lent login could not be taken out of their home: none lent before is used for them.
+  unclean : Map[String,Bool]
   // What it keeps of moves and hand-overs (`moved`, `taken`), kept as it came.
   rest : Array[(String,base_codec::Json)]
 }
@@ -212,7 +214,9 @@ fn load_state(w : World, data : String) -> ShareState {
   }
   let auto : Map[String,Bool] = Map::new()
   for kv in obj_fields(jget(j,"autoPeers")) { let (k,v) = kv; match v { Bool(b) => auto.set(k,b); _ => () } }
-  ShareState::{hosted:section(jget(j,"hosted")),borrowed:section(jget(j,"borrowed")),auto_peers:auto,rest:rest}
+  let unclean : Map[String,Bool] = Map::new()
+  for kv in obj_fields(jget(j,"unclean")) { let (k,v) = kv; match v { Bool(true) => unclean.set(k,true); _ => () } }
+  ShareState::{hosted:section(jget(j,"hosted")),borrowed:section(jget(j,"borrowed")),auto_peers:auto,unclean:unclean,rest:rest}
 }
 
 fn sorted_section(m : Map[String,Array[(String,base_codec::Json)]]) -> base_codec::Json {
@@ -233,6 +237,13 @@ fn ShareState::save(self : ShareState, w : World, data : String) -> Result[Unit,
     let auto : Array[(String,base_codec::Json)] = []
     for k in keys { auto.push((k,base_codec::json_bool(self.auto_peers[k]))) }
     out.push(("autoPeers",base_codec::json_obj(auto)))
+  }
+  if self.unclean.length() > 0 {
+    let keys = self.unclean.keys()
+    keys.sort()
+    let marks : Array[(String,base_codec::Json)] = []
+    for k in keys { marks.push((k,base_codec::json_bool(true))) }
+    out.push(("unclean",base_codec::json_obj(marks)))
   }
   write_private(data + "/share/state.json",base_codec::json_stringify(base_codec::json_obj(out)) + "\n")
 }

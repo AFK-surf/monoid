@@ -100,8 +100,10 @@ fn Sharing::tell_auto(self : Sharing, w : World) -> Unit {
   let text = base_codec::json_stringify(said)
   if text != self.auto_said {
     self.auto_said = text
-    for peer in self.rosters.of.keys() { self.auto_untold.set(peer,true) }
+    self.auto_told.clear()
   }
+  // (each station not told yet: a new one, or one this station never reached, told too)
+  for peer in self.rosters.of.keys() { if !self.auto_told.contains(peer) { self.auto_untold.set(peer,true) } }
   for peer in self.auto_untold.keys() {
     if !self.rosters.of.contains(peer) { let _ = self.auto_untold.remove(peer); continue }
     let request = base_codec::json_obj([("method",base_codec::json_str("share.autoChats")),("acceptAutoChats",base_codec::json_bool(accept)),("tasksOnly",base_codec::json_bool(self.rosters.rig))])

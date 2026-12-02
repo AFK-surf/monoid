@@ -1,0 +1,15 @@
+import "base_codec"
+import "station_cloud"
+
+test "an answer for a station no longer admitted in its request's workspace goes out as a refusal" {
+  let fs = MemFs::{ files: Map::new() }
+  let store = station_cloud::CloudStore::open("/d", fs.as_fs())
+  match still_admitted(store, "w1", "peer", 1800000000L, Ok(PeerAnswer::of(base_codec::json_str("lent"), None))) {
+    Ok(_) => panic("lent to a station the store does not admit")
+    Err(e) => debug_assert(e == "peer membership changed", e)
+  }
+  match still_admitted(store, "w1", "peer", 1800000000L, Err("refused")) {
+    Err(e) => debug_assert(e == "refused", "a refusal stays as it was")
+    Ok(_) => panic("a refusal turned into an answer")
+  }
+}

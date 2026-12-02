@@ -350,9 +350,18 @@ fn Plane::described(self : Plane) -> base_codec::Json {
 fn Plane::answered(self : Plane,token : Int64,result : Result[PeerAnswer,String]) -> Unit {
   let q=match self.net.waiting.get(token) { Some(q) => q; None => return }
   let _=self.net.waiting.remove(token)
-  match result {
+  match still_admitted(self.client.store,q.workspace,q.peer,host_shim::wall_ms()/1000L,result) {
     Ok(a) => self.reply(q,station_mesh::encode_peer_answer_ok(a.json(),a.raw.is_some(),true),a.bytes())
     Err(e) => self.reply(q,station_mesh::encode_peer_answer_err(e,true),None)
+  }
+}
+
+// An answer a part gave, as it goes out: one for a station no longer admitted in the request's workspace as the store
+// says now (removed meanwhile, its lock pending) goes out as a refusal, whatever the part had found.
+fn still_admitted(store : station_cloud::CloudStore,ws : String,peer : String,secs : Int64,result : Result[PeerAnswer,String]) -> Result[PeerAnswer,String] {
+  match result {
+    Ok(_) if eligible(store,ws,peer,secs).is_none() => Err("peer membership changed")
+    _ => result
   }
 }
 

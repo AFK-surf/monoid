@@ -202,7 +202,7 @@ fn Sharing::lent_here(self : Sharing, w : World, id : String, host : String, sha
           let auth = base_codec::json_obj([("auth_mode",base_codec::json_str("chatgpt")),("OPENAI_API_KEY",base_codec::json_null()),("tokens",base_codec::json_obj(tokens)),("last_refresh",base_codec::json_str(iso_ms(now)))])
           let _ = fs_mkdir_p(w,home)
           match write_private(home + "/auth.json",base_codec::json_stringify(auth) + "\n") {
-            Ok(_) => { let _ = self.unclean.remove(share); to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("expiresAt",jget(got,"expiresAt"))]),None))) }
+            Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("expiresAt",jget(got,"expiresAt"))]),None))) }
             Err(e) => to.tell(Err(e))
           }
         }
@@ -214,15 +214,20 @@ fn Sharing::lent_here(self : Sharing, w : World, id : String, host : String, sha
       // The host's own word that this station may not use it (no longer for it, disabled there): nothing lent before
       // is used, its copy fetched again.
       if e == NOT_FOR_IT || e == HOST_DISABLED {
-        if unlent(home) { let _ = self.unclean.remove(share) } else { self.unclean.set(share,true) }
+        let clean = unlent(home)
+        if clean != !self.state.unclean.contains(share) {
+          if clean { let _ = self.state.unclean.remove(share) } else { self.state.unclean.set(share,true) }
+          match self.state.save(w,self.data) { Err(err) => io_eprintln(w,"share: " + err); Ok(_) => () }
+        }
         match self.state.borrowed.get(share) { Some(had) => { base_codec::json_obj_set(had,"stale",base_codec::json_bool(true)); self.bump(share) }; None => () }
         self.pass(w)
         io_eprintln(w,"share: its host does not lend it: " + id + ": " + e)
         to.tell(Err(e))
         return
       }
-      // (the Codex login lent before, while it lasts: a host not answering a while does not stop a chat)
-      if jstr(p,"runtime") == "codex" && !rejected && !self.unclean.contains(share) {
+      // (the Codex login lent before, while it lasts: a host not reached a while does not stop a chat; its word that
+      // this station may not have it now, whatever it is, does)
+      if jstr(p,"runtime") == "codex" && !rejected && !self.state.unclean.contains(share) && unreached(e) {
         let (_,kept) = codex_auth(w,home + "/auth.json")
         if kept - now >= KEEP_LENT_MS {
           io_eprintln(w,"share: the host did not lend a new login; the one lent before is used: " + id + ": " + e)
@@ -251,4 +256,12 @@ fn iso_ms(ms : Int64) -> String {
   let y = yoe + era * 400L + (if m <= 2L { 1L } else { 0L })
   let pad = fn(n : Int64, width : Int) -> String { let s = n.to_string(); let sb = StringBuilder(); for _ in s.length()..<width { sb.write_char('0') }; sb.write_string(s); sb.to_string() }
   pad(y,4) + "-" + pad(m,2) + "-" + pad(d,2) + "T" + pad(rem / 3600000L,2) + ":" + pad(rem / 60000L % 60L,2) + ":" + pad(rem / 1000L % 60L,2) + "." + pad(rem % 1000L,3) + "Z"
+}
+
+// Whether a lend's failure is the host not reached (the mesh's words), not its word on the lend.
+fn unreached(e : String) -> Bool {
+  for said in ["peer request timed out","the other station did not answer","the other station answered nothing","peer transport","station has no current admitted peer","station mesh stopped","the other station did not take the connection"] {
+    if e.starts_with(said) { return true }
+  }
+  false
 }

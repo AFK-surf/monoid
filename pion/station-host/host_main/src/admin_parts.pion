@@ -278,6 +278,7 @@ fn register_admin_parts(
   pool : AdminPool,
   local_admin : Bool,
   parts : Bool,
+  share : Option[host_upkeep::ShareHandle] = None,
 ) -> Unit {
   let fp_cache : Mutex[Map[String, String]] = Mutex::new(Map::new())
   let _ = stop
@@ -389,6 +390,8 @@ fn register_admin_parts(
       if written.is_err() {
         return parts_err(500, "cannot write config.json")
       }
+      // (what is shared may have changed with it: the share actor brings it in line)
+      match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Changed) }; None => () }
       parts_json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     })
   }))
