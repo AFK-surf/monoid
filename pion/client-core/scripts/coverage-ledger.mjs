@@ -107,6 +107,20 @@ function extractAllPionFnBodies(src, fnSignatureGlobalPattern) {
 }
 
 /**
+ * Extract topic-name routing branches (`topic.name == "..."`, or `"foo" =>` inside `match topic.name`)
+ * from a code slice.
+ */
+function extractTopicDispatchNames(code) {
+  const out = extractStringComparisons(code, "topic\\.name");
+  for (const body of extractAllPionFnBodies(code, /\bmatch\s+topic\.name\b/g)) {
+    const armRe = /"([a-zA-Z0-9_]+)"\s*=>/g;
+    let am;
+    while ((am = armRe.exec(body)) !== null) out.add(am[1]);
+  }
+  return out;
+}
+
+/**
  * Extract call-name routing branches (`call_name == "..."`, `op == "..."`, or `"foo.bar" =>`
  * inside `match call_name` / `match op`) from a code slice.
  */
@@ -161,7 +175,7 @@ function scanPionRouting(repoRoot) {
   for (const f of syncFiles) {
     const src = fs.readFileSync(f, "utf8");
     for (const body of extractAllPionFnBodies(src, /\bfn\s+ClientCore::evaluate_[a-zA-Z0-9_]*\b/g)) {
-      for (const t of extractStringComparisons(body, "topic\\.name")) clientCoreTopics.add(t);
+      for (const t of extractTopicDispatchNames(body)) clientCoreTopics.add(t);
     }
   }
 
@@ -169,7 +183,7 @@ function scanPionRouting(repoRoot) {
   for (const f of protocolFiles) {
     const src = fs.readFileSync(f, "utf8");
     for (const body of extractAllPionFnBodies(src, /\bfn\s+Slice1Router::evaluate_[a-zA-Z0-9_]*\b/g)) {
-      for (const t of extractStringComparisons(body, "topic\\.name")) routerTopics.add(t);
+      for (const t of extractTopicDispatchNames(body)) routerTopics.add(t);
     }
   }
 
@@ -526,7 +540,7 @@ export function buildCoverageLedger(repoRoot = defaultRepoRoot) {
     else status = "missing";
 
     const sources = [];
-    if (pion.clientCoreTopics.has(name)) sources.push("sync/client_core.pion");
+    if (pion.clientCoreTopics.has(name)) sources.push("sync/cc_*.pion");
     if (pion.routerTopics.has(name)) sources.push("protocol/protocol.pion");
     if (inRuntimeStub) sources.push("core_runtime/core_runtime.pion#handle_runtime_subscribe");
 
@@ -558,7 +572,7 @@ export function buildCoverageLedger(repoRoot = defaultRepoRoot) {
     else if (inImplemented) status = "real";
 
     const sources = [];
-    if (pion.clientCoreCalls.has(name)) sources.push("sync/client_core.pion");
+    if (pion.clientCoreCalls.has(name)) sources.push("sync/cc_*.pion");
     if (pion.routerCalls.has(name)) sources.push("protocol/protocol.pion");
     if (inRuntimeStub) sources.push("core_runtime/core_runtime.pion#pion_core_runtime_send");
 
